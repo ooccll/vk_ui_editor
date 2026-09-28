@@ -5,17 +5,21 @@
 #include "text_raster.h"
 
 #include "glyph_raster.h"
+#include "text_raster_skia.h"
 
 namespace pr {
 
 const char* defaultTextRasterBackend() { return "freetype"; }
 
-std::string availableTextRasterBackends() { return "freetype"; }
+std::string availableTextRasterBackends() { return "freetype, skia"; }
 
 std::unique_ptr<ITextRaster> createTextRaster(const std::string& backend, std::string& err) {
     // "pillow" 作为历史别名，与 "freetype" 等价（同一实现）。
     if (backend.empty() || backend == "freetype" || backend == "pillow") {
         return std::unique_ptr<ITextRaster>(new GlyphEngine());
+    }
+    if (backend == "skia") {
+        return createSkiaTextRaster(err);   // 失败时 err 已写明原因（DLL 缺失等）
     }
     err = "未知文本栅格后端: " + backend + "（可用: " + availableTextRasterBackends() + "）";
     return nullptr;

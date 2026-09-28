@@ -618,3 +618,71 @@ textblob→画到 surface→读回灰度**，所需符号一个不缺。
 2. 用 `tests/skia_ceiling.py` 同一口径复测：对比 `freetype` / `skia` / 引擎，
    确认 Skia 152 线是否达到第 14 节用 144 线量出的 −42.5%；
 3. 达标则切默认并回归全量；不达标再评估里程碑。
+
+## 16. Skia 文本后端落地：A 类残差减半（2026-09-28）
+
+### 16.1 实现
+
+新增 `src/text_raster_skia.{h,cpp}`，实现 `ITextRaster` 并注册为 `--text-backend skia`：
+
+- **动态加载**：`LoadLibraryW` + `GetProcAddress` 解析 26 个 `sk_*` 符号，
+  查找顺序为 `PREFAB_PREVIEW_SKIA_DLL` → exe 同目录 → `skia/` → `third_party/skia/`
+  → `../third_party/skia/`。构建仍是纯 `zig c++`，无 import lib、无链接期依赖。
+- **口径复刻 `skia_worker.py`**：typeface←文件、`setSubpixel(true)` /
+  `setEdging(AntiAlias)` / `setHinting(Normal)`；描边用 `Stroke` 样式、
+  `StrokeWidth = stroke*2`、`Join=Round`，**先描边后填充**。
+- **定位仍在组装层**（advance 由自有度量给出）——与本工具既有「逐簇绘制」结构一致，
+  Skia 只负责「一个簇 → 灰度掩码」。
+- 掩码由 `sk_font_get_widths_bounds` 定框（含 start 小数偏移与描边余量），
+  与 Pillow `getmask2` 的 (mask, offset) 语义对齐。
+- 失败（DLL 缺失/符号不全/字体打不开）**不静默降级**：请求 `skia` 时明确报错。
+
+### 16.2 与 Python Skia 的四方对照（12 个 A 类文本用例）
+
+| | 合计可见并集 RGB MAE |
+|---|---|
+| 我们的 freetype | 270.20 |
+| **我们的 skia** | **158.53（−41.3%）** |
+| Python+Skia（144 线，参照） | 155.37 |
+
+我们与 Python Skia 只差 **+2.0%**，多数用例逐值吻合到 0.01 以内
+（`Loading/PanelDownload` 2.623 完全一致、`Mahjong/WidgetMyInfoTotal` 6.277 一致、
+`MainCity/WidgetRichTextOtherDescribe` 14.815 一致、`QiYu/WidgetNotes` 18.839 一致）。
+👉 **说明里程碑差异（152 线 vs 144 线）在本语料上不构成问题。**
+
+唯一明显偏离：`Character/OutFitPreview/WidgetOutfitGroupBagCell` 11.53 vs 参照 8.50（+3.0），
+待查。
+
+### 16.3 全量结果（2655 例，相对 freetype 默认）
+
+| 指标 | freetype | **skia** |
+|---|---|---|
+| 可见并集 RGB MAE 总和 | 5098.12 | **2581.45（−49.4%）** |
+| 均值 | 1.920 | **0.972** |
+| 改善 / 回归 / 不变 | — | **2028 / 69 / 558** |
+| 整图 RGBA 完全一致 | 403 | **403（未破坏）** |
+| MAE ≤ 1.0 的用例数 | 1534 | **1976** |
+| MAE ≤ 0.1 的用例数 | 596 | **731** |
+| 耗时 | 362.7 s | **312.4 s（更快）** |
+
+相对最初基线：**MAE 均值 2.121 → 0.972**。
+
+### 16.4 回归分析（69 例）
+
+- 仅 **2 例**是 B 类（状态不一致），其余是绘制层差异；
+- 幅度：> +1.0 的 10 例、> +0.5 的 18 例、**≤ +0.1 的 33 例**；
+- **「原本完全一致」的用例一个都没被破坏**；
+- 值得单独建组的一簇：`Chat/WidgetPaste`、`Chat/WidgetCopy`、
+  `Shopping/BulidFace/WidgetCopyColor`、`Life/Read/PanelBookcopy`
+  ——名字都含 Copy/Paste，怀疑共用某种特殊文本用法（待查）。
+
+### 16.5 现状与待决
+
+- 默认仍是 **`freetype`**；`skia` 为显式选项。切换默认需要先定 DLL 的分发方式：
+  1. **入库** `third_party/skia/libSkiaSharp.dll`（13.4 MB，目前被 `.gitignore` 的
+     `*.dll` 排除），换取「clone 即可用」；
+  2. 或保持运行时依赖：构建/发布脚本把 DLL 复制到 exe 同目录，缺失时报错。
+- 待查清单：
+  1. `WidgetOutfitGroupBagCell`（与 Python Skia 差 +3.0）；
+  2. 10 个回归 > +1.0 的用例（尤其 Copy/Paste 簇）；
+  3. B 类 12 例（另立项）。

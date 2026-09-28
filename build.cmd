@@ -30,14 +30,14 @@ rem -ffp-contract=off keeps float arithmetic step-by-step like numpy (pixel pari
 rem for the PNG path); it is harmless for the state chain.
 echo [2/2] building prefab_preview_c++.exe...
 zig c++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra ^
-    -I. -Isrc -Ithird_party\stb -Ithird_party\nlohmann ^
+    -I. -Isrc -Ithird_party\stb -Ithird_party\nlohmann -Ithird_party\skia-capi ^
     -Ithird_party\freetype\include ^
     src\main.cpp src\commands_state.cpp src\commands_compare.cpp src\commands_render.cpp src\commands_query.cpp src\prefab_tree.cpp ^
     src\layout_world.cpp src\layout_component.cpp src\pipeline.cpp src\state_snapshot.cpp ^
     src\diagnostics.cpp src\sha256.cpp src\result_envelope.cpp src\query_request.cpp src\layout_trace.cpp ^
     src\state_compare.cpp src\asset_index.cpp src\font_tables.cpp src\font_resolve.cpp ^
     src\text_common.cpp src\text_label.cpp src\text_rich.cpp src\html_parser.cpp ^
-    src\text_prepare.cpp src\math_match.cpp src\render_node.cpp src\raster_image.cpp src\raster_filter.cpp src\glyph_raster.cpp src\text_raster.cpp src\sprite_frame.cpp src\label_layout.cpp src\label_paint.cpp src\rich_paint.cpp src\draw_primitive.cpp src\bmfont.cpp ^
+    src\text_prepare.cpp src\math_match.cpp src\render_node.cpp src\raster_image.cpp src\raster_filter.cpp src\glyph_raster.cpp src\text_raster.cpp src\text_raster_skia.cpp src\sprite_frame.cpp src\label_layout.cpp src\label_paint.cpp src\rich_paint.cpp src\draw_primitive.cpp src\bmfont.cpp ^
     src\util.cpp src\prefab_model.cpp ^
     -Lbuild -lfreetype ^
     -o prefab_preview_c++.exe
