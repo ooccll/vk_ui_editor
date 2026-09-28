@@ -1,0 +1,18 @@
+libSkiaSharp.dll — Skia 运行时（本工程的 Skia 文本栅格后端依赖）
+================================================================
+
+来源：NuGet 包 SkiaSharp.NativeAssets.Win32 4.152.1
+      runtimes/win-x64/native/libSkiaSharp.dll
+获取脚本：tools/fetch_skia_native.py（可重放校验/更新）
+
+许可：SkiaSharp 及其 native 组件以 MIT 许可分发。
+      上游项目：https://github.com/mono/SkiaSharp
+      Skia 本体：https://skia.org （BSD 3-Clause）
+
+C API 声明：third_party/skia-capi/*.h
+      取自 https://github.com/mono/skia 分支 skiasharp 的 include/c/，
+      仅用于声明结构体/枚举与函数原型；函数符号在运行时由
+      LoadLibrary + GetProcAddress 解析。
+
+打包注意：发布时需将 libSkiaSharp.dll 放在可执行文件同目录
+（或 third_party/skia/、skia/ 子目录，或在 PREFAB_PREVIEW_SKIA_DLL 中指定路径）。

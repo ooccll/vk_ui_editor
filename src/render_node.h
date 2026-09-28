@@ -21,8 +21,10 @@ struct RenderOptions {
     bool showBackground = false;   // false → 透明底（对应参考实现的 show_background=False）
     bool showText = true;
     bool sprites = true;
-    // 文本栅格后端名（见 text_raster.h）。默认 "freetype"，与既有输出一致。
-    std::string textRasterBackend = "freetype";
+    // 文本栅格后端名（见 text_raster.h）。
+    //   "skia"     对齐引擎的 Skia 栅格（默认；需要 libSkiaSharp.dll，已随仓入库）
+    //   "freetype" 与 Pillow 同口径的历史实现（保留用于对照与回退）
+    std::string textRasterBackend = "skia";
     // 精灵缩放采样口径（默认 "engine"，对齐引擎 M:\png）：
     //   "engine"          直通 alpha + round（实测最优）
     //   "engine-mip"      缩小先做 2x2 盒式 mip 预滤波

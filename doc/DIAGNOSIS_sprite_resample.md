@@ -686,3 +686,44 @@ textblob→画到 surface→读回灰度**，所需符号一个不缺。
   1. `WidgetOutfitGroupBagCell`（与 Python Skia 差 +3.0）；
   2. 10 个回归 > +1.0 的用例（尤其 Copy/Paste 簇）；
   3. B 类 12 例（另立项）。
+
+## 17. Skia 设为默认文本后端（2026-09-28）
+
+### 17.1 DLL 分发方式：随仓入库
+
+按决策把 `third_party/skia/libSkiaSharp.dll`（13,411,640 字节）**入库**：
+
+- `.gitignore` 增加白名单 `!third_party/skia/libSkiaSharp.dll`
+  （其余 `*.dll` 仍作为构建产物忽略）；
+- 新增 `third_party/skia/NOTICE.txt`：来源（SkiaSharp.NativeAssets.Win32 4.152.1）、
+  许可（SkiaSharp MIT / Skia BSD-3）、获取脚本、打包注意（DLL 需与 exe 同目录或其
+  `third_party/skia/`、`skia/` 子目录，或由 `PREFAB_PREVIEW_SKIA_DLL` 指定）；
+- 好处：clone 即可构建即可用，且默认后端无需额外的获取步骤。
+
+### 17.2 默认切换
+
+`RenderOptions.textRasterBackend` 默认由 `freetype` 改为 **`skia`**；
+`freetype` 保留为显式选项（对照与回退）。
+
+**端到端验证**：全量 2655 例用默认参数重跑，与显式 `--text-backend skia` 的结果
+**逐值一致**（可见并集 RGB MAE 均值同为 `0.972296207389705`，整图完全一致同为 403，
+全部 2655 例成功）；`--text-backend freetype` 仍产出原有输出。
+
+### 17.3 当前引擎对齐基线（默认配置）
+
+| 指标 | 最初基线（freetype+旧采样） | 现在（默认） |
+|---|---|---|
+| 可见并集 RGB MAE 均值 | 2.121 | **0.972** |
+| 可见并集 RGB MAE 总和 | 5632.5 | **2581.4** |
+| 整图 RGBA 完全一致 | 403 | 403 |
+| MAE ≤ 1.0 的用例数 | 1056 | **1976** |
+| MAE ≤ 0.1 的用例数 | 526 | **731** |
+| 全量耗时 | 317.6 s | 312.4 s |
+
+### 17.4 仍未收敛的部分
+
+1. **10 个回归 > +1.0 的用例**（相对 freetype），其中一簇名字含 Copy/Paste
+   （`WidgetPaste`、`WidgetCopy`、`WidgetCopyColor`、`PanelBookcopy`）——待查；
+2. `Character/OutFitPreview/WidgetOutfitGroupBagCell` 与 Python Skia 差 +3.0——待查；
+3. **B 类 12 例**（参考态含 prefab 未表达状态）——需单独立项，非渲染问题；
+4. 九宫格/平铺/填充的四边形绘制未覆盖（第 11 节负结果，需先取证再改）。
