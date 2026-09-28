@@ -292,3 +292,18 @@ python tests/engine_baseline.py ^
 
 阶段 2 剩余：`lua_analyzer`（含 `core._inject_dynamic_widgets`）、`slice_exporter`、
 `cocos_clipboard`（以及 `screenshot_search` 中的 OCR，属阶段 2/3）。
+
+### 11.3 lua_analyzer 分析引擎移植完成（2026-09-28）
+
+`lua_analyzer.py` → `src/lua_analyzer.{h,cpp}` + `lua` 子命令，见
+`doc/STAGE2_lua_analyzer.md`。
+
+- 用标准库 `std::regex`（ECMAScript）复刻 30 余条正则；逐条对齐 CRLF/BOM/注释截断/
+  插入顺序等行为；加字面量前置过滤提速 5×。
+- 对拍（`tests/lua_parity.py`）：原单测 8 用例 + 全量语料 3011 文件
+  （2878 动态控件、14 子调用），**全部 0 失败**。
+- 剩余：`core._inject_dynamic_widgets`（注入 + 布局 + 渲染集成），需在 C++ 侧新增
+  LuaBind 变量映射、`dynamic_children` 存储与动态节点遍历。
+
+阶段 2 剩余：`core._inject_dynamic_widgets`、`slice_exporter`、`cocos_clipboard`
+（以及 `screenshot_search` 中的 OCR，属阶段 2/3）。

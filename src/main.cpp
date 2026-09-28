@@ -48,6 +48,11 @@ subcommands:
           PrefabID 名 → .prefab 路径（对应 prefab_id_resolver.py）。--all 导出两张映射表
           （names/infos）供对拍；--client-mui 缺省时可由 --prefab-root 自动推导，
           也可用环境变量 PREFAB_CLIENT_MUI 指定。
+  lua     (--script PATH | --dir DIR) [--client-mui R] [--context 上下文.json]
+          [--limit N] [--pretty]
+          Lua 脚本动态子控件分析（对应 lua_analyzer.py）：输出动态控件（prefab_name/
+          parent_var/line_number/is_conditional/source）与子脚本调用（child_calls）。
+          --context 提供 call_contexts（对象或数组）以复现跨脚本参数传播。
 
 通用选项:
   --pretty        输出格式化 JSON
@@ -104,6 +109,7 @@ int main(int argc, char** argv) {
         else if (cmd == "query")   rc = cmdQuery(a);
         else if (cmd == "search")  rc = cmdSearch(a);
         else if (cmd == "resolve") rc = cmdResolve(a);
+        else if (cmd == "lua")     rc = cmdLua(a);
         else if (cmd == "help" || cmd == "--help" || cmd == "-h") { fputs(USAGE, stdout); rc = 0; }
         else { printErr("未知子命令: " + cmd + "（--help 查看用法）"); rc = 2; }
     } catch (const std::exception& e) {

@@ -105,3 +105,17 @@ python tests/prefab_id_parity.py --exe prefab_preview_c++.exe ^
 比较 `PREFAB_ID.lua` / `UIPrefabTab.lua` 解析出的 `name→id`、`id→info` 两张映射表，
 以及每个名字 `resolve_prefab_name` 的路径（按 `normpath` 比较）。
 `--export` 另存 C++ `resolve --all` 的完整输出，便于取证。
+
+## lua_parity.py — Lua 动态控件分析 Python↔C++ 对拍（阶段 2）
+
+```cmd
+python tests/lua_parity.py --exe prefab_preview_c++.exe ^
+  --client-mui G:/HD/sword3-products/client/mui [--limit 600] [--cases-only]
+```
+
+两部分：① 复刻 `test_lua_analyzer.py` 的用例（含 `call_contexts` 传播、表映射、
+条件父变量）；② 扫描 `client/mui/Lua` 下的一批 `.lua` 文件。
+`widgets` 与 `child_calls` 均按**有序列表逐字段**比较（`prefab_args` 按位比较）。
+
+注意：全量扫描（3011 文件）C++ 侧约 2 分钟，Python 侧另需时间；日常可先 `--cases-only`
+或给较小 `--limit`。
