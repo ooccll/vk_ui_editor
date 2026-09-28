@@ -175,3 +175,14 @@ python tests/slice_skeleton_parity.py --exe prefab_preview_c++.exe ^
 比较 C++ `manifest` 与 Python `slice_exporter._collect_node_info` 的骨架字段
 （id/kind/bounds/placement/transform/pathIndices/有效可见性与不透明度/components，
 递归逐字段）；文本、精灵与导出相关字段不在比较范围内。
+
+## fontinfo_parity.py — 文本组件字体信息对拍（阶段 2，slice_exporter 片段）
+
+```cmd
+python tests/fontinfo_parity.py --exe prefab_preview_c++.exe ^
+  --prefab-root G:/HD/.../assets/Prefab [--limit 15]
+```
+
+比较 C++ `fontinfo` 与 Python `slice_exporter._collect_font_info`。
+`localizedName`/`displayName`/`family` 允许「乱码等价」（参考实现的 PowerShell 输出编码
+随控制台代码页漂移，见 `doc/STAGE2_slice_exporter.md` 第 4.1 节），该情况会**计数上报**。

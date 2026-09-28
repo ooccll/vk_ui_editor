@@ -71,7 +71,41 @@ prefab_render manifest <prefab> [--canvas-w N] [--canvas-h N]
 对拍工具 `tests/slice_skeleton_parity.py`：比较 Python `_collect_node_info` 的骨架字段
 （递归逐字段），**40 个 prefab 全部一致**。
 
-## 4. 剩余子系统（尚未开始）
+## 4. 已完成：文本组件的字体信息
+
+`_collect_font_info` 已移植为 `src/slice_text_info.{h,cpp}` + `src/font_names.{h,cpp}`
+（PowerShell 查询）+ `fontinfo` 子命令：
+
+```cmd
+prefab_render fontinfo <prefab>
+```
+
+- 复用已有的 `resolveFontRefPath`（= `_resolve_font_path`，`_isSystemFontUsed` 为真时返回空）。
+- 字体显示名按参考实现的同一条 PowerShell + WPF `GlyphTypeface` 命令读取，按
+  `normcase(abspath)` 缓存，超时 8s、非 0 退出或空输出 → 空结果（与参考同语义）。
+
+### 4.1 明示差异：字体名的输出编码
+
+参考实现**未设置** PowerShell 的输出编码，其 stdout 字节随宿主**控制台代码页**漂移
+（控制台非 UTF-8 时 Python 按 `utf-8, errors="ignore"` 解码得到乱码）。而控制台代码页是
+全局可变状态——本工具的 `main` 会 `SetConsoleOutputCP(UTF-8)`，因此参考实现的字体名结果
+还受「是否已运行过本工具」影响。
+
+本实现显式要求子进程以 UTF-8 输出，**结果为真实字体名**。对拍口径因此为：
+`localizedName` / `displayName` / `family` / `localizedNameCandidate` 允许「乱码等价」
+（Python 的值等于把 C++ 的真值按 GBK 编码后再按 utf-8 忽略解码的结果），并**计数上报**
+而非静默通过；其余字段严格要求相等。
+
+### 4.2 对拍结果（2026-09-28）
+
+| 项 | 规模 | 结果 |
+|---|---|---|
+| 文本组件字体信息（15 个 prefab） | 365 | 0 失败 |
+| 其中属「参考实现代码页乱码」 | 363 | 已显式计数 |
+
+工具：`tests/fontinfo_parity.py`。
+
+## 5. 剩余子系统（尚未开始）
 
 `slice_exporter` 的其余部分，按依赖顺序：
 
@@ -80,8 +114,8 @@ prefab_render manifest <prefab> [--canvas-w N] [--canvas-h N]
    `_collect_outline_info` / `_collect_shadow_info`）。**[骨架字段已完成]** 见第 3 节；
    文本与精灵字段待做。
 2. **字体显示名**（`_resolve_font_display_names`）：参考实现调用
-   **PowerShell + WPF GlyphTypeface** 读取 `englishName`/`localizedName`；C++ 需以
-   `CreateProcess` 调同等命令（或读 TTF name 表，但结果可能不同），按字体路径缓存。
+   **PowerShell + WPF GlyphTypeface** 读取 `englishName`/`localizedName`。
+   **[已完成]** 见第 4 节（含输出编码差异的取证）。
 3. **像素去重命名**：`_rgba_signature` 用 **SHA-1**（`hashlib.sha1`，签名含
    `"{w}x{h}|"` + RGBA 字节）。**[已完成]** 见第 2 节。
 4. **精灵切片导出**：`_export_sprite_image` / `_collect_slice9_payload` /

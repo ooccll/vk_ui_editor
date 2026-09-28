@@ -26,3 +26,4 @@ int cmdDynamic(const Args& a);
 int cmdRuns(const Args& a);
 int cmdSig(const Args& a);
 int cmdManifest(const Args& a);
+int cmdFontInfo(const Args& a);
