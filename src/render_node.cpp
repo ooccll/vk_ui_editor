@@ -378,14 +378,19 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                     bool fusedDone = false;
                     // 只对 SIMPLE 生效：九宫格/平铺/填充由引擎按多个四边形绘制，
                     // 把已拼好的整图再过一次单四边形采样会引入多余重采样。
-                    // 尺寸为整数时四边形几何与"整数图像 + 整数落位"等价（引擎亦然），
-                    // 只在尺寸非整数时才需要按四边形逐像素采样。
+                    // 何时需要按非整数四边形逐像素采样：
+                    //  1) 尺寸非整数（引擎保留非整数几何，实测已验证）；
+                    //  2) 尺寸为整数但两轴都足够大——此时引擎仍按四边形绘制；
+                    //  细条（任一轴 < 8px）且尺寸为整数时，实测引擎会吸附到像素网格
+                    //  （见 doc/DIAGNOSIS_sprite_resample.md 第 10 节），故退回原路径。
                     const double sizeW = node.worldRenderWidth * viewport.scale;
                     const double sizeH = node.worldRenderHeight * viewport.scale;
                     const bool fracSize = std::fabs(sizeW - std::nearbyint(sizeW)) > 1e-6
                         || std::fabs(sizeH - std::nearbyint(sizeH)) > 1e-6;
+                    const bool thickEnough = sizeW >= 8.0 && sizeH >= 8.0;
+                    const bool wantQuad = fracSize || thickEnough;
                     if ((quadMode || context.options.spriteSampler == "engine-fused")
-                        && fracSize
+                        && wantQuad
                         && intField(spriteData, "_type", 0) == 0
                         && std::fabs(node.worldRotationZ) < 1e-9 && clip == nullptr
                         && srcFactor == 770 && dstFactor == 771
