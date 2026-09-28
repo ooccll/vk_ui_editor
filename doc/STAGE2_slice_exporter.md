@@ -145,26 +145,71 @@ Python 的字段读取普遍写作 `int(_first_non_none(comp, K1, K2, default=D)
 
 工具：`tests/nodeinfo_parity.py`（比较 `text`/`sprite`/`tint` 子树；字体名允许乱码等价）。
 
-## 5. 剩余子系统（尚未开始）
+## 4c. 已完成：精灵 PNG / 九宫格导出、合成图、stale 清理、两个导出入口
 
-`slice_exporter` 的其余部分，按依赖顺序：
+`slice_exporter` 的导出子系统已移植为 `src/slice_exporter.{h,cpp}` + `export` / `node-export`
+两个子命令：
 
-1. **manifest 组装**（`_collect_node_info`）：骨架字段 **[已完成]**（第 3 节）、
-   文本字段与精灵字段 **[已完成]**（第 4b 节）。剩余：`slice9` 与导出字段
-   （依赖第 4 项的像素导出）。
-2. **字体显示名**（`_resolve_font_display_names`）。**[已完成]** 见第 4 节。
-3. **像素去重命名**：`_rgba_signature` 用 **SHA-1**（`hashlib.sha1`，签名含
-   `"{w}x{h}|"` + RGBA 字节）。**[已完成]** 见第 2 节。
-4. **精灵切片导出**：`_export_sprite_image` / `_collect_slice9_payload` /
-   `_build_slice_piece_specs` / `_clamp_slice_borders`（九宫格），对应
-   `atlas_reader.get_sprite_image` 与 `render_nine_slice`。
-5. **合成图**：`_render_composite`（走 `renderer._render_node`，含 wireframe/名字选项）。
-6. **stale 清理**：`_collect_referenced_export_files`、`_cleanup_stale_png_files`、
-   `_cleanup_stale_slice9_png_files`。
-7. **单节点导出** `export_prefab_node_slices`（`raw` / `stretched_9slice` 两种模式，
-   目录命名与改名的处理）。
+```cmd
+prefab_render export <prefab> --out-dir DIR [--canvas-w N] [--canvas-h N] [--no-sprites]
+    [--no-text] [--text-backend NAME] [--sprite-sampler NAME]
+prefab_render node-export <prefab> --node ID --out-dir DIR [--mode raw|stretched_9slice]
+```
+
+覆盖：`_get_raw_sprite_node_image`（复用已有 `AtlasCache::getSpriteImage`）、
+`_export_sprite_image`（RGBA SHA-1 去重 + `_reserve_unique_file_name` 命名）、
+`_collect_slice9_payload` / `_export_rendered_slice_asset`（复用 `renderNineSlice`）、
+`_render_composite`（复用 `renderPreview`，cocos_canvas=False 视口）、
+`_collect_referenced_export_files` / `_cleanup_stale_png_files` /
+`_cleanup_stale_slice9_png_files`，以及 `export_prefab_slices` 的 manifest.json /
+warnings.json 组装（含 `_utc_timestamp`）。单节点导出含 `_normalize_node_export_mode`、
+`_map_static_nodes_by_id`、`_collect_node_export_entries`、
+`_node_export_directory_name` / `_resolve_node_export_output_dir` /
+`_clear_node_export_output_dir`。
+
+### 4c.1 明示边界（不静默降级）
+
+- `_build_slice_piece_specs` / `_export_slice_piece_assets` / `_clamp_slice_borders`
+  在参考实现中**无任何调用点**（九宫格 pieces 特性未启用），故未移植；现网 slice9 只产出
+  `renderedFile`。
+- `show_wireframe` / `show_names` 属 GUI 预览绘制，未移植；`export` 收到即报错而非静默忽略。
+- 图片写盘失败：参考实现在 `img.save` 失败时会抛异常；本实现记为
+  `exportSkippedReason="sprite-save-failed"` 并计数（不静默）。
+
+### 4c.2 取证：`fs::path(std::string)` 的中文路径陷阱
+
+`std::filesystem::path` 由 `std::string` 构造时按 Windows 本地 ANSI 代码页解释，UTF-8 的
+中文路径会被误读（建出乱码目录、写入 ENOENT）。全项目统一走 `u8path()`（本文件内封装为
+`P()` / `absNativePath()`），`create_directories` 也必须传 `fs::path` 而非 `std::string`。
+另：`os.path.join` 在 Windows 产出反斜杠，故 `fontPath`/`atlasPath`/`texturePath` 输出前
+统一为本地分隔符（`nativePathSlashes`）。
+
+### 4c.3 对拍结果（2026-09-28）
+
+| 项 | 规模 | 结果 |
+|---|---|---|
+| 切片导出（manifest/warnings/精灵与九宫格 PNG 逐像素） | 20 个 prefab、229 个 PNG | 0 失败 |
+| 合成图 | 20 例 | 17 例 0 残差；3 例文字栅格残差（diff_px 531~41074） |
+| 单节点导出（raw / stretched_9slice） | 20 个 prefab、50 项 | 0 失败 |
+
+工具：`tests/slice_export_parity.py`、`tests/node_export_parity.py`。合成图残差属渲染器
+口径既有残差（与 PNG 二期同源），按报告不判定。
+
+## 5. `slice_exporter` 移植完成度
+
+`slice_exporter.py`（1697 行）已全部移植完毕：
+
+| 项 | 状态 | 位置 |
+|---|---|---|
+| 富文本 runs 解析 | 已完成 | 第 1 节 |
+| 像素去重签名（SHA-1） | 已完成 | 第 2 节 |
+| manifest 骨架字段 | 已完成 | 第 3 节 |
+| 字体显示名 | 已完成 | 第 4 节 |
+| manifest 文本字段与精灵字段 | 已完成 | 第 4b 节 |
+| 精灵 PNG / 九宫格导出、合成图、stale 清理、两个导出入口 | 已完成 | 第 4c 节 |
+| `_build_slice_piece_specs` / `_export_slice_piece_assets` / `_clamp_slice_borders` | 参考实现中无调用点，未移植 | 第 4c.1 节 |
+| `show_wireframe` / `show_names`（GUI 预览绘制） | 未移植，请求即报错 | 第 4c.1 节 |
 
 ## 3. 后续
 
-按第 2 节顺序推进，每一步都配 Python↔C++ 对拍（manifest 逐字段；PNG 逐字节）。
 阶段 2 另有 `cocos_clipboard`（属阶段 3 平台层）与 `screenshot_search` 的 OCR。

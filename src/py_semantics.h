@@ -97,4 +97,13 @@ inline bool boolMemberOr(const ordered_json& o, const char* key, bool def) {
     return truthy(*it);
 }
 
+// os.path.join 在 Windows 产出反斜杠；资产索引内部可能保留 "/"。输出 JSON 前统一为
+// 本地分隔符，与参考实现的字符串形态一致（文件访问仍用原值）。
+inline std::string nativePathSlashes(const std::string& utf8) {
+    if (utf8.empty()) return utf8;
+    fs::path p = u8path(utf8);
+    p.make_preferred();
+    return p.u8string();
+}
+
 } // namespace pr

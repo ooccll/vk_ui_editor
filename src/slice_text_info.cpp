@@ -86,7 +86,7 @@ ordered_json collectFontInfo(const ordered_json& compData, const AssetIndex& ind
     out["localizedName"] = localizedName;
     out["englishNameCandidate"] = englishName;
     out["localizedNameCandidate"] = localizedName;
-    out["fontPath"] = fontPath;
+    out["fontPath"] = nativePathSlashes(fontPath);
     out["isSystemFont"] = isSystemFont;
     return out;
 }

@@ -75,6 +75,14 @@ subcommands:
           --skeleton-only 只输出骨架字段（不做字体查询与精灵解析）。
   fontinfo <prefab> [--out 结果.json] [--pretty]
           文本组件的字体信息（对应 slice_exporter._collect_font_info）。
+  export  <prefab> --out-dir DIR [--canvas-w N] [--canvas-h N] [--no-sprites] [--no-text]
+          [--text-backend NAME] [--sprite-sampler NAME] [--pretty]
+          切片导出（对应 slice_exporter.export_prefab_slices）：写出精灵 PNG（按 RGBA
+          SHA-1 去重命名）、九宫格渲染图（_slice9/）、合成图 _full_composite.png、
+          manifest.json 与 warnings.json，并清理 stale PNG。布局用 cocos_canvas=False。
+  node-export <prefab> --node ID --out-dir DIR [--mode raw|stretched_9slice]
+          [--canvas-w N] [--canvas-h N] [--pretty]
+          单节点精灵导出（对应 slice_exporter.export_prefab_node_slices）。
 
 通用选项:
   --pretty        输出格式化 JSON
@@ -137,6 +145,8 @@ int main(int argc, char** argv) {
         else if (cmd == "sig")     rc = cmdSig(a);
         else if (cmd == "manifest") rc = cmdManifest(a);
         else if (cmd == "fontinfo") rc = cmdFontInfo(a);
+        else if (cmd == "export") rc = cmdExport(a);
+        else if (cmd == "node-export") rc = cmdNodeExport(a);
         else if (cmd == "help" || cmd == "--help" || cmd == "-h") { fputs(USAGE, stdout); rc = 0; }
         else { printErr("未知子命令: " + cmd + "（--help 查看用法）"); rc = 2; }
     } catch (const std::exception& e) {

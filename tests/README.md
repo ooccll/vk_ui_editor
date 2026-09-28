@@ -191,6 +191,36 @@ python tests/nodeinfo_parity.py --exe prefab_preview_c++.exe ^
 
 规模（2026-09-28）：120 个 prefab、6047 个节点（text 1058、sprite 2143），0 失败。
 
+## slice_export_parity.py — 切片导出对拍（阶段 2，slice_exporter）
+
+```cmd
+python tests/slice_export_parity.py --exe prefab_preview_c++.exe ^
+  --prefab-root G:/HD/.../assets/Prefab [--limit 20]
+```
+
+对每个 prefab 比较 Python `slice_exporter.export_prefab_slices` 与 C++ `export` 的整个输出目录：
+manifest.json（忽略 `exportedAt` 与 `exports.folderName`，逐字段）、warnings.json（忽略
+`generatedAt`）、被引用的精灵 PNG 与九宫格 PNG（逐像素 RGBA + 尺寸严格相等）。合成图
+`_full_composite.png` 报告像素残差（渲染器口径的既有残差，见 PNG 二期），仅要求尺寸一致。
+C++ 侧用 `--text-backend freetype --sprite-sampler pillow` 与 Python Pillow 同口径，字体名
+沿用「乱码等价」计数口径。
+
+规模（2026-09-28）：20 个 prefab、精灵/九宫格 PNG 逐像素校验 229 个，0 失败；合成图 17/20
+为 0 残差，3 例为文字栅格残差（diff_px 531~41074 / 144 万像素）。
+
+## node_export_parity.py — 单节点导出对拍（阶段 2，slice_exporter）
+
+```cmd
+python tests/node_export_parity.py --exe prefab_preview_c++.exe ^
+  --prefab-root G:/HD/.../assets/Prefab [--limit 20]
+```
+
+比较 Python `slice_exporter.export_prefab_node_slices` 与 C++ `node-export`（`raw` 与
+`stretched_9slice` 两模式）：结果 JSON 的 ok/node_id/node_name/mode/计数，以及导出 PNG
+逐像素与尺寸。
+
+规模（2026-09-28）：20 个 prefab、校验 50 项，0 失败。
+
 ## fontinfo_parity.py — 文本组件字体信息对拍（阶段 2，slice_exporter 片段）
 
 ```cmd

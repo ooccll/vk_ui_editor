@@ -79,8 +79,8 @@ ordered_json collectSpriteInfo(const ordered_json& compData, const AssetIndex& i
     ordered_json out = ordered_json::object();
     out["spriteFrameUuid"] = spriteUuid;
     out["resolved"] = true;
-    out["atlasPath"] = atlasPath;
-    out["texturePath"] = texturePath;
+    out["atlasPath"] = nativePathSlashes(atlasPath);
+    out["texturePath"] = nativePathSlashes(texturePath);
     out["spriteName"] = info->sprite;
     out["rawTextureUuid"] = rawTextureUuid;
     out["spriteType"] = intFieldOr(compData, "_type", "_N$type", 0);

@@ -21,6 +21,13 @@ std::string detectNodeKind(Node* node);
 std::string alignmentToText(int value);
 bool hasMaskAncestor(Node* node);
 
+// 组装单个节点的骨架字段（不含 children）；index 非空时追加 text / sprite / tint。
+// nodeId 对应 Python 的 "node_{state.node_counter}"；localOpacity/effectiveOpacity 为
+// 未取整的原始值（内部按 round(x,3) 落盘），visibleInOutput 对应 effectiveVisible。
+ordered_json sliceNodeEntry(Node* node, const std::vector<int>& pathIndices, int siblingIndex,
+                            double canvasH, const AssetIndex* index, const std::string& nodeId,
+                            bool visibleInOutput, double localOpacity, double effectiveOpacity);
+
 // 组装整棵骨架：id/name/type/kind/visible/active/effectiveVisible/opacity/
 // effectiveOpacity/blendMode/bounds/boundsNoEffects/pathIndices/stackIndexTopFirst/
 // itemIndex/allLocked/exportFile/transform/placement/components/children。

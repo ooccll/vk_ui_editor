@@ -112,74 +112,73 @@ bool hasMaskAncestor(Node* node) {
     return false;
 }
 
-namespace {
+ordered_json sliceNodeEntry(Node* node, const std::vector<int>& pathIndices, int siblingIndex,
+                            double canvasH, const AssetIndex* index, const std::string& nodeId,
+                            bool visibleInOutput, double localOpacity, double effectiveOpacity) {
+    const bool localVisible = node->active;
+    const ordered_json bounds = boundsToManifest(node, canvasH);
+    const bool hasRich = node->getComponent("cc.RichText") != nullptr;
+    const bool isGroup = !node->children.empty() && node->getEnabledComponent("cc.Sprite") == nullptr
+                         && node->getEnabledComponent("cc.Label") == nullptr && !hasRich;
 
-struct SkeletonState {
-    double canvasH = 900.0;
-    int nodeCounter = 0;
-};
+    ordered_json entry = ordered_json::object();
+    entry["id"] = nodeId;
+    entry["name"] = node->name;
+    entry["type"] = isGroup ? "group" : "layer";
+    entry["kind"] = detectNodeKind(node);
+    entry["visible"] = localVisible;
+    entry["active"] = localVisible;
+    entry["effectiveVisible"] = visibleInOutput;
+    entry["opacity"] = roundDigits(localOpacity, 3);
+    entry["effectiveOpacity"] = roundDigits(effectiveOpacity, 3);
+    entry["blendMode"] = "";
+    entry["bounds"] = bounds;
+    entry["boundsNoEffects"] = bounds;
+    entry["pathIndices"] = pathIndices;
+    entry["stackIndexTopFirst"] = siblingIndex;
+    entry["itemIndex"] = node->idx;
+    entry["allLocked"] = false;
+    entry["exportFile"] = nullptr;
+    entry["transform"] = transformToManifest(node, canvasH);
+    entry["placement"] = placementToManifest(node, canvasH);
+    ordered_json components = ordered_json::array();
+    for (const Comp& comp : node->comps) components.push_back(comp.type);
+    entry["components"] = std::move(components);
 
-} // namespace
+    if (index != nullptr) {
+        // 对应 _collect_node_info：先 label（enabled）后 RichText（任意），后者覆盖
+        Comp* labelComp = node->getEnabledComponent("cc.Label");
+        if (labelComp != nullptr) {
+            entry["text"] = collectLabelTextInfo(node, labelComp->json(), canvasH, *index);
+        }
+        Comp* richComp = node->getComponent("cc.RichText");
+        if (richComp != nullptr) {
+            entry["text"] = collectRichTextInfo(node, richComp->json(), canvasH, *index);
+        }
+        Comp* spriteComp = node->getEnabledComponent("cc.Sprite");
+        if (spriteComp != nullptr) {
+            entry["sprite"] = collectSpriteInfo(spriteComp->json(), *index);
+            entry["tint"] = rgbaToColorObject(node->colorR, node->colorG, node->colorB, node->colorA);
+        }
+    }
+    return entry;
+}
 
 ordered_json collectSliceSkeleton(Node* root, double canvasH, const AssetIndex* index) {
-    SkeletonState state;
-    state.canvasH = canvasH;
+    int nodeCounter = 0;
     // 递归实现（对应 _collect_node_info）
     std::function<ordered_json(Node*, std::vector<int>, int, double, bool)> visit =
         [&](Node* node, std::vector<int> pathIndices, int siblingIndex,
             double inheritedOpacity, bool parentVisible) -> ordered_json {
-        state.nodeCounter += 1;
-        const bool localVisible = node->active;
-        const bool effectiveVis = parentVisible && localVisible;
+        nodeCounter += 1;
+        const bool effectiveVis = parentVisible && node->active;
         const double localOpacity = std::max(0.0, std::min(255.0, node->opacity));
         const double effectiveOpacity = inheritedOpacity * (localOpacity / 255.0);
         const bool visibleInOutput = effectiveVis && effectiveOpacity > 0.5;
 
-        ordered_json bounds = boundsToManifest(node, canvasH);
-        const bool hasRich = node->getComponent("cc.RichText") != nullptr;
-        const bool isGroup = !node->children.empty() && node->getEnabledComponent("cc.Sprite") == nullptr
-                             && node->getEnabledComponent("cc.Label") == nullptr && !hasRich;
-
-        ordered_json entry = ordered_json::object();
-        entry["id"] = "node_" + std::to_string(state.nodeCounter);
-        entry["name"] = node->name;
-        entry["type"] = isGroup ? "group" : "layer";
-        entry["kind"] = detectNodeKind(node);
-        entry["visible"] = localVisible;
-        entry["active"] = localVisible;
-        entry["effectiveVisible"] = visibleInOutput;
-        entry["opacity"] = roundDigits(localOpacity, 3);
-        entry["effectiveOpacity"] = roundDigits(effectiveOpacity, 3);
-        entry["blendMode"] = "";
-        entry["bounds"] = bounds;
-        entry["boundsNoEffects"] = bounds;
-        entry["pathIndices"] = pathIndices;
-        entry["stackIndexTopFirst"] = siblingIndex;
-        entry["itemIndex"] = node->idx;
-        entry["allLocked"] = false;
-        entry["exportFile"] = nullptr;
-        entry["transform"] = transformToManifest(node, canvasH);
-        entry["placement"] = placementToManifest(node, canvasH);
-        ordered_json components = ordered_json::array();
-        for (const Comp& comp : node->comps) components.push_back(comp.type);
-        entry["components"] = std::move(components);
-
-        if (index != nullptr) {
-            // 对应 _collect_node_info：先 label（enabled）后 RichText（任意），后者覆盖
-            Comp* labelComp = node->getEnabledComponent("cc.Label");
-            if (labelComp != nullptr) {
-                entry["text"] = collectLabelTextInfo(node, labelComp->json(), canvasH, *index);
-            }
-            Comp* richComp = node->getComponent("cc.RichText");
-            if (richComp != nullptr) {
-                entry["text"] = collectRichTextInfo(node, richComp->json(), canvasH, *index);
-            }
-            Comp* spriteComp = node->getEnabledComponent("cc.Sprite");
-            if (spriteComp != nullptr) {
-                entry["sprite"] = collectSpriteInfo(spriteComp->json(), *index);
-                entry["tint"] = rgbaToColorObject(node->colorR, node->colorG, node->colorB, node->colorA);
-            }
-        }
+        ordered_json entry = sliceNodeEntry(node, pathIndices, siblingIndex, canvasH, index,
+                                            "node_" + std::to_string(nodeCounter),
+                                            visibleInOutput, localOpacity, effectiveOpacity);
 
         ordered_json children = ordered_json::array();
         for (size_t childIndex = 0; childIndex < node->children.size(); childIndex++) {
