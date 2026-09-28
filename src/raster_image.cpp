@@ -341,11 +341,20 @@ void composite(Image& base, const Image& source, int x, int y, int srcFactor, in
 // 量化一次。不做整数尺寸/整数落位的量化——这正是与引擎的差异来源。
 void drawSpriteFused(Image& base, const Image& frame, double left, double top, double width,
                      double height, int r, int g, int b, double opacity) {
-    if (base.empty() || frame.empty() || width <= 0.0 || height <= 0.0) return;
+    drawSpriteFusedRect(base, frame, 0.0, 0.0, static_cast<double>(frame.width),
+                        static_cast<double>(frame.height), left, top, width, height, r, g, b,
+                        opacity);
+}
+
+void drawSpriteFusedRect(Image& base, const Image& frame, double srcX, double srcY, double srcW,
+                         double srcH, double left, double top, double width, double height,
+                         int r, int g, int b, double opacity) {
+    if (base.empty() || frame.empty() || width <= 0.0 || height <= 0.0 || srcW <= 0.0
+        || srcH <= 0.0) {
+        return;
+    }
     const float factors[4] = {static_cast<float>(r / 255.0), static_cast<float>(g / 255.0),
                               static_cast<float>(b / 255.0), static_cast<float>(opacity / 255.0)};
-    const double fw = frame.width;
-    const double fh = frame.height;
     const int yBegin = std::max(0, static_cast<int>(std::floor(top)));
     const int yEnd = std::min(base.height, static_cast<int>(std::ceil(top + height)));
     const int xBegin = std::max(0, static_cast<int>(std::floor(left)));
@@ -353,7 +362,7 @@ void drawSpriteFused(Image& base, const Image& frame, double left, double top, d
     for (int by = yBegin; by < yEnd; by++) {
         const double v = (by + 0.5 - top) / height;
         if (v < 0.0 || v >= 1.0) continue;
-        const double sy = v * fh - 0.5;
+        const double sy = srcY + v * srcH - 0.5;
         int y0 = static_cast<int>(std::floor(sy));
         const double fy = sy - y0;
         int y1 = y0 + 1;
@@ -362,7 +371,7 @@ void drawSpriteFused(Image& base, const Image& frame, double left, double top, d
         for (int bx = xBegin; bx < xEnd; bx++) {
             const double u = (bx + 0.5 - left) / width;
             if (u < 0.0 || u >= 1.0) continue;
-            const double sx = u * fw - 0.5;
+            const double sx = srcX + u * srcW - 0.5;
             int x0 = static_cast<int>(std::floor(sx));
             const double fx = sx - x0;
             int x1 = x0 + 1;

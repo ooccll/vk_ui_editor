@@ -389,9 +389,14 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                         || std::fabs(sizeH - std::nearbyint(sizeH)) > 1e-6;
                     const bool thickEnough = sizeW >= 8.0 && sizeH >= 8.0;
                     const bool wantQuad = fracSize || thickEnough;
+                    // 只对 SIMPLE 生效：九宫格/平铺/填充由引擎按多个四边形绘制，
+                    // 把它们再过一次单四边形采样会引入多余重采样（实测整体变差，
+                    // 见 doc/DIAGNOSIS_sprite_resample.md 第 11 节）。
+                    const int spriteType = intField(spriteData, "_type", 0);
+                    const bool quadEligible = spriteType == 0;
                     if ((quadMode || context.options.spriteSampler == "engine-fused")
                         && wantQuad
-                        && intField(spriteData, "_type", 0) == 0
+                        && quadEligible
                         && std::fabs(node.worldRotationZ) < 1e-9 && clip == nullptr
                         && srcFactor == 770 && dstFactor == 771
                         && node.worldScaleX >= 0.0 && node.worldScaleY >= 0.0) {
