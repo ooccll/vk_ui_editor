@@ -260,3 +260,21 @@ python tests/engine_baseline.py ^
 - `--text-backend nosuch` 返回 `ok=false` 与清晰错误。
 
 下一步即在此接口上接入 `"skia"` 后端（第 2 节方案 A/B），逐步收敛第 9.2 节的文本残差。
+
+---
+
+## 11. 阶段 2 进展
+
+### 11.1 search_index 移植完成（2026-09-28）
+
+`search_index.py` → `src/search_index.{h,cpp}` + `search` 子命令，见
+`doc/STAGE2_search_index_port.md`。要点：
+
+- 新增 CLI：`search` 的 `--query` / `--sprite` / `--similar` / `--analyze` / `--build-index`。
+- 保持 schema v9 兼容，可直接读写现网 33MB 索引。
+- 对拍（`tests/search_parity.py`、`tests/index_build_parity.py`）：query 37、sprite 7、
+  analyze 200、similar 20、索引构建 2655 全量 + 60 样本全字段，**全部 0 失败**。
+- 旧索引与 C++ 构建结果的差异经取证**全部为语料漂移**，非移植问题。
+
+阶段 2 剩余：`prefab_id_resolver`、`lua_analyzer`、`slice_exporter`、`cocos_clipboard`
+（以及 `screenshot_search` 中的 OCR，属阶段 2/3）。

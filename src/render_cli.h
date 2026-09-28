@@ -19,3 +19,4 @@ int cmdCompare(const Args& a);
 int cmdBatch(const Args& a);
 int cmdRender(const Args& a);
 int cmdQuery(const Args& a);
+int cmdSearch(const Args& a);

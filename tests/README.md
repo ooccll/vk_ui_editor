@@ -63,3 +63,33 @@ python tests/skia_ceiling.py --baseline <基线>/report.json --python-tool <pref
 本工具三者对引擎参考 PNG 的可见并集 RGB/alpha MAE。
 B 类用例（状态不一致）会被自动排除——它们的残差与栅格化无关。
 需要 `tests/out/state_survey.json` 作为 B 类清单（由 `state_survey.py --report` 生成）。
+
+## search_parity.py — 检索打分 Python↔C++ 对拍（阶段 2）
+
+```cmd
+python tests/search_parity.py --exe prefab_preview_c++.exe ^
+  --index ../prefab_preview/prefab_search_index.json [--limit 30] [--jobs 8] ^
+  [--analyze-samples 40] [--skip-analyze]
+```
+
+对 `search_index.py` 的四个入口逐一比较：
+`--query`（关键词）、`--sprite`（精灵名）、`--similar`（相似度）、`--analyze`（结构条目）。
+判定口径：
+
+- 结果集合与顺序必须完全一致；每条 `score` 必须逐值相同。
+- `reasons` 作为**多重集**比较——Python 对 `set` 的迭代顺序依赖 `PYTHONHASHSEED`，
+  顺序不具可比性（排名与分数不受影响）。
+- `analyze` 逐字段比较结构指纹/标签/tokens；`search_text` 按分词多重集比较
+  （Python 用 `set` 拼接，token 顺序不确定）。
+- 排除 `path`/`mtime` 等环境相关字段。
+
+## index_build_parity.py — 索引构建 Python↔C++ 对拍（阶段 2）
+
+```cmd
+python tests/index_build_parity.py --exe prefab_preview_c++.exe ^
+  --prefab-root G:/HD/.../assets/Prefab [--samples 60] [--jobs 12]
+```
+
+先调用 `search --build-index` 生成 C++ 索引，再以 Python 现场分析
+（含 `_build_sprite_aliases_by_uuid` 与 `load_tab_descriptions`）逐字段比较
+（`sprite_refs`、`tab_descs` 全覆盖）。两边都读当前语料库，天然规避索引历史漂移。

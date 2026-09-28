@@ -1,0 +1,51 @@
+#pragma once
+// search_index.h — prefab 搜索索引（对应参考实现的 search_index.py）
+//
+// 目标：与 Python 原版 **schema v9 兼容**，可直接读写现网 prefab_search_index.json，
+// 且打分逻辑与 search_index.py 完全同构（用 Python↔C++ 结果对拍验收）。
+// 本文件只做索引/检索，不涉及渲染。
+#include "prefab_tree.h"
+
+namespace pr {
+
+// 索引 schema 版本（与 search_index.py 的 INDEX_VERSION 保持一致）
+constexpr int kSearchIndexVersion = 9;
+
+// Python str.lower() 的 ASCII 等价实现（本项目语料为 ASCII + CJK，CJK 不受 lower 影响）
+std::string asciiLower(const std::string& s);
+
+// 载入 schema v9 索引；版本不符/文件损坏返回 false 并填 err（对应 load_search_index）
+bool loadSearchIndex(const fs::path& path, ordered_json& out, std::string& err);
+
+// 关键词搜索（对应 search_prefabs；返回按 (-score, bucket, rel_path) 排序的前 limit 条）。
+// 注：结果中的 reasons 保留**完整**诊断理由（参考实现为展示截断到前 10 条；排名不受影响，
+// 且 Python 对 set 的迭代顺序依赖 PYTHONHASHSEED，无法逐序对齐，故以完整多重集对拍）。
+std::vector<ordered_json> searchPrefabs(const ordered_json& index, const std::string& query, int limit);
+
+// 按精灵文件名搜索（对应 search_prefabs_by_sprite_name；无 limit，返回全部命中）
+std::vector<ordered_json> searchPrefabsBySpriteName(const ordered_json& index, const std::string& query);
+
+// 相似 prefab（对应 find_similar_prefabs；target 为 analyzePrefab 的产物）
+std::vector<ordered_json> findSimilarPrefabs(const ordered_json& index, const ordered_json& target, int limit);
+
+// 分析单个 prefab，产出 schema v9 的一个 item（对应 analyze_prefab）。
+// tree 需已载入；prefabRoot 用于计算 rel_path。spriteAliasesByUuid / tabDescsByRel
+// 为空时行为与 Python 传 None 一致（sprite_refs 为空、tab_descs 为空）。
+ordered_json analyzePrefab(PrefabTree& tree,
+                           const fs::path& prefabPath,
+                           const fs::path& prefabRoot,
+                           const std::map<std::string, std::vector<std::string>>& spriteAliasesByUuid = {},
+                           const std::map<std::string, std::vector<std::string>>& tabDescsByRel = {});
+
+// ---- 索引构建（对应 build_search_index 及其辅助）----
+// 向上回溯查找 client/mui/Tab（同时含 UIViewTab.xls 与 UIPrefabTab.xls）
+fs::path findMuiTabDir(const fs::path& prefabRoot);
+// 解析 szDesc 描述表（对应 load_tab_descriptions；键为归一化小写相对路径）
+std::map<std::string, std::vector<std::string>> loadTabDescriptions(const fs::path& prefabRoot);
+// 扫描 *.plist.meta 派生 sprite uuid → 别名（对应 _build_sprite_aliases_by_uuid）
+std::map<std::string, std::vector<std::string>> buildSpriteAliasesByUuid(const fs::path& prefabRoot);
+// 全量构建索引并写盘（对应 build_search_index）
+bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
+                      ordered_json& out, std::string& err);
+
+} // namespace pr

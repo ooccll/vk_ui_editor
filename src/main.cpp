@@ -33,6 +33,17 @@ subcommands:
           面向 AI 的事实查询入口：输出统一结果外壳（输入身份/画布/坐标空间/执行阶段/
           诊断/未知项/节点事实）。--request 提供 select（all/any 条件）、include（投影组）、
           context（none/ancestors/related）；无 select 时只返回计数摘要。
+  search  --index <索引.json> (--query Q | --sprite NAME | --similar PREFAB | --analyze PREFAB)
+          [--limit N] [--prefab-root R] [--out 结果.json] [--pretty]
+          基于 schema v9 索引的检索（与 Python 原版 search_index.py 打分同构）：
+          --query 关键词搜索（默认前 30 条）；--sprite 精灵文件名搜索（默认不截断）；
+          --similar 相似度搜索（默认前 20 条）；--analyze 输出单个 prefab 的完整索引条目
+          （均需现场解析目标 prefab）。
+          默认索引路径：可执行文件同级 ../prefab_preview/prefab_search_index.json
+          （可用环境变量 PREFAB_SEARCH_INDEX 覆盖）。
+  search  --build-index --prefab-root R --out 索引.json [--pretty]
+          全量构建 schema v9 索引（对应 Python build_search_index：扫描 sprite 别名与
+          MUI tab 描述）。
 
 通用选项:
   --pretty        输出格式化 JSON
@@ -87,6 +98,7 @@ int main(int argc, char** argv) {
         else if (cmd == "batch")   rc = cmdBatch(a);
         else if (cmd == "render")  rc = cmdRender(a);
         else if (cmd == "query")   rc = cmdQuery(a);
+        else if (cmd == "search")  rc = cmdSearch(a);
         else if (cmd == "help" || cmd == "--help" || cmd == "-h") { fputs(USAGE, stdout); rc = 0; }
         else { printErr("未知子命令: " + cmd + "（--help 查看用法）"); rc = 2; }
     } catch (const std::exception& e) {

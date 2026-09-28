@@ -30,6 +30,7 @@ std::vector<std::string> Args::getAll(const std::string& k) const {
 static bool isFlagOption(const std::string& key) {
     return key == "help" || key == "pretty" || key == "force" || key == "no-sync"
         || key == "allow-duplicate" || key == "allow-unknown" || key == "with-children"
+        || key == "build-index"
         || key == "resolve";
 }
 
