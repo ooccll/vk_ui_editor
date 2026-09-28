@@ -396,7 +396,7 @@ void blendMask(Image& image, int x, int y, const TextMask& mask, const uint8_t i
 }
 
 bool drawText(Image& image, double x, double y, const std::string& text,
-              const TextPaint& paint, GlyphEngine& engine, std::string& err) {
+              const TextPaint& paint, ITextRaster& engine, std::string& err) {
     if (text.empty()) return true;
     // Pillow ImageDraw.text：x = int(xy[0])（向零截断）、start = modf(xy[0])
     const int baseX = static_cast<int>(x);

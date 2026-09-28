@@ -18,7 +18,7 @@ constexpr double kPiPaint = 3.14159265358979323846;
 
 } // namespace
 
-bool paintLabel(const LabelLayout& layout, const LabelPaintInput& input, GlyphEngine& engine,
+bool paintLabel(const LabelLayout& layout, const LabelPaintInput& input, ITextRaster& engine,
                 Image& out, std::string& err) {
     out = Image();
     if (layout.lines.empty() || layout.width <= 0.0 || layout.height <= 0.0) return false;

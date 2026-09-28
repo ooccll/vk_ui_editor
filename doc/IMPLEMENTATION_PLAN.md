@@ -233,3 +233,30 @@ python tests/engine_baseline.py ^
   （精灵/混合/资源路径）需要单独定位，不能全部归因于字型栅格。
 
 因此阶段 1 除 Skia 文本后端外，还需对不含文本却仍有差异的用例单独建组排查。
+
+---
+
+## 10. 阶段 1 进展
+
+### 10.1 文本栅格后端接口已抽出（2026-09-28，行为不变）
+
+新增 `src/text_raster.h` / `src/text_raster.cpp`：
+
+- `ITextRaster`：唯一原语 `renderMask(...)`（字形/描边 → 灰度掩码），口径与
+  Pillow `getmask2(text, "L", anchor=…, stroke_width=…, stroke_filled=…, start=…)` 对齐。
+- `createTextRaster(backend, err)` 工厂 + `defaultTextRasterBackend()`；
+  当前注册后端只有 `"freetype"`（`GlyphEngine` 实现，默认；`"pillow"` 为等价别名）。
+- 组装层 `drawText` / `blendMask` / `label_paint` / `rich_paint` 改为只依赖 `ITextRaster`，
+  与具体栅格库解耦。`render_node` 的 `RenderContext` 用 `std::unique_ptr<ITextRaster>`
+  经工厂创建；`RenderOptions` 新增 `textRasterBackend`（默认 `"freetype"`）。
+- CLI 新增 `--text-backend NAME`（未知后端明确报错，不做静默降级）。
+
+**验证（无回归）**：
+
+- 默认输出与重构前逐字节相同：`Bag/PanelBag.prefab`、`Public/WidgetItemTipContent13.prefab`
+  的 PNG MD5 与参考 `prefab_render.exe` 完全一致。
+- 30 例引擎基线子集指标与重构前**逐位相同**（可见并集 RGB MAE 均值
+  `2.213242659660971`，最大 `12.63170731707317`）。
+- `--text-backend nosuch` 返回 `ok=false` 与清晰错误。
+
+下一步即在此接口上接入 `"skia"` 后端（第 2 节方案 A/B），逐步收敛第 9.2 节的文本残差。

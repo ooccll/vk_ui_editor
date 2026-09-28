@@ -31,7 +31,7 @@ bool isSinglePlainCanvas(const RichLayout& layout);
 // 保留参数只为口径一致）；integerCanvas 对应 integer_canvas（渲染器的 native_canvas）。
 bool renderTextFragment(const std::string& text, const RichStyle& style,
                         const FontTables* tables, const RichPaintFont& font, double lineHeight,
-                        bool useCanvas, bool integerCanvas, GlyphEngine& engine, Image& out,
+                        bool useCanvas, bool integerCanvas, ITextRaster& engine, Image& out,
                         std::string& err);
 
 struct RichPaintInput {
@@ -50,7 +50,7 @@ struct RichPaintResult {
 
 // rich_text.paint_rich_text：整块 RichText 纹理 + (left, top)。
 // 返回 false 表示参考实现抛错（尺寸超限）或遇到不支持的路径，原因写入 err。
-bool paintRichText(const RichLayout& layout, const RichPaintInput& input, GlyphEngine& engine,
+bool paintRichText(const RichLayout& layout, const RichPaintInput& input, ITextRaster& engine,
                    RichPaintResult& out, std::string& err);
 
 } // namespace pr

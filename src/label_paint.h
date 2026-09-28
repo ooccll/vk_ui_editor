@@ -25,7 +25,7 @@ struct LabelPaintInput {
 
 // label_texture.paint_label：返回 false 表示参考实现返回 None（无行或宽高非正）。
 // 注意：90% 的实现细节都在这里，pixels 为 RGBA8888（非预乘），尺寸 = 画布尺寸。
-bool paintLabel(const LabelLayout& layout, const LabelPaintInput& input, GlyphEngine& engine,
+bool paintLabel(const LabelLayout& layout, const LabelPaintInput& input, ITextRaster& engine,
                 Image& out, std::string& err);
 
 } // namespace pr

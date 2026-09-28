@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <memory>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -232,7 +233,7 @@ struct RenderContext {
     Viewport viewport;
     RenderOptions options;
     RenderStats* stats = nullptr;
-    GlyphEngine engine;
+    std::unique_ptr<ITextRaster> raster;
     Node* currentNode = nullptr;   // 当前遍历节点（诊断归属用，随递归保存/恢复）
 
     // atlas_reader.render_sprite_frame 的调用口径（settings 来自组件数据 + 渲染层注入）
@@ -439,7 +440,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
         input.transparentStroke = context.options.probeTransparentStroke;
         Image surface;
         std::string paintError;
-        if (paintLabel(*layout, input, context.engine, surface, paintError)) {
+        if (paintLabel(*layout, input, (*context.raster), surface, paintError)) {
             Image placed;
             int px = 0, py = 0;
             if (transformSurface(surface, transformNodeOf(node), viewport, layout->left,
@@ -542,7 +543,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             }
             RichPaintResult painted;
             std::string richError;
-            if (!paintRichText(*layout, input, context.engine, painted, richError)) {
+            if (!paintRichText(*layout, input, (*context.raster), painted, richError)) {
                 if (richError.rfind("图片片段无法解析", 0) == 0) {
                     // 参考实现在 layout 阶段就会跳过解析不到的图片片段，这里视为同一事实
                     painted = RichPaintResult();
@@ -703,6 +704,8 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
     context.index = &index;
     context.atlas = &atlas;
     context.options = options;
+    context.raster = createTextRaster(options.textRasterBackend, err);
+    if (context.raster == nullptr) return false;
     context.stats = &stats;
     context.viewport.imgW = imageW;
     context.viewport.imgH = imageH;
@@ -757,6 +760,8 @@ bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
     context.index = &index;
     context.atlas = &atlas;
     context.options = probe;
+    context.raster = createTextRaster(probe.textRasterBackend, err);
+    if (context.raster == nullptr) return false;
     context.stats = nullptr;
     context.viewport.imgW = layerW;
     context.viewport.imgH = layerH;

@@ -11,7 +11,11 @@
 //     start = modf(line.x)（带符号小数）
 //
 // 已对拍验证：见 tests/glyph_probe/parity_text.py。
+//
+// 本文件的 GlyphEngine 是 ITextRaster 的 "freetype" 后端实现（默认）；
+// 后端接口见 text_raster.h。
 #include "raster_image.h"
+#include "text_raster.h"
 
 #include <cstdint>
 #include <string>
@@ -19,21 +23,11 @@
 
 namespace pr {
 
-// 文本掩码（Pillow getmask2 返回的 "L" 掩码与 offset）
-struct TextMask {
-    int width = 0;
-    int height = 0;
-    std::vector<uint8_t> pixels;   // width*height
-    int offsetX = 0;
-    int offsetY = 0;
-
-    bool empty() const { return width <= 0 || height <= 0 || pixels.empty(); }
-};
-
-class GlyphEngine {
+// Pillow 同口径的文本栅格后端。
+class GlyphEngine : public ITextRaster {
 public:
     GlyphEngine();
-    ~GlyphEngine();
+    ~GlyphEngine() override;
     GlyphEngine(const GlyphEngine&) = delete;
     GlyphEngine& operator=(const GlyphEngine&) = delete;
 
@@ -42,7 +36,7 @@ public:
     bool renderMask(const std::string& fontPath, int faceIndex, double size,
                     const std::string& text, const std::string& anchor, double strokeWidth,
                     bool strokeFilled, double startX, double startY, TextMask& out,
-                    std::string& err);
+                    std::string& err) override;
 
 private:
     struct Impl;
@@ -60,9 +54,10 @@ struct TextPaint {
     uint8_t strokeFill[4] = {0, 0, 0, 255};
 };
 
-// 把文本画到 RGBA 图像上（xy 为浮点坐标；内部按 Pillow 的取整与 start 处理）
+// 把文本画到 RGBA 图像上（xy 为浮点坐标；内部按 Pillow 的取整与 start 处理）。
+// 只依赖 ITextRaster 接口，与具体后端无关。
 bool drawText(Image& image, double x, double y, const std::string& text,
-              const TextPaint& paint, GlyphEngine& engine, std::string& err);
+              const TextPaint& paint, ITextRaster& engine, std::string& err);
 
 // Pillow `ImagingFill2`/`fill_mask_L`：把单通道掩码按 ink 混入 RGBA 图像
 void blendMask(Image& image, int x, int y, const TextMask& mask, const uint8_t ink[4]);

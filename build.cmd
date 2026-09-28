@@ -37,7 +37,7 @@ zig c++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra ^
     src\diagnostics.cpp src\sha256.cpp src\result_envelope.cpp src\query_request.cpp src\layout_trace.cpp ^
     src\state_compare.cpp src\asset_index.cpp src\font_tables.cpp src\font_resolve.cpp ^
     src\text_common.cpp src\text_label.cpp src\text_rich.cpp src\html_parser.cpp ^
-    src\text_prepare.cpp src\math_match.cpp src\render_node.cpp src\raster_image.cpp src\raster_filter.cpp src\glyph_raster.cpp src\sprite_frame.cpp src\label_layout.cpp src\label_paint.cpp src\rich_paint.cpp src\draw_primitive.cpp src\bmfont.cpp ^
+    src\text_prepare.cpp src\math_match.cpp src\render_node.cpp src\raster_image.cpp src\raster_filter.cpp src\glyph_raster.cpp src\text_raster.cpp src\sprite_frame.cpp src\label_layout.cpp src\label_paint.cpp src\rich_paint.cpp src\draw_primitive.cpp src\bmfont.cpp ^
     src\util.cpp src\prefab_model.cpp ^
     -Lbuild -lfreetype ^
     -o prefab_preview_c++.exe

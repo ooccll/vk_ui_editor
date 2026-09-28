@@ -7,7 +7,7 @@
 // 调用方若请求这些能力会收到明确报错，不做静默近似。
 #include "asset_index.h"
 #include "diagnostics.h"
-#include "glyph_raster.h"
+#include "text_raster.h"
 #include "prefab_tree.h"
 #include "sprite_frame.h"
 #include "text_prepare.h"
@@ -21,6 +21,8 @@ struct RenderOptions {
     bool showBackground = false;   // false → 透明底（对应参考实现的 show_background=False）
     bool showText = true;
     bool sprites = true;
+    // 文本栅格后端名（见 text_raster.h）。默认 "freetype"，与既有输出一致。
+    std::string textRasterBackend = "freetype";
     // F07/F08 采集用：只画节点自身的某一层——不画子节点、不施加自身 Mask、不做视口裁剪。
     // 默认全 false，整图渲染行为不变。
     bool probeSelfImageOnly = false;       // 只图片层

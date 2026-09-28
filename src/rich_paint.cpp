@@ -35,7 +35,7 @@ bool isSinglePlainCanvas(const RichLayout& layout) {
 
 bool renderTextFragment(const std::string& text, const RichStyle& style,
                         const FontTables* tables, const RichPaintFont& font, double lineHeight,
-                        bool useCanvas, bool integerCanvas, GlyphEngine& engine, Image& out,
+                        bool useCanvas, bool integerCanvas, ITextRaster& engine, Image& out,
                         std::string& err) {
     (void)useCanvas;   // 禁用 Skia 时两路都落到 Pillow 回退，不影响像素
     if (tables == nullptr) {
@@ -101,7 +101,7 @@ bool renderTextFragment(const std::string& text, const RichStyle& style,
     return true;
 }
 
-bool paintRichText(const RichLayout& layout, const RichPaintInput& input, GlyphEngine& engine,
+bool paintRichText(const RichLayout& layout, const RichPaintInput& input, ITextRaster& engine,
                    RichPaintResult& out, std::string& err) {
     out = RichPaintResult();
     const bool nativeCanvas = input.nativeCanvas && isSinglePlainCanvas(layout);
