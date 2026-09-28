@@ -25,3 +25,4 @@ int cmdLua(const Args& a);
 int cmdDynamic(const Args& a);
 int cmdRuns(const Args& a);
 int cmdSig(const Args& a);
+int cmdManifest(const Args& a);

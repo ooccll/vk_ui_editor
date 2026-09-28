@@ -327,8 +327,9 @@ python tests/engine_baseline.py ^
 
 ### 11.6 slice_exporter 移植（进行中，2026-09-28）
 
-已完成**富文本 runs 解析**与**像素去重签名（SHA-1）**两个片段：
-`src/rich_text_runs.{h,cpp}` + `src/sha1.{h,cpp}` + `runs`/`sig` 子命令；
-对拍 22 合成 + 400 语料 RichText 组件、150 例 SHA-1 边界，**全部 0 失败**。
-剩余子系统（manifest v2 组装、PowerShell 字体显示名、精灵/九宫格切片、合成图、
+已完成**富文本 runs 解析**、**像素去重签名（SHA-1）**与 **manifest 骨架字段**三个片段：
+`src/rich_text_runs.{h,cpp}` / `src/sha1.{h,cpp}` / `src/slice_manifest.{h,cpp}` +
+`runs`/`sig`/`manifest` 子命令；对拍 22 合成 + 400 语料 RichText 组件、150 例 SHA-1 边界、
+40 个 prefab 骨架，**全部 0 失败**。
+剩余子系统（manifest 的文本/精灵字段、PowerShell 字体显示名、精灵/九宫格切片、合成图、
 stale 清理、单节点导出）与明示边界见 `doc/STAGE2_slice_exporter.md`。

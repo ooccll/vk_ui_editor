@@ -38,7 +38,7 @@ zig c++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra ^
     src\state_compare.cpp src\asset_index.cpp src\font_tables.cpp src\font_resolve.cpp ^
     src\text_common.cpp src\text_label.cpp src\text_rich.cpp src\html_parser.cpp ^
     src\text_prepare.cpp src\math_match.cpp src\render_node.cpp src\raster_image.cpp src\raster_filter.cpp src\glyph_raster.cpp src\text_raster.cpp src\text_raster_skia.cpp src\sprite_frame.cpp src\label_layout.cpp src\label_paint.cpp src\rich_paint.cpp src\draw_primitive.cpp src\bmfont.cpp ^
-    src\util.cpp src\prefab_model.cpp src\search_index.cpp src\commands_search.cpp src\prefab_id_resolver.cpp src\commands_resolve.cpp src\lua_analyzer.cpp src\commands_lua.cpp src\dynamic_widgets.cpp src\commands_dynamic.cpp src\rich_text_runs.cpp src\commands_runs.cpp src\sha1.cpp src\commands_sig.cpp ^
+    src\util.cpp src\prefab_model.cpp src\search_index.cpp src\commands_search.cpp src\prefab_id_resolver.cpp src\commands_resolve.cpp src\lua_analyzer.cpp src\commands_lua.cpp src\dynamic_widgets.cpp src\commands_dynamic.cpp src\rich_text_runs.cpp src\commands_runs.cpp src\sha1.cpp src\commands_sig.cpp src\slice_manifest.cpp src\commands_manifest.cpp ^
     -Lbuild -lfreetype ^
     -o prefab_preview_c++.exe
 if errorlevel 1 (

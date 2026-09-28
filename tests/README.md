@@ -164,3 +164,14 @@ python tests/sig_parity.py --exe prefab_preview_c++.exe
 
 比较 C++ `sig` 与 `hashlib.sha1("{w}x{h}|" + RGBA)`；覆盖 SHA-1 分组填充边界
 （消息长度 54/55/56/57/63/64/65/118/119/120/121/127/128/129）与前缀位数组合。
+
+## slice_skeleton_parity.py — 切片 manifest 骨架对拍（阶段 2，slice_exporter 片段）
+
+```cmd
+python tests/slice_skeleton_parity.py --exe prefab_preview_c++.exe ^
+  --prefab-root G:/HD/.../assets/Prefab [--limit 40]
+```
+
+比较 C++ `manifest` 与 Python `slice_exporter._collect_node_info` 的骨架字段
+（id/kind/bounds/placement/transform/pathIndices/有效可见性与不透明度/components，
+递归逐字段）；文本、精灵与导出相关字段不在比较范围内。

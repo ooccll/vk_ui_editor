@@ -44,13 +44,41 @@ prefab_render sig --rgba 原始RGBA.bin --width W --height H
 对拍工具 `tests/sig_parity.py`：覆盖 SHA-1 分组填充边界（消息长度 54/55/56/57/63/64/65/
 118/119/120/121/127/128/129）与前缀位数组合，**150 例全部一致**。
 
-## 3. 剩余子系统（尚未开始）
+## 3. 已完成：manifest 骨架字段
+
+`_collect_node_info` 中不依赖文本/精灵导出的部分已移植为 `src/slice_manifest.{h,cpp}` +
+`manifest` 子命令：
+
+```cmd
+prefab_render manifest <prefab> [--canvas-w N] [--canvas-h N]
+```
+
+覆盖：`id` / `name` / `type`（group/layer）/ `kind` / `visible` / `active` /
+`effectiveVisible` / `opacity` / `effectiveOpacity` / `blendMode` / `bounds` /
+`boundsNoEffects` / `pathIndices` / `stackIndexTopFirst` / `itemIndex` / `allLocked` /
+`transform` / `placement` / `components`，以及递归的 `children` 结构。
+
+要点：
+
+- 与切片导出一致，布局用 `cocos_canvas=False`（`prepare_prefab_layout(root, w, h)` 默认值）。
+- `round(x, n)` 用「正确舍入到 n 位小数」（`snprintf %.nf`），与 Python 的 `round` 一致；
+  `transform` 的 scale/anchor 取 4 位，其余取 3 位。
+- `kind` 判定顺序：`sprite`（enabled）→ `richtext`（**不**按 enabled）→ `label`（enabled）
+  → `button` → `toggle` → `scrollview` → `children` 非空 → `group` → `node`。
+- `type`：有子节点且无 sprite/label/richtext 才是 `group`，否则 `layer`。
+- `effectiveOpacity` 沿父链相乘；`effectiveVisible` 需 `> 0.5`。
+
+对拍工具 `tests/slice_skeleton_parity.py`：比较 Python `_collect_node_info` 的骨架字段
+（递归逐字段），**40 个 prefab 全部一致**。
+
+## 4. 剩余子系统（尚未开始）
 
 `slice_exporter` 的其余部分，按依赖顺序：
 
-1. **manifest v2 组装**（`_collect_node_info` + `_bounds/_placement/_transform_to_manifest`、
-   `_detect_node_kind`、`_collect_label_text_info` / `_collect_rich_text_info` /
-   `_collect_sprite_info` / `_collect_outline_info` / `_collect_shadow_info`）。
+1. **manifest v2 组装**（`_collect_node_info` 的文本/精灵部分 +
+   `_collect_label_text_info` / `_collect_rich_text_info` / `_collect_sprite_info` /
+   `_collect_outline_info` / `_collect_shadow_info`）。**[骨架字段已完成]** 见第 3 节；
+   文本与精灵字段待做。
 2. **字体显示名**（`_resolve_font_display_names`）：参考实现调用
    **PowerShell + WPF GlyphTypeface** 读取 `englishName`/`localizedName`；C++ 需以
    `CreateProcess` 调同等命令（或读 TTF name 表，但结果可能不同），按字体路径缓存。

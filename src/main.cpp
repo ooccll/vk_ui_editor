@@ -67,6 +67,9 @@ subcommands:
           {raw, style} 列表，输出 runs 与未实现的命名实体（不静默）。
   sig     --rgba 原始RGBA.bin --width W --height H [--pretty]
           RGBA 去重签名（对应 slice_exporter._rgba_signature）。
+  manifest <prefab> [--canvas-w N] [--canvas-h N] [--out 结果.json] [--pretty]
+          切片 manifest 的骨架字段（对应 slice_exporter._collect_node_info 中不依赖
+          文本/精灵导出的部分）：id/kind/bounds/placement/transform/pathIndices 等。
 
 通用选项:
   --pretty        输出格式化 JSON
@@ -127,6 +130,7 @@ int main(int argc, char** argv) {
         else if (cmd == "dynamic") rc = cmdDynamic(a);
         else if (cmd == "runs")    rc = cmdRuns(a);
         else if (cmd == "sig")     rc = cmdSig(a);
+        else if (cmd == "manifest") rc = cmdManifest(a);
         else if (cmd == "help" || cmd == "--help" || cmd == "-h") { fputs(USAGE, stdout); rc = 0; }
         else { printErr("未知子命令: " + cmd + "（--help 查看用法）"); rc = 2; }
     } catch (const std::exception& e) {
