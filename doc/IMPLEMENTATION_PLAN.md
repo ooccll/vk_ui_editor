@@ -360,5 +360,16 @@ python tests/engine_baseline.py ^
 - 明示边界：写剪贴板需 Cocos 样本格式，无样本时明确报错（与参考实现同语义）；
   gb18030 文本解码以 CP936 近似（仅影响非 Cocos 剪贴板的预览文本）。
 
-阶段 2 剩余：`screenshot_search` 的视觉/文字打分与 OCR（属阶段 2/3；OCR 需要
-MSVC + C++/WinRT，本环境无 MSVC，见第 3.2 节）。
+### 11.9 screenshot_search 的 OCR 移植完成（2026-09-28）
+
+`screenshot_search.extract_ocr_text` → `src/ocr.{h,cpp}` + `ocr` 子命令，见
+`doc/STAGE2_screenshot_ocr.md`。
+
+- 实现路径：参考实现经 Python `winrt` 投影调用 `Windows.Media.Ocr`；本实现改由
+  PowerShell 调用**同一 WinRT OCR 引擎**（无需 MSVC / C++/WinRT），子进程封装抽到
+  `src/win_process.{h,cpp}`（`font_names` 一并复用）。
+- 对拍（`tests/ocr_parity.py`）：8 张渲染图（7 张有文字），**0 失败**。
+- 明示边界：需要 Windows 10+ 与 OCR 语言包（失败时输出 `ocrError`）；输入须为 PNG。
+
+阶段 2 剩余：`screenshot_search` 的视觉/文字打分主体（内容裁剪、bHASH/dHASH、特征量化、
+cosine/hamming 相似度、结构推断与排序），需逐条对齐 numpy/PIL 数值口径，属单独一轮。

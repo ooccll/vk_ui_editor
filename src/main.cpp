@@ -88,6 +88,9 @@ subcommands:
           Cocos 节点剪贴板桥（对应 cocos_clipboard.py）：--formats 列出当前剪贴板格式；
           --payload 输出可粘贴进 Cocos 的节点子树对象；--bridge 写入桥接 payload；
           --copy 用当前剪贴板里的 Cocos 样本格式写回（无样本时明确报错）。
+  ocr     <图片.png> [--out 结果.json] [--pretty]
+          截图文字识别（对应 screenshot_search.extract_ocr_text）：经 PowerShell 调用
+          Windows.Media.Ocr（与参考实现的 Python winrt 投影同一引擎），返回归一化文本。
 
 通用选项:
   --pretty        输出格式化 JSON
@@ -153,6 +156,7 @@ int main(int argc, char** argv) {
         else if (cmd == "export") rc = cmdExport(a);
         else if (cmd == "node-export") rc = cmdNodeExport(a);
         else if (cmd == "clipboard") rc = cmdClipboard(a);
+        else if (cmd == "ocr") rc = cmdOcr(a);
         else if (cmd == "help" || cmd == "--help" || cmd == "-h") { fputs(USAGE, stdout); rc = 0; }
         else { printErr("未知子命令: " + cmd + "（--help 查看用法）"); rc = 2; }
     } catch (const std::exception& e) {

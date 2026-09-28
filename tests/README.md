@@ -236,6 +236,19 @@ python tests/cocos_clipboard_parity.py --exe prefab_preview_c++.exe ^
 
 规模（2026-09-28）：30 个 prefab、115 个节点 + 5 个合成样本，0 失败。
 
+## ocr_parity.py — 截图 OCR 对拍（阶段 2，screenshot_search）
+
+```cmd
+python tests/ocr_parity.py --exe prefab_preview_c++.exe ^
+  --prefab-root G:/HD/.../assets/Prefab [--limit 8]
+```
+
+先用 C++ `render` 生成 PNG，再比较 Python `screenshot_search.extract_ocr_text` 与 C++
+`ocr` 的文本（均为 `_normalize_spaces` 之后）。两侧走同一 Windows WinRT OCR 引擎
+（Python 经 `winrt` 投影、C++ 经 PowerShell），无 OCR 语言包时脚本会跳过并说明。
+
+规模（2026-09-28）：8 张渲染图（7 张有文字），0 失败。
+
 ## fontinfo_parity.py — 文本组件字体信息对拍（阶段 2，slice_exporter 片段）
 
 ```cmd

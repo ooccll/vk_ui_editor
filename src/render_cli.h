@@ -30,3 +30,4 @@ int cmdFontInfo(const Args& a);
 int cmdExport(const Args& a);
 int cmdNodeExport(const Args& a);
 int cmdClipboard(const Args& a);
+int cmdOcr(const Args& a);
