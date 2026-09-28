@@ -66,6 +66,31 @@ struct Api {
     std::string error;
 };
 
+// 文本掩码 gamma：引擎的文本抗锯齿可能带 gamma 校正，可用环境变量做 A/B
+// （1.0 = 不校正，保持与 skia_worker.py 一致）。
+double maskGammaFromEnv() {
+    char buf[32];
+    const DWORD n = GetEnvironmentVariableA("PREFAB_PREVIEW_SKIA_GAMMA", buf, 32);
+    if (n == 0 || n >= 32) return 1.0;
+    try {
+        const double value = std::stod(std::string(buf, n));
+        return value > 0.0 ? value : 1.0;
+    } catch (...) {
+        return 1.0;
+    }
+}
+
+sk_font_hinting_t hintingFromEnv() {
+    char buf[32];
+    const DWORD n = GetEnvironmentVariableA("PREFAB_PREVIEW_SKIA_HINTING", buf, 32);
+    if (n == 0) return NORMAL_SK_FONT_HINTING;
+    const std::string value(buf, n);
+    if (value == "none") return NONE_SK_FONT_HINTING;
+    if (value == "slight") return SLIGHT_SK_FONT_HINTING;
+    if (value == "full") return FULL_SK_FONT_HINTING;
+    return NORMAL_SK_FONT_HINTING;
+}
+
 std::string toUtf8(const std::wstring& wide) {
     if (wide.empty()) return std::string();
     const int size = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()),
@@ -185,7 +210,8 @@ public:
         }
         api_->font_set_subpixel(font, true);
         api_->font_set_edging(font, ANTIALIAS_SK_FONT_EDGING);
-        api_->font_set_hinting(font, NORMAL_SK_FONT_HINTING);
+        // hinting 可用环境变量覆盖，便于对引擎做 A/B（默认与 skia_worker.py 一致）
+        api_->font_set_hinting(font, hintingFromEnv());
 
         const int count = api_->font_text_to_glyphs(font, text.data(), text.size(),
                                                     UTF8_SK_TEXT_ENCODING, nullptr, 0);
@@ -283,7 +309,16 @@ public:
         out.offsetX = offsetX;
         out.offsetY = offsetY;
         out.pixels.resize(static_cast<size_t>(maskW) * maskH);
-        for (size_t i = 0; i < out.pixels.size(); i++) out.pixels[i] = rgba[i * 4 + 3];
+        const double gamma = maskGammaFromEnv();
+        for (size_t i = 0; i < out.pixels.size(); i++) {
+            const uint8_t a = rgba[i * 4 + 3];
+            if (gamma == 1.0 || a == 0 || a == 255) {
+                out.pixels[i] = a;
+            } else {
+                const double v = std::pow(static_cast<double>(a) / 255.0, gamma) * 255.0;
+                out.pixels[i] = static_cast<uint8_t>(std::min(255.0, std::max(0.0, v + 0.5)));
+            }
+        }
         return true;
     }
 
