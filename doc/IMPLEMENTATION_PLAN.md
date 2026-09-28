@@ -278,3 +278,17 @@ python tests/engine_baseline.py ^
 
 阶段 2 剩余：`prefab_id_resolver`、`lua_analyzer`、`slice_exporter`、`cocos_clipboard`
 （以及 `screenshot_search` 中的 OCR，属阶段 2/3）。
+
+### 11.2 prefab_id_resolver 移植完成（2026-09-28）
+
+`prefab_id_resolver.py` → `src/prefab_id_resolver.{h,cpp}` + `resolve` 子命令，见
+`doc/STAGE2_prefab_id_resolver.md`。
+
+- 新增 CLI：`resolve` 的 `--name` / `--all`；`--client-mui` 可由 `--prefab-root` 自动推导。
+- 对拍（`tests/prefab_id_parity.py`）：name→id 1782、id→info 1786、resolve 1782 条路径，
+  **全部一致**。
+- 关键取证：basename 回退对遍历顺序敏感（`WidgetAcupointTip` 重名），C++ 改用
+  `os.walk` 等价的「先文件后子目录」顺序后与 Python 完全一致。
+
+阶段 2 剩余：`lua_analyzer`（含 `core._inject_dynamic_widgets`）、`slice_exporter`、
+`cocos_clipboard`（以及 `screenshot_search` 中的 OCR，属阶段 2/3）。

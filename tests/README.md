@@ -93,3 +93,15 @@ python tests/index_build_parity.py --exe prefab_preview_c++.exe ^
 先调用 `search --build-index` 生成 C++ 索引，再以 Python 现场分析
 （含 `_build_sprite_aliases_by_uuid` 与 `load_tab_descriptions`）逐字段比较
 （`sprite_refs`、`tab_descs` 全覆盖）。两边都读当前语料库，天然规避索引历史漂移。
+
+## prefab_id_parity.py — PrefabID 名解析 Python↔C++ 对拍（阶段 2）
+
+```cmd
+python tests/prefab_id_parity.py --exe prefab_preview_c++.exe ^
+  --client-mui G:/HD/sword3-products/client/mui ^
+  --prefab-root G:/HD/.../assets/Prefab [--export 输出.json]
+```
+
+比较 `PREFAB_ID.lua` / `UIPrefabTab.lua` 解析出的 `name→id`、`id→info` 两张映射表，
+以及每个名字 `resolve_prefab_name` 的路径（按 `normpath` 比较）。
+`--export` 另存 C++ `resolve --all` 的完整输出，便于取证。

@@ -31,6 +31,7 @@ static bool isFlagOption(const std::string& key) {
     return key == "help" || key == "pretty" || key == "force" || key == "no-sync"
         || key == "allow-duplicate" || key == "allow-unknown" || key == "with-children"
         || key == "build-index"
+        || key == "all"
         || key == "resolve";
 }
 

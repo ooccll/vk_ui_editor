@@ -44,6 +44,10 @@ subcommands:
   search  --build-index --prefab-root R --out 索引.json [--pretty]
           全量构建 schema v9 索引（对应 Python build_search_index：扫描 sprite 别名与
           MUI tab 描述）。
+  resolve --client-mui R --prefab-root P [--name N]... [--all] [--out 结果.json] [--pretty]
+          PrefabID 名 → .prefab 路径（对应 prefab_id_resolver.py）。--all 导出两张映射表
+          （names/infos）供对拍；--client-mui 缺省时可由 --prefab-root 自动推导，
+          也可用环境变量 PREFAB_CLIENT_MUI 指定。
 
 通用选项:
   --pretty        输出格式化 JSON
@@ -99,6 +103,7 @@ int main(int argc, char** argv) {
         else if (cmd == "render")  rc = cmdRender(a);
         else if (cmd == "query")   rc = cmdQuery(a);
         else if (cmd == "search")  rc = cmdSearch(a);
+        else if (cmd == "resolve") rc = cmdResolve(a);
         else if (cmd == "help" || cmd == "--help" || cmd == "-h") { fputs(USAGE, stdout); rc = 0; }
         else { printErr("未知子命令: " + cmd + "（--help 查看用法）"); rc = 2; }
     } catch (const std::exception& e) {
