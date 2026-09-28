@@ -249,6 +249,19 @@ python tests/ocr_parity.py --exe prefab_preview_c++.exe ^
 
 规模（2026-09-28）：8 张渲染图（7 张有文字），0 失败。
 
+## imsearch_text_parity.py — 截图搜图文本侧对拍（阶段 2，screenshot_search）
+
+```cmd
+python tests/imsearch_text_parity.py --exe prefab_preview_c++.exe [--index 索引.json]
+```
+
+比较 C++ `imsearch` 与 Python `screenshot_search` 的 `_build_ocr_signature`、逐 item 的
+`_score_text_signature_against_item`、`_collect_text_score_map`、`_make_structure_terms`。
+`score` 严格相等；`reasons` 按多重集比较且不截断（Python set 迭代顺序不可对齐，沿用
+`search_parity` 口径）。
+
+规模（2026-09-28）：签名 50 项、打分 9 组、structure-terms 3 组，0 失败。
+
 ## fontinfo_parity.py — 文本组件字体信息对拍（阶段 2，slice_exporter 片段）
 
 ```cmd

@@ -44,6 +44,10 @@ static bool isFlagOption(const std::string& key) {
         || key == "bridge"
         || key == "copy"
         || key == "encode-sample"
+        || key == "ocr-signature"
+        || key == "text-scores"
+        || key == "query-scores"
+        || key == "structure-terms"
         || key == "resolve";
 }
 

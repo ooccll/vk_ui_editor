@@ -14,6 +14,14 @@ constexpr int kSearchIndexVersion = 9;
 // Python str.lower() 的 ASCII 等价实现（本项目语料为 ASCII + CJK，CJK 不受 lower 影响）
 std::string asciiLower(const std::string& s);
 
+// 对应 search_index._tokenize（驼峰切分 → 分隔符替换 → 取词并 lower），供
+// screenshot_search 的文本打分复用。
+std::vector<std::string> tokenizeText(const std::string& text);
+
+// 对应 search_index._score_query_against_item（返回 score 与诊断理由）
+std::pair<int, std::vector<std::string>> scoreQueryAgainstItemResult(const std::string& query,
+                                                                     const ordered_json& item);
+
 // 载入 schema v9 索引；版本不符/文件损坏返回 false 并填 err（对应 load_search_index）
 bool loadSearchIndex(const fs::path& path, ordered_json& out, std::string& err);
 

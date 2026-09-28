@@ -91,6 +91,11 @@ subcommands:
   ocr     <图片.png> [--out 结果.json] [--pretty]
           截图文字识别（对应 screenshot_search.extract_ocr_text）：经 PowerShell 调用
           Windows.Media.Ocr（与参考实现的 Python winrt 投影同一引擎），返回归一化文本。
+  imsearch (--ocr-signature | --text-scores | --query-scores | --structure-terms) [选项]
+          截图搜图的文本侧（对应 screenshot_search 的 OCR 文本特征与打分）：
+          --ocr-signature 由 OCR 文本/图片生成签名；--text-scores 按签名给索引条目打分；
+          --query-scores 对应 _collect_text_score_map；--structure-terms 对应
+          _make_structure_terms。图像特征与结构推断尚未移植。
 
 通用选项:
   --pretty        输出格式化 JSON
@@ -157,6 +162,7 @@ int main(int argc, char** argv) {
         else if (cmd == "node-export") rc = cmdNodeExport(a);
         else if (cmd == "clipboard") rc = cmdClipboard(a);
         else if (cmd == "ocr") rc = cmdOcr(a);
+        else if (cmd == "imsearch") rc = cmdImSearch(a);
         else if (cmd == "help" || cmd == "--help" || cmd == "-h") { fputs(USAGE, stdout); rc = 0; }
         else { printErr("未知子命令: " + cmd + "（--help 查看用法）"); rc = 2; }
     } catch (const std::exception& e) {

@@ -371,5 +371,16 @@ python tests/engine_baseline.py ^
 - 对拍（`tests/ocr_parity.py`）：8 张渲染图（7 张有文字），**0 失败**。
 - 明示边界：需要 Windows 10+ 与 OCR 语言包（失败时输出 `ocrError`）；输入须为 PNG。
 
-阶段 2 剩余：`screenshot_search` 的视觉/文字打分主体（内容裁剪、bHASH/dHASH、特征量化、
-cosine/hamming 相似度、结构推断与排序），需逐条对齐 numpy/PIL 数值口径，属单独一轮。
+### 11.10 screenshot_search 的文本侧移植完成（2026-09-28）
+
+`_build_ocr_signature` / `_score_text_signature_against_item` / `_collect_text_score_map`
+及其纯字符串工具 → `src/screenshot_text.{h,cpp}` + `imsearch` 子命令，见
+`doc/STAGE2_screenshot_text.md`。
+
+- 复用 `search_index`（新增 `tokenizeText` / `scoreQueryAgainstItemResult` 包装）。
+- 对拍（`tests/imsearch_text_parity.py`）：签名 50 项、打分 9 组、structure-terms 3 组，
+  **0 失败**；`reasons` 按多重集比较且不截断（沿用 search_index 的 set 顺序口径）。
+
+阶段 2 剩余：`screenshot_search` 的**图像特征与结构推断**（内容裁剪、bHASH/dHASH、特征
+量化、cosine/hamming、结构签名与候选排序、总入口 `search_prefabs_by_image`），需逐条对齐
+numpy/PIL 数值口径，属单独一轮。

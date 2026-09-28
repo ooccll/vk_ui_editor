@@ -31,3 +31,4 @@ int cmdExport(const Args& a);
 int cmdNodeExport(const Args& a);
 int cmdClipboard(const Args& a);
 int cmdOcr(const Args& a);
+int cmdImSearch(const Args& a);

@@ -934,6 +934,13 @@ bool loadSearchIndex(const fs::path& path, ordered_json& out, std::string& err) 
     return true;
 }
 
+std::vector<std::string> tokenizeText(const std::string& text) { return tokenize(text); }
+
+std::pair<int, std::vector<std::string>> scoreQueryAgainstItemResult(const std::string& query,
+                                                                     const ordered_json& item) {
+    return scoreQueryAgainstItem(query, item);
+}
+
 std::vector<ordered_json> searchPrefabs(const ordered_json& index, const std::string& query, int limit) {
     struct Entry { int score; std::string bucket; std::string relPath; ordered_json result; };
     std::vector<Entry> entries;
