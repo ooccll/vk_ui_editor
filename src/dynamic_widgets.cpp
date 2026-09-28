@@ -1,0 +1,291 @@
+// dynamic_widgets.cpp — 对应参考实现的 core._inject_dynamic_widgets / _recursive /
+// _dynamic_child_exists / _ensure_dynamic_widget_ids / _collect_dynamic_widget_records /
+// _iter_dynamic_widget_entries。
+#include "dynamic_widgets.h"
+
+#include "asset_index.h"
+#include "json_util.h"
+#include "layout_world.h"
+#include "lua_analyzer.h"
+#include "pipeline.h"
+#include "prefab_id_resolver.h"
+#include "text_prepare.h"
+
+#include <deque>
+
+namespace pr {
+namespace {
+
+// 对应 core._iter_dynamic_widget_entries 的遍历顺序：
+// 先压入（逆序的）真实子节点，再追加动态子节点——动态子树因此在真实子节点之前被访问。
+void iterateDynamicEntries(Node* root,
+                           const std::function<void(Node*, DynamicChild&)>& fn) {
+    std::vector<Node*> stack{root};
+    while (!stack.empty()) {
+        Node* node = stack.back();
+        stack.pop_back();
+        for (auto it = node->children.rbegin(); it != node->children.rend(); ++it) stack.push_back(*it);
+        for (DynamicChild& dc : node->dynamicChildren) {
+            fn(node, dc);
+            if (dc.node != nullptr) stack.push_back(dc.node);
+        }
+    }
+}
+
+// 对应 core._dynamic_widget_id_part
+std::string dynamicWidgetIdPart(const std::string& value) {
+    std::string cleaned;
+    for (unsigned char c : value) {
+        const bool keep = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                          || c == '.' || c == '_' || c == '-' || c >= 0x80;
+        cleaned.push_back(keep ? static_cast<char>(c) : '_');
+    }
+    size_t b = 0, e = cleaned.size();
+    while (b < e && cleaned[b] == '_') b++;
+    while (e > b && cleaned[e - 1] == '_') e--;
+    const std::string stripped = cleaned.substr(b, e - b);
+    return stripped.empty() ? "widget" : stripped;
+}
+
+// 对应 core._ensure_dynamic_widget_ids
+void ensureDynamicWidgetIds(Node* root) {
+    std::map<std::string, int> seen;
+    int ordinal = 0;
+    iterateDynamicEntries(root, [&](Node* host, DynamicChild& dw) {
+        ordinal++;
+        const std::string name = dw.name;
+        const int lineNumber = dw.lineNumber;
+        const std::string baseId = "dynamic:" + dynamicWidgetIdPart(std::to_string(host->idx)) + ":"
+                                   + dynamicWidgetIdPart(name) + ":"
+                                   + std::to_string(lineNumber != 0 ? lineNumber : ordinal);
+        const int duplicateCount = seen[baseId]++;
+        dw.id = duplicateCount == 0 ? baseId : baseId + ":" + std::to_string(duplicateCount + 1);
+        if (dw.hostNodeId.empty()) dw.hostNodeId = std::to_string(host->idx);
+        if (dw.hostNodeName.empty()) dw.hostNodeName = host->name;
+    });
+}
+
+// 对应 core._dynamic_child_exists
+bool dynamicChildExists(Node* parentNode, const std::string& prefabName, bool isConditional,
+                        const std::string& source, int lineNumber) {
+    for (DynamicChild& dc : parentNode->dynamicChildren) {
+        if (dc.name != prefabName) continue;
+        if (dc.source != source) continue;
+        if (dc.lineNumber != lineNumber) continue;
+        if (dc.conditional && !isConditional) dc.conditional = false;
+        return true;
+    }
+    return false;
+}
+
+// 对应 core._analysis_context_key（仅用于 visited 去重身份，不参与输出）
+std::string analysisContextKey(const std::vector<LuaScriptCall>* callContexts) {
+    if (callContexts == nullptr || callContexts->empty()) return "";
+    std::string key;
+    for (const LuaScriptCall& ctx : *callContexts) {
+        key += ctx.targetVar + "\x1f" + ctx.methodName + "\x1f";
+        for (const auto& kv : ctx.prefabArgs) {
+            key += std::to_string(kv.first) + "=";
+            for (const std::string& n : kv.second) key += n + ",";
+            key += ";";
+        }
+        key += "\x1e";
+    }
+    return key;
+}
+
+struct InjectContext {
+    ProjectPaths paths;
+    bool showConditional = true;
+    const std::function<void(const std::string&)>* log = nullptr;
+    PrefabTree* holder = nullptr;
+    std::set<std::tuple<const Node*, std::string, std::string>> visited;
+
+    void report(const std::string& message) const {
+        if (log != nullptr && *log) (*log)(message);
+    }
+};
+
+void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>* callContexts);
+
+void injectRecursive(Node* root, InjectContext& ctx) {
+    std::vector<Node*> stack{root};
+    while (!stack.empty()) {
+        Node* node = stack.back();
+        stack.pop_back();
+        injectOne(node, ctx, nullptr);
+        for (auto it = node->children.rbegin(); it != node->children.rend(); ++it) stack.push_back(*it);
+    }
+}
+
+void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>* callContexts) {
+    Comp* lb = scope->getComponent("cc.LuaBind");
+    if (lb == nullptr) return;
+    const std::string scriptPath = strOr(member(lb->json(), "scriptPath"), "");
+    if (scriptPath.empty()) return;
+
+    const fs::path luaPath = resolveLuaPath(scriptPath, u8path(ctx.paths.clientMui));
+    std::error_code ec;
+    if (!fs::exists(luaPath, ec)) {
+        ctx.report("  [lua] Script not found: " + luaPath.u8string());
+        return;
+    }
+
+    const auto analysisKey = std::make_tuple(static_cast<const Node*>(scope), luaPath.u8string(),
+                                             analysisContextKey(callContexts));
+    if (!ctx.visited.insert(analysisKey).second) return;
+
+    const LuaAnalysis analysis = analyzeLuaFileDetailed(luaPath, callContexts);
+    if (analysis.widgets.empty() && analysis.childCalls.empty()) return;
+
+    if (!analysis.widgets.empty()) {
+        const std::string suffix = (callContexts != nullptr) ? " with context" : "";
+        ctx.report("  [lua] Found " + std::to_string(analysis.widgets.size()) + " dynamic widget(s) in "
+                   + luaPath.filename().u8string() + suffix);
+    }
+
+    for (const DynamicWidget& dw : analysis.widgets) {
+        const std::string tag = dw.isConditional ? " [conditional]" : "";
+        if (dw.isConditional && !ctx.showConditional) {
+            ctx.report("    - " + dw.prefabName + tag + " -> skipped");
+            continue;
+        }
+        const auto prefabPath = globalPrefabIdResolver().resolvePrefabName(dw.prefabName,
+                                                                          u8path(ctx.paths.prefabRoot));
+        if (!prefabPath) {
+            ctx.report("    - " + dw.prefabName + tag + " -> [prefab not found]");
+            continue;
+        }
+        Node* parentNode = findVariableNode(scope, dw.parentVar);
+        if (parentNode == nullptr) {
+            ctx.report("    - " + dw.prefabName + tag + " -> parent '" + dw.parentVar + "' not found");
+            continue;
+        }
+        if (dynamicChildExists(parentNode, dw.prefabName, dw.isConditional, dw.source, dw.lineNumber)) continue;
+
+        ctx.report("    - " + dw.prefabName + " -> " + dw.parentVar + tag);
+
+        try {
+            auto childTree = std::make_unique<PrefabTree>();
+            std::string err;
+            if (!loadPrefabTree(*prefabPath, *childTree, err)) throw std::runtime_error(err);
+            const AssetIndex& index = AssetIndex::forPrefab(prefabPath->u8string());
+            TextRefresh refresh;
+            prepareSpriteSizesForTree(childTree->root, index);
+            prepareTextLayout(childTree->root, index, refresh);
+            std::function<void(Node*)> textMeasure = [&](Node* node) {
+                prepareTextLayout(node, index, refresh);
+            };
+            layoutDynamicRoot(childTree->root, parentNode, textMeasure);
+
+            DynamicChild dc;
+            dc.name = dw.prefabName;
+            dc.conditional = dw.isConditional;
+            dc.prefabPath = prefabPath->u8string();
+            dc.parentVar = dw.parentVar;
+            dc.hostNodeId = std::to_string(parentNode->idx);
+            dc.hostNodeName = parentNode->name;
+            dc.source = dw.source;
+            dc.luaPath = luaPath.u8string();
+            dc.lineNumber = dw.lineNumber;
+            dc.node = childTree->root;
+            parentNode->dynamicChildren.push_back(std::move(dc));
+            ctx.holder->injectedTrees.push_back(std::move(childTree));
+        } catch (const std::exception& e) {
+            ctx.report("    - " + dw.prefabName + tag + " -> parse error: " + e.what());
+        } catch (...) {
+            ctx.report("    - " + dw.prefabName + tag + " -> parse error");
+        }
+    }
+
+    for (const LuaScriptCall& call : analysis.childCalls) {
+        Node* targetNode = findVariableNode(scope, call.targetVar);
+        if (targetNode == nullptr) {
+            ctx.report("    - " + call.targetVar + ":" + call.methodName + " -> script target not found");
+            continue;
+        }
+        if (targetNode->getComponent("cc.LuaBind") == nullptr) {
+            ctx.report("    - " + call.targetVar + ":" + call.methodName + " -> LuaBind not found");
+            continue;
+        }
+        std::string argDesc;
+        for (const auto& kv : call.prefabArgs) {
+            if (!argDesc.empty()) argDesc += ", ";
+            std::string names;
+            for (size_t i = 0; i < kv.second.size(); i++) {
+                if (i) names += "/";
+                names += kv.second[i];
+            }
+            argDesc += names;
+        }
+        if (!argDesc.empty()) {
+            ctx.report("    - " + call.targetVar + ":" + call.methodName + " -> " + argDesc);
+        }
+        const std::vector<LuaScriptCall> childContexts{call};
+        injectOne(targetNode, ctx, &childContexts);
+    }
+}
+
+} // namespace
+
+void injectDynamicWidgetsRecursive(Node* root, PrefabTree& holder, const std::string& prefabPath,
+                                   const InjectOptions& opt) {
+    if (root == nullptr) return;
+    InjectContext ctx;
+    ctx.paths = detectProjectPaths(prefabPath);
+    ctx.showConditional = opt.showConditional;
+    ctx.log = &opt.log;
+    ctx.holder = &holder;
+    globalPrefabIdResolver().load(u8path(ctx.paths.clientMui));
+    injectRecursive(root, ctx);
+}
+
+ordered_json collectDynamicWidgetRecords(Node* root) {
+    ensureDynamicWidgetIds(root);
+    ordered_json records = ordered_json::array();
+    iterateDynamicEntries(root, [&](Node* host, DynamicChild& dw) {
+        std::string name = dw.name;
+        // Python: str(dw.get("name") or "").strip()
+        size_t b = 0, e = name.size();
+        while (b < e && (name[b] == ' ' || name[b] == '\t' || name[b] == '\r' || name[b] == '\n')) b++;
+        while (e > b && (name[e - 1] == ' ' || name[e - 1] == '\t' || name[e - 1] == '\r' || name[e - 1] == '\n')) e--;
+        name = name.substr(b, e - b);
+        if (name.empty()) return;
+
+        const std::string prefabPath = dw.prefabPath;
+        const std::string hostNodeId = dw.hostNodeId.empty() ? std::to_string(host->idx) : dw.hostNodeId;
+        const std::string hostNodeName = dw.hostNodeName.empty() ? host->name : dw.hostNodeName;
+
+        ordered_json o = ordered_json::object();
+        o["id"] = dw.id;
+        o["name"] = name;
+        o["path"] = prefabPath;
+        o["prefab_path"] = prefabPath;
+        o["parent_var"] = dw.parentVar;
+        o["host_node_id"] = hostNodeId;
+        o["host_node_name"] = hostNodeName;
+        o["conditional"] = dw.conditional;
+        o["source"] = dw.source;
+        o["lua_path"] = dw.luaPath;
+        o["line_number"] = dw.lineNumber;
+        records.push_back(std::move(o));
+    });
+    return records;
+}
+
+std::vector<std::string> collectDynamicWidgetNames(Node* root) {
+    std::vector<std::string> names;
+    std::set<std::string> seen;
+    for (const ordered_json& rec : collectDynamicWidgetRecords(root)) {
+        std::string name = strOr(member(rec, "name"), "");
+        // strip
+        size_t b = 0, e = name.size();
+        while (b < e && (name[b] == ' ' || name[b] == '\t' || name[b] == '\r' || name[b] == '\n')) b++;
+        while (e > b && (name[e - 1] == ' ' || name[e - 1] == '\t' || name[e - 1] == '\r' || name[e - 1] == '\n')) e--;
+        name = name.substr(b, e - b);
+        if (!name.empty() && seen.insert(name).second) names.push_back(name);
+    }
+    return names;
+}
+
+} // namespace pr

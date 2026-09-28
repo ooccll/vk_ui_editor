@@ -32,6 +32,10 @@ static bool isFlagOption(const std::string& key) {
         || key == "allow-duplicate" || key == "allow-unknown" || key == "with-children"
         || key == "build-index"
         || key == "all"
+        || key == "no-lua"
+        || key == "hide-conditional"
+        || key == "cocos-canvas"
+        || key == "verbose"
         || key == "resolve";
 }
 

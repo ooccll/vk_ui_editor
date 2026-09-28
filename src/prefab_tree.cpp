@@ -2,6 +2,7 @@
 #include "prefab_tree.h"
 #include "json_util.h"
 
+#include <deque>
 #include <set>
 
 namespace pr {
@@ -108,6 +109,10 @@ bool parsePrefabTree(const std::string& jsonText, PrefabTree& out, std::string& 
             out.storage.push_back(std::move(node));
         } else if (t == "cc.Prefab" || t == "cc.PrefabInfo") {
             continue;
+        } else if (t == "cc.LuaVariable") {
+            out.luaVariables[static_cast<int>(i)] = obj;
+        } else if (t == "cc.LuaVariableTable") {
+            out.luaVariableTables[static_cast<int>(i)] = obj;
         } else if (t.rfind("cc.", 0) == 0) {
             out.componentObjects[static_cast<int>(i)] = obj;
         }
@@ -176,6 +181,59 @@ bool parsePrefabTree(const std::string& jsonText, PrefabTree& out, std::string& 
         }
     }
 
+    // 第四遍：建立 LuaBind 变量 → 节点映射（对应 prefab_parser 的 lua_variable_nodes）
+    for (auto& kv : out.byIdx) {
+        Node* node = kv.second;
+        for (Comp* lb : node->getComponents("cc.LuaBind")) {
+            const ordered_json& variables = member(lb->json(), "variables");
+            if (!variables.is_array()) continue;
+            for (const ordered_json& ref : variables) {
+                const int vid = refId(ref);
+                if (vid < 0) continue;
+                auto vit = out.luaVariables.find(vid);
+                if (vit == out.luaVariables.end()) continue;
+                const std::string variableName = strOr(member(vit->second, "name"), "");
+                const int targetId = refId(member(vit->second, "_node"));
+                if (!variableName.empty() && targetId >= 0) {
+                    auto tit = out.byIdx.find(targetId);
+                    if (tit != out.byIdx.end()) node->luaVariableNodes[variableName] = tit->second;
+                }
+            }
+        }
+    }
+    // LuaVariableTable：tableName → 第一个子变量的目标节点（已存在同名则跳过）
+    for (auto& kv : out.byIdx) {
+        Node* node = kv.second;
+        for (Comp* lb : node->getComponents("cc.LuaBind")) {
+            const ordered_json& tables = member(lb->json(), "variablesTable");
+            if (!tables.is_array()) continue;
+            for (const ordered_json& ref : tables) {
+                const int tid = refId(ref);
+                if (tid < 0) continue;
+                auto tit = out.luaVariableTables.find(tid);
+                if (tit == out.luaVariableTables.end()) continue;
+                const ordered_json& table = tit->second;
+                const std::string tableName = strOr(member(table, "tableName"), "");
+                if (tableName.empty() || node->luaVariableNodes.count(tableName)) continue;
+                const ordered_json& children = member(table, "luaVariableTable");
+                if (!children.is_array()) continue;
+                for (const ordered_json& childRef : children) {
+                    const int childId = refId(childRef);
+                    if (childId < 0) continue;
+                    auto vit = out.luaVariables.find(childId);
+                    if (vit == out.luaVariables.end()) continue;
+                    const int childTarget = refId(member(vit->second, "_node"));
+                    if (childTarget < 0) continue;
+                    auto nit = out.byIdx.find(childTarget);
+                    if (nit != out.byIdx.end()) {
+                        node->luaVariableNodes[tableName] = nit->second;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     // 根节点：cc.Prefab 的 data 指向、且没有父节点的那个
     Node* root = nullptr;
     for (const ordered_json& obj : data) {
@@ -199,6 +257,20 @@ bool loadPrefabTree(const fs::path& path, PrefabTree& out, std::string& err) {
     std::string raw;
     if (!readFileBin(path, raw, err)) return false;
     return parsePrefabTree(raw, out, err);
+}
+
+Node* findVariableNode(Node* root, const std::string& varName) {
+    if (root == nullptr) return nullptr;
+    auto it = root->luaVariableNodes.find(varName);
+    if (it != root->luaVariableNodes.end()) return it->second;
+    std::deque<Node*> queue{root};
+    while (!queue.empty()) {
+        Node* n = queue.front();
+        queue.pop_front();
+        if (n->name == varName) return n;
+        for (Node* child : n->children) queue.push_back(child);
+    }
+    return nullptr;
 }
 
 } // namespace pr

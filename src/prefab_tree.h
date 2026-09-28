@@ -8,6 +8,21 @@ namespace pr {
 
 struct Node;
 
+// 注入的动态子控件（对应 core._inject_dynamic_widgets 追加到 node.dynamic_children 的记录）
+struct DynamicChild {
+    std::string name;
+    bool conditional = false;
+    std::string prefabPath;
+    std::string parentVar;
+    std::string hostNodeId;    // str(host.idx)
+    std::string hostNodeName;
+    std::string source;
+    std::string luaPath;
+    int lineNumber = 0;
+    std::string id;            // 由 ensureDynamicWidgetIds 填充
+    Node* node = nullptr;      // 注入的子 prefab 根（解析失败时为空）
+};
+
 // 对应 Python 的 Component。data 指向 PrefabTree::componentObjects 中的组件对象——
 // 引擎对双重列表的组件每次引用都实例化一份，但序列化对象是同一个，行为 owner 取
 // 组件序列化 node 字段；共享同一个对象也意味着 Widget 写回对所有引用同时可见。
@@ -43,6 +58,11 @@ struct Node {
     Node* parent = nullptr;
     Node* prefabRoot = nullptr;
 
+    // Lua 动态子控件（对应 PrefabNode.dynamic_children）
+    std::vector<DynamicChild> dynamicChildren;
+    // LuaBind 变量名 → 绑定节点（对应 PrefabNode.lua_variable_nodes）
+    std::map<std::string, Node*> luaVariableNodes;
+
     // 布局计算字段（对应 Python 侧动态挂到节点上的属性）
     double absLeft = 0.0, absBottom = 0.0, absWidth = 0.0, absHeight = 0.0;
     double worldAnchorX = 0.0, worldAnchorY = 0.0, worldRotationZ = 0.0;
@@ -73,6 +93,10 @@ struct PrefabTree {
     std::vector<std::unique_ptr<Node>> storage;   // 保序持有所有节点
     std::map<int, Node*> byIdx;                   // 对应 Python 的 nodes 字典
     std::map<int, ordered_json> componentObjects; // 对应 component_objects：数组下标 → 组件对象
+    std::map<int, ordered_json> luaVariables;      // cc.LuaVariable
+    std::map<int, ordered_json> luaVariableTables; // cc.LuaVariableTable
+    // 注入的动态子控件各自的解析树（生命周期跟随本 PrefabTree）
+    std::vector<std::unique_ptr<PrefabTree>> injectedTrees;
     Node* root = nullptr;
 };
 
@@ -80,5 +104,8 @@ struct PrefabTree {
 bool parsePrefabTree(const std::string& jsonText, PrefabTree& out, std::string& err);
 // 读取并解析 .prefab 文件
 bool loadPrefabTree(const fs::path& path, PrefabTree& out, std::string& err);
+
+// 对应 prefab_parser.find_variable_node：先查 LuaBind 变量绑定，再按节点名广度优先回退
+Node* findVariableNode(Node* root, const std::string& varName);
 
 } // namespace pr

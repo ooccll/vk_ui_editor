@@ -8,11 +8,9 @@
 
 namespace pr {
 
-namespace {
-
 // core.prepare_sprite_sizes：TRIMMED/RAW 模式下用 SpriteFrame 尺寸覆盖节点尺寸
-void prepareSpriteSizes(Node* root, const AssetIndex& index) {
-    for (Node* child : root->children) prepareSpriteSizes(child, index);
+void prepareSpriteSizesForTree(Node* root, const AssetIndex& index) {
+    for (Node* child : root->children) prepareSpriteSizesForTree(child, index);
     Comp* sprite = root->sprite();
     if (sprite == nullptr) return;
     const ordered_json& data = sprite->json();
@@ -40,8 +38,6 @@ void prepareSpriteSizes(Node* root, const AssetIndex& index) {
     }
 }
 
-} // namespace
-
 void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
                          const PipelineOptions& opt) {
     Node* root = tree.root;
@@ -51,7 +47,7 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     TextRefresh refresh;
     refresh.diagnostics = opt.diagnostics;
 
-    prepareSpriteSizes(root, index);
+    prepareSpriteSizesForTree(root, index);
     prepareTextLayout(root, index, refresh);
     std::function<void(Node*)> textMeasure = [&](Node* node) {
         prepareTextLayout(node, index, refresh);
@@ -61,7 +57,7 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
 
     if (opt.cocosCanvas) {
         // 参考导出器在 Widget/Layout 之后重新应用 SpriteFrame 与自动尺寸
-        prepareSpriteSizes(root, index);
+        prepareSpriteSizesForTree(root, index);
         refreshAutoLabelSizes(root, index, refresh);
         refreshWorldBounds(root);
     }

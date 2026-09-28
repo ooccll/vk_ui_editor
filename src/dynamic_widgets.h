@@ -1,0 +1,24 @@
+#pragma once
+// dynamic_widgets.h — Lua 动态子控件注入与元数据（对应 core._inject_dynamic_widgets 等）
+#include "prefab_tree.h"
+
+namespace pr {
+
+struct InjectOptions {
+    bool showConditional = true;
+    // 与 Python log_fn 对应；为空表示不记录日志（不影响注入结果）
+    std::function<void(const std::string&)> log;
+};
+
+// 对应 core._inject_dynamic_widgets_recursive：自 prefab 根逐节点注入动态子控件。
+// holder 持有注入子控件的解析树（生命周期）；prefabPath 用于推导项目路径。
+void injectDynamicWidgetsRecursive(Node* root, PrefabTree& holder, const std::string& prefabPath,
+                                   const InjectOptions& opt);
+
+// 对应 core._collect_dynamic_widget_records（会先补齐 id）
+ordered_json collectDynamicWidgetRecords(Node* root);
+
+// 对应 core._collect_dynamic_widget_names
+std::vector<std::string> collectDynamicWidgetNames(Node* root);
+
+} // namespace pr

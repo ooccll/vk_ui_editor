@@ -22,3 +22,4 @@ int cmdQuery(const Args& a);
 int cmdSearch(const Args& a);
 int cmdResolve(const Args& a);
 int cmdLua(const Args& a);
+int cmdDynamic(const Args& a);

@@ -307,3 +307,18 @@ python tests/engine_baseline.py ^
 
 阶段 2 剩余：`core._inject_dynamic_widgets`、`slice_exporter`、`cocos_clipboard`
 （以及 `screenshot_search` 中的 OCR，属阶段 2/3）。
+
+### 11.4 动态子控件注入完成（2026-09-28）
+
+`core._inject_dynamic_widgets` 等 → `src/dynamic_widgets.{h,cpp}` + `dynamic` 子命令，
+并扩展 `prefab_tree`（LuaBind 变量映射 / DynamicChild）、`layout_world`
+（`layoutDynamicRoot`）、`pipeline`（`prepareSpriteSizesForTree`）。见
+`doc/STAGE2_dynamic_widgets.md`。
+
+- 对拍（`tests/dynamic_parity.py`）：150 个含 `cc.LuaBind` 的 prefab、196 条动态控件
+  记录，**全部 0 失败**。
+- 剩余：渲染侧绘制动态子控件（`render_node` 遍历 `dynamicChildren`，按
+  `_render_dynamic_widget` 填色/边框/子树）。
+
+阶段 2 剩余：动态子控件渲染、`slice_exporter`、`cocos_clipboard`
+（以及 `screenshot_search` 中的 OCR，属阶段 2/3）。

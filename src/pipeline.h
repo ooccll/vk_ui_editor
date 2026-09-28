@@ -1,5 +1,6 @@
 #pragma once
 // pipeline.h — 布局准备管线（对应参考实现的 core.prepare_prefab_layout）
+#include "asset_index.h"
 #include "diagnostics.h"
 #include "prefab_tree.h"
 
@@ -17,5 +18,8 @@ struct PipelineOptions {
 // 等价于 core.prepare_prefab_layout(root, canvas_w, canvas_h, cocos_canvas=True)
 void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
                          const PipelineOptions& opt);
+
+// 等价于 core.prepare_sprite_sizes（动态子控件注入时单独调用）
+void prepareSpriteSizesForTree(Node* root, const AssetIndex& index);
 
 } // namespace pr

@@ -53,6 +53,12 @@ subcommands:
           Lua 脚本动态子控件分析（对应 lua_analyzer.py）：输出动态控件（prefab_name/
           parent_var/line_number/is_conditional/source）与子脚本调用（child_calls）。
           --context 提供 call_contexts（对象或数组）以复现跨脚本参数传播。
+  dynamic <prefab> [--no-lua] [--hide-conditional] [--cocos-canvas]
+          [--canvas-w N] [--canvas-h N] [--client-mui R] [--verbose]
+          [--out 结果.json] [--pretty]
+          Lua 动态子控件注入与元数据（对应 core.collect_preview_metadata）：
+          解析 → 布局 → 注入（LuaBind/AddPrefab/PrefabPool 等）→ 输出 dynamic_widgets
+          记录与 dynamic_widget_names。
 
 通用选项:
   --pretty        输出格式化 JSON
@@ -110,6 +116,7 @@ int main(int argc, char** argv) {
         else if (cmd == "search")  rc = cmdSearch(a);
         else if (cmd == "resolve") rc = cmdResolve(a);
         else if (cmd == "lua")     rc = cmdLua(a);
+        else if (cmd == "dynamic") rc = cmdDynamic(a);
         else if (cmd == "help" || cmd == "--help" || cmd == "-h") { fputs(USAGE, stdout); rc = 0; }
         else { printErr("未知子命令: " + cmd + "（--help 查看用法）"); rc = 2; }
     } catch (const std::exception& e) {

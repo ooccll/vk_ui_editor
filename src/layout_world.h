@@ -41,4 +41,7 @@ void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
                    const std::function<void(Node*)>& textMeasure);
 void refreshWorldBounds(Node* root);
 
+// 对应 layout_engine.layout_dynamic_root：把注入的动态子控件根挂到宿主节点下并布局
+void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)>& textMeasure);
+
 } // namespace pr

@@ -448,4 +448,47 @@ void refreshWorldBounds(Node* root) {
     layoutChildren(root, false);
 }
 
+// layout_engine.layout_dynamic_root
+void layoutDynamicRoot(Node* root, Node* parent, const std::function<void(Node*)>& textMeasure) {
+    const double parentWsX = parent->worldScaleX;
+    const double parentWsY = parent->worldScaleY;
+    const double parentRotZ = parent->worldRotationZ;
+
+    root->parent = parent;
+    root->worldScaleX = parentWsX * root->scaleX;
+    root->worldScaleY = parentWsY * root->scaleY;
+    root->worldRotationZ = parentRotZ + root->eulerZ;
+    const Linear parentLinear = parent->hasLinear
+                                    ? Linear{parent->linA, parent->linB, parent->linC, parent->linD}
+                                    : Linear{1.0, 0.0, 0.0, 1.0};
+    const Linear rootLinear = composeLinear(parentLinear, root->eulerZ, root->scaleX, root->scaleY,
+                                            root->skewX, root->skewY);
+    root->linA = rootLinear.a;
+    root->linB = rootLinear.b;
+    root->linC = rootLinear.c;
+    root->linD = rootLinear.d;
+    root->hasLinear = true;
+
+    root->absWidth = std::fabs(root->width * root->worldScaleX);
+    root->absHeight = std::fabs(root->height * root->worldScaleY);
+    root->absLeft = parent->absLeft;
+    root->absBottom = parent->absBottom + parent->absHeight - root->absHeight;
+    anchorFromAxisAlignedBounds(root);
+    updateWorldBounds(root);
+
+    const Bounds parentBounds{parent->absLeft, parent->absBottom, parent->absWidth, parent->absHeight};
+    applyWidgetToNode(root, parentBounds);
+    for (int pass = 0; pass < 2; pass++) {
+        layoutChildren(root, true);
+        if (textMeasure) {
+            textMeasure(root);
+            updateWorldBounds(root);
+            layoutChildren(root, true);
+        }
+        refreshLayoutComponents(root);
+        updateWorldBounds(root);
+        layoutChildren(root, false);
+    }
+}
+
 } // namespace pr

@@ -119,3 +119,14 @@ python tests/lua_parity.py --exe prefab_preview_c++.exe ^
 
 注意：全量扫描（3011 文件）C++ 侧约 2 分钟，Python 侧另需时间；日常可先 `--cases-only`
 或给较小 `--limit`。
+
+## dynamic_parity.py — 动态子控件注入 Python↔C++ 对拍（阶段 2）
+
+```cmd
+python tests/dynamic_parity.py --exe prefab_preview_c++.exe ^
+  --prefab-root G:/HD/.../assets/Prefab [--limit 40] [--cocos-canvas] [--only rel.prefab]...
+```
+
+默认从 `prefab_search_index.json` 取含 `cc.LuaBind` 的 prefab 均匀采样，比较
+Python `core.collect_preview_metadata` 与 C++ `dynamic` 的 `dynamic_widgets` 记录
+（有序、逐字段；路径按 `normpath`）与 `dynamic_widget_names`。
