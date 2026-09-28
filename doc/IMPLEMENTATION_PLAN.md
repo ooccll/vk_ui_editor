@@ -398,4 +398,14 @@ python tests/engine_baseline.py ^
 
 阶段 2 至此收尾：`search_index` / `prefab_id_resolver` / `lua_analyzer` / 动态子控件注入与渲染 /
 `slice_exporter` / `cocos_clipboard` / `screenshot_search`（OCR + 文本 + 结构）全部移植完成。
-后续为阶段 4（GUI，需先定框架：本机无 Qt，见第 3.1 节）与阶段 5（打包与端到端验收）。
+
+### 11.12 阶段 4：Qt 安装与 GUI 骨架（2026-09-29）
+
+- 安装 Qt 6.8.3 (win64_mingw) + MinGW 13.1（约 921 MB，`C:\Qt`），见
+  `doc/ENV_qt_install.md`（含镜像安装方式与工具链约束）。
+- 关键约束：内核是 zig/MSVC-ABI，Qt 是 MinGW/libstdc++，**GUI 必须与 Qt 同工具链**。
+  选择**路线 A**：独立 Qt 前端，通过子进程调用已验证的内核 CLI（内核不动、无需重新验收）。
+- `gui/`：最小可运行前端（prefab 列表 + 渲染画布 + 节点树 + 导出/OCR/剪贴板桥 + 日志），
+  构建见 `gui/README.md`；无界面自检 `--selftest` 验证 QProcess 接线通过。
+- 待定：路线 A 与路线 B（内核改用 MinGW 重建、进程内链接）的最终取舍；
+  `gui.py`（约 4598 行）的完整交互面尚未实现。

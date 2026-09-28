@@ -85,4 +85,5 @@ smoke.exe -platform offscreen     :: → qt-smoke ok rc=0 qt=6.8.3
 
 （若走 MSVC：需另装 VS 2022 Build Tools 约 4–7 GB + Qt `win64_msvc2022_64`，同样要重新验收。）
 
-**当前状态：Qt 已装好，A、B 两条路线都已具备条件；路线选择待定。**
+**当前状态：Qt 已装好。已按路线 A 落地最小可运行前端 `gui/`（见 `gui/README.md`），
+内核未改动、既有对拍不受影响；路线 B 仍待定（选择 B 需重新跑全部对拍验收）。**
