@@ -32,7 +32,19 @@ prefab_render runs --input 用例.json          :: 每项 {raw, style} → {runs
 
 工具：`tests/rich_runs_parity.py`（runs 结构性相等；实体按「Python 能否解出」判据）。
 
-## 2. 剩余子系统（尚未开始）
+## 2. 已完成：像素去重签名（SHA-1）
+
+`_rgba_signature` 依赖 `hashlib.sha1`（签名 = `sha1("{w}x{h}|" + RGBA字节)`），
+C++ 侧此前只有 SHA-256。已新增 `src/sha1.{h,cpp}`（含 `rgbaSignatureHex`）与 `sig` 子命令：
+
+```cmd
+prefab_render sig --rgba 原始RGBA.bin --width W --height H
+```
+
+对拍工具 `tests/sig_parity.py`：覆盖 SHA-1 分组填充边界（消息长度 54/55/56/57/63/64/65/
+118/119/120/121/127/128/129）与前缀位数组合，**150 例全部一致**。
+
+## 3. 剩余子系统（尚未开始）
 
 `slice_exporter` 的其余部分，按依赖顺序：
 
@@ -43,7 +55,7 @@ prefab_render runs --input 用例.json          :: 每项 {raw, style} → {runs
    **PowerShell + WPF GlyphTypeface** 读取 `englishName`/`localizedName`；C++ 需以
    `CreateProcess` 调同等命令（或读 TTF name 表，但结果可能不同），按字体路径缓存。
 3. **像素去重命名**：`_rgba_signature` 用 **SHA-1**（`hashlib.sha1`，签名含
-   `"{w}x{h}|"` + RGBA 字节）；C++ 目前只有 SHA-256，需补 SHA-1。
+   `"{w}x{h}|"` + RGBA 字节）。**[已完成]** 见第 2 节。
 4. **精灵切片导出**：`_export_sprite_image` / `_collect_slice9_payload` /
    `_build_slice_piece_specs` / `_clamp_slice_borders`（九宫格），对应
    `atlas_reader.get_sprite_image` 与 `render_nine_slice`。

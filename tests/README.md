@@ -155,3 +155,12 @@ python tests/rich_runs_parity.py --exe prefab_preview_c++.exe ^
 Python `slice_exporter._parse_rich_text_runs` 与 C++ `runs` 的 runs 列表（结构性相等）。
 命名实体未覆盖时 C++ 会报 `unknownEntities`；脚本按「Python 能解出而 C++ 未覆盖」
 判为真实缺口。
+
+## sig_parity.py — RGBA 去重签名对拍（阶段 2，slice_exporter 片段）
+
+```cmd
+python tests/sig_parity.py --exe prefab_preview_c++.exe
+```
+
+比较 C++ `sig` 与 `hashlib.sha1("{w}x{h}|" + RGBA)`；覆盖 SHA-1 分组填充边界
+（消息长度 54/55/56/57/63/64/65/118/119/120/121/127/128/129）与前缀位数组合。

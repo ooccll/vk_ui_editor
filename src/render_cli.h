@@ -24,3 +24,4 @@ int cmdResolve(const Args& a);
 int cmdLua(const Args& a);
 int cmdDynamic(const Args& a);
 int cmdRuns(const Args& a);
+int cmdSig(const Args& a);
