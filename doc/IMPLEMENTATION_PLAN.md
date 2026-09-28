@@ -409,3 +409,16 @@ python tests/engine_baseline.py ^
   构建见 `gui/README.md`；无界面自检 `--selftest` 验证 QProcess 接线通过。
 - 待定：路线 A 与路线 B（内核改用 MinGW 重建、进程内链接）的最终取舍；
   `gui.py`（约 4598 行）的完整交互面尚未实现。
+
+### 11.13 单 exe 可行性实验：MinGW 重建内核（2026-09-29）
+
+为回答「不自解压的单 exe 能否做到」，先用 MinGW GCC 13.1 重建内核并验证一致性
+（`tools/build_mingw.sh`，源列表从 build.cmd 解析），见
+`doc/STAGE4_single_exe_feasibility.md`：
+
+- 渲染 PNG md5：25/25 与 zig/MSVC 构建**逐位一致**（哨兵 `9adac4cb…` 相同）；
+- `state` JSON：8/8 逐字节一致（仅 `generatedAt` 时间戳不同）；
+- `slice_export_parity.py` 用 MinGW exe 对 Python 参考：**0 失败**。
+
+结论：真单 exe（静态 Qt + 内核并入）**可行且不牺牲已验收的像素/状态一致性**；但需投入
+静态 Qt 构建、内核/GUI 结构化改造、Skia DLL 取舍（13 MB）与 LGPL 合规，另需全量复验。

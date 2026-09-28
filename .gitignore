@@ -1,5 +1,6 @@
 # 构建产物
 build/
+build_mingw/
 *.exe
 *.obj
 *.o
