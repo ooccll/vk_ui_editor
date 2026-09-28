@@ -38,6 +38,7 @@ static bool isFlagOption(const std::string& key) {
         || key == "verbose"
         || key == "lua"
         || key == "no-dynamic-overlay"
+        || key == "skeleton-only"
         || key == "resolve";
 }
 

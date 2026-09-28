@@ -1,5 +1,6 @@
-// commands_manifest.cpp — manifest 子命令：切片 manifest 的骨架字段
-// （对应 slice_exporter._collect_node_info 中不依赖文本/精灵导出的部分）
+// commands_manifest.cpp — manifest 子命令：切片 manifest 的节点字段
+// （对应 slice_exporter._collect_node_info 中不依赖落盘的文本/精灵字段）
+#include "asset_index.h"
 #include "json_util.h"
 #include "pipeline.h"
 #include "render_cli.h"
@@ -8,7 +9,7 @@
 int cmdManifest(const Args& a) {
     if (a.pos.empty()) {
         printErr("用法: prefab_render manifest <prefab> [--canvas-w N] [--canvas-h N] "
-                 "[--out 结果.json] [--pretty]");
+                 "[--skeleton-only] [--out 结果.json] [--pretty]");
         return 2;
     }
     const std::string prefabPath = a.pos[0];
@@ -22,6 +23,7 @@ int cmdManifest(const Args& a) {
         printErr("--canvas-h 不是合法整数");
         return 2;
     }
+    const bool skeletonOnly = a.has("skeleton-only");
 
     pr::PrefabTree tree;
     std::string err;
@@ -35,8 +37,12 @@ int cmdManifest(const Args& a) {
     pipeline.cocosCanvas = false;   // 与 slice_exporter.export_prefab_slices 一致
     pr::preparePrefabLayout(tree, prefabPath, pipeline);
 
+    // 需要文本/精灵字段时才建资源索引（字体显示名会触发 PowerShell 查询）
+    const pr::AssetIndex* index = nullptr;
+    if (!skeletonOnly) index = &pr::AssetIndex::forPrefab(prefabPath);
+
     ordered_json layers = ordered_json::array();
-    layers.push_back(pr::collectSliceSkeleton(tree.root, static_cast<double>(canvasH)));
+    layers.push_back(pr::collectSliceSkeleton(tree.root, static_cast<double>(canvasH), index));
 
     ordered_json out = ordered_json::object();
     out["ok"] = true;

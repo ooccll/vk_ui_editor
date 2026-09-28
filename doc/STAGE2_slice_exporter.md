@@ -105,17 +105,54 @@ prefab_render fontinfo <prefab>
 
 工具：`tests/fontinfo_parity.py`。
 
+## 4b. 已完成：manifest 文本字段与精灵字段
+
+`_collect_label_text_info` / `_collect_rich_text_info`（含 `_collect_outline_info`、
+`_collect_shadow_info`）与 `_collect_sprite_info` 已移植；`manifest` 子命令在
+`collectSliceSkeleton` 收到 `AssetIndex` 时追加每个节点的 `text` / `sprite` / `tint`：
+
+```cmd
+prefab_render manifest <prefab> [--canvas-w N] [--canvas-h N] [--skeleton-only]
+```
+
+- 文本字段：`type` / `contents`（richtext 另有 `rawContents` = 原始串、`contents` 为
+  `_strip_rich_tags` 结果）/ `position` / `size` / `width` / `height` / `kind` /
+  `justification` / `leading` / `tracking` / `*Scale` / `faux*` / `color` / `font` /
+  `outline` / `shadow` / `overflow` / `enableWrapText` / `figmaAutoWidth` /
+  `inferredFrame`；label 另有 `runs`（单 run 归一化），richtext 有 `segments` 与 `runs`。
+- 精灵字段：`spriteFrameUuid` / `resolved`，解析成功时还有 `atlasPath` / `texturePath` /
+  `spriteName` / `rawTextureUuid` / `spriteType` / `fillType` / `fillStart` / `fillRange` /
+  `fillCenter`（原样透传）/ `flipX` / `flipY` / `borders` / `sourceRect` / `rawSize`；
+  节点另有 `tint`。**不含** `exportFile`（除骨架已有的 null）、`slice9`、去重字段——
+  它们需要落盘，属后续导出子系统。
+- `--skeleton-only` 只出骨架字段（不做字体查询与精灵解析），骨架对拍脚本走此开关。
+
+### 4b.1 取证：`_first_non_none` 默认值的 `or` 语义
+
+Python 的字段读取普遍写作 `int(_first_non_none(comp, K1, K2, default=D) or 0)`：键**缺失**时
+用 `D`，键**存在**时 `value or 0`。两者在 `D=0` 时等价，但对齐字段的
+`default=1`（`_verticalAlign`）会因「键存在且值为 0」而分叉：Python 得 0（`left/top`），
+若实现成 `value or 1` 则错得 1（`center`）。首轮 40 例对拍即因此暴露 6 例
+`justification.vertical` 不一致；修正见 `src/py_semantics.h` 的 `intFieldOr`
+（键缺失 → `D`；键存在 → `int(value or 0)`）。
+
+### 4b.2 对拍结果（2026-09-28）
+
+| 项 | 规模 | 结果 |
+|---|---|---|
+| 文本/精灵字段（120 个 prefab） | 6047 节点（text 1058、sprite 2143） | 0 失败 |
+| 其中字体名属「参考实现代码页乱码」 | 2115 | 已显式计数 |
+
+工具：`tests/nodeinfo_parity.py`（比较 `text`/`sprite`/`tint` 子树；字体名允许乱码等价）。
+
 ## 5. 剩余子系统（尚未开始）
 
 `slice_exporter` 的其余部分，按依赖顺序：
 
-1. **manifest v2 组装**（`_collect_node_info` 的文本/精灵部分 +
-   `_collect_label_text_info` / `_collect_rich_text_info` / `_collect_sprite_info` /
-   `_collect_outline_info` / `_collect_shadow_info`）。**[骨架字段已完成]** 见第 3 节；
-   文本与精灵字段待做。
-2. **字体显示名**（`_resolve_font_display_names`）：参考实现调用
-   **PowerShell + WPF GlyphTypeface** 读取 `englishName`/`localizedName`。
-   **[已完成]** 见第 4 节（含输出编码差异的取证）。
+1. **manifest 组装**（`_collect_node_info`）：骨架字段 **[已完成]**（第 3 节）、
+   文本字段与精灵字段 **[已完成]**（第 4b 节）。剩余：`slice9` 与导出字段
+   （依赖第 4 项的像素导出）。
+2. **字体显示名**（`_resolve_font_display_names`）。**[已完成]** 见第 4 节。
 3. **像素去重命名**：`_rgba_signature` 用 **SHA-1**（`hashlib.sha1`，签名含
    `"{w}x{h}|"` + RGBA 字节）。**[已完成]** 见第 2 节。
 4. **精灵切片导出**：`_export_sprite_image` / `_collect_slice9_payload` /

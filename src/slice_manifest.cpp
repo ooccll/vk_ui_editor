@@ -1,12 +1,15 @@
 // slice_manifest.cpp — 对应 slice_exporter 的 manifest 骨架字段
 #include "slice_manifest.h"
 
+#include "rich_text_runs.h"
+#include "slice_sprite_info.h"
+#include "slice_text_info.h"
+
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
 namespace pr {
-namespace {
 
 // Python round(x, n)（正确舍入到 n 位小数）
 double roundDigits(double value, int digits) {
@@ -14,8 +17,6 @@ double roundDigits(double value, int digits) {
     std::snprintf(buf, sizeof(buf), "%.*f", digits, value);
     return std::strtod(buf, nullptr);
 }
-
-} // namespace
 
 ordered_json boundsToManifest(Node* node, double canvasH) {
     const double left = node->absLeft;
@@ -120,7 +121,7 @@ struct SkeletonState {
 
 } // namespace
 
-ordered_json collectSliceSkeleton(Node* root, double canvasH) {
+ordered_json collectSliceSkeleton(Node* root, double canvasH, const AssetIndex* index) {
     SkeletonState state;
     state.canvasH = canvasH;
     // 递归实现（对应 _collect_node_info）
@@ -162,6 +163,23 @@ ordered_json collectSliceSkeleton(Node* root, double canvasH) {
         ordered_json components = ordered_json::array();
         for (const Comp& comp : node->comps) components.push_back(comp.type);
         entry["components"] = std::move(components);
+
+        if (index != nullptr) {
+            // 对应 _collect_node_info：先 label（enabled）后 RichText（任意），后者覆盖
+            Comp* labelComp = node->getEnabledComponent("cc.Label");
+            if (labelComp != nullptr) {
+                entry["text"] = collectLabelTextInfo(node, labelComp->json(), canvasH, *index);
+            }
+            Comp* richComp = node->getComponent("cc.RichText");
+            if (richComp != nullptr) {
+                entry["text"] = collectRichTextInfo(node, richComp->json(), canvasH, *index);
+            }
+            Comp* spriteComp = node->getEnabledComponent("cc.Sprite");
+            if (spriteComp != nullptr) {
+                entry["sprite"] = collectSpriteInfo(spriteComp->json(), *index);
+                entry["tint"] = rgbaToColorObject(node->colorR, node->colorG, node->colorB, node->colorA);
+            }
+        }
 
         ordered_json children = ordered_json::array();
         for (size_t childIndex = 0; childIndex < node->children.size(); childIndex++) {

@@ -86,8 +86,8 @@ def main() -> int:
             failures.append(f"[skeleton] {rel} Python 异常: {exc}")
             continue
 
-        proc = subprocess.run([exe, "manifest", abs_path], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace")
+        proc = subprocess.run([exe, "manifest", "--skeleton-only", abs_path], capture_output=True,
+                              text=True, encoding="utf-8", errors="replace")
         if proc.returncode != 0:
             failures.append(f"[skeleton] {rel} C++ rc={proc.returncode}: {proc.stderr.strip()}")
             continue

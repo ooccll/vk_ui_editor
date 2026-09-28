@@ -67,9 +67,12 @@ subcommands:
           {raw, style} 列表，输出 runs 与未实现的命名实体（不静默）。
   sig     --rgba 原始RGBA.bin --width W --height H [--pretty]
           RGBA 去重签名（对应 slice_exporter._rgba_signature）。
-  manifest <prefab> [--canvas-w N] [--canvas-h N] [--out 结果.json] [--pretty]
-          切片 manifest 的骨架字段（对应 slice_exporter._collect_node_info 中不依赖
-          文本/精灵导出的部分）：id/kind/bounds/placement/transform/pathIndices 等。
+  manifest <prefab> [--canvas-w N] [--canvas-h N] [--skeleton-only] [--out 结果.json] [--pretty]
+          切片 manifest 的节点字段（对应 slice_exporter._collect_node_info）：
+          骨架字段（id/kind/bounds/placement/transform/pathIndices 等）+ 文本字段
+          （label/richtext，含 outline/shadow）+ 精灵字段（sprite 元数据与 tint）。
+          导出相关字段（exportFile 之外的 PNG/九宫格）需落盘，属后续导出子系统。
+          --skeleton-only 只输出骨架字段（不做字体查询与精灵解析）。
   fontinfo <prefab> [--out 结果.json] [--pretty]
           文本组件的字体信息（对应 slice_exporter._collect_font_info）。
 

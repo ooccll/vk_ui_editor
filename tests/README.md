@@ -172,9 +172,24 @@ python tests/slice_skeleton_parity.py --exe prefab_preview_c++.exe ^
   --prefab-root G:/HD/.../assets/Prefab [--limit 40]
 ```
 
-比较 C++ `manifest` 与 Python `slice_exporter._collect_node_info` 的骨架字段
+比较 C++ `manifest --skeleton-only` 与 Python `slice_exporter._collect_node_info` 的骨架字段
 （id/kind/bounds/placement/transform/pathIndices/有效可见性与不透明度/components，
 递归逐字段）；文本、精灵与导出相关字段不在比较范围内。
+
+## nodeinfo_parity.py — manifest 文本/精灵字段对拍（阶段 2，slice_exporter 片段）
+
+```cmd
+python tests/nodeinfo_parity.py --exe prefab_preview_c++.exe ^
+  --prefab-root G:/HD/.../assets/Prefab [--limit 120]
+```
+
+比较 C++ `manifest` 与 Python `slice_exporter._collect_node_info` 的每个节点
+`text`（label/richtext，含 outline/shadow/font/runs）、`sprite`（`_collect_sprite_info`）
+与 `tint` 子树；导出相关字段（exportFile 的 PNG、slice9、去重）不在比较范围内。
+字体名沿用 fontinfo 的「乱码等价」口径并计数上报；`atlasPath`/`texturePath` 按
+`normcase(normpath)` 比较。
+
+规模（2026-09-28）：120 个 prefab、6047 个节点（text 1058、sprite 2143），0 失败。
 
 ## fontinfo_parity.py — 文本组件字体信息对拍（阶段 2，slice_exporter 片段）
 
