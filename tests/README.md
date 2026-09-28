@@ -39,3 +39,15 @@ python tests/compare_baselines.py --before <旧>/report.json --after <新>/repor
 按可见并集 RGB MAE 逐例比较（仅 1e-7 epsilon），输出改善/回归/不变计数、
 MAE 总和变化、完全一致数变化，以及回归与改善的排行。
 缺例只作为覆盖变化报告，不计入胜负。
+
+## state_survey.py — 全量状态普查
+
+```cmd
+python tests/state_survey.py --baseline <基线目录>/report.json [--jobs N] [--limit N] ^
+  [--report 输出.json]
+```
+
+对每个用例跑 `compare --cocos-state M:/png/<rel>.state.json <prefab>`，统计与引擎态
+逐字段不一致的用例数与类别，并按像素 MAE 分档交叉，用于区分：
+A 类（状态一致、纯绘制残差）与 B 类（参考态含 prefab 未表达的状态）。
+参考态只读。

@@ -439,3 +439,68 @@ dstX, dstY, dstW, dstH, ...)`（源矩形 → 目标四边形，采样时按整�
    在 A 类样本上量出天花板，再决定是否引入 Skia 及采用哪个里程碑；
 3. B 类若占比可观且业务上需要，应单独立项研究 `cc.LuaVariable`/`cc.SpriteExt`
    与动态控件的应用语义，而不是塞进渲染管线。
+
+## 13. 全量状态普查：B 类只占 0.45%（2026-09-28）
+
+新增 `tests/state_survey.py`：对全量语料逐个跑
+`compare --cocos-state M:/png/<rel>.state.json <prefab>`，聚合不一致类别，
+并与像素基线报告交叉分档。
+
+### 13.1 结果
+
+| 指标 | 值 |
+|---|---|
+| 用例数 | 2655（全部执行成功） |
+| **状态与引擎完全一致** | **2643（99.55%）** |
+| 状态不一致 | **12（0.45%）** |
+
+按可见并集 RGB MAE 分档看「状态不一致」占比：
+
+| MAE 档 | 用例数 | 状态不一致 | 占比 |
+|---|---|---|---|
+| ==0 | 404 | 1 | 0.25% |
+| (0,0.1] | 192 | 0 | 0.00% |
+| (0.1,0.5] | 565 | 1 | 0.18% |
+| (0.5,1] | 373 | 2 | 0.54% |
+| (1,2] | 438 | 3 | 0.68% |
+| (2,5] | 409 | 2 | 0.49% |
+| **>5** | 274 | 3 | **1.09%** |
+
+**每一档里状态不一致都 ≤1.09%**：像素残差基本不由状态分歧解释。
+
+### 13.2 那 12 个 B 类用例
+
+| mismatch | MAE | 用例 |
+|---|---|---|
+| 18 | **82.337** | `PvP/PVPCAMP/CampUnify/WidgetCarTypeCell` |
+| 105 | **33.093** | `Chat/FriendTalk/WidgetTalkNoticeCommentCell` |
+| 1149 | 5.651 | `PvP/PVPCAMP/CampUnify/WidgetCampMap` |
+| 6 | 3.358 | `Chat/Homepage/WidgetLayoutActionGroup` |
+| 2 | 3.031 | `MainCity/Focus/WidgetTargetSpecialListCell` |
+| 1 | 1.752 | `Public/WidgetItemTipContent1` |
+| 1 | 1.452 | `PvP/PVPCAMP/CampUnify/WidgetGangFightRankCell` |
+| 2 | 1.011 | `PvP/PvPJJC/PvPJJCReview/WidgetJJCReviewHP` |
+| 1 | 0.750 | `HuaELou/WidgetChasingStar` |
+| 367 | 0.648 | `MainCity/PanelSystemMenu` |
+| 39 | 0.257 | `PvP/PvPJJC/PvPJJCReview/PanelPvPJJCReview` |
+| 1 | 0.000 | `PvP/PVPCAMP/CampUnify/WidgetCampHeroRankCell`（状态不一致但像素完全一致） |
+
+真正有像素影响的只有 3 个（82.3 / 33.1 / 5.7），其余 ≤3.4。
+
+### 13.3 由此定论
+
+- 第 12.4 节担心的「参考态不可复现」**不是普遍问题**：B 类只占 0.45%，
+  其中影响显著的就 3 个用例。**「引擎像素对齐」这个目标总体是可达的**，
+  不需要为此重新定义成功标准。
+- 残差主体是**A 类：状态一致下的绘制残差**。这正是 Skia 后端的适用面。
+- 一处自洽校验：最差文本用例 `WidgetTalkNoticeCommentCell`（MAE 33.09）
+  **恰好是 B 类**——所以 Skia 在该例几乎没用（33.09 → 30.95）是合理的，
+  它的残差主要由状态分歧（`WidgetTalkEdit` 激活态）造成，不是字型问题。
+
+### 13.4 结论与下一步
+
+1. B 类（12 例）**单独立项**：需要复刻编辑器/Lua 对 `cc.LuaVariable`/`cc.SpriteExt`
+   的应用语义，或按业务确认这 3 例是否可接受为已知例外。**不塞进渲染管线。**
+2. A 类是主战场，转入 Skia：先在**状态一致**的文本用例上量天花板
+   （已有一个干净数据点：`Public/WidgetItemTipContent13` 状态一致，
+   Python+Skia 1.18 → 0.47，约 −60%），再据实测决定里程碑与引入方式。
