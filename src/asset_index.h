@@ -1,0 +1,78 @@
+#pragma once
+// asset_index.h — UUID → 资源索引（对应参考实现的 uuid_index.py 与 core.detect_paths）
+//
+// 说明：只索引"文本与 SpriteFrame 尺寸"这条状态链实际用到的东西——
+// 字体文件路径、图集/贴图的 SpriteFrame 子资源尺寸。像素解码不在此范围内。
+// 不读取 library/uuid-to-mtime.json：字体与 SpriteFrame 均由 assets/图集下的
+// .meta 扫描得到，mtime 表里的普通路径映射既不能提供字体之外的信息，也不参与
+// SpriteFrame 尺寸（后者只来自 subMetas）。
+#include "render_cli.h"
+
+namespace pr {
+
+struct ProjectPaths {
+    std::string projectRoot;
+    std::string prefabRoot;
+    std::string clientMui;
+    std::string atlasRoot;
+};
+
+// 由 prefab 文件位置推断项目路径（与 core.detect_paths 同规则）
+ProjectPaths detectProjectPaths(const std::string& prefabPath);
+
+struct SpriteMeta {
+    std::string plist;   // 图集 .plist / 贴图 .png 路径
+    std::string sprite;  // 帧名
+    double width = 0.0;
+    double height = 0.0;
+    double rawWidth = 0.0;
+    double rawHeight = 0.0;
+    double trimX = 0.0;
+    double trimY = 0.0;
+    double offsetX = 0.0;
+    double offsetY = 0.0;
+    double borderTop = 0.0;
+    double borderBottom = 0.0;
+    double borderLeft = 0.0;
+    double borderRight = 0.0;
+    bool rotated = false;
+    std::string rawTextureUuid;
+};
+
+class AssetIndex {
+public:
+    // 由 prefab 路径探测项目并建立索引（按 project+atlas 缓存，批量时只建一次）
+    static const AssetIndex& forPrefab(const std::string& prefabPath);
+
+    const ProjectPaths& paths() const { return paths_; }
+
+    // uuid → 资源文件路径（SpriteFrame 子资源返回空，与参考实现的可解析行为一致）
+    std::string resolvePath(const std::string& uuid) const;
+    // uuid → 图集 .plist 路径
+    std::string resolveAtlasPath(const std::string& uuid) const;
+    // uuid → SpriteFrame 子资源元数据
+    const SpriteMeta* resolveSpriteFrame(const std::string& uuid) const;
+    // 图集 uuid + 帧名 → SpriteFrame 子资源（对应 uuid_index.resolve_atlas_frame）
+    const SpriteMeta* resolveAtlasFrame(const std::string& atlasUuid, const std::string& name) const;
+    // uuid → 贴图 .png 路径（对应 uuid_index.resolve_texture_path）
+    std::string resolveTexturePath(const std::string& uuid) const;
+
+private:
+    struct Entry {
+        bool isSprite = false;
+        std::string path;
+        SpriteMeta sprite;
+    };
+
+    void build(const ProjectPaths& paths);
+    void scanDir(const std::string& root, const std::string& suffix,
+                 std::vector<std::string>& out) const;
+    void parsePlistMeta(const std::string& metaPath);
+    void parseTextureMeta(const std::string& metaPath);
+    void cacheSpriteSubMetas(const ordered_json& subMetas, const std::string& resourcePath);
+
+    ProjectPaths paths_;
+    std::map<std::string, Entry> entries_;
+};
+
+} // namespace pr

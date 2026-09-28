@@ -1,0 +1,490 @@
+// raster_filter.cpp — 高斯模糊与节点遮罩（对应 libImaging/BoxBlur.c 与 raster_ops.node_mask）
+//
+// 与 raster_image.cpp 同一模块族：raster_image 放帧缓冲与合成原语，
+// 本文件放"需要多遍扫描/遮罩判定"的滤波器，二者共用 raster_image.h 的声明。
+#include "raster_image.h"
+#include "math_match.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace pr {
+
+namespace {
+
+constexpr double kPiF = 3.14159265358979323846;
+
+// BoxBlur.c _gaussian_blur_radius：float 精度逐字对应
+float gaussianBlurRadius(float radius, int passes) {
+    const float sigma2 = radius * radius / static_cast<float>(passes);
+    const float bigL = static_cast<float>(std::sqrt(12.0 * sigma2 + 1.0));
+    const float l = static_cast<float>(std::floor((bigL - 1.0) / 2.0));
+    float a = (2.0f * l + 1.0f) * (l * (l + 1.0f) - 3.0f * sigma2);
+    a /= 6.0f * (sigma2 - (l + 1.0f) * (l + 1.0f));
+    return l + a;
+}
+
+// BoxBlur.c ImagingLineBoxBlur8（acc 为 UINT32，负增量按无符号回绕）
+void lineBoxBlur8(uint8_t* out, const uint8_t* in, int lastx, int radius, int edgeA,
+                  int edgeB, uint32_t ww, uint32_t fw) {
+    auto moveAcc = [&](uint32_t& acc, int subtract, int add) {
+        acc += static_cast<uint32_t>(static_cast<int>(in[add]) - static_cast<int>(in[subtract]));
+    };
+    auto emit = [&](uint32_t acc, int left, int right, int x) {
+        const uint32_t bulk = (acc * ww)
+            + (static_cast<uint32_t>(in[left]) + static_cast<uint32_t>(in[right])) * fw;
+        out[x] = static_cast<uint8_t>((bulk + (1u << 23)) >> 24);
+    };
+
+    uint32_t acc = static_cast<uint32_t>(static_cast<int>(in[0]) * (radius + 1));
+    for (int x = 0; x < edgeA - 1; x++) acc += in[x];
+    acc += static_cast<uint32_t>(static_cast<int>(in[lastx]) * (radius - edgeA + 1));
+
+    if (edgeA <= edgeB) {
+        for (int x = 0; x < edgeA; x++) {
+            moveAcc(acc, 0, x + radius);
+            emit(acc, 0, x + radius + 1, x);
+        }
+        for (int x = edgeA; x < edgeB; x++) {
+            moveAcc(acc, x - radius - 1, x + radius);
+            emit(acc, x - radius - 1, x + radius + 1, x);
+        }
+        for (int x = edgeB; x <= lastx; x++) {
+            moveAcc(acc, x - radius - 1, lastx);
+            emit(acc, x - radius - 1, lastx, x);
+        }
+    } else {
+        for (int x = 0; x < edgeB; x++) {
+            moveAcc(acc, 0, x + radius);
+            emit(acc, 0, x + radius + 1, x);
+        }
+        for (int x = edgeB; x < edgeA; x++) {
+            moveAcc(acc, 0, lastx);
+            emit(acc, 0, lastx, x);
+        }
+        for (int x = edgeA; x <= lastx; x++) {
+            moveAcc(acc, x - radius - 1, lastx);
+            emit(acc, x - radius - 1, lastx, x);
+        }
+    }
+}
+
+// BoxBlur.c ImagingHorizontalBoxBlur（单通道，就地）
+void horizontalBoxBlurL(Mask& work, float floatRadius) {
+    const int radius = static_cast<int>(floatRadius);
+    const uint32_t ww = static_cast<uint32_t>(
+        static_cast<float>(1 << 24) / (floatRadius * 2.0f + 1.0f));
+    const uint32_t fw = ((1u << 24) - static_cast<uint32_t>(radius * 2 + 1) * ww) / 2u;
+    const int edgeA = std::min(radius + 1, work.width);
+    const int edgeB = std::max(work.width - radius - 1, 0);
+    std::vector<uint8_t> line(static_cast<size_t>(work.width), 0);
+    for (int y = 0; y < work.height; y++) {
+        uint8_t* row = work.pixels.data() + static_cast<size_t>(y) * work.width;
+        lineBoxBlur8(line.data(), row, work.width - 1, radius, edgeA, edgeB, ww, fw);
+        std::memcpy(row, line.data(), static_cast<size_t>(work.width));
+    }
+}
+
+Mask transposeMask(const Mask& src) {
+    Mask out(src.height, src.width, 0);
+    for (int y = 0; y < out.height; y++) {
+        for (int x = 0; x < out.width; x++) out.at(x, y) = src.at(y, x);
+    }
+    return out;
+}
+
+} // namespace
+
+Mask gaussianBlurL(const Mask& src, float radius) {
+    Mask out = src;
+    if (src.empty()) return out;
+    const int passes = 3;
+    const float xr = gaussianBlurRadius(radius, passes);
+    const float yr = xr;
+    if (xr == 0.0f && yr == 0.0f) return out;
+    if (xr != 0.0f) {
+        for (int i = 0; i < passes; i++) horizontalBoxBlurL(out, xr);
+    }
+    if (yr != 0.0f) {
+        Mask transposed = transposeMask(out);
+        for (int i = 0; i < passes; i++) horizontalBoxBlurL(transposed, yr);
+        out = transposeMask(transposed);
+    }
+    return out;
+}
+
+Mask intersectMasks(const Mask& parent, const Mask& child) {
+    Mask out = parent;
+    const int w = std::min(parent.width, child.width);
+    const int h = std::min(parent.height, child.height);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            out.at(x, y) = std::min(parent.at(x, y), child.at(x, y));
+        }
+    }
+    return out;
+}
+
+Mask nodeMask(const MaskNode& node, const Viewport& viewport, int kind, bool inverted,
+              double alphaThreshold, const Image* spriteTexture) {
+    const int width = viewport.imgW;
+    const int height = viewport.imgH;
+    Mask mask(width, height, static_cast<uint8_t>(inverted ? 255 : 0));
+    const double scale = viewport.scale;
+    const double sx = node.worldScaleX * node.width * scale;
+    const double sy = node.worldScaleY * node.height * scale;
+    if (std::fabs(sx) < 1e-8 || std::fabs(sy) < 1e-8) return mask;
+
+    const double ax = viewport.offsetX + node.worldAnchorX * scale;
+    const double ay = height - viewport.offsetY - node.worldAnchorY * scale;
+    const int left = std::max(0, static_cast<int>(std::floor(
+        viewport.offsetX + node.absLeft * scale)));
+    const int top = std::max(0, static_cast<int>(std::floor(
+        height - viewport.offsetY - (node.absBottom + node.absHeight) * scale)));
+    const int right = std::min(width, static_cast<int>(std::ceil(
+        viewport.offsetX + (node.absLeft + node.absWidth) * scale)));
+    const int bottom = std::min(height, static_cast<int>(std::ceil(
+        height - viewport.offsetY - node.absBottom * scale)));
+    if (right <= left || bottom <= top) return mask;
+
+    const double angle = node.worldRotationZ * (kPiF / 180.0);
+    const double cosine = msCos(angle);
+    const double sine = msSin(angle);
+    for (int y = top; y < bottom; y++) {
+        for (int x = left; x < right; x++) {
+            const double dx = x + 0.5 - ax;
+            const double dy = ay - y - 0.5;
+            const double u = (cosine * dx + sine * dy) / sx + node.anchorX;
+            const double v = (-sine * dx + cosine * dy) / sy + node.anchorY;
+            bool inside = u >= 0.0 && u < 1.0 && v >= 0.0 && v < 1.0;
+            if (kind == 1) {
+                const double cu = (u - 0.5) * 2.0;
+                const double cv = (v - 0.5) * 2.0;
+                inside = inside && (cu * cu + cv * cv <= 1.0);
+            } else if (kind == 2) {
+                if (spriteTexture == nullptr || spriteTexture->empty()) {
+                    inside = false;
+                } else {
+                    const int tx = std::clamp(static_cast<int>(u * spriteTexture->width), 0,
+                                              spriteTexture->width - 1);
+                    const int ty = std::clamp(static_cast<int>((1.0 - v) * spriteTexture->height),
+                                              0, spriteTexture->height - 1);
+                    const int alpha = spriteTexture->at(tx, ty)[3];
+                    inside = inside && static_cast<double>(alpha) >= alphaThreshold * 255.0;
+                }
+            }
+            if (inverted) inside = !inside;
+            // 参考实现把整块 inside 数组 paste 进掩码：盒内每像素都要写（含 0）
+            mask.at(x, y) = static_cast<uint8_t>(inside ? 255 : 0);
+        }
+    }
+    return mask;
+}
+
+// ---------------- PIL Image.alpha_composite / point / putalpha ----------------
+
+namespace {
+
+int shiftForDiv255C(int a) { return ((a >> 8) + a) >> 8; }
+
+} // namespace
+
+Image alphaComposite(const Image& dst, const Image& src) {
+    Image out(dst.width, dst.height);
+    const int w = std::min(dst.width, src.width);
+    const int h = std::min(dst.height, src.height);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            const uint8_t* s = src.at(x, y);
+            const uint8_t* d = dst.at(x, y);
+            uint8_t* o = out.at(x, y);
+            if (s[3] == 0) {
+                for (int i = 0; i < 4; i++) o[i] = d[i];
+                continue;
+            }
+            constexpr int kPrecisionBits = 7;
+            const uint32_t blend = static_cast<uint32_t>(d[3]) * (255 - s[3]);
+            const uint32_t outa255 = static_cast<uint32_t>(s[3]) * 255 + blend;
+            if (outa255 == 0) {   // 与参考实现一致：除零在两方 alpha 皆为 0 时不发生
+                for (int i = 0; i < 4; i++) o[i] = d[i];
+                continue;
+            }
+            const uint32_t coef1 = static_cast<uint32_t>(s[3]) * 255u * 255u
+                                 * (1u << kPrecisionBits) / outa255;
+            const uint32_t coef2 = 255u * (1u << kPrecisionBits) - coef1;
+            for (int c = 0; c < 3; c++) {
+                const uint32_t tmp = static_cast<uint32_t>(s[c]) * coef1
+                                   + static_cast<uint32_t>(d[c]) * coef2;
+                const uint32_t biased = tmp + (0x80u << kPrecisionBits);
+                o[c] = static_cast<uint8_t>(shiftForDiv255C(static_cast<int>(biased))
+                                            >> kPrecisionBits);
+            }
+            o[3] = static_cast<uint8_t>(shiftForDiv255C(static_cast<int>(outa255 + 0x80u)));
+        }
+    }
+    return out;
+}
+
+void alphaCompositeClipped(Image& base, const Image& overlay, int x, int y) {
+    if (overlay.empty() || base.empty()) return;
+    const int left = std::max(0, x);
+    const int top = std::max(0, y);
+    const int right = std::min(base.width, x + overlay.width);
+    const int bottom = std::min(base.height, y + overlay.height);
+    if (right <= left || bottom <= top) return;   // 完全落在画布外
+    const int cropLeft = left - x;
+    const int cropTop = top - y;
+    // 由上面的裁剪关系可保证 [cropLeft, cropLeft+w) × [cropTop, cropTop+h) 落在 overlay 内
+    Image crop(right - left, bottom - top);
+    for (int row = 0; row < crop.height; row++) {
+        std::memcpy(crop.at(0, row), overlay.at(cropLeft, cropTop + row),
+                    static_cast<size_t>(crop.width) * 4);
+    }
+    const Image composited = alphaComposite(cropImage(base, left, top, right, bottom), crop);
+    for (int row = top; row < bottom; row++) {
+        std::memcpy(base.at(left, row), composited.at(0, row - top),
+                    static_cast<size_t>(right - left) * 4);
+    }
+}
+
+Mask maskPointRound(const Mask& src, int numerator, int denominator) {
+    Mask out(src.width, src.height, 0);
+    for (int y = 0; y < src.height; y++) {
+        for (int x = 0; x < src.width; x++) {
+            const int value = src.at(x, y);
+            const double scaled = static_cast<double>(value * numerator)
+                                / static_cast<double>(denominator);
+            out.at(x, y) = static_cast<uint8_t>(std::min(255.0, std::max(0.0,
+                                                                            std::nearbyint(scaled))));
+        }
+    }
+    return out;
+}
+
+Mask maskPointRoundScaled(const Mask& src, double numerator, double denominator) {
+    Mask out(src.width, src.height, 0);
+    for (int y = 0; y < src.height; y++) {
+        for (int x = 0; x < src.width; x++) {
+            const double scaled = static_cast<double>(src.at(x, y)) * numerator / denominator;
+            out.at(x, y) = static_cast<uint8_t>(std::min(255.0, std::max(0.0,
+                                                                            std::nearbyint(scaled))));
+        }
+    }
+    return out;
+}
+
+Image putAlpha(const Image& src, const Mask& alpha) {
+    Image out = src;
+    const int w = std::min(src.width, alpha.width);
+    const int h = std::min(src.height, alpha.height);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) out.at(x, y)[3] = alpha.at(x, y);
+    }
+    return out;
+}
+
+// ---------------- PIL Image.transform(AFFINE, BILINEAR) ----------------
+
+namespace {
+
+int xclip(int x, int xsize) { return x < 0 ? 0 : (x < xsize ? x : xsize - 1); }
+int yclip(int y, int ysize) { return y < 0 ? 0 : (y < ysize ? y : ysize - 1); }
+
+// Geometry.c FLOOR：向负无穷取整
+int floorCoord(double v) {
+    return v < 0.0 ? static_cast<int>(std::floor(v)) : static_cast<int>(v);
+}
+
+// Geometry.c 的仿射坐标映射：(x+0.5, y+0.5) 经 a 变换
+void affineCoord(double& xx, double& yy, int x, int y, const double a[6]) {
+    const double xin = x + 0.5;
+    const double yin = y + 0.5;
+    xx = a[0] * xin + a[1] * yin + a[2];
+    yy = a[3] * xin + a[4] * yin + a[5];
+}
+
+// bilinear_filter8 / bilinear_filter32RGB 的公共采样：返回 false 表示越界
+bool bilinearSample(const std::vector<uint8_t>& pixels, int xsize, int ysize, int step,
+                    int offset, double xin, double yin, uint8_t out[4], int bands) {
+    if (xin < 0.0 || xin >= xsize || yin < 0.0 || yin >= ysize) return false;
+    xin -= 0.5;
+    yin -= 0.5;
+    const int x = floorCoord(xin);
+    const int y = floorCoord(yin);
+    const double dx = xin - x;
+    const double dy = yin - y;
+    const int x0 = xclip(x, xsize) * step;
+    const int x1 = xclip(x + 1, xsize) * step;
+    const int row0 = yclip(y, ysize) * xsize * step;
+    for (int b = 0; b < bands; b++) {
+        const double a0 = pixels[static_cast<size_t>(row0 + x0 + offset + b)];
+        const double a1 = pixels[static_cast<size_t>(row0 + x1 + offset + b)];
+        double v1 = a0 + (a1 - a0) * dx;
+        double v2 = v1;
+        if (y + 1 >= 0 && y + 1 < ysize) {
+            const int row1 = (y + 1) * xsize * step;
+            const double b0 = pixels[static_cast<size_t>(row1 + x0 + offset + b)];
+            const double b1 = pixels[static_cast<size_t>(row1 + x1 + offset + b)];
+            v2 = b0 + (b1 - b0) * dx;
+        }
+        v1 = v1 + (v2 - v1) * dy;
+        out[b] = static_cast<uint8_t>(v1);   // C 的截断转换，与参考实现一致
+    }
+    return true;
+}
+
+} // namespace
+
+Image transformAffineBilinear(const Image& src, int outWidth, int outHeight, const double a[6]) {
+    Image out(outWidth, outHeight);   // 新图为全零（对应 fill=1）
+    if (src.empty() || outWidth <= 0 || outHeight <= 0) return out;
+    for (int y = 0; y < outHeight; y++) {
+        for (int x = 0; x < outWidth; x++) {
+            double xx = 0.0, yy = 0.0;
+            affineCoord(xx, yy, x, y, a);
+            uint8_t pixel[4] = {0, 0, 0, 0};
+            if (!bilinearSample(src.pixels, src.width, src.height, 4, 0, xx, yy, pixel, 4)) {
+                continue;   // fill=1：保持零
+            }
+            uint8_t* target = out.at(x, y);
+            for (int i = 0; i < 4; i++) target[i] = pixel[i];
+        }
+    }
+    return out;
+}
+
+Mask transformAffineBilinearL(const Mask& src, int outWidth, int outHeight, const double a[6]) {
+    Mask out(outWidth, outHeight, 0);
+    if (src.empty() || outWidth <= 0 || outHeight <= 0) return out;
+    for (int y = 0; y < outHeight; y++) {
+        for (int x = 0; x < outWidth; x++) {
+            double xx = 0.0, yy = 0.0;
+            affineCoord(xx, yy, x, y, a);
+            uint8_t pixel[4] = {0, 0, 0, 0};
+            if (!bilinearSample(src.pixels, src.width, src.height, 1, 0, xx, yy, pixel, 1)) {
+                continue;
+            }
+            out.at(x, y) = pixel[0];
+        }
+    }
+    return out;
+}
+
+Mask channelOf(const Image& src, int channel) {
+    Mask out(src.width, src.height, 0);
+    for (int y = 0; y < src.height; y++) {
+        for (int x = 0; x < src.width; x++) out.at(x, y) = src.at(x, y)[channel];
+    }
+    return out;
+}
+
+Image flipLeftRight(const Image& src) {
+    Image out(src.width, src.height);
+    for (int y = 0; y < src.height; y++) {
+        for (int x = 0; x < src.width; x++) {
+            std::memcpy(out.at(x, y), src.at(src.width - 1 - x, y), 4);
+        }
+    }
+    return out;
+}
+
+Image flipTopBottom(const Image& src) {
+    Image out(src.width, src.height);
+    for (int y = 0; y < src.height; y++) {
+        std::memcpy(out.at(0, y), src.at(0, src.height - 1 - y),
+                    static_cast<size_t>(src.width) * 4);
+    }
+    return out;
+}
+
+namespace {
+
+// Python round(value, 15)：按 15 位小数正确舍入。printf 的十进制转换与 strtod 都是
+// 正确舍入（平局取偶），组合起来与 CPython 的 round(x, ndigits) 等价。
+// 必须做这一步：cos/sin 取整到 15 位小数后与原始 double 常常不是同一个值。
+double roundTo15(double value) {
+    char buffer[64];
+    std::snprintf(buffer, sizeof(buffer), "%.15f", value);
+    return std::strtod(buffer, nullptr);
+}
+
+// Python 的 angle % 360.0（结果符号跟随除数，故恒非负）
+double modPositive(double value, double modulus) {
+    const double result = std::fmod(value, modulus);
+    return result < 0.0 ? result + modulus : result;
+}
+
+} // namespace
+
+Mask rotateMask(const Mask& src, double angleDeg, double centerX, double centerY) {
+    if (src.empty()) return Mask();
+    const double angle = modPositive(angleDeg, 360.0);
+    const double radians = -(angle * (kPiF / 180.0));
+    const double cosV = roundTo15(msCos(radians));
+    const double sinV = roundTo15(msSin(radians));
+    double m[6] = {cosV, sinV, 0.0, roundTo15(-msSin(radians)), cosV, 0.0};
+
+    auto transform = [](const double matrix[6], double x, double y, double& outX, double& outY) {
+        outX = matrix[0] * x + matrix[1] * y + matrix[2];
+        outY = matrix[3] * x + matrix[4] * y + matrix[5];
+    };
+    transform(m, -centerX, -centerY, m[2], m[5]);
+    m[2] += centerX;
+    m[5] += centerY;
+
+    // expand=True：按四角变换后的包围盒放大输出
+    const double width = static_cast<double>(src.width);
+    const double height = static_cast<double>(src.height);
+    const double corners[4][2] = {{0.0, 0.0}, {width, 0.0}, {width, height}, {0.0, height}};
+    double minX = 0.0, maxX = 0.0, minY = 0.0, maxY = 0.0;
+    for (int i = 0; i < 4; i++) {
+        double x = 0.0, y = 0.0;
+        transform(m, corners[i][0], corners[i][1], x, y);
+        if (i == 0) { minX = maxX = x; minY = maxY = y; }
+        else {
+            minX = std::min(minX, x); maxX = std::max(maxX, x);
+            minY = std::min(minY, y); maxY = std::max(maxY, y);
+        }
+    }
+    const int newWidth = static_cast<int>(std::ceil(maxX) - std::floor(minX));
+    const int newHeight = static_cast<int>(std::ceil(maxY) - std::floor(minY));
+    double shiftX = 0.0, shiftY = 0.0;
+    transform(m, -(newWidth - width) / 2.0, -(newHeight - height) / 2.0, shiftX, shiftY);
+    m[2] = shiftX;
+    m[5] = shiftY;
+    return transformAffineBilinearL(src, newWidth, newHeight, m);
+}
+
+Image rotateTexture(const Image& src, double angleDeg, double centerX, double centerY) {
+    if (src.empty()) return Image();
+    const Mask first = rotateMask(channelOf(src, 0), angleDeg, centerX, centerY);
+    if (first.empty()) return Image();
+    Image out(first.width, first.height);
+    for (int y = 0; y < out.height; y++) {
+        for (int x = 0; x < out.width; x++) out.at(x, y)[0] = first.at(x, y);
+    }
+    for (int c = 1; c < 4; c++) {
+        const Mask band = rotateMask(channelOf(src, c), angleDeg, centerX, centerY);
+        if (band.width != out.width || band.height != out.height) return Image();
+        for (int y = 0; y < out.height; y++) {
+            for (int x = 0; x < out.width; x++) out.at(x, y)[c] = band.at(x, y);
+        }
+    }
+    return out;
+}
+
+Image shearChannels(const Image& src, int outWidth, int outHeight, const double a[6]) {
+    Image out(outWidth, outHeight);
+    for (int c = 0; c < 4; c++) {
+        const Mask transformed = transformAffineBilinearL(channelOf(src, c), outWidth, outHeight, a);
+        for (int y = 0; y < outHeight; y++) {
+            for (int x = 0; x < outWidth; x++) out.at(x, y)[c] = transformed.at(x, y);
+        }
+    }
+    return out;
+}
+
+} // namespace pr

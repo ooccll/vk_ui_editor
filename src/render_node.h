@@ -1,0 +1,53 @@
+#pragma once
+// render_node.h — 节点遍历与主渲染流程（对应 renderer.render_preview + _render_node）
+//
+// 只实现 PNG 导出用的那条路：`cocos_canvas=True` 的视口
+// （`{img_w, img_h, scale, 0, 0}`）、无 wireframe/名字标签/动态控件。
+// 其余视口分支（按内容自适应缩放）与动态控件都属于 GUI 预览，未移植；
+// 调用方若请求这些能力会收到明确报错，不做静默近似。
+#include "asset_index.h"
+#include "diagnostics.h"
+#include "glyph_raster.h"
+#include "prefab_tree.h"
+#include "sprite_frame.h"
+#include "text_prepare.h"
+
+namespace pr {
+
+struct RenderOptions {
+    int canvasWidth = 1600;
+    int canvasHeight = 900;
+    double scale = 1.0;
+    bool showBackground = false;   // false → 透明底（对应参考实现的 show_background=False）
+    bool showText = true;
+    bool sprites = true;
+    // F07/F08 采集用：只画节点自身的某一层——不画子节点、不施加自身 Mask、不做视口裁剪。
+    // 默认全 false，整图渲染行为不变。
+    bool probeSelfImageOnly = false;       // 只图片层
+    bool probeSelfTextOnly = false;        // 只文字层
+    bool probeTransparentStroke = false;   // 文字层采集时描边像素透明（取"纯填充"边界）
+};
+
+// 在 img 上求 alpha 达阈值的像素边界；全部低于阈值返回 false（完全透明）。
+// 返回的坐标是闭区间 [x0,x1]×[y0,y1]。
+bool alphaBounds(const Image& img, int threshold, int& x0, int& y0, int& x1, int& y1);
+
+struct RenderStats {
+    int drawnNodes = 0;
+    int missingSpriteFrames = 0;
+    std::vector<Diagnostic> diagnostics;   // 结构化诊断（缺帧等），带节点对象事实
+};
+
+// renderer.render_preview 的像素结果。失败（字体缺失、遮罩图缺失、ucrtbase 不可用等）
+// 返回 false 并把原因写进 err。
+bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
+                   const RenderOptions& options, Image& out, RenderStats& stats,
+                   std::string& err);
+
+// F07/F08：只把该节点自身的某一层（图片层或文字层）画到足够大的画布上（不含子节点、
+// 不施加 Mask、不做视口裁剪），供像素边界与透明留白采集使用。层由 options 的 probe* 决定。
+// 像素落位与整图渲染同一条路径（同一 viewport 口径）。
+bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
+                     const RenderOptions& options, Image& out, std::string& err);
+
+} // namespace pr

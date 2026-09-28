@@ -1,6 +1,7 @@
 # prefab_preview 用 C++ 原版复刻 —— 可行性调研报告
 
 日期：2026-09-28
+后续实施计划（决策落定版）见 `IMPLEMENTATION_PLAN.md`。
 调研对象：
 - 原版：`tools/prefab_preview`（Python，交付形态为 PyInstaller 打包的 `PrefabPreview.exe` + `PrefabPreviewTextWorker.exe`）
 - 参考复用：`AI_Tools/prefab读写SKILL/prefab_render`（已有 C++ 复刻，覆盖渲染与状态对拍核心）

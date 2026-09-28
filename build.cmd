@@ -1,0 +1,50 @@
+@echo off
+rem build.cmd - build prefab_preview_c++ (C++ port of prefab_preview)
+rem NOTE: keep this file ASCII-only; cmd.exe parses batch files in the console
+rem codepage and fails silently on non-ASCII bytes.
+setlocal
+cd /d "%~dp0"
+if not exist build mkdir build
+
+rem ---------------------------------------------------------------- FreeType
+rem Built into a static library first: zig c++ cannot compile C sources while
+rem -std=c++17 is in effect, so the C library and the C++ tool are separate steps.
+set FT=third_party\freetype
+echo [1/2] building FreeType static library...
+zig build-lib -static -lc -OReleaseFast -DNDEBUG -DFT2_BUILD_LIBRARY ^
+    -Ithird_party\ft-config -I%FT%\include ^
+    %FT%\src\base\ftsystem.c %FT%\src\base\ftdebug.c %FT%\src\base\ftinit.c ^
+    %FT%\src\base\ftbase.c %FT%\src\base\ftbitmap.c %FT%\src\base\ftglyph.c ^
+    %FT%\src\base\ftstroke.c %FT%\src\base\ftmm.c ^
+    %FT%\src\sfnt\sfnt.c %FT%\src\truetype\truetype.c %FT%\src\smooth\smooth.c ^
+    %FT%\src\raster\raster.c %FT%\src\autofit\autofit.c %FT%\src\psnames\psnames.c ^
+    %FT%\src\psaux\psaux.c %FT%\src\cff\cff.c ^
+    -femit-bin=build\libfreetype.a
+if errorlevel 1 (
+    echo [FAIL] FreeType compile error
+    exit /b 1
+)
+
+rem ------------------------------------------------------- prefab_preview_c++
+rem -ffp-contract=off keeps float arithmetic step-by-step like numpy (pixel parity
+rem for the PNG path); it is harmless for the state chain.
+echo [2/2] building prefab_preview_c++.exe...
+zig c++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra ^
+    -I. -Isrc -Ithird_party\stb -Ithird_party\nlohmann ^
+    -Ithird_party\freetype\include ^
+    src\main.cpp src\commands_state.cpp src\commands_compare.cpp src\commands_render.cpp src\commands_query.cpp src\prefab_tree.cpp ^
+    src\layout_world.cpp src\layout_component.cpp src\pipeline.cpp src\state_snapshot.cpp ^
+    src\diagnostics.cpp src\sha256.cpp src\result_envelope.cpp src\query_request.cpp src\layout_trace.cpp ^
+    src\state_compare.cpp src\asset_index.cpp src\font_tables.cpp src\font_resolve.cpp ^
+    src\text_common.cpp src\text_label.cpp src\text_rich.cpp src\html_parser.cpp ^
+    src\text_prepare.cpp src\math_match.cpp src\render_node.cpp src\raster_image.cpp src\raster_filter.cpp src\glyph_raster.cpp src\sprite_frame.cpp src\label_layout.cpp src\label_paint.cpp src\rich_paint.cpp src\draw_primitive.cpp src\bmfont.cpp ^
+    src\util.cpp src\prefab_model.cpp ^
+    -Lbuild -lfreetype ^
+    -o prefab_preview_c++.exe
+if errorlevel 1 (
+    echo [FAIL] compile error
+    exit /b 1
+)
+
+echo [OK] build done: prefab_preview_c++.exe
+endlocal

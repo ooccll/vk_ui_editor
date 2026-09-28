@@ -1,0 +1,772 @@
+// render_node.cpp — 节点遍历与主渲染流程（对应 renderer.render_preview + _render_node）
+#include "render_node.h"
+
+#include "bmfont.h"
+#include "draw_primitive.h"
+#include "json_util.h"
+#include "label_paint.h"
+#include "math_match.h"
+#include "raster_image.h"
+#include "rich_paint.h"
+#include "text_rich.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <optional>
+
+namespace pr {
+
+namespace {
+
+constexpr double kPiRender = 3.14159265358979323846;
+
+// renderer._to_u8：max(0, min(255, int(round(float(v)))))（Python round 平局取偶）
+int toU8(double value) {
+    return static_cast<int>(std::nearbyint(std::max(0.0, std::min(255.0, value))));
+}
+
+bool endsWithLower(const std::string& text, const std::string& suffix) {
+    if (text.size() < suffix.size()) return false;
+    for (size_t i = 0; i < suffix.size(); i++) {
+        const char c = text[text.size() - suffix.size() + i];
+        const char lower = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        if (lower != suffix[i]) return false;
+    }
+    return true;
+}
+
+double numberOr(const ordered_json& o, double fallback) {
+    return o.is_number() ? o.get<double>() : fallback;
+}
+
+// renderer 的 int(data.get(key, default))
+int intField(const ordered_json& data, const char* key, int fallback) {
+    const ordered_json& value = member(data, key);
+    return value.is_number() ? static_cast<int>(value.get<double>()) : fallback;
+}
+
+// renderer._first_non_none(data, keys..., default) 后取字符串
+std::string firstString(const ordered_json& data, const char* primary, const char* secondary,
+                        const std::string& fallback) {
+    const ordered_json& value = firstNonNull(data, primary, secondary);
+    return value.is_null() ? fallback : strOr(value, fallback);
+}
+
+int firstInt(const ordered_json& data, const char* primary, const char* secondary, int fallback) {
+    const ordered_json& value = firstNonNull(data, primary, secondary);
+    if (value.is_null()) return fallback;
+    return value.is_number() ? static_cast<int>(value.get<double>()) : fallback;
+}
+
+double firstNumber(const ordered_json& data, const char* primary, const char* secondary,
+                   double fallback) {
+    const ordered_json& value = firstNonNull(data, primary, secondary);
+    return value.is_number() ? value.get<double>() : fallback;
+}
+
+// renderer._world_point_to_screen
+void worldPointToScreen(double worldX, double worldY, const Viewport& viewport, double& outX,
+                        double& outY) {
+    outX = viewport.offsetX + worldX * viewport.scale;
+    outY = viewport.imgH - (viewport.offsetY + worldY * viewport.scale);
+}
+
+// renderer._to_screen（round 为 Python 平局取偶）
+void toScreen(const Node& node, const Viewport& viewport, int& sx, int& sy, int& sw, int& sh) {
+    sx = static_cast<int>(std::nearbyint(viewport.offsetX + node.absLeft * viewport.scale));
+    sy = static_cast<int>(std::nearbyint(viewport.imgH
+        - (viewport.offsetY + (node.absBottom + node.absHeight) * viewport.scale)));
+    sw = static_cast<int>(std::nearbyint(node.absWidth * viewport.scale));
+    sh = static_cast<int>(std::nearbyint(node.absHeight * viewport.scale));
+}
+
+// renderer._rotate_image_vec
+void rotateImageVec(double x, double y, double degrees, double& outX, double& outY) {
+    if (std::fabs(degrees) <= 0.0001) {
+        outX = x;
+        outY = y;
+        return;
+    }
+    const double rad = degrees * (kPiRender / 180.0);
+    const double cosV = msCos(rad);
+    const double sinV = msSin(rad);
+    outX = x * cosV + y * sinV;
+    outY = -x * sinV + y * cosV;
+}
+
+TransformNode transformNodeOf(const Node& node) {
+    TransformNode out;
+    out.worldScaleX = node.worldScaleX;
+    out.worldScaleY = node.worldScaleY;
+    out.worldRotationZ = node.worldRotationZ;
+    out.width = node.width;
+    out.height = node.height;
+    out.anchorX = node.anchorX;
+    out.anchorY = node.anchorY;
+    out.worldAnchorX = node.worldAnchorX;
+    out.worldAnchorY = node.worldAnchorY;
+    return out;
+}
+
+MaskNode maskNodeOf(const Node& node) {
+    MaskNode out;
+    out.worldScaleX = node.worldScaleX;
+    out.worldScaleY = node.worldScaleY;
+    out.worldRotationZ = node.worldRotationZ;
+    out.width = node.width;
+    out.height = node.height;
+    out.anchorX = node.anchorX;
+    out.anchorY = node.anchorY;
+    out.worldAnchorX = node.worldAnchorX;
+    out.worldAnchorY = node.worldAnchorY;
+    out.absLeft = node.absLeft;
+    out.absBottom = node.absBottom;
+    out.absWidth = node.absWidth;
+    out.absHeight = node.absHeight;
+    return out;
+}
+
+// renderer._compute_sprite_anchor_px
+void computeSpriteAnchorPx(const Node& node, int renderW, int renderH, double& anchorPxX,
+                           double& anchorPxY) {
+    const double scaleX = node.worldScaleX;
+    const double scaleY = node.worldScaleY;
+    anchorPxX = scaleX >= 0.0 ? renderW * node.anchorX : renderW * (1.0 - node.anchorX);
+    anchorPxY = scaleY >= 0.0 ? renderH * (1.0 - node.anchorY) : renderH * node.anchorY;
+}
+
+// renderer._pad_sprite_to_anchor_center（Image.paste 无掩码＝原样拷贝，越界裁剪）
+void padSpriteToAnchorCenter(const Image& sprite, double anchorPxX, double anchorPxY, Image& out,
+                             double& centerX, double& centerY) {
+    const double halfW = std::max(anchorPxX, sprite.width - anchorPxX);
+    const double halfH = std::max(anchorPxY, sprite.height - anchorPxY);
+    const int canvasW = std::max(1, static_cast<int>(std::ceil(halfW * 2.0)));
+    const int canvasH = std::max(1, static_cast<int>(std::ceil(halfH * 2.0)));
+    centerX = canvasW / 2.0;
+    centerY = canvasH / 2.0;
+    const int pasteX = static_cast<int>(std::nearbyint(centerX - anchorPxX));
+    const int pasteY = static_cast<int>(std::nearbyint(centerY - anchorPxY));
+    out = Image(canvasW, canvasH, 0, 0, 0, 0);
+    for (int y = 0; y < sprite.height; y++) {
+        const int destY = y + pasteY;
+        if (destY < 0 || destY >= canvasH) continue;
+        for (int x = 0; x < sprite.width; x++) {
+            const int destX = x + pasteX;
+            if (destX < 0 || destX >= canvasW) continue;
+            std::memcpy(out.at(destX, destY), sprite.at(x, y), 4);
+        }
+    }
+}
+
+// renderer._place_text_surface
+bool placeTextSurface(const Image& surface, const Node& node, const Viewport& viewport,
+                      double left, double top, Image& out, int& px, int& py) {
+    const double scaleX = std::fabs(node.worldScaleX) * viewport.scale;
+    const double scaleY = std::fabs(node.worldScaleY) * viewport.scale;
+    Image image = resizeBilinear(
+        surface, std::max(1, static_cast<int>(std::nearbyint(surface.width * scaleX))),
+        std::max(1, static_cast<int>(std::nearbyint(surface.height * scaleY))));
+    double anchorX = (node.width * node.anchorX - left) * scaleX;
+    double anchorY = (node.height * (1.0 - node.anchorY) - top) * scaleY;
+    if (node.worldScaleX < 0.0) {
+        image = flipLeftRight(image);
+        anchorX = image.width - anchorX;
+    }
+    if (node.worldScaleY < 0.0) {
+        image = flipTopBottom(image);
+        anchorY = image.height - anchorY;
+    }
+    double x = 0.0, y = 0.0;
+    worldPointToScreen(node.worldAnchorX, node.worldAnchorY, viewport, x, y);
+    if (std::fabs(node.worldRotationZ) > 0.01) {
+        Image padded;
+        double centerX = 0.0, centerY = 0.0;
+        padSpriteToAnchorCenter(image, anchorX, anchorY, padded, centerX, centerY);
+        image = rotateTexture(padded, node.worldRotationZ, centerX, centerY);
+        anchorX = image.width / 2.0;
+        anchorY = image.height / 2.0;
+    }
+    if (image.empty()) return false;
+    out = std::move(image);
+    px = static_cast<int>(std::nearbyint(x - anchorX));
+    py = static_cast<int>(std::nearbyint(y - anchorY));
+    return true;
+}
+
+// PIL Image.getbbox()：非零区域的外包盒（任一通道非 0）；全零返回 false
+bool getBBox(const Image& image, int& left, int& top, int& right, int& bottom) {
+    int minX = image.width, minY = image.height, maxX = -1, maxY = -1;
+    for (int y = 0; y < image.height; y++) {
+        for (int x = 0; x < image.width; x++) {
+            const uint8_t* pixel = image.at(x, y);
+            if (pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0 && pixel[3] == 0) continue;
+            minX = std::min(minX, x);
+            minY = std::min(minY, y);
+            maxX = std::max(maxX, x);
+            maxY = std::max(maxY, y);
+        }
+    }
+    if (maxX < 0) return false;
+    left = minX;
+    top = minY;
+    right = maxX + 1;
+    bottom = maxY + 1;
+    return true;
+}
+
+// PIL getchannel("A").getextrema() == (255, 255)
+bool alphaIsOpaque(const Image& image) {
+    if (image.empty()) return false;
+    for (size_t i = 3; i < image.pixels.size(); i += 4) {
+        if (image.pixels[i] != 255) return false;
+    }
+    return true;
+}
+
+struct RenderContext {
+    const AssetIndex* index = nullptr;
+    AtlasCache* atlas = nullptr;
+    Viewport viewport;
+    RenderOptions options;
+    RenderStats* stats = nullptr;
+    GlyphEngine engine;
+    Node* currentNode = nullptr;   // 当前遍历节点（诊断归属用，随递归保存/恢复）
+
+    // atlas_reader.render_sprite_frame 的调用口径（settings 来自组件数据 + 渲染层注入）
+    bool resolveSprite(const std::string& uuid, int targetW, int targetH,
+                       const ordered_json& data, bool previewNativeTexture, double previewScaleX,
+                       double previewScaleY, Image& out) {
+        if (!options.sprites || index == nullptr || atlas == nullptr) return false;
+        const SpriteMeta* info = index->resolveSpriteFrame(uuid);
+        if (info == nullptr) {
+            if (stats != nullptr) {
+                stats->missingSpriteFrames++;
+                Diagnostic d("warning", "sprite-frame-unresolved", "resource",
+                             "[Resource] 缺失 SpriteFrame 或贴图: " + uuid);
+                if (currentNode != nullptr) d.sourceObjectIndex = currentNode->idx;
+                d.details = ordered_json::object();
+                d.details["uuid"] = uuid;
+                stats->diagnostics.push_back(d);
+            }
+            return false;
+        }
+        SpriteSettings settings;
+        settings.type = intField(data, "_type", 0);
+        const ordered_json& trimmed = member(data, "_isTrimmedMode");
+        settings.trimmedMode = trimmed.is_null() ? true : truthy(trimmed);
+        settings.previewScaleX = previewScaleX;
+        settings.previewScaleY = previewScaleY;
+        settings.previewNativeTexture = previewNativeTexture;
+        settings.fillType = intField(data, "_fillType", 0);
+        settings.fillStart = numberOr(member(data, "_fillStart"), 0.0);
+        settings.fillRange = numberOr(member(data, "_fillRange"), 1.0);
+        const ordered_json& center = member(data, "_fillCenter");
+        settings.fillCenterX = center.is_object() ? numberOr(member(center, "x"), 0.5) : 0.5;
+        settings.fillCenterY = center.is_object() ? numberOr(member(center, "y"), 0.5) : 0.5;
+        return renderSpriteFrame(*atlas, *info, targetW, targetH, settings, out);
+    }
+};
+
+bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip,
+                double inheritedOpacity, std::string& err);
+
+// renderer._render_node_contents：wireframe / 名字标签 / 动态控件分支未移植（调用方不会开启）
+bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Mask* clip,
+                        double inheritedOpacity, std::string& err) {
+    if (!node.active) return true;
+    const Viewport& viewport = context.viewport;
+
+    const double nodeOpacity = std::max(0.0, std::min(255.0, node.opacity));
+    const double effectiveOpacity = inheritedOpacity * (nodeOpacity / 255.0);
+    if (effectiveOpacity <= 0.5) return true;
+
+    int sx = 0, sy = 0, sw = 0, sh = 0;
+    toScreen(node, viewport, sx, sy, sw, sh);
+    if (sw < 1 || sh < 1) {
+        if (context.options.probeSelfImageOnly || context.options.probeSelfTextOnly) return true;
+        for (Node* child : node.children) {
+            if (!renderNode(context, *child, img, clip, effectiveOpacity, err)) return false;
+        }
+        return true;
+    }
+
+    bool hasSpriteTexture = false;
+    Comp* spriteComp = node.sprite();
+    if (spriteComp != nullptr && context.options.sprites && sw > 0 && sh > 0
+        && !context.options.probeSelfTextOnly) {
+        const ordered_json& spriteData = spriteComp->json();
+        const ordered_json& ref = member(spriteData, "_spriteFrame");
+        const std::string sfUuid = ref.is_object() ? strOr(member(ref, "__uuid__"), "") : "";
+        if (!sfUuid.empty()) {
+            const int renderW = std::max(1, static_cast<int>(
+                std::nearbyint(node.worldRenderWidth * viewport.scale)));
+            const int renderH = std::max(1, static_cast<int>(
+                std::nearbyint(node.worldRenderHeight * viewport.scale)));
+            const double previewScaleX = node.worldScaleX * viewport.scale;
+            const double previewScaleY = node.worldScaleY * viewport.scale;
+            bool opaqueBackground = false;
+            bool nativeSprite = intField(spriteData, "_type", 0) == 0
+                && (member(spriteData, "_isTrimmedMode").is_null()
+                        ? true : truthy(member(spriteData, "_isTrimmedMode")))
+                && intField(spriteData, "_srcBlendFactor", 770) == 770
+                && intField(spriteData, "_dstBlendFactor", 771) == 771
+                && std::fabs(node.worldRotationZ) < 1e-9
+                && previewScaleX > 0.0 && previewScaleY > 0.0
+                && effectiveOpacity == 255.0;
+
+            Image spriteImg;
+            bool haveSprite = context.resolveSprite(sfUuid, renderW, renderH, spriteData,
+                                                    nativeSprite, previewScaleX, previewScaleY,
+                                                    spriteImg);
+            if (nativeSprite && haveSprite) {
+                double ax = 0.0, ay = 0.0;
+                worldPointToScreen(node.worldAnchorX, node.worldAnchorY, viewport, ax, ay);
+                const double bw = node.worldRenderWidth * viewport.scale;
+                const double bh = node.worldRenderHeight * viewport.scale;
+                const double bx = ax - bw * node.anchorX;
+                const double by = ay - bh * (1.0 - node.anchorY);
+                opaqueBackground = clip == nullptr
+                    && node.colorR == 255 && node.colorG == 255 && node.colorB == 255
+                    && bx <= 0.0 && by <= 0.0
+                    && bx + bw >= viewport.imgW && by + bh >= viewport.imgH
+                    && alphaIsOpaque(spriteImg);
+                nativeSprite =
+                    std::fabs(node.worldRenderWidth * viewport.scale - spriteImg.width) < 1e-9
+                    && std::fabs(node.worldRenderHeight * viewport.scale - spriteImg.height) < 1e-9;
+                if (nativeSprite) {
+                    const double left = ax - spriteImg.width * node.anchorX;
+                    const double top = ay - spriteImg.height * (1.0 - node.anchorY);
+                    nativeSprite = std::fabs(left * 2.0 - std::nearbyint(left * 2.0)) < 1e-9
+                        && std::fabs(top * 2.0 - std::nearbyint(top * 2.0)) < 1e-9;
+                }
+                if (!(nativeSprite || opaqueBackground)) {
+                    haveSprite = context.resolveSprite(sfUuid, renderW, renderH, spriteData, false,
+                                                       previewScaleX, previewScaleY, spriteImg);
+                }
+            }
+            if (haveSprite && !spriteImg.empty()) {
+                const int srcFactor = intField(spriteData, "_srcBlendFactor", 770);
+                const int dstFactor = intField(spriteData, "_dstBlendFactor", 771);
+                if (nativeSprite || opaqueBackground) {
+                    Image sampled;
+                    int pasteX = 0, pasteY = 0;
+                    if (transformSurface(spriteImg, transformNodeOf(node), viewport, 0.0, 0.0,
+                                         /*hasLocalSize=*/true, node.width, node.height,
+                                         /*halfGridSprite=*/nativeSprite, sampled, pasteX,
+                                         pasteY)) {
+                        sampled = applyTint(sampled, node.colorR, node.colorG, node.colorB,
+                                            effectiveOpacity);
+                        composite(img, sampled, pasteX, pasteY, srcFactor, dstFactor, clip);
+                    }
+                } else {
+                    Image flipped = spriteImg;
+                    if (node.worldScaleX < 0.0) flipped = flipLeftRight(flipped);
+                    if (node.worldScaleY < 0.0) flipped = flipTopBottom(flipped);
+                    const Image tinted = applyTint(flipped, node.colorR, node.colorG, node.colorB,
+                                                   effectiveOpacity);
+                    double anchorPxX = 0.0, anchorPxY = 0.0;
+                    computeSpriteAnchorPx(node, tinted.width, tinted.height, anchorPxX, anchorPxY);
+                    double anchorScreenX = 0.0, anchorScreenY = 0.0;
+                    worldPointToScreen(node.worldAnchorX, node.worldAnchorY, viewport,
+                                       anchorScreenX, anchorScreenY);
+                    Image placed = tinted;
+                    int pasteX = 0, pasteY = 0;
+                    if (std::fabs(node.worldRotationZ) > 0.01) {
+                        Image padded;
+                        double centerX = 0.0, centerY = 0.0;
+                        padSpriteToAnchorCenter(tinted, anchorPxX, anchorPxY, padded, centerX,
+                                                centerY);
+                        placed = rotateTexture(padded, node.worldRotationZ, centerX, centerY);
+                        pasteX = static_cast<int>(std::nearbyint(anchorScreenX
+                                                                 - placed.width / 2.0));
+                        pasteY = static_cast<int>(std::nearbyint(anchorScreenY
+                                                                 - placed.height / 2.0));
+                    } else {
+                        pasteX = static_cast<int>(std::nearbyint(anchorScreenX - anchorPxX));
+                        pasteY = static_cast<int>(std::nearbyint(anchorScreenY - anchorPxY));
+                    }
+                    composite(img, placed, pasteX, pasteY, srcFactor, dstFactor, clip);
+                }
+                hasSpriteTexture = true;
+            }
+        }
+    }
+    (void)hasSpriteTexture;   // 只被 wireframe/名字分支使用，本实现未移植
+
+    // ---------------- Label（非 .fnt：paint_label 整链） ----------------
+    bool labelHandled = false;
+    Comp* labelComp = node.label();
+    const std::string labelFontPath =
+        labelComp != nullptr ? resolveFontRefPath(labelComp->json(), *context.index) : "";
+    const bool bmFontLabel = endsWithLower(labelFontPath, ".fnt");
+    if (context.options.showText && labelComp != nullptr && !bmFontLabel) {
+        const ordered_json& data = labelComp->json();
+        const LabelLayout* layout = node.labelLayout.get();
+        std::string fontFile;
+        std::shared_ptr<LabelLayout> recomputed;
+        if (layout == nullptr || layout->width != node.width || layout->height != node.height) {
+            LabelLayout fresh;
+            std::string freshFile;
+            TextRefresh refresh;
+            refresh.diagnostics = context.stats == nullptr ? nullptr : &context.stats->diagnostics;
+            if (!labelLayoutForNode(&node, *context.index, refresh, fresh, freshFile)
+                || !fresh.measured) {
+                labelHandled = true;   // 参考实现在这里会抛，本实现记为"未绘制并报错"
+                err = "Label 布局无法计算: " + node.name;
+                return true;
+            }
+            recomputed = std::make_shared<LabelLayout>(std::move(fresh));
+            layout = recomputed.get();
+            fontFile = freshFile;
+        } else {
+            // 复用已存 layout 时参考实现只调 _resolve_truetype_font_path（**不走**系统字体族
+            // 回退）：系统字体的 Label 在这里会落到 _get_font 的默认链（本机是 msyh），
+            // 于是"布局按 fontFamily 量、字形按默认链画"。这一点与重算分支不同，必须照抄。
+            fontFile = acquireFont(resolveTruetypeFontPath(data, *context.index)).file;
+        }
+        const int cacheMode = firstInt(data, "_N$cacheMode", "_cacheMode", 0);
+        const double opacity = cacheMode != 2 ? 255.0 : effectiveOpacity;   // reference_capture 恒为真
+        LabelPaintInput input;
+        input.font.file = fontFile;
+        input.color[0] = static_cast<uint8_t>(node.colorR);
+        input.color[1] = static_cast<uint8_t>(node.colorG);
+        input.color[2] = static_cast<uint8_t>(node.colorB);
+        input.color[3] = static_cast<uint8_t>(node.colorA);
+        input.opacity = opacity;
+        input.transparentStroke = context.options.probeTransparentStroke;
+        Image surface;
+        std::string paintError;
+        if (paintLabel(*layout, input, context.engine, surface, paintError)) {
+            Image placed;
+            int px = 0, py = 0;
+            if (transformSurface(surface, transformNodeOf(node), viewport, layout->left,
+                                 layout->top, /*hasLocalSize=*/false, 0.0, 0.0,
+                                 /*halfGridSprite=*/false, placed, px, py)) {
+                composite(img, placed, px, py, intField(data, "_srcBlendFactor", 770),
+                          intField(data, "_dstBlendFactor", 771), clip);
+            }
+        } else if (!paintError.empty()) {
+            err = "Label 纹理绘制失败（" + node.name + "）: " + paintError;
+            return false;
+        }
+        labelHandled = true;
+    }
+
+    // ---------------- 文本层 ----------------
+    Comp* richComp = node.richText();
+    const bool hasText = context.options.showText
+        && ((labelComp != nullptr && !labelHandled) || richComp != nullptr);
+    Image textLayer;
+    Image* layer = &img;
+    if (hasText) {
+        textLayer = Image(img.width, img.height, 0, 0, 0, 0);
+        layer = &textLayer;
+    }
+
+    // .fnt：renderer._render_bmfont_text（直接画在文本层上）
+    if (context.options.showText && labelComp != nullptr && !labelHandled && sw > 5 && sh > 5) {
+        const ordered_json& data = labelComp->json();
+        const std::string text = firstString(data, "_N$string", "_string", "");
+        if (!text.empty()) {
+            const double fontSize = firstNumber(data, "_fontSize", "_N$fontSize", 26.0);
+            const int hAlign = firstInt(data, "_N$horizontalAlign", "_horizontalAlign", 0);
+            const int vAlign = firstInt(data, "_N$verticalAlign", "_verticalAlign", 0);
+            Comp* outlineComp = node.getComponent("cc.LabelOutline");
+            double outlineWidth = 0.0;
+            if (outlineComp != nullptr) {
+                const ordered_json& od = outlineComp->json();
+                const ordered_json& enabled = member(od, "_enabled");
+                if (enabled.is_null() ? true : truthy(enabled)) {
+                    outlineWidth = numberOr(member(od, "_width"), 0.0) * viewport.scale;
+                }
+            }
+            (void)outlineWidth;   // 位图字体分支不使用描边
+            const double spacingX = firstNumber(data, "_spacingX", "_N$spacingX", 0.0);
+            uint8_t textColor[4] = {
+                static_cast<uint8_t>(toU8(node.colorR)),
+                static_cast<uint8_t>(toU8(node.colorG)),
+                static_cast<uint8_t>(toU8(node.colorB)),
+                static_cast<uint8_t>(toU8(std::min(effectiveOpacity,
+                                                   static_cast<double>(node.colorA))))};
+            std::string bmError;
+            renderBmFontText(*layer, text, labelFontPath, sx, sy, sw, sh, hAlign, vAlign,
+                             spacingX, textColor, fontSize, bmError);
+        }
+    }
+
+    // RichText
+    if (context.options.showText && richComp != nullptr && sw > 0 && sh > 0) {
+        const RichLayout* layout = node.richLayout.get();
+        if (layout != nullptr) {
+            const bool singlePlain = isSinglePlainCanvas(*layout);
+            const bool nativeCanvas = singlePlain
+                && std::fabs(viewport.scale - 1.0) < 1e-9
+                && std::fabs(node.worldScaleX - 1.0) < 1e-9
+                && std::fabs(node.worldScaleY - 1.0) < 1e-9
+                && std::fabs(node.worldRotationZ) < 1e-9;
+            RichPaintInput input;
+            // 参考实现这里是 `loader = lambda size: _get_font(size, _resolve_font_path(data))`：
+            // 解析不到文件时由 _get_font 落到默认字体链，所以必须过 acquireFont（直接用空路径
+            // 会让 loadFontTables 失败并整图报错）
+            input.font.file =
+                acquireFont(resolveFontRefPath(richComp->json(), *context.index)).file;
+            input.textOpacity = 255.0;      // reference_capture 恒为真
+            input.imageOpacity = effectiveOpacity;
+            input.nativeCanvas = nativeCanvas;
+            const ordered_json& atlas = firstNonNull(richComp->json(), "_N$imageAtlas", "_imageAtlas");
+            const std::string atlasUuid = atlas.is_object()
+                ? strOr(member(atlas, "__uuid__"), "") : "";
+            if (!atlasUuid.empty()) {
+                input.imageResolver = [&context, atlasUuid](const std::string& name) {
+                    RichPaintImage out;
+                    const SpriteMeta* info = context.index->resolveAtlasFrame(atlasUuid, name);
+                    if (info == nullptr || info->width <= 0.0 || info->height <= 0.0) return out;
+                    std::string path = context.index->resolveTexturePath(info->rawTextureUuid);
+                    if (path.empty()) {
+                        const size_t dot = info->plist.find_last_of('.');
+                        path = (dot == std::string::npos ? info->plist : info->plist.substr(0, dot))
+                             + ".png";
+                    }
+                    Image image;
+                    std::string decodeError;
+                    if (!decodePng(path, image, decodeError)) return out;
+                    // 图集帧是 rotated 裁剪后的帧：宽高互换，按 rotate90 还原
+                    if (info->rotated) image = rotate90(image);
+                    out.found = true;
+                    out.image = std::move(image);
+                    return out;
+                };
+            }
+            RichPaintResult painted;
+            std::string richError;
+            if (!paintRichText(*layout, input, context.engine, painted, richError)) {
+                if (richError.rfind("图片片段无法解析", 0) == 0) {
+                    // 参考实现在 layout 阶段就会跳过解析不到的图片片段，这里视为同一事实
+                    painted = RichPaintResult();
+                } else {
+                    err = "RichText 绘制失败（" + node.name + "）: " + richError;
+                    return false;
+                }
+            }
+            if (!painted.image.empty()) {
+                const double left = painted.left + (node.width - layout->width) / 2.0;
+                const double top = painted.top + (node.height - layout->height) / 2.0;
+                Image placed;
+                int px = 0, py = 0;
+                bool placedOk = false;
+                if (nativeCanvas) {
+                    placedOk = transformSurface(painted.image, transformNodeOf(node), viewport, left,
+                                                top, /*hasLocalSize=*/false, 0.0, 0.0,
+                                                /*halfGridSprite=*/false, placed, px, py);
+                } else {
+                    placedOk = placeTextSurface(painted.image, node, viewport, left, top, placed,
+                                                px, py);
+                }
+                if (placedOk) alphaCompositeClipped(*layer, placed, px, py);
+            }
+        }
+    }
+
+    if (hasText) {
+        const Mask* textClip = clip;
+        std::optional<Mask> softClip;
+        if (labelComp != nullptr && !labelHandled) {
+            const ordered_json& data = labelComp->json();
+            const int overflow = firstInt(data, "_N$overflow", "_overflow", 0);
+            if (overflow == 1 || overflow == 2) {
+                const Mask own = nodeMask(maskNodeOf(node), viewport, 0, false, 0.1, nullptr);
+                softClip = textClip == nullptr ? own : intersectMasks(*textClip, own);
+                textClip = &*softClip;
+            }
+            Comp* shadow = node.getEnabledComponent("cc.LabelShadow");
+            if (shadow != nullptr) {
+                const ordered_json& sd = shadow->json();
+                const ordered_json& offset = member(sd, "_offset");
+                const double offsetX = offset.is_object() ? numberOr(member(offset, "x"), 2.0) : 2.0;
+                const double offsetY = offset.is_object() ? numberOr(member(offset, "y"), 2.0) : 2.0;
+                const ordered_json& color = member(sd, "_color");
+                const int colorR = color.is_object() ? toU8(numberOr(member(color, "r"), 0.0)) : 0;
+                const int colorG = color.is_object() ? toU8(numberOr(member(color, "g"), 0.0)) : 0;
+                const int colorB = color.is_object() ? toU8(numberOr(member(color, "b"), 0.0)) : 0;
+                const int colorA = color.is_object() ? toU8(numberOr(member(color, "a"), 255.0))
+                                                     : 255;
+                int bl = 0, bt = 0, br = 0, bb = 0;
+                if (getBBox(*layer, bl, bt, br, bb)) {
+                    const double radius = std::max(0.0, numberOr(member(sd, "_blur"), 2.0)
+                                                             * viewport.scale);
+                    const int pad = static_cast<int>(std::ceil(radius * 3.0)) + 1;
+                    const int boxLeft = bl - pad, boxTop = bt - pad;
+                    const int boxRight = br + pad, boxBottom = bb + pad;
+                    const Mask cropped = channelOf(cropImage(*layer, boxLeft, boxTop, boxRight,
+                                                             boxBottom), 3);
+                    const Mask blurred = gaussianBlurL(cropped, static_cast<float>(radius));
+                    const Mask alpha = maskPointRound(blurred, colorA, 255);
+                    Image shadowLayer(alpha.width, alpha.height,
+                                      static_cast<uint8_t>(colorR),
+                                      static_cast<uint8_t>(colorG),
+                                      static_cast<uint8_t>(colorB), 0);
+                    shadowLayer = putAlpha(shadowLayer, alpha);
+                    composite(img, shadowLayer,
+                              boxLeft + static_cast<int>(std::nearbyint(offsetX * viewport.scale)),
+                              boxTop - static_cast<int>(std::nearbyint(offsetY * viewport.scale)),
+                              770, 771, textClip);
+                }
+            }
+        }
+        Comp* component = labelHandled ? richComp : (labelComp != nullptr ? labelComp : richComp);
+        const int srcFactor = component != nullptr
+            ? intField(component->json(), "_srcBlendFactor", 770) : 770;
+        const int dstFactor = component != nullptr
+            ? intField(component->json(), "_dstBlendFactor", 771) : 771;
+        int bl = 0, bt = 0, br = 0, bb = 0;
+        if (getBBox(*layer, bl, bt, br, bb)) {
+            const Image cropped = cropImage(*layer, bl, bt, br, bb);
+            composite(img, cropped, bl, bt, srcFactor, dstFactor, textClip);
+        }
+    }
+
+    if (!context.options.probeSelfImageOnly && !context.options.probeSelfTextOnly) {
+        for (Node* child : node.children) {
+            if (!renderNode(context, *child, img, clip, effectiveOpacity, err)) return false;
+        }
+    }
+    return true;
+}
+
+bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip,
+                double inheritedOpacity, std::string& err) {
+    if (!node.active) return true;
+    Node* previousCurrent = context.currentNode;
+    context.currentNode = &node;
+    std::optional<Mask> clipStorage;
+    const Mask* effectiveClip = clip;
+    Comp* maskComp = node.getEnabledComponent("cc.Mask");
+    if (maskComp != nullptr && !context.options.probeSelfImageOnly
+        && !context.options.probeSelfTextOnly) {
+        const ordered_json& data = maskComp->json();
+        const int kind = intField(data, "_type", 0);
+        const ordered_json& invertedValue = member(data, "_N$inverted");
+        const bool inverted = invertedValue.is_null() ? truthy(member(data, "_inverted"))
+                                                     : truthy(invertedValue);
+        const ordered_json& thresholdValue = member(data, "_N$alphaThreshold");
+        const double threshold = thresholdValue.is_null()
+            ? numberOr(member(data, "_alphaThreshold"), 0.1)
+            : numberOr(thresholdValue, 0.1);
+        Image spriteTexture;
+        bool hasSpriteTexture = false;
+        if (kind == 2 && context.options.sprites) {
+            const ordered_json& ref = member(data, "_spriteFrame");
+            const std::string uuid = ref.is_object() ? strOr(member(ref, "__uuid__"), "") : "";
+            if (!uuid.empty()) {
+                const double sx = node.worldScaleX * node.width * context.viewport.scale;
+                const double sy = node.worldScaleY * node.height * context.viewport.scale;
+                hasSpriteTexture = context.resolveSprite(
+                    uuid, std::max(1, static_cast<int>(std::nearbyint(std::fabs(sx)))),
+                    std::max(1, static_cast<int>(std::nearbyint(std::fabs(sy)))), ordered_json(),
+                    false, 1.0, 1.0, spriteTexture);
+            }
+        }
+        const Mask own = nodeMask(maskNodeOf(node), context.viewport, kind, inverted, threshold,
+                                  hasSpriteTexture ? &spriteTexture : nullptr);
+        clipStorage = effectiveClip == nullptr ? own : intersectMasks(*effectiveClip, own);
+        effectiveClip = &*clipStorage;
+    }
+    const bool ok = renderNodeContents(context, node, img, effectiveClip, inheritedOpacity, err);
+    context.currentNode = previousCurrent;
+    return ok;
+}
+
+} // namespace
+
+bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
+                   const RenderOptions& options, Image& out, RenderStats& stats,
+                   std::string& err) {
+    if (root == nullptr) {
+        err = "根节点为空";
+        return false;
+    }
+    if (!mathMatchReady()) {
+        err = "无法从 ucrtbase.dll 解析 sin/cos/tan/atan2（当前为 " + mathMatchSource()
+            + "）：三角函数与参考实现无法逐位一致，拒绝出图";
+        return false;
+    }
+    // cocos_canvas=True 的视口：img 尺寸 × scale，零偏移
+    const int imageW = static_cast<int>(options.canvasWidth * options.scale);
+    const int imageH = static_cast<int>(options.canvasHeight * options.scale);
+    out = options.showBackground ? Image(imageW, imageH, 30, 30, 35, 255)
+                                 : Image(imageW, imageH, 0, 0, 0, 0);
+
+    RenderContext context;
+    context.index = &index;
+    context.atlas = &atlas;
+    context.options = options;
+    context.stats = &stats;
+    context.viewport.imgW = imageW;
+    context.viewport.imgH = imageH;
+    context.viewport.scale = options.scale;
+    context.viewport.offsetX = 0.0;
+    context.viewport.offsetY = 0.0;
+
+    if (!renderNode(context, *root, out, nullptr, 255.0, err)) return false;
+    return true;
+}
+
+bool alphaBounds(const Image& img, int threshold, int& x0, int& y0, int& x1, int& y1) {
+    if (img.width <= 0 || img.height <= 0) return false;
+    int minX = img.width, minY = img.height, maxX = -1, maxY = -1;
+    for (int y = 0; y < img.height; y++) {
+        for (int x = 0; x < img.width; x++) {
+            if (img.at(x, y)[3] < threshold) continue;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+    }
+    if (maxX < 0) return false;
+    x0 = minX;
+    y0 = minY;
+    x1 = maxX;
+    y1 = maxY;
+    return true;
+}
+
+bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
+                     const RenderOptions& options, Image& out, std::string& err) {
+    RenderOptions probe = options;
+    probe.showBackground = false;
+    if (options.probeSelfImageOnly) {
+        probe.showText = false;
+        probe.sprites = true;
+    } else {
+        probe.showText = true;       // 文字层：只画文字
+        probe.sprites = false;
+    }
+
+    const double scale = options.scale > 0.0 ? options.scale : 1.0;
+    const int scaledW = static_cast<int>(options.canvasWidth * scale);
+    const int scaledH = static_cast<int>(options.canvasHeight * scale);
+    // 左右/上下各留半圈余量，避免自身图片略超画布时就被截断
+    const int layerW = scaledW + options.canvasWidth;
+    const int layerH = scaledH + options.canvasHeight;
+
+    RenderContext context;
+    context.index = &index;
+    context.atlas = &atlas;
+    context.options = probe;
+    context.stats = nullptr;
+    context.viewport.imgW = layerW;
+    context.viewport.imgH = layerH;
+    context.viewport.scale = scale;
+    // 把整图的画布居中放进大画布，保证画布之外的自身内容也在采样范围内
+    context.viewport.offsetX = static_cast<double>(layerW - scaledW) / 2.0;
+    context.viewport.offsetY = static_cast<double>(layerH - scaledH) / 2.0;
+
+    out = Image(layerW, layerH, 0, 0, 0, 0);
+    return renderNode(context, node, out, nullptr, 255.0, err);
+}
+
+} // namespace pr

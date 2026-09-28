@@ -1,0 +1,239 @@
+// util.cpp — 参数解析、文件读写、备份、fileId 生成、路径白名单
+#include "prefab_cli.h"
+#include <cstdio>
+#include <cstring>
+#include <charconv>
+#include <cctype>
+#include <random>
+#include <system_error>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+// ---------------- Args ----------------
+bool Args::optPresent(const std::string& k) const {
+    for (auto& p : opts) if (p.first == k) return true;
+    return false;
+}
+std::string Args::get(const std::string& k, const std::string& def) const {
+    for (auto it = opts.rbegin(); it != opts.rend(); ++it)
+        if (it->first == k) return it->second;
+    return def;
+}
+std::vector<std::string> Args::getAll(const std::string& k) const {
+    std::vector<std::string> v;
+    for (auto& p : opts) if (p.first == k) v.push_back(p.second);
+    return v;
+}
+
+static bool isFlagOption(const std::string& key) {
+    return key == "help" || key == "pretty" || key == "force" || key == "no-sync"
+        || key == "allow-duplicate" || key == "allow-unknown" || key == "with-children"
+        || key == "resolve";
+}
+
+Args parseArgs(const std::vector<std::string>& argv) {
+    Args a;
+    for (size_t i = 0; i < argv.size(); i++) {
+        const std::string& s = argv[i];
+        if (s.rfind("--", 0) == 0) {
+            std::string body = s.substr(2);
+            size_t eq = body.find('=');
+            if (eq != std::string::npos) {
+                a.opts.push_back({body.substr(0, eq), body.substr(eq + 1)});
+            } else if (!isFlagOption(body) && i + 1 < argv.size()
+                       && (argv[i + 1].empty() || argv[i + 1].rfind("--", 0) != 0)) {
+                a.opts.push_back({body, argv[++i]});
+            } else {
+                a.flags.insert(body);
+            }
+        } else {
+            a.pos.push_back(s);
+        }
+    }
+    return a;
+}
+
+bool parseIntStrict(const std::string& s, int& out, int minValue, int maxValue) {
+    if (s.empty()) return false;
+    const char* first = s.data();
+    const char* last = first + s.size();
+    int value = 0;
+    auto result = std::from_chars(first, last, value, 10);
+    if (result.ec != std::errc() || result.ptr != last) return false;
+    if (value < minValue || value > maxValue) return false;
+    out = value;
+    return true;
+}
+
+bool parseSizeStrict(const std::string& s, size_t& out, size_t maxValue) {
+    if (s.empty() || s[0] == '-') return false;
+    unsigned long long value = 0;
+    const char* first = s.data();
+    const char* last = first + s.size();
+    auto result = std::from_chars(first, last, value, 10);
+    if (result.ec != std::errc() || result.ptr != last || value > maxValue) return false;
+    out = static_cast<size_t>(value);
+    return true;
+}
+
+// ---------------- 输出 ----------------
+void printJson(const ordered_json& j, bool pretty) {
+    std::string s = pretty ? j.dump(2, ' ', false) : j.dump();
+    fwrite(s.data(), 1, s.size(), stdout);
+    fputc('\n', stdout);
+    fflush(stdout);
+}
+
+void printErr(const std::string& msg) {
+    ordered_json o;
+    o["ok"] = false;
+    o["error"] = msg;
+    printJson(o);
+}
+
+// ---------------- 路径/文件 ----------------
+fs::path u8path(const std::string& s) {
+#ifdef _WIN32
+    if (s.empty()) return fs::path();
+    int wl = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring w((size_t)wl, 0);
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], wl);
+    return fs::path(w);
+#else
+    return fs::path(s);
+#endif
+}
+
+bool readFileBin(const fs::path& p, std::string& out, std::string& err) {
+    constexpr uintmax_t kMaxInputBytes = 256u * 1024u * 1024u;
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) { err = "文件不存在: " + p.u8string(); return false; }
+    uintmax_t fileSize = fs::file_size(p, ec);
+    if (ec) { err = "无法获取文件大小: " + p.u8string(); return false; }
+    if (fileSize > kMaxInputBytes) { err = "文件过大，超过 256 MiB 限制: " + p.u8string(); return false; }
+    if (fileSize > static_cast<uintmax_t>(std::numeric_limits<size_t>::max())) {
+        err = "文件大小超出当前平台限制: " + p.u8string(); return false;
+    }
+#ifdef _WIN32
+    FILE* f = _wfopen(p.c_str(), L"rb");
+#else
+    FILE* f = fopen(p.string().c_str(), "rb");
+#endif
+    if (!f) { err = "无法打开文件: " + p.u8string(); return false; }
+    const size_t expected = static_cast<size_t>(fileSize);
+    out.assign(expected, '\0');
+    bool ok = true;
+    if (expected > 0 && fread(&out[0], 1, expected, f) != expected) ok = false;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) {
+        out.clear();
+        err = "读取失败: " + p.u8string();
+        return false;
+    }
+    return true;
+}
+
+// 临时文件名后缀：只用十六进制，避免 genFileId 的 base64 字母表里含 '/' 造成伪目录
+static std::string tempSuffix() {
+    static std::mt19937_64 rng(std::random_device{}());
+    static const char* kHex = "0123456789abcdef";
+    const uint64_t v = rng();
+    std::string out;
+    out.reserve(16);
+    for (int i = 0; i < 16; i++) out += kHex[(v >> (i * 4)) & 0xF];
+    return out;
+}
+
+bool writeFileBin(const fs::path& p, const std::string& data, std::string& err) {
+    fs::path parent = p.parent_path();
+    if (parent.empty()) parent = fs::current_path();
+    fs::path tmp = parent / (p.filename().u8string() + ".tmp." + tempSuffix());
+#ifdef _WIN32
+    FILE* f = _wfopen(tmp.c_str(), L"wb");
+#else
+    FILE* f = fopen(tmp.string().c_str(), "wb");
+#endif
+    if (!f) { err = "无法创建临时文件: " + tmp.u8string(); return false; }
+    bool ok = true;
+    if (!data.empty() && fwrite(data.data(), 1, data.size(), f) != data.size()) ok = false;
+    if (ok && fflush(f) != 0) ok = false;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) {
+        std::error_code cleanupEc;
+        fs::remove(tmp, cleanupEc);
+        err = "写入临时文件失败: " + p.u8string();
+        return false;
+    }
+#ifdef _WIN32
+    if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::error_code cleanupEc;
+        fs::remove(tmp, cleanupEc);
+        err = "替换目标文件失败: " + p.u8string();
+        return false;
+    }
+#else
+    std::error_code renameEc;
+    fs::rename(tmp, p, renameEc);
+    if (renameEc) {
+        std::error_code cleanupEc;
+        fs::remove(tmp, cleanupEc);
+        err = "替换目标文件失败: " + p.u8string() + "（" + renameEc.message() + "）";
+        return false;
+    }
+#endif
+    return true;
+}
+
+// 16 随机字节 → base64（去 padding）= 22 字符，与 Creator fileId 格式一致
+std::string genFileId() {
+    static std::mt19937_64 rng(std::random_device{}());
+    unsigned char bytes[16];
+    for (int i = 0; i < 16; i += 8) {
+        uint64_t v = rng();
+        memcpy(bytes + i, &v, 8);
+    }
+    static const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(22);
+    for (int i = 0; i < 15; i += 3) {
+        uint32_t n = ((uint32_t)bytes[i] << 16) | ((uint32_t)bytes[i + 1] << 8) | bytes[i + 2];
+        out += T[(n >> 18) & 63]; out += T[(n >> 12) & 63];
+        out += T[(n >> 6) & 63];  out += T[n & 63];
+    }
+    // 最后一个字节 → 2 字符
+    uint32_t n = (uint32_t)bytes[15] << 16;
+    out += T[(n >> 18) & 63]; out += T[(n >> 12) & 63];
+    return out;
+}
+
+std::string defaultRoot() {
+    const char* env = getenv("PREFAB_CLI_ROOT");
+    if (env && *env) return env;
+    return "G:\\HD\\sword3-products\\tools\\CocosCreator\\project\\assets\\Prefab";
+}
+
+// 统一小写 + 正斜杠后做前缀比较（Windows 大小写不敏感）
+bool underRoot(const fs::path& p, const std::string& root) {
+    auto norm = [](fs::path q) {
+        std::string s = q.u8string();
+        for (auto& c : s) if (c == '\\') c = '/';
+        std::string low; low.reserve(s.size());
+        for (auto c : s) low += (char)tolower((unsigned char)c);
+        if (low.size() > 1 && low.back() == '/') low.pop_back();
+        return low;
+    };
+    std::string a = norm(p), b = norm(u8path(root));
+    return a.size() >= b.size() && a.compare(0, b.size(), b) == 0;
+}
+
+fs::path resolvePrefabPath(const std::string& raw) {
+    fs::path p = u8path(raw);
+    std::error_code ec;
+    if (p.is_absolute()) return p;
+    fs::path joined = u8path(defaultRoot()) / p;
+    if (fs::exists(joined, ec)) return joined;
+    if (fs::exists(p, ec)) return p;
+    return p;
+}

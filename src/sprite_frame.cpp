@@ -1,0 +1,290 @@
+// sprite_frame.cpp — 图集帧的裁切与精灵渲染（对应 atlas_reader.py + renderer._apply_tint）
+#include "sprite_frame.h"
+#include "math_match.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace pr {
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+// Python round(x) 到整数（平局取偶）
+int pyRoundToInt(double value) { return static_cast<int>(std::nearbyint(value)); }
+
+// Pillow BLEND(mask, in1, in2) = DIV255(in1*(255-mask) + in2*mask)
+// DIV255(a) = SHIFTFORDIV255(a + 128)；漏掉 +128 会整体偏 1
+int div255(int a) {
+    const int biased = a + 128;
+    return ((biased >> 8) + biased) >> 8;
+}
+int blendChannel(int mask, int in1, int in2) { return div255(in1 * (255 - mask) + in2 * mask); }
+
+double floorMod(double value, double modulus) {
+    const double result = std::fmod(value, modulus);
+    return result < 0.0 ? result + modulus : result;
+}
+
+Image newTransparent(int w, int h) { return Image(std::max(0, w), std::max(0, h), 0, 0, 0, 0); }
+
+
+// PIL Image.Transpose.ROTATE_90（逆时针 90°）：dest(x', y') = src(W-1-y', x')
+Image rotate90Impl(const Image& src) {
+    Image out(src.height, src.width);
+    for (int y = 0; y < out.height; y++) {
+        for (int x = 0; x < out.width; x++) {
+            const uint8_t* s = src.at(src.width - 1 - y, x);
+            uint8_t* t = out.at(x, y);
+            t[0] = s[0]; t[1] = s[1]; t[2] = s[2]; t[3] = s[3];
+        }
+    }
+    return out;
+}
+
+// PIL Image.paste(im, (x, y))：无掩码，直接覆盖（越界部分裁剪）
+void pastePlain(Image& dst, const Image& src, int x, int y) {
+    const int left = std::max(0, x);
+    const int top = std::max(0, y);
+    const int right = std::min(dst.width, x + src.width);
+    const int bottom = std::min(dst.height, y + src.height);
+    if (right <= left || bottom <= top) return;
+    for (int dy = top; dy < bottom; dy++) {
+        std::memcpy(dst.at(left, dy), src.at(left - x, dy - y),
+                    static_cast<size_t>(right - left) * 4);
+    }
+}
+
+// PIL Image.paste(im, (0, 0), mask)：L 掩码混入，对应 paste_mask_L 的 BLEND
+Image pasteWithMask(const Image& base, const Image& src, const Mask& mask) {
+    Image out = base;
+    const int w = std::min({out.width, src.width, mask.width});
+    const int h = std::min({out.height, src.height, mask.height});
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            const int a = mask.at(x, y);
+            uint8_t* o = out.at(x, y);
+            const uint8_t* s = src.at(x, y);
+            for (int i = 0; i < 4; i++) o[i] = static_cast<uint8_t>(blendChannel(a, o[i], s[i]));
+        }
+    }
+    return out;
+}
+
+// raster_ops.resize_texture：逐通道 BILINEAR 缩放
+Image resizeTexture(const Image& src, int width, int height) {
+    return resizeBilinear(src, width, height);
+}
+
+} // namespace
+
+// Pillow 原语的公共包装（在匿名命名空间之外，避免与内部实现重名）
+// PIL Image.crop 语义（越界补 0）与 raster_image.cropImage 是同一份实现，
+// 这里只保留导出名，供对拍脚本按原语核对
+Image cropPil(const Image& src, int left, int top, int right, int bottom) {
+    return cropImage(src, left, top, right, bottom);
+}
+
+Image rotate90(const Image& src) { return rotate90Impl(src); }
+
+bool AtlasCache::getSpriteImage(const SpriteMeta& info, Image& out) {
+    std::string texturePath = index_.resolveTexturePath(info.rawTextureUuid);
+    if (texturePath.empty() && !info.plist.empty()) {
+        const size_t dot = info.plist.find_last_of('.');
+        texturePath = dot == std::string::npos ? info.plist : info.plist.substr(0, dot);
+        texturePath += ".png";
+    }
+    if (texturePath.empty()) return false;
+
+    auto cached = textures_.find(texturePath);
+    if (cached == textures_.end()) {
+        Image texture;
+        std::string err;
+        if (!decodePng(texturePath, texture, err)) return false;
+        cached = textures_.emplace(texturePath, std::move(texture)).first;
+    }
+    const Image& atlas = cached->second;
+
+    const double trimX = info.trimX;
+    const double trimY = info.trimY;
+    const double frameWidth = info.width;
+    const double frameHeight = info.height;
+    if (frameWidth <= 0.0 || frameHeight <= 0.0) return false;
+
+    if (info.rotated) {
+        Image crop = cropPil(atlas, static_cast<int>(trimX), static_cast<int>(trimY),
+                             static_cast<int>(trimX + frameHeight),
+                             static_cast<int>(trimY + frameWidth));
+        out = rotate90(crop);
+    } else {
+        out = cropPil(atlas, static_cast<int>(trimX), static_cast<int>(trimY),
+                      static_cast<int>(trimX + frameWidth),
+                      static_cast<int>(trimY + frameHeight));
+    }
+    return true;
+}
+
+Image applyFillMask(const Image& base, int fillType, double fillStart, double fillRange,
+                    double centerX, double centerY) {
+    const int width = base.width;
+    const int height = base.height;
+    if (width <= 0 || height <= 0) return base;
+    if (fillRange >= 1.0 || fillRange <= -1.0) {
+        if (fillType == 2 || fillStart == 0.0) return base;
+    }
+
+    Mask mask(width, height, 0);
+    if (fillType == 0 || fillType == 1) {
+        double startNorm = fillStart;
+        double endNorm = fillStart + fillRange;
+        if (fillRange < 0.0) std::swap(startNorm, endNorm);
+        startNorm = std::clamp(startNorm, 0.0, 1.0);
+        endNorm = std::clamp(endNorm, 0.0, 1.0);
+        if (fillType == 0) {
+            const int left = pyRoundToInt(startNorm * width);
+            const int right = pyRoundToInt(endNorm * width);
+            if (right > left) {
+                for (int y = 0; y < height; y++) {
+                    for (int x = left; x < right; x++) mask.at(x, y) = 255;
+                }
+            }
+        } else {
+            const int top = pyRoundToInt((1.0 - endNorm) * height);
+            const int bottom = pyRoundToInt((1.0 - startNorm) * height);
+            if (bottom > top) {
+                for (int y = top; y < bottom; y++) {
+                    for (int x = 0; x < width; x++) mask.at(x, y) = 255;
+                }
+            }
+        }
+    } else {
+        const double cx = centerX * width;
+        const double cy = (1.0 - centerY) * height;
+        const double start = fillStart + std::min(0.0, fillRange);
+        const double span = std::min(1.0, std::fabs(fillRange));
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                const double angle = floorMod(
+                    msAtan2(cy - y - 0.5, x + 0.5 - cx) / (2.0 * kPi), 1.0);
+                if (floorMod(angle - start, 1.0) < span) mask.at(x, y) = 255;
+            }
+        }
+    }
+    return pasteWithMask(newTransparent(width, height), base, mask);
+}
+
+Image renderNineSlice(const Image& src, int targetWidth, int targetHeight, int borderTop,
+                      int borderBottom, int borderLeft, int borderRight) {
+    const int sw = src.width;
+    const int sh = src.height;
+    if (targetWidth <= 0 || targetHeight <= 0) return src;
+    const int bl = std::min(borderLeft, sw - 1);
+    const int br = std::min(borderRight, sw - bl - 1);
+    const int bt = std::min(borderTop, sh - 1);
+    const int bb = std::min(borderBottom, sh - bt - 1);
+    if (bl + br >= sw || bt + bb >= sh) return resizeTexture(src, targetWidth, targetHeight);
+
+    const double dx = std::min(1.0, static_cast<double>(targetWidth) / std::max(1, bl + br));
+    const double dy = std::min(1.0, static_cast<double>(targetHeight) / std::max(1, bt + bb));
+    const int dl = pyRoundToInt(bl * dx);
+    const int dr = std::min(targetWidth - dl, pyRoundToInt(br * dx));
+    const int dt = pyRoundToInt(bt * dy);
+    const int db = std::min(targetHeight - dt, pyRoundToInt(bb * dy));
+    const int srcX[4] = {0, bl, sw - br, sw};
+    const int srcY[4] = {0, bt, sh - bb, sh};
+    const int dstX[4] = {0, dl, targetWidth - dr, targetWidth};
+    const int dstY[4] = {0, dt, targetHeight - db, targetHeight};
+
+    Image result = newTransparent(targetWidth, targetHeight);
+    for (int row = 0; row < 3; row++) {
+        for (int col = 0; col < 3; col++) {
+            const int w = dstX[col + 1] - dstX[col];
+            const int h = dstY[row + 1] - dstY[row];
+            if (w <= 0 || h <= 0) continue;
+            if (srcX[col + 1] <= srcX[col] || srcY[row + 1] <= srcY[row]) continue;
+            const Image patch = cropPil(src, srcX[col], srcY[row], srcX[col + 1], srcY[row + 1]);
+            pastePlain(result, resizeTexture(patch, w, h), dstX[col], dstY[row]);
+        }
+    }
+    return result;
+}
+
+bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidth,
+                       int targetHeight, const SpriteSettings& settings, Image& out) {
+    Image sprite;
+    if (!cache.getSpriteImage(info, sprite)) return false;
+    const int targetW = std::max(1, pyRoundToInt(
+        targetWidth != 0 ? static_cast<double>(targetWidth) : static_cast<double>(sprite.width ? sprite.width : 1)));
+    const int targetH = std::max(1, pyRoundToInt(
+        targetHeight != 0 ? static_cast<double>(targetHeight) : static_cast<double>(sprite.height ? sprite.height : 1)));
+
+    if (settings.type == 0 && settings.previewNativeTexture && settings.trimmedMode) {
+        out = sprite;
+        return true;
+    }
+
+    if (settings.type == 1) {
+        const double scaleX = std::fabs(settings.previewScaleX);
+        const double scaleY = std::fabs(settings.previewScaleY);
+        if (scaleX != 1.0 || scaleY != 1.0) {
+            sprite = resizeTexture(sprite, std::max(1, pyRoundToInt(sprite.width * scaleX)),
+                                   std::max(1, pyRoundToInt(sprite.height * scaleY)));
+        }
+        const int borderTop = pyRoundToInt(info.borderTop * scaleY);
+        const int borderBottom = pyRoundToInt(info.borderBottom * scaleY);
+        const int borderLeft = pyRoundToInt(info.borderLeft * scaleX);
+        const int borderRight = pyRoundToInt(info.borderRight * scaleX);
+        if (borderTop + borderBottom + borderLeft + borderRight > 0) {
+            out = renderNineSlice(sprite, targetW, targetH, borderTop, borderBottom, borderLeft,
+                                  borderRight);
+            return true;
+        }
+    }
+
+    if (settings.type == 2) {
+        const double unitScaleX = std::fabs(settings.previewScaleX);
+        const double unitScaleY = std::fabs(settings.previewScaleY);
+        const int tileW = std::max(1, pyRoundToInt(sprite.width * unitScaleX));
+        const int tileH = std::max(1, pyRoundToInt(sprite.height * unitScaleY));
+        const Image tile = resizeTexture(sprite, tileW, tileH);
+        // Cocos 从底部填充不完整的行
+        Image tiled = newTransparent(targetW, targetH);
+        for (int y = 0; y < targetH; y++) {
+            const int sy = (tileH - 1) - ((targetH - 1 - y) % tileH);
+            for (int x = 0; x < targetW; x++) {
+                const int sx = x % tileW;
+                const uint8_t* s = tile.at(sx, sy);
+                uint8_t* t = tiled.at(x, y);
+                t[0] = s[0]; t[1] = s[1]; t[2] = s[2]; t[3] = s[3];
+            }
+        }
+        out = tiled;
+        return true;
+    }
+
+    if (settings.type == 0 && !settings.trimmedMode) {
+        const int rawW = std::max(1, static_cast<int>(info.rawWidth != 0.0 ? info.rawWidth
+                                                                         : sprite.width));
+        const int rawH = std::max(1, static_cast<int>(info.rawHeight != 0.0 ? info.rawHeight
+                                                                           : sprite.height));
+        Image restored = newTransparent(rawW, rawH);
+        const int x = pyRoundToInt((rawW - sprite.width) / 2.0 + info.offsetX);
+        const int y = pyRoundToInt((rawH - sprite.height) / 2.0 - info.offsetY);
+        pastePlain(restored, sprite, x, y);
+        sprite = restored;
+    }
+
+    Image rendered = resizeTexture(sprite, targetW, targetH);
+    if (settings.type != 3) {
+        out = rendered;
+        return true;
+    }
+    out = applyFillMask(rendered, settings.fillType, settings.fillStart, settings.fillRange,
+                        settings.fillCenterX, settings.fillCenterY);
+    return true;
+}
+
+
+} // namespace pr

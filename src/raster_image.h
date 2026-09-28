@@ -1,0 +1,186 @@
+#pragma once
+// raster_image.h — RGBA 软件帧缓冲与合成原语（对应 raster_ops.py）
+//
+// 只做显式整数/浮点算术的像素操作：不依赖任何图形运行时，也不依赖 JSON/CLI 层。
+// 参考实现里这些函数的算术是完全确定的（手写双线性采样 + 显式取整 + 显式 blend
+// 因子），因此可逐字节复刻。
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace pr {
+
+// RGBA8888，非预乘，行主序
+struct Image {
+    int width = 0;
+    int height = 0;
+    std::vector<uint8_t> pixels;   // width*height*4
+
+    Image() = default;
+    Image(int w, int h, uint8_t r = 0, uint8_t g = 0, uint8_t b = 0, uint8_t a = 0);
+
+    bool empty() const { return width <= 0 || height <= 0; }
+    uint8_t* at(int x, int y) { return pixels.data() + (static_cast<size_t>(y) * width + x) * 4; }
+    const uint8_t* at(int x, int y) const {
+        return pixels.data() + (static_cast<size_t>(y) * width + x) * 4;
+    }
+};
+
+// 8 位单通道掩码（Pillow 的 "L" 图，用于 clip 与 node_mask）
+struct Mask {
+    int width = 0;
+    int height = 0;
+    std::vector<uint8_t> pixels;   // width*height
+
+    Mask() = default;
+    Mask(int w, int h, uint8_t value);
+
+    bool empty() const { return width <= 0 || height <= 0; }
+    uint8_t at(int x, int y) const {
+        return pixels[static_cast<size_t>(y) * width + x];
+    }
+    uint8_t& at(int x, int y) {
+        return pixels[static_cast<size_t>(y) * width + x];
+    }
+};
+
+// 解码 PNG（stb_image），统一转 RGBA8888；失败返回 false
+bool decodePng(const std::string& path, Image& out, std::string& err);
+
+// 编码 PNG（stb_image_write，RGBA 8bpp）；编码到内存再自己按宽字符路径落盘，
+// 避免 stb 内部 fopen 对非 ASCII 路径失效
+bool encodePngRgba(const Image& image, std::string& out, std::string& err);
+bool writePngRgba(const std::string& path, const Image& image, std::string& err);
+
+// PIL Image.crop：输出尺寸恒为 (right-left, bottom-top)，窗口越界部分按 0 填充
+Image cropImage(const Image& src, int left, int top, int right, int bottom);
+
+// 视口（对应 renderer._build_viewport 产出的 dict）
+struct Viewport {
+    double scale = 1.0;
+    double offsetX = 0.0;
+    double offsetY = 0.0;
+    int imgW = 0;
+    int imgH = 0;
+};
+
+// raster_ops.transform_surface 的节点参数
+struct TransformNode {
+    double worldScaleX = 1.0;
+    double worldScaleY = 1.0;
+    double worldRotationZ = 0.0;
+    double width = 0.0;
+    double height = 0.0;
+    double anchorX = 0.5;
+    double anchorY = 0.5;
+    double worldAnchorX = 0.0;
+    double worldAnchorY = 0.0;
+};
+
+// raster_ops.transform_surface：把局部纹理按节点变换采样到像素中心。
+// 返回 false 表示变换退化或落在视口外（对应 Python 返回 None）。
+bool transformSurface(const Image& image, const TransformNode& node, const Viewport& viewport,
+                      double left, double top, bool hasLocalSize, double localSizeW,
+                      double localSizeH, bool halfGridSprite, Image& out, int& outX, int& outY);
+
+// raster_ops.composite：RenderTexture 的 RGB 混合 + 独立 source-over alpha
+void composite(Image& base, const Image& source, int x, int y, int srcFactor = 770,
+               int dstFactor = 771, const Mask* clip = nullptr);
+
+// 对应 PIL.Image.resize(size, Resampling.BILINEAR)：逐通道独立缩放
+// （raster_ops.resize_texture 先 split 再逐 band resize 再 merge），
+// 复刻 libImaging/Resample.c 的 BILINEAR 8bpc 两遍实现（22 位定点系数）
+Image resizeBilinear(const Image& src, int outWidth, int outHeight);
+
+// 对应 RGBA 图直接调 PIL.Image.resize(size, BILINEAR)：Image.py 对 RGBA/LA + 非 NEAREST
+// 会先 convert("RGBa")（预乘）、缩放、再 convert("RGBA")（还原整数除法 + CLIP8）。
+// 与 resize_texture 的逐通道语义**不同**（alpha 为 0 处 RGB 会被清零）；
+// 参考实现里只有 renderer._render_bmfont_text 的字形缩放走这条路。
+Image resizeBilinearRgba(const Image& src, int outWidth, int outHeight);
+
+// 对应 PIL.ImageFilter.GaussianBlur（libImaging/BoxBlur.c）：
+// _gaussian_blur_radius 求分数半径 → ImagingBoxBlur 以 3 遍盒式模糊近似。
+// 用于 cc.LabelShadow 的 alpha 通道模糊（blur / 2）。
+Mask gaussianBlurL(const Mask& src, float radius);
+
+// raster_ops.intersect_masks：ImageChops.darker，即逐像素取 min
+Mask intersectMasks(const Mask& parent, const Mask& child);
+
+// raster_ops.node_mask 的节点几何参数
+struct MaskNode {
+    double worldScaleX = 1.0;
+    double worldScaleY = 1.0;
+    double worldRotationZ = 0.0;
+    double width = 0.0;
+    double height = 0.0;
+    double anchorX = 0.5;
+    double anchorY = 0.5;
+    double worldAnchorX = 0.0;
+    double worldAnchorY = 0.0;
+    double absLeft = 0.0;
+    double absBottom = 0.0;
+    double absWidth = 0.0;
+    double absHeight = 0.0;
+};
+
+// raster_ops.node_mask：矩形(0)/椭圆(1)/图片 alpha(2) 遮罩，可反相。
+// spriteTexture 为 kind==2 时的帧图像（已按 round(|sx|)×round(|sy|) 渲染），可为空。
+Mask nodeMask(const MaskNode& node, const Viewport& viewport, int kind, bool inverted,
+              double alphaThreshold, const Image* spriteTexture);
+
+// PIL Image.alpha_composite：imSrc 覆盖到 imDst 上（libImaging/AlphaComposite.c，
+// 7 位精度整数实现，src.a==0 时整像素直拷）
+Image alphaComposite(const Image& dst, const Image& src);
+
+// renderer._alpha_composite_clipped(base, overlay, x, y)：把 overlay 画到 base 的 (x, y)。
+// 参考实现先把 overlay 裁到画布内的那一块、再在 (left, top) 做 alpha_composite，
+// 所以**负偏移**是裁掉越界部分（不是把背景补零）；x/y 完全在画布外时不动。
+void alphaCompositeClipped(Image& base, const Image& overlay, int x, int y);
+
+// PIL Image.point(lambda a: round(a * numerator / denominator))（对 0..255 建 LUT，
+// round 为平局取偶）
+Mask maskPointRound(const Mask& src, int numerator, int denominator);
+
+// PIL Image.point(lambda a: round(a * numerator / denominator))：numerator 允许浮点
+// （label 的 opacity 用）。求值须按 Python 的 (a * numerator) / denominator 顺序。
+Mask maskPointRoundScaled(const Mask& src, double numerator, double denominator);
+
+// PIL Image.putalpha：替换 alpha 通道（尺寸不符时按参考实现的裁剪行为处理）
+Image putAlpha(const Image& src, const Mask& alpha);
+
+// PIL Image.transform(size, Image.Transform.AFFINE, a, BILINEAR)：
+// 复刻 libImaging/Geometry.c 的 ImagingGenericTransform + affine_transform +
+// bilinear_filter8 / bilinear_filter32RGB（坐标按 (x+0.5, y+0.5) 映射，越界返回 0 并由
+// fill 写零；采样为双线性且**截断取整**而非四舍五入）。a = (a0,a1,a2,a3,a4,a5)。
+Image transformAffineBilinear(const Image& src, int outWidth, int outHeight, const double a[6]);
+Mask transformAffineBilinearL(const Mask& src, int outWidth, int outHeight, const double a[6]);
+
+// PIL Image.getchannel(c)：取单通道为掩码（"L"）
+Mask channelOf(const Image& src, int channel);
+
+// PIL Image.transpose(FLIP_LEFT_RIGHT) / FLIP_TOP_BOTTOM
+Image flipLeftRight(const Image& src);
+Image flipTopBottom(const Image& src);
+
+// 对应 PIL.Image.rotate(angle, BILINEAR, expand=True, center=(cx, cy))（"L" 单通道口径）：
+// Image.py 先把角度取模、算逆向仿射矩阵（cos/sin 各自 round(x, 15)）再交给
+// transform(AFFINE, BILINEAR)，所以直接复刻矩阵后走 transformAffineBilinearL。
+Mask rotateMask(const Mask& src, double angleDeg, double centerX, double centerY);
+
+// raster_ops.rotate_texture：逐通道 rotate 再 merge（避免 Pillow 对带 alpha 图的预乘）
+Image rotateTexture(const Image& src, double angleDeg, double centerX, double centerY);
+
+// renderer._apply_tint：float32 数组就地乘（乘数先由 float64 降为 float32）+
+// clip 后 astype 截断；纯白且 opacity >= 254 时直接返回原图（该捷径是 _apply_tint 独有）
+Image applyTint(const Image& src, int r, int g, int b, double opacity);
+
+// 不带"纯白 + opacity>=254 直接返回"捷径的版本：renderer._render_bmfont_text 的字形
+// 着色无条件走 float32 乘法，不能套用 _apply_tint 的捷径（会差 1）
+Image tintFloat32(const Image& src, int r, int g, int b, double opacity);
+
+// PIL Image.merge("RGBA", [band.transform(size, AFFINE, a, BILINEAR) for band in
+// src.split()])：逐通道仿射（"L" 走 bilinear_filter8）再合并。
+// 参考实现一律逐通道变换——对带 alpha 的整图直接 transform 会先转预乘再还原。
+Image shearChannels(const Image& src, int outWidth, int outHeight, const double a[6]);
+
+} // namespace pr

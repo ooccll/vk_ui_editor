@@ -1,0 +1,21 @@
+#pragma once
+// pipeline.h — 布局准备管线（对应参考实现的 core.prepare_prefab_layout）
+#include "diagnostics.h"
+#include "prefab_tree.h"
+
+namespace pr {
+
+struct PipelineOptions {
+    double canvasW = 1600.0;
+    double canvasH = 900.0;
+    // 与参考实现 state_diff._prepare_state 一致：始终按 cocos_canvas=True 计算
+    bool cocosCanvas = true;
+    // 结构化诊断（字体无法解析/无法度量等），不进入对拍状态 JSON
+    std::vector<Diagnostic>* diagnostics = nullptr;
+};
+
+// 等价于 core.prepare_prefab_layout(root, canvas_w, canvas_h, cocos_canvas=True)
+void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
+                         const PipelineOptions& opt);
+
+} // namespace pr

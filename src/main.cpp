@@ -1,0 +1,100 @@
+// main.cpp — CLI 入口：Windows 下按宽字符取 argv 再转 UTF-8，分发给子命令
+#include "render_cli.h"
+#include "pipeline.h"
+#include "state_snapshot.h"
+
+#include <cstdio>
+#include <exception>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+static const char* USAGE = R"(prefab_render — Cocos Creator 2.4.9 prefab 静态节点状态裁判工具
+
+用法: prefab_render <子命令> [选项]
+
+subcommands:
+  state   <prefab> [--out 输出.json] [--canvas-w N] [--canvas-h N]
+          计算该 prefab 的静态节点状态（schema: prefab-preview-static-node-state）。
+          输出缩进 JSON（浮点最短往返，与参考实现落盘格式一致）；--out 写入文件。
+          画布默认 1600x900，与参考实现 state_diff._prepare_state 一致。
+  compare --cocos-state <参考态.json> <prefab> [--out 报告.json] [--pretty]
+          与引擎参考态逐字段比较，输出差异分类计数（工具不做通过/失败判定）。
+  batch   --cocos-state-root R --prefab-root P --output-root O --report 报告.json
+          [--canvas-w N] [--canvas-h N] [--limit N] [--only 相对路径]...
+          批量：遍历参考态目录下的 *.state.json，逐个算预览态、落盘并比较。
+  render  <prefab> --out 输出.png [--dump-rgba 输出.rgba] [--canvas-w N] [--canvas-h N]
+          [--scale F] [--background] [--no-text] [--no-sprites]
+          渲染整图 PNG（固定 cocos_canvas 视口；对拍口径见 README 的 PNG 二期）。
+          --dump-rgba 额外落原始 RGBA，供逐字节对拍（PNG 编码参数会影响文件字节）。
+  query   <prefab> [--request 请求.json|-] [--canvas-w N] [--canvas-h N] [--scale F]
+          [--pretty] [--strict]
+          面向 AI 的事实查询入口：输出统一结果外壳（输入身份/画布/坐标空间/执行阶段/
+          诊断/未知项/节点事实）。--request 提供 select（all/any 条件）、include（投影组）、
+          context（none/ancestors/related）；无 select 时只返回计数摘要。
+
+通用选项:
+  --pretty        输出格式化 JSON
+  --help          本帮助
+
+示例:
+  prefab_render state Bag/PanelBag.prefab --out out.state.json
+  prefab_render state Bag/PanelBag.prefab > out.state.json
+  prefab_render compare --cocos-state M:/cocos_state/Bag/PanelBag.state.json Bag/PanelBag.prefab
+  prefab_render batch --cocos-state-root M:/cocos_state --prefab-root G:/.../assets/Prefab ^
+      --output-root M:/preview_state --report M:/report.json --limit 100
+
+注: 相对路径基于 Prefab 根目录解析；工具只输出事实数据，不做通过/失败判定。
+)";
+
+int main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+#endif
+    std::vector<std::string> args;
+#ifdef _WIN32
+    int wargc = 0;
+    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (wargv) {
+        for (int i = 1; i < wargc; i++) {
+            int wl = lstrlenW(wargv[i]);
+            int ul = WideCharToMultiByte(CP_UTF8, 0, wargv[i], wl, nullptr, 0, nullptr, nullptr);
+            std::string s((size_t)ul, 0);
+            WideCharToMultiByte(CP_UTF8, 0, wargv[i], wl, &s[0], ul, nullptr, nullptr);
+            args.push_back(std::move(s));
+        }
+        LocalFree(wargv);
+    }
+#else
+    for (int i = 1; i < argc; i++) args.push_back(argv[i]);
+#endif
+    if (args.empty()) { fputs(USAGE, stdout); return 2; }
+
+    const std::string cmd = args[0];
+    Args a = parseArgs(std::vector<std::string>(args.begin() + 1, args.end()));
+    if (a.has("help")) { fputs(USAGE, stdout); return 0; }
+
+    if (a.pos.size() > 0) a.pos[0] = resolvePrefabPath(a.pos[0]).u8string();
+
+    int rc = 2;
+    try {
+        if      (cmd == "state")   rc = cmdState(a);
+        else if (cmd == "compare") rc = cmdCompare(a);
+        else if (cmd == "batch")   rc = cmdBatch(a);
+        else if (cmd == "render")  rc = cmdRender(a);
+        else if (cmd == "query")   rc = cmdQuery(a);
+        else if (cmd == "help" || cmd == "--help" || cmd == "-h") { fputs(USAGE, stdout); rc = 0; }
+        else { printErr("未知子命令: " + cmd + "（--help 查看用法）"); rc = 2; }
+    } catch (const std::exception& e) {
+        printErr(std::string("未处理异常: ") + e.what());
+        rc = 1;
+    } catch (...) {
+        printErr("未处理未知异常");
+        rc = 1;
+    }
+    return rc;
+}

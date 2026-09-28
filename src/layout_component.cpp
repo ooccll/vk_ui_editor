@@ -1,0 +1,429 @@
+// layout_component.cpp — Layout 组件排列与 Widget 写回（对应 component_layout.py）
+#include "layout_component.h"
+#include "math_match.h"
+#include "json_util.h"
+#include "layout_trace.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace pr {
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+// 与 CPython 的 math.radians 同序：degrees * (pi / 180)（不能写成 degrees * pi / 180，
+// 那是 (degrees * pi) / 180，会差 1 ulp 并传给 cos/sin）
+double toRadians(double degrees) { return degrees * (kPi / 180.0); }
+
+// component_layout._value：_N$key 优先，其次 _key
+double layoutValue(const ordered_json& data, const char* key, double def = 0.0) {
+    const std::string prefixed = std::string("_N$") + key;
+    const std::string plain = std::string("_") + key;
+    const ordered_json value = memberOr(data, prefixed.c_str(),
+                                        memberOr(data, plain.c_str(), ordered_json(def)));
+    return numOr(value, def);
+}
+
+bool layoutFlag(const ordered_json& data, const char* key, bool def = false) {
+    const std::string prefixed = std::string("_N$") + key;
+    const std::string plain = std::string("_") + key;
+    const ordered_json value = memberOr(data, prefixed.c_str(),
+                                        memberOr(data, plain.c_str(), ordered_json(def)));
+    return value.is_null() ? def : truthy(value);
+}
+
+// component_layout._layout_transform：局部仿射 (a,b,c,d,tx,ty)，不含 skew
+struct Affine {
+    double a = 1.0, b = 0.0, c = 0.0, d = 1.0, tx = 0.0, ty = 0.0;
+};
+
+Affine transformOf(const Node* node, const Affine& parent) {
+    const double angle = toRadians(node->eulerZ);
+    const double co = msCos(angle);
+    const double si = msSin(angle);
+    const double a = co * node->scaleX;
+    const double b = si * node->scaleX;
+    const double c = -si * node->scaleY;
+    const double d = co * node->scaleY;
+    Affine out;
+    out.a = parent.a * a + parent.c * b;
+    out.b = parent.b * a + parent.d * b;
+    out.c = parent.a * c + parent.c * d;
+    out.d = parent.b * c + parent.d * d;
+    out.tx = parent.a * node->posX + parent.c * node->posY + parent.tx;
+    out.ty = parent.b * node->posX + parent.d * node->posY + parent.ty;
+    return out;
+}
+
+// component_layout._basic_layout_bounds：把活跃后代的世界 AABB 反算回本节点局部空间
+bool basicLayoutBounds(Node* node, double& x0, double& x1, double& y0, double& y1) {
+    std::vector<Node*> ancestors;
+    for (Node* current = node; current != nullptr; current = current->parent) {
+        ancestors.push_back(current);
+    }
+    Affine matrix;
+    for (size_t i = ancestors.size(); i-- > 0;) matrix = transformOf(ancestors[i], matrix);
+    const double determinant = matrix.a * matrix.d - matrix.b * matrix.c;
+    if (std::fabs(determinant) < 1e-12) return false;
+
+    std::vector<std::pair<double, double>> points;
+
+    std::function<void(Node*, const Affine&)> collect = [&](Node* child, const Affine& parent) {
+        if (!child->active) return;
+        const Affine transform = transformOf(child, parent);
+        const double xs[2] = {-child->anchorX * child->width,
+                              (1.0 - child->anchorX) * child->width};
+        const double ys[2] = {-child->anchorY * child->height,
+                              (1.0 - child->anchorY) * child->height};
+        for (double x : xs) {
+            for (double y : ys) {
+                points.emplace_back(transform.a * x + transform.c * y + transform.tx,
+                                    transform.b * x + transform.d * y + transform.ty);
+            }
+        }
+        for (Node* descendant : child->children) collect(descendant, transform);
+    };
+    for (Node* child : node->children) collect(child, matrix);
+    if (points.empty()) return false;
+
+    double minX = points[0].first, maxX = points[0].first;
+    double minY = points[0].second, maxY = points[0].second;
+    for (const auto& point : points) {
+        minX = std::min(minX, point.first);
+        maxX = std::max(maxX, point.first);
+        minY = std::min(minY, point.second);
+        maxY = std::max(maxY, point.second);
+    }
+    // Basic Layout 把世界 AABB 的两个对角点反算回局部空间
+    const double lowX = (matrix.d * (minX - matrix.tx) - matrix.c * (minY - matrix.ty)) / determinant;
+    const double lowY = (matrix.a * (minY - matrix.ty) - matrix.b * (minX - matrix.tx)) / determinant;
+    const double highX = (matrix.d * (maxX - matrix.tx) - matrix.c * (maxY - matrix.ty)) / determinant;
+    const double highY = (matrix.a * (maxY - matrix.ty) - matrix.b * (maxX - matrix.tx)) / determinant;
+    x0 = lowX;
+    x1 = highX;
+    y0 = lowY;
+    y1 = highY;
+    return true;
+}
+
+// 引擎 adjustWidgetToAllowMovingInEditor：布局排列移动节点时改写其 Widget 序列化边距
+void writebackWidgetOffsets(Node* child, double oldX, double oldY) {
+    Comp* widget = child->getEnabledComponent("cc.Widget");
+    if (widget == nullptr) return;
+    ordered_json& data = *widget->data;
+    const int flags = intOr(member(data, "_alignFlags"), 0);
+    if (flags == 0) return;
+    const double dx = child->posX - oldX;
+    const double dy = child->posY - oldY;
+    if (dx == 0.0 && dy == 0.0) return;
+    Node* target = child->parent;
+    const double tw = target != nullptr ? target->width : 0.0;
+    const double th = target != nullptr ? target->height : 0.0;
+    const double px = tw != 0.0 ? dx / tw : 0.0;
+    const double py = th != 0.0 ? dy / th : 0.0;
+
+    auto offset = [&](const char* key, const char* absKey, double delta, double percent) {
+        const double value = numOr(member(data, key), 0.0);
+        const ordered_json& isAbs = member(data, absKey);
+        const bool absolute = isAbs.is_null() ? true : truthy(isAbs);
+        const double updated = value + (absolute ? delta : percent);
+        traceLayoutWrite(child->idx, "widgetMargin", "widget-writeback", "cc.Widget",
+                         widget->sourceIndex, key, value, updated);
+        data[key] = updated;
+    };
+    if (flags & 8) offset("_left", "_isAbsLeft", dx, px);
+    if (flags & 32) offset("_right", "_isAbsRight", -dx, -px);
+    if (flags & 16) offset("_horizontalCenter", "_isAbsHorizontalCenter", dx, px);
+    if (flags & 1) offset("_top", "_isAbsTop", -dy, -py);
+    if (flags & 4) offset("_bottom", "_isAbsBottom", dy, py);
+    if (flags & 2) offset("_verticalCenter", "_isAbsVerticalCenter", dy, py);
+}
+
+// 引擎 adjustWidgetToAllowResizingInEditor：节点自身尺寸变化时改写 Widget 边距
+void writebackWidgetResize(Node* node, double oldWidth, double oldHeight) {
+    Comp* widget = node->getEnabledComponent("cc.Widget");
+    if (widget == nullptr) return;
+    ordered_json& data = *widget->data;
+    const int flags = intOr(member(data, "_alignFlags"), 0);
+    if (flags == 0) return;
+    const double dx = node->width - oldWidth;
+    const double dy = node->height - oldHeight;
+    if (dx == 0.0 && dy == 0.0) return;
+    Node* target = node->parent;
+    const double tw = target != nullptr ? target->width : 0.0;
+    const double th = target != nullptr ? target->height : 0.0;
+    const double px = tw != 0.0 ? dx / tw : 0.0;
+    const double py = th != 0.0 ? dy / th : 0.0;
+
+    auto shift = [&](const char* key, const char* absKey, double delta, double percent,
+                     double factor) {
+        const double value = numOr(member(data, key), 0.0);
+        const ordered_json& isAbs = member(data, absKey);
+        const bool absolute = isAbs.is_null() ? true : truthy(isAbs);
+        const double updated = value - (absolute ? delta : percent) * factor;
+        traceLayoutWrite(node->idx, "widgetMargin", "widget-writeback", "cc.Widget",
+                         widget->sourceIndex, key, value, updated);
+        data[key] = updated;
+    };
+    if (flags & 1) shift("_top", "_isAbsTop", dy, py, 1.0 - node->anchorY);
+    if (flags & 4) shift("_bottom", "_isAbsBottom", dy, py, node->anchorY);
+    if (flags & 8) shift("_left", "_isAbsLeft", dx, px, node->anchorX);
+    if (flags & 32) shift("_right", "_isAbsRight", dx, px, 1.0 - node->anchorX);
+}
+
+} // namespace
+
+double pyRound2(double value) {
+    // printf 的 %f 对精确二进制值做正确舍入、平局取偶，与 Python round(x, 2) 同口径
+    char buffer[64];
+    std::snprintf(buffer, sizeof(buffer), "%.2f", value);
+    return std::strtod(buffer, nullptr);
+}
+
+void applyLayoutComponent(Node* node) {
+    Comp* component = node->getEnabledComponent("cc.Layout");
+    std::vector<Node*> children;
+    for (Node* child : node->children) {
+        if (child->active) children.push_back(child);
+    }
+    if (component == nullptr || children.empty() || !node->active) return;
+    const ordered_json& data = component->json();
+    const int kind = static_cast<int>(layoutValue(data, "layoutType"));
+    const int resize = intOr(member(data, "_resize"), 0);
+    const bool affected = layoutFlag(data, "affectedByScale");
+    const double left = layoutValue(data, "paddingLeft");
+    const double right = layoutValue(data, "paddingRight");
+    const double top = layoutValue(data, "paddingTop");
+    const double bottom = layoutValue(data, "paddingBottom");
+    const double gapX = layoutValue(data, "spacingX");
+    const double gapY = layoutValue(data, "spacingY");
+    const bool rtl = static_cast<int>(layoutValue(data, "horizontalDirection")) == 1;
+    const bool down = static_cast<int>(layoutValue(data, "verticalDirection", 1.0)) == 1;
+
+    auto scales = [&](Node* child, double& sx, double& sy) {
+        if (affected) {
+            sx = std::fabs(child->scaleX);
+            sy = std::fabs(child->scaleY);
+        } else {
+            sx = 1.0;
+            sy = 1.0;
+        }
+    };
+
+    if (resize == 2) {
+        const ordered_json& cell = firstNonNull(data, "_N$cellSize", "_cellSize");
+        const double count = static_cast<double>(children.size());
+        for (Node* child : children) {
+            double sx = 1.0, sy = 1.0;
+            scales(child, sx, sy);
+            if (kind == 1) {
+                const double newWidth = std::max(0.0, (node->width - left - right
+                                                      - gapX * (count - 1.0)) / count)
+                                      / std::max(sx, 1e-8);
+                traceLayoutWrite(child->idx, "width", "layout", "cc.Layout",
+                                 component->sourceIndex, "_resize", child->width, newWidth);
+                child->width = newWidth;
+            } else if (kind == 2) {
+                const double newHeight = std::max(0.0, (node->height - top - bottom
+                                                       - gapY * (count - 1.0)) / count)
+                                       / std::max(sy, 1e-8);
+                traceLayoutWrite(child->idx, "height", "layout", "cc.Layout",
+                                 component->sourceIndex, "_resize", child->height, newHeight);
+                child->height = newHeight;
+            } else if (kind == 3) {
+                const double newWidth = numOr(member(cell, "width"), 40.0) / std::max(sx, 1e-8);
+                const double newHeight = numOr(member(cell, "height"), 40.0) / std::max(sy, 1e-8);
+                traceLayoutWrite(child->idx, "width", "layout", "cc.Layout",
+                                 component->sourceIndex, "_N$cellSize", child->width, newWidth);
+                traceLayoutWrite(child->idx, "height", "layout", "cc.Layout",
+                                 component->sourceIndex, "_N$cellSize", child->height, newHeight);
+                child->width = newWidth;
+                child->height = newHeight;
+            }
+        }
+    }
+
+    std::vector<std::pair<double, double>> sizes;
+    sizes.reserve(children.size());
+    for (Node* child : children) {
+        double sx = 1.0, sy = 1.0;
+        scales(child, sx, sy);
+        sizes.emplace_back(child->width * sx, child->height * sy);
+    }
+
+    if (kind == 0) {
+        if (resize != 1) return;
+        double x0, x1, y0, y1;
+        if (!basicLayoutBounds(node, x0, x1, y0, y1)) return;
+        const double oldWidth = node->width;
+        const double oldHeight = node->height;
+        x0 -= left;
+        x1 += right;
+        y0 -= bottom;
+        y1 += top;
+        // 引擎把容器尺寸直接交给 setContentSize（此处不走 toFixed）
+        const double newWidth = pyRound2(x1 - x0);
+        const double newHeight = pyRound2(y1 - y0);
+        traceLayoutWrite(node->idx, "width", "layout", "cc.Layout", component->sourceIndex,
+                         "_resize", node->width, newWidth);
+        traceLayoutWrite(node->idx, "height", "layout", "cc.Layout", component->sourceIndex,
+                         "_resize", node->height, newHeight);
+        node->width = newWidth;
+        node->height = newHeight;
+        if (node->width != 0.0) {
+            const double newAnchorX = pyRound2(-x0 / node->width);
+            traceLayoutWrite(node->idx, "anchorX", "layout", "cc.Layout", component->sourceIndex,
+                             "layoutType", node->anchorX, newAnchorX);
+            node->anchorX = newAnchorX;
+        }
+        if (node->height != 0.0) {
+            const double newAnchorY = pyRound2(-y0 / node->height);
+            traceLayoutWrite(node->idx, "anchorY", "layout", "cc.Layout", component->sourceIndex,
+                             "layoutType", node->anchorY, newAnchorY);
+            node->anchorY = newAnchorY;
+        }
+        writebackWidgetResize(node, oldWidth, oldHeight);
+        return;
+    }
+    if (kind == 1 && resize == 1) {
+        std::vector<double> widths;
+        widths.reserve(sizes.size());
+        for (const auto& size : sizes) widths.push_back(size.first);
+        const double newWidth = std::max(0.0, pySum(widths) + left + right
+                                            + gapX * (static_cast<double>(children.size()) - 1.0));
+        traceLayoutWrite(node->idx, "width", "layout", "cc.Layout", component->sourceIndex,
+                         "_resize", node->width, newWidth);
+        node->width = newWidth;
+    }
+    if (kind == 2 && resize == 1) {
+        std::vector<double> heights;
+        heights.reserve(sizes.size());
+        for (const auto& size : sizes) heights.push_back(size.second);
+        const double newHeight = std::max(0.0, pySum(heights) + top + bottom
+                                             + gapY * (static_cast<double>(children.size()) - 1.0));
+        traceLayoutWrite(node->idx, "height", "layout", "cc.Layout", component->sourceIndex,
+                         "_resize", node->height, newHeight);
+        node->height = newHeight;
+    }
+
+    const bool horizontal = kind == 1
+        || (kind == 3 && static_cast<int>(layoutValue(data, "startAxis")) == 0);
+    const bool grid = kind == 3;
+    const double available = horizontal ? node->width - left - right : node->height - top - bottom;
+    const double gap = horizontal ? gapX : gapY;
+
+    // 分线：每个元素记录 (child, size, 线内偏移)
+    struct Item { Node* child; double w; double h; double offset; };
+    std::vector<std::vector<Item>> lines;
+    std::vector<Item> current;
+    double used = 0.0;
+    for (size_t i = 0; i < children.size(); i++) {
+        const double extent = horizontal ? sizes[i].first : sizes[i].second;
+        if (grid && !current.empty() && used + gap + extent > available + 1e-6) {
+            lines.push_back(current);
+            current.clear();
+            used = 0.0;
+        }
+        if (!current.empty()) used += gap;
+        current.push_back(Item{children[i], sizes[i].first, sizes[i].second, used});
+        used += extent;
+    }
+    if (!current.empty()) lines.push_back(current);
+
+    std::vector<double> crossSizes;
+    crossSizes.reserve(lines.size());
+    for (const auto& line : lines) {
+        double cross = 0.0;
+        for (const Item& item : line) cross = std::max(cross, horizontal ? item.h : item.w);
+        crossSizes.push_back(cross);
+    }
+
+    // 带授权 _layoutSize 的网格容器保留其网格维度
+    const bool preserveAuthoredGrid = grid && data.find("_layoutSize") != data.end();
+    if (grid && resize == 1 && !preserveAuthoredGrid) {
+        const double sum = pySum(crossSizes);
+        if (horizontal) {
+            const double newHeight = std::max(0.0, sum + top + bottom
+                                                 + gapY * (static_cast<double>(lines.size()) - 1.0));
+            traceLayoutWrite(node->idx, "height", "layout", "cc.Layout", component->sourceIndex,
+                             "_resize", node->height, newHeight);
+            node->height = newHeight;
+        } else {
+            const double newWidth = std::max(0.0, sum + left + right
+                                                + gapX * (static_cast<double>(lines.size()) - 1.0));
+            traceLayoutWrite(node->idx, "width", "layout", "cc.Layout", component->sourceIndex,
+                             "_resize", node->width, newWidth);
+            node->width = newWidth;
+        }
+    }
+
+    const double xLeft = -node->anchorX * node->width + left;
+    const double xRight = (1.0 - node->anchorX) * node->width - right;
+    const double yTop = (1.0 - node->anchorY) * node->height - top;
+    const double yBottom = -node->anchorY * node->height + bottom;
+
+    std::map<Node*, std::pair<double, double>> oldPositions;
+    for (Node* child : children) oldPositions[child] = {child->posX, child->posY};
+
+    double cross = 0.0;
+    for (size_t lineIndex = 0; lineIndex < lines.size(); lineIndex++) {
+        const double crossSize = crossSizes[lineIndex];
+        for (const Item& item : lines[lineIndex]) {
+            Node* child = item.child;
+            const double w = item.w;
+            const double h = item.h;
+            const double offset = item.offset;
+            // 超尺寸元素保持原位置
+            if ((horizontal && node->width < w + left + right)
+                || (!horizontal && node->height < h + top + bottom)) {
+                continue;
+            }
+            if (horizontal) {
+                const double newX = rtl ? xRight - offset - (1.0 - child->anchorX) * w
+                                        : xLeft + offset + child->anchorX * w;
+                traceLayoutWrite(child->idx, "x", "layout", "cc.Layout", component->sourceIndex,
+                                 "layoutType", child->posX, newX);
+                child->posX = newX;
+                if (grid) {
+                    const double newY = down ? yTop - cross - child->anchorY * h
+                                             : yBottom + cross + child->anchorY * h;
+                    traceLayoutWrite(child->idx, "y", "layout", "cc.Layout",
+                                     component->sourceIndex, "layoutType", child->posY, newY);
+                    child->posY = newY;
+                }
+            } else {
+                const double newY = down ? yTop - offset - (1.0 - child->anchorY) * h
+                                         : yBottom + offset + child->anchorY * h;
+                traceLayoutWrite(child->idx, "y", "layout", "cc.Layout", component->sourceIndex,
+                                 "layoutType", child->posY, newY);
+                child->posY = newY;
+                if (grid) {
+                    const double newX = rtl ? xRight - cross - (1.0 - child->anchorX) * w
+                                            : xLeft + cross + child->anchorX * w;
+                    traceLayoutWrite(child->idx, "x", "layout", "cc.Layout",
+                                     component->sourceIndex, "layoutType", child->posX, newX);
+                    child->posX = newX;
+                }
+            }
+            // 引擎用 setPosition(v2) 排列子节点，z 一并归零
+            child->posZ = 0.0;
+            const auto old = oldPositions.find(child);
+            const double oldX = old != oldPositions.end() ? old->second.first : child->posX;
+            const double oldY = old != oldPositions.end() ? old->second.second : child->posY;
+            writebackWidgetOffsets(child, oldX, oldY);
+        }
+        cross += crossSize + (horizontal ? gapY : gapX);
+    }
+}
+
+void refreshLayoutComponents(Node* root) {
+    if (!root->active) return;
+    for (Node* child : root->children) refreshLayoutComponents(child);
+    applyLayoutComponent(root);
+}
+
+} // namespace pr
