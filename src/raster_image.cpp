@@ -547,40 +547,97 @@ Image resizeBilinearRgba(const Image& src, int outWidth, int outHeight) {
     return out;
 }
 
-// 引擎口径：GPU 双线性采样（clamp-to-edge、非预乘、逐通道 4 texel 加权）。
-// 同尺寸时映射退化为恒等拷贝（sx = i 精确），保证不引入额外误差。
-Image resizeBilinearEngine(const Image& src, int outWidth, int outHeight) {
+// 引擎口径：GPU 双线性采样（clamp-to-edge、逐通道 4 texel 加权、半像素中心映射）。
+// 同尺寸映射退化为恒等拷贝，不引入额外误差。
+// model: 0 = 直通 alpha + round（朴素 GPU 口径）
+//        1 = 预乘 alpha 域采样后还原
+//        2 = 缩小先用 2x2 盒式 mip 近似预滤波，再双线性采样
+//        3 = 直通 alpha + 截断取整
+Image resizeBilinearEngine(const Image& src, int outWidth, int outHeight, int model) {
     if (src.empty() || outWidth <= 0 || outHeight <= 0) return Image();
     if (src.width == outWidth && src.height == outHeight) return src;
+
+    // model 2：按 mip 层级做 2x2 盒式预滤波（盒式平均即最邻近 mip 的生成方式）
+    Image base = src;
+    if (model == 2) {
+        while (base.width / 2 >= outWidth && base.height / 2 >= outHeight &&
+               base.width >= 2 && base.height >= 2) {
+            Image half(base.width / 2, base.height / 2);
+            for (int y = 0; y < half.height; y++) {
+                for (int x = 0; x < half.width; x++) {
+                    const uint8_t* p00 = base.at(2 * x, 2 * y);
+                    const uint8_t* p10 = base.at(2 * x + 1, 2 * y);
+                    const uint8_t* p01 = base.at(2 * x, 2 * y + 1);
+                    const uint8_t* p11 = base.at(2 * x + 1, 2 * y + 1);
+                    uint8_t* t = half.at(x, y);
+                    for (int c = 0; c < 4; c++) {
+                        const int sum = p00[c] + p10[c] + p01[c] + p11[c];
+                        t[c] = static_cast<uint8_t>((sum + 2) / 4);
+                    }
+                }
+            }
+            base = std::move(half);
+        }
+    }
+
+    // model 1：转到预乘 alpha 域（预乘后再插值，避免透明像素的 RGB 泄色）
+    Image work = base;
+    if (model == 1) {
+        for (size_t i = 0; i < work.pixels.size(); i += 4) {
+            const int alpha = work.pixels[i + 3];
+            for (int c = 0; c < 3; c++) {
+                work.pixels[i + c] = static_cast<uint8_t>(mulDiv255R(work.pixels[i + c], alpha));
+            }
+        }
+    }
+
     Image out(outWidth, outHeight);
-    const double sw = src.width;
-    const double sh = src.height;
+    const double sw = work.width;
+    const double sh = work.height;
     for (int j = 0; j < outHeight; j++) {
         const double sy = (j + 0.5) * sh / outHeight - 0.5;
         int y0 = static_cast<int>(std::floor(sy));
         const double fy = sy - y0;
         int y1 = y0 + 1;
-        y0 = std::clamp(y0, 0, src.height - 1);
-        y1 = std::clamp(y1, 0, src.height - 1);
+        y0 = std::clamp(y0, 0, work.height - 1);
+        y1 = std::clamp(y1, 0, work.height - 1);
         for (int i = 0; i < outWidth; i++) {
             const double sx = (i + 0.5) * sw / outWidth - 0.5;
             int x0 = static_cast<int>(std::floor(sx));
             const double fx = sx - x0;
             int x1 = x0 + 1;
-            x0 = std::clamp(x0, 0, src.width - 1);
-            x1 = std::clamp(x1, 0, src.width - 1);
-            const uint8_t* p00 = src.at(x0, y0);
-            const uint8_t* p10 = src.at(x1, y0);
-            const uint8_t* p01 = src.at(x0, y1);
-            const uint8_t* p11 = src.at(x1, y1);
+            x0 = std::clamp(x0, 0, work.width - 1);
+            x1 = std::clamp(x1, 0, work.width - 1);
+            const uint8_t* p00 = work.at(x0, y0);
+            const uint8_t* p10 = work.at(x1, y0);
+            const uint8_t* p01 = work.at(x0, y1);
+            const uint8_t* p11 = work.at(x1, y1);
             uint8_t* t = out.at(i, j);
             for (int c = 0; c < 4; c++) {
                 const double top = p00[c] + (p10[c] - p00[c]) * fx;
                 const double bottom = p01[c] + (p11[c] - p01[c]) * fx;
-                double v = std::round(top + (bottom - top) * fy);
+                double v = top + (bottom - top) * fy;
+                if (model == 3) {
+                    v = std::trunc(v);          // 截断取整
+                } else {
+                    v = std::round(v);
+                }
                 if (v < 0.0) v = 0.0;
                 if (v > 255.0) v = 255.0;
                 t[c] = static_cast<uint8_t>(v);
+            }
+        }
+    }
+    if (model == 1) {
+        for (size_t i = 0; i < out.pixels.size(); i += 4) {
+            const unsigned int alpha = out.pixels[i + 3];
+            if (alpha == 0) {
+                out.pixels[i] = 0; out.pixels[i + 1] = 0; out.pixels[i + 2] = 0;
+            } else if (alpha != 255) {
+                for (int c = 0; c < 3; c++) {
+                    out.pixels[i + c] = static_cast<uint8_t>(
+                        clip8R((out.pixels[i + c] * 255 + alpha / 2) / alpha));
+                }
             }
         }
     }

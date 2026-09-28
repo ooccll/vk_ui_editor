@@ -103,7 +103,12 @@ def _run_case(job: dict) -> dict:
     return record
 
 
-def _collect(prefab_root: Path, reference_root: Path, only: list[str], limit: int | None) -> list[str]:
+def _collect(prefab_root: Path, reference_root: Path, only: list[str], limit: int | None,
+             only_from: str = "") -> list[str]:
+    if only_from:
+        rels = [ln.strip().replace("\\", "/") for ln in
+                Path(only_from).read_text(encoding="utf-8").splitlines() if ln.strip()]
+        return rels[:limit] if limit else rels
     if only:
         rels = [o.replace("\\", "/") for o in only]
     else:
@@ -161,6 +166,8 @@ def main() -> int:
     ap.add_argument("--only", action="append", default=[])
     ap.add_argument("--render-arg", action="append", default=[],
                     help="透传给 render 子命令的附加参数，可重复")
+    ap.add_argument("--only-from", default="",
+                    help="从文件读取用例相对路径列表（每行一个），用于快速 A/B 子集")
     args = ap.parse_args()
 
     prefab_root = Path(args.prefab_root)
@@ -175,7 +182,7 @@ def main() -> int:
         return 2
     output_root.mkdir(parents=True, exist_ok=True)
 
-    rels = _collect(prefab_root, reference_root, args.only, args.limit)
+    rels = _collect(prefab_root, reference_root, args.only, args.limit, args.only_from)
     print(f"cases: {len(rels)}  prefab-root={prefab_root}  reference-root={reference_root}")
 
     jobs = [{"rel": r, "prefab_root": str(prefab_root), "reference_root": str(reference_root),

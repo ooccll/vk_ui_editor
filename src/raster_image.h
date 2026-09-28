@@ -102,7 +102,8 @@ Image resizeBilinearRgba(const Image& src, int outWidth, int outHeight);
 // 目标像素中心 (i+0.5, j+0.5) 映射回源纹理，取周围 4 个 texel 加权；缩小不做
 // filtered/area resize（这与 PIL.Image.resize 的口径不同，后者在缩小时用三角滤波加宽支撑）。
 // 用于对齐引擎输出（验收基准 M:\png）。
-Image resizeBilinearEngine(const Image& src, int outWidth, int outHeight);
+// model: 0 直通+round / 1 预乘 alpha / 2 mip 近似 / 3 直通+截断
+Image resizeBilinearEngine(const Image& src, int outWidth, int outHeight, int model = 0);
 
 // 对应 PIL.ImageFilter.GaussianBlur（libImaging/BoxBlur.c）：
 // _gaussian_blur_radius 求分数半径 → ImagingBoxBlur 以 3 遍盒式模糊近似。

@@ -267,7 +267,11 @@ struct RenderContext {
         const ordered_json& center = member(data, "_fillCenter");
         settings.fillCenterX = center.is_object() ? numberOr(member(center, "x"), 0.5) : 0.5;
         settings.fillCenterY = center.is_object() ? numberOr(member(center, "y"), 0.5) : 0.5;
-        settings.engineResample = (options.spriteSampler == "engine");
+        settings.samplerModel = -1;   // pillow
+        if (options.spriteSampler == "engine") settings.samplerModel = 0;
+        else if (options.spriteSampler == "engine-premul") settings.samplerModel = 1;
+        else if (options.spriteSampler == "engine-mip") settings.samplerModel = 2;
+        else if (options.spriteSampler == "engine-trunc") settings.samplerModel = 3;
         return renderSpriteFrame(*atlas, *info, targetW, targetH, settings, out);
     }
 };

@@ -19,6 +19,7 @@ python tests/engine_baseline.py ^
 ```
 
 - `--output-root` 必须是新目录或空目录；每次运行写 `report.json` 与 `summary.md`。
+- `--only-from FILE` 从文件读取用例相对路径列表，用于快速 A/B 子集。
 - `--render-arg=...` 透传附加渲染参数（值以 `--` 开头时必须用 `=` 形式），
   例如 `--render-arg=--sprite-sampler --render-arg=engine`。
 - 不覆盖参考集；参考 PNG 只读。
