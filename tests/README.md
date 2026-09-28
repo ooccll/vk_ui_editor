@@ -130,3 +130,16 @@ python tests/dynamic_parity.py --exe prefab_preview_c++.exe ^
 默认从 `prefab_search_index.json` 取含 `cc.LuaBind` 的 prefab 均匀采样，比较
 Python `core.collect_preview_metadata` 与 C++ `dynamic` 的 `dynamic_widgets` 记录
 （有序、逐字段；路径按 `normpath`）与 `dynamic_widget_names`。
+
+## dynamic_render_parity.py — 动态子控件渲染像素对拍（阶段 2）
+
+```cmd
+python tests/dynamic_render_parity.py --exe prefab_preview_c++.exe ^
+  --prefab-root G:/HD/.../assets/Prefab [--limit 8] [--only rel.prefab]...
+```
+
+Python 基准 `core._render_prefab_image(no_lua=False, show_background=False, cocos_canvas=True)`；
+C++ 用 `render --lua --text-backend freetype --sprite-sampler pillow`（Pillow 同口径）。
+输出三行：`no_lua` 整体残差、`with_lua` 整体残差，以及**动态净贡献**
+（Python 的 lua−no_lua 与 C++ 的 lua−no_lua 逐字节之差）——后者才是本次渲染集成的
+验收指标，可把既有的 Pillow 路径残差完全抵消。

@@ -84,6 +84,62 @@ void toScreen(const Node& node, const Viewport& viewport, int& sx, int& sy, int&
     sh = static_cast<int>(std::nearbyint(node.absHeight * viewport.scale));
 }
 
+// 单像素「over」混合（预乘 alpha 域，最后才反预乘；对应 PIL Image.alpha_composite 的语义）
+void blendPixelOver(Image& img, int x, int y, int r, int g, int b, int a) {
+    if (x < 0 || y < 0 || x >= img.width || y >= img.height) return;
+    if (a <= 0) return;
+    uint8_t* dp = img.at(x, y);
+    const float sa = static_cast<float>(a) / 255.0f;
+    const float da = static_cast<float>(dp[3]) / 255.0f;
+    const float outA = sa + da * (1.0f - sa);
+    const float src[3] = {static_cast<float>(r) / 255.0f, static_cast<float>(g) / 255.0f,
+                          static_cast<float>(b) / 255.0f};
+    if (outA <= 0.0f) {
+        dp[0] = dp[1] = dp[2] = dp[3] = 0;
+        return;
+    }
+    for (int i = 0; i < 3; i++) {
+        const float dst = static_cast<float>(dp[i]) / 255.0f;
+        const float out = (src[i] * sa + dst * da * (1.0f - sa)) / outA;
+        dp[i] = static_cast<uint8_t>(std::floor(out * 255.0f + 0.5f));
+    }
+    dp[3] = static_cast<uint8_t>(std::floor(outA * 255.0f + 0.5f));
+}
+
+// PIL ImageDraw.rectangle(outline=...) 在 RGBA 上默认是**直接覆盖**（不做 alpha 混合）
+void setPixel(Image& img, int x, int y, int r, int g, int b, int a) {
+    if (x < 0 || y < 0 || x >= img.width || y >= img.height) return;
+    uint8_t* dp = img.at(x, y);
+    dp[0] = static_cast<uint8_t>(std::max(0, std::min(255, r)));
+    dp[1] = static_cast<uint8_t>(std::max(0, std::min(255, g)));
+    dp[2] = static_cast<uint8_t>(std::max(0, std::min(255, b)));
+    dp[3] = static_cast<uint8_t>(std::max(0, std::min(255, a)));
+}
+
+// renderer._blend_rect：半透明实心矩形（[x1,x2)×[y1,y2)）
+void blendSolidRect(Image& img, int x1, int y1, int x2, int y2, int r, int g, int b, int a) {
+    const int left = std::max(0, x1);
+    const int top = std::max(0, y1);
+    const int right = std::min(img.width, x2);
+    const int bottom = std::min(img.height, y2);
+    for (int y = top; y < bottom; y++) {
+        for (int x = left; x < right; x++) blendPixelOver(img, x, y, r, g, b, a);
+    }
+}
+
+// PIL ImageDraw.rectangle([x0,y0,x1,y1], outline=...) 的 1px 边框（覆盖写）
+void drawRectOutline(Image& img, int x0, int y0, int x1, int y1, int r, int g, int b, int a) {
+    if (x1 < x0 || y1 < y0) return;
+    for (int x = x0; x <= x1; x++) {
+        setPixel(img, x, y0, r, g, b, a);
+        setPixel(img, x, y1, r, g, b, a);
+    }
+    for (int y = y0 + 1; y < y1; y++) {
+        setPixel(img, x0, y, r, g, b, a);
+        setPixel(img, x1, y, r, g, b, a);
+    }
+}
+
 // renderer._rotate_image_vec
 void rotateImageVec(double x, double y, double degrees, double& outX, double& outY) {
     if (std::fabs(degrees) <= 0.0001) {
@@ -698,6 +754,26 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
     if (!context.options.probeSelfImageOnly && !context.options.probeSelfTextOnly) {
         for (Node* child : node.children) {
             if (!renderNode(context, *child, img, clip, effectiveOpacity, err)) return false;
+        }
+        if (context.options.lua) {
+            for (DynamicChild& dc : node.dynamicChildren) {
+                if (dc.node == nullptr) continue;
+                const bool conditional = dc.conditional;
+                const int fillR = conditional ? 180 : 255;
+                const int fillG = conditional ? 120 : 180;
+                const int fillB = conditional ? 220 : 50;
+                const int fillA = conditional ? 20 : 30;
+                const int borderA = conditional ? 200 : 220;
+                int sx = 0, sy = 0, sw = 0, sh = 0;
+                toScreen(*dc.node, viewport, sx, sy, sw, sh);
+                if (context.options.dynamicOverlay) {
+                    blendSolidRect(img, sx, sy, sx + sw, sy + sh, fillR, fillG, fillB, fillA);
+                }
+                if (!renderNode(context, *dc.node, img, nullptr, effectiveOpacity, err)) return false;
+                if (context.options.dynamicOverlay && sw > 0 && sh > 0) {
+                    drawRectOutline(img, sx, sy, sx + sw - 1, sy + sh - 1, fillR, fillG, fillB, borderA);
+                }
+            }
         }
     }
     return true;

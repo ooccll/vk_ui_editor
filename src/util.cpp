@@ -36,6 +36,8 @@ static bool isFlagOption(const std::string& key) {
         || key == "hide-conditional"
         || key == "cocos-canvas"
         || key == "verbose"
+        || key == "lua"
+        || key == "no-dynamic-overlay"
         || key == "resolve";
 }
 

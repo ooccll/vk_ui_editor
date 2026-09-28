@@ -26,8 +26,10 @@ subcommands:
           批量：遍历参考态目录下的 *.state.json，逐个算预览态、落盘并比较。
   render  <prefab> --out 输出.png [--dump-rgba 输出.rgba] [--canvas-w N] [--canvas-h N]
           [--scale F] [--background] [--no-text] [--no-sprites]
+          [--lua] [--no-dynamic-overlay] [--hide-conditional]
           渲染整图 PNG（固定 cocos_canvas 视口；对拍口径见 README 的 PNG 二期）。
           --dump-rgba 额外落原始 RGBA，供逐字节对拍（PNG 编码参数会影响文件字节）。
+          --lua 先注入 Lua 动态子控件再渲染（默认关闭，故既有基线输出不变）。
   query   <prefab> [--request 请求.json|-] [--canvas-w N] [--canvas-h N] [--scale F]
           [--pretty] [--strict]
           面向 AI 的事实查询入口：输出统一结果外壳（输入身份/画布/坐标空间/执行阶段/

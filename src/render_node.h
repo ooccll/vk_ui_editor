@@ -21,6 +21,12 @@ struct RenderOptions {
     bool showBackground = false;   // false → 透明底（对应参考实现的 show_background=False）
     bool showText = true;
     bool sprites = true;
+    // Lua 动态子控件（渲染前需先注入；对应参考实现的 no_lua=False 渲染路径）
+    bool lua = false;
+    // 动态/条件子控件的调试填充与边框（对应 _render_dynamic_widget 的 fill/border）。
+    // 注：填充混合沿用本项目 float 口径；参考实现用 PIL Image.alpha_composite
+    // （预乘 + LUT 整数），平局像素可能存在 ≤1/255 的差异（见 doc/STAGE2_dynamic_widgets.md）。
+    bool dynamicOverlay = true;
     // 文本栅格后端名（见 text_raster.h）。
     //   "skia"     对齐引擎的 Skia 栅格（默认；需要 libSkiaSharp.dll，已随仓入库）
     //   "freetype" 与 Pillow 同口径的历史实现（保留用于对照与回退）

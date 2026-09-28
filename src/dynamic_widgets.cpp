@@ -288,4 +288,28 @@ std::vector<std::string> collectDynamicWidgetNames(Node* root) {
     return names;
 }
 
+ordered_json collectDynamicWidgetGeometry(Node* root) {
+    ensureDynamicWidgetIds(root);
+    ordered_json out = ordered_json::array();
+    iterateDynamicEntries(root, [&](Node* host, DynamicChild& dw) {
+        ordered_json o = ordered_json::object();
+        o["id"] = dw.id;
+        o["host_node_id"] = std::to_string(host->idx);
+        o["conditional"] = dw.conditional;
+        if (dw.node != nullptr) {
+            o["left"] = dw.node->absLeft;
+            o["bottom"] = dw.node->absBottom;
+            o["width"] = dw.node->absWidth;
+            o["height"] = dw.node->absHeight;
+        } else {
+            o["left"] = nullptr;
+            o["bottom"] = nullptr;
+            o["width"] = nullptr;
+            o["height"] = nullptr;
+        }
+        out.push_back(std::move(o));
+    });
+    return out;
+}
+
 } // namespace pr

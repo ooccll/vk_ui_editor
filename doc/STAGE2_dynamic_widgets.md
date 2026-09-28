@@ -58,8 +58,42 @@ prefab_preview_c++.exe dynamic Bag/PanelBag.prefab --no-lua          :: 关闭�
 | 其中动态控件记录 | 196 | 逐字段一致 |
 | `dynamic_widget_names` | — | 一致 |
 
-## 5. 后续
+## 5. 渲染集成（已完成）
 
-渲染侧：`render_node` 需遍历 `dynamicChildren`，按 Python `_render_dynamic_widget` 绘制
-（动态/条件填色 + 边框 + 子节点子树）。`render` 目前基线为 `no_lua=True`，启用注入会改变
-像素，属新增能力，单独提交并单独做像素对拍。
+`render` 新增 `--lua`（默认关闭，**不改变既有基线输出**）与 `--no-dynamic-overlay`：
+先注入再渲染；渲染时在宿主真实子节点之后遍历 `dynamicChildren`，按 Python
+`_render_dynamic_widget` 的顺序绘制「填充 → 子树 → 边框」。
+
+对拍工具 `tests/dynamic_render_parity.py`（Python Pillow 路径 vs
+`render --lua --text-backend freetype --sprite-sampler pillow`）。
+
+### 5.1 关键取证：PIL 的两套绘制口径不同
+
+- `_blend_rect`（动态填充）用 **`Image.alpha_composite`**：预乘 alpha 域「over」，
+  最后才反预乘。**直通 alpha 的 lerp 是错的**（透明底上会得到 `(30,21,5)` 而非
+  `(255,180,50)`）。已按预乘口径实现。
+- `ImageDraw.rectangle(outline=...)` 在 RGBA 图上默认是**直接覆盖**（不做 alpha 混合）；
+  边框像素按边框色整值写入。按混合实现会把 90000 个像素全部写错。
+
+修正这两点后，动态净贡献（Python 的 lua−no_lua 与 C++ 的 lua−no_lua 逐字节之差）显著收敛。
+
+### 5.2 像素对拍结果（6 例，均含动态控件）
+
+| 用例 | no_lua MAE | with_lua MAE | 动态净贡献（不匹配字节 / 总字节） |
+|---|---|---|---|
+| Achievement/PanelAchievementAward | 0.163 | 0.070 | 87 / 5,760,000 |
+| Achievement/WidgetMapAchievementCell | 0.233 | 0.109 | 730 / 5,760,000 |
+| Activity/Examination/PanelExamination | 5.724 | 0.182 | 2,498 / 5,760,000 |
+| Baizhan/BZScheme/WidgetBZSkillScheme | 0.634 | 0.077 | 981 / 5,760,000 |
+| Camera/PanelAtmosphere | 14.125 | 0.152 | **0**（完全一致） |
+| Camera/WidgetCameraMoveSetting | 5.756 | 0.211 | 5,510 / 5,760,000 |
+
+- 动态子控件**几何完全一致**（已逐例核对 abs 包围盒）。
+- 剩余净贡献全部落在动态矩形**内部**（子树内容），且与 no_lua 基线同源的
+  文本/精灵残差同量级；`PanelAtmosphere` 为零件，说明子树绘制路径本身正确。
+- 启用 `--lua` 后与 Python 的整体 MAE 反而显著下降（注入的动态子树覆盖了基线中
+  残差最大的区域）。
+
+## 6. 后续
+
+阶段 2 剩余：`slice_exporter`、`cocos_clipboard`（以及 `screenshot_search` 中的 OCR）。

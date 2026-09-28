@@ -85,6 +85,7 @@ int cmdDynamic(const Args& a) {
 
         out["dynamic_widget_names"] = pr::collectDynamicWidgetNames(tree.root);
         out["dynamic_widgets"] = pr::collectDynamicWidgetRecords(tree.root);
+        out["dynamic_widget_geometry"] = pr::collectDynamicWidgetGeometry(tree.root);
         out["error"] = "";
     } catch (const std::exception& e) {
         out["dynamic_widget_names"] = ordered_json::array();

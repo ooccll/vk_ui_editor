@@ -317,8 +317,10 @@ python tests/engine_baseline.py ^
 
 - 对拍（`tests/dynamic_parity.py`）：150 个含 `cc.LuaBind` 的 prefab、196 条动态控件
   记录，**全部 0 失败**。
-- 剩余：渲染侧绘制动态子控件（`render_node` 遍历 `dynamicChildren`，按
-  `_render_dynamic_widget` 填色/边框/子树）。
+- 渲染：`render --lua`（默认关闭，不改既有基线）。像素对拍
+  （`tests/dynamic_render_parity.py`）显示动态净贡献为 0~5,510 / 5,760,000 字节，
+  `Camera/PanelAtmosphere` 完全一致；取证见 `doc/STAGE2_dynamic_widgets.md` 第 5 节
+  （含 PIL「alpha_composite 预乘」与「ImageDraw.rectangle 覆盖」两处口径纠正）。
 
-阶段 2 剩余：动态子控件渲染、`slice_exporter`、`cocos_clipboard`
+阶段 2 剩余：`slice_exporter`、`cocos_clipboard`
 （以及 `screenshot_search` 中的 OCR，属阶段 2/3）。

@@ -3,6 +3,7 @@
 // 与参考实现的对拍口径：Python 侧跑 core.generate_preview(..., cocos_canvas=True,
 // no_lua=True) 且 PREFAB_PREVIEW_DISABLE_SKIA=1（Pillow 回退）。
 // 本子命令固定走 cocos_canvas 视口；按内容自适应缩放的视口属 GUI 预览，未移植。
+#include "dynamic_widgets.h"
 #include "pipeline.h"
 #include "render_cli.h"
 #include "render_node.h"
@@ -73,6 +74,15 @@ int cmdRender(const Args& a) {
     pipeline.canvasH = canvasH;
     pipeline.diagnostics = &diagnostics;
     pr::preparePrefabLayout(tree, prefabPath, pipeline);
+
+    // --lua：注入 Lua 动态子控件后再渲染（对应参考实现 no_lua=False 路径）
+    if (a.has("lua")) {
+        opt.lua = true;
+        opt.dynamicOverlay = !a.has("no-dynamic-overlay");
+        pr::InjectOptions inject;
+        inject.showConditional = !a.has("hide-conditional");
+        pr::injectDynamicWidgetsRecursive(tree.root, tree, prefabPath, inject);
+    }
 
     pr::AssetIndex index = pr::AssetIndex::forPrefab(prefabPath);
     pr::AtlasCache atlas(index);

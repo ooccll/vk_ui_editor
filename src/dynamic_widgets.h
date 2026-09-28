@@ -21,4 +21,7 @@ ordered_json collectDynamicWidgetRecords(Node* root);
 // 对应 core._collect_dynamic_widget_names
 std::vector<std::string> collectDynamicWidgetNames(Node* root);
 
+// 诊断/对拍用：动态子控件（含其子树根）的绝对包围盒
+ordered_json collectDynamicWidgetGeometry(Node* root);
+
 } // namespace pr
