@@ -143,3 +143,15 @@ C++ 用 `render --lua --text-backend freetype --sprite-sampler pillow`（Pillow 
 输出三行：`no_lua` 整体残差、`with_lua` 整体残差，以及**动态净贡献**
 （Python 的 lua−no_lua 与 C++ 的 lua−no_lua 逐字节之差）——后者才是本次渲染集成的
 验收指标，可把既有的 Pillow 路径残差完全抵消。
+
+## rich_runs_parity.py — 富文本 runs 解析对拍（阶段 2，slice_exporter 片段）
+
+```cmd
+python tests/rich_runs_parity.py --exe prefab_preview_c++.exe ^
+  --prefab-root G:/HD/.../assets/Prefab [--limit 300]
+```
+
+合成用例（标签/嵌套/单值属性/实体/非法值） + 语料 `cc.RichText` 组件，比较
+Python `slice_exporter._parse_rich_text_runs` 与 C++ `runs` 的 runs 列表（结构性相等）。
+命名实体未覆盖时 C++ 会报 `unknownEntities`；脚本按「Python 能解出而 C++ 未覆盖」
+判为真实缺口。

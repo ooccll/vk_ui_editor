@@ -61,6 +61,10 @@ subcommands:
           Lua 动态子控件注入与元数据（对应 core.collect_preview_metadata）：
           解析 → 布局 → 注入（LuaBind/AddPrefab/PrefabPool 等）→ 输出 dynamic_widgets
           记录与 dynamic_widget_names。
+  runs    --input 用例.json [--out 结果.json] [--pretty]
+          富文本 runs 解析（对应 slice_exporter._parse_rich_text_runs）：输入
+
+          {raw, style} 列表，输出 runs 与未实现的命名实体（不静默）。
 
 通用选项:
   --pretty        输出格式化 JSON
@@ -119,6 +123,7 @@ int main(int argc, char** argv) {
         else if (cmd == "resolve") rc = cmdResolve(a);
         else if (cmd == "lua")     rc = cmdLua(a);
         else if (cmd == "dynamic") rc = cmdDynamic(a);
+        else if (cmd == "runs")    rc = cmdRuns(a);
         else if (cmd == "help" || cmd == "--help" || cmd == "-h") { fputs(USAGE, stdout); rc = 0; }
         else { printErr("未知子命令: " + cmd + "（--help 查看用法）"); rc = 2; }
     } catch (const std::exception& e) {

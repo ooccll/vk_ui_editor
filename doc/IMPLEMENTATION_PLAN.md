@@ -324,3 +324,10 @@ python tests/engine_baseline.py ^
 
 阶段 2 剩余：`slice_exporter`、`cocos_clipboard`
 （以及 `screenshot_search` 中的 OCR，属阶段 2/3）。
+
+### 11.6 slice_exporter 移植（进行中，2026-09-28）
+
+已完成**富文本 runs 解析**片段：`src/rich_text_runs.{h,cpp}` + `runs` 子命令，
+对拍 22 合成用例 + 400 语料 RichText 组件 **0 失败**。剩余子系统（manifest v2 组装、
+PowerShell 字体显示名、SHA-1 去重、精灵/九宫格切片、合成图、stale 清理、单节点导出）
+与明示边界见 `doc/STAGE2_slice_exporter.md`。
