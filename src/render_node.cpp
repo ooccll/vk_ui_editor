@@ -239,7 +239,7 @@ struct RenderContext {
     // atlas_reader.render_sprite_frame 的调用口径（settings 来自组件数据 + 渲染层注入）
     bool resolveSprite(const std::string& uuid, int targetW, int targetH,
                        const ordered_json& data, bool previewNativeTexture, double previewScaleX,
-                       double previewScaleY, Image& out) {
+                       double previewScaleY, Image& out, bool noResize = false) {
         if (!options.sprites || index == nullptr || atlas == nullptr) return false;
         const SpriteMeta* info = index->resolveSpriteFrame(uuid);
         if (info == nullptr) {
@@ -272,6 +272,8 @@ struct RenderContext {
         else if (options.spriteSampler == "engine-premul") settings.samplerModel = 1;
         else if (options.spriteSampler == "engine-mip") settings.samplerModel = 2;
         else if (options.spriteSampler == "engine-trunc") settings.samplerModel = 3;
+        else if (options.spriteSampler == "engine-fused") settings.samplerModel = 0;
+        settings.noResize = noResize;
         return renderSpriteFrame(*atlas, *info, targetW, targetH, settings, out);
     }
 };
@@ -368,6 +370,30 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                         composite(img, sampled, pasteX, pasteY, srcFactor, dstFactor, clip);
                     }
                 } else {
+                    bool fusedDone = false;
+                    if (context.options.spriteSampler == "engine-fused"
+                        && std::fabs(node.worldRotationZ) < 1e-9 && clip == nullptr
+                        && srcFactor == 770 && dstFactor == 771
+                        && node.worldScaleX >= 0.0 && node.worldScaleY >= 0.0) {
+                        Image frame;
+                        if (context.resolveSprite(sfUuid, renderW, renderH, spriteData, false,
+                                                  previewScaleX, previewScaleY, frame, true)
+                            && !frame.empty()) {
+                            double anchorPxX = 0.0, anchorPxY = 0.0;
+                            computeSpriteAnchorPx(node, renderW, renderH, anchorPxX, anchorPxY);
+                            double anchorScreenX = 0.0, anchorScreenY = 0.0;
+                            worldPointToScreen(node.worldAnchorX, node.worldAnchorY, viewport,
+                                               anchorScreenX, anchorScreenY);
+                            drawSpriteFused(
+                                img, frame,
+                                static_cast<int>(std::nearbyint(anchorScreenX - anchorPxX)),
+                                static_cast<int>(std::nearbyint(anchorScreenY - anchorPxY)),
+                                renderW, renderH, node.colorR, node.colorG, node.colorB,
+                                effectiveOpacity);
+                            fusedDone = true;
+                        }
+                    }
+                    if (!fusedDone) {
                     Image flipped = spriteImg;
                     if (node.worldScaleX < 0.0) flipped = flipLeftRight(flipped);
                     if (node.worldScaleY < 0.0) flipped = flipTopBottom(flipped);
@@ -395,6 +421,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                         pasteY = static_cast<int>(std::nearbyint(anchorScreenY - anchorPxY));
                     }
                     composite(img, placed, pasteX, pasteY, srcFactor, dstFactor, clip);
+                    }   // if (!fusedDone)
                 }
                 hasSpriteTexture = true;
             }

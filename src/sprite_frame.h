@@ -21,6 +21,8 @@ struct SpriteSettings {
     // 精灵缩放采样口径：<0 = pillow（复刻 PIL.Image.resize，默认）；
     // 0..3 = 引擎口径 GPU 双线性变体（见 raster_image.resizeBilinearEngine）。
     int samplerModel = -1;
+    // true = 只做帧准备（裁切/未裁剪还原），不缩放到目标尺寸，供融合管线自行采样。
+    bool noResize = false;
 };
 
 class AtlasCache {

@@ -98,7 +98,15 @@ Image resizeBilinear(const Image& src, int outWidth, int outHeight);
 // 参考实现里只有 renderer._render_bmfont_text 的字形缩放走这条路。
 Image resizeBilinearRgba(const Image& src, int outWidth, int outHeight);
 
-// 引擎口径的精灵采样：GPU 双线性（GL_LINEAR + clamp-to-edge，非预乘）。
+// 引擎口径的融合精灵绘制：把「双线性采样 + tint + alpha 混合」放进同一次浮点运算，
+// 只在写入帧缓冲时量化一次（对应引擎着色器的行为），避免「缩放/着色/合成」各自
+// 量化到 8 位带来的累计误差。仅用于轴对齐、无旋转、无裁剪、src/dst 混合为 770/771
+// 的简单精灵慢路径（无缩放翻转）。
+// frame 为未缩放的帧像素；目标绘制尺寸为 destW×destH，整数落位 (destX, destY)。
+void drawSpriteFused(Image& base, const Image& frame, int destX, int destY, int destW, int destH,
+                     int r, int g, int b, double opacity);
+
+// 引擎口径：GPU 双线性采样（clamp-to-edge、非预乘、逐通道 4 texel 加权）。
 // 目标像素中心 (i+0.5, j+0.5) 映射回源纹理，取周围 4 个 texel 加权；缩小不做
 // filtered/area resize（这与 PIL.Image.resize 的口径不同，后者在缩小时用三角滤波加宽支撑）。
 // 用于对齐引擎输出（验收基准 M:\png）。

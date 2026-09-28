@@ -335,6 +335,60 @@ void composite(Image& base, const Image& source, int x, int y, int srcFactor, in
     }
 }
 
+// 引擎口径的融合精灵绘制（见头文件说明）。
+void drawSpriteFused(Image& base, const Image& frame, int destX, int destY, int destW, int destH,
+                     int r, int g, int b, double opacity) {
+    if (base.empty() || frame.empty() || destW <= 0 || destH <= 0) return;
+    const float factors[4] = {static_cast<float>(r / 255.0), static_cast<float>(g / 255.0),
+                              static_cast<float>(b / 255.0), static_cast<float>(opacity / 255.0)};
+    const double fw = frame.width;
+    const double fh = frame.height;
+    for (int j = 0; j < destH; j++) {
+        const int by = destY + j;
+        if (by < 0 || by >= base.height) continue;
+        const double sy = (j + 0.5) * fh / destH - 0.5;
+        int y0 = static_cast<int>(std::floor(sy));
+        const double fy = sy - y0;
+        int y1 = y0 + 1;
+        y0 = std::clamp(y0, 0, frame.height - 1);
+        y1 = std::clamp(y1, 0, frame.height - 1);
+        for (int i = 0; i < destW; i++) {
+            const int bx = destX + i;
+            if (bx < 0 || bx >= base.width) continue;
+            const double sx = (i + 0.5) * fw / destW - 0.5;
+            int x0 = static_cast<int>(std::floor(sx));
+            const double fx = sx - x0;
+            int x1 = x0 + 1;
+            x0 = std::clamp(x0, 0, frame.width - 1);
+            x1 = std::clamp(x1, 0, frame.width - 1);
+            const uint8_t* p00 = frame.at(x0, y0);
+            const uint8_t* p10 = frame.at(x1, y0);
+            const uint8_t* p01 = frame.at(x0, y1);
+            const uint8_t* p11 = frame.at(x1, y1);
+            float src[4];
+            for (int c = 0; c < 4; c++) {
+                const double top = p00[c] + (p10[c] - p00[c]) * fx;
+                const double bottom = p01[c] + (p11[c] - p01[c]) * fx;
+                float v = static_cast<float>(top + (bottom - top) * fy) * factors[c];
+                if (v < 0.0f) v = 0.0f;
+                if (v > 255.0f) v = 255.0f;
+                src[c] = v / 255.0f;
+            }
+            uint8_t* dp = base.at(bx, by);
+            float dst[4];
+            for (int c = 0; c < 4; c++) dst[c] = static_cast<float>(dp[c]) / 255.0f;
+            float sf[4], df[4], result[4];
+            blendFactor(770, src, dst, sf);
+            blendFactor(771, src, dst, df);
+            for (int c = 0; c < 4; c++) result[c] = src[c] * sf[c] + dst[c] * df[c];
+            result[3] = src[3] + dst[3] * (1.0f - src[3]);
+            for (int c = 0; c < 4; c++) {
+                dp[c] = static_cast<uint8_t>(clampByte(std::floor(result[c] * 255.0f + 0.5f)));
+            }
+        }
+    }
+}
+
 namespace {
 
 // libImaging/Resample.c：PRECISION_BITS = 32 - 8 - 2 = 22；clip8 即移位后截断到 0..255

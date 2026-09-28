@@ -279,7 +279,8 @@ bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidt
         sprite = restored;
     }
 
-    Image rendered = resizeTexture(sprite, targetW, targetH, settings.samplerModel);
+    Image rendered = settings.noResize ? sprite
+                                      : resizeTexture(sprite, targetW, targetH, settings.samplerModel);
     if (settings.type != 3) {
         out = rendered;
         return true;
