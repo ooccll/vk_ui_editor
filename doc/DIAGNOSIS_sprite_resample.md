@@ -364,3 +364,78 @@ dstX, dstY, dstW, dstH, ...)`（源矩形 → 目标四边形，采样时按整�
 - 若要做，正确做法是先在**单个九宫格节点**上把 9 个 patch 的目标矩形与源矩形逐项取证
   （用 `query` 取边框、帧尺寸、节点框，再把引擎 PNG 的 patch 边界逐像素测出来），
   确认口径后再改代码，而不是照搬参考实现的整数版本。
+
+## 12. 头部残差的结构诊断：两类残差（2026-09-28）
+
+起因：`Chat/FriendTalk/WidgetTalkNoticeCommentCell` 的可见像素数我们 85,828 / 引擎 45,965
+（多 87%）。用 `--no-text` / `--no-sprites` 消融后定位到**文本层**：
+
+| 渲染 | 可见像素 |
+|---|---|
+| 引擎 | 45,965 |
+| 我们（全量） | 85,828 |
+| 我们 `--no-text` | **44,988**（≈ 引擎） |
+| 我们 `--no-sprites` | 52,440 |
+
+即精灵层与引擎几乎一致，多出的 ~40k 全部来自文本层。
+
+### 12.1 状态比较：105 处不一致，全部源自一个节点
+
+`compare --cocos-state`：`mismatchCount=105`
+（`world:selfBoundingBox` 39、`world:matrixXY` 37、`activeInHierarchy` 22、`position` 3 …）。
+
+逐节点比对后确认**唯一根因**是 `LayoutComment/WidgetTalkEdit` 的激活态：
+
+| 来源 | WidgetTalkEdit | WidgetOther |
+|---|---|---|
+| prefab 序列化 `_active` | **true** | false |
+| 引擎态 `active` | **false** | true |
+| 本工具 | true | false |
+
+两边的 `sourceId`→名字映射一致（49=TalkEdit、143=WidgetOther），**不是配对错位**。
+该子树 ~21 个后代因此连带的 `activeInHierarchy` 不一致，根节点 Layout 高度随之被撑高
+（引擎 248 / 我们 338），于是 37~39 个节点的世界矩阵与包围盒也跟着偏。
+
+该 prefab 含 26 个 `cc.LuaVariable` 与 16 个 `cc.SpriteExt`，但这两个节点上**没有**绑定，
+即 **prefab 本身没有表达这个激活规则**——引擎参考态包含了编辑器/运行时施加的状态。
+
+### 12.2 对最差 10 个用例做状态比较
+
+| 用例 | mismatch | 类别 |
+|---|---|---|
+| `WidgetCarTypeCell` | 18 | spriteFrame:uuid×6、active×2、name、contentSize、extra node… |
+| `WidgetTalkNoticeCommentCell` | 105 | 见 12.1 |
+| 其余 **8 个** | **0** | 状态完全一致 |
+
+关键结论：**最差 10 个里有 8 个状态逐项一致**。也就是说这 8 个用例的像素残差
+**不是布局/状态问题，而是绘制层问题**（文本栅格化等）——这才是 Skia 的适用面。
+
+### 12.3 `WidgetCarTypeCell`（全库最差，MAE 81.86）另有性质
+
+`compare` 的 examples 显示同一 `sourceId=40` 上：
+
+- 引擎 `name = "LabelCarName"`，我们 `name = "Eff_CarBattle"`；
+- 引擎 `position = (-14.908, -16.964)`、`contentSize = 18×20`，我们 `(1.106, 0)`、`0×0`；
+- 另有 `cc.SpriteExt:sync`、`active` 差异。
+
+同一对象标识上出现**不同的节点名与内容**，指向引擎参考态里这段内容已被替换
+（该 prefab 走 Lua 动态控件/变量替换），而静态渲染只能画出 prefab 里的原始节点。
+
+### 12.4 由此修正的路线判断
+
+残差分两类，处理方式不同：
+
+- **A 类：状态一致、纯绘制残差**（最差 10 个里占 8 个）→ 文本栅格化问题，
+  是 Skia 后端的目标；量级上 Skia 在 RichText 用例能把 1.18 降到 0.47。
+- **B 类：参考态包含 prefab 未表达的状态**（激活态、动态控件替换）→ 静态渲染
+  无法复现，需要复刻编辑器/Lua 的应用语义。**这类不是 Skia 能解决的**，
+  也不是"渲染 bug"；在动手前必须先确认这类用例在语料中的占比。
+
+### 12.5 下一步
+
+1. 先量化 B 类占比：对全量语料跑状态比较，统计 `active`/`name`/`contentSize`
+   等类别的不一致率（这决定了"引擎像素对齐"这个目标到底有多少是可达的）；
+2. 对 A 类再定 Skia：先用已验证的对照方法（Python+Skia vs Python+Pillow vs 我们）
+   在 A 类样本上量出天花板，再决定是否引入 Skia 及采用哪个里程碑；
+3. B 类若占比可观且业务上需要，应单独立项研究 `cc.LuaVariable`/`cc.SpriteExt`
+   与动态控件的应用语义，而不是塞进渲染管线。
