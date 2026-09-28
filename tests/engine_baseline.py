@@ -75,7 +75,8 @@ def _run_case(job: dict) -> dict:
         record["status"] = "reference-missing"
         return record
     cmd = [job["exe"], "render", str(prefab), "--out", str(out_png),
-           "--canvas-w", str(job["canvas_w"]), "--canvas-h", str(job["canvas_h"])]
+           "--canvas-w", str(job["canvas_w"]), "--canvas-h", str(job["canvas_h"]),
+           *job["render_args"]]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=job["timeout"])
     except subprocess.TimeoutExpired:
@@ -158,6 +159,8 @@ def main() -> int:
     ap.add_argument("--canvas-h", type=int, default=900)
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--only", action="append", default=[])
+    ap.add_argument("--render-arg", action="append", default=[],
+                    help="透传给 render 子命令的附加参数，可重复")
     args = ap.parse_args()
 
     prefab_root = Path(args.prefab_root)
@@ -177,7 +180,8 @@ def main() -> int:
 
     jobs = [{"rel": r, "prefab_root": str(prefab_root), "reference_root": str(reference_root),
              "output_root": str(output_root), "exe": str(exe), "canvas_w": args.canvas_w,
-             "canvas_h": args.canvas_h, "timeout": args.timeout} for r in rels]
+             "canvas_h": args.canvas_h, "timeout": args.timeout,
+             "render_args": args.render_arg} for r in rels]
 
     started = time.time()
     records: list[dict] = []

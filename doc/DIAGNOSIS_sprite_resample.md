@@ -65,3 +65,42 @@ RGB MAE 达 16.02。这说明残差不止于文本，需单独定位。
 - 以上为**证据-supported 的机制判断**，尚未逐帧复现引擎采样结果，故不宣称「换成 GPU
   双线性即可归零」。是否收敛需以 A/B 实测为准。
 - 本节只覆盖非文本残差；文本残差仍以 `IMPLEMENTATION_PLAN.md` 第 9 节与阶段 1 为准。
+
+## 6. A/B 实测结果（2026-09-28）
+
+实现了 `raster_image.resizeBilinearEngine`（GPU 双线性：半像素中心映射、clamp-to-edge、
+非预乘、四 texel 加权、`std::round`），并通过
+`RenderOptions.spriteSampler` / CLI `--sprite-sampler pillow|engine` 接入精灵缩放路径
+（SIMPLE 缩放、CUSTOM 尺寸、SLICED 预缩放与九宫格 patch、TILED 瓦片）。
+**默认仍为 `pillow`**，因此默认行为与既有逐字节基线完全一致。
+
+全量 2655 例 A/B（`pillow` → `engine`，工具 `tests/compare_baselines.py`）：
+
+| 指标 | 值 |
+|---|---|
+| 改善 / 回归 / 不变 | 968 / 210 / 1477 |
+| 可见并集 RGB MAE 总和 | 5632.53 → 5530.12（**−102.41**） |
+| 整图 RGBA 完全一致 | 403 → 403（不变） |
+| 回归幅度 > 0.5 MAE 的用例 | **0** |
+| 回归中「原本完全一致」的用例 | **0** |
+| 改善 > 1.0 MAE 的用例 | 28（其中 5 例 > 3.0） |
+
+典型改善：`Mahjong/WidgetDownPassMod` 6.72 → **0.04**、
+`Mahjong/WidgetLeftRightMod02` 4.72 → 0.06、
+`EYaSha/WidgetEYaShaMiddleMapPinCell` 3.06 → 0.02。
+说明 3.1 节的判断（CUSTOM/缩放精灵的重采样口径）方向正确。
+
+值得记录的**反例**：3.1 节的样板例 `Task/WidgetOldDialogueItemShell`
+（`ImgIcon`，scale 0.8）反而从 16.02 升到 16.31，`PvP/.../WidgetCarTypeCell`
+81.86 → 82.33。即**对部分缩放用例，Pillow 的 filtered resize 比朴素 GPU 双线性更接近引擎**——
+推测引擎对缩小路径可能启用了 mipmap / 三线性，或对预乘 alpha 采样。这一点尚未验证，
+不能据此下结论。
+
+### 门槛判定
+
+按第 4 节的验收要求（整体下降 + 不让原本一致的用例变差）：**通过**
+（MAE 总和下降，且 403 个完全一致用例无一被破坏，全部回归幅度 < 0.5）。
+
+但由于仍存在 210 例小幅回归、且反例指向采样模型尚不完备，**暂不切换默认值**。
+下一步应在此接口上继续试验：预乘 alpha 域采样、缩小路径的三线性/mip 近似、
+舍入方式（`round` / 截断 / `floor(v+0.5)`），再用同一 A/B 工具复测。

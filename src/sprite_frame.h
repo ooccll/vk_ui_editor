@@ -18,6 +18,9 @@ struct SpriteSettings {
     double fillRange = 1.0;
     double fillCenterX = 0.5;
     double fillCenterY = 0.5;
+    // 精灵缩放采样口径：false = pillow（复刻 PIL.Image.resize）；
+    // true = engine（GPU 双线性直采，用于对齐引擎 M:\png）。
+    bool engineResample = false;
 };
 
 class AtlasCache {
@@ -42,7 +45,7 @@ Image applyFillMask(const Image& base, int fillType, double fillStart, double fi
 
 // atlas_reader.render_nine_slice
 Image renderNineSlice(const Image& src, int targetWidth, int targetHeight, int borderTop,
-                      int borderBottom, int borderLeft, int borderRight);
+                      int borderBottom, int borderLeft, int borderRight, bool engine = false);
 
 // 下列两个是 Pillow 原语的等价实现，作为独立原语导出以便对拍：
 // PIL Image.crop（窗口可越界，越界部分按 0 填充）

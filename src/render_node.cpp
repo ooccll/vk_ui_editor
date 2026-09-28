@@ -267,6 +267,7 @@ struct RenderContext {
         const ordered_json& center = member(data, "_fillCenter");
         settings.fillCenterX = center.is_object() ? numberOr(member(center, "x"), 0.5) : 0.5;
         settings.fillCenterY = center.is_object() ? numberOr(member(center, "y"), 0.5) : 0.5;
+        settings.engineResample = (options.spriteSampler == "engine");
         return renderSpriteFrame(*atlas, *info, targetW, targetH, settings, out);
     }
 };

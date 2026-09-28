@@ -23,6 +23,8 @@ struct RenderOptions {
     bool sprites = true;
     // 文本栅格后端名（见 text_raster.h）。默认 "freetype"，与既有输出一致。
     std::string textRasterBackend = "freetype";
+    // 精灵缩放采样口径："pillow"（复刻 PIL.Image.resize，默认）或 "engine"（GPU 双线性）。
+    std::string spriteSampler = "pillow";
     // F07/F08 采集用：只画节点自身的某一层——不画子节点、不施加自身 Mask、不做视口裁剪。
     // 默认全 false，整图渲染行为不变。
     bool probeSelfImageOnly = false;       // 只图片层

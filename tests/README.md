@@ -19,9 +19,22 @@ python tests/engine_baseline.py ^
 ```
 
 - `--output-root` 必须是新目录或空目录；每次运行写 `report.json` 与 `summary.md`。
+- `--render-arg=...` 透传附加渲染参数（值以 `--` 开头时必须用 `=` 形式），
+  例如 `--render-arg=--sprite-sampler --render-arg=engine`。
 - 不覆盖参考集；参考 PNG 只读。
 - 指标：`rgba_exact`、可见并集的 RGB MAE、差异像素数与差异包围盒等；
   blank 匹配与可见内容匹配分开计数。
 
 判定口径：这里的「与引擎一致」是**事实记录**，不是自动通过/不通过结论；
 是否可接受由调用方判断。
+
+## compare_baselines.py — 两次基线的 A/B 门槛
+
+```cmd
+python tests/compare_baselines.py --before <旧>/report.json --after <新>/report.json ^
+  [--top N] [--json 输出.json]
+```
+
+按可见并集 RGB MAE 逐例比较（仅 1e-7 epsilon），输出改善/回归/不变计数、
+MAE 总和变化、完全一致数变化，以及回归与改善的排行。
+缺例只作为覆盖变化报告，不计入胜负。

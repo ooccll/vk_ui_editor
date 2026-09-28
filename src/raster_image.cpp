@@ -547,6 +547,46 @@ Image resizeBilinearRgba(const Image& src, int outWidth, int outHeight) {
     return out;
 }
 
+// 引擎口径：GPU 双线性采样（clamp-to-edge、非预乘、逐通道 4 texel 加权）。
+// 同尺寸时映射退化为恒等拷贝（sx = i 精确），保证不引入额外误差。
+Image resizeBilinearEngine(const Image& src, int outWidth, int outHeight) {
+    if (src.empty() || outWidth <= 0 || outHeight <= 0) return Image();
+    if (src.width == outWidth && src.height == outHeight) return src;
+    Image out(outWidth, outHeight);
+    const double sw = src.width;
+    const double sh = src.height;
+    for (int j = 0; j < outHeight; j++) {
+        const double sy = (j + 0.5) * sh / outHeight - 0.5;
+        int y0 = static_cast<int>(std::floor(sy));
+        const double fy = sy - y0;
+        int y1 = y0 + 1;
+        y0 = std::clamp(y0, 0, src.height - 1);
+        y1 = std::clamp(y1, 0, src.height - 1);
+        for (int i = 0; i < outWidth; i++) {
+            const double sx = (i + 0.5) * sw / outWidth - 0.5;
+            int x0 = static_cast<int>(std::floor(sx));
+            const double fx = sx - x0;
+            int x1 = x0 + 1;
+            x0 = std::clamp(x0, 0, src.width - 1);
+            x1 = std::clamp(x1, 0, src.width - 1);
+            const uint8_t* p00 = src.at(x0, y0);
+            const uint8_t* p10 = src.at(x1, y0);
+            const uint8_t* p01 = src.at(x0, y1);
+            const uint8_t* p11 = src.at(x1, y1);
+            uint8_t* t = out.at(i, j);
+            for (int c = 0; c < 4; c++) {
+                const double top = p00[c] + (p10[c] - p00[c]) * fx;
+                const double bottom = p01[c] + (p11[c] - p01[c]) * fx;
+                double v = std::round(top + (bottom - top) * fy);
+                if (v < 0.0) v = 0.0;
+                if (v > 255.0) v = 255.0;
+                t[c] = static_cast<uint8_t>(v);
+            }
+        }
+    }
+    return out;
+}
+
 bool encodePngRgba(const Image& image, std::string& out, std::string& err) {
     if (image.empty()) {
         err = "PNG 编码失败: 图像为空";

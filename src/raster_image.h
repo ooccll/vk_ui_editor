@@ -98,6 +98,12 @@ Image resizeBilinear(const Image& src, int outWidth, int outHeight);
 // 参考实现里只有 renderer._render_bmfont_text 的字形缩放走这条路。
 Image resizeBilinearRgba(const Image& src, int outWidth, int outHeight);
 
+// 引擎口径的精灵采样：GPU 双线性（GL_LINEAR + clamp-to-edge，非预乘）。
+// 目标像素中心 (i+0.5, j+0.5) 映射回源纹理，取周围 4 个 texel 加权；缩小不做
+// filtered/area resize（这与 PIL.Image.resize 的口径不同，后者在缩小时用三角滤波加宽支撑）。
+// 用于对齐引擎输出（验收基准 M:\png）。
+Image resizeBilinearEngine(const Image& src, int outWidth, int outHeight);
+
 // 对应 PIL.ImageFilter.GaussianBlur（libImaging/BoxBlur.c）：
 // _gaussian_blur_radius 求分数半径 → ImagingBoxBlur 以 3 遍盒式模糊近似。
 // 用于 cc.LabelShadow 的 alpha 通道模糊（blur / 2）。

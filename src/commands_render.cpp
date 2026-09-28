@@ -37,7 +37,7 @@ int cmdRender(const Args& a) {
     if (a.pos.empty()) {
         printErr("用法: prefab_render render <prefab> --out 输出.png [--canvas-w N] "
                  "[--canvas-h N] [--scale F] [--background] [--no-text] [--no-sprites] "
-                 "[--dump-rgba 输出.rgba] [--text-backend NAME]");
+                 "[--dump-rgba 输出.rgba] [--text-backend NAME] [--sprite-sampler pillow|engine]");
         return 2;
     }
     const std::string prefabPath = a.pos[0];
@@ -59,6 +59,7 @@ int cmdRender(const Args& a) {
     opt.showText = !a.has("no-text");
     opt.sprites = !a.has("no-sprites");
     if (a.optPresent("text-backend")) opt.textRasterBackend = a.get("text-backend");
+    if (a.optPresent("sprite-sampler")) opt.spriteSampler = a.get("sprite-sampler");
 
     pr::PrefabTree tree;
     if (!pr::loadPrefabTree(u8path(prefabPath), tree, err)) {

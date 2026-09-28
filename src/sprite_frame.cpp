@@ -73,9 +73,11 @@ Image pasteWithMask(const Image& base, const Image& src, const Mask& mask) {
     return out;
 }
 
-// raster_ops.resize_texture：逐通道 BILINEAR 缩放
-Image resizeTexture(const Image& src, int width, int height) {
-    return resizeBilinear(src, width, height);
+// 精灵缩放。pillow = 复刻 PIL.Image.resize（历史口径）；
+// engine = 引擎口径 GPU 双线性（见 raster_image.resizeBilinearEngine）。
+Image resizeTexture(const Image& src, int width, int height, bool engine) {
+    return engine ? resizeBilinearEngine(src, width, height)
+                  : resizeBilinear(src, width, height);
 }
 
 } // namespace
@@ -176,7 +178,7 @@ Image applyFillMask(const Image& base, int fillType, double fillStart, double fi
 }
 
 Image renderNineSlice(const Image& src, int targetWidth, int targetHeight, int borderTop,
-                      int borderBottom, int borderLeft, int borderRight) {
+                      int borderBottom, int borderLeft, int borderRight, bool engine) {
     const int sw = src.width;
     const int sh = src.height;
     if (targetWidth <= 0 || targetHeight <= 0) return src;
@@ -184,7 +186,7 @@ Image renderNineSlice(const Image& src, int targetWidth, int targetHeight, int b
     const int br = std::min(borderRight, sw - bl - 1);
     const int bt = std::min(borderTop, sh - 1);
     const int bb = std::min(borderBottom, sh - bt - 1);
-    if (bl + br >= sw || bt + bb >= sh) return resizeTexture(src, targetWidth, targetHeight);
+    if (bl + br >= sw || bt + bb >= sh) return resizeTexture(src, targetWidth, targetHeight, engine);
 
     const double dx = std::min(1.0, static_cast<double>(targetWidth) / std::max(1, bl + br));
     const double dy = std::min(1.0, static_cast<double>(targetHeight) / std::max(1, bt + bb));
@@ -205,7 +207,7 @@ Image renderNineSlice(const Image& src, int targetWidth, int targetHeight, int b
             if (w <= 0 || h <= 0) continue;
             if (srcX[col + 1] <= srcX[col] || srcY[row + 1] <= srcY[row]) continue;
             const Image patch = cropPil(src, srcX[col], srcY[row], srcX[col + 1], srcY[row + 1]);
-            pastePlain(result, resizeTexture(patch, w, h), dstX[col], dstY[row]);
+            pastePlain(result, resizeTexture(patch, w, h, engine), dstX[col], dstY[row]);
         }
     }
     return result;
@@ -230,7 +232,8 @@ bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidt
         const double scaleY = std::fabs(settings.previewScaleY);
         if (scaleX != 1.0 || scaleY != 1.0) {
             sprite = resizeTexture(sprite, std::max(1, pyRoundToInt(sprite.width * scaleX)),
-                                   std::max(1, pyRoundToInt(sprite.height * scaleY)));
+                                   std::max(1, pyRoundToInt(sprite.height * scaleY)),
+                                   settings.engineResample);
         }
         const int borderTop = pyRoundToInt(info.borderTop * scaleY);
         const int borderBottom = pyRoundToInt(info.borderBottom * scaleY);
@@ -238,7 +241,7 @@ bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidt
         const int borderRight = pyRoundToInt(info.borderRight * scaleX);
         if (borderTop + borderBottom + borderLeft + borderRight > 0) {
             out = renderNineSlice(sprite, targetW, targetH, borderTop, borderBottom, borderLeft,
-                                  borderRight);
+                                  borderRight, settings.engineResample);
             return true;
         }
     }
@@ -248,7 +251,7 @@ bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidt
         const double unitScaleY = std::fabs(settings.previewScaleY);
         const int tileW = std::max(1, pyRoundToInt(sprite.width * unitScaleX));
         const int tileH = std::max(1, pyRoundToInt(sprite.height * unitScaleY));
-        const Image tile = resizeTexture(sprite, tileW, tileH);
+        const Image tile = resizeTexture(sprite, tileW, tileH, settings.engineResample);
         // Cocos 从底部填充不完整的行
         Image tiled = newTransparent(targetW, targetH);
         for (int y = 0; y < targetH; y++) {
@@ -276,7 +279,7 @@ bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidt
         sprite = restored;
     }
 
-    Image rendered = resizeTexture(sprite, targetW, targetH);
+    Image rendered = resizeTexture(sprite, targetW, targetH, settings.engineResample);
     if (settings.type != 3) {
         out = rendered;
         return true;
