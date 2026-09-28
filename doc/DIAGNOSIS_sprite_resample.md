@@ -504,3 +504,55 @@ dstX, dstY, dstW, dstH, ...)`（源矩形 → 目标四边形，采样时按整�
 2. A 类是主战场，转入 Skia：先在**状态一致**的文本用例上量天花板
    （已有一个干净数据点：`Public/WidgetItemTipContent13` 状态一致，
    Python+Skia 1.18 → 0.47，约 −60%），再据实测决定里程碑与引入方式。
+
+## 14. Skia 天花板实测：A 类文本残差约 −42%（2026-09-28）
+
+新增 `tests/skia_ceiling.py`：在**状态与引擎一致**（A 类）的文本用例上做三方对照——
+Python 预览工具（Skia 文本 worker）、同一工具加 `PREFAB_PREVIEW_DISABLE_SKIA=1`
+（Pillow 回退）、以及本工具，分别对引擎参考 PNG 计分。
+
+取 A 类中年可见并集 RGB MAE 最高的 12 个文本用例（`--min-mae 1.0`，已排除 13.2 节的
+12 个 B 类用例）：
+
+| 用例 | Pillow（=我们） | Skia | 改善 | Skia 残差 |
+|---|---|---|---|---|
+| `Loading/PanelDownload` | 17.204 | 2.623 | −84.8% | 2.62 |
+| `Character/OutFitPreview/WidgetOutfitGroupBagCell` | 31.804 | 8.502 | −73.3% | 8.50 |
+| `Bahuang/WidgetBahuangAward` | 21.417 | 5.898 | −72.5% | 5.90 |
+| `Camera/WidgetRenownFriendAction` | 22.658 | 7.498 | −66.9% | 7.50 |
+| `Mahjong/WidgetMyInfoTotal` | 17.214 | 6.277 | −63.5% | 6.28 |
+| `Benefits/WidgetBPRewardDetailCell` | 20.083 | 8.523 | −57.6% | 8.52 |
+| `Skill/SkillNew/WidgetSkillAttributeCell` | 23.760 | 14.855 | −37.5% | 14.86 |
+| `MainCity/WidgetRichTextOtherDescribe` | 18.860 | 14.815 | −21.4% | 14.82 |
+| `PvP/.../WidgetTogJJCPlayerTitleCell` | 23.251 | 18.602 | −20.0% | 18.60 |
+| `Renown/WidgetRenownStoreDescribe` | 28.175 | 24.865 | −11.7% | 24.86 |
+| `GameSettings/PanelMarginSetUp` | 26.933 | 24.070 | −10.6% | 24.07 |
+| `QiYu/WidgetNotes` | 18.839 | 18.839 | **+0.0%** | 18.84 |
+| **合计** | **270.198** | **155.368** | **−42.5%** | |
+
+分布：均值 22.52 → 12.95（中位数 22.04 → 11.67）；**6/12 用例改善 ≥50%**，
+**4/12 改善 <20%**（其中一个完全无变化）。
+
+**前提校验**：12/12 用例上本工具与 Pillow 回退路径计分一致，说明我们的
+`ITextRaster`/FreeType 后端确实忠实复现了 Pillow 口径，换后端是可控的替换。
+
+### 14.1 结论
+
+- **Skia 值得引入**：A 类文本残差整体可降约 42%，部分用例降 70~85%。
+- **但不是万能**：Skia 后仍有 2.6~24.9 的残差；4/12 用例几乎不获益
+  （`QiYu/WidgetNotes` 为 0%——需单独查该用例是否根本没走 Skia 路径，
+  例如 RichText 短片段回退或位图字体）。
+- 引入后应逐档复测，并把「Skia 改善 <20%」的这批单独建组，别默认 Skia 会解决它们。
+
+### 14.2 引入方式建议（对应可行性报告第 2 节方案 A/B）
+
+采用 **B（预编译二进制）**，理由：
+
+1. 方案 A 需要 MSVC + depot_tools + gn/ninja；**本机三者皆无**
+   （`cl` 不在 PATH、无 vswhere/VS、无 gn/ninja），要新建数 GB 工具链并维护第二套构建；
+2. 接口已就位（`ITextRaster` + `createTextRaster` 工厂），换后端是隔离改动；
+3. 里程碑可用本机已安装的 `skia-python`（免费）先量——本节的测量正是用它做的；
+   若其输出与引擎的贴合度不足，再换最接近的里程碑。
+
+**下一步**：确定具体二进制来源与版本，再实现 `skia` 后端并用本节脚本复测；
+同时把「Skia 改善 <20%」的用例单独建组排查。

@@ -51,3 +51,15 @@ python tests/state_survey.py --baseline <基线目录>/report.json [--jobs N] [-
 逐字段不一致的用例数与类别，并按像素 MAE 分档交叉，用于区分：
 A 类（状态一致、纯绘制残差）与 B 类（参考态含 prefab 未表达的状态）。
 参考态只读。
+
+## skia_ceiling.py — Skia 天花板测量
+
+```cmd
+python tests/skia_ceiling.py --baseline <基线>/report.json --python-tool <prefab_preview 目录> ^
+  [--top 12] [--min-mae 1.0] [--jobs 4] [--out 输出.json]
+```
+
+在状态与引擎一致（A 类）的文本用例上，对照 Python+Skia、Python+Pillow 回退、
+本工具三者对引擎参考 PNG 的可见并集 RGB/alpha MAE。
+B 类用例（状态不一致）会被自动排除——它们的残差与栅格化无关。
+需要 `tests/out/state_survey.json` 作为 B 类清单（由 `state_survey.py --report` 生成）。
