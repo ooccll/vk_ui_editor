@@ -32,7 +32,11 @@ def main() -> int:
 
     b = {c["rel"]: c for c in load(Path(args.before))["cases"] if c["status"] == "ok"}
     a = {c["rel"]: c for c in load(Path(args.after))["cases"] if c["status"] == "ok"}
-    common = sorted(set(b) & set(a))
+    # 输入指纹变化 -> 该用例不可比（语料库是活的工作副本，可能被他人改动）
+    input_changed = sorted(r for r in set(b) & set(a)
+                           if b[r].get("input") and a[r].get("input")
+                           and b[r]["input"].get("sha256") != a[r]["input"].get("sha256"))
+    common = sorted((set(b) & set(a)) - set(input_changed))
     missing_after = sorted(set(b) - set(a))
     new_after = sorted(set(a) - set(b))
 
@@ -55,7 +59,9 @@ def main() -> int:
     exact_b = sum(1 for r in common if b[r].get("rgba_exact"))
     exact_a = sum(1 for r in common if a[r].get("rgba_exact"))
 
-    print(f"common cases      : {len(common)}")
+    print(f"common cases      : {len(common)}  (输入未变)")
+    if input_changed:
+        print(f"input changed     : {len(input_changed)}  (已排除，不可比)")
     print(f"improved          : {len(improved)}")
     print(f"regressed         : {len(regressed)}")
     print(f"unchanged         : {len(same)}")
@@ -77,6 +83,7 @@ def main() -> int:
             "common": len(common), "improved": len(improved), "regressed": len(regressed),
             "unchanged": len(same), "union_mae_sum_before": sum_b, "union_mae_sum_after": sum_a,
             "rgba_exact_before": exact_b, "rgba_exact_after": exact_a,
+            "input_changed": input_changed,
             "regressions": [{"rel": r, "before": x, "after": y} for _, r, x, y in regressed],
             "improvements": [{"rel": r, "before": x, "after": y} for _, r, x, y in improved],
         }, ensure_ascii=False, indent=2), encoding="utf-8")

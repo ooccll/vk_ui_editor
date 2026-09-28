@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -67,7 +68,14 @@ def _run_case(job: dict) -> dict:
     ref_png = Path(job["reference_root"]) / (stem + ".png")
     out_png = Path(job["output_root"]) / (stem + ".png")
     out_png.parent.mkdir(parents=True, exist_ok=True)
-    record = {"rel": rel, "prefab": str(prefab), "reference": str(ref_png)}
+    try:
+        stat = prefab.stat()
+        input_fp = {"bytes": stat.st_size, "mtimeNs": stat.st_mtime_ns,
+                    "sha256": hashlib.sha256(prefab.read_bytes()).hexdigest()}
+    except OSError:
+        input_fp = None
+    record = {"rel": rel, "prefab": str(prefab), "reference": str(ref_png),
+              "input": input_fp}
     if not prefab.is_file():
         record["status"] = "prefab-missing"
         return record
