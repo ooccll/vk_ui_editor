@@ -221,6 +221,21 @@ python tests/node_export_parity.py --exe prefab_preview_c++.exe ^
 
 规模（2026-09-28）：20 个 prefab、校验 50 项，0 失败。
 
+## cocos_clipboard_parity.py — Cocos 剪贴板桥对拍（阶段 2，cocos_clipboard）
+
+```cmd
+python tests/cocos_clipboard_parity.py --exe prefab_preview_c++.exe ^
+  --prefab-root G:/HD/.../assets/Prefab [--limit 30]
+```
+
+比较 Python `cocos_clipboard` 与 C++ `clipboard`：`--payload` 的节点子树对象列表、
+`--bridge` 的 payload 文件（忽略 `createdAt`）、`--encode-sample` 的
+`_replace_sample_json` / `_encode_like_sample`（5 个合成样本）、`--formats` 在同一剪贴板
+状态下的逐行描述，以及 `--copy` 无 Cocos 样本时的报错。`--formats` / `--copy` 读取的是
+**本机实时剪贴板**，故这两项结果随当时剪贴板内容而变。
+
+规模（2026-09-28）：30 个 prefab、115 个节点 + 5 个合成样本，0 失败。
+
 ## fontinfo_parity.py — 文本组件字体信息对拍（阶段 2，slice_exporter 片段）
 
 ```cmd

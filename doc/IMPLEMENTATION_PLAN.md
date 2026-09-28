@@ -335,3 +335,30 @@ python tests/engine_baseline.py ^
 （字体名含已取证的「参考实现代码页乱码」明示差异）。
 剩余子系统（manifest 的文本/精灵字段、精灵/九宫格切片、合成图、stale 清理、
 单节点导出）与明示边界见 `doc/STAGE2_slice_exporter.md`。
+
+### 11.7 slice_exporter 移植完成（2026-09-28）
+
+在 11.6 基础上补齐 **manifest 文本/精灵字段**、**精灵 PNG / 九宫格导出**、**合成图**、
+**stale 清理**与**两个导出入口**：`src/slice_sprite_info.{h,cpp}`、`src/slice_exporter.{h,cpp}`
++ `export` / `node-export` 子命令。`slice_exporter.py`（1697 行）到此移植完毕。
+
+- 对拍：`tests/nodeinfo_parity.py`（120 prefab、6047 节点）、`tests/slice_export_parity.py`
+  （20 prefab、229 个 PNG 逐像素）、`tests/node_export_parity.py`（20 prefab、50 项），
+  **全部 0 失败**；合成图按报告（Pillow 同口径 17/20 为 0 残差）。
+- 明示边界：`_build_slice_piece_specs` / `_export_slice_piece_assets` / `_clamp_slice_borders`
+  在参考实现中无调用点，未移植；`show_wireframe` / `show_names` 未移植，请求即报错。
+- 取证：`fs::path(std::string)` 的中文路径陷阱（见 `doc/STAGE2_slice_exporter.md` 第 4c.2 节）。
+
+### 11.8 cocos_clipboard 移植完成（2026-09-28）
+
+`cocos_clipboard.py` → `src/cocos_clipboard.{h,cpp}` + `clipboard` 子命令，见
+`doc/STAGE2_cocos_clipboard.md`。
+
+- 对拍（`tests/cocos_clipboard_parity.py`）：`--payload` 30 个 prefab、115 个节点对象列表；
+  `--bridge` payload 文件；`--encode-sample` 5 个合成样本；`--formats` 同一剪贴板逐行；
+  `--copy` 无样本报错，**全部 0 失败**。
+- 明示边界：写剪贴板需 Cocos 样本格式，无样本时明确报错（与参考实现同语义）；
+  gb18030 文本解码以 CP936 近似（仅影响非 Cocos 剪贴板的预览文本）。
+
+阶段 2 剩余：`screenshot_search` 的视觉/文字打分与 OCR（属阶段 2/3；OCR 需要
+MSVC + C++/WinRT，本环境无 MSVC，见第 3.2 节）。

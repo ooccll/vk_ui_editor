@@ -39,6 +39,11 @@ static bool isFlagOption(const std::string& key) {
         || key == "lua"
         || key == "no-dynamic-overlay"
         || key == "skeleton-only"
+        || key == "formats"
+        || key == "payload"
+        || key == "bridge"
+        || key == "copy"
+        || key == "encode-sample"
         || key == "resolve";
 }
 
