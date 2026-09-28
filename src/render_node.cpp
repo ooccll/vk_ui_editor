@@ -273,6 +273,7 @@ struct RenderContext {
         else if (options.spriteSampler == "engine-mip") settings.samplerModel = 2;
         else if (options.spriteSampler == "engine-trunc") settings.samplerModel = 3;
         else if (options.spriteSampler == "engine-fused") settings.samplerModel = 0;
+        else if (options.spriteSampler == "engine-quad") settings.samplerModel = 0;
         settings.noResize = noResize;
         return renderSpriteFrame(*atlas, *info, targetW, targetH, settings, out);
     }
@@ -370,8 +371,22 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                         composite(img, sampled, pasteX, pasteY, srcFactor, dstFactor, clip);
                     }
                 } else {
+                    // 引擎口径：按屏幕空间四边形直接采样，跳过"整数尺寸图像 + 整数落位"。
+                    // engine-quad 用**未取整**的四边形几何（实测与引擎 alpha 一致）；
+                    // engine-fused 保留取整几何作对照。
+                    const bool quadMode = context.options.spriteSampler == "engine-quad";
                     bool fusedDone = false;
-                    if (context.options.spriteSampler == "engine-fused"
+                    // 只对 SIMPLE 生效：九宫格/平铺/填充由引擎按多个四边形绘制，
+                    // 把已拼好的整图再过一次单四边形采样会引入多余重采样。
+                    // 尺寸为整数时四边形几何与"整数图像 + 整数落位"等价（引擎亦然），
+                    // 只在尺寸非整数时才需要按四边形逐像素采样。
+                    const double sizeW = node.worldRenderWidth * viewport.scale;
+                    const double sizeH = node.worldRenderHeight * viewport.scale;
+                    const bool fracSize = std::fabs(sizeW - std::nearbyint(sizeW)) > 1e-6
+                        || std::fabs(sizeH - std::nearbyint(sizeH)) > 1e-6;
+                    if ((quadMode || context.options.spriteSampler == "engine-fused")
+                        && fracSize
+                        && intField(spriteData, "_type", 0) == 0
                         && std::fabs(node.worldRotationZ) < 1e-9 && clip == nullptr
                         && srcFactor == 770 && dstFactor == 771
                         && node.worldScaleX >= 0.0 && node.worldScaleY >= 0.0) {
@@ -379,17 +394,26 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                         if (context.resolveSprite(sfUuid, renderW, renderH, spriteData, false,
                                                   previewScaleX, previewScaleY, frame, true)
                             && !frame.empty()) {
-                            double anchorPxX = 0.0, anchorPxY = 0.0;
-                            computeSpriteAnchorPx(node, renderW, renderH, anchorPxX, anchorPxY);
                             double anchorScreenX = 0.0, anchorScreenY = 0.0;
                             worldPointToScreen(node.worldAnchorX, node.worldAnchorY, viewport,
                                                anchorScreenX, anchorScreenY);
-                            drawSpriteFused(
-                                img, frame,
-                                static_cast<int>(std::nearbyint(anchorScreenX - anchorPxX)),
-                                static_cast<int>(std::nearbyint(anchorScreenY - anchorPxY)),
-                                renderW, renderH, node.colorR, node.colorG, node.colorB,
-                                effectiveOpacity);
+                            double quadLeft = 0.0, quadTop = 0.0, quadW = 0.0, quadH = 0.0;
+                            if (quadMode) {
+                                quadW = node.worldRenderWidth * viewport.scale;
+                                quadH = node.worldRenderHeight * viewport.scale;
+                                quadLeft = anchorScreenX - quadW * node.anchorX;
+                                quadTop = anchorScreenY - quadH * (1.0 - node.anchorY);
+                            } else {
+                                double anchorPxX = 0.0, anchorPxY = 0.0;
+                                computeSpriteAnchorPx(node, renderW, renderH, anchorPxX, anchorPxY);
+                                quadLeft = std::nearbyint(anchorScreenX - anchorPxX);
+                                quadTop = std::nearbyint(anchorScreenY - anchorPxY);
+                                quadW = renderW;
+                                quadH = renderH;
+                            }
+                            drawSpriteFused(img, frame, quadLeft, quadTop, quadW, quadH,
+                                            node.colorR, node.colorG, node.colorB,
+                                            effectiveOpacity);
                             fusedDone = true;
                         }
                     }

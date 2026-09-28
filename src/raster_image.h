@@ -102,9 +102,10 @@ Image resizeBilinearRgba(const Image& src, int outWidth, int outHeight);
 // 只在写入帧缓冲时量化一次（对应引擎着色器的行为），避免「缩放/着色/合成」各自
 // 量化到 8 位带来的累计误差。仅用于轴对齐、无旋转、无裁剪、src/dst 混合为 770/771
 // 的简单精灵慢路径（无缩放翻转）。
-// frame 为未缩放的帧像素；目标绘制尺寸为 destW×destH，整数落位 (destX, destY)。
-void drawSpriteFused(Image& base, const Image& frame, int destX, int destY, int destW, int destH,
-                     int r, int g, int b, double opacity);
+// frame 为准备好的帧像素；left/top/width/height 为屏幕空间的**非整数四边形**。
+// 目标像素中心映射回纹理后双线性采样（clamp-to-edge），因此不引入整数尺寸/落位的量化。
+void drawSpriteFused(Image& base, const Image& frame, double left, double top, double width,
+                     double height, int r, int g, int b, double opacity);
 
 // 引擎口径：GPU 双线性采样（clamp-to-edge、非预乘、逐通道 4 texel 加权）。
 // 目标像素中心 (i+0.5, j+0.5) 映射回源纹理，取周围 4 个 texel 加权；缩小不做

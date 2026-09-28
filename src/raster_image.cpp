@@ -336,26 +336,33 @@ void composite(Image& base, const Image& source, int x, int y, int srcFactor, in
 }
 
 // 引擎口径的融合精灵绘制（见头文件说明）。
-void drawSpriteFused(Image& base, const Image& frame, int destX, int destY, int destW, int destH,
-                     int r, int g, int b, double opacity) {
-    if (base.empty() || frame.empty() || destW <= 0 || destH <= 0) return;
+// left/top/width/height 为**屏幕空间的非整数四边形**；目标像素中心映射到纹理后
+// 双线性采样（clamp-to-edge），再按 tint 着色、按 770/771 与帧缓冲混合，只在写入时
+// 量化一次。不做整数尺寸/整数落位的量化——这正是与引擎的差异来源。
+void drawSpriteFused(Image& base, const Image& frame, double left, double top, double width,
+                     double height, int r, int g, int b, double opacity) {
+    if (base.empty() || frame.empty() || width <= 0.0 || height <= 0.0) return;
     const float factors[4] = {static_cast<float>(r / 255.0), static_cast<float>(g / 255.0),
                               static_cast<float>(b / 255.0), static_cast<float>(opacity / 255.0)};
     const double fw = frame.width;
     const double fh = frame.height;
-    for (int j = 0; j < destH; j++) {
-        const int by = destY + j;
-        if (by < 0 || by >= base.height) continue;
-        const double sy = (j + 0.5) * fh / destH - 0.5;
+    const int yBegin = std::max(0, static_cast<int>(std::floor(top)));
+    const int yEnd = std::min(base.height, static_cast<int>(std::ceil(top + height)));
+    const int xBegin = std::max(0, static_cast<int>(std::floor(left)));
+    const int xEnd = std::min(base.width, static_cast<int>(std::ceil(left + width)));
+    for (int by = yBegin; by < yEnd; by++) {
+        const double v = (by + 0.5 - top) / height;
+        if (v < 0.0 || v >= 1.0) continue;
+        const double sy = v * fh - 0.5;
         int y0 = static_cast<int>(std::floor(sy));
         const double fy = sy - y0;
         int y1 = y0 + 1;
         y0 = std::clamp(y0, 0, frame.height - 1);
         y1 = std::clamp(y1, 0, frame.height - 1);
-        for (int i = 0; i < destW; i++) {
-            const int bx = destX + i;
-            if (bx < 0 || bx >= base.width) continue;
-            const double sx = (i + 0.5) * fw / destW - 0.5;
+        for (int bx = xBegin; bx < xEnd; bx++) {
+            const double u = (bx + 0.5 - left) / width;
+            if (u < 0.0 || u >= 1.0) continue;
+            const double sx = u * fw - 0.5;
             int x0 = static_cast<int>(std::floor(sx));
             const double fx = sx - x0;
             int x1 = x0 + 1;
@@ -367,12 +374,12 @@ void drawSpriteFused(Image& base, const Image& frame, int destX, int destY, int 
             const uint8_t* p11 = frame.at(x1, y1);
             float src[4];
             for (int c = 0; c < 4; c++) {
-                const double top = p00[c] + (p10[c] - p00[c]) * fx;
-                const double bottom = p01[c] + (p11[c] - p01[c]) * fx;
-                float v = static_cast<float>(top + (bottom - top) * fy) * factors[c];
-                if (v < 0.0f) v = 0.0f;
-                if (v > 255.0f) v = 255.0f;
-                src[c] = v / 255.0f;
+                const double topv = p00[c] + (p10[c] - p00[c]) * fx;
+                const double botv = p01[c] + (p11[c] - p01[c]) * fx;
+                float value = static_cast<float>(topv + (botv - topv) * fy) * factors[c];
+                if (value < 0.0f) value = 0.0f;
+                if (value > 255.0f) value = 255.0f;
+                src[c] = value / 255.0f;
             }
             uint8_t* dp = base.at(bx, by);
             float dst[4];

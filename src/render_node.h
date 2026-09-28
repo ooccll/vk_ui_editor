@@ -28,9 +28,10 @@ struct RenderOptions {
     //   "engine-mip"      缩小先做 2x2 盒式 mip 预滤波
     //   "engine-trunc"    直通 alpha + 截断取整
     //   "engine-premul"   预乘 alpha 域采样（实测最差，仅留作对照）
-    //   "engine-fused"    融合浮点管线（采样+tint+混合一次算完，单次量化）
+    //   "engine-quad"     按非整数四边形几何逐像素采样（默认；仅 SIMPLE 且尺寸非整数时启用）
+    //   "engine-fused"    同上但用取整几何（对照用）
     //   "pillow"          复刻 PIL.Image.resize（历史口径，用于与 Python 工具对拍）
-    std::string spriteSampler = "engine";
+    std::string spriteSampler = "engine-quad";
     // F07/F08 采集用：只画节点自身的某一层——不画子节点、不施加自身 Mask、不做视口裁剪。
     // 默认全 false，整图渲染行为不变。
     bool probeSelfImageOnly = false;       // 只图片层

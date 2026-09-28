@@ -38,7 +38,7 @@ int cmdRender(const Args& a) {
         printErr("用法: prefab_render render <prefab> --out 输出.png [--canvas-w N] "
                  "[--canvas-h N] [--scale F] [--background] [--no-text] [--no-sprites] "
                  "[--dump-rgba 输出.rgba] [--text-backend NAME] "
-                 "[--sprite-sampler pillow|engine|engine-fused|engine-premul|engine-mip|engine-trunc]");
+                 "[--sprite-sampler pillow|engine|engine-quad|engine-fused|engine-premul|engine-mip|engine-trunc]");
         return 2;
     }
     const std::string prefabPath = a.pos[0];
