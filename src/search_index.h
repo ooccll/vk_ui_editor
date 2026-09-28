@@ -18,6 +18,9 @@ std::string asciiLower(const std::string& s);
 // screenshot_search 的文本打分复用。
 std::vector<std::string> tokenizeText(const std::string& text);
 
+// 对应 search_index._query_terms 的 tag_terms（命中别名的标签集合；顺序不保证）
+std::vector<std::string> queryTagTerms(const std::string& query);
+
 // 对应 search_index._score_query_against_item（返回 score 与诊断理由）
 std::pair<int, std::vector<std::string>> scoreQueryAgainstItemResult(const std::string& query,
                                                                      const ordered_json& item);

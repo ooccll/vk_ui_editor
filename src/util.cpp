@@ -48,6 +48,8 @@ static bool isFlagOption(const std::string& key) {
         || key == "text-scores"
         || key == "query-scores"
         || key == "structure-terms"
+        || key == "structure"
+        || key == "search-image"
         || key == "resolve";
 }
 

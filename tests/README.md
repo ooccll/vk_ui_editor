@@ -262,6 +262,20 @@ python tests/imsearch_text_parity.py --exe prefab_preview_c++.exe [--index 索�
 
 规模（2026-09-28）：签名 50 项、打分 9 组、structure-terms 3 组，0 失败。
 
+## imsearch_structure_parity.py — 截图搜图结构侧与总入口对拍（阶段 2，screenshot_search）
+
+```cmd
+python tests/imsearch_structure_parity.py --exe prefab_preview_c++.exe ^
+  --prefab-root G:/HD/.../assets/Prefab [--index 索引.json] [--limit 8]
+```
+
+比较 C++ `imsearch --structure` 与 Python `_infer_structure_from_image` /
+`_apply_structure_keyword_override`（逐字段），以及 `imsearch --search-image` 与
+`search_prefabs_by_image`（index_only）的排序、`score`/`score_float` 与 meta。
+`reasons` 按「Python 多重集 ⊆ C++ 多重集」校验（参考实现截断且顺序受 set 迭代影响）。
+
+规模（2026-09-28）：8 个 prefab、结构签名 32 项、总入口 24 项，0 失败。
+
 ## fontinfo_parity.py — 文本组件字体信息对拍（阶段 2，slice_exporter 片段）
 
 ```cmd

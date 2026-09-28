@@ -936,6 +936,12 @@ bool loadSearchIndex(const fs::path& path, ordered_json& out, std::string& err) 
 
 std::vector<std::string> tokenizeText(const std::string& text) { return tokenize(text); }
 
+std::vector<std::string> queryTagTerms(const std::string& query) {
+    const QueryTerms terms = queryTerms(query);
+    std::vector<std::string> out(terms.tagTerms.begin(), terms.tagTerms.end());
+    return out;
+}
+
 std::pair<int, std::vector<std::string>> scoreQueryAgainstItemResult(const std::string& query,
                                                                      const ordered_json& item) {
     return scoreQueryAgainstItem(query, item);

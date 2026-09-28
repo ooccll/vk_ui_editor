@@ -2,6 +2,7 @@
 #include "json_util.h"
 #include "ocr.h"
 #include "render_cli.h"
+#include "screenshot_structure.h"
 #include "screenshot_text.h"
 
 #include <fstream>
@@ -43,19 +44,89 @@ int cmdImSearch(const Args& a) {
     const bool scoresMode = a.has("text-scores");
     const bool queryMode = a.has("query-scores");
     const bool termsMode = a.has("structure-terms");
+    const bool structMode = a.has("structure");
+    const bool searchMode = a.has("search-image");
     const int modeCount = (sigMode ? 1 : 0) + (scoresMode ? 1 : 0) + (queryMode ? 1 : 0)
-                          + (termsMode ? 1 : 0);
+                          + (termsMode ? 1 : 0) + (structMode ? 1 : 0) + (searchMode ? 1 : 0);
     if (modeCount != 1) {
         printErr("用法: prefab_render imsearch (--ocr-signature | --text-scores | --query-scores "
                  "| --structure-terms) [选项]\n"
                  "  --ocr-signature (--ocr-text TEXT | --image PNG) [--query Q]\n"
                  "  --text-scores   --index 索引.json (--ocr-text TEXT | --image PNG) [--query Q]\n"
                  "  --query-scores  --index 索引.json --query Q\n"
-                 "  --structure-terms --tags a,b,c");
+                 "  --structure-terms --tags a,b,c\n"
+                 "  --structure     --image PNG [--query Q] [--structure-keywords a,b]\n"
+                 "  --search-image  --index 索引.json --image PNG [--limit N] [--query Q]"
+                 " [--structure-keywords a,b]");
         return 2;
     }
 
     const std::string query = a.optPresent("query") ? a.get("query") : "";
+    std::vector<std::string> structureKeywords;
+    if (a.optPresent("structure-keywords")) {
+        const std::string raw = a.get("structure-keywords");
+        size_t start = 0;
+        while (start <= raw.size()) {
+            const size_t comma = raw.find(',', start);
+            const std::string part = raw.substr(
+                start, comma == std::string::npos ? std::string::npos : comma - start);
+            if (!part.empty()) structureKeywords.push_back(part);
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+    }
+
+    if (structMode || searchMode) {
+        if (!a.optPresent("image")) {
+            printErr("--structure / --search-image 需要 --image PNG");
+            return 2;
+        }
+        pr::Image queryImage;
+        std::string decodeErr;
+        if (!pr::decodePng(a.get("image"), queryImage, decodeErr)) {
+            printErr("图片解码失败（需要 PNG）: " + decodeErr);
+            return 1;
+        }
+        if (structMode) {
+            std::string ocrErr;
+            const std::string ocrText = pr::extractOcrText(a.get("image"), ocrErr);
+            const ordered_json ocrSig = pr::buildOcrSignature(ocrText, query);
+            ordered_json sig = pr::inferStructureFromImage(queryImage, ocrSig, query);
+            sig = pr::applyStructureKeywordOverride(sig, structureKeywords);
+            ordered_json out = ordered_json::object();
+            out["ok"] = true;
+            out["signature"] = std::move(sig);
+            if (!ocrErr.empty()) out["ocrError"] = ocrErr;
+            printJson(out, a.has("pretty"));
+            return 0;
+        }
+        if (!a.optPresent("index")) {
+            printErr("--search-image 需要 --index 索引.json");
+            return 2;
+        }
+        ordered_json index;
+        std::string err;
+        if (!loadJsonFile(a.get("index"), index, err)) { printErr(err); return 1; }
+        int limit = 30;
+        if (a.optPresent("limit") && !parseIntStrict(a.get("limit"), limit, 0, 100000)) {
+            printErr("--limit 不是合法整数");
+            return 2;
+        }
+        ordered_json results;
+        ordered_json meta;
+        if (!pr::searchPrefabsByImage(a.get("image"), index, limit, query, structureKeywords,
+                                      results, meta, err)) {
+            printErr(err);
+            return 1;
+        }
+        ordered_json out = ordered_json::object();
+        out["ok"] = true;
+        out["count"] = results.size();
+        out["results"] = std::move(results);
+        out["meta"] = std::move(meta);
+        printJson(out, a.has("pretty"));
+        return 0;
+    }
 
     if (termsMode) {
         std::vector<std::string> tags;

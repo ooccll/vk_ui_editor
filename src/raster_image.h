@@ -52,6 +52,12 @@ bool decodePng(const std::string& path, Image& out, std::string& err);
 bool encodePngRgba(const Image& image, std::string& out, std::string& err);
 bool writePngRgba(const std::string& path, const Image& image, std::string& err);
 
+// PIL Image.convert("L")（Pillow L24 宏）；结果装入 8 位单通道掩码
+Mask toGrayL(const Image& src);
+
+// PIL Image.resize 的 "L" 单通道口径；filter: 0=BILINEAR、1=LANCZOS
+Mask resizeL(const Mask& src, int outWidth, int outHeight, int filter);
+
 // PIL Image.crop：输出尺寸恒为 (right-left, bottom-top)，窗口越界部分按 0 填充
 Image cropImage(const Image& src, int left, int top, int right, int bottom);
 

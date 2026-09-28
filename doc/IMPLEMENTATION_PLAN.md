@@ -381,6 +381,21 @@ python tests/engine_baseline.py ^
 - 对拍（`tests/imsearch_text_parity.py`）：签名 50 项、打分 9 组、structure-terms 3 组，
   **0 失败**；`reasons` 按多重集比较且不截断（沿用 search_index 的 set 顺序口径）。
 
-阶段 2 剩余：`screenshot_search` 的**图像特征与结构推断**（内容裁剪、bHASH/dHASH、特征
-量化、cosine/hamming、结构签名与候选排序、总入口 `search_prefabs_by_image`），需逐条对齐
-numpy/PIL 数值口径，属单独一轮。
+### 11.11 screenshot_search 的结构侧与总入口移植完成（2026-09-28）
+
+`_infer_structure_from_image` / `_apply_structure_keyword_override` /
+`_score_structure_signature_against_item` / `search_prefabs_by_image` →
+`src/screenshot_structure.{h,cpp}`（`imsearch --structure` / `--search-image`），见
+`doc/STAGE2_screenshot_structure.md`。
+
+- 新增 `raster_image` 原语：`toGrayL`（Pillow L24，6000 随机像素逐位一致）、`resizeL`
+  （"L" 单通道 BILINEAR；LANCZOS 分支保留备用）。
+- 取证并复刻 numpy float32 归约：1-D 八路展开+树形归约（`np.var` 500/500 一致）、
+  轴 0 顺序累加（100/100 一致）。
+- 对拍（`tests/imsearch_structure_parity.py`）：结构签名 32 项、总入口 24 项，**0 失败**。
+- 明示边界：`_collect_visual_candidates` 及其整条图像特征链（bHASH/dHASH/cosine 等）在参考
+  实现中**无调用点**（死代码），未移植；`search_prefabs_by_image` 为 index_only。
+
+阶段 2 至此收尾：`search_index` / `prefab_id_resolver` / `lua_analyzer` / 动态子控件注入与渲染 /
+`slice_exporter` / `cocos_clipboard` / `screenshot_search`（OCR + 文本 + 结构）全部移植完成。
+后续为阶段 4（GUI，需先定框架：本机无 Qt，见第 3.1 节）与阶段 5（打包与端到端验收）。

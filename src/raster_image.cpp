@@ -424,6 +424,30 @@ double bilinearFilter(double x) {
     return 0.0;
 }
 
+// Resample.c sinc_filter / lanczos_filter（support = 3.0）
+double sincFilter(double x) {
+    if (x == 0.0) return 1.0;
+    x = x * 3.14159265358979323846;
+    return std::sin(x) / x;
+}
+
+double lanczosFilter(double x) {
+    if (x < 0.0) x = -x;
+    if (x < 3.0) return sincFilter(x) * sincFilter(x / 3.0);
+    return 0.0;
+}
+
+// 重采样滤波口径（对应上面两个 filter）
+enum class ResampleFilter { Bilinear, Lanczos };
+
+double filterSupport(ResampleFilter filter) {
+    return filter == ResampleFilter::Lanczos ? 3.0 : 1.0;
+}
+
+double filterValue(ResampleFilter filter, double x) {
+    return filter == ResampleFilter::Lanczos ? lanczosFilter(x) : bilinearFilter(x);
+}
+
 struct ResampleCoeffs {
     int ksize = 0;
     std::vector<int> bounds;      // outSize*2：起点与个数
@@ -431,11 +455,11 @@ struct ResampleCoeffs {
 };
 
 // Resample.c precompute_coeffs + normalize_coeffs_8bpc（box = [0, inSize]）
-ResampleCoeffs precomputeCoeffs(int inSize, int outSize) {
+ResampleCoeffs precomputeCoeffsFilter(int inSize, int outSize, ResampleFilter filter) {
     ResampleCoeffs coeffs;
     const double scale = static_cast<double>(inSize) / outSize;
     const double filterScale = scale < 1.0 ? 1.0 : scale;
-    const double support = 1.0 * filterScale;
+    const double support = filterSupport(filter) * filterScale;
     coeffs.ksize = static_cast<int>(std::ceil(support)) * 2 + 1;
     coeffs.bounds.assign(static_cast<size_t>(outSize) * 2, 0);
     std::vector<double> weights(static_cast<size_t>(outSize) * coeffs.ksize, 0.0);
@@ -451,7 +475,7 @@ ResampleCoeffs precomputeCoeffs(int inSize, int outSize) {
         double* k = weights.data() + static_cast<size_t>(xx) * coeffs.ksize;
         double sum = 0.0;
         for (int x = 0; x < xmax; x++) {
-            const double w = bilinearFilter((x + xmin - center + 0.5) * inv);
+            const double w = filterValue(filter, (x + xmin - center + 0.5) * inv);
             k[x] = w;
             sum += w;
         }
@@ -471,6 +495,10 @@ ResampleCoeffs precomputeCoeffs(int inSize, int outSize) {
             : static_cast<int>(0.5 + value * (1 << kPrecisionBits));
     }
     return coeffs;
+}
+
+ResampleCoeffs precomputeCoeffs(int inSize, int outSize) {
+    return precomputeCoeffsFilter(inSize, outSize, ResampleFilter::Bilinear);
 }
 
 } // namespace
@@ -537,6 +565,59 @@ Image resizeTwoPass(const Image& src, int outWidth, int outHeight) {
     return out;
 }
 
+// Resample.c 单通道（"L"）两遍：与 resizeTwoPass 同口径，band 数 1
+Mask resizeTwoPassL(const Mask& src, int outWidth, int outHeight, ResampleFilter filter) {
+    if (src.empty() || outWidth <= 0 || outHeight <= 0) return Mask();
+    const bool needHorizontal = outWidth != src.width;
+    const bool needVertical = outHeight != src.height;
+    const ResampleCoeffs horizontal = precomputeCoeffsFilter(src.width, outWidth, filter);
+    ResampleCoeffs vertical = precomputeCoeffsFilter(src.height, outHeight, filter);
+
+    const int yboxFirst = vertical.bounds[0];
+    const int yboxLast = vertical.bounds[(outHeight - 1) * 2]
+                       + vertical.bounds[(outHeight - 1) * 2 + 1];
+
+    Mask temp;
+    const Mask* vertSrc = &src;
+    if (needHorizontal) {
+        for (int i = 0; i < outHeight; i++) vertical.bounds[i * 2] -= yboxFirst;
+        temp = Mask(outWidth, yboxLast - yboxFirst, 0);
+        for (int y = 0; y < temp.height; y++) {
+            for (int xx = 0; xx < outWidth; xx++) {
+                const int xmin = horizontal.bounds[xx * 2];
+                const int xmax = horizontal.bounds[xx * 2 + 1];
+                const int* k = horizontal.k.data() + static_cast<size_t>(xx) * horizontal.ksize;
+                int sum = 1 << (kPrecisionBits - 1);
+                for (int x = 0; x < xmax; x++) {
+                    sum += src.at(x + xmin, y + yboxFirst) * k[x];
+                }
+                temp.at(xx, y) = static_cast<uint8_t>(clip8(sum));
+            }
+        }
+        vertSrc = &temp;
+    }
+
+    if (!needVertical) {
+        if (!needHorizontal) return src;
+        return temp;
+    }
+
+    Mask out(outWidth, outHeight, 0);
+    for (int yy = 0; yy < outHeight; yy++) {
+        const int ymin = vertical.bounds[yy * 2];
+        const int ymax = vertical.bounds[yy * 2 + 1];
+        const int* k = vertical.k.data() + static_cast<size_t>(yy) * vertical.ksize;
+        for (int xx = 0; xx < outWidth; xx++) {
+            int sum = 1 << (kPrecisionBits - 1);
+            for (int y = 0; y < ymax; y++) {
+                sum += vertSrc->at(xx, y + ymin) * k[y];
+            }
+            out.at(xx, yy) = static_cast<uint8_t>(clip8(sum));
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 // Pillow Image.resize：raster_ops.resize_texture（逐通道）与 bmfont 字形缩放都走它。
@@ -552,6 +633,32 @@ Image resizeBilinear(const Image& src, int outWidth, int outHeight) {
         return resizeTwoPass(vertical, outWidth, outHeight);
     }
     return resizeTwoPass(src, outWidth, outHeight);
+}
+
+// PIL Image.resize 的单通道（"L"）口径：filter 0=BILINEAR、1=LANCZOS。
+// 细高图分支与 resizeBilinear 同规则（Image.py：height > width*100 且高度缩小时拆两次）。
+Mask resizeL(const Mask& src, int outWidth, int outHeight, int filter) {
+    if (src.empty() || outWidth <= 0 || outHeight <= 0) return Mask();
+    const ResampleFilter f = filter == 1 ? ResampleFilter::Lanczos : ResampleFilter::Bilinear;
+    if (src.height > src.width * 100 && outHeight < src.height) {
+        const Mask vertical = resizeTwoPassL(src, src.width, outHeight, f);
+        if (vertical.empty()) return Mask();
+        return resizeTwoPassL(vertical, outWidth, outHeight, f);
+    }
+    return resizeTwoPassL(src, outWidth, outHeight, f);
+}
+
+// PIL Image.convert("L")：Pillow Convert.c 的 L24 宏（R*19595+G*38470+B*7471+0x8000)>>16
+Mask toGrayL(const Image& src) {
+    Mask out(src.width, src.height, 0);
+    for (int y = 0; y < src.height; y++) {
+        for (int x = 0; x < src.width; x++) {
+            const uint8_t* px = src.at(x, y);
+            out.at(x, y) = static_cast<uint8_t>(
+                (px[0] * 19595 + px[1] * 38470 + px[2] * 7471 + 0x8000) >> 16);
+        }
+    }
+    return out;
 }
 
 Image tintFloat32(const Image& src, int r, int g, int b, double opacity) {
