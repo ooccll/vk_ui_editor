@@ -556,3 +556,65 @@ Python 预览工具（Skia 文本 worker）、同一工具加 `PREFAB_PREVIEW_DI
 
 **下一步**：确定具体二进制来源与版本，再实现 `skia` 后端并用本节脚本复测；
 同时把「Skia 改善 <20%」的用例单独建组排查。
+
+## 15. Skia 后端选型落地：SkiaSharp native（2026-09-28）
+
+按第 14.2 节的建议采用**预编译二进制**，实测确认可用的方案与版本。
+
+### 15.1 为什么不用现成的 Skia
+
+- `skia-python 144.0.post2` 的 `skia.cp314-win_amd64.pyd`（14.5 MB）经字符串扫描确认
+  **静态链接**：只依赖系统 DLL 与 `python314.dll`，**没有可再链接的 Skia DLL**，
+  导出的只有 `PyInit_skia`。所以拿不到 m144 的库直接给 C++ 用。
+- 方案 A（源码构建）本机不可行：无 MSVC（`cl` 不在 PATH、无 vswhere/VS）、
+  无 depot_tools/gn/ninja。
+
+### 15.2 选定：SkiaSharp.NativeAssets.Win32 4.152.1
+
+- 包：`SkiaSharp.NativeAssets.Win32` 4.152.1（NuGet），
+  `runtimes/win-x64/native/libSkiaSharp.dll` = 13,411,640 字节。
+- C API 头文件取自 **`mono/skia` 分支 `skiasharp` 的 `include/c/*.h`**（权威声明）。
+- 注意：这是 **Skia 152 线**，与 `skia-python` 的 144 线**不同里程碑**——
+  必须用第 14 节的同一套对照脚本实测它是否同样贴合引擎；不够好再换。
+
+### 15.3 C API 可用性核对（逐条确认导出）
+
+| 环节 | 符号 | 状态 |
+|---|---|---|
+| 字体管理器 | `sk_fontmgr_create_default` | 导出 |
+| 从字体文件取 typeface | `sk_fontmgr_create_from_file(mgr, path, index)` | 导出 |
+| 创建 font | `sk_font_new_with_values(typeface, size, scaleX, skewX)` | 导出 |
+| **对齐引擎所需开关** | `sk_font_set_hinting` / `_set_subpixel` / `_set_edging` / `_set_linear_metrics` / `_set_embedded_bitmaps` / `_set_force_auto_hinting` / `_set_baseline_snap` | 全部导出 |
+| 度量 | `sk_font_measure_text` / `sk_font_get_widths_bounds` / `sk_font_get_pos` / `sk_font_get_xpos` | 导出 |
+| 栅格目标 | `sk_surface_new_raster` / `sk_surface_new_raster_direct` + `sk_surface_get_canvas` | 导出 |
+| 绘制 | `sk_textblob_builder_new` → `sk_textblob_builder_alloc_run_text` → `sk_textblob_builder_make` → `sk_canvas_draw_text_blob` | 导出 |
+| 画笔 | `sk_paint_new` / `sk_paint_set_antialias` / `sk_paint_set_color` | 导出 |
+| 读像素 | `sk_surface_read_pixels` / `sk_surface_peek_pixels` | 导出 |
+| 类型查询 | `sk_typeface_unichar_to_glyph` / `sk_typeface_get_units_per_em` | 导出 |
+
+映射到已有的 `ITextRaster::renderMask(fontPath, faceIndex, size, text, anchor, strokeWidth,
+strokeFilled, startX, startY, out, err)` 是完整的：**字体文件→typeface→font→surface→canvas→
+textblob→画到 surface→读回灰度**，所需符号一个不缺。
+
+`sk_font_*` 上正好有 Pillow/FreeType 路径没有的**引擎级配置开关**
+（hinting/subpixel/edging/linear metrics），这也是 Skia 更贴合引擎的机制来源。
+
+### 15.4 已落地的工程准备
+
+- `third_party/skia-capi/*.h`（13 个头文件，文本，**已入库**）。
+- `tools/fetch_skia_native.py`：拉取头文件与 `libSkiaSharp.dll`（幂等、可 `--force`）。
+- DLL 放在 `third_party/skia/libSkiaSharp.dll`。**当前被 `.gitignore` 的 `*.dll` 排除**
+  （13.4 MB，未入库）。两种取向需要定：
+  1. 运行时依赖：构建脚本把 DLL 复制到 exe 同目录，发布时随包分发；
+  2. 或对 `third_party/skia/libSkiaSharp.dll` 加白名单入库，换取「clone 即可构建」。
+
+- **加载方式：`LoadLibrary` + `GetProcAddress` 动态解析**。这样构建仍是纯 `zig c++`，
+  不需要 import lib、不引入链接期依赖；Skia 缺失时可回退到现有 `freetype` 后端。
+
+### 15.5 下一步
+
+1. 实现 `SkiaRasterBackend : ITextRaster`（动态加载 DLL，按 15.3 的调用链生成掩码），
+   注册为 `--text-backend skia`，默认仍为 `freetype`；
+2. 用 `tests/skia_ceiling.py` 同一口径复测：对比 `freetype` / `skia` / 引擎，
+   确认 Skia 152 线是否达到第 14 节用 144 线量出的 −42.5%；
+3. 达标则切默认并回归全量；不达标再评估里程碑。
