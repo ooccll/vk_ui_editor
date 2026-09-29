@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# tools/build_gui_imgui.sh — 构建 ImGui(Win32+D3D11) 前端；内核源码**进程内**静态链入
+#
+# 与 build_mingw.sh 同理：源文件列表从 build.cmd 解析，避免漂移；工具链仍是 zig c++（MSVC ABI），
+# 与内核一致，故可单进程链接；文本后端用内核内的 freetype，不需要 libSkiaSharp.dll。
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+OUT=gui_imgui/build
+IG=third_party/imgui
+MINGWLIB=/c/Qt/Tools/mingw1310_64/x86_64-w64-mingw32/lib   # 仅借 d3dcompiler 导入库
+mkdir -p "$OUT" "$OUT/lists"
+
+python - "$OUT/lists" <<'PY'
+import io, sys
+bs = chr(92); nl = chr(10); out = sys.argv[1]
+s = io.open("build.cmd", encoding="utf-8").read()
+toks = sorted({t.replace(bs, "/") for t in s.split()
+               if t.startswith("src" + bs) and t.endswith(".cpp")})
+toks = [t for t in toks if t != "src/main.cpp"]     # GUI 自带 main
+io.open(out + "/kernel.txt", "w", encoding="utf-8", newline=nl).write(nl.join(toks) + nl)
+print("[list] kernel cpp=%d (excl. main.cpp)" % len(toks))
+PY
+
+echo "[1/1] compiling ImGui + kernel + app (zig c++) ..."
+zig c++ -std=c++17 -O2 -w -ffp-contract=off \
+    -I. -Isrc -Ithird_party/nlohmann -Ithird_party/stb -Ithird_party/skia-capi \
+    -Ithird_party/freetype/include -I"$IG" -I"$IG/backends" \
+    gui_imgui/main.cpp \
+    "$IG/imgui.cpp" "$IG/imgui_draw.cpp" "$IG/imgui_tables.cpp" "$IG/imgui_widgets.cpp" \
+    "$IG/backends/imgui_impl_win32.cpp" "$IG/backends/imgui_impl_dx11.cpp" \
+    $(tr '\n' ' ' < "$OUT/lists/kernel.txt") \
+    build/libfreetype.a \
+    -L"$MINGWLIB" -ld3dcompiler -ld3d11 -ldxgi -ldwmapi -limm32 -lole32 -luser32 -lgdi32 -lshell32 \
+    -Wl,--subsystem,windows \
+    -o "$OUT/prefab_gui_imgui.exe"
+ls -l "$OUT/prefab_gui_imgui.exe" | awk '{print "      exe=" $5}'
+echo "[OK] $OUT/prefab_gui_imgui.exe"
