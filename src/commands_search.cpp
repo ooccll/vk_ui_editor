@@ -69,7 +69,7 @@ int cmdSearch(const Args& a) {
     const std::string similar = hasSimilar ? a.get("similar") : "";
     const std::string analyze = hasAnalyze ? a.get("analyze") : "";
     const int modes = (hasQuery ? 1 : 0) + (hasSprite ? 1 : 0) + (hasSimilar ? 1 : 0) + (hasAnalyze ? 1 : 0);
-    if (!a.has("build-index") && modes != 1) {
+    if (!a.has("build-index") && !a.has("export-json") && modes != 1) {
         printErr("用法: prefab_render search --index <索引.json> "
                  "(--query Q | --sprite NAME | --similar PREFAB | --analyze PREFAB) "
                  "[--limit N] [--prefab-root R] [--out 结果.json] [--pretty]\n"
@@ -105,6 +105,38 @@ int cmdSearch(const Args& a) {
         ack["failed_count"] = built["failed_count"];
         ack["seconds"] = secs;
         if (built["failed_count"].get<size_t>() > 0) ack["failed_sample"] = built["failed"];
+        printJson(ack, a.has("pretty"));
+        return 0;
+    }
+
+    // --export-json：把索引（含 PBIX）按 schema v9 JSON 导出，供 Python 侧与对拍测试使用
+    if (a.has("export-json")) {
+        const std::string idx = a.optPresent("index") ? a.get("index") : defaultIndexPath(executableDir());
+        if (idx.empty()) {
+            printErr("--export-json 需要 --index，或设置 PREFAB_SEARCH_INDEX");
+            return 2;
+        }
+        ordered_json index;
+        std::string err;
+        if (!pr::loadSearchIndex(u8path(idx), index, err)) {
+            printErr(err);
+            return 1;
+        }
+        const std::string outPath = a.optPresent("out") ? a.get("out") : "";
+        if (outPath.empty()) {
+            printJson(index, a.has("pretty"));
+            return 0;
+        }
+        std::string werr;
+        if (!writeFileBin(u8path(outPath), index.dump(a.has("pretty") ? 2 : -1), werr)) {
+            printErr(werr);
+            return 1;
+        }
+        ordered_json ack = ordered_json::object();
+        ack["ok"] = true;
+        ack["mode"] = "export-json";
+        ack["output"] = outPath;
+        ack["total_prefabs"] = index["total_prefabs"];
         printJson(ack, a.has("pretty"));
         return 0;
     }

@@ -8,6 +8,7 @@
 #include "search_index.h"
 
 #include "font_tables.h"
+#include "index_binary.h"
 #include "json_util.h"
 #include "layout_world.h"
 
@@ -929,6 +930,9 @@ std::string asciiLower(const std::string& s) {
 bool loadSearchIndex(const fs::path& path, ordered_json& out, std::string& err) {
     std::error_code ec;
     if (!fs::exists(path, ec)) { err = "索引文件不存在: " + path.u8string(); return false; }
+    // PBIX 是 C++ 原生紧凑格式：先按 magic 嗅探，命中则走二进制读取，
+    // 否则仍按 schema v9 JSON 解析（保证旧索引与 Python 侧产物仍可读）。
+    if (isBinaryIndex(path)) return readBinaryIndex(path, out, err);
     std::ifstream in(path, std::ios::binary);
     if (!in) { err = "无法打开索引文件: " + path.u8string(); return false; }
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -2105,6 +2109,10 @@ bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
     out["items"] = std::move(items);
 
     if (!outputPath.empty()) {
+        // 输出格式按扩展名决定：.pbi 走 PBIX 紧凑二进制（体积与重建耗时的主要收益来源），
+        // 其余按 schema v9 JSON 走原有美化输出（Python 侧与对拍测试仍读 JSON）。
+        const std::string ext = asciiLower(outputPath.extension().u8string());
+        if (ext == ".pbi") return writeBinaryIndex(outputPath, out, err);
         std::ofstream ofs(outputPath, std::ios::binary);
         if (!ofs) { err = "无法写入索引文件: " + outputPath.u8string(); return false; }
         ofs << out.dump(2);

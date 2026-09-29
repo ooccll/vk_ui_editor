@@ -12,6 +12,7 @@
 #include "asset_index.h"
 #include "cocos_clipboard.h"
 #include "dynamic_widgets.h"
+#include "index_binary.h"
 #include "json_util.h"
 #include "pipeline.h"
 #include "prefab_tree.h"
@@ -658,12 +659,47 @@ void sortResultsForDisplay(std::vector<ResultRow>& rows) {
 
 // 目录浏览（原版「仅看指定目录」）：按 prefab 根递归扫描，filter 为相对路径子串过滤
 bool ensureIndex(AppState& st);   // 定义在下方；目录浏览靠它取索引里的描述
+std::string resolveIndexPath(const std::string& overridePath);
 
 // 目录扫描得到的相对路径是 Windows 反斜杠形式，索引里存的是正斜杠，比较前统一
 std::string toSlashPath(std::string s) {
     for (char& c : s)
         if (c == '\\') c = '/';
     return s;
+}
+
+// 目录列表的描述来源：PBIX 索引走轻量视图（只读 item 表的 rel_path/tab_descs，不物化整份索引），
+// 其余格式（schema v9 JSON）退回完整加载。这样目录刷新不会为了几十 KB 描述去解析整库。
+void buildDescByRel(AppState& st) {
+    st.descByRelBuilt = true;
+    if (st.indexPath.empty()) st.indexPath = resolveIndexPath(st.indexPath);
+    if (!st.indexPath.empty() && pr::isBinaryIndex(u8path(st.indexPath))) {
+        pr::BinaryIndex bi;
+        std::string err;
+        if (bi.open(u8path(st.indexPath), err)) {
+            for (size_t i = 0; i < bi.itemCount(); i++) {
+                const std::string rel = toSlashPath(std::string(bi.relPath(i)));
+                if (rel.empty()) continue;
+                std::string desc;
+                for (std::string_view d : bi.tabDescs(i)) {
+                    if (!desc.empty()) desc += " / ";
+                    desc.append(d.data(), d.size());
+                }
+                st.descByRel.emplace(rel, desc);
+            }
+            return;
+        }
+        logLine(st, "[警告] 读取 PBIX 索引失败，回退 JSON：" + err);
+    }
+    if (ensureIndex(st)) {
+        const ordered_json& items = pr::member(st.index, "items");
+        if (items.is_array()) {
+            for (const ordered_json& item : items) {
+                const std::string rp = toSlashPath(pr::strOr(pr::member(item, "rel_path"), ""));
+                if (!rp.empty()) st.descByRel.emplace(rp, joinJsonStrings(pr::member(item, "tab_descs"), " / "));
+            }
+        }
+    }
 }
 
 void refreshList(AppState& st) {
@@ -678,18 +714,7 @@ void refreshList(AppState& st) {
         return;
     }
     // 目录本身不带描述，从索引按 rel_path 建一张描述表补齐（索引可能不存在，那就留空）
-    if (!st.descByRelBuilt) {
-        st.descByRelBuilt = true;
-        if (ensureIndex(st)) {
-            const ordered_json& items = pr::member(st.index, "items");
-            if (items.is_array()) {
-                for (const ordered_json& item : items) {
-                    const std::string rp = toSlashPath(pr::strOr(pr::member(item, "rel_path"), ""));
-                    if (!rp.empty()) st.descByRel.emplace(rp, joinJsonStrings(pr::member(item, "tab_descs"), " / "));
-                }
-            }
-        }
-    }
+    if (!st.descByRelBuilt) buildDescByRel(st);
     const std::string filter = st.filterBuf;
     int shown = 0;
     for (std::filesystem::recursive_directory_iterator it(root, ec), end; it != end; it.increment(ec)) {
@@ -729,15 +754,20 @@ std::string resolveIndexPath(const std::string& overridePath) {
     const std::string dir = exeDir();
     if (dir.empty()) return "";
     const std::filesystem::path base(u8path(dir).wstring());
-    const std::filesystem::path candidates[] = {
-        base / "prefab_search_index.json",
-        base / ".." / ".." / ".." / "prefab_preview" / "prefab_search_index.json",
-        base / ".." / ".." / "prefab_preview" / "prefab_search_index.json",
-        base / ".." / "prefab_preview" / "prefab_search_index.json",
+    // 每个候选目录先找 PBIX（C++ 原生紧凑格式），再退回 schema v9 JSON
+    const std::filesystem::path dirs[] = {
+        base,
+        base / ".." / ".." / ".." / "prefab_preview",
+        base / ".." / ".." / "prefab_preview",
+        base / ".." / "prefab_preview",
     };
     std::error_code ec;
-    for (const std::filesystem::path& c : candidates) {
-        if (std::filesystem::is_regular_file(c, ec)) return c.lexically_normal().u8string();
+    for (const std::filesystem::path& d : dirs) {
+        const std::filesystem::path candidates[] = {d / "prefab_search_index.pbi",
+                                                    d / "prefab_search_index.json"};
+        for (const std::filesystem::path& c : candidates) {
+            if (std::filesystem::is_regular_file(c, ec)) return c.lexically_normal().u8string();
+        }
     }
     return "";
 }
@@ -947,6 +977,13 @@ void startRebuildIndex(AppState& st) {
     if (rb.running.load()) { logLine(st, "索引正在重建中，请稍候…"); return; }
     std::string out = st.indexPath.empty() ? resolveIndexPath("") : st.indexPath;
     if (out.empty()) { logLine(st, "[错误] 无法确定索引输出路径（可用 --index 指定）"); return; }
+    // 重建默认写 PBIX（C++ 原生紧凑格式）；若当前指向的是旧的 schema v9 JSON，
+    // 换成同目录同名的 .pbi，避免把 33MB 的美化 JSON 再写一遍。
+    {
+        std::string ext = u8path(out).extension().u8string();
+        for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (ext == ".json") out = out.substr(0, out.size() - 5) + ".pbi";
+    }
     st.indexPath = out;
     const std::string root = st.prefabRoot;
     {
@@ -991,6 +1028,8 @@ void pollRebuild(AppState& st) {
     }
     if (rb.ok.load()) {
         st.indexLoaded = false;
+        st.descByRelBuilt = false;      // 描述表也要跟着新索引重建
+        st.descByRel.clear();
         ensureIndex(st);
         logLine(st, msg + "；索引已重新加载");
     } else {
