@@ -60,6 +60,12 @@
 
 ## 4. 验证证据（命令与结论）
 
+**高 DPI（4K 屏）**：界面按 `DPI/96` 整体缩放（字体 `style.FontScaleMain`、控件 `ScaleAllSizes`、
+窗口 `1500×scale`）；`--selftest` 打印 `uiScale/fontBase/fontScaleMain/effFontPx`，
+实测 16 / 24 / 32 px（scale 1 / 1.5 / 2），非背景像素占比 16.1% / 15.4% / 16.1% 证明是整体等比放大。
+本机 DPI 缩放为 150% ⇒ 默认窗口 2250×1425；用 `--ui-scale 1` 可固定为 1500×950。
+（下文各表的历史数值均在 `--ui-scale 1` 等效条件下测得。）
+
 回归哨兵（每次改内核必跑，必须逐位不变）：
 
 ```cmd

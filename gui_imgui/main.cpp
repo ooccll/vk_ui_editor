@@ -1482,6 +1482,7 @@ void loadCjkFont() {
 void applyStyle() {
     ImGui::StyleColorsDark();
     ImGuiStyle& s = ImGui::GetStyle();
+    // 以下都是「96 DPI 下的基准尺寸」；实际缩放由 applyUiScale() 统一施加
     s.WindowRounding = 0.0f;
     s.ChildRounding = 0.0f;
     s.FrameRounding = 2.0f;
@@ -1519,6 +1520,33 @@ void applyStyle() {
     c[ImGuiCol_SliderGrabActive] = ImColor(palette::kAccentHover);
     c[ImGuiCol_TitleBg] = ImColor(palette::kPanelBg);
     c[ImGuiCol_TitleBgActive] = ImColor(palette::kFieldBg);
+}
+
+// ---------------- 界面缩放（DPI）----------------
+// 4K 屏上如果只声明 DPI 感知而不做适配，字会小到看不清：本程序原先字体固定 16px、
+// 控件尺寸固定像素、窗口固定 1500x950。
+// 现在按显示器 DPI 统一缩放：
+//   * 字体：`style.FontScaleMain`（1.92 起取代 io.FontGlobalScale；字形按最终尺寸**按需重光栅**，
+//     无需重建图集，改倍数即时生效）
+//   * 控件尺寸/内边距/滚动条等：`style.ScaleAllSizes(scale)`
+//   * 窗口：按 `1500*scale x 950*scale` 创建（物理像素，与 D3D11 后备缓冲 1:1）
+//   * 面板宽度：随 scale 初始化，DPI 变化时按比例跟随
+// 可用 `--ui-scale <f>` 强制指定（测试/出图用来固定尺寸）。
+float g_uiScale = 1.0f;   // 当前界面缩放（DPI 或 --ui-scale 决定）
+
+float queryDpiScale(HWND hwnd) {
+    // 后端助手内部动态加载 shcore，不需要 Windows SDK 头；异常值一律回落到 1.0
+    const float s = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
+    return (s > 0.01f && s < 8.0f) ? s : 1.0f;
+}
+
+void applyUiScale(float scale) {
+    if (!(scale > 0.01f && scale < 8.0f)) scale = 1.0f;
+    applyStyle();                       // 先把尺寸/颜色复位到基准，避免 ScaleAllSizes 累积
+    ImGuiStyle& s = ImGui::GetStyle();
+    s.ScaleAllSizes(scale);
+    s.FontScaleMain = scale;
+    g_uiScale = scale;
 }
 
 // ---------------- 节点树绘制 ----------------
@@ -1771,6 +1799,16 @@ void drawDynamicLabels(const AppState& st, ImDrawList* dl, const ImVec2& org, fl
 
 // ---------------- 主界面 ----------------
 void drawUi(AppState& st, bool& wantQuit) {
+    // DPI 变化（拖到另一块屏）时，面板宽度按比例跟随，保持视觉比例不突变
+    static float lastUiScale = 0.0f;
+    if (lastUiScale <= 0.0f) {
+        lastUiScale = g_uiScale;   // 首帧：启动时已按 g_uiScale 设好面板宽度
+    } else if (g_uiScale != lastUiScale) {
+        const float k = g_uiScale / lastUiScale;
+        st.leftW = std::max(120.0f * g_uiScale, st.leftW * k);
+        st.rightW = std::max(160.0f * g_uiScale, st.rightW * k);
+        lastUiScale = g_uiScale;
+    }
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
@@ -2218,6 +2256,19 @@ LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_SYSCOMMAND:
             if ((wParam & 0xfff0) == SC_KEYMENU) return 0;
             break;
+        case WM_DPICHANGED: {
+            // 窗口被拖到不同 DPI 的显示器：按系统建议矩形调整窗口，并重算界面缩放
+            const RECT* suggested = reinterpret_cast<const RECT*>(lParam);
+            if (suggested != nullptr) {
+                SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                             suggested->right - suggested->left, suggested->bottom - suggested->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            if (ImGui::GetCurrentContext() != nullptr) {
+                applyUiScale(queryDpiScale(hwnd));
+            }
+            return 0;
+        }
         case WM_DESTROY:
             PostQuitMessage(0);
             return 0;
@@ -2275,6 +2326,7 @@ int main(int argc, char** argv) {
     std::string spawnProbePath;
     std::string probeDumpPath;
     int devLaunchDyn = -1;
+    float uiScaleOverride = 0.0f;   // >0 时强制界面缩放（0 = 按显示器 DPI 自动）
     std::string devDumpRgba;
     std::string devKey;
     int devFocus = -1;
@@ -2311,6 +2363,7 @@ int main(int argc, char** argv) {
         else if (a == "--spawn-probe" && i + 1 < argCount) spawnProbePath = args[++i];
         else if (a == "--probe-dump" && i + 1 < argCount) probeDumpPath = args[++i];
         else if (a == "--launch-dyn" && i + 1 < argCount) devLaunchDyn = std::atoi(args[++i].c_str());
+        else if (a == "--ui-scale" && i + 1 < argCount) uiScaleOverride = static_cast<float>(std::atof(args[++i].c_str()));
         else if (a == "--dump-rgba" && i + 1 < argc) devDumpRgba = args[++i];
         else if (a == "--key" && i + 1 < argc) devKey = args[++i];
         else if (a == "--focus" && i + 1 < argc) devFocus = std::atoi(args[++i].c_str());
@@ -2357,17 +2410,38 @@ int main(int argc, char** argv) {
                                 WS_OVERLAPPEDWINDOW, 60, 40, 1500, 950, nullptr, nullptr,
                                 wc.hInstance, nullptr);
     if (hwnd == nullptr) return 1;
-    if (!initD3D(hwnd, 1500, 950)) return 1;
+    // 按显示器 DPI 放大窗口（物理像素），否则 4K 屏上窗口与字都会显得很小
+    const float uiScale = (uiScaleOverride > 0.0f) ? uiScaleOverride : queryDpiScale(hwnd);
+    int winW = static_cast<int>(1500 * uiScale + 0.5f);
+    int winH = static_cast<int>(950 * uiScale + 0.5f);
+    // 高缩放（如 300%）下可能超出屏幕：夹到显示器工作区内（缩放比不变，只是窗口小一点）
+    {
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+            const int maxW = (mi.rcWork.right - mi.rcWork.left) - 40;
+            const int maxH = (mi.rcWork.bottom - mi.rcWork.top) - 40;
+            if (maxW > 320 && winW > maxW) winW = maxW;
+            if (maxH > 240 && winH > maxH) winH = maxH;
+        }
+    }
+    if (winW != 1500 || winH != 950) {
+        SetWindowPos(hwnd, nullptr, 60, 40, winW, winH, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    if (!initD3D(hwnd, winW, winH)) return 1;
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
-    applyStyle();
+    applyUiScale(uiScale);   // 含 applyStyle()：基准尺寸 + DPI 缩放 + FontScaleMain
     loadCjkFont();
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_dev, g_ctx);
 
     AppState st;
+    // 面板宽度按缩放给出（与字体/控件同一视觉比例）
+    st.leftW = 300.0f * g_uiScale;
+    st.rightW = 380.0f * g_uiScale;
     bool runningDummy = false;
     if (!rootOverride.empty()) st.prefabRoot = rootOverride;
     st.indexPath = resolveIndexPath(indexOverride);
@@ -2441,9 +2515,22 @@ int main(int argc, char** argv) {
         std::printf("hits=%d centerCands=%d top=%s", static_cast<int>(st.hits.size()),
                     static_cast<int>(cands.size()),
                     cands.empty() ? "(none)" : st.hits[cands[0]].name.c_str());
-        std::printf("selftest ok=%d inproc=%d render=%dx%d children=%d dynamic=%d\n", ok ? 1 : 0,
-                    st.hasImage ? 1 : 0, st.imgW, st.imgH, kids,
-                    static_cast<int>(st.dynRows.size()));
+        // 字体实际像素高度（自检不跑帧，GetFontSize()/CalcTextSize 需要活动字体，只能从
+        // 样式与图集推算：有效字号 = FontSizeBase × FontScaleMain）
+        const ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+        const float legacySize = (atlas != nullptr && !atlas->Fonts.empty()
+                                  && atlas->Fonts[0] != nullptr)
+                                     ? atlas->Fonts[0]->LegacySize : 0.0f;
+        const ImGuiStyle& styleRef = ImGui::GetStyle();
+        const float effFont = (styleRef.FontSizeBase > 0.0f ? styleRef.FontSizeBase : legacySize)
+                              * styleRef.FontScaleMain;
+        std::printf("selftest ok=%d inproc=%d render=%dx%d children=%d dynamic=%d"
+                    " uiScale=%.2f fontBase=%.0f fontScaleMain=%.2f effFontPx=%.0f\n",
+                    ok ? 1 : 0, st.hasImage ? 1 : 0, st.imgW, st.imgH, kids,
+                    static_cast<int>(st.dynRows.size()), static_cast<double>(g_uiScale),
+                    static_cast<double>(styleRef.FontSizeBase > 0.0f ? styleRef.FontSizeBase
+                                                                     : legacySize),
+                    static_cast<double>(styleRef.FontScaleMain), static_cast<double>(effFont));
         if (devWireframe || devNames || devLua) {
             // 叠加统计（不绘制）：与画布上真正画的是同一段判定逻辑
             OverlayStats overlayStats;
@@ -2650,8 +2737,8 @@ int main(int argc, char** argv) {
                     std::string werr;
                     const bool wrote = pr::writePngRgba(shotPath, img, werr);
                     const ImVec4 wb = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
-                    std::printf("shot wrote=%d %ux%u windowBg=(%.3f,%.3f,%.3f,%.3f) mode=%s count=%d current=%s\n",
-                                wrote ? 1 : 0, bd.Width, bd.Height, wb.x, wb.y, wb.z, wb.w,
+                    std::printf("shot wrote=%d %ux%u uiScale=%.2f windowBg=(%.3f,%.3f,%.3f,%.3f) mode=%s count=%d current=%s\n",
+                                wrote ? 1 : 0, bd.Width, bd.Height, static_cast<double>(g_uiScale), wb.x, wb.y, wb.z, wb.w,
                                 st.resultMode.empty() ? "-" : st.resultMode.c_str(),
                                 static_cast<int>(st.results.size()),
                                 st.currentName.empty() ? "-" : st.currentName.c_str());

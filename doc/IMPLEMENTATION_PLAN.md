@@ -733,3 +733,28 @@ python tests/engine_baseline.py ^
   - 用同一组子实例参数（去掉探针、加 `--shot`）→ `current=WidgetTraceCellTitle`，
     即子实例确实打开并渲染了指定控件。
   - 哨兵 md5 未变；`gui_kwfilter_parity` 8 用例、`gui_overlay_stats_parity` 9 用例仍 0 失败。
+
+### 11.27 阶段 4：高 DPI（4K 屏）适配（2026-09-29）
+
+问题：程序声明了 DPI 感知（`ImGui_ImplWin32_EnableDpiAwareness`，per-monitor v2），Windows 因此
+**不会**替我们缩放；而本版字体固定 16px、控件尺寸固定像素、窗口固定 1500×950 —— 在 4K 屏上字很小。
+（本机实测 DPI 缩放本来就是 **150%**，所以之前的截图其实已经偏小。）
+
+- 做法（按 1.92 的正规途径）：
+  - 缩放比 `scale = 显示器 DPI / 96`（`ImGui_ImplWin32_GetDpiScaleForHwnd`，异常值回落 1.0）；
+  - 字体：`style.FontScaleMain = scale`（1.92 起取代 `io.FontGlobalScale`；字形按最终尺寸
+    **按需重光栅**，改倍数即时生效，不需重建图集）；
+  - 控件尺寸：`applyStyle()` 复位基准尺寸后 `style.ScaleAllSizes(scale)`（避免累积）；
+  - 窗口按 `1500×scale × 950×scale` 物理像素创建，**超出显示器工作区则夹到工作区内**（缩放比不变）；
+  - 面板宽度初始按 scale 给出；`WM_DPICHANGED`（拖到另一块不同 DPI 的屏）重算缩放并按比例跟随
+    （后端默认只在 `io.ConfigDpiScaleViewports` 时才 SetWindowPos，且标了 FIXME-DPI，不能依赖）。
+- 新增 `--ui-scale <f>` 强制缩放（测试/出图固定尺寸用）。
+- 验证：
+  - 字号：`--selftest --ui-scale 1|1.5|2` → `effFontPx=16|24|32`（`fontBase=16 × FontScaleMain`）；
+    不指定时本机为 `uiScale=1.50`；
+  - 窗口：`--shot` 尺寸 1500×950 / 2250×1425 / 3000×1900（scale 1 / 1.5 / 2）；
+    `--ui-scale 4` 时本应 6000×3800，实测被夹到 3800×2048（工作区内）；
+  - **整体等比放大**：非背景像素占比在 scale 1 / 1.5 / 2 下为 16.1% / 15.4% / 16.1%，
+    若只是窗口变大而 UI 尺寸不变，该占比会掉到约 1/4；
+  - 回归：哨兵 md5 未变；`gui_kwfilter_parity` 8 用例、`gui_overlay_stats_parity` 9 用例仍 0 失败。
+- 注：`--shot` 的图片尺寸现在随 DPI 变化；要复现文档里的历史数值请加 `--ui-scale 1`。

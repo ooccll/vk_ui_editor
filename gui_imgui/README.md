@@ -29,6 +29,33 @@ build.cmd          :: 实际执行 tools\build_gui_imgui.sh
 产物 `gui_imgui/build/prefab_gui_imgui.exe`（实测约 4.8 MB，stripped；依赖仅系统 DLL：
 `USER32/GDI32/SHELL32/d3d11/d3dcompiler_47/dwmapi` + 系统 UCRT）。
 
+## 高 DPI（4K 屏）适配
+
+程序声明了 DPI 感知（`ImGui_ImplWin32_EnableDpiAwareness`，per-monitor v2），因此 **Windows 不会
+替我们做缩放**——必须自己按显示器 DPI 放大，否则 4K 屏上字会小到看不清。现在的做法：
+
+| 项 | 处理 |
+|---|---|
+| 界面缩放 | `scale = 显示器 DPI / 96`（`ImGui_ImplWin32_GetDpiScaleForHwnd`），可用 `--ui-scale <f>` 强制 |
+| 字体 | `style.FontScaleMain = scale`（1.92 起取代 `io.FontGlobalScale`；字形按最终尺寸**按需重光栅**，改倍数即时生效，无需重建图集）。字号 16 × scale，实测 16 / 24 / 32 px（scale 1 / 1.5 / 2） |
+| 控件尺寸 | `style.ScaleAllSizes(scale)`（内边距/滚动条/行高等一并放大） |
+| 窗口 | 按 `1500×scale x 950×scale` 物理像素创建；若超出显示器工作区则夹到工作区内（缩放比不变） |
+| 面板宽度 | 初始按 scale 给出；**拖到另一块不同 DPI 的屏时**由 `WM_DPICHANGED` 重算缩放并按比例跟随 |
+
+验证（本机 DPI 缩放实测为 **150%**，故默认窗口为 2250×1425；`--ui-scale 1` 可固定为 1500×950）：
+
+```
+--selftest ... --ui-scale 1   → uiScale=1.00 fontBase=16 fontScaleMain=1.00 effFontPx=16
+--selftest ... --ui-scale 1.5 → uiScale=1.50 fontBase=16 fontScaleMain=1.50 effFontPx=24
+--selftest ... --ui-scale 2   → uiScale=2.00 fontBase=16 fontScaleMain=2.00 effFontPx=32
+--selftest ... （自动）        → uiScale=1.50 ... effFontPx=24
+```
+
+整屏像素统计也确认是**整体等比放大**而非只放大窗口：非背景像素占比在 scale=1 / 1.5 / 2 下分别为
+16.1% / 15.4% / 16.1%（若只放大窗口、UI 尺寸不变，该占比会掉到约 1/4）。
+
+> 注：`--shot` 输出的图片尺寸随 DPI 变化。需要固定尺寸（复现本文档里的历史数值）时加 `--ui-scale 1`。
+
 ## 运行
 
 ```cmd
@@ -184,6 +211,7 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 | `--key <k>` | （配合 `--shot`）最后一帧注入一次按键：`ctrl+c` / `up` / `down`；结束后打印焦点、选中行与**剪贴板内容** |
 | `--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay` | 预置预览开关（与 CLI `render` 同名选项对应，供逐字节对拍） |
 | `--wireframe` / `--names` | 预置「显示线框」「显示节点名」叠加；配合 `--selftest` 会打印 `overlay` 统计（outline/names/fills）供对拍 |
+| `--ui-scale <f>` | 强制界面缩放（默认按显示器 DPI 自动）；`--ui-scale 1` 可固定窗口为 1500×950，便于复现文档中的历史数值 |
 | `--state-file <path>` | 改用指定的 GUI 状态文件（默认 exe 同级 `gui_state.json`）；给了它就各模式都会读状态 |
 | `--no-state` | 完全不读/不写 GUI 状态（新开的子实例会带上，避免覆盖父窗口状态） |
 | `--preview-state <json>` | 继承预览选项（键名同原版 `_current_preview_state`：`sprites`/`show_background`/`show_text`/`wireframe`/`names`/`lua`/`hide_dynamic_border`/`cocos_canvas`/`scale`）；显式开关参数会覆盖它 |
