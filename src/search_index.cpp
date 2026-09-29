@@ -1629,6 +1629,33 @@ std::string relativeNative(const fs::path& child, const fs::path& ancestor) {
     return nativeString(rel);
 }
 
+// 文件 mtime → Unix epoch 秒（double，含亚秒）。
+// 不要用 fs::last_write_time() 再经 file_time_type::clock::now() 与 system_clock::now()
+// 换算：两次 now() 之间流逝的时间会变成每次构建都不同的抖动（实测约 1.7ms），
+// 得到的也不是文件真实的修改时间。这里直接读平台时间戳。
+double fileMtimeEpoch(const fs::path& p) {
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(p.wstring().c_str(), GetFileExInfoStandard, &fad)) {
+        ULARGE_INTEGER t;
+        t.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+        t.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+        if (t.QuadPart != 0) {
+            // FILETIME 是 1601-01-01 起的 100ns 计数；先在整数域减去 epoch 差值，
+            // 避免大整数转 double 时丢掉亚秒精度
+            const long long hundredNs = static_cast<long long>(t.QuadPart) - 116444736000000000LL;
+            return static_cast<double>(hundredNs) / 10000000.0;
+        }
+    }
+#endif
+    std::error_code ec;
+    const auto ftime = fs::last_write_time(p, ec);
+    if (ec) return 0.0;
+    const auto sysTime = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+        ftime - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
+    return std::chrono::duration<double>(sysTime.time_since_epoch()).count();
+}
+
 } // namespace
 
 ordered_json analyzePrefab(PrefabTree& tree,
@@ -1758,17 +1785,7 @@ ordered_json analyzePrefab(PrefabTree& tree,
     item["sprite_refs"] = spriteRefs;
     item["structure_fingerprint"] = fingerprint;
     item["search_text"] = searchText;
-    {
-        std::error_code ec;
-        auto ftime = fs::last_write_time(prefabPath, ec);
-        double mtime = 0.0;
-        if (!ec) {
-            const auto sysTime = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-                ftime - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
-            mtime = std::chrono::duration<double>(sysTime.time_since_epoch()).count();
-        }
-        item["mtime"] = mtime;
-    }
+    item["mtime"] = fileMtimeEpoch(prefabPath);
     return item;
 }
 
