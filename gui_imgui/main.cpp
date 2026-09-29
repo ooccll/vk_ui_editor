@@ -103,7 +103,7 @@ void cleanupRenderTarget() {
 
 // ---------------- 应用状态 ----------------
 // 结果列表行（目录浏览 / 关键词 / 精灵名 / 相似度 共用同一模型，对应 gui.py 的
-// _search_results；列口径同原版：Prefab / 匹配度 / 路径 / 描述）
+// _search_results；列表列口径：路径 / 描述）
 struct ResultRow {
     std::string name;         // 列 Prefab
     std::string scoreText;    // 列 匹配度
@@ -2032,7 +2032,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     const float footerH = 132.0f;
     const float availH = ImGui::GetContentRegionAvail().y - footerH;
 
-    // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列为 Prefab/匹配度/路径/描述）
+    // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列为 路径/描述）
     ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_Borders);
     if (ImGui::IsWindowFocused()) st.focusPanel = 1;
     ImGui::TextColored(ImColor(palette::kTextDim), "%s",
@@ -2040,13 +2040,11 @@ void drawUi(AppState& st, bool& wantQuit) {
     // 动态 Widget 面板只在有控件时显示（同原版 pack/pack_forget），预留其高度给结果表
     const float dynPanelH = st.dynRows.empty() ? 0.0f : 160.0f;
     const float resultsH = std::max(60.0f, ImGui::GetContentRegionAvail().y - dynPanelH);
-    if (ImGui::BeginTable("##results", 4,
+    if (ImGui::BeginTable("##results", 2,
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
                           ImVec2(0, resultsH))) {
         ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("Prefab", ImGuiTableColumnFlags_WidthFixed, 150.0f);
-        ImGui::TableSetupColumn("匹配度", ImGuiTableColumnFlags_WidthFixed, 56.0f);
         ImGui::TableSetupColumn("路径", ImGuiTableColumnFlags_WidthFixed, 260.0f);
         ImGui::TableSetupColumn("描述", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableHeadersRow();
@@ -2056,7 +2054,8 @@ void drawUi(AppState& st, bool& wantQuit) {
             ImGui::TableSetColumnIndex(0);
             ImGui::PushID(i);
             const bool sel = (i == st.selResult);
-            if (ImGui::Selectable(r.name.c_str(), sel,
+            // 透明行选择器（跨列）：整行可点选；文本另在各自列内绘制，避免长路径串到描述列
+            if (ImGui::Selectable("##row", sel,
                                   ImGuiSelectableFlags_SpanAllColumns |
                                       ImGuiSelectableFlags_AllowOverlap,
                                   ImVec2(0, 0))) {
@@ -2066,12 +2065,13 @@ void drawUi(AppState& st, bool& wantQuit) {
             if (ImGui::IsItemHovered() && !r.relShow.empty())
                 ImGui::SetTooltip("%s", r.relShow.c_str());
             if (st.scrollResults && i == st.selResult) ImGui::SetScrollHereY(0.5f);
+            // 文本在各自列内绘制（受列宽裁剪），避免长路径串到描述列。
+            // 先切到列 1、再切回列 0：TableSetColumnIndex 仅在列号变化时才把光标重设回行首
+            // （imgui_tables.cpp 的 CurrentColumn != column_n 分支），否则路径会掉到下一行。
             ImGui::TableSetColumnIndex(1);
-            ImGui::TextUnformatted(r.scoreText.c_str());
-            ImGui::TableSetColumnIndex(2);
-            ImGui::TextUnformatted(r.relPath.c_str());
-            ImGui::TableSetColumnIndex(3);
             ImGui::TextUnformatted(r.desc.c_str());
+            ImGui::TableSetColumnIndex(0);
+            ImGui::TextUnformatted(r.relPath.c_str());
             ImGui::PopID();
         }
         ImGui::EndTable();
