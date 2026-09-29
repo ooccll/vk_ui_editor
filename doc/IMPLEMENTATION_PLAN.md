@@ -528,3 +528,17 @@ python tests/engine_baseline.py ^
   - 内核哨兵 md5 未变（本次未改内核）。
 - 未做：动态控件的画布悬停/命中与高亮（原版画布上可命中动态控件并画选中框）、
   原版「打开动态 Widget」的外部编辑器拉起。
+
+### 11.19 ImGui 前端：画布上的动态控件命中与高亮（2026-09-29）
+
+- 补上 11.18 的另一半：`pr::collectDynamicWidgetGeometry`（`left/bottom/width/height`）换算为
+  文档 `top`（`top = canvasH - bottom - height`，口径同 `boundsToManifest`），建立画布命中矩形。
+- **动态控件优先于节点**（照搬原版 `_on_preview_canvas_motion` / `_on_preview_canvas_click` /
+  `_on_preview_canvas_right_click`）：命中动态控件时清空节点悬停候选；滚轮在重叠的**动态控件**
+  之间轮换（否则才轮到节点候选）；左键选中动态控件（蓝框 + 联动列表与宿主节点）；右键打开
+  动态控件菜单。命中排序为「晚者优先 + 按 id 去重」（同 `_find_dynamic_widgets_at`）。
+- 验证（`Achievement/PanelAchievementContent.prefab`，13 个动态控件）：
+  - GUI 自检输出的 13 条换算矩形与 CLI `dynamic` 的 `dynamic_widget_geometry` **逐条一致**
+    （容差 0.05 像素，实测 mismatch 0）；文档中心 (800,450) 命中 `WidgetAchievementMapScreen`；
+  - 渲染逐字节对拍仍相同（`99c2d794e7439670fcdd81f7972bc2aa`）；内核哨兵 md5 未变。
+- 未做：动态控件的悬停框用实线（ImDrawList 无虚线 API；原版为虚线），其余同原版。

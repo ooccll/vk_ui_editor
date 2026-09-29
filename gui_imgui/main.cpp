@@ -125,6 +125,13 @@ struct DynamicRow {
     int hostItemIndex = -1;             // 宿主节点 idx（= itemIndex），用于联动选中
 };
 
+// 动态控件在文档坐标下的包围盒（画布命中/高亮用；对应 snapshot.dynamic_widget_rects）
+struct DynGeom {
+    std::string id;
+    int rowIndex = -1;                  // 对应 dynRows 下标
+    float l = 0.0f, t = 0.0f, r = 0.0f, b = 0.0f;
+};
+
 struct AppState {
     std::string prefabRoot = kDefaultPrefabRoot;
     char rootBuf[512];
@@ -158,6 +165,10 @@ struct AppState {
     std::string dynTitle;
     int dynCtxRequest = -1;   // 本帧请求打开动态控件菜单的行号
     int dynCtxIndex = -1;     // 菜单目标行号
+    // 画布上的动态控件命中（对应 gui.py._find_dynamic_widgets_at；晚者优先、按 id 去重）
+    std::vector<DynGeom> dynGeom;
+    std::vector<int> dynHoverCands;
+    int dynHoverIdx = 0;
 
     // 当前渲染结果
     bool hasImage = false;
@@ -620,6 +631,36 @@ void buildDynamicRows(AppState& st, const ordered_json& records, const std::stri
     st.dynTitle = std::filesystem::path(u8path(prefabAbs)).filename().u8string() + " 动态加载了：";
 }
 
+// 由 collectDynamicWidgetGeometry 构造画布命中矩形（bottom → top，口径同 boundsToManifest）
+void buildDynamicGeometry(AppState& st, const ordered_json& geometry, double canvasH) {
+    st.dynGeom.clear();
+    st.dynHoverCands.clear();
+    st.dynHoverIdx = 0;
+    if (!geometry.is_array()) return;
+    for (const ordered_json& g : geometry) {
+        const std::string id = pr::strOr(pr::member(g, "id"), "");
+        if (id.empty()) continue;
+        int rowIndex = -1;
+        for (int i = 0; i < static_cast<int>(st.dynRows.size()); i++) {
+            if (st.dynRows[i].id == id) { rowIndex = i; break; }
+        }
+        if (rowIndex < 0) continue;   // 与列表口径保持一致：不可显示的不参与命中
+        const ordered_json& jl = pr::member(g, "left");
+        const ordered_json& jb = pr::member(g, "bottom");
+        const ordered_json& jw = pr::member(g, "width");
+        const ordered_json& jh = pr::member(g, "height");
+        if (!jl.is_number() || !jb.is_number() || !jw.is_number() || !jh.is_number()) continue;
+        DynGeom dg;
+        dg.id = id;
+        dg.rowIndex = rowIndex;
+        dg.l = static_cast<float>(pr::numOr(jl, 0.0));
+        dg.t = static_cast<float>(canvasH - pr::numOr(jb, 0.0) - pr::numOr(jh, 0.0));
+        dg.r = dg.l + static_cast<float>(pr::numOr(jw, 0.0));
+        dg.b = dg.t + static_cast<float>(pr::numOr(jh, 0.0));
+        st.dynGeom.push_back(dg);
+    }
+}
+
 // ---- 索引重建（后台线程，避免阻塞界面；对应原版「重建索引」）----
 // 用 new 泄漏式持有，避免进程退出时静态析构与后台线程竞争
 struct RebuildState {
@@ -723,10 +764,14 @@ bool renderPrefab(AppState& st, const std::string& abs) {
         inject.showConditional = true;
         pr::injectDynamicWidgetsRecursive(tree.root, tree, abs, inject);
         buildDynamicRows(st, pr::collectDynamicWidgetRecords(tree.root), abs);
+        buildDynamicGeometry(st, pr::collectDynamicWidgetGeometry(tree.root), po.canvasH);
     } else {
         st.dynRows.clear();
         st.selDyn = -1;
         st.dynTitle.clear();
+        st.dynGeom.clear();
+        st.dynHoverCands.clear();
+        st.dynHoverIdx = 0;
     }
 
     const pr::AssetIndex& index = pr::AssetIndex::forPrefab(abs);
@@ -1373,36 +1418,63 @@ void drawUi(AppState& st, bool& wantQuit) {
                 st.pan.x = (st.pan.x + (mouse.x - center.x)) * k - (mouse.x - center.x);
                 st.pan.y = (st.pan.y + (mouse.y - center.y)) * k - (mouse.y - center.y);
             }
-            // 命中测试（文档坐标）
+            // 命中测试（文档坐标）。动态控件优先于节点（对应原版 _on_preview_canvas_motion：
+            // 命中动态控件时清空节点悬停候选）
             const float dx = (mouse.x - imgOrg.x) / st.zoom;
             const float dy = (mouse.y - imgOrg.y) / st.zoom;
-            st.hoverCands.clear();
-            for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
-                const AppState::HitNode& n = st.hits[i];
-                if (dx >= n.l && dx <= n.r && dy >= n.t && dy <= n.b) st.hoverCands.push_back(i);
+            st.dynHoverCands.clear();
+            for (int i = static_cast<int>(st.dynGeom.size()) - 1; i >= 0; i--) {
+                const DynGeom& g = st.dynGeom[i];
+                if (g.r <= g.l || g.b <= g.t) continue;
+                if (dx < g.l || dx > g.r || dy < g.t || dy > g.b) continue;
+                bool dup = false;
+                for (int c : st.dynHoverCands) {
+                    if (st.dynGeom[c].id == g.id) { dup = true; break; }
+                }
+                if (!dup) st.dynHoverCands.push_back(i);   // 晚者优先 + 按 id 去重
             }
-            std::stable_sort(st.hoverCands.begin(), st.hoverCands.end(),
-                             [&](int a, int b) { return hitLess(st.hits[a], st.hits[b]); });
-            if (st.hoverIdx >= static_cast<int>(st.hoverCands.size())) st.hoverIdx = 0;
-            if (wheel != 0.0f && !ctrl && st.hoverCands.size() > 1) {
-                // 滚轮：在重叠候选间轮换（与原版一致）
-                const int n = static_cast<int>(st.hoverCands.size());
-                st.hoverIdx = ((st.hoverIdx + (wheel > 0.0f ? 1 : -1)) % n + n) % n;
+            if (st.dynHoverIdx >= static_cast<int>(st.dynHoverCands.size())) st.dynHoverIdx = 0;
+            const bool dynHovered = !st.dynHoverCands.empty();
+            st.hoverCands.clear();
+            if (!dynHovered) {
+                for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
+                    const AppState::HitNode& n = st.hits[i];
+                    if (dx >= n.l && dx <= n.r && dy >= n.t && dy <= n.b) st.hoverCands.push_back(i);
+                }
+                std::stable_sort(st.hoverCands.begin(), st.hoverCands.end(),
+                                 [&](int a, int b) { return hitLess(st.hits[a], st.hits[b]); });
+                if (st.hoverIdx >= static_cast<int>(st.hoverCands.size())) st.hoverIdx = 0;
+            }
+            if (wheel != 0.0f && !ctrl) {
+                if (dynHovered && st.dynHoverCands.size() > 1) {
+                    const int n = static_cast<int>(st.dynHoverCands.size());
+                    st.dynHoverIdx = ((st.dynHoverIdx + (wheel > 0.0f ? 1 : -1)) % n + n) % n;
+                } else if (!dynHovered && st.hoverCands.size() > 1) {
+                    // 滚轮：在重叠候选间轮换（与原版一致）
+                    const int n = static_cast<int>(st.hoverCands.size());
+                    st.hoverIdx = ((st.hoverIdx + (wheel > 0.0f ? 1 : -1)) % n + n) % n;
+                }
             }
             if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f) ||
                 ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.0f)) {
                 st.pan.x += ImGui::GetIO().MouseDelta.x;
                 st.pan.y += ImGui::GetIO().MouseDelta.y;
             }
-            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !st.hoverCands.empty()) {
-                selectHit(st, st.hoverCands[st.hoverIdx]);
+            const int dynRow = dynHovered ? st.dynGeom[st.dynHoverCands[st.dynHoverIdx]].rowIndex : -1;
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                if (dynHovered) selectDynamicRow(st, dynRow);
+                else if (!st.hoverCands.empty()) selectHit(st, st.hoverCands[st.hoverIdx]);
             }
-            // 右键「点击」（拖动距离很小）且命中节点 → 打开节点右键菜单；拖动仍是平移
+            // 右键「点击」（拖动距离很小）：命中动态控件→动态控件菜单，否则→节点菜单；拖动仍是平移
             if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
-                ImGui::GetIO().MouseDragMaxDistanceSqr[ImGuiMouseButton_Right] < 25.0f &&
-                !st.hoverCands.empty()) {
-                selectHit(st, st.hoverCands[st.hoverIdx]);
-                st.ctxRequest = st.hits[st.hoverCands[st.hoverIdx]].path;
+                ImGui::GetIO().MouseDragMaxDistanceSqr[ImGuiMouseButton_Right] < 25.0f) {
+                if (dynHovered) {
+                    selectDynamicRow(st, dynRow);
+                    st.dynCtxRequest = dynRow;
+                } else if (!st.hoverCands.empty()) {
+                    selectHit(st, st.hoverCands[st.hoverIdx]);
+                    st.ctxRequest = st.hits[st.hoverCands[st.hoverIdx]].path;
+                }
             }
         }
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -1423,7 +1495,23 @@ void drawUi(AppState& st, bool& wantQuit) {
                 const ImVec2 b(imgOrg.x + n.r * st.zoom, imgOrg.y + n.b * st.zoom);
                 dl->AddRect(a, b, col, 0.0f, 0, thick);
             };
-            if (!st.hoverCands.empty()) {
+            if (!st.dynHoverCands.empty()) {
+                // 动态控件悬停/选中（对应 _draw_dynamic_widget_hover_overlay / _draw_selected_dynamic_widget）
+                auto dynRect = [&](const DynGeom& g, ImU32 col, float thick) {
+                    const ImVec2 a(imgOrg.x + g.l * st.zoom, imgOrg.y + g.t * st.zoom);
+                    const ImVec2 b(imgOrg.x + g.r * st.zoom, imgOrg.y + g.b * st.zoom);
+                    dl->AddRect(a, b, col, 0.0f, 0, thick);
+                };
+                const DynGeom& hg = st.dynGeom[st.dynHoverCands[st.dynHoverIdx]];
+                const bool isSelected = (hg.rowIndex == st.selDyn);
+                if (!isSelected) dynRect(hg, IM_COL32(0xb8, 0x6b, 0x23, 0xff), 1.5f);  // 悬停橙
+                char hint[512];
+                std::snprintf(hint, sizeof(hint), "%s  (%d/%d)",
+                              st.dynRows[hg.rowIndex].name.c_str(), st.dynHoverIdx + 1,
+                              static_cast<int>(st.dynHoverCands.size()));
+                dl->AddText(ImVec2(canvasPos.x + 8, canvasPos.y + 8),
+                            IM_COL32(0xe0, 0xe8, 0xf0, 0xff), hint);
+            } else if (!st.hoverCands.empty()) {
                 const AppState::HitNode& hn = st.hits[st.hoverCands[st.hoverIdx]];
                 outline(hn, IM_COL32(0xb8, 0x6b, 0x23, 0xff), 1.5f);   // 原版“选中关键词”橙
                 char hint[512];
@@ -1432,13 +1520,22 @@ void drawUi(AppState& st, bool& wantQuit) {
                 dl->AddText(ImVec2(canvasPos.x + 8, canvasPos.y + 8),
                             IM_COL32(0xe0, 0xe8, 0xf0, 0xff), hint);
             }
+            // 已选中的动态控件框（蓝）
+            for (const DynGeom& g : st.dynGeom) {
+                if (g.rowIndex != st.selDyn) continue;
+                const ImVec2 a(imgOrg.x + g.l * st.zoom, imgOrg.y + g.t * st.zoom);
+                const ImVec2 b(imgOrg.x + g.r * st.zoom, imgOrg.y + g.b * st.zoom);
+                dl->AddRect(a, b, IM_COL32(0x35, 0x80, 0xb8, 0xff), 0.0f, 0, 2.0f);
+                break;
+            }
             if (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
                 outline(st.hits[st.selHit], IM_COL32(0x35, 0x80, 0xb8, 0xff), 2.0f);  // 强调蓝
             }
         }
         dl->PopClipRect();
     }
-    nodeContextMenu(st);   // 画布右键菜单（与节点树同一份）
+    nodeContextMenu(st);      // 画布右键菜单（与节点树同一份）
+    dynamicContextMenu(st);   // 画布右键命中动态控件时的菜单
     ImGui::EndChild();
     ImGui::EndChild();
 
@@ -1599,6 +1696,22 @@ int main(int argc, char** argv) {
         std::printf("selftest ok=%d inproc=%d render=%dx%d children=%d dynamic=%d\n", ok ? 1 : 0,
                     st.hasImage ? 1 : 0, st.imgW, st.imgH, kids,
                     static_cast<int>(st.dynRows.size()));
+        if (!st.dynGeom.empty()) {
+            // 文档中心 (800,450) 处的动态控件命中（对应原版 _find_dynamic_widgets_at：晚者优先）
+            std::vector<int> dc;
+            for (int i = static_cast<int>(st.dynGeom.size()) - 1; i >= 0; i--) {
+                const DynGeom& g = st.dynGeom[i];
+                if (800.0f >= g.l && 800.0f <= g.r && 450.0f >= g.t && 450.0f <= g.b) dc.push_back(i);
+            }
+            std::printf("dynGeom=%d centerDyn=%s\n", static_cast<int>(st.dynGeom.size()),
+                        dc.empty() ? "(none)"
+                                   : st.dynRows[st.dynGeom[dc[0]].rowIndex].name.c_str());
+            // 逐条输出换算后的矩形，供与 CLI `dynamic` 的 dynamic_widget_geometry 对拍
+            for (const DynGeom& g : st.dynGeom) {
+                std::printf("  dyn %s l=%.1f t=%.1f r=%.1f b=%.1f\n",
+                            st.dynRows[g.rowIndex].name.c_str(), g.l, g.t, g.r, g.b);
+            }
+        }
         if (!devDumpRgba.empty() && st.hasImage) {
             // 落原始 RGBA 供与 CLI `render --dump-rgba` 逐字节对拍
             const std::string raw(reinterpret_cast<const char*>(st.lastImage.pixels.data()),
