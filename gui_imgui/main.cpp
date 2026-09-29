@@ -112,7 +112,8 @@ struct ResultRow {
     std::string reasons;      // 诊断理由（joined）
     std::string desc;         // 列 描述（tab_descs 以 " / " 连接）
     std::string path;         // 绝对路径（选中即加载、渲染）
-    double score = 0.0;       // 排序用
+    double score = 0.0;       // 匹配度（整数打分）
+    double scoreFloat = 0.0;  // 排序用：优先 score_float，缺省回落到 score
     int typePriority = 2;     // panel=0 / widget=1 / 其它=2（对应 _result_type_priority）
     bool isSprite = false;    // 精灵名命中（携带 sprite_matches）
     std::vector<ordered_json> spriteMatches;
@@ -137,6 +138,9 @@ struct AppState {
     char rootBuf[512];
     char filterBuf[128] = "";
     char searchBuf[256] = "";
+    // 结构/功能关键词（单选；空串 = 「无」，对应原版弹窗单选的“无”）
+    std::string selStructure;
+    std::string selFunction;
 
     // 结果列表（左栏主体）
     std::vector<ResultRow> results;
@@ -403,10 +407,157 @@ std::string joinJsonStrings(const ordered_json& arr, const char* sep) {
     return out;
 }
 
+// ---------------- 结构/功能关键词过滤（对应 gui.py 的 STRUCTURE/FUNCTION_FILTER_RULES）----------------
+struct KeywordOption {
+    const char* value;   // 传给查询与规则表的键（原版 (value, label) 的第一项）
+    const char* label;   // 界面显示文案
+};
+
+// search_index.STRUCTURE_KEYWORD_OPTIONS
+const KeywordOption kStructureKeywordOptions[] = {
+    {"全屏", "全屏（fullscreen）"},     {"弹窗", "弹窗（popup）"},
+    {"左侧", "左侧（left side）"},      {"右侧", "右侧（right side）"},
+    {"中部内容", "中部内容（middle content）"}, {"底部导航", "底部导航（bottom nav）"},
+    {"页签", "页签（tab）"},            {"列表", "列表（list）"},
+    {"表格视图", "表格视图（LuaTableView）"}, {"滚动区", "滚动区（scrollview）"},
+    {"蒙版/遮罩", "蒙版/遮罩（mask）"}, {"单选切换", "单选切换（toggle）"},
+    {"输入框", "输入框（editbox）"},     {"树状", "树状（tree）"},
+    {"进度", "进度（progress）"},        {"滑动条", "滑动条（slider）"},
+    {"翻页", "翻页（pageview）"},
+};
+// search_index.FUNCTION_KEYWORD_OPTIONS
+const KeywordOption kFunctionKeywordOptions[] = {
+    {"按钮", "按钮（button）"}, {"奖励", "奖励（reward）"}, {"帮助", "帮助（help）"},
+    {"货币", "货币（currency）"}, {"头像", "头像（head）"}, {"下载", "下载（download）"},
+    {"背包", "背包（bag）"},     {"确认", "确认（confirmation）"},
+};
+
+struct FilterRule {
+    std::vector<std::string> types, tags, tokens;
+};
+using FilterRuleTable = std::map<std::string, FilterRule>;
+
+// gui.py.STRUCTURE_FILTER_RULES
+const FilterRuleTable& structureFilterRules() {
+    static const FilterRuleTable table = {
+        {"全屏", {{}, {"fullscreen"}, {}}},
+        {"弹窗", {{}, {"popup"}, {}}},
+        {"左侧", {{}, {"left_side"}, {}}},
+        {"右侧", {{}, {"right_side"}, {}}},
+        {"中部内容", {{}, {"middle_content"}, {}}},
+        {"底部导航", {{}, {"bottom_nav"}, {}}},
+        {"页签", {{}, {"tab"}, {}}},
+        {"列表", {{}, {"list"}, {}}},
+        {"表格视图", {{}, {"tableview"}, {}}},
+        {"滚动区", {{}, {"scrollview"}, {}}},
+        {"蒙版/遮罩", {{}, {"mask"}, {}}},
+        {"单选切换", {{}, {"toggle"}, {}}},
+        {"输入框", {{"editbox"}, {"editbox", "input"}, {}}},
+        {"树状", {{}, {"tree"}, {}}},
+        {"进度", {{"progressbar"}, {"progress"}, {}}},
+        {"滑动条", {{"slider"}, {"slider"}, {}}},
+        {"翻页", {{}, {"pageview"}, {}}},
+    };
+    return table;
+}
+
+// gui.py.FUNCTION_FILTER_RULES
+const FilterRuleTable& functionFilterRules() {
+    static const FilterRuleTable table = {
+        {"按钮", {{"button"}, {"button"}, {"btn", "button"}}},
+        {"奖励", {{}, {"reward"}, {"reward", "award"}}},
+        {"帮助", {{}, {"help"}, {"help", "rule", "statement"}}},
+        {"货币", {{}, {"currency"}, {"currency", "coin", "money"}}},
+        {"头像", {{}, {"head"}, {"head", "portrait"}}},
+        {"下载", {{}, {"download"}, {"download"}}},
+        {"背包", {{}, {"bag"}, {"bag"}}},
+        {"确认", {{}, {"confirmation"}, {"confirm", "confirmation"}}},
+    };
+    return table;
+}
+
+// 对应 _selected_keyword_filters：返回值不在规则表内时明确报错（选项值都在表内，不应发生）
+std::vector<FilterRule> selectedKeywordFilters(const AppState& st, std::string& err) {
+    std::vector<FilterRule> rules;
+    if (!st.selStructure.empty()) {
+        auto it = structureFilterRules().find(st.selStructure);
+        if (it == structureFilterRules().end()) { err = "结构关键词不在规则表：" + st.selStructure; return {}; }
+        rules.push_back(it->second);
+    }
+    if (!st.selFunction.empty()) {
+        auto it = functionFilterRules().find(st.selFunction);
+        if (it == functionFilterRules().end()) { err = "功能关键词不在规则表：" + st.selFunction; return {}; }
+        rules.push_back(it->second);
+    }
+    return rules;
+}
+
+// 对应 gui.py._item_matches_keyword_filters（多个规则之间是「与」，规则内 types/tags/tokens 是「或」）
+bool itemMatchesKeywordFilters(const ordered_json& item, const std::vector<FilterRule>& filters) {
+    if (filters.empty()) return true;
+    std::set<std::string> itemTags;
+    std::set<std::string> itemTokens;
+    for (const ordered_json& t : pr::member(item, "tags")) {
+        if (t.is_string()) itemTags.insert(t.get<std::string>());
+    }
+    for (const ordered_json& t : pr::member(item, "tokens")) {
+        if (t.is_string()) itemTokens.insert(t.get<std::string>());
+    }
+    const std::string itemType = pr::asciiLower(pr::strOr(pr::member(item, "type"), ""));
+    std::string uiTextBlob;
+    for (const ordered_json& s : pr::member(item, "ui_texts")) {
+        if (s.is_string()) uiTextBlob += pr::asciiLower(s.get<std::string>()) + " ";
+    }
+    for (const FilterRule& rule : filters) {
+        bool matched = false;
+        for (const std::string& t : rule.types) {
+            if (itemType == t) { matched = true; break; }
+        }
+        if (!matched) {
+            for (const std::string& t : rule.tags) {
+                if (pr::itemMatchesEffectiveTag(item, t)) { matched = true; break; }
+            }
+        }
+        if (!matched && !rule.tokens.empty()) {
+            for (const std::string& t : rule.tokens) {
+                if (itemTokens.count(t) > 0) { matched = true; break; }
+            }
+            if (!matched) {
+                for (const std::string& t : rule.tokens) {
+                    if (uiTextBlob.find(t) != std::string::npos) { matched = true; break; }
+                }
+            }
+        }
+        if (!matched) return false;
+    }
+    return true;
+}
+
+// 对应 _compose_search_query：文本 + 已选关键词值，以空格连接
+std::string composeSearchQuery(const AppState& st) {
+    std::string q;
+    auto add = [&](const std::string& v) {
+        if (v.empty()) return;
+        if (!q.empty()) q += " ";
+        q += v;
+    };
+    std::string text = st.searchBuf;
+    size_t b = text.find_first_not_of(" \t\r\n");
+    size_t e = text.find_last_not_of(" \t\r\n");
+    text = (b == std::string::npos) ? std::string() : text.substr(b, e - b + 1);
+    add(text);
+    add(st.selStructure);
+    add(st.selFunction);
+    return q;
+}
+
+// 对应 gui.py._result_type_priority（先看 prefab_kind/type，再看名字前缀）
 int resultTypePriority(const ordered_json& item) {
-    const std::string t = pr::strOr(pr::member(item, "type"), "");
-    if (t == "panel") return 0;
-    if (t == "widget") return 1;
+    const std::string t = pr::asciiLower(pr::strOr(
+        pr::member(item, "prefab_kind"), pr::strOr(pr::member(item, "type"), "")));
+    const std::string n = pr::asciiLower(pr::strOr(pr::member(item, "name"), ""));
+    if (t == "panel" || n.rfind("panel", 0) == 0) return 0;
+    if (t.find("widget") != std::string::npos || n.rfind("widget", 0) == 0) return 1;
     return 2;
 }
 
@@ -428,6 +579,10 @@ ResultRow makeResultRow(const ordered_json& item) {
     } else {
         r.scoreText = "-";
     }
+    // 排序用：优先 score_float（精灵名命中有该字段），否则用 score
+    r.scoreFloat = pr::member(item, "score_float").is_number()
+                       ? pr::numOr(pr::member(item, "score_float"), r.score)
+                       : r.score;
     r.typePriority = resultTypePriority(item);
     const ordered_json& sm = pr::member(item, "sprite_matches");
     if (sm.is_array() && !sm.empty()) {
@@ -437,10 +592,10 @@ ResultRow makeResultRow(const ordered_json& item) {
     return r;
 }
 
-// 展示排序：-score → 类型优先级 → rel_path（对应 gui.py._prepare_results_for_display）
+// 展示排序：-score_float → 类型优先级 → rel_path（对应 gui.py._prepare_results_for_display）
 void sortResultsForDisplay(std::vector<ResultRow>& rows) {
     std::stable_sort(rows.begin(), rows.end(), [](const ResultRow& a, const ResultRow& b) {
-        if (a.score != b.score) return a.score > b.score;
+        if (a.scoreFloat != b.scoreFloat) return a.scoreFloat > b.scoreFloat;
         if (a.typePriority != b.typePriority) return a.typePriority < b.typePriority;
         return a.relPath < b.relPath;
     });
@@ -534,9 +689,11 @@ bool ensureIndex(AppState& st) {
 // ---------------- 检索 ----------------
 // 关键词搜索：先按精灵名（对应 search_prefabs_by_sprite_name），命中即用；
 // 否则退回文本打分（search_prefabs）。与原版 _search_worker 的分派一致。
+// 查询串 = 文本 + 已选结构/功能关键词（_compose_search_query）；
+// 关键词过滤只作用于文本/相似两种模式（原版：apply_keyword_filter = 非目录 且 非精灵名搜索）。
 void runSearch(AppState& st) {
-    const std::string query = st.searchBuf;
-    if (query.empty()) { logLine(st, "请输入搜索关键词"); return; }
+    const std::string query = composeSearchQuery(st);
+    if (query.empty()) { logLine(st, "请输入搜索关键词或选择结构/功能关键词"); return; }
     if (!ensureIndex(st)) return;
     const ULONGLONG t0 = GetTickCount64();
     std::vector<ordered_json> sprite = pr::searchPrefabsBySpriteName(st.index, query);
@@ -550,12 +707,23 @@ void runSearch(AppState& st) {
     }
     st.results.clear();
     st.selResult = -1;
-    for (const ordered_json& item : hits) st.results.push_back(makeResultRow(item));
+    // 精灵名搜索不套用关键词过滤（同原版）
+    std::string ruleErr;
+    std::vector<FilterRule> rules;
+    if (st.resultMode == "query") {
+        rules = selectedKeywordFilters(st, ruleErr);
+        if (!ruleErr.empty()) { logLine(st, "[错误] " + ruleErr); return; }
+    }
+    int filteredOut = 0;
+    for (const ordered_json& item : hits) {
+        if (!itemMatchesKeywordFilters(item, rules)) { filteredOut++; continue; }
+        st.results.push_back(makeResultRow(item));
+    }
     sortResultsForDisplay(st.results);
-    char buf[256];
-    std::snprintf(buf, sizeof(buf), "搜索「%s」：%s %d 条（%llu ms）", query.c_str(),
+    char buf[320];
+    std::snprintf(buf, sizeof(buf), "搜索「%s」：%s %d 条（过滤掉 %d，%llu ms）", query.c_str(),
                   st.resultMode == "sprite" ? "精灵名" : "关键词",
-                  static_cast<int>(st.results.size()),
+                  static_cast<int>(st.results.size()), filteredOut,
                   static_cast<unsigned long long>(GetTickCount64() - t0));
     st.resultInfo = buf;
     st.status = buf;
@@ -586,11 +754,18 @@ void runFindSimilar(AppState& st) {
     st.resultMode = "similar";
     st.results.clear();
     st.selResult = -1;
-    for (const ordered_json& item : hits) st.results.push_back(makeResultRow(item));
+    std::string ruleErr;
+    const std::vector<FilterRule> rules = selectedKeywordFilters(st, ruleErr);
+    if (!ruleErr.empty()) { logLine(st, "[错误] " + ruleErr); return; }
+    int filteredOut = 0;
+    for (const ordered_json& item : hits) {
+        if (!itemMatchesKeywordFilters(item, rules)) { filteredOut++; continue; }   // 相似模式同样套用过滤
+        st.results.push_back(makeResultRow(item));
+    }
     sortResultsForDisplay(st.results);
-    char buf[256];
-    std::snprintf(buf, sizeof(buf), "与「%s」相似：%d 条（%llu ms）", st.currentName.c_str(),
-                  static_cast<int>(st.results.size()),
+    char buf[320];
+    std::snprintf(buf, sizeof(buf), "与「%s」相似：%d 条（过滤掉 %d，%llu ms）", st.currentName.c_str(),
+                  static_cast<int>(st.results.size()), filteredOut,
                   static_cast<unsigned long long>(GetTickCount64() - t0));
     st.resultInfo = buf;
     st.status = buf;
@@ -1380,6 +1555,31 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (ImGui::Button("搜索")) runSearch(st);
     ImGui::SameLine();
     if (ImGui::Button("按当前找相似")) runFindSimilar(st);
+    // 结构 / 功能关键词（单选；对应原版的两个弹窗单选按钮，选中「无」即清空）
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(190.0f);
+    const std::string structLabel = st.selStructure.empty() ? "结构：无" : "结构：" + st.selStructure;
+    if (ImGui::BeginCombo("##structkw", structLabel.c_str())) {
+        if (ImGui::Selectable("无", st.selStructure.empty())) st.selStructure.clear();
+        for (const KeywordOption& o : kStructureKeywordOptions) {
+            const bool sel = (st.selStructure == o.value);
+            if (ImGui::Selectable(o.label, sel)) st.selStructure = o.value;
+            if (sel) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(190.0f);
+    const std::string funcLabel = st.selFunction.empty() ? "功能：无" : "功能：" + st.selFunction;
+    if (ImGui::BeginCombo("##funckw", funcLabel.c_str())) {
+        if (ImGui::Selectable("无", st.selFunction.empty())) st.selFunction.clear();
+        for (const KeywordOption& o : kFunctionKeywordOptions) {
+            const bool sel = (st.selFunction == o.value);
+            if (ImGui::Selectable(o.label, sel)) st.selFunction = o.value;
+            if (sel) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(160.0f);
     if (ImGui::InputText("##filter", st.filterBuf, sizeof(st.filterBuf),
@@ -1792,6 +1992,8 @@ int main(int argc, char** argv) {
     bool devNoState = false;
     bool devPrintState = false;
     bool devSaveStateNow = false;
+    std::string devStructKw;
+    std::string devFuncKw;
     int devExportNodeIdx = -1;
     int devCopyNodeIdx = -1;
     int shotFrames = 3;
@@ -1816,6 +2018,8 @@ int main(int argc, char** argv) {
         else if (a == "--focus" && i + 1 < argc) devFocus = std::atoi(argv[++i]);
         else if (a == "--state-file" && i + 1 < argc) statePathOverride = argv[++i];
         else if (a == "--no-state") devNoState = true;
+        else if (a == "--struct-kw" && i + 1 < argc) devStructKw = argv[++i];
+        else if (a == "--func-kw" && i + 1 < argc) devFuncKw = argv[++i];
         else if (a == "--export-node" && i + 1 < argc) devExportNodeIdx = std::atoi(argv[++i]);
         else if (a == "--copy-node" && i + 1 < argc) devCopyNodeIdx = std::atoi(argv[++i]);
         else if (a == "--open" && i + 1 < argc) autoOpen = argv[++i];
@@ -1823,6 +2027,25 @@ int main(int argc, char** argv) {
         else if (a == "--shot-frames" && i + 1 < argc) shotFrames = std::atoi(argv[++i]);
         else if (a == "--hide" && i + 1 < argc) preHidden.push_back(std::atoi(argv[++i]));
     }
+
+    // 含中文的取值支持 "@文件" 形式从 UTF-8 文件读入——Windows 下 argv 会按 ANSI 代码页
+    // 解释，中文命令行参数会变成乱码（真实界面走 ImGui 组合框/输入框，不受影响）。
+    auto fromAtFile = [](const std::string& raw) -> std::string {
+        if (raw.empty() || raw[0] != '@') return raw;
+        std::string text;
+        std::string err;
+        if (!readFileBin(u8path(raw.substr(1)), text, err)) {
+            std::fprintf(stderr, "读取参数文件失败: %s\n", err.c_str());
+            return std::string();
+        }
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) {
+            text.pop_back();
+        }
+        return text;
+    };
+    shotSearch = fromAtFile(shotSearch);
+    devStructKw = fromAtFile(devStructKw);
+    devFuncKw = fromAtFile(devFuncKw);
 
     ImGui_ImplWin32_EnableDpiAwareness();
     WNDCLASSEXW wc{sizeof(wc)};
@@ -1857,6 +2080,8 @@ int main(int argc, char** argv) {
     st.dynamicOverlay = !devNoDynamicOverlay;
     st.statePath = statePathOverride;
     st.disableState = devNoState;
+    st.selStructure = devStructKw;
+    st.selFunction = devFuncKw;
     for (int idx : preHidden) st.hiddenNodes.insert(idx);
     // 交互模式才恢复上次状态；显式给了 --state-file 时各模式都读（便于脚本化验证）
     const bool forceState = !statePathOverride.empty();
@@ -1929,8 +2154,10 @@ int main(int argc, char** argv) {
             // 进程内检索自检（与内核 CLI `search` 对拍用）
             std::snprintf(st.searchBuf, sizeof(st.searchBuf), "%s", shotSearch.c_str());
             runSearch(st);
-            std::printf("search mode=%s count=%d\n", st.resultMode.c_str(),
-                        static_cast<int>(st.results.size()));
+            std::printf("search mode=%s count=%d query=%s rules=%s,%s\n", st.resultMode.c_str(),
+                        static_cast<int>(st.results.size()), composeSearchQuery(st).c_str(),
+                        st.selStructure.empty() ? "-" : st.selStructure.c_str(),
+                        st.selFunction.empty() ? "-" : st.selFunction.c_str());
             for (int i = 0; i < static_cast<int>(st.results.size()) && i < 3; i++) {
                 std::printf("  [%d] %s score=%s %s\n", i, st.results[i].name.c_str(),
                             st.results[i].scoreText.c_str(), st.results[i].relPath.c_str());

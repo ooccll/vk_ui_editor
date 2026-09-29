@@ -41,6 +41,10 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   - **关键词搜索**：先按精灵名（`searchPrefabsBySpriteName`）命中即用，否则退回文本打分
     （`searchPrefabs`，上限 50）——分派口径同原版 `_search_worker`
   - **相似度搜索**：「按当前找相似」以当前已加载的 prefab 为模板（`findSimilarPrefabs`）
+  - **结构 / 功能关键词**（两个单选下拉，对应原版的两个弹窗单选按钮，含「无」）：取值会
+    拼进查询串（`_compose_search_query`），并作为**过滤规则**（`STRUCTURE_FILTER_RULES` /
+    `FUNCTION_FILTER_RULES` + `_item_matches_keyword_filters`）在文本/相似模式下再筛一遍；
+    精灵名命中与目录浏览**不套用**过滤（同原版 `apply_keyword_filter` 口径）
   - 选中某行**即加载并渲染**该 prefab；精灵名命中时按 `node_name` 自动选中被命中节点
 - 左侧下方：**动态 Widget 列表**（对应原版 `gui.py` 的 `_dynamic_widget_tree`，仅在
   勾选「Lua 动态」且实际解析到动态控件时出现，同原版的 pack/pack_forget）。列为
@@ -129,7 +133,8 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 | `--prefab-root <dir>` | prefab 根目录（默认 `G:/HD/.../assets/Prefab`） |
 | `--index <path>` | 搜索索引（`prefab_search_index.json`）。默认依次探测：环境变量 `PREFAB_SEARCH_INDEX` → exe 同级 → `../../../prefab_preview/`（原版索引位置） |
 | `--open <prefab>` | 启动后自动选中并渲染该 prefab |
-| `--search <q>` | 启动即执行一次关键词搜索（进程内直连内核，输出 `mode`/`count`/前 3 条，可与 CLI `search` 对拍） |
+| `--search <q>` | 启动即执行一次关键词搜索（进程内直连内核，输出 `mode`/`count`/前 3 条，可与 CLI `search` 对拍）。取值支持 `@文件` 从 UTF-8 文件读入（中文参数经 argv 会被 ANSI 代码页破坏） |
+| `--struct-kw <v>` / `--func-kw <v>` | 预置结构/功能关键词（同样支持 `@文件`） |
 | `--find-similar` | 以当前 prefab 为模板执行一次相似度搜索（配合 `--selftest`/`--open` 使用） |
 | `--export-slices` | 自检时同步触发一次切图导出并等到完成（验证 `out/slice/` 产物，可与 CLI `export` 对拍） |
 | `--export-node <idx>` | 自检时按 `itemIndex` 定位节点并导出节点 PNG（raw） |
@@ -203,9 +208,7 @@ build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --key down
 
 尚未实现（对照 `gui.py` 的完整交互面）：截图搜图（OCR + 结构 + 文本分，内核 `imsearch` 已具备，
 按要求暂不接界面）、文件拖放与系统剪贴板取图、
-结构/功能关键词下拉与过滤规则（原版 `STRUCTURE/FUNCTION_FILTER_RULES`，C++ 侧尚未移植选项表）、
 原版未暴露的渲染开关中内核**尚未移植**的几项（`chk_wireframe` / `chk_names` /
-`chk_hide_dynamic_border`→已暴露 / `chk_auto_zoom_small_widgets`：内核 `slice_exporter` 对前两项
-显式报「未移植」，不静默降级）。
+`chk_auto_zoom_small_widgets`：内核 `slice_exporter` 对前两项显式报「未移植」，不静默降级）。
 深色配色取自 `gui.py` 的 ttk clam 配置（`#1e1e24` 底 / `#1a1a22` 面板 / `#d4dce8` 字 /
 `#2a6496` 强调，见 `main.cpp` 顶部 `palette`）。

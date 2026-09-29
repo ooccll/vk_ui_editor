@@ -602,3 +602,26 @@ python tests/engine_baseline.py ^
   - `--shot --state-file <正常状态>` → `current=PanelBag`（确实恢复并渲染）；
   - 把 `last_prefab` 改成不存在的路径 → `current=-`（跳过恢复并记日志）；
   - `--shot` 输出新增 `current=<prefab 名>` 便于核对；内核哨兵 md5 未变。
+
+### 11.23 阶段 4：结构/功能关键词过滤（2026-09-29）
+
+- **内核新增一个小出口**：`pr::itemMatchesEffectiveTag(item, tag)`（对应
+  `search_index.item_matches_effective_tag`）——侧向标签（left_side/right_side）走已有的
+  `scoreSideTagMatch` 结构性判定，其余直接查 `tags`。仅新增函数，不改既有路径：
+  哨兵 md5 未变，`python tests/search_parity.py --skip-analyze` 全量 0 失败。
+- **GUI**：新增两个单选下拉「结构：…」「功能：…」（含「无」），移植
+  `search_index.STRUCTURE/FUNCTION_KEYWORD_OPTIONS`（17+8 项，value/label 两列）与
+  `gui.py.STRUCTURE/FUNCTION_FILTER_RULES` + `_item_matches_keyword_filters`（规则间「与」，
+  规则内 types/tags/tokens「或」）与 `_compose_search_query`（关键词值拼进查询串）。
+  过滤只在**文本/相似**模式生效（精灵名命中、目录浏览不套用，同原版
+  `apply_keyword_filter = mode != directory and not is_sprite_name_search`）。
+  关键词值不在规则表时**明确报错**（不静默降级）。
+- 顺带按原版修正两处排序口径：`_result_type_priority` 改为「先 `prefab_kind`/`type`，再看名字
+  panel/widget 前缀」；展示排序改用 `score_float` 优先（缺省回落 `score`）。
+- 新增对拍脚本 `tests/gui_kwfilter_parity.py`（已登记进 `tests/README.md`）：Python 侧用
+  `search_index` + 独立复算的规则表算出「应有结果」，与 GUI 自检输出逐例比对 mode/条数/前 3 条。
+  **8 个用例 0 失败**（单一关键词、结构+功能组合、精灵名模式不套过滤、无过滤、中文关键词）。
+- Windows 细节：**argv 按 ANSI 代码页解释**，中文参数（含 `@文件` 的路径本身）会乱码；
+  故 GUI 的 `--search` / `--struct-kw` / `--func-kw` 支持 `@文件` 从 UTF-8 文件读入，
+  对拍脚本把取值写到 ASCII 路径 `C:/tmp/prefab_gui_kwfilter/` 再传入。
+- 未做：原版截图搜图相关的关键词联动（`_on_keyword_selection_changed` 在有截图时重跑图搜）。

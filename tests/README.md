@@ -286,3 +286,20 @@ python tests/fontinfo_parity.py --exe prefab_preview_c++.exe ^
 比较 C++ `fontinfo` 与 Python `slice_exporter._collect_font_info`。
 `localizedName`/`displayName`/`family` 允许「乱码等价」（参考实现的 PowerShell 输出编码
 随控制台代码页漂移，见 `doc/STAGE2_slice_exporter.md` 第 4.1 节），该情况会**计数上报**。
+
+## gui_kwfilter_parity.py — 阶段 4 GUI 结构/功能关键词过滤对拍
+
+```cmd
+python tests/gui_kwfilter_parity.py
+```
+
+比较 **ImGui 前端**（`gui_imgui/build/prefab_gui_imgui.exe --selftest --search/--struct-kw/--func-kw`）
+与 Python 侧独立复算的「应有结果」：口径取自 `gui.py` 的
+`STRUCTURE_FILTER_RULES` / `FUNCTION_FILTER_RULES` / `_item_matches_keyword_filters` /
+`_compose_search_query` / `_result_type_priority`，检索用 `search_index.search_prefabs`
+（`search_prefabs_by_sprite_name` 命中即不套过滤）。覆盖 8 个用例（单一/组合关键词、精灵名模式、
+无过滤），逐例比对 `mode`、条数与前 3 条名称。
+
+注：Windows 下命令行 argv 按 ANSI 代码页解释，**中文参数会乱码**，因此脚本把中文取值写入
+`C:/tmp/prefab_gui_kwfilter/` 下的 UTF-8 文件并以 `@文件` 形式传入（GUI 支持 `@file` 读参数；
+临时目录刻意用 ASCII 路径，因为 `@` 后面的路径本身也走 argv）。

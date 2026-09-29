@@ -21,6 +21,10 @@ std::vector<std::string> tokenizeText(const std::string& text);
 // 对应 search_index._query_terms 的 tag_terms（命中别名的标签集合；顺序不保证）
 std::vector<std::string> queryTagTerms(const std::string& query);
 
+// 对应 search_index.item_matches_effective_tag：侧向结构标签（left_side/right_side）
+// 走结构性判定，其余标签直接查 item["tags"]。供 GUI 的关键词过滤复用。
+bool itemMatchesEffectiveTag(const ordered_json& item, const std::string& tag);
+
 // 对应 search_index._score_query_against_item（返回 score 与诊断理由）
 std::pair<int, std::vector<std::string>> scoreQueryAgainstItemResult(const std::string& query,
                                                                      const ordered_json& item);

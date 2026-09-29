@@ -907,6 +907,17 @@ std::pair<int, std::vector<std::string>> scoreSimilarity(const ordered_json& tar
 
 // ---------------------------------------------------------------- 公开接口
 
+// 对应 search_index.item_matches_effective_tag：侧向标签走结构性判定，其余直接查 tags
+bool itemMatchesEffectiveTag(const ordered_json& item, const std::string& tag) {
+    if (sideOfTag(tag) != 0) return scoreSideTagMatch(tag, item).matched;
+    const ordered_json& tags = pr::member(item, "tags");
+    if (!tags.is_array()) return false;
+    for (const ordered_json& t : tags) {
+        if (t.is_string() && t.get<std::string>() == tag) return true;
+    }
+    return false;
+}
+
 std::string asciiLower(const std::string& s) {
     std::string out = s;
     for (char& c : out) {
