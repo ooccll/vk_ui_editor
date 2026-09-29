@@ -542,3 +542,23 @@ python tests/engine_baseline.py ^
     （容差 0.05 像素，实测 mismatch 0）；文档中心 (800,450) 命中 `WidgetAchievementMapScreen`；
   - 渲染逐字节对拍仍相同（`99c2d794e7439670fcdd81f7972bc2aa`）；内核哨兵 md5 未变。
 - 未做：动态控件的悬停框用实线（ImDrawList 无虚线 API；原版为虚线），其余同原版。
+
+### 11.20 ImGui 前端：键盘快捷键（2026-09-29）
+
+- `Ctrl+C`（对应 `gui.py` 的 `_copy_selected_result_filename` / `_copy_hierarchy_selected_node` /
+  `_copy_selected_preview_node_from_main`，按焦点面板分派）：
+  结果/动态控件列表有焦点 → 优先复制选中的动态控件名，否则复制选中结果的 **prefab 文件名去扩展名**；
+  画布/节点树有焦点 → 复制选中节点名（无节点时退回动态控件名）。
+  焦点面板由各子窗口的 `IsWindowFocused()` 每帧记录；`io.WantTextInput` 时不抢按键。
+- `↑`/`↓`（对应 `_on_main_search_result_key` / `_on_result_tree_arrow_key` →`_move_search_result_selection`）：
+  移动结果选择并立即加载渲染；**到边界停住不循环**（`max(0, min(len-1, cur+step))`），
+  移动后把该行滚动到视野中间。
+- 新增脚本化验证入口：`--focus <1|2|3>`（强制焦点面板）+ `--key <ctrl+c|up|down>`（最后一帧注入
+  一次按键），结束后打印焦点、选中行与**剪贴板内容**（`GetClipboardText` 真读系统剪贴板）。
+- 验证：
+  - `--search bag --key down` → `selResult=1`；`--key up`（已在 0）→ `selResult=0`（边界不循环）；
+  - `--search bag --focus 1 --key ctrl+c` → `clipboard=PanelHalfBag`（结果文件名去扩展名）；
+  - `--open .../Public/PanelLeftBag.prefab --focus 3 --key ctrl+c` → `clipboard=WidgetAnchorTips`
+    （画布中心命中节点名）；
+  - 内核哨兵 md5 未变。
+- 未做：`Ctrl+V` 粘贴截图（截图搜图整体未做）、主窗口之外的全局热键。

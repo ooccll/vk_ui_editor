@@ -76,6 +76,15 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 `render --lua` / `dynamic` 一致），渲染结果与 CLI **逐字节一致**（见下方对拍示例）。
 未勾选时不做注入，动态控件列表隐藏。
 
+**快捷键**（对应 `gui.py._bind_shortcuts`；焦点所在面板决定 Ctrl+C 的内容）：
+
+| 按键 | 行为 |
+|---|---|
+| `Ctrl+C` | 结果/动态控件列表有焦点：优先复制选中的**动态控件名**，否则复制选中结果的 **prefab 文件名（去扩展名）**；画布或节点树有焦点：复制**选中节点名**（无节点时退回动态控件名） |
+| `↑` / `↓` | 在结果列表中上下移动选择并立即加载渲染（到边界停住，不循环） |
+
+在输入框内打字时快捷键让位给文本输入。
+
 命中顺序与参考实现同口径：优先可绘制组件（sprite → 文本 → 容器），其次越晚绘制越靠上，
 再按面积小者优先。
 
@@ -105,6 +114,8 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 | `--copy-node <idx>` | 自检时按 `itemIndex` 定位节点并执行「复制节点到 Cocos 桥接」 |
 | `--lua` | 启动即勾选「Lua 动态」（注入动态子控件；`--selftest` 输出会带 `dynamic=<N>`） |
 | `--dump-rgba <file>` | 自检时把渲染结果按原始 RGBA 落盘，供与 CLI `render --dump-rgba` 逐字节对拍 |
+| `--focus <n>` | （配合 `--shot`）强制快捷键的焦点面板：1=结果列表 2=画布 3=节点树 |
+| `--key <k>` | （配合 `--shot`）最后一帧注入一次按键：`ctrl+c` / `up` / `down`；结束后打印焦点、选中行与**剪贴板内容** |
 | `--selftest <prefab> [--selftest-out <file>]` | 无界面自检：进程内渲染 + 骨架树，打印结果后退出 |
 | `--shot <png> [--shot-frames N]` | 跑 N 帧后把**后备缓冲读回写成 PNG**（不依赖外部截屏），用于出图核对 |
 | `--hide <itemIndex>`（可重复） | 预置隐藏节点，便于脚本化验证可见性开关 |
@@ -132,6 +143,12 @@ build\prefab_gui_imgui.exe --selftest "G:/.../Achievement/PanelAchievementConten
 :: → selftest ok=1 ... dynamic=13
 prefab_preview_c++.exe render "G:/.../Achievement/PanelAchievementContent.prefab" --lua --text-backend freetype --out cli.png --dump-rgba cli.rgba
 :: → 两个 .rgba 的 md5 相同
+
+:: 快捷键（脚本化：注入按键后打印剪贴板内容）
+build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --focus 1 --key ctrl+c
+:: → shortcut key=ctrl+c focus=1 selResult=0 clipboard=PanelHalfBag
+build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --key down
+:: → shortcut key=down focus=0 selResult=1
 ```
 
 ## 与原版（gui.py）的差异
@@ -157,7 +174,7 @@ prefab_preview_c++.exe render "G:/.../Achievement/PanelAchievementContent.prefab
 尚未实现（对照 `gui.py` 的完整交互面）：截图搜图（OCR + 结构 + 文本分，内核 `imsearch` 已具备，
 按要求暂不接界面）、文件拖放与系统剪贴板取图、
 结构/功能关键词下拉与过滤规则（原版 `STRUCTURE/FUNCTION_FILTER_RULES`，C++ 侧尚未移植选项表）、
-结果列表/节点树的键盘快捷键（Ctrl+C 等）、GUI 状态持久化、
+GUI 状态持久化、
 原版未暴露的渲染开关中内核**尚未移植**的几项（`chk_wireframe` / `chk_names` /
 `chk_hide_dynamic_border` / `chk_auto_zoom_small_widgets`：内核 `slice_exporter` 对前两项
 显式报「未移植」，不静默降级）。

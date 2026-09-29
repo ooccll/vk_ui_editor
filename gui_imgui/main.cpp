@@ -170,6 +170,10 @@ struct AppState {
     std::vector<int> dynHoverCands;
     int dynHoverIdx = 0;
 
+    // 快捷键：焦点面板（0=无 1=结果列表 2=画布 3=节点树）与结果列表滚动请求
+    int focusPanel = 0;
+    bool scrollResults = false;
+
     // 当前渲染结果
     bool hasImage = false;
     ID3D11Texture2D* tex = nullptr;
@@ -1214,6 +1218,84 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     ImGui::PopID();
 }
 
+// ---- 快捷键（对应 gui.py._bind_shortcuts / _move_search_result_selection）----
+// 结果行的「复制文件名」口径同 _copy_selected_result_filename：prefab 文件名去掉扩展名
+std::string resultCopyName(const AppState& st) {
+    if (st.selResult < 0 || st.selResult >= static_cast<int>(st.results.size())) return "";
+    const ResultRow& r = st.results[st.selResult];
+    const std::string filename =
+        r.path.empty() ? r.name : std::filesystem::path(u8path(r.path)).filename().u8string();
+    return std::filesystem::path(u8path(filename)).stem().u8string();
+}
+
+void copySelected(AppState& st) {
+    // 结果/动态控件列表：动态控件名优先，其次结果文件名
+    if (st.focusPanel == 1) {
+        if (st.selDyn >= 0 && st.selDyn < static_cast<int>(st.dynRows.size())) {
+            const std::string n = st.dynRows[st.selDyn].name;
+            ImGui::SetClipboardText(n.c_str());
+            st.status = "已复制动态 Widget 名称: " + n;
+            logLine(st, st.status);
+            return;
+        }
+        const std::string n = resultCopyName(st);
+        if (n.empty()) return;
+        ImGui::SetClipboardText(n.c_str());
+        st.status = "已复制文件名";
+        st.resultInfo = "已复制到剪贴板：" + n;
+        logLine(st, "[Clipboard] copied prefab filename: " + n);
+        return;
+    }
+    // 画布 / 节点树：优先选中节点，其次选中动态控件
+    if (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
+        const std::string n = st.hits[st.selHit].name;
+        ImGui::SetClipboardText(n.c_str());
+        st.status = "已复制节点名称: " + n;
+        logLine(st, "[Clipboard] copied node name: " + n);
+        return;
+    }
+    if (st.selDyn >= 0 && st.selDyn < static_cast<int>(st.dynRows.size())) {
+        const std::string n = st.dynRows[st.selDyn].name;
+        ImGui::SetClipboardText(n.c_str());
+        st.status = "已复制动态 Widget 名称: " + n;
+        logLine(st, st.status);
+    }
+}
+
+// 上下键移动结果选择（不循环，到边界即停；同 _move_search_result_selection 的 clamp）
+void moveResultSelection(AppState& st, int step) {
+    const int n = static_cast<int>(st.results.size());
+    if (n <= 0) return;
+    int cur = st.selResult;
+    if (cur < 0 || cur >= n) cur = (step >= 0) ? -1 : n;
+    const int next = std::max(0, std::min(n - 1, cur + step));
+    if (next == st.selResult) return;
+    selectResult(st, next);
+    st.scrollResults = true;
+}
+
+void handleShortcuts(AppState& st) {
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.WantTextInput) return;   // 正在输入框里打字时不抢按键
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copySelected(st);
+    if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)) moveResultSelection(st, -1);
+    else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)) moveResultSelection(st, +1);
+}
+
+// 开发用：把一次按键注入 ImGui 输入队列（供 --key 脚本化验证快捷键，无界面也能跑）
+void injectShotKey(const std::string& spec) {
+    ImGuiIO& io = ImGui::GetIO();
+    if (spec == "ctrl+c") {
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(ImGuiKey_LeftCtrl, true);
+        io.AddKeyEvent(ImGuiKey_C, true);
+    } else if (spec == "down") {
+        io.AddKeyEvent(ImGuiKey_DownArrow, true);
+    } else if (spec == "up") {
+        io.AddKeyEvent(ImGuiKey_UpArrow, true);
+    }
+}
+
 // ---------------- 主界面 ----------------
 void drawUi(AppState& st, bool& wantQuit) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -1277,6 +1359,7 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列为 Prefab/匹配度/路径/描述）
     ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_Borders);
+    if (ImGui::IsWindowFocused()) st.focusPanel = 1;
     ImGui::TextColored(ImColor(palette::kTextDim), "%s",
                        st.resultInfo.empty() ? "结果列表" : st.resultInfo.c_str());
     // 动态 Widget 面板只在有控件时显示（同原版 pack/pack_forget），预留其高度给结果表
@@ -1307,6 +1390,7 @@ void drawUi(AppState& st, bool& wantQuit) {
             }
             if (ImGui::IsItemHovered() && !r.relShow.empty())
                 ImGui::SetTooltip("%s", r.relShow.c_str());
+            if (st.scrollResults && i == st.selResult) ImGui::SetScrollHereY(0.5f);
             ImGui::TableSetColumnIndex(1);
             ImGui::TextUnformatted(r.scoreText.c_str());
             ImGui::TableSetColumnIndex(2);
@@ -1317,6 +1401,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         }
         ImGui::EndTable();
     }
+    st.scrollResults = false;   // 滚动请求只在被消费的这一帧有效
 
     // 动态 Widget 列表（对应 gui.py 左栏结果列表下方的 _dynamic_widget_tree）
     if (!st.dynRows.empty()) {
@@ -1388,6 +1473,7 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    if (ImGui::IsWindowFocused()) st.focusPanel = 2;
     const ImVec2 canvasPos = ImGui::GetCursorScreenPos();
     const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
     if (canvasSize.x > 1.0f && canvasSize.y > 1.0f) {
@@ -1542,6 +1628,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     // 右：节点树（常驻面板；拖动右移即加宽）
     splitterBar("##splitR", &st.rightW, 200.0f, 900.0f, availH, -1.0f);
     ImGui::BeginChild("##tree", ImVec2(0, availH), ImGuiChildFlags_Borders);
+    if (ImGui::IsWindowFocused()) st.focusPanel = 3;
     ImGui::TextColored(ImColor(palette::kTextDim), "节点树（常驻 · 左侧圆点切换可见性）");
     ImGui::Separator();
     if (st.skeleton.is_object()) {
@@ -1582,6 +1669,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     for (const std::string& line : st.log) ImGui::TextWrapped("%s", line.c_str());
     ImGui::EndChild();
 
+    handleShortcuts(st);   // Ctrl+C / 上下键（焦点面板已在上面各子窗口记录）
     ImGui::End();
     (void)wantQuit;
 }
@@ -1624,6 +1712,8 @@ int main(int argc, char** argv) {
     bool devExportSlices = false;
     bool devLua = false;
     std::string devDumpRgba;
+    std::string devKey;
+    int devFocus = -1;
     int devExportNodeIdx = -1;
     int devCopyNodeIdx = -1;
     int shotFrames = 3;
@@ -1638,6 +1728,8 @@ int main(int argc, char** argv) {
         else if (a == "--export-slices") devExportSlices = true;
         else if (a == "--lua") devLua = true;
         else if (a == "--dump-rgba" && i + 1 < argc) devDumpRgba = argv[++i];
+        else if (a == "--key" && i + 1 < argc) devKey = argv[++i];
+        else if (a == "--focus" && i + 1 < argc) devFocus = std::atoi(argv[++i]);
         else if (a == "--export-node" && i + 1 < argc) devExportNodeIdx = std::atoi(argv[++i]);
         else if (a == "--copy-node" && i + 1 < argc) devCopyNodeIdx = std::atoi(argv[++i]);
         else if (a == "--open" && i + 1 < argc) autoOpen = argv[++i];
@@ -1805,7 +1897,10 @@ int main(int argc, char** argv) {
             runFindSimilar(st);
             if (!st.results.empty()) selectResult(st, 0);
         }
+        // 开发用：脚本化验证快捷键时，强制焦点面板并在最后一帧注入一次按键
+        if (devFocus >= 0) st.focusPanel = devFocus;
         for (int frame = 0; frame < shotFrames; frame++) {
+            if (frame == shotFrames - 1 && !devKey.empty()) injectShotKey(devKey);
             ImGui_ImplDX11_NewFrame();
             ImGui_ImplWin32_NewFrame();
             ImGui::NewFrame();
@@ -1850,6 +1945,13 @@ int main(int argc, char** argv) {
                 staging->Release();
             }
             back->Release();
+        }
+        if (!devKey.empty()) {
+            // 快捷键验证出口：打印焦点面板/选中行/剪贴板内容（GetClipboardText 直接读系统剪贴板）
+            const char* clip = ImGui::GetClipboardText();
+            std::printf("shortcut key=%s focus=%d selResult=%d clipboard=%s\n", devKey.c_str(),
+                        st.focusPanel, st.selResult, clip == nullptr ? "" : clip);
+            std::fflush(stdout);
         }
         ImGui_ImplDX11_Shutdown();
         ImGui_ImplWin32_Shutdown();
