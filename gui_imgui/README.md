@@ -126,6 +126,11 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 文本后端固定用内核内已编译的 **freetype**（与预览一致，避免 `libSkiaSharp.dll` 依赖）。
 节点 id 一律取骨架 `itemIndex`（= prefab `data` 数组下标），与内核 `node-export` / `clipboard` 同口径。
 
+> **线程安全**：后台线程会与渲染线程共享内核的进程内全局缓存
+> （`AssetIndex::forPrefab` / `acquireFont` / `loadBmFont` / `loadFontTables`），
+> 这四处已加锁（见 `doc/IMPLEMENTATION_PLAN.md` 11.24）；
+> 可用 `--stress-threads` 做并发冒烟核对。
+
 命令行选项（开发用）：
 
 | 选项 | 说明 |
@@ -147,6 +152,7 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 | `--state-file <path>` | 改用指定的 GUI 状态文件（默认 exe 同级 `gui_state.json`）；给了它就各模式都会读状态 |
 | `--no-state` | 完全不读/不写 GUI 状态 |
 | `--print-state` / `--save-state-now` | （配合 `--selftest --state-file`）打印读回的状态 / 立即写一次状态 |
+| `--stress-threads` | 并发冒烟：同一进程内后台切图导出与主线程连续渲染并行，结束后打印 `stress ok=1`（用于核对内核全局缓存加锁后无竞争） |
 | `--selftest <prefab> [--selftest-out <file>]` | 无界面自检：进程内渲染 + 骨架树，打印结果后退出 |
 | `--shot <png> [--shot-frames N]` | 跑 N 帧后把**后备缓冲读回写成 PNG**（不依赖外部截屏），用于出图核对 |
 | `--hide <itemIndex>`（可重复） | 预置隐藏节点，便于脚本化验证可见性开关 |

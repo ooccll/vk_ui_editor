@@ -1992,6 +1992,7 @@ int main(int argc, char** argv) {
     bool devNoState = false;
     bool devPrintState = false;
     bool devSaveStateNow = false;
+    bool devStressThreads = false;
     std::string devStructKw;
     std::string devFuncKw;
     int devExportNodeIdx = -1;
@@ -2003,6 +2004,7 @@ int main(int argc, char** argv) {
         else if (a == "--selftest-out" && i + 1 < argc) selftestOut = argv[++i];
         else if (a == "--print-state") devPrintState = true;
         else if (a == "--save-state-now") devSaveStateNow = true;
+        else if (a == "--stress-threads") devStressThreads = true;
         else if (a == "--prefab-root" && i + 1 < argc) rootOverride = argv[++i];
         else if (a == "--index" && i + 1 < argc) indexOverride = argv[++i];
         else if (a == "--search" && i + 1 < argc) shotSearch = argv[++i];
@@ -2193,6 +2195,23 @@ int main(int argc, char** argv) {
                 if (!sliceExportState().running.load()) break;
                 Sleep(10);
             }
+        }
+        if (devStressThreads) {
+            // 并发冒烟：后台切图导出（会走 AssetIndex/字体等进程内缓存）与主线程连续渲染并行。
+            // 加锁前该组合会在静态 map 上竞争；这里只做「跑得完且结果一致」的冒烟核对。
+            startSliceExport(st);
+            for (int i = 0; i < 3; i++) {
+                renderPrefab(st, selftestPrefab);
+                Sleep(5);
+            }
+            for (int i = 0; i < 12000; i++) {
+                pollSliceExport(st);
+                if (!sliceExportState().running.load()) break;
+                Sleep(10);
+            }
+            renderPrefab(st, selftestPrefab);
+            std::printf("stress ok=%d rendered=%dx%d slice_running=%d\n", st.hasImage ? 1 : 0,
+                        st.imgW, st.imgH, sliceExportState().running.load() ? 1 : 0);
         }
         for (const std::string& l : st.log) std::printf("  %s\n", l.c_str());
         ImGui_ImplDX11_Shutdown();

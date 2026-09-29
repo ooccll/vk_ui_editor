@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <mutex>
 
 namespace pr {
 
@@ -244,6 +245,9 @@ void AssetIndex::build(const ProjectPaths& paths) {
 
 const AssetIndex& AssetIndex::forPrefab(const std::string& prefabPath) {
     static std::map<std::string, std::unique_ptr<AssetIndex>> cache;
+    // 进程内全局缓存：GUI 的后台线程（切图导出）与渲染线程可能并发调用，必须加锁
+    static std::mutex cacheMutex;
+    const std::lock_guard<std::mutex> lock(cacheMutex);
     const ProjectPaths paths = detectProjectPaths(prefabPath);
     const std::string key = toLower(withSlashes(paths.projectRoot)) + "|"
                           + toLower(withSlashes(paths.atlasRoot));

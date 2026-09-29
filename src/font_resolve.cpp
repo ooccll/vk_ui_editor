@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <mutex>
 
 namespace pr {
 
@@ -157,6 +158,9 @@ std::string textComponentFontFile(const ordered_json& data, const AssetIndex& in
 
 const FontHandle& acquireFont(const std::string& resolvedPath) {
     static std::map<std::string, FontHandle> cache;
+    // 进程内全局缓存：GUI 的后台线程（切图导出含文本）与渲染线程可能并发调用，必须加锁
+    static std::mutex cacheMutex;
+    const std::lock_guard<std::mutex> lock(cacheMutex);
     auto cached = cache.find(resolvedPath);
     if (cached != cache.end()) return cached->second;
 

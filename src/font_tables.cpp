@@ -3,6 +3,7 @@
 #include "unicode_tables.h"
 
 #include <cstring>
+#include <mutex>
 
 namespace pr {
 
@@ -251,6 +252,9 @@ double roundHalfUp2(double value) {
 
 const FontTables* loadFontTables(const std::string& filePath) {
     static std::map<std::string, std::unique_ptr<FontTables>> cache;
+    // 进程内全局缓存：GUI 后台线程与渲染线程可能并发调用，必须加锁（map 结点地址稳定）
+    static std::mutex cacheMutex;
+    const std::lock_guard<std::mutex> lock(cacheMutex);
     auto cached = cache.find(filePath);
     if (cached != cache.end()) return cached->second.get();
 

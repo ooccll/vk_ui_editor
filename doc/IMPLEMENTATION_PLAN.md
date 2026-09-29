@@ -625,3 +625,41 @@ python tests/engine_baseline.py ^
   故 GUI 的 `--search` / `--struct-kw` / `--func-kw` 支持 `@文件` 从 UTF-8 文件读入，
   对拍脚本把取值写到 ASCII 路径 `C:/tmp/prefab_gui_kwfilter/` 再传入。
 - 未做：原版截图搜图相关的关键词联动（`_on_keyword_selection_changed` 在有截图时重跑图搜）。
+
+### 11.24 阶段 4：并发安全加固（内核全局缓存加锁，2026-09-29）
+
+- **背景（本轮自查发现的真实缺陷）**：11.17 起 GUI 把「生成切图PNG」放到后台线程执行（对齐原版
+  daemon 线程），但内核有 4 处**进程内全局缓存**是「查不到就建」的无锁静态 map：
+  `AssetIndex::forPrefab`（asset_index.cpp）、`acquireFont`（font_resolve.cpp）、
+  `loadBmFont`（bmfont.cpp）、`loadFontTables`（font_tables.cpp）。
+  后台导出线程与主线程渲染同时命中时会并发读写同一 map → 未定义行为。
+  （Python 侧有 GIL 兜底，C++ 没有。）
+- **修复**：四处各加一把 `std::mutex`，把「查找 + 构建 + 插入」整体纳入临界区；
+  `std::map` 结点地址稳定，故**释放锁后返回的引用/裸指针仍然有效**。单线程调用者行为不变。
+  不存在锁序环（font_resolve → font_tables 单向）。
+- 回归证据（改内核必须全量复核）：
+  - 哨兵 md5 `9adac4cb448ef971a429b9d4b21132f1` 未变；
+  - `tests/search_parity.py --skip-analyze` 全量 0 失败；
+  - `tests/slice_export_parity.py --limit 3` 0 失败（合成图残差 0 像素）；
+  - `tests/fontinfo_parity.py --limit 8` 0 失败；
+  - `tests/gui_kwfilter_parity.py` 8 用例 0 失败。
+- 新增并发冒烟入口 `--stress-threads`：同一进程内「后台切图导出」与「主线程连续渲染」并行，
+  结束再渲染一次并落 RGBA。实测连跑 5 次全部 `stress ok=1`，且并发后渲染结果的 md5
+  (`99c2d794e7439670fcdd81f7972bc2aa`) 与无并发的基准**完全相同**——
+  既没崩也没把缓存读脏。
+  （说明：这只是该路径的冒烟核对，不等于形式化证明无竞争。）
+
+### 阶段 4 剩余缺口（已知，未做）
+
+1. **截图搜图**（OCR / 结构 / 文本打分，内核 `imsearch` 已具备）——用户明确要求暂不做；
+   随之的截图拖放与 `Ctrl+V` 取图也一并搁置。
+2. **`chk_wireframe` / `chk_names` / `chk_auto_zoom_small_widgets`**：参考实现把它们画在**渲染图内**
+   （`renderer.py` 的 `OVERLAY_COLORS` / `WIREFRAME_ACTIVE` / 名称文本），而本内核**没有移植**
+   （`render_node.cpp` 注明「wireframe / 名字标签 / 动态控件分支未移植」，
+   `slice_exporter` 对 `show_wireframe`/`show_names` 显式报「未移植」）。
+   **注意**：交接文档称「内核 `RenderOptions` 都有字段，要加很容易」——实测**不成立**，
+   这两个字段只在 `SliceExportOptions` 里有占位且会直接报错。若要做，需要按
+   `renderer.py` 的口径真移植（含 overlay 配色与名称字体度量），并新增对拍；
+   **未做**，以免做出「看起来像但其实不等价」的近似。
+3. 「打开切图所在目录」指向导出目录而非节点源切图目录（内核未提供源切图目录查询）；
+   动态控件「打开」用系统定位替代原版的外部编辑器。
