@@ -13,6 +13,7 @@
 #include "layout_world.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -22,6 +23,7 @@
 #include <fstream>
 #include <set>
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 
 #ifdef _WIN32
@@ -2069,23 +2071,83 @@ bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
     std::sort(prefabFiles.begin(), prefabFiles.end(),
               [](const fs::path& a, const fs::path& b) { return nativeString(a) < nativeString(b); });
 
+    const auto tAlias0 = std::chrono::steady_clock::now();
     const auto spriteAliases = buildSpriteAliasesByUuid(root);
+    const auto tAlias1 = std::chrono::steady_clock::now();
     const auto tabDescs = loadTabDescriptions(root);
+    const auto tTab1 = std::chrono::steady_clock::now();
+    if (std::getenv("PBIX_PROFILE") != nullptr) {
+        std::fprintf(stderr, "[profile] sprite_aliases=%.3fs tab_desc=%.3fs uuids=%d tabkeys=%d\n",
+                     std::chrono::duration<double>(tAlias1 - tAlias0).count(),
+                     std::chrono::duration<double>(tTab1 - tAlias1).count(),
+                     static_cast<int>(spriteAliases.size()), static_cast<int>(tabDescs.size()));
+    }
 
     ordered_json items = ordered_json::array();
     ordered_json failed = ordered_json::array();
-    for (const fs::path& prefabPath : prefabFiles) {
-        try {
-            PrefabTree tree;
-            std::string perr;
-            if (!loadPrefabTree(prefabPath, tree, perr)) throw std::runtime_error(perr);
-            items.push_back(analyzePrefab(tree, prefabPath, root, spriteAliases, tabDescs));
-        } catch (const std::exception& e) {
-            ordered_json f = ordered_json::object();
-            f["path"] = prefabPath.u8string();
-            f["error"] = e.what();
-            if (failed.size() < 100) failed.push_back(std::move(f));
+    // 逐文件分析彼此独立（别名表/Tab 表只读，字体缓存自带互斥），按文件按下标并行，
+    // 再按下标顺序回收结果，输出与串行完全一致。
+    const size_t fileCount = prefabFiles.size();
+    unsigned jobs = std::max(1u, std::thread::hardware_concurrency());
+    if (const char* env = std::getenv("PBIX_JOBS")) {
+        const int v = std::atoi(env);
+        if (v > 0) jobs = static_cast<unsigned>(v);
+    }
+    jobs = std::min<unsigned>(jobs, 16);
+    if (fileCount == 0) jobs = 1;
+
+    if (jobs > 1) {
+        std::vector<ordered_json> slots(fileCount);
+        std::vector<std::string> errors(fileCount);
+        std::atomic<size_t> cursor{0};
+        auto worker = [&]() {
+            for (;;) {
+                const size_t i = cursor.fetch_add(1);
+                if (i >= fileCount) break;
+                try {
+                    PrefabTree tree;
+                    std::string perr;
+                    if (!loadPrefabTree(prefabFiles[i], tree, perr)) throw std::runtime_error(perr);
+                    slots[i] = analyzePrefab(tree, prefabFiles[i], root, spriteAliases, tabDescs);
+                } catch (const std::exception& e) {
+                    errors[i] = e.what();
+                }
+            }
+        };
+        std::vector<std::thread> pool;
+        pool.reserve(jobs);
+        for (unsigned t = 0; t < jobs; t++) pool.emplace_back(worker);
+        for (std::thread& th : pool) th.join();
+        for (size_t i = 0; i < fileCount; i++) {
+            if (errors[i].empty()) {
+                items.push_back(std::move(slots[i]));
+            } else {
+                ordered_json f = ordered_json::object();
+                f["path"] = prefabFiles[i].u8string();
+                f["error"] = errors[i];
+                if (failed.size() < 100) failed.push_back(std::move(f));
+            }
         }
+    } else {
+        for (const fs::path& prefabPath : prefabFiles) {
+            try {
+                PrefabTree tree;
+                std::string perr;
+                if (!loadPrefabTree(prefabPath, tree, perr)) throw std::runtime_error(perr);
+                items.push_back(analyzePrefab(tree, prefabPath, root, spriteAliases, tabDescs));
+            } catch (const std::exception& e) {
+                ordered_json f = ordered_json::object();
+                f["path"] = prefabPath.u8string();
+                f["error"] = e.what();
+                if (failed.size() < 100) failed.push_back(std::move(f));
+            }
+        }
+    }
+    if (std::getenv("PBIX_PROFILE") != nullptr) {
+        std::fprintf(stderr, "[profile] analyze=%d files in %.3fs (jobs=%u)\n",
+                     static_cast<int>(fileCount),
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - tTab1).count(),
+                     jobs);
     }
 
     out = ordered_json::object();
