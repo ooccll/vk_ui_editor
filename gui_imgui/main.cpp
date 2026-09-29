@@ -14,6 +14,7 @@
 #include "pipeline.h"
 #include "prefab_tree.h"
 #include "render_node.h"
+#include "search_index.h"
 #include "slice_exporter.h"
 #include "slice_manifest.h"
 
@@ -22,13 +23,16 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 // imgui_impl_win32.h 把该声明放在 #if 0 里（避免拖入 <windows.h>），按官方指引在此前置声明
@@ -96,12 +100,44 @@ void cleanupRenderTarget() {
 }
 
 // ---------------- 应用状态 ----------------
+// 结果列表行（目录浏览 / 关键词 / 精灵名 / 相似度 共用同一模型，对应 gui.py 的
+// _search_results；列口径同原版：Prefab / 匹配度 / 路径 / 描述）
+struct ResultRow {
+    std::string name;         // 列 Prefab
+    std::string scoreText;    // 列 匹配度
+    std::string relPath;      // rel_path（列 路径 显示用）
+    std::string relShow;      // rel_path + " | reasons"（悬停提示用）
+    std::string reasons;      // 诊断理由（joined）
+    std::string desc;         // 列 描述（tab_descs 以 " / " 连接）
+    std::string path;         // 绝对路径（选中即加载、渲染）
+    double score = 0.0;       // 排序用
+    int typePriority = 2;     // panel=0 / widget=1 / 其它=2（对应 _result_type_priority）
+    bool isSprite = false;    // 精灵名命中（携带 sprite_matches）
+    std::vector<ordered_json> spriteMatches;
+};
+
 struct AppState {
     std::string prefabRoot = kDefaultPrefabRoot;
     char rootBuf[512];
     char filterBuf[128] = "";
-    std::vector<std::string> rels;      // 相对 prefab 根
-    int selected = -1;
+    char searchBuf[256] = "";
+
+    // 结果列表（左栏主体）
+    std::vector<ResultRow> results;
+    int selResult = -1;
+    std::string resultMode;      // directory / query / sprite / similar
+    std::string resultInfo;      // 左栏标题行
+
+    // 搜索索引（schema v9，进程内直连内核 search_index）
+    std::string indexPath;
+    std::string indexMsg;
+    bool indexLoaded = false;
+    ordered_json index;
+
+    // 当前已加载的 prefab（绝对路径；供保存/导出/「渲染」按钮复用）
+    std::string currentAbs;
+    std::string currentRel;
+    std::string currentName;
 
     // 当前渲染结果
     bool hasImage = false;
@@ -305,14 +341,78 @@ bool isPrefixPath(const std::vector<int>& prefix, const std::vector<int>& full) 
     return true;
 }
 
-// ---------------- prefab 列表 ----------------
+// ---------------- 结果列表 ----------------
+std::string exeDir() {
+    wchar_t buf[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    if (n == 0) return "";
+    return std::filesystem::path(std::wstring(buf, n)).parent_path().u8string();
+}
+
+std::string joinJsonStrings(const ordered_json& arr, const char* sep) {
+    if (!arr.is_array()) return "";
+    std::string out;
+    for (const ordered_json& v : arr) {
+        if (!v.is_string()) continue;
+        if (!out.empty()) out += sep;
+        out += v.get<std::string>();
+    }
+    return out;
+}
+
+int resultTypePriority(const ordered_json& item) {
+    const std::string t = pr::strOr(pr::member(item, "type"), "");
+    if (t == "panel") return 0;
+    if (t == "widget") return 1;
+    return 2;
+}
+
+// 由索引条目构造结果行（对应 gui.py._populate_results 的列口径）
+ResultRow makeResultRow(const ordered_json& item) {
+    ResultRow r;
+    r.name = pr::strOr(pr::member(item, "name"), "(unnamed)");
+    r.path = pr::strOr(pr::member(item, "path"), "");
+    r.relPath = pr::strOr(pr::member(item, "rel_path"), "");
+    r.desc = joinJsonStrings(pr::member(item, "tab_descs"), " / ");
+    r.reasons = joinJsonStrings(pr::member(item, "reasons"), ", ");
+    r.relShow = r.relPath;
+    if (!r.reasons.empty()) r.relShow += " | " + r.reasons;   // 同原版：reasons 附在路径列
+    if (pr::member(item, "score").is_number()) {
+        r.score = pr::numOr(pr::member(item, "score"), 0.0);
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(r.score));
+        r.scoreText = buf;
+    } else {
+        r.scoreText = "-";
+    }
+    r.typePriority = resultTypePriority(item);
+    const ordered_json& sm = pr::member(item, "sprite_matches");
+    if (sm.is_array() && !sm.empty()) {
+        r.isSprite = true;
+        for (const ordered_json& m : sm) r.spriteMatches.push_back(m);
+    }
+    return r;
+}
+
+// 展示排序：-score → 类型优先级 → rel_path（对应 gui.py._prepare_results_for_display）
+void sortResultsForDisplay(std::vector<ResultRow>& rows) {
+    std::stable_sort(rows.begin(), rows.end(), [](const ResultRow& a, const ResultRow& b) {
+        if (a.score != b.score) return a.score > b.score;
+        if (a.typePriority != b.typePriority) return a.typePriority < b.typePriority;
+        return a.relPath < b.relPath;
+    });
+}
+
+// 目录浏览（原版「仅看指定目录」）：按 prefab 根递归扫描，filter 为相对路径子串过滤
 void refreshList(AppState& st) {
-    st.rels.clear();
-    st.selected = -1;
+    st.results.clear();
+    st.selResult = -1;
+    st.resultMode = "directory";
     std::error_code ec;
     const std::filesystem::path root(u8path(st.prefabRoot).wstring());
     if (!std::filesystem::is_directory(root, ec)) {
-        logLine(st, "[错误] 目录不存在：" + st.prefabRoot);
+        st.resultInfo = "目录不存在：" + st.prefabRoot;
+        logLine(st, "[错误] " + st.resultInfo);
         return;
     }
     const std::string filter = st.filterBuf;
@@ -324,20 +424,205 @@ void refreshList(AppState& st) {
         if (p.size() < 7 || p.compare(p.size() - 7, 7, ".prefab") != 0) continue;
         std::string rel = std::filesystem::relative(it->path(), root, ec).u8string();
         if (!filter.empty() && rel.find(filter) == std::string::npos) continue;
-        st.rels.push_back(rel);
+        ResultRow r;
+        r.name = std::filesystem::path(u8path(rel)).stem().u8string();
+        r.relPath = rel;
+        r.relShow = rel;
+        r.scoreText = "-";
+        r.path = it->path().u8string();
+        st.results.push_back(std::move(r));
         if (++shown >= 3000) break;
     }
-    std::sort(st.rels.begin(), st.rels.end());
-    char buf[128];
-    std::snprintf(buf, sizeof(buf), "列出 %d 个 prefab", static_cast<int>(st.rels.size()));
+    std::stable_sort(st.results.begin(), st.results.end(),
+                     [](const ResultRow& a, const ResultRow& b) { return a.relPath < b.relPath; });
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "目录列表：%d 个 prefab", static_cast<int>(st.results.size()));
+    st.resultInfo = buf;
     st.status = buf;
-    logLine(st, st.status);
+    logLine(st, st.resultInfo);
 }
 
-std::string absPathOf(const AppState& st, int index) {
-    if (index < 0 || index >= static_cast<int>(st.rels.size())) return "";
-    const std::filesystem::path root(u8path(st.prefabRoot).wstring());
-    return (root / u8path(st.rels[index]).wstring()).u8string();
+// ---------------- 搜索索引 ----------------
+// 索引定位：环境变量 PREFAB_SEARCH_INDEX → exe 同级 → 相对本工程的 ../prefab_preview/
+// （原版把索引放在工具目录下：tools/prefab_preview/prefab_search_index.json）
+std::string resolveIndexPath(const std::string& overridePath) {
+    if (!overridePath.empty()) return overridePath;
+    const char* env = std::getenv("PREFAB_SEARCH_INDEX");
+    if (env != nullptr && env[0] != '\0') return env;
+    const std::string dir = exeDir();
+    if (dir.empty()) return "";
+    const std::filesystem::path base(u8path(dir).wstring());
+    const std::filesystem::path candidates[] = {
+        base / "prefab_search_index.json",
+        base / ".." / ".." / ".." / "prefab_preview" / "prefab_search_index.json",
+        base / ".." / ".." / "prefab_preview" / "prefab_search_index.json",
+        base / ".." / "prefab_preview" / "prefab_search_index.json",
+    };
+    std::error_code ec;
+    for (const std::filesystem::path& c : candidates) {
+        if (std::filesystem::is_regular_file(c, ec)) return c.lexically_normal().u8string();
+    }
+    return "";
+}
+
+bool ensureIndex(AppState& st) {
+    if (st.indexLoaded) return true;
+    if (st.indexPath.empty()) st.indexPath = resolveIndexPath(st.indexPath);
+    if (st.indexPath.empty()) {
+        st.indexMsg = "未找到 prefab_search_index.json（可用 --index 或环境变量 PREFAB_SEARCH_INDEX 指定）";
+        logLine(st, "[错误] " + st.indexMsg);
+        return false;
+    }
+    std::string err;
+    if (!pr::loadSearchIndex(u8path(st.indexPath), st.index, err)) {
+        st.indexMsg = "索引加载失败：" + err;
+        logLine(st, "[错误] " + st.indexMsg);
+        return false;
+    }
+    st.indexLoaded = true;
+    const int total = pr::intOr(pr::member(st.index, "total_prefabs"), 0);
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "索引已加载（%d 个 prefab）：%s", total, st.indexPath.c_str());
+    st.indexMsg = buf;
+    logLine(st, st.indexMsg);
+    return true;
+}
+
+// ---------------- 检索 ----------------
+// 关键词搜索：先按精灵名（对应 search_prefabs_by_sprite_name），命中即用；
+// 否则退回文本打分（search_prefabs）。与原版 _search_worker 的分派一致。
+void runSearch(AppState& st) {
+    const std::string query = st.searchBuf;
+    if (query.empty()) { logLine(st, "请输入搜索关键词"); return; }
+    if (!ensureIndex(st)) return;
+    const ULONGLONG t0 = GetTickCount64();
+    std::vector<ordered_json> sprite = pr::searchPrefabsBySpriteName(st.index, query);
+    std::vector<ordered_json> hits;
+    if (!sprite.empty()) {
+        st.resultMode = "sprite";
+        hits = std::move(sprite);
+    } else {
+        st.resultMode = "query";
+        hits = pr::searchPrefabs(st.index, query, 50);
+    }
+    st.results.clear();
+    st.selResult = -1;
+    for (const ordered_json& item : hits) st.results.push_back(makeResultRow(item));
+    sortResultsForDisplay(st.results);
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "搜索「%s」：%s %d 条（%llu ms）", query.c_str(),
+                  st.resultMode == "sprite" ? "精灵名" : "关键词",
+                  static_cast<int>(st.results.size()),
+                  static_cast<unsigned long long>(GetTickCount64() - t0));
+    st.resultInfo = buf;
+    st.status = buf;
+    logLine(st, st.resultInfo);
+}
+
+// 相似度搜索：以当前加载的 prefab 为模板（对应 find_similar_prefabs）
+void runFindSimilar(AppState& st) {
+    if (st.currentAbs.empty()) { logLine(st, "请先加载一个 prefab，再查找相似"); return; }
+    if (!ensureIndex(st)) return;
+    const std::string prefabRoot =
+        pr::strOr(pr::member(st.index, "prefab_root"), st.prefabRoot);
+    const ULONGLONG t0 = GetTickCount64();
+    pr::PrefabTree tree;
+    std::string err;
+    if (!pr::loadPrefabTree(u8path(st.currentAbs), tree, err)) {
+        logLine(st, "[错误] " + err);
+        return;
+    }
+    ordered_json target;
+    try {
+        target = pr::analyzePrefab(tree, u8path(st.currentAbs), u8path(prefabRoot));
+    } catch (const std::exception& e) {
+        logLine(st, std::string("[错误] 分析目标 prefab 失败：") + e.what());
+        return;
+    }
+    const std::vector<ordered_json> hits = pr::findSimilarPrefabs(st.index, target, 50);
+    st.resultMode = "similar";
+    st.results.clear();
+    st.selResult = -1;
+    for (const ordered_json& item : hits) st.results.push_back(makeResultRow(item));
+    sortResultsForDisplay(st.results);
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "与「%s」相似：%d 条（%llu ms）", st.currentName.c_str(),
+                  static_cast<int>(st.results.size()),
+                  static_cast<unsigned long long>(GetTickCount64() - t0));
+    st.resultInfo = buf;
+    st.status = buf;
+    logLine(st, st.resultInfo);
+}
+
+// ---- 索引重建（后台线程，避免阻塞界面；对应原版「重建索引」）----
+// 用 new 泄漏式持有，避免进程退出时静态析构与后台线程竞争
+struct RebuildState {
+    std::atomic<bool> running{false};
+    std::atomic<bool> done{false};
+    std::atomic<bool> ok{false};
+    std::mutex m;
+    std::string msg;
+};
+RebuildState& rebuildState() {
+    static RebuildState* s = new RebuildState();
+    return *s;
+}
+
+void startRebuildIndex(AppState& st) {
+    RebuildState& rb = rebuildState();
+    if (rb.running.load()) { logLine(st, "索引正在重建中，请稍候…"); return; }
+    std::string out = st.indexPath.empty() ? resolveIndexPath("") : st.indexPath;
+    if (out.empty()) { logLine(st, "[错误] 无法确定索引输出路径（可用 --index 指定）"); return; }
+    st.indexPath = out;
+    const std::string root = st.prefabRoot;
+    {
+        std::lock_guard<std::mutex> lk(rb.m);
+        rb.msg = "正在重建索引：" + root;
+    }
+    rb.ok.store(false);
+    rb.done.store(false);
+    rb.running.store(true);
+    logLine(st, "开始重建索引（后台）→ " + out);
+    std::thread([root, out]() {
+        ordered_json built;
+        std::string err;
+        const bool o = pr::buildSearchIndex(u8path(root), u8path(out), built, err);
+        RebuildState& r = rebuildState();
+        {
+            std::lock_guard<std::mutex> lk(r.m);
+            if (o) {
+                char buf[200];
+                std::snprintf(buf, sizeof(buf), "重建完成：%d 个 prefab（失败 %d）",
+                              pr::intOr(pr::member(built, "total_prefabs"), 0),
+                              pr::intOr(pr::member(built, "failed_count"), 0));
+                r.msg = buf;
+            } else {
+                r.msg = err;
+            }
+        }
+        r.ok.store(o);
+        r.running.store(false);
+        r.done.store(true);
+    }).detach();
+}
+
+// 每帧轮询重建结果；完成后重新加载索引
+void pollRebuild(AppState& st) {
+    RebuildState& rb = rebuildState();
+    if (!rb.done.exchange(false)) return;
+    std::string msg;
+    {
+        std::lock_guard<std::mutex> lk(rb.m);
+        msg = rb.msg;
+    }
+    if (rb.ok.load()) {
+        st.indexLoaded = false;
+        ensureIndex(st);
+        logLine(st, msg + "；索引已重新加载");
+    } else {
+        st.indexMsg = "索引重建失败：" + msg;
+        logLine(st, "[错误] " + st.indexMsg);
+    }
 }
 
 // ---------------- 进程内渲染 ----------------
@@ -349,6 +634,15 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     if (!pr::loadPrefabTree(u8path(abs), tree, err)) {
         logLine(st, "[错误] " + err);
         return false;
+    }
+    st.currentAbs = abs;
+    st.currentName = std::filesystem::path(u8path(abs)).stem().u8string();
+    {
+        std::error_code rec;
+        const std::filesystem::path root(u8path(st.prefabRoot).wstring());
+        const std::filesystem::path rel =
+            std::filesystem::relative(std::filesystem::path(u8path(abs).wstring()), root, rec);
+        st.currentRel = rec ? std::string() : rel.u8string();
     }
     pr::PipelineOptions po;
     po.canvasW = 1600.0;
@@ -399,6 +693,29 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     return true;
 }
 
+// 选中结果行：加载并渲染该 prefab（对应 gui.py._on_result_selected）；
+// 精灵名命中时尝试在画布/树中选中被命中的节点（按 node_name 匹配骨架节点名）
+void selectResult(AppState& st, int i) {
+    if (i < 0 || i >= static_cast<int>(st.results.size())) return;
+    st.selResult = i;
+    const ResultRow row = st.results[i];   // 渲染可能重建 results 之外的状态，这里先复制
+    if (row.path.empty()) { logLine(st, "该结果没有绝对路径，无法加载"); return; }
+    if (!st.autoRender) return;            // 「选中即渲染」关闭时仅高亮
+    if (!renderPrefab(st, row.path)) return;
+    if (row.isSprite) {
+        for (const ordered_json& m : row.spriteMatches) {
+            const std::string nodeName = pr::strOr(pr::member(m, "node_name"), "");
+            if (nodeName.empty()) continue;
+            bool found = false;
+            for (int h = 0; h < static_cast<int>(st.hits.size()); h++) {
+                if (st.hits[h].name == nodeName) { selectHit(st, h); found = true; break; }
+            }
+            if (found) break;
+            logLine(st, "精灵命中节点未在当前骨架中找到：" + nodeName);
+        }
+    }
+}
+
 // ---------------- 可拖动分隔条 ----------------
 // dragSign: +1 = 右移增大 *size；-1 = 右移减小 *size
 void splitterBar(const char* id, float* size, float minSize, float maxSize, float height,
@@ -431,10 +748,8 @@ std::string outputDir() {
 
 void savePng(AppState& st) {
     if (!st.hasImage) { logLine(st, "还没有可保存的渲染结果"); return; }
-    std::string name = "preview.png";
-    if (st.selected >= 0 && st.selected < static_cast<int>(st.rels.size())) {
-        name = std::filesystem::path(u8path(st.rels[st.selected])).stem().u8string() + ".png";
-    }
+    std::string name = st.currentName.empty() ? std::string("preview") : st.currentName;
+    name += ".png";
     const std::string path = outputDir() + "/" + name;
     std::string err;
     if (pr::writePngRgba(path, st.lastImage, err)) logLine(st, "已保存 " + path);
@@ -453,13 +768,13 @@ const ordered_json* nodeEntryByPath(const AppState& st, const std::vector<int>& 
 }
 
 void exportNodePng(AppState& st) {
-    if (st.selected < 0 || st.selected >= static_cast<int>(st.rels.size())) return;
+    if (st.currentAbs.empty()) return;
     if (st.selHit < 0 || st.selHit >= static_cast<int>(st.hits.size())) return;
     const ordered_json* entry = nodeEntryByPath(st, st.hits[st.selHit].path);
     const int itemIndex = pr::intOr(pr::member(*entry, "itemIndex"), -1);
     if (itemIndex < 0) { logLine(st, "该节点没有 itemIndex，无法导出"); return; }
     pr::SliceExportOptions opt;
-    opt.prefabPath = absPathOf(st, st.selected);
+    opt.prefabPath = st.currentAbs;
     opt.outputDir = outputDir() + "/node_png";
     const ordered_json res = pr::exportPrefabNodeSlices(opt, std::to_string(itemIndex), "raw");
     if (res.value("ok", false)) {
@@ -601,31 +916,84 @@ void drawUi(AppState& st, bool& wantQuit) {
         refreshList(st);
     }
     ImGui::SameLine();
-    if (ImGui::Button("刷新列表", ImVec2(140, 0))) refreshList(st);
+    if (ImGui::Button("刷新目录", ImVec2(140, 0))) refreshList(st);
 
-    ImGui::SetNextItemWidth(260.0f);
+    // 第二行：搜索（关键词回车即搜；先精灵名后文本，同原版分派）
+    ImGui::SetNextItemWidth(320.0f);
+    if (ImGui::InputText("##q", st.searchBuf, sizeof(st.searchBuf),
+                         ImGuiInputTextFlags_EnterReturnsTrue)) {
+        runSearch(st);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("搜索")) runSearch(st);
+    ImGui::SameLine();
+    if (ImGui::Button("按当前找相似")) runFindSimilar(st);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(160.0f);
     if (ImGui::InputText("##filter", st.filterBuf, sizeof(st.filterBuf),
                          ImGuiInputTextFlags_EnterReturnsTrue)) {
         refreshList(st);
     }
     ImGui::SameLine();
-    ImGui::TextColored(ImColor(palette::kTextDim), "过滤（回车应用）");
+    ImGui::TextColored(ImColor(palette::kTextDim), "目录过滤（回车）");
+
+    // 第三行：索引路径 + 重建
+    ImGui::TextColored(ImColor(palette::kTextDim), "索引");
+    ImGui::SameLine();
+    ImGui::TextColored(ImColor(palette::kTextFaint), "%s",
+                       st.indexPath.empty() ? "(未定位，可用 --index 指定)" : st.indexPath.c_str());
+    ImGui::SameLine();
+    if (ImGui::Button("重建索引")) startRebuildIndex(st);
+    if (rebuildState().running.load()) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImColor(0xe0, 0xb0, 0x60, 0xff), "重建中…");
+    } else if (!st.indexMsg.empty()) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImColor(palette::kTextFaint), "%s", st.indexMsg.c_str());
+    }
+    pollRebuild(st);
 
     const float footerH = 132.0f;
     const float availH = ImGui::GetContentRegionAvail().y - footerH;
 
-    // 左：prefab 列表
+    // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列为 Prefab/匹配度/路径/描述）
     ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_Borders);
-    for (int i = 0; i < static_cast<int>(st.rels.size()); i++) {
-        const bool sel = (i == st.selected);
-        if (ImGui::Selectable(st.rels[i].c_str(), sel)) {
-            st.selected = i;
-            st.fitPending = true;
-            if (st.autoRender) {
-                const std::string abs = absPathOf(st, i);
-                if (!abs.empty()) renderPrefab(st, abs);
+    ImGui::TextColored(ImColor(palette::kTextDim), "%s",
+                       st.resultInfo.empty() ? "结果列表" : st.resultInfo.c_str());
+    if (ImGui::BeginTable("##results", 4,
+                          ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
+                              ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
+                          ImVec2(0, 0))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Prefab", ImGuiTableColumnFlags_WidthFixed, 150.0f);
+        ImGui::TableSetupColumn("匹配度", ImGuiTableColumnFlags_WidthFixed, 56.0f);
+        ImGui::TableSetupColumn("路径", ImGuiTableColumnFlags_WidthFixed, 260.0f);
+        ImGui::TableSetupColumn("描述", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableHeadersRow();
+        for (int i = 0; i < static_cast<int>(st.results.size()); i++) {
+            const ResultRow& r = st.results[i];
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::PushID(i);
+            const bool sel = (i == st.selResult);
+            if (ImGui::Selectable(r.name.c_str(), sel,
+                                  ImGuiSelectableFlags_SpanAllColumns |
+                                      ImGuiSelectableFlags_AllowOverlap,
+                                  ImVec2(0, 0))) {
+                st.fitPending = true;
+                selectResult(st, i);   // 选中即加载并渲染（同原版）
             }
+            if (ImGui::IsItemHovered() && !r.relShow.empty())
+                ImGui::SetTooltip("%s", r.relShow.c_str());
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(r.scoreText.c_str());
+            ImGui::TableSetColumnIndex(2);
+            ImGui::TextUnformatted(r.relPath.c_str());
+            ImGui::TableSetColumnIndex(3);
+            ImGui::TextUnformatted(r.desc.c_str());
+            ImGui::PopID();
         }
+        ImGui::EndTable();
     }
     ImGui::EndChild();
 
@@ -635,8 +1003,10 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::BeginChild("##canvascol", ImVec2(ImGui::GetContentRegionAvail().x - st.rightW, availH),
                       ImGuiChildFlags_Borders);
     if (ImGui::Button("渲染")) {
-        const std::string abs = absPathOf(st, st.selected);
-        if (abs.empty()) logLine(st, "请先在左侧选择一个 prefab");
+        std::string abs = st.currentAbs;
+        if (abs.empty() && st.selResult >= 0 && st.selResult < static_cast<int>(st.results.size()))
+            abs = st.results[st.selResult].path;
+        if (abs.empty()) logLine(st, "请先在左侧选择一条结果");
         else renderPrefab(st, abs);
     }
     ImGui::SameLine();
@@ -755,8 +1125,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         drawNode(st, st.skeleton, rootPath, true, toggleRequest);
         if (!toggleRequest.empty()) {
             toggleNodeVisibility(st, toggleRequest);
-            const std::string abs = absPathOf(st, st.selected);
-            if (!abs.empty()) renderPrefab(st, abs);   // 切换可见性后立即重渲染
+            if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);   // 切换可见性后立即重渲染
         }
     } else {
         ImGui::TextColored(ImColor(palette::kTextFaint), "（渲染后显示）");
@@ -822,13 +1191,19 @@ int main(int argc, char** argv) {
     std::string rootOverride;
     std::string autoOpen;
     std::string shotPath;
+    std::string shotSearch;
+    std::string indexOverride;
     std::vector<int> preHidden;
+    bool findSimilar = false;
     int shotFrames = 3;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
         if (a == "--selftest" && i + 1 < argc) selftestPrefab = argv[++i];
         else if (a == "--selftest-out" && i + 1 < argc) selftestOut = argv[++i];
         else if (a == "--prefab-root" && i + 1 < argc) rootOverride = argv[++i];
+        else if (a == "--index" && i + 1 < argc) indexOverride = argv[++i];
+        else if (a == "--search" && i + 1 < argc) shotSearch = argv[++i];
+        else if (a == "--find-similar") findSimilar = true;
         else if (a == "--open" && i + 1 < argc) autoOpen = argv[++i];
         else if (a == "--shot" && i + 1 < argc) shotPath = argv[++i];
         else if (a == "--shot-frames" && i + 1 < argc) shotFrames = std::atoi(argv[++i]);
@@ -860,6 +1235,7 @@ int main(int argc, char** argv) {
     AppState st;
     bool runningDummy = false;
     if (!rootOverride.empty()) st.prefabRoot = rootOverride;
+    st.indexPath = resolveIndexPath(indexOverride);
     for (int idx : preHidden) st.hiddenNodes.insert(idx);
     std::snprintf(st.rootBuf, sizeof(st.rootBuf), "%s", st.prefabRoot.c_str());
 
@@ -882,6 +1258,26 @@ int main(int argc, char** argv) {
                     cands.empty() ? "(none)" : st.hits[cands[0]].name.c_str());
         std::printf("selftest ok=%d inproc=%d render=%dx%d children=%d\n", ok ? 1 : 0,
                     st.hasImage ? 1 : 0, st.imgW, st.imgH, kids);
+        if (!shotSearch.empty()) {
+            // 进程内检索自检（与内核 CLI `search` 对拍用）
+            std::snprintf(st.searchBuf, sizeof(st.searchBuf), "%s", shotSearch.c_str());
+            runSearch(st);
+            std::printf("search mode=%s count=%d\n", st.resultMode.c_str(),
+                        static_cast<int>(st.results.size()));
+            for (int i = 0; i < static_cast<int>(st.results.size()) && i < 3; i++) {
+                std::printf("  [%d] %s score=%s %s\n", i, st.results[i].name.c_str(),
+                            st.results[i].scoreText.c_str(), st.results[i].relPath.c_str());
+            }
+        }
+        if (findSimilar) {
+            runFindSimilar(st);
+            std::printf("similar count=%d mode=%s\n", static_cast<int>(st.results.size()),
+                        st.resultMode.c_str());
+            for (int i = 0; i < static_cast<int>(st.results.size()) && i < 3; i++) {
+                std::printf("  [%d] %s score=%s %s\n", i, st.results[i].name.c_str(),
+                            st.results[i].scoreText.c_str(), st.results[i].relPath.c_str());
+            }
+        }
         for (const std::string& l : st.log) std::printf("  %s\n", l.c_str());
         ImGui_ImplDX11_Shutdown();
         ImGui_ImplWin32_Shutdown();
@@ -894,11 +1290,15 @@ int main(int argc, char** argv) {
     if (!shotPath.empty()) {
         // 自出帧：跑若干帧后把后备缓冲读回并写成 PNG（不依赖外部截屏）
         refreshList(st);
-        if (!autoOpen.empty()) {
-            for (int i = 0; i < static_cast<int>(st.rels.size()); i++) {
-                if (std::filesystem::path(u8path(st.rels[i])).filename().u8string() ==
+        if (!shotSearch.empty()) {
+            std::snprintf(st.searchBuf, sizeof(st.searchBuf), "%s", shotSearch.c_str());
+            runSearch(st);
+            if (!st.results.empty()) selectResult(st, 0);
+        } else if (!autoOpen.empty()) {
+            for (int i = 0; i < static_cast<int>(st.results.size()); i++) {
+                if (std::filesystem::path(u8path(st.results[i].path)).filename().u8string() ==
                     std::filesystem::path(u8path(autoOpen)).filename().u8string()) {
-                    st.selected = i;
+                    st.selResult = i;
                     break;
                 }
             }
@@ -912,6 +1312,10 @@ int main(int argc, char** argv) {
             std::stable_sort(cands.begin(), cands.end(),
                              [&](int a, int b) { return hitLess(st.hits[a], st.hits[b]); });
             if (!cands.empty()) selectHit(st, cands[0]);
+        }
+        if (findSimilar && !st.currentAbs.empty()) {
+            runFindSimilar(st);
+            if (!st.results.empty()) selectResult(st, 0);
         }
         for (int frame = 0; frame < shotFrames; frame++) {
             ImGui_ImplDX11_NewFrame();
@@ -949,8 +1353,10 @@ int main(int argc, char** argv) {
                     std::string werr;
                     const bool wrote = pr::writePngRgba(shotPath, img, werr);
                     const ImVec4 wb = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
-                    std::printf("shot wrote=%d %ux%u windowBg=(%.3f,%.3f,%.3f,%.3f)", wrote ? 1 : 0,
-                                bd.Width, bd.Height, wb.x, wb.y, wb.z, wb.w);
+                    std::printf("shot wrote=%d %ux%u windowBg=(%.3f,%.3f,%.3f,%.3f) mode=%s count=%d\n",
+                                wrote ? 1 : 0, bd.Width, bd.Height, wb.x, wb.y, wb.z, wb.w,
+                                st.resultMode.empty() ? "-" : st.resultMode.c_str(),
+                                static_cast<int>(st.results.size()));
                     std::fflush(stdout);
                 }
                 staging->Release();
@@ -968,9 +1374,9 @@ int main(int argc, char** argv) {
         // 自动选中（若在列表内）并渲染，便于直接看效果
         const std::filesystem::path want = u8path(autoOpen);
         const std::string wantName = want.filename().u8string();
-        for (int i = 0; i < static_cast<int>(st.rels.size()); i++) {
-            if (std::filesystem::path(u8path(st.rels[i])).filename().u8string() == wantName) {
-                st.selected = i;
+        for (int i = 0; i < static_cast<int>(st.results.size()); i++) {
+            if (std::filesystem::path(u8path(st.results[i].path)).filename().u8string() == wantName) {
+                st.selResult = i;
                 break;
             }
         }

@@ -33,7 +33,15 @@ gui_imgui\build\prefab_gui_imgui.exe
 gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 ```
 
-- 左侧：prefab 列表（默认语料库根目录，可改路径 / 过滤）；勾选「选中即渲染」后点选即出图
+- 顶部：prefab 根路径 + 搜索栏（关键词输入框回车即搜、「搜索」「按当前找相似」）+ 索引状态与
+  「重建索引」
+- 左侧：**结果列表**（对齐原版 `gui.py` 左栏主体），四种来源共用一张表，列为
+  `Prefab / 匹配度 / 路径 / 描述`：
+  - **目录浏览**：「刷新目录」按 prefab 根递归扫描（「目录过滤」框内为相对路径子串，回车应用）
+  - **关键词搜索**：先按精灵名（`searchPrefabsBySpriteName`）命中即用，否则退回文本打分
+    （`searchPrefabs`，上限 50）——分派口径同原版 `_search_worker`
+  - **相似度搜索**：「按当前找相似」以当前已加载的 prefab 为模板（`findSimilarPrefabs`）
+  - 选中某行**即加载并渲染**该 prefab；精灵名命中时按 `node_name` 自动选中被命中节点
 - 中间：画布。对齐参考实现 `gui.py` 的交互：
   - **Ctrl+滚轮** = 以光标为锚缩放（0.05–8.0，步长 1.15）
   - **滚轮（无 Ctrl）** = 在光标处的重叠候选间轮换，画布左上角显示 `名称 (i/N)`
@@ -62,7 +70,10 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 | 选项 | 说明 |
 |---|---|
 | `--prefab-root <dir>` | prefab 根目录（默认 `G:/HD/.../assets/Prefab`） |
+| `--index <path>` | 搜索索引（`prefab_search_index.json`）。默认依次探测：环境变量 `PREFAB_SEARCH_INDEX` → exe 同级 → `../../../prefab_preview/`（原版索引位置） |
 | `--open <prefab>` | 启动后自动选中并渲染该 prefab |
+| `--search <q>` | 启动即执行一次关键词搜索（进程内直连内核，输出 `mode`/`count`/前 3 条，可与 CLI `search` 对拍） |
+| `--find-similar` | 以当前 prefab 为模板执行一次相似度搜索（配合 `--selftest`/`--open` 使用） |
 | `--selftest <prefab> [--selftest-out <file>]` | 无界面自检：进程内渲染 + 骨架树，打印结果后退出 |
 | `--shot <png> [--shot-frames N]` | 跑 N 帧后把**后备缓冲读回写成 PNG**（不依赖外部截屏），用于出图核对 |
 | `--hide <itemIndex>`（可重复） | 预置隐藏节点，便于脚本化验证可见性开关 |
@@ -72,6 +83,12 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 ```cmd
 build\prefab_gui_imgui.exe --selftest "G:/.../Bag/PanelBag.prefab"
 :: → selftest ok=1 inproc=1 render=1600x900 children=1
+
+:: 进程内检索自检（与内核 CLI search 对拍）
+build\prefab_gui_imgui.exe --selftest "G:/.../Public/PanelLeftBag.prefab" --search bag
+:: → search mode=sprite count=2
+build\prefab_gui_imgui.exe --selftest "G:/.../Public/PanelLeftBag.prefab" --find-similar
+:: → similar count=50 mode=similar
 ```
 
 ## 与原版（gui.py）的差异
@@ -84,12 +101,13 @@ build\prefab_gui_imgui.exe --selftest "G:/.../Bag/PanelBag.prefab"
 
 ## 状态
 
-已实现：选 prefab → 进程内渲染 → 节点树/画布双向选择 → 命中测试与重叠候选轮换 →
-节点信息/复制名称/导出节点 PNG/保存整图/打开输出目录。
+已实现：选结果 → 进程内渲染 → 节点树/画布双向选择 → 命中测试与重叠候选轮换 →
+节点信息/复制名称/导出节点 PNG/保存整图/打开输出目录；**可见性开关**（节点树行首 `●`/`○`）；
+**搜索面板 + 结果列表**（目录浏览 / 关键词 / 精灵名 / 相似度，选中即渲染）。
 
-尚未实现（对照 `gui.py` 的完整交互面）：关键词/精灵/相似度搜索与结果列表、截图搜图（OCR +
-结构 + 文本分，内核 `imsearch` 已具备，待接界面）、切图导出面板、动态 Widget 列表、
-右键菜单、文件拖放与系统剪贴板取图、可见性开关（需内核渲染支持按节点隐藏）、
-界面层级独立窗口、GUI 状态持久化。
+尚未实现（对照 `gui.py` 的完整交互面）：截图搜图（OCR + 结构 + 文本分，内核 `imsearch` 已具备，
+按要求暂不接界面）、切图导出面板、动态 Widget 列表、右键菜单、文件拖放与系统剪贴板取图、
+结构/功能关键词下拉与过滤规则（原版 `STRUCTURE/FUNCTION_FILTER_RULES`，C++ 侧尚未移植选项表）、
+GUI 状态持久化。
 深色配色取自 `gui.py` 的 ttk clam 配置（`#1e1e24` 底 / `#1a1a22` 面板 / `#d4dce8` 字 /
 `#2a6496` 强调，见 `main.cpp` 顶部 `palette`）。

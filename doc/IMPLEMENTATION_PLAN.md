@@ -455,3 +455,29 @@ python tests/engine_baseline.py ^
 - 验证：隐藏背景节点后渲染帧 19.5% 采样像素变化、命中列表 23→22；`--hide` 供脚本化验证。
 - 待做：搜索面板与结果列表、切图/节点导出面板、右键菜单与快捷键、文件拖放/剪贴板取图、
   动态 Widget 列表、界面层级独立窗口（本版为常驻面板）、GUI 状态持久化。**截图搜图暂不做**。
+
+### 11.16 ImGui 前端：搜索面板 + 结果列表（2026-09-29）
+
+按 `gui.py` 左栏主体补齐检索面（截图搜图按要求暂不做）：
+
+- 左栏改为**统一结果列表**，四种来源共用同一模型 `ResultRow`：目录浏览（「刷新目录」+ 相对路径
+  过滤）、关键词搜索、精灵名搜索、相似度搜索。列为 `Prefab / 匹配度 / 路径 / 描述`，另把
+  `reasons` 附在路径列并作悬停提示（同原版 `_populate_results` 的列口径）。
+- 检索分派同原版 `_search_worker`：先 `searchPrefabsBySpriteName` 命中即用（`mode=sprite`），
+  否则退回 `searchPrefabs`（`mode=query`，上限 50）；「按当前找相似」走 `findSimilarPrefabs`
+  （先 `loadPrefabTree` + `analyzePrefab` 现场分析当前 prefab，与 `search --similar` 同口径）。
+  展示排序按 `-score → 类型优先级(panel/widget/其它) → rel_path`（对应 `_prepare_results_for_display`）。
+- 索引：默认按 环境变量 `PREFAB_SEARCH_INDEX` → exe 同级 → `../../../prefab_preview/` 依次探测
+  （原版索引位于 `tools/prefab_preview/prefab_search_index.json`），亦可用 `--index` 指定；
+  「重建索引」在**后台线程**调 `buildSearchIndex`，完成后自动重载（避免阻塞界面）。
+- 选中结果即加载并渲染该 prefab（对应 `_on_result_selected`，「选中即渲染」关闭时仅高亮）；
+  精灵名命中时按 `node_name` 在上游骨架中选中被命中节点（找不到则明确记日志，不静默降级）。
+- 验证（进程内直连内核，与 CLI 逐条对齐）：
+  - `--search bag` → `mode=sprite`、2 条，与 `search --sprite bag` **完全一致**（PanelHalfBag /
+    PanelHalfBag2，score 104）；
+  - `--search button` / `--search currency` → `mode=query`，Top-3 名称与分数与 `search --query` 一致；
+  - `--find-similar`（以 PanelLeftBag 为模板）→ 前 3 条与 `search --similar` 一致（156/152/151）；
+  - 出图 `--shot`：`mode=sprite count=2` / `mode=directory count=2656`；采样像素确认深色主题
+    （面板 `#1a1a22`、画布 `#141418`、强调 `#2a6496`）。
+- 未做：结构/功能关键词下拉与过滤规则（原版 `gui.py` 的弹窗单选 + `STRUCTURE/FUNCTION_FILTER_RULES`，
+  C++ 侧尚未移植这些选项表）、截图搜图（按要求暂不做）、结果列表的右键菜单与键盘上下选择。
