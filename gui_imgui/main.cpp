@@ -11,6 +11,7 @@
 
 #include "asset_index.h"
 #include "cocos_clipboard.h"
+#include "dynamic_widgets.h"
 #include "json_util.h"
 #include "pipeline.h"
 #include "prefab_tree.h"
@@ -117,6 +118,13 @@ struct ResultRow {
     std::vector<ordered_json> spriteMatches;
 };
 
+// 动态 Widget 列表行（对应 gui.py 的 _dynamic_widget_tree：左栏结果列表下方）
+struct DynamicRow {
+    std::string id, name, text, host;   // text = 列表显示名（含同名/条件后缀），host = 宿主列
+    std::string path, luaPath;          // 动态控件来源 prefab / 引用它的 lua
+    int hostItemIndex = -1;             // 宿主节点 idx（= itemIndex），用于联动选中
+};
+
 struct AppState {
     std::string prefabRoot = kDefaultPrefabRoot;
     char rootBuf[512];
@@ -143,6 +151,13 @@ struct AppState {
     // 节点右键菜单（对应 gui.py._show_preview_node_context_menu）
     std::vector<int> ctxPath;      // 菜单目标节点路径
     std::vector<int> ctxRequest;   // 本帧请求打开菜单的节点路径
+
+    // 动态 Widget 列表（Lua 动态开启且实际解析到控件时显示；对应 _dynamic_widget_tree）
+    std::vector<DynamicRow> dynRows;
+    int selDyn = -1;
+    std::string dynTitle;
+    int dynCtxRequest = -1;   // 本帧请求打开动态控件菜单的行号
+    int dynCtxIndex = -1;     // 菜单目标行号
 
     // 当前渲染结果
     bool hasImage = false;
@@ -559,6 +574,52 @@ void runFindSimilar(AppState& st) {
     logLine(st, st.resultInfo);
 }
 
+// ---------------- 动态 Widget 列表 ----------------
+// 由 collectDynamicWidgetRecords 的产物构造列表行；口径对应 gui.py
+// _dynamic_widget_list_text / _dynamic_widget_host_label（同名加宿主后缀、条件标记）
+void buildDynamicRows(AppState& st, const ordered_json& records, const std::string& prefabAbs) {
+    st.dynRows.clear();
+    st.selDyn = -1;
+    st.dynTitle.clear();
+    if (!records.is_array()) return;
+    // 按 id 去重（对应 _dynamic_widget_item_map 的键集合）
+    std::vector<const ordered_json*> items;
+    std::set<std::string> seen;
+    for (const ordered_json& r : records) {
+        const std::string id = pr::strOr(pr::member(r, "id"), "");
+        if (id.empty() || seen.count(id) > 0) continue;
+        seen.insert(id);
+        items.push_back(&r);
+    }
+    if (items.empty()) return;
+    std::map<std::string, int> nameCounts;
+    for (const ordered_json* it : items) nameCounts[pr::strOr(pr::member(*it, "name"), "")]++;
+    for (const ordered_json* it : items) {
+        DynamicRow row;
+        row.id = pr::strOr(pr::member(*it, "id"), "");
+        row.name = pr::strOr(pr::member(*it, "name"), "");
+        const std::string hostNodeName = pr::strOr(pr::member(*it, "host_node_name"), "");
+        const std::string parentVar = pr::strOr(pr::member(*it, "parent_var"), "");
+        row.host = hostNodeName.empty() ? parentVar : hostNodeName;
+        row.path = pr::strOr(pr::member(*it, "path"), "");
+        row.luaPath = pr::strOr(pr::member(*it, "lua_path"), "");
+        const ordered_json& hid = pr::member(*it, "host_node_id");
+        row.hostItemIndex = hid.is_string() ? std::atoi(hid.get<std::string>().c_str())
+                                            : pr::intOr(hid, -1);
+        std::string suffixes;
+        auto addSuffix = [&](const std::string& s) {
+            if (s.empty()) return;
+            if (!suffixes.empty()) suffixes += " / ";
+            suffixes += s;
+        };
+        if (nameCounts[row.name] > 1) addSuffix(row.host.empty() ? row.id : row.host);
+        if (pr::truthy(pr::member(*it, "conditional"))) addSuffix("条件");
+        row.text = suffixes.empty() ? row.name : row.name + " (" + suffixes + ")";
+        st.dynRows.push_back(std::move(row));
+    }
+    st.dynTitle = std::filesystem::path(u8path(prefabAbs)).filename().u8string() + " 动态加载了：";
+}
+
 // ---- 索引重建（后台线程，避免阻塞界面；对应原版「重建索引」）----
 // 用 new 泄漏式持有，避免进程退出时静态析构与后台线程竞争
 struct RebuildState {
@@ -654,6 +715,19 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     po.canvasH = 900.0;
     po.cocosCanvas = true;                       // 与 render 子命令同口径
     pr::preparePrefabLayout(tree, abs, po);
+
+    // Lua 动态：注入动态子控件后再渲染，并收集列表记录（对应 gui.py 的 no_lua=False 路径；
+    // 与 CLI `render --lua` / `dynamic` 同一调用顺序：布局 → 注入 → 渲染）
+    if (st.injectLua) {
+        pr::InjectOptions inject;
+        inject.showConditional = true;
+        pr::injectDynamicWidgetsRecursive(tree.root, tree, abs, inject);
+        buildDynamicRows(st, pr::collectDynamicWidgetRecords(tree.root), abs);
+    } else {
+        st.dynRows.clear();
+        st.selDyn = -1;
+        st.dynTitle.clear();
+    }
 
     const pr::AssetIndex& index = pr::AssetIndex::forPrefab(abs);
     pr::AtlasCache atlas(index);
@@ -941,6 +1015,53 @@ void nodeContextMenu(AppState& st) {
     ImGui::EndPopup();
 }
 
+// 在资源管理器中定位文件（原版「打开」是拉起其外部编辑器工具，本版用系统定位替代）
+void revealInExplorer(const std::string& path) {
+    if (path.empty()) return;
+    const std::wstring w = u8path(path).wstring();
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(std::filesystem::path(w), ec)) {
+        return;
+    }
+    const std::wstring args = L"/select,\"" + w + L"\"";
+    ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+}
+
+// 选中动态 Widget 行：联动选中其宿主节点（对应 _select_dynamic_widget → _select_dynamic_widget_host_node）
+void selectDynamicRow(AppState& st, int i) {
+    if (i < 0 || i >= static_cast<int>(st.dynRows.size())) return;
+    st.selDyn = i;
+    const DynamicRow& r = st.dynRows[i];
+    st.status = "动态 Widget：" + r.name + "（宿主 " + r.host + "）";
+    if (r.hostItemIndex < 0) return;
+    std::vector<int> p{0};
+    if (!findPathByItemIndex(st.skeleton, p, r.hostItemIndex)) {
+        logLine(st, "动态 Widget 宿主节点未在当前骨架中找到：" + r.host);
+        return;
+    }
+    selectByPath(st, p);
+    if (st.selPath != p) st.selPath = p;   // 宿主被隐藏时仍高亮树节点
+}
+
+// 动态 Widget 右键菜单（对应 _show_dynamic_widget_context_menu）
+void dynamicContextMenu(AppState& st) {
+    if (st.dynCtxRequest >= 0) {
+        st.dynCtxIndex = st.dynCtxRequest;
+        st.dynCtxRequest = -1;
+        ImGui::OpenPopup("##dyn_ctx");
+    }
+    if (!ImGui::BeginPopup("##dyn_ctx")) return;
+    if (st.dynCtxIndex >= 0 && st.dynCtxIndex < static_cast<int>(st.dynRows.size())) {
+        const DynamicRow& r = st.dynRows[st.dynCtxIndex];
+        ImGui::TextColored(ImColor(palette::kTextFaint), "%s", r.name.c_str());
+        ImGui::Separator();
+        if (ImGui::MenuItem("在资源管理器中定位"))
+            revealInExplorer(r.path.empty() ? r.luaPath : r.path);
+        if (ImGui::MenuItem("复制名称")) ImGui::SetClipboardText(r.name.c_str());
+    }
+    ImGui::EndPopup();
+}
+
 // ---------------- 字体 ----------------
 void loadCjkFont() {
     ImGuiIO& io = ImGui::GetIO();
@@ -1113,10 +1234,13 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_Borders);
     ImGui::TextColored(ImColor(palette::kTextDim), "%s",
                        st.resultInfo.empty() ? "结果列表" : st.resultInfo.c_str());
+    // 动态 Widget 面板只在有控件时显示（同原版 pack/pack_forget），预留其高度给结果表
+    const float dynPanelH = st.dynRows.empty() ? 0.0f : 160.0f;
+    const float resultsH = std::max(60.0f, ImGui::GetContentRegionAvail().y - dynPanelH);
     if (ImGui::BeginTable("##results", 4,
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
-                          ImVec2(0, 0))) {
+                          ImVec2(0, resultsH))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Prefab", ImGuiTableColumnFlags_WidthFixed, 150.0f);
         ImGui::TableSetupColumn("匹配度", ImGuiTableColumnFlags_WidthFixed, 56.0f);
@@ -1148,6 +1272,41 @@ void drawUi(AppState& st, bool& wantQuit) {
         }
         ImGui::EndTable();
     }
+
+    // 动态 Widget 列表（对应 gui.py 左栏结果列表下方的 _dynamic_widget_tree）
+    if (!st.dynRows.empty()) {
+        ImGui::Separator();
+        ImGui::TextColored(ImColor(palette::kTextDim), "%s", st.dynTitle.c_str());
+        if (ImGui::BeginTable("##dyn", 2,
+                              ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
+                                  ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
+                              ImVec2(0, 0))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("动态 Widget", ImGuiTableColumnFlags_WidthFixed, 190.0f);
+            ImGui::TableSetupColumn("宿主", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableHeadersRow();
+            for (int i = 0; i < static_cast<int>(st.dynRows.size()); i++) {
+                const DynamicRow& r = st.dynRows[i];
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::PushID(i);
+                const bool sel = (i == st.selDyn);
+                if (ImGui::Selectable(r.text.c_str(), sel,
+                                      ImGuiSelectableFlags_SpanAllColumns |
+                                          ImGuiSelectableFlags_AllowOverlap,
+                                      ImVec2(0, 0))) {
+                    selectDynamicRow(st, i);
+                }
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) st.dynCtxRequest = i;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", r.id.c_str());
+                ImGui::TableSetColumnIndex(1);
+                ImGui::TextUnformatted(r.host.c_str());
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        dynamicContextMenu(st);   // 动态 Widget 右键菜单
+    }
     ImGui::EndChild();
 
     splitterBar("##splitL", &st.leftW, 160.0f, 700.0f, availH, +1.0f);
@@ -1175,8 +1334,10 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
     ImGui::SameLine();
     ImGui::Checkbox("Lua 动态", &st.injectLua);
+    if (ImGui::IsItemDeactivatedAfterEdit() && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
     ImGui::SameLine();
     ImGui::Checkbox("不渲染文本", &st.noText);
+    if (ImGui::IsItemDeactivatedAfterEdit() && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
     ImGui::SameLine();
     ImGui::Checkbox("选中即渲染", &st.autoRender);
 
@@ -1364,6 +1525,8 @@ int main(int argc, char** argv) {
     std::vector<int> preHidden;
     bool findSimilar = false;
     bool devExportSlices = false;
+    bool devLua = false;
+    std::string devDumpRgba;
     int devExportNodeIdx = -1;
     int devCopyNodeIdx = -1;
     int shotFrames = 3;
@@ -1376,6 +1539,8 @@ int main(int argc, char** argv) {
         else if (a == "--search" && i + 1 < argc) shotSearch = argv[++i];
         else if (a == "--find-similar") findSimilar = true;
         else if (a == "--export-slices") devExportSlices = true;
+        else if (a == "--lua") devLua = true;
+        else if (a == "--dump-rgba" && i + 1 < argc) devDumpRgba = argv[++i];
         else if (a == "--export-node" && i + 1 < argc) devExportNodeIdx = std::atoi(argv[++i]);
         else if (a == "--copy-node" && i + 1 < argc) devCopyNodeIdx = std::atoi(argv[++i]);
         else if (a == "--open" && i + 1 < argc) autoOpen = argv[++i];
@@ -1410,6 +1575,7 @@ int main(int argc, char** argv) {
     bool runningDummy = false;
     if (!rootOverride.empty()) st.prefabRoot = rootOverride;
     st.indexPath = resolveIndexPath(indexOverride);
+    st.injectLua = devLua;
     for (int idx : preHidden) st.hiddenNodes.insert(idx);
     std::snprintf(st.rootBuf, sizeof(st.rootBuf), "%s", st.prefabRoot.c_str());
 
@@ -1430,8 +1596,21 @@ int main(int argc, char** argv) {
         std::printf("hits=%d centerCands=%d top=%s", static_cast<int>(st.hits.size()),
                     static_cast<int>(cands.size()),
                     cands.empty() ? "(none)" : st.hits[cands[0]].name.c_str());
-        std::printf("selftest ok=%d inproc=%d render=%dx%d children=%d\n", ok ? 1 : 0,
-                    st.hasImage ? 1 : 0, st.imgW, st.imgH, kids);
+        std::printf("selftest ok=%d inproc=%d render=%dx%d children=%d dynamic=%d\n", ok ? 1 : 0,
+                    st.hasImage ? 1 : 0, st.imgW, st.imgH, kids,
+                    static_cast<int>(st.dynRows.size()));
+        if (!devDumpRgba.empty() && st.hasImage) {
+            // 落原始 RGBA 供与 CLI `render --dump-rgba` 逐字节对拍
+            const std::string raw(reinterpret_cast<const char*>(st.lastImage.pixels.data()),
+                                  st.lastImage.pixels.size());
+            std::string werr;
+            if (writeFileBin(u8path(devDumpRgba), raw, werr)) {
+                std::printf("dump-rgba wrote=%s bytes=%d\n", devDumpRgba.c_str(),
+                            static_cast<int>(raw.size()));
+            } else {
+                std::printf("dump-rgba failed=%s\n", werr.c_str());
+            }
+        }
         if (!shotSearch.empty()) {
             // 进程内检索自检（与内核 CLI `search` 对拍用）
             std::snprintf(st.searchBuf, sizeof(st.searchBuf), "%s", shotSearch.c_str());

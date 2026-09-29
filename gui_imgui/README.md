@@ -42,6 +42,11 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
     （`searchPrefabs`，上限 50）——分派口径同原版 `_search_worker`
   - **相似度搜索**：「按当前找相似」以当前已加载的 prefab 为模板（`findSimilarPrefabs`）
   - 选中某行**即加载并渲染**该 prefab；精灵名命中时按 `node_name` 自动选中被命中节点
+- 左侧下方：**动态 Widget 列表**（对应原版 `gui.py` 的 `_dynamic_widget_tree`，仅在
+  勾选「Lua 动态」且实际解析到动态控件时出现，同原版的 pack/pack_forget）。列为
+  `动态 Widget / 宿主`；标题为 `<prefab> 动态加载了：`；同名控件追加宿主后缀、`conditional`
+  追加「条件」（口径同原版 `_dynamic_widget_list_text`）。单击某行会联动选中其**宿主节点**；
+  右键菜单：`在资源管理器中定位` / `复制名称`。
 - 中间：画布。对齐参考实现 `gui.py` 的交互：
   - **Ctrl+滚轮** = 以光标为锚缩放（0.05–8.0，步长 1.15）
   - **滚轮（无 Ctrl）** = 在光标处的重叠候选间轮换，画布左上角显示 `名称 (i/N)`
@@ -61,7 +66,12 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   「导出png（9宫图拉伸后）」（mode=stretched_9slice）
 - 底部：选中节点信息（名称/kind/type/包围盒）+「复制名称」「导出节点PNG」「保存PNG」
   「打开输出目录」；右侧为日志
-- 工具条：渲染 / 适配窗口 / 缩放 / **生成切图PNG** / Lua 动态 / 不渲染文本 / 选中即渲染
+- 工具条：渲染 / 适配窗口 / 缩放 / **生成切图PNG** / **Lua 动态** / 不渲染文本 / 选中即渲染。
+  「Lua 动态」「不渲染文本」切换后**立即重渲染**（原版勾选框同样即时生效）
+
+**关于「Lua 动态」**：勾选后按 `布局 → 注入动态子控件 → 渲染` 的顺序执行（与 CLI
+`render --lua` / `dynamic` 一致），渲染结果与 CLI **逐字节一致**（见下方对拍示例）。
+未勾选时不做注入，动态控件列表隐藏。
 
 命中顺序与参考实现同口径：优先可绘制组件（sprite → 文本 → 容器），其次越晚绘制越靠上，
 再按面积小者优先。
@@ -90,6 +100,8 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 | `--export-slices` | 自检时同步触发一次切图导出并等到完成（验证 `out/slice/` 产物，可与 CLI `export` 对拍） |
 | `--export-node <idx>` | 自检时按 `itemIndex` 定位节点并导出节点 PNG（raw） |
 | `--copy-node <idx>` | 自检时按 `itemIndex` 定位节点并执行「复制节点到 Cocos 桥接」 |
+| `--lua` | 启动即勾选「Lua 动态」（注入动态子控件；`--selftest` 输出会带 `dynamic=<N>`） |
+| `--dump-rgba <file>` | 自检时把渲染结果按原始 RGBA 落盘，供与 CLI `render --dump-rgba` 逐字节对拍 |
 | `--selftest <prefab> [--selftest-out <file>]` | 无界面自检：进程内渲染 + 骨架树，打印结果后退出 |
 | `--shot <png> [--shot-frames N]` | 跑 N 帧后把**后备缓冲读回写成 PNG**（不依赖外部截屏），用于出图核对 |
 | `--hide <itemIndex>`（可重复） | 预置隐藏节点，便于脚本化验证可见性开关 |
@@ -111,6 +123,12 @@ build\prefab_gui_imgui.exe --selftest "G:/.../Bag/PanelBag.prefab" --export-slic
 :: → 切图完成: 唯一 24 / 复用 33
 build\prefab_gui_imgui.exe --selftest "G:/.../Bag/PanelBag.prefab" --export-node 1 --copy-node 1
 :: → 节点 PNG 导出 ... （文件数 21，模式 raw）；已复制节点到Cocos桥接 ...
+
+:: Lua 动态：动态控件数 + 渲染逐字节对拍（GUI 用 freetype，故 CLI 也指定同后端）
+build\prefab_gui_imgui.exe --selftest "G:/.../Achievement/PanelAchievementContent.prefab" --lua --dump-rgba gui.rgba
+:: → selftest ok=1 ... dynamic=13
+prefab_preview_c++.exe render "G:/.../Achievement/PanelAchievementContent.prefab" --lua --text-backend freetype --out cli.png --dump-rgba cli.rgba
+:: → 两个 .rgba 的 md5 相同
 ```
 
 ## 与原版（gui.py）的差异
@@ -118,8 +136,11 @@ build\prefab_gui_imgui.exe --selftest "G:/.../Bag/PanelBag.prefab" --export-node
 - **节点树常驻**：原版把「界面层级」放在独立窗口、由「显示界面层级」勾选框控制；本版把节点树
   作为主界面右侧的常驻面板，因此**没有**该勾选框，命中测试/选中也始终可用。
 - **分隔条**：原版用 `ttk.Panedwindow`；本版用可拖动分隔条调宽度。
+- **动态 Widget 列表的「打开」**：原版该项会拉起其外部编辑器工具并带上预览状态；本版没有对应的
+  外部工具，改为 `在资源管理器中定位`（定位到该动态控件的源 prefab）。
 - 原版 `gui.py` 中存在但界面上未暴露的渲染开关（`chk_sprites`/`chk_wireframe`/`chk_names`/
-  `chk_hide_dynamic_border`/`chk_auto_zoom_small_widgets`/`scale_var`）本版暂未加入界面。
+  `chk_hide_dynamic_border`/`chk_auto_zoom_small_widgets`/`scale_var`）本版暂未加入界面；
+  其中 `wireframe` / `names` 在**内核侧本就未移植**（`slice_exporter` 显式报错，不静默降级）。
 
 ## 状态
 
@@ -127,11 +148,14 @@ build\prefab_gui_imgui.exe --selftest "G:/.../Bag/PanelBag.prefab" --export-node
 节点信息/复制名称/导出节点 PNG/保存整图/打开输出目录；**可见性开关**（节点树行首 `●`/`○`）；
 **搜索面板 + 结果列表**（目录浏览 / 关键词 / 精灵名 / 相似度，选中即渲染）；
 **切图导出**（「生成切图PNG」，后台线程）与**节点右键菜单**（复制到 Cocos 桥接 / 复制名 /
-导出节点 PNG / 9 宫拉伸导出 / 打开切图目录）。
+导出节点 PNG / 9 宫拉伸导出 / 打开切图目录）；**动态 Widget 列表**（Lua 动态注入 + 宿主联动）。
 
 尚未实现（对照 `gui.py` 的完整交互面）：截图搜图（OCR + 结构 + 文本分，内核 `imsearch` 已具备，
-按要求暂不接界面）、动态 Widget 列表、文件拖放与系统剪贴板取图、
+按要求暂不接界面）、文件拖放与系统剪贴板取图、
 结构/功能关键词下拉与过滤规则（原版 `STRUCTURE/FUNCTION_FILTER_RULES`，C++ 侧尚未移植选项表）、
-结果列表/节点树的键盘快捷键（Ctrl+C 等）、GUI 状态持久化。
+结果列表/节点树的键盘快捷键（Ctrl+C 等）、GUI 状态持久化、
+原版未暴露的渲染开关中内核**尚未移植**的几项（`chk_wireframe` / `chk_names` /
+`chk_hide_dynamic_border` / `chk_auto_zoom_small_widgets`：内核 `slice_exporter` 对前两项
+显式报「未移植」，不静默降级）。
 深色配色取自 `gui.py` 的 ttk clam 配置（`#1e1e24` 底 / `#1a1a22` 面板 / `#d4dce8` 字 /
 `#2a6496` 强调，见 `main.cpp` 顶部 `palette`）。

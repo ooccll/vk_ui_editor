@@ -504,3 +504,27 @@ python tests/engine_baseline.py ^
   - 内核哨兵 md5 未变（本次未改内核）。
 - 未做：切图导出进度条（原版也没有）、「打开切图所在目录」指到**导出**目录而非节点的源切图目录
   （内核未提供源切图目录查询）、结果列表的键盘选择与 Ctrl+C。
+
+### 11.18 ImGui 前端：动态 Widget 列表 + 修正 Lua 注入（2026-09-29）
+
+- **修正一个实际缺陷**：此前 GUI 的「Lua 动态」只设置了 `RenderOptions.lua`，但内核**不会**在
+  `renderPreview` 内部注入动态子控件（注入需调用方显式执行，见 `commands_render.cpp`），
+  因此该勾选框实际不生效。现在按 `布局 → injectDynamicWidgetsRecursive → 渲染` 的顺序执行，
+  与 CLI `render --lua` / `dynamic` 同口径；「Lua 动态」「不渲染文本」切换后立即重渲染。
+- **动态 Widget 列表**（对应 `gui.py` 左栏结果列表下方的 `_dynamic_widget_tree`）：
+  数据取 `pr::collectDynamicWidgetRecords`；按 `id` 去重、同名追加宿主后缀、`conditional` 追加
+  「条件」（口径照搬 `_dynamic_widget_list_text` / `_dynamic_widget_host_label`）；
+  列为 `动态 Widget / 宿主`，标题 `<prefab> 动态加载了：`；无控件时不显示（同原版
+  pack/pack_forget）。单击行联动选中**宿主节点**（按 `host_node_id` → `itemIndex` 定位骨架路径，
+  宿主被隐藏时仍高亮树节点并记日志）；右键菜单 `在资源管理器中定位` / `复制名称`
+  （原版该项是拉起其外部编辑器，本版用系统定位替代，已在 README 差异段注明）。
+- 新增脚本化验证入口：`--lua`（启动即注入）、`--dump-rgba <file>`（落原始 RGBA 供逐字节对拍）。
+- 验证（`Achievement/PanelAchievementContent.prefab`，13 个动态控件）：
+  - GUI `--selftest --lua` → `dynamic=13`，与 CLI `dynamic` 的 13 完全一致；
+  - **逐字节渲染对拍**：GUI `--lua --dump-rgba` 与 CLI `render --lua --text-backend freetype
+    --dump-rgba` 的 md5 **相同**（`99c2d794e7439670fcdd81f7972bc2aa`）；
+    不勾 Lua 时亦相同（`8c8f60a9b913da6484d8a4be08f11d22`）——同一 prefab 下两者像素不同，
+    说明注入确实生效且口径一致；
+  - 内核哨兵 md5 未变（本次未改内核）。
+- 未做：动态控件的画布悬停/命中与高亮（原版画布上可命中动态控件并画选中框）、
+  原版「打开动态 Widget」的外部编辑器拉起。
