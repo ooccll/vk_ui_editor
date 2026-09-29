@@ -26,7 +26,7 @@
 namespace pr {
 namespace {
 
-constexpr uint32_t kHeaderSize = 64;
+constexpr uint32_t kHeaderSize = 80;
 constexpr uint32_t kItemRecordSize = 104;
 constexpr uint32_t kSpriteEntrySize = 12;
 constexpr uint32_t kFingerprintSize = 164;
@@ -270,7 +270,8 @@ uint32_t emitFingerprint(std::string& body, uint32_t base, const ItemPlan& p) {
 
 } // namespace
 
-bool writeBinaryIndex(const fs::path& path, const ordered_json& index, std::string& err) {
+bool writeBinaryIndex(const fs::path& path, const ordered_json& index, const AuxSignatures& aux,
+                      std::string& err) {
     StringPool pool;
     std::vector<ItemPlan> plans;
     std::vector<uint32_t> dictUuid, dictSpriteName;
@@ -387,6 +388,8 @@ bool writeBinaryIndex(const fs::path& path, const ordered_json& index, std::stri
     patch(52, failedOff);
     patch(56, failedCount);
     patch(60, rootOff);
+    std::memcpy(&out[64], &aux.metaSigHash, 8);
+    std::memcpy(&out[72], &aux.tabHash, 8);
 
     return writeFileBin(path, out, err);
 }
@@ -503,40 +506,10 @@ ordered_json spriteRefJson(const Blob& b, uint32_t dictOff, uint32_t dictCount,
     return ref;
 }
 
-} // namespace
-
-bool readBinaryIndex(const fs::path& path, ordered_json& out, std::string& err) {
-    BinaryIndex idx;
-    if (!idx.open(path, err)) return false;
-    const Blob b{idx.bytes(), idx.byteSize()};
-
-    const uint32_t itemCount = b.u32(36);
-    const uint32_t itemRecSize = b.u32(40);
-    const uint32_t itemsOff = b.u32(32);
-    const uint32_t dictOff = b.u32(44);
-    const uint32_t dictCount = b.u32(48);
-    const uint32_t failedOff = b.u32(52);
-    const uint32_t failedCount = b.u32(56);
-
-    out = ordered_json::object();
-    out["version"] = static_cast<int>(b.u32(8));
-    out["generated_at"] = std::string(b.str(b.u32(12)));
-    out["prefab_root"] = std::string(b.str(b.u32(60)));
-    out["total_prefabs"] = static_cast<int>(itemCount);
-
-    ordered_json failedArr = ordered_json::array();
-    for (uint32_t i = 0; i < failedCount; i++) {
-        const uint32_t at = failedOff + i * 8;
-        ordered_json f = ordered_json::object();
-        f["path"] = std::string(b.str(b.u32(at + 0)));
-        f["error"] = std::string(b.str(b.u32(at + 4)));
-        failedArr.push_back(std::move(f));
-    }
-    out["failed_count"] = static_cast<int>(failedCount);
-    out["failed"] = std::move(failedArr);
-
-    ordered_json items = ordered_json::array();
-    for (uint32_t i = 0; i < itemCount; i++) {
+// 物化单条 item 为 schema v9 形状的 JSON（字段顺序与原构建保持一致）
+ordered_json materializeItem(const Blob& b, uint32_t itemsOff, uint32_t itemRecSize, uint32_t i,
+                             uint32_t dictOff, uint32_t dictCount) {
+    {
         const uint32_t at = itemsOff + i * itemRecSize;
         ordered_json item = ordered_json::object();
         item["name"] = std::string(b.str(b.u32(at + 0)));
@@ -577,7 +550,45 @@ bool readBinaryIndex(const fs::path& path, ordered_json& out, std::string& err) 
         item["structure_fingerprint"] = fingerprintJson(b, b.u32(at + 84));
         item["search_text"] = std::string(b.str(b.u32(at + 88)));
         item["mtime"] = b.f64(at + 96);
-        items.push_back(std::move(item));
+        return item;
+    }
+}
+
+} // namespace
+
+bool readBinaryIndex(const fs::path& path, ordered_json& out, std::string& err) {
+    BinaryIndex idx;
+    if (!idx.open(path, err)) return false;
+    const Blob b{idx.bytes(), idx.byteSize()};
+
+    const uint32_t itemCount = b.u32(36);
+    const uint32_t itemRecSize = b.u32(40);
+    const uint32_t itemsOff = b.u32(32);
+    const uint32_t dictOff = b.u32(44);
+    const uint32_t dictCount = b.u32(48);
+    const uint32_t failedOff = b.u32(52);
+    const uint32_t failedCount = b.u32(56);
+
+    out = ordered_json::object();
+    out["version"] = static_cast<int>(b.u32(8));
+    out["generated_at"] = std::string(b.str(b.u32(12)));
+    out["prefab_root"] = std::string(b.str(b.u32(60)));
+    out["total_prefabs"] = static_cast<int>(itemCount);
+
+    ordered_json failedArr = ordered_json::array();
+    for (uint32_t i = 0; i < failedCount; i++) {
+        const uint32_t at = failedOff + i * 8;
+        ordered_json f = ordered_json::object();
+        f["path"] = std::string(b.str(b.u32(at + 0)));
+        f["error"] = std::string(b.str(b.u32(at + 4)));
+        failedArr.push_back(std::move(f));
+    }
+    out["failed_count"] = static_cast<int>(failedCount);
+    out["failed"] = std::move(failedArr);
+
+    ordered_json items = ordered_json::array();
+    for (uint32_t i = 0; i < itemCount; i++) {
+        items.push_back(materializeItem(b, itemsOff, itemRecSize, i, dictOff, dictCount));
     }
     out["items"] = std::move(items);
     idx.close();
@@ -689,6 +700,33 @@ std::vector<std::string_view> BinaryIndex::tabDescs(size_t i) const {
     if (!headerOk_ || i >= itemCount_) return {};
     const Blob b{data_, size_};
     return b.strArray(b.u32(itemsOff_ + static_cast<uint32_t>(i) * itemRecordSize_ + 68));
+}
+
+AuxSignatures BinaryIndex::aux() const {
+    AuxSignatures a;
+    if (!headerOk_ || size_ < kHeaderSize) return a;
+    std::memcpy(&a.metaSigHash, data_ + 64, 8);
+    std::memcpy(&a.tabHash, data_ + 72, 8);
+    return a;
+}
+
+double BinaryIndex::mtime(size_t i) const {
+    if (!headerOk_ || i >= itemCount_) return 0.0;
+    const Blob b{data_, size_};
+    return b.f64(itemsOff_ + static_cast<uint32_t>(i) * itemRecordSize_ + 96);
+}
+
+std::string_view BinaryIndex::generatedAt() const {
+    if (!headerOk_ || size_ < kHeaderSize) return {};
+    const Blob b{data_, size_};
+    return b.str(b.u32(12));
+}
+
+bool BinaryIndex::itemJson(size_t i, ordered_json& out) const {
+    if (!headerOk_ || i >= itemCount_) return false;
+    const Blob b{data_, size_};
+    out = materializeItem(b, itemsOff_, itemRecordSize_, static_cast<uint32_t>(i), b.u32(44), b.u32(48));
+    return true;
 }
 
 } // namespace pr

@@ -15,10 +15,19 @@
 namespace pr {
 
 // PBIX 格式版本（与 JSON 索引的 schema v9 是两回事：前者是容器格式，后者是数据模型）
-constexpr uint32_t kBinaryIndexFormatVersion = 1;
+// v2：表头扩到 80 字节，追加「元数据签名哈希」与「Tab 描述表哈希」，供增量重建判断
+//     外部输入（图集 *.plist.meta、MUI Tab 表）有没有变。
+constexpr uint32_t kBinaryIndexFormatVersion = 2;
+
+// 增量重建用的外部输入签名：这两张表变了，所有条目的 sprite_refs / tab_descs 都可能失效
+struct AuxSignatures {
+    uint64_t metaSigHash = 0;   // 图集 *.plist.meta 的 (路径, mtime) 集合哈希；0 表示未扫描
+    uint64_t tabHash = 0;       // MUI Tab 描述表内容哈希；0 表示无 Tab 表
+};
 
 // 写出二进制索引；index 需为 schema v9 形状的 JSON 对象
-bool writeBinaryIndex(const fs::path& path, const ordered_json& index, std::string& err);
+bool writeBinaryIndex(const fs::path& path, const ordered_json& index, const AuxSignatures& aux,
+                      std::string& err);
 
 // 按 magic 嗅探是否为 PBIX（文件不存在/读取失败返回 false）
 bool isBinaryIndex(const fs::path& path);
@@ -44,7 +53,14 @@ public:
     // 映射区的原始字节（供同模块的解码函数使用）
     const uint8_t* bytes() const { return data_; }
     size_t byteSize() const { return size_; }
+    // 增量重建用：外部输入签名
+    AuxSignatures aux() const;
+    // 增量重建用：逐条读取少量字段（不物化整份 JSON）
     std::string_view relPath(size_t i) const;
+    double mtime(size_t i) const;
+    std::string_view generatedAt() const;
+    // 增量重建用：物化单条 item 为 schema v9 形状的 JSON（未变条目直接搬过来）
+    bool itemJson(size_t i, ordered_json& out) const;
     // 该条目的 tab_descs（描述），已按 JSON 数组顺序返回视图
     std::vector<std::string_view> tabDescs(size_t i) const;
 

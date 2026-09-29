@@ -91,8 +91,19 @@ int cmdSearch(const Args& a) {
         }
         ordered_json built;
         std::string err;
+        pr::BuildStats stats;
         const auto t0 = std::chrono::steady_clock::now();
-        if (!pr::buildSearchIndex(u8path(root), u8path(outPath), built, err)) {
+        // 默认走增量：以 --out 上已有的 PBIX 为基线，没有基线或加了 --full 时自动全量
+        bool ok = false;
+        if (a.has("full")) {
+            ok = pr::buildSearchIndex(u8path(root), u8path(outPath), built, err);
+            stats.incremental = false;
+            stats.analyzed = ok ? pr::intOr(pr::member(built, "total_prefabs"), 0) : 0;
+            stats.wroteIndex = ok && !outPath.empty();
+        } else {
+            ok = pr::buildSearchIndexIncremental(u8path(root), u8path(outPath), built, &stats, err);
+        }
+        if (!ok) {
             printErr(err);
             return 1;
         }
@@ -104,6 +115,12 @@ int cmdSearch(const Args& a) {
         ack["total_prefabs"] = built["total_prefabs"];
         ack["failed_count"] = built["failed_count"];
         ack["seconds"] = secs;
+        ack["incremental"] = stats.incremental;
+        ack["analyzed"] = stats.analyzed;
+        ack["reused"] = stats.reused;
+        ack["removed"] = stats.removed;
+        ack["aux_changed"] = stats.auxChanged;
+        ack["wrote_index"] = stats.wroteIndex;
         if (built["failed_count"].get<size_t>() > 0) ack["failed_sample"] = built["failed"];
         printJson(ack, a.has("pretty"));
         return 0;

@@ -25,6 +25,7 @@
 #include <stdexcept>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -1618,15 +1619,15 @@ std::string extractSpriteFrameUuid(const Comp& comp) {
 
 // 路径工具 -----------------------------------------------------------------
 
-std::string nativeString(const fs::path& p) { return p.string(); }
-
+// 注意：fs::path::string() 在 Windows 上按 ANSI（CP936）转换，含非 ASCII 的路径会产出
+// 非法 UTF-8（会导致整个索引无法序列化）。索引里的一切路径都必须走 u8string。
 std::string relativeNative(const fs::path& child, const fs::path& ancestor) {
     std::error_code ec;
     const fs::path c = fs::absolute(child, ec);
     const fs::path a = fs::absolute(ancestor, ec);
     fs::path rel = c.lexically_relative(a);
     if (rel.empty()) rel = child.filename();
-    return nativeString(rel);
+    return rel.u8string();
 }
 
 // 文件 mtime → Unix epoch 秒（double，含亚秒）。
@@ -2026,6 +2027,127 @@ bool isExpectedPrefabRoot(const fs::path& prefabRoot) {
            && fs::is_directory(prefabRoot / "PublicPanelSymbol", ec);
 }
 
+// 收集 prefab 根下全部 *.prefab，按原生路径排序（全量构建与增量构建共用同一口径）
+std::vector<fs::path> collectPrefabFiles(const fs::path& root) {
+    std::vector<fs::path> files;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+         it != end; it.increment(ec)) {
+        if (ec) { ec.clear(); continue; }
+        if (!it->is_regular_file(ec)) continue;
+        const std::string filename = asciiLower(it->path().filename().u8string());
+        if (filename.size() >= 7 && filename.compare(filename.size() - 7, 7, ".prefab") == 0)
+            files.push_back(it->path());
+    }
+    std::sort(files.begin(), files.end(),
+              [](const fs::path& a, const fs::path& b) { return a.u8string() < b.u8string(); });
+    return files;
+}
+
+// FNV-1a 64：只用于判断「外部输入变没变」，不涉安全
+uint64_t fnv1a64(const void* data, size_t n, uint64_t h = 1469598103934665603ULL) {
+    const unsigned char* p = static_cast<const unsigned char*>(data);
+    for (size_t i = 0; i < n; i++) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+// 图集 *.plist.meta 的 (路径, mtime) 集合签名。只要这个集合没变，由它们派生的
+// sprite 别名表就没变，已索引条目里的 sprite_refs 可以原样沿用。
+uint64_t metaSignatureHash(const fs::path& prefabRoot) {
+    std::vector<std::pair<std::string, double>> entries;
+    std::error_code ec;
+    for (const fs::path& scanRoot : spriteScanRoots(prefabRoot)) {
+        if (!fs::is_directory(scanRoot, ec)) continue;
+        for (fs::recursive_directory_iterator it(scanRoot, fs::directory_options::skip_permission_denied, ec), end;
+             it != end; it.increment(ec)) {
+            if (ec) { ec.clear(); continue; }
+            if (!it->is_regular_file(ec)) continue;
+            const std::string lower = asciiLower(it->path().filename().u8string());
+            constexpr size_t kPlistMetaLen = 11;   // ".plist.meta"
+            if (lower.size() < kPlistMetaLen
+                || lower.compare(lower.size() - kPlistMetaLen, kPlistMetaLen, ".plist.meta") != 0)
+                continue;
+            entries.emplace_back(it->path().u8string(), fileMtimeEpoch(it->path()));
+        }
+    }
+    if (entries.empty()) return 0;
+    std::sort(entries.begin(), entries.end());
+    uint64_t h = 1469598103934665603ULL;
+    for (const auto& e : entries) {
+        h = fnv1a64(e.first.data(), e.first.size(), h);
+        h = fnv1a64("\x1f", 1, h);
+        h = fnv1a64(&e.second, sizeof(e.second), h);
+    }
+    return h;
+}
+
+// MUI Tab 描述表内容签名（std::map 已按 key 有序，直接顺序哈希即可）
+uint64_t tabTableHash(const std::map<std::string, std::vector<std::string>>& tabDescs) {
+    if (tabDescs.empty()) return 0;
+    uint64_t h = 1469598103934665603ULL;
+    for (const auto& kv : tabDescs) {
+        h = fnv1a64(kv.first.data(), kv.first.size(), h);
+        for (const std::string& v : kv.second) {
+            h = fnv1a64("\x1e", 1, h);
+            h = fnv1a64(v.data(), v.size(), h);
+        }
+        h = fnv1a64("\x1f", 1, h);
+    }
+    return h;
+}
+
+// 分析并发度：默认按核数，上限 16，可用 PBIX_JOBS 覆盖
+unsigned analyzeJobs(size_t taskCount) {
+    if (taskCount <= 1) return 1;
+    unsigned jobs = std::max(1u, std::thread::hardware_concurrency());
+    if (const char* env = std::getenv("PBIX_JOBS")) {
+        const int v = std::atoi(env);
+        if (v > 0) jobs = static_cast<unsigned>(v);
+    }
+    return std::min<unsigned>(jobs, 16);
+}
+
+// 并行分析一组 prefab：逐文件彼此独立（别名表/Tab 表只读、字体缓存自带互斥），
+// 结果按下标写回 slots / errors，调用方按下标顺序回收即可与串行结果完全一致。
+void analyzeFilesParallel(const std::vector<fs::path>& files,
+                          const std::vector<size_t>& taskIdx,
+                          const fs::path& root,
+                          const std::map<std::string, std::vector<std::string>>& spriteAliases,
+                          const std::map<std::string, std::vector<std::string>>& tabDescs,
+                          std::vector<ordered_json>& slots,
+                          std::vector<std::string>& errors,
+                          unsigned jobs) {
+    auto runOne = [&](size_t i) {
+        try {
+            PrefabTree tree;
+            std::string perr;
+            if (!loadPrefabTree(files[i], tree, perr)) throw std::runtime_error(perr);
+            slots[i] = analyzePrefab(tree, files[i], root, spriteAliases, tabDescs);
+        } catch (const std::exception& e) {
+            errors[i] = e.what();
+        }
+    };
+    if (jobs <= 1 || taskIdx.size() <= 1) {
+        for (size_t i : taskIdx) runOne(i);
+        return;
+    }
+    std::atomic<size_t> cursor{0};
+    auto worker = [&]() {
+        for (;;) {
+            const size_t k = cursor.fetch_add(1);
+            if (k >= taskIdx.size()) break;
+            runOne(taskIdx[k]);
+        }
+    };
+    std::vector<std::thread> pool;
+    pool.reserve(jobs);
+    for (unsigned t = 0; t < jobs; t++) pool.emplace_back(worker);
+    for (std::thread& th : pool) th.join();
+}
+
 } // namespace
 
 fs::path findMuiTabDir(const fs::path& prefabRoot) {
@@ -2102,17 +2224,7 @@ bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
         return false;
     }
 
-    std::vector<fs::path> prefabFiles;
-    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
-         it != end; it.increment(ec)) {
-        if (ec) { ec.clear(); continue; }
-        if (!it->is_regular_file(ec)) continue;
-        std::string filename = asciiLower(it->path().filename().u8string());
-        if (filename.size() >= 7 && filename.compare(filename.size() - 7, 7, ".prefab") == 0)
-            prefabFiles.push_back(it->path());
-    }
-    std::sort(prefabFiles.begin(), prefabFiles.end(),
-              [](const fs::path& a, const fs::path& b) { return nativeString(a) < nativeString(b); });
+    std::vector<fs::path> prefabFiles = collectPrefabFiles(root);
 
     const auto tAlias0 = std::chrono::steady_clock::now();
     const auto spriteAliases = buildSpriteAliasesByUuid(root);
@@ -2128,39 +2240,14 @@ bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
 
     ordered_json items = ordered_json::array();
     ordered_json failed = ordered_json::array();
-    // 逐文件分析彼此独立（别名表/Tab 表只读，字体缓存自带互斥），按文件按下标并行，
-    // 再按下标顺序回收结果，输出与串行完全一致。
     const size_t fileCount = prefabFiles.size();
-    unsigned jobs = std::max(1u, std::thread::hardware_concurrency());
-    if (const char* env = std::getenv("PBIX_JOBS")) {
-        const int v = std::atoi(env);
-        if (v > 0) jobs = static_cast<unsigned>(v);
-    }
-    jobs = std::min<unsigned>(jobs, 16);
-    if (fileCount == 0) jobs = 1;
-
-    if (jobs > 1) {
+    const unsigned jobs = analyzeJobs(fileCount);
+    {
         std::vector<ordered_json> slots(fileCount);
         std::vector<std::string> errors(fileCount);
-        std::atomic<size_t> cursor{0};
-        auto worker = [&]() {
-            for (;;) {
-                const size_t i = cursor.fetch_add(1);
-                if (i >= fileCount) break;
-                try {
-                    PrefabTree tree;
-                    std::string perr;
-                    if (!loadPrefabTree(prefabFiles[i], tree, perr)) throw std::runtime_error(perr);
-                    slots[i] = analyzePrefab(tree, prefabFiles[i], root, spriteAliases, tabDescs);
-                } catch (const std::exception& e) {
-                    errors[i] = e.what();
-                }
-            }
-        };
-        std::vector<std::thread> pool;
-        pool.reserve(jobs);
-        for (unsigned t = 0; t < jobs; t++) pool.emplace_back(worker);
-        for (std::thread& th : pool) th.join();
+        std::vector<size_t> all(fileCount);
+        for (size_t i = 0; i < fileCount; i++) all[i] = i;
+        analyzeFilesParallel(prefabFiles, all, root, spriteAliases, tabDescs, slots, errors, jobs);
         for (size_t i = 0; i < fileCount; i++) {
             if (errors[i].empty()) {
                 items.push_back(std::move(slots[i]));
@@ -2168,20 +2255,6 @@ bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
                 ordered_json f = ordered_json::object();
                 f["path"] = prefabFiles[i].u8string();
                 f["error"] = errors[i];
-                if (failed.size() < 100) failed.push_back(std::move(f));
-            }
-        }
-    } else {
-        for (const fs::path& prefabPath : prefabFiles) {
-            try {
-                PrefabTree tree;
-                std::string perr;
-                if (!loadPrefabTree(prefabPath, tree, perr)) throw std::runtime_error(perr);
-                items.push_back(analyzePrefab(tree, prefabPath, root, spriteAliases, tabDescs));
-            } catch (const std::exception& e) {
-                ordered_json f = ordered_json::object();
-                f["path"] = prefabPath.u8string();
-                f["error"] = e.what();
                 if (failed.size() < 100) failed.push_back(std::move(f));
             }
         }
@@ -2207,7 +2280,7 @@ bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
         std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S", &local);
         out["generated_at"] = std::string(buf);
     }
-    out["prefab_root"] = nativeString(root);
+    out["prefab_root"] = root.u8string();
     out["total_prefabs"] = items.size();
     out["failed_count"] = failed.size();
     out["failed"] = failed;
@@ -2217,12 +2290,182 @@ bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
         // 输出格式按扩展名决定：.pbi 走 PBIX 紧凑二进制（体积与重建耗时的主要收益来源），
         // 其余按 schema v9 JSON 走原有美化输出（Python 侧与对拍测试仍读 JSON）。
         const std::string ext = asciiLower(outputPath.extension().u8string());
-        if (ext == ".pbi") return writeBinaryIndex(outputPath, out, err);
+        if (ext == ".pbi") {
+            const AuxSignatures aux{metaSignatureHash(root), tabTableHash(tabDescs)};
+            return writeBinaryIndex(outputPath, out, aux, err);
+        }
         std::ofstream ofs(outputPath, std::ios::binary);
         if (!ofs) { err = "无法写入索引文件: " + outputPath.u8string(); return false; }
         ofs << out.dump(2);
     }
     return true;
+}
+
+AuxSignatures readIndexAuxSignatures(const fs::path& indexPath) {
+    AuxSignatures aux;
+    if (indexPath.empty() || !isBinaryIndex(indexPath)) return aux;
+    BinaryIndex idx;
+    std::string err;
+    if (!idx.open(indexPath, err)) return aux;
+    return idx.aux();
+}
+
+bool buildSearchIndexIncremental(const fs::path& prefabRoot, const fs::path& outputPath,
+                                 ordered_json& out, BuildStats* statsOut, std::string& err) {
+    BuildStats stats;
+    auto finish = [&](bool ok) {
+        if (statsOut != nullptr) *statsOut = stats;
+        return ok;
+    };
+
+    std::error_code ec;
+    const fs::path root = fs::absolute(prefabRoot, ec);
+    if (root.empty() || !fs::is_directory(root, ec)) {
+        err = "Prefab root is not configured or does not exist.";
+        return finish(false);
+    }
+    if (!isExpectedPrefabRoot(root)) {
+        err = "Prefab root does not look like a valid Prefab directory: " + root.u8string();
+        return finish(false);
+    }
+
+    // 基线索引必须是写给同一个 prefab 根的 PBIX；否则没有可比对的签名，退化为全量
+    BinaryIndex prev;
+    bool havePrev = false;
+    if (!outputPath.empty() && isBinaryIndex(outputPath)) {
+        std::string oerr;
+        if (prev.open(outputPath, oerr) && prev.prefabRoot() == root.u8string()) havePrev = true;
+    }
+    if (!havePrev) {
+        stats.incremental = false;
+        const bool ok = buildSearchIndex(prefabRoot, outputPath, out, err);
+        stats.wroteIndex = ok && !outputPath.empty();
+        return finish(ok);
+    }
+    stats.incremental = true;
+
+    const std::vector<fs::path> prefabFiles = collectPrefabFiles(root);
+    const size_t fileCount = prefabFiles.size();
+
+    // 外部输入签名：图集元数据（别名表来源）与 Tab 描述表。任一变化都会让已索引条目的
+    // sprite_refs / tab_descs 失效，此时只能全部重算（按受影响条目精准失效需要额外维护
+    // uuid 倒排，收益不抵复杂度）。
+    const std::map<std::string, std::vector<std::string>> tabDescs = loadTabDescriptions(root);
+    const AuxSignatures aux{metaSignatureHash(root), tabTableHash(tabDescs)};
+    const AuxSignatures prevAux = prev.aux();
+    stats.auxChanged = (prevAux.metaSigHash != aux.metaSigHash) || (prevAux.tabHash != aux.tabHash);
+
+    // 基线：rel_path → 条目下标
+    std::unordered_map<std::string, uint32_t> prevByRel;
+    prevByRel.reserve(prev.itemCount() * 2);
+    for (size_t i = 0; i < prev.itemCount(); i++) {
+        prevByRel.emplace(std::string(prev.relPath(i)), static_cast<uint32_t>(i));
+    }
+
+    // 第一遍：只判定哪些条目能沿用、哪些要重算，暂不物化任何一条
+    // （2656 条全量物化约 0.13s；内容没变时调用方不需要这份内存副本，能省则省）
+    const uint32_t kNoPrev = std::numeric_limits<uint32_t>::max();
+    std::vector<uint32_t> prevIdx(fileCount, kNoPrev);
+    std::vector<size_t> needAnalyze;
+    std::string relPath;
+    for (size_t i = 0; i < fileCount; i++) {
+        relPath = replaceAll(relativeNative(prefabFiles[i], root), "\\", "/");
+        const auto it = prevByRel.find(relPath);
+        if (!stats.auxChanged && it != prevByRel.end()
+            && prev.mtime(it->second) == fileMtimeEpoch(prefabFiles[i])) {
+            prevIdx[i] = it->second;
+        } else {
+            needAnalyze.push_back(i);
+        }
+    }
+    stats.analyzed = static_cast<int>(needAnalyze.size());
+    stats.reused = static_cast<int>(fileCount - needAnalyze.size());
+
+    // 基线里有、当前磁盘上已消失的条目
+    {
+        std::unordered_map<std::string, char> current;
+        current.reserve(fileCount * 2);
+        for (const fs::path& p : prefabFiles) {
+            current.emplace(replaceAll(relativeNative(p, root), "\\", "/"), 1);
+        }
+        for (const auto& kv : prevByRel) {
+            if (current.find(kv.first) == current.end()) stats.removed++;
+        }
+    }
+
+    // 没有任何变化：条目集合、顺序与外部签名都与基线一致，不回写文件、也不物化条目
+    const bool unchanged = stats.analyzed == 0 && stats.removed == 0 && !stats.auxChanged;
+
+    ordered_json items = ordered_json::array();
+    ordered_json failed = ordered_json::array();
+    if (!unchanged) {
+        // 第二遍：确有待分析或待回写时才物化沿用条目、并按需构建别名表
+        std::vector<ordered_json> slots(fileCount);
+        std::vector<std::string> errors(fileCount);
+        for (size_t i = 0; i < fileCount; i++) {
+            if (prevIdx[i] != kNoPrev) prev.itemJson(prevIdx[i], slots[i]);
+        }
+        if (!needAnalyze.empty()) {
+            // 只有确实需要分析时才去构建别名表（0.38s 的大头），内容未变时完全跳掉
+            const auto spriteAliases = buildSpriteAliasesByUuid(root);
+            analyzeFilesParallel(prefabFiles, needAnalyze, root, spriteAliases, tabDescs, slots, errors,
+                                 analyzeJobs(needAnalyze.size()));
+        }
+        for (size_t i = 0; i < fileCount; i++) {
+            if (!errors[i].empty()) {
+                ordered_json f = ordered_json::object();
+                f["path"] = prefabFiles[i].u8string();
+                f["error"] = errors[i];
+                if (failed.size() < 100) failed.push_back(std::move(f));
+                continue;
+            }
+            if (!slots[i].is_null() && !slots[i].empty()) items.push_back(std::move(slots[i]));
+        }
+    }
+
+    std::string generatedAt;
+    if (unchanged) generatedAt = std::string(prev.generatedAt());
+    if (generatedAt.empty()) {
+        std::time_t now = std::time(nullptr);
+        std::tm local{};
+#ifdef _WIN32
+        localtime_s(&local, &now);
+#else
+        localtime_r(&now, &local);
+#endif
+        char buf[32];
+        std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S", &local);
+        generatedAt = buf;
+    }
+
+    out = ordered_json::object();
+    out["version"] = kSearchIndexVersion;
+    out["generated_at"] = generatedAt;
+    out["prefab_root"] = root.u8string();
+    // 内容未变时 items 是空的（见函数注释），条目数从基线取
+    out["total_prefabs"] = unchanged ? prev.itemCount() : items.size();
+    out["failed_count"] = failed.size();
+    out["failed"] = std::move(failed);
+    out["items"] = std::move(items);
+
+    if (unchanged) return finish(true);   // 不回写：磁盘上的索引已经是这个状态
+
+    // 写回前必须关掉基线索引：Windows 不允许替换仍被映射（有打开句柄）的文件。
+    // 到这里 prev 的内容已全部复制进 out / items，关闭后不再引用。
+    prev.close();
+
+    if (!outputPath.empty()) {
+        const std::string ext = asciiLower(outputPath.extension().u8string());
+        if (ext == ".pbi") {
+            if (!writeBinaryIndex(outputPath, out, aux, err)) return finish(false);
+        } else {
+            std::ofstream ofs(outputPath, std::ios::binary);
+            if (!ofs) { err = "无法写入索引文件: " + outputPath.u8string(); return finish(false); }
+            ofs << out.dump(2);
+        }
+        stats.wroteIndex = true;
+    }
+    return finish(true);
 }
 
 } // namespace pr

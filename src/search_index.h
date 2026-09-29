@@ -4,6 +4,7 @@
 // 目标：与 Python 原版 **schema v9 兼容**，可直接读写现网 prefab_search_index.json，
 // 且打分逻辑与 search_index.py 完全同构（用 Python↔C++ 结果对拍验收）。
 // 本文件只做索引/检索，不涉及渲染。
+#include "index_binary.h"
 #include "prefab_tree.h"
 
 namespace pr {
@@ -62,5 +63,26 @@ std::map<std::string, std::vector<std::string>> buildSpriteAliasesByUuid(const f
 // 全量构建索引并写盘（对应 build_search_index）
 bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
                       ordered_json& out, std::string& err);
+
+// 增量构建的结果统计
+struct BuildStats {
+    int analyzed = 0;          // 本次真正重新分析的 prefab 数
+    int reused = 0;            // 从既有索引直接沿用的条目数
+    int removed = 0;           // 既有索引里有、磁盘上已消失的条目数
+    bool auxChanged = false;   // 图集 *.plist.meta 或 MUI Tab 表变了 → 全部重算
+    bool incremental = false;  // 是否走了增量路径（false = 退化为全量）
+    bool wroteIndex = false;   // 是否回写了索引文件
+};
+
+// 增量构建：以 outputPath 上已有的 PBIX 索引为基线，只重算 mtime 变化的 prefab，
+// 其余条目直接沿用；图集/Tab 表签名变化则退化为全量。
+// 内容完全没变时不回写文件，此时 out 只填信封字段（total_prefabs 取基线值）、items 为空数组，
+// 调用方应沿用磁盘上已有的索引（stats->wroteIndex 为 false 即表示这种情况）。
+// outputPath 不存在、不是 PBIX、或 prefab_root 与基线不同时，自动退化为全量构建。
+bool buildSearchIndexIncremental(const fs::path& prefabRoot, const fs::path& outputPath,
+                                 ordered_json& out, BuildStats* stats, std::string& err);
+
+// 读取 PBIX 索引里记录的外部输入签名（非 PBIX 或读取失败返回全 0）
+AuxSignatures readIndexAuxSignatures(const fs::path& indexPath);
 
 } // namespace pr

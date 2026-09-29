@@ -964,6 +964,7 @@ struct RebuildState {
     std::atomic<bool> running{false};
     std::atomic<bool> done{false};
     std::atomic<bool> ok{false};
+    std::atomic<bool> reloaded{false};   // 索引文件确实被回写了才需要重新加载
     std::mutex m;
     std::string msg;
 };
@@ -997,18 +998,30 @@ void startRebuildIndex(AppState& st) {
     std::thread([root, out]() {
         ordered_json built;
         std::string err;
-        const bool o = pr::buildSearchIndex(u8path(root), u8path(out), built, err);
+        pr::BuildStats stats;
+        // 增量重建：以目标索引上已有的 PBIX 为基线，只重算变化的 prefab；
+        // 内容完全没变时不回写文件（此时 rebuiltPaths 为空，轮询方不需要重新加载）
+        const bool o = pr::buildSearchIndexIncremental(u8path(root), u8path(out), built, &stats, err);
         RebuildState& r = rebuildState();
         {
             std::lock_guard<std::mutex> lk(r.m);
             if (o) {
-                char buf[200];
-                std::snprintf(buf, sizeof(buf), "重建完成：%d 个 prefab（失败 %d）",
-                              pr::intOr(pr::member(built, "total_prefabs"), 0),
-                              pr::intOr(pr::member(built, "failed_count"), 0));
+                char buf[256];
+                if (!stats.wroteIndex) {
+                    std::snprintf(buf, sizeof(buf), "索引无需重建（%d 个 prefab 均未变化）",
+                                  stats.reused);
+                } else {
+                    std::snprintf(buf, sizeof(buf),
+                                  "重建完成：%d 个 prefab（复用 %d / 重算 %d / 移除 %d，失败 %d）",
+                                  pr::intOr(pr::member(built, "total_prefabs"), 0), stats.reused,
+                                  stats.analyzed, stats.removed,
+                                  pr::intOr(pr::member(built, "failed_count"), 0));
+                }
                 r.msg = buf;
+                r.reloaded = stats.wroteIndex;
             } else {
                 r.msg = err;
+                r.reloaded = false;
             }
         }
         r.ok.store(o);
@@ -1027,11 +1040,15 @@ void pollRebuild(AppState& st) {
         msg = rb.msg;
     }
     if (rb.ok.load()) {
-        st.indexLoaded = false;
-        st.descByRelBuilt = false;      // 描述表也要跟着新索引重建
-        st.descByRel.clear();
-        ensureIndex(st);
-        logLine(st, msg + "；索引已重新加载");
+        if (rb.reloaded.load()) {
+            st.indexLoaded = false;
+            st.descByRelBuilt = false;      // 描述表也要跟着新索引重建
+            st.descByRel.clear();
+            ensureIndex(st);
+            logLine(st, msg + "；索引已重新加载");
+        } else {
+            logLine(st, msg);               // 索引没变，不必重新加载
+        }
     } else {
         st.indexMsg = "索引重建失败：" + msg;
         logLine(st, "[错误] " + st.indexMsg);
