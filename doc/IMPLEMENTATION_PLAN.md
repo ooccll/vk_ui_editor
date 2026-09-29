@@ -701,3 +701,35 @@ python tests/engine_baseline.py ^
   全部 0 失败。
 - 仍未做：`chk_auto_zoom_small_widgets`（小控件自动缩放，属预览视图行为，本版用「适配窗口」+
   缩放滑杆替代）。
+
+### 11.26 阶段 4：动态控件「打开」= 新开一个本工具实例（2026-09-29）
+
+用户要求与 Python 工具同语义：不再用资源管理器定位，而是**新运行一个本工具实例**打开该动态控件。
+
+- 对应 `gui.py._open_dynamic_widget_external` / `_dynamic_widget_launcher_args`：子实例命令行
+  `--open <该控件.prefab> --prefab-root <当前根> --no-state --preview-state <当前预览选项 JSON>`。
+  - **继承预览选项**：新增 `--preview-state <json>`，键名沿用原版 `_current_preview_state`
+    （`sprites`/`show_background`/`show_text`/`wireframe`/`names`/`lua`/`hide_dynamic_border`/
+    `cocos_canvas`/`scale`；原版的 `show_hierarchy`/`auto_zoom_small_widgets` 本版无对应项故不传），
+    显式开关参数优先于它。
+  - **子实例不写状态**：带 `--no-state`（原版是「带初始 prefab 启动时禁用状态保存」
+    `_disable_gui_state_save`），避免子窗口退出覆盖父窗口的 `gui_state.json`。
+  - 菜单文案与顺序同原版：`打开` 在前、`复制名称` 在后；文件不存在/启动失败分别报
+    `动态 Widget 文件不存在: <名>` / `打开动态 Widget 失败: <名>`（同原版文案）。
+  - 命令行转义按 MSVC 文档实现（正确处理内层引号与结尾反斜杠），用 `ShellExecuteW` 启动。
+- **顺带修掉一个底层问题（对以后所有中文参数都生效）**：`main(int,char**)` 的 argv 是 CRT 按
+  ANSI 代码页（CP936）转出来的，含中文的参数（含 `--open` 路径、`--search` 关键词）会乱码。
+  改为在启动时用 `GetCommandLineW` + `CommandLineToArgvW` 取 UTF-16 再转 UTF-8。
+  实测：`--search 背包` 现在直接可用（此前 count=0），`--struct-kw 左侧` 规则命中正常。
+  `@文件` 传参保留但已无必要。
+- 新增脚本化验证钩子：父侧 `--launch-dyn <idx>`（走与右键「打开」完全相同的代码路径）+
+  `--spawn-probe <file>`（指定子实例把解析结果写到哪）；子侧 `--probe-dump <file>`
+  （写文件后立即退出，不开界面）。父子用不同参数名，避免父实例被自己的参数触发退出。
+- 验证：
+  - `--selftest <PanelAchievementContent> --lua --wireframe --names --launch-dyn 0 --spawn-probe C:/tmp/child_probe.json`
+    → 父实例输出 `launch-dyn ok name=WidgetTraceCellTitle target=G:\...\WidgetTraceCellTitle.prefab`；
+    子实例写回的探针显示 `auto_open` 为该控件 prefab、`prefab_root` 为当前语料根、
+    `disable_state=true`、`preview_state` 继承了父窗口的 `wireframe/names/lua`。
+  - 用同一组子实例参数（去掉探针、加 `--shot`）→ `current=WidgetTraceCellTitle`，
+    即子实例确实打开并渲染了指定控件。
+  - 哨兵 md5 未变；`gui_kwfilter_parity` 8 用例、`gui_overlay_stats_parity` 9 用例仍 0 失败。

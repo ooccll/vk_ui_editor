@@ -53,7 +53,20 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   勾选「Lua 动态」且实际解析到动态控件时出现，同原版的 pack/pack_forget）。列为
   `动态 Widget / 宿主`；标题为 `<prefab> 动态加载了：`；同名控件追加宿主后缀、`conditional`
   追加「条件」（口径同原版 `_dynamic_widget_list_text`）。单击某行会联动选中其**宿主节点**；
-  右键菜单：`在资源管理器中定位` / `复制名称`。
+  右键菜单：`打开` / `复制名称`。
+
+  **`打开`** 与 Python 工具同语义：**新运行一个本工具实例**打开该动态控件（对应
+  `gui.py._open_dynamic_widget_external`）。子实例由父实例以
+  `--open <该控件.prefab> --prefab-root <当前根> --no-state --preview-state <当前预览选项>`
+  启动——因此新窗口：
+
+  - 直接打开并渲染该动态控件的 prefab；
+  - 沿用当前语料库根目录；
+  - **继承当前预览选项**（显示文字/背景/精灵/动态填充/Cocos 对照/线框/节点名/Lua 动态/缩放）；
+  - **不读写 `gui_state.json`**（原版用「带初始 prefab 启动时禁用状态保存」达到同一目的，
+    避免子窗口退出时覆盖父窗口的状态）。
+
+  文件不存在时报 `动态 Widget 文件不存在: <名>`、启动失败报 `打开动态 Widget 失败: <名>`（同原版文案）。
 - **画布上的动态控件命中与高亮**：动态控件**优先于节点**（同原版 `_on_preview_canvas_motion`）——
   悬停画橙框并在左上角显示 `名称 (i/N)`、滚轮在重叠的动态控件间轮换；左键单击选中
   （蓝色实框，同时联动列表与宿主节点）；右键打开动态控件菜单。离开动态控件范围才回落到节点命中。
@@ -155,8 +168,12 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 | `--prefab-root <dir>` | prefab 根目录（默认 `G:/HD/.../assets/Prefab`） |
 | `--index <path>` | 搜索索引（`prefab_search_index.json`）。默认依次探测：环境变量 `PREFAB_SEARCH_INDEX` → exe 同级 → `../../../prefab_preview/`（原版索引位置） |
 | `--open <prefab>` | 启动后自动选中并渲染该 prefab |
-| `--search <q>` | 启动即执行一次关键词搜索（进程内直连内核，输出 `mode`/`count`/前 3 条，可与 CLI `search` 对拍）。取值支持 `@文件` 从 UTF-8 文件读入（中文参数经 argv 会被 ANSI 代码页破坏） |
+| `--search <q>` | 启动即执行一次关键词搜索（进程内直连内核，输出 `mode`/`count`/前 3 条，可与 CLI `search` 对拍）。取值支持 `@文件` 从 UTF-8 文件读入（现已无必要，见下注） |
 | `--struct-kw <v>` / `--func-kw <v>` | 预置结构/功能关键词（同样支持 `@文件`） |
+
+> **中文参数**：本版启动时用 `GetCommandLineW` + `CommandLineToArgvW` 取参数再转 UTF-8，
+> 因此 `--search 背包`、`--struct-kw 左侧`、含中文的 `--open` 路径都能直接传
+> （此前 `main(int,char**)` 的 argv 由 CRT 按 ANSI 代码页转换，中文会乱码，`@文件` 是为绕开它）。
 | `--find-similar` | 以当前 prefab 为模板执行一次相似度搜索（配合 `--selftest`/`--open` 使用） |
 | `--export-slices` | 自检时同步触发一次切图导出并等到完成（验证 `out/slice/` 产物，可与 CLI `export` 对拍） |
 | `--export-node <idx>` | 自检时按 `itemIndex` 定位节点并导出节点 PNG（raw） |
@@ -168,7 +185,10 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 | `--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay` | 预置预览开关（与 CLI `render` 同名选项对应，供逐字节对拍） |
 | `--wireframe` / `--names` | 预置「显示线框」「显示节点名」叠加；配合 `--selftest` 会打印 `overlay` 统计（outline/names/fills）供对拍 |
 | `--state-file <path>` | 改用指定的 GUI 状态文件（默认 exe 同级 `gui_state.json`）；给了它就各模式都会读状态 |
-| `--no-state` | 完全不读/不写 GUI 状态 |
+| `--no-state` | 完全不读/不写 GUI 状态（新开的子实例会带上，避免覆盖父窗口状态） |
+| `--preview-state <json>` | 继承预览选项（键名同原版 `_current_preview_state`：`sprites`/`show_background`/`show_text`/`wireframe`/`names`/`lua`/`hide_dynamic_border`/`cocos_canvas`/`scale`）；显式开关参数会覆盖它 |
+| `--launch-dyn <idx>` | （配合 `--selftest --lua`）走与右键「打开」相同的路径，新开实例打开第 idx 条动态控件 |
+| `--spawn-probe <file>` / `--probe-dump <file>` | 测试用：父实例用前者指定「子实例把解析结果写到哪」，子实例收到后者后写文件并直接退出（不开界面） |
 | `--print-state` / `--save-state-now` | （配合 `--selftest --state-file`）打印读回的状态 / 立即写一次状态 |
 | `--stress-threads` | 并发冒烟：同一进程内后台切图导出与主线程连续渲染并行，结束后打印 `stress ok=1`（用于核对内核全局缓存加锁后无竞争） |
 | `--selftest <prefab> [--selftest-out <file>]` | 无界面自检：进程内渲染 + 骨架树，打印结果后退出 |
@@ -199,6 +219,11 @@ build\prefab_gui_imgui.exe --selftest "G:/.../Achievement/PanelAchievementConten
 prefab_preview_c++.exe render "G:/.../Achievement/PanelAchievementContent.prefab" --lua --text-backend freetype --out cli.png --dump-rgba cli.rgba
 :: → 两个 .rgba 的 md5 相同
 
+:: 用探针验证「新开一个本工具实例打开动态控件」（子实例写文件后即退出）
+build\prefab_gui_imgui.exe --selftest "G:/.../Achievement/PanelAchievementContent.prefab" --lua --launch-dyn 0 --spawn-probe C:/tmp/child_probe.json
+:: → launch-dyn ok name=WidgetTraceCellTitle target=G:\...\Public\TraceTip\WidgetTraceCellTitle.prefab
+::   子实例写回的 auto_open / prefab_root / disable_state(true) / preview_state(继承 wireframe、names、lua)
+
 :: 快捷键（脚本化：注入按键后打印剪贴板内容）
 build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --focus 1 --key ctrl+c
 :: → shortcut key=ctrl+c focus=1 selResult=0 clipboard=PanelHalfBag
@@ -211,8 +236,8 @@ build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --key down
 - **节点树常驻**：原版把「界面层级」放在独立窗口、由「显示界面层级」勾选框控制；本版把节点树
   作为主界面右侧的常驻面板，因此**没有**该勾选框，命中测试/选中也始终可用。
 - **分隔条**：原版用 `ttk.Panedwindow`；本版用可拖动分隔条调宽度。
-- **动态 Widget 列表的「打开」**：原版该项会拉起其外部编辑器工具并带上预览状态；本版没有对应的
-  外部工具，改为 `在资源管理器中定位`（定位到该动态控件的源 prefab）。
+- **动态 Widget 的「打开」**：与 Python 工具同语义——新运行一个本工具实例打开该动态控件
+  （命令行为 `--open <控件> --prefab-root <根> --no-state --preview-state <继承的选项>`）。
 - **预览开关的默认值**：见上方表格（「显示背景图」本版默认关、「Cocos PNG 对照」本版默认开，
   均以与内核/CLI 口径一致为先，原版分别为开、关）。
 - **线框 / 名称是画布叠加（近似）**：原版把这两者画进渲染图内；本版用 `ImDrawList` 叠在画布上，

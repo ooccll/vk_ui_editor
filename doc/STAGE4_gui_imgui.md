@@ -44,7 +44,9 @@
 2. **默认值差异**：`显示背景图` 本版默认**关**（内核 `RenderOptions::showBackground` 默认，
    避免与 CLI 对拍口径漂移；原版默认开）；`Cocos PNG 对照` 本版默认**开**
    （与 CLI `render` 的 `cocosCanvas=true` 一致；原版默认关）。
-3. **动态 Widget 的「打开」**：原版拉起其外部编辑器工具；本版改为「在资源管理器中定位」。
+3. **动态 Widget 的「打开」**：与 Python 工具同语义——**新运行一个本工具实例**打开该动态控件
+   （`--open <控件> --prefab-root <根> --no-state --preview-state <继承的预览选项>`）；
+   子实例不读写 `gui_state.json`，避免覆盖父窗口状态。
 4. **「打开切图所在目录」**指向**导出**目录（内核未提供节点源切图目录查询）。
 5. 动态控件悬停框用实线（ImDrawList 无虚线 API；原版为虚线）。
 6. **切图导出文本后端**：本版固定 freetype（原版走 skia/Pillow 口径）；用 CLI 同后端对拍确认数字一致。
@@ -123,7 +125,17 @@ prefab_preview_c++.exe render Bag/PanelBag.prefab --out tests/out/rN.png
 （注：切图导出的 `manifest.json` / `warnings.json` 含 `exportedAt`/`generatedAt` 时间戳，
 逐次运行会不同；比对导出应只比 PNG 与数值字段。）
 
-### 4.9 内核侧回归
+### 4.9 动态控件「打开」（新开实例）
+
+`--selftest <PanelAchievementContent> --lua --wireframe --names --launch-dyn 0 --spawn-probe C:/tmp/child_probe.json`
+→ 父实例 `launch-dyn ok name=WidgetTraceCellTitle`；子实例探针写回：
+`auto_open` = 该控件 prefab、`prefab_root` = 当前语料根、`disable_state=true`（不覆盖父状态）、
+`preview_state` 继承父窗口的 `wireframe/names/lua`。
+用同一组子实例参数（去探针、加 `--shot`）→ `current=WidgetTraceCellTitle`（确实打开并渲染）。
+
+中文参数：`--search 背包` 直接可用（启动时改用 `GetCommandLineW` 取参再转 UTF-8）。
+
+### 4.10 内核侧回归
 
 | 测试 | 结果 |
 |---|---|

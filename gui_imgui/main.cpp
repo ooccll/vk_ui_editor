@@ -161,7 +161,8 @@ struct AppState {
     std::string currentName;
     std::string pendingRestore;   // 启动时从 gui_state.json 恢复的「上次打开的 prefab」
     std::string statePath;        // gui_state.json 位置覆盖（测试用）
-    bool disableState = false;    // 关闭状态读写（测试/出图用）
+    bool disableState = false;    // 关闭状态读写（测试/出图用；子实例也会带上）
+    std::string spawnProbe;       // 测试用：新开子实例时让它把解析结果写入该文件（子侧 --probe-dump）
 
     // 节点右键菜单（对应 gui.py._show_preview_node_context_menu）
     std::vector<int> ctxPath;      // 菜单目标节点路径
@@ -1296,16 +1297,116 @@ void nodeContextMenu(AppState& st) {
     ImGui::EndPopup();
 }
 
-// 在资源管理器中定位文件（原版「打开」是拉起其外部编辑器工具，本版用系统定位替代）
-void revealInExplorer(const std::string& path) {
-    if (path.empty()) return;
-    const std::wstring w = u8path(path).wstring();
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(std::filesystem::path(w), ec)) {
-        return;
+// ---------------- 预览状态（跨实例传递）+ 新开实例打开动态控件 ----------------
+// 对应 gui.py 的 _current_preview_state / _preview_state_to_arg：
+// 新开实例时把父窗口的预览选项传过去（键名沿用原版；原版另有 show_hierarchy /
+// auto_zoom_small_widgets，本版节点树常驻且无小控件自动缩放，故不参与传递）。
+ordered_json buildPreviewStateJson(const AppState& st) {
+    ordered_json s = ordered_json::object();
+    s["sprites"] = st.sprites;
+    s["show_background"] = st.showBackground;
+    s["show_text"] = !st.noText;
+    s["wireframe"] = st.showWireframe;
+    s["names"] = st.showNames;
+    s["lua"] = st.injectLua;
+    s["hide_dynamic_border"] = !st.dynamicOverlay;
+    s["cocos_canvas"] = st.cocosCanvas;
+    char zoom[32];
+    std::snprintf(zoom, sizeof(zoom), "%.4f", static_cast<double>(st.zoom));
+    s["scale"] = zoom;
+    return s;
+}
+
+void applyPreviewState(AppState& st, const ordered_json& s) {
+    if (!s.is_object()) return;
+    auto asBool = [&](const char* key, bool fallback) {
+        const ordered_json& v = pr::member(s, key);
+        if (v.is_boolean()) return v.get<bool>();
+        if (v.is_number()) return v.get<double>() != 0.0;
+        return fallback;
+    };
+    st.sprites = asBool("sprites", st.sprites);
+    st.showBackground = asBool("show_background", st.showBackground);
+    st.noText = !asBool("show_text", !st.noText);
+    st.showWireframe = asBool("wireframe", st.showWireframe);
+    st.showNames = asBool("names", st.showNames);
+    st.injectLua = asBool("lua", st.injectLua);
+    st.dynamicOverlay = !asBool("hide_dynamic_border", !st.dynamicOverlay);
+    st.cocosCanvas = asBool("cocos_canvas", st.cocosCanvas);
+    const ordered_json& sc = pr::member(s, "scale");
+    if (sc.is_number()) {
+        st.zoom = static_cast<float>(sc.get<double>());
+    } else if (sc.is_string()) {
+        st.zoom = static_cast<float>(std::atof(sc.get<std::string>().c_str()));
     }
-    const std::wstring args = L"/select,\"" + w + L"\"";
-    ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+    if (st.zoom < 0.01f) st.zoom = 1.0f;
+}
+
+// MSVC 文档的 Windows 命令行参数转义（正确处理内层引号与结尾反斜杠）
+std::wstring quoteWindowsArg(const std::wstring& arg) {
+    if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
+    std::wstring out = L"\"";
+    for (auto it = arg.begin();; ++it) {
+        size_t backslashes = 0;
+        while (it != arg.end() && *it == L'\\') { ++it; ++backslashes; }
+        if (it == arg.end()) {
+            out.append(backslashes * 2, L'\\');
+            break;
+        }
+        if (*it == L'"') {
+            out.append(backslashes * 2 + 1, L'\\');
+            out.push_back(L'"');
+        } else {
+            out.append(backslashes, L'\\');
+            out.push_back(*it);
+        }
+    }
+    out.push_back(L'"');
+    return out;
+}
+
+std::string exePathU8() {
+    wchar_t buf[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    if (n == 0) return "";
+    return std::filesystem::path(std::wstring(buf, n)).u8string();
+}
+
+// 对应 gui.py._open_dynamic_widget_external：**新运行一个本工具实例**打开该动态控件。
+// 子实例带 --prefab-root 与 --no-state（原版靠「带初始 prefab 时禁用状态保存」达到同样目的，
+// 避免子窗口退出时覆盖父窗口的 gui_state.json），并用 --preview-state 继承当前预览选项。
+void openDynamicWidgetNewInstance(const AppState& st, const DynamicRow& row) {
+    const std::string target = row.path.empty() ? row.luaPath : row.path;
+    std::error_code ec;
+    if (target.empty()
+        || !std::filesystem::is_regular_file(std::filesystem::path(u8path(target).wstring()), ec)) {
+        return;   // 调用方按原版文案报「动态 Widget 文件不存在」
+    }
+    const std::string exe = exePathU8();
+    if (exe.empty()) return;
+    std::wstring args = quoteWindowsArg(u8path(exe).wstring());
+    args += L" " + quoteWindowsArg(L"--open") + L" " + quoteWindowsArg(u8path(target).wstring());
+    if (!st.prefabRoot.empty()) {
+        args += L" " + quoteWindowsArg(L"--prefab-root") + L" " +
+                quoteWindowsArg(u8path(st.prefabRoot).wstring());
+    }
+    args += L" " + quoteWindowsArg(L"--no-state");
+    const std::string stateJson = buildPreviewStateJson(st).dump(-1);
+    args += L" " + quoteWindowsArg(L"--preview-state") + L" " +
+            quoteWindowsArg(u8path(stateJson).wstring());
+    if (!st.spawnProbe.empty()) {
+        args += L" " + quoteWindowsArg(L"--probe-dump") + L" " +
+                quoteWindowsArg(u8path(st.spawnProbe).wstring());
+    }
+    const std::wstring exeW = u8path(exe).wstring();
+    const std::wstring cwdW = u8path(exeDir()).wstring();
+    const HINSTANCE rc = ShellExecuteW(nullptr, L"open", exeW.c_str(), args.c_str(),
+                                       cwdW.empty() ? nullptr : cwdW.c_str(), SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(rc) <= 32) {
+        throw std::runtime_error("ShellExecuteW 失败 code=" +
+                                 std::to_string(static_cast<long long>(
+                                     reinterpret_cast<INT_PTR>(rc))));
+    }
 }
 
 // 选中动态 Widget 行：联动选中其宿主节点（对应 _select_dynamic_widget → _select_dynamic_widget_host_node）
@@ -1336,8 +1437,26 @@ void dynamicContextMenu(AppState& st) {
         const DynamicRow& r = st.dynRows[st.dynCtxIndex];
         ImGui::TextColored(ImColor(palette::kTextFaint), "%s", r.name.c_str());
         ImGui::Separator();
-        if (ImGui::MenuItem("在资源管理器中定位"))
-            revealInExplorer(r.path.empty() ? r.luaPath : r.path);
+        // 文案与顺序同原版 _show_dynamic_widget_context_menu：「打开」在前，「复制名称」在后
+        if (ImGui::MenuItem("打开")) {
+            const std::string target = r.path.empty() ? r.luaPath : r.path;
+            std::error_code ec;
+            if (target.empty()
+                || !std::filesystem::is_regular_file(
+                       std::filesystem::path(u8path(target).wstring()), ec)) {
+                st.status = "动态 Widget 文件不存在: " + r.name;
+                logLine(st, "[DynamicWidget][WARN] file not found: " + target);
+            } else {
+                try {
+                    openDynamicWidgetNewInstance(st, r);
+                    st.status = "已新开窗口打开动态 Widget: " + r.name;
+                    logLine(st, st.status);
+                } catch (const std::exception& e) {
+                    st.status = "打开动态 Widget 失败: " + r.name;
+                    logLine(st, std::string("[DynamicWidget][WARN] launch failed: ") + e.what());
+                }
+            }
+        }
         if (ImGui::MenuItem("复制名称")) ImGui::SetClipboardText(r.name.c_str());
     }
     ImGui::EndPopup();
@@ -2108,7 +2227,33 @@ LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 } // namespace
 
+// Windows 下 main(int,char**) 的 argv 由 CRT 按 ANSI 代码页（CP936）转换而来，
+// 含中文的参数会乱码（Python 工具没这个问题，因为 Python3 用的是宽命令行）。
+// 这里直接用 GetCommandLineW + CommandLineToArgvW 取 UTF-16 再转 UTF-8，
+// 使 --open/--prefab-root/--search 等都能安全携带中文（含空格/引号的转义也由系统处理）。
+std::vector<std::string> wideArgsUtf8() {
+    std::vector<std::string> args;
+    int wargc = 0;
+    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (wargv == nullptr) return args;
+    for (int i = 0; i < wargc; i++) {
+        const int len =
+            WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, nullptr, 0, nullptr, nullptr);
+        std::string s(len > 1 ? static_cast<size_t>(len - 1) : 0, '\0');
+        if (len > 1) {
+            WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, s.data(), len, nullptr, nullptr);
+        }
+        args.push_back(std::move(s));
+    }
+    LocalFree(wargv);
+    return args;
+}
+
 int main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
+    const std::vector<std::string> args = wideArgsUtf8();
+    const int argCount = static_cast<int>(args.size());
     std::string selftestPrefab;
     std::string selftestOut;
     std::string rootOverride;
@@ -2126,6 +2271,10 @@ int main(int argc, char** argv) {
     bool devNoDynamicOverlay = false;
     bool devWireframe = false;
     bool devNames = false;
+    std::string devPreviewState;
+    std::string spawnProbePath;
+    std::string probeDumpPath;
+    int devLaunchDyn = -1;
     std::string devDumpRgba;
     std::string devKey;
     int devFocus = -1;
@@ -2139,16 +2288,16 @@ int main(int argc, char** argv) {
     int devExportNodeIdx = -1;
     int devCopyNodeIdx = -1;
     int shotFrames = 3;
-    for (int i = 1; i < argc; i++) {
-        const std::string a = argv[i];
-        if (a == "--selftest" && i + 1 < argc) selftestPrefab = argv[++i];
-        else if (a == "--selftest-out" && i + 1 < argc) selftestOut = argv[++i];
+    for (int i = 1; i < argCount; i++) {
+        const std::string a = args[i];
+        if (a == "--selftest" && i + 1 < argc) selftestPrefab = args[++i];
+        else if (a == "--selftest-out" && i + 1 < argc) selftestOut = args[++i];
         else if (a == "--print-state") devPrintState = true;
         else if (a == "--save-state-now") devSaveStateNow = true;
         else if (a == "--stress-threads") devStressThreads = true;
-        else if (a == "--prefab-root" && i + 1 < argc) rootOverride = argv[++i];
-        else if (a == "--index" && i + 1 < argc) indexOverride = argv[++i];
-        else if (a == "--search" && i + 1 < argc) shotSearch = argv[++i];
+        else if (a == "--prefab-root" && i + 1 < argc) rootOverride = args[++i];
+        else if (a == "--index" && i + 1 < argc) indexOverride = args[++i];
+        else if (a == "--search" && i + 1 < argc) shotSearch = args[++i];
         else if (a == "--find-similar") findSimilar = true;
         else if (a == "--export-slices") devExportSlices = true;
         else if (a == "--lua") devLua = true;
@@ -2158,19 +2307,23 @@ int main(int argc, char** argv) {
         else if (a == "--no-dynamic-overlay") devNoDynamicOverlay = true;
         else if (a == "--wireframe") devWireframe = true;
         else if (a == "--names") devNames = true;
-        else if (a == "--dump-rgba" && i + 1 < argc) devDumpRgba = argv[++i];
-        else if (a == "--key" && i + 1 < argc) devKey = argv[++i];
-        else if (a == "--focus" && i + 1 < argc) devFocus = std::atoi(argv[++i]);
-        else if (a == "--state-file" && i + 1 < argc) statePathOverride = argv[++i];
+        else if (a == "--preview-state" && i + 1 < argCount) devPreviewState = args[++i];
+        else if (a == "--spawn-probe" && i + 1 < argCount) spawnProbePath = args[++i];
+        else if (a == "--probe-dump" && i + 1 < argCount) probeDumpPath = args[++i];
+        else if (a == "--launch-dyn" && i + 1 < argCount) devLaunchDyn = std::atoi(args[++i].c_str());
+        else if (a == "--dump-rgba" && i + 1 < argc) devDumpRgba = args[++i];
+        else if (a == "--key" && i + 1 < argc) devKey = args[++i];
+        else if (a == "--focus" && i + 1 < argc) devFocus = std::atoi(args[++i].c_str());
+        else if (a == "--state-file" && i + 1 < argc) statePathOverride = args[++i];
         else if (a == "--no-state") devNoState = true;
-        else if (a == "--struct-kw" && i + 1 < argc) devStructKw = argv[++i];
-        else if (a == "--func-kw" && i + 1 < argc) devFuncKw = argv[++i];
-        else if (a == "--export-node" && i + 1 < argc) devExportNodeIdx = std::atoi(argv[++i]);
-        else if (a == "--copy-node" && i + 1 < argc) devCopyNodeIdx = std::atoi(argv[++i]);
-        else if (a == "--open" && i + 1 < argc) autoOpen = argv[++i];
-        else if (a == "--shot" && i + 1 < argc) shotPath = argv[++i];
-        else if (a == "--shot-frames" && i + 1 < argc) shotFrames = std::atoi(argv[++i]);
-        else if (a == "--hide" && i + 1 < argc) preHidden.push_back(std::atoi(argv[++i]));
+        else if (a == "--struct-kw" && i + 1 < argc) devStructKw = args[++i];
+        else if (a == "--func-kw" && i + 1 < argc) devFuncKw = args[++i];
+        else if (a == "--export-node" && i + 1 < argc) devExportNodeIdx = std::atoi(args[++i].c_str());
+        else if (a == "--copy-node" && i + 1 < argc) devCopyNodeIdx = std::atoi(args[++i].c_str());
+        else if (a == "--open" && i + 1 < argc) autoOpen = args[++i];
+        else if (a == "--shot" && i + 1 < argc) shotPath = args[++i];
+        else if (a == "--shot-frames" && i + 1 < argc) shotFrames = std::atoi(args[++i].c_str());
+        else if (a == "--hide" && i + 1 < argc) preHidden.push_back(std::atoi(args[++i].c_str()));
     }
 
     // 含中文的取值支持 "@文件" 形式从 UTF-8 文件读入——Windows 下 argv 会按 ANSI 代码页
@@ -2218,14 +2371,23 @@ int main(int argc, char** argv) {
     bool runningDummy = false;
     if (!rootOverride.empty()) st.prefabRoot = rootOverride;
     st.indexPath = resolveIndexPath(indexOverride);
-    st.injectLua = devLua;
-    st.showBackground = devBackground;
-    st.sprites = !devNoSprites;
-    st.noText = devNoText;
-    st.dynamicOverlay = !devNoDynamicOverlay;
-    st.showWireframe = devWireframe;
-    st.showNames = devNames;
     st.statePath = statePathOverride;
+    // 预览状态（跨实例传递）作为基准，显式开关再覆盖
+    if (!devPreviewState.empty()) {
+        try {
+            applyPreviewState(st, ordered_json::parse(devPreviewState));
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "解析 --preview-state 失败: %s\n", e.what());
+        }
+    }
+    if (devLua) st.injectLua = true;
+    if (devBackground) st.showBackground = true;
+    if (devNoSprites) st.sprites = false;
+    if (devNoText) st.noText = true;
+    if (devNoDynamicOverlay) st.dynamicOverlay = false;
+    if (devWireframe) st.showWireframe = true;
+    if (devNames) st.showNames = true;
+    st.spawnProbe = spawnProbePath;
     st.disableState = devNoState;
     st.selStructure = devStructKw;
     st.selFunction = devFuncKw;
@@ -2237,6 +2399,28 @@ int main(int argc, char** argv) {
         loadGuiState(st);
     }
     std::snprintf(st.rootBuf, sizeof(st.rootBuf), "%s", st.prefabRoot.c_str());
+
+    // 测试用钩子：作为「被新开的子实例」时，把解析结果写文件后立即退出（不开界面）
+    if (!probeDumpPath.empty()) {
+        ordered_json probe = ordered_json::object();
+        probe["auto_open"] = autoOpen;
+        probe["prefab_root"] = st.prefabRoot;
+        probe["disable_state"] = st.disableState;
+        probe["state_path"] = st.statePath;
+        probe["preview_state"] = buildPreviewStateJson(st);
+        std::string werr;
+        if (!writeFileBin(u8path(probeDumpPath), probe.dump(2), werr)) {
+            std::fprintf(stderr, "写 probe-dump 失败: %s\n", werr.c_str());
+            return 3;
+        }
+        std::printf("probe-dump ok auto_open=%s\n", autoOpen.c_str());
+        std::fflush(stdout);
+        ImGui_ImplDX11_Shutdown();
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+        cleanupRenderTarget();
+        return 0;
+    }
 
     if (!selftestPrefab.empty()) {
         // 无界面自检：进程内渲染 + 骨架树，打印结果后退出
@@ -2350,6 +2534,23 @@ int main(int argc, char** argv) {
                 if (!sliceExportState().running.load()) break;
                 Sleep(10);
             }
+        }
+        if (devLaunchDyn >= 0) {
+            // 测试用：走与右键菜单「打开」完全相同的代码路径（新开一个本工具实例）
+            if (devLaunchDyn < static_cast<int>(st.dynRows.size())) {
+                const DynamicRow row = st.dynRows[devLaunchDyn];
+                try {
+                    openDynamicWidgetNewInstance(st, row);
+                    std::printf("launch-dyn ok name=%s target=%s\n", row.name.c_str(),
+                                (row.path.empty() ? row.luaPath : row.path).c_str());
+                } catch (const std::exception& e) {
+                    std::printf("launch-dyn failed name=%s err=%s\n", row.name.c_str(), e.what());
+                }
+            } else {
+                std::printf("launch-dyn failed: 无该下标 %d（共 %d 条）\n", devLaunchDyn,
+                            static_cast<int>(st.dynRows.size()));
+            }
+            std::fflush(stdout);
         }
         if (devStressThreads) {
             // 并发冒烟：后台切图导出（会走 AssetIndex/字体等进程内缓存）与主线程连续渲染并行。
