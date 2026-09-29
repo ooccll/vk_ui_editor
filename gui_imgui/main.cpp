@@ -35,6 +35,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 // imgui_impl_win32.h 把该声明放在 #if 0 里（避免拖入 <windows.h>），按官方指引在此前置声明
@@ -154,6 +155,10 @@ struct AppState {
     std::string indexMsg;
     bool indexLoaded = false;
     ordered_json index;
+    // 目录浏览用的描述表：rel_path（正斜杠）→ tab_descs 连接串。
+    // 目录扫描本身没有描述，靠索引补；与搜索结果共用同一份描述口径。
+    bool descByRelBuilt = false;
+    std::unordered_map<std::string, std::string> descByRel;
 
     // 当前已加载的 prefab（绝对路径；供保存/导出/「渲染」按钮复用）
     std::string currentAbs;
@@ -652,6 +657,15 @@ void sortResultsForDisplay(std::vector<ResultRow>& rows) {
 }
 
 // 目录浏览（原版「仅看指定目录」）：按 prefab 根递归扫描，filter 为相对路径子串过滤
+bool ensureIndex(AppState& st);   // 定义在下方；目录浏览靠它取索引里的描述
+
+// 目录扫描得到的相对路径是 Windows 反斜杠形式，索引里存的是正斜杠，比较前统一
+std::string toSlashPath(std::string s) {
+    for (char& c : s)
+        if (c == '\\') c = '/';
+    return s;
+}
+
 void refreshList(AppState& st) {
     st.results.clear();
     st.selResult = -1;
@@ -662,6 +676,19 @@ void refreshList(AppState& st) {
         st.resultInfo = "目录不存在：" + st.prefabRoot;
         logLine(st, "[错误] " + st.resultInfo);
         return;
+    }
+    // 目录本身不带描述，从索引按 rel_path 建一张描述表补齐（索引可能不存在，那就留空）
+    if (!st.descByRelBuilt) {
+        st.descByRelBuilt = true;
+        if (ensureIndex(st)) {
+            const ordered_json& items = pr::member(st.index, "items");
+            if (items.is_array()) {
+                for (const ordered_json& item : items) {
+                    const std::string rp = toSlashPath(pr::strOr(pr::member(item, "rel_path"), ""));
+                    if (!rp.empty()) st.descByRel.emplace(rp, joinJsonStrings(pr::member(item, "tab_descs"), " / "));
+                }
+            }
+        }
     }
     const std::string filter = st.filterBuf;
     int shown = 0;
@@ -678,6 +705,8 @@ void refreshList(AppState& st) {
         r.relShow = rel;
         r.scoreText = "-";
         r.path = it->path().u8string();
+        const auto dit = st.descByRel.find(toSlashPath(rel));
+        if (dit != st.descByRel.end()) r.desc = dit->second;
         st.results.push_back(std::move(r));
         if (++shown >= 3000) break;
     }
