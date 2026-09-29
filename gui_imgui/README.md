@@ -55,15 +55,28 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   内部使用内核 `RenderOptions.hiddenNodes / forcedVisibleNodes`（键为 `Node::idx`），
   两个集合为空时渲染行为与既有逐位一致（哨兵 md5 未变）
 - 两条**可拖动分隔条**（左列表与右节点树各一条，悬停变 I 形光标）可调面板宽度
+- **节点右键菜单**（节点树行或画布上右键；对应 `gui.py._show_preview_node_context_menu`）：
+  「复制节点，可粘贴到UI编辑器」（写 Cocos 桥接 payload + 复制节点名）、「复制节点名称」、
+  「导出png」（`export_prefab_node_slices`，mode=raw）、「打开切图所在目录」、
+  「导出png（9宫图拉伸后）」（mode=stretched_9slice）
 - 底部：选中节点信息（名称/kind/type/包围盒）+「复制名称」「导出节点PNG」「保存PNG」
   「打开输出目录」；右侧为日志
-- 工具条：渲染 / Lua 动态 / 不渲染文本 / 选中即渲染
+- 工具条：渲染 / 适配窗口 / 缩放 / **生成切图PNG** / Lua 动态 / 不渲染文本 / 选中即渲染
 
 命中顺序与参考实现同口径：优先可绘制组件（sprite → 文本 → 容器），其次越晚绘制越靠上，
 再按面积小者优先。
 
-输出目录：`gui_imguiuild\out\`（「保存PNG」写整图，「导出节点PNG」写 `<该节点>` 的
-精灵图，均走内核的 `export_prefab_node_slices`）。
+输出目录（均在 exe 同级的 `out/` 下）：
+
+| 内容 | 目录 | 入口 |
+|---|---|---|
+| 整图 PNG | `out/` | 「保存PNG」 |
+| 节点精灵 PNG | `out/node_png/` | 「导出节点PNG」/ 右键「导出png」「导出png（9宫图拉伸后）」 |
+| 切图（唯一文件+复用引用+合成图） | `out/slice/<prefab>_png/` | 「生成切图PNG」 |
+
+切图导出在**后台线程**执行（界面不卡），完成后状态显示「切图完成: 唯一 N / 复用 M」；
+文本后端固定用内核内已编译的 **freetype**（与预览一致，避免 `libSkiaSharp.dll` 依赖）。
+节点 id 一律取骨架 `itemIndex`（= prefab `data` 数组下标），与内核 `node-export` / `clipboard` 同口径。
 
 命令行选项（开发用）：
 
@@ -74,6 +87,9 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 | `--open <prefab>` | 启动后自动选中并渲染该 prefab |
 | `--search <q>` | 启动即执行一次关键词搜索（进程内直连内核，输出 `mode`/`count`/前 3 条，可与 CLI `search` 对拍） |
 | `--find-similar` | 以当前 prefab 为模板执行一次相似度搜索（配合 `--selftest`/`--open` 使用） |
+| `--export-slices` | 自检时同步触发一次切图导出并等到完成（验证 `out/slice/` 产物，可与 CLI `export` 对拍） |
+| `--export-node <idx>` | 自检时按 `itemIndex` 定位节点并导出节点 PNG（raw） |
+| `--copy-node <idx>` | 自检时按 `itemIndex` 定位节点并执行「复制节点到 Cocos 桥接」 |
 | `--selftest <prefab> [--selftest-out <file>]` | 无界面自检：进程内渲染 + 骨架树，打印结果后退出 |
 | `--shot <png> [--shot-frames N]` | 跑 N 帧后把**后备缓冲读回写成 PNG**（不依赖外部截屏），用于出图核对 |
 | `--hide <itemIndex>`（可重复） | 预置隐藏节点，便于脚本化验证可见性开关 |
@@ -89,6 +105,12 @@ build\prefab_gui_imgui.exe --selftest "G:/.../Public/PanelLeftBag.prefab" --sear
 :: → search mode=sprite count=2
 build\prefab_gui_imgui.exe --selftest "G:/.../Public/PanelLeftBag.prefab" --find-similar
 :: → similar count=50 mode=similar
+
+:: 切图 / 节点导出 / 复制桥（与 CLI export / node-export / clipboard 对拍）
+build\prefab_gui_imgui.exe --selftest "G:/.../Bag/PanelBag.prefab" --export-slices
+:: → 切图完成: 唯一 24 / 复用 33
+build\prefab_gui_imgui.exe --selftest "G:/.../Bag/PanelBag.prefab" --export-node 1 --copy-node 1
+:: → 节点 PNG 导出 ... （文件数 21，模式 raw）；已复制节点到Cocos桥接 ...
 ```
 
 ## 与原版（gui.py）的差异
@@ -103,11 +125,13 @@ build\prefab_gui_imgui.exe --selftest "G:/.../Public/PanelLeftBag.prefab" --find
 
 已实现：选结果 → 进程内渲染 → 节点树/画布双向选择 → 命中测试与重叠候选轮换 →
 节点信息/复制名称/导出节点 PNG/保存整图/打开输出目录；**可见性开关**（节点树行首 `●`/`○`）；
-**搜索面板 + 结果列表**（目录浏览 / 关键词 / 精灵名 / 相似度，选中即渲染）。
+**搜索面板 + 结果列表**（目录浏览 / 关键词 / 精灵名 / 相似度，选中即渲染）；
+**切图导出**（「生成切图PNG」，后台线程）与**节点右键菜单**（复制到 Cocos 桥接 / 复制名 /
+导出节点 PNG / 9 宫拉伸导出 / 打开切图目录）。
 
 尚未实现（对照 `gui.py` 的完整交互面）：截图搜图（OCR + 结构 + 文本分，内核 `imsearch` 已具备，
-按要求暂不接界面）、切图导出面板、动态 Widget 列表、右键菜单、文件拖放与系统剪贴板取图、
+按要求暂不接界面）、动态 Widget 列表、文件拖放与系统剪贴板取图、
 结构/功能关键词下拉与过滤规则（原版 `STRUCTURE/FUNCTION_FILTER_RULES`，C++ 侧尚未移植选项表）、
-GUI 状态持久化。
+结果列表/节点树的键盘快捷键（Ctrl+C 等）、GUI 状态持久化。
 深色配色取自 `gui.py` 的 ttk clam 配置（`#1e1e24` 底 / `#1a1a22` 面板 / `#d4dce8` 字 /
 `#2a6496` 强调，见 `main.cpp` 顶部 `palette`）。

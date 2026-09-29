@@ -481,3 +481,26 @@ python tests/engine_baseline.py ^
     （面板 `#1a1a22`、画布 `#141418`、强调 `#2a6496`）。
 - 未做：结构/功能关键词下拉与过滤规则（原版 `gui.py` 的弹窗单选 + `STRUCTURE/FUNCTION_FILTER_RULES`，
   C++ 侧尚未移植这些选项表）、截图搜图（按要求暂不做）、结果列表的右键菜单与键盘上下选择。
+
+### 11.17 ImGui 前端：切图导出 + 节点右键菜单（2026-09-29）
+
+- **切图导出**：工具条「生成切图PNG」→ `pr::exportPrefabSlices`，输出 `out/slice/<prefab>_png/`。
+  在**后台线程**执行（同原版 daemon 线程），完成后状态显示「切图完成: 唯一 N / 复用 M」；
+  不自动打开目录（原版亦不自动打开）。文本后端固定 `freetype`——GUI 走零外部依赖路线
+  （`skia` 需 `libSkiaSharp.dll`，本版没有），与预览渲染一致；用 CLI 同后端对拍确认数字一致。
+- **节点右键菜单**（节点树行右键 + 画布右键「点击」；拖动仍是平移）：对应
+  `gui.py._show_preview_node_context_menu`，菜单项「复制节点，可粘贴到UI编辑器」/「复制节点名称」/
+  「导出png」(raw)/「打开切图所在目录」/「导出png（9宫图拉伸后）」(stretched_9slice)。
+  复制走 `pr::writeNodeSubtreeBridgePayload`（写 Cocos 桥接 payload + 把节点名放进系统剪贴板），
+  失败时明确报错（不静默降级）。
+- 节点 id 口径：一律取骨架 `itemIndex`（= prefab `data` 数组下标 `Node::idx`）——与内核
+  `node-export` / `clipboard --node` 完全同口径（`mapStaticNodesById` 也按该键建表）。
+- 新增脚本化验证入口：`--export-slices`（同步等待）、`--export-node <idx>`、`--copy-node <idx>`。
+- 验证（PanelBag.prefab，进程内直连内核）：
+  - `--export-slices` → 「唯一 24 / 复用 33」，与 `export --text-backend freetype` 输出**完全一致**；
+  - `--export-node 1` → 文件数 21、模式 raw，与 `node-export --node 1` 的 21 个一致；
+    9 宫模式 `stretched_9slice` 经 CLI 确认可用（该节点 2 个文件）；
+  - `--copy-node 1` → 成功写入桥接 payload（`%TEMP%\prefab_preview_cocos_bridge\prefab_preview_node.json`）；
+  - 内核哨兵 md5 未变（本次未改内核）。
+- 未做：切图导出进度条（原版也没有）、「打开切图所在目录」指到**导出**目录而非节点的源切图目录
+  （内核未提供源切图目录查询）、结果列表的键盘选择与 Ctrl+C。

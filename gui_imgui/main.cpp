@@ -10,6 +10,7 @@
 #include "backends/imgui_impl_win32.h"
 
 #include "asset_index.h"
+#include "cocos_clipboard.h"
 #include "json_util.h"
 #include "pipeline.h"
 #include "prefab_tree.h"
@@ -138,6 +139,10 @@ struct AppState {
     std::string currentAbs;
     std::string currentRel;
     std::string currentName;
+
+    // 节点右键菜单（对应 gui.py._show_preview_node_context_menu）
+    std::vector<int> ctxPath;      // 菜单目标节点路径
+    std::vector<int> ctxRequest;   // 本帧请求打开菜单的节点路径
 
     // 当前渲染结果
     bool hasImage = false;
@@ -756,7 +761,7 @@ void savePng(AppState& st) {
     else logLine(st, "保存失败：" + err);
 }
 
-// 按选中路径从骨架取回该节点条目
+// 按路径从骨架取回该节点条目
 const ordered_json* nodeEntryByPath(const AppState& st, const std::vector<int>& path) {
     const ordered_json* cur = &st.skeleton;
     for (size_t i = 1; i < path.size(); i++) {
@@ -767,27 +772,173 @@ const ordered_json* nodeEntryByPath(const AppState& st, const std::vector<int>& 
     return cur;
 }
 
-void exportNodePng(AppState& st) {
-    if (st.currentAbs.empty()) return;
-    if (st.selHit < 0 || st.selHit >= static_cast<int>(st.hits.size())) return;
-    const ordered_json* entry = nodeEntryByPath(st, st.hits[st.selHit].path);
-    const int itemIndex = pr::intOr(pr::member(*entry, "itemIndex"), -1);
+// 节点 id 即为 prefab data 数组下标（Node::idx == 骨架 itemIndex），
+// 与 export_prefab_node_slices / cocos_clipboard 的 nodeId 口径一致
+int nodeItemIndexOf(const AppState& st, const std::vector<int>& path) {
+    return pr::intOr(pr::member(*nodeEntryByPath(st, path), "itemIndex"), -1);
+}
+
+std::string nodeNameOf(const AppState& st, const std::vector<int>& path) {
+    return pr::strOr(pr::member(*nodeEntryByPath(st, path), "name"), "");
+}
+
+void openDirNative(const std::string& dir) {
+    const std::wstring w = u8path(dir).wstring();
+    ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+void openOutputDir() { openDirNative(outputDir()); }
+
+// 切图导出目录（对应 gui.py：PNG_DIR/<prefab 基名>_png）
+std::string sliceOutputDir(const AppState& st) {
+    return outputDir() + "/slice/" + (st.currentName.empty() ? "prefab" : st.currentName) + "_png";
+}
+
+// 节点 PNG 导出目录（对应 gui.py：PNG_DIR/<prefab 基名>_node_png）
+std::string nodePngOutputDir() { return outputDir() + "/node_png"; }
+
+// 对应 export_prefab_node_slices（mode: raw | stretched_9slice）
+void exportNodePng(AppState& st, const std::vector<int>& path, const std::string& mode) {
+    if (st.currentAbs.empty()) { logLine(st, "请先加载一个 prefab"); return; }
+    const int itemIndex = nodeItemIndexOf(st, path);
     if (itemIndex < 0) { logLine(st, "该节点没有 itemIndex，无法导出"); return; }
     pr::SliceExportOptions opt;
     opt.prefabPath = st.currentAbs;
-    opt.outputDir = outputDir() + "/node_png";
-    const ordered_json res = pr::exportPrefabNodeSlices(opt, std::to_string(itemIndex), "raw");
+    opt.outputDir = nodePngOutputDir();
+    ordered_json res;
+    try {
+        res = pr::exportPrefabNodeSlices(opt, std::to_string(itemIndex), mode);
+    } catch (const std::exception& e) {
+        logLine(st, std::string("导出失败：") + e.what());
+        return;
+    }
     if (res.value("ok", false)) {
         logLine(st, "节点 PNG 导出到 " + res.value("output_dir", std::string()) + "（文件数 " +
-                        std::to_string(res.value("exported_files", 0)) + "）");
+                        std::to_string(res.value("exported_files", 0)) + "，模式 " + mode + "）");
     } else {
         logLine(st, "导出失败：" + res.value("error", std::string()));
     }
 }
 
-void openOutputDir() {
-    const std::wstring w = u8path(outputDir()).wstring();
-    ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+// 对应 gui.py._copy_hierarchy_selected_node：写 Cocos 桥接 payload，并把节点名放进系统剪贴板
+void copyNodeToCocos(AppState& st, const std::vector<int>& path) {
+    if (st.currentAbs.empty()) { logLine(st, "请先加载一个 prefab"); return; }
+    const int itemIndex = nodeItemIndexOf(st, path);
+    if (itemIndex < 0) { logLine(st, "该节点没有 itemIndex，无法复制"); return; }
+    const std::string name = nodeNameOf(st, path);
+    ImGui::SetClipboardText(name.c_str());   // 节点名复制失败不影响桥接（原版同语义）
+    try {
+        const std::string payload =
+            pr::writeNodeSubtreeBridgePayload(st.currentAbs, std::to_string(itemIndex), name);
+        st.status = "已复制节点到Cocos桥接，并复制节点名: " + name;
+        logLine(st, st.status + "（payload: " + payload + "）");
+    } catch (const std::exception& e) {
+        st.status = "节点复制失败";
+        logLine(st, std::string("[错误] 节点复制失败：") + e.what());
+    }
+}
+
+// ---- 切图导出（后台线程；对应 gui.py 的 daemon 线程 + 状态栏反馈）----
+struct SliceExportState {
+    std::atomic<bool> running{false};
+    std::atomic<bool> done{false};
+    std::atomic<bool> ok{false};
+    std::mutex m;
+    std::string msg;
+};
+SliceExportState& sliceExportState() {
+    static SliceExportState* s = new SliceExportState();
+    return *s;
+}
+
+void startSliceExport(AppState& st) {
+    if (st.currentAbs.empty()) { logLine(st, "请先加载一个 prefab，再导出切图"); return; }
+    SliceExportState& ss = sliceExportState();
+    if (ss.running.load()) { logLine(st, "切图导出进行中，请稍候…"); return; }
+    pr::SliceExportOptions opt;
+    opt.prefabPath = st.currentAbs;
+    opt.outputDir = sliceOutputDir(st);   // 同原版：用后端默认 1600x900 / show_text=true
+    // GUI 零外部依赖：文本后端用内核内已编译的 freetype（skia 需 libSkiaSharp.dll）
+    opt.textRasterBackend = "freetype";
+    st.status = "切图导出中...";
+    logLine(st, "开始导出切图 → " + opt.outputDir);
+    ss.ok.store(false);
+    ss.done.store(false);
+    ss.running.store(true);
+    std::thread([opt]() {
+        ordered_json res;
+        try {
+            res = pr::exportPrefabSlices(opt);
+        } catch (const std::exception& e) {
+            res = ordered_json::object();
+            res["ok"] = false;
+            res["error"] = e.what();
+        }
+        SliceExportState& s = sliceExportState();
+        {
+            std::lock_guard<std::mutex> lk(s.m);
+            if (res.value("ok", false)) {
+                char buf[200];
+                std::snprintf(buf, sizeof(buf), "切图完成: 唯一 %d / 复用 %d",
+                              pr::intOr(pr::member(res, "unique_files"), 0),
+                              pr::intOr(pr::member(res, "duplicate_files"), 0));
+                s.msg = buf;
+            } else {
+                s.msg = "切图失败：" + res.value("error", std::string("unknown"));
+            }
+        }
+        s.ok.store(res.value("ok", false));
+        s.running.store(false);
+        s.done.store(true);
+    }).detach();
+}
+
+void pollSliceExport(AppState& st) {
+    SliceExportState& ss = sliceExportState();
+    if (!ss.done.exchange(false)) return;
+    std::string msg;
+    {
+        std::lock_guard<std::mutex> lk(ss.m);
+        msg = ss.msg;
+    }
+    st.status = msg;
+    logLine(st, ss.ok.load() ? msg : ("[错误] " + msg));
+}
+
+// 调试用：按 itemIndex 在骨架中定位节点路径（与右键菜单同一语义，供脚本化验证）
+bool findPathByItemIndex(const ordered_json& entry, std::vector<int>& path, int want) {
+    if (pr::intOr(pr::member(entry, "itemIndex"), -1) == want) return true;
+    const ordered_json& kids = pr::member(entry, "children");
+    if (!kids.is_array()) return false;
+    for (int i = 0; i < static_cast<int>(kids.size()); i++) {
+        path.push_back(i);
+        if (findPathByItemIndex(kids[i], path, want)) return true;
+        path.pop_back();
+    }
+    return false;
+}
+
+// ---- 节点右键菜单（对应 gui.py._show_preview_node_context_menu）----
+void nodeContextMenu(AppState& st) {
+    if (!st.ctxRequest.empty()) {
+        st.ctxPath = st.ctxRequest;
+        st.ctxRequest.clear();
+        ImGui::OpenPopup("##node_ctx");
+    }
+    if (!ImGui::BeginPopup("##node_ctx")) return;
+    const std::string name = nodeNameOf(st, st.ctxPath);
+    const int itemIndex = nodeItemIndexOf(st, st.ctxPath);
+    ImGui::TextColored(ImColor(palette::kTextFaint), "%s  (idx=%d)",
+                       name.empty() ? "(unnamed)" : name.c_str(), itemIndex);
+    ImGui::Separator();
+    if (ImGui::MenuItem("复制节点，可粘贴到UI编辑器")) copyNodeToCocos(st, st.ctxPath);
+    if (ImGui::MenuItem("复制节点名称")) ImGui::SetClipboardText(name.c_str());
+    ImGui::Separator();
+    if (ImGui::MenuItem("导出png")) exportNodePng(st, st.ctxPath, "raw");
+    if (ImGui::MenuItem("打开切图所在目录")) openDirNative(nodePngOutputDir());
+    if (ImGui::MenuItem("导出png（9宫图拉伸后）"))
+        exportNodePng(st, st.ctxPath, "stretched_9slice");
+    ImGui::EndPopup();
 }
 
 // ---------------- 字体 ----------------
@@ -885,6 +1036,7 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
                                        type.c_str());
     if (!visible) ImGui::PopStyleColor();
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) selectByPath(st, path);
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) st.ctxRequest = path;   // 右键菜单目标
     if (open && !leaf) {
         for (int i = 0; i < static_cast<int>(children.size()); i++) {
             path.push_back(i);
@@ -952,6 +1104,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::TextColored(ImColor(palette::kTextFaint), "%s", st.indexMsg.c_str());
     }
     pollRebuild(st);
+    pollSliceExport(st);
 
     const float footerH = 132.0f;
     const float availH = ImGui::GetContentRegionAvail().y - footerH;
@@ -1015,6 +1168,12 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::SetNextItemWidth(160.0f);
     ImGui::SliderFloat("##zoom", &st.zoom, 0.05f, 4.0f, "缩放 %.2f");
     ImGui::SameLine();
+    if (ImGui::Button("生成切图PNG")) startSliceExport(st);
+    if (sliceExportState().running.load()) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImColor(0xe0, 0xb0, 0x60, 0xff), "导出中…");
+    }
+    ImGui::SameLine();
     ImGui::Checkbox("Lua 动态", &st.injectLua);
     ImGui::SameLine();
     ImGui::Checkbox("不渲染文本", &st.noText);
@@ -1077,6 +1236,13 @@ void drawUi(AppState& st, bool& wantQuit) {
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !st.hoverCands.empty()) {
                 selectHit(st, st.hoverCands[st.hoverIdx]);
             }
+            // 右键「点击」（拖动距离很小）且命中节点 → 打开节点右键菜单；拖动仍是平移
+            if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+                ImGui::GetIO().MouseDragMaxDistanceSqr[ImGuiMouseButton_Right] < 25.0f &&
+                !st.hoverCands.empty()) {
+                selectHit(st, st.hoverCands[st.hoverIdx]);
+                st.ctxRequest = st.hits[st.hoverCands[st.hoverIdx]].path;
+            }
         }
         ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->PushClipRect(canvasPos, ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y), true);
@@ -1111,6 +1277,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         }
         dl->PopClipRect();
     }
+    nodeContextMenu(st);   // 画布右键菜单（与节点树同一份）
     ImGui::EndChild();
     ImGui::EndChild();
 
@@ -1130,6 +1297,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     } else {
         ImGui::TextColored(ImColor(palette::kTextFaint), "（渲染后显示）");
     }
+    nodeContextMenu(st);   // 节点树右键菜单
     ImGui::EndChild();
 
     // 底部：选中节点信息 + 操作 + 日志
@@ -1143,10 +1311,10 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::SameLine();
         if (ImGui::Button("复制名称")) ImGui::SetClipboardText(n.name.c_str());
         ImGui::SameLine();
-        if (ImGui::Button("导出节点PNG")) exportNodePng(st);
+        if (ImGui::Button("导出节点PNG")) exportNodePng(st, n.path, "raw");
     } else {
         ImGui::TextColored(ImColor(palette::kTextFaint),
-                           "（未选中节点：画布上单击选中；滚轮在重叠候选间轮换）");
+                           "（未选中节点：画布上单击选中；滚轮在重叠候选间轮换；右键打开节点菜单）");
     }
     ImGui::SameLine();
     if (ImGui::Button("保存PNG")) savePng(st);
@@ -1195,6 +1363,9 @@ int main(int argc, char** argv) {
     std::string indexOverride;
     std::vector<int> preHidden;
     bool findSimilar = false;
+    bool devExportSlices = false;
+    int devExportNodeIdx = -1;
+    int devCopyNodeIdx = -1;
     int shotFrames = 3;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -1204,6 +1375,9 @@ int main(int argc, char** argv) {
         else if (a == "--index" && i + 1 < argc) indexOverride = argv[++i];
         else if (a == "--search" && i + 1 < argc) shotSearch = argv[++i];
         else if (a == "--find-similar") findSimilar = true;
+        else if (a == "--export-slices") devExportSlices = true;
+        else if (a == "--export-node" && i + 1 < argc) devExportNodeIdx = std::atoi(argv[++i]);
+        else if (a == "--copy-node" && i + 1 < argc) devCopyNodeIdx = std::atoi(argv[++i]);
         else if (a == "--open" && i + 1 < argc) autoOpen = argv[++i];
         else if (a == "--shot" && i + 1 < argc) shotPath = argv[++i];
         else if (a == "--shot-frames" && i + 1 < argc) shotFrames = std::atoi(argv[++i]);
@@ -1276,6 +1450,28 @@ int main(int argc, char** argv) {
             for (int i = 0; i < static_cast<int>(st.results.size()) && i < 3; i++) {
                 std::printf("  [%d] %s score=%s %s\n", i, st.results[i].name.c_str(),
                             st.results[i].scoreText.c_str(), st.results[i].relPath.c_str());
+            }
+        }
+        if (devExportNodeIdx >= 0) {
+            std::vector<int> p{0};
+            if (findPathByItemIndex(st.skeleton, p, devExportNodeIdx))
+                exportNodePng(st, p, "raw");
+            else
+                logLine(st, "未找到 itemIndex=" + std::to_string(devExportNodeIdx));
+        }
+        if (devCopyNodeIdx >= 0) {
+            std::vector<int> p{0};
+            if (findPathByItemIndex(st.skeleton, p, devCopyNodeIdx))
+                copyNodeToCocos(st, p);
+            else
+                logLine(st, "未找到 itemIndex=" + std::to_string(devCopyNodeIdx));
+        }
+        if (devExportSlices) {
+            startSliceExport(st);
+            for (int i = 0; i < 12000; i++) {   // 最多等约 120s
+                pollSliceExport(st);
+                if (!sliceExportState().running.load()) break;
+                Sleep(10);
             }
         }
         for (const std::string& l : st.log) std::printf("  %s\n", l.c_str());
