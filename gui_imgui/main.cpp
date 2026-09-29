@@ -2045,8 +2045,9 @@ void drawUi(AppState& st, bool& wantQuit) {
                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
                           ImVec2(0, resultsH))) {
         ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("路径", ImGuiTableColumnFlags_WidthFixed, 260.0f);
-        ImGui::TableSetupColumn("描述", ImGuiTableColumnFlags_WidthStretch);
+        // 两列都按比例伸缩：固定宽会在左栏偏窄时把「描述」挤到 0 宽而完全看不到文本
+        ImGui::TableSetupColumn("路径", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+        ImGui::TableSetupColumn("描述", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableHeadersRow();
         for (int i = 0; i < static_cast<int>(st.results.size()); i++) {
             const ResultRow& r = st.results[i];
