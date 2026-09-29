@@ -1,7 +1,10 @@
-# gui_imgui/ — ImGui 前端探针（不用 Qt 的路线验证）
+# gui_imgui/ — ImGui 前端（不用 Qt 的路线）
 
-Win32 + Direct3D 11 + [Dear ImGui](../../third_party/imgui/README.vendor.md) 的前端**探针**，
-用于验证「不用 Qt 也能做出深色工具界面，且与内核同工具链 → 单个 exe、零第三方 DLL」。
+Win32 + Direct3D 11 + [Dear ImGui](../../third_party/imgui/README.vendor.md) 的前端，
+验证「不用 Qt 也能做出深色工具界面，且与内核同工具链 → 单个 exe、零第三方 DLL」。
+
+> 阶段 4 的整体进度、与原版差异与全部验证证据见 **`doc/STAGE4_gui_imgui.md`**；
+> 本文件只写构建/运行/选项等使用细节。
 
 ## 与内核的关系：进程内直连（不是子进程）
 
