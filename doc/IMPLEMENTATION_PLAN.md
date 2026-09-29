@@ -422,3 +422,21 @@ python tests/engine_baseline.py ^
 
 结论：真单 exe（静态 Qt + 内核并入）**可行且不牺牲已验收的像素/状态一致性**；但需投入
 静态 Qt 构建、内核/GUI 结构化改造、Skia DLL 取舍（13 MB）与 LGPL 合规，另需全量复验。
+
+### 11.14 不用 Qt 的路线：ImGui 前端探针（2026-09-29）
+
+对比后确认：**不用 Qt 更契合本项目**——可继续用现有 zig 工具链，GUI 与内核同 ABI 即可
+进程内链接，单 exe 是自然结果，且不需要 MinGW/静态 Qt，也不用重新验收。
+
+- 体积实测（strip + -O2）：纯 Win32/GDI 探针 **71 KB**；ImGui(Win32+D3D11) 最小应用 **1.02 MB**；
+  最终单 exe 由内核主导（内核自身 3.9 MB）→ 约 4.0 / 4.9 MB（Qt 静态是十几 MB 级）。
+- 深色能力：ImGui 一行 `StyleColorsDark()` 即可；纯 Win32 需自绘全部控件。且参考实现
+  `gui.py` 本身就是深色（ttk `clam`，#1e1e24 底 / #d4dce8 字），可直接照搬配色。
+- 已落地 `gui_imgui/`（探针，见其 README）：Win32+D3D11+ImGui，**进程内**调用
+  `loadPrefabTree → preparePrefabLayout → renderPreview`，节点树用 `collectSliceSkeleton`；
+  vendored `third_party/imgui`（v1.92.9-docking，MIT）。
+- 实测：exe 4.8 MB、依赖仅系统 DLL、`--selftest` 进程内渲染 1600x900 ≈ 0.7s、
+  `--shot` 自出帧核对 windowBg=#1e1e24、画布适配比例与 `min(w/1600,h/900)` 一致。
+- 仍未实现：`gui.py` 的其余交互面（搜索/导出面板、右键菜单、拖拽、命中测试选择等）。
+
+**结论：GUI 框架建议改走 ImGui（不用 Qt）**；Qt 那条线（`gui/`）保留未动，仅作对比。
