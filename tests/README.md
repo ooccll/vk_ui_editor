@@ -319,3 +319,18 @@ GUI 的「显示线框 / 显示节点名」是**画布叠加（近似）**——
 
 基准骨架用 `prefab_preview_c++.exe manifest --skeleton-only --with-index`
 （`--with-index` 让骨架也带 `sprite`/`text` 字段，判定需要）。
+
+## gui_hover_pick_parity.py — 阶段 4 GUI 默认悬停项（点击将选中的节点）对拍
+
+```cmd
+python tests/gui_hover_pick_parity.py [prefab ...]
+```
+
+口径照抄 `gui.py`：`priority = 3（有启用可渲染组件）/ 2（有启用可交互组件）/ 1（其他）`，
+候选元组 `(priority, 绘制顺序, -面积, 深度, node_id)`，**默认悬停项 = max(候选元组)**
+（`_preferred_preview_hit_candidate`）。做法：GUI 侧 `--hover-batch "x,y;x,y;…"` 在**当前视图**下
+把屏幕点换算成文档坐标并按同一规则算出默认悬停项打印；本脚本用 manifest 骨架独立复算同一
+doc 坐标下的结果比对。默认 2 个 prefab × 72 个点。
+
+已知近似：骨架 `components` 含**未启用**组件（`Mask`/`Graphics`/`Button` 等优先级可能高估；
+精灵/文本以 `sprite`/`text` 字段为准），绘制顺序用前序序号近似 `layout_rects` 下标。

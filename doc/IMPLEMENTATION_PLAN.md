@@ -758,3 +758,41 @@ python tests/engine_baseline.py ^
     若只是窗口变大而 UI 尺寸不变，该占比会掉到约 1/4；
   - 回归：哨兵 md5 未变；`gui_kwfilter_parity` 8 用例、`gui_overlay_stats_parity` 9 用例仍 0 失败。
 - 注：`--shot` 的图片尺寸现在随 DPI 变化；要复现文档里的历史数值请加 `--ui-scale 1`。
+
+### 11.28 阶段 4：悬停白虚线预览 + 点击选中联动节点树（2026-09-29）
+
+用户要求「鼠标移上预览图用白虚线显示点击后将被选中的节点；点击选中后节点树也选中对应节点，
+跟 Python 一样」。核对 `gui.py` 后发现**三处真实偏差**，一并修正：
+
+1. **悬停配色/线型错了**：原版是 `HOVER_OUTLINE_COLOR = "#ffffff"`、宽 2、`dash=(4,2)`，
+   且**悬停项就是选中项时不画**；本版原来是橙色实线 1.5px。已改为白虚线
+   （`ImDrawList` 无虚线图元，按 Tk 语义沿周长铺 4/2 短线段、相位跨角点连续），
+   选中框改为 `SELECTION_OUTLINE_COLOR = "#0099ff"`；悬停标签改为贴鼠标
+   （`mouse+12`，画布内夹取）的 `#111820` 底 + 白边 + `名称 i/N`。
+2. **默认悬停项规则不一致（关键）**：原版 `_preferred_preview_hit_candidate = max(候选元组)`，
+   元组为 `(priority, 绘制顺序, -面积, 深度, node_id)`，其中 `priority = 3（有启用可渲染组件）/
+   2（有启用可交互组件）/ 1（其他）`；轮换列表另按层级路径（文档序）排序。
+   本版原来是 `(sprite 0/label 1/其他 2 升序, 晚绘制优先, 面积小优先)` 且取 `[0]`——
+   结果**默认悬停项总是「铺满屏幕的背景精灵」**，而它的框比画布还大被裁掉，
+   看起来就像「悬停没反应」。已按原版口径重写（含「候选列表变化才把索引重置到默认项」的语义）。
+3. **节点树从来没自动展开过（真 bug）**：`ImGui::SetNextItemOpen()` 的待生效标志会被
+   **任意 `ItemAdd()` 清掉**（`imgui.cpp` 里 `ItemAdd` 末尾 `g.NextItemData.HasFlags = None`），
+   而本版在 `SetNextItemOpen` 与 `TreeNodeEx` 之间先画了「可见性圆点」`SmallButton`
+   —— 于是标志被吃掉、树始终停在折叠状态，画布选中后在树里看不到任何高亮。
+   已把 `SetNextItemOpen` 挪到紧贴 `TreeNodeEx` 之前，并补上 `SetScrollHereY`（对应 `tree.see`）。
+- 新增脚本化验证入口：`--hover x,y` / `--click x,y`（注入鼠标并报告 doc 坐标、悬停名、
+  选中名、`treeSelected`、`treeScroll`）与 `--hover-batch "x,y;x,y;…"`（批量核对默认悬停项）。
+- 新增对拍 `tests/gui_hover_pick_parity.py`（已登记 tests/README.md）：用 manifest 骨架按原版元组
+  规则独立复算，与 GUI 的 `--hover-batch` 逐点比对。**PanelBag / PanelLeftBag 各 72 个点，
+  共 144 点 0 不一致**。
+- 交互验证（`--shot --ui-scale 1`）：
+  - `--hover 392,572` → `hover=LabelUsualAdorn`（不再是铺满屏的背景），
+    像素差分显示**虚线段**：x≈896 处 99px（对应高度 ~260px）、y≈592 处 261px；
+  - `--click 392,572` → `selHit=LabelUsualAdorn selPathLen=9 treeSelected=1 treeScroll=1`
+    —— 选中、树里出现并选中该行、滚到可见。
+  - （差分中还有左栏 322 像素，来源是状态栏里的「渲染耗时」文字，逐次运行不同，无碍。）
+- 已知近似：骨架的 `components` 含**未启用**组件，故 `Mask/Graphics/Button` 等的优先级可能高估；
+  精灵/文本以骨架 `sprite`/`text` 字段为准（只在启用时出现）。绘制顺序用前序序号近似
+  `layout_rects` 下标（两者都是绘制顺序）。
+- 回归：哨兵 md5 未变；`gui_kwfilter_parity` 8 用例、`gui_overlay_stats_parity` 9 用例
+  仍 0 失败。

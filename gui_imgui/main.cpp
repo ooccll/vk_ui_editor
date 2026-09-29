@@ -182,6 +182,16 @@ struct AppState {
     // 快捷键：焦点面板（0=无 1=结果列表 2=画布 3=节点树）与结果列表滚动请求
     int focusPanel = 0;
     bool scrollResults = false;
+    // 画布上选中节点后把节点树滚动到该行（对应原版 _select_preview_node_from_canvas 的 tree.see）
+    bool scrollTreeToSelection = false;
+    bool treeScrollFired = false;         // 把树滚到了选中行（测试用）
+    bool treeSelectedRowSeen = false;     // 树里出现过并选中了当前选中行（测试用）
+    std::string lastHoverName;            // 最后一帧的悬停节点/动态控件名（测试用）
+    float lastHoverDocX = 0.0f;           // 最后一帧悬停点的文档坐标（测试用）
+    float lastHoverDocY = 0.0f;
+    std::string hoverBatch;               // --hover-batch：批量核对默认悬停项
+    bool hoverBatchDone = false;
+
 
     // 当前渲染结果
     bool hasImage = false;
@@ -202,8 +212,11 @@ struct AppState {
         std::vector<int> path;
         std::string name, kind, type;
         float l = 0.0f, t = 0.0f, r = 0.0f, b = 0.0f;
-        int order = 0;       // 预序序号：越大越晚绘制
-        int priority = 9;    // 0=sprite，1=label/richtext，2=其它
+        int order = 0;       // 预序序号（= 绘制顺序，越大越晚画）
+        int depth = 0;       // 层级深度（对应 _preview_node_depth）
+        int itemIndex = -1;  // 节点 idx（末位并列时按 id 字符串比较，同原版）
+        float area = 0.0f;   // 面积（越小越优先）
+        int priority = 1;    // 3=可渲染组件 2=可交互组件 1=其他（对应 _preview_node_hit_priority）
     };
     std::vector<HitNode> hits;
     int selHit = -1;                    // hits 下标
@@ -285,6 +298,9 @@ bool nodeVisibleWith(const std::set<int>& hidden, const std::set<int>& forced, i
     return true;
 }
 
+// 命中优先级（定义见下方 hitPriority；此处前置声明供 collectHits 使用）
+int hitPriority(const ordered_json& entry);
+
 // 递归收集节点包围盒（文档坐标，右/下为含边界）；不可见节点（含其后代）不参与命中
 void collectHits(const ordered_json& entry, std::vector<int>& path, int& order,
                  std::vector<AppState::HitNode>& out, const AppState& st, bool parentVisible) {
@@ -303,7 +319,10 @@ void collectHits(const ordered_json& entry, std::vector<int>& path, int& order,
     h.r = h.l + static_cast<float>(pr::numOr(pr::member(b, "width"), 0.0));
     h.b = h.t + static_cast<float>(pr::numOr(pr::member(b, "height"), 0.0));
     h.order = order++;
-    h.priority = (h.kind == "sprite") ? 0 : ((h.kind == "label" || h.kind == "richtext") ? 1 : 2);
+    h.depth = static_cast<int>(path.size()) - 1;
+    h.itemIndex = idx;
+    h.area = (h.r - h.l) * (h.b - h.t);
+    h.priority = hitPriority(entry);
     out.push_back(std::move(h));
     const ordered_json& children = pr::member(entry, "children");
     if (children.is_array()) {
@@ -315,19 +334,45 @@ void collectHits(const ordered_json& entry, std::vector<int>& path, int& order,
     }
 }
 
-// 自上而下：优先级 → 晚绘制 → 面积小
-bool hitLess(const AppState::HitNode& a, const AppState::HitNode& b) {
-    if (a.priority != b.priority) return a.priority < b.priority;
+// 对应 gui.py._preview_node_hit_priority：粗略优先「有启用的可渲染组件」（3）/「可交互组件」（2）
+// 1=其他。注：骨架的 components 含未启用组件，故 Mask/Graphics/Button 等无法判别启用与否——
+// 精灵/文本以骨架的 sprite/text 字段为准（这两个字段只在**启用**时才出现）。
+int hitPriority(const ordered_json& entry) {
+    static const std::set<std::string> kRender = {
+        "cc.Sprite", "cc.Label", "cc.RichText", "cc.Mask", "cc.Graphics",
+        "cc.ParticleSystem", "cc.ParticleSystem3D", "cc.TiledMap", "cc.VideoPlayer",
+        "cc.WebView", "sp.Skeleton", "dragonBones.ArmatureDisplay"};
+    static const std::set<std::string> kInteract = {
+        "cc.Button", "cc.Toggle", "cc.EditBox", "cc.ScrollView", "cc.Slider",
+        "cc.PageView", "cc.Scrollbar", "cc.ProgressBar"};
+    bool render = pr::member(entry, "sprite").is_object() || pr::member(entry, "text").is_object();
+    bool interact = false;
+    for (const ordered_json& c : pr::member(entry, "components")) {
+        if (!c.is_string()) continue;
+        const std::string t = c.get<std::string>();
+        if (kRender.count(t) > 0) render = true;
+        if (kInteract.count(t) > 0) interact = true;
+    }
+    if (render) return 3;
+    if (interact) return 2;
+    return 1;
+}
+
+// 对应 _preferred_preview_hit_candidate = max(元组)：
+//   priority 大者优先 → 绘制顺序晚者 → 面积小者 → 层级深者 → node_id 字符串大者
+bool hitPreferredGreater(const AppState::HitNode& a, const AppState::HitNode& b) {
+    if (a.priority != b.priority) return a.priority > b.priority;
     if (a.order != b.order) return a.order > b.order;
-    const float areaA = (a.r - a.l) * (a.b - a.t);
-    const float areaB = (b.r - b.l) * (b.b - b.t);
-    return areaA < areaB;
+    if (a.area != b.area) return a.area < b.area;
+    if (a.depth != b.depth) return a.depth > b.depth;
+    return std::to_string(a.itemIndex) > std::to_string(b.itemIndex);
 }
 
 void selectHit(AppState& st, int index) {
     if (index < 0 || index >= static_cast<int>(st.hits.size())) return;
     st.selHit = index;
     st.selPath = st.hits[index].path;
+    st.scrollTreeToSelection = true;   // 画布选中 → 节点树滚动到该行
     char buf[256];
     std::snprintf(buf, sizeof(buf), "选中 %s (%s/%s)", st.hits[index].name.c_str(),
                   st.hits[index].kind.c_str(), st.hits[index].type.c_str());
@@ -1569,21 +1614,27 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
         key += std::to_string(path[i]);
     }
 
-    if (!leaf && path.size() < st.selPath.size() && isPrefixPath(path, st.selPath)) {
-        ImGui::SetNextItemOpen(true, ImGuiCond_Always);   // 展开到选中节点
-    }
+    const bool forceOpen = !leaf && path.size() < st.selPath.size() && isPrefixPath(path, st.selPath);
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_OpenOnArrow;
     if (leaf) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
-    if (!st.selPath.empty() && path == st.selPath) flags |= ImGuiTreeNodeFlags_Selected;
+    const bool isSelectedRow = !st.selPath.empty() && path == st.selPath;
+    if (isSelectedRow) flags |= ImGuiTreeNodeFlags_Selected;
 
     ImGui::PushID(key.c_str());
     if (ImGui::SmallButton(visible ? "●" : "○")) toggleRequest = path;   // 可见性开关
     if (ImGui::IsItemHovered()) ImGui::SetTooltip(visible ? "点击隐藏该节点及其子树" : "点击显示该节点");
     ImGui::SameLine();
     if (!visible) ImGui::PushStyleColor(ImGuiCol_Text, palette::kTextFaint);
+    // 必须紧贴 TreeNodeEx 调用：中间的 SmallButton（可见性圆点）会经 ItemAdd() 清掉这个待生效标志
+    if (forceOpen) ImGui::SetNextItemOpen(true, ImGuiCond_Always);   // 展开到选中节点
     const bool open = ImGui::TreeNodeEx("node", flags, "%s  %s / %s", name.c_str(), kind.c_str(),
                                        type.c_str());
     if (!visible) ImGui::PopStyleColor();
+    if (isSelectedRow) st.treeSelectedRowSeen = true;   // 测试用：树里确实出现并选中了该行
+    if (isSelectedRow && st.scrollTreeToSelection) {
+        ImGui::SetScrollHereY(0.5f);   // 滚动到选中行
+        st.treeScrollFired = true;
+    }
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) selectByPath(st, path);
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) st.ctxRequest = path;   // 右键菜单目标
     if (open && !leaf) {
@@ -1661,6 +1712,22 @@ void handleShortcuts(AppState& st) {
     else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)) moveResultSelection(st, +1);
 }
 
+// 开发用：把一次鼠标事件注入 ImGui 输入队列（供 --hover/--click 脚本化验证画布交互）
+// spec: "hover:x,y" 或 "click:x,y"（屏幕物理像素坐标）
+void injectShotMouse(const std::string& spec) {
+    const size_t colon = spec.find(':');
+    if (colon == std::string::npos) return;
+    const std::string kind = spec.substr(0, colon);
+    const std::string xy = spec.substr(colon + 1);
+    const size_t comma = xy.find(',');
+    if (comma == std::string::npos) return;
+    const float x = static_cast<float>(std::atof(xy.substr(0, comma).c_str()));
+    const float y = static_cast<float>(std::atof(xy.substr(comma + 1).c_str()));
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(x, y);
+    if (kind == "click") io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+}
+
 // 开发用：把一次按键注入 ImGui 输入队列（供 --key 脚本化验证快捷键，无界面也能跑）
 void injectShotKey(const std::string& spec) {
     ImGuiIO& io = ImGui::GetIO();
@@ -1673,6 +1740,46 @@ void injectShotKey(const std::string& spec) {
     } else if (spec == "up") {
         io.AddKeyEvent(ImGuiKey_UpArrow, true);
     }
+}
+
+// 按原版口径从「光标处的候选」里选出默认悬停项：
+//   候选列表按文档序排列（_order_preview_hit_candidates）；默认项取元组最大者
+//   （_preferred_preview_hit_candidate）；列表变化时把索引重置到默认项，
+//   未变化时沿用索引并按长度取模（_update_preview_hover_candidates）。
+int preferredHitIndex(const std::vector<AppState::HitNode>& hits, const std::vector<int>& cands) {
+    int best = 0;
+    for (int k = 1; k < static_cast<int>(cands.size()); k++) {
+        if (hitPreferredGreater(hits[cands[k]], hits[cands[best]])) best = k;
+    }
+    return best;
+}
+
+int pickHoverIndex(AppState& st, const std::vector<int>& cands, bool listChanged) {
+    if (cands.empty()) return -1;
+    const int best = preferredHitIndex(st.hits, cands);
+    if (listChanged) return best;
+    return st.hoverIdx % static_cast<int>(cands.size());
+}
+
+// 候选按文档序（= 前序 order）排序
+void sortCandidatesByDocOrder(const std::vector<AppState::HitNode>& hits,
+                              std::vector<int>& cands) {
+    std::sort(cands.begin(), cands.end(),
+              [&](int a, int b) { return hits[a].order < hits[b].order; });
+}
+
+// 文档坐标处的候选（按文档序）与默认项下标；无命中时 preferred = -1
+void collectHitsAt(const AppState& st, float dx, float dy, std::vector<int>& cands,
+                   int& preferred) {
+    cands.clear();
+    preferred = -1;
+    for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
+        const AppState::HitNode& n = st.hits[i];
+        if (dx >= n.l && dx <= n.r && dy >= n.t && dy <= n.b) cands.push_back(i);
+    }
+    if (cands.empty()) return;
+    sortCandidatesByDocOrder(st.hits, cands);
+    preferred = cands[preferredHitIndex(st.hits, cands)];
 }
 
 // ---------------- 画布叠加：线框 / 名称（近似原版 renderer 的内嵌绘制）----------------
@@ -1794,6 +1901,37 @@ void drawDynamicLabels(const AppState& st, ImDrawList* dl, const ImVec2& org, fl
         dl->AddText(ImVec2(org.x + g.l * zoom + 2.0f, org.y + g.t * zoom + 1.0f), col,
                     label.c_str());
         labelCount++;
+    }
+}
+
+// 白虚线矩形：ImDrawList 没有虚线图元，按 Tk `dash=(4,2)` 的语义沿周长铺短线段
+// （相位跨角点连续，起点左上角，顺时针——与原版 preview_canvas.create_rectangle 一致）
+void addDashedRect(ImDrawList* dl, const ImVec2& a, const ImVec2& b, ImU32 col, float thickness,
+                   float dash = 4.0f, float gap = 2.0f) {
+    const ImVec2 pts[5] = {a, ImVec2(b.x, a.y), b, ImVec2(a.x, b.y), a};
+    const float period = dash + gap;
+    float phase = 0.0f;
+    for (int edge = 0; edge < 4; edge++) {
+        const ImVec2 p0 = pts[edge];
+        const ImVec2 p1 = pts[edge + 1];
+        const float dx = p1.x - p0.x;
+        const float dy = p1.y - p0.y;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        if (len <= 0.0f) continue;
+        const float ux = dx / len;
+        const float uy = dy / len;
+        float t = 0.0f;
+        while (t < len) {
+            const float p = std::fmod(phase + t, period);
+            const float remain = (p < dash) ? (dash - p) : (period - p);
+            const float segEnd = std::min(len, t + remain);
+            if (p < dash) {
+                dl->AddLine(ImVec2(p0.x + ux * t, p0.y + uy * t),
+                            ImVec2(p0.x + ux * segEnd, p0.y + uy * segEnd), col, thickness);
+            }
+            t = segEnd;
+        }
+        phase = std::fmod(phase + len, period);
     }
 }
 
@@ -2081,15 +2219,29 @@ void drawUi(AppState& st, bool& wantQuit) {
             }
             if (st.dynHoverIdx >= static_cast<int>(st.dynHoverCands.size())) st.dynHoverIdx = 0;
             const bool dynHovered = !st.dynHoverCands.empty();
-            st.hoverCands.clear();
+            st.lastHoverName = dynHovered
+                ? st.dynRows[st.dynGeom[st.dynHoverCands[st.dynHoverIdx]].rowIndex].name
+                : std::string();
+            st.lastHoverDocX = dx;
+            st.lastHoverDocY = dy;
             if (!dynHovered) {
-                for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
-                    const AppState::HitNode& n = st.hits[i];
-                    if (dx >= n.l && dx <= n.r && dy >= n.t && dy <= n.b) st.hoverCands.push_back(i);
+                std::vector<int> cands;
+                int preferred = -1;
+                collectHitsAt(st, dx, dy, cands, preferred);
+                // 候选列表变化才把悬停索引重置到「默认项」（原版语义）
+                bool changed = (cands.size() != st.hoverCands.size());
+                for (size_t k = 0; !changed && k < cands.size(); k++) {
+                    if (cands[k] != st.hoverCands[k]) changed = true;
                 }
-                std::stable_sort(st.hoverCands.begin(), st.hoverCands.end(),
-                                 [&](int a, int b) { return hitLess(st.hits[a], st.hits[b]); });
-                if (st.hoverIdx >= static_cast<int>(st.hoverCands.size())) st.hoverIdx = 0;
+                (void)preferred;
+                const int newIdx = pickHoverIndex(st, cands, changed);
+                st.hoverCands.swap(cands);
+                st.hoverIdx = (newIdx < 0) ? 0 : newIdx;
+                if (!st.hoverCands.empty()) {
+                    st.lastHoverName = st.hits[st.hoverCands[st.hoverIdx]].name;
+                }
+            } else {
+                st.hoverCands.clear();
             }
             if (wheel != 0.0f && !ctrl) {
                 if (dynHovered && st.dynHoverCands.size() > 1) {
@@ -2135,53 +2287,99 @@ void drawUi(AppState& st, bool& wantQuit) {
                             canvasPos.y + canvasSize.y * 0.5f + st.pan.y - h * 0.5f);
             dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.srv)), p0,
                          ImVec2(p0.x + w, p0.y + h));
+            // 测试用：--hover-batch 给一批屏幕点，按当前视图换算成文档坐标后
+            // 用与界面完全相同的规则算出默认悬停项并打印（供与 Python 复算比对）
+            if (!st.hoverBatch.empty() && !st.hoverBatchDone) {
+                st.hoverBatchDone = true;
+                size_t pos = 0;
+                while (pos <= st.hoverBatch.size()) {
+                    const size_t sep = st.hoverBatch.find(';', pos);
+                    const std::string item = st.hoverBatch.substr(
+                        pos, sep == std::string::npos ? std::string::npos : sep - pos);
+                    pos = (sep == std::string::npos) ? st.hoverBatch.size() + 1 : sep + 1;
+                    const size_t comma = item.find(',');
+                    if (comma == std::string::npos) continue;
+                    const float sxp = static_cast<float>(std::atof(item.substr(0, comma).c_str()));
+                    const float syp = static_cast<float>(std::atof(item.substr(comma + 1).c_str()));
+                    const float ddx = (sxp - imgOrg.x) / st.zoom;
+                    const float ddy = (syp - imgOrg.y) / st.zoom;
+                    std::vector<int> bc;
+                    int bpref = -1;
+                    collectHitsAt(st, ddx, ddy, bc, bpref);
+                    std::printf("hover-batch screen=%.0f,%.0f doc=%.1f,%.1f cands=%d preferred=%s\n",
+                                static_cast<double>(sxp), static_cast<double>(syp),
+                                static_cast<double>(ddx), static_cast<double>(ddy),
+                                static_cast<int>(bc.size()),
+                                bpref < 0 ? "(none)" : st.hits[bpref].name.c_str());
+                }
+                std::fflush(stdout);
+            }
             // 线框/名称叠加（近似；不影响渲染图与导出），画在高亮框之下
+
             if (st.showWireframe || st.showNames || st.injectLua) {
                 OverlayStats overlayStats;
                 drawOverlayNode(st.skeleton, 0, st, dl, imgOrg, st.zoom, overlayStats);
                 drawDynamicLabels(st, dl, imgOrg, st.zoom, overlayStats.names);
             }
-            // 悬停/选中高亮（文档坐标 → 屏幕）
-            auto outline = [&](const AppState::HitNode& n, ImU32 col, float thick) {
-                const ImVec2 a(imgOrg.x + n.l * st.zoom, imgOrg.y + n.t * st.zoom);
-                const ImVec2 b(imgOrg.x + n.r * st.zoom, imgOrg.y + n.b * st.zoom);
-                dl->AddRect(a, b, col, 0.0f, 0, thick);
+            // 悬停/选中高亮（文档坐标 → 屏幕）。配色/线型同原版：
+            //   悬停 = HOVER_OUTLINE_COLOR "#ffffff"、width=2、dash=(4,2)，且**悬停项就是选中项时不画**
+            //   选中 = SELECTION_OUTLINE_COLOR "#0099ff"、width=2（实线）
+            const ImU32 kHoverColor = IM_COL32(0xff, 0xff, 0xff, 0xff);
+            const ImU32 kSelectColor = IM_COL32(0x00, 0x99, 0xff, 0xff);
+            auto toScreenRect = [&](float l, float t, float r, float b) {
+                return std::pair<ImVec2, ImVec2>(ImVec2(imgOrg.x + l * st.zoom, imgOrg.y + t * st.zoom),
+                                                 ImVec2(imgOrg.x + r * st.zoom, imgOrg.y + b * st.zoom));
+            };
+            // 悬停标签：贴鼠标 (mouse+12)，深底 + 白边（对应 _draw_hover_label）
+            auto hoverLabel = [&](const std::string& text) {
+                const ImVec2 mouse = ImGui::GetIO().MousePos;
+                const ImVec2 ts = ImGui::CalcTextSize(text.c_str());
+                float lx = std::min(std::max(canvasPos.x + 4.0f, mouse.x + 12.0f),
+                                    canvasPos.x + canvasSize.x - ts.x - 14.0f);
+                float ly = std::min(std::max(canvasPos.y + 4.0f, mouse.y + 12.0f),
+                                    canvasPos.y + canvasSize.y - ts.y - 10.0f);
+                const ImVec2 p(lx, ly);
+                dl->AddRectFilled(p, ImVec2(p.x + ts.x + 8.0f, p.y + ts.y + 4.0f),
+                                  IM_COL32(0x11, 0x18, 0x20, 0xff));
+                dl->AddRect(p, ImVec2(p.x + ts.x + 8.0f, p.y + ts.y + 4.0f), kHoverColor);
+                dl->AddText(ImVec2(p.x + 4.0f, p.y + 2.0f), kHoverColor, text.c_str());
             };
             if (!st.dynHoverCands.empty()) {
                 // 动态控件悬停/选中（对应 _draw_dynamic_widget_hover_overlay / _draw_selected_dynamic_widget）
-                auto dynRect = [&](const DynGeom& g, ImU32 col, float thick) {
-                    const ImVec2 a(imgOrg.x + g.l * st.zoom, imgOrg.y + g.t * st.zoom);
-                    const ImVec2 b(imgOrg.x + g.r * st.zoom, imgOrg.y + g.b * st.zoom);
-                    dl->AddRect(a, b, col, 0.0f, 0, thick);
-                };
                 const DynGeom& hg = st.dynGeom[st.dynHoverCands[st.dynHoverIdx]];
-                const bool isSelected = (hg.rowIndex == st.selDyn);
-                if (!isSelected) dynRect(hg, IM_COL32(0xb8, 0x6b, 0x23, 0xff), 1.5f);  // 悬停橙
-                char hint[512];
-                std::snprintf(hint, sizeof(hint), "%s  (%d/%d)",
-                              st.dynRows[hg.rowIndex].name.c_str(), st.dynHoverIdx + 1,
-                              static_cast<int>(st.dynHoverCands.size()));
-                dl->AddText(ImVec2(canvasPos.x + 8, canvasPos.y + 8),
-                            IM_COL32(0xe0, 0xe8, 0xf0, 0xff), hint);
+                const auto rect = toScreenRect(hg.l, hg.t, hg.r, hg.b);
+                if (hg.rowIndex != st.selDyn) addDashedRect(dl, rect.first, rect.second, kHoverColor, 2.0f);
+                const int n = static_cast<int>(st.dynHoverCands.size());
+                std::string label = st.dynRows[hg.rowIndex].name;
+                if (n > 1) label += " " + std::to_string(st.dynHoverIdx + 1) + "/" + std::to_string(n);
+                hoverLabel(label);
             } else if (!st.hoverCands.empty()) {
                 const AppState::HitNode& hn = st.hits[st.hoverCands[st.hoverIdx]];
-                outline(hn, IM_COL32(0xb8, 0x6b, 0x23, 0xff), 1.5f);   // 原版“选中关键词”橙
-                char hint[512];
-                std::snprintf(hint, sizeof(hint), "%s  (%d/%d)", hn.name.c_str(), st.hoverIdx + 1,
-                              static_cast<int>(st.hoverCands.size()));
-                dl->AddText(ImVec2(canvasPos.x + 8, canvasPos.y + 8),
-                            IM_COL32(0xe0, 0xe8, 0xf0, 0xff), hint);
+                const bool hoverIsSelected =
+                    (!st.selPath.empty() && st.selPath == hn.path)
+                    || (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())
+                        && st.hits[st.selHit].path == hn.path);
+                if (!hoverIsSelected) {
+                    const auto rect = toScreenRect(hn.l, hn.t, hn.r, hn.b);
+                    std::printf("  hoverrect doc=%.1f,%.1f,%.1f,%.1f scr=%.1f,%.1f,%.1f,%.1f clip=%.0f,%.0f,%.0f,%.0f\n", static_cast<double>(hn.l), static_cast<double>(hn.t), static_cast<double>(hn.r), static_cast<double>(hn.b), static_cast<double>(rect.first.x), static_cast<double>(rect.first.y), static_cast<double>(rect.second.x), static_cast<double>(rect.second.y), static_cast<double>(canvasPos.x), static_cast<double>(canvasPos.y), static_cast<double>(canvasPos.x + canvasSize.x), static_cast<double>(canvasPos.y + canvasSize.y));
+                    addDashedRect(dl, rect.first, rect.second, kHoverColor, 2.0f);
+                }
+                const int n = static_cast<int>(st.hoverCands.size());
+                std::string label = hn.name;
+                if (n > 1) label += " " + std::to_string(st.hoverIdx + 1) + "/" + std::to_string(n);
+                hoverLabel(label);
             }
-            // 已选中的动态控件框（蓝）
+            // 已选中的动态控件框（蓝 #0099ff）
             for (const DynGeom& g : st.dynGeom) {
                 if (g.rowIndex != st.selDyn) continue;
-                const ImVec2 a(imgOrg.x + g.l * st.zoom, imgOrg.y + g.t * st.zoom);
-                const ImVec2 b(imgOrg.x + g.r * st.zoom, imgOrg.y + g.b * st.zoom);
-                dl->AddRect(a, b, IM_COL32(0x35, 0x80, 0xb8, 0xff), 0.0f, 0, 2.0f);
+                const auto rect = toScreenRect(g.l, g.t, g.r, g.b);
+                dl->AddRect(rect.first, rect.second, kSelectColor, 0.0f, 0, 2.0f);
                 break;
             }
             if (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
-                outline(st.hits[st.selHit], IM_COL32(0x35, 0x80, 0xb8, 0xff), 2.0f);  // 强调蓝
+                const AppState::HitNode& n = st.hits[st.selHit];
+                const auto rect = toScreenRect(n.l, n.t, n.r, n.b);
+                dl->AddRect(rect.first, rect.second, kSelectColor, 0.0f, 0, 2.0f);
             }
         }
         dl->PopClipRect();
@@ -2208,6 +2406,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     } else {
         ImGui::TextColored(ImColor(palette::kTextFaint), "（渲染后显示）");
     }
+    st.scrollTreeToSelection = false;   // 滚动请求只在被消费的这一帧有效
     nodeContextMenu(st);   // 节点树右键菜单
     ImGui::EndChild();
 
@@ -2325,6 +2524,8 @@ int main(int argc, char** argv) {
     std::string devPreviewState;
     std::string spawnProbePath;
     std::string probeDumpPath;
+    std::string devMouse;           // --hover/--click 的形如 "hover:x,y"
+    std::string hoverBatch;         // --hover-batch：一批屏幕点，逐点核对默认悬停项
     int devLaunchDyn = -1;
     float uiScaleOverride = 0.0f;   // >0 时强制界面缩放（0 = 按显示器 DPI 自动）
     std::string devDumpRgba;
@@ -2364,6 +2565,10 @@ int main(int argc, char** argv) {
         else if (a == "--probe-dump" && i + 1 < argCount) probeDumpPath = args[++i];
         else if (a == "--launch-dyn" && i + 1 < argCount) devLaunchDyn = std::atoi(args[++i].c_str());
         else if (a == "--ui-scale" && i + 1 < argCount) uiScaleOverride = static_cast<float>(std::atof(args[++i].c_str()));
+        else if (a == "--hover" && i + 1 < argCount) devMouse = "hover:" + args[++i];
+        else if (a == "--click" && i + 1 < argCount) devMouse = "click:" + args[++i];
+        else if (a == "--hover-batch" && i + 1 < argCount) hoverBatch = args[++i];
+
         else if (a == "--dump-rgba" && i + 1 < argc) devDumpRgba = args[++i];
         else if (a == "--key" && i + 1 < argc) devKey = args[++i];
         else if (a == "--focus" && i + 1 < argc) devFocus = std::atoi(args[++i].c_str());
@@ -2462,6 +2667,7 @@ int main(int argc, char** argv) {
     if (devWireframe) st.showWireframe = true;
     if (devNames) st.showNames = true;
     st.spawnProbe = spawnProbePath;
+    st.hoverBatch = hoverBatch;
     st.disableState = devNoState;
     st.selStructure = devStructKw;
     st.selFunction = devFuncKw;
@@ -2510,11 +2716,10 @@ int main(int argc, char** argv) {
             const AppState::HitNode& n = st.hits[i];
             if (800.0f >= n.l && 800.0f <= n.r && 450.0f >= n.t && 450.0f <= n.b) cands.push_back(i);
         }
-        std::stable_sort(cands.begin(), cands.end(),
-                         [&](int a, int b) { return hitLess(st.hits[a], st.hits[b]); });
+        sortCandidatesByDocOrder(st.hits, cands);
         std::printf("hits=%d centerCands=%d top=%s", static_cast<int>(st.hits.size()),
                     static_cast<int>(cands.size()),
-                    cands.empty() ? "(none)" : st.hits[cands[0]].name.c_str());
+                    cands.empty() ? "(none)" : st.hits[cands[preferredHitIndex(st.hits, cands)]].name.c_str());
         // 字体实际像素高度（自检不跑帧，GetFontSize()/CalcTextSize 需要活动字体，只能从
         // 样式与图集推算：有效字号 = FontSizeBase × FontScaleMain）
         const ImFontAtlas* atlas = ImGui::GetIO().Fonts;
@@ -2685,14 +2890,16 @@ int main(int argc, char** argv) {
             }
             renderPrefab(st, autoOpen);
             // 出图用：自动选中文档中心的命中节点，便于展示高亮与信息栏
+            // （--hover/--click 注入鼠标时不预选，否则「悬停项==选中项」会按原版规则不画虚线框）
             std::vector<int> cands;
             for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
                 const AppState::HitNode& n = st.hits[i];
                 if (800.0f >= n.l && 800.0f <= n.r && 450.0f >= n.t && 450.0f <= n.b) cands.push_back(i);
             }
-            std::stable_sort(cands.begin(), cands.end(),
-                             [&](int a, int b) { return hitLess(st.hits[a], st.hits[b]); });
-            if (!cands.empty()) selectHit(st, cands[0]);
+            sortCandidatesByDocOrder(st.hits, cands);
+            if (!cands.empty() && devMouse.empty()) {
+                selectHit(st, cands[preferredHitIndex(st.hits, cands)]);
+            }
         }
         if (findSimilar && !st.currentAbs.empty()) {
             runFindSimilar(st);
@@ -2702,6 +2909,7 @@ int main(int argc, char** argv) {
         if (devFocus >= 0) st.focusPanel = devFocus;
         for (int frame = 0; frame < shotFrames; frame++) {
             if (frame == shotFrames - 1 && !devKey.empty()) injectShotKey(devKey);
+            if (frame == shotFrames - 1 && !devMouse.empty()) injectShotMouse(devMouse);
             ImGui_ImplDX11_NewFrame();
             ImGui_ImplWin32_NewFrame();
             ImGui::NewFrame();
@@ -2747,6 +2955,17 @@ int main(int argc, char** argv) {
                 staging->Release();
             }
             back->Release();
+        }
+        if (!devMouse.empty()) {
+            const AppState::HitNode* selNode =
+                (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size()))
+                    ? &st.hits[st.selHit] : nullptr;
+            std::printf("mouse spec=%s hover=%s selHit=%s selPathLen=%d treeSelected=%d treeScroll=%d\n",
+                        devMouse.c_str(), st.lastHoverName.c_str(),
+                        selNode != nullptr ? selNode->name.c_str() : "-",
+                        static_cast<int>(st.selPath.size()),
+                        st.treeSelectedRowSeen ? 1 : 0, st.treeScrollFired ? 1 : 0);
+            std::fflush(stdout);
         }
         if (!devKey.empty()) {
             // 快捷键验证出口：打印焦点面板/选中行/剪贴板内容（GetClipboardText 直接读系统剪贴板）

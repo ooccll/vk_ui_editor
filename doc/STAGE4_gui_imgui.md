@@ -25,7 +25,7 @@
 | 相似度搜索 | 「按当前找相似」→ `findSimilarPrefabs`（现场 `analyzePrefab` 目标） |
 | 索引 | 自动定位（`PREFAB_SEARCH_INDEX` → exe 同级 → `../../../prefab_preview/`）；「重建索引」后台线程 |
 | 画布交互 | Ctrl+滚轮以光标为锚缩放、滚轮在重叠候选间轮换、中键/右键拖动平移、适配窗口 |
-| 命中与高亮 | 骨架包围盒命中；悬停橙框 + `名称 (i/N)`；选中强调蓝框；顺序同原版（可绘制组件优先、晚绘制靠上、面积小者优先） |
+| 命中与高亮 | 骨架包围盒命中；**悬停＝白色虚线框**（`#ffffff`，宽 2，`dash=(4,2)`，且悬停项就是选中项时不画）+ 贴鼠标的 `名称 i/N` 标签（`#111820` 底 + 白边）；**选中＝`#0099ff` 实线框**；默认悬停项与轮换顺序同原版（`priority 3/2/1` → 绘制顺序晚者 → 面积小者 → 层级深者 → node_id） |
 | 节点树 | 右侧**常驻**面板（原版是独立窗口 + 勾选框）；路径做稳定 ID；树↔画布双向联动；自动展开到选中 |
 | 可见性开关 | 行首 `●`/`○`，隐藏整棵子树；重显时沿祖先链清隐藏并对 `active=false` 祖先登记 forcedVisible |
 | 动态 Widget | 勾选「Lua 动态Widget」后注入；左栏下方列表（`动态 Widget / 宿主`）+ 画布命中高亮（**动态控件优先于节点**）+ 宿主联动 |
@@ -141,7 +141,19 @@ prefab_preview_c++.exe render Bag/PanelBag.prefab --out tests/out/rN.png
 
 中文参数：`--search 背包` 直接可用（启动时改用 `GetCommandLineW` 取参再转 UTF-8）。
 
-### 4.10 内核侧回归
+### 4.10 画布悬停/选中与树联动
+
+`python tests/gui_hover_pick_parity.py` → 2 个 prefab × 72 个点 = **144 点 0 不一致**
+（默认悬停项按原版 `_preferred_preview_hit_candidate` 元组规则复算）。
+
+交互（`--shot --ui-scale 1`）：
+
+- `--hover 392,572` → `hover=LabelUsualAdorn`，像素差分显示为**虚线段**
+  （x≈896 处 99px / 对应高度约 260px；y≈592 处 261px），非实线；
+- `--click 392,572` → `selHit=LabelUsualAdorn selPathLen=9 treeSelected=1 treeScroll=1`
+  （选中 + 树里出现并选中该行 + 滚动到可见）。
+
+### 4.11 内核侧回归
 
 | 测试 | 结果 |
 |---|---|
