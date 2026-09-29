@@ -14,14 +14,17 @@
 #include "pipeline.h"
 #include "prefab_tree.h"
 #include "render_node.h"
+#include "slice_exporter.h"
 #include "slice_manifest.h"
 
 #include <d3d11.h>
+#include <shellapi.h>
 #include <windows.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -113,6 +116,22 @@ struct AppState {
     // 节点树
     ordered_json skeleton = ordered_json();
 
+    // 命中测试（由骨架 bounds 构建；顺序：优先绘制组件、越晚绘制越靠上、面积小者优先）
+    struct HitNode {
+        std::vector<int> path;
+        std::string name, kind, type;
+        float l = 0.0f, t = 0.0f, r = 0.0f, b = 0.0f;
+        int order = 0;       // 预序序号：越大越晚绘制
+        int priority = 9;    // 0=sprite，1=label/richtext，2=其它
+    };
+    std::vector<HitNode> hits;
+    int selHit = -1;                    // hits 下标
+    std::vector<int> selPath;           // 选中节点路径（树/画布同步）
+    std::vector<int> hoverCands;        // 当前悬停点候选（自上而下排序）
+    int hoverIdx = 0;
+    bool autoRender = true;             // 选中即渲染
+    pr::Image lastImage;                // 最近一次渲染结果（保存 PNG 用）
+
     bool injectLua = false;
     bool noText = false;
     std::string status = "就绪";
@@ -159,6 +178,69 @@ void uploadImage(AppState& st, const pr::Image& image) {
     st.imgH = image.height;
     st.hasImage = true;
     st.fitPending = true;
+}
+
+// ---------------- 命中测试 ----------------
+constexpr float kMinZoom = 0.05f;
+constexpr float kMaxZoom = 8.0f;
+
+// 递归收集节点包围盒（文档坐标，右/下为含边界）
+void collectHits(const ordered_json& entry, std::vector<int>& path, int& order,
+                 std::vector<AppState::HitNode>& out) {
+    AppState::HitNode h;
+    h.path = path;
+    h.name = pr::strOr(pr::member(entry, "name"), "");
+    h.kind = pr::strOr(pr::member(entry, "kind"), "");
+    h.type = pr::strOr(pr::member(entry, "type"), "");
+    const ordered_json& b = pr::member(entry, "bounds");
+    h.l = static_cast<float>(pr::numOr(pr::member(b, "left"), 0.0));
+    h.t = static_cast<float>(pr::numOr(pr::member(b, "top"), 0.0));
+    h.r = h.l + static_cast<float>(pr::numOr(pr::member(b, "width"), 0.0));
+    h.b = h.t + static_cast<float>(pr::numOr(pr::member(b, "height"), 0.0));
+    h.order = order++;
+    h.priority = (h.kind == "sprite") ? 0 : ((h.kind == "label" || h.kind == "richtext") ? 1 : 2);
+    out.push_back(std::move(h));
+    const ordered_json& children = pr::member(entry, "children");
+    if (children.is_array()) {
+        for (int i = 0; i < static_cast<int>(children.size()); i++) {
+            path.push_back(i);
+            collectHits(children[i], path, order, out);
+            path.pop_back();
+        }
+    }
+}
+
+// 自上而下：优先级 → 晚绘制 → 面积小
+bool hitLess(const AppState::HitNode& a, const AppState::HitNode& b) {
+    if (a.priority != b.priority) return a.priority < b.priority;
+    if (a.order != b.order) return a.order > b.order;
+    const float areaA = (a.r - a.l) * (a.b - a.t);
+    const float areaB = (b.r - b.l) * (b.b - b.t);
+    return areaA < areaB;
+}
+
+void selectHit(AppState& st, int index) {
+    if (index < 0 || index >= static_cast<int>(st.hits.size())) return;
+    st.selHit = index;
+    st.selPath = st.hits[index].path;
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "选中 %s (%s/%s)", st.hits[index].name.c_str(),
+                  st.hits[index].kind.c_str(), st.hits[index].type.c_str());
+    st.status = buf;
+}
+
+void selectByPath(AppState& st, const std::vector<int>& path) {
+    for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
+        if (st.hits[i].path == path) { selectHit(st, i); return; }
+    }
+}
+
+bool isPrefixPath(const std::vector<int>& prefix, const std::vector<int>& full) {
+    if (prefix.size() > full.size()) return false;
+    for (size_t i = 0; i < prefix.size(); i++) {
+        if (prefix[i] != full[i]) return false;
+    }
+    return true;
 }
 
 // ---------------- prefab 列表 ----------------
@@ -231,6 +313,17 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     }
     uploadImage(st, image);
     st.skeleton = pr::collectSliceSkeleton(tree.root, 900.0, nullptr);
+    st.lastImage = image;
+    st.hits.clear();
+    {
+        std::vector<int> path{0};
+        int order = 0;
+        collectHits(st.skeleton, path, order, st.hits);
+    }
+    st.selHit = -1;
+    st.selPath.clear();
+    st.hoverCands.clear();
+    st.hoverIdx = 0;
 
     char buf[256];
     std::snprintf(buf, sizeof(buf), "渲染 %dx%d，%llu ms，缺失精灵帧 %d", image.width, image.height,
@@ -238,6 +331,64 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     st.status = buf;
     logLine(st, st.status);
     return true;
+}
+
+// ---------------- 输出（保存 PNG / 导出节点 / 打开目录）----------------
+std::string outputDir() {
+    wchar_t exePath[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    std::filesystem::path dir = (n > 0) ? std::filesystem::path(exePath).parent_path()
+                                        : std::filesystem::current_path();
+    dir /= "out";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir.u8string();
+}
+
+void savePng(AppState& st) {
+    if (!st.hasImage) { logLine(st, "还没有可保存的渲染结果"); return; }
+    std::string name = "preview.png";
+    if (st.selected >= 0 && st.selected < static_cast<int>(st.rels.size())) {
+        name = std::filesystem::path(u8path(st.rels[st.selected])).stem().u8string() + ".png";
+    }
+    const std::string path = outputDir() + "/" + name;
+    std::string err;
+    if (pr::writePngRgba(path, st.lastImage, err)) logLine(st, "已保存 " + path);
+    else logLine(st, "保存失败：" + err);
+}
+
+// 按选中路径从骨架取回该节点条目
+const ordered_json* nodeEntryByPath(const AppState& st, const std::vector<int>& path) {
+    const ordered_json* cur = &st.skeleton;
+    for (size_t i = 1; i < path.size(); i++) {
+        const ordered_json& kids = pr::member(*cur, "children");
+        if (!kids.is_array() || path[i] >= static_cast<int>(kids.size())) return cur;
+        cur = &kids[path[i]];
+    }
+    return cur;
+}
+
+void exportNodePng(AppState& st) {
+    if (st.selected < 0 || st.selected >= static_cast<int>(st.rels.size())) return;
+    if (st.selHit < 0 || st.selHit >= static_cast<int>(st.hits.size())) return;
+    const ordered_json* entry = nodeEntryByPath(st, st.hits[st.selHit].path);
+    const int itemIndex = pr::intOr(pr::member(*entry, "itemIndex"), -1);
+    if (itemIndex < 0) { logLine(st, "该节点没有 itemIndex，无法导出"); return; }
+    pr::SliceExportOptions opt;
+    opt.prefabPath = absPathOf(st, st.selected);
+    opt.outputDir = outputDir() + "/node_png";
+    const ordered_json res = pr::exportPrefabNodeSlices(opt, std::to_string(itemIndex), "raw");
+    if (res.value("ok", false)) {
+        logLine(st, "节点 PNG 导出到 " + res.value("output_dir", std::string()) + "（文件数 " +
+                        std::to_string(res.value("exported_files", 0)) + "）");
+    } else {
+        logLine(st, "导出失败：" + res.value("error", std::string()));
+    }
+}
+
+void openOutputDir() {
+    const std::wstring w = u8path(outputDir()).wstring();
+    ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 // ---------------- 字体 ----------------
@@ -300,23 +451,38 @@ void applyStyle() {
 }
 
 // ---------------- 节点树绘制 ----------------
-void drawNode(const ordered_json& entry) {
+void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path) {
     const std::string name = pr::strOr(pr::member(entry, "name"), "(unnamed)");
     const std::string kind = pr::strOr(pr::member(entry, "kind"), "");
     const std::string type = pr::strOr(pr::member(entry, "type"), "");
     const ordered_json& children = pr::member(entry, "children");
     const bool leaf = !children.is_array() || children.empty();
 
-    char label[512];
-    std::snprintf(label, sizeof(label), "%s##%p  %s / %s", name.c_str(),
-                  static_cast<const void*>(&entry), kind.c_str(), type.c_str());
+    // 稳定 ID 用路径：骨架每帧重建，用对象地址会导致展开状态丢失
+    std::string key;
+    for (size_t i = 0; i < path.size(); i++) {
+        if (i > 0) key += "/";
+        key += std::to_string(path[i]);
+    }
+    char label[640];
+    std::snprintf(label, sizeof(label), "%s##%s  %s / %s", name.c_str(), key.c_str(), kind.c_str(),
+                  type.c_str());
+
+    if (!leaf && path.size() < st.selPath.size() && isPrefixPath(path, st.selPath)) {
+        ImGui::SetNextItemOpen(true, ImGuiCond_Always);   // 展开到选中节点
+    }
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_OpenOnArrow;
     if (leaf) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
-    if (ImGui::TreeNodeEx(label, flags)) {
-        if (!leaf) {
-            for (const ordered_json& child : children) drawNode(child);
-            ImGui::TreePop();
+    if (!st.selPath.empty() && path == st.selPath) flags |= ImGuiTreeNodeFlags_Selected;
+    const bool open = ImGui::TreeNodeEx(label, flags);
+    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) selectByPath(st, path);
+    if (open && !leaf) {
+        for (int i = 0; i < static_cast<int>(children.size()); i++) {
+            path.push_back(i);
+            drawNode(st, children[i], path);
+            path.pop_back();
         }
+        ImGui::TreePop();
     }
 }
 
@@ -359,7 +525,14 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::BeginChild("##list", ImVec2(leftW, availH), ImGuiChildFlags_Borders);
     for (int i = 0; i < static_cast<int>(st.rels.size()); i++) {
         const bool sel = (i == st.selected);
-        if (ImGui::Selectable(st.rels[i].c_str(), sel)) st.selected = i;
+        if (ImGui::Selectable(st.rels[i].c_str(), sel)) {
+            st.selected = i;
+            st.fitPending = true;
+            if (st.autoRender) {
+                const std::string abs = absPathOf(st, i);
+                if (!abs.empty()) renderPrefab(st, abs);
+            }
+        }
     }
     ImGui::EndChild();
 
@@ -382,6 +555,8 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::Checkbox("Lua 动态", &st.injectLua);
     ImGui::SameLine();
     ImGui::Checkbox("不渲染文本", &st.noText);
+    ImGui::SameLine();
+    ImGui::Checkbox("选中即渲染", &st.autoRender);
 
     ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -399,22 +574,45 @@ void drawUi(AppState& st, bool& wantQuit) {
             st.pan = ImVec2(0, 0);
             st.fitPending = false;
         }
+        const ImVec2 imgOrg(canvasPos.x + canvasSize.x * 0.5f + st.pan.x - st.imgW * st.zoom * 0.5f,
+                            canvasPos.y + canvasSize.y * 0.5f + st.pan.y - st.imgH * st.zoom * 0.5f);
         if (hovered && st.hasImage) {
             const float wheel = ImGui::GetIO().MouseWheel;
-            if (wheel != 0.0f) {
-                // 以鼠标位置为锚点缩放
-                const ImVec2 mouse = ImGui::GetIO().MousePos;
+            const bool ctrl = ImGui::GetIO().KeyCtrl;
+            const ImVec2 mouse = ImGui::GetIO().MousePos;
+            if (wheel != 0.0f && ctrl) {
+                // Ctrl+滚轮：以光标为锚缩放（与原版一致）
                 const ImVec2 center(canvasPos.x + canvasSize.x * 0.5f + st.pan.x,
                                     canvasPos.y + canvasSize.y * 0.5f + st.pan.y);
                 const float oldZoom = st.zoom;
-                st.zoom = std::max(0.05f, std::min(4.0f, st.zoom * (1.0f + wheel * 0.12f)));
+                st.zoom = std::max(kMinZoom, std::min(kMaxZoom, st.zoom * std::pow(1.15f, wheel)));
                 const float k = st.zoom / oldZoom;
                 st.pan.x = (st.pan.x + (mouse.x - center.x)) * k - (mouse.x - center.x);
                 st.pan.y = (st.pan.y + (mouse.y - center.y)) * k - (mouse.y - center.y);
             }
-            if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f)) {
+            // 命中测试（文档坐标）
+            const float dx = (mouse.x - imgOrg.x) / st.zoom;
+            const float dy = (mouse.y - imgOrg.y) / st.zoom;
+            st.hoverCands.clear();
+            for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
+                const AppState::HitNode& n = st.hits[i];
+                if (dx >= n.l && dx <= n.r && dy >= n.t && dy <= n.b) st.hoverCands.push_back(i);
+            }
+            std::stable_sort(st.hoverCands.begin(), st.hoverCands.end(),
+                             [&](int a, int b) { return hitLess(st.hits[a], st.hits[b]); });
+            if (st.hoverIdx >= static_cast<int>(st.hoverCands.size())) st.hoverIdx = 0;
+            if (wheel != 0.0f && !ctrl && st.hoverCands.size() > 1) {
+                // 滚轮：在重叠候选间轮换（与原版一致）
+                const int n = static_cast<int>(st.hoverCands.size());
+                st.hoverIdx = ((st.hoverIdx + (wheel > 0.0f ? 1 : -1)) % n + n) % n;
+            }
+            if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f) ||
+                ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.0f)) {
                 st.pan.x += ImGui::GetIO().MouseDelta.x;
                 st.pan.y += ImGui::GetIO().MouseDelta.y;
+            }
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !st.hoverCands.empty()) {
+                selectHit(st, st.hoverCands[st.hoverIdx]);
             }
         }
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -429,6 +627,24 @@ void drawUi(AppState& st, bool& wantQuit) {
                             canvasPos.y + canvasSize.y * 0.5f + st.pan.y - h * 0.5f);
             dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.srv)), p0,
                          ImVec2(p0.x + w, p0.y + h));
+            // 悬停/选中高亮（文档坐标 → 屏幕）
+            auto outline = [&](const AppState::HitNode& n, ImU32 col, float thick) {
+                const ImVec2 a(imgOrg.x + n.l * st.zoom, imgOrg.y + n.t * st.zoom);
+                const ImVec2 b(imgOrg.x + n.r * st.zoom, imgOrg.y + n.b * st.zoom);
+                dl->AddRect(a, b, col, 0.0f, 0, thick);
+            };
+            if (!st.hoverCands.empty()) {
+                const AppState::HitNode& hn = st.hits[st.hoverCands[st.hoverIdx]];
+                outline(hn, IM_COL32(0xb8, 0x6b, 0x23, 0xff), 1.5f);   // 原版“选中关键词”橙
+                char hint[512];
+                std::snprintf(hint, sizeof(hint), "%s  (%d/%d)", hn.name.c_str(), st.hoverIdx + 1,
+                              static_cast<int>(st.hoverCands.size()));
+                dl->AddText(ImVec2(canvasPos.x + 8, canvasPos.y + 8),
+                            IM_COL32(0xe0, 0xe8, 0xf0, 0xff), hint);
+            }
+            if (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
+                outline(st.hits[st.selHit], IM_COL32(0x35, 0x80, 0xb8, 0xff), 2.0f);  // 强调蓝
+            }
         }
         dl->PopClipRect();
     }
@@ -442,15 +658,33 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::TextColored(ImColor(palette::kTextDim), "节点树（manifest 骨架字段）");
     ImGui::Separator();
     if (st.skeleton.is_object()) {
-        drawNode(st.skeleton);
+        std::vector<int> rootPath{0};
+        drawNode(st, st.skeleton, rootPath);
     } else {
         ImGui::TextColored(ImColor(palette::kTextFaint), "（渲染后显示）");
     }
     ImGui::EndChild();
 
-    // 底部：日志
+    // 底部：选中节点信息 + 操作 + 日志
     ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_Borders);
-    ImGui::TextColored(ImColor(palette::kTextDim), "日志");
+    if (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
+        const AppState::HitNode& n = st.hits[st.selHit];
+        ImGui::TextColored(ImColor(palette::kTextStrong), "选中：%s", n.name.c_str());
+        ImGui::SameLine();
+        ImGui::TextColored(ImColor(palette::kTextFaint), "%s / %s  [%.1f,%.1f %.1fx%.1f]",
+                           n.kind.c_str(), n.type.c_str(), n.l, n.t, n.r - n.l, n.b - n.t);
+        ImGui::SameLine();
+        if (ImGui::Button("复制名称")) ImGui::SetClipboardText(n.name.c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("导出节点PNG")) exportNodePng(st);
+    } else {
+        ImGui::TextColored(ImColor(palette::kTextFaint),
+                           "（未选中节点：画布上单击选中；滚轮在重叠候选间轮换）");
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("保存PNG")) savePng(st);
+    ImGui::SameLine();
+    if (ImGui::Button("打开输出目录")) openOutputDir();
     ImGui::Separator();
     for (const std::string& line : st.log) ImGui::TextWrapped("%s", line.c_str());
     ImGui::EndChild();
@@ -534,6 +768,17 @@ int main(int argc, char** argv) {
         const bool ok = renderPrefab(st, abs);
         // collectSliceSkeleton 返回的就是根条目（对应 manifest 的 layers[0]）
         const int kids = static_cast<int>(pr::member(st.skeleton, "children").size());
+        // 命中测试核对：文档中心 (800,450) 处的候选（无鼠标也能验证排序与包围盒）
+        std::vector<int> cands;
+        for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
+            const AppState::HitNode& n = st.hits[i];
+            if (800.0f >= n.l && 800.0f <= n.r && 450.0f >= n.t && 450.0f <= n.b) cands.push_back(i);
+        }
+        std::stable_sort(cands.begin(), cands.end(),
+                         [&](int a, int b) { return hitLess(st.hits[a], st.hits[b]); });
+        std::printf("hits=%d centerCands=%d top=%s", static_cast<int>(st.hits.size()),
+                    static_cast<int>(cands.size()),
+                    cands.empty() ? "(none)" : st.hits[cands[0]].name.c_str());
         std::printf("selftest ok=%d inproc=%d render=%dx%d children=%d\n", ok ? 1 : 0,
                     st.hasImage ? 1 : 0, st.imgW, st.imgH, kids);
         for (const std::string& l : st.log) std::printf("  %s\n", l.c_str());
@@ -557,6 +802,15 @@ int main(int argc, char** argv) {
                 }
             }
             renderPrefab(st, autoOpen);
+            // 出图用：自动选中文档中心的命中节点，便于展示高亮与信息栏
+            std::vector<int> cands;
+            for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
+                const AppState::HitNode& n = st.hits[i];
+                if (800.0f >= n.l && 800.0f <= n.r && 450.0f >= n.t && 450.0f <= n.b) cands.push_back(i);
+            }
+            std::stable_sort(cands.begin(), cands.end(),
+                             [&](int a, int b) { return hitLess(st.hits[a], st.hits[b]); });
+            if (!cands.empty()) selectHit(st, cands[0]);
         }
         for (int frame = 0; frame < shotFrames; frame++) {
             ImGui_ImplDX11_NewFrame();
