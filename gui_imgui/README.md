@@ -103,7 +103,9 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   - **中键或右键拖动** = 平移；「适配窗口」= 缩放到合适大小
   - **鼠标移到预览图上** = 用**白色虚线框**标出「点击后将被选中的节点」（`HOVER_OUTLINE_COLOR`
     `#ffffff`，宽 2，`dash=(4,2)`；**若该节点已经是选中项则不画**），并在鼠标旁显示
-    `名称 i/N` 标签（`#111820` 底 + 白边，位置贴鼠标并在画布内夹取）
+    `名称 i/N` 标签（`#111820` 底 + 白边，位置贴鼠标并在画布内夹取）；
+    **鼠标离开预览图时立即清空**（对应原版 `_on_preview_canvas_leave` → `_clear_preview_hover`），
+    不会残留标签或虚线框
   - **左键单击** = 选中该节点（`SELECTION_OUTLINE_COLOR` `#0099ff` 实线框），
     同时**节点树自动展开到该节点、选中该行并滚动到可见**（对应 `_select_preview_node_from_canvas`
     的 `selection_set` + `see`）
@@ -220,6 +222,7 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 | `--key <k>` | （配合 `--shot`）最后一帧注入一次按键：`ctrl+c` / `up` / `down`；结束后打印焦点、选中行与**剪贴板内容** |
 | `--hover <x,y>` / `--click <x,y>` | （配合 `--shot`）在最后一帧把鼠标移到该屏幕点／并按下左键；结束后打印 `doc` 坐标、悬停名、选中名、`treeSelected`（树里选中了该行）与 `treeScroll`（滚动到该行） |
 | `--hover-batch <x1,y1;x2,y2;...>` | 批量：按当前视图把每个屏幕点换算成文档坐标，用与界面相同的规则算出**默认悬停项**并逐点打印（供 `tests/gui_hover_pick_parity.py` 对拍） |
+| `--hover-move <x,y>` | 配合 `--hover <x,y>`：倒数第二帧悬停在画面内、最后一帧把鼠标移到该点，用于核对「鼠标离开预览图后悬停态被清空」（报告里会打印 `move=`） |
 | `--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay` | 预置预览开关（与 CLI `render` 同名选项对应，供逐字节对拍） |
 | `--wireframe` / `--names` | 预置「显示线框」「显示节点名」叠加；配合 `--selftest` 会打印 `overlay` 统计（outline/names/fills）供对拍 |
 | `--ui-scale <f>` | 强制界面缩放（默认按显示器 DPI 自动）；`--ui-scale 1` 可固定窗口为 1500×950，便于复现文档中的历史数值 |

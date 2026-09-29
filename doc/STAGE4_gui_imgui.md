@@ -153,6 +153,10 @@ prefab_preview_c++.exe render Bag/PanelBag.prefab --out tests/out/rN.png
 - `--click 392,572` → `selHit=LabelUsualAdorn selPathLen=9 treeSelected=1 treeScroll=1`
   （选中 + 树里出现并选中该行 + 滚动到可见）。
 
+鼠标**离开预览图**时悬停态立即清空（对应原版 `_clear_preview_hover`）：
+`--hover 392,572` 整图纯白像素 416（虚线段 + 标签白边）；加 `--hover-move 20,20` 把鼠标移走后
+纯白像素 **0**（标签与虚线框都不再绘制）。
+
 ### 4.11 内核侧回归
 
 | 测试 | 结果 |

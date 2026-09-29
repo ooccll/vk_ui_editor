@@ -2179,6 +2179,15 @@ void drawUi(AppState& st, bool& wantQuit) {
                                ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle |
                                    ImGuiButtonFlags_MouseButtonRight);
         const bool hovered = ImGui::IsItemHovered();
+        if (!hovered) {
+            // 鼠标不在预览图上：清掉悬停态，否则标签/虚线框会留在上一帧的候选上「常驻」
+            // （对应原版 _on_preview_canvas_leave → _clear_preview_hover）
+            st.hoverCands.clear();
+            st.dynHoverCands.clear();
+            st.hoverIdx = 0;
+            st.dynHoverIdx = 0;
+            st.lastHoverName.clear();
+        }
         if (st.fitPending && st.hasImage) {
             const float s = std::min(canvasSize.x / static_cast<float>(st.imgW),
                                      canvasSize.y / static_cast<float>(st.imgH));
@@ -2526,6 +2535,7 @@ int main(int argc, char** argv) {
     std::string probeDumpPath;
     std::string devMouse;           // --hover/--click 的形如 "hover:x,y"
     std::string hoverBatch;         // --hover-batch：一批屏幕点，逐点核对默认悬停项
+    std::string devMouseMove;       // --hover-move：最后一帧把鼠标移开（核对悬停态被清掉）
     int devLaunchDyn = -1;
     float uiScaleOverride = 0.0f;   // >0 时强制界面缩放（0 = 按显示器 DPI 自动）
     std::string devDumpRgba;
@@ -2568,6 +2578,7 @@ int main(int argc, char** argv) {
         else if (a == "--hover" && i + 1 < argCount) devMouse = "hover:" + args[++i];
         else if (a == "--click" && i + 1 < argCount) devMouse = "click:" + args[++i];
         else if (a == "--hover-batch" && i + 1 < argCount) hoverBatch = args[++i];
+        else if (a == "--hover-move" && i + 1 < argCount) devMouseMove = args[++i];
 
         else if (a == "--dump-rgba" && i + 1 < argc) devDumpRgba = args[++i];
         else if (a == "--key" && i + 1 < argc) devKey = args[++i];
@@ -2909,7 +2920,14 @@ int main(int argc, char** argv) {
         if (devFocus >= 0) st.focusPanel = devFocus;
         for (int frame = 0; frame < shotFrames; frame++) {
             if (frame == shotFrames - 1 && !devKey.empty()) injectShotKey(devKey);
-            if (frame == shotFrames - 1 && !devMouse.empty()) injectShotMouse(devMouse);
+            // --hover-move：倒数第二帧先悬停在画面内，最后一帧把鼠标移走，
+            // 用来核对「鼠标离开预览图后悬停态被清掉」
+            if (!devMouseMove.empty()) {
+                if (frame == shotFrames - 2) injectShotMouse(devMouse);
+                if (frame == shotFrames - 1) injectShotMouse("hover:" + devMouseMove);
+            } else if (frame == shotFrames - 1 && !devMouse.empty()) {
+                injectShotMouse(devMouse);
+            }
             ImGui_ImplDX11_NewFrame();
             ImGui_ImplWin32_NewFrame();
             ImGui::NewFrame();
@@ -2960,8 +2978,10 @@ int main(int argc, char** argv) {
             const AppState::HitNode* selNode =
                 (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size()))
                     ? &st.hits[st.selHit] : nullptr;
-            std::printf("mouse spec=%s hover=%s selHit=%s selPathLen=%d treeSelected=%d treeScroll=%d\n",
-                        devMouse.c_str(), st.lastHoverName.c_str(),
+            std::printf("mouse spec=%s move=%s hover=%s selHit=%s selPathLen=%d"
+                        " treeSelected=%d treeScroll=%d\n",
+                        devMouse.c_str(), devMouseMove.empty() ? "-" : devMouseMove.c_str(),
+                        st.lastHoverName.c_str(),
                         selNode != nullptr ? selNode->name.c_str() : "-",
                         static_cast<int>(st.selPath.size()),
                         st.treeSelectedRowSeen ? 1 : 0, st.treeScrollFired ? 1 : 0);

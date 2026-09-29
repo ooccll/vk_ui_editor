@@ -796,3 +796,19 @@ python tests/engine_baseline.py ^
   `layout_rects` 下标（两者都是绘制顺序）。
 - 回归：哨兵 md5 未变；`gui_kwfilter_parity` 8 用例、`gui_overlay_stats_parity` 9 用例
   仍 0 失败。
+
+### 11.29 阶段 4：修正「悬停标签/虚线框常驻」（2026-09-29）
+
+用户反馈：预览图上的「控件名 x/y」标签会一直显示，鼠标不在控件上时也应消失。
+
+- 原因：候选列表只在「鼠标在画布内」时重算（`if (hovered && st.hasImage)`），鼠标一旦离开画布
+  这段就不再执行，`hoverCands`/`dynHoverCands` 一直保留上一帧的值 → 标签与虚线框残留在画面上。
+- 修正：鼠标不在预览图上时清空悬停态（候选列表、悬停索引、`lastHoverName`），
+  对应原版 `<Leave>` → `_clear_preview_hover()`。
+- 新增验证入口 `--hover-move <x,y>`（倒数第二帧悬停在画面内、最后一帧把鼠标移走），
+  报告里多打印 `move=`。
+- 验证：
+  - `--hover 392,572` → `hover=LabelUsualAdorn`，整图纯白像素 416（虚线段 + 标签白边）；
+  - `--hover 392,572 --hover-move 20,20` → `hover=`（空），整图纯白像素 **0**（标签与虚线框都没画）；
+  - 哨兵 md5 未变；`gui_hover_pick_parity`（144 点）、`gui_kwfilter_parity`（8 用例）、
+    `gui_overlay_stats_parity`（9 用例）全部 0 失败。
