@@ -39,8 +39,9 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   - **滚轮（无 Ctrl）** = 在光标处的重叠候选间轮换，画布左上角显示 `名称 (i/N)`
   - **中键或右键拖动** = 平移；「适配窗口」= 缩放到合适大小
   - **左键单击** = 选中命中节点（高亮：悬停橙色、选中强调蓝）
-- 右侧：节点树（内核 manifest 骨架字段）；用**路径**做稳定 ID，展开状态跨帧保留；
+- 右侧：**常驻**节点树（内核 manifest 骨架字段）；用**路径**做稳定 ID，展开状态跨帧保留；
   点树行与点画布双向联动（画布选中会自动展开并高亮到该节点）
+- 两条**可拖动分隔条**（左列表与右节点树各一条，悬停变 I 形光标）可调面板宽度
 - 底部：选中节点信息（名称/kind/type/包围盒）+「复制名称」「导出节点PNG」「保存PNG」
   「打开输出目录」；右侧为日志
 - 工具条：渲染 / Lua 动态 / 不渲染文本 / 选中即渲染
@@ -66,6 +67,14 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 build\prefab_gui_imgui.exe --selftest "G:/.../Bag/PanelBag.prefab"
 :: → selftest ok=1 inproc=1 render=1600x900 children=1
 ```
+
+## 与原版（gui.py）的差异
+
+- **节点树常驻**：原版把「界面层级」放在独立窗口、由「显示界面层级」勾选框控制；本版把节点树
+  作为主界面右侧的常驻面板，因此**没有**该勾选框，命中测试/选中也始终可用。
+- **分隔条**：原版用 `ttk.Panedwindow`；本版用可拖动分隔条调宽度。
+- 原版 `gui.py` 中存在但界面上未暴露的渲染开关（`chk_sprites`/`chk_wireframe`/`chk_names`/
+  `chk_hide_dynamic_border`/`chk_auto_zoom_small_widgets`/`scale_var`）本版暂未加入界面。
 
 ## 状态
 

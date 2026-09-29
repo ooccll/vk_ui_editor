@@ -132,6 +132,8 @@ struct AppState {
     bool autoRender = true;             // 选中即渲染
     pr::Image lastImage;                // 最近一次渲染结果（保存 PNG 用）
 
+    float leftW = 300.0f;       // 左侧列表宽度（可拖动分隔条调整）
+    float rightW = 380.0f;      // 右侧节点树宽度（常驻面板）
     bool injectLua = false;
     bool noText = false;
     std::string status = "就绪";
@@ -333,6 +335,24 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     return true;
 }
 
+// ---------------- 可拖动分隔条 ----------------
+// dragSign: +1 = 右移增大 *size；-1 = 右移减小 *size
+void splitterBar(const char* id, float* size, float minSize, float maxSize, float height,
+                 float dragSign) {
+    ImGui::SameLine();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton(id, ImVec2(6.0f, height));
+    const bool active = ImGui::IsItemActive();
+    if (active) {
+        *size = std::max(minSize, std::min(maxSize, *size + dragSign * ImGui::GetIO().MouseDelta.x));
+    }
+    if (active || ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    ImGui::GetWindowDrawList()->AddRectFilled(
+        p, ImVec2(p.x + 6.0f, p.y + height),
+        active ? ImColor(palette::kAccent) : ImColor(palette::kBorder));
+    ImGui::SameLine();
+}
+
 // ---------------- 输出（保存 PNG / 导出节点 / 打开目录）----------------
 std::string outputDir() {
     wchar_t exePath[MAX_PATH];
@@ -518,11 +538,9 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     const float footerH = 132.0f;
     const float availH = ImGui::GetContentRegionAvail().y - footerH;
-    const float leftW = 300.0f;
-    const float rightW = 360.0f;
 
     // 左：prefab 列表
-    ImGui::BeginChild("##list", ImVec2(leftW, availH), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_Borders);
     for (int i = 0; i < static_cast<int>(st.rels.size()); i++) {
         const bool sel = (i == st.selected);
         if (ImGui::Selectable(st.rels[i].c_str(), sel)) {
@@ -536,10 +554,10 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
     ImGui::EndChild();
 
-    ImGui::SameLine();
+    splitterBar("##splitL", &st.leftW, 160.0f, 700.0f, availH, +1.0f);
 
     // 中：画布 + 工具条
-    ImGui::BeginChild("##canvascol", ImVec2(ImGui::GetContentRegionAvail().x - rightW, availH),
+    ImGui::BeginChild("##canvascol", ImVec2(ImGui::GetContentRegionAvail().x - st.rightW, availH),
                       ImGuiChildFlags_Borders);
     if (ImGui::Button("渲染")) {
         const std::string abs = absPathOf(st, st.selected);
@@ -651,11 +669,10 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::EndChild();
     ImGui::EndChild();
 
-    ImGui::SameLine();
-
-    // 右：节点树
+    // 右：节点树（常驻面板；拖动右移即加宽）
+    splitterBar("##splitR", &st.rightW, 200.0f, 900.0f, availH, -1.0f);
     ImGui::BeginChild("##tree", ImVec2(0, availH), ImGuiChildFlags_Borders);
-    ImGui::TextColored(ImColor(palette::kTextDim), "节点树（manifest 骨架字段）");
+    ImGui::TextColored(ImColor(palette::kTextDim), "节点树（常驻）");
     ImGui::Separator();
     if (st.skeleton.is_object()) {
         std::vector<int> rootPath{0};
