@@ -163,6 +163,7 @@ int cmdSearch(const Args& a) {
     }
 
     ordered_json results = ordered_json::array();
+    const auto tQuery0 = std::chrono::steady_clock::now();
     if (mode == "query") {
         for (ordered_json& r : pr::searchPrefabs(index, query, limitGiven ? limit : 30))
             results.push_back(projectResult(r, false));
@@ -210,6 +211,11 @@ int cmdSearch(const Args& a) {
     out["index"] = indexPath;
     out["count"] = results.size();
     out["results"] = std::move(results);
+    if (std::getenv("PBIX_PROFILE") != nullptr) {
+        std::fprintf(stderr, "[profile] query %s \"%s\" = %.1f ms\n", mode.c_str(),
+                     (mode == "query" ? query : sprite).c_str(),
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tQuery0).count());
+    }
 
     const std::string outPath = a.optPresent("out") ? a.get("out") : "";
     if (outPath.empty()) {

@@ -550,20 +550,34 @@ QueryTerms queryTerms(const std::string& query) {
     return out;
 }
 
-std::pair<int, std::vector<std::string>> scoreQueryAgainstItem(const std::string& query,
-                                                               const ordered_json& item) {
-    const std::string normalized = normalizeSpaces(query);
-    if (normalized.empty()) return {0, {}};
-    const QueryTerms terms = queryTerms(normalized);
+// item 的 tags / tokens / ui_text_tokens 在索引里都是升序去重的（构建时由 std::set 产出），
+// 所以判成员用二分即可，不必每查一条都重建一棵红黑树。
+bool sortedArrayHas(const ordered_json& arr, const std::string& value) {
+    if (!arr.is_array()) return false;
+    size_t lo = 0, hi = arr.size();
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        const ordered_json& v = arr[mid];
+        if (!v.is_string()) return false;
+        const std::string& s = v.get_ref<const std::string&>();
+        if (s == value) return true;
+        if (s < value) lo = mid + 1;
+        else hi = mid;
+    }
+    return false;
+}
 
-    const std::set<std::string> itemTags = stringSet(pr::member(item, "tags"));
-    const std::set<std::string> itemTokens = stringSet(pr::member(item, "tokens"));
+std::pair<int, std::vector<std::string>> scoreQueryAgainstItemCore(const std::string& normalized,
+                                                                   const QueryTerms& terms,
+                                                                   const ordered_json& item) {
+    const ordered_json& itemTags = pr::member(item, "tags");
+    const ordered_json& itemTokens = pr::member(item, "tokens");
     const std::string searchText = jsonStr(pr::member(item, "search_text"));
     const std::string relPath = asciiLower(jsonStr(pr::member(item, "rel_path")));
     const std::string name = asciiLower(jsonStr(pr::member(item, "name")));
     const std::string prefabKind = asciiLower(jsonStr(pr::member(item, "prefab_kind")));
     const std::string uiTextBlob = normalizeSpaces(joinStrings(stringList(pr::member(item, "ui_texts")), " "));
-    const std::set<std::string> uiTextTokens = stringSet(pr::member(item, "ui_text_tokens"));
+    const ordered_json& uiTextTokens = pr::member(item, "ui_text_tokens");
     const std::string tabDescBlob = normalizeSpaces(joinStrings(stringList(pr::member(item, "tab_descs")), " "));
     const std::string itemType = jsonStr(pr::member(item, "type"));
     const std::string bucket = jsonStr(pr::member(item, "bucket"));
@@ -593,7 +607,7 @@ std::pair<int, std::vector<std::string>> scoreQueryAgainstItem(const std::string
             }
             matchedTagTerms.insert(tag);
             matched = true;
-        } else if (itemTags.count(tag)) {
+        } else if (sortedArrayHas(itemTags, tag)) {
             score += 14;
             reasons.push_back("tag:" + tag);
             matchedTagTerms.insert(tag);
@@ -602,7 +616,7 @@ std::pair<int, std::vector<std::string>> scoreQueryAgainstItem(const std::string
     }
 
     size_t sharedTagCount = 0;
-    for (const std::string& t : matchedTagTerms) if (itemTags.count(t)) sharedTagCount++;
+    for (const std::string& t : matchedTagTerms) if (sortedArrayHas(itemTags, t)) sharedTagCount++;
     if (sharedTagCount) {
         score += static_cast<int>(sharedTagCount) * 4;
         reasons.push_back("shared_tags:" + std::to_string(sharedTagCount));
@@ -626,7 +640,7 @@ std::pair<int, std::vector<std::string>> scoreQueryAgainstItem(const std::string
             score += 10;
             reasons.push_back("name:" + term);
             matched = true;
-        } else if (uiTextTokens.count(term)) {
+        } else if (sortedArrayHas(uiTextTokens, term)) {
             score += 12;
             reasons.push_back("ui_text:" + term);
             matched = true;
@@ -642,7 +656,7 @@ std::pair<int, std::vector<std::string>> scoreQueryAgainstItem(const std::string
             score += 7;
             reasons.push_back("path:" + term);
             matched = true;
-        } else if (itemTokens.count(term)) {
+        } else if (sortedArrayHas(itemTokens, term)) {
             score += 5;
             reasons.push_back("token:" + term);
             matched = true;
@@ -679,6 +693,14 @@ std::pair<int, std::vector<std::string>> scoreQueryAgainstItem(const std::string
     }
 
     return {score, reasons};
+}
+
+// 单条查询打分：query 归一化与 queryTerms 只跟查询串有关，全表扫描时应只算一次
+std::pair<int, std::vector<std::string>> scoreQueryAgainstItem(const std::string& query,
+                                                               const ordered_json& item) {
+    const std::string normalized = normalizeSpaces(query);
+    if (normalized.empty()) return {0, {}};
+    return scoreQueryAgainstItemCore(normalized, queryTerms(normalized), item);
 }
 
 // ---------------------------------------------------------------- 相似度打分
@@ -829,8 +851,9 @@ std::pair<int, std::vector<std::string>> scoreSimilarity(const ordered_json& tar
 
     {
         std::vector<std::string> shared;
+        const std::set<std::string> itemTags = stringSet(pr::member(item, "tags"));
         for (const std::string& t : stringList(pr::member(target, "tags"))) {
-            if (stringSet(pr::member(item, "tags")).count(t)) shared.push_back(t);
+            if (itemTags.count(t)) shared.push_back(t);
         }
         std::sort(shared.begin(), shared.end());
         shared.erase(std::unique(shared.begin(), shared.end()), shared.end());
@@ -869,8 +892,9 @@ std::pair<int, std::vector<std::string>> scoreSimilarity(const ordered_json& tar
 
     {
         std::vector<std::string> shared;
+        const std::set<std::string> itemTokens = stringSet(pr::member(item, "tokens"));
         for (const std::string& t : stringList(pr::member(target, "tokens"))) {
-            if (stringSet(pr::member(item, "tokens")).count(t)) shared.push_back(t);
+            if (itemTokens.count(t)) shared.push_back(t);
         }
         std::sort(shared.begin(), shared.end());
         shared.erase(std::unique(shared.begin(), shared.end()), shared.end());
@@ -968,21 +992,23 @@ std::vector<ordered_json> searchPrefabs(const ordered_json& index, const std::st
     struct Entry { int score; std::string bucket; std::string relPath; ordered_json result; };
     std::vector<Entry> entries;
     const ordered_json& items = pr::member(index, "items");
-    if (items.is_array()) {
-        for (const ordered_json& item : items) {
-            auto [score, reasons] = scoreQueryAgainstItem(query, item);
-            if (score <= 0) continue;
-            Entry e;
-            e.score = score;
-            e.bucket = jsonStr(pr::member(item, "bucket"));
-            e.relPath = jsonStr(pr::member(item, "rel_path"));
-            e.result = item;
-            e.result["score"] = score;
-            ordered_json rs = ordered_json::array();
-            for (const std::string& r : reasons) rs.push_back(r);
-            e.result["reasons"] = rs;
-            entries.push_back(std::move(e));
-        }
+    // 查询串的归一化与分词只跟 query 有关，全表扫描前算一次即可
+    const std::string normalized = normalizeSpaces(query);
+    if (!items.is_array() || normalized.empty()) return {};
+    const QueryTerms terms = queryTerms(normalized);
+    for (const ordered_json& item : items) {
+        auto [score, reasons] = scoreQueryAgainstItemCore(normalized, terms, item);
+        if (score <= 0) continue;
+        Entry e;
+        e.score = score;
+        e.bucket = jsonStr(pr::member(item, "bucket"));
+        e.relPath = jsonStr(pr::member(item, "rel_path"));
+        e.result = item;
+        e.result["score"] = score;
+        ordered_json rs = ordered_json::array();
+        for (const std::string& r : reasons) rs.push_back(r);
+        e.result["reasons"] = rs;
+        entries.push_back(std::move(e));
     }
     std::stable_sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
         if (a.score != b.score) return a.score > b.score;
