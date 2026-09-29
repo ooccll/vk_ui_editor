@@ -587,3 +587,18 @@ python tests/engine_baseline.py ^
   | `--lua --no-dynamic-overlay` | `dc5261e3745d9a7bb11bd0e6705ad3d0` |
   （另：同一 prefab 下开关不同则 md5 不同，证明各开关确实生效而非空转。）
   内核哨兵 md5 未变。
+
+### 11.22 ImGui 前端：GUI 状态持久化（2026-09-29）
+
+- 对应 `gui.py._load_gui_state` / `_save_gui_state`（原版只存输入路径到 `gui_state.json`）。
+  本版存 `prefab_root` / `last_prefab` / `index_path` 到 **exe 同级的 `gui_state.json`**；
+  启动时读回并恢复上次打开的 prefab（不存在则记日志跳过，不崩），路径变化与退出时落盘；
+  状态文件损坏按「无状态」处理（同原版）。
+- 新增参数：`--state-file <path>`（改用指定状态文件；给了它则各模式都会读状态）、
+  `--no-state`（整体关闭）、`--print-state` / `--save-state-now`（配合 `--selftest` 打印/写入）。
+- 验证：
+  - `--save-state-now` 写出 JSON，内容为 `prefab_root` / `last_prefab` / `index_path` 三项；
+  - `--print-state` 读回同样的值（写入→读回一致）；
+  - `--shot --state-file <正常状态>` → `current=PanelBag`（确实恢复并渲染）；
+  - 把 `last_prefab` 改成不存在的路径 → `current=-`（跳过恢复并记日志）；
+  - `--shot` 输出新增 `current=<prefab 名>` 便于核对；内核哨兵 md5 未变。

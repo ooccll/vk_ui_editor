@@ -102,6 +102,11 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 
 在输入框内打字时快捷键让位给文本输入。
 
+**GUI 状态持久化**（对应原版 `gui.py` 的 `_load_gui_state` / `_save_gui_state`）：启动时读
+exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab` / 索引路径；路径变化或
+退出时落盘。上次打开的 prefab 已不存在时明确记日志并跳过（不崩）。
+`--no-state` 可整体关闭，`--state-file <path>` 可改用别的文件（测试用）。
+
 命中顺序与参考实现同口径：优先可绘制组件（sprite → 文本 → 容器），其次越晚绘制越靠上，
 再按面积小者优先。
 
@@ -134,6 +139,9 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 | `--focus <n>` | （配合 `--shot`）强制快捷键的焦点面板：1=结果列表 2=画布 3=节点树 |
 | `--key <k>` | （配合 `--shot`）最后一帧注入一次按键：`ctrl+c` / `up` / `down`；结束后打印焦点、选中行与**剪贴板内容** |
 | `--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay` | 预置预览开关（与 CLI `render` 同名选项对应，供逐字节对拍） |
+| `--state-file <path>` | 改用指定的 GUI 状态文件（默认 exe 同级 `gui_state.json`）；给了它就各模式都会读状态 |
+| `--no-state` | 完全不读/不写 GUI 状态 |
+| `--print-state` / `--save-state-now` | （配合 `--selftest --state-file`）打印读回的状态 / 立即写一次状态 |
 | `--selftest <prefab> [--selftest-out <file>]` | 无界面自检：进程内渲染 + 骨架树，打印结果后退出 |
 | `--shot <png> [--shot-frames N]` | 跑 N 帧后把**后备缓冲读回写成 PNG**（不依赖外部截屏），用于出图核对 |
 | `--hide <itemIndex>`（可重复） | 预置隐藏节点，便于脚本化验证可见性开关 |
@@ -190,14 +198,14 @@ build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --key down
 **搜索面板 + 结果列表**（目录浏览 / 关键词 / 精灵名 / 相似度，选中即渲染）；
 **切图导出**（「生成切图PNG」，后台线程）与**节点右键菜单**（复制到 Cocos 桥接 / 复制名 /
 导出节点 PNG / 9 宫拉伸导出 / 打开切图目录）；**动态 Widget 列表 + 画布命中高亮**
-（Lua 动态注入、宿主联动、动态控件优先于节点命中）。
+（Lua 动态注入、宿主联动、动态控件优先于节点命中）；**键盘快捷键**（Ctrl+C / 上下键）；
+**预览渲染开关**（显示文字/背景/精灵/动态填充/Cocos 对照）；**GUI 状态持久化**（`gui_state.json`）。
 
 尚未实现（对照 `gui.py` 的完整交互面）：截图搜图（OCR + 结构 + 文本分，内核 `imsearch` 已具备，
 按要求暂不接界面）、文件拖放与系统剪贴板取图、
 结构/功能关键词下拉与过滤规则（原版 `STRUCTURE/FUNCTION_FILTER_RULES`，C++ 侧尚未移植选项表）、
-GUI 状态持久化、
 原版未暴露的渲染开关中内核**尚未移植**的几项（`chk_wireframe` / `chk_names` /
-`chk_hide_dynamic_border` / `chk_auto_zoom_small_widgets`：内核 `slice_exporter` 对前两项
+`chk_hide_dynamic_border`→已暴露 / `chk_auto_zoom_small_widgets`：内核 `slice_exporter` 对前两项
 显式报「未移植」，不静默降级）。
 深色配色取自 `gui.py` 的 ttk clam 配置（`#1e1e24` 底 / `#1a1a22` 面板 / `#d4dce8` 字 /
 `#2a6496` 强调，见 `main.cpp` 顶部 `palette`）。

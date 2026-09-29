@@ -154,6 +154,9 @@ struct AppState {
     std::string currentAbs;
     std::string currentRel;
     std::string currentName;
+    std::string pendingRestore;   // 启动时从 gui_state.json 恢复的「上次打开的 prefab」
+    std::string statePath;        // gui_state.json 位置覆盖（测试用）
+    bool disableState = false;    // 关闭状态读写（测试/出图用）
 
     // 节点右键菜单（对应 gui.py._show_preview_node_context_menu）
     std::vector<int> ctxPath;      // 菜单目标节点路径
@@ -918,6 +921,48 @@ void openDirNative(const std::string& dir) {
 
 void openOutputDir() { openDirNative(outputDir()); }
 
+// ---------------- GUI 状态持久化 ----------------
+// 对应 gui.py 的 _load_gui_state / _save_gui_state（原版只存输入路径，落 gui_state.json）
+std::string guiStatePath(const AppState& st) {
+    return st.statePath.empty() ? exeDir() + "/gui_state.json" : st.statePath;
+}
+
+void loadGuiState(AppState& st) {
+    if (st.disableState) return;
+    std::error_code ec;
+    const std::filesystem::path p(u8path(guiStatePath(st)).wstring());
+    if (!std::filesystem::is_regular_file(p, ec)) return;
+    std::string raw;
+    std::string err;
+    if (!readFileBin(u8path(guiStatePath(st)), raw, err)) return;
+    ordered_json doc;
+    try {
+        doc = ordered_json::parse(raw);
+    } catch (const std::exception&) {
+        return;   // 损坏的状态文件按「无状态」处理（同原版）
+    }
+    if (!doc.is_object()) return;
+    const std::string root = pr::strOr(pr::member(doc, "prefab_root"), "");
+    if (!root.empty()) {
+        st.prefabRoot = root;
+        std::snprintf(st.rootBuf, sizeof(st.rootBuf), "%s", root.c_str());
+    }
+    const std::string last = pr::strOr(pr::member(doc, "last_prefab"), "");
+    if (!last.empty()) st.pendingRestore = last;
+    const std::string idx = pr::strOr(pr::member(doc, "index_path"), "");
+    if (!idx.empty() && st.indexPath.empty()) st.indexPath = idx;
+}
+
+void saveGuiState(const AppState& st) {
+    if (st.disableState) return;
+    ordered_json doc = ordered_json::object();
+    doc["prefab_root"] = st.prefabRoot;
+    doc["last_prefab"] = st.currentAbs;
+    doc["index_path"] = st.indexPath;
+    std::string err;
+    writeFileBin(u8path(guiStatePath(st)), doc.dump(2), err);   // 失败不打断界面（同原版）
+}
+
 // 切图导出目录（对应 gui.py：PNG_DIR/<prefab 基名>_png）
 std::string sliceOutputDir(const AppState& st) {
     return outputDir() + "/slice/" + (st.currentName.empty() ? "prefab" : st.currentName) + "_png";
@@ -1320,6 +1365,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                          ImGuiInputTextFlags_EnterReturnsTrue)) {
         st.prefabRoot = st.rootBuf;
         refreshList(st);
+        saveGuiState(st);   // 路径变化即落盘（对应原版 _on_path_var_changed → _save_gui_state）
     }
     ImGui::SameLine();
     if (ImGui::Button("刷新目录", ImVec2(140, 0))) refreshList(st);
@@ -1742,6 +1788,10 @@ int main(int argc, char** argv) {
     std::string devDumpRgba;
     std::string devKey;
     int devFocus = -1;
+    std::string statePathOverride;
+    bool devNoState = false;
+    bool devPrintState = false;
+    bool devSaveStateNow = false;
     int devExportNodeIdx = -1;
     int devCopyNodeIdx = -1;
     int shotFrames = 3;
@@ -1749,6 +1799,8 @@ int main(int argc, char** argv) {
         const std::string a = argv[i];
         if (a == "--selftest" && i + 1 < argc) selftestPrefab = argv[++i];
         else if (a == "--selftest-out" && i + 1 < argc) selftestOut = argv[++i];
+        else if (a == "--print-state") devPrintState = true;
+        else if (a == "--save-state-now") devSaveStateNow = true;
         else if (a == "--prefab-root" && i + 1 < argc) rootOverride = argv[++i];
         else if (a == "--index" && i + 1 < argc) indexOverride = argv[++i];
         else if (a == "--search" && i + 1 < argc) shotSearch = argv[++i];
@@ -1762,6 +1814,8 @@ int main(int argc, char** argv) {
         else if (a == "--dump-rgba" && i + 1 < argc) devDumpRgba = argv[++i];
         else if (a == "--key" && i + 1 < argc) devKey = argv[++i];
         else if (a == "--focus" && i + 1 < argc) devFocus = std::atoi(argv[++i]);
+        else if (a == "--state-file" && i + 1 < argc) statePathOverride = argv[++i];
+        else if (a == "--no-state") devNoState = true;
         else if (a == "--export-node" && i + 1 < argc) devExportNodeIdx = std::atoi(argv[++i]);
         else if (a == "--copy-node" && i + 1 < argc) devCopyNodeIdx = std::atoi(argv[++i]);
         else if (a == "--open" && i + 1 < argc) autoOpen = argv[++i];
@@ -1801,12 +1855,22 @@ int main(int argc, char** argv) {
     st.sprites = !devNoSprites;
     st.noText = devNoText;
     st.dynamicOverlay = !devNoDynamicOverlay;
+    st.statePath = statePathOverride;
+    st.disableState = devNoState;
     for (int idx : preHidden) st.hiddenNodes.insert(idx);
+    // 交互模式才恢复上次状态；显式给了 --state-file 时各模式都读（便于脚本化验证）
+    const bool forceState = !statePathOverride.empty();
+    if (!devNoState && rootOverride.empty() &&
+        (forceState || (selftestPrefab.empty() && shotPath.empty()))) {
+        loadGuiState(st);
+    }
     std::snprintf(st.rootBuf, sizeof(st.rootBuf), "%s", st.prefabRoot.c_str());
 
     if (!selftestPrefab.empty()) {
         // 无界面自检：进程内渲染 + 骨架树，打印结果后退出
         const std::string abs = selftestPrefab;
+        // 状态持久化验证入口（默认不读状态，显式给 --state-file 时才读写）
+        if (!statePathOverride.empty() && (devPrintState || devSaveStateNow)) loadGuiState(st);
         const bool ok = renderPrefab(st, abs);
         // collectSliceSkeleton 返回的就是根条目（对应 manifest 的 layers[0]）
         const int kids = static_cast<int>(pr::member(st.skeleton, "children").size());
@@ -1824,6 +1888,15 @@ int main(int argc, char** argv) {
         std::printf("selftest ok=%d inproc=%d render=%dx%d children=%d dynamic=%d\n", ok ? 1 : 0,
                     st.hasImage ? 1 : 0, st.imgW, st.imgH, kids,
                     static_cast<int>(st.dynRows.size()));
+        if (devPrintState) {
+            std::printf("state prefab_root=%s last_prefab=%s index_path=%s\n",
+                        st.prefabRoot.c_str(), st.pendingRestore.c_str(), st.indexPath.c_str());
+        }
+        if (devSaveStateNow) {
+            saveGuiState(st);
+            std::printf("state saved=%s last_prefab=%s\n", guiStatePath(st).c_str(),
+                        st.currentAbs.c_str());
+        }
         if (!st.dynGeom.empty()) {
             // 文档中心 (800,450) 处的动态控件命中（对应原版 _find_dynamic_widgets_at：晚者优先）
             std::vector<int> dc;
@@ -1910,6 +1983,9 @@ int main(int argc, char** argv) {
             std::snprintf(st.searchBuf, sizeof(st.searchBuf), "%s", shotSearch.c_str());
             runSearch(st);
             if (!st.results.empty()) selectResult(st, 0);
+        } else if (!st.pendingRestore.empty()) {
+            // 状态恢复：上次打开的 prefab（对应原版从 gui_state.json 读回路径并预览）
+            renderPrefab(st, st.pendingRestore);
         } else if (!autoOpen.empty()) {
             for (int i = 0; i < static_cast<int>(st.results.size()); i++) {
                 if (std::filesystem::path(u8path(st.results[i].path)).filename().u8string() ==
@@ -1972,10 +2048,11 @@ int main(int argc, char** argv) {
                     std::string werr;
                     const bool wrote = pr::writePngRgba(shotPath, img, werr);
                     const ImVec4 wb = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
-                    std::printf("shot wrote=%d %ux%u windowBg=(%.3f,%.3f,%.3f,%.3f) mode=%s count=%d\n",
+                    std::printf("shot wrote=%d %ux%u windowBg=(%.3f,%.3f,%.3f,%.3f) mode=%s count=%d current=%s\n",
                                 wrote ? 1 : 0, bd.Width, bd.Height, wb.x, wb.y, wb.z, wb.w,
                                 st.resultMode.empty() ? "-" : st.resultMode.c_str(),
-                                static_cast<int>(st.results.size()));
+                                static_cast<int>(st.results.size()),
+                                st.currentName.empty() ? "-" : st.currentName.c_str());
                     std::fflush(stdout);
                 }
                 staging->Release();
@@ -2007,6 +2084,22 @@ int main(int argc, char** argv) {
             }
         }
         renderPrefab(st, autoOpen);
+    } else if (!st.pendingRestore.empty()) {
+        // 恢复上次打开的 prefab（对应原版从 gui_state.json 读回输入路径并预览）
+        const std::filesystem::path restorePath(u8path(st.pendingRestore).wstring());
+        std::error_code rec;
+        if (!std::filesystem::is_regular_file(restorePath, rec)) {
+            logLine(st, "上次打开的 prefab 已不存在，跳过恢复：" + st.pendingRestore);
+        } else {
+            const std::string wantName = restorePath.filename().u8string();
+            for (int i = 0; i < static_cast<int>(st.results.size()); i++) {
+                if (std::filesystem::path(u8path(st.results[i].path)).filename().u8string() == wantName) {
+                    st.selResult = i;
+                    break;
+                }
+            }
+            renderPrefab(st, st.pendingRestore);
+        }
     }
     ShowWindow(hwnd, SW_SHOWDEFAULT);
     UpdateWindow(hwnd);
@@ -2035,6 +2128,7 @@ int main(int argc, char** argv) {
     }
 
     releaseTexture(st);
+    saveGuiState(st);   // 退出时落盘（路径 + 上次打开的 prefab + 索引路径）
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
