@@ -12,6 +12,8 @@
 #include "sprite_frame.h"
 #include "text_prepare.h"
 
+#include <set>
+
 namespace pr {
 
 struct RenderOptions {
@@ -27,6 +29,13 @@ struct RenderOptions {
     // 注：填充混合沿用本项目 float 口径；参考实现用 PIL Image.alpha_composite
     // （预乘 + LUT 整数），平局像素可能存在 ≤1/255 的差异（见 doc/STAGE2_dynamic_widgets.md）。
     bool dynamicOverlay = true;
+    // 按节点隐藏 / 强制显示（对应 renderer 的 hidden_node_ids / forced_visible_node_ids；
+    // 键为 Node::idx）。两者为空时与既有渲染行为完全一致。
+    //   hidden        ：该节点及其子树不绘制（优先于 forcedVisible）
+    //   forcedVisible ：即使节点自身 active=false 也绘制（对应参考实现的“强制显示”）
+    std::set<int> hiddenNodes;
+    std::set<int> forcedVisibleNodes;
+
     // 文本栅格后端名（见 text_raster.h）。
     //   "skia"     对齐引擎的 Skia 栅格（默认；需要 libSkiaSharp.dll，已随仓入库）
     //   "freetype" 与 Pillow 同口径的历史实现（保留用于对照与回退）

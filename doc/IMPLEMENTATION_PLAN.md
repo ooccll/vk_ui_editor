@@ -440,3 +440,18 @@ python tests/engine_baseline.py ^
 - 仍未实现：`gui.py` 的其余交互面（搜索/导出面板、右键菜单、拖拽、命中测试选择等）。
 
 **结论：GUI 框架建议改走 ImGui（不用 Qt）**；Qt 那条线（`gui/`）保留未动，仅作对比。
+
+### 11.15 ImGui 前端推进：交互核心 + 可见性开关（2026-09-29）
+
+按 `gui.py` 的交互面逐步补齐（清单见该轮对话；截图搜图按要求暂不做）：
+
+- 已实现：选中即渲染、画布命中测试（顺序同参考实现口径）、Ctrl+滚轮缩放 / 滚轮切换重叠候选 /
+  中键右键平移、树↔画布双向联动（路径做稳定 ID）、节点信息与复制名称/导出节点 PNG/保存 PNG/
+  打开输出目录、**常驻节点树**（原版是独立窗口 + 勾选框，本版按需求常驻）、可拖动分隔条、
+  **可见性开关**（`●`/`○`，语义照搬原版 _toggle_preview_node_visibility）。
+- 内核：`RenderOptions` 新增 `hiddenNodes` / `forcedVisibleNodes`（键 `Node::idx`），
+  `renderNode`/`renderNodeContents` 改用统一的 `nodeIsVisible`（对应 renderer._node_is_visible）。
+  空集合时行为逐位不变 —— 哨兵 md5 未变、slice_export 对拍复跑 0 失败。
+- 验证：隐藏背景节点后渲染帧 19.5% 采样像素变化、命中列表 23→22；`--hide` 供脚本化验证。
+- 待做：搜索面板与结果列表、切图/节点导出面板、右键菜单与快捷键、文件拖放/剪贴板取图、
+  动态 Widget 列表、界面层级独立窗口（本版为常驻面板）、GUI 状态持久化。**截图搜图暂不做**。

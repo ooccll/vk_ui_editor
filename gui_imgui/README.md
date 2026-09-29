@@ -41,6 +41,11 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   - **左键单击** = 选中命中节点（高亮：悬停橙色、选中强调蓝）
 - 右侧：**常驻**节点树（内核 manifest 骨架字段）；用**路径**做稳定 ID，展开状态跨帧保留；
   点树行与点画布双向联动（画布选中会自动展开并高亮到该节点）
+- **可见性开关**：每行左侧圆点 `●`/`○`（点击切换）。语义与参考实现 `gui.py` 一致：
+  隐藏该节点及其子树；重新显示时沿祖先链清除隐藏，并把 `active=false` 的祖先登记为
+  「强制显示」。切换后立即重渲染；隐藏的节点在树里灰显、且不参与画布命中测试。
+  内部使用内核 `RenderOptions.hiddenNodes / forcedVisibleNodes`（键为 `Node::idx`），
+  两个集合为空时渲染行为与既有逐位一致（哨兵 md5 未变）
 - 两条**可拖动分隔条**（左列表与右节点树各一条，悬停变 I 形光标）可调面板宽度
 - 底部：选中节点信息（名称/kind/type/包围盒）+「复制名称」「导出节点PNG」「保存PNG」
   「打开输出目录」；右侧为日志
@@ -60,6 +65,7 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 | `--open <prefab>` | 启动后自动选中并渲染该 prefab |
 | `--selftest <prefab> [--selftest-out <file>]` | 无界面自检：进程内渲染 + 骨架树，打印结果后退出 |
 | `--shot <png> [--shot-frames N]` | 跑 N 帧后把**后备缓冲读回写成 PNG**（不依赖外部截屏），用于出图核对 |
+| `--hide <itemIndex>`（可重复） | 预置隐藏节点，便于脚本化验证可见性开关 |
 
 自检示例：
 

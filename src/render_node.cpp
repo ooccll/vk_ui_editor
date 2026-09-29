@@ -338,10 +338,21 @@ struct RenderContext {
 bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip,
                 double inheritedOpacity, std::string& err);
 
+// renderer._node_is_visible：hidden 一票否决；forcedVisible 可覆盖 active=false。
+// 两个集合为空时与既有行为逐位一致。
+bool nodeIsVisible(const RenderContext& context, const Node& node) {
+    if (!context.options.hiddenNodes.empty()
+        && context.options.hiddenNodes.count(node.idx) > 0) {
+        return false;
+    }
+    if (!node.active && context.options.forcedVisibleNodes.count(node.idx) == 0) return false;
+    return true;
+}
+
 // renderer._render_node_contents：wireframe / 名字标签 / 动态控件分支未移植（调用方不会开启）
 bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Mask* clip,
                         double inheritedOpacity, std::string& err) {
-    if (!node.active) return true;
+    if (!nodeIsVisible(context, node)) return true;
     const Viewport& viewport = context.viewport;
 
     const double nodeOpacity = std::max(0.0, std::min(255.0, node.opacity));
@@ -781,7 +792,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
 
 bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip,
                 double inheritedOpacity, std::string& err) {
-    if (!node.active) return true;
+    if (!nodeIsVisible(context, node)) return true;
     Node* previousCurrent = context.currentNode;
     context.currentNode = &node;
     std::optional<Mask> clipStorage;

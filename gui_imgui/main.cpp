@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -130,6 +131,9 @@ struct AppState {
     std::vector<int> hoverCands;        // 当前悬停点候选（自上而下排序）
     int hoverIdx = 0;
     bool autoRender = true;             // 选中即渲染
+    // 按节点隐藏 / 强制显示（对应原版的 _hidden_preview_nodes / _forced_visible_preview_nodes）
+    std::set<int> hiddenNodes;          // 键 = Node::idx
+    std::set<int> forcedVisibleNodes;
     pr::Image lastImage;                // 最近一次渲染结果（保存 PNG 用）
 
     float leftW = 300.0f;       // 左侧列表宽度（可拖动分隔条调整）
@@ -186,9 +190,20 @@ void uploadImage(AppState& st, const pr::Image& image) {
 constexpr float kMinZoom = 0.05f;
 constexpr float kMaxZoom = 8.0f;
 
-// 递归收集节点包围盒（文档坐标，右/下为含边界）
+// renderer._node_is_visible：hidden 一票否决；forcedVisible 可覆盖 active=false
+bool nodeVisibleWith(const std::set<int>& hidden, const std::set<int>& forced, int idx, bool active) {
+    if (!hidden.empty() && hidden.count(idx) > 0) return false;
+    if (!active && forced.count(idx) == 0) return false;
+    return true;
+}
+
+// 递归收集节点包围盒（文档坐标，右/下为含边界）；不可见节点（含其后代）不参与命中
 void collectHits(const ordered_json& entry, std::vector<int>& path, int& order,
-                 std::vector<AppState::HitNode>& out) {
+                 std::vector<AppState::HitNode>& out, const AppState& st, bool parentVisible) {
+    const int idx = pr::intOr(pr::member(entry, "itemIndex"), -1);
+    const bool active = pr::truthy(pr::member(entry, "active"));
+    const bool visible = parentVisible && nodeVisibleWith(st.hiddenNodes, st.forcedVisibleNodes, idx, active);
+    if (!visible) return;
     AppState::HitNode h;
     h.path = path;
     h.name = pr::strOr(pr::member(entry, "name"), "");
@@ -206,7 +221,7 @@ void collectHits(const ordered_json& entry, std::vector<int>& path, int& order,
     if (children.is_array()) {
         for (int i = 0; i < static_cast<int>(children.size()); i++) {
             path.push_back(i);
-            collectHits(children[i], path, order, out);
+            collectHits(children[i], path, order, out, st, visible);
             path.pop_back();
         }
     }
@@ -234,6 +249,51 @@ void selectHit(AppState& st, int index) {
 void selectByPath(AppState& st, const std::vector<int>& path) {
     for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
         if (st.hits[i].path == path) { selectHit(st, i); return; }
+    }
+}
+
+// 取某路径的祖先链（根→自身）上的 (idx, active)
+std::vector<std::pair<int, bool>> ancestorChain(const AppState& st, const std::vector<int>& path) {
+    std::vector<std::pair<int, bool>> chain;
+    const ordered_json* cur = &st.skeleton;
+    for (size_t i = 0; i < path.size(); i++) {
+        if (i > 0) {
+            const ordered_json& kids = pr::member(*cur, "children");
+            if (!kids.is_array() || path[i] >= static_cast<int>(kids.size())) break;
+            cur = &kids[path[i]];
+        }
+        chain.emplace_back(pr::intOr(pr::member(*cur, "itemIndex"), -1),
+                           pr::truthy(pr::member(*cur, "active")));
+    }
+    return chain;
+}
+
+// 对应 gui.py 的 _toggle_preview_node_visibility：
+//   可见 → 隐藏它；不可见 → 沿祖先链清除 hidden，并对 active=false 的祖先登记 forcedVisible
+void toggleNodeVisibility(AppState& st, const std::vector<int>& path) {
+    const std::vector<std::pair<int, bool>> chain = ancestorChain(st, path);
+    if (chain.empty()) return;
+    bool visible = true;
+    for (const auto& kv : chain) {
+        if (!nodeVisibleWith(st.hiddenNodes, st.forcedVisibleNodes, kv.first, kv.second)) {
+            visible = false;
+            break;
+        }
+    }
+    if (visible) {
+        st.hiddenNodes.insert(chain.back().first);
+        st.forcedVisibleNodes.erase(chain.back().first);
+        char buf[256];
+        std::snprintf(buf, sizeof(buf), "已隐藏节点 idx=%d", chain.back().first);
+        st.status = buf;
+    } else {
+        for (const auto& kv : chain) {
+            st.hiddenNodes.erase(kv.first);
+            if (!kv.second) st.forcedVisibleNodes.insert(kv.first);
+        }
+        char buf[256];
+        std::snprintf(buf, sizeof(buf), "已显示节点 idx=%d", chain.back().first);
+        st.status = buf;
     }
 }
 
@@ -307,6 +367,9 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     ro.sprites = true;
     ro.lua = st.injectLua;
     ro.textRasterBackend = "freetype";           // 零外部依赖（skia 需 libSkiaSharp.dll）
+    ro.hiddenNodes = st.hiddenNodes;
+    ro.forcedVisibleNodes = st.forcedVisibleNodes;
+    const std::vector<int> keepSelPath = st.selPath;   // 重渲染后尽量保持选中
     pr::Image image;
     pr::RenderStats stats;
     if (!pr::renderPreview(tree.root, index, atlas, ro, image, stats, err)) {
@@ -320,12 +383,13 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     {
         std::vector<int> path{0};
         int order = 0;
-        collectHits(st.skeleton, path, order, st.hits);
+        collectHits(st.skeleton, path, order, st.hits, st, true);
     }
     st.selHit = -1;
     st.selPath.clear();
     st.hoverCands.clear();
     st.hoverIdx = 0;
+    if (!keepSelPath.empty()) selectByPath(st, keepSelPath);
 
     char buf[256];
     std::snprintf(buf, sizeof(buf), "渲染 %dx%d，%llu ms，缺失精灵帧 %d", image.width, image.height,
@@ -471,12 +535,17 @@ void applyStyle() {
 }
 
 // ---------------- 节点树绘制 ----------------
-void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path) {
+void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, bool parentVisible,
+              std::vector<int>& toggleRequest) {
     const std::string name = pr::strOr(pr::member(entry, "name"), "(unnamed)");
     const std::string kind = pr::strOr(pr::member(entry, "kind"), "");
     const std::string type = pr::strOr(pr::member(entry, "type"), "");
     const ordered_json& children = pr::member(entry, "children");
     const bool leaf = !children.is_array() || children.empty();
+    const int idx = pr::intOr(pr::member(entry, "itemIndex"), -1);
+    const bool active = pr::truthy(pr::member(entry, "active"));
+    const bool selfVisible = nodeVisibleWith(st.hiddenNodes, st.forcedVisibleNodes, idx, active);
+    const bool visible = parentVisible && selfVisible;
 
     // 稳定 ID 用路径：骨架每帧重建，用对象地址会导致展开状态丢失
     std::string key;
@@ -484,9 +553,6 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path) {
         if (i > 0) key += "/";
         key += std::to_string(path[i]);
     }
-    char label[640];
-    std::snprintf(label, sizeof(label), "%s##%s  %s / %s", name.c_str(), key.c_str(), kind.c_str(),
-                  type.c_str());
 
     if (!leaf && path.size() < st.selPath.size() && isPrefixPath(path, st.selPath)) {
         ImGui::SetNextItemOpen(true, ImGuiCond_Always);   // 展开到选中节点
@@ -494,16 +560,25 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path) {
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_OpenOnArrow;
     if (leaf) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
     if (!st.selPath.empty() && path == st.selPath) flags |= ImGuiTreeNodeFlags_Selected;
-    const bool open = ImGui::TreeNodeEx(label, flags);
+
+    ImGui::PushID(key.c_str());
+    if (ImGui::SmallButton(visible ? "●" : "○")) toggleRequest = path;   // 可见性开关
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip(visible ? "点击隐藏该节点及其子树" : "点击显示该节点");
+    ImGui::SameLine();
+    if (!visible) ImGui::PushStyleColor(ImGuiCol_Text, palette::kTextFaint);
+    const bool open = ImGui::TreeNodeEx("node", flags, "%s  %s / %s", name.c_str(), kind.c_str(),
+                                       type.c_str());
+    if (!visible) ImGui::PopStyleColor();
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) selectByPath(st, path);
     if (open && !leaf) {
         for (int i = 0; i < static_cast<int>(children.size()); i++) {
             path.push_back(i);
-            drawNode(st, children[i], path);
+            drawNode(st, children[i], path, visible, toggleRequest);
             path.pop_back();
         }
         ImGui::TreePop();
     }
+    ImGui::PopID();
 }
 
 // ---------------- 主界面 ----------------
@@ -672,11 +747,17 @@ void drawUi(AppState& st, bool& wantQuit) {
     // 右：节点树（常驻面板；拖动右移即加宽）
     splitterBar("##splitR", &st.rightW, 200.0f, 900.0f, availH, -1.0f);
     ImGui::BeginChild("##tree", ImVec2(0, availH), ImGuiChildFlags_Borders);
-    ImGui::TextColored(ImColor(palette::kTextDim), "节点树（常驻）");
+    ImGui::TextColored(ImColor(palette::kTextDim), "节点树（常驻 · 左侧圆点切换可见性）");
     ImGui::Separator();
     if (st.skeleton.is_object()) {
         std::vector<int> rootPath{0};
-        drawNode(st, st.skeleton, rootPath);
+        std::vector<int> toggleRequest;
+        drawNode(st, st.skeleton, rootPath, true, toggleRequest);
+        if (!toggleRequest.empty()) {
+            toggleNodeVisibility(st, toggleRequest);
+            const std::string abs = absPathOf(st, st.selected);
+            if (!abs.empty()) renderPrefab(st, abs);   // 切换可见性后立即重渲染
+        }
     } else {
         ImGui::TextColored(ImColor(palette::kTextFaint), "（渲染后显示）");
     }
@@ -741,6 +822,7 @@ int main(int argc, char** argv) {
     std::string rootOverride;
     std::string autoOpen;
     std::string shotPath;
+    std::vector<int> preHidden;
     int shotFrames = 3;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -750,6 +832,7 @@ int main(int argc, char** argv) {
         else if (a == "--open" && i + 1 < argc) autoOpen = argv[++i];
         else if (a == "--shot" && i + 1 < argc) shotPath = argv[++i];
         else if (a == "--shot-frames" && i + 1 < argc) shotFrames = std::atoi(argv[++i]);
+        else if (a == "--hide" && i + 1 < argc) preHidden.push_back(std::atoi(argv[++i]));
     }
 
     ImGui_ImplWin32_EnableDpiAwareness();
@@ -777,6 +860,7 @@ int main(int argc, char** argv) {
     AppState st;
     bool runningDummy = false;
     if (!rootOverride.empty()) st.prefabRoot = rootOverride;
+    for (int idx : preHidden) st.hiddenNodes.insert(idx);
     std::snprintf(st.rootBuf, sizeof(st.rootBuf), "%s", st.prefabRoot.c_str());
 
     if (!selftestPrefab.empty()) {
