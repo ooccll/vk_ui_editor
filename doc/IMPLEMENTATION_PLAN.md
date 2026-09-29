@@ -562,3 +562,28 @@ python tests/engine_baseline.py ^
     （画布中心命中节点名）；
   - 内核哨兵 md5 未变。
 - 未做：`Ctrl+V` 粘贴截图（截图搜图整体未做）、主窗口之外的全局热键。
+
+### 11.21 ImGui 前端：预览渲染开关补齐（2026-09-29）
+
+- 工具条补齐预览选项（对应原版 `chk_*` 与 `_current_render_options`）：`显示文字`
+  (`showText`)、`显示背景图` (`showBackground`)、`渲染精灵` (`sprites`)、`Lua 动态Widget`
+  (`lua`+注入)、`动态控件填充/边框` (`dynamicOverlay`)、`Cocos PNG 对照`
+  (`PipelineOptions.cocosCanvas`)、`选中即渲染`。任一改变**立即重渲染**。
+- 两处有意的默认值差异（已在 README 列表说明）：「显示背景图」本版默认**关**（与内核
+  `RenderOptions::showBackground` 默认一致，避免预览与 CLI 对拍口径漂移；原版默认开）；
+  「Cocos PNG 对照」本版默认**开**（与 CLI `render` 的 `cocosCanvas=true` 一致；原版默认关）。
+- 内核未移植、故无法暴露：`wireframe` / `names` / `auto_zoom_small_widgets`
+  （`slice_exporter` 对 `wireframe`/`names` 显式报「未移植」，不静默降级）。
+- 新增脚本化验证入口：`--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay`
+  （与 CLI `render` 同名选项对应）。
+- 验证：**7 种组合**的 GUI 渲染与 CLI `render`（同 `--text-backend freetype`）**逐字节一致**：
+  | 组合 | md5 |
+  |---|---|
+  | 默认（PanelBag） | `7162df54b9a8ea58bbc5ba9f7dd6abdf` |
+  | `--background` | `6f672837d8384a96a85061a0dde11673` |
+  | `--no-sprites` | `85532a68576af12e5eea449e638d010f` |
+  | `--no-text` | `a8abb71bedabcd721e41e75986ee500b` |
+  | `--lua`（PanelAchievementContent） | `99c2d794e7439670fcdd81f7972bc2aa` |
+  | `--lua --no-dynamic-overlay` | `dc5261e3745d9a7bb11bd0e6705ad3d0` |
+  （另：同一 prefab 下开关不同则 md5 不同，证明各开关确实生效而非空转。）
+  内核哨兵 md5 未变。

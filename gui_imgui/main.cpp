@@ -209,8 +209,13 @@ struct AppState {
 
     float leftW = 300.0f;       // 左侧列表宽度（可拖动分隔条调整）
     float rightW = 380.0f;      // 右侧节点树宽度（常驻面板）
-    bool injectLua = false;
-    bool noText = false;
+    // 预览渲染开关（对应原版 chk_* 与 _current_render_options）
+    bool injectLua = false;     // chk_lua（Lua 动态Widget）
+    bool noText = false;        // !chk_show_text（显示文字）
+    bool showBackground = false;// chk_show_background（显示背景图）
+    bool sprites = true;        // chk_sprites（渲染精灵）
+    bool dynamicOverlay = true; // !chk_hide_dynamic_border（动态控件填充/边框）
+    bool cocosCanvas = true;    // chk_cocos_canvas（Cocos PNG 对照）；本版默认与 CLI render 口径一致
     std::string status = "就绪";
 
     std::vector<std::string> log;
@@ -758,7 +763,7 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     pr::PipelineOptions po;
     po.canvasW = 1600.0;
     po.canvasH = 900.0;
-    po.cocosCanvas = true;                       // 与 render 子命令同口径
+    po.cocosCanvas = st.cocosCanvas;             // 与 render 子命令同口径（本版默认 true）
     pr::preparePrefabLayout(tree, abs, po);
 
     // Lua 动态：注入动态子控件后再渲染，并收集列表记录（对应 gui.py 的 no_lua=False 路径；
@@ -784,10 +789,11 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     ro.canvasWidth = 1600;
     ro.canvasHeight = 900;
     ro.scale = 1.0;
-    ro.showBackground = false;
+    ro.showBackground = st.showBackground;
     ro.showText = !st.noText;
-    ro.sprites = true;
+    ro.sprites = st.sprites;
     ro.lua = st.injectLua;
+    ro.dynamicOverlay = st.dynamicOverlay;
     ro.textRasterBackend = "freetype";           // 零外部依赖（skia 需 libSkiaSharp.dll）
     ro.hiddenNodes = st.hiddenNodes;
     ro.forcedVisibleNodes = st.forcedVisibleNodes;
@@ -1462,12 +1468,30 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::SameLine();
         ImGui::TextColored(ImColor(0xe0, 0xb0, 0x60, 0xff), "导出中…");
     }
+
+    // 预览选项（对应原版 chk_*；任一改变即重渲染，与原版勾选框即时生效一致）
+    auto optCheckbox = [&](const char* label, bool* value) {
+        if (ImGui::Checkbox(label, value) && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+    };
+    bool showText = !st.noText;
     ImGui::SameLine();
-    ImGui::Checkbox("Lua 动态", &st.injectLua);
-    if (ImGui::IsItemDeactivatedAfterEdit() && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+    if (ImGui::Checkbox("显示文字", &showText)) {
+        st.noText = !showText;
+        if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+    }
     ImGui::SameLine();
-    ImGui::Checkbox("不渲染文本", &st.noText);
-    if (ImGui::IsItemDeactivatedAfterEdit() && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+    optCheckbox("显示背景图", &st.showBackground);
+    ImGui::SameLine();
+    optCheckbox("渲染精灵", &st.sprites);
+
+    ImGui::SameLine();
+    ImGui::TextColored(ImColor(palette::kTextFaint), "|");
+    ImGui::SameLine();
+    optCheckbox("Lua 动态Widget", &st.injectLua);
+    ImGui::SameLine();
+    optCheckbox("动态控件填充/边框", &st.dynamicOverlay);
+    ImGui::SameLine();
+    optCheckbox("Cocos PNG 对照", &st.cocosCanvas);
     ImGui::SameLine();
     ImGui::Checkbox("选中即渲染", &st.autoRender);
 
@@ -1711,6 +1735,10 @@ int main(int argc, char** argv) {
     bool findSimilar = false;
     bool devExportSlices = false;
     bool devLua = false;
+    bool devBackground = false;
+    bool devNoSprites = false;
+    bool devNoText = false;
+    bool devNoDynamicOverlay = false;
     std::string devDumpRgba;
     std::string devKey;
     int devFocus = -1;
@@ -1727,6 +1755,10 @@ int main(int argc, char** argv) {
         else if (a == "--find-similar") findSimilar = true;
         else if (a == "--export-slices") devExportSlices = true;
         else if (a == "--lua") devLua = true;
+        else if (a == "--background") devBackground = true;
+        else if (a == "--no-sprites") devNoSprites = true;
+        else if (a == "--no-text") devNoText = true;
+        else if (a == "--no-dynamic-overlay") devNoDynamicOverlay = true;
         else if (a == "--dump-rgba" && i + 1 < argc) devDumpRgba = argv[++i];
         else if (a == "--key" && i + 1 < argc) devKey = argv[++i];
         else if (a == "--focus" && i + 1 < argc) devFocus = std::atoi(argv[++i]);
@@ -1765,6 +1797,10 @@ int main(int argc, char** argv) {
     if (!rootOverride.empty()) st.prefabRoot = rootOverride;
     st.indexPath = resolveIndexPath(indexOverride);
     st.injectLua = devLua;
+    st.showBackground = devBackground;
+    st.sprites = !devNoSprites;
+    st.noText = devNoText;
+    st.dynamicOverlay = !devNoDynamicOverlay;
     for (int idx : preHidden) st.hiddenNodes.insert(idx);
     std::snprintf(st.rootBuf, sizeof(st.rootBuf), "%s", st.prefabRoot.c_str());
 

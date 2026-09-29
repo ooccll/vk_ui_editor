@@ -69,10 +69,27 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   「导出png（9宫图拉伸后）」（mode=stretched_9slice）
 - 底部：选中节点信息（名称/kind/type/包围盒）+「复制名称」「导出节点PNG」「保存PNG」
   「打开输出目录」；右侧为日志
-- 工具条：渲染 / 适配窗口 / 缩放 / **生成切图PNG** / **Lua 动态** / 不渲染文本 / 选中即渲染。
-  「Lua 动态」「不渲染文本」切换后**立即重渲染**（原版勾选框同样即时生效）
+- 工具条：渲染 / 适配窗口 / 缩放 / **生成切图PNG**；预览选项两行：
+  **显示文字 / 显示背景图 / 渲染精灵 / Lua 动态Widget / 动态控件填充边框 / Cocos PNG 对照 /
+  选中即渲染**（任一改变**立即重渲染**，与原版勾选框一致）
+- 预览选项对应原版 `chk_*` 与 `_current_render_options`：
 
-**关于「Lua 动态」**：勾选后按 `布局 → 注入动态子控件 → 渲染` 的顺序执行（与 CLI
+  | 界面标签 | 内核字段 | 本版默认 | 原版默认 |
+  |---|---|---|---|
+  | 显示文字 | `RenderOptions.showText` | 开 | 开 |
+  | 显示背景图 | `RenderOptions.showBackground` | 关 | **开** |
+  | 渲染精灵 | `RenderOptions.sprites` | 开 | 开 |
+  | Lua 动态Widget | `RenderOptions.lua` + 注入 | 关 | 关 |
+  | 动态控件填充/边框 | `RenderOptions.dynamicOverlay` | 开 | 开（未暴露） |
+  | Cocos PNG 对照 | `PipelineOptions.cocosCanvas` | **开** | 关 |
+
+  两处默认值与原因：「显示背景图」本版默认关（与内核 `RenderOptions::showBackground` 的默认一致，
+  避免预览与 CLI 对拍口径漂移）；「Cocos PNG 对照」本版默认开（与 CLI `render` 的
+  `PipelineOptions.cocosCanvas=true` 一致，便于与内核对拍）。
+  原版界面上未暴露的 `chk_sprites`（本版已暴露为「渲染精灵」）、`chk_wireframe` / `chk_names` /
+  `chk_auto_zoom_small_widgets`（**内核未移植**，见下）除外。
+
+**关于「Lua 动态Widget」**：勾选后按 `布局 → 注入动态子控件 → 渲染` 的顺序执行（与 CLI
 `render --lua` / `dynamic` 一致），渲染结果与 CLI **逐字节一致**（见下方对拍示例）。
 未勾选时不做注入，动态控件列表隐藏。
 
@@ -116,6 +133,7 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 | `--dump-rgba <file>` | 自检时把渲染结果按原始 RGBA 落盘，供与 CLI `render --dump-rgba` 逐字节对拍 |
 | `--focus <n>` | （配合 `--shot`）强制快捷键的焦点面板：1=结果列表 2=画布 3=节点树 |
 | `--key <k>` | （配合 `--shot`）最后一帧注入一次按键：`ctrl+c` / `up` / `down`；结束后打印焦点、选中行与**剪贴板内容** |
+| `--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay` | 预置预览开关（与 CLI `render` 同名选项对应，供逐字节对拍） |
 | `--selftest <prefab> [--selftest-out <file>]` | 无界面自检：进程内渲染 + 骨架树，打印结果后退出 |
 | `--shot <png> [--shot-frames N]` | 跑 N 帧后把**后备缓冲读回写成 PNG**（不依赖外部截屏），用于出图核对 |
 | `--hide <itemIndex>`（可重复） | 预置隐藏节点，便于脚本化验证可见性开关 |
@@ -158,9 +176,12 @@ build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --key down
 - **分隔条**：原版用 `ttk.Panedwindow`；本版用可拖动分隔条调宽度。
 - **动态 Widget 列表的「打开」**：原版该项会拉起其外部编辑器工具并带上预览状态；本版没有对应的
   外部工具，改为 `在资源管理器中定位`（定位到该动态控件的源 prefab）。
-- 原版 `gui.py` 中存在但界面上未暴露的渲染开关（`chk_sprites`/`chk_wireframe`/`chk_names`/
-  `chk_hide_dynamic_border`/`chk_auto_zoom_small_widgets`/`scale_var`）本版暂未加入界面；
-  其中 `wireframe` / `names` 在**内核侧本就未移植**（`slice_exporter` 显式报错，不静默降级）。
+- **预览开关的默认值**：见上方表格（「显示背景图」本版默认关、「Cocos PNG 对照」本版默认开，
+  均以与内核/CLI 口径一致为先，原版分别为开、关）。
+- 原版界面未暴露或内核未移植的开关：`chk_wireframe` / `chk_names` / `chk_auto_zoom_small_widgets`
+  以及 `scale_var`（缩放，本版用画布内的缩放滑杆与 Ctrl+滚轮替代）；其中 `wireframe` / `names`
+  在**内核侧本就未移植**（`slice_exporter` 对这两项显式报错，不静默降级）。`chk_sprites` /
+  `chk_hide_dynamic_border` 本版已分别暴露为「渲染精灵」「动态控件填充/边框」。
 
 ## 状态
 
