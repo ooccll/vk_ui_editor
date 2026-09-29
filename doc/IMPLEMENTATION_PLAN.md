@@ -666,3 +666,38 @@ python tests/engine_baseline.py ^
 
 > 阶段 4 的**总纲/验收文档**见 `doc/STAGE4_gui_imgui.md`（已实现清单、与原版差异、
 > 全部验证证据的 md5/命令、已知缺口）。后续续做请以该文档为入口。
+
+### 11.25 阶段 4：线框 / 名称叠加（近似实现，用户确认接受）（2026-09-29）
+
+用户选择「接受近似」。据此实现，**只改 GUI，渲染管线与导出完全不受影响**。
+
+- **口径照搬 `renderer.py._render_node`**：
+  - 线框填充：仅当该节点**未绘制精灵纹理**时，按 `OVERLAY_COLORS` 给 `cc.Button` /
+    `cc.Toggle` / `cc.ScrollView` 铺半透明底色；
+  - 线框描边：`depth > 0` 且屏幕宽高 > 4 → 1px `WIREFRAME_ACTIVE (60,100,140,200)`；
+  - 名称：`show_text && show_names && sw>30 && sh>12 && 非文本节点` → 组件徽标（前 2 个，排除
+    `Widget/SpriteExt/PrefabInfo/ClearFlag/Sprite`，`180,220,255,220`）+ 节点名
+    （`sw>50 && sh>22 && 无精灵纹理`，`100,160,200,180`）；
+  - 动态控件标签（`[Dynamic]`/`[Cond] + 名称`）：`show_names || chk_lua` 时绘制。
+  - 可见性沿用与命中测试同一套 `nodeVisibleWith` + 骨架 `effectiveVisible`。
+- **明示近似**（已在 README/总纲写明）：本版用 ImDrawList **叠加在画布上**，原版把叠加
+  **画进渲染图内**（Pillow draw32 描边 + `alpha_composite` 铺底 + Pillow 字体）；
+  字体/抗锯齿不同，故**不做逐像素等价声称**，且保存/导出的 PNG **不含**这些叠加
+  （已实测：带/不带 `--wireframe --names` 导出，25 个 PNG 逐字节一致、唯一/复用同为 24/33）。
+  `has_sprite_texture` 亦为近似：本版取「有启用的 cc.Sprite 且当前渲染精灵」。
+- **前置修正**：GUI 建骨架时原传 `index=nullptr`，骨架缺 `sprite`/`text` 字段，
+  导致「是否已画精灵 / 是否文本节点」无从判断。改为传真实 index（骨架多出这两个字段，
+  不影响节点树与命中测试）。
+- **内核小改动**（为对拍提供精确基准）：`manifest` 新增 `--with-index`
+  （`--skeleton-only` 时也带 `sprite`/`text`），并在参数解析器的开关表里登记 `with-index`。
+  未改动默认路径。
+- **新增对拍** `tests/gui_overlay_stats_parity.py`（已登记 tests/README.md）：把 `renderer.py`
+  的相关条件用 Python 独立复算，与 GUI 自检输出的 overlay 统计比对**选取逻辑**（不比对像素）。
+  3 个 prefab × 3 种开关 = **9 个用例 0 失败**（例：PanelBag 描边 77 / 底色 16 / 名称 71）。
+- 像素侧证据（`--shot` 差分）：线框使 10.74% 像素变化、名称 1.21%、两者 11.06%，
+  名称在线框之上另增 17264 像素 —— 叠加确实画出来了且互不吞没。
+- 回归：哨兵 md5 未变；`slice_skeleton_parity` / `search_parity` / `slice_export_parity` /
+  `fontinfo_parity` / `node_export_parity` / `gui_kwfilter_parity` / `gui_overlay_stats_parity`
+  全部 0 失败。
+- 仍未做：`chk_auto_zoom_small_widgets`（小控件自动缩放，属预览视图行为，本版用「适配窗口」+
+  缩放滑杆替代）。

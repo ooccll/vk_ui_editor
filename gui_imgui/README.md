@@ -89,12 +89,14 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   | Lua 动态Widget | `RenderOptions.lua` + 注入 | 关 | 关 |
   | 动态控件填充/边框 | `RenderOptions.dynamicOverlay` | 开 | 开（未暴露） |
   | Cocos PNG 对照 | `PipelineOptions.cocosCanvas` | **开** | 关 |
+  | 显示线框 | 画布叠加（**近似**，见下） | 关 | 关 |
+  | 显示节点名 | 画布叠加（**近似**，见下） | 关 | 关 |
 
   两处默认值与原因：「显示背景图」本版默认关（与内核 `RenderOptions::showBackground` 的默认一致，
   避免预览与 CLI 对拍口径漂移）；「Cocos PNG 对照」本版默认开（与 CLI `render` 的
   `PipelineOptions.cocosCanvas=true` 一致，便于与内核对拍）。
-  原版界面上未暴露的 `chk_sprites`（本版已暴露为「渲染精灵」）、`chk_wireframe` / `chk_names` /
-  `chk_auto_zoom_small_widgets`（**内核未移植**，见下）除外。
+  原版界面上未暴露、本版已暴露的还有 `chk_sprites`（「渲染精灵」）；
+  仍缺的只有 `chk_auto_zoom_small_widgets`（小控件自动缩放，本版用「适配窗口」+ 缩放滑杆替代）。
 
 **关于「Lua 动态Widget」**：勾选后按 `布局 → 注入动态子控件 → 渲染` 的顺序执行（与 CLI
 `render --lua` / `dynamic` 一致），渲染结果与 CLI **逐字节一致**（见下方对拍示例）。
@@ -108,6 +110,18 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 | `↑` / `↓` | 在结果列表中上下移动选择并立即加载渲染（到边界停住，不循环） |
 
 在输入框内打字时快捷键让位给文本输入。
+
+**显示线框 / 显示节点名（近似叠加）**：勾选即时生效（纯画布叠加，不需要重渲染）。
+判定条件照搬 `renderer.py._render_node`：线框描边给 `depth>0` 且屏幕宽高 > 4 的节点画
+1px `(60,100,140,200)` 边框；无精灵纹理的节点按 `OVERLAY_COLORS` 给
+`cc.Button`/`cc.Toggle`/`cc.ScrollView` 铺底；名称给非文本节点画组件徽标（前 2 个，
+排除 `Widget/SpriteExt/PrefabInfo/ClearFlag/Sprite`）与节点名；动态控件标签为
+`[Dynamic]/[Cond] + 名称`（`显示节点名` 或 `Lua 动态Widget` 开启时）。
+
+> **明示近似**：原版把这些画进**渲染图内**（Pillow draw32 描边 + `alpha_composite` 铺底 +
+> Pillow 字体），本版是用 `ImDrawList` **叠加在画布上**——字体/抗锯齿不同，**不做逐像素等价声称**，
+> 且**保存/导出的 PNG 不含这些叠加**（已实测带与不带这两个开关导出，PNG 逐字节一致）。
+> 选取逻辑有独立对拍：`tests/gui_overlay_stats_parity.py`。
 
 **GUI 状态持久化**（对应原版 `gui.py` 的 `_load_gui_state` / `_save_gui_state`）：启动时读
 exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab` / 索引路径；路径变化或
@@ -152,6 +166,7 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 | `--focus <n>` | （配合 `--shot`）强制快捷键的焦点面板：1=结果列表 2=画布 3=节点树 |
 | `--key <k>` | （配合 `--shot`）最后一帧注入一次按键：`ctrl+c` / `up` / `down`；结束后打印焦点、选中行与**剪贴板内容** |
 | `--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay` | 预置预览开关（与 CLI `render` 同名选项对应，供逐字节对拍） |
+| `--wireframe` / `--names` | 预置「显示线框」「显示节点名」叠加；配合 `--selftest` 会打印 `overlay` 统计（outline/names/fills）供对拍 |
 | `--state-file <path>` | 改用指定的 GUI 状态文件（默认 exe 同级 `gui_state.json`）；给了它就各模式都会读状态 |
 | `--no-state` | 完全不读/不写 GUI 状态 |
 | `--print-state` / `--save-state-now` | （配合 `--selftest --state-file`）打印读回的状态 / 立即写一次状态 |
@@ -200,10 +215,13 @@ build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --key down
   外部工具，改为 `在资源管理器中定位`（定位到该动态控件的源 prefab）。
 - **预览开关的默认值**：见上方表格（「显示背景图」本版默认关、「Cocos PNG 对照」本版默认开，
   均以与内核/CLI 口径一致为先，原版分别为开、关）。
-- 原版界面未暴露或内核未移植的开关：`chk_wireframe` / `chk_names` / `chk_auto_zoom_small_widgets`
-  以及 `scale_var`（缩放，本版用画布内的缩放滑杆与 Ctrl+滚轮替代）；其中 `wireframe` / `names`
-  在**内核侧本就未移植**（`slice_exporter` 对这两项显式报错，不静默降级）。`chk_sprites` /
-  `chk_hide_dynamic_border` 本版已分别暴露为「渲染精灵」「动态控件填充/边框」。
+- **线框 / 名称是画布叠加（近似）**：原版把这两者画进渲染图内；本版用 `ImDrawList` 叠在画布上，
+  字体/抗锯齿不同、**不做逐像素等价声称**，且**不影响保存/导出**（导出走内核切片管线，
+  根本不接收这两个开关）。判定条件照搬 `renderer.py`，选取逻辑有独立对拍
+  （`tests/gui_overlay_stats_parity.py`，9 用例 0 失败）。
+- 仍未做的开关：`chk_auto_zoom_small_widgets` 与 `scale_var`（缩放，本版用画布缩放滑杆与
+  Ctrl+滚轮替代）。`chk_sprites` / `chk_hide_dynamic_border` 本版已分别暴露为
+  「渲染精灵」「动态控件填充/边框」。
 
 ## 状态
 
@@ -216,8 +234,7 @@ build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --key down
 **预览渲染开关**（显示文字/背景/精灵/动态填充/Cocos 对照）；**GUI 状态持久化**（`gui_state.json`）。
 
 尚未实现（对照 `gui.py` 的完整交互面）：截图搜图（OCR + 结构 + 文本分，内核 `imsearch` 已具备，
-按要求暂不接界面）、文件拖放与系统剪贴板取图、
-原版未暴露的渲染开关中内核**尚未移植**的几项（`chk_wireframe` / `chk_names` /
-`chk_auto_zoom_small_widgets`：内核 `slice_exporter` 对前两项显式报「未移植」，不静默降级）。
+按要求暂不接界面）、文件拖放与系统剪贴板取图、`chk_auto_zoom_small_widgets`（小控件自动缩放，
+本版用「适配窗口」+ 缩放滑杆替代）。
 深色配色取自 `gui.py` 的 ttk clam 配置（`#1e1e24` 底 / `#1a1a22` 面板 / `#d4dce8` 字 /
 `#2a6496` 强调，见 `main.cpp` 顶部 `palette`）。

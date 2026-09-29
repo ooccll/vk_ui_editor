@@ -32,7 +32,7 @@
 | 切图导出 | 「生成切图PNG」后台线程 → `exportPrefabSlices` → `out/slice/<prefab>_png/` |
 | 节点右键菜单 | 复制节点到 Cocos 桥接（+复制名）/ 复制节点名 / 导出png / 9 宫拉伸导出 / 打开切图目录 |
 | 导出与保存 | 保存整图 `out/`、导出节点 PNG `out/node_png/`、打开输出目录 |
-| 预览开关 | 显示文字 / 显示背景图 / 渲染精灵 / 动态控件填充边框 / Cocos PNG 对照 / 选中即渲染（改变即重渲染） |
+| 预览开关 | 显示文字 / 显示背景图 / 渲染精灵 / 动态控件填充边框 / Cocos PNG 对照 / 显示线框 / 显示节点名 / 选中即渲染（前者改变即重渲染；线框与名称是画布叠加、即时生效） |
 | 快捷键 | `Ctrl+C`（按焦点面板分派：节点名 / 动态控件名 / 结果文件名去扩展名）、`↑`/`↓` 移动结果选择 |
 | 状态持久化 | `gui_state.json`（exe 同级）：`prefab_root` / 上次打开的 prefab / 索引路径；启动恢复 |
 | 分隔条 | 左列表与右节点树各一条可拖动分隔条（原版用 `ttk.Panedwindow`） |
@@ -48,6 +48,13 @@
 4. **「打开切图所在目录」**指向**导出**目录（内核未提供节点源切图目录查询）。
 5. 动态控件悬停框用实线（ImDrawList 无虚线 API；原版为虚线）。
 6. **切图导出文本后端**：本版固定 freetype（原版走 skia/Pillow 口径）；用 CLI 同后端对拍确认数字一致。
+7. **线框 / 名称是画布叠加（近似）**：原版把这两者画进**渲染图内**（`renderer.py` 的
+   `OVERLAY_COLORS` 铺底用 PIL `alpha_composite`、描边用 draw32、名称用 Pillow 字体）；
+   本版用 `ImDrawList` 叠在画布上，字体/抗锯齿不同，**不做逐像素等价声称**，
+   且**不影响保存/导出**（导出走内核切片管线，不接收这两个开关——已实测带与不带时
+   25 个 PNG 逐字节一致、唯一/复用同为 24/33）。判定条件照搬 `renderer.py`，
+   选取逻辑有独立对拍（`tests/gui_overlay_stats_parity.py`，9 用例 0 失败）。
+   `has_sprite_texture` 亦为近似：本版取「有启用的 cc.Sprite 且当前渲染精灵」。
 
 ## 4. 验证证据（命令与结论）
 
@@ -106,26 +113,36 @@ prefab_preview_c++.exe render Bag/PanelBag.prefab --out tests/out/rN.png
 `--stress-threads`（后台切图导出 ∥ 主线程连续渲染）连跑 5 次均 `stress ok=1`，
 且并发后渲染 md5 与无并发基准**完全相同**。
 
-### 4.8 内核侧回归（本轮改动过内核）
+### 4.8 线框 / 名称叠加（近似功能）
+
+选取逻辑：`python tests/gui_overlay_stats_parity.py` → 3 个 prefab × 3 种开关 **9 用例 0 失败**
+（例：PanelBag 描边 77 / 铺底 16 / 名称 71）。
+像素侧（`--shot` 差分）：线框使 10.74% 像素变化、名称 1.21%、两者 11.06%，
+名称在线框之上另增 17264 像素。
+导出不受影响：带与不带 `--wireframe --names` 各导出一次，25 个 PNG 逐字节一致、唯一/复用同为 24/33。
+（注：切图导出的 `manifest.json` / `warnings.json` 含 `exportedAt`/`generatedAt` 时间戳，
+逐次运行会不同；比对导出应只比 PNG 与数值字段。）
+
+### 4.9 内核侧回归
 
 | 测试 | 结果 |
 |---|---|
 | 哨兵 md5 | 未变 |
+| `tests/slice_skeleton_parity.py --limit 10` | 0 失败 |
 | `tests/search_parity.py --skip-analyze` | 0 失败 |
 | `tests/slice_export_parity.py --limit 3` | 0 失败（合成图残差 0 像素） |
 | `tests/fontinfo_parity.py --limit 8` | 0 失败 |
+| `tests/node_export_parity.py --limit 3` | 0 失败 |
+| `tests/gui_kwfilter_parity.py` | 8 用例 0 失败 |
+| `tests/gui_overlay_stats_parity.py` | 9 用例 0 失败 |
 
 ## 5. 已知缺口（未做）
 
 1. **截图搜图**（OCR / 结构 / 文本打分；内核 `imsearch` 已具备）——**用户明确要求暂不做**；
    随之的截图拖放与 `Ctrl+V` 取图一并搁置。
-2. **`chk_wireframe` / `chk_names` / `chk_auto_zoom_small_widgets`**：参考实现把它们画在**渲染图内**
-   （`renderer.py` 的 `OVERLAY_COLORS` / `WIREFRAME_ACTIVE` / 名称文本度量），本内核**未移植**
-   （`render_node.cpp` 注明「wireframe / 名字标签 / 动态控件分支未移植」；
-   `slice_exporter` 对 `show_wireframe` / `show_names` 显式报「未移植」）。
-   **更正交接文档**：其称「内核 `RenderOptions` 都有字段，要加很容易」**不成立**——
-   这两个字段只在 `SliceExportOptions` 中有占位且会直接报错。若要补，需按 `renderer.py`
-   口径真移植并新增对拍，**不建议**用「看起来像」的近似替代。
+2. **`chk_auto_zoom_small_widgets`**（小控件自动缩放）：属预览视图行为，本版用「适配窗口」+
+   缩放滑杆/Ctrl+滚轮替代，未实现同名自动行为。
+   （`chk_wireframe` / `chk_names` 已按**用户确认的近似方案**实现为画布叠加，见第 3 节第 7 条。）
 3. 源切图目录定位、动态 Widget 的外部编辑器拉起（见第 3 节第 3/4 条）。
 
 ## 6. 常用命令

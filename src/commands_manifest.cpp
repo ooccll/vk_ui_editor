@@ -9,7 +9,8 @@
 int cmdManifest(const Args& a) {
     if (a.pos.empty()) {
         printErr("用法: prefab_render manifest <prefab> [--canvas-w N] [--canvas-h N] "
-                 "[--skeleton-only] [--out 结果.json] [--pretty]");
+                 "[--skeleton-only [--with-index]] [--out 结果.json] [--pretty]\n"
+                 "  --with-index：即使 --skeleton-only 也带 sprite/text 字段（GUI 线框/名称叠加的判定需要）");
         return 2;
     }
     const std::string prefabPath = a.pos[0];
@@ -37,9 +38,10 @@ int cmdManifest(const Args& a) {
     pipeline.cocosCanvas = false;   // 与 slice_exporter.export_prefab_slices 一致
     pr::preparePrefabLayout(tree, prefabPath, pipeline);
 
-    // 需要文本/精灵字段时才建资源索引（字体显示名会触发 PowerShell 查询）
+    // 需要文本/精灵字段时才建资源索引（字体显示名会触发 PowerShell 查询）；
+// --with-index 用于「只要骨架但也要 sprite/text」的场景（GUI 线框/名称叠加的判定基准）
     const pr::AssetIndex* index = nullptr;
-    if (!skeletonOnly) index = &pr::AssetIndex::forPrefab(prefabPath);
+    if (!skeletonOnly || a.has("with-index")) index = &pr::AssetIndex::forPrefab(prefabPath);
 
     ordered_json layers = ordered_json::array();
     layers.push_back(pr::collectSliceSkeleton(tree.root, static_cast<double>(canvasH), index));

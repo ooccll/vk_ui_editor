@@ -303,3 +303,19 @@ python tests/gui_kwfilter_parity.py
 注：Windows 下命令行 argv 按 ANSI 代码页解释，**中文参数会乱码**，因此脚本把中文取值写入
 `C:/tmp/prefab_gui_kwfilter/` 下的 UTF-8 文件并以 `@文件` 形式传入（GUI 支持 `@file` 读参数；
 临时目录刻意用 ASCII 路径，因为 `@` 后面的路径本身也走 argv）。
+
+## gui_overlay_stats_parity.py — 阶段 4 GUI 线框/名称叠加的选取逻辑对拍
+
+```cmd
+python tests/gui_overlay_stats_parity.py [prefab ...]
+```
+
+GUI 的「显示线框 / 显示节点名」是**画布叠加（近似）**——不进入渲染图、不影响导出，
+因此本脚本**不比对像素**，只比对「哪些节点该画什么」：把 `renderer.py._render_node` 的
+相关条件（`depth>0` 且屏幕宽高>4 → 描边；无精灵纹理 → 按 `OVERLAY_COLORS` 铺底；
+`show_text && show_names && sw>30 && sh>12 && 非文本节点` → 组件徽标/节点名）用 Python
+独立复算，与 GUI `--selftest --wireframe --names` 打印的 overlay 统计比对。
+默认跑 3 个 prefab × 3 种开关 = 9 个用例。
+
+基准骨架用 `prefab_preview_c++.exe manifest --skeleton-only --with-index`
+（`--with-index` 让骨架也带 `sprite`/`text` 字段，判定需要）。

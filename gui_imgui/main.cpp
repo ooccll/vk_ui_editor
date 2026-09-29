@@ -124,6 +124,7 @@ struct DynamicRow {
     std::string id, name, text, host;   // text = 列表显示名（含同名/条件后缀），host = 宿主列
     std::string path, luaPath;          // 动态控件来源 prefab / 引用它的 lua
     int hostItemIndex = -1;             // 宿主节点 idx（= itemIndex），用于联动选中
+    bool conditional = false;           // conditional（决定叠加标签前缀 [Cond]/[Dynamic]）
 };
 
 // 动态控件在文档坐标下的包围盒（画布命中/高亮用；对应 snapshot.dynamic_widget_rects）
@@ -223,6 +224,9 @@ struct AppState {
     bool sprites = true;        // chk_sprites（渲染精灵）
     bool dynamicOverlay = true; // !chk_hide_dynamic_border（动态控件填充/边框）
     bool cocosCanvas = true;    // chk_cocos_canvas（Cocos PNG 对照）；本版默认与 CLI render 口径一致
+    // 线框/名称：本版为**画布叠加**（近似），不进入渲染图、不影响保存/导出（见 README 差异段）
+    bool showWireframe = false; // chk_wireframe
+    bool showNames = false;     // chk_names
     std::string status = "就绪";
 
     std::vector<std::string> log;
@@ -811,7 +815,8 @@ void buildDynamicRows(AppState& st, const ordered_json& records, const std::stri
             suffixes += s;
         };
         if (nameCounts[row.name] > 1) addSuffix(row.host.empty() ? row.id : row.host);
-        if (pr::truthy(pr::member(*it, "conditional"))) addSuffix("条件");
+        row.conditional = pr::truthy(pr::member(*it, "conditional"));
+        if (row.conditional) addSuffix("条件");
         row.text = suffixes.empty() ? row.name : row.name + " (" + suffixes + ")";
         st.dynRows.push_back(std::move(row));
     }
@@ -983,7 +988,8 @@ bool renderPrefab(AppState& st, const std::string& abs) {
         return false;
     }
     uploadImage(st, image);
-    st.skeleton = pr::collectSliceSkeleton(tree.root, 900.0, nullptr);
+    // 传真实 index：骨架才会带 sprite/text 字段（线框填充与节点名的判定需要）
+    st.skeleton = pr::collectSliceSkeleton(tree.root, 900.0, &index);
     st.lastImage = image;
     st.hits.clear();
     {
@@ -1522,6 +1528,128 @@ void injectShotKey(const std::string& spec) {
     }
 }
 
+// ---------------- 画布叠加：线框 / 名称（近似原版 renderer 的内嵌绘制）----------------
+// 口径照搬 renderer.py._render_node：
+//   * 线框填充：仅当该节点**没有绘制精灵纹理**时，按 OVERLAY_COLORS 给 cc.Button / cc.Toggle /
+//     cc.ScrollView 铺半透明底色
+//   * 线框描边：depth > 0 且屏幕宽高 > 4 时画 1px 边框（WIREFRAME_ACTIVE = 60,100,140,200）
+//   * 名称：组件徽标（前 2 个，排除 Widget/SpriteExt/PrefabInfo/ClearFlag/Sprite，色 180,220,255,220）
+//     与节点名（色 100,160,200,180，需 sw>50 且 sh>22 且无精灵纹理）
+// 已知近似：本版用 ImDrawList **叠加在画布上**（原版画进渲染图内），字体/抗锯齿与 Pillow 不同，
+// 因此保存/导出的 PNG **不含**这些叠加，也不声称逐像素等价（见 README 差异段）。
+struct OverlayStats {
+    int outline = 0;   // 画了描边的节点数
+    int names = 0;     // 画了名称/徽标的节点数
+    int fills = 0;     // 画了组件底色的次数
+};
+
+bool overlaySkipComp(const std::string& shortName) {
+    static const std::set<std::string> kSkip = {"Widget", "SpriteExt", "PrefabInfo", "ClearFlag",
+                                                "Sprite"};
+    return kSkip.count(shortName) > 0;
+}
+
+// dl == nullptr 时只统计不绘制（供自检打印核对）
+void drawOverlayNode(const ordered_json& e, int depth, const AppState& st, ImDrawList* dl,
+                     const ImVec2& org, float zoom, OverlayStats& stats) {
+    const bool active = pr::truthy(pr::member(e, "active"));
+    const int idx = pr::intOr(pr::member(e, "itemIndex"), -1);
+    if (!nodeVisibleWith(st.hiddenNodes, st.forcedVisibleNodes, idx, active)) return;
+    if (!pr::truthy(pr::member(e, "effectiveVisible"))) return;
+
+    auto rectFilled = [&](const ImVec2& p0, const ImVec2& p1, ImU32 c) {
+        if (dl != nullptr) dl->AddRectFilled(p0, p1, c);
+    };
+    auto rect = [&](const ImVec2& p0, const ImVec2& p1, ImU32 c) {
+        if (dl != nullptr) dl->AddRect(p0, p1, c);
+    };
+    auto text = [&](const ImVec2& p, ImU32 c, const char* s) {
+        if (dl != nullptr) dl->AddText(p, c, s);
+    };
+
+    const ordered_json& b = pr::member(e, "bounds");
+    const float l = static_cast<float>(pr::numOr(pr::member(b, "left"), 0.0));
+    const float t = static_cast<float>(pr::numOr(pr::member(b, "top"), 0.0));
+    const float r = l + static_cast<float>(pr::numOr(pr::member(b, "width"), 0.0));
+    const float bo = t + static_cast<float>(pr::numOr(pr::member(b, "height"), 0.0));
+    const ImVec2 a(org.x + l * zoom, org.y + t * zoom);
+    const ImVec2 bb(org.x + r * zoom, org.y + bo * zoom);
+    const float sw = (r - l) * zoom;
+    const float sh = (bo - t) * zoom;
+
+    const ordered_json& comps = pr::member(e, "components");
+    const bool hasSprite = st.sprites && pr::member(e, "sprite").is_object();
+    const bool hasLabel = pr::member(e, "text").is_object();
+
+    if (st.showWireframe) {
+        if (!hasSprite && comps.is_array()) {
+            for (const ordered_json& c : comps) {
+                if (!c.is_string()) continue;
+                const std::string type = c.get<std::string>();
+                ImU32 fill = 0;
+                if (type == "cc.Button") fill = IM_COL32(80, 180, 80, 35);
+                else if (type == "cc.Toggle") fill = IM_COL32(180, 130, 60, 35);
+                else if (type == "cc.ScrollView") fill = IM_COL32(60, 130, 180, 35);
+                if (fill == 0) continue;
+                rectFilled(a, bb, fill);
+                stats.fills++;
+            }
+        }
+        if (depth > 0 && sw > 4.0f && sh > 4.0f) {
+            rect(a, bb, IM_COL32(60, 100, 140, 200));   // WIREFRAME_ACTIVE
+            stats.outline++;
+        }
+    }
+
+    if (st.showNames && !st.noText && sw > 30.0f && sh > 12.0f && !hasLabel) {
+        std::string badges;
+        if (comps.is_array() && sh > 18.0f) {
+            int taken = 0;
+            for (const ordered_json& c : comps) {
+                if (taken >= 2 || !c.is_string()) break;
+                std::string shortName = c.get<std::string>();
+                if (shortName.rfind("cc.", 0) == 0) shortName = shortName.substr(3);
+                if (overlaySkipComp(shortName)) continue;
+                if (!badges.empty()) badges += " ";
+                badges += shortName;
+                taken++;
+            }
+        }
+        if (!badges.empty()) {
+            text(ImVec2(a.x + 2.0f, a.y + sh - 13.0f), IM_COL32(180, 220, 255, 220), badges.c_str());
+            stats.names++;
+        }
+        if (sw > 50.0f && sh > 22.0f && !hasSprite) {
+            const std::string nodeName = pr::strOr(pr::member(e, "name"), "");
+            text(ImVec2(a.x + 2.0f, a.y + 1.0f), IM_COL32(100, 160, 200, 180), nodeName.c_str());
+            stats.names++;
+        }
+    }
+
+    const ordered_json& kids = pr::member(e, "children");
+    if (kids.is_array()) {
+        for (const ordered_json& k : kids) drawOverlayNode(k, depth + 1, st, dl, org, zoom, stats);
+    }
+}
+
+// 动态控件的叠加标签（原版 _draw_dynamic_label：[Dynamic]/[Cond] + 名称）
+void drawDynamicLabels(const AppState& st, ImDrawList* dl, const ImVec2& org, float zoom,
+                       int& labelCount) {
+    if (dl == nullptr || st.noText) return;
+    if (!st.showNames && !st.injectLua) return;   // 原版：show_names or show_dynamic_widget_names
+    for (const DynGeom& g : st.dynGeom) {
+        if (g.r <= g.l || g.b <= g.t) continue;
+        const DynamicRow& row = st.dynRows[g.rowIndex];
+        const ImU32 col =
+            row.conditional ? IM_COL32(180, 120, 220, 200) : IM_COL32(255, 180, 50, 220);
+        const std::string label =
+            (row.conditional ? "[Cond] " : "[Dynamic] ") + row.name;
+        dl->AddText(ImVec2(org.x + g.l * zoom + 2.0f, org.y + g.t * zoom + 1.0f), col,
+                    label.c_str());
+        labelCount++;
+    }
+}
+
 // ---------------- 主界面 ----------------
 void drawUi(AppState& st, bool& wantQuit) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -1739,6 +1867,11 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::SameLine();
     optCheckbox("Cocos PNG 对照", &st.cocosCanvas);
     ImGui::SameLine();
+    // 线框/名称是画布叠加（不重渲染，勾选即时生效）
+    ImGui::Checkbox("显示线框", &st.showWireframe);
+    ImGui::SameLine();
+    ImGui::Checkbox("显示节点名", &st.showNames);
+    ImGui::SameLine();
     ImGui::Checkbox("选中即渲染", &st.autoRender);
 
     ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_Borders,
@@ -1845,6 +1978,12 @@ void drawUi(AppState& st, bool& wantQuit) {
                             canvasPos.y + canvasSize.y * 0.5f + st.pan.y - h * 0.5f);
             dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.srv)), p0,
                          ImVec2(p0.x + w, p0.y + h));
+            // 线框/名称叠加（近似；不影响渲染图与导出），画在高亮框之下
+            if (st.showWireframe || st.showNames || st.injectLua) {
+                OverlayStats overlayStats;
+                drawOverlayNode(st.skeleton, 0, st, dl, imgOrg, st.zoom, overlayStats);
+                drawDynamicLabels(st, dl, imgOrg, st.zoom, overlayStats.names);
+            }
             // 悬停/选中高亮（文档坐标 → 屏幕）
             auto outline = [&](const AppState::HitNode& n, ImU32 col, float thick) {
                 const ImVec2 a(imgOrg.x + n.l * st.zoom, imgOrg.y + n.t * st.zoom);
@@ -1985,6 +2124,8 @@ int main(int argc, char** argv) {
     bool devNoSprites = false;
     bool devNoText = false;
     bool devNoDynamicOverlay = false;
+    bool devWireframe = false;
+    bool devNames = false;
     std::string devDumpRgba;
     std::string devKey;
     int devFocus = -1;
@@ -2015,6 +2156,8 @@ int main(int argc, char** argv) {
         else if (a == "--no-sprites") devNoSprites = true;
         else if (a == "--no-text") devNoText = true;
         else if (a == "--no-dynamic-overlay") devNoDynamicOverlay = true;
+        else if (a == "--wireframe") devWireframe = true;
+        else if (a == "--names") devNames = true;
         else if (a == "--dump-rgba" && i + 1 < argc) devDumpRgba = argv[++i];
         else if (a == "--key" && i + 1 < argc) devKey = argv[++i];
         else if (a == "--focus" && i + 1 < argc) devFocus = std::atoi(argv[++i]);
@@ -2080,6 +2223,8 @@ int main(int argc, char** argv) {
     st.sprites = !devNoSprites;
     st.noText = devNoText;
     st.dynamicOverlay = !devNoDynamicOverlay;
+    st.showWireframe = devWireframe;
+    st.showNames = devNames;
     st.statePath = statePathOverride;
     st.disableState = devNoState;
     st.selStructure = devStructKw;
@@ -2115,6 +2260,16 @@ int main(int argc, char** argv) {
         std::printf("selftest ok=%d inproc=%d render=%dx%d children=%d dynamic=%d\n", ok ? 1 : 0,
                     st.hasImage ? 1 : 0, st.imgW, st.imgH, kids,
                     static_cast<int>(st.dynRows.size()));
+        if (devWireframe || devNames || devLua) {
+            // 叠加统计（不绘制）：与画布上真正画的是同一段判定逻辑
+            OverlayStats overlayStats;
+            drawOverlayNode(st.skeleton, 0, st, nullptr, ImVec2(0, 0), 1.0f, overlayStats);
+            int dynLabels = 0;
+            drawDynamicLabels(st, nullptr, ImVec2(0, 0), 1.0f, dynLabels);
+            std::printf("overlay wire=%d names_flag=%d outline=%d names=%d fills=%d dynlabels=%d\n",
+                        st.showWireframe ? 1 : 0, st.showNames ? 1 : 0, overlayStats.outline,
+                        overlayStats.names, overlayStats.fills, dynLabels);
+        }
         if (devPrintState) {
             std::printf("state prefab_root=%s last_prefab=%s index_path=%s\n",
                         st.prefabRoot.c_str(), st.pendingRestore.c_str(), st.indexPath.c_str());
