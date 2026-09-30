@@ -2330,6 +2330,14 @@ void openDirPicked(AppState& st) {
     saveGuiState(st);
 }
 
+// ---------------- 左列布局基准尺寸（96 DPI 下的物理像素；实际用时乘 g_uiScale）----------------
+// 这几个值原先是不随界面缩放的裸字面量：预留高度固定、而行高/字高随缩放一起变大，
+// 于是同一块预留区在高缩放档（4K 常见）能装的行数更少——实测日志区 uiScale 1 显示 4 行、
+// 1.5 与 2 只显示 3 行。统一乘 g_uiScale 后，各屏幕与各缩放档下的行数、占比都一致。
+constexpr float kFooterBaseH = 132.0f;      // 底部预留：选中节点信息行 + 分隔线 + 日志
+constexpr float kDynPanelBaseH = 160.0f;    // 动态 Widget 面板展开时的预留高度
+constexpr float kResultsMinBaseH = 60.0f;   // 结果列表最小高度
+
 void drawUi(AppState& st, bool& wantQuit) {
     // DPI 变化（拖到另一块屏）时，面板宽度按比例跟随，保持视觉比例不突变
     static float lastUiScale = 0.0f;
@@ -2463,7 +2471,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     pollRebuild(st);
     pollSliceExport(st);
 
-    const float footerH = 132.0f;
+    const float footerH = kFooterBaseH * g_uiScale;
     const float availH = ImGui::GetContentRegionAvail().y - footerH;
 
     if (std::getenv("LAYOUT_PROBE") != nullptr) {
@@ -2479,8 +2487,9 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::TextColored(ImColor(palette::kTextDim), "%s",
                        st.resultInfo.empty() ? "结果列表" : st.resultInfo.c_str());
     // 动态 Widget 面板只在有控件时显示（同原版 pack/pack_forget），预留其高度给结果表
-    const float dynPanelH = st.dynRows.empty() ? 0.0f : 160.0f;
-    const float resultsH = std::max(60.0f, ImGui::GetContentRegionAvail().y - dynPanelH);
+    const float dynPanelH = st.dynRows.empty() ? 0.0f : kDynPanelBaseH * g_uiScale;
+    const float resultsH =
+        std::max(kResultsMinBaseH * g_uiScale, ImGui::GetContentRegionAvail().y - dynPanelH);
     // 只画内部线（BordersInner）：保留表头下划线与行/列分隔线，不画表格自带的那圈外框
     if (ImGui::BeginTable("##results", 2,
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInner |
