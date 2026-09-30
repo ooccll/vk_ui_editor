@@ -2175,6 +2175,14 @@ void drawUi(AppState& st, bool& wantQuit) {
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoSavedSettings);
 
+    // 左右分屏：左列 =「路径/搜索/索引 + 目录列表 + 预览图 + 日志」一个整体块，
+    // 右列 = 节点树（贯通整个窗口高度）。节点树宽度由 st.rightW 控制，左列吃满剩余。
+    const ImVec2 full = ImGui::GetContentRegionAvail();
+    const float colH = full.y;
+    const float leftColW = std::max(260.0f * g_uiScale, full.x - st.rightW - 6.0f);
+    ImGui::BeginChild("##leftcol", ImVec2(leftColW, colH), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+
     // 顶部：路径 + 状态
     ImGui::TextColored(ImColor(palette::kTextStrong), "Prefab 路径");
     ImGui::SameLine();
@@ -2199,8 +2207,9 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (ImGui::Button("搜索")) runSearch(st);
     ImGui::SameLine();
     if (ImGui::Button("按当前找相似")) runFindSimilar(st);
-    // 结构 / 功能关键词（单选；对应原版的两个弹窗单选按钮，选中「无」即清空）
-    ImGui::SameLine();
+
+    // 第三行：结构 / 功能关键词（单选；对应原版的两个弹窗单选按钮，选中「无」即清空）+ 目录过滤
+    // （单独成行：左列宽 = 窗口宽 − 节点树宽，全塞进搜索行里尾部会被裁掉）
     ImGui::SetNextItemWidth(190.0f);
     const std::string structLabel = st.selStructure.empty() ? "结构：无" : "结构：" + st.selStructure;
     if (ImGui::BeginCombo("##structkw", structLabel.c_str())) {
@@ -2233,7 +2242,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::SameLine();
     ImGui::TextColored(ImColor(palette::kTextDim), "目录过滤（回车）");
 
-    // 第三行：索引路径 + 重建
+    // 第四行：索引路径 + 重建
     ImGui::TextColored(ImColor(palette::kTextDim), "索引");
     ImGui::SameLine();
     ImGui::TextColored(ImColor(palette::kTextFaint), "%s",
@@ -2254,10 +2263,9 @@ void drawUi(AppState& st, bool& wantQuit) {
     const float availH = ImGui::GetContentRegionAvail().y - footerH;
 
     if (std::getenv("LAYOUT_PROBE") != nullptr) {
-        const float contentW = ImGui::GetContentRegionAvail().x;
         std::fprintf(stderr,
-                     "[layout] 窗口内容宽=%.0f 左栏=%.0f 右栏(节点树)=%.0f 中间列=%.0f  (uiScale=%.2f)\n",
-                     contentW, st.leftW, st.rightW, contentW - st.leftW - st.rightW - 12.0f, g_uiScale);
+                     "[layout] 窗口内容宽=%.0f 左列=%.0f 节点树=%.0f 左列内预览列≈%.0f  (uiScale=%.2f)\n",
+                     full.x, leftColW, st.rightW, leftColW - st.leftW - 6.0f, g_uiScale);
     }
 
     // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列头 预制/描述）
@@ -2368,9 +2376,8 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     splitterBar("##splitL", &st.leftW, 160.0f, 700.0f, availH, +1.0f);
 
-    // 中：画布 + 工具条
-    ImGui::BeginChild("##canvascol", ImVec2(ImGui::GetContentRegionAvail().x - st.rightW, availH),
-                      ImGuiChildFlags_Borders);
+    // 中：画布 + 工具条（宽度 0 = 吃满左列剩余宽度；st.rightW 已在左列宽度里扣除）
+    ImGui::BeginChild("##canvascol", ImVec2(0, availH), ImGuiChildFlags_Borders);
     if (ImGui::Button("生成切图PNG")) startSliceExport(st);
     if (sliceExportState().running.load()) {
         ImGui::SameLine();
@@ -2640,32 +2647,10 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
     nodeContextMenu(st);      // 画布右键菜单（与节点树同一份）
     dynamicContextMenu(st);   // 画布右键命中动态控件时的菜单
-    ImGui::EndChild();
-    ImGui::EndChild();
+    ImGui::EndChild();   // ##canvas
+    ImGui::EndChild();   // ##canvascol
 
-    // 右：节点树（常驻面板；拖动右移即加宽）
-    splitterBar("##splitR", &st.rightW, 200.0f, 900.0f, availH, -1.0f);
-    ImGui::BeginChild("##tree", ImVec2(0, availH), ImGuiChildFlags_Borders);
-    if (ImGui::IsWindowFocused()) st.focusPanel = 3;
-    // 标题别写太长：默认字号放大 20% 后，小缩放档（面板 300px）里长标题会被截断
-    ImGui::TextColored(ImColor(palette::kTextDim), "节点树（圆点切换可见性）");
-    ImGui::Separator();
-    if (st.skeleton.is_object()) {
-        std::vector<int> rootPath{0};
-        std::vector<int> toggleRequest;
-        drawNode(st, st.skeleton, rootPath, true, toggleRequest);
-        if (!toggleRequest.empty()) {
-            toggleNodeVisibility(st, toggleRequest);
-            if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);   // 切换可见性后立即重渲染
-        }
-    } else {
-        ImGui::TextColored(ImColor(palette::kTextFaint), "（渲染后显示）");
-    }
-    st.scrollTreeToSelection = false;   // 滚动请求只在被消费的这一帧有效
-    nodeContextMenu(st);   // 节点树右键菜单
-    ImGui::EndChild();
-
-    // 底部：选中节点信息 + 操作 + 日志
+    // 底部：选中节点信息 + 操作 + 日志（属于左列整体块）
     ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_Borders);
     if (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
         const AppState::HitNode& n = st.hits[st.selHit];
@@ -2687,6 +2672,30 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (ImGui::Button("打开输出目录")) openOutputDir();
     ImGui::Separator();
     for (const std::string& line : st.log) ImGui::TextWrapped("%s", line.c_str());
+    ImGui::EndChild();   // ##log
+
+    ImGui::EndChild();   // ##leftcol（左列整体块到此结束）
+
+    // 右：节点树（常驻面板；贯通整个窗口高度，拖动分隔条调整宽度）
+    splitterBar("##splitR", &st.rightW, 200.0f, 900.0f, colH, -1.0f);
+    ImGui::BeginChild("##tree", ImVec2(0, 0), ImGuiChildFlags_Borders);   // 0 = 吃满剩余宽度(=st.rightW)
+    if (ImGui::IsWindowFocused()) st.focusPanel = 3;
+    // 标题别写太长：默认字号放大 20% 后，小缩放档（面板 300px）里长标题会被截断
+    ImGui::TextColored(ImColor(palette::kTextDim), "节点树（圆点切换可见性）");
+    ImGui::Separator();
+    if (st.skeleton.is_object()) {
+        std::vector<int> rootPath{0};
+        std::vector<int> toggleRequest;
+        drawNode(st, st.skeleton, rootPath, true, toggleRequest);
+        if (!toggleRequest.empty()) {
+            toggleNodeVisibility(st, toggleRequest);
+            if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);   // 切换可见性后立即重渲染
+        }
+    } else {
+        ImGui::TextColored(ImColor(palette::kTextFaint), "（渲染后显示）");
+    }
+    st.scrollTreeToSelection = false;   // 滚动请求只在被消费的这一帧有效
+    nodeContextMenu(st);   // 节点树右键菜单
     ImGui::EndChild();
 
     handleShortcuts(st);   // Ctrl+C / 上下键（焦点面板已在上面各子窗口记录）
