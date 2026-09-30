@@ -2346,7 +2346,14 @@ bool buildSearchIndexIncremental(const fs::path& prefabRoot, const fs::path& out
     bool havePrev = false;
     if (!outputPath.empty() && isBinaryIndex(outputPath)) {
         std::string oerr;
-        if (prev.open(outputPath, oerr) && prev.prefabRoot() == root.u8string()) havePrev = true;
+        if (prev.open(outputPath, oerr) && prev.prefabRoot() == root.u8string()) {
+            havePrev = true;
+        } else {
+            // 换根（或打开失败）时基线用不上，必须立刻解除映射再走全量重建：
+            // 全量重建会写回同一个 outputPath，而 Windows 不允许替换仍被映射的文件，
+            // 否则 MoveFileEx 会以「替换目标文件失败」告终。
+            prev.close();
+        }
     }
     if (!havePrev) {
         stats.incremental = false;

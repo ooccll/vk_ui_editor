@@ -189,9 +189,10 @@ bool writeFileBin(const fs::path& p, const std::string& data, std::string& err) 
     }
 #ifdef _WIN32
     if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD lastErr = GetLastError();   // 先取码再清理，否则会被 remove 覆盖
         std::error_code cleanupEc;
         fs::remove(tmp, cleanupEc);
-        err = "替换目标文件失败: " + p.u8string();
+        err = "替换目标文件失败: " + p.u8string() + "（Win32 错误 " + std::to_string(lastErr) + "）";
         return false;
     }
 #else
