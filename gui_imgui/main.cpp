@@ -1851,8 +1851,8 @@ float queryDpiScale(HWND hwnd) {
 // 渲染画布固定 1600x900（renderPrefab 的 po.canvasW/H），所以「预览区 = 画布大小」是个能精确对齐的
 // 目标。窗口尺寸不再是「基准尺寸×缩放」，而是「目标画布区 + 界面占用×缩放」——这样在任意 DPI/缩放档
 // 打开，画布区都 = 目标大小（屏幕放不下时由下面的工作区夹取收窄）。
-// 注：画布区取 1600x900 本身，适配窗口仍有 0.98 的留边系数，故预览实际显示为 0.98 倍；要让它
-// 正好 1:1，把这两个值放大到 1600/0.98=1634、900/0.98=920 即可（回退一步即得）。
+// 注：适配窗口不再留边距（原先是 min(...)×0.98），画布区 = 渲染画布 1600x900 时缩放正好 1.00，
+// 预览按原始像素铺满画布区。
 // kStageOverhead* 是 96 DPI 下「窗口客户区 → 画布区」除窗框外的占用合计（实测校准）：
 //   宽度 = 左右面板各 300 + 两侧内边距/分隔条/间距；高度 = 顶部两行 + 画布列工具条 + 底部预留。
 // 改了面板宽度、kFooterBaseH 或顶部行数后需要重新校准这两个值。
@@ -2724,9 +2724,11 @@ void drawUi(AppState& st, bool& wantQuit) {
             }
         }
         if (st.fitPending && st.hasImage) {
+            // 适配窗口：直接按 min(画布/图) 铺满，不再留 2% 边距——画布区正好等于渲染画布
+            // （1600x900）时缩放即为 1.00，预览按原始像素显示、四周不留白。
             const float s = std::min(canvasSize.x / static_cast<float>(st.imgW),
                                      canvasSize.y / static_cast<float>(st.imgH));
-            st.zoom = std::max(0.05f, std::min(4.0f, s * 0.98f));
+            st.zoom = std::max(0.05f, std::min(4.0f, s));
             st.pan = ImVec2(0, 0);
             st.fitPending = false;
         }

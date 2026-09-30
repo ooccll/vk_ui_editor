@@ -39,7 +39,7 @@ build.cmd          :: 实际执行 tools\build_gui_imgui.sh
 | 界面缩放 | `基准 = 显示器 DPI / 96`（`ImGui_ImplWin32_GetDpiScaleForHwnd`），可用 `--ui-scale <f>` 强制；**用户可在其上用 `Ctrl`+`+` / `Ctrl`+`-` 微调（`Ctrl`+`0` 复位）** |
 | 字体 | `style.FontScaleMain = 最终缩放`（1.92 起取代 `io.FontGlobalScale`；字形按最终尺寸**按需重光栅**，改倍数即时生效，无需重建图集）。**图集基准字号 19.2px**（= 原 16px 的 1.2 倍，见下「默认字号」），实际字号 = 19.2 × 缩放，实测 19 / 29 / 38 px（scale 1 / 1.5 / 2） |
 | 控件尺寸 | `style.ScaleAllSizes(缩放)`（内边距/滚动条/行高等一并放大） |
-| 窗口 | 尺寸 = **目标画布区 `kPreviewCanvasW/H`(1600×900) + 界面占用 `kStageOverheadW/H`(648×203)×缩放 + 窗框**，即默认打开时让**预览画布区 = 渲染画布 1600×900**（`--ui-scale 1` 下画布区正好 1600×900；「适配窗口」本身还有 0.98 留边系数，故预览显示为 0.98 倍）；**启动时窗口放在主显示器工作区正中**；**缩放改变时同步调整**（最大化/最小化时不动它）；若超出显示器工作区则夹到工作区内（此时画布区会小于 1600×900） |
+| 窗口 | 尺寸 = **目标画布区 `kPreviewCanvasW/H`(1600×900) + 界面占用 `kStageOverheadW/H`(648×203)×缩放 + 窗框**，即默认打开时让**预览画布区 = 渲染画布 1600×900**（`--ui-scale 1` 下画布区正好 1600×900，适配缩放即为 1.00，预览按原始像素铺满画布区、四周不留白）；**启动时窗口放在主显示器工作区正中**；**缩放改变时同步调整**（最大化/最小化时不动它）；若超出显示器工作区则夹到工作区内（此时画布区会小于 1600×900） |
 | 后备缓冲 | 按**客户区**取尺寸（= 上面的窗口尺寸减去窗框；`--ui-scale 1` 下窗口 2270×1159 → 出图 **2248×1103**）。启动时即按客户区创建，所以首帧与「改过窗口尺寸之后」的可视区域一致 |
 | 面板宽度 | 初始按 scale 给出；**拖到另一块不同 DPI 的屏时**由 `WM_DPICHANGED` 重算基准缩放并按比例跟随（用户微调倍数保留） |
 | 左列布局基准 | 底部预留高度 `kFooterBaseH`(82)、动态 Widget 面板预留 `kDynPanelBaseH`(160)、结果列表最小高度 `kResultsMinBaseH`(60) 都是**96 DPI 基准值，用时乘 `g_uiScale`**（原先是不缩放的裸字面量，导致高缩放档下同一块预留区装的行数更少：日志区在 uiScale 1 显示 4 行、1.5 与 2 只显示 3 行）。日志区现固定显示**约 3 行**（82 ≈ 原 132 减两个行距；三档实测均为 3 行） |
@@ -331,7 +331,7 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 | `--hover-move <x,y>` | 配合 `--hover <x,y>`：倒数第二帧悬停在画面内、最后一帧把鼠标移到该点，用于核对「鼠标离开预览图后悬停态被清空」（报告里会打印 `move=`） |
 | `--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay` | 预置预览开关（与 CLI `render` 同名选项对应，供逐字节对拍）。注意「显示背景图」本版**默认已开**，故 `--background` 现在与默认同图；要对拍 CLI 的不带 `--background` 口径，用 `--preview-state '{"show_background":false}'`。`--no-dynamic-overlay` 仍用于复现 `--lua --no-dynamic-overlay` 这一（界面已不再单独暴露的）组合 |
 | `--wireframe` / `--names` | 预置「显示线框」「显示节点名」叠加；配合 `--selftest` 会打印 `overlay` 统计（outline/names/fills）供对拍 |
-| `--ui-scale <f>` | 强制界面缩放（默认按显示器 DPI 自动）；`--ui-scale 1` 可固定出图客户区为 2248×1103、画布区 1600×900（预览 0.98 倍），便于复现文档中的历史数值 |
+| `--ui-scale <f>` | 强制界面缩放（默认按显示器 DPI 自动）；`--ui-scale 1` 可固定出图客户区为 2248×1103、画布区 1600×900（预览 1:1），便于复现文档中的历史数值 |
 | `--state-file <path>` | 改用指定的 GUI 状态文件（默认 exe 同级 `gui_state.json`）；给了它就各模式都会读状态 |
 | `--no-state` | 完全不读/不写 GUI 状态（新开的子实例会带上，避免覆盖父窗口状态） |
 | `--preview-state <json>` | 继承预览选项（键名同原版 `_current_preview_state`：`sprites`/`show_background`/`show_text`/`wireframe`/`names`/`lua`/`hide_dynamic_border`/`cocos_canvas`/`scale`）；显式开关参数会覆盖它 |
