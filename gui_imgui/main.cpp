@@ -243,9 +243,12 @@ struct AppState {
     // 预览渲染开关（对应原版 chk_* 与 _current_render_options）
     bool injectLua = false;     // chk_lua（Lua 动态Widget）
     bool noText = false;        // !chk_show_text（显示文字）
-    bool showBackground = false;// chk_show_background（显示背景图）
+    bool showBackground = true; // chk_show_background（显示背景图）；本版默认开（用户要求）
     bool sprites = true;        // chk_sprites（渲染精灵）
     bool dynamicOverlay = true; // !chk_hide_dynamic_border（动态控件填充/边框）
+    // 界面上「动态控件填充/边框」已并入「Lua 动态Widget」一个开关（勾选即同时打开两者）。
+    // 仍保留独立字段与 CLI 开关：一是 `--lua` / `--no-dynamic-overlay` 的逐字节对拍要用，
+    // 二是没有注入 Lua 时 dynamicOverlay 本就是空转（动态控件几何为空）。
     // chk_cocos_canvas（界面标签「根节点坐标生效」）：是否把根节点自身 x/y 计入摆放。
     // 勾选=采用（与 CLI render / Cocos 口径一致）；不勾=根节点坐标视为 (0,0)，内容居中。
     // 注意：要完全等于 Cocos 位置还需同时关掉下面的 centerByBounds（GUI 默认开）。
@@ -2426,9 +2429,12 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::SameLine();
     ImGui::TextColored(ImColor(palette::kTextFaint), "|");
     ImGui::SameLine();
-    optCheckbox("Lua 动态Widget", &st.injectLua);
-    ImGui::SameLine();
-    optCheckbox("动态控件填充/边框", &st.dynamicOverlay);
+    // 「Lua 动态Widget」一个开关同时管两件事：注入动态子控件 + 画它们的填充/边框
+    // （原独立的「动态控件填充/边框」已并入此开关，用户要求）
+    if (ImGui::Checkbox("Lua 动态Widget", &st.injectLua)) {
+        st.dynamicOverlay = st.injectLua;
+        if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+    }
     ImGui::SameLine();
     optCheckbox("根节点坐标生效", &st.cocosCanvas);
     if (ImGui::IsItemHovered())

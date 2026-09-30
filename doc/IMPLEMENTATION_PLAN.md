@@ -1024,3 +1024,30 @@ python tests/engine_baseline.py ^
   `gui_overlay_stats_parity`（9 用例）仍 0 失败。
 - 文档：`gui_imgui/README.md`（新增「节点树横向滚动」「不滚动的容器」两条 + `--shift-wheel` 参数行）、
   `doc/STAGE4_gui_imgui.md`（能力表两条）已同步。
+
+### 11.38 阶段 4：「显示背景图」默认改开；「动态控件填充/边框」并入「Lua 动态Widget」（2026-09-30）
+
+用户要求两条：① 「显示背景图」改为默认勾上；② 把「Lua 动态Widget」与「动态控件填充/边框」
+合并成一个选项「Lua 动态Widget」。
+
+- 改动（`gui_imgui/main.cpp`）：
+  - `AppState::showBackground` 默认 `false` → `true`；
+  - 预览工具条的两个复选框合成一个：`Checkbox("Lua 动态Widget", &st.injectLua)`，勾选变化时
+    `st.dynamicOverlay = st.injectLua` 并即时重渲染。「动态控件填充/边框」不再单列。
+  - `dynamicOverlay` 字段与 `--lua` / `--no-dynamic-overlay` 两个脚本化开关**保留**：
+    前者要用于 CLI 逐字节对拍，且没有 Lua 注入时 `dynamicOverlay` 本就是空转
+    （动态控件几何为空），所以「合并」不会造成渲染口径漂移。
+  - 未动 `applyPreviewState` / `buildPreviewStateJson`：父实例现在写出的 `lua` 与
+    `hide_dynamic_border` 天然一致，子实例继承后仍然一致。
+- 验证（`--selftest --no-state --ui-scale 1 --dump-rgba`，`Bag/PanelBag.prefab`）：
+  - GUI 默认 = `6f672837d8384a96a85061a0dde11673`，与 **CLI `render --background`** 相同；
+  - GUI `--background` 同图（该开关现在与默认重复）；
+  - GUI `--preview-state '{"show_background":false}'` = `7162df54b9a8ea58bbc5ba9f7dd6abdf`
+    = CLI 默认（背景关），即旧文档里的「默认」那一侧。
+  - `Achievement/PanelAchievementContent.prefab`：GUI `--lua` = `99c2d794…`、
+    GUI `--lua --no-dynamic-overlay` = `dc5261e3…`，与 CLI `render --lua [--background]
+    [--no-dynamic-overlay]` 逐字节相同；两个 md5 与合并前一致（实测该 prefab 有无背景图同图）。
+- 截图核对：工具条上「显示背景图」默认已勾，只剩一个「Lua 动态Widget」，「动态控件填充/边框」
+  已消失。
+- 文档：`gui_imgui/README.md`（预览选项表 + 默认值段 + 「关于 Lua 动态Widget」+ `--background`
+  参数行 + 对拍示例 + 差异段）、`doc/STAGE4_gui_imgui.md`（能力表 + 差异第 2 条 + 4.1 对拍表）已同步。

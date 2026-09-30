@@ -35,7 +35,7 @@
 | 切图导出 | 「生成切图PNG」后台线程 → `exportPrefabSlices` → `out/slice/<prefab>_png/` |
 | 节点右键菜单 | 复制节点到 Cocos 桥接（+复制名）/ 复制节点名 / 导出png / 9 宫拉伸导出 / 打开切图目录 |
 | 导出与保存 | 保存整图 `out/`、导出节点 PNG `out/node_png/`、打开输出目录 |
-| 预览开关 | 显示文字 / 显示背景图 / 渲染精灵 / 动态控件填充边框 / 根节点坐标生效 / 显示线框 / 显示节点名 / 选中即渲染（前者改变即重渲染；线框与名称是画布叠加、即时生效） |
+| 预览开关 | 显示文字 / 显示背景图 / 渲染精灵 / Lua 动态Widget（**已并入**「动态控件填充/边框」，勾上即同时注入 Lua 并画填充/边框）/ 根节点坐标生效 / 显示线框 / 显示节点名 / 选中即渲染（前者改变即重渲染；线框与名称是画布叠加、即时生效） |
 | 快捷键 | `Ctrl+C`（按焦点面板分派：节点名 / 动态控件名 / 结果文件名去扩展名）、`↑`/`↓` 移动结果选择、`Ctrl`+`+`/`Ctrl`+`-` **整体缩放界面**（字号+控件尺寸+窗口，×1.1 步进）、`Ctrl`+`0` 复位到 DPI 基准 |
 | 状态持久化 | `gui_state.json`（exe 同级）：`prefab_root` / 上次打开的 prefab / 索引路径；启动恢复 |
 | 分隔条 | 左列内部的「结果列表｜画布」一条、左列与右列节点树之间一条，均可拖动（原版用 `ttk.Panedwindow`） |
@@ -45,10 +45,14 @@
 1. **节点树常驻**：原版把「界面层级」放独立窗口、由勾选框控制；本版为主界面**右侧独立一列**的
    常驻面板（贯通整个窗口高度；左侧的工具栏/结果列表/画布/日志是一个整体块），
    因此没有该勾选框，命中测试/选中始终可用。
-2. **默认值差异**：`显示背景图` 本版默认**关**（内核 `RenderOptions::showBackground` 默认，
-   避免与 CLI 对拍口径漂移；原版默认开）；`根节点坐标生效` 本版默认**也关**（原版关；
+2. **默认值差异**：`显示背景图` 本版默认**开**（用户要求，与原版一致）——
+   因此**开箱即渲染的图等于 CLI `render --background`**，要与 CLI 默认（背景关）逐字节对拍需加
+   `--preview-state '{"show_background":false}'`；`根节点坐标生效` 本版默认**关**（与原版一致；
    要看 CLI `render`（`cocosCanvas=true`）的效果时显式勾上或用
    `--preview-state '{"cocos_canvas":true}'`；根节点坐标为 (0,0) 的 prefab 两种口径结果相同）。
+2b. **「动态控件填充/边框」已并入「Lua 动态Widget」**（用户要求）：界面只留一个开关，勾上即
+   `injectLua` 与 `dynamicOverlay` 同时开。底层两字段仍分开保留，`--lua` / `--no-dynamic-overlay`
+   脚本化开关照旧可用（无 Lua 注入时 `dynamicOverlay` 为空转），供与 CLI 逐字节对拍。
 3. **动态 Widget 的「打开」**：与 Python 工具同语义——**新运行一个本工具实例**打开该动态控件
    （`--open <控件> --prefab-root <根> --no-state --preview-state <继承的预览选项>`）；
    子实例不读写 `gui_state.json`，避免覆盖父窗口状态。
@@ -100,14 +104,20 @@ prefab_preview_c++.exe render Bag/PanelBag.prefab --out tests/out/rN.png
 
 | 组合 | md5 |
 |---|---|
-| 默认（`Bag/PanelBag.prefab`） | `7162df54b9a8ea58bbc5ba9f7dd6abdf` |
-| `--background` | `6f672837d8384a96a85061a0dde11673` |
+| GUI 默认（`Bag/PanelBag.prefab`）＝ CLI `--background` | `6f672837d8384a96a85061a0dde11673` |
+| CLI 默认＝GUI `--preview-state '{"show_background":false}'` | `7162df54b9a8ea58bbc5ba9f7dd6abdf` |
+| GUI `--background` | `6f672837d8384a96a85061a0dde11673`（与 GUI 默认同图） |
 | `--no-sprites` | `85532a68576af12e5eea449e638d010f` |
 | `--no-text` | `a8abb71bedabcd721e41e75986ee500b` |
 | `--lua`（`Achievement/PanelAchievementContent.prefab`） | `99c2d794e7439670fcdd81f7972bc2aa` |
 | `--lua --no-dynamic-overlay` | `dc5261e3745d9a7bb11bd0e6705ad3d0` |
 
 同一 prefab 下开关不同则 md5 不同 ⇒ 各开关确实生效（非空转）。
+
+**「显示背景图」默认改为开（2026-09-30）后，GUI 的开箱口径 = CLI `render --background`**；
+上一版表格里的「默认 = `7162df54…`」现在对应 CLI 默认（背景关）那一侧，需在 GUI 侧用
+`--preview-state '{"show_background":false}'` 复现。两个 Lua 组合的 md5 未变——该 prefab
+有无背景图同图（已实测 `--lua` 与 `--lua --background` 同为 `99c2d794…`）。
 
 ### 4.2 检索与过滤对拍
 

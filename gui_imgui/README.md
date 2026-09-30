@@ -169,23 +169,24 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 - 左列底部：选中节点信息（名称/kind/type/包围盒）+「复制名称」「导出节点PNG」「保存PNG」
   「打开输出目录」；右侧为日志（**只占左列宽度**，不铺到节点树下方）
 - 工具条：**生成切图PNG**（Ctrl+滚轮缩放，新图加载时自动适配窗口）；预览选项两行：
-  **显示文字 / 显示背景图 / 渲染精灵 / Lua 动态Widget / 动态控件填充边框 / 根节点坐标生效 /
-  选中即渲染**（任一改变**立即重渲染**，与原版勾选框一致）
+  **显示文字 / 显示背景图 / 渲染精灵 / Lua 动态Widget / 根节点坐标生效 / 选中即渲染**
+  （任一改变**立即重渲染**，与原版勾选框一致）
 - 预览选项对应原版 `chk_*` 与 `_current_render_options`：
 
   | 界面标签 | 内核字段 | 本版默认 | 原版默认 |
   |---|---|---|---|
   | 显示文字 | `RenderOptions.showText` | 开 | 开 |
-  | 显示背景图 | `RenderOptions.showBackground` | 关 | **开** |
+  | 显示背景图 | `RenderOptions.showBackground` | **开** | **开** |
   | 渲染精灵 | `RenderOptions.sprites` | 开 | 开 |
-  | Lua 动态Widget | `RenderOptions.lua` + 注入 | 关 | 关 |
-  | 动态控件填充/边框 | `RenderOptions.dynamicOverlay` | 开 | 开（未暴露） |
+  | Lua 动态Widget | `RenderOptions.lua` + 注入，并同时控制 `RenderOptions.dynamicOverlay`（填充/边框） | 关 | 关 |
   | 根节点坐标生效 | `PipelineOptions.cocosCanvas` | **关** | 关 |
   | 显示线框 | 画布叠加（**近似**，见下） | 关 | 关 |
   | 显示节点名 | 画布叠加（**近似**，见下） | 关 | 关 |
 
-  两处默认值：「显示背景图」本版默认关（与内核 `RenderOptions::showBackground` 的默认一致，
-  避免预览与 CLI 对拍口径漂移）；「根节点坐标生效」本版默认**不勾**（用户要求，与原版一致）——
+  两处默认值：「显示背景图」本版默认**开**（用户要求，与原版一致）——因此**开箱即渲染的图等于
+  CLI `render --background`**；要与 CLI 不带 `--background` 的默认逐字节对拍，请加
+  `--preview-state '{"show_background":false}'`（脚本化开关本身没有 `--no-background`）。
+  「根节点坐标生效」本版默认**不勾**（用户要求，与原版一致）——
   要看与 CLI `render`（`PipelineOptions.cocosCanvas=true`）逐字节一致的效果时把它勾上，
   或用 `--preview-state '{"cocos_canvas":true}'` 启动。
   **该开关只影响布局里的根节点摆放**（对应 `PipelineOptions.cocosCanvas`，界面标签已从
@@ -199,7 +200,11 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   仍缺的只有 `chk_auto_zoom_small_widgets`（小控件自动缩放，本版用「加载时自动适配 + 滚轮缩放」替代）。
 
 **关于「Lua 动态Widget」**：勾选后按 `布局 → 注入动态子控件 → 渲染` 的顺序执行（与 CLI
-`render --lua` / `dynamic` 一致）。渲染结果与 CLI 逐字节一致的前提是**根节点摆放口径相同**：
+`render --lua` / `dynamic` 一致）。**原独立的「动态控件填充/边框」复选框已并入本开关**
+（用户要求）：勾上即同时 `injectLua=true` 与 `dynamicOverlay=true`，取消则两者都关。
+底层两个字段仍分开保留——`--lua` / `--no-dynamic-overlay` 两个脚本化开关照旧可用
+（没有注入 Lua 时 `dynamicOverlay` 本就是空转），供与 CLI 做逐字节对拍。
+渲染结果与 CLI 逐字节一致的前提是**根节点摆放口径相同**：
 GUI 现在默认**不勾**「根节点坐标生效」，所以对拍时要显式勾上（或
 `--preview-state '{"cocos_canvas":true}'`）——根节点坐标为 (0,0) 的 prefab 两种口径本来就一样，
 不勾也对得上（见下方对拍示例）。
@@ -279,7 +284,7 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 | `--hover-batch <x1,y1;x2,y2;...>` | 批量：按当前视图把每个屏幕点换算成文档坐标，用与界面相同的规则算出**默认悬停项**并逐点打印（供 `tests/gui_hover_pick_parity.py` 对拍） |
 | `--shift-wheel <n>` | （配合 `--shot`，需与 `--hover`/`--click` 同给，用来指定鼠标停在哪）先按 `Shift` 滚 `n` 帧（= 鼠标所在窗口的横向滚动），再松开 `Shift`，最后两帧才按 `--hover/--click` 的口径操作——用来脚本化复现「横向滚动后点击」（节点树那条 bug 的回归用例）。结束后 `mouse` 那行会多打印 `treeScrollX` / `treeScrollMaxX` |
 | `--hover-move <x,y>` | 配合 `--hover <x,y>`：倒数第二帧悬停在画面内、最后一帧把鼠标移到该点，用于核对「鼠标离开预览图后悬停态被清空」（报告里会打印 `move=`） |
-| `--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay` | 预置预览开关（与 CLI `render` 同名选项对应，供逐字节对拍） |
+| `--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay` | 预置预览开关（与 CLI `render` 同名选项对应，供逐字节对拍）。注意「显示背景图」本版**默认已开**，故 `--background` 现在与默认同图；要对拍 CLI 的不带 `--background` 口径，用 `--preview-state '{"show_background":false}'`。`--no-dynamic-overlay` 仍用于复现 `--lua --no-dynamic-overlay` 这一（界面已不再单独暴露的）组合 |
 | `--wireframe` / `--names` | 预置「显示线框」「显示节点名」叠加；配合 `--selftest` 会打印 `overlay` 统计（outline/names/fills）供对拍 |
 | `--ui-scale <f>` | 强制界面缩放（默认按显示器 DPI 自动）；`--ui-scale 1` 可固定窗口为 1500×950，便于复现文档中的历史数值 |
 | `--state-file <path>` | 改用指定的 GUI 状态文件（默认 exe 同级 `gui_state.json`）；给了它就各模式都会读状态 |
@@ -312,10 +317,12 @@ build\prefab_gui_imgui.exe --selftest "G:/.../Bag/PanelBag.prefab" --export-node
 :: → 节点 PNG 导出 ... （文件数 21，模式 raw）；已复制节点到Cocos桥接 ...
 
 :: Lua 动态：动态控件数 + 渲染逐字节对拍（GUI 用 freetype，故 CLI 也指定同后端）
+::   注意 GUI「显示背景图」默认已开，CLI 侧要对齐就加 --background；
+::   该 prefab 有无背景图同图，所以这里加不加 --background 的 md5 是一样的
 build\prefab_gui_imgui.exe --selftest "G:/.../Achievement/PanelAchievementContent.prefab" --lua --dump-rgba gui.rgba
 :: → selftest ok=1 ... dynamic=13
-prefab_preview_c++.exe render "G:/.../Achievement/PanelAchievementContent.prefab" --lua --text-backend freetype --out cli.png --dump-rgba cli.rgba
-:: → 两个 .rgba 的 md5 相同
+prefab_preview_c++.exe render "G:/.../Achievement/PanelAchievementContent.prefab" --lua --background --text-backend freetype --out cli.png --dump-rgba cli.rgba
+:: → 两个 .rgba 的 md5 相同（99c2d794…）
 
 :: 用探针验证「新开一个本工具实例打开动态控件」（子实例写文件后即退出）
 build\prefab_gui_imgui.exe --selftest "G:/.../Achievement/PanelAchievementContent.prefab" --lua --launch-dyn 0 --spawn-probe C:/tmp/child_probe.json
@@ -347,16 +354,18 @@ build\prefab_gui_imgui.exe --shot k.png --shot-frames 10 --ui-scale 1 --key "ctr
 - **分隔条**：原版用 `ttk.Panedwindow`；本版用可拖动分隔条调宽度。
 - **动态 Widget 的「打开」**：与 Python 工具同语义——新运行一个本工具实例打开该动态控件
   （命令行为 `--open <控件> --prefab-root <根> --no-state --preview-state <继承的选项>`）。
-- **预览开关的默认值**：见上方表格（「显示背景图」与「根节点坐标生效」本版都默认关，
-  与原版一致；与内核/CLI 对拍时显式把「根节点坐标生效」勾上，或用
-  `--preview-state '{"cocos_canvas":true}'`）。
+- **预览开关的默认值**：见上方表格（「显示背景图」本版默认**开**，故开箱口径 = CLI
+  `render --background`；「根节点坐标生效」本版默认关，与原版一致。与 CLI 默认对拍时显式把
+  「根节点坐标生效」勾上或用 `--preview-state '{"cocos_canvas":true}'`，并视需要回退背景图）。
+  「动态控件填充/边框」已按用户要求并入「Lua 动态Widget」一个开关。
 - **线框 / 名称是画布叠加（近似）**：原版把这两者画进渲染图内；本版用 `ImDrawList` 叠在画布上，
   字体/抗锯齿不同、**不做逐像素等价声称**，且**不影响保存/导出**（导出走内核切片管线，
   根本不接收这两个开关）。判定条件照搬 `renderer.py`，选取逻辑有独立对拍
   （`tests/gui_overlay_stats_parity.py`，9 用例 0 失败）。
 - 仍未做的开关：`chk_auto_zoom_small_widgets` 与 `scale_var`（缩放，本版用 Ctrl+滚轮与
-  加载时自动适配窗口替代）。`chk_sprites` / `chk_hide_dynamic_border` 本版已分别暴露为
-  「渲染精灵」「动态控件填充/边框」。
+  加载时自动适配窗口替代）。`chk_sprites` 本版已暴露为「渲染精灵」；`chk_hide_dynamic_border`
+  也已支持，但按用户要求**并入「Lua 动态Widget」一个开关**（勾上=同时注入 Lua 并画填充/边框），
+  界面不再单列；脚本化验证仍可用 `--no-dynamic-overlay` 单独关掉它。
 
 ## 状态
 
