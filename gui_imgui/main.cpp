@@ -1810,17 +1810,17 @@ void applyStyle() {
 
 // ---------------- 界面缩放（DPI）----------------
 // 4K 屏上如果只声明 DPI 感知而不做适配，字会小到看不清：本程序原先字体固定 16px、
-// 控件尺寸固定像素、窗口固定 1680x880。
+// 控件尺寸固定像素、窗口固定 1500x950。
 // 现在按显示器 DPI 统一缩放：
 //   * 字体：`style.FontScaleMain`（1.92 起取代 io.FontGlobalScale；字形按最终尺寸**按需重光栅**，
 //     无需重建图集，改倍数即时生效）
 //   * 控件尺寸/内边距/滚动条等：`style.ScaleAllSizes(scale)`
-//   * 窗口：按 `1680*scale x 880*scale` 创建（物理像素，与 D3D11 后备缓冲 1:1）
+//   * 窗口：按 `1500*scale x 950*scale` 创建（物理像素，与 D3D11 后备缓冲 1:1）
 //   * 面板宽度：随 scale 初始化，DPI 变化时按比例跟随
 // 可用 `--ui-scale <f>` 强制指定（测试/出图用来固定尺寸）。
 //
 // 最终缩放 = 基准（DPI/--ui-scale）× 用户微调（Ctrl+`+` / Ctrl+`-`，Ctrl+`0` 复位）：
-// 窗口按最终缩放同步调整（口径同启动时的 `1680*scale x 880*scale`，并夹到显示器工作区；
+// 窗口按最终缩放同步调整（口径同启动时的 `1500*scale x 950*scale`，并夹到显示器工作区；
 // 窗口已最大化/最小化时不动它），否则内容放大后顶部工具条会被窗口挤掉；
 // 拖到另一块屏时 `WM_DPICHANGED` 只换基准，用户的倍数得以保留。
 // （基准**字号**见上面 kBaseFontPx：比原 16px 大 20%，且不参与界面缩放。）
@@ -1839,11 +1839,11 @@ float queryDpiScale(HWND hwnd) {
     return (s > 0.01f && s < 8.0f) ? s : 1.0f;
 }
 
-// 窗口尺寸 = 1680*scale x 880*scale（物理像素），超出显示器工作区就夹到工作区内
+// 窗口尺寸 = 1500*scale x 950*scale（物理像素），超出显示器工作区就夹到工作区内
 // （缩放比不变，只是窗口小一点——4K 屏 300% 下必然如此）
 void windowSizeForScale(float scale, int& w, int& h) {
-    w = static_cast<int>(1680 * scale + 0.5f);
-    h = static_cast<int>(880 * scale + 0.5f);
+    w = static_cast<int>(1500 * scale + 0.5f);
+    h = static_cast<int>(950 * scale + 0.5f);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     if (GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
@@ -3108,7 +3108,7 @@ int main(int argc, char** argv) {
     wc.lpszClassName = L"prefab_gui_imgui";
     RegisterClassExW(&wc);
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Prefab预览",
-                                WS_OVERLAPPEDWINDOW, 60, 40, 1680, 880, nullptr, nullptr,
+                                WS_OVERLAPPEDWINDOW, 60, 40, 1500, 950, nullptr, nullptr,
                                 wc.hInstance, nullptr);
     if (hwnd == nullptr) return 1;
     // 按显示器 DPI 放大窗口（物理像素），否则 4K 屏上窗口与字都会显得很小
@@ -3116,7 +3116,7 @@ int main(int argc, char** argv) {
     g_hwnd = hwnd;
     int winW = 0, winH = 0;
     windowSizeForScale(uiScale, winW, winH);
-    if (winW != 1680 || winH != 880) {
+    if (winW != 1500 || winH != 950) {
         SetWindowPos(hwnd, nullptr, 60, 40, winW, winH, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     if (!initD3D(hwnd, winW, winH)) return 1;
