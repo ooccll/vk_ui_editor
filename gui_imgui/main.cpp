@@ -2333,6 +2333,8 @@ void drawUi(AppState& st, bool& wantQuit) {
     // 顶部一行：Prefab目录 [输入框] 「打开目录」（选择目录 → 载入列表 + 重建索引）
     ImGui::TextColored(ImColor(palette::kTextStrong), "Prefab目录");
     ImGui::SameLine();
+    // 记下本行输入框左边界，供下一行的搜索框显式对齐（内容坐标）
+    const float fieldX = ImGui::GetCursorPosX();
     ImGui::SetNextItemWidth(-160.0f);
     if (ImGui::InputText("##root", st.rootBuf, sizeof(st.rootBuf),
                          ImGuiInputTextFlags_EnterReturnsTrue)) {
@@ -2342,10 +2344,21 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
     ImGui::SameLine();
     if (ImGui::Button("打开目录", ImVec2(140, 0))) openDirPicked(st);
+    // 「打开目录」右边界（内容坐标）：下一行最后一个按钮要对齐到这里
+    const float rowRightX = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
 
     // 第二行：搜索（关键词回车即搜；先精灵名后文本，同原版分派）
-    // 结构 / 功能关键词（单选；对应原版的两个弹窗单选按钮，选中「无」即清空）排在「搜索」左侧
-    ImGui::SetNextItemWidth(320.0f);
+    // 标签占位 + 显式把光标挪到上一行输入框的左边界，两行的输入框因此左对齐
+    ImGui::TextColored(ImColor(palette::kTextStrong), "搜索");
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(fieldX);
+    // 本行右侧四个控件（结构 / 功能 / 搜索 / 按当前找相似）连同它们之间的间隙一起占宽，
+    // 剩下的都给输入框——于是「按当前找相似」的右边界正好落在「打开目录」的右边界上。
+    const float simBtnW = ImGui::CalcTextSize("按当前找相似").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float searchBtnW = simBtnW;   // 「搜索」与「按当前找相似」等宽
+    const float rightBlockW =
+        190.0f + 190.0f + searchBtnW + simBtnW + ImGui::GetStyle().ItemSpacing.x * 4.0f;
+    ImGui::SetNextItemWidth(std::max(140.0f, rowRightX - fieldX - rightBlockW));
     if (ImGui::InputText("##q", st.searchBuf, sizeof(st.searchBuf),
                          ImGuiInputTextFlags_EnterReturnsTrue)) {
         runSearch(st);
@@ -2375,8 +2388,6 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::EndCombo();
     }
     ImGui::SameLine();
-    // 「搜索」按「按当前找相似」的文字宽度定宽，两个按钮等宽对齐
-    const float searchBtnW = ImGui::CalcTextSize("按当前找相似").x + ImGui::GetStyle().FramePadding.x * 2.0f;
     // 「搜索」是这一行的主要动作，用强调色（同表头选中色）与右侧灰色按钮区分开
     // 注意直接传 ImU32：ImColor 同时可转 ImU32/ImVec4，会让 PushStyleColor 的两个重载歧义
     ImGui::PushStyleColor(ImGuiCol_Button, palette::kAccent);
