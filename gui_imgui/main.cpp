@@ -403,6 +403,26 @@ void selectByPath(AppState& st, const std::vector<int>& path) {
     }
 }
 
+// 画布左键点空白：取消选中（节点 + 动态控件，否则会留下「节点已取消、控件还亮着」的半截状态）
+void clearSelection(AppState& st) {
+    if (st.selHit < 0 && st.selPath.empty() && st.selDyn < 0) return;   // 本来就没选中
+    st.selHit = -1;
+    st.selPath.clear();
+    st.selDyn = -1;
+    st.status = "已取消选中";
+}
+
+// 画布「空白」判定（只给画布交互用，不动 collectHitsAt 的命中规则）：
+//   无候选，或候选只有根节点、且根节点自身没有可渲染内容（priority < 3）。
+// 根节点的包围盒≈整张设计图，点它肉眼上就是「没点到东西」，所以按空白处理——
+// 悬停不画「点击后将被选中」的虚线框，左键改为取消选中。根节点仍可在节点树里点选。
+bool isBlankCanvasHit(const AppState& st) {
+    if (st.hoverCands.empty()) return true;
+    if (st.hoverCands.size() != 1) return false;
+    const AppState::HitNode& n = st.hits[st.hoverCands[0]];
+    return n.path.size() == 1 && n.path[0] == 0 && n.priority < 3;
+}
+
 // 取某路径的祖先链（根→自身）上的 (idx, active)
 std::vector<std::pair<int, bool>> ancestorChain(const AppState& st, const std::vector<int>& path) {
     std::vector<std::pair<int, bool>> chain;
@@ -2534,6 +2554,11 @@ void drawUi(AppState& st, bool& wantQuit) {
             } else {
                 st.hoverCands.clear();
             }
+            // 「只命中根节点且它没有可渲染内容」按空白处理：不画悬停框，左键也不选中（见 isBlankCanvasHit）
+            if (!dynHovered && isBlankCanvasHit(st)) {
+                st.hoverCands.clear();
+                st.lastHoverName.clear();
+            }
             if (wheel != 0.0f && !ctrl) {
                 if (dynHovered && st.dynHoverCands.size() > 1) {
                     const int n = static_cast<int>(st.dynHoverCands.size());
@@ -2553,6 +2578,7 @@ void drawUi(AppState& st, bool& wantQuit) {
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                 if (dynHovered) selectDynamicRow(st, dynRow);
                 else if (!st.hoverCands.empty()) selectHit(st, st.hoverCands[st.hoverIdx]);
+                else clearSelection(st);   // 空白区域：取消选中
             }
             // 右键「点击」（拖动距离很小）：命中动态控件→动态控件菜单，否则→节点菜单；拖动仍是平移
             if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
@@ -2825,7 +2851,8 @@ int main(int argc, char** argv) {
     std::string devPreviewState;
     std::string spawnProbePath;
     std::string probeDumpPath;
-    std::string devMouse;           // --hover/--click 的形如 "hover:x,y"
+    std::string devMouseKind;       // --hover / --click / --rclick 的动作种类
+    std::string devMouse;           // 屏幕点列表，形如 "1000,700;2100,700"（';' 串多个点）
     int devWheelTicks = 0;          // --shift-wheel：先按住 Shift 滚这么多帧（横向滚动）再点击
     std::string hoverBatch;         // --hover-batch：一批屏幕点，逐点核对默认悬停项
     std::string devMouseMove;       // --hover-move：最后一帧把鼠标移开（核对悬停态被清掉）
@@ -2868,9 +2895,9 @@ int main(int argc, char** argv) {
         else if (a == "--probe-dump" && i + 1 < argCount) probeDumpPath = args[++i];
         else if (a == "--launch-dyn" && i + 1 < argCount) devLaunchDyn = std::atoi(args[++i].c_str());
         else if (a == "--ui-scale" && i + 1 < argCount) uiScaleOverride = static_cast<float>(std::atof(args[++i].c_str()));
-        else if (a == "--hover" && i + 1 < argCount) devMouse = "hover:" + args[++i];
-        else if (a == "--click" && i + 1 < argCount) devMouse = "click:" + args[++i];
-        else if (a == "--rclick" && i + 1 < argCount) devMouse = "rclick:" + args[++i];
+        else if (a == "--hover" && i + 1 < argCount) { devMouseKind = "hover"; devMouse = args[++i]; }
+        else if (a == "--click" && i + 1 < argCount) { devMouseKind = "click"; devMouse = args[++i]; }
+        else if (a == "--rclick" && i + 1 < argCount) { devMouseKind = "rclick"; devMouse = args[++i]; }
         else if (a == "--hover-batch" && i + 1 < argCount) hoverBatch = args[++i];
         else if (a == "--hover-move" && i + 1 < argCount) devMouseMove = args[++i];
         else if (a == "--shift-wheel" && i + 1 < argCount) devWheelTicks = std::atoi(args[++i].c_str());
@@ -3225,6 +3252,22 @@ int main(int argc, char** argv) {
         }
         const int keyActions = static_cast<int>(keySeq.size()) * 2;
         const int keyStart = std::max(0, shotFrames - keyActions);
+        // --click/--rclick/--hover 同样支持 ';' 串多个点（如 "2077,759;1500,1100"）：每个点占两帧
+        // （按下 / 抬起），依次排在最后几帧，用来复现「先选中、再点空白」这类多步鼠标操作。
+        // 需要 --shot-frames ≥ 2×点数，否则从第 0 帧起排、超出的点会被丢掉（同 --key）。
+        std::vector<std::string> mouseSeq;
+        for (size_t p = 0; p < devMouse.size();) {
+            const size_t sep = devMouse.find(';', p);
+            const std::string item =
+                devMouse.substr(p, sep == std::string::npos ? std::string::npos : sep - p);
+            if (!item.empty()) mouseSeq.push_back(item);
+            p = (sep == std::string::npos) ? devMouse.size() + 1 : sep + 1;
+        }
+        // 每个点补上动作种类：--click "a,b;c,d" 里只有第一个点带前缀，后续点沿用同一个 kind
+        // （也允许逐点混用，如 "hover:a,b;click:c,d"）
+        auto mouseSpec = [&](const std::string& point) {
+            return point.find(':') == std::string::npos ? devMouseKind + ":" + point : point;
+        };
         // --shift-wheel 的滚动帧数：留出最后两帧给点击，故上限是 shotFrames-3。
         // 未给 --hover/--click（没有鼠标目标点）时不做，滚轮不知道该落在哪个窗口上。
         const int wheelTicks =
@@ -3248,23 +3291,27 @@ int main(int argc, char** argv) {
             if (wheelTicks > 0) {
                 if (frame < wheelTicks) {
                     injectShotShift(true);
-                    injectShotMouse(devMouse, 0);   // 只给位置
+                    injectShotMouse(mouseSpec(mouseSeq.front()), 0);   // 只给位置
                     injectShotWheel(-1.0f);         // 负 = 向右滚
                 } else if (frame == wheelTicks) {
                     injectShotShift(false);
-                    injectShotMouse(devMouse, 0);
+                    injectShotMouse(mouseSpec(mouseSeq.front()), 0);
                 }
             }
             // --hover-move：倒数第二帧先悬停在画面内，最后一帧把鼠标移走，
             // 用来核对「鼠标离开预览图后悬停态被清掉」
             if (!devMouseMove.empty()) {
-                if (frame == shotFrames - 2) injectShotMouse(devMouse);
+                if (frame == shotFrames - 2 && !mouseSeq.empty()) injectShotMouse(mouseSpec(mouseSeq.front()));
                 if (frame == shotFrames - 1) injectShotMouse("hover:" + devMouseMove);
-            } else if (!devMouse.empty()) {
-                // 位置给最后两帧；左/右键的「按下」给倒数第二帧、「抬起」给最后一帧
+            } else if (!mouseSeq.empty()) {
+                // 位置给对应两帧；左/右键的「按下」给前一帧、「抬起」给后一帧
                 // （见 injectShotMouse 的说明：同帧按下+抬起，ImGui 会当成没按下过）
-                if (frame == shotFrames - 2) injectShotMouse(devMouse, 1);
-                else if (frame == shotFrames - 1) injectShotMouse(devMouse, 2);
+                const int mouseActions = static_cast<int>(mouseSeq.size()) * 2;
+                const int mouseStart = std::max(0, shotFrames - mouseActions);
+                const int mk = frame - mouseStart;
+                if (mk >= 0 && mk < mouseActions) {
+                    injectShotMouse(mouseSpec(mouseSeq[mk / 2]), (mk % 2) == 0 ? 1 : 2);
+                }
             }
             ImGui::NewFrame();
             drawUi(st, runningDummy);
@@ -3316,7 +3363,7 @@ int main(int argc, char** argv) {
                     ? &st.hits[st.selHit] : nullptr;
             std::printf("mouse spec=%s move=%s pos=%.0f,%.0f hover=%s selHit=%s selPathLen=%d"
                         " treeSelected=%d treeScroll=%d treeScrollX=%.1f treeScrollMaxX=%.1f\n",
-                        devMouse.c_str(), devMouseMove.empty() ? "-" : devMouseMove.c_str(),
+                        (devMouseKind + ":" + devMouse).c_str(), devMouseMove.empty() ? "-" : devMouseMove.c_str(),
                         static_cast<double>(ImGui::GetIO().MousePos.x),
                         static_cast<double>(ImGui::GetIO().MousePos.y),
                         st.lastHoverName.c_str(),

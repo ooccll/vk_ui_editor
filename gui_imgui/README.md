@@ -143,6 +143,14 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   - **左键单击** = 选中该节点（`SELECTION_OUTLINE_COLOR` `#0099ff` 实线框），
     同时**节点树自动展开到该节点、选中该行并滚动到可见**（对应 `_select_preview_node_from_canvas`
     的 `selection_set` + `see`）
+  - **左键单击空白区域** = **取消当前选中**（`selHit` / `selPath` / `selDyn` 一起清掉，节点树那行高亮
+    与动态控件的蓝框随之消失，状态栏给「已取消选中」）。「空白」= 点击处没有任何节点命中，
+    **或只命中根节点而根节点自身没有可渲染内容**（`priority < 3`）——根节点的包围盒≈整张设计图，
+    点它肉眼上就是「没点到东西」，故按空白处理；根节点仍可在**节点树**里点选。
+    悬停时同样按空白处理（不画「点击后将被选中」的虚线框），保证虚线框与点击结果一致。
+    **本版新增行为**，Python 参考版没有（`gui.py._on_preview_canvas_click` 命中为空时直接 `return None`，
+    参考版也不会把「只命中根节点」当空白）；命中规则本身（`collectHitsAt` / `_preferred_preview_hit_candidate`）
+    未改动，`tests/gui_hover_pick_parity.py` 仍走原口径
   - 默认悬停项按原版口径（`_preferred_preview_hit_candidate` = 候选元组最大者）：
     `priority 3（有启用可渲染组件）/ 2（有启用可交互组件）/ 1（其他）` → 绘制顺序晚者 →
     面积小者 → 层级深者 → `node_id`；轮换列表按层级路径（文档序）排列
@@ -280,7 +288,7 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 | `--dump-rgba <file>` | 自检时把渲染结果按原始 RGBA 落盘，供与 CLI `render --dump-rgba` 逐字节对拍 |
 | `--focus <n>` | （配合 `--shot`）强制快捷键的焦点面板：1=结果列表 2=画布 3=节点树 |
 | `--key <k>` | （配合 `--shot`）注入按键：`ctrl+c` / `up` / `down` / `ctrl+plus` / `ctrl+minus` / `ctrl+0`；可用 `;` 串多个（如 `ctrl+plus;ctrl+plus;ctrl+0`）按帧依次「按下→抬起」，故能复现连按与复位（需 `--shot-frames ≥ 2×按键数`）。结束后打印焦点、选中行、**剪贴板内容**与 `uiScale`/`fontScaleMain`/`status` |
-| `--hover <x,y>` / `--click <x,y>` / `--rclick <x,y>` | （配合 `--shot`）把鼠标移到该屏幕点／再按左键／再按右键；结束后打印 `doc` 坐标、悬停名、选中名、`pos`（实际生效的鼠标位置）、`treeSelected`（树里选中了该行）与 `treeScroll`（滚动到该行）。**已知限制**：表格行（结果列表）的脚本化点击/右键在出图里仍不触发（悬停提示可用；画布自绘命中不受影响），菜单请在界面里点 |
+| `--hover <x,y>` / `--click <x,y>` / `--rclick <x,y>` | （配合 `--shot`）把鼠标移到该屏幕点／再按左键／再按右键；结束后打印 `doc` 坐标、悬停名、选中名、`pos`（实际生效的鼠标位置）、`treeSelected`（树里选中了该行）与 `treeScroll`（滚动到该行）。**可用 `;` 串多个点**（如 `--click "2077,759;1500,1100"`）：每个点占两帧（按下/抬起）依次排在最后几帧，用来复现「先选中、再点空白」这类多步操作（同 `--key` 的设计，需 `--shot-frames ≥ 2×点数`）。**已知限制**：表格行（结果列表）的脚本化点击/右键在出图里仍不触发（悬停提示可用；画布自绘命中不受影响），菜单请在界面里点 |
 | `--hover-batch <x1,y1;x2,y2;...>` | 批量：按当前视图把每个屏幕点换算成文档坐标，用与界面相同的规则算出**默认悬停项**并逐点打印（供 `tests/gui_hover_pick_parity.py` 对拍） |
 | `--shift-wheel <n>` | （配合 `--shot`，需与 `--hover`/`--click` 同给，用来指定鼠标停在哪）先按 `Shift` 滚 `n` 帧（= 鼠标所在窗口的横向滚动），再松开 `Shift`，最后两帧才按 `--hover/--click` 的口径操作——用来脚本化复现「横向滚动后点击」（节点树那条 bug 的回归用例）。结束后 `mouse` 那行会多打印 `treeScrollX` / `treeScrollMaxX` |
 | `--hover-move <x,y>` | 配合 `--hover <x,y>`：倒数第二帧悬停在画面内、最后一帧把鼠标移到该点，用于核对「鼠标离开预览图后悬停态被清空」（报告里会打印 `move=`） |
