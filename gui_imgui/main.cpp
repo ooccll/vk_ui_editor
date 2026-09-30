@@ -2572,7 +2572,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::TextColored(ImColor(0xe0, 0xb0, 0x60, 0xff), "导出中…");
     }
     ImGui::SameLine();
-    if (ImGui::Button("保存PNG")) savePng(st);
+    if (ImGui::Button("生成PNG")) savePng(st);
     ImGui::SameLine();
     if (ImGui::Button("打开输出目录")) openOutputDir();
 
