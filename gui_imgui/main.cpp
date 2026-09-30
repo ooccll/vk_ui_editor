@@ -2878,9 +2878,10 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
     // 未选中节点时这一行整行不画（也不再留空行占位）：留一行空行会在日志上方多出一块
     // 一行高的空白。代价是选中/取消选中节点时下方日志区高度差一行。
+    // 分隔线画在日志子窗口**外面**：它在父窗口里，不随日志滚动，始终钉在日志区顶端
+    ImGui::Separator();
     // 日志行放子窗口里：行数多时由它自己滚动，不会把上面的选中信息顶出视野
     ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_None);
-    ImGui::Separator();
     for (const std::string& line : st.log) ImGui::TextWrapped("%s", line.c_str());
     // 自动滚到最新行：只在来了新日志的那一帧贴底（要写在最后一行之后，SetScrollHereY 以它为锚）。
     // 平时不动滚动位置，所以往上翻看历史不会被一直拽回来。
