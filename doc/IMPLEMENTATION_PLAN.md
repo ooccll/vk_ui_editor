@@ -1051,3 +1051,30 @@ python tests/engine_baseline.py ^
   已消失。
 - 文档：`gui_imgui/README.md`（预览选项表 + 默认值段 + 「关于 Lua 动态Widget」+ `--background`
   参数行 + 对拍示例 + 差异段）、`doc/STAGE4_gui_imgui.md`（能力表 + 差异第 2 条 + 4.1 对拍表）已同步。
+
+### 11.36 去掉面板外框（节点树 / 预览区 / 目录列表 / 日志）（2026-09-30）
+
+用户要求去掉三处「外面的边框」：节点树最外层、预览图（含其外框）、目录列表；确认后底部日志框一并去掉，
+列表内表格保留行列线、只去掉表格自带的外圈。
+
+- 机制：这些框全部来自子窗口的 `ImGuiChildFlags_Borders`（1px、`ImGuiCol_Border = palette::kBorder`
+  `#2e2e3a`、粗细 `s.ChildBorderSize = 1.0f`），**不是手绘矩形**——预览图本身无边框
+  （`dl->AddImage` 只传了 3 个参数，没有 `border_col`），所以「预览图的边框 + 外面的边框」
+  实为 `##canvas` 与 `##canvascol` 两层子窗口框。
+- 改动（`gui_imgui/main.cpp`）：
+  - `##list` / `##canvascol` / `##canvas` / `##log` / `##tree` 的 `ImGuiChildFlags_Borders` → `_None`；
+  - `##results` 与 `##dyn` 两张表：`ImGuiTableFlags_Borders` → `ImGuiTableFlags_BordersInner`
+    （保留表头下划线与行/列分隔线，去掉表格自带的那圈外框）；
+  - `s.ChildBorderSize = 1.0f` 保留（现无 child 引用它，不产生绘制；将来再加 `Borders` 仍按 1px 生效），
+    补注释说明。
+- 不动（属内部线条/填充，非外框）：两条 6px `splitterBar` 竖向分隔条、三处 `ImGui::Separator()`
+  （节点树标题下、动态控件列表上方、日志上方）、画布深色底板 `AddRectFilled #141418`、
+  悬停白虚线框/选中蓝框/线框与名称叠加。
+- 验证（`--shot --shot-frames 4 --ui-scale 1 --open Achievement/PanelAchievementContent.prefab`）：
+  - 用**精确** `#2e2e3a` 扫描整图，长度 >120px 的线段只剩 4 组，全部是预期保留的内部线：
+    y=33 `x 1184..1467`（节点树标题下的 Separator）、y=795 `x 10..1161`（日志上方的 Separator）、
+    x=318..323 与 x=1170..1175 各 6px 宽（两条 splitterBar）——**没有任何面板外框留下的长直线**；
+  - 表格内部线仍在：结果列表里每 23px 一条 288px 长的行分隔线（y=221…750）+ x=166 的列分隔线，
+    且列表区域内**没有** x=10 / x=297 的竖向长线（表格外圈已去）；
+  - 三个 GUI 对拍脚本仍 0 失败（`gui_hover_pick_parity` 144 点、`gui_kwfilter_parity` 8 用例、
+    `gui_overlay_stats_parity` 9 用例）。

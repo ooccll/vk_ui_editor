@@ -1651,6 +1651,8 @@ void applyStyle() {
     s.GrabRounding = 2.0f;
     s.ScrollbarRounding = 2.0f;
     s.WindowBorderSize = 0.0f;
+    // 现无子窗口用 ImGuiChildFlags_Borders（用户要求面板都不画外框），此值留着不产生任何绘制；
+    // 将来谁再给某个 child 加上 Borders，它就按 1px（× uiScale）生效
     s.ChildBorderSize = 1.0f;
     s.FrameBorderSize = 0.0f;
     s.WindowPadding = ImVec2(10, 8);
@@ -2293,15 +2295,17 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
 
     // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列头 预制/描述）
-    ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_Borders);
+    // 各面板都不画外框（用户要求）：区域靠底色与 6px 分隔条区分，表/树内部线条保留
+    ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_None);
     if (ImGui::IsWindowFocused()) st.focusPanel = 1;
     ImGui::TextColored(ImColor(palette::kTextDim), "%s",
                        st.resultInfo.empty() ? "结果列表" : st.resultInfo.c_str());
     // 动态 Widget 面板只在有控件时显示（同原版 pack/pack_forget），预留其高度给结果表
     const float dynPanelH = st.dynRows.empty() ? 0.0f : 160.0f;
     const float resultsH = std::max(60.0f, ImGui::GetContentRegionAvail().y - dynPanelH);
+    // 只画内部线（BordersInner）：保留表头下划线与行/列分隔线，不画表格自带的那圈外框
     if (ImGui::BeginTable("##results", 2,
-                          ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
+                          ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInner |
                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
                           ImVec2(0, resultsH))) {
         ImGui::TableSetupScrollFreeze(0, 1);
@@ -2367,7 +2371,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::Separator();
         ImGui::TextColored(ImColor(palette::kTextDim), "%s", st.dynTitle.c_str());
         if (ImGui::BeginTable("##dyn", 2,
-                              ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
+                              ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInner |
                                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
                               ImVec2(0, 0))) {
             ImGui::TableSetupScrollFreeze(0, 1);
@@ -2403,7 +2407,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     // 中：画布 + 工具条（宽度 0 = 吃满左列剩余宽度；st.rightW 已在左列宽度里扣除）
     // 同左列：本列是固定高度的容器，内容（工具条 + 吃满的画布）不需要滚动。不给这两个标志时，
     // 工具条那几行比列宽时内容会溢出，Shift+滚轮就变成横向滚动本列——预览图会跟着跳一下。
-    ImGui::BeginChild("##canvascol", ImVec2(0, availH), ImGuiChildFlags_Borders,
+    ImGui::BeginChild("##canvascol", ImVec2(0, availH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (ImGui::Button("生成切图PNG")) startSliceExport(st);
     if (sliceExportState().running.load()) {
@@ -2451,7 +2455,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::SameLine();
     ImGui::Checkbox("选中即渲染", &st.autoRender);
 
-    ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_Borders,
+    ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (ImGui::IsWindowFocused()) st.focusPanel = 2;
     const ImVec2 canvasPos = ImGui::GetCursorScreenPos();
@@ -2681,7 +2685,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::EndChild();   // ##canvascol
 
     // 底部：选中节点信息 + 操作 + 日志（属于左列整体块）
-    ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_None);
     if (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
         const AppState::HitNode& n = st.hits[st.selHit];
         ImGui::TextColored(ImColor(palette::kTextStrong), "选中：%s", n.name.c_str());
@@ -2708,7 +2712,7 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     // 右：节点树（常驻面板；贯通整个窗口高度，拖动分隔条调整宽度）
     splitterBar("##splitR", &st.rightW, 200.0f, 900.0f, colH, -1.0f);
-    ImGui::BeginChild("##tree", ImVec2(0, 0), ImGuiChildFlags_Borders,
+    ImGui::BeginChild("##tree", ImVec2(0, 0), ImGuiChildFlags_None,
                       ImGuiWindowFlags_HorizontalScrollbar);   // 0 = 吃满剩余宽度(=st.rightW)
     // 必须带 HorizontalScrollbar：TreeNodeEx 会按**完整名字宽度**登记内容尺寸，
     // 长名字/深层缩进下本窗口本来就可横向滚动（Shift+滚轮），但 ImGui 只有在带了这个标志时
