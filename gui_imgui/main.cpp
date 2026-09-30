@@ -1847,20 +1847,33 @@ float queryDpiScale(HWND hwnd) {
     return (s > 0.01f && s < 8.0f) ? s : 1.0f;
 }
 
-// ---------------- 默认窗口尺寸：让预览画布区 ≈ 渲染画布大小 ----------------
-// 渲染画布固定 1600x900（renderPrefab 的 po.canvasW/H），所以「预览区≈画布大小」是个能精确对齐的
-// 目标：让画布区略大于 1600x900，适配窗口算出的缩放就正好 1.0（预览按原始像素显示、四周约 2% 余量）。
-// 窗口尺寸不再是「基准尺寸×缩放」，而是「目标画布区 + 界面占用×缩放」——这样在任意 DPI/缩放档
-// 打开，画布区都≈目标大小（屏幕放不下时由下面的工作区夹取收窄）。
+// ---------------- 默认窗口尺寸：让预览画布区 = 渲染画布大小 ----------------
+// 渲染画布固定 1600x900（renderPrefab 的 po.canvasW/H），所以「预览区 = 画布大小」是个能精确对齐的
+// 目标。窗口尺寸不再是「基准尺寸×缩放」，而是「目标画布区 + 界面占用×缩放」——这样在任意 DPI/缩放档
+// 打开，画布区都 = 目标大小（屏幕放不下时由下面的工作区夹取收窄）。
+// 注：画布区取 1600x900 本身，适配窗口仍有 0.98 的留边系数，故预览实际显示为 0.98 倍；要让它
+// 正好 1:1，把这两个值放大到 1600/0.98=1634、900/0.98=920 即可（回退一步即得）。
 // kStageOverhead* 是 96 DPI 下「窗口客户区 → 画布区」除窗框外的占用合计（实测校准）：
 //   宽度 = 左右面板各 300 + 两侧内边距/分隔条/间距；高度 = 顶部两行 + 画布列工具条 + 底部预留。
 // 改了面板宽度、kFooterBaseH 或顶部行数后需要重新校准这两个值。
-constexpr float kPreviewCanvasW = 1634.0f;   // 1600 / 0.98：适配后正好 1:1
-constexpr float kPreviewCanvasH = 920.0f;    // 900 / 0.98
+constexpr float kPreviewCanvasW = 1600.0f;   // = 渲染画布宽
+constexpr float kPreviewCanvasH = 900.0f;    // = 渲染画布高
 constexpr float kStageOverheadW = 648.0f;
 constexpr float kStageOverheadH = 203.0f;
 constexpr float kFrameEstimateW = 22.0f;     // 窗框估算；窗口已存在时用实测值（见 windowSizeForScale）
 constexpr float kFrameEstimateH = 56.0f;
+
+// 把窗口按目标尺寸放到主显示器工作区正中（放不下时由 windowSizeForScale 先夹过，这里只负责居中）
+void centeredWindowPos(int w, int h, int& x, int& y) {
+    x = 60;
+    y = 40;   // 拿不到工作区信息时的回落
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+        x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) / 2;
+        y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - h) / 2;
+    }
+}
 
 // 窗口尺寸（物理像素）= 目标画布区 + 界面占用×缩放 + 窗框；超出显示器工作区就夹到工作区内
 // （缩放比不变，只是窗口小一点——4K 屏 300% 下必然如此）
@@ -2718,6 +2731,12 @@ void drawUi(AppState& st, bool& wantQuit) {
             st.fitPending = false;
         }
         st.lastCanvasSize = canvasSize;
+        if (std::getenv("LAYOUT_PROBE") != nullptr) {
+            std::fprintf(stderr,
+                         "[layout] 画布区=%.0fx%.0f 目标=%.0fx%.0f 窗口客户区=%.0fx%.0f zoom=%.4f\n",
+                         canvasSize.x, canvasSize.y, kPreviewCanvasW, kPreviewCanvasH,
+                         ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y, st.zoom);
+        }
         const ImVec2 imgOrg(canvasPos.x + canvasSize.x * 0.5f + st.pan.x - st.imgW * st.zoom * 0.5f,
                             canvasPos.y + canvasSize.y * 0.5f + st.pan.y - st.imgH * st.zoom * 0.5f);
         if (hovered && st.hasImage) {
@@ -3167,21 +3186,26 @@ int main(int argc, char** argv) {
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.lpszClassName = L"prefab_gui_imgui";
     RegisterClassExW(&wc);
-    // 先按 96 DPI 基准算出初始尺寸建窗口（此时还没有窗口，窗框只能用估算值），
-    // 建好后立刻按真实 DPI 重算并修正（那一次会用实测窗框）
+    // 先按 96 DPI 基准算出初始尺寸建窗口（此时还没有窗口，窗框只能用估算值），位置取工作区正中；
+    // 建好后立刻按真实 DPI 重算尺寸/位置并修正（那一次会用实测窗框）。窗口建出来是隐藏的，
+    // 真正显示在 ImGui_ImplWin32_Init 里，所以用户看到的就是修正后的居中位置。
     int createW = 0, createH = 0;
     windowSizeForScale(1.0f, createW, createH);
+    int createX = 0, createY = 0;
+    centeredWindowPos(createW, createH, createX, createY);
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Prefab预览",
-                                WS_OVERLAPPEDWINDOW, 60, 40, createW, createH, nullptr, nullptr,
-                                wc.hInstance, nullptr);
+                                WS_OVERLAPPEDWINDOW, createX, createY, createW, createH, nullptr,
+                                nullptr, wc.hInstance, nullptr);
     if (hwnd == nullptr) return 1;
     // 按显示器 DPI 确定窗口尺寸（物理像素），否则 4K 屏上字会显得很小
     const float uiScale = (uiScaleOverride > 0.0f) ? uiScaleOverride : queryDpiScale(hwnd);
     g_hwnd = hwnd;
     int winW = 0, winH = 0;
     windowSizeForScale(uiScale, winW, winH);
-    if (winW != createW || winH != createH) {
-        SetWindowPos(hwnd, nullptr, 60, 40, winW, winH, SWP_NOZORDER | SWP_NOACTIVATE);
+    int winX = 0, winY = 0;
+    centeredWindowPos(winW, winH, winX, winY);
+    if (winW != createW || winH != createH || winX != createX || winY != createY) {
+        SetWindowPos(hwnd, nullptr, winX, winY, winW, winH, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     if (!initD3D(hwnd)) return 1;
 
