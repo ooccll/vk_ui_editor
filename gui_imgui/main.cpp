@@ -2475,10 +2475,12 @@ constexpr float kFooterBaseH = 82.0f;      // 底部预留：选中节点信息�
 constexpr float kDynPanelBaseH = 160.0f;    // 动态 Widget 面板展开时的预留高度
 constexpr float kResultsMinBaseH = 60.0f;   // 结果列表最小高度
 
-// 目录列表的悬停提示：固定锚点在**列表框右侧之外**、与该行顶端对齐，不跟随鼠标——跟随鼠标
-// 的提示框会压在列表文字上，反而挡住要看的内容。用工具提示窗口绘制：ImGui 对 Tooltip 窗口
-// 尊重显式给的 SetNextWindowPos（不会再挪到鼠标处），且它不吃输入、始终最上层。
-void drawRowTip(const ImVec2& anchor, const std::string& text) {
+// 目录列表的悬停提示：仍然是提示框，但锚点**固定在列表顶部的正上方**（左边缘与列表左缘对齐），
+// 不跟随鼠标、也不跟随悬停的是哪一行——跟随行/跟随鼠标的提示框会在列表里跳来跳去、还压在
+// 列表文字上，反而挡住要看的内容。用工具提示窗口绘制：ImGui 对 Tooltip 窗口尊重显式给的
+// SetNextWindowPos（不会再挪到鼠标处），且它不吃输入、始终最上层、不受列表子窗口裁剪。
+// 传入的是列表区域的**左上角**，提示框以「左下角对齐该点再上移一个间隙」摆放。
+void drawRowTip(const ImVec2& listTopLeft, const std::string& text) {
     if (text.empty()) return;
     const float wrapW = 420.0f * g_uiScale;      // 单行最长宽度，避免超长描述铺满整屏
     const ImGuiStyle& style = ImGui::GetStyle();
@@ -2487,8 +2489,9 @@ void drawRowTip(const ImVec2& anchor, const std::string& text) {
                          textSize.y + style.WindowPadding.y * 2.0f);
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float margin = 8.0f * g_uiScale;
-    ImVec2 pos(anchor.x, anchor.y);
-    // 夹进工作区：右/下越界时贴边（提示不可交互，压住画布无妨，但别跑到屏幕外）
+    // 摆到列表上方：整框落在列表顶边之外，一行列表文字都不挡
+    ImVec2 pos(listTopLeft.x, listTopLeft.y - winSize.y - margin * 0.5f);
+    // 夹进工作区：上方位置不够时才会压到列表顶边（提示不可交互，压住画布无妨，但别跑到屏幕外）
     pos.x = std::min(pos.x, vp->WorkPos.x + vp->WorkSize.x - winSize.x - margin);
     pos.y = std::min(pos.y, vp->WorkPos.y + vp->WorkSize.y - winSize.y - margin);
     pos.x = std::max(pos.x, vp->WorkPos.x + margin);
@@ -2679,13 +2682,13 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列头 预制/描述）
     // 各面板都不画外框（用户要求）：区域靠底色与 6px 分隔条区分，表/树内部线条保留
-    // 目录列表的悬停提示：画在列表**右侧之外**、与该行顶端对齐，不跟随鼠标（见 drawRowTip）——
-    // 既不会压住列表里的文字，也不会被列表滚动/列宽变化牵动。
+    // 目录列表的悬停提示：仍是提示框，但位置**固定在列表顶部上方**（见 drawRowTip），
+    // 不跟随鼠标、也不跟随悬停行——不会被列表滚动/列宽变化牵动，也不会挡住列表文字。
     std::string rowTip;
-    ImVec2 rowTipAnchor(0.0f, 0.0f);
     bool showRowTip = false;
     ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_None);
-    const float listRightX = ImGui::GetWindowPos().x + ImGui::GetWindowSize().x;
+    // 提示框的固定锚点：列表区域左上角（框画在它的正上方）
+    const ImVec2 listTopLeft = ImGui::GetWindowPos();
     if (ImGui::IsWindowFocused()) st.focusPanel = 1;
     ImGui::TextColored(ImColor(palette::kTextDim), "%s",
                        st.resultInfo.empty() ? "结果列表" : st.resultInfo.c_str());
@@ -2734,8 +2737,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                 ImGui::EndPopup();
             }
             // 悬停提示：完整相对路径（含 reasons）+ 换行 + 描述（列表里只显示文件名，目录名靠这里看）。
-            // 位置固定在「描述」文字右侧（见 drawRowTip），不跟随鼠标，避免提示框压住文字。
-            bool tipForThisRow = false;
+            // 这里只收集文本，提示框的落点固定在列表顶部上方（见 drawRowTip），与是哪一行无关。
             if (ImGui::IsItemHovered()) {
                 std::string tip = r.relShow;
                 if (!r.desc.empty()) {
@@ -2744,7 +2746,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                 }
                 if (!tip.empty()) {
                     rowTip = std::move(tip);
-                    tipForThisRow = true;
+                    showRowTip = true;
                 }
             }
             // 搜索/相似搜索刚填完列表时先回到顶部（选中第一条时 SetScrollHereY 也会贴顶，
@@ -2756,12 +2758,6 @@ void drawUi(AppState& st, bool& wantQuit) {
             // （imgui_tables.cpp 的 CurrentColumn != column_n 分支），否则路径会掉到下一行。
             ImGui::TableSetColumnIndex(1);
             ImGui::TextUnformatted(r.desc.c_str());
-            if (tipForThisRow) {
-                // 锚点：x 取列表右边缘之外（完全落在列表框外），y 与该行顶端对齐
-                rowTipAnchor = ImVec2(listRightX + 10.0f * g_uiScale,
-                                      ImGui::GetItemRectMin().y);
-                showRowTip = true;
-            }
             ImGui::TableSetColumnIndex(0);
             ImGui::TextUnformatted(r.fileName.c_str());
             ImGui::PopID();
@@ -2806,8 +2802,9 @@ void drawUi(AppState& st, bool& wantQuit) {
         dynamicContextMenu(st);   // 动态 Widget 右键菜单
     }
     ImGui::EndChild();
-    // 列表的悬停提示在列表外绘制：工具提示窗口不受子窗口裁剪，位置也不会被表/子窗口改写
-    if (showRowTip) drawRowTip(rowTipAnchor, rowTip);
+    // 提示框在列表外绘制：工具提示窗口不受子窗口裁剪，位置也不会被表/子窗口改写。
+    // 锚点用列表左上角，框整体落在列表顶边上方（位置与鼠标、与悬停行都无关）。
+    if (showRowTip) drawRowTip(listTopLeft, rowTip);
 
     splitterBar("##splitL", &st.leftW, 160.0f, 700.0f, availH, +1.0f);
 
