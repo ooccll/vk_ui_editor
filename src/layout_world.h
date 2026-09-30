@@ -47,10 +47,15 @@ bool treeBoundsUnion(Node* root, Bounds& out);
 void translateTree(Node* root, double dx, double dy);
 
 // centerContentByBounds=true 时，在全部布局（根 Widget、子 Widget/Layout、文本重排）跑完之后，
-// 用整棵树的联合包围盒把内容整体平移到画布正中。不能改用「根节点自身包围盒」居中：根节点若带
-// cc.Widget 的 left/right/top/bottom，applyWidgetToNode 会把它贴到画布边上，把居中结果覆盖掉。
-// 只在「内容比画布小」的轴上平移：整屏面板的根节点本就等于画布大小（仅动画节点向外溢出），
-// 此时画布本身就是取景框，平移只会把可见部分推出画布。
+// 把内容整体平移到画布可见范围。分两条（对应 renderer._build_viewport 的前两个非 cocos_canvas 分支）：
+//   1) 根节点自身包围盒尺寸 ≈ 画布尺寸时，按 -abs_left/-abs_bottom 平移，把根节点包围盒对到画布原点
+//      （_root_matches_canvas_size 分支）。根节点被自身 cc.Widget 推离画布时靠这条兜底，否则一个像素
+//      都不落图（例：PanelActivityCalendar）。
+//   2) 否则用整棵树的联合包围盒居中，且只在「内容比画布小」的轴上平移（参考实现的 _use_canvas_viewport
+//      与自适应缩放分支在本版由这条近似；整屏面板的根节点本就等于画布大小（仅动画节点向外溢出），
+//      此时画布本身就是取景框，平移只会把可见部分推出画布）。
+// 不能在第 2 条改用「根节点自身包围盒」居中：根节点若带 cc.Widget 的 left/right/top/bottom，
+// applyWidgetToNode 会把它贴到画布边上，把居中结果覆盖掉。
 // （列为参考口径的 CLI / 对拍路径保持 false，仅 GUI 预览打开。）
 void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
                    const std::function<void(Node*)>& textMeasure, bool centerContentByBounds = false);

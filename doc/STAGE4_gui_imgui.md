@@ -13,6 +13,13 @@
   `loadPrefabTree → preparePrefabLayout →（可选 injectDynamicWidgetsRecursive）→ AssetIndex::forPrefab
   → AtlasCache → renderPreview → pr::Image(RGBA) → D3D11 纹理 → ImDrawList::AddImage`。
 - 文本后端固定 **freetype**（内核内已编译），避免 `libSkiaSharp.dll`。
+- **预览视口口径**：参考实现 `renderer._build_viewport` 的非 `cocos_canvas` 分支在本版以
+  **布局期整体平移**实现（`PipelineOptions::centerContentByBounds`）——① 根节点自身包围盒尺寸
+  ≈ 画布尺寸时，按 `-abs_left/-abs_bottom` 把根节点包围盒对到画布原点
+  （`_root_matches_canvas_size` 分支；根节点被自身 `cc.Widget` 推出画布时靠这条兜底出图）；② 否则
+  按整棵树联合包围盒居中，且只在「内容比画布小」的轴上平移。放布局期而非视口的原因：线框、节点名与
+  命中测试都用画布空间世界坐标（`slice_manifest` 的 `canvasH - absBottom - absHeight`），平移布局
+  才能让图像与叠加层一起对齐。仍缺的只有「小控件按内容自适应缩放」分支（见第 5 节）。
 - 节点树数据 = `collectSliceSkeleton`（即 manifest 骨架字段）。
 
 ## 2. 已实现（对照 `gui.py` 的交互面）
@@ -213,7 +220,9 @@ prefab_preview_c++.exe render Bag/PanelBag.prefab --out tests/out/rN.png
 1. **截图搜图**（OCR / 结构 / 文本打分；内核 `imsearch` 已具备）——**用户明确要求暂不做**；
    随之的截图拖放与 `Ctrl+V` 取图一并搁置。
 2. **`chk_auto_zoom_small_widgets`**（小控件自动缩放）：属预览视图行为，本版用 Ctrl+滚轮与
-   加载时自动适配窗口替代，未实现同名自动行为。
+   加载时自动适配窗口替代，未实现同名自动行为。视口侧只剩「按内容自适应**缩放**」这一分支未移植
+   （`_build_viewport` 的 fit/scale 分支）；`_root_matches_canvas_size` 与「根节点覆盖画布」两条
+   已在 `centerContentByBounds` 落地（见第 1 节）。
    （`chk_wireframe` / `chk_names` 已按**用户确认的近似方案**实现为画布叠加，见第 3 节第 7 条。）
 3. 源切图目录定位、动态 Widget 的外部编辑器拉起（见第 3 节第 3/4 条）。
 

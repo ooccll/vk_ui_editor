@@ -500,13 +500,25 @@ void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
     // 根节点正好 1600×900、联合包围盒 2110×1100），此时画布本身就是取景框，平移只会把可见的
     // 那一部分推出画布。
     if (centerContentByBounds) {
-        Bounds ub;
-        if (treeBoundsUnion(root, ub)) {
-            double dx = 0.0;
-            double dy = 0.0;
-            if (ub.width < canvasW) dx = canvasW * 0.5 - (ub.left + ub.width * 0.5);
-            if (ub.height < canvasH) dy = canvasH * 0.5 - (ub.bottom + ub.height * 0.5);
-            translateTree(root, dx, dy);
+        // renderer._build_viewport 的 _root_matches_canvas_size 分支：根节点自身尺寸等于画布尺寸
+        // 时，参考实现把视口偏移取成 -abs_left/-abs_bottom，等价于把根节点包围盒对到画布原点。
+        // 根节点被自身 cc.Widget 摆到画布外时（例：PanelActivityCalendar 的 _left=1784.956 /
+        // _top=1844.859 把整块 1600×900 面板推到 x∈[1784.956,3384.956]），下面的联合包围盒居中
+        // 判断不成立（包围盒正好等于画布大小），旧实现会一个像素都不落图、预览全透明。
+        // 这里必须用根节点自身包围盒而非联合包围盒：参考实现该分支只看根节点，动画子节点外溢
+        // 不影响是否对齐。
+        if (std::fabs(root->absWidth - canvasW) <= 2.0
+            && std::fabs(root->absHeight - canvasH) <= 2.0) {
+            translateTree(root, -root->absLeft, -root->absBottom);
+        } else {
+            Bounds ub;
+            if (treeBoundsUnion(root, ub)) {
+                double dx = 0.0;
+                double dy = 0.0;
+                if (ub.width < canvasW) dx = canvasW * 0.5 - (ub.left + ub.width * 0.5);
+                if (ub.height < canvasH) dy = canvasH * 0.5 - (ub.bottom + ub.height * 0.5);
+                translateTree(root, dx, dy);
+            }
         }
     }
 }

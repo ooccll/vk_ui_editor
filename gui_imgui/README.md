@@ -242,6 +242,12 @@ gui_imgui\build\prefab_gui_imgui.exe --no-auto-index
   平移**只在该轴上「内容比画布小」时才做**：整屏面板的根节点本就等于画布大小，只是有动画节点向外
   溢出（如 `Public/PanelLeftBag.prefab` 根节点正好 1600×900、联合包围盒 2110×1100），此时画布
   本身就是取景框，平移只会把可见的那部分推出画布，故保持 Cocos 口径不动。
+  例外（对应参考实现 `renderer._build_viewport` 的 `_root_matches_canvas_size` 分支）：**根节点
+  自身包围盒尺寸恰等于画布尺寸（±2px）时**，直接按 `-abs_left / -abs_bottom` 把根节点包围盒对到
+  画布原点，不再走上面的联合包围盒逻辑。根节点被自身 `cc.Widget` 推出画布时靠这条兜底出图——例如
+  `ActivityCalendar/PanelActivityCalendar.prefab`（根 Widget 四边全对齐，`_left=1784.956`、
+  `_top=1844.859`，整块 1600×900 面板被推到 `x∈[1784.956,3384.956]`、`y∈[-1844.859,-944.859]`），
+  缺这条分支时画布内一个像素都不落、预览全透明。
   原版界面上未暴露、本版已暴露的还有 `chk_sprites`（「渲染精灵」）；
   仍缺的只有 `chk_auto_zoom_small_widgets`（小控件自动缩放，本版用「加载时自动适配 + 滚轮缩放」替代）。
 
