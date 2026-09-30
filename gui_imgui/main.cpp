@@ -2388,20 +2388,6 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::SameLine();
     if (ImGui::Button("按当前找相似")) runFindSimilar(st);
 
-    // 第三行：索引路径 + 重建
-    ImGui::TextColored(ImColor(palette::kTextDim), "索引");
-    ImGui::SameLine();
-    ImGui::TextColored(ImColor(palette::kTextFaint), "%s",
-                       st.indexPath.empty() ? "(未定位，可用 --index 指定)" : st.indexPath.c_str());
-    ImGui::SameLine();
-    if (ImGui::Button("重建索引")) startRebuildIndex(st);
-    if (rebuildState().running.load()) {
-        ImGui::SameLine();
-        ImGui::TextColored(ImColor(0xe0, 0xb0, 0x60, 0xff), "重建中…");
-    } else if (!st.indexMsg.empty()) {
-        ImGui::SameLine();
-        ImGui::TextColored(ImColor(palette::kTextFaint), "%s", st.indexMsg.c_str());
-    }
     pollRebuild(st);
     pollSliceExport(st);
 
