@@ -897,7 +897,8 @@ void runFindSimilar(AppState& st) {
     }
     ordered_json target;
     try {
-        target = pr::analyzePrefab(tree, u8path(st.currentAbs), u8path(prefabRoot));
+        target = pr::analyzePrefab(tree, u8path(st.currentAbs), u8path(prefabRoot),
+                                   pr::canonicalPrefabRoot(u8path(prefabRoot)));
     } catch (const std::exception& e) {
         logLine(st, std::string("[错误] 分析目标 prefab 失败：") + e.what());
         return;

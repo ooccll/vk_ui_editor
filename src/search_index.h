@@ -42,13 +42,21 @@ std::vector<ordered_json> searchPrefabsBySpriteName(const ordered_json& index, c
 // 相似 prefab（对应 find_similar_prefabs；target 为 analyzePrefab 的产物）
 std::vector<ordered_json> findSimilarPrefabs(const ordered_json& index, const ordered_json& target, int limit);
 
+// 向上回溯查找规范的项目 Prefab 根（同时含 Public 与 PublicPanelSymbol 的那一层）。
+// 传入任意层级（含 Prefab 的子目录）都返回规范根；找不到返回空。
+fs::path canonicalPrefabRoot(const fs::path& prefabRoot);
+
 // 分析单个 prefab，产出 schema v9 的一个 item（对应 analyze_prefab）。
-// tree 需已载入；prefabRoot 用于计算 rel_path。spriteAliasesByUuid / tabDescsByRel
-// 为空时行为与 Python 传 None 一致（sprite_refs 为空、tab_descs 为空）。
+// tree 需已载入；prefabRoot 用于计算 rel_path（存进 item，目录列表按所选根匹配它）。
+// auxRoot 为规范 Prefab 根：与 prefabRoot 不同（选中了子目录）时，tab_descs 与
+// bucket/tags/路径词元改按「相对 auxRoot 的逻辑路径」计算——tab 描述表的键始终按
+// 规范根归一化，用子目录相对路径查会全部落空。为空则一律用 rel_path。
+// spriteAliasesByUuid / tabDescsByRel 为空时行为与 Python 传 None 一致。
 // mtimeEpoch >= 0 时直接采用（调用方通常已经 stat 过文件），否则自行读取文件时间。
 ordered_json analyzePrefab(PrefabTree& tree,
                            const fs::path& prefabPath,
                            const fs::path& prefabRoot,
+                           const fs::path& auxRoot = {},
                            const std::map<std::string, std::vector<std::string>>& spriteAliasesByUuid = {},
                            const std::map<std::string, std::vector<std::string>>& tabDescsByRel = {},
                            double mtimeEpoch = -1.0);

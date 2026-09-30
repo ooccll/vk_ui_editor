@@ -1664,9 +1664,28 @@ double fileMtimeEpoch(const fs::path& p, uint64_t* sizeOut = nullptr) {
 
 } // namespace
 
+// 从一个 prefab 目录向上回溯，找到规范的项目 Prefab 根（同时含 Public 与
+// PublicPanelSymbol 的那一层）。可选根允许是它的任意子目录；此时 tab 描述表、
+// bucket/tags 等按「规范根相对路径」归一的输入仍需按规范根定位。找不到则返回空
+// （调用方按「无外部输入」处理）。
+fs::path canonicalPrefabRoot(const fs::path& prefabRoot) {
+    std::error_code ec;
+    fs::path cur = fs::absolute(prefabRoot, ec);
+    while (!cur.empty()) {
+        if (fs::is_directory(cur / "Public", ec) && fs::is_directory(cur / "PublicPanelSymbol", ec)) {
+            return cur;
+        }
+        const fs::path parent = cur.parent_path();
+        if (parent == cur) break;
+        cur = parent;
+    }
+    return {};
+}
+
 ordered_json analyzePrefab(PrefabTree& tree,
                            const fs::path& prefabPath,
                            const fs::path& prefabRoot,
+                           const fs::path& auxRoot,
                            const std::map<std::string, std::vector<std::string>>& spriteAliasesByUuid,
                            const std::map<std::string, std::vector<std::string>>& tabDescsByRel,
                            double mtimeEpoch) {
@@ -1697,12 +1716,24 @@ ordered_json analyzePrefab(PrefabTree& tree,
     });
 
     std::string relPath = replaceAll(relativeNative(prefabPath, prefabRoot), "\\", "/");
-    const std::string bucket = detectBucket(relPath);
+    // 逻辑路径 = 相对「规范 Prefab 根」的路径，用于查 tab 描述表与派生 bucket/tags/路径词元。
+    // 所选根是规范根的子目录时，relPath 会丢掉前缀（Bag/PanelBag.prefab → PanelBag.prefab），
+    // 而 tab 表等外部输入的键始终按规范根归一化，用 relPath 直接查会全部落空（描述列变空）。
+    // 存进 item 的 rel_path 仍用「相对所选根」的 relPath，目录列表按所选根匹配它。
+    std::string auxRelPath = relPath;
+    if (!auxRoot.empty()) {
+        std::error_code aec;
+        if (fs::absolute(prefabRoot, aec) != auxRoot) {
+            const std::string r = replaceAll(relativeNative(prefabPath, auxRoot), "\\", "/");
+            if (!r.empty() && r.compare(0, 2, "..") != 0) auxRelPath = r;
+        }
+    }
+    const std::string bucket = detectBucket(auxRelPath);
     const std::string rootType = detectRootType(root->name, compCounts);
-    const std::string prefabKind = detectPrefabKind(relPath);
-    const std::vector<std::string> tags = detectTags(root->name, relPath, bucket, rootType, prefabKind,
+    const std::string prefabKind = detectPrefabKind(auxRelPath);
+    const std::vector<std::string> tags = detectTags(root->name, auxRelPath, bucket, rootType, prefabKind,
                                                      compCounts, nodeNames, root->width, root->height, fingerprint);
-    const std::vector<std::string> pathTokens = tokenize(relPath);
+    const std::vector<std::string> pathTokens = tokenize(auxRelPath);
     const std::vector<std::string> keyNodes = makeKeyNodeNames(nodeNames);
 
     // sprite_refs（_collect_sprite_refs）
@@ -1733,7 +1764,7 @@ ordered_json analyzePrefab(PrefabTree& tree,
     }
 
     std::vector<std::string> tabDescs;
-    auto tabIt = tabDescsByRel.find(asciiLower(relPath));
+    auto tabIt = tabDescsByRel.find(asciiLower(auxRelPath));
     if (tabIt != tabDescsByRel.end()) tabDescs = tabIt->second;
 
     std::set<std::string> tabDescTokens;
@@ -1743,7 +1774,7 @@ ordered_json analyzePrefab(PrefabTree& tree,
 
     std::vector<std::string> searchParts;
     searchParts.push_back(root->name);
-    searchParts.push_back(relPath);
+    searchParts.push_back(auxRelPath);
     searchParts.push_back(joinStrings(tags, " "));
     searchParts.push_back(joinStrings(pathTokens, " "));
     {
@@ -2004,23 +2035,6 @@ int scanSpriteAliasMeta(const fs::path& metaPath, const fs::path& scanRoot,
     return count;
 }
 
-// 从一个 prefab 目录向上回溯，找到规范的项目 Prefab 根（同时含 Public 与
-// PublicPanelSymbol 的那一层）。可选根允许是它的任意子目录，此时图集/别名等
-// 外部输入仍需按规范根定位；找不到则返回空（调用方按「无外部输入」处理）。
-fs::path canonicalPrefabRoot(const fs::path& prefabRoot) {
-    std::error_code ec;
-    fs::path cur = fs::absolute(prefabRoot, ec);
-    while (!cur.empty()) {
-        if (fs::is_directory(cur / "Public", ec) && fs::is_directory(cur / "PublicPanelSymbol", ec)) {
-            return cur;
-        }
-        const fs::path parent = cur.parent_path();
-        if (parent == cur) break;
-        cur = parent;
-    }
-    return {};
-}
-
 // 工程根 = <project>/assets/Prefab 的祖父。按规范 Prefab 根（而非传入根）推断，
 // 这样选中 Prefab 的子目录时也能定位到正确的 assets / client。
 fs::path projectRootFromPrefabRoot(const fs::path& prefabRoot) {
@@ -2133,6 +2147,7 @@ void analyzeFilesParallel(const std::vector<fs::path>& files,
                           const std::vector<size_t>& taskIdx,
                           const std::vector<double>& mtimes,
                           const fs::path& root,
+                          const fs::path& auxRoot,
                           const std::map<std::string, std::vector<std::string>>& spriteAliases,
                           const std::map<std::string, std::vector<std::string>>& tabDescs,
                           std::vector<ordered_json>& slots,
@@ -2143,7 +2158,7 @@ void analyzeFilesParallel(const std::vector<fs::path>& files,
             PrefabTree tree;
             std::string perr;
             if (!loadPrefabTree(files[i], tree, perr)) throw std::runtime_error(perr);
-            slots[i] = analyzePrefab(tree, files[i], root, spriteAliases, tabDescs, mtimes[i]);
+            slots[i] = analyzePrefab(tree, files[i], root, auxRoot, spriteAliases, tabDescs, mtimes[i]);
         } catch (const std::exception& e) {
             errors[i] = e.what();
         }
@@ -2248,6 +2263,8 @@ bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
     const auto tAlias1 = std::chrono::steady_clock::now();
     const auto tabDescs = loadTabDescriptions(root);
     const auto tTab1 = std::chrono::steady_clock::now();
+    // 规范 Prefab 根：所选根是它的子目录时，tab 描述表 / bucket / tags 等仍按其归一查询
+    const fs::path auxRoot = canonicalPrefabRoot(root);
     if (std::getenv("PBIX_PROFILE") != nullptr) {
         std::fprintf(stderr, "[profile] sprite_aliases=%.3fs tab_desc=%.3fs uuids=%d tabkeys=%d\n",
                      std::chrono::duration<double>(tAlias1 - tAlias0).count(),
@@ -2269,7 +2286,7 @@ bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
         std::vector<std::string> errors(fileCount);
         std::vector<size_t> all(fileCount);
         for (size_t i = 0; i < fileCount; i++) all[i] = i;
-        analyzeFilesParallel(prefabFiles, all, mtimes, root, spriteAliases, tabDescs, slots, errors, jobs);
+        analyzeFilesParallel(prefabFiles, all, mtimes, root, auxRoot, spriteAliases, tabDescs, slots, errors, jobs);
         for (size_t i = 0; i < fileCount; i++) {
             if (errors[i].empty()) {
                 items.push_back(std::move(slots[i]));
@@ -2376,6 +2393,7 @@ bool buildSearchIndexIncremental(const fs::path& prefabRoot, const fs::path& out
     // sprite_refs / tab_descs 失效，此时只能全部重算（按受影响条目精准失效需要额外维护
     // uuid 倒排，收益不抵复杂度）。
     const std::map<std::string, std::vector<std::string>> tabDescs = loadTabDescriptions(root);
+    const fs::path auxRoot = canonicalPrefabRoot(root);   // 规范根：子目录根也能查到 tab 描述
     const AuxSignatures aux{metaSignatureHash(root), tabTableHash(tabDescs)};
     const AuxSignatures prevAux = prev.aux();
     stats.auxChanged = (prevAux.metaSigHash != aux.metaSigHash) || (prevAux.tabHash != aux.tabHash);
@@ -2439,7 +2457,7 @@ bool buildSearchIndexIncremental(const fs::path& prefabRoot, const fs::path& out
         if (!needAnalyze.empty()) {
             // 只有确实需要分析时才去构建别名表（0.38s 的大头），内容未变时完全跳掉
             const auto spriteAliases = buildSpriteAliasesByUuid(root);
-            analyzeFilesParallel(prefabFiles, needAnalyze, mtimes, root, spriteAliases, tabDescs, slots,
+            analyzeFilesParallel(prefabFiles, needAnalyze, mtimes, root, auxRoot, spriteAliases, tabDescs, slots,
                                  errors, analyzeJobs(needAnalyze.size()));
         }
         for (size_t i = 0; i < fileCount; i++) {

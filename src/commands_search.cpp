@@ -204,7 +204,9 @@ int cmdSearch(const Args& a) {
         ordered_json target;
         try {
             // 与 Python find_similar_prefabs 一致：不传 sprite 别名 / tab 描述
-            target = pr::analyzePrefab(tree, prefabPath, u8path(prefabRoot));
+            // （auxRoot 仍传规范根，保证 bucket/tags/路径词元与索引条目同一口径）
+            target = pr::analyzePrefab(tree, prefabPath, u8path(prefabRoot),
+                                       pr::canonicalPrefabRoot(u8path(prefabRoot)));
         } catch (const std::exception& e) {
             printErr(std::string("分析目标 prefab 失败: ") + e.what());
             return 1;
