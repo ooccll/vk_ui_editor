@@ -1,6 +1,7 @@
 // prefab_tree.cpp — prefab JSON → 节点/组件树（对应 prefab_parser.py）
 #include "prefab_tree.h"
 #include "json_util.h"
+#include "prof.h"
 
 #include <deque>
 #include <set>
@@ -45,6 +46,7 @@ std::vector<Comp*> Node::getComponents(const std::string& type) {
 }
 
 bool parsePrefabTree(const std::string& jsonText, PrefabTree& out, std::string& err) {
+    ProfScope _p("  parse: nlohmann");
     ordered_json data;
     try {
         data = ordered_json::parse(jsonText);   // nlohmann 默认跳过 UTF-8 BOM
@@ -52,6 +54,7 @@ bool parsePrefabTree(const std::string& jsonText, PrefabTree& out, std::string& 
         err = std::string("JSON 解析失败: ") + e.what();
         return false;
     }
+    _p.mark("  parse: nlohmann", "  parse: pass1 nodes/comps");
     if (!data.is_array()) {
         err = "不是合法的 prefab 文件（应为 JSON 数组）";
         return false;
@@ -117,6 +120,7 @@ bool parsePrefabTree(const std::string& jsonText, PrefabTree& out, std::string& 
             out.componentObjects[static_cast<int>(i)] = obj;
         }
     }
+    _p.mark("  parse: pass1 nodes/comps", "  parse: pass2 attach comps");
 
     // 第二遍：按各节点序列化的 _components 列表挂载（与引擎反序列化同构）。
     // 同一组件对象被两个节点同时引用时，两个节点各得一份实例（不做去重）。
@@ -161,6 +165,7 @@ bool parsePrefabTree(const std::string& jsonText, PrefabTree& out, std::string& 
         c.data = &kv.second;
         nit->second->comps.push_back(std::move(c));
     }
+    _p.mark("  parse: pass2 attach comps", "  parse: pass3 children");
 
     // 第三遍：按 _children 建立父子关系
     for (size_t i = 0; i < data.size(); i++) {
@@ -180,6 +185,7 @@ bool parsePrefabTree(const std::string& jsonText, PrefabTree& out, std::string& 
             node->children.push_back(cit->second);
         }
     }
+    _p.mark("  parse: pass3 children", "  parse: pass4 lua bind");
 
     // 第四遍：建立 LuaBind 变量 → 节点映射（对应 prefab_parser 的 lua_variable_nodes）
     for (auto& kv : out.byIdx) {
@@ -233,6 +239,7 @@ bool parsePrefabTree(const std::string& jsonText, PrefabTree& out, std::string& 
             }
         }
     }
+    _p.mark("  parse: pass4 lua bind", "  parse: root");
 
     // 根节点：cc.Prefab 的 data 指向、且没有父节点的那个
     Node* root = nullptr;

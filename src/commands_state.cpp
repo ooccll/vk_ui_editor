@@ -1,5 +1,6 @@
 // commands_state.cpp — state 子命令：导出 prefab 的静态节点状态
 #include "pipeline.h"
+#include "prof.h"
 #include "render_cli.h"
 #include "state_snapshot.h"
 
@@ -49,16 +50,25 @@ int cmdState(const Args& a) {
     if (!parseCanvasOption(a, "canvas-h", 900.0, opt.canvasH, err)) { printErr(err); return 2; }
 
     pr::PrefabTree tree;
-    if (!pr::loadPrefabTree(u8path(prefabPath), tree, err)) {
-        printErr(err);
-        return 1;
+    {
+        pr::ProfScope _p("state.loadPrefabTree");
+        if (!pr::loadPrefabTree(u8path(prefabPath), tree, err)) {
+            printErr(err);
+            return 1;
+        }
     }
     std::vector<pr::Diagnostic> diagnostics;
     opt.diagnostics = &diagnostics;
-    pr::preparePrefabLayout(tree, prefabPath, opt);
+    {
+        pr::ProfScope _p("state.prepareLayout");
+        pr::preparePrefabLayout(tree, prefabPath, opt);
+    }
     for (const pr::Diagnostic& d : diagnostics) fprintf(stderr, "%s\n", pr::diagnosticLine(d).c_str());
-    const ordered_json state =
-        pr::buildPreviewState(tree.root, opt.canvasW, opt.canvasH, prefabPath);
+    ordered_json state;
+    {
+        pr::ProfScope _p("state.buildPreviewState");
+        state = pr::buildPreviewState(tree.root, opt.canvasW, opt.canvasH, prefabPath);
+    }
 
     const std::string outPath = a.optPresent("out") ? a.get("out") : a.get("o");
     if (!outPath.empty()) {

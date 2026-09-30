@@ -5,6 +5,7 @@
 // 本子命令固定走 cocos_canvas 视口；按内容自适应缩放的视口属 GUI 预览，未移植。
 #include "dynamic_widgets.h"
 #include "pipeline.h"
+#include "prof.h"
 #include "render_cli.h"
 #include "render_node.h"
 
@@ -64,16 +65,22 @@ int cmdRender(const Args& a) {
     if (a.optPresent("sprite-sampler")) opt.spriteSampler = a.get("sprite-sampler");
 
     pr::PrefabTree tree;
-    if (!pr::loadPrefabTree(u8path(prefabPath), tree, err)) {
-        printErr(err);
-        return 1;
+    {
+        pr::ProfScope _p("render.loadPrefabTree");
+        if (!pr::loadPrefabTree(u8path(prefabPath), tree, err)) {
+            printErr(err);
+            return 1;
+        }
     }
     pr::PipelineOptions pipeline;
     std::vector<pr::Diagnostic> diagnostics;
     pipeline.canvasW = canvasW;
     pipeline.canvasH = canvasH;
     pipeline.diagnostics = &diagnostics;
-    pr::preparePrefabLayout(tree, prefabPath, pipeline);
+    {
+        pr::ProfScope _p("render.prepareLayout");
+        pr::preparePrefabLayout(tree, prefabPath, pipeline);
+    }
 
     // --lua：注入 Lua 动态子控件后再渲染（对应参考实现 no_lua=False 路径）
     if (a.has("lua")) {
@@ -90,9 +97,12 @@ int cmdRender(const Args& a) {
     for (const pr::Diagnostic& d : diagnostics) fprintf(stderr, "%s\n", pr::diagnosticLine(d).c_str());
 
     pr::Image image;
-    if (!pr::renderPreview(tree.root, index, atlas, opt, image, stats, err)) {
-        printErr(err);
-        return 1;
+    {
+        pr::ProfScope _p("render.renderPreview");
+        if (!pr::renderPreview(tree.root, index, atlas, opt, image, stats, err)) {
+            printErr(err);
+            return 1;
+        }
     }
     for (const pr::Diagnostic& d : stats.diagnostics) fprintf(stderr, "%s\n", pr::diagnosticLine(d).c_str());
     if (stats.missingSpriteFrames > 0) {

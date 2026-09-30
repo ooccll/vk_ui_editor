@@ -4,6 +4,7 @@
 #include "json_util.h"
 #include "layout_trace.h"
 #include "layout_world.h"
+#include "prof.h"
 #include "text_prepare.h"
 
 namespace pr {
@@ -47,8 +48,14 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     TextRefresh refresh;
     refresh.diagnostics = opt.diagnostics;
 
-    prepareSpriteSizesForTree(root, index);
-    prepareTextLayout(root, index, refresh);
+    {
+        ProfScope _p("layout.spriteSizes");
+        prepareSpriteSizesForTree(root, index);
+    }
+    {
+        ProfScope _p("layout.textLayout(pre)");
+        prepareTextLayout(root, index, refresh);
+    }
     std::function<void(Node*)> textMeasure = [&](Node* node) {
         prepareTextLayout(node, index, refresh);
     };
@@ -59,9 +66,13 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     if (const char* env = std::getenv("PIPELINE_CENTER_BOUNDS")) {
         if (env[0] == '1') centerByBounds = true;
     }
-    computeLayout(root, opt.canvasW, opt.canvasH, opt.cocosCanvas, textMeasure, centerByBounds);
+    {
+        ProfScope _p("layout.computeLayout");
+        computeLayout(root, opt.canvasW, opt.canvasH, opt.cocosCanvas, textMeasure, centerByBounds);
+    }
 
     if (opt.cocosCanvas) {
+        ProfScope _p("layout.post(cocosCanvas)");
         // 参考导出器在 Widget/Layout 之后重新应用 SpriteFrame 与自动尺寸
         prepareSpriteSizesForTree(root, index);
         refreshAutoLabelSizes(root, index, refresh);

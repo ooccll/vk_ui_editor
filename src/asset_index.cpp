@@ -1,14 +1,26 @@
 // asset_index.cpp — UUID → 资源索引（对应 uuid_index.py 与 core.detect_paths）
 #include "asset_index.h"
 #include "json_util.h"
+#include "prof.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <mutex>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace pr {
 
 namespace {
+
+constexpr char kAssetCacheMagic[4] = {'A', 'I', 'X', 'C'};
+// 缓存里的字段集合一旦变化就必须 +1：旧文件按格式不符丢弃，重建即可。
+constexpr uint32_t kAssetCacheFormat = 1;
+// 单份缓存的条目上限，防损坏文件诱导巨额分配
+constexpr uint32_t kAssetCacheMaxEntries = 4u * 1024u * 1024u;
 
 std::string toLower(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -63,6 +75,169 @@ bool jsonFile(const std::string& path, ordered_json& out) {
     }
     return true;
 }
+
+// 贴图目录：图集目录的兄弟目录 Texture
+std::string textureRootOf(const ProjectPaths& paths) {
+    return (u8path(paths.atlasRoot).parent_path() / "Texture").u8string();
+}
+
+// ---------------- 磁盘缓存（AIXC）----------------
+//
+// 每次进程启动都要扫描并解析数千个 .meta 才能建好 uuid → 资源索引（实测约 0.4~0.6s），
+// 而这份索引完全由这些 .meta 的内容与兄弟文件的存在性决定。于是把它序列化成边车文件，
+// 用「源文件 (路径, 大小, 修改时间) 集合」的哈希做失效判据：命中时只花一次目录遍历，
+// 不再打开任何一个 .meta。
+
+bool assetCacheEnabled() {
+    static const bool on = [] {
+        const char* env = std::getenv("PREFAB_NO_ASSET_INDEX_CACHE");
+        return env == nullptr || env[0] != '1';
+    }();
+    return on;
+}
+
+void fnv1a(uint64_t& h, const void* data, size_t n) {
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < n; i++) {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+}
+
+std::string hex16(uint64_t v) {
+    static const char* kHex = "0123456789abcdef";
+    std::string out(16, '0');
+    for (int i = 0; i < 16; i++) out[15 - i] = kHex[(v >> (i * 4)) & 0xF];
+    return out;
+}
+
+// 缓存目录：可执行文件同级的 out/asset_index_cache（与 GUI 的 out/ 同级，不污染 Cocos 工程）
+std::string assetCacheDir() {
+    fs::path base;
+#ifdef _WIN32
+    wchar_t buf[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) base = fs::path(buf).parent_path();
+#endif
+    if (base.empty()) base = fs::current_path();
+    base /= "out";
+    base /= "asset_index_cache";
+    std::error_code ec;
+    fs::create_directories(base, ec);   // 失败则后续写入失败，自动退回「每次重建」
+    return base.u8string();
+}
+
+// 索引实际消费的文件类型：.meta 本身，以及 .meta 指向的兄弟资源（存在性参与判定）。
+// .prefab 不在其中，所以编辑 prefab 不会误判缓存失效。
+bool sourceEverIncluded(const std::string& lowerName) {
+    static const char* kSuffixes[] = {".meta", ".png", ".plist", ".ttf", ".ttc", ".otf", ".fnt"};
+    for (const char* s : kSuffixes) {
+        const size_t n = std::strlen(s);
+        if (lowerName.size() >= n && lowerName.compare(lowerName.size() - n, n, s) == 0) return true;
+    }
+    return false;
+}
+
+uint64_t mix64(uint64_t v) {
+    v += 0x9E3779B97F4A7C15ull;
+    v = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9ull;
+    v = (v ^ (v >> 27)) * 0x94D049BB133111EBull;
+    return v ^ (v >> 31);
+}
+
+// 源文件签名：(路径, 大小, 修改时间) 逐项哈希后按与顺序无关的方式累加——省掉整表排序，
+// 路径天然唯一，不会互相抵消。任一项变化（新增/删除/改写）都会让签名变动。
+uint64_t computeAssetSourceSignature(const ProjectPaths& paths) {
+    ProfScope _p("AssetIndex.sourceSignature");
+    uint64_t total = 0;
+    const auto collect = [&total](const std::string& root) {
+        std::error_code ec;
+        if (root.empty() || !fs::is_directory(u8path(root), ec)) return;
+        for (fs::recursive_directory_iterator it(u8path(root), ec), end; it != end;
+             it.increment(ec)) {
+            if (ec) break;
+            if (!it->is_regular_file(ec)) continue;
+            if (!sourceEverIncluded(toLower(it->path().filename().u8string()))) continue;
+            std::error_code fsec;
+            const uint64_t size = it->file_size(fsec);
+            const uint64_t mtime = static_cast<uint64_t>(
+                it->last_write_time(fsec).time_since_epoch().count());
+            const std::string full = it->path().u8string();
+            uint64_t h = 1469598103934665603ull;
+            fnv1a(h, full.data(), full.size());
+            fnv1a(h, &size, sizeof(size));
+            fnv1a(h, &mtime, sizeof(mtime));
+            total ^= mix64(h);
+        }
+    };
+    collect((u8path(paths.projectRoot) / "assets").u8string());
+    collect(paths.atlasRoot);
+    collect(textureRootOf(paths));
+    return mix64(total);
+}
+
+std::string assetCachePath(const std::string& key) {
+    uint64_t h = 1469598103934665603ull;
+    fnv1a(h, key.data(), key.size());
+    return assetCacheDir() + "/asset_index_" + hex16(h) + ".bin";
+}
+
+void putU32(std::string& out, uint32_t v) {
+    out.append(reinterpret_cast<const char*>(&v), sizeof(v));
+}
+void putU64(std::string& out, uint64_t v) {
+    out.append(reinterpret_cast<const char*>(&v), sizeof(v));
+}
+void putStr(std::string& out, const std::string& s) {
+    putU32(out, static_cast<uint32_t>(s.size()));
+    out.append(s);
+}
+
+struct Reader {
+    const char* p = nullptr;
+    size_t n = 0;
+    size_t off = 0;
+    bool ok = true;
+
+    bool need(size_t k) {
+        if (!ok || off > n || k > n - off) { ok = false; return false; }
+        return true;
+    }
+    // 收尾校验：游标正好走到末尾才算完整读完
+    bool atEnd() const { return ok && off == n; }
+    uint32_t u32() {
+        if (!need(4)) return 0;
+        uint32_t v = 0;
+        std::memcpy(&v, p + off, 4);
+        off += 4;
+        return v;
+    }
+    uint64_t u64() {
+        if (!need(8)) return 0;
+        uint64_t v = 0;
+        std::memcpy(&v, p + off, 8);
+        off += 8;
+        return v;
+    }
+    double f64() {
+        if (!need(8)) return 0.0;
+        double v = 0.0;
+        std::memcpy(&v, p + off, 8);
+        off += 8;
+        return v;
+    }
+    uint8_t u8() {
+        if (!need(1)) return 0;
+        return static_cast<uint8_t>(p[off++]);
+    }
+    std::string str() {
+        const uint32_t k = u32();
+        if (!ok || !need(k)) { ok = false; return std::string(); }
+        std::string s(p + off, k);
+        off += k;
+        return s;
+    }
+};
 
 } // namespace
 
@@ -191,56 +366,170 @@ void AssetIndex::parseTextureMeta(const std::string& metaPath) {
 }
 
 void AssetIndex::build(const ProjectPaths& paths) {
+    ProfScope _pBuild("AssetIndex::build");
     paths_ = paths;
     const std::string assetsDir = (u8path(paths.projectRoot) / "assets").u8string();
-    const std::string textureRoot =
-        (u8path(paths.atlasRoot).parent_path() / "Texture").u8string();
+    const std::string textureRoot = textureRootOf(paths);
 
     // 一次遍历 assets，按参考实现的处理顺序分三类消费
     std::vector<std::string> fontMetas, plistMetasFromAssets, pngMetasFromAssets;
     std::error_code ec;
-    if (fs::is_directory(u8path(assetsDir), ec)) {
-        for (fs::recursive_directory_iterator it(u8path(assetsDir), ec), end; it != end;
-             it.increment(ec)) {
-            if (ec) break;
-            if (!it->is_regular_file(ec)) continue;
-            const std::string name = toLower(it->path().filename().u8string());
-            const std::string full = it->path().u8string();
-            if (endsWith(name, ".ttf.meta") || endsWith(name, ".ttc.meta")
-                || endsWith(name, ".otf.meta") || endsWith(name, ".fnt.meta")) {
-                fontMetas.push_back(full);
-            } else if (endsWith(name, ".plist.meta")) {
-                plistMetasFromAssets.push_back(full);
-            } else if (endsWith(name, ".png.meta")) {
-                pngMetasFromAssets.push_back(full);
+    {
+        ProfScope _p("AssetIndex.scan(assets)");
+        if (fs::is_directory(u8path(assetsDir), ec)) {
+            for (fs::recursive_directory_iterator it(u8path(assetsDir), ec), end; it != end;
+                 it.increment(ec)) {
+                if (ec) break;
+                if (!it->is_regular_file(ec)) continue;
+                const std::string name = toLower(it->path().filename().u8string());
+                const std::string full = it->path().u8string();
+                if (endsWith(name, ".ttf.meta") || endsWith(name, ".ttc.meta")
+                    || endsWith(name, ".otf.meta") || endsWith(name, ".fnt.meta")) {
+                    fontMetas.push_back(full);
+                } else if (endsWith(name, ".plist.meta")) {
+                    plistMetasFromAssets.push_back(full);
+                } else if (endsWith(name, ".png.meta")) {
+                    pngMetasFromAssets.push_back(full);
+                }
             }
         }
     }
 
     // 1) 字体：uuid → 字体文件（参考实现用 os.walk 单独一遍）
-    for (const std::string& metaPath : fontMetas) {
-        ordered_json meta;
-        if (!jsonFile(metaPath, meta)) continue;
-        const std::string uuid = strOr(member(meta, "uuid"), "");
-        if (uuid.empty()) continue;
-        const std::string fontPath = metaPath.substr(0, metaPath.size() - 5);
-        if (!fs::is_regular_file(u8path(fontPath), ec)) continue;
-        Entry entry;
-        entry.path = fontPath;
-        entries_[uuid] = std::move(entry);
+    {
+        ProfScope _p("AssetIndex.fonts");
+        for (const std::string& metaPath : fontMetas) {
+            ordered_json meta;
+            if (!jsonFile(metaPath, meta)) continue;
+            const std::string uuid = strOr(member(meta, "uuid"), "");
+            if (uuid.empty()) continue;
+            const std::string fontPath = metaPath.substr(0, metaPath.size() - 5);
+            if (!fs::is_regular_file(u8path(fontPath), ec)) continue;
+            Entry entry;
+            entry.path = fontPath;
+            entries_[uuid] = std::move(entry);
+        }
     }
     // 2) assets 下的 .plist.meta
-    for (const std::string& metaPath : plistMetasFromAssets) parsePlistMeta(metaPath);
+    {
+        ProfScope _p("AssetIndex.plist(assets)");
+        for (const std::string& metaPath : plistMetasFromAssets) parsePlistMeta(metaPath);
+    }
     // 3) 图集目录下的 .plist.meta
     std::vector<std::string> plistMetasFromAtlas;
-    scanDir(paths.atlasRoot, ".plist.meta", plistMetasFromAtlas);
-    for (const std::string& metaPath : plistMetasFromAtlas) parsePlistMeta(metaPath);
+    {
+        ProfScope _p("AssetIndex.plist(atlas scan+parse)");
+        scanDir(paths.atlasRoot, ".plist.meta", plistMetasFromAtlas);
+        for (const std::string& metaPath : plistMetasFromAtlas) parsePlistMeta(metaPath);
+    }
     // 4) assets 下的 .png.meta
-    for (const std::string& metaPath : pngMetasFromAssets) parseTextureMeta(metaPath);
+    {
+        ProfScope _p("AssetIndex.png(assets)");
+        for (const std::string& metaPath : pngMetasFromAssets) parseTextureMeta(metaPath);
+    }
     // 5) 贴图目录下的 .png.meta
-    std::vector<std::string> pngMetasFromTexture;
-    scanDir(textureRoot, ".png.meta", pngMetasFromTexture);
-    for (const std::string& metaPath : pngMetasFromTexture) parseTextureMeta(metaPath);
+    {
+        ProfScope _p("AssetIndex.png(texture scan+parse)");
+        std::vector<std::string> pngMetasFromTexture;
+        scanDir(textureRoot, ".png.meta", pngMetasFromTexture);
+        for (const std::string& metaPath : pngMetasFromTexture) parseTextureMeta(metaPath);
+    }
+}
+
+// 序列化 entries_：头部 magic/格式/签名/条目数，随后逐条定长+变长字段。
+void AssetIndex::saveCache(const std::string& cachePath, uint64_t signature) const {
+    std::string out;
+    out.reserve(entries_.size() * 48);
+    out.append(kAssetCacheMagic, 4);
+    putU32(out, kAssetCacheFormat);
+    putU64(out, signature);
+    putU32(out, static_cast<uint32_t>(entries_.size()));   // 上限由读取端兜底
+    for (const auto& kv : entries_) {
+        putStr(out, kv.first);
+        const Entry& e = kv.second;
+        out.push_back(e.isSprite ? 1 : 0);
+        putStr(out, e.path);
+        if (!e.isSprite) continue;
+        putStr(out, e.sprite.plist);
+        putStr(out, e.sprite.sprite);
+        const double nums[12] = {e.sprite.width,      e.sprite.height,     e.sprite.rawWidth,
+                                 e.sprite.rawHeight,  e.sprite.trimX,      e.sprite.trimY,
+                                 e.sprite.offsetX,    e.sprite.offsetY,    e.sprite.borderTop,
+                                 e.sprite.borderBottom, e.sprite.borderLeft, e.sprite.borderRight};
+        out.append(reinterpret_cast<const char*>(nums), sizeof(nums));
+        out.push_back(e.sprite.rotated ? 1 : 0);
+        putStr(out, e.sprite.rawTextureUuid);
+    }
+    std::string err;
+    writeFileBin(u8path(cachePath), out, err);   // 失败只是下次重建，不打扰调用方
+}
+
+bool AssetIndex::loadCache(const std::string& cachePath, uint64_t signature) {
+    std::string raw, err;
+    if (!readFileBin(u8path(cachePath), raw, err)) {
+        if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: read %s (%s)\n", cachePath.c_str(), err.c_str());
+        return false;
+    }
+    if (raw.size() < 20 || std::memcmp(raw.data(), kAssetCacheMagic, 4) != 0) {
+        if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: header size=%zu\n", raw.size());
+        return false;
+    }
+    Reader r{raw.data(), raw.size(), /*off=*/4, true};   // magic 已用 memcmp 校验
+    const uint32_t fmt = r.u32();
+    const uint64_t sig = r.u64();
+    if (fmt != kAssetCacheFormat) {
+        if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: fmt=%u\n", fmt);
+        return false;
+    }
+    if (sig != signature) {
+        if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: sig %llu != %llu\n",
+                                        (unsigned long long)sig, (unsigned long long)signature);
+        return false;
+    }
+    const uint32_t count = r.u32();
+    if (!r.ok || count > kAssetCacheMaxEntries) {
+        if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: count=%u ok=%d\n", count, (int)r.ok);
+        return false;
+    }
+    std::map<std::string, Entry> loaded;
+    for (uint32_t i = 0; i < count; i++) {
+        Entry e;
+        std::string uuid = r.str();
+        e.isSprite = r.u8() != 0;
+        e.path = r.str();
+        if (e.isSprite) {
+            e.sprite.plist = r.str();
+            e.sprite.sprite = r.str();
+            double nums[12];
+            for (double& v : nums) v = r.f64();
+            e.sprite.width = nums[0];
+            e.sprite.height = nums[1];
+            e.sprite.rawWidth = nums[2];
+            e.sprite.rawHeight = nums[3];
+            e.sprite.trimX = nums[4];
+            e.sprite.trimY = nums[5];
+            e.sprite.offsetX = nums[6];
+            e.sprite.offsetY = nums[7];
+            e.sprite.borderTop = nums[8];
+            e.sprite.borderBottom = nums[9];
+            e.sprite.borderLeft = nums[10];
+            e.sprite.borderRight = nums[11];
+            e.sprite.rotated = r.u8() != 0;
+            e.sprite.rawTextureUuid = r.str();
+        }
+        if (!r.ok || uuid.empty()) {
+            if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: entry %u ok=%d uuidEmpty=%d off=%zu/%zu\n",
+                                            i, (int)r.ok, (int)uuid.empty(), r.off, r.n);
+            return false;
+        }
+        loaded[uuid] = std::move(e);
+    }
+    if (!r.atEnd()) {
+        if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: tail off=%zu/%zu\n", r.off, r.n);
+        return false;
+    }
+    entries_ = std::move(loaded);
+    return true;
 }
 
 const AssetIndex& AssetIndex::forPrefab(const std::string& prefabPath) {
@@ -254,7 +543,28 @@ const AssetIndex& AssetIndex::forPrefab(const std::string& prefabPath) {
     auto it = cache.find(key);
     if (it != cache.end()) return *it->second;
     auto index = std::make_unique<AssetIndex>();
-    index->build(paths);
+    index->paths_ = paths;
+    bool loaded = false;
+    if (assetCacheEnabled()) {
+        const std::string cachePath = assetCachePath(key);
+        uint64_t sig = 0;
+        if (profEnabled()) {
+            std::fprintf(stderr, "[prof]   project=%s\n[prof]   atlas=%s\n",
+                         paths.projectRoot.c_str(), paths.atlasRoot.c_str());
+        }
+        sig = computeAssetSourceSignature(paths);
+        {
+            ProfScope _p("AssetIndex.loadCache");
+            loaded = index->loadCache(cachePath, sig);
+        }
+        if (!loaded) {
+            index->build(paths);
+            ProfScope _p("AssetIndex.saveCache");
+            index->saveCache(cachePath, sig);
+        }
+    } else {
+        index->build(paths);
+    }
     const AssetIndex* result = index.get();
     cache[key] = std::move(index);
     return *result;

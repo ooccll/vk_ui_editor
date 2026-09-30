@@ -26,6 +26,9 @@ __pycache__/
 tests/out/
 tests/__pycache__/
 
+# 运行期产物：界面「生成PNG」的输出目录，以及资产索引的边车缓存
+out/
+
 # 随包分发的 Skia 运行时依赖（MIT，见 third_party/skia/NOTICE.txt）。
 # 大部分 *.dll 是构建产物，但这个必须入库：默认文本后端 skia 依赖它。
 !third_party/skia/libSkiaSharp.dll

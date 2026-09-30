@@ -65,6 +65,11 @@ private:
     };
 
     void build(const ProjectPaths& paths);
+    // 磁盘缓存（AIXC）：把 entries_ 落盘/读回。签名由索引消费的源文件集合决定，
+    // 不符即视为未命中（调用方重建）。读写失败都只影响速度，不影响正确性。
+    // 调试/对拍时可置 PREFAB_NO_ASSET_INDEX_CACHE=1 强制每次重建。
+    bool loadCache(const std::string& cachePath, uint64_t signature);
+    void saveCache(const std::string& cachePath, uint64_t signature) const;
     void scanDir(const std::string& root, const std::string& suffix,
                  std::vector<std::string>& out) const;
     void parsePlistMeta(const std::string& metaPath);
