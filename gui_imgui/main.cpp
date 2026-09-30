@@ -2436,13 +2436,17 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::SameLine();
         ImGui::TextColored(ImColor(0xe0, 0xb0, 0x60, 0xff), "导出中…");
     }
+    ImGui::SameLine();
+    if (ImGui::Button("保存PNG")) savePng(st);
+    ImGui::SameLine();
+    if (ImGui::Button("打开输出目录")) openOutputDir();
 
     // 预览选项（对应原版 chk_*；任一改变即重渲染，与原版勾选框即时生效一致）
+    // 与上面的动作按钮分行：这些勾选项合计已接近预览列宽度，挤在同一行会把最右侧几个裁掉
     auto optCheckbox = [&](const char* label, bool* value) {
         if (ImGui::Checkbox(label, value) && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
     };
     bool showText = !st.noText;
-    ImGui::SameLine();
     if (ImGui::Checkbox("显示文字", &showText)) {
         st.noText = !showText;
         if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
@@ -2714,26 +2718,20 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::EndChild();   // ##canvas
     ImGui::EndChild();   // ##canvascol
 
-    // 底部：选中节点信息 + 操作 + 日志（属于左列整体块）
-    ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_None);
+    // 底部：选中节点信息行（固定，不随日志滚动）+ 日志（自身滚动）
+    // 操作按钮不在这里：复制名称/导出节点PNG 走节点右键菜单，保存PNG/打开输出目录在画布上方工具条
     if (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
         const AppState::HitNode& n = st.hits[st.selHit];
         ImGui::TextColored(ImColor(palette::kTextStrong), "选中：%s", n.name.c_str());
         ImGui::SameLine();
         ImGui::TextColored(ImColor(palette::kTextFaint), "%s / %s  [%.1f,%.1f %.1fx%.1f]",
                            n.kind.c_str(), n.type.c_str(), n.l, n.t, n.r - n.l, n.b - n.t);
-        ImGui::SameLine();
-        if (ImGui::Button("复制名称")) ImGui::SetClipboardText(n.name.c_str());
-        ImGui::SameLine();
-        if (ImGui::Button("导出节点PNG")) exportNodePng(st, n.path, "raw");
     } else {
         ImGui::TextColored(ImColor(palette::kTextFaint),
                            "（未选中节点：画布上单击选中；滚轮在重叠候选间轮换；右键打开节点菜单）");
     }
-    ImGui::SameLine();
-    if (ImGui::Button("保存PNG")) savePng(st);
-    ImGui::SameLine();
-    if (ImGui::Button("打开输出目录")) openOutputDir();
+    // 日志行放子窗口里：行数多时由它自己滚动，不会把上面的选中信息顶出视野
+    ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_None);
     ImGui::Separator();
     for (const std::string& line : st.log) ImGui::TextWrapped("%s", line.c_str());
     ImGui::EndChild();   // ##log
