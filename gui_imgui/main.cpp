@@ -2518,21 +2518,24 @@ void drawUi(AppState& st, bool& wantQuit) {
         saveGuiState(st);   // 路径变化即落盘（对应原版 _on_path_var_changed → _save_gui_state）
     }
     ImGui::SameLine();
-    if (ImGui::Button("打开目录", ImVec2(140, 0))) openDirPicked(st);
+    // 「打开目录」与下一行的「搜索」同宽（搜索行的宽度预算引用这个值）
+    constexpr float kOpenDirBtnW = 140.0f;
+    if (ImGui::Button("打开目录", ImVec2(kOpenDirBtnW, 0))) openDirPicked(st);
     // 「打开目录」右边界（内容坐标）：下一行最后一个按钮要对齐到这里
     const float rowRightX = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
 
-    // 第二行：搜索（关键词回车即搜；先精灵名后文本，同原版分派）
+    // 第二行：搜索（关键词回车即搜；结构/功能下拉**选中即搜**，不用再点「搜索」；先精灵名后文本）
     // 标签占位 + 显式把光标挪到上一行输入框的左边界，两行的输入框因此左对齐
     ImGui::TextColored(ImColor(palette::kTextStrong), "搜索");
     ImGui::SameLine();
     ImGui::SetCursorPosX(fieldX);
-    // 本行右侧四个控件（结构 / 功能 / 搜索 / 按当前找相似）连同它们之间的间隙一起占宽，
-    // 剩下的都给输入框——于是「按当前找相似」的右边界正好落在「打开目录」的右边界上。
-    const float simBtnW = ImGui::CalcTextSize("按当前找相似").x + ImGui::GetStyle().FramePadding.x * 2.0f;
-    const float searchBtnW = simBtnW;   // 「搜索」与「按当前找相似」等宽
+    // 本行右侧四个控件（结构 / 功能 / 找当前相似 / 搜索）连同它们之间的间隙一起占宽，
+    // 剩下的都给输入框——于是末位「搜索」的右边界正好落在「打开目录」的右边界上。
+    // 按钮宽度：「搜索」与「打开目录」同宽，「找当前相似」按自身文字宽度定宽。
+    const float searchBtnW = kOpenDirBtnW;
+    const float simBtnW = ImGui::CalcTextSize("找当前相似").x + ImGui::GetStyle().FramePadding.x * 2.0f;
     const float rightBlockW =
-        190.0f + 190.0f + searchBtnW + simBtnW + ImGui::GetStyle().ItemSpacing.x * 4.0f;
+        190.0f + 190.0f + simBtnW + searchBtnW + ImGui::GetStyle().ItemSpacing.x * 4.0f;
     ImGui::SetNextItemWidth(std::max(140.0f, rowRightX - fieldX - rightBlockW));
     // 允许行末的「×」清除按钮叠在输入框右端取点击
     ImGui::SetNextItemAllowOverlap();
@@ -2542,14 +2545,22 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
     const ImVec2 qMin = ImGui::GetItemRectMin();   // 输入框矩形：行末据此画「×」
     const ImVec2 qMax = ImGui::GetItemRectMax();
+    // 结构/功能下拉被改动时直接搜索（对应原版选完即筛的使用习惯），不必再点一次「搜索」
+    bool keywordChanged = false;
     ImGui::SameLine();
     ImGui::SetNextItemWidth(190.0f);
     const std::string structLabel = st.selStructure.empty() ? "结构：无" : "结构：" + st.selStructure;
     if (ImGui::BeginCombo("##structkw", structLabel.c_str())) {
-        if (ImGui::Selectable("无", st.selStructure.empty())) st.selStructure.clear();
+        if (ImGui::Selectable("无", st.selStructure.empty()) && !st.selStructure.empty()) {
+            st.selStructure.clear();
+            keywordChanged = true;
+        }
         for (const KeywordOption& o : kStructureKeywordOptions) {
             const bool sel = (st.selStructure == o.value);
-            if (ImGui::Selectable(o.label, sel)) st.selStructure = o.value;
+            if (ImGui::Selectable(o.label, sel) && !sel) {
+                st.selStructure = o.value;
+                keywordChanged = true;
+            }
             if (sel) ImGui::SetItemDefaultFocus();
         }
         ImGui::EndCombo();
@@ -2558,14 +2569,22 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::SetNextItemWidth(190.0f);
     const std::string funcLabel = st.selFunction.empty() ? "功能：无" : "功能：" + st.selFunction;
     if (ImGui::BeginCombo("##funckw", funcLabel.c_str())) {
-        if (ImGui::Selectable("无", st.selFunction.empty())) st.selFunction.clear();
+        if (ImGui::Selectable("无", st.selFunction.empty()) && !st.selFunction.empty()) {
+            st.selFunction.clear();
+            keywordChanged = true;
+        }
         for (const KeywordOption& o : kFunctionKeywordOptions) {
             const bool sel = (st.selFunction == o.value);
-            if (ImGui::Selectable(o.label, sel)) st.selFunction = o.value;
+            if (ImGui::Selectable(o.label, sel) && !sel) {
+                st.selFunction = o.value;
+                keywordChanged = true;
+            }
             if (sel) ImGui::SetItemDefaultFocus();
         }
         ImGui::EndCombo();
     }
+    ImGui::SameLine();
+    if (ImGui::Button("找当前相似")) runFindSimilar(st);
     ImGui::SameLine();
     // 「搜索」是这一行的主要动作，用强调色（同表头选中色）与右侧灰色按钮区分开
     // 注意直接传 ImU32：ImColor 同时可转 ImU32/ImVec4，会让 PushStyleColor 的两个重载歧义
@@ -2575,8 +2594,15 @@ void drawUi(AppState& st, bool& wantQuit) {
     const bool searchClicked = ImGui::Button("搜索", ImVec2(searchBtnW, 0));
     ImGui::PopStyleColor(3);
     if (searchClicked) runSearch(st);
-    ImGui::SameLine();
-    if (ImGui::Button("按当前找相似")) runFindSimilar(st);
+    if (keywordChanged && !searchClicked) {
+        if (composeSearchQuery(st).empty()) {
+            // 关键词被清空、又没有文本可搜：回到该根下的全部预制列表（与「×」同口径）
+            logLine(st, "结构/功能关键词已清空，回到全部预制");
+            refreshList(st);
+        } else {
+            runSearch(st);
+        }
+    }
 
     // 输入框内右端的「×」：清除搜索状态（关键词 + 结构/功能选择）并回到全部预制列表。
     // 叠在输入框上画，所以先用 InvisibleButton 占位再自己画底与字——用 Button("×") 会因内边距

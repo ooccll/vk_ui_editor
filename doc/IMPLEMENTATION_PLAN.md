@@ -464,7 +464,7 @@ python tests/engine_baseline.py ^
   过滤）、关键词搜索、精灵名搜索、相似度搜索。列为 `Prefab / 匹配度 / 路径 / 描述`，另把
   `reasons` 附在路径列并作悬停提示（同原版 `_populate_results` 的列口径）。
 - 检索分派同原版 `_search_worker`：先 `searchPrefabsBySpriteName` 命中即用（`mode=sprite`），
-  否则退回 `searchPrefabs`（`mode=query`，上限 50）；「按当前找相似」走 `findSimilarPrefabs`
+  否则退回 `searchPrefabs`（`mode=query`，上限 50）；「找当前相似」走 `findSimilarPrefabs`
   （先 `loadPrefabTree` + `analyzePrefab` 现场分析当前 prefab，与 `search --similar` 同口径）。
   展示排序按 `-score → 类型优先级(panel/widget/其它) → rel_path`（对应 `_prepare_results_for_display`）。
 - 索引：默认按 环境变量 `PREFAB_SEARCH_INDEX` → exe 同级 → `../../../prefab_preview/` 依次探测
