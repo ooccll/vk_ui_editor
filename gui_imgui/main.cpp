@@ -266,11 +266,13 @@ struct AppState {
     std::string status = "就绪";
 
     std::vector<std::string> log;
+    bool logScrollToEnd = false;   // 有新日志行时置位；绘制日志时据此滚到最新行
 };
 
 void logLine(AppState& st, const std::string& s) {
     st.log.push_back(s);
     if (st.log.size() > 200) st.log.erase(st.log.begin(), st.log.begin() + 50);
+    st.logScrollToEnd = true;   // 只在真来了新行时才请求贴底（见日志绘制处）
 }
 
 void releaseTexture(AppState& st) {
@@ -2862,6 +2864,12 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_None);
     ImGui::Separator();
     for (const std::string& line : st.log) ImGui::TextWrapped("%s", line.c_str());
+    // 自动滚到最新行：只在来了新日志的那一帧贴底（要写在最后一行之后，SetScrollHereY 以它为锚）。
+    // 平时不动滚动位置，所以往上翻看历史不会被一直拽回来。
+    if (st.logScrollToEnd) {
+        ImGui::SetScrollHereY(1.0f);
+        st.logScrollToEnd = false;
+    }
     ImGui::EndChild();   // ##log
 
     ImGui::EndChild();   // ##leftcol（左列整体块到此结束）
