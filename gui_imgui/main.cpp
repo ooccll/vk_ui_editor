@@ -1671,12 +1671,49 @@ void applyStyle() {
 //   * 窗口：按 `1500*scale x 950*scale` 创建（物理像素，与 D3D11 后备缓冲 1:1）
 //   * 面板宽度：随 scale 初始化，DPI 变化时按比例跟随
 // 可用 `--ui-scale <f>` 强制指定（测试/出图用来固定尺寸）。
-float g_uiScale = 1.0f;   // 当前界面缩放（DPI 或 --ui-scale 决定）
+//
+// 最终缩放 = 基准（DPI/--ui-scale）× 用户微调（Ctrl+`+` / Ctrl+`-`，Ctrl+`0` 复位）：
+// 窗口按最终缩放同步调整（口径同启动时的 `1500*scale x 950*scale`，并夹到显示器工作区；
+// 窗口已最大化/最小化时不动它），否则内容放大后顶部工具条会被窗口挤掉；
+// 拖到另一块屏时 `WM_DPICHANGED` 只换基准，用户的倍数得以保留。
+float g_uiScale = 1.0f;        // 当前界面缩放 = g_uiScaleBase × g_uiScaleUser
+float g_uiScaleBase = 1.0f;    // 基准：显示器 DPI（或 --ui-scale）
+float g_uiScaleUser = 1.0f;    // 用户微调倍数（Ctrl+`+` / Ctrl+`-`）
+const float kUiScaleUserMin = 0.5f;
+const float kUiScaleUserMax = 4.0f;
+const float kUiScaleUserStep = 1.1f;
+HWND g_hwnd = nullptr;         // 主窗口（用户微调缩放时要按比例改窗口大小）
+bool g_pendingWindowFit = false;   // 待调整窗口尺寸（在帧间处理，避免帧中途换后备缓冲）
 
 float queryDpiScale(HWND hwnd) {
     // 后端助手内部动态加载 shcore，不需要 Windows SDK 头；异常值一律回落到 1.0
     const float s = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
     return (s > 0.01f && s < 8.0f) ? s : 1.0f;
+}
+
+// 窗口尺寸 = 1500*scale x 950*scale（物理像素），超出显示器工作区就夹到工作区内
+// （缩放比不变，只是窗口小一点——4K 屏 300% 下必然如此）
+void windowSizeForScale(float scale, int& w, int& h) {
+    w = static_cast<int>(1500 * scale + 0.5f);
+    h = static_cast<int>(950 * scale + 0.5f);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+        const int maxW = (mi.rcWork.right - mi.rcWork.left) - 40;
+        const int maxH = (mi.rcWork.bottom - mi.rcWork.top) - 40;
+        if (maxW > 320 && w > maxW) w = maxW;
+        if (maxH > 240 && h > maxH) h = maxH;
+    }
+}
+
+// 按当前缩放调整窗口大小（保持左上角不动；最大化/最小化时不打扰用户）
+void fitWindowToUiScale() {
+    if (g_hwnd == nullptr || IsZoomed(g_hwnd) || IsIconic(g_hwnd)) return;
+    RECT rc{};
+    if (!GetWindowRect(g_hwnd, &rc)) return;
+    int w = 0, h = 0;
+    windowSizeForScale(g_uiScale, w, h);
+    SetWindowPos(g_hwnd, nullptr, rc.left, rc.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 void applyUiScale(float scale) {
@@ -1686,6 +1723,41 @@ void applyUiScale(float scale) {
     s.ScaleAllSizes(scale);
     s.FontScaleMain = scale;
     g_uiScale = scale;
+}
+
+// 设定基准缩放（DPI 变化 / --ui-scale），保留用户微调倍数
+void setUiScaleBase(float base) {
+    g_uiScaleBase = (base > 0.01f && base < 8.0f) ? base : 1.0f;
+    applyUiScale(g_uiScaleBase * g_uiScaleUser);
+}
+
+// 用户微调：dir > 0 放大、< 0 缩小、0 复位到基准
+void nudgeUiScale(int dir) {
+    if (dir == 0) {
+        g_uiScaleUser = 1.0f;
+    } else {
+        g_uiScaleUser *= (dir > 0) ? kUiScaleUserStep : (1.0f / kUiScaleUserStep);
+        g_uiScaleUser = std::min(kUiScaleUserMax, std::max(kUiScaleUserMin, g_uiScaleUser));
+    }
+    applyUiScale(g_uiScaleBase * g_uiScaleUser);
+    g_pendingWindowFit = true;   // 窗口跟着一起缩放（在帧间执行）
+}
+
+void reportUiScale(AppState& st) {
+    // 字号按图集里的基准字号 × 缩放推算（口径同 --selftest 打印的 effFontPx，便于与自检对拍）
+    const ImGuiStyle& sty = ImGui::GetStyle();
+    const ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    float basePx = sty.FontSizeBase;
+    if (!(basePx > 0.0f) && atlas != nullptr && !atlas->Fonts.empty() &&
+        atlas->Fonts[0] != nullptr) {
+        basePx = atlas->Fonts[0]->LegacySize;
+    }
+    char buf[160];
+    std::snprintf(buf, sizeof(buf),
+                  "界面缩放 %.0f%%（基准 %.0f%% × 微调 %.2fx）  字号 %.0fpx  Ctrl+0 复位",
+                  g_uiScale * 100.0f, g_uiScaleBase * 100.0f, g_uiScaleUser, basePx * g_uiScale);
+    st.status = buf;
+    logLine(st, st.status);
 }
 
 // ---------------- 节点树绘制 ----------------
@@ -1806,6 +1878,22 @@ void moveResultSelection(AppState& st, int step) {
 
 void handleShortcuts(AppState& st) {
     ImGuiIO& io = ImGui::GetIO();
+    // 界面整体缩放（字号 + 控件尺寸一起变）：Ctrl+`+` 放大 / Ctrl+`-` 缩小 / Ctrl+`0` 复位。
+    // 需要 Ctrl，不会与打字冲突，故放在下面「输入框获得焦点就让位」之前——
+    // 字太小想放大时，往往正是刚点过输入框的时候。
+    // `ImGuiKey_Equal` 就是 `+`/`=` 那个物理键（Ctrl+Shift+`=` 也是它），小键盘的 `+`/`-` 一并接受。
+    if (io.KeyCtrl && (ImGui::IsKeyPressed(ImGuiKey_Equal, false) ||
+                       ImGui::IsKeyPressed(ImGuiKey_KeypadAdd, false))) {
+        nudgeUiScale(+1);
+        reportUiScale(st);
+    } else if (io.KeyCtrl && (ImGui::IsKeyPressed(ImGuiKey_Minus, false) ||
+                              ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract, false))) {
+        nudgeUiScale(-1);
+        reportUiScale(st);
+    } else if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_0, false)) {
+        nudgeUiScale(0);
+        reportUiScale(st);
+    }
     if (io.WantTextInput) return;   // 正在输入框里打字时不抢按键
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copySelected(st);
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)) moveResultSelection(st, -1);
@@ -1828,18 +1916,24 @@ void injectShotMouse(const std::string& spec) {
     if (kind == "click") io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
 }
 
-// 开发用：把一次按键注入 ImGui 输入队列（供 --key 脚本化验证快捷键，无界面也能跑）
-void injectShotKey(const std::string& spec) {
+// 开发用：把一次按键事件注入 ImGui 输入队列（供 --key 脚本化验证快捷键，无界面也能跑）。
+// `down=false` 是抬起：`IsKeyPressed` 只在「上一帧没按、这一帧按下」时为真，因此同一按键
+// 连按必须成对注入（`--key a;b` 由调用处自动排成 按下/抬起 交替）。
+void injectShotKey(const std::string& spec, bool down = true) {
     ImGuiIO& io = ImGui::GetIO();
-    if (spec == "ctrl+c") {
-        io.AddKeyEvent(ImGuiMod_Ctrl, true);
-        io.AddKeyEvent(ImGuiKey_LeftCtrl, true);
-        io.AddKeyEvent(ImGuiKey_C, true);
-    } else if (spec == "down") {
-        io.AddKeyEvent(ImGuiKey_DownArrow, true);
-    } else if (spec == "up") {
-        io.AddKeyEvent(ImGuiKey_UpArrow, true);
+    ImGuiKey key = ImGuiKey_None;
+    if (spec == "ctrl+c") key = ImGuiKey_C;
+    else if (spec == "ctrl+plus") key = ImGuiKey_Equal;   // 主键盘 `=`/`+` 键（Ctrl+Shift+`=` 也是它）
+    else if (spec == "ctrl+minus") key = ImGuiKey_Minus;
+    else if (spec == "ctrl+0") key = ImGuiKey_0;
+    else if (spec == "down") key = ImGuiKey_DownArrow;
+    else if (spec == "up") key = ImGuiKey_UpArrow;
+    if (key == ImGuiKey_None) return;
+    if (spec.rfind("ctrl+", 0) == 0) {
+        io.AddKeyEvent(ImGuiMod_Ctrl, down);
+        io.AddKeyEvent(ImGuiKey_LeftCtrl, down);
     }
+    io.AddKeyEvent(key, down);
 }
 
 // 按原版口径从「光标处的候选」里选出默认悬停项：
@@ -2574,7 +2668,7 @@ LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                              SWP_NOZORDER | SWP_NOACTIVATE);
             }
             if (ImGui::GetCurrentContext() != nullptr) {
-                applyUiScale(queryDpiScale(hwnd));
+                setUiScaleBase(queryDpiScale(hwnd));   // 换屏改的是基准，用户的微调倍数保留
             }
             return 0;
         }
@@ -2729,19 +2823,9 @@ int main(int argc, char** argv) {
     if (hwnd == nullptr) return 1;
     // 按显示器 DPI 放大窗口（物理像素），否则 4K 屏上窗口与字都会显得很小
     const float uiScale = (uiScaleOverride > 0.0f) ? uiScaleOverride : queryDpiScale(hwnd);
-    int winW = static_cast<int>(1500 * uiScale + 0.5f);
-    int winH = static_cast<int>(950 * uiScale + 0.5f);
-    // 高缩放（如 300%）下可能超出屏幕：夹到显示器工作区内（缩放比不变，只是窗口小一点）
-    {
-        MONITORINFO mi{};
-        mi.cbSize = sizeof(mi);
-        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
-            const int maxW = (mi.rcWork.right - mi.rcWork.left) - 40;
-            const int maxH = (mi.rcWork.bottom - mi.rcWork.top) - 40;
-            if (maxW > 320 && winW > maxW) winW = maxW;
-            if (maxH > 240 && winH > maxH) winH = maxH;
-        }
-    }
+    g_hwnd = hwnd;
+    int winW = 0, winH = 0;
+    windowSizeForScale(uiScale, winW, winH);
     if (winW != 1500 || winH != 950) {
         SetWindowPos(hwnd, nullptr, 60, 40, winW, winH, SWP_NOZORDER | SWP_NOACTIVATE);
     }
@@ -2751,6 +2835,7 @@ int main(int argc, char** argv) {
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
     applyUiScale(uiScale);   // 含 applyStyle()：基准尺寸 + DPI 缩放 + FontScaleMain
+    g_uiScaleBase = uiScale;   // 记下基准，供 Ctrl+`+`/`-` 在其上做用户微调
     loadCjkFont();
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_dev, g_ctx);
@@ -3017,10 +3102,29 @@ int main(int argc, char** argv) {
             runFindSimilar(st);
             if (!st.results.empty()) selectResult(st, 0);
         }
-        // 开发用：脚本化验证快捷键时，强制焦点面板并在最后一帧注入一次按键
+        // 开发用：脚本化验证快捷键时，强制焦点面板并在最后几帧注入按键
         if (devFocus >= 0) st.focusPanel = devFocus;
+        // --key 可用 ';' 串多个按键（如 "ctrl+plus;ctrl+plus;ctrl+0"）：排在最后几帧，
+        // 每个按键占两帧（按下 / 抬起），因此能真实复现连按与复位；
+        // 帧数不够时从第 0 帧起排，超出的按键会被丢掉（需要 --shot-frames ≥ 2×按键数）。
+        std::vector<std::string> keySeq;
+        for (size_t p = 0; p < devKey.size();) {
+            const size_t sep = devKey.find(';', p);
+            const std::string item =
+                devKey.substr(p, sep == std::string::npos ? std::string::npos : sep - p);
+            if (!item.empty()) keySeq.push_back(item);
+            p = (sep == std::string::npos) ? devKey.size() + 1 : sep + 1;
+        }
+        const int keyActions = static_cast<int>(keySeq.size()) * 2;
+        const int keyStart = std::max(0, shotFrames - keyActions);
         for (int frame = 0; frame < shotFrames; frame++) {
-            if (frame == shotFrames - 1 && !devKey.empty()) injectShotKey(devKey);
+            const int k = frame - keyStart;
+            if (k >= 0 && k < keyActions) injectShotKey(keySeq[k / 2], (k % 2) == 0);
+            // 缩放快捷键改了窗口尺寸：在帧间处理（换后备缓冲不能在帧中途）
+            if (g_pendingWindowFit) {
+                g_pendingWindowFit = false;
+                fitWindowToUiScale();
+            }
             // --hover-move：倒数第二帧先悬停在画面内，最后一帧把鼠标移走，
             // 用来核对「鼠标离开预览图后悬停态被清掉」
             if (!devMouseMove.empty()) {
@@ -3091,8 +3195,11 @@ int main(int argc, char** argv) {
         if (!devKey.empty()) {
             // 快捷键验证出口：打印焦点面板/选中行/剪贴板内容（GetClipboardText 直接读系统剪贴板）
             const char* clip = ImGui::GetClipboardText();
-            std::printf("shortcut key=%s focus=%d selResult=%d clipboard=%s\n", devKey.c_str(),
-                        st.focusPanel, st.selResult, clip == nullptr ? "" : clip);
+            std::printf("shortcut key=%s focus=%d selResult=%d clipboard=%s"
+                        " uiScale=%.2f fontScaleMain=%.2f status=%s\n",
+                        devKey.c_str(), st.focusPanel, st.selResult,
+                        clip == nullptr ? "" : clip, static_cast<double>(g_uiScale),
+                        static_cast<double>(ImGui::GetStyle().FontScaleMain), st.status.c_str());
             std::fflush(stdout);
         }
         ImGui_ImplDX11_Shutdown();
@@ -3142,6 +3249,12 @@ int main(int argc, char** argv) {
             if (msg.message == WM_QUIT) running = false;
         }
         if (!running) break;
+
+        // 缩放快捷键改了窗口尺寸：在帧间处理（换后备缓冲不能在帧中途）
+        if (g_pendingWindowFit) {
+            g_pendingWindowFit = false;
+            fitWindowToUiScale();
+        }
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();

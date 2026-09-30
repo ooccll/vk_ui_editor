@@ -812,3 +812,39 @@ python tests/engine_baseline.py ^
   - `--hover 392,572 --hover-move 20,20` → `hover=`（空），整图纯白像素 **0**（标签与虚线框都没画）；
   - 哨兵 md5 未变；`gui_hover_pick_parity`（144 点）、`gui_kwfilter_parity`（8 用例）、
     `gui_overlay_stats_parity`（9 用例）全部 0 失败。
+
+### 11.30 阶段 4：界面整体缩放快捷键 Ctrl+`+` / Ctrl+`-` / Ctrl+`0`（2026-09-30）
+
+用户问「界面可以用 Ctrl+`+` 和 Ctrl+`-` 对界面文字进行整体缩放吗」。原实现只有 DPI 基准缩放（11.27），
+没有运行中入口，故补上快捷键。
+
+- 缩放拆成「基准 × 用户倍数」：新增 `g_uiScaleBase`（DPI 或 `--ui-scale`）与 `g_uiScaleUser`
+  （`Ctrl`+`+`/`Ctrl`+`-` 按 **×1.1 / ÷1.1** 步进，夹在 **50%～400%**），最终
+  `g_uiScale = 基准 × 倍数` 交给原有 `applyUiScale()`（`FontScaleMain` + `ScaleAllSizes`）。
+  `WM_DPICHANGED` 改为 `setUiScaleBase()`——只换基准，用户微调倍数保留。
+- 按键：`ImGuiKey_Equal`（`=`/`+` 那个**物理键**，`Ctrl+Shift+=` 是同一键）、`ImGuiKey_Minus`、
+  小键盘 `KeypadAdd`/`KeypadSubtract`、`ImGuiKey_0`（复位）。需要 Ctrl、不会与打字冲突，
+  因此放在 `handleShortcuts` 里「输入框有焦点就让位」这条 return **之前**——字太小要放大时，
+  往往正是刚点过输入框的时候。
+- **窗口跟着缩放**：把 11.27 里启动时的「`1500×scale` 夹到显示器工作区」提取为
+  `windowSizeForScale()` 复用，新增 `fitWindowToUiScale()`；在**帧间**执行
+  （`g_pendingWindowFit` 标志，主循环与 `--shot` 循环各消费一次），避免帧中途重建后备缓冲；
+  窗口最大化/最小化时不动它。不这么做的话，内容放大后顶部工具条会被固定尺寸的窗口挤掉。
+- 脚本化验证入口：`--key` 支持 `;` 串多个按键，每个按键占两帧（按下→抬起），故能复现连按与复位
+  （`IsKeyPressed` 需要「上一帧没按」才算新按键）；注入函数改为 `injectShotKey(spec, down)`；
+  `--key` 报告追加 `uiScale`/`fontScaleMain`/`status`。
+- 验证：
+  - `ctrl+plus` → `uiScale=1.10`（字号 18px）、`ctrl+minus` → `0.91`（15px）、
+    三次 `ctrl+plus` → `1.33`（21px）、四次后 `ctrl+0` → `1.00`（16px）、
+    十六次 `ctrl+plus` → `4.00`（64px，夹到上限）；
+  - 本机 DPI 基准 1.5：`ctrl+plus` → `1.65`（状态栏 `基准 150% × 微调 1.10x`）；
+  - 窗口跟着变：1.33 时出图 1975×1208（≈ 启动口径 1500×1.33）；复位后出图 1478×894
+    （= 内容区；启动时给 D3D11 的后备缓冲是**请求尺寸** 1500×950，比内容区大 22×56，属既有口径）；
+  - 字高实测（首行文字带高度，总缩放 0.91 / 1.00 / 1.10 / 1.33 / 4.00）→ 10 / 11 / 13 / 15 / 40 px，
+    行距同步下移，证明是**整体缩放**（字号 + 控件尺寸 + 窗口），不是只改数字；
+  - **不按缩放键时与改动前逐字节一致**：同一命令（`--shot --shot-frames 4 --ui-scale 1 --no-state`）
+    在改动前后各出一次图，md5 同为 `dea4a4572a8034d223ec4bf5375ef9ad`；
+  - 回归：`gui_hover_pick_parity`（144 点）、`gui_kwfilter_parity`（8 用例）、
+    `gui_overlay_stats_parity`（9 用例）全部 0 失败；`--selftest --ui-scale 1|2` 仍 `effFontPx=16|32`。
+- 已知边界：工具条里 320/190/160 三个**固定像素宽**的输入框/下拉不随缩放变，界面缩到基准
+  **~0.9 以下**时这一行会挤在一起（与 `--ui-scale 0.8` 表现完全相同，属既有排版下限，未在本次范围内）。

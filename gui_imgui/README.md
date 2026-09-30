@@ -36,11 +36,11 @@ build.cmd          :: 实际执行 tools\build_gui_imgui.sh
 
 | 项 | 处理 |
 |---|---|
-| 界面缩放 | `scale = 显示器 DPI / 96`（`ImGui_ImplWin32_GetDpiScaleForHwnd`），可用 `--ui-scale <f>` 强制 |
-| 字体 | `style.FontScaleMain = scale`（1.92 起取代 `io.FontGlobalScale`；字形按最终尺寸**按需重光栅**，改倍数即时生效，无需重建图集）。字号 16 × scale，实测 16 / 24 / 32 px（scale 1 / 1.5 / 2） |
-| 控件尺寸 | `style.ScaleAllSizes(scale)`（内边距/滚动条/行高等一并放大） |
-| 窗口 | 按 `1500×scale x 950×scale` 物理像素创建；若超出显示器工作区则夹到工作区内（缩放比不变） |
-| 面板宽度 | 初始按 scale 给出；**拖到另一块不同 DPI 的屏时**由 `WM_DPICHANGED` 重算缩放并按比例跟随 |
+| 界面缩放 | `基准 = 显示器 DPI / 96`（`ImGui_ImplWin32_GetDpiScaleForHwnd`），可用 `--ui-scale <f>` 强制；**用户可在其上用 `Ctrl`+`+` / `Ctrl`+`-` 微调（`Ctrl`+`0` 复位）** |
+| 字体 | `style.FontScaleMain = 最终缩放`（1.92 起取代 `io.FontGlobalScale`；字形按最终尺寸**按需重光栅**，改倍数即时生效，无需重建图集）。字号 16 × scale，实测 16 / 24 / 32 px（scale 1 / 1.5 / 2） |
+| 控件尺寸 | `style.ScaleAllSizes(缩放)`（内边距/滚动条/行高等一并放大） |
+| 窗口 | 按 `1500×缩放 x 950×缩放` 物理像素创建，**缩放改变时同步调整**（最大化/最小化时不动它）；若超出显示器工作区则夹到工作区内（缩放比不变） |
+| 面板宽度 | 初始按 scale 给出；**拖到另一块不同 DPI 的屏时**由 `WM_DPICHANGED` 重算基准缩放并按比例跟随（用户微调倍数保留） |
 
 验证（本机 DPI 缩放实测为 **150%**，故默认窗口为 2250×1425；`--ui-scale 1` 可固定为 1500×950）：
 
@@ -54,7 +54,23 @@ build.cmd          :: 实际执行 tools\build_gui_imgui.sh
 整屏像素统计也确认是**整体等比放大**而非只放大窗口：非背景像素占比在 scale=1 / 1.5 / 2 下分别为
 16.1% / 15.4% / 16.1%（若只放大窗口、UI 尺寸不变，该占比会掉到约 1/4）。
 
-> 注：`--shot` 输出的图片尺寸随 DPI 变化。需要固定尺寸（复现本文档里的历史数值）时加 `--ui-scale 1`。
+**运行中缩放界面（`Ctrl`+`+` / `Ctrl`+`-` / `Ctrl`+`0`）**：在 DPI 基准之上再乘一个用户倍数
+（步进 **×1.1 / ÷1.1**，范围 **50%～400%**），字号、控件尺寸、窗口大小一起变——所以放大后
+排版不会被窗口挤掉。倍数只作用于本进程（重启回到 DPI 基准，不按这些键时行为与之前完全一致）。
+字号实测（`--ui-scale 1` 基准，注入按键后打印）：
+
+```
+--key ctrl+plus  → uiScale=1.10  字号 18px     --key ctrl+minus → uiScale=0.91  字号 15px
+三次 ctrl+plus   → uiScale=1.33  字号 21px     再 ctrl+0        → uiScale=1.00  字号 16px
+十六次 ctrl+plus → uiScale=4.00  字号 64px（夹到上限 400%）
+```
+
+> 已知边界：顶部工具条里几个输入框/下拉是**固定像素宽**（320/190/160），不随缩放变，
+> 因此把界面缩到基准的 **~0.9 以下**时这一行会挤在一起（与 `--ui-scale 0.8` 完全同样的表现，
+> 属既有排版下限，非本次改动引入）；放大的方向没有这个问题。按 `Ctrl`+`0` 即可复原。
+
+> 注：`--shot` 输出的图片尺寸随 DPI 变化，也随 `Ctrl`+`+`/`-` 变化（窗口跟着缩放）。
+> 需要固定尺寸（复现本文档里的历史数值）时加 `--ui-scale 1` 且不注入缩放按键。
 
 ## 运行
 
@@ -166,8 +182,11 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 |---|---|
 | `Ctrl+C` | 结果/动态控件列表有焦点：优先复制选中的**动态控件名**，否则复制选中结果的 **prefab 文件名（去扩展名）**；画布或节点树有焦点：复制**选中节点名**（无节点时退回动态控件名） |
 | `↑` / `↓` | 在结果列表中上下移动选择并立即加载渲染（到边界停住，不循环） |
+| `Ctrl`+`+` / `Ctrl`+`-` | **整体放大/缩小界面**（字号 + 控件尺寸 + 窗口一起变，步进 ×1.1 / ÷1.1，范围基准的 50%～400%）。主键盘 `=`/`+` 键与小键盘 `+`/`-` 都认；本机键盘的 `+` 在上档，需要 `Ctrl`+`Shift`+`=` |
+| `Ctrl`+`0` | 界面缩放**复位**到显示器 DPI 基准（相当于用户倍数回到 ×1.00） |
 
-在输入框内打字时快捷键让位给文本输入。
+在输入框内打字时 `Ctrl+C` / `↑` / `↓` 让位给文本输入；**缩放键不受此限制**（字太小想放大时，
+往往正是刚点过输入框的时候）。
 
 **显示线框 / 显示节点名（近似叠加）**：勾选即时生效（纯画布叠加，不需要重渲染）。
 判定条件照搬 `renderer.py._render_node`：线框描边给 `depth>0` 且屏幕宽高 > 4 的节点画
@@ -226,7 +245,7 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 | `--lua` | 启动即勾选「Lua 动态」（注入动态子控件；`--selftest` 输出会带 `dynamic=<N>`） |
 | `--dump-rgba <file>` | 自检时把渲染结果按原始 RGBA 落盘，供与 CLI `render --dump-rgba` 逐字节对拍 |
 | `--focus <n>` | （配合 `--shot`）强制快捷键的焦点面板：1=结果列表 2=画布 3=节点树 |
-| `--key <k>` | （配合 `--shot`）最后一帧注入一次按键：`ctrl+c` / `up` / `down`；结束后打印焦点、选中行与**剪贴板内容** |
+| `--key <k>` | （配合 `--shot`）注入按键：`ctrl+c` / `up` / `down` / `ctrl+plus` / `ctrl+minus` / `ctrl+0`；可用 `;` 串多个（如 `ctrl+plus;ctrl+plus;ctrl+0`）按帧依次「按下→抬起」，故能复现连按与复位（需 `--shot-frames ≥ 2×按键数`）。结束后打印焦点、选中行、**剪贴板内容**与 `uiScale`/`fontScaleMain`/`status` |
 | `--hover <x,y>` / `--click <x,y>` | （配合 `--shot`）在最后一帧把鼠标移到该屏幕点／并按下左键；结束后打印 `doc` 坐标、悬停名、选中名、`treeSelected`（树里选中了该行）与 `treeScroll`（滚动到该行） |
 | `--hover-batch <x1,y1;x2,y2;...>` | 批量：按当前视图把每个屏幕点换算成文档坐标，用与界面相同的规则算出**默认悬停项**并逐点打印（供 `tests/gui_hover_pick_parity.py` 对拍） |
 | `--hover-move <x,y>` | 配合 `--hover <x,y>`：倒数第二帧悬停在画面内、最后一帧把鼠标移到该点，用于核对「鼠标离开预览图后悬停态被清空」（报告里会打印 `move=`） |
@@ -278,6 +297,16 @@ build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --focus 1 -
 :: → shortcut key=ctrl+c focus=1 selResult=0 clipboard=PanelHalfBag
 build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --key down
 :: → shortcut key=down focus=0 selResult=1
+
+:: 界面缩放快捷键（打印 uiScale / fontScaleMain / status；出图尺寸也随之变化）
+build\prefab_gui_imgui.exe --shot k.png --shot-frames 4 --ui-scale 1 --key ctrl+plus
+:: → shot wrote=1 1628x989 uiScale=1.10 ... shortcut ... uiScale=1.10 fontScaleMain=1.10
+::    status=界面缩放 110%（基准 100% × 微调 1.10x）  字号 18px  Ctrl+0 复位
+build\prefab_gui_imgui.exe --shot k.png --shot-frames 10 --ui-scale 1 --key "ctrl+plus;ctrl+plus;ctrl+plus;ctrl+0"
+:: → 三次放大到 uiScale=1.33，再 Ctrl+0 回到 1.00（出图尺寸也回到 1478x894）
+
+> 注：快捷键调整过窗口后，出图取的是**内容区**尺寸（1478×894），而启动时给 D3D11 的后备缓冲是
+> 请求尺寸（1500×950，比内容区大 22×56，多出来的是空白边）。两者都是同一套界面，只是外框算法不同。
 ```
 
 ## 与原版（gui.py）的差异
