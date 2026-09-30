@@ -244,6 +244,9 @@ struct AppState {
     bool sprites = true;        // chk_sprites（渲染精灵）
     bool dynamicOverlay = true; // !chk_hide_dynamic_border（动态控件填充/边框）
     bool cocosCanvas = true;    // chk_cocos_canvas（Cocos PNG 对照）；本版默认与 CLI render 口径一致
+    // 仅预览用：按根节点包围盒居中（默认开）。关掉则回到参考实现的「锚点居中」口径，
+    // 便于对照——根锚点不是 (0.5,0.5) 的 prefab 在关掉后会有一部分伸出画布被裁。
+    bool centerByBounds = true;
     // 线框/名称：本版为**画布叠加**（近似），不进入渲染图、不影响保存/导出（见 README 差异段）
     bool showWireframe = false; // chk_wireframe
     bool showNames = false;     // chk_names
@@ -1078,6 +1081,9 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     po.canvasW = 1600.0;
     po.canvasH = 900.0;
     po.cocosCanvas = st.cocosCanvas;             // 与 render 子命令同口径（本版默认 true）
+    // 预览专用：按根节点包围盒居中。根锚点不是 (0.5,0.5) 的 prefab（如列表 cell）
+    // 按参考口径会有一半伸出画布被裁掉，这里默认居中显示；CLI 与对拍路径不受影响。
+    po.centerRootByBounds = st.centerByBounds;
     pr::preparePrefabLayout(tree, abs, po);
 
     // Lua 动态：注入动态子控件后再渲染，并收集列表记录（对应 gui.py 的 no_lua=False 路径；
@@ -2260,6 +2266,8 @@ void drawUi(AppState& st, bool& wantQuit) {
     optCheckbox("动态控件填充/边框", &st.dynamicOverlay);
     ImGui::SameLine();
     optCheckbox("Cocos PNG 对照", &st.cocosCanvas);
+    ImGui::SameLine();
+    optCheckbox("包围盒居中", &st.centerByBounds);   // 预览专用，见 PipelineOptions::centerRootByBounds
     ImGui::SameLine();
     // 线框/名称是画布叠加（不重渲染，勾选即时生效）
     ImGui::Checkbox("显示线框", &st.showWireframe);

@@ -53,7 +53,13 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
         prepareTextLayout(node, index, refresh);
     };
 
-    computeLayout(root, opt.canvasW, opt.canvasH, opt.cocosCanvas, textMeasure);
+    // 诊断开关（不改默认行为）：置 PIPELINE_CENTER_BOUNDS=1 可用 CLI 复现 GUI 预览的
+    // 「包围盒居中」口径，便于对照两种摆放的差异。
+    bool centerByBounds = opt.centerRootByBounds;
+    if (const char* env = std::getenv("PIPELINE_CENTER_BOUNDS")) {
+        if (env[0] == '1') centerByBounds = true;
+    }
+    computeLayout(root, opt.canvasW, opt.canvasH, opt.cocosCanvas, textMeasure, centerByBounds);
 
     if (opt.cocosCanvas) {
         // 参考导出器在 Widget/Layout 之后重新应用 SpriteFrame 与自动尺寸

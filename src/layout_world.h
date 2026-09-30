@@ -37,8 +37,11 @@ bool applyWidgetToNode(Node* node, const Bounds& target);
 bool alignWidgetInParentSpace(Node* node, Node* target);
 
 void layoutChildren(Node* parent, bool applyWidgets);
+// centerRootByBounds=true 时把「根节点包围盒的中心」放到画布中心，而不是把「根节点锚点」
+// 放到画布中心。用于 GUI 预览：根锚点不是 (0.5,0.5) 的 prefab（如列表 cell）按参考口径会
+// 有一半伸出画布被裁掉。锚点已是 (0.5,0.5) 时两种摆放完全等价，故 CLI 与对拍路径保持 false。
 void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
-                   const std::function<void(Node*)>& textMeasure);
+                   const std::function<void(Node*)>& textMeasure, bool centerRootByBounds = false);
 void refreshWorldBounds(Node* root);
 
 // 对应 layout_engine.layout_dynamic_root：把注入的动态子控件根挂到宿主节点下并布局

@@ -412,7 +412,7 @@ void layoutChildren(Node* parent, bool applyWidgets) {
 }
 
 void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
-                   const std::function<void(Node*)>& textMeasure) {
+                   const std::function<void(Node*)>& textMeasure, bool centerRootByBounds) {
     root->worldScaleX = root->scaleX;
     root->worldScaleY = root->scaleY;
     root->worldRotationZ = root->eulerZ;
@@ -425,6 +425,33 @@ void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
 
     root->worldAnchorX = canvasW * 0.5 + (cocosCanvas ? root->posX : 0.0);
     root->worldAnchorY = canvasH * 0.5 + (cocosCanvas ? root->posY : 0.0);
+    if (centerRootByBounds) {
+        // 把根节点包围盒的中心（而非锚点）放到画布中心：求出四角相对锚点的 AABB 偏移再抵消。
+        // 与 updateWorldBounds 用同一套四角 + 旋转取 AABB 的口径，旋转非零时同样成立。
+        const double sx = root->worldScaleX;
+        const double sy = root->worldScaleY;
+        const double x0 = -root->anchorX * root->width * sx;
+        const double x1 = (1.0 - root->anchorX) * root->width * sx;
+        const double y0 = -root->anchorY * root->height * sy;
+        const double y1 = (1.0 - root->anchorY) * root->height * sy;
+        const double corners[4][2] = {{x0, y0}, {x0, y1}, {x1, y0}, {x1, y1}};
+        double minX = 0.0, maxX = 0.0, minY = 0.0, maxY = 0.0;
+        for (int i = 0; i < 4; i++) {
+            double rx = 0.0, ry = 0.0;
+            rotateVec(corners[i][0], corners[i][1], root->worldRotationZ, rx, ry);
+            if (i == 0) {
+                minX = maxX = rx;
+                minY = maxY = ry;
+            } else {
+                minX = std::min(minX, rx);
+                maxX = std::max(maxX, rx);
+                minY = std::min(minY, ry);
+                maxY = std::max(maxY, ry);
+            }
+        }
+        root->worldAnchorX = canvasW * 0.5 - (minX + maxX) * 0.5 + (cocosCanvas ? root->posX : 0.0);
+        root->worldAnchorY = canvasH * 0.5 - (minY + maxY) * 0.5 + (cocosCanvas ? root->posY : 0.0);
+    }
     updateWorldBounds(root);
     applyWidgetToNode(root, Bounds{0.0, 0.0, canvasW, canvasH});
 
