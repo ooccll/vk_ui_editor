@@ -2334,7 +2334,10 @@ void openDirPicked(AppState& st) {
 // 这几个值原先是不随界面缩放的裸字面量：预留高度固定、而行高/字高随缩放一起变大，
 // 于是同一块预留区在高缩放档（4K 常见）能装的行数更少——实测日志区 uiScale 1 显示 4 行、
 // 1.5 与 2 只显示 3 行。统一乘 g_uiScale 后，各屏幕与各缩放档下的行数、占比都一致。
-constexpr float kFooterBaseH = 132.0f;      // 底部预留：选中节点信息行 + 分隔线 + 日志
+constexpr float kFooterBaseH = 82.0f;      // 底部预留：选中节点信息行 + 分隔线 + 日志（约 3 行日志）
+// 该值按「日志可见行数」实测定的：96 DPI 下一行距 = 字 19 + 行间距 6 = 25，预留高度与行距同乘
+// 缩放，所以按一个行距的倍数调整最稳。原值 132 → 4 行；实测 107 仍是 4 行（子窗口高度有零头），
+// 82 在 uiScale 1/1.5/2 三档都正好 3 行，故取 82。
 constexpr float kDynPanelBaseH = 160.0f;    // 动态 Widget 面板展开时的预留高度
 constexpr float kResultsMinBaseH = 60.0f;   // 结果列表最小高度
 
