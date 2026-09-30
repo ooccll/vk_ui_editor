@@ -2519,6 +2519,48 @@ void drawUi(AppState& st, bool& wantQuit) {
     // 工具条那几行比列宽时内容会溢出，Shift+滚轮就变成横向滚动本列——预览图会跟着跳一下。
     ImGui::BeginChild("##canvascol", ImVec2(0, availH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    // 预览选项（对应原版 chk_*；任一改变即重渲染，与原版勾选框即时生效一致）
+    // 除「Lua 动态Widget」外全部收进「显示」下拉，下拉紧挨动作按钮左侧；
+    // Lua 开关要联动注入动态子控件，单独留在整行最左。
+    auto optCheckbox = [&](const char* label, bool* value) {
+        if (ImGui::Checkbox(label, value) && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+    };
+    // 「Lua 动态Widget」一个开关同时管两件事：注入动态子控件 + 画它们的填充/边框
+    // （原独立的「动态控件填充/边框」已并入此开关，用户要求）
+    if (ImGui::Checkbox("Lua 动态Widget", &st.injectLua)) {
+        st.dynamicOverlay = st.injectLua;
+        if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+    }
+    ImGui::SameLine();
+    // 预览文字固定为「显示」；宽度按字号算（文字 + 箭头 + 内边距），否则会退回 ImGui 默认的整宽
+    ImGui::SetNextItemWidth(ImGui::CalcTextSize("显示").x + ImGui::GetFrameHeight() * 1.6f);
+    if (ImGui::BeginCombo("##displayopts", "显示")) {
+        bool showText = !st.noText;
+        if (ImGui::Checkbox("显示文字", &showText)) {
+            st.noText = !showText;
+            if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+        }
+        optCheckbox("显示背景图", &st.showBackground);
+        optCheckbox("渲染精灵", &st.sprites);
+        optCheckbox("根节点坐标生效", &st.cocosCanvas);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("勾选：采用 prefab 里根节点自身的 x/y（Cocos / CLI render 口径）。\n"
+                              "不勾选：根节点坐标视为 (0,0)，内容摆到画布正中。\n"
+                              "要与 Cocos 里的位置完全一致，还需取消下方的「内容包围盒居中」。");
+        optCheckbox("内容包围盒居中", &st.centerContentByBounds);   // 预览专用，见 PipelineOptions::centerContentByBounds
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("把整棵树的内容包围盒摆到画布正中（预览专用）。\n"
+                              "关掉则回到 Cocos / CLI 的「锚点居中」口径，位置与 Cocos 完全一致。\n"
+                              "开启时会覆盖根节点 cc.Widget 的贴边摆放。");
+        // 线框/名称是画布叠加（不重渲染，勾选即时生效）
+        ImGui::Checkbox("显示线框", &st.showWireframe);
+        ImGui::Checkbox("显示节点名", &st.showNames);
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("预览显示开关：显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 /\n"
+                          "内容包围盒居中 / 显示线框 / 显示节点名");
+    ImGui::SameLine();
     if (ImGui::Button("生成切图PNG")) startSliceExport(st);
     if (sliceExportState().running.load()) {
         ImGui::SameLine();
@@ -2528,48 +2570,6 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (ImGui::Button("保存PNG")) savePng(st);
     ImGui::SameLine();
     if (ImGui::Button("打开输出目录")) openOutputDir();
-
-    // 预览选项（对应原版 chk_*；任一改变即重渲染，与原版勾选框即时生效一致）
-    // 与上面的动作按钮分行：这些勾选项合计已接近预览列宽度，挤在同一行会把最右侧几个裁掉
-    auto optCheckbox = [&](const char* label, bool* value) {
-        if (ImGui::Checkbox(label, value) && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
-    };
-    bool showText = !st.noText;
-    if (ImGui::Checkbox("显示文字", &showText)) {
-        st.noText = !showText;
-        if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
-    }
-    ImGui::SameLine();
-    optCheckbox("显示背景图", &st.showBackground);
-    ImGui::SameLine();
-    optCheckbox("渲染精灵", &st.sprites);
-
-    ImGui::SameLine();
-    ImGui::TextColored(ImColor(palette::kTextFaint), "|");
-    ImGui::SameLine();
-    // 「Lua 动态Widget」一个开关同时管两件事：注入动态子控件 + 画它们的填充/边框
-    // （原独立的「动态控件填充/边框」已并入此开关，用户要求）
-    if (ImGui::Checkbox("Lua 动态Widget", &st.injectLua)) {
-        st.dynamicOverlay = st.injectLua;
-        if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
-    }
-    ImGui::SameLine();
-    optCheckbox("根节点坐标生效", &st.cocosCanvas);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("勾选：采用 prefab 里根节点自身的 x/y（Cocos / CLI render 口径）。\n"
-                          "不勾选：根节点坐标视为 (0,0)，内容摆到画布正中。\n"
-                          "要与 Cocos 里的位置完全一致，还需取消右侧的「内容包围盒居中」。");
-    ImGui::SameLine();
-    optCheckbox("内容包围盒居中", &st.centerContentByBounds);   // 预览专用，见 PipelineOptions::centerContentByBounds
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("把整棵树的内容包围盒摆到画布正中（预览专用）。\n"
-                          "关掉则回到 Cocos / CLI 的「锚点居中」口径，位置与 Cocos 完全一致。\n"
-                          "开启时会覆盖根节点 cc.Widget 的贴边摆放。");
-    ImGui::SameLine();
-    // 线框/名称是画布叠加（不重渲染，勾选即时生效）
-    ImGui::Checkbox("显示线框", &st.showWireframe);
-    ImGui::SameLine();
-    ImGui::Checkbox("显示节点名", &st.showNames);
 
     ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
