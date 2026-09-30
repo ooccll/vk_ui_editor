@@ -326,6 +326,10 @@ void uploadImage(AppState& st, const pr::Image& image) {
 // ---------------- 命中测试 ----------------
 constexpr float kMinZoom = 0.05f;
 constexpr float kMaxZoom = 8.0f;
+// 画布区小于此边长时视为「退化尺寸」（窗口被最小化/挤到不可用），不参与预览的等比换算：
+// 最小化时客户区为 0，而布局仍会把画布区算成「宽有效、高只剩几像素」（实测 390x4），
+// 这种尺寸一旦记进基准，恢复窗口时 390x4 → 1594x1191 的比值约 224 倍，会把 zoom 顶到上限。
+constexpr float kMinCanvasSideForZoom = 16.0f;
 
 // renderer._node_is_visible：hidden 一票否决；forcedVisible 可覆盖 active=false
 bool nodeVisibleWith(const std::set<int>& hidden, const std::set<int>& forced, int idx, bool active) {
@@ -2832,20 +2836,28 @@ void drawUi(AppState& st, bool& wantQuit) {
         // 否则图会保持原来的像素大小、在放大后的窗口里显得越来越小（或反过来溢出）。
         // 系数取「适配比例」的新旧之比：处于适配状态的图依旧正好适配；手动缩放过的也保持
         // 同样的相对大小。不是每帧重算适配，所以不会把用户的缩放/平移覆盖掉。
-        if (st.hasImage && st.lastCanvasSize.x > 1.0f && st.lastCanvasSize.y > 1.0f &&
+        // 退化尺寸（窗口最小化）不参与：不缩放、也不更新基准，这样恢复后仍按最小化前的
+        // 尺寸算比例（最小化前后窗口一样大时比例≈1，预览保持原样）。
+        const bool zoomableCanvas =
+            canvasSize.x > kMinCanvasSideForZoom && canvasSize.y > kMinCanvasSideForZoom;
+        if (st.hasImage && zoomableCanvas && st.lastCanvasSize.x > kMinCanvasSideForZoom &&
+            st.lastCanvasSize.y > kMinCanvasSideForZoom &&
             (st.lastCanvasSize.x != canvasSize.x || st.lastCanvasSize.y != canvasSize.y)) {
             const float fitOld = std::min(st.lastCanvasSize.x / static_cast<float>(st.imgW),
                                          st.lastCanvasSize.y / static_cast<float>(st.imgH));
             const float fitNew = std::min(canvasSize.x / static_cast<float>(st.imgW),
                                          canvasSize.y / static_cast<float>(st.imgH));
-            if (fitOld > 0.0f) {
-                const float k = fitNew / fitOld;
+            const float k = fitOld > 1e-4f ? fitNew / fitOld : 0.0f;
+            if (k > 0.1f && k < 10.0f) {
                 st.zoom = std::max(kMinZoom, std::min(kMaxZoom, st.zoom * k));
                 st.pan.x *= k;   // 平移同步等比，内容才不会偏离原来的相对位置
                 st.pan.y *= k;
+            } else {
+                st.fitPending = true;   // 尺寸剧变（跨屏/DPI 等）→ 按新尺寸重新适配
             }
         }
-        if (st.fitPending && st.hasImage) {
+        if (zoomableCanvas) st.lastCanvasSize = canvasSize;
+        if (st.fitPending && st.hasImage && zoomableCanvas) {
             // 适配窗口：min(画布/图)×0.98，四周留 2% 余量。配合 kPreviewCanvasW/H=1600/0.98 与
             // 900/0.98，画布区比渲染画布大 2%，两者相乘正好 1.00——预览按原始像素显示且不贴边。
             const float s = std::min(canvasSize.x / static_cast<float>(st.imgW),
@@ -2854,7 +2866,6 @@ void drawUi(AppState& st, bool& wantQuit) {
             st.pan = ImVec2(0, 0);
             st.fitPending = false;
         }
-        st.lastCanvasSize = canvasSize;
         if (std::getenv("LAYOUT_PROBE") != nullptr) {
             std::fprintf(stderr,
                          "[layout] 画布区=%.0fx%.0f 目标=%.0fx%.0f 窗口客户区=%.0fx%.0f zoom=%.4f\n",
@@ -3824,6 +3835,13 @@ int main(int argc, char** argv) {
             if (msg.message == WM_QUIT) running = false;
         }
         if (!running) break;
+
+        // 最小化时没有可画的内容，而 Present 也不再按刷新率节流——整帧循环会空转
+        // （实测约 2 万帧/秒，白烧 CPU 并刷屏布局探针）。这里只轮询消息、不跑帧。
+        if (IsIconic(hwnd)) {
+            Sleep(10);
+            continue;
+        }
 
         // 缩放快捷键改了窗口尺寸：在帧间处理（换后备缓冲不能在帧中途）
         if (g_pendingWindowFit) {
