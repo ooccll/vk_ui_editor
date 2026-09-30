@@ -897,10 +897,16 @@ void runSearch(AppState& st) {
     }
     sortResultsForDisplay(st.results);
     char buf[320];
-    std::snprintf(buf, sizeof(buf), "搜索「%s」：%s %d 条（过滤掉 %d，%llu ms）", query.c_str(),
-                  st.resultMode == "sprite" ? "精灵名" : "关键词",
-                  static_cast<int>(st.results.size()), filteredOut,
-                  static_cast<unsigned long long>(GetTickCount64() - t0));
+    const int shownCount = static_cast<int>(st.results.size());
+    const unsigned long long elapsedMs = static_cast<unsigned long long>(GetTickCount64() - t0);
+    if (rules.empty()) {
+        // 没选结构/功能关键词（或精灵名搜索）时规则为空，必然过滤掉 0 条，提示里就不再占位
+        std::snprintf(buf, sizeof(buf), "搜索「%s」：%s %d 条（%llu ms）", query.c_str(),
+                      st.resultMode == "sprite" ? "精灵名" : "关键词", shownCount, elapsedMs);
+    } else {
+        std::snprintf(buf, sizeof(buf), "搜索「%s」：%s %d 条（过滤掉 %d，%llu ms）", query.c_str(),
+                      st.resultMode == "sprite" ? "精灵名" : "关键词", shownCount, filteredOut, elapsedMs);
+    }
     st.resultInfo = buf;
     st.status = buf;
     logLine(st, st.resultInfo);
@@ -941,9 +947,16 @@ void runFindSimilar(AppState& st) {
     }
     sortResultsForDisplay(st.results);
     char buf[320];
-    std::snprintf(buf, sizeof(buf), "与「%s」相似：%d 条（过滤掉 %d，%llu ms）", st.currentName.c_str(),
-                  static_cast<int>(st.results.size()), filteredOut,
-                  static_cast<unsigned long long>(GetTickCount64() - t0));
+    const int shownCount = static_cast<int>(st.results.size());
+    const unsigned long long elapsedMs = static_cast<unsigned long long>(GetTickCount64() - t0);
+    if (rules.empty()) {
+        // 同搜索：没选结构/功能关键词时不必显示「过滤掉 0」
+        std::snprintf(buf, sizeof(buf), "与「%s」相似：%d 条（%llu ms）", st.currentName.c_str(),
+                      shownCount, elapsedMs);
+    } else {
+        std::snprintf(buf, sizeof(buf), "与「%s」相似：%d 条（过滤掉 %d，%llu ms）", st.currentName.c_str(),
+                      shownCount, filteredOut, elapsedMs);
+    }
     st.resultInfo = buf;
     st.status = buf;
     logLine(st, st.resultInfo);
