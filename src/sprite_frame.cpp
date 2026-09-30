@@ -1,12 +1,39 @@
 // sprite_frame.cpp — 图集帧的裁切与精灵渲染（对应 atlas_reader.py + renderer._apply_tint）
 #include "sprite_frame.h"
 #include "math_match.h"
+#include "parallel.h"
+#include "prof.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 
 namespace pr {
+
+// 精灵取帧管线各段的累计耗时（PREFAB_PROFILE=1 时汇总输出）：
+// 解码 PNG / 裁切 / 缩放(两遍重采样) / 九宫格 / 填充遮罩
+std::atomic<uint64_t> g_spriteDecodeNs{0};
+std::atomic<uint64_t> g_spriteCropNs{0};
+std::atomic<uint64_t> g_spriteResizeNs{0};
+std::atomic<uint64_t> g_spriteNineSliceNs{0};
+std::atomic<uint64_t> g_spriteFillNs{0};
+std::atomic<uint64_t> g_spriteResizeCalls{0};
+std::atomic<uint64_t> g_spriteResizeSrcPx{0};
+
+void reportSpriteFrameProfile() {
+    if (profEnabled()) {
+        std::fprintf(stderr, "[prof] %-32s %8llu 次\n", "render.spriteResizeCalls",
+                     (unsigned long long)g_spriteResizeCalls.exchange(0));
+        std::fprintf(stderr, "[prof] %-32s %8llu 源像素\n", "render.spriteResizeSrcPx",
+                     (unsigned long long)g_spriteResizeSrcPx.exchange(0));
+    }
+    profReportAccum("render.spriteDecode", g_spriteDecodeNs);
+    profReportAccum("render.spriteCrop", g_spriteCropNs);
+    profReportAccum("render.spriteResize", g_spriteResizeNs);
+    profReportAccum("render.spriteNineSlice", g_spriteNineSliceNs);
+    profReportAccum("render.spriteFill", g_spriteFillNs);
+}
 
 namespace {
 
@@ -34,13 +61,15 @@ Image newTransparent(int w, int h) { return Image(std::max(0, w), std::max(0, h)
 // PIL Image.Transpose.ROTATE_90（逆时针 90°）：dest(x', y') = src(W-1-y', x')
 Image rotate90Impl(const Image& src) {
     Image out(src.height, src.width);
-    for (int y = 0; y < out.height; y++) {
-        for (int x = 0; x < out.width; x++) {
-            const uint8_t* s = src.at(src.width - 1 - y, x);
-            uint8_t* t = out.at(x, y);
-            t[0] = s[0]; t[1] = s[1]; t[2] = s[2]; t[3] = s[3];
+    parallelRows(out.height, [&](int rowBegin, int rowEnd) {
+        for (int y = rowBegin; y < rowEnd; y++) {
+            for (int x = 0; x < out.width; x++) {
+                const uint8_t* s = src.at(src.width - 1 - y, x);
+                uint8_t* t = out.at(x, y);
+                t[0] = s[0]; t[1] = s[1]; t[2] = s[2]; t[3] = s[3];
+            }
         }
-    }
+    });
     return out;
 }
 
@@ -62,20 +91,25 @@ Image pasteWithMask(const Image& base, const Image& src, const Mask& mask) {
     Image out = base;
     const int w = std::min({out.width, src.width, mask.width});
     const int h = std::min({out.height, src.height, mask.height});
-    for (int y = 0; y < h; y++) {
-        for (int x = 0; x < w; x++) {
-            const int a = mask.at(x, y);
-            uint8_t* o = out.at(x, y);
-            const uint8_t* s = src.at(x, y);
-            for (int i = 0; i < 4; i++) o[i] = static_cast<uint8_t>(blendChannel(a, o[i], s[i]));
+    parallelRows(h, [&](int rowBegin, int rowEnd) {
+        for (int y = rowBegin; y < rowEnd; y++) {
+            for (int x = 0; x < w; x++) {
+                const int a = mask.at(x, y);
+                uint8_t* o = out.at(x, y);
+                const uint8_t* s = src.at(x, y);
+                for (int i = 0; i < 4; i++) o[i] = static_cast<uint8_t>(blendChannel(a, o[i], s[i]));
+            }
         }
-    }
+    });
     return out;
 }
 
 // 精灵缩放。model < 0 = pillow（复刻 PIL.Image.resize，历史口径）；
 // model >= 0 = 引擎口径 GPU 双线性变体（见 raster_image.resizeBilinearEngine）。
 Image resizeTexture(const Image& src, int width, int height, int model) {
+    g_spriteResizeCalls.fetch_add(1, std::memory_order_relaxed);
+    g_spriteResizeSrcPx.fetch_add(static_cast<uint64_t>(src.width) * src.height,
+                                  std::memory_order_relaxed);
     return model < 0 ? resizeBilinear(src, width, height)
                      : resizeBilinearEngine(src, width, height, model);
 }
@@ -104,7 +138,10 @@ bool AtlasCache::getSpriteImage(const SpriteMeta& info, Image& out) {
     if (cached == textures_.end()) {
         Image texture;
         std::string err;
-        if (!decodePng(texturePath, texture, err)) return false;
+        {
+            ProfAccum _accum(g_spriteDecodeNs);
+            if (!decodePng(texturePath, texture, err)) return false;
+        }
         cached = textures_.emplace(texturePath, std::move(texture)).first;
     }
     const Image& atlas = cached->second;
@@ -115,6 +152,7 @@ bool AtlasCache::getSpriteImage(const SpriteMeta& info, Image& out) {
     const double frameHeight = info.height;
     if (frameWidth <= 0.0 || frameHeight <= 0.0) return false;
 
+    ProfAccum _accumCrop(g_spriteCropNs);
     if (info.rotated) {
         Image crop = cropPil(atlas, static_cast<int>(trimX), static_cast<int>(trimY),
                              static_cast<int>(trimX + frameHeight),
@@ -166,13 +204,15 @@ Image applyFillMask(const Image& base, int fillType, double fillStart, double fi
         const double cy = (1.0 - centerY) * height;
         const double start = fillStart + std::min(0.0, fillRange);
         const double span = std::min(1.0, std::fabs(fillRange));
-        for (int y = 0; y < height; y++) {
-            for (int x = 0; x < width; x++) {
-                const double angle = floorMod(
-                    msAtan2(cy - y - 0.5, x + 0.5 - cx) / (2.0 * kPi), 1.0);
-                if (floorMod(angle - start, 1.0) < span) mask.at(x, y) = 255;
+        parallelRows(height, [&](int rowBegin, int rowEnd) {
+            for (int y = rowBegin; y < rowEnd; y++) {
+                for (int x = 0; x < width; x++) {
+                    const double angle = floorMod(
+                        msAtan2(cy - y - 0.5, x + 0.5 - cx) / (2.0 * kPi), 1.0);
+                    if (floorMod(angle - start, 1.0) < span) mask.at(x, y) = 255;
+                }
             }
-        }
+        });
     }
     return pasteWithMask(newTransparent(width, height), base, mask);
 }
@@ -231,6 +271,7 @@ bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidt
         const double scaleX = std::fabs(settings.previewScaleX);
         const double scaleY = std::fabs(settings.previewScaleY);
         if (scaleX != 1.0 || scaleY != 1.0) {
+            ProfAccum _accum(g_spriteResizeNs);
             sprite = resizeTexture(sprite, std::max(1, pyRoundToInt(sprite.width * scaleX)),
                                    std::max(1, pyRoundToInt(sprite.height * scaleY)),
                                    settings.samplerModel);
@@ -240,6 +281,7 @@ bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidt
         const int borderLeft = pyRoundToInt(info.borderLeft * scaleX);
         const int borderRight = pyRoundToInt(info.borderRight * scaleX);
         if (borderTop + borderBottom + borderLeft + borderRight > 0) {
+            ProfAccum _accum(g_spriteNineSliceNs);
             out = renderNineSlice(sprite, targetW, targetH, borderTop, borderBottom, borderLeft,
                                   borderRight, settings.samplerModel);
             return true;
@@ -251,7 +293,10 @@ bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidt
         const double unitScaleY = std::fabs(settings.previewScaleY);
         const int tileW = std::max(1, pyRoundToInt(sprite.width * unitScaleX));
         const int tileH = std::max(1, pyRoundToInt(sprite.height * unitScaleY));
-        const Image tile = resizeTexture(sprite, tileW, tileH, settings.samplerModel);
+        const Image tile = [&] {
+            ProfAccum _accum(g_spriteResizeNs);
+            return resizeTexture(sprite, tileW, tileH, settings.samplerModel);
+        }();
         // Cocos 从底部填充不完整的行
         Image tiled = newTransparent(targetW, targetH);
         for (int y = 0; y < targetH; y++) {
@@ -279,14 +324,22 @@ bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidt
         sprite = restored;
     }
 
-    Image rendered = settings.noResize ? sprite
-                                      : resizeTexture(sprite, targetW, targetH, settings.samplerModel);
+    Image rendered;
+    if (settings.noResize) {
+        rendered = sprite;
+    } else {
+        ProfAccum _accum(g_spriteResizeNs);
+        rendered = resizeTexture(sprite, targetW, targetH, settings.samplerModel);
+    }
     if (settings.type != 3) {
         out = rendered;
         return true;
     }
-    out = applyFillMask(rendered, settings.fillType, settings.fillStart, settings.fillRange,
-                        settings.fillCenterX, settings.fillCenterY);
+    {
+        ProfAccum _accum(g_spriteFillNs);
+        out = applyFillMask(rendered, settings.fillType, settings.fillStart, settings.fillRange,
+                            settings.fillCenterX, settings.fillCenterY);
+    }
     return true;
 }
 

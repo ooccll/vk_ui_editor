@@ -87,14 +87,9 @@ std::string textureRootOf(const ProjectPaths& paths) {
 // 而这份索引完全由这些 .meta 的内容与兄弟文件的存在性决定。于是把它序列化成边车文件，
 // 用「源文件 (路径, 大小, 修改时间) 集合」的哈希做失效判据：命中时只花一次目录遍历，
 // 不再打开任何一个 .meta。
-
-bool assetCacheEnabled() {
-    static const bool on = [] {
-        const char* env = std::getenv("PREFAB_NO_ASSET_INDEX_CACHE");
-        return env == nullptr || env[0] != '1';
-    }();
-    return on;
-}
+//
+// 落点在用户级数据目录（userDataDir），不放在 exe 旁边——exe 是可单独分发的文件，
+// 不该在运行期自动产生任何附属文件。取不到用户目录时直接禁用缓存（纯内存索引）。
 
 void fnv1a(uint64_t& h, const void* data, size_t n) {
     const uint8_t* p = static_cast<const uint8_t*>(data);
@@ -109,22 +104,6 @@ std::string hex16(uint64_t v) {
     std::string out(16, '0');
     for (int i = 0; i < 16; i++) out[15 - i] = kHex[(v >> (i * 4)) & 0xF];
     return out;
-}
-
-// 缓存目录：可执行文件同级的 out/asset_index_cache（与 GUI 的 out/ 同级，不污染 Cocos 工程）
-std::string assetCacheDir() {
-    fs::path base;
-#ifdef _WIN32
-    wchar_t buf[MAX_PATH];
-    const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) base = fs::path(buf).parent_path();
-#endif
-    if (base.empty()) base = fs::current_path();
-    base /= "out";
-    base /= "asset_index_cache";
-    std::error_code ec;
-    fs::create_directories(base, ec);   // 失败则后续写入失败，自动退回「每次重建」
-    return base.u8string();
 }
 
 // 索引实际消费的文件类型：.meta 本身，以及 .meta 指向的兄弟资源（存在性参与判定）。
@@ -177,9 +156,11 @@ uint64_t computeAssetSourceSignature(const ProjectPaths& paths) {
 }
 
 std::string assetCachePath(const std::string& key) {
+    const std::string dir = userDataDir();
+    if (dir.empty()) return std::string();   // 取不到用户目录：不落盘，走纯内存索引
     uint64_t h = 1469598103934665603ull;
     fnv1a(h, key.data(), key.size());
-    return assetCacheDir() + "/asset_index_" + hex16(h) + ".bin";
+    return dir + "/asset_index_" + hex16(h) + ".bin";
 }
 
 void putU32(std::string& out, uint32_t v) {
@@ -532,11 +513,31 @@ bool AssetIndex::loadCache(const std::string& cachePath, uint64_t signature) {
     return true;
 }
 
+// 进程内索引缓存。GUI 的后台线程（切图导出）与渲染线程可能并发调用，必须加锁。
+// retired 保存被 invalidateAll 淘汰的旧实例：导出线程可能正持有它的引用，
+// 直接析构会让引用悬空，故只保留不释放（每次刷新才新增一份，量级可控）。
+struct AssetIndexStore {
+    std::mutex mutex;
+    std::map<std::string, std::unique_ptr<AssetIndex>> live;
+    std::vector<std::unique_ptr<AssetIndex>> retired;
+};
+
+AssetIndexStore& assetIndexStore() {
+    static AssetIndexStore* store = new AssetIndexStore();
+    return *store;
+}
+
+void AssetIndex::invalidateAll() {
+    AssetIndexStore& store = assetIndexStore();
+    const std::lock_guard<std::mutex> lock(store.mutex);
+    for (auto& kv : store.live) store.retired.push_back(std::move(kv.second));
+    store.live.clear();
+}
+
 const AssetIndex& AssetIndex::forPrefab(const std::string& prefabPath) {
-    static std::map<std::string, std::unique_ptr<AssetIndex>> cache;
-    // 进程内全局缓存：GUI 的后台线程（切图导出）与渲染线程可能并发调用，必须加锁
-    static std::mutex cacheMutex;
-    const std::lock_guard<std::mutex> lock(cacheMutex);
+    AssetIndexStore& store = assetIndexStore();
+    const std::lock_guard<std::mutex> lock(store.mutex);
+    std::map<std::string, std::unique_ptr<AssetIndex>>& cache = store.live;
     const ProjectPaths paths = detectProjectPaths(prefabPath);
     const std::string key = toLower(withSlashes(paths.projectRoot)) + "|"
                           + toLower(withSlashes(paths.atlasRoot));
@@ -544,15 +545,12 @@ const AssetIndex& AssetIndex::forPrefab(const std::string& prefabPath) {
     if (it != cache.end()) return *it->second;
     auto index = std::make_unique<AssetIndex>();
     index->paths_ = paths;
-    bool loaded = false;
-    if (assetCacheEnabled()) {
-        const std::string cachePath = assetCachePath(key);
-        uint64_t sig = 0;
-        if (profEnabled()) {
-            std::fprintf(stderr, "[prof]   project=%s\n[prof]   atlas=%s\n",
-                         paths.projectRoot.c_str(), paths.atlasRoot.c_str());
-        }
-        sig = computeAssetSourceSignature(paths);
+    const std::string cachePath = assetCachePath(key);
+    if (cachePath.empty()) {
+        index->build(paths);   // 取不到用户目录：纯内存索引，不落盘
+    } else {
+        const uint64_t sig = computeAssetSourceSignature(paths);
+        bool loaded = false;
         {
             ProfScope _p("AssetIndex.loadCache");
             loaded = index->loadCache(cachePath, sig);
@@ -562,8 +560,6 @@ const AssetIndex& AssetIndex::forPrefab(const std::string& prefabPath) {
             ProfScope _p("AssetIndex.saveCache");
             index->saveCache(cachePath, sig);
         }
-    } else {
-        index->build(paths);
     }
     const AssetIndex* result = index.get();
     cache[key] = std::move(index);

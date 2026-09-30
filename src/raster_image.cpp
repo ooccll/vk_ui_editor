@@ -1,6 +1,7 @@
 // raster_image.cpp — RGBA 软件帧缓冲与合成原语（对应 raster_ops.py）
 #include "raster_image.h"
 #include "math_match.h"
+#include "parallel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -230,43 +231,45 @@ bool transformSurface(const Image& image, const TransformNode& node, const Viewp
     }
 
     out = Image(x1 - x0, y1 - y0);
-    for (int y = y0; y < y1; y++) {
-        for (int x = x0; x < x1; x++) {
-            const double dx = x + 0.5 - tx;
-            const double dy = y + 0.5 - ty;
-            const double u = (d * dx - b * dy) / determinant;
-            const double v = (-c * dx + a * dy) / determinant;
-            const bool covered = halfGridSprite
-                ? (u >= 0.0 && u < image.width && v > 0.0 && v <= image.height)
-                : (u >= 0.0 && u < image.width && v >= 0.0 && v < image.height);
-            uint8_t* target = out.at(x - x0, y - y0);
-            if (!covered) {
-                target[0] = target[1] = target[2] = target[3] = 0;
-                continue;
-            }
-            const double fx = u - 0.5;
-            const double fy = v - 0.5;
-            const int ix = static_cast<int>(std::floor(fx));
-            const int iy = static_cast<int>(std::floor(fy));
-            const double wx = fx - ix;
-            const double wy = fy - iy;
-            const int p = std::max(0, std::min(ix, image.width - 1));
-            const int q = std::max(0, std::min(iy, image.height - 1));
-            const int r = std::max(0, std::min(ix + 1, image.width - 1));
-            const int s = std::max(0, std::min(iy + 1, image.height - 1));
-            for (int ch = 0; ch < 4; ch++) {
-                const double v00 = image.at(p, q)[ch];
-                const double v10 = image.at(r, q)[ch];
-                const double v01 = image.at(p, s)[ch];
-                const double v11 = image.at(r, s)[ch];
-                const double value = ((v00 * (1.0 - wx) + v10 * wx) * (1.0 - wy)
-                                    + (v01 * (1.0 - wx) + v11 * wx) * wy);
-                const double rounded = halfGridSprite
-                    ? std::ceil(value - 0.5) : std::floor(value + 0.5);
-                target[ch] = static_cast<uint8_t>(clampByte(rounded));
+    parallelRows(y1 - y0, [&](int rowBegin, int rowEnd) {
+        for (int y = y0 + rowBegin; y < y0 + rowEnd; y++) {
+            for (int x = x0; x < x1; x++) {
+                const double dx = x + 0.5 - tx;
+                const double dy = y + 0.5 - ty;
+                const double u = (d * dx - b * dy) / determinant;
+                const double v = (-c * dx + a * dy) / determinant;
+                const bool covered = halfGridSprite
+                    ? (u >= 0.0 && u < image.width && v > 0.0 && v <= image.height)
+                    : (u >= 0.0 && u < image.width && v >= 0.0 && v < image.height);
+                uint8_t* target = out.at(x - x0, y - y0);
+                if (!covered) {
+                    target[0] = target[1] = target[2] = target[3] = 0;
+                    continue;
+                }
+                const double fx = u - 0.5;
+                const double fy = v - 0.5;
+                const int ix = static_cast<int>(std::floor(fx));
+                const int iy = static_cast<int>(std::floor(fy));
+                const double wx = fx - ix;
+                const double wy = fy - iy;
+                const int p = std::max(0, std::min(ix, image.width - 1));
+                const int q = std::max(0, std::min(iy, image.height - 1));
+                const int r = std::max(0, std::min(ix + 1, image.width - 1));
+                const int s = std::max(0, std::min(iy + 1, image.height - 1));
+                for (int ch = 0; ch < 4; ch++) {
+                    const double v00 = image.at(p, q)[ch];
+                    const double v10 = image.at(r, q)[ch];
+                    const double v01 = image.at(p, s)[ch];
+                    const double v11 = image.at(r, s)[ch];
+                    const double value = ((v00 * (1.0 - wx) + v10 * wx) * (1.0 - wy)
+                                        + (v01 * (1.0 - wx) + v11 * wx) * wy);
+                    const double rounded = halfGridSprite
+                        ? std::ceil(value - 0.5) : std::floor(value + 0.5);
+                    target[ch] = static_cast<uint8_t>(clampByte(rounded));
+                }
             }
         }
-    }
+    });
     return true;
 }
 
@@ -311,28 +314,30 @@ void composite(Image& base, const Image& source, int x, int y, int srcFactor, in
     const int bottom = std::min(base.height, y + source.height);
     if (right <= left || bottom <= top) return;
 
-    for (int by = top; by < bottom; by++) {
-        for (int bx = left; bx < right; bx++) {
-            const uint8_t* sp = source.at(bx - x, by - y);
-            uint8_t* dp = base.at(bx, by);
-            if (clip != nullptr && clip->at(bx, by) == 0) continue;   // 遮罩外保持原值
-            // 与参考实现同精度：float32 除法、逐项乘加（不加 FMA）、最后 floor(v*255+0.5)
-            float src[4], dst[4];
-            for (int i = 0; i < 4; i++) {
-                src[i] = static_cast<float>(sp[i]) / 255.0f;
-                dst[i] = static_cast<float>(dp[i]) / 255.0f;
-            }
-            float sf[4], df[4];
-            blendFactor(srcFactor, src, dst, sf);
-            blendFactor(dstFactor, src, dst, df);
-            float result[4];
-            for (int i = 0; i < 4; i++) result[i] = src[i] * sf[i] + dst[i] * df[i];
-            result[3] = src[3] + dst[3] * (1.0f - src[3]);
-            for (int i = 0; i < 4; i++) {
-                dp[i] = static_cast<uint8_t>(clampByte(std::floor(result[i] * 255.0f + 0.5f)));
+    parallelRows(bottom - top, [&](int rowBegin, int rowEnd) {
+        for (int by = top + rowBegin; by < top + rowEnd; by++) {
+            for (int bx = left; bx < right; bx++) {
+                const uint8_t* sp = source.at(bx - x, by - y);
+                uint8_t* dp = base.at(bx, by);
+                if (clip != nullptr && clip->at(bx, by) == 0) continue;   // 遮罩外保持原值
+                // 与参考实现同精度：float32 除法、逐项乘加（不加 FMA）、最后 floor(v*255+0.5)
+                float src[4], dst[4];
+                for (int i = 0; i < 4; i++) {
+                    src[i] = static_cast<float>(sp[i]) / 255.0f;
+                    dst[i] = static_cast<float>(dp[i]) / 255.0f;
+                }
+                float sf[4], df[4];
+                blendFactor(srcFactor, src, dst, sf);
+                blendFactor(dstFactor, src, dst, df);
+                float result[4];
+                for (int i = 0; i < 4; i++) result[i] = src[i] * sf[i] + dst[i] * df[i];
+                result[3] = src[3] + dst[3] * (1.0f - src[3]);
+                for (int i = 0; i < 4; i++) {
+                    dp[i] = static_cast<uint8_t>(clampByte(std::floor(result[i] * 255.0f + 0.5f)));
+                }
             }
         }
-    }
+    });
 }
 
 // 引擎口径的融合精灵绘制（见头文件说明）。
@@ -359,50 +364,52 @@ void drawSpriteFusedRect(Image& base, const Image& frame, double srcX, double sr
     const int yEnd = std::min(base.height, static_cast<int>(std::ceil(top + height)));
     const int xBegin = std::max(0, static_cast<int>(std::floor(left)));
     const int xEnd = std::min(base.width, static_cast<int>(std::ceil(left + width)));
-    for (int by = yBegin; by < yEnd; by++) {
-        const double v = (by + 0.5 - top) / height;
-        if (v < 0.0 || v >= 1.0) continue;
-        const double sy = srcY + v * srcH - 0.5;
-        int y0 = static_cast<int>(std::floor(sy));
-        const double fy = sy - y0;
-        int y1 = y0 + 1;
-        y0 = std::clamp(y0, 0, frame.height - 1);
-        y1 = std::clamp(y1, 0, frame.height - 1);
-        for (int bx = xBegin; bx < xEnd; bx++) {
-            const double u = (bx + 0.5 - left) / width;
-            if (u < 0.0 || u >= 1.0) continue;
-            const double sx = srcX + u * srcW - 0.5;
-            int x0 = static_cast<int>(std::floor(sx));
-            const double fx = sx - x0;
-            int x1 = x0 + 1;
-            x0 = std::clamp(x0, 0, frame.width - 1);
-            x1 = std::clamp(x1, 0, frame.width - 1);
-            const uint8_t* p00 = frame.at(x0, y0);
-            const uint8_t* p10 = frame.at(x1, y0);
-            const uint8_t* p01 = frame.at(x0, y1);
-            const uint8_t* p11 = frame.at(x1, y1);
-            float src[4];
-            for (int c = 0; c < 4; c++) {
-                const double topv = p00[c] + (p10[c] - p00[c]) * fx;
-                const double botv = p01[c] + (p11[c] - p01[c]) * fx;
-                float value = static_cast<float>(topv + (botv - topv) * fy) * factors[c];
-                if (value < 0.0f) value = 0.0f;
-                if (value > 255.0f) value = 255.0f;
-                src[c] = value / 255.0f;
-            }
-            uint8_t* dp = base.at(bx, by);
-            float dst[4];
-            for (int c = 0; c < 4; c++) dst[c] = static_cast<float>(dp[c]) / 255.0f;
-            float sf[4], df[4], result[4];
-            blendFactor(770, src, dst, sf);
-            blendFactor(771, src, dst, df);
-            for (int c = 0; c < 4; c++) result[c] = src[c] * sf[c] + dst[c] * df[c];
-            result[3] = src[3] + dst[3] * (1.0f - src[3]);
-            for (int c = 0; c < 4; c++) {
-                dp[c] = static_cast<uint8_t>(clampByte(std::floor(result[c] * 255.0f + 0.5f)));
+    parallelRows(yEnd - yBegin, [&](int rowBegin, int rowEnd) {
+        for (int by = yBegin + rowBegin; by < yBegin + rowEnd; by++) {
+            const double v = (by + 0.5 - top) / height;
+            if (v < 0.0 || v >= 1.0) continue;
+            const double sy = srcY + v * srcH - 0.5;
+            int y0 = static_cast<int>(std::floor(sy));
+            const double fy = sy - y0;
+            int y1 = y0 + 1;
+            y0 = std::clamp(y0, 0, frame.height - 1);
+            y1 = std::clamp(y1, 0, frame.height - 1);
+            for (int bx = xBegin; bx < xEnd; bx++) {
+                const double u = (bx + 0.5 - left) / width;
+                if (u < 0.0 || u >= 1.0) continue;
+                const double sx = srcX + u * srcW - 0.5;
+                int x0 = static_cast<int>(std::floor(sx));
+                const double fx = sx - x0;
+                int x1 = x0 + 1;
+                x0 = std::clamp(x0, 0, frame.width - 1);
+                x1 = std::clamp(x1, 0, frame.width - 1);
+                const uint8_t* p00 = frame.at(x0, y0);
+                const uint8_t* p10 = frame.at(x1, y0);
+                const uint8_t* p01 = frame.at(x0, y1);
+                const uint8_t* p11 = frame.at(x1, y1);
+                float src[4];
+                for (int c = 0; c < 4; c++) {
+                    const double topv = p00[c] + (p10[c] - p00[c]) * fx;
+                    const double botv = p01[c] + (p11[c] - p01[c]) * fx;
+                    float value = static_cast<float>(topv + (botv - topv) * fy) * factors[c];
+                    if (value < 0.0f) value = 0.0f;
+                    if (value > 255.0f) value = 255.0f;
+                    src[c] = value / 255.0f;
+                }
+                uint8_t* dp = base.at(bx, by);
+                float dst[4];
+                for (int c = 0; c < 4; c++) dst[c] = static_cast<float>(dp[c]) / 255.0f;
+                float sf[4], df[4], result[4];
+                blendFactor(770, src, dst, sf);
+                blendFactor(771, src, dst, df);
+                for (int c = 0; c < 4; c++) result[c] = src[c] * sf[c] + dst[c] * df[c];
+                result[3] = src[3] + dst[3] * (1.0f - src[3]);
+                for (int c = 0; c < 4; c++) {
+                    dp[c] = static_cast<uint8_t>(clampByte(std::floor(result[c] * 255.0f + 0.5f)));
+                }
             }
         }
-    }
+    });
 }
 
 namespace {
@@ -523,21 +530,31 @@ Image resizeTwoPass(const Image& src, int outWidth, int outHeight) {
     if (needHorizontal) {
         for (int i = 0; i < outHeight; i++) vertical.bounds[i * 2] -= yboxFirst;
         temp = Image(outWidth, yboxLast - yboxFirst);
-        for (int y = 0; y < temp.height; y++) {
-            for (int xx = 0; xx < outWidth; xx++) {
-                const int xmin = horizontal.bounds[xx * 2];
-                const int xmax = horizontal.bounds[xx * 2 + 1];
-                const int* k = horizontal.k.data() + static_cast<size_t>(xx) * horizontal.ksize;
-                uint8_t* target = temp.at(xx, y);
-                for (int band = 0; band < 4; band++) {
-                    int sum = 1 << (kPrecisionBits - 1);
-                    for (int x = 0; x < xmax; x++) {
-                        sum += src.at(x + xmin, y + yboxFirst)[band] * k[x];
+        parallelRows(temp.height, [&](int rowBegin, int rowEnd) {
+            for (int y = rowBegin; y < rowEnd; y++) {
+                // 该输出行对应的源行基址：只在行首算一次，内层按列偏移取像素。
+                // （等价于逐次 src.at(x+xmin, y+yboxFirst)，省掉每次的 64 位下标乘法）
+                const uint8_t* srcRow = src.pixels.data()
+                    + static_cast<size_t>(y + yboxFirst) * src.width * 4;
+                for (int xx = 0; xx < outWidth; xx++) {
+                    const int xmin = horizontal.bounds[xx * 2];
+                    const int xmax = horizontal.bounds[xx * 2 + 1];
+                    const int* k =
+                        horizontal.k.data() + static_cast<size_t>(xx) * horizontal.ksize;
+                    uint8_t* target = temp.at(xx, y);
+                    const uint8_t* taps = srcRow + static_cast<size_t>(xmin) * 4;
+                    for (int band = 0; band < 4; band++) {
+                        int sum = 1 << (kPrecisionBits - 1);
+                        const uint8_t* p = taps + band;
+                        for (int x = 0; x < xmax; x++) {
+                            sum += *p * k[x];
+                            p += 4;
+                        }
+                        target[band] = static_cast<uint8_t>(clip8(sum));
                     }
-                    target[band] = static_cast<uint8_t>(clip8(sum));
                 }
             }
-        }
+        });
         vertSrc = &temp;
     }
 
@@ -547,21 +564,29 @@ Image resizeTwoPass(const Image& src, int outWidth, int outHeight) {
     }
 
     Image out(outWidth, outHeight);
-    for (int yy = 0; yy < outHeight; yy++) {
-        const int ymin = vertical.bounds[yy * 2];
-        const int ymax = vertical.bounds[yy * 2 + 1];
-        const int* k = vertical.k.data() + static_cast<size_t>(yy) * vertical.ksize;
-        for (int xx = 0; xx < outWidth; xx++) {
-            uint8_t* target = out.at(xx, yy);
-            for (int band = 0; band < 4; band++) {
-                int sum = 1 << (kPrecisionBits - 1);
-                for (int y = 0; y < ymax; y++) {
-                    sum += vertSrc->at(xx, y + ymin)[band] * k[y];
+    const size_t vstride = static_cast<size_t>(vertSrc->width) * 4;
+    parallelRows(outHeight, [&](int rowBegin, int rowEnd) {
+        for (int yy = rowBegin; yy < rowEnd; yy++) {
+            const int ymin = vertical.bounds[yy * 2];
+            const int ymax = vertical.bounds[yy * 2 + 1];
+            const int* k = vertical.k.data() + static_cast<size_t>(yy) * vertical.ksize;
+            for (int xx = 0; xx < outWidth; xx++) {
+                uint8_t* target = out.at(xx, yy);
+                // 该输出列对应的源列基址：同样只在列首算一次，内层沿行步进
+                const uint8_t* taps =
+                    vertSrc->pixels.data() + (static_cast<size_t>(ymin) * vertSrc->width + xx) * 4;
+                for (int band = 0; band < 4; band++) {
+                    int sum = 1 << (kPrecisionBits - 1);
+                    const uint8_t* p = taps + band;
+                    for (int y = 0; y < ymax; y++) {
+                        sum += *p * k[y];
+                        p += vstride;
+                    }
+                    target[band] = static_cast<uint8_t>(clip8(sum));
                 }
-                target[band] = static_cast<uint8_t>(clip8(sum));
             }
         }
-    }
+    });
     return out;
 }
 
@@ -582,18 +607,22 @@ Mask resizeTwoPassL(const Mask& src, int outWidth, int outHeight, ResampleFilter
     if (needHorizontal) {
         for (int i = 0; i < outHeight; i++) vertical.bounds[i * 2] -= yboxFirst;
         temp = Mask(outWidth, yboxLast - yboxFirst, 0);
-        for (int y = 0; y < temp.height; y++) {
-            for (int xx = 0; xx < outWidth; xx++) {
-                const int xmin = horizontal.bounds[xx * 2];
-                const int xmax = horizontal.bounds[xx * 2 + 1];
-                const int* k = horizontal.k.data() + static_cast<size_t>(xx) * horizontal.ksize;
-                int sum = 1 << (kPrecisionBits - 1);
-                for (int x = 0; x < xmax; x++) {
-                    sum += src.at(x + xmin, y + yboxFirst) * k[x];
+        parallelRows(temp.height, [&](int rowBegin, int rowEnd) {
+            for (int y = rowBegin; y < rowEnd; y++) {
+                const uint8_t* srcRow =
+                    src.pixels.data() + static_cast<size_t>(y + yboxFirst) * src.width;
+                for (int xx = 0; xx < outWidth; xx++) {
+                    const int xmin = horizontal.bounds[xx * 2];
+                    const int xmax = horizontal.bounds[xx * 2 + 1];
+                    const int* k =
+                        horizontal.k.data() + static_cast<size_t>(xx) * horizontal.ksize;
+                    int sum = 1 << (kPrecisionBits - 1);
+                    const uint8_t* p = srcRow + xmin;
+                    for (int x = 0; x < xmax; x++) sum += *p++ * k[x];
+                    temp.at(xx, y) = static_cast<uint8_t>(clip8(sum));
                 }
-                temp.at(xx, y) = static_cast<uint8_t>(clip8(sum));
             }
-        }
+        });
         vertSrc = &temp;
     }
 
@@ -603,18 +632,24 @@ Mask resizeTwoPassL(const Mask& src, int outWidth, int outHeight, ResampleFilter
     }
 
     Mask out(outWidth, outHeight, 0);
-    for (int yy = 0; yy < outHeight; yy++) {
-        const int ymin = vertical.bounds[yy * 2];
-        const int ymax = vertical.bounds[yy * 2 + 1];
-        const int* k = vertical.k.data() + static_cast<size_t>(yy) * vertical.ksize;
-        for (int xx = 0; xx < outWidth; xx++) {
-            int sum = 1 << (kPrecisionBits - 1);
-            for (int y = 0; y < ymax; y++) {
-                sum += vertSrc->at(xx, y + ymin) * k[y];
+    const size_t vstride = static_cast<size_t>(vertSrc->width);
+    parallelRows(outHeight, [&](int rowBegin, int rowEnd) {
+        for (int yy = rowBegin; yy < rowEnd; yy++) {
+            const int ymin = vertical.bounds[yy * 2];
+            const int ymax = vertical.bounds[yy * 2 + 1];
+            const int* k = vertical.k.data() + static_cast<size_t>(yy) * vertical.ksize;
+            for (int xx = 0; xx < outWidth; xx++) {
+                const uint8_t* p =
+                    vertSrc->pixels.data() + static_cast<size_t>(ymin) * vertSrc->width + xx;
+                int sum = 1 << (kPrecisionBits - 1);
+                for (int y = 0; y < ymax; y++) {
+                    sum += *p * k[y];
+                    p += vstride;
+                }
+                out.at(xx, yy) = static_cast<uint8_t>(clip8(sum));
             }
-            out.at(xx, yy) = static_cast<uint8_t>(clip8(sum));
         }
-    }
+    });
     return out;
 }
 
@@ -663,25 +698,55 @@ Mask toGrayL(const Image& src) {
 
 Image tintFloat32(const Image& src, int r, int g, int b, double opacity) {
     // 参考实现：float32 数组就地乘（乘数先降为 float32），clip 后 astype 截断
-    const float fr = static_cast<float>(r / 255.0);
-    const float fg = static_cast<float>(g / 255.0);
-    const float fb = static_cast<float>(b / 255.0);
-    const float fa = static_cast<float>(opacity / 255.0);
+    const float factor[4] = {static_cast<float>(r / 255.0), static_cast<float>(g / 255.0),
+                             static_cast<float>(b / 255.0), static_cast<float>(opacity / 255.0)};
     Image out(src.width, src.height);
-    for (size_t i = 0; i < src.pixels.size(); i += 4) {
-        const float factor[4] = {fr, fg, fb, fa};
-        for (int c = 0; c < 4; c++) {
-            const float value = static_cast<float>(src.pixels[i + c]) * factor[c];
-            const float clamped = value < 0.0f ? 0.0f : (value > 255.0f ? 255.0f : value);
-            out.pixels[i + c] = static_cast<uint8_t>(clamped);
+    const uint8_t* sp = src.pixels.data();
+    uint8_t* op = out.pixels.data();
+    const int width = src.width;
+    parallelRows(src.height, [&](int rowBegin, int rowEnd) {
+        for (int y = rowBegin; y < rowEnd; y++) {
+            const size_t base = static_cast<size_t>(y) * width * 4;
+            for (int x = 0; x < width; x++) {
+                const size_t i = base + static_cast<size_t>(x) * 4;
+                for (int c = 0; c < 4; c++) {
+                    const float value = static_cast<float>(sp[i + c]) * factor[c];
+                    const float clamped = value < 0.0f ? 0.0f : (value > 255.0f ? 255.0f : value);
+                    op[i + c] = static_cast<uint8_t>(clamped);
+                }
+            }
         }
-    }
+    });
     return out;
 }
 
 Image applyTint(const Image& src, int r, int g, int b, double opacity) {
     if (r == 255 && g == 255 && b == 255 && opacity >= 254.0) return src;
     return tintFloat32(src, r, g, b, opacity);
+}
+
+// 原地版本：与 tintFloat32 同一套算术，只是源与目标是同一块缓冲（逐像素只读写自己）。
+// 渲染路径上每个精灵的位图都是本次新建、无人共享，用它可以省掉一次整图拷贝。
+void applyTintInPlace(Image& image, int r, int g, int b, double opacity) {
+    if (r == 255 && g == 255 && b == 255 && opacity >= 254.0) return;
+    if (image.width <= 0 || image.height <= 0) return;
+    const float factor[4] = {static_cast<float>(r / 255.0), static_cast<float>(g / 255.0),
+                             static_cast<float>(b / 255.0), static_cast<float>(opacity / 255.0)};
+    uint8_t* op = image.pixels.data();
+    const int width = image.width;
+    parallelRows(image.height, [&](int rowBegin, int rowEnd) {
+        for (int y = rowBegin; y < rowEnd; y++) {
+            const size_t base = static_cast<size_t>(y) * width * 4;
+            for (int x = 0; x < width; x++) {
+                const size_t i = base + static_cast<size_t>(x) * 4;
+                for (int c = 0; c < 4; c++) {
+                    const float value = static_cast<float>(op[i + c]) * factor[c];
+                    const float clamped = value < 0.0f ? 0.0f : (value > 255.0f ? 255.0f : value);
+                    op[i + c] = static_cast<uint8_t>(clamped);
+                }
+            }
+        }
+    });
 }
 
 namespace {
@@ -735,88 +800,119 @@ Image resizeBilinearEngine(const Image& src, int outWidth, int outHeight, int mo
     if (src.width == outWidth && src.height == outHeight) return src;
 
     // model 2：按 mip 层级做 2x2 盒式预滤波（盒式平均即最邻近 mip 的生成方式）
-    Image base = src;
+    Image prefiltered;                     // 只有 model 2 会物化
     if (model == 2) {
+        Image base = src;
         while (base.width / 2 >= outWidth && base.height / 2 >= outHeight &&
                base.width >= 2 && base.height >= 2) {
             Image half(base.width / 2, base.height / 2);
-            for (int y = 0; y < half.height; y++) {
-                for (int x = 0; x < half.width; x++) {
-                    const uint8_t* p00 = base.at(2 * x, 2 * y);
-                    const uint8_t* p10 = base.at(2 * x + 1, 2 * y);
-                    const uint8_t* p01 = base.at(2 * x, 2 * y + 1);
-                    const uint8_t* p11 = base.at(2 * x + 1, 2 * y + 1);
-                    uint8_t* t = half.at(x, y);
-                    for (int c = 0; c < 4; c++) {
-                        const int sum = p00[c] + p10[c] + p01[c] + p11[c];
-                        t[c] = static_cast<uint8_t>((sum + 2) / 4);
+            parallelRows(half.height, [&](int rowBegin, int rowEnd) {
+                for (int y = rowBegin; y < rowEnd; y++) {
+                    for (int x = 0; x < half.width; x++) {
+                        const uint8_t* p00 = base.at(2 * x, 2 * y);
+                        const uint8_t* p10 = base.at(2 * x + 1, 2 * y);
+                        const uint8_t* p01 = base.at(2 * x, 2 * y + 1);
+                        const uint8_t* p11 = base.at(2 * x + 1, 2 * y + 1);
+                        uint8_t* t = half.at(x, y);
+                        for (int c = 0; c < 4; c++) {
+                            const int sum = p00[c] + p10[c] + p01[c] + p11[c];
+                            t[c] = static_cast<uint8_t>((sum + 2) / 4);
+                        }
+                    }
+                }
+            });
+            base = std::move(half);
+        }
+        prefiltered = std::move(base);
+    }
+    const Image* sampleSource = (model == 2) ? &prefiltered : &src;
+
+    // model 1：转到预乘 alpha 域（预乘后再插值，避免透明像素的 RGB 泄色）。
+    // model 0/3 直接读 src，不再像原先那样先拷两份整图。
+    Image premultiplied;
+    if (model == 1) {
+        premultiplied = *sampleSource;
+        uint8_t* px = premultiplied.pixels.data();
+        const int width = premultiplied.width;
+        parallelRows(premultiplied.height, [&](int rowBegin, int rowEnd) {
+            for (int y = rowBegin; y < rowEnd; y++) {
+                const size_t base = static_cast<size_t>(y) * width * 4;
+                for (int x = 0; x < width; x++) {
+                    const size_t i = base + static_cast<size_t>(x) * 4;
+                    const int alpha = px[i + 3];
+                    for (int c = 0; c < 3; c++) {
+                        px[i + c] = static_cast<uint8_t>(mulDiv255R(px[i + c], alpha));
                     }
                 }
             }
-            base = std::move(half);
-        }
+        });
+        sampleSource = &premultiplied;
     }
-
-    // model 1：转到预乘 alpha 域（预乘后再插值，避免透明像素的 RGB 泄色）
-    Image work = base;
-    if (model == 1) {
-        for (size_t i = 0; i < work.pixels.size(); i += 4) {
-            const int alpha = work.pixels[i + 3];
-            for (int c = 0; c < 3; c++) {
-                work.pixels[i + c] = static_cast<uint8_t>(mulDiv255R(work.pixels[i + c], alpha));
-            }
-        }
-    }
+    const Image& work = *sampleSource;
 
     Image out(outWidth, outHeight);
     const double sw = work.width;
     const double sh = work.height;
-    for (int j = 0; j < outHeight; j++) {
-        const double sy = (j + 0.5) * sh / outHeight - 0.5;
-        int y0 = static_cast<int>(std::floor(sy));
-        const double fy = sy - y0;
-        int y1 = y0 + 1;
-        y0 = std::clamp(y0, 0, work.height - 1);
-        y1 = std::clamp(y1, 0, work.height - 1);
-        for (int i = 0; i < outWidth; i++) {
-            const double sx = (i + 0.5) * sw / outWidth - 0.5;
-            int x0 = static_cast<int>(std::floor(sx));
-            const double fx = sx - x0;
-            int x1 = x0 + 1;
-            x0 = std::clamp(x0, 0, work.width - 1);
-            x1 = std::clamp(x1, 0, work.width - 1);
-            const uint8_t* p00 = work.at(x0, y0);
-            const uint8_t* p10 = work.at(x1, y0);
-            const uint8_t* p01 = work.at(x0, y1);
-            const uint8_t* p11 = work.at(x1, y1);
-            uint8_t* t = out.at(i, j);
-            for (int c = 0; c < 4; c++) {
-                const double top = p00[c] + (p10[c] - p00[c]) * fx;
-                const double bottom = p01[c] + (p11[c] - p01[c]) * fx;
-                double v = top + (bottom - top) * fy;
-                if (model == 3) {
-                    v = std::trunc(v);          // 截断取整
-                } else {
-                    v = std::round(v);
+    const int workWidth = work.width;
+    const uint8_t* workPixels = work.pixels.data();
+    parallelRows(outHeight, [&](int rowBegin, int rowEnd) {
+        for (int j = rowBegin; j < rowEnd; j++) {
+            const double sy = (j + 0.5) * sh / outHeight - 0.5;
+            int y0 = static_cast<int>(std::floor(sy));
+            const double fy = sy - y0;
+            int y1 = y0 + 1;
+            y0 = std::clamp(y0, 0, work.height - 1);
+            y1 = std::clamp(y1, 0, work.height - 1);
+            const uint8_t* row0 = workPixels + static_cast<size_t>(y0) * workWidth * 4;
+            const uint8_t* row1 = workPixels + static_cast<size_t>(y1) * workWidth * 4;
+            for (int i = 0; i < outWidth; i++) {
+                const double sx = (i + 0.5) * sw / outWidth - 0.5;
+                int x0 = static_cast<int>(std::floor(sx));
+                const double fx = sx - x0;
+                int x1 = x0 + 1;
+                x0 = std::clamp(x0, 0, work.width - 1);
+                x1 = std::clamp(x1, 0, work.width - 1);
+                const uint8_t* p00 = row0 + static_cast<size_t>(x0) * 4;
+                const uint8_t* p10 = row0 + static_cast<size_t>(x1) * 4;
+                const uint8_t* p01 = row1 + static_cast<size_t>(x0) * 4;
+                const uint8_t* p11 = row1 + static_cast<size_t>(x1) * 4;
+                uint8_t* t = out.at(i, j);
+                for (int c = 0; c < 4; c++) {
+                    const double top = p00[c] + (p10[c] - p00[c]) * fx;
+                    const double bottom = p01[c] + (p11[c] - p01[c]) * fx;
+                    double v = top + (bottom - top) * fy;
+                    if (model == 3) {
+                        v = std::trunc(v);          // 截断取整
+                    } else {
+                        v = std::round(v);
+                    }
+                    if (v < 0.0) v = 0.0;
+                    if (v > 255.0) v = 255.0;
+                    t[c] = static_cast<uint8_t>(v);
                 }
-                if (v < 0.0) v = 0.0;
-                if (v > 255.0) v = 255.0;
-                t[c] = static_cast<uint8_t>(v);
             }
         }
-    }
+    });
     if (model == 1) {
-        for (size_t i = 0; i < out.pixels.size(); i += 4) {
-            const unsigned int alpha = out.pixels[i + 3];
-            if (alpha == 0) {
-                out.pixels[i] = 0; out.pixels[i + 1] = 0; out.pixels[i + 2] = 0;
-            } else if (alpha != 255) {
-                for (int c = 0; c < 3; c++) {
-                    out.pixels[i + c] = static_cast<uint8_t>(
-                        clip8R((out.pixels[i + c] * 255 + alpha / 2) / alpha));
+        uint8_t* px = out.pixels.data();
+        const int width = out.width;
+        parallelRows(out.height, [&](int rowBegin, int rowEnd) {
+            for (int y = rowBegin; y < rowEnd; y++) {
+                const size_t base = static_cast<size_t>(y) * width * 4;
+                for (int x = 0; x < width; x++) {
+                    const size_t i = base + static_cast<size_t>(x) * 4;
+                    const unsigned int alpha = px[i + 3];
+                    if (alpha == 0) {
+                        px[i] = 0; px[i + 1] = 0; px[i + 2] = 0;
+                    } else if (alpha != 255) {
+                        for (int c = 0; c < 3; c++) {
+                            px[i + c] = static_cast<uint8_t>(
+                                clip8R((px[i + c] * 255 + alpha / 2) / alpha));
+                        }
+                    }
                 }
             }
-        }
+        });
     }
     return out;
 }

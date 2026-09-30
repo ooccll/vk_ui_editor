@@ -15,6 +15,7 @@
 #include "index_binary.h"
 #include "json_util.h"
 #include "pipeline.h"
+#include "prefab_cli.h"
 #include "prefab_tree.h"
 #include "render_node.h"
 #include "search_index.h"
@@ -714,6 +715,7 @@ void sortResultsForDisplay(std::vector<ResultRow>& rows) {
 
 // 目录浏览（原版「仅看指定目录」）：按 prefab 根递归扫描
 bool ensureIndex(AppState& st);   // 定义在下方；目录浏览靠它取索引里的描述
+bool renderPrefab(AppState& st, const std::string& abs);   // 定义在下方；重建索引后要重渲染
 std::string resolveIndexPath(const std::string& overridePath);
 
 // 目录扫描得到的相对路径是 Windows 反斜杠形式，索引里存的是正斜杠，比较前统一
@@ -1152,6 +1154,10 @@ void pollRebuild(AppState& st) {
             ensureIndex(st);
             applyIndexDescsToRows(st);      // 目录列表的描述列随之刷新（否则会一直空着）
             logLine(st, msg + "；索引已重新加载");
+            // 检索索引被重写过，通常意味着资源也动过：作废资源索引并重渲染当前 prefab，
+            // 让「重导图集 → 重建索引 → 预览立刻更新」成立（否则要重启进程才生效）。
+            pr::AssetIndex::invalidateAll();
+            if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
         } else {
             logLine(st, msg);               // 索引没变，不必重新加载
         }
@@ -1390,18 +1396,35 @@ void openOutputDir() { openDirNative(outputDir()); }
 
 // ---------------- GUI 状态持久化 ----------------
 // 对应 gui.py 的 _load_gui_state / _save_gui_state（原版只存输入路径，落 gui_state.json）
+// 落点：--state-file 覆盖 > 用户级数据目录（%LOCALAPPDATA%\PrefabPreview）> exe 同级。
+// 放在用户目录而不是 exe 旁边：exe 可以单独分发，放在只读位置（Program Files、只读共享）
+// 时 exe 同级写入会静默失败。
 std::string guiStatePath(const AppState& st) {
-    return st.statePath.empty() ? exeDir() + "/gui_state.json" : st.statePath;
+    if (!st.statePath.empty()) return st.statePath;
+    const std::string dir = userDataDir();
+    if (!dir.empty()) return dir + "/gui_state.json";
+    return exeDir() + "/gui_state.json";
 }
+
+// 旧版把状态写在 exe 同级；这里做一次性迁移读，之后只写新位置
+std::string legacyGuiStatePath() { return exeDir() + "/gui_state.json"; }
 
 void loadGuiState(AppState& st) {
     if (st.disableState) return;
+    std::string path = guiStatePath(st);
+    if (st.statePath.empty()) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(u8path(path), ec)) {
+            const std::string legacy = legacyGuiStatePath();
+            if (std::filesystem::is_regular_file(u8path(legacy), ec)) path = legacy;
+        }
+    }
     std::error_code ec;
-    const std::filesystem::path p(u8path(guiStatePath(st)).wstring());
+    const std::filesystem::path p(u8path(path).wstring());
     if (!std::filesystem::is_regular_file(p, ec)) return;
     std::string raw;
     std::string err;
-    if (!readFileBin(u8path(guiStatePath(st)), raw, err)) return;
+    if (!readFileBin(u8path(path), raw, err)) return;
     ordered_json doc;
     try {
         doc = ordered_json::parse(raw);
@@ -2364,6 +2387,7 @@ void openDirPicked(AppState& st) {
     st.descByRelBuilt = false;
     st.descByRel.clear();
     refreshList(st);          // 扫描新目录 → 目录列表
+    pr::AssetIndex::invalidateAll();   // 新目录可能属于另一个工程，资源索引一并作废重扫
     startRebuildIndex(st);    // 后台重建索引（完成后 pollRebuild 自动重载）
     saveGuiState(st);
 }

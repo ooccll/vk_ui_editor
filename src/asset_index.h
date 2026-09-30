@@ -44,6 +44,11 @@ public:
     // 由 prefab 路径探测项目并建立索引（按 project+atlas 缓存，批量时只建一次）
     static const AssetIndex& forPrefab(const std::string& prefabPath);
 
+    // 丢弃进程内已建的资源索引：下次 forPrefab 会重新探测并（按源文件签名）读回磁盘缓存
+    // 或完整重扫。界面在「打开目录」与检索索引重建完成后调用它，使重新导出的图集不必
+    // 重启进程就能生效。已被淘汰的实例会保留到进程结束（后台导出线程可能仍持有引用）。
+    static void invalidateAll();
+
     const ProjectPaths& paths() const { return paths_; }
 
     // uuid → 资源文件路径（SpriteFrame 子资源返回空，与参考实现的可解析行为一致）
@@ -67,7 +72,7 @@ private:
     void build(const ProjectPaths& paths);
     // 磁盘缓存（AIXC）：把 entries_ 落盘/读回。签名由索引消费的源文件集合决定，
     // 不符即视为未命中（调用方重建）。读写失败都只影响速度，不影响正确性。
-    // 调试/对拍时可置 PREFAB_NO_ASSET_INDEX_CACHE=1 强制每次重建。
+    // 落点为 userDataDir()（%LOCALAPPDATA%\PrefabPreview），取得空串时不落盘。
     bool loadCache(const std::string& cachePath, uint64_t signature);
     void saveCache(const std::string& cachePath, uint64_t signature) const;
     void scanDir(const std::string& root, const std::string& suffix,

@@ -4,6 +4,7 @@
 // 本文件放"需要多遍扫描/遮罩判定"的滤波器，二者共用 raster_image.h 的声明。
 #include "raster_image.h"
 #include "math_match.h"
+#include "parallel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -375,28 +376,34 @@ Mask transformAffineBilinearL(const Mask& src, int outWidth, int outHeight, cons
 
 Mask channelOf(const Image& src, int channel) {
     Mask out(src.width, src.height, 0);
-    for (int y = 0; y < src.height; y++) {
-        for (int x = 0; x < src.width; x++) out.at(x, y) = src.at(x, y)[channel];
-    }
+    parallelRows(src.height, [&](int rowBegin, int rowEnd) {
+        for (int y = rowBegin; y < rowEnd; y++) {
+            for (int x = 0; x < src.width; x++) out.at(x, y) = src.at(x, y)[channel];
+        }
+    });
     return out;
 }
 
 Image flipLeftRight(const Image& src) {
     Image out(src.width, src.height);
-    for (int y = 0; y < src.height; y++) {
-        for (int x = 0; x < src.width; x++) {
-            std::memcpy(out.at(x, y), src.at(src.width - 1 - x, y), 4);
+    parallelRows(src.height, [&](int rowBegin, int rowEnd) {
+        for (int y = rowBegin; y < rowEnd; y++) {
+            for (int x = 0; x < src.width; x++) {
+                std::memcpy(out.at(x, y), src.at(src.width - 1 - x, y), 4);
+            }
         }
-    }
+    });
     return out;
 }
 
 Image flipTopBottom(const Image& src) {
     Image out(src.width, src.height);
-    for (int y = 0; y < src.height; y++) {
-        std::memcpy(out.at(0, y), src.at(0, src.height - 1 - y),
-                    static_cast<size_t>(src.width) * 4);
-    }
+    parallelRows(src.height, [&](int rowBegin, int rowEnd) {
+        for (int y = rowBegin; y < rowEnd; y++) {
+            std::memcpy(out.at(0, y), src.at(0, src.height - 1 - y),
+                        static_cast<size_t>(src.width) * 4);
+        }
+    });
     return out;
 }
 

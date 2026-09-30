@@ -206,6 +206,10 @@ Image applyTint(const Image& src, int r, int g, int b, double opacity);
 // 着色无条件走 float32 乘法，不能套用 _apply_tint 的捷径（会差 1）
 Image tintFloat32(const Image& src, int r, int g, int b, double opacity);
 
+// 与 tintFloat32 同算术的原地版本：源与目标同一块缓冲。只在调用方确认该 Image 独占
+// （本次新建、无人共享）时使用，可省掉一次整图拷贝。
+void applyTintInPlace(Image& image, int r, int g, int b, double opacity);
+
 // PIL Image.merge("RGBA", [band.transform(size, AFFINE, a, BILINEAR) for band in
 // src.split()])：逐通道仿射（"L" 走 bilinear_filter8）再合并。
 // 参考实现一律逐通道变换——对带 alpha 的整图直接 transform 会先转预乘再还原。

@@ -36,6 +36,9 @@ bool readFileBin(const fs::path& p, std::string& out, std::string& err);
 bool writeFileBin(const fs::path& p, const std::string& data, std::string& err);
 std::string genFileId();                               // 22 位 base64（Creator fileId 格式）
 std::string defaultRoot();                             // 可写白名单根目录（环境变量 PREFAB_CLI_ROOT 可覆盖）
+// 用户级数据目录（%LOCALAPPDATA%\PrefabPreview；依次回退 APPDATA/TEMP，都取不到返回空串）。
+// 缓存与界面状态文件的落点，保证 exe 旁边不产生任何自动文件。
+std::string userDataDir();
 bool underRoot(const fs::path& p, const std::string& root);
 fs::path resolvePrefabPath(const std::string& raw);
 

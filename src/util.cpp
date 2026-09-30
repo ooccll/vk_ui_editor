@@ -247,6 +247,39 @@ std::string defaultRoot() {
     return "G:\\HD\\sword3-products\\tools\\CocosCreator\\project\\assets\\Prefab";
 }
 
+// 用户级数据目录：缓存与界面状态都放这里，exe 旁边不再有任何自动产生的文件
+// （exe 放在只读位置、或多人共用一台机器时都不会出问题）。
+// 依次尝试 %LOCALAPPDATA% / %APPDATA% / %TEMP%，三者都取不到则返回空串，
+// 调用方据此禁用缓存、状态文件回落到 exe 同级。
+std::string userDataDir() {
+    static const std::string dir = [] {
+        const wchar_t* names[] = {L"LOCALAPPDATA", L"APPDATA", L"TEMP"};
+        for (const wchar_t* name : names) {
+            const DWORD len = GetEnvironmentVariableW(name, nullptr, 0);
+            if (len == 0) continue;
+            std::wstring value(len, L'\0');
+            const DWORD got = GetEnvironmentVariableW(name, &value[0], len);
+            if (got == 0 || got >= len) continue;
+            value.resize(got);
+            // 宽字符 → UTF-8（与 u8path 反向；这里只需要能喂给 u8path 的 UTF-8）
+            const int bytes = WideCharToMultiByte(CP_UTF8, 0, value.c_str(),
+                                                  static_cast<int>(value.size()), nullptr, 0,
+                                                  nullptr, nullptr);
+            if (bytes <= 0) continue;
+            std::string base(static_cast<size_t>(bytes), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()),
+                                base.data(), bytes, nullptr, nullptr);
+            const std::string candidate = base + "\\PrefabPreview";
+            std::error_code ec;
+            fs::create_directories(u8path(candidate), ec);
+            if (ec && !fs::is_directory(u8path(candidate), ec)) continue;
+            return candidate;
+        }
+        return std::string();
+    }();
+    return dir;
+}
+
 // 统一小写 + 正斜杠后做前缀比较（Windows 大小写不敏感）
 bool underRoot(const fs::path& p, const std::string& root) {
     auto norm = [](fs::path q) {

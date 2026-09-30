@@ -41,6 +41,9 @@ private:
 bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidth,
                        int targetHeight, const SpriteSettings& settings, Image& out);
 
+// 输出并清零取帧管线各段的累计耗时（PREFAB_PROFILE=1 时才有内容）
+void reportSpriteFrameProfile();
+
 // atlas_reader._apply_fill_mask（横向 / 纵向矩形；径向按角度扫描）
 Image applyFillMask(const Image& base, int fillType, double fillStart, double fillRange,
                     double centerX, double centerY);

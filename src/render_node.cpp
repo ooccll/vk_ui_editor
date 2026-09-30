@@ -6,8 +6,10 @@
 #include "json_util.h"
 #include "label_paint.h"
 #include "math_match.h"
+#include "prof.h"
 #include "raster_image.h"
 #include "rich_paint.h"
+#include "sprite_frame.h"
 #include "text_rich.h"
 
 #include <algorithm>
@@ -23,6 +25,12 @@ namespace pr {
 namespace {
 
 constexpr double kPiRender = 3.14159265358979323846;
+
+// 精灵绘制三段累计耗时（PREFAB_PROFILE=1 时由 renderPreview 汇总输出）。
+// 这段以前完全没有打点，只能靠总耗时反推。
+std::atomic<uint64_t> g_spriteResolveNs{0};
+std::atomic<uint64_t> g_spriteTintNs{0};
+std::atomic<uint64_t> g_spriteCompositeNs{0};
 
 // renderer._to_u8：max(0, min(255, int(round(float(v)))))（Python round 平局取偶）
 int toU8(double value) {
@@ -394,9 +402,13 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                 && effectiveOpacity == 255.0;
 
             Image spriteImg;
-            bool haveSprite = context.resolveSprite(sfUuid, renderW, renderH, spriteData,
-                                                    nativeSprite, previewScaleX, previewScaleY,
-                                                    spriteImg);
+            bool haveSprite = false;
+            {
+                ProfAccum _accum(g_spriteResolveNs);
+                haveSprite = context.resolveSprite(sfUuid, renderW, renderH, spriteData,
+                                                   nativeSprite, previewScaleX, previewScaleY,
+                                                   spriteImg);
+            }
             if (nativeSprite && haveSprite) {
                 double ax = 0.0, ay = 0.0;
                 worldPointToScreen(node.worldAnchorX, node.worldAnchorY, viewport, ax, ay);
@@ -419,6 +431,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                         && std::fabs(top * 2.0 - std::nearbyint(top * 2.0)) < 1e-9;
                 }
                 if (!(nativeSprite || opaqueBackground)) {
+                    ProfAccum _accum(g_spriteResolveNs);
                     haveSprite = context.resolveSprite(sfUuid, renderW, renderH, spriteData, false,
                                                        previewScaleX, previewScaleY, spriteImg);
                 }
@@ -433,9 +446,15 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                                          /*hasLocalSize=*/true, node.width, node.height,
                                          /*halfGridSprite=*/nativeSprite, sampled, pasteX,
                                          pasteY)) {
-                        sampled = applyTint(sampled, node.colorR, node.colorG, node.colorB,
-                                            effectiveOpacity);
-                        composite(img, sampled, pasteX, pasteY, srcFactor, dstFactor, clip);
+                        {
+                            ProfAccum _accum(g_spriteTintNs);
+                            applyTintInPlace(sampled, node.colorR, node.colorG, node.colorB,
+                                             effectiveOpacity);
+                        }
+                        {
+                            ProfAccum _accum(g_spriteCompositeNs);
+                            composite(img, sampled, pasteX, pasteY, srcFactor, dstFactor, clip);
+                        }
                     }
                 } else {
                     // 引擎口径：按屏幕空间四边形直接采样，跳过"整数尺寸图像 + 整数落位"。
@@ -488,40 +507,51 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                                 quadW = renderW;
                                 quadH = renderH;
                             }
-                            drawSpriteFused(img, frame, quadLeft, quadTop, quadW, quadH,
-                                            node.colorR, node.colorG, node.colorB,
-                                            effectiveOpacity);
+                            {
+                                ProfAccum _accum(g_spriteCompositeNs);
+                                drawSpriteFused(img, frame, quadLeft, quadTop, quadW, quadH,
+                                                node.colorR, node.colorG, node.colorB,
+                                                effectiveOpacity);
+                            }
                             fusedDone = true;
                         }
                     }
                     if (!fusedDone) {
-                    Image flipped = spriteImg;
-                    if (node.worldScaleX < 0.0) flipped = flipLeftRight(flipped);
-                    if (node.worldScaleY < 0.0) flipped = flipTopBottom(flipped);
-                    const Image tinted = applyTint(flipped, node.colorR, node.colorG, node.colorB,
-                                                   effectiveOpacity);
-                    double anchorPxX = 0.0, anchorPxY = 0.0;
-                    computeSpriteAnchorPx(node, tinted.width, tinted.height, anchorPxX, anchorPxY);
-                    double anchorScreenX = 0.0, anchorScreenY = 0.0;
-                    worldPointToScreen(node.worldAnchorX, node.worldAnchorY, viewport,
-                                       anchorScreenX, anchorScreenY);
-                    Image placed = tinted;
-                    int pasteX = 0, pasteY = 0;
-                    if (std::fabs(node.worldRotationZ) > 0.01) {
-                        Image padded;
-                        double centerX = 0.0, centerY = 0.0;
-                        padSpriteToAnchorCenter(tinted, anchorPxX, anchorPxY, padded, centerX,
-                                                centerY);
-                        placed = rotateTexture(padded, node.worldRotationZ, centerX, centerY);
-                        pasteX = static_cast<int>(std::nearbyint(anchorScreenX
-                                                                 - placed.width / 2.0));
-                        pasteY = static_cast<int>(std::nearbyint(anchorScreenY
-                                                                 - placed.height / 2.0));
-                    } else {
-                        pasteX = static_cast<int>(std::nearbyint(anchorScreenX - anchorPxX));
-                        pasteY = static_cast<int>(std::nearbyint(anchorScreenY - anchorPxY));
-                    }
-                    composite(img, placed, pasteX, pasteY, srcFactor, dstFactor, clip);
+                        // spriteImg 是本次 resolveSprite 新建的独占位图，翻转与着色都在原地做，
+                        // 省掉原先的三次整图拷贝（翻转一份、着色一份、placed 再一份）。
+                        if (node.worldScaleX < 0.0) spriteImg = flipLeftRight(spriteImg);
+                        if (node.worldScaleY < 0.0) spriteImg = flipTopBottom(spriteImg);
+                        {
+                            ProfAccum _accum(g_spriteTintNs);
+                            applyTintInPlace(spriteImg, node.colorR, node.colorG, node.colorB,
+                                             effectiveOpacity);
+                        }
+                        double anchorPxX = 0.0, anchorPxY = 0.0;
+                        computeSpriteAnchorPx(node, spriteImg.width, spriteImg.height, anchorPxX,
+                                              anchorPxY);
+                        double anchorScreenX = 0.0, anchorScreenY = 0.0;
+                        worldPointToScreen(node.worldAnchorX, node.worldAnchorY, viewport,
+                                           anchorScreenX, anchorScreenY);
+                        ProfAccum _accumComposite(g_spriteCompositeNs);
+                        if (std::fabs(node.worldRotationZ) > 0.01) {
+                            Image padded;
+                            double centerX = 0.0, centerY = 0.0;
+                            padSpriteToAnchorCenter(spriteImg, anchorPxX, anchorPxY, padded, centerX,
+                                                    centerY);
+                            const Image placed =
+                                rotateTexture(padded, node.worldRotationZ, centerX, centerY);
+                            const int pasteX = static_cast<int>(std::nearbyint(
+                                anchorScreenX - placed.width / 2.0));
+                            const int pasteY = static_cast<int>(std::nearbyint(
+                                anchorScreenY - placed.height / 2.0));
+                            composite(img, placed, pasteX, pasteY, srcFactor, dstFactor, clip);
+                        } else {
+                            const int pasteX =
+                                static_cast<int>(std::nearbyint(anchorScreenX - anchorPxX));
+                            const int pasteY =
+                                static_cast<int>(std::nearbyint(anchorScreenY - anchorPxY));
+                            composite(img, spriteImg, pasteX, pasteY, srcFactor, dstFactor, clip);
+                        }
                     }   // if (!fusedDone)
                 }
                 hasSpriteTexture = true;
@@ -866,8 +896,12 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
     context.viewport.offsetX = 0.0;
     context.viewport.offsetY = 0.0;
 
-    if (!renderNode(context, *root, out, nullptr, 255.0, err)) return false;
-    return true;
+    const bool rendered = renderNode(context, *root, out, nullptr, 255.0, err);
+    profReportAccum("render.spriteResolve", g_spriteResolveNs);
+    reportSpriteFrameProfile();
+    profReportAccum("render.spriteTint", g_spriteTintNs);
+    profReportAccum("render.spriteComposite", g_spriteCompositeNs);
+    return rendered;
 }
 
 bool alphaBounds(const Image& img, int threshold, int& x0, int& y0, int& x1, int& y1) {

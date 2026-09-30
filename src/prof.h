@@ -3,6 +3,7 @@
 // 未开启时 ProfScope 构造/析构都只做一次静态布尔判断，不取时钟。
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -50,5 +51,37 @@ private:
     std::string label_;
     std::chrono::steady_clock::time_point started_{};
 };
+
+inline uint64_t profNowNs() {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
+
+// 累计打点：把同一段代码的多次耗时（例如每个精灵的解析/着色/合成）累加到同一个计数器，
+// 由调用方在合适时机用 profReportAccum 汇总输出。未开启打点时零开销。
+class ProfAccum {
+public:
+    explicit ProfAccum(std::atomic<uint64_t>& counter) : counter_(&counter) {
+        if (profEnabled()) started_ = profNowNs();
+    }
+    ~ProfAccum() {
+        if (started_ != 0) counter_->fetch_add(profNowNs() - started_, std::memory_order_relaxed);
+    }
+    ProfAccum(const ProfAccum&) = delete;
+    ProfAccum& operator=(const ProfAccum&) = delete;
+
+private:
+    std::atomic<uint64_t>* counter_ = nullptr;
+    uint64_t started_ = 0;
+};
+
+// 输出累计耗时并清零
+inline void profReportAccum(const char* label, std::atomic<uint64_t>& counter) {
+    if (!profEnabled()) return;
+    const double ms = static_cast<double>(counter.exchange(0)) / 1e6;
+    std::fprintf(stderr, "[prof] %-32s %8.1f ms\n", label, ms);
+}
 
 } // namespace pr
