@@ -470,7 +470,7 @@ python tests/engine_baseline.py ^
 - 索引：默认按 环境变量 `PREFAB_SEARCH_INDEX` → exe 同级 → `../../../prefab_preview/` 依次探测
   （原版索引位于 `tools/prefab_preview/prefab_search_index.json`），亦可用 `--index` 指定；
   「重建索引」在**后台线程**调 `buildSearchIndex`，完成后自动重载（避免阻塞界面）。
-- 选中结果即加载并渲染该 prefab（对应 `_on_result_selected`，「选中即渲染」关闭时仅高亮）；
+- 选中结果即加载并渲染该 prefab（对应 `_on_result_selected`）；
   精灵名命中时按 `node_name` 在上游骨架中选中被命中节点（找不到则明确记日志，不静默降级）。
 - 验证（进程内直连内核，与 CLI 逐条对齐）：
   - `--search bag` → `mode=sprite`、2 条，与 `search --sprite bag` **完全一致**（PanelHalfBag /
@@ -568,7 +568,7 @@ python tests/engine_baseline.py ^
 - 工具条补齐预览选项（对应原版 `chk_*` 与 `_current_render_options`）：`显示文字`
   (`showText`)、`显示背景图` (`showBackground`)、`渲染精灵` (`sprites`)、`Lua 动态Widget`
   (`lua`+注入)、`动态控件填充/边框` (`dynamicOverlay`)、`根节点坐标生效`
-  (`PipelineOptions.cocosCanvas`)、`选中即渲染`。任一改变**立即重渲染**。
+  (`PipelineOptions.cocosCanvas`)。任一改变**立即重渲染**。
 - 两处有意的默认值差异（已在 README 列表说明）：「显示背景图」本版默认**关**（与内核
   `RenderOptions::showBackground` 默认一致，避免预览与 CLI 对拍口径漂移；原版默认开）；
   「根节点坐标生效」当时默认**开**（与 CLI `render` 的 `cocosCanvas=true` 一致；原版默认关）。

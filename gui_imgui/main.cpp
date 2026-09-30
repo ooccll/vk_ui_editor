@@ -232,7 +232,6 @@ struct AppState {
     std::vector<int> selPath;           // 选中节点路径（树/画布同步）
     std::vector<int> hoverCands;        // 当前悬停点候选（自上而下排序）
     int hoverIdx = 0;
-    bool autoRender = true;             // 选中即渲染
     // 按节点隐藏 / 强制显示（对应原版的 _hidden_preview_nodes / _forced_visible_preview_nodes）
     std::set<int> hiddenNodes;          // 键 = Node::idx
     std::set<int> forcedVisibleNodes;
@@ -1174,7 +1173,6 @@ void selectResult(AppState& st, int i) {
     st.selResult = i;
     const ResultRow row = st.results[i];   // 渲染可能重建 results 之外的状态，这里先复制
     if (row.path.empty()) { logLine(st, "该结果没有绝对路径，无法加载"); return; }
-    if (!st.autoRender) return;            // 「选中即渲染」关闭时仅高亮
     if (!renderPrefab(st, row.path)) return;
     if (row.isSprite) {
         for (const ordered_json& m : row.spriteMatches) {
@@ -2452,8 +2450,6 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::Checkbox("显示线框", &st.showWireframe);
     ImGui::SameLine();
     ImGui::Checkbox("显示节点名", &st.showNames);
-    ImGui::SameLine();
-    ImGui::Checkbox("选中即渲染", &st.autoRender);
 
     ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
