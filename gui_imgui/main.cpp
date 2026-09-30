@@ -1864,10 +1864,25 @@ void fitWindowToUiScale() {
     SetWindowPos(g_hwnd, nullptr, rc.left, rc.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+// ImGuiStyle::ScaleAllSizes 对每个字段都做 ImTrunc 取整并按**当前值**累乘，而 applyStyle()
+// 只复位它显式设置的那几个字段，其余字段（IndentSpacing / WindowMinSize / GrabMinSize /
+// CellPadding / ItemInnerSpacing …）在「先放大再缩小」后回不到原值：
+// 例 IndentSpacing 21 →(×1.1 取整) 23 →(×1/1.1) 仍是 23，多轮之后整体比例就乱了。
+// 故这里存档一份**未缩放**的基准样式，每次改缩放都从它出发再 ScaleAllSizes，
+// 保证同一个 scale 永远得到同一组尺寸。
+ImGuiStyle g_baseStyle;
+bool g_baseStyleReady = false;
+
 void applyUiScale(float scale) {
     if (!(scale > 0.01f && scale < 8.0f)) scale = 1.0f;
-    applyStyle();                       // 先把尺寸/颜色复位到基准，避免 ScaleAllSizes 累积
+    applyStyle();                       // 颜色 + 本程序显式指定的基准尺寸
     ImGuiStyle& s = ImGui::GetStyle();
+    if (!g_baseStyleReady) {
+        g_baseStyle = s;                // 首次：存档未缩放的基准（含颜色）
+        g_baseStyleReady = true;
+    } else {
+        s = g_baseStyle;                // 之后每次都从基准出发，而不是在上一轮的缩放结果上再乘
+    }
     s.ScaleAllSizes(scale);
     s.FontScaleMain = scale;
     g_uiScale = scale;
