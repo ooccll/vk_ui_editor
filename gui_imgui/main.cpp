@@ -141,7 +141,6 @@ struct DynGeom {
 struct AppState {
     std::string prefabRoot = kDefaultPrefabRoot;
     char rootBuf[512];
-    char filterBuf[128] = "";
     char searchBuf[256] = "";
     // 结构/功能关键词（单选；空串 = 「无」，对应原版弹窗单选的“无”）
     std::string selStructure;
@@ -702,7 +701,7 @@ void sortResultsForDisplay(std::vector<ResultRow>& rows) {
     });
 }
 
-// 目录浏览（原版「仅看指定目录」）：按 prefab 根递归扫描，filter 为相对路径子串过滤
+// 目录浏览（原版「仅看指定目录」）：按 prefab 根递归扫描
 bool ensureIndex(AppState& st);   // 定义在下方；目录浏览靠它取索引里的描述
 std::string resolveIndexPath(const std::string& overridePath);
 
@@ -784,7 +783,6 @@ void refreshList(AppState& st) {
     }
     // 目录本身不带描述，从索引按 rel_path 建一张描述表补齐（索引可能不存在，那就留空）
     if (!st.descByRelBuilt) buildDescByRel(st);
-    const std::string filter = st.filterBuf;
     int shown = 0;
     for (std::filesystem::recursive_directory_iterator it(root, ec), end; it != end; it.increment(ec)) {
         if (ec) break;
@@ -792,7 +790,6 @@ void refreshList(AppState& st) {
         const std::string p = it->path().u8string();
         if (p.size() < 7 || p.compare(p.size() - 7, 7, ".prefab") != 0) continue;
         std::string rel = std::filesystem::relative(it->path(), root, ec).u8string();
-        if (!filter.empty() && rel.find(filter) == std::string::npos) continue;
         ResultRow r;
         r.name = std::filesystem::path(u8path(rel)).stem().u8string();
         r.relPath = rel;
@@ -2344,7 +2341,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::SameLine();
     if (ImGui::Button("按当前找相似")) runFindSimilar(st);
 
-    // 第三行：结构 / 功能关键词（单选；对应原版的两个弹窗单选按钮，选中「无」即清空）+ 目录过滤
+    // 第三行：结构 / 功能关键词（单选；对应原版的两个弹窗单选按钮，选中「无」即清空）
     // （单独成行：左列宽 = 窗口宽 − 节点树宽，全塞进搜索行里尾部会被裁掉）
     ImGui::SetNextItemWidth(190.0f);
     const std::string structLabel = st.selStructure.empty() ? "结构：无" : "结构：" + st.selStructure;
@@ -2369,14 +2366,6 @@ void drawUi(AppState& st, bool& wantQuit) {
         }
         ImGui::EndCombo();
     }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(160.0f);
-    if (ImGui::InputText("##filter", st.filterBuf, sizeof(st.filterBuf),
-                         ImGuiInputTextFlags_EnterReturnsTrue)) {
-        refreshList(st);
-    }
-    ImGui::SameLine();
-    ImGui::TextColored(ImColor(palette::kTextDim), "目录过滤（回车）");
 
     // 第四行：索引路径 + 重建
     ImGui::TextColored(ImColor(palette::kTextDim), "索引");
