@@ -2359,10 +2359,14 @@ void drawUi(AppState& st, bool& wantQuit) {
     const float rightBlockW =
         190.0f + 190.0f + searchBtnW + simBtnW + ImGui::GetStyle().ItemSpacing.x * 4.0f;
     ImGui::SetNextItemWidth(std::max(140.0f, rowRightX - fieldX - rightBlockW));
+    // 允许行末的「×」清除按钮叠在输入框右端取点击
+    ImGui::SetNextItemAllowOverlap();
     if (ImGui::InputText("##q", st.searchBuf, sizeof(st.searchBuf),
                          ImGuiInputTextFlags_EnterReturnsTrue)) {
         runSearch(st);
     }
+    const ImVec2 qMin = ImGui::GetItemRectMin();   // 输入框矩形：行末据此画「×」
+    const ImVec2 qMax = ImGui::GetItemRectMax();
     ImGui::SameLine();
     ImGui::SetNextItemWidth(190.0f);
     const std::string structLabel = st.selStructure.empty() ? "结构：无" : "结构：" + st.selStructure;
@@ -2398,6 +2402,37 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (searchClicked) runSearch(st);
     ImGui::SameLine();
     if (ImGui::Button("按当前找相似")) runFindSimilar(st);
+
+    // 输入框内右端的「×」：清除搜索状态（关键词 + 结构/功能选择）并回到全部预制列表。
+    // 叠在输入框上画，所以先用 InvisibleButton 占位再自己画底与字——用 Button("×") 会因内边距
+    // 把字撑出小方框。画之前先存光标、画完还原，否则这一行之后的结果表位置会被带偏。
+    const bool hasSearchState = st.searchBuf[0] != '\0' || !st.selStructure.empty() ||
+                               !st.selFunction.empty() || st.resultMode != "directory";
+    if (hasSearchState) {
+        const float clearInset = 4.0f;
+        const float clearSize = std::max(16.0f, ImGui::GetFrameHeight() - clearInset * 2.0f);
+        const ImVec2 btnMin(qMax.x - clearSize - clearInset, qMin.y + clearInset);
+        const ImVec2 btnMax(btnMin.x + clearSize, btnMin.y + clearSize);
+        const ImVec2 cursorAfterRow = ImGui::GetCursorScreenPos();
+        ImGui::SetCursorScreenPos(btnMin);
+        const bool clearClicked = ImGui::InvisibleButton("##clearsearch", ImVec2(clearSize, clearSize));
+        const bool clearHovered = ImGui::IsItemHovered();
+        ImDrawList* clearDl = ImGui::GetWindowDrawList();
+        if (clearHovered) clearDl->AddRectFilled(btnMin, btnMax, palette::kButtonHover, 3.0f);
+        const ImVec2 crossSize = ImGui::CalcTextSize("×");
+        clearDl->AddText(ImVec2((btnMin.x + btnMax.x - crossSize.x) * 0.5f,
+                                (btnMin.y + btnMax.y - crossSize.y) * 0.5f),
+                         clearHovered ? palette::kTextStrong : palette::kTextFaint, "×");
+        if (clearHovered) ImGui::SetTooltip("清除搜索，回到全部预制");
+        ImGui::SetCursorScreenPos(cursorAfterRow);
+        if (clearClicked) {
+            st.searchBuf[0] = '\0';
+            st.selStructure.clear();
+            st.selFunction.clear();
+            logLine(st, "已清除搜索，回到全部预制");
+            refreshList(st);   // 回到目录列表（该根下全部 prefab）
+        }
+    }
 
     pollRebuild(st);
     pollSliceExport(st);
