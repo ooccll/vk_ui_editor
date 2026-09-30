@@ -2224,19 +2224,6 @@ void drawUi(AppState& st, bool& wantQuit) {
     // 中：画布 + 工具条
     ImGui::BeginChild("##canvascol", ImVec2(ImGui::GetContentRegionAvail().x - st.rightW, availH),
                       ImGuiChildFlags_Borders);
-    if (ImGui::Button("渲染")) {
-        std::string abs = st.currentAbs;
-        if (abs.empty() && st.selResult >= 0 && st.selResult < static_cast<int>(st.results.size()))
-            abs = st.results[st.selResult].path;
-        if (abs.empty()) logLine(st, "请先在左侧选择一条结果");
-        else renderPrefab(st, abs);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("适配窗口")) st.fitPending = true;
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(160.0f);
-    ImGui::SliderFloat("##zoom", &st.zoom, 0.05f, 4.0f, "缩放 %.2f");
-    ImGui::SameLine();
     if (ImGui::Button("生成切图PNG")) startSliceExport(st);
     if (sliceExportState().running.load()) {
         ImGui::SameLine();
