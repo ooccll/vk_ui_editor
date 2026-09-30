@@ -2421,6 +2421,33 @@ constexpr float kFooterBaseH = 82.0f;      // 底部预留：选中节点信息�
 constexpr float kDynPanelBaseH = 160.0f;    // 动态 Widget 面板展开时的预留高度
 constexpr float kResultsMinBaseH = 60.0f;   // 结果列表最小高度
 
+// 目录列表的悬停提示：固定锚点（描述文字右侧、与该行顶端对齐），不跟随鼠标——跟随鼠标
+// 的提示框会压在描述和文件名上，反而挡住要看的内容。用工具提示窗口绘制：ImGui 对
+// Tooltip 窗口尊重显式给的 SetNextWindowPos（不会再挪到鼠标处），且它不吃输入、始终最上层。
+void drawRowTip(const ImVec2& anchor, const std::string& text) {
+    if (text.empty()) return;
+    const float wrapW = 420.0f * g_uiScale;      // 单行最长宽度，避免超长描述铺满整屏
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const ImVec2 textSize = ImGui::CalcTextSize(text.c_str(), nullptr, false, wrapW);
+    const ImVec2 winSize(textSize.x + style.WindowPadding.x * 2.0f,
+                         textSize.y + style.WindowPadding.y * 2.0f);
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float margin = 8.0f * g_uiScale;
+    ImVec2 pos(anchor.x, anchor.y);
+    // 夹进工作区：右/下越界时贴边（提示不可交互，压住画布无妨，但别跑到屏幕外）
+    pos.x = std::min(pos.x, vp->WorkPos.x + vp->WorkSize.x - winSize.x - margin);
+    pos.y = std::min(pos.y, vp->WorkPos.y + vp->WorkSize.y - winSize.y - margin);
+    pos.x = std::max(pos.x, vp->WorkPos.x + margin);
+    pos.y = std::max(pos.y, vp->WorkPos.y + margin);
+    ImGui::SetNextWindowPos(pos);
+    if (ImGui::BeginTooltip()) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + wrapW);
+        ImGui::TextUnformatted(text.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
+
 void drawUi(AppState& st, bool& wantQuit) {
     // DPI 变化（拖到另一块屏）时，面板宽度按比例跟随，保持视觉比例不突变
     static float lastUiScale = 0.0f;
@@ -2565,6 +2592,10 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列头 预制/描述）
     // 各面板都不画外框（用户要求）：区域靠底色与 6px 分隔条区分，表/树内部线条保留
+    // 目录列表的悬停提示：锚在「描述」文字右侧、与该行顶端对齐，不跟随鼠标（见 drawRowTip）。
+    std::string rowTip;
+    ImVec2 rowTipAnchor(0.0f, 0.0f);
+    bool showRowTip = false;
     ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_None);
     if (ImGui::IsWindowFocused()) st.focusPanel = 1;
     ImGui::TextColored(ImColor(palette::kTextDim), "%s",
@@ -2613,14 +2644,19 @@ void drawUi(AppState& st, bool& wantQuit) {
                 }
                 ImGui::EndPopup();
             }
-            // 悬停提示：完整相对路径（含 reasons）+ 换行 + 描述（列表里只显示文件名，目录名靠这里看）
+            // 悬停提示：完整相对路径（含 reasons）+ 换行 + 描述（列表里只显示文件名，目录名靠这里看）。
+            // 位置固定在「描述」文字右侧（见 drawRowTip），不跟随鼠标，避免提示框压住文字。
+            bool tipForThisRow = false;
             if (ImGui::IsItemHovered()) {
                 std::string tip = r.relShow;
                 if (!r.desc.empty()) {
                     if (!tip.empty()) tip += "\n";
                     tip += r.desc;
                 }
-                if (!tip.empty()) ImGui::SetTooltip("%s", tip.c_str());
+                if (!tip.empty()) {
+                    rowTip = std::move(tip);
+                    tipForThisRow = true;
+                }
             }
             if (st.scrollResults && i == st.selResult) ImGui::SetScrollHereY(0.5f);
             // 文本在各自列内绘制（受列宽裁剪），避免长路径串到描述列。
@@ -2628,6 +2664,12 @@ void drawUi(AppState& st, bool& wantQuit) {
             // （imgui_tables.cpp 的 CurrentColumn != column_n 分支），否则路径会掉到下一行。
             ImGui::TableSetColumnIndex(1);
             ImGui::TextUnformatted(r.desc.c_str());
+            if (tipForThisRow) {
+                // 锚点取描述文字的右边缘与该行顶端（屏幕坐标系，提示在列表外统一绘制）
+                rowTipAnchor = ImVec2(ImGui::GetItemRectMax().x + 10.0f * g_uiScale,
+                                      ImGui::GetItemRectMin().y);
+                showRowTip = true;
+            }
             ImGui::TableSetColumnIndex(0);
             ImGui::TextUnformatted(r.fileName.c_str());
             ImGui::PopID();
@@ -2671,6 +2713,8 @@ void drawUi(AppState& st, bool& wantQuit) {
         dynamicContextMenu(st);   // 动态 Widget 右键菜单
     }
     ImGui::EndChild();
+    // 列表的悬停提示在列表外绘制：工具提示窗口不受子窗口裁剪，位置也不会被表/子窗口改写
+    if (showRowTip) drawRowTip(rowTipAnchor, rowTip);
 
     splitterBar("##splitL", &st.leftW, 160.0f, 700.0f, availH, +1.0f);
 
