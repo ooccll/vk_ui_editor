@@ -110,7 +110,7 @@ struct ResultRow {
     std::string name;         // 列 Prefab
     std::string scoreText;    // 列 匹配度
     std::string relPath;      // rel_path（排序用；列表里不直接显示）
-    std::string fileName;     // 列 预制：rel_path 的文件名部分（含 .prefab）
+    std::string fileName;     // 列 预制：rel_path 的文件名部分（**不含** .prefab；右键复制同一值）
     std::string relShow;      // rel_path + " | reasons"（悬停提示用；提示里还会再换行附上 desc）
     std::string reasons;      // 诊断理由（joined）
     std::string desc;         // 列 描述（tab_descs 以 " / " 连接）
@@ -624,9 +624,11 @@ int resultTypePriority(const ordered_json& item) {
     return 2;
 }
 
-// 结果列表「预制」列只显示文件名（目录名靠悬停提示给）；rel 用 '/' 或 '\' 分隔都能取
+// 结果列表「预制」列只显示文件名（目录名靠悬停提示给）；rel 用 '/' 或 '\' 分隔都能取。
+// **去掉 .prefab 扩展名**——列里与右键「复制文件名」用同一个值，口径与 Ctrl+C 一致
+// （同参考实现 _copy_selected_result_filename 的 os.path.splitext(...)[0]）。
 std::string fileNameOfRel(const std::string& rel) {
-    return std::filesystem::path(u8path(rel)).filename().u8string();
+    return std::filesystem::path(u8path(rel)).stem().u8string();
 }
 
 // 由索引条目构造结果行（对应 gui.py._populate_results 的列口径）
@@ -1918,10 +1920,10 @@ void handleShortcuts(AppState& st) {
 
 // 开发用：把一次鼠标事件注入 ImGui 输入队列（供 --hover/--click/--rclick 脚本化验证界面交互）
 // spec: "hover:x,y" / "click:x,y" / "rclick:x,y"（屏幕物理像素坐标）。
-// `withButtons=false` 只给位置：调用处会在最后两帧都注入位置（只注入最后一帧时，
-// 表格/滚动区这类「悬停窗口」判定看不到鼠标），按键事件只在最后一帧给一次。
-// 另注：ImGui 的 Selectable / 右键菜单在**抬起**时才触发，故按下后立刻抬起。
-void injectShotMouse(const std::string& spec, bool withButtons = true) {
+// `phase`：0=只给位置、1=按下、2=抬起。调用处把位置给最后两帧、「按下」给倒数第二帧、「抬起」
+// 给最后一帧——ImGui 的 `MouseReleased` 是「上一帧按下 && 本帧抬起」算出来的，同一帧里按下+抬起
+// 会被当成「没按下过」（Selectable / 右键菜单都在抬起那帧才触发）。
+void injectShotMouse(const std::string& spec, int phase = 1) {
     const size_t colon = spec.find(':');
     if (colon == std::string::npos) return;
     const std::string kind = spec.substr(0, colon);
@@ -1932,12 +1934,11 @@ void injectShotMouse(const std::string& spec, bool withButtons = true) {
     const float y = static_cast<float>(std::atof(xy.substr(comma + 1).c_str()));
     ImGuiIO& io = ImGui::GetIO();
     io.AddMousePosEvent(x, y);
-    if (!withButtons) return;
-    const ImGuiMouseButton btn =
-        (kind == "rclick") ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
+    if (phase == 0) return;
     if (kind == "click" || kind == "rclick") {
-        io.AddMouseButtonEvent(btn, true);
-        io.AddMouseButtonEvent(btn, false);
+        const ImGuiMouseButton btn =
+            (kind == "rclick") ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
+        io.AddMouseButtonEvent(btn, phase == 1);
     }
 }
 
@@ -2289,9 +2290,9 @@ void drawUi(AppState& st, bool& wantQuit) {
                 st.fitPending = true;
                 selectResult(st, i);   // 选中即加载并渲染（同原版）
             }
-            // 右键菜单：复制文件名（就是「预制」列显示的那个名字）/ 复制绝对路径
+            // 右键菜单：复制文件名（就是「预制」列显示的那个名字，不含 .prefab）/ 复制绝对路径
             // （参考实现 gui.py 的结果列表右键只有一项「复制名称」=去扩展名的文件名；
-            //   本版列里显示的是带扩展名的文件名，故按显示内容复制，另加绝对路径一项）
+            //   本版与之同口径，另加绝对路径一项）
             if (ImGui::BeginPopupContextItem("##row_ctx")) {
                 if (ImGui::MenuItem("复制文件名")) {
                     ImGui::SetClipboardText(r.fileName.c_str());
@@ -3193,11 +3194,10 @@ int main(int argc, char** argv) {
                 if (frame == shotFrames - 2) injectShotMouse(devMouse);
                 if (frame == shotFrames - 1) injectShotMouse("hover:" + devMouseMove);
             } else if (!devMouse.empty()) {
-                // 位置连给最后两帧、按键只在最后一帧：ImGui 里表格行的悬停/右键菜单依赖
-                // 「悬停窗口」，只在最后一帧注入位置时它可能还没落到该窗口上（画布不受影响，
-                // 画布用的是直接读鼠标位置的自绘命中测试）
-                if (frame >= shotFrames - 2)
-                    injectShotMouse(devMouse, frame == shotFrames - 1);
+                // 位置给最后两帧；左/右键的「按下」给倒数第二帧、「抬起」给最后一帧
+                // （见 injectShotMouse 的说明：同帧按下+抬起，ImGui 会当成没按下过）
+                if (frame == shotFrames - 2) injectShotMouse(devMouse, 1);
+                else if (frame == shotFrames - 1) injectShotMouse(devMouse, 2);
             }
             ImGui::NewFrame();
             drawUi(st, runningDummy);

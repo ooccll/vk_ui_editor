@@ -91,9 +91,9 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 - 顶部：prefab 根路径 + 搜索栏（关键词输入框回车即搜、「搜索」「按当前找相似」）+ 索引状态与
   「重建索引」
 - 左侧：**结果列表**（对齐原版 `gui.py` 左栏主体），四种来源共用一张表，列为
-  `预制 / 描述`——「预制」列只显示**文件名**（`xxx.prefab`，不带目录），
-  **悬停提示**给出完整相对路径（含 `reasons`）**换行**再接描述，**右键**弹出
-  `复制文件名` / `复制绝对路径`（文件名即列里显示的那个，含扩展名）：
+  `预制 / 描述`——「预制」列只显示**文件名**（**不含 `.prefab`**、不带目录），
+  **悬停提示**给出原内容（完整相对路径 + `reasons`）**换行**再接描述，**右键**弹出
+  `复制文件名`/`复制绝对路径`（文件名即列里显示的那个，**不含扩展名**，与 `Ctrl+C` 同口径）：
   - **目录浏览**：「刷新目录」按 prefab 根递归扫描（「目录过滤」框内为相对路径子串，回车应用）
   - **关键词搜索**：先按精灵名（`searchPrefabsBySpriteName`）命中即用，否则退回文本打分
     （`searchPrefabs`，上限 50）——分派口径同原版 `_search_worker`
@@ -257,7 +257,7 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 | `--dump-rgba <file>` | 自检时把渲染结果按原始 RGBA 落盘，供与 CLI `render --dump-rgba` 逐字节对拍 |
 | `--focus <n>` | （配合 `--shot`）强制快捷键的焦点面板：1=结果列表 2=画布 3=节点树 |
 | `--key <k>` | （配合 `--shot`）注入按键：`ctrl+c` / `up` / `down` / `ctrl+plus` / `ctrl+minus` / `ctrl+0`；可用 `;` 串多个（如 `ctrl+plus;ctrl+plus;ctrl+0`）按帧依次「按下→抬起」，故能复现连按与复位（需 `--shot-frames ≥ 2×按键数`）。结束后打印焦点、选中行、**剪贴板内容**与 `uiScale`/`fontScaleMain`/`status` |
-| `--hover <x,y>` / `--click <x,y>` / `--rclick <x,y>` | （配合 `--shot`）把鼠标移到该屏幕点／再按下左键／再按下右键（左右键都是「按下+抬起」）；结束后打印 `doc` 坐标、悬停名、选中名、`pos`（实际生效的鼠标位置）、`treeSelected`（树里选中了该行）与 `treeScroll`（滚动到该行） |
+| `--hover <x,y>` / `--click <x,y>` / `--rclick <x,y>` | （配合 `--shot`）把鼠标移到该屏幕点／再按左键／再按右键；结束后打印 `doc` 坐标、悬停名、选中名、`pos`（实际生效的鼠标位置）、`treeSelected`（树里选中了该行）与 `treeScroll`（滚动到该行）。**已知限制**：表格行（结果列表）的脚本化点击/右键在出图里仍不触发（悬停提示可用；画布自绘命中不受影响），菜单请在界面里点 |
 | `--hover-batch <x1,y1;x2,y2;...>` | 批量：按当前视图把每个屏幕点换算成文档坐标，用与界面相同的规则算出**默认悬停项**并逐点打印（供 `tests/gui_hover_pick_parity.py` 对拍） |
 | `--hover-move <x,y>` | 配合 `--hover <x,y>`：倒数第二帧悬停在画面内、最后一帧把鼠标移到该点，用于核对「鼠标离开预览图后悬停态被清空」（报告里会打印 `move=`） |
 | `--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay` | 预置预览开关（与 CLI `render` 同名选项对应，供逐字节对拍） |

@@ -883,14 +883,15 @@ python tests/engine_baseline.py ^
 用户要求：「目录列表里的『路径』改为『预制』，只显示文件名.prefab，不显示目录名，TIP 保持现在不变」，
 随后追加：「TIP 变成现在的内容 + 换行显示描述的内容」「右击时弹出菜单『复制文件名』『复制绝对路径』」。
 
-- `ResultRow` 新增 `fileName`（= `rel_path` 的文件名部分，含 `.prefab`；`fileNameOfRel()` 用
+- `ResultRow` 新增 `fileName`（= `rel_path` 的文件名部分；`fileNameOfRel()` 用
   `std::filesystem::path::filename()`，`/` 与 `\` 两种分隔都认），列头 `路径` → `预制`、
   单元格由 `relPath` 改为 `fileName`；列宽比例、排序键（仍用 `relPath`）与 `--search` 自检打印**未动**。
+  （11.33 又把 `filename()` 改成 `stem()`，即列里与复制都不带 `.prefab`。）
 - 行悬停提示由「`rel_path` [+ ` | reasons`]」改为「上述内容 + 换行 + 描述」，即：
   完整相对路径与 reasons 仍给，另起一行给描述（列表里只剩列名，目录信息靠提示看）。
-- 行右键菜单新增两项：`复制文件名`（复制列里显示的那个名字，含扩展名）、`复制绝对路径`
-  （`ResultRow::path`）。参考实现 `gui.py._on_result_tree_right_click` 只有一项「复制名称」且
-  **去扩展名**；本版按界面显示的内容复制，并把两项文案与效果写进 README。
+- 行右键菜单新增两项：`复制文件名`、`复制绝对路径`（`ResultRow::path`）。
+  参考实现 `gui.py._on_result_tree_right_click` 只有一项「复制名称」且**去扩展名**；
+  本版与它同口径（11.33 定为不含扩展名），确认后把两项文案与效果写进 README。
 - 顺带修好脚本化输入钩子（本次验证时发现它其实早就静默失效）：
   - 注入移到 `ImGui_ImplWin32_NewFrame()` **之后**（该后端每帧会按真实光标补 MousePos 事件）；
   - 有注入时关掉 `io.ConfigInputTrickleEventQueue`（同帧第二个 MousePos 会被摊到下一帧）；
@@ -901,3 +902,34 @@ python tests/engine_baseline.py ^
     （`--hover` 仍能打印 `hover=<节点名>`）；表格行的 TIP/右键菜单由用户在界面里确认可用。
 - 验证：列表出图确认「预制」列是文件名、描述正常；`gui_hover_pick_parity`（144 点）、
   `gui_kwfilter_parity`（8 用例）、`gui_overlay_stats_parity`（9 用例）仍 0 失败。
+
+### 11.33 「预制」列去掉 .prefab 扩展名（含右键复制）（2026-09-30）
+
+用户续要求：「目录列表的预制列，只显示文件名，不再显示 `.prefab`。复制文件名时也不带 `.prefab`」。
+
+- `fileNameOfRel()` 由 `filename()` 改为 `stem()`：列里、右键「复制文件名」、`Ctrl+C`
+  （`resultCopyName` 本来就取 stem）三处口径统一为「不含扩展名的文件名」。
+- 顺带把 11.32 里那句「按界面显示的内容复制（含扩展名）」改掉——现在与参考实现
+  `_copy_selected_result_filename`（`os.path.splitext(...)[0]`）完全同口径。
+- 验证（`--ui-scale 1`，`--prefab-root .../Prefab/Achievement`）：左栏「预制」列出图显示
+  `PanelAchievementAward` / `PanelAchievementContent` / …（无 `.prefab`），描述列正常；
+  悬停提示出图为两行：第一行 `Achievement/PanelAchievementAward.prefab | 成就系统界面1601`
+  （原内容），第二行 `成就系统界面1601`（描述）——即「现在的内容 + 换行 + 描述」。
+- 回归：`gui_hover_pick_parity`（144 点）、`gui_kwfilter_parity`（8 用例）、
+  `gui_overlay_stats_parity`（9 用例）仍 0 失败。
+
+### 11.34 教训：脚本化验证前先确认「构建真的成功了」（2026-09-30）
+
+本轮排查踩了两个坑，记录下来：
+
+1. **构建失败被忽略**：几次 `build.cmd` 编译失败（我在改调试代码时把一段 `\n` 写成了真换行，
+   报 `expected expression`），但我只看输出的最后两行、误以为 `[OK]`，于是**一直在跑旧 exe**，
+   出现「代码明明改了、出图却没变」的假象，白查了很久。**新规矩**：构建后必须
+   `grep -i error` 确认无错，并核对 exe 的 mtime 是本次构建时间。
+2. **判据要靠「必然可见」的改动**：把 `--shot` 的清屏色临时改红，出图角落像素确为 `(255,0,0)`，
+   才证明「编辑 → 编译 → 链接 → 运行 → 出图」这条链是通的（此后所有结论才有意义）。
+3. `--click/--rclick` 的注入改为跨帧「按下（倒数第二帧）→ 抬起（最后一帧）」：
+   ImGui 的 `MouseReleased` = 「上一帧按下 && 本帧抬起」，同帧按下+抬起会被当成没按下过，
+   `Selectable` / 右键菜单都因此不触发。改后 `--hover` 的行悬停提示可以正常出图；
+   **表格行的点击/右键在该脚本环境下仍不触发**（与真实光标/悬停窗口判定有关），
+   已在 README 与 `--hover/--click/--rclick` 选项说明里标为已知限制，菜单由界面点击确认。
