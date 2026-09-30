@@ -1713,13 +1713,12 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     // 必须紧贴 TreeNodeEx 调用：中间的 SmallButton（可见性圆点）会经 ItemAdd() 清掉这个待生效标志
     if (forceOpen) ImGui::SetNextItemOpen(true, ImGuiCond_Always);   // 展开到选中节点
     const float labelStart = ImGui::GetCursorPosX() + ImGui::GetFrameHeight();   // 树箭头约一个行高
-    const bool open = ImGui::TreeNodeEx("node", flags, "%s  %s / %s", name.c_str(), kind.c_str(),
-                                       type.c_str());
-    // 节点树会被拖窄，行文字被裁掉时用悬停提示给出完整内容（不裁就不弹，避免干扰）
-    if (ImGui::IsItemHovered()) {
-        const std::string row = name + "  " + kind + " / " + type;
-        if (labelStart + ImGui::CalcTextSize(row.c_str()).x > ImGui::GetItemRectMax().x)
-            ImGui::SetTooltip("%s", row.c_str());
+    const bool open = ImGui::TreeNodeEx("node", flags, "%s", name.c_str());
+    // 行内只显示节点名，宽度全让给名字；类型/种类移到悬停提示的第二行，
+    // 且仅在名字被裁切时才弹出（不裁就不弹，避免干扰）
+    if (ImGui::IsItemHovered()
+        && labelStart + ImGui::CalcTextSize(name.c_str()).x > ImGui::GetItemRectMax().x) {
+        ImGui::SetTooltip("%s\n%s / %s", name.c_str(), kind.c_str(), type.c_str());
     }
     if (!visible) ImGui::PopStyleColor();
     if (isSelectedRow) st.treeSelectedRowSeen = true;   // 测试用：树里确实出现并选中了该行
