@@ -62,9 +62,18 @@
 
 **高 DPI（4K 屏）**：界面按 `DPI/96` 整体缩放（字体 `style.FontScaleMain`、控件 `ScaleAllSizes`、
 窗口 `1500×scale`）；`--selftest` 打印 `uiScale/fontBase/fontScaleMain/effFontPx`，
-实测 16 / 24 / 32 px（scale 1 / 1.5 / 2），非背景像素占比 16.1% / 15.4% / 16.1% 证明是整体等比放大。
+实测 19 / 29 / 38 px（scale 1 / 1.5 / 2；基准字号 19.2 = 原 16px 的 1.2 倍，见下），
+非背景像素占比 16.1% / 15.4% / 16.1%（16px 基准字号时代测得）证明是整体等比放大。
 本机 DPI 缩放为 150% ⇒ 默认窗口 2250×1425；用 `--ui-scale 1` 可固定为 1500×950。
 （下文各表的历史数值均在 `--ui-scale 1` 等效条件下测得。）
+
+**默认字号放大 1.2 倍**（2026-09-30 追加）：用户要求「默认字就是现在微调 1.2x 那个大小，
+但不要把整个界面（ui-scale/窗口）放大」。故把**图集基准字号**从 16 改为 `16 × 1.2 = 19.2`
+（`kBaseFontPx`），它不参与界面缩放，只是让各档位下的字都大 20%：`effFontPx` 由 16/24/32 →
+**19/29/38**（scale 1/1.5/2），本机默认 24 → **29px**；窗口（1500×950 / 2250×1425）与面板宽度**未变**。
+出图实测首行文字带墨高 `--ui-scale 1` 下 11 → 14px、`--ui-scale 1.5` 下 21px，行距同步下移。
+副作用：面板宽度没变而字变宽，长标签更早被截断——节点树标题缩短为「节点树（圆点切换可见性）」；
+工具条挤压阈值由 ~0.83 升到 ~0.85（0.90 尚可）。
 
 **运行中缩放**（2026-09-30 追加）：`Ctrl`+`+` / `Ctrl`+`-` 在 DPI 基准之上再乘用户倍数
 （`Ctrl`+`0` 复位），字号/控件尺寸/**窗口大小**一起变，改完即时生效、只作用于本进程。
@@ -119,9 +128,11 @@ prefab_preview_c++.exe render Bag/PanelBag.prefab --out tests/out/rN.png
 （`PanelHalfBag` / `WidgetAnchorTips`；`↑` 在首行停住不循环）。
 
 界面缩放（`--key ctrl+plus|ctrl+minus|ctrl+0`，可 `;` 连按）打印 `uiScale`/`fontScaleMain`/`status`：
-`ctrl+plus` → 1.10（字号 18px）、`ctrl+minus` → 0.91（15px）、`ctrl+plus;ctrl+plus;ctrl+plus` → 1.33（21px）、
-四次 `ctrl+plus` 后 `ctrl+0` → 1.00（16px）、十六次 `ctrl+plus` → 4.00（64px，夹到上限）。
-对照实验：`--ui-scale 1` 基准下不注入按键 → `uiScale=1.00` 且出图 1500×950（与改动前逐字节同构）。
+`ctrl+plus` → 1.10（字号 21px）、`ctrl+minus` → 0.91（17px）、`ctrl+plus;ctrl+plus;ctrl+plus` → 1.33（26px）、
+四次 `ctrl+plus` 后 `ctrl+0` → 1.00（19px）、十六次 `ctrl+plus` → 4.00（77px，夹到上限）。
+对照实验：`--ui-scale 1` 基准下不注入按键 → `uiScale=1.00` 且出图 1500×950（加缩放快捷键那次改动
+与改动前逐字节同构：md5 `dea4a457…`；随后把默认字号放大 1.2 倍是**有意**改变观感，md5 变为
+`7705520b…`，出图尺寸不变）。
 
 ### 4.6 状态持久化
 

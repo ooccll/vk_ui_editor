@@ -1602,6 +1602,12 @@ void dynamicContextMenu(AppState& st) {
 }
 
 // ---------------- 字体 ----------------
+// 图集基准字号（= 原 16px × 1.2，用户要求默认字大一点）：实际像素 = 它 × 界面缩放。
+// 它不参与界面缩放，只是让各缩放档位下的字都大 20%（窗口与控件尺寸不受影响）。
+const float kBaseFontPx = 16.0f * 1.2f;
+
+// 字号取 kBaseFontPx；实际像素 = 它 × 界面缩放
+// （1.92 起字形按最终尺寸按需重光栅，所以这里给的是「96 DPI / 缩放 1.0」下的基准）。
 void loadCjkFont() {
     ImGuiIO& io = ImGui::GetIO();
     const char* candidates[] = {"C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf",
@@ -1610,12 +1616,13 @@ void loadCjkFont() {
     cfg.FontNo = 0;
     for (const char* path : candidates) {
         if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) continue;
-        if (io.Fonts->AddFontFromFileTTF(path, 16.0f, &cfg,
+        if (io.Fonts->AddFontFromFileTTF(path, kBaseFontPx, &cfg,
                                          io.Fonts->GetGlyphRangesChineseSimplifiedCommon()) != nullptr) {
             return;
         }
     }
     io.Fonts->AddFontDefault();
+    ImGui::GetStyle().FontSizeBase = kBaseFontPx;   // 兜底字体（13px）也要按同一基准
 }
 
 void applyStyle() {
@@ -1676,6 +1683,7 @@ void applyStyle() {
 // 窗口按最终缩放同步调整（口径同启动时的 `1500*scale x 950*scale`，并夹到显示器工作区；
 // 窗口已最大化/最小化时不动它），否则内容放大后顶部工具条会被窗口挤掉；
 // 拖到另一块屏时 `WM_DPICHANGED` 只换基准，用户的倍数得以保留。
+// （基准**字号**见上面 kBaseFontPx：比原 16px 大 20%，且不参与界面缩放。）
 float g_uiScale = 1.0f;        // 当前界面缩放 = g_uiScaleBase × g_uiScaleUser
 float g_uiScaleBase = 1.0f;    // 基准：显示器 DPI（或 --ui-scale）
 float g_uiScaleUser = 1.0f;    // 用户微调倍数（Ctrl+`+` / Ctrl+`-`）
@@ -1725,7 +1733,7 @@ void applyUiScale(float scale) {
     g_uiScale = scale;
 }
 
-// 设定基准缩放（DPI 变化 / --ui-scale），保留用户微调倍数
+// 设定基准缩放（拖动到另一块屏时由 WM_DPICHANGED 调用），保留用户倍数
 void setUiScaleBase(float base) {
     g_uiScaleBase = (base > 0.01f && base < 8.0f) ? base : 1.0f;
     applyUiScale(g_uiScaleBase * g_uiScaleUser);
@@ -2597,7 +2605,8 @@ void drawUi(AppState& st, bool& wantQuit) {
     splitterBar("##splitR", &st.rightW, 200.0f, 900.0f, availH, -1.0f);
     ImGui::BeginChild("##tree", ImVec2(0, availH), ImGuiChildFlags_Borders);
     if (ImGui::IsWindowFocused()) st.focusPanel = 3;
-    ImGui::TextColored(ImColor(palette::kTextDim), "节点树（常驻 · 左侧圆点切换可见性）");
+    // 标题别写太长：默认字号放大 20% 后，小缩放档（面板 300px）里长标题会被截断
+    ImGui::TextColored(ImColor(palette::kTextDim), "节点树（圆点切换可见性）");
     ImGui::Separator();
     if (st.skeleton.is_object()) {
         std::vector<int> rootPath{0};

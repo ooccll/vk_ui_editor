@@ -37,37 +37,46 @@ build.cmd          :: 实际执行 tools\build_gui_imgui.sh
 | 项 | 处理 |
 |---|---|
 | 界面缩放 | `基准 = 显示器 DPI / 96`（`ImGui_ImplWin32_GetDpiScaleForHwnd`），可用 `--ui-scale <f>` 强制；**用户可在其上用 `Ctrl`+`+` / `Ctrl`+`-` 微调（`Ctrl`+`0` 复位）** |
-| 字体 | `style.FontScaleMain = 最终缩放`（1.92 起取代 `io.FontGlobalScale`；字形按最终尺寸**按需重光栅**，改倍数即时生效，无需重建图集）。字号 16 × scale，实测 16 / 24 / 32 px（scale 1 / 1.5 / 2） |
+| 字体 | `style.FontScaleMain = 最终缩放`（1.92 起取代 `io.FontGlobalScale`；字形按最终尺寸**按需重光栅**，改倍数即时生效，无需重建图集）。**图集基准字号 19.2px**（= 原 16px 的 1.2 倍，见下「默认字号」），实际字号 = 19.2 × 缩放，实测 19 / 29 / 38 px（scale 1 / 1.5 / 2） |
 | 控件尺寸 | `style.ScaleAllSizes(缩放)`（内边距/滚动条/行高等一并放大） |
 | 窗口 | 按 `1500×缩放 x 950×缩放` 物理像素创建，**缩放改变时同步调整**（最大化/最小化时不动它）；若超出显示器工作区则夹到工作区内（缩放比不变） |
 | 面板宽度 | 初始按 scale 给出；**拖到另一块不同 DPI 的屏时**由 `WM_DPICHANGED` 重算基准缩放并按比例跟随（用户微调倍数保留） |
 
+**默认字号**：基准字号定为 `kBaseFontPx = 16 × 1.2 = 19.2`（用户要求「默认字就大一点，但不要把整个
+界面/窗口放大」）。它**不参与界面缩放**，只是让所有缩放档位下的字都大 20%，窗口尺寸与面板宽度都不变
+（本机 DPI 150% ⇒ 默认仍是 2250×1425 的窗口，字号 24 → **29px**；`--ui-scale` 默认值也仍是 1.0）。
+
 验证（本机 DPI 缩放实测为 **150%**，故默认窗口为 2250×1425；`--ui-scale 1` 可固定为 1500×950）：
 
 ```
---selftest ... --ui-scale 1   → uiScale=1.00 fontBase=16 fontScaleMain=1.00 effFontPx=16
---selftest ... --ui-scale 1.5 → uiScale=1.50 fontBase=16 fontScaleMain=1.50 effFontPx=24
---selftest ... --ui-scale 2   → uiScale=2.00 fontBase=16 fontScaleMain=2.00 effFontPx=32
---selftest ... （自动）        → uiScale=1.50 ... effFontPx=24
+--selftest ... --ui-scale 1   → uiScale=1.00 fontBase=19 fontScaleMain=1.00 effFontPx=19
+--selftest ... --ui-scale 1.5 → uiScale=1.50 fontBase=19 fontScaleMain=1.50 effFontPx=29
+--selftest ... --ui-scale 2   → uiScale=2.00 fontBase=19 fontScaleMain=2.00 effFontPx=38
+--selftest ... （自动）        → uiScale=1.50 ... effFontPx=29
 ```
 
-整屏像素统计也确认是**整体等比放大**而非只放大窗口：非背景像素占比在 scale=1 / 1.5 / 2 下分别为
-16.1% / 15.4% / 16.1%（若只放大窗口、UI 尺寸不变，该占比会掉到约 1/4）。
+字号的直接观感也有实测：出图里首行文字带（`Prefab 路径` 那行）的墨高在 `--ui-scale 1` 下
+由 **11px → 14px**，行距（前三行的 y 起点 11/38/97 → 12/43/107）同步变大，`--ui-scale 1.5` 下为 21px
+（≈14×1.5），可见是整行一起长而不是只有字挤大。
+（整屏像素统计同样确认是**整体等比放大**而非只放大窗口：非背景像素占比在 scale=1 / 1.5 / 2 下
+分别为 16.1% / 15.4% / 16.1%，该组数字是 16px 基准字号时代测的，仅供参考。）
 
 **运行中缩放界面（`Ctrl`+`+` / `Ctrl`+`-` / `Ctrl`+`0`）**：在 DPI 基准之上再乘一个用户倍数
 （步进 **×1.1 / ÷1.1**，范围 **50%～400%**），字号、控件尺寸、窗口大小一起变——所以放大后
-排版不会被窗口挤掉。倍数只作用于本进程（重启回到 DPI 基准，不按这些键时行为与之前完全一致）。
+排版不会被窗口挤掉。倍数只作用于本进程（重启回到 DPI 基准，不按这些键时与之前完全一致）。
 字号实测（`--ui-scale 1` 基准，注入按键后打印）：
 
 ```
---key ctrl+plus  → uiScale=1.10  字号 18px     --key ctrl+minus → uiScale=0.91  字号 15px
-三次 ctrl+plus   → uiScale=1.33  字号 21px     再 ctrl+0        → uiScale=1.00  字号 16px
-十六次 ctrl+plus → uiScale=4.00  字号 64px（夹到上限 400%）
+--key ctrl+plus  → uiScale=1.10  字号 21px     --key ctrl+minus → uiScale=0.91  字号 17px
+三次 ctrl+plus   → uiScale=1.33  字号 26px     再 ctrl+0        → uiScale=1.00  字号 19px
+十六次 ctrl+plus → uiScale=4.00  字号 77px（夹到上限 400%）
 ```
 
 > 已知边界：顶部工具条里几个输入框/下拉是**固定像素宽**（320/190/160），不随缩放变，
-> 因此把界面缩到基准的 **~0.9 以下**时这一行会挤在一起（与 `--ui-scale 0.8` 完全同样的表现，
-> 属既有排版下限，非本次改动引入）；放大的方向没有这个问题。按 `Ctrl`+`0` 即可复原。
+> 因此把界面缩到基准的 **~0.85 以下**时这一行会互相压（0.90 尚可、0.85 已重叠；与「直接
+> `--ui-scale 0.85`」表现相同，属既有排版下限）；放大的方向没有这个问题，按 `Ctrl`+`0` 即可复位。
+> 同理，放大字号后**面板宽度没变**，长标签会更早被截断：节点树标题已相应缩短为「节点树（圆点切换
+> 可见性）」；左栏表头「描述」在 `--ui-scale 1` 下被截断是**既有**现象（改字号前也一样）。
 
 > 注：`--shot` 输出的图片尺寸随 DPI 变化，也随 `Ctrl`+`+`/`-` 变化（窗口跟着缩放）。
 > 需要固定尺寸（复现本文档里的历史数值）时加 `--ui-scale 1` 且不注入缩放按键。
@@ -301,7 +310,7 @@ build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --key down
 :: 界面缩放快捷键（打印 uiScale / fontScaleMain / status；出图尺寸也随之变化）
 build\prefab_gui_imgui.exe --shot k.png --shot-frames 4 --ui-scale 1 --key ctrl+plus
 :: → shot wrote=1 1628x989 uiScale=1.10 ... shortcut ... uiScale=1.10 fontScaleMain=1.10
-::    status=界面缩放 110%（基准 100% × 微调 1.10x）  字号 18px  Ctrl+0 复位
+::    status=界面缩放 110%（基准 100% × 微调 1.10x）  字号 21px  Ctrl+0 复位
 build\prefab_gui_imgui.exe --shot k.png --shot-frames 10 --ui-scale 1 --key "ctrl+plus;ctrl+plus;ctrl+plus;ctrl+0"
 :: → 三次放大到 uiScale=1.33，再 Ctrl+0 回到 1.00（出图尺寸也回到 1478x894）
 
