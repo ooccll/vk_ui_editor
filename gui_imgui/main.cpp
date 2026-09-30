@@ -2377,7 +2377,14 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::SameLine();
     // 「搜索」按「按当前找相似」的文字宽度定宽，两个按钮等宽对齐
     const float searchBtnW = ImGui::CalcTextSize("按当前找相似").x + ImGui::GetStyle().FramePadding.x * 2.0f;
-    if (ImGui::Button("搜索", ImVec2(searchBtnW, 0))) runSearch(st);
+    // 「搜索」是这一行的主要动作，用强调色（同表头选中色）与右侧灰色按钮区分开
+    // 注意直接传 ImU32：ImColor 同时可转 ImU32/ImVec4，会让 PushStyleColor 的两个重载歧义
+    ImGui::PushStyleColor(ImGuiCol_Button, palette::kAccent);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette::kAccentHover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette::kAccentHover);
+    const bool searchClicked = ImGui::Button("搜索", ImVec2(searchBtnW, 0));
+    ImGui::PopStyleColor(3);
+    if (searchClicked) runSearch(st);
     ImGui::SameLine();
     if (ImGui::Button("按当前找相似")) runFindSimilar(st);
 
