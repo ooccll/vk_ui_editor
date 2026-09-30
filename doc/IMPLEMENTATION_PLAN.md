@@ -1078,3 +1078,44 @@ python tests/engine_baseline.py ^
     且列表区域内**没有** x=10 / x=297 的竖向长线（表格外圈已去）；
   - 三个 GUI 对拍脚本仍 0 失败（`gui_hover_pick_parity` 144 点、`gui_kwfilter_parity` 8 用例、
     `gui_overlay_stats_parity` 9 用例）。
+
+### 11.39 预览居中改按「整棵树内容包围盒」（2026-09-30）
+
+用户报：`Character/OutFitPreview/WidgetPartnerListCell.prefab` 预览图没有居中。
+
+**根因**：该 prefab 的**根节点自身带 `cc.Widget`**（`_alignFlags=36 = RIGHT|BOTTOM`、
+`_bottom=-13`、`_target=null`）。`computeLayout` 里原「包围盒居中」块先按根节点自身包围盒把
+根摆到画布正中，**紧接着**第 456 行无条件 `applyWidgetToNode(root, 画布 1600×900)`；根节点无
+parent，走 host 分支（367–375 行），按 `RIGHT|BOTTOM` 把 `absLeft` 算成 `1600-96=1504`、
+`absBottom` 算成 `-13`，**直接覆盖居中结果**（文本重排路径第 464 行还会再覆盖一次）。于是
+96×134 的格子被钉在 1600×900 画布的右下角，底部 13px 还被裁掉。全仓原先没有任何「跳过根
+Widget」或「Widget 之后重新居中」的补救代码。
+
+**改动**：
+- `src/layout_world.cpp/.h`：新增 `treeBoundsUnion()`（DFS 求整棵树世界坐标联合 AABB；
+  `active=false` 的节点连同子树跳过、只计面积 > 0 的节点，与渲染可见性口径一致）与
+  `translateTree()`（整体刚性平移 + 刷新全树 abs，不重跑 Widget/Layout）。
+- `computeLayout()`：删掉会被覆盖的「根节点自身包围盒居中」块；改为在全部布局（根 Widget、
+  子 Widget/Layout、文本重排）跑完之后，按整棵树联合包围盒把内容平移到画布正中。
+- **守门条件（首版漏掉，被对拍抓到）**：平移只在该轴上「内容比画布小」时才做。首版对任何 prefab
+  都平移，结果整屏面板 `Public/PanelLeftBag.prefab`（根节点正好 1600×900，但有动画节点使其联合
+  包围盒达 2110×1100）被整幅右移 255.275px，右边缘被裁、左半空出——`gui_hover_pick_parity`
+  随即报 39/72 点不一致。加守门后该类 prefab 两种口径逐字段相同，对拍恢复 0 失败。
+- 改名：`PipelineOptions::centerRootByBounds` → `centerContentByBounds`（语义已变，如实命名；
+  `PIPELINE_CENTER_BOUNDS` 环境变量名保持不变）；GUI `AppState::centerByBounds` 同步改名，
+  复选框文案「包围盒居中」→「内容包围盒居中」并补 tooltip，说明开启时会覆盖根节点
+  `cc.Widget` 的贴边摆放。
+- 该开关仍只作用于 GUI 预览（默认开）；CLI / 状态 / 对拍路径默认关闭，口径零变化。
+
+**验证**：
+- 目标 prefab（`Character/OutFitPreview/WidgetPartnerListCell.prefab`）：
+  `PIPELINE_CENTER_BOUNDS=1 state` 的联合包围盒 = 115×153、中心 = (0,0)（Cocos 世界）→ 画布
+  正中；渲染图非透明像素 ink bbox = `[751,849]×[381,526]`、中心 (800.5, 454)，对比画布中心
+  (800,450) 偏差 (0.5, 4)（残差来自可见像素不等于布局框，且修复前底部 13px 被裁：ink 高
+  133 → 146）。默认口径下同一 prefab 的 ink 中心为 (1556.5, 833.5)，即右下角。
+- 默认口径 A/B（`git stash` 出改动前的 exe，63 个 prefab 覆盖各目录，`render` 默认参数）：
+  63/63 出图 md5 完全相同 → CLI / 对拍口径零变化。
+- 守门选择性：该 63 例样本里居中生效 36 例、保持原样 27 例；生效的全是 `Widget*` / `*Cell`
+  （小控件、列表格），保持原样的全是整屏 `Panel*`。
+- GUI 对拍：`gui_hover_pick_parity`（144 点）、`gui_kwfilter_parity`（8 用例）、
+  `gui_overlay_stats_parity`（9 用例）全部 0 失败。

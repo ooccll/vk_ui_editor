@@ -250,12 +250,13 @@ struct AppState {
     // 二是没有注入 Lua 时 dynamicOverlay 本就是空转（动态控件几何为空）。
     // chk_cocos_canvas（界面标签「根节点坐标生效」）：是否把根节点自身 x/y 计入摆放。
     // 勾选=采用（与 CLI render / Cocos 口径一致）；不勾=根节点坐标视为 (0,0)，内容居中。
-    // 注意：要完全等于 Cocos 位置还需同时关掉下面的 centerByBounds（GUI 默认开）。
-    // 本版默认**不勾**（用户要求）：预览以「按包围盒居中」为准，与 CLI render 对拍时显式勾上。
+    // 注意：要完全等于 Cocos 位置还需同时关掉下面的 centerContentByBounds（GUI 默认开）。
+    // 本版默认**不勾**（用户要求）：预览以「按内容包围盒居中」为准，与 CLI render 对拍时显式勾上。
     bool cocosCanvas = false;
-    // 仅预览用：按根节点包围盒居中（默认开）。关掉则回到参考实现的「锚点居中」口径，
-    // 便于对照——根锚点不是 (0.5,0.5) 的 prefab 在关掉后会有一部分伸出画布被裁。
-    bool centerByBounds = true;
+    // 仅预览用：按整棵树的内容包围盒居中（默认开）。关掉则回到参考实现的「锚点居中」口径，
+    // 便于对照——根锚点不是 (0.5,0.5)、或根节点带 cc.Widget 贴边摆放的 prefab 在关掉后会有一部分
+    // 伸出画布被裁。
+    bool centerContentByBounds = true;
     // 线框/名称：本版为**画布叠加**（近似），不进入渲染图、不影响保存/导出（见 README 差异段）
     bool showWireframe = false; // chk_wireframe
     bool showNames = false;     // chk_names
@@ -1119,9 +1120,12 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     po.canvasW = 1600.0;
     po.canvasH = 900.0;
     po.cocosCanvas = st.cocosCanvas;             // 与 render 子命令同口径（本版默认 false，见 AppState 注释）
-    // 预览专用：按根节点包围盒居中。根锚点不是 (0.5,0.5) 的 prefab（如列表 cell）
-    // 按参考口径会有一半伸出画布被裁掉，这里默认居中显示；CLI 与对拍路径不受影响。
-    po.centerRootByBounds = st.centerByBounds;
+    // 预览专用：按整棵树的内容包围盒居中。根锚点不是 (0.5,0.5) 的 prefab（如列表 cell）按参考
+    // 口径会有一半伸出画布被裁掉；根节点自带 cc.Widget(left/right/top/bottom) 时，根节点的贴边
+    // 摆放还会压掉按根节点自身包围盒居中的结果（例：WidgetPartnerListCell 被钉在画布右下角）。
+    // 两种情形都由「全布局结束后按整棵树的联合包围盒整体平移」解决。
+    // CLI 与对拍路径不受影响。
+    po.centerContentByBounds = st.centerContentByBounds;
     pr::preparePrefabLayout(tree, abs, po);
 
     // Lua 动态：注入动态子控件后再渲染，并收集列表记录（对应 gui.py 的 no_lua=False 路径；
@@ -2462,9 +2466,13 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("勾选：采用 prefab 里根节点自身的 x/y（Cocos / CLI render 口径）。\n"
                           "不勾选：根节点坐标视为 (0,0)，内容摆到画布正中。\n"
-                          "要与 Cocos 里的位置完全一致，还需取消右侧的「包围盒居中」。");
+                          "要与 Cocos 里的位置完全一致，还需取消右侧的「内容包围盒居中」。");
     ImGui::SameLine();
-    optCheckbox("包围盒居中", &st.centerByBounds);   // 预览专用，见 PipelineOptions::centerRootByBounds
+    optCheckbox("内容包围盒居中", &st.centerContentByBounds);   // 预览专用，见 PipelineOptions::centerContentByBounds
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("把整棵树的内容包围盒摆到画布正中（预览专用）。\n"
+                          "关掉则回到 Cocos / CLI 的「锚点居中」口径，位置与 Cocos 完全一致。\n"
+                          "开启时会覆盖根节点 cc.Widget 的贴边摆放。");
     ImGui::SameLine();
     // 线框/名称是画布叠加（不重渲染，勾选即时生效）
     ImGui::Checkbox("显示线框", &st.showWireframe);

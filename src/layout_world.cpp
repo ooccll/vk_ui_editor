@@ -411,8 +411,56 @@ void layoutChildren(Node* parent, bool applyWidgets) {
     }
 }
 
+namespace {
+
+void accumulateUnion(Node* node, bool& any, double& minX, double& minY, double& maxX, double& maxY) {
+    if (!node->active) return;   // 引擎语义：inactive 连同子树一起隐藏
+    if (node->absWidth > 0.0 && node->absHeight > 0.0) {
+        const double right = node->absLeft + node->absWidth;
+        const double top = node->absBottom + node->absHeight;
+        if (!any) {
+            minX = node->absLeft;
+            maxX = right;
+            minY = node->absBottom;
+            maxY = top;
+            any = true;
+        } else {
+            minX = std::min(minX, node->absLeft);
+            maxX = std::max(maxX, right);
+            minY = std::min(minY, node->absBottom);
+            maxY = std::max(maxY, top);
+        }
+    }
+    for (Node* child : node->children) accumulateUnion(child, any, minX, minY, maxX, maxY);
+}
+
+} // namespace
+
+bool treeBoundsUnion(Node* root, Bounds& out) {
+    if (root == nullptr) return false;
+    bool any = false;
+    double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
+    accumulateUnion(root, any, minX, minY, maxX, maxY);
+    if (!any) return false;
+    out.left = minX;
+    out.bottom = minY;
+    out.width = maxX - minX;
+    out.height = maxY - minY;
+    return true;
+}
+
+void translateTree(Node* root, double dx, double dy) {
+    if (root == nullptr || (dx == 0.0 && dy == 0.0)) return;
+    root->worldAnchorX += dx;
+    root->worldAnchorY += dy;
+    root->posX += dx;
+    root->posY += dy;
+    updateWorldBounds(root);
+    layoutChildren(root, false);
+}
+
 void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
-                   const std::function<void(Node*)>& textMeasure, bool centerRootByBounds) {
+                   const std::function<void(Node*)>& textMeasure, bool centerContentByBounds) {
     root->worldScaleX = root->scaleX;
     root->worldScaleY = root->scaleY;
     root->worldRotationZ = root->eulerZ;
@@ -425,33 +473,6 @@ void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
 
     root->worldAnchorX = canvasW * 0.5 + (cocosCanvas ? root->posX : 0.0);
     root->worldAnchorY = canvasH * 0.5 + (cocosCanvas ? root->posY : 0.0);
-    if (centerRootByBounds) {
-        // 把根节点包围盒的中心（而非锚点）放到画布中心：求出四角相对锚点的 AABB 偏移再抵消。
-        // 与 updateWorldBounds 用同一套四角 + 旋转取 AABB 的口径，旋转非零时同样成立。
-        const double sx = root->worldScaleX;
-        const double sy = root->worldScaleY;
-        const double x0 = -root->anchorX * root->width * sx;
-        const double x1 = (1.0 - root->anchorX) * root->width * sx;
-        const double y0 = -root->anchorY * root->height * sy;
-        const double y1 = (1.0 - root->anchorY) * root->height * sy;
-        const double corners[4][2] = {{x0, y0}, {x0, y1}, {x1, y0}, {x1, y1}};
-        double minX = 0.0, maxX = 0.0, minY = 0.0, maxY = 0.0;
-        for (int i = 0; i < 4; i++) {
-            double rx = 0.0, ry = 0.0;
-            rotateVec(corners[i][0], corners[i][1], root->worldRotationZ, rx, ry);
-            if (i == 0) {
-                minX = maxX = rx;
-                minY = maxY = ry;
-            } else {
-                minX = std::min(minX, rx);
-                maxX = std::max(maxX, rx);
-                minY = std::min(minY, ry);
-                maxY = std::max(maxY, ry);
-            }
-        }
-        root->worldAnchorX = canvasW * 0.5 - (minX + maxX) * 0.5 + (cocosCanvas ? root->posX : 0.0);
-        root->worldAnchorY = canvasH * 0.5 - (minY + maxY) * 0.5 + (cocosCanvas ? root->posY : 0.0);
-    }
     updateWorldBounds(root);
     applyWidgetToNode(root, Bounds{0.0, 0.0, canvasW, canvasH});
 
@@ -467,6 +488,26 @@ void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
         refreshLayoutComponents(root);
         updateWorldBounds(root);
         layoutChildren(root, false);
+    }
+
+    // 预览专用居中：必须放在全部布局之后。根节点自身可能带 cc.Widget 的 left/right/top/bottom，
+    // 上面第 456/464 行的 applyWidgetToNode 会把它贴到画布边上——若按「根节点自身包围盒」居中，
+    // 结果立刻被覆盖（例：WidgetPartnerListCell 被钉在画布右下角）。改成在全布局跑完后，用整棵树
+    // 的联合包围盒把内容整体平移，既绕开这个覆盖，也顺带把外溢的子节点一并算进居中范围。
+    //
+    // 仅在该轴上「内容比画布小」时才平移：这个开关的用途是让画布框住的小控件（列表面板 cell 等）
+    // 居中可见；整屏面板的根节点本就等于画布大小，只是有动画节点向外溢出（例：PanelLeftBag 的
+    // 根节点正好 1600×900、联合包围盒 2110×1100），此时画布本身就是取景框，平移只会把可见的
+    // 那一部分推出画布。
+    if (centerContentByBounds) {
+        Bounds ub;
+        if (treeBoundsUnion(root, ub)) {
+            double dx = 0.0;
+            double dy = 0.0;
+            if (ub.width < canvasW) dx = canvasW * 0.5 - (ub.left + ub.width * 0.5);
+            if (ub.height < canvasH) dy = canvasH * 0.5 - (ub.bottom + ub.height * 0.5);
+            translateTree(root, dx, dy);
+        }
     }
 }
 

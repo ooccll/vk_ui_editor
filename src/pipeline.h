@@ -11,9 +11,9 @@ struct PipelineOptions {
     double canvasH = 900.0;
     // 与参考实现 state_diff._prepare_state 一致：始终按 cocos_canvas=True 计算
     bool cocosCanvas = true;
-    // 仅预览用：按根节点包围盒居中（见 computeLayout 的说明）。默认 false，
+    // 仅预览用：按整棵树的内容包围盒居中（见 computeLayout 的说明）。默认 false，
     // CLI / 状态 / 对拍路径保持参考实现的「锚点居中」口径。
-    bool centerRootByBounds = false;
+    bool centerContentByBounds = false;
     // 结构化诊断（字体无法解析/无法度量等），不进入对拍状态 JSON
     std::vector<Diagnostic>* diagnostics = nullptr;
 };

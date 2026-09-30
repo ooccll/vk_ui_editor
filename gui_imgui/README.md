@@ -202,8 +202,20 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   勾选=把根节点自身的 x/y 计入摆放；不勾选=根节点坐标视为 (0,0)，内容摆到画布正中。
   因此**根节点坐标非零、且根节点没有生效的 `cc.Widget`（Widget 对齐时会覆盖根节点 x/y）时
   才会看出差异**，差异是整幅画面的平移；根节点坐标为 (0,0) 的 prefab（如多数列表 cell）
-  两种口径图完全一样。要完全复现 Cocos 里的位置，还需关闭「包围盒居中」（GUI 默认开，
-  见 `PipelineOptions::centerRootByBounds`）。该开关不读取任何 Cocos 截图或引擎状态文件。
+  两种口径图完全一样。要完全复现 Cocos 里的位置，还需关闭「内容包围盒居中」（GUI 默认开，
+  见 `PipelineOptions::centerContentByBounds`）。该开关不读取任何 Cocos 截图或引擎状态文件。
+
+  **关于「内容包围盒居中」（预览专用，原「包围盒居中」）**：在全部布局（含根节点自身的
+  `cc.Widget`、子节点 Widget/Layout、文本重排）跑完之后，取整棵树内容的世界坐标联合包围盒，
+  把它整体平移到画布正中；只做刚性平移、不重排，所以 prefab 内部相对摆放分毫不变。
+  不能改用「根节点自身包围盒」居中：根节点若带 `cc.Widget` 的 left/right/top/bottom，Widget
+  会把它贴到画布边上，居中结果随即被覆盖——例如
+  `Character/OutFitPreview/WidgetPartnerListCell.prefab`（根节点 Widget = `RIGHT|BOTTOM`、
+  `_bottom=-13`、`_target=null`）会被钉在画布右下角，底部还裁掉 13px。开关默认开，只影响预览；
+  CLI / 对拍路径默认关闭（可用环境变量 `PIPELINE_CENTER_BOUNDS=1` 临时启用以复现预览口径）。
+  平移**只在该轴上「内容比画布小」时才做**：整屏面板的根节点本就等于画布大小，只是有动画节点向外
+  溢出（如 `Public/PanelLeftBag.prefab` 根节点正好 1600×900、联合包围盒 2110×1100），此时画布
+  本身就是取景框，平移只会把可见的那部分推出画布，故保持 Cocos 口径不动。
   原版界面上未暴露、本版已暴露的还有 `chk_sprites`（「渲染精灵」）；
   仍缺的只有 `chk_auto_zoom_small_widgets`（小控件自动缩放，本版用「加载时自动适配 + 滚轮缩放」替代）。
 

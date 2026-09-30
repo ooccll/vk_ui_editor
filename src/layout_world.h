@@ -37,11 +37,23 @@ bool applyWidgetToNode(Node* node, const Bounds& target);
 bool alignWidgetInParentSpace(Node* node, Node* target);
 
 void layoutChildren(Node* parent, bool applyWidgets);
-// centerRootByBounds=true 时把「根节点包围盒的中心」放到画布中心，而不是把「根节点锚点」
-// 放到画布中心。用于 GUI 预览：根锚点不是 (0.5,0.5) 的 prefab（如列表 cell）按参考口径会
-// 有一半伸出画布被裁掉。锚点已是 (0.5,0.5) 时两种摆放完全等价，故 CLI 与对拍路径保持 false。
+
+// 整棵子树的世界坐标联合包围盒：active=false 的节点连同其子树跳过（与渲染可见性口径一致），
+// 只累计面积 > 0 的节点（零尺寸节点只贡献一个点，会把中心带偏）。无任何有效节点时返回
+// false，且不修改 out。
+bool treeBoundsUnion(Node* root, Bounds& out);
+// 把整棵树在世界坐标里整体刚性平移 (dx, dy)，并刷新全部 abs 与子节点世界锚点。
+// 不重跑 Widget / Layout，故 prefab 内部相对布局分毫不变。
+void translateTree(Node* root, double dx, double dy);
+
+// centerContentByBounds=true 时，在全部布局（根 Widget、子 Widget/Layout、文本重排）跑完之后，
+// 用整棵树的联合包围盒把内容整体平移到画布正中。不能改用「根节点自身包围盒」居中：根节点若带
+// cc.Widget 的 left/right/top/bottom，applyWidgetToNode 会把它贴到画布边上，把居中结果覆盖掉。
+// 只在「内容比画布小」的轴上平移：整屏面板的根节点本就等于画布大小（仅动画节点向外溢出），
+// 此时画布本身就是取景框，平移只会把可见部分推出画布。
+// （列为参考口径的 CLI / 对拍路径保持 false，仅 GUI 预览打开。）
 void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
-                   const std::function<void(Node*)>& textMeasure, bool centerRootByBounds = false);
+                   const std::function<void(Node*)>& textMeasure, bool centerContentByBounds = false);
 void refreshWorldBounds(Node* root);
 
 // 对应 layout_engine.layout_dynamic_root：把注入的动态子控件根挂到宿主节点下并布局
