@@ -79,11 +79,19 @@ void createRenderTarget() {
     }
 }
 
-bool initD3D(HWND hwnd, int w, int h) {
+bool initD3D(HWND hwnd) {
+    // 后备缓冲按**客户区**尺寸创建：原先用「请求的窗口尺寸」，它比客户区大一圈窗框
+    // （本机实测大 22x56），于是首帧的可视区域与第一张 --shot 出图都比实际客户区大，
+    // 一旦窗口尺寸变过（Ctrl+加减、拖分隔条等）才由 WM_SIZE 对齐到客户区。
+    // 这里直接取客户区，两种情形就一致了。
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    const UINT clientW = static_cast<UINT>(std::max<LONG>(1, client.right - client.left));
+    const UINT clientH = static_cast<UINT>(std::max<LONG>(1, client.bottom - client.top));
     DXGI_SWAP_CHAIN_DESC sd{};
     sd.BufferCount = 2;
-    sd.BufferDesc.Width = static_cast<UINT>(w);
-    sd.BufferDesc.Height = static_cast<UINT>(h);
+    sd.BufferDesc.Width = clientW;
+    sd.BufferDesc.Height = clientH;
     sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     sd.OutputWindow = hwnd;
@@ -3134,7 +3142,7 @@ int main(int argc, char** argv) {
     if (winW != 1500 || winH != 950) {
         SetWindowPos(hwnd, nullptr, 60, 40, winW, winH, SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    if (!initD3D(hwnd, winW, winH)) return 1;
+    if (!initD3D(hwnd)) return 1;
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
