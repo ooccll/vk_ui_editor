@@ -94,6 +94,9 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 - 左列顶部：prefab 根路径 + 搜索栏（关键词输入框回车即搜、「搜索」「按当前找相似」）
   + 结构/功能关键词下拉、目录过滤 + 索引状态与「重建索引」
   （搜索行与结构/功能行**分行**排：左列宽度 = 窗口宽 − 节点树宽，挤在一行尾部会被裁掉）
+- 左列整体块与「预览画布 + 工具条」那一列都**不参与滚动**（`NoScrollbar | NoScrollWithMouse`）：
+  它们是固定尺寸容器，工具条行装不下时尾部直接裁掉；否则 `Shift`+滚轮会把整列横向滚走
+  （工具条那几行的内容比列宽时，ImGui 就会认为该列可横向滚动），预览图会跟着跳一下
 - 左列中部左侧：**结果列表**（对齐原版 `gui.py` 左栏主体），四种来源共用一张表，列为
   `预制 / 描述`——「预制」列只显示**文件名**（**不含 `.prefab`**、不带目录），
   **悬停提示**给出原内容（完整相对路径 + `reasons`）**换行**再接描述，**右键**弹出
@@ -146,6 +149,12 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
     （`_order_preview_hit_candidates`）。有对拍：`tests/gui_hover_pick_parity.py`
 - 右列：**常驻**节点树（内核 manifest 骨架字段）、**贯通整个窗口高度**；用**路径**做稳定 ID，
   展开状态跨帧保留；点树行与点画布双向联动（画布选中会自动展开、选中并**滚动**到该节点）
+- **节点树横向滚动**：`Shift`+滚轮左右滚，面板底部有横向滚动条；滚动范围由最宽的那行决定
+  （节点名的完整宽度 + 层级缩进），滚到底即可看全长名字。行内只画名字、装不下时文件名被裁，
+  故名字**超出可见区域**（左端滚出去或者右端没显示完）时行悬停会弹提示给全名（不裁就不弹）。
+  实现上给 `##tree` 带了 `ImGuiWindowFlags_HorizontalScrollbar`：`TreeNodeEx` 是按**完整名字
+  宽度**登记内容尺寸的，不带这个标志时 ImGui 只按窗口宽度算行的可点矩形、却仍照画超出的文字，
+  于是横向滚动后「名字看得见、点上去选不中」——带标志后行矩形跟内容宽度走，滚到哪都能点中
 - **可见性开关**：每行左侧圆点 `●`/`○`（点击切换）。语义与参考实现 `gui.py` 一致：
   隐藏该节点及其子树；重新显示时沿祖先链清除隐藏，并把 `active=false` 的祖先登记为
   「强制显示」。切换后立即重渲染；隐藏的节点在树里灰显、且不参与画布命中测试。
@@ -268,6 +277,7 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 | `--key <k>` | （配合 `--shot`）注入按键：`ctrl+c` / `up` / `down` / `ctrl+plus` / `ctrl+minus` / `ctrl+0`；可用 `;` 串多个（如 `ctrl+plus;ctrl+plus;ctrl+0`）按帧依次「按下→抬起」，故能复现连按与复位（需 `--shot-frames ≥ 2×按键数`）。结束后打印焦点、选中行、**剪贴板内容**与 `uiScale`/`fontScaleMain`/`status` |
 | `--hover <x,y>` / `--click <x,y>` / `--rclick <x,y>` | （配合 `--shot`）把鼠标移到该屏幕点／再按左键／再按右键；结束后打印 `doc` 坐标、悬停名、选中名、`pos`（实际生效的鼠标位置）、`treeSelected`（树里选中了该行）与 `treeScroll`（滚动到该行）。**已知限制**：表格行（结果列表）的脚本化点击/右键在出图里仍不触发（悬停提示可用；画布自绘命中不受影响），菜单请在界面里点 |
 | `--hover-batch <x1,y1;x2,y2;...>` | 批量：按当前视图把每个屏幕点换算成文档坐标，用与界面相同的规则算出**默认悬停项**并逐点打印（供 `tests/gui_hover_pick_parity.py` 对拍） |
+| `--shift-wheel <n>` | （配合 `--shot`，需与 `--hover`/`--click` 同给，用来指定鼠标停在哪）先按 `Shift` 滚 `n` 帧（= 鼠标所在窗口的横向滚动），再松开 `Shift`，最后两帧才按 `--hover/--click` 的口径操作——用来脚本化复现「横向滚动后点击」（节点树那条 bug 的回归用例）。结束后 `mouse` 那行会多打印 `treeScrollX` / `treeScrollMaxX` |
 | `--hover-move <x,y>` | 配合 `--hover <x,y>`：倒数第二帧悬停在画面内、最后一帧把鼠标移到该点，用于核对「鼠标离开预览图后悬停态被清空」（报告里会打印 `move=`） |
 | `--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay` | 预置预览开关（与 CLI `render` 同名选项对应，供逐字节对拍） |
 | `--wireframe` / `--names` | 预置「显示线框」「显示节点名」叠加；配合 `--selftest` 会打印 `overlay` 统计（outline/names/fills）供对拍 |

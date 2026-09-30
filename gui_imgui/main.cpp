@@ -193,6 +193,8 @@ struct AppState {
     bool scrollTreeToSelection = false;
     bool treeScrollFired = false;         // 把树滚到了选中行（测试用）
     bool treeSelectedRowSeen = false;     // 树里出现过并选中了当前选中行（测试用）
+    float treeScrollX = 0.0f;             // 节点树横向滚动位置/上限（测试用，配合 --shift-wheel）
+    float treeScrollMaxX = 0.0f;
     std::string lastHoverName;            // 最后一帧的悬停节点/动态控件名（测试用）
     float lastHoverDocX = 0.0f;           // 最后一帧悬停点的文档坐标（测试用）
     float lastHoverDocY = 0.0f;
@@ -1815,9 +1817,13 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     const float labelStart = ImGui::GetCursorPosX() + ImGui::GetFrameHeight();   // 树箭头约一个行高
     const bool open = ImGui::TreeNodeEx("node", flags, "%s", name.c_str());
     // 行内只显示节点名，宽度全让给名字；类型/种类移到悬停提示的第二行，
-    // 且仅在名字被裁切时才弹出（不裁就不弹，避免干扰）
-    if (ImGui::IsItemHovered()
-        && labelStart + ImGui::CalcTextSize(name.c_str()).x > ImGui::GetItemRectMax().x) {
+    // 且仅在名字被裁切时才弹出（不裁就不弹，避免干扰）。
+    // 判据用**可见裁剪框**而不是 GetItemRectMax()：节点树开了横向滚动后行矩形比可见区宽，
+    // 拿行矩形当右边界会让长名字在滚动后不再弹提示；裁剪框也顺手覆盖「名字左端被滚出视野」。
+    const ImVec2 clipMin = ImGui::GetWindowDrawList()->GetClipRectMin();
+    const ImVec2 clipMax = ImGui::GetWindowDrawList()->GetClipRectMax();
+    const float labelEnd = labelStart + ImGui::CalcTextSize(name.c_str()).x;
+    if (ImGui::IsItemHovered() && (labelEnd > clipMax.x || labelStart < clipMin.x)) {
         ImGui::SetTooltip("%s\n%s / %s", name.c_str(), kind.c_str(), type.c_str());
     }
     if (!visible) ImGui::PopStyleColor();
@@ -1941,6 +1947,21 @@ void injectShotMouse(const std::string& spec, int phase = 1) {
             (kind == "rclick") ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
         io.AddMouseButtonEvent(btn, phase == 1);
     }
+}
+
+// 开发用：Shift 的按下/抬起（供 --shift-wheel）。
+// ImGui 在 NewFrame 里按 `io.KeyShift` 决定「纵向滚轮算不算横向滚轮」（`io.MouseWheelRequestAxisSwap`），
+// 所以 Shift 必须先于滚轮事件落定：调用处从第 0 帧起按住，滚完再松开。
+void injectShotShift(bool down) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Shift, down);
+    io.AddKeyEvent(ImGuiKey_LeftShift, down);
+}
+
+// 开发用：注入一格滚轮（纵向）。Shift 按住时 ImGui 会把它换算成横向滚动，
+// 因此这一格滚的是鼠标所在窗口的横向滚动条（节点树用它复现「滚完点不中节点」）。
+void injectShotWheel(float ticks) {
+    ImGui::GetIO().AddMouseWheelEvent(0.0f, ticks);
 }
 
 // 开发用：把一次按键事件注入 ImGui 输入队列（供 --key 脚本化验证快捷键，无界面也能跑）。
@@ -2377,7 +2398,10 @@ void drawUi(AppState& st, bool& wantQuit) {
     splitterBar("##splitL", &st.leftW, 160.0f, 700.0f, availH, +1.0f);
 
     // 中：画布 + 工具条（宽度 0 = 吃满左列剩余宽度；st.rightW 已在左列宽度里扣除）
-    ImGui::BeginChild("##canvascol", ImVec2(0, availH), ImGuiChildFlags_Borders);
+    // 同左列：本列是固定高度的容器，内容（工具条 + 吃满的画布）不需要滚动。不给这两个标志时，
+    // 工具条那几行比列宽时内容会溢出，Shift+滚轮就变成横向滚动本列——预览图会跟着跳一下。
+    ImGui::BeginChild("##canvascol", ImVec2(0, availH), ImGuiChildFlags_Borders,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (ImGui::Button("生成切图PNG")) startSliceExport(st);
     if (sliceExportState().running.load()) {
         ImGui::SameLine();
@@ -2678,8 +2702,15 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     // 右：节点树（常驻面板；贯通整个窗口高度，拖动分隔条调整宽度）
     splitterBar("##splitR", &st.rightW, 200.0f, 900.0f, colH, -1.0f);
-    ImGui::BeginChild("##tree", ImVec2(0, 0), ImGuiChildFlags_Borders);   // 0 = 吃满剩余宽度(=st.rightW)
+    ImGui::BeginChild("##tree", ImVec2(0, 0), ImGuiChildFlags_Borders,
+                      ImGuiWindowFlags_HorizontalScrollbar);   // 0 = 吃满剩余宽度(=st.rightW)
+    // 必须带 HorizontalScrollbar：TreeNodeEx 会按**完整名字宽度**登记内容尺寸，
+    // 长名字/深层缩进下本窗口本来就可横向滚动（Shift+滚轮），但 ImGui 只有在带了这个标志时
+    // 才让 WorkRect（= 行可点矩形的右边界）跟内容宽度走；否则它只按窗口宽度算并随 -Scroll.x
+    // 左移，于是滚动后「名字看得见、点上去没反应」（行矩形已滑出可见区，文字却照画）。
     if (ImGui::IsWindowFocused()) st.focusPanel = 3;
+    st.treeScrollX = ImGui::GetScrollX();          // 测试用：当前横向滚动量与上限
+    st.treeScrollMaxX = ImGui::GetScrollMaxX();
     // 标题别写太长：默认字号放大 20% 后，小缩放档（面板 300px）里长标题会被截断
     ImGui::TextColored(ImColor(palette::kTextDim), "节点树（圆点切换可见性）");
     ImGui::Separator();
@@ -2789,6 +2820,7 @@ int main(int argc, char** argv) {
     std::string spawnProbePath;
     std::string probeDumpPath;
     std::string devMouse;           // --hover/--click 的形如 "hover:x,y"
+    int devWheelTicks = 0;          // --shift-wheel：先按住 Shift 滚这么多帧（横向滚动）再点击
     std::string hoverBatch;         // --hover-batch：一批屏幕点，逐点核对默认悬停项
     std::string devMouseMove;       // --hover-move：最后一帧把鼠标移开（核对悬停态被清掉）
     int devLaunchDyn = -1;
@@ -2835,6 +2867,7 @@ int main(int argc, char** argv) {
         else if (a == "--rclick" && i + 1 < argCount) devMouse = "rclick:" + args[++i];
         else if (a == "--hover-batch" && i + 1 < argCount) hoverBatch = args[++i];
         else if (a == "--hover-move" && i + 1 < argCount) devMouseMove = args[++i];
+        else if (a == "--shift-wheel" && i + 1 < argCount) devWheelTicks = std::atoi(args[++i].c_str());
 
         else if (a == "--dump-rgba" && i + 1 < argc) devDumpRgba = args[++i];
         else if (a == "--key" && i + 1 < argc) devKey = args[++i];
@@ -3169,7 +3202,8 @@ int main(int argc, char** argv) {
         // 开启时同一帧队列里的第二个 MousePos 会被推迟到下一帧处理，于是后端每帧按真实光标
         // 补的那个位置（`ImGui_ImplWin32_UpdateMouseData`）会把注入点挤掉——
         // 出图与不注入时逐像素相同，`--hover/--click` 静默失效（且是否失效还取决于窗口有没有焦点）。
-        if (!devMouse.empty() || !devMouseMove.empty() || !devKey.empty()) {
+        if (!devMouse.empty() || !devMouseMove.empty() || !devKey.empty() ||
+            devWheelTicks > 0) {
             ImGui::GetIO().ConfigInputTrickleEventQueue = false;
         }
         // --key 可用 ';' 串多个按键（如 "ctrl+plus;ctrl+plus;ctrl+0"）：排在最后几帧，
@@ -3185,6 +3219,10 @@ int main(int argc, char** argv) {
         }
         const int keyActions = static_cast<int>(keySeq.size()) * 2;
         const int keyStart = std::max(0, shotFrames - keyActions);
+        // --shift-wheel 的滚动帧数：留出最后两帧给点击，故上限是 shotFrames-3。
+        // 未给 --hover/--click（没有鼠标目标点）时不做，滚轮不知道该落在哪个窗口上。
+        const int wheelTicks =
+            devMouse.empty() ? 0 : std::max(0, std::min(devWheelTicks, shotFrames - 3));
         for (int frame = 0; frame < shotFrames; frame++) {
             // 缩放快捷键改了窗口尺寸：在帧间处理（换后备缓冲不能在帧中途）
             if (g_pendingWindowFit) {
@@ -3198,6 +3236,19 @@ int main(int argc, char** argv) {
             // 回落分支），先注入就会被它盖掉，脚本化验证会静默失效（图与不注入时逐像素相同）。
             const int k = frame - keyStart;
             if (k >= 0 && k < keyActions) injectShotKey(keySeq[k / 2], (k % 2) == 0);
+            // --shift-wheel：前 wheelTicks 帧按住 Shift 每帧滚一格（横向滚动），
+            // 下一帧松开 Shift，最后两帧再照常点一下——复现「按住 Shift 滚完、松手再点」的真实操作。
+            // 滚轮要落在节点树上，故这些帧同时把位置（phase 0）也注入一遍。
+            if (wheelTicks > 0) {
+                if (frame < wheelTicks) {
+                    injectShotShift(true);
+                    injectShotMouse(devMouse, 0);   // 只给位置
+                    injectShotWheel(-1.0f);         // 负 = 向右滚
+                } else if (frame == wheelTicks) {
+                    injectShotShift(false);
+                    injectShotMouse(devMouse, 0);
+                }
+            }
             // --hover-move：倒数第二帧先悬停在画面内，最后一帧把鼠标移走，
             // 用来核对「鼠标离开预览图后悬停态被清掉」
             if (!devMouseMove.empty()) {
@@ -3258,14 +3309,15 @@ int main(int argc, char** argv) {
                 (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size()))
                     ? &st.hits[st.selHit] : nullptr;
             std::printf("mouse spec=%s move=%s pos=%.0f,%.0f hover=%s selHit=%s selPathLen=%d"
-                        " treeSelected=%d treeScroll=%d\n",
+                        " treeSelected=%d treeScroll=%d treeScrollX=%.1f treeScrollMaxX=%.1f\n",
                         devMouse.c_str(), devMouseMove.empty() ? "-" : devMouseMove.c_str(),
                         static_cast<double>(ImGui::GetIO().MousePos.x),
                         static_cast<double>(ImGui::GetIO().MousePos.y),
                         st.lastHoverName.c_str(),
                         selNode != nullptr ? selNode->name.c_str() : "-",
                         static_cast<int>(st.selPath.size()),
-                        st.treeSelectedRowSeen ? 1 : 0, st.treeScrollFired ? 1 : 0);
+                        st.treeSelectedRowSeen ? 1 : 0, st.treeScrollFired ? 1 : 0,
+                        static_cast<double>(st.treeScrollX), static_cast<double>(st.treeScrollMaxX));
             std::fflush(stdout);
         }
         if (!devKey.empty()) {

@@ -977,3 +977,50 @@ python tests/engine_baseline.py ^
   均在左列内、节点树独占右列并贯通到底。
 - 文档：`gui_imgui/README.md`（运行段与「与原版差异」）与 `doc/STAGE4_gui_imgui.md`（能力表、
   差异第 1 条）中的区域描述已同步。
+
+### 11.37 阶段 4：修「节点树横向滚动后点不中节点」（2026-09-30）
+
+用户报告：节点树能按住 `Shift` 横向滚动，但横向滚动后点节点选不中了。查因结论：
+
+- `TreeNodeEx` 是按**完整名字宽度**登记内容尺寸的（`imgui_widgets.cpp` 里 `ItemSize(text_width)`），
+  所以长名字/深层缩进下节点树本就可横向滚动（`ImGui` 把 `Shift`+滚轮换算成横向滚动，
+  `io.MouseWheelRequestAxisSwap`），**不需要**开发者写任何滚动代码。
+- 但行的「可点矩形」右边界取 `window->WorkRect.Max.x`：没有 `ImGuiWindowFlags_HorizontalScrollbar`
+  时它只按**窗口宽度**算、并随 `-Scroll.x` 左移；而节点名文字走 `RenderText`，只受窗口裁剪框限制、
+  不裁到该矩形。两者错位 → 横向滚到一定程度后，行矩形已滑出可见区，名字却还画在屏幕上，
+  点击落不到任何 item 上，`IsItemClicked()`（`main.cpp` 的选中逻辑）永不成立。
+- 排除项：`Shift` 本身不背锅——`TreeNodeBehavior` 确实给「非箭头区域」加了
+  `ImGuiButtonFlags_NoKeyModsAllowed`（按住 Ctrl/Shift/Alt 时屏蔽按下），但本项目判的是
+  `IsItemClicked()`（只看「本帧按下 + 悬停」），与修饰键无关。
+
+改动（`gui_imgui/main.cpp`）：
+
+- `##tree` 加 `ImGuiWindowFlags_HorizontalScrollbar`：`allow_scrollbar_x` 变真后
+  `work_rect_size_x` 跟内容宽度走，行可点矩形与可见文字重新对齐，任何滚动位置都点得中；
+  底部出现正式的横向滚动条（内容不超宽时不出现）。附带一行注释说明为什么必须带这个标志。
+- 行悬停提示的判据由 `ImGui::GetItemRectMax().x` 改为**可见裁剪框**
+  （`GetWindowDrawList()->GetClipRectMin/Max()`）：带滚动条后行矩形比可见区宽，沿用旧判据会让
+  长名字在滚动后不再弹提示；新判据同时覆盖「名字左端被滚出视野」，语义仍是「裁了才弹」。
+- `##canvascol` 补 `NoScrollbar | NoScrollWithMouse`（与已有的 `##leftcol` 一致）：实测
+  `Shift`+滚轮落在预览上会把整列横向滚走（画布区一次差 39 万像素），预览图跟着跳。
+  原计划改的是 `##main`，实测其 `ScrollMax.x` 恒为 0（不会滚），故改为这一处。
+
+测试钩子与验证（`--shot` 脚本化，无需人眼）：
+
+- 新增 `--shift-wheel <n>`：前 `n` 帧按住 `Shift` 每帧滚一格（转向鼠标所在窗口的横向滚动），
+  下一帧松开 `Shift`，最后两帧照旧执行 `--hover/--click`——完整复现用户的操作顺序。
+  另给 `AppState` 加 `treeScrollX/treeScrollMaxX` 探针（测试用），随 `mouse` 那行打印。
+- 用例与数值（`--ui-scale 1`，prefab = `PvP/PVPMap/PanelCampMap.prefab`，根行名字很长）：
+  - 修前：`--click 1400,59` → `selPathLen=1 treeScrollX=0.0`（不滚时点得中）；
+    `--shift-wheel 6 --click 1400,59` → `treeScrollX=137.0` 但 `selPathLen=0`（滚了之后点不中）。
+    同一张图核对：点击点 `x=1400` 处该行仍有 52 个文字像素（名字看得见），确为「看得见却点不中」。
+  - 修后：同一命令 `treeScrollX=137.0 selPathLen=1 treeSelected=1`（滚到底也点得中）；
+    再滚到上限后点最右侧 `1440,59` 亦选中。
+  - 滚动条：长名字 prefab 底部出现横向滚动条（滑块 x `1187..1373`，滚到底移到 `1278..1464`），
+    短名字 prefab（`treeScrollMaxX=0`）不出现。
+  - `##canvascol`：修前「悬停预览 + Shift 滚动」与不滚动的截图在画布区差 391423 像素，
+    修后降到 9116（且两次同参数运行的差为 0），其余差异是画布自身「滚轮轮换重叠候选」的悬停叠加。
+- 回归：`gui_hover_pick_parity`（144 点）、`gui_kwfilter_parity`（8 用例）、
+  `gui_overlay_stats_parity`（9 用例）仍 0 失败。
+- 文档：`gui_imgui/README.md`（新增「节点树横向滚动」「不滚动的容器」两条 + `--shift-wheel` 参数行）、
+  `doc/STAGE4_gui_imgui.md`（能力表两条）已同步。
