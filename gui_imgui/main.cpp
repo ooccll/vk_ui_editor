@@ -1899,8 +1899,6 @@ void reportUiScale(AppState& st) {
 void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, bool parentVisible,
               std::vector<int>& toggleRequest) {
     const std::string name = pr::strOr(pr::member(entry, "name"), "(unnamed)");
-    const std::string kind = pr::strOr(pr::member(entry, "kind"), "");
-    const std::string type = pr::strOr(pr::member(entry, "type"), "");
     const ordered_json& children = pr::member(entry, "children");
     const bool leaf = !children.is_array() || children.empty();
     const int idx = pr::intOr(pr::member(entry, "itemIndex"), -1);
@@ -1928,18 +1926,7 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     if (!visible) ImGui::PushStyleColor(ImGuiCol_Text, palette::kTextFaint);
     // 必须紧贴 TreeNodeEx 调用：中间的 SmallButton（可见性圆点）会经 ItemAdd() 清掉这个待生效标志
     if (forceOpen) ImGui::SetNextItemOpen(true, ImGuiCond_Always);   // 展开到选中节点
-    const float labelStart = ImGui::GetCursorPosX() + ImGui::GetFrameHeight();   // 树箭头约一个行高
     const bool open = ImGui::TreeNodeEx("node", flags, "%s", name.c_str());
-    // 行内只显示节点名，宽度全让给名字；类型/种类移到悬停提示的第二行，
-    // 且仅在名字被裁切时才弹出（不裁就不弹，避免干扰）。
-    // 判据用**可见裁剪框**而不是 GetItemRectMax()：节点树开了横向滚动后行矩形比可见区宽，
-    // 拿行矩形当右边界会让长名字在滚动后不再弹提示；裁剪框也顺手覆盖「名字左端被滚出视野」。
-    const ImVec2 clipMin = ImGui::GetWindowDrawList()->GetClipRectMin();
-    const ImVec2 clipMax = ImGui::GetWindowDrawList()->GetClipRectMax();
-    const float labelEnd = labelStart + ImGui::CalcTextSize(name.c_str()).x;
-    if (ImGui::IsItemHovered() && (labelEnd > clipMax.x || labelStart < clipMin.x)) {
-        ImGui::SetTooltip("%s\n%s / %s", name.c_str(), kind.c_str(), type.c_str());
-    }
     if (!visible) ImGui::PopStyleColor();
     if (isSelectedRow) st.treeSelectedRowSeen = true;   // 测试用：树里确实出现并选中了该行
     if (isSelectedRow && st.scrollTreeToSelection) {
