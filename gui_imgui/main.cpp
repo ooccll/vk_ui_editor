@@ -3041,7 +3041,7 @@ int main(int argc, char** argv) {
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.lpszClassName = L"prefab_gui_imgui";
     RegisterClassExW(&wc);
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Prefab 切片预览（ImGui 探针）",
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Prefab预览",
                                 WS_OVERLAPPEDWINDOW, 60, 40, 1500, 950, nullptr, nullptr,
                                 wc.hInstance, nullptr);
     if (hwnd == nullptr) return 1;
