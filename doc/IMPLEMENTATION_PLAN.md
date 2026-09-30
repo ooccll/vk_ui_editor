@@ -567,11 +567,11 @@ python tests/engine_baseline.py ^
 
 - 工具条补齐预览选项（对应原版 `chk_*` 与 `_current_render_options`）：`显示文字`
   (`showText`)、`显示背景图` (`showBackground`)、`渲染精灵` (`sprites`)、`Lua 动态Widget`
-  (`lua`+注入)、`动态控件填充/边框` (`dynamicOverlay`)、`Cocos 导出器口径`
+  (`lua`+注入)、`动态控件填充/边框` (`dynamicOverlay`)、`根节点坐标生效`
   (`PipelineOptions.cocosCanvas`)、`选中即渲染`。任一改变**立即重渲染**。
 - 两处有意的默认值差异（已在 README 列表说明）：「显示背景图」本版默认**关**（与内核
   `RenderOptions::showBackground` 默认一致，避免预览与 CLI 对拍口径漂移；原版默认开）；
-  「Cocos 导出器口径」本版默认**开**（与 CLI `render` 的 `cocosCanvas=true` 一致；原版默认关）。
+  「根节点坐标生效」本版默认**开**（与 CLI `render` 的 `cocosCanvas=true` 一致；原版默认关）。
 - 内核未移植、故无法暴露：`wireframe` / `names` / `auto_zoom_small_widgets`
   （`slice_exporter` 对 `wireframe`/`names` 显式报「未移植」，不静默降级）。
 - 新增脚本化验证入口：`--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay`

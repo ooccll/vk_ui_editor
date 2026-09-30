@@ -89,7 +89,7 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 
   - 直接打开并渲染该动态控件的 prefab；
   - 沿用当前语料库根目录；
-  - **继承当前预览选项**（显示文字/背景/精灵/动态填充/Cocos 导出器口径/线框/节点名/Lua 动态/缩放）；
+  - **继承当前预览选项**（显示文字/背景/精灵/动态填充/根节点坐标生效/线框/节点名/Lua 动态/缩放）；
   - **不读写 `gui_state.json`**（原版用「带初始 prefab 启动时禁用状态保存」达到同一目的，
     避免子窗口退出时覆盖父窗口的状态）。
 
@@ -128,7 +128,7 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
 - 底部：选中节点信息（名称/kind/type/包围盒）+「复制名称」「导出节点PNG」「保存PNG」
   「打开输出目录」；右侧为日志
 - 工具条：**生成切图PNG**（Ctrl+滚轮缩放，新图加载时自动适配窗口）；预览选项两行：
-  **显示文字 / 显示背景图 / 渲染精灵 / Lua 动态Widget / 动态控件填充边框 / Cocos 导出器口径 /
+  **显示文字 / 显示背景图 / 渲染精灵 / Lua 动态Widget / 动态控件填充边框 / 根节点坐标生效 /
   选中即渲染**（任一改变**立即重渲染**，与原版勾选框一致）
 - 预览选项对应原版 `chk_*` 与 `_current_render_options`：
 
@@ -139,14 +139,20 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   | 渲染精灵 | `RenderOptions.sprites` | 开 | 开 |
   | Lua 动态Widget | `RenderOptions.lua` + 注入 | 关 | 关 |
   | 动态控件填充/边框 | `RenderOptions.dynamicOverlay` | 开 | 开（未暴露） |
-  | Cocos 导出器口径 | `PipelineOptions.cocosCanvas` | **开** | 关 |
+  | 根节点坐标生效 | `PipelineOptions.cocosCanvas` | **开** | 关 |
   | 显示线框 | 画布叠加（**近似**，见下） | 关 | 关 |
   | 显示节点名 | 画布叠加（**近似**，见下） | 关 | 关 |
 
   两处默认值与原因：「显示背景图」本版默认关（与内核 `RenderOptions::showBackground` 的默认一致，
-  避免预览与 CLI 对拍口径漂移）；「Cocos 导出器口径」本版默认开（与 CLI `render` 的
-  `PipelineOptions.cocosCanvas=true` 一致，便于与内核对拍）。该开关只改布局/出图口径
-  （根节点摆位与导出器后处理），不读取任何 Cocos 截图或引擎状态文件。
+  避免预览与 CLI 对拍口径漂移）；「根节点坐标生效」本版默认开（与 CLI `render` 的
+  `PipelineOptions.cocosCanvas=true` 一致，便于与内核对拍）。
+  **该开关只影响布局里的根节点摆放**（对应 `PipelineOptions.cocosCanvas`，界面标签已从
+  容易误解的「Cocos PNG 对照」改名为「根节点坐标生效」）：
+  勾选=把根节点自身的 x/y 计入摆放；不勾选=根节点坐标视为 (0,0)，内容摆到画布正中。
+  因此**根节点坐标非零、且根节点没有生效的 `cc.Widget`（Widget 对齐时会覆盖根节点 x/y）时
+  才会看出差异**，差异是整幅画面的平移；根节点坐标为 (0,0) 的 prefab（如多数列表 cell）
+  两种口径图完全一样。要完全复现 Cocos 里的位置，还需关闭「包围盒居中」（GUI 默认开，
+  见 `PipelineOptions::centerRootByBounds`）。该开关不读取任何 Cocos 截图或引擎状态文件。
   原版界面上未暴露、本版已暴露的还有 `chk_sprites`（「渲染精灵」）；
   仍缺的只有 `chk_auto_zoom_small_widgets`（小控件自动缩放，本版用「加载时自动适配 + 滚轮缩放」替代）。
 
@@ -281,7 +287,7 @@ build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --key down
 - **分隔条**：原版用 `ttk.Panedwindow`；本版用可拖动分隔条调宽度。
 - **动态 Widget 的「打开」**：与 Python 工具同语义——新运行一个本工具实例打开该动态控件
   （命令行为 `--open <控件> --prefab-root <根> --no-state --preview-state <继承的选项>`）。
-- **预览开关的默认值**：见上方表格（「显示背景图」本版默认关、「Cocos 导出器口径」本版默认开，
+- **预览开关的默认值**：见上方表格（「显示背景图」本版默认关、「根节点坐标生效」本版默认开，
   均以与内核/CLI 口径一致为先，原版分别为开、关）。
 - **线框 / 名称是画布叠加（近似）**：原版把这两者画进渲染图内；本版用 `ImDrawList` 叠在画布上，
   字体/抗锯齿不同、**不做逐像素等价声称**，且**不影响保存/导出**（导出走内核切片管线，
@@ -299,7 +305,7 @@ build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --key down
 **切图导出**（「生成切图PNG」，后台线程）与**节点右键菜单**（复制到 Cocos 桥接 / 复制名 /
 导出节点 PNG / 9 宫拉伸导出 / 打开切图目录）；**动态 Widget 列表 + 画布命中高亮**
 （Lua 动态注入、宿主联动、动态控件优先于节点命中）；**键盘快捷键**（Ctrl+C / 上下键）；
-**预览渲染开关**（显示文字/背景/精灵/动态填充/Cocos 导出器口径）；**GUI 状态持久化**（`gui_state.json`）。
+**预览渲染开关**（显示文字/背景/精灵/动态填充/根节点坐标生效）；**GUI 状态持久化**（`gui_state.json`）。
 
 尚未实现（对照 `gui.py` 的完整交互面）：截图搜图（OCR + 结构 + 文本分，内核 `imsearch` 已具备，
 按要求暂不接界面）、文件拖放与系统剪贴板取图、`chk_auto_zoom_small_widgets`（小控件自动缩放，
