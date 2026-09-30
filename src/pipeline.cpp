@@ -44,7 +44,8 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     Node* root = tree.root;
     if (root == nullptr) return;
 
-    const AssetIndex& index = AssetIndex::forPrefab(prefabPath);
+    const std::shared_ptr<const AssetIndex> indexRef = AssetIndex::forPrefab(prefabPath);
+    const AssetIndex& index = *indexRef;
     TextRefresh refresh;
     refresh.diagnostics = opt.diagnostics;
 

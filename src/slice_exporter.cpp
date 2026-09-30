@@ -721,7 +721,8 @@ ordered_json exportPrefabSlices(const SliceExportOptions& opt) {
     pipeline.cocosCanvas = false;   // 与 slice_exporter.export_prefab_slices 一致
     preparePrefabLayout(tree, prefabPath, pipeline);
 
-    const AssetIndex& index = AssetIndex::forPrefab(prefabPath);
+    const std::shared_ptr<const AssetIndex> indexRef = AssetIndex::forPrefab(prefabPath);
+    const AssetIndex& index = *indexRef;
     AtlasCache atlas(index);
 
     ExportState state;
@@ -866,7 +867,8 @@ ordered_json exportPrefabNodeSlices(const SliceExportOptions& opt, const std::st
     pipeline.cocosCanvas = false;
     preparePrefabLayout(tree, prefabPath, pipeline);
 
-    const AssetIndex& index = AssetIndex::forPrefab(prefabPath);
+    const std::shared_ptr<const AssetIndex> indexRef = AssetIndex::forPrefab(prefabPath);
+    const AssetIndex& index = *indexRef;
     AtlasCache atlas(index);
 
     std::map<std::string, Node*> nodesById = mapStaticNodesById(tree.root);

@@ -8,6 +8,8 @@
 // SpriteFrame 尺寸（后者只来自 subMetas）。
 #include "render_cli.h"
 
+#include <memory>
+
 namespace pr {
 
 struct ProjectPaths {
@@ -41,12 +43,14 @@ struct SpriteMeta {
 
 class AssetIndex {
 public:
-    // 由 prefab 路径探测项目并建立索引（按 project+atlas 缓存，批量时只建一次）
-    static const AssetIndex& forPrefab(const std::string& prefabPath);
+    // 由 prefab 路径探测项目并建立索引（按 project+atlas 缓存，批量时只建一次）。
+    // 返回 shared_ptr：调用方在使用期间持有它，即使期间发生 invalidateAll（界面刷新），
+    // 手上这份也仍然有效——不需要「淘汰后不释放」那种会持续占内存的兜底。
+    static std::shared_ptr<const AssetIndex> forPrefab(const std::string& prefabPath);
 
     // 丢弃进程内已建的资源索引：下次 forPrefab 会重新探测并（按源文件签名）读回磁盘缓存
-    // 或完整重扫。界面在「打开目录」与检索索引重建完成后调用它，使重新导出的图集不必
-    // 重启进程就能生效。已被淘汰的实例会保留到进程结束（后台导出线程可能仍持有引用）。
+    // 或完整重扫，使重新导出的图集不必重启进程就能生效。仍在使用的调用方由各自的
+    // shared_ptr 保活，不受影响。
     static void invalidateAll();
 
     const ProjectPaths& paths() const { return paths_; }

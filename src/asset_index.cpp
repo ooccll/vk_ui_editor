@@ -514,12 +514,10 @@ bool AssetIndex::loadCache(const std::string& cachePath, uint64_t signature) {
 }
 
 // 进程内索引缓存。GUI 的后台线程（切图导出）与渲染线程可能并发调用，必须加锁。
-// retired 保存被 invalidateAll 淘汰的旧实例：导出线程可能正持有它的引用，
-// 直接析构会让引用悬空，故只保留不释放（每次刷新才新增一份，量级可控）。
+// 持有者拿的是 shared_ptr：invalidateAll 只清掉表里的引用，正在用的人不受影响。
 struct AssetIndexStore {
     std::mutex mutex;
-    std::map<std::string, std::unique_ptr<AssetIndex>> live;
-    std::vector<std::unique_ptr<AssetIndex>> retired;
+    std::map<std::string, std::shared_ptr<const AssetIndex>> live;
 };
 
 AssetIndexStore& assetIndexStore() {
@@ -530,20 +528,19 @@ AssetIndexStore& assetIndexStore() {
 void AssetIndex::invalidateAll() {
     AssetIndexStore& store = assetIndexStore();
     const std::lock_guard<std::mutex> lock(store.mutex);
-    for (auto& kv : store.live) store.retired.push_back(std::move(kv.second));
     store.live.clear();
 }
 
-const AssetIndex& AssetIndex::forPrefab(const std::string& prefabPath) {
+std::shared_ptr<const AssetIndex> AssetIndex::forPrefab(const std::string& prefabPath) {
     AssetIndexStore& store = assetIndexStore();
     const std::lock_guard<std::mutex> lock(store.mutex);
-    std::map<std::string, std::unique_ptr<AssetIndex>>& cache = store.live;
+    std::map<std::string, std::shared_ptr<const AssetIndex>>& cache = store.live;
     const ProjectPaths paths = detectProjectPaths(prefabPath);
     const std::string key = toLower(withSlashes(paths.projectRoot)) + "|"
                           + toLower(withSlashes(paths.atlasRoot));
     auto it = cache.find(key);
-    if (it != cache.end()) return *it->second;
-    auto index = std::make_unique<AssetIndex>();
+    if (it != cache.end()) return it->second;
+    auto index = std::make_shared<AssetIndex>();
     index->paths_ = paths;
     const std::string cachePath = assetCachePath(key);
     if (cachePath.empty()) {
@@ -561,9 +558,8 @@ const AssetIndex& AssetIndex::forPrefab(const std::string& prefabPath) {
             index->saveCache(cachePath, sig);
         }
     }
-    const AssetIndex* result = index.get();
-    cache[key] = std::move(index);
-    return *result;
+    cache[key] = index;
+    return index;
 }
 
 std::string AssetIndex::resolvePath(const std::string& uuid) const {

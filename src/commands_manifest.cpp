@@ -40,8 +40,10 @@ int cmdManifest(const Args& a) {
 
     // 需要文本/精灵字段时才建资源索引（字体显示名会触发 PowerShell 查询）；
 // --with-index 用于「只要骨架但也要 sprite/text」的场景（GUI 线框/名称叠加的判定基准）
-    const pr::AssetIndex* index = nullptr;
-    if (!skeletonOnly || a.has("with-index")) index = &pr::AssetIndex::forPrefab(prefabPath);
+    const std::shared_ptr<const pr::AssetIndex> indexRef =
+        (!skeletonOnly || a.has("with-index")) ? pr::AssetIndex::forPrefab(prefabPath)
+                                              : nullptr;
+    const pr::AssetIndex* index = indexRef.get();
 
     ordered_json layers = ordered_json::array();
     layers.push_back(pr::collectSliceSkeleton(tree.root, static_cast<double>(canvasH), index));

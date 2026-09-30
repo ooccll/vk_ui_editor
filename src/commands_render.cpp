@@ -91,7 +91,9 @@ int cmdRender(const Args& a) {
         pr::injectDynamicWidgetsRecursive(tree.root, tree, prefabPath, inject);
     }
 
-    pr::AssetIndex index = pr::AssetIndex::forPrefab(prefabPath);
+    const std::shared_ptr<const pr::AssetIndex> indexRef =
+        pr::AssetIndex::forPrefab(prefabPath);
+    const pr::AssetIndex& index = *indexRef;
     pr::AtlasCache atlas(index);
     pr::RenderStats stats;
     for (const pr::Diagnostic& d : diagnostics) fprintf(stderr, "%s\n", pr::diagnosticLine(d).c_str());

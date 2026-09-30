@@ -1002,7 +1002,9 @@ int cmdQuery(const Args& a) {
     std::map<int, ordered_json> textFactsByIdx;
     if (std::find(request.include.begin(), request.include.end(), std::string("text"))
         != request.include.end()) {
-        const pr::AssetIndex& index = pr::AssetIndex::forPrefab(prefabPath);
+        const std::shared_ptr<const pr::AssetIndex> indexRef =
+            pr::AssetIndex::forPrefab(prefabPath);
+        const pr::AssetIndex& index = *indexRef;
         for (pr::QueryNodeView& v : views) {
             auto it = textFactsByIdx.emplace(
                 v.sourceObjectIndex, buildTextFacts(v.node, *v.state, index)).first;
@@ -1014,7 +1016,9 @@ int cmdQuery(const Args& a) {
     std::map<int, ordered_json> resourceFactsByIdx;
     if (std::find(request.include.begin(), request.include.end(), std::string("resource"))
         != request.include.end()) {
-        const pr::AssetIndex& index = pr::AssetIndex::forPrefab(prefabPath);
+        const std::shared_ptr<const pr::AssetIndex> indexRef =
+            pr::AssetIndex::forPrefab(prefabPath);
+        const pr::AssetIndex& index = *indexRef;
         for (pr::QueryNodeView& v : views) {
             auto it = resourceFactsByIdx.emplace(
                 v.sourceObjectIndex, buildResourceFacts(*v.state, index)).first;
@@ -1068,8 +1072,9 @@ int cmdQuery(const Args& a) {
         }
         VisualMap imageVisuals;
         if (!visualNeeded.empty()) {
-            pr::AssetIndex visIndex = pr::AssetIndex::forPrefab(prefabPath);
-            pr::AtlasCache visAtlas(visIndex);
+            const std::shared_ptr<const pr::AssetIndex> visIndexRef =
+                pr::AssetIndex::forPrefab(prefabPath);
+            pr::AtlasCache visAtlas(*visIndexRef);
             pr::RenderOptions visOpts;
             visOpts.canvasWidth = static_cast<int>(canvasW);
             visOpts.canvasHeight = static_cast<int>(canvasH);
@@ -1077,7 +1082,7 @@ int cmdQuery(const Args& a) {
             for (const auto& need : visualNeeded) {
                 auto nodeIt = tree.byIdx.find(need.first);
                 if (nodeIt == tree.byIdx.end() || nodeIt->second == nullptr) continue;
-                imageVisuals[need] = collectVisual(*nodeIt->second, need.second, visIndex,
+                imageVisuals[need] = collectVisual(*nodeIt->second, need.second, *visIndexRef,
                                                   visAtlas, visOpts);
             }
         }

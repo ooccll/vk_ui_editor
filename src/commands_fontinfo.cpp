@@ -19,7 +19,9 @@ int cmdFontInfo(const Args& a) {
         printErr(err);
         return 1;
     }
-    const pr::AssetIndex& index = pr::AssetIndex::forPrefab(prefabPath);
+    const std::shared_ptr<const pr::AssetIndex> indexRef =
+        pr::AssetIndex::forPrefab(prefabPath);
+    const pr::AssetIndex& index = *indexRef;
 
     ordered_json fonts = ordered_json::array();
     std::function<void(pr::Node*)> walk = [&](pr::Node* node) {

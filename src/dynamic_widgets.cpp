@@ -169,7 +169,9 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
             auto childTree = std::make_unique<PrefabTree>();
             std::string err;
             if (!loadPrefabTree(*prefabPath, *childTree, err)) throw std::runtime_error(err);
-            const AssetIndex& index = AssetIndex::forPrefab(prefabPath->u8string());
+            const std::shared_ptr<const AssetIndex> indexRef =
+                AssetIndex::forPrefab(prefabPath->u8string());
+            const AssetIndex& index = *indexRef;
             TextRefresh refresh;
             prepareSpriteSizesForTree(childTree->root, index);
             prepareTextLayout(childTree->root, index, refresh);

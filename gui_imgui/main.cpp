@@ -715,7 +715,6 @@ void sortResultsForDisplay(std::vector<ResultRow>& rows) {
 
 // 目录浏览（原版「仅看指定目录」）：按 prefab 根递归扫描
 bool ensureIndex(AppState& st);   // 定义在下方；目录浏览靠它取索引里的描述
-bool renderPrefab(AppState& st, const std::string& abs);   // 定义在下方；重建索引后要重渲染
 std::string resolveIndexPath(const std::string& overridePath);
 
 // 目录扫描得到的相对路径是 Windows 反斜杠形式，索引里存的是正斜杠，比较前统一
@@ -1153,11 +1152,11 @@ void pollRebuild(AppState& st) {
             st.descByRel.clear();
             ensureIndex(st);
             applyIndexDescsToRows(st);      // 目录列表的描述列随之刷新（否则会一直空着）
-            logLine(st, msg + "；索引已重新加载");
-            // 检索索引被重写过，通常意味着资源也动过：作废资源索引并重渲染当前 prefab，
-            // 让「重导图集 → 重建索引 → 预览立刻更新」成立（否则要重启进程才生效）。
+            // 检索索引被重写过，通常意味着资源也动过：作废进程内资源索引，让重新导出的
+            // 图集不必重启进程就能生效。这里**不**主动重渲染——renderPrefab 是同步的，
+            // 在帧内调用会让重界面卡 300~600ms；预览在下一次点选/切换显示开关时自然刷新。
             pr::AssetIndex::invalidateAll();
-            if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+            logLine(st, msg + "；索引已重新加载，资源索引已刷新（下次渲染生效）");
         } else {
             logLine(st, msg);               // 索引没变，不必重新加载
         }
@@ -1215,7 +1214,8 @@ bool renderPrefab(AppState& st, const std::string& abs) {
         st.dynHoverIdx = 0;
     }
 
-    const pr::AssetIndex& index = pr::AssetIndex::forPrefab(abs);
+    const std::shared_ptr<const pr::AssetIndex> indexRef = pr::AssetIndex::forPrefab(abs);
+    const pr::AssetIndex& index = *indexRef;
     pr::AtlasCache atlas(index);
     pr::RenderOptions ro;
     ro.canvasWidth = 1600;
