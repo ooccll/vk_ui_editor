@@ -39,17 +39,17 @@ build.cmd          :: 实际执行 tools\build_gui_imgui.sh
 | 界面缩放 | `基准 = 显示器 DPI / 96`（`ImGui_ImplWin32_GetDpiScaleForHwnd`），可用 `--ui-scale <f>` 强制；**用户可在其上用 `Ctrl`+`+` / `Ctrl`+`-` 微调（`Ctrl`+`0` 复位）** |
 | 字体 | `style.FontScaleMain = 最终缩放`（1.92 起取代 `io.FontGlobalScale`；字形按最终尺寸**按需重光栅**，改倍数即时生效，无需重建图集）。**图集基准字号 19.2px**（= 原 16px 的 1.2 倍，见下「默认字号」），实际字号 = 19.2 × 缩放，实测 19 / 29 / 38 px（scale 1 / 1.5 / 2） |
 | 控件尺寸 | `style.ScaleAllSizes(缩放)`（内边距/滚动条/行高等一并放大） |
-| 窗口 | 按 `1500×缩放 x 950×缩放` 物理像素创建，**缩放改变时同步调整**（最大化/最小化时不动它）；若超出显示器工作区则夹到工作区内（缩放比不变） |
-| 后备缓冲 | 按**客户区**取尺寸（= 上面的窗口尺寸减去窗框；本机 `--ui-scale 1` 下窗口 1500×950 → 出图 **1478×894**）。启动时即按客户区创建，所以首帧与「改过窗口尺寸之后」的可视区域一致 |
+| 窗口 | 尺寸 = **目标画布区 `kPreviewCanvasW/H`(1634×920) + 界面占用 `kStageOverheadW/H`(648×203)×缩放 + 窗框**，即默认打开时让**预览画布区 ≈ 渲染画布 1600×900**（`--ui-scale 1` 下画布区正好 1634×920，适配缩放算得 1.00，预览按原始像素显示）；**缩放改变时同步调整**（最大化/最小化时不动它）；若超出显示器工作区则夹到工作区内（此时画布区会小于 1634×920） |
+| 后备缓冲 | 按**客户区**取尺寸（= 上面的窗口尺寸减去窗框；`--ui-scale 1` 下窗口 2304×1179 → 出图 **2282×1123**）。启动时即按客户区创建，所以首帧与「改过窗口尺寸之后」的可视区域一致 |
 | 面板宽度 | 初始按 scale 给出；**拖到另一块不同 DPI 的屏时**由 `WM_DPICHANGED` 重算基准缩放并按比例跟随（用户微调倍数保留） |
 | 左列布局基准 | 底部预留高度 `kFooterBaseH`(82)、动态 Widget 面板预留 `kDynPanelBaseH`(160)、结果列表最小高度 `kResultsMinBaseH`(60) 都是**96 DPI 基准值，用时乘 `g_uiScale`**（原先是不缩放的裸字面量，导致高缩放档下同一块预留区装的行数更少：日志区在 uiScale 1 显示 4 行、1.5 与 2 只显示 3 行）。日志区现固定显示**约 3 行**（82 ≈ 原 132 减两个行距；三档实测均为 3 行） |
 
 **默认字号**：基准字号定为 `kBaseFontPx = 16 × 1.2 = 19.2`（用户要求「默认字就大一点，但不要把整个
 界面/窗口放大」）。它**不参与界面缩放**，只是让所有缩放档位下的字都大 20%，窗口尺寸与面板宽度都不变
-（本机 DPI 150% ⇒ 默认仍是 2250×1425 的窗口，字号 24 → **29px**；`--ui-scale` 默认值也仍是 1.0）。
+（本机 DPI 150% ⇒ 按目标画布区算出的窗口会被工作区夹取，客户区约 2498×1225、画布区约 1532×922（预览约 0.94 倍），字号 24 → **29px**；`--ui-scale` 默认值也仍是 1.0）。
 
-验证（本机 DPI 缩放实测为 **150%**，故默认窗口为 2250×1425；`--ui-scale 1` 可固定窗口为
-1500×950，对应出图客户区 1478×894）：
+验证（本机 DPI 缩放实测为 **150%**，故默认窗口会被工作区夹取到客户区 2498×1225；`--ui-scale 1` 可固定窗口为
+2304×1179，对应出图客户区 2282×1123、画布区 1634×920）：
 
 ```
 --selftest ... --ui-scale 1   → uiScale=1.00 fontBase=19 fontScaleMain=1.00 effFontPx=19
@@ -331,7 +331,7 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 | `--hover-move <x,y>` | 配合 `--hover <x,y>`：倒数第二帧悬停在画面内、最后一帧把鼠标移到该点，用于核对「鼠标离开预览图后悬停态被清空」（报告里会打印 `move=`） |
 | `--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay` | 预置预览开关（与 CLI `render` 同名选项对应，供逐字节对拍）。注意「显示背景图」本版**默认已开**，故 `--background` 现在与默认同图；要对拍 CLI 的不带 `--background` 口径，用 `--preview-state '{"show_background":false}'`。`--no-dynamic-overlay` 仍用于复现 `--lua --no-dynamic-overlay` 这一（界面已不再单独暴露的）组合 |
 | `--wireframe` / `--names` | 预置「显示线框」「显示节点名」叠加；配合 `--selftest` 会打印 `overlay` 统计（outline/names/fills）供对拍 |
-| `--ui-scale <f>` | 强制界面缩放（默认按显示器 DPI 自动）；`--ui-scale 1` 可固定窗口为 1500×950，便于复现文档中的历史数值 |
+| `--ui-scale <f>` | 强制界面缩放（默认按显示器 DPI 自动）；`--ui-scale 1` 可固定出图客户区为 2282×1123、画布区 1634×920（预览 1:1），便于复现文档中的历史数值 |
 | `--state-file <path>` | 改用指定的 GUI 状态文件（默认 exe 同级 `gui_state.json`）；给了它就各模式都会读状态 |
 | `--no-state` | 完全不读/不写 GUI 状态（新开的子实例会带上，避免覆盖父窗口状态） |
 | `--preview-state <json>` | 继承预览选项（键名同原版 `_current_preview_state`：`sprites`/`show_background`/`show_text`/`wireframe`/`names`/`lua`/`hide_dynamic_border`/`cocos_canvas`/`scale`）；显式开关参数会覆盖它 |
@@ -385,10 +385,10 @@ build\prefab_gui_imgui.exe --shot k.png --shot-frames 4 --ui-scale 1 --key ctrl+
 :: → shot wrote=1 1628x989 uiScale=1.10 ... shortcut ... uiScale=1.10 fontScaleMain=1.10
 ::    status=界面缩放 110%（基准 100% × 微调 1.10x）  字号 21px  Ctrl+0 复位
 build\prefab_gui_imgui.exe --shot k.png --shot-frames 10 --ui-scale 1 --key "ctrl+plus;ctrl+plus;ctrl+plus;ctrl+0"
-:: → 三次放大到 uiScale=1.33，再 Ctrl+0 回到 1.00（出图尺寸也回到 1478x894）
+:: → 三次放大到 uiScale=1.33，再 Ctrl+0 回到 1.00（出图尺寸也回到 2282x1123）
 
-> 注：快捷键调整过窗口后，出图取的是**内容区**尺寸（1478×894），而启动时给 D3D11 的后备缓冲是
-> 请求尺寸（1500×950，比内容区大 22×56，多出来的是空白边）。两者都是同一套界面，只是外框算法不同。
+> 注：出图尺寸就是**窗口客户区**尺寸——D3D11 后备缓冲启动时即按客户区创建（旧口径里「请求尺寸比内容区
+> 大一圈空白边」的差异已修掉），所以首帧与改过窗口尺寸之后的出图尺寸一致。
 ```
 
 ## 与原版（gui.py）的差异
