@@ -86,7 +86,13 @@ build.cmd          :: 实际执行 tools\build_gui_imgui.sh
 ```cmd
 gui_imgui\build\prefab_gui_imgui.exe
 gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
+gui_imgui\build\prefab_gui_imgui.exe --no-auto-index
 ```
+
+- **启动即后台重建索引**：交互式启动（非 `--selftest` / `--shot`）会在恢复根目录后自动在
+  后台跑一次**增量**重建（内容未变时不回写文件），完成后自动重载，并把目录列表的「描述」列
+  就地刷新。加 `--no-auto-index` 可关闭。索引输出位置与「重建索引」按钮同一口径
+  （`--index` > 环境变量 `PREFAB_SEARCH_INDEX` > 已有索引文件的位置）。
 
 - **整体分两列**：左列把「顶部工具栏 + 结果列表 + 预览画布 + 底部日志」收成**一个整体块**，
   右列是**常驻节点树**、**贯通整个窗口高度**；两列之间一条可拖动分隔条调整节点树宽度

@@ -1073,6 +1073,17 @@ void startRebuildIndex(AppState& st) {
     }).detach();
 }
 
+// 索引重建/重载后，就地把目录列表每行的描述补上。只改行的描述字段、不重建列表
+// （refreshList 会清掉 selResult），因此启动时刚恢复并渲染的那条选中不会被取消。
+void applyIndexDescsToRows(AppState& st) {
+    if (st.resultMode != "directory" || st.results.empty()) return;
+    if (!st.descByRelBuilt) buildDescByRel(st);
+    for (ResultRow& r : st.results) {
+        const auto it = st.descByRel.find(toSlashPath(r.relPath));
+        r.desc = (it != st.descByRel.end()) ? it->second : std::string();
+    }
+}
+
 // 每帧轮询重建结果；完成后重新加载索引
 void pollRebuild(AppState& st) {
     RebuildState& rb = rebuildState();
@@ -1088,6 +1099,7 @@ void pollRebuild(AppState& st) {
             st.descByRelBuilt = false;      // 描述表也要跟着新索引重建
             st.descByRel.clear();
             ensureIndex(st);
+            applyIndexDescsToRows(st);      // 目录列表的描述列随之刷新（否则会一直空着）
             logLine(st, msg + "；索引已重新加载");
         } else {
             logLine(st, msg);               // 索引没变，不必重新加载
@@ -2913,6 +2925,7 @@ int main(int argc, char** argv) {
     bool devNoDynamicOverlay = false;
     bool devWireframe = false;
     bool devNames = false;
+    bool devNoAutoIndex = false;   // --no-auto-index：关闭启动时的后台索引重建
     std::string devPreviewState;
     std::string spawnProbePath;
     std::string probeDumpPath;
@@ -2972,6 +2985,7 @@ int main(int argc, char** argv) {
         else if (a == "--focus" && i + 1 < argc) devFocus = std::atoi(args[++i].c_str());
         else if (a == "--state-file" && i + 1 < argc) statePathOverride = args[++i];
         else if (a == "--no-state") devNoState = true;
+        else if (a == "--no-auto-index") devNoAutoIndex = true;
         else if (a == "--struct-kw" && i + 1 < argc) devStructKw = args[++i];
         else if (a == "--func-kw" && i + 1 < argc) devFuncKw = args[++i];
         else if (a == "--export-node" && i + 1 < argc) devExportNodeIdx = std::atoi(args[++i].c_str());
@@ -3455,6 +3469,16 @@ int main(int argc, char** argv) {
         return 0;
     }
     refreshList(st);
+    // 启动即后台重建索引（增量：内容未变时不回写）。只走交互式路径——测试/出图用的
+    // --selftest / --shot 在上面已 return，不会被牵连。目录为空或无效时跳过，
+    // 免得首次无状态启动报一条无谓的重建失败。
+    {
+        std::error_code rootEc;
+        if (!devNoAutoIndex && !st.prefabRoot.empty() &&
+            std::filesystem::is_directory(u8path(st.prefabRoot), rootEc)) {
+            startRebuildIndex(st);
+        }
+    }
     if (!autoOpen.empty()) {
         // 自动选中（若在列表内）并渲染，便于直接看效果
         const std::filesystem::path want = u8path(autoOpen);

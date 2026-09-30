@@ -188,8 +188,19 @@ bool writeFileBin(const fs::path& p, const std::string& data, std::string& err) 
         return false;
     }
 #ifdef _WIN32
-    if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        const DWORD lastErr = GetLastError();   // 先取码再清理，否则会被 remove 覆盖
+    // Windows 不允许替换仍被打开/内存映射的文件。索引文件可能正被同进程的读取方
+    // （GUI 的 BinaryIndex 内存映射）短暂占用，这种占用会很快释放，故短重试若干次。
+    bool replaced = false;
+    DWORD lastErr = 0;
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        if (MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            replaced = true;
+            break;
+        }
+        lastErr = GetLastError();   // 每轮先取码：Sleep 会覆盖 GetLastError
+        Sleep(50);                  // 最多等约 1s
+    }
+    if (!replaced) {
         std::error_code cleanupEc;
         fs::remove(tmp, cleanupEc);
         err = "替换目标文件失败: " + p.u8string() + "（Win32 错误 " + std::to_string(lastErr) + "）";
