@@ -1017,7 +1017,8 @@ std::vector<ordered_json> searchPrefabs(const ordered_json& index, const std::st
         return a.relPath < b.relPath;
     });
     std::vector<ordered_json> out;
-    for (size_t i = 0; i < entries.size() && (int)out.size() < limit; i++)
+    const bool unlimited = (limit <= 0);   // limit <= 0：不限条数，返回全部命中
+    for (size_t i = 0; i < entries.size() && (unlimited || (int)out.size() < limit); i++)
         out.push_back(std::move(entries[i].result));
     return out;
 }
@@ -1115,7 +1116,8 @@ std::vector<ordered_json> findSimilarPrefabs(const ordered_json& index, const or
         return a.relPath < b.relPath;
     });
     std::vector<ordered_json> out;
-    for (size_t i = 0; i < entries.size() && (int)out.size() < limit; i++)
+    const bool unlimited = (limit <= 0);   // limit <= 0：不限条数，返回全部命中
+    for (size_t i = 0; i < entries.size() && (unlimited || (int)out.size() < limit); i++)
         out.push_back(std::move(entries[i].result));
     return out;
 }

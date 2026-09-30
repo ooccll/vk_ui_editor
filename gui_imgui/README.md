@@ -112,7 +112,7 @@ gui_imgui\build\prefab_gui_imgui.exe --no-auto-index
   - **目录浏览**：「打开目录」选中目录或根路径输入框回车，都会按该根递归扫描
     （列出该根下全部 `.prefab`）
   - **关键词搜索**：先按精灵名（`searchPrefabsBySpriteName`）命中即用，否则退回文本打分
-    （`searchPrefabs`，上限 50）——分派口径同原版 `_search_worker`
+    （`searchPrefabs`，**不限条数**，命中多少显示多少）——分派口径同原版 `_search_worker`
   - **相似度搜索**：「按当前找相似」以当前已加载的 prefab 为模板（`findSimilarPrefabs`）
   - **结构 / 功能关键词**（两个单选下拉，对应原版的两个弹窗单选按钮，含「无」）：取值会
     拼进查询串（`_compose_search_query`），并作为**过滤规则**（`STRUCTURE_FILTER_RULES` /

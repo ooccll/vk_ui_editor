@@ -21,7 +21,7 @@
 |---|---|
 | 布局 | **左右两列**：左列把「顶部工具栏 + 结果列表 + 预览画布 + 底部日志」收成一个整体块，右列是节点树、贯通整个窗口高度；两列之间一条可拖动分隔条调节点树宽度 |
 | 结果列表 | 左列中部左侧的统一列表，列为 `预制 / 描述`（「预制」= 文件名、**不含 `.prefab`**，完整路径与描述在悬停提示里，右键可复制文件名/绝对路径）；目录浏览、关键词、精灵名、相似度共用 |
-| 关键词搜索 | 先精灵名（`searchPrefabsBySpriteName`）命中即用，否则文本打分（`searchPrefabs`，上限 50） |
+| 关键词搜索 | 先精灵名（`searchPrefabsBySpriteName`）命中即用，否则文本打分（`searchPrefabs`，不限条数） |
 | 结构/功能关键词 | 两个单选下拉（17+8 项）+ `STRUCTURE/FUNCTION_FILTER_RULES` 过滤（文本/相似模式生效） |
 | 相似度搜索 | 「按当前找相似」→ `findSimilarPrefabs`（现场 `analyzePrefab` 目标） |
 | 索引 | 自动定位（`PREFAB_SEARCH_INDEX` → exe 同级 → `../../../prefab_preview/`）；「重建索引」后台线程 |

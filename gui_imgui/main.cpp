@@ -783,7 +783,6 @@ void refreshList(AppState& st) {
     }
     // 目录本身不带描述，从索引按 rel_path 建一张描述表补齐（索引可能不存在，那就留空）
     if (!st.descByRelBuilt) buildDescByRel(st);
-    int shown = 0;
     for (std::filesystem::recursive_directory_iterator it(root, ec), end; it != end; it.increment(ec)) {
         if (ec) break;
         if (!it->is_regular_file(ec)) continue;
@@ -800,7 +799,6 @@ void refreshList(AppState& st) {
         const auto dit = st.descByRel.find(descKeyFor(st, it->path()));
         if (dit != st.descByRel.end()) r.desc = dit->second;
         st.results.push_back(std::move(r));
-        if (++shown >= 3000) break;
     }
     std::stable_sort(st.results.begin(), st.results.end(),
                      [](const ResultRow& a, const ResultRow& b) { return a.relPath < b.relPath; });
@@ -879,7 +877,8 @@ void runSearch(AppState& st) {
         hits = std::move(sprite);
     } else {
         st.resultMode = "query";
-        hits = pr::searchPrefabs(st.index, query, 50);
+        // limit=0：不限条数，命中多少显示多少
+        hits = pr::searchPrefabs(st.index, query, 0);
     }
     st.results.clear();
     st.selResult = -1;
@@ -933,7 +932,8 @@ void runFindSimilar(AppState& st) {
         logLine(st, std::string("[错误] 分析目标 prefab 失败：") + e.what());
         return;
     }
-    const std::vector<ordered_json> hits = pr::findSimilarPrefabs(st.index, target, 50);
+    // limit=0：不限条数，命中多少显示多少
+    const std::vector<ordered_json> hits = pr::findSimilarPrefabs(st.index, target, 0);
     st.resultMode = "similar";
     st.results.clear();
     st.selResult = -1;

@@ -31,7 +31,8 @@ std::pair<int, std::vector<std::string>> scoreQueryAgainstItemResult(const std::
 // 载入 schema v9 索引；版本不符/文件损坏返回 false 并填 err（对应 load_search_index）
 bool loadSearchIndex(const fs::path& path, ordered_json& out, std::string& err);
 
-// 关键词搜索（对应 search_prefabs；返回按 (-score, bucket, rel_path) 排序的前 limit 条）。
+// 关键词搜索（对应 search_prefabs；返回按 (-score, bucket, rel_path) 排序的前 limit 条，
+// limit <= 0 表示不限条数、返回全部命中）。
 // 注：结果中的 reasons 保留**完整**诊断理由（参考实现为展示截断到前 10 条；排名不受影响，
 // 且 Python 对 set 的迭代顺序依赖 PYTHONHASHSEED，无法逐序对齐，故以完整多重集对拍）。
 std::vector<ordered_json> searchPrefabs(const ordered_json& index, const std::string& query, int limit);
@@ -39,7 +40,8 @@ std::vector<ordered_json> searchPrefabs(const ordered_json& index, const std::st
 // 按精灵文件名搜索（对应 search_prefabs_by_sprite_name；无 limit，返回全部命中）
 std::vector<ordered_json> searchPrefabsBySpriteName(const ordered_json& index, const std::string& query);
 
-// 相似 prefab（对应 find_similar_prefabs；target 为 analyzePrefab 的产物）
+// 相似 prefab（对应 find_similar_prefabs；target 为 analyzePrefab 的产物；
+// limit <= 0 表示不限条数、返回全部命中）
 std::vector<ordered_json> findSimilarPrefabs(const ordered_json& index, const ordered_json& target, int limit);
 
 // 向上回溯查找规范的项目 Prefab 根（同时含 Public 与 PublicPanelSymbol 的那一层）。
