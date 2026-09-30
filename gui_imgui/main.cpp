@@ -1851,13 +1851,13 @@ float queryDpiScale(HWND hwnd) {
 // 渲染画布固定 1600x900（renderPrefab 的 po.canvasW/H），所以「预览区 = 画布大小」是个能精确对齐的
 // 目标。窗口尺寸不再是「基准尺寸×缩放」，而是「目标画布区 + 界面占用×缩放」——这样在任意 DPI/缩放档
 // 打开，画布区都 = 目标大小（屏幕放不下时由下面的工作区夹取收窄）。
-// 注：适配窗口不再留边距（原先是 min(...)×0.98），画布区 = 渲染画布 1600x900 时缩放正好 1.00，
-// 预览按原始像素铺满画布区。
+// 注：适配窗口留 2% 边距（min(...)×0.98），故画布区取 1600/0.98=1634、900/0.98=920，适配缩放
+// 即为 1.00——预览按原始像素显示（正好 1600x900），四周留约 2% 余量。
 // kStageOverhead* 是 96 DPI 下「窗口客户区 → 画布区」除窗框外的占用合计（实测校准）：
 //   宽度 = 左右面板各 300 + 两侧内边距/分隔条/间距；高度 = 顶部两行 + 画布列工具条 + 底部预留。
 // 改了面板宽度、kFooterBaseH 或顶部行数后需要重新校准这两个值。
-constexpr float kPreviewCanvasW = 1600.0f;   // = 渲染画布宽
-constexpr float kPreviewCanvasH = 900.0f;    // = 渲染画布高
+constexpr float kPreviewCanvasW = 1634.0f;   // ≈1600/0.98：适配留 2% 边距(×0.98)、画布区放大 2% 相抵，
+constexpr float kPreviewCanvasH = 920.0f;    // ≈900/0.98  适配缩放落在 1.00（实测 1.0008），预览按原始像素显示
 constexpr float kStageOverheadW = 648.0f;
 constexpr float kStageOverheadH = 203.0f;
 constexpr float kFrameEstimateW = 22.0f;     // 窗框估算；窗口已存在时用实测值（见 windowSizeForScale）
@@ -2724,11 +2724,11 @@ void drawUi(AppState& st, bool& wantQuit) {
             }
         }
         if (st.fitPending && st.hasImage) {
-            // 适配窗口：直接按 min(画布/图) 铺满，不再留 2% 边距——画布区正好等于渲染画布
-            // （1600x900）时缩放即为 1.00，预览按原始像素显示、四周不留白。
+            // 适配窗口：min(画布/图)×0.98，四周留 2% 余量。配合 kPreviewCanvasW/H=1600/0.98 与
+            // 900/0.98，画布区比渲染画布大 2%，两者相乘正好 1.00——预览按原始像素显示且不贴边。
             const float s = std::min(canvasSize.x / static_cast<float>(st.imgW),
                                      canvasSize.y / static_cast<float>(st.imgH));
-            st.zoom = std::max(0.05f, std::min(4.0f, s));
+            st.zoom = std::max(0.05f, std::min(4.0f, s * 0.98f));
             st.pan = ImVec2(0, 0);
             st.fitPending = false;
         }
