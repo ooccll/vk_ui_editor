@@ -17,6 +17,7 @@
 #include "pipeline.h"
 #include "prefab_cli.h"
 #include "prefab_tree.h"
+#include "prof.h"
 #include "render_node.h"
 #include "search_index.h"
 #include "slice_exporter.h"
@@ -1172,9 +1173,12 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     const ULONGLONG t0 = GetTickCount64();
     pr::PrefabTree tree;
     std::string err;
+    if (true) {
+    pr::ProfScope _p("gui.loadPrefabTree");
     if (!pr::loadPrefabTree(u8path(abs), tree, err)) {
         logLine(st, "[错误] " + err);
         return false;
+    }
     }
     st.currentAbs = abs;
     st.currentName = std::filesystem::path(u8path(abs)).stem().u8string();
@@ -1195,11 +1199,15 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     // 两种情形都由「全布局结束后按整棵树的联合包围盒整体平移」解决。
     // CLI 与对拍路径不受影响。
     po.centerContentByBounds = st.centerContentByBounds;
-    pr::preparePrefabLayout(tree, abs, po);
+    {
+        pr::ProfScope _p("gui.prepareLayout");
+        pr::preparePrefabLayout(tree, abs, po);
+    }
 
     // Lua 动态：注入动态子控件后再渲染，并收集列表记录（对应 gui.py 的 no_lua=False 路径；
     // 与 CLI `render --lua` / `dynamic` 同一调用顺序：布局 → 注入 → 渲染）
     if (st.injectLua) {
+        pr::ProfScope _p("gui.injectLua");
         pr::InjectOptions inject;
         inject.showConditional = true;
         pr::injectDynamicWidgetsRecursive(tree.root, tree, abs, inject);
@@ -1232,16 +1240,26 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     const std::vector<int> keepSelPath = st.selPath;   // 重渲染后尽量保持选中
     pr::Image image;
     pr::RenderStats stats;
-    if (!pr::renderPreview(tree.root, index, atlas, ro, image, stats, err)) {
-        logLine(st, "[错误] 渲染失败：" + err);
-        return false;
+    {
+        pr::ProfScope _p("gui.renderPreview");
+        if (!pr::renderPreview(tree.root, index, atlas, ro, image, stats, err)) {
+            logLine(st, "[错误] 渲染失败：" + err);
+            return false;
+        }
     }
-    uploadImage(st, image);
-    // 传真实 index：骨架才会带 sprite/text 字段（线框填充与节点名的判定需要）
-    st.skeleton = pr::collectSliceSkeleton(tree.root, 900.0, &index);
+    {
+        pr::ProfScope _p("gui.uploadImage");
+        uploadImage(st, image);
+    }
+    {
+        pr::ProfScope _p("gui.collectSliceSkeleton");
+        // 传真实 index：骨架才会带 sprite/text 字段（线框填充与节点名的判定需要）
+        st.skeleton = pr::collectSliceSkeleton(tree.root, 900.0, &index);
+    }
     st.lastImage = image;
     st.hits.clear();
     {
+        pr::ProfScope _p("gui.collectHits");
         std::vector<int> path{0};
         int order = 0;
         collectHits(st.skeleton, path, order, st.hits, st, true);

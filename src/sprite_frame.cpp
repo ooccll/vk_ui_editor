@@ -125,13 +125,42 @@ Image cropPil(const Image& src, int left, int top, int right, int bottom) {
 
 Image rotate90(const Image& src) { return rotate90Impl(src); }
 
-bool AtlasCache::getSpriteImage(const SpriteMeta& info, Image& out) {
-    std::string texturePath = index_.resolveTexturePath(info.rawTextureUuid);
+std::string spriteTexturePath(const AssetIndex& index, const SpriteMeta& info) {
+    std::string texturePath = index.resolveTexturePath(info.rawTextureUuid);
     if (texturePath.empty() && !info.plist.empty()) {
         const size_t dot = info.plist.find_last_of('.');
         texturePath = dot == std::string::npos ? info.plist : info.plist.substr(0, dot);
         texturePath += ".png";
     }
+    return texturePath;
+}
+
+void AtlasCache::prefetch(const std::vector<std::string>& texturePaths) {
+    std::vector<std::string> pending;
+    for (const std::string& path : texturePaths) {
+        if (path.empty() || textures_.find(path) != textures_.end()) continue;
+        if (std::find(pending.begin(), pending.end(), path) != pending.end()) continue;
+        pending.push_back(path);
+    }
+    if (pending.size() < 2) return;   // 只有一张时不值得开线程
+    std::vector<Image> decoded(pending.size());
+    std::vector<std::string> errors(pending.size());
+    // 每张 PNG 的解码彼此独立（stb 无共享状态），可安全并行；失败的条目不入缓存，
+    // 绘制时仍会按原逻辑再试一次并计入缺失精灵帧。
+    parallelRows(static_cast<int>(pending.size()), [&](int rowBegin, int rowEnd) {
+        for (int i = rowBegin; i < rowEnd; i++) {
+            ProfAccum _accum(g_spriteDecodeNs);
+            decodePng(pending[static_cast<size_t>(i)], decoded[static_cast<size_t>(i)],
+                      errors[static_cast<size_t>(i)]);
+        }
+    }, /*minRowsPerThread=*/1);
+    for (size_t i = 0; i < pending.size(); i++) {
+        if (!decoded[i].empty()) textures_.emplace(pending[i], std::move(decoded[i]));
+    }
+}
+
+bool AtlasCache::getSpriteImage(const SpriteMeta& info, Image& out) {
+    const std::string texturePath = spriteTexturePath(index_, info);
     if (texturePath.empty()) return false;
 
     auto cached = textures_.find(texturePath);
@@ -140,6 +169,9 @@ bool AtlasCache::getSpriteImage(const SpriteMeta& info, Image& out) {
         std::string err;
         {
             ProfAccum _accum(g_spriteDecodeNs);
+            if (profEnabled()) {
+                std::fprintf(stderr, "[prof]   decode-on-demand %s\n", texturePath.c_str());
+            }
             if (!decodePng(texturePath, texture, err)) return false;
         }
         cached = textures_.emplace(texturePath, std::move(texture)).first;

@@ -24,16 +24,16 @@ inline int parallelThreads() {
 // 把 [0, totalRows) 切成若干段，每段交给一个线程执行 fn(beginRow, endRow)。
 // 行数不足（或只有单核）时直接串行调用 fn(0, totalRows)，不为小图付线程调度开销。
 // 要求：fn 只写 [beginRow, endRow) 覆盖的行，且不与其他段共享可写状态。
+// minRowsPerThread 供「条目少但每条很重」的场景调低（例如逐个解码图片）。
 template <typename Fn>
-void parallelRows(int totalRows, Fn&& fn) {
-    constexpr int kMinRowsPerThread = 32;
+void parallelRows(int totalRows, Fn&& fn, int minRowsPerThread = 32) {
     if (totalRows <= 0) return;
     const int threads = parallelThreads();
-    if (threads <= 1 || totalRows < kMinRowsPerThread * 2) {
+    if (threads <= 1 || totalRows < minRowsPerThread * 2) {
         fn(0, totalRows);
         return;
     }
-    const int parts = std::min(threads, (totalRows + kMinRowsPerThread - 1) / kMinRowsPerThread);
+    const int parts = std::min(threads, (totalRows + minRowsPerThread - 1) / minRowsPerThread);
     if (parts <= 1) {
         fn(0, totalRows);
         return;

@@ -32,10 +32,18 @@ public:
     // atlas_reader.get_sprite_image：解析纹理路径、解码（带缓存）、按帧裁切并处理旋转
     bool getSpriteImage(const SpriteMeta& info, Image& out);
 
+    // 预解码一批纹理（并行）。解码结果与按需解码完全一致，只是把「逐张串行解码」
+    // 提前并摊到多核上；解码失败的条目不入缓存，仍会在绘制时按原逻辑重试并计缺失。
+    void prefetch(const std::vector<std::string>& texturePaths);
+
 private:
     const AssetIndex& index_;
     std::map<std::string, Image> textures_;   // 对应 atlas_reader._texture_cache
 };
+
+// 精灵帧对应的纹理文件路径（resolveTexturePath 为空时退回 plist 同名 .png）。
+// 按需解码与预取共用，避免两处口径漂移。
+std::string spriteTexturePath(const AssetIndex& index, const SpriteMeta& info);
 
 // atlas_reader.render_sprite_frame；失败（纹理缺失等）返回 false
 bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidth,

@@ -19,6 +19,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <set>
 
 namespace pr {
 
@@ -865,6 +866,49 @@ bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip
 
 } // namespace
 
+// 图集 plist 的兄弟 .png（与 getSpriteImage 的回落口径一致）
+std::string atlasTexturePath(const AssetIndex& index, const std::string& atlasUuid) {
+    const std::string plist = index.resolveAtlasPath(atlasUuid);
+    if (plist.empty()) return "";
+    const size_t dot = plist.find_last_of('.');
+    return (dot == std::string::npos ? plist : plist.substr(0, dot)) + ".png";
+}
+
+// 整棵树用到的贴图文件（去重）：cc.Sprite 直接引用的帧 + RichText 图集的整张纹理
+// （RichText 的帧在绘制时按名字解析，但纹理只有一张）。动态注入的精灵不在其中，
+// 它们仍走按需解码，行为不变。
+std::vector<std::string> collectSpriteTexturePaths(Node* root, const AssetIndex& index) {
+    std::vector<std::string> out;
+    std::set<std::string> seen;
+    const auto add = [&](const std::string& path) {
+        if (!path.empty() && seen.insert(path).second) out.push_back(path);
+    };
+    std::function<void(Node*)> walk = [&](Node* node) {
+        if (node == nullptr) return;
+        Comp* sprite = node->sprite();
+        if (sprite != nullptr) {
+            const ordered_json& data = sprite->json();
+            const ordered_json& ref = member(data, "_spriteFrame");
+            const std::string uuid = ref.is_object() ? strOr(member(ref, "__uuid__"), "") : "";
+            if (!uuid.empty()) {
+                const SpriteMeta* info = index.resolveSpriteFrame(uuid);
+                if (info != nullptr) add(spriteTexturePath(index, *info));
+            }
+        }
+        Comp* rich = node->richText();
+        if (rich != nullptr) {
+            const ordered_json& atlas =
+                firstNonNull(rich->json(), "_N$imageAtlas", "_imageAtlas");
+            const std::string atlasUuid =
+                atlas.is_object() ? strOr(member(atlas, "__uuid__"), "") : "";
+            if (!atlasUuid.empty()) add(atlasTexturePath(index, atlasUuid));
+        }
+        for (Node* child : node->children) walk(child);
+    };
+    walk(root);
+    return out;
+}
+
 bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
                    const RenderOptions& options, Image& out, RenderStats& stats,
                    std::string& err) {
@@ -882,6 +926,13 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
     const int imageH = static_cast<int>(options.canvasHeight * options.scale);
     out = options.showBackground ? Image(imageW, imageH, 30, 30, 35, 255)
                                  : Image(imageW, imageH, 0, 0, 0, 0);
+
+    if (options.sprites) {
+        // 先把本次要用的贴图并行解码好：单张 PNG 的解码是串行的，逐张按需解码时
+        // 大图会一张接一张地串起来（实测 100ms 量级）。解码结果与按需解码完全相同。
+        ProfScope _p("render.prefetchTextures");
+        atlas.prefetch(collectSpriteTexturePaths(root, index));
+    }
 
     RenderContext context;
     context.index = &index;

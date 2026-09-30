@@ -1,15 +1,26 @@
 // slice_manifest.cpp — 对应 slice_exporter 的 manifest 骨架字段
 #include "slice_manifest.h"
 
+#include "prof.h"
 #include "rich_text_runs.h"
 #include "slice_sprite_info.h"
 #include "slice_text_info.h"
+
+#include <atomic>
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
 namespace pr {
+
+// 骨架收集的各段累计耗时（PREFAB_PROFILE=1 时在 collectSliceSkeleton 末尾汇总输出）
+namespace {
+std::atomic<uint64_t> g_skeletonFieldsNs{0};   // bounds/transform/placement/kind 等字段
+std::atomic<uint64_t> g_skeletonLabelNs{0};    // collectLabelTextInfo
+std::atomic<uint64_t> g_skeletonRichNs{0};     // collectRichTextInfo
+std::atomic<uint64_t> g_skeletonSpriteNs{0};   // collectSpriteInfo
+} // namespace
 
 // Python round(x, n)（正确舍入到 n 位小数）
 double roundDigits(double value, int digits) {
@@ -116,6 +127,7 @@ ordered_json sliceNodeEntry(Node* node, const std::vector<int>& pathIndices, int
                             double canvasH, const AssetIndex* index, const std::string& nodeId,
                             bool visibleInOutput, double localOpacity, double effectiveOpacity) {
     const bool localVisible = node->active;
+    ProfAccum _accumFields(g_skeletonFieldsNs);
     const ordered_json bounds = boundsToManifest(node, canvasH);
     const bool hasRich = node->getComponent("cc.RichText") != nullptr;
     const bool isGroup = !node->children.empty() && node->getEnabledComponent("cc.Sprite") == nullptr
@@ -149,14 +161,17 @@ ordered_json sliceNodeEntry(Node* node, const std::vector<int>& pathIndices, int
         // 对应 _collect_node_info：先 label（enabled）后 RichText（任意），后者覆盖
         Comp* labelComp = node->getEnabledComponent("cc.Label");
         if (labelComp != nullptr) {
+            ProfAccum _accum(g_skeletonLabelNs);
             entry["text"] = collectLabelTextInfo(node, labelComp->json(), canvasH, *index);
         }
         Comp* richComp = node->getComponent("cc.RichText");
         if (richComp != nullptr) {
+            ProfAccum _accum(g_skeletonRichNs);
             entry["text"] = collectRichTextInfo(node, richComp->json(), canvasH, *index);
         }
         Comp* spriteComp = node->getEnabledComponent("cc.Sprite");
         if (spriteComp != nullptr) {
+            ProfAccum _accum(g_skeletonSpriteNs);
             entry["sprite"] = collectSpriteInfo(spriteComp->json(), *index);
             entry["tint"] = rgbaToColorObject(node->colorR, node->colorG, node->colorB, node->colorA);
         }
@@ -190,7 +205,12 @@ ordered_json collectSliceSkeleton(Node* root, double canvasH, const AssetIndex* 
         if (!children.empty()) entry["children"] = std::move(children);
         return entry;
     };
-    return visit(root, {0}, 0, 255.0, true);
+    ordered_json result = visit(root, {0}, 0, 255.0, true);
+    profReportAccum("skeleton.fields", g_skeletonFieldsNs);
+    profReportAccum("skeleton.labelText", g_skeletonLabelNs);
+    profReportAccum("skeleton.richText", g_skeletonRichNs);
+    profReportAccum("skeleton.spriteInfo", g_skeletonSpriteNs);
+    return result;
 }
 
 } // namespace pr
