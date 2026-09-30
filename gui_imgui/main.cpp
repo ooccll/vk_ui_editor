@@ -1293,8 +1293,14 @@ std::string pickFolderDialog(HWND owner, const std::string& initial) {
             dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
         }
         if (!initial.empty()) {
+            // SHCreateItemFromParsingName 只认原生反斜杠路径：正斜杠或尾部斜杠会直接
+            // 返回 E_INVALIDARG（默认根目录 "G:/HD/..." 就是正斜杠写法），那样 SetFolder
+            // 根本不会被调用，弹窗会落到系统默认位置。这里先规范化再解析。
+            std::filesystem::path startPath = u8path(initial);
+            startPath.make_preferred();
+            std::wstring w = startPath.wstring();
+            while (w.size() > 3 && (w.back() == L'\\' || w.back() == L'/')) w.pop_back();
             IShellItem* start = nullptr;
-            const std::wstring w = u8path(initial).wstring();
             if (SUCCEEDED(SHCreateItemFromParsingName(w.c_str(), nullptr, IID_PPV_ARGS(&start)))) {
                 dlg->SetFolder(start);
                 start->Release();
