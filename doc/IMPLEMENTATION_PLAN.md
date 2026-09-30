@@ -571,7 +571,8 @@ python tests/engine_baseline.py ^
   (`PipelineOptions.cocosCanvas`)、`选中即渲染`。任一改变**立即重渲染**。
 - 两处有意的默认值差异（已在 README 列表说明）：「显示背景图」本版默认**关**（与内核
   `RenderOptions::showBackground` 默认一致，避免预览与 CLI 对拍口径漂移；原版默认开）；
-  「根节点坐标生效」本版默认**开**（与 CLI `render` 的 `cocosCanvas=true` 一致；原版默认关）。
+  「根节点坐标生效」当时默认**开**（与 CLI `render` 的 `cocosCanvas=true` 一致；原版默认关）。
+  **（11.35 已按用户要求改为默认关，与原版一致。）**
 - 内核未移植、故无法暴露：`wireframe` / `names` / `auto_zoom_small_widgets`
   （`slice_exporter` 对 `wireframe`/`names` 显式报「未移植」，不静默降级）。
 - 新增脚本化验证入口：`--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay`
@@ -933,3 +934,21 @@ python tests/engine_baseline.py ^
    `Selectable` / 右键菜单都因此不触发。改后 `--hover` 的行悬停提示可以正常出图；
    **表格行的点击/右键在该脚本环境下仍不触发**（与真实光标/悬停窗口判定有关），
    已在 README 与 `--hover/--click/--rclick` 选项说明里标为已知限制，菜单由界面点击确认。
+
+### 11.35 「根节点坐标生效」默认改为不勾选（2026-09-30）
+
+用户要求：「『根节点坐标生效』选项默认不勾选」。此前本版默认**勾**（为与 CLI `render` 的
+`cocosCanvas=true` 对拍方便，见 11.3），界面标签即 `PipelineOptions.cocosCanvas`。
+
+- 改动：`AppState::cocosCanvas` 默认 `true` → `false`（预览以「按包围盒居中」为准；
+  要完全对齐 Cocos/CLI 位置时勾上它，或用 `--preview-state '{"cocos_canvas":true}'`）。
+- 验证（`--selftest --no-state --ui-scale 1 --dump-rgba`，同一 prefab 两次跑）：
+  - 根节点坐标非零的 `Achievement/WidgetAchievementAward.prefab`：默认 md5 `7b73f35c…`
+    ≠ 显式 `cocos_canvas:true` 的 `62217aa2…` → **默认确实是不勾**；
+  - 根节点坐标为 (0,0) 的 `Bag/PanelBag.prefab`（`7162df54…`）与 `Public/PanelLeftBag.prefab`
+    （`f20212cb…`）：两种口径 md5 相同 —— 与 README 里「根节点坐标为 (0,0) 时两口径图完全一样」
+    的说明一致，也解释了为什么对拍脚本不受影响。
+- 回归：`gui_hover_pick_parity`（144 点）、`gui_kwfilter_parity`（8 用例）、
+  `gui_overlay_stats_parity`（9 用例）仍 0 失败；`--selftest --lua --dump-rgba` 与 CLI
+  `render --lua --text-backend freetype` 对 `Achievement/PanelAchievementContent.prefab`
+  仍同 md5（`99c2d794…`，该 prefab 根节点坐标为 0，两种口径本就一致）。

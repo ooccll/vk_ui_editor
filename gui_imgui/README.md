@@ -166,13 +166,14 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   | 渲染精灵 | `RenderOptions.sprites` | 开 | 开 |
   | Lua 动态Widget | `RenderOptions.lua` + 注入 | 关 | 关 |
   | 动态控件填充/边框 | `RenderOptions.dynamicOverlay` | 开 | 开（未暴露） |
-  | 根节点坐标生效 | `PipelineOptions.cocosCanvas` | **开** | 关 |
+  | 根节点坐标生效 | `PipelineOptions.cocosCanvas` | **关** | 关 |
   | 显示线框 | 画布叠加（**近似**，见下） | 关 | 关 |
   | 显示节点名 | 画布叠加（**近似**，见下） | 关 | 关 |
 
-  两处默认值与原因：「显示背景图」本版默认关（与内核 `RenderOptions::showBackground` 的默认一致，
-  避免预览与 CLI 对拍口径漂移）；「根节点坐标生效」本版默认开（与 CLI `render` 的
-  `PipelineOptions.cocosCanvas=true` 一致，便于与内核对拍）。
+  两处默认值：「显示背景图」本版默认关（与内核 `RenderOptions::showBackground` 的默认一致，
+  避免预览与 CLI 对拍口径漂移）；「根节点坐标生效」本版默认**不勾**（用户要求，与原版一致）——
+  要看与 CLI `render`（`PipelineOptions.cocosCanvas=true`）逐字节一致的效果时把它勾上，
+  或用 `--preview-state '{"cocos_canvas":true}'` 启动。
   **该开关只影响布局里的根节点摆放**（对应 `PipelineOptions.cocosCanvas`，界面标签已从
   容易误解的「Cocos PNG 对照」改名为「根节点坐标生效」）：
   勾选=把根节点自身的 x/y 计入摆放；不勾选=根节点坐标视为 (0,0)，内容摆到画布正中。
@@ -184,7 +185,10 @@ gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
   仍缺的只有 `chk_auto_zoom_small_widgets`（小控件自动缩放，本版用「加载时自动适配 + 滚轮缩放」替代）。
 
 **关于「Lua 动态Widget」**：勾选后按 `布局 → 注入动态子控件 → 渲染` 的顺序执行（与 CLI
-`render --lua` / `dynamic` 一致），渲染结果与 CLI **逐字节一致**（见下方对拍示例）。
+`render --lua` / `dynamic` 一致）。渲染结果与 CLI 逐字节一致的前提是**根节点摆放口径相同**：
+GUI 现在默认**不勾**「根节点坐标生效」，所以对拍时要显式勾上（或
+`--preview-state '{"cocos_canvas":true}'`）——根节点坐标为 (0,0) 的 prefab 两种口径本来就一样，
+不勾也对得上（见下方对拍示例）。
 未勾选时不做注入，动态控件列表隐藏。
 
 **快捷键**（对应 `gui.py._bind_shortcuts`；焦点所在面板决定 Ctrl+C 的内容）：
@@ -327,8 +331,9 @@ build\prefab_gui_imgui.exe --shot k.png --shot-frames 10 --ui-scale 1 --key "ctr
 - **分隔条**：原版用 `ttk.Panedwindow`；本版用可拖动分隔条调宽度。
 - **动态 Widget 的「打开」**：与 Python 工具同语义——新运行一个本工具实例打开该动态控件
   （命令行为 `--open <控件> --prefab-root <根> --no-state --preview-state <继承的选项>`）。
-- **预览开关的默认值**：见上方表格（「显示背景图」本版默认关、「根节点坐标生效」本版默认开，
-  均以与内核/CLI 口径一致为先，原版分别为开、关）。
+- **预览开关的默认值**：见上方表格（「显示背景图」与「根节点坐标生效」本版都默认关，
+  与原版一致；与内核/CLI 对拍时显式把「根节点坐标生效」勾上，或用
+  `--preview-state '{"cocos_canvas":true}'`）。
 - **线框 / 名称是画布叠加（近似）**：原版把这两者画进渲染图内；本版用 `ImDrawList` 叠在画布上，
   字体/抗锯齿不同、**不做逐像素等价声称**，且**不影响保存/导出**（导出走内核切片管线，
   根本不接收这两个开关）。判定条件照搬 `renderer.py`，选取逻辑有独立对拍

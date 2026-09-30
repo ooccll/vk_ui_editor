@@ -42,8 +42,9 @@
 1. **节点树常驻**：原版把「界面层级」放独立窗口、由勾选框控制；本版为主界面右侧常驻面板，
    因此没有该勾选框，命中测试/选中始终可用。
 2. **默认值差异**：`显示背景图` 本版默认**关**（内核 `RenderOptions::showBackground` 默认，
-   避免与 CLI 对拍口径漂移；原版默认开）；`根节点坐标生效` 本版默认**开**
-   （与 CLI `render` 的 `cocosCanvas=true` 一致；原版默认关）。
+   避免与 CLI 对拍口径漂移；原版默认开）；`根节点坐标生效` 本版默认**也关**（原版关；
+   要看 CLI `render`（`cocosCanvas=true`）的效果时显式勾上或用
+   `--preview-state '{"cocos_canvas":true}'`；根节点坐标为 (0,0) 的 prefab 两种口径结果相同）。
 3. **动态 Widget 的「打开」**：与 Python 工具同语义——**新运行一个本工具实例**打开该动态控件
    （`--open <控件> --prefab-root <根> --no-state --preview-state <继承的预览选项>`）；
    子实例不读写 `gui_state.json`，避免覆盖父窗口状态。

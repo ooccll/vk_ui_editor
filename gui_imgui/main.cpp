@@ -247,7 +247,8 @@ struct AppState {
     // chk_cocos_canvas（界面标签「根节点坐标生效」）：是否把根节点自身 x/y 计入摆放。
     // 勾选=采用（与 CLI render / Cocos 口径一致）；不勾=根节点坐标视为 (0,0)，内容居中。
     // 注意：要完全等于 Cocos 位置还需同时关掉下面的 centerByBounds（GUI 默认开）。
-    bool cocosCanvas = true;
+    // 本版默认**不勾**（用户要求）：预览以「按包围盒居中」为准，与 CLI render 对拍时显式勾上。
+    bool cocosCanvas = false;
     // 仅预览用：按根节点包围盒居中（默认开）。关掉则回到参考实现的「锚点居中」口径，
     // 便于对照——根锚点不是 (0.5,0.5) 的 prefab 在关掉后会有一部分伸出画布被裁。
     bool centerByBounds = true;
@@ -1093,7 +1094,7 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     pr::PipelineOptions po;
     po.canvasW = 1600.0;
     po.canvasH = 900.0;
-    po.cocosCanvas = st.cocosCanvas;             // 与 render 子命令同口径（本版默认 true）
+    po.cocosCanvas = st.cocosCanvas;             // 与 render 子命令同口径（本版默认 false，见 AppState 注释）
     // 预览专用：按根节点包围盒居中。根锚点不是 (0.5,0.5) 的 prefab（如列表 cell）
     // 按参考口径会有一半伸出画布被裁掉，这里默认居中显示；CLI 与对拍路径不受影响。
     po.centerRootByBounds = st.centerByBounds;
