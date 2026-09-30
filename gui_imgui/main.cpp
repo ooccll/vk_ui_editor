@@ -2855,8 +2855,8 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::TextColored(ImColor(palette::kTextFaint), "%s / %s  [%.1f,%.1f %.1fx%.1f]",
                            n.kind.c_str(), n.type.c_str(), n.l, n.t, n.r - n.l, n.b - n.t);
     } else {
-        ImGui::TextColored(ImColor(palette::kTextFaint),
-                           "（未选中节点：画布上单击选中；滚轮在重叠候选间轮换；右键打开节点菜单）");
+        // 未选中节点时不显示任何提示文字；仍占一行高度，免得下方日志随选择/取消上下跳
+        ImGui::Dummy(ImVec2(0.0f, ImGui::GetTextLineHeight()));
     }
     // 日志行放子窗口里：行数多时由它自己滚动，不会把上面的选中信息顶出视野
     ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_None);
