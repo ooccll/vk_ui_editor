@@ -2421,9 +2421,9 @@ constexpr float kFooterBaseH = 82.0f;      // 底部预留：选中节点信息�
 constexpr float kDynPanelBaseH = 160.0f;    // 动态 Widget 面板展开时的预留高度
 constexpr float kResultsMinBaseH = 60.0f;   // 结果列表最小高度
 
-// 目录列表的悬停提示：固定锚点（描述文字右侧、与该行顶端对齐），不跟随鼠标——跟随鼠标
-// 的提示框会压在描述和文件名上，反而挡住要看的内容。用工具提示窗口绘制：ImGui 对
-// Tooltip 窗口尊重显式给的 SetNextWindowPos（不会再挪到鼠标处），且它不吃输入、始终最上层。
+// 目录列表的悬停提示：固定锚点在**列表框右侧之外**、与该行顶端对齐，不跟随鼠标——跟随鼠标
+// 的提示框会压在列表文字上，反而挡住要看的内容。用工具提示窗口绘制：ImGui 对 Tooltip 窗口
+// 尊重显式给的 SetNextWindowPos（不会再挪到鼠标处），且它不吃输入、始终最上层。
 void drawRowTip(const ImVec2& anchor, const std::string& text) {
     if (text.empty()) return;
     const float wrapW = 420.0f * g_uiScale;      // 单行最长宽度，避免超长描述铺满整屏
@@ -2592,11 +2592,13 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列头 预制/描述）
     // 各面板都不画外框（用户要求）：区域靠底色与 6px 分隔条区分，表/树内部线条保留
-    // 目录列表的悬停提示：锚在「描述」文字右侧、与该行顶端对齐，不跟随鼠标（见 drawRowTip）。
+    // 目录列表的悬停提示：画在列表**右侧之外**、与该行顶端对齐，不跟随鼠标（见 drawRowTip）——
+    // 既不会压住列表里的文字，也不会被列表滚动/列宽变化牵动。
     std::string rowTip;
     ImVec2 rowTipAnchor(0.0f, 0.0f);
     bool showRowTip = false;
     ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_None);
+    const float listRightX = ImGui::GetWindowPos().x + ImGui::GetWindowSize().x;
     if (ImGui::IsWindowFocused()) st.focusPanel = 1;
     ImGui::TextColored(ImColor(palette::kTextDim), "%s",
                        st.resultInfo.empty() ? "结果列表" : st.resultInfo.c_str());
@@ -2665,8 +2667,8 @@ void drawUi(AppState& st, bool& wantQuit) {
             ImGui::TableSetColumnIndex(1);
             ImGui::TextUnformatted(r.desc.c_str());
             if (tipForThisRow) {
-                // 锚点取描述文字的右边缘与该行顶端（屏幕坐标系，提示在列表外统一绘制）
-                rowTipAnchor = ImVec2(ImGui::GetItemRectMax().x + 10.0f * g_uiScale,
+                // 锚点：x 取列表右边缘之外（完全落在列表框外），y 与该行顶端对齐
+                rowTipAnchor = ImVec2(listRightX + 10.0f * g_uiScale,
                                       ImGui::GetItemRectMin().y);
                 showRowTip = true;
             }
