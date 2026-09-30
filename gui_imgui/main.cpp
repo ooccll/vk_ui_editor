@@ -2475,27 +2475,27 @@ constexpr float kFooterBaseH = 82.0f;      // 底部预留：选中节点信息�
 constexpr float kDynPanelBaseH = 160.0f;    // 动态 Widget 面板展开时的预留高度
 constexpr float kResultsMinBaseH = 60.0f;   // 结果列表最小高度
 
-// 目录列表的悬停提示：仍然是提示框，但锚点**固定在列表右上角**（框的右上角贴住列表右上角、
-// 顶边与列表顶对齐），不跟随鼠标、也不跟随悬停的是哪一行——跟随行/跟随鼠标的提示框会在
-// 列表里跳来跳去、还压在列表文字上，反而挡住要看的内容。用工具提示窗口绘制：ImGui 对 Tooltip
-// 窗口尊重显式给的 SetNextWindowPos（不会再挪到鼠标处），且它不吃输入、始终最上层、
-// 不受列表子窗口裁剪。传入列表区域的**右上角**与**宽度**：框宽上限取列表宽度，右对齐才落得准
-// （框比列表宽时会被工作区从左侧顶回去，右缘反而越过列表右缘、探到画布列上）。
-void drawRowTip(const ImVec2& listTopRight, float listWidth, const std::string& text) {
+// 目录列表的悬停提示：仍然是提示框，但锚点**固定在列表右上角**——框以该点为左上角向右展开，
+// 即提示内容显示在**列表右侧**，顶边与列表顶对齐。位置与鼠标、与悬停的是哪一行都无关：
+// 跟随行/跟随鼠标的提示框会在列表里跳来跳去，还会压在列表文字上。
+// 用工具提示窗口绘制：ImGui 对 Tooltip 窗口尊重显式给的 SetNextWindowPos（不会再挪到鼠标处），
+// 且它不吃输入、始终最上层、不受列表子窗口裁剪。
+void drawRowTip(const ImVec2& listTopRight, const std::string& text) {
     if (text.empty()) return;
     const ImGuiStyle& style = ImGui::GetStyle();
-    // 单行最长宽度：整体上限 420，且不超过列表可用宽度
-    const float wrapW = std::min(420.0f * g_uiScale,
-                                 std::max(160.0f * g_uiScale,
-                                          listWidth - style.WindowPadding.x * 2.0f));
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float margin = 8.0f * g_uiScale;
+    // 单行最长宽度：整体上限 420，且不超过右侧剩余空间——超了会被工作区顶回左侧、盖住列表
+    const float rightSpace = vp->WorkPos.x + vp->WorkSize.x - margin - listTopRight.x;
+    const float wrapW = std::max(160.0f * g_uiScale,
+                                 std::min(420.0f * g_uiScale,
+                                          rightSpace - style.WindowPadding.x * 2.0f));
     const ImVec2 textSize = ImGui::CalcTextSize(text.c_str(), nullptr, false, wrapW);
     const ImVec2 winSize(textSize.x + style.WindowPadding.x * 2.0f,
                          textSize.y + style.WindowPadding.y * 2.0f);
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    const float margin = 8.0f * g_uiScale;
-    // 右上角对齐：框从列表右缘向左展开，顶边与列表顶平齐
-    ImVec2 pos(listTopRight.x - winSize.x, listTopRight.y);
-    // 保险起见仍夹进工作区（提示不可交互，压住画布无妨，但别跑到屏幕外）
+    // 左上角落在列表右上角：向右展开、顶边与列表顶平齐
+    ImVec2 pos(listTopRight.x, listTopRight.y);
+    // 夹进工作区（提示不可交互，压住画布无妨，但别跑到屏幕外）
     pos.x = std::min(pos.x, vp->WorkPos.x + vp->WorkSize.x - winSize.x - margin);
     pos.y = std::min(pos.y, vp->WorkPos.y + vp->WorkSize.y - winSize.y - margin);
     pos.x = std::max(pos.x, vp->WorkPos.x + margin);
@@ -2810,8 +2810,8 @@ void drawUi(AppState& st, bool& wantQuit) {
     splitterBar("##splitL", &st.leftW, 160.0f, 700.0f, availH, +1.0f);
     const float listRightX = ImGui::GetItemRectMin().x;
     // 提示框在列表外绘制：工具提示窗口不受子窗口裁剪，位置也不会被表/子窗口改写。
-    // 框的右上角贴住列表右上角、顶边与列表顶对齐，与鼠标、与悬停的是哪一行都无关。
-    if (showRowTip) drawRowTip(ImVec2(listRightX, listMin.y), listRightX - listMin.x, rowTip);
+    // 起点取列表右上角（内容向列表右侧展开、顶边与列表顶对齐），与鼠标/悬停行无关。
+    if (showRowTip) drawRowTip(ImVec2(listRightX, listMin.y), rowTip);
 
     // 中：画布 + 工具条（宽度 0 = 吃满左列剩余宽度；st.rightW 已在左列宽度里扣除）
     // 同左列：本列是固定高度的容器，内容（工具条 + 吃满的画布）不需要滚动。不给这两个标志时，
