@@ -236,7 +236,7 @@ struct AppState {
     pr::Image lastImage;                // 最近一次渲染结果（保存 PNG 用）
 
     float leftW = 300.0f;       // 左侧列表宽度（可拖动分隔条调整）
-    float rightW = 380.0f;      // 右侧节点树宽度（常驻面板）
+    float rightW = 300.0f;      // 右侧节点树宽度（常驻面板；调窄把空间让给预览）
     // 预览渲染开关（对应原版 chk_* 与 _current_render_options）
     bool injectLua = false;     // chk_lua（Lua 动态Widget）
     bool noText = false;        // !chk_show_text（显示文字）
@@ -1712,8 +1712,15 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     if (!visible) ImGui::PushStyleColor(ImGuiCol_Text, palette::kTextFaint);
     // 必须紧贴 TreeNodeEx 调用：中间的 SmallButton（可见性圆点）会经 ItemAdd() 清掉这个待生效标志
     if (forceOpen) ImGui::SetNextItemOpen(true, ImGuiCond_Always);   // 展开到选中节点
+    const float labelStart = ImGui::GetCursorPosX() + ImGui::GetFrameHeight();   // 树箭头约一个行高
     const bool open = ImGui::TreeNodeEx("node", flags, "%s  %s / %s", name.c_str(), kind.c_str(),
                                        type.c_str());
+    // 节点树会被拖窄，行文字被裁掉时用悬停提示给出完整内容（不裁就不弹，避免干扰）
+    if (ImGui::IsItemHovered()) {
+        const std::string row = name + "  " + kind + " / " + type;
+        if (labelStart + ImGui::CalcTextSize(row.c_str()).x > ImGui::GetItemRectMax().x)
+            ImGui::SetTooltip("%s", row.c_str());
+    }
     if (!visible) ImGui::PopStyleColor();
     if (isSelectedRow) st.treeSelectedRowSeen = true;   // 测试用：树里确实出现并选中了该行
     if (isSelectedRow && st.scrollTreeToSelection) {
@@ -2116,6 +2123,13 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     const float footerH = 132.0f;
     const float availH = ImGui::GetContentRegionAvail().y - footerH;
+
+    if (std::getenv("LAYOUT_PROBE") != nullptr) {
+        const float contentW = ImGui::GetContentRegionAvail().x;
+        std::fprintf(stderr,
+                     "[layout] 窗口内容宽=%.0f 左栏=%.0f 右栏(节点树)=%.0f 中间列=%.0f  (uiScale=%.2f)\n",
+                     contentW, st.leftW, st.rightW, contentW - st.leftW - st.rightW - 12.0f, g_uiScale);
+    }
 
     // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列为 路径/描述）
     ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_Borders);
@@ -2743,7 +2757,7 @@ int main(int argc, char** argv) {
     AppState st;
     // 面板宽度按缩放给出（与字体/控件同一视觉比例）
     st.leftW = 300.0f * g_uiScale;
-    st.rightW = 380.0f * g_uiScale;
+    st.rightW = 300.0f * g_uiScale;
     bool runningDummy = false;
     if (!rootOverride.empty()) st.prefabRoot = rootOverride;
     st.indexPath = resolveIndexPath(indexOverride);
