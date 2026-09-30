@@ -2344,18 +2344,13 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (ImGui::Button("打开目录", ImVec2(140, 0))) openDirPicked(st);
 
     // 第二行：搜索（关键词回车即搜；先精灵名后文本，同原版分派）
+    // 结构 / 功能关键词（单选；对应原版的两个弹窗单选按钮，选中「无」即清空）排在「搜索」左侧
     ImGui::SetNextItemWidth(320.0f);
     if (ImGui::InputText("##q", st.searchBuf, sizeof(st.searchBuf),
                          ImGuiInputTextFlags_EnterReturnsTrue)) {
         runSearch(st);
     }
     ImGui::SameLine();
-    if (ImGui::Button("搜索")) runSearch(st);
-    ImGui::SameLine();
-    if (ImGui::Button("按当前找相似")) runFindSimilar(st);
-
-    // 第三行：结构 / 功能关键词（单选；对应原版的两个弹窗单选按钮，选中「无」即清空）
-    // （单独成行：左列宽 = 窗口宽 − 节点树宽，全塞进搜索行里尾部会被裁掉）
     ImGui::SetNextItemWidth(190.0f);
     const std::string structLabel = st.selStructure.empty() ? "结构：无" : "结构：" + st.selStructure;
     if (ImGui::BeginCombo("##structkw", structLabel.c_str())) {
@@ -2379,8 +2374,14 @@ void drawUi(AppState& st, bool& wantQuit) {
         }
         ImGui::EndCombo();
     }
+    ImGui::SameLine();
+    // 「搜索」按「按当前找相似」的文字宽度定宽，两个按钮等宽对齐
+    const float searchBtnW = ImGui::CalcTextSize("按当前找相似").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    if (ImGui::Button("搜索", ImVec2(searchBtnW, 0))) runSearch(st);
+    ImGui::SameLine();
+    if (ImGui::Button("按当前找相似")) runFindSimilar(st);
 
-    // 第四行：索引路径 + 重建
+    // 第三行：索引路径 + 重建
     ImGui::TextColored(ImColor(palette::kTextDim), "索引");
     ImGui::SameLine();
     ImGui::TextColored(ImColor(palette::kTextFaint), "%s",
