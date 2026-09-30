@@ -1,16 +1,14 @@
 #pragma once
 // search_index.h — prefab 搜索索引（对应参考实现的 search_index.py）
 //
-// 目标：与 Python 原版 **schema v9 兼容**，可直接读写现网 prefab_search_index.json，
-// 且打分逻辑与 search_index.py 完全同构（用 Python↔C++ 结果对拍验收）。
+// 数据模型仍与 Python 原版的 schema 同构，且打分逻辑与 search_index.py 完全一致
+// （用 Python↔C++ 结果对拍验收）。索引**不带版本号**：读写两端同源发布，格式变化
+// 直接改，不保留旧数据兼容；JSON 索引仍可读（对拍与导出用）。
 // 本文件只做索引/检索，不涉及渲染。
 #include "index_binary.h"
 #include "prefab_tree.h"
 
 namespace pr {
-
-// 索引 schema 版本（与 search_index.py 的 INDEX_VERSION 保持一致）
-constexpr int kSearchIndexVersion = 9;
 
 // Python str.lower() 的 ASCII 等价实现（本项目语料为 ASCII + CJK，CJK 不受 lower 影响）
 std::string asciiLower(const std::string& s);
@@ -47,11 +45,13 @@ std::vector<ordered_json> findSimilarPrefabs(const ordered_json& index, const or
 // 分析单个 prefab，产出 schema v9 的一个 item（对应 analyze_prefab）。
 // tree 需已载入；prefabRoot 用于计算 rel_path。spriteAliasesByUuid / tabDescsByRel
 // 为空时行为与 Python 传 None 一致（sprite_refs 为空、tab_descs 为空）。
+// mtimeEpoch >= 0 时直接采用（调用方通常已经 stat 过文件），否则自行读取文件时间。
 ordered_json analyzePrefab(PrefabTree& tree,
                            const fs::path& prefabPath,
                            const fs::path& prefabRoot,
                            const std::map<std::string, std::vector<std::string>>& spriteAliasesByUuid = {},
-                           const std::map<std::string, std::vector<std::string>>& tabDescsByRel = {});
+                           const std::map<std::string, std::vector<std::string>>& tabDescsByRel = {},
+                           double mtimeEpoch = -1.0);
 
 // ---- 索引构建（对应 build_search_index 及其辅助）----
 // 向上回溯查找 client/mui/Tab（同时含 UIViewTab.xls 与 UIPrefabTab.xls）

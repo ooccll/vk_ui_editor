@@ -14,10 +14,9 @@
 
 namespace pr {
 
-// PBIX 格式版本（与 JSON 索引的 schema v9 是两回事：前者是容器格式，后者是数据模型）
-// v2：表头扩到 80 字节，追加「元数据签名哈希」与「Tab 描述表哈希」，供增量重建判断
-//     外部输入（图集 *.plist.meta、MUI Tab 表）有没有变。
-constexpr uint32_t kBinaryIndexFormatVersion = 2;
+// PBIX 不设版本号：写入端与读取端始终同源发布，格式一旦变化就直接改，不保留旧数据兼容。
+// 文件类型靠开头的 magic "PBIX" 判别（这是类型标记，不是版本）。
+// 结构合法性由记录长度、各段偏移范围等运行时检查兜底，读不出就是结构不对，而不是版本不对。
 
 // 增量重建用的外部输入签名：这两张表变了，所有条目的 sprite_refs / tab_descs 都可能失效
 struct AuxSignatures {
@@ -25,9 +24,11 @@ struct AuxSignatures {
     uint64_t tabHash = 0;       // MUI Tab 描述表内容哈希；0 表示无 Tab 表
 };
 
-// 写出二进制索引；index 需为 schema v9 形状的 JSON 对象
+// 写出二进制索引；index 需为 schema v9 形状的 JSON 对象。
+// srcSizes 为每条 item 的 prefab 源文件字节数（与 items 同序，可空），只供增量重建做变化比对，
+// 不进入 schema（导回 JSON 时不出现该字段）。
 bool writeBinaryIndex(const fs::path& path, const ordered_json& index, const AuxSignatures& aux,
-                      std::string& err);
+                      const std::vector<uint32_t>& srcSizes, std::string& err);
 
 // 按 magic 嗅探是否为 PBIX（文件不存在/读取失败返回 false）
 bool isBinaryIndex(const fs::path& path);
@@ -58,6 +59,8 @@ public:
     // 增量重建用：逐条读取少量字段（不物化整份 JSON）
     std::string_view relPath(size_t i) const;
     double mtime(size_t i) const;
+    // prefab 源文件字节数（增量重建的变化比对用；0 表示未知）
+    uint32_t srcSize(size_t i) const;
     std::string_view generatedAt() const;
     // 增量重建用：物化单条 item 为 schema v9 形状的 JSON（未变条目直接搬过来）
     bool itemJson(size_t i, ordered_json& out) const;

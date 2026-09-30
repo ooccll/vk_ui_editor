@@ -1,8 +1,11 @@
-// index_binary.cpp — PBIX v1 写入器 / 读取器 / 轻量访问器
+// index_binary.cpp — PBIX 写入器 / 读取器 / 轻量访问器
 //
 // 文件布局（小端）：
-//   [0,64)        header
-//   [64, ...)     字符串池（每条：u32 长度 + 字节；偏移 0 表示空串）
+//   [0,80)        header（0:magic "PBIX"；4、8:保留；12:generated_at 串偏移；
+//                 16:保留；24:池偏移 28:池大小 32:item 表偏移 36:item 数
+//                 40:item 记录长度 44:字典偏移 48:字典条数 52:failed 偏移
+//                 56:failed 条数 60:prefab_root 串偏移 64:meta 签名哈希 72:Tab 表哈希）
+//   [80, ...)     字符串池（每条：u32 长度 + 字节；偏移 0 表示空串）
 //   其后          各 item 的附属块（字符串数组 / 组件计数 / sprite 引用 / 指纹）
 //   其后          item 定长记录数组
 //   其后          sprite 全局字典
@@ -11,6 +14,7 @@
 // 偏移一律是「从文件起始的绝对字节偏移」，因此映射后可直接解引用。
 // 字符串池先于正文构建完成（写入时先做一遍全量字符串池化），所以正文里的绝对
 // 偏移在追加时即可确定，无需回填。
+// 不设版本号：读写两端同源发布，格式变化直接改，不做旧数据兼容。
 #include "index_binary.h"
 
 #include <algorithm>
@@ -271,7 +275,7 @@ uint32_t emitFingerprint(std::string& body, uint32_t base, const ItemPlan& p) {
 } // namespace
 
 bool writeBinaryIndex(const fs::path& path, const ordered_json& index, const AuxSignatures& aux,
-                      std::string& err) {
+                      const std::vector<uint32_t>& srcSizes, std::string& err) {
     StringPool pool;
     std::vector<ItemPlan> plans;
     std::vector<uint32_t> dictUuid, dictSpriteName;
@@ -298,7 +302,8 @@ bool writeBinaryIndex(const fs::path& path, const ordered_json& index, const Aux
     const uint32_t base = kHeaderSize + static_cast<uint32_t>(pool.bytes.size());
     items.reserve(plans.size() * kItemRecordSize);
 
-    for (const ItemPlan& p : plans) {
+    for (size_t planIdx = 0; planIdx < plans.size(); planIdx++) {
+        const ItemPlan& p = plans[planIdx];
         const uint32_t tags = emitStringArray(body, base, p.tags);
         const uint32_t tokens = emitStringArray(body, base, p.tokens);
         const uint32_t keyNodes = emitStringArray(body, base, p.keyNodes);
@@ -334,7 +339,7 @@ bool writeBinaryIndex(const fs::path& path, const ordered_json& index, const Aux
         putU32(items, p.spriteRefCount);
         putU32(items, fpOff);
         putU32(items, p.searchText);
-        putU32(items, kNoOff);            // reserved
+        putU32(items, planIdx < srcSizes.size() ? srcSizes[planIdx] : 0u);   // 源文件字节数
         putF64(items, p.mtime);
     }
 
@@ -375,8 +380,7 @@ bool writeBinaryIndex(const fs::path& path, const ordered_json& index, const Aux
         std::memcpy(&out[at], &v, 4);
     };
     std::memcpy(&out[0], kMagicBytes, 4);
-    patch(4, kBinaryIndexFormatVersion);
-    patch(8, static_cast<uint32_t>(pr::intOr(pr::member(index, "version"), 0)));
+    // 偏移 4 与 8 保留不用（原先放格式版本与 schema 版本，现已取消版本号）
     patch(12, generatedOff);
     patch(24, kHeaderSize);
     patch(28, static_cast<uint32_t>(pool.bytes.size()));
@@ -570,7 +574,6 @@ bool readBinaryIndex(const fs::path& path, ordered_json& out, std::string& err) 
     const uint32_t failedCount = b.u32(56);
 
     out = ordered_json::object();
-    out["version"] = static_cast<int>(b.u32(8));
     out["generated_at"] = std::string(b.str(b.u32(12)));
     out["prefab_root"] = std::string(b.str(b.u32(60)));
     out["total_prefabs"] = static_cast<int>(itemCount);
@@ -650,13 +653,6 @@ bool BinaryIndex::open(const fs::path& path, std::string& err) {
         return false;
     }
     const Blob b{data_, size_};
-    const uint32_t fmt = b.u32(4);
-    if (fmt != kBinaryIndexFormatVersion) {
-        err = "PBIX 版本不兼容（需要 v" + std::to_string(kBinaryIndexFormatVersion)
-              + "，实为 v" + std::to_string(fmt) + "）";
-        close();
-        return false;
-    }
     itemCount_ = b.u32(36);
     itemRecordSize_ = b.u32(40);
     itemsOff_ = b.u32(32);
@@ -714,6 +710,12 @@ double BinaryIndex::mtime(size_t i) const {
     if (!headerOk_ || i >= itemCount_) return 0.0;
     const Blob b{data_, size_};
     return b.f64(itemsOff_ + static_cast<uint32_t>(i) * itemRecordSize_ + 96);
+}
+
+uint32_t BinaryIndex::srcSize(size_t i) const {
+    if (!headerOk_ || i >= itemCount_) return 0;
+    const Blob b{data_, size_};
+    return b.u32(itemsOff_ + static_cast<uint32_t>(i) * itemRecordSize_ + 92);
 }
 
 std::string_view BinaryIndex::generatedAt() const {

@@ -969,8 +969,8 @@ bool loadSearchIndex(const fs::path& path, ordered_json& out, std::string& err) 
         err = std::string("索引 JSON 解析失败: ") + e.what();
         return false;
     }
-    if (!out.is_object() || !out.contains("version") || jsonNum(pr::member(out, "version"), -1) != kSearchIndexVersion) {
-        err = "索引版本不兼容（需要 schema v" + std::to_string(kSearchIndexVersion) + "）";
+    if (!out.is_object()) {
+        err = "索引 JSON 结构不正确（顶层不是对象）";
         return false;
     }
     return true;
@@ -1634,10 +1634,15 @@ std::string relativeNative(const fs::path& child, const fs::path& ancestor) {
 // 不要用 fs::last_write_time() 再经 file_time_type::clock::now() 与 system_clock::now()
 // 换算：两次 now() 之间流逝的时间会变成每次构建都不同的抖动（实测约 1.7ms），
 // 得到的也不是文件真实的修改时间。这里直接读平台时间戳。
-double fileMtimeEpoch(const fs::path& p) {
+// sizeOut 非空时同时回填文件字节数——GetFileAttributesExW 返回的结构里本来就含
+// nFileSizeLow/High，所以取大小不产生额外系统调用。
+double fileMtimeEpoch(const fs::path& p, uint64_t* sizeOut = nullptr) {
 #ifdef _WIN32
     WIN32_FILE_ATTRIBUTE_DATA fad{};
     if (GetFileAttributesExW(p.wstring().c_str(), GetFileExInfoStandard, &fad)) {
+        if (sizeOut != nullptr) {
+            *sizeOut = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+        }
         ULARGE_INTEGER t;
         t.LowPart = fad.ftLastWriteTime.dwLowDateTime;
         t.HighPart = fad.ftLastWriteTime.dwHighDateTime;
@@ -1663,7 +1668,8 @@ ordered_json analyzePrefab(PrefabTree& tree,
                            const fs::path& prefabPath,
                            const fs::path& prefabRoot,
                            const std::map<std::string, std::vector<std::string>>& spriteAliasesByUuid,
-                           const std::map<std::string, std::vector<std::string>>& tabDescsByRel) {
+                           const std::map<std::string, std::vector<std::string>>& tabDescsByRel,
+                           double mtimeEpoch) {
     Node* root = tree.root;
     if (root == nullptr) throw std::runtime_error("prefab 根节点为空");
 
@@ -1786,7 +1792,7 @@ ordered_json analyzePrefab(PrefabTree& tree,
     item["sprite_refs"] = spriteRefs;
     item["structure_fingerprint"] = fingerprint;
     item["search_text"] = searchText;
-    item["mtime"] = fileMtimeEpoch(prefabPath);
+    item["mtime"] = mtimeEpoch >= 0.0 ? mtimeEpoch : fileMtimeEpoch(prefabPath);
     return item;
 }
 
@@ -2114,6 +2120,7 @@ unsigned analyzeJobs(size_t taskCount) {
 // 结果按下标写回 slots / errors，调用方按下标顺序回收即可与串行结果完全一致。
 void analyzeFilesParallel(const std::vector<fs::path>& files,
                           const std::vector<size_t>& taskIdx,
+                          const std::vector<double>& mtimes,
                           const fs::path& root,
                           const std::map<std::string, std::vector<std::string>>& spriteAliases,
                           const std::map<std::string, std::vector<std::string>>& tabDescs,
@@ -2125,7 +2132,7 @@ void analyzeFilesParallel(const std::vector<fs::path>& files,
             PrefabTree tree;
             std::string perr;
             if (!loadPrefabTree(files[i], tree, perr)) throw std::runtime_error(perr);
-            slots[i] = analyzePrefab(tree, files[i], root, spriteAliases, tabDescs);
+            slots[i] = analyzePrefab(tree, files[i], root, spriteAliases, tabDescs, mtimes[i]);
         } catch (const std::exception& e) {
             errors[i] = e.what();
         }
@@ -2240,17 +2247,23 @@ bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
 
     ordered_json items = ordered_json::array();
     ordered_json failed = ordered_json::array();
+    std::vector<uint32_t> srcSizes;                 // 与 items 同序，供增量重建比对
     const size_t fileCount = prefabFiles.size();
     const unsigned jobs = analyzeJobs(fileCount);
     {
+        // 一次 stat 采齐 mtime 与大小：mtime 传给分析函数复用，大小留给增量比对
+        std::vector<double> mtimes(fileCount);
+        std::vector<uint64_t> sizes(fileCount, 0);
+        for (size_t i = 0; i < fileCount; i++) mtimes[i] = fileMtimeEpoch(prefabFiles[i], &sizes[i]);
         std::vector<ordered_json> slots(fileCount);
         std::vector<std::string> errors(fileCount);
         std::vector<size_t> all(fileCount);
         for (size_t i = 0; i < fileCount; i++) all[i] = i;
-        analyzeFilesParallel(prefabFiles, all, root, spriteAliases, tabDescs, slots, errors, jobs);
+        analyzeFilesParallel(prefabFiles, all, mtimes, root, spriteAliases, tabDescs, slots, errors, jobs);
         for (size_t i = 0; i < fileCount; i++) {
             if (errors[i].empty()) {
                 items.push_back(std::move(slots[i]));
+                srcSizes.push_back(static_cast<uint32_t>(sizes[i]));
             } else {
                 ordered_json f = ordered_json::object();
                 f["path"] = prefabFiles[i].u8string();
@@ -2267,7 +2280,6 @@ bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
     }
 
     out = ordered_json::object();
-    out["version"] = kSearchIndexVersion;
     {
         std::time_t now = std::time(nullptr);
         std::tm local{};
@@ -2292,7 +2304,7 @@ bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
         const std::string ext = asciiLower(outputPath.extension().u8string());
         if (ext == ".pbi") {
             const AuxSignatures aux{metaSignatureHash(root), tabTableHash(tabDescs)};
-            return writeBinaryIndex(outputPath, out, aux, err);
+            return writeBinaryIndex(outputPath, out, aux, srcSizes, err);
         }
         std::ofstream ofs(outputPath, std::ios::binary);
         if (!ofs) { err = "无法写入索引文件: " + outputPath.u8string(); return false; }
@@ -2367,12 +2379,17 @@ bool buildSearchIndexIncremental(const fs::path& prefabRoot, const fs::path& out
     const uint32_t kNoPrev = std::numeric_limits<uint32_t>::max();
     std::vector<uint32_t> prevIdx(fileCount, kNoPrev);
     std::vector<size_t> needAnalyze;
+    std::vector<double> mtimes(fileCount);
+    std::vector<uint64_t> sizes(fileCount, 0);
+    for (size_t i = 0; i < fileCount; i++) mtimes[i] = fileMtimeEpoch(prefabFiles[i], &sizes[i]);
     std::string relPath;
     for (size_t i = 0; i < fileCount; i++) {
         relPath = replaceAll(relativeNative(prefabFiles[i], root), "\\", "/");
         const auto it = prevByRel.find(relPath);
+        // mtime 与大小都比对：只要有一项不同就重算，避免 mtime 被还原这类改动被漏掉
         if (!stats.auxChanged && it != prevByRel.end()
-            && prev.mtime(it->second) == fileMtimeEpoch(prefabFiles[i])) {
+            && prev.mtime(it->second) == mtimes[i]
+            && static_cast<uint64_t>(prev.srcSize(it->second)) == sizes[i]) {
             prevIdx[i] = it->second;
         } else {
             needAnalyze.push_back(i);
@@ -2398,6 +2415,7 @@ bool buildSearchIndexIncremental(const fs::path& prefabRoot, const fs::path& out
 
     ordered_json items = ordered_json::array();
     ordered_json failed = ordered_json::array();
+    std::vector<uint32_t> srcSizes;   // 与 items 同序
     if (!unchanged) {
         // 第二遍：确有待分析或待回写时才物化沿用条目、并按需构建别名表
         std::vector<ordered_json> slots(fileCount);
@@ -2408,8 +2426,8 @@ bool buildSearchIndexIncremental(const fs::path& prefabRoot, const fs::path& out
         if (!needAnalyze.empty()) {
             // 只有确实需要分析时才去构建别名表（0.38s 的大头），内容未变时完全跳掉
             const auto spriteAliases = buildSpriteAliasesByUuid(root);
-            analyzeFilesParallel(prefabFiles, needAnalyze, root, spriteAliases, tabDescs, slots, errors,
-                                 analyzeJobs(needAnalyze.size()));
+            analyzeFilesParallel(prefabFiles, needAnalyze, mtimes, root, spriteAliases, tabDescs, slots,
+                                 errors, analyzeJobs(needAnalyze.size()));
         }
         for (size_t i = 0; i < fileCount; i++) {
             if (!errors[i].empty()) {
@@ -2419,7 +2437,10 @@ bool buildSearchIndexIncremental(const fs::path& prefabRoot, const fs::path& out
                 if (failed.size() < 100) failed.push_back(std::move(f));
                 continue;
             }
-            if (!slots[i].is_null() && !slots[i].empty()) items.push_back(std::move(slots[i]));
+            if (!slots[i].is_null() && !slots[i].empty()) {
+                items.push_back(std::move(slots[i]));
+                srcSizes.push_back(static_cast<uint32_t>(sizes[i]));
+            }
         }
     }
 
@@ -2439,7 +2460,6 @@ bool buildSearchIndexIncremental(const fs::path& prefabRoot, const fs::path& out
     }
 
     out = ordered_json::object();
-    out["version"] = kSearchIndexVersion;
     out["generated_at"] = generatedAt;
     out["prefab_root"] = root.u8string();
     // 内容未变时 items 是空的（见函数注释），条目数从基线取
@@ -2457,7 +2477,7 @@ bool buildSearchIndexIncremental(const fs::path& prefabRoot, const fs::path& out
     if (!outputPath.empty()) {
         const std::string ext = asciiLower(outputPath.extension().u8string());
         if (ext == ".pbi") {
-            if (!writeBinaryIndex(outputPath, out, aux, err)) return finish(false);
+            if (!writeBinaryIndex(outputPath, out, aux, srcSizes, err)) return finish(false);
         } else {
             std::ofstream ofs(outputPath, std::ios::binary);
             if (!ofs) { err = "无法写入索引文件: " + outputPath.u8string(); return finish(false); }

@@ -40,7 +40,18 @@ open('$T/tampered.pbi','wb').write(bytes(d))
 "
 cp "$T/tampered.pbi" "$I"
 $EXE search --build-index --prefab-root "$R" --out "$I" | report
-echo "[7] 与全量构建对照"
+echo "[7] 内容变了但 mtime 被还原（只有文件大小能发现）"
+python - "$R/Public/PanelBlackScreen.prefab" <<'PY'
+import os, sys
+p = sys.argv[1]
+st = os.stat(p)
+with open(p, 'ab') as f:
+    f.write(b'\n   \n')
+os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))   # 把 mtime 还原成改动前的值
+print('   原大小 %d → 现大小 %d，mtime 已还原' % (st.st_size, os.stat(p).st_size))
+PY
+$EXE search --build-index --prefab-root "$R" --out "$I" | report
+echo "[8] 与全量构建对照"
 $EXE search --build-index --prefab-root "$R" --out "$F" --full | report
 $EXE search --index "$I" --export-json --out "$T/inc.json" >/dev/null
 $EXE search --index "$F" --export-json --out "$T/full.json" >/dev/null
