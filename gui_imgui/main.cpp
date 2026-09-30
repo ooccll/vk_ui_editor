@@ -105,12 +105,13 @@ void cleanupRenderTarget() {
 
 // ---------------- 应用状态 ----------------
 // 结果列表行（目录浏览 / 关键词 / 精灵名 / 相似度 共用同一模型，对应 gui.py 的
-// _search_results；列表列口径：路径 / 描述）
+// _search_results；列表列口径：预制 / 描述——「预制」列只显示文件名，完整相对路径在悬停提示里）
 struct ResultRow {
     std::string name;         // 列 Prefab
     std::string scoreText;    // 列 匹配度
-    std::string relPath;      // rel_path（列 路径 显示用）
-    std::string relShow;      // rel_path + " | reasons"（悬停提示用）
+    std::string relPath;      // rel_path（排序用；列表里不直接显示）
+    std::string fileName;     // 列 预制：rel_path 的文件名部分（含 .prefab）
+    std::string relShow;      // rel_path + " | reasons"（悬停提示用；提示里还会再换行附上 desc）
     std::string reasons;      // 诊断理由（joined）
     std::string desc;         // 列 描述（tab_descs 以 " / " 连接）
     std::string path;         // 绝对路径（选中即加载、渲染）
@@ -623,12 +624,18 @@ int resultTypePriority(const ordered_json& item) {
     return 2;
 }
 
+// 结果列表「预制」列只显示文件名（目录名靠悬停提示给）；rel 用 '/' 或 '\' 分隔都能取
+std::string fileNameOfRel(const std::string& rel) {
+    return std::filesystem::path(u8path(rel)).filename().u8string();
+}
+
 // 由索引条目构造结果行（对应 gui.py._populate_results 的列口径）
 ResultRow makeResultRow(const ordered_json& item) {
     ResultRow r;
     r.name = pr::strOr(pr::member(item, "name"), "(unnamed)");
     r.path = pr::strOr(pr::member(item, "path"), "");
     r.relPath = pr::strOr(pr::member(item, "rel_path"), "");
+    r.fileName = fileNameOfRel(r.relPath);
     r.desc = joinJsonStrings(pr::member(item, "tab_descs"), " / ");
     r.reasons = joinJsonStrings(pr::member(item, "reasons"), ", ");
     r.relShow = r.relPath;
@@ -733,6 +740,7 @@ void refreshList(AppState& st) {
         ResultRow r;
         r.name = std::filesystem::path(u8path(rel)).stem().u8string();
         r.relPath = rel;
+        r.fileName = fileNameOfRel(rel);
         r.relShow = rel;
         r.scoreText = "-";
         r.path = it->path().u8string();
@@ -1908,9 +1916,12 @@ void handleShortcuts(AppState& st) {
     else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)) moveResultSelection(st, +1);
 }
 
-// 开发用：把一次鼠标事件注入 ImGui 输入队列（供 --hover/--click 脚本化验证画布交互）
-// spec: "hover:x,y" 或 "click:x,y"（屏幕物理像素坐标）
-void injectShotMouse(const std::string& spec) {
+// 开发用：把一次鼠标事件注入 ImGui 输入队列（供 --hover/--click/--rclick 脚本化验证界面交互）
+// spec: "hover:x,y" / "click:x,y" / "rclick:x,y"（屏幕物理像素坐标）。
+// `withButtons=false` 只给位置：调用处会在最后两帧都注入位置（只注入最后一帧时，
+// 表格/滚动区这类「悬停窗口」判定看不到鼠标），按键事件只在最后一帧给一次。
+// 另注：ImGui 的 Selectable / 右键菜单在**抬起**时才触发，故按下后立刻抬起。
+void injectShotMouse(const std::string& spec, bool withButtons = true) {
     const size_t colon = spec.find(':');
     if (colon == std::string::npos) return;
     const std::string kind = spec.substr(0, colon);
@@ -1921,7 +1932,13 @@ void injectShotMouse(const std::string& spec) {
     const float y = static_cast<float>(std::atof(xy.substr(comma + 1).c_str()));
     ImGuiIO& io = ImGui::GetIO();
     io.AddMousePosEvent(x, y);
-    if (kind == "click") io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    if (!withButtons) return;
+    const ImGuiMouseButton btn =
+        (kind == "rclick") ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
+    if (kind == "click" || kind == "rclick") {
+        io.AddMouseButtonEvent(btn, true);
+        io.AddMouseButtonEvent(btn, false);
+    }
 }
 
 // 开发用：把一次按键事件注入 ImGui 输入队列（供 --key 脚本化验证快捷键，无界面也能跑）。
@@ -2241,7 +2258,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                      contentW, st.leftW, st.rightW, contentW - st.leftW - st.rightW - 12.0f, g_uiScale);
     }
 
-    // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列为 路径/描述）
+    // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列头 预制/描述）
     ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_Borders);
     if (ImGui::IsWindowFocused()) st.focusPanel = 1;
     ImGui::TextColored(ImColor(palette::kTextDim), "%s",
@@ -2255,7 +2272,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                           ImVec2(0, resultsH))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         // 两列都按比例伸缩：固定宽会在左栏偏窄时把「描述」挤到 0 宽而完全看不到文本
-        ImGui::TableSetupColumn("路径", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+        ImGui::TableSetupColumn("预制", ImGuiTableColumnFlags_WidthStretch, 1.2f);
         ImGui::TableSetupColumn("描述", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableHeadersRow();
         for (int i = 0; i < static_cast<int>(st.results.size()); i++) {
@@ -2272,8 +2289,31 @@ void drawUi(AppState& st, bool& wantQuit) {
                 st.fitPending = true;
                 selectResult(st, i);   // 选中即加载并渲染（同原版）
             }
-            if (ImGui::IsItemHovered() && !r.relShow.empty())
-                ImGui::SetTooltip("%s", r.relShow.c_str());
+            // 右键菜单：复制文件名（就是「预制」列显示的那个名字）/ 复制绝对路径
+            // （参考实现 gui.py 的结果列表右键只有一项「复制名称」=去扩展名的文件名；
+            //   本版列里显示的是带扩展名的文件名，故按显示内容复制，另加绝对路径一项）
+            if (ImGui::BeginPopupContextItem("##row_ctx")) {
+                if (ImGui::MenuItem("复制文件名")) {
+                    ImGui::SetClipboardText(r.fileName.c_str());
+                    st.status = "已复制文件名";
+                    logLine(st, st.status + ": " + r.fileName);
+                }
+                if (ImGui::MenuItem("复制绝对路径")) {
+                    ImGui::SetClipboardText(r.path.c_str());
+                    st.status = "已复制绝对路径";
+                    logLine(st, st.status + ": " + r.path);
+                }
+                ImGui::EndPopup();
+            }
+            // 悬停提示：完整相对路径（含 reasons）+ 换行 + 描述（列表里只显示文件名，目录名靠这里看）
+            if (ImGui::IsItemHovered()) {
+                std::string tip = r.relShow;
+                if (!r.desc.empty()) {
+                    if (!tip.empty()) tip += "\n";
+                    tip += r.desc;
+                }
+                if (!tip.empty()) ImGui::SetTooltip("%s", tip.c_str());
+            }
             if (st.scrollResults && i == st.selResult) ImGui::SetScrollHereY(0.5f);
             // 文本在各自列内绘制（受列宽裁剪），避免长路径串到描述列。
             // 先切到列 1、再切回列 0：TableSetColumnIndex 仅在列号变化时才把光标重设回行首
@@ -2281,7 +2321,7 @@ void drawUi(AppState& st, bool& wantQuit) {
             ImGui::TableSetColumnIndex(1);
             ImGui::TextUnformatted(r.desc.c_str());
             ImGui::TableSetColumnIndex(0);
-            ImGui::TextUnformatted(r.relPath.c_str());
+            ImGui::TextUnformatted(r.fileName.c_str());
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -2781,6 +2821,7 @@ int main(int argc, char** argv) {
         else if (a == "--ui-scale" && i + 1 < argCount) uiScaleOverride = static_cast<float>(std::atof(args[++i].c_str()));
         else if (a == "--hover" && i + 1 < argCount) devMouse = "hover:" + args[++i];
         else if (a == "--click" && i + 1 < argCount) devMouse = "click:" + args[++i];
+        else if (a == "--rclick" && i + 1 < argCount) devMouse = "rclick:" + args[++i];
         else if (a == "--hover-batch" && i + 1 < argCount) hoverBatch = args[++i];
         else if (a == "--hover-move" && i + 1 < argCount) devMouseMove = args[++i];
 
@@ -3113,6 +3154,13 @@ int main(int argc, char** argv) {
         }
         // 开发用：脚本化验证快捷键时，强制焦点面板并在最后几帧注入按键
         if (devFocus >= 0) st.focusPanel = devFocus;
+        // 注入按键/鼠标时关掉输入的「滴漏」摊帧（`io.ConfigInputTrickleEventQueue`，默认开）：
+        // 开启时同一帧队列里的第二个 MousePos 会被推迟到下一帧处理，于是后端每帧按真实光标
+        // 补的那个位置（`ImGui_ImplWin32_UpdateMouseData`）会把注入点挤掉——
+        // 出图与不注入时逐像素相同，`--hover/--click` 静默失效（且是否失效还取决于窗口有没有焦点）。
+        if (!devMouse.empty() || !devMouseMove.empty() || !devKey.empty()) {
+            ImGui::GetIO().ConfigInputTrickleEventQueue = false;
+        }
         // --key 可用 ';' 串多个按键（如 "ctrl+plus;ctrl+plus;ctrl+0"）：排在最后几帧，
         // 每个按键占两帧（按下 / 抬起），因此能真实复现连按与复位；
         // 帧数不够时从第 0 帧起排，超出的按键会被丢掉（需要 --shot-frames ≥ 2×按键数）。
@@ -3127,23 +3175,30 @@ int main(int argc, char** argv) {
         const int keyActions = static_cast<int>(keySeq.size()) * 2;
         const int keyStart = std::max(0, shotFrames - keyActions);
         for (int frame = 0; frame < shotFrames; frame++) {
-            const int k = frame - keyStart;
-            if (k >= 0 && k < keyActions) injectShotKey(keySeq[k / 2], (k % 2) == 0);
             // 缩放快捷键改了窗口尺寸：在帧间处理（换后备缓冲不能在帧中途）
             if (g_pendingWindowFit) {
                 g_pendingWindowFit = false;
                 fitWindowToUiScale();
             }
+            ImGui_ImplDX11_NewFrame();
+            ImGui_ImplWin32_NewFrame();
+            // 注入开发用输入（--key / --hover / --click）必须在 Win32 后端 NewFrame **之后**：
+            // 该后端每帧会按真实光标补一个 MousePos 事件（`UpdateMouseData` 的 MouseTracked
+            // 回落分支），先注入就会被它盖掉，脚本化验证会静默失效（图与不注入时逐像素相同）。
+            const int k = frame - keyStart;
+            if (k >= 0 && k < keyActions) injectShotKey(keySeq[k / 2], (k % 2) == 0);
             // --hover-move：倒数第二帧先悬停在画面内，最后一帧把鼠标移走，
             // 用来核对「鼠标离开预览图后悬停态被清掉」
             if (!devMouseMove.empty()) {
                 if (frame == shotFrames - 2) injectShotMouse(devMouse);
                 if (frame == shotFrames - 1) injectShotMouse("hover:" + devMouseMove);
-            } else if (frame == shotFrames - 1 && !devMouse.empty()) {
-                injectShotMouse(devMouse);
+            } else if (!devMouse.empty()) {
+                // 位置连给最后两帧、按键只在最后一帧：ImGui 里表格行的悬停/右键菜单依赖
+                // 「悬停窗口」，只在最后一帧注入位置时它可能还没落到该窗口上（画布不受影响，
+                // 画布用的是直接读鼠标位置的自绘命中测试）
+                if (frame >= shotFrames - 2)
+                    injectShotMouse(devMouse, frame == shotFrames - 1);
             }
-            ImGui_ImplDX11_NewFrame();
-            ImGui_ImplWin32_NewFrame();
             ImGui::NewFrame();
             drawUi(st, runningDummy);
             ImGui::Render();
@@ -3192,9 +3247,11 @@ int main(int argc, char** argv) {
             const AppState::HitNode* selNode =
                 (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size()))
                     ? &st.hits[st.selHit] : nullptr;
-            std::printf("mouse spec=%s move=%s hover=%s selHit=%s selPathLen=%d"
+            std::printf("mouse spec=%s move=%s pos=%.0f,%.0f hover=%s selHit=%s selPathLen=%d"
                         " treeSelected=%d treeScroll=%d\n",
                         devMouse.c_str(), devMouseMove.empty() ? "-" : devMouseMove.c_str(),
+                        static_cast<double>(ImGui::GetIO().MousePos.x),
+                        static_cast<double>(ImGui::GetIO().MousePos.y),
                         st.lastHoverName.c_str(),
                         selNode != nullptr ? selNode->name.c_str() : "-",
                         static_cast<int>(st.selPath.size()),

@@ -877,3 +877,27 @@ python tests/engine_baseline.py ^
     （尺寸不变，只有字变大）；11.30 那条「逐字节一致」只在 11.30 那次改动范围内成立；
   - 回归：三个 GUI 对拍脚本仍 0 失败（`gui_hover_pick_parity` 144 点、`gui_kwfilter_parity` 8 用例、
     `gui_overlay_stats_parity` 9 用例）。
+
+### 11.32 阶段 4：结果列表列改为「预制」（只显文件名）+ 行右键复制（2026-09-30）
+
+用户要求：「目录列表里的『路径』改为『预制』，只显示文件名.prefab，不显示目录名，TIP 保持现在不变」，
+随后追加：「TIP 变成现在的内容 + 换行显示描述的内容」「右击时弹出菜单『复制文件名』『复制绝对路径』」。
+
+- `ResultRow` 新增 `fileName`（= `rel_path` 的文件名部分，含 `.prefab`；`fileNameOfRel()` 用
+  `std::filesystem::path::filename()`，`/` 与 `\` 两种分隔都认），列头 `路径` → `预制`、
+  单元格由 `relPath` 改为 `fileName`；列宽比例、排序键（仍用 `relPath`）与 `--search` 自检打印**未动**。
+- 行悬停提示由「`rel_path` [+ ` | reasons`]」改为「上述内容 + 换行 + 描述」，即：
+  完整相对路径与 reasons 仍给，另起一行给描述（列表里只剩列名，目录信息靠提示看）。
+- 行右键菜单新增两项：`复制文件名`（复制列里显示的那个名字，含扩展名）、`复制绝对路径`
+  （`ResultRow::path`）。参考实现 `gui.py._on_result_tree_right_click` 只有一项「复制名称」且
+  **去扩展名**；本版按界面显示的内容复制，并把两项文案与效果写进 README。
+- 顺带修好脚本化输入钩子（本次验证时发现它其实早就静默失效）：
+  - 注入移到 `ImGui_ImplWin32_NewFrame()` **之后**（该后端每帧会按真实光标补 MousePos 事件）；
+  - 有注入时关掉 `io.ConfigInputTrickleEventQueue`（同帧第二个 MousePos 会被摊到下一帧）；
+  - `--hover/--click` 的位置连给最后两帧、按键事件只在最后一帧；新增 `--rclick`；
+    报告追加实际生效的 `pos=`。
+  - 已知限制：**表格行**的悬停/右键在脚本化出图里仍不生效（`g.HoveredWindow` 相关判定在
+    这种「鼠标只出现一帧」的场景下拿不到表格内部窗口），画布自绘命中测试不受影响
+    （`--hover` 仍能打印 `hover=<节点名>`）；表格行的 TIP/右键菜单由用户在界面里确认可用。
+- 验证：列表出图确认「预制」列是文件名、描述正常；`gui_hover_pick_parity`（144 点）、
+  `gui_kwfilter_parity`（8 用例）、`gui_overlay_stats_parity`（9 用例）仍 0 失败。
