@@ -127,6 +127,9 @@ gui_imgui\build\prefab_gui_imgui.exe --no-auto-index
     `FUNCTION_FILTER_RULES` + `_item_matches_keyword_filters`）在文本/相似模式下再筛一遍；
     精灵名命中与目录浏览**不套用**过滤（同原版 `apply_keyword_filter` 口径）
   - 选中某行**即加载并渲染**该 prefab；精灵名命中时按 `node_name` 自动选中被命中节点
+  - 搜索 / 相似搜索**完成后**列表自动**滚回顶部并选中第一条**（即加载渲染第一条），
+    省去手工滚动与点选；状态行仍显示本次搜索的条数与耗时（`渲染 WxH，N ms…` 那行照常进日志面板）。
+    点「搜索」时若列表此前被滚动过，这一步会把它拉回顶部，首条结果不会被埋在旧滚动位置里
 - 左侧下方：**动态 Widget 列表**（对应原版 `gui.py` 的 `_dynamic_widget_tree`，仅在
   勾选「Lua 动态」且实际解析到动态控件时出现，同原版的 pack/pack_forget）。列为
   `动态 Widget / 宿主`；标题为 `<prefab> 动态加载了：`；同名控件追加宿主后缀、`conditional`

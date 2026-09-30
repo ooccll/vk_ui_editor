@@ -203,6 +203,7 @@ struct AppState {
     // 快捷键：焦点面板（0=无 1=结果列表 2=画布 3=节点树）与结果列表滚动请求
     int focusPanel = 0;
     bool scrollResults = false;
+    bool scrollResultsToTop = false;   // 搜索/相似搜索结束后把结果列表滚回顶部
     // 画布上选中节点后把节点树滚动到该行（对应原版 _select_preview_node_from_canvas 的 tree.see）
     bool scrollTreeToSelection = false;
     bool treeScrollFired = false;         // 把树滚到了选中行（测试用）
@@ -879,6 +880,24 @@ bool ensureIndex(AppState& st) {
 }
 
 // ---------------- 检索 ----------------
+// 选中结果行：加载并渲染该 prefab（定义见下，这里先声明供结果收尾复用）
+void selectResult(AppState& st, int i);
+
+// 结果列表填充完成后的统一收尾：列表滚回顶部并选中第一条。
+// 搜索/相似搜索都是「命中即可见」的动作，落到列表中间或停在旧滚动位置会让首条结果看不见。
+void focusFirstResult(AppState& st) {
+    st.scrollResultsToTop = true;
+    if (st.results.empty()) return;
+    // 选中会加载并渲染，renderPrefab 会把状态行改写成「渲染 WxH，N ms，缺失精灵帧 N」；
+    // 这里在选中后把状态行还原成搜索摘要（原交互口径：状态行给的是本次搜索的条数/耗时，
+    // 渲染那行仍照常进日志面板）。
+    const std::string info = st.resultInfo;
+    const std::string status = st.status;
+    selectResult(st, 0);
+    st.resultInfo = info;
+    st.status = status;
+}
+
 // 关键词搜索：先按精灵名（对应 search_prefabs_by_sprite_name），命中即用；
 // 否则退回文本打分（search_prefabs）。与原版 _search_worker 的分派一致。
 // 查询串 = 文本 + 已选结构/功能关键词（_compose_search_query）；
@@ -927,6 +946,9 @@ void runSearch(AppState& st) {
     st.resultInfo = buf;
     st.status = buf;
     logLine(st, st.resultInfo);
+    // 摘要先进日志再选中：渲染日志排在搜索结果行之后，日志时序更自然；
+    // 状态行由 focusFirstResult 在选中后还原为这条摘要
+    focusFirstResult(st);
 }
 
 // 相似度搜索：以当前加载的 prefab 为模板（对应 find_similar_prefabs）
@@ -978,6 +1000,7 @@ void runFindSimilar(AppState& st) {
     st.resultInfo = buf;
     st.status = buf;
     logLine(st, st.resultInfo);
+    focusFirstResult(st);
 }
 
 // ---------------- 动态 Widget 列表 ----------------
@@ -2724,6 +2747,9 @@ void drawUi(AppState& st, bool& wantQuit) {
                     tipForThisRow = true;
                 }
             }
+            // 搜索/相似搜索刚填完列表时先回到顶部（选中第一条时 SetScrollHereY 也会贴顶，
+            // 这里显式兜住「结果为空」与列表停在旧滚动位置两种情况）
+            if (st.scrollResultsToTop && i == 0) ImGui::SetScrollY(0.0f);
             if (st.scrollResults && i == st.selResult) ImGui::SetScrollHereY(0.5f);
             // 文本在各自列内绘制（受列宽裁剪），避免长路径串到描述列。
             // 先切到列 1、再切回列 0：TableSetColumnIndex 仅在列号变化时才把光标重设回行首
@@ -2743,6 +2769,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::EndTable();
     }
     st.scrollResults = false;   // 滚动请求只在被消费的这一帧有效
+    st.scrollResultsToTop = false;
 
     // 动态 Widget 列表（对应 gui.py 左栏结果列表下方的 _dynamic_widget_tree）
     if (!st.dynRows.empty()) {
@@ -3620,8 +3647,7 @@ int main(int argc, char** argv) {
         }
         if (!shotSearch.empty()) {
             std::snprintf(st.searchBuf, sizeof(st.searchBuf), "%s", shotSearch.c_str());
-            runSearch(st);
-            if (!st.results.empty()) selectResult(st, 0);
+            runSearch(st);   // 收尾已含「回到顶部 + 选中第一条」
         } else if (!st.pendingRestore.empty()) {
             // 状态恢复：上次打开的 prefab（对应原版从 gui_state.json 读回路径并预览）
             renderPrefab(st, st.pendingRestore);
@@ -3647,8 +3673,7 @@ int main(int argc, char** argv) {
             }
         }
         if (findSimilar && !st.currentAbs.empty()) {
-            runFindSimilar(st);
-            if (!st.results.empty()) selectResult(st, 0);
+            runFindSimilar(st);   // 收尾已含「回到顶部 + 选中第一条」
         }
         // 开发用：脚本化验证快捷键时，强制焦点面板并在最后几帧注入按键
         if (devFocus >= 0) st.focusPanel = devFocus;
