@@ -162,6 +162,9 @@ struct AppState {
     // 目录扫描本身没有描述，靠索引补；与搜索结果共用同一份描述口径。
     bool descByRelBuilt = false;
     std::unordered_map<std::string, std::string> descByRel;
+    // descByRel 的键是「索引构建时的根」下的相对路径，可能与当前所选根不同
+    // （浏览索引根的子目录、或反过来），查找时按它重算键（见 descKeyFor）。
+    std::string descKeyRoot;
 
     // 当前已加载的 prefab（绝对路径；供保存/导出/「渲染」按钮复用）
     std::string currentAbs;
@@ -710,15 +713,38 @@ std::string toSlashPath(std::string s) {
     return s;
 }
 
+// 描述表的键是「索引构建时的根」下的相对路径，而目录列表按当前所选根列出；
+// 浏览索引根的子目录（或反过来）时两者不同，故按索引自己的根重算一次键。
+// 文件不在索引根下（或索引根未知）时退回按所选根算出的相对路径。
+std::string descKeyFor(const AppState& st, const std::filesystem::path& absFile) {
+    std::error_code ec;
+    const std::filesystem::path abs = std::filesystem::absolute(absFile, ec);
+    auto relTo = [&](const std::string& rootU8) -> std::string {
+        if (rootU8.empty()) return {};
+        const std::filesystem::path root(u8path(rootU8).wstring());
+        const std::filesystem::path r = abs.lexically_relative(std::filesystem::absolute(root, ec));
+        if (ec || r.empty()) return {};
+        return toSlashPath(r.u8string());
+    };
+    if (!st.descKeyRoot.empty()) {
+        const std::string s = relTo(st.descKeyRoot);
+        if (!s.empty() && s.rfind("..", 0) != 0) return s;   // 在索引根下：按索引根算键
+    }
+    const std::string fb = relTo(st.prefabRoot);
+    return fb.empty() ? toSlashPath(absFile.filename().u8string()) : fb;
+}
+
 // 目录列表的描述来源：PBIX 索引走轻量视图（只读 item 表的 rel_path/tab_descs，不物化整份索引），
 // 其余格式（schema v9 JSON）退回完整加载。这样目录刷新不会为了几十 KB 描述去解析整库。
 void buildDescByRel(AppState& st) {
     st.descByRelBuilt = true;
+    st.descKeyRoot.clear();       // 键的基准根随索引重设，避免沿用上一份索引的根
     if (st.indexPath.empty()) st.indexPath = resolveIndexPath(st.indexPath);
     if (!st.indexPath.empty() && pr::isBinaryIndex(u8path(st.indexPath))) {
         pr::BinaryIndex bi;
         std::string err;
         if (bi.open(u8path(st.indexPath), err)) {
+            st.descKeyRoot = bi.prefabRoot();
             for (size_t i = 0; i < bi.itemCount(); i++) {
                 const std::string rel = toSlashPath(std::string(bi.relPath(i)));
                 if (rel.empty()) continue;
@@ -734,6 +760,7 @@ void buildDescByRel(AppState& st) {
         logLine(st, "[警告] 读取 PBIX 索引失败，回退 JSON：" + err);
     }
     if (ensureIndex(st)) {
+        st.descKeyRoot = pr::strOr(pr::member(st.index, "prefab_root"), "");
         const ordered_json& items = pr::member(st.index, "items");
         if (items.is_array()) {
             for (const ordered_json& item : items) {
@@ -773,7 +800,7 @@ void refreshList(AppState& st) {
         r.relShow = rel;
         r.scoreText = "-";
         r.path = it->path().u8string();
-        const auto dit = st.descByRel.find(toSlashPath(rel));
+        const auto dit = st.descByRel.find(descKeyFor(st, it->path()));
         if (dit != st.descByRel.end()) r.desc = dit->second;
         st.results.push_back(std::move(r));
         if (++shown >= 3000) break;
@@ -1080,7 +1107,9 @@ void applyIndexDescsToRows(AppState& st) {
     if (st.resultMode != "directory" || st.results.empty()) return;
     if (!st.descByRelBuilt) buildDescByRel(st);
     for (ResultRow& r : st.results) {
-        const auto it = st.descByRel.find(toSlashPath(r.relPath));
+        const std::string key =
+            r.path.empty() ? toSlashPath(r.relPath) : descKeyFor(st, u8path(r.path));
+        const auto it = st.descByRel.find(key);
         r.desc = (it != st.descByRel.end()) ? it->second : std::string();
     }
 }
@@ -3277,6 +3306,15 @@ int main(int argc, char** argv) {
     if (!shotPath.empty()) {
         // 自出帧：跑若干帧后把后备缓冲读回并写成 PNG（不依赖外部截屏）
         refreshList(st);
+        // 探针：目录列表的前几行（含描述），供 headless 校验描述列是否取到
+        if (shotSearch.empty() && st.resultMode == "directory") {
+            std::printf("list mode=%s count=%d descKeyRoot=%s\n", st.resultMode.c_str(),
+                        static_cast<int>(st.results.size()), st.descKeyRoot.c_str());
+            for (int i = 0; i < static_cast<int>(st.results.size()) && i < 3; i++) {
+                std::printf("  [%d] %s | %s\n", i, st.results[i].relPath.c_str(),
+                            st.results[i].desc.c_str());
+            }
+        }
         if (!shotSearch.empty()) {
             std::snprintf(st.searchBuf, sizeof(st.searchBuf), "%s", shotSearch.c_str());
             runSearch(st);
