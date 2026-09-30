@@ -23,6 +23,7 @@
 
 #include <d3d11.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <windows.h>
 
 #include <algorithm>
@@ -1278,6 +1279,44 @@ void openDirNative(const std::string& dir) {
     ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
+// 弹出系统「选择文件夹」对话框（Vista+ 原生 IFileDialog）；取消或失败返回空串。
+// initial 非空时把浏览起点定位到该目录。COM 按调用成对初始化，未真正初始化时不反初始化。
+std::string pickFolderDialog(HWND owner, const std::string& initial) {
+    const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool needUninit = SUCCEEDED(hrInit);
+    std::string picked;
+    IFileDialog* dlg = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(&dlg)))) {
+        DWORD opts = 0;
+        if (SUCCEEDED(dlg->GetOptions(&opts))) {
+            dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+        }
+        if (!initial.empty()) {
+            IShellItem* start = nullptr;
+            const std::wstring w = u8path(initial).wstring();
+            if (SUCCEEDED(SHCreateItemFromParsingName(w.c_str(), nullptr, IID_PPV_ARGS(&start)))) {
+                dlg->SetFolder(start);
+                start->Release();
+            }
+        }
+        if (SUCCEEDED(dlg->Show(owner))) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dlg->GetResult(&item))) {
+                PWSTR pw = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &pw))) {
+                    picked = std::filesystem::path(std::wstring(pw)).u8string();
+                    CoTaskMemFree(pw);
+                }
+                item->Release();
+            }
+        }
+        dlg->Release();
+    }
+    if (needUninit) CoUninitialize();
+    return picked;
+}
+
 void openOutputDir() { openDirNative(outputDir()); }
 
 // ---------------- GUI 状态持久化 ----------------
@@ -2205,6 +2244,21 @@ void addDashedRect(ImDrawList* dl, const ImVec2& a, const ImVec2& b, ImU32 col, 
 }
 
 // ---------------- 主界面 ----------------
+// 「打开目录」：弹系统文件夹选择框，选中目录后载入其 prefab 到目录列表并重建索引。
+// 取消（返回空串）时什么都不做。
+void openDirPicked(AppState& st) {
+    const std::string dir = pickFolderDialog(g_hwnd, st.prefabRoot);
+    if (dir.empty()) return;
+    st.prefabRoot = dir;
+    std::snprintf(st.rootBuf, sizeof(st.rootBuf), "%s", dir.c_str());
+    // 换了根目录：旧索引的描述表按 rel_path 建立，对新根不再可信，先丢弃
+    st.descByRelBuilt = false;
+    st.descByRel.clear();
+    refreshList(st);          // 扫描新目录 → 目录列表
+    startRebuildIndex(st);    // 后台重建索引（完成后 pollRebuild 自动重载）
+    saveGuiState(st);
+}
+
 void drawUi(AppState& st, bool& wantQuit) {
     // DPI 变化（拖到另一块屏）时，面板宽度按比例跟随，保持视觉比例不突变
     static float lastUiScale = 0.0f;
@@ -2231,10 +2285,9 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::BeginChild("##leftcol", ImVec2(leftColW, colH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
-    // 顶部：路径 + 状态
-    ImGui::TextColored(ImColor(palette::kTextStrong), "Prefab 路径");
+    // 顶部一行：Prefab目录 [输入框] 「打开目录」（选择目录 → 载入列表 + 重建索引）
+    ImGui::TextColored(ImColor(palette::kTextStrong), "Prefab目录");
     ImGui::SameLine();
-    ImGui::TextColored(ImColor(palette::kTextFaint), "%s", st.status.c_str());
     ImGui::SetNextItemWidth(-160.0f);
     if (ImGui::InputText("##root", st.rootBuf, sizeof(st.rootBuf),
                          ImGuiInputTextFlags_EnterReturnsTrue)) {
@@ -2243,7 +2296,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         saveGuiState(st);   // 路径变化即落盘（对应原版 _on_path_var_changed → _save_gui_state）
     }
     ImGui::SameLine();
-    if (ImGui::Button("刷新目录", ImVec2(140, 0))) refreshList(st);
+    if (ImGui::Button("打开目录", ImVec2(140, 0))) openDirPicked(st);
 
     // 第二行：搜索（关键词回车即搜；先精灵名后文本，同原版分派）
     ImGui::SetNextItemWidth(320.0f);
