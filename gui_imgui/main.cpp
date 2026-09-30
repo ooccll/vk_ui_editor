@@ -2475,23 +2475,27 @@ constexpr float kFooterBaseH = 82.0f;      // 底部预留：选中节点信息�
 constexpr float kDynPanelBaseH = 160.0f;    // 动态 Widget 面板展开时的预留高度
 constexpr float kResultsMinBaseH = 60.0f;   // 结果列表最小高度
 
-// 目录列表的悬停提示：仍然是提示框，但锚点**固定在列表顶部的正上方**（左边缘与列表左缘对齐），
-// 不跟随鼠标、也不跟随悬停的是哪一行——跟随行/跟随鼠标的提示框会在列表里跳来跳去、还压在
-// 列表文字上，反而挡住要看的内容。用工具提示窗口绘制：ImGui 对 Tooltip 窗口尊重显式给的
-// SetNextWindowPos（不会再挪到鼠标处），且它不吃输入、始终最上层、不受列表子窗口裁剪。
-// 传入的是列表区域的**左上角**，提示框以「左下角对齐该点再上移一个间隙」摆放。
-void drawRowTip(const ImVec2& listTopLeft, const std::string& text) {
+// 目录列表的悬停提示：仍然是提示框，但锚点**固定在列表右上角**（框的右上角贴住列表右上角、
+// 顶边与列表顶对齐），不跟随鼠标、也不跟随悬停的是哪一行——跟随行/跟随鼠标的提示框会在
+// 列表里跳来跳去、还压在列表文字上，反而挡住要看的内容。用工具提示窗口绘制：ImGui 对 Tooltip
+// 窗口尊重显式给的 SetNextWindowPos（不会再挪到鼠标处），且它不吃输入、始终最上层、
+// 不受列表子窗口裁剪。传入列表区域的**右上角**与**宽度**：框宽上限取列表宽度，右对齐才落得准
+// （框比列表宽时会被工作区从左侧顶回去，右缘反而越过列表右缘、探到画布列上）。
+void drawRowTip(const ImVec2& listTopRight, float listWidth, const std::string& text) {
     if (text.empty()) return;
-    const float wrapW = 420.0f * g_uiScale;      // 单行最长宽度，避免超长描述铺满整屏
     const ImGuiStyle& style = ImGui::GetStyle();
+    // 单行最长宽度：整体上限 420，且不超过列表可用宽度
+    const float wrapW = std::min(420.0f * g_uiScale,
+                                 std::max(160.0f * g_uiScale,
+                                          listWidth - style.WindowPadding.x * 2.0f));
     const ImVec2 textSize = ImGui::CalcTextSize(text.c_str(), nullptr, false, wrapW);
     const ImVec2 winSize(textSize.x + style.WindowPadding.x * 2.0f,
                          textSize.y + style.WindowPadding.y * 2.0f);
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float margin = 8.0f * g_uiScale;
-    // 摆到列表上方：整框落在列表顶边之外，一行列表文字都不挡
-    ImVec2 pos(listTopLeft.x, listTopLeft.y - winSize.y - margin * 0.5f);
-    // 夹进工作区：上方位置不够时才会压到列表顶边（提示不可交互，压住画布无妨，但别跑到屏幕外）
+    // 右上角对齐：框从列表右缘向左展开，顶边与列表顶平齐
+    ImVec2 pos(listTopRight.x - winSize.x, listTopRight.y);
+    // 保险起见仍夹进工作区（提示不可交互，压住画布无妨，但别跑到屏幕外）
     pos.x = std::min(pos.x, vp->WorkPos.x + vp->WorkSize.x - winSize.x - margin);
     pos.y = std::min(pos.y, vp->WorkPos.y + vp->WorkSize.y - winSize.y - margin);
     pos.x = std::max(pos.x, vp->WorkPos.x + margin);
@@ -2682,13 +2686,11 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列头 预制/描述）
     // 各面板都不画外框（用户要求）：区域靠底色与 6px 分隔条区分，表/树内部线条保留
-    // 目录列表的悬停提示：仍是提示框，但位置**固定在列表顶部上方**（见 drawRowTip），
-    // 不跟随鼠标、也不跟随悬停行——不会被列表滚动/列宽变化牵动，也不会挡住列表文字。
+    // 目录列表的悬停提示：仍是提示框，但位置**固定在列表右上角、顶边与列表顶对齐**（见 drawRowTip），
+    // 不跟随鼠标、也不跟随悬停行——不会被列表滚动/列宽变化牵动，也不会在列表里跳来跳去。
     std::string rowTip;
     bool showRowTip = false;
     ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_None);
-    // 提示框的固定锚点：列表区域左上角（框画在它的正上方）
-    const ImVec2 listTopLeft = ImGui::GetWindowPos();
     if (ImGui::IsWindowFocused()) st.focusPanel = 1;
     ImGui::TextColored(ImColor(palette::kTextDim), "%s",
                        st.resultInfo.empty() ? "结果列表" : st.resultInfo.c_str());
@@ -2737,7 +2739,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                 ImGui::EndPopup();
             }
             // 悬停提示：完整相对路径（含 reasons）+ 换行 + 描述（列表里只显示文件名，目录名靠这里看）。
-            // 这里只收集文本，提示框的落点固定在列表顶部上方（见 drawRowTip），与是哪一行无关。
+            // 这里只收集文本，提示框的落点固定在列表右上角（见 drawRowTip），与是哪一行无关。
             if (ImGui::IsItemHovered()) {
                 std::string tip = r.relShow;
                 if (!r.desc.empty()) {
@@ -2802,11 +2804,14 @@ void drawUi(AppState& st, bool& wantQuit) {
         dynamicContextMenu(st);   // 动态 Widget 右键菜单
     }
     ImGui::EndChild();
-    // 提示框在列表外绘制：工具提示窗口不受子窗口裁剪，位置也不会被表/子窗口改写。
-    // 锚点用列表左上角，框整体落在列表顶边上方（位置与鼠标、与悬停行都无关）。
-    if (showRowTip) drawRowTip(listTopLeft, rowTip);
-
+    const ImVec2 listMin = ImGui::GetItemRectMin();
+    // 列表列｜画布列之间的分隔条：它的左缘就是列表的视觉右边界。子窗口自身的 item 矩形不含
+    // 右侧滚动条，右缘会少算一截（实测少 13px，提示框会缩在列表里），所以用分隔条来定位。
     splitterBar("##splitL", &st.leftW, 160.0f, 700.0f, availH, +1.0f);
+    const float listRightX = ImGui::GetItemRectMin().x;
+    // 提示框在列表外绘制：工具提示窗口不受子窗口裁剪，位置也不会被表/子窗口改写。
+    // 框的右上角贴住列表右上角、顶边与列表顶对齐，与鼠标、与悬停的是哪一行都无关。
+    if (showRowTip) drawRowTip(ImVec2(listRightX, listMin.y), listRightX - listMin.x, rowTip);
 
     // 中：画布 + 工具条（宽度 0 = 吃满左列剩余宽度；st.rightW 已在左列宽度里扣除）
     // 同左列：本列是固定高度的容器，内容（工具条 + 吃满的画布）不需要滚动。不给这两个标志时，
