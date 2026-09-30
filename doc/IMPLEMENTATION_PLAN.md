@@ -567,11 +567,11 @@ python tests/engine_baseline.py ^
 
 - 工具条补齐预览选项（对应原版 `chk_*` 与 `_current_render_options`）：`显示文字`
   (`showText`)、`显示背景图` (`showBackground`)、`渲染精灵` (`sprites`)、`Lua 动态Widget`
-  (`lua`+注入)、`动态控件填充/边框` (`dynamicOverlay`)、`Cocos PNG 对照`
+  (`lua`+注入)、`动态控件填充/边框` (`dynamicOverlay`)、`Cocos 导出器口径`
   (`PipelineOptions.cocosCanvas`)、`选中即渲染`。任一改变**立即重渲染**。
 - 两处有意的默认值差异（已在 README 列表说明）：「显示背景图」本版默认**关**（与内核
   `RenderOptions::showBackground` 默认一致，避免预览与 CLI 对拍口径漂移；原版默认开）；
-  「Cocos PNG 对照」本版默认**开**（与 CLI `render` 的 `cocosCanvas=true` 一致；原版默认关）。
+  「Cocos 导出器口径」本版默认**开**（与 CLI `render` 的 `cocosCanvas=true` 一致；原版默认关）。
 - 内核未移植、故无法暴露：`wireframe` / `names` / `auto_zoom_small_widgets`
   （`slice_exporter` 对 `wireframe`/`names` 显式报「未移植」，不静默降级）。
 - 新增脚本化验证入口：`--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay`
@@ -699,8 +699,8 @@ python tests/engine_baseline.py ^
 - 回归：哨兵 md5 未变；`slice_skeleton_parity` / `search_parity` / `slice_export_parity` /
   `fontinfo_parity` / `node_export_parity` / `gui_kwfilter_parity` / `gui_overlay_stats_parity`
   全部 0 失败。
-- 仍未做：`chk_auto_zoom_small_widgets`（小控件自动缩放，属预览视图行为，本版用「适配窗口」+
-  缩放滑杆替代）。
+- 仍未做：`chk_auto_zoom_small_widgets`（小控件自动缩放，属预览视图行为，本版用 Ctrl+滚轮 +
+  加载时自动适配窗口替代）。
 
 ### 11.26 阶段 4：动态控件「打开」= 新开一个本工具实例（2026-09-29）
 

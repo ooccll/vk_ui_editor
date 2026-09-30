@@ -243,7 +243,7 @@ struct AppState {
     bool showBackground = false;// chk_show_background（显示背景图）
     bool sprites = true;        // chk_sprites（渲染精灵）
     bool dynamicOverlay = true; // !chk_hide_dynamic_border（动态控件填充/边框）
-    bool cocosCanvas = true;    // chk_cocos_canvas（Cocos PNG 对照）；本版默认与 CLI render 口径一致
+    bool cocosCanvas = true;    // chk_cocos_canvas（Cocos 导出器口径）；本版默认与 CLI render 口径一致
     // 仅预览用：按根节点包围盒居中（默认开）。关掉则回到参考实现的「锚点居中」口径，
     // 便于对照——根锚点不是 (0.5,0.5) 的 prefab 在关掉后会有一部分伸出画布被裁。
     bool centerByBounds = true;
@@ -2252,7 +2252,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::SameLine();
     optCheckbox("动态控件填充/边框", &st.dynamicOverlay);
     ImGui::SameLine();
-    optCheckbox("Cocos PNG 对照", &st.cocosCanvas);
+    optCheckbox("Cocos 导出器口径", &st.cocosCanvas);
     ImGui::SameLine();
     optCheckbox("包围盒居中", &st.centerByBounds);   // 预览专用，见 PipelineOptions::centerRootByBounds
     ImGui::SameLine();
