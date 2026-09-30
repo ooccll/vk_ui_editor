@@ -611,4 +611,21 @@ std::string AssetIndex::resolveTexturePath(const std::string& uuid) const {
     return "";
 }
 
+std::vector<std::string> AssetIndex::fontFiles() const {
+    std::vector<std::string> out;
+    for (const auto& kv : entries_) {
+        const Entry& e = kv.second;
+        if (e.isSprite || e.path.empty()) continue;
+        const std::string lower = toLower(e.path);
+        if (!endsWith(lower, ".ttf") && !endsWith(lower, ".otf") && !endsWith(lower, ".ttc")
+            && !endsWith(lower, ".otc")) {
+            continue;
+        }
+        out.push_back(lower);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
 } // namespace pr

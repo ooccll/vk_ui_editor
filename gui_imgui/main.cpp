@@ -12,6 +12,7 @@
 #include "asset_index.h"
 #include "cocos_clipboard.h"
 #include "dynamic_widgets.h"
+#include "font_names.h"
 #include "index_binary.h"
 #include "json_util.h"
 #include "pipeline.h"
@@ -1168,6 +1169,31 @@ void pollRebuild(AppState& st) {
 }
 
 // ---------------- 进程内渲染 ----------------
+// 后台预热字体显示名的完成数（后台线程写、界面每帧取走并记日志，避免跨线程碰界面状态）
+std::atomic<int> g_fontWarmQueried{0};
+
+// 启动预热：把该工程里所有字体的显示名在后台查好并落盘。字体名要起 PowerShell 查（约 220ms/个），
+// 落盘缓存只在「该字体首次被用到」时才建立，于是新环境/换工程时每开到一个用新字体的界面都要现等
+// 一次。这里在索引就绪后一次性补全，之后任何界面打开都直接命中缓存。
+// 每个工程只跑一次；线程持有 indexRef 保证索引在预热期间不被释放。
+void warmFontNamesInBackground(const std::shared_ptr<const pr::AssetIndex>& indexRef) {
+    if (indexRef == nullptr) return;
+    static std::mutex warmMutex;
+    static std::set<std::string> warmedProjects;
+    const pr::ProjectPaths& paths = indexRef->paths();
+    const std::string key = paths.projectRoot + "|" + paths.atlasRoot;
+    {
+        const std::lock_guard<std::mutex> lock(warmMutex);
+        if (!warmedProjects.insert(key).second) return;   // 这个工程已经预热过
+    }
+    std::vector<std::string> fonts = indexRef->fontFiles();
+    if (fonts.empty()) return;
+    std::thread([indexRef, fonts = std::move(fonts)] {
+        const size_t queried = pr::warmFontDisplayNames(fonts);
+        if (queried > 0) g_fontWarmQueried.fetch_add(static_cast<int>(queried));
+    }).detach();
+}
+
 bool renderPrefab(AppState& st, const std::string& abs) {
     if (abs.empty()) return false;
     const ULONGLONG t0 = GetTickCount64();
@@ -1224,6 +1250,7 @@ bool renderPrefab(AppState& st, const std::string& abs) {
 
     const std::shared_ptr<const pr::AssetIndex> indexRef = pr::AssetIndex::forPrefab(abs);
     const pr::AssetIndex& index = *indexRef;
+    warmFontNamesInBackground(indexRef);   // 索引就绪即开始后台补全字体名（每个工程一次）
     pr::AtlasCache atlas(index);
     pr::RenderOptions ro;
     ro.canvasWidth = 1600;
@@ -2579,6 +2606,13 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
 
     pollRebuild(st);
+    {
+        // 后台字体名预热完成情况（线程只累加计数，日志由界面线程写）
+        const int warmedFonts = g_fontWarmQueried.exchange(0);
+        if (warmedFonts > 0) {
+            logLine(st, "后台预热字体显示名：" + std::to_string(warmedFonts) + " 个（后续打开不再等待查询）");
+        }
+    }
     pollSliceExport(st);
 
     const float footerH = kFooterBaseH * g_uiScale;

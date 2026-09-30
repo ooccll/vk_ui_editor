@@ -66,6 +66,9 @@ public:
     // uuid → 贴图 .png 路径（对应 uuid_index.resolve_texture_path）
     std::string resolveTexturePath(const std::string& uuid) const;
 
+    // 索引收录的字体文件路径（ttf/otf/ttc/otc，去重、小写）。供启动时后台预热字体显示名用。
+    std::vector<std::string> fontFiles() const;
+
 private:
     struct Entry {
         bool isSprite = false;

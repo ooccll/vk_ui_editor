@@ -130,6 +130,11 @@ void persistName(const std::string& key, const CacheEntry& entry) {
 } // namespace
 
 FontDisplayNames resolveFontDisplayNames(const std::string& fontPath) {
+    return resolveFontDisplayNames(fontPath, nullptr);
+}
+
+FontDisplayNames resolveFontDisplayNames(const std::string& fontPath, bool* queried) {
+    if (queried != nullptr) *queried = false;
     FontDisplayNames result;
     if (fontPath.empty()) return result;
 
@@ -186,6 +191,7 @@ FontDisplayNames resolveFontDisplayNames(const std::string& fontPath) {
                                     + script + "\"";
     std::string raw;
     {
+        if (queried != nullptr) *queried = true;
         ProfScope _p("fontName.powershell");
         if (runCaptureCommand(commandLine, 8000, raw)) {
             std::string trimmed = raw;
@@ -225,6 +231,17 @@ FontDisplayNames resolveFontDisplayNames(const std::string& fontPath) {
         }
     }
     return result;
+}
+
+// 后台预热：只查「没查过」的字体。查询失败的（脚本不可用等）不落盘，下次进程仍会重试。
+size_t warmFontDisplayNames(const std::vector<std::string>& fontPaths) {
+    size_t queriedCount = 0;
+    for (const std::string& path : fontPaths) {
+        bool queried = false;
+        resolveFontDisplayNames(path, &queried);
+        if (queried) queriedCount++;
+    }
+    return queriedCount;
 }
 
 } // namespace pr

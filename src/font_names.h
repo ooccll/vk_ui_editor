@@ -21,4 +21,12 @@ struct FontDisplayNames {
 // 输出，故在代码页非 UTF-8 的环境下可能比参考实现**更正确**（拿到真实字体名）。
 FontDisplayNames resolveFontDisplayNames(const std::string& fontPath);
 
+// 同上；queried 非空时回填「这次是否真的起了 PowerShell 查询」（缓存命中则为 false）。
+FontDisplayNames resolveFontDisplayNames(const std::string& fontPath, bool* queried);
+
+// 预热一批字体的显示名：已缓存/已落盘的直接跳过，其余逐个查询并落盘。
+// 返回本次真正发起查询的个数。串行执行——每次查询都要起一个 PowerShell 进程，
+// 并发开多个只会互相抢资源；调用方通常把它放到后台线程里跑。
+size_t warmFontDisplayNames(const std::vector<std::string>& fontPaths);
+
 } // namespace pr
