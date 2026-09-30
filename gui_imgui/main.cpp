@@ -2509,21 +2509,19 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::BeginChild("##canvascol", ImVec2(0, availH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     // 预览选项（对应原版 chk_*；任一改变即重渲染，与原版勾选框即时生效一致）
-    // 除「Lua 动态Widget」外全部收进「显示」下拉，下拉紧挨动作按钮左侧；
-    // Lua 开关要联动注入动态子控件，单独留在整行最左。
+    // 全部收进「显示选项」下拉，下拉排在该行最左，其后是动作按钮。
     auto optCheckbox = [&](const char* label, bool* value) {
         if (ImGui::Checkbox(label, value) && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
     };
-    // 「Lua 动态Widget」一个开关同时管两件事：注入动态子控件 + 画它们的填充/边框
-    // （原独立的「动态控件填充/边框」已并入此开关，用户要求）
-    if (ImGui::Checkbox("Lua 动态Widget", &st.injectLua)) {
-        st.dynamicOverlay = st.injectLua;
-        if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
-    }
-    ImGui::SameLine();
-    // 预览文字固定为「显示」；宽度按字号算（文字 + 箭头 + 内边距），否则会退回 ImGui 默认的整宽
-    ImGui::SetNextItemWidth(ImGui::CalcTextSize("显示").x + ImGui::GetFrameHeight() * 1.6f);
-    if (ImGui::BeginCombo("##displayopts", "显示")) {
+    // 预览文字固定为「显示选项」；宽度按字号算（文字 + 箭头 + 内边距），否则会退回 ImGui 默认的整宽
+    ImGui::SetNextItemWidth(ImGui::CalcTextSize("显示选项").x + ImGui::GetFrameHeight() * 1.6f);
+    if (ImGui::BeginCombo("##displayopts", "显示选项")) {
+        // 「Lua 动态Widget」一个开关同时管两件事：注入动态子控件 + 画它们的填充/边框
+        // （原独立的「动态控件填充/边框」已并入此开关，用户要求）
+        if (ImGui::Checkbox("Lua 动态Widget", &st.injectLua)) {
+            st.dynamicOverlay = st.injectLua;
+            if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+        }
         bool showText = !st.noText;
         if (ImGui::Checkbox("显示文字", &showText)) {
             st.noText = !showText;
@@ -2547,8 +2545,8 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::EndCombo();
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("预览显示开关：显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 /\n"
-                          "内容包围盒居中 / 显示线框 / 显示节点名");
+        ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 显示文字 / 显示背景图 / 渲染精灵 /\n"
+                          "根节点坐标生效 / 内容包围盒居中 / 显示线框 / 显示节点名");
     ImGui::SameLine();
     if (ImGui::Button("生成切图PNG")) startSliceExport(st);
     if (sliceExportState().running.load()) {
