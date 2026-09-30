@@ -2004,11 +2004,29 @@ int scanSpriteAliasMeta(const fs::path& metaPath, const fs::path& scanRoot,
     return count;
 }
 
-fs::path projectRootFromPrefabRoot(const fs::path& prefabRoot) {
+// 从一个 prefab 目录向上回溯，找到规范的项目 Prefab 根（同时含 Public 与
+// PublicPanelSymbol 的那一层）。可选根允许是它的任意子目录，此时图集/别名等
+// 外部输入仍需按规范根定位；找不到则返回空（调用方按「无外部输入」处理）。
+fs::path canonicalPrefabRoot(const fs::path& prefabRoot) {
     std::error_code ec;
-    fs::path root = fs::absolute(prefabRoot, ec);
-    if (root.empty()) return {};
-    return root.parent_path().parent_path();
+    fs::path cur = fs::absolute(prefabRoot, ec);
+    while (!cur.empty()) {
+        if (fs::is_directory(cur / "Public", ec) && fs::is_directory(cur / "PublicPanelSymbol", ec)) {
+            return cur;
+        }
+        const fs::path parent = cur.parent_path();
+        if (parent == cur) break;
+        cur = parent;
+    }
+    return {};
+}
+
+// 工程根 = <project>/assets/Prefab 的祖父。按规范 Prefab 根（而非传入根）推断，
+// 这样选中 Prefab 的子目录时也能定位到正确的 assets / client。
+fs::path projectRootFromPrefabRoot(const fs::path& prefabRoot) {
+    const fs::path canon = canonicalPrefabRoot(prefabRoot);
+    if (canon.empty()) return {};
+    return canon.parent_path().parent_path();
 }
 
 std::vector<fs::path> spriteScanRoots(const fs::path& prefabRoot) {
@@ -2024,13 +2042,6 @@ std::vector<fs::path> spriteScanRoots(const fs::path& prefabRoot) {
         if (fs::is_directory(candidate, e2)) roots.push_back(fs::absolute(candidate, e2));
     }
     return roots;
-}
-
-bool isExpectedPrefabRoot(const fs::path& prefabRoot) {
-    std::error_code ec;
-    if (!fs::is_directory(prefabRoot, ec)) return false;
-    return fs::is_directory(prefabRoot / "Public", ec)
-           && fs::is_directory(prefabRoot / "PublicPanelSymbol", ec);
 }
 
 // 收集 prefab 根下全部 *.prefab，按原生路径排序（全量构建与增量构建共用同一口径）
@@ -2226,12 +2237,11 @@ bool buildSearchIndex(const fs::path& prefabRoot, const fs::path& outputPath,
         err = "Prefab root is not configured or does not exist.";
         return false;
     }
-    if (!isExpectedPrefabRoot(root)) {
-        err = "Prefab root does not look like a valid Prefab directory: " + root.u8string();
+    std::vector<fs::path> prefabFiles = collectPrefabFiles(root);
+    if (prefabFiles.empty()) {
+        err = "目录下没有 .prefab 文件: " + root.u8string();
         return false;
     }
-
-    std::vector<fs::path> prefabFiles = collectPrefabFiles(root);
 
     const auto tAlias0 = std::chrono::steady_clock::now();
     const auto spriteAliases = buildSpriteAliasesByUuid(root);
@@ -2334,10 +2344,6 @@ bool buildSearchIndexIncremental(const fs::path& prefabRoot, const fs::path& out
     const fs::path root = fs::absolute(prefabRoot, ec);
     if (root.empty() || !fs::is_directory(root, ec)) {
         err = "Prefab root is not configured or does not exist.";
-        return finish(false);
-    }
-    if (!isExpectedPrefabRoot(root)) {
-        err = "Prefab root does not look like a valid Prefab directory: " + root.u8string();
         return finish(false);
     }
 
