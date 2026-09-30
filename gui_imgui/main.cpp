@@ -215,6 +215,7 @@ struct AppState {
     float zoom = 1.0f;
     ImVec2 pan{0.0f, 0.0f};
     bool fitPending = false;
+    ImVec2 lastCanvasSize{0.0f, 0.0f};   // 上一帧画布尺寸；变化时按比例缩放预览
 
     // 节点树
     ordered_json skeleton = ordered_json();
@@ -2632,6 +2633,23 @@ void drawUi(AppState& st, bool& wantQuit) {
             st.dynHoverIdx = 0;
             st.lastHoverName.clear();
         }
+        // 画布尺寸变了（缩放窗口、拖动分隔条、DPI 变化）时让预览跟着等比缩放，
+        // 否则图会保持原来的像素大小、在放大后的窗口里显得越来越小（或反过来溢出）。
+        // 系数取「适配比例」的新旧之比：处于适配状态的图依旧正好适配；手动缩放过的也保持
+        // 同样的相对大小。不是每帧重算适配，所以不会把用户的缩放/平移覆盖掉。
+        if (st.hasImage && st.lastCanvasSize.x > 1.0f && st.lastCanvasSize.y > 1.0f &&
+            (st.lastCanvasSize.x != canvasSize.x || st.lastCanvasSize.y != canvasSize.y)) {
+            const float fitOld = std::min(st.lastCanvasSize.x / static_cast<float>(st.imgW),
+                                         st.lastCanvasSize.y / static_cast<float>(st.imgH));
+            const float fitNew = std::min(canvasSize.x / static_cast<float>(st.imgW),
+                                         canvasSize.y / static_cast<float>(st.imgH));
+            if (fitOld > 0.0f) {
+                const float k = fitNew / fitOld;
+                st.zoom = std::max(kMinZoom, std::min(kMaxZoom, st.zoom * k));
+                st.pan.x *= k;   // 平移同步等比，内容才不会偏离原来的相对位置
+                st.pan.y *= k;
+            }
+        }
         if (st.fitPending && st.hasImage) {
             const float s = std::min(canvasSize.x / static_cast<float>(st.imgW),
                                      canvasSize.y / static_cast<float>(st.imgH));
@@ -2639,6 +2657,7 @@ void drawUi(AppState& st, bool& wantQuit) {
             st.pan = ImVec2(0, 0);
             st.fitPending = false;
         }
+        st.lastCanvasSize = canvasSize;
         const ImVec2 imgOrg(canvasPos.x + canvasSize.x * 0.5f + st.pan.x - st.imgW * st.zoom * 0.5f,
                             canvasPos.y + canvasSize.y * 0.5f + st.pan.y - st.imgH * st.zoom * 0.5f);
         if (hovered && st.hasImage) {
