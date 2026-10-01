@@ -663,13 +663,18 @@ std::string composeSearchQuery(const AppState& st) {
 }
 
 // 对应 gui.py._result_type_priority（先看 prefab_kind/type，再看名字前缀）
-int resultTypePriority(const ordered_json& item) {
-    const std::string t = pr::asciiLower(pr::strOr(
-        pr::member(item, "prefab_kind"), pr::strOr(pr::member(item, "type"), "")));
-    const std::string n = pr::asciiLower(pr::strOr(pr::member(item, "name"), ""));
-    if (t == "panel" || n.rfind("panel", 0) == 0) return 0;
-    if (t.find("widget") != std::string::npos || n.rfind("widget", 0) == 0) return 1;
+// 对应 gui.py._result_type_priority：kind 命中 panel/widget，或名字以 panel/widget 开头
+int kindTypePriority(const std::string& kindLower, const std::string& nameLower) {
+    if (kindLower == "panel" || nameLower.rfind("panel", 0) == 0) return 0;
+    if (kindLower.find("widget") != std::string::npos || nameLower.rfind("widget", 0) == 0) return 1;
     return 2;
+}
+
+int resultTypePriority(const ordered_json& item) {
+    return kindTypePriority(pr::asciiLower(pr::strOr(
+                                pr::member(item, "prefab_kind"),
+                                pr::strOr(pr::member(item, "type"), ""))),
+                            pr::asciiLower(pr::strOr(pr::member(item, "name"), "")));
 }
 
 // 结果列表「预制」列只显示文件名（目录名靠悬停提示给）；rel 用 '/' 或 '\' 分隔都能取。
@@ -817,10 +822,19 @@ void refreshList(AppState& st) {
         r.path = it->path().u8string();
         const auto dit = st.descByRel.find(descKeyFor(st, it->path()));
         if (dit != st.descByRel.end()) r.desc = dit->second;
+        // 对应 gui.py._collect_directory_prefabs 的排序键 (type_priority, rel_path)：目录扫描没有
+        // 索引项，按文件名前缀判 kind——与索引里的 prefab_kind 等价（_detect_prefab_kind 只看
+        // basename 前缀）
+        r.typePriority = kindTypePriority(std::string(), pr::asciiLower(r.name));
         st.results.push_back(std::move(r));
     }
     std::stable_sort(st.results.begin(), st.results.end(),
-                     [](const ResultRow& a, const ResultRow& b) { return a.relPath < b.relPath; });
+                     [](const ResultRow& a, const ResultRow& b) {
+                         if (a.typePriority != b.typePriority) return a.typePriority < b.typePriority;
+                         // rel_path 统一成正斜杠再比（Python 索引里的 rel_path 用 '/'，Windows 的
+                         // '\' 在与其它字符比较时次序会不同）
+                         return toSlashPath(a.relPath) < toSlashPath(b.relPath);
+                     });
     char buf[160];
     std::snprintf(buf, sizeof(buf), "目录列表：%d 个 prefab", static_cast<int>(st.results.size()));
     st.resultInfo = buf;
