@@ -279,13 +279,41 @@ struct AppState {
     std::string status = "就绪";
 
     std::vector<std::string> log;
-    bool logScrollToEnd = false;   // 有新日志行时置位；绘制日志时据此滚到最新行
+    // 有新日志行时置为要连续请求贴底的帧数（绘制日志时递减；见日志绘制处为什么不止一帧）
+    int logScrollToEnd = 0;
+    // 日志面板的整块文本（只读多行输入框的缓冲；选中/复制由它提供，见日志绘制处）。
+    // 行有变动才重建（logLine 置脏），末尾多留一个 '\0' 作输入框的 null 终止符。
+    std::string logText;
+    bool logTextDirty = true;
 };
 
 void logLine(AppState& st, const std::string& s) {
     st.log.push_back(s);
     if (st.log.size() > 200) st.log.erase(st.log.begin(), st.log.begin() + 50);
-    st.logScrollToEnd = true;   // 只在真来了新行时才请求贴底（见日志绘制处）
+    st.logScrollToEnd = 2;   // 连请求两帧贴底（见日志绘制处的说明）
+    st.logTextDirty = true;
+}
+
+// 把日志行拼成整块文本：行间 '\n'，末尾 '\0'（输入框要求以 null 结尾；buf_size 取 size()）
+void buildLogText(AppState& st) {
+    std::string t;
+    for (size_t i = 0; i < st.log.size(); i++) {
+        if (i != 0) t.push_back('\n');
+        t += st.log[i];
+    }
+    t.push_back('\0');
+    st.logText.swap(t);
+    st.logTextDirty = false;
+}
+
+// 只读多行输入框用 std::string 当缓冲时，ImGui 变长会走这个回调扩容（本面板只读，实际用不到）
+int logTextResizeCb(ImGuiInputTextCallbackData* data) {
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        std::string* s = static_cast<std::string*>(data->UserData);
+        s->resize(data->BufSize);
+        data->Buf = s->data();
+    }
+    return 0;
 }
 
 void releaseTexture(AppState& st) {
@@ -1342,10 +1370,12 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     st.hoverIdx = 0;
     if (!keepSelPath.empty()) selectByPath(st, keepSelPath);
 
+    // 状态/日志行带上本次打开的 prefab **绝对路径**：日志里同名 prefab（不同目录）才分得清。
+    // 路径可能很长（中文路径 UTF-8 一字 3 字节），故用 std::string 拼而不用固定 buf。
     char buf[256];
-    std::snprintf(buf, sizeof(buf), "渲染 %dx%d，%llu ms，缺失精灵帧 %d", image.width, image.height,
+    std::snprintf(buf, sizeof(buf), "渲染 %dx%d，%llu ms，缺失精灵帧 %d：", image.width, image.height,
                   static_cast<unsigned long long>(GetTickCount64() - t0), stats.missingSpriteFrames);
-    st.status = buf;
+    st.status = std::string(buf) + abs;
     logLine(st, st.status);
     return true;
 }
@@ -3176,14 +3206,45 @@ void drawUi(AppState& st, bool& wantQuit) {
     // 一行高的空白。代价是选中/取消选中节点时下方日志区高度差一行。
     // 分隔线画在日志子窗口**外面**：它在父窗口里，不随日志滚动，始终钉在日志区顶端
     ImGui::Separator();
-    // 日志行放子窗口里：行数多时由它自己滚动，不会把上面的选中信息顶出视野
+    // 日志：整块交给**只读多行输入框**渲染——文字可鼠标拖选/双击选词、Ctrl+A 全选、Ctrl+C 复制
+    // （原来是每行一个 TextWrapped，只能看不能选）。随之而来的两点差异：
+    //   * 滚动归输入框自己的内层子窗口管，所以「滚到最新行」是用 SetNextWindowScroll 设在那一层上
+    //     （目标值允许超出，应用时会被夹到 ScrollMax；< 0 的轴不动），而且要连请求两帧（见下）。
+    //   * 输入框激活时会占住键盘（io.WantTextInput），此时全局快捷键（handleShortcuts 的 Ctrl+C /
+    //     上下键 / 界面缩放）让位给输入框，于是 Ctrl+C 走输入框自己的「复制选中」——正是要的效果；
+    //     点一下别处即恢复。只读输入框没有右键菜单，下面补了一个「复制全部日志」。
     ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_None);
-    for (const std::string& line : st.log) ImGui::TextWrapped("%s", line.c_str());
-    // 自动滚到最新行：只在来了新日志的那一帧贴底（要写在最后一行之后，SetScrollHereY 以它为锚）。
-    // 平时不动滚动位置，所以往上翻看历史不会被一直拽回来。
-    if (st.logScrollToEnd) {
-        ImGui::SetScrollHereY(1.0f);
-        st.logScrollToEnd = false;
+    if (st.logTextDirty) buildLogText(st);
+    // 来了新日志就贴底：平时不动滚动位置，往上翻看历史不会被一直拽回来。
+    // 连请求两帧再停：SetNextWindowScroll 设的是**下一帧** Begin 用的滚动目标，且那一刻可用的
+    // ScrollMax 还是**上一帧**量出来的内容高度——第一帧（或日志控件刚出现那帧）它还是 0，目标会被
+    // 夹成 0；第二帧 ScrollMax 已经含新内容，这才真贴到底。（原来 SetScrollHereY 也是延后一帧，
+    // 但它设在行尾、以行高登记的内容高度为准，所以一帧就够。）目标值用 1e9 而非 FLT_MAX：后者是
+    // 「无目标」的哨兵值，且 ImGui 取滚动值时会把 float 转成 int64，超大值会溢出。
+    if (st.logScrollToEnd > 0) {
+        ImGui::SetNextWindowScroll(ImVec2(-1.0f, 1e9f));
+        st.logScrollToEnd--;
+    }
+    // 内边距清零：文字落在 ##log 的内容原点（与逐行 TextWrapped 时的位置一致）；输入框自己铺的
+    // FrameBg 底色也透明掉，保持各面板「不画外框」的统一外观（内层子窗口的边框取 FrameBorderSize=0）
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    ImGui::InputTextMultiline("##logtext", st.logText.data(), st.logText.size(),
+                              ImVec2(0.0f, ImGui::GetContentRegionAvail().y),
+                              ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap,
+                              logTextResizeCb, &st.logText);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    // 只读输入框自带 Ctrl+A/Ctrl+C，但没有右键菜单：在日志区上右键补一个「复制全部日志」。
+    // 不能用 BeginPopupContextItem：鼠标悬停的是输入框的**内层子窗口**，外层 ##log 里的那个 item
+    // 不算 hovered，菜单永远弹不出来；IsWindowHovered(ChildWindows) 才把内层子窗口算进来。
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+        ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+        ImGui::OpenPopup("##logcopy");
+    }
+    if (ImGui::BeginPopup("##logcopy")) {
+        if (ImGui::MenuItem("复制全部日志")) ImGui::SetClipboardText(st.logText.c_str());
+        ImGui::EndPopup();
     }
     ImGui::EndChild();   // ##log
 

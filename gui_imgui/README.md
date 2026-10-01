@@ -208,6 +208,35 @@ gui_imgui\build\prefab_gui_imgui.exe --no-auto-index
   该分隔线画在日志子窗口**外面**（父窗口里），所以它**钉在日志区顶端不随日志滚动**——
   否则日志滚到底时它会一起滚出视野。日志滚动不会把上面的选中信息顶出视野。不设操作按钮——复制名称/导出节点 PNG 走节点右键菜单，
   生成 PNG/打开输出目录在画布工具条
+
+  **日志文字可选中复制**：整块日志交给一个**只读多行输入框**渲染（原来是逐行 `TextWrapped`，只能看不能选），
+  鼠标拖选 / 双击选词 / `Ctrl+A` 全选 / `Ctrl+C` 复制都由它提供（多行要选中才复制，与普通文本框一致）；
+  日志区上**右键**另有「复制全部日志」——只读输入框自带 Ctrl+A/Ctrl+C 但没有右键菜单，所以这个菜单是自己加的
+  （用 `IsWindowHovered(ChildWindows)` 判定，不能用 `BeginPopupContextItem`：鼠标其实悬停在输入框的**内层子窗口**上，
+  外层那个 item 不算 hovered）。两点随之而来的差异：
+
+  - 滚动归输入框**自己的内层子窗口**管，所以「自动滚到最新一行」改用 `SetNextWindowScroll` 设在那一层上，
+    并**连请求两帧**——第一帧那一刻它的 `ScrollMax` 还是 0（内层窗口刚出现/内容刚变高），目标会被夹成 0（见 `main.cpp` 注释）
+  - 输入框**激活时会占住键盘**（`io.WantTextInput`），此时全局快捷键（`handleShortcuts` 的 `Ctrl+C` / 上下键 / 界面缩放）
+    让位给输入框，`Ctrl+C` 于是走「复制选中」；点一下别处即恢复
+
+  日志区高度仍是 `kFooterBaseH` 里的固定预留（96 DPI 基准 82px，约 2～3 行），长日志行会折行，往上滚一点即可看全。
+
+- **打开 prefab 的那行日志带绝对路径**：渲染完成行现为
+  `渲染 <W>x<H>，<N> ms，缺失精灵帧 <M>：<prefab 绝对路径>`（同名 prefab 分处不同目录时才分得清）。
+  脚本化核对这两件事（出图后打印剪贴板，`--key`/`--click`/`--rclick` 见下方选项表）：
+
+  ```
+  :: 双击选词 + Ctrl+C（复制到的就是日志里的词；--shot-frames 8 让按键落在第二次点击那一帧）
+  gui_imgui\build\prefab_gui_imgui.exe --shot k.png --shot-frames 8 --ui-scale 1 ^
+      --click "400,1105;400,1105" --key ctrl+c --open <某.prefab>
+  :: → clipboard=prefab … status=渲染 1600x900，125 ms，缺失精灵帧 0：G:/HD/…/PanelBag.prefab
+
+  :: 右键「复制全部日志」（第 2 个点先只移动不点击：弹出菜单要一帧才量好尺寸）
+  gui_imgui\build\prefab_gui_imgui.exe --shot k.png --shot-frames 10 --ui-scale 1 ^
+      --rclick "400,1105;hover:470,1103;click:470,1103" --open <某.prefab>
+  :: → 系统剪贴板 = 整个日志（含上面那行绝对路径）
+  ```
 - 工具条（单行，从左到右）：**「显示选项」下拉框 /「生成切图PNG」/「生成PNG」/
   「打开输出目录」**（Ctrl+滚轮缩放，新图加载时自动适配窗口）。预览选项全部收进「显示选项」
   下拉：**Lua 动态Widget / 显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 /
