@@ -1265,7 +1265,11 @@ bool renderPrefab(AppState& st, const std::string& abs) {
         inject.showConditional = true;
         pr::injectDynamicWidgetsRecursive(tree.root, tree, abs, inject);
         buildDynamicRows(st, pr::collectDynamicWidgetRecords(tree.root), abs);
-        buildDynamicGeometry(st, pr::collectDynamicWidgetGeometry(tree.root), po.canvasH);
+        // 传当前隐藏集合：宿主不可见时其动态控件不出几何，画布上的名称标签/悬停框/选中框/命中
+        // 随之一起消失（与底图渲染口径一致；左侧列表仍完整，对应 Python 的列表口径）
+        buildDynamicGeometry(st, pr::collectDynamicWidgetGeometry(tree.root, st.hiddenNodes,
+                                                                  st.forcedVisibleNodes),
+                             po.canvasH);
     } else {
         st.dynRows.clear();
         st.selDyn = -1;

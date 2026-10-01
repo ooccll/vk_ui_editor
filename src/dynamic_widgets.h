@@ -2,6 +2,8 @@
 // dynamic_widgets.h — Lua 动态子控件注入与元数据（对应 core._inject_dynamic_widgets 等）
 #include "prefab_tree.h"
 
+#include <set>
+
 namespace pr {
 
 struct InjectOptions {
@@ -21,7 +23,12 @@ ordered_json collectDynamicWidgetRecords(Node* root);
 // 对应 core._collect_dynamic_widget_names
 std::vector<std::string> collectDynamicWidgetNames(Node* root);
 
-// 诊断/对拍用：动态子控件（含其子树根）的绝对包围盒
-ordered_json collectDynamicWidgetGeometry(Node* root);
+// 诊断/对拍用：动态子控件（含其子树根）的绝对包围盒。
+// hiddenNodes/forcedVisibleNodes 口径同 renderer.collect_dynamic_widget_screen_rects：
+// 宿主（含其祖先链）不可见时整棵子树不产出几何；注入子树内部不再套这两个集合，只看自身 active。
+// 不传时（CLI）等价于「都可见」，输出与旧版一致。
+ordered_json collectDynamicWidgetGeometry(Node* root,
+                                          const std::set<int>& hiddenNodes = {},
+                                          const std::set<int>& forcedVisibleNodes = {});
 
 } // namespace pr

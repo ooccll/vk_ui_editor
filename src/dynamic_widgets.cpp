@@ -290,27 +290,60 @@ std::vector<std::string> collectDynamicWidgetNames(Node* root) {
     return names;
 }
 
-ordered_json collectDynamicWidgetGeometry(Node* root) {
+namespace {
+
+// renderer._node_is_visible：hidden 一票否决；forcedVisible 可覆盖 active=false
+bool nodeIsVisibleIdx(const Node& node, const std::set<int>& hiddenNodes,
+                      const std::set<int>& forcedVisibleNodes) {
+    if (!hiddenNodes.empty() && hiddenNodes.count(node.idx) > 0) return false;
+    if (!node.active && forcedVisibleNodes.count(node.idx) == 0) return false;
+    return true;
+}
+
+} // namespace
+
+ordered_json collectDynamicWidgetGeometry(Node* root, const std::set<int>& hiddenNodes,
+                                          const std::set<int>& forcedVisibleNodes) {
     ensureDynamicWidgetIds(root);
     ordered_json out = ordered_json::array();
-    iterateDynamicEntries(root, [&](Node* host, DynamicChild& dw) {
-        ordered_json o = ordered_json::object();
-        o["id"] = dw.id;
-        o["host_node_id"] = std::to_string(host->idx);
-        o["conditional"] = dw.conditional;
-        if (dw.node != nullptr) {
-            o["left"] = dw.node->absLeft;
-            o["bottom"] = dw.node->absBottom;
-            o["width"] = dw.node->absWidth;
-            o["height"] = dw.node->absHeight;
-        } else {
-            o["left"] = nullptr;
-            o["bottom"] = nullptr;
-            o["width"] = nullptr;
-            o["height"] = nullptr;
+    if (root == nullptr) return out;
+    // 对应 renderer.collect_dynamic_widget_screen_rects 的 walk(node, use_host_visibility)：
+    // 预览树节点（useHostVisibility=true）按 hidden/forced 判定，不可见则整棵子树直接跳过（祖先链
+    // 因此在递归中自然生效）；注入子树内部的节点不再套 hidden/forced，只看自身 active。
+    // 遍历顺序与旧版 iterateDynamicEntries 一致（先动态子树、后真实子节点），命中优先级不变。
+    struct Frame {
+        Node* node;
+        bool useHostVisibility;
+    };
+    std::vector<Frame> stack{{root, true}};
+    while (!stack.empty()) {
+        const Frame frame = stack.back();
+        stack.pop_back();
+        Node* node = frame.node;
+        if (frame.useHostVisibility) {
+            if (!nodeIsVisibleIdx(*node, hiddenNodes, forcedVisibleNodes)) continue;
+        } else if (!node->active) {
+            continue;
         }
-        out.push_back(std::move(o));
-    });
+        for (auto it = node->children.rbegin(); it != node->children.rend(); ++it) {
+            stack.push_back({*it, frame.useHostVisibility});
+        }
+        for (DynamicChild& dw : node->dynamicChildren) {
+            // 对应 walk 里 _node_is_visible(dw_node, set(), set())：注入子树根自身 active=false 不产出
+            if (dw.node != nullptr && dw.node->active) {
+                ordered_json o = ordered_json::object();
+                o["id"] = dw.id;
+                o["host_node_id"] = std::to_string(node->idx);
+                o["conditional"] = dw.conditional;
+                o["left"] = dw.node->absLeft;
+                o["bottom"] = dw.node->absBottom;
+                o["width"] = dw.node->absWidth;
+                o["height"] = dw.node->absHeight;
+                out.push_back(std::move(o));
+            }
+            if (dw.node != nullptr) stack.push_back({dw.node, false});
+        }
+    }
     return out;
 }
 
