@@ -37,6 +37,7 @@ public:
     PreviewInfo previewInfo() const;
     bool takePreviewImage(uint64_t& serial, pr::Image& image);
     void setPreviewTexture(ImTextureID texture);
+    std::string referenceLog() const;
     bool hasDrafts() const;
     std::string error;
     std::map<std::string, ImVec4> controlRects;
@@ -70,6 +71,7 @@ private:
         std::string pendingLabel;
         bool genericAsset = false;
         char currentText[1024] = "";
+        std::string logText = std::string(1, '\0');
         char search[256] = "";
     } picker_;
     std::map<std::string, Draft> drafts_;
@@ -103,6 +105,7 @@ private:
     void clearPreview();
     void selectPending(const ordered_json& value, const std::string& label);
     void closePicker(bool commit);
+    void setReferenceLog(const std::string& text);
     std::string referenceName(const ordered_json& value) const;
     void record(const std::string& key);
 };

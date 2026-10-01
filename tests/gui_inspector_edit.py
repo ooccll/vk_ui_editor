@@ -80,6 +80,16 @@ def text_edit(frame, target, value, enter=True):
     return actions
 
 
+def copy_text(frame, target):
+    return click(frame, target) + [
+        {"frame": frame + 2, "op": "key", "key": "ctrl+a", "down": True},
+        {"frame": frame + 3, "op": "key", "key": "ctrl+a", "down": False},
+        {"frame": frame + 4, "op": "key", "key": "ctrl", "down": True},
+        {"frame": frame + 5, "op": "key", "key": "c", "down": True},
+        {"frame": frame + 6, "op": "key", "key": "c", "down": False},
+        {"frame": frame + 7, "op": "key", "key": "ctrl", "down": False}]
+
+
 def run(exe, name, actions=(), inspect=1, scale=1, frames=24, source=None):
     source = source or PREFABS / "Working.prefab"
     source.write_text(json.dumps(fixture(), ensure_ascii=False, indent=2), encoding="utf-8")
@@ -205,17 +215,35 @@ def main():
     assert not font_ref["document"][2]["_isSystemFontUsed"]
 
     sprite_open = [{"frame": 2, "op": "scroll", "y": 3000}] + click(4, "12:/_spriteFrame") + click(100, "asset-choice:" + SPRITE_UUID)
-    pending_actions = sprite_open + click(104, "reference-current") + [
-        {"frame": 106, "op": "key", "key": "ctrl+a", "down": True},
-        {"frame": 107, "op": "key", "key": "ctrl+a", "down": False},
-        {"frame": 108, "op": "key", "key": "ctrl", "down": True},
-        {"frame": 109, "op": "key", "key": "c", "down": True},
-        {"frame": 110, "op": "key", "key": "c", "down": False},
-        {"frame": 111, "op": "key", "key": "ctrl", "down": False}]
+    pending_actions = sprite_open + copy_text(104, "reference-current")
     pending, before, after = run(args.exe, "sprite_pending", pending_actions, inspect=1, frames=120)
     assert pending["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID} and not pending["dirty"] and before == after
     assert pending["pickerPreview"]["active"] and pending["pickerPreview"]["width"] == 48
+    assert "reference-preview" in pending["controls"]
     assert "PreviewSprite" in pending["clipboard"]
+    assert "/" not in pending["clipboard"] and "\\" in pending["clipboard"]
+    controls = pending["controls"]
+    assert controls["reference-close"][2] < controls["reference-confirm"][0]
+    assert controls["reference-close"][1] == controls["reference-confirm"][1]
+    assert controls["reference-log"][3] <= controls["reference-close"][1]
+    assert controls["reference-log"][1] > controls["reference-search"][3]
+    expected_log = str(preview_png).replace("/", "\\") + "\n" + SPRITE_UUID
+    assert pending["referenceLog"] == expected_log
+    for scale in [1, 1.5, 2]:
+        log_actions = [{"frame": 2, "op": "scroll", "y": 9000}] + click(4, "12:/_spriteFrame") + [
+            {"frame": 100, "op": "hover", "target": "asset-choice:" + SPRITE_UUID},
+            {"frame": 102, "op": "hover", "target": "reference-current"}] + copy_text(104, "reference-log")
+        log, before, after = run(args.exe, f"sprite_hover_log_{scale}", log_actions, scale=scale, frames=120)
+        assert log["referenceLog"] == expected_log and log["clipboard"] == expected_log
+        assert log["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID}
+        assert not log["dirty"] and before == after
+        controls = log["controls"]
+        assert "reference-preview" in controls and log["pickerPreview"]["width"] == 48
+        assert controls["reference-search"][1] == controls["reference-clear"][1]
+        assert controls["reference-search"][2] < controls["reference-clear"][0]
+        assert controls["reference-close"][2] < controls["reference-confirm"][0]
+        assert controls["reference-close"][1] == controls["reference-confirm"][1]
+        assert controls["reference-log"][3] <= controls["reference-close"][1]
     confirmed, before, after = run(args.exe, "sprite_pending_confirm", sprite_open + click(104, "reference-confirm"), inspect=1, frames=120)
     assert confirmed["document"][12]["_spriteFrame"] == {"__uuid__": SPRITE_UUID} and confirmed["dirty"]
     closed, before, after = run(args.exe, "sprite_pending_close", sprite_open + click(104, "reference-close"), inspect=1, frames=120)

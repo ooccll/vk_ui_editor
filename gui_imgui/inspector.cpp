@@ -20,6 +20,10 @@ std::string lower(std::string s) {
     for (auto& c : s) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     return s;
 }
+std::string displayPath(std::string path) {
+    std::replace(path.begin(), path.end(), '/', '\\');
+    return path;
+}
 std::string assetType(const ordered_json& meta, const fs::path& file) {
     const auto importer = meta.contains("importer") && meta["importer"].is_string() ? meta["importer"].get<std::string>() : "";
     static const std::map<std::string, std::string> types = {{"sprite-frame", "cc.SpriteFrame"},
@@ -169,14 +173,22 @@ void Inspector::startPreview(const ordered_json& value, const std::string& label
         previewInfo_.error = ok ? "" : error;
         previewInfo_.width = ok ? previewImage_.width : 0;
         previewInfo_.height = ok ? previewImage_.height : 0;
+        ++previewInfo_.serial;   // 加载完成也要通知主线程上传图片，不能沿用加载中的版本号。
     });
 }
 void Inspector::selectPending(const ordered_json& value, const std::string& label) {
     picker_.pending = value;
-    picker_.pendingLabel = label;
-    std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", label.c_str());
-    startPreview(value, label);
+    picker_.pendingLabel = displayPath(label);
+    std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.pendingLabel.c_str());
+    startPreview(value, picker_.pendingLabel);
 }
+void Inspector::setReferenceLog(const std::string& text) {
+    const auto normalized = displayPath(text);
+    if (normalized == picker_.logText.c_str()) return;
+    picker_.logText = normalized;
+    picker_.logText.push_back('\0');
+}
+std::string Inspector::referenceLog() const { return picker_.logText.c_str(); }
 void Inspector::closePicker(bool commit) {
     if (commit) queue(picker_.id, picker_.path, picker_.pending);
     clearPreview();
@@ -280,7 +292,9 @@ bool Inspector::commitAll(EditDocument& document) {
 void Inspector::ensureCatalog() {
     const auto paths = pr::detectProjectPaths(prefabPath_);
     if (catalog_ && catalogProject_ == paths.projectRoot) return;
-    invalidateAssets();
+    // 初始化资源列表时，弹窗已经可能启动当前帧的预览；只停止旧的列表扫描。
+    if (catalog_) catalog_->canceled = true;
+    if (catalogWorker_.joinable()) catalogWorker_.join();
     catalogProject_ = paths.projectRoot;
     catalog_ = std::make_shared<AssetCatalog>();
     const auto catalog = catalog_;
@@ -333,18 +347,18 @@ std::string Inspector::referenceName(const ordered_json& v) const {
     const int id = refId(v);
     if (id >= 0 && document_->validObject(id)) {
         const auto& o = document_->doc.arr[id];
-        if (objectType(o) == "cc.Node") return nodePath(document_->doc.arr, id);
+        if (objectType(o) == "cc.Node") return displayPath(nodePath(document_->doc.arr, id));
         const int owner = nodeOfComponent(document_->doc.arr, id);
-        return objectType(o) + (owner >= 0 ? " (" + nodePath(document_->doc.arr, owner) + ")" : "");
+        return objectType(o) + (owner >= 0 ? " (" + displayPath(nodePath(document_->doc.arr, owner)) + ")" : "");
     }
     if (v.is_object() && v.contains("__uuid__") && v["__uuid__"].is_string()) {
         const auto uuid = v["__uuid__"].get<std::string>();
         if (catalog_ && catalog_->ready) {
             std::lock_guard<std::mutex> lock(catalog_->mutex);
-            for (const auto& c : catalog_->choices) if (c.uuid == uuid) return c.name;
+            for (const auto& c : catalog_->choices) if (c.uuid == uuid) return displayPath(c.name);
         }
         const auto index = pr::AssetIndex::forPrefab(prefabPath_);
-        if (const auto* frame = index->resolveSpriteFrame(uuid)) return frame->sprite;
+        if (const auto* frame = index->resolveSpriteFrame(uuid)) return displayPath(frame->sprite);
         const auto file = index->resolvePath(uuid);
         if (!file.empty()) return u8path(file).filename().u8string();
         if (uuid == "eca5d2f2-8ef6-41c2-bbe6-f9c79d09c432") return "builtin-sprite-material";
@@ -438,11 +452,12 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         if (ImGui::Button((display + "###reference").c_str(), ImVec2(-1, 0))) {
             picker_.requested = true; picker_.open = true; picker_.id = id; picker_.path = path;
             picker_.property = p; picker_.value = v; picker_.pending = v;
-            picker_.currentLabel = picker_.pendingLabel = display;
-            std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", display.c_str());
+            picker_.currentLabel = picker_.pendingLabel = displayPath(display);
+            std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.pendingLabel.c_str());
+            setReferenceLog(display);
             picker_.search[0] = '\0';
             picker_.genericAsset = v.is_object() && v.contains("__uuid__");
-            startPreview(v, display);
+            startPreview(v, picker_.pendingLabel);
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", display.c_str());
         record(fieldId(id, path));
@@ -557,34 +572,30 @@ void Inspector::referencePicker() {
         (picker_.value.is_object() && picker_.value.contains("__uuid__"));
     if (asset) ensureCatalog();
 
-    const float closeWidth = ImGui::CalcTextSize("×").x + ImGui::GetStyle().FramePadding.x * 2;
     ImGui::TextUnformatted(picker_.property.type == "cc.SpriteFrame" ? "当前 Sprite Frame" : "当前引用");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(std::max(100.0f, ImGui::GetContentRegionAvail().x - closeWidth - ImGui::GetStyle().ItemSpacing.x));
+    ImGui::SetNextItemWidth(-1);
     ImGui::InputText("##reference-current", picker_.currentText, sizeof(picker_.currentText), ImGuiInputTextFlags_ReadOnly);
     record("reference-current");
-    ImGui::SameLine();
-    bool closedByHeader = false;
-    if (ImGui::Button("×", ImVec2(closeWidth, 0))) { closePicker(false); ImGui::CloseCurrentPopup(); closedByHeader = true; }
-    record("reference-close");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("关闭并放弃本次选择");
-    if (closedByHeader) { ImGui::EndPopup(); return; }
 
     const float clearWidth = ImGui::CalcTextSize("清空").x + ImGui::GetStyle().FramePadding.x * 2;
     ImGui::SetNextItemWidth(std::max(100.0f, ImGui::GetContentRegionAvail().x - clearWidth - ImGui::GetStyle().ItemSpacing.x));
     ImGui::InputTextWithHint("##reference-search", "搜索", picker_.search, sizeof(picker_.search));
     record("reference-search");
     ImGui::SameLine();
-    if (ImGui::Button("清空", ImVec2(clearWidth, 0))) selectPending(nullptr, "None");
+    if (ImGui::Button("清空", ImVec2(clearWidth, 0))) { selectPending(nullptr, "None"); setReferenceLog("None"); }
     record("reference-clear");
     ImGui::Separator();
-    const auto query = lower(picker_.search);
-    const float footerHeight = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().WindowPadding.y;
+    const auto query = lower(displayPath(picker_.search));
+    const float logHeight = ImGui::GetTextLineHeight() * 4 + ImGui::GetStyle().FramePadding.y * 2;
+    const float footerHeight = logHeight + ImGui::GetTextLineHeightWithSpacing() + ImGui::GetFrameHeightWithSpacing() +
+                               ImGui::GetStyle().ItemSpacing.y * 3 + 2;
+    const float bodyHeight = std::max(1.0f, ImGui::GetContentRegionAvail().y - footerHeight);
     if (ImGui::BeginTable("##reference-body", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("##reference-list", ImGuiTableColumnFlags_WidthStretch, 0.48f);
         ImGui::TableSetupColumn("##reference-preview", ImGuiTableColumnFlags_WidthStretch, 0.52f);
         ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
-        ImGui::BeginChild("##choices", ImVec2(0, -footerHeight), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("##choices", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
         if (asset) {
             if (!catalog_->ready) ImGui::TextDisabled("正在读取资源...");
             else {
@@ -593,12 +604,14 @@ void Inspector::referencePicker() {
                 int matched = 0;
                 for (const auto& c : catalog_->choices) {
                     if (!assetMatches(picker_.property.type, c.type)) continue;
-                    if (!query.empty() && lower(c.name + " " + c.path + " " + c.uuid).find(query) == std::string::npos) continue;
+                    if (!query.empty() && lower(displayPath(c.name + " " + c.path + " " + c.uuid)).find(query) == std::string::npos) continue;
                     ++matched; ImGui::PushID(c.uuid.c_str());
                     const bool selected = picker_.pending.is_object() && picker_.pending.value("__uuid__", "") == c.uuid;
-                    if (ImGui::Selectable(c.name.c_str(), selected)) selectPending(ordered_json{{"__uuid__", c.uuid}}, c.name);
+                    const auto name = displayPath(c.name);
+                    if (ImGui::Selectable(name.c_str(), selected)) selectPending(ordered_json{{"__uuid__", c.uuid}}, name);
                     record("asset-choice:" + c.uuid);
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", c.path.c_str(), c.uuid.c_str());
+                    // 保留最近悬停的信息，鼠标移到日志区后仍能选中、复制。
+                    if (ImGui::IsItemHovered()) setReferenceLog(c.path + "\n" + c.uuid);
                     ImGui::PopID();
                 }
                 if (!matched) ImGui::TextDisabled("没有匹配的资源");
@@ -620,23 +633,24 @@ void Inspector::referencePicker() {
                     }
                     if (!ancestor) continue;
                 }
-                const auto display = referenceName(mkRef(int(i)));
+                const auto display = displayPath(referenceName(mkRef(int(i))));
                 if (!query.empty() && lower(display).find(query) == std::string::npos) continue;
                 ++matched; ImGui::PushID(int(i));
                 const bool selected = refId(picker_.pending) == int(i);
                 if (ImGui::Selectable(display.c_str(), selected)) selectPending(mkRef(int(i)), display);
                 record("node-choice:" + std::to_string(i));
+                if (ImGui::IsItemHovered()) setReferenceLog(display);
                 ImGui::PopID();
             }
             if (!matched) ImGui::TextDisabled("没有匹配的节点或组件");
         }
         ImGui::EndChild();
         ImGui::TableSetColumnIndex(1);
-        ImGui::BeginChild("##reference-preview", ImVec2(0, -footerHeight), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("##reference-preview", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
         const PreviewInfo preview = previewInfo();
         if (!preview.active) ImGui::TextDisabled("该引用没有图片预览");
         else if (preview.loading) ImGui::TextDisabled("正在读取预览…");
-        else if (!preview.error.empty()) ImGui::TextWrapped("预览失败：%s", preview.error.c_str());
+        else if (!preview.error.empty()) ImGui::TextWrapped("预览失败：%s", displayPath(preview.error).c_str());
         else if (previewTexture_ != 0 && preview.width > 0 && preview.height > 0) {
             const ImVec2 avail = ImGui::GetContentRegionAvail();
             const float fit = std::min(avail.x / static_cast<float>(preview.width),
@@ -656,8 +670,18 @@ void Inspector::referencePicker() {
         ImGui::EndTable();
     }
     ImGui::Separator();
+    ImGui::TextUnformatted("日志");
+    ImGui::InputTextMultiline("##reference-log", picker_.logText.data(), picker_.logText.size(),
+        ImVec2(ImGui::GetContentRegionAvail().x, logHeight),
+        ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
+    record("reference-log");
     const float confirmWidth = ImGui::CalcTextSize("确定").x + ImGui::GetStyle().FramePadding.x * 2;
-    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - confirmWidth);
+    const float closeWidth = ImGui::CalcTextSize("关闭").x + ImGui::GetStyle().FramePadding.x * 2;
+    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x -
+                         closeWidth - ImGui::GetStyle().ItemSpacing.x - confirmWidth);
+    if (ImGui::Button("关闭", ImVec2(closeWidth, 0))) { closePicker(false); ImGui::CloseCurrentPopup(); }
+    record("reference-close");
+    ImGui::SameLine();
     if (ImGui::Button("确定", ImVec2(confirmWidth, 0))) { closePicker(true); ImGui::CloseCurrentPopup(); }
     record("reference-confirm");
     ImGui::EndPopup();

@@ -3589,7 +3589,7 @@ void applyInspectorTestAction(AppState& st, const ordered_json& action) {
         else if (key == "ctrl") ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down);
         else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
         else ImGui::GetIO().AddKeyEvent(key == "escape" ? ImGuiKey_Escape : ImGuiKey_Enter, down);
-    } else if (op == "click" || op == "release") {
+    } else if (op == "click" || op == "release" || op == "hover") {
         const auto target = action.value("target", "");
         ImVec4 rect{}; bool found = false;
         const auto a = st.testControls.find(target), b = st.inspectorUi.controlRects.find(target);
@@ -3597,7 +3597,7 @@ void applyInspectorTestAction(AppState& st, const ordered_json& action) {
         else if (b != st.inspectorUi.controlRects.end()) { rect = b->second; found = true; }
         if (found) {
             ImGui::GetIO().AddMousePosEvent((rect.x + rect.z) / 2, (rect.y + rect.w) / 2);
-            ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, op == "click");
+            if (op != "hover") ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, op == "click");
         } else error = "test control not found: " + target;
     } else error = "unknown test operation";
     details["op"] = op; details["error"] = error;
@@ -3621,6 +3621,7 @@ void writeInspectorTestReport(const AppState& st, const std::string& path, bool 
     report["pickerPreview"] = {{"active", preview.active}, {"loading", preview.loading},
         {"label", preview.label}, {"error", preview.error}, {"width", preview.width},
         {"height", preview.height}, {"serial", preview.serial}};
+    report["referenceLog"] = st.inspectorUi.referenceLog();
     report["clipboard"] = ImGui::GetClipboardText() == nullptr ? "" : ImGui::GetClipboardText();
     std::string err;
     if (!writeFileBin(u8path(path), report.dump(2), err)) std::fprintf(stderr, "report: %s\n", err.c_str());
