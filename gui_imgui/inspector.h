@@ -2,6 +2,7 @@
 #include "prefab_edit.h"
 #include "imgui.h"
 #include "raster_image.h"
+#include "font_preview.h"
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -13,9 +14,11 @@ namespace inspector {
 struct AssetChoice { std::string uuid, name, path, type, source, searchText; };
 struct AssetCatalog {
     std::mutex mutex;
+    std::condition_variable loaded;
     std::atomic<bool> ready{false};
     std::atomic<bool> canceled{false};
     std::vector<AssetChoice> choices;
+    std::map<std::string, std::string> fontFamilies;
     std::string error;
 };
 
@@ -29,6 +32,8 @@ public:
         std::string error;
         int width = 0;
         int height = 0;
+        bool fontPreview = false;
+        FontPreviewMetadata font;
     };
     ~Inspector();
     void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale);
@@ -86,6 +91,14 @@ private:
         bool scrollTop = false;
         float thumbnailSize = 96;
         int previewMode = 0;
+        int fontFilter = 0, samplePreset = -1;
+        bool sampleEdited = false, lightBackground = false;
+        float sampleSize = 32;
+        int sampleWidth = 512, sampleHeight = 220;
+        float sampleScale = 1;
+        uint64_t sampleSerial = 0;
+        std::string originalSample;
+        char sample[1024] = "";
         char currentText[1024] = "";
         char pendingText[1024] = "";
         std::string logText = std::string(1, '\0');
@@ -95,6 +108,7 @@ private:
     std::vector<Action> actions_;
     std::shared_ptr<AssetCatalog> catalog_;
     std::thread catalogWorker_;
+    std::thread fontNameWorker_;
     struct ThumbnailInfo {
         bool loading = true;
         std::string error;
@@ -106,6 +120,8 @@ private:
     std::condition_variable imageWake_;
     bool imageStopped_ = false;
     bool previewRequested_ = false;
+    bool previewIsFont_ = false;
+    FontPreviewSettings previewFontSettings_;
     std::string previewUuid_, thumbnailInFlight_;
     std::deque<std::string> thumbnailQueue_;
     std::map<std::string, Thumbnail> thumbnails_;
@@ -133,8 +149,14 @@ private:
     void queue(int id, const std::string& path, const ordered_json& value);
     void referencePicker();
     void spritePicker();
+    void fontPicker();
+    void pickerLabels();
+    bool pickerSearch(const char* hint);
+    void pickerDetails();
+    void pickerFooter(bool confirm, bool cancel);
     void legacyReferencePicker();
     void ensureCatalog();
+    void ensureFontNames();
     void startPreview(const ordered_json& value, const std::string& label);
     void clearPreview();
     void ensureImageWorker();

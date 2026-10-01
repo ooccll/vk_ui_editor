@@ -1,5 +1,9 @@
 #include "inspector.h"
 #include "asset_index.h"
+#include "glyph_raster.h"
+#include "font_names.h"
+#include "font_tables.h"
+#include "html_parser.h"
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -40,7 +44,7 @@ std::string assetType(const ordered_json& meta, const fs::path& file) {
     auto it = types.find(importer);
     if (it != types.end()) return it->second;
     const auto ext = lower(file.extension().u8string());
-    if (ext == ".ttf" || ext == ".otf" || ext == ".ttc") return "cc.TTFFont";
+    if (ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".otc") return "cc.TTFFont";
     if (ext == ".fnt") return "cc.BitmapFont";
     if (ext == ".mtl" || ext == ".material") return "cc.Material";
     if (ext == ".anim") return "cc.AnimationClip";
@@ -57,6 +61,24 @@ std::string assetType(const ordered_json& meta, const fs::path& file) {
 bool assetMatches(const std::string& expected, const std::string& actual) {
     return expected.empty() || expected == "Object" || expected == "cc.Asset" || isAssignable(actual, expected) ||
         (expected == "cc.Font" && (actual == "cc.TTFFont" || actual == "cc.BitmapFont"));
+}
+bool fontType(const std::string& type) {
+    return type == "cc.Font" || type == "cc.TTFFont" || type == "cc.BitmapFont";
+}
+std::string fontSample(const ordered_json& object) {
+    const auto value = object.value("_string", object.value("_N$string", ordered_json()));
+    std::string text = value.is_string() ? value.get<std::string>() : "";
+    if (objectType(object) == "cc.RichText") {
+        struct PlainText : pr::HtmlHandler {
+            std::string text;
+            void handleData(const std::string& value) override { text += value; }
+            void handleStartTag(const std::string& tag, const pr::HtmlAttrs&) override { if (tag == "br") text += '\n'; }
+            void handleEndTag(const std::string&) override {}
+        } plain;
+        pr::parseHtml(text, plain);
+        text = plain.text;
+    }
+    return text;
 }
 int resizeBuffer(ImGuiInputTextCallbackData* data) {
     if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
@@ -156,12 +178,28 @@ bool viewButton(const char* id, bool active, bool grid) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", grid ? "缩略图网格" : "资源列表");
     return pressed;
 }
+bool copyButton(const char* id, const char* tooltip) {
+    const float size = ImGui::GetFrameHeight();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(size, size));
+    auto* draw = ImGui::GetWindowDrawList();
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    draw->AddRectFilled(p, ImVec2(p.x + size, p.y + size), ImGui::GetColorU32(ImGui::IsItemHovered() ? ImGuiCol_ButtonHovered : ImGuiCol_Button), 2);
+    draw->AddRect(ImVec2(p.x + size * 0.26f, p.y + size * 0.20f), ImVec2(p.x + size * 0.68f, p.y + size * 0.66f), color);
+    draw->AddRect(ImVec2(p.x + size * 0.36f, p.y + size * 0.34f), ImVec2(p.x + size * 0.78f, p.y + size * 0.80f), color);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
+    return pressed;
+}
 } // namespace
 
 Inspector::~Inspector() { invalidateAssets(); }
 void Inspector::invalidateAssets() {
-    if (catalog_) catalog_->canceled = true;
+    if (catalog_) {
+        { std::lock_guard<std::mutex> lock(catalog_->mutex); catalog_->canceled = true; }
+        catalog_->loaded.notify_all();
+    }
     if (catalogWorker_.joinable()) catalogWorker_.join();
+    if (fontNameWorker_.joinable()) fontNameWorker_.join();
     catalog_.reset(); catalogProject_.clear();
     {
         std::lock_guard<std::mutex> lock(previewMutex_);
@@ -203,6 +241,8 @@ void Inspector::clearPreview() {
     previewInfo_.loading = false;
     previewInfo_.label.clear();
     previewInfo_.error.clear();
+    previewInfo_.fontPreview = false;
+    previewInfo_.font = FontPreviewMetadata{};
     previewInfo_.width = previewInfo_.height = 0;
     previewImage_ = pr::Image();
 }
@@ -211,17 +251,24 @@ void Inspector::startPreview(const ordered_json& value, const std::string& label
     const bool spriteFrame = value.is_object() && value.contains("__uuid__") &&
                              value["__uuid__"].is_string() &&
                              picker_.property.type == "cc.SpriteFrame";
+    const bool font = fontType(picker_.property.type) && value.is_object() && value.contains("__uuid__") && value["__uuid__"].is_string();
     {
         std::lock_guard<std::mutex> lock(previewMutex_);
-        previewInfo_.active = spriteFrame;
+        previewInfo_.active = spriteFrame || font;
         previewInfo_.label = label;
-        previewInfo_.loading = spriteFrame;
+        previewInfo_.loading = spriteFrame || font;
         previewInfo_.error.clear();
-        previewUuid_ = spriteFrame ? value["__uuid__"].get<std::string>() : "";
-        previewRequested_ = spriteFrame;
+        previewUuid_ = spriteFrame || font ? value["__uuid__"].get<std::string>() : "";
+        previewRequested_ = spriteFrame || font;
+        previewIsFont_ = font;
+        previewInfo_.fontPreview = font;
+        if (font) {
+            previewFontSettings_ = {picker_.sample, picker_.originalSample, !picker_.sampleEdited,
+                picker_.lightBackground, picker_.sampleSize, picker_.sampleScale, picker_.sampleWidth, picker_.sampleHeight};
+        }
         ++previewInfo_.serial;
     }
-    if (spriteFrame) { ensureImageWorker(); imageWake_.notify_one(); }
+    if (spriteFrame || font) { ensureImageWorker(); imageWake_.notify_one(); }
 }
 void Inspector::ensureImageWorker() {
     if (imageWorker_.joinable()) return;
@@ -229,9 +276,12 @@ void Inspector::ensureImageWorker() {
     imageWorker_ = std::thread([this, prefab] {
         std::string cachedPath;
         pr::Image atlas;
+        pr::GlyphEngine glyphs;
         for (;;) {
             std::string uuid;
             bool preview;
+            bool font = false;
+            FontPreviewSettings settings;
             uint64_t serial;
             {
                 std::unique_lock<std::mutex> lock(previewMutex_);
@@ -239,13 +289,20 @@ void Inspector::ensureImageWorker() {
                 if (imageStopped_) return;
                 preview = previewRequested_;
                 serial = previewInfo_.serial;
-                if (preview) { uuid = previewUuid_; previewRequested_ = false; }
+                if (preview) {
+                    uuid = previewUuid_; previewRequested_ = false;
+                    font = previewIsFont_; settings = previewFontSettings_;
+                }
                 else { uuid = thumbnailQueue_.front(); thumbnailQueue_.pop_front(); thumbnailInFlight_ = uuid; }
             }
             pr::Image image;
             std::string error;
             bool ok = false;
-            try { ok = loadSpritePreview(prefab, uuid, image, error, cachedPath, atlas); }
+            FontPreviewMetadata metadata;
+            try {
+                ok = font ? renderFontPreview(prefab, uuid, settings, glyphs, image, metadata, error) :
+                    loadSpritePreview(prefab, uuid, image, error, cachedPath, atlas);
+            }
             catch (const std::exception& e) { error = e.what(); }
             const int width = image.width, height = image.height;
             if (!preview && ok && std::max(width, height) > 256) {
@@ -261,6 +318,7 @@ void Inspector::ensureImageWorker() {
                 previewInfo_.error = ok ? "" : error;
                 previewInfo_.width = ok ? width : 0;
                 previewInfo_.height = ok ? height : 0;
+                previewInfo_.font = std::move(metadata);
                 ++previewInfo_.serial;
             } else {
                 thumbnailInFlight_.clear();
@@ -330,7 +388,9 @@ ordered_json Inspector::pickerState() const {
     std::lock_guard<std::mutex> lock(previewMutex_);
     return {{"open", picker_.open}, {"current", picker_.value}, {"pending", picker_.pending},
         {"grid", picker_.grid}, {"sameAtlas", picker_.sameAtlas}, {"thumbnailSize", picker_.thumbnailSize},
-        {"previewMode", picker_.previewMode}, {"search", picker_.search}, {"cachedThumbnails", thumbnails_.size()}};
+        {"previewMode", picker_.previewMode}, {"search", picker_.search}, {"cachedThumbnails", thumbnails_.size()},
+        {"fontFilter", picker_.fontFilter}, {"sample", picker_.sample}, {"samplePreset", picker_.samplePreset},
+        {"sampleSize", picker_.sampleSize}, {"lightBackground", picker_.lightBackground}};
 }
 void Inspector::selectPending(const ordered_json& value, const std::string& label) {
     const bool changed = picker_.pending != value;
@@ -526,8 +586,32 @@ void Inspector::ensureCatalog() {
             c.searchText = lower(displayPath(c.name + " " + c.path + " " + c.uuid));
         }
         } catch (const std::exception& e) { catalog->error = e.what(); }
-        { std::lock_guard<std::mutex> lock(catalog->mutex); catalog->choices = std::move(choices); }
-        catalog->ready = true;
+        { std::lock_guard<std::mutex> lock(catalog->mutex); catalog->choices = std::move(choices); catalog->ready = true; }
+        catalog->loaded.notify_all();
+    });
+}
+void Inspector::ensureFontNames() {
+    if (fontNameWorker_.joinable()) return;
+    const auto catalog = catalog_;
+    fontNameWorker_ = std::thread([catalog] {
+        {
+            std::unique_lock<std::mutex> lock(catalog->mutex);
+            catalog->loaded.wait(lock, [&] { return catalog->ready || catalog->canceled; });
+        }
+        if (catalog->canceled) return;
+        for (const auto& c : catalog->choices) {
+            if (catalog->canceled) return;
+            if (c.type != "cc.TTFFont") continue;
+            try {
+                if (!pr::loadFontTables(c.path)) continue;
+                const auto names = pr::resolveFontDisplayNames(c.path);
+                const auto family = names.localizedName.empty() ? names.englishName : names.localizedName;
+                if (!family.empty()) {
+                    std::lock_guard<std::mutex> lock(catalog->mutex);
+                    catalog->fontFamilies[c.uuid] = family;
+                }
+            } catch (const std::exception&) { /* Optional names fall back to the filename. */ }
+        }
     });
 }
 std::string Inspector::referenceName(const ordered_json& v) const {
@@ -650,6 +734,18 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             setReferenceLog(display);
             picker_.search[0] = '\0';
             picker_.genericAsset = v.is_object() && v.contains("__uuid__");
+            if (fontType(p.type)) {
+                const auto& owner = document_->doc.arr[id];
+                picker_.originalSample = fontSample(owner);
+                const auto size = owner.value("_fontSize", ordered_json(32));
+                picker_.sampleSize = size.is_number() ? std::clamp(size.get<float>(), 8.0f, 128.0f) : 32;
+                picker_.sampleEdited = picker_.lightBackground = false;
+                picker_.samplePreset = picker_.originalSample.empty() ? -1 : 0;
+                const std::string sample = picker_.originalSample.empty() ? "中文字体 AaBb 0123456789" : picker_.originalSample;
+                std::snprintf(picker_.sample, sizeof(picker_.sample), "%s", sample.c_str());
+                picker_.fontFilter = 0; picker_.sampleSerial = 0;
+                picker_.sampleScale = scale_;
+            }
             startPreview(v, picker_.pendingLabel);
         }
         if (fallbackTips && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", display.c_str());
@@ -975,7 +1071,307 @@ void Inspector::drawProperties(int id, int depth) {
 }
 void Inspector::referencePicker() {
     if (picker_.property.type == "cc.SpriteFrame") spritePicker();
+    else if (fontType(picker_.property.type)) fontPicker();
     else legacyReferencePicker();
+}
+void Inspector::pickerLabels() {
+    if (catalog_ && catalog_->ready && picker_.value.is_object()) {
+        for (const auto& c : catalog_->choices) if (c.uuid == picker_.value.value("__uuid__", "")) {
+            picker_.currentLabel = displayPath(c.name);
+            std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
+            break;
+        }
+    }
+    if (ImGui::BeginTable("##reference-labels", 2, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("当前引用"); ImGui::SameLine();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputText("##reference-current", picker_.currentText, sizeof(picker_.currentText), ImGuiInputTextFlags_ReadOnly);
+        record("reference-current");
+        ImGui::TableSetColumnIndex(1); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("待选引用"); ImGui::SameLine();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputText("##reference-pending", picker_.pendingText, sizeof(picker_.pendingText), ImGuiInputTextFlags_ReadOnly);
+        record("reference-pending");
+        ImGui::EndTable();
+    }
+}
+bool Inspector::pickerSearch(const char* hint) {
+    const float frame = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - frame - gap));
+    if (ImGui::InputTextWithHint("##reference-search", hint, picker_.search, sizeof(picker_.search))) {
+        picker_.scrollTop = true; picker_.scrollSelection = false;
+    }
+    const bool active = ImGui::IsItemActive();
+    record("reference-search"); ImGui::SameLine();
+    if (ImGui::Button("×", ImVec2(frame, frame))) {
+        picker_.search[0] = '\0'; picker_.scrollTop = true; picker_.scrollSelection = false;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("清除搜索");
+    record("reference-search-clear");
+    ImGui::Separator();
+    return active;
+}
+void Inspector::pickerDetails() {
+    ImGui::SetNextItemOpen(false, ImGuiCond_Appearing);
+    const bool details = ImGui::CollapsingHeader("资源详情");
+    record("reference-details");
+    if (!details) return;
+    const float frame = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
+    const std::string log = picker_.logText.c_str();
+    const size_t newline = log.find('\n');
+    std::string path = log.substr(0, newline), uuid = newline == std::string::npos ? "" : log.substr(newline + 1);
+    path.push_back('\0'); uuid.push_back('\0');
+    ImGui::BeginGroup();
+    ImGui::TextUnformatted("路径");
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - frame - gap));
+    ImGui::InputText("##reference-path", path.data(), path.size(), ImGuiInputTextFlags_ReadOnly);
+    record("reference-path"); ImGui::SameLine();
+    if (copyButton("##copy-path", "复制路径")) ImGui::SetClipboardText(path.c_str());
+    record("reference-copy-path");
+    ImGui::TextUnformatted("UUID");
+    ImGui::InputTextMultiline("##reference-uuid", uuid.data(), uuid.size(),
+        ImVec2(std::max(1.0f, ImGui::GetContentRegionAvail().x - frame - gap), ImGui::GetTextLineHeight() * 2 + ImGui::GetStyle().FramePadding.y * 2),
+        ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
+    record("reference-uuid"); ImGui::SameLine();
+    if (copyButton("##copy-uuid", "复制 UUID")) ImGui::SetClipboardText(uuid.c_str());
+    record("reference-copy-uuid");
+    ImGui::EndGroup(); record("reference-log");
+    if (copyButton("##reference-copy", "复制路径和 UUID")) ImGui::SetClipboardText(picker_.logText.c_str());
+    record("reference-copy");
+}
+void Inspector::pickerFooter(bool confirm, bool cancel) {
+    ImGui::Separator();
+    if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
+    record("reference-clear");
+    const float confirmWidth = ImGui::CalcTextSize("确定").x + ImGui::GetStyle().FramePadding.x * 2;
+    const float closeWidth = ImGui::CalcTextSize("取消").x + ImGui::GetStyle().FramePadding.x * 2;
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - closeWidth - ImGui::GetStyle().ItemSpacing.x - confirmWidth);
+    if (ImGui::Button("取消", ImVec2(closeWidth, 0))) cancel = true;
+    record("reference-close"); ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.36f, 0.69f, 1));
+    if (ImGui::Button("确定", ImVec2(confirmWidth, 0))) confirm = true;
+    record("reference-confirm"); ImGui::PopStyleColor();
+    if (cancel || confirm) { closePicker(confirm && !cancel); ImGui::CloseCurrentPopup(); }
+}
+void Inspector::fontPicker() {
+    if (picker_.requested) { ImGui::OpenPopup("选择字体引用"); picker_.requested = false; }
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const ImVec2 maximum(std::max(300.0f, display.x - 24 * scale_), std::max(300.0f, display.y - 24 * scale_));
+    ImGui::SetNextWindowSize(ImVec2(std::min(1040 * scale_, maximum.x), std::min(720 * scale_, maximum.y)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(680 * scale_, maximum.x), std::min(520 * scale_, maximum.y)), maximum);
+    bool windowOpen = true;
+    if (!ImGui::BeginPopupModal("选择字体引用", &windowOpen, ImGuiWindowFlags_NoSavedSettings)) {
+        if (picker_.open) closePicker(false);
+        return;
+    }
+    picker_.open = true;
+    ensureCatalog();
+    ensureFontNames();
+    pickerLabels();
+    const bool searchActive = pickerSearch("搜索字体名称、路径或 UUID");
+    bool confirm = false, cancel = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    const float gap = ImGui::GetStyle().ItemSpacing.x, frame = ImGui::GetFrameHeight();
+    const float bodyHeight = std::max(1.0f, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() - 10 * scale_);
+    std::vector<const AssetChoice*> matches;
+    int selectedIndex = -1;
+    const auto pendingUuid = picker_.pending.is_object() ? picker_.pending.value("__uuid__", "") : "";
+    if (ImGui::BeginTable("##reference-body", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable)) {
+        ImGui::TableSetupColumn("##fonts", ImGuiTableColumnFlags_WidthStretch, 0.52f);
+        ImGui::TableSetupColumn("##sample", ImGuiTableColumnFlags_WidthStretch, 0.48f);
+        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+        ImGui::BeginChild("##font-browser", ImVec2(0, bodyHeight));
+        const char* filters[] = {"全部", "矢量字体", "位图字体"};
+        for (int i = 0; i < 3; ++i) {
+            if (i) ImGui::SameLine();
+            const bool active = picker_.fontFilter == i;
+            ImGui::BeginDisabled((i == 1 && picker_.property.type == "cc.BitmapFont") || (i == 2 && picker_.property.type == "cc.TTFFont"));
+            if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            if (ImGui::Button(filters[i])) { picker_.fontFilter = i; picker_.scrollSelection = true; picker_.scrollTop = true; }
+            record("font-filter:" + std::to_string(i));
+            if (active) ImGui::PopStyleColor();
+            ImGui::EndDisabled();
+        }
+        if (catalog_->ready) {
+            const auto query = lower(displayPath(picker_.search));
+            for (const auto& c : catalog_->choices) {
+                if (!fontType(c.type) || !assetMatches(picker_.property.type, c.type)) continue;
+                if (picker_.fontFilter == 1 && c.type != "cc.TTFFont") continue;
+                if (picker_.fontFilter == 2 && c.type != "cc.BitmapFont") continue;
+                if (!query.empty() && c.searchText.find(query) == std::string::npos) continue;
+                if (c.uuid == pendingUuid) selectedIndex = int(matches.size());
+                matches.push_back(&c);
+            }
+        }
+        ImGui::TextDisabled("%d 项", int(matches.size()));
+        ImGui::BeginChild("##font-choices", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoNavInputs);
+        const ImVec2 pos = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+        controlRects["reference-choices"] = ImVec4(pos.x, pos.y, pos.x + size.x, pos.y + size.y);
+        if (picker_.scrollTop) { ImGui::SetScrollY(0); picker_.scrollTop = false; }
+        if (!catalog_->ready) ImGui::TextDisabled("正在读取字体...");
+        else if (!catalog_->error.empty()) ImGui::TextWrapped("%s", catalog_->error.c_str());
+        else if (matches.empty()) ImGui::TextDisabled("没有匹配的字体");
+        else {
+            const float rowHeight = ImGui::GetTextLineHeightWithSpacing() * 2 + 12 * scale_;
+            ImGuiListClipper clipper;
+            clipper.Begin(int(matches.size()), rowHeight + ImGui::GetStyle().ItemSpacing.y);
+            if (picker_.scrollSelection && selectedIndex >= 0) clipper.IncludeItemByIndex(selectedIndex);
+            while (clipper.Step()) for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                const auto& c = *matches[i];
+                const bool selected = c.uuid == pendingUuid;
+                const bool current = picker_.value.is_object() && picker_.value.value("__uuid__", "") == c.uuid;
+                const bool bitmap = c.type == "cc.BitmapFont";
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                const float width = ImGui::GetContentRegionAvail().x;
+                ImGui::PushID(c.uuid.c_str()); ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+                if (ImGui::Selectable("##font", selected, ImGuiSelectableFlags_NoAutoClosePopups | ImGuiSelectableFlags_AllowDoubleClick, ImVec2(width, rowHeight))) {
+                    selectPending(ordered_json{{"__uuid__", c.uuid}}, c.name);
+                    confirm = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                }
+                ImGui::PopItemFlag(); record("asset-choice:" + c.uuid);
+                if (selected && picker_.scrollSelection) {
+                    ImGui::SetScrollHereY(0.5f); picker_.scrollSelection = false;
+                    setReferenceLog(c.path + "\n" + c.uuid);
+                }
+                auto* draw = ImGui::GetWindowDrawList();
+                if (selected) draw->AddRectFilled(p, ImVec2(p.x + width, p.y + rowHeight), IM_COL32(39, 67, 104, 255));
+                const float padding = 6 * scale_, leading = 42 * scale_;
+                clippedText(draw, ImVec2(p.x + padding, p.y + padding), leading - padding, bitmap ? "123" : "Aa", ImGui::GetColorU32(ImGuiCol_TextDisabled));
+                const char* type = bitmap ? "位图字体" : "矢量字体";
+                const float typeWidth = ImGui::CalcTextSize(type).x;
+                clippedText(draw, ImVec2(p.x + width - typeWidth - padding, p.y + padding), typeWidth, type, ImGui::GetColorU32(ImGuiCol_TextDisabled));
+                const float mark = current ? ImGui::CalcTextSize("当前").x + padding : 0;
+                clippedText(draw, ImVec2(p.x + leading, p.y + padding), width - leading - typeWidth - padding * 3 - mark, c.name, ImGui::GetColorU32(ImGuiCol_Text));
+                if (current) draw->AddText(ImVec2(p.x + width - typeWidth - padding * 2 - mark, p.y + padding), IM_COL32(112, 171, 234, 255), "当前");
+                clippedText(draw, ImVec2(p.x + leading, p.y + padding + ImGui::GetTextLineHeightWithSpacing()), width - leading - padding,
+                            c.source, ImGui::GetColorU32(ImGuiCol_TextDisabled));
+                draw->AddLine(ImVec2(p.x, p.y + rowHeight), ImVec2(p.x + width, p.y + rowHeight), IM_COL32(59, 59, 65, 255));
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndChild(); ImGui::EndChild();
+
+        ImGui::TableSetColumnIndex(1);
+        ImGui::BeginChild("##font-sample", ImVec2(0, bodyHeight), ImGuiChildFlags_None, ImGuiWindowFlags_AlwaysVerticalScrollbar);
+        PreviewInfo preview = previewInfo();
+        if (preview.fontPreview && !preview.loading && !pendingUuid.empty()) {
+            std::string family;
+            {
+                std::lock_guard<std::mutex> lock(catalog_->mutex);
+                const auto found = catalog_->fontFamilies.find(pendingUuid);
+                if (found != catalog_->fontFamilies.end()) family = found->second;
+            }
+            if (!family.empty()) {
+                preview.font.family = family;
+                std::lock_guard<std::mutex> lock(previewMutex_);
+                if (previewInfo_.serial == preview.serial) previewInfo_.font.family = family;
+            }
+        }
+        if (!preview.loading && preview.fontPreview && preview.serial != picker_.sampleSerial) {
+            picker_.sampleSerial = preview.serial;
+            if (!picker_.sampleEdited && !preview.font.text.empty()) {
+                std::snprintf(picker_.sample, sizeof(picker_.sample), "%s", preview.font.text.c_str());
+                picker_.samplePreset = preview.font.preset;
+            }
+        }
+        ImGui::TextUnformatted("文字试样");
+        bool changed = false;
+        const char* presets[] = {"当前文本", "中文", "字母", "数字"};
+        const char* samples[] = {picker_.originalSample.c_str(), "中文字体测试", "AaBbCc XxYyZz", "0123456789+-"};
+        const float presetWidth = std::max(1.0f, (ImGui::GetContentRegionAvail().x - gap * 3) / 4);
+        for (int i = 0; i < 4; ++i) {
+            if (i) ImGui::SameLine();
+            ImGui::BeginDisabled(i == 0 && picker_.originalSample.empty());
+            const bool active = picker_.samplePreset == i;
+            if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            if (ImGui::Button(presets[i], ImVec2(presetWidth, 0))) {
+                std::snprintf(picker_.sample, sizeof(picker_.sample), "%s", samples[i]);
+                picker_.samplePreset = i; picker_.sampleEdited = changed = true;
+            }
+            record("font-preset:" + std::to_string(i));
+            if (active) ImGui::PopStyleColor();
+            ImGui::EndDisabled();
+        }
+        ImGui::TextUnformatted("预览文字");
+        if (ImGui::InputTextMultiline("##font-text", picker_.sample, sizeof(picker_.sample),
+            ImVec2(-1, ImGui::GetTextLineHeight() * 2 + ImGui::GetStyle().FramePadding.y * 2))) {
+            picker_.sampleEdited = changed = true; picker_.samplePreset = -1;
+        }
+        record("font-sample-text");
+        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("字号"); ImGui::SameLine();
+        ImGui::SetNextItemWidth(std::min(120 * scale_, ImGui::GetContentRegionAvail().x));
+        if (ImGui::InputFloat("##font-size", &picker_.sampleSize, 1, 8, "%.0f px")) {
+            if (!std::isfinite(picker_.sampleSize)) picker_.sampleSize = 32;
+            picker_.sampleSize = std::clamp(picker_.sampleSize, 8.0f, 128.0f);
+            changed = true;
+        }
+        record("font-sample-size");
+        controlRects["font-sample-size"].z -= (frame + ImGui::GetStyle().ItemInnerSpacing.x) * 2;
+        if (ImGui::GetContentRegionAvail().x > 120 * scale_) ImGui::SameLine();
+        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("背景"); ImGui::SameLine();
+        for (int i = 0; i < 2; ++i) {
+            if (i) ImGui::SameLine();
+            ImGui::PushID(i);
+            const ImVec4 color = i ? ImVec4(0.93f, 0.93f, 0.95f, 1) : ImVec4(0.09f, 0.09f, 0.11f, 1);
+            if (ImGui::ColorButton("##font-background", color, ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop, ImVec2(frame, frame))) {
+                picker_.lightBackground = i != 0; changed = true;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", i ? "浅色背景" : "深色背景");
+            if (picker_.lightBackground == (i != 0)) {
+                auto* draw = ImGui::GetWindowDrawList();
+                draw->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), IM_COL32(76, 142, 240, 255), 2, 0, 2 * scale_);
+            }
+            record("font-background:" + std::to_string(i)); ImGui::PopID();
+        }
+        const bool detailsOpen = ImGui::GetStateStorage()->GetBool(ImGui::GetID("资源详情"), false);
+        const float reserve = ImGui::GetTextLineHeightWithSpacing() * 6 +
+            (detailsOpen ? ImGui::GetTextLineHeightWithSpacing() * 6 + ImGui::GetFrameHeightWithSpacing() * 2 : 0);
+        const float canvas = std::max(64 * scale_, std::min(240 * scale_, ImGui::GetContentRegionAvail().y - reserve));
+        const ImVec4 background = picker_.lightBackground ? ImVec4(0.93f, 0.93f, 0.95f, 1) : ImVec4(0.09f, 0.09f, 0.11f, 1);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, background);
+        ImGui::BeginChild("##font-preview-canvas", ImVec2(0, canvas));
+        const ImVec2 viewport = ImGui::GetWindowSize(), padding = ImGui::GetStyle().WindowPadding;
+        // Reserve scrollbar width consistently while an async result changes the content height.
+        const int width = std::max(32, int(viewport.x - padding.x * 2 - ImGui::GetStyle().ScrollbarSize));
+        const int height = std::max(32, int(viewport.y - padding.y * 2));
+        if (picker_.sampleWidth != width || picker_.sampleHeight != height || picker_.sampleScale != scale_) {
+            picker_.sampleWidth = width; picker_.sampleHeight = height; picker_.sampleScale = scale_; changed = true;
+        }
+        if (!preview.active) ImGui::TextDisabled("未选择字体");
+        else if (preview.loading || changed) ImGui::TextDisabled("正在生成试样...");
+        else if (!preview.error.empty()) ImGui::TextWrapped("%s", preview.error.c_str());
+        else if (!preview.font.hasGlyphs) ImGui::TextDisabled(picker_.sample[0] ? "没有可预览的字形" : "预览文字为空");
+        else if (previewTexture_) { ImGui::Image(previewTexture_, ImVec2(float(preview.width), float(preview.height))); record("reference-preview"); }
+        ImGui::EndChild(); ImGui::PopStyleColor();
+        if (changed && picker_.pending.is_object()) startPreview(picker_.pending, picker_.pendingLabel);
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputText("##font-preview-name", picker_.pendingText, sizeof(picker_.pendingText), ImGuiInputTextFlags_ReadOnly);
+        const std::string fontLine = preview.font.nativeSize ? preview.font.type + " · 原生字号 " + std::to_string(preview.font.nativeSize) + " px" :
+            preview.font.family.empty() ? "" : preview.font.type + " · " + preview.font.family;
+        clippedText(ImGui::GetWindowDrawList(), ImGui::GetCursorScreenPos(), ImGui::GetContentRegionAvail().x, fontLine, ImGui::GetColorU32(ImGuiCol_TextDisabled));
+        ImGui::Dummy(ImVec2(0, ImGui::GetTextLineHeight()));
+        if (preview.font.glyphCount) ImGui::TextDisabled("包含 %zu 个字形", preview.font.glyphCount);
+        else ImGui::Dummy(ImVec2(0, ImGui::GetTextLineHeight()));
+        if (!preview.font.missing.empty()) {
+            ImGui::TextWrapped("缺少字形：%s", preview.font.missing.c_str()); record("font-missing-glyphs");
+        }
+        ImGui::Separator(); pickerDetails();
+        ImGui::EndChild(); ImGui::EndTable();
+    }
+    if (!matches.empty() && (!ImGui::IsAnyItemActive() || searchActive)) {
+        int step = 0;
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) step = -1;
+        else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) step = 1;
+        if (step) {
+            const int index = selectedIndex < 0 ? (step > 0 ? 0 : int(matches.size()) - 1) : std::clamp(selectedIndex + step, 0, int(matches.size()) - 1);
+            selectPending(ordered_json{{"__uuid__", matches[index]->uuid}}, matches[index]->name);
+            picker_.scrollSelection = true;
+        }
+    }
+    if ((!ImGui::IsAnyItemActive() || searchActive) && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
+        (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
+    pickerFooter(confirm, cancel);
+    ImGui::EndPopup();
 }
 void Inspector::legacyReferencePicker() {
     if (picker_.requested) { ImGui::OpenPopup("选择引用"); picker_.requested = false; }
@@ -1126,31 +1522,9 @@ void Inspector::spritePicker() {
     picker_.open = true;
     ensureCatalog();
     bool confirm = false, cancel = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-    if (ImGui::BeginTable("##reference-labels", 2, ImGuiTableFlags_SizingStretchSame)) {
-        ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("当前引用"); ImGui::SameLine();
-        ImGui::SetNextItemWidth(-1);
-        ImGui::InputText("##reference-current", picker_.currentText, sizeof(picker_.currentText), ImGuiInputTextFlags_ReadOnly);
-        record("reference-current");
-        ImGui::TableSetColumnIndex(1); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("待选引用"); ImGui::SameLine();
-        ImGui::SetNextItemWidth(-1);
-        ImGui::InputText("##reference-pending", picker_.pendingText, sizeof(picker_.pendingText), ImGuiInputTextFlags_ReadOnly);
-        record("reference-pending");
-        ImGui::EndTable();
-    }
+    pickerLabels();
     const float gap = ImGui::GetStyle().ItemSpacing.x, frame = ImGui::GetFrameHeight();
-    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - frame - gap));
-    if (ImGui::InputTextWithHint("##reference-search", "搜索名称、路径或 UUID", picker_.search, sizeof(picker_.search))) {
-        picker_.scrollTop = true; picker_.scrollSelection = false;
-    }
-    const bool searchActive = ImGui::IsItemActive();
-    record("reference-search"); ImGui::SameLine();
-    if (ImGui::Button("×", ImVec2(frame, frame))) {
-        picker_.search[0] = '\0'; picker_.scrollTop = true; picker_.scrollSelection = false;
-    }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("清除搜索");
-    record("reference-search-clear");
-    ImGui::Separator();
+    const bool searchActive = pickerSearch("搜索名称、路径或 UUID");
 
     std::vector<const AssetChoice*> matches;
     std::string atlas;
@@ -1324,35 +1698,7 @@ void Inspector::spritePicker() {
         ImGui::InputText("##preview-name", picker_.pendingText, sizeof(picker_.pendingText), ImGuiInputTextFlags_ReadOnly);
         ImGui::TextDisabled("%d × %d px", preview.width, preview.height);
         ImGui::Separator();
-        const bool details = ImGui::CollapsingHeader("资源详情");
-        record("reference-details");
-        if (details) {
-            ImGui::BeginGroup();
-            const std::string log = picker_.logText.c_str();
-            const size_t newline = log.find('\n');
-            std::string path = log.substr(0, newline), uuid = newline == std::string::npos ? "" : log.substr(newline + 1);
-            path.push_back('\0'); uuid.push_back('\0');
-            ImGui::TextUnformatted("路径");
-            ImGui::SetNextItemWidth(-1);
-            ImGui::InputText("##reference-path", path.data(), path.size(), ImGuiInputTextFlags_ReadOnly);
-            record("reference-path");
-            ImGui::TextUnformatted("UUID");
-            ImGui::InputTextMultiline("##reference-uuid", uuid.data(), uuid.size(),
-                ImVec2(-1, ImGui::GetTextLineHeight() * 2 + ImGui::GetStyle().FramePadding.y * 2),
-                ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
-            record("reference-uuid");
-            ImGui::EndGroup();
-            record("reference-log");
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            if (ImGui::InvisibleButton("##reference-copy", ImVec2(frame, frame))) ImGui::SetClipboardText(picker_.logText.c_str());
-            auto* draw = ImGui::GetWindowDrawList();
-            const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
-            draw->AddRectFilled(p, ImVec2(p.x + frame, p.y + frame), ImGui::GetColorU32(ImGui::IsItemHovered() ? ImGuiCol_ButtonHovered : ImGuiCol_Button), 2);
-            draw->AddRect(ImVec2(p.x + frame * 0.26f, p.y + frame * 0.20f), ImVec2(p.x + frame * 0.68f, p.y + frame * 0.66f), color);
-            draw->AddRect(ImVec2(p.x + frame * 0.36f, p.y + frame * 0.34f), ImVec2(p.x + frame * 0.78f, p.y + frame * 0.80f), color);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("复制路径和 UUID");
-            record("reference-copy");
-        }
+        pickerDetails();
         ImGui::EndChild(); ImGui::EndTable();
     }
     if (!matches.empty() && (!ImGui::IsAnyItemActive() || searchActive)) {
@@ -1370,19 +1716,7 @@ void Inspector::spritePicker() {
     }
     if ((!ImGui::IsAnyItemActive() || searchActive) && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
         (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
-    ImGui::Separator();
-    if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
-    record("reference-clear");
-    const float confirmWidth = ImGui::CalcTextSize("确定").x + ImGui::GetStyle().FramePadding.x * 2;
-    const float closeWidth = ImGui::CalcTextSize("取消").x + ImGui::GetStyle().FramePadding.x * 2;
-    ImGui::SameLine();
-    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - closeWidth - gap - confirmWidth);
-    if (ImGui::Button("取消", ImVec2(closeWidth, 0))) cancel = true;
-    record("reference-close"); ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.36f, 0.69f, 1));
-    if (ImGui::Button("确定", ImVec2(confirmWidth, 0))) confirm = true;
-    record("reference-confirm"); ImGui::PopStyleColor();
-    if (cancel || confirm) { closePicker(confirm && !cancel); ImGui::CloseCurrentPopup(); }
+    pickerFooter(confirm, cancel);
     ImGui::EndPopup();
 }
 void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale) {

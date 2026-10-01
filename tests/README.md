@@ -358,6 +358,18 @@ python tests/gui_reference_picker.py
 三档 DPI 检查控件布局和后台按需加载；截图像素检查透明棋盘格、放大预览及旋转裁剪颜色。
 输出位于 `tests/out/gui_reference_picker/`，源 prefab 在选择/取消过程中保持不变。
 
+## gui_font_picker.py — 字体列表及文字试样回归
+
+```cmd
+python tests/gui_font_picker.py
+```
+
+在隔离工程中生成彩色数字位图字体、缺页/二进制 FNT、损坏/缺失字体和同名矢量字体，复制 Windows 的
+Arial、Arial Bold、微软雅黑 TTC，验证中文路径加载及真实字形像素。覆盖三档 DPI、当前项定位、类型和路径筛选、
+试样预设、自定义文本保留、字号上下限、背景原色、缺字提示、路径/UUID 复制、快捷选择及确认/取消语义。
+另验证快速切换不显示旧试样、RichText 纯文本及 TTFFont 类型限制；测试中预览设置不修改组件，确认前源文件不变。
+输出位于 `tests/out/gui_font_picker/`；需要 Pillow 及上述 Windows 系统字体。
+
 ## gui_hover_pick_parity.py — 阶段 4 GUI 默认悬停项（点击将选中的节点）对拍
 
 ```cmd

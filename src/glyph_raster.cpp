@@ -1,5 +1,6 @@
 // glyph_raster.cpp — 与 Pillow 12.2.0 同口径的文本栅格化与贴合
 #include "glyph_raster.h"
+#include "prefab_cli.h"
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -65,6 +66,7 @@ struct GlyphEngine::Impl {
 
     struct FaceEntry {
         FT_Face face = nullptr;
+        std::unique_ptr<std::string> bytes;
         double size = -1.0;
     };
     std::map<std::string, FaceEntry> faces;
@@ -84,10 +86,16 @@ struct GlyphEngine::Impl {
         if (it == faces.end()) {
             FaceEntry entry;
             if (FT_New_Face(library, path.c_str(), index, &entry.face)) {
-                err = "无法打开字体: " + path;
-                return nullptr;
+                // FreeType's narrow file API cannot open every Unicode Windows path.
+                entry.bytes = std::make_unique<std::string>();
+                if (!readFileBin(u8path(path), *entry.bytes, err) ||
+                    FT_New_Memory_Face(library, reinterpret_cast<const FT_Byte*>(entry.bytes->data()),
+                                       static_cast<FT_Long>(entry.bytes->size()), index, &entry.face)) {
+                    err = "无法打开字体: " + path;
+                    return nullptr;
+                }
             }
-            it = faces.emplace(key, entry).first;
+            it = faces.emplace(key, std::move(entry)).first;
         }
         FT_Face face = it->second.face;
         if (it->second.size != size) {

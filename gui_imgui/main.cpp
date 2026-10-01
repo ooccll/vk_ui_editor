@@ -3630,7 +3630,8 @@ void applyInspectorTestAction(AppState& st, const ordered_json& action) {
         else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
         else {
             static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
-                {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow}};
+                {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},
+                {"backspace", ImGuiKey_Backspace}};
             const auto it = keys.find(key);
             if (it == keys.end()) error = "unknown test key: " + key;
             else ImGui::GetIO().AddKeyEvent(it->second, down);
@@ -3666,7 +3667,10 @@ void writeInspectorTestReport(const AppState& st, const std::string& path, bool 
     const auto preview = st.inspectorUi.previewInfo();
     report["pickerPreview"] = {{"active", preview.active}, {"loading", preview.loading},
         {"label", preview.label}, {"error", preview.error}, {"width", preview.width},
-        {"height", preview.height}, {"serial", preview.serial}};
+        {"height", preview.height}, {"serial", preview.serial}, {"fontPreview", preview.fontPreview},
+        {"font", {{"type", preview.font.type}, {"family", preview.font.family}, {"text", preview.font.text},
+            {"missing", preview.font.missing}, {"nativeSize", preview.font.nativeSize},
+            {"glyphCount", preview.font.glyphCount}, {"hasGlyphs", preview.font.hasGlyphs}}}};
     report["referenceLog"] = st.inspectorUi.referenceLog();
     report["picker"] = st.inspectorUi.pickerState();
     report["clipboard"] = ImGui::GetClipboardText() == nullptr ? "" : ImGui::GetClipboardText();

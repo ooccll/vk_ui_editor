@@ -141,7 +141,7 @@ FontDisplayNames resolveFontDisplayNames(const std::string& fontPath, bool* quer
     const std::string ext = lowerExt(fontPath);
     if (ext != ".ttf" && ext != ".otf" && ext != ".ttc" && ext != ".otc") return result;
 
-    const std::string absPath = fs::absolute(u8path(fontPath)).string();
+    const std::string absPath = fs::absolute(u8path(fontPath)).u8string();
     const std::string cacheKey = lowerAscii(absPath);
     std::error_code ec;
     const uint64_t fileSize = fs::file_size(u8path(fontPath), ec);

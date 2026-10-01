@@ -26,7 +26,7 @@ echo "[1/1] compiling ImGui + kernel + app (zig c++) ..."
 zig c++ -std=c++17 -O2 -w -ffp-contract=off \
     -I. -Isrc -Ithird_party/nlohmann -Ithird_party/stb -Ithird_party/skia-capi \
     -Ithird_party/freetype/include -I"$IG" -I"$IG/backends" \
-    gui_imgui/main.cpp gui_imgui/prefab_edit.cpp gui_imgui/inspector.cpp \
+    gui_imgui/main.cpp gui_imgui/prefab_edit.cpp gui_imgui/inspector.cpp gui_imgui/font_preview.cpp \
     "$IG/imgui.cpp" "$IG/imgui_draw.cpp" "$IG/imgui_tables.cpp" "$IG/imgui_widgets.cpp" \
     "$IG/backends/imgui_impl_win32.cpp" "$IG/backends/imgui_impl_dx11.cpp" \
     $(tr '\n' ' ' < "$OUT/lists/kernel.txt") \
