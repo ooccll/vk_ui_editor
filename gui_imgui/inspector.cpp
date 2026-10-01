@@ -1391,6 +1391,259 @@ void Inspector::legacyReferencePicker() {
         (picker_.value.is_object() && picker_.value.contains("__uuid__"));
     if (asset) ensureCatalog();
 
+    // 节点/组件引用使用层级树浏览。所有节点都保留在树中，只有符合属性类型及
+    // Widget Target 祖先限制的对象可选择；禁用节点仍可展开，避免把层级关系隐藏掉。
+    if (!asset) {
+        const bool searchActive = pickerSearch("搜索节点名称、路径或类型");
+        const auto query = lower(displayPath(picker_.search));
+        const auto expected = picker_.property.type == "Object" ? "" : picker_.property.type;
+        const bool widgetTarget = objectType(document_->doc.arr[picker_.id]) == "cc.Widget" &&
+            picker_.property.name == "target";
+        std::set<int> allowedTargets;
+        if (widgetTarget) {
+            for (int n = parentNodeId(document_->doc.arr, nodeOfComponent(document_->doc.arr, picker_.id));
+                 document_->validObject(n) && isNode(document_->doc.arr[n]);
+                 n = parentNodeId(document_->doc.arr, n)) allowedTargets.insert(n);
+        }
+        auto canSelectNode = [&](int id) {
+            return (expected.empty() || expected == "cc.Node") &&
+                (!widgetTarget || allowedTargets.count(id) != 0);
+        };
+        auto canSelectComponent = [&](int id) {
+            if (!document_->validObject(id) || !isComponent(document_->doc.arr[id])) return false;
+            const auto type = objectType(document_->doc.arr[id]);
+            if (expected.empty() || expected == "cc.Component") return true;
+            return isAssignable(type, expected);
+        };
+        struct ReferenceInfo {
+            std::string name, type, path, copy;
+            bool valid = true;
+        };
+        auto describe = [&](const ordered_json& value) {
+            ReferenceInfo out;
+            if (value.is_null()) {
+                out.name = "None"; out.type = "无"; out.path = "（未设置）"; out.copy = "None";
+                return out;
+            }
+            const int id = refId(value);
+            if (!document_->validObject(id)) {
+                out.name = "无法解析的引用"; out.type = "未知"; out.path = value.dump();
+                out.copy = value.dump(); out.valid = false;
+                return out;
+            }
+            const auto& object = document_->doc.arr[id];
+            out.type = objectType(object);
+            if (isNode(object)) {
+                out.name = object.value("_name", "(unnamed)");
+                out.path = displayPath(nodePath(document_->doc.arr, id));
+                out.copy = out.path;
+            } else {
+                const int owner = nodeOfComponent(document_->doc.arr, id);
+                out.name = out.type.empty() ? "组件" : out.type;
+                out.path = owner >= 0 ? displayPath(nodePath(document_->doc.arr, owner)) : "（未挂载）";
+                out.copy = owner >= 0 ? out.path + "\\" + out.name : out.name;
+            }
+            return out;
+        };
+        auto nodeSelfMatch = [&](int id) {
+            if (query.empty()) return true;
+            const auto& node = document_->doc.arr[id];
+            const std::string haystack = lower(displayPath(node.value("_name", "") + " " +
+                nodePath(document_->doc.arr, id)));
+            if (haystack.find(query) != std::string::npos) return true;
+            for (int component : compIds(document_->doc.arr, id)) {
+                if (!document_->validObject(component)) continue;
+                const auto text = lower(objectType(document_->doc.arr[component]) + " " +
+                    nodePath(document_->doc.arr, id));
+                if (text.find(query) != std::string::npos) return true;
+            }
+            return false;
+        };
+        auto subtreeMatch = [&](auto&& self, int id) -> bool {
+            if (nodeSelfMatch(id)) return true;
+            for (int component : compIds(document_->doc.arr, id)) {
+                if (!document_->validObject(component)) continue;
+                const auto text = lower(objectType(document_->doc.arr[component]) + " " +
+                    nodePath(document_->doc.arr, id));
+                if (text.find(query) != std::string::npos) return true;
+            }
+            for (int child : childIds(document_->doc.arr, id)) if (self(self, child)) return true;
+            return false;
+        };
+        auto currentInfo = describe(picker_.value);
+        auto pendingInfo = describe(picker_.pending);
+        const int pendingId = refId(picker_.pending);
+        const int root = rootId(document_->doc.arr);
+        auto pendingUnder = [&](int node) {
+            int target = pendingId;
+            if (target >= 0 && document_->validObject(target) && !isNode(document_->doc.arr[target]))
+                target = nodeOfComponent(document_->doc.arr, target);
+            std::set<int> visited;
+            while (target >= 0 && document_->validObject(target) && visited.insert(target).second) {
+                if (target == node) return true;
+                target = parentNodeId(document_->doc.arr, target);
+            }
+            return false;
+        };
+        bool confirm = false;
+        bool cancel = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+        int matched = 0;
+        const float gap = ImGui::GetStyle().ItemSpacing.x, frame = ImGui::GetFrameHeight();
+        const float statusHeight = ImGui::GetTextLineHeightWithSpacing() * 2 + frame * 2 +
+            ImGui::GetStyle().ItemSpacing.y * 4 + 18 * scale_;
+        const float bodyHeight = std::max(160.0f * scale_, ImGui::GetContentRegionAvail().y - statusHeight);
+        if (ImGui::BeginTable("##reference-tree-body", 2,
+                              ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable)) {
+            ImGui::TableSetupColumn("##reference-tree", ImGuiTableColumnFlags_WidthStretch, 0.64f);
+            ImGui::TableSetupColumn("##reference-selected", ImGuiTableColumnFlags_WidthStretch, 0.36f);
+            ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+            ImGui::BeginChild("##reference-tree", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
+            const ImVec2 treePos = ImGui::GetWindowPos(), treeSize = ImGui::GetWindowSize();
+            controlRects["reference-choices"] = ImVec4(treePos.x, treePos.y, treePos.x + treeSize.x, treePos.y + treeSize.y);
+            if (picker_.scrollTop) { ImGui::SetScrollY(0); picker_.scrollTop = false; }
+            ImGui::TextDisabled("可选节点/组件");
+            const float noneHeight = ImGui::GetTextLineHeightWithSpacing() + 6 * scale_;
+            const bool noneSelected = picker_.pending.is_null();
+            if (ImGui::Selectable("None", noneSelected, ImGuiSelectableFlags_AllowDoubleClick |
+                                  ImGuiSelectableFlags_NoAutoClosePopups, ImVec2(-1, noneHeight))) {
+                selectPending(nullptr, "None");
+                confirm = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+            }
+            record("node-choice:None");
+
+            auto drawComponent = [&](int component, int depth, bool ancestorMatch) {
+                if (!document_->validObject(component)) return;
+                const auto type = objectType(document_->doc.arr[component]);
+                const std::string path = displayPath(nodePath(document_->doc.arr, nodeOfComponent(document_->doc.arr, component)));
+                const std::string searchText = lower(type + " " + path);
+                const bool matches = query.empty() || ancestorMatch || searchText.find(query) != std::string::npos;
+                if (!matches) return;
+                const bool selectable = canSelectComponent(component);
+                const bool selected = pendingId == component;
+                const bool current = refId(picker_.value) == component;
+                ++matched;
+                ImGui::PushID(std::string("component:" + std::to_string(component)).c_str());
+                if (!selectable) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen |
+                    ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_OpenOnArrow;
+                if (selected) flags |= ImGuiTreeNodeFlags_Selected;
+                const bool open = ImGui::TreeNodeEx("component", flags, "%s", type.c_str());
+                record("node-choice:" + std::to_string(component));
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
+                if (selectable && ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
+                    selectPending(mkRef(component), referenceName(mkRef(component)));
+                    confirm = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                }
+                if (current || selected) {
+                    const char* mark = current && selected ? "当前 · 待选" : current ? "当前" : "待选";
+                    const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+                    const ImVec2 size = ImGui::CalcTextSize(mark);
+                    ImGui::GetWindowDrawList()->AddText(ImVec2(max.x - size.x - 8 * scale_, min.y +
+                        (max.y - min.y - size.y) * 0.5f), current && selected ? IM_COL32(116, 174, 232, 255) :
+                        current ? IM_COL32(145, 145, 154, 255) : IM_COL32(111, 190, 147, 255), mark);
+                }
+                if (!selectable) ImGui::PopStyleColor();
+                ImGui::PopID();
+            };
+            auto drawNode = [&](auto&& self, int node, bool ancestorMatch) -> void {
+                if (!document_->validObject(node) || !isNode(document_->doc.arr[node])) return;
+                const bool selfMatch = nodeSelfMatch(node);
+                const bool branchMatch = query.empty() || ancestorMatch || subtreeMatch(subtreeMatch, node);
+                if (!branchMatch) return;
+                const bool revealChildren = query.empty() || ancestorMatch || selfMatch;
+                const auto children = childIds(document_->doc.arr, node);
+                const auto components = compIds(document_->doc.arr, node);
+                const bool hasChildren = !children.empty() || !components.empty();
+                const bool selectable = canSelectNode(node);
+                const bool selected = pendingId == node;
+                const bool current = refId(picker_.value) == node;
+                if (selectable && (query.empty() || selfMatch || ancestorMatch)) ++matched;
+                ImGui::PushID(std::string("node:" + std::to_string(node)).c_str());
+                if (!selectable) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_OpenOnArrow;
+                if (!hasChildren) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+                if (selected) flags |= ImGuiTreeNodeFlags_Selected;
+                if (!query.empty() && hasChildren && branchMatch) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+                if (query.empty() && picker_.scrollSelection && hasChildren &&
+                    (node == root || pendingUnder(node))) {
+                    ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+                }
+                const std::string name = document_->doc.arr[node].value("_name", "(unnamed)");
+                const bool open = ImGui::TreeNodeEx("node", flags, "%s", name.c_str());
+                record("node-choice:" + std::to_string(node));
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", displayPath(nodePath(document_->doc.arr, node)).c_str());
+                if (selectable && ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
+                    selectPending(mkRef(node), referenceName(mkRef(node)));
+                    confirm = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                }
+                if (selected && picker_.scrollSelection) {
+                    ImGui::SetScrollHereY(0.5f); picker_.scrollSelection = false;
+                }
+                if (node == root && pendingId < 0 && picker_.scrollSelection) picker_.scrollSelection = false;
+                if (current || selected) {
+                    const char* mark = current && selected ? "当前 · 待选" : current ? "当前" : "待选";
+                    const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+                    const ImVec2 size = ImGui::CalcTextSize(mark);
+                    ImGui::GetWindowDrawList()->AddText(ImVec2(max.x - size.x - 8 * scale_, min.y +
+                        (max.y - min.y - size.y) * 0.5f), current && selected ? IM_COL32(116, 174, 232, 255) :
+                        current ? IM_COL32(145, 145, 154, 255) : IM_COL32(111, 190, 147, 255), mark);
+                }
+                if (!selectable) ImGui::PopStyleColor();
+                ImGui::PopID();
+                if (open && hasChildren) {
+                    for (int component : components) drawComponent(component, 0, revealChildren);
+                    for (int child : children) self(self, child, revealChildren);
+                    ImGui::TreePop();
+                }
+            };
+            if (root >= 0) drawNode(drawNode, root, false);
+            if (matched == 0) ImGui::TextDisabled("没有匹配的可选节点或组件");
+            ImGui::EndChild();
+
+            ImGui::TableSetColumnIndex(1);
+            ImGui::BeginChild("##reference-selected", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
+            ImGui::TextUnformatted("选中项");
+            ImGui::Separator();
+            const auto& selectedInfo = pendingInfo;
+            ImGui::TextUnformatted("名称");
+            ImGui::TextWrapped("%s", selectedInfo.name.c_str());
+            ImGui::TextUnformatted("类型");
+            ImGui::TextWrapped("%s", selectedInfo.type.c_str());
+            ImGui::TextUnformatted("所属路径");
+            std::string selectedPath = selectedInfo.path;
+            selectedPath.push_back('\0');
+            ImGui::InputTextMultiline("##reference-selected-path", selectedPath.data(), selectedPath.size(),
+                ImVec2(-1, ImGui::GetTextLineHeight() * 3 + ImGui::GetStyle().FramePadding.y * 2),
+                ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
+            record("reference-selected-path");
+            if (copyButton("##reference-copy-path", "复制路径")) ImGui::SetClipboardText(selectedInfo.copy.c_str());
+            record("reference-copy-path");
+            ImGui::EndChild();
+            ImGui::EndTable();
+        }
+        ImGui::Separator();
+        ImGui::Text("当前引用：%s  ·  %s", currentInfo.name.c_str(), currentInfo.path.c_str());
+        record("reference-current");
+        ImGui::Text("待选引用：%s  ·  %s", pendingInfo.name.c_str(), pendingInfo.path.c_str());
+        record("reference-pending");
+        if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
+        record("reference-clear");
+        ImGui::SameLine();
+        const float confirmWidth = ImGui::CalcTextSize("确定").x + ImGui::GetStyle().FramePadding.x * 2;
+        const float closeWidth = ImGui::CalcTextSize("取消").x + ImGui::GetStyle().FramePadding.x * 2;
+        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x -
+            closeWidth - gap - confirmWidth);
+        if (ImGui::Button("取消", ImVec2(closeWidth, 0))) cancel = true;
+        record("reference-close"); ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.36f, 0.69f, 1));
+        if (ImGui::Button("确定", ImVec2(confirmWidth, 0))) confirm = true;
+        record("reference-confirm"); ImGui::PopStyleColor();
+        if ((!ImGui::IsAnyItemActive() || searchActive) && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) confirm = true;
+        if (cancel || confirm) { closePicker(confirm && !cancel); ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+        return;
+    }
+
     ImGui::TextUnformatted(picker_.property.type == "cc.SpriteFrame" ? "当前 Sprite Frame" : "当前引用");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-1);
