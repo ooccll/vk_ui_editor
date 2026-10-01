@@ -1678,7 +1678,15 @@ void nodeContextMenu(AppState& st) {
     if (ImGui::MenuItem("导出png（9宫图拉伸后）"))
         exportNodePng(st, st.ctxPath, "stretched_9slice");
     ImGui::Separator();
-    if (ImGui::MenuItem("打开切图所在目录")) openDirNative(nodePngOutputDir());
+    std::error_code dirEc;
+    const bool nodePngDirExists =
+        std::filesystem::is_directory(u8path(nodePngOutputDir()), dirEc);
+    if (ImGui::MenuItem("打开切图所在目录", nullptr, false, nodePngDirExists))
+        openDirNative(nodePngOutputDir());
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (nodePngDirExists) ImGui::SetTooltip("%s", nodePngOutputDir().c_str());
+        else ImGui::SetTooltip("还没有导出过节点切图，目录尚未生成");
+    }
     ImGui::EndPopup();
 }
 
