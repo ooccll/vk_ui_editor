@@ -1675,9 +1675,10 @@ void nodeContextMenu(AppState& st) {
     if (ImGui::MenuItem("复制节点名称")) ImGui::SetClipboardText(name.c_str());
     ImGui::Separator();
     if (ImGui::MenuItem("导出png")) exportNodePng(st, st.ctxPath, "raw");
-    if (ImGui::MenuItem("打开切图所在目录")) openDirNative(nodePngOutputDir());
     if (ImGui::MenuItem("导出png（9宫图拉伸后）"))
         exportNodePng(st, st.ctxPath, "stretched_9slice");
+    ImGui::Separator();
+    if (ImGui::MenuItem("打开切图所在目录")) openDirNative(nodePngOutputDir());
     ImGui::EndPopup();
 }
 
