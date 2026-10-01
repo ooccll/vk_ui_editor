@@ -215,7 +215,7 @@ def main():
     assert not font_ref["document"][2]["_isSystemFontUsed"]
 
     sprite_open = [{"frame": 2, "op": "scroll", "y": 3000}] + click(4, "12:/_spriteFrame") + click(100, "asset-choice:" + SPRITE_UUID)
-    pending_actions = sprite_open + copy_text(104, "reference-current")
+    pending_actions = sprite_open + click(102, "reference-details") + copy_text(106, "reference-pending")
     pending, before, after = run(args.exe, "sprite_pending", pending_actions, inspect=1, frames=120)
     assert pending["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID} and not pending["dirty"] and before == after
     assert pending["pickerPreview"]["active"] and pending["pickerPreview"]["width"] == 48
@@ -230,17 +230,15 @@ def main():
     expected_log = str(preview_png).replace("/", "\\") + "\n" + SPRITE_UUID
     assert pending["referenceLog"] == expected_log
     for scale in [1, 1.5, 2]:
-        log_actions = [{"frame": 2, "op": "scroll", "y": 9000}] + click(4, "12:/_spriteFrame") + [
-            {"frame": 100, "op": "hover", "target": "asset-choice:" + SPRITE_UUID},
-            {"frame": 102, "op": "hover", "target": "reference-current"}] + copy_text(104, "reference-log")
+        log_actions = sprite_open + click(102, "reference-details") + click(108, "reference-copy")
         log, before, after = run(args.exe, f"sprite_hover_log_{scale}", log_actions, scale=scale, frames=120)
         assert log["referenceLog"] == expected_log and log["clipboard"] == expected_log
         assert log["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID}
         assert not log["dirty"] and before == after
         controls = log["controls"]
         assert "reference-preview" in controls and log["pickerPreview"]["width"] == 48
-        assert controls["reference-search"][1] == controls["reference-clear"][1]
-        assert controls["reference-search"][2] < controls["reference-clear"][0]
+        assert controls["reference-search"][1] == controls["reference-search-clear"][1]
+        assert controls["reference-search"][2] < controls["reference-search-clear"][0]
         assert controls["reference-close"][2] < controls["reference-confirm"][0]
         assert controls["reference-close"][1] == controls["reference-confirm"][1]
         assert controls["reference-log"][3] <= controls["reference-close"][1]

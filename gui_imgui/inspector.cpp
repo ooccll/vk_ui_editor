@@ -84,15 +84,20 @@ pr::Image rotateSpritePreview(const pr::Image& src) {
     }
     return out;
 }
-bool loadSpritePreview(const std::string& prefabPath, const std::string& uuid, pr::Image& out, std::string& error) {
+bool loadSpritePreview(const std::string& prefabPath, const std::string& uuid, pr::Image& out,
+                       std::string& error, std::string& cachedPath, pr::Image& atlas) {
     if (uuid.empty()) { error = "没有选择 SpriteFrame"; return false; }
     const auto index = pr::AssetIndex::forPrefab(prefabPath);
     const auto* meta = index->resolveSpriteFrame(uuid);
     if (meta == nullptr) { error = "找不到 SpriteFrame：" + uuid; return false; }
     const std::string texture = spriteTexturePath(*index, *meta);
     if (texture.empty()) { error = "找不到 SpriteFrame 的源纹理：" + meta->sprite; return false; }
-    pr::Image atlas;
-    if (!pr::decodePng(texture, atlas, error)) return false;
+    if (cachedPath != texture || atlas.empty()) {
+        cachedPath.clear();
+        atlas = pr::Image();
+        if (!pr::decodePng(texture, atlas, error)) return false;
+        cachedPath = texture;
+    }
     if (meta->width <= 0 || meta->height <= 0) { error = "SpriteFrame 尺寸无效：" + meta->sprite; return false; }
     const int cropW = static_cast<int>(std::nearbyint(meta->rotated ? meta->height : meta->width));
     const int cropH = static_cast<int>(std::nearbyint(meta->rotated ? meta->width : meta->height));
@@ -101,7 +106,54 @@ bool loadSpritePreview(const std::string& prefabPath, const std::string& uuid, p
                         static_cast<int>(std::nearbyint(meta->trimX)) + cropW,
                         static_cast<int>(std::nearbyint(meta->trimY)) + cropH);
     if (meta->rotated) out = rotateSpritePreview(out);
+    if (out.empty()) error = "SpriteFrame 图片为空";
     return !out.empty();
+}
+void checkerboard(ImDrawList* draw, ImVec2 start, ImVec2 end, float cell) {
+    draw->PushClipRect(start, end, true);
+    for (int y = 0; start.y + y * cell < end.y; ++y)
+        for (int x = 0; start.x + x * cell < end.x; ++x) {
+            const ImVec2 p(start.x + x * cell, start.y + y * cell);
+            draw->AddRectFilled(p, ImVec2(p.x + cell, p.y + cell),
+                                (x + y) % 2 ? IM_COL32(49, 49, 53, 255) : IM_COL32(65, 65, 70, 255));
+        }
+    draw->PopClipRect();
+}
+void clippedText(ImDrawList* draw, ImVec2 pos, float width, const std::string& text, ImU32 color) {
+    std::string label = text;
+    if (ImGui::CalcTextSize(label.c_str()).x > width) {
+        const float dots = ImGui::CalcTextSize("...").x;
+        while (!label.empty() && ImGui::CalcTextSize(label.c_str()).x + dots > width) {
+            size_t at = label.size() - 1;
+            while (at > 0 && (static_cast<unsigned char>(label[at]) & 0xc0) == 0x80) --at;
+            label.resize(at);
+        }
+        label += "...";
+    }
+    draw->PushClipRect(pos, ImVec2(pos.x + width, pos.y + ImGui::GetTextLineHeight()), true);
+    draw->AddText(pos, color, label.c_str());
+    draw->PopClipRect();
+}
+bool viewButton(const char* id, bool active, bool grid) {
+    const float size = ImGui::GetFrameHeight();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(size, size));
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(p, ImVec2(p.x + size, p.y + size), ImGui::GetColorU32(active ? ImGuiCol_ButtonActive :
+        ImGui::IsItemHovered() ? ImGuiCol_ButtonHovered : ImGuiCol_Button), 2);
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    if (grid) {
+        for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
+            const ImVec2 a(p.x + size * (0.25f + x * 0.30f), p.y + size * (0.25f + y * 0.30f));
+            draw->AddRectFilled(a, ImVec2(a.x + size * 0.20f, a.y + size * 0.20f), color);
+        }
+    } else for (int y = 0; y < 3; ++y) {
+        const float top = p.y + size * (0.25f + y * 0.22f);
+        draw->AddRectFilled(ImVec2(p.x + size * 0.24f, top), ImVec2(p.x + size * 0.32f, top + size * 0.08f), color);
+        draw->AddRectFilled(ImVec2(p.x + size * 0.42f, top), ImVec2(p.x + size * 0.76f, top + size * 0.08f), color);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", grid ? "缩略图网格" : "资源列表");
+    return pressed;
 }
 } // namespace
 
@@ -110,13 +162,24 @@ void Inspector::invalidateAssets() {
     if (catalog_) catalog_->canceled = true;
     if (catalogWorker_.joinable()) catalogWorker_.join();
     catalog_.reset(); catalogProject_.clear();
-    previewCanceled_ = true;
-    if (previewWorker_.joinable()) previewWorker_.join();
+    {
+        std::lock_guard<std::mutex> lock(previewMutex_);
+        imageStopped_ = true;
+    }
+    imageWake_.notify_one();
+    if (imageWorker_.joinable()) imageWorker_.join();
     std::lock_guard<std::mutex> lock(previewMutex_);
-    previewInfo_.loading = false;
+    imageStopped_ = false;
+    previewRequested_ = false;
+    thumbnails_.clear(); thumbnailQueue_.clear(); thumbnailInFlight_.clear();
+    ++thumbnailGeneration_;
+    ++previewInfo_.serial;
+    previewInfo_.active = previewInfo_.loading = false;
+    previewImage_ = pr::Image();
 }
 void Inspector::reset() {
     clearPreview();
+    requestThumbnails({});
     drafts_.clear(); actions_.clear(); error.clear(); controlRects.clear(); picker_ = Picker{}; drawnNode_ = -1;
 }
 Inspector::PreviewInfo Inspector::previewInfo() const {
@@ -132,10 +195,8 @@ bool Inspector::takePreviewImage(uint64_t& serial, pr::Image& image) {
 }
 void Inspector::setPreviewTexture(ImTextureID texture) { previewTexture_ = texture; }
 void Inspector::clearPreview() {
-    previewCanceled_ = true;
-    if (previewWorker_.joinable()) previewWorker_.join();
     std::lock_guard<std::mutex> lock(previewMutex_);
-    previewCanceled_ = false;
+    previewRequested_ = false;
     ++previewInfo_.serial;
     previewInfo_.active = false;
     previewInfo_.loading = false;
@@ -155,32 +216,132 @@ void Inspector::startPreview(const ordered_json& value, const std::string& label
         previewInfo_.label = label;
         previewInfo_.loading = spriteFrame;
         previewInfo_.error.clear();
+        previewUuid_ = spriteFrame ? value["__uuid__"].get<std::string>() : "";
+        previewRequested_ = spriteFrame;
         ++previewInfo_.serial;
     }
-    if (!spriteFrame) return;
-    const uint64_t serial = previewInfo().serial;
+    if (spriteFrame) { ensureImageWorker(); imageWake_.notify_one(); }
+}
+void Inspector::ensureImageWorker() {
+    if (imageWorker_.joinable()) return;
     const std::string prefab = prefabPath_;
-    const std::string uuid = value["__uuid__"].get<std::string>();
-    previewWorker_ = std::thread([this, serial, prefab, uuid] {
-        pr::Image image;
-        std::string error;
-        const bool ok = loadSpritePreview(prefab, uuid, image, error);
-        if (previewCanceled_) return;
-        std::lock_guard<std::mutex> lock(previewMutex_);
-        if (previewInfo_.serial != serial) return;
-        previewImage_ = ok ? std::move(image) : pr::Image();
-        previewInfo_.loading = false;
-        previewInfo_.error = ok ? "" : error;
-        previewInfo_.width = ok ? previewImage_.width : 0;
-        previewInfo_.height = ok ? previewImage_.height : 0;
-        ++previewInfo_.serial;   // 加载完成也要通知主线程上传图片，不能沿用加载中的版本号。
+    imageWorker_ = std::thread([this, prefab] {
+        std::string cachedPath;
+        pr::Image atlas;
+        for (;;) {
+            std::string uuid;
+            bool preview;
+            uint64_t serial;
+            {
+                std::unique_lock<std::mutex> lock(previewMutex_);
+                imageWake_.wait(lock, [this] { return imageStopped_ || previewRequested_ || !thumbnailQueue_.empty(); });
+                if (imageStopped_) return;
+                preview = previewRequested_;
+                serial = previewInfo_.serial;
+                if (preview) { uuid = previewUuid_; previewRequested_ = false; }
+                else { uuid = thumbnailQueue_.front(); thumbnailQueue_.pop_front(); thumbnailInFlight_ = uuid; }
+            }
+            pr::Image image;
+            std::string error;
+            bool ok = false;
+            try { ok = loadSpritePreview(prefab, uuid, image, error, cachedPath, atlas); }
+            catch (const std::exception& e) { error = e.what(); }
+            const int width = image.width, height = image.height;
+            if (!preview && ok && std::max(width, height) > 256) {
+                const float factor = 256.0f / std::max(width, height);
+                image = pr::resizeBilinearRgba(image, std::max(1, int(width * factor)), std::max(1, int(height * factor)));
+            }
+            std::lock_guard<std::mutex> lock(previewMutex_);
+            if (imageStopped_) return;
+            if (preview) {
+                if (previewInfo_.serial != serial) continue;
+                previewImage_ = ok ? std::move(image) : pr::Image();
+                previewInfo_.loading = false;
+                previewInfo_.error = ok ? "" : error;
+                previewInfo_.width = ok ? width : 0;
+                previewInfo_.height = ok ? height : 0;
+                ++previewInfo_.serial;
+            } else {
+                thumbnailInFlight_.clear();
+                auto it = thumbnails_.find(uuid);
+                if (it == thumbnails_.end()) continue;
+                auto& t = it->second;
+                t.loading = false; t.error = error;
+                t.width = width; t.height = height;
+                t.image = ok ? std::move(image) : pr::Image();
+            }
+        }
     });
 }
+void Inspector::requestThumbnails(const std::vector<std::string>& uuids) {
+    if (!uuids.empty()) ensureImageWorker();
+    std::lock_guard<std::mutex> lock(previewMutex_);
+    // Replace stale scroll requests instead of decoding everything the user has passed.
+    thumbnailQueue_.clear();
+    for (const auto& uuid : uuids) {
+        auto& t = thumbnails_[uuid];
+        t.touched = ++thumbnailClock_;
+        if (t.loading && uuid != thumbnailInFlight_) thumbnailQueue_.push_back(uuid);
+    }
+    while (thumbnails_.size() > 256) {
+        auto oldest = thumbnails_.end();
+        for (auto it = thumbnails_.begin(); it != thumbnails_.end(); ++it)
+            if (it->first != thumbnailInFlight_ &&
+                (oldest == thumbnails_.end() || it->second.touched < oldest->second.touched)) oldest = it;
+        if (oldest == thumbnails_.end()) break;
+        thumbnails_.erase(oldest);
+    }
+    imageWake_.notify_one();
+}
+Inspector::ThumbnailInfo Inspector::thumbnailInfo(const std::string& uuid) const {
+    std::lock_guard<std::mutex> lock(previewMutex_);
+    auto it = thumbnails_.find(uuid);
+    return it == thumbnails_.end() ? ThumbnailInfo{} : static_cast<const ThumbnailInfo&>(it->second);
+}
+std::vector<Inspector::ThumbnailImage> Inspector::takeThumbnailImages() {
+    std::vector<ThumbnailImage> out;
+    std::lock_guard<std::mutex> lock(previewMutex_);
+    for (auto& entry : thumbnails_) if (!entry.second.image.empty()) {
+        out.push_back({entry.first, thumbnailGeneration_, std::move(entry.second.image)});
+        entry.second.image = pr::Image();
+        if (out.size() == 4) break;
+    }
+    return out;
+}
+std::vector<std::string> Inspector::thumbnailKeys() const {
+    std::vector<std::string> out;
+    std::lock_guard<std::mutex> lock(previewMutex_);
+    for (const auto& entry : thumbnails_) out.push_back(entry.first);
+    return out;
+}
+uint64_t Inspector::thumbnailGeneration() const {
+    std::lock_guard<std::mutex> lock(previewMutex_);
+    return thumbnailGeneration_;
+}
+void Inspector::setThumbnailTexture(const std::string& uuid, uint64_t generation, ImTextureID texture) {
+    std::lock_guard<std::mutex> lock(previewMutex_);
+    auto it = thumbnails_.find(uuid);
+    if (generation != thumbnailGeneration_ || it == thumbnails_.end()) return;
+    it->second.texture = texture;
+    if (texture == 0) it->second.error = "无法创建缩略图纹理";
+}
+ordered_json Inspector::pickerState() const {
+    std::lock_guard<std::mutex> lock(previewMutex_);
+    return {{"open", picker_.open}, {"current", picker_.value}, {"pending", picker_.pending},
+        {"grid", picker_.grid}, {"sameAtlas", picker_.sameAtlas}, {"thumbnailSize", picker_.thumbnailSize},
+        {"previewMode", picker_.previewMode}, {"search", picker_.search}, {"cachedThumbnails", thumbnails_.size()}};
+}
 void Inspector::selectPending(const ordered_json& value, const std::string& label) {
+    const bool changed = picker_.pending != value;
     picker_.pending = value;
     picker_.pendingLabel = displayPath(label);
-    std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.pendingLabel.c_str());
-    startPreview(value, picker_.pendingLabel);
+    std::snprintf(picker_.pendingText, sizeof(picker_.pendingText), "%s", picker_.pendingLabel.c_str());
+    if (changed) startPreview(value, picker_.pendingLabel);
+    if (catalog_ && catalog_->ready && value.is_object()) {
+        for (const auto& c : catalog_->choices) if (value.value("__uuid__", "") == c.uuid) {
+            setReferenceLog(c.path + "\n" + c.uuid); break;
+        }
+    } else setReferenceLog(label);
 }
 void Inspector::setReferenceLog(const std::string& text) {
     const auto normalized = displayPath(text);
@@ -194,6 +355,7 @@ void Inspector::closePicker(bool commit) {
     clearPreview();
     picker_.open = false;
     picker_.requested = false;
+    requestThumbnails({});
 }
 bool Inspector::hasDrafts() const {
     for (const auto& kv : drafts_) if (kv.second.touched) return true;
@@ -337,6 +499,10 @@ void Inspector::ensureCatalog() {
         std::sort(choices.begin(), choices.end(), [](const AssetChoice& a, const AssetChoice& b) {
             return a.name != b.name ? a.name < b.name : a.path < b.path;
         });
+        for (auto& c : choices) {
+            c.source = displayPath(u8path(c.path).lexically_relative(u8path(paths.projectRoot) / "assets").u8string());
+            c.searchText = lower(displayPath(c.name + " " + c.path + " " + c.uuid));
+        }
         } catch (const std::exception& e) { catalog->error = e.what(); }
         { std::lock_guard<std::mutex> lock(catalog->mutex); catalog->choices = std::move(choices); }
         catalog->ready = true;
@@ -454,6 +620,9 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             picker_.property = p; picker_.value = v; picker_.pending = v;
             picker_.currentLabel = picker_.pendingLabel = displayPath(display);
             std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.pendingLabel.c_str());
+            std::snprintf(picker_.pendingText, sizeof(picker_.pendingText), "%s", picker_.pendingLabel.c_str());
+            picker_.scrollSelection = true; picker_.scrollTop = false;
+            picker_.sameAtlas = false; picker_.previewMode = 0;
             setReferenceLog(display);
             picker_.search[0] = '\0';
             picker_.genericAsset = v.is_object() && v.contains("__uuid__");
@@ -555,6 +724,10 @@ void Inspector::drawProperties(int id, int depth) {
     }
 }
 void Inspector::referencePicker() {
+    if (picker_.property.type == "cc.SpriteFrame") spritePicker();
+    else legacyReferencePicker();
+}
+void Inspector::legacyReferencePicker() {
     if (picker_.requested) { ImGui::OpenPopup("选择引用"); picker_.requested = false; }
     ImGui::SetNextWindowSize(ImVec2(760 * scale_, 560 * scale_), ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal("选择引用", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
@@ -575,7 +748,7 @@ void Inspector::referencePicker() {
     ImGui::TextUnformatted(picker_.property.type == "cc.SpriteFrame" ? "当前 Sprite Frame" : "当前引用");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputText("##reference-current", picker_.currentText, sizeof(picker_.currentText), ImGuiInputTextFlags_ReadOnly);
+    ImGui::InputText("##reference-current", picker_.pendingText, sizeof(picker_.pendingText), ImGuiInputTextFlags_ReadOnly);
     record("reference-current");
 
     const float clearWidth = ImGui::CalcTextSize("清空").x + ImGui::GetStyle().FramePadding.x * 2;
@@ -583,8 +756,8 @@ void Inspector::referencePicker() {
     ImGui::InputTextWithHint("##reference-search", "搜索", picker_.search, sizeof(picker_.search));
     record("reference-search");
     ImGui::SameLine();
-    if (ImGui::Button("清空", ImVec2(clearWidth, 0))) { selectPending(nullptr, "None"); setReferenceLog("None"); }
-    record("reference-clear");
+    if (ImGui::Button("清空", ImVec2(clearWidth, 0))) picker_.search[0] = '\0';
+    record("reference-search-clear");
     ImGui::Separator();
     const auto query = lower(displayPath(picker_.search));
     const float logHeight = ImGui::GetTextLineHeight() * 4 + ImGui::GetStyle().FramePadding.y * 2;
@@ -675,6 +848,9 @@ void Inspector::referencePicker() {
         ImVec2(ImGui::GetContentRegionAvail().x, logHeight),
         ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
     record("reference-log");
+    if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
+    record("reference-clear");
+    ImGui::SameLine();
     const float confirmWidth = ImGui::CalcTextSize("确定").x + ImGui::GetStyle().FramePadding.x * 2;
     const float closeWidth = ImGui::CalcTextSize("关闭").x + ImGui::GetStyle().FramePadding.x * 2;
     ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x -
@@ -684,6 +860,279 @@ void Inspector::referencePicker() {
     ImGui::SameLine();
     if (ImGui::Button("确定", ImVec2(confirmWidth, 0))) { closePicker(true); ImGui::CloseCurrentPopup(); }
     record("reference-confirm");
+    ImGui::EndPopup();
+}
+void Inspector::spritePicker() {
+    if (picker_.requested) { ImGui::OpenPopup("选择引用 · SpriteFrame"); picker_.requested = false; }
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const ImVec2 maximum(std::max(300.0f, display.x - 24 * scale_), std::max(300.0f, display.y - 24 * scale_));
+    ImGui::SetNextWindowSize(ImVec2(std::min(1040 * scale_, maximum.x), std::min(700 * scale_, maximum.y)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(680 * scale_, maximum.x), std::min(480 * scale_, maximum.y)), maximum);
+    bool windowOpen = true;
+    if (!ImGui::BeginPopupModal("选择引用 · SpriteFrame", &windowOpen, ImGuiWindowFlags_NoSavedSettings)) {
+        if (picker_.open) closePicker(false);
+        return;
+    }
+    picker_.open = true;
+    ensureCatalog();
+    bool confirm = false, cancel = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    if (ImGui::BeginTable("##reference-labels", 2, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("当前引用"); ImGui::SameLine();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputText("##reference-current", picker_.currentText, sizeof(picker_.currentText), ImGuiInputTextFlags_ReadOnly);
+        record("reference-current");
+        ImGui::TableSetColumnIndex(1); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("待选引用"); ImGui::SameLine();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputText("##reference-pending", picker_.pendingText, sizeof(picker_.pendingText), ImGuiInputTextFlags_ReadOnly);
+        record("reference-pending");
+        ImGui::EndTable();
+    }
+    const float gap = ImGui::GetStyle().ItemSpacing.x, frame = ImGui::GetFrameHeight();
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - frame - gap));
+    if (ImGui::InputTextWithHint("##reference-search", "搜索名称、路径或 UUID", picker_.search, sizeof(picker_.search))) {
+        picker_.scrollTop = true; picker_.scrollSelection = false;
+    }
+    const bool searchActive = ImGui::IsItemActive();
+    record("reference-search"); ImGui::SameLine();
+    if (ImGui::Button("×", ImVec2(frame, frame))) {
+        picker_.search[0] = '\0'; picker_.scrollTop = true; picker_.scrollSelection = false;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("清除搜索");
+    record("reference-search-clear");
+    ImGui::Separator();
+
+    std::vector<const AssetChoice*> matches;
+    std::string atlas;
+    if (catalog_->ready) {
+        const auto currentUuid = picker_.value.is_object() ? picker_.value.value("__uuid__", "") : "";
+        for (const auto& c : catalog_->choices) if (c.uuid == currentUuid) {
+            atlas = c.path;
+            picker_.currentLabel = displayPath(c.name);
+            std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
+            break;
+        }
+        const auto query = lower(displayPath(picker_.search));
+        for (const auto& c : catalog_->choices) {
+            if (c.type != "cc.SpriteFrame" || (picker_.sameAtlas && c.path != atlas)) continue;
+            if (!query.empty() && c.searchText.find(query) == std::string::npos) continue;
+            matches.push_back(&c);
+        }
+    }
+    const std::string pendingUuid = picker_.pending.is_object() ? picker_.pending.value("__uuid__", "") : "";
+    int selectedIndex = -1;
+    for (int i = 0; i < int(matches.size()); ++i) if (matches[i]->uuid == pendingUuid) { selectedIndex = i; break; }
+    const float bodyHeight = std::max(1.0f, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() - 10 * scale_);
+    int columns = 1;
+    std::vector<std::string> requested;
+    if (ImGui::BeginTable("##reference-body", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable)) {
+        ImGui::TableSetupColumn("##browser", ImGuiTableColumnFlags_WidthStretch, 0.66f);
+        ImGui::TableSetupColumn("##preview", ImGuiTableColumnFlags_WidthStretch, 0.34f);
+        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+        ImGui::BeginChild("##reference-browser", ImVec2(0, bodyHeight));
+        if (viewButton("##grid-view", picker_.grid, true)) { picker_.grid = true; picker_.scrollSelection = true; }
+        record("reference-grid"); ImGui::SameLine();
+        if (viewButton("##list-view", !picker_.grid, false)) { picker_.grid = false; picker_.scrollSelection = true; }
+        record("reference-list"); ImGui::SameLine();
+        ImGui::BeginDisabled(atlas.empty());
+        if (ImGui::Checkbox("仅当前图集", &picker_.sameAtlas)) { picker_.scrollSelection = true; }
+        record("reference-atlas-filter"); ImGui::EndDisabled();
+        if (ImGui::GetContentRegionAvail().x > 230 * scale_) ImGui::SameLine();
+        ImGui::SetNextItemWidth(std::min(140 * scale_, ImGui::GetContentRegionAvail().x));
+        if (ImGui::SliderFloat("缩略图", &picker_.thumbnailSize, 64, 160, "%.0f px", ImGuiSliderFlags_AlwaysClamp))
+            picker_.scrollSelection = true;
+        record("reference-thumbnail-size");
+        ImGui::TextDisabled("%d 项", int(matches.size()));
+        ImGui::BeginChild("##choices", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoNavInputs);
+        const ImVec2 choicesPos = ImGui::GetWindowPos(), choicesSize = ImGui::GetWindowSize();
+        controlRects["reference-choices"] = ImVec4(choicesPos.x, choicesPos.y, choicesPos.x + choicesSize.x, choicesPos.y + choicesSize.y);
+        if (picker_.scrollTop) { ImGui::SetScrollY(0); picker_.scrollTop = false; }
+        if (!catalog_->ready) ImGui::TextDisabled("正在读取资源...");
+        else if (!catalog_->error.empty()) ImGui::TextWrapped("%s", catalog_->error.c_str());
+        else if (matches.empty()) ImGui::TextDisabled("没有匹配的资源");
+        else {
+            const float thumb = picker_.thumbnailSize * scale_;
+            const float available = ImGui::GetContentRegionAvail().x;
+            columns = picker_.grid ? std::max(1, int((available + gap) / (thumb + 32 * scale_ + gap))) : 1;
+            const float cellWidth = std::max(1.0f, (available - gap * (columns - 1)) / columns);
+            const float pictureHeight = picker_.grid ? thumb : 40 * scale_;
+            const float cellHeight = picker_.grid ? pictureHeight + ImGui::GetTextLineHeightWithSpacing() * 2 + 12 * scale_ :
+                std::max(pictureHeight + 8 * scale_, ImGui::GetTextLineHeightWithSpacing() * 2 + 8 * scale_);
+            const float stride = cellHeight + ImGui::GetStyle().ItemSpacing.y;
+            const int rows = (int(matches.size()) + columns - 1) / columns;
+            ImGuiListClipper clipper;
+            clipper.Begin(rows, stride);
+            if (picker_.scrollSelection && selectedIndex >= 0) clipper.IncludeItemByIndex(selectedIndex / columns);
+            while (clipper.Step()) {
+                const int first = std::max(0, (clipper.DisplayStart - 1) * columns);
+                const int last = std::min(int(matches.size()), (clipper.DisplayEnd + 1) * columns);
+                for (int i = first; i < last; ++i) requested.push_back(matches[i]->uuid);
+                for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+                    for (int col = 0; col < columns; ++col) {
+                        const int index = row * columns + col;
+                        if (index >= int(matches.size())) break;
+                        if (col) ImGui::SameLine(0, gap);
+                        const auto& c = *matches[index];
+                        const bool selected = c.uuid == pendingUuid;
+                        const ImVec2 pos = ImGui::GetCursorScreenPos();
+                        ImGui::PushID(c.uuid.c_str());
+                        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+                        if (ImGui::Selectable("##asset", selected, ImGuiSelectableFlags_AllowDoubleClick | ImGuiSelectableFlags_NoAutoClosePopups,
+                                              ImVec2(cellWidth, cellHeight))) {
+                            selectPending(ordered_json{{"__uuid__", c.uuid}}, c.name);
+                            confirm = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                        }
+                        ImGui::PopItemFlag();
+                        record("asset-choice:" + c.uuid);
+                        if (ImGui::IsItemHovered()) {
+                            ImGui::SetTooltip("%s\n%s\n%s", displayPath(c.name).c_str(), displayPath(c.path).c_str(), c.uuid.c_str());
+                            const auto info = thumbnailInfo(c.uuid);
+                            if (!info.error.empty()) ImGui::SetTooltip("%s\n%s", c.name.c_str(), info.error.c_str());
+                        }
+                        if (selected && picker_.scrollSelection) {
+                            ImGui::SetScrollHereY(0.5f); picker_.scrollSelection = false;
+                            setReferenceLog(c.path + "\n" + c.uuid);
+                        }
+                        auto* draw = ImGui::GetWindowDrawList();
+                        draw->AddRectFilled(pos, ImVec2(pos.x + cellWidth, pos.y + cellHeight),
+                            ImGui::IsItemHovered() ? IM_COL32(43, 44, 50, 255) : IM_COL32(29, 29, 33, 255), 2 * scale_);
+                        draw->AddRect(pos, ImVec2(pos.x + cellWidth, pos.y + cellHeight), IM_COL32(63, 63, 69, 255), 2 * scale_);
+                        const float padding = 4 * scale_;
+                        const float imageWidth = picker_.grid ? std::min(thumb, cellWidth - padding * 2) : pictureHeight;
+                        const ImVec2 imagePos(pos.x + (picker_.grid ? (cellWidth - imageWidth) * 0.5f : padding), pos.y + padding);
+                        const ImVec2 imageEnd(imagePos.x + imageWidth, imagePos.y + pictureHeight);
+                        checkerboard(draw, imagePos, imageEnd, 8 * scale_);
+                        const auto info = thumbnailInfo(c.uuid);
+                        if (info.texture && info.width > 0 && info.height > 0) {
+                            const float fit = std::min(imageWidth / info.width, pictureHeight / info.height);
+                            const ImVec2 size(info.width * fit, info.height * fit);
+                            const ImVec2 p(imagePos.x + (imageWidth - size.x) * 0.5f, imagePos.y + (pictureHeight - size.y) * 0.5f);
+                            draw->AddImage(info.texture, p, ImVec2(p.x + size.x, p.y + size.y));
+                            controlRects["asset-thumbnail:" + c.uuid] = ImVec4(p.x, p.y, p.x + size.x, p.y + size.y);
+                        } else clippedText(draw, ImVec2(imagePos.x + padding, imagePos.y + padding), imageWidth - padding * 2,
+                                           info.error.empty() ? "..." : "!", ImGui::GetColorU32(ImGuiCol_TextDisabled));
+                        if (selected) draw->AddRect(pos, ImVec2(pos.x + cellWidth, pos.y + cellHeight), IM_COL32(76, 142, 240, 255), 2 * scale_, 0, 2 * scale_);
+                        const bool current = picker_.value.is_object() && picker_.value.value("__uuid__", "") == c.uuid;
+                        if (current) {
+                            const ImVec2 mark(pos.x + padding, pos.y + padding);
+                            const ImVec2 labelSize = ImGui::CalcTextSize("当前");
+                            draw->AddRectFilled(mark, ImVec2(mark.x + labelSize.x + padding * 2, mark.y + labelSize.y + padding), IM_COL32(43, 103, 191, 255), 2);
+                            draw->AddText(ImVec2(mark.x + padding, mark.y + padding * 0.5f), IM_COL32(255, 255, 255, 255), "当前");
+                        }
+                        const ImVec2 textPos(pos.x + (picker_.grid ? padding : imageWidth + padding * 3),
+                            picker_.grid ? imageEnd.y + padding : pos.y + padding);
+                        const float textWidth = cellWidth - (textPos.x - pos.x) - padding;
+                        clippedText(draw, textPos, textWidth, u8path(c.name).filename().u8string(), ImGui::GetColorU32(ImGuiCol_Text));
+                        clippedText(draw, ImVec2(textPos.x, textPos.y + ImGui::GetTextLineHeightWithSpacing()), textWidth,
+                                    c.source, ImGui::GetColorU32(ImGuiCol_TextDisabled));
+                        ImGui::PopID();
+                    }
+                }
+            }
+        }
+        ImGui::EndChild(); ImGui::EndChild();
+        std::sort(requested.begin(), requested.end());
+        requested.erase(std::unique(requested.begin(), requested.end()), requested.end());
+        requestThumbnails(requested);
+
+        ImGui::TableSetColumnIndex(1);
+        ImGui::BeginChild("##reference-details", ImVec2(0, bodyHeight));
+        ImGui::TextUnformatted("预览");
+        const char* modes[] = {"适应", "1×", "2×", "4×"};
+        for (int i = 0; i < 4; ++i) {
+            if (i) ImGui::SameLine();
+            ImGui::PushID(i);
+            const bool active = picker_.previewMode == i;
+            if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            if (ImGui::Button(modes[i])) picker_.previewMode = i;
+            record("reference-zoom:" + std::to_string(i));
+            if (active) ImGui::PopStyleColor();
+            ImGui::PopID();
+        }
+        const PreviewInfo preview = previewInfo();
+        const bool detailsOpen = ImGui::GetStateStorage()->GetBool(ImGui::GetID("资源详情"), false);
+        const float detailsHeight = detailsOpen ? ImGui::GetTextLineHeightWithSpacing() * 6 + ImGui::GetFrameHeightWithSpacing() * 2 : 0;
+        const float canvas = std::max(40 * scale_, std::min(ImGui::GetContentRegionAvail().x,
+            ImGui::GetContentRegionAvail().y - frame - ImGui::GetTextLineHeightWithSpacing() * 3 - detailsHeight));
+        ImGui::BeginChild("##reference-preview-canvas", ImVec2(0, canvas), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+        const ImVec2 avail = ImGui::GetContentRegionAvail(), origin = ImGui::GetCursorScreenPos();
+        checkerboard(ImGui::GetWindowDrawList(), origin, ImVec2(origin.x + avail.x, origin.y + avail.y), 10 * scale_);
+        if (!preview.active) ImGui::TextDisabled("未选择图片");
+        else if (preview.loading) ImGui::TextDisabled("正在读取预览...");
+        else if (!preview.error.empty()) ImGui::TextWrapped("预览失败：%s", preview.error.c_str());
+        else if (previewTexture_ && preview.width > 0 && preview.height > 0) {
+            const float factor = picker_.previewMode == 0 ? std::min(avail.x / preview.width, avail.y / preview.height) :
+                picker_.previewMode == 1 ? 1.0f : picker_.previewMode == 2 ? 2.0f : 4.0f;
+            const ImVec2 size(preview.width * factor, preview.height * factor);
+            const ImVec2 cursor = ImGui::GetCursorPos();
+            ImGui::SetCursorPos(ImVec2(cursor.x + std::max(0.0f, (avail.x - size.x) * 0.5f), cursor.y + std::max(0.0f, (avail.y - size.y) * 0.5f)));
+            ImGui::Image(previewTexture_, size);
+            record("reference-preview");
+        }
+        ImGui::EndChild();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputText("##preview-name", picker_.pendingText, sizeof(picker_.pendingText), ImGuiInputTextFlags_ReadOnly);
+        ImGui::TextDisabled("%d × %d px", preview.width, preview.height);
+        ImGui::Separator();
+        const bool details = ImGui::CollapsingHeader("资源详情");
+        record("reference-details");
+        if (details) {
+            ImGui::BeginGroup();
+            const std::string log = picker_.logText.c_str();
+            const size_t newline = log.find('\n');
+            std::string path = log.substr(0, newline), uuid = newline == std::string::npos ? "" : log.substr(newline + 1);
+            path.push_back('\0'); uuid.push_back('\0');
+            ImGui::TextUnformatted("路径");
+            ImGui::SetNextItemWidth(-1);
+            ImGui::InputText("##reference-path", path.data(), path.size(), ImGuiInputTextFlags_ReadOnly);
+            record("reference-path");
+            ImGui::TextUnformatted("UUID");
+            ImGui::InputTextMultiline("##reference-uuid", uuid.data(), uuid.size(),
+                ImVec2(-1, ImGui::GetTextLineHeight() * 2 + ImGui::GetStyle().FramePadding.y * 2),
+                ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
+            record("reference-uuid");
+            ImGui::EndGroup();
+            record("reference-log");
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            if (ImGui::InvisibleButton("##reference-copy", ImVec2(frame, frame))) ImGui::SetClipboardText(picker_.logText.c_str());
+            auto* draw = ImGui::GetWindowDrawList();
+            const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+            draw->AddRectFilled(p, ImVec2(p.x + frame, p.y + frame), ImGui::GetColorU32(ImGui::IsItemHovered() ? ImGuiCol_ButtonHovered : ImGuiCol_Button), 2);
+            draw->AddRect(ImVec2(p.x + frame * 0.26f, p.y + frame * 0.20f), ImVec2(p.x + frame * 0.68f, p.y + frame * 0.66f), color);
+            draw->AddRect(ImVec2(p.x + frame * 0.36f, p.y + frame * 0.34f), ImVec2(p.x + frame * 0.78f, p.y + frame * 0.80f), color);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("复制路径和 UUID");
+            record("reference-copy");
+        }
+        ImGui::EndChild(); ImGui::EndTable();
+    }
+    if (!matches.empty() && (!ImGui::IsAnyItemActive() || searchActive)) {
+        int step = 0;
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) step = -columns;
+        else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) step = columns;
+        else if (!searchActive && ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) step = -1;
+        else if (!searchActive && ImGui::IsKeyPressed(ImGuiKey_RightArrow)) step = 1;
+        if (step) {
+            const int index = selectedIndex < 0 ? (step > 0 ? 0 : int(matches.size()) - 1) :
+                std::clamp(selectedIndex + step, 0, int(matches.size()) - 1);
+            selectPending(ordered_json{{"__uuid__", matches[index]->uuid}}, matches[index]->name);
+            picker_.scrollSelection = true;
+        }
+    }
+    if ((!ImGui::IsAnyItemActive() || searchActive) && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
+        (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
+    ImGui::Separator();
+    if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
+    record("reference-clear");
+    const float confirmWidth = ImGui::CalcTextSize("确定").x + ImGui::GetStyle().FramePadding.x * 2;
+    const float closeWidth = ImGui::CalcTextSize("取消").x + ImGui::GetStyle().FramePadding.x * 2;
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - closeWidth - gap - confirmWidth);
+    if (ImGui::Button("取消", ImVec2(closeWidth, 0))) cancel = true;
+    record("reference-close"); ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.36f, 0.69f, 1));
+    if (ImGui::Button("确定", ImVec2(confirmWidth, 0))) confirm = true;
+    record("reference-confirm"); ImGui::PopStyleColor();
+    if (cancel || confirm) { closePicker(confirm && !cancel); ImGui::CloseCurrentPopup(); }
     ImGui::EndPopup();
 }
 void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale) {

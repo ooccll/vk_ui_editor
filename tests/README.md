@@ -324,6 +324,7 @@ GUI 的「显示线框 / 显示节点名」是**画布叠加（近似）**——
 
 ```cmd
 python tests/gui_inspector_edit.py
+python tests/gui_inspector_edit.py --widget-only
 zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/inspector_edit_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/inspector_edit_test.exe
 gui_imgui\build\inspector_edit_test.exe
 ```
@@ -336,6 +337,17 @@ GUI 脚本只修改 `tests/out/gui_inspector/` 内的隔离 prefab；通过实�
 
 模型测试覆盖别名、位置与旋转、Widget 位标志、只读结构、数组对象 ID、保存/恢复、
 外部修改冲突、写入失败、未知字段和后台快照；测试输出位于 `tests/out/inspector_model/`。
+
+## gui_reference_picker.py — SpriteFrame 图片浏览器回归
+
+```cmd
+python tests/gui_reference_picker.py
+```
+
+在隔离工程中生成透明小图、旋转裁剪图集、90 个同名资源和缺图条目，通过实际 ImGui 输入验证网格/列表、
+缩略图大小、当前帧定位、图集筛选、名称/路径/UUID 搜索、搜索清除、复制、方向键、回车、双击和取消。
+三档 DPI 检查控件布局和后台按需加载；截图像素检查透明棋盘格、放大预览及旋转裁剪颜色。
+输出位于 `tests/out/gui_reference_picker/`，源 prefab 在选择/取消过程中保持不变。
 
 ## gui_hover_pick_parity.py — 阶段 4 GUI 默认悬停项（点击将选中的节点）对拍
 

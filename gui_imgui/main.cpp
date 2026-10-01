@@ -248,6 +248,8 @@ struct AppState {
     ID3D11Texture2D* inspectorPreviewTex = nullptr;
     ID3D11ShaderResourceView* inspectorPreviewSrv = nullptr;
     uint64_t inspectorPreviewSerial = 0;
+    std::map<std::string, ID3D11ShaderResourceView*> inspectorThumbnails;
+    uint64_t inspectorThumbnailGeneration = 0;
 
     // 画布视图
     float zoom = 1.0f;
@@ -1352,6 +1354,37 @@ void syncInspectorPreview(AppState& st) {
         }
     }
     st.inspectorUi.setPreviewTexture(reinterpret_cast<ImTextureID>(st.inspectorPreviewSrv));
+    const uint64_t generation = st.inspectorUi.thumbnailGeneration();
+    const auto keys = st.inspectorUi.thumbnailKeys();
+    const std::set<std::string> cached(keys.begin(), keys.end());
+    for (auto it = st.inspectorThumbnails.begin(); it != st.inspectorThumbnails.end();) {
+        if (generation != st.inspectorThumbnailGeneration || !cached.count(it->first)) {
+            it->second->Release(); it = st.inspectorThumbnails.erase(it);
+        } else ++it;
+    }
+    st.inspectorThumbnailGeneration = generation;
+    for (auto& item : st.inspectorUi.takeThumbnailImages()) {
+        if (item.generation != generation) continue;
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = item.image.width; td.Height = item.image.height;
+        td.MipLevels = td.ArraySize = td.SampleDesc.Count = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA data{};
+        data.pSysMem = item.image.pixels.data(); data.SysMemPitch = item.image.width * 4;
+        ID3D11Texture2D* texture = nullptr;
+        ID3D11ShaderResourceView* view = nullptr;
+        if (SUCCEEDED(g_dev->CreateTexture2D(&td, &data, &texture))) {
+            g_dev->CreateShaderResourceView(texture, nullptr, &view);
+            texture->Release();
+        }
+        if (view) {
+            auto& old = st.inspectorThumbnails[item.uuid];
+            if (old) old->Release();
+            old = view;
+        }
+        st.inspectorUi.setThumbnailTexture(item.uuid, generation, reinterpret_cast<ImTextureID>(view));
+    }
 }
 
 bool renderPrefab(AppState& st, const std::string& abs) {
@@ -3588,7 +3621,13 @@ void applyInspectorTestAction(AppState& st, const ordered_json& action) {
         if (key == "ctrl+a") { ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down); ImGui::GetIO().AddKeyEvent(ImGuiKey_A, down); }
         else if (key == "ctrl") ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down);
         else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
-        else ImGui::GetIO().AddKeyEvent(key == "escape" ? ImGuiKey_Escape : ImGuiKey_Enter, down);
+        else {
+            static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
+                {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow}};
+            const auto it = keys.find(key);
+            if (it == keys.end()) error = "unknown test key: " + key;
+            else ImGui::GetIO().AddKeyEvent(it->second, down);
+        }
     } else if (op == "click" || op == "release" || op == "hover") {
         const auto target = action.value("target", "");
         ImVec4 rect{}; bool found = false;
@@ -3622,6 +3661,7 @@ void writeInspectorTestReport(const AppState& st, const std::string& path, bool 
         {"label", preview.label}, {"error", preview.error}, {"width", preview.width},
         {"height", preview.height}, {"serial", preview.serial}};
     report["referenceLog"] = st.inspectorUi.referenceLog();
+    report["picker"] = st.inspectorUi.pickerState();
     report["clipboard"] = ImGui::GetClipboardText() == nullptr ? "" : ImGui::GetClipboardText();
     std::string err;
     if (!writeFileBin(u8path(path), report.dump(2), err)) std::fprintf(stderr, "report: %s\n", err.c_str());
@@ -4368,6 +4408,8 @@ int main(int argc, char** argv) {
 
     releaseTexture(st);
     releaseInspectorPreview(st);
+    for (auto& entry : st.inspectorThumbnails) entry.second->Release();
+    st.inspectorThumbnails.clear();
     saveGuiState(st);   // 退出时落盘（路径 + 上次打开的 prefab + 索引路径）
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();

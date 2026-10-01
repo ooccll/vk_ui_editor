@@ -3,12 +3,14 @@
 #include "imgui.h"
 #include "raster_image.h"
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <thread>
 
 namespace inspector {
 
-struct AssetChoice { std::string uuid, name, path, type; };
+struct AssetChoice { std::string uuid, name, path, type, source, searchText; };
 struct AssetCatalog {
     std::mutex mutex;
     std::atomic<bool> ready{false};
@@ -37,6 +39,12 @@ public:
     PreviewInfo previewInfo() const;
     bool takePreviewImage(uint64_t& serial, pr::Image& image);
     void setPreviewTexture(ImTextureID texture);
+    struct ThumbnailImage { std::string uuid; uint64_t generation; pr::Image image; };
+    std::vector<ThumbnailImage> takeThumbnailImages();
+    std::vector<std::string> thumbnailKeys() const;
+    uint64_t thumbnailGeneration() const;
+    void setThumbnailTexture(const std::string& uuid, uint64_t generation, ImTextureID texture);
+    ordered_json pickerState() const;
     std::string referenceLog() const;
     bool hasDrafts() const;
     std::string error;
@@ -70,7 +78,14 @@ private:
         std::string currentLabel;
         std::string pendingLabel;
         bool genericAsset = false;
+        bool grid = true;
+        bool sameAtlas = false;
+        bool scrollSelection = true;
+        bool scrollTop = false;
+        float thumbnailSize = 96;
+        int previewMode = 0;
         char currentText[1024] = "";
+        char pendingText[1024] = "";
         std::string logText = std::string(1, '\0');
         char search[256] = "";
     } picker_;
@@ -78,8 +93,21 @@ private:
     std::vector<Action> actions_;
     std::shared_ptr<AssetCatalog> catalog_;
     std::thread catalogWorker_;
-    std::thread previewWorker_;
-    std::atomic<bool> previewCanceled_{false};
+    struct ThumbnailInfo {
+        bool loading = true;
+        std::string error;
+        int width = 0, height = 0;
+        ImTextureID texture = 0;
+    };
+    struct Thumbnail : ThumbnailInfo { pr::Image image; uint64_t touched = 0; };
+    std::thread imageWorker_;
+    std::condition_variable imageWake_;
+    bool imageStopped_ = false;
+    bool previewRequested_ = false;
+    std::string previewUuid_, thumbnailInFlight_;
+    std::deque<std::string> thumbnailQueue_;
+    std::map<std::string, Thumbnail> thumbnails_;
+    uint64_t thumbnailGeneration_ = 1, thumbnailClock_ = 0;
     mutable std::mutex previewMutex_;
     PreviewInfo previewInfo_;
     pr::Image previewImage_;
@@ -100,9 +128,14 @@ private:
     bool commitDraft(Draft& draft);
     void queue(int id, const std::string& path, const ordered_json& value);
     void referencePicker();
+    void spritePicker();
+    void legacyReferencePicker();
     void ensureCatalog();
     void startPreview(const ordered_json& value, const std::string& label);
     void clearPreview();
+    void ensureImageWorker();
+    void requestThumbnails(const std::vector<std::string>& uuids);
+    ThumbnailInfo thumbnailInfo(const std::string& uuid) const;
     void selectPending(const ordered_json& value, const std::string& label);
     void closePicker(bool commit);
     void setReferenceLog(const std::string& text);
