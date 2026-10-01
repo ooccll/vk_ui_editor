@@ -3227,10 +3227,14 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
     // 内边距清零：文字落在 ##log 的内容原点（与逐行 TextWrapped 时的位置一致）；输入框自己铺的
     // FrameBg 底色也透明掉，保持各面板「不画外框」的统一外观（内层子窗口的边框取 FrameBorderSize=0）
+    // 尺寸**必须显式给满宽高**：`ImVec2(0, ...)` 不是「铺满」，而是「用 CalcItemWidth()」，而 ImGui 给
+    // **子窗口**的默认项宽是「窗口宽度 × 0.65」（`DC.ItemWidthDefault = ImTrunc(window->Size.x * 0.65f)`），
+    // 于是日志只在日志区里占右边 65% 就折行（本地实测 1956×0.65 = 1271，与出图一致）。
+    const ImVec2 logAvail = ImGui::GetContentRegionAvail();
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::InputTextMultiline("##logtext", st.logText.data(), st.logText.size(),
-                              ImVec2(0.0f, ImGui::GetContentRegionAvail().y),
+                              ImVec2(logAvail.x, logAvail.y),
                               ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap,
                               logTextResizeCb, &st.logText);
     ImGui::PopStyleColor();

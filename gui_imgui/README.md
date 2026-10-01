@@ -220,7 +220,11 @@ gui_imgui\build\prefab_gui_imgui.exe --no-auto-index
   - 输入框**激活时会占住键盘**（`io.WantTextInput`），此时全局快捷键（`handleShortcuts` 的 `Ctrl+C` / 上下键 / 界面缩放）
     让位给输入框，`Ctrl+C` 于是走「复制选中」；点一下别处即恢复
 
-  日志区高度仍是 `kFooterBaseH` 里的固定预留（96 DPI 基准 82px，约 2～3 行），长日志行会折行，往上滚一点即可看全。
+  **宽度要显式给满**（踩过的坑）：`InputTextMultiline(..., ImVec2(0.0f, h), ...)` 里的 `0.0f` **不是「铺满」**，
+  而是「用 `CalcItemWidth()`」——ImGui 给**子窗口**的默认项宽是「窗口宽度 × 0.65」
+  （`imgui.cpp`：`DC.ItemWidthDefault = ImTrunc(window->Size.x * 0.65f)`）。第一版就是栽在这里：日志只占日志区右边
+  65%（本机 1956×0.65 = 1271，出图实测一致）就折行，长路径被折成两三行；改成 `ImVec2(avail.x, avail.y)` 后铺满。
+  日志区高度仍是 `kFooterBaseH` 里的固定预留（96 DPI 基准 82px，按窗口高度约 1～3 行），行太长时往上滚一点即可看全。
 
 - **打开 prefab 的那行日志带绝对路径**：渲染完成行现为
   `渲染 <W>x<H>，<N> ms，缺失精灵帧 <M>：<prefab 绝对路径>`（同名 prefab 分处不同目录时才分得清）。
@@ -234,7 +238,7 @@ gui_imgui\build\prefab_gui_imgui.exe --no-auto-index
 
   :: 右键「复制全部日志」（第 2 个点先只移动不点击：弹出菜单要一帧才量好尺寸）
   gui_imgui\build\prefab_gui_imgui.exe --shot k.png --shot-frames 10 --ui-scale 1 ^
-      --rclick "400,1105;hover:470,1103;click:470,1103" --open <某.prefab>
+      --rclick "400,1110;hover:470,1108;click:470,1108" --open <某.prefab>
   :: → 系统剪贴板 = 整个日志（含上面那行绝对路径）
   ```
 - 工具条（单行，从左到右）：**「显示选项」下拉框 /「生成切图PNG」/「生成PNG」/
