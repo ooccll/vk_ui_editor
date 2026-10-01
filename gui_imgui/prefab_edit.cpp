@@ -1,0 +1,398 @@
+#include "prefab_edit.h"
+#include "inspector_schema_data.h"
+#include <algorithm>
+#include <cmath>
+#include <set>
+
+namespace inspector {
+namespace {
+const ordered_json& schema() {
+    static const ordered_json data = ordered_json::parse(kInspectorSchemaJson);
+    return data;
+}
+Property fromJson(const ordered_json& j) {
+    Property p;
+    p.name = j.value("name", ""); p.key = j.value("key", p.name);
+    p.label = j.value("label", p.name); p.type = j.value("type", "");
+    if (j.contains("default")) p.fallback = j["default"];
+    if (j.contains("enum")) p.enums = j["enum"];
+    if (j.contains("aliases")) p.aliases = j["aliases"].get<std::vector<std::string>>();
+    p.multiline = j.value("multiline", false); p.readOnly = j.value("readOnly", false);
+    p.array = j.value("array", false);
+    p.integer = p.type == "cc.Integer" || p.type == "Integer";
+    if (j.contains("min")) p.min = j["min"].get<double>();
+    if (j.contains("max")) p.max = j["max"].get<double>();
+    return p;
+}
+void collectProperties(const std::string& type, std::vector<Property>& out, std::set<std::string>& visited) {
+    if (!visited.insert(type).second || !schema().contains(type)) return;
+    const auto& s = schema()[type];
+    collectProperties(s.value("parent", ""), out, visited);
+    for (const auto& f : s["fields"]) {
+        if (f.value("hidden", false)) continue;
+        Property p = fromJson(f);
+        auto it = std::find_if(out.begin(), out.end(), [&](const Property& x) { return x.name == p.name; });
+        if (it == out.end()) out.push_back(std::move(p)); else *it = std::move(p);
+    }
+}
+int flagMask(const std::string& key) {
+    static const std::map<std::string, int> masks = {{"@enableBold", 1}, {"@enableItalic", 2},
+        {"@enableUnderline", 4}, {"@isAlignTop", 1}, {"@isAlignVerticalCenter", 2},
+        {"@isAlignBottom", 4}, {"@isAlignLeft", 8}, {"@isAlignHorizontalCenter", 16}, {"@isAlignRight", 32}};
+    auto it = masks.find(key); return it == masks.end() ? 0 : it->second;
+}
+std::string flagsKey(const std::string& key) {
+    return key.find("@enable") == 0 ? "_styleFlags" : "_alignFlags";
+}
+ordered_json vec(const std::string& type, double x, double y, double z = 0) {
+    ordered_json j = {{"__type__", type}, {"x", x}, {"y", y}};
+    if (type == "cc.Vec3") j["z"] = z;
+    return j;
+}
+std::string cleanLabel(std::string key) {
+    if (key.rfind("_N$", 0) == 0) key.erase(0, 3);
+    else if (!key.empty() && key[0] == '_') key.erase(0, 1);
+    std::string out;
+    for (char c : key) {
+        if (c >= 'A' && c <= 'Z' && !out.empty()) out += ' ';
+        out += c;
+    }
+    if (!out.empty() && out[0] >= 'a' && out[0] <= 'z') out[0] -= 'a' - 'A';
+    return out;
+}
+bool finite(const ordered_json& v) {
+    if (v.is_number_float() && !std::isfinite(v.get<double>())) return false;
+    if (v.is_structured()) for (const auto& x : v) if (!finite(x)) return false;
+    return true;
+}
+std::string pointerToken(const std::string& token) {
+    std::string out;
+    for (char c : token) { if (c == '~') out += "~0"; else if (c == '/') out += "~1"; else out += c; }
+    return out;
+}
+} // namespace
+
+std::string objectType(const ordered_json& object) {
+    return object.is_object() && object.contains("__type__") && object["__type__"].is_string()
+        ? object["__type__"].get<std::string>() : "";
+}
+bool isInternalField(const std::string& key) {
+    static const std::set<std::string> keys = {"__type__", "_objFlags", "_id", "_parent", "_children", "_components",
+        "_prefab", "_trs", "_eulerAngles", "node", "_enabled", "_name", "_originalWidth", "_originalHeight",
+        "_layoutSize", "_atlas", "_removeCallBack", "_removeCallback"};
+    return keys.count(key) || key.rfind("_handle", 0) == 0 || key.rfind("_bind", 0) == 0 ||
+           key == "_bSortPostive" || key.rfind("tempAdd", 0) == 0;
+}
+bool isValueObjectType(const std::string& type) {
+    return type == "cc.LuaVariable" || type == "cc.LuaVariableTable" || type == "cc.LuaConstVariable" ||
+           type == "cc.Component.EventHandler" || type == "cc.ClickEvent";
+}
+bool isAssetType(const std::string& type) {
+    static const std::set<std::string> types = {"cc.Asset", "cc.SpriteFrame", "cc.SpriteAtlas", "cc.Font",
+        "cc.TTFFont", "cc.BitmapFont", "cc.Material", "cc.Texture2D", "cc.TextureCube", "cc.AnimationClip",
+        "cc.AudioClip", "cc.Prefab", "cc.JsonAsset", "cc.TextAsset", "cc.VideoClip", "cc.Mesh",
+        "sp.SkeletonData", "dragonBones.DragonBonesAsset", "dragonBones.DragonBonesAtlasAsset"};
+    return types.count(type) != 0 || type == "cc.RawAsset" || isAssignable(type, "cc.Asset");
+}
+bool isAssignable(const std::string& actual, const std::string& expected) {
+    std::string type = actual;
+    std::set<std::string> seen;
+    while (!type.empty() && seen.insert(type).second) {
+        if (type == expected) return true;
+        if (!schema().contains(type)) break;
+        type = schema()[type].value("parent", "");
+    }
+    return false;
+}
+std::string storageKey(const ordered_json& object, const Property& p) {
+    if (!p.key.empty() && p.key[0] == '@') return p.key;
+    for (const auto& k : std::vector<std::string>{p.key, "_" + p.name, "_N$" + p.name, p.name})
+        if (object.contains(k)) return k;
+    for (const auto& k : p.aliases) if (object.contains(k)) return k;
+    return p.key;
+}
+ordered_json propertyValue(const ordered_json& o, const Property& p) {
+    const std::string key = storageKey(o, p);
+    const int mask = flagMask(key);
+    if (mask) return (o.value(flagsKey(key), 0) & mask) != 0;
+    if (key == "@position" || key == "@scale") {
+        const int offset = key == "@position" ? 0 : 7;
+        const double def = offset == 0 ? 0 : 1;
+        const auto it = o.find("_trs");
+        if (it == o.end() || !it->contains("array") || !(*it)["array"].is_array()) return vec("cc.Vec3", def, def, def);
+        const auto& a = (*it)["array"];
+        auto n = [&](int i) {
+            if (offset == 7 && i == 9 && i < int(a.size()) && a[i].is_null()) return 0.0;
+            return i < int(a.size()) && a[i].is_number() ? a[i].get<double>() : def;
+        };
+        return vec("cc.Vec3", n(offset), n(offset + 1), n(offset + 2));
+    }
+    if (key == "@rotation") return o.value("_eulerAngles", vec("cc.Vec3", 0, 0, 0));
+    if (o.contains(key)) return o[key];
+    return p.fallback;
+}
+std::vector<Property> properties(const ordered_json& o) {
+    std::vector<Property> out;
+    const std::string t = objectType(o);
+    if (t == "cc.Node") {
+        for (auto j : ordered_json::array({
+            {{"name", "position"}, {"key", "@position"}, {"label", "Position"}},
+            {{"name", "rotation"}, {"key", "@rotation"}, {"label", "Rotation"}},
+            {{"name", "scale"}, {"key", "@scale"}, {"label", "Scale"}},
+            {{"name", "contentSize"}, {"key", "_contentSize"}, {"label", "Size"}},
+            {{"name", "anchorPoint"}, {"key", "_anchorPoint"}, {"label", "Anchor"}},
+            {{"name", "color"}, {"key", "_color"}, {"label", "Color"}},
+            {{"name", "opacity"}, {"key", "_opacity"}, {"label", "Opacity"}, {"type", "cc.Integer"}, {"default", 255}, {"min", 0}, {"max", 255}},
+            {{"name", "skewX"}, {"key", "_skewX"}, {"label", "Skew X"}, {"default", 0}},
+            {{"name", "skewY"}, {"key", "_skewY"}, {"label", "Skew Y"}, {"default", 0}},
+            {{"name", "is3DNode"}, {"key", "_is3DNode"}, {"label", "3D"}, {"default", false}},
+            {{"name", "groupIndex"}, {"key", "_groupIndex"}, {"label", "Group"}, {"default", 0}}
+        })) out.push_back(fromJson(j));
+    } else {
+        std::set<std::string> seen;
+        collectProperties(t, out, seen);
+        out.erase(std::remove_if(out.begin(), out.end(), [&](const Property& p) {
+            return ((isInternalField(p.name) || isInternalField(p.key)) && !(t == "cc.LuaVariable" && p.name == "node")) ||
+                   (p.readOnly && !o.contains(storageKey(o, p)));
+        }), out.end());
+    }
+    std::set<std::string> used;
+    for (auto& p : out) {
+        if (p.enums.is_null() && schema().contains("cc." + p.type)) p.type = "cc." + p.type;
+        if (p.type == "AnimationClip") p.type = "cc.AnimationClip";
+        if (t == "cc.LuaBind") {
+            if (p.name == "bFirstOnEnter") p.label = "FirstOnEnter";
+            if (p.name == "scriptPath") p.label = "ScriptPath";
+            if (p.name == "variables") p.label = "绑定变量";
+            if (p.name == "variablesTable") p.label = "绑定数组";
+            if (p.name == "constVariables") p.label = "绑定常量";
+            if (p.name == "animNode") p.label = "动画节点";
+        }
+        if (p.type == "cc.HorizontalAlign") p.enums = {{"LEFT", 0}, {"CENTER", 1}, {"RIGHT", 2}};
+        if (p.type == "cc.VerticalAlign") p.enums = {{"TOP", 0}, {"CENTER", 1}, {"BOTTOM", 2}};
+        const auto k = storageKey(o, p);
+        for (const auto& s : {k, p.key, p.name, "_" + p.name, "_N$" + p.name}) used.insert(s);
+        used.insert(p.aliases.begin(), p.aliases.end());
+    }
+    if (t == "cc.Label" || t == "cc.RichText") used.insert("_styleFlags");
+    if (t == "cc.Widget") used.insert("_alignFlags");
+    for (auto it = o.begin(); it != o.end(); ++it) {
+        if (used.count(it.key()) || isInternalField(it.key())) continue;
+        if (t == "cc.Node" && it.key() == "_active") continue;
+        Property p; p.name = p.key = it.key(); p.label = cleanLabel(p.key); p.fallback = it.value();
+        p.array = it.value().is_array();
+        p.integer = it.value().is_number_integer();
+        if (it.key() == "_materials") { p.type = "cc.Material"; p.label = "Materials"; }
+        if (it.key() == "_normalMaterial" || it.key() == "_grayMaterial") p.type = "cc.Material";
+        if (it.key() == "_srcBlendFactor" || it.key() == "_dstBlendFactor")
+            p.enums = {{"ZERO", 0}, {"ONE", 1}, {"SRC_COLOR", 768}, {"ONE_MINUS_SRC_COLOR", 769},
+                {"SRC_ALPHA", 770}, {"ONE_MINUS_SRC_ALPHA", 771}, {"DST_ALPHA", 772},
+                {"ONE_MINUS_DST_ALPHA", 773}, {"DST_COLOR", 774}, {"ONE_MINUS_DST_COLOR", 775}};
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+Property propertyFor(const ordered_json& o, const std::string& key) {
+    if (key == "_name" || key == "_active" || key == "_enabled") {
+        Property p; p.name = p.key = key; p.label = cleanLabel(key);
+        p.fallback = key == "_name" ? ordered_json("") : ordered_json(true);
+        return p;
+    }
+    for (const auto& p : properties(o))
+        if (p.key == key || p.name == key || storageKey(o, p) == key || "_" + p.name == key || "_N$" + p.name == key ||
+            std::find(p.aliases.begin(), p.aliases.end(), key) != p.aliases.end()) return p;
+    Property p; p.name = p.key = key; p.label = cleanLabel(key);
+    if (o.contains(key)) p.fallback = o[key];
+    p.readOnly = isInternalField(key) && key != "_name" && key != "_enabled";
+    return p;
+}
+void EditDocument::updateDirty() {
+    // New tables may reference new variables after unlinking; trace from existing records.
+    if (doc.arr.size() > saved.size()) {
+        std::vector<bool> live(doc.arr.size(), false);
+        std::vector<int> queue;
+        for (size_t i = 0; i < saved.size(); ++i) queue.push_back(int(i));
+        auto scan = [&](auto&& self, const ordered_json& j) -> void {
+            const int id = refId(j);
+            if (id >= 0 && id < int(live.size()) && !live[id]) queue.push_back(id);
+            if (j.is_structured()) for (const auto& v : j) self(self, v);
+        };
+        while (!queue.empty()) {
+            const int id = queue.back(); queue.pop_back();
+            if (live[id]) continue;
+            live[id] = true; scan(scan, doc.arr[id]);
+        }
+        while (doc.arr.size() > saved.size() && !live[doc.arr.size() - 1]) doc.arr.erase(doc.arr.end() - 1);
+    }
+    modified = doc.arr != saved;
+    ++revision;
+}
+bool EditDocument::validObject(int id) const { return id >= 0 && id < int(doc.arr.size()) && doc.arr[id].is_object(); }
+std::string EditDocument::load(const fs::path& p) {
+    PrefabDoc next;
+    const auto error = next.load(p);
+    if (!error.empty()) return error;
+    std::string bytes, err;
+    if (!readFileBin(p, bytes, err)) return err;
+    const auto verify = ordered_json::parse(bytes, nullptr, false);
+    if (verify.is_discarded() || verify != next.arr) return "读取过程中 prefab 被修改，请重试";
+    doc = std::move(next); saved = doc.arr; sourceBytes = std::move(bytes); modified = false;
+    activeChanges.clear(); ++revision;
+    return "";
+}
+std::string EditDocument::save() {
+    if (!modified) return "";
+    std::string now, err;
+    if (!readFileBin(doc.path, now, err)) return err;
+    if (now != sourceBytes) return "源 prefab 已被外部修改，未覆盖文件；请保留修改并处理冲突";
+    err = doc.save();
+    if (!err.empty()) return err;
+    saved = doc.arr; sourceBytes = doc.serialize(); modified = false;
+    return "";
+}
+void EditDocument::discard() { doc.arr = saved; modified = false; activeChanges.clear(); ++revision; }
+ordered_json EditDocument::value(int id, const std::string& pointer) const {
+    if (!validObject(id)) return nullptr;
+    try { return doc.arr[id].at(ordered_json::json_pointer(pointer)); } catch (...) { return nullptr; }
+}
+std::string EditDocument::setProperty(int id, const Property& p, const ordered_json& v) {
+    if (!validObject(id)) return "属性对象不存在";
+    if (p.readOnly) return "该属性只读";
+    const auto before = propertyValue(doc.arr[id], p);
+    if (before == v) return "";
+    if (!finite(v)) return "数值必须是有限数";
+    if (v.is_number() && (v.get<double>() < p.min || v.get<double>() > p.max)) return "数值超出允许范围";
+    if (p.integer && v.is_number() && std::floor(v.get<double>()) != v.get<double>()) return "需要整数";
+    auto& o = doc.arr[id];
+    const std::string k = storageKey(o, p);
+    if (before.is_boolean() && !v.is_boolean()) return "需要布尔值";
+    if (before.is_string() && !v.is_string()) return "需要字符串";
+    if (before.is_number() && !v.is_number()) return "需要数值";
+    if (!p.array && !p.type.empty() && p.enums.is_null() && !v.is_null()) {
+        if (isAssetType(p.type) && (!v.is_object() || !v.contains("__uuid__") || !v["__uuid__"].is_string() || v["__uuid__"].get<std::string>().empty()))
+            return "需要资源引用";
+        if (p.type == "cc.Node" && refId(v) < 0) return "需要节点引用";
+    }
+    if (v.is_object() && v.contains("__id__")) {
+        int ref = refId(v);
+        if (!validObject(ref)) return "节点或组件引用无效";
+        const auto targetType = objectType(doc.arr[ref]);
+        if (p.type == "cc.Node" && targetType != "cc.Node") return "需要节点引用";
+        if (!p.type.empty() && p.type != "cc.Node" && !isValueObjectType(p.type) &&
+            p.type.rfind("cc.", 0) == 0 && !isAssetType(p.type) && !isAssignable(targetType, p.type) &&
+            !(p.type == "cc.Component" && nodeOfComponent(doc.arr, ref) >= 0))
+            return "组件引用类型不匹配";
+        if (objectType(o) == "cc.Widget" && p.name == "target") {
+            bool ancestor = false;
+            for (int n = nodeOfComponent(doc.arr, id), count = 0; n >= 0 && count++ < int(doc.arr.size());) {
+                n = parentNodeId(doc.arr, n); if (n == ref) { ancestor = true; break; }
+            }
+            if (!ancestor) return "Widget Target 必须是当前节点的祖先";
+        }
+    }
+    if (k == "@position" || k == "@scale" || k == "@rotation") {
+        if (!v.is_object() || !v.contains("x") || !v.contains("y") || !v.contains("z") ||
+            !v["x"].is_number() || !v["y"].is_number() || !v["z"].is_number()) return "需要 XYZ 数值";
+        if (!o.contains("_trs") || !o["_trs"].contains("array") || o["_trs"]["array"].size() < 10)
+            return "节点变换数据无效";
+        auto& a = o["_trs"]["array"];
+        if (k != "@rotation") {
+            int offset = k == "@position" ? 0 : 7;
+            a[offset] = v["x"]; a[offset + 1] = v["y"]; a[offset + 2] = v["z"];
+        } else {
+            o["_eulerAngles"] = v;
+            const double rad = 3.14159265358979323846 / 360.0;
+            const double x = o.value("_is3DNode", false) ? v["x"].get<double>() * rad : 0;
+            const double y = o.value("_is3DNode", false) ? v["y"].get<double>() * rad : 0;
+            const double z = v["z"].get<double>() * rad;
+            const double sx = std::sin(x), cx = std::cos(x), sy = std::sin(y), cy = std::cos(y), sz = std::sin(z), cz = std::cos(z);
+            a[3] = sx * cy * cz + cx * sy * sz;
+            a[4] = cx * sy * cz + sx * cy * sz;
+            a[5] = cx * cy * sz - sx * sy * cz;
+            a[6] = cx * cy * cz - sx * sy * sz;
+            if (id < int(saved.size()) && !saved[id].contains("_eulerAngles") && v == vec("cc.Vec3", 0, 0, 0)) o.erase("_eulerAngles");
+        }
+    } else if (const int mask = flagMask(k)) {
+        int flags = o.value(flagsKey(k), 0);
+        if (v.get<bool>()) {
+            if (k == "@isAlignVerticalCenter") flags &= ~5;
+            if (k == "@isAlignHorizontalCenter") flags &= ~40;
+            if (k == "@isAlignTop" || k == "@isAlignBottom") flags &= ~2;
+            if (k == "@isAlignLeft" || k == "@isAlignRight") flags &= ~16;
+            flags |= mask;
+        } else flags &= ~mask;
+        o[flagsKey(k)] = flags;
+        if (id < int(saved.size()) && !saved[id].contains(flagsKey(k)) && flags == 0) o.erase(flagsKey(k));
+    } else {
+        o[k] = v;
+        if (k == "_active") activeChanges.insert(id);
+        for (const auto& alias : std::vector<std::string>{p.key, p.name, "_" + p.name, "_N$" + p.name})
+            if (o.contains(alias) && alias != k && (o[alias].type() == v.type() || (o[alias].is_number() && v.is_number()))) o[alias] = v;
+        for (const auto& alias : p.aliases) if (o.contains(alias)) o[alias] = v;
+        if ((objectType(o) == "cc.Label" || objectType(o) == "cc.RichText") && p.name == "font")
+            o["_isSystemFontUsed"] = v.is_null();
+        if (p.name == "writingMode") {
+            auto overflow = propertyFor(o, "overflow");
+            auto ov = propertyValue(o, overflow);
+            if (ov.is_number_integer() && ((v == 1 && ov == 3) || (v == 0 && ov == 5))) {
+                const auto replacement = v == 1 ? 5 : 3;
+                o[storageKey(o, overflow)] = replacement;
+                if (o.contains("_N$overflow")) o["_N$overflow"] = replacement;
+            }
+        }
+        if (id < int(saved.size()) && !saved[id].contains(k) && v == p.fallback) o.erase(k);
+        if (id < int(saved.size()) && p.name == "font" && v.is_null() && !saved[id].contains("_isSystemFontUsed")) o.erase("_isSystemFontUsed");
+    }
+    updateDirty();
+    return "";
+}
+std::string EditDocument::set(int id, const std::string& pointer, const ordered_json& v) {
+    if (!validObject(id)) return "属性对象不存在";
+    if (!finite(v)) return "数值必须是有限数";
+    try {
+        ordered_json::json_pointer p(pointer);
+        if (pointer.empty()) return "不允许替换对象";
+        auto top = p;
+        while (!top.parent_pointer().empty()) top = top.parent_pointer();
+        const auto root = top.back();
+        const Property prop = propertyFor(doc.arr[id], root);
+        const std::string suffix = pointer.substr(1 + pointerToken(root).size());
+        if (suffix.empty()) return setProperty(id, prop, v);
+        auto object = propertyValue(doc.arr[id], prop);
+        const ordered_json::json_pointer nested(suffix);
+        if (!object.contains(nested)) return "属性路径不存在";
+        object[nested] = v;
+        if (nested.back() == "component" && v.is_string()) {
+            auto& event = object[nested.parent_pointer()];
+            if (objectType(event) == "cc.ClickEvent") event["_componentId"] = v;
+        }
+        return setProperty(id, prop, object);
+    } catch (const std::exception&) { return "属性路径无效"; }
+}
+std::string EditDocument::resizeArray(int id, const std::string& pointer, int removeIndex, const std::string& type) {
+    auto a = value(id, pointer);
+    if (!a.is_array()) a = ordered_json::array();
+    if (removeIndex >= 0) {
+        if (removeIndex >= int(a.size())) return "数组下标不存在";
+        a.erase(a.begin() + removeIndex);
+    } else if (isValueObjectType(type) && type != "cc.Component.EventHandler" && type != "cc.ClickEvent") {
+        ordered_json o = {{"__type__", type}};
+        if (type == "cc.LuaVariable") { o["_node"] = nullptr; o["name"] = ""; o["type"] = 0; }
+        if (type == "cc.LuaConstVariable") { o["name"] = ""; o["value"] = ""; }
+        if (type == "cc.LuaVariableTable") { o["tableName"] = ""; o["luaVariableTable"] = ordered_json::array(); }
+        const int nextId = int(doc.arr.size());
+        const std::string error = set(id, pointer, a);
+        if (!error.empty()) return error;
+        doc.arr.push_back(std::move(o)); a.push_back(mkRef(nextId));
+    } else if (type == "cc.Component.EventHandler" || type == "cc.ClickEvent")
+        a.push_back(ordered_json{{"__type__", "cc.ClickEvent"}, {"target", nullptr}, {"component", ""},
+            {"_componentId", ""}, {"handler", ""}, {"customEventData", ""}});
+    else if (type == "String" || (type.empty() && !a.empty() && a[0].is_string())) a.push_back("");
+    else if (type == "Number" || type == "cc.Float" || type == "cc.Integer" || (type.empty() && !a.empty() && a[0].is_number())) a.push_back(0);
+    else if (type == "Boolean" || (type.empty() && !a.empty() && a[0].is_boolean())) a.push_back(false);
+    else a.push_back(nullptr);
+    return set(id, pointer, a);
+}
+std::shared_ptr<const ordered_json> EditDocument::snapshot() const { return std::make_shared<const ordered_json>(doc.arr); }
+
+} // namespace inspector

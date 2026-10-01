@@ -563,6 +563,12 @@ std::vector<ordered_json> buildNodeSubtreePayload(const std::string& prefabPath,
     }
     if (!data.is_array()) throw std::runtime_error("Invalid prefab JSON: " + prefabPath);
 
+    return buildNodeSubtreePayloadFromDocument(data, nodeId);
+}
+
+std::vector<ordered_json> buildNodeSubtreePayloadFromDocument(const ordered_json& data, const std::string& nodeId) {
+    if (!data.is_array()) throw std::runtime_error("Invalid prefab JSON document");
+
     int selectedId = -1;
     {
         std::string s = nodeId;
@@ -637,9 +643,15 @@ std::string bridgePayloadPath() {
 }
 
 std::string writeNodeSubtreeBridgePayload(const std::string& prefabPath,
+                                          const std::string& nodeId, const std::string& nodeName) {
+    return writeNodeSubtreeBridgePayload(prefabPath, nodeId, nodeName, nullptr);
+}
+
+std::string writeNodeSubtreeBridgePayload(const std::string& prefabPath,
                                           const std::string& nodeId,
-                                          const std::string& nodeName) {
-    const std::vector<ordered_json> objects = buildNodeSubtreePayload(prefabPath, nodeId);
+                                          const std::string& nodeName, const ordered_json* document) {
+    const std::vector<ordered_json> objects = document ? buildNodeSubtreePayloadFromDocument(*document, nodeId)
+                                                     : buildNodeSubtreePayload(prefabPath, nodeId);
     ordered_json payload = ordered_json::object();
     payload["version"] = 1;
     payload["source"] = "prefab_preview";

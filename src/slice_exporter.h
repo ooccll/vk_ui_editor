@@ -17,6 +17,7 @@ struct SliceExportOptions {
     // 渲染后端与精灵采样口径（默认与 render 子命令一致；对拍时可切到 Pillow 同口径）
     std::string textRasterBackend = "skia";
     std::string spriteSampler = "engine-quad";
+    std::shared_ptr<const ordered_json> document;
 };
 
 // 对应 export_prefab_slices：返回 {ok, output_dir, manifest_path, warnings_path,

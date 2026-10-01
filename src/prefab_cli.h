@@ -48,6 +48,7 @@ struct PrefabDoc {
     ordered_json arr;          // JSON 数组，下标即 __id__
     bool crlf = false;         // 原文件换行风格
     std::string load(const fs::path& p);   // 成功返回 ""
+    std::string serialize() const;
     std::string save();                    // 成功返回 ""
 };
 

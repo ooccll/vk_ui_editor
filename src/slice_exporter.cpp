@@ -709,7 +709,7 @@ ordered_json exportPrefabSlices(const SliceExportOptions& opt) {
     fs::create_directories(P(outputDir), ec);
 
     PrefabTree tree;
-    if (!loadPrefabTree(u8path(prefabPath), tree, err)) {
+    if (!(opt.document ? parsePrefabTreeData(*opt.document, tree, err) : loadPrefabTree(u8path(prefabPath), tree, err))) {
         ordered_json out = ordered_json::object();
         out["ok"] = false;
         out["error"] = err;
@@ -855,7 +855,7 @@ ordered_json exportPrefabNodeSlices(const SliceExportOptions& opt, const std::st
     const std::string outputDir = absNativePath(opt.outputDir);
 
     PrefabTree tree;
-    if (!loadPrefabTree(u8path(prefabPath), tree, err)) {
+    if (!(opt.document ? parsePrefabTreeData(*opt.document, tree, err) : loadPrefabTree(u8path(prefabPath), tree, err))) {
         ordered_json out = ordered_json::object();
         out["ok"] = false;
         out["error"] = err;

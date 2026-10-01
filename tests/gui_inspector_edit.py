@@ -1,0 +1,208 @@
+"""Exercise actual ImGui inputs, document transitions and persistence on isolated prefabs."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "tests" / "out" / "gui_inspector"
+PROJECT = OUT / "project"
+PREFABS = PROJECT / "assets" / "Prefab"
+
+
+def ref(i):
+    return {"__id__": i}
+
+
+def node(name, parent=None, components=(), children=(), active=True):
+    return {"__type__": "cc.Node", "_name": name, "_objFlags": 0, "_parent": ref(parent) if parent else None,
+            "_children": [ref(i) for i in children], "_active": active, "_components": [ref(i) for i in components],
+            "_opacity": 255, "_color": {"__type__": "cc.Color", "r": 255, "g": 255, "b": 255, "a": 255},
+            "_contentSize": {"__type__": "cc.Size", "width": 320, "height": 180},
+            "_anchorPoint": {"__type__": "cc.Vec2", "x": 0.5, "y": 0.5},
+            "_trs": {"__type__": "TypedArray", "ctor": "Float64Array", "array": [0, 0, 0, 0, 0, 0, 1, 1, 1, 1]},
+            "_eulerAngles": {"__type__": "cc.Vec3", "x": 0, "y": 0, "z": 0},
+            "_skewX": 0, "_skewY": 0, "_is3DNode": False, "_groupIndex": 0, "groupIndex": 0, "_id": ""}
+
+
+def label(owner, text):
+    return {"__type__": "cc.Label", "_name": "", "_objFlags": 0, "node": ref(owner), "_enabled": True,
+            "_string": text, "_N$string": text, "_fontSize": 24, "_lineHeight": 28, "_enableWrapText": True,
+            "_isSystemFontUsed": True, "_N$fontFamily": "Arial", "_N$horizontalAlign": 1,
+            "_N$verticalAlign": 1, "_N$overflow": 0, "_N$cacheMode": 0, "_spacingX": 0,
+            "_styleFlags": 0, "_underlineHeight": 0, "_N$file": None, "_id": ""}
+
+
+def fixture():
+    return [{"__type__": "cc.Prefab", "data": ref(1)}, node("Root", components=(2, 3, 4), children=(6, 8)),
+            label(1, "Original"),
+            {"__type__": "cc.Widget", "node": ref(1), "_enabled": True, "_target": None,
+             "_alignFlags": 0, "_left": 0, "_right": 0, "_top": 0, "_bottom": 0,
+             "_horizontalCenter": 0, "_verticalCenter": 0, "_isAbsLeft": True, "_isAbsRight": True,
+             "_isAbsTop": True, "_isAbsBottom": True, "_isAbsHorizontalCenter": True,
+             "_isAbsVerticalCenter": True, "alignMode": 1},
+            {"__type__": "cc.LuaBind", "node": ref(1), "_enabled": True, "scriptPath": "original.lua",
+             "bFirstOnEnter": True, "variables": [ref(10)], "constVariables": [], "variablesTable": [],
+             "animNode": None, "fadeInClips": [], "fadeOutClips": []},
+            {"__type__": "cc.PrefabInfo", "root": ref(1), "asset": ref(0), "fileId": "root"},
+            node("Hidden", parent=1, active=False),
+            {"__type__": "cc.PrefabInfo", "root": ref(1), "asset": ref(0), "fileId": "hidden"},
+            node("Secondary", parent=1, components=(9,)), label(8, "Secondary"),
+            {"__type__": "cc.LuaVariable", "_node": ref(8), "name": "Existing", "type": 0},
+            {"__type__": "cc.PrefabInfo", "root": ref(1), "asset": ref(0), "fileId": "secondary"}]
+
+
+def click(frame, target):
+    return [{"frame": frame, "op": "click", "target": target},
+            {"frame": frame + 1, "op": "release", "target": target}]
+
+
+def text_edit(frame, target, value, enter=True):
+    actions = click(frame, target)
+    actions += [{"frame": frame + 2, "op": "key", "key": "ctrl+a", "down": True},
+                {"frame": frame + 3, "op": "key", "key": "ctrl+a", "down": False},
+                {"frame": frame + 4, "op": "text", "value": value}]
+    if enter:
+        actions += [{"frame": frame + 5, "op": "key", "key": "enter", "down": True},
+                    {"frame": frame + 6, "op": "key", "key": "enter", "down": False}]
+    return actions
+
+
+def run(exe, name, actions=(), inspect=1, scale=1, frames=24, source=None):
+    source = source or PREFABS / "Working.prefab"
+    source.write_text(json.dumps(fixture(), ensure_ascii=False, indent=2), encoding="utf-8")
+    original = source.read_bytes()
+    script = OUT / (name + "_script.json")
+    script.write_text(json.dumps(actions, ensure_ascii=False), encoding="utf-8")
+    report = OUT / (name + ".json")
+    args = [str(exe), "--open", str(source), "--prefab-root", str(PREFABS), "--no-state", "--no-auto-index",
+            "--ui-scale", str(scale), "--shot", str(OUT / (name + ".png")), "--shot-frames", str(frames),
+            "--edit-script", str(script), "--edit-report", str(report)]
+    if inspect is not None:
+        args += ["--inspect-node", str(inspect)]
+    proc = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    if proc.returncode or not report.exists():
+        raise AssertionError(f"{name}: GUI failed {proc.returncode}: {proc.stdout.decode('utf-8', errors='replace')}")
+    result = json.loads(report.read_text(encoding="utf-8"))
+    failures = [e for e in result["events"] if e["error"]]
+    assert not failures, (name, failures)
+    print(f"PASS {name}")
+    return result, original, source.read_bytes()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe")
+    args = parser.parse_args()
+    PREFABS.mkdir(parents=True, exist_ok=True)
+    (PROJECT / "settings").mkdir(exist_ok=True)
+    (PROJECT / "settings" / "project.json").write_text(json.dumps({"group-list": ["default", "UI"]}), encoding="utf-8")
+    other = PREFABS / "Other.prefab"
+    other.write_text(json.dumps(fixture()), encoding="utf-8")
+    fonts = PROJECT / "assets" / "Fonts"
+    fonts.mkdir(exist_ok=True)
+    font = fonts / "TestFont.ttf"
+    shutil.copy2(Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf", font)
+    font_uuid = "10000000-0000-4000-8000-000000000001"
+    (fonts / "TestFont.ttf.meta").write_text(json.dumps({"uuid": font_uuid, "importer": "ttf-font"}), encoding="utf-8")
+
+    baseline, before, after = run(args.exe, "baseline")
+    assert not baseline["dirty"] and before == after and "save" not in baseline["controls"]
+    assert baseline["selected"] == 1 and baseline["inspector"]
+    assert "2:/_N$overflow" in baseline["controls"] and "1:/@position/x" in baseline["controls"]
+
+    double, _, _ = run(args.exe, "double_click", click(2, "node:1") + click(4, "node:1"), inspect=None)
+    assert double["inspector"] and double["selected"] == 1
+    circle, before, after = run(args.exe, "visibility", click(2, "visibility:1"), inspect=None)
+    assert not circle["inspector"] and not circle["dirty"] and before == after
+    arrows, _, _ = run(args.exe, "arrow", click(2, "node-arrow:1") + click(4, "node-arrow:1"), inspect=None)
+    assert not arrows["inspector"]
+    back, _, _ = run(args.exe, "back", click(2, "back"))
+    assert not back["inspector"] and back["selected"] == 1
+
+    edit = text_edit(2, "2:/_string", "中文修改内容", enter=False) + click(9, "1:/_opacity")
+    modified, before, after = run(args.exe, "text_unsaved", edit)
+    assert modified["document"][2]["_string"] == "中文修改内容", modified["document"][2]
+    assert modified["document"][2]["_N$string"] == "中文修改内容" and modified["dirty"] and before == after
+    assert modified["imageHash"] != baseline["imageHash"] and "save" in modified["controls"]
+    saved, before, after = run(args.exe, "text_saved", edit + click(14, "save"))
+    assert not saved["dirty"] and before != after and json.loads(after)[2]["_N$string"] == "中文修改内容"
+    restored, before, after = run(args.exe, "restore_value", edit + text_edit(13, "2:/_string", "Original", False) + click(20, "1:/_opacity"), frames=28)
+    assert not restored["dirty"] and "save" not in restored["controls"] and before == after
+    renamed, _, after = run(args.exe, "rename_saved", text_edit(2, "1:/_name", "改名节点") + click(12, "save"))
+    assert not renamed["dirty"] and renamed["selected"] == 1 and json.loads(after)[1]["_name"] == "改名节点"
+
+    invalid, before, after = run(args.exe, "invalid_number", text_edit(2, "1:/_opacity", "999"))
+    assert invalid["document"][1]["_opacity"] == 255 and invalid["error"] and before == after
+    valid_again, _, _ = run(args.exe, "fix_invalid", text_edit(2, "1:/_opacity", "999") + text_edit(12, "1:/_opacity", "128"), frames=28)
+    assert valid_again["document"][1]["_opacity"] == 128 and not valid_again["error"]
+    fractional, _, _ = run(args.exe, "fractional_size", text_edit(2, "1:/_contentSize/width", "123.5"))
+    assert fractional["document"][1]["_contentSize"]["width"] == 123.5 and not fractional["error"]
+    implicit, before, after = run(args.exe, "restore_implicit_default", click(2, "2:/_writingMode") +
+        click(4, "2:/_writingMode:option:VERTICAL") + click(9, "2:/_writingMode") +
+        click(11, "2:/_writingMode:option:HORIZONTAL"))
+    assert not implicit["dirty"] and "_writingMode" not in implicit["document"][2] and before == after
+    hidden, before, after = run(args.exe, "hidden_node", text_edit(2, "6:/_name", "HiddenEdited"), inspect=6)
+    assert hidden["selected"] == 6 and hidden["document"][6]["_name"] == "HiddenEdited" and before == after
+
+    for response, expected_open in [("cancel", False), ("discard", True), ("save", True)]:
+        actions = [{"frame": 2, "op": "set", "id": 2, "path": "/_string", "value": "Pending"},
+                   {"frame": 4, "op": "open", "path": str(other)}] + click(7, "confirm-" + response)
+        result, before, after = run(args.exe, "switch_" + response, actions)
+        assert (Path(result["current"]) == other) == expected_open and not result["unsavedPopup"]
+        assert (before != after) == (response == "save")
+        if response == "cancel":
+            assert result["dirty"] and result["document"][2]["_string"] == "Pending"
+    for response in ["cancel", "discard", "save"]:
+        actions = [{"frame": 2, "op": "set", "id": 2, "path": "/_string", "value": "Pending"},
+                   {"frame": 4, "op": "close"}] + click(7, "confirm-" + response)
+        result, before, after = run(args.exe, "close_" + response, actions)
+        assert result["running"] == (response == "cancel") and (before != after) == (response == "save")
+
+    view, before, after = run(args.exe, "preserve_view", [{"frame": 2, "op": "view", "zoom": 0.75, "x": 37, "y": 23},
+        {"frame": 4, "op": "set", "id": 2, "path": "/_string", "value": "Changed"}])
+    assert view["zoom"] == 0.75 and view["pan"] == [37.0, 23.0] and before == after
+    selected, _, _ = run(args.exe, "selection_follow", [{"frame": 2, "op": "set", "id": 2, "path": "/_string", "value": "Changed"},
+        {"frame": 4, "op": "inspect", "id": 8}])
+    assert selected["selected"] == 8 and selected["document"][2]["_string"] == "Changed" and selected["dirty"]
+
+    # Open an actual reference popup and choose a type-filtered node.
+    node_ref, _, _ = run(args.exe, "node_reference", [{"frame": 2, "op": "scroll", "y": 1400}] +
+        click(6, "4:/animNode") + click(10, "node-choice:8"), frames=28)
+    assert node_ref["document"][4]["animNode"] == ref(8)
+    font_ref, _, _ = run(args.exe, "font_reference", [{"frame": 2, "op": "scroll", "y": 650}] +
+        click(6, "2:/_N$file") + click(100, "asset-choice:" + font_uuid), frames=112)
+    assert font_ref["document"][2]["_N$file"] == {"__uuid__": font_uuid}
+    assert not font_ref["document"][2]["_isSystemFontUsed"]
+
+    arrays, before, after = run(args.exe, "lua_array", [{"frame": 2, "op": "scroll", "y": 2000}] +
+        click(6, "4:/variables:expand") + click(10, "4:/variables:add") +
+        click(14, "4:/variables/1:expand") + text_edit(18, "12:/name", "NewBinding"), frames=30)
+    assert len(arrays["document"][4]["variables"]) == 2 and arrays["document"][12]["name"] == "NewBinding"
+    assert before == after and arrays["dirty"]
+    removed, _, _ = run(args.exe, "lua_array_revert", [{"frame": 2, "op": "scroll", "y": 2000}] +
+        click(6, "4:/variables:expand") + click(10, "4:/variables:add") +
+        click(16, "4:/variables/1:remove"), frames=28)
+    assert not removed["dirty"] and len(removed["document"]) == len(fixture())
+    exported, before, after = run(args.exe, "export_unsaved", [{"frame": 2, "op": "set", "id": 2,
+        "path": "/_string", "value": "ExportedDraft"}, {"frame": 4, "op": "export", "path": str(OUT / "exported")}])
+    manifest = json.loads((OUT / "exported" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["layers"][0]["text"]["contents"] == "ExportedDraft" and before == after
+
+    for scale in [1.5, 2]:
+        result, before, after = run(args.exe, f"dpi_{scale}", scale=scale)
+        assert not result["dirty"] and before == after
+    for scale in [1, 1.5, 2]:
+        result, _, _ = run(args.exe, f"narrow_{scale}", [{"frame": 2, "op": "panel", "width": 200 * scale},
+            {"frame": 3, "op": "set", "id": 2, "path": "/_string", "value": "Changed"}], scale=scale)
+        controls = result["controls"]
+        assert controls["back"][2] <= controls["save"][0]
+        if "panel-title" in controls:
+            assert controls["panel-title"][2] <= controls["save"][0]
+    print("All inspector GUI scenarios passed; screenshots and reports:", OUT)
+
+
+if __name__ == "__main__":
+    main()

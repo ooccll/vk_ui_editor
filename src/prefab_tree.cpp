@@ -54,7 +54,11 @@ bool parsePrefabTree(const std::string& jsonText, PrefabTree& out, std::string& 
         err = std::string("JSON 解析失败: ") + e.what();
         return false;
     }
-    _p.mark("  parse: nlohmann", "  parse: pass1 nodes/comps");
+    return parsePrefabTreeData(data, out, err);
+}
+
+bool parsePrefabTreeData(const ordered_json& data, PrefabTree& out, std::string& err) {
+    ProfScope _p("  parse: pass1 nodes/comps");
     if (!data.is_array()) {
         err = "不是合法的 prefab 文件（应为 JSON 数组）";
         return false;

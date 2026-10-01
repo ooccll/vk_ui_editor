@@ -320,10 +320,25 @@ GUI 的「显示线框 / 显示节点名」是**画布叠加（近似）**——
 基准骨架用 `prefab_preview_c++.exe manifest --skeleton-only --with-index`
 （`--with-index` 让骨架也带 `sprite`/`text` 字段，判定需要）。
 
+## gui_inspector_edit.py — 节点属性编辑、保存与界面回归
+
+```cmd
+python tests/gui_inspector_edit.py
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/inspector_edit_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/inspector_edit_test.exe
+gui_imgui\build\inspector_edit_test.exe
+```
+
+GUI 脚本只修改 `tests/out/gui_inspector/` 内的隔离 prefab；通过实际 ImGui 鼠标和键盘输入验证
+双击进入、返回、中文输入、保存按钮、输入校验、隐藏节点、切换/关闭提示、引用选择、Lua 数组、
+未保存导出和 DPI 布局。每个场景留下 PNG 和 JSON 报告，并比较源文件及预览内容。
+
+模型测试覆盖别名、位置与旋转、Widget 位标志、只读结构、数组对象 ID、保存/恢复、
+外部修改冲突、写入失败、未知字段和后台快照；测试输出位于 `tests/out/inspector_model/`。
+
 ## gui_hover_pick_parity.py — 阶段 4 GUI 默认悬停项（点击将选中的节点）对拍
 
 ```cmd
-python tests/gui_hover_pick_parity.py [prefab ...]
+    python tests/gui_hover_pick_parity.py [prefab ...]
 ```
 
 口径照抄 `gui.py`：`priority = 3（有启用可渲染组件）/ 2（有启用可交互组件）/ 1（其他）`，

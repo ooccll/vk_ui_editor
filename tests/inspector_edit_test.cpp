@@ -1,0 +1,129 @@
+#include "prefab_edit.h"
+#include "prefab_tree.h"
+#include "cocos_clipboard.h"
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
+
+using inspector::EditDocument;
+namespace {
+int checks = 0;
+void check(bool ok, const char* message) {
+    ++checks;
+    if (!ok) throw std::runtime_error(message);
+}
+ordered_json fixture() {
+    auto root = nodeTemplate("Root", -1, 5); root["_parent"] = nullptr;
+    root["_children"] = ordered_json::array({mkRef(6)});
+    root["_components"] = ordered_json::array({mkRef(2), mkRef(3), mkRef(4)});
+    std::string error;
+    auto label = componentTemplate("cc.Label", 1, error);
+    label["_string"] = "Original"; label["_N$string"] = "Original";
+    label["unknownData"] = ordered_json{{"keep", ordered_json::array({1, "value", nullptr})}};
+    label["clickEvents"] = ordered_json::array({ordered_json{{"__type__", "cc.ClickEvent"}, {"target", mkRef(6)},
+        {"component", "cc.Label"}, {"_componentId", "cc.Label"}, {"handler", "onClick"}, {"customEventData", ""}}});
+    auto widget = componentTemplate("cc.Widget", 1, error);
+    auto child = nodeTemplate("Hidden", 1, 7); child["_active"] = false;
+    return ordered_json::array({ordered_json{{"__type__", "cc.Prefab"}, {"data", mkRef(1)}}, root, label, widget,
+        ordered_json{{"__type__", "cc.LuaBind"}, {"node", mkRef(1)}, {"_enabled", true},
+            {"scriptPath", "original.lua"}, {"variables", ordered_json::array()}, {"constVariables", ordered_json::array()},
+            {"variablesTable", ordered_json::array()}}, prefabInfoTemplate(1, "root-info"), child, prefabInfoTemplate(1, "child-info")});
+}
+}
+int main() {
+    try {
+        const fs::path folder = u8path("tests/out/inspector_model");
+        fs::create_directories(folder);
+        const fs::path path = folder / u8path("编辑测试.prefab");
+        const auto original = fixture();
+        std::string source = dumpPrefab(original), error;
+        std::string crlf;
+        for (char c : source) { if (c == '\n') crlf += "\r\n"; else crlf += c; }
+        check(writeFileBin(path, crlf, error), "write fixture");
+        EditDocument d;
+        check(d.load(path).empty() && !d.dirty(), "load clean document");
+        check(d.set(2, "/_string", "修改后的中文文本").empty(), "edit label string");
+        check(d.doc.arr[2]["_N$string"] == d.doc.arr[2]["_string"] && d.dirty(), "synchronize label aliases");
+        std::string disk;
+        check(readFileBin(path, disk, error) && disk == crlf, "editing does not write file");
+        pr::PrefabTree tree;
+        check(pr::parsePrefabTreeData(d.doc.arr, tree, error), "parse in-memory tree");
+        check(tree.byIdx[1]->label()->json()["_string"] == "修改后的中文文本", "preview reads edited text");
+        const auto clipboard = pr::buildNodeSubtreePayloadFromDocument(d.doc.arr, "1");
+        bool copied = false;
+        for (const auto& o : clipboard) if (inspector::objectType(o) == "cc.Label" && o["_string"] == "修改后的中文文本") copied = true;
+        check(copied, "clipboard reads edited text");
+        const auto snapshot = d.snapshot();
+        check(d.set(2, "/_string", "Original").empty() && !d.dirty(), "restoring original clears dirty");
+        check(d.set(2, "/_N$string", "AliasEdit").empty() && d.doc.arr[2]["_string"] == "AliasEdit", "editing deprecated alias synchronizes primary");
+        check(d.set(2, "/clickEvents/0/component", "cc.Button").empty() && d.doc.arr[2]["clickEvents"][0]["_componentId"] == "cc.Button",
+              "event component name synchronizes class ID");
+        d.discard();
+        check((*snapshot)[2]["_string"] == "修改后的中文文本", "background snapshot is immutable");
+        check(d.set(1, "/@position/x", 12.5).empty() && d.doc.arr[1]["_trs"]["array"][0] == 12.5, "position mapping");
+        check(d.set(1, "/@rotation/z", 90).empty(), "edit rotation");
+        const auto& trs = d.doc.arr[1]["_trs"]["array"];
+        check(std::abs(trs[5].get<double>() - std::sqrt(0.5)) < 1e-12 && std::abs(trs[6].get<double>() - std::sqrt(0.5)) < 1e-12,
+              "2D rotation synchronizes quaternion");
+        check(d.set(1, "/_is3DNode", true).empty(), "enable 3D");
+        check(d.set(1, "/@rotation", ordered_json{{"__type__", "cc.Vec3"}, {"x", 30}, {"y", 45}, {"z", 60}}).empty(), "edit 3D rotation");
+        check(std::abs(d.doc.arr[1]["_trs"]["array"][4].get<double>() - 0.43967973954090955) < 1e-12 &&
+              std::abs(d.doc.arr[1]["_trs"]["array"][5].get<double>() - 0.3604234056503559) < 1e-12, "Creator 3D rotation convention");
+        check(d.set(1, "/_opacity", 256).size() > 0 && d.doc.arr[1]["_opacity"] == 255, "reject out-of-range number");
+        check(d.set(1, "/_children", ordered_json::array()).size() > 0, "protect structural fields");
+        check(d.set(1, "/_groupIndex", 1).empty() && d.doc.arr[1]["groupIndex"] == 1, "synchronize signed and unsigned numeric aliases");
+        check(d.set(2, "/_N$file", ordered_json{{"__uuid__", "font-uuid"}}).empty() && !d.doc.arr[2]["_isSystemFontUsed"].get<bool>(),
+              "font assignment disables system font");
+        check(!d.set(2, "/_N$file", "invalid").empty(), "reject invalid resource reference");
+        check(d.set(3, "/@isAlignTop", true).empty() && d.set(3, "/@isAlignBottom", true).empty(), "Widget edge flags");
+        check(d.set(3, "/@isAlignVerticalCenter", true).empty() && (d.doc.arr[3]["_alignFlags"].get<int>() & 7) == 2,
+              "Widget center excludes edges");
+        check(!d.set(3, "/_target", mkRef(6)).empty(), "Widget target must be ancestor");
+        d.discard();
+        check(!d.dirty() && d.doc.arr == original, "discard restores entire document");
+        check(d.set(2, "/_writingMode", 1).empty() && d.set(2, "/_writingMode", 0).empty() && !d.dirty(),
+              "restoring an implicit default removes the introduced field");
+        EditDocument implicit;
+        implicit.doc.arr = original; implicit.doc.arr[2].erase("_styleFlags"); implicit.saved = implicit.doc.arr;
+        check(implicit.set(2, "/@enableBold", true).empty() && implicit.set(2, "/@enableBold", false).empty() && !implicit.dirty(),
+              "restoring an implicit bit flag removes the introduced storage");
+        const size_t oldSize = d.doc.arr.size();
+        check(d.resizeArray(4, "/variables", -1, "cc.LuaVariable").empty(), "append Lua variable");
+        check(d.doc.arr.size() == oldSize + 1 && refId(d.doc.arr[4]["variables"][0]) == int(oldSize), "append preserves existing IDs");
+        check(d.set(int(oldSize), "/_node", mkRef(6)).empty() && d.set(int(oldSize), "/name", "HiddenBinding").empty(), "edit Lua binding");
+        check(d.resizeArray(4, "/variables", 0, "cc.LuaVariable").empty() && !d.dirty(), "removing new variable restores clean state");
+        check(d.resizeArray(4, "/variablesTable", -1, "cc.LuaVariableTable").empty() &&
+              d.resizeArray(int(oldSize), "/luaVariableTable", -1, "cc.LuaVariable").empty(), "append nested Lua variable table");
+        check(d.resizeArray(4, "/variablesTable", 0, "cc.LuaVariableTable").empty() && !d.dirty(),
+              "unlinking a new table removes its unreachable new variables");
+        check(d.set(6, "/_name", "RenamedHidden").empty(), "hidden nodes remain editable");
+        check(d.save().empty() && !d.dirty(), "save succeeds and clears dirty");
+        EditDocument reload;
+        check(reload.load(path).empty() && reload.doc.arr[6]["_name"] == "RenamedHidden", "reload saved values");
+        check(readFileBin(path, disk, error) && disk.find("\r\n") != std::string::npos, "save preserves CRLF");
+        check(reload.doc.arr[2]["unknownData"] == original[2]["unknownData"] && reload.doc.arr[5] == original[5], "preserve unknown data and PrefabInfo");
+        check(reload.set(2, "/_string", "Unsaved").empty(), "edit before conflict");
+        check(writeFileBin(path, disk + "\r\n", error), "simulate external change");
+        check(!reload.save().empty() && reload.dirty(), "external change blocks save and keeps draft");
+        check(readFileBin(path, source, error) && source == disk + "\r\n", "conflicting source remains untouched");
+        check(writeFileBin(path, disk, error), "restore test source");
+        reload.doc.path = folder / "missing" / "output.prefab";
+        check(!reload.save().empty() && reload.dirty(), "save failure retains edits");
+        const auto fields = inspector::properties(original[2]);
+        bool font = false, overflow = false;
+        for (const auto& p : fields) {
+            if (p.name == "font") font = p.type == "cc.Font";
+            if (p.name == "overflow") overflow = p.enums["RESIZE_HEIGHT"] == 3;
+        }
+        check(font && overflow, "bundled Creator metadata defines references and enums");
+        const auto tableFields = inspector::properties(ordered_json{{"__type__", "cc.LuaVariableTable"},
+            {"tableName", "Table"}, {"luaVariableTable", ordered_json::array()}});
+        bool nestedVariables = false;
+        for (const auto& p : tableFields) if (p.name == "luaVariableTable") nestedVariables = p.type == "cc.LuaVariable";
+        check(nestedVariables, "nested Lua variable arrays retain declared element type");
+        check(inspector::isAssetType("cc.TiledMapAsset") && inspector::isAssignable("cc.Toggle", "cc.Button"),
+              "asset and component inheritance is available to reference filters");
+        std::printf("inspector model: %d checks passed\n", checks);
+        return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "FAIL after %d checks: %s\n", checks, e.what()); return 1; }
+}

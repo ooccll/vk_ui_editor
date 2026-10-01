@@ -22,7 +22,7 @@ std::string PrefabDoc::load(const fs::path& p) {
     return "";
 }
 
-std::string PrefabDoc::save() {
+std::string PrefabDoc::serialize() const {
     // 保真回写：2 空格缩进、UTF-8 原样、按原文件换行风格输出 CRLF/LF
     std::string out = dumpPrefab(arr);
     if (crlf) {
@@ -33,8 +33,12 @@ std::string PrefabDoc::save() {
         }
         out.swap(crlfOut);
     }
+    return out;
+}
+
+std::string PrefabDoc::save() {
     std::string err;
-    if (!writeFileBin(path, out, err)) return err;
+    if (!writeFileBin(path, serialize(), err)) return err;
     return "";
 }
 

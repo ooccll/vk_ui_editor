@@ -31,6 +31,7 @@ std::vector<std::string> describeClipboardFormats(const std::vector<ClipboardFor
 // 对应 build_node_subtree_payload：prefab 数组 → 可直接粘贴进 Cocos 的对象列表
 std::vector<ordered_json> buildNodeSubtreePayload(const std::string& prefabPath,
                                                   const std::string& nodeId);
+std::vector<ordered_json> buildNodeSubtreePayloadFromDocument(const ordered_json& document, const std::string& nodeId);
 
 // 对应 get_bridge_runtime_dir / get_bridge_payload_path
 std::string bridgeRuntimeDir();
@@ -39,6 +40,8 @@ std::string bridgePayloadPath();
 // 对应 write_node_subtree_bridge_payload：写入桥接 payload，返回落盘路径
 std::string writeNodeSubtreeBridgePayload(const std::string& prefabPath, const std::string& nodeId,
                                           const std::string& nodeName);
+std::string writeNodeSubtreeBridgePayload(const std::string& prefabPath, const std::string& nodeId,
+                                          const std::string& nodeName, const ordered_json* document);
 
 // 对应 _replace_sample_json：把样本 JSON 的对象容器替换为 objects，返回紧凑 JSON 文本
 std::string replaceSampleJson(const ClipboardFormat& sample,

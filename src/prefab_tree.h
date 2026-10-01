@@ -102,6 +102,7 @@ struct PrefabTree {
 
 // 解析已读取的 prefab JSON 文本（允许 UTF-8 BOM）；成功返回 true
 bool parsePrefabTree(const std::string& jsonText, PrefabTree& out, std::string& err);
+bool parsePrefabTreeData(const ordered_json& data, PrefabTree& out, std::string& err);
 // 读取并解析 .prefab 文件
 bool loadPrefabTree(const fs::path& path, PrefabTree& out, std::string& err);
 
