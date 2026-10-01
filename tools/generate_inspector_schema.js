@@ -2,8 +2,17 @@
 const fs = require('fs');
 const path = require('path');
 const acorn = require('../gui_imgui/build/inspector_tools/node_modules/acorn');
-const engine = process.argv[2];
-if (!engine) throw new Error('Usage: node tools/generate_inspector_schema.js <engine> [project]');
+const positional = [], options = {};
+for (let i = 2; i < process.argv.length; ++i) {
+  const arg = process.argv[i];
+  if (arg === '--creator-resources' || arg === '--output') {
+    if (!process.argv[i + 1]) throw new Error(`Missing value for ${arg}`);
+    options[arg] = process.argv[++i];
+  } else if (arg.startsWith('--')) throw new Error(`Unknown option: ${arg}`);
+  else positional.push(arg);
+}
+const [engine, project] = positional;
+if (!engine) throw new Error('Usage: node tools/generate_inspector_schema.js <engine> [project] [--creator-resources <resources>] [--output <header>]');
 const env = {
   'cc.TextAlignment': {LEFT: 0, CENTER: 1, RIGHT: 2},
   'cc.VerticalTextAlignment': {TOP: 0, CENTER: 1, BOTTOM: 2},
@@ -63,6 +72,7 @@ function value(n, vars) {
   }
   if (n.type === 'BinaryExpression') {
     const a = value(n.left, vars), b = value(n.right, vars);
+    if (n.operator === '+' && typeof a === 'string' && typeof b === 'string') return a + b;
     if (typeof a !== 'number' || typeof b !== 'number') return undefined;
     return ({'|': () => a | b, '&': () => a & b, '<<': () => a << b,
       '+': () => a + b, '-': () => a - b, '*': () => a * b, '/': () => a / b})[n.operator]?.();
@@ -83,6 +93,53 @@ function value(n, vars) {
     return o;
   }
 }
+// Read source as data: editor localization refers to Editor globals and must not be executed.
+function localization(source) {
+  const ast = acorn.parse(source, {ecmaVersion: 'latest'}), vars = {};
+  let exported;
+  for (const n of ast.body) {
+    if (n.type === 'VariableDeclaration') for (const d of n.declarations)
+      if (d.id.type === 'Identifier') vars[d.id.name] = value(d.init, vars);
+    if (n.type === 'ExpressionStatement' && n.expression.type === 'AssignmentExpression' &&
+        name(n.expression.left) === 'module.exports') exported = value(n.expression.right, vars);
+  }
+  return exported || Object.values(vars).find(v => v && (v.INSPECTOR || v.COMPONENT)) || {};
+}
+function readEditorLocalization(resources) {
+  const relative = 'share/i18n/zh/localization.js';
+  const loose = path.join(resources, 'app', relative);
+  if (fs.existsSync(loose)) return fs.readFileSync(loose, 'utf8');
+  const archive = path.join(resources, 'app.asar'), fd = fs.openSync(archive, 'r');
+  try {
+    const prefix = Buffer.alloc(16); fs.readSync(fd, prefix, 0, prefix.length, 0);
+    const header = Buffer.alloc(prefix.readUInt32LE(12)); fs.readSync(fd, header, 0, header.length, 16);
+    let entry = JSON.parse(header.toString('utf8'));
+    for (const part of relative.split('/')) entry = entry.files[part];
+    if (entry.unpacked) return fs.readFileSync(path.join(archive + '.unpacked', relative), 'utf8');
+    const bytes = Buffer.alloc(entry.size);
+    fs.readSync(fd, bytes, 0, bytes.length, 8 + prefix.readUInt32LE(4) + Number(entry.offset));
+    return bytes.toString('utf8');
+  } finally { fs.closeSync(fd); }
+}
+const engineLocalePath = path.join(engine, 'editor/i18n/zh/localization.js');
+const engineLocale = fs.existsSync(engineLocalePath) ? localization(fs.readFileSync(engineLocalePath, 'utf8')) : {};
+const editorLocale = options['--creator-resources'] ? localization(readEditorLocalization(options['--creator-resources'])) : {};
+const missingTips = new Set();
+function tooltip(raw) {
+  if (typeof raw !== 'string' || !raw) return '';
+  if (!raw.startsWith('i18n:')) return raw;
+  const key = raw.slice(5);
+  for (const dict of [engineLocale, editorLocale]) {
+    const found = key.split('.').reduce((v, k) => v?.[k], dict);
+    if (typeof found === 'string') return found;
+  }
+  missingTips.add(key); return '';
+}
+const extraTips = {};
+function addTip(type, field, raw) {
+  const tip = tooltip(raw);
+  if (tip) (extraTips[type] ||= {})[field] = tip;
+}
 function files(root) {
   if (!fs.existsSync(root)) return [];
   return fs.readdirSync(root, {withFileTypes: true}).flatMap(e =>
@@ -91,7 +148,7 @@ function files(root) {
 }
 const units = [];
 for (const f of [...files(path.join(engine, 'cocos2d')), ...files(path.join(engine, 'extensions')),
-  ...(process.argv[3] ? files(path.join(process.argv[3], 'assets', 'Script')) : [])]) {
+  ...(project ? files(path.join(project, 'assets', 'Script')) : [])]) {
   try { units.push({ast: acorn.parse(fs.readFileSync(f, 'utf8'), {ecmaVersion: 'latest', sourceType: 'script'}), vars: {...env}}); }
   catch (e) { if (!String(e).includes('sourceType')) console.error(path.basename(f), e.message); }
 }
@@ -112,6 +169,7 @@ for (const u of units) walk(u.ast, n => {
   const c = props(n.arguments[0]), t = value(c.name, u.vars);
   if (!t || typeof t !== 'string') return;
   const raw = props(c.properties), fields = [], used = new Set();
+  for (const [field, decl] of Object.entries(raw)) addTip(t, field, value(props(decl).tooltip, u.vars));
   for (const [publicName, decl] of Object.entries(raw)) {
     if (publicName.startsWith('_')) continue;
     const a = props(decl), getter = a.get;
@@ -138,6 +196,8 @@ for (const u of units) walk(u.ast, n => {
     if (type && !type.includes('.') && !['String', 'Number', 'Boolean', 'Object'].includes(type) && !enums) type = 'cc.' + type;
     if (a.type?.type === 'ArrayExpression') type = name(a.type.elements[0]);
     const item = {name: publicName, key, label: value(a.displayName, u.vars) || publicName.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/^./, s => s.toUpperCase())};
+    const tip = tooltip(value(a.tooltip || storage.tooltip, u.vars));
+    if (tip) item.tooltip = tip;
     if (type) item.type = type;
     if (def !== undefined) item.default = def;
     if (Array.isArray(def) || a.type?.type === 'ArrayExpression') item.array = true;
@@ -166,8 +226,25 @@ for (const u of units) walk(u.ast, n => {
   if (parent && !parent.startsWith('cc.')) parent = 'cc.' + parent;
   classes[t] = {parent, fields};
 });
+// These properties are drawn by Creator's custom inspectors, rather than cc.Class metadata.
+if (editorLocale.INSPECTOR) {
+  for (const [field, key] of Object.entries({position: 'position', rotation: 'rotation', scale: 'scale',
+    anchorPoint: 'anchor', contentSize: 'size', color: 'color', opacity: 'opacity', groupIndex: 'group',
+    _name: 'name', _active: 'active'})) addTip('cc.Node', field, 'i18n:INSPECTOR.node.' + key);
+  addTip('cc.Component', '_enabled', 'i18n:INSPECTOR.component.enabled');
+  addTip('cc.Component', '@header', 'i18n:INSPECTOR.component.header');
+}
+for (const [field, key] of Object.entries({spriteFrame: 'sprite_frame', _srcBlendFactor: 'src_blend_factor',
+  _dstBlendFactor: 'dst_blend_factor'})) addTip('cc.Sprite', field, 'i18n:COMPONENT.sprite.' + key);
+for (const [field, key] of Object.entries({_normalMaterial: 'normal_material', _grayMaterial: 'gray_material'}))
+  addTip('cc.Button', field, 'i18n:COMPONENT.button.' + key);
+for (const field of ['target', 'component', 'handler', 'customEventData'])
+  addTip('cc.ClickEvent', field, 'i18n:COMPONENT.button.click_event.' + field);
 const output = JSON.stringify(classes);
-fs.writeFileSync(path.join(__dirname, '../gui_imgui/inspector_schema_data.h'),
+fs.writeFileSync(options['--output'] || path.join(__dirname, '../gui_imgui/inspector_schema_data.h'),
   '// Generated by tools/generate_inspector_schema.js; property metadata only.\n#pragma once\n' +
-  'inline constexpr const char* kInspectorSchemaJson = R"SCHEMA(' + output + ')SCHEMA";\n');
-console.log(`Extracted ${Object.keys(classes).length} classes, ${Object.values(classes).reduce((n,c) => n+c.fields.length,0)} fields`);
+  'inline constexpr const char* kInspectorSchemaJson = R"SCHEMA(' + output + ')SCHEMA";\n' +
+  'inline constexpr const char* kInspectorExtraTooltipsJson = R"TIPS(' + JSON.stringify(extraTips) + ')TIPS";\n');
+console.log(`Extracted ${Object.keys(classes).length} classes, ${Object.values(classes).reduce((n,c) => n+c.fields.length,0)} fields, ` +
+  `${Object.values(classes).reduce((n,c) => n+c.fields.filter(f => f.tooltip).length,0)} field tooltips`);
+if (missingTips.size) console.warn('Unresolved Chinese tooltip keys (omitted): ' + [...missingTips].sort().join(', '));

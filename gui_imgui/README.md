@@ -195,7 +195,10 @@ gui_imgui\build\prefab_gui_imgui.exe --no-auto-index
   勾选后显示约束箭头和边距输入，双边对齐显示拉伸示意。Horizontal Center、Vertical Center 在方框下方，
   与同轴的边缘对齐互斥；取消方向后保留原边距。边距支持 `10px`、`-2.5px`、`25%`，省略单位沿用当前单位。
   数值和单位一起校验、提交；Target 使用祖先节点下拉框（None 表示默认父节点），Align Mode 下拉保留 Creator 枚举。
-  Widget 组件标题及选项不显示悬停 TIP，输入错误直接在属性面板中显示。
+  Widget 组件标题、方向文字、Target、Align Mode 和边距输入均支持 Cocos 中文悬停 TIP；输入错误直接在属性面板中显示。
+- **属性中文 TIP**：鼠标移到属性标题上立即显示本机 Cocos Creator 2.4.9 的原文说明；长说明自动换行，
+  随界面 DPI 缩放，移开后消失。覆盖 Node、内置组件及有声明说明的 Lua/定制组件；没有原文的字段保持原有提示。
+  文案编入 exe，正常运行无需安装 Creator。Size、SpriteFrame、事件子字段等专用属性也使用 Creator 的对应说明。
 - **SpriteFrame 引用选择器**：默认缩略图网格，可切换资源列表；每项显示帧名、相对来源路径及透明棋盘格，
   缩略图默认 96px，可调至 64–160px。打开时定位当前帧，顶部独立显示当前与待选引用。
   搜索支持名称、路径和 UUID；右侧 × 仅清除搜索，「仅当前图集」按打开时的引用来源筛选，默认关闭。
@@ -422,10 +425,13 @@ exe 同级的 `gui_state.json`，恢复 `prefab_root` / 上次打开的 `prefab`
 
 ```cmd
 npm install --prefix gui_imgui/build/inspector_tools --no-audit --no-fund acorn@8.15.0
-node tools/generate_inspector_schema.js <定制引擎目录> [Creator工程目录]
+node tools/generate_inspector_schema.js <定制引擎目录> [Creator工程目录] --creator-resources <Creator安装目录/resources>
 ```
 
-生成器使用 Acorn 解析属性声明，输出 `inspector_schema_data.h`；无法静态解析的声明由类型化字段编辑器补充。
+生成器使用 Acorn 解析属性声明和中文语言包，直接读取 Creator `app.asar` 中的节点中文说明，输出
+`inspector_schema_data.h`；不执行引擎/编辑器脚本。支持 `tooltip` 原文、国际化键、字符串拼接和私有存储字段。
+省略 `--creator-resources` 时仅提取引擎内的说明；无法解析的国际化键给出开发期警告并省略，不在界面显示原始键。
+`--output <header>` 可将生成结果写到指定路径，供隔离验证。无法静态解析的属性声明由类型化字段编辑器补充。
 
 自检示例：
 

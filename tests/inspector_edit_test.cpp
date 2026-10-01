@@ -42,6 +42,28 @@ int main() {
         check(writeFileBin(path, crlf, error), "write fixture");
         EditDocument d;
         check(d.load(path).empty() && !d.dirty(), "load clean document");
+        const auto tooltipRevision = d.revision;
+        check(inspector::propertyFor(d.doc.arr[1], "contentSize").tooltip ==
+              "节点的内容尺寸，以像素为单位，在排版中至关重要。修改 size 不会影响子节点。", "Creator Size tooltip matches original Chinese");
+        check(inspector::propertyFor(d.doc.arr[1], "position").tooltip == "相对父节点的位置坐标，以像素为单位", "virtual position tooltip");
+        check(inspector::propertyFor(d.doc.arr[1], "anchorPoint").tooltip.find("(0,0)") != std::string::npos, "anchor tooltip");
+        check(inspector::propertyFor(d.doc.arr[2], "_N$string").tooltip == "Label 显示的文本内容字符串", "tooltip follows deprecated storage alias");
+        check(inspector::propertyFor(d.doc.arr[2], "cacheMode").tooltip.find("\n 3. CHAR") != std::string::npos, "multiline localized tooltip");
+        check(inspector::propertyFor(d.doc.arr[2], "verticalCharacterSpacing").tooltip ==
+              "同列字符之间的额外间距（像素），缩字时等比缩放", "custom direct Chinese tooltip");
+        check(inspector::propertyFor(d.doc.arr[3], "isAlignLeft").tooltip == "是否对齐父节点左边", "Widget virtual flag tooltip");
+        check(inspector::propertyFor(d.doc.arr[3], "left").tooltip.find("百分比") != std::string::npos, "Widget offset tooltip");
+        check(inspector::propertyFor(d.doc.arr[4], "bFirstOnEnter").tooltip == "是否在加载后调用OnEnter函数", "Lua extension tooltip");
+        check(inspector::propertyFor(ordered_json{{"__type__", "cc.Sprite"}}, "spriteFrame").tooltip ==
+              "渲染 Sprite 使用的 SpriteFrame 图片资源", "custom SpriteFrame inspector tooltip");
+        check(inspector::propertyFor(ordered_json{{"__type__", "cc.Sprite"}, {"_srcBlendFactor", 770}}, "_srcBlendFactor").tooltip ==
+              "混合显示两张图片时，源图片的取值模式", "fallback blend field tooltip");
+        check(inspector::propertyFor(ordered_json{{"__type__", "cc.Button"}}, "normalColor").tooltip !=
+              inspector::propertyFor(ordered_json{{"__type__", "cc.Button"}}, "normalSprite").tooltip, "shared display labels retain distinct explanations");
+        check(inspector::propertyFor(d.doc.arr[2]["clickEvents"][0], "handler").tooltip == "处理点击事件的方法", "nested event tooltip");
+        check(inspector::propertyFor(d.doc.arr[2], "unknownData").tooltip.empty(), "unknown field has no invented explanation");
+        check(inspector::propertyFor(d.doc.arr[2], "_enabled").tooltip.find("update") != std::string::npos, "component enabled tooltip");
+        check(!d.dirty() && d.revision == tooltipRevision && d.doc.arr == original, "tooltip metadata leaves document unchanged");
         check(d.set(2, "/_string", "修改后的中文文本").empty(), "edit label string");
         check(d.doc.arr[2]["_N$string"] == d.doc.arr[2]["_string"] && d.dirty(), "synchronize label aliases");
         std::string disk;

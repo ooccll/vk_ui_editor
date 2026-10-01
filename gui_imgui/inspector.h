@@ -145,6 +145,7 @@ private:
     void setReferenceLog(const std::string& text);
     std::string referenceName(const ordered_json& value) const;
     void record(const std::string& key);
+    void itemTooltip(const std::string& text, float scale);
 };
 
 } // namespace inspector

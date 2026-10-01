@@ -341,6 +341,12 @@ GUI 脚本只修改 `tests/out/gui_inspector/` 内的隔离 prefab；通过实�
 Widget 专用面板还覆盖四方向图示、居中互斥、负数/百分比及单位保留、无效输入、原值恢复、祖先 Target 和 Align Mode
 下拉框、保存后重载及未知字段。三档 DPI 和窄面板的截图检查方向布局、输入框及图示边界；模型测试校验边距和单位一次提交。
 
+中文属性提示验证：`python tests/inspector_tooltip_schema.py` 在隔离目录构造引擎声明、中文语言包和 ASAR，
+验证原文、拼接、多行、国际化引用、私有存储别名及缺失键处理，不回写随包元数据。
+`python tests/gui_inspector_tooltips.py` 通过实际悬停验证进入首帧立即显示、移开消失、三档 DPI 和窄面板换行，
+覆盖 Node、Label、SpriteFrame、Lua 和 Widget 的方向、边距、Target、Align Mode；同时检查源文件和文档不变。
+截图和 JSON 位于 `tests/out/gui_tooltips/`，`property-tooltip` 控件矩形对应当帧实际显示的提示文字。
+
 ## gui_reference_picker.py — SpriteFrame 图片浏览器回归
 
 ```cmd

@@ -5,7 +5,7 @@
 namespace inspector {
 
 struct Property {
-    std::string name, key, label, type;
+    std::string name, key, label, type, tooltip;
     ordered_json fallback;
     ordered_json enums;
     std::vector<std::string> aliases;

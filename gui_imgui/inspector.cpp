@@ -369,6 +369,19 @@ void Inspector::record(const std::string& key) {
     const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
     controlRects[key] = ImVec4(a.x, a.y, b.x, b.y);
 }
+void Inspector::itemTooltip(const std::string& text, float scale) {
+    if (text.empty() || !ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) return;
+    if (ImGui::BeginTooltip()) {
+        const float viewportWidth = ImGui::GetWindowViewport()->WorkSize.x;
+        const float width = std::min(360.0f * scale,
+            std::max(1.0f, viewportWidth - 2 * ImGui::GetStyle().WindowPadding.x - 16 * scale));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+        ImGui::TextUnformatted(text.c_str());
+        record("property-tooltip");
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
 bool Inspector::commitDraft(Draft& d) {
     if (!d.touched) return true;
     const std::string text(d.buffer.c_str());
@@ -590,13 +603,13 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
                           int removeIndex, const std::string& arrayPath) {
     if (depth > 16) return;
     ImGui::PushID(fieldId(id, path).c_str());
-    const bool showTips = objectType(document_->doc.arr[id]) != "cc.Widget";
+    const bool fallbackTips = objectType(document_->doc.arr[id]) != "cc.Widget";
     ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
     if (depth) ImGui::Indent(depth * 8.0f * scale_);
     if (removeIndex >= 0) {
         ImGui::BeginDisabled(p.readOnly);
         if (ImGui::SmallButton("-")) actions_.push_back({id, arrayPath, nullptr, true, removeIndex, p.type});
-        if (showTips && ImGui::IsItemHovered()) ImGui::SetTooltip("删除数组元素");
+        if (fallbackTips && ImGui::IsItemHovered()) ImGui::SetTooltip("删除数组元素");
         record(fieldId(id, path) + ":remove");
         ImGui::EndDisabled(); ImGui::SameLine();
     }
@@ -618,7 +631,8 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         ImGui::SetCursorScreenPos(ImVec2(pos.x + ImGui::GetTreeNodeToLabelSpacing(), pos.y));
         ImGui::TextWrapped("%s", label.c_str());
     } else ImGui::TextWrapped("%s", label.c_str());
-    if (showTips && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", label.c_str());
+    record(fieldId(id, path) + ":label");
+    itemTooltip(p.tooltip.empty() ? (fallbackTips ? label : "") : p.tooltip, scale_);
     if (depth) ImGui::Unindent(depth * 8.0f * scale_);
     ImGui::TableSetColumnIndex(1);
     ImGui::BeginDisabled(p.readOnly);
@@ -638,7 +652,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             picker_.genericAsset = v.is_object() && v.contains("__uuid__");
             startPreview(v, picker_.pendingLabel);
         }
-        if (showTips && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", display.c_str());
+        if (fallbackTips && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", display.c_str());
         record(fieldId(id, path));
     } else if (vector) {
         std::vector<std::string> axes = type == "cc.Size" ? std::vector<std::string>{"width", "height"} : std::vector<std::string>{"x", "y"};
@@ -659,7 +673,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             ImGui::SameLine(0, 3 * scale_);
             Property axis; axis.label = axes[i]; axis.type = "cc.Float";
             drawScalar(id, path + "/" + axes[i], axis, v.value(axes[i], ordered_json(0)));
-            if (showTips && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", axes[i].c_str());
+            if (fallbackTips && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", axes[i].c_str());
             ImGui::EndChild(); ImGui::PopItemWidth(); ImGui::EndGroup();
         }
     } else if (color) {
@@ -674,7 +688,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     } else if (v.is_array() || (p.array && v.is_null())) {
         ImGui::Text("%d", v.is_array() ? int(v.size()) : 0); ImGui::SameLine();
         if (ImGui::SmallButton("+")) actions_.push_back({id, path, nullptr, true, -1, p.type});
-        if (showTips && ImGui::IsItemHovered()) ImGui::SetTooltip("添加数组元素");
+        if (fallbackTips && ImGui::IsItemHovered()) ImGui::SetTooltip("添加数组元素");
         record(fieldId(id, path) + ":add");
     } else if (inlineReference) {
         const auto& o = document_->doc.arr[ref];
@@ -688,6 +702,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         else if (v.is_array()) {
             for (size_t i = 0; i < v.size(); ++i) {
                 Property element = p; element.array = false; element.label = "[" + std::to_string(i) + "]";
+                element.tooltip.clear();
                 if (p.type.empty()) element.integer = v[i].is_number_integer();
                 drawValue(id, path + "/" + std::to_string(i), element, v[i], depth + 1, int(i), path);
             }
@@ -695,6 +710,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             for (auto it = v.begin(); it != v.end(); ++it) {
                 if (it.key() == "__type__" || it.key() == "_componentId") continue;
                 Property sub; sub.label = sub.name = it.key(); sub.readOnly = p.readOnly;
+                sub.tooltip = propertyFor(v, it.key()).tooltip;
                 sub.integer = it.value().is_number_integer();
                 if (it.key() == "target") sub.type = "cc.Node";
                 if (type == "cc.ClickEvent" && it.key() == "component") {
@@ -750,6 +766,7 @@ void Inspector::drawWidgetOffset(int id, const std::string& name, float width) {
     }
     ImGui::PopStyleColor();
     if (hadError) ImGui::PopStyleColor();
+    itemTooltip(property.tooltip, scale_);
     ImGui::PopID();
 }
 
@@ -770,6 +787,8 @@ void Inspector::drawWidget(int id) {
         ImGui::PushStyleColor(ImGuiCol_CheckMark, ImVec4(1.0f, 0.62f, 0.20f, 1));
         if (ImGui::Checkbox(label, &enabled)) queue(id, "/" + p.key, enabled);
         record(key);
+        record(key + ":label");
+        itemTooltip(p.tooltip, scale_);
         ImGui::PopStyleColor(); ImGui::PopID();
     };
     auto horizontalEdgeHeight = [&](const char* label, bool enabled) {
@@ -842,7 +861,10 @@ void Inspector::drawWidget(int id) {
         y += frame + vgap;
         if (compact) {
             ImGui::SetCursorScreenPos(ImVec2(x + std::max(0.0f, (sideWidth - ImGui::CalcTextSize(label).x) * 0.5f), y));
-            ImGui::TextUnformatted(label); y += ImGui::GetTextLineHeight() + vgap;
+            ImGui::TextUnformatted(label);
+            record(fieldId(id, "/" + propertyFor(o, name).key) + ":label");
+            itemTooltip(propertyFor(o, name).tooltip, scale_);
+            y += ImGui::GetTextLineHeight() + vgap;
         }
         if (enabled) { ImGui::SetCursorScreenPos(ImVec2(x, y)); drawWidgetOffset(id, offset, sideWidth); }
     };
@@ -857,7 +879,11 @@ void Inspector::drawWidget(int id) {
         ImGui::BeginGroup();
         const bool wrapLabel = checkboxWidth(label) > width;
         check(name, wrapLabel ? "##center" : label, mask);
-        if (wrapLabel) { ImGui::SameLine(); ImGui::TextWrapped("%s", label); }
+        if (wrapLabel) {
+            ImGui::SameLine(); ImGui::TextWrapped("%s", label);
+            record(fieldId(id, "/" + propertyFor(o, name).key) + ":label");
+            itemTooltip(propertyFor(o, name).tooltip, scale_);
+        }
         if (flags & mask) {
             if (!wrapLabel && checkboxWidth(label) + gap + offsetWidth <= width) ImGui::SameLine();
             drawWidgetOffset(id, offset, offsetWidth);
@@ -871,6 +897,8 @@ void Inspector::drawWidget(int id) {
         ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.36f);
         ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.64f);
         ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); ImGui::TextWrapped("Target");
+        record(fieldId(id, "/" + token(storageKey(o, propertyFor(o, "target")))) + ":label");
+        itemTooltip(propertyFor(o, "target").tooltip, scale_);
         ImGui::TableSetColumnIndex(1);
         const auto targetProperty = propertyFor(o, "target");
         const auto target = propertyValue(o, targetProperty);
@@ -902,6 +930,8 @@ void Inspector::drawWidget(int id) {
             record(targetKey + ":warning");
         }
         ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); ImGui::TextWrapped("Align Mode");
+        record(fieldId(id, "/" + token(storageKey(o, propertyFor(o, "alignMode")))) + ":label");
+        itemTooltip(propertyFor(o, "alignMode").tooltip, scale_);
         ImGui::TableSetColumnIndex(1);
         const auto mode = propertyFor(o, "alignMode");
         drawScalar(id, "/" + token(storageKey(o, mode)), mode, propertyValue(o, mode));
@@ -1380,11 +1410,13 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.20f, 0.20f, 0.22f, 1));
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.25f, 0.25f, 0.27f, 1));
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.29f, 0.29f, 0.31f, 1));
-    Property active; active.key = active.name = "_active";
+    const Property active = propertyFor(document.doc.arr[nodeId], "_active");
     drawScalar(nodeId, "/_active", active, document.doc.arr[nodeId].value("_active", true), "##active");
+    itemTooltip(active.tooltip, scale_);
     ImGui::SameLine();
-    Property name; name.key = name.name = "_name";
+    const Property name = propertyFor(document.doc.arr[nodeId], "_name");
     drawScalar(nodeId, "/_name", name, document.doc.arr[nodeId].value("_name", ""), "##node-name");
+    itemTooltip(name.tooltip, scale_);
     ImGui::Separator();
     auto section = [&](int id, const std::string& title, bool component) {
         ImGui::PushID(id);
@@ -1400,12 +1432,15 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             caption += "...";
         }
         const bool open = ImGui::CollapsingHeader((caption + "###section").c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowOverlap);
-        if (objectType(document.doc.arr[id]) != "cc.Widget" && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", title.c_str());
+        record(std::to_string(id) + ":section");
+        const auto headerTip = component ? propertyFor(ordered_json{{"__type__", "cc.Component"}}, "@header").tooltip : "";
+        itemTooltip(headerTip.empty() ? title : headerTip, scale_);
         if (component) {
             const auto pos = ImGui::GetCursorScreenPos();
             ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetFrameHeight() - ImGui::GetStyle().WindowPadding.x);
-            Property enabled; enabled.key = enabled.name = "_enabled";
+            const Property enabled = propertyFor(document.doc.arr[id], "_enabled");
             drawScalar(id, "/_enabled", enabled, document.doc.arr[id].value("_enabled", true), "##enabled");
+            itemTooltip(enabled.tooltip, scale_);
             ImGui::SetCursorScreenPos(pos);
         }
         if (open && objectType(document.doc.arr[id]) == "cc.Widget") drawWidget(id);

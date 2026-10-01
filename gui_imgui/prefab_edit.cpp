@@ -16,6 +16,7 @@ Property fromJson(const ordered_json& j) {
     Property p;
     p.name = j.value("name", ""); p.key = j.value("key", p.name);
     p.label = j.value("label", p.name); p.type = j.value("type", "");
+    p.tooltip = j.value("tooltip", "");
     if (j.contains("default")) p.fallback = j["default"];
     if (j.contains("enum")) p.enums = j["enum"];
     if (j.contains("aliases")) p.aliases = j["aliases"].get<std::vector<std::string>>();
@@ -25,6 +26,18 @@ Property fromJson(const ordered_json& j) {
     if (j.contains("min")) p.min = j["min"].get<double>();
     if (j.contains("max")) p.max = j["max"].get<double>();
     return p;
+}
+void applyExtraTooltip(std::string type, Property& p) {
+    if (!p.tooltip.empty()) return;
+    static const ordered_json tips = ordered_json::parse(kInspectorExtraTooltipsJson);
+    std::set<std::string> visited;
+    while (!type.empty() && visited.insert(type).second) {
+        if (tips.contains(type)) for (const auto& key : {p.name, p.key}) {
+            if (tips[type].contains(key)) { p.tooltip = tips[type][key].get<std::string>(); return; }
+        }
+        if (!schema().contains(type)) break;
+        type = schema()[type].value("parent", "");
+    }
 }
 void collectProperties(const std::string& type, std::vector<Property>& out, std::set<std::string>& visited) {
     if (!visited.insert(type).second || !schema().contains(type)) return;
@@ -160,6 +173,7 @@ std::vector<Property> properties(const ordered_json& o) {
     }
     std::set<std::string> used;
     for (auto& p : out) {
+        applyExtraTooltip(t, p);
         if (p.enums.is_null() && schema().contains("cc." + p.type)) p.type = "cc." + p.type;
         if (p.type == "AnimationClip") p.type = "cc.AnimationClip";
         if (t == "cc.LuaBind") {
@@ -190,6 +204,7 @@ std::vector<Property> properties(const ordered_json& o) {
             p.enums = {{"ZERO", 0}, {"ONE", 1}, {"SRC_COLOR", 768}, {"ONE_MINUS_SRC_COLOR", 769},
                 {"SRC_ALPHA", 770}, {"ONE_MINUS_SRC_ALPHA", 771}, {"DST_ALPHA", 772},
                 {"ONE_MINUS_DST_ALPHA", 773}, {"DST_COLOR", 774}, {"ONE_MINUS_DST_COLOR", 775}};
+        applyExtraTooltip(t, p);
         out.push_back(std::move(p));
     }
     return out;
@@ -198,6 +213,7 @@ Property propertyFor(const ordered_json& o, const std::string& key) {
     if (key == "_name" || key == "_active" || key == "_enabled") {
         Property p; p.name = p.key = key; p.label = cleanLabel(key);
         p.fallback = key == "_name" ? ordered_json("") : ordered_json(true);
+        applyExtraTooltip(key == "_enabled" ? "cc.Component" : objectType(o), p);
         return p;
     }
     for (const auto& p : properties(o))
@@ -206,6 +222,7 @@ Property propertyFor(const ordered_json& o, const std::string& key) {
     Property p; p.name = p.key = key; p.label = cleanLabel(key);
     if (o.contains(key)) p.fallback = o[key];
     p.readOnly = isInternalField(key) && key != "_name" && key != "_enabled";
+    applyExtraTooltip(objectType(o), p);
     return p;
 }
 void EditDocument::updateDirty() {
