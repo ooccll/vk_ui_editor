@@ -2177,7 +2177,7 @@ float queryDpiScale(HWND hwnd) {
 constexpr float kPreviewCanvasW = 1634.0f;   // ≈1600/0.98：适配留 2% 边距(×0.98)、画布区放大 2% 相抵，
 constexpr float kPreviewCanvasH = 920.0f;    // ≈900/0.98  适配缩放落在 1.00（实测 1.0008），预览按原始像素显示
 constexpr float kStageOverheadW = 648.0f;
-constexpr float kStageOverheadH = 203.0f;
+constexpr float kStageOverheadH = 203.0f;    // 保留原默认窗口高度，移除信息行释放的高度归预览区
 constexpr float kFrameEstimateW = 22.0f;     // 窗框估算；窗口已存在时用实测值（见 windowSizeForScale）
 constexpr float kFrameEstimateH = 56.0f;
 
@@ -2715,10 +2715,9 @@ void openDirPicked(AppState& st) {
 // 这几个值原先是不随界面缩放的裸字面量：预留高度固定、而行高/字高随缩放一起变大，
 // 于是同一块预留区在高缩放档（4K 常见）能装的行数更少——实测日志区 uiScale 1 显示 4 行、
 // 1.5 与 2 只显示 3 行。统一乘 g_uiScale 后，各屏幕与各缩放档下的行数、占比都一致。
-constexpr float kFooterBaseH = 82.0f;      // 底部预留：选中节点信息行 + 分隔线 + 日志（约 3 行日志）
-// 该值按「日志可见行数」实测定的：96 DPI 下一行距 = 字 19 + 行间距 6 = 25，预留高度与行距同乘
-// 缩放，所以按一个行距的倍数调整最稳。原值 132 → 4 行；实测 107 仍是 4 行（子窗口高度有零头），
-// 82 在 uiScale 1/1.5/2 三档都正好 3 行，故取 82。
+constexpr float kFooterBaseH = 57.0f;      // 底部预留：分隔线 + 日志
+// 移除选中节点信息行，同时回收一个基准行距（字 19 + 行间距 6 = 25）：82 - 25 = 57。
+// 预留高度仍随 g_uiScale 缩放；选中/取消选中不再改变日志区的位置和高度。
 constexpr float kDynPanelBaseH = 160.0f;    // 动态 Widget 面板展开时的预留高度
 constexpr float kResultsMinBaseH = 60.0f;   // 结果列表最小高度
 
@@ -3454,17 +3453,8 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::EndChild();   // ##canvas
     ImGui::EndChild();   // ##canvascol
 
-    // 底部：选中节点信息行（固定，不随日志滚动）+ 日志（自身滚动）
+    // 底部：日志（自身滚动）
     // 操作按钮不在这里：复制名称/导出节点PNG 走节点右键菜单，保存PNG/打开输出目录在画布上方工具条
-    if (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
-        const AppState::HitNode& n = st.hits[st.selHit];
-        ImGui::TextColored(ImColor(palette::kTextStrong), "选中：%s", n.name.c_str());
-        ImGui::SameLine();
-        ImGui::TextColored(ImColor(palette::kTextFaint), "%s / %s  [%.1f,%.1f %.1fx%.1f]",
-                           n.kind.c_str(), n.type.c_str(), n.l, n.t, n.r - n.l, n.b - n.t);
-    }
-    // 未选中节点时这一行整行不画（也不再留空行占位）：留一行空行会在日志上方多出一块
-    // 一行高的空白。代价是选中/取消选中节点时下方日志区高度差一行。
     // 分隔线画在日志子窗口**外面**：它在父窗口里，不随日志滚动，始终钉在日志区顶端
     ImGui::Separator();
     // 日志：整块交给**只读多行输入框**渲染——文字可鼠标拖选/双击选词、Ctrl+A 全选、Ctrl+C 复制
@@ -4153,7 +4143,7 @@ int main(int argc, char** argv) {
                 }
             }
             renderPrefab(st, autoOpen);
-            // 出图用：自动选中文档中心的命中节点，便于展示高亮与信息栏
+            // 出图用：自动选中文档中心的命中节点，便于展示高亮
             // （--hover/--click 注入鼠标时不预选，否则「悬停项==选中项」会按原版规则不画虚线框）
             std::vector<int> cands;
             for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
