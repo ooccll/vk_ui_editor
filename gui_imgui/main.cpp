@@ -245,6 +245,9 @@ struct AppState {
     ID3D11Texture2D* tex = nullptr;
     ID3D11ShaderResourceView* srv = nullptr;
     int imgW = 0, imgH = 0;
+    ID3D11Texture2D* inspectorPreviewTex = nullptr;
+    ID3D11ShaderResourceView* inspectorPreviewSrv = nullptr;
+    uint64_t inspectorPreviewSerial = 0;
 
     // 画布视图
     float zoom = 1.0f;
@@ -1317,6 +1320,38 @@ bool samePrefabPath(const std::string& a, const std::string& b) {
     if (a == b) return true;
     std::error_code ec;
     return std::filesystem::equivalent(u8path(a), u8path(b), ec) && !ec;
+}
+
+void releaseInspectorPreview(AppState& st) {
+    if (st.inspectorPreviewSrv) { st.inspectorPreviewSrv->Release(); st.inspectorPreviewSrv = nullptr; }
+    if (st.inspectorPreviewTex) { st.inspectorPreviewTex->Release(); st.inspectorPreviewTex = nullptr; }
+}
+
+void uploadInspectorPreview(AppState& st, const pr::Image& image) {
+    releaseInspectorPreview(st);
+    if (image.empty()) return;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(image.width); td.Height = static_cast<UINT>(image.height);
+    td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA sd{}; sd.pSysMem = image.pixels.data(); sd.SysMemPitch = static_cast<UINT>(image.width) * 4;
+    if (FAILED(g_dev->CreateTexture2D(&td, &sd, &st.inspectorPreviewTex))) return;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = td.Format; sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sv.Texture2D.MipLevels = 1;
+    if (FAILED(g_dev->CreateShaderResourceView(st.inspectorPreviewTex, &sv, &st.inspectorPreviewSrv)) ) releaseInspectorPreview(st);
+}
+
+void syncInspectorPreview(AppState& st) {
+    const auto info = st.inspectorUi.previewInfo();
+    if (info.serial != st.inspectorPreviewSerial) {
+        pr::Image image;
+        uint64_t serial = st.inspectorPreviewSerial;
+        if (st.inspectorUi.takePreviewImage(serial, image)) {
+            uploadInspectorPreview(st, image);
+            st.inspectorPreviewSerial = serial;
+        }
+    }
+    st.inspectorUi.setPreviewTexture(reinterpret_cast<ImTextureID>(st.inspectorPreviewSrv));
 }
 
 bool renderPrefab(AppState& st, const std::string& abs) {
@@ -3476,6 +3511,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         recordUiControl(st, "save");
     }
     ImGui::Separator();
+    syncInspectorPreview(st);
     if (st.showInspector) {
         ImGui::BeginChild("##inspector", ImVec2(0, 0));
         if (st.inspectorScrollRequest >= 0) {
@@ -3550,6 +3586,8 @@ void applyInspectorTestAction(AppState& st, const ordered_json& action) {
     else if (op == "key") {
         const auto key = action.value("key", "enter"); const bool down = action.value("down", true);
         if (key == "ctrl+a") { ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down); ImGui::GetIO().AddKeyEvent(ImGuiKey_A, down); }
+        else if (key == "ctrl") ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down);
+        else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
         else ImGui::GetIO().AddKeyEvent(key == "escape" ? ImGuiKey_Escape : ImGuiKey_Enter, down);
     } else if (op == "click" || op == "release") {
         const auto target = action.value("target", "");
@@ -3579,6 +3617,11 @@ void writeInspectorTestReport(const AppState& st, const std::string& path, bool 
         {"error", st.inspectorUi.error}, {"events", st.testEvents}, {"controls", controls}, {"running", running},
         {"unsavedPopup", st.unsavedPopup}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
         {"imageHash", hash}, {"treeScroll", {st.treeScrollX, st.treeScrollY}}, {"skeleton", st.skeleton}};
+    const auto preview = st.inspectorUi.previewInfo();
+    report["pickerPreview"] = {{"active", preview.active}, {"loading", preview.loading},
+        {"label", preview.label}, {"error", preview.error}, {"width", preview.width},
+        {"height", preview.height}, {"serial", preview.serial}};
+    report["clipboard"] = ImGui::GetClipboardText() == nullptr ? "" : ImGui::GetClipboardText();
     std::string err;
     if (!writeFileBin(u8path(path), report.dump(2), err)) std::fprintf(stderr, "report: %s\n", err.c_str());
 }
@@ -4323,6 +4366,7 @@ int main(int argc, char** argv) {
     }
 
     releaseTexture(st);
+    releaseInspectorPreview(st);
     saveGuiState(st);   // 退出时落盘（路径 + 上次打开的 prefab + 索引路径）
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();

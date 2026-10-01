@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "tests" / "out" / "gui_inspector"
@@ -36,7 +37,7 @@ def label(owner, text):
 
 
 def fixture():
-    return [{"__type__": "cc.Prefab", "data": ref(1)}, node("Root", components=(2, 3, 4), children=(6, 8)),
+    return [{"__type__": "cc.Prefab", "data": ref(1)}, node("Root", components=(2, 3, 4, 12), children=(6, 8)),
             label(1, "Original"),
             {"__type__": "cc.Widget", "node": ref(1), "_enabled": True, "_target": None,
              "_alignFlags": 0, "_left": 0, "_right": 0, "_top": 0, "_bottom": 0,
@@ -51,7 +52,16 @@ def fixture():
             {"__type__": "cc.PrefabInfo", "root": ref(1), "asset": ref(0), "fileId": "hidden"},
             node("Secondary", parent=1, components=(9,)), label(8, "Secondary"),
             {"__type__": "cc.LuaVariable", "_node": ref(8), "name": "Existing", "type": 0},
-            {"__type__": "cc.PrefabInfo", "root": ref(1), "asset": ref(0), "fileId": "secondary"}]
+            {"__type__": "cc.PrefabInfo", "root": ref(1), "asset": ref(0), "fileId": "secondary"},
+            {"__type__": "cc.Sprite", "_name": "", "_objFlags": 0, "node": ref(1), "_enabled": True,
+             "_spriteFrame": {"__uuid__": INITIAL_SPRITE_UUID}, "_type": 0, "_sizeMode": 0, "_fillType": 0,
+             "_fillCenter": {"__type__": "cc.Vec2", "x": 0, "y": 0}, "_fillStart": 0, "_fillRange": 0,
+             "_isTrimmedMode": True, "_atlas": None, "_id": ""}]
+
+
+INITIAL_SPRITE_UUID = "20000000-0000-4000-8000-000000000000"
+SPRITE_UUID = "20000000-0000-4000-8000-000000000001"
+TEXTURE_UUID = "30000000-0000-4000-8000-000000000001"
 
 
 def click(frame, target):
@@ -99,6 +109,17 @@ def main():
     PREFABS.mkdir(parents=True, exist_ok=True)
     (PROJECT / "settings").mkdir(exist_ok=True)
     (PROJECT / "settings" / "project.json").write_text(json.dumps({"group-list": ["default", "UI"]}), encoding="utf-8")
+    preview_png = PROJECT / "assets" / "PreviewSprite.png"
+    preview_png.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGBA", (48, 32), (30, 180, 240, 255)).save(preview_png)
+    (PROJECT / "assets" / "PreviewSprite.png.meta").write_text(json.dumps({
+        "uuid": TEXTURE_UUID, "importer": "texture", "subMetas": {"PreviewSprite": {
+            "uuid": SPRITE_UUID, "rawTextureUuid": TEXTURE_UUID, "width": 48, "height": 32,
+            "rawWidth": 48, "rawHeight": 32, "trimX": 0, "trimY": 0, "offsetX": 0,
+            "offsetY": 0, "rotated": False, "sprite": "PreviewSprite"}, "InitialSprite": {
+            "uuid": INITIAL_SPRITE_UUID, "rawTextureUuid": TEXTURE_UUID, "width": 48, "height": 32,
+            "rawWidth": 48, "rawHeight": 32, "trimX": 0, "trimY": 0, "offsetX": 0,
+            "offsetY": 0, "rotated": False, "sprite": "InitialSprite"}}}), encoding="utf-8")
     other = PREFABS / "Other.prefab"
     other.write_text(json.dumps(fixture()), encoding="utf-8")
     fonts = PROJECT / "assets" / "Fonts"
@@ -176,17 +197,38 @@ def main():
 
     # Open an actual reference popup and choose a type-filtered node.
     node_ref, _, _ = run(args.exe, "node_reference", [{"frame": 2, "op": "scroll", "y": 1400}] +
-        click(6, "4:/animNode") + click(10, "node-choice:8"), frames=28)
+        click(6, "4:/animNode") + click(10, "node-choice:8") + click(14, "reference-confirm"), frames=28)
     assert node_ref["document"][4]["animNode"] == ref(8)
     font_ref, _, _ = run(args.exe, "font_reference", [{"frame": 2, "op": "scroll", "y": 650}] +
-        click(6, "2:/_N$file") + click(100, "asset-choice:" + font_uuid), frames=112)
+        click(6, "2:/_N$file") + click(100, "asset-choice:" + font_uuid) + click(104, "reference-confirm"), frames=112)
     assert font_ref["document"][2]["_N$file"] == {"__uuid__": font_uuid}
     assert not font_ref["document"][2]["_isSystemFontUsed"]
 
+    sprite_open = [{"frame": 2, "op": "scroll", "y": 3000}] + click(4, "12:/_spriteFrame") + click(100, "asset-choice:" + SPRITE_UUID)
+    pending_actions = sprite_open + click(104, "reference-current") + [
+        {"frame": 106, "op": "key", "key": "ctrl+a", "down": True},
+        {"frame": 107, "op": "key", "key": "ctrl+a", "down": False},
+        {"frame": 108, "op": "key", "key": "ctrl", "down": True},
+        {"frame": 109, "op": "key", "key": "c", "down": True},
+        {"frame": 110, "op": "key", "key": "c", "down": False},
+        {"frame": 111, "op": "key", "key": "ctrl", "down": False}]
+    pending, before, after = run(args.exe, "sprite_pending", pending_actions, inspect=1, frames=120)
+    assert pending["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID} and not pending["dirty"] and before == after
+    assert pending["pickerPreview"]["active"] and pending["pickerPreview"]["width"] == 48
+    assert "PreviewSprite" in pending["clipboard"]
+    confirmed, before, after = run(args.exe, "sprite_pending_confirm", sprite_open + click(104, "reference-confirm"), inspect=1, frames=120)
+    assert confirmed["document"][12]["_spriteFrame"] == {"__uuid__": SPRITE_UUID} and confirmed["dirty"]
+    closed, before, after = run(args.exe, "sprite_pending_close", sprite_open + click(104, "reference-close"), inspect=1, frames=120)
+    assert closed["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID} and not closed["dirty"] and before == after
+    cleared, before, after = run(args.exe, "sprite_pending_clear", [{"frame": 2, "op": "scroll", "y": 3000}] + click(4, "12:/_spriteFrame") + click(100, "reference-clear"), inspect=1, frames=120)
+    assert cleared["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID} and not cleared["dirty"]
+    cleared_confirmed, _, _ = run(args.exe, "sprite_clear_confirmed", [{"frame": 2, "op": "scroll", "y": 3000}] + click(4, "12:/_spriteFrame") + click(100, "reference-clear") + click(104, "reference-confirm"), inspect=1, frames=120)
+    assert cleared_confirmed["document"][12]["_spriteFrame"] is None and cleared_confirmed["dirty"]
+
     arrays, before, after = run(args.exe, "lua_array", [{"frame": 2, "op": "scroll", "y": 2000}] +
         click(6, "4:/variables:expand") + click(10, "4:/variables:add") +
-        click(14, "4:/variables/1:expand") + text_edit(18, "12:/name", "NewBinding"), frames=30)
-    assert len(arrays["document"][4]["variables"]) == 2 and arrays["document"][12]["name"] == "NewBinding"
+        click(14, "4:/variables/1:expand") + text_edit(18, "13:/name", "NewBinding"), frames=30)
+    assert len(arrays["document"][4]["variables"]) == 2 and arrays["document"][13]["name"] == "NewBinding"
     assert before == after and arrays["dirty"]
     removed, _, _ = run(args.exe, "lua_array_revert", [{"frame": 2, "op": "scroll", "y": 2000}] +
         click(6, "4:/variables:expand") + click(10, "4:/variables:add") +
