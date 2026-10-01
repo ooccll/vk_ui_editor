@@ -3520,16 +3520,18 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::BeginChild("##nodepanel", ImVec2(0, 0), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) st.focusPanel = 3;
+    bool returnToTree = st.showInspector &&
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_NoPopupHierarchy |
+                               ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
     const bool hasEdits = st.editDocument.dirty() || st.inspectorUi.hasDrafts();
     const float headerWidth = ImGui::GetContentRegionAvail().x;
     const float saveWidth = ImGui::CalcTextSize("保存").x + ImGui::GetStyle().FramePadding.x * 2;
     if (st.showInspector) {
-        if (ImGui::Button("返回")) {
-            st.inspectorUi.commitAll(st.editDocument);
-            st.showInspector = false; st.restoreTreeScroll = true; st.scrollTreeToSelection = false;
-        }
+        if (ImGui::Button("返回")) returnToTree = true;
         recordUiControl(st, "back");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("返回节点树");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("返回节点树（也可在节点属性面板内单击鼠标右键）");
         const float requiredWidth = ImGui::CalcTextSize("返回").x + ImGui::GetStyle().FramePadding.x * 2 +
             ImGui::CalcTextSize("节点属性").x + ImGui::GetStyle().ItemSpacing.x +
             (hasEdits ? saveWidth + ImGui::GetStyle().ItemSpacing.x : 0);
@@ -3575,6 +3577,11 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::EndChild();
     }
     st.inspectorUi.flush(st.editDocument);
+    // Finish drawing before switching so this click cannot reach the node tree.
+    if (returnToTree) {
+        st.inspectorUi.commitAll(st.editDocument);
+        st.showInspector = false; st.restoreTreeScroll = true; st.scrollTreeToSelection = false;
+    }
     if (st.saveRequested) { st.saveRequested = false; saveEditedPrefab(st); }
     ImGui::EndChild();
 
