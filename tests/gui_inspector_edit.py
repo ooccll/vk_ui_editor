@@ -119,6 +119,12 @@ def main():
     assert not circle["inspector"] and not circle["dirty"] and before == after
     arrows, _, _ = run(args.exe, "arrow", click(2, "node-arrow:1") + click(4, "node-arrow:1"), inspect=None)
     assert not arrows["inspector"]
+    collapsed, _, _ = run(args.exe, "collapse_selected_parent",
+        click(2, "node:8") + click(6, "node-arrow:1"), inspect=None)
+    assert collapsed["selected"] == 8 and "node:8" not in collapsed["controls"], collapsed["controls"]
+    reopened, _, _ = run(args.exe, "reopen_selected_parent",
+        click(2, "node:8") + click(6, "node-arrow:1") + click(10, "node-arrow:1"), inspect=None)
+    assert "node:8" in reopened["controls"]
     back, _, _ = run(args.exe, "back", click(2, "back"))
     assert not back["inspector"] and back["selected"] == 1
 

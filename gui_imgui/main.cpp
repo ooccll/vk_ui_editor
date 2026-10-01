@@ -226,6 +226,9 @@ struct AppState {
     bool scrollResultsToTop = false;   // 搜索/相似搜索结束后把结果列表滚回顶部
     // 画布上选中节点后把节点树滚动到该行（对应原版 _select_preview_node_from_canvas 的 tree.see）
     bool scrollTreeToSelection = false;
+    // 只在一次选择动作后展开到目标；消费后允许用户手动收起祖先节点。
+    std::vector<int> expandTreePath;
+    bool expandTreePending = false;
     bool treeScrollFired = false;         // 把树滚到了选中行（测试用）
     bool treeSelectedRowSeen = false;     // 树里出现过并选中了当前选中行（测试用）
     float treeScrollX = 0.0f;             // 节点树横向滚动位置/上限（测试用，配合 --shift-wheel）
@@ -457,22 +460,26 @@ bool hitPreferredGreater(const AppState::HitNode& a, const AppState::HitNode& b)
     return std::to_string(a.itemIndex) > std::to_string(b.itemIndex);
 }
 
-void selectHit(AppState& st, int index) {
+void selectHit(AppState& st, int index, bool revealTree = true) {
     if (index < 0 || index >= static_cast<int>(st.hits.size())) return;
     if (st.selectedNodeId != st.hits[index].itemIndex) st.inspectorUi.commitAll(st.editDocument);
     st.selHit = index;
     st.selPath = st.hits[index].path;
     st.selectedNodeId = st.hits[index].itemIndex;
     st.scrollTreeToSelection = true;   // 画布选中 → 节点树滚动到该行
+    if (revealTree) {
+        st.expandTreePath = st.selPath;
+        st.expandTreePending = true;
+    }
     char buf[256];
     std::snprintf(buf, sizeof(buf), "选中 %s (%s/%s)", st.hits[index].name.c_str(),
                   st.hits[index].kind.c_str(), st.hits[index].type.c_str());
     st.status = buf;
 }
 
-void selectByPath(AppState& st, const std::vector<int>& path) {
+void selectByPath(AppState& st, const std::vector<int>& path, bool revealTree = true) {
     for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
-        if (st.hits[i].path == path) { selectHit(st, i); return; }
+        if (st.hits[i].path == path) { selectHit(st, i, revealTree); return; }
     }
     const auto chain = [&]() {
         const ordered_json* item = &st.skeleton;
@@ -487,6 +494,10 @@ void selectByPath(AppState& st, const std::vector<int>& path) {
         st.selPath = path; st.selHit = -1;
         st.selectedNodeId = chain->value("itemIndex", -1);
         st.scrollTreeToSelection = true;
+        if (revealTree) {
+            st.expandTreePath = path;
+            st.expandTreePending = true;
+        }
     }
 }
 
@@ -1424,7 +1435,7 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     st.selectedNodeId = -1;
     st.hoverCands.clear();
     st.hoverIdx = 0;
-    if (!keepSelPath.empty()) selectByPath(st, keepSelPath);
+    if (!keepSelPath.empty()) selectByPath(st, keepSelPath, false);
     if (!sameDocument) {
         st.editDocument = std::move(next);
         st.inspectorUi.reset(); st.showInspector = false;
@@ -2226,7 +2237,9 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
         key += std::to_string(path[i]);
     }
 
-    const bool forceOpen = !leaf && path.size() < st.selPath.size() && isPrefixPath(path, st.selPath);
+    const bool forceOpen = st.expandTreePending && !leaf &&
+                           path.size() < st.expandTreePath.size() &&
+                           isPrefixPath(path, st.expandTreePath);
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_OpenOnArrow;
     if (leaf) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
     const bool isSelectedRow = !st.selPath.empty() && path == st.selPath;
@@ -2259,6 +2272,12 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     if (isSelectedRow && st.scrollTreeToSelection) {
         ImGui::SetScrollHereY(0.5f);   // 滚动到选中行
         st.treeScrollFired = true;
+    }
+    if (ImGui::IsItemToggledOpen() && st.expandTreePending &&
+        isPrefixPath(path, st.expandTreePath)) {
+        // 手动收起优先于待处理的“展开到选择”请求。
+        st.expandTreePending = false;
+        st.expandTreePath.clear();
     }
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) selectByPath(st, path);
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) st.ctxRequest = path;   // 右键菜单目标
@@ -3474,6 +3493,9 @@ void drawUi(AppState& st, bool& wantQuit) {
         if (st.skeleton.is_object()) {
             std::vector<int> rootPath{0}, toggleRequest;
             drawNode(st, st.skeleton, rootPath, true, toggleRequest);
+            // 展开请求只服务选择发生的这一帧，不能在后续帧覆盖手动收起。
+            st.expandTreePending = false;
+            st.expandTreePath.clear();
             if (!toggleRequest.empty()) {
                 toggleNodeVisibility(st, toggleRequest);
                 ++st.editDocument.revision;
