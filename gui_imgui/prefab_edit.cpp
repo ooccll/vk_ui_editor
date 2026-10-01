@@ -1,6 +1,8 @@
 #include "prefab_edit.h"
 #include "inspector_schema_data.h"
 #include <algorithm>
+#include <charconv>
+#include <cctype>
 #include <cmath>
 #include <set>
 
@@ -368,6 +370,57 @@ std::string EditDocument::set(int id, const std::string& pointer, const ordered_
         }
         return setProperty(id, prop, object);
     } catch (const std::exception&) { return "属性路径无效"; }
+}
+std::string EditDocument::setWidgetOffset(int id, const std::string& name, const std::string& text) {
+    static const std::map<std::string, std::string> units = {{"top", "isAbsoluteTop"}, {"bottom", "isAbsoluteBottom"},
+        {"left", "isAbsoluteLeft"}, {"right", "isAbsoluteRight"},
+        {"horizontalCenter", "isAbsoluteHorizontalCenter"}, {"verticalCenter", "isAbsoluteVerticalCenter"}};
+    const auto unit = units.find(name);
+    if (!validObject(id) || objectType(doc.arr[id]) != "cc.Widget" || unit == units.end()) return "Widget 边距属性无效";
+    const auto offsetProperty = propertyFor(doc.arr[id], name);
+    const auto unitProperty = propertyFor(doc.arr[id], unit->second);
+    const auto currentUnit = propertyValue(doc.arr[id], unitProperty);
+    const auto currentOffset = propertyValue(doc.arr[id], offsetProperty);
+    if (!currentUnit.is_boolean() || !currentOffset.is_number()) return "Widget 边距数据无效";
+    bool absolute = currentUnit.get<bool>();
+    std::string number = text;
+    auto trim = [&]() {
+        const auto first = number.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) { number.clear(); return; }
+        number = number.substr(first, number.find_last_not_of(" \t\r\n") - first + 1);
+    };
+    trim();
+    if (!number.empty() && number.back() == '%') { absolute = false; number.pop_back(); }
+    else if (number.size() >= 2 && std::tolower(static_cast<unsigned char>(number[number.size() - 2])) == 'p' &&
+             std::tolower(static_cast<unsigned char>(number.back())) == 'x') {
+        absolute = true; number.resize(number.size() - 2);
+    }
+    trim();
+    if (!number.empty() && number.front() == '+') {
+        number.erase(0, 1);
+        if (!number.empty() && (number.front() == '+' || number.front() == '-')) return "边距的正负号无效";
+    }
+    double value = 0;
+    const auto parsed = std::from_chars(number.data(), number.data() + number.size(), value);
+    if (number.empty() || parsed.ec != std::errc() || parsed.ptr != number.data() + number.size() || !std::isfinite(value))
+        return "请输入有效边距，例如 10px、-2.5px 或 25%";
+    if (!absolute) value /= 100.0;
+    if (value < offsetProperty.min || value > offsetProperty.max) return "边距超出允许范围";
+    // 先生成完整候选对象，数值与单位一起提交；校验失败不修改其中任一字段。
+    auto next = doc.arr[id];
+    auto assign = [&](const Property& p, const ordered_json& v) {
+        const auto key = storageKey(next, p);
+        if (propertyValue(next, p) == v) return;
+        next[key] = v;
+        for (const auto& alias : {p.key, p.name, "_" + p.name, "_N$" + p.name})
+            if (next.contains(alias) && (next[alias].type() == v.type() || (next[alias].is_number() && v.is_number()))) next[alias] = v;
+        for (const auto& alias : p.aliases) if (next.contains(alias)) next[alias] = v;
+        if (id < int(saved.size()) && !saved[id].contains(key) && v == p.fallback) next.erase(key);
+    };
+    assign(offsetProperty, value);
+    assign(unitProperty, absolute);
+    if (next != doc.arr[id]) { doc.arr[id] = std::move(next); updateDirty(); }
+    return "";
 }
 std::string EditDocument::resizeArray(int id, const std::string& pointer, int removeIndex, const std::string& type) {
     auto a = value(id, pointer);

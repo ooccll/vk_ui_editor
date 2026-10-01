@@ -81,6 +81,27 @@ int main() {
         check(!d.set(3, "/_target", mkRef(6)).empty(), "Widget target must be ancestor");
         d.discard();
         check(!d.dirty() && d.doc.arr == original, "discard restores entire document");
+        const auto offsetRevision = d.revision;
+        check(d.setWidgetOffset(3, "left", "25%").empty() && d.doc.arr[3]["_left"] == 0.25 &&
+              d.doc.arr[3]["_isAbsLeft"] == false && d.revision == offsetRevision + 1, "Widget percentage and unit commit together");
+        check(d.setWidgetOffset(3, "left", "-2.5").empty() && d.doc.arr[3]["_left"] == -0.025 &&
+              d.doc.arr[3]["_isAbsLeft"] == false, "Widget input without suffix retains percent unit");
+        check(d.setWidgetOffset(3, "left", " +10.5px ").empty() && d.doc.arr[3]["_left"] == 10.5 &&
+              d.doc.arr[3]["_isAbsLeft"] == true, "Widget pixel input supports signed fractional values");
+        const auto validWidget = d.doc.arr[3];
+        const auto validRevision = d.revision;
+        check(!d.setWidgetOffset(3, "left", "not-a-number%").empty() && d.doc.arr[3] == validWidget && d.revision == validRevision,
+              "invalid Widget input leaves both value and unit unchanged");
+        check(!d.setWidgetOffset(3, "left", "infpx").empty() && !d.setWidgetOffset(3, "left", "20em").empty(),
+              "reject non-finite margins and unknown units");
+        check(!d.setWidgetOffset(3, "left", "+-2px").empty() && d.doc.arr[3] == validWidget,
+              "reject a duplicated numeric sign without changing the Widget");
+        check(d.setWidgetOffset(3, "left", "0px").empty() && !d.dirty(), "restoring Widget value and unit clears dirty");
+        check(!d.setWidgetOffset(2, "left", "10px").empty() && !d.setWidgetOffset(3, "_target", "10px").empty(),
+              "Widget offset interface only accepts Widget margin properties");
+        for (const auto& name : {"top", "bottom", "right", "horizontalCenter", "verticalCenter"})
+            check(d.setWidgetOffset(3, name, "12.5%").empty(), "all Widget margin axes support percentage input");
+        d.discard();
         check(d.set(2, "/_writingMode", 1).empty() && d.set(2, "/_writingMode", 0).empty() && !d.dirty(),
               "restoring an implicit default removes the introduced field");
         EditDocument implicit;

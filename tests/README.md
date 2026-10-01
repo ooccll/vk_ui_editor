@@ -338,6 +338,9 @@ GUI 脚本只修改 `tests/out/gui_inspector/` 内的隔离 prefab；通过实�
 模型测试覆盖别名、位置与旋转、Widget 位标志、只读结构、数组对象 ID、保存/恢复、
 外部修改冲突、写入失败、未知字段和后台快照；测试输出位于 `tests/out/inspector_model/`。
 
+Widget 专用面板还覆盖四方向图示、居中互斥、负数/百分比及单位保留、无效输入、原值恢复、祖先 Target 和 Align Mode
+下拉框、保存后重载及未知字段。三档 DPI 和窄面板的截图检查方向布局、输入框及图示边界；模型测试校验边距和单位一次提交。
+
 ## gui_reference_picker.py — SpriteFrame 图片浏览器回归
 
 ```cmd

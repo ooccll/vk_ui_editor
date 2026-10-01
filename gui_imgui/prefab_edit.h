@@ -42,6 +42,7 @@ public:
     ordered_json value(int id, const std::string& pointer) const;
     std::string set(int id, const std::string& pointer, const ordered_json& value);
     std::string setProperty(int id, const Property& property, const ordered_json& value);
+    std::string setWidgetOffset(int id, const std::string& name, const std::string& text);
     std::string resizeArray(int id, const std::string& pointer, int removeIndex,
                             const std::string& elementType);
     std::shared_ptr<const ordered_json> snapshot() const;

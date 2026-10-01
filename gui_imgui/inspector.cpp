@@ -2,6 +2,7 @@
 #include "asset_index.h"
 #include <algorithm>
 #include <charconv>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -371,6 +372,14 @@ void Inspector::record(const std::string& key) {
 bool Inspector::commitDraft(Draft& d) {
     if (!d.touched) return true;
     const std::string text(d.buffer.c_str());
+    if (!d.widgetOffset.empty()) {
+        d.error = document_->setWidgetOffset(d.id, d.widgetOffset, text);
+        if (!d.error.empty()) return false;
+        d.touched = false;
+        // 下一帧从文档重建带单位的显示文本。
+        d.original = nullptr;
+        return true;
+    }
     const char* numberBegin = text.data();
     if (!text.empty() && text[0] == '+') ++numberBegin;
     ordered_json value;
@@ -570,7 +579,7 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
             else error.clear();
         }
         if (hadError) ImGui::PopStyleColor();
-        if (!d.error.empty()) {
+        if (!d.error.empty() && objectType(document_->doc.arr[id]) != "cc.Widget") {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", d.error.c_str());
         }
     } else ImGui::TextDisabled("%s", scalarText(v).c_str());
@@ -581,12 +590,13 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
                           int removeIndex, const std::string& arrayPath) {
     if (depth > 16) return;
     ImGui::PushID(fieldId(id, path).c_str());
+    const bool showTips = objectType(document_->doc.arr[id]) != "cc.Widget";
     ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
     if (depth) ImGui::Indent(depth * 8.0f * scale_);
     if (removeIndex >= 0) {
         ImGui::BeginDisabled(p.readOnly);
         if (ImGui::SmallButton("-")) actions_.push_back({id, arrayPath, nullptr, true, removeIndex, p.type});
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("删除数组元素");
+        if (showTips && ImGui::IsItemHovered()) ImGui::SetTooltip("删除数组元素");
         record(fieldId(id, path) + ":remove");
         ImGui::EndDisabled(); ImGui::SameLine();
     }
@@ -608,7 +618,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         ImGui::SetCursorScreenPos(ImVec2(pos.x + ImGui::GetTreeNodeToLabelSpacing(), pos.y));
         ImGui::TextWrapped("%s", label.c_str());
     } else ImGui::TextWrapped("%s", label.c_str());
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", label.c_str());
+    if (showTips && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", label.c_str());
     if (depth) ImGui::Unindent(depth * 8.0f * scale_);
     ImGui::TableSetColumnIndex(1);
     ImGui::BeginDisabled(p.readOnly);
@@ -628,7 +638,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             picker_.genericAsset = v.is_object() && v.contains("__uuid__");
             startPreview(v, picker_.pendingLabel);
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", display.c_str());
+        if (showTips && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", display.c_str());
         record(fieldId(id, path));
     } else if (vector) {
         std::vector<std::string> axes = type == "cc.Size" ? std::vector<std::string>{"width", "height"} : std::vector<std::string>{"x", "y"};
@@ -649,7 +659,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             ImGui::SameLine(0, 3 * scale_);
             Property axis; axis.label = axes[i]; axis.type = "cc.Float";
             drawScalar(id, path + "/" + axes[i], axis, v.value(axes[i], ordered_json(0)));
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", axes[i].c_str());
+            if (showTips && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", axes[i].c_str());
             ImGui::EndChild(); ImGui::PopItemWidth(); ImGui::EndGroup();
         }
     } else if (color) {
@@ -664,7 +674,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     } else if (v.is_array() || (p.array && v.is_null())) {
         ImGui::Text("%d", v.is_array() ? int(v.size()) : 0); ImGui::SameLine();
         if (ImGui::SmallButton("+")) actions_.push_back({id, path, nullptr, true, -1, p.type});
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("添加数组元素");
+        if (showTips && ImGui::IsItemHovered()) ImGui::SetTooltip("添加数组元素");
         record(fieldId(id, path) + ":add");
     } else if (inlineReference) {
         const auto& o = document_->doc.arr[ref];
@@ -703,6 +713,216 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     }
     ImGui::PopID();
 }
+void Inspector::drawWidgetOffset(int id, const std::string& name, float width) {
+    const auto& o = document_->doc.arr[id];
+    const auto property = propertyFor(o, name);
+    std::string cap = name;
+    cap[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(cap[0])));
+    const auto unitValue = propertyValue(o, propertyFor(o, "isAbsolute" + cap));
+    const auto value = propertyValue(o, property);
+    const auto path = "/" + token(storageKey(o, property));
+    const auto key = fieldId(id, path);
+    if (!unitValue.is_boolean() || !value.is_number()) {
+        ImGui::TextDisabled("无效边距数据"); record(key); return;
+    }
+    const bool absolute = unitValue.get<bool>();
+    auto& d = drafts_[key];
+    if (d.id < 0 || (!d.touched && (d.original != value || d.originalAbsolute != absolute))) {
+        d.id = id; d.path = path; d.widgetOffset = name; d.original = value; d.originalAbsolute = absolute;
+        d.error.clear();
+        char buffer[384];
+        const double raw = value.is_number() ? value.get<double>() : 0;
+        std::snprintf(buffer, sizeof(buffer), "%.2f%s", absolute ? raw : raw * 100.0, absolute ? "px" : "%");
+        d.buffer = buffer; d.buffer.resize(d.buffer.size() + 64, '\0');
+    }
+    ImGui::PushID(key.c_str());
+    ImGui::SetNextItemWidth(width);
+    const bool hadError = !d.error.empty();
+    if (hadError) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.32f, 0.12f, 0.12f, 1));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.62f, 0.20f, 1));
+    const bool submit = ImGui::InputText("##offset", d.buffer.data(), d.buffer.size(),
+        ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackResize, resizeBuffer, &d.buffer);
+    record(key);
+    if (ImGui::IsItemEdited()) { d.touched = true; d.error.clear(); }
+    if (submit || ImGui::IsItemDeactivatedAfterEdit()) {
+        if (!commitDraft(d)) error = d.error;
+        else error.clear();
+    }
+    ImGui::PopStyleColor();
+    if (hadError) ImGui::PopStyleColor();
+    ImGui::PopID();
+}
+
+void Inspector::drawWidget(int id) {
+    const auto& o = document_->doc.arr[id];
+    const int flags = o.value("_alignFlags", 0);
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float frame = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
+    const float vgap = ImGui::GetStyle().ItemSpacing.y;
+    const float offsetWidth = std::min(90.0f * scale_, width);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    auto checkboxWidth = [&](const char* label) { return frame + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(label).x; };
+    auto check = [&](const char* name, const char* label, int mask) {
+        const auto p = propertyFor(o, name);
+        bool enabled = (flags & mask) != 0;
+        const auto key = fieldId(id, "/" + p.key);
+        ImGui::PushID(key.c_str());
+        ImGui::PushStyleColor(ImGuiCol_CheckMark, ImVec4(1.0f, 0.62f, 0.20f, 1));
+        if (ImGui::Checkbox(label, &enabled)) queue(id, "/" + p.key, enabled);
+        record(key);
+        ImGui::PopStyleColor(); ImGui::PopID();
+    };
+    auto horizontalEdgeHeight = [&](const char* label, bool enabled) {
+        return enabled && checkboxWidth(label) + gap + offsetWidth > width ? frame * 2 + vgap : frame;
+    };
+    auto horizontalEdge = [&](const char* name, const char* label, const char* offset, int mask, float y) {
+        const bool enabled = (flags & mask) != 0;
+        const bool inlineOffset = checkboxWidth(label) + gap + offsetWidth <= width;
+        const float totalWidth = checkboxWidth(label) + (enabled && inlineOffset ? gap + offsetWidth : 0);
+        ImGui::SetCursorScreenPos(ImVec2(origin.x + std::max(0.0f, (width - totalWidth) * 0.5f), y));
+        check(name, label, mask);
+        if (enabled) {
+            if (inlineOffset) ImGui::SameLine();
+            else ImGui::SetCursorScreenPos(ImVec2(origin.x + (width - offsetWidth) * 0.5f, y + frame + vgap));
+            drawWidgetOffset(id, offset, offsetWidth);
+        }
+    };
+    const float square = std::min(128.0f * scale_, std::max(36.0f * scale_, width - 2 * 88.0f * scale_ - 2 * gap));
+    const float sideWidth = std::max(1.0f, (width - square - 2 * gap) * 0.5f);
+    const bool compact = sideWidth < std::max(checkboxWidth("Left"), checkboxWidth("Right"));
+    const auto sideHeight = [&](bool enabled) { return frame + (compact ? ImGui::GetTextLineHeight() + vgap : 0) + (enabled ? frame + vgap : 0); };
+    const float topHeight = horizontalEdgeHeight("Top", (flags & 1) != 0);
+    const float rowY = origin.y + topHeight + vgap + 5 * scale_;
+    const float rowHeight = std::max({square, sideHeight((flags & 8) != 0), sideHeight((flags & 32) != 0)});
+    const ImVec2 outer(origin.x + sideWidth + gap, rowY + (rowHeight - square) * 0.5f);
+    const ImVec2 outerEnd(outer.x + square, outer.y + square);
+    const float innerWidth = square * ((flags & 40) == 40 ? 0.70f : 0.48f);
+    const float innerHeight = square * ((flags & 5) == 5 ? 0.70f : 0.48f);
+    const ImVec2 inner(outer.x + (square - innerWidth) * 0.5f, outer.y + (square - innerHeight) * 0.5f);
+    const ImVec2 innerEnd(inner.x + innerWidth, inner.y + innerHeight);
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(outer, outerEnd, IM_COL32(77, 77, 80, 255));
+    draw->AddRect(outer, outerEnd, IM_COL32(25, 25, 28, 255));
+    draw->AddRectFilled(inner, innerEnd, IM_COL32(125, 125, 128, 255), 5 * scale_);
+    draw->AddRect(inner, innerEnd, IM_COL32(28, 28, 31, 255), 5 * scale_);
+    controlRects[std::to_string(id) + ":widget-diagram"] = ImVec4(outer.x, outer.y, outerEnd.x, outerEnd.y);
+    auto arrow = [&](ImVec2 a, ImVec2 b) {
+        const float dx = b.x - a.x, dy = b.y - a.y;
+        const float length = std::sqrt(dx * dx + dy * dy);
+        if (length <= 0) return;
+        const float ux = dx / length, uy = dy / length, head = std::min(4 * scale_, length * 0.3f);
+        const ImU32 color = IM_COL32(215, 215, 215, 255);
+        draw->AddLine(a, b, color, std::max(1.0f, scale_));
+        draw->AddTriangleFilled(a, ImVec2(a.x + ux * head - uy * head, a.y + uy * head + ux * head),
+                                ImVec2(a.x + ux * head + uy * head, a.y + uy * head - ux * head), color);
+        draw->AddTriangleFilled(b, ImVec2(b.x - ux * head - uy * head, b.y - uy * head + ux * head),
+                                ImVec2(b.x - ux * head + uy * head, b.y - uy * head - ux * head), color);
+    };
+    auto guide = [&](ImVec2 a, ImVec2 b) {
+        const float length = std::max(std::fabs(b.x - a.x), std::fabs(b.y - a.y));
+        for (float distance = 0; distance < length; distance += 6 * scale_) {
+            const float start = distance / length, end = std::min(distance + 3 * scale_, length) / length;
+            draw->AddLine(ImVec2(a.x + (b.x - a.x) * start, a.y + (b.y - a.y) * start),
+                          ImVec2(a.x + (b.x - a.x) * end, a.y + (b.y - a.y) * end), IM_COL32(160, 160, 160, 255));
+        }
+    };
+    const float cx = (outer.x + outerEnd.x) * 0.5f, cy = (outer.y + outerEnd.y) * 0.5f;
+    if (flags & 1) arrow(ImVec2(cx, outer.y), ImVec2(cx, inner.y));
+    if (flags & 4) arrow(ImVec2(cx, innerEnd.y), ImVec2(cx, outerEnd.y));
+    if (flags & 8) arrow(ImVec2(outer.x, cy), ImVec2(inner.x, cy));
+    if (flags & 32) arrow(ImVec2(innerEnd.x, cy), ImVec2(outerEnd.x, cy));
+    if ((flags & 40) == 40) { guide(ImVec2(inner.x, outer.y), ImVec2(inner.x, outerEnd.y)); guide(ImVec2(innerEnd.x, outer.y), ImVec2(innerEnd.x, outerEnd.y)); }
+    if ((flags & 5) == 5) { guide(ImVec2(outer.x, inner.y), ImVec2(outerEnd.x, inner.y)); guide(ImVec2(outer.x, innerEnd.y), ImVec2(outerEnd.x, innerEnd.y)); }
+    horizontalEdge("isAlignTop", "Top", "top", 1, origin.y);
+    auto side = [&](const char* name, const char* label, const char* offset, int mask, float x) {
+        const bool enabled = (flags & mask) != 0;
+        float y = rowY + (rowHeight - sideHeight(enabled)) * 0.5f;
+        ImGui::SetCursorScreenPos(ImVec2(x + std::max(0.0f, (sideWidth - (compact ? frame : checkboxWidth(label))) * 0.5f), y));
+        check(name, compact ? "##direction" : label, mask);
+        y += frame + vgap;
+        if (compact) {
+            ImGui::SetCursorScreenPos(ImVec2(x + std::max(0.0f, (sideWidth - ImGui::CalcTextSize(label).x) * 0.5f), y));
+            ImGui::TextUnformatted(label); y += ImGui::GetTextLineHeight() + vgap;
+        }
+        if (enabled) { ImGui::SetCursorScreenPos(ImVec2(x, y)); drawWidgetOffset(id, offset, sideWidth); }
+    };
+    side("isAlignLeft", "Left", "left", 8, origin.x);
+    side("isAlignRight", "Right", "right", 32, outerEnd.x + gap);
+    const float bottomY = rowY + rowHeight + vgap + 5 * scale_;
+    horizontalEdge("isAlignBottom", "Bottom", "bottom", 4, bottomY);
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy(ImVec2(width, bottomY - origin.y + horizontalEdgeHeight("Bottom", (flags & 4) != 0)));
+    ImGui::Spacing();
+    auto center = [&](const char* name, const char* label, const char* offset, int mask) {
+        ImGui::BeginGroup();
+        const bool wrapLabel = checkboxWidth(label) > width;
+        check(name, wrapLabel ? "##center" : label, mask);
+        if (wrapLabel) { ImGui::SameLine(); ImGui::TextWrapped("%s", label); }
+        if (flags & mask) {
+            if (!wrapLabel && checkboxWidth(label) + gap + offsetWidth <= width) ImGui::SameLine();
+            drawWidgetOffset(id, offset, offsetWidth);
+        }
+        ImGui::EndGroup();
+    };
+    center("isAlignHorizontalCenter", "Horizontal Center", "horizontalCenter", 16);
+    center("isAlignVerticalCenter", "Vertical Center", "verticalCenter", 2);
+    ImGui::Separator();
+    if (ImGui::BeginTable("##widget-options", 2, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.36f);
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.64f);
+        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); ImGui::TextWrapped("Target");
+        ImGui::TableSetColumnIndex(1);
+        const auto targetProperty = propertyFor(o, "target");
+        const auto target = propertyValue(o, targetProperty);
+        const auto targetPath = "/" + token(storageKey(o, targetProperty)), targetKey = fieldId(id, targetPath);
+        std::vector<int> ancestors;
+        std::set<int> visited;
+        for (int n = parentNodeId(document_->doc.arr, nodeOfComponent(document_->doc.arr, id));
+             document_->validObject(n) && isNode(document_->doc.arr[n]) && visited.insert(n).second;
+             n = parentNodeId(document_->doc.arr, n)) ancestors.push_back(n);
+        const bool validTarget = target.is_null() || std::find(ancestors.begin(), ancestors.end(), refId(target)) != ancestors.end();
+        const auto display = validTarget ? referenceName(target) : "无法解析的引用：" + target.dump();
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##widget-target", display.c_str())) {
+            if (ImGui::Selectable("None", target.is_null())) queue(id, targetPath, nullptr);
+            record(targetKey + ":option:None");
+            for (int n : ancestors) {
+                const auto label = referenceName(mkRef(n));
+                ImGui::PushID(n);
+                if (ImGui::Selectable(label.c_str(), refId(target) == n)) queue(id, targetPath, mkRef(n));
+                record(targetKey + ":option:" + std::to_string(n));
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        record(targetKey);
+        if (!validTarget) {
+            ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1);
+            ImGui::TextWrapped("Target 不在当前节点的祖先链中，原引用已保留");
+            record(targetKey + ":warning");
+        }
+        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); ImGui::TextWrapped("Align Mode");
+        ImGui::TableSetColumnIndex(1);
+        const auto mode = propertyFor(o, "alignMode");
+        drawScalar(id, "/" + token(storageKey(o, mode)), mode, propertyValue(o, mode));
+        ImGui::EndTable();
+    }
+    static const std::set<std::string> handled = {"target", "alignMode", "isAlignTop", "isAlignBottom", "isAlignLeft", "isAlignRight",
+        "isAlignHorizontalCenter", "isAlignVerticalCenter", "top", "bottom", "left", "right", "horizontalCenter", "verticalCenter",
+        "isAbsoluteTop", "isAbsoluteBottom", "isAbsoluteLeft", "isAbsoluteRight", "isAbsoluteHorizontalCenter", "isAbsoluteVerticalCenter"};
+    bool extraTable = false;
+    for (const auto& p : properties(o)) {
+        if (handled.count(p.name)) continue;
+        if (!extraTable) {
+            extraTable = ImGui::BeginTable("##widget-extra", 2, ImGuiTableFlags_SizingStretchProp);
+            if (!extraTable) break;
+        }
+        drawValue(id, "/" + token(storageKey(o, p)), p, propertyValue(o, p));
+    }
+    if (extraTable) ImGui::EndTable();
+    controlRects[std::to_string(id) + ":widget-panel"] = ImVec4(origin.x, origin.y, origin.x + width, ImGui::GetCursorScreenPos().y);
+}
+
 void Inspector::drawProperties(int id, int depth) {
     if (!document_->validObject(id)) return;
     const auto& o = document_->doc.arr[id];
@@ -1180,7 +1400,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             caption += "...";
         }
         const bool open = ImGui::CollapsingHeader((caption + "###section").c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowOverlap);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", title.c_str());
+        if (objectType(document.doc.arr[id]) != "cc.Widget" && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", title.c_str());
         if (component) {
             const auto pos = ImGui::GetCursorScreenPos();
             ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetFrameHeight() - ImGui::GetStyle().WindowPadding.x);
@@ -1188,7 +1408,8 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             drawScalar(id, "/_enabled", enabled, document.doc.arr[id].value("_enabled", true), "##enabled");
             ImGui::SetCursorScreenPos(pos);
         }
-        if (open && ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
+        if (open && objectType(document.doc.arr[id]) == "cc.Widget") drawWidget(id);
+        else if (open && ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.43f);
             ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.57f);
             drawProperties(id);

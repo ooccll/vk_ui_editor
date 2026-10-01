@@ -57,6 +57,8 @@ private:
         std::string path;
         bool touched = false;
         bool integer = false;
+        std::string widgetOffset;
+        bool originalAbsolute = true;
         std::string error;
     };
     struct Action {
@@ -120,6 +122,8 @@ private:
     float scale_ = 1;
     EditDocument* document_ = nullptr;
     void drawProperties(int id, int depth = 0);
+    void drawWidget(int id);
+    void drawWidgetOffset(int id, const std::string& name, float width);
     void drawValue(int id, const std::string& path, const Property& property,
                    const ordered_json& value, int depth = 0, int removeIndex = -1,
                    const std::string& arrayPath = "");

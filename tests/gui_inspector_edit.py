@@ -59,6 +59,19 @@ def fixture():
              "_isTrimmedMode": True, "_atlas": None, "_id": ""}]
 
 
+def widget_fixture(flags=0):
+    data = fixture()
+    data[1]["_components"] = [ref(2), ref(4), ref(12)]
+    data[1]["_children"] = [ref(6)]
+    data[6]["_active"] = True
+    data[6]["_children"] = [ref(8)]
+    data[8]["_parent"] = ref(6)
+    data[8]["_components"] = [ref(3), ref(9)]
+    data[3]["node"] = ref(8)
+    data[3]["_alignFlags"] = flags
+    return data
+
+
 INITIAL_SPRITE_UUID = "20000000-0000-4000-8000-000000000000"
 SPRITE_UUID = "20000000-0000-4000-8000-000000000001"
 TEXTURE_UUID = "30000000-0000-4000-8000-000000000001"
@@ -90,9 +103,9 @@ def copy_text(frame, target):
         {"frame": frame + 7, "op": "key", "key": "ctrl", "down": False}]
 
 
-def run(exe, name, actions=(), inspect=1, scale=1, frames=24, source=None):
+def run(exe, name, actions=(), inspect=1, scale=1, frames=24, source=None, data=None):
     source = source or PREFABS / "Working.prefab"
-    source.write_text(json.dumps(fixture(), ensure_ascii=False, indent=2), encoding="utf-8")
+    source.write_text(json.dumps(fixture() if data is None else data, ensure_ascii=False, indent=2), encoding="utf-8")
     original = source.read_bytes()
     script = OUT / (name + "_script.json")
     script.write_text(json.dumps(actions, ensure_ascii=False), encoding="utf-8")
@@ -113,9 +126,15 @@ def run(exe, name, actions=(), inspect=1, scale=1, frames=24, source=None):
 
 
 def main():
+    global OUT, PROJECT, PREFABS
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe")
+    parser.add_argument("--widget-only", action="store_true")
     args = parser.parse_args()
+    if args.widget_only:
+        OUT = ROOT / "tests" / "out" / "gui_widget"
+        PROJECT = OUT / "project"
+        PREFABS = PROJECT / "assets" / "Prefab"
     PREFABS.mkdir(parents=True, exist_ok=True)
     (PROJECT / "settings").mkdir(exist_ok=True)
     (PROJECT / "settings" / "project.json").write_text(json.dumps({"group-list": ["default", "UI"]}), encoding="utf-8")
@@ -138,6 +157,10 @@ def main():
     shutil.copy2(Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf", font)
     font_uuid = "10000000-0000-4000-8000-000000000001"
     (fonts / "TestFont.ttf.meta").write_text(json.dumps({"uuid": font_uuid, "importer": "ttf-font"}), encoding="utf-8")
+
+    if args.widget_only:
+        run_widget_tests(args)
+        return
 
     baseline, before, after = run(args.exe, "baseline")
     assert not baseline["dirty"] and before == after and "save" not in baseline["controls"]
@@ -275,7 +298,103 @@ def main():
         assert controls["back"][2] <= controls["save"][0]
         if "panel-title" in controls:
             assert controls["panel-title"][2] <= controls["save"][0]
+    run_widget_tests(args)
     print("All inspector GUI scenarios passed; screenshots and reports:", OUT)
+
+
+def run_widget_tests(args):
+    widget_scroll = [{"frame": 2, "op": "scroll", "y": 500}]
+    idle, before, after = run(args.exe, "widget_idle", widget_scroll, inspect=8, data=widget_fixture())
+    assert not idle["dirty"] and before == after
+    assert all(f"3:/_{edge}" not in idle["controls"] for edge in ["left", "right", "top", "bottom"])
+    edges = widget_scroll + click(4, "3:/@isAlignLeft") + click(8, "3:/@isAlignRight") + \
+        click(12, "3:/@isAlignTop") + click(16, "3:/@isAlignBottom")
+    active, _, _ = run(args.exe, "widget_edges", edges, inspect=8, data=widget_fixture())
+    assert active["document"][3]["_alignFlags"] == 45
+    assert all(f"3:/_{edge}" in active["controls"] for edge in ["left", "right", "top", "bottom"])
+    centered, _, _ = run(args.exe, "widget_centers", edges + click(20, "3:/@isAlignHorizontalCenter") +
+        click(24, "3:/@isAlignVerticalCenter"), inspect=8, data=widget_fixture(), frames=32)
+    assert centered["document"][3]["_alignFlags"] == 18
+    assert all(f"3:/_{edge}" not in centered["controls"] for edge in ["left", "right", "top", "bottom"])
+    assert "3:/_horizontalCenter" in centered["controls"] and "3:/_verticalCenter" in centered["controls"]
+    active_data = widget_fixture(45)
+    active_data[3]["_left"] = -2.5
+    active_data[3]["_bottom"] = 642
+    for scale in [1, 1.5, 2]:
+        for narrow in [False, True]:
+            actions = [{"frame": 2, "op": "scroll", "y": 350 * scale}]
+            if narrow:
+                actions.insert(0, {"frame": 1, "op": "panel", "width": 200 * scale})
+            layout, before, after = run(args.exe, f"widget_layout_{scale}_{narrow}", actions, inspect=8,
+                data=active_data, scale=scale)
+            assert before == after and not layout["dirty"]
+            c = layout["controls"]
+            square = c["3:widget-diagram"]
+            assert c["3:/@isAlignLeft"][2] <= square[0] and c["3:/@isAlignRight"][0] >= square[2]
+            assert c["3:/@isAlignTop"][3] < square[1] and c["3:/@isAlignBottom"][1] > square[3]
+            assert c["3:/_left"][1] >= c["3:/@isAlignLeft"][3] and c["3:/_right"][1] >= c["3:/@isAlignRight"][3]
+            assert c["3:/@isAlignHorizontalCenter"][1] > c["3:/@isAlignBottom"][3]
+            assert c["3:/_target"][1] > c["3:/@isAlignVerticalCenter"][3] and c["3:/alignMode"][1] > c["3:/_target"][3]
+            bounds = c["3:widget-panel"]
+            for key, rect in c.items():
+                if key.startswith("3:") and key != "3:/_enabled":
+                    assert bounds[0] - 1 <= rect[0] <= rect[2] <= bounds[2] + 1, (key, rect, bounds)
+            assert "3:/_isAbsLeft" not in c and "3:/_isAbsTop" not in c
+            assert c["3:/@isAlignTop"][1] > c["back"][3]
+    pixel, before, after = run(args.exe, "widget_pixels", widget_scroll + text_edit(4, "3:/_left", "-2.5px"),
+        inspect=8, data=widget_fixture(8))
+    assert pixel["document"][3]["_left"] == -2.5 and pixel["document"][3]["_isAbsLeft"] and before == after
+    percent, before, after = run(args.exe, "widget_percent", widget_scroll + text_edit(4, "3:/_left", "25%"),
+        inspect=8, data=widget_fixture(8))
+    assert percent["document"][3]["_left"] == 0.25 and not percent["document"][3]["_isAbsLeft"] and before == after
+    assert percent["imageHash"] != idle["imageHash"]
+    percent_data = widget_fixture(8)
+    percent_data[3]["_left"] = 0.25
+    percent_data[3]["_isAbsLeft"] = False
+    no_unit, _, _ = run(args.exe, "widget_preserve_unit", widget_scroll + text_edit(4, "3:/_left", "12.5"),
+        inspect=8, data=percent_data)
+    assert no_unit["document"][3]["_left"] == 0.125 and not no_unit["document"][3]["_isAbsLeft"]
+    invalid, before, after = run(args.exe, "widget_invalid", widget_scroll + text_edit(4, "3:/_left", "25bad"),
+        inspect=8, data=widget_fixture(8))
+    assert invalid["error"] and invalid["document"][3]["_left"] == 0 and invalid["document"][3]["_isAbsLeft"] and before == after
+    fixed, _, _ = run(args.exe, "widget_fix_invalid", widget_scroll + text_edit(4, "3:/_left", "25bad") +
+        text_edit(14, "3:/_left", "7.5%"), inspect=8, data=widget_fixture(8), frames=28)
+    assert not fixed["error"] and fixed["document"][3]["_left"] == 0.075
+    restored, before, after = run(args.exe, "widget_restore", widget_scroll + text_edit(4, "3:/_left", "25%") +
+        text_edit(14, "3:/_left", "0px"), inspect=8, data=widget_fixture(8), frames=28)
+    assert not restored["dirty"] and "save" not in restored["controls"] and before == after
+    hidden_margin, _, _ = run(args.exe, "widget_hide_margin", widget_scroll + text_edit(4, "3:/_left", "25%") +
+        click(14, "3:/@isAlignLeft"), inspect=8, data=widget_fixture(8))
+    assert hidden_margin["document"][3]["_left"] == 0.25 and "3:/_left" not in hidden_margin["controls"]
+    target, _, _ = run(args.exe, "widget_target", widget_scroll + click(4, "3:/_target") +
+        click(8, "3:/_target:option:6"), inspect=8, data=widget_fixture())
+    assert target["document"][3]["_target"] == ref(6) and "reference-confirm" not in target["controls"]
+    none_data = widget_fixture()
+    none_data[3]["_target"] = ref(6)
+    none, _, _ = run(args.exe, "widget_target_none", widget_scroll + click(4, "3:/_target") +
+        click(8, "3:/_target:option:None"), inspect=8, data=none_data)
+    assert none["document"][3]["_target"] is None
+    for name, value in [("ONCE", 0), ("ON_WINDOW_RESIZE", 1), ("ALWAYS", 2)]:
+        mode, _, _ = run(args.exe, f"widget_mode_{name}", widget_scroll + click(4, "3:/alignMode") +
+            click(8, "3:/alignMode:option:" + name), inspect=8, data=widget_fixture())
+        assert mode["document"][3]["alignMode"] == value
+    saved, before, after = run(args.exe, "widget_saved", widget_scroll + text_edit(4, "3:/_left", "25%") +
+        click(14, "save"), inspect=8, data=widget_fixture(8))
+    assert not saved["dirty"] and before != after and json.loads(after)[3]["_left"] == 0.25
+    loaded, before, after = run(args.exe, "widget_reloaded", widget_scroll, inspect=8, data=json.loads(after))
+    assert not loaded["dirty"] and before == after and not loaded["document"][3]["_isAbsLeft"]
+    extra_data = widget_fixture()
+    extra_data[3]["customNote"] = "kept"
+    extra, before, after = run(args.exe, "widget_unknown_field", widget_scroll, inspect=8, data=extra_data)
+    assert "3:/customNote" in extra["controls"] and before == after
+    invalid_target_data = widget_fixture()
+    invalid_target_data[3]["_target"] = ref(999)
+    unresolved, before, after = run(args.exe, "widget_invalid_target", widget_scroll + click(4, "3:/_target"),
+        inspect=8, data=invalid_target_data)
+    assert unresolved["document"][3]["_target"] == ref(999) and before == after
+    assert "3:/_target:warning" in unresolved["controls"]
+    assert "3:/_target:option:8" not in unresolved["controls"]
+    print("All Widget GUI scenarios passed; screenshots and reports:", OUT)
 
 
 if __name__ == "__main__":
