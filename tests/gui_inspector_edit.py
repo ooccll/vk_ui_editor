@@ -239,6 +239,12 @@ def main():
     assert "reference-selected-path" in node_pending["controls"]
     assert "reference-current" in node_pending["controls"] and "reference-pending" in node_pending["controls"]
     assert "reference-preview" not in node_pending["controls"] and "reference-log" not in node_pending["controls"]
+    node_copied, before, after = run(args.exe, "node_reference_copy_tip", [{"frame": 2, "op": "scroll", "y": 1400}] +
+        click(6, "4:/animNode") + click(10, "node-choice:8") + click(14, "reference-copy-path"), frames=28)
+    assert before == after and not node_copied["dirty"] and node_copied["picker"]["open"]
+    assert node_copied["clipboard"] == "Root\\Secondary"
+    assert node_copied["picker"]["copyTip"] == "已成功复制：Root\\Secondary"
+    assert "copy-success-tip" in node_copied["controls"]
     node_double, _, _ = run(args.exe, "node_reference_double", [{"frame": 2, "op": "scroll", "y": 1400}] +
         click(6, "4:/animNode") + click(10, "node-choice:8") + click(12, "node-choice:8"), frames=24)
     assert node_double["document"][4]["animNode"] == ref(8) and node_double["dirty"]

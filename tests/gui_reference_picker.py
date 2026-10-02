@@ -136,6 +136,24 @@ def copy_names(exe, open_picker, choose, unknown_data):
         unchanged(result, before, after)
         assert result["clipboard"] == expected and result["picker"]["open"]
         assert result["picker"]["pending"] == {"__uuid__": ui.SPRITE_UUID}
+        assert result["picker"]["copyTip"] == "已成功复制：" + expected
+        assert "copy-success-tip" in result["controls"]
+
+    # 用真实经过时间验证：移开鼠标仍显示、到期消失、连续复制重新计时。
+    for milliseconds, visible in [(1500, True), (2100, False)]:
+        result, before, after = ui.run(exe, f"picker_copy_tip_{milliseconds}", choose +
+            ui.click(104, "reference-copy-current-name") + [{"frame": 108, "op": "wait", "ms": milliseconds}] +
+            hover("reference-search", 110, 132), frames=134)
+        unchanged(result, before, after)
+        assert result["clipboard"] == "Initial" and result["picker"]["open"]
+        assert result["picker"]["copyTip"] == ("已成功复制：Initial" if visible else "")
+        assert ("copy-success-tip" in result["controls"]) == visible
+    refreshed, before, after = ui.run(exe, "picker_copy_tip_refresh", choose +
+        ui.click(104, "reference-copy-current-name") + [{"frame": 108, "op": "wait", "ms": 1500}] +
+        ui.click(112, "reference-copy-pending-name") + [{"frame": 116, "op": "wait", "ms": 1500}], frames=134)
+    unchanged(refreshed, before, after)
+    assert refreshed["clipboard"] == "Preview" and refreshed["picker"]["copyTip"] == "已成功复制：Preview"
+    assert "copy-success-tip" in refreshed["controls"]
 
     source = ui.PROJECT / "assets" / "CopyNames.png"
     Image.new("RGBA", (16, 16), (30, 180, 240, 255)).save(source)
@@ -156,6 +174,7 @@ def copy_names(exe, open_picker, choose, unknown_data):
                 open_picker + ui.click(104, "reference-copy-" + kind + "-name"), frames=132, data=data)
             assert before == after and not result["dirty"] and result["document"] == data
             assert result["clipboard"] == expected and result["picker"]["open"]
+            assert result["picker"]["copyTip"] == "已成功复制：" + expected
 
     # 先复制有效帧，再点击禁用图标，剪贴板必须保留有效帧名。
     cleared, before, after = ui.run(exe, "picker_copy_cleared", choose +
@@ -334,6 +353,8 @@ def main():
         ui.click(112, "reference-copy"), frames=128)
     unchanged(copied, before, after)
     assert copied["clipboard"] == str(source).replace("/", "\\") + "\n" + ui.SPRITE_UUID
+    assert copied["picker"]["copyTip"] == "已成功复制：" + copied["clipboard"]
+    assert "copy-success-tip" in copied["controls"]
     escaped, before, after = ui.run(args.exe, "picker_escape", choose + key(108, "escape"), frames=120)
     unchanged(escaped, before, after)
     assert not escaped["picker"]["open"]

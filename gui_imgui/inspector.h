@@ -149,6 +149,8 @@ private:
     int drawnNode_ = -1;
     float scale_ = 1;
     EditDocument* document_ = nullptr;
+    std::string copyTipText_;
+    double copyTipUntil_ = 0;
     void drawProperties(int id, int depth = 0);
     void drawWidget(int id);
     void drawWidgetOffset(int id, const std::string& name, float width);
@@ -180,6 +182,8 @@ private:
     void setReferenceLog(const std::string& text);
     std::string referenceName(const ordered_json& value) const;
     void record(const std::string& key);
+    void copyButton(const char* id, const char* tooltip, const char* text);
+    void drawCopyTip();
     void itemTooltip(const std::string& text, float scale);
 };
 

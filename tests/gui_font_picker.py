@@ -172,6 +172,8 @@ def main():
         copied, before, after = run("font_" + target, choose("DigitB.fnt") + ui.click(100, "reference-details") + ui.click(120, target))
         unchanged(copied, before, after)
         assert copied["clipboard"] == expected
+        assert copied["picker"]["copyTip"] == "已成功复制：" + expected
+        assert "copy-success-tip" in copied["controls"]
     cancelled, before, after = run("font_cancel", choose("DigitB.fnt") + ui.click(100, "reference-close"))
     unchanged(cancelled, before, after)
     assert not cancelled["picker"]["open"]

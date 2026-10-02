@@ -1,4 +1,5 @@
 #include "inspector.h"
+#include "imgui_internal.h"
 #include "asset_index.h"
 #include "glyph_raster.h"
 #include "font_names.h"
@@ -210,7 +211,7 @@ bool viewButton(const char* id, bool active, bool grid) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", grid ? "缩略图网格" : "资源列表");
     return pressed;
 }
-bool copyButton(const char* id, const char* tooltip) {
+bool copyIconButton(const char* id, const char* tooltip) {
     const float size = ImGui::GetFrameHeight();
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const bool pressed = ImGui::InvisibleButton(id, ImVec2(size, size));
@@ -252,6 +253,7 @@ void Inspector::reset() {
     clearPreview();
     requestThumbnails({});
     drafts_.clear(); actions_.clear(); error.clear(); controlRects.clear(); picker_ = Picker{}; drawnNode_ = -1;
+    copyTipText_.clear(); copyTipUntil_ = 0;
 }
 Inspector::PreviewInfo Inspector::previewInfo() const {
     std::lock_guard<std::mutex> lock(previewMutex_);
@@ -425,7 +427,8 @@ ordered_json Inspector::pickerState() const {
         {"thumbnailSize", picker_.thumbnailSize},
         {"previewMode", picker_.previewMode}, {"search", picker_.search}, {"cachedThumbnails", thumbnails_.size()},
         {"fontFilter", picker_.fontFilter}, {"sample", picker_.sample}, {"samplePreset", picker_.samplePreset},
-        {"sampleSize", picker_.sampleSize}, {"lightBackground", picker_.lightBackground}};
+        {"sampleSize", picker_.sampleSize}, {"lightBackground", picker_.lightBackground},
+        {"copyTip", ImGui::GetTime() < copyTipUntil_ ? copyTipText_ : ""}};
 }
 void Inspector::selectPending(const ordered_json& value, const std::string& label) {
     const bool changed = picker_.pending != value;
@@ -463,6 +466,28 @@ void Inspector::queue(int id, const std::string& path, const ordered_json& value
 void Inspector::record(const std::string& key) {
     const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
     controlRects[key] = ImVec4(a.x, a.y, b.x, b.y);
+}
+void Inspector::copyButton(const char* id, const char* tooltip, const char* text) {
+    if (!copyIconButton(id, tooltip)) return;
+    ImGui::SetClipboardText(text);
+    const char* copied = ImGui::GetClipboardText();
+    if (copied && std::strcmp(copied, text) == 0) {
+        copyTipText_ = "已成功复制：" + std::string(text);
+        copyTipUntil_ = ImGui::GetTime() + 2.0;
+    }
+}
+void Inspector::drawCopyTip() {
+    if (ImGui::GetTime() >= copyTipUntil_) { copyTipText_.clear(); return; }
+    // 成功反馈优先于悬停提示，并独立于鼠标是否仍悬停在复制按钮上。
+    if (ImGui::BeginTooltipEx(ImGuiTooltipFlags_OverridePrevious, ImGuiWindowFlags_None)) {
+        const float width = std::min(520.0f * scale_,
+            std::max(1.0f, ImGui::GetWindowViewport()->WorkSize.x - 2 * ImGui::GetStyle().WindowPadding.x - 16 * scale_));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+        ImGui::TextUnformatted(copyTipText_.c_str());
+        record("copy-success-tip");
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
 }
 void Inspector::itemTooltip(const std::string& text, float scale) {
     if (text.empty() || !ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) return;
@@ -1136,8 +1161,7 @@ void Inspector::pickerLabels() {
             record(key);
             if (sprite) {
                 ImGui::SameLine(); ImGui::BeginDisabled(copyName.empty());
-                if (copyButton((std::string("##") + copyKey).c_str(), "复制文件名（不含 .png）"))
-                    ImGui::SetClipboardText(copyName.c_str());
+                copyButton((std::string("##") + copyKey).c_str(), "复制文件名（不含 .png）", copyName.c_str());
                 record(copyKey); ImGui::EndDisabled();
             }
         };
@@ -1179,17 +1203,17 @@ void Inspector::pickerDetails() {
     ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - frame - gap));
     ImGui::InputText("##reference-path", path.data(), path.size(), ImGuiInputTextFlags_ReadOnly);
     record("reference-path"); ImGui::SameLine();
-    if (copyButton("##copy-path", "复制路径")) ImGui::SetClipboardText(path.c_str());
+    copyButton("##copy-path", "复制路径", path.c_str());
     record("reference-copy-path");
     ImGui::TextUnformatted("UUID");
     ImGui::InputTextMultiline("##reference-uuid", uuid.data(), uuid.size(),
         ImVec2(std::max(1.0f, ImGui::GetContentRegionAvail().x - frame - gap), ImGui::GetTextLineHeight() * 2 + ImGui::GetStyle().FramePadding.y * 2),
         ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
     record("reference-uuid"); ImGui::SameLine();
-    if (copyButton("##copy-uuid", "复制 UUID")) ImGui::SetClipboardText(uuid.c_str());
+    copyButton("##copy-uuid", "复制 UUID", uuid.c_str());
     record("reference-copy-uuid");
     ImGui::EndGroup(); record("reference-log");
-    if (copyButton("##reference-copy", "复制路径和 UUID")) ImGui::SetClipboardText(picker_.logText.c_str());
+    copyButton("##reference-copy", "复制路径和 UUID", picker_.logText.c_str());
     record("reference-copy");
 }
 void Inspector::pickerFooter(bool confirm, bool cancel) {
@@ -1670,7 +1694,7 @@ void Inspector::legacyReferencePicker() {
                 ImVec2(-1, ImGui::GetTextLineHeight() * 3 + ImGui::GetStyle().FramePadding.y * 2),
                 ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
             record("reference-selected-path");
-            if (copyButton("##reference-copy-path", "复制路径")) ImGui::SetClipboardText(selectedInfo.copy.c_str());
+            copyButton("##reference-copy-path", "复制路径", selectedInfo.copy.c_str());
             record("reference-copy-path");
             ImGui::EndChild();
             ImGui::EndTable();
@@ -2172,6 +2196,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     }
     referencePicker();
     if (!error.empty()) ImGui::TextWrapped("%s", error.c_str());
+    drawCopyTip();
     ImGui::PopStyleColor(4); ImGui::PopStyleVar(2);
 }
 
