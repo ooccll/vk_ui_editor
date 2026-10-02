@@ -2861,7 +2861,6 @@ void drawSearchOptionsPopup(AppState& st) {
     }
     const bool similarEnabled = !st.currentAbs.empty();
     const float similarWidth = ImGui::CalcTextSize("找当前相似").x + ImGui::GetStyle().FramePadding.x * 2;
-    ImGui::NewLine();
     ImGui::BeginDisabled(!similarEnabled);
     if (ImGui::Button("找当前相似", ImVec2(similarWidth, 0))) {
         runFindSimilar(st);
