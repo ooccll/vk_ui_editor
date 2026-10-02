@@ -2723,9 +2723,9 @@ void openDirPicked(AppState& st) {
 // 这几个值原先是不随界面缩放的裸字面量：预留高度固定、而行高/字高随缩放一起变大，
 // 于是同一块预留区在高缩放档（4K 常见）能装的行数更少——实测日志区 uiScale 1 显示 4 行、
 // 1.5 与 2 只显示 3 行。统一乘 g_uiScale 后，各屏幕与各缩放档下的行数、占比都一致。
-constexpr float kFooterBaseH = 57.0f;      // 底部预留：分隔线 + 日志
-// 移除选中节点信息行，同时回收一个基准行距（字 19 + 行间距 6 = 25）：82 - 25 = 57。
-// 预留高度仍随 g_uiScale 缩放；选中/取消选中不再改变日志区的位置和高度。
+constexpr float kFooterBaseH = 82.0f;      // 底部预留：分隔线 + 日志（约 3 行日志）
+// 日志区高度按 96 DPI 下一行约 25px 的基准行距校准，随 g_uiScale 同步缩放，
+// 在常用缩放档下稳定保留约 3 行日志可见高度。
 constexpr float kDynPanelBaseH = 160.0f;    // 动态 Widget 面板展开时的预留高度
 constexpr float kResultsMinBaseH = 60.0f;   // 结果列表最小高度
 
@@ -3016,8 +3016,6 @@ void drawUi(AppState& st, bool& wantQuit) {
     bool showRowTip = false;
     ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_None);
     if (ImGui::IsWindowFocused()) st.focusPanel = 1;
-    ImGui::TextColored(ImColor(palette::kTextDim), "%s",
-                       st.resultInfo.empty() ? "结果列表" : st.resultInfo.c_str());
     // 动态 Widget 面板只在有控件时显示（同原版 pack/pack_forget），预留其高度给结果表
     const float dynPanelH = st.dynRows.empty() ? 0.0f : kDynPanelBaseH * g_uiScale;
     const float resultsH =
