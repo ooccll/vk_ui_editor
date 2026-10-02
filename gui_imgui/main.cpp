@@ -155,7 +155,7 @@ struct DynGeom {
 struct AppState {
     std::string prefabRoot = kDefaultPrefabRoot;
     char searchBuf[256] = "";
-    // 结构/功能关键词（单选；空串 = 「无」，对应原版弹窗单选的“无”）
+    // 界面结构/功能共用单选组，空串 =「不限」；CLI 兼容两个关键词同时指定。
     std::string selStructure;
     std::string selFunction;
 
@@ -2779,6 +2779,128 @@ void recordUiControl(AppState& st, const std::string& name) {
     st.testControls[name] = ImVec4(a.x, a.y, b.x, b.y);
 }
 
+// 搜索筛选弹窗的交互状态是即时提交的：结构与功能选项共享一个全局单选组。
+// CLI / selftest 仍可同时传入两个关键词；这里只约束交互式 UI 的点击路径。
+void applySearchKeywordSelection(AppState& st, bool structure, const std::string& value) {
+    if (structure) {
+        st.selStructure = value;
+        st.selFunction.clear();
+    } else {
+        st.selFunction = value;
+        st.selStructure.clear();
+    }
+
+    if (composeSearchQuery(st).empty()) {
+        logLine(st, "结构/功能关键词已清空，回到全部预制");
+        refreshList(st);
+    } else {
+        runSearch(st);
+    }
+}
+
+void drawSearchOptionGrid(AppState& st, const char* tableId, const char* title,
+                          const KeywordOption* options, size_t count, bool structure) {
+    ImGui::TextColored(ImColor(palette::kTextDim), "%s", title);
+    float cellWidth = 0.0f;
+    for (size_t i = 0; i < count; ++i)
+        cellWidth = std::max(cellWidth, ImGui::CalcTextSize(options[i].value).x);
+    cellWidth += ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x +
+                 ImGui::GetStyle().CellPadding.x * 2.0f;
+    const int columns = std::max(1, std::min(4, static_cast<int>(ImGui::GetContentRegionAvail().x / cellWidth)));
+    if (!ImGui::BeginTable(tableId, columns, ImGuiTableFlags_SizingStretchSame)) return;
+    const size_t total = count + (structure ? 1 : 0);
+    for (size_t i = 0; i < total; ++i) {
+        if (i % columns == 0) ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(static_cast<int>(i % columns));
+        const bool none = structure && i == 0;
+        const KeywordOption* option = none ? nullptr : &options[i - (structure ? 1 : 0)];
+        const bool selected = none ? st.selStructure.empty() && st.selFunction.empty() :
+            (structure ? st.selStructure == option->value : st.selFunction == option->value);
+        if (ImGui::RadioButton(none ? "不限" : option->value, selected)) {
+            applySearchKeywordSelection(st, structure, none ? "" : option->value);
+            ImGui::CloseCurrentPopup();
+        }
+        recordUiControl(st, none ? "search-options-none" :
+            std::string(structure ? "search-options-structure:" : "search-options-function:") + option->value);
+        if (option && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", option->label);
+    }
+    ImGui::EndTable();
+}
+
+void drawSearchOptionsPopup(AppState& st) {
+    if (!ImGui::BeginPopup("##search-options-popup", ImGuiWindowFlags_NoSavedSettings)) return;
+
+    ImGui::TextColored(ImColor(palette::kTextStrong), "搜索筛选与相似");
+    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetFrameHeight() -
+                    ImGui::GetStyle().WindowPadding.x);
+    if (ImGui::SmallButton("×")) ImGui::CloseCurrentPopup();
+    recordUiControl(st, "search-options-close");
+    ImGui::Separator();
+    drawSearchOptionGrid(st, "##search-options-structure-table", "结构",
+                         kStructureKeywordOptions,
+                         sizeof(kStructureKeywordOptions) / sizeof(kStructureKeywordOptions[0]), true);
+    ImGui::Spacing();
+    drawSearchOptionGrid(st, "##search-options-function-table", "功能",
+                         kFunctionKeywordOptions,
+                         sizeof(kFunctionKeywordOptions) / sizeof(kFunctionKeywordOptions[0]), false);
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::TextColored(ImColor(palette::kTextDim), "当前预制");
+    if (st.currentName.empty()) {
+        ImGui::TextDisabled("请先加载一个 prefab");
+    } else {
+        ImGui::TextWrapped("%s", st.currentName.c_str());
+    }
+    const bool similarEnabled = !st.currentAbs.empty();
+    const float similarWidth = ImGui::CalcTextSize("找当前相似").x + ImGui::GetStyle().FramePadding.x * 2;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - similarWidth));
+    ImGui::BeginDisabled(!similarEnabled);
+    if (ImGui::Button("找当前相似", ImVec2(similarWidth, 0))) {
+        runFindSimilar(st);
+        ImGui::CloseCurrentPopup();
+    }
+    recordUiControl(st, "search-options-similar");
+    ImGui::EndDisabled();
+    if (!similarEnabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("请先加载一个 prefab");
+    }
+    ImGui::EndPopup();
+}
+
+bool drawSearchOptionsButton(AppState& st, const ImVec2& size, ImVec2& minOut, ImVec2& maxOut) {
+    const bool active = !st.selStructure.empty() || !st.selFunction.empty();
+    if (active) {
+        ImGui::PushStyleColor(ImGuiCol_Button, palette::kAccent);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette::kAccentHover);
+    }
+    const bool clicked = ImGui::Button("##search-options-button", size);
+    if (active) ImGui::PopStyleColor(2);
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+    minOut = min;
+    maxOut = max;
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 icon = hovered ? palette::kTextStrong : palette::kText;
+    const float x0 = min.x + size.x * 0.25f;
+    const float x1 = max.x - size.x * 0.25f;
+    const float y0 = min.y + size.y * 0.28f;
+    const float y1 = min.y + size.y * 0.50f;
+    const float cx = (min.x + max.x) * 0.5f;
+    const ImVec2 funnel[6] = {
+        ImVec2(x0, y0), ImVec2(x1, y0), ImVec2(cx + size.x * 0.08f, y1),
+        ImVec2(cx + size.x * 0.08f, max.y - size.y * 0.24f),
+        ImVec2(cx - size.x * 0.08f, max.y - size.y * 0.24f), ImVec2(cx - size.x * 0.08f, y1),
+    };
+    dl->AddPolyline(funnel, 6, icon, ImDrawFlags_Closed, 1.5f * g_uiScale);
+    if (active) dl->AddCircleFilled(ImVec2(max.x - size.x * 0.18f, min.y + size.y * 0.18f),
+                                    size.x * 0.075f, palette::kTextStrong);
+    recordUiControl(st, "search-options-button");
+    if (hovered && !ImGui::IsPopupOpen("##search-options-popup")) ImGui::SetTooltip("搜索筛选与相似");
+    return clicked;
+}
+
 void processDocumentAction(AppState& st, bool& running) {
     if (g_closeRequested) {
         st.pendingAction = true; st.pendingClose = true; st.actionApproved = false;
@@ -2874,18 +2996,17 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::BeginChild("##leftcol", ImVec2(leftColW, colH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
-    // 顶部搜索行：按左栏可用宽度分配输入框，让行末「搜索」右对齐。
+    // 顶部搜索行：关键词输入框 + 漏斗图标 + 搜索按钮；结构/功能/相似操作收进弹窗。
     const float rowRightX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
     ImGui::TextColored(ImColor(palette::kTextStrong), "搜索");
     ImGui::SameLine();
     const float fieldX = ImGui::GetCursorPosX();
-    // 本行右侧四个控件（结构 / 功能 / 找当前相似 / 搜索）连同它们之间的间隙一起占宽，
-    // 剩下的都给输入框；「找当前相似」按自身文字宽度定宽。
-    constexpr float searchBtnW = 140.0f;
-    const float simBtnW = ImGui::CalcTextSize("找当前相似").x + ImGui::GetStyle().FramePadding.x * 2.0f;
-    const float rightBlockW =
-        190.0f + 190.0f + simBtnW + searchBtnW + ImGui::GetStyle().ItemSpacing.x * 4.0f;
-    ImGui::SetNextItemWidth(std::max(140.0f, rowRightX - fieldX - rightBlockW));
+    const float optionsBtnW = ImGui::GetFrameHeight();
+    const float searchBtnMinW = ImGui::CalcTextSize("搜索").x + ImGui::GetStyle().FramePadding.x * 2;
+    const float searchBtnW = std::min(140.0f * g_uiScale, std::max(searchBtnMinW,
+        rowRightX - fieldX - optionsBtnW - 60.0f * g_uiScale - ImGui::GetStyle().ItemSpacing.x * 2));
+    const float rightBlockW = optionsBtnW + searchBtnW + ImGui::GetStyle().ItemSpacing.x * 2.0f;
+    ImGui::SetNextItemWidth(std::max(1.0f, rowRightX - fieldX - rightBlockW));
     // 允许行末的「×」清除按钮叠在输入框右端取点击
     ImGui::SetNextItemAllowOverlap();
     if (ImGui::InputText("##q", st.searchBuf, sizeof(st.searchBuf),
@@ -2895,48 +3016,26 @@ void drawUi(AppState& st, bool& wantQuit) {
     recordUiControl(st, "search-query");
     const ImVec2 qMin = ImGui::GetItemRectMin();   // 输入框矩形：行末据此画「×」
     const ImVec2 qMax = ImGui::GetItemRectMax();
-    // 结构/功能下拉被改动时直接搜索（对应原版选完即筛的使用习惯），不必再点一次「搜索」
-    bool keywordChanged = false;
+
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(190.0f);
-    const std::string structLabel = st.selStructure.empty() ? "结构：无" : "结构：" + st.selStructure;
-    if (ImGui::BeginCombo("##structkw", structLabel.c_str())) {
-        if (ImGui::Selectable("无", st.selStructure.empty()) && !st.selStructure.empty()) {
-            st.selStructure.clear();
-            keywordChanged = true;
-        }
-        for (const KeywordOption& o : kStructureKeywordOptions) {
-            const bool sel = (st.selStructure == o.value);
-            if (ImGui::Selectable(o.label, sel) && !sel) {
-                st.selStructure = o.value;
-                keywordChanged = true;
-            }
-            if (sel) ImGui::SetItemDefaultFocus();
-        }
-        ImGui::EndCombo();
+    ImVec2 optionsMin, optionsMax;
+    if (drawSearchOptionsButton(st, ImVec2(optionsBtnW, ImGui::GetFrameHeight()), optionsMin,
+                                optionsMax)) {
+        ImGui::OpenPopup("##search-options-popup");
     }
-    recordUiControl(st, "search-structure");
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(190.0f);
-    const std::string funcLabel = st.selFunction.empty() ? "功能：无" : "功能：" + st.selFunction;
-    if (ImGui::BeginCombo("##funckw", funcLabel.c_str())) {
-        if (ImGui::Selectable("无", st.selFunction.empty()) && !st.selFunction.empty()) {
-            st.selFunction.clear();
-            keywordChanged = true;
-        }
-        for (const KeywordOption& o : kFunctionKeywordOptions) {
-            const bool sel = (st.selFunction == o.value);
-            if (ImGui::Selectable(o.label, sel) && !sel) {
-                st.selFunction = o.value;
-                keywordChanged = true;
-            }
-            if (sel) ImGui::SetItemDefaultFocus();
-        }
-        ImGui::EndCombo();
+    if (ImGui::IsPopupOpen("##search-options-popup")) {
+        const ImGuiViewport* popupVp = ImGui::GetMainViewport();
+        const float margin = 8.0f * g_uiScale;
+        const float popupW = std::min(560.0f * g_uiScale, popupVp->WorkSize.x - margin * 2);
+        const float popupH = popupVp->WorkSize.y - margin * 2;
+        ImVec2 popupPos(optionsMin.x, optionsMax.y + ImGui::GetStyle().ItemSpacing.y);
+        popupPos.x = std::min(popupPos.x, popupVp->WorkPos.x + popupVp->WorkSize.x - popupW - margin);
+        popupPos.x = std::max(popupPos.x, popupVp->WorkPos.x + margin);
+        ImGui::SetNextWindowPos(popupPos, ImGuiCond_Appearing);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(popupW, 0.0f), ImVec2(popupW, popupH));
     }
-    recordUiControl(st, "search-function");
-    ImGui::SameLine();
-    if (ImGui::Button("找当前相似")) runFindSimilar(st);
+    drawSearchOptionsPopup(st);
+
     ImGui::SameLine();
     // 「搜索」是这一行的主要动作，用强调色（同表头选中色）与右侧灰色按钮区分开
     // 注意直接传 ImU32：ImColor 同时可转 ImU32/ImVec4，会让 PushStyleColor 的两个重载歧义
@@ -2947,15 +3046,6 @@ void drawUi(AppState& st, bool& wantQuit) {
     recordUiControl(st, "search-button");
     ImGui::PopStyleColor(3);
     if (searchClicked) runSearch(st);
-    if (keywordChanged && !searchClicked) {
-        if (composeSearchQuery(st).empty()) {
-            // 关键词被清空、又没有文本可搜：回到该根下的全部预制列表（与「×」同口径）
-            logLine(st, "结构/功能关键词已清空，回到全部预制");
-            refreshList(st);
-        } else {
-            runSearch(st);
-        }
-    }
 
     // 输入框内右端的「×」：清除搜索状态（关键词 + 结构/功能选择）并回到全部预制列表。
     // 叠在输入框上画，所以先用 InvisibleButton 占位再自己画底与字——用 Button("×") 会因内边距
