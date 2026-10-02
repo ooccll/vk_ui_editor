@@ -447,6 +447,7 @@ GUI 现在默认**不勾**「根节点坐标生效」，所以对拍时要显式
 | `--hover <x,y>` / `--click <x,y>` / `--rclick <x,y>` | （配合 `--shot`）把鼠标移到该屏幕点／再按左键／再按右键；结束后打印 `doc` 坐标、悬停名、选中名、`pos`（实际生效的鼠标位置）、`treeSelected`（树里选中了该行）与 `treeScroll`（滚动到该行）。**可用 `;` 串多个点**（如 `--click "2077,759;1500,1100"`）：每个点占两帧（按下/抬起）依次排在最后几帧，用来复现「先选中、再点空白」这类多步操作（同 `--key` 的设计，需 `--shot-frames ≥ 2×点数`）。**已知限制**：表格行（结果列表）的脚本化点击/右键在出图里仍不触发（悬停提示可用；画布自绘命中不受影响），菜单请在界面里点 |
 | `--hover-batch <x1,y1;x2,y2;...>` | 批量：按当前视图把每个屏幕点换算成文档坐标，用与界面相同的规则算出**默认悬停项**并逐点打印（供 `tests/gui_hover_pick_parity.py` 对拍） |
 | `--shift-wheel <n>` | （配合 `--shot`，需与 `--hover`/`--click` 同给，用来指定鼠标停在哪）先按 `Shift` 滚 `n` 帧（= 鼠标所在窗口的横向滚动），再松开 `Shift`，最后两帧才按 `--hover/--click` 的口径操作——用来脚本化复现「横向滚动后点击」（节点树那条 bug 的回归用例）。结束后 `mouse` 那行会多打印 `treeScrollX` / `treeScrollMaxX` |
+| `--ctrl-wheel <n>` | （配合 `--shot`，需与 `--hover`/`--click` 同给）按住 `Ctrl` 在鼠标点滚 `n` 帧，验证预览按光标位置缩放；松开后最后两帧按 `--hover/--click` 的口径操作 |
 | `--hover-move <x,y>` | 配合 `--hover <x,y>`：倒数第二帧悬停在画面内、最后一帧把鼠标移到该点，用于核对「鼠标离开预览图后悬停态被清空」（报告里会打印 `move=`） |
 | `--background` / `--no-sprites` / `--no-text` / `--no-dynamic-overlay` | 预置预览开关（与 CLI `render` 同名选项对应，供逐字节对拍）。注意「显示背景图」本版**默认已开**，故 `--background` 现在与默认同图；要对拍 CLI 的不带 `--background` 口径，用 `--preview-state '{"show_background":false}'`。`--no-dynamic-overlay` 仍用于复现 `--lua --no-dynamic-overlay` 这一（界面已不再单独暴露的）组合 |
 | `--wireframe` / `--names` | 预置「显示线框」「显示节点名」叠加；配合 `--selftest` 会打印 `overlay` 统计（outline/names/fills）供对拍 |

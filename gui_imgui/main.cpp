@@ -2598,6 +2598,13 @@ void injectShotShift(bool down) {
     io.AddKeyEvent(ImGuiKey_LeftShift, down);
 }
 
+// 开发用：Ctrl 的按下/抬起（供 --ctrl-wheel）。
+void injectShotCtrl(bool down) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Ctrl, down);
+    io.AddKeyEvent(ImGuiKey_LeftCtrl, down);
+}
+
 // 开发用：注入一格滚轮（纵向）。Shift 按住时 ImGui 会把它换算成横向滚动，
 // 因此这一格滚的是鼠标所在窗口的横向滚动条（节点树用它复现「滚完点不中节点」）。
 void injectShotWheel(float ticks) {
@@ -3674,8 +3681,8 @@ void drawUi(AppState& st, bool& wantQuit) {
                          canvasSize.x, canvasSize.y, kPreviewCanvasW, kPreviewCanvasH,
                          ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y, st.zoom);
         }
-        const ImVec2 imgOrg(canvasPos.x + canvasSize.x * 0.5f + st.pan.x - st.imgW * st.zoom * 0.5f,
-                            canvasPos.y + canvasSize.y * 0.5f + st.pan.y - st.imgH * st.zoom * 0.5f);
+        ImVec2 imgOrg(canvasPos.x + canvasSize.x * 0.5f + st.pan.x - st.imgW * st.zoom * 0.5f,
+                      canvasPos.y + canvasSize.y * 0.5f + st.pan.y - st.imgH * st.zoom * 0.5f);
         if (hovered && st.hasImage) {
             const float wheel = ImGui::GetIO().MouseWheel;
             const bool ctrl = ImGui::GetIO().KeyCtrl;
@@ -3687,9 +3694,14 @@ void drawUi(AppState& st, bool& wantQuit) {
                 const float oldZoom = st.zoom;
                 st.zoom = std::max(kMinZoom, std::min(kMaxZoom, st.zoom * std::pow(1.15f, wheel)));
                 const float k = st.zoom / oldZoom;
-                st.pan.x = (st.pan.x + (mouse.x - center.x)) * k - (mouse.x - center.x);
-                st.pan.y = (st.pan.y + (mouse.y - center.y)) * k - (mouse.y - center.y);
+                // 保持鼠标下的图像源坐标不变：C++ 用图像中心 + pan 表示视图，
+                // 与 Python 的「由鼠标点反推新左上角」等价的更新是 (1 - k)。
+                st.pan.x += (mouse.x - center.x) * (1.0f - k);
+                st.pan.y += (mouse.y - center.y) * (1.0f - k);
+                imgOrg = ImVec2(canvasPos.x + canvasSize.x * 0.5f + st.pan.x - st.imgW * st.zoom * 0.5f,
+                                canvasPos.y + canvasSize.y * 0.5f + st.pan.y - st.imgH * st.zoom * 0.5f);
             }
+            // 缩放可能刚刚改变了 zoom/pan；后续命中测试和叠加绘制必须使用新的图像原点。
             // 命中测试（文档坐标）。动态控件优先于节点（对应原版 _on_preview_canvas_motion：
             // 命中动态控件时清空节点悬停候选）
             const float dx = (mouse.x - imgOrg.x) / st.zoom;
@@ -4081,7 +4093,9 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"inspector", st.showInspector}, {"selected", st.selectedNodeId}, {"current", st.currentAbs},
         {"error", st.inspectorUi.error}, {"events", st.testEvents}, {"controls", controls}, {"running", running},
         {"unsavedPopup", st.unsavedPopup}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
-        {"imageHash", hash}, {"treeScroll", {st.treeScrollX, st.treeScrollY}}, {"skeleton", st.skeleton},
+        {"imageHash", hash}, {"imageSize", {st.imgW, st.imgH}},
+        {"previewHoverDoc", {st.lastHoverDocX, st.lastHoverDocY}},
+        {"treeScroll", {st.treeScrollX, st.treeScrollY}}, {"skeleton", st.skeleton},
         {"nodePanelCollapsed", st.nodePanelCollapsed}, {"nodePanelWidth", st.rightW},
         {"listPanelCollapsed", st.listPanelCollapsed}, {"listPanelWidth", st.leftW},
         {"listScroll", {st.resultsScrollY, st.dynamicScrollY}}, {"listSelection", st.selResult},
@@ -4201,6 +4215,7 @@ int main(int argc, char** argv) {
     std::string devMouseKind;       // --hover / --click / --rclick 的动作种类
     std::string devMouse;           // 屏幕点列表，形如 "1000,700;2100,700"（';' 串多个点）
     int devWheelTicks = 0;          // --shift-wheel：先按住 Shift 滚这么多帧（横向滚动）再点击
+    int devCtrlWheelTicks = 0;      // --ctrl-wheel：先按住 Ctrl 滚这么多帧（画布缩放）再悬停/点击
     std::string hoverBatch;         // --hover-batch：一批屏幕点，逐点核对默认悬停项
     std::string devMouseMove;       // --hover-move：最后一帧把鼠标移开（核对悬停态被清掉）
     int devLaunchDyn = -1;
@@ -4253,6 +4268,7 @@ int main(int argc, char** argv) {
         else if (a == "--hover-batch" && i + 1 < argCount) hoverBatch = args[++i];
         else if (a == "--hover-move" && i + 1 < argCount) devMouseMove = args[++i];
         else if (a == "--shift-wheel" && i + 1 < argCount) devWheelTicks = std::atoi(args[++i].c_str());
+        else if (a == "--ctrl-wheel" && i + 1 < argCount) devCtrlWheelTicks = std::atoi(args[++i].c_str());
 
         else if (a == "--dump-rgba" && i + 1 < argc) devDumpRgba = args[++i];
         else if (a == "--key" && i + 1 < argc) devKey = args[++i];
@@ -4618,7 +4634,7 @@ int main(int argc, char** argv) {
         // 补的那个位置（`ImGui_ImplWin32_UpdateMouseData`）会把注入点挤掉——
         // 出图与不注入时逐像素相同，`--hover/--click` 静默失效（且是否失效还取决于窗口有没有焦点）。
         if (!devMouse.empty() || !devMouseMove.empty() || !devKey.empty() ||
-            devWheelTicks > 0) {
+            devWheelTicks > 0 || devCtrlWheelTicks > 0) {
             ImGui::GetIO().ConfigInputTrickleEventQueue = false;
         }
         // --key 可用 ';' 串多个按键（如 "ctrl+plus;ctrl+plus;ctrl+0"）：排在最后几帧，
@@ -4654,6 +4670,10 @@ int main(int argc, char** argv) {
         // 未给 --hover/--click（没有鼠标目标点）时不做，滚轮不知道该落在哪个窗口上。
         const int wheelTicks =
             devMouse.empty() ? 0 : std::max(0, std::min(devWheelTicks, shotFrames - 3));
+        // --ctrl-wheel 与 --shift-wheel 共用鼠标定位和收尾帧；两者不应同时使用。
+        // 首帧先完成画布布局和自动适配，Ctrl 滚轮从下一帧开始生效，因此内部多留一帧。
+        const int ctrlWheelTicks =
+            devMouse.empty() ? 0 : std::max(0, std::min(devCtrlWheelTicks + 1, shotFrames - 3));
         ordered_json editActions = ordered_json::array();
         if (!devEditScript.empty()) {
             std::string bytes, err;
@@ -4687,6 +4707,18 @@ int main(int argc, char** argv) {
                     injectShotWheel(-1.0f);         // 负 = 向右滚
                 } else if (frame == wheelTicks) {
                     injectShotShift(false);
+                    injectShotMouse(mouseSpec(mouseSeq.front()), 0);
+                }
+            }
+            // --ctrl-wheel：前 ctrlWheelTicks 帧按住 Ctrl 每帧滚一格（画布缩放），
+            // 下一帧松开 Ctrl，最后两帧再照常悬停/点击。
+            if (ctrlWheelTicks > 0) {
+                if (frame < ctrlWheelTicks) {
+                    injectShotCtrl(true);
+                    injectShotMouse(mouseSpec(mouseSeq.front()), 0);
+                    injectShotWheel(1.0f);          // 正 = 向上滚，放大预览
+                } else if (frame == ctrlWheelTicks) {
+                    injectShotCtrl(false);
                     injectShotMouse(mouseSpec(mouseSeq.front()), 0);
                 }
             }
