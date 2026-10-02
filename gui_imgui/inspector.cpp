@@ -1890,9 +1890,9 @@ void Inspector::spritePicker() {
     int columns = 1;
     std::vector<std::string> requested;
     if (ImGui::BeginTable("##reference-body", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable)) {
-        ImGui::TableSetupColumn("##atlases", ImGuiTableColumnFlags_WidthStretch, 0.18f);
+        ImGui::TableSetupColumn("##atlases", ImGuiTableColumnFlags_WidthStretch, 0.28f);
         ImGui::TableSetupColumn("##browser", ImGuiTableColumnFlags_WidthStretch, 0.46f);
-        ImGui::TableSetupColumn("##preview", ImGuiTableColumnFlags_WidthStretch, 0.36f);
+        ImGui::TableSetupColumn("##preview", ImGuiTableColumnFlags_WidthStretch, 0.26f);
         ImGui::TableNextRow();
         // 左列：图集文件树，「全部」置顶；目录节点递归筛选，叶子节点只筛选该图集。
         ImGui::TableSetColumnIndex(0);
