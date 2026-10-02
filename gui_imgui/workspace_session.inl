@@ -1,0 +1,464 @@
+// 工作区会话：仅由 main.cpp 引入，沿用现有渲染、搜索与属性面板流程。
+std::string workspacePathKey(const std::string& path) {
+    if (path.empty()) return {};
+    std::error_code ec;
+    auto normalized = std::filesystem::weakly_canonical(u8path(path), ec);
+    if (ec) normalized = std::filesystem::absolute(u8path(path), ec).lexically_normal();
+    auto wide = normalized.wstring();
+    if (!wide.empty()) CharLowerBuffW(wide.data(), static_cast<DWORD>(wide.size()));
+    return std::filesystem::path(wide).generic_u8string();
+}
+
+AppState* workspaceById(uint64_t id) {
+    if (g_session) for (auto& workspace : g_session->workspaces)
+        if (workspace->workspaceId == id) return workspace.get();
+    return nullptr;
+}
+
+AppState& activeWorkspace(AppState& fallback) {
+    auto* active = g_session ? workspaceById(g_session->activeId) : nullptr;
+    return active ? *active : fallback;
+}
+
+std::shared_ptr<inspector::EditDocument> acquireDocument(const std::string& path, std::string& error) {
+    const auto key = workspacePathKey(path);
+    auto bindViews = [&](const std::shared_ptr<inspector::EditDocument>& document) {
+        if (g_session) for (const auto& workspace : g_session->workspaces)
+            if (!workspace->workspaceReady && workspacePathKey(workspace->pendingRestore) == key) workspace->editDocument = document;
+    };
+    if (g_session) {
+        auto& reference = g_session->documents[key];
+        if (auto existing = reference.lock()) { bindViews(existing); return existing; }
+    }
+    auto document = std::make_shared<inspector::EditDocument>();
+    error = document->load(u8path(path));
+    if (!error.empty()) return {};
+    if (g_session) g_session->documents[key] = document;
+    bindViews(document);
+    return document;
+}
+
+bool hasOtherDocumentViews(const AppState& st) {
+    if (st.currentAbs.empty() || !g_session) return false;
+    for (const auto& workspace : g_session->workspaces)
+        if (workspace.get() != &st && (workspace->editDocument == st.editDocument ||
+            workspacePathKey(workspace->currentAbs.empty() ? workspace->pendingRestore : workspace->currentAbs) == workspacePathKey(st.currentAbs)))
+            return true;
+    return false;
+}
+
+void broadcastDocumentChanges() {
+    if (!g_session) return;
+    for (const auto& workspace : g_session->workspaces) {
+        auto& document = *workspace->editDocument;
+        if (document.activeChanges.empty()) continue;
+        for (const auto& view : g_session->workspaces) if (view->editDocument == workspace->editDocument)
+            for (int id : document.activeChanges) { view->hiddenNodes.erase(id); view->forcedVisibleNodes.erase(id); }
+        document.activeChanges.clear();
+    }
+}
+
+void discardWorkspaceChanges(AppState& st) {
+    if (!st.pendingClose && hasOtherDocumentViews(st)) { st.inspectorUi.reset(); return; }
+    st.editDocument->discard();
+    if (g_session) {
+        for (const auto& workspace : g_session->workspaces) if (workspace->editDocument == st.editDocument) {
+            workspace->inspectorUi.reset(); workspace->previewInvalidated = true;
+        }
+    } else st.inspectorUi.reset();
+}
+
+void configureWorkspaceIndex(AppState& st) {
+    if (st.indexExplicit) return;
+    const auto cacheDirectory = userDataDir() + "/indexes";
+    const auto cached = cacheDirectory + "/" + pr::sha256Hex(workspacePathKey(st.prefabRoot)) + ".pbi";
+    std::error_code ec;
+    std::filesystem::create_directories(u8path(cacheDirectory), ec);
+    const auto previous = st.indexPath;
+    auto changePath = [&] {
+        st.indexPath = cached;
+        if (st.indexPath != previous) {
+            st.indexLoaded = st.descByRelBuilt = false; st.descByRel.clear(); st.index = ordered_json();
+        }
+    };
+    if (st.indexPath.empty() || std::filesystem::is_regular_file(u8path(cached), ec)) {
+        changePath(); return;
+    }
+    std::string indexedRoot, error;
+    if (pr::isBinaryIndex(u8path(st.indexPath))) {
+        pr::BinaryIndex binary;
+        if (binary.open(u8path(st.indexPath), error)) indexedRoot = binary.prefabRoot();
+    } else {
+        ordered_json index;
+        if (pr::loadSearchIndex(u8path(st.indexPath), index, error)) indexedRoot = index.value("prefab_root", "");
+    }
+    if (workspacePathKey(indexedRoot) != workspacePathKey(st.prefabRoot)) changePath();
+}
+
+ordered_json workspaceStateJson(const AppState& st) {
+    if (!st.workspaceReady && st.restoreWorkspace.is_object()) return st.restoreWorkspace;
+    return {{"id", st.workspaceId}, {"prefab_root", st.prefabRoot}, {"index_path", st.indexPath},
+        {"index_explicit", st.indexExplicit}, {"current", st.currentAbs}, {"search", std::string(st.searchBuf)},
+        {"executed_query", st.executedQuery}, {"structure", st.selStructure}, {"function", st.selFunction},
+        {"result_mode", st.resultMode}, {"similar_source", st.similarSource}, {"preview", buildPreviewStateJson(st)},
+        {"center_content", st.centerContentByBounds}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
+        {"selected", st.selectedNodeId}, {"inspector", st.showInspector}, {"node_panel_collapsed", st.nodePanelCollapsed},
+        {"left_width", st.leftW / g_uiScale}, {"right_width", st.rightW / g_uiScale},
+        {"hidden", st.hiddenNodes}, {"forced_visible", st.forcedVisibleNodes}};
+}
+
+ordered_json sessionStateJson(const AppState& fallback) {
+    const AppState& active = activeWorkspace(const_cast<AppState&>(fallback));
+    ordered_json result = {{"version", 2}, {"prefab_root", active.prefabRoot}, {"last_prefab", active.currentAbs},
+        {"index_path", active.indexPath}, {"active_workspace", active.workspaceId}, {"workspaces", ordered_json::array()}};
+    if (g_session) for (const auto& workspace : g_session->workspaces) result["workspaces"].push_back(workspaceStateJson(*workspace));
+    else result["workspaces"].push_back(workspaceStateJson(active));
+    return result;
+}
+
+void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
+    if (!config.is_object()) return;
+    auto invalid = [] { throw std::runtime_error("分页状态格式错误"); };
+    for (const auto* key : {"prefab_root", "index_path", "current", "search", "executed_query", "structure", "function", "similar_source", "result_mode"})
+        if (config.contains(key) && !config[key].is_string()) invalid();
+    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "inspector"})
+        if (config.contains(key) && !config[key].is_boolean()) invalid();
+    for (const auto* key : {"left_width", "right_width", "zoom"})
+        if (config.contains(key) && (!config[key].is_number() || !std::isfinite(config[key].get<double>()))) invalid();
+    if (config.contains("id") && (!config["id"].is_number_integer() || config["id"].get<int64_t>() <= 0)) invalid();
+    if (config.contains("selected") && !config["selected"].is_number_integer()) invalid();
+    if (config.contains("preview") && !config["preview"].is_object()) invalid();
+    if (config.contains("pan")) {
+        const auto& pan = config["pan"];
+        if (!pan.is_array() || pan.size() != 2) invalid();
+        for (const auto& value : pan) if (!value.is_number() || !std::isfinite(value.get<double>())) invalid();
+    }
+    for (const auto* key : {"hidden", "forced_visible"}) if (config.contains(key)) {
+        if (!config[key].is_array()) invalid();
+        for (const auto& value : config[key]) if (!value.is_number_integer()) invalid();
+    }
+    st.workspaceId = config.value("id", st.workspaceId);
+    st.prefabRoot = config.value("prefab_root", st.prefabRoot);
+    st.indexPath = config.value("index_path", st.indexPath);
+    st.indexExplicit = config.value("index_explicit", st.indexExplicit);
+    if (g_session && !g_session->cliIndexPath.empty()) { st.indexPath = g_session->cliIndexPath; st.indexExplicit = true; }
+    st.pendingRestore = config.value("current", "");
+    std::snprintf(st.searchBuf, sizeof(st.searchBuf), "%s", config.value("search", "").c_str());
+    st.executedQuery = config.value("executed_query", std::string(st.searchBuf));
+    st.selStructure = config.value("structure", ""); st.selFunction = config.value("function", "");
+    st.similarSource = config.value("similar_source", "");
+    if (config.contains("preview")) applyPreviewState(st, config["preview"]);
+    st.centerContentByBounds = config.value("center_content", true);
+    st.leftW = std::clamp(config.value("left_width", 300.0f), 160.0f, 900.0f) * g_uiScale;
+    st.rightW = std::clamp(config.value("right_width", 300.0f), 200.0f, 900.0f) * g_uiScale;
+    st.appliedUiScale = g_uiScale;
+    st.nodePanelCollapsed = config.value("node_panel_collapsed", false);
+    st.restoreWorkspace = config;
+}
+
+void prepareWorkspace(AppState& st) {
+    if (st.workspaceReady) return;
+    const auto config = st.restoreWorkspace;
+    configureWorkspaceIndex(st);
+    refreshList(st);
+    const auto desired = st.pendingRestore;
+    st.restoringResults = true;
+    if (config.is_object()) {
+        const auto mode = config.value("result_mode", "directory");
+        if (mode == "query" || mode == "sprite") {
+            const std::string input = st.searchBuf;
+            std::snprintf(st.searchBuf, sizeof(st.searchBuf), "%s", st.executedQuery.c_str());
+            runSearch(st);
+            std::snprintf(st.searchBuf, sizeof(st.searchBuf), "%s", input.c_str());
+        } else if (mode == "similar" && !st.similarSource.empty() && renderPrefab(st, st.similarSource)) runFindSimilar(st);
+    }
+    st.restoringResults = false;
+    if (!desired.empty() && !samePrefabPath(desired, st.currentAbs)) {
+        if (!renderPrefab(st, desired)) { st.currentAbs.clear(); logLine(st, "上次打开的文件无法恢复：" + desired); }
+    }
+    for (int i = 0; i < int(st.results.size()); ++i)
+        if (samePrefabPath(st.results[i].path, st.currentAbs)) { st.selResult = i; break; }
+    if (config.is_object()) {
+        if (config.contains("hidden")) st.hiddenNodes = config["hidden"].get<std::set<int>>();
+        if (config.contains("forced_visible")) st.forcedVisibleNodes = config["forced_visible"].get<std::set<int>>();
+        if ((!st.hiddenNodes.empty() || !st.forcedVisibleNodes.empty()) && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+        st.zoom = std::clamp(config.value("zoom", 1.0f), 0.01f, 100.0f);
+        if (config.contains("pan") && config["pan"].is_array() && config["pan"].size() == 2)
+            st.pan = ImVec2(config["pan"][0].get<float>(), config["pan"][1].get<float>());
+        st.fitPending = false;
+        const int selected = config.value("selected", -1);
+        std::vector<int> path{0};
+        if (selected >= 0 && findPathByItemIndex(st.skeleton, path, selected)) selectByPath(st, path);
+        st.showInspector = config.value("inspector", false) && st.editDocument->validObject(st.selectedNodeId);
+    }
+    st.pendingRestore.clear(); st.restoreWorkspace = ordered_json(); st.workspaceReady = true;
+    if (st.autoIndex) startRebuildIndex(st);
+}
+
+void initializeWorkspaces(AppState& st) {
+    if (!g_session || g_session->initialized) return;
+    auto& session = *g_session;
+    session.initialized = true;
+    if (session.restoreState.is_object() && session.restoreState.contains("workspaces")) {
+        auto first = std::move(session.workspaces.front());
+        session.workspaces.clear();
+        const auto wanted = session.restoreState.value("active_workspace", first->workspaceId);
+        std::set<uint64_t> ids;
+        for (const auto& config : session.restoreState["workspaces"]) {
+            if (!config.is_object()) continue;
+            try {
+                AppState candidate;
+                applyWorkspaceConfig(candidate, config);
+                const auto id = config.value("id", uint64_t(0));
+                if (!id || !ids.insert(id).second) continue;
+                std::unique_ptr<AppState> workspace;
+                if (id == wanted && first) workspace = std::move(first);
+                else workspace = std::make_unique<AppState>();
+                workspace->statePath = st.statePath; workspace->disableState = st.disableState;
+                workspace->autoIndex = st.autoIndex;
+                applyWorkspaceConfig(*workspace, config);
+                session.nextId = std::max(session.nextId, id + 1);
+                session.workspaces.push_back(std::move(workspace));
+            } catch (const std::exception&) { /* 单个损坏条目不影响其他分页。 */ }
+        }
+        if (first) { session.retiredInitial = std::move(first); }
+        if (session.workspaces.empty()) {
+            if (session.retiredInitial) session.workspaces.push_back(std::move(session.retiredInitial));
+            else session.workspaces.push_back(std::make_unique<AppState>());
+        }
+        session.activeId = workspaceById(wanted) ? wanted : session.workspaces.front()->workspaceId;
+    } else {
+        const auto previousIndex = st.indexPath;
+        configureWorkspaceIndex(st);
+        if (st.indexPath != previousIndex) {
+            refreshList(st);
+            for (int i = 0; i < int(st.results.size()); ++i)
+                if (samePrefabPath(st.results[i].path, st.currentAbs)) { st.selResult = i; break; }
+        }
+        st.workspaceReady = true;
+        session.activeId = st.workspaceId;
+    }
+    session.selectPendingId = session.activeId;
+    prepareWorkspace(activeWorkspace(st));
+    for (const auto& workspace : session.workspaces) if (!workspace->workspaceReady && !workspace->pendingRestore.empty()) {
+        const auto document = session.documents.find(workspacePathKey(workspace->pendingRestore));
+        if (document != session.documents.end()) if (auto shared = document->second.lock()) workspace->editDocument = std::move(shared);
+    }
+}
+
+void requestWorkspace(const std::string& kind, uint64_t id, const std::string& path) {
+    if (g_session) g_session->requests.push_back({kind, path, id});
+}
+
+void releaseWorkspaceResources(AppState& st) {
+    st.inspectorUi.invalidateAssets(); st.inspectorUi.reset();
+    releaseTexture(st); releaseInspectorPreview(st);
+    for (auto& texture : st.inspectorThumbnails) texture.second->Release();
+    st.inspectorThumbnails.clear();
+}
+
+void activateWorkspace(AppState& old, uint64_t id) {
+    auto* next = workspaceById(id);
+    if (!next || next == &old) return;
+    old.inspectorUi.commitAll(*old.editDocument);
+    if (GImGui->InputTextState.ID == GImGui->ActiveId) ImGui::ClearActiveID();
+    g_session->activeId = id; g_session->selectPendingId = id;
+    prepareWorkspace(*next);
+    next->restoreTreeScroll = next->restoreInspectorScroll = true;
+    updateWindowTitle(*next);
+}
+
+void closeWorkspace(uint64_t id) {
+    auto& session = *g_session;
+    auto found = std::find_if(session.workspaces.begin(), session.workspaces.end(), [id](const auto& ws) { return ws->workspaceId == id; });
+    if (found == session.workspaces.end()) return;
+    const auto position = size_t(found - session.workspaces.begin());
+    auto removed = std::move(*found);
+    releaseWorkspaceResources(*removed);
+    session.workspaces.erase(found);
+    if (session.workspaces.empty()) {
+        auto blank = std::make_unique<AppState>();
+        blank->workspaceId = session.nextId++;
+        blank->prefabRoot = removed->prefabRoot; blank->indexPath = removed->indexPath;
+        blank->indexExplicit = removed->indexExplicit; blank->statePath = removed->statePath;
+        blank->disableState = removed->disableState; blank->autoIndex = removed->autoIndex;
+        applyPreviewState(*blank, buildPreviewStateJson(*removed));
+        blank->leftW = removed->leftW; blank->rightW = removed->rightW;
+        session.workspaces.push_back(std::move(blank));
+    }
+    if (session.activeId == id) session.activeId = session.workspaces[std::min(position, session.workspaces.size() - 1)]->workspaceId;
+    if (removed.get() == session.startup) {
+        removed->editDocument = std::make_shared<inspector::EditDocument>();
+        removed->lastImage = pr::Image(); removed->skeleton = ordered_json(); removed->results.clear(); removed->hits.clear();
+        session.retiredInitial = std::move(removed);
+    }
+    session.selectPendingId = session.activeId;
+    auto& active = *workspaceById(session.activeId);
+    prepareWorkspace(active); updateWindowTitle(active); saveGuiState(active);
+}
+
+void pollWorkspaceTasks() {
+    auto& rb = rebuildState();
+    if (rb.done.load()) {
+        auto* owner = workspaceById(rb.ownerId);
+        if (owner && owner->directoryGeneration == rb.generation) pollRebuild(*owner);
+        else rb.done.store(false);
+        if (rb.ok.load() && rb.reloaded.load()) for (const auto& workspace : g_session->workspaces) {
+            if (workspace.get() == owner || workspacePathKey(workspace->indexPath) != workspacePathKey(rb.output)) continue;
+            workspace->indexLoaded = workspace->descByRelBuilt = false; workspace->descByRel.clear();
+            if (workspace->workspaceReady) applyIndexDescsToRows(*workspace);
+            workspace->inspectorUi.invalidateAssets();
+        }
+    }
+    if (!rb.running.load() && !rb.done.load()) while (!g_indexRequests.empty()) {
+        auto request = g_indexRequests.front(); g_indexRequests.pop_front();
+        auto* owner = workspaceById(request.ownerId);
+        if (!owner || owner->directoryGeneration != request.generation) continue;
+        startRebuildIndex(*owner); break;
+    }
+    auto& exportState = sliceExportState();
+    if (exportState.done.load()) {
+        if (auto* owner = workspaceById(exportState.ownerId)) pollSliceExport(*owner);
+        else exportState.done.store(false);
+    }
+}
+
+void drawWorkspaceTabs(AppState& st) {
+    if (!g_session) return;
+    auto& session = *g_session;
+    if (!ImGui::BeginTabBar("##workspaces", ImGuiTabBarFlags_Reorderable | ImGuiTabBarFlags_FittingPolicyScroll |
+        ImGuiTabBarFlags_TabListPopupButton)) return;
+    auto* bar = ImGui::GetCurrentTabBar();
+    const bool programmaticSelection = session.selectPendingId != 0;
+    std::unordered_map<ImGuiID, uint64_t> tabIds;
+    for (const auto& workspace : session.workspaces) {
+        auto title = workspace->currentName;
+        if (title.empty() && !workspace->pendingRestore.empty()) title = u8path(workspace->pendingRestore).stem().u8string();
+        if (title.empty()) title = u8path(workspace->prefabRoot).filename().u8string();
+        if (title.empty()) title = "新分页";
+        title += "###workspace" + std::to_string(workspace->workspaceId);
+        tabIds[ImGui::GetID(title.c_str())] = workspace->workspaceId;
+        bool open = true;
+        ImGuiTabItemFlags flags = workspace->editDocument->dirty() || workspace->inspectorUi.hasDrafts() ? ImGuiTabItemFlags_UnsavedDocument : ImGuiTabItemFlags_None;
+        if (session.selectPendingId == workspace->workspaceId) flags |= ImGuiTabItemFlags_SetSelected;
+        const bool selected = ImGui::BeginTabItem(title.c_str(), &open, flags);
+        const bool clicked = ImGui::IsItemClicked();
+        recordUiControl(st, "tab:" + std::to_string(workspace->workspaceId));
+        const auto rect = st.testControls["tab:" + std::to_string(workspace->workspaceId)];
+        st.testControls["tab-close:" + std::to_string(workspace->workspaceId)] =
+            ImVec4(rect.z - ImGui::GetFrameHeight(), rect.y, rect.z, rect.w);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", workspace->prefabRoot.c_str(),
+            (workspace->currentAbs.empty() ? workspace->pendingRestore : workspace->currentAbs).c_str());
+        if (!open) requestWorkspace("close", workspace->workspaceId);
+        if (clicked && workspace->workspaceId != session.activeId) requestWorkspace("activate", workspace->workspaceId);
+        if (selected) {
+            if (!programmaticSelection && workspace->workspaceId != session.activeId) requestWorkspace("activate", workspace->workspaceId);
+            ImGui::EndTabItem();
+        }
+    }
+    session.selectPendingId = 0;
+    const bool newPressed = ImGui::TabItemButton("＋", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip);
+    if (newPressed) requestWorkspace("new", st.workspaceId);
+    recordUiControl(st, "tab-new");
+    if (session.forceTabOrder) {
+        auto rank = [&](const ImGuiTabItem& tab) {
+            auto found = tabIds.find(tab.ID);
+            if (found == tabIds.end()) return session.workspaces.size();
+            const auto workspace = std::find_if(session.workspaces.begin(), session.workspaces.end(), [&](const auto& ws) { return ws->workspaceId == found->second; });
+            return size_t(workspace - session.workspaces.begin());
+        };
+        std::stable_sort(bar->Tabs.begin(), bar->Tabs.end(), [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
+        bar->WantLayout = true; session.forceTabOrder = false;
+    }
+    std::vector<uint64_t> order;
+    for (const auto& tab : bar->Tabs) if (tabIds.count(tab.ID)) order.push_back(tabIds[tab.ID]);
+    if (order.size() == session.workspaces.size()) session.pendingOrder = std::move(order);
+    ImGui::EndTabBar();
+}
+
+void drawSessionUi(AppState& fallback, bool& running) {
+    initializeWorkspaces(fallback);
+    auto& session = *g_session;
+    pollWorkspaceTasks();
+    if (session.approvedCloseId) { closeWorkspace(session.approvedCloseId); session.approvedCloseId = 0; }
+    if (!session.pendingOrder.empty()) {
+        auto rank = [&](uint64_t id) { return std::find(session.pendingOrder.begin(), session.pendingOrder.end(), id) - session.pendingOrder.begin(); };
+        std::stable_sort(session.workspaces.begin(), session.workspaces.end(), [&](const auto& a, const auto& b) { return rank(a->workspaceId) < rank(b->workspaceId); });
+        session.pendingOrder.clear();
+    }
+    if (g_closeRequested) { session.exitRequested = true; g_closeRequested = false; session.requests.clear(); }
+    auto& initialActive = activeWorkspace(fallback);
+    if (!initialActive.unsavedPopup && !initialActive.pendingAction && !session.exitRequested && !ImGui::GetTopMostPopupModal()) {
+        while (!session.requests.empty()) {
+            auto request = session.requests.front(); session.requests.pop_front();
+            auto* source = workspaceById(request.id);
+            if (!source) continue;
+            auto& old = activeWorkspace(fallback);
+            if (request.kind == "activate") activateWorkspace(old, request.id);
+            else if (request.kind == "new") {
+                old.inspectorUi.commitAll(*old.editDocument);
+                auto workspace = std::make_unique<AppState>();
+                workspace->workspaceId = session.nextId++;
+                workspace->prefabRoot = source->prefabRoot; workspace->indexPath = source->indexPath;
+                workspace->indexExplicit = source->indexExplicit; workspace->statePath = source->statePath;
+                workspace->disableState = source->disableState; workspace->autoIndex = source->autoIndex;
+                workspace->leftW = source->leftW; workspace->rightW = source->rightW;
+                workspace->centerContentByBounds = source->centerContentByBounds;
+                applyPreviewState(*workspace, buildPreviewStateJson(*source));
+                workspace->pendingRestore = request.path;
+                const auto id = workspace->workspaceId;
+                session.workspaces.push_back(std::move(workspace)); activateWorkspace(old, id);
+            } else if (request.kind == "close") {
+                activateWorkspace(old, request.id);
+                source->pendingAction = source->pendingTabClose = true;
+                source->pendingClose = source->actionApproved = false; source->pendingOpenPath.clear();
+                break;
+            }
+        }
+    }
+    if (session.exitRequested && !activeWorkspace(fallback).unsavedPopup && !activeWorkspace(fallback).pendingAction) {
+        AppState* pending = nullptr;
+        // 先处理每页草稿，再处理共享文档；每个文档只需保存或放弃一次。
+        for (const auto& workspace : session.workspaces) {
+            workspace->inspectorUi.commitAll(*workspace->editDocument);
+            if (workspace->inspectorUi.hasDrafts()) { pending = workspace.get(); break; }
+        }
+        if (!pending) for (const auto& workspace : session.workspaces)
+            if (workspace->editDocument->dirty()) { pending = workspace.get(); break; }
+        if (pending) {
+            activateWorkspace(activeWorkspace(fallback), pending->workspaceId);
+            pending->pendingAction = pending->pendingClose = true;
+            pending->pendingTabClose = pending->actionApproved = false; pending->pendingOpenPath.clear();
+        } else running = false;
+    }
+    broadcastDocumentChanges();
+    auto& active = activeWorkspace(fallback);
+    drawUi(active, running);
+    const bool modal = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    const auto& io = ImGui::GetIO();
+    if (!modal && !session.exitRequested && io.KeyCtrl) {
+        if (ImGui::IsKeyPressed(ImGuiKey_T, false)) requestWorkspace("new", active.workspaceId);
+        else if (ImGui::IsKeyPressed(ImGuiKey_W, false)) requestWorkspace("close", active.workspaceId);
+        else if (ImGui::IsKeyPressed(ImGuiKey_Tab, false)) {
+            const auto position = std::find_if(session.workspaces.begin(), session.workspaces.end(), [&](const auto& ws) { return ws->workspaceId == session.activeId; }) - session.workspaces.begin();
+            const auto next = (position + session.workspaces.size() + (io.KeyShift ? -1 : 1)) % session.workspaces.size();
+            requestWorkspace("activate", session.workspaces[next]->workspaceId);
+        }
+    }
+}
+
+ordered_json workspaceTestReport() {
+    ordered_json result = ordered_json::array();
+    if (g_session) for (const auto& workspace : g_session->workspaces) {
+        const auto& st = *workspace;
+        auto entry = workspaceStateJson(st);
+        entry["dirty"] = st.editDocument->dirty(); entry["drafts"] = st.inspectorUi.hasDrafts();
+        entry["document"] = st.editDocument->doc.arr; entry["error"] = st.inspectorUi.error;
+        entry["ready"] = st.workspaceReady; entry["results"] = ordered_json::array();
+        for (const auto& row : st.results) entry["results"].push_back(row.path);
+        entry["log"] = st.log;
+        entry["image_hash"] = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.lastImage.pixels.data()), st.lastImage.pixels.size()));
+        result.push_back(std::move(entry));
+    }
+    return result;
+}

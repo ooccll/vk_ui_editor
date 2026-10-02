@@ -60,12 +60,15 @@ public:
     ordered_json pickerState() const;
     std::string referenceLog() const;
     bool hasDrafts() const;
+    bool conflictAt(const ImVec2& position) const;
     std::string error;
     std::map<std::string, ImVec4> controlRects;
 private:
     struct Draft {
         std::string buffer;
         ordered_json original;
+        ordered_json storedOriginal;
+        bool conflicted = false;
         int id = -1;
         std::string path;
         bool touched = false;

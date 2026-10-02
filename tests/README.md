@@ -396,3 +396,17 @@ doc 坐标下的结果比对。默认 2 个 prefab × 72 个点。
 
 已知近似：骨架 `components` 含**未启用**组件（`Mask`/`Graphics`/`Button` 等优先级可能高估；
 精灵/文本以 `sprite`/`text` 字段为准），绘制顺序用前序序号近似 `layout_rects` 下标。
+
+
+## gui_workspace_tabs.py — 工作区分页、共享文档与会话恢复
+
+```cmd
+python tests/gui_workspace_tabs.py
+```
+
+使用隔离工程和实际 ImGui 输入验证新建/切换/关闭、Ctrl 和中键打开、快捷键、拖动排序、共享编辑与保存、
+无效草稿及字段冲突、退出保存/取消、搜索隔离与恢复、不同目录的后台索引、切图导出归属、关闭任务发起页、
+动态 Widget 新分页、损坏记录跳过、文件缺失、旧状态迁移和三档 DPI 下的多标签布局。
+截图和 JSON 位于 `tests/out/gui_workspace_tabs/`；索引夹具使用内核 exe 的 `search --build-index` 创建。
+报告保留原活动页字段，并增加 `activeWorkspace` 和 `workspaces`；脚本新增 `new-tab`、`activate-tab`、`close-tab`、
+`reorder-tabs`、`save-session`、`directory`、`rebuild-index` 和 `export-slices`，既有操作仍针对活动页。

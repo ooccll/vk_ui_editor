@@ -105,7 +105,8 @@ def expect(query, skw, fkw):
     if sprite:
         # 精灵名命中即用，且不套用关键词过滤（同原版 apply_keyword_filter=False）
         return "sprite", [i["name"] for i in sprite]
-    hits = search_index.search_prefabs(composed, index_data=idx, limit=50)
+    # GUI 不限制结果数量；Python 的 limit=0 会返回空列表，按索引总条数取全量。
+    hits = search_index.search_prefabs(composed, index_data=idx, limit=len(idx.get("items", [])))
     rules = []
     if skw:
         rules.append(STRUCT[skw])
@@ -127,7 +128,7 @@ def gui(query, skw, fkw):
     if not os.path.isdir(TMP):
         os.makedirs(TMP, exist_ok=True)
     args = [GUI, "--selftest", PREFAB, "--search", write_arg("kw_q.txt", query),
-            "--no-state", "--prefab-root", DEFAULT_ROOT]
+            "--no-state", "--prefab-root", DEFAULT_ROOT, "--index", INDEX]
     if skw:
         args += ["--struct-kw", write_arg("kw_s.txt", skw)]
     if fkw:

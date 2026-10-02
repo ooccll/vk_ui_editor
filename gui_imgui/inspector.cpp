@@ -460,6 +460,16 @@ bool Inspector::hasDrafts() const {
     for (const auto& kv : drafts_) if (kv.second.touched) return true;
     return !actions_.empty();
 }
+bool Inspector::conflictAt(const ImVec2& position) const {
+    for (const auto& entry : drafts_) if (entry.second.conflicted) {
+        const auto found = controlRects.find(entry.first);
+        if (found != controlRects.end()) {
+            const auto& rect = found->second;
+            if (position.x >= rect.x && position.x <= rect.z && position.y >= rect.y && position.y <= rect.w) return true;
+        }
+    }
+    return false;
+}
 void Inspector::queue(int id, const std::string& path, const ordered_json& value) {
     actions_.push_back({id, path, value});
 }
@@ -504,6 +514,14 @@ void Inspector::itemTooltip(const std::string& text, float scale) {
 }
 bool Inspector::commitDraft(Draft& d) {
     if (!d.touched) return true;
+    std::string cap = d.widgetOffset;
+    if (!cap.empty()) cap[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(cap[0])));
+    if (!document_->validObject(d.id) || document_->value(d.id, d.path) != d.storedOriginal ||
+        (!cap.empty() && propertyValue(document_->doc.arr[d.id], propertyFor(document_->doc.arr[d.id], "isAbsolute" + cap)) != d.originalAbsolute)) {
+        d.conflicted = true;
+        d.error = "此属性已在其他分页修改，请恢复当前值后重新输入";
+        return false;
+    }
     const std::string text(d.buffer.c_str());
     if (!d.widgetOffset.empty()) {
         d.error = document_->setWidgetOffset(d.id, d.widgetOffset, text);
@@ -511,6 +529,8 @@ bool Inspector::commitDraft(Draft& d) {
         d.touched = false;
         // 下一帧从文档重建带单位的显示文本。
         d.original = nullptr;
+        d.storedOriginal = document_->value(d.id, d.path);
+        d.conflicted = false;
         return true;
     }
     const char* numberBegin = text.data();
@@ -535,7 +555,7 @@ bool Inspector::commitDraft(Draft& d) {
     d.error.clear();
     const auto e = document_->set(d.id, d.path, value);
     if (!e.empty()) { d.error = e; return false; }
-    d.original = value; d.touched = false;
+    d.original = value; d.storedOriginal = document_->value(d.id, d.path); d.touched = false; d.conflicted = false;
     return true;
 }
 bool Inspector::flush(EditDocument& document) {
@@ -719,6 +739,7 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
         auto& d = drafts_[key];
         if (d.id < 0 || (!d.touched && d.original != v)) {
             d.id = id; d.path = path; d.original = v; d.error.clear();
+            d.storedOriginal = document_->value(id, path); d.conflicted = false;
             d.integer = p.integer;
             d.buffer = scalarText(v); d.buffer.resize(d.buffer.size() + 128, '\0');
         }
@@ -741,6 +762,11 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
         }
     } else ImGui::TextDisabled("%s", scalarText(v).c_str());
     record(key);
+    if (drafts_.count(key) && drafts_[key].conflicted && ImGui::BeginPopupContextItem("##draft_conflict")) {
+        if (ImGui::MenuItem("恢复当前值")) { drafts_[key].id = -1; drafts_[key].touched = false; drafts_[key].conflicted = false; error.clear(); }
+        record("draft-restore:" + key);
+        ImGui::EndPopup();
+    }
     ImGui::PopID();
 }
 void Inspector::drawValue(int id, const std::string& path, const Property& p, const ordered_json& v, int depth,
@@ -901,6 +927,7 @@ void Inspector::drawWidgetOffset(int id, const std::string& name, float width) {
     auto& d = drafts_[key];
     if (d.id < 0 || (!d.touched && (d.original != value || d.originalAbsolute != absolute))) {
         d.id = id; d.path = path; d.widgetOffset = name; d.original = value; d.originalAbsolute = absolute;
+        d.storedOriginal = document_->value(id, path); d.conflicted = false;
         d.error.clear();
         char buffer[384];
         const double raw = value.is_number() ? value.get<double>() : 0;
@@ -919,6 +946,11 @@ void Inspector::drawWidgetOffset(int id, const std::string& name, float width) {
     if (submit || ImGui::IsItemDeactivatedAfterEdit()) {
         if (!commitDraft(d)) error = d.error;
         else error.clear();
+    }
+    if (d.conflicted && ImGui::BeginPopupContextItem("##offset_conflict")) {
+        if (ImGui::MenuItem("恢复当前值")) { d.id = -1; d.touched = false; d.conflicted = false; error.clear(); }
+        record("draft-restore:" + key);
+        ImGui::EndPopup();
     }
     ImGui::PopStyleColor();
     if (hadError) ImGui::PopStyleColor();
