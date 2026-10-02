@@ -1405,7 +1405,8 @@ void Inspector::fontPicker() {
 void Inspector::legacyReferencePicker() {
     if (picker_.requested) { ImGui::OpenPopup("选择引用"); picker_.requested = false; }
     ImGui::SetNextWindowSize(ImVec2(760 * scale_, 560 * scale_), ImGuiCond_Appearing);
-    if (!ImGui::BeginPopupModal("选择引用", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+    bool windowOpen = true;
+    if (!ImGui::BeginPopupModal("选择引用", &windowOpen, ImGuiWindowFlags_NoSavedSettings)) {
         if (picker_.open) closePicker(false);
         return;
     }
@@ -1518,8 +1519,10 @@ void Inspector::legacyReferencePicker() {
         bool cancel = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
         int matched = 0;
         const float gap = ImGui::GetStyle().ItemSpacing.x, frame = ImGui::GetFrameHeight();
-        const float statusHeight = ImGui::GetTextLineHeightWithSpacing() * 2 + frame * 2 +
-            ImGui::GetStyle().ItemSpacing.y * 4 + 18 * scale_;
+        // 底部只有两行引用信息和一行按钮，同时计入表格内边距与分隔线高度。
+        const float statusHeight = ImGui::GetTextLineHeightWithSpacing() * 2 + frame +
+            ImGui::GetStyle().ItemSpacing.y * 2 + ImGui::GetStyle().CellPadding.y * 2 +
+            std::max(1.0f, ImGui::GetStyle().SeparatorSize);
         const float bodyHeight = std::max(160.0f * scale_, ImGui::GetContentRegionAvail().y - statusHeight);
         if (ImGui::BeginTable("##reference-tree-body", 2,
                               ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable)) {
