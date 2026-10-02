@@ -325,6 +325,7 @@ GUI 的「显示线框 / 显示节点名」是**画布叠加（近似）**——
 ```cmd
 python tests/gui_inspector_edit.py
 python tests/gui_inspector_edit.py --widget-only
+python tests/gui_inspector_edit.py --panel-only
 zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/inspector_edit_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/inspector_edit_test.exe
 gui_imgui\build\inspector_edit_test.exe
 ```
@@ -334,6 +335,10 @@ GUI 脚本只修改 `tests/out/gui_inspector/` 内的隔离 prefab；通过实�
 未保存导出和 DPI 布局。SpriteFrame 场景还覆盖待选不落盘、图像预览、确定提交、关闭放弃、清空待确认
 以及测试 PNG/帧元数据；另验证引用信息在底部日志中保留、可选中复制、路径统一为反斜杠和关闭/确定按钮顺序。
 每个场景留下 PNG 和 JSON 报告，并比较源文件及预览内容。
+
+节点面板回归覆盖整列收起/展开、原宽度和树/属性滚动恢复、隐藏期间画布选择/取消与 prefab 切换、
+有效输入和无效草稿保留、恢复后保存、未加载 prefab 及三档 DPI/窄面板布局。
+`--panel-only` 单独运行这些场景，截图和 JSON 位于 `tests/out/gui_node_panel/`。
 
 模型测试覆盖别名、位置与旋转、Widget 位标志、只读结构、数组对象 ID、保存/恢复、
 外部修改冲突、写入失败、未知字段和后台快照；测试输出位于 `tests/out/inspector_model/`。

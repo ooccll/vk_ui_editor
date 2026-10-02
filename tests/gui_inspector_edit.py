@@ -103,16 +103,18 @@ def copy_text(frame, target):
         {"frame": frame + 7, "op": "key", "key": "ctrl", "down": False}]
 
 
-def run(exe, name, actions=(), inspect=1, scale=1, frames=24, source=None, data=None):
+def run(exe, name, actions=(), inspect=1, scale=1, frames=24, source=None, data=None, open_prefab=True):
     source = source or PREFABS / "Working.prefab"
     source.write_text(json.dumps(fixture() if data is None else data, ensure_ascii=False, indent=2), encoding="utf-8")
     original = source.read_bytes()
     script = OUT / (name + "_script.json")
     script.write_text(json.dumps(actions, ensure_ascii=False), encoding="utf-8")
     report = OUT / (name + ".json")
-    args = [str(exe), "--open", str(source), "--prefab-root", str(PREFABS), "--no-state", "--no-auto-index",
+    args = [str(exe), "--prefab-root", str(PREFABS), "--no-state", "--no-auto-index",
             "--ui-scale", str(scale), "--shot", str(OUT / (name + ".png")), "--shot-frames", str(frames),
             "--edit-script", str(script), "--edit-report", str(report)]
+    if open_prefab:
+        args += ["--open", str(source)]
     if inspect is not None:
         args += ["--inspect-node", str(inspect)]
     proc = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
@@ -130,9 +132,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe")
     parser.add_argument("--widget-only", action="store_true")
+    parser.add_argument("--panel-only", action="store_true")
     args = parser.parse_args()
     if args.widget_only:
         OUT = ROOT / "tests" / "out" / "gui_widget"
+        PROJECT = OUT / "project"
+        PREFABS = PROJECT / "assets" / "Prefab"
+    elif args.panel_only:
+        OUT = ROOT / "tests" / "out" / "gui_node_panel"
         PROJECT = OUT / "project"
         PREFABS = PROJECT / "assets" / "Prefab"
     PREFABS.mkdir(parents=True, exist_ok=True)
@@ -160,6 +167,9 @@ def main():
 
     if args.widget_only:
         run_widget_tests(args)
+        return
+    run_panel_tests(args)
+    if args.panel_only:
         return
 
     baseline, before, after = run(args.exe, "baseline")
@@ -322,6 +332,103 @@ def main():
             assert controls["panel-title"][2] <= controls["save"][0]
     run_widget_tests(args)
     print("All inspector GUI scenarios passed; screenshots and reports:", OUT)
+
+
+def run_panel_tests(args):
+    toggle = "node-panel-toggle"
+    for scale in [1, 1.5, 2]:
+        width = [{"frame": 1, "op": "panel", "width": 360 * scale}]
+        baseline, _, _ = run(args.exe, f"panel_tree_{scale}", width, inspect=None, scale=scale)
+        hidden, before, after = run(args.exe, f"panel_hidden_{scale}", width + click(4, toggle),
+                                    inspect=None, scale=scale)
+        assert hidden["nodePanelCollapsed"] and before == after and not hidden["dirty"]
+        assert hidden["focusPanel"] == 2 and "node-panel-splitter" not in hidden["controls"]
+        assert not any(key.startswith("node:") for key in hidden["controls"])
+        assert hidden["canvasSize"][0] > baseline["canvasSize"][0] + 200 * scale
+        assert hidden["canvasSize"][1] == baseline["canvasSize"][1]
+        assert hidden["imageHash"] == baseline["imageHash"]
+        rect, button = hidden["controls"]["node-panel"], hidden["controls"][toggle]
+        assert rect[0] <= button[0] < button[2] <= rect[2]
+        reopened, before, after = run(args.exe, f"panel_reopened_{scale}",
+            width + click(4, toggle) + click(10, toggle) + click(14, toggle) + click(18, toggle),
+            inspect=None, scale=scale)
+        assert not reopened["nodePanelCollapsed"] and before == after
+        assert reopened["nodePanelWidth"] == 360 * scale and reopened["canvasSize"] == baseline["canvasSize"]
+        assert reopened["selected"] == baseline["selected"] and reopened["treeScroll"] == baseline["treeScroll"]
+        assert abs(reopened["zoom"] - baseline["zoom"]) < 1e-5
+        assert all(abs(a - b) < 1e-5 for a, b in zip(reopened["pan"], baseline["pan"]))
+
+        narrow = [{"frame": 1, "op": "panel", "width": 200 * scale},
+                  {"frame": 2, "op": "set", "id": 2, "path": "/_string", "value": "Changed"}]
+        layout, before, after = run(args.exe, f"panel_narrow_{scale}",
+            narrow + click(4, toggle) + click(10, toggle), scale=scale)
+        assert layout["inspector"] and not layout["nodePanelCollapsed"] and layout["dirty"] and before == after
+        c = layout["controls"]
+        assert c["back"][2] <= c["save"][0] and c["save"][2] <= c[toggle][0]
+        assert c[toggle][2] <= c["node-panel"][2]
+        if "panel-title" in c:
+            assert c["back"][2] <= c["panel-title"][0] and c["panel-title"][2] <= c["save"][0]
+
+    draft = text_edit(2, "2:/_string", "Panel draft", enter=False)
+    hidden, before, after = run(args.exe, "panel_draft_hidden", draft + click(9, toggle))
+    assert hidden["nodePanelCollapsed"] and hidden["inspector"] and hidden["dirty"] and before == after
+    assert hidden["document"][2]["_string"] == "Panel draft" and "save" not in hidden["controls"]
+    assert "2:/_string" not in hidden["controls"] and not hidden["unsavedPopup"]
+    restored, before, after = run(args.exe, "panel_draft_restored", draft + click(9, toggle) + click(14, toggle))
+    assert restored["inspector"] and restored["dirty"] and before == after
+    assert restored["document"][2]["_string"] == "Panel draft" and "save" in restored["controls"]
+    saved, before, after = run(args.exe, "panel_draft_saved",
+        draft + click(9, toggle) + click(14, toggle) + click(18, "save"))
+    assert not saved["dirty"] and before != after and json.loads(after)[2]["_string"] == "Panel draft"
+
+    invalid = text_edit(2, "1:/_opacity", "999", enter=False) + click(9, toggle)
+    bad, before, after = run(args.exe, "panel_invalid_hidden", invalid)
+    assert bad["nodePanelCollapsed"] and bad["drafts"] and bad["error"] and before == after
+    assert bad["document"][1]["_opacity"] == 255 and not bad["unsavedPopup"]
+    kept, before, after = run(args.exe, "panel_invalid_restored",
+        invalid + click(12, toggle) + copy_text(16, "1:/_opacity"), frames=28)
+    assert kept["clipboard"] == "999" and kept["drafts"] and before == after
+    fixed, before, after = run(args.exe, "panel_invalid_fixed",
+        invalid + click(12, toggle) + text_edit(16, "1:/_opacity", "128"), frames=28)
+    assert not fixed["error"] and fixed["document"][1]["_opacity"] == 128 and before == after
+
+    scroll = [{"frame": 2, "op": "scroll", "y": 350}]
+    base, _, _ = run(args.exe, "panel_inspector_scroll", scroll)
+    restored, _, _ = run(args.exe, "panel_inspector_scroll_restored", scroll + click(6, toggle) + click(12, toggle))
+    assert base["inspectorScroll"] > 0 and restored["inspectorScroll"] == base["inspectorScroll"]
+
+    tree = [{"__type__": "cc.Prefab", "data": ref(1)}, node("Root", children=range(2, 62))]
+    tree += [node(f"Child{i:02d}_with_a_long_name_for_horizontal_scrolling", parent=1) for i in range(2, 62)]
+    tree_scroll = click(2, "node-arrow:1") + [{"frame": 5, "op": "tree-scroll", "x": 40, "y": 400}]
+    base, _, _ = run(args.exe, "panel_tree_scroll", tree_scroll, inspect=None, data=tree)
+    restored, before, after = run(args.exe, "panel_tree_scroll_restored",
+        tree_scroll + click(8, toggle) + click(14, toggle), inspect=None, data=tree)
+    assert all(v > 0 for v in base["treeScroll"]) and restored["treeScroll"] == base["treeScroll"]
+    assert "node:61" in restored["controls"] and before == after
+
+    selection = click(2, "node:1") + click(6, toggle) + click(10, "preview-canvas")
+    hidden, _, _ = run(args.exe, "panel_canvas_selection_hidden", selection, inspect=None)
+    assert hidden["nodePanelCollapsed"] and hidden["selected"] == 8
+    assert hidden["treeRevealPending"] and hidden["treeScrollPending"]
+    shown, _, _ = run(args.exe, "panel_canvas_selection_shown", selection + click(14, toggle), inspect=None)
+    assert not shown["nodePanelCollapsed"] and shown["selected"] == 8 and "node:8" in shown["controls"]
+    assert not shown["treeRevealPending"] and not shown["treeScrollPending"]
+    blank = click(10, "preview-canvas")
+    for action in blank:
+        action.update(x=0.01, y=0.01)
+    cleared, _, _ = run(args.exe, "panel_canvas_clear", click(2, toggle) + blank + click(14, toggle), inspect=None)
+    assert cleared["selected"] == -1 and not cleared["nodePanelCollapsed"]
+
+    other = PREFABS / "Other.prefab"
+    switched, before, after = run(args.exe, "panel_switch_prefab",
+        click(2, toggle) + [{"frame": 6, "op": "open", "path": str(other)}], inspect=None)
+    assert switched["nodePanelCollapsed"] and Path(switched["current"]) == other and before == after
+    empty, _, _ = run(args.exe, "panel_no_prefab_hidden", click(2, toggle), inspect=None, open_prefab=False)
+    assert empty["nodePanelCollapsed"] and not empty["current"]
+    empty_shown, _, _ = run(args.exe, "panel_no_prefab_shown",
+        click(2, toggle) + click(8, toggle), inspect=None, open_prefab=False)
+    assert not empty_shown["nodePanelCollapsed"] and not empty_shown["current"]
+    print("All node panel scenarios passed; screenshots and reports:", OUT)
 
 
 def run_widget_tests(args):

@@ -185,6 +185,10 @@ struct AppState {
     uint64_t renderedRevision = 0;
     int selectedNodeId = -1;
     bool showInspector = false;
+    bool nodePanelCollapsed = false;
+    bool focusCanvasPending = false;
+    bool restoreInspectorScroll = false;
+    float inspectorScrollY = 0;
     bool deferOpen = false;
     bool pendingAction = false;
     bool pendingClose = false;
@@ -281,7 +285,7 @@ struct AppState {
     pr::Image lastImage;                // 最近一次渲染结果（保存 PNG 用）
 
     float leftW = 300.0f;       // 左侧列表宽度（可拖动分隔条调整）
-    float rightW = 300.0f;      // 右侧节点树宽度（常驻面板；调窄把空间让给预览）
+    float rightW = 300.0f;      // 右侧面板展开时的宽度，收起时保留
     // 预览渲染开关（对应原版 chk_* 与 _current_render_options）
     bool injectLua = false;     // chk_lua（Lua 动态Widget）
     bool noText = false;        // !chk_show_text（显示文字）
@@ -3041,10 +3045,124 @@ void unsavedDocumentPopup(AppState& st) {
     ImGui::EndPopup();
 }
 
+void drawNodePanel(AppState& st, float height) {
+    if (st.nodePanelCollapsed) {
+        ImGui::SameLine();
+        ImGui::BeginChild("##nodepanelclosed", ImVec2(0, height), ImGuiChildFlags_None,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        const bool expand = ImGui::ArrowButton("##toggle-nodepanel", ImGuiDir_Left);
+        recordUiControl(st, "node-panel-toggle");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("展开节点面板");
+        ImGui::EndChild();
+        recordUiControl(st, "node-panel");
+        st.inspectorUi.flush(st.editDocument);
+        if (expand) {
+            st.nodePanelCollapsed = false;
+            st.restoreTreeScroll = true;
+            st.restoreInspectorScroll = true;
+        }
+        return;
+    }
+
+    splitterBar("##splitR", &st.rightW, 200.0f * g_uiScale, 900.0f * g_uiScale, height, -1.0f);
+    recordUiControl(st, "node-panel-splitter");
+    ImGui::BeginChild("##nodepanel", ImVec2(0, height), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) st.focusPanel = 3;
+    bool returnToTree = st.showInspector &&
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_NoPopupHierarchy |
+                               ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+    const bool hasEdits = st.editDocument.dirty() || st.inspectorUi.hasDrafts();
+    const auto& style = ImGui::GetStyle();
+    const float headerWidth = ImGui::GetContentRegionAvail().x;
+    const float toggleX = ImGui::GetCursorPosX() + headerWidth - ImGui::GetFrameHeight();
+    const float saveWidth = ImGui::CalcTextSize("保存").x + style.FramePadding.x * 2;
+    if (st.showInspector) {
+        if (ImGui::Button("返回")) returnToTree = true;
+        recordUiControl(st, "back");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("返回节点树（也可在节点属性面板内单击鼠标右键）");
+        const float requiredWidth = ImGui::CalcTextSize("返回").x + style.FramePadding.x * 2 +
+            ImGui::CalcTextSize("节点属性").x + style.ItemSpacing.x * 2 + ImGui::GetFrameHeight() +
+            (hasEdits ? saveWidth + style.ItemSpacing.x : 0);
+        if (headerWidth >= requiredWidth) {
+            ImGui::SameLine(); ImGui::TextColored(ImColor(palette::kTextDim), "节点属性");
+            recordUiControl(st, "panel-title");
+        }
+    } else {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(ImColor(palette::kTextDim), "节点树");
+        recordUiControl(st, "panel-title");
+    }
+    if (hasEdits) {
+        ImGui::SameLine(toggleX - style.ItemSpacing.x - saveWidth);
+        if (ImGui::Button("保存")) st.saveRequested = true;
+        recordUiControl(st, "save");
+    }
+    ImGui::SameLine(toggleX);
+    const bool collapse = ImGui::ArrowButton("##toggle-nodepanel", ImGuiDir_Right);
+    recordUiControl(st, "node-panel-toggle");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("收起节点面板");
+    ImGui::Separator();
+    syncInspectorPreview(st);
+    if (st.showInspector) {
+        if (st.restoreInspectorScroll) {
+            ImGui::SetNextWindowScroll(ImVec2(0, st.inspectorScrollY));
+            st.restoreInspectorScroll = false;
+        }
+        ImGui::BeginChild("##inspector", ImVec2(0, 0));
+        if (st.inspectorScrollRequest >= 0) {
+            ImGui::SetScrollY(st.inspectorScrollRequest); st.inspectorScrollRequest = -1;
+        }
+        st.inspectorUi.draw(st.editDocument, st.selectedNodeId, st.currentAbs, g_uiScale);
+        st.inspectorScrollY = ImGui::GetScrollY();
+        ImGui::EndChild();
+    } else {
+        if (st.restoreTreeScroll) {
+            ImGui::SetNextWindowScroll(ImVec2(st.treeScrollX, st.scrollTreeToSelection ? -1.0f : st.treeScrollY));
+            st.restoreTreeScroll = false;
+        }
+        ImGui::BeginChild("##tree", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+        st.treeScrollX = ImGui::GetScrollX(); st.treeScrollY = ImGui::GetScrollY();
+        st.treeScrollMaxX = ImGui::GetScrollMaxX();
+        if (st.skeleton.is_object()) {
+            std::vector<int> rootPath{0}, toggleRequest;
+            drawNode(st, st.skeleton, rootPath, true, toggleRequest);
+            // 隐藏面板时不消费定位请求，展开后再定位到最新选择。
+            st.expandTreePending = false;
+            st.expandTreePath.clear();
+            if (!toggleRequest.empty()) {
+                toggleNodeVisibility(st, toggleRequest);
+                ++st.editDocument.revision;
+            }
+        } else ImGui::TextColored(ImColor(palette::kTextFaint), "（渲染后显示）");
+        st.scrollTreeToSelection = false;
+        nodeContextMenu(st);
+        ImGui::EndChild();
+    }
+    st.inspectorUi.flush(st.editDocument);
+    // 当前帧先完成输入提交和绘制，下帧再切换布局，避免点击穿透。
+    if (returnToTree) {
+        st.inspectorUi.commitAll(st.editDocument);
+        st.showInspector = false; st.restoreTreeScroll = true; st.scrollTreeToSelection = false;
+    }
+    if (st.saveRequested) { st.saveRequested = false; saveEditedPrefab(st); }
+    if (collapse) {
+        st.inspectorUi.commitAll(st.editDocument);
+        st.nodePanelCollapsed = true;
+        st.focusPanel = 2;
+        st.focusCanvasPending = true;
+    }
+    ImGui::EndChild();
+    recordUiControl(st, "node-panel");
+}
+
 void drawUi(AppState& st, bool& wantQuit) {
     processDocumentAction(st, wantQuit);
     st.deferOpen = true;
     st.testControls.clear();
+    st.inspectorUi.controlRects.clear();
     // DPI 变化（拖到另一块屏）时，面板宽度按比例跟随，保持视觉比例不突变
     static float lastUiScale = 0.0f;
     if (lastUiScale <= 0.0f) {
@@ -3077,10 +3195,14 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (openDirectoryRequested) openDirPicked(st);
 
     // 菜单栏下左右分屏：左列 =「搜索/索引 + 目录列表 + 预览图 + 日志」一个整体块，
-    // 右列 = 节点树（贯通整个窗口高度）。节点树宽度由 st.rightW 控制，左列吃满剩余。
+    // 右列展开时为节点树/属性面板，收起时只占一个箭头按钮的宽度。
     const ImVec2 full = ImGui::GetContentRegionAvail();
     const float colH = full.y;
-    const float leftColW = std::max(260.0f * g_uiScale, full.x - st.rightW - 6.0f);
+    const auto& style = ImGui::GetStyle();
+    const float rightPanelW = st.nodePanelCollapsed ?
+        ImGui::GetFrameHeight() + style.WindowPadding.x * 2 : st.rightW;
+    const float rightGap = st.nodePanelCollapsed ? style.ItemSpacing.x : 6.0f + style.ItemSpacing.x * 2;
+    const float leftColW = std::max(260.0f * g_uiScale, full.x - rightPanelW - rightGap);
     ImGui::BeginChild("##leftcol", ImVec2(leftColW, colH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
@@ -3100,7 +3222,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (std::getenv("LAYOUT_PROBE") != nullptr) {
         std::fprintf(stderr,
                      "[layout] 窗口内容宽=%.0f 左列=%.0f 节点树=%.0f 左列内预览列≈%.0f  (uiScale=%.2f)\n",
-                     full.x, leftColW, st.rightW, leftColW - st.leftW - 6.0f, g_uiScale);
+                     full.x, leftColW, rightPanelW, leftColW - st.leftW - 6.0f, g_uiScale);
     }
 
     // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列头 预制/描述）
@@ -3305,6 +3427,7 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    if (st.focusCanvasPending) { ImGui::SetWindowFocus(); st.focusCanvasPending = false; }
     if (ImGui::IsWindowFocused()) st.focusPanel = 2;
     const ImVec2 canvasPos = ImGui::GetCursorScreenPos();
     const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
@@ -3312,6 +3435,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::InvisibleButton("##canvasbtn", canvasSize,
                                ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle |
                                    ImGuiButtonFlags_MouseButtonRight);
+        recordUiControl(st, "preview-canvas");
         const bool hovered = ImGui::IsItemHovered();
         if (!hovered) {
             // 鼠标不在预览图上：清掉悬停态，否则标签/虚线框会留在上一帧的候选上「常驻」
@@ -3623,75 +3747,7 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     ImGui::EndChild();   // ##leftcol（左列整体块到此结束）
 
-    // 右：节点树（常驻面板；贯通整个窗口高度，拖动分隔条调整宽度）
-    splitterBar("##splitR", &st.rightW, 200.0f * g_uiScale, 900.0f * g_uiScale, colH, -1.0f);
-    ImGui::BeginChild("##nodepanel", ImVec2(0, 0), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) st.focusPanel = 3;
-    bool returnToTree = st.showInspector &&
-        ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_NoPopupHierarchy |
-                               ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
-        ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
-        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
-    const bool hasEdits = st.editDocument.dirty() || st.inspectorUi.hasDrafts();
-    const float headerWidth = ImGui::GetContentRegionAvail().x;
-    const float saveWidth = ImGui::CalcTextSize("保存").x + ImGui::GetStyle().FramePadding.x * 2;
-    if (st.showInspector) {
-        if (ImGui::Button("返回")) returnToTree = true;
-        recordUiControl(st, "back");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("返回节点树（也可在节点属性面板内单击鼠标右键）");
-        const float requiredWidth = ImGui::CalcTextSize("返回").x + ImGui::GetStyle().FramePadding.x * 2 +
-            ImGui::CalcTextSize("节点属性").x + ImGui::GetStyle().ItemSpacing.x +
-            (hasEdits ? saveWidth + ImGui::GetStyle().ItemSpacing.x : 0);
-        if (headerWidth >= requiredWidth) {
-            ImGui::SameLine(); ImGui::TextColored(ImColor(palette::kTextDim), "节点属性");
-            recordUiControl(st, "panel-title");
-        }
-    } else ImGui::TextColored(ImColor(palette::kTextDim), "节点树");
-    if (hasEdits) {
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - saveWidth));
-        if (ImGui::Button("保存")) st.saveRequested = true;
-        recordUiControl(st, "save");
-    }
-    ImGui::Separator();
-    syncInspectorPreview(st);
-    if (st.showInspector) {
-        ImGui::BeginChild("##inspector", ImVec2(0, 0));
-        if (st.inspectorScrollRequest >= 0) {
-            ImGui::SetScrollY(st.inspectorScrollRequest); st.inspectorScrollRequest = -1;
-        }
-        st.inspectorUi.draw(st.editDocument, st.selectedNodeId, st.currentAbs, g_uiScale);
-        ImGui::EndChild();
-    } else {
-        if (st.restoreTreeScroll) {
-            ImGui::SetNextWindowScroll(ImVec2(st.treeScrollX, st.treeScrollY)); st.restoreTreeScroll = false;
-        }
-        ImGui::BeginChild("##tree", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
-        st.treeScrollX = ImGui::GetScrollX(); st.treeScrollY = ImGui::GetScrollY();
-        st.treeScrollMaxX = ImGui::GetScrollMaxX();
-        if (st.skeleton.is_object()) {
-            std::vector<int> rootPath{0}, toggleRequest;
-            drawNode(st, st.skeleton, rootPath, true, toggleRequest);
-            // 展开请求只服务选择发生的这一帧，不能在后续帧覆盖手动收起。
-            st.expandTreePending = false;
-            st.expandTreePath.clear();
-            if (!toggleRequest.empty()) {
-                toggleNodeVisibility(st, toggleRequest);
-                ++st.editDocument.revision;
-            }
-        } else ImGui::TextColored(ImColor(palette::kTextFaint), "（渲染后显示）");
-        st.scrollTreeToSelection = false;
-        nodeContextMenu(st);
-        ImGui::EndChild();
-    }
-    st.inspectorUi.flush(st.editDocument);
-    // Finish drawing before switching so this click cannot reach the node tree.
-    if (returnToTree) {
-        st.inspectorUi.commitAll(st.editDocument);
-        st.showInspector = false; st.restoreTreeScroll = true; st.scrollTreeToSelection = false;
-    }
-    if (st.saveRequested) { st.saveRequested = false; saveEditedPrefab(st); }
-    ImGui::EndChild();
+    drawNodePanel(st, colH);
 
     unsavedDocumentPopup(st);
     handleShortcuts(st);   // Ctrl+C / 上下键（焦点面板已在上面各子窗口记录）
@@ -3720,6 +3776,10 @@ void applyInspectorTestAction(AppState& st, const ordered_json& action) {
         ImVec2(action.value("width", 0.0f), action.value("height", 0.0f)));
     else if (op == "wait") Sleep(std::min(action.value("ms", 0u), 5000u));
     else if (op == "scroll") st.inspectorScrollRequest = action.value("y", 0.0f);
+    else if (op == "tree-scroll") {
+        st.treeScrollX = action.value("x", 0.0f); st.treeScrollY = action.value("y", 0.0f);
+        st.restoreTreeScroll = true;
+    }
     else if (op == "view") {
         st.zoom = action.value("zoom", st.zoom);
         st.pan.x = action.value("x", st.pan.x); st.pan.y = action.value("y", st.pan.y);
@@ -3754,7 +3814,8 @@ void applyInspectorTestAction(AppState& st, const ordered_json& action) {
         if (a != st.testControls.end()) { rect = a->second; found = true; }
         else if (b != st.inspectorUi.controlRects.end()) { rect = b->second; found = true; }
         if (found) {
-            ImGui::GetIO().AddMousePosEvent((rect.x + rect.z) / 2, (rect.y + rect.w) / 2);
+            ImGui::GetIO().AddMousePosEvent(rect.x + (rect.z - rect.x) * action.value("x", 0.5f),
+                                          rect.y + (rect.w - rect.y) * action.value("y", 0.5f));
             if (op != "hover") ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, op == "click");
         } else error = "test control not found: " + target;
     } else error = "unknown test operation";
@@ -3768,13 +3829,17 @@ void writeInspectorTestReport(const AppState& st, const std::string& path, bool 
     auto add = [&](const std::map<std::string, ImVec4>& rects) {
         for (const auto& kv : rects) controls[kv.first] = {kv.second.x, kv.second.y, kv.second.z, kv.second.w};
     };
-    add(st.testControls); if (st.showInspector) add(st.inspectorUi.controlRects);
+    add(st.testControls); if (st.showInspector && !st.nodePanelCollapsed) add(st.inspectorUi.controlRects);
     const auto hash = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.lastImage.pixels.data()), st.lastImage.pixels.size()));
     ordered_json report = {{"document", st.editDocument.doc.arr}, {"dirty", st.editDocument.dirty()},
         {"inspector", st.showInspector}, {"selected", st.selectedNodeId}, {"current", st.currentAbs},
         {"error", st.inspectorUi.error}, {"events", st.testEvents}, {"controls", controls}, {"running", running},
         {"unsavedPopup", st.unsavedPopup}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
-        {"imageHash", hash}, {"treeScroll", {st.treeScrollX, st.treeScrollY}}, {"skeleton", st.skeleton}};
+        {"imageHash", hash}, {"treeScroll", {st.treeScrollX, st.treeScrollY}}, {"skeleton", st.skeleton},
+        {"nodePanelCollapsed", st.nodePanelCollapsed}, {"nodePanelWidth", st.rightW},
+        {"canvasSize", {st.lastCanvasSize.x, st.lastCanvasSize.y}}, {"inspectorScroll", st.inspectorScrollY},
+        {"drafts", st.inspectorUi.hasDrafts()}, {"focusPanel", st.focusPanel},
+        {"treeRevealPending", st.expandTreePending}, {"treeScrollPending", st.scrollTreeToSelection}};
     const auto preview = st.inspectorUi.previewInfo();
     report["pickerPreview"] = {{"active", preview.active}, {"loading", preview.loading},
         {"label", preview.label}, {"error", preview.error}, {"width", preview.width},
