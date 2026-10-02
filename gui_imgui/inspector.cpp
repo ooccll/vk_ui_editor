@@ -387,7 +387,7 @@ void Inspector::setThumbnailTexture(const std::string& uuid, uint64_t generation
 ordered_json Inspector::pickerState() const {
     std::lock_guard<std::mutex> lock(previewMutex_);
     return {{"open", picker_.open}, {"current", picker_.value}, {"pending", picker_.pending},
-        {"grid", picker_.grid}, {"sameAtlas", picker_.sameAtlas}, {"thumbnailSize", picker_.thumbnailSize},
+        {"grid", picker_.grid}, {"atlas", picker_.atlasFilter}, {"thumbnailSize", picker_.thumbnailSize},
         {"previewMode", picker_.previewMode}, {"search", picker_.search}, {"cachedThumbnails", thumbnails_.size()},
         {"fontFilter", picker_.fontFilter}, {"sample", picker_.sample}, {"samplePreset", picker_.samplePreset},
         {"sampleSize", picker_.sampleSize}, {"lightBackground", picker_.lightBackground}};
@@ -730,7 +730,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.pendingLabel.c_str());
             std::snprintf(picker_.pendingText, sizeof(picker_.pendingText), "%s", picker_.pendingLabel.c_str());
             picker_.scrollSelection = true; picker_.scrollTop = false;
-            picker_.sameAtlas = false; picker_.previewMode = 0;
+            picker_.atlasReady = false; picker_.previewMode = 0;
             setReferenceLog(display);
             picker_.search[0] = '\0';
             picker_.genericAsset = v.is_object() && v.contains("__uuid__");
@@ -1780,19 +1780,35 @@ void Inspector::spritePicker() {
     const bool searchActive = pickerSearch("搜索名称、路径或 UUID");
 
     std::vector<const AssetChoice*> matches;
-    std::string atlas;
+    std::vector<std::pair<std::string, std::string>> atlases;  // 显示名（含帧数）/ 筛选键（相对来源）
+    int totalFrames = 0, hiddenByAtlas = 0;
     if (catalog_->ready) {
         const auto currentUuid = picker_.value.is_object() ? picker_.value.value("__uuid__", "") : "";
+        std::string currentAtlas;
+        // 图集身份用已规范化的相对来源路径（= 列表里显示的名字），跨盘符/分隔符都稳定。
+        std::map<std::string, int> atlasInfo;
+        for (const auto& c : catalog_->choices) {
+            if (c.type != "cc.SpriteFrame") continue;
+            ++totalFrames;
+            if (c.uuid == currentUuid) currentAtlas = c.source;
+            ++atlasInfo[c.source];
+        }
         for (const auto& c : catalog_->choices) if (c.uuid == currentUuid) {
-            atlas = c.path;
             picker_.currentLabel = displayPath(c.name);
             std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
             break;
         }
+        // 打开窗口时定位当前引用所在图集；定位不到或图集已失效时退回「全部」。
+        if (!picker_.atlasReady) { picker_.atlasFilter = currentAtlas; picker_.atlasReady = true; }
+        if (!picker_.atlasFilter.empty() && !atlasInfo.count(picker_.atlasFilter)) picker_.atlasFilter.clear();
+        for (const auto& entry : atlasInfo)
+            atlases.push_back({entry.first + " (" + std::to_string(entry.second) + ")", entry.first});
+        std::sort(atlases.begin(), atlases.end());
         const auto query = lower(displayPath(picker_.search));
         for (const auto& c : catalog_->choices) {
-            if (c.type != "cc.SpriteFrame" || (picker_.sameAtlas && c.path != atlas)) continue;
+            if (c.type != "cc.SpriteFrame") continue;
             if (!query.empty() && c.searchText.find(query) == std::string::npos) continue;
+            if (!picker_.atlasFilter.empty() && c.source != picker_.atlasFilter) { ++hiddenByAtlas; continue; }
             matches.push_back(&c);
         }
     }
@@ -1802,24 +1818,43 @@ void Inspector::spritePicker() {
     const float bodyHeight = std::max(1.0f, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() - 10 * scale_);
     int columns = 1;
     std::vector<std::string> requested;
-    if (ImGui::BeginTable("##reference-body", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable)) {
-        ImGui::TableSetupColumn("##browser", ImGuiTableColumnFlags_WidthStretch, 0.66f);
-        ImGui::TableSetupColumn("##preview", ImGuiTableColumnFlags_WidthStretch, 0.34f);
-        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    if (ImGui::BeginTable("##reference-body", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable)) {
+        ImGui::TableSetupColumn("##atlases", ImGuiTableColumnFlags_WidthStretch, 0.18f);
+        ImGui::TableSetupColumn("##browser", ImGuiTableColumnFlags_WidthStretch, 0.46f);
+        ImGui::TableSetupColumn("##preview", ImGuiTableColumnFlags_WidthStretch, 0.36f);
+        ImGui::TableNextRow();
+        // 左列：图集列表，「全部」置顶；选中图集只显示该图集的 SpriteFrame。
+        ImGui::TableSetColumnIndex(0);
+        ImGui::BeginChild("##reference-atlases", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
+        ImGui::TextUnformatted("图集");
+        ImGui::Separator();
+        if (ImGui::Selectable(("全部 (" + std::to_string(totalFrames) + ")").c_str(), picker_.atlasFilter.empty())) {
+            picker_.atlasFilter.clear(); picker_.scrollSelection = true;
+        }
+        record("atlas-choice:all");
+        for (const auto& a : atlases) {
+            ImGui::PushID(a.second.c_str());
+            if (ImGui::Selectable(a.first.c_str(), picker_.atlasFilter == a.second)) {
+                picker_.atlasFilter = a.second; picker_.scrollSelection = true;
+            }
+            record("atlas-choice:" + a.second);
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+        // 中列：缩略图网格。
+        ImGui::TableSetColumnIndex(1);
         ImGui::BeginChild("##reference-browser", ImVec2(0, bodyHeight));
         if (viewButton("##grid-view", picker_.grid, true)) { picker_.grid = true; picker_.scrollSelection = true; }
         record("reference-grid"); ImGui::SameLine();
         if (viewButton("##list-view", !picker_.grid, false)) { picker_.grid = false; picker_.scrollSelection = true; }
         record("reference-list"); ImGui::SameLine();
-        ImGui::BeginDisabled(atlas.empty());
-        if (ImGui::Checkbox("仅当前图集", &picker_.sameAtlas)) { picker_.scrollSelection = true; }
-        record("reference-atlas-filter"); ImGui::EndDisabled();
-        if (ImGui::GetContentRegionAvail().x > 230 * scale_) ImGui::SameLine();
         ImGui::SetNextItemWidth(std::min(140 * scale_, ImGui::GetContentRegionAvail().x));
         if (ImGui::SliderFloat("缩略图", &picker_.thumbnailSize, 64, 160, "%.0f px", ImGuiSliderFlags_AlwaysClamp))
             picker_.scrollSelection = true;
         record("reference-thumbnail-size");
         ImGui::TextDisabled("%d 项", int(matches.size()));
+        if (matches.empty() && hiddenByAtlas > 0)
+            ImGui::TextDisabled("当前图集没有匹配，「全部」还有 %d 项", hiddenByAtlas);
         ImGui::BeginChild("##choices", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoNavInputs);
         const ImVec2 choicesPos = ImGui::GetWindowPos(), choicesSize = ImGui::GetWindowSize();
         controlRects["reference-choices"] = ImVec4(choicesPos.x, choicesPos.y, choicesPos.x + choicesSize.x, choicesPos.y + choicesSize.y);
@@ -1861,11 +1896,6 @@ void Inspector::spritePicker() {
                         }
                         ImGui::PopItemFlag();
                         record("asset-choice:" + c.uuid);
-                        if (ImGui::IsItemHovered()) {
-                            ImGui::SetTooltip("%s\n%s\n%s", displayPath(c.name).c_str(), displayPath(c.path).c_str(), c.uuid.c_str());
-                            const auto info = thumbnailInfo(c.uuid);
-                            if (!info.error.empty()) ImGui::SetTooltip("%s\n%s", c.name.c_str(), info.error.c_str());
-                        }
                         if (selected && picker_.scrollSelection) {
                             ImGui::SetScrollHereY(0.5f); picker_.scrollSelection = false;
                             setReferenceLog(c.path + "\n" + c.uuid);
@@ -1912,7 +1942,7 @@ void Inspector::spritePicker() {
         requested.erase(std::unique(requested.begin(), requested.end()), requested.end());
         requestThumbnails(requested);
 
-        ImGui::TableSetColumnIndex(1);
+        ImGui::TableSetColumnIndex(2);
         ImGui::BeginChild("##reference-details", ImVec2(0, bodyHeight));
         ImGui::TextUnformatted("预览");
         const char* modes[] = {"适应", "1×", "2×", "4×"};

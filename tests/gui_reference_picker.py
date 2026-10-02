@@ -3,13 +3,38 @@ import argparse
 import json
 from pathlib import Path
 import uuid
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 import gui_inspector_edit as ui
 
 
 def key(frame, name):
     return [{"frame": frame, "op": "key", "key": name, "down": True},
             {"frame": frame + 1, "op": "key", "key": name, "down": False}]
+
+
+def hover(target, start, end):
+    return [{"frame": frame, "op": "hover", "target": target} for frame in range(start, end)]
+
+
+def atlas_key(relative_name):
+    return "atlas-choice:" + relative_name
+
+
+def relative_source(path):
+    return str(Path(path).relative_to(ui.PROJECT / "assets")).replace("/", "\\")
+
+
+def difference_outside(first, second, rects, margin=6):
+    """Return the differing pixels that fall outside the allowed hover rectangles."""
+    left = Image.open(first).convert("RGB")
+    right = Image.open(second).convert("RGB")
+    assert left.size == right.size, (left.size, right.size)
+    changed = ImageChops.difference(left, right).convert("L").point(lambda v: 255 if v > 8 else 0)
+    allowed = Image.new("L", changed.size, 0)
+    draw = ImageDraw.Draw(allowed)
+    for rect in rects:
+        draw.rectangle((rect[0] - margin, rect[1] - margin, rect[2] + margin, rect[3] + margin), fill=255)
+    return ImageChops.subtract(changed, allowed).getbbox()
 
 
 def setup():
@@ -84,11 +109,14 @@ def main():
     source, rotated_uuid, broken_uuid = setup()
     open_picker = [{"frame": 2, "op": "scroll", "y": 9000}] + ui.click(4, "12:/_spriteFrame")
     choose = open_picker + ui.click(100, "asset-choice:" + ui.SPRITE_UUID)
+    # 打开窗口默认定位当前引用所在图集：ZFestival.png 只有 Initial / Preview 两帧。
+    current_atlas = relative_source(source)
     for scale in [1, 1.5, 2]:
         name = f"picker_grid_{scale}"
         result, before, after = ui.run(args.exe, name, choose + ui.click(104, "reference-details"), scale=scale, frames=132)
         unchanged(result, before, after)
         assert result["picker"]["grid"] and result["picker"]["thumbnailSize"] == 96
+        assert result["picker"]["atlas"] == current_atlas
         assert result["picker"]["current"] != result["picker"]["pending"]
         assert 0 < result["picker"]["cachedThumbnails"] < 94
         controls = result["controls"]
@@ -115,16 +143,36 @@ def main():
     resized, before, after = ui.run(args.exe, "picker_thumbnail_size", choose + ui.click(104, "reference-thumbnail-size"), frames=122)
     unchanged(resized, before, after)
     assert 64 <= resized["picker"]["thumbnailSize"] <= 160 and resized["picker"]["thumbnailSize"] != 96
-    filtered, before, after = ui.run(args.exe, "picker_atlas", choose + ui.click(104, "reference-atlas-filter"), frames=122)
-    unchanged(filtered, before, after)
-    assert filtered["picker"]["sameAtlas"]
-    assert sum(k.startswith("asset-choice:") for k in filtered["controls"]) == 2
+
+    # 左侧图集列表：点击具体图集只显示该图集，点击「全部」显示所有 SpriteFrame。
+    module = relative_source(ui.PROJECT / "assets" / "Gallery" / "Module00" / "1.png")
+    picked, before, after = ui.run(args.exe, "picker_atlas_choice",
+        open_picker + ui.click(100, atlas_key(module)), frames=125)
+    unchanged(picked, before, after)
+    assert picked["picker"]["atlas"] == module
+    assert sum(k.startswith("asset-choice:") for k in picked["controls"]) == 1
+    everything, before, after = ui.run(args.exe, "picker_atlas_all",
+        open_picker + ui.click(100, "atlas-choice:all"), frames=125)
+    unchanged(everything, before, after)
+    assert everything["picker"]["atlas"] == ""
+    assert sum(k.startswith("asset-choice:") for k in everything["controls"]) > 2
+    # 当前引用不在资源库里时定位不到图集，退回「全部」。
+    unknown_uuid = str(uuid.uuid4())
+    unknown_data = ui.fixture()
+    unknown_data[12]["_spriteFrame"] = {"__uuid__": unknown_uuid}
+    unknown, before, after = ui.run(args.exe, "picker_atlas_unknown", open_picker, frames=125, data=unknown_data)
+    assert before == after and not unknown["dirty"]
+    assert unknown["document"][12]["_spriteFrame"] == {"__uuid__": unknown_uuid}
+    assert unknown["picker"]["atlas"] == ""
+    assert sum(k.startswith("asset-choice:") for k in unknown["controls"]) > 2
+
     search = choose + ui.text_edit(104, "reference-search", ui.SPRITE_UUID, enter=False)
     searched, before, after = ui.run(args.exe, "picker_search_uuid", search, frames=125)
     unchanged(searched, before, after)
+    assert searched["picker"]["atlas"] == current_atlas
     assert sum(k.startswith("asset-choice:") for k in searched["controls"]) == 1
     by_path, before, after = ui.run(args.exe, "picker_search_path", open_picker +
-        ui.text_edit(104, "reference-search", "Gallery/Module57", enter=False), frames=125)
+        ui.click(100, "atlas-choice:all") + ui.text_edit(104, "reference-search", "Gallery/Module57", enter=False), frames=128)
     unchanged(by_path, before, after)
     assert sum(k.startswith("asset-choice:") for k in by_path["controls"]) == 1
     cleared, before, after = ui.run(args.exe, "picker_search_clear", search + ui.click(116, "reference-search-clear"), frames=128)
@@ -150,7 +198,8 @@ def main():
     emptied, before, after = ui.run(args.exe, "picker_clear_cancel", choose + ui.click(104, "reference-clear") + key(108, "escape"), frames=120)
     unchanged(emptied, before, after)
     for frame_uuid, word, name in [(rotated_uuid, "Rotated", "picker_rotated"), (broken_uuid, "Broken", "picker_missing")]:
-        actions = open_picker + ui.text_edit(100, "reference-search", word, enter=False) + ui.click(114, "asset-choice:" + frame_uuid)
+        actions = open_picker + ui.click(100, "atlas-choice:all") + \
+            ui.text_edit(104, "reference-search", word, enter=False) + ui.click(116, "asset-choice:" + frame_uuid)
         result, before, after = ui.run(args.exe, name, actions, frames=142)
         unchanged(result, before, after)
         if name == "picker_rotated":
@@ -161,6 +210,20 @@ def main():
             assert color_at(image, rect, 0.75, 0.5) == (0, 255, 0)
         else:
             assert result["pickerPreview"]["error"] and "reference-preview" not in result["controls"]
+
+    # 缩略图悬停只高亮自身，不再弹出 TIP：两张图的差异必须落在两个被悬停的矩形内。
+    tipped, before, after = ui.run(args.exe, "picker_hover_thumbnail",
+        choose + hover("asset-choice:" + ui.SPRITE_UUID, 106, 158), frames=160)
+    unchanged(tipped, before, after)
+    other, before, after = ui.run(args.exe, "picker_hover_atlas",
+        choose + hover("atlas-choice:all", 106, 158), frames=160)
+    unchanged(other, before, after)
+    shots = [Image.open(ui.OUT / "picker_hover_thumbnail.png").convert("RGB"),
+             Image.open(ui.OUT / "picker_hover_atlas.png").convert("RGB")]
+    assert ImageChops.difference(*shots).getbbox() is not None, "两次悬停应各自高亮自己的控件"
+    outside = difference_outside(ui.OUT / "picker_hover_thumbnail.png", ui.OUT / "picker_hover_atlas.png",
+        [tipped["controls"]["asset-choice:" + ui.SPRITE_UUID], other["controls"]["atlas-choice:all"]])
+    assert outside is None, outside
     print("All reference picker scenarios passed:", ui.OUT)
 
 

@@ -86,7 +86,9 @@ private:
         std::string pendingLabel;
         bool genericAsset = false;
         bool grid = true;
-        bool sameAtlas = false;
+        // 图集筛选：空表示「全部」，打开窗口时定位当前引用所在图集。
+        std::string atlasFilter;
+        bool atlasReady = false;
         bool scrollSelection = true;
         bool scrollTop = false;
         float thumbnailSize = 96;
