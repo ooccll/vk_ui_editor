@@ -2847,14 +2847,15 @@ void drawSearchOptionsPopup(AppState& st) {
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::TextColored(ImColor(palette::kTextDim), "当前预制");
+    ImGui::SameLine();
     if (st.currentName.empty()) {
         ImGui::TextDisabled("请先加载一个 prefab");
     } else {
-        ImGui::TextWrapped("%s", st.currentName.c_str());
+        ImGui::TextUnformatted(st.currentName.c_str());
     }
     const bool similarEnabled = !st.currentAbs.empty();
     const float similarWidth = ImGui::CalcTextSize("找当前相似").x + ImGui::GetStyle().FramePadding.x * 2;
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - similarWidth));
+    ImGui::NewLine();
     ImGui::BeginDisabled(!similarEnabled);
     if (ImGui::Button("找当前相似", ImVec2(similarWidth, 0))) {
         runFindSimilar(st);
