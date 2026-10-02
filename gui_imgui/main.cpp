@@ -40,6 +40,7 @@
 #include <cstring>
 #include <filesystem>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -180,6 +181,9 @@ struct AppState {
     int selResult = -1;
     std::string resultMode;      // directory / query / sprite / similar
     std::string resultInfo;      // 左栏标题行
+    bool directoryView = false;  // false = 平铺结果表，true = 按相对路径显示目录树
+    bool directoryExpansionInitialized = false;
+    std::set<std::string> expandedDirectories;
 
     // 搜索索引（schema v9，进程内直连内核 search_index）
     std::string indexPath;
@@ -875,6 +879,34 @@ std::string toSlashPath(std::string s) {
     for (char& c : s)
         if (c == '\\') c = '/';
     return s;
+}
+
+std::string resultRelativePath(const ResultRow& row) {
+    std::string rel = toSlashPath(row.relPath);
+    if (rel.empty()) rel = toSlashPath(row.fileName);
+    return rel;
+}
+
+void initializeDirectoryExpansion(AppState& st) {
+    if (st.directoryExpansionInitialized) return;
+    st.expandedDirectories.clear();
+    for (const ResultRow& row : st.results) {
+        const std::string rel = resultRelativePath(row);
+        const size_t slash = rel.find('/');
+        if (slash != std::string::npos) st.expandedDirectories.insert(rel.substr(0, slash));
+    }
+    st.directoryExpansionInitialized = true;
+}
+
+void expandResultAncestors(AppState& st, const ResultRow& row) {
+    if (!st.directoryView) return;
+    initializeDirectoryExpansion(st);
+    const std::string rel = resultRelativePath(row);
+    size_t slash = rel.find('/');
+    while (slash != std::string::npos) {
+        st.expandedDirectories.insert(rel.substr(0, slash));
+        slash = rel.find('/', slash + 1);
+    }
 }
 
 // 描述表的键是「索引构建时的根」下的相对路径，而目录列表按当前所选根列出；
@@ -1638,6 +1670,7 @@ void selectResult(AppState& st, int i) {
     }
     if (!renderPrefab(st, row.path)) return;
     st.selResult = i;
+    expandResultAncestors(st, row);
     if (row.isSprite) {
         for (const ordered_json& m : row.spriteMatches) {
             const std::string nodeName = pr::strOr(pr::member(m, "node_name"), "");
@@ -2846,6 +2879,8 @@ void openDirPicked(AppState& st) {
     if (!st.indexExplicit) st.indexPath.clear();
     configureWorkspaceIndex(st);
     st.searchBuf[0] = '\0'; st.selStructure.clear(); st.selFunction.clear();
+    st.expandedDirectories.clear();
+    st.directoryExpansionInitialized = false;
     updateWindowTitle(st);
     // 换了根目录：旧索引的描述表按 rel_path 建立，对新根不再可信，先丢弃
     st.descByRelBuilt = false;
@@ -3295,6 +3330,176 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
     recordUiControl(st, "node-panel");
 }
 
+struct DirectoryResultNode {
+    std::string name;
+    std::string path;
+    std::map<std::string, DirectoryResultNode> directories;
+    std::vector<int> files;
+};
+
+DirectoryResultNode buildDirectoryResultTree(const AppState& st) {
+    DirectoryResultNode root;
+    for (int i = 0; i < static_cast<int>(st.results.size()); i++) {
+        const ResultRow& row = st.results[i];
+        const std::string rel = resultRelativePath(row);
+        DirectoryResultNode* node = &root;
+        size_t begin = 0;
+        for (;;) {
+            const size_t slash = rel.find('/', begin);
+            if (slash == std::string::npos) {
+                node->files.push_back(i);
+                break;
+            }
+            const std::string part = rel.substr(begin, slash - begin);
+            if (part.empty()) { begin = slash + 1; continue; }
+            auto& child = node->directories[part];
+            if (child.name.empty()) {
+                child.name = part;
+                child.path = node->path.empty() ? part : node->path + "/" + part;
+            }
+            node = &child;
+            begin = slash + 1;
+        }
+    }
+    return root;
+}
+
+bool drawListViewButton(AppState& st, const char* id, const char* controlName,
+                        bool active, bool directoryIcon, const char* tooltip) {
+    const float size = ImGui::GetFrameHeight();
+    ImGui::PushStyleColor(ImGuiCol_Button, active ? palette::kAccent : palette::kButton);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active ? palette::kAccentHover : palette::kButtonHover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette::kAccentHover);
+    const bool clicked = ImGui::Button(id, ImVec2(size, size));
+    ImGui::PopStyleColor(3);
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 min = ImGui::GetItemRectMin();
+    const ImVec2 max = ImGui::GetItemRectMax();
+    const ImU32 icon = hovered || active ? palette::kTextStrong : palette::kText;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (directoryIcon) {
+        const float x = min.x + size * 0.27f;
+        const float y0 = min.y + size * 0.25f;
+        const float row = size * 0.24f;
+        dl->AddLine(ImVec2(x + size * 0.05f, y0), ImVec2(x + size * 0.05f, y0 + row * 2.0f), icon,
+                    std::max(1.0f, g_uiScale));
+        for (int i = 0; i < 3; i++) {
+            const float y = y0 + row * i;
+            dl->AddCircleFilled(ImVec2(x, y), size * 0.055f, icon);
+            dl->AddLine(ImVec2(x + size * 0.16f, y), ImVec2(max.x - size * 0.22f, y), icon,
+                        std::max(1.0f, g_uiScale));
+        }
+    } else {
+        const float cell = size * 0.18f;
+        const float gap = size * 0.12f;
+        const float x = min.x + size * 0.26f;
+        const float y = min.y + size * 0.26f;
+        for (int row = 0; row < 2; row++) for (int col = 0; col < 2; col++) {
+            const ImVec2 p(x + col * (cell + gap), y + row * (cell + gap));
+            dl->AddRectFilled(p, ImVec2(p.x + cell, p.y + cell), icon, size * 0.025f);
+        }
+    }
+    recordUiControl(st, controlName);
+    if (hovered) ImGui::SetTooltip("%s", tooltip);
+    return clicked;
+}
+
+void drawDirectoryResultLeaf(AppState& st, int index, std::string& rowTip, bool& showRowTip) {
+    const ResultRow& r = st.results[index];
+    ImGui::PushID(index);
+    const bool sel = index == st.selResult;
+    if (ImGui::Selectable("##tree-row", sel,
+                          ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap,
+                          ImVec2(0, 0))) {
+        if (ImGui::GetIO().KeyCtrl) requestWorkspace("new", st.workspaceId, r.path);
+        else { st.fitPending = true; selectResult(st, index); }
+    }
+    recordUiControl(st, "result:" + r.fileName);
+    if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Middle))
+        requestWorkspace("new", st.workspaceId, r.path);
+    if (ImGui::BeginPopupContextItem("##tree-row-ctx")) {
+        if (ImGui::MenuItem("在新分页打开")) requestWorkspace("new", st.workspaceId, r.path);
+        if (ImGui::MenuItem("复制文件名")) {
+            ImGui::SetClipboardText(r.fileName.c_str());
+            st.status = "已复制文件名";
+            logLine(st, st.status + ": " + r.fileName);
+        }
+        if (ImGui::MenuItem("复制绝对路径")) {
+            ImGui::SetClipboardText(r.path.c_str());
+            st.status = "已复制绝对路径";
+            logLine(st, st.status + ": " + r.path);
+        }
+        ImGui::EndPopup();
+    }
+    if (ImGui::IsItemHovered()) {
+        std::string tip = r.relShow;
+        if (!r.desc.empty()) {
+            if (!tip.empty()) tip += "\n";
+            tip += r.desc;
+        }
+        if (!tip.empty()) { rowTip = std::move(tip); showRowTip = true; }
+    }
+    if (st.scrollResultsToTop && index == 0) ImGui::SetScrollY(0.0f);
+    if (st.scrollResults && index == st.selResult) ImGui::SetScrollHereY(0.5f);
+    ImGui::TextUnformatted(r.fileName.c_str());
+    if (!r.desc.empty()) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImColor(palette::kTextDim), "%s", r.desc.c_str());
+    }
+    ImGui::PopID();
+}
+
+void drawDirectoryResultNode(AppState& st, const DirectoryResultNode& node,
+                             std::string& rowTip, bool& showRowTip) {
+    for (const auto& entry : node.directories) {
+        const DirectoryResultNode& child = entry.second;
+        const bool expanded = st.expandedDirectories.count(child.path) != 0;
+        ImGui::PushID(child.path.c_str());
+        ImGui::SetNextItemOpen(expanded, ImGuiCond_Always);
+        const bool open = ImGui::TreeNodeEx("##directory", ImGuiTreeNodeFlags_SpanAvailWidth |
+                                                ImGuiTreeNodeFlags_OpenOnArrow |
+                                                ImGuiTreeNodeFlags_OpenOnDoubleClick,
+                                            "%s", child.name.c_str());
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+            if (expanded) st.expandedDirectories.erase(child.path);
+            else st.expandedDirectories.insert(child.path);
+        }
+        recordUiControl(st, "result-dir:" + child.path);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", child.path.c_str());
+        if (open) {
+            drawDirectoryResultNode(st, child, rowTip, showRowTip);
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    for (int index : node.files) drawDirectoryResultLeaf(st, index, rowTip, showRowTip);
+}
+
+void drawDirectoryResults(AppState& st, float resultsH, std::string& rowTip, bool& showRowTip) {
+    initializeDirectoryExpansion(st);
+    if (st.restoreResultsScroll || st.scrollResultsToTop)
+        ImGui::SetNextWindowScroll(ImVec2(0, st.scrollResultsToTop ? 0.0f : st.resultsScrollY));
+    ImGui::BeginChild("##results-tree", ImVec2(0, resultsH), ImGuiChildFlags_None);
+    const DirectoryResultNode root = buildDirectoryResultTree(st);
+    drawDirectoryResultNode(st, root, rowTip, showRowTip);
+    st.resultsScrollY = ImGui::GetScrollY();
+    st.restoreResultsScroll = false;
+    st.scrollResults = st.scrollResultsToTop = false;
+    ImGui::EndChild();
+    recordUiControl(st, "results-tree");
+}
+
+void setDirectoryView(AppState& st, bool directory) {
+    if (st.directoryView == directory) return;
+    st.directoryView = directory;
+    if (directory) {
+        initializeDirectoryExpansion(st);
+        if (st.selResult >= 0 && st.selResult < static_cast<int>(st.results.size()))
+            expandResultAncestors(st, st.results[st.selResult]);
+    }
+    st.restoreResultsScroll = true;
+}
+
 void drawListPanel(AppState& st, float height) {
     if (st.listPanelCollapsed) {
         const float width = ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.x * 2;
@@ -3322,10 +3527,26 @@ void drawListPanel(AppState& st, float height) {
     ImGui::BeginChild("##list", ImVec2(st.leftW, height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (ImGui::IsWindowFocused()) st.focusPanel = 1;
-    const float toggleX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight();
+    const ImGuiStyle& listStyle = ImGui::GetStyle();
+    const float frame = ImGui::GetFrameHeight();
+    const float toggleX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - frame;
+    const float viewStart = toggleX - listStyle.ItemSpacing.x - frame * 2.0f - listStyle.ItemSpacing.x;
+    const float fullTitleWidth = ImGui::CalcTextSize("预制列表").x;
     ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(ImColor(palette::kTextDim), "预制列表");
+    const float titleWidth = viewStart - ImGui::GetCursorPosX() - listStyle.ItemSpacing.x;
+    ImGui::TextColored(ImColor(palette::kTextDim),
+                       titleWidth >= fullTitleWidth ? "预制列表" : "预制");
     recordUiControl(st, "list-panel-title");
+    ImGui::SameLine(std::max(ImGui::GetCursorPosX() + listStyle.ItemSpacing.x, viewStart));
+    if (drawListViewButton(st, "##list-view-flat", "list-view-flat", !st.directoryView, false,
+                           "平铺显示全部预制")) {
+        setDirectoryView(st, false);
+    }
+    ImGui::SameLine();
+    if (drawListViewButton(st, "##list-view-directory", "list-view-directory", st.directoryView, true,
+                           "按目录结构显示预制")) {
+        setDirectoryView(st, true);
+    }
     ImGui::SameLine(toggleX);
     const bool collapse = ImGui::ArrowButton("##toggle-listpanel", ImGuiDir_Left);
     recordUiControl(st, "list-panel-toggle");
@@ -3336,11 +3557,14 @@ void drawListPanel(AppState& st, float height) {
     const float dynPanelH = st.dynRows.empty() ? 0.0f : kDynPanelBaseH * g_uiScale;
     const float resultsH =
         std::max(kResultsMinBaseH * g_uiScale, ImGui::GetContentRegionAvail().y - dynPanelH);
-    // 只画内部线（BordersInner）：保留表头下划线与行/列分隔线，不画表格自带的那圈外框
-    // 表格的滚动子窗口在隐藏后重新出现时显式恢复；搜索回顶部优先于旧位置。
-    if (st.restoreResultsScroll || st.scrollResultsToTop)
-        ImGui::SetNextWindowScroll(ImVec2(0, st.scrollResultsToTop ? 0.0f : st.resultsScrollY));
-    if (ImGui::BeginTable("##results", 2,
+    if (st.directoryView) {
+        drawDirectoryResults(st, resultsH, rowTip, showRowTip);
+    } else {
+        // 只画内部线（BordersInner）：保留表头下划线与行/列分隔线，不画表格自带的那圈外框
+        // 表格的滚动子窗口在隐藏后重新出现时显式恢复；搜索回顶部优先于旧位置。
+        if (st.restoreResultsScroll || st.scrollResultsToTop)
+            ImGui::SetNextWindowScroll(ImVec2(0, st.scrollResultsToTop ? 0.0f : st.resultsScrollY));
+        if (ImGui::BeginTable("##results", 2,
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInner |
                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
                           ImVec2(0, resultsH))) {
@@ -3414,6 +3638,7 @@ void drawListPanel(AppState& st, float height) {
         st.scrollResults = st.scrollResultsToTop = false;
         ImGui::EndTable();
         recordUiControl(st, "results-table");
+        }
     }
 
     // 动态 Widget 列表（对应 gui.py 左栏结果列表下方的 _dynamic_widget_tree）
@@ -4058,6 +4283,7 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         st.prefabRoot = action.value("path", st.prefabRoot); ++st.directoryGeneration;
         if (!st.indexExplicit) st.indexPath.clear();
         configureWorkspaceIndex(st); st.indexLoaded = st.descByRelBuilt = false; st.descByRel.clear();
+        st.expandedDirectories.clear(); st.directoryExpansionInitialized = false;
         st.searchBuf[0] = '\0'; st.selStructure.clear(); st.selFunction.clear(); refreshList(st);
         if (st.autoIndex) startRebuildIndex(st);
     }
@@ -4155,6 +4381,8 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"treeScroll", {st.treeScrollX, st.treeScrollY}}, {"skeleton", st.skeleton},
         {"nodePanelCollapsed", st.nodePanelCollapsed}, {"nodePanelWidth", st.rightW},
         {"listPanelCollapsed", st.listPanelCollapsed}, {"listPanelWidth", st.leftW},
+        {"listView", st.directoryView ? "directory" : "flat"},
+        {"expandedDirectories", st.expandedDirectories},
         {"listScroll", {st.resultsScrollY, st.dynamicScrollY}}, {"listSelection", st.selResult},
         {"dynamicSelection", st.selDyn},
         {"listScrollPending", st.scrollResults}, {"listTopPending", st.scrollResultsToTop},

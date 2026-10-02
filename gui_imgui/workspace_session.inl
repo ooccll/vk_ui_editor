@@ -104,6 +104,9 @@ ordered_json workspaceStateJson(const AppState& st) {
         {"center_content", st.centerContentByBounds}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
         {"selected", st.selectedNodeId}, {"inspector", st.showInspector}, {"node_panel_collapsed", st.nodePanelCollapsed},
         {"list_panel_collapsed", st.listPanelCollapsed},
+        {"list_view", st.directoryView ? "directory" : "flat"},
+        {"directory_expansion_initialized", st.directoryExpansionInitialized},
+        {"expanded_dirs", st.expandedDirectories},
         {"left_width", st.leftW / g_uiScale}, {"right_width", st.rightW / g_uiScale},
         {"hidden", st.hiddenNodes}, {"forced_visible", st.forcedVisibleNodes}};
 }
@@ -120,9 +123,9 @@ ordered_json sessionStateJson(const AppState& fallback) {
 void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     if (!config.is_object()) return;
     auto invalid = [] { throw std::runtime_error("分页状态格式错误"); };
-    for (const auto* key : {"prefab_root", "index_path", "current", "search", "executed_query", "structure", "function", "similar_source", "result_mode"})
+    for (const auto* key : {"prefab_root", "index_path", "current", "search", "executed_query", "structure", "function", "similar_source", "result_mode", "list_view"})
         if (config.contains(key) && !config[key].is_string()) invalid();
-    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "list_panel_collapsed", "inspector"})
+    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "list_panel_collapsed", "inspector", "directory_expansion_initialized"})
         if (config.contains(key) && !config[key].is_boolean()) invalid();
     for (const auto* key : {"left_width", "right_width", "zoom"})
         if (config.contains(key) && (!config[key].is_number() || !std::isfinite(config[key].get<double>()))) invalid();
@@ -138,6 +141,12 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
         if (!config[key].is_array()) invalid();
         for (const auto& value : config[key]) if (!value.is_number_integer()) invalid();
     }
+    if (config.contains("expanded_dirs")) {
+        if (!config["expanded_dirs"].is_array()) invalid();
+        for (const auto& value : config["expanded_dirs"])
+            if (!value.is_string()) invalid();
+    }
+    if (config.contains("list_view") && config["list_view"] != "flat" && config["list_view"] != "directory") invalid();
     st.workspaceId = config.value("id", st.workspaceId);
     st.prefabRoot = config.value("prefab_root", st.prefabRoot);
     st.indexPath = config.value("index_path", st.indexPath);
@@ -155,6 +164,11 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     st.appliedUiScale = g_uiScale;
     st.nodePanelCollapsed = config.value("node_panel_collapsed", false);
     st.listPanelCollapsed = config.value("list_panel_collapsed", false);
+    st.directoryView = config.value("list_view", "flat") == "directory";
+    st.directoryExpansionInitialized = config.value("directory_expansion_initialized", false);
+    st.expandedDirectories.clear();
+    if (config.contains("expanded_dirs"))
+        for (const auto& value : config["expanded_dirs"]) st.expandedDirectories.insert(value.get<std::string>());
     st.restoreWorkspace = config;
 }
 
@@ -286,6 +300,9 @@ void closeWorkspace(uint64_t id) {
         blank->disableState = removed->disableState; blank->autoIndex = removed->autoIndex;
         applyPreviewState(*blank, buildPreviewStateJson(*removed));
         blank->leftW = removed->leftW; blank->rightW = removed->rightW;
+        blank->directoryView = removed->directoryView;
+        blank->directoryExpansionInitialized = removed->directoryExpansionInitialized;
+        blank->expandedDirectories = removed->expandedDirectories;
         session.workspaces.push_back(std::move(blank));
     }
     if (session.activeId == id) session.activeId = session.workspaces[std::min(position, session.workspaces.size() - 1)]->workspaceId;
@@ -406,6 +423,9 @@ void drawSessionUi(AppState& fallback, bool& running) {
                 workspace->disableState = source->disableState; workspace->autoIndex = source->autoIndex;
                 workspace->leftW = source->leftW; workspace->rightW = source->rightW;
                 workspace->centerContentByBounds = source->centerContentByBounds;
+                workspace->directoryView = source->directoryView;
+                workspace->directoryExpansionInitialized = source->directoryExpansionInitialized;
+                workspace->expandedDirectories = source->expandedDirectories;
                 applyPreviewState(*workspace, buildPreviewStateJson(*source));
                 workspace->pendingRestore = request.path;
                 const auto id = workspace->workspaceId;

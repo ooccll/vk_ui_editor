@@ -442,3 +442,12 @@ python tests/gui_list_panel.py
 仅使用 `tests/out/gui_list_panel/` 的隔离预制，逐次检查源文件未改变，并留下截图与 JSON 报告。
 报告新增 `listPanelCollapsed`、`listPanelWidth`、`listScroll`、`listSelection`、`dynamicSelection` 和滚动请求状态；
 脚本新增 `list-panel`（展开宽度）与 `list-scroll`（结果及动态列表滚动位置）。
+
+## gui_list_view.py — 预制列表平铺/目录视图
+
+```cmd
+python tests/gui_list_view.py
+```
+
+使用嵌套目录夹具和实际 ImGui 输入验证平铺视图、目录树切换、一级目录默认展开、目录折叠、
+搜索结果过滤，以及工作区状态保存和恢复。截图和 JSON 位于 `tests/out/gui_list_view/`。
