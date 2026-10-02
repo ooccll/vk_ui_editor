@@ -103,6 +103,7 @@ ordered_json workspaceStateJson(const AppState& st) {
         {"result_mode", st.resultMode}, {"similar_source", st.similarSource}, {"preview", buildPreviewStateJson(st)},
         {"center_content", st.centerContentByBounds}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
         {"selected", st.selectedNodeId}, {"inspector", st.showInspector}, {"node_panel_collapsed", st.nodePanelCollapsed},
+        {"list_panel_collapsed", st.listPanelCollapsed},
         {"left_width", st.leftW / g_uiScale}, {"right_width", st.rightW / g_uiScale},
         {"hidden", st.hiddenNodes}, {"forced_visible", st.forcedVisibleNodes}};
 }
@@ -121,7 +122,7 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     auto invalid = [] { throw std::runtime_error("分页状态格式错误"); };
     for (const auto* key : {"prefab_root", "index_path", "current", "search", "executed_query", "structure", "function", "similar_source", "result_mode"})
         if (config.contains(key) && !config[key].is_string()) invalid();
-    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "inspector"})
+    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "list_panel_collapsed", "inspector"})
         if (config.contains(key) && !config[key].is_boolean()) invalid();
     for (const auto* key : {"left_width", "right_width", "zoom"})
         if (config.contains(key) && (!config[key].is_number() || !std::isfinite(config[key].get<double>()))) invalid();
@@ -153,6 +154,7 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     st.rightW = std::clamp(config.value("right_width", 300.0f), 200.0f, 900.0f) * g_uiScale;
     st.appliedUiScale = g_uiScale;
     st.nodePanelCollapsed = config.value("node_panel_collapsed", false);
+    st.listPanelCollapsed = config.value("list_panel_collapsed", false);
     st.restoreWorkspace = config;
 }
 
@@ -457,6 +459,8 @@ ordered_json workspaceTestReport() {
         entry["ready"] = st.workspaceReady; entry["results"] = ordered_json::array();
         for (const auto& row : st.results) entry["results"].push_back(row.path);
         entry["log"] = st.log;
+        entry["list_scroll"] = {st.resultsScrollY, st.dynamicScrollY};
+        entry["list_selection"] = st.selResult;
         entry["image_hash"] = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.lastImage.pixels.data()), st.lastImage.pixels.size()));
         result.push_back(std::move(entry));
     }

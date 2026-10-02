@@ -410,3 +410,16 @@ python tests/gui_workspace_tabs.py
 截图和 JSON 位于 `tests/out/gui_workspace_tabs/`；索引夹具使用内核 exe 的 `search --build-index` 创建。
 报告保留原活动页字段，并增加 `activeWorkspace` 和 `workspaces`；脚本新增 `new-tab`、`activate-tab`、`close-tab`、
 `reorder-tabs`、`save-session`、`directory`、`rebuild-index` 和 `export-slices`，既有操作仍针对活动页。
+
+## gui_list_panel.py — 左侧预制列表收起与恢复
+
+```cmd
+python tests/gui_list_panel.py
+```
+
+通过实际 ImGui 输入验证整列收起、反复展开、原宽度和两张列表的滚动恢复、隐藏期间的选择定位与搜索回顶部、
+空列表、画布选择、预制切换、未保存修改和无效草稿，以及左右面板独立收起、三档 DPI 和最窄列表布局。
+另覆盖每分页独立状态、重启恢复、旧会话默认展开、无效字段跳过和隐藏时后台索引完成。
+仅使用 `tests/out/gui_list_panel/` 的隔离预制，逐次检查源文件未改变，并留下截图与 JSON 报告。
+报告新增 `listPanelCollapsed`、`listPanelWidth`、`listScroll`、`listSelection`、`dynamicSelection` 和滚动请求状态；
+脚本新增 `list-panel`（展开宽度）与 `list-scroll`（结果及动态列表滚动位置）。
