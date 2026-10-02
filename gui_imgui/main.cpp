@@ -154,7 +154,6 @@ struct DynGeom {
 
 struct AppState {
     std::string prefabRoot = kDefaultPrefabRoot;
-    char rootBuf[512];
     char searchBuf[256] = "";
     // 结构/功能关键词（单选；空串 = 「无」，对应原版弹窗单选的“无”）
     std::string selStructure;
@@ -1719,7 +1718,6 @@ void loadGuiState(AppState& st) {
     const std::string root = pr::strOr(pr::member(doc, "prefab_root"), "");
     if (!root.empty()) {
         st.prefabRoot = root;
-        std::snprintf(st.rootBuf, sizeof(st.rootBuf), "%s", root.c_str());
     }
     const std::string last = pr::strOr(pr::member(doc, "last_prefab"), "");
     if (!last.empty()) st.pendingRestore = last;
@@ -2172,7 +2170,7 @@ float queryDpiScale(HWND hwnd) {
 // 注：适配窗口留 2% 边距（min(...)×0.98），故画布区取 1600/0.98=1634、900/0.98=920，适配缩放
 // 即为 1.00——预览按原始像素显示（正好 1600x900），四周留约 2% 余量。
 // kStageOverhead* 是 96 DPI 下「窗口客户区 → 画布区」除窗框外的占用合计（实测校准）：
-//   宽度 = 左右面板各 300 + 两侧内边距/分隔条/间距；高度 = 顶部两行 + 画布列工具条 + 底部预留。
+//   宽度 = 左右面板各 300 + 两侧内边距/分隔条/间距；高度 = 菜单栏/搜索行 + 画布列工具条 + 底部预留。
 // 改了面板宽度、kFooterBaseH 或顶部行数后需要重新校准这两个值。
 constexpr float kPreviewCanvasW = 1634.0f;   // ≈1600/0.98：适配留 2% 边距(×0.98)、画布区放大 2% 相抵，
 constexpr float kPreviewCanvasH = 920.0f;    // ≈900/0.98  适配缩放落在 1.00（实测 1.0008），预览按原始像素显示
@@ -2694,13 +2692,23 @@ void addDashedRect(ImDrawList* dl, const ImVec2& a, const ImVec2& b, ImU32 col, 
 }
 
 // ---------------- 主界面 ----------------
+void updateWindowTitle(const AppState& st) {
+    std::error_code ec;
+    std::filesystem::path root = std::filesystem::absolute(u8path(st.prefabRoot), ec);
+    if (ec) root = u8path(st.prefabRoot);
+    root = root.lexically_normal();
+    root.make_preferred();
+    const std::wstring title = L"Prefab预览 - " + root.wstring();
+    SetWindowTextW(g_hwnd, title.c_str());
+}
+
 // 「打开目录」：弹系统文件夹选择框，选中目录后载入其 prefab 到目录列表并重建索引。
 // 取消（返回空串）时什么都不做。
 void openDirPicked(AppState& st) {
     const std::string dir = pickFolderDialog(g_hwnd, st.prefabRoot);
     if (dir.empty()) return;
     st.prefabRoot = dir;
-    std::snprintf(st.rootBuf, sizeof(st.rootBuf), "%s", dir.c_str());
+    updateWindowTitle(st);
     // 换了根目录：旧索引的描述表按 rel_path 建立，对新根不再可信，先丢弃
     st.descByRelBuilt = false;
     st.descByRel.clear();
@@ -2842,9 +2850,23 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::SetNextWindowSize(vp->WorkSize);
     ImGui::Begin("##main", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                     ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoSavedSettings);
+                     ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_MenuBar);
 
-    // 左右分屏：左列 =「路径/搜索/索引 + 目录列表 + 预览图 + 日志」一个整体块，
+    bool openDirectoryRequested = false;
+    if (ImGui::BeginMenuBar()) {
+        const bool fileMenuOpen = ImGui::BeginMenu("文件");
+        recordUiControl(st, "menu-file");
+        if (fileMenuOpen) {
+            openDirectoryRequested = ImGui::MenuItem("打开目录");
+            recordUiControl(st, "menu-open-directory");
+            ImGui::EndMenu();
+        }
+        ImGui::EndMenuBar();
+    }
+    if (openDirectoryRequested) openDirPicked(st);
+
+    // 菜单栏下左右分屏：左列 =「搜索/索引 + 目录列表 + 预览图 + 日志」一个整体块，
     // 右列 = 节点树（贯通整个窗口高度）。节点树宽度由 st.rightW 控制，左列吃满剩余。
     const ImVec2 full = ImGui::GetContentRegionAvail();
     const float colH = full.y;
@@ -2852,34 +2874,14 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::BeginChild("##leftcol", ImVec2(leftColW, colH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
-    // 顶部一行：Prefab目录 [输入框] 「打开目录」（选择目录 → 载入列表 + 重建索引）
-    ImGui::TextColored(ImColor(palette::kTextStrong), "Prefab目录");
-    ImGui::SameLine();
-    // 记下本行输入框左边界，供下一行的搜索框显式对齐（内容坐标）
-    const float fieldX = ImGui::GetCursorPosX();
-    ImGui::SetNextItemWidth(-160.0f);
-    if (ImGui::InputText("##root", st.rootBuf, sizeof(st.rootBuf),
-                         ImGuiInputTextFlags_EnterReturnsTrue)) {
-        st.prefabRoot = st.rootBuf;
-        refreshList(st);
-        saveGuiState(st);   // 路径变化即落盘（对应原版 _on_path_var_changed → _save_gui_state）
-    }
-    ImGui::SameLine();
-    // 「打开目录」与下一行的「搜索」同宽（搜索行的宽度预算引用这个值）
-    constexpr float kOpenDirBtnW = 140.0f;
-    if (ImGui::Button("打开目录", ImVec2(kOpenDirBtnW, 0))) openDirPicked(st);
-    // 「打开目录」右边界（内容坐标）：下一行最后一个按钮要对齐到这里
-    const float rowRightX = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
-
-    // 第二行：搜索（关键词回车即搜；结构/功能下拉**选中即搜**，不用再点「搜索」；先精灵名后文本）
-    // 标签占位 + 显式把光标挪到上一行输入框的左边界，两行的输入框因此左对齐
+    // 顶部搜索行：按左栏可用宽度分配输入框，让行末「搜索」右对齐。
+    const float rowRightX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
     ImGui::TextColored(ImColor(palette::kTextStrong), "搜索");
     ImGui::SameLine();
-    ImGui::SetCursorPosX(fieldX);
+    const float fieldX = ImGui::GetCursorPosX();
     // 本行右侧四个控件（结构 / 功能 / 找当前相似 / 搜索）连同它们之间的间隙一起占宽，
-    // 剩下的都给输入框——于是末位「搜索」的右边界正好落在「打开目录」的右边界上。
-    // 按钮宽度：「搜索」与「打开目录」同宽，「找当前相似」按自身文字宽度定宽。
-    const float searchBtnW = kOpenDirBtnW;
+    // 剩下的都给输入框；「找当前相似」按自身文字宽度定宽。
+    constexpr float searchBtnW = 140.0f;
     const float simBtnW = ImGui::CalcTextSize("找当前相似").x + ImGui::GetStyle().FramePadding.x * 2.0f;
     const float rightBlockW =
         190.0f + 190.0f + simBtnW + searchBtnW + ImGui::GetStyle().ItemSpacing.x * 4.0f;
@@ -2890,6 +2892,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                          ImGuiInputTextFlags_EnterReturnsTrue)) {
         runSearch(st);
     }
+    recordUiControl(st, "search-query");
     const ImVec2 qMin = ImGui::GetItemRectMin();   // 输入框矩形：行末据此画「×」
     const ImVec2 qMax = ImGui::GetItemRectMax();
     // 结构/功能下拉被改动时直接搜索（对应原版选完即筛的使用习惯），不必再点一次「搜索」
@@ -2912,6 +2915,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         }
         ImGui::EndCombo();
     }
+    recordUiControl(st, "search-structure");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(190.0f);
     const std::string funcLabel = st.selFunction.empty() ? "功能：无" : "功能：" + st.selFunction;
@@ -2930,6 +2934,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         }
         ImGui::EndCombo();
     }
+    recordUiControl(st, "search-function");
     ImGui::SameLine();
     if (ImGui::Button("找当前相似")) runFindSimilar(st);
     ImGui::SameLine();
@@ -2939,6 +2944,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette::kAccentHover);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette::kAccentHover);
     const bool searchClicked = ImGui::Button("搜索", ImVec2(searchBtnW, 0));
+    recordUiControl(st, "search-button");
     ImGui::PopStyleColor(3);
     if (searchClicked) runSearch(st);
     if (keywordChanged && !searchClicked) {
@@ -2964,6 +2970,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         const ImVec2 cursorAfterRow = ImGui::GetCursorScreenPos();
         ImGui::SetCursorScreenPos(btnMin);
         const bool clearClicked = ImGui::InvisibleButton("##clearsearch", ImVec2(clearSize, clearSize));
+        recordUiControl(st, "search-clear");
         const bool clearHovered = ImGui::IsItemHovered();
         ImDrawList* clearDl = ImGui::GetWindowDrawList();
         if (clearHovered) clearDl->AddRectFilled(btnMin, btnMax, palette::kButtonHover, 3.0f);
@@ -3924,7 +3931,7 @@ int main(int argc, char** argv) {
         (forceState || (selftestPrefab.empty() && shotPath.empty()))) {
         loadGuiState(st);
     }
-    std::snprintf(st.rootBuf, sizeof(st.rootBuf), "%s", st.prefabRoot.c_str());
+    updateWindowTitle(st);
 
     // 测试用钩子：作为「被新开的子实例」时，把解析结果写文件后立即退出（不开界面）
     if (!probeDumpPath.empty()) {
