@@ -2317,7 +2317,7 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
         const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
         st.testControls["visibility:" + std::to_string(idx)] = ImVec4(a.x, a.y, b.x, b.y);
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip(visible ? "点击隐藏该节点及其子树" : "点击显示该节点");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("显示或隐藏节点\n仅预览图生效，不修改预制文件");
     ImGui::SameLine();
     if (!visible) ImGui::PushStyleColor(ImGuiCol_Text, palette::kTextFaint);
     // 必须紧贴 TreeNodeEx 调用：中间的 SmallButton（可见性圆点）会经 ItemAdd() 清掉这个待生效标志
