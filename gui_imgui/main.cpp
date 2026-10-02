@@ -2388,8 +2388,14 @@ void reportUiScale(AppState& st) {
 }
 
 // ---------------- 节点树绘制 ----------------
+// 仅在本帧保存树悬停区域；不依赖会过滤隐藏节点的画布命中列表。
+struct TreeHover {
+    std::vector<int> path;
+    ImVec4 bounds{};
+};
+
 void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, bool parentVisible,
-              std::vector<int>& toggleRequest) {
+              std::vector<int>& toggleRequest, TreeHover& treeHover) {
     const std::string name = pr::strOr(pr::member(entry, "name"), "(unnamed)");
     const ordered_json& children = pr::member(entry, "children");
     const bool leaf = !children.is_array() || children.empty();
@@ -2428,6 +2434,18 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     // 必须紧贴 TreeNodeEx 调用：中间的 SmallButton（可见性圆点）会经 ItemAdd() 清掉这个待生效标志
     if (forceOpen) ImGui::SetNextItemOpen(true, ImGuiCond_Always);   // 展开到选中节点
     const bool open = ImGui::TreeNodeEx("node", flags, "%s", name.c_str());
+    if (ImGui::IsItemHovered()) {
+        const ordered_json& bounds = pr::member(entry, "bounds");
+        if (pr::member(bounds, "left").is_number() && pr::member(bounds, "top").is_number() &&
+            pr::member(bounds, "width").is_number() && pr::member(bounds, "height").is_number()) {
+            const float l = static_cast<float>(pr::numOr(pr::member(bounds, "left"), 0.0));
+            const float t = static_cast<float>(pr::numOr(pr::member(bounds, "top"), 0.0));
+            treeHover.path = path;
+            treeHover.bounds = ImVec4(l, t,
+                l + static_cast<float>(pr::numOr(pr::member(bounds, "width"), 0.0)),
+                t + static_cast<float>(pr::numOr(pr::member(bounds, "height"), 0.0)));
+        }
+    }
     const ImVec2 nodeStart = ImGui::GetItemRectMin();
     const float nameStart = nodeStart.x + ImGui::GetTreeNodeToLabelSpacing();
     st.testControls["node:" + std::to_string(idx)] = ImVec4(nameStart, nodeStart.y,
@@ -2458,7 +2476,7 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     if (open && !leaf) {
         for (int i = 0; i < static_cast<int>(children.size()); i++) {
             path.push_back(i);
-            drawNode(st, children[i], path, visible, toggleRequest);
+            drawNode(st, children[i], path, visible, toggleRequest, treeHover);
             path.pop_back();
         }
         ImGui::TreePop();
@@ -3155,7 +3173,7 @@ void unsavedDocumentPopup(AppState& st) {
     ImGui::EndPopup();
 }
 
-void drawNodePanel(AppState& st, float height) {
+void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
     if (st.nodePanelCollapsed) {
         ImGui::SameLine();
         ImGui::BeginChild("##nodepanelclosed", ImVec2(0, height), ImGuiChildFlags_None,
@@ -3239,7 +3257,7 @@ void drawNodePanel(AppState& st, float height) {
         st.treeScrollMaxX = ImGui::GetScrollMaxX();
         if (st.skeleton.is_object()) {
             std::vector<int> rootPath{0}, toggleRequest;
-            drawNode(st, st.skeleton, rootPath, true, toggleRequest);
+            drawNode(st, st.skeleton, rootPath, true, toggleRequest, treeHover);
             // 隐藏面板时不消费定位请求，展开后再定位到最新选择。
             st.expandTreePending = false;
             st.expandTreePath.clear();
@@ -3451,6 +3469,11 @@ void drawListPanel(AppState& st, float height) {
 }
 
 void drawUi(AppState& st, bool& wantQuit) {
+    TreeHover treeHover;
+    ImDrawList* previewDrawList = nullptr;
+    ImVec2 previewOrigin{}, previewClipMin{}, previewClipMax{};
+    float previewZoom = 1.0f;
+    std::vector<int> previewSelectionPath;
     processDocumentAction(st, wantQuit);
     st.deferOpen = true;
     st.testControls.clear();
@@ -3758,6 +3781,12 @@ void drawUi(AppState& st, bool& wantQuit) {
                             canvasPos.y + canvasSize.y * 0.5f + st.pan.y - h * 0.5f);
             dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.srv)), p0,
                          ImVec2(p0.x + w, p0.y + h));
+            // 树在画布之后处理输入，留住实际图像变换和裁剪区，供当帧补画悬停框。
+            previewDrawList = dl;
+            previewOrigin = p0;
+            previewZoom = st.zoom;
+            previewClipMin = dl->GetClipRectMin();
+            previewClipMax = dl->GetClipRectMax();
             // 测试用：--hover-batch 给一批屏幕点，按当前视图换算成文档坐标后
             // 用与界面完全相同的规则算出默认悬停项并打印（供与 Python 复算比对）
             if (!st.hoverBatch.empty() && !st.hoverBatchDone) {
@@ -3849,6 +3878,7 @@ void drawUi(AppState& st, bool& wantQuit) {
             }
             if (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
                 const AppState::HitNode& n = st.hits[st.selHit];
+                previewSelectionPath = n.path;
                 const auto rect = toScreenRect(n.l, n.t, n.r, n.b);
                 dl->AddRect(rect.first, rect.second, kSelectColor, 0.0f, 0, 2.0f);
             }
@@ -3912,7 +3942,24 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     ImGui::EndChild();   // ##leftcol（左列整体块到此结束）
 
-    drawNodePanel(st, colH);
+    drawNodePanel(st, colH, treeHover);
+
+    // 向画布自身的绘制列表追加，既立即响应树悬停，也保持弹窗的正常遮挡顺序。
+    const ImVec4& bounds = treeHover.bounds;
+    if (previewDrawList && !treeHover.path.empty() && !st.nodePanelCollapsed && !st.showInspector &&
+        std::isfinite(bounds.x) && std::isfinite(bounds.y) &&
+        std::isfinite(bounds.z) && std::isfinite(bounds.w) && bounds.z > bounds.x && bounds.w > bounds.y) {
+        const bool selected = treeHover.path == st.selPath;
+        // 已经画过的蓝框不重复叠加；隐藏的选中节点则用骨架区域补画蓝框。
+        if (!selected || treeHover.path != previewSelectionPath) {
+            const ImVec2 a(previewOrigin.x + bounds.x * previewZoom, previewOrigin.y + bounds.y * previewZoom);
+            const ImVec2 b(previewOrigin.x + bounds.z * previewZoom, previewOrigin.y + bounds.w * previewZoom);
+            previewDrawList->PushClipRect(previewClipMin, previewClipMax, false);
+            if (selected) previewDrawList->AddRect(a, b, IM_COL32(0x00, 0x99, 0xff, 0xff), 0.0f, 0, 2.0f);
+            else addDashedRect(previewDrawList, a, b, IM_COL32(0xff, 0xff, 0xff, 0xff), 2.0f);
+            previewDrawList->PopClipRect();
+        }
+    }
 
     unsavedDocumentPopup(st);
     handleShortcuts(st);   // Ctrl+C / 上下键（焦点面板已在上面各子窗口记录）
