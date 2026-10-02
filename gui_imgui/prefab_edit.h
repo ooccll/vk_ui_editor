@@ -11,6 +11,7 @@ struct Property {
     std::vector<std::string> aliases;
     bool multiline = false, readOnly = false, array = false;
     bool integer = false;
+    bool storedOnly = false;
     double min = -std::numeric_limits<double>::infinity();
     double max = std::numeric_limits<double>::infinity();
 };
@@ -24,6 +25,9 @@ bool isInternalField(const std::string& key);
 bool isValueObjectType(const std::string& type);
 bool isAssetType(const std::string& type);
 bool isAssignable(const std::string& actual, const std::string& expected);
+
+struct ComponentChoice { std::string type, name, category; ordered_json defaults; };
+const std::vector<ComponentChoice>& componentCatalog();
 
 class EditDocument {
 public:
@@ -45,6 +49,8 @@ public:
     std::string setWidgetOffset(int id, const std::string& name, const std::string& text);
     std::string resizeArray(int id, const std::string& pointer, int removeIndex,
                             const std::string& elementType);
+    std::string canAddComponent(int nodeId, const std::string& type) const;
+    std::string addComponent(int nodeId, const std::string& type, int* addedId = nullptr);
     std::shared_ptr<const ordered_json> snapshot() const;
 private:
     void updateDirty();

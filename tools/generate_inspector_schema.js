@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const acorn = require('../gui_imgui/build/inspector_tools/node_modules/acorn');
+const componentMetadata = require('./inspector_component_metadata');
 const positional = [], options = {};
 for (let i = 2; i < process.argv.length; ++i) {
   const arg = process.argv[i];
@@ -14,6 +15,9 @@ for (let i = 2; i < process.argv.length; ++i) {
 const [engine, project] = positional;
 if (!engine) throw new Error('Usage: node tools/generate_inspector_schema.js <engine> [project] [--creator-resources <resources>] [--output <header>]');
 const env = {
+  'cc.Color.WHITE': {__type__: 'cc.Color', r: 255, g: 255, b: 255, a: 255},
+  'cc.Color.BLACK': {__type__: 'cc.Color', r: 0, g: 0, b: 0, a: 255},
+  'cc.Color.TRANSPARENT': {__type__: 'cc.Color', r: 0, g: 0, b: 0, a: 0},
   'cc.TextAlignment': {LEFT: 0, CENTER: 1, RIGHT: 2},
   'cc.VerticalTextAlignment': {TOP: 0, CENTER: 1, BOTTOM: 2},
   'WidgetManager.AlignMode': {ONCE: 0, ON_WINDOW_RESIZE: 1, ALWAYS: 2},
@@ -22,6 +26,7 @@ const env = {
     SRC_ALPHA: 770, ONE_MINUS_SRC_ALPHA: 771, DST_ALPHA: 772, ONE_MINUS_DST_ALPHA: 773,
     DST_COLOR: 774, ONE_MINUS_DST_COLOR: 775, SRC_ALPHA_SATURATE: 776},
 };
+const moduleValues = new Map();
 function name(n) {
   if (!n) return '';
   if (n.type === 'Identifier') return n.name;
@@ -38,6 +43,7 @@ function walk(n, fn) {
   }
 }
 function props(n) {
+  if (n?.type === 'LogicalExpression') return props(n.right);
   const out = {};
   if (n?.type === 'ObjectExpression')
     for (const p of n.properties) if (p.type === 'Property') out[name(p.key)] = p.value;
@@ -67,6 +73,7 @@ function value(n, vars) {
   if (n.type === 'LogicalExpression') return value(n.right, vars);
   if (n.type === 'UnaryExpression') {
     const x = value(n.argument, vars);
+    if (n.operator === '!') return !x;
     if (typeof x !== 'number') return undefined;
     return n.operator === '-' ? -x : n.operator === '~' ? ~x : x;
   }
@@ -77,17 +84,25 @@ function value(n, vars) {
     return ({'|': () => a | b, '&': () => a & b, '<<': () => a << b,
       '+': () => a + b, '-': () => a - b, '*': () => a * b, '/': () => a / b})[n.operator]?.();
   }
-  if (n.type === 'CallExpression' && name(n.callee) === 'cc.Enum') {
+  if (n.type === 'CallExpression' && ['cc.Enum', 'Enum'].includes(name(n.callee))) {
     const out = value(n.arguments[0], vars) || {}; let prev = -1;
     for (const k of Object.keys(out)) { if (out[k] === -1) out[k] = prev + 1; prev = out[k]; }
     return out;
   }
-  if (n.type === 'CallExpression' && name(n.callee) === 'require') return {$require: value(n.arguments[0], vars)};
-  if (n.type === 'NewExpression' || (n.type === 'CallExpression' && ['cc.v2', 'cc.v3', 'cc.size', 'cc.color'].includes(name(n.callee)))) {
-    const t = ({'cc.v2': 'cc.Vec2', 'cc.v3': 'cc.Vec3', 'cc.size': 'cc.Size', 'cc.color': 'cc.Color'})[name(n.callee)] || name(n.callee);
+  if (n.type === 'CallExpression' && name(n.callee) === 'require') {
+    const module = value(n.arguments[0], vars);
+    if (vars.$file && typeof module === 'string') {
+      const target = path.resolve(path.dirname(vars.$file), module);
+      const exported = moduleValues.get(target) || moduleValues.get(target + '.js');
+      if (exported !== undefined) return exported;
+    }
+    return {$require: module};
+  }
+  if (n.type === 'NewExpression' || (n.type === 'CallExpression' && ['cc.v2', 'cc.v3', 'cc.size', 'cc.color', 'cc.rect'].includes(name(n.callee)))) {
+    const t = ({'cc.v2': 'cc.Vec2', 'cc.v3': 'cc.Vec3', 'cc.size': 'cc.Size', 'cc.color': 'cc.Color', 'cc.rect': 'cc.Rect'})[name(n.callee)] || name(n.callee);
     const a = n.arguments.map(x => value(x, vars));
     const keys = {'cc.Vec2': ['x', 'y'], 'cc.Vec3': ['x', 'y', 'z'], 'cc.Size': ['width', 'height'],
-      'cc.Color': ['r', 'g', 'b', 'a']}[t];
+      'cc.Color': ['r', 'g', 'b', 'a'], 'cc.Rect': ['x', 'y', 'width', 'height']}[t];
     if (!Array.isArray(keys)) return undefined;
     const o = {__type__: t}; keys.forEach((k, i) => o[k] = a[i] ?? (t === 'cc.Color' ? 255 : 0));
     return o;
@@ -149,24 +164,37 @@ function files(root) {
 const units = [];
 for (const f of [...files(path.join(engine, 'cocos2d')), ...files(path.join(engine, 'extensions')),
   ...(project ? files(path.join(project, 'assets', 'Script')) : [])]) {
-  try { units.push({ast: acorn.parse(fs.readFileSync(f, 'utf8'), {ecmaVersion: 'latest', sourceType: 'script'}), vars: {...env}}); }
-  catch (e) { if (!String(e).includes('sourceType')) console.error(path.basename(f), e.message); }
+  units.push(componentMetadata.readUnit(f, acorn, env));
 }
 for (let pass = 0; pass < 4; pass++) {
   for (const u of units) walk(u.ast, n => {
+    if (n.type === 'ImportDeclaration') for (const spec of n.specifiers) {
+      const target = path.resolve(path.dirname(u.file), n.source.value);
+      const exported = moduleValues.get(target) || moduleValues.get(target + '.js');
+      const v = spec.imported ? exported?.[spec.imported.name] : exported;
+      if (v !== undefined) u.vars[spec.local.name] = v;
+      if (spec.imported) for (const [key, constant] of Object.entries(env))
+        if (key.startsWith('cc.' + spec.imported.name + '.')) u.vars[spec.local.name + key.slice(3 + spec.imported.name.length)] = constant;
+    }
     if (n.type === 'VariableDeclarator' && n.id.type === 'Identifier') {
       const v = value(n.init, u.vars); if (v !== undefined) u.vars[n.id.name] = v;
     }
     if (n.type === 'AssignmentExpression') {
       const k = name(n.left), v = value(n.right, u.vars);
       if (k && v !== undefined) { u.vars[k] = v; if (k.startsWith('cc.')) env[k] = v; }
+      if (k.startsWith('cc.') && v !== undefined) {
+        const dot = k.lastIndexOf('.'), owner = u.vars[k.slice(0, dot)] || env[k.slice(0, dot)];
+        if (owner && typeof owner === 'object' && !Array.isArray(owner) && !owner.$require) owner[k.slice(dot + 1)] = v;
+      }
+      if (k === 'module.exports' && v !== undefined && !v?.$require) moduleValues.set(path.resolve(u.file), v);
     }
   });
 }
 const classes = {};
+const resolveType = componentMetadata.typeResolver(units, name, value);
 for (const u of units) walk(u.ast, n => {
   if (n.type !== 'CallExpression' || name(n.callee) !== 'cc.Class') return;
-  const c = props(n.arguments[0]), t = value(c.name, u.vars);
+  const c = props(n.arguments[0]), t = resolveType.className(n, u);
   if (!t || typeof t !== 'string') return;
   const raw = props(c.properties), fields = [], used = new Set();
   for (const [field, decl] of Object.entries(raw)) addTip(t, field, value(props(decl).tooltip, u.vars));
@@ -180,7 +208,8 @@ for (const u of units) walk(u.ast, n => {
         if (x.type === 'MemberExpression' && x.object.type === 'ThisExpression' && name(x.property).startsWith('_'))
           found.push(name(x.property));
       });
-      key = found[0] || key;
+      key = ['_' + publicName, '_N$' + publicName].find(k => found.includes(k)) ||
+        found.find(k => Object.hasOwn(raw, k)) || found[0] || key;
       if (!found.length && !a.set) continue;
     }
     if (key === '_styleFlags' || key === '_alignFlags') key = '@' + publicName;
@@ -191,10 +220,14 @@ for (const u of units) walk(u.ast, n => {
     const def = value(a.default || storage.default || (Object.keys(a).length ? undefined : decl), u.vars)
       ?? value(raw[key]?.type !== 'ObjectExpression' ? raw[key] : undefined, u.vars);
     let type = name(a.type || storage.type), enums = value(a.type || storage.type, u.vars);
+    if (!enums || Array.isArray(enums) || typeof enums !== 'object' ||
+        !Object.keys(enums).length || !Object.values(enums).every(v => typeof v === 'number')) enums = undefined;
     if (type && !type.startsWith('cc.') && !enums) type = type.replace(/^\[|\]$/g, '');
     if (enums?.$require) enums = undefined;
     if (type && !type.includes('.') && !['String', 'Number', 'Boolean', 'Object'].includes(type) && !enums) type = 'cc.' + type;
     if (a.type?.type === 'ArrayExpression') type = name(a.type.elements[0]);
+    const declaredType = a.type?.type === 'ArrayExpression' ? a.type.elements[0] : a.type || storage.type;
+    if (declaredType && !enums) type = resolveType(declaredType, u) || type;
     const item = {name: publicName, key, label: value(a.displayName, u.vars) || publicName.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/^./, s => s.toUpperCase())};
     const tip = tooltip(value(a.tooltip || storage.tooltip, u.vars));
     if (tip) item.tooltip = tip;
@@ -220,12 +253,10 @@ for (const u of units) walk(u.ast, n => {
       if (f && !f.aliases) f.aliases = [alias];
     }
   }
-  const ext = value(c.extends, u.vars);
-  let parent = name(c.extends);
-  if (ext?.$require) parent = path.basename(ext.$require).replace(/^CC/, 'cc.');
-  if (parent && !parent.startsWith('cc.')) parent = 'cc.' + parent;
+  const parent = resolveType(c.extends, u);
   classes[t] = {parent, fields};
 });
+const components = componentMetadata.build(units, classes, {name, props, value, walk, resolveType, tooltip});
 // These properties are drawn by Creator's custom inspectors, rather than cc.Class metadata.
 if (editorLocale.INSPECTOR) {
   for (const [field, key] of Object.entries({position: 'position', rotation: 'rotation', scale: 'scale',
@@ -242,9 +273,10 @@ for (const field of ['target', 'component', 'handler', 'customEventData'])
   addTip('cc.ClickEvent', field, 'i18n:COMPONENT.button.click_event.' + field);
 const output = JSON.stringify(classes);
 fs.writeFileSync(options['--output'] || path.join(__dirname, '../gui_imgui/inspector_schema_data.h'),
-  '// Generated by tools/generate_inspector_schema.js; property metadata only.\n#pragma once\n' +
+  '// Generated by tools/generate_inspector_schema.js; declarative metadata, no engine execution.\n#pragma once\n' +
   'inline constexpr const char* kInspectorSchemaJson = R"SCHEMA(' + output + ')SCHEMA";\n' +
-  'inline constexpr const char* kInspectorExtraTooltipsJson = R"TIPS(' + JSON.stringify(extraTips) + ')TIPS";\n');
+  'inline constexpr const char* kInspectorExtraTooltipsJson = R"TIPS(' + JSON.stringify(extraTips) + ')TIPS";\n' +
+  'inline constexpr const char* kInspectorComponentsJson = R"COMPS(' + JSON.stringify(components) + ')COMPS";\n');
 console.log(`Extracted ${Object.keys(classes).length} classes, ${Object.values(classes).reduce((n,c) => n+c.fields.length,0)} fields, ` +
-  `${Object.values(classes).reduce((n,c) => n+c.fields.filter(f => f.tooltip).length,0)} field tooltips`);
+  `${Object.values(classes).reduce((n,c) => n+c.fields.filter(f => f.tooltip).length,0)} field tooltips, ${components.length} addable components`);
 if (missingTips.size) console.warn('Unresolved Chinese tooltip keys (omitted): ' + [...missingTips].sort().join(', '));

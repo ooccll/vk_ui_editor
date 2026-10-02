@@ -254,6 +254,7 @@ void Inspector::reset() {
     requestThumbnails({});
     drafts_.clear(); actions_.clear(); error.clear(); controlRects.clear(); picker_ = Picker{}; drawnNode_ = -1;
     copyTipText_.clear(); copyTipUntil_ = 0;
+    componentSearch_[0] = 0; componentMenuNode_ = newComponent_ = -1; componentMenuPrefab_.clear();
 }
 Inspector::PreviewInfo Inspector::previewInfo() const {
     std::lock_guard<std::mutex> lock(previewMutex_);
@@ -2150,6 +2151,64 @@ void Inspector::spritePicker() {
     pickerFooter(confirm, cancel);
     ImGui::EndPopup();
 }
+void Inspector::drawAddComponent(int nodeId) {
+    ImGui::Separator(); ImGui::Spacing();
+    if (ImGui::Button("添加组件", ImVec2(-1, 0))) {
+        componentSearch_[0] = 0; componentMenuNode_ = nodeId; componentMenuPrefab_ = prefabPath_;
+        ImGui::OpenPopup("##add-component");
+    }
+    record("component-add");
+    const auto viewport = ImGui::GetMainViewport();
+    const float width = std::min(360 * scale_, viewport->WorkSize.x - 24 * scale_);
+    ImGui::SetNextWindowSize(ImVec2(width, 0), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopup("##add-component", ImGuiWindowFlags_NoSavedSettings)) return;
+    if (componentMenuNode_ != nodeId || componentMenuPrefab_ != prefabPath_) {
+        ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return;
+    }
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##component-search", "搜索组件名称、类型或分类", componentSearch_, sizeof(componentSearch_));
+    record("component-search");
+    ImGui::Separator();
+    const std::string query = lower(componentSearch_);
+    const float height = std::min(360 * scale_, viewport->WorkSize.y * 0.5f);
+    std::string selected;
+    if (ImGui::BeginChild("##component-list", ImVec2(0, height))) {
+        std::string category;
+        bool expanded = false, any = false;
+        for (const auto& choice : componentCatalog()) {
+            if (!query.empty() && lower(choice.name + " " + choice.type + " " + choice.category).find(query) == std::string::npos) continue;
+            any = true;
+            if (query.empty()) {
+                if (category != choice.category) {
+                    category = choice.category;
+                    expanded = ImGui::CollapsingHeader(category.c_str());
+                    record("component-category:" + category);
+                }
+                if (!expanded) continue;
+            }
+            const auto reason = document_->canAddComponent(nodeId, choice.type);
+            ImGui::PushID(choice.type.c_str());
+            ImGui::BeginDisabled(!reason.empty());
+            const auto label = choice.name + (query.empty() ? "" : "  (" + choice.category + ")");
+            if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_NoAutoClosePopups)) selected = choice.type;
+            record("component-choice:" + choice.type);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", (choice.type + (reason.empty() ? "" : "\n" + reason)).c_str());
+            ImGui::PopID();
+        }
+        if (!any) ImGui::TextDisabled("没有匹配的组件");
+    }
+    ImGui::EndChild();
+    if (!selected.empty() && commitAll(*document_)) {
+        error = document_->addComponent(nodeId, selected, &newComponent_);
+        if (error.empty()) ImGui::CloseCurrentPopup();
+    }
+    if (!error.empty()) ImGui::TextWrapped("%s", error.c_str());
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
 void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale) {
     document_ = &document; prefabPath_ = prefabPath; scale_ = scale; controlRects.clear();
     if (drawnNode_ != nodeId) { ImGui::SetScrollY(0); drawnNode_ = nodeId; }
@@ -2196,8 +2255,10 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             }
             caption += "...";
         }
+        if (id == newComponent_) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
         const bool open = ImGui::CollapsingHeader((caption + "###section").c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowOverlap);
         record(std::to_string(id) + ":section");
+        if (id == newComponent_) { ImGui::SetScrollHereY(0.1f); newComponent_ = -1; }
         const auto headerTip = component ? propertyFor(ordered_json{{"__type__", "cc.Component"}}, "@header").tooltip : "";
         itemTooltip(headerTip.empty() ? title : headerTip, scale_);
         if (component) {
@@ -2226,6 +2287,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
         if (type.rfind("cc.", 0) == 0) type.erase(0, 3);
         section(id, type.empty() ? "Component" : type, true);
     }
+    drawAddComponent(nodeId);
     referencePicker();
     if (!error.empty()) ImGui::TextWrapped("%s", error.c_str());
     drawCopyTip();

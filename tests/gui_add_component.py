@@ -1,0 +1,121 @@
+"""Actual ImGui interaction for component menus, dependencies and shared documents."""
+import argparse
+import json
+from pathlib import Path
+
+import gui_inspector_edit as ui
+
+
+def fixture():
+    return [{"__type__": "cc.Prefab", "data": ui.ref(1)}, ui.node("Root"),
+            {"__type__": "cc.PrefabInfo", "root": ui.ref(1), "asset": ui.ref(0), "fileId": "root"}]
+
+
+def key(frame, value):
+    return [{"frame": frame, "op": "key", "key": value, "down": True},
+            {"frame": frame + 1, "op": "key", "key": value, "down": False}]
+
+
+def open_menu(frame=4):
+    return [{"frame": frame - 2, "op": "scroll", "y": 100000}] + ui.click(frame, "component-add")
+
+
+def choose(component, start=4):
+    return open_menu(start) + ui.text_edit(start + 2, "component-search", component, False) + \
+        ui.click(start + 12, "component-choice:" + component)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
+    args = parser.parse_args()
+    ui.OUT = ui.ROOT / "tests/out/gui_add_component"
+    ui.PROJECT = ui.OUT / "project"
+    ui.PREFABS = ui.PROJECT / "assets/Prefab"
+    ui.PREFABS.mkdir(parents=True, exist_ok=True)
+
+    def run(name, actions=(), data=None, frames=30, scale=1):
+        return ui.run(args.exe, name, actions, data=fixture() if data is None else data, frames=frames, scale=scale)
+
+    baseline, before, after = run("baseline")
+    assert "component-add" in baseline["controls"] and not baseline["dirty"] and before == after
+    category, before, after = run("category_menu", open_menu())
+    assert "component-search" in category["controls"] and "component-category:Lua组件" in category["controls"]
+    assert before == after and not category["dirty"]
+    by_category, before, after = run("category_add", open_menu() + ui.click(8, "component-category:UI 组件") +
+                                   ui.click(12, "component-choice:cc.BlockInputEvents"))
+    assert by_category["document"][3]["__type__"] == "cc.BlockInputEvents" and before == after
+
+    outline, before, after = run("outline_dependency", choose("cc.LabelOutline"))
+    assert [o["__type__"] for o in outline["document"][3:]] == ["cc.Label", "cc.LabelOutline"]
+    assert outline["document"][1]["_components"] == [ui.ref(3), ui.ref(4)]
+    assert outline["dirty"] and before == after and outline["selected"] == 1 and "component-search" not in outline["controls"]
+    assert "4:/_width" in outline["controls"] and outline["inspectorScroll"] > 0
+    edited, before, after = run("outline_saved", choose("cc.LabelOutline") +
+                              ui.text_edit(22, "4:/_width", "4") + ui.click(32, "save"), frames=40)
+    assert not edited["dirty"] and before != after and json.loads(after)[4]["_width"] == 4
+
+    sprite, before, after = run("sprite_custom_dependency", choose("cc.Sprite"))
+    assert [o["__type__"] for o in sprite["document"][3:]] == ["cc.SpriteExt", "cc.Sprite"] and before == after
+    lua, _, _ = run("lua_component", choose("cc.LuaBind"))
+    assert lua["document"][3]["scriptPath"] == "" and lua["document"][3]["variables"] == []
+    spine, before, after = run("spine_saved", choose("sp.Skeleton") + ui.click(23, "save"))
+    assert json.loads(after)[3]["__type__"] == "sp.Skeleton" and not spine["dirty"] and before != after
+    dragon, _, _ = run("dragonbones", choose("dragonBones.ArmatureDisplay"))
+    assert dragon["document"][3]["_N$dragonAsset"] is None
+
+    duplicate = fixture()
+    duplicate[1]["_components"] = [ui.ref(3)]
+    duplicate.append({"__type__": "cc.Widget", "node": ui.ref(1), "_enabled": True, "_alignFlags": 0})
+    blocked, before, after = run("duplicate_disabled", choose("cc.Widget"), duplicate)
+    assert len(blocked["document"]) == 4 and not blocked["dirty"] and before == after
+    assert "component-search" in blocked["controls"]
+    invalid, before, after = run("invalid_draft_blocks_add", ui.text_edit(2, "1:/_opacity", "999") +
+                                choose("cc.Widget", 14), frames=44)
+    assert len(invalid["document"]) == 3 and invalid["error"] and before == after
+
+    unknown, before, after = run("no_results", open_menu() + ui.text_edit(6, "component-search", "不存在的组件", False))
+    assert not any(k.startswith("component-choice:") for k in unknown["controls"]) and before == after
+    closed, before, after = run("escape_closes", open_menu() + key(9, "escape"))
+    assert "component-search" not in closed["controls"] and before == after and not closed["dirty"]
+    # Click the existing inspector navigation button outside the menu.
+    outside, before, after = run("outside_closes", open_menu() + ui.click(9, "back"))
+    assert "component-search" not in outside["controls"] and before == after
+
+    working = ui.PREFABS / "Working.prefab"
+    shared_actions = choose("cc.Widget") + [{"frame": 22, "op": "new-tab", "path": str(working)},
+                                           {"frame": 25, "op": "inspect", "id": 1}]
+    shared, before, after = run("shared_document", shared_actions, frames=34)
+    assert len(shared["workspaces"]) == 2 and all(p["dirty"] for p in shared["workspaces"])
+    assert shared["document"][3]["__type__"] == "cc.Widget" and "3:section" in shared["controls"] and before == after
+    shared_saved, before, after = run("shared_save", shared_actions + ui.click(28, "save"), frames=36)
+    assert all(not p["dirty"] for p in shared_saved["workspaces"]) and json.loads(after)[3]["__type__"] == "cc.Widget"
+    external = fixture()
+    external[1]["_name"] = "External"
+    conflict, _, after = run("external_change_keeps_addition", choose("cc.Widget") + [
+        {"frame": 22, "op": "external-write", "document": external}] + ui.click(25, "save"), frames=34)
+    assert conflict["dirty"] and "外部修改" in conflict["error"] and json.loads(after) == external
+    other = ui.PREFABS / "Other.prefab"
+    other.write_text(json.dumps(fixture()), encoding="utf-8")
+    discarded, before, after = run("discard_addition", choose("cc.Widget") +
+        [{"frame": 22, "op": "open", "path": str(other)}] + ui.click(25, "confirm-discard"), frames=34)
+    assert not discarded["dirty"] and len(discarded["document"]) == 3 and before == after
+    changed_node, before, after = run("node_change_closes_menu", open_menu() +
+        [{"frame": 10, "op": "new-tab", "path": str(other)}, {"frame": 14, "op": "inspect", "id": 1}])
+    assert "component-search" not in changed_node["controls"] and before == after
+
+    for scale in (1, 1.5, 2):
+        for narrow in (False, True):
+            name = f"menu_dpi_{scale}_narrow_{narrow}"
+            actions = ([{"frame": 1, "op": "panel", "width": 200 * scale}] if narrow else []) + open_menu()
+            menu, before, after = run(name, actions, scale=scale)
+            image = ui.Image.open(ui.OUT / f"{name}.png")
+            for target in ("component-search", "component-category:Lua组件"):
+                x1, y1, x2, y2 = menu["controls"][target]
+                assert 0 <= x1 < x2 <= image.width and 0 <= y1 < y2 <= image.height
+            assert before == after
+    print("All component GUI scenarios passed; screenshots and reports:", ui.OUT)
+
+
+if __name__ == "__main__":
+    main()

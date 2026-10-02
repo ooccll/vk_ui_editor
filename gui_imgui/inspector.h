@@ -154,6 +154,10 @@ private:
     EditDocument* document_ = nullptr;
     std::string copyTipText_;
     double copyTipUntil_ = 0;
+    char componentSearch_[256] = {};
+    int componentMenuNode_ = -1, newComponent_ = -1;
+    std::string componentMenuPrefab_;
+    void drawAddComponent(int nodeId);
     void drawProperties(int id, int depth = 0);
     void drawWidget(int id);
     void drawWidgetOffset(int id, const std::string& name, float width);

@@ -322,6 +322,20 @@ GUI 的「显示线框 / 显示节点名」是**画布叠加（近似）**——
 
 ## gui_inspector_edit.py — 节点属性编辑、保存与界面回归
 
+组件添加专项验证：
+
+```cmd
+python tests/inspector_component_schema.py
+python tests/gui_add_component.py
+```
+
+元数据测试覆盖模块导入、枚举、继承与依赖、mixins、装饰器、私有及 notify 默认值、不可序列化字段、
+静态解析失败和完整菜单覆盖。组件模型检查也合入下方 `inspector_edit_test.cpp`，逐项添加全部 71 个组件，
+验证引用/索引、序列化、原子失败、重复冲突、依赖复用，以及 Spine 的解析、编辑、复制、保存和放弃。
+GUI 专项通过实际鼠标和键盘操作验证分类/搜索、自动依赖、无效草稿、菜单关闭、保存冲突、共享分页、
+放弃新增以及不同 DPI/窄面板布局；截图和 JSON 位于 `tests/out/gui_add_component/`。
+使用系统剪贴板的 GUI 回归应顺序运行，避免不同测试进程互相覆盖复制内容。
+
 ```cmd
 python tests/gui_inspector_edit.py
 python tests/gui_inspector_edit.py --widget-only

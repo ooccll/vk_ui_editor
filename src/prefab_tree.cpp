@@ -64,7 +64,7 @@ bool parsePrefabTreeData(const ordered_json& data, PrefabTree& out, std::string&
         return false;
     }
 
-    // 第一遍：建节点对象，收集组件对象（cc. 开头且非 Node/Prefab 的对象）
+    // 第一遍：建节点对象，收集内置及通过 node 引用绑定的扩展组件对象。
     for (size_t i = 0; i < data.size(); i++) {
         const ordered_json& obj = data[i];
         const std::string t = typeOf(obj);
@@ -120,7 +120,7 @@ bool parsePrefabTreeData(const ordered_json& data, PrefabTree& out, std::string&
             out.luaVariables[static_cast<int>(i)] = obj;
         } else if (t == "cc.LuaVariableTable") {
             out.luaVariableTables[static_cast<int>(i)] = obj;
-        } else if (t.rfind("cc.", 0) == 0) {
+        } else if (isComponent(obj)) {
             out.componentObjects[static_cast<int>(i)] = obj;
         }
     }

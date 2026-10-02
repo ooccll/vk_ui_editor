@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cctype>
 #include <cmath>
+#include <functional>
 #include <set>
 
 namespace inspector {
@@ -22,6 +23,7 @@ Property fromJson(const ordered_json& j) {
     if (j.contains("aliases")) p.aliases = j["aliases"].get<std::vector<std::string>>();
     p.multiline = j.value("multiline", false); p.readOnly = j.value("readOnly", false);
     p.array = j.value("array", false);
+    p.storedOnly = j.value("storedOnly", false);
     p.integer = p.type == "cc.Integer" || p.type == "Integer";
     if (j.contains("min")) p.min = j["min"].get<double>();
     if (j.contains("max")) p.max = j["max"].get<double>();
@@ -119,6 +121,83 @@ bool isAssignable(const std::string& actual, const std::string& expected) {
     }
     return false;
 }
+const std::vector<ComponentChoice>& componentCatalog() {
+    static const auto choices = [] {
+        std::vector<ComponentChoice> out;
+        for (const auto& entry : ordered_json::parse(kInspectorComponentsJson))
+            out.push_back({entry.at("type"), entry.at("name"), entry.at("category"), entry.at("defaults")});
+        return out;
+    }();
+    return choices;
+}
+namespace {
+std::string prepareComponents(const EditDocument& document, int nodeId, const std::string& requested,
+                              std::vector<ordered_json>& added) {
+    if (!document.validObject(nodeId) || !isNode(document.doc.arr[nodeId])) return "需要选择有效节点";
+    const auto& node = document.doc.arr[nodeId];
+    if (node.contains("_components") && !node["_components"].is_array()) return "节点的组件列表无效";
+    std::vector<std::string> types;
+    const auto refs = node.value("_components", ordered_json::array());
+    for (const auto& ref : refs) {
+        const int id = refId(ref);
+        if (!document.validObject(id) || !isComponent(document.doc.arr[id])) return "节点存在无效组件引用";
+        types.push_back(objectType(document.doc.arr[id]));
+    }
+    auto has = [&](const std::string& expected) {
+        return std::any_of(types.begin(), types.end(), [&](const std::string& t) { return isAssignable(t, expected); });
+    };
+    auto inherited = [&](std::string type, const char* field) {
+        std::set<std::string> seen;
+        while (schema().contains(type) && seen.insert(type).second) {
+            const auto& s = schema()[type];
+            if (s.contains(field)) return std::string(field) == "disallowMultiple" ? type : s[field].get<std::string>();
+            type = s.value("parent", "");
+        }
+        return std::string();
+    };
+    std::set<std::string> visiting;
+    std::function<std::string(const std::string&)> append = [&](const std::string& type) -> std::string {
+        const auto& catalog = componentCatalog();
+        const auto choice = std::find_if(catalog.begin(), catalog.end(), [&](const ComponentChoice& c) { return c.type == type; });
+        if (choice == catalog.end()) return "不支持添加组件：" + type;
+        if (!visiting.insert(type).second) return "组件依赖存在循环：" + type;
+        const auto restriction = inherited(type, "disallowMultiple");
+        if (!restriction.empty() && has(restriction)) return "已有同类或冲突组件，不能添加 " + choice->name;
+        const auto dependency = inherited(type, "requireComponent");
+        if (!dependency.empty() && !has(dependency)) {
+            const auto error = append(dependency);
+            if (!error.empty()) return error;
+        }
+        ordered_json object = {{"__type__", type}, {"_name", ""}, {"_objFlags", 0}, {"node", mkRef(nodeId)}, {"_enabled", true}};
+        for (auto it = choice->defaults.begin(); it != choice->defaults.end(); ++it) if (it.key() != "node") object[it.key()] = it.value();
+        object["_id"] = "";
+        added.push_back(std::move(object)); types.push_back(type); visiting.erase(type);
+        return "";
+    };
+    return append(requested);
+}
+} // namespace
+std::string EditDocument::canAddComponent(int nodeId, const std::string& type) const {
+    std::vector<ordered_json> added;
+    return prepareComponents(*this, nodeId, type, added);
+}
+std::string EditDocument::addComponent(int nodeId, const std::string& type, int* addedId) {
+    if (addedId) *addedId = -1;
+    std::vector<ordered_json> added;
+    const auto error = prepareComponents(*this, nodeId, type, added);
+    if (!error.empty()) return error;
+    // Work on a copy: dependencies and their owner references become visible together.
+    auto next = doc.arr;
+    if (!next[nodeId].contains("_components")) next[nodeId]["_components"] = ordered_json::array();
+    for (auto& object : added) {
+        const int id = int(next.size());
+        next[nodeId]["_components"].push_back(mkRef(id)); next.push_back(std::move(object));
+    }
+    doc.arr = std::move(next);
+    if (addedId) *addedId = int(doc.arr.size()) - 1;
+    updateDirty();
+    return "";
+}
 std::string storageKey(const ordered_json& object, const Property& p) {
     if (!p.key.empty() && p.key[0] == '@') return p.key;
     for (const auto& k : std::vector<std::string>{p.key, "_" + p.name, "_N$" + p.name, p.name})
@@ -168,6 +247,7 @@ std::vector<Property> properties(const ordered_json& o) {
         collectProperties(t, out, seen);
         out.erase(std::remove_if(out.begin(), out.end(), [&](const Property& p) {
             return ((isInternalField(p.name) || isInternalField(p.key)) && !(t == "cc.LuaVariable" && p.name == "node")) ||
+                   ((p.storedOnly || p.name == "materials" || p.name == "srcBlendFactor" || p.name == "dstBlendFactor") && !o.contains(storageKey(o, p))) ||
                    (p.readOnly && !o.contains(storageKey(o, p)));
         }), out.end());
     }

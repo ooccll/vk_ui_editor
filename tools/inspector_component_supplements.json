@@ -1,0 +1,14 @@
+{
+  "_comment": "Reviewed against local Creator 2.4.9 source: imported enum constants and virtual LabelExt accessors. Explicit undefined is omitted by JSON serialization.",
+  "defaults": {
+    "cc.Light": {"_color": {"__type__": "cc.Color", "r": 255, "g": 255, "b": 255, "a": 255}},
+    "cc.Label": {"_N$horizontalAlign": 0, "_N$verticalAlign": 0},
+    "cc.RichText": {"_N$horizontalAlign": 0, "_N$cacheMode": 0},
+    "cc.EditBox": {"returnType": 0, "_N$inputFlag": 5, "_N$inputMode": 0},
+    "cc.Graphics": {"_lineJoin": 2, "_lineCap": 0},
+    "cc.BlendFunc": {"_srcBlendFactor": 770, "_dstBlendFactor": 771},
+    "cc.RigidBody": {"_type": 2}
+  },
+  "omit": {"cc.LabelExt": ["writingMode", "columnDirection", "verticalCharacterSpacing", "verticalColumnSpacing", "verticalOverflow"]},
+  "classes": {}
+}

@@ -1,0 +1,105 @@
+"""Static metadata extraction across module aliases, mixins and decorators."""
+import json
+from pathlib import Path
+import re
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "tests/out/component_schema"
+
+
+def main():
+    engine = OUT / "engine"
+    units = {
+        "base.js": """
+const Component = cc.Class({name: 'cc.Component', properties: {_enabled: true}});
+module.exports = Component;
+""",
+        "enum.js": "module.exports = {Mode: cc.Enum({OFF: 0, ON: 1})};",
+        "dependency.js": """
+const Base = require('./base');
+const Dependency = cc.Class({name: 'cc.Dependency', extends: Base,
+editor: {menu: 'UI/Dependency', disallowMultiple: true}, properties: {amount: 3}});
+module.exports = Dependency;
+""",
+        "sample.js": """
+import Base from './base';
+const Mode = require('./enum').Mode;
+cc.ShapeMixin = cc.Class({properties: {_size: cc.size(12, 8), _color: cc.Color.WHITE}});
+const Sample = cc.Class({name: 'cc.Sample', extends: Base, mixins: [cc.ShapeMixin],
+editor: CC_EDITOR && {menu: 'UI/Sample', requireComponent: require('./dependency')}, properties: {
+mode: {default: Mode.ON, type: Mode, notify() {}},
+_hidden: {default: 8, serializable: false}, _old: undefined,
+_amount: 4, amount: {get() {if(this._runtime) return this._runtime.get(); return this._amount;}, set(v){this._amount=v;}},
+data: {default: () => [cc.v2(1, 2), cc.v2(3, 4)]}
+}});
+throw new Error('Must not execute engine source');
+""",
+        "decorated.js": """
+import Base from './base';
+import Dependency from './dependency';
+const Kind = cc.Enum({A: 0, B: 1});
+@ccclass('cc.Decorated')
+@menu('UI/Decorated')
+@requireComponent(Dependency)
+@disallowMultiple
+export default class Decorated extends Base {
+ runtimeOnly = 42;
+ @property({serializable: false})
+ editorOnly = 9;
+ @property
+ _kind = Kind.B;
+ @property({type: Kind})
+ get kind() {return this._kind;}
+ set kind(v) {this._kind = v;}
+}
+""",
+    }
+    for name, source in units.items():
+        file = engine / "cocos2d" / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(source, encoding="utf-8")
+    output = OUT / "schema.h"
+    command = ["node", str(ROOT / "tools/generate_inspector_schema.js"), str(engine), "--output", str(output)]
+    subprocess.run(command, cwd=ROOT, check=True, capture_output=True)
+    text = output.read_text(encoding="utf-8")
+    classes = json.loads(re.search(r'R"SCHEMA\((.*)\)SCHEMA"', text).group(1))
+    catalog = json.loads(re.search(r'R"COMPS\((.*)\)COMPS"', text).group(1))
+    entries = {c["type"]: c for c in catalog}
+    assert set(entries) == {"cc.Sample", "cc.Dependency", "cc.Decorated"}
+    assert classes["cc.Sample"]["parent"] == "cc.Component"
+    assert classes["cc.Sample"]["requireComponent"] == "cc.Dependency"
+    assert classes["cc.Dependency"]["disallowMultiple"]
+    defaults = entries["cc.Sample"]["defaults"]
+    assert defaults["_enabled"] is True and defaults["_N$mode"] == 1
+    assert defaults["_size"]["width"] == 12 and defaults["_color"]["a"] == 255
+    assert defaults["data"][1]["x"] == 3 and "_hidden" not in defaults and "_old" not in defaults
+    amount = next(f for f in classes["cc.Sample"]["fields"] if f["name"] == "amount")
+    assert amount["key"] == "_amount"  # Runtime getter paths must not become persisted fields.
+    assert entries["cc.Decorated"]["defaults"]["_kind"] == 1
+    assert classes["cc.Decorated"]["requireComponent"] == "cc.Dependency" and classes["cc.Decorated"]["disallowMultiple"]
+    assert "runtimeOnly" not in entries["cc.Decorated"]["defaults"] and "editorOnly" not in entries["cc.Decorated"]["defaults"]
+    assert next(f for f in classes["cc.Decorated"]["fields"] if f["name"] == "kind")["enum"] == {"A": 0, "B": 1}
+    subprocess.run(command, cwd=ROOT, check=True, capture_output=True)
+    assert output.read_text(encoding="utf-8") == text
+    (engine / "cocos2d/unknown.js").write_text("""
+cc.Class({name: 'cc.Unknown', extends: cc.Component, editor: {menu: 'UI/Unknown'},
+properties: {unresolved: {default: createRuntimeValue()}}});
+""", encoding="utf-8")
+    failure = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    assert failure.returncode and "Unresolved serialized component defaults" in failure.stderr
+    (engine / "cocos2d/unknown.js").unlink()
+    shipped = (ROOT / "gui_imgui/inspector_schema_data.h").read_text(encoding="utf-8")
+    shipped_catalog = json.loads(re.search(r'R"COMPS\((.*)\)COMPS"', shipped).group(1))
+    shipped_classes = json.loads(re.search(r'R"SCHEMA\((.*)\)SCHEMA"', shipped).group(1))
+    shipped_types = {c["type"] for c in shipped_catalog}
+    assert len(shipped_types) == 71 and {"cc.Light", "cc.ButtonExt", "cc.Mask", "cc.Camera", "sp.Skeleton", "dragonBones.ArmatureDisplay"} <= shipped_types
+    assert not {"cc.Component", "cc.RenderComponent", "cc.Material", "cc.LuaVariable"} & shipped_types
+    assert all(not f.get('type', '').startswith('.') for c in shipped_classes.values() for f in c['fields'])
+    blend = next(f for f in shipped_classes['cc.Sprite']['fields'] if f['name'] == 'srcBlendFactor')
+    assert blend['enum']['SRC_ALPHA'] == 770
+    print("PASS component extraction: imports, enums, private/default/notify fields, mixins, decorators, coverage and failure diagnostics")
+
+
+if __name__ == "__main__":
+    main()

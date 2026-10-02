@@ -48,7 +48,9 @@ bool isNode(const ordered_json& o) {
 }
 bool isComponent(const ordered_json& o) {
     return o.is_object() && o.contains("__type__") && !o.contains("data")
-           && o["__type__"].is_string() && o["__type__"].get<std::string>().rfind("cc.", 0) == 0
+           && o["__type__"].is_string()
+           && (o["__type__"].get<std::string>().rfind("cc.", 0) == 0 ||
+               (o.contains("node") && refId(o["node"]) >= 0))
            && o["__type__"].get<std::string>() != "cc.Node"
            && o["__type__"].get<std::string>() != "cc.Prefab"
            && o["__type__"].get<std::string>() != "cc.PrefabInfo";

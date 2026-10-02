@@ -166,6 +166,70 @@ int main() {
         check(nestedVariables, "nested Lua variable arrays retain declared element type");
         check(inspector::isAssetType("cc.TiledMapAsset") && inspector::isAssignable("cc.Toggle", "cc.Button"),
               "asset and component inheritance is available to reference filters");
+        const auto additionPath = folder / u8path("组件测试.prefab");
+        check(writeFileBin(additionPath, dumpPrefab(original), error), "write component fixture");
+        EditDocument addition;
+        check(addition.load(additionPath).empty(), "load component fixture");
+        const auto& catalog = inspector::componentCatalog();
+        check(catalog.size() >= 71, "complete local Creator component menu");
+        for (const auto& c : catalog) {
+            addition.discard();
+            int added = -1;
+            const auto revision = addition.revision;
+            check(addition.addComponent(6, c.type, &added).empty(), ("add " + c.type).c_str());
+            check(added >= int(original.size()) && addition.revision == revision + 1 && addition.dirty(), "atomic structural edit");
+            check(inspector::objectType(addition.doc.arr[added]) == c.type && nodeOfComponent(addition.doc.arr, added) == 6,
+                  "new component type and owner");
+            for (int i = 0; i < int(original.size()); ++i)
+                if (i != 6) check(addition.doc.arr[i] == original[i], "existing records and IDs preserved");
+            check(validateNodeGraph(addition.doc.arr, error), ("valid graph " + c.type).c_str());
+            pr::PrefabTree parsed;
+            check(pr::parsePrefabTreeData(addition.doc.arr, parsed, error) && parsed.byIdx[6]->getComponent(c.type),
+                  ("parsed component " + c.type).c_str());
+            check(ordered_json::parse(dumpPrefab(addition.doc.arr)) == addition.doc.arr, "default values serialize losslessly");
+        }
+        addition.discard();
+        check(addition.addComponent(6, "cc.LabelOutline").empty(), "outline adds Label dependency");
+        const auto outlineIds = compIds(addition.doc.arr, 6);
+        check(outlineIds.size() == 2 && inspector::objectType(addition.doc.arr[outlineIds[0]]) == "cc.Label", "dependency precedes component");
+        check(addition.doc.arr[outlineIds[1]]["_color"]["a"] == 255 && addition.doc.arr[outlineIds[1]]["_width"] == 1,
+              "typed color and private defaults");
+        check(addition.addComponent(6, "cc.LabelShadow").empty() && compIds(addition.doc.arr, 6).size() == 3, "reuse dependency");
+        const auto rejected = addition.doc.arr;
+        const auto rejectedRevision = addition.revision;
+        check(!addition.addComponent(6, "cc.Sprite").empty() && addition.doc.arr == rejected && addition.revision == rejectedRevision,
+              "renderer conflict leaves no SpriteExt dependency behind");
+        check(!addition.addComponent(6, "cc.Label").empty(), "reject duplicate renderer");
+        addition.discard();
+        check(addition.addComponent(6, "cc.Sprite").empty(), "sprite adds SpriteExt dependency");
+        const auto spriteIds = compIds(addition.doc.arr, 6);
+        check(spriteIds.size() == 2 && inspector::objectType(addition.doc.arr[spriteIds[0]]) == "cc.SpriteExt", "custom dependency");
+        check(addition.doc.arr[spriteIds[1]]["_srcBlendFactor"] == 770, "serialized mixin defaults");
+        addition.discard();
+        check(addition.addComponent(6, "cc.DistanceJoint").empty(), "inherited Joint dependency");
+        check(inspector::objectType(addition.doc.arr[compIds(addition.doc.arr, 6)[0]]) == "cc.RigidBody", "Joint auto adds RigidBody");
+        check(addition.addComponent(6, "cc.PhysicsBoxCollider").empty(), "physics reuses RigidBody");
+        addition.discard();
+        check(addition.addComponent(6, "cc.AudioSource").empty() && addition.addComponent(6, "cc.AudioSource").empty(), "allow multiple where Creator allows");
+        for (const auto& type : {"cc.Component", "cc.LuaVariable", "cc.Material", "unknown.Type"}) {
+            const auto before = addition.doc.arr; const auto revision = addition.revision;
+            check(!addition.addComponent(6, type).empty() && before == addition.doc.arr && revision == addition.revision, "reject non-menu classes without changes");
+        }
+        check(!addition.addComponent(2, "cc.Widget").empty() && !addition.addComponent(-1, "cc.Widget").empty(), "reject non-node target");
+        addition.discard();
+        int skeletonId = -1;
+        check(addition.addComponent(6, "sp.Skeleton", &skeletonId).empty(), "add Spine");
+        check(addition.set(skeletonId, "/timeScale", 2.0).empty(), "edit Spine property");
+        const auto additionSnapshot = addition.snapshot();
+        const auto payload = pr::buildNodeSubtreePayloadFromDocument(addition.doc.arr, "6");
+        bool spineCopied = false;
+        for (const auto& o : payload) if (inspector::objectType(o) == "sp.Skeleton") spineCopied = o["timeScale"] == 2.0;
+        check(spineCopied, "non-cc component clipboard includes edits");
+        check(readFileBin(additionPath, disk, error) && ordered_json::parse(disk) == original, "add leaves disk untouched until save");
+        check(addition.save().empty() && addition.load(additionPath).empty() && addition.doc.arr[skeletonId]["timeScale"] == 2.0, "save and reload non-cc component");
+        check(addition.addComponent(6, "cc.LuaBind").empty(), "add LuaBind alongside renderer");
+        addition.discard();
+        check(!addition.dirty() && addition.doc.arr == *additionSnapshot, "discard removes newly added components");
         std::printf("inspector model: %d checks passed\n", checks);
         return 0;
     } catch (const std::exception& e) { std::fprintf(stderr, "FAIL after %d checks: %s\n", checks, e.what()); return 1; }
