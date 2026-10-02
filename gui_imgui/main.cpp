@@ -2170,7 +2170,8 @@ float queryDpiScale(HWND hwnd) {
 // 注：适配窗口留 2% 边距（min(...)×0.98），故画布区取 1600/0.98=1634、900/0.98=920，适配缩放
 // 即为 1.00——预览按原始像素显示（正好 1600x900），四周留约 2% 余量。
 // kStageOverhead* 是 96 DPI 下「窗口客户区 → 画布区」除窗框外的占用合计（实测校准）：
-//   宽度 = 左右面板各 300 + 两侧内边距/分隔条/间距；高度 = 菜单栏/搜索行 + 画布列工具条 + 底部预留。
+//   宽度 = 左右面板各 300 + 两侧内边距/分隔条/间距；高度沿用原菜单栏/搜索行 + 画布工具条 + 底部预留。
+//   搜索栏移入列表后保留默认窗口尺寸，原顶部搜索行释放的高度归预览区。
 // 改了面板宽度、kFooterBaseH 或顶部行数后需要重新校准这两个值。
 constexpr float kPreviewCanvasW = 1634.0f;   // ≈1600/0.98：适配留 2% 边距(×0.98)、画布区放大 2% 相抵，
 constexpr float kPreviewCanvasH = 920.0f;    // ≈900/0.98  适配缩放落在 1.00（实测 1.0008），预览按原始像素显示
@@ -2907,6 +2908,87 @@ bool drawSearchOptionsButton(AppState& st, const ImVec2& size, ImVec2& minOut, I
     return clicked;
 }
 
+void drawSearchBar(AppState& st) {
+    // 列表顶部固定一行：输入框吃满剩余宽度，漏斗和搜索按钮保持紧凑。
+    const float rowRightX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+    const float fieldX = ImGui::GetCursorPosX();
+    const float optionsBtnW = ImGui::GetFrameHeight();
+    const float searchBtnW = ImGui::CalcTextSize("搜索").x + ImGui::GetStyle().FramePadding.x * 2;
+    const float rightBlockW = optionsBtnW + searchBtnW + ImGui::GetStyle().ItemSpacing.x * 2.0f;
+    ImGui::SetNextItemWidth(std::max(1.0f, rowRightX - fieldX - rightBlockW));
+    // 允许行末的「×」清除按钮叠在输入框右端取点击
+    ImGui::SetNextItemAllowOverlap();
+    if (ImGui::InputTextWithHint("##q", "搜索关键词", st.searchBuf, sizeof(st.searchBuf),
+                                 ImGuiInputTextFlags_EnterReturnsTrue)) {
+        runSearch(st);
+    }
+    recordUiControl(st, "search-query");
+    const ImVec2 qMin = ImGui::GetItemRectMin();   // 输入框矩形：行末据此画「×」
+    const ImVec2 qMax = ImGui::GetItemRectMax();
+
+    ImGui::SameLine();
+    ImVec2 optionsMin, optionsMax;
+    if (drawSearchOptionsButton(st, ImVec2(optionsBtnW, ImGui::GetFrameHeight()), optionsMin,
+                                optionsMax)) {
+        ImGui::OpenPopup("##search-options-popup");
+    }
+    if (ImGui::IsPopupOpen("##search-options-popup")) {
+        const ImGuiViewport* popupVp = ImGui::GetMainViewport();
+        const float margin = 8.0f * g_uiScale;
+        const float popupW = std::min(560.0f * g_uiScale, popupVp->WorkSize.x - margin * 2);
+        const float popupH = popupVp->WorkSize.y - margin * 2;
+        ImVec2 popupPos(optionsMin.x, optionsMax.y + ImGui::GetStyle().ItemSpacing.y);
+        popupPos.x = std::min(popupPos.x, popupVp->WorkPos.x + popupVp->WorkSize.x - popupW - margin);
+        popupPos.x = std::max(popupPos.x, popupVp->WorkPos.x + margin);
+        ImGui::SetNextWindowPos(popupPos, ImGuiCond_Appearing);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(popupW, 0.0f), ImVec2(popupW, popupH));
+    }
+    drawSearchOptionsPopup(st);
+
+    ImGui::SameLine();
+    // 「搜索」是这一行的主要动作，用强调色（同表头选中色）与右侧灰色按钮区分开
+    // 注意直接传 ImU32：ImColor 同时可转 ImU32/ImVec4，会让 PushStyleColor 的两个重载歧义
+    ImGui::PushStyleColor(ImGuiCol_Button, palette::kAccent);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette::kAccentHover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette::kAccentHover);
+    const bool searchClicked = ImGui::Button("搜索", ImVec2(searchBtnW, 0));
+    recordUiControl(st, "search-button");
+    ImGui::PopStyleColor(3);
+    if (searchClicked) runSearch(st);
+
+    // 输入框内右端的「×」：清除搜索状态（关键词 + 结构/功能选择）并回到全部预制列表。
+    // 叠在输入框上画，所以先用 InvisibleButton 占位再自己画底与字——用 Button("×") 会因内边距
+    // 把字撑出小方框。画之前先存光标、画完还原，否则这一行之后的结果表位置会被带偏。
+    const bool hasSearchState = st.searchBuf[0] != '\0' || !st.selStructure.empty() ||
+                               !st.selFunction.empty() || st.resultMode != "directory";
+    if (hasSearchState) {
+        const float clearInset = 4.0f * g_uiScale;
+        const float clearSize = std::max(16.0f * g_uiScale, ImGui::GetFrameHeight() - clearInset * 2.0f);
+        const ImVec2 btnMin(qMax.x - clearSize - clearInset, qMin.y + clearInset);
+        const ImVec2 btnMax(btnMin.x + clearSize, btnMin.y + clearSize);
+        const ImVec2 cursorAfterRow = ImGui::GetCursorScreenPos();
+        ImGui::SetCursorScreenPos(btnMin);
+        const bool clearClicked = ImGui::InvisibleButton("##clearsearch", ImVec2(clearSize, clearSize));
+        recordUiControl(st, "search-clear");
+        const bool clearHovered = ImGui::IsItemHovered();
+        ImDrawList* clearDl = ImGui::GetWindowDrawList();
+        if (clearHovered) clearDl->AddRectFilled(btnMin, btnMax, palette::kButtonHover, 3.0f);
+        const ImVec2 crossSize = ImGui::CalcTextSize("×");
+        clearDl->AddText(ImVec2((btnMin.x + btnMax.x - crossSize.x) * 0.5f,
+                                (btnMin.y + btnMax.y - crossSize.y) * 0.5f),
+                         clearHovered ? palette::kTextStrong : palette::kTextFaint, "×");
+        if (clearHovered) ImGui::SetTooltip("清除搜索，回到全部预制");
+        ImGui::SetCursorScreenPos(cursorAfterRow);
+        if (clearClicked) {
+            st.searchBuf[0] = '\0';
+            st.selStructure.clear();
+            st.selFunction.clear();
+            logLine(st, "已清除搜索，回到全部预制");
+            refreshList(st);   // 回到目录列表（该根下全部 prefab）
+        }
+    }
+}
+
 void processDocumentAction(AppState& st, bool& running) {
     if (g_closeRequested) {
         st.pendingAction = true; st.pendingClose = true; st.actionApproved = false;
@@ -2969,7 +3051,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         lastUiScale = g_uiScale;   // 首帧：启动时已按 g_uiScale 设好面板宽度
     } else if (g_uiScale != lastUiScale) {
         const float k = g_uiScale / lastUiScale;
-        st.leftW = std::max(120.0f * g_uiScale, st.leftW * k);
+        st.leftW = std::max(160.0f * g_uiScale, st.leftW * k);
         st.rightW = std::max(160.0f * g_uiScale, st.rightW * k);
         lastUiScale = g_uiScale;
     }
@@ -3002,89 +3084,6 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::BeginChild("##leftcol", ImVec2(leftColW, colH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
-    // 顶部搜索行：关键词输入框 + 漏斗图标 + 搜索按钮；结构/功能/相似操作收进弹窗。
-    const float rowRightX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-    ImGui::TextColored(ImColor(palette::kTextStrong), "搜索");
-    ImGui::SameLine();
-    const float fieldX = ImGui::GetCursorPosX();
-    const float optionsBtnW = ImGui::GetFrameHeight();
-    const float searchBtnMinW = ImGui::CalcTextSize("搜索").x + ImGui::GetStyle().FramePadding.x * 2;
-    const float searchBtnW = std::min(140.0f * g_uiScale, std::max(searchBtnMinW,
-        rowRightX - fieldX - optionsBtnW - 60.0f * g_uiScale - ImGui::GetStyle().ItemSpacing.x * 2));
-    const float rightBlockW = optionsBtnW + searchBtnW + ImGui::GetStyle().ItemSpacing.x * 2.0f;
-    ImGui::SetNextItemWidth(std::max(1.0f, rowRightX - fieldX - rightBlockW));
-    // 允许行末的「×」清除按钮叠在输入框右端取点击
-    ImGui::SetNextItemAllowOverlap();
-    if (ImGui::InputText("##q", st.searchBuf, sizeof(st.searchBuf),
-                         ImGuiInputTextFlags_EnterReturnsTrue)) {
-        runSearch(st);
-    }
-    recordUiControl(st, "search-query");
-    const ImVec2 qMin = ImGui::GetItemRectMin();   // 输入框矩形：行末据此画「×」
-    const ImVec2 qMax = ImGui::GetItemRectMax();
-
-    ImGui::SameLine();
-    ImVec2 optionsMin, optionsMax;
-    if (drawSearchOptionsButton(st, ImVec2(optionsBtnW, ImGui::GetFrameHeight()), optionsMin,
-                                optionsMax)) {
-        ImGui::OpenPopup("##search-options-popup");
-    }
-    if (ImGui::IsPopupOpen("##search-options-popup")) {
-        const ImGuiViewport* popupVp = ImGui::GetMainViewport();
-        const float margin = 8.0f * g_uiScale;
-        const float popupW = std::min(560.0f * g_uiScale, popupVp->WorkSize.x - margin * 2);
-        const float popupH = popupVp->WorkSize.y - margin * 2;
-        ImVec2 popupPos(optionsMin.x, optionsMax.y + ImGui::GetStyle().ItemSpacing.y);
-        popupPos.x = std::min(popupPos.x, popupVp->WorkPos.x + popupVp->WorkSize.x - popupW - margin);
-        popupPos.x = std::max(popupPos.x, popupVp->WorkPos.x + margin);
-        ImGui::SetNextWindowPos(popupPos, ImGuiCond_Appearing);
-        ImGui::SetNextWindowSizeConstraints(ImVec2(popupW, 0.0f), ImVec2(popupW, popupH));
-    }
-    drawSearchOptionsPopup(st);
-
-    ImGui::SameLine();
-    // 「搜索」是这一行的主要动作，用强调色（同表头选中色）与右侧灰色按钮区分开
-    // 注意直接传 ImU32：ImColor 同时可转 ImU32/ImVec4，会让 PushStyleColor 的两个重载歧义
-    ImGui::PushStyleColor(ImGuiCol_Button, palette::kAccent);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette::kAccentHover);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette::kAccentHover);
-    const bool searchClicked = ImGui::Button("搜索", ImVec2(searchBtnW, 0));
-    recordUiControl(st, "search-button");
-    ImGui::PopStyleColor(3);
-    if (searchClicked) runSearch(st);
-
-    // 输入框内右端的「×」：清除搜索状态（关键词 + 结构/功能选择）并回到全部预制列表。
-    // 叠在输入框上画，所以先用 InvisibleButton 占位再自己画底与字——用 Button("×") 会因内边距
-    // 把字撑出小方框。画之前先存光标、画完还原，否则这一行之后的结果表位置会被带偏。
-    const bool hasSearchState = st.searchBuf[0] != '\0' || !st.selStructure.empty() ||
-                               !st.selFunction.empty() || st.resultMode != "directory";
-    if (hasSearchState) {
-        const float clearInset = 4.0f;
-        const float clearSize = std::max(16.0f, ImGui::GetFrameHeight() - clearInset * 2.0f);
-        const ImVec2 btnMin(qMax.x - clearSize - clearInset, qMin.y + clearInset);
-        const ImVec2 btnMax(btnMin.x + clearSize, btnMin.y + clearSize);
-        const ImVec2 cursorAfterRow = ImGui::GetCursorScreenPos();
-        ImGui::SetCursorScreenPos(btnMin);
-        const bool clearClicked = ImGui::InvisibleButton("##clearsearch", ImVec2(clearSize, clearSize));
-        recordUiControl(st, "search-clear");
-        const bool clearHovered = ImGui::IsItemHovered();
-        ImDrawList* clearDl = ImGui::GetWindowDrawList();
-        if (clearHovered) clearDl->AddRectFilled(btnMin, btnMax, palette::kButtonHover, 3.0f);
-        const ImVec2 crossSize = ImGui::CalcTextSize("×");
-        clearDl->AddText(ImVec2((btnMin.x + btnMax.x - crossSize.x) * 0.5f,
-                                (btnMin.y + btnMax.y - crossSize.y) * 0.5f),
-                         clearHovered ? palette::kTextStrong : palette::kTextFaint, "×");
-        if (clearHovered) ImGui::SetTooltip("清除搜索，回到全部预制");
-        ImGui::SetCursorScreenPos(cursorAfterRow);
-        if (clearClicked) {
-            st.searchBuf[0] = '\0';
-            st.selStructure.clear();
-            st.selFunction.clear();
-            logLine(st, "已清除搜索，回到全部预制");
-            refreshList(st);   // 回到目录列表（该根下全部 prefab）
-        }
-    }
-
     pollRebuild(st);
     {
         // 后台字体名预热完成情况（线程只累加计数，日志由界面线程写）
@@ -3110,8 +3109,10 @@ void drawUi(AppState& st, bool& wantQuit) {
     // 不跟随鼠标、也不跟随悬停行——不会被列表滚动/列宽变化牵动，也不会在列表里跳来跳去。
     std::string rowTip;
     bool showRowTip = false;
-    ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_None);
+    ImGui::BeginChild("##list", ImVec2(st.leftW, availH), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (ImGui::IsWindowFocused()) st.focusPanel = 1;
+    drawSearchBar(st);   // 结果表单独滚动，搜索栏留在列表顶部；其高度已从剩余空间中扣除。
     // 动态 Widget 面板只在有控件时显示（同原版 pack/pack_forget），预留其高度给结果表
     const float dynPanelH = st.dynRows.empty() ? 0.0f : kDynPanelBaseH * g_uiScale;
     const float resultsH =
@@ -3183,6 +3184,7 @@ void drawUi(AppState& st, bool& wantQuit) {
             ImGui::PopID();
         }
         ImGui::EndTable();
+        recordUiControl(st, "results-table");
     }
     st.scrollResults = false;   // 滚动请求只在被消费的这一帧有效
     st.scrollResultsToTop = false;
@@ -3225,7 +3227,8 @@ void drawUi(AppState& st, bool& wantQuit) {
     const ImVec2 listMin = ImGui::GetItemRectMin();
     // 列表列｜画布列之间的分隔条：它的左缘就是列表的视觉右边界。子窗口自身的 item 矩形不含
     // 右侧滚动条，右缘会少算一截（实测少 13px，提示框会缩在列表里），所以用分隔条来定位。
-    splitterBar("##splitL", &st.leftW, 160.0f, 700.0f, availH, +1.0f);
+    splitterBar("##splitL", &st.leftW, 160.0f * g_uiScale, 700.0f, availH, +1.0f);
+    recordUiControl(st, "list-splitter");
     const float listRightX = ImGui::GetItemRectMin().x;
     // 提示框在列表外绘制：工具提示窗口不受子窗口裁剪，位置也不会被表/子窗口改写。
     // 起点取列表右上角（内容向列表右侧展开、顶边与列表顶对齐），与鼠标/悬停行无关。
