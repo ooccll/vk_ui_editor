@@ -1829,7 +1829,7 @@ void Inspector::spritePicker() {
     if (picker_.requested) { ImGui::OpenPopup("选择引用 · SpriteFrame"); picker_.requested = false; }
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const ImVec2 maximum(std::max(300.0f, display.x - 24 * scale_), std::max(300.0f, display.y - 24 * scale_));
-    ImGui::SetNextWindowSize(ImVec2(std::min(1040 * scale_, maximum.x), std::min(700 * scale_, maximum.y)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(std::min(1600 * scale_, maximum.x), std::min(700 * scale_, maximum.y)), ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(680 * scale_, maximum.x), std::min(480 * scale_, maximum.y)), maximum);
     bool windowOpen = true;
     if (!ImGui::BeginPopupModal("选择引用 · SpriteFrame", &windowOpen, ImGuiWindowFlags_NoSavedSettings)) {
