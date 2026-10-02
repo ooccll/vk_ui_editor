@@ -3240,12 +3240,26 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::BeginChild("##canvascol", ImVec2(0, availH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     // 预览选项（对应原版 chk_*；任一改变即重渲染，与原版勾选框即时生效一致）
-    // 全部收进「显示选项」下拉，下拉排在该行最左，其后是动作按钮。
+    // 全部收进「显示选项」下拉；工具条整组右对齐到预览列，空间不足时从当前左边界开始。
     auto optCheckbox = [&](const char* label, bool* value) {
         if (ImGui::Checkbox(label, value) && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
     };
     // 预览文字固定为「显示选项」；宽度按字号算（文字 + 箭头 + 内边距），否则会退回 ImGui 默认的整宽
-    ImGui::SetNextItemWidth(ImGui::CalcTextSize("显示选项").x + ImGui::GetFrameHeight() * 1.6f);
+    const float displayOptsWidth = ImGui::CalcTextSize("显示选项").x + ImGui::GetFrameHeight() * 1.6f;
+    const bool sliceExportRunning = sliceExportState().running.load();
+    const float buttonPadding = ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float sliceButtonWidth = ImGui::CalcTextSize("生成切图PNG").x + buttonPadding;
+    const float pngButtonWidth = ImGui::CalcTextSize("生成PNG").x + buttonPadding;
+    const float outputDirButtonWidth = ImGui::CalcTextSize("打开输出目录").x + buttonPadding;
+    const float exportStatusWidth = sliceExportRunning ? ImGui::CalcTextSize("导出中…").x : 0.0f;
+    const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
+    const float toolbarWidth = displayOptsWidth + sliceButtonWidth + pngButtonWidth + outputDirButtonWidth +
+        (sliceExportRunning ? exportStatusWidth : 0.0f) +
+        itemSpacing * (sliceExportRunning ? 4.0f : 3.0f);
+    const float toolbarLeft = ImGui::GetCursorPosX();
+    const float toolbarRight = toolbarLeft + ImGui::GetContentRegionAvail().x;
+    ImGui::SetCursorPosX(std::max(toolbarLeft, toolbarRight - toolbarWidth));
+    ImGui::SetNextItemWidth(displayOptsWidth);
     if (ImGui::BeginCombo("##displayopts", "显示选项")) {
         // 「Lua 动态Widget」一个开关同时管两件事：注入动态子控件 + 画它们的填充/边框
         // （原独立的「动态控件填充/边框」已并入此开关，用户要求）
@@ -3280,7 +3294,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                           "根节点坐标生效 / 内容包围盒居中 / 显示线框 / 显示节点名");
     ImGui::SameLine();
     if (ImGui::Button("生成切图PNG")) startSliceExport(st);
-    if (sliceExportState().running.load()) {
+    if (sliceExportRunning) {
         ImGui::SameLine();
         ImGui::TextColored(ImColor(0xe0, 0xb0, 0x60, 0xff), "导出中…");
     }
