@@ -2312,7 +2312,10 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     if (isSelectedRow) flags |= ImGuiTreeNodeFlags_Selected;
 
     ImGui::PushID(key.c_str());
-    if (ImGui::SmallButton(visible ? "●" : "○")) toggleRequest = path;   // 可见性开关
+    if (ImGui::SmallButton(visible ? "●" : "○")) {
+        selectByPath(st, path);
+        toggleRequest = path;
+    }
     {
         const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
         st.testControls["visibility:" + std::to_string(idx)] = ImVec4(a.x, a.y, b.x, b.y);
@@ -2346,7 +2349,10 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
         st.expandTreePath.clear();
     }
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) selectByPath(st, path);
-    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) st.ctxRequest = path;   // 右键菜单目标
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        selectByPath(st, path);
+        st.ctxRequest = path;
+    }
     if (open && !leaf) {
         for (int i = 0; i < static_cast<int>(children.size()); i++) {
             path.push_back(i);
