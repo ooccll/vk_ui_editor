@@ -3573,7 +3573,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::BeginChild("##canvascol", ImVec2(0, availH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     // 预览选项（对应原版 chk_*；任一改变即重渲染，与原版勾选框即时生效一致）
-    // 全部收进「显示选项」下拉并右对齐；缩放控件留在左侧，导出操作集中在菜单栏。
+    // 全部收进「显示选项」下拉；缩放控件与它组成右对齐的一行，导出操作集中在菜单栏。
     auto drawCheckbox = [&](const char* label, bool* value) {
         ImGui::PushStyleColor(ImGuiCol_FrameBg, palette::kCheckboxBg);
         const bool changed = ImGui::Checkbox(label, value);
@@ -3587,24 +3587,24 @@ void drawUi(AppState& st, bool& wantQuit) {
     const float displayOptsWidth = ImGui::CalcTextSize("显示选项").x + ImGui::GetFrameHeight() * 1.6f;
     const float buttonPadding = ImGui::GetStyle().FramePadding.x * 2.0f;
     const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
-    const float toolbarWidth = displayOptsWidth;
     const float toolbarLeft = ImGui::GetCursorPosX();
-    const float toolbarRight = toolbarLeft + ImGui::GetContentRegionAvail().x;
-    const float zoomLabelWidth = ImGui::CalcTextSize("图片缩放").x;
+    const float toolbarAvailableWidth = ImGui::GetContentRegionAvail().x;
+    const float toolbarRight = toolbarLeft + toolbarAvailableWidth;
     const float resetZoomWidth = ImGui::CalcTextSize("默认缩放").x + buttonPadding;
-    const float zoomFixedWidth = zoomLabelWidth + resetZoomWidth + itemSpacing * 2.0f;
-    const float minZoomSliderWidth = 140.0f * g_uiScale;
-    const bool wrapZoomControls = toolbarRight - toolbarLeft <
-        toolbarWidth + itemSpacing + zoomFixedWidth + minZoomSliderWidth;
+    const float zoomSliderMaxWidth = 130.0f * g_uiScale;
+    const float zoomFixedWidth = resetZoomWidth + itemSpacing;
+    const float minZoomSliderWidth = 70.0f * g_uiScale;
+    const bool wrapZoomControls = toolbarAvailableWidth <
+        displayOptsWidth + itemSpacing + zoomFixedWidth + minZoomSliderWidth;
+    const float zoomControlsWidth = std::min(zoomSliderMaxWidth + zoomFixedWidth,
+        toolbarAvailableWidth - (wrapZoomControls ? 0.0f : displayOptsWidth + itemSpacing));
+    const float toolbarGroupWidth = wrapZoomControls ? displayOptsWidth :
+        displayOptsWidth + itemSpacing + zoomControlsWidth;
     // 缩放请求等画布尺寸更新后再应用，避免工具条换行时被尺寸适配再次乘上比例。
     float requestedZoom = 0.0f;
     auto drawZoomControls = [&](float width) {
         ImGui::BeginDisabled(!st.hasImage);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("图片缩放");
-        recordUiControl(st, "preview-zoom-label");
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(std::max(1.0f, std::min(260.0f * g_uiScale, width - zoomFixedWidth)));
+        ImGui::SetNextItemWidth(std::max(1.0f, std::min(zoomSliderMaxWidth, width - zoomFixedWidth)));
         float percent = st.zoom * 100.0f;
         if (ImGui::SliderFloat("##previewzoom", &percent, kMinZoom * 100.0f, kMaxZoom * 100.0f,
                                "%.0f%%", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp |
@@ -3612,18 +3612,16 @@ void drawUi(AppState& st, bool& wantQuit) {
             requestedZoom = std::clamp(percent / 100.0f, kMinZoom, kMaxZoom);
         }
         recordUiControl(st, "preview-zoom");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("缩放预览图片（5%%–800%%）；Ctrl+单击可输入百分比");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("缩放预览图片（5%%–800%%）；Ctrl+单击可输入百分比。\n"
+                              "在预览图上按住鼠标右键可以拖动图片");
         ImGui::SameLine();
         if (ImGui::Button("默认缩放")) st.fitPending = true;
         recordUiControl(st, "preview-zoom-reset");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("适配当前预览区域并居中，清除平移");
         ImGui::EndDisabled();
     };
-    if (!wrapZoomControls) {
-        drawZoomControls(toolbarRight - toolbarLeft - toolbarWidth - itemSpacing);
-        ImGui::SameLine();
-    }
-    ImGui::SetCursorPosX(std::max(toolbarLeft, toolbarRight - toolbarWidth));
+    ImGui::SetCursorPosX(std::max(toolbarLeft, toolbarRight - toolbarGroupWidth));
     ImGui::SetNextItemWidth(displayOptsWidth);
     if (ImGui::BeginCombo("##displayopts", "显示选项")) {
         // 「Lua 动态Widget」一个开关同时管两件事：注入动态子控件 + 画它们的填充/边框
@@ -3658,7 +3656,9 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 显示文字 / 显示背景图 / 渲染精灵 /\n"
                           "根节点坐标生效 / 内容包围盒居中 / 显示线框 / 显示节点名");
-    if (wrapZoomControls) drawZoomControls(toolbarRight - toolbarLeft);
+    if (wrapZoomControls) ImGui::SetCursorPosX(std::max(toolbarLeft, toolbarRight - zoomControlsWidth));
+    else ImGui::SameLine();
+    drawZoomControls(zoomControlsWidth);
 
     ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);

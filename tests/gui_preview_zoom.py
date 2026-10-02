@@ -160,24 +160,27 @@ def canvas_center(report):
     return ((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2)
 
 
-def check_layout(report, wrapped=None):
+def check_layout(report, wrapped=None, scale=1):
     controls = report["controls"]
-    label, slider, reset = [controls[name] for name in
-                            ("preview-zoom-label", "preview-zoom", "preview-zoom-reset")]
+    slider, reset = [controls[name] for name in ("preview-zoom", "preview-zoom-reset")]
     options = controls["preview-display-options"]
     canvas = controls["preview-canvas"]
-    assert label[2] <= slider[0] < slider[2] <= reset[0] < reset[2], controls
-    assert reset[2] <= canvas[2] + 1 and label[0] >= canvas[0] - 1, controls
+    assert "preview-zoom-label" not in controls, controls
+    assert slider[0] >= canvas[0] - 1 and options[0] >= canvas[0] - 1, controls
+    assert math.isclose(reset[2], canvas[2], abs_tol=1), controls
+    assert slider[2] - slider[0] <= 130 * scale + 1, controls
     assert slider[3] < canvas[1] and reset[3] < canvas[1], controls
     assert math.isclose(slider[1], reset[1], abs_tol=1), controls
-    assert math.isclose(options[2], canvas[2], abs_tol=1), controls
     assert "menu-export" in controls and "preview-output-directory" not in controls, controls
     if wrapped is None:
         wrapped = slider[1] > options[3]
     if wrapped:
+        assert slider[0] < slider[2] <= reset[0] < reset[2], controls
+        assert math.isclose(options[2], canvas[2], abs_tol=1), controls
         assert options[3] < slider[1], controls
     else:
-        assert reset[2] < options[0] and math.isclose(slider[1], options[1], abs_tol=1), controls
+        assert options[2] <= slider[0] < slider[2] <= reset[0] < reset[2], controls
+        assert math.isclose(slider[1], options[1], abs_tol=1), controls
 
 
 def main():
@@ -192,7 +195,7 @@ def main():
     prepare_fixture()
 
     baseline = run(args.exe, "baseline", frames=6)
-    check_layout(baseline)
+    check_layout(baseline, scale=1)
     canvas = baseline["controls"]["preview-canvas"]
     point = (
         round(canvas[0] + (canvas[2] - canvas[0]) * 0.25),
@@ -266,17 +269,22 @@ def main():
 
     for scale in [1.5, 2]:
         result = run(args.exe, f"layout_{scale}", scale=scale)
-        check_layout(result)
+        check_layout(result, scale=scale)
         reset = run(args.exe, f"default_zoom_{scale}", scale=scale,
                     actions=view + click(4, "preview-zoom-reset"))
         assert reset["pan"] == [0, 0] and math.isclose(reset["zoom"], result["zoom"], abs_tol=1e-5)
     narrow_actions = [{"frame": 2, "op": "list-panel", "width": 700},
                       {"frame": 3, "op": "panel", "width": 900}]
     narrow = run(args.exe, "layout_narrow", actions=narrow_actions)
-    check_layout(narrow, wrapped=False)
+    check_layout(narrow, wrapped=False, scale=1)
+    compact = run(args.exe, "layout_compact", actions=narrow_actions +
+                  [{"frame": 4, "op": "panel", "width": 1230}])
+    check_layout(compact, wrapped=False, scale=1)
+    slider = compact["controls"]["preview-zoom"]
+    assert 70 <= slider[2] - slider[0] < 130, slider
     wrapped = run(args.exe, "layout_wrapped", actions=narrow_actions +
-                  [{"frame": 4, "op": "panel", "width": 1150}])
-    check_layout(wrapped, wrapped=True)
+                  [{"frame": 4, "op": "panel", "width": 1300}])
+    check_layout(wrapped, wrapped=True, scale=1)
     print("PASS preview zoom controls, fit reset, tabs, session and DPI layouts", flush=True)
 
 
