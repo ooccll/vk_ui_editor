@@ -3575,6 +3575,39 @@ void drawUi(AppState& st, bool& wantQuit) {
         itemSpacing * (sliceExportRunning ? 4.0f : 3.0f);
     const float toolbarLeft = ImGui::GetCursorPosX();
     const float toolbarRight = toolbarLeft + ImGui::GetContentRegionAvail().x;
+    const float zoomLabelWidth = ImGui::CalcTextSize("图片缩放").x;
+    const float resetZoomWidth = ImGui::CalcTextSize("默认缩放").x + buttonPadding;
+    const float zoomFixedWidth = zoomLabelWidth + resetZoomWidth + itemSpacing * 2.0f;
+    const float minZoomSliderWidth = 140.0f * g_uiScale;
+    const bool wrapZoomControls = toolbarRight - toolbarLeft <
+        toolbarWidth + itemSpacing + zoomFixedWidth + minZoomSliderWidth;
+    // 缩放请求等画布尺寸更新后再应用，避免工具条换行时被尺寸适配再次乘上比例。
+    float requestedZoom = 0.0f;
+    auto drawZoomControls = [&](float width) {
+        ImGui::BeginDisabled(!st.hasImage);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("图片缩放");
+        recordUiControl(st, "preview-zoom-label");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(std::max(1.0f, std::min(260.0f * g_uiScale, width - zoomFixedWidth)));
+        float percent = st.zoom * 100.0f;
+        if (ImGui::SliderFloat("##previewzoom", &percent, kMinZoom * 100.0f, kMaxZoom * 100.0f,
+                               "%.0f%%", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp |
+                                   ImGuiSliderFlags_NoRoundToFormat)) {
+            requestedZoom = std::clamp(percent / 100.0f, kMinZoom, kMaxZoom);
+        }
+        recordUiControl(st, "preview-zoom");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("缩放预览图片（5%%–800%%）；Ctrl+单击可输入百分比");
+        ImGui::SameLine();
+        if (ImGui::Button("默认缩放")) st.fitPending = true;
+        recordUiControl(st, "preview-zoom-reset");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("适配当前预览区域并居中，清除平移");
+        ImGui::EndDisabled();
+    };
+    if (!wrapZoomControls) {
+        drawZoomControls(toolbarRight - toolbarLeft - toolbarWidth - itemSpacing);
+        ImGui::SameLine();
+    }
     ImGui::SetCursorPosX(std::max(toolbarLeft, toolbarRight - toolbarWidth));
     ImGui::SetNextItemWidth(displayOptsWidth);
     if (ImGui::BeginCombo("##displayopts", "显示选项")) {
@@ -3606,6 +3639,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::Checkbox("显示节点名", &st.showNames);
         ImGui::EndCombo();
     }
+    recordUiControl(st, "preview-display-options");
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 显示文字 / 显示背景图 / 渲染精灵 /\n"
                           "根节点坐标生效 / 内容包围盒居中 / 显示线框 / 显示节点名");
@@ -3619,6 +3653,8 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (ImGui::Button("生成PNG")) savePng(st);
     ImGui::SameLine();
     if (ImGui::Button("打开输出目录")) openOutputDir();
+    recordUiControl(st, "preview-output-directory");
+    if (wrapZoomControls) drawZoomControls(toolbarRight - toolbarLeft);
 
     ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -3666,6 +3702,14 @@ void drawUi(AppState& st, bool& wantQuit) {
             }
         }
         if (zoomableCanvas) st.lastCanvasSize = canvasSize;
+        if (requestedZoom > 0.0f && st.hasImage) {
+            // 画布中心下的图像源坐标保持不变：平移随缩放倍率同步变化。
+            const float k = requestedZoom / st.zoom;
+            st.pan.x *= k;
+            st.pan.y *= k;
+            st.zoom = requestedZoom;
+            st.fitPending = false;
+        }
         if (st.fitPending && st.hasImage && zoomableCanvas) {
             // 适配窗口：min(画布/图)×0.98，四周留 2% 余量。配合 kPreviewCanvasW/H=1600/0.98 与
             // 900/0.98，画布区比渲染画布大 2%，两者相乘正好 1.00——预览按原始像素显示且不贴边。

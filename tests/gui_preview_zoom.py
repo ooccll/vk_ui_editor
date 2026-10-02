@@ -1,9 +1,10 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""验证 Ctrl+滚轮缩放时鼠标下的预览源坐标保持不变。"""
+"""验证预览缩放条、复位、分页恢复及 Ctrl+滚轮的光标锚点。"""
 
 import argparse
 import json
+import math
 from pathlib import Path
 import subprocess
 
@@ -76,26 +77,32 @@ def prepare_fixture():
     )
 
 
-def run(exe: Path, name: str, point=None, ctrl_wheel=False):
+def run(exe: Path, name: str, point=None, ctrl_wheel=False, actions=(), scale=1,
+        frames=24, source=WORKING, state=None, restore=False):
     report = OUT / f"{name}.json"
     shot = OUT / f"{name}.png"
+    script = OUT / f"{name}_script.json"
+    script.write_text(json.dumps(actions, ensure_ascii=False), encoding="utf-8")
+    original = WORKING.read_bytes()
     args = [
         str(exe),
-        "--prefab-root",
-        str(PREFABS),
-        "--open",
-        str(WORKING),
-        "--no-state",
         "--no-auto-index",
         "--ui-scale",
-        "1",
+        str(scale),
         "--shot",
         str(shot),
         "--shot-frames",
-        "6",
+        str(frames),
+        "--edit-script",
+        str(script),
         "--edit-report",
         str(report),
     ]
+    if not restore:
+        args += ["--prefab-root", str(PREFABS)]
+        if source:
+            args += ["--open", str(source)]
+    args += ["--state-file", str(state)] if state else ["--no-state"]
     if point is not None:
         args += ["--hover", f"{point[0]},{point[1]}"]
     if ctrl_wheel:
@@ -115,6 +122,8 @@ def run(exe: Path, name: str, point=None, ctrl_wheel=False):
     result = json.loads(report.read_text(encoding="utf-8"))
     failures = [event for event in result["events"] if event["error"]]
     assert not failures, (name, failures)
+    assert WORKING.read_bytes() == original and not result["dirty"], name
+    print(f"PASS {name}", flush=True)
     return result
 
 
@@ -130,6 +139,47 @@ def image_source_at(report, point):
     return ((point[0] - origin_x) / zoom, (point[1] - origin_y) / zoom)
 
 
+def click(frame, target, x=0.5):
+    return [{"frame": frame - 1, "op": "hover", "target": target, "x": x},
+            {"frame": frame, "op": "click", "target": target, "x": x},
+            {"frame": frame + 1, "op": "release", "target": target, "x": x}]
+
+
+def slider_input(value):
+    return [{"frame": 2, "op": "key", "key": "ctrl", "down": True}] + click(4, "preview-zoom") + [
+        {"frame": 6, "op": "key", "key": "ctrl", "down": False},
+        {"frame": 7, "op": "key", "key": "ctrl+a", "down": True},
+        {"frame": 8, "op": "key", "key": "ctrl+a", "down": False},
+        {"frame": 9, "op": "text", "value": str(value)},
+        {"frame": 10, "op": "key", "key": "enter", "down": True},
+        {"frame": 11, "op": "key", "key": "enter", "down": False}]
+
+
+def canvas_center(report):
+    rect = report["controls"]["preview-canvas"]
+    return ((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2)
+
+
+def check_layout(report, wrapped=None):
+    controls = report["controls"]
+    label, slider, reset = [controls[name] for name in
+                            ("preview-zoom-label", "preview-zoom", "preview-zoom-reset")]
+    options, output = [controls[name] for name in
+                       ("preview-display-options", "preview-output-directory")]
+    canvas = controls["preview-canvas"]
+    assert label[2] <= slider[0] < slider[2] <= reset[0] < reset[2], controls
+    assert reset[2] <= canvas[2] + 1 and label[0] >= canvas[0] - 1, controls
+    assert slider[3] < canvas[1] and reset[3] < canvas[1], controls
+    assert math.isclose(slider[1], reset[1], abs_tol=1), controls
+    assert math.isclose(output[2], canvas[2], abs_tol=1), controls
+    if wrapped is None:
+        wrapped = slider[1] > options[3]
+    if wrapped:
+        assert options[3] < slider[1] and output[3] < slider[1], controls
+    else:
+        assert reset[2] < options[0] and math.isclose(slider[1], options[1], abs_tol=1), controls
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -141,14 +191,15 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     prepare_fixture()
 
-    baseline = run(args.exe, "baseline")
+    baseline = run(args.exe, "baseline", frames=6)
+    check_layout(baseline)
     canvas = baseline["controls"]["preview-canvas"]
     point = (
         round(canvas[0] + (canvas[2] - canvas[0]) * 0.25),
         round(canvas[1] + (canvas[3] - canvas[1]) * 0.35),
     )
-    baseline = run(args.exe, "baseline_hover", point=point)
-    zoomed = run(args.exe, "ctrl_wheel", point=point, ctrl_wheel=True)
+    baseline = run(args.exe, "baseline_hover", point=point, frames=6)
+    zoomed = run(args.exe, "ctrl_wheel", point=point, ctrl_wheel=True, frames=6)
 
     before = image_source_at(baseline, point)
     after = image_source_at(zoomed, point)
@@ -157,6 +208,73 @@ def main():
     hover_doc = zoomed["previewHoverDoc"]
     assert max(abs(before[i] - hover_doc[i]) for i in range(2)) < 1e-3, (before, hover_doc)
     print(f"PASS Ctrl+滚轮锚点保持: point={point} source={before}")
+
+    for name, x, expected in [("slider_min", 0.01, 0.05), ("slider_max", 0.99, 8.0)]:
+        result = run(args.exe, name, actions=click(4, "preview-zoom", x))
+        assert math.isclose(result["zoom"], expected, abs_tol=1e-5), result["zoom"]
+        assert result["imageHash"] == baseline["imageHash"]
+    for value, expected in [(250, 2.5), (0, 0.05), (10000, 8.0)]:
+        result = run(args.exe, f"slider_input_{value}", actions=slider_input(value))
+        assert math.isclose(result["zoom"], expected, abs_tol=1e-5), result["zoom"]
+
+    view = [{"frame": 2, "op": "view", "zoom": 0.75, "x": 37, "y": -23}]
+    positioned = run(args.exe, "positioned", actions=view)
+    drag = [{"frame": 3, "op": "hover", "target": "preview-zoom", "x": 0.25},
+            {"frame": 4, "op": "click", "target": "preview-zoom", "x": 0.25},
+            {"frame": 5, "op": "hover", "target": "preview-zoom", "x": 0.75},
+            {"frame": 6, "op": "release", "target": "preview-zoom", "x": 0.75}]
+    dragged = run(args.exe, "slider_drag", actions=view + drag)
+    assert dragged["zoom"] > positioned["zoom"] and dragged["imageHash"] == baseline["imageHash"]
+    assert max(abs(a - b) for a, b in zip(image_source_at(positioned, canvas_center(positioned)),
+                                        image_source_at(dragged, canvas_center(dragged)))) < 1e-3
+    reset = run(args.exe, "default_zoom", actions=view + drag + click(9, "preview-zoom-reset"))
+    assert reset["pan"] == [0, 0] and math.isclose(reset["zoom"], baseline["zoom"], abs_tol=1e-5)
+    assert reset["imageHash"] == baseline["imageHash"]
+
+    # Ctrl+滚轮修改视图后，Ctrl+单击滑条读取的百分比应是新的值。
+    wheel_input = [{"frame": 3, "op": "key", "key": "ctrl", "down": True}] + click(5, "preview-zoom")
+    wheel_input += [{"frame": 7, "op": "key", "key": "ctrl", "down": False},
+                    {"frame": 8, "op": "key", "key": "ctrl+a", "down": True},
+                    {"frame": 9, "op": "key", "key": "ctrl+a", "down": False},
+                    {"frame": 10, "op": "key", "key": "ctrl", "down": True},
+                    {"frame": 11, "op": "key", "key": "c", "down": True},
+                    {"frame": 12, "op": "key", "key": "c", "down": False},
+                    {"frame": 13, "op": "key", "key": "ctrl", "down": False}]
+    synced = run(args.exe, "wheel_slider_sync", point=point, ctrl_wheel=True, actions=wheel_input)
+    assert math.isclose(synced["zoom"], zoomed["zoom"], abs_tol=1e-5)
+    assert math.isclose(float(synced["clipboard"]), zoomed["zoom"] * 100, abs_tol=0.5), synced["clipboard"]
+
+    tab_actions = view + drag + [{"frame": 9, "op": "new-tab", "path": str(WORKING)},
+                                {"frame": 12, "op": "view", "zoom": 0.5, "x": -5, "y": 8},
+                                {"frame": 14, "op": "activate-tab", "tab": 1}]
+    switched = run(args.exe, "tab_zoom_restore", actions=tab_actions)
+    assert switched["activeWorkspace"] == 1 and math.isclose(switched["zoom"], dragged["zoom"], abs_tol=1e-5)
+    assert switched["pan"] == dragged["pan"]
+    state = OUT / "session.json"
+    state.unlink(missing_ok=True)
+    saved = run(args.exe, "tab_reset_save", actions=tab_actions + click(17, "preview-zoom-reset") +
+                [{"frame": 20, "op": "save-session"}], state=state)
+    other = next(page for page in saved["workspaces"] if page["id"] == 2)
+    assert other["zoom"] == 0.5 and other["pan"] == [-5, 8]
+    restored = run(args.exe, "session_zoom_restore", state=state, restore=True)
+    assert math.isclose(restored["zoom"], saved["zoom"], abs_tol=1e-5) and restored["pan"] == [0, 0]
+
+    empty = run(args.exe, "empty", source=None)
+    disabled = run(args.exe, "empty_disabled", source=None,
+                   actions=click(4, "preview-zoom", 0.99) + click(8, "preview-zoom-reset"))
+    assert not disabled["current"] and disabled["zoom"] == empty["zoom"] and disabled["pan"] == empty["pan"]
+
+    for scale in [1.5, 2]:
+        result = run(args.exe, f"layout_{scale}", scale=scale)
+        check_layout(result)
+        reset = run(args.exe, f"default_zoom_{scale}", scale=scale,
+                    actions=view + click(4, "preview-zoom-reset"))
+        assert reset["pan"] == [0, 0] and math.isclose(reset["zoom"], result["zoom"], abs_tol=1e-5)
+    narrow_actions = [{"frame": 2, "op": "list-panel", "width": 700},
+                      {"frame": 3, "op": "panel", "width": 900}]
+    narrow = run(args.exe, "layout_narrow", actions=narrow_actions)
+    check_layout(narrow, wrapped=True)
+    print("PASS preview zoom controls, fit reset, tabs, session and DPI layouts", flush=True)
 
 
 if __name__ == "__main__":
