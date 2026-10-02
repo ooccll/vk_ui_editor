@@ -2918,7 +2918,7 @@ void drawSearchBar(AppState& st) {
     ImGui::SetNextItemWidth(std::max(1.0f, rowRightX - fieldX - rightBlockW));
     // 允许行末的「×」清除按钮叠在输入框右端取点击
     ImGui::SetNextItemAllowOverlap();
-    if (ImGui::InputTextWithHint("##q", "搜索关键词", st.searchBuf, sizeof(st.searchBuf),
+    if (ImGui::InputTextWithHint("##q", "搜文件名、所含文字或图片资源", st.searchBuf, sizeof(st.searchBuf),
                                  ImGuiInputTextFlags_EnterReturnsTrue)) {
         runSearch(st);
     }
