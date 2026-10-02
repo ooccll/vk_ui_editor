@@ -164,18 +164,18 @@ def check_layout(report, wrapped=None):
     controls = report["controls"]
     label, slider, reset = [controls[name] for name in
                             ("preview-zoom-label", "preview-zoom", "preview-zoom-reset")]
-    options, output = [controls[name] for name in
-                       ("preview-display-options", "preview-output-directory")]
+    options = controls["preview-display-options"]
     canvas = controls["preview-canvas"]
     assert label[2] <= slider[0] < slider[2] <= reset[0] < reset[2], controls
     assert reset[2] <= canvas[2] + 1 and label[0] >= canvas[0] - 1, controls
     assert slider[3] < canvas[1] and reset[3] < canvas[1], controls
     assert math.isclose(slider[1], reset[1], abs_tol=1), controls
-    assert math.isclose(output[2], canvas[2], abs_tol=1), controls
+    assert math.isclose(options[2], canvas[2], abs_tol=1), controls
+    assert "menu-export" in controls and "preview-output-directory" not in controls, controls
     if wrapped is None:
         wrapped = slider[1] > options[3]
     if wrapped:
-        assert options[3] < slider[1] and output[3] < slider[1], controls
+        assert options[3] < slider[1], controls
     else:
         assert reset[2] < options[0] and math.isclose(slider[1], options[1], abs_tol=1), controls
 
@@ -273,7 +273,10 @@ def main():
     narrow_actions = [{"frame": 2, "op": "list-panel", "width": 700},
                       {"frame": 3, "op": "panel", "width": 900}]
     narrow = run(args.exe, "layout_narrow", actions=narrow_actions)
-    check_layout(narrow, wrapped=True)
+    check_layout(narrow, wrapped=False)
+    wrapped = run(args.exe, "layout_wrapped", actions=narrow_actions +
+                  [{"frame": 4, "op": "panel", "width": 1150}])
+    check_layout(wrapped, wrapped=True)
     print("PASS preview zoom controls, fit reset, tabs, session and DPI layouts", flush=True)
 
 

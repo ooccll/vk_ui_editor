@@ -3512,6 +3512,21 @@ void drawUi(AppState& st, bool& wantQuit) {
             recordUiControl(st, "menu-open-directory");
             ImGui::EndMenu();
         }
+        const bool exportMenuOpen = ImGui::BeginMenu("导出");
+        recordUiControl(st, "menu-export");
+        if (exportMenuOpen) {
+            if (ImGui::MenuItem("导出整图 PNG", nullptr, false, st.hasImage)) savePng(st);
+            recordUiControl(st, "menu-export-png");
+            const auto& exportState = sliceExportState();
+            const bool canExportSlices = !st.currentAbs.empty() &&
+                !exportState.running.load() && !exportState.done.load();
+            if (ImGui::MenuItem("导出切图 PNG", nullptr, false, canExportSlices)) startSliceExport(st);
+            recordUiControl(st, "menu-export-slices");
+            ImGui::Separator();
+            if (ImGui::MenuItem("打开输出目录")) openOutputDir();
+            recordUiControl(st, "menu-output-directory");
+            ImGui::EndMenu();
+        }
         ImGui::EndMenuBar();
     }
     if (openDirectoryRequested) openDirPicked(st);
@@ -3557,22 +3572,15 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::BeginChild("##canvascol", ImVec2(0, availH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     // 预览选项（对应原版 chk_*；任一改变即重渲染，与原版勾选框即时生效一致）
-    // 全部收进「显示选项」下拉；工具条整组右对齐到预览列，空间不足时从当前左边界开始。
+    // 全部收进「显示选项」下拉并右对齐；缩放控件留在左侧，导出操作集中在菜单栏。
     auto optCheckbox = [&](const char* label, bool* value) {
         if (ImGui::Checkbox(label, value) && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
     };
     // 预览文字固定为「显示选项」；宽度按字号算（文字 + 箭头 + 内边距），否则会退回 ImGui 默认的整宽
     const float displayOptsWidth = ImGui::CalcTextSize("显示选项").x + ImGui::GetFrameHeight() * 1.6f;
-    const bool sliceExportRunning = sliceExportState().running.load();
     const float buttonPadding = ImGui::GetStyle().FramePadding.x * 2.0f;
-    const float sliceButtonWidth = ImGui::CalcTextSize("生成切图PNG").x + buttonPadding;
-    const float pngButtonWidth = ImGui::CalcTextSize("生成PNG").x + buttonPadding;
-    const float outputDirButtonWidth = ImGui::CalcTextSize("打开输出目录").x + buttonPadding;
-    const float exportStatusWidth = sliceExportRunning ? ImGui::CalcTextSize("导出中…").x : 0.0f;
     const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
-    const float toolbarWidth = displayOptsWidth + sliceButtonWidth + pngButtonWidth + outputDirButtonWidth +
-        (sliceExportRunning ? exportStatusWidth : 0.0f) +
-        itemSpacing * (sliceExportRunning ? 4.0f : 3.0f);
+    const float toolbarWidth = displayOptsWidth;
     const float toolbarLeft = ImGui::GetCursorPosX();
     const float toolbarRight = toolbarLeft + ImGui::GetContentRegionAvail().x;
     const float zoomLabelWidth = ImGui::CalcTextSize("图片缩放").x;
@@ -3643,17 +3651,6 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 显示文字 / 显示背景图 / 渲染精灵 /\n"
                           "根节点坐标生效 / 内容包围盒居中 / 显示线框 / 显示节点名");
-    ImGui::SameLine();
-    if (ImGui::Button("生成切图PNG")) startSliceExport(st);
-    if (sliceExportRunning) {
-        ImGui::SameLine();
-        ImGui::TextColored(ImColor(0xe0, 0xb0, 0x60, 0xff), "导出中…");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("生成PNG")) savePng(st);
-    ImGui::SameLine();
-    if (ImGui::Button("打开输出目录")) openOutputDir();
-    recordUiControl(st, "preview-output-directory");
     if (wrapZoomControls) drawZoomControls(toolbarRight - toolbarLeft);
 
     ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_None,
@@ -3947,9 +3944,14 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::EndChild();   // ##canvascol
 
     // 底部：日志（自身滚动）
-    // 操作按钮不在这里：复制名称/导出节点PNG 走节点右键菜单，保存PNG/打开输出目录在画布上方工具条
+    // 复制名称/导出节点PNG 走节点右键菜单，整图/切图导出及打开输出目录走顶部「导出」菜单。
     // 分隔线画在日志子窗口**外面**：它在父窗口里，不随日志滚动，始终钉在日志区顶端
     ImGui::Separator();
+    // 全窗口共用切图任务；提示只占用固定底部区域中的一行，不改变上方画布尺寸。
+    if (sliceExportState().running.load()) {
+        ImGui::TextColored(ImColor(0xe0, 0xb0, 0x60, 0xff), "导出中…");
+        recordUiControl(st, "slice-export-status");
+    }
     // 日志：整块交给**只读多行输入框**渲染——文字可鼠标拖选/双击选词、Ctrl+A 全选、Ctrl+C 复制
     // （原来是每行一个 TextWrapped，只能看不能选）。随之而来的两点差异：
     //   * 滚动归输入框自己的内层子窗口管，所以「滚到最新行」是用 SetNextWindowScroll 设在那一层上
