@@ -29,6 +29,32 @@ std::string displayPath(std::string path) {
     std::replace(path.begin(), path.end(), '/', '\\');
     return path;
 }
+// 把资源相对来源路径插入目录树；沿路的目录与叶子各计一次帧数，目录帧数即递归聚合值。
+void insertAtlasSource(AtlasTreeNode& root, const std::string& source) {
+    AtlasTreeNode* node = &root;
+    size_t begin = 0;
+    while (begin < source.size()) {
+        const size_t end = source.find('\\', begin);
+        const std::string part = source.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+        if (part.empty()) break;
+        const bool leaf = end == std::string::npos;
+        const std::string id = node->id.empty() ? part : node->id + "\\" + part;
+        auto& child = node->children.emplace(part, AtlasTreeNode{}).first->second;
+        if (child.id.empty()) { child.id = id; child.label = part; }
+        child.directory = !leaf;
+        ++child.frames;
+        if (leaf) break;
+        node = &child;
+        begin = end + 1;
+    }
+}
+// 目录筛选匹配自身及子路径；叶子图集只匹配精确来源路径。
+bool atlasFilterMatches(const std::string& filter, const std::string& source) {
+    if (filter.empty()) return true;
+    if (source == filter) return true;
+    return source.size() > filter.size() && source.compare(0, filter.size(), filter) == 0 &&
+        source[filter.size()] == '\\';
+}
 std::string assetType(const ordered_json& meta, const fs::path& file) {
     const auto importer = meta.contains("importer") && meta["importer"].is_string() ? meta["importer"].get<std::string>() : "";
     static const std::map<std::string, std::string> types = {{"sprite-frame", "cc.SpriteFrame"},
@@ -386,8 +412,11 @@ void Inspector::setThumbnailTexture(const std::string& uuid, uint64_t generation
 }
 ordered_json Inspector::pickerState() const {
     std::lock_guard<std::mutex> lock(previewMutex_);
+    ordered_json expanded = ordered_json::array();
+    for (const auto& entry : picker_.treeOpen) if (entry.second) expanded.push_back(entry.first);
     return {{"open", picker_.open}, {"current", picker_.value}, {"pending", picker_.pending},
-        {"grid", picker_.grid}, {"atlas", picker_.atlasFilter}, {"thumbnailSize", picker_.thumbnailSize},
+        {"grid", picker_.grid}, {"atlas", picker_.atlasFilter}, {"expanded", expanded},
+        {"thumbnailSize", picker_.thumbnailSize},
         {"previewMode", picker_.previewMode}, {"search", picker_.search}, {"cachedThumbnails", thumbnails_.size()},
         {"fontFilter", picker_.fontFilter}, {"sample", picker_.sample}, {"samplePreset", picker_.samplePreset},
         {"sampleSize", picker_.sampleSize}, {"lightBackground", picker_.lightBackground}};
@@ -1761,6 +1790,41 @@ void Inspector::legacyReferencePicker() {
     record("reference-confirm");
     ImGui::EndPopup();
 }
+void Inspector::drawAtlasTree(const AtlasTreeNode& node) {
+    for (const auto& entry : node.children) {
+        const AtlasTreeNode& child = entry.second;
+        ImGui::PushID(child.id.c_str());
+        const bool selected = picker_.atlasFilter == child.id;
+        const std::string label = child.label + " (" + std::to_string(child.frames) + ")";
+        if (child.directory) {
+            // 展开箭头独立成一个按钮，只改展开状态；行内文本用 Selectable 只改筛选。
+            bool& open = picker_.treeOpen[child.id];
+            if (ImGui::ArrowButton("##toggle", open ? ImGuiDir_Down : ImGuiDir_Right)) open = !open;
+            record("atlas-toggle:" + child.id);
+            ImGui::SameLine(0, 4 * scale_);
+            if (ImGui::Selectable(label.c_str(), selected)) {
+                picker_.atlasFilter = child.id;
+                picker_.scrollSelection = true; picker_.scrollTop = true;
+            }
+            record("atlas-choice:" + child.id);
+            if (open) {
+                ImGui::Indent(16 * scale_);
+                drawAtlasTree(child);
+                ImGui::Unindent(16 * scale_);
+            }
+        } else {
+            // 叶子没有箭头，用等宽占位保持与目录同级对齐。
+            ImGui::Dummy(ImVec2(ImGui::GetFrameHeight(), 0));
+            ImGui::SameLine(0, 4 * scale_);
+            if (ImGui::Selectable(label.c_str(), selected)) {
+                picker_.atlasFilter = child.id;
+                picker_.scrollSelection = true; picker_.scrollTop = true;
+            }
+            record("atlas-choice:" + child.id);
+        }
+        ImGui::PopID();
+    }
+}
 void Inspector::spritePicker() {
     if (picker_.requested) { ImGui::OpenPopup("选择引用 · SpriteFrame"); picker_.requested = false; }
     const ImVec2 display = ImGui::GetIO().DisplaySize;
@@ -1780,35 +1844,42 @@ void Inspector::spritePicker() {
     const bool searchActive = pickerSearch("搜索名称、路径或 UUID");
 
     std::vector<const AssetChoice*> matches;
-    std::vector<std::pair<std::string, std::string>> atlases;  // 显示名（含帧数）/ 筛选键（相对来源）
+    AtlasTreeNode atlasTree;
     int totalFrames = 0, hiddenByAtlas = 0;
     if (catalog_->ready) {
         const auto currentUuid = picker_.value.is_object() ? picker_.value.value("__uuid__", "") : "";
         std::string currentAtlas;
-        // 图集身份用已规范化的相对来源路径（= 列表里显示的名字），跨盘符/分隔符都稳定。
-        std::map<std::string, int> atlasInfo;
+        // 图集身份用已规范化的相对来源路径（= 树的节点 ID），跨盘符/分隔符都稳定。
+        std::set<std::string> atlasSources, atlasDirs;
         for (const auto& c : catalog_->choices) {
             if (c.type != "cc.SpriteFrame") continue;
             ++totalFrames;
             if (c.uuid == currentUuid) currentAtlas = c.source;
-            ++atlasInfo[c.source];
+            atlasSources.insert(c.source);
+            insertAtlasSource(atlasTree, c.source);
+            for (size_t pos = c.source.find('\\'); pos != std::string::npos; pos = c.source.find('\\', pos + 1))
+                atlasDirs.insert(c.source.substr(0, pos));
         }
         for (const auto& c : catalog_->choices) if (c.uuid == currentUuid) {
             picker_.currentLabel = displayPath(c.name);
             std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
             break;
         }
-        // 打开窗口时定位当前引用所在图集；定位不到或图集已失效时退回「全部」。
-        if (!picker_.atlasReady) { picker_.atlasFilter = currentAtlas; picker_.atlasReady = true; }
-        if (!picker_.atlasFilter.empty() && !atlasInfo.count(picker_.atlasFilter)) picker_.atlasFilter.clear();
-        for (const auto& entry : atlasInfo)
-            atlases.push_back({entry.first + " (" + std::to_string(entry.second) + ")", entry.first});
-        std::sort(atlases.begin(), atlases.end());
+        // 打开窗口时定位当前引用所在图集并自动展开其全部父目录；定位不到或图集已失效时退回「全部」。
+        if (!picker_.atlasReady) {
+            picker_.atlasFilter = currentAtlas;
+            picker_.atlasReady = true;
+            picker_.treeOpen.clear();
+            for (size_t pos = currentAtlas.find('\\'); pos != std::string::npos; pos = currentAtlas.find('\\', pos + 1))
+                picker_.treeOpen[currentAtlas.substr(0, pos)] = true;
+        }
+        if (!picker_.atlasFilter.empty() && !atlasSources.count(picker_.atlasFilter) &&
+            !atlasDirs.count(picker_.atlasFilter)) picker_.atlasFilter.clear();
         const auto query = lower(displayPath(picker_.search));
         for (const auto& c : catalog_->choices) {
             if (c.type != "cc.SpriteFrame") continue;
             if (!query.empty() && c.searchText.find(query) == std::string::npos) continue;
-            if (!picker_.atlasFilter.empty() && c.source != picker_.atlasFilter) { ++hiddenByAtlas; continue; }
+            if (!atlasFilterMatches(picker_.atlasFilter, c.source)) { ++hiddenByAtlas; continue; }
             matches.push_back(&c);
         }
     }
@@ -1823,23 +1894,17 @@ void Inspector::spritePicker() {
         ImGui::TableSetupColumn("##browser", ImGuiTableColumnFlags_WidthStretch, 0.46f);
         ImGui::TableSetupColumn("##preview", ImGuiTableColumnFlags_WidthStretch, 0.36f);
         ImGui::TableNextRow();
-        // 左列：图集列表，「全部」置顶；选中图集只显示该图集的 SpriteFrame。
+        // 左列：图集文件树，「全部」置顶；目录节点递归筛选，叶子节点只筛选该图集。
         ImGui::TableSetColumnIndex(0);
         ImGui::BeginChild("##reference-atlases", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
         ImGui::TextUnformatted("图集");
         ImGui::Separator();
         if (ImGui::Selectable(("全部 (" + std::to_string(totalFrames) + ")").c_str(), picker_.atlasFilter.empty())) {
-            picker_.atlasFilter.clear(); picker_.scrollSelection = true;
+            picker_.atlasFilter.clear(); picker_.scrollSelection = true; picker_.scrollTop = true;
         }
         record("atlas-choice:all");
-        for (const auto& a : atlases) {
-            ImGui::PushID(a.second.c_str());
-            if (ImGui::Selectable(a.first.c_str(), picker_.atlasFilter == a.second)) {
-                picker_.atlasFilter = a.second; picker_.scrollSelection = true;
-            }
-            record("atlas-choice:" + a.second);
-            ImGui::PopID();
-        }
+        if (catalog_->ready)
+            drawAtlasTree(atlasTree);
         ImGui::EndChild();
         // 中列：缩略图网格。
         ImGui::TableSetColumnIndex(1);
@@ -1854,7 +1919,7 @@ void Inspector::spritePicker() {
         record("reference-thumbnail-size");
         ImGui::TextDisabled("%d 项", int(matches.size()));
         if (matches.empty() && hiddenByAtlas > 0)
-            ImGui::TextDisabled("当前图集没有匹配，「全部」还有 %d 项", hiddenByAtlas);
+            ImGui::TextDisabled("当前筛选没有匹配，「全部」还有 %d 项", hiddenByAtlas);
         ImGui::BeginChild("##choices", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoNavInputs);
         const ImVec2 choicesPos = ImGui::GetWindowPos(), choicesSize = ImGui::GetWindowSize();
         controlRects["reference-choices"] = ImVec4(choicesPos.x, choicesPos.y, choicesPos.x + choicesSize.x, choicesPos.y + choicesSize.y);

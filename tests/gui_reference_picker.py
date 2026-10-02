@@ -88,7 +88,17 @@ def setup():
     (source.parent / "Broken.png.meta").write_text(json.dumps({"uuid": str(uuid.uuid4()),
         "importer": "texture", "subMetas": {"Missing": {"uuid": broken_uuid,
         "width": 20, "height": 20, "trimX": 0, "trimY": 0}}}), encoding="utf-8")
-    return source, rotated_uuid, broken_uuid
+    # 嵌套图集：验证打开窗口时自动展开当前引用所在图集的所有父目录。
+    nested_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, "picker-nested"))
+    nested_texture_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, "picker-nested-texture"))
+    nested = source.parent / "Gallery" / "Deep" / "Nested.png"
+    nested.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGBA", (16, 16), (10, 200, 120, 255)).save(nested)
+    nested.with_suffix(".png.meta").write_text(json.dumps({"uuid": nested_texture_uuid,
+        "importer": "texture", "subMetas": {"Frame": {"uuid": nested_uuid,
+        "rawTextureUuid": nested_texture_uuid, "width": 16, "height": 16,
+        "trimX": 0, "trimY": 0, "sprite": "Frame", "rotated": False}}}), encoding="utf-8")
+    return source, rotated_uuid, broken_uuid, nested_uuid
 
 
 def unchanged(result, before, after):
@@ -106,7 +116,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
     args = parser.parse_args()
-    source, rotated_uuid, broken_uuid = setup()
+    source, rotated_uuid, broken_uuid, nested_uuid = setup()
     open_picker = [{"frame": 2, "op": "scroll", "y": 9000}] + ui.click(4, "12:/_spriteFrame")
     choose = open_picker + ui.click(100, "asset-choice:" + ui.SPRITE_UUID)
     # 打开窗口默认定位当前引用所在图集：ZFestival.png 只有 Initial / Preview 两帧。
@@ -144,18 +154,70 @@ def main():
     unchanged(resized, before, after)
     assert 64 <= resized["picker"]["thumbnailSize"] <= 160 and resized["picker"]["thumbnailSize"] != 96
 
-    # 左侧图集列表：点击具体图集只显示该图集，点击「全部」显示所有 SpriteFrame。
+    # 左侧是可展开的文件树：目录节点递归筛选、叶子图集精确筛选，「全部」置顶。
     module = relative_source(ui.PROJECT / "assets" / "Gallery" / "Module00" / "1.png")
+    module_dir, deep_dir = "Gallery\\Module00", "Gallery\\Deep"
+    nested_source = "Gallery\\Deep\\Nested.png"
+    def module_frame(i):
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"picker-frame-{i}"))
+    def thumbs(result):
+        return sum(k.startswith("asset-choice:") for k in result["controls"])
+
+    # 打开窗口默认定位当前图集（根目录叶子），不展开任何目录。
+    default_tree, before, after = ui.run(args.exe, "picker_tree_default",
+        open_picker + ui.click(104, "reference-details"), frames=130)
+    unchanged(default_tree, before, after)
+    assert default_tree["picker"]["atlas"] == current_atlas
+    assert default_tree["picker"]["expanded"] == []
+    assert "atlas-choice:" + current_atlas in default_tree["controls"]
+    assert "atlas-choice:" + module not in default_tree["controls"]
+
+    # 展开箭头只改展开状态：展开后子目录可见，再收起又隐藏。
+    expanded, before, after = ui.run(args.exe, "picker_tree_expand",
+        open_picker + ui.click(100, "atlas-toggle:Gallery") + ui.click(104, "atlas-toggle:" + module_dir), frames=132)
+    unchanged(expanded, before, after)
+    assert "Gallery" in expanded["picker"]["expanded"] and module_dir in expanded["picker"]["expanded"]
+    assert "atlas-choice:" + module_dir in expanded["controls"] and "atlas-choice:" + module in expanded["controls"]
+    collapsed, before, after = ui.run(args.exe, "picker_tree_collapse",
+        open_picker + ui.click(100, "atlas-toggle:Gallery") + ui.click(104, "atlas-toggle:" + module_dir) +
+        ui.click(108, "atlas-toggle:Gallery"), frames=136)
+    unchanged(collapsed, before, after)
+    assert "Gallery" not in collapsed["picker"]["expanded"]
+    assert "atlas-choice:Gallery" in collapsed["controls"]
+    assert "atlas-choice:" + module_dir not in collapsed["controls"]
+
+    # 点击目录节点：递归筛选该目录自身及所有子路径，叶子图集节点只筛选该图集。
+    recursive, before, after = ui.run(args.exe, "picker_tree_dir_filter",
+        open_picker + ui.click(100, "atlas-toggle:Gallery") + ui.click(104, "atlas-choice:Gallery"), frames=132)
+    unchanged(recursive, before, after)
+    assert recursive["picker"]["atlas"] == "Gallery"
+    assert recursive["picker"]["expanded"] == ["Gallery"]
+    assert thumbs(recursive) > 2 and "asset-choice:" + module_frame(0) in recursive["controls"]
+    assert "asset-choice:" + ui.SPRITE_UUID not in recursive["controls"]
     picked, before, after = ui.run(args.exe, "picker_atlas_choice",
-        open_picker + ui.click(100, atlas_key(module)), frames=125)
+        open_picker + ui.click(100, "atlas-toggle:Gallery") + ui.click(104, "atlas-toggle:" + module_dir) +
+        ui.click(108, atlas_key(module)), frames=138)
     unchanged(picked, before, after)
     assert picked["picker"]["atlas"] == module
-    assert sum(k.startswith("asset-choice:") for k in picked["controls"]) == 1
+    assert thumbs(picked) == 1
+
+    # 当前引用在嵌套目录里：打开窗口自动展开全部父目录并选中该图集。
+    nested_data = ui.fixture()
+    nested_data[12]["_spriteFrame"] = {"__uuid__": nested_uuid}
+    located, before, after = ui.run(args.exe, "picker_tree_locate", open_picker, frames=130, data=nested_data)
+    assert before == after and not located["dirty"]
+    assert located["document"][12]["_spriteFrame"] == {"__uuid__": nested_uuid}
+    assert located["picker"]["atlas"] == nested_source
+    assert "Gallery" in located["picker"]["expanded"] and deep_dir in located["picker"]["expanded"]
+    assert module_dir not in located["picker"]["expanded"]
+    assert "atlas-choice:" + nested_source in located["controls"]
+
     everything, before, after = ui.run(args.exe, "picker_atlas_all",
         open_picker + ui.click(100, "atlas-choice:all"), frames=125)
     unchanged(everything, before, after)
     assert everything["picker"]["atlas"] == ""
-    assert sum(k.startswith("asset-choice:") for k in everything["controls"]) > 2
+    assert everything["picker"]["expanded"] == []
+    assert thumbs(everything) > 2
     # 当前引用不在资源库里时定位不到图集，退回「全部」。
     unknown_uuid = str(uuid.uuid4())
     unknown_data = ui.fixture()
@@ -164,7 +226,21 @@ def main():
     assert before == after and not unknown["dirty"]
     assert unknown["document"][12]["_spriteFrame"] == {"__uuid__": unknown_uuid}
     assert unknown["picker"]["atlas"] == ""
-    assert sum(k.startswith("asset-choice:") for k in unknown["controls"]) > 2
+    assert unknown["picker"]["expanded"] == []
+    assert thumbs(unknown) > 2
+
+    # 搜索只作用于当前树节点范围内的缩略图：目录内搜索命中子目录，叶子内搜索命中不到。
+    scoped_dir, before, after = ui.run(args.exe, "picker_tree_search_dir",
+        open_picker + ui.click(100, "atlas-toggle:Gallery") + ui.click(104, "atlas-choice:Gallery") +
+        ui.text_edit(108, "reference-search", "Module5", enter=False), frames=150)
+    unchanged(scoped_dir, before, after)
+    assert scoped_dir["picker"]["atlas"] == "Gallery"
+    assert "asset-choice:" + module_frame(57) in scoped_dir["controls"] and thumbs(scoped_dir) <= 10
+    scoped_leaf, before, after = ui.run(args.exe, "picker_tree_search_leaf",
+        open_picker + ui.text_edit(104, "reference-search", "Gallery/Module57", enter=False), frames=132)
+    unchanged(scoped_leaf, before, after)
+    assert scoped_leaf["picker"]["atlas"] == current_atlas
+    assert thumbs(scoped_leaf) == 0
 
     search = choose + ui.text_edit(104, "reference-search", ui.SPRITE_UUID, enter=False)
     searched, before, after = ui.run(args.exe, "picker_search_uuid", search, frames=125)

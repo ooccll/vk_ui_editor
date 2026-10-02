@@ -12,6 +12,14 @@
 namespace inspector {
 
 struct AssetChoice { std::string uuid, name, path, type, source, searchText; };
+// 左侧图集浏览器目录树：id 为规范化的资源相对路径（反斜杠），同时用作展开状态与筛选键。
+struct AtlasTreeNode {
+    std::string id;      // 目录不含尾分隔符；叶子为完整来源相对路径
+    std::string label;   // 目录名或图集文件名
+    bool directory = false;
+    int frames = 0;      // 目录为递归帧数，叶子为该图集的 SpriteFrame 数
+    std::map<std::string, AtlasTreeNode> children;  // 按名称排序
+};
 struct AssetCatalog {
     std::mutex mutex;
     std::condition_variable loaded;
@@ -86,9 +94,11 @@ private:
         std::string pendingLabel;
         bool genericAsset = false;
         bool grid = true;
-        // 图集筛选：空表示「全部」，打开窗口时定位当前引用所在图集。
+        // 图集筛选：空表示「全部」，目录路径表示递归筛选该目录，图集文件路径表示精确筛选。
         std::string atlasFilter;
         bool atlasReady = false;
+        // 图集树展开状态：节点 ID（规范化相对路径）→ 是否展开；打开时只展开当前图集的父目录。
+        std::map<std::string, bool> treeOpen;
         bool scrollSelection = true;
         bool scrollTop = false;
         float thumbnailSize = 96;
@@ -151,6 +161,7 @@ private:
     void queue(int id, const std::string& path, const ordered_json& value);
     void referencePicker();
     void spritePicker();
+    void drawAtlasTree(const AtlasTreeNode& node);
     void fontPicker();
     void pickerLabels();
     bool pickerSearch(const char* hint);
