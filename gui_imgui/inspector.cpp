@@ -1561,7 +1561,6 @@ void Inspector::legacyReferencePicker() {
                 if (selected) flags |= ImGuiTreeNodeFlags_Selected;
                 const bool open = ImGui::TreeNodeEx("component", flags, "%s", type.c_str());
                 record("node-choice:" + std::to_string(component));
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
                 if (selectable && ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
                     selectPending(mkRef(component), referenceName(mkRef(component)));
                     confirm = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
@@ -1603,7 +1602,6 @@ void Inspector::legacyReferencePicker() {
                 const std::string name = document_->doc.arr[node].value("_name", "(unnamed)");
                 const bool open = ImGui::TreeNodeEx("node", flags, "%s", name.c_str());
                 record("node-choice:" + std::to_string(node));
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", displayPath(nodePath(document_->doc.arr, node)).c_str());
                 if (selectable && ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
                     selectPending(mkRef(node), referenceName(mkRef(node)));
                     confirm = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
