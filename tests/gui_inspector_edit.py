@@ -93,6 +93,11 @@ def text_edit(frame, target, value, enter=True):
     return actions
 
 
+def wheel(frame, target, ticks, horizontal=0):
+    return [{"frame": frame, "op": "hover", "target": target},
+            {"frame": frame, "op": "wheel", "ticks": ticks, "horizontal": horizontal}]
+
+
 def copy_text(frame, target):
     return click(frame, target) + [
         {"frame": frame + 2, "op": "key", "key": "ctrl+a", "down": True},
@@ -133,6 +138,7 @@ def main():
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe")
     parser.add_argument("--widget-only", action="store_true")
     parser.add_argument("--panel-only", action="store_true")
+    parser.add_argument("--wheel-only", action="store_true")
     args = parser.parse_args()
     if args.widget_only:
         OUT = ROOT / "tests" / "out" / "gui_widget"
@@ -140,6 +146,10 @@ def main():
         PREFABS = PROJECT / "assets" / "Prefab"
     elif args.panel_only:
         OUT = ROOT / "tests" / "out" / "gui_node_panel"
+        PROJECT = OUT / "project"
+        PREFABS = PROJECT / "assets" / "Prefab"
+    elif args.wheel_only:
+        OUT = ROOT / "tests" / "out" / "gui_numeric_wheel"
         PROJECT = OUT / "project"
         PREFABS = PROJECT / "assets" / "Prefab"
     PREFABS.mkdir(parents=True, exist_ok=True)
@@ -167,6 +177,10 @@ def main():
 
     if args.widget_only:
         run_widget_tests(args)
+        return
+    if not args.panel_only:
+        run_wheel_tests(args)
+    if args.wheel_only:
         return
     run_panel_tests(args)
     if args.panel_only:
@@ -332,6 +346,156 @@ def main():
             assert controls["panel-title"][2] <= controls["save"][0]
     run_widget_tests(args)
     print("All inspector GUI scenarios passed; screenshots and reports:", OUT)
+
+
+def run_wheel_tests(args):
+    baseline, _, _ = run(args.exe, "wheel_baseline")
+    for target, field, expected in [
+        ("1:/_anchorPoint/x", lambda d: d[1]["_anchorPoint"]["x"], 0.6),
+        ("1:/_anchorPoint/y", lambda d: d[1]["_anchorPoint"]["y"], 0.6),
+        ("1:/@scale/x", lambda d: d[1]["_trs"]["array"][7], 1.1),
+        ("1:/@scale/y", lambda d: d[1]["_trs"]["array"][8], 1.1),
+        ("1:/@position/x", lambda d: d[1]["_trs"]["array"][0], 1),
+        ("1:/_contentSize/width", lambda d: d[1]["_contentSize"]["width"], 321),
+    ]:
+        result, before, after = run(args.exe, "wheel_" + target.split("/")[-2].lstrip("_@") + "_" + target.split("/")[-1],
+                                   click(2, target) + wheel(5, target, 1))
+        assert field(result["document"]) == expected and result["dirty"] and before == after, result
+        assert result["inspectorScroll"] == baseline["inspectorScroll"] and not result["error"]
+
+    target = "1:/@scale/x"
+    shifted, _, _ = run(args.exe, "wheel_shift_scale", click(2, target) + [
+        {"frame": 5, "op": "key", "key": "shift", "down": True}] + wheel(5, target, 1))
+    assert shifted["document"][1]["_trs"]["array"][7] == 2
+    assert shifted["inspectorScroll"] == baseline["inspectorScroll"] and not shifted["error"]
+    shifted, _, _ = run(args.exe, "wheel_shift_integer", click(2, "1:/_opacity") + [
+        {"frame": 5, "op": "key", "key": "shift", "down": True}] + wheel(5, "1:/_opacity", -2))
+    assert shifted["document"][1]["_opacity"] == 235 and not shifted["error"]
+    assert shifted["imageHash"] != baseline["imageHash"]
+    data = fixture(); data[1]["_is3DNode"] = True
+    z, _, _ = run(args.exe, "wheel_scale_z", click(2, "1:/@scale/z") + wheel(5, "1:/@scale/z", 1), data=data)
+    assert z["document"][1]["_trs"]["array"][9] == 1.1
+
+    fractional, _, _ = run(args.exe, "wheel_fractional_value",
+        text_edit(2, "1:/_contentSize/width", "123.25", False) + wheel(9, "1:/_contentSize/width", -1))
+    assert fractional["document"][1]["_contentSize"]["width"] == 122.25 and not fractional["error"]
+    precise, _, _ = run(args.exe, "wheel_decimal_display", click(2, "1:/_anchorPoint/x") +
+        sum((wheel(5 + n, "1:/_anchorPoint/x", 1) for n in range(3)), []) + copy_text(12, "1:/_anchorPoint/x"))
+    assert precise["document"][1]["_anchorPoint"]["x"] == 0.8 and precise["clipboard"] == "0.8"
+    data = fixture(); data[1]["_trs"]["array"][7] = 0.3
+    zero, _, _ = run(args.exe, "wheel_zero_without_float_noise", click(2, target) +
+        wheel(5, target, -3) + copy_text(10, target), data=data)
+    assert zero["document"][1]["_trs"]["array"][7] == 0 and zero["clipboard"] == "0"
+    restored, before, after = run(args.exe, "wheel_restore_original", click(2, target) +
+        wheel(5, target, 1) + wheel(7, target, -1))
+    assert restored["document"][1]["_trs"]["array"][7] == 1 and not restored["dirty"] and before == after
+    partial_actions = click(2, target) + sum((wheel(5 + n, target, 0.25) for n in range(3)), [])
+    partial, _, _ = run(args.exe, "wheel_partial_tick", partial_actions)
+    assert not partial["dirty"] and partial["document"][1]["_trs"]["array"][7] == 1
+    complete, _, _ = run(args.exe, "wheel_accumulate_tick", partial_actions + wheel(8, target, 0.25))
+    assert complete["document"][1]["_trs"]["array"][7] == 1.1
+
+    for name, actions in [
+        ("unfocused", wheel(5, "1:/_opacity", -1)),
+        ("outside", click(2, "1:/_opacity") + wheel(5, "1:/_opacity:label", -1)),
+        ("other_input", click(2, "1:/_opacity") + wheel(5, "1:/_anchorPoint/x", -1)),
+        ("string", click(2, "1:/_name") + wheel(5, "1:/_name", -1)),
+    ]:
+        result, before, after = run(args.exe, "wheel_" + name, actions)
+        assert result["document"] == baseline["document"] and not result["dirty"] and before == after
+        assert result["inspectorScroll"] > baseline["inspectorScroll"], result
+    horizontal, _, _ = run(args.exe, "wheel_horizontal", click(2, target) + wheel(5, target, 0, -1))
+    assert not horizontal["dirty"]
+    after_scroll, _, _ = run(args.exe, "wheel_after_panel_scroll", wheel(2, "1:/_opacity", -0.01) +
+        click(5, "1:/_opacity") + wheel(8, "1:/_opacity", -1))
+    assert after_scroll["document"][1]["_opacity"] == 254 and not after_scroll["error"]
+    trickled, _, _ = run(args.exe, "wheel_native_event_trickle", [
+        {"frame": 1, "op": "input-trickle", "enabled": True}] + click(3, "1:/@scale/x") + wheel(8, "1:/@scale/x", 1))
+    assert trickled["document"][1]["_trs"]["array"][7] == 1.1 and not trickled["error"]
+    trickled, _, _ = run(args.exe, "wheel_native_shift_trickle", [
+        {"frame": 1, "op": "input-trickle", "enabled": True}] + click(3, "1:/@scale/x") + [
+        {"frame": 8, "op": "key", "key": "shift", "down": True}] + wheel(8, "1:/@scale/x", 1))
+    assert trickled["document"][1]["_trs"]["array"][7] == 2 and not trickled["error"]
+    trickled, _, _ = run(args.exe, "wheel_native_outside_trickle", [
+        {"frame": 1, "op": "input-trickle", "enabled": True}] + click(3, "1:/_opacity") + wheel(8, "1:/_opacity:label", -1))
+    assert not trickled["dirty"] and trickled["inspectorScroll"] > baseline["inspectorScroll"]
+    conflicted, _, _ = run(args.exe, "wheel_conflicted_draft",
+        text_edit(2, "1:/_contentSize/width", "321.25", False) + [
+        {"frame": 9, "op": "set", "id": 1, "path": "/_contentSize/width", "value": 400}] +
+        wheel(10, "1:/_contentSize/width", 1) + copy_text(13, "1:/_contentSize/width"))
+    assert conflicted["document"][1]["_contentSize"]["width"] == 400 and conflicted["error"]
+    assert conflicted["clipboard"] == "321.25" and conflicted["drafts"]
+    for value in ("e", "999"):
+        invalid, before, after = run(args.exe, "wheel_invalid_" + value,
+            text_edit(2, "1:/_opacity", value, False) + wheel(9, "1:/_opacity", -1) + copy_text(12, "1:/_opacity"))
+        assert invalid["document"][1]["_opacity"] == 255 and invalid["error"] and before == after
+        assert invalid["clipboard"] == value
+    for name, current, ticks, expected in [
+        ("upper", 254, 10, 255), ("lower", 1, -10, 0),
+    ]:
+        data = fixture(); data[1]["_opacity"] = current
+        bounded, _, _ = run(args.exe, "wheel_bound_" + name,
+            click(2, "1:/_opacity") + wheel(5, "1:/_opacity", ticks), data=data)
+        assert bounded["document"][1]["_opacity"] == expected and not bounded["error"]
+    for name, current, ticks, expected, overflow in [
+        ("uint_precise", 18446744073709551615, -1, 18446744073709551614, False),
+        ("uint_overflow", 18446744073709551615, 1, 18446744073709551615, True),
+        ("int_overflow", -9223372036854775808, -1, -9223372036854775808, True),
+        ("negative", 0, -1, -1, False),
+    ]:
+        data = fixture(); data[1]["_components"] = []; data[1]["customNumber"] = current
+        integer, _, _ = run(args.exe, "wheel_" + name,
+            click(2, "1:/customNumber") + wheel(5, "1:/customNumber", ticks), data=data)
+        assert integer["document"][1]["customNumber"] == expected and bool(integer["error"]) == overflow
+
+    for name, type_name, key, start, ticks, fast, expected in [
+        ("progress", "cc.ProgressBar", "_N$progress", 0.5, 1, False, 0.6),
+        ("progress_upper", "cc.ProgressBar", "_N$progress", 0.5, 1, True, 1),
+        ("progress_lower", "cc.ProgressBar", "_N$progress", 0.5, -1, True, 0),
+        ("slider", "cc.Slider", "_N$progress", 0.5, 1, False, 0.6),
+        ("fill_start", "cc.Sprite", "_fillStart", 0.5, 1, False, 0.6),
+        ("fill_range", "cc.Sprite", "_fillRange", 0.5, -1, False, 0.4),
+    ]:
+        data = fixture(); data[1]["_components"] = [ref(13)]
+        data.append({"__type__": type_name, "node": ref(1), "_enabled": True, key: start})
+        if type_name == "cc.Sprite": data[13]["_type"] = 3
+        target = "13:/" + key
+        actions = [{"frame": 2, "op": "scroll", "y": 300}] + click(5, target)
+        if fast: actions.append({"frame": 8, "op": "key", "key": "shift", "down": True})
+        result, _, _ = run(args.exe, "wheel_" + name, actions + wheel(8, target, ticks), data=data)
+        assert result["document"][13][key] == expected and not result["error"], result
+
+    data = fixture(); data[1]["_components"] = [ref(13)]
+    data.append({"__type__": "cc.Sprite", "node": ref(1), "_enabled": True, "_type": 3,
+                 "_fillCenter": {"__type__": "cc.Vec2", "x": 0.5, "y": 0.5}})
+    target = "13:/_fillCenter/x"
+    centered, _, _ = run(args.exe, "wheel_fill_center", [{"frame": 2, "op": "scroll", "y": 300}] +
+        click(5, target) + wheel(8, target, 1), data=data)
+    assert centered["document"][13]["_fillCenter"]["x"] == 0.6 and not centered["error"]
+
+    for name, text, ticks, fast, expected, absolute in [
+        ("pixels", "-2.5px", 1, False, -1.5, True),
+        ("percent", "25%", 1, False, 0.26, False),
+        ("percent_shift", "25%", -1, True, 0.15, False),
+    ]:
+        target = "3:/_left"
+        actions = [{"frame": 2, "op": "scroll", "y": 350}] + click(4, "3:/@isAlignLeft") + text_edit(8, target, text, False)
+        if fast: actions.append({"frame": 15, "op": "key", "key": "shift", "down": True})
+        result, _, _ = run(args.exe, "wheel_widget_" + name, actions + wheel(15, target, ticks),
+                           inspect=8, data=widget_fixture(), frames=32)
+        assert result["document"][3]["_left"] == expected and result["document"][3]["_isAbsLeft"] == absolute
+        assert not result["error"], result
+
+    target = "1:/@scale/x"
+    saved, before, after = run(args.exe, "wheel_saved", click(2, target) + wheel(5, target, 1) + click(9, "save"))
+    assert not saved["dirty"] and before != after and json.loads(after)[1]["_trs"]["array"][7] == 1.1
+    reloaded, before, after = run(args.exe, "wheel_reloaded", data=json.loads(after))
+    assert not reloaded["dirty"] and before == after and reloaded["document"][1]["_trs"]["array"][7] == 1.1
+    for scale in (1, 1.5, 2):
+        actions = [{"frame": 1, "op": "panel", "width": 200 * scale}] + click(3, target) + wheel(6, target, 1)
+        result, _, _ = run(args.exe, f"wheel_narrow_{scale}", actions, scale=scale)
+        assert result["document"][1]["_trs"]["array"][7] == 1.1 and not result["error"]
+    print("All numeric wheel GUI scenarios passed; screenshots and reports:", OUT)
 
 
 def run_panel_tests(args):

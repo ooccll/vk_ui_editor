@@ -27,6 +27,7 @@ Property fromJson(const ordered_json& j) {
     p.integer = p.type == "cc.Integer" || p.type == "Integer";
     if (j.contains("min")) p.min = j["min"].get<double>();
     if (j.contains("max")) p.max = j["max"].get<double>();
+    if (!p.integer && p.min == 0 && p.max == 1) p.wheelStep = 0.1;
     return p;
 }
 void applyExtraTooltip(std::string type, Property& p) {
@@ -254,6 +255,9 @@ std::vector<Property> properties(const ordered_json& o) {
     std::set<std::string> used;
     for (auto& p : out) {
         applyExtraTooltip(t, p);
+        if ((t == "cc.Node" && (p.name == "anchorPoint" || p.name == "scale")) ||
+            (isAssignable(t, "cc.Sprite") && (p.name == "fillCenter" || p.name == "fillStart" || p.name == "fillRange")))
+            p.wheelStep = 0.1;
         if (p.enums.is_null() && schema().contains("cc." + p.type)) p.type = "cc." + p.type;
         if (p.type == "AnimationClip") p.type = "cc.AnimationClip";
         if (t == "cc.LuaBind") {

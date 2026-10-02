@@ -340,6 +340,7 @@ GUI 专项通过实际鼠标和键盘操作验证分类/搜索、自动依赖、
 python tests/gui_inspector_edit.py
 python tests/gui_inspector_edit.py --widget-only
 python tests/gui_inspector_edit.py --panel-only
+python tests/gui_inspector_edit.py --wheel-only
 zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/inspector_edit_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/inspector_edit_test.exe
 gui_imgui\build\inspector_edit_test.exe
 ```
@@ -348,6 +349,10 @@ GUI 脚本只修改 `tests/out/gui_inspector/` 内的隔离 prefab；通过实�
 双击进入、返回、中文输入、保存按钮、输入校验、隐藏节点、切换/关闭提示、引用选择、Lua 数组、
 未保存导出和 DPI 布局。SpriteFrame 场景还覆盖待选不落盘、图像预览、确定提交、关闭放弃、清空待确认
 以及测试 PNG/帧元数据；另验证引用信息在底部日志中保留、可选中复制、路径统一为反斜杠和关闭/确定按钮顺序。
+
+`--wheel-only` 验证聚焦且悬停时数值滚轮调整、Shift 十倍步长、锚点/Scale/比例的 `0.1` 步长、
+Widget 单位、输入校验、边界与整数溢出、细分滚轮累积、面板滚动互斥、保存重载及三档 DPI 的窄面板。
+截图和 JSON 报告位于 `tests/out/gui_numeric_wheel/`；完整属性编辑回归也运行这些场景。
 每个场景留下 PNG 和 JSON 报告，并比较源文件及预览内容。
 
 节点面板回归覆盖整列收起/展开、原宽度和树/属性滚动恢复、隐藏期间画布选择/取消与 prefab 切换、

@@ -45,6 +45,8 @@ public:
     };
     ~Inspector();
     void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale);
+    // Call before ImGui::NewFrame(), which processes default window scrolling.
+    void prepareWheel(bool enabled);
     bool commitAll(EditDocument& document);
     bool flush(EditDocument& document);
     void reset();
@@ -151,6 +153,11 @@ private:
     ordered_json groups_;
     int drawnNode_ = -1;
     float scale_ = 1;
+    ImGuiID wheelInput_ = 0, wheelWindow_ = 0;
+    ImVec4 wheelRect_{};
+    int wheelFrame_ = -1;
+    double wheelRemainder_ = 0;
+    bool wheelFast_ = false;
     EditDocument* document_ = nullptr;
     std::string copyTipText_;
     double copyTipUntil_ = 0;
@@ -167,6 +174,7 @@ private:
     void drawScalar(int id, const std::string& path, const Property& property,
                     const ordered_json& value, const char* label = "##value");
     bool commitDraft(Draft& draft);
+    void adjustWithWheel(Draft& draft, const Property& property);
     void queue(int id, const std::string& path, const ordered_json& value);
     void referencePicker();
     void spritePicker();

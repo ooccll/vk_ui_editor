@@ -12,6 +12,7 @@ struct Property {
     bool multiline = false, readOnly = false, array = false;
     bool integer = false;
     bool storedOnly = false;
+    double wheelStep = 1;
     double min = -std::numeric_limits<double>::infinity();
     double max = std::numeric_limits<double>::infinity();
 };

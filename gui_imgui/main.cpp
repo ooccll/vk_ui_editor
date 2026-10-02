@@ -4116,6 +4116,10 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
             if (it == keys.end()) error = "unknown test key: " + key;
             else ImGui::GetIO().AddKeyEvent(it->second, down);
         }
+    } else if (op == "wheel") {
+        ImGui::GetIO().AddMouseWheelEvent(action.value("horizontal", 0.0f), action.value("ticks", 0.0f));
+    } else if (op == "input-trickle") {
+        ImGui::GetIO().ConfigInputTrickleEventQueue = action.value("enabled", true);
     } else if (op == "click" || op == "release" || op == "hover") {
         const auto target = action.value("target", "");
         ImVec4 rect{}; bool found = false;
@@ -4791,6 +4795,8 @@ int main(int argc, char** argv) {
                 }
             }
             for (const auto& action : editActions) if (action.value("frame", 0) == frame) applyInspectorTestAction(st, action);
+            auto& wheelWorkspace = activeWorkspace(st);
+            wheelWorkspace.inspectorUi.prepareWheel(wheelWorkspace.showInspector && !wheelWorkspace.nodePanelCollapsed);
             ImGui::NewFrame();
             drawSessionUi(st, runningDummy);
             ImGui::Render();
@@ -4937,6 +4943,8 @@ int main(int argc, char** argv) {
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
+        auto& wheelWorkspace = activeWorkspace(st);
+        wheelWorkspace.inspectorUi.prepareWheel(wheelWorkspace.showInspector && !wheelWorkspace.nodePanelCollapsed);
         ImGui::NewFrame();
         drawSessionUi(st, running);
         ImGui::Render();

@@ -124,6 +124,74 @@ int resizeBuffer(ImGuiInputTextCallbackData* data) {
 std::string scalarText(const ordered_json& v) {
     return v.is_string() ? v.get<std::string>() : v.dump();
 }
+std::string parseNumber(const std::string& text, bool integer, bool unsignedValue, ordered_json& value) {
+    const char* begin = text.data();
+    const char* end = begin + text.size();
+    if (begin != end && *begin == '+') ++begin;
+    if (integer) {
+        if (unsignedValue && (text.empty() || text.front() != '-')) {
+            uint64_t n = 0; const auto r = std::from_chars(begin, end, n);
+            if (r.ec != std::errc() || r.ptr != end || begin == end) return "需要有效整数";
+            value = n;
+        } else {
+            int64_t n = 0; const auto r = std::from_chars(begin, end, n);
+            if (r.ec != std::errc() || r.ptr != end || begin == end) return "需要有效整数";
+            value = n;
+        }
+    } else {
+        double n = 0; const auto r = std::from_chars(begin, end, n);
+        if (r.ec != std::errc() || r.ptr != end || begin == end || !std::isfinite(n)) return "需要有效数值";
+        value = n;
+    }
+    return "";
+}
+std::string wheelNumberText(double value) {
+    char buffer[128];
+    // 15 significant digits hide arithmetic noise (0.5 + 0.1) without snapping the input to a grid.
+    const auto r = std::to_chars(buffer, buffer + sizeof(buffer), value == 0 ? 0 : value, std::chars_format::general, 15);
+    return std::string(buffer, r.ptr);
+}
+std::string incrementNumber(const ordered_json& value, double delta, const Property& p,
+                            std::string& text) {
+    const double current = value.get<double>();
+    if (current < p.min || current > p.max) return "数值超出允许范围";
+    if (!std::isfinite(delta)) return "滚轮调整后的数值超出允许范围";
+    const long double candidate = value.is_number_unsigned() ? static_cast<long double>(value.get<uint64_t>()) + delta :
+        value.is_number_integer() ? static_cast<long double>(value.get<int64_t>()) + delta :
+        static_cast<long double>(current) + delta;
+    if (candidate < p.min || candidate > p.max) {
+        const double bound = candidate < p.min ? p.min : p.max;
+        if (p.integer) {
+            char buffer[128];
+            std::snprintf(buffer, sizeof(buffer), "%.0f", candidate < p.min ? std::ceil(bound) : std::floor(bound));
+            text = buffer;
+        } else text = wheelNumberText(bound);
+        return "";
+    }
+    if (p.integer) {
+        // Keep integer arithmetic exact even for fields above the double precision limit.
+        if (delta >= std::ldexp(1.0, 63) || delta <= -std::ldexp(1.0, 63)) return "滚轮调整后的整数溢出";
+        const int64_t amount = static_cast<int64_t>(delta);
+        if (value.is_number_unsigned()) {
+            const uint64_t n = value.get<uint64_t>(), magnitude = amount < 0 ? uint64_t(-amount) : uint64_t(amount);
+            if (amount > 0 && n > std::numeric_limits<uint64_t>::max() - magnitude) return "滚轮调整后的整数溢出";
+            if (amount < 0 && n < magnitude) text = std::to_string(-int64_t(magnitude - n));
+            else text = std::to_string(amount < 0 ? n - magnitude : n + magnitude);
+        } else {
+            const int64_t n = value.get<int64_t>();
+            if ((amount < 0 && n < std::numeric_limits<int64_t>::min() - amount) ||
+                (amount > 0 && n > std::numeric_limits<int64_t>::max() - amount)) return "滚轮调整后的整数溢出";
+            text = std::to_string(n + amount);
+        }
+    } else {
+        double next = static_cast<double>(candidate);
+        if (!std::isfinite(next)) return "滚轮调整后的数值溢出";
+        const double epsilon = std::numeric_limits<double>::epsilon();
+        if (std::abs(next) <= epsilon * std::abs(current) + epsilon * std::abs(delta)) next = 0;
+        text = wheelNumberText(next);
+    }
+    return "";
+}
 std::string spriteTexturePath(const pr::AssetIndex& index, const pr::SpriteMeta& meta) {
     std::string path = meta.rawTextureUuid.empty() ? "" : index.resolveTexturePath(meta.rawTextureUuid);
     if (!path.empty()) return path;
@@ -255,6 +323,41 @@ void Inspector::reset() {
     drafts_.clear(); actions_.clear(); error.clear(); controlRects.clear(); picker_ = Picker{}; drawnNode_ = -1;
     copyTipText_.clear(); copyTipUntil_ = 0;
     componentSearch_[0] = 0; componentMenuNode_ = newComponent_ = -1; componentMenuPrefab_.clear();
+    if (ImGui::GetCurrentContext() && wheelInput_ && ImGui::GetKeyOwner(ImGuiKey_MouseWheelY) == wheelInput_)
+        ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, ImGuiKeyOwner_NoOwner);
+    wheelInput_ = wheelWindow_ = 0; wheelFrame_ = -1; wheelRemainder_ = 0;
+}
+void Inspector::prepareWheel(bool enabled) {
+    auto& g = *GImGui;
+    if (wheelInput_ && ImGui::GetKeyOwner(ImGuiKey_MouseWheelY) == wheelInput_)
+        ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, ImGuiKeyOwner_NoOwner);
+    if (!enabled || !wheelInput_ || wheelFrame_ != g.FrameCount || g.ActiveId != wheelInput_ ||
+        g.InputTextState.ID != wheelInput_ || g.OpenPopupStack.Size || g.IO.AppFocusLost) {
+        wheelRemainder_ = 0; return;
+    }
+    ImVec2 position = g.IO.MousePos;
+    // Use this frame's queued position, including moving out and wheeling in the same frame.
+    // With trickling enabled, a mouse move after a key/button/wheel waits until the next frame.
+    for (const auto& event : g.InputEventsQueue) {
+        if (event.Type == ImGuiInputEventType_MousePos && !g.IO.WantSetMousePos)
+            position = ImVec2(event.MousePos.PosX, event.MousePos.PosY);
+        else if (event.Type == ImGuiInputEventType_Focus && !event.AppFocused.Focused) {
+            wheelRemainder_ = 0; return;
+        } else if (g.IO.ConfigInputTrickleEventQueue &&
+            (event.Type == ImGuiInputEventType_MouseWheel || event.Type == ImGuiInputEventType_MouseButton ||
+             event.Type == ImGuiInputEventType_Key || event.Type == ImGuiInputEventType_Text)) break;
+    }
+    ImGuiWindow *hovered = nullptr, *underMoving = nullptr;
+    ImGui::FindHoveredWindowEx(position, false, &hovered, &underMoving);
+    if (hovered && hovered->ID == wheelWindow_ &&
+        ImRect(ImVec2(wheelRect_.x, wheelRect_.y), ImVec2(wheelRect_.z, wheelRect_.w)).Contains(position)) {
+        // A preceding panel scroll must not reclaim the wheel while its lock timer is still running.
+        g.WheelingWindow = nullptr;
+        g.WheelingWindowReleaseTimer = 0;
+        g.WheelingWindowStartFrame = -1;
+        g.WheelingWindowWheelRemainder = ImVec2(0, 0);
+        ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, wheelInput_);
+    } else wheelRemainder_ = 0;
 }
 Inspector::PreviewInfo Inspector::previewInfo() const {
     std::lock_guard<std::mutex> lock(previewMutex_);
@@ -534,30 +637,71 @@ bool Inspector::commitDraft(Draft& d) {
         d.conflicted = false;
         return true;
     }
-    const char* numberBegin = text.data();
-    if (!text.empty() && text[0] == '+') ++numberBegin;
     ordered_json value;
-    if (d.original.is_number() && d.integer) {
-        if (d.original.is_number_unsigned() && (text.empty() || text[0] != '-')) {
-            uint64_t n = 0; const auto r = std::from_chars(numberBegin, text.data() + text.size(), n);
-            if (r.ec != std::errc() || r.ptr != text.data() + text.size() || text.empty()) d.error = "需要有效整数";
-            else value = n;
-        } else {
-            int64_t n = 0; const auto r = std::from_chars(numberBegin, text.data() + text.size(), n);
-            if (r.ec != std::errc() || r.ptr != text.data() + text.size() || text.empty()) d.error = "需要有效整数";
-            else value = n;
-        }
-    } else if (d.original.is_number()) {
-        double n = 0; const auto r = std::from_chars(numberBegin, text.data() + text.size(), n);
-        if (r.ec != std::errc() || r.ptr != text.data() + text.size() || text.empty() || !std::isfinite(n)) d.error = "需要有效数值";
-        else value = n;
+    if (d.original.is_number()) {
+        d.error = parseNumber(text, d.integer, d.original.is_number_unsigned(), value);
+        if (!d.error.empty()) return false;
     } else value = text;
-    if (!d.error.empty() && value.is_null()) return false;
     d.error.clear();
     const auto e = document_->set(d.id, d.path, value);
     if (!e.empty()) { d.error = e; return false; }
     d.original = value; d.storedOriginal = document_->value(d.id, d.path); d.touched = false; d.conflicted = false;
     return true;
+}
+void Inspector::adjustWithWheel(Draft& d, const Property& property) {
+    if (!ImGui::IsItemActive() || (GImGui->LastItemData.ItemFlags & ImGuiItemFlags_Disabled)) return;
+    const ImGuiID input = ImGui::GetItemID();
+    if (wheelInput_ != input) wheelRemainder_ = 0;
+    wheelInput_ = input; wheelWindow_ = ImGui::GetCurrentWindow()->ID; wheelFrame_ = ImGui::GetFrameCount();
+    ImRect rect = GImGui->LastItemData.Rect;
+    rect.ClipWith(ImGui::GetCurrentWindow()->ClipRect);
+    wheelRect_ = ImVec4(rect.Min.x, rect.Min.y, rect.Max.x, rect.Max.y);
+    if (!ImGui::IsItemHovered() || ImGui::GetKeyOwner(ImGuiKey_MouseWheelY) != input) return;
+    const auto& io = ImGui::GetIO();
+    if (io.MouseWheel == 0) return;
+    if (wheelFast_ != io.KeyShift) { wheelFast_ = io.KeyShift; wheelRemainder_ = 0; }
+    wheelRemainder_ += io.MouseWheel;
+    const double ticks = std::trunc(wheelRemainder_);
+    wheelRemainder_ -= ticks;
+    if (ticks == 0) return;
+    auto fail = [&](const std::string& message) { d.error = message; error = message; };
+    std::string number(d.buffer.c_str()), suffix;
+    Property numeric = property;
+    bool absolute = d.originalAbsolute;
+    if (!d.widgetOffset.empty()) {
+        auto trim = [&]() {
+            const auto begin = number.find_first_not_of(" \t\r\n");
+            number = begin == std::string::npos ? "" : number.substr(begin, number.find_last_not_of(" \t\r\n") - begin + 1);
+        };
+        trim();
+        if (!number.empty() && number.back() == '%') { absolute = false; number.pop_back(); }
+        else if (number.size() >= 2 && lower(number.substr(number.size() - 2)) == "px") {
+            absolute = true; number.resize(number.size() - 2);
+        }
+        trim();
+        if (number.size() >= 2 && number[0] == '+' && (number[1] == '+' || number[1] == '-')) {
+            fail("边距的正负号无效"); return;
+        }
+        suffix = absolute ? "px" : "%";
+        if (!absolute) { numeric.min *= 100; numeric.max *= 100; }
+    }
+    ordered_json current;
+    auto message = parseNumber(number, d.integer, d.original.is_number_unsigned(), current);
+    std::string next;
+    if (message.empty()) message = incrementNumber(current, ticks * property.wheelStep * (io.KeyShift ? 10 : 1), numeric, next);
+    if (!message.empty()) { fail(message); return; }
+    const auto previousBuffer = d.buffer;
+    const bool previousTouched = d.touched;
+    d.buffer = next + suffix; d.buffer.resize(d.buffer.size() + 128, '\0'); d.touched = true;
+    if (!commitDraft(d)) {
+        d.buffer = previousBuffer; d.touched = previousTouched; error = d.error; return;
+    }
+    if (!d.widgetOffset.empty()) {
+        d.original = document_->value(d.id, d.path); d.originalAbsolute = absolute;
+    }
+    if (auto* state = ImGui::GetInputTextState(input)) state->ReloadUserBufAndKeepSelection();
+    ImGui::MarkItemEdited(input);
+    error.clear();
 }
 bool Inspector::flush(EditDocument& document) {
     document_ = &document;
@@ -753,6 +897,7 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
             ImGui::InputTextMultiline(label, d.buffer.data(), d.buffer.size(), ImVec2(-1, 76 * scale_), flags, resizeBuffer, &d.buffer);
         else submit = ImGui::InputText(label, d.buffer.data(), d.buffer.size(), flags | ImGuiInputTextFlags_EnterReturnsTrue, resizeBuffer, &d.buffer);
         if (ImGui::IsItemEdited()) { d.touched = true; d.error.clear(); }
+        if (v.is_number()) adjustWithWheel(d, p);
         if (submit || ImGui::IsItemDeactivatedAfterEdit()) {
             if (!commitDraft(d)) error = d.error;
             else error.clear();
@@ -855,6 +1000,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             ImGui::TextUnformatted(type == "cc.Size" ? (i == 0 ? "W" : "H") : (axes[i] == "x" ? "X" : axes[i] == "y" ? "Y" : "Z"));
             ImGui::SameLine(0, 3 * scale_);
             Property axis; axis.label = axes[i]; axis.type = "cc.Float";
+            axis.wheelStep = p.wheelStep; axis.min = p.min; axis.max = p.max;
             drawScalar(id, path + "/" + axes[i], axis, v.value(axes[i], ordered_json(0)));
             if (fallbackTips && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", axes[i].c_str());
             ImGui::EndChild(); ImGui::PopItemWidth(); ImGui::EndGroup();
@@ -944,6 +1090,7 @@ void Inspector::drawWidgetOffset(int id, const std::string& name, float width) {
         ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackResize, resizeBuffer, &d.buffer);
     record(key);
     if (ImGui::IsItemEdited()) { d.touched = true; d.error.clear(); }
+    adjustWithWheel(d, property);
     if (submit || ImGui::IsItemDeactivatedAfterEdit()) {
         if (!commitDraft(d)) error = d.error;
         else error.clear();
