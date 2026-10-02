@@ -59,6 +59,7 @@ const ImU32 kPanelBg = IM_COL32(0x1a, 0x1a, 0x22, 0xff);    // 列表/树 底色
 const ImU32 kFieldBg = IM_COL32(0x2b, 0x2b, 0x35, 0xff);    // 输入框/表头
 const ImU32 kButton = IM_COL32(0x3a, 0x3a, 0x48, 0xff);
 const ImU32 kButtonHover = IM_COL32(0x50, 0x50, 0x68, 0xff);
+const ImU32 kCheckboxBg = IM_COL32(0x3a, 0x3a, 0x48, 0xff); // 未勾选方框
 const ImU32 kAccent = IM_COL32(0x2a, 0x64, 0x96, 0xff);     // 强调/选中
 const ImU32 kAccentHover = IM_COL32(0x35, 0x80, 0xb8, 0xff);
 const ImU32 kText = IM_COL32(0xd4, 0xdc, 0xe8, 0xff);
@@ -3573,8 +3574,14 @@ void drawUi(AppState& st, bool& wantQuit) {
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     // 预览选项（对应原版 chk_*；任一改变即重渲染，与原版勾选框即时生效一致）
     // 全部收进「显示选项」下拉并右对齐；缩放控件留在左侧，导出操作集中在菜单栏。
+    auto drawCheckbox = [&](const char* label, bool* value) {
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, palette::kCheckboxBg);
+        const bool changed = ImGui::Checkbox(label, value);
+        ImGui::PopStyleColor();
+        return changed;
+    };
     auto optCheckbox = [&](const char* label, bool* value) {
-        if (ImGui::Checkbox(label, value) && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+        if (drawCheckbox(label, value) && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
     };
     // 预览文字固定为「显示选项」；宽度按字号算（文字 + 箭头 + 内边距），否则会退回 ImGui 默认的整宽
     const float displayOptsWidth = ImGui::CalcTextSize("显示选项").x + ImGui::GetFrameHeight() * 1.6f;
@@ -3621,12 +3628,12 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (ImGui::BeginCombo("##displayopts", "显示选项")) {
         // 「Lua 动态Widget」一个开关同时管两件事：注入动态子控件 + 画它们的填充/边框
         // （原独立的「动态控件填充/边框」已并入此开关，用户要求）
-        if (ImGui::Checkbox("Lua 动态Widget", &st.injectLua)) {
+        if (drawCheckbox("Lua 动态Widget", &st.injectLua)) {
             st.dynamicOverlay = st.injectLua;
             if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
         }
         bool showText = !st.noText;
-        if (ImGui::Checkbox("显示文字", &showText)) {
+        if (drawCheckbox("显示文字", &showText)) {
             st.noText = !showText;
             if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
         }
@@ -3643,8 +3650,8 @@ void drawUi(AppState& st, bool& wantQuit) {
                               "关掉则回到 Cocos / CLI 的「锚点居中」口径，位置与 Cocos 完全一致。\n"
                               "开启时会覆盖根节点 cc.Widget 的贴边摆放。");
         // 线框/名称是画布叠加（不重渲染，勾选即时生效）
-        ImGui::Checkbox("显示线框", &st.showWireframe);
-        ImGui::Checkbox("显示节点名", &st.showNames);
+        drawCheckbox("显示线框", &st.showWireframe);
+        drawCheckbox("显示节点名", &st.showNames);
         ImGui::EndCombo();
     }
     recordUiControl(st, "preview-display-options");
