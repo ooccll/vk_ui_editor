@@ -29,6 +29,12 @@ std::string displayPath(std::string path) {
     std::replace(path.begin(), path.end(), '/', '\\');
     return path;
 }
+std::string spriteFileName(std::string name) {
+    const auto separator = name.find_last_of("/\\");
+    if (separator != std::string::npos) name.erase(0, separator + 1);
+    if (name.size() >= 4 && lower(name.substr(name.size() - 4)) == ".png") name.resize(name.size() - 4);
+    return name;
+}
 // 把资源相对来源路径插入目录树；沿路的目录与叶子各计一次帧数，目录帧数即递归聚合值。
 void insertAtlasSource(AtlasTreeNode& root, const std::string& source) {
     AtlasTreeNode* node = &root;
@@ -1104,23 +1110,41 @@ void Inspector::referencePicker() {
     else legacyReferencePicker();
 }
 void Inspector::pickerLabels() {
-    if (catalog_ && catalog_->ready && picker_.value.is_object()) {
-        for (const auto& c : catalog_->choices) if (c.uuid == picker_.value.value("__uuid__", "")) {
-            picker_.currentLabel = displayPath(c.name);
-            std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
-            break;
+    const bool sprite = picker_.property.type == "cc.SpriteFrame";
+    std::string currentCopyName, pendingCopyName;
+    if (catalog_ && catalog_->ready) {
+        const auto currentUuid = picker_.value.is_object() ? picker_.value.value("__uuid__", "") : "";
+        const auto pendingUuid = picker_.pending.is_object() ? picker_.pending.value("__uuid__", "") : "";
+        for (const auto& c : catalog_->choices) {
+            if (c.uuid == currentUuid) {
+                picker_.currentLabel = displayPath(c.name);
+                std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
+                if (sprite && c.type == "cc.SpriteFrame") currentCopyName = spriteFileName(c.name);
+                if (!sprite) break;
+            }
+            if (sprite && c.type == "cc.SpriteFrame" && c.uuid == pendingUuid) pendingCopyName = spriteFileName(c.name);
         }
     }
     if (ImGui::BeginTable("##reference-labels", 2, ImGuiTableFlags_SizingStretchSame)) {
         ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("当前引用"); ImGui::SameLine();
-        ImGui::SetNextItemWidth(-1);
-        ImGui::InputText("##reference-current", picker_.currentText, sizeof(picker_.currentText), ImGuiInputTextFlags_ReadOnly);
-        record("reference-current");
-        ImGui::TableSetColumnIndex(1); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("待选引用"); ImGui::SameLine();
-        ImGui::SetNextItemWidth(-1);
-        ImGui::InputText("##reference-pending", picker_.pendingText, sizeof(picker_.pendingText), ImGuiInputTextFlags_ReadOnly);
-        record("reference-pending");
+        auto label = [&](int column, const char* title, const char* key, char* text, size_t size,
+                         const char* copyKey, const std::string& copyName) {
+            ImGui::TableSetColumnIndex(column); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(title); ImGui::SameLine();
+            const float frame = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
+            ImGui::SetNextItemWidth(sprite ? std::max(1.0f, ImGui::GetContentRegionAvail().x - frame - gap) : -1);
+            ImGui::InputText((std::string("##") + key).c_str(), text, size, ImGuiInputTextFlags_ReadOnly);
+            record(key);
+            if (sprite) {
+                ImGui::SameLine(); ImGui::BeginDisabled(copyName.empty());
+                if (copyButton((std::string("##") + copyKey).c_str(), "复制文件名（不含 .png）"))
+                    ImGui::SetClipboardText(copyName.c_str());
+                record(copyKey); ImGui::EndDisabled();
+            }
+        };
+        label(0, "当前引用", "reference-current", picker_.currentText, sizeof(picker_.currentText),
+            "reference-copy-current-name", currentCopyName);
+        label(1, "待选引用", "reference-pending", picker_.pendingText, sizeof(picker_.pendingText),
+            "reference-copy-pending-name", pendingCopyName);
         ImGui::EndTable();
     }
 }
@@ -1837,6 +1861,8 @@ void Inspector::spritePicker() {
         if (picker_.open) closePicker(false);
         return;
     }
+    const ImVec2 windowPos = ImGui::GetWindowPos(), windowSize = ImGui::GetWindowSize();
+    controlRects["reference-window"] = ImVec4(windowPos.x, windowPos.y, windowPos.x + windowSize.x, windowPos.y + windowSize.y);
     picker_.open = true;
     ensureCatalog();
     bool confirm = false, cancel = ImGui::IsKeyPressed(ImGuiKey_Escape, false);

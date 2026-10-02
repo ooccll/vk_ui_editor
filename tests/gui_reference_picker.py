@@ -24,14 +24,16 @@ def relative_source(path):
     return str(Path(path).relative_to(ui.PROJECT / "assets")).replace("/", "\\")
 
 
-def difference_outside(first, second, rects, margin=6):
+def difference_outside(first, second, rects, margin=6, bounds=None):
     """Return the differing pixels that fall outside the allowed hover rectangles."""
     left = Image.open(first).convert("RGB")
     right = Image.open(second).convert("RGB")
     assert left.size == right.size, (left.size, right.size)
     changed = ImageChops.difference(left, right).convert("L").point(lambda v: 255 if v > 8 else 0)
-    allowed = Image.new("L", changed.size, 0)
+    allowed = Image.new("L", changed.size, 255 if bounds else 0)
     draw = ImageDraw.Draw(allowed)
+    if bounds:
+        draw.rectangle(bounds, fill=0)
     for rect in rects:
         draw.rectangle((rect[0] - margin, rect[1] - margin, rect[2] + margin, rect[3] + margin), fill=255)
     return ImageChops.subtract(changed, allowed).getbbox()
@@ -112,6 +114,69 @@ def color_at(image, rect, x_fraction, y_fraction):
     return image.getpixel((x, y))[:3]
 
 
+def copy_layout(result):
+    controls = result["controls"]
+    for kind in ["current", "pending"]:
+        field = controls["reference-" + kind]
+        button = controls["reference-copy-" + kind + "-name"]
+        assert field[2] < button[0], (field, button)
+        assert abs(field[1] - button[1]) < 1 and abs(field[3] - button[3]) < 1, (field, button)
+        assert abs((button[2] - button[0]) - (button[3] - button[1])) < 1, button
+    assert controls["reference-copy-current-name"][2] < controls["reference-pending"][0]
+    assert controls["reference-copy-pending-name"][2] <= controls["reference-search-clear"][2] + 1
+    window = controls["reference-window"]
+    assert controls["reference-copy-pending-name"][2] <= window[2]
+
+
+def copy_names(exe, open_picker, choose, unknown_data):
+    # 两个图标分别对应原引用和暂选引用；复制不会关闭弹窗或提交暂选。
+    for kind, expected in [("current", "Initial"), ("pending", "Preview")]:
+        result, before, after = ui.run(exe, "picker_copy_" + kind,
+            choose + ui.click(104, "reference-copy-" + kind + "-name"), frames=128)
+        unchanged(result, before, after)
+        assert result["clipboard"] == expected and result["picker"]["open"]
+        assert result["picker"]["pending"] == {"__uuid__": ui.SPRITE_UUID}
+
+    source = ui.PROJECT / "assets" / "CopyNames.png"
+    Image.new("RGBA", (16, 16), (30, 180, 240, 255)).save(source)
+    names = [("目录/中文按钮.png", "中文按钮"), ("目录\\音效.版本.PNG", "音效.版本"),
+             ("图标.png.backup", "图标.png.backup"), ("超长图片" + "图" * 360 + ".png", "超长图片" + "图" * 360)]
+    frames = {}
+    for i, (name, _) in enumerate(names):
+        frame_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"picker-copy-name-{i}"))
+        frames[name] = {"uuid": frame_uuid, "width": 16, "height": 16, "trimX": 0, "trimY": 0, "sprite": name}
+    source.with_suffix(".png.meta").write_text(json.dumps({"uuid": str(uuid.uuid4()), "importer": "texture",
+        "subMetas": frames}, ensure_ascii=False), encoding="utf-8")
+    for i, (name, expected) in enumerate(names):
+        frame_uuid = frames[name]["uuid"]
+        data = ui.fixture()
+        data[12]["_spriteFrame"] = {"__uuid__": frame_uuid}
+        for kind in ["current", "pending"]:
+            result, before, after = ui.run(exe, f"picker_copy_name_{i}_{kind}",
+                open_picker + ui.click(104, "reference-copy-" + kind + "-name"), frames=132, data=data)
+            assert before == after and not result["dirty"] and result["document"] == data
+            assert result["clipboard"] == expected and result["picker"]["open"]
+
+    # 先复制有效帧，再点击禁用图标，剪贴板必须保留有效帧名。
+    cleared, before, after = ui.run(exe, "picker_copy_cleared", choose +
+        ui.click(104, "reference-copy-current-name") + ui.click(108, "reference-clear") +
+        ui.click(112, "reference-copy-pending-name"), frames=132)
+    unchanged(cleared, before, after)
+    assert cleared["clipboard"] == "Initial" and cleared["picker"]["pending"] is None and cleared["picker"]["open"]
+    for kind, data in [("unknown", unknown_data), ("none", ui.fixture())]:
+        if kind == "none":
+            data[12]["_spriteFrame"] = None
+        actions = open_picker + ui.click(100, "atlas-choice:all") + \
+            ui.text_edit(104, "reference-search", ui.SPRITE_UUID, enter=False) + \
+            ui.click(116, "asset-choice:" + ui.SPRITE_UUID) + ui.click(120, "reference-copy-pending-name") + \
+            ui.click(124, "reference-copy-current-name")
+        if kind == "none":
+            actions += ui.click(128, "reference-clear") + ui.click(132, "reference-copy-pending-name")
+        result, before, after = ui.run(exe, "picker_copy_" + kind, actions, frames=154, data=data)
+        assert before == after and not result["dirty"] and result["document"] == data
+        assert result["clipboard"] == "Preview" and result["picker"]["open"]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
@@ -130,6 +195,7 @@ def main():
         assert result["picker"]["current"] != result["picker"]["pending"]
         assert 0 < result["picker"]["cachedThumbnails"] < 94
         controls = result["controls"]
+        copy_layout(result)
         tile, bounds = controls["asset-choice:" + ui.INITIAL_SPRITE_UUID], controls["reference-choices"]
         assert bounds[1] - 4 * scale <= tile[1] < tile[3] <= bounds[3] + 4 * scale
         assert controls["reference-current"][2] < controls["reference-pending"][0]
@@ -142,6 +208,16 @@ def main():
         corner = color_at(image, preview, 0.02, 0.02)
         assert max(corner) - min(corner) < 15, corner
         assert "asset-thumbnail:" + ui.SPRITE_UUID in controls
+
+        minimum, before, after = ui.run(args.exe, f"picker_copy_minimum_{scale}", choose +
+            [{"frame": 108, "op": "window-size", "name": "选择引用 · SpriteFrame", "width": 680 * scale, "height": 480 * scale}] +
+            ui.click(112, "reference-copy-current-name"), scale=scale, frames=132)
+        unchanged(minimum, before, after)
+        copy_layout(minimum)
+        window = minimum["controls"]["reference-window"]
+        assert abs(window[2] - window[0] - 680 * scale) < 1, window
+        assert minimum["clipboard"] == "Initial" and minimum["picker"]["open"]
+        assert minimum["picker"]["pending"] == {"__uuid__": ui.SPRITE_UUID}
 
     one, _, _ = ui.run(args.exe, "picker_1x", choose + ui.click(104, "reference-zoom:1"), frames=122)
     four, _, _ = ui.run(args.exe, "picker_4x", choose + ui.click(104, "reference-zoom:3"), frames=122)
@@ -297,9 +373,12 @@ def main():
     shots = [Image.open(ui.OUT / "picker_hover_thumbnail.png").convert("RGB"),
              Image.open(ui.OUT / "picker_hover_atlas.png").convert("RGB")]
     assert ImageChops.difference(*shots).getbbox() is not None, "两次悬停应各自高亮自己的控件"
+    # 主窗口的渲染耗时每次不同，只比较引用弹窗内部的悬停变化。
     outside = difference_outside(ui.OUT / "picker_hover_thumbnail.png", ui.OUT / "picker_hover_atlas.png",
-        [tipped["controls"]["asset-choice:" + ui.SPRITE_UUID], other["controls"]["atlas-choice:all"]])
+        [tipped["controls"]["asset-choice:" + ui.SPRITE_UUID], other["controls"]["atlas-choice:all"]],
+        bounds=tipped["controls"]["reference-window"])
     assert outside is None, outside
+    copy_names(args.exe, open_picker, choose, unknown_data)
     print("All reference picker scenarios passed:", ui.OUT)
 
 

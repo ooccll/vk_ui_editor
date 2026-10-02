@@ -3702,6 +3702,8 @@ void applyInspectorTestAction(AppState& st, const ordered_json& action) {
         st.pendingClose = st.actionApproved = false;
     } else if (op == "close") g_closeRequested = true;
     else if (op == "panel") st.rightW = action.value("width", st.rightW);
+    else if (op == "window-size") ImGui::SetWindowSize(action.value("name", "").c_str(),
+        ImVec2(action.value("width", 0.0f), action.value("height", 0.0f)));
     else if (op == "scroll") st.inspectorScrollRequest = action.value("y", 0.0f);
     else if (op == "view") {
         st.zoom = action.value("zoom", st.zoom);
