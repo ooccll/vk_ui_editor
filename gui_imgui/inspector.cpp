@@ -17,6 +17,11 @@
 
 namespace inspector {
 namespace {
+const ImVec4 kEditableTextColor(1, 0.55f, 0, 1);
+void pushEditableTextColor(bool readOnly) {
+    const bool disabled = readOnly || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled);
+    ImGui::PushStyleColor(ImGuiCol_Text, disabled ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : kEditableTextColor);
+}
 std::string token(const std::string& s) {
     std::string out;
     for (char c : s) { if (c == '~') out += "~0"; else if (c == '/') out += "~1"; else out += c; }
@@ -925,6 +930,7 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
     } else if (p.enums.is_object() && (v.is_number() || v.is_string())) {
         std::string current = v.dump();
         for (auto it = p.enums.begin(); it != p.enums.end(); ++it) if (it.value() == v) current = it.key();
+        pushEditableTextColor(p.readOnly);
         if (ImGui::BeginCombo(label, current.c_str())) {
             for (auto it = p.enums.begin(); it != p.enums.end(); ++it) {
                 if (ImGui::Selectable(it.key().c_str(), it.value() == v)) queue(id, path, it.value());
@@ -932,6 +938,7 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
             }
             ImGui::EndCombo();
         }
+        ImGui::PopStyleColor();
     } else if (v.is_number() || v.is_string()) {
         auto& d = drafts_[key];
         if (d.id < 0 || (!d.touched && d.original != v)) {
@@ -945,9 +952,11 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
         ImGuiInputTextFlags flags = ImGuiInputTextFlags_CallbackResize;
         if (v.is_number()) flags |= ImGuiInputTextFlags_CharsScientific;
         bool submit = false;
+        pushEditableTextColor(p.readOnly);
         if (p.multiline && v.is_string())
             ImGui::InputTextMultiline(label, d.buffer.data(), d.buffer.size(), ImVec2(-1, 76 * scale_), flags, resizeBuffer, &d.buffer);
         else submit = ImGui::InputText(label, d.buffer.data(), d.buffer.size(), flags | ImGuiInputTextFlags_EnterReturnsTrue, resizeBuffer, &d.buffer);
+        ImGui::PopStyleColor();
         if (ImGui::IsItemEdited()) { d.touched = true; d.error.clear(); }
         if (v.is_number()) adjustWithWheel(d, p);
         if (submit || ImGui::IsItemDeactivatedAfterEdit()) {
@@ -1007,7 +1016,10 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     if (reference) {
         const auto display = referenceName(v);
         ImGui::SetNextItemWidth(-1);
-        if (ImGui::Button((display + "###reference").c_str(), ImVec2(-1, 0))) {
+        pushEditableTextColor(p.readOnly);
+        const bool pressed = ImGui::Button((display + "###reference").c_str(), ImVec2(-1, 0));
+        ImGui::PopStyleColor();
+        if (pressed) {
             picker_.requested = true; picker_.open = true; picker_.id = id; picker_.path = path;
             picker_.property = p; picker_.value = v; picker_.pending = v;
             picker_.currentLabel = picker_.pendingLabel = displayPath(display);
@@ -1137,9 +1149,10 @@ void Inspector::drawWidgetOffset(int id, const std::string& name, float width) {
     ImGui::SetNextItemWidth(width);
     const bool hadError = !d.error.empty();
     if (hadError) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.32f, 0.12f, 0.12f, 1));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.62f, 0.20f, 1));
+    pushEditableTextColor(property.readOnly);
     const bool submit = ImGui::InputText("##offset", d.buffer.data(), d.buffer.size(),
         ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackResize, resizeBuffer, &d.buffer);
+    ImGui::PopStyleColor();
     record(key);
     if (ImGui::IsItemEdited()) { d.touched = true; d.error.clear(); }
     adjustWithWheel(d, property);
@@ -1152,7 +1165,6 @@ void Inspector::drawWidgetOffset(int id, const std::string& name, float width) {
         record("draft-restore:" + key);
         ImGui::EndPopup();
     }
-    ImGui::PopStyleColor();
     if (hadError) ImGui::PopStyleColor();
     itemTooltip(property.tooltip, scale_);
     ImGui::PopID();
@@ -1299,6 +1311,7 @@ void Inspector::drawWidget(int id) {
         const bool validTarget = target.is_null() || std::find(ancestors.begin(), ancestors.end(), refId(target)) != ancestors.end();
         const auto display = validTarget ? referenceName(target) : "无法解析的引用：" + target.dump();
         ImGui::SetNextItemWidth(-1);
+        pushEditableTextColor(targetProperty.readOnly);
         if (ImGui::BeginCombo("##widget-target", display.c_str())) {
             if (ImGui::Selectable("None", target.is_null())) queue(id, targetPath, nullptr);
             record(targetKey + ":option:None");
@@ -1311,6 +1324,7 @@ void Inspector::drawWidget(int id) {
             }
             ImGui::EndCombo();
         }
+        ImGui::PopStyleColor();
         record(targetKey);
         if (!validTarget) {
             ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1);
@@ -1369,9 +1383,7 @@ void Inspector::drawSkew(int id, int depth) {
         itemTooltip(p.tooltip.empty() ? p.label : p.tooltip, scale_);
         ImGui::SameLine(labelWidth + 3 * scale_);
         ImGui::BeginDisabled(p.readOnly);
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.55f, 0, 1));
         drawScalar(id, path, p, propertyValue(o, p));
-        ImGui::PopStyleColor();
         ImGui::EndDisabled();
         ImGui::EndChild();
     }
