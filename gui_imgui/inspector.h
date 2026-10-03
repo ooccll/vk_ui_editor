@@ -44,7 +44,8 @@ public:
         FontPreviewMetadata font;
     };
     ~Inspector();
-    void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale);
+    void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
+              ComponentClipboard& clipboard);
     // Call before ImGui::NewFrame(), which processes default window scrolling.
     void prepareWheel(bool enabled);
     bool commitAll(EditDocument& document);
@@ -63,6 +64,8 @@ public:
     std::string referenceLog() const;
     bool hasDrafts() const;
     bool conflictAt(const ImVec2& position) const;
+    void forgetRemovedObjects(const std::set<int>& objects);
+    ordered_json componentClipboardState() const;
     std::string error;
     std::map<std::string, ImVec4> controlRects;
 private:
@@ -164,7 +167,23 @@ private:
     char componentSearch_[256] = {};
     int componentMenuNode_ = -1, newComponent_ = -1;
     std::string componentMenuPrefab_;
+    ComponentClipboard* componentClipboard_ = nullptr;
+    EditDocument* pasteDocument_ = nullptr;
+    int pasteNode_ = -1;
+    uint64_t pasteNodeToken_ = 0;
+    std::set<uint64_t> pasteSelection_;
+    std::set<uint64_t> pastePreviewSelection_;
+    uint64_t pastePreviewRevision_ = UINT64_MAX, pasteClipboardRevision_ = UINT64_MAX;
+    std::map<uint64_t, ComponentPasteItem> pastePreview_;
+    bool pickerInvalidated_ = false;
+    std::string componentMessage_;
+    EditDocument* removalDocument_ = nullptr;
+    int removalNode_ = -1, removalComponent_ = -1;
+    uint64_t removalToken_ = 0;
+    bool removalRequested_ = false;
     void drawAddComponent(int nodeId);
+    void drawPasteComponents(int nodeId);
+    void drawRemoveComponent(int nodeId);
     void drawProperties(int id, int depth = 0);
     void drawSkew(int id, int depth);
     void drawWidget(int id);

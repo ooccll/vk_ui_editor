@@ -27,6 +27,15 @@ std::string lower(std::string s) {
     for (auto& c : s) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     return s;
 }
+std::string fitCaption(std::string text, float width) {
+    if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
+    while (!text.empty() && ImGui::CalcTextSize((text + "...").c_str()).x > width) {
+        size_t n = text.size() - 1;
+        while (n > 0 && (static_cast<unsigned char>(text[n]) & 0xc0) == 0x80) --n;
+        text.resize(n);
+    }
+    return text + "...";
+}
 std::string displayPath(std::string path) {
     std::replace(path.begin(), path.end(), '/', '\\');
     return path;
@@ -292,6 +301,22 @@ bool copyIconButton(const char* id, const char* tooltip) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
     return pressed;
 }
+bool deleteIconButton(const char* id, const char* tooltip) {
+    const float size = ImGui::GetFrameHeight();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(size, size));
+    auto* draw = ImGui::GetWindowDrawList();
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    draw->AddRectFilled(p, ImVec2(p.x + size, p.y + size),
+        ImGui::GetColorU32(ImGui::IsItemHovered() ? ImGuiCol_ButtonHovered : ImGuiCol_Button), 2);
+    draw->AddLine(ImVec2(p.x + size * .23f, p.y + size * .30f), ImVec2(p.x + size * .77f, p.y + size * .30f), color);
+    draw->AddRect(ImVec2(p.x + size * .30f, p.y + size * .35f), ImVec2(p.x + size * .70f, p.y + size * .79f), color);
+    draw->AddRect(ImVec2(p.x + size * .41f, p.y + size * .19f), ImVec2(p.x + size * .59f, p.y + size * .30f), color);
+    for (float x : {.44f, .56f})
+        draw->AddLine(ImVec2(p.x + size * x, p.y + size * .43f), ImVec2(p.x + size * x, p.y + size * .70f), color);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
+    return pressed;
+}
 } // namespace
 
 Inspector::~Inspector() { invalidateAssets(); }
@@ -324,6 +349,9 @@ void Inspector::reset() {
     drafts_.clear(); actions_.clear(); error.clear(); controlRects.clear(); picker_ = Picker{}; drawnNode_ = -1;
     copyTipText_.clear(); copyTipUntil_ = 0;
     componentSearch_[0] = 0; componentMenuNode_ = newComponent_ = -1; componentMenuPrefab_.clear();
+    pasteDocument_ = removalDocument_ = nullptr; pasteNode_ = removalNode_ = removalComponent_ = -1;
+    pasteSelection_.clear(); componentMessage_.clear(); removalRequested_ = false;
+    pastePreview_.clear(); pastePreviewRevision_ = pasteClipboardRevision_ = UINT64_MAX; pickerInvalidated_ = false;
     if (ImGui::GetCurrentContext() && wheelInput_ && ImGui::GetKeyOwner(ImGuiKey_MouseWheelY) == wheelInput_)
         ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, ImGuiKeyOwner_NoOwner);
     wheelInput_ = wheelWindow_ = 0; wheelFrame_ = -1; wheelRemainder_ = 0;
@@ -565,6 +593,28 @@ bool Inspector::hasDrafts() const {
     for (const auto& kv : drafts_) if (kv.second.touched) return true;
     return !actions_.empty();
 }
+void Inspector::forgetRemovedObjects(const std::set<int>& objects) {
+    if (objects.empty()) return;
+    for (auto it = drafts_.begin(); it != drafts_.end();) {
+        if (objects.count(it->second.id)) {
+            if (error == it->second.error) error.clear();
+            it = drafts_.erase(it);
+        } else ++it;
+    }
+    actions_.erase(std::remove_if(actions_.begin(), actions_.end(),
+        [&](const Action& action) { return objects.count(action.id); }), actions_.end());
+    if ((picker_.open || picker_.requested) &&
+        (objects.count(picker_.id) || objects.count(refId(picker_.pending)) || objects.count(refId(picker_.value)))) {
+        closePicker(false); pickerInvalidated_ = true;
+    }
+}
+ordered_json Inspector::componentClipboardState() const {
+    auto entries = ordered_json::array();
+    if (componentClipboard_) for (const auto& entry : componentClipboard_->entries())
+        entries.push_back({{"id", entry.entryId}, {"type", entry.type}, {"source", entry.sourcePath},
+            {"node", entry.sourceNodePath}, {"component", entry.sourceComponent}, {"selected", pasteSelection_.count(entry.entryId) != 0}});
+    return {{"entries", entries}, {"message", componentMessage_}};
+}
 bool Inspector::conflictAt(const ImVec2& position) const {
     for (const auto& entry : drafts_) if (entry.second.conflicted) {
         const auto found = controlRects.find(entry.first);
@@ -706,6 +756,7 @@ void Inspector::adjustWithWheel(Draft& d, const Property& property) {
 }
 bool Inspector::flush(EditDocument& document) {
     document_ = &document;
+    forgetRemovedObjects(document.removedObjects);
     bool ok = true;
     for (const auto& a : actions_) {
         std::set<int> removedObjects;
@@ -1352,6 +1403,13 @@ void Inspector::drawProperties(int id, int depth) {
     }
 }
 void Inspector::referencePicker() {
+    if (pickerInvalidated_) {
+        const char* name = picker_.property.type == "cc.SpriteFrame" ? "选择引用 · SpriteFrame" :
+            fontType(picker_.property.type) ? "选择字体引用" : "选择引用";
+        if (ImGui::BeginPopupModal(name)) { ImGui::CloseCurrentPopup(); ImGui::EndPopup(); }
+        pickerInvalidated_ = false;
+        return;
+    }
     if (picker_.property.type == "cc.SpriteFrame") spritePicker();
     else if (fontType(picker_.property.type)) fontPicker();
     else legacyReferencePicker();
@@ -2342,11 +2400,21 @@ void Inspector::spritePicker() {
 }
 void Inspector::drawAddComponent(int nodeId) {
     ImGui::Separator(); ImGui::Spacing();
+    const float buttonWidth = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * .5f;
+    if (ImGui::Button("粘贴组件", ImVec2(buttonWidth, 0))) {
+        pasteDocument_ = document_; pasteNode_ = nodeId; pasteNodeToken_ = document_->objectToken(nodeId);
+        pasteSelection_.clear(); componentMessage_.clear();
+        pastePreviewRevision_ = pasteClipboardRevision_ = UINT64_MAX;
+        ImGui::OpenPopup("##paste-components");
+    }
+    record("component-paste");
+    ImGui::SameLine();
     if (ImGui::Button("添加组件", ImVec2(-1, 0))) {
         componentSearch_[0] = 0; componentMenuNode_ = nodeId; componentMenuPrefab_ = prefabPath_;
         ImGui::OpenPopup("##add-component");
     }
     record("component-add");
+    drawPasteComponents(nodeId);
     const auto viewport = ImGui::GetMainViewport();
     const float width = std::min(360 * scale_, viewport->WorkSize.x - 24 * scale_);
     ImGui::SetNextWindowSize(ImVec2(width, 0), ImGuiCond_Appearing);
@@ -2398,10 +2466,146 @@ void Inspector::drawAddComponent(int nodeId) {
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
-void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale) {
+void Inspector::drawPasteComponents(int nodeId) {
+    const auto viewport = ImGui::GetMainViewport();
+    const float width = std::min(480 * scale_, viewport->WorkSize.x - 24 * scale_);
+    ImGui::SetNextWindowSize(ImVec2(width, 0), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopup("##paste-components", ImGuiWindowFlags_NoSavedSettings)) return;
+    if (pasteDocument_ != document_ || pasteNode_ != nodeId || pasteNodeToken_ != document_->objectToken(nodeId)) {
+        ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return;
+    }
+    ImGui::TextUnformatted("已复制组件");
+    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x -
+        ImGui::CalcTextSize("清空").x - ImGui::GetStyle().FramePadding.x * 2);
+    ImGui::BeginDisabled(componentClipboard_->entries().empty());
+    const bool clear = ImGui::Button("清空"); record("component-clipboard-clear");
+    ImGui::EndDisabled();
+    if (clear) { componentClipboard_->clear(); pasteSelection_.clear(); }
+    ImGui::Separator();
+    std::vector<ComponentSnapshot> selected;
+    if (pastePreviewRevision_ != document_->revision || pasteClipboardRevision_ != componentClipboard_->revision() ||
+        pastePreviewSelection_ != pasteSelection_) {
+        pastePreview_.clear();
+        for (const auto& entry : componentClipboard_->entries()) {
+            const auto individual = document_->inspectPasteComponents(nodeId, {entry});
+            if (!individual.items.empty()) pastePreview_[entry.entryId] = individual.items.front();
+            if (pasteSelection_.count(entry.entryId)) selected.push_back(entry);
+        }
+        const auto preview = document_->inspectPasteComponents(nodeId, selected);
+        for (const auto& item : preview.items) pastePreview_[item.entryId] = item;
+        pastePreviewRevision_ = document_->revision; pasteClipboardRevision_ = componentClipboard_->revision();
+        pastePreviewSelection_ = pasteSelection_;
+    }
+    uint64_t erase = 0;
+    const float height = std::min(320 * scale_, viewport->WorkSize.y * .40f);
+    if (ImGui::BeginChild("##paste-component-list", ImVec2(0, height))) {
+        if (componentClipboard_->entries().empty()) ImGui::TextDisabled("没有已复制的组件");
+        for (const auto& entry : componentClipboard_->entries()) {
+            ImGui::PushID(std::to_string(entry.entryId).c_str());
+            bool checked = pasteSelection_.count(entry.entryId) != 0;
+            const auto state = pastePreview_[entry.entryId];
+            const auto status = std::string("  ·  ") + (!state.error.empty() ? "冲突" : state.overwritten ? "覆盖" : "新增");
+            const auto label = fitCaption(entry.type, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() -
+                ImGui::GetStyle().ItemInnerSpacing.x - ImGui::CalcTextSize(status.c_str()).x) + status;
+            if (ui::checkbox(label.c_str(), &checked, scale_)) {
+                if (checked) {
+                    for (const auto& other : componentClipboard_->entries()) if (other.type == entry.type) pasteSelection_.erase(other.entryId);
+                    pasteSelection_.insert(entry.entryId);
+                } else pasteSelection_.erase(entry.entryId);
+            }
+            record("component-paste-choice:" + std::to_string(entry.entryId));
+            itemTooltip(entry.type + "\n" + entry.sourcePath + "\n" + entry.sourceNodePath +
+                (state.error.empty() ? "" : "\n" + state.error), scale_);
+            if (ImGui::BeginPopupContextItem("##clipboard-entry-context")) {
+                if (ImGui::MenuItem("删除")) erase = entry.entryId;
+                record("component-clipboard-delete:" + std::to_string(entry.entryId));
+                ImGui::EndPopup();
+            }
+            const auto source = u8path(entry.sourcePath).filename().u8string() + "  /  " + entry.sourceNodePath;
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("%s", source.c_str());
+            ImGui::PopStyleColor();
+            if (!state.error.empty()) ImGui::TextWrapped("%s", state.error.c_str());
+            ImGui::Separator(); ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
+    if (erase) { componentClipboard_->erase(erase); pasteSelection_.erase(erase); }
+    ImGui::Separator();
+    ImGui::BeginDisabled(pasteSelection_.empty());
+    const bool confirm = ImGui::Button("粘贴所选", ImVec2(110 * scale_, 0)); record("component-paste-confirm");
+    ImGui::EndDisabled(); ImGui::SameLine();
+    const bool cancel = ImGui::Button("取消", ImVec2(90 * scale_, 0)); record("component-paste-cancel");
+    if (confirm && commitAll(*document_)) {
+        selected.clear();
+        for (const auto& entry : componentClipboard_->entries()) if (pasteSelection_.count(entry.entryId)) selected.push_back(entry);
+        const auto result = document_->pasteComponents(nodeId, selected);
+        error = result.error; componentMessage_.clear();
+        int added = 0, overwritten = 0, cleared = 0;
+        for (const auto& item : result.items) {
+            if (!item.error.empty()) componentMessage_ += item.type + "：" + item.error + "\n";
+            else { added += !item.overwritten; overwritten += item.overwritten; cleared += item.clearedReferences; newComponent_ = item.targetId; }
+        }
+        if (error.empty() && (added || overwritten)) {
+            componentMessage_ = "已新增 " + std::to_string(added) + " 个，覆盖 " + std::to_string(overwritten) + " 个组件\n" + componentMessage_;
+            if (cleared) componentMessage_ += "已清空 " + std::to_string(cleared) + " 个无法映射的引用";
+            forgetRemovedObjects(result.removedObjects);
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    if (!error.empty()) ImGui::TextWrapped("%s", error.c_str());
+    if (!componentMessage_.empty()) ImGui::TextWrapped("%s", componentMessage_.c_str());
+    if (cancel || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+void Inspector::drawRemoveComponent(int nodeId) {
+    if (removalRequested_) {
+        removalRequested_ = false;
+        const auto removal = document_->inspectRemoveComponent(nodeId, removalComponent_);
+        error = removal.error;
+        if (error.empty()) {
+            if (removal.components.size() > 1) ImGui::OpenPopup("删除组件确认");
+            else if (commitAll(*document_)) {
+                const auto result = document_->removeComponent(nodeId, removalComponent_);
+                error = result.error;
+                if (error.empty()) { forgetRemovedObjects(result.removedObjects); componentMessage_ = "已删除组件"; }
+            }
+        }
+    }
+    const auto viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowSize(ImVec2(std::min(420 * scale_, viewport->WorkSize.x - 24 * scale_), 0), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal("删除组件确认", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    const auto removal = document_->inspectRemoveComponent(nodeId, removalComponent_);
+    if (removalDocument_ != document_ || removalNode_ != nodeId || removalToken_ != document_->objectToken(removalComponent_) || !removal.error.empty()) {
+        ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return;
+    }
+    ImGui::TextWrapped("将删除以下组件及其依赖者：");
+    if (ImGui::BeginChild("##remove-component-list", ImVec2(0, std::min(180 * scale_, viewport->WorkSize.y * .3f))))
+        for (int id : removal.components) ImGui::TextWrapped("%s", objectType(document_->doc.arr[id]).c_str());
+    ImGui::EndChild(); ImGui::Separator();
+    const bool confirm = ImGui::Button("删除", ImVec2(100 * scale_, 0)); record("component-delete-confirm");
+    ImGui::SameLine();
+    const bool cancel = ImGui::Button("取消", ImVec2(100 * scale_, 0)); record("component-delete-cancel");
+    if (confirm && commitAll(*document_)) {
+        const auto result = document_->removeComponent(nodeId, removalComponent_);
+        error = result.error;
+        if (error.empty()) {
+            forgetRemovedObjects(result.removedObjects);
+            componentMessage_ = "已删除 " + std::to_string(result.components.size()) + " 个组件";
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    if (!error.empty()) ImGui::TextWrapped("%s", error.c_str());
+    if (cancel || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale, ComponentClipboard& clipboard) {
     document_ = &document; prefabPath_ = prefabPath; scale_ = scale; controlRects.clear();
+    componentClipboard_ = &clipboard;
+    forgetRemovedObjects(document.removedObjects);
     if (drawnNode_ != nodeId) { ImGui::SetScrollY(0); drawnNode_ = nodeId; }
     if (!document.validObject(nodeId) || objectType(document.doc.arr[nodeId]) != "cc.Node") {
+        drawPasteComponents(nodeId); drawRemoveComponent(nodeId);
         ImGui::TextDisabled("未选择节点"); return;
     }
     const auto project = pr::detectProjectPaths(prefabPath).projectRoot;
@@ -2431,31 +2635,34 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     drawScalar(nodeId, "/_name", name, document.doc.arr[nodeId].value("_name", ""), "##node-name");
     itemTooltip(name.tooltip, scale_);
     ImGui::Separator();
+    int copyComponent = -1;
     auto section = [&](int id, const std::string& title, bool component) {
         ImGui::PushID(id);
-        std::string caption = title;
         const float textWidth = ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing() -
-            (component ? ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x : 0);
-        if (ImGui::CalcTextSize(caption.c_str()).x > textWidth) {
-            while (!caption.empty() && ImGui::CalcTextSize((caption + "...").c_str()).x > textWidth) {
-                size_t n = caption.size() - 1;
-                while (n > 0 && (static_cast<unsigned char>(caption[n]) & 0xc0) == 0x80) --n;
-                caption.resize(n);
-            }
-            caption += "...";
-        }
+            (component ? 3 * ImGui::GetFrameHeight() + 3 * ImGui::GetStyle().ItemSpacing.x : 0);
+        const auto caption = fitCaption(title, textWidth);
         if (id == newComponent_) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
         const bool open = ImGui::CollapsingHeader((caption + "###section").c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowOverlap);
         record(std::to_string(id) + ":section");
+        const auto headerMin = ImGui::GetItemRectMin(), headerMax = ImGui::GetItemRectMax();
         if (id == newComponent_) { ImGui::SetScrollHereY(0.1f); newComponent_ = -1; }
         const auto headerTip = component ? propertyFor(ordered_json{{"__type__", "cc.Component"}}, "@header").tooltip : "";
         itemTooltip(headerTip.empty() ? title : headerTip, scale_);
         if (component) {
             const auto pos = ImGui::GetCursorScreenPos();
-            ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetFrameHeight() - ImGui::GetStyle().WindowPadding.x);
+            ImGui::SetCursorScreenPos(ImVec2(headerMax.x - 3 * ImGui::GetFrameHeight() - 2 * ImGui::GetStyle().ItemSpacing.x, headerMin.y));
             const Property enabled = propertyFor(document.doc.arr[id], "_enabled");
             drawScalar(id, "/_enabled", enabled, document.doc.arr[id].value("_enabled", true), "##enabled");
             itemTooltip(enabled.tooltip, scale_);
+            ImGui::SameLine();
+            if (copyIconButton("##copy-component", "复制组件")) copyComponent = id;
+            record(std::to_string(id) + ":component-copy");
+            ImGui::SameLine();
+            if (deleteIconButton("##delete-component", "删除组件")) {
+                removalDocument_ = document_; removalNode_ = nodeId; removalComponent_ = id;
+                removalToken_ = document.objectToken(id); removalRequested_ = true;
+            }
+            record(std::to_string(id) + ":component-delete");
             ImGui::SetCursorScreenPos(pos);
         }
         if (open && objectType(document.doc.arr[id]) == "cc.Widget") drawWidget(id);
@@ -2476,9 +2683,21 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
         if (type.rfind("cc.", 0) == 0) type.erase(0, 3);
         section(id, type.empty() ? "Component" : type, true);
     }
+    if (copyComponent >= 0 && commitAll(document)) {
+        ComponentSnapshot snapshot;
+        error = document.copyComponent(nodeId, copyComponent, snapshot);
+        if (error.empty()) {
+            componentMessage_.clear();
+            clipboard.store(std::move(snapshot));
+            copyTipText_ = "已复制组件：" + objectType(document.doc.arr[copyComponent]);
+            copyTipUntil_ = ImGui::GetTime() + 2;
+        }
+    }
+    drawRemoveComponent(nodeId);
     drawAddComponent(nodeId);
     referencePicker();
     if (!error.empty()) ImGui::TextWrapped("%s", error.c_str());
+    if (!componentMessage_.empty()) ImGui::TextWrapped("%s", componentMessage_.c_str());
     drawCopyTip();
     ImGui::PopStyleColor(4); ImGui::PopStyleVar(2);
 }

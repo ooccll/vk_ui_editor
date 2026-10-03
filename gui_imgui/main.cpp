@@ -355,6 +355,7 @@ struct WorkspaceRequest {
     uint64_t id = 0;
 };
 struct SessionState {
+    inspector::ComponentClipboard componentClipboard;
     std::vector<std::unique_ptr<AppState>> workspaces;
     std::unique_ptr<AppState> retiredInitial;
     AppState* startup = nullptr;
@@ -3324,7 +3325,7 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         if (st.inspectorScrollRequest >= 0) {
             ImGui::SetScrollY(st.inspectorScrollRequest); st.inspectorScrollRequest = -1;
         }
-        st.inspectorUi.draw(*st.editDocument, st.selectedNodeId, st.currentAbs, g_uiScale);
+        st.inspectorUi.draw(*st.editDocument, st.selectedNodeId, st.currentAbs, g_uiScale, g_session->componentClipboard);
         st.inspectorScrollY = ImGui::GetScrollY();
         ImGui::EndChild();
     } else {
@@ -4669,6 +4670,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
             {"glyphCount", preview.font.glyphCount}, {"hasGlyphs", preview.font.hasGlyphs}}}};
     report["referenceLog"] = st.inspectorUi.referenceLog();
     report["picker"] = st.inspectorUi.pickerState();
+    report["componentClipboard"] = st.inspectorUi.componentClipboardState();
     report["clipboard"] = ImGui::GetClipboardText() == nullptr ? "" : ImGui::GetClipboardText();
     report["workspaces"] = workspaceTestReport();
     if (g_session) { report["activeWorkspace"] = g_session->activeId; report["events"] = g_session->events; }

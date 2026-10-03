@@ -51,10 +51,13 @@ void broadcastDocumentChanges() {
     if (!g_session) return;
     for (const auto& workspace : g_session->workspaces) {
         auto& document = *workspace->editDocument;
-        if (document.activeChanges.empty()) continue;
-        for (const auto& view : g_session->workspaces) if (view->editDocument == workspace->editDocument)
+        if (document.activeChanges.empty() && document.removedObjects.empty()) continue;
+        for (const auto& view : g_session->workspaces) if (view->editDocument == workspace->editDocument) {
             for (int id : document.activeChanges) { view->hiddenNodes.erase(id); view->forcedVisibleNodes.erase(id); }
+            view->inspectorUi.forgetRemovedObjects(document.removedObjects);
+        }
         document.activeChanges.clear();
+        document.removedObjects.clear();
     }
 }
 

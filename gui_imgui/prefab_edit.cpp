@@ -1,6 +1,7 @@
 #include "prefab_edit.h"
 #include "inspector_schema_data.h"
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <cctype>
 #include <cmath>
@@ -132,8 +133,17 @@ const std::vector<ComponentChoice>& componentCatalog() {
     return choices;
 }
 namespace {
+std::string inheritedComponentField(std::string type, const char* field) {
+    std::set<std::string> seen;
+    while (schema().contains(type) && seen.insert(type).second) {
+        const auto& s = schema()[type];
+        if (s.contains(field)) return std::string(field) == "disallowMultiple" ? type : s[field].get<std::string>();
+        type = s.value("parent", "");
+    }
+    return {};
+}
 std::string prepareComponents(const EditDocument& document, int nodeId, const std::string& requested,
-                              std::vector<ordered_json>& added) {
+                              std::vector<ordered_json>& added, bool copied = false) {
     if (!document.validObject(nodeId) || !isNode(document.doc.arr[nodeId])) return "需要选择有效节点";
     const auto& node = document.doc.arr[nodeId];
     if (node.contains("_components") && !node["_components"].is_array()) return "节点的组件列表无效";
@@ -147,30 +157,22 @@ std::string prepareComponents(const EditDocument& document, int nodeId, const st
     auto has = [&](const std::string& expected) {
         return std::any_of(types.begin(), types.end(), [&](const std::string& t) { return isAssignable(t, expected); });
     };
-    auto inherited = [&](std::string type, const char* field) {
-        std::set<std::string> seen;
-        while (schema().contains(type) && seen.insert(type).second) {
-            const auto& s = schema()[type];
-            if (s.contains(field)) return std::string(field) == "disallowMultiple" ? type : s[field].get<std::string>();
-            type = s.value("parent", "");
-        }
-        return std::string();
-    };
     std::set<std::string> visiting;
     std::function<std::string(const std::string&)> append = [&](const std::string& type) -> std::string {
         const auto& catalog = componentCatalog();
         const auto choice = std::find_if(catalog.begin(), catalog.end(), [&](const ComponentChoice& c) { return c.type == type; });
-        if (choice == catalog.end()) return "不支持添加组件：" + type;
+        if (choice == catalog.end() && !(copied && type == requested)) return "不支持添加组件：" + type;
         if (!visiting.insert(type).second) return "组件依赖存在循环：" + type;
-        const auto restriction = inherited(type, "disallowMultiple");
-        if (!restriction.empty() && has(restriction)) return "已有同类或冲突组件，不能添加 " + choice->name;
-        const auto dependency = inherited(type, "requireComponent");
+        const auto restriction = inheritedComponentField(type, "disallowMultiple");
+        if (!restriction.empty() && has(restriction)) return "已有同类或冲突组件，不能添加 " + (choice == catalog.end() ? type : choice->name);
+        const auto dependency = inheritedComponentField(type, "requireComponent");
         if (!dependency.empty() && !has(dependency)) {
             const auto error = append(dependency);
             if (!error.empty()) return error;
         }
         ordered_json object = {{"__type__", type}, {"_name", ""}, {"_objFlags", 0}, {"node", mkRef(nodeId)}, {"_enabled", true}};
-        for (auto it = choice->defaults.begin(); it != choice->defaults.end(); ++it) if (it.key() != "node") object[it.key()] = it.value();
+        if (choice != catalog.end())
+            for (auto it = choice->defaults.begin(); it != choice->defaults.end(); ++it) if (it.key() != "node") object[it.key()] = it.value();
         object["_id"] = "";
         added.push_back(std::move(object)); types.push_back(type); visiting.erase(type);
         return "";
@@ -198,6 +200,253 @@ std::string EditDocument::addComponent(int nodeId, const std::string& type, int*
     if (addedId) *addedId = int(doc.arr.size()) - 1;
     updateDirty();
     return "";
+}
+uint64_t ComponentClipboard::store(ComponentSnapshot snapshot) {
+    ++revision_;
+    for (auto& entry : entries_) if (entry.sourcePath == snapshot.sourcePath &&
+        entry.sourceNode == snapshot.sourceNode && entry.sourceComponent == snapshot.sourceComponent) {
+        snapshot.entryId = entry.entryId;
+        entry = std::move(snapshot);
+        return entry.entryId;
+    }
+    snapshot.entryId = nextId_++;
+    entries_.push_back(std::move(snapshot));
+    return entries_.back().entryId;
+}
+void ComponentClipboard::erase(uint64_t entryId) {
+    const auto size = entries_.size();
+    entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
+        [&](const ComponentSnapshot& entry) { return entry.entryId == entryId; }), entries_.end());
+    if (size != entries_.size()) ++revision_;
+}
+namespace {
+std::string componentPathKey(const fs::path& path) {
+    std::error_code error;
+    auto normalized = fs::weakly_canonical(path, error);
+    if (error) normalized = fs::absolute(path, error).lexically_normal();
+    auto key = normalized.generic_u8string();
+    for (auto& c : key) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return key;
+}
+bool internalComponentObject(const ordered_json& arr, int id) {
+    if (id < 0 || id >= int(arr.size()) || !arr[id].is_object()) return false;
+    const auto type = objectType(arr[id]);
+    if (type == "cc.Node" || type == "cc.Prefab" || type == "cc.PrefabInfo" || isAssetType(type)) return false;
+    if (isValueObjectType(type)) return true;
+    if (nodeOfComponent(arr, id) >= 0) return false;
+    for (const auto& object : arr) if (isNode(object))
+        for (const auto& ref : object.value("_components", ordered_json::array())) if (refId(ref) == id) return false;
+    return true;
+}
+void collectInternalObjects(const ordered_json& arr, const ordered_json& value, std::set<int>& objects) {
+    const int id = refId(value);
+    if (internalComponentObject(arr, id) && objects.insert(id).second) collectInternalObjects(arr, arr[id], objects);
+    if (value.is_structured()) for (const auto& child : value) collectInternalObjects(arr, child, objects);
+}
+void clearObjectReferences(ordered_json& value, const std::set<int>& removed) {
+    if (removed.count(refId(value))) { value = nullptr; return; }
+    if (value.is_structured()) for (auto& child : value) clearObjectReferences(child, removed);
+}
+std::set<int> retireInternalObjects(ordered_json& arr, const std::set<int>& candidates) {
+    std::set<int> live;
+    std::function<void(const ordered_json&)> trace = [&](const ordered_json& value) {
+        const int id = refId(value);
+        if (candidates.count(id) && live.insert(id).second) trace(arr[id]);
+        if (value.is_structured()) for (const auto& child : value) trace(child);
+    };
+    for (int id = 0; id < int(arr.size()); ++id) if (!candidates.count(id)) trace(arr[id]);
+    std::set<int> removed;
+    for (int id : candidates) if (!live.count(id)) { arr[id] = nullptr; removed.insert(id); }
+    return removed;
+}
+ComponentPasteResult prepareComponentPaste(const EditDocument& document, int nodeId,
+    const std::vector<ComponentSnapshot>& entries, ordered_json& next) {
+    ComponentPasteResult result;
+    if (!document.validObject(nodeId) || !isNode(document.doc.arr[nodeId])) {
+        result.error = "需要选择有效节点"; return result;
+    }
+    next = document.doc.arr;
+    EditDocument candidate;
+    std::set<std::string> types;
+    std::set<int> retired;
+    const auto originalComponents = compIds(document.doc.arr, nodeId);
+    // Allocate all destination components before rewriting cross-component references.
+    for (const auto& entry : entries) {
+        ComponentPasteItem item;
+        item.entryId = entry.entryId; item.type = entry.type;
+        const auto source = entry.objects.find(entry.sourceComponent);
+        if (source == entry.objects.end() || objectType(source->second) != entry.type ||
+            entry.type.empty() || !finite(source->second)) item.error = "复制数据无效";
+        else if (!types.insert(entry.type).second) item.error = "每种组件类型只能选择一条";
+        if (item.error.empty()) {
+            for (int id : compIds(next, nodeId)) if (objectType(next[id]) == entry.type) { item.targetId = id; break; }
+            const bool present = item.targetId >= 0;
+            item.overwritten = std::find(originalComponents.begin(), originalComponents.end(), item.targetId) != originalComponents.end();
+            candidate.doc.arr = next;
+            std::vector<ordered_json> added;
+            if (present) {
+                const auto dependency = inheritedComponentField(entry.type, "requireComponent");
+                bool hasDependency = dependency.empty();
+                for (int id : compIds(next, nodeId)) hasDependency |= isAssignable(objectType(next[id]), dependency);
+                if (!hasDependency) item.error = prepareComponents(candidate, nodeId, dependency, added);
+            } else item.error = prepareComponents(candidate, nodeId, entry.type, added, true);
+            if (item.error.empty()) {
+                if (!next[nodeId].contains("_components")) next[nodeId]["_components"] = ordered_json::array();
+                for (auto& object : added) {
+                    const int id = int(next.size());
+                    next[nodeId]["_components"].push_back(mkRef(id)); next.push_back(std::move(object));
+                }
+                if (!present) item.targetId = int(next.size()) - 1;
+                else collectInternalObjects(next, next[item.targetId], retired);
+            } else item.targetId = -1;
+        }
+        result.items.push_back(std::move(item));
+    }
+    std::map<uint64_t, int> pastedComponents;
+    for (size_t i = 0; i < entries.size(); ++i) if (result.items[i].targetId >= 0) {
+        const auto token = entries[i].sourceTokens.find(entries[i].sourceComponent);
+        if (token != entries[i].sourceTokens.end()) pastedComponents[token->second] = result.items[i].targetId;
+    }
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const auto& entry = entries[i]; auto& item = result.items[i];
+        if (item.targetId < 0) continue;
+        std::map<int, int> localIds{{entry.sourceNode, nodeId}, {entry.sourceComponent, item.targetId}};
+        for (const auto& object : entry.objects) if (object.first != entry.sourceComponent) {
+            localIds[object.first] = int(next.size()); next.push_back(nullptr);
+        }
+        const bool samePrefab = entry.sourcePath == componentPathKey(document.doc.path);
+        std::function<ordered_json(const ordered_json&)> remap = [&](const ordered_json& value) -> ordered_json {
+            const int id = refId(value);
+            if (id >= 0) {
+                const auto local = localIds.find(id);
+                if (local != localIds.end()) return mkRef(local->second);
+                const auto token = entry.sourceTokens.find(id);
+                if (token != entry.sourceTokens.end()) {
+                    const auto pasted = pastedComponents.find(token->second);
+                    if (pasted != pastedComponents.end()) return mkRef(pasted->second);
+                    if (samePrefab && document.validObject(id) && document.objectToken(id) == token->second) return value;
+                }
+                ++item.clearedReferences; return nullptr;
+            }
+            auto copy = value;
+            if (copy.is_structured()) for (auto& child : copy) child = remap(child);
+            return copy;
+        };
+        const auto identity = next[item.targetId];
+        for (const auto& object : entry.objects) {
+            auto payload = object.second;
+            const bool root = object.first == entry.sourceComponent;
+            if (root) for (const auto* key : {"__type__", "node", "_id", "_objFlags", "_prefab"}) payload.erase(key);
+            auto copied = remap(payload);
+            if (root) {
+                for (const auto* key : {"__type__", "node", "_id", "_objFlags", "_prefab"}) {
+                    if (identity.contains(key)) copied[key] = identity[key]; else copied.erase(key);
+                }
+                if (copied.contains("_node")) copied["_node"] = mkRef(nodeId);
+            }
+            next[localIds.at(object.first)] = std::move(copied);
+        }
+    }
+    result.removedObjects = retireInternalObjects(next, retired);
+    return result;
+}
+} // namespace
+uint64_t EditDocument::objectToken(int id) const {
+    return validObject(id) && id < int(objectTokens_.size()) ? objectTokens_[id] : 0;
+}
+void EditDocument::refreshObjectTokens(bool reset) {
+    static std::atomic<uint64_t> serial{1};
+    if (reset) objectTokens_.clear();
+    objectTokens_.resize(doc.arr.size(), 0);
+    for (int id = 0; id < int(doc.arr.size()); ++id) {
+        if (!validObject(id)) objectTokens_[id] = 0;
+        else if (!objectTokens_[id]) objectTokens_[id] = serial.fetch_add(1);
+    }
+}
+std::string EditDocument::copyComponent(int nodeId, int componentId, ComponentSnapshot& snapshot) const {
+    const auto components = compIds(doc.arr, nodeId);
+    if (!validObject(nodeId) || !isNode(doc.arr[nodeId]) ||
+        std::find(components.begin(), components.end(), componentId) == components.end()) return "组件不属于当前节点";
+    ComponentSnapshot next;
+    next.sourcePath = componentPathKey(doc.path); next.sourceNodePath = nodePath(doc.arr, nodeId);
+    next.sourceNode = nodeId; next.sourceComponent = componentId; next.type = objectType(doc.arr[componentId]);
+    std::set<int> objects;
+    collectInternalObjects(doc.arr, doc.arr[componentId], objects);
+    objects.insert(componentId);
+    next.sourceTokens[nodeId] = objectToken(nodeId);
+    next.sourceTokens[componentId] = objectToken(componentId);
+    std::function<void(const ordered_json&)> references = [&](const ordered_json& value) {
+        const int id = refId(value);
+        if (validObject(id)) next.sourceTokens[id] = objectToken(id);
+        if (value.is_structured()) for (const auto& child : value) references(child);
+    };
+    for (int id : objects) { next.objects[id] = doc.arr[id]; references(doc.arr[id]); }
+    snapshot = std::move(next);
+    return {};
+}
+ComponentPasteResult EditDocument::inspectPasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries) const {
+    ordered_json next;
+    return prepareComponentPaste(*this, nodeId, entries, next);
+}
+ComponentPasteResult EditDocument::pasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries) {
+    ordered_json next;
+    auto result = prepareComponentPaste(*this, nodeId, entries, next);
+    if (!result.error.empty()) return result;
+    std::string error;
+    if (!validateNodeGraph(next, error)) { result.error = error; return result; }
+    if (next != doc.arr) {
+        doc.arr = std::move(next);
+        removedObjects.insert(result.removedObjects.begin(), result.removedObjects.end());
+        updateDirty();
+    }
+    return result;
+}
+ComponentRemoval EditDocument::inspectRemoveComponent(int nodeId, int componentId) const {
+    ComponentRemoval result;
+    const auto components = compIds(doc.arr, nodeId);
+    if (!validObject(nodeId) || !isNode(doc.arr[nodeId]) ||
+        std::find(components.begin(), components.end(), componentId) == components.end()) {
+        result.error = "组件不属于当前节点"; return result;
+    }
+    std::set<int> removed{componentId};
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (int id : components) if (!removed.count(id)) {
+            const auto required = inheritedComponentField(objectType(doc.arr[id]), "requireComponent");
+            if (required.empty()) continue;
+            bool removedProvider = false, available = false;
+            for (int provider : components) if (isAssignable(objectType(doc.arr[provider]), required)) {
+                if (removed.count(provider)) removedProvider = true; else available = true;
+            }
+            if (removedProvider && !available) { removed.insert(id); changed = true; }
+        }
+    }
+    for (int id : components) if (removed.count(id)) result.components.push_back(id);
+    return result;
+}
+ComponentRemoval EditDocument::removeComponent(int nodeId, int componentId) {
+    auto result = inspectRemoveComponent(nodeId, componentId);
+    if (!result.error.empty()) return result;
+    auto next = doc.arr;
+    std::set<int> retired;
+    result.removedObjects.insert(result.components.begin(), result.components.end());
+    for (int id : result.components) { collectInternalObjects(next, next[id], retired); next[id] = nullptr; }
+    for (auto& object : next) if (isNode(object) && object.contains("_components") && object["_components"].is_array()) {
+        auto& refs = object["_components"];
+        for (auto it = refs.begin(); it != refs.end();) {
+            if (result.removedObjects.count(refId(*it))) it = refs.erase(it); else ++it;
+        }
+    }
+    clearObjectReferences(next, result.removedObjects);
+    const auto internal = retireInternalObjects(next, retired);
+    result.removedObjects.insert(internal.begin(), internal.end());
+    std::string error;
+    if (!validateNodeGraph(next, error)) { result.error = error; return result; }
+    doc.arr = std::move(next);
+    removedObjects.insert(result.removedObjects.begin(), result.removedObjects.end());
+    updateDirty();
+    return result;
 }
 std::string storageKey(const ordered_json& object, const Property& p) {
     if (!p.key.empty() && p.key[0] == '@') return p.key;
@@ -328,6 +577,7 @@ void EditDocument::updateDirty() {
         while (doc.arr.size() > saved.size() && !live[doc.arr.size() - 1]) doc.arr.erase(doc.arr.end() - 1);
     }
     modified = doc.arr != saved;
+    refreshObjectTokens();
     ++revision;
 }
 bool EditDocument::validObject(int id) const { return id >= 0 && id < int(doc.arr.size()) && doc.arr[id].is_object(); }
@@ -340,7 +590,7 @@ std::string EditDocument::load(const fs::path& p) {
     const auto verify = ordered_json::parse(bytes, nullptr, false);
     if (verify.is_discarded() || verify != next.arr) return "读取过程中 prefab 被修改，请重试";
     doc = std::move(next); saved = doc.arr; sourceBytes = std::move(bytes); modified = false;
-    activeChanges.clear(); ++revision;
+    activeChanges.clear(); removedObjects.clear(); refreshObjectTokens(true); ++revision;
     return "";
 }
 std::string EditDocument::save() {
@@ -353,7 +603,9 @@ std::string EditDocument::save() {
     saved = doc.arr; sourceBytes = doc.serialize(); modified = false;
     return "";
 }
-void EditDocument::discard() { doc.arr = saved; modified = false; activeChanges.clear(); ++revision; }
+void EditDocument::discard() {
+    doc.arr = saved; modified = false; activeChanges.clear(); removedObjects.clear(); refreshObjectTokens(true); ++revision;
+}
 ordered_json EditDocument::value(int id, const std::string& pointer) const {
     if (!validObject(id)) return nullptr;
     try { return doc.arr[id].at(ordered_json::json_pointer(pointer)); } catch (...) { return nullptr; }

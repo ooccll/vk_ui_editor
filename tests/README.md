@@ -336,6 +336,18 @@ GUI 专项通过实际鼠标和键盘操作验证分类/搜索、自动依赖、
 放弃新增以及不同 DPI/窄面板布局；截图和 JSON 位于 `tests/out/gui_add_component/`。
 使用系统剪贴板的 GUI 回归应顺序运行，避免不同测试进程互相覆盖复制内容。
 
+组件复制、粘贴与删除专项验证：
+
+```cmd
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/component_clipboard_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/component_clipboard_test.exe
+gui_imgui\build\component_clipboard_test.exe
+python tests/gui_component_clipboard.py
+```
+
+模型测试覆盖快照更新、独立内部数据、同类型覆盖与身份保留、依赖数据优先、冲突跳过、引用映射与失效保护、
+递归删除及共享数据回收、未知组件、保存重载和放弃恢复。GUI 测试覆盖标题操作、多选互斥、清空及右键删除、
+跨预制/分页、关闭来源页、确认/取消、输入校验及三档 DPI 的窄面板布局；产物位于 `tests/out/gui_component_clipboard/`。
+
 ```cmd
 python tests/gui_inspector_edit.py
 python tests/gui_inspector_edit.py --widget-only
