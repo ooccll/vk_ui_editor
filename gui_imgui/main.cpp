@@ -316,8 +316,8 @@ struct AppState {
     // 辅助线属于分页视图状态，新建分页时从空状态开始。
     bool showRuler = true;
     bool guidesVisible = true;
-    // 显示选中节点与悬停节点之间的控件/视觉测距（菜单「查看 → 显示间距」，快捷键 Alt+H）
-    bool showSpacing = true;
+    // 显示选中节点与悬停节点之间的控件/视觉测距（菜单「查看 → 显示间距」，快捷键 Alt+H；默认关闭，需要时用菜单或 Alt+H 打开）
+    bool showSpacing = false;
     std::vector<float> horizontalGuides;
     std::vector<float> verticalGuides;
     int guideDragAxis = 0;              // 1=水平线，2=垂直线

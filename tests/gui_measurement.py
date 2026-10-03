@@ -34,11 +34,12 @@ def main():
     origin = (cx - width * zoom / 2.0, cy - height * zoom / 2.0)
     # fixture 的 Root 与 Secondary 在中心重叠；选中 Root，再移到 Secondary 的右侧。
     hover = (round(origin[0] + 850 * zoom), round(origin[1] + 450 * zoom))
+    # 「显示间距」默认关闭，先 Alt+H 打开，才画控件/视觉测距。
     report = run(
         exe,
         "measurement_overlap",
         point=hover,
-        actions=[{"frame": 1, "op": "inspect", "id": 1}],
+        actions=alt_h(1) + [{"frame": 1, "op": "inspect", "id": 1}],
         frames=6,
     )
     measurement = report["measurement"]
@@ -63,7 +64,7 @@ def main():
     tree = run(
         exe,
         "measurement_tree_hover",
-        actions=tree_click(4, "node:1") + [{"frame": 8, "op": "hover", "target": "node:8"}],
+        actions=alt_h(1) + tree_click(4, "node:1") + [{"frame": 8, "op": "hover", "target": "node:8"}],
         frames=12,
     )
     tree_measure = tree["measurement"]
@@ -73,14 +74,15 @@ def main():
     assert len(tree_measure["control"]) == len(control), tree_measure
     assert len(tree_measure["visual"]) == len(visual), tree_measure
 
-    # Alt+H 关闭「显示间距」：即使存在有效的选中/悬停配对也不画，并把开关持久化到会话。
+    # 「显示间距」默认关闭：即使存在有效的选中/悬停配对也不画，并把关闭状态持久化到会话。
+    # （Alt+H 打开的方向由上面的 measurement_overlap 覆盖。）
     state = OUT / "measurement_spacing_session.json"
     state.unlink(missing_ok=True)
     off = run(
         exe,
         "measurement_spacing_off",
         point=hover,
-        actions=[{"frame": 1, "op": "inspect", "id": 1}] + alt_h(4)
+        actions=[{"frame": 1, "op": "inspect", "id": 1}]
         + [{"frame": 9, "op": "save-session"}],
         frames=12,
         state=state,
