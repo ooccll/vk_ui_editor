@@ -329,7 +329,9 @@ struct RenderContext {
     Viewport viewport;
     RenderOptions options;
     RenderStats* stats = nullptr;
-    std::unique_ptr<ITextRaster> raster;
+    // 文本后端：可能是本函数临时新建（局部 unique_ptr 持有），也可能是调用方传入并
+    // 复用（RenderOptions::textRaster）。故这里只持裸指针，生命周期由外部管理。
+    ITextRaster* raster = nullptr;
     Node* currentNode = nullptr;   // 当前遍历节点（诊断归属用，随递归保存/恢复）
     // 输出像素矩形裁剪（增量重绘用）。active=false 时全幅渲染，行为与历史一致。
     ClipRect clip;
@@ -1044,8 +1046,16 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
     context.index = &index;
     context.atlas = &atlas;
     context.options = options;
-    context.raster = createTextRaster(options.textRasterBackend, err);
-    if (context.raster == nullptr) return false;
+    // 文本后端可跨帧复用（options.textRaster 非空时沿用调用方的实例，避免每次渲染
+    // 重开 FreeType 库与字体句柄）；为空时维持历史行为，临时新建、本函数结束即销毁。
+    std::unique_ptr<ITextRaster> ownedRaster;
+    ITextRaster* raster = options.textRaster;
+    if (raster == nullptr) {
+        ownedRaster = createTextRaster(options.textRasterBackend, err);
+        raster = ownedRaster.get();
+    }
+    if (raster == nullptr) return false;
+    context.raster = raster;
     context.stats = &stats;
     context.clip = options.clip;
     context.viewport.imgW = imageW;
@@ -1141,8 +1151,9 @@ bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
     context.index = &index;
     context.atlas = &atlas;
     context.options = probe;
-    context.raster = createTextRaster(probe.textRasterBackend, err);
-    if (context.raster == nullptr) return false;
+    std::unique_ptr<ITextRaster> ownedRaster = createTextRaster(probe.textRasterBackend, err);
+    if (ownedRaster == nullptr) return false;
+    context.raster = ownedRaster.get();
     context.stats = nullptr;
     context.clip = ClipRect{};   // 层采集是独立大画布视口，不参与增量裁剪
     context.viewport.imgW = layerW;

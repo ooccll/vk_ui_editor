@@ -371,6 +371,9 @@ struct AppState {
     std::unique_ptr<pr::PrefabTree> previewTree;
     std::shared_ptr<const pr::AssetIndex> visualProbeIndex;  // 保证 AtlasCache 的 index_ 引用有效
     std::unique_ptr<pr::AtlasCache> visualProbeAtlas;        // 常驻图集缓存：跨次渲染复用已解码贴图
+    // 常驻文本栅格后端：跨次渲染复用 FreeType 库与字体句柄，省掉每次重开的开销。
+    // 仅在 UI 线程的主预览渲染中使用；后台的检视器预览另建实例，不共享。
+    std::unique_ptr<pr::ITextRaster> previewTextRaster;
     // 按节点隐藏 / 强制显示（对应原版的 _hidden_preview_nodes / _forced_visible_preview_nodes）
     std::set<int> hiddenNodes;          // 键 = Node::idx
     std::set<int> forcedVisibleNodes;
@@ -1832,6 +1835,12 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     ro.lua = st.injectLua;
     ro.dynamicOverlay = st.dynamicOverlay;
     ro.textRasterBackend = "freetype";           // 零外部依赖（skia 需 libSkiaSharp.dll）
+    // 复用常驻文本后端（UI 线程独占）：省掉每次渲染重开 FreeType 库与字体句柄。
+    if (!st.previewTextRaster) {
+        std::string rasterErr;
+        st.previewTextRaster = pr::createTextRaster(ro.textRasterBackend, rasterErr);
+    }
+    ro.textRaster = st.previewTextRaster.get();
     ro.hiddenNodes = st.hiddenNodes;
     ro.forcedVisibleNodes = st.forcedVisibleNodes;
     const std::vector<int> keepSelPath = keepSelection;
@@ -1892,25 +1901,21 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
         }
     }
 
-    pr::Image image;
+    pr::Image fresh;                 // 全量渲染的产物；增量时直接就地改写 st.lastImage
     pr::RenderStats stats;
-    if (incremental) {
-        image = st.lastImage;   // 保留上一帧整图，仅重算脏区（矩形外原值即正确结果）
-        pr::ProfScope _p("gui.renderPreview(incr)");
-        if (!pr::renderPreview(tree.root, index, atlas, ro, image, stats, err)) {
-            logLine(st, "[错误] 渲染失败：" + err);
-            return false;
-        }
-    } else {
-        pr::ProfScope _p("gui.renderPreview");
-        if (!pr::renderPreview(tree.root, index, atlas, ro, image, stats, err)) {
+    pr::Image* target = incremental ? &st.lastImage : &fresh;
+    {
+        pr::ProfScope _p(incremental ? "gui.renderPreview(incr)" : "gui.renderPreview");
+        if (!pr::renderPreview(tree.root, index, atlas, ro, *target, stats, err)) {
+            // 增量就地渲染失败时目标已被部分改写：清空基准，逼下一帧整幅重绘
+            if (incremental) st.lastImage = pr::Image();
             logLine(st, "[错误] 渲染失败：" + err);
             return false;
         }
     }
     {
         pr::ProfScope _p("gui.uploadImage");
-        uploadImage(st, image, incremental ? &dirty : nullptr);
+        uploadImage(st, *target, incremental ? &dirty : nullptr);
         if (sameDocument) { st.zoom = keepZoom; st.pan = keepPan; st.fitPending = false; }
     }
     {
@@ -1921,7 +1926,7 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     // 视觉边界不再在打开时全量预计算：每个带精灵/文字的节点都要跑一次全画布渲染
     // （3200x1800 帧缓冲 + 全图像素扫描），上千节点的面板会因此卡住数秒到数十秒。
     // 改为由 lookupVisualBounds 在真正要显示测距时按需探测并缓存（见 AppState::visualBounds）。
-    st.lastImage = image;
+    if (!incremental) st.lastImage = std::move(fresh);   // 增量时已就地改写 st.lastImage
     // 本帧整图已与本次布局一致：刷新增量基准并清空脏标记（下一帧才可继续增量）。
     // 全量渲染（含刚打开的文档）同样是合法基准，故无条件清脏。
     st.lastNodeRects = std::move(nodeRects);
@@ -1957,7 +1962,7 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     // 状态/日志行带上本次打开的 prefab **绝对路径**：日志里同名 prefab（不同目录）才分得清。
     // 路径可能很长（中文路径 UTF-8 一字 3 字节），故用 std::string 拼而不用固定 buf。
     char buf[256];
-    std::snprintf(buf, sizeof(buf), "渲染 %dx%d，%llu ms，缺失精灵帧 %d：", image.width, image.height,
+    std::snprintf(buf, sizeof(buf), "渲染 %dx%d，%llu ms，缺失精灵帧 %d：", st.lastImage.width, st.lastImage.height,
                   static_cast<unsigned long long>(GetTickCount64() - t0), stats.missingSpriteFrames);
     st.status = std::string(buf) + abs;
     logLine(st, st.status);

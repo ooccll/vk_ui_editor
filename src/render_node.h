@@ -62,6 +62,11 @@ struct RenderOptions {
     // 增量重绘：true 且 out 已是目标尺寸时保留 out 的既有内容，只重置 clip 覆盖的区域；
     // false（默认）时整幅重建帧缓冲。
     bool reuseTarget = false;
+
+    // 可复用的文本栅格后端。为空时 renderPreview 每次按 textRasterBackend 新建（历史行为）；
+    // 非空时直接复用（须与 textRasterBackend 同名后端），省掉每次渲染的 FT_Init_FreeType
+    // 与字体句柄重开。调用方负责其生命周期与线程独占：同一实例不得被多个线程并发使用。
+    ITextRaster* textRaster = nullptr;
 };
 
 // 在 img 上求 alpha 达阈值的像素边界；全部低于阈值返回 false（完全透明）。

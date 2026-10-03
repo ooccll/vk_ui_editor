@@ -2,6 +2,7 @@
 #include "slice_manifest.h"
 
 #include "prof.h"
+#include "parallel.h"
 #include "rich_text_runs.h"
 #include "slice_sprite_info.h"
 #include "slice_text_info.h"
@@ -180,32 +181,73 @@ ordered_json sliceNodeEntry(Node* node, const std::vector<int>& pathIndices, int
 }
 
 ordered_json collectSliceSkeleton(Node* root, double canvasH, const AssetIndex* index) {
-    int nodeCounter = 0;
-    // 递归实现（对应 _collect_node_info）
-    std::function<ordered_json(Node*, std::vector<int>, int, double, bool)> visit =
-        [&](Node* node, std::vector<int> pathIndices, int siblingIndex,
-            double inheritedOpacity, bool parentVisible) -> ordered_json {
-        nodeCounter += 1;
+    // 三段式，保证与逐节点串行递归逐字段一致：
+    //   1) 串行预扫：按 DFS 前序给每个节点编号/路径/兄弟序/继承透明度（纯算术，无 JSON）
+    //   2) 并行构建：各节点的自身字段彼此独立，按扁平列表切给多线程
+    //   3) 自底向上组装：把子节点条目挂回父节点的 "children"（只搬运 JSON，不再计算）
+    // 这样既保留 id 的 DFS 编号与字段插入顺序，又把最耗时的 JSON 分配摊到多核。
+    struct Task {
+        Node* node = nullptr;
+        std::vector<int> path;
+        int sibling = 0;
+        bool visibleInOutput = false;
+        double localOpacity = 255.0;
+        double effectiveOpacity = 1.0;
+        int parent = -1;
+    };
+    std::vector<Task> tasks;
+    std::function<void(Node*, std::vector<int>, int, double, bool, int)> collect =
+        [&](Node* node, std::vector<int> path, int sibling, double inheritedOpacity,
+            bool parentVisible, int parentIndex) {
+        const int self = static_cast<int>(tasks.size());
         const bool effectiveVis = parentVisible && node->active;
         const double localOpacity = std::max(0.0, std::min(255.0, node->opacity));
         const double effectiveOpacity = inheritedOpacity * (localOpacity / 255.0);
         const bool visibleInOutput = effectiveVis && effectiveOpacity > 0.5;
-
-        ordered_json entry = sliceNodeEntry(node, pathIndices, siblingIndex, canvasH, index,
-                                            "node_" + std::to_string(nodeCounter),
-                                            visibleInOutput, localOpacity, effectiveOpacity);
-
-        ordered_json children = ordered_json::array();
+        Task task;
+        task.node = node;
+        task.path = std::move(path);
+        task.sibling = sibling;
+        task.visibleInOutput = visibleInOutput;
+        task.localOpacity = localOpacity;
+        task.effectiveOpacity = effectiveOpacity;
+        task.parent = parentIndex;
+        tasks.push_back(std::move(task));
         for (size_t childIndex = 0; childIndex < node->children.size(); childIndex++) {
-            std::vector<int> childPath = pathIndices;
+            std::vector<int> childPath = tasks[self].path;
             childPath.push_back(static_cast<int>(childIndex));
-            children.push_back(visit(node->children[childIndex], std::move(childPath),
-                                     static_cast<int>(childIndex), effectiveOpacity, effectiveVis));
+            collect(node->children[childIndex], std::move(childPath),
+                    static_cast<int>(childIndex), effectiveOpacity, effectiveVis, self);
         }
-        if (!children.empty()) entry["children"] = std::move(children);
-        return entry;
     };
-    ordered_json result = visit(root, {0}, 0, 255.0, true);
+    collect(root, {0}, 0, 255.0, true, -1);
+
+    const int count = static_cast<int>(tasks.size());
+    std::vector<ordered_json> entries(static_cast<size_t>(count));
+    parallelRows(count, [&](int begin, int end) {
+        for (int i = begin; i < end; i++) {
+            const Task& t = tasks[static_cast<size_t>(i)];
+            entries[static_cast<size_t>(i)] =
+                sliceNodeEntry(t.node, t.path, t.sibling, canvasH, index,
+                               "node_" + std::to_string(i + 1), t.visibleInOutput,
+                               t.localOpacity, t.effectiveOpacity);
+        }
+    });
+
+    // 子节点按下标升序即为兄弟顺序（DFS 前序下天然有序），自底向上挂回。
+    std::vector<std::vector<int>> childIndices(static_cast<size_t>(count));
+    for (int i = 1; i < count; i++) {
+        childIndices[static_cast<size_t>(tasks[static_cast<size_t>(i)].parent)].push_back(i);
+    }
+    for (int i = count - 1; i >= 0; i--) {
+        if (childIndices[static_cast<size_t>(i)].empty()) continue;
+        ordered_json children = ordered_json::array();
+        for (int c : childIndices[static_cast<size_t>(i)]) {
+            children.push_back(std::move(entries[static_cast<size_t>(c)]));
+        }
+        entries[static_cast<size_t>(i)]["children"] = std::move(children);
+    }
+    ordered_json result = count > 0 ? std::move(entries[0]) : ordered_json::object();
     profReportAccum("skeleton.fields", g_skeletonFieldsNs);
     profReportAccum("skeleton.labelText", g_skeletonLabelNs);
     profReportAccum("skeleton.richText", g_skeletonRichNs);
