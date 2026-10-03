@@ -166,6 +166,7 @@ private:
     std::string componentMenuPrefab_;
     void drawAddComponent(int nodeId);
     void drawProperties(int id, int depth = 0);
+    void drawSkew(int id, int depth);
     void drawWidget(int id);
     void drawWidgetOffset(int id, const std::string& name, float width);
     void drawValue(int id, const std::string& path, const Property& property,

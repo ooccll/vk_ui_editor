@@ -1290,10 +1290,51 @@ void Inspector::drawWidget(int id) {
     controlRects[std::to_string(id) + ":widget-panel"] = ImVec4(origin.x, origin.y, origin.x + width, ImGui::GetCursorScreenPos().y);
 }
 
+void Inspector::drawSkew(int id, int depth) {
+    const auto& o = document_->doc.arr[id];
+    ImGui::PushID("##skew");
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.72f, 0.72f, 0.72f, 1));
+    ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    if (depth) ImGui::Indent(depth * 8.0f * scale_);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Skew");
+    record(std::to_string(id) + ":skew-label");
+    if (depth) ImGui::Unindent(depth * 8.0f * scale_);
+    ImGui::TableSetColumnIndex(1);
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float width = std::max(1.0f, (ImGui::GetContentRegionAvail().x - spacing) / 2);
+    const float labelWidth = std::max(ImGui::CalcTextSize("X").x, ImGui::CalcTextSize("Y").x);
+    const char* names[] = {"skewX", "skewY"};
+    for (int i = 0; i < 2; ++i) {
+        if (i) ImGui::SameLine(0, spacing);
+        const Property p = propertyFor(o, names[i]);
+        const auto path = "/" + token(storageKey(o, p));
+        // Bound each scalar to half of the value cell, as for vector axes.
+        ImGui::BeginChild(names[i], ImVec2(width, ImGui::GetFrameHeight()), ImGuiChildFlags_None,
+                         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(i == 0 ? "X" : "Y");
+        record(fieldId(id, path) + ":label");
+        itemTooltip(p.tooltip.empty() ? p.label : p.tooltip, scale_);
+        ImGui::SameLine(labelWidth + 3 * scale_);
+        ImGui::BeginDisabled(p.readOnly);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.55f, 0, 1));
+        drawScalar(id, path, p, propertyValue(o, p));
+        ImGui::PopStyleColor();
+        ImGui::EndDisabled();
+        ImGui::EndChild();
+    }
+    ImGui::PopStyleColor(); ImGui::PopID();
+}
+
 void Inspector::drawProperties(int id, int depth) {
     if (!document_->validObject(id)) return;
     const auto& o = document_->doc.arr[id];
     for (auto p : properties(o)) {
+        if (objectType(o) == "cc.Node") {
+            if (p.name == "skewX") { drawSkew(id, depth); continue; }
+            if (p.name == "skewY" || p.name == "is3DNode") continue;
+        }
         if (objectType(o) == "cc.Node" && p.name == "groupIndex" && groups_.is_object()) p.enums = groups_;
         const auto key = storageKey(o, p);
         if (p.name == "columnDirection" || p.name == "verticalCharacterSpacing" || p.name == "verticalColumnSpacing")
