@@ -186,6 +186,10 @@ struct AppState {
     bool directoryExpansionInitialized = false;
     std::set<std::string> expandedDirectories;
     int directoryRevealFrames = 0; // 一次定位请求跨两帧等待展开后的内容高度稳定，隐藏时不消费
+    std::string selDirectory;       // 目录视图中键盘定位到的目录路径（正斜杠）
+    std::string scrollDirectoryTarget; // 目录视图中待滚动到的目录路径
+    bool resultListFocused = false;
+    int listFocusTarget = 0;        // 1=预制结果列表，2=动态 Widget 列表
 
     // 搜索索引（schema v9，进程内直连内核 search_index）
     std::string indexPath;
@@ -982,6 +986,8 @@ void buildDescByRel(AppState& st) {
 void refreshList(AppState& st) {
     st.results.clear();
     st.selResult = -1;
+    st.selDirectory.clear();
+    st.scrollDirectoryTarget.clear();
     st.resultMode = "directory";
     std::error_code ec;
     const std::filesystem::path root(u8path(st.prefabRoot).wstring());
@@ -1120,6 +1126,8 @@ void runSearch(AppState& st) {
     }
     st.results.clear();
     st.selResult = -1;
+    st.selDirectory.clear();
+    st.scrollDirectoryTarget.clear();
     // 精灵名搜索不套用关键词过滤（同原版）
     std::string ruleErr;
     std::vector<FilterRule> rules;
@@ -1179,6 +1187,8 @@ void runFindSimilar(AppState& st) {
     st.resultMode = "similar";
     st.results.clear();
     st.selResult = -1;
+    st.selDirectory.clear();
+    st.scrollDirectoryTarget.clear();
     std::string ruleErr;
     const std::vector<FilterRule> rules = selectedKeywordFilters(st, ruleErr);
     if (!ruleErr.empty()) { logLine(st, "[错误] " + ruleErr); return; }
@@ -1682,6 +1692,8 @@ void selectResult(AppState& st, int i) {
     }
     if (!renderPrefab(st, row.path)) return;
     st.selResult = i;
+    st.selDirectory.clear();
+    st.scrollDirectoryTarget.clear();
     expandResultAncestors(st, row);
     if (row.isSprite) {
         for (const ordered_json& m : row.spriteMatches) {
@@ -3100,6 +3112,7 @@ void drawSearchBar(AppState& st) {
                                  ImGuiInputTextFlags_EnterReturnsTrue)) {
         runSearch(st);
     }
+    if (ImGui::IsItemActive()) st.listFocusTarget = 0;
     recordUiControl(st, "search-query");
     const ImVec2 qMin = ImGui::GetItemRectMin();   // 输入框矩形：行末据此画「×」
     const ImVec2 qMax = ImGui::GetItemRectMax();
@@ -3376,6 +3389,100 @@ DirectoryResultNode buildDirectoryResultTree(const AppState& st) {
     return root;
 }
 
+struct ListTypingTarget {
+    std::string name;
+    std::string directoryPath;
+    int resultIndex = -1;
+};
+
+const char* listTypingTargetName(void* userData, int index) {
+    const auto* targets = static_cast<const std::vector<ListTypingTarget>*>(userData);
+    return (*targets)[index].name.c_str();
+}
+
+void appendDirectoryTypingTargets(const AppState& st, const DirectoryResultNode& node,
+                                  std::vector<ListTypingTarget>& targets) {
+    for (const auto& entry : node.directories) {
+        const DirectoryResultNode& child = entry.second;
+        targets.push_back({child.name, child.path, -1});
+        if (st.expandedDirectories.count(child.path) != 0)
+            appendDirectoryTypingTargets(st, child, targets);
+    }
+    for (const int index : node.files) {
+        targets.push_back({st.results[index].fileName, "", index});
+    }
+}
+
+void focusListTypingTarget(AppState& st, const ListTypingTarget& target) {
+    st.scrollResultsToTop = false;
+    st.directoryRevealFrames = 0;
+    if (target.resultIndex >= 0 && target.resultIndex < static_cast<int>(st.results.size())) {
+        st.selResult = target.resultIndex;
+        st.selDirectory.clear();
+        st.scrollDirectoryTarget.clear();
+        st.scrollResults = true;
+        return;
+    }
+    if (target.directoryPath.empty()) return;
+    st.selResult = -1;
+    st.selDirectory = target.directoryPath;
+    st.scrollDirectoryTarget = target.directoryPath;
+    st.scrollResults = false;
+}
+
+void handleListTyping(AppState& st) {
+    ImGuiIO& io = ImGui::GetIO();
+    if (!st.resultListFocused || st.listFocusTarget != 1 || st.focusPanel != 1 ||
+        st.listPanelCollapsed || io.WantTextInput ||
+        ImGui::IsAnyItemActive() || io.KeyCtrl || io.KeyAlt || io.KeySuper ||
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+        ImGui::IsKeyPressed(ImGuiKey_UpArrow, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_DownArrow, false) ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+        ImGui::GetCurrentContext()->TypingSelectState.Clear();
+        return;
+    }
+
+    ImGuiTypingSelectRequest* request =
+        ImGui::GetTypingSelectRequest(ImGuiTypingSelectFlags_AllowSingleCharMode);
+    if (request == nullptr || !request->SelectRequest) return;
+
+    std::vector<ListTypingTarget> targets;
+    if (st.directoryView) {
+        const DirectoryResultNode root = buildDirectoryResultTree(st);
+        appendDirectoryTypingTargets(st, root, targets);
+    } else {
+        for (int i = 0; i < static_cast<int>(st.results.size()); i++)
+            targets.push_back({st.results[i].fileName, "", i});
+    }
+
+    int current = -1;
+    if (!st.selDirectory.empty()) {
+        for (int i = 0; i < static_cast<int>(targets.size()); i++) {
+            if (targets[i].resultIndex < 0 && targets[i].directoryPath == st.selDirectory) {
+                current = i;
+                break;
+            }
+        }
+    } else if (st.selResult >= 0) {
+        for (int i = 0; i < static_cast<int>(targets.size()); i++) {
+            if (targets[i].resultIndex == st.selResult) {
+                current = i;
+                break;
+            }
+        }
+    }
+    const int match = ImGui::TypingSelectFindMatch(
+        request, static_cast<int>(targets.size()), listTypingTargetName,
+        &targets, current);
+    // ImGui 也返回最长的部分匹配；列表定位只接受完整前缀，无匹配时保持原选择。
+    const int prefixBytes = request->SingleCharMode ? request->SingleCharSize : request->SearchBufferLen;
+    if (match >= 0 &&
+        pr::asciiLower(targets[match].name).compare(0, prefixBytes,
+            pr::asciiLower(std::string(request->SearchBuffer, prefixBytes))) == 0)
+        focusListTypingTarget(st, targets[match]);
+}
+
 bool drawListViewButton(AppState& st, const char* id, const char* controlName,
                         bool active, bool directoryIcon, const char* tooltip) {
     const float size = ImGui::GetFrameHeight();
@@ -3433,6 +3540,7 @@ void drawDirectoryResultLeaf(AppState& st, int index, std::string& rowTip, bool&
     const float rowHeight = ImGui::GetTextLineHeight();
     if (ImGui::Selectable("##tree-row", sel,
                           ImGuiSelectableFlags_SpanAllColumns, ImVec2(0, rowHeight))) {
+        st.listFocusTarget = 1;
         if (ImGui::GetIO().KeyCtrl) requestWorkspace("new", st.workspaceId, r.path);
         else { st.fitPending = true; selectResult(st, index); }
     }
@@ -3499,19 +3607,29 @@ void drawDirectoryResultNode(AppState& st, const DirectoryResultNode& node,
     for (const auto& entry : node.directories) {
         const DirectoryResultNode& child = entry.second;
         const bool expanded = st.expandedDirectories.count(child.path) != 0;
+        const bool selected = child.path == st.selDirectory;
         ImGui::PushID(child.path.c_str());
         ImGui::SetNextItemOpen(expanded, ImGuiCond_Always);
-        const bool open = ImGui::TreeNodeEx("##directory", ImGuiTreeNodeFlags_SpanAvailWidth |
-                                                ImGuiTreeNodeFlags_OpenOnArrow |
-                                                ImGuiTreeNodeFlags_OpenOnDoubleClick,
+        const ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth |
+                                         ImGuiTreeNodeFlags_OpenOnArrow |
+                                         ImGuiTreeNodeFlags_OpenOnDoubleClick |
+                                         (selected ? ImGuiTreeNodeFlags_Selected : 0);
+        const bool open = ImGui::TreeNodeEx("##directory", flags,
                                             "%s", child.name.c_str());
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
             if (expanded) st.expandedDirectories.erase(child.path);
             else st.expandedDirectories.insert(child.path);
+            st.selDirectory.clear();
+            st.scrollDirectoryTarget.clear();
+            st.listFocusTarget = 1;
         }
         recordUiControl(st, "result-dir:" + child.path);
         const ImVec2 dirMin = ImGui::GetItemRectMin();
         const ImVec2 dirMax = ImGui::GetItemRectMax();
+        if (st.scrollDirectoryTarget == child.path) {
+            ImGui::SetScrollHereY(0.5f);
+            st.scrollDirectoryTarget.clear();
+        }
         if (child.path == reveal.folder) {
             reveal.folderSeen = true;
             reveal.folderY = dirMin.y;
@@ -3540,6 +3658,7 @@ void drawDirectoryResults(AppState& st, float resultsH, std::string& rowTip, boo
         recordUiControl(st, "results-tree");
         return;
     }
+    if (ImGui::IsWindowFocused()) { st.resultListFocused = true; st.focusPanel = 1; }
     DirectoryRevealTarget reveal;
     if (st.selResult >= 0 && st.selResult < static_cast<int>(st.results.size())) {
         const std::string rel = resultRelativePath(st.results[st.selResult]);
@@ -3568,15 +3687,21 @@ void drawDirectoryResults(AppState& st, float resultsH, std::string& rowTip, boo
 
 void setDirectoryView(AppState& st, bool directory) {
     if (st.directoryView == directory) return;
+    ImGui::GetCurrentContext()->TypingSelectState.Clear();
+    st.selDirectory.clear();
+    st.scrollDirectoryTarget.clear();
     st.directoryView = directory;
     if (directory) {
         st.directoryExpansionInitialized = false;
         initializeDirectoryExpansion(st);
-    } else st.directoryRevealFrames = 0;
+    } else {
+        st.directoryRevealFrames = 0;
+    }
     st.restoreResultsScroll = true;
 }
 
 void drawListPanel(AppState& st, float height) {
+    st.resultListFocused = false;
     if (st.listPanelCollapsed) {
         const float width = ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.x * 2;
         ImGui::BeginChild("##listclosed", ImVec2(width, height), ImGuiChildFlags_None,
@@ -3602,7 +3727,9 @@ void drawListPanel(AppState& st, float height) {
     bool showRowTip = false;
     ImGui::BeginChild("##list", ImVec2(st.leftW, height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    if (ImGui::IsWindowFocused()) st.focusPanel = 1;
+    const bool listFocused = ImGui::IsWindowFocused();
+    if (listFocused) { st.resultListFocused = true; st.focusPanel = 1; }
+    if (listFocused && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) st.listFocusTarget = 1;
     const ImGuiStyle& listStyle = ImGui::GetStyle();
     const float frame = ImGui::GetFrameHeight();
     const float toggleX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - frame;
@@ -3616,11 +3743,13 @@ void drawListPanel(AppState& st, float height) {
     ImGui::SameLine(std::max(ImGui::GetCursorPosX() + listStyle.ItemSpacing.x, viewStart));
     if (drawListViewButton(st, "##list-view-flat", "list-view-flat", !st.directoryView, false,
                            "平铺显示全部预制")) {
+        st.listFocusTarget = 1;
         setDirectoryView(st, false);
     }
     ImGui::SameLine();
     if (drawListViewButton(st, "##list-view-directory", "list-view-directory", st.directoryView, true,
                            "按目录结构显示预制")) {
+        st.listFocusTarget = 1;
         setDirectoryView(st, true);
     }
     ImGui::SameLine(toggleX);
@@ -3644,6 +3773,7 @@ void drawListPanel(AppState& st, float height) {
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInner |
                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
                           ImVec2(0, resultsH))) {
+        if (ImGui::IsWindowFocused()) { st.resultListFocused = true; st.focusPanel = 1; }
         st.restoreResultsScroll = false;
         ImGui::TableSetupScrollFreeze(0, 1);
         // 两列都按比例伸缩：固定宽会在左栏偏窄时把「描述」挤到 0 宽而完全看不到文本
@@ -3661,6 +3791,7 @@ void drawListPanel(AppState& st, float height) {
                                   ImGuiSelectableFlags_SpanAllColumns |
                                       ImGuiSelectableFlags_AllowOverlap,
                                   ImVec2(0, 0))) {
+                st.listFocusTarget = 1;
                 if (ImGui::GetIO().KeyCtrl) requestWorkspace("new", st.workspaceId, r.path);
                 else { st.fitPending = true; selectResult(st, i); }
             }
@@ -3742,10 +3873,14 @@ void drawListPanel(AppState& st, float height) {
                                       ImGuiSelectableFlags_SpanAllColumns |
                                           ImGuiSelectableFlags_AllowOverlap,
                                       ImVec2(0, 0))) {
+                    st.listFocusTarget = 2;
                     selectDynamicRow(st, i);
                 }
                 recordUiControl(st, "dynamic:" + std::to_string(i));
-                if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) st.dynCtxRequest = i;
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+                    st.listFocusTarget = 2;
+                    st.dynCtxRequest = i;
+                }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", r.id.c_str());
                 ImGui::TableSetColumnIndex(1);
                 ImGui::TextUnformatted(r.host.c_str());
@@ -4366,6 +4501,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
 
     unsavedDocumentPopup(st);
+    handleListTyping(st);
     handleShortcuts(st);   // Ctrl+C / 上下键（焦点面板已在上面各子窗口记录）
     ImGui::PopID();
     ImGui::End();
@@ -4498,6 +4634,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"listView", st.directoryView ? "directory" : "flat"},
         {"expandedDirectories", st.expandedDirectories},
         {"directoryRevealPending", st.directoryRevealFrames > 0},
+        {"directorySelection", st.selDirectory},
         {"listScroll", {st.resultsScrollY, st.dynamicScrollY}}, {"listSelection", st.selResult},
         {"dynamicSelection", st.selDyn},
         {"listScrollPending", st.scrollResults}, {"listTopPending", st.scrollResultsToTop},
