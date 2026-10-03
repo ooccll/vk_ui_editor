@@ -636,9 +636,17 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
         const ordered_json& data = labelComp->json();
         const std::string text = firstString(data, "_N$string", "_string", "");
         if (!text.empty()) {
-            const double fontSize = firstNumber(data, "_fontSize", "_N$fontSize", 26.0);
-            const int hAlign = firstInt(data, "_N$horizontalAlign", "_horizontalAlign", 0);
-            const int vAlign = firstInt(data, "_N$verticalAlign", "_verticalAlign", 0);
+            BmFontLayoutOptions bmOptions;
+            bmOptions.fontSize = firstNumber(data, "_fontSize", "_N$fontSize", 26.0);
+            bmOptions.lineHeight = firstNumber(data, "_N$lineHeight", "_lineHeight", 0.0);
+            bmOptions.horizontalAlign = firstInt(data, "_N$horizontalAlign", "_horizontalAlign", 0);
+            bmOptions.verticalAlign = firstInt(data, "_N$verticalAlign", "_verticalAlign", 0);
+            bmOptions.overflow = firstInt(data, "_N$overflow", "_overflow", 0);
+            bmOptions.enableWrapText = truthy(firstNonNull(data, "_N$enableWrapText",
+                                                            "_enableWrapText"));
+            bmOptions.spacingX = firstNumber(data, "_spacingX", "_N$spacingX", 0.0);
+            bmOptions.boxWidth = sw;
+            bmOptions.boxHeight = sh;
             Comp* outlineComp = node.getComponent("cc.LabelOutline");
             double outlineWidth = 0.0;
             if (outlineComp != nullptr) {
@@ -649,7 +657,6 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                 }
             }
             (void)outlineWidth;   // 位图字体分支不使用描边
-            const double spacingX = firstNumber(data, "_spacingX", "_N$spacingX", 0.0);
             uint8_t textColor[4] = {
                 static_cast<uint8_t>(toU8(node.colorR)),
                 static_cast<uint8_t>(toU8(node.colorG)),
@@ -657,8 +664,11 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                 static_cast<uint8_t>(toU8(std::min(effectiveOpacity,
                                                    static_cast<double>(node.colorA))))};
             std::string bmError;
-            renderBmFontText(*layer, text, labelFontPath, sx, sy, sw, sh, hAlign, vAlign,
-                             spacingX, textColor, fontSize, bmError);
+            if (!renderBmFontText(*layer, text, labelFontPath, sx, sy, sw, sh, bmOptions,
+                                  textColor, bmError) && !bmError.empty()) {
+                err = "位图字体绘制失败（" + node.name + "）: " + bmError;
+                return false;
+            }
         }
     }
 

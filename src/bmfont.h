@@ -1,12 +1,13 @@
 #pragma once
 // bmfont.h — .fnt 位图字体（对应 renderer._load_bmfont / _parse_bmfont_line / _render_bmfont_text）
 //
-// 只支持文本格式的 BMFont（`info` / `common` / `page` / `char` 行）；这是语料里 7 个
-// Label 用的形态。二进制格式不做静默降级：解析不到就会返回没有 chars 的空表。
+// 只支持文本格式的 BMFont（`info` / `common` / `page` / `char` / `kerning` 行）。
+// 二进制格式不做静默降级：解析不到就会返回没有 chars 的空表。
 #include "raster_image.h"
 
 #include <map>
 #include <string>
+#include <vector>
 
 namespace pr {
 
@@ -21,11 +22,40 @@ struct BmFontChar {
     int page = 0;
 };
 
+struct BmFontLayoutOptions {
+    double fontSize = 0.0;
+    double lineHeight = 0.0;
+    double spacingX = 0.0;
+    double boxWidth = 0.0;
+    double boxHeight = 0.0;
+    int horizontalAlign = 0;
+    int verticalAlign = 0;
+    int overflow = 0;       // cc.Label.Overflow: NONE/CLAMP/SHRINK/RESIZE_HEIGHT
+    bool enableWrapText = false;
+};
+
+struct BmFontPlacement {
+    uint32_t codepoint = 0;
+    double x = 0.0;
+    double y = 0.0;
+    int line = 0;
+};
+
+struct BmFontLayout {
+    double glyphScale = 1.0;
+    double lineHeight = 0.0;
+    double contentHeight = 0.0;
+    double textHeight = 0.0;
+    std::vector<double> lineWidths;
+    std::vector<BmFontPlacement> placements;
+};
+
 struct BmFont {
     int fontSize = 0;     // info.size（取绝对值）
     int lineHeight = 0;   // common.lineHeight
     int base = 0;         // common.base
     std::map<int, BmFontChar> chars;   // 码点 → 字形
+    std::map<uint64_t, int> kerning;   // (first << 32) | second → amount
     std::map<int, Image> pages;        // page id → 已解码 RGBA 贴图
 };
 
@@ -33,12 +63,15 @@ struct BmFont {
 // 能读但没有任何 char/page 时返回一张空表（调用方按参考实现判定为未渲染）。
 const BmFont* loadBmFont(const std::string& filePath);
 
-// renderer._render_bmfont_text：把 text 按位图字体画进 img。
-// sx/sy/sw/sh 是节点的屏幕矩形，hAlign/vAlign 是 Label 的对齐，
-// spacingX 是 _spacingX，nodeColor 是 text_color（4 个 0..255 整数），
-// targetFontSize 是 _fontSize 原值。返回 false 表示参考实现返回 False（未渲染）。
+// 复刻 Cocos BMFont assembler 的测量与断行。返回 false 表示字体不可用或没有可绘制字形。
+// layout.contentHeight 是 RESIZE_HEIGHT 模式下应写回节点的高度。
+bool measureBmFontText(const BmFont& font, const std::string& text,
+                       const BmFontLayoutOptions& options, BmFontLayout& layout);
+
+// renderer._render_bmfont_text：把 text 按位图字体画进 img，并按 Cocos Label 的
+// overflow / wrap / 对齐规则排版。返回 false 表示参考实现返回 False（未渲染）。
 bool renderBmFontText(Image& img, const std::string& text, const std::string& bmfontPath,
-                      int sx, int sy, int sw, int sh, int hAlign, int vAlign, double spacingX,
-                      const uint8_t nodeColor[4], double targetFontSize, std::string& err);
+                      int sx, int sy, int sw, int sh, const BmFontLayoutOptions& options,
+                      const uint8_t nodeColor[4], std::string& err);
 
 } // namespace pr

@@ -1,5 +1,6 @@
 // text_prepare.cpp — 文本自有尺寸刷新（对应 renderer.prepare_text_layout / refresh_auto_label_sizes）
 #include "text_prepare.h"
+#include "bmfont.h"
 #include "font_resolve.h"
 #include "json_util.h"
 #include "layout_trace.h"
@@ -8,6 +9,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 
 namespace pr {
 
@@ -151,6 +153,46 @@ bool measureRichTextLayout(Node* node, const AssetIndex& index, TextRefresh& ref
     return true;
 }
 
+bool refreshBmFontSize(Node* node, const AssetIndex& index, TextRefresh& refresh) {
+    Comp* label = node->label();
+    if (label == nullptr) return false;
+    const std::string fontPath = resolveFontRefPath(label->json(), index);
+    if (!endsWith(toLower(fontPath), ".fnt")) return false;
+
+    const BmFont* font = loadBmFont(fontPath);
+    if (font == nullptr) {
+        Diagnostic d("warning", "font-unavailable", "text-measure",
+                     "[Font] 无法读取位图字体，节点 " + node->name + " 的尺寸未计算");
+        d.sourceObjectIndex = node->idx;
+        d.componentType = label->type;
+        d.componentIndex = componentListIndex(node, label);
+        d.sourceComponentIndex = label->sourceIndex;
+        refresh.report(d);
+        return false;
+    }
+    const ordered_json& data = label->json();
+    BmFontLayoutOptions options;
+    options.fontSize = numOr(firstNonNull(data, "_N$fontSize", "_fontSize"), 0.0);
+    options.lineHeight = numOr(firstNonNull(data, "_N$lineHeight", "_lineHeight"), 0.0);
+    options.spacingX = numOr(firstNonNull(data, "_N$spacingX", "_spacingX"), 0.0);
+    options.boxWidth = node->width;
+    options.boxHeight = node->height;
+    options.horizontalAlign = intOr(firstNonNull(data, "_N$horizontalAlign", "_horizontalAlign"), 0);
+    options.verticalAlign = intOr(firstNonNull(data, "_N$verticalAlign", "_verticalAlign"), 0);
+    options.overflow = overflowOf(data);
+    options.enableWrapText = truthy(firstNonNull(data, "_N$enableWrapText", "_enableWrapText"));
+    if (options.overflow != 3) return false;
+
+    BmFontLayout layout;
+    if (!measureBmFontText(*font, stringOf(data), options, layout)) return false;
+    const double newHeight = std::max(0.0, layout.contentHeight);
+    const bool changed = std::fabs(node->height - newHeight) > 1e-9;
+    traceLayoutWrite(node->idx, "height", "bmfont-measure", "cc.Label", label->sourceIndex,
+                     "_N$overflow", node->height, newHeight);
+    node->height = newHeight;
+    return changed;
+}
+
 } // namespace
 
 int componentListIndex(const Node* node, const Comp* comp) {
@@ -193,7 +235,10 @@ void prepareTextLayout(Node* root, const AssetIndex& index, TextRefresh& refresh
     const std::string text = stringOf(label->json());
     const int overflow = overflowOf(label->json());
     if (text.empty() && (overflow == 1 || overflow == 2)) return;
-    if (endsWith(toLower(resolveFontRefPath(label->json(), index)), ".fnt")) return;
+    if (endsWith(toLower(resolveFontRefPath(label->json(), index)), ".fnt")) {
+        refreshBmFontSize(root, index, refresh);
+        return;
+    }
 
     LabelLayout layout;
     std::string fontFile;
@@ -225,9 +270,11 @@ bool refreshAutoLabelSizes(Node* root, const AssetIndex& index, TextRefresh& ref
     Comp* label = root->label();
     if (label == nullptr) return changed;
     const int overflow = overflowOf(label->json());
-    if ((overflow != 0 && overflow != 3)
-        || endsWith(toLower(resolveFontRefPath(label->json(), index)), ".fnt")) {
+    if (overflow != 0 && overflow != 3) {
         return changed;
+    }
+    if (endsWith(toLower(resolveFontRefPath(label->json(), index)), ".fnt")) {
+        return refreshBmFontSize(root, index, refresh) || changed;
     }
     LabelLayout layout;
     if (!measureLabelSize(root, index, refresh, layout)) return changed;

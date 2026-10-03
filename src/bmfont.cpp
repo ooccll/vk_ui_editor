@@ -190,6 +190,16 @@ const BmFont* loadBmFont(const std::string& filePath) {
                 }
             }
             font->chars[id] = entry;
+        } else if (s.compare(0, 8, "kerning ") == 0) {
+            const std::map<std::string, std::string> kv = parseBmFontLine(s);
+            int first = 0, second = 0, amount = 0;
+            if (!parseIntField(kv, "first", kv.count("first") != 0, first, err)
+                || !parseIntField(kv, "second", kv.count("second") != 0, second, err)
+                || !parseIntField(kv, "amount", kv.count("amount") != 0, amount, err)) {
+                return nullptr;
+            }
+            font->kerning[(static_cast<uint64_t>(static_cast<uint32_t>(first)) << 32)
+                          | static_cast<uint32_t>(second)] = amount;
         }
     }
 
@@ -198,9 +208,204 @@ const BmFont* loadBmFont(const std::string& filePath) {
     return result;
 }
 
+namespace {
+
+const BmFontChar* bmGlyph(const BmFont& font, uint32_t cp) {
+    auto it = font.chars.find(static_cast<int>(cp));
+    if (it != font.chars.end()) return &it->second;
+    it = font.chars.find(static_cast<int>('?'));
+    return it == font.chars.end() ? nullptr : &it->second;
+}
+
+int bmKerning(const BmFont& font, uint32_t first, uint32_t second) {
+    if (first == 0) return 0;
+    const uint64_t key = (static_cast<uint64_t>(first) << 32) | second;
+    auto it = font.kerning.find(key);
+    return it == font.kerning.end() ? 0 : it->second;
+}
+
+double bmVisibleRight(const BmFont& font, const std::vector<uint32_t>& line,
+                      double scale, double spacingX) {
+    double pen = 0.0;
+    uint32_t previous = 0;
+    double right = 0.0;
+    for (uint32_t cp : line) {
+        const BmFontChar* glyph = bmGlyph(font, cp);
+        if (glyph == nullptr) continue;
+        pen += static_cast<double>(bmKerning(font, previous, cp));
+        right = std::max(right, pen + static_cast<double>(glyph->xoffset) * scale
+                                + static_cast<double>(glyph->width) * scale);
+        pen += static_cast<double>(glyph->xadvance) * scale + spacingX;
+        previous = cp;
+    }
+    return std::max(0.0, right);
+}
+
+double bmLineWidth(const BmFont& font, const std::vector<uint32_t>& line,
+                   double scale, double spacingX) {
+    return bmVisibleRight(font, line, scale, spacingX);
+}
+
+double bmLegacyLineWidth(const BmFont& font, const std::vector<uint32_t>& line,
+                         double scale, double spacingX) {
+    double pen = 0.0;
+    for (uint32_t cp : line) {
+        const BmFontChar* glyph = bmGlyph(font, cp);
+        if (glyph == nullptr) {
+            pen += std::max(4.0, spacingX);
+            continue;
+        }
+        pen += static_cast<double>(glyph->xadvance) + spacingX;
+    }
+    return std::max(1.0, pen * scale);
+}
+
+bool bmLineFits(const BmFont& font, const std::vector<uint32_t>& line,
+                double scale, double spacingX, double width) {
+    return width <= 0.0 || bmLineWidth(font, line, scale, spacingX) <= width;
+}
+
+std::vector<std::vector<uint32_t>> bmWrapParagraph(const BmFont& font,
+                                                    const std::vector<uint32_t>& paragraph,
+                                                    double scale, double spacingX,
+                                                    double maxWidth, bool wrap) {
+    if (!wrap || maxWidth <= 0.0 || paragraph.empty()) return {paragraph};
+
+    std::vector<std::vector<uint32_t>> lines;
+    std::vector<uint32_t> current;
+    size_t index = 0;
+    while (index < paragraph.size()) {
+        const uint32_t first = paragraph[index];
+        size_t tokenLen = 1;
+        if (!isCjk(first) && !isUnicodeSpace(first)) {
+            std::vector<uint32_t> token;
+            for (size_t j = index; j < paragraph.size(); j++) {
+                const uint32_t cp = paragraph[j];
+                if (j > index && (isCjk(cp) || isUnicodeSpace(cp))) break;
+                token.push_back(cp);
+                if (bmVisibleRight(font, token, scale, spacingX) > maxWidth && token.size() > 1) {
+                    token.pop_back();
+                    break;
+                }
+                tokenLen = token.size();
+            }
+        }
+        std::vector<uint32_t> candidate = current;
+        candidate.insert(candidate.end(), paragraph.begin() + index,
+                         paragraph.begin() + index + tokenLen);
+        if (!current.empty() && !bmLineFits(font, candidate, scale, spacingX, maxWidth)
+            && !isUnicodeSpace(first)) {
+            lines.push_back(std::move(current));
+            current.clear();
+            continue;
+        }
+        current = std::move(candidate);
+        index += tokenLen;
+    }
+    if (!current.empty()) lines.push_back(std::move(current));
+    if (lines.empty()) lines.push_back({});
+    return lines;
+}
+
+bool bmMeasureAtScale(const BmFont& font, const std::vector<std::vector<uint32_t>>& paragraphs,
+                      double scale, const BmFontLayoutOptions& options,
+                      BmFontLayout& layout) {
+    layout = BmFontLayout();
+    const double nativeLineHeight = font.lineHeight > 0 ? font.lineHeight : font.fontSize;
+    const bool legacySingleLine = options.overflow == 0 && paragraphs.size() == 1;
+    const double effectiveSpacing = legacySingleLine ? options.spacingX * scale
+                                                     : options.spacingX;
+    const double baseScale = options.fontSize > 0.0
+        ? std::max(0.05, options.fontSize) / std::max(1.0, static_cast<double>(font.fontSize))
+        : 1.0;
+    const double lineHeight = std::max(1.0, options.lineHeight > 0.0
+                                               ? options.lineHeight
+                                                   * (options.overflow == 2
+                                                      ? scale / baseScale : 1.0)
+                                               : nativeLineHeight * scale);
+    const double effectiveLineHeight = legacySingleLine
+        ? nativeLineHeight * scale : lineHeight;
+    const bool wrap = options.overflow == 3
+        || (options.overflow != 0 && options.enableWrapText);
+    std::vector<std::vector<uint32_t>> lines;
+    for (const auto& paragraph : paragraphs) {
+        std::vector<std::vector<uint32_t>> wrapped =
+            bmWrapParagraph(font, paragraph, scale, effectiveSpacing,
+                            options.boxWidth, wrap);
+        lines.insert(lines.end(), wrapped.begin(), wrapped.end());
+    }
+    if (lines.empty()) lines.push_back({});
+
+    layout.glyphScale = scale;
+    layout.lineHeight = effectiveLineHeight;
+    layout.textHeight = effectiveLineHeight * static_cast<double>(lines.size());
+    layout.contentHeight = options.overflow == 3 ? layout.textHeight
+                                                  : options.boxHeight;
+    layout.lineWidths.reserve(lines.size());
+    for (const auto& line : lines) layout.lineWidths.push_back(
+        legacySingleLine ? bmLegacyLineWidth(font, line, scale, options.spacingX)
+                         : bmLineWidth(font, line, scale, effectiveSpacing));
+    for (size_t lineIndex = 0; lineIndex < lines.size(); lineIndex++) {
+        double pen = 0.0;
+        uint32_t previous = 0;
+        for (uint32_t cp : lines[lineIndex]) {
+            const BmFontChar* glyph = bmGlyph(font, cp);
+            if (glyph == nullptr) continue;
+            pen += static_cast<double>(bmKerning(font, previous, cp));
+            layout.placements.push_back(BmFontPlacement{
+                cp,
+                pen + static_cast<double>(glyph->xoffset) * scale,
+                static_cast<double>(lineIndex) * effectiveLineHeight
+                    + static_cast<double>(glyph->yoffset) * scale,
+                static_cast<int>(lineIndex)});
+            pen += static_cast<double>(glyph->xadvance) * scale + effectiveSpacing;
+            previous = cp;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+bool measureBmFontText(const BmFont& font, const std::string& text,
+                       const BmFontLayoutOptions& options, BmFontLayout& layout) {
+    if (font.chars.empty() || font.pages.empty()) return false;
+    double nativeFontSize = static_cast<double>(font.fontSize);
+    if (nativeFontSize <= 0.0) nativeFontSize = font.lineHeight > 0 ? font.lineHeight : 32.0;
+    double requested = options.fontSize > 0.0 ? options.fontSize : nativeFontSize;
+    requested = std::max(0.05, requested);
+
+    const std::string normalized = normalizeNewlines(text);
+    std::vector<std::vector<uint32_t>> paragraphs;
+    for (const std::string& line : splitLines(normalized)) {
+        paragraphs.push_back(utf8ToCodepoints(line));
+    }
+
+    double scale = requested / nativeFontSize;
+    if (options.overflow == 2 && options.boxWidth > 0.0 && options.boxHeight > 0.0) {
+        int low = 1;
+        int high = std::max(1, static_cast<int>(std::floor(requested)));
+        while (low < high) {
+            const int mid = (low + high + 1) / 2;
+            BmFontLayout candidate;
+            bmMeasureAtScale(font, paragraphs, static_cast<double>(mid) / nativeFontSize,
+                             options, candidate);
+            if (candidate.textHeight <= options.boxHeight
+                && std::all_of(candidate.lineWidths.begin(), candidate.lineWidths.end(),
+                               [&](double width) { return width <= options.boxWidth; })) {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        scale = static_cast<double>(low) / nativeFontSize;
+    }
+    return bmMeasureAtScale(font, paragraphs, scale, options, layout);
+}
+
 bool renderBmFontText(Image& img, const std::string& text, const std::string& bmfontPath,
-                      int sx, int sy, int sw, int sh, int hAlign, int vAlign, double spacingX,
-                      const uint8_t nodeColor[4], double targetFontSize, std::string& err) {
+                      int sx, int sy, int sw, int sh, const BmFontLayoutOptions& options,
+                      const uint8_t nodeColor[4], std::string& err) {
     const BmFont* bm = loadBmFont(bmfontPath);
     if (bm == nullptr) {
         err = "无法读取位图字体: " + bmfontPath;
@@ -208,82 +413,63 @@ bool renderBmFontText(Image& img, const std::string& text, const std::string& bm
     }
     if (bm->chars.empty() || bm->pages.empty()) return false;
 
-    double nativeFontSize = static_cast<double>(bm->fontSize);
-    const double nativeLineHeight = static_cast<double>(bm->lineHeight);
-    if (nativeFontSize <= 0.0 && nativeLineHeight > 0.0) nativeFontSize = nativeLineHeight;
-    if (nativeFontSize <= 0.0) nativeFontSize = 32.0;
-
-    double requestedFontSize = targetFontSize;
-    if (requestedFontSize <= 0.0) requestedFontSize = nativeFontSize;
-    const double scale = std::max(0.05, requestedFontSize / nativeFontSize);
-
-    const double lineHeight = std::max(
-        1, static_cast<int>(std::nearbyint(
-               (nativeLineHeight > 0.0 ? nativeLineHeight : nativeFontSize) * scale)));
-
-    struct Placed {
-        double penX = 0.0;
-        const BmFontChar* info = nullptr;
-    };
-    std::vector<Placed> glyphs;
-    double penX = 0.0;
-    for (uint32_t cp : utf8ToCodepoints(text)) {
-        auto it = bm->chars.find(static_cast<int>(cp));
-        if (it == bm->chars.end()) it = bm->chars.find(static_cast<int>('?'));
-        if (it == bm->chars.end()) {
-            penX += std::max(4.0, spacingX);
-            continue;
-        }
-        glyphs.push_back(Placed{penX, &it->second});
-        penX += static_cast<double>(it->second.xadvance) + spacingX;
-    }
-    if (glyphs.empty()) return false;
-
-    const int textW = static_cast<int>(std::nearbyint(std::max(1.0, penX * scale)));
-    const int textH = static_cast<int>(std::nearbyint(lineHeight));
-
-    int baseX = 0;
-    if (hAlign == 1) {
-        baseX = sx + pyFloorDiv(sw - textW, 2);
-    } else if (hAlign == 2) {
-        baseX = sx + sw - textW - 2;
-    } else {
-        baseX = sx + 2;
-    }
-    int baseY = 0;
-    if (vAlign == 0) {
-        baseY = sy + 1;
-    } else if (vAlign == 2) {
-        baseY = sy + sh - textH - 1;
-    } else {
-        baseY = sy + pyFloorDiv(sh - textH, 2);
-    }
+    BmFontLayout layout;
+    if (!measureBmFontText(*bm, text, options, layout)) return false;
+    const bool clip = options.overflow != 0;
+    const int textHeightPx = static_cast<int>(std::nearbyint(layout.textHeight));
+    const int baseY = options.verticalAlign == 0
+        ? sy + 1
+        : options.verticalAlign == 2
+            ? sy + sh - textHeightPx - 1
+            : sy + pyFloorDiv(sh - textHeightPx, 2);
 
     const int tr = nodeColor[0];
     const int tg = nodeColor[1];
     const int tb = nodeColor[2];
     const int ta = nodeColor[3];
 
-    for (const Placed& placed : glyphs) {
-        const BmFontChar& info = *placed.info;
+    for (const BmFontPlacement& placed : layout.placements) {
+        const BmFontChar* infoPtr = bmGlyph(*bm, placed.codepoint);
+        if (infoPtr == nullptr) continue;
+        const BmFontChar& info = *infoPtr;
         auto page = bm->pages.find(info.page);
         if (page == bm->pages.end()) continue;
         if (info.width <= 0 || info.height <= 0) continue;
 
         Image glyph = cropImage(page->second, info.x, info.y, info.x + info.width,
                                 info.y + info.height);
-        const int dw = std::max(1, static_cast<int>(std::nearbyint(info.width * scale)));
-        const int dh = std::max(1, static_cast<int>(std::nearbyint(info.height * scale)));
+        const int dw = std::max(1, static_cast<int>(std::nearbyint(
+            info.width * layout.glyphScale)));
+        const int dh = std::max(1, static_cast<int>(std::nearbyint(
+            info.height * layout.glyphScale)));
         if (glyph.width != dw || glyph.height != dh) {
             glyph = resizeBilinearRgba(glyph, dw, dh);
         }
         glyph = tintFloat32(glyph, tr, tg, tb, static_cast<double>(ta));
 
-        const int dx = static_cast<int>(std::nearbyint(
-            static_cast<double>(baseX) + (placed.penX + info.xoffset) * scale));
-        const int dy = static_cast<int>(std::nearbyint(
-            static_cast<double>(baseY) + info.yoffset * scale));
-        alphaCompositeClipped(img, glyph, dx, dy);
+        const double lineWidth = placed.line < static_cast<int>(layout.lineWidths.size())
+            ? layout.lineWidths[placed.line] : 0.0;
+        const int lineWidthPx = static_cast<int>(std::nearbyint(lineWidth));
+        const int baseX = options.horizontalAlign == 1
+            ? sx + pyFloorDiv(sw - lineWidthPx, 2)
+            : options.horizontalAlign == 2
+                ? sx + sw - lineWidthPx - 2
+                : sx + 2;
+        const int dx = static_cast<int>(std::nearbyint(static_cast<double>(baseX) + placed.x));
+        const int dy = static_cast<int>(std::nearbyint(static_cast<double>(baseY)
+                                                       + placed.y));
+        if (!clip) {
+            alphaCompositeClipped(img, glyph, dx, dy);
+        } else {
+            const int left = std::max(0, sx - dx);
+            const int top = std::max(0, sy - dy);
+            const int right = std::min(glyph.width, sx + sw - dx);
+            const int bottom = std::min(glyph.height, sy + sh - dy);
+            if (right > left && bottom > top) {
+                Image clipped = cropImage(glyph, left, top, right, bottom);
+                alphaCompositeClipped(img, clipped, dx + left, dy + top);
+            }
+        }
     }
     return true;
 }

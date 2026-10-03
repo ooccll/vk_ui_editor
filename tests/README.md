@@ -2,6 +2,15 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## bmfont_wrap_parity.py — BMFont 换行与溢出回归
+
+```cmd
+python tests/bmfont_wrap_parity.py
+```
+
+在临时工程中生成 BMFont 贴图、字体描述和 prefab，验证显式换行、自动换行、
+CLAMP 裁剪以及 RESIZE_HEIGHT 对节点尺寸的刷新。测试结束后自动清理临时工程。
+
 ## engine_baseline.py — 引擎像素对拍基线（阶段 0）
 
 把每个 `.prefab` 用 `prefab_preview_c++.exe` 渲染，再与 Cocos Creator 引擎参考集
