@@ -111,7 +111,9 @@ ordered_json workspaceStateJson(const AppState& st) {
         {"directory_expansion_initialized", st.directoryExpansionInitialized},
         {"expanded_dirs", st.expandedDirectories},
         {"left_width", st.leftW / g_uiScale}, {"right_width", st.rightW / g_uiScale},
-        {"hidden", st.hiddenNodes}, {"forced_visible", st.forcedVisibleNodes}};
+        {"hidden", st.hiddenNodes}, {"forced_visible", st.forcedVisibleNodes},
+        {"show_ruler", st.showRuler}, {"guides_visible", st.guidesVisible},
+        {"horizontal_guides", st.horizontalGuides}, {"vertical_guides", st.verticalGuides}};
 }
 
 ordered_json sessionStateJson(const AppState& fallback) {
@@ -128,7 +130,7 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     auto invalid = [] { throw std::runtime_error("分页状态格式错误"); };
     for (const auto* key : {"prefab_root", "index_path", "current", "search", "executed_query", "structure", "function", "similar_source", "result_mode", "list_view"})
         if (config.contains(key) && !config[key].is_string()) invalid();
-    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "list_panel_collapsed", "inspector", "directory_expansion_initialized"})
+    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "list_panel_collapsed", "inspector", "directory_expansion_initialized", "show_ruler", "guides_visible"})
         if (config.contains(key) && !config[key].is_boolean()) invalid();
     for (const auto* key : {"left_width", "right_width", "zoom"})
         if (config.contains(key) && (!config[key].is_number() || !std::isfinite(config[key].get<double>()))) invalid();
@@ -149,6 +151,11 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
         for (const auto& value : config["expanded_dirs"])
             if (!value.is_string()) invalid();
     }
+    for (const auto* key : {"horizontal_guides", "vertical_guides"}) if (config.contains(key)) {
+        if (!config[key].is_array()) invalid();
+        for (const auto& value : config[key])
+            if (!value.is_number() || !std::isfinite(value.get<double>())) invalid();
+    }
     if (config.contains("list_view") && config["list_view"] != "flat" && config["list_view"] != "directory") invalid();
     st.workspaceId = config.value("id", st.workspaceId);
     st.prefabRoot = config.value("prefab_root", st.prefabRoot);
@@ -161,6 +168,16 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     st.selStructure = config.value("structure", ""); st.selFunction = config.value("function", "");
     st.similarSource = config.value("similar_source", "");
     if (config.contains("preview")) applyPreviewState(st, config["preview"]);
+    st.showRuler = config.value("show_ruler", st.showRuler);
+    st.guidesVisible = config.value("guides_visible", st.guidesVisible);
+    st.horizontalGuides.clear();
+    st.verticalGuides.clear();
+    if (config.contains("horizontal_guides"))
+        for (const auto& value : config["horizontal_guides"])
+            st.horizontalGuides.push_back(value.get<float>());
+    if (config.contains("vertical_guides"))
+        for (const auto& value : config["vertical_guides"])
+            st.verticalGuides.push_back(value.get<float>());
     st.centerContentByBounds = config.value("center_content", true);
     st.leftW = std::clamp(config.value("left_width", 300.0f), 160.0f, 900.0f) * g_uiScale;
     st.rightW = std::clamp(config.value("right_width", 300.0f), 200.0f, 900.0f) * g_uiScale;

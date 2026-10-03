@@ -483,7 +483,7 @@ GUI 现在默认**不勾**「根节点坐标生效」，所以对拍时要显式
 | `--lua` | 启动即勾选「Lua 动态」（注入动态子控件；`--selftest` 输出会带 `dynamic=<N>`） |
 | `--dump-rgba <file>` | 自检时把渲染结果按原始 RGBA 落盘，供与 CLI `render --dump-rgba` 逐字节对拍 |
 | `--focus <n>` | （配合 `--shot`）强制快捷键的焦点面板：1=结果列表 2=画布 3=节点树 |
-| `--key <k>` | （配合 `--shot`）注入按键：`ctrl+c` / `up` / `down` / `ctrl+plus` / `ctrl+minus` / `ctrl+0`；可用 `;` 串多个（如 `ctrl+plus;ctrl+plus;ctrl+0`）按帧依次「按下→抬起」，故能复现连按与复位（需 `--shot-frames ≥ 2×按键数`）。结束后打印焦点、选中行、**剪贴板内容**与 `uiScale`/`fontScaleMain`/`status` |
+| `--key <k>` | （配合 `--shot`）注入按键：`ctrl+c` / `ctrl+h` / `up` / `down` / `ctrl+plus` / `ctrl+minus` / `ctrl+0`；可用 `;` 串多个（如 `ctrl+plus;ctrl+plus;ctrl+0`）按帧依次「按下→抬起」，故能复现连按与复位（需 `--shot-frames ≥ 2×按键数`）。结束后打印焦点、选中行、**剪贴板内容**与 `uiScale`/`fontScaleMain`/`status` |
 | `--hover <x,y>` / `--click <x,y>` / `--rclick <x,y>` | （配合 `--shot`）把鼠标移到该屏幕点／再按左键／再按右键；结束后打印 `doc` 坐标、悬停名、选中名、`pos`（实际生效的鼠标位置）、`treeSelected`（树里选中了该行）与 `treeScroll`（滚动到该行）。**可用 `;` 串多个点**（如 `--click "2077,759;1500,1100"`）：每个点占两帧（按下/抬起）依次排在最后几帧，用来复现「先选中、再点空白」这类多步操作（同 `--key` 的设计，需 `--shot-frames ≥ 2×点数`）。**已知限制**：表格行（结果列表）的脚本化点击/右键在出图里仍不触发（悬停提示可用；画布自绘命中不受影响），菜单请在界面里点 |
 | `--hover-batch <x1,y1;x2,y2;...>` | 批量：按当前视图把每个屏幕点换算成文档坐标，用与界面相同的规则算出**默认悬停项**并逐点打印（供 `tests/gui_hover_pick_parity.py` 对拍） |
 | `--shift-wheel <n>` | （配合 `--shot`，需与 `--hover`/`--click` 同给，用来指定鼠标停在哪）先按 `Shift` 滚 `n` 帧（= 鼠标所在窗口的横向滚动），再松开 `Shift`，最后两帧才按 `--hover/--click` 的口径操作——用来脚本化复现「横向滚动后点击」（节点树那条 bug 的回归用例）。结束后 `mouse` 那行会多打印 `treeScrollX` / `treeScrollMaxX` |

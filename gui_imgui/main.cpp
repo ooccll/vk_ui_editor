@@ -292,6 +292,16 @@ struct AppState {
     bool fitPending = false;
     ImVec2 lastCanvasSize{0.0f, 0.0f};   // 上一帧画布尺寸；变化时按比例缩放预览
 
+    // 画布标尺与辅助线。坐标以当前图片左上角为原点，单位为图片像素；
+    // 辅助线属于分页视图状态，新建分页时从空状态开始。
+    bool showRuler = true;
+    bool guidesVisible = true;
+    std::vector<float> horizontalGuides;
+    std::vector<float> verticalGuides;
+    int guideDragAxis = 0;              // 1=水平线，2=垂直线
+    int guideDragIndex = -1;
+    float guideDragPosition = 0.0f;
+
     // 节点树
     ordered_json skeleton = ordered_json();
 
@@ -2076,6 +2086,7 @@ ordered_json buildPreviewStateJson(const AppState& st) {
     s["lua"] = st.injectLua;
     s["hide_dynamic_border"] = !st.dynamicOverlay;
     s["cocos_canvas"] = st.cocosCanvas;
+    s["show_ruler"] = st.showRuler;
     char zoom[32];
     std::snprintf(zoom, sizeof(zoom), "%.4f", static_cast<double>(st.zoom));
     s["scale"] = zoom;
@@ -2098,6 +2109,7 @@ void applyPreviewState(AppState& st, const ordered_json& s) {
     st.injectLua = asBool("lua", st.injectLua);
     st.dynamicOverlay = !asBool("hide_dynamic_border", !st.dynamicOverlay);
     st.cocosCanvas = asBool("cocos_canvas", st.cocosCanvas);
+    st.showRuler = asBool("show_ruler", st.showRuler);
     const ordered_json& sc = pr::member(s, "scale");
     if (sc.is_number()) {
         st.zoom = static_cast<float>(sc.get<double>());
@@ -2631,6 +2643,10 @@ void handleShortcuts(AppState& st) {
         reportUiScale(st);
     }
     if (io.WantTextInput) return;   // 正在输入框里打字时不抢按键
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_H, false)) {
+        st.guidesVisible = !st.guidesVisible;
+        saveGuiState(st);
+    }
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copySelected(st);
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)) moveResultSelection(st, -1);
     else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)) moveResultSelection(st, +1);
@@ -2689,6 +2705,7 @@ void injectShotKey(const std::string& spec, bool down = true) {
     ImGuiIO& io = ImGui::GetIO();
     ImGuiKey key = ImGuiKey_None;
     if (spec == "ctrl+c") key = ImGuiKey_C;
+    else if (spec == "ctrl+h") key = ImGuiKey_H;
     else if (spec == "ctrl+plus") key = ImGuiKey_Equal;   // 主键盘 `=`/`+` 键（Ctrl+Shift+`=` 也是它）
     else if (spec == "ctrl+minus") key = ImGuiKey_Minus;
     else if (spec == "ctrl+0") key = ImGuiKey_0;
@@ -3969,6 +3986,15 @@ void drawUi(AppState& st, bool& wantQuit) {
             recordUiControl(st, "menu-open-directory");
             ImGui::EndMenu();
         }
+        const bool viewMenuOpen = ImGui::BeginMenu("查看");
+        recordUiControl(st, "menu-view");
+        if (viewMenuOpen) {
+            if (ImGui::MenuItem("显示标尺", nullptr, &st.showRuler)) saveGuiState(st);
+            recordUiControl(st, "menu-show-ruler");
+            if (ImGui::MenuItem("显示辅助线", "Ctrl+H", &st.guidesVisible)) saveGuiState(st);
+            recordUiControl(st, "menu-show-guides");
+            ImGui::EndMenu();
+        }
         const bool exportMenuOpen = ImGui::BeginMenu("导出");
         recordUiControl(st, "menu-export");
         if (exportMenuOpen) {
@@ -4161,12 +4187,24 @@ void drawUi(AppState& st, bool& wantQuit) {
     const ImVec2 canvasPos = ImGui::GetCursorScreenPos();
     const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
     if (canvasSize.x > 1.0f && canvasSize.y > 1.0f) {
+        const float rulerSize = st.showRuler ? 24.0f * g_uiScale : 0.0f;
+        const ImVec2 viewPos(canvasPos.x + rulerSize, canvasPos.y + rulerSize);
+        const ImVec2 viewSize(std::max(1.0f, canvasSize.x - rulerSize),
+                              std::max(1.0f, canvasSize.y - rulerSize));
+        const ImVec2 viewMax(viewPos.x + viewSize.x, viewPos.y + viewSize.y);
         ImGui::InvisibleButton("##canvasbtn", canvasSize,
                                ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle |
                                    ImGuiButtonFlags_MouseButtonRight);
         recordUiControl(st, "preview-canvas");
         const bool hovered = ImGui::IsItemHovered();
-        if (!hovered) {
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        const bool inTopRuler = st.showRuler && mouse.x >= viewPos.x && mouse.x <= viewMax.x &&
+                                mouse.y >= canvasPos.y && mouse.y < viewPos.y;
+        const bool inLeftRuler = st.showRuler && mouse.x >= canvasPos.x && mouse.x < viewPos.x &&
+                                 mouse.y >= viewPos.y && mouse.y <= viewMax.y;
+        const bool inRulerCorner = st.showRuler && mouse.x >= canvasPos.x && mouse.x < viewPos.x &&
+                                   mouse.y >= canvasPos.y && mouse.y < viewPos.y;
+        if (!hovered || inTopRuler || inLeftRuler || inRulerCorner) {
             // 鼠标不在预览图上：清掉悬停态，否则标签/虚线框会留在上一帧的候选上「常驻」
             // （对应原版 _on_preview_canvas_leave → _clear_preview_hover）
             st.hoverCands.clear();
@@ -4225,7 +4263,76 @@ void drawUi(AppState& st, bool& wantQuit) {
         }
         ImVec2 imgOrg(canvasPos.x + canvasSize.x * 0.5f + st.pan.x - st.imgW * st.zoom * 0.5f,
                       canvasPos.y + canvasSize.y * 0.5f + st.pan.y - st.imgH * st.zoom * 0.5f);
-        if (hovered && st.hasImage) {
+        bool guideInteraction = false;
+        if (st.showRuler) {
+            if (inRulerCorner && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+                (!st.horizontalGuides.empty() || !st.verticalGuides.empty())) {
+                st.guidesVisible = !st.guidesVisible;
+                saveGuiState(st);
+                guideInteraction = true;
+            }
+            if (st.guideDragAxis == 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && st.hasImage) {
+                if (inTopRuler) {
+                    st.horizontalGuides.push_back(0.0f);
+                    st.guideDragAxis = 1;
+                    st.guideDragIndex = static_cast<int>(st.horizontalGuides.size()) - 1;
+                    st.guideDragPosition = 0.0f;
+                    guideInteraction = true;
+                } else if (inLeftRuler) {
+                    st.verticalGuides.push_back(0.0f);
+                    st.guideDragAxis = 2;
+                    st.guideDragIndex = static_cast<int>(st.verticalGuides.size()) - 1;
+                    st.guideDragPosition = 0.0f;
+                    guideInteraction = true;
+                } else if (st.guidesVisible && mouse.x >= viewPos.x && mouse.x <= viewMax.x &&
+                           mouse.y >= viewPos.y && mouse.y <= viewMax.y) {
+                    const float tolerance = std::max(5.0f * g_uiScale, 5.0f);
+                    float bestDistance = tolerance;
+                    int bestAxis = 0, bestIndex = -1;
+                    for (int i = 0; i < static_cast<int>(st.horizontalGuides.size()); i++) {
+                        const float distance = std::fabs(viewPos.y + st.horizontalGuides[i] * st.zoom - mouse.y);
+                        if (distance < bestDistance) { bestDistance = distance; bestAxis = 1; bestIndex = i; }
+                    }
+                    for (int i = 0; i < static_cast<int>(st.verticalGuides.size()); i++) {
+                        const float distance = std::fabs(viewPos.x + st.verticalGuides[i] * st.zoom - mouse.x);
+                        if (distance < bestDistance) { bestDistance = distance; bestAxis = 2; bestIndex = i; }
+                    }
+                    if (bestAxis != 0) {
+                        st.guideDragAxis = bestAxis;
+                        st.guideDragIndex = bestIndex;
+                        st.guideDragPosition = bestAxis == 1 ? st.horizontalGuides[bestIndex]
+                                                             : st.verticalGuides[bestIndex];
+                        guideInteraction = true;
+                    }
+                }
+            }
+            if (st.guideDragAxis != 0) {
+                guideInteraction = true;
+                if (ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
+                    ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                    st.guideDragPosition = st.guideDragAxis == 1
+                        ? (mouse.y - viewPos.y) / std::max(st.zoom, 1e-4f)
+                        : (mouse.x - viewPos.x) / std::max(st.zoom, 1e-4f);
+                    if (st.guideDragAxis == 1) st.horizontalGuides[st.guideDragIndex] = st.guideDragPosition;
+                    else st.verticalGuides[st.guideDragIndex] = st.guideDragPosition;
+                }
+                if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                    const bool deleteGuide = st.guideDragAxis == 1 ? inTopRuler : inLeftRuler;
+                    auto& guides = st.guideDragAxis == 1 ? st.horizontalGuides : st.verticalGuides;
+                    if (deleteGuide && st.guideDragIndex >= 0 && st.guideDragIndex < static_cast<int>(guides.size()))
+                        guides.erase(guides.begin() + st.guideDragIndex);
+                    st.guideDragAxis = 0;
+                    st.guideDragIndex = -1;
+                    st.guideDragPosition = 0.0f;
+                    saveGuiState(st);
+                }
+            }
+            if ((inTopRuler || inLeftRuler) && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                ImGui::OpenPopup("##ruler_ctx");
+                guideInteraction = true;
+            }
+        }
+        if (hovered && st.hasImage && !guideInteraction && !inTopRuler && !inLeftRuler && !inRulerCorner) {
             const float wheel = ImGui::GetIO().MouseWheel;
             const bool ctrl = ImGui::GetIO().KeyCtrl;
             const ImVec2 mouse = ImGui::GetIO().MousePos;
@@ -4329,6 +4436,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         dl->AddRectFilled(canvasPos, ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y),
                           IM_COL32(0x14, 0x14, 0x18, 0xff));
         if (st.hasImage && st.srv != nullptr) {
+            dl->PushClipRect(viewPos, viewMax, true);
             const float w = st.imgW * st.zoom;
             const float h = st.imgH * st.zoom;
             const ImVec2 p0(canvasPos.x + canvasSize.x * 0.5f + st.pan.x - w * 0.5f,
@@ -4388,10 +4496,10 @@ void drawUi(AppState& st, bool& wantQuit) {
             auto hoverLabel = [&](const std::string& text) {
                 const ImVec2 mouse = ImGui::GetIO().MousePos;
                 const ImVec2 ts = ImGui::CalcTextSize(text.c_str());
-                float lx = std::min(std::max(canvasPos.x + 4.0f, mouse.x + 12.0f),
-                                    canvasPos.x + canvasSize.x - ts.x - 14.0f);
-                float ly = std::min(std::max(canvasPos.y + 4.0f, mouse.y + 12.0f),
-                                    canvasPos.y + canvasSize.y - ts.y - 10.0f);
+                float lx = std::min(std::max(viewPos.x + 4.0f, mouse.x + 12.0f),
+                                    viewMax.x - ts.x - 14.0f);
+                float ly = std::min(std::max(viewPos.y + 4.0f, mouse.y + 12.0f),
+                                    viewMax.y - ts.y - 10.0f);
                 const ImVec2 p(lx, ly);
                 dl->AddRectFilled(p, ImVec2(p.x + ts.x + 8.0f, p.y + ts.y + 4.0f),
                                   IM_COL32(0x11, 0x18, 0x20, 0xff));
@@ -4436,8 +4544,104 @@ void drawUi(AppState& st, bool& wantQuit) {
                 const auto rect = toScreenRect(n.l, n.t, n.r, n.b);
                 dl->AddRect(rect.first, rect.second, kSelectColor, 0.0f, 0, 2.0f);
             }
+            if (st.guidesVisible) {
+                const ImU32 guideColor = IM_COL32(0x38, 0xb8, 0xff, 0xff);
+                for (const float y : st.horizontalGuides) {
+                    const float sy = viewPos.y + y * st.zoom;
+                    dl->AddLine(ImVec2(viewPos.x, sy), ImVec2(viewMax.x, sy), guideColor,
+                                std::max(1.0f, g_uiScale));
+                }
+                for (const float x : st.verticalGuides) {
+                    const float sx = viewPos.x + x * st.zoom;
+                    dl->AddLine(ImVec2(sx, viewPos.y), ImVec2(sx, viewMax.y), guideColor,
+                                std::max(1.0f, g_uiScale));
+                }
+                if (st.guideDragAxis == 1) {
+                    const float sy = viewPos.y + st.guideDragPosition * st.zoom;
+                    dl->AddLine(ImVec2(viewPos.x, sy), ImVec2(viewMax.x, sy), IM_COL32(0xff, 0xd0, 0x58, 0xff),
+                                std::max(2.0f, g_uiScale));
+                } else if (st.guideDragAxis == 2) {
+                    const float sx = viewPos.x + st.guideDragPosition * st.zoom;
+                    dl->AddLine(ImVec2(sx, viewPos.y), ImVec2(sx, viewMax.y), IM_COL32(0xff, 0xd0, 0x58, 0xff),
+                                std::max(2.0f, g_uiScale));
+                }
+            }
+            dl->PopClipRect();
+        }
+        if (st.showRuler) {
+            const ImU32 rulerBg = IM_COL32(0x2a, 0x2a, 0x34, 0xff);
+            const ImU32 rulerBorder = IM_COL32(0x56, 0x5c, 0x68, 0xff);
+            const ImU32 rulerText = IM_COL32(0xb8, 0xc2, 0xd0, 0xff);
+            dl->AddRectFilled(ImVec2(canvasPos.x, canvasPos.y), ImVec2(viewMax.x, viewPos.y), rulerBg);
+            dl->AddRectFilled(ImVec2(canvasPos.x, viewPos.y), ImVec2(viewPos.x, viewMax.y), rulerBg);
+            dl->AddLine(ImVec2(viewPos.x, viewPos.y), ImVec2(viewMax.x, viewPos.y), rulerBorder);
+            dl->AddLine(ImVec2(viewPos.x, viewPos.y), ImVec2(viewPos.x, viewMax.y), rulerBorder);
+            auto rulerStep = [](float pixelsPerUnit) {
+                const float desired = 64.0f / std::max(pixelsPerUnit, 1e-4f);
+                const float power = std::pow(10.0f, std::floor(std::log10(std::max(desired, 1e-4f))));
+                const float normalized = desired / power;
+                return (normalized <= 1.0f ? 1.0f : normalized <= 2.0f ? 2.0f : normalized <= 5.0f ? 5.0f : 10.0f) * power;
+            };
+            auto rulerLabel = [](float value) {
+                char text[32];
+                std::snprintf(text, sizeof(text), "%.0f", std::round(value));
+                return std::string(text);
+            };
+            const float xStep = rulerStep(st.zoom);
+            const float yStep = rulerStep(st.zoom);
+            const float xMin = (0.0f - imgOrg.x) / std::max(st.zoom, 1e-4f);
+            const float xMax = (viewMax.x - imgOrg.x) / std::max(st.zoom, 1e-4f);
+            const float yMin = (0.0f - imgOrg.y) / std::max(st.zoom, 1e-4f);
+            const float yMax = (viewMax.y - imgOrg.y) / std::max(st.zoom, 1e-4f);
+            dl->PushClipRect(ImVec2(viewPos.x, canvasPos.y), ImVec2(viewMax.x, viewPos.y), true);
+            for (float value = std::floor(xMin / xStep) * xStep; value <= xMax + xStep * 0.5f; value += xStep) {
+                const float x = imgOrg.x + value * st.zoom;
+                const bool major = std::fmod(std::fabs(value / xStep), 5.0f) < 0.01f;
+                const float tick = major ? rulerSize * 0.55f : rulerSize * 0.30f;
+                dl->AddLine(ImVec2(x, viewPos.y), ImVec2(x, viewPos.y - tick), rulerText);
+                if (major) dl->AddText(ImVec2(x + 2.0f, canvasPos.y + 2.0f), rulerText, rulerLabel(value).c_str());
+            }
+            dl->PopClipRect();
+            dl->PushClipRect(ImVec2(canvasPos.x, viewPos.y), ImVec2(viewPos.x, viewMax.y), true);
+            for (float value = std::floor(yMin / yStep) * yStep; value <= yMax + yStep * 0.5f; value += yStep) {
+                const float y = imgOrg.y + value * st.zoom;
+                const bool major = std::fmod(std::fabs(value / yStep), 5.0f) < 0.01f;
+                const float tick = major ? rulerSize * 0.55f : rulerSize * 0.30f;
+                dl->AddLine(ImVec2(viewPos.x, y), ImVec2(viewPos.x - tick, y), rulerText);
+                if (major) dl->AddText(ImVec2(canvasPos.x + 2.0f, y + 2.0f), rulerText, rulerLabel(value).c_str());
+            }
+            dl->PopClipRect();
+            if (!st.horizontalGuides.empty() || !st.verticalGuides.empty()) {
+                const ImVec2 cornerMax(viewPos.x, viewPos.y);
+                dl->AddRectFilled(canvasPos, cornerMax, rulerBg);
+                dl->AddRect(canvasPos, cornerMax, rulerBorder);
+                const ImVec2 checkMin(canvasPos.x + rulerSize * 0.27f, canvasPos.y + rulerSize * 0.27f);
+                const ImVec2 checkMax(canvasPos.x + rulerSize * 0.73f, canvasPos.y + rulerSize * 0.73f);
+                dl->AddRect(checkMin, checkMax, rulerText, 2.0f, 0, std::max(1.0f, g_uiScale));
+                if (st.guidesVisible) {
+                    dl->AddLine(ImVec2(checkMin.x + rulerSize * 0.08f, checkMin.y + rulerSize * 0.23f),
+                                ImVec2(checkMin.x + rulerSize * 0.22f, checkMin.y + rulerSize * 0.38f), rulerText,
+                                std::max(1.0f, g_uiScale));
+                    dl->AddLine(ImVec2(checkMin.x + rulerSize * 0.22f, checkMin.y + rulerSize * 0.38f),
+                                ImVec2(checkMin.x + rulerSize * 0.40f, checkMin.y + rulerSize * 0.13f), rulerText,
+                                std::max(1.0f, g_uiScale));
+                }
+                st.testControls["guide-toggle"] = ImVec4(canvasPos.x, canvasPos.y, viewPos.x, viewPos.y);
+                if (inRulerCorner) ImGui::SetTooltip("显示或隐藏辅助线（Ctrl+H）");
+            }
         }
         dl->PopClipRect();
+    }
+    if (ImGui::BeginPopup("##ruler_ctx")) {
+        const bool hasGuides = !st.horizontalGuides.empty() || !st.verticalGuides.empty();
+        if (ImGui::MenuItem("清除所有辅助线", nullptr, false, hasGuides)) {
+            st.horizontalGuides.clear();
+            st.verticalGuides.clear();
+            st.guideDragAxis = 0;
+            st.guideDragIndex = -1;
+            saveGuiState(st);
+        }
+        ImGui::EndPopup();
     }
     nodeContextMenu(st);      // 画布右键菜单（与节点树同一份）
     dynamicContextMenu(st);   // 画布右键命中动态控件时的菜单
@@ -4660,6 +4864,9 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"listScrollPending", st.scrollResults}, {"listTopPending", st.scrollResultsToTop},
         {"canvasSize", {st.lastCanvasSize.x, st.lastCanvasSize.y}}, {"inspectorScroll", st.inspectorScrollY},
         {"drafts", st.inspectorUi.hasDrafts()}, {"focusPanel", st.focusPanel},
+        {"showRuler", st.showRuler}, {"guidesVisible", st.guidesVisible},
+        {"horizontalGuides", st.horizontalGuides}, {"verticalGuides", st.verticalGuides},
+        {"guideDragAxis", st.guideDragAxis}, {"guideDragPosition", st.guideDragPosition},
         {"treeRevealPending", st.expandTreePending}, {"treeScrollPending", st.scrollTreeToSelection}};
     const auto preview = st.inspectorUi.previewInfo();
     report["pickerPreview"] = {{"active", preview.active}, {"loading", preview.loading},
