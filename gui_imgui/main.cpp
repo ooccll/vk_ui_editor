@@ -8,6 +8,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "inspector.h"
+#include "ui_widgets.h"
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
 
@@ -3818,7 +3819,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     // 全部收进「显示选项」下拉；缩放控件与它组成右对齐的一行，导出操作集中在菜单栏。
     auto drawCheckbox = [&](const char* label, bool* value) {
         ImGui::PushStyleColor(ImGuiCol_FrameBg, palette::kCheckboxBg);
-        const bool changed = ImGui::Checkbox(label, value);
+        const bool changed = ui::checkbox(label, value, g_uiScale);
         ImGui::PopStyleColor();
         return changed;
     };

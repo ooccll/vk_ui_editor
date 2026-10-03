@@ -1,4 +1,5 @@
 #include "inspector.h"
+#include "ui_widgets.h"
 #include "imgui_internal.h"
 #include "asset_index.h"
 #include "glyph_raster.h"
@@ -869,7 +870,7 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
     ImGui::SetNextItemWidth(-1);
     if (v.is_boolean()) {
         bool b = v.get<bool>();
-        if (ImGui::Checkbox(label, &b)) queue(id, path, b);
+        if (ui::checkbox(label, &b, scale_)) queue(id, path, b);
     } else if (p.enums.is_object() && (v.is_number() || v.is_string())) {
         std::string current = v.dump();
         for (auto it = p.enums.begin(); it != p.enums.end(); ++it) if (it.value() == v) current = it.key();
@@ -1121,7 +1122,7 @@ void Inspector::drawWidget(int id) {
         const auto key = fieldId(id, "/" + p.key);
         ImGui::PushID(key.c_str());
         ImGui::PushStyleColor(ImGuiCol_CheckMark, ImVec4(1.0f, 0.62f, 0.20f, 1));
-        if (ImGui::Checkbox(label, &enabled)) queue(id, "/" + p.key, enabled);
+        if (ui::checkbox(label, &enabled, scale_)) queue(id, "/" + p.key, enabled);
         record(key);
         record(key + ":label");
         itemTooltip(p.tooltip, scale_);
