@@ -5099,6 +5099,10 @@ void drawUi(AppState& st, bool& wantQuit) {
                 dl->AddRect(p, ImVec2(p.x + ts.x + 8.0f, p.y + ts.y + 4.0f), kHoverColor);
                 dl->AddText(ImVec2(p.x + 4.0f, p.y + 2.0f), kHoverColor, text.c_str());
             };
+            // 正在悬停或拖动辅助线时，光标旁的位置读数由辅助线占用（两者都贴光标，
+            // 同时画会完全叠住）；节点/动态控件的悬停框照旧，只是不再写字。
+            const bool guideLabelActive =
+                st.showRuler && (st.guideHoverAxis != 0 || st.guideDragAxis != 0);
             if (!st.dynHoverCands.empty()) {
                 // 动态控件悬停/选中（对应 _draw_dynamic_widget_hover_overlay / _draw_selected_dynamic_widget）
                 const DynGeom& hg = st.dynGeom[st.dynHoverCands[st.dynHoverIdx]];
@@ -5107,7 +5111,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                 const int n = static_cast<int>(st.dynHoverCands.size());
                 std::string label = st.dynRows[hg.rowIndex].name;
                 if (n > 1) label += " " + std::to_string(st.dynHoverIdx + 1) + "/" + std::to_string(n);
-                hoverLabel(label);
+                if (!guideLabelActive) hoverLabel(label);
             } else if (!st.hoverCands.empty()) {
                 const AppState::HitNode& hn = st.hits[st.hoverCands[st.hoverIdx]];
                 const bool hoverIsSelected =
@@ -5122,7 +5126,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                 const int n = static_cast<int>(st.hoverCands.size());
                 std::string label = hn.name;
                 if (n > 1) label += " " + std::to_string(st.hoverIdx + 1) + "/" + std::to_string(n);
-                hoverLabel(label);
+                if (!guideLabelActive) hoverLabel(label);
             }
             // 已选中的动态控件框（蓝 #0099ff）
             for (const DynGeom& g : st.dynGeom) {
@@ -5165,6 +5169,30 @@ void drawUi(AppState& st, bool& wantQuit) {
                     const float sx = imgOrg.x + st.guideDragPosition * st.zoom;
                     dl->AddLine(ImVec2(sx, viewPos.y), ImVec2(sx, viewMax.y), guideDragColor,
                                 std::max(2.0f, g_uiScale));
+                }
+                // 悬停或拖动时，在光标旁显示这条线所在的图像像素坐标（拖动中用实时位置，
+                // 悬停用该线已保存的位置）。坐标口径与标尺刻度一致：图像左上角为原点。
+                int guideBadgeAxis = 0;
+                float guideBadgeValue = 0.0f;
+                if (st.guideDragAxis != 0) {
+                    guideBadgeAxis = st.guideDragAxis;
+                    guideBadgeValue = st.guideDragPosition;
+                } else if (st.guideHoverAxis == 1 &&
+                           st.guideHoverIndex >= 0 &&
+                           st.guideHoverIndex < static_cast<int>(st.horizontalGuides.size())) {
+                    guideBadgeAxis = 1;
+                    guideBadgeValue = st.horizontalGuides[st.guideHoverIndex];
+                } else if (st.guideHoverAxis == 2 &&
+                           st.guideHoverIndex >= 0 &&
+                           st.guideHoverIndex < static_cast<int>(st.verticalGuides.size())) {
+                    guideBadgeAxis = 2;
+                    guideBadgeValue = st.verticalGuides[st.guideHoverIndex];
+                }
+                if (guideBadgeAxis != 0) {
+                    char badge[32];
+                    std::snprintf(badge, sizeof(badge), "%c %.0f", guideBadgeAxis == 1 ? 'Y' : 'X',
+                                  std::round(guideBadgeValue));
+                    hoverLabel(badge);
                 }
             }
             dl->PopClipRect();
