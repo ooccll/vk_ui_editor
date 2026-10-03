@@ -113,6 +113,16 @@ def main():
     assert not moved["directorySelection"]
     print("PASS arrows_still_preview", flush=True)
 
+    moved_up = run(args.exe, "arrow_up_starts_at_match", focus + text(6, "AlphaTwo") + key(10, "up"))
+    assert selected_file(moved_up) == "AlphaOne" and Path(moved_up["current"]).stem == "AlphaOne"
+    print("PASS arrow_up_starts_at_match", flush=True)
+
+    first_boundary = run(args.exe, "arrow_up_at_first_match", focus + text(6, "HiddenNested") + key(10, "up"))
+    assert selected_file(first_boundary) == "HiddenNested" and Path(first_boundary["current"]).stem == "AlphaOne"
+    last_boundary = run(args.exe, "arrow_down_at_last_match", focus + text(6, "\u4e2d\u6587\u6587\u4ef6") + key(10, "down"))
+    assert selected_file(last_boundary) == "\u4e2d\u6587\u6587\u4ef6" and Path(last_boundary["current"]).stem == "AlphaOne"
+    print("PASS arrow_boundary_after_match", flush=True)
+
     tree = hover_click(3, "list-view-directory") + [{"frame": 6, "op": "list-scroll", "results": 0}]
     opened = tree + hover_click(9, "result-dir:AGroup")
     for name, actions, expected, directories, folder in (
@@ -133,6 +143,14 @@ def main():
         if folder:
             visible(report, "result-dir:" + folder, "results-tree")
         print("PASS", name, flush=True)
+
+    directory_down = run(args.exe, "directory_arrow_down_starts_at_match",
+                          opened + text(12, "VisibleBeta") + key(16, "down"))
+    assert selected_file(directory_down) == "AlphaOne" and Path(directory_down["current"]).stem == "AlphaOne"
+    directory_up = run(args.exe, "directory_arrow_up_starts_at_match",
+                        opened + text(12, "VisibleBeta") + key(16, "up"))
+    assert selected_file(directory_up) == "VisibleAlpha" and Path(directory_up["current"]).stem == "VisibleAlpha"
+    print("PASS directory_arrow_starts_at_match", flush=True)
 
     for scale in (1, 2):
         folder_name = f"directory_scroll_{scale}"

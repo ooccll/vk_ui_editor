@@ -180,6 +180,7 @@ struct AppState {
     // 结果列表（左栏主体）
     std::vector<ResultRow> results;
     int selResult = -1;
+    int keyboardSelectionAnchor = -1; // 最近一次按名称定位到的结果；下一次方向键从此处开始
     std::string resultMode;      // directory / query / sprite / similar
     std::string resultInfo;      // 左栏标题行
     bool directoryView = false;  // false = 平铺结果表，true = 按相对路径显示目录树
@@ -986,6 +987,7 @@ void buildDescByRel(AppState& st) {
 void refreshList(AppState& st) {
     st.results.clear();
     st.selResult = -1;
+    st.keyboardSelectionAnchor = -1;
     st.selDirectory.clear();
     st.scrollDirectoryTarget.clear();
     st.resultMode = "directory";
@@ -1126,6 +1128,7 @@ void runSearch(AppState& st) {
     }
     st.results.clear();
     st.selResult = -1;
+    st.keyboardSelectionAnchor = -1;
     st.selDirectory.clear();
     st.scrollDirectoryTarget.clear();
     // 精灵名搜索不套用关键词过滤（同原版）
@@ -1187,6 +1190,7 @@ void runFindSimilar(AppState& st) {
     st.resultMode = "similar";
     st.results.clear();
     st.selResult = -1;
+    st.keyboardSelectionAnchor = -1;
     st.selDirectory.clear();
     st.scrollDirectoryTarget.clear();
     std::string ruleErr;
@@ -1668,6 +1672,7 @@ bool renderPrefab(AppState& st, const std::string& abs) {
 // 精灵名命中时尝试在画布/树中选中被命中的节点（按 node_name 匹配骨架节点名）
 void selectResult(AppState& st, int i) {
     if (i < 0 || i >= static_cast<int>(st.results.size())) return;
+    st.keyboardSelectionAnchor = -1;
     const ResultRow row = st.results[i];   // 渲染可能重建 results 之外的状态，这里先复制
     if (row.path.empty()) { logLine(st, "该结果没有绝对路径，无法加载"); return; }
     if (st.deferOpen && !samePrefabPath(row.path, st.currentAbs)) {
@@ -2591,6 +2596,13 @@ void moveResultSelection(AppState& st, int step) {
     const int n = static_cast<int>(st.results.size());
     if (n <= 0) return;
     int cur = st.selResult;
+    if (st.keyboardSelectionAnchor >= 0 && st.keyboardSelectionAnchor < n) {
+        cur = st.keyboardSelectionAnchor;
+        st.selResult = cur;
+        st.keyboardSelectionAnchor = -1;
+    } else if (st.keyboardSelectionAnchor != -1) {
+        st.keyboardSelectionAnchor = -1;
+    }
     if (cur < 0 || cur >= n) cur = (step >= 0) ? -1 : n;
     const int next = std::max(0, std::min(n - 1, cur + step));
     if (next == st.selResult) return;
@@ -3418,6 +3430,7 @@ void focusListTypingTarget(AppState& st, const ListTypingTarget& target) {
     st.directoryRevealFrames = 0;
     if (target.resultIndex >= 0 && target.resultIndex < static_cast<int>(st.results.size())) {
         st.selResult = target.resultIndex;
+        st.keyboardSelectionAnchor = target.resultIndex;
         st.selDirectory.clear();
         st.scrollDirectoryTarget.clear();
         st.scrollResults = true;
@@ -3425,6 +3438,7 @@ void focusListTypingTarget(AppState& st, const ListTypingTarget& target) {
     }
     if (target.directoryPath.empty()) return;
     st.selResult = -1;
+    st.keyboardSelectionAnchor = -1;
     st.selDirectory = target.directoryPath;
     st.scrollDirectoryTarget = target.directoryPath;
     st.scrollResults = false;
@@ -3432,12 +3446,15 @@ void focusListTypingTarget(AppState& st, const ListTypingTarget& target) {
 
 void handleListTyping(AppState& st) {
     ImGuiIO& io = ImGui::GetIO();
-    if (!st.resultListFocused || st.listFocusTarget != 1 || st.focusPanel != 1 ||
-        st.listPanelCollapsed || io.WantTextInput ||
+    const bool listFocusLost = !st.resultListFocused || st.listFocusTarget != 1 ||
+                               st.focusPanel != 1 || st.listPanelCollapsed;
+    const bool arrowPressed = ImGui::IsKeyPressed(ImGuiKey_UpArrow, false) ||
+                              ImGui::IsKeyPressed(ImGuiKey_DownArrow, false);
+    if (listFocusLost) st.keyboardSelectionAnchor = -1;
+    if (listFocusLost || io.WantTextInput ||
         ImGui::IsAnyItemActive() || io.KeyCtrl || io.KeyAlt || io.KeySuper ||
         ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-        ImGui::IsKeyPressed(ImGuiKey_UpArrow, false) ||
-        ImGui::IsKeyPressed(ImGuiKey_DownArrow, false) ||
+        arrowPressed ||
         ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
         ImGui::GetCurrentContext()->TypingSelectState.Clear();
         return;
@@ -3621,6 +3638,7 @@ void drawDirectoryResultNode(AppState& st, const DirectoryResultNode& node,
             else st.expandedDirectories.insert(child.path);
             st.selDirectory.clear();
             st.scrollDirectoryTarget.clear();
+            st.keyboardSelectionAnchor = -1;
             st.listFocusTarget = 1;
         }
         recordUiControl(st, "result-dir:" + child.path);
@@ -3690,6 +3708,7 @@ void setDirectoryView(AppState& st, bool directory) {
     ImGui::GetCurrentContext()->TypingSelectState.Clear();
     st.selDirectory.clear();
     st.scrollDirectoryTarget.clear();
+    st.keyboardSelectionAnchor = -1;
     st.directoryView = directory;
     if (directory) {
         st.directoryExpansionInitialized = false;
