@@ -540,6 +540,11 @@ constexpr float kMaxZoom = 8.0f;
 // 最小化时客户区为 0，而布局仍会把画布区算成「宽有效、高只剩几像素」（实测 390x4），
 // 这种尺寸一旦记进基准，恢复窗口时 390x4 → 1594x1191 的比值约 224 倍，会把 zoom 顶到上限。
 constexpr float kMinCanvasSideForZoom = 16.0f;
+// 标尺厚度（逻辑像素，再乘 g_uiScale）。刻度数字单独用更小字号绘制（见 kRulerLabelPx），
+// 所以这里可以取得比数字行高更窄，把更多空间留给预览图。
+constexpr float kRulerThickness = 18.0f;
+constexpr float kRulerLabelPx = 12.0f;   // 刻度数字字号（再乘 g_uiScale）；不受界面其他字体影响
+constexpr float kRulerLabelSpacingPx = 80.0f;   // 相邻刻度数字的目标屏幕间距（量化到 1/2/5×10ⁿ）
 
 // renderer._node_is_visible：hidden 一票否决；forcedVisible 可覆盖 active=false
 bool nodeVisibleWith(const std::set<int>& hidden, const std::set<int>& forced, int idx, bool active) {
@@ -4744,11 +4749,14 @@ void drawUi(AppState& st, bool& wantQuit) {
     const ImVec2 canvasPos = ImGui::GetCursorScreenPos();
     const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
     if (canvasSize.x > 1.0f && canvasSize.y > 1.0f) {
-        const float rulerSize = st.showRuler ? 24.0f * g_uiScale : 0.0f;
+        const float rulerSize = st.showRuler ? kRulerThickness * g_uiScale : 0.0f;
         const ImVec2 viewPos(canvasPos.x + rulerSize, canvasPos.y + rulerSize);
         const ImVec2 viewSize(std::max(1.0f, canvasSize.x - rulerSize),
                               std::max(1.0f, canvasSize.y - rulerSize));
         const ImVec2 viewMax(viewPos.x + viewSize.x, viewPos.y + viewSize.y);
+        // 图像变换以「标尺内侧的视图区」为基准，而不是整块画布：标尺只占它自己那条带，
+        // 图像在剩余区域里居中/适配，因此不会被标尺压住。
+        const ImVec2 viewCenter(viewPos.x + viewSize.x * 0.5f, viewPos.y + viewSize.y * 0.5f);
         ImGui::InvisibleButton("##canvasbtn", canvasSize,
                                ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle |
                                    ImGuiButtonFlags_MouseButtonRight);
@@ -4777,14 +4785,14 @@ void drawUi(AppState& st, bool& wantQuit) {
         // 退化尺寸（窗口最小化）不参与：不缩放、也不更新基准，这样恢复后仍按最小化前的
         // 尺寸算比例（最小化前后窗口一样大时比例≈1，预览保持原样）。
         const bool zoomableCanvas =
-            canvasSize.x > kMinCanvasSideForZoom && canvasSize.y > kMinCanvasSideForZoom;
+            viewSize.x > kMinCanvasSideForZoom && viewSize.y > kMinCanvasSideForZoom;
         if (st.hasImage && zoomableCanvas && st.lastCanvasSize.x > kMinCanvasSideForZoom &&
             st.lastCanvasSize.y > kMinCanvasSideForZoom &&
-            (st.lastCanvasSize.x != canvasSize.x || st.lastCanvasSize.y != canvasSize.y)) {
+            (st.lastCanvasSize.x != viewSize.x || st.lastCanvasSize.y != viewSize.y)) {
             const float fitOld = std::min(st.lastCanvasSize.x / static_cast<float>(st.imgW),
                                          st.lastCanvasSize.y / static_cast<float>(st.imgH));
-            const float fitNew = std::min(canvasSize.x / static_cast<float>(st.imgW),
-                                         canvasSize.y / static_cast<float>(st.imgH));
+            const float fitNew = std::min(viewSize.x / static_cast<float>(st.imgW),
+                                         viewSize.y / static_cast<float>(st.imgH));
             const float k = fitOld > 1e-4f ? fitNew / fitOld : 0.0f;
             if (k > 0.1f && k < 10.0f) {
                 st.zoom = std::max(kMinZoom, std::min(kMaxZoom, st.zoom * k));
@@ -4794,7 +4802,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                 st.fitPending = true;   // 尺寸剧变（跨屏/DPI 等）→ 按新尺寸重新适配
             }
         }
-        if (zoomableCanvas) st.lastCanvasSize = canvasSize;
+        if (zoomableCanvas) st.lastCanvasSize = viewSize;
         if (requestedZoom > 0.0f && st.hasImage) {
             // 画布中心下的图像源坐标保持不变：平移随缩放倍率同步变化。
             const float k = requestedZoom / st.zoom;
@@ -4804,10 +4812,11 @@ void drawUi(AppState& st, bool& wantQuit) {
             st.fitPending = false;
         }
         if (st.fitPending && st.hasImage && zoomableCanvas) {
-            // 适配窗口：min(画布/图)×0.98，四周留 2% 余量。配合 kPreviewCanvasW/H=1600/0.98 与
-            // 900/0.98，画布区比渲染画布大 2%，两者相乘正好 1.00——预览按原始像素显示且不贴边。
-            const float s = std::min(canvasSize.x / static_cast<float>(st.imgW),
-                                     canvasSize.y / static_cast<float>(st.imgH));
+            // 适配视图区：min(视图区/图)×0.98，四周留 2% 余量。配合 kPreviewCanvasW/H=1600/0.98 与
+            // 900/0.98，视图区比渲染画布大 2%，两者相乘正好 1.00——预览按原始像素显示且不贴边。
+            // 注：开启标尺后视图区比 kPreviewCanvas* 小一个标尺厚度，适配缩放会略小于 1.00。
+            const float s = std::min(viewSize.x / static_cast<float>(st.imgW),
+                                     viewSize.y / static_cast<float>(st.imgH));
             st.zoom = std::max(0.05f, std::min(4.0f, s * 0.98f));
             st.pan = ImVec2(0, 0);
             st.fitPending = false;
@@ -4818,8 +4827,8 @@ void drawUi(AppState& st, bool& wantQuit) {
                          canvasSize.x, canvasSize.y, kPreviewCanvasW, kPreviewCanvasH,
                          ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y, st.zoom);
         }
-        ImVec2 imgOrg(canvasPos.x + canvasSize.x * 0.5f + st.pan.x - st.imgW * st.zoom * 0.5f,
-                      canvasPos.y + canvasSize.y * 0.5f + st.pan.y - st.imgH * st.zoom * 0.5f);
+        ImVec2 imgOrg(viewCenter.x + st.pan.x - st.imgW * st.zoom * 0.5f,
+                      viewCenter.y + st.pan.y - st.imgH * st.zoom * 0.5f);
         bool guideInteraction = false;
         if (st.showRuler) {
             // 辅助线命中检测：基准为图像原点 imgOrg（与标尺刻度、图像绘制一致）。
@@ -4913,8 +4922,7 @@ void drawUi(AppState& st, bool& wantQuit) {
             const ImVec2 mouse = ImGui::GetIO().MousePos;
             if (wheel != 0.0f && ctrl) {
                 // Ctrl+滚轮：以光标为锚缩放（与原版一致）
-                const ImVec2 center(canvasPos.x + canvasSize.x * 0.5f + st.pan.x,
-                                    canvasPos.y + canvasSize.y * 0.5f + st.pan.y);
+                const ImVec2 center(viewCenter.x + st.pan.x, viewCenter.y + st.pan.y);
                 const float oldZoom = st.zoom;
                 st.zoom = std::max(kMinZoom, std::min(kMaxZoom, st.zoom * std::pow(1.15f, wheel)));
                 const float k = st.zoom / oldZoom;
@@ -4922,8 +4930,8 @@ void drawUi(AppState& st, bool& wantQuit) {
                 // 与 Python 的「由鼠标点反推新左上角」等价的更新是 (1 - k)。
                 st.pan.x += (mouse.x - center.x) * (1.0f - k);
                 st.pan.y += (mouse.y - center.y) * (1.0f - k);
-                imgOrg = ImVec2(canvasPos.x + canvasSize.x * 0.5f + st.pan.x - st.imgW * st.zoom * 0.5f,
-                                canvasPos.y + canvasSize.y * 0.5f + st.pan.y - st.imgH * st.zoom * 0.5f);
+                imgOrg = ImVec2(viewCenter.x + st.pan.x - st.imgW * st.zoom * 0.5f,
+                                viewCenter.y + st.pan.y - st.imgH * st.zoom * 0.5f);
             }
             // 缩放可能刚刚改变了 zoom/pan；后续命中测试和叠加绘制必须使用新的图像原点。
             // 命中测试（文档坐标）。动态控件优先于节点（对应原版 _on_preview_canvas_motion：
@@ -5014,8 +5022,8 @@ void drawUi(AppState& st, bool& wantQuit) {
             dl->PushClipRect(viewPos, viewMax, true);
             const float w = st.imgW * st.zoom;
             const float h = st.imgH * st.zoom;
-            const ImVec2 p0(canvasPos.x + canvasSize.x * 0.5f + st.pan.x - w * 0.5f,
-                            canvasPos.y + canvasSize.y * 0.5f + st.pan.y - h * 0.5f);
+            const ImVec2 p0(viewCenter.x + st.pan.x - w * 0.5f,
+                            viewCenter.y + st.pan.y - h * 0.5f);
             dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.srv)), p0,
                          ImVec2(p0.x + w, p0.y + h));
             // 树在画布之后处理输入，留住实际图像变换和裁剪区，供当帧补画悬停框。
@@ -5159,8 +5167,10 @@ void drawUi(AppState& st, bool& wantQuit) {
             dl->AddRectFilled(ImVec2(canvasPos.x, viewPos.y), ImVec2(viewPos.x, viewMax.y), rulerBg);
             dl->AddLine(ImVec2(viewPos.x, viewPos.y), ImVec2(viewMax.x, viewPos.y), rulerBorder);
             dl->AddLine(ImVec2(viewPos.x, viewPos.y), ImVec2(viewPos.x, viewMax.y), rulerBorder);
-            auto rulerStep = [](float pixelsPerUnit) {
-                const float desired = 64.0f / std::max(pixelsPerUnit, 1e-4f);
+            // 刻度数字步长：取 1/2/5×10ⁿ 中使 step×zoom ≥ kRulerLabelSpacingPx 的最小者，
+            // 数字间距因此稳定在 80–200px（典型 ~100px）。小刻度取数字步长的 1/5，保留长短刻度交替。
+            auto rulerStep = [](float pixelsPerUnit, float targetPx) {
+                const float desired = targetPx / std::max(pixelsPerUnit, 1e-4f);
                 const float power = std::pow(10.0f, std::floor(std::log10(std::max(desired, 1e-4f))));
                 const float normalized = desired / power;
                 return (normalized <= 1.0f ? 1.0f : normalized <= 2.0f ? 2.0f : normalized <= 5.0f ? 5.0f : 10.0f) * power;
@@ -5170,28 +5180,36 @@ void drawUi(AppState& st, bool& wantQuit) {
                 std::snprintf(text, sizeof(text), "%.0f", std::round(value));
                 return std::string(text);
             };
-            const float xStep = rulerStep(st.zoom);
-            const float yStep = rulerStep(st.zoom);
+            // 数字用固定小字号绘制（不受界面其他字体影响），薄标尺带也放得下。
+            ImFont* rulerFont = ImGui::GetFont();
+            const float labelFontPx = kRulerLabelPx * g_uiScale;
+            const float xStep = rulerStep(st.zoom, kRulerLabelSpacingPx) / 5.0f;
+            const float yStep = rulerStep(st.zoom, kRulerLabelSpacingPx) / 5.0f;
             const float xMin = (0.0f - imgOrg.x) / std::max(st.zoom, 1e-4f);
             const float xMax = (viewMax.x - imgOrg.x) / std::max(st.zoom, 1e-4f);
             const float yMin = (0.0f - imgOrg.y) / std::max(st.zoom, 1e-4f);
             const float yMax = (viewMax.y - imgOrg.y) / std::max(st.zoom, 1e-4f);
+            const float topLabelY = canvasPos.y + std::max(0.0f, (rulerSize - labelFontPx) * 0.5f);
             dl->PushClipRect(ImVec2(viewPos.x, canvasPos.y), ImVec2(viewMax.x, viewPos.y), true);
-            for (float value = std::floor(xMin / xStep) * xStep; value <= xMax + xStep * 0.5f; value += xStep) {
+            int xIndex = static_cast<int>(std::floor(xMin / xStep));
+            for (float value = xIndex * xStep; value <= xMax + xStep * 0.5f; value += xStep, ++xIndex) {
                 const float x = imgOrg.x + value * st.zoom;
-                const bool major = std::fmod(std::fabs(value / xStep), 5.0f) < 0.01f;
+                const bool major = xIndex % 5 == 0;
                 const float tick = major ? rulerSize * 0.55f : rulerSize * 0.30f;
                 dl->AddLine(ImVec2(x, viewPos.y), ImVec2(x, viewPos.y - tick), rulerText);
-                if (major) dl->AddText(ImVec2(x + 2.0f, canvasPos.y + 2.0f), rulerText, rulerLabel(value).c_str());
+                if (major) dl->AddText(rulerFont, labelFontPx, ImVec2(x + 2.0f, topLabelY), rulerText,
+                                       rulerLabel(value).c_str());
             }
             dl->PopClipRect();
             dl->PushClipRect(ImVec2(canvasPos.x, viewPos.y), ImVec2(viewPos.x, viewMax.y), true);
-            for (float value = std::floor(yMin / yStep) * yStep; value <= yMax + yStep * 0.5f; value += yStep) {
+            int yIndex = static_cast<int>(std::floor(yMin / yStep));
+            for (float value = yIndex * yStep; value <= yMax + yStep * 0.5f; value += yStep, ++yIndex) {
                 const float y = imgOrg.y + value * st.zoom;
-                const bool major = std::fmod(std::fabs(value / yStep), 5.0f) < 0.01f;
+                const bool major = yIndex % 5 == 0;
                 const float tick = major ? rulerSize * 0.55f : rulerSize * 0.30f;
                 dl->AddLine(ImVec2(viewPos.x, y), ImVec2(viewPos.x - tick, y), rulerText);
-                if (major) dl->AddText(ImVec2(canvasPos.x + 2.0f, y + 2.0f), rulerText, rulerLabel(value).c_str());
+                if (major) dl->AddText(rulerFont, labelFontPx, ImVec2(canvasPos.x + 2.0f, y - labelFontPx * 0.5f),
+                                       rulerText, rulerLabel(value).c_str());
             }
             dl->PopClipRect();
             if (!st.horizontalGuides.empty() || !st.verticalGuides.empty()) {
