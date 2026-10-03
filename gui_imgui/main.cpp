@@ -185,6 +185,7 @@ struct AppState {
     bool directoryView = false;  // false = 平铺结果表，true = 按相对路径显示目录树
     bool directoryExpansionInitialized = false;
     std::set<std::string> expandedDirectories;
+    int directoryRevealFrames = 0; // 一次定位请求跨两帧等待展开后的内容高度稳定，隐藏时不消费
 
     // 搜索索引（schema v9，进程内直连内核 search_index）
     std::string indexPath;
@@ -874,6 +875,7 @@ void sortResultsForDisplay(std::vector<ResultRow>& rows) {
 // 目录浏览（原版「仅看指定目录」）：按 prefab 根递归扫描
 bool ensureIndex(AppState& st);   // 定义在下方；目录浏览靠它取索引里的描述
 std::string resolveIndexPath(const std::string& overridePath);
+bool samePrefabPath(const std::string& a, const std::string& b);
 
 // 目录扫描得到的相对路径是 Windows 反斜杠形式，索引里存的是正斜杠，比较前统一
 std::string toSlashPath(std::string s) {
@@ -888,26 +890,35 @@ std::string resultRelativePath(const ResultRow& row) {
     return rel;
 }
 
-void initializeDirectoryExpansion(AppState& st) {
-    if (st.directoryExpansionInitialized) return;
-    st.expandedDirectories.clear();
-    for (const ResultRow& row : st.results) {
-        const std::string rel = resultRelativePath(row);
-        const size_t slash = rel.find('/');
-        if (slash != std::string::npos) st.expandedDirectories.insert(rel.substr(0, slash));
-    }
-    st.directoryExpansionInitialized = true;
+int currentPrefabResult(const AppState& st) {
+    if (st.currentAbs.empty()) return -1;
+    for (int i = 0; i < static_cast<int>(st.results.size()); ++i)
+        if (samePrefabPath(st.results[i].path, st.currentAbs)) return i;
+    return -1;
 }
 
-void expandResultAncestors(AppState& st, const ResultRow& row) {
-    if (!st.directoryView) return;
-    initializeDirectoryExpansion(st);
+void addResultAncestors(AppState& st, const ResultRow& row) {
     const std::string rel = resultRelativePath(row);
     size_t slash = rel.find('/');
     while (slash != std::string::npos) {
         st.expandedDirectories.insert(rel.substr(0, slash));
         slash = rel.find('/', slash + 1);
     }
+}
+
+void initializeDirectoryExpansion(AppState& st) {
+    if (st.directoryExpansionInitialized) return;
+    st.expandedDirectories.clear();
+    st.selResult = currentPrefabResult(st);
+    if (st.selResult >= 0) addResultAncestors(st, st.results[st.selResult]);
+    st.directoryExpansionInitialized = true;
+    st.directoryRevealFrames = 2;
+}
+
+void expandResultAncestors(AppState& st, const ResultRow& row) {
+    if (!st.directoryView) return;
+    initializeDirectoryExpansion(st);
+    addResultAncestors(st, row);
 }
 
 // 描述表的键是「索引构建时的根」下的相对路径，而目录列表按当前所选根列出；
@@ -3405,7 +3416,14 @@ bool drawListViewButton(AppState& st, const char* id, const char* controlName,
     return clicked;
 }
 
-void drawDirectoryResultLeaf(AppState& st, int index, std::string& rowTip, bool& showRowTip) {
+struct DirectoryRevealTarget {
+    std::string folder;
+    bool folderSeen = false, fileSeen = false;
+    float folderY = 0, fileTop = 0, fileBottom = 0;
+};
+
+void drawDirectoryResultLeaf(AppState& st, int index, std::string& rowTip, bool& showRowTip,
+                             DirectoryRevealTarget& reveal) {
     const ResultRow& r = st.results[index];
     ImGui::PushID(index);
     const bool sel = index == st.selResult;
@@ -3419,6 +3437,11 @@ void drawDirectoryResultLeaf(AppState& st, int index, std::string& rowTip, bool&
         else { st.fitPending = true; selectResult(st, index); }
     }
     recordUiControl(st, "result:" + r.fileName);
+    if (index == st.selResult) {
+        reveal.fileSeen = true;
+        reveal.fileTop = ImGui::GetItemRectMin().y;
+        reveal.fileBottom = ImGui::GetItemRectMax().y;
+    }
     // Selectable 已占据这一行；只在其上绘制文字，避免 TextUnformatted 再占一行。
     // 文字不提交新控件，右键、悬停与中键始终命中同一个文件行。
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3464,13 +3487,15 @@ void drawDirectoryResultLeaf(AppState& st, int index, std::string& rowTip, bool&
         }
         if (!tip.empty()) { rowTip = std::move(tip); showRowTip = true; }
     }
-    if (st.scrollResultsToTop && index == 0) ImGui::SetScrollY(0.0f);
-    if (st.scrollResults && index == st.selResult) ImGui::SetScrollHereY(0.5f);
+    if (st.directoryRevealFrames == 0) {
+        if (st.scrollResultsToTop && index == 0) ImGui::SetScrollY(0.0f);
+        if (st.scrollResults && index == st.selResult) ImGui::SetScrollHereY(0.5f);
+    }
     ImGui::PopID();
 }
 
 void drawDirectoryResultNode(AppState& st, const DirectoryResultNode& node,
-                             std::string& rowTip, bool& showRowTip) {
+                             std::string& rowTip, bool& showRowTip, DirectoryRevealTarget& reveal) {
     for (const auto& entry : node.directories) {
         const DirectoryResultNode& child = entry.second;
         const bool expanded = st.expandedDirectories.count(child.path) != 0;
@@ -3487,26 +3512,53 @@ void drawDirectoryResultNode(AppState& st, const DirectoryResultNode& node,
         recordUiControl(st, "result-dir:" + child.path);
         const ImVec2 dirMin = ImGui::GetItemRectMin();
         const ImVec2 dirMax = ImGui::GetItemRectMax();
+        if (child.path == reveal.folder) {
+            reveal.folderSeen = true;
+            reveal.folderY = dirMin.y;
+        }
         const float labelX = dirMin.x + ImGui::GetTreeNodeToLabelSpacing();
         st.testControls["result-dir-text:" + child.path] = ImVec4(labelX, dirMin.y,
             std::min(dirMax.x, labelX + ImGui::CalcTextSize(child.name.c_str()).x), dirMax.y);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", child.path.c_str());
         if (open) {
-            drawDirectoryResultNode(st, child, rowTip, showRowTip);
+            drawDirectoryResultNode(st, child, rowTip, showRowTip, reveal);
             ImGui::TreePop();
         }
         ImGui::PopID();
     }
-    for (int index : node.files) drawDirectoryResultLeaf(st, index, rowTip, showRowTip);
+    for (int index : node.files) drawDirectoryResultLeaf(st, index, rowTip, showRowTip, reveal);
 }
 
 void drawDirectoryResults(AppState& st, float resultsH, std::string& rowTip, bool& showRowTip) {
     initializeDirectoryExpansion(st);
-    if (st.restoreResultsScroll || st.scrollResultsToTop)
+    if (st.directoryRevealFrames > 0 && st.selResult < 0)
+        ImGui::SetNextWindowScroll(ImVec2(0, 0));
+    else if (st.directoryRevealFrames == 0 && (st.restoreResultsScroll || st.scrollResultsToTop))
         ImGui::SetNextWindowScroll(ImVec2(0, st.scrollResultsToTop ? 0.0f : st.resultsScrollY));
-    ImGui::BeginChild("##results-tree", ImVec2(0, resultsH), ImGuiChildFlags_None);
+    if (!ImGui::BeginChild("##results-tree", ImVec2(0, resultsH), ImGuiChildFlags_None)) {
+        ImGui::EndChild();
+        recordUiControl(st, "results-tree");
+        return;
+    }
+    DirectoryRevealTarget reveal;
+    if (st.selResult >= 0 && st.selResult < static_cast<int>(st.results.size())) {
+        const std::string rel = resultRelativePath(st.results[st.selResult]);
+        const size_t slash = rel.rfind('/');
+        if (slash != std::string::npos) reveal.folder = rel.substr(0, slash);
+    }
     const DirectoryResultNode root = buildDirectoryResultTree(st);
-    drawDirectoryResultNode(st, root, rowTip, showRowTip);
+    drawDirectoryResultNode(st, root, rowTip, showRowTip, reveal);
+    if (st.directoryRevealFrames > 0) {
+        if (reveal.fileSeen) {
+            const ImGuiWindow* window = ImGui::GetCurrentWindow();
+            const float visibleHeight = window->InnerRect.GetHeight() - window->WindowPadding.y * 2;
+            if (reveal.folderSeen && reveal.fileBottom - reveal.folderY <= visibleHeight)
+                ImGui::SetScrollFromPosY(reveal.folderY - window->Pos.y - window->WindowPadding.y, 0.0f);
+            else
+                ImGui::SetScrollFromPosY((reveal.fileTop + reveal.fileBottom) * 0.5f - window->Pos.y, 0.5f);
+        } else ImGui::SetScrollY(0);
+        --st.directoryRevealFrames;
+    }
     st.resultsScrollY = ImGui::GetScrollY();
     st.restoreResultsScroll = false;
     st.scrollResults = st.scrollResultsToTop = false;
@@ -3518,10 +3570,9 @@ void setDirectoryView(AppState& st, bool directory) {
     if (st.directoryView == directory) return;
     st.directoryView = directory;
     if (directory) {
+        st.directoryExpansionInitialized = false;
         initializeDirectoryExpansion(st);
-        if (st.selResult >= 0 && st.selResult < static_cast<int>(st.results.size()))
-            expandResultAncestors(st, st.results[st.selResult]);
-    }
+    } else st.directoryRevealFrames = 0;
     st.restoreResultsScroll = true;
 }
 
@@ -4446,6 +4497,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"listPanelCollapsed", st.listPanelCollapsed}, {"listPanelWidth", st.leftW},
         {"listView", st.directoryView ? "directory" : "flat"},
         {"expandedDirectories", st.expandedDirectories},
+        {"directoryRevealPending", st.directoryRevealFrames > 0},
         {"listScroll", {st.resultsScrollY, st.dynamicScrollY}}, {"listSelection", st.selResult},
         {"dynamicSelection", st.selDyn},
         {"listScrollPending", st.scrollResults}, {"listTopPending", st.scrollResultsToTop},
@@ -4952,14 +5004,8 @@ int main(int argc, char** argv) {
             // 状态恢复：上次打开的 prefab（对应原版从 gui_state.json 读回路径并预览）
             renderPrefab(st, st.pendingRestore);
         } else if (!autoOpen.empty()) {
-            for (int i = 0; i < static_cast<int>(st.results.size()); i++) {
-                if (std::filesystem::path(u8path(st.results[i].path)).filename().u8string() ==
-                    std::filesystem::path(u8path(autoOpen)).filename().u8string()) {
-                    st.selResult = i;
-                    break;
-                }
-            }
             renderPrefab(st, autoOpen);
+            st.selResult = currentPrefabResult(st);
             // 出图用：自动选中文档中心的命中节点，便于展示高亮
             // （--hover/--click 注入鼠标时不预选，否则「悬停项==选中项」会按原版规则不画虚线框）
             std::vector<int> cands;
@@ -5179,15 +5225,8 @@ int main(int argc, char** argv) {
     }
     if (!autoOpen.empty()) {
         // 自动选中（若在列表内）并渲染，便于直接看效果
-        const std::filesystem::path want = u8path(autoOpen);
-        const std::string wantName = want.filename().u8string();
-        for (int i = 0; i < static_cast<int>(st.results.size()); i++) {
-            if (std::filesystem::path(u8path(st.results[i].path)).filename().u8string() == wantName) {
-                st.selResult = i;
-                break;
-            }
-        }
         renderPrefab(st, autoOpen);
+        st.selResult = currentPrefabResult(st);
     } else if (!st.pendingRestore.empty()) {
         // 恢复上次打开的 prefab（对应原版从 gui_state.json 读回输入路径并预览）
         const std::filesystem::path restorePath(u8path(st.pendingRestore).wstring());
@@ -5195,14 +5234,8 @@ int main(int argc, char** argv) {
         if (!std::filesystem::is_regular_file(restorePath, rec)) {
             logLine(st, "上次打开的 prefab 已不存在，跳过恢复：" + st.pendingRestore);
         } else {
-            const std::string wantName = restorePath.filename().u8string();
-            for (int i = 0; i < static_cast<int>(st.results.size()); i++) {
-                if (std::filesystem::path(u8path(st.results[i].path)).filename().u8string() == wantName) {
-                    st.selResult = i;
-                    break;
-                }
-            }
             renderPrefab(st, st.pendingRestore);
+            st.selResult = currentPrefabResult(st);
         }
     }
     initializeWorkspaces(st);

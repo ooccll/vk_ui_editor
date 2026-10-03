@@ -33,20 +33,23 @@ def hover_click(frame: int, target: str, button=0, x=0.5):
     ]
 
 
-def run(exe: Path, name: str, actions=(), state=None, restore=False, index=None, scale=1):
+def run(exe: Path, name: str, actions=(), state=None, restore=False, index=None, scale=1,
+        source=PREFABS / "Root.prefab", frames=28):
     original = {path: path.read_bytes() for path in PREFABS.rglob("*.prefab")}
     script = OUT / (name + "_script.json")
     report = OUT / (name + ".json")
     script.write_text(json.dumps(actions, ensure_ascii=False), encoding="utf-8")
     args = [
         str(exe), "--no-auto-index", "--ui-scale", str(scale), "--shot",
-        str(OUT / (name + ".png")), "--shot-frames", "28",
+        str(OUT / (name + ".png")), "--shot-frames", str(frames),
         "--edit-script", str(script), "--edit-report", str(report),
     ]
     if restore:
         args += ["--state-file", str(state)]
     else:
-        args += ["--prefab-root", str(PREFABS), "--open", str(PREFABS / "Root.prefab")]
+        args += ["--prefab-root", str(PREFABS)]
+        if source is not None:
+            args += ["--open", str(source)]
         args += ["--state-file", str(state)] if state else ["--no-state"]
     if index:
         args += ["--index", str(index)]
@@ -188,13 +191,128 @@ def interaction_tests(exe, tree_actions):
         write_prefab(PREFABS / f"ZZ/Item{i:03}.prefab", f"Item{i:03}")
     index = described_index()
     for scale in (1, 1.5, 2):
-        setup = tree_actions + [{"frame": 8, "op": "list-scroll", "results": 1000 * scale}]
+        setup = tree_actions + hover_click(8, "result-dir:ZZ") + \
+            [{"frame": 11, "op": "list-scroll", "results": 1000 * scale}]
         for target in ("result-text:Item040", "result-desc:Item040"):
             name = "scroll_click_" + target.replace(":", "_") + "_" + str(scale)
             picked = run(exe, name, setup + hover_click(14, target) + leave_list, index=index, scale=scale)
             assert_opened(picked, "ZZ/Item040.prefab")
             assert picked["listScroll"][0] > 0
             assert_row_pixels(name, picked, "Item040", selected=True)
+
+
+def is_visible(report, key):
+    # Selectable 的点击矩形包含上下半行间距；可见性以实际文字范围为准。
+    text_key = "result-text:" + key[len("result:"):] if key.startswith("result:") else key
+    row = report["controls"].get(text_key, report["controls"][key])
+    viewport = report["controls"]["results-tree"]
+    return viewport[1] <= row[1] < row[3] <= viewport[3]
+
+
+def initialization_tests(exe):
+    enter = hover_click(4, "list-view-directory")
+    blank = run(exe, "empty_current_collapsed", enter, source=None)
+    assert not blank["current"] and not blank["expandedDirectories"]
+    assert blank["listScroll"][0] == 0 and blank["listSelection"] == -1
+
+    for scale in (1, 1.5, 2):
+        nested = run(exe, f"initialize_nested_{scale}",
+                     [{"frame": 1, "op": "list-panel", "width": 160 * scale}] + enter, scale=scale,
+                     source=PREFABS / "A/Sub/Deep/DeepFile.prefab")
+        assert set(nested["expandedDirectories"]) == {"A", "A/Sub", "A/Sub/Deep"}
+        assert_opened(nested, "A/Sub/Deep/DeepFile.prefab")
+        assert is_visible(nested, "result:DeepFile") and is_visible(nested, "result-dir:A/Sub/Deep")
+        assert not nested["directoryRevealPending"]
+
+    # Many collapsed siblings push a short directory off-screen; a long directory needs file centering.
+    for i in range(60):
+        write_prefab(PREFABS / f"D{i:03}/Unused.prefab", f"Unused {i}")
+    write_prefab(PREFABS / "ZShort/Short.prefab", "Short")
+    write_prefab(PREFABS / "A/Shared.prefab", "A shared")
+    write_prefab(PREFABS / "ZZ/Shared.prefab", "ZZ shared")
+    index = described_index()
+    target = PREFABS / "ZZ/Item050.prefab"
+    root_file = run(exe, "root_file_reveal", enter)
+    assert not root_file["expandedDirectories"] and root_file["listScroll"][0] > 0
+    assert_opened(root_file, "Root.prefab")
+    assert is_visible(root_file, "result:Root")
+    for scale in (1, 1.5, 2):
+        short = run(exe, f"initialize_short_{scale}", enter, scale=scale,
+                    source=PREFABS / "ZShort/Short.prefab")
+        assert short["expandedDirectories"] == ["ZShort"] and short["listScroll"][0] > 0
+        assert is_visible(short, "result:Short") and is_visible(short, "result-dir:ZShort")
+        long = run(exe, f"initialize_long_{scale}", enter, scale=scale, source=target)
+        assert long["expandedDirectories"] == ["ZZ"] and long["listScroll"][0] > 0
+        assert_opened(long, "ZZ/Item050.prefab")
+        assert is_visible(long, "result:Item050") and not is_visible(long, "result-dir:ZZ")
+        row, viewport = long["controls"]["result:Item050"], long["controls"]["results-tree"]
+        assert abs((row[1] + row[3]) / 2 - (viewport[1] + viewport[3]) / 2) < row[3] - row[1]
+        manual = run(exe, f"manual_scroll_after_reveal_{scale}", enter +
+                     [{"frame": 12, "op": "list-scroll", "results": 0}], scale=scale, source=target)
+        assert manual["listScroll"][0] == 0 and not manual["directoryRevealPending"]
+        assert not is_visible(manual, "result:Item050")
+
+    exact = run(exe, "same_filename_exact_path", enter,
+                source=str(PREFABS / "ZZ/Shared.prefab").replace("\\", "/").swapcase())
+    assert_opened(exact, "ZZ/Shared.prefab")
+    assert exact["expandedDirectories"] == ["ZZ"] and exact["document"][2]["_string"] == "ZZ shared"
+    assert is_visible(exact, "result:Shared")
+
+    source = PREFABS / "A/One.prefab"
+    manual = enter + hover_click(8, "result-dir:B")
+    reenter = run(exe, "reenter_resets_other_folders", manual + hover_click(12, "list-view-flat") +
+                  hover_click(16, "list-view-directory"), source=source)
+    assert reenter["expandedDirectories"] == ["A"] and is_visible(reenter, "result:One")
+    tab_setup = manual + [{"frame": 11, "op": "list-scroll", "results": 240},
+                          {"frame": 14, "op": "new-tab"}]
+    empty_tab = run(exe, "new_empty_tab_collapsed", tab_setup, source=source)
+    assert empty_tab["activeWorkspace"] == 2 and not empty_tab["current"]
+    assert not empty_tab["expandedDirectories"] and empty_tab["listScroll"][0] == 0
+    switched = run(exe, "tab_switch_preserves_manual_tree", tab_setup +
+                   [{"frame": 19, "op": "activate-tab", "tab": 1}], source=source)
+    assert set(switched["expandedDirectories"]) == {"A", "B"}
+    assert switched["listScroll"][0] == 240
+    opened_tab = run(exe, "new_file_tab_reveal", manual +
+                     [{"frame": 14, "op": "new-tab", "path": str(target)}], source=source)
+    assert opened_tab["activeWorkspace"] == 2 and opened_tab["expandedDirectories"] == ["ZZ"]
+    assert_opened(opened_tab, "ZZ/Item050.prefab")
+    assert is_visible(opened_tab, "result:Item050")
+
+    state = OUT / "reveal_session.json"
+    saved = run(exe, "save_manual_directories", enter +
+                [{"frame": 8, "op": "list-scroll", "results": 0}] + hover_click(12, "result-dir:A") +
+                [{"frame": 18, "op": "save-session"}], state=state, source=target, index=index)
+    assert set(saved["expandedDirectories"]) == {"A", "ZZ"}
+    restored = run(exe, "restore_only_current_directory", state=state, restore=True)
+    assert restored["expandedDirectories"] == ["ZZ"] and is_visible(restored, "result:Item050")
+    assert not restored["directoryRevealPending"]
+    config = json.loads(state.read_text(encoding="utf-8"))
+    config["workspaces"][0]["list_panel_collapsed"] = True
+    hidden_state = OUT / "hidden_reveal_session.json"
+    hidden_state.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    hidden = run(exe, "hidden_restore_pending_reveal", state=hidden_state, restore=True)
+    assert hidden["directoryRevealPending"] and hidden["listPanelCollapsed"]
+    shown = run(exe, "hidden_restore_revealed", hover_click(8, "list-panel-toggle"),
+                state=hidden_state, restore=True)
+    assert not shown["directoryRevealPending"] and is_visible(shown, "result:Item050")
+
+    config["workspaces"][0]["list_panel_collapsed"] = False
+    config["workspaces"][0].update(result_mode="query", search="One", executed_query="One")
+    filtered_state = OUT / "filtered_reveal_session.json"
+    filtered_state.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    filtered = run(exe, "current_outside_filtered_results", state=filtered_state, restore=True)
+    assert Path(filtered["current"]).resolve() == target.resolve()
+    assert not filtered["expandedDirectories"] and filtered["listSelection"] == -1 and filtered["listScroll"][0] == 0
+
+    config["workspaces"][0].update(result_mode="directory", search="", executed_query="", current=str(PREFABS / "Missing.prefab"))
+    missing_state = OUT / "missing_reveal_session.json"
+    missing_state.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    missing = run(exe, "missing_file_collapsed", state=missing_state, restore=True)
+    assert not missing["current"] and not missing["expandedDirectories"] and missing["listScroll"][0] == 0
+    outside = OUT / "other_project/assets/Prefab/Outside.prefab"
+    write_prefab(outside, "Outside")
+    external = run(exe, "current_outside_root_collapsed", enter, source=outside)
+    assert external["listSelection"] == -1 and not external["expandedDirectories"] and external["listScroll"][0] == 0
 
 
 def main():
@@ -221,10 +339,11 @@ def main():
     tree = run(args.exe, "tree", tree_actions)
     assert tree["listView"] == "directory"
     assert "results-tree" in tree["controls"] and "results-table" not in tree["controls"]
-    assert {"A", "B"}.issubset(set(tree["expandedDirectories"]))
-    assert "result-dir:A" in tree["controls"] and "result-dir:A/Sub" in tree["controls"]
+    assert not tree["expandedDirectories"] and not tree["directoryRevealPending"]
+    assert "result-dir:A" in tree["controls"] and "result-dir:A/Sub" not in tree["controls"]
 
-    collapsed = run(args.exe, "tree_collapsed", tree_actions + hover_click(12, "result-dir:A"))
+    collapsed = run(args.exe, "tree_collapsed", tree_actions + hover_click(8, "result-dir:A") +
+                    hover_click(12, "result-dir:A"))
     assert "A" not in collapsed["expandedDirectories"]
     assert "result-dir:A/Sub" not in collapsed["controls"]
 
@@ -238,7 +357,8 @@ def main():
     assert "result:One" not in searched["controls"] and "result:Three" not in searched["controls"]
 
     state = OUT / "session.json"
-    saved = run(args.exe, "tree_saved", tree_actions + hover_click(12, "result-dir:A") + [
+    saved = run(args.exe, "tree_saved", tree_actions + hover_click(8, "result-dir:A") +
+                hover_click(12, "result-dir:A") + [
         {"frame": 18, "op": "save-session"},
     ], state=state)
     assert saved["listView"] == "directory" and "A" not in saved["expandedDirectories"]
@@ -246,7 +366,8 @@ def main():
     assert restored["listView"] == "directory"
     assert "A" not in restored["expandedDirectories"]
     assert "results-tree" in restored["controls"]
-    interaction_tests(args.exe, tree_actions)
+    interaction_tests(args.exe, hover_click(2, "list-view-directory") + hover_click(5, "result-dir:A"))
+    initialization_tests(args.exe)
     print("All list view scenarios passed; screenshots and reports:", OUT)
 
 

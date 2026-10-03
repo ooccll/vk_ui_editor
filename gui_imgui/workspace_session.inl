@@ -192,8 +192,7 @@ void prepareWorkspace(AppState& st) {
     if (!desired.empty() && !samePrefabPath(desired, st.currentAbs)) {
         if (!renderPrefab(st, desired)) { st.currentAbs.clear(); logLine(st, "上次打开的文件无法恢复：" + desired); }
     }
-    for (int i = 0; i < int(st.results.size()); ++i)
-        if (samePrefabPath(st.results[i].path, st.currentAbs)) { st.selResult = i; break; }
+    st.selResult = currentPrefabResult(st);
     if (config.is_object()) {
         if (config.contains("hidden")) st.hiddenNodes = config["hidden"].get<std::set<int>>();
         if (config.contains("forced_visible")) st.forcedVisibleNodes = config["forced_visible"].get<std::set<int>>();
@@ -208,6 +207,11 @@ void prepareWorkspace(AppState& st) {
         st.showInspector = config.value("inspector", false) && st.editDocument->validObject(st.selectedNodeId);
     }
     st.pendingRestore.clear(); st.restoreWorkspace = ordered_json(); st.workspaceReady = true;
+    // 启动恢复与新分页重新定位当前文件；普通分页切换不会经过此分支。
+    st.directoryExpansionInitialized = false;
+    st.directoryRevealFrames = 0;
+    st.expandedDirectories.clear();
+    if (st.directoryView) initializeDirectoryExpansion(st);
     if (st.autoIndex) startRebuildIndex(st);
 }
 
@@ -301,8 +305,6 @@ void closeWorkspace(uint64_t id) {
         applyPreviewState(*blank, buildPreviewStateJson(*removed));
         blank->leftW = removed->leftW; blank->rightW = removed->rightW;
         blank->directoryView = removed->directoryView;
-        blank->directoryExpansionInitialized = removed->directoryExpansionInitialized;
-        blank->expandedDirectories = removed->expandedDirectories;
         session.workspaces.push_back(std::move(blank));
     }
     if (session.activeId == id) session.activeId = session.workspaces[std::min(position, session.workspaces.size() - 1)]->workspaceId;
@@ -424,8 +426,6 @@ void drawSessionUi(AppState& fallback, bool& running) {
                 workspace->leftW = source->leftW; workspace->rightW = source->rightW;
                 workspace->centerContentByBounds = source->centerContentByBounds;
                 workspace->directoryView = source->directoryView;
-                workspace->directoryExpansionInitialized = source->directoryExpansionInitialized;
-                workspace->expandedDirectories = source->expandedDirectories;
                 applyPreviewState(*workspace, buildPreviewStateJson(*source));
                 workspace->pendingRestore = request.path;
                 const auto id = workspace->workspaceId;
