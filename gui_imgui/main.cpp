@@ -508,6 +508,14 @@ void uploadImage(AppState& st, const pr::Image& image, const NodeScreenRect* dir
         st.fitPending = false;   // 尺寸未变，无需重新适配视图
         return;
     }
+    // 尺寸未变且已有纹理时，沿用旧纹理整幅覆盖，避免重复 CreateTexture2D/创建 SRV
+    // （画布固定 1600x900，同一会话内连续打开不同文件几乎总能命中）。
+    if (st.tex != nullptr && st.hasImage && st.imgW == image.width && st.imgH == image.height) {
+        g_ctx->UpdateSubresource(st.tex, 0, nullptr, image.pixels.data(),
+                                 static_cast<UINT>(image.width) * 4, 0);
+        st.fitPending = true;   // 与全量路径一致：新文档仍需按尺寸适配视图
+        return;
+    }
     releaseTexture(st);
     D3D11_TEXTURE2D_DESC td{};
     td.Width = static_cast<UINT>(image.width);
