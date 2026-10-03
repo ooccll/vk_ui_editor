@@ -158,6 +158,26 @@ struct DynGeom {
     float l = 0.0f, t = 0.0f, r = 0.0f, b = 0.0f;
 };
 
+// 画布测距使用的文档坐标矩形。top/bottom 与 skeleton.bounds 一样，均以画布左上角为原点。
+struct MeasureBounds {
+    float l = 0.0f, t = 0.0f, r = 0.0f, b = 0.0f;
+};
+
+struct MeasureTarget {
+    MeasureBounds control;
+    MeasureBounds visual;
+    bool hasVisual = false;
+    bool dynamic = false;
+    int id = -1;
+    std::string name;
+};
+
+struct MeasureSegment {
+    ImVec2 a{};
+    ImVec2 b{};
+    float value = 0.0f;
+};
+
 struct AppState {
     uint64_t workspaceId = 1;
     uint64_t directoryGeneration = 0;
@@ -321,6 +341,8 @@ struct AppState {
     std::vector<int> selPath;           // 选中节点路径（树/画布同步）
     std::vector<int> hoverCands;        // 当前悬停点候选（自上而下排序）
     int hoverIdx = 0;
+    // 节点自身精灵/文字非透明像素边界（文档坐标）；没有记录时回退到控件 bounds。
+    std::map<int, MeasureBounds> visualBounds;
     // 按节点隐藏 / 强制显示（对应原版的 _hidden_preview_nodes / _forced_visible_preview_nodes）
     std::set<int> hiddenNodes;          // 键 = Node::idx
     std::set<int> forcedVisibleNodes;
@@ -1543,6 +1565,72 @@ void syncInspectorPreview(AppState& st) {
     }
 }
 
+bool measureBoundsValid(const MeasureBounds& b) {
+    return std::isfinite(b.l) && std::isfinite(b.t) && std::isfinite(b.r) && std::isfinite(b.b)
+        && b.r > b.l && b.b > b.t;
+}
+
+// 采集节点自身图片/文字层的非透明像素边界，并转换为 GUI skeleton 的文档坐标。
+// 采样画布与 commands_query 的 F07 口径一致：不含子节点、不施加 Mask、不做视口裁剪。
+bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index, pr::AtlasCache& atlas,
+                             MeasureBounds& out) {
+    const bool hasImage = node.sprite() != nullptr;
+    const bool hasText = node.label() != nullptr || node.richText() != nullptr;
+    if (!hasImage && !hasText) return false;
+
+    bool found = false;
+    int minX = 0, minY = 0, maxX = -1, maxY = -1;
+    auto sample = [&](bool imageLayer) {
+        pr::RenderOptions options;
+        options.canvasWidth = 1600;
+        options.canvasHeight = 900;
+        options.scale = 1.0;
+        options.showBackground = false;
+        options.showText = !imageLayer;
+        options.sprites = imageLayer;
+        options.textRasterBackend = "freetype";
+        options.probeSelfImageOnly = imageLayer;
+        options.probeSelfTextOnly = !imageLayer;
+        pr::Image layer;
+        std::string err;
+        if (!pr::renderNodeLayer(node, index, atlas, options, layer, err)) return;
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        if (!pr::alphaBounds(layer, 32, x0, y0, x1, y1)) return;
+        if (!found) {
+            minX = x0; minY = y0; maxX = x1; maxY = y1; found = true;
+        } else {
+            minX = std::min(minX, x0); minY = std::min(minY, y0);
+            maxX = std::max(maxX, x1); maxY = std::max(maxY, y1);
+        }
+    };
+    if (hasImage) sample(true);
+    if (hasText) sample(false);
+    if (!found) return false;
+
+    // renderNodeLayer 的采样画布为 2500x1800，整图 1600x900 居中放置。
+    constexpr double halfW = 800.0;
+    constexpr double halfH = 450.0;
+    constexpr double sampleOffsetX = 450.0;
+    constexpr double sampleOffsetY = 450.0;
+    const double wx0 = (static_cast<double>(minX) - sampleOffsetX) - halfW;
+    const double wx1 = (static_cast<double>(maxX + 1) - sampleOffsetX) - halfW;
+    const double wyTop = (1800.0 - static_cast<double>(minY) - sampleOffsetY) - halfH;
+    const double wyBottom = (1800.0 - static_cast<double>(maxY + 1) - sampleOffsetY) - halfH;
+    out.l = static_cast<float>(wx0 + halfW);
+    out.r = static_cast<float>(wx1 + halfW);
+    out.t = static_cast<float>(900.0 - (wyTop + halfH));
+    out.b = static_cast<float>(900.0 - (wyBottom + halfH));
+    return measureBoundsValid(out);
+}
+
+void collectVisualBoundsRecursive(pr::Node* node, const pr::AssetIndex& index,
+                                  pr::AtlasCache& atlas, std::map<int, MeasureBounds>& out) {
+    if (node == nullptr) return;
+    MeasureBounds bounds;
+    if (collectNodeVisualBounds(*node, index, atlas, bounds)) out[node->idx] = bounds;
+    for (pr::Node* child : node->children) collectVisualBoundsRecursive(child, index, atlas, out);
+}
+
 bool renderPrefab(AppState& st, const std::string& abs) {
     if (abs.empty()) return false;
     const ULONGLONG t0 = GetTickCount64();
@@ -1639,6 +1727,11 @@ bool renderPrefab(AppState& st, const std::string& abs) {
         pr::ProfScope _p("gui.collectSliceSkeleton");
         // 传真实 index：骨架才会带 sprite/text 字段（线框填充与节点名的判定需要）
         st.skeleton = pr::collectSliceSkeleton(tree.root, 900.0, &index);
+    }
+    {
+        pr::ProfScope _p("gui.collectVisualBounds");
+        st.visualBounds.clear();
+        collectVisualBoundsRecursive(tree.root, index, atlas, st.visualBounds);
     }
     st.lastImage = image;
     st.hits.clear();
@@ -2909,6 +3002,174 @@ void addDashedRect(ImDrawList* dl, const ImVec2& a, const ImVec2& b, ImU32 col, 
             t = segEnd;
         }
         phase = std::fmod(phase + len, period);
+    }
+}
+
+bool measurementTargetSelected(const AppState& st, MeasureTarget& out) {
+    if (st.selDyn >= 0) {
+        for (const DynGeom& g : st.dynGeom) {
+            if (g.rowIndex != st.selDyn || g.r <= g.l || g.b <= g.t) continue;
+            out.control = {g.l, g.t, g.r, g.b};
+            out.dynamic = true;
+            out.id = g.rowIndex;
+            if (g.rowIndex < static_cast<int>(st.dynRows.size())) out.name = st.dynRows[g.rowIndex].name;
+            return true;
+        }
+        return false;
+    }
+    if (st.selHit < 0 || st.selHit >= static_cast<int>(st.hits.size())) return false;
+    const AppState::HitNode& h = st.hits[st.selHit];
+    out.control = {h.l, h.t, h.r, h.b};
+    out.id = h.itemIndex;
+    out.name = h.name;
+    const auto it = st.visualBounds.find(h.itemIndex);
+    if (it != st.visualBounds.end() && measureBoundsValid(it->second)) {
+        out.visual = it->second;
+        out.hasVisual = true;
+    }
+    return measureBoundsValid(out.control);
+}
+
+bool measurementTargetHovered(const AppState& st, MeasureTarget& out) {
+    if (!st.dynHoverCands.empty()) {
+        const int gi = st.dynHoverCands[st.dynHoverIdx % static_cast<int>(st.dynHoverCands.size())];
+        if (gi >= 0 && gi < static_cast<int>(st.dynGeom.size())) {
+            const DynGeom& g = st.dynGeom[gi];
+            if (g.r > g.l && g.b > g.t) {
+                out.control = {g.l, g.t, g.r, g.b};
+                out.dynamic = true;
+                out.id = g.rowIndex;
+                if (g.rowIndex < static_cast<int>(st.dynRows.size())) out.name = st.dynRows[g.rowIndex].name;
+                return true;
+            }
+        }
+        return false;
+    }
+    if (st.hoverCands.empty()) return false;
+    const int hi = st.hoverCands[st.hoverIdx % static_cast<int>(st.hoverCands.size())];
+    if (hi < 0 || hi >= static_cast<int>(st.hits.size())) return false;
+    const AppState::HitNode& h = st.hits[hi];
+    out.control = {h.l, h.t, h.r, h.b};
+    out.id = h.itemIndex;
+    out.name = h.name;
+    const auto it = st.visualBounds.find(h.itemIndex);
+    if (it != st.visualBounds.end() && measureBoundsValid(it->second)) {
+        out.visual = it->second;
+        out.hasVisual = true;
+    }
+    return measureBoundsValid(out.control);
+}
+
+bool measurementSameTarget(const MeasureTarget& a, const MeasureTarget& b) {
+    return a.dynamic == b.dynamic && a.id >= 0 && a.id == b.id;
+}
+
+void addMeasureSegment(std::vector<MeasureSegment>& out, float x0, float y0,
+                       float x1, float y1) {
+    if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1)) return;
+    const float value = std::sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
+    out.push_back({ImVec2(x0, y0), ImVec2(x1, y1), value});
+}
+
+void addInsetSegments(const MeasureBounds& outer, const MeasureBounds& inner,
+                      std::vector<MeasureSegment>& out) {
+    const float midX = (inner.l + inner.r) * 0.5f;
+    const float midY = (inner.t + inner.b) * 0.5f;
+    if (inner.l - outer.l >= 0.0f) addMeasureSegment(out, outer.l, midY, inner.l, midY);
+    if (outer.r - inner.r >= 0.0f) addMeasureSegment(out, inner.r, midY, outer.r, midY);
+    if (inner.t - outer.t >= 0.0f) addMeasureSegment(out, midX, outer.t, midX, inner.t);
+    if (outer.b - inner.b >= 0.0f) addMeasureSegment(out, midX, inner.b, midX, outer.b);
+}
+
+void buildMeasureSegments(const MeasureBounds& a, const MeasureBounds& b,
+                          std::vector<MeasureSegment>& out) {
+    if (!measureBoundsValid(a) || !measureBoundsValid(b)) return;
+    const float overlapW = std::min(a.r, b.r) - std::max(a.l, b.l);
+    const float overlapH = std::min(a.b, b.b) - std::max(a.t, b.t);
+    constexpr float eps = 0.0001f;
+    if (overlapW <= eps || overlapH <= eps) {
+        if (overlapW <= eps) {
+            const bool aFirst = a.r <= b.l;
+            const float x0 = aFirst ? a.r : b.r;
+            const float x1 = aFirst ? b.l : a.l;
+            const float y = (a.t + a.b + b.t + b.b) * 0.25f;
+            addMeasureSegment(out, x0, y, x1, y);
+        }
+        if (overlapH <= eps) {
+            const bool aFirst = a.b <= b.t;
+            const float y0 = aFirst ? a.b : b.b;
+            const float y1 = aFirst ? b.t : a.t;
+            const float x = (a.l + a.r + b.l + b.r) * 0.25f;
+            addMeasureSegment(out, x, y0, x, y1);
+        }
+        return;
+    }
+    const bool aContains = a.l <= b.l + eps && a.r + eps >= b.r
+        && a.t <= b.t + eps && a.b + eps >= b.b;
+    const bool bContains = b.l <= a.l + eps && b.r + eps >= a.r
+        && b.t <= a.t + eps && b.b + eps >= a.b;
+    if (aContains || bContains) {
+        if (!(aContains && bContains)) addInsetSegments(aContains ? a : b, aContains ? b : a, out);
+        return;
+    }
+    const MeasureBounds intersection{
+        std::max(a.l, b.l), std::max(a.t, b.t), std::min(a.r, b.r), std::min(a.b, b.b)};
+    addInsetSegments(a, intersection, out);
+    addInsetSegments(b, intersection, out);
+}
+
+bool measureBoundsSame(const MeasureBounds& a, const MeasureBounds& b) {
+    constexpr float eps = 0.1f;
+    return std::fabs(a.l - b.l) <= eps && std::fabs(a.t - b.t) <= eps
+        && std::fabs(a.r - b.r) <= eps && std::fabs(a.b - b.b) <= eps;
+}
+
+void drawMeasureSegments(ImDrawList* dl, const std::vector<MeasureSegment>& segments,
+                         const ImVec2& org, float zoom, ImU32 color) {
+    for (const MeasureSegment& s : segments) {
+        const ImVec2 a(org.x + s.a.x * zoom, org.y + s.a.y * zoom);
+        const ImVec2 b(org.x + s.b.x * zoom, org.y + s.b.y * zoom);
+        const bool horizontal = std::fabs(s.a.y - s.b.y) <= std::fabs(s.a.x - s.b.x);
+        const float dx = b.x - a.x, dy = b.y - a.y;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        const float nx = len > 0.001f ? -dy / len : 0.0f;
+        const float ny = len > 0.001f ? dx / len : -1.0f;
+        dl->AddLine(a, b, color, 1.5f);
+        dl->AddLine(ImVec2(a.x - nx * 3.0f, a.y - ny * 3.0f),
+                    ImVec2(a.x + nx * 3.0f, a.y + ny * 3.0f), color, 1.5f);
+        dl->AddLine(ImVec2(b.x - nx * 3.0f, b.y - ny * 3.0f),
+                    ImVec2(b.x + nx * 3.0f, b.y + ny * 3.0f), color, 1.5f);
+        char text[64];
+        std::snprintf(text, sizeof(text), "%.1f px", static_cast<double>(s.value));
+        const ImVec2 ts = ImGui::CalcTextSize(text);
+        const ImVec2 mid((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+        const float offset = 5.0f;
+        const ImVec2 pos = horizontal
+            ? ImVec2(mid.x - ts.x * 0.5f, mid.y - ts.y - offset)
+            : ImVec2(mid.x + offset, mid.y - ts.y * 0.5f);
+        dl->AddRectFilled(ImVec2(pos.x - 2.0f, pos.y - 1.0f),
+                          ImVec2(pos.x + ts.x + 2.0f, pos.y + ts.y + 1.0f),
+                          IM_COL32(0x11, 0x18, 0x20, 0xe8));
+        dl->AddText(pos, color, text);
+    }
+}
+
+void drawMeasurementOverlay(const AppState& st, ImDrawList* dl, const ImVec2& org, float zoom) {
+    MeasureTarget selected, hovered;
+    if (!measurementTargetSelected(st, selected) || !measurementTargetHovered(st, hovered)
+        || measurementSameTarget(selected, hovered)) return;
+    const ImU32 controlColor = IM_COL32(0x00, 0x99, 0xff, 0xff);
+    const ImU32 visualColor = IM_COL32(0xff, 0x9f, 0x43, 0xff);
+    std::vector<MeasureSegment> control;
+    buildMeasureSegments(selected.control, hovered.control, control);
+    drawMeasureSegments(dl, control, org, zoom, controlColor);
+    const MeasureBounds selectedVisual = selected.hasVisual ? selected.visual : selected.control;
+    const MeasureBounds hoveredVisual = hovered.hasVisual ? hovered.visual : hovered.control;
+    if (!measureBoundsSame(selectedVisual, selected.control)
+        || !measureBoundsSame(hoveredVisual, hovered.control)) {
+        std::vector<MeasureSegment> visual;
+        buildMeasureSegments(selectedVisual, hoveredVisual, visual);
+        drawMeasureSegments(dl, visual, org, zoom, visualColor);
     }
 }
 
@@ -4544,6 +4805,8 @@ void drawUi(AppState& st, bool& wantQuit) {
                 const auto rect = toScreenRect(n.l, n.t, n.r, n.b);
                 dl->AddRect(rect.first, rect.second, kSelectColor, 0.0f, 0, 2.0f);
             }
+            // 选中节点与当前悬停节点之间的控件/视觉测距，叠加在高亮框之上。
+            drawMeasurementOverlay(st, dl, imgOrg, st.zoom);
             if (st.guidesVisible) {
                 const ImU32 guideColor = IM_COL32(0x38, 0xb8, 0xff, 0xff);
                 for (const float y : st.horizontalGuides) {
