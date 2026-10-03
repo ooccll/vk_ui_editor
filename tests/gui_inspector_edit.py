@@ -570,18 +570,23 @@ def run_panel_tests(args):
     assert all(v > 0 for v in base["treeScroll"]) and restored["treeScroll"] == base["treeScroll"]
     assert "node:61" in restored["controls"] and before == after
 
-    selection = click(2, "node:1") + click(6, toggle) + click(10, "preview-canvas")
-    hidden, _, _ = run(args.exe, "panel_canvas_selection_hidden", selection, inspect=None)
+    # 预览图可选中节点；节点树收起后预览图不再响应选择（不改选、也不清空），
+    # 展开后原选中节点重新高亮并出现在树里。
+    picked = click(2, "preview-canvas")
+    hidden, _, _ = run(args.exe, "panel_canvas_selection_hidden",
+                       picked + click(6, toggle) + click(10, "preview-canvas"), inspect=None)
     assert hidden["nodePanelCollapsed"] and hidden["selected"] == 8
-    assert hidden["treeRevealPending"] and hidden["treeScrollPending"]
-    shown, _, _ = run(args.exe, "panel_canvas_selection_shown", selection + click(14, toggle), inspect=None)
+    shown, _, _ = run(args.exe, "panel_canvas_selection_shown",
+                      picked + click(6, toggle) + click(10, "preview-canvas") + click(14, toggle), inspect=None)
     assert not shown["nodePanelCollapsed"] and shown["selected"] == 8 and "node:8" in shown["controls"]
     assert not shown["treeRevealPending"] and not shown["treeScrollPending"]
     blank = click(10, "preview-canvas")
     for action in blank:
         action.update(x=0.01, y=0.01)
-    cleared, _, _ = run(args.exe, "panel_canvas_clear", click(2, toggle) + blank + click(14, toggle), inspect=None)
-    assert cleared["selected"] == -1 and not cleared["nodePanelCollapsed"]
+    # 收起态下画布空白点击同样不生效：既不清空选中（也不改选）。展开后仍是原选中节点。
+    cleared, _, _ = run(args.exe, "panel_canvas_clear",
+                        picked + click(6, toggle) + blank + click(14, toggle), inspect=None)
+    assert not cleared["nodePanelCollapsed"] and cleared["selected"] == 8
 
     other = PREFABS / "Other.prefab"
     switched, before, after = run(args.exe, "panel_switch_prefab",

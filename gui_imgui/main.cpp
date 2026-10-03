@@ -5032,8 +5032,11 @@ void drawUi(AppState& st, bool& wantQuit) {
             const int dynRow = dynHovered ? st.dynGeom[st.dynHoverCands[st.dynHoverIdx]].rowIndex : -1;
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                 if (dynHovered) selectDynamicRow(st, dynRow);
-                else if (!st.hoverCands.empty()) selectHit(st, st.hoverCands[st.hoverIdx]);
-                else clearSelection(st);   // 空白区域：取消选中
+                // 节点树收起时不从预览图选节点，也不清空已有选中：保留选中状态，展开后再重新高亮。
+                else if (!st.nodePanelCollapsed) {
+                    if (!st.hoverCands.empty()) selectHit(st, st.hoverCands[st.hoverIdx]);
+                    else clearSelection(st);   // 空白区域：取消选中
+                }
             }
             // 右键「点击」（拖动距离很小）：命中动态控件→动态控件菜单，否则→节点菜单；拖动仍是平移
             if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
@@ -5041,7 +5044,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                 if (dynHovered) {
                     selectDynamicRow(st, dynRow);
                     st.dynCtxRequest = dynRow;
-                } else if (!st.hoverCands.empty()) {
+                } else if (!st.nodePanelCollapsed && !st.hoverCands.empty()) {
                     selectHit(st, st.hoverCands[st.hoverIdx]);
                     st.ctxRequest = st.hits[st.hoverCands[st.hoverIdx]].path;
                 }
@@ -5136,7 +5139,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                 std::string label = st.dynRows[hg.rowIndex].name;
                 if (n > 1) label += " " + std::to_string(st.dynHoverIdx + 1) + "/" + std::to_string(n);
                 if (!guideLabelActive) hoverLabel(label);
-            } else if (!st.hoverCands.empty()) {
+            } else if (!st.nodePanelCollapsed && !st.hoverCands.empty()) {
                 const AppState::HitNode& hn = st.hits[st.hoverCands[st.hoverIdx]];
                 const bool hoverIsSelected =
                     (!st.selPath.empty() && st.selPath == hn.path)
@@ -5159,7 +5162,8 @@ void drawUi(AppState& st, bool& wantQuit) {
                 dl->AddRect(rect.first, rect.second, kSelectColor, 0.0f, 0, 2.0f);
                 break;
             }
-            if (st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
+            // 节点树收起时不画选中框（选中状态保留，展开后重新显示）
+            if (!st.nodePanelCollapsed && st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
                 const AppState::HitNode& n = st.hits[st.selHit];
                 previewSelectionPath = n.path;
                 const auto rect = toScreenRect(n.l, n.t, n.r, n.b);
