@@ -30,6 +30,9 @@ subcommands:
           渲染整图 PNG（固定 cocos_canvas 视口；对拍口径见 README 的 PNG 二期）。
           --dump-rgba 额外落原始 RGBA，供逐字节对拍（PNG 编码参数会影响文件字节）。
           --lua 先注入 Lua 动态子控件再渲染（默认关闭，故既有基线输出不变）。
+  incr-selftest <prefab> [--canvas-w N] [--canvas-h N] [--rects N] [--pretty]
+          开发期验证：随机矩形裁剪重渲染与若干属性编辑后的脏矩形局部重绘，
+          都必须与全量重绘逐字节一致（详见 tests/README.md）。
   query   <prefab> [--request 请求.json|-] [--canvas-w N] [--canvas-h N] [--scale F]
           [--pretty] [--strict]
           面向 AI 的事实查询入口：输出统一结果外壳（输入身份/画布/坐标空间/执行阶段/
@@ -149,6 +152,7 @@ int main(int argc, char** argv) {
         else if (cmd == "compare") rc = cmdCompare(a);
         else if (cmd == "batch")   rc = cmdBatch(a);
         else if (cmd == "render")  rc = cmdRender(a);
+        else if (cmd == "incr-selftest") rc = cmdIncrSelftest(a);
         else if (cmd == "query")   rc = cmdQuery(a);
         else if (cmd == "search")  rc = cmdSearch(a);
         else if (cmd == "resolve") rc = cmdResolve(a);

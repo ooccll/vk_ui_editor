@@ -178,6 +178,15 @@ struct MeasureSegment {
     float value = 0.0f;
 };
 
+// 节点在输出像素空间的包围盒（闭区间 [x0,x1]×[y0,y1]）
+struct NodeScreenRect {
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    bool operator==(const NodeScreenRect& o) const {
+        return x0 == o.x0 && y0 == o.y0 && x1 == o.x1 && y1 == o.y1;
+    }
+    bool operator!=(const NodeScreenRect& o) const { return !(*this == o); }
+};
+
 struct AppState {
     uint64_t workspaceId = 1;
     uint64_t directoryGeneration = 0;
@@ -231,6 +240,9 @@ struct AppState {
     inspector::Inspector inspectorUi;
     uint64_t renderedRevision = 0;
     int selectedNodeId = -1;
+    // 增量重绘基准：上一次成功渲染时各节点的屏幕包围盒（Node::idx → 闭区间像素盒）。
+    // 节点几何变化（含 Widget/同级联动位移）通过它与本次布局结果逐一比对得到脏区。
+    std::map<int, NodeScreenRect> lastNodeRects;
     bool showInspector = false;
     bool nodePanelCollapsed = false;
     bool listPanelCollapsed = false;
@@ -470,9 +482,30 @@ void releaseTexture(AppState& st) {
     st.hasImage = false;
 }
 
-void uploadImage(AppState& st, const pr::Image& image) {
+void uploadImage(AppState& st, const pr::Image& image, const NodeScreenRect* dirty = nullptr) {
+    if (image.empty()) { releaseTexture(st); return; }
+    // 增量：尺寸未变且已有纹理时，只把脏区写回 GPU，避免重建整张纹理并整幅上传。
+    if (dirty != nullptr && st.tex != nullptr && st.hasImage &&
+        st.imgW == image.width && st.imgH == image.height) {
+        const int x0 = std::max(0, std::min(dirty->x0, image.width));
+        const int x1 = std::max(0, std::min(dirty->x1, image.width));
+        const int y0 = std::max(0, std::min(dirty->y0, image.height));
+        const int y1 = std::max(0, std::min(dirty->y1, image.height));
+        if (x1 <= x0 || y1 <= y0) return;
+        D3D11_BOX box{};
+        box.left = static_cast<UINT>(x0);
+        box.top = static_cast<UINT>(y0);
+        box.front = 0;
+        box.right = static_cast<UINT>(x1);
+        box.bottom = static_cast<UINT>(y1);
+        box.back = 1;
+        const uint8_t* src = image.pixels.data() +
+                             (static_cast<size_t>(y0) * image.width + x0) * 4;
+        g_ctx->UpdateSubresource(st.tex, 0, &box, src, static_cast<UINT>(image.width) * 4, 0);
+        st.fitPending = false;   // 尺寸未变，无需重新适配视图
+        return;
+    }
     releaseTexture(st);
-    if (image.empty()) return;
     D3D11_TEXTURE2D_DESC td{};
     td.Width = static_cast<UINT>(image.width);
     td.Height = static_cast<UINT>(image.height);
@@ -1659,7 +1692,47 @@ const MeasureBounds* lookupVisualBounds(AppState& st, int idx) {
     return measureBoundsValid(it->second) ? &it->second : nullptr;
 }
 
-bool renderPrefab(AppState& st, const std::string& abs) {
+// ---------------- 增量重绘：脏区计算 ----------------
+
+// 节点子树（含自身）屏幕包围盒的并集
+NodeScreenRect subtreeScreenBounds(const pr::Node& node, const pr::Viewport& vp) {
+    NodeScreenRect r;
+    pr::nodeScreenBounds(node, vp, r.x0, r.y0, r.x1, r.y1);
+    for (const pr::Node* child : node.children) {
+        const NodeScreenRect c = subtreeScreenBounds(*child, vp);
+        r.x0 = std::min(r.x0, c.x0); r.y0 = std::min(r.y0, c.y0);
+        r.x1 = std::max(r.x1, c.x1); r.y1 = std::max(r.y1, c.y1);
+    }
+    return r;
+}
+
+// 是否含启用的反相 cc.Mask：反相遮罩覆盖整个视口，脏区无法界定，只能整图重绘。
+bool subtreeHasInvertedMask(pr::Node& node) {
+    pr::Comp* mask = node.getEnabledComponent("cc.Mask");
+    if (mask != nullptr) {
+        const ordered_json& data = mask->json();
+        const ordered_json& inv = pr::member(data, "_N$inverted");
+        if (inv.is_null() ? pr::truthy(pr::member(data, "_inverted")) : pr::truthy(inv)) return true;
+    }
+    for (const pr::Node* child : node.children)
+        if (subtreeHasInvertedMask(*const_cast<pr::Node*>(child))) return true;
+    return false;
+}
+
+// 收集主树每个节点的屏幕包围盒（Node::idx → 盒），供下一帧做几何 diff。
+// 只记录 byIdx 中确有同一指针的节点，避免与注入子树（另一个 PrefabTree）的 idx 撞号。
+void collectNodeRects(const pr::Node& node, const pr::Viewport& vp,
+                      const std::map<int, pr::Node*>& byIdx, std::map<int, NodeScreenRect>& out) {
+    const auto it = byIdx.find(node.idx);
+    if (it != byIdx.end() && it->second == &node) {
+        NodeScreenRect r;
+        pr::nodeScreenBounds(node, vp, r.x0, r.y0, r.x1, r.y1);
+        out[node.idx] = r;
+    }
+    for (const pr::Node* child : node.children) collectNodeRects(*child, vp, byIdx, out);
+}
+
+bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = false) {
     if (abs.empty()) return false;
     const ULONGLONG t0 = GetTickCount64();
     // 预览树常驻 AppState：测距的视觉边界按需探测，缓存要能跨帧复用，而探测需要
@@ -1747,9 +1820,73 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     ro.hiddenNodes = st.hiddenNodes;
     ro.forcedVisibleNodes = st.forcedVisibleNodes;
     const std::vector<int> keepSelPath = keepSelection;
+    // 本次布局后各节点的屏幕包围盒
+    pr::Viewport vp;
+    vp.imgW = static_cast<int>(ro.canvasWidth * ro.scale);
+    vp.imgH = static_cast<int>(ro.canvasHeight * ro.scale);
+    vp.scale = ro.scale;
+    vp.offsetX = 0.0;
+    vp.offsetY = 0.0;
+    std::map<int, NodeScreenRect> nodeRects;
+    collectNodeRects(*tree.root, vp, tree.byIdx, nodeRects);
+
+    // 增量重绘判定：仅属性编辑（allowIncremental）且各项前提成立时走局部重绘。
+    bool incremental = false;
+    NodeScreenRect dirty;
+    if (allowIncremental && sameDocument && st.hasImage && !st.lastImage.empty() &&
+        !next->dirtyAll && !st.injectLua &&  // Lua 动态子树几何随宿主联动，脏区难以界定，整图重绘
+        st.lastImage.width == vp.imgW && st.lastImage.height == vp.imgH &&
+        !subtreeHasInvertedMask(*tree.root)) {
+        bool any = false;
+        auto expand = [&](const NodeScreenRect& r) {
+            if (!any) { dirty = r; any = true; return; }
+            dirty.x0 = std::min(dirty.x0, r.x0); dirty.y0 = std::min(dirty.y0, r.y0);
+            dirty.x1 = std::max(dirty.x1, r.x1); dirty.y1 = std::max(dirty.y1, r.y1);
+        };
+        // 内容脏节点（文档记录）：取其子树包围盒（含几何未变但内容/颜色的改动）
+        for (int id : next->dirtyNodeIds) {
+            const auto it = tree.byIdx.find(id);
+            if (it != tree.byIdx.end()) expand(subtreeScreenBounds(*it->second, vp));
+        }
+        // 几何 diff：包围盒发生变化（含新增节点）的，取旧盒 ∪ 新盒；
+        // 页面整体居中平移（centerContentByBounds）会让所有节点同时移动，这里会被全部覆盖到。
+        for (const auto& kv : nodeRects) {
+            const auto it = st.lastNodeRects.find(kv.first);
+            if (it == st.lastNodeRects.end() || it->second != kv.second) {
+                expand(kv.second);
+                if (it != st.lastNodeRects.end()) expand(it->second);
+            }
+        }
+        if (any) {
+            const int pad = 4;
+            dirty.x0 = std::max(0, dirty.x0 - pad);
+            dirty.y0 = std::max(0, dirty.y0 - pad);
+            dirty.x1 = std::min(vp.imgW, dirty.x1 + pad);
+            dirty.y1 = std::min(vp.imgH, dirty.y1 + pad);
+            const long long area = static_cast<long long>(std::max(0, dirty.x1 - dirty.x0)) *
+                                   std::max(0, dirty.y1 - dirty.y0);
+            const long long canvas = static_cast<long long>(vp.imgW) * vp.imgH;
+            // 脏区接近整幅时增量无收益，直接全量（阈值 90%）。
+            if (dirty.x1 > dirty.x0 && dirty.y1 > dirty.y0 && area * 10 < canvas * 9) {
+                ro.clip.active = true;
+                ro.clip.x0 = dirty.x0; ro.clip.y0 = dirty.y0;
+                ro.clip.x1 = dirty.x1; ro.clip.y1 = dirty.y1;
+                ro.reuseTarget = true;
+                incremental = true;
+            }
+        }
+    }
+
     pr::Image image;
     pr::RenderStats stats;
-    {
+    if (incremental) {
+        image = st.lastImage;   // 保留上一帧整图，仅重算脏区（矩形外原值即正确结果）
+        pr::ProfScope _p("gui.renderPreview(incr)");
+        if (!pr::renderPreview(tree.root, index, atlas, ro, image, stats, err)) {
+            logLine(st, "[错误] 渲染失败：" + err);
+            return false;
+        }
+    } else {
         pr::ProfScope _p("gui.renderPreview");
         if (!pr::renderPreview(tree.root, index, atlas, ro, image, stats, err)) {
             logLine(st, "[错误] 渲染失败：" + err);
@@ -1758,7 +1895,7 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     }
     {
         pr::ProfScope _p("gui.uploadImage");
-        uploadImage(st, image);
+        uploadImage(st, image, incremental ? &dirty : nullptr);
         if (sameDocument) { st.zoom = keepZoom; st.pan = keepPan; st.fitPending = false; }
     }
     {
@@ -1770,6 +1907,10 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     // （3200x1800 帧缓冲 + 全图像素扫描），上千节点的面板会因此卡住数秒到数十秒。
     // 改为由 lookupVisualBounds 在真正要显示测距时按需探测并缓存（见 AppState::visualBounds）。
     st.lastImage = image;
+    // 本帧整图已与本次布局一致：刷新增量基准并清空脏标记（下一帧才可继续增量）。
+    // 全量渲染（含刚打开的文档）同样是合法基准，故无条件清脏。
+    st.lastNodeRects = std::move(nodeRects);
+    next->clearDirty();
     st.hits.clear();
     {
         pr::ProfScope _p("gui.collectHits");
@@ -3651,8 +3792,10 @@ void processDocumentAction(AppState& st, bool& running) {
             }
         }
     }
+    // 属性编辑触发的重绘允许走增量（脏矩形局部重绘）；其余入口（打开文件、切选项、
+    // 可见性切换等）仍走全量，避免选项/可见集变化时误用增量基准。
     if (running && !st.currentAbs.empty() && (st.editDocument->revision != st.renderedRevision || st.previewInvalidated))
-        renderPrefab(st, st.currentAbs);
+        renderPrefab(st, st.currentAbs, true);
 }
 
 void unsavedDocumentPopup(AppState& st) {

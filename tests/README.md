@@ -49,6 +49,32 @@ python tests/compare_baselines.py --before <旧>/report.json --after <新>/repor
 MAE 总和变化、完全一致数变化，以及回归与改善的排行。
 缺例只作为覆盖变化报告，不计入胜负。
 
+## incr-selftest — 增量重绘（脏矩形局部重绘）正确性自检（内核子命令）
+
+```cmd
+prefab_preview_c++.exe incr-selftest <prefab> [--canvas-w N] [--canvas-h N] [--rects N] [--pretty]
+```
+
+开发期验证工具，用于确认 GUI 预览的「脏矩形局部重绘」与全量重绘逐字节一致：
+
+1. **裁剪精确性**：对同一棵树用 `--rects`（默认 40）个随机矩形裁剪重渲染，
+   结果必须与全量渲染逐字节相同（矩形外保持原值、矩形内数值一致），
+   直接验证渲染器 `ClipRect` 的正确性。
+2. **增量等价性**：自动挑一个「非根、叶子、尺寸较小」的带精灵帧节点与一个标签节点，
+   依次施加 move / size / rotate / color / text 编辑，按 GUI 的脏区算法
+   （脏节点子树包围盒 ∪ 所有包围盒变化节点的旧盒∪新盒）做局部重绘，
+   结果必须与全量重绘逐字节相同。
+
+输出 JSON：`clip_exactness`、`incremental`（cases/failed/skipped）与逐例明细
+`incremental_cases`（含 `dirty_area_pct`，即脏区占画布比例）。
+脏区为空或接近整幅（≥90%）时该用例标记 `skip-degenerate`（GUI 会退回全量）。
+退出码：全部通过 0，任一不一致 1，参数错误 2。
+
+```cmd
+prefab_preview_c++.exe incr-selftest ^
+  G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab/Achievement/PanelAchievementAward.prefab --pretty
+```
+
 ## state_survey.py — 全量状态普查
 
 ```cmd

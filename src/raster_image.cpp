@@ -307,11 +307,17 @@ void blendFactor(int value, const float src[4], const float dst[4], float out[4]
 } // namespace
 
 void composite(Image& base, const Image& source, int x, int y, int srcFactor, int dstFactor,
-               const Mask* clip) {
-    const int left = std::max(0, x);
-    const int top = std::max(0, y);
-    const int right = std::min(base.width, x + source.width);
-    const int bottom = std::min(base.height, y + source.height);
+               const Mask* clip, const ClipRect* rect) {
+    int left = std::max(0, x);
+    int top = std::max(0, y);
+    int right = std::min(base.width, x + source.width);
+    int bottom = std::min(base.height, y + source.height);
+    if (rect != nullptr && rect->active) {
+        left = std::max(left, rect->x0);
+        top = std::max(top, rect->y0);
+        right = std::min(right, rect->x1);
+        bottom = std::min(bottom, rect->y1);
+    }
     if (right <= left || bottom <= top) return;
 
     parallelRows(bottom - top, [&](int rowBegin, int rowEnd) {
@@ -345,25 +351,31 @@ void composite(Image& base, const Image& source, int x, int y, int srcFactor, in
 // 双线性采样（clamp-to-edge），再按 tint 着色、按 770/771 与帧缓冲混合，只在写入时
 // 量化一次。不做整数尺寸/整数落位的量化——这正是与引擎的差异来源。
 void drawSpriteFused(Image& base, const Image& frame, double left, double top, double width,
-                     double height, int r, int g, int b, double opacity) {
+                     double height, int r, int g, int b, double opacity, const ClipRect* rect) {
     drawSpriteFusedRect(base, frame, 0.0, 0.0, static_cast<double>(frame.width),
                         static_cast<double>(frame.height), left, top, width, height, r, g, b,
-                        opacity);
+                        opacity, rect);
 }
 
 void drawSpriteFusedRect(Image& base, const Image& frame, double srcX, double srcY, double srcW,
                          double srcH, double left, double top, double width, double height,
-                         int r, int g, int b, double opacity) {
+                         int r, int g, int b, double opacity, const ClipRect* rect) {
     if (base.empty() || frame.empty() || width <= 0.0 || height <= 0.0 || srcW <= 0.0
         || srcH <= 0.0) {
         return;
     }
     const float factors[4] = {static_cast<float>(r / 255.0), static_cast<float>(g / 255.0),
                               static_cast<float>(b / 255.0), static_cast<float>(opacity / 255.0)};
-    const int yBegin = std::max(0, static_cast<int>(std::floor(top)));
-    const int yEnd = std::min(base.height, static_cast<int>(std::ceil(top + height)));
-    const int xBegin = std::max(0, static_cast<int>(std::floor(left)));
-    const int xEnd = std::min(base.width, static_cast<int>(std::ceil(left + width)));
+    int yBegin = std::max(0, static_cast<int>(std::floor(top)));
+    int yEnd = std::min(base.height, static_cast<int>(std::ceil(top + height)));
+    int xBegin = std::max(0, static_cast<int>(std::floor(left)));
+    int xEnd = std::min(base.width, static_cast<int>(std::ceil(left + width)));
+    if (rect != nullptr && rect->active) {
+        yBegin = std::max(yBegin, rect->y0);
+        yEnd = std::min(yEnd, rect->y1);
+        xBegin = std::max(xBegin, rect->x0);
+        xEnd = std::min(xEnd, rect->x1);
+    }
     parallelRows(yEnd - yBegin, [&](int rowBegin, int rowEnd) {
         for (int by = yBegin + rowBegin; by < yBegin + rowEnd; by++) {
             const double v = (by + 0.5 - top) / height;

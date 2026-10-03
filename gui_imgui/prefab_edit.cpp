@@ -198,6 +198,7 @@ std::string EditDocument::addComponent(int nodeId, const std::string& type, int*
     }
     doc.arr = std::move(next);
     if (addedId) *addedId = int(doc.arr.size()) - 1;
+    dirtyAll = true;
     updateDirty();
     return "";
 }
@@ -397,6 +398,7 @@ ComponentPasteResult EditDocument::pasteComponents(int nodeId, const std::vector
     if (next != doc.arr) {
         doc.arr = std::move(next);
         removedObjects.insert(result.removedObjects.begin(), result.removedObjects.end());
+        dirtyAll = true;
         updateDirty();
     }
     return result;
@@ -445,6 +447,7 @@ ComponentRemoval EditDocument::removeComponent(int nodeId, int componentId) {
     if (!validateNodeGraph(next, error)) { result.error = error; return result; }
     doc.arr = std::move(next);
     removedObjects.insert(result.removedObjects.begin(), result.removedObjects.end());
+    dirtyAll = true;
     updateDirty();
     return result;
 }
@@ -580,6 +583,16 @@ void EditDocument::updateDirty() {
     refreshObjectTokens();
     ++revision;
 }
+void EditDocument::markDirtyId(int id) {
+    if (dirtyAll) return;
+    if (!validObject(id)) { dirtyAll = true; return; }
+    if (isNode(doc.arr[id])) { dirtyNodeIds.insert(id); return; }
+    // 组件对象：折算到持有它的节点；值对象（如 cc.LuaVariable）等无法直接定位的
+    // 一律退回整图重绘，宁可多画也不漏画。
+    const int owner = nodeOfComponent(doc.arr, id);
+    if (owner >= 0) { dirtyNodeIds.insert(owner); return; }
+    dirtyAll = true;
+}
 bool EditDocument::validObject(int id) const { return id >= 0 && id < int(doc.arr.size()) && doc.arr[id].is_object(); }
 std::string EditDocument::load(const fs::path& p) {
     PrefabDoc next;
@@ -591,6 +604,7 @@ std::string EditDocument::load(const fs::path& p) {
     if (verify.is_discarded() || verify != next.arr) return "读取过程中 prefab 被修改，请重试";
     doc = std::move(next); saved = doc.arr; sourceBytes = std::move(bytes); modified = false;
     activeChanges.clear(); removedObjects.clear(); refreshObjectTokens(true); ++revision;
+    dirtyAll = true;
     return "";
 }
 std::string EditDocument::save() {
@@ -605,6 +619,7 @@ std::string EditDocument::save() {
 }
 void EditDocument::discard() {
     doc.arr = saved; modified = false; activeChanges.clear(); removedObjects.clear(); refreshObjectTokens(true); ++revision;
+    dirtyAll = true;
 }
 ordered_json EditDocument::value(int id, const std::string& pointer) const {
     if (!validObject(id)) return nullptr;
@@ -698,6 +713,7 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         if (id < int(saved.size()) && !saved[id].contains(k) && v == p.fallback) o.erase(k);
         if (id < int(saved.size()) && p.name == "font" && v.is_null() && !saved[id].contains("_isSystemFontUsed")) o.erase("_isSystemFontUsed");
     }
+    markDirtyId(id);
     updateDirty();
     return "";
 }
@@ -772,7 +788,7 @@ std::string EditDocument::setWidgetOffset(int id, const std::string& name, const
     };
     assign(offsetProperty, value);
     assign(unitProperty, absolute);
-    if (next != doc.arr[id]) { doc.arr[id] = std::move(next); updateDirty(); }
+    if (next != doc.arr[id]) { doc.arr[id] = std::move(next); markDirtyId(id); updateDirty(); }
     return "";
 }
 std::string EditDocument::resizeArray(int id, const std::string& pointer, int removeIndex, const std::string& type) {
@@ -797,6 +813,8 @@ std::string EditDocument::resizeArray(int id, const std::string& pointer, int re
     else if (type == "Number" || type == "cc.Float" || type == "cc.Integer" || (type.empty() && !a.empty() && a[0].is_number())) a.push_back(0);
     else if (type == "Boolean" || (type.empty() && !a.empty() && a[0].is_boolean())) a.push_back(false);
     else a.push_back(nullptr);
+    // 数组增删会改变对象数量（可能新增值对象），无法安全地折算成单节点脏区，整图重绘。
+    dirtyAll = true;
     return set(id, pointer, a);
 }
 std::shared_ptr<const ordered_json> EditDocument::snapshot() const { return std::make_shared<const ordered_json>(doc.arr); }

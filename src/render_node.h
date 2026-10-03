@@ -7,6 +7,7 @@
 // 调用方若请求这些能力会收到明确报错，不做静默近似。
 #include "asset_index.h"
 #include "diagnostics.h"
+#include "raster_image.h"
 #include "text_raster.h"
 #include "prefab_tree.h"
 #include "sprite_frame.h"
@@ -54,11 +55,25 @@ struct RenderOptions {
     bool probeSelfImageOnly = false;       // 只图片层
     bool probeSelfTextOnly = false;        // 只文字层
     bool probeTransparentStroke = false;   // 文字层采集时描边像素透明（取"纯填充"边界）
+
+    // 增量重绘：active 时只写入该输出像素矩形内的像素，矩形外保持 out 的原值。
+    // active=false（默认）为整幅渲染，行为与历史完全一致。
+    ClipRect clip;
+    // 增量重绘：true 且 out 已是目标尺寸时保留 out 的既有内容，只重置 clip 覆盖的区域；
+    // false（默认）时整幅重建帧缓冲。
+    bool reuseTarget = false;
 };
 
 // 在 img 上求 alpha 达阈值的像素边界；全部低于阈值返回 false（完全透明）。
 // 返回的坐标是闭区间 [x0,x1]×[y0,y1]。
 bool alphaBounds(const Image& img, int threshold, int& x0, int& y0, int& x1, int& y1);
+
+// 节点在输出像素空间的**保守**包围盒，闭区间 [x0,x1]×[y0,y1]（可能是退化/负坐标）。
+// 以节点自身的轴对齐包围盒（absLeft/absBottom/absWidth/absHeight，已含旋转）经视口换算为
+// 基准，再把文本画布相对节点尺寸的溢出、描边与阴影外扩一并计入，恒为"真实绘制范围的上界"。
+// 供增量重绘计算脏区：宁可偏大也不能偏小。不包含子节点。
+void nodeScreenBounds(const Node& node, const Viewport& viewport, int& x0, int& y0, int& x1,
+                      int& y1);
 
 struct RenderStats {
     int drawnNodes = 0;

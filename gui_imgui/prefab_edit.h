@@ -75,6 +75,10 @@ public:
     uint64_t revision = 0;
     std::set<int> activeChanges;
     std::set<int> removedObjects;
+    // 增量预览：记录自上次渲染后内容/几何可能变化的节点 id（== Node::idx）。
+    // dirtyAll 表示无法定位到具体节点（结构改动、整体重载等），必须整图重绘。
+    std::set<int> dirtyNodeIds;
+    bool dirtyAll = true;
 
     std::string load(const fs::path& path);
     std::string save();
@@ -96,10 +100,17 @@ public:
     ComponentRemoval inspectRemoveComponent(int nodeId, int componentId) const;
     ComponentRemoval removeComponent(int nodeId, int componentId);
     std::shared_ptr<const ordered_json> snapshot() const;
+    // 增量预览的脏标记接口：渲染成功后调用 clearDirty()；外部（如可见性切换）可用
+    // markDirtyNode / markDirtyAll 声明本次变更的范围。
+    void clearDirty() { dirtyNodeIds.clear(); dirtyAll = false; }
+    void markDirtyNode(int nodeId) { if (nodeId >= 0) dirtyNodeIds.insert(nodeId); }
+    void markDirtyAll() { dirtyAll = true; }
 private:
     std::vector<uint64_t> objectTokens_;
     void refreshObjectTokens(bool reset = false);
     void updateDirty();
+    // 把「被修改对象 id」折算成拥有它的节点 id 记入 dirtyNodeIds；无法定位则置 dirtyAll。
+    void markDirtyId(int id);
 };
 
 } // namespace inspector

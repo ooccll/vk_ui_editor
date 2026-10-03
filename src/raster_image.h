@@ -44,6 +44,13 @@ struct Mask {
     }
 };
 
+// 输出像素坐标的矩形裁剪区，[x0,x1) × [y0,y1)，x1/y1 为开区间。
+// active=false 表示不做裁剪（等价于整幅），此时各落像素原语的行为与未引入本类型前完全一致。
+struct ClipRect {
+    bool active = false;
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+};
+
 // 解码 PNG（stb_image），统一转 RGBA8888；失败返回 false
 bool decodePng(const std::string& path, Image& out, std::string& err);
 
@@ -90,8 +97,9 @@ bool transformSurface(const Image& image, const TransformNode& node, const Viewp
                       double localSizeH, bool halfGridSprite, Image& out, int& outX, int& outY);
 
 // raster_ops.composite：RenderTexture 的 RGB 混合 + 独立 source-over alpha
+// rect 非空且 active 时，只写入该矩形内的像素（矩形外保持原值）。
 void composite(Image& base, const Image& source, int x, int y, int srcFactor = 770,
-               int dstFactor = 771, const Mask* clip = nullptr);
+               int dstFactor = 771, const Mask* clip = nullptr, const ClipRect* rect = nullptr);
 
 // 对应 PIL.Image.resize(size, Resampling.BILINEAR)：逐通道独立缩放
 // （raster_ops.resize_texture 先 split 再逐 band resize 再 merge），
@@ -111,13 +119,14 @@ Image resizeBilinearRgba(const Image& src, int outWidth, int outHeight);
 // frame 为准备好的帧像素；left/top/width/height 为屏幕空间的**非整数四边形**。
 // 目标像素中心映射回纹理后双线性采样（clamp-to-edge），因此不引入整数尺寸/落位的量化。
 void drawSpriteFused(Image& base, const Image& frame, double left, double top, double width,
-                     double height, int r, int g, int b, double opacity);
+                     double height, int r, int g, int b, double opacity,
+                     const ClipRect* rect = nullptr);
 
 // 同上，但只取帧内的一个**源矩形**（九宫格的单个 patch）。uv 映射到 [srcX, srcX+srcW]，
 // 采样时按整张帧做 clamp-to-edge（与 GPU 采样整张贴图一致，不裁到子矩形）。
 void drawSpriteFusedRect(Image& base, const Image& frame, double srcX, double srcY, double srcW,
                          double srcH, double dstX, double dstY, double dstW, double dstH,
-                         int r, int g, int b, double opacity);
+                         int r, int g, int b, double opacity, const ClipRect* rect = nullptr);
 
 // 引擎口径：GPU 双线性采样（clamp-to-edge、非预乘、逐通道 4 texel 加权）。
 // 目标像素中心 (i+0.5, j+0.5) 映射回源纹理，取周围 4 个 texel 加权；缩小不做

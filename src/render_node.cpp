@@ -126,26 +126,38 @@ void setPixel(Image& img, int x, int y, int r, int g, int b, int a) {
 }
 
 // renderer._blend_rect：半透明实心矩形（[x1,x2)×[y1,y2)）
-void blendSolidRect(Image& img, int x1, int y1, int x2, int y2, int r, int g, int b, int a) {
-    const int left = std::max(0, x1);
-    const int top = std::max(0, y1);
-    const int right = std::min(img.width, x2);
-    const int bottom = std::min(img.height, y2);
+void blendSolidRect(Image& img, int x1, int y1, int x2, int y2, int r, int g, int b, int a,
+                    const ClipRect* rect = nullptr) {
+    int left = std::max(0, x1);
+    int top = std::max(0, y1);
+    int right = std::min(img.width, x2);
+    int bottom = std::min(img.height, y2);
+    if (rect != nullptr && rect->active) {
+        left = std::max(left, rect->x0);
+        top = std::max(top, rect->y0);
+        right = std::min(right, rect->x1);
+        bottom = std::min(bottom, rect->y1);
+    }
     for (int y = top; y < bottom; y++) {
         for (int x = left; x < right; x++) blendPixelOver(img, x, y, r, g, b, a);
     }
 }
 
 // PIL ImageDraw.rectangle([x0,y0,x1,y1], outline=...) 的 1px 边框（覆盖写）
-void drawRectOutline(Image& img, int x0, int y0, int x1, int y1, int r, int g, int b, int a) {
+void drawRectOutline(Image& img, int x0, int y0, int x1, int y1, int r, int g, int b, int a,
+                     const ClipRect* rect = nullptr) {
     if (x1 < x0 || y1 < y0) return;
+    auto inClip = [&](int x, int y) {
+        return rect == nullptr || !rect->active ||
+               (x >= rect->x0 && x < rect->x1 && y >= rect->y0 && y < rect->y1);
+    };
     for (int x = x0; x <= x1; x++) {
-        setPixel(img, x, y0, r, g, b, a);
-        setPixel(img, x, y1, r, g, b, a);
+        if (inClip(x, y0)) setPixel(img, x, y0, r, g, b, a);
+        if (y1 != y0 && inClip(x, y1)) setPixel(img, x, y1, r, g, b, a);
     }
     for (int y = y0 + 1; y < y1; y++) {
-        setPixel(img, x0, y, r, g, b, a);
-        setPixel(img, x1, y, r, g, b, a);
+        if (inClip(x0, y)) setPixel(img, x0, y, r, g, b, a);
+        if (x1 != x0 && inClip(x1, y)) setPixel(img, x1, y, r, g, b, a);
     }
 }
 
@@ -300,6 +312,8 @@ struct RenderContext {
     RenderStats* stats = nullptr;
     std::unique_ptr<ITextRaster> raster;
     Node* currentNode = nullptr;   // 当前遍历节点（诊断归属用，随递归保存/恢复）
+    // 输出像素矩形裁剪（增量重绘用）。active=false 时全幅渲染，行为与历史一致。
+    ClipRect clip;
 
     // atlas_reader.render_sprite_frame 的调用口径（settings 来自组件数据 + 渲染层注入）
     bool resolveSprite(const std::string& uuid, int targetW, int targetH,
@@ -454,7 +468,8 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                         }
                         {
                             ProfAccum _accum(g_spriteCompositeNs);
-                            composite(img, sampled, pasteX, pasteY, srcFactor, dstFactor, clip);
+                            composite(img, sampled, pasteX, pasteY, srcFactor, dstFactor, clip,
+                                      &context.clip);
                         }
                     }
                 } else {
@@ -512,7 +527,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                                 ProfAccum _accum(g_spriteCompositeNs);
                                 drawSpriteFused(img, frame, quadLeft, quadTop, quadW, quadH,
                                                 node.colorR, node.colorG, node.colorB,
-                                                effectiveOpacity);
+                                                effectiveOpacity, &context.clip);
                             }
                             fusedDone = true;
                         }
@@ -545,13 +560,13 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                                 anchorScreenX - placed.width / 2.0));
                             const int pasteY = static_cast<int>(std::nearbyint(
                                 anchorScreenY - placed.height / 2.0));
-                            composite(img, placed, pasteX, pasteY, srcFactor, dstFactor, clip);
+                            composite(img, placed, pasteX, pasteY, srcFactor, dstFactor, clip, &context.clip);
                         } else {
                             const int pasteX =
                                 static_cast<int>(std::nearbyint(anchorScreenX - anchorPxX));
                             const int pasteY =
                                 static_cast<int>(std::nearbyint(anchorScreenY - anchorPxY));
-                            composite(img, spriteImg, pasteX, pasteY, srcFactor, dstFactor, clip);
+                            composite(img, spriteImg, pasteX, pasteY, srcFactor, dstFactor, clip, &context.clip);
                         }
                     }   // if (!fusedDone)
                 }
@@ -611,7 +626,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                                  layout->top, /*hasLocalSize=*/false, 0.0, 0.0,
                                  /*halfGridSprite=*/false, placed, px, py)) {
                 composite(img, placed, px, py, intField(data, "_srcBlendFactor", 770),
-                          intField(data, "_dstBlendFactor", 771), clip);
+                          intField(data, "_dstBlendFactor", 771), clip, &context.clip);
             }
         } else if (!paintError.empty()) {
             err = "Label 纹理绘制失败（" + node.name + "）: " + paintError;
@@ -787,7 +802,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                     composite(img, shadowLayer,
                               boxLeft + static_cast<int>(std::nearbyint(offsetX * viewport.scale)),
                               boxTop - static_cast<int>(std::nearbyint(offsetY * viewport.scale)),
-                              770, 771, textClip);
+                              770, 771, textClip, &context.clip);
                 }
             }
         }
@@ -799,7 +814,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
         int bl = 0, bt = 0, br = 0, bb = 0;
         if (getBBox(*layer, bl, bt, br, bb)) {
             const Image cropped = cropImage(*layer, bl, bt, br, bb);
-            composite(img, cropped, bl, bt, srcFactor, dstFactor, textClip);
+            composite(img, cropped, bl, bt, srcFactor, dstFactor, textClip, &context.clip);
         }
     }
 
@@ -819,11 +834,12 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                 int sx = 0, sy = 0, sw = 0, sh = 0;
                 toScreen(*dc.node, viewport, sx, sy, sw, sh);
                 if (context.options.dynamicOverlay) {
-                    blendSolidRect(img, sx, sy, sx + sw, sy + sh, fillR, fillG, fillB, fillA);
+                    blendSolidRect(img, sx, sy, sx + sw, sy + sh, fillR, fillG, fillB, fillA, &context.clip);
                 }
                 if (!renderNode(context, *dc.node, img, nullptr, effectiveOpacity, err)) return false;
                 if (context.options.dynamicOverlay && sw > 0 && sh > 0) {
-                    drawRectOutline(img, sx, sy, sx + sw - 1, sy + sh - 1, fillR, fillG, fillB, borderA);
+                    drawRectOutline(img, sx, sy, sx + sw - 1, sy + sh - 1, fillR, fillG, fillB, borderA,
+                                    &context.clip);
                 }
             }
         }
@@ -934,8 +950,29 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
     // cocos_canvas=True 的视口：img 尺寸 × scale，零偏移
     const int imageW = static_cast<int>(options.canvasWidth * options.scale);
     const int imageH = static_cast<int>(options.canvasHeight * options.scale);
-    out = options.showBackground ? Image(imageW, imageH, 30, 30, 35, 255)
-                                 : Image(imageW, imageH, 0, 0, 0, 0);
+    const uint8_t bgR = options.showBackground ? 30 : 0;
+    const uint8_t bgG = options.showBackground ? 30 : 0;
+    const uint8_t bgB = options.showBackground ? 35 : 0;
+    const uint8_t bgA = options.showBackground ? 255 : 0;
+    const bool reuse = options.reuseTarget && options.clip.active && !out.empty() &&
+                       out.width == imageW && out.height == imageH;
+    if (reuse) {
+        // 增量重绘：保留上一帧整图，只把裁剪区重置为背景，随后按裁剪区重放整棵渲染树。
+        // 矩形外像素依赖的节点都不会写入该区之外，故原值即正确结果。
+        const ClipRect& r = options.clip;
+        const int y0 = std::max(0, r.y0), y1 = std::min(imageH, r.y1);
+        const int x0 = std::max(0, r.x0), x1 = std::min(imageW, r.x1);
+        for (int y = y0; y < y1; y++) {
+            uint8_t* row = out.at(x0, y);
+            for (int x = x0; x < x1; x++) {
+                row[0] = bgR; row[1] = bgG; row[2] = bgB; row[3] = bgA;
+                row += 4;
+            }
+        }
+    } else {
+        out = options.showBackground ? Image(imageW, imageH, 30, 30, 35, 255)
+                                     : Image(imageW, imageH, 0, 0, 0, 0);
+    }
 
     if (options.sprites) {
         // 先把本次要用的贴图并行解码好：单张 PNG 的解码是串行的，逐张按需解码时
@@ -951,6 +988,7 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
     context.raster = createTextRaster(options.textRasterBackend, err);
     if (context.raster == nullptr) return false;
     context.stats = &stats;
+    context.clip = options.clip;
     context.viewport.imgW = imageW;
     context.viewport.imgH = imageH;
     context.viewport.scale = options.scale;
@@ -985,6 +1023,36 @@ bool alphaBounds(const Image& img, int threshold, int& x0, int& y0, int& x1, int
     return true;
 }
 
+void nodeScreenBounds(const Node& node, const Viewport& viewport, int& x0, int& y0, int& x1,
+                      int& y1) {
+    int sx = 0, sy = 0, sw = 0, sh = 0;
+    toScreen(node, viewport, sx, sy, sw, sh);
+    double left = sx, top = sy, right = sx + sw, bottom = sy + sh;
+    // 文本画布（含 padding/描边）可能比节点尺寸大；按两侧对称外扩，保证覆盖真实绘制范围。
+    double excessW = 0.0, excessH = 0.0;
+    if (node.hasLabelLayout && node.labelLayout) {
+        const LabelLayout& l = *node.labelLayout;
+        excessW = std::max(0.0, l.canvasWidth - node.width) + l.outlineWidth * 2.0;
+        excessH = std::max(0.0, l.canvasHeight - node.height) + l.outlineWidth * 2.0;
+        if (l.hasShadow) {
+            const double pad = std::ceil(std::max(0.0, l.shadow.blur) * 3.0) + 1.0;
+            excessW += std::fabs(l.shadow.dx) + pad * 2.0;
+            excessH += std::fabs(l.shadow.dy) + pad * 2.0;
+        }
+    }
+    if (node.richLayout) {
+        excessW = std::max(excessW, std::max(0.0, node.richLayout->width - node.width));
+        excessH = std::max(excessH, std::max(0.0, node.richLayout->height - node.height));
+    }
+    const double growX = std::ceil(excessW * std::fabs(node.worldScaleX) * viewport.scale);
+    const double growY = std::ceil(excessH * std::fabs(node.worldScaleY) * viewport.scale);
+    // 再留 2px 兜住旋转/落位的整数取整误差（旋转已由 absWidth/absHeight 的 AABB 覆盖）。
+    x0 = static_cast<int>(std::floor(left - growX - 2.0));
+    y0 = static_cast<int>(std::floor(top - growY - 2.0));
+    x1 = static_cast<int>(std::ceil(right + growX + 2.0));
+    y1 = static_cast<int>(std::ceil(bottom + growY + 2.0));
+}
+
 bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
                      const RenderOptions& options, Image& out, std::string& err) {
     RenderOptions probe = options;
@@ -1011,6 +1079,7 @@ bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
     context.raster = createTextRaster(probe.textRasterBackend, err);
     if (context.raster == nullptr) return false;
     context.stats = nullptr;
+    context.clip = ClipRect{};   // 层采集是独立大画布视口，不参与增量裁剪
     context.viewport.imgW = layerW;
     context.viewport.imgH = layerH;
     context.viewport.scale = scale;
