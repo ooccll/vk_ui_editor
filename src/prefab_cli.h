@@ -48,6 +48,8 @@ struct PrefabDoc {
     ordered_json arr;          // JSON 数组，下标即 __id__
     bool crlf = false;         // 原文件换行风格
     std::string load(const fs::path& p);   // 成功返回 ""
+    // 从已读入的字节解析（供调用方一次性读取、避免二次读盘与二次解析）；成功返回 ""
+    std::string loadBytes(const std::string& raw, const fs::path& p);
     std::string serialize() const;
     std::string save();                    // 成功返回 ""
 };

@@ -108,11 +108,20 @@ std::string hex16(uint64_t v) {
 
 // 索引实际消费的文件类型：.meta 本身，以及 .meta 指向的兄弟资源（存在性参与判定）。
 // .prefab 不在其中，所以编辑 prefab 不会误判缓存失效。
-bool sourceEverIncluded(const std::string& lowerName) {
+// 后缀按大小写不敏感就地比较，免去逐文件 toLower/子串分配（签名扫描的热路径）。
+bool sourceEverIncluded(const std::string& name) {
     static const char* kSuffixes[] = {".meta", ".png", ".plist", ".ttf", ".ttc", ".otf", ".fnt"};
     for (const char* s : kSuffixes) {
         const size_t n = std::strlen(s);
-        if (lowerName.size() >= n && lowerName.compare(lowerName.size() - n, n, s) == 0) return true;
+        if (name.size() < n) continue;
+        const size_t off = name.size() - n;
+        bool match = true;
+        for (size_t i = 0; i < n; i++) {
+            char a = name[off + i];
+            if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+            if (a != s[i]) { match = false; break; }
+        }
+        if (match) return true;
     }
     return false;
 }
@@ -136,7 +145,8 @@ uint64_t computeAssetSourceSignature(const ProjectPaths& paths) {
              it.increment(ec)) {
             if (ec) break;
             if (!it->is_regular_file(ec)) continue;
-            if (!sourceEverIncluded(toLower(it->path().filename().u8string()))) continue;
+            const std::string name = it->path().filename().u8string();
+            if (!sourceEverIncluded(name)) continue;
             std::error_code fsec;
             const uint64_t size = it->file_size(fsec);
             const uint64_t mtime = static_cast<uint64_t>(

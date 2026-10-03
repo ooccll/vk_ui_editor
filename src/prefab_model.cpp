@@ -11,6 +11,10 @@
 std::string PrefabDoc::load(const fs::path& p) {
     std::string raw, err;
     if (!readFileBin(p, raw, err)) return err;
+    return loadBytes(raw, p);
+}
+
+std::string PrefabDoc::loadBytes(const std::string& raw, const fs::path& p) {
     try {
         arr = ordered_json::parse(raw);
     } catch (const std::exception& e) {

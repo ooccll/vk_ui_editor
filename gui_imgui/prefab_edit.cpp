@@ -595,13 +595,13 @@ void EditDocument::markDirtyId(int id) {
 }
 bool EditDocument::validObject(int id) const { return id >= 0 && id < int(doc.arr.size()) && doc.arr[id].is_object(); }
 std::string EditDocument::load(const fs::path& p) {
+    // 一次读盘、一次解析：直接以读到的字节作为 sourceBytes（save 的「外部改动」基准），
+    // 因此 doc 与该基准必然一致，无需再读一次并逐字段比对校验。
     PrefabDoc next;
-    const auto error = next.load(p);
-    if (!error.empty()) return error;
     std::string bytes, err;
     if (!readFileBin(p, bytes, err)) return err;
-    const auto verify = ordered_json::parse(bytes, nullptr, false);
-    if (verify.is_discarded() || verify != next.arr) return "读取过程中 prefab 被修改，请重试";
+    const auto error = next.loadBytes(bytes, p);
+    if (!error.empty()) return error;
     doc = std::move(next); saved = doc.arr; sourceBytes = std::move(bytes); modified = false;
     activeChanges.clear(); removedObjects.clear(); refreshObjectTokens(true); ++revision;
     dirtyAll = true;
