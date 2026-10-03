@@ -316,6 +316,8 @@ struct AppState {
     // 辅助线属于分页视图状态，新建分页时从空状态开始。
     bool showRuler = true;
     bool guidesVisible = true;
+    // 显示选中节点与悬停节点之间的控件/视觉测距（菜单「查看 → 显示间距」，快捷键 Alt+H）
+    bool showSpacing = true;
     std::vector<float> horizontalGuides;
     std::vector<float> verticalGuides;
     int guideDragAxis = 0;              // 1=水平线，2=垂直线
@@ -343,8 +345,20 @@ struct AppState {
     std::vector<int> selPath;           // 选中节点路径（树/画布同步）
     std::vector<int> hoverCands;        // 当前悬停点候选（自上而下排序）
     int hoverIdx = 0;
+    // 本帧节点树悬停的节点路径（由 drawNodePanel 填充，每帧重建）。与画布悬停互斥：
+    // 鼠标在节点树上时画布悬停已被清空，测距叠加据此选择数据源。
+    std::vector<int> treeHoverPath;
     // 节点自身精灵/文字非透明像素边界（文档坐标）；没有记录时回退到控件 bounds。
+    // **按需填充的缓存**：探测一个节点要跑一次全画布渲染（见 collectNodeVisualBounds），
+    // 而每帧只消费选中/悬停这两个节点，故打开 prefab 时不再全量预计算，改由
+    // lookupVisualBounds 在真正要用时探测并缓存（含探测失败的空结果，避免反复重试）。
     std::map<int, MeasureBounds> visualBounds;
+    // 惰性探测所需的常驻上下文：它们必须比单次 renderPrefab 活得久，否则缓存里的
+    // 结果无法在后续帧复用。previewTree 是 move-only 的解析树（Node 在堆上，
+    // 树移动后 Node* 地址不变），byIdx 直接给出 idx → Node*。
+    std::unique_ptr<pr::PrefabTree> previewTree;
+    std::shared_ptr<const pr::AssetIndex> visualProbeIndex;  // 保证 AtlasCache 的 index_ 引用有效
+    std::unique_ptr<pr::AtlasCache> visualProbeAtlas;        // 常驻图集缓存：跨次渲染复用已解码贴图
     // 按节点隐藏 / 强制显示（对应原版的 _hidden_preview_nodes / _forced_visible_preview_nodes）
     std::set<int> hiddenNodes;          // 键 = Node::idx
     std::set<int> forcedVisibleNodes;
@@ -1621,23 +1635,38 @@ bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index, pr::At
     return measureBoundsValid(out);
 }
 
-void collectVisualBoundsRecursive(pr::Node* node, const pr::AssetIndex& index,
-                                  pr::AtlasCache& atlas, bool renderSprites, bool renderText,
-                                  std::map<int, MeasureBounds>& out) {
-    if (node == nullptr) return;
-    MeasureBounds bounds;
-    if (collectNodeVisualBounds(*node, index, atlas, renderSprites, renderText, bounds)) {
-        out[node->idx] = bounds;
+// 测距数据源：按需探测某节点的视觉边界。缓存命中（含探测失败的空结果）直接返回，
+// 否则用常驻的探测上下文算一次再存入缓存。返回 nullptr 表示该节点没有可用的视觉边界，
+// 调用方应回退到控件 bounds。每帧只会有选中/悬停这两个节点落到这里。
+const MeasureBounds* lookupVisualBounds(AppState& st, int idx) {
+    if (idx < 0) return nullptr;
+    auto it = st.visualBounds.find(idx);
+    if (it == st.visualBounds.end()) {
+        MeasureBounds bounds;
+        bool ok = false;
+        pr::Node* node = nullptr;
+        if (st.previewTree) {
+            const auto nit = st.previewTree->byIdx.find(idx);
+            if (nit != st.previewTree->byIdx.end()) node = nit->second;
+        }
+        if (node != nullptr && st.visualProbeIndex && st.visualProbeAtlas) {
+            ok = collectNodeVisualBounds(*node, *st.visualProbeIndex,
+                                         *st.visualProbeAtlas, st.sprites, !st.noText, bounds);
+        }
+        it = st.visualBounds.emplace(idx, bounds).first;
+        if (!ok) return nullptr;   // 失败也留在缓存里，避免每帧重复探测
     }
-    for (pr::Node* child : node->children) {
-        collectVisualBoundsRecursive(child, index, atlas, renderSprites, renderText, out);
-    }
+    return measureBoundsValid(it->second) ? &it->second : nullptr;
 }
 
 bool renderPrefab(AppState& st, const std::string& abs) {
     if (abs.empty()) return false;
     const ULONGLONG t0 = GetTickCount64();
-    pr::PrefabTree tree;
+    // 预览树常驻 AppState：测距的视觉边界按需探测，缓存要能跨帧复用，而探测需要
+    // Node*（经 tree.byIdx 取），故树不能随本函数返回而销毁。每次渲染重建一棵新树。
+    st.previewTree = std::make_unique<pr::PrefabTree>();
+    st.visualBounds.clear();   // 树重建 → 旧的像素边界全部失效
+    pr::PrefabTree& tree = *st.previewTree;
     std::string err;
     const bool sameDocument = samePrefabPath(abs, st.currentAbs) && st.editDocument->doc.arr.is_array();
     auto next = sameDocument ? st.editDocument : acquireDocument(abs, err);
@@ -1698,7 +1727,13 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     const std::shared_ptr<const pr::AssetIndex> indexRef = pr::AssetIndex::forPrefab(abs);
     const pr::AssetIndex& index = *indexRef;
     warmFontNamesInBackground(indexRef);   // 索引就绪即开始后台补全字体名（每个工程一次）
-    pr::AtlasCache atlas(index);
+    // 图集缓存常驻：既让测距的惰性探测能在后续帧复用已解码贴图，也让改属性后的重渲染
+    // 不必重新解码全部贴图。AtlasCache 持有 index 的引用，故索引变化时必须重建。
+    if (st.visualProbeIndex.get() != indexRef.get() || !st.visualProbeAtlas) {
+        st.visualProbeIndex = indexRef;
+        st.visualProbeAtlas = std::make_unique<pr::AtlasCache>(index);
+    }
+    pr::AtlasCache& atlas = *st.visualProbeAtlas;
     pr::RenderOptions ro;
     ro.canvasWidth = 1600;
     ro.canvasHeight = 900;
@@ -1731,12 +1766,9 @@ bool renderPrefab(AppState& st, const std::string& abs) {
         // 传真实 index：骨架才会带 sprite/text 字段（线框填充与节点名的判定需要）
         st.skeleton = pr::collectSliceSkeleton(tree.root, 900.0, &index);
     }
-    {
-        pr::ProfScope _p("gui.collectVisualBounds");
-        st.visualBounds.clear();
-        collectVisualBoundsRecursive(tree.root, index, atlas, st.sprites, !st.noText,
-                                      st.visualBounds);
-    }
+    // 视觉边界不再在打开时全量预计算：每个带精灵/文字的节点都要跑一次全画布渲染
+    // （3200x1800 帧缓冲 + 全图像素扫描），上千节点的面板会因此卡住数秒到数十秒。
+    // 改为由 lookupVisualBounds 在真正要显示测距时按需探测并缓存（见 AppState::visualBounds）。
     st.lastImage = image;
     st.hits.clear();
     {
@@ -2739,6 +2771,12 @@ void handleShortcuts(AppState& st) {
         nudgeUiScale(0);
         reportUiScale(st);
     }
+    // 显示间距开关：Alt+H。放在「输入框获得焦点就让位」之前——Alt 组合不产生文字，
+    // 而日志框（只读多行输入框）获得焦点时也会 WantTextInput，若放到之后这个快捷键会时灵时不灵。
+    if (io.KeyAlt && !io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_H, false)) {
+        st.showSpacing = !st.showSpacing;
+        saveGuiState(st);
+    }
     if (io.WantTextInput) return;   // 正在输入框里打字时不抢按键
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_H, false)) {
         st.guidesVisible = !st.guidesVisible;
@@ -3009,7 +3047,7 @@ void addDashedRect(ImDrawList* dl, const ImVec2& a, const ImVec2& b, ImU32 col, 
     }
 }
 
-bool measurementTargetSelected(const AppState& st, MeasureTarget& out) {
+bool measurementTargetSelected(AppState& st, MeasureTarget& out) {
     if (st.selDyn >= 0) {
         for (const DynGeom& g : st.dynGeom) {
             if (g.rowIndex != st.selDyn || g.r <= g.l || g.b <= g.t) continue;
@@ -3026,15 +3064,14 @@ bool measurementTargetSelected(const AppState& st, MeasureTarget& out) {
     out.control = {h.l, h.t, h.r, h.b};
     out.id = h.itemIndex;
     out.name = h.name;
-    const auto it = st.visualBounds.find(h.itemIndex);
-    if (it != st.visualBounds.end() && measureBoundsValid(it->second)) {
-        out.visual = it->second;
+    if (const MeasureBounds* vb = lookupVisualBounds(st, h.itemIndex)) {
+        out.visual = *vb;
         out.hasVisual = true;
     }
     return measureBoundsValid(out.control);
 }
 
-bool measurementTargetHovered(const AppState& st, MeasureTarget& out) {
+bool measurementTargetHovered(AppState& st, MeasureTarget& out) {
     if (!st.dynHoverCands.empty()) {
         const int gi = st.dynHoverCands[st.dynHoverIdx % static_cast<int>(st.dynHoverCands.size())];
         if (gi >= 0 && gi < static_cast<int>(st.dynGeom.size())) {
@@ -3056,9 +3093,8 @@ bool measurementTargetHovered(const AppState& st, MeasureTarget& out) {
     out.control = {h.l, h.t, h.r, h.b};
     out.id = h.itemIndex;
     out.name = h.name;
-    const auto it = st.visualBounds.find(h.itemIndex);
-    if (it != st.visualBounds.end() && measureBoundsValid(it->second)) {
-        out.visual = it->second;
+    if (const MeasureBounds* vb = lookupVisualBounds(st, h.itemIndex)) {
+        out.visual = *vb;
         out.hasVisual = true;
     }
     return measureBoundsValid(out.control);
@@ -3066,6 +3102,49 @@ bool measurementTargetHovered(const AppState& st, MeasureTarget& out) {
 
 bool measurementSameTarget(const MeasureTarget& a, const MeasureTarget& b) {
     return a.dynamic == b.dynamic && a.id >= 0 && a.id == b.id;
+}
+
+// 由节点树路径构造测距目标：控件 bounds 取骨架 bounds，视觉 bounds 取渲染时记录的非透明像素边界。
+// 节点树能选到画布命中列表覆盖不到的行（隐藏节点、被父级裁剪等），故测距不能只依赖 hits。
+bool measurementTargetFromPath(AppState& st, const std::vector<int>& path, MeasureTarget& out) {
+    if (path.empty()) return false;
+    const ordered_json& entry = *nodeEntryByPath(st, path);
+    const ordered_json& bounds = pr::member(entry, "bounds");
+    if (!pr::member(bounds, "left").is_number() || !pr::member(bounds, "top").is_number() ||
+        !pr::member(bounds, "width").is_number() || !pr::member(bounds, "height").is_number()) {
+        return false;
+    }
+    const float l = static_cast<float>(pr::numOr(pr::member(bounds, "left"), 0.0));
+    const float t = static_cast<float>(pr::numOr(pr::member(bounds, "top"), 0.0));
+    out.control = {l, t, l + static_cast<float>(pr::numOr(pr::member(bounds, "width"), 0.0)),
+                   t + static_cast<float>(pr::numOr(pr::member(bounds, "height"), 0.0))};
+    if (!measureBoundsValid(out.control)) return false;
+    out.id = pr::intOr(pr::member(entry, "itemIndex"), -1);
+    out.name = pr::strOr(pr::member(entry, "name"), "");
+    out.dynamic = false;
+    if (const MeasureBounds* vb = lookupVisualBounds(st, out.id)) {
+        out.visual = *vb;
+        out.hasVisual = true;
+    }
+    return true;
+}
+
+// 测距数据源：画布悬停（鼠标在预览图上）或节点树悬停（鼠标在节点树上）。
+enum class MeasureSource { None, Canvas, Tree };
+
+// 解析本帧要显示的测距：选中项优先取画布命中（含动态控件），退回节点树选中路径；
+// 悬停项节点树优先——鼠标在树上时画布悬停已清空，两者不会同时成立。
+// 非 const：视觉边界在这里按需探测（见 lookupVisualBounds）。
+MeasureSource resolveMeasurement(AppState& st, MeasureTarget& selected, MeasureTarget& hovered) {
+    if (!measurementTargetSelected(st, selected)
+        && !measurementTargetFromPath(st, st.selPath, selected)) {
+        return MeasureSource::None;
+    }
+    if (!st.treeHoverPath.empty() && measurementTargetFromPath(st, st.treeHoverPath, hovered)) {
+        return MeasureSource::Tree;
+    }
+    if (measurementTargetHovered(st, hovered)) return MeasureSource::Canvas;
+    return MeasureSource::None;
 }
 
 void addMeasureSegment(std::vector<MeasureSegment>& out, float x0, float y0,
@@ -3131,16 +3210,21 @@ bool measureBoundsSame(const MeasureBounds& a, const MeasureBounds& b) {
         && std::fabs(a.r - b.r) <= eps && std::fabs(a.b - b.b) <= eps;
 }
 
+// 画一条测距线（两端短刻度 + 中部数值标签）。
+// `lateral`：把整条线沿其法线平移的屏幕像素数。控件测距与视觉测距往往落在同一位置，
+// 两组线重叠后就都看不清；调用方让它们分别取 -lateral / +lateral 拉开，数值标签再放到
+// 各自「偏离方向」的外侧，这样两组线和数值互不遮挡。
 void drawMeasureSegments(ImDrawList* dl, const std::vector<MeasureSegment>& segments,
-                         const ImVec2& org, float zoom, ImU32 color) {
+                         const ImVec2& org, float zoom, ImU32 color, float lateral = 0.0f) {
     for (const MeasureSegment& s : segments) {
-        const ImVec2 a(org.x + s.a.x * zoom, org.y + s.a.y * zoom);
-        const ImVec2 b(org.x + s.b.x * zoom, org.y + s.b.y * zoom);
-        const bool horizontal = std::fabs(s.a.y - s.b.y) <= std::fabs(s.a.x - s.b.x);
-        const float dx = b.x - a.x, dy = b.y - a.y;
+        const ImVec2 a0(org.x + s.a.x * zoom, org.y + s.a.y * zoom);
+        const ImVec2 b0(org.x + s.b.x * zoom, org.y + s.b.y * zoom);
+        const float dx = b0.x - a0.x, dy = b0.y - a0.y;
         const float len = std::sqrt(dx * dx + dy * dy);
         const float nx = len > 0.001f ? -dy / len : 0.0f;
         const float ny = len > 0.001f ? dx / len : -1.0f;
+        const ImVec2 a(a0.x + nx * lateral, a0.y + ny * lateral);
+        const ImVec2 b(b0.x + nx * lateral, b0.y + ny * lateral);
         dl->AddLine(a, b, color, 1.5f);
         dl->AddLine(ImVec2(a.x - nx * 3.0f, a.y - ny * 3.0f),
                     ImVec2(a.x + nx * 3.0f, a.y + ny * 3.0f), color, 1.5f);
@@ -3150,10 +3234,12 @@ void drawMeasureSegments(ImDrawList* dl, const std::vector<MeasureSegment>& segm
         std::snprintf(text, sizeof(text), "%.1f px", static_cast<double>(s.value));
         const ImVec2 ts = ImGui::CalcTextSize(text);
         const ImVec2 mid((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
-        const float offset = 5.0f;
-        const ImVec2 pos = horizontal
-            ? ImVec2(mid.x - ts.x * 0.5f, mid.y - ts.y - offset)
-            : ImVec2(mid.x + offset, mid.y - ts.y * 0.5f);
+        // 标签沿法线放到线外侧：平移方向为正就放 +n 侧，为负就放 -n 侧（平移为 0 时统一放 +n 侧）。
+        const float side = lateral < 0.0f ? -1.0f : 1.0f;
+        const float ext = std::fabs(nx) * ts.x * 0.5f + std::fabs(ny) * ts.y * 0.5f;
+        const float gap = 4.0f * g_uiScale + ext;
+        const ImVec2 anchor(mid.x + nx * side * gap, mid.y + ny * side * gap);
+        const ImVec2 pos(anchor.x - ts.x * 0.5f, anchor.y - ts.y * 0.5f);
         dl->AddRectFilled(ImVec2(pos.x - 2.0f, pos.y - 1.0f),
                           ImVec2(pos.x + ts.x + 2.0f, pos.y + ts.y + 1.0f),
                           IM_COL32(0x11, 0x18, 0x20, 0xe8));
@@ -3161,23 +3247,35 @@ void drawMeasureSegments(ImDrawList* dl, const std::vector<MeasureSegment>& segm
     }
 }
 
-void drawMeasurementOverlay(const AppState& st, ImDrawList* dl, const ImVec2& org, float zoom) {
+// 在已解析出的两个测距目标之间绘制控件（蓝）与视觉（橙）两组测距；
+// 两组同时存在时沿法线反向拉开，避免线与数值重叠。
+void drawMeasurementPair(ImDrawList* dl, const ImVec2& org, float zoom,
+                         const MeasureTarget& selected, const MeasureTarget& hovered) {
+    if (!measureBoundsValid(selected.control) || !measureBoundsValid(hovered.control)) return;
+    if (measurementSameTarget(selected, hovered)) return;
+    const ImU32 controlColor = IM_COL32(0x00, 0x99, 0xff, 0xff);
+    const ImU32 visualColor = IM_COL32(0xff, 0x9f, 0x43, 0xff);
+    const MeasureBounds selectedVisual = selected.hasVisual ? selected.visual : selected.control;
+    const MeasureBounds hoveredVisual = hovered.hasVisual ? hovered.visual : hovered.control;
+    const bool showVisual = !measureBoundsSame(selectedVisual, selected.control)
+        || !measureBoundsSame(hoveredVisual, hovered.control);
+    const float lateral = showVisual ? 8.0f * g_uiScale : 0.0f;
+    std::vector<MeasureSegment> control;
+    buildMeasureSegments(selected.control, hovered.control, control);
+    drawMeasureSegments(dl, control, org, zoom, controlColor, -lateral);
+    if (showVisual) {
+        std::vector<MeasureSegment> visual;
+        buildMeasureSegments(selectedVisual, hoveredVisual, visual);
+        drawMeasureSegments(dl, visual, org, zoom, visualColor, +lateral);
+    }
+}
+
+void drawMeasurementOverlay(AppState& st, ImDrawList* dl, const ImVec2& org, float zoom) {
+    if (!st.showSpacing) return;
     MeasureTarget selected, hovered;
     if (!measurementTargetSelected(st, selected) || !measurementTargetHovered(st, hovered)
         || measurementSameTarget(selected, hovered)) return;
-    const ImU32 controlColor = IM_COL32(0x00, 0x99, 0xff, 0xff);
-    const ImU32 visualColor = IM_COL32(0xff, 0x9f, 0x43, 0xff);
-    std::vector<MeasureSegment> control;
-    buildMeasureSegments(selected.control, hovered.control, control);
-    drawMeasureSegments(dl, control, org, zoom, controlColor);
-    const MeasureBounds selectedVisual = selected.hasVisual ? selected.visual : selected.control;
-    const MeasureBounds hoveredVisual = hovered.hasVisual ? hovered.visual : hovered.control;
-    if (!measureBoundsSame(selectedVisual, selected.control)
-        || !measureBoundsSame(hoveredVisual, hovered.control)) {
-        std::vector<MeasureSegment> visual;
-        buildMeasureSegments(selectedVisual, hoveredVisual, visual);
-        drawMeasureSegments(dl, visual, org, zoom, visualColor);
-    }
+    drawMeasurementPair(dl, org, zoom, selected, hovered);
 }
 
 ordered_json measurementBoundsJson(const MeasureBounds& b) {
@@ -3194,15 +3292,17 @@ ordered_json measurementSegmentsJson(const std::vector<MeasureSegment>& segments
     return out;
 }
 
-ordered_json buildMeasurementReport(const AppState& st) {
+ordered_json buildMeasurementReport(AppState& st) {
     MeasureTarget selected, hovered;
     ordered_json out = ordered_json::object();
-    if (!measurementTargetSelected(st, selected) || !measurementTargetHovered(st, hovered)
-        || measurementSameTarget(selected, hovered)) {
+    const MeasureSource source = resolveMeasurement(st, selected, hovered);
+    if (source == MeasureSource::None || measurementSameTarget(selected, hovered)) {
         out["active"] = false;
         return out;
     }
     out["active"] = true;
+    out["enabled"] = st.showSpacing;
+    out["source"] = source == MeasureSource::Tree ? "tree" : "canvas";
     out["selected"] = ordered_json{{"name", selected.name}, {"id", selected.id},
                                     {"dynamic", selected.dynamic}};
     out["hovered"] = ordered_json{{"name", hovered.name}, {"id", hovered.id},
@@ -4269,6 +4369,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     processDocumentAction(st, wantQuit);
     st.deferOpen = true;
     st.testControls.clear();
+    st.treeHoverPath.clear();   // 每帧重建；节点树稍后悬停时再填
     st.inspectorConflictClick = st.inspectorUi.conflictAt(ImGui::GetIO().MousePos);
     st.inspectorUi.controlRects.clear();
     // DPI 变化（拖到另一块屏）时，面板宽度按比例跟随，保持视觉比例不突变
@@ -4304,6 +4405,8 @@ void drawUi(AppState& st, bool& wantQuit) {
             recordUiControl(st, "menu-show-ruler");
             if (ImGui::MenuItem("显示辅助线", "Ctrl+H", &st.guidesVisible)) saveGuiState(st);
             recordUiControl(st, "menu-show-guides");
+            if (ImGui::MenuItem("显示间距", "Alt+H", &st.showSpacing)) saveGuiState(st);
+            recordUiControl(st, "menu-show-spacing");
             ImGui::EndMenu();
         }
         const bool exportMenuOpen = ImGui::BeginMenu("导出");
@@ -5043,6 +5146,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::EndChild();   // ##leftcol（左列整体块到此结束）
 
     drawNodePanel(st, colH, treeHover);
+    st.treeHoverPath = treeHover.path;   // 供测距叠加（含测试报告）读取本帧树悬停节点
 
     // 向画布自身的绘制列表追加，既立即响应树悬停，也保持弹窗的正常遮挡顺序。
     const ImVec4& bounds = treeHover.bounds;
@@ -5050,15 +5154,22 @@ void drawUi(AppState& st, bool& wantQuit) {
         std::isfinite(bounds.x) && std::isfinite(bounds.y) &&
         std::isfinite(bounds.z) && std::isfinite(bounds.w) && bounds.z > bounds.x && bounds.w > bounds.y) {
         const bool selected = treeHover.path == st.selPath;
+        previewDrawList->PushClipRect(previewClipMin, previewClipMax, false);
         // 已经画过的蓝框不重复叠加；隐藏的选中节点则用骨架区域补画蓝框。
         if (!selected || treeHover.path != previewSelectionPath) {
             const ImVec2 a(previewOrigin.x + bounds.x * previewZoom, previewOrigin.y + bounds.y * previewZoom);
             const ImVec2 b(previewOrigin.x + bounds.z * previewZoom, previewOrigin.y + bounds.w * previewZoom);
-            previewDrawList->PushClipRect(previewClipMin, previewClipMax, false);
             if (selected) previewDrawList->AddRect(a, b, IM_COL32(0x00, 0x99, 0xff, 0xff), 0.0f, 0, 2.0f);
             else addDashedRect(previewDrawList, a, b, IM_COL32(0xff, 0xff, 0xff, 0xff), 2.0f);
-            previewDrawList->PopClipRect();
         }
+        // 树悬停节点与选中节点之间的控件/视觉测距（画布悬停时画在那条路径上，这里补树悬停的）。
+        if (st.showSpacing) {
+            MeasureTarget selTarget, hoverTarget;
+            if (resolveMeasurement(st, selTarget, hoverTarget) == MeasureSource::Tree) {
+                drawMeasurementPair(previewDrawList, previewOrigin, previewZoom, selTarget, hoverTarget);
+            }
+        }
+        previewDrawList->PopClipRect();
     }
 
     unsavedDocumentPopup(st);
@@ -5143,12 +5254,13 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         const auto key = action.value("key", "enter"); const bool down = action.value("down", true);
         if (key == "ctrl+a") { ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down); ImGui::GetIO().AddKeyEvent(ImGuiKey_A, down); }
         else if (key == "ctrl") ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down);
+        else if (key == "alt") ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, down);
         else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
         else {
             static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
                 {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},
                 {"backspace", ImGuiKey_Backspace}, {"tab", ImGuiKey_Tab}, {"t", ImGuiKey_T}, {"w", ImGuiKey_W},
-                {"shift", ImGuiMod_Shift}};
+                {"h", ImGuiKey_H}, {"shift", ImGuiMod_Shift}};
             const auto it = keys.find(key);
             if (it == keys.end()) error = "unknown test key: " + key;
             else ImGui::GetIO().AddKeyEvent(it->second, down);
@@ -5175,7 +5287,8 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
 }
 
 void writeInspectorTestReport(const AppState& fallback, const std::string& path, bool running) {
-    const AppState& st = activeWorkspace(const_cast<AppState&>(fallback));
+    // 非 const：测距报告会按需探测视觉边界（见 lookupVisualBounds）。
+    AppState& st = activeWorkspace(const_cast<AppState&>(fallback));
     if (path.empty()) return;
     ordered_json controls = ordered_json::object();
     auto add = [&](const std::map<std::string, ImVec4>& rects) {
@@ -5203,6 +5316,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"canvasSize", {st.lastCanvasSize.x, st.lastCanvasSize.y}}, {"inspectorScroll", st.inspectorScrollY},
         {"drafts", st.inspectorUi.hasDrafts()}, {"focusPanel", st.focusPanel},
         {"showRuler", st.showRuler}, {"guidesVisible", st.guidesVisible},
+        {"showSpacing", st.showSpacing},
         {"horizontalGuides", st.horizontalGuides}, {"verticalGuides", st.verticalGuides},
         {"guideDragAxis", st.guideDragAxis}, {"guideDragPosition", st.guideDragPosition},
         {"guideHoverAxis", st.guideHoverAxis}, {"guideHoverIndex", st.guideHoverIndex},

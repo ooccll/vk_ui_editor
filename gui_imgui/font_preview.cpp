@@ -98,8 +98,19 @@ bool renderFontPreview(const std::string& prefab, const std::string& uuid,
         if (y >= contentHeight) break;
         if (bitmap) {
             const uint8_t white[4] = {255, 255, 255, 255};
+            // 这里已按 usable 手工断行，每行单独绘制；options 只描述这一行的字号与对齐，
+            // 关闭自动换行/溢出裁剪，保持与旧版逐行调用一致。
+            pr::BmFontLayoutOptions options;
+            options.fontSize = size;
+            options.lineHeight = std::ceil(lineHeight);
+            options.boxWidth = usable;
+            options.boxHeight = std::ceil(lineHeight);
+            options.horizontalAlign = 0;
+            options.verticalAlign = 0;
+            options.enableWrapText = false;
+            options.overflow = 0;
             if (!text.empty() && !pr::renderBmFontText(image, text, file, int(padding), int(y), int(usable),
-                    int(std::ceil(lineHeight)), 0, 0, 0, white, size, error)) {
+                    int(std::ceil(lineHeight)), options, white, error)) {
                 if (error.empty()) error = "无法绘制位图字体试样";
                 return false;
             }

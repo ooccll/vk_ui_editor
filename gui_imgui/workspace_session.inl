@@ -113,6 +113,7 @@ ordered_json workspaceStateJson(const AppState& st) {
         {"left_width", st.leftW / g_uiScale}, {"right_width", st.rightW / g_uiScale},
         {"hidden", st.hiddenNodes}, {"forced_visible", st.forcedVisibleNodes},
         {"show_ruler", st.showRuler}, {"guides_visible", st.guidesVisible},
+        {"show_spacing", st.showSpacing},
         {"horizontal_guides", st.horizontalGuides}, {"vertical_guides", st.verticalGuides}};
 }
 
@@ -130,7 +131,7 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     auto invalid = [] { throw std::runtime_error("分页状态格式错误"); };
     for (const auto* key : {"prefab_root", "index_path", "current", "search", "executed_query", "structure", "function", "similar_source", "result_mode", "list_view"})
         if (config.contains(key) && !config[key].is_string()) invalid();
-    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "list_panel_collapsed", "inspector", "directory_expansion_initialized", "show_ruler", "guides_visible"})
+    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "list_panel_collapsed", "inspector", "directory_expansion_initialized", "show_ruler", "guides_visible", "show_spacing"})
         if (config.contains(key) && !config[key].is_boolean()) invalid();
     for (const auto* key : {"left_width", "right_width", "zoom"})
         if (config.contains(key) && (!config[key].is_number() || !std::isfinite(config[key].get<double>()))) invalid();
@@ -170,6 +171,7 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     if (config.contains("preview")) applyPreviewState(st, config["preview"]);
     st.showRuler = config.value("show_ruler", st.showRuler);
     st.guidesVisible = config.value("guides_visible", st.guidesVisible);
+    st.showSpacing = config.value("show_spacing", st.showSpacing);
     st.horizontalGuides.clear();
     st.verticalGuides.clear();
     if (config.contains("horizontal_guides"))

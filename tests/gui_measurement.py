@@ -7,6 +7,19 @@ import math
 from gui_preview_zoom import OUT, ROOT, prepare_fixture, run
 
 
+def alt_h(frame):
+    return [{"frame": frame, "op": "key", "key": "alt", "down": True},
+            {"frame": frame, "op": "key", "key": "h", "down": True},
+            {"frame": frame + 1, "op": "key", "key": "h", "down": False},
+            {"frame": frame + 1, "op": "key", "key": "alt", "down": False}]
+
+
+def tree_click(frame, target):
+    return [{"frame": frame - 1, "op": "hover", "target": target, "x": 0.5},
+            {"frame": frame, "op": "click", "target": target, "x": 0.5},
+            {"frame": frame + 1, "op": "release", "target": target, "x": 0.5}]
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     prepare_fixture()
@@ -30,6 +43,8 @@ def main():
     )
     measurement = report["measurement"]
     assert measurement["active"]
+    assert measurement["source"] == "canvas"
+    assert measurement["enabled"]
     assert measurement["selected"]["name"] == "Root"
     assert measurement["hovered"]["name"] == "Secondary"
     assert measurement["visualDifferent"]
@@ -43,6 +58,38 @@ def main():
     assert len(visual) == 3, visual
     assert any(math.isclose(item["px"], 4.0, abs_tol=0.05) for item in visual), visual
     assert sum(math.isclose(item["px"], 16.0, abs_tol=0.05) for item in visual) == 2, visual
+
+    # 节点树悬停：在树里选中 Root，再悬停 Secondary 行，应给出与画布同口径的控件/视觉测距。
+    tree = run(
+        exe,
+        "measurement_tree_hover",
+        actions=tree_click(4, "node:1") + [{"frame": 8, "op": "hover", "target": "node:8"}],
+        frames=12,
+    )
+    tree_measure = tree["measurement"]
+    assert tree_measure["active"] and tree_measure["source"] == "tree", tree_measure
+    assert tree_measure["selected"]["name"] == "Root"
+    assert tree_measure["hovered"]["name"] == "Secondary"
+    assert len(tree_measure["control"]) == len(control), tree_measure
+    assert len(tree_measure["visual"]) == len(visual), tree_measure
+
+    # Alt+H 关闭「显示间距」：即使存在有效的选中/悬停配对也不画，并把开关持久化到会话。
+    state = OUT / "measurement_spacing_session.json"
+    state.unlink(missing_ok=True)
+    off = run(
+        exe,
+        "measurement_spacing_off",
+        point=hover,
+        actions=[{"frame": 1, "op": "inspect", "id": 1}] + alt_h(4)
+        + [{"frame": 9, "op": "save-session"}],
+        frames=12,
+        state=state,
+    )
+    assert off["showSpacing"] is False, off["showSpacing"]
+    # active 表示几何上存在有效配对（回归用例仍要拿到数据）；enabled 才是绘制开关。
+    assert off["measurement"]["active"] and not off["measurement"]["enabled"], off["measurement"]
+    restored = run(exe, "measurement_spacing_restore", state=state, restore=True)
+    assert restored["showSpacing"] is False, restored["showSpacing"]
     print("PASS GUI 节点控件/视觉测距")
 
 
