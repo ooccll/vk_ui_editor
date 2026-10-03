@@ -1607,10 +1607,10 @@ bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index, pr::At
     if (hasText) sample(false);
     if (!found) return false;
 
-    // renderNodeLayer 的采样画布为 2500x1800，整图 1600x900 居中放置。
+    // renderNodeLayer 的采样画布为 3200x1800，整图 1600x900 居中放置。
     // 渲染器的 absLeft/absBottom 已经是画布文档坐标，因此这里只减去采样视口偏移，
     // 不再重复换算到以画布中心为原点的世界坐标。
-    constexpr double sampleOffsetX = 450.0;
+    constexpr double sampleOffsetX = 800.0;
     constexpr double sampleOffsetY = 450.0;
     out.l = static_cast<float>(static_cast<double>(minX) - sampleOffsetX);
     out.r = static_cast<float>(static_cast<double>(maxX + 1) - sampleOffsetX);
