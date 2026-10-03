@@ -321,6 +321,8 @@ struct AppState {
     int guideDragAxis = 0;              // 1=水平线，2=垂直线
     int guideDragIndex = -1;
     float guideDragPosition = 0.0f;
+    int guideHoverAxis = 0;             // 悬停中的线：1=水平线，2=垂直线，0=无
+    int guideHoverIndex = -1;
 
     // 节点树
     ordered_json skeleton = ordered_json();
@@ -4574,6 +4576,29 @@ void drawUi(AppState& st, bool& wantQuit) {
                       canvasPos.y + canvasSize.y * 0.5f + st.pan.y - st.imgH * st.zoom * 0.5f);
         bool guideInteraction = false;
         if (st.showRuler) {
+            // 辅助线命中检测：基准为图像原点 imgOrg（与标尺刻度、图像绘制一致）。
+            // 以 imgOrg 而非视图角 viewPos 为原点，缩放/平移后辅助线才始终贴在预览图的同一位置。
+            auto hitTestGuide = [&](const ImVec2& m, int& axis, int& index) {
+                axis = 0;
+                index = -1;
+                const float tolerance = std::max(5.0f * g_uiScale, 5.0f);
+                float bestDistance = tolerance;
+                for (int i = 0; i < static_cast<int>(st.horizontalGuides.size()); i++) {
+                    const float distance = std::fabs(imgOrg.y + st.horizontalGuides[i] * st.zoom - m.y);
+                    if (distance < bestDistance) { bestDistance = distance; axis = 1; index = i; }
+                }
+                for (int i = 0; i < static_cast<int>(st.verticalGuides.size()); i++) {
+                    const float distance = std::fabs(imgOrg.x + st.verticalGuides[i] * st.zoom - m.x);
+                    if (distance < bestDistance) { bestDistance = distance; axis = 2; index = i; }
+                }
+            };
+            const bool inView = hovered && mouse.x >= viewPos.x && mouse.x <= viewMax.x &&
+                                mouse.y >= viewPos.y && mouse.y <= viewMax.y;
+            // 悬停态仅用于线条高亮与光标形状，不显示任何文字提示；拖动中的线自身已高亮，不再计入悬停。
+            st.guideHoverAxis = 0;
+            st.guideHoverIndex = -1;
+            if (st.guideDragAxis == 0 && st.guidesVisible && st.hasImage && inView)
+                hitTestGuide(mouse, st.guideHoverAxis, st.guideHoverIndex);
             if (inRulerCorner && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
                 (!st.horizontalGuides.empty() || !st.verticalGuides.empty())) {
                 st.guidesVisible = !st.guidesVisible;
@@ -4593,19 +4618,9 @@ void drawUi(AppState& st, bool& wantQuit) {
                     st.guideDragIndex = static_cast<int>(st.verticalGuides.size()) - 1;
                     st.guideDragPosition = 0.0f;
                     guideInteraction = true;
-                } else if (st.guidesVisible && mouse.x >= viewPos.x && mouse.x <= viewMax.x &&
-                           mouse.y >= viewPos.y && mouse.y <= viewMax.y) {
-                    const float tolerance = std::max(5.0f * g_uiScale, 5.0f);
-                    float bestDistance = tolerance;
+                } else if (st.guidesVisible && inView) {
                     int bestAxis = 0, bestIndex = -1;
-                    for (int i = 0; i < static_cast<int>(st.horizontalGuides.size()); i++) {
-                        const float distance = std::fabs(viewPos.y + st.horizontalGuides[i] * st.zoom - mouse.y);
-                        if (distance < bestDistance) { bestDistance = distance; bestAxis = 1; bestIndex = i; }
-                    }
-                    for (int i = 0; i < static_cast<int>(st.verticalGuides.size()); i++) {
-                        const float distance = std::fabs(viewPos.x + st.verticalGuides[i] * st.zoom - mouse.x);
-                        if (distance < bestDistance) { bestDistance = distance; bestAxis = 2; bestIndex = i; }
-                    }
+                    hitTestGuide(mouse, bestAxis, bestIndex);
                     if (bestAxis != 0) {
                         st.guideDragAxis = bestAxis;
                         st.guideDragIndex = bestIndex;
@@ -4620,8 +4635,8 @@ void drawUi(AppState& st, bool& wantQuit) {
                 if (ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
                     ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
                     st.guideDragPosition = st.guideDragAxis == 1
-                        ? (mouse.y - viewPos.y) / std::max(st.zoom, 1e-4f)
-                        : (mouse.x - viewPos.x) / std::max(st.zoom, 1e-4f);
+                        ? (mouse.y - imgOrg.y) / std::max(st.zoom, 1e-4f)
+                        : (mouse.x - imgOrg.x) / std::max(st.zoom, 1e-4f);
                     if (st.guideDragAxis == 1) st.horizontalGuides[st.guideDragIndex] = st.guideDragPosition;
                     else st.verticalGuides[st.guideDragIndex] = st.guideDragPosition;
                 }
@@ -4635,6 +4650,11 @@ void drawUi(AppState& st, bool& wantQuit) {
                     st.guideDragPosition = 0.0f;
                     saveGuiState(st);
                 }
+            } else if (st.guideHoverAxis == 1) {
+                // 光标提示该线可拖动（按住即可移动）
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+            } else if (st.guideHoverAxis == 2) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
             }
             if ((inTopRuler || inLeftRuler) && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
                 ImGui::OpenPopup("##ruler_ctx");
@@ -4857,23 +4877,29 @@ void drawUi(AppState& st, bool& wantQuit) {
             drawMeasurementOverlay(st, dl, imgOrg, st.zoom);
             if (st.guidesVisible) {
                 const ImU32 guideColor = IM_COL32(0x38, 0xb8, 0xff, 0xff);
-                for (const float y : st.horizontalGuides) {
-                    const float sy = viewPos.y + y * st.zoom;
-                    dl->AddLine(ImVec2(viewPos.x, sy), ImVec2(viewMax.x, sy), guideColor,
-                                std::max(1.0f, g_uiScale));
+                const ImU32 guideHoverColor = IM_COL32(0x7f, 0xe0, 0xff, 0xff);
+                const ImU32 guideDragColor = IM_COL32(0xff, 0xd0, 0x58, 0xff);
+                // 位置以图像原点 imgOrg 为基准：缩放/平移后辅助线跟随图像，保持在预览图同一位置。
+                // 悬停的线用更亮的颜色与更粗的线宽，表示此时按住可以拖动。
+                for (int i = 0; i < static_cast<int>(st.horizontalGuides.size()); i++) {
+                    const float sy = imgOrg.y + st.horizontalGuides[i] * st.zoom;
+                    const bool hot = st.guideHoverAxis == 1 && st.guideHoverIndex == i;
+                    dl->AddLine(ImVec2(viewPos.x, sy), ImVec2(viewMax.x, sy),
+                                hot ? guideHoverColor : guideColor, std::max(hot ? 2.0f : 1.0f, g_uiScale));
                 }
-                for (const float x : st.verticalGuides) {
-                    const float sx = viewPos.x + x * st.zoom;
-                    dl->AddLine(ImVec2(sx, viewPos.y), ImVec2(sx, viewMax.y), guideColor,
-                                std::max(1.0f, g_uiScale));
+                for (int i = 0; i < static_cast<int>(st.verticalGuides.size()); i++) {
+                    const float sx = imgOrg.x + st.verticalGuides[i] * st.zoom;
+                    const bool hot = st.guideHoverAxis == 2 && st.guideHoverIndex == i;
+                    dl->AddLine(ImVec2(sx, viewPos.y), ImVec2(sx, viewMax.y),
+                                hot ? guideHoverColor : guideColor, std::max(hot ? 2.0f : 1.0f, g_uiScale));
                 }
                 if (st.guideDragAxis == 1) {
-                    const float sy = viewPos.y + st.guideDragPosition * st.zoom;
-                    dl->AddLine(ImVec2(viewPos.x, sy), ImVec2(viewMax.x, sy), IM_COL32(0xff, 0xd0, 0x58, 0xff),
+                    const float sy = imgOrg.y + st.guideDragPosition * st.zoom;
+                    dl->AddLine(ImVec2(viewPos.x, sy), ImVec2(viewMax.x, sy), guideDragColor,
                                 std::max(2.0f, g_uiScale));
                 } else if (st.guideDragAxis == 2) {
-                    const float sx = viewPos.x + st.guideDragPosition * st.zoom;
-                    dl->AddLine(ImVec2(sx, viewPos.y), ImVec2(sx, viewMax.y), IM_COL32(0xff, 0xd0, 0x58, 0xff),
+                    const float sx = imgOrg.x + st.guideDragPosition * st.zoom;
+                    dl->AddLine(ImVec2(sx, viewPos.y), ImVec2(sx, viewMax.y), guideDragColor,
                                 std::max(2.0f, g_uiScale));
                 }
             }
@@ -5179,6 +5205,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"showRuler", st.showRuler}, {"guidesVisible", st.guidesVisible},
         {"horizontalGuides", st.horizontalGuides}, {"verticalGuides", st.verticalGuides},
         {"guideDragAxis", st.guideDragAxis}, {"guideDragPosition", st.guideDragPosition},
+        {"guideHoverAxis", st.guideHoverAxis}, {"guideHoverIndex", st.guideHoverIndex},
         {"treeRevealPending", st.expandTreePending}, {"treeScrollPending", st.scrollTreeToSelection}};
     const auto preview = st.inspectorUi.previewInfo();
     report["pickerPreview"] = {{"active", preview.active}, {"loading", preview.loading},
