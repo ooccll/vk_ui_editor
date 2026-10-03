@@ -1573,9 +1573,9 @@ bool measureBoundsValid(const MeasureBounds& b) {
 // 采集节点自身图片/文字层的非透明像素边界，并转换为 GUI skeleton 的文档坐标。
 // 采样画布与 commands_query 的 F07 口径一致：不含子节点、不施加 Mask、不做视口裁剪。
 bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index, pr::AtlasCache& atlas,
-                             MeasureBounds& out) {
-    const bool hasImage = node.sprite() != nullptr;
-    const bool hasText = node.label() != nullptr || node.richText() != nullptr;
+                             bool renderSprites, bool renderText, MeasureBounds& out) {
+    const bool hasImage = renderSprites && node.sprite() != nullptr;
+    const bool hasText = renderText && (node.label() != nullptr || node.richText() != nullptr);
     if (!hasImage && !hasText) return false;
 
     bool found = false;
@@ -1624,11 +1624,16 @@ bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index, pr::At
 }
 
 void collectVisualBoundsRecursive(pr::Node* node, const pr::AssetIndex& index,
-                                  pr::AtlasCache& atlas, std::map<int, MeasureBounds>& out) {
+                                  pr::AtlasCache& atlas, bool renderSprites, bool renderText,
+                                  std::map<int, MeasureBounds>& out) {
     if (node == nullptr) return;
     MeasureBounds bounds;
-    if (collectNodeVisualBounds(*node, index, atlas, bounds)) out[node->idx] = bounds;
-    for (pr::Node* child : node->children) collectVisualBoundsRecursive(child, index, atlas, out);
+    if (collectNodeVisualBounds(*node, index, atlas, renderSprites, renderText, bounds)) {
+        out[node->idx] = bounds;
+    }
+    for (pr::Node* child : node->children) {
+        collectVisualBoundsRecursive(child, index, atlas, renderSprites, renderText, out);
+    }
 }
 
 bool renderPrefab(AppState& st, const std::string& abs) {
@@ -1731,7 +1736,8 @@ bool renderPrefab(AppState& st, const std::string& abs) {
     {
         pr::ProfScope _p("gui.collectVisualBounds");
         st.visualBounds.clear();
-        collectVisualBoundsRecursive(tree.root, index, atlas, st.visualBounds);
+        collectVisualBoundsRecursive(tree.root, index, atlas, st.sprites, !st.noText,
+                                      st.visualBounds);
     }
     st.lastImage = image;
     st.hits.clear();
@@ -3171,6 +3177,49 @@ void drawMeasurementOverlay(const AppState& st, ImDrawList* dl, const ImVec2& or
         buildMeasureSegments(selectedVisual, hoveredVisual, visual);
         drawMeasureSegments(dl, visual, org, zoom, visualColor);
     }
+}
+
+ordered_json measurementBoundsJson(const MeasureBounds& b) {
+    return ordered_json{{"left", b.l}, {"top", b.t}, {"right", b.r}, {"bottom", b.b},
+                        {"width", b.r - b.l}, {"height", b.b - b.t}};
+}
+
+ordered_json measurementSegmentsJson(const std::vector<MeasureSegment>& segments) {
+    ordered_json out = ordered_json::array();
+    for (const MeasureSegment& s : segments) {
+        out.push_back(ordered_json{{"a", {s.a.x, s.a.y}}, {"b", {s.b.x, s.b.y}},
+                                   {"px", s.value}});
+    }
+    return out;
+}
+
+ordered_json buildMeasurementReport(const AppState& st) {
+    MeasureTarget selected, hovered;
+    ordered_json out = ordered_json::object();
+    if (!measurementTargetSelected(st, selected) || !measurementTargetHovered(st, hovered)
+        || measurementSameTarget(selected, hovered)) {
+        out["active"] = false;
+        return out;
+    }
+    out["active"] = true;
+    out["selected"] = ordered_json{{"name", selected.name}, {"id", selected.id},
+                                    {"dynamic", selected.dynamic}};
+    out["hovered"] = ordered_json{{"name", hovered.name}, {"id", hovered.id},
+                                   {"dynamic", hovered.dynamic}};
+    out["selectedControl"] = measurementBoundsJson(selected.control);
+    out["hoveredControl"] = measurementBoundsJson(hovered.control);
+    const MeasureBounds selectedVisual = selected.hasVisual ? selected.visual : selected.control;
+    const MeasureBounds hoveredVisual = hovered.hasVisual ? hovered.visual : hovered.control;
+    std::vector<MeasureSegment> control, visual;
+    buildMeasureSegments(selected.control, hovered.control, control);
+    buildMeasureSegments(selectedVisual, hoveredVisual, visual);
+    out["control"] = measurementSegmentsJson(control);
+    out["visual"] = measurementSegmentsJson(visual);
+    out["visualDifferent"] = !measureBoundsSame(selectedVisual, selected.control)
+        || !measureBoundsSame(hoveredVisual, hovered.control);
+    out["selectedVisual"] = measurementBoundsJson(selectedVisual);
+    out["hoveredVisual"] = measurementBoundsJson(hoveredVisual);
+    return out;
 }
 
 // ---------------- 主界面 ----------------
@@ -5115,6 +5164,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"unsavedPopup", st.unsavedPopup}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
         {"imageHash", hash}, {"imageSize", {st.imgW, st.imgH}},
         {"previewHoverDoc", {st.lastHoverDocX, st.lastHoverDocY}},
+        {"measurement", buildMeasurementReport(st)},
         {"treeScroll", {st.treeScrollX, st.treeScrollY}}, {"skeleton", st.skeleton},
         {"nodePanelCollapsed", st.nodePanelCollapsed}, {"nodePanelWidth", st.rightW},
         {"listPanelCollapsed", st.listPanelCollapsed}, {"listPanelWidth", st.leftW},
