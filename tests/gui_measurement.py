@@ -35,8 +35,9 @@ def main():
     assert measurement["visualDifferent"]
 
     control = measurement["control"]
-    assert len(control) == 2, control
-    assert all(math.isclose(item["px"], 16.02, abs_tol=0.05) for item in control), control
+    assert len(control) == 4, control
+    assert sum(math.isclose(item["px"], 16.02, abs_tol=0.05) for item in control) == 2, control
+    assert sum(math.isclose(item["px"], 0.0, abs_tol=0.05) for item in control) == 2, control
 
     visual = measurement["visual"]
     assert len(visual) == 3, visual

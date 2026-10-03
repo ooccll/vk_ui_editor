@@ -3067,21 +3067,21 @@ bool measurementSameTarget(const MeasureTarget& a, const MeasureTarget& b) {
 }
 
 void addMeasureSegment(std::vector<MeasureSegment>& out, float x0, float y0,
-                       float x1, float y1) {
+                       float x1, float y1, bool includeZero = false) {
     if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1)) return;
     const float value = std::sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
-    if (value <= 0.0001f) return;
+    if (value <= 0.0001f && !includeZero) return;
     out.push_back({ImVec2(x0, y0), ImVec2(x1, y1), value});
 }
 
 void addInsetSegments(const MeasureBounds& outer, const MeasureBounds& inner,
-                      std::vector<MeasureSegment>& out) {
+                      std::vector<MeasureSegment>& out, bool includeZero) {
     const float midX = (inner.l + inner.r) * 0.5f;
     const float midY = (inner.t + inner.b) * 0.5f;
-    if (inner.l - outer.l >= 0.0f) addMeasureSegment(out, outer.l, midY, inner.l, midY);
-    if (outer.r - inner.r >= 0.0f) addMeasureSegment(out, inner.r, midY, outer.r, midY);
-    if (inner.t - outer.t >= 0.0f) addMeasureSegment(out, midX, outer.t, midX, inner.t);
-    if (outer.b - inner.b >= 0.0f) addMeasureSegment(out, midX, inner.b, midX, outer.b);
+    if (inner.l - outer.l >= 0.0f) addMeasureSegment(out, outer.l, midY, inner.l, midY, includeZero);
+    if (outer.r - inner.r >= 0.0f) addMeasureSegment(out, inner.r, midY, outer.r, midY, includeZero);
+    if (inner.t - outer.t >= 0.0f) addMeasureSegment(out, midX, outer.t, midX, inner.t, includeZero);
+    if (outer.b - inner.b >= 0.0f) addMeasureSegment(out, midX, inner.b, midX, outer.b, includeZero);
 }
 
 void buildMeasureSegments(const MeasureBounds& a, const MeasureBounds& b,
@@ -3112,13 +3112,15 @@ void buildMeasureSegments(const MeasureBounds& a, const MeasureBounds& b,
     const bool bContains = b.l <= a.l + eps && b.r + eps >= a.r
         && b.t <= a.t + eps && b.b + eps >= a.b;
     if (aContains || bContains) {
-        if (!(aContains && bContains)) addInsetSegments(aContains ? a : b, aContains ? b : a, out);
+        if (!(aContains && bContains)) {
+            addInsetSegments(aContains ? a : b, aContains ? b : a, out, true);
+        }
         return;
     }
     const MeasureBounds intersection{
         std::max(a.l, b.l), std::max(a.t, b.t), std::min(a.r, b.r), std::min(a.b, b.b)};
-    addInsetSegments(a, intersection, out);
-    addInsetSegments(b, intersection, out);
+    addInsetSegments(a, intersection, out, false);
+    addInsetSegments(b, intersection, out, false);
 }
 
 bool measureBoundsSame(const MeasureBounds& a, const MeasureBounds& b) {
