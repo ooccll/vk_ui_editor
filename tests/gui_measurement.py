@@ -4,14 +4,15 @@
 
 import math
 
-from gui_preview_zoom import OUT, prepare_fixture, run
+from gui_preview_zoom import OUT, ROOT, prepare_fixture, run
 
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     prepare_fixture()
 
-    baseline = run("measurement_baseline", frames=5)
+    exe = ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe"
+    baseline = run(exe, "measurement_baseline", frames=5)
     canvas = baseline["controls"]["preview-canvas"]
     cx = (canvas[0] + canvas[2]) / 2.0
     cy = (canvas[1] + canvas[3]) / 2.0
@@ -21,6 +22,7 @@ def main():
     # fixture 的 Root 与 Secondary 在中心重叠；选中 Root，再移到 Secondary 的右侧。
     hover = (round(origin[0] + 850 * zoom), round(origin[1] + 450 * zoom))
     report = run(
+        exe,
         "measurement_overlap",
         point=hover,
         actions=[{"frame": 1, "op": "inspect", "id": 1}],
