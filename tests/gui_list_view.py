@@ -109,6 +109,19 @@ def assert_row_pixels(name, report, filename, selected=False):
         assert sample == (42, 100, 150), (name, "选中背景与文字错位", sample)
 
 
+def assert_tree_alignment(report):
+    controls = report["controls"]
+    directory_x = [controls["result-dir-text:" + path][0] for path in ("A", "A/Sub", "A/Sub/Deep")]
+    step = directory_x[1] - directory_x[0]
+    assert step > 0
+    assert abs(directory_x[2] - directory_x[1] - step) < 1, "每层目录缩进不一致"
+    assert abs(controls["result-text:Root"][0] - directory_x[0]) < 1, "根目录文件未与顶层目录名称对齐"
+    for filename, sibling_x in (("One", directory_x[1]), ("Second", directory_x[1]), ("Two", directory_x[2])):
+        assert abs(controls["result-text:" + filename][0] - sibling_x) < 1, "同级文件与目录名称未对齐"
+    for filename, parent_x in (("One", directory_x[0]), ("Two", directory_x[1]), ("DeepFile", directory_x[2])):
+        assert abs(controls["result-text:" + filename][0] - parent_x - step) < 1, "文件未比父目录名称缩进一层"
+
+
 def interaction_tests(exe, tree_actions):
     write_prefab(PREFABS / "A/Second.prefab", "Second")
     write_prefab(PREFABS / "A/VeryLongPrefabNameThatMustStayOnOneLine.prefab", "Long")
@@ -119,7 +132,9 @@ def interaction_tests(exe, tree_actions):
             suffix = f"{scale}_{width}"
             setup = [{"frame": 1, "op": "list-panel", "width": width * scale}] + tree_actions
             layout_name = "row_layout_" + suffix
-            layout = run(exe, layout_name, setup + leave_list, index=index, scale=scale)
+            expand = hover_click(8, "result-dir:A/Sub") + hover_click(12, "result-dir:A/Sub/Deep")
+            layout = run(exe, layout_name, setup + expand + leave_list, index=index, scale=scale)
+            assert_tree_alignment(layout)
             one = layout["controls"]["result:One"]
             second = layout["controls"]["result:Second"]
             long_row = layout["controls"]["result:VeryLongPrefabNameThatMustStayOnOneLine"]
@@ -129,6 +144,8 @@ def interaction_tests(exe, tree_actions):
             assert_row_pixels(layout_name, layout, "One")
             assert_row_pixels(layout_name, layout, "Second")
             assert_row_pixels(layout_name, layout, "VeryLongPrefabNameThatMustStayOnOneLine")
+            assert_row_pixels(layout_name, layout, "Two")
+            assert_row_pixels(layout_name, layout, "DeepFile")
             for target in ("result-text:One", "result-desc:One", "result-text:Second"):
                 name = "click_" + target.replace(":", "_") + "_" + suffix
                 picked = run(exe, name, setup + hover_click(10, target) + leave_list, index=index, scale=scale)
@@ -191,6 +208,7 @@ def main():
         ("Root.prefab", "Root"),
         ("A/One.prefab", "One"),
         ("A/Sub/Two.prefab", "Two"),
+        ("A/Sub/Deep/DeepFile.prefab", "DeepFile"),
         ("B/Three.prefab", "Three"),
     ]:
         write_prefab(PREFABS / relative, text)

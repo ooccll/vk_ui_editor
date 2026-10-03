@@ -3409,7 +3409,9 @@ void drawDirectoryResultLeaf(AppState& st, int index, std::string& rowTip, bool&
     const ResultRow& r = st.results[index];
     ImGui::PushID(index);
     const bool sel = index == st.selResult;
-    const ImVec2 textPos = ImGui::GetCursorScreenPos();
+    ImVec2 textPos = ImGui::GetCursorScreenPos();
+    // 与同层目录名称对齐，为目录展开箭头保留同样的文字前距。
+    textPos.x += ImGui::GetTreeNodeToLabelSpacing();
     const float rowHeight = ImGui::GetTextLineHeight();
     if (ImGui::Selectable("##tree-row", sel,
                           ImGuiSelectableFlags_SpanAllColumns, ImVec2(0, rowHeight))) {
@@ -3483,6 +3485,11 @@ void drawDirectoryResultNode(AppState& st, const DirectoryResultNode& node,
             else st.expandedDirectories.insert(child.path);
         }
         recordUiControl(st, "result-dir:" + child.path);
+        const ImVec2 dirMin = ImGui::GetItemRectMin();
+        const ImVec2 dirMax = ImGui::GetItemRectMax();
+        const float labelX = dirMin.x + ImGui::GetTreeNodeToLabelSpacing();
+        st.testControls["result-dir-text:" + child.path] = ImVec4(labelX, dirMin.y,
+            std::min(dirMax.x, labelX + ImGui::CalcTextSize(child.name.c_str()).x), dirMax.y);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", child.path.c_str());
         if (open) {
             drawDirectoryResultNode(st, child, rowTip, showRowTip);
