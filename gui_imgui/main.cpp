@@ -4871,17 +4871,18 @@ void drawUi(AppState& st, bool& wantQuit) {
                 guideInteraction = true;
             }
             if (st.guideDragAxis == 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && st.hasImage) {
-                if (inTopRuler) {
-                    st.horizontalGuides.push_back(0.0f);
-                    st.guideDragAxis = 1;
-                    st.guideDragIndex = static_cast<int>(st.horizontalGuides.size()) - 1;
+                if (inTopRuler || inLeftRuler) {
+                    // 从标尺拖出一条新辅助线。隐藏状态下顺手恢复显示：新线是这轮操作的主角，
+                    // 藏着不画的话既看不见、也拿不住，等于白拖一次。
+                    std::vector<float>& guides = inTopRuler ? st.horizontalGuides : st.verticalGuides;
+                    guides.push_back(0.0f);
+                    st.guideDragAxis = inTopRuler ? 1 : 2;
+                    st.guideDragIndex = static_cast<int>(guides.size()) - 1;
                     st.guideDragPosition = 0.0f;
-                    guideInteraction = true;
-                } else if (inLeftRuler) {
-                    st.verticalGuides.push_back(0.0f);
-                    st.guideDragAxis = 2;
-                    st.guideDragIndex = static_cast<int>(st.verticalGuides.size()) - 1;
-                    st.guideDragPosition = 0.0f;
+                    if (!st.guidesVisible) {
+                        st.guidesVisible = true;
+                        saveGuiState(st);
+                    }
                     guideInteraction = true;
                 } else if (st.guidesVisible && inView) {
                     int bestAxis = 0, bestIndex = -1;
