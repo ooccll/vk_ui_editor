@@ -168,6 +168,7 @@ def check_layout(report, wrapped=None, scale=1):
     assert "preview-zoom-label" not in controls, controls
     assert slider[0] >= canvas[0] - 1 and options[0] >= canvas[0] - 1, controls
     assert math.isclose(reset[2], canvas[2], abs_tol=1), controls
+    assert reset[2] - reset[0] <= 40 * scale + 1, controls
     assert slider[2] - slider[0] <= 130 * scale + 1, controls
     assert slider[3] < canvas[1] and reset[3] < canvas[1], controls
     assert math.isclose(slider[1], reset[1], abs_tol=1), controls
@@ -278,7 +279,7 @@ def main():
     narrow = run(args.exe, "layout_narrow", actions=narrow_actions)
     check_layout(narrow, wrapped=False, scale=1)
     compact = run(args.exe, "layout_compact", actions=narrow_actions +
-                  [{"frame": 4, "op": "panel", "width": 1230}])
+                  [{"frame": 4, "op": "panel", "width": 1260}])
     check_layout(compact, wrapped=False, scale=1)
     slider = compact["controls"]["preview-zoom"]
     assert 70 <= slider[2] - slider[0] < 130, slider

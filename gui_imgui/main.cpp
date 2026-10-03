@@ -3810,12 +3810,11 @@ void drawUi(AppState& st, bool& wantQuit) {
     };
     // 预览文字固定为「显示选项」；宽度按字号算（文字 + 箭头 + 内边距），否则会退回 ImGui 默认的整宽
     const float displayOptsWidth = ImGui::CalcTextSize("显示选项").x + ImGui::GetFrameHeight() * 1.6f;
-    const float buttonPadding = ImGui::GetStyle().FramePadding.x * 2.0f;
     const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
     const float toolbarLeft = ImGui::GetCursorPosX();
     const float toolbarAvailableWidth = ImGui::GetContentRegionAvail().x;
     const float toolbarRight = toolbarLeft + toolbarAvailableWidth;
-    const float resetZoomWidth = ImGui::CalcTextSize("默认缩放").x + buttonPadding;
+    const float resetZoomWidth = ImGui::GetFrameHeight();
     const float zoomSliderMaxWidth = 130.0f * g_uiScale;
     const float zoomFixedWidth = resetZoomWidth + itemSpacing;
     const float minZoomSliderWidth = 70.0f * g_uiScale;
@@ -3841,9 +3840,48 @@ void drawUi(AppState& st, bool& wantQuit) {
             ImGui::SetTooltip("缩放预览图片（5%%–800%%）；Ctrl+单击可输入百分比。\n"
                               "在预览图上按住鼠标右键可以拖动图片");
         ImGui::SameLine();
-        if (ImGui::Button("默认缩放")) st.fitPending = true;
+        const bool resetClicked = ImGui::InvisibleButton("##preview-zoom-reset-icon",
+                                                         ImVec2(resetZoomWidth, ImGui::GetFrameHeight()));
+        const ImVec2 resetMin = ImGui::GetItemRectMin();
+        const ImVec2 resetMax = ImGui::GetItemRectMax();
+        const bool resetHovered = ImGui::IsItemHovered();
+        ImDrawList* resetDrawList = ImGui::GetWindowDrawList();
+        resetDrawList->AddRectFilled(resetMin, resetMax,
+                                     ImGui::GetColorU32(resetHovered ? ImGuiCol_ButtonHovered
+                                                                     : ImGuiCol_Button),
+                                     ImGui::GetStyle().FrameRounding);
+        const ImVec2 resetCenter((resetMin.x + resetMax.x) * 0.5f,
+                                 (resetMin.y + resetMax.y) * 0.5f);
+        const float resetRadius = std::max(4.0f * g_uiScale, resetZoomWidth * 0.25f);
+        const float arrowStart = 0.35f;
+        const float arrowEnd = 5.35f;
+        ImVec2 resetArc[20];
+        for (int i = 0; i < 20; ++i) {
+            const float angle = arrowStart + (arrowEnd - arrowStart) *
+                static_cast<float>(i) / 19.0f;
+            resetArc[i] = ImVec2(resetCenter.x + std::cos(angle) * resetRadius,
+                                 resetCenter.y + std::sin(angle) * resetRadius);
+        }
+        const ImU32 resetIconColor = ImGui::GetColorU32(ImGuiCol_Text);
+        resetDrawList->AddPolyline(resetArc, 20, resetIconColor, 0, 1.6f * g_uiScale);
+        const ImVec2 arrowEndPoint = resetArc[19];
+        const float arrowAngle = arrowEnd + 1.5707963f;
+        const ImVec2 arrowDir(std::cos(arrowAngle), std::sin(arrowAngle));
+        const ImVec2 arrowNormal(-arrowDir.y, arrowDir.x);
+        const ImVec2 arrowTip(arrowEndPoint.x + arrowDir.x * 3.0f * g_uiScale,
+                              arrowEndPoint.y + arrowDir.y * 3.0f * g_uiScale);
+        const ImVec2 arrowBase(arrowEndPoint.x - arrowDir.x * 2.5f * g_uiScale,
+                               arrowEndPoint.y - arrowDir.y * 2.5f * g_uiScale);
+        resetDrawList->AddTriangleFilled(
+            arrowTip,
+            ImVec2(arrowBase.x + arrowNormal.x * 3.0f * g_uiScale,
+                   arrowBase.y + arrowNormal.y * 3.0f * g_uiScale),
+            ImVec2(arrowBase.x - arrowNormal.x * 3.0f * g_uiScale,
+                   arrowBase.y - arrowNormal.y * 3.0f * g_uiScale),
+            resetIconColor);
         recordUiControl(st, "preview-zoom-reset");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("适配当前预览区域并居中，清除平移");
+        if (resetClicked) st.fitPending = true;
+        if (resetHovered) ImGui::SetTooltip("默认缩放：适配当前预览区域并居中，清除平移");
         ImGui::EndDisabled();
     };
     ImGui::SetCursorPosX(std::max(toolbarLeft, toolbarRight - toolbarGroupWidth));
