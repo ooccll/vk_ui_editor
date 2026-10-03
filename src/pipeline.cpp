@@ -5,6 +5,7 @@
 #include "layout_trace.h"
 #include "layout_world.h"
 #include "prof.h"
+#include "runtime_visibility.h"
 #include "text_prepare.h"
 
 namespace pr {
@@ -43,6 +44,10 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
                          const PipelineOptions& opt) {
     Node* root = tree.root;
     if (root == nullptr) return;
+
+    // 复现 cc.ToggleObject 的显隐语义（脚本运行时行为），必须在任何尺寸/布局计算
+    // 之前，覆盖后的 active 才能参与 SpriteFrame 尺寸、Layout 子项过滤与渲染可见性。
+    applyRuntimeVisibilityOverrides(tree);
 
     const std::shared_ptr<const AssetIndex> indexRef = AssetIndex::forPrefab(prefabPath);
     const AssetIndex& index = *indexRef;
