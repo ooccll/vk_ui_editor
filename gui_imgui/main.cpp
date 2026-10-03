@@ -3841,21 +3841,9 @@ void unsavedDocumentPopup(AppState& st) {
 }
 
 void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
+    // 收起态不再单独画窄条：展开按钮移进预览工具条行（钉在窗口最右），左列由此可以一直铺到窗口右缘。
     if (st.nodePanelCollapsed) {
-        ImGui::SameLine();
-        ImGui::BeginChild("##nodepanelclosed", ImVec2(0, height), ImGuiChildFlags_None,
-                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        const bool expand = ImGui::ArrowButton("##toggle-nodepanel", ImGuiDir_Left);
-        recordUiControl(st, "node-panel-toggle");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("展开节点面板");
-        ImGui::EndChild();
-        recordUiControl(st, "node-panel");
         st.inspectorUi.flush(*st.editDocument);
-        if (expand) {
-            st.nodePanelCollapsed = false;
-            st.restoreTreeScroll = true;
-            st.restoreInspectorScroll = true;
-        }
         return;
     }
 
@@ -4308,22 +4296,8 @@ void setDirectoryView(AppState& st, bool directory) {
 
 void drawListPanel(AppState& st, float height) {
     st.resultListFocused = false;
-    if (st.listPanelCollapsed) {
-        const float width = ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.x * 2;
-        ImGui::BeginChild("##listclosed", ImVec2(width, height), ImGuiChildFlags_None,
-                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        const bool expand = ImGui::ArrowButton("##toggle-listpanel", ImGuiDir_Right);
-        recordUiControl(st, "list-panel-toggle");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("展开预制列表");
-        ImGui::EndChild();
-        recordUiControl(st, "list-panel");
-        ImGui::SameLine();
-        if (expand) {
-            st.listPanelCollapsed = false;
-            st.restoreResultsScroll = st.restoreDynamicScroll = true;
-        }
-        return;
-    }
+    // 收起态不再单独画窄条：展开按钮移进预览工具条行（钉在窗口最左），左列由此可以贴到窗口左缘。
+    if (st.listPanelCollapsed) return;
 
     // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列头 预制/描述）
     // 各面板都不画外框（用户要求）：区域靠底色与 6px 分隔条区分，表/树内部线条保留
@@ -4589,14 +4563,25 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::PushID(static_cast<int>(st.workspaceId));
 
     // 菜单栏下左右分屏：左列 =「搜索/索引 + 目录列表 + 预览图 + 日志」一个整体块，
-    // 右列展开时为节点树/属性面板，收起时只占一个箭头按钮的宽度。
+    // 右列展开时为节点树/属性面板；收起的一侧不再留窄条（展开按钮移进预览工具条行），
+    // 左列于是在该侧一直铺到窗口边缘。
     const ImVec2 full = ImGui::GetContentRegionAvail();
     const float colH = full.y;
     const auto& style = ImGui::GetStyle();
-    const float rightPanelW = st.nodePanelCollapsed ?
-        ImGui::GetFrameHeight() + style.WindowPadding.x * 2 : st.rightW;
-    const float rightGap = st.nodePanelCollapsed ? style.ItemSpacing.x : 6.0f + style.ItemSpacing.x * 2;
-    const float leftColW = std::max(260.0f * g_uiScale, full.x - rightPanelW - rightGap);
+    const bool leftCollapsed = st.listPanelCollapsed;
+    const bool rightCollapsed = st.nodePanelCollapsed;
+    const float padX = style.WindowPadding.x;
+    // 窗口局部坐标下左列的水平范围：左收起时从窗口最左起（SetCursorPosX(0)），
+    // 右收起时一直铺到窗口右边；否则按旧口径给右侧面板留位。
+    const float colLeft = leftCollapsed ? 0.0f : padX;
+    const float colRight = rightCollapsed
+        ? full.x + padX * 2.0f
+        : padX + full.x - st.rightW - (6.0f + style.ItemSpacing.x * 2.0f);
+    const float leftColW = std::max(260.0f * g_uiScale, colRight - colLeft);
+    // 任一侧收起时，容器左右内边距清零，工具条与预览区才能真正贴到窗口边缘（纵向内边距保持不变）。
+    const bool flushX = leftCollapsed || rightCollapsed;
+    if (leftCollapsed) ImGui::SetCursorPosX(colLeft);
+    if (leftCollapsed) ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, style.WindowPadding.y));
     ImGui::BeginChild("##leftcol", ImVec2(leftColW, colH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
@@ -4615,8 +4600,9 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     if (std::getenv("LAYOUT_PROBE") != nullptr) {
         std::fprintf(stderr,
-                     "[layout] 窗口内容宽=%.0f 左列=%.0f 节点树=%.0f 左列内预览列≈%.0f  (uiScale=%.2f)\n",
-                     full.x, leftColW, rightPanelW, leftColW - st.leftW - 6.0f, g_uiScale);
+                     "[layout] 窗口内容宽=%.0f 左列=%.0f 左缘=%.0f 右缘=%.0f 节点树=%.0f  (uiScale=%.2f)\n",
+                     full.x, leftColW, colLeft, colRight,
+                     rightCollapsed ? 0.0f : st.rightW, g_uiScale);
     }
 
     drawListPanel(st, availH);
@@ -4624,7 +4610,10 @@ void drawUi(AppState& st, bool& wantQuit) {
     // 中：画布 + 工具条（宽度 0 = 吃满左列剩余宽度；st.rightW 已在左列宽度里扣除）
     // 同左列：本列是固定高度的容器，内容（工具条 + 吃满的画布）不需要滚动。不给这两个标志时，
     // 工具条那几行比列宽时内容会溢出，Shift+滚轮就变成横向滚动本列——预览图会跟着跳一下。
-    ImGui::BeginChild("##canvascol", ImVec2(0, availH), ImGuiChildFlags_None,
+    // 有任一侧收起时：本列横向内边距清零，工具条行与预览区才能贴到窗口边缘。
+    // 宽度仍传 0（吃满父内容区）——左列/本列的内边距已在收起侧清零，右缘正好落在窗口右边。
+    if (flushX) ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, style.WindowPadding.y));
+    ImGui::BeginChild("##canvascol", ImVec2(0.0f, availH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     // 预览选项（对应原版 chk_*；任一改变即重渲染，与原版勾选框即时生效一致）
     // 全部收进「显示选项」下拉；缩放控件与它组成右对齐的一行，导出操作集中在菜单栏。
@@ -4643,16 +4632,35 @@ void drawUi(AppState& st, bool& wantQuit) {
     const float toolbarLeft = ImGui::GetCursorPosX();
     const float toolbarAvailableWidth = ImGui::GetContentRegionAvail().x;
     const float toolbarRight = toolbarLeft + toolbarAvailableWidth;
+    // 收起态的展开按钮就落在本行：左侧的钉在窗口最左，右侧的放在缩放控件右边、钉在窗口最右。
+    const bool leftExpand = st.listPanelCollapsed;
+    const bool rightExpand = st.nodePanelCollapsed;
+    const float expandBtnW = ImGui::GetFrameHeight();
+    const float leftReserve = leftExpand ? expandBtnW + itemSpacing : 0.0f;
+    const float rightReserve = rightExpand ? expandBtnW + itemSpacing : 0.0f;
+    // 右对齐组（显示选项 + 缩放）可用宽度要在扣掉左右两个展开按钮之后
+    const float toolbarGroupAvail = std::max(1.0f, toolbarAvailableWidth - leftReserve - rightReserve);
     const float resetZoomWidth = ImGui::GetFrameHeight();
     const float zoomSliderMaxWidth = 130.0f * g_uiScale;
     const float zoomFixedWidth = resetZoomWidth + itemSpacing;
     const float minZoomSliderWidth = 70.0f * g_uiScale;
-    const bool wrapZoomControls = toolbarAvailableWidth <
+    const bool wrapZoomControls = toolbarGroupAvail <
         displayOptsWidth + itemSpacing + zoomFixedWidth + minZoomSliderWidth;
     const float zoomControlsWidth = std::min(zoomSliderMaxWidth + zoomFixedWidth,
-        toolbarAvailableWidth - (wrapZoomControls ? 0.0f : displayOptsWidth + itemSpacing));
+        toolbarGroupAvail - (wrapZoomControls ? 0.0f : displayOptsWidth + itemSpacing));
     const float toolbarGroupWidth = wrapZoomControls ? displayOptsWidth :
         displayOptsWidth + itemSpacing + zoomControlsWidth;
+    // 左收起：展开按钮钉在工具条行最左（收起态下也用它代表整个列表面板，供测试读取）
+    if (leftExpand) {
+        if (ImGui::ArrowButton("##toggle-listpanel", ImGuiDir_Right)) {
+            st.listPanelCollapsed = false;
+            st.restoreResultsScroll = st.restoreDynamicScroll = true;
+        }
+        recordUiControl(st, "list-panel-toggle");
+        recordUiControl(st, "list-panel");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("展开预制列表");
+        ImGui::SameLine();
+    }
     // 缩放请求等画布尺寸更新后再应用，避免工具条换行时被尺寸适配再次乘上比例。
     float requestedZoom = 0.0f;
     auto drawZoomControls = [&](float width) {
@@ -4713,7 +4721,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         if (resetHovered) ImGui::SetTooltip("默认缩放：适配当前预览区域并居中，清除平移");
         ImGui::EndDisabled();
     };
-    ImGui::SetCursorPosX(std::max(toolbarLeft, toolbarRight - toolbarGroupWidth));
+    ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - toolbarGroupWidth));
     ImGui::SetNextItemWidth(displayOptsWidth);
     if (ImGui::BeginCombo("##displayopts", "显示选项")) {
         // 「Lua 动态Widget」一个开关同时管两件事：注入动态子控件 + 画它们的填充/边框
@@ -4748,10 +4756,24 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 显示文字 / 显示背景图 / 渲染精灵 /\n"
                           "根节点坐标生效 / 内容包围盒居中 / 显示线框 / 显示节点名");
-    if (wrapZoomControls) ImGui::SetCursorPosX(std::max(toolbarLeft, toolbarRight - zoomControlsWidth));
+    if (wrapZoomControls) ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - zoomControlsWidth));
     else ImGui::SameLine();
     drawZoomControls(zoomControlsWidth);
+    // 右收起：展开按钮放在缩放控件右侧、钉在工具条行最右（收起态下也用它代表整个节点面板，供测试读取）
+    if (rightExpand) {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(toolbarRight - expandBtnW);
+        if (ImGui::ArrowButton("##toggle-nodepanel", ImGuiDir_Left)) {
+            st.nodePanelCollapsed = false;
+            st.restoreTreeScroll = true;
+            st.restoreInspectorScroll = true;
+        }
+        recordUiControl(st, "node-panel-toggle");
+        recordUiControl(st, "node-panel");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("展开节点面板");
+    }
 
+    if (flushX) ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, style.WindowPadding.y));
     ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (st.focusCanvasPending) { ImGui::SetWindowFocus(); st.focusCanvasPending = false; }
@@ -4833,8 +4855,9 @@ void drawUi(AppState& st, bool& wantQuit) {
         }
         if (std::getenv("LAYOUT_PROBE") != nullptr) {
             std::fprintf(stderr,
-                         "[layout] 画布区=%.0fx%.0f 目标=%.0fx%.0f 窗口客户区=%.0fx%.0f zoom=%.4f\n",
-                         canvasSize.x, canvasSize.y, kPreviewCanvasW, kPreviewCanvasH,
+                         "[layout] 画布区=%.0fx%.0f 画布原点=(%.0f,%.0f) 目标=%.0fx%.0f 窗口客户区=%.0fx%.0f zoom=%.4f\n",
+                         canvasSize.x, canvasSize.y, canvasPos.x, canvasPos.y,
+                         kPreviewCanvasW, kPreviewCanvasH,
                          ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y, st.zoom);
         }
         ImVec2 imgOrg(viewCenter.x + st.pan.x - st.imgW * st.zoom * 0.5f,
@@ -5286,7 +5309,9 @@ void drawUi(AppState& st, bool& wantQuit) {
     nodeContextMenu(st);      // 画布右键菜单（与节点树同一份）
     dynamicContextMenu(st);   // 画布右键命中动态控件时的菜单
     ImGui::EndChild();   // ##canvas
+    if (flushX) ImGui::PopStyleVar();
     ImGui::EndChild();   // ##canvascol
+    if (flushX) ImGui::PopStyleVar();
 
     // 底部：日志（自身滚动）
     // 复制名称/导出节点PNG 走节点右键菜单，整图/切图导出及打开输出目录走顶部「导出」菜单。
@@ -5344,6 +5369,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::EndChild();   // ##log
 
     ImGui::EndChild();   // ##leftcol（左列整体块到此结束）
+    if (leftCollapsed) ImGui::PopStyleVar();
 
     drawNodePanel(st, colH, treeHover);
     st.treeHoverPath = treeHover.path;   // 供测距叠加（含测试报告）读取本帧树悬停节点
