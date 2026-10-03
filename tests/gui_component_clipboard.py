@@ -61,7 +61,8 @@ def main():
         header = baseline["controls"][f"{component}:section"]
         copy_rect = baseline["controls"][f"{component}:component-copy"]
         delete_rect = baseline["controls"][f"{component}:component-delete"]
-        assert header[0] < copy_rect[0] < copy_rect[2] <= delete_rect[0] < delete_rect[2] <= header[2]
+        enabled_rect = baseline["controls"][f"{component}:/_enabled"]
+        assert header[0] < copy_rect[0] < copy_rect[2] <= delete_rect[0] < delete_rect[2] <= enabled_rect[0] < enabled_rect[2] <= header[2]
     assert "1:component-copy" not in baseline["controls"] and before == after
     left, right = baseline["controls"]["component-paste"], baseline["controls"]["component-add"]
     assert left[2] < right[0] and abs(left[1] - right[1]) < 1
@@ -198,7 +199,8 @@ def main():
             name = f"layout_{scale}_{narrow}"
             report, before, after = run(name, actions, frames=42, scale=scale)
             image = ui.Image.open(ui.OUT / f"{name}.png")
-            for target in ("component-paste", "component-add", "component-paste-choice:1", "component-clipboard-clear", "component-paste-confirm"):
+            for target in ("component-paste", "component-add", "component-paste-choice:1", "component-clipboard-clear", "component-paste-confirm",
+                           "2:component-copy", "2:component-delete", "2:/_enabled"):
                 x1, y1, x2, y2 = report["controls"][target]
                 assert 0 <= x1 < x2 <= image.width and 0 <= y1 < y2 <= image.height, (name, target, report["controls"][target])
             assert before == after

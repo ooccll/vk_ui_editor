@@ -2651,10 +2651,6 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
         if (component) {
             const auto pos = ImGui::GetCursorScreenPos();
             ImGui::SetCursorScreenPos(ImVec2(headerMax.x - 3 * ImGui::GetFrameHeight() - 2 * ImGui::GetStyle().ItemSpacing.x, headerMin.y));
-            const Property enabled = propertyFor(document.doc.arr[id], "_enabled");
-            drawScalar(id, "/_enabled", enabled, document.doc.arr[id].value("_enabled", true), "##enabled");
-            itemTooltip(enabled.tooltip, scale_);
-            ImGui::SameLine();
             if (copyIconButton("##copy-component", "复制组件")) copyComponent = id;
             record(std::to_string(id) + ":component-copy");
             ImGui::SameLine();
@@ -2663,6 +2659,10 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
                 removalToken_ = document.objectToken(id); removalRequested_ = true;
             }
             record(std::to_string(id) + ":component-delete");
+            ImGui::SameLine();
+            const Property enabled = propertyFor(document.doc.arr[id], "_enabled");
+            drawScalar(id, "/_enabled", enabled, document.doc.arr[id].value("_enabled", true), "##enabled");
+            itemTooltip(enabled.tooltip, scale_);
             ImGui::SetCursorScreenPos(pos);
         }
         if (open && objectType(document.doc.arr[id]) == "cc.Widget") drawWidget(id);
