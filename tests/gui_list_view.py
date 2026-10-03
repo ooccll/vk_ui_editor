@@ -1,9 +1,12 @@
 """Exercise flat and directory-tree prefab list views through real ImGui frames."""
 import argparse
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
+
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "tests" / "out" / "gui_list_view"
@@ -22,20 +25,21 @@ def write_prefab(path: Path, text: str):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def hover_click(frame: int, target: str):
+def hover_click(frame: int, target: str, button=0, x=0.5):
     return [
-        {"frame": frame - 1, "op": "hover", "target": target},
-        {"frame": frame, "op": "click", "target": target},
-        {"frame": frame + 1, "op": "release", "target": target},
+        {"frame": frame - 1, "op": "hover", "target": target, "x": x},
+        {"frame": frame, "op": "click", "target": target, "button": button, "x": x},
+        {"frame": frame + 1, "op": "release", "target": target, "button": button, "x": x},
     ]
 
 
-def run(exe: Path, name: str, actions=(), state=None, restore=False, index=None):
+def run(exe: Path, name: str, actions=(), state=None, restore=False, index=None, scale=1):
+    original = {path: path.read_bytes() for path in PREFABS.rglob("*.prefab")}
     script = OUT / (name + "_script.json")
     report = OUT / (name + ".json")
     script.write_text(json.dumps(actions, ensure_ascii=False), encoding="utf-8")
     args = [
-        str(exe), "--no-auto-index", "--ui-scale", "1", "--shot",
+        str(exe), "--no-auto-index", "--ui-scale", str(scale), "--shot",
         str(OUT / (name + ".png")), "--shot-frames", "28",
         "--edit-script", str(script), "--edit-report", str(report),
     ]
@@ -51,6 +55,7 @@ def run(exe: Path, name: str, actions=(), state=None, restore=False, index=None)
     assert process.returncode == 0 and report.exists(), (name, process.returncode, output)
     result = json.loads(report.read_text(encoding="utf-8"))
     assert not [event for event in result["events"] if event.get("error")], (name, result["events"])
+    assert all(path.read_bytes() == data for path, data in original.items()), name + ": source prefab changed"
     print("PASS", name, flush=True)
     return result
 
@@ -64,11 +69,123 @@ def build_index(index: Path):
     assert process.returncode == 0, process.stdout.decode("utf-8", errors="replace")
 
 
+def described_index():
+    index = OUT / "descriptions.json"
+    build_index(index)
+    data = json.loads(index.read_text(encoding="utf-8"))
+    for item in data["items"]:
+        filename = Path(item["rel_path"]).stem
+        if filename in ("One", "Second") or filename.startswith("Item"):
+            item["tab_descs"] = ["预制说明"]
+    index.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return index
+
+
+def assert_opened(report, relative):
+    assert Path(report["current"]).resolve() == (PREFABS / relative).resolve(), report["current"]
+    active = next(page for page in report["workspaces"] if page["id"] == report["activeWorkspace"])
+    assert Path(active["results"][report["listSelection"]]).resolve() == Path(report["current"]).resolve()
+
+
+def assert_row_pixels(name, report, filename, selected=False):
+    controls = report["controls"]
+    row = controls["result:" + filename]
+    text = controls["result-text:" + filename]
+    with Image.open(OUT / (name + ".png")) as shot:
+        image = shot.convert("RGB")
+    for key in ("result-text:", "result-desc:"):
+        rect = controls.get(key + filename)
+        if rect is None:
+            continue
+        assert row[0] <= rect[0] < rect[2] <= row[2]
+        assert row[1] <= rect[1] < rect[3] <= row[3]
+        pixels = image.crop((math.floor(rect[0]), math.floor(rect[1]),
+                             math.ceil(rect[2]), math.ceil(rect[3]))).tobytes()
+        assert sum(min(pixels[i:i + 3]) > 120 for i in range(0, len(pixels), 3)) > 4, \
+            (name, "文字未画在点击行内", key)
+    if selected:
+        # Sample the selected background beside the text at the text's vertical center.
+        sample = image.getpixel((int(row[2] - 6), int((text[1] + text[3]) / 2)))
+        assert sample == (42, 100, 150), (name, "选中背景与文字错位", sample)
+
+
+def interaction_tests(exe, tree_actions):
+    write_prefab(PREFABS / "A/Second.prefab", "Second")
+    write_prefab(PREFABS / "A/VeryLongPrefabNameThatMustStayOnOneLine.prefab", "Long")
+    index = described_index()
+    leave_list = [{"frame": 24, "op": "hover", "target": "preview-canvas"}]
+    for scale in (1, 1.5, 2):
+        for width in (360, 160):
+            suffix = f"{scale}_{width}"
+            setup = [{"frame": 1, "op": "list-panel", "width": width * scale}] + tree_actions
+            layout_name = "row_layout_" + suffix
+            layout = run(exe, layout_name, setup + leave_list, index=index, scale=scale)
+            one = layout["controls"]["result:One"]
+            second = layout["controls"]["result:Second"]
+            long_row = layout["controls"]["result:VeryLongPrefabNameThatMustStayOnOneLine"]
+            assert abs(one[3] - second[1]) < 1.1 * scale, (layout_name, "文件行之间存在空行")
+            assert abs(second[3] - long_row[1]) < 1.1 * scale
+            assert abs((one[3] - one[1]) - (long_row[3] - long_row[1])) < scale
+            assert_row_pixels(layout_name, layout, "One")
+            assert_row_pixels(layout_name, layout, "Second")
+            assert_row_pixels(layout_name, layout, "VeryLongPrefabNameThatMustStayOnOneLine")
+            for target in ("result-text:One", "result-desc:One", "result-text:Second"):
+                name = "click_" + target.replace(":", "_") + "_" + suffix
+                picked = run(exe, name, setup + hover_click(10, target) + leave_list, index=index, scale=scale)
+                filename = target.split(":")[1]
+                assert_opened(picked, f"A/{filename}.prefab")
+                assert_row_pixels(name, picked, filename, selected=True)
+                assert len(picked["workspaces"]) == 1
+
+    # Nested file rows retain their indentation and the same single-row hit behavior.
+    nested = run(exe, "nested_text_click", tree_actions + hover_click(8, "result-dir:A/Sub") +
+                 hover_click(14, "result-text:Two") + leave_list, index=index)
+    assert_opened(nested, "A/Sub/Two.prefab")
+    assert nested["controls"]["result-text:Two"][0] > nested["controls"]["result-text:One"][0]
+    assert_row_pixels("nested_text_click", nested, "Two", selected=True)
+
+    # Click the empty part of the row, and exercise each alternate opening route on visible text.
+    full_row = run(exe, "full_row_click", tree_actions + hover_click(10, "result:One", x=0.95) +
+                   leave_list, index=index)
+    assert_opened(full_row, "A/One.prefab")
+    for button, name in ((2, "middle_text_open"), (0, "ctrl_text_open")):
+        actions = list(tree_actions)
+        if button == 0:
+            actions += [{"frame": 8, "op": "key", "key": "ctrl", "down": True}]
+        actions += hover_click(10, "result-text:One", button=button)
+        if button == 0:
+            actions += [{"frame": 12, "op": "key", "key": "ctrl", "down": False}]
+        opened = run(exe, name, actions + leave_list, index=index)
+        assert_opened(opened, "A/One.prefab")
+        assert len(opened["workspaces"]) == 2
+        assert opened["workspaces"][0]["current"].endswith("Root.prefab")
+
+    menu = tree_actions + hover_click(10, "result-text:One", button=1)
+    copied = run(exe, "context_copy_name", menu + hover_click(16, "result-menu-copy-name"), index=index)
+    assert copied["clipboard"] == "One" and Path(copied["current"]).name == "Root.prefab"
+    context_open = run(exe, "context_open_tab", menu + hover_click(16, "result-menu-open-new-tab"), index=index)
+    assert_opened(context_open, "A/One.prefab")
+    assert len(context_open["workspaces"]) == 2
+
+    for i in range(80):
+        write_prefab(PREFABS / f"ZZ/Item{i:03}.prefab", f"Item{i:03}")
+    index = described_index()
+    for scale in (1, 1.5, 2):
+        setup = tree_actions + [{"frame": 8, "op": "list-scroll", "results": 1000 * scale}]
+        for target in ("result-text:Item040", "result-desc:Item040"):
+            name = "scroll_click_" + target.replace(":", "_") + "_" + str(scale)
+            picked = run(exe, name, setup + hover_click(14, target) + leave_list, index=index, scale=scale)
+            assert_opened(picked, "ZZ/Item040.prefab")
+            assert picked["listScroll"][0] > 0
+            assert_row_pixels(name, picked, "Item040", selected=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe")
     args = parser.parse_args()
     if OUT.exists():
+        assert OUT.resolve().is_relative_to((ROOT / "tests/out").resolve())
         shutil.rmtree(OUT)
     for relative, text in [
         ("Root.prefab", "Root"),
@@ -111,6 +228,7 @@ def main():
     assert restored["listView"] == "directory"
     assert "A" not in restored["expandedDirectories"]
     assert "results-tree" in restored["controls"]
+    interaction_tests(args.exe, tree_actions)
     print("All list view scenarios passed; screenshots and reports:", OUT)
 
 

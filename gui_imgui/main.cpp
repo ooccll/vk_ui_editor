@@ -3408,27 +3408,49 @@ void drawDirectoryResultLeaf(AppState& st, int index, std::string& rowTip, bool&
     const ResultRow& r = st.results[index];
     ImGui::PushID(index);
     const bool sel = index == st.selResult;
+    const ImVec2 textPos = ImGui::GetCursorScreenPos();
+    const float rowHeight = ImGui::GetTextLineHeight();
     if (ImGui::Selectable("##tree-row", sel,
-                          ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap,
-                          ImVec2(0, 0))) {
+                          ImGuiSelectableFlags_SpanAllColumns, ImVec2(0, rowHeight))) {
         if (ImGui::GetIO().KeyCtrl) requestWorkspace("new", st.workspaceId, r.path);
         else { st.fitPending = true; selectResult(st, index); }
     }
     recordUiControl(st, "result:" + r.fileName);
+    // Selectable 已占据这一行；只在其上绘制文字，避免 TextUnformatted 再占一行。
+    // 文字不提交新控件，右键、悬停与中键始终命中同一个文件行。
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 rowMax = ImGui::GetItemRectMax();
+    const float right = std::min(rowMax.x, dl->GetClipRectMax().x);
+    const ImVec2 nameSize = ImGui::CalcTextSize(r.fileName.c_str());
+    dl->PushClipRect(textPos, ImVec2(right, textPos.y + rowHeight), true);
+    dl->AddText(textPos, ImGui::GetColorU32(ImGuiCol_Text), r.fileName.c_str());
+    st.testControls["result-text:" + r.fileName] =
+        ImVec4(textPos.x, textPos.y, std::min(right, textPos.x + nameSize.x), textPos.y + rowHeight);
+    if (!r.desc.empty()) {
+        const ImVec2 descPos(textPos.x + nameSize.x + ImGui::GetStyle().ItemSpacing.x, textPos.y);
+        dl->AddText(descPos, palette::kTextDim, r.desc.c_str());
+        if (descPos.x < right)
+            st.testControls["result-desc:" + r.fileName] = ImVec4(descPos.x, descPos.y,
+                std::min(right, descPos.x + ImGui::CalcTextSize(r.desc.c_str()).x), descPos.y + rowHeight);
+    }
+    dl->PopClipRect();
     if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Middle))
         requestWorkspace("new", st.workspaceId, r.path);
     if (ImGui::BeginPopupContextItem("##tree-row-ctx")) {
         if (ImGui::MenuItem("在新分页打开")) requestWorkspace("new", st.workspaceId, r.path);
+        recordUiControl(st, "result-menu-open-new-tab");
         if (ImGui::MenuItem("复制文件名")) {
             ImGui::SetClipboardText(r.fileName.c_str());
             st.status = "已复制文件名";
             logLine(st, st.status + ": " + r.fileName);
         }
+        recordUiControl(st, "result-menu-copy-name");
         if (ImGui::MenuItem("复制绝对路径")) {
             ImGui::SetClipboardText(r.path.c_str());
             st.status = "已复制绝对路径";
             logLine(st, st.status + ": " + r.path);
         }
+        recordUiControl(st, "result-menu-copy-path");
         ImGui::EndPopup();
     }
     if (ImGui::IsItemHovered()) {
@@ -3441,11 +3463,6 @@ void drawDirectoryResultLeaf(AppState& st, int index, std::string& rowTip, bool&
     }
     if (st.scrollResultsToTop && index == 0) ImGui::SetScrollY(0.0f);
     if (st.scrollResults && index == st.selResult) ImGui::SetScrollHereY(0.5f);
-    ImGui::TextUnformatted(r.fileName.c_str());
-    if (!r.desc.empty()) {
-        ImGui::SameLine();
-        ImGui::TextColored(ImColor(palette::kTextDim), "%s", r.desc.c_str());
-    }
     ImGui::PopID();
 }
 
