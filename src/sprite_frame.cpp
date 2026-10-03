@@ -285,8 +285,50 @@ Image renderNineSlice(const Image& src, int targetWidth, int targetHeight, int b
     return result;
 }
 
-bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidth,
-                       int targetHeight, const SpriteSettings& settings, Image& out) {
+AtlasCache::SurfaceKey AtlasCache::makeSurfaceKey(const SpriteMeta& info, int targetWidth,
+                                                 int targetHeight, const SpriteSettings& s) {
+    return SurfaceKey(&info, targetWidth, targetHeight, s.type, s.trimmedMode,
+                      s.previewNativeTexture, s.noResize, s.samplerModel, s.fillType,
+                      s.previewScaleX, s.previewScaleY, s.fillStart, s.fillRange, s.fillCenterX,
+                      s.fillCenterY);
+}
+
+bool AtlasCache::surfaceLookup(const SpriteMeta& info, int targetWidth, int targetHeight,
+                               const SpriteSettings& settings, Image& out) {
+    const auto it = surfaces_.find(makeSurfaceKey(info, targetWidth, targetHeight, settings));
+    if (it == surfaces_.end()) return false;
+    out = it->second.image;              // 复制：调用方会就地翻转/着色，不能共享同一缓冲
+    it->second.lastUse = ++surfaceTick_;
+    return true;
+}
+
+void AtlasCache::surfaceStore(const SpriteMeta& info, int targetWidth, int targetHeight,
+                             const SpriteSettings& settings, const Image& image) {
+    if (image.empty()) return;
+    const SurfaceKey key = makeSurfaceKey(info, targetWidth, targetHeight, settings);
+    const size_t bytes = image.pixels.size();
+    if (bytes > kSurfaceBudgetBytes) return;   // 单张就超预算：不缓存，避免把整池挤空
+    auto existing = surfaces_.find(key);
+    if (existing != surfaces_.end()) surfaceBytes_ -= existing->second.image.pixels.size();
+    // 超预算时按最近使用时间淘汰，直到装得下
+    while (surfaceBytes_ + bytes > kSurfaceBudgetBytes && !surfaces_.empty()) {
+        auto oldest = surfaces_.begin();
+        for (auto it = surfaces_.begin(); it != surfaces_.end(); ++it)
+            if (it->second.lastUse < oldest->second.lastUse) oldest = it;
+        surfaceBytes_ -= oldest->second.image.pixels.size();
+        surfaces_.erase(oldest);
+    }
+    SurfaceEntry entry;
+    entry.image = image;
+    entry.lastUse = ++surfaceTick_;
+    surfaceBytes_ += bytes;
+    surfaces_.insert_or_assign(key, std::move(entry));
+}
+
+namespace {
+
+bool renderSpriteFrameUncached(AtlasCache& cache, const SpriteMeta& info, int targetWidth,
+                               int targetHeight, const SpriteSettings& settings, Image& out) {
     Image sprite;
     if (!cache.getSpriteImage(info, sprite)) return false;
     const int targetW = std::max(1, pyRoundToInt(
@@ -375,5 +417,17 @@ bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidt
     return true;
 }
 
+} // namespace
+
+bool renderSpriteFrame(AtlasCache& cache, const SpriteMeta& info, int targetWidth,
+                       int targetHeight, const SpriteSettings& settings, Image& out) {
+    // 跨帧复用：同一 (帧, 目标尺寸, 全部设置) 的重算结果逐字节相同，命中即省掉缩放/九宫格/
+    // 平铺/填充。改属性时绝大多数精灵的显示尺寸没变，因此这一层能吃掉渲染的主体耗时。
+    if (cache.surfaceLookup(info, targetWidth, targetHeight, settings, out)) return true;
+    if (!renderSpriteFrameUncached(cache, info, targetWidth, targetHeight, settings, out))
+        return false;
+    cache.surfaceStore(info, targetWidth, targetHeight, settings, out);
+    return true;
+}
 
 } // namespace pr

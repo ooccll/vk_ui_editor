@@ -3,6 +3,9 @@
 #include "asset_index.h"
 #include "raster_image.h"
 
+#include <cstdint>
+#include <tuple>
+
 namespace pr {
 
 // 精灵设置：对应 renderer 里从 cc.Sprite 组件数据读出的字段
@@ -36,9 +39,34 @@ public:
     // 提前并摊到多核上；解码失败的条目不入缓存，仍会在绘制时按原逻辑重试并计缺失。
     void prefetch(const std::vector<std::string>& texturePaths);
 
+    // 已渲染精灵表面缓存：键覆盖 renderSpriteFrame 的全部入参（帧身份 + 目标尺寸 + 全部设置），
+    // 因此命中结果是逐字节相同的重算结果，不影响像素口径；命中省掉缩放/九宫格/平铺/填充。
+    bool surfaceLookup(const SpriteMeta& info, int targetWidth, int targetHeight,
+                       const SpriteSettings& settings, Image& out);
+    void surfaceStore(const SpriteMeta& info, int targetWidth, int targetHeight,
+                      const SpriteSettings& settings, const Image& image);
+    // 缓存占用字节数（调试/测试用）
+    size_t surfaceBytes() const { return surfaceBytes_; }
+
 private:
     const AssetIndex& index_;
     std::map<std::string, Image> textures_;   // 对应 atlas_reader._texture_cache
+
+    // 键：帧身份（AssetIndex 存活期内稳定）+ 目标尺寸 + 全部 SpriteSettings 字段
+    using SurfaceKey = std::tuple<const SpriteMeta*, int, int, int, bool, bool, bool, int, int,
+                                  double, double, double, double, double, double>;
+    struct SurfaceEntry {
+        Image image;
+        uint64_t lastUse = 0;
+    };
+    std::map<SurfaceKey, SurfaceEntry> surfaces_;
+    size_t surfaceBytes_ = 0;
+    uint64_t surfaceTick_ = 0;
+    // 表面缓存上限：超过后按最近使用时间淘汰（大图表面单张可达数 MB）。
+    static constexpr size_t kSurfaceBudgetBytes = 192ull * 1024ull * 1024ull;
+
+    static SurfaceKey makeSurfaceKey(const SpriteMeta& info, int targetWidth, int targetHeight,
+                                     const SpriteSettings& s);
 };
 
 // 精灵帧对应的纹理文件路径（resolveTexturePath 为空时退回 plist 同名 .png）。

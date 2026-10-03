@@ -1697,6 +1697,16 @@ const MeasureBounds* lookupVisualBounds(AppState& st, int idx) {
     return measureBoundsValid(it->second) ? &it->second : nullptr;
 }
 
+// 诊断开关（不改默认行为）：置 PREFAB_FORCE_FULL_PREVIEW=1 时属性编辑也走全量重绘，
+// 用于对拍「增量局部重绘」与「全量重绘」的显示结果是否逐字节一致。
+bool forceFullPreview() {
+    static const bool on = [] {
+        const char* env = std::getenv("PREFAB_FORCE_FULL_PREVIEW");
+        return env != nullptr && env[0] == '1';
+    }();
+    return on;
+}
+
 // ---------------- 增量重绘：脏区计算 ----------------
 
 // 节点子树（含自身）屏幕包围盒的并集
@@ -1838,7 +1848,7 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     // 增量重绘判定：仅属性编辑（allowIncremental）且各项前提成立时走局部重绘。
     bool incremental = false;
     NodeScreenRect dirty;
-    if (allowIncremental && sameDocument && st.hasImage && !st.lastImage.empty() &&
+    if (allowIncremental && !forceFullPreview() && sameDocument && st.hasImage && !st.lastImage.empty() &&
         !next->dirtyAll && !st.injectLua &&  // Lua 动态子树几何随宿主联动，脏区难以界定，整图重绘
         st.lastImage.width == vp.imgW && st.lastImage.height == vp.imgH &&
         !subtreeHasInvertedMask(*tree.root)) {

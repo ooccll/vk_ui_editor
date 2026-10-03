@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <unordered_map>
 
 namespace pr {
 
@@ -304,6 +305,24 @@ bool alphaIsOpaque(const Image& image) {
     return true;
 }
 
+// 子树裁剪用：节点（含其后代）的保守屏幕包围盒。unbounded 表示子树内存在无法界定
+// 边界的绘制（目前只有反相 cc.Mask 覆盖整个视口），这类节点一律不裁剪。
+struct CullBox {
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    bool unbounded = false;
+};
+
+// 是否带启用的反相 cc.Mask（反相遮罩覆盖整个视口，其子树无法用包围盒界定）。
+bool nodeHasInvertedMask(Node& node);
+
+// 子树包围盒（2px 外扩）与裁剪区是否可能的相交；不相交即可整棵跳过。
+bool cullBoxMissesClip(const CullBox& b, const ClipRect& clip);
+
+// 后序计算子树保守包围盒并写入 out（含 dynamicChildren；后者是 Lua 注入的独立子树，
+// 用 Node* 作键以避免与主树 idx 撞号）。
+CullBox computeCullBoxes(Node& node, const Viewport& vp,
+                         std::unordered_map<const Node*, CullBox>& out);
+
 struct RenderContext {
     const AssetIndex* index = nullptr;
     AtlasCache* atlas = nullptr;
@@ -314,6 +333,8 @@ struct RenderContext {
     Node* currentNode = nullptr;   // 当前遍历节点（诊断归属用，随递归保存/恢复）
     // 输出像素矩形裁剪（增量重绘用）。active=false 时全幅渲染，行为与历史一致。
     ClipRect clip;
+    // 脏区外子树裁剪表（仅 clip.active 时构建）：Node* → 子树保守包围盒。
+    std::unordered_map<const Node*, CullBox> cull;
 
     // atlas_reader.render_sprite_frame 的调用口径（settings 来自组件数据 + 渲染层注入）
     bool resolveSprite(const std::string& uuid, int targetW, int targetH,
@@ -850,6 +871,15 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
 bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip,
                 double inheritedOpacity, std::string& err) {
     if (!nodeIsVisible(context, node)) return true;
+    // 增量重绘：与裁剪区不相交的子树整棵跳过（含其 Mask 构建与全部子节点）。
+    if (context.clip.active && !context.cull.empty()
+        && !context.options.probeSelfImageOnly && !context.options.probeSelfTextOnly) {
+        const auto cullIt = context.cull.find(&node);
+        if (cullIt != context.cull.end() && !cullIt->second.unbounded
+            && cullBoxMissesClip(cullIt->second, context.clip)) {
+            return true;
+        }
+    }
     Node* previousCurrent = context.currentNode;
     context.currentNode = &node;
     std::optional<Mask> clipStorage;
@@ -888,6 +918,35 @@ bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip
     const bool ok = renderNodeContents(context, node, img, effectiveClip, inheritedOpacity, err);
     context.currentNode = previousCurrent;
     return ok;
+}
+
+bool nodeHasInvertedMask(Node& node) {
+    Comp* mask = node.getEnabledComponent("cc.Mask");
+    if (mask == nullptr) return false;
+    const ordered_json& data = mask->json();
+    const ordered_json& invertedValue = member(data, "_N$inverted");
+    return invertedValue.is_null() ? truthy(member(data, "_inverted")) : truthy(invertedValue);
+}
+
+bool cullBoxMissesClip(const CullBox& b, const ClipRect& clip) {
+    return b.x1 + 2 < clip.x0 || b.x0 - 2 >= clip.x1 || b.y1 + 2 < clip.y0 || b.y0 - 2 >= clip.y1;
+}
+
+CullBox computeCullBoxes(Node& node, const Viewport& vp,
+                         std::unordered_map<const Node*, CullBox>& out) {
+    CullBox box;
+    nodeScreenBounds(node, vp, box.x0, box.y0, box.x1, box.y1);
+    box.unbounded = nodeHasInvertedMask(node);
+    auto merge = [&](const CullBox& c) {
+        box.x0 = std::min(box.x0, c.x0); box.y0 = std::min(box.y0, c.y0);
+        box.x1 = std::max(box.x1, c.x1); box.y1 = std::max(box.y1, c.y1);
+        box.unbounded = box.unbounded || c.unbounded;
+    };
+    for (Node* child : node.children) merge(computeCullBoxes(*child, vp, out));
+    for (DynamicChild& dc : node.dynamicChildren)
+        if (dc.node != nullptr) merge(computeCullBoxes(*dc.node, vp, out));
+    out[&node] = box;
+    return box;
 }
 
 } // namespace
@@ -994,6 +1053,12 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
     context.viewport.scale = options.scale;
     context.viewport.offsetX = 0.0;
     context.viewport.offsetY = 0.0;
+    // 增量重绘：先把每个节点的子树保守包围盒算好，脏区外的子树在 renderNode 里整棵跳过，
+    // 省掉与之无关的逐节点准备（精灵九宫格/缩放/着色、文本栅格、遮罩构建）与像素工作。
+    if (options.clip.active) {
+        ProfScope _p("render.cullBoxes");
+        computeCullBoxes(*root, context.viewport, context.cull);
+    }
 
     const bool rendered = renderNode(context, *root, out, nullptr, 255.0, err);
     profReportAccum("render.spriteResolve", g_spriteResolveNs);

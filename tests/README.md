@@ -72,8 +72,12 @@ prefab_preview_c++.exe incr-selftest <prefab> [--canvas-w N] [--canvas-h N] [--r
 
 ```cmd
 prefab_preview_c++.exe incr-selftest ^
-  G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab/Achievement/PanelAchievementAward.prefab --pretty
+  G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab/Achievement/PanelAchievementMian.prefab --pretty
 ```
+
+GUI 侧的对拍：`PREFAB_FORCE_FULL_PREVIEW=1` 是诊断环境变量（不改默认行为），
+置位后属性编辑也走全量重绘。用同一份 `--edit-script` 分别带/不带该变量跑两次 GUI 截图，
+可验证「增量局部重绘（脏矩形 + 子树裁剪 + 表面缓存）」与全量重绘的显示结果一致。
 
 ## state_survey.py — 全量状态普查
 
