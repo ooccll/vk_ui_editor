@@ -442,14 +442,15 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
     const Viewport& vp = context.viewport;
     double ax = 0.0, ay = 0.0;
     worldPointToScreen(node.worldAnchorX, node.worldAnchorY, vp, ax, ay);
-    const double s = vp.scale * std::max(0.0, node.worldScaleX);
-    if (s <= 0.0) return;
+    const double scaleX = vp.scale * node.worldScaleX;
+    const double scaleY = vp.scale * node.worldScaleY;
+    if (std::fabs(scaleX) <= 1e-9 || std::fabs(scaleY) <= 1e-9) return;
     if (std::getenv("PREFAB_SFX_DEBUG") != nullptr) {
         const char* uv = assets->materialSlots.empty() ? "-"
             : (assets->materialSlots[0].hasUv ? "uv" : "nouv");
         std::fprintf(stderr,
-                     "[sfx] node=%s anchor=(%.1f,%.1f) scale=%.3f parts=%zu slots=%zu blend=%d/%d %s\n",
-                     node.name.c_str(), ax, ay, s, sim.particles.size(),
+                     "[sfx] node=%s anchor=(%.1f,%.1f) scale=(%.3f,%.3f) parts=%zu slots=%zu blend=%d/%d %s\n",
+                     node.name.c_str(), ax, ay, scaleX, scaleY, sim.particles.size(),
                      assets->materialSlots.size(), assets->srcFactor, assets->dstFactor, uv);
     }
 
@@ -462,11 +463,11 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
         const SfxMaterialSlot& slot = assets->materialSlots[slotIdx];
         if (!slot.textureOk || slot.texture.empty()) continue;
         const Image& tex = slot.texture;
-        const double sizeX = p.size * s;
-        const double sizeY = (p.sizeH > 0.0f ? p.sizeH : p.size) * s;
+        const double sizeX = p.size * std::fabs(scaleX) * p.widthScale;
+        const double sizeY = (p.sizeH > 0.0f ? p.sizeH : p.size) * std::fabs(scaleY) * p.heightScale;
         if (sizeX < 0.5 && sizeY < 0.5) continue;
-        const double cx = ax + p.x * s;
-        const double cy = ay - p.y * s;   // pss 的 y 轴向上，输出屏幕 y 向下
+        const double cx = ax + p.x * scaleX;
+        const double cy = ay - p.y * scaleY;   // pss 的 y 轴向上，输出屏幕 y 向下
         // 引擎 UV 空间原点在左下（vUV 向上增大），采样器原点在左上 → 垂直翻转
         const double u0 = p.uvU0;
         const double u1 = p.uvU1;
@@ -479,9 +480,22 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
         // 材质 UV 动画：颜色层的 UV 速度/偏移/旋转（随时间推进）；无则不动
         const double uvOffU = slot.uvOffU + (slot.hasUv ? context.options.sfxTime * slot.uvSpeedU : 0.0);
         const double uvOffV = slot.uvOffV + (slot.hasUv ? context.options.sfxTime * slot.uvSpeedV : 0.0);
-        drawTexturedQuad(img, tex, cx, cy, sizeX, sizeY, -p.rotationDeg * kDeg2Rad, u0, v0, u1,
-                         v1, cr, cg, cb, alpha, slot.srcFactor, slot.dstFactor, &context.clip,
-                         uvOffU, uvOffV, slot.hasUv, slot.uvRotDeg);
+        auto drawParticle = [&](double rotationDeg, double extraWidth, double extraHeight) {
+            drawTexturedQuad(img, tex, cx, cy, sizeX * extraWidth, sizeY * extraHeight,
+                             -rotationDeg * kDeg2Rad, u0, v0, u1, v1, cr, cg, cb, alpha,
+                             slot.srcFactor, slot.dstFactor, &context.clip, uvOffU, uvOffV,
+                             slot.hasUv, slot.uvRotDeg);
+        };
+        drawParticle(p.rotationDeg, 1.0, 1.0);
+        // 粒子类型的 2D 近似：蝴蝶/交叉面片需要多张相交公告板，菱形使用 45° 面片。
+        if (p.particleType == 1) {
+            drawParticle(p.rotationDeg + 90.0, 1.0, 1.0);
+        } else if (p.particleType == 2) {
+            drawParticle(p.rotationDeg + 45.0, 1.0, 1.0);
+            drawParticle(p.rotationDeg - 45.0, 1.0, 1.0);
+        } else if (p.particleType == 3) {
+            drawParticle(p.rotationDeg + 45.0, 1.0, 1.0);
+        }
     }
 }
 

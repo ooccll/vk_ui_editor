@@ -552,11 +552,21 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             //  · 12/13 FOLLOW_LAUNCHER(_MESH)、14 BB_LAUNCHERDIR：面片随发射器朝向旋转
             //  · 1 VELOCITY、11 BB_VELOCITY：面片 +Y 对齐粒子速度方向
             float velRot = 0.0f;
+            float widthScale = 1.0f;
+            float heightScale = 1.0f;
             if (e.faceType == 12 || e.faceType == 14) {
                 rot += 2.0f * std::atan2(quat[2], quat[3]) * 180.0f / kPi;
-            } else if (e.faceType == 1 || e.faceType == 11) {
+            } else if (e.faceType == 1 || e.faceType == 11 || e.faceType == 15) {
                 const float sp2 = std::sqrt(vx * vx + vy * vy);
                 if (sp2 > 1e-4f) velRot = std::atan2(vy, vx) * 180.0f / kPi - 90.0f;
+            } else if (e.faceType == 2) { // LEAVES：引擎按粒子随机种子给面片滚转
+                rot += (frand(params.seed, emitterIdx, i, 60) * 2.0f - 1.0f) * 180.0f;
+            } else if (e.faceType == 3 || e.faceType == 6) { // LOCK_X / LOCK_NEGATIVE_X
+                widthScale = 0.05f; // X 锁定面投影到 2D 时接近侧面
+            } else if (e.faceType == 4 || e.faceType == 7) { // LOCK_Y / LOCK_NEGATIVE_Y
+                heightScale = 0.05f;
+            } else if (e.faceType == 5) { // LOCK_Z
+                rot += 180.0f;
             }
             rot += velRot;
             // 特效整体随宿主节点旋转
@@ -728,7 +738,14 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             p.size = sizeW;
             p.sizeH = sizeHt;
             p.rotationDeg = rot;
+            p.widthScale = widthScale;
+            p.heightScale = heightScale;
             p.materialIndex = e.materialIndex;
+            p.particleType = e.particleType;
+            p.sortMode = e.sortMode;
+            p.emitterOrder = emitterIdx;
+            p.age = age;
+            p.depth = posZ;
             for (int c = 0; c < 4; c++) p.rgba[c] = rgba[c];
 
             // ---------------- 子UV / UV 动画 ----------------
@@ -779,6 +796,22 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             out.particles.push_back(p);
         }
     }
+    // 引擎对半透明粒子按发射器指定的顺序排序；2D 预览用深度/年龄字段复现可观察的前后关系。
+    std::stable_sort(out.particles.begin(), out.particles.end(), [](const SfxParticle& a, const SfxParticle& b) {
+        const uint8_t mode = a.sortMode;
+        if (mode != b.sortMode) return a.emitterOrder < b.emitterOrder;
+        switch (mode) {
+            case 1: // view-projection depth
+            case 2: // distance to view
+                return a.depth < b.depth;
+            case 3: // oldest first
+                return a.age > b.age;
+            case 4: // newest first
+                return a.age < b.age;
+            default:
+                return a.emitterOrder < b.emitterOrder;
+        }
+    });
 }
 
 } // namespace pr
