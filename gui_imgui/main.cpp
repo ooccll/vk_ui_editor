@@ -462,7 +462,8 @@ struct SfxSessionEngine {
 };
 struct SessionState {
     std::map<std::string, SfxSessionEngine> sfxEngines;
-    std::string lastSfxRoot;
+    std::string lastSfxRoot, explicitSfxRoot;
+    ULONGLONG firstFrameMs = 0;
     bool sfxBackgroundStarted = false;
     ordered_json sfxTimings = ordered_json::array();
     inspector::ComponentClipboard componentClipboard;
@@ -491,6 +492,7 @@ std::string normalizeSfxRoot(const std::string& root) {
 }
 std::string resolveSfxRoot(const AppState& st) {
     if (st.sfxRootOverride && !st.sfxRoot.empty()) return normalizeSfxRoot(st.sfxRoot);
+    if (g_session && !g_session->explicitSfxRoot.empty()) return normalizeSfxRoot(g_session->explicitSfxRoot);
     const auto derived = pr::detectSfxRootFromPrefab(st.currentAbs.empty() ? st.prefabRoot : st.currentAbs);
     if (!derived.empty()) return normalizeSfxRoot(derived);
     if (g_session && !g_session->lastSfxRoot.empty()) return normalizeSfxRoot(g_session->lastSfxRoot);
@@ -5838,7 +5840,14 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
     report["picker"] = st.inspectorUi.pickerState();
     report["componentClipboard"] = st.inspectorUi.componentClipboardState();
     report["clipboard"] = ImGui::GetClipboardText() == nullptr ? "" : ImGui::GetClipboardText();
-    if (g_session) report["sfxTimings"] = g_session->sfxTimings;
+    if (g_session) {
+        report["sfxTimings"] = g_session->sfxTimings;
+        report["firstFrameMs"] = g_session->firstFrameMs;
+        report["sfxEngines"] = ordered_json::array();
+        for (const auto& pair : g_session->sfxEngines)
+            report["sfxEngines"].push_back({{"root",pair.first},{"launches",pair.second.service->launches()},
+                {"ready",pair.second.service->engineReady()}, {"state",pr::sfxPreviewStateName(pair.second.service->state())}});
+    }
     report["workspaces"] = workspaceTestReport();
     if (g_session) { report["activeWorkspace"] = g_session->activeId; report["events"] = g_session->events; }
     std::string err;
@@ -5994,6 +6003,7 @@ int main(int argc, char** argv) {
     (void)argv;
     const std::vector<std::string> args = wideArgsUtf8();
     if (args.size() == 3 && args[1] == "--sfx-worker") return pr::runSfxPreviewWorker(args[2]);
+    const ULONGLONG guiStartedAt = GetTickCount64();
     const int argCount = static_cast<int>(args.size());
     std::string selftestPrefab;
     std::string selftestOut;
@@ -6193,7 +6203,7 @@ int main(int argc, char** argv) {
     if (devNoText) st.noText = true;
     if (!devSfxRoot.empty()) {
         st.sfxRoot = fromAtFile(devSfxRoot);
-        st.sfxRootOverride = true;
+        st.sfxRootOverride = true; session.explicitSfxRoot = st.sfxRoot;
     }
     if (devSfx) {
         st.sfxDevForceAll = true;             // 截图/脚本：渲染全部 SFX 节点
@@ -6578,6 +6588,7 @@ int main(int argc, char** argv) {
             ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
             g_swap->Present(0, 0);
             if (!session.sfxBackgroundStarted) {
+                session.firstFrameMs = GetTickCount64() - guiStartedAt;
                 session.sfxBackgroundStarted = true;
                 sessionSfxEngine(resolveSfxRoot(activeWorkspace(st)));
                 activeWorkspace(st).previewInvalidated = true;
@@ -6722,7 +6733,8 @@ int main(int argc, char** argv) {
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         g_swap->Present(1, 0);
         if (!session.sfxBackgroundStarted) {
-            session.sfxBackgroundStarted = true;
+            session.firstFrameMs = GetTickCount64() - guiStartedAt;
+                session.sfxBackgroundStarted = true;
             sessionSfxEngine(resolveSfxRoot(activeWorkspace(st)));
             activeWorkspace(st).previewInvalidated = true;
         }

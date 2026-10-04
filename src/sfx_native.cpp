@@ -1,4 +1,5 @@
 #include "sfx_native.h"
+#include "sfx_render.h"
 #include "win_process.h"
 #include <algorithm>
 #include <cmath>
@@ -271,8 +272,13 @@ struct NativeSfxRenderer::Impl {
         reset(r);
         // Exercise real particles before waiting: texture uploads may start only after emission.
         // This hidden warmup is discarded; official playback always starts with a fresh actor.
-        const double sample = std::min(5.0, std::max(1.0, r.time));
-        while (time + 1e-6 < sample) { step(std::min(1.0 / 60.0, sample - time)); Sleep(1); }
+        const double sample = std::min(30.0, std::max({1.0, r.time, estimateSfxDuration(r.clientRoot, r.pssPath)}));
+        // Warmup may sample coarsely because this actor is discarded, not used for playback.
+        // Bound speculative work even for effects with long delayed emitters.
+        while (time + 1e-6 < sample && GetTickCount64() - started < 1500) {
+            step(std::min(1.0 / 30.0, sample - time)); Sleep(1);
+        }
+        metrics["preparedThroughSeconds"] = time;
         const auto start = GetTickCount64();
         do { Sleep(5); step(0); } while (GetTickCount64() - start < 500);
         prepared.insert(key);

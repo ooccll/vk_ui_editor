@@ -59,12 +59,22 @@ def main():
     warm = [{"frame": 4, "op": "wait", "ms": 3500}, {"frame": 8, "op": "wait", "ms": 2000}]
     prepared = run("prepared", False, warm)
     assert prepared["sfx"]["engineReady"] and prepared["sfx"]["prepared"] and not prepared["sfx"]["hasFrame"], prepared["sfx"]
+    ordinary = run("ordinary", False, [{"frame": 2,"op":"inspect","id":3},
+        {"frame": 4,"op":"wait","ms":3500}])
+    assert ordinary["sfxEngines"][0]["ready"] and ordinary["imageHash"] == idle["imageHash"], ordinary["sfxEngines"]
+    assert ordinary["firstFrameMs"] < ordinary["sfxTimings"][0]["elapsedMs"], ordinary["sfxTimings"]
+    rapid = run("rapid", False, warm + [
+        {"frame":12,"op":"inspect","id":3}, {"frame":13,"op":"inspect","id":1},
+        {"frame":14,"op":"inspect","id":3}, {"frame":15,"op":"inspect","id":1},
+        {"frame":18,"op":"wait","ms":300}, {"frame":24,"op":"wait","ms":300}])
+    assert rapid["sfx"]["prepared"] and not rapid["sfx"]["hasFrame"] and rapid["sfx"]["launches"]==1,rapid["sfx"]
     replay = run("replay", False, warm + ui.click(12,"2:sfx-play") +
         [{"frame": 16, "op": "wait", "ms": 250}] + ui.click(19,"2:sfx-play") +
         [{"frame": 23, "op": "wait", "ms": 250}] + ui.click(25,"2:sfx-stop") + ui.click(29,"2:sfx-play") +
         [{"frame": 33, "op": "wait", "ms": 250}])
     assert replay["sfx"]["hasFrame"] and replay["sfx"]["launches"] == 1 and not replay["sfx"]["error"], replay["sfx"]
     assert sum(t["operation"] == "warmup" for t in replay["sfxTimings"]) == 1, replay["sfxTimings"]
+    print("first UI frame ms:", ordinary["firstFrameMs"])
     print("timings:", replay["sfxTimings"])
     print("PASS native-only backend, stop, node cancellation, lazy startup, visible native overlay, timeline pause, unchanged prefab")
 

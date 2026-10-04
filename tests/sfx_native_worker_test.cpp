@@ -5,13 +5,15 @@
 #include <cstdio>
 #include <stdexcept>
 #include <thread>
+#include <filesystem>
+#include <fstream>
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "../third_party/stb/stb_image_write.h"
 namespace pr {
 Image::Image(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) : width(w), height(h), pixels(size_t(w)*h*4) {
     for (size_t i=0; i<pixels.size(); i+=4) {pixels[i]=r;pixels[i+1]=g;pixels[i+2]=b;pixels[i+3]=a;}
 }
-double estimateSfxDuration(const std::string&, const std::string&) {return 1;}
+double estimateSfxDuration(const std::string&, const std::string& pss) {return pss.find("delayed") != std::string::npos ? 5 : 1;}
 }
 static pr::SfxFrameResult request(pr::SfxPreview& preview, const pr::SfxFrameRequest& r) {
     preview.request(r);
@@ -77,6 +79,35 @@ int main(int argc, char** argv) {
         auto resized = request(preview,r);
         if (!resized.error.empty()) std::printf("resize error: %s\n", resized.error.c_str());
         check(resized.error.empty() && resized.image.width == 512 && preview.launches() == 1, "resize discarded engine");
+        r.opacity = 0;
+        for (int i=0;i<3;++i) {
+            r.time += 0.02;
+            auto blank = request(preview,r);
+            check(blank.error.empty() && blank.elapsedMs < 500, "invisible effect incurs repeated warmup waits");
+            for (auto pixel : blank.image.pixels) check(pixel == 0, "invisible frame is not empty");
+        }
+        r.opacity = 255;
+        // Copy the installed test PSS into build/, delaying its launcher by two seconds.
+        std::ifstream input("G:/HD/sword3-products/client/data/public/TagEditor/Default.pss", std::ios::binary);
+        std::vector<char> bytes((std::istreambuf_iterator<char>(input)), {});
+        auto read32 = [&](size_t at) { uint32_t value; std::memcpy(&value, bytes.data()+at, 4); return value; };
+        check(bytes.size()>52 && read32(12)<100, "unexpected native test PSS header");
+        bool delayed = false;
+        for (uint32_t n=0;n<read32(12);++n) if (read32(16+n*12)==2) {
+            size_t offset=read32(20+n*12); check(offset+316<=bytes.size(), "invalid test launcher");
+            float delay=2; std::memcpy(bytes.data()+offset+312,&delay,4); delayed=true;
+        }
+        check(delayed,"test PSS has no launcher");
+        std::ofstream file("build/native-delayed.pss",std::ios::binary); file.write(bytes.data(),bytes.size()); file.close();
+        r.pssPath=std::filesystem::absolute("build/native-delayed.pss").u8string(); r.time=0; ++r.generation;
+        r.operation="prepare"; auto delayPrepared=request(preview,r);
+        check(delayPrepared.error.empty(),"delayed preparation failed");
+        r.operation="render"; r.time=2.96; auto delayFrame=request(preview,r);
+        check(delayFrame.error.empty(),"delayed rendering failed");
+        size_t delayedLit=0;
+        for(size_t i=0;i<delayFrame.image.pixels.size();i+=4) delayedLit+=delayFrame.image.pixels[i]!=0;
+        check(delayedLit>100,"delayed particles lost after preparation");
+        std::printf("delayed particles=%zu frame=%.1f ms\n",delayedLit,delayFrame.elapsedMs);
         r.pssPath = "data/missing-native-probe.pss";
         auto missing = request(preview,r);
         check(!missing.error.empty() && missing.image.empty(), "missing PSS not isolated");
