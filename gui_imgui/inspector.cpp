@@ -1267,9 +1267,7 @@ void Inspector::drawSfx(int id) {
     // cc.SFX：上方为近似预览的播放/时间控制（仅当前选中该特效节点时可用），下方仍可编辑常规字段
     const int owner = nodeOfComponent(document_->doc.arr, id);
     const bool active = sfx_.selectedIsSfx && sfx_.nodeId >= 0 && owner == sfx_.nodeId;
-    ImGui::TextUnformatted("特效预览（近似）");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("按 .pss 近似预览该特效；网格/轨道/光束/拖尾等模块不还原。");
+    ImGui::TextUnformatted("特效预览");
     if (!active) {
         ImGui::TextDisabled("选中该特效节点后可播放/拖动时间");
         record(std::to_string(id) + ":sfx-panel");
@@ -1277,14 +1275,36 @@ void Inspector::drawSfx(int id) {
         ImGui::TextWrapped("未推导到特效数据根（该 prefab 不在带 client 的工程里？）");
         record(std::to_string(id) + ":sfx-panel");
     } else if (sfx_.playing != nullptr && sfx_.time != nullptr) {
+        if (sfx_.backend != nullptr) {
+            if (ImGui::Combo("后端", sfx_.backend, "客户端引擎\0近似预览\0")) {
+                *sfx_.playing = false;
+                if (sfx_.requested) *sfx_.requested = false;
+                if (sfx_.retry) *sfx_.retry = true;
+                if (sfx_.invalidated) *sfx_.invalidated = true;
+            }
+            record(std::to_string(id) + ":sfx-backend");
+        }
         const float dur = std::max(0.1f, sfx_.duration);
         if (*sfx_.time > dur) *sfx_.time = dur;
         if (ImGui::Button(*sfx_.playing ? "播放中…（点击重播）" : "播放")) {
             *sfx_.playing = true;
             *sfx_.time = 0.0f;
+            if (sfx_.requested) *sfx_.requested = true;
+            if (sfx_.retry) *sfx_.retry = true;
             if (sfx_.invalidated != nullptr) *sfx_.invalidated = true;
         }
         record(std::to_string(id) + ":sfx-play");
+        ImGui::SameLine();
+        if (ImGui::Button("暂停")) *sfx_.playing = false;
+        record(std::to_string(id) + ":sfx-pause");
+        ImGui::SameLine();
+        if (ImGui::Button("停止")) {
+            *sfx_.playing = false;
+            *sfx_.time = 0.0f;
+            if (sfx_.requested) *sfx_.requested = false;
+            if (sfx_.invalidated) *sfx_.invalidated = true;
+        }
+        record(std::to_string(id) + ":sfx-stop");
         ImGui::TextUnformatted("时间");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(-1.0f);
@@ -1292,9 +1312,11 @@ void Inspector::drawSfx(int id) {
         if (ImGui::SliderFloat("##sfx-time", &t, 0.0f, dur, "t=%.2fs")) {
             *sfx_.time = t;
             *sfx_.playing = false;   // 拖动即把特效固定在该时刻
+            if (sfx_.requested) *sfx_.requested = true;
             if (sfx_.invalidated != nullptr) *sfx_.invalidated = true;
         }
         record(std::to_string(id) + ":sfx-time");
+        if (!sfx_.status.empty()) ImGui::TextDisabled("%s", sfx_.status.c_str());
         if (sfx_.warnings != nullptr) {
             for (const std::string& w : *sfx_.warnings) ImGui::TextWrapped("· %s", w.c_str());
         }

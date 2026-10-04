@@ -1,0 +1,60 @@
+#pragma once
+#include "raster_image.h"
+#include "third_party/nlohmann/json.hpp"
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace pr {
+
+struct SfxFrameRequest {
+    std::string clientRoot;
+    std::string pssPath;
+    std::string backend = "client";
+    int width = 1600, height = 900;
+    double time = 0.0;
+    double anchorX = 0.0, anchorY = 0.0;
+    double scaleX = 1.0, scaleY = 1.0, rotation = 0.0;
+    double opacity = 255.0, z = 0.5;
+    int red = 255, green = 255, blue = 255;
+    bool perspective = false, loop = true;
+};
+
+enum class SfxPreviewState { idle, starting, rendering, ready, failed };
+const char* sfxPreviewStateName(SfxPreviewState state);
+nlohmann::json sfxRequestJson(const SfxFrameRequest& request);
+bool parseSfxRequest(const nlohmann::json& json, SfxFrameRequest& request, std::string& error);
+
+struct SfxFrameResult {
+    uint64_t serial = 0;
+    SfxFrameRequest request;
+    Image image;
+    double duration = 1.0;
+    std::string error;
+    std::vector<std::string> warnings;
+};
+
+// Lazy, asynchronous process boundary. DLLs and particle resources are only opened by the worker.
+class SfxPreview {
+public:
+    explicit SfxPreview(int timeoutMs = 15000);
+    ~SfxPreview();
+    SfxPreview(const SfxPreview&) = delete;
+    SfxPreview& operator=(const SfxPreview&) = delete;
+    void request(const SfxFrameRequest& request);
+    bool poll(SfxFrameResult& result);
+    void stop();
+    SfxPreviewState state() const;
+    uint64_t launches() const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Internal entry point in the same executable, before creating the GUI or loading a prefab.
+int runSfxPreviewWorker(const std::string& channel);
+bool renderApproximateSfxFrame(const SfxFrameRequest& request, Image& image,
+                              std::vector<std::string>& warnings, std::string& error);
+
+} // namespace pr

@@ -24,6 +24,7 @@
 #include "prof.h"
 #include "render_node.h"
 #include "sfx_render.h"
+#include "sfx_preview.h"
 #include "search_index.h"
 #include "sha256.h"
 #include "slice_exporter.h"
@@ -414,6 +415,17 @@ struct AppState {
     int sfxLastSelected = -1;                   // 用于感知「选中节点变化」
     bool sfxPlaying = false;                    // 是否正在播放
     bool sfxLoop = true;                        // 当前 cc.SFX.loop
+    bool sfxRequested = false;
+    bool sfxRetry = false;
+    int sfxBackend = 1; // 0: client DLL; 1: isolated approximate preview
+    int sfxOwnerNode = -1;
+    std::string sfxOwnerDocument;
+    std::shared_ptr<pr::SfxPreview> sfxService;
+    pr::Image sfxFrame;
+    std::string sfxRequestKey;
+    std::string sfxIdentityKey;
+    std::string sfxBackendError;
+    std::vector<std::string> sfxBackendWarnings;
     float sfxPlayAccum = 0.0f;                  // 播放节流累加
     float sfxDuration = 1.0f;                   // 当前选中特效的时长（inspector 滑块上限）
     bool sfxDevForceAll = false;                // --sfx：渲染全部 SFX 节点（截图/脚本用）
@@ -1884,6 +1896,15 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     }
     st.sfxEnabled = st.sfxDevForceAll || sfxSelId >= 0;
     st.sfxSelectedId = st.sfxDevForceAll ? -1 : sfxSelId;
+    if (st.sfxOwnerDocument != abs || st.sfxOwnerNode != sfxSelId) {
+        st.sfxService.reset(); st.sfxFrame = pr::Image();
+        st.sfxRequested = false; st.sfxRetry = false;
+        st.sfxRequestKey.clear(); st.sfxBackendError.clear(); st.sfxBackendWarnings.clear();
+        st.sfxIdentityKey.clear();
+        st.sfxPlaying = false;
+        st.sfxDuration = 1.0f;
+        st.sfxOwnerDocument = abs; st.sfxOwnerNode = sfxSelId;
+    }
     st.sfxLoop = true;
     if (st.sfxSelectedId < 0) st.sfxPlaying = false;   // 选中非特效节点则停止播放
     // 特效数据根从 prefab 自动推导（显式 --sfx-root 覆盖时不再推导）
@@ -1896,7 +1917,7 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
             st.sfxLoggedWarnings.clear();
         }
     }
-    ro.sfxEnabled = st.sfxEnabled && !st.sfxRoot.empty();
+    ro.sfxEnabled = st.sfxEnabled && !st.sfxRoot.empty() && (st.sfxRequested || st.sfxDevForceAll);
     ro.sfxRoot = st.sfxRoot;
     ro.sfxAllNodes = st.sfxDevForceAll;
     ro.sfxNodeId = sfxSelId;
@@ -1922,7 +1943,6 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
         }
     }
     // 当前选中特效的时长（供 inspector 的播放/滑块使用）
-    st.sfxDuration = 1.0f;
     if (!st.sfxDevForceAll && sfxSelId >= 0 && !st.sfxRoot.empty()) {
         const auto sit = tree.byIdx.find(sfxSelId);
         pr::Comp* c = sit != tree.byIdx.end() && sit->second != nullptr
@@ -1931,13 +1951,6 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
             const auto& sfxJson = c->json();
             st.sfxLoop = pr::member(sfxJson, "loop").is_null()
                 ? true : pr::truthy(pr::member(sfxJson, "loop"));
-            const std::string pssRel = pr::strOr(pr::member(c->json(), "pssPath"), "");
-            std::shared_ptr<const pr::SfxAssets> assets;
-            std::string sfxErr;
-            if (!pssRel.empty() && pr::loadSfxAssets(st.sfxRoot, pssRel, assets, sfxErr)
-                && assets != nullptr && assets->pssOk) {
-                st.sfxDuration = static_cast<float>(pr::sfxDurationSeconds(assets->pss));
-            }
         }
     }
     const std::vector<int> keepSelPath = keepSelection;
@@ -1948,6 +1961,52 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     vp.scale = ro.scale;
     vp.offsetX = 0.0;
     vp.offsetY = 0.0;
+    if (!st.sfxDevForceAll) {
+        ro.sfxExternalFrame = true;
+        if (!st.sfxRequested) {
+            st.sfxService.reset(); st.sfxFrame = pr::Image();
+            st.sfxBackendError.clear(); st.sfxBackendWarnings.clear(); st.sfxRequestKey.clear();
+        }
+        if (ro.sfxEnabled && sfxSelId >= 0) {
+            pr::Node* node = tree.byIdx.at(sfxSelId);
+            const auto& data = node->getEnabledComponent("cc.SFX")->json();
+            pr::SfxFrameRequest request;
+            request.clientRoot = st.sfxRoot;
+            request.pssPath = pr::strOr(pr::member(data, "pssPath"), "");
+            request.backend = st.sfxBackend == 0 ? "client" : "approximate";
+            request.width = vp.imgW; request.height = vp.imgH; request.time = ro.sfxTime;
+            request.anchorX = node->worldAnchorX; request.anchorY = node->worldAnchorY;
+            request.scaleX = node->worldScaleX; request.scaleY = node->worldScaleY;
+            request.rotation = node->worldRotationZ;
+            request.opacity = node->opacity;
+            for (pr::Node* ancestor = node->parent; ancestor != nullptr; ancestor = ancestor->parent)
+                request.opacity *= ancestor->opacity / 255.0;
+            request.red = node->colorR; request.green = node->colorG; request.blue = node->colorB;
+            request.z = pr::numOr(pr::member(data, "z"), 0.5);
+            request.perspective = pr::truthy(pr::member(data, "isPerspective"));
+            request.loop = st.sfxLoop;
+            const std::string key = pr::sfxRequestJson(request).dump();
+            auto identity = pr::sfxRequestJson(request);
+            identity.erase("time");
+            const std::string identityKey = identity.dump();
+            if (identityKey != st.sfxIdentityKey) {
+                st.sfxService.reset(); st.sfxFrame = pr::Image(); st.sfxRequestKey.clear();
+                st.sfxBackendError.clear(); st.sfxBackendWarnings.clear();
+                st.sfxIdentityKey = identityKey;
+            }
+            if (st.sfxRetry) {
+                st.sfxService.reset(); st.sfxFrame = pr::Image(); st.sfxRequestKey.clear();
+                st.sfxBackendError.clear(); st.sfxBackendWarnings.clear(); st.sfxRetry = false;
+            }
+            if (st.sfxBackendError.empty() && key != st.sfxRequestKey) {
+                if (!st.sfxService) st.sfxService = std::make_shared<pr::SfxPreview>();
+                st.sfxService->request(request); st.sfxRequestKey = key;
+            }
+            ro.sfxFrame = &st.sfxFrame;
+        }
+        st.sfxWarnings = st.sfxBackendWarnings;
+        if (!st.sfxBackendError.empty()) st.sfxWarnings.push_back(st.sfxBackendError);
+    }
     std::map<int, NodeScreenRect> nodeRects;
     collectNodeRects(*tree.root, vp, tree.byIdx, nodeRects);
 
@@ -4026,6 +4085,13 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         sfxState.rootReady = !st.sfxRoot.empty();
         sfxState.duration = std::max(0.1f, st.sfxDuration);
         sfxState.warnings = &st.sfxWarnings;
+        sfxState.requested = &st.sfxRequested;
+        sfxState.retry = &st.sfxRetry;
+        sfxState.backend = &st.sfxBackend;
+        sfxState.status = !st.sfxService ? "未启动" :
+            (st.sfxService->state() == pr::SfxPreviewState::starting ? "启动中" :
+             st.sfxService->state() == pr::SfxPreviewState::rendering ? "渲染中" :
+             st.sfxService->state() == pr::SfxPreviewState::failed ? "特效后端不可用" : "就绪");
         if (sfxState.selectedIsSfx) {
             sfxState.playing = &st.sfxPlaying;
             sfxState.time = &st.sfxNodeTimes[st.sfxSelectedId];
@@ -5706,7 +5772,11 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         if (it != st.sfxNodeTimes.end()) sfxT = it->second;
         report["sfx"] = {{"selectedId", st.sfxSelectedId}, {"playing", st.sfxPlaying},
                          {"time", sfxT}, {"duration", st.sfxDuration}, {"loop", st.sfxLoop},
-                         {"enabled", st.sfxEnabled}, {"root", st.sfxRoot}};
+                         {"enabled", st.sfxEnabled}, {"root", st.sfxRoot},
+                         {"requested", st.sfxRequested}, {"backend", st.sfxBackend},
+                         {"state", st.sfxService ? pr::sfxPreviewStateName(st.sfxService->state()) : "idle"},
+                         {"launches", st.sfxService ? st.sfxService->launches() : 0},
+                         {"error", st.sfxBackendError}, {"hasFrame", !st.sfxFrame.empty()}};
     }
     report["picker"] = st.inspectorUi.pickerState();
     report["componentClipboard"] = st.inspectorUi.componentClipboardState();
@@ -5788,6 +5858,18 @@ std::vector<std::string> wideArgsUtf8() {
 void tickSfxPlayback(AppState& st, bool fixedStep) {
     static std::chrono::steady_clock::time_point g_sfxLastTick = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
+    if (st.sfxService) {
+        pr::SfxFrameResult result;
+        if (st.sfxService->poll(result)) {
+            st.sfxBackendError = result.error;
+            st.sfxBackendWarnings = std::move(result.warnings);
+            st.sfxFrame = std::move(result.image);
+            if (std::isfinite(result.duration) && result.duration > 0.0)
+                st.sfxDuration = static_cast<float>(result.duration);
+            if (!st.sfxBackendError.empty()) st.sfxPlaying = false;
+            st.previewInvalidated = true;
+        }
+    }
     const bool playing = st.sfxPlaying && st.sfxSelectedId >= 0 && !st.currentAbs.empty()
         && st.sfxEnabled && !st.sfxRoot.empty();
     if (playing) {
@@ -5823,6 +5905,7 @@ int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
     const std::vector<std::string> args = wideArgsUtf8();
+    if (args.size() == 3 && args[1] == "--sfx-worker") return pr::runSfxPreviewWorker(args[2]);
     const int argCount = static_cast<int>(args.size());
     std::string selftestPrefab;
     std::string selftestOut;
@@ -5840,6 +5923,7 @@ int main(int argc, char** argv) {
     bool devNoText = false;
     bool devSfx = false;
     bool devSfxAutoPlay = false;    // --sfx-play：选中特效节点后自动起播（自动化验证用）
+    int devSfxBackend = 1;
     std::string devSfxRoot;
     double devSfxTime = 0.0;
     bool devNoDynamicOverlay = false;
@@ -5895,6 +5979,7 @@ int main(int argc, char** argv) {
         else if (a == "--sfx-root" && i + 1 < argc) devSfxRoot = args[++i];
         else if (a == "--sfx-time" && i + 1 < argc) devSfxTime = std::atof(args[++i].c_str());
         else if (a == "--sfx-play") devSfxAutoPlay = true;
+        else if (a == "--sfx-backend" && i + 1 < argCount) devSfxBackend = args[++i] == "approximate" ? 1 : 0;
         else if (a == "--no-dynamic-overlay") devNoDynamicOverlay = true;
         else if (a == "--wireframe") devWireframe = true;
         else if (a == "--names") devNames = true;
@@ -6014,13 +6099,14 @@ int main(int argc, char** argv) {
     if (devBackground) st.showBackground = true;
     if (devNoSprites) st.sprites = false;
     if (devNoText) st.noText = true;
+    st.sfxBackend = devSfxBackend;
+    if (!devSfxRoot.empty()) {
+        st.sfxRoot = fromAtFile(devSfxRoot);
+        st.sfxRootOverride = true;
+    }
     if (devSfx) {
         st.sfxDevForceAll = true;             // 截图/脚本：渲染全部 SFX 节点
         st.sfxDevTime = static_cast<float>(devSfxTime);
-        if (!devSfxRoot.empty()) {            // 显式覆盖（一般不用，默认自动推导）
-            st.sfxRoot = fromAtFile(devSfxRoot);
-            st.sfxRootOverride = true;
-        }
     }
     if (devNoDynamicOverlay) st.dynamicOverlay = false;
     if (devWireframe) st.showWireframe = true;
@@ -6332,6 +6418,7 @@ int main(int argc, char** argv) {
             // SFX 预览：--sfx-play 在选中特效节点后的第一帧起播，随后按定步长推进（脚本可复现）
             if (devSfxAutoPlay && !devSfxAutoPlayStarted && st.sfxSelectedId >= 0) {
                 st.sfxPlaying = true;
+                st.sfxRequested = true;
                 st.sfxNodeTimes[st.sfxSelectedId] = 0.0f;
                 devSfxAutoPlayStarted = true;
             }

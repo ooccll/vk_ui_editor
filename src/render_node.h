@@ -80,6 +80,9 @@ struct RenderOptions {
     // 渲染全部 SFX 节点（仅供 GUI 的 --sfx 截图与既有脚本沿用旧行为）。
     int sfxNodeId = -1;
     bool sfxAllNodes = false;
+    // GUI's isolated worker supplies a complete transparent frame. A missing frame skips SFX only.
+    bool sfxExternalFrame = false;
+    const Image* sfxFrame = nullptr;
     // 收集到的 SFX 提示（缺资源、不可还原模块等），由调用方展示。
     std::vector<std::string>* sfxWarnings = nullptr;
 };

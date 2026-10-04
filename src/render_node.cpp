@@ -14,6 +14,7 @@
 // SFX 特效近似预览（默认不启用；仅当 RenderOptions.sfxEnabled 且给出数据根时参与）
 #include "particle_sim.h"
 #include "sfx_render.h"
+#include "sfx_preview.h"
 
 #include <algorithm>
 #include <cmath>
@@ -409,6 +410,13 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
     const ordered_json& data = sfxComp->json();
     const std::string pssRel = strOr(member(data, "pssPath"), "");
     if (pssRel.empty()) return;
+
+    if (context.options.sfxExternalFrame) {
+        if (context.options.sfxFrame != nullptr && !context.options.sfxFrame->empty()) {
+            composite(img, *context.options.sfxFrame, 0, 0, 1, 771, nullptr, &context.clip);
+        }
+        return;
+    }
 
     std::shared_ptr<const SfxAssets> assets;
     std::string sfxErr;
@@ -1299,6 +1307,31 @@ void collectSfxNodeIds(Node* root, std::set<int>& out) {
     if (root == nullptr) return;
     if (root->getEnabledComponent("cc.SFX") != nullptr) out.insert(root->idx);
     for (Node* child : root->children) collectSfxNodeIds(child, out);
+}
+
+bool renderApproximateSfxFrame(const SfxFrameRequest& request, Image& image,
+                              std::vector<std::string>& warnings, std::string& error) {
+    std::shared_ptr<const SfxAssets> assets;
+    if (!loadSfxAssets(request.clientRoot, request.pssPath, assets, error)) return false;
+    Node node;
+    node.idx = 0; node.name = "SFX";
+    node.worldAnchorX = request.anchorX; node.worldAnchorY = request.anchorY;
+    node.worldScaleX = request.scaleX; node.worldScaleY = request.scaleY;
+    node.worldRotationZ = request.rotation;
+    node.colorR = request.red; node.colorG = request.green; node.colorB = request.blue;
+    ordered_json component = {{"pssPath", request.pssPath}, {"z", request.z},
+                             {"loop", request.loop}, {"isPerspective", request.perspective}};
+    Comp comp;
+    comp.type = "cc.SFX"; comp.data = &component; comp.owner = &node;
+    node.comps.push_back(comp);
+    RenderContext context;
+    context.options.sfxEnabled = true; context.options.sfxAllNodes = true;
+    context.options.sfxRoot = request.clientRoot; context.options.sfxTime = request.time;
+    context.options.sfxWarnings = &warnings;
+    context.viewport.imgW = request.width; context.viewport.imgH = request.height;
+    image = Image(request.width, request.height, 0, 0, 0, 0);
+    renderNodeSfx(context, node, image, request.opacity);
+    return true;
 }
 
 } // namespace pr

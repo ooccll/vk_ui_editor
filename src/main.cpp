@@ -2,6 +2,7 @@
 #include "render_cli.h"
 #include "pipeline.h"
 #include "state_snapshot.h"
+#include "sfx_preview.h"
 
 #include <cstdio>
 #include <exception>
@@ -149,6 +150,7 @@ int main(int argc, char** argv) {
     if (args.empty()) { fputs(USAGE, stdout); return 2; }
 
     const std::string cmd = args[0];
+    if (cmd == "--sfx-worker" && args.size() == 2) return pr::runSfxPreviewWorker(args[1]);
     Args a = parseArgs(std::vector<std::string>(args.begin() + 1, args.end()));
     if (a.has("help")) { fputs(USAGE, stdout); return 0; }
 

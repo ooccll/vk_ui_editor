@@ -17,6 +17,10 @@ struct SfxPanelState {
     int nodeId = -1;                 // 当前选中节点
     bool selectedIsSfx = false;      // 选中节点是否带启用态 cc.SFX
     bool* playing = nullptr;         // 是否正在播放（点击播放置真；拖滑块置假）
+    bool* requested = nullptr;
+    bool* retry = nullptr;
+    int* backend = nullptr;
+    std::string status;
     float* time = nullptr;           // 该节点当前时间（秒），可直接改写
     bool* invalidated = nullptr;     // 置真请求下一帧重绘预览
     float duration = 1.0f;           // 该特效时长（滑块上限）

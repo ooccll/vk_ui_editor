@@ -1,0 +1,396 @@
+#include "sfx_preview.h"
+#include "win_process.h"
+#include "sfx_render.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstring>
+#include <filesystem>
+#include <mutex>
+#include <thread>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+namespace pr {
+
+const char* sfxPreviewStateName(SfxPreviewState s) {
+    switch (s) {
+        case SfxPreviewState::idle: return "idle";
+        case SfxPreviewState::starting: return "starting";
+        case SfxPreviewState::rendering: return "rendering";
+        case SfxPreviewState::ready: return "ready";
+        case SfxPreviewState::failed: return "failed";
+    }
+    return "failed";
+}
+
+nlohmann::json sfxRequestJson(const SfxFrameRequest& r) {
+    return {{"clientRoot", r.clientRoot}, {"pssPath", r.pssPath}, {"backend", r.backend},
+        {"width", r.width}, {"height", r.height}, {"time", r.time},
+        {"anchorX", r.anchorX}, {"anchorY", r.anchorY}, {"scaleX", r.scaleX},
+        {"scaleY", r.scaleY}, {"rotation", r.rotation}, {"opacity", r.opacity},
+        {"z", r.z}, {"red", r.red}, {"green", r.green}, {"blue", r.blue},
+        {"perspective", r.perspective}, {"loop", r.loop}};
+}
+
+bool parseSfxRequest(const nlohmann::json& j, SfxFrameRequest& r, std::string& error) {
+    try {
+        r.clientRoot = j.at("clientRoot").get<std::string>();
+        r.pssPath = j.at("pssPath").get<std::string>();
+        r.backend = j.at("backend").get<std::string>();
+        r.width = j.at("width").get<int>(); r.height = j.at("height").get<int>();
+        r.time = j.at("time").get<double>();
+        r.anchorX = j.at("anchorX").get<double>(); r.anchorY = j.at("anchorY").get<double>();
+        r.scaleX = j.at("scaleX").get<double>(); r.scaleY = j.at("scaleY").get<double>();
+        r.rotation = j.at("rotation").get<double>(); r.opacity = j.at("opacity").get<double>();
+        r.z = j.at("z").get<double>();
+        r.red = j.at("red").get<int>(); r.green = j.at("green").get<int>(); r.blue = j.at("blue").get<int>();
+        r.perspective = j.at("perspective").get<bool>(); r.loop = j.at("loop").get<bool>();
+        const double numbers[] = {r.time, r.anchorX, r.anchorY, r.scaleX, r.scaleY, r.rotation, r.opacity, r.z};
+        for (double n : numbers) if (!std::isfinite(n)) throw std::runtime_error("non-finite value");
+        if (r.width <= 0 || r.height <= 0 || r.width > 8192 || r.height > 8192
+            || uint64_t(r.width) * r.height > 16 * 1024 * 1024
+            || r.time < 0 || r.time > 3600 || r.clientRoot.empty() || r.pssPath.empty()
+            || (r.backend != "client" && r.backend != "approximate"))
+            throw std::runtime_error("invalid frame request");
+        return true;
+    } catch (const std::exception& e) {
+        error = std::string("特效请求无效: ") + e.what();
+        return false;
+    }
+}
+
+namespace {
+#ifdef _WIN32
+constexpr uint32_t kMagic = 0x50584653, kVersion = 1;
+constexpr size_t kJsonCapacity = 256 * 1024, kPixelsCapacity = 64 * 1024 * 1024;
+struct SharedFrame {
+    uint32_t magic, version, jsonBytes, pixelBytes;
+    uint64_t serial;
+    char json[kJsonCapacity];
+    uint8_t pixels[kPixelsCapacity];
+};
+
+struct Handle {
+    HANDLE value = nullptr;
+    ~Handle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+    void reset(HANDLE h = nullptr) { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); value = h; }
+};
+
+struct Channel {
+    Handle mapping, request, response, shutdown;
+    SharedFrame* frame = nullptr;
+    ~Channel() { if (frame) UnmapViewOfFile(frame); }
+    bool open(const std::wstring& name, bool create) {
+        const size_t bytes = sizeof(SharedFrame);
+        mapping.value = create ? CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
+            0, static_cast<DWORD>(bytes), name.c_str()) : OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name.c_str());
+        request.value = create ? CreateEventW(nullptr, FALSE, FALSE, (name + L"-request").c_str())
+            : OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, (name + L"-request").c_str());
+        response.value = create ? CreateEventW(nullptr, FALSE, FALSE, (name + L"-response").c_str())
+            : OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, (name + L"-response").c_str());
+        shutdown.value = create ? CreateEventW(nullptr, TRUE, FALSE, (name + L"-shutdown").c_str())
+            : OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, (name + L"-shutdown").c_str());
+        if (!mapping.value || !request.value || !response.value || !shutdown.value) return false;
+        frame = static_cast<SharedFrame*>(MapViewOfFile(mapping.value, FILE_MAP_ALL_ACCESS, 0, 0, bytes));
+        return frame != nullptr;
+    }
+};
+
+std::string windowsError(DWORD code) {
+    return "Windows 错误 " + std::to_string(code);
+}
+
+std::wstring quote(const std::wstring& value) {
+    std::wstring out = L"\"";
+    size_t slash = 0;
+    for (wchar_t c : value) {
+        if (c == L'\\') { ++slash; continue; }
+        out.append(slash * (c == L'\"' ? 2 : 1), L'\\');
+        slash = 0;
+        if (c == L'\"') out += L'\\';
+        out += c;
+    }
+    out.append(slash * 2, L'\\');
+    return out + L'\"';
+}
+
+bool probeClientDll(const std::string& root, std::string& error) {
+    const std::wstring bin = utf8ToWide(root) + L"\\bin64";
+    const std::wstring dll = bin + L"\\KG3DEngineDX11EX64.dll";
+    if (GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        error = "客户端特效引擎 DLL 不存在: " + root + "/bin64/KG3DEngineDX11EX64.dll";
+        return false;
+    }
+    // This changes DLL search paths only in the worker. Never alter the GUI's process directory.
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    DLL_DIRECTORY_COOKIE dir = AddDllDirectory(bin.c_str());
+    HMODULE library = LoadLibraryExW(dll.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    const DWORD code = GetLastError();
+    if (dir) RemoveDllDirectory(dir);
+    if (!library) {
+        error = "客户端特效引擎或配套 DLL 加载失败: " + windowsError(code);
+        return false;
+    }
+    const bool found = GetProcAddress(library, "KG3D_CreateEngine") != nullptr;
+    FreeLibrary(library);
+    if (!found) error = "客户端 DLL 未导出 KG3D_CreateEngine";
+    return found;
+}
+#endif
+}
+
+struct SfxPreview::Impl {
+    mutable std::mutex mutex;
+    std::condition_variable wake;
+    std::thread thread;
+    bool quitting = false, pending = false, completed = false;
+    uint64_t serial = 0;
+    SfxFrameRequest next;
+    SfxFrameResult result;
+    std::atomic<SfxPreviewState> state{SfxPreviewState::idle};
+    std::atomic<uint64_t> launches{0};
+    int timeoutMs = 15000;
+#ifdef _WIN32
+    std::mutex channelMutex;
+    HANDLE stopEvent = nullptr;
+#endif
+
+    void run() {
+#ifdef _WIN32
+        static std::atomic<uint64_t> counter{0};
+        const std::wstring name = L"Local\\PrefabSfx-" + std::to_wstring(GetCurrentProcessId()) + L"-"
+            + std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(++counter);
+        Channel channel;
+        Handle process, job;
+        std::wstring workerDirectory;
+        bool workerDirectoryCreated = false;
+        std::string startupError;
+        if (!channel.open(name, true)) startupError = "创建特效通信通道失败: " + windowsError(GetLastError());
+        {
+            std::lock_guard<std::mutex> lock(channelMutex);
+            stopEvent = channel.shutdown.value;
+        }
+        if (startupError.empty()) {
+            wchar_t temp[32768];
+            const DWORD tempLength = GetTempPathW(32768, temp);
+            if (tempLength == 0 || tempLength >= 32768) {
+                startupError = "读取特效临时目录失败: " + windowsError(GetLastError());
+            } else {
+                workerDirectory = std::wstring(temp, tempLength) + name.substr(6);
+                workerDirectoryCreated = CreateDirectoryW(workerDirectory.c_str(), nullptr) != FALSE;
+                if (!workerDirectoryCreated)
+                    startupError = "创建特效临时目录失败: " + windowsError(GetLastError());
+            }
+        }
+        if (startupError.empty()) {
+            wchar_t path[32768];
+            const DWORD len = GetModuleFileNameW(nullptr, path, 32768);
+            std::wstring command = quote(std::wstring(path, len)) + L" --sfx-worker " + quote(name);
+            STARTUPINFOW si{}; si.cb = sizeof(si); si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
+            PROCESS_INFORMATION pi{};
+            job.value = CreateJobObjectW(nullptr, nullptr);
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
+            limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if (!job.value || !SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limit, sizeof(limit))) {
+                startupError = "创建特效进程隔离失败: " + windowsError(GetLastError());
+            } else if (!CreateProcessW(path, command.data(), nullptr, nullptr, FALSE,
+                CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, workerDirectory.c_str(), &si, &pi)) {
+                startupError = "启动特效工作进程失败: " + windowsError(GetLastError());
+            } else {
+                process.value = pi.hProcess;
+                if (!AssignProcessToJobObject(job.value, pi.hProcess)) {
+                    startupError = "绑定特效进程隔离失败: " + windowsError(GetLastError());
+                    TerminateProcess(pi.hProcess, 1);
+                } else {
+                    ++launches;
+                    ResumeThread(pi.hThread);
+                }
+                CloseHandle(pi.hThread);
+            }
+        }
+#else
+        std::string startupError = "特效工作进程仅支持 Windows";
+#endif
+        while (true) {
+            SfxFrameRequest request;
+            uint64_t current;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                wake.wait(lock, [&] { return quitting || pending; });
+                if (quitting) break;
+                request = next; current = serial; pending = false;
+            }
+            SfxFrameResult output; output.serial = current; output.request = request; output.error = startupError;
+            if (output.error.empty()) {
+#ifdef _WIN32
+                const std::string json = sfxRequestJson(request).dump();
+                SharedFrame& frame = *channel.frame;
+                frame.magic = kMagic; frame.version = kVersion; frame.serial = current;
+                frame.jsonBytes = static_cast<uint32_t>(json.size()); frame.pixelBytes = 0;
+                if (json.size() > kJsonCapacity) {
+                    output.error = "特效请求超过通信容量";
+                } else {
+                    std::memcpy(frame.json, json.data(), json.size());
+                    state = SfxPreviewState::rendering;
+                    SetEvent(channel.request.value);
+                    HANDLE events[] = {channel.shutdown.value, process.value, channel.response.value};
+                    const DWORD wait = WaitForMultipleObjects(3, events, FALSE, static_cast<DWORD>(timeoutMs));
+                    if (wait == WAIT_OBJECT_0) break;
+                    if (wait == WAIT_OBJECT_0 + 1) {
+                        DWORD exit = 0; GetExitCodeProcess(process.value, &exit);
+                        output.error = "特效工作进程异常退出: " + std::to_string(exit);
+                    } else if (wait == WAIT_TIMEOUT) {
+                        output.error = "特效后端响应超时，已停止工作进程";
+                    } else if (wait != WAIT_OBJECT_0 + 2) {
+                        output.error = "等待特效结果失败: " + windowsError(GetLastError());
+                    } else {
+                        try {
+                            if (frame.magic != kMagic || frame.version != kVersion || frame.serial != current
+                                || frame.jsonBytes > kJsonCapacity || frame.pixelBytes > kPixelsCapacity)
+                                throw std::runtime_error("invalid response header");
+                            const auto answer = nlohmann::json::parse(frame.json, frame.json + frame.jsonBytes);
+                            output.error = answer.value("error", std::string());
+                            output.duration = answer.value("duration", 1.0);
+                            output.warnings = answer.value("warnings", std::vector<std::string>());
+                            if (output.error.empty()) {
+                                const size_t expected = static_cast<size_t>(request.width) * request.height * 4;
+                                if (frame.pixelBytes != expected) throw std::runtime_error("invalid frame size");
+                                output.image = Image(request.width, request.height);
+                                std::memcpy(output.image.pixels.data(), frame.pixels, expected);
+                            }
+                        } catch (const std::exception& e) { output.error = std::string("特效返回数据无效: ") + e.what(); }
+                    }
+                    if (!output.error.empty() && wait != WAIT_OBJECT_0 + 2) {
+                        TerminateJobObject(job.value, 1);
+                        startupError = output.error;
+                    }
+                }
+#endif
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                auto finishedIdentity = sfxRequestJson(request);
+                auto currentIdentity = sfxRequestJson(next);
+                finishedIdentity.erase("time"); currentIdentity.erase("time");
+                if (!quitting && finishedIdentity == currentIdentity) {
+                    state = output.error.empty() ? SfxPreviewState::ready : SfxPreviewState::failed;
+                    result = std::move(output); completed = true;
+                }
+            }
+        }
+#ifdef _WIN32
+        if (channel.shutdown.value) SetEvent(channel.shutdown.value);
+        if (process.value && WaitForSingleObject(process.value, 50) == WAIT_TIMEOUT) TerminateJobObject(job.value, 1);
+        if (process.value) WaitForSingleObject(process.value, 1000);
+        if (workerDirectoryCreated) {
+            DeleteFileW((workerDirectory + L"\\perf_config.ini").c_str());
+            RemoveDirectoryW(workerDirectory.c_str());
+        }
+        std::lock_guard<std::mutex> lock(channelMutex);
+        stopEvent = nullptr;
+#endif
+    }
+};
+
+SfxPreview::SfxPreview(int timeoutMs) : impl_(new Impl) {
+    impl_->timeoutMs = std::max(100, std::min(60000, timeoutMs));
+}
+SfxPreview::~SfxPreview() { stop(); }
+void SfxPreview::request(const SfxFrameRequest& request) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    SfxFrameRequest validated;
+    std::string error;
+    if (!parseSfxRequest(sfxRequestJson(request), validated, error)) {
+        impl_->next = request; ++impl_->serial; impl_->pending = false;
+        impl_->result = SfxFrameResult(); impl_->result.request = request;
+        impl_->result.serial = impl_->serial;
+        impl_->result.error = error; impl_->completed = true;
+        impl_->state = SfxPreviewState::failed;
+        return;
+    }
+    std::error_code pathError;
+    const auto root = std::filesystem::absolute(std::filesystem::u8path(validated.clientRoot), pathError);
+    if (!pathError) validated.clientRoot = root.u8string();
+    impl_->next = std::move(validated); ++impl_->serial; impl_->pending = true; impl_->completed = false;
+    if (!impl_->thread.joinable()) {
+        impl_->quitting = false; impl_->state = SfxPreviewState::starting;
+        impl_->thread = std::thread([this] { impl_->run(); });
+    }
+    impl_->wake.notify_one();
+}
+bool SfxPreview::poll(SfxFrameResult& result) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->completed) return false;
+    result = std::move(impl_->result); impl_->completed = false;
+    return true;
+}
+void SfxPreview::stop() {
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->quitting = true; impl_->pending = false; ++impl_->serial; impl_->completed = false;
+    }
+#ifdef _WIN32
+    {
+        std::lock_guard<std::mutex> lock(impl_->channelMutex);
+        if (impl_->stopEvent) SetEvent(impl_->stopEvent);
+    }
+#endif
+    impl_->wake.notify_one();
+    if (impl_->thread.joinable()) impl_->thread.join();
+    impl_->state = SfxPreviewState::idle;
+}
+SfxPreviewState SfxPreview::state() const { return impl_->state.load(); }
+uint64_t SfxPreview::launches() const { return impl_->launches.load(); }
+
+int runSfxPreviewWorker(const std::string& name) {
+#ifdef _WIN32
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    Channel channel;
+    if (!channel.open(utf8ToWide(name), false)) return 2;
+    HANDLE events[] = {channel.shutdown.value, channel.request.value};
+    while (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+        SharedFrame& frame = *channel.frame;
+        if (frame.magic != kMagic || frame.version != kVersion || frame.jsonBytes > kJsonCapacity) return 3;
+        std::string error;
+        std::vector<std::string> warnings;
+        Image image;
+        double duration = 1.0;
+        try {
+            SfxFrameRequest request;
+            const auto json = nlohmann::json::parse(frame.json, frame.json + frame.jsonBytes);
+            if (parseSfxRequest(json, request, error)) {
+                if (request.backend == "approximate") {
+                    renderApproximateSfxFrame(request, image, warnings, error);
+                    if (error.empty()) {
+                        std::shared_ptr<const SfxAssets> assets;
+                        if (loadSfxAssets(request.clientRoot, request.pssPath, assets, error) && assets)
+                            duration = sfxDurationSeconds(assets->pss);
+                    }
+                } else if (probeClientDll(request.clientRoot, error)) {
+                    error = "客户端 DLL 已加载，但当前构建尚未接入与该客户端匹配的引擎接口";
+                }
+            }
+        } catch (const std::exception& e) { error = std::string("特效工作进程错误: ") + e.what(); }
+        const std::string answer = nlohmann::json{{"error", error}, {"warnings", warnings}, {"duration", duration}}.dump();
+        if (answer.size() > kJsonCapacity || image.pixels.size() > kPixelsCapacity) return 4;
+        frame.jsonBytes = static_cast<uint32_t>(answer.size());
+        frame.pixelBytes = static_cast<uint32_t>(image.pixels.size());
+        std::memcpy(frame.json, answer.data(), answer.size());
+        if (!image.pixels.empty()) std::memcpy(frame.pixels, image.pixels.data(), image.pixels.size());
+        SetEvent(channel.response.value);
+    }
+    return 0;
+#else
+    (void)name;
+    return 2;
+#endif
+}
+
+} // namespace pr
