@@ -35,10 +35,12 @@ int cmdRenderSfx(const Args& a) {
         return 2;
     }
     const std::string prefabPath = a.pos[0];
-    const std::string sfxRoot = a.optPresent("sfx-root") ? a.get("sfx-root") : "";
+    // 特效数据根从 prefab 路径自动推导；--sfx-root 仅作显式覆盖（一般无需填写）。
+    std::string sfxRoot = a.optPresent("sfx-root") ? a.get("sfx-root") : "";
+    if (sfxRoot.empty()) sfxRoot = pr::detectSfxRootFromPrefab(prefabPath);
     if (sfxRoot.empty()) {
-        printErr("render-sfx 需要 --sfx-root（包含 data 目录的客户端根，例如 "
-                 "G:/HD/sword3-products/client）");
+        printErr("未能从 prefab 推导出特效数据根（可显式传 --sfx-root，"
+                 "指向包含 data 目录的客户端根，例如 G:/HD/sword3-products/client）");
         return 2;
     }
 

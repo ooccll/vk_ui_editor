@@ -1,7 +1,10 @@
 // sfx_render.cpp — SFX 预览资源解析与缓存实现
 #include "sfx_render.h"
 
+#include "asset_index.h"
+
 #include <cstdio>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <string>
@@ -22,11 +25,32 @@ std::string normalizeRel(const std::string& rel) {
     return s;
 }
 
+bool equalsIgnoreCase(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = static_cast<char>(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = static_cast<char>(y - 'A' + 'a');
+        if (x != y) return false;
+    }
+    return true;
+}
+
 std::string joinRoot(const std::string& root, const std::string& rel) {
     if (root.empty()) return rel;
-    std::string r = root;
-    while (!r.empty() && (r.back() == '/' || r.back() == '\\')) r.pop_back();
-    return r + "/" + normalizeRel(rel);
+    const std::string r = normalizeRel(root);
+    const std::string s = normalizeRel(rel);
+    if (r.empty()) return s;
+    // 常见误用兜底：数据根填成了 .../client/data（末段 data），而 .pss 内的路径已以 data/ 开头，
+    // 直接拼接会得到 .../data/data/...。若数据根末段与相对路径首段同名，去掉重复的一段。
+    const size_t rootSlash = r.find_last_of('/');
+    const std::string lastSeg = rootSlash == std::string::npos ? r : r.substr(rootSlash + 1);
+    const size_t relSlash = s.find('/');
+    const std::string firstSeg = relSlash == std::string::npos ? s : s.substr(0, relSlash);
+    if (!lastSeg.empty() && equalsIgnoreCase(lastSeg, firstSeg)) {
+        return r + "/" + (relSlash == std::string::npos ? std::string() : s.substr(relSlash + 1));
+    }
+    return r + "/" + s;
 }
 
 bool endsWithLower(const std::string& s, const char* ext) {
@@ -118,6 +142,32 @@ bool loadSfxAssets(const std::string& dataRoot, const std::string& pssRelPath,
 void clearSfxCache() {
     std::lock_guard<std::mutex> lock(g_cacheMutex);
     g_cache.clear();
+}
+
+std::string detectSfxRootFromPrefab(const std::string& prefabPath) {
+    std::error_code ec;
+    std::vector<fs::path> candidates;
+    // 1) 复用项目路径推导：clientMui = <产品根>/client/mui，其父目录即客户端根。
+    const ProjectPaths paths = detectProjectPaths(prefabPath);
+    if (!paths.clientMui.empty()) {
+        candidates.push_back(fs::path(u8path(paths.clientMui)).parent_path());
+    }
+    // 2) 兜底：沿 prefab 所在目录逐级向上，尝试 <祖先>/client 与 <祖先>（以及 client/data）。
+    fs::path dir = fs::absolute(u8path(prefabPath), ec).parent_path();
+    for (int i = 0; i < 12 && !dir.empty(); i++) {
+        candidates.push_back(dir / "client");
+        candidates.push_back(dir);
+        candidates.push_back(dir / "client" / "data");
+        const fs::path parent = dir.parent_path();
+        if (parent == dir) break;
+        dir = parent;
+    }
+    // 数据根必须能容纳 .pss 里的 "data/source/other/..."：
+    // 命中 <候选>/data/source/other 即为客户端根（若候选已是 .../data，则由 joinRoot 去重兜底）。
+    for (const fs::path& c : candidates) {
+        if (fs::is_directory(c / "data" / "source" / "other", ec)) return c.u8string();
+    }
+    return "";
 }
 
 } // namespace pr

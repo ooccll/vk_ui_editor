@@ -28,6 +28,11 @@ struct SfxAssets {
 bool loadSfxAssets(const std::string& dataRoot, const std::string& pssRelPath,
                    std::shared_ptr<const SfxAssets>& out, std::string& err);
 
+// 从 .prefab 路径推导特效数据根（含 data 目录的客户端根）。
+// 复用 asset_index 的项目路径推导（clientMui 的上一级即 <产品根>/client），
+// 失败时沿 prefab 所在目录逐级向上查找 client/data/source/other。找不到返回空串。
+std::string detectSfxRootFromPrefab(const std::string& prefabPath);
+
 // 清空缓存（数据根变更或调试用）
 void clearSfxCache();
 

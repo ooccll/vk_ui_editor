@@ -411,8 +411,9 @@ struct AppState {
     bool sfxPlaying = false;
     float sfxTime = 0.0f;                       // 当前采样时间（秒）
     float sfxPlayAccum = 0.0f;                  // 播放时的时间累加与重绘节流
-    std::string sfxRoot;                        // 特效数据根（含 data 目录的客户端根）
-    char sfxRootBuf[512] = {0};                 // InputText 缓冲
+    std::string sfxRoot;                        // 特效数据根（含 data 目录的客户端根，自动推导）
+    std::string sfxRootAbs;                     // 推导时所依据的 prefab 绝对路径（变化时重推导）
+    bool sfxRootOverride = false;               // --sfx-root 显式覆盖时置位，跳过自动推导
     std::vector<std::string> sfxWarnings;       // 最近一次渲染收集到的提示
     std::set<std::string> sfxLoggedWarnings;    // 已写进日志的提示（去重）
 
@@ -1864,6 +1865,16 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     ro.hiddenNodes = st.hiddenNodes;
     ro.forcedVisibleNodes = st.forcedVisibleNodes;
     // SFX 特效近似预览：仅在开关打开且给出数据根时参与
+    // 特效数据根从 prefab 自动推导（显式 --sfx-root 覆盖时不再推导）
+    if (st.sfxEnabled && !st.sfxRootOverride && st.sfxRootAbs != abs) {
+        const std::string derived = pr::detectSfxRootFromPrefab(abs);
+        st.sfxRootAbs = abs;
+        if (derived != st.sfxRoot) {
+            st.sfxRoot = derived;
+            pr::clearSfxCache();
+            st.sfxLoggedWarnings.clear();
+        }
+    }
     ro.sfxEnabled = st.sfxEnabled && !st.sfxRoot.empty();
     ro.sfxRoot = st.sfxRoot;
     ro.sfxTime = static_cast<double>(st.sfxTime);
@@ -4614,16 +4625,11 @@ void drawUi(AppState& st, bool& wantQuit) {
                 ImGui::SetTooltip("近似预览 .prefab 里 cc.SFX 引用的 .pss 粒子特效。\n"
                                   "画质为近似：网格/骨骼/轨道/光束/拖尾等模块不还原。");
             ImGui::Separator();
-            ImGui::TextUnformatted("特效数据根（含 data 目录）：");
-            ImGui::SetNextItemWidth(420.0f * g_uiScale);
-            ImGui::InputTextWithHint("##sfxroot",
-                                     "如 G:/HD/sword3-products/client",
-                                     st.sfxRootBuf, sizeof(st.sfxRootBuf));
-            if (ImGui::IsItemDeactivatedAfterEdit()) {
-                st.sfxRoot = st.sfxRootBuf;
-                pr::clearSfxCache();
-                st.sfxLoggedWarnings.clear();
-                if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+            if (st.sfxRoot.empty()) {
+                ImGui::TextUnformatted("特效数据根：未推导到（该 prefab 不在带 client 的工程里？）");
+            } else {
+                ImGui::TextUnformatted("特效数据根（自动推导）：");
+                ImGui::TextWrapped("%s", st.sfxRoot.c_str());
             }
             recordUiControl(st, "menu-sfx-root");
             ImGui::MenuItem("播放", nullptr, &st.sfxPlaying);
@@ -5918,9 +5924,11 @@ int main(int argc, char** argv) {
     if (devNoText) st.noText = true;
     if (devSfx) {
         st.sfxEnabled = true;
-        st.sfxRoot = fromAtFile(devSfxRoot);
-        std::snprintf(st.sfxRootBuf, sizeof(st.sfxRootBuf), "%s", st.sfxRoot.c_str());
         st.sfxTime = static_cast<float>(devSfxTime);
+        if (!devSfxRoot.empty()) {           // 显式覆盖（一般不用，默认自动推导）
+            st.sfxRoot = fromAtFile(devSfxRoot);
+            st.sfxRootOverride = true;
+        }
     }
     if (devNoDynamicOverlay) st.dynamicOverlay = false;
     if (devWireframe) st.showWireframe = true;
