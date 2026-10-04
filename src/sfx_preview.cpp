@@ -136,6 +136,8 @@ struct SfxPreview::Impl {
     std::condition_variable wake;
     std::thread thread;
     bool quitting = false, restarting = false, pending = false, completed = false;
+    bool warmupPending = false;
+    SfxFrameRequest warmupRequest;
     std::atomic<bool> engineReady{false};
     uint64_t serial = 0;
     SfxFrameRequest next;
@@ -214,9 +216,16 @@ struct SfxPreview::Impl {
 #endif
             {
                 std::unique_lock<std::mutex> lock(mutex);
-                wake.wait(lock, [&] { return quitting || restarting || pending; });
+                wake.wait(lock, [&] { return quitting || restarting || pending || warmupPending; });
                 if (quitting || restarting) break;
-                request = next; current = serial; pending = false;
+                if (warmupPending) {
+                    // Engine initialization is session-owned, not part of the replaceable node queue.
+                    // A quick selection change/stop must not erase startup warmup before dispatch.
+                    request = warmupRequest; current = serial; warmupPending = false;
+                    if (next.operation == "warmup") pending = false;
+                } else {
+                    request = next; current = serial; pending = false;
+                }
 #ifdef _WIN32
                 if (channel.frame) requestTicket = InterlockedCompareExchange(&channel.frame->cancelTicket, 0, 0);
 #endif
@@ -332,6 +341,10 @@ void SfxPreview::request(const SfxFrameRequest& request) {
     std::error_code pathError;
     const auto root = std::filesystem::absolute(std::filesystem::u8path(validated.clientRoot), pathError);
     if (!pathError) validated.clientRoot = root.u8string();
+    if (validated.operation == "warmup") {
+        impl_->warmupRequest = validated;
+        impl_->warmupPending = true;
+    }
 #ifdef _WIN32
     const bool continuePreparation = impl_->next.operation == "prepare" && validated.operation == "render" &&
         validated.workspace == impl_->next.workspace && validated.node == impl_->next.node &&
@@ -389,7 +402,7 @@ bool SfxPreview::poll(SfxFrameResult& result) {
 void SfxPreview::stop() {
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->quitting = true; impl_->pending = false; ++impl_->serial; impl_->completed = false;
+        impl_->quitting = true; impl_->pending = false; impl_->warmupPending = false; ++impl_->serial; impl_->completed = false;
     }
 #ifdef _WIN32
     {

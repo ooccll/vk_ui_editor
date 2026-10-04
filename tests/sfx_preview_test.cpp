@@ -93,6 +93,13 @@ int main(int argc, char** argv) {
         r.width = -1; invalid.request(r); result = wait(invalid);
         check(!result.error.empty() && invalid.launches() == 0, "invalid request must not launch");
         pr::SfxPreview tagged;
+        pr::SfxPreview startup;
+        r.width = 16; r.clientRoot = "client"; r.workspace = 8; r.operation = "warmup"; r.pssPath.clear();
+        startup.request(r); startup.cancel(8, 1);
+        result = wait(startup);
+        check(result.request.operation == "cancel" && startup.engineReady() && startup.launches() == 1,
+              "startup cancel erased session engine warmup");
+        startup.stop();
         r.width = 16; r.clientRoot = "client"; r.workspace = 7; r.node = 5; r.generation = 1;
         r.operation = "warmup"; r.pssPath.clear(); tagged.request(r); result = wait(tagged);
         check(result.error.empty() && result.image.empty() && tagged.engineReady(), "engine-only warmup");
