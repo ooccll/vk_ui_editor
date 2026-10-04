@@ -1267,18 +1267,24 @@ void Inspector::drawSfx(int id) {
     // cc.SFX：上方为独立后端的播放/时间控制，下方仍可编辑常规字段。
     const int owner = nodeOfComponent(document_->doc.arr, id);
     const bool active = sfx_.selectedIsSfx && sfx_.nodeId >= 0 && owner == sfx_.nodeId;
+    std::string previewTip = sfx_.status;
+    if (!active) previewTip = "选中该特效节点后可播放/拖动时间";
+    else if (!sfx_.rootReady) previewTip = "未推导到特效数据根（该 prefab 不在带 client 的工程里？）";
+    if (sfx_.warnings != nullptr) {
+        for (const std::string& warning : *sfx_.warnings) {
+            if (!previewTip.empty()) previewTip += "\n";
+            previewTip += warning;
+        }
+    }
+    ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("特效预览");
-    if (!active) {
-        ImGui::TextDisabled("选中该特效节点后可播放/拖动时间");
-        record(std::to_string(id) + ":sfx-panel");
-    } else if (!sfx_.rootReady) {
-        ImGui::TextWrapped("未推导到特效数据根（该 prefab 不在带 client 的工程里？）");
-        record(std::to_string(id) + ":sfx-panel");
-    } else if (sfx_.playing != nullptr && sfx_.time != nullptr) {
-        ImGui::TextDisabled("客户端引擎");
-        const float dur = std::max(0.1f, sfx_.duration);
-        if (*sfx_.time > dur) *sfx_.time = dur;
-        if (ImGui::Button(*sfx_.playing ? "播放中…（点击重播）" : "播放")) {
+    record(std::to_string(id) + ":sfx-panel");
+    itemTooltip(previewTip, scale_);
+    const bool controllable = active && sfx_.rootReady && sfx_.playing != nullptr && sfx_.time != nullptr;
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!controllable);
+    {
+        if (ImGui::Button("播放")) {
             *sfx_.playing = true;
             *sfx_.time = 0.0f;
             if (sfx_.requested) *sfx_.requested = true;
@@ -1286,6 +1292,7 @@ void Inspector::drawSfx(int id) {
             if (sfx_.invalidated != nullptr) *sfx_.invalidated = true;
         }
         record(std::to_string(id) + ":sfx-play");
+        if (controllable && *sfx_.playing) itemTooltip("点击从头重播", scale_);
         ImGui::SameLine();
         if (ImGui::Button("暂停")) *sfx_.playing = false;
         record(std::to_string(id) + ":sfx-pause");
@@ -1297,6 +1304,11 @@ void Inspector::drawSfx(int id) {
             if (sfx_.invalidated) *sfx_.invalidated = true;
         }
         record(std::to_string(id) + ":sfx-stop");
+    }
+    ImGui::EndDisabled();
+    if (controllable) {
+        const float dur = std::max(0.1f, sfx_.duration);
+        if (*sfx_.time > dur) *sfx_.time = dur;
         ImGui::TextUnformatted("时间");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(-1.0f);
@@ -1308,10 +1320,6 @@ void Inspector::drawSfx(int id) {
             if (sfx_.invalidated != nullptr) *sfx_.invalidated = true;
         }
         record(std::to_string(id) + ":sfx-time");
-        if (!sfx_.status.empty()) ImGui::TextDisabled("%s", sfx_.status.c_str());
-        if (sfx_.warnings != nullptr) {
-            for (const std::string& w : *sfx_.warnings) ImGui::TextWrapped("· %s", w.c_str());
-        }
     }
     ImGui::Separator();
     if (ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
