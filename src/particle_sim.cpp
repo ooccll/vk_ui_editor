@@ -243,6 +243,10 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             z += qw * tz + (qx * ty - qy * tx);
         };
         const int shapeType = modShape != nullptr ? static_cast<int>(modShape->type) : 0;
+        // mesh 发射器：SIZE 是「网格缩放」而非像素尺寸。引擎 KG3D_ParticleMeshLauncher 把源坐标
+        // ×100（KG3D_ParticleMeshLauncher.cpp:324），即 mesh 空间 1 单位 = 100 引擎单位；
+        // 故按 ×100 还原为可绘制尺寸（近似，未还原真实网格几何）。
+        const float launcherSizeUnit = (e.launcherType == 1) ? 100.0f : 1.0f;
         // POINT/RECTANGLE/CIRQUE 时引擎把 NORMAL 方向提升为 ICON（KG3D_ParticleModule.cpp:2145）
         const bool shapeSimple = shapeType >= kPssModShapePoint && shapeType <= kPssModShapeCirque;
 
@@ -373,6 +377,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                 const PssKeyFrame* d = distOf(modSizeScale, 1);
                 if (d != nullptr) size *= distScalar(d, lifeFrame(d, lifeT), 0.5f, 1.0f);
             }
+            size *= launcherSizeUnit;
 
             // 颜色：初始色 × 寿命颜色
             float rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};
