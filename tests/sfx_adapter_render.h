@@ -23,6 +23,14 @@ struct ScreenSfxPrefix {
 
 static void renderNativePss(HMODULE dll, void* engine, ID3D11Device* device,
                             const char* pss, const char* output) {
+    auto timerUpdate = nativeExport<HRESULT (*)(void*, BOOL)>(dll, "?SetEngineTimerUpdateState@KG3D_Engine@@UEAAJH@Z");
+    auto now = nativeExport<HRESULT (*)(void*, UINT)>(dll, "?SetEngineNowTime@KG3D_Engine@@UEAAJI@Z");
+    auto elapsed = nativeExport<HRESULT (*)(void*, float)>(dll, "?SetEngineElapsedTime@KG3D_Engine@@UEAAJM@Z");
+    auto tick = nativeExport<HRESULT (*)(void*)>(dll, "?AddEngintTimerMainFrameID@KG3D_Engine@@UEAAJXZ");
+    nativeCheck(timerUpdate(engine, FALSE), "manual-timer");
+    const UINT startTime = GetTickCount();
+    nativeCheck(now(engine, startTime), "reset-time");
+    nativeCheck(elapsed(engine, 0), "reset-elapsed");
     auto createActor = nativeExport<HRESULT (*)(void*, const char*, const char*, void**, ULONG, const void*)>(dll,
         "?CreateActorFromFile@KG3D_Engine@@UEAAJPEBD0PEAPEAUIKG3D_Actor@@KPEBUKG3D_MODEL_CREATION_OPTIONS@@@Z");
     void* actor = nullptr;
@@ -62,16 +70,26 @@ static void renderNativePss(HMODULE dll, void* engine, ID3D11Device* device,
     auto begin = nativeExport<HRESULT (*)(void*)>(dll, "?BeginPaint@KG3D_Window@@UEAAJXZ");
     auto paint = nativeExport<HRESULT (*)(void*)>(dll, "?Paint@KG3D_Window@@UEAAJXZ");
     auto end = nativeExport<HRESULT (*)(void*)>(dll, "?EndPaint@KG3D_Window@@UEAAJXZ");
+    auto renderScene = nativeExport<HRESULT (*)(void*, void*)>(dll,
+        "?RenderScene@KG3D_Window@@UEAAJPEAUIUnknown@@@Z");
+    auto getRTV = nativeExport<ID3D11RenderTargetView* (*)(void*)>(dll,
+        "?GetSwapChainRTV@KG3D_Window@@UEAAPEAUID3D11RenderTargetView@@XZ");
+    ID3D11DeviceContext* dc = nullptr; device->GetImmediateContext(&dc);
     // HD editor PDB: IUnknown's 3 methods + DrawScreen3DSFX at declared method 20.
     auto draw = reinterpret_cast<HRESULT (*)(void*, void*, void*)>((*reinterpret_cast<void***>(scene))[23]);
     for (int i = 0; i < 60; ++i) {
+        nativeCheck(now(engine, startTime + (i + 1) * 16), "set-time");
         nativeCheck(frame(engine), "engine-frame");
-        nativeCheck(draw(scene, screen, nullptr), "draw-screen-sfx");
+        nativeCheck(elapsed(engine, 16), "set-elapsed");
+        nativeCheck(tick(engine), "advance-frame-id");
         nativeCheck(windowFrame(window), "window-frame");
         nativeCheck(begin(window), "begin-paint");
-        nativeCheck(paint(window), "paint");
+        const float transparent[4] = {0,0,0,0};
+        dc->ClearRenderTargetView(getRTV(window), transparent);
+        nativeCheck(draw(scene, screen, nullptr), "draw-screen-sfx");
+        nativeCheck(renderScene(window, scene), "render-scene");
         nativeCheck(end(window), "end-paint");
-        Sleep(16);
+        Sleep(16); // Allow asynchronous resource jobs to complete during this diagnostic run.
     }
 
     auto getSwapChain = nativeExport<IDXGISwapChain* (*)(void*)>(dll,
@@ -88,7 +106,6 @@ static void renderNativePss(HMODULE dll, void* engine, ID3D11Device* device,
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     ID3D11Texture2D* staging = nullptr;
     nativeCheck(device->CreateTexture2D(&desc, nullptr, &staging), "create-staging");
-    ID3D11DeviceContext* dc = nullptr; device->GetImmediateContext(&dc);
     dc->CopyResource(staging, texture);
     D3D11_MAPPED_SUBRESOURCE map{};
     nativeCheck(dc->Map(staging, 0, D3D11_MAP_READ, 0, &map), "map-staging");
