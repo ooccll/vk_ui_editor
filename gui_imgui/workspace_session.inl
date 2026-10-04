@@ -293,6 +293,7 @@ void requestWorkspace(const std::string& kind, uint64_t id, const std::string& p
 }
 
 void releaseWorkspaceResources(AppState& st) {
+    invalidateSfxPreview(st); st.sfxService.reset();
     st.inspectorUi.invalidateAssets(); st.inspectorUi.reset();
     releaseTexture(st); releaseInspectorPreview(st);
     for (auto& texture : st.inspectorThumbnails) texture.second->Release();
@@ -302,6 +303,10 @@ void releaseWorkspaceResources(AppState& st) {
 void activateWorkspace(AppState& old, uint64_t id) {
     auto* next = workspaceById(id);
     if (!next || next == &old) return;
+    old.sfxPlaying = false;
+    invalidateSfxPreview(old);
+    old.sfxRequested = false; old.sfxWasRequested = false;
+    old.sfxIdentityKey.clear();
     old.inspectorUi.commitAll(*old.editDocument);
     if (GImGui->InputTextState.ID == GImGui->ActiveId) ImGui::ClearActiveID();
     g_session->activeId = id; g_session->selectPendingId = id;

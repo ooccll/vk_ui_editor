@@ -44,6 +44,7 @@ void requireVersion(HMODULE module, const GUID& expected, const char* name) {
 constexpr GUID engineVersion{0xd8e56e97,0xe48b,0x433b,{0xb4,0xb5,0x34,0x5d,0xf0,0xe0,0x4a,0x0d}};
 constexpr GUID adapterVersion{0x38c16504,0x941d,0x4aee,{0xb4,0xb4,0xb6,0xe6,0xde,0x0a,0x70,0x13}};
 struct Adapter { virtual HRESULT Init(unsigned, unsigned, HWND, HWND) = 0; };
+struct Cancelled {};
 struct RefCount {
     virtual ULONG AddRef() = 0;
     virtual ULONG Release() = 0;
@@ -82,6 +83,8 @@ void preparePython(const std::filesystem::path& root) {
 }
 
 struct NativeSfxRenderer::Impl {
+    std::function<bool()> cancelled;
+    void checkCancelled() { if (cancelled && cancelled()) throw Cancelled{}; }
     nlohmann::json metrics = nlohmann::json::object();
     HMODULE dll = nullptr;
     void* engine = nullptr;
@@ -111,6 +114,7 @@ struct NativeSfxRenderer::Impl {
 
     // Engine globals and DLLs live until worker exit. Never unload a DLL with live engine objects.
     ~Impl() {
+        if (rtv) rtv->Release();
         if (staging) staging->Release();
         if (back) back->Release();
         if (dc) dc->Release();
@@ -170,6 +174,7 @@ struct NativeSfxRenderer::Impl {
             "?GetSwapChain@KG3D_Window@@UEAAPEAUIDXGISwapChain@@XZ")(window);
         if (!swap || !rtv) throw std::runtime_error("原生渲染目标为空");
         check(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back)), "取得原生帧缓冲失败");
+        swap->Release();
         D3D11_TEXTURE2D_DESC desc{}; back->GetDesc(&desc);
         if (desc.Width != UINT(width) || desc.Height != UINT(height) || desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || desc.SampleDesc.Count != 1)
             throw std::runtime_error("原生帧缓冲格式不支持");
@@ -220,6 +225,7 @@ struct NativeSfxRenderer::Impl {
         check(screen->SetTransform(m), "设置原生特效变换失败");
     }
     void step(double delta) {
+        checkCancelled();
         time += delta;
         check(now(engine, epoch + UINT(std::llround(time * 1000))), "设置原生时间失败");
         check(frame(engine), "推进原生引擎失败");
@@ -241,14 +247,16 @@ struct NativeSfxRenderer::Impl {
     }
     void resize(const SfxFrameRequest& r) {
         if (width == r.width && height == r.height) return;
+        dc->ClearState(); dc->Flush(); // release bound backbuffer views before ResizeBuffers
         if (staging) { staging->Release(); staging = nullptr; }
         if (back) { back->Release(); back = nullptr; }
-        rtv = nullptr;
+        if (rtv) { rtv->Release(); rtv = nullptr; }
         SetWindowPos(outputHwnd, nullptr, 0, 0, r.width, r.height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         check(api<HRESULT (*)(void*)>(dll, "?ResizeWindow@KG3D_Window@@UEAAJXZ")(window), "调整原生目标失败");
         auto swap = api<IDXGISwapChain* (*)(void*)>(dll, "?GetSwapChain@KG3D_Window@@UEAAPEAUIDXGISwapChain@@XZ")(window);
         rtv = api<ID3D11RenderTargetView* (*)(void*)>(dll, "?GetSwapChainRTV@KG3D_Window@@UEAAPEAUID3D11RenderTargetView@@XZ")(window);
         check(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back)), "取得调整后的帧缓冲失败");
+        swap->Release();
         D3D11_TEXTURE2D_DESC desc{}; back->GetDesc(&desc);
         if (desc.Width != UINT(r.width) || desc.Height != UINT(r.height)) throw std::runtime_error("原生目标尺寸不匹配");
         desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.MiscFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -276,6 +284,7 @@ struct NativeSfxRenderer::Impl {
         if (!engine) initialize(r);
         if (root != r.clientRoot) throw std::runtime_error("客户端目录已变更，需要另一个引擎会话");
         if (r.operation == "warmup") return;
+        checkCancelled();
         resize(r);
         prepare(r);
         if (r.operation == "prepare") return;
@@ -304,15 +313,17 @@ struct NativeSfxRenderer::Impl {
 NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
 NativeSfxRenderer::~NativeSfxRenderer() = default;
 nlohmann::json NativeSfxRenderer::timings() const { return impl_->metrics; }
-bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>& warnings, std::string& error) {
+bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>& warnings, std::string& error, const std::function<bool()>& cancelled) {
     try {
         if (impl_->failed) throw std::runtime_error("原生后端初始化或渲染已失败，请重试以启动新进程");
         if (r.perspective) throw std::runtime_error("当前原生屏幕特效仅验证了正交投影，尚不支持透视模式");
+        impl_->cancelled = cancelled;
         impl_->metrics = nlohmann::json::object();
         impl_->render(r, image);
         warnings.push_back("客户端原生屏幕特效；尚未传入界面背景与深度，背景扭曲和软粒子效果未验证");
         return true;
-    } catch (const std::exception& e) { impl_->failed = true; image = Image(); error = e.what(); return false; }
+    } catch (const Cancelled&) { image = Image(); error = "特效请求已取消"; return false; }
+    catch (const std::exception& e) { impl_->failed = true; image = Image(); error = e.what(); return false; }
 }
 }
 #else
@@ -321,7 +332,7 @@ struct NativeSfxRenderer::Impl {};
 NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
 NativeSfxRenderer::~NativeSfxRenderer() = default;
 nlohmann::json NativeSfxRenderer::timings() const { return nlohmann::json::object(); }
-bool NativeSfxRenderer::render(const SfxFrameRequest&, Image&, std::vector<std::string>&, std::string& error) {
+bool NativeSfxRenderer::render(const SfxFrameRequest&, Image&, std::vector<std::string>&, std::string& error, const std::function<bool()>&) {
     error = "客户端原生特效仅支持 Windows"; return false;
 }
 }

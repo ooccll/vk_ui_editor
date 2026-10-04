@@ -21,7 +21,7 @@ struct NativeSfxRenderer::Impl {};
 NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
 NativeSfxRenderer::~NativeSfxRenderer() = default;
 nlohmann::json NativeSfxRenderer::timings() const { return nlohmann::json::object(); }
-bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>&, std::string& error) {
+bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>&, std::string& error, const std::function<bool()>&) {
     if (r.clientRoot.find("missing-prefab-client") != std::string::npos) {
         error = "missing test client"; return false;
     }

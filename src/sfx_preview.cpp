@@ -78,6 +78,7 @@ constexpr size_t kJsonCapacity = 256 * 1024, kPixelsCapacity = 64 * 1024 * 1024;
 struct SharedFrame {
     uint32_t magic, version, jsonBytes, pixelBytes;
     uint64_t serial;
+    volatile LONG cancelTicket;
     char json[kJsonCapacity];
     uint8_t pixels[kPixelsCapacity];
 };
@@ -144,6 +145,7 @@ struct SfxPreview::Impl {
 #ifdef _WIN32
     std::mutex channelMutex;
     HANDLE stopEvent = nullptr;
+    volatile LONG* cancelTicket = nullptr;
 #endif
 
     void run() {
@@ -160,6 +162,7 @@ struct SfxPreview::Impl {
         {
             std::lock_guard<std::mutex> lock(channelMutex);
             stopEvent = channel.shutdown.value;
+            cancelTicket = channel.frame ? &channel.frame->cancelTicket : nullptr;
         }
         if (startupError.empty()) {
             wchar_t temp[32768];
@@ -294,7 +297,7 @@ struct SfxPreview::Impl {
                 std::filesystem::remove_all(target, ec);
         }
         std::lock_guard<std::mutex> lock(channelMutex);
-        stopEvent = nullptr;
+        stopEvent = nullptr; cancelTicket = nullptr;
 #endif
     }
 };
@@ -318,6 +321,13 @@ void SfxPreview::request(const SfxFrameRequest& request) {
     std::error_code pathError;
     const auto root = std::filesystem::absolute(std::filesystem::u8path(validated.clientRoot), pathError);
     if (!pathError) validated.clientRoot = root.u8string();
+#ifdef _WIN32
+    if (validated.operation == "cancel" || validated.workspace != impl_->next.workspace ||
+        validated.node != impl_->next.node || validated.generation != impl_->next.generation || validated.pssPath != impl_->next.pssPath) {
+        std::lock_guard<std::mutex> channelLock(impl_->channelMutex);
+        if (impl_->cancelTicket) InterlockedIncrement(impl_->cancelTicket);
+    }
+#endif
     impl_->next = std::move(validated); ++impl_->serial; impl_->pending = true; impl_->completed = false;
     if (!impl_->thread.joinable()) {
         impl_->quitting = false; impl_->state = SfxPreviewState::starting;
@@ -424,7 +434,11 @@ int runSfxPreviewWorker(const std::string& name) {
                 SetPriorityClass(GetCurrentProcess(), request.operation == "warmup" || request.operation == "prepare"
                     ? BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
                 if (!native) native = std::make_unique<NativeSfxRenderer>();
-                native->render(request, image, warnings, error);
+                const LONG ticket = InterlockedCompareExchange(&frame.cancelTicket, 0, 0);
+                native->render(request, image, warnings, error, [&] {
+                    return WaitForSingleObject(channel.shutdown.value, 0) == WAIT_OBJECT_0 ||
+                        InterlockedCompareExchange(&frame.cancelTicket, 0, 0) != ticket;
+                });
                 timings = native->timings();
                 if (error.empty() && (request.operation == "render" || request.operation == "prepare")) duration = estimateSfxDuration(request.clientRoot, request.pssPath);
             }

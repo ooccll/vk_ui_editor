@@ -75,6 +75,7 @@ int main(int argc, char** argv) {
         std::printf("after stop %.1f ms\n", afterStop.elapsedMs);
         r.width = 512; r.height = 512; r.anchorX = r.anchorY = 256;
         auto resized = request(preview,r);
+        if (!resized.error.empty()) std::printf("resize error: %s\n", resized.error.c_str());
         check(resized.error.empty() && resized.image.width == 512 && preview.launches() == 1, "resize discarded engine");
         r.pssPath = "data/missing-native-probe.pss";
         auto missing = request(preview,r);
