@@ -2946,7 +2946,14 @@ void handleShortcuts(AppState& st) {
         st.showSpacing = !st.showSpacing;
         saveGuiState(st);
     }
-    if (io.WantTextInput) return;   // 正在输入框里打字时不抢按键
+    // 输入框（**含只读输入框**）正在被编辑/选择时不抢按键。
+    // 只看 io.WantTextInput 不够：ImGui 1.92 起只读输入框不置该标志（imgui_widgets.cpp 里
+    // ime_data->WantTextInput 的赋值带 `!is_readonly`），于是「日志框里选中文字按 Ctrl+C」会落到
+    // 下面的 copySelected 变成复制节点名（并覆盖只读框自己已复制好的选中文字）。这里按
+    // InputTextState 兜底——它和 ImGui 内部的 IsItemActiveAsInputText() 同一口径，只对 InputText 为真，
+    // 不影响普通控件的焦点。检视器里那些只读文本框（引用预览等）同样靠这条让位。
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    if (io.WantTextInput || (g.ActiveId != 0 && g.InputTextState.ID == g.ActiveId)) return;
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_H, false)) {
         st.guidesVisible = !st.guidesVisible;
         saveGuiState(st);
@@ -5346,9 +5353,11 @@ void drawUi(AppState& st, bool& wantQuit) {
     // （原来是每行一个 TextWrapped，只能看不能选）。随之而来的两点差异：
     //   * 滚动归输入框自己的内层子窗口管，所以「滚到最新行」是用 SetNextWindowScroll 设在那一层上
     //     （目标值允许超出，应用时会被夹到 ScrollMax；< 0 的轴不动），而且要连请求两帧（见下）。
-    //   * 输入框激活时会占住键盘（io.WantTextInput），此时全局快捷键（handleShortcuts 的 Ctrl+C /
-    //     上下键 / 界面缩放）让位给输入框，于是 Ctrl+C 走输入框自己的「复制选中」——正是要的效果；
-    //     点一下别处即恢复。只读输入框没有右键菜单，下面补了一个「复制全部日志」。
+    //   * 输入框激活时占住键盘，此时全局快捷键（handleShortcuts 的 Ctrl+C / 上下键 / 界面缩放）让位给
+    //     输入框，于是 Ctrl+C 走输入框自己的「复制选中」——正是要的效果；点一下别处即恢复。
+    //     注意让位不能只看 io.WantTextInput：只读输入框不置该标志（ImGui 1.92 的 ime_data 赋值带
+    //     `!is_readonly`），handleShortcuts 因此额外按 InputTextState 判定「InputText 正持有键盘」。
+    //     只读输入框没有右键菜单，下面补了一个「复制全部日志」。
     ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_None);
     if (st.logTextDirty) buildLogText(st);
     // 来了新日志就贴底：平时不动滚动位置，往上翻看历史不会被一直拽回来。
@@ -5375,6 +5384,8 @@ void drawUi(AppState& st, bool& wantQuit) {
                               logTextResizeCb, &st.logText);
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
+    // 登记日志框矩形：脚本化测试要点进日志框才能复现「选中文字 Ctrl+C」（见 tests/gui_log_copy.py）。
+    recordUiControl(st, "log-text");
     // 只读输入框自带 Ctrl+A/Ctrl+C，但没有右键菜单：在日志区上右键补一个「复制全部日志」。
     // 不能用 BeginPopupContextItem：鼠标悬停的是输入框的**内层子窗口**，外层 ##log 里的那个 item
     // 不算 hovered，菜单永远弹不出来；IsWindowHovered(ChildWindows) 才把内层子窗口算进来。

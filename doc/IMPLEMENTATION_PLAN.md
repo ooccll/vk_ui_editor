@@ -549,7 +549,8 @@ python tests/engine_baseline.py ^
   `_copy_selected_preview_node_from_main`，按焦点面板分派）：
   结果/动态控件列表有焦点 → 优先复制选中的动态控件名，否则复制选中结果的 **prefab 文件名去扩展名**；
   画布/节点树有焦点 → 复制选中节点名（无节点时退回动态控件名）。
-  焦点面板由各子窗口的 `IsWindowFocused()` 每帧记录；`io.WantTextInput` 时不抢按键。
+  焦点面板由各子窗口的 `IsWindowFocused()` 每帧记录；有输入框**持有键盘**时不抢按键——
+  判据是 `io.WantTextInput || InputTextState.ID == ActiveId`（只读输入框不置前者，见 §11.20.1）。
 - `↑`/`↓`（对应 `_on_main_search_result_key` / `_on_result_tree_arrow_key` →`_move_search_result_selection`）：
   移动结果选择并立即加载渲染；**到边界停住不循环**（`max(0, min(len-1, cur+step))`），
   移动后把该行滚动到视野中间。
@@ -562,6 +563,22 @@ python tests/engine_baseline.py ^
     （画布中心命中节点名）；
   - 内核哨兵 md5 未变。
 - 未做：`Ctrl+V` 粘贴截图（截图搜图整体未做）、主窗口之外的全局热键。
+
+### 11.20.1 修复：只读输入框抢走 Ctrl+C（2026-10-04）
+
+- 现象：在日志区选中文字按 `Ctrl+C`，状态提示 `[Clipboard] copied node name: <节点名>`，剪贴板里
+  是节点名而不是选中的日志文字。
+- 根因：ImGui 1.92 起**只读**输入框不置 `io.WantTextInput`（`imgui_widgets.cpp` 里
+  `ime_data->WantTextInput` 的赋值带 `!is_readonly`），而 §11.20 的让位判据只有这一条，于是
+  `handleShortcuts` 没让位，`copySelected` 按焦点面板复制了节点名；日志面板从不写 `focusPanel`，
+  所以沿用的是上次的「节点树」值。只读框自己的 Ctrl+C 复制本是生效的（`is_copy` 无只读限制），
+  但随后被执行更晚的 `copySelected` 覆盖。
+- 修复：让位判据补 `InputTextState.ID == ActiveId`（与 ImGui 内部 `IsItemActiveAsInputText()` 同口径，
+  只对 InputText 为真，不误伤普通控件焦点）。画布/节点树的 Ctrl+C 分派口径不变（按确认保留）。
+  同样修好了检视器里那些只读文本框（引用预览等）。
+- 附带：日志框登记 `log-text` 控件矩形，便于脚本化测试点进日志框。
+- 回归测试：`tests/gui_log_copy.py`（`--focus 3`/`--focus 2` 下点日志框 + Ctrl+A + Ctrl+C →
+  剪贴板是日志整段文字且不含覆盖痕迹）。
 
 ### 11.21 ImGui 前端：预览渲染开关补齐（2026-09-29）
 
