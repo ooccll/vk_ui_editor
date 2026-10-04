@@ -509,6 +509,9 @@ Image composeSfxMaterialFrame(const SfxMaterialSlot& slot, double timeSeconds) {
             applyLayerUv(u, v, slot.layers[0], timeSeconds, cu, cv);
             float color[4];
             sampleMaterialLayer(base, cu, cv, color);
+            if (slot.layers[0].alphaBoost != 0.0) {
+                color[3] *= clamp01(static_cast<float>(1.0 + slot.layers[0].alphaBoost));
+            }
             for (size_t li = 1; li < slot.layers.size(); li++) {
                 double mu = u, mv = v;
                 applyLayerUv(u, v, slot.layers[li], timeSeconds, mu, mv);
@@ -559,6 +562,13 @@ double sfxDurationSeconds(const PssFile& pss) {
         if (maxLife < 0.05) maxLife = 0.05;
         const double total = e.delayTime + emitEnd + maxLife;
         if (total > best) best = total;
+        const PssModule* burst = e.module(10);
+        if (burst != nullptr) {
+            for (const PssSpawnBurst& b : burst->bursts) {
+                const double burstTotal = e.delayTime + static_cast<double>(b.startTime) + maxLife;
+                if (burstTotal > best) best = burstTotal;
+            }
+        }
     }
     if (best < 0.1) best = 0.1;
     if (best > 30.0) best = 30.0;
