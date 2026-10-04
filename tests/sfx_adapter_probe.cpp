@@ -12,6 +12,13 @@ struct AdapterPrefix {
     virtual HRESULT Init(unsigned mode, unsigned flags, HWND base, HWND render) = 0;
 };
 
+struct ProbeLog {
+    virtual void Write(int level, const char* message) {
+        std::printf("[engine:%d] %s\n", level, message);
+        std::fflush(stdout);
+    }
+};
+
 static DWORD WINAPI watchdog(void*) {
     Sleep(45000);
     std::fputs("adapter probe timed out\n", stderr);
@@ -39,6 +46,13 @@ int main(int argc, char** argv) {
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     std::printf("adapter=%p error=%lu\n", adapter, adapter ? 0UL : GetLastError()); std::fflush(stdout);
     if (!adapter) return 3;
+    ProbeLog log;
+    HMODULE lua = GetModuleHandleA("Engine_Lua5X64.dll");
+    auto setLog = reinterpret_cast<int (*)(ProbeLog*)>(GetProcAddress(lua,
+        "?SetLogInterface@@YAHPEAVIKGLogInterface@@@Z"));
+    auto setMask = reinterpret_cast<int (*)(int)>(GetProcAddress(lua, "?KGLogSetPriorityMask@@YAHH@Z"));
+    if (setLog) setLog(&log);
+    if (setMask) setMask(255);
     auto get = reinterpret_cast<HRESULT (*)(AdapterPrefix**)>(GetProcAddress(adapter, "Get3DEngineInterface"));
     auto setRoot = reinterpret_cast<HRESULT (*)(const char*)>(GetProcAddress(adapter, "SetEngineWorkingRootDirectory"));
     if (!get || !setRoot) return 4;
