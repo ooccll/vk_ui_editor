@@ -47,6 +47,10 @@
 
 特效基础形状、粒子大小及发射位置由 PSS 定义，再应用节点与祖先的世界位置、缩放和旋转。
 节点宽高不是粒子尺寸。Widget/Layout 可覆盖节点布局；根节点按普通预览规则居中。
+选中特效未播放、暂停或归零停止时，预热响应携带 PSS 保存的局部 XY 包围盒，界面据节点及祖先的
+位置、缩放和旋转绘制蓝色“特效参考范围”选中框，并标注文档坐标下的宽高。节点宽高为零或未激活也可显示。
+这是资源保存的参考范围，不是每一帧粒子的精确可见边界；无有效包围盒时保留原节点框。
+参考框属于画布辅助叠加，不写入 Prefab、PNG 导出或渲染图；停止清除粒子画面但保留同节点参考框，切换节点不沿用旧框。
 客户端模式的 `DrawScreen3DSFX` 不会像 movie-editor 模式那样自动应用 ScreenSfx 变换，
 因此必须同时调用原生 `IKG3D_BaseActor::SetLocal`。使用以画布中心为原点、Y 向上的正交世界坐标，
 一世界单位对应一个输出像素。暂停后的属性修改会重建对应粒子实例并渲染原时间点，保留引擎进程。
@@ -72,6 +76,7 @@ build/sfx_native_worker_test.exe
 python tests/gui_sfx_native.py
 python tests/gui_sfx_startup.py
 python tests/gui_sfx_transform.py
+python tests/gui_sfx_bounds.py
 python tests/gui_sfx_native.py --pss 'data/source/other/新特效/其他/Pss/UI_长歌门蓝条01.pss'
 ```
 
