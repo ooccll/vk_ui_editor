@@ -406,18 +406,24 @@ struct AppState {
     bool showNames = false;     // chk_names
     std::string status = "就绪";
 
-    // ---------------- SFX 特效近似预览（试验功能，默认关闭） ----------------
-    bool sfxEnabled = false;
-    bool sfxPlaying = false;
-    float sfxTime = 0.0f;                       // 当前采样时间（秒）
-    float sfxPlayAccum = 0.0f;                  // 播放时的时间累加与重绘节流
+    // ---------------- SFX 特效近似预览（试验功能） ----------------
+    // 选中带 cc.SFX 的节点时自动开启预览（每个节点各自的时间轴）；默认不播放、停在 t=0。
+    bool sfxEnabled = false;                    // 每帧由「选中节点是否带 SFX」推导
+    std::map<int, float> sfxNodeTimes;          // 各 SFX 节点的时间（缺省 0）
+    int sfxSelectedId = -1;                     // 当前选中且带 SFX 的节点 idx（renderPrefab 每帧更新）
+    int sfxLastSelected = -1;                   // 用于感知「选中节点变化」
+    bool sfxPlaying = false;                    // 是否正在播放（一次性）
+    float sfxPlayAccum = 0.0f;                  // 播放节流累加
+    float sfxDuration = 1.0f;                   // 当前选中特效的时长（inspector 滑块上限）
+    bool sfxDevForceAll = false;                // --sfx：渲染全部 SFX 节点（截图/脚本用）
+    float sfxDevTime = 0.0f;                    // --sfx-time
     std::string sfxRoot;                        // 特效数据根（含 data 目录的客户端根，自动推导）
     std::string sfxRootAbs;                     // 推导时所依据的 prefab 绝对路径（变化时重推导）
     bool sfxRootOverride = false;               // --sfx-root 显式覆盖时置位，跳过自动推导
     std::vector<std::string> sfxWarnings;       // 最近一次渲染收集到的提示
     std::set<std::string> sfxLoggedWarnings;    // 已写进日志的提示（去重）
     std::string sfxForcedAbs;                   // 已收集「强制显示 SFX 节点」的文档
-    std::set<int> sfxForcedNodes;               // 带 cc.SFX 的节点 idx（按文档缓存）
+    std::set<int> sfxForcedNodes;               // 带 cc.SFX 的节点 idx（按文档缓存，--sfx 全量用）
 
     std::vector<std::string> log;
     // 有新日志行时置为要连续请求贴底的帧数（绘制日志时递减；见日志绘制处为什么不止一帧）
@@ -1866,7 +1872,18 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     ro.textRaster = st.previewTextRaster.get();
     ro.hiddenNodes = st.hiddenNodes;
     ro.forcedVisibleNodes = st.forcedVisibleNodes;
-    // SFX 特效近似预览：仅在开关打开且给出数据根时参与
+    // SFX 特效近似预览：选中带 cc.SFX 的节点时自动开启该节点的特效；--sfx 时渲染全部节点
+    int sfxSelId = -1;
+    {
+        const auto sit = tree.byIdx.find(st.selectedNodeId);
+        if (sit != tree.byIdx.end() && sit->second != nullptr
+            && sit->second->getEnabledComponent("cc.SFX") != nullptr) {
+            sfxSelId = sit->second->idx;
+        }
+    }
+    st.sfxEnabled = st.sfxDevForceAll || sfxSelId >= 0;
+    st.sfxSelectedId = st.sfxDevForceAll ? -1 : sfxSelId;
+    if (st.sfxSelectedId < 0) st.sfxPlaying = false;   // 选中非特效节点则停止播放
     // 特效数据根从 prefab 自动推导（显式 --sfx-root 覆盖时不再推导）
     if (st.sfxEnabled && !st.sfxRootOverride && st.sfxRootAbs != abs) {
         const std::string derived = pr::detectSfxRootFromPrefab(abs);
@@ -1879,17 +1896,44 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     }
     ro.sfxEnabled = st.sfxEnabled && !st.sfxRoot.empty();
     ro.sfxRoot = st.sfxRoot;
-    ro.sfxTime = static_cast<double>(st.sfxTime);
+    ro.sfxAllNodes = st.sfxDevForceAll;
+    ro.sfxNodeId = sfxSelId;
+    if (st.sfxDevForceAll) {
+        ro.sfxTime = static_cast<double>(st.sfxDevTime);
+    } else if (sfxSelId >= 0) {
+        const auto tit = st.sfxNodeTimes.find(sfxSelId);
+        ro.sfxTime = static_cast<double>(tit == st.sfxNodeTimes.end() ? 0.0f : tit->second);
+    }
     st.sfxWarnings.clear();
     ro.sfxWarnings = &st.sfxWarnings;
-    // SFX 预览：强制显示带 cc.SFX 的节点（多为 active=false、运行时才激活），按文档缓存
-    if (st.sfxEnabled) {
-        if (st.sfxForcedAbs != abs) {
-            st.sfxForcedAbs = abs;
-            st.sfxForcedNodes.clear();
-            pr::collectSfxNodeIds(tree.root, st.sfxForcedNodes);
+    // 特效节点多为 active=false、运行时才激活：预览时强制显示
+    if (ro.sfxEnabled) {
+        if (st.sfxDevForceAll) {
+            if (st.sfxForcedAbs != abs) {
+                st.sfxForcedAbs = abs;
+                st.sfxForcedNodes.clear();
+                pr::collectSfxNodeIds(tree.root, st.sfxForcedNodes);
+            }
+            for (int id : st.sfxForcedNodes) ro.forcedVisibleNodes.insert(id);
+        } else if (sfxSelId >= 0) {
+            ro.forcedVisibleNodes.insert(sfxSelId);
         }
-        for (int id : st.sfxForcedNodes) ro.forcedVisibleNodes.insert(id);
+    }
+    // 当前选中特效的时长（供 inspector 的播放/滑块使用）
+    st.sfxDuration = 1.0f;
+    if (!st.sfxDevForceAll && sfxSelId >= 0 && !st.sfxRoot.empty()) {
+        const auto sit = tree.byIdx.find(sfxSelId);
+        pr::Comp* c = sit != tree.byIdx.end() && sit->second != nullptr
+            ? sit->second->getEnabledComponent("cc.SFX") : nullptr;
+        if (c != nullptr) {
+            const std::string pssRel = pr::strOr(pr::member(c->json(), "pssPath"), "");
+            std::shared_ptr<const pr::SfxAssets> assets;
+            std::string sfxErr;
+            if (!pssRel.empty() && pr::loadSfxAssets(st.sfxRoot, pssRel, assets, sfxErr)
+                && assets != nullptr && assets->pssOk) {
+                st.sfxDuration = static_cast<float>(pr::sfxDurationSeconds(assets->pss));
+            }
+        }
     }
     const std::vector<int> keepSelPath = keepSelection;
     // 本次布局后各节点的屏幕包围盒
@@ -3873,6 +3917,11 @@ void processDocumentAction(AppState& st, bool& running) {
             }
         }
     }
+    // 选中节点变化 → SFX 预览的「选中特效节点」判定变化，需重渲染以显示/隐藏该特效
+    if (running && !st.currentAbs.empty() && st.selectedNodeId != st.sfxLastSelected) {
+        st.sfxLastSelected = st.selectedNodeId;
+        st.previewInvalidated = true;
+    }
     // 属性编辑触发的重绘允许走增量（脏矩形局部重绘）；其余入口（打开文件、切选项、
     // 可见性切换等）仍走全量，避免选项/可见集变化时误用增量基准。
     if (running && !st.currentAbs.empty() && (st.editDocument->revision != st.renderedRevision || st.previewInvalidated))
@@ -3965,6 +4014,19 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         if (st.inspectorScrollRequest >= 0) {
             ImGui::SetScrollY(st.inspectorScrollRequest); st.inspectorScrollRequest = -1;
         }
+        // SFX 预览面板状态注入：仅在选中带 cc.SFX 的节点时提供播放/时间控件
+        inspector::SfxPanelState sfxState;
+        sfxState.selectedIsSfx = st.sfxSelectedId >= 0;
+        sfxState.nodeId = st.sfxSelectedId;
+        sfxState.rootReady = !st.sfxRoot.empty();
+        sfxState.duration = std::max(0.1f, st.sfxDuration);
+        sfxState.warnings = &st.sfxWarnings;
+        if (sfxState.selectedIsSfx) {
+            sfxState.playing = &st.sfxPlaying;
+            sfxState.time = &st.sfxNodeTimes[st.sfxSelectedId];
+            sfxState.invalidated = &st.previewInvalidated;
+        }
+        st.inspectorUi.setSfxState(sfxState);
         st.inspectorUi.draw(*st.editDocument, st.selectedNodeId, st.currentAbs, g_uiScale, g_session->componentClipboard);
         st.inspectorScrollY = ImGui::GetScrollY();
         ImGui::EndChild();
@@ -4620,39 +4682,6 @@ void drawUi(AppState& st, bool& wantQuit) {
             ImGui::Separator();
             if (ImGui::MenuItem("打开输出目录")) openOutputDir();
             recordUiControl(st, "menu-output-directory");
-            ImGui::EndMenu();
-        }
-        // 特效（SFX 近似预览，试验功能）
-        const bool sfxMenuOpen = ImGui::BeginMenu("特效");
-        recordUiControl(st, "menu-sfx");
-        if (sfxMenuOpen) {
-            bool sfxOn = st.sfxEnabled;
-            if (ImGui::MenuItem("启用近似预览", nullptr, &sfxOn)) {
-                st.sfxEnabled = sfxOn;
-                if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
-            }
-            recordUiControl(st, "menu-sfx-enable");
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("近似预览 .prefab 里 cc.SFX 引用的 .pss 粒子特效。\n"
-                                  "画质为近似：网格/骨骼/轨道/光束/拖尾等模块不还原。");
-            ImGui::Separator();
-            if (st.sfxRoot.empty()) {
-                ImGui::TextUnformatted("特效数据根：未推导到（该 prefab 不在带 client 的工程里？）");
-            } else {
-                ImGui::TextUnformatted("特效数据根（自动推导）：");
-                ImGui::TextWrapped("%s", st.sfxRoot.c_str());
-            }
-            recordUiControl(st, "menu-sfx-root");
-            ImGui::MenuItem("播放", nullptr, &st.sfxPlaying);
-            recordUiControl(st, "menu-sfx-play");
-            float t = st.sfxTime;
-            ImGui::SetNextItemWidth(240.0f * g_uiScale);
-            if (ImGui::SliderFloat("##sfxtime", &t, 0.0f, 10.0f, "t=%.2fs")) {
-                st.sfxTime = t;
-                st.sfxPlaying = false;
-                if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
-            }
-            recordUiControl(st, "menu-sfx-time");
             ImGui::EndMenu();
         }
         ImGui::EndMenuBar();
@@ -5665,6 +5694,15 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
             {"missing", preview.font.missing}, {"nativeSize", preview.font.nativeSize},
             {"glyphCount", preview.font.glyphCount}, {"hasGlyphs", preview.font.hasGlyphs}}}};
     report["referenceLog"] = st.inspectorUi.referenceLog();
+    // SFX 预览状态（供自动化断言：选中/播放/时间/时长）
+    {
+        float sfxT = 0.0f;
+        const auto it = st.sfxNodeTimes.find(st.sfxSelectedId);
+        if (it != st.sfxNodeTimes.end()) sfxT = it->second;
+        report["sfx"] = {{"selectedId", st.sfxSelectedId}, {"playing", st.sfxPlaying},
+                         {"time", sfxT}, {"duration", st.sfxDuration},
+                         {"enabled", st.sfxEnabled}, {"root", st.sfxRoot}};
+    }
     report["picker"] = st.inspectorUi.pickerState();
     report["componentClipboard"] = st.inspectorUi.componentClipboardState();
     report["clipboard"] = ImGui::GetClipboardText() == nullptr ? "" : ImGui::GetClipboardText();
@@ -5740,6 +5778,38 @@ std::vector<std::string> wideArgsUtf8() {
     return args;
 }
 
+// SFX 播放时钟：对「当前选中的特效节点」按约 12fps 推进其时间，**一次性**播放——
+// 到达该特效时长后停在末帧（不回绕）。fixedStep=true 用于 --shot 的定步长脚本帧。
+void tickSfxPlayback(AppState& st, bool fixedStep) {
+    static std::chrono::steady_clock::time_point g_sfxLastTick = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    const bool playing = st.sfxPlaying && st.sfxSelectedId >= 0 && !st.currentAbs.empty()
+        && st.sfxEnabled && !st.sfxRoot.empty();
+    if (playing) {
+        constexpr float kSfxFrame = 1.0f / 12.0f;
+        bool advance = false;
+        if (fixedStep) {
+            advance = true;
+        } else {
+            st.sfxPlayAccum += std::chrono::duration<float>(now - g_sfxLastTick).count();
+            if (st.sfxPlayAccum >= kSfxFrame) {
+                st.sfxPlayAccum = 0.0f;
+                advance = true;
+            }
+        }
+        if (advance) {
+            float& t = st.sfxNodeTimes[st.sfxSelectedId];
+            t += kSfxFrame;
+            if (t >= st.sfxDuration) {
+                t = st.sfxDuration;
+                st.sfxPlaying = false;   // 播完停住
+            }
+            st.previewInvalidated = true;
+        }
+    }
+    g_sfxLastTick = now;
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -5760,6 +5830,7 @@ int main(int argc, char** argv) {
     bool devNoSprites = false;
     bool devNoText = false;
     bool devSfx = false;
+    bool devSfxAutoPlay = false;    // --sfx-play：选中特效节点后自动起播（自动化验证用）
     std::string devSfxRoot;
     double devSfxTime = 0.0;
     bool devNoDynamicOverlay = false;
@@ -5814,6 +5885,7 @@ int main(int argc, char** argv) {
         else if (a == "--sfx") devSfx = true;
         else if (a == "--sfx-root" && i + 1 < argc) devSfxRoot = args[++i];
         else if (a == "--sfx-time" && i + 1 < argc) devSfxTime = std::atof(args[++i].c_str());
+        else if (a == "--sfx-play") devSfxAutoPlay = true;
         else if (a == "--no-dynamic-overlay") devNoDynamicOverlay = true;
         else if (a == "--wireframe") devWireframe = true;
         else if (a == "--names") devNames = true;
@@ -5934,9 +6006,9 @@ int main(int argc, char** argv) {
     if (devNoSprites) st.sprites = false;
     if (devNoText) st.noText = true;
     if (devSfx) {
-        st.sfxEnabled = true;
-        st.sfxTime = static_cast<float>(devSfxTime);
-        if (!devSfxRoot.empty()) {           // 显式覆盖（一般不用，默认自动推导）
+        st.sfxDevForceAll = true;             // 截图/脚本：渲染全部 SFX 节点
+        st.sfxDevTime = static_cast<float>(devSfxTime);
+        if (!devSfxRoot.empty()) {            // 显式覆盖（一般不用，默认自动推导）
             st.sfxRoot = fromAtFile(devSfxRoot);
             st.sfxRootOverride = true;
         }
@@ -6246,7 +6318,15 @@ int main(int argc, char** argv) {
         }
         if (devInspectNode >= 0) applyInspectorTestAction(st, ordered_json{{"op", "inspect"}, {"id", devInspectNode}});
         initializeWorkspaces(st);
-        for (int frame = 0; frame < shotFrames; frame++) {
+        bool devSfxAutoPlayStarted = false;
+    for (int frame = 0; frame < shotFrames; frame++) {
+            // SFX 预览：--sfx-play 在选中特效节点后的第一帧起播，随后按定步长推进（脚本可复现）
+            if (devSfxAutoPlay && !devSfxAutoPlayStarted && st.sfxSelectedId >= 0) {
+                st.sfxPlaying = true;
+                st.sfxNodeTimes[st.sfxSelectedId] = 0.0f;
+                devSfxAutoPlayStarted = true;
+            }
+            tickSfxPlayback(st, /*fixedStep=*/true);
             // 缩放快捷键改了窗口尺寸：在帧间处理（换后备缓冲不能在帧中途）
             if (g_pendingWindowFit) {
                 g_pendingWindowFit = false;
@@ -6433,26 +6513,8 @@ int main(int argc, char** argv) {
             fitWindowToUiScale();
         }
 
-        // SFX 播放时钟：按约 12fps 节流推进采样时间并重渲染（0..10s 循环）。
-        // 未播放时不断重置基准，避免重新开播时 dt 突跳。
-        static std::chrono::steady_clock::time_point g_sfxLastTick = std::chrono::steady_clock::now();
-        {
-            const auto now = std::chrono::steady_clock::now();
-            const bool playing = st.sfxEnabled && st.sfxPlaying && !st.sfxRoot.empty()
-                && !st.currentAbs.empty();
-            if (playing) {
-                const float dt = std::chrono::duration<float>(now - g_sfxLastTick).count();
-                st.sfxPlayAccum += dt;
-                constexpr float kSfxFrame = 1.0f / 12.0f;
-                if (st.sfxPlayAccum >= kSfxFrame) {
-                    st.sfxPlayAccum = 0.0f;
-                    st.sfxTime += kSfxFrame;
-                    if (st.sfxTime > 10.0f) st.sfxTime = 0.0f;
-                    renderPrefab(st, st.currentAbs);
-                }
-            }
-            g_sfxLastTick = now;
-        }
+        // SFX 播放时钟（见 tickSfxPlayback）
+        tickSfxPlayback(st, /*fixedStep=*/false);
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();

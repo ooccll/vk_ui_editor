@@ -318,6 +318,36 @@ void clearSfxCache() {
     g_cache.clear();
 }
 
+double sfxDurationSeconds(const PssFile& pss) {
+    double best = 0.0;
+    for (const PssEmitter& e : pss.emitters) {
+        double emitEnd = e.durationTime > 0.0f ? e.durationTime : 1.0;
+        // SPAWN_AMOUNT 的结束时间（参数 1，FLOAT）
+        const PssModule* amt = e.module(9);
+        if (amt != nullptr && amt->params.size() >= 2) {
+            const PssParam& p = amt->params[1];
+            const double end = p.type == kPssParamFloat ? p.scalar : static_cast<double>(p.intValue);
+            if (end > emitEnd) emitEnd = end;
+        }
+        // 最长粒子寿命：LIFETIME 模块参数 0 分布的取值上界（value + offset）
+        double maxLife = 1.0;
+        const PssModule* life = e.module(13);
+        if (life != nullptr && !life->params.empty()
+            && life->params[0].type == kPssParamDistribution) {
+            const PssKeyFrame& d = life->params[0].dist;
+            float v[2] = {0.0f, 0.0f};
+            d.sampleN(static_cast<float>(d.startFrame), v, 2);
+            maxLife = (d.classId == 6 || d.classId == 10) ? v[0] + v[1] : v[0];
+        }
+        if (maxLife < 0.05) maxLife = 0.05;
+        const double total = e.delayTime + emitEnd + maxLife;
+        if (total > best) best = total;
+    }
+    if (best < 0.1) best = 0.1;
+    if (best > 30.0) best = 30.0;
+    return best;
+}
+
 std::string detectSfxRootFromPrefab(const std::string& prefabPath) {
     std::error_code ec;
     std::vector<fs::path> candidates;

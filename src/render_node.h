@@ -76,6 +76,10 @@ struct RenderOptions {
     std::string sfxRoot;
     // 采样时间（秒）。单次播放从 0 起算。
     double sfxTime = 0.0;
+    // 只渲染该 idx 节点的 cc.SFX（选中特效节点的预览口径）。sfxAllNodes 为真时忽略它、
+    // 渲染全部 SFX 节点（仅供 GUI 的 --sfx 截图与既有脚本沿用旧行为）。
+    int sfxNodeId = -1;
+    bool sfxAllNodes = false;
     // 收集到的 SFX 提示（缺资源、不可还原模块等），由调用方展示。
     std::vector<std::string>* sfxWarnings = nullptr;
 };

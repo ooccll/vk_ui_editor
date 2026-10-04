@@ -51,6 +51,10 @@ bool loadSfxAssets(const std::string& dataRoot, const std::string& pssRelPath,
 // 失败时沿 prefab 所在目录逐级向上查找 client/data/source/other。找不到返回空串。
 std::string detectSfxRootFromPrefab(const std::string& prefabPath);
 
+// 特效近似时长（秒）：各发射器 delay + 发射时长 + 最长粒子寿命 的最大值，夹到 [0.1, 30]。
+// 供 GUI「播放一次」的时间轴上限使用。
+double sfxDurationSeconds(const PssFile& pss);
+
 // 清空缓存（数据根变更或调试用）
 void clearSfxCache();
 

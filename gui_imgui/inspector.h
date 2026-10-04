@@ -11,6 +11,19 @@
 
 namespace inspector {
 
+// SFX 预览面板的外部状态（由 main 注入，避免 inspector 依赖 AppState）。
+// 仅当 selectedIsSfx 为真时面板出现播放/时间控件。
+struct SfxPanelState {
+    int nodeId = -1;                 // 当前选中节点
+    bool selectedIsSfx = false;      // 选中节点是否带启用态 cc.SFX
+    bool* playing = nullptr;         // 是否正在播放（点击播放置真；拖滑块置假）
+    float* time = nullptr;           // 该节点当前时间（秒），可直接改写
+    bool* invalidated = nullptr;     // 置真请求下一帧重绘预览
+    float duration = 1.0f;           // 该特效时长（滑块上限）
+    bool rootReady = false;          // 数据根是否已推导到
+    const std::vector<std::string>* warnings = nullptr;   // 该特效的提示
+};
+
 struct AssetChoice { std::string uuid, name, path, type, source, searchText; };
 // 左侧图集浏览器目录树：id 为规范化的资源相对路径（反斜杠），同时用作展开状态与筛选键。
 struct AtlasTreeNode {
@@ -44,6 +57,8 @@ public:
         FontPreviewMetadata font;
     };
     ~Inspector();
+    // 由 main 在 draw 之前注入当前 SFX 预览状态
+    void setSfxState(const SfxPanelState& s) { sfx_ = s; }
     void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
               ComponentClipboard& clipboard);
     // Call before ImGui::NewFrame(), which processes default window scrolling.
@@ -164,6 +179,7 @@ private:
     double wheelRemainder_ = 0;
     bool wheelFast_ = false;
     EditDocument* document_ = nullptr;
+    SfxPanelState sfx_;
     std::string copyTipText_;
     double copyTipUntil_ = 0;
     // 触发复制的按钮屏幕矩形(minx,miny,maxx,maxy)，提示固定锚在它旁边，不跟随鼠标
@@ -191,6 +207,7 @@ private:
     void drawProperties(int id, int depth = 0);
     void drawSkew(int id, int depth);
     void drawWidget(int id);
+    void drawSfx(int id);
     void drawWidgetOffset(int id, const std::string& name, float width);
     void drawValue(int id, const std::string& path, const Property& property,
                    const ordered_json& value, int depth = 0, int removeIndex = -1,

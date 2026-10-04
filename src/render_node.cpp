@@ -402,6 +402,8 @@ bool nodeIsVisible(const RenderContext& context, const Node& node) {
 // 关闭（sfxEnabled=false）或未配置数据根时直接返回，既有渲染路径完全不受影响。
 void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effectiveOpacity) {
     if (!context.options.sfxEnabled || context.options.sfxRoot.empty()) return;
+    // 只画选中的特效节点（或 --sfx 时的全部节点）
+    if (!context.options.sfxAllNodes && node.idx != context.options.sfxNodeId) return;
     Comp* sfxComp = node.getEnabledComponent("cc.SFX");
     if (sfxComp == nullptr) return;
     const ordered_json& data = sfxComp->json();
