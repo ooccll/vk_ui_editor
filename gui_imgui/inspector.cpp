@@ -6,6 +6,11 @@
 #include "font_names.h"
 #include "font_tables.h"
 #include "html_parser.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -321,6 +326,32 @@ bool deleteIconButton(const char* id, const char* tooltip) {
         draw->AddLine(ImVec2(p.x + size * x, p.y + size * .43f), ImVec2(p.x + size * x, p.y + size * .70f), color);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
     return pressed;
+}
+bool folderIconButton(const char* id, const char* tooltip) {
+    const float size = ImGui::GetFrameHeight();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(size, size));
+    auto* draw = ImGui::GetWindowDrawList();
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    draw->AddRectFilled(p, ImVec2(p.x + size, p.y + size),
+        ImGui::GetColorU32(ImGui::IsItemHovered() ? ImGuiCol_ButtonHovered : ImGuiCol_Button), 2);
+    // 文件夹：上方标签页 + 下方主体轮廓。
+    draw->AddRect(ImVec2(p.x + size * .20f, p.y + size * .30f), ImVec2(p.x + size * .46f, p.y + size * .40f), color);
+    draw->AddRect(ImVec2(p.x + size * .20f, p.y + size * .38f), ImVec2(p.x + size * .80f, p.y + size * .74f), color);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
+    return pressed;
+}
+// 在资源管理器里打开 file 所在目录并选中该文件；文件已不存在时退而打开其父目录。
+void revealInExplorer(const std::string& file) {
+    const fs::path path = u8path(file);
+    std::error_code ec;
+    if (fs::exists(path, ec)) {
+        const std::wstring parameters = L"/select,\"" + path.wstring() + L"\"";
+        ShellExecuteW(nullptr, L"open", L"explorer.exe", parameters.c_str(), nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    const std::wstring parent = path.parent_path().wstring();
+    if (!parent.empty()) ShellExecuteW(nullptr, L"open", parent.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 } // namespace
 
@@ -1428,7 +1459,7 @@ void Inspector::referencePicker() {
 }
 void Inspector::pickerLabels() {
     const bool sprite = picker_.property.type == "cc.SpriteFrame";
-    std::string currentCopyName, pendingCopyName;
+    std::string currentCopyName, pendingCopyName, currentPath, pendingPath;
     if (catalog_ && catalog_->ready) {
         const auto currentUuid = picker_.value.is_object() ? picker_.value.value("__uuid__", "") : "";
         const auto pendingUuid = picker_.pending.is_object() ? picker_.pending.value("__uuid__", "") : "";
@@ -1436,31 +1467,37 @@ void Inspector::pickerLabels() {
             if (c.uuid == currentUuid) {
                 picker_.currentLabel = displayPath(c.name);
                 std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
-                if (sprite && c.type == "cc.SpriteFrame") currentCopyName = spriteFileName(c.name);
+                if (sprite && c.type == "cc.SpriteFrame") { currentCopyName = spriteFileName(c.name); currentPath = c.path; }
                 if (!sprite) break;
             }
-            if (sprite && c.type == "cc.SpriteFrame" && c.uuid == pendingUuid) pendingCopyName = spriteFileName(c.name);
+            if (sprite && c.type == "cc.SpriteFrame") {
+                if (c.uuid == pendingUuid) { pendingCopyName = spriteFileName(c.name); pendingPath = c.path; }
+            }
         }
     }
     if (ImGui::BeginTable("##reference-labels", 2, ImGuiTableFlags_SizingStretchSame)) {
         ImGui::TableNextRow();
         auto label = [&](int column, const char* title, const char* key, char* text, size_t size,
-                         const char* copyKey, const std::string& copyName) {
+                         const char* copyKey, const std::string& copyName,
+                         const char* openKey, const std::string& openPath) {
             ImGui::TableSetColumnIndex(column); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(title); ImGui::SameLine();
             const float frame = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
-            ImGui::SetNextItemWidth(sprite ? std::max(1.0f, ImGui::GetContentRegionAvail().x - frame - gap) : -1);
+            ImGui::SetNextItemWidth(sprite ? std::max(1.0f, ImGui::GetContentRegionAvail().x - (frame + gap) * 2) : -1);
             ImGui::InputText((std::string("##") + key).c_str(), text, size, ImGuiInputTextFlags_ReadOnly);
             record(key);
             if (sprite) {
                 ImGui::SameLine(); ImGui::BeginDisabled(copyName.empty());
                 copyButton((std::string("##") + copyKey).c_str(), "复制文件名（不含 .png）", copyName.c_str());
                 record(copyKey); ImGui::EndDisabled();
+                ImGui::SameLine(); ImGui::BeginDisabled(openPath.empty());
+                if (folderIconButton((std::string("##") + openKey).c_str(), "打开切图所在目录")) revealInExplorer(openPath);
+                record(openKey); ImGui::EndDisabled();
             }
         };
         label(0, "当前引用", "reference-current", picker_.currentText, sizeof(picker_.currentText),
-            "reference-copy-current-name", currentCopyName);
+            "reference-copy-current-name", currentCopyName, "reference-open-current-dir", currentPath);
         label(1, "待选引用", "reference-pending", picker_.pendingText, sizeof(picker_.pendingText),
-            "reference-copy-pending-name", pendingCopyName);
+            "reference-copy-pending-name", pendingCopyName, "reference-open-pending-dir", pendingPath);
         ImGui::EndTable();
     }
 }
@@ -2304,6 +2341,11 @@ void Inspector::spritePicker() {
                         }
                         ImGui::PopItemFlag();
                         record("asset-choice:" + c.uuid);
+                        if (ImGui::BeginPopupContextItem("##asset-context")) {
+                            if (ImGui::MenuItem("打开切图所在目录")) revealInExplorer(c.path);
+                            record("asset-open-dir:" + c.uuid);
+                            ImGui::EndPopup();
+                        }
                         if (selected && picker_.scrollSelection) {
                             ImGui::SetScrollHereY(0.5f); picker_.scrollSelection = false;
                             setReferenceLog(c.path + "\n" + c.uuid);

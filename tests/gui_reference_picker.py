@@ -114,18 +114,28 @@ def color_at(image, rect, x_fraction, y_fraction):
     return image.getpixel((x, y))[:3]
 
 
+def rclick(frame, target):
+    return [{"frame": frame, "op": "click", "target": target, "button": 1},
+            {"frame": frame + 1, "op": "release", "target": target, "button": 1}]
+
+
 def copy_layout(result):
     controls = result["controls"]
     for kind in ["current", "pending"]:
         field = controls["reference-" + kind]
         button = controls["reference-copy-" + kind + "-name"]
+        folder = controls["reference-open-" + kind + "-dir"]
         assert field[2] < button[0], (field, button)
         assert abs(field[1] - button[1]) < 1 and abs(field[3] - button[3]) < 1, (field, button)
         assert abs((button[2] - button[0]) - (button[3] - button[1])) < 1, button
-    assert controls["reference-copy-current-name"][2] < controls["reference-pending"][0]
-    assert controls["reference-copy-pending-name"][2] <= controls["reference-search-clear"][2] + 1
+        # 打开目录按钮紧贴复制按钮右侧，同高同宽。
+        assert button[2] < folder[0], (button, folder)
+        assert abs(folder[1] - button[1]) < 1 and abs(folder[3] - button[3]) < 1, (folder, button)
+        assert abs((folder[2] - folder[0]) - (folder[3] - folder[1])) < 1, folder
+    assert controls["reference-open-current-dir"][2] < controls["reference-pending"][0]
+    assert controls["reference-open-pending-dir"][2] <= controls["reference-search-clear"][2] + 1
     window = controls["reference-window"]
-    assert controls["reference-copy-pending-name"][2] <= window[2]
+    assert controls["reference-open-pending-dir"][2] <= window[2]
 
 
 def copy_names(exe, open_picker, choose, unknown_data):
@@ -194,6 +204,15 @@ def copy_names(exe, open_picker, choose, unknown_data):
         result, before, after = ui.run(exe, "picker_copy_" + kind, actions, frames=154, data=data)
         assert before == after and not result["dirty"] and result["document"] == data
         assert result["clipboard"] == "Preview" and result["picker"]["open"]
+
+
+def open_dir_menu(exe, choose):
+    # 右键缩略图应弹出「打开切图所在目录」菜单项。只验证弹出，不点击（避免拉起资源管理器）。
+    result, before, after = ui.run(exe, "picker_context_open_dir",
+        choose + rclick(104, "asset-choice:" + ui.INITIAL_SPRITE_UUID), frames=120)
+    unchanged(result, before, after)
+    assert result["picker"]["open"]
+    assert "asset-open-dir:" + ui.INITIAL_SPRITE_UUID in result["controls"], sorted(result["controls"])
 
 
 def main():
@@ -400,6 +419,7 @@ def main():
         bounds=tipped["controls"]["reference-window"])
     assert outside is None, outside
     copy_names(args.exe, open_picker, choose, unknown_data)
+    open_dir_menu(args.exe, choose)
     print("All reference picker scenarios passed:", ui.OUT)
 
 
