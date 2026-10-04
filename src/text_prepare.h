@@ -4,12 +4,24 @@
 #include "diagnostics.h"
 #include "prefab_tree.h"
 
+#include <map>
+#include <tuple>
+
 namespace pr {
 
 struct TextRefresh {
     // 结构化诊断（无法度量、字体缺失等），由调用方输出，不进入对拍状态 JSON
     std::vector<Diagnostic>* diagnostics = nullptr;
     std::set<std::string> reported;   // 同一事实只报一次（布局期间文本刷新会被反复调用）
+
+    // 单次布局内的文本测量记忆化：一次布局会多次遍历全树做度量（初始一次 + computeLayout
+    // 的两轮），同一节点若「组件数据对象、盒子尺寸、字体」都不变，度量结果必然相同，直接复用。
+    // 键用组件数据指针：布局期间组件 JSON 不会被改写，指针身份即内容身份；盒子尺寸进入键，
+    // 尺寸变化（Layout/Widget 改过）时自然失效。仅缓存测量成功的结果——失败路径才产出诊断，
+    // 故命中不改变任何诊断输出。
+    std::map<std::tuple<const void*, const void*, const void*, double, double>,
+             std::pair<LabelLayout, std::string>> labelMeasureCache;
+    std::map<std::tuple<const void*, int, int, int, int>, RichLayout> richMeasureCache;
 
     void report(const Diagnostic& d) {
         if (diagnostics == nullptr) return;

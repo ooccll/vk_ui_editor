@@ -63,6 +63,24 @@ bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh,
                       std::string* fontFileOut = nullptr) {
     Comp* label = node->label();
     if (label == nullptr) return false;
+    Comp* outline = node->getEnabledComponent("cc.LabelOutline");
+    Comp* shadow = node->getEnabledComponent("cc.LabelShadow");
+    // cacheMode == 2 时参考实现会丢弃 shadow
+    const ordered_json& cacheMode = firstNonNull(label->json(), "_N$cacheMode", "_cacheMode");
+    if (shadow != nullptr && !cacheMode.is_null() && static_cast<int>(numOr(cacheMode, 0.0)) == 2) {
+        shadow = nullptr;
+    }
+    // 命中缓存：组件数据对象、外描边/投影对象、盒子尺寸都不变 → 度量结果必然相同（成功路径无诊断）。
+    const auto key = std::make_tuple(static_cast<const void*>(label->data),
+                                     static_cast<const void*>(outline != nullptr ? outline->data : nullptr),
+                                     static_cast<const void*>(shadow != nullptr ? shadow->data : nullptr),
+                                     node->width, node->height);
+    auto cached = refresh.labelMeasureCache.find(key);
+    if (cached != refresh.labelMeasureCache.end()) {
+        out = cached->second.first;
+        if (fontFileOut != nullptr) *fontFileOut = cached->second.second;
+        return out.measured;
+    }
     const std::string fontFile = textComponentFontFile(label->json(), index, /*labelMode=*/true);
     const FontHandle& handle = acquireFont(fontFile);
     if (handle.tables == nullptr) {
@@ -76,16 +94,12 @@ bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh,
         return false;
     }
     if (fontFileOut != nullptr) *fontFileOut = handle.file;
-    Comp* outline = node->getEnabledComponent("cc.LabelOutline");
-    Comp* shadow = node->getEnabledComponent("cc.LabelShadow");
-    // cacheMode == 2 时参考实现会丢弃 shadow
-    const ordered_json& cacheMode = firstNonNull(label->json(), "_N$cacheMode", "_cacheMode");
-    if (shadow != nullptr && !cacheMode.is_null() && static_cast<int>(numOr(cacheMode, 0.0)) == 2) {
-        shadow = nullptr;
-    }
     out = measureLabel(label->json(), outline != nullptr ? outline->json() : ordered_json(),
                        outline != nullptr, shadow != nullptr ? shadow->json() : ordered_json(),
                        shadow != nullptr, node->width, node->height, handle.tables);
+    if (out.measured) {
+        refresh.labelMeasureCache.emplace(key, std::make_pair(out, handle.file));
+    }
     return out.measured;
 }
 
@@ -94,6 +108,14 @@ bool measureRichTextLayout(Node* node, const AssetIndex& index, TextRefresh& ref
                            RichLayout& out) {
     Comp* rich = node->richText();
     if (rich == nullptr) return false;
+    // 命中缓存：组件数据对象与节点颜色都不变 → 度量结果相同（成功路径无诊断）。
+    const auto key = std::make_tuple(static_cast<const void*>(rich->data), node->colorR,
+                                     node->colorG, node->colorB, node->colorA);
+    auto cached = refresh.richMeasureCache.find(key);
+    if (cached != refresh.richMeasureCache.end()) {
+        out = cached->second;
+        return true;
+    }
     const ordered_json& data = rich->json();
     const std::string fontFile = textComponentFontFile(data, index, /*labelMode=*/false);
     const FontHandle& handle = acquireFont(fontFile);
@@ -150,6 +172,7 @@ bool measureRichTextLayout(Node* node, const AssetIndex& index, TextRefresh& ref
         };
     }
     out = layoutRichText(text, style, handle.tables, maxWidth, lineHeight, align, resolver);
+    refresh.richMeasureCache.emplace(key, out);
     return true;
 }
 
