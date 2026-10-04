@@ -54,6 +54,10 @@ struct ClipRect {
 // 解码 PNG（stb_image），统一转 RGBA8888；失败返回 false
 bool decodePng(const std::string& path, Image& out, std::string& err);
 
+// 按魔数自动识别 PNG/TGA 解码（同一个内置 stb），统一转 RGBA8888。
+// 特效贴图（SFX/pss 引用的材质纹理）多为 .tga，走这条。
+bool decodeImage(const std::string& path, Image& out, std::string& err);
+
 // 编码 PNG（stb_image_write，RGBA 8bpp）；编码到内存再自己按宽字符路径落盘，
 // 避免 stb 内部 fopen 对非 ASCII 路径失效
 bool encodePngRgba(const Image& image, std::string& out, std::string& err);
@@ -100,6 +104,14 @@ bool transformSurface(const Image& image, const TransformNode& node, const Viewp
 // rect 非空且 active 时，只写入该矩形内的像素（矩形外保持原值）。
 void composite(Image& base, const Image& source, int x, int y, int srcFactor = 770,
                int dstFactor = 771, const Mask* clip = nullptr, const ClipRect* rect = nullptr);
+
+// 特效粒子四边形绘制（SFX 近似预览专用）：以 (cx, cy) 为中心、尺寸 (w, h)、绕 Z 旋转
+// rotationRad，把纹理子矩形 [u0,v0]-[u1,v1]（归一化 UV）逆向映射双线性采样并混合到
+// base。tint 与 alpha 乘入，混合口径与 composite 一致（float32 + floor(x*255+0.5)）。
+void drawTexturedQuad(Image& base, const Image& tex, double cx, double cy, double w, double h,
+                      double rotationRad, double u0, double v0, double u1, double v1, int r,
+                      int g, int b, double alpha, int srcFactor, int dstFactor,
+                      const ClipRect* rect = nullptr);
 
 // 对应 PIL.Image.resize(size, Resampling.BILINEAR)：逐通道独立缩放
 // （raster_ops.resize_texture 先 split 再逐 band resize 再 merge），

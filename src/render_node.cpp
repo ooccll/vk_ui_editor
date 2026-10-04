@@ -11,6 +11,9 @@
 #include "rich_paint.h"
 #include "sprite_frame.h"
 #include "text_rich.h"
+// SFX 特效近似预览（默认不启用；仅当 RenderOptions.sfxEnabled 且给出数据根时参与）
+#include "particle_sim.h"
+#include "sfx_render.h"
 
 #include <algorithm>
 #include <cmath>
@@ -395,6 +398,74 @@ bool nodeIsVisible(const RenderContext& context, const Node& node) {
     return true;
 }
 
+// SFX 近似预览：把节点 cc.SFX 引用的 .pss 在当前采样时间下模拟并按公告板绘制。
+// 关闭（sfxEnabled=false）或未配置数据根时直接返回，既有渲染路径完全不受影响。
+void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effectiveOpacity) {
+    if (!context.options.sfxEnabled || context.options.sfxRoot.empty()) return;
+    Comp* sfxComp = node.getEnabledComponent("cc.SFX");
+    if (sfxComp == nullptr) return;
+    const ordered_json& data = sfxComp->json();
+    const std::string pssRel = strOr(member(data, "pssPath"), "");
+    if (pssRel.empty()) return;
+
+    std::shared_ptr<const SfxAssets> assets;
+    std::string sfxErr;
+    if (!loadSfxAssets(context.options.sfxRoot, pssRel, assets, sfxErr)) {
+        if (context.options.sfxWarnings != nullptr) {
+            context.options.sfxWarnings->push_back(sfxErr);
+        }
+        return;
+    }
+    if (assets == nullptr || !assets->pssOk) return;
+    if (context.options.sfxWarnings != nullptr) {
+        for (const std::string& w : assets->warnings) {
+            context.options.sfxWarnings->push_back(node.name + ": " + w);
+        }
+    }
+    if (!assets->textureOk || assets->texture.empty()) return;
+
+    SfxSimParams sp;
+    sp.timeSeconds = static_cast<float>(context.options.sfxTime);
+    SfxSimResult sim;
+    simulatePss(assets->pss, sp, sim);
+    if (context.options.sfxWarnings != nullptr) {
+        for (uint32_t t : sim.unsupportedModules) {
+            context.options.sfxWarnings->push_back(
+                node.name + ": 含不可近似还原的模块 type=" + std::to_string(t));
+        }
+    }
+    if (sim.particles.empty()) return;
+
+    const Viewport& vp = context.viewport;
+    double ax = 0.0, ay = 0.0;
+    worldPointToScreen(node.worldAnchorX, node.worldAnchorY, vp, ax, ay);
+    const double s = vp.scale * std::max(0.0, node.worldScaleX);
+    if (s <= 0.0) return;
+
+    constexpr double kDeg2Rad = kPiRender / 180.0;
+    const Image& tex = assets->texture;
+    for (const SfxParticle& p : sim.particles) {
+        const double sizePx = p.size * s;
+        if (sizePx < 0.5) continue;
+        const double cx = ax + p.x * s;
+        const double cy = ay - p.y * s;   // pss 的 y 轴向上，输出屏幕 y 向下
+        double u0 = 0.0, v0 = 0.0, u1 = 1.0, v1 = 1.0;
+        if (p.subCols > 1 || p.subRows > 1) {
+            u0 = static_cast<double>(p.subU) / p.subCols;
+            u1 = static_cast<double>(p.subU + 1) / p.subCols;
+            v0 = static_cast<double>(p.subV) / p.subRows;
+            v1 = static_cast<double>(p.subV + 1) / p.subRows;
+        }
+        const int cr = static_cast<int>(std::lround(node.colorR * p.rgba[0]));
+        const int cg = static_cast<int>(std::lround(node.colorG * p.rgba[1]));
+        const int cb = static_cast<int>(std::lround(node.colorB * p.rgba[2]));
+        const double alpha = (effectiveOpacity / 255.0) * p.rgba[3];
+        // 材质混合：近似预览统一用标准 alpha（引擎加法/调制等混合未还原）
+        drawTexturedQuad(img, tex, cx, cy, sizePx, sizePx, -p.rotationDeg * kDeg2Rad, u0, v0, u1,
+                         v1, cr, cg, cb, alpha, 770, 771, &context.clip);
+    }
+}
+
 // renderer._render_node_contents：wireframe / 名字标签 / 动态控件分支未移植（调用方不会开启）
 bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Mask* clip,
                         double inheritedOpacity, std::string& err) {
@@ -404,6 +475,11 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
     const double nodeOpacity = std::max(0.0, std::min(255.0, node.opacity));
     const double effectiveOpacity = inheritedOpacity * (nodeOpacity / 255.0);
     if (effectiveOpacity <= 0.5) return true;
+
+    // SFX 特效（与节点尺寸无关，故在 sw/sh 判定之前绘制）
+    if (!context.options.probeSelfImageOnly && !context.options.probeSelfTextOnly) {
+        renderNodeSfx(context, node, img, effectiveOpacity);
+    }
 
     int sx = 0, sy = 0, sw = 0, sh = 0;
     toScreen(node, viewport, sx, sy, sw, sh);

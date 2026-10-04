@@ -14,7 +14,10 @@
 #endif
 
 #define STB_IMAGE_IMPLEMENTATION
+// 特效贴图多为 .tga（KVG/粒子材质引用），与既有的 PNG 一并编入同一份内置 stb，
+// 不引入任何新依赖。其余格式仍不编入。
 #define STBI_ONLY_PNG
+#define STBI_ONLY_TGA
 #include "stb_image.h"
 
 // 只编到内存（STBI_WRITE_NO_STDIO）：落盘由下面的宽字符路径写文件负责
@@ -121,6 +124,196 @@ bool decodePng(const std::string& path, Image& out, std::string& err) {
                                           static_cast<int>(bytes.size()), &w, &h, &channels, 4);
     if (data == nullptr) {
         err = "PNG 解码失败: " + path;
+        return false;
+    }
+    out.width = w;
+    out.height = h;
+    out.pixels.assign(data, data + static_cast<size_t>(w) * h * 4);
+    stbi_image_free(data);
+    return true;
+}
+
+namespace {
+
+uint16_t ddsU16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
+uint32_t ddsU32(const uint8_t* p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8)
+        | (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+void ddsStore565(uint16_t c, uint8_t* out) {
+    out[0] = static_cast<uint8_t>(((c >> 11) & 0x1F) * 255 / 31);
+    out[1] = static_cast<uint8_t>(((c >> 5) & 0x3F) * 255 / 63);
+    out[2] = static_cast<uint8_t>((c & 0x1F) * 255 / 31);
+    out[3] = 255;
+}
+
+// DXT1/3/5 的颜色块（8 字节）→ 16 个 RGBA 像素（行优先 4x4）
+void ddsDecodeColorBlock(const uint8_t* src, uint8_t out[16][4], bool allowAlpha) {
+    const uint16_t c0 = ddsU16(src);
+    const uint16_t c1 = ddsU16(src + 2);
+    uint8_t colors[4][4];
+    ddsStore565(c0, colors[0]);
+    ddsStore565(c1, colors[1]);
+    const bool transparentMode = allowAlpha && c0 <= c1;
+    if (!transparentMode) {
+        for (int c = 0; c < 3; c++) {
+            colors[2][c] = static_cast<uint8_t>((2 * colors[0][c] + colors[1][c]) / 3);
+            colors[3][c] = static_cast<uint8_t>((colors[0][c] + 2 * colors[1][c]) / 3);
+        }
+        colors[2][3] = colors[3][3] = 255;
+    } else {
+        for (int c = 0; c < 3; c++) {
+            colors[2][c] = static_cast<uint8_t>((colors[0][c] + colors[1][c]) / 2);
+            colors[3][c] = 0;
+        }
+        colors[2][3] = 255;
+        colors[3][3] = 0;
+    }
+    const uint32_t bits = ddsU32(src + 4);
+    for (int i = 0; i < 16; i++) {
+        const int idx = (bits >> (2 * i)) & 0x3;
+        out[i][0] = colors[idx][0];
+        out[i][1] = colors[idx][1];
+        out[i][2] = colors[idx][2];
+        out[i][3] = colors[idx][3];
+    }
+}
+
+void ddsDecodeAlphaDxt3(const uint8_t* src, uint8_t alpha[16]) {
+    for (int i = 0; i < 16; i++) {
+        const int nib = (src[i / 2] >> ((i % 2) * 4)) & 0xF;
+        alpha[i] = static_cast<uint8_t>(nib * 17);
+    }
+}
+
+void ddsDecodeAlphaDxt5(const uint8_t* src, uint8_t alpha[16]) {
+    const uint8_t a0 = src[0];
+    const uint8_t a1 = src[1];
+    uint8_t table[8];
+    table[0] = a0;
+    table[1] = a1;
+    if (a0 > a1) {
+        for (int i = 1; i <= 6; i++) {
+            table[i + 1] = static_cast<uint8_t>(((7 - i) * a0 + i * a1) / 7);
+        }
+    } else {
+        for (int i = 1; i <= 4; i++) {
+            table[i + 1] = static_cast<uint8_t>(((5 - i) * a0 + i * a1) / 5);
+        }
+        table[6] = 0;
+        table[7] = 255;
+    }
+    // 48 位 3-bit 索引
+    uint64_t bits = 0;
+    for (int i = 0; i < 6; i++) bits |= static_cast<uint64_t>(src[2 + i]) << (8 * i);
+    for (int i = 0; i < 16; i++) alpha[i] = table[(bits >> (3 * i)) & 0x7];
+}
+
+// 极简 DDS 解码：支持 DXT1/DXT3/DXT5 与 32 位未压缩 BGRA/RGBA。只取首个 mip。
+bool decodeDds(const std::string& bytes, Image& out, std::string& err) {
+    if (bytes.size() < 128) { err = "文件过短"; return false; }
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(bytes.data());
+    const uint32_t height = ddsU32(p + 12);
+    const uint32_t width = ddsU32(p + 16);
+    const uint32_t fourCC = ddsU32(p + 84);
+    const uint32_t rgbBits = ddsU32(p + 88);
+    if (width == 0 || height == 0 || width > 8192 || height > 8192) {
+        err = "尺寸异常";
+        return false;
+    }
+    const size_t dataOff = 128;
+    out.width = static_cast<int>(width);
+    out.height = static_cast<int>(height);
+    out.pixels.assign(static_cast<size_t>(width) * height * 4, 0);
+
+    const uint32_t DXT1 = 0x31545844u, DXT3 = 0x33545844u, DXT5 = 0x35545844u;
+    const bool compressed = fourCC == DXT1 || fourCC == DXT3 || fourCC == DXT5;
+    if (compressed) {
+        const int blockSize = (fourCC == DXT1) ? 8 : 16;
+        const size_t bw = (width + 3) / 4;
+        const size_t bh = (height + 3) / 4;
+        if (bytes.size() < dataOff + bw * bh * static_cast<size_t>(blockSize)) {
+            err = "DXT 数据不完整";
+            return false;
+        }
+        for (size_t by = 0; by < bh; by++) {
+            for (size_t bx = 0; bx < bw; bx++) {
+                const uint8_t* blk = p + dataOff + (by * bw + bx) * blockSize;
+                uint8_t px[16][4];
+                uint8_t alpha[16];
+                for (int i = 0; i < 16; i++) alpha[i] = 255;
+                if (fourCC == DXT1) {
+                    ddsDecodeColorBlock(blk, px, true);
+                } else if (fourCC == DXT3) {
+                    ddsDecodeAlphaDxt3(blk, alpha);
+                    ddsDecodeColorBlock(blk + 8, px, false);
+                } else {
+                    ddsDecodeAlphaDxt5(blk, alpha);
+                    ddsDecodeColorBlock(blk + 8, px, false);
+                }
+                for (int i = 0; i < 16; i++) {
+                    const size_t x = bx * 4 + (i % 4);
+                    const size_t y = by * 4 + (i / 4);
+                    if (x >= width || y >= height) continue;
+                    uint8_t* dst = out.at(static_cast<int>(x), static_cast<int>(y));
+                    dst[0] = px[i][0];
+                    dst[1] = px[i][1];
+                    dst[2] = px[i][2];
+                    dst[3] = fourCC == DXT1 ? px[i][3] : alpha[i];
+                }
+            }
+        }
+        return true;
+    }
+    if (rgbBits == 32) {
+        const uint32_t rMask = ddsU32(p + 92), gMask = ddsU32(p + 96);
+        const uint32_t bMask = ddsU32(p + 100), aMask = ddsU32(p + 104);
+        const size_t need = dataOff + static_cast<size_t>(width) * height * 4;
+        if (bytes.size() < need) { err = "32 位数据不完整"; return false; }
+        auto shift8 = [](uint32_t v, uint32_t mask) -> uint8_t {
+            if (mask == 0) return 255;
+            int shift = 0;
+            uint32_t m = mask;
+            while ((m & 1u) == 0 && shift < 32) { m >>= 1; shift++; }
+            const uint32_t val = (v & mask) >> shift;
+            const uint32_t maxv = mask >> shift;
+            return maxv == 0 ? 0 : static_cast<uint8_t>(val * 255 / maxv);
+        };
+        for (size_t i = 0; i < static_cast<size_t>(width) * height; i++) {
+            const uint32_t v = ddsU32(p + dataOff + i * 4);
+            uint8_t* dst = out.pixels.data() + i * 4;
+            dst[0] = shift8(v, rMask);
+            dst[1] = shift8(v, gMask);
+            dst[2] = shift8(v, bMask);
+            dst[3] = aMask == 0 ? 255 : shift8(v, aMask);
+        }
+        return true;
+    }
+    err = "不支持的 DDS 像素格式";
+    return false;
+}
+
+} // namespace
+
+bool decodeImage(const std::string& path, Image& out, std::string& err) {
+    std::string bytes;
+    if (!readFileBytes(path, bytes)) {
+        err = "贴图读取失败: " + path;
+        return false;
+    }
+    // DDS（引擎编译产物，多为 DXT1/3/5）stb 不支持，走自写解码器。
+    if (bytes.size() >= 4 && bytes.compare(0, 4, "DDS ") == 0) {
+        if (decodeDds(bytes, out, err)) return true;
+        err = "DDS 解码失败: " + path + " (" + err + ")";
+        return false;
+    }
+    int w = 0, h = 0, channels = 0;
+    // stb 按魔数自动识别 PNG/TGA，无需按扩展名分派。
+    stbi_uc* data = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()),
+                                          static_cast<int>(bytes.size()), &w, &h, &channels, 4);
+    if (data == nullptr) {
+        err = "贴图解码失败（支持 PNG/TGA/DDS）: " + path;
         return false;
     }
     out.width = w;
@@ -340,6 +533,91 @@ void composite(Image& base, const Image& source, int x, int y, int srcFactor, in
                 result[3] = src[3] + dst[3] * (1.0f - src[3]);
                 for (int i = 0; i < 4; i++) {
                     dp[i] = static_cast<uint8_t>(clampByte(std::floor(result[i] * 255.0f + 0.5f)));
+                }
+            }
+        }
+    });
+}
+
+// 特效粒子四边形绘制：以 (cx, cy) 为中心、尺寸 (w, h)、绕 Z 旋转 rotationRad，
+// 把纹理子矩形 [u0,v0]-[u1,v1]（归一化 UV）逆向映射采样到帧缓冲。
+// 双线性采样 + clamp-to-edge；tint 与 alpha 乘入；按 srcFactor/dstFactor 与 base 混合
+// （复用与 composite 完全相同的 float32 口径与量化）。
+// 仅用于 SFX 近似预览，不参与既有 prefab 渲染路径，故不影响像素对拍。
+void drawTexturedQuad(Image& base, const Image& tex, double cx, double cy, double w, double h,
+                      double rotationRad, double u0, double v0, double u1, double v1, int r,
+                      int g, int b, double alpha, int srcFactor, int dstFactor,
+                      const ClipRect* rect) {
+    if (base.empty() || tex.empty() || w <= 0.0 || h <= 0.0 || alpha <= 0.0) return;
+    const double cosA = std::cos(rotationRad);
+    const double sinA = std::sin(rotationRad);
+    const double hw = w * 0.5;
+    const double hh = h * 0.5;
+    const double ex = std::fabs(hw * cosA) + std::fabs(hh * sinA);
+    const double ey = std::fabs(hw * sinA) + std::fabs(hh * cosA);
+    int left = static_cast<int>(std::floor(cx - ex));
+    int top = static_cast<int>(std::floor(cy - ey));
+    int right = static_cast<int>(std::ceil(cx + ex));
+    int bottom = static_cast<int>(std::ceil(cy + ey));
+    left = std::max(0, left);
+    top = std::max(0, top);
+    right = std::min(base.width, right);
+    bottom = std::min(base.height, bottom);
+    if (rect != nullptr && rect->active) {
+        left = std::max(left, rect->x0);
+        top = std::max(top, rect->y0);
+        right = std::min(right, rect->x1);
+        bottom = std::min(bottom, rect->y1);
+    }
+    if (right <= left || bottom <= top) return;
+
+    const float tint[4] = {static_cast<float>(r) / 255.0f, static_cast<float>(g) / 255.0f,
+                           static_cast<float>(b) / 255.0f, static_cast<float>(alpha)};
+    const double tw = static_cast<double>(tex.width);
+    const double th = static_cast<double>(tex.height);
+
+    parallelRows(bottom - top, [&](int rowBegin, int rowEnd) {
+        for (int y = top + rowBegin; y < top + rowEnd; y++) {
+            for (int x = left; x < right; x++) {
+                const double px = static_cast<double>(x) + 0.5 - cx;
+                const double py = static_cast<double>(y) + 0.5 - cy;
+                const double lx = px * cosA + py * sinA;
+                const double ly = -px * sinA + py * cosA;
+                if (lx < -hw || lx > hw || ly < -hh || ly > hh) continue;
+                const double u = u0 + (u1 - u0) * ((lx / hw + 1.0) * 0.5);
+                const double v = v0 + (v1 - v0) * ((ly / hh + 1.0) * 0.5);
+                const double sx = u * tw - 0.5;
+                const double sy = v * th - 0.5;
+                const int ix = static_cast<int>(std::floor(sx));
+                const int iy = static_cast<int>(std::floor(sy));
+                const double fx = sx - ix;
+                const double fy = sy - iy;
+                float src[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                for (int c2 = 0; c2 < 2; c2++) {
+                    for (int c1 = 0; c1 < 2; c1++) {
+                        const int tx = std::min(std::max(ix + c1, 0), tex.width - 1);
+                        const int ty = std::min(std::max(iy + c2, 0), tex.height - 1);
+                        const uint8_t* tp = tex.at(tx, ty);
+                        const float wx = static_cast<float>(c1 == 0 ? 1.0 - fx : fx);
+                        const float wy = static_cast<float>(c2 == 0 ? 1.0 - fy : fy);
+                        const float wgt = wx * wy;
+                        for (int c = 0; c < 4; c++) {
+                            src[c] += (static_cast<float>(tp[c]) / 255.0f) * wgt;
+                        }
+                    }
+                }
+                for (int c = 0; c < 4; c++) src[c] *= tint[c];
+                uint8_t* dp = base.at(x, y);
+                float dst[4];
+                for (int c = 0; c < 4; c++) dst[c] = static_cast<float>(dp[c]) / 255.0f;
+                float sf[4], df[4];
+                blendFactor(srcFactor, src, dst, sf);
+                blendFactor(dstFactor, src, dst, df);
+                float result[4];
+                for (int c = 0; c < 4; c++) result[c] = src[c] * sf[c] + dst[c] * df[c];
+                result[3] = src[3] + dst[3] * (1.0f - src[3]);
+                for (int c = 0; c < 4; c++) {
+                    dp[c] = static_cast<uint8_t>(clampByte(std::floor(result[c] * 255.0f + 0.5f)));
                 }
             }
         }

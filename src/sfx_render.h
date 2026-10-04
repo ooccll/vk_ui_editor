@@ -1,0 +1,34 @@
+#pragma once
+// sfx_render.h — SFX 预览的资源解析与缓存（pss + 贴图）
+//
+// 路径口径：.prefab 的 cc.SFX.pssPath 与 .pss 内部的贴图/材质名都是相对**客户端根**
+// 的 "data\\source\\..." 路径（GBK 已在上游转 UTF-8），数据根即包含 data 目录的那一层
+// （例：G:\\HD\\sword3-products\\client）。
+#include "pss_file.h"
+#include "raster_image.h"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace pr {
+
+struct SfxAssets {
+    PssFile pss;
+    Image texture;                 // 已解码的贴图（可能为空）
+    std::string pssPath;           // 实际命中的 .pss 绝对路径
+    std::string texturePath;       // 实际命中的贴图绝对路径
+    bool pssOk = false;
+    bool textureOk = false;
+    std::vector<std::string> warnings;
+};
+
+// 解析并以进程内缓存加载（同名 pss 只读盘一次）。
+// 返回 false 且 err 非空 = 致命（pss 打开/解析失败）；out 在非致命情况下也可携带告警。
+bool loadSfxAssets(const std::string& dataRoot, const std::string& pssRelPath,
+                   std::shared_ptr<const SfxAssets>& out, std::string& err);
+
+// 清空缓存（数据根变更或调试用）
+void clearSfxCache();
+
+} // namespace pr

@@ -67,6 +67,17 @@ struct RenderOptions {
     // 非空时直接复用（须与 textRasterBackend 同名后端），省掉每次渲染的 FT_Init_FreeType
     // 与字体句柄重开。调用方负责其生命周期与线程独占：同一实例不得被多个线程并发使用。
     ITextRaster* textRaster = nullptr;
+
+    // ---------------- SFX 特效近似预览（默认关闭） ----------------
+    // 关闭时完全不进入 SFX 分支，既有渲染行为与像素对拍不受影响。
+    bool sfxEnabled = false;
+    // 特效数据根：包含 data 目录的那一层（例 G:\HD\sword3-products\client）。
+    // 为空时即使 sfxEnabled 也不会绘制。
+    std::string sfxRoot;
+    // 采样时间（秒）。单次播放从 0 起算。
+    double sfxTime = 0.0;
+    // 收集到的 SFX 提示（缺资源、不可还原模块等），由调用方展示。
+    std::vector<std::string>* sfxWarnings = nullptr;
 };
 
 // 在 img 上求 alpha 达阈值的像素边界；全部低于阈值返回 false（完全透明）。

@@ -30,6 +30,12 @@ subcommands:
           渲染整图 PNG（固定 cocos_canvas 视口；对拍口径见 README 的 PNG 二期）。
           --dump-rgba 额外落原始 RGBA，供逐字节对拍（PNG 编码参数会影响文件字节）。
           --lua 先注入 Lua 动态子控件再渲染（默认关闭，故既有基线输出不变）。
+  render-sfx <prefab> --sfx-root 数据根 --out 输出.png [--time 秒]
+          [--seq N --out-dir 目录 --fps F] [--canvas-w N] [--canvas-h N] [--scale F]
+          [--background] [--no-text] [--no-sprites]
+          SFX 特效近似预览：把 .prefab 里 cc.SFX 引用的 .pss 粒子按给定时刻渲染。
+          --sfx-root 指包含 data 目录的客户端根（例 G:/HD/sword3-products/client）；
+          --seq 导出序列帧（默认单帧）。结果为近似，非引擎逐像素还原。
   incr-selftest <prefab> [--canvas-w N] [--canvas-h N] [--rects N] [--pretty]
           开发期验证：随机矩形裁剪重渲染与若干属性编辑后的脏矩形局部重绘，
           都必须与全量重绘逐字节一致（详见 tests/README.md）。
@@ -152,6 +158,7 @@ int main(int argc, char** argv) {
         else if (cmd == "compare") rc = cmdCompare(a);
         else if (cmd == "batch")   rc = cmdBatch(a);
         else if (cmd == "render")  rc = cmdRender(a);
+        else if (cmd == "render-sfx") rc = cmdRenderSfx(a);
         else if (cmd == "incr-selftest") rc = cmdIncrSelftest(a);
         else if (cmd == "query")   rc = cmdQuery(a);
         else if (cmd == "search")  rc = cmdSearch(a);
