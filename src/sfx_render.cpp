@@ -135,6 +135,17 @@ void appendWarnings(const PssFile& pss, SfxAssets& a) {
     if (pss.hasMesh) a.warnings.push_back("特效含网格(MESH)模块，无法近似还原");
     if (pss.hasTrack) a.warnings.push_back("特效含轨迹(TRACK)模块，无法近似还原");
     if (pss.hasCameraShake) a.warnings.push_back("特效含相机震动，已忽略");
+    // mesh 粒子：几何形态无法还原，按公告板近似（尺寸已尽量取真实网格尺寸）
+    const char* kMeshShapeNames[] = {"PANEL", "PANEL_XY", "BOX", "PYRAMID", "CIRQUE", "HEMISPHERE",
+                                     "HEMISPHERE_UV", "SPHERE", "CYLINDER", "TORUS", "TUBULAR",
+                                     "CUSTOM"};
+    for (const PssEmitter& e : pss.emitters) {
+        if (e.launcherType != 1) continue;
+        const char* shape = (e.meshShape >= 0 && e.meshShape < 12) ? kMeshShapeNames[e.meshShape]
+                                                                    : "未知";
+        a.warnings.push_back("发射器「" + e.name + "」为 mesh 粒子（形状 " + shape
+                             + "），几何形态未还原");
+    }
 }
 
 bool readTextFile(const std::string& utf8Path, std::string& out) {

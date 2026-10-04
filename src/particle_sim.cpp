@@ -263,10 +263,33 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             z += qw * tz + (qx * ty - qy * tx);
         };
         const int shapeType = modShape != nullptr ? static_cast<int>(modShape->type) : 0;
-        // mesh 发射器：SIZE 是「网格缩放」而非像素尺寸。引擎 KG3D_ParticleMeshLauncher 把源坐标
-        // ×100（KG3D_ParticleMeshLauncher.cpp:324），即 mesh 空间 1 单位 = 100 引擎单位；
-        // 故按 ×100 还原为可绘制尺寸（近似，未还原真实网格几何）。
-        const float launcherSizeUnit = (e.launcherType == 1) ? 100.0f : 1.0f;
+        // mesh 发射器：SIZE 是「网格缩放」而非像素尺寸。
+        // 引擎 KG3D_ParticleMeshLauncher 把源坐标 ×100（.cpp:324），mesh 空间 1 单位 = 100 引擎单位；
+        // 若该 mesh 自带几何（PANEL/PANEL_XY 为 r1×r2 平面，KG3D_ParticleMeshStaticData.cpp:762），
+        // 则直接用真实网格尺寸替代 ×100 的经验值。
+        float meshUnitW = 100.0f, meshUnitH = 100.0f;
+        if (e.launcherType == 1 && e.hasMeshData && e.meshRadius1 > 0.0f) {
+            // 各形状的包围尺寸（KG3D_ParticleMeshStaticData.cpp:762-800 的 Pos1/Pos2）
+            const float r1 = e.meshRadius1;
+            const float r2 = e.meshRadius2 > 0.0f ? e.meshRadius2 : r1;
+            const float hh = e.meshHeight > 0.0f ? e.meshHeight : r1;
+            switch (e.meshShape) {
+                case 0:  meshUnitW = r1; meshUnitH = r2; break;        // PANEL
+                case 1:  meshUnitW = r1; meshUnitH = r2; break;        // PANEL_XY
+                case 2:  meshUnitW = r1; meshUnitH = hh; break;        // BOX
+                case 3:  meshUnitW = r1; meshUnitH = hh; break;        // PYRAMID
+                case 4:  meshUnitW = 2.0f * r2; meshUnitH = 2.0f * r2; break;   // CIRQUE
+                case 5:                                                          // HEMISPHERE
+                case 6:  meshUnitW = 2.0f * r1; meshUnitH = r1; break;          // HEMISPHERE_UV
+                // 半球几何为 Pos1(-r1,0,-r1)~Pos2(r1,r1,r1)：宽 2r1、高 r1（不用 fHeight）
+                case 7:  meshUnitW = 2.0f * r1; meshUnitH = 2.0f * r1; break;   // SPHERE
+                case 8:  meshUnitW = 2.0f * r1; meshUnitH = hh; break;          // CYLINDER
+                case 9:  meshUnitW = 2.0f * r1; meshUnitH = 2.0f * r1; break;   // TORUS
+                default: meshUnitW = 100.0f; meshUnitH = 100.0f; break;         // TUBULAR/CUSTOM：外部网格
+            }
+        }
+        const float launcherSizeUnitW = (e.launcherType == 1) ? meshUnitW : 1.0f;
+        const float launcherSizeUnitH = (e.launcherType == 1) ? meshUnitH : 1.0f;
         // POINT/RECTANGLE/CIRQUE 时引擎把 NORMAL 方向提升为 ICON（KG3D_ParticleModule.cpp:2145）
         const bool shapeSimple = shapeType >= kPssModShapePoint && shapeType <= kPssModShapeCirque;
 
@@ -462,8 +485,8 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             // 发射器缩放的跟随（近似：x/y 分别跟随）
             sizeW *= scaleV[0] != 0.0f ? std::fabs(scaleV[0]) : 1.0f;
             sizeHt *= scaleV[1] != 0.0f ? std::fabs(scaleV[1]) : 1.0f;
-            sizeW *= launcherSizeUnit;
-            sizeHt *= launcherSizeUnit;
+            sizeW *= launcherSizeUnitW;
+            sizeHt *= launcherSizeUnitH;
 
             // 颜色：初始色 × 寿命颜色
             float rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};

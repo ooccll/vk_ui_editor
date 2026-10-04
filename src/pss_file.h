@@ -87,6 +87,13 @@ struct PssEmitter {
     int32_t numPlay = 0;
     float durationTime = 0.0f;
     float delayTime = 0.0f;
+    // mesh 粒子（launcherType==1）的自有几何数据（来自元素扩展尾部 KG3D_PARSYS_MESH_DATA）
+    bool hasMeshData = false;
+    int meshShape = -1;            // PARSYS_PARTICLE_MESH_SHAPE
+    float meshRadius1 = 0.0f;      // PANEL/PANEL_XY/BOX/… 的宽
+    float meshRadius2 = 0.0f;      // 深/高
+    float meshHeight = 0.0f;
+    std::string meshName;
     std::vector<PssModule> modules;
 
     // 便捷取模块（无则 nullptr）

@@ -301,13 +301,42 @@ bool readLauncher(const Reader& file, uint32_t offset, uint32_t length, PssFile&
         err = "launcher 块读取失败";
         return false;
     }
+    bool modulesOk = true;
     for (uint32_t i = 0; i < e.numModules; i++) {
         PssModule m;
         if (!readModule(r, m)) {
             out.warnings.push_back("发射器「" + e.name + "」的模块解析中断（不支持的模块类型）");
+            modulesOk = false;
             break;
         }
         e.modules.push_back(std::move(m));
+    }
+    // mesh 粒子：扩展尾部是 KG3D_PARSYS_MESH_DATA（引擎 KG3D_ParticleLauncher.cpp:1053-1058
+    // 把 dwExLength/pByte 交给 launcher 的 ReadData）。仅在模块解析完整时位置才可信。
+    if (modulesOk && e.launcherType == 1) {
+        constexpr size_t kMeshDataSize = 628;   // 260+260+4*7+4+4*3+64
+        const size_t tailStart = r.pos;
+        const size_t elemEnd = static_cast<size_t>(offset) + length;
+        if (tailStart + kMeshDataSize <= elemEnd && elemEnd <= file.n) {
+            const uint8_t* t = file.p + tailStart;
+            e.meshName = trimFixed(reinterpret_cast<const char*>(t), 260);
+            const uint8_t* f = t + 520;
+            auto rd32 = [](const uint8_t* p) {
+                return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8)
+                    | (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+            };
+            auto rdf = [&](const uint8_t* p) {
+                const uint32_t v = rd32(p);
+                float o = 0.0f;
+                std::memcpy(&o, &v, 4);
+                return o;
+            };
+            e.meshShape = static_cast<int>(rd32(f));       // eType
+            e.meshRadius1 = rdf(f + 12);                 // fRadius1（跳过 nSlices/nStacks）
+            e.meshRadius2 = rdf(f + 16);                 // fRadius2
+            e.meshHeight = rdf(f + 20);                  // fHeight
+            e.hasMeshData = true;
+        }
     }
     out.emitters.push_back(std::move(e));
     return true;
