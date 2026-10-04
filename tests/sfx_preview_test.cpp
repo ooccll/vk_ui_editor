@@ -16,6 +16,7 @@ Image::Image(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
     }
 }
 double estimateSfxDuration(const std::string&, const std::string&) { return 3.0; }
+std::vector<double> sfxReferenceBounds(const std::string&, const std::string&) { return {-10,-20,30,40}; }
 // Test-only native renderer double: fault injection never enters production code.
 struct NativeSfxRenderer::Impl { int prepared = 0, cancelled = 0; };
 NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
@@ -105,6 +106,7 @@ int main(int argc, char** argv) {
         check(result.error.empty() && result.image.empty() && tagged.engineReady(), "engine-only warmup");
         r.operation = "prepare"; r.pssPath = "test"; tagged.request(r); result = wait(tagged);
         check(result.image.empty() && result.error.empty(), "preparation never publishes pixels");
+        check(result.referenceBounds == std::vector<double>({-10,-20,30,40}), "preparation transfers reference bounds without pixels");
         r.pssPath = "preparing"; tagged.request(r);
         std::this_thread::sleep_for(std::chrono::milliseconds(60));
         r.operation = "render"; ++r.generation; tagged.request(r); result = wait(tagged);

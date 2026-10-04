@@ -34,6 +34,7 @@ struct SfxFrameResult {
     SfxFrameRequest request;
     Image image;
     double duration = 1.0;
+    std::vector<double> referenceBounds;
     std::string error;
     std::vector<std::string> warnings;
     double elapsedMs = 0;

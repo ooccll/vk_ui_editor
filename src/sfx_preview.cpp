@@ -265,6 +265,11 @@ struct SfxPreview::Impl {
                             output.error = answer.value("error", std::string());
                             output.timings = answer.value("timings", nlohmann::json::object());
                             output.duration = answer.value("duration", 1.0);
+                            output.referenceBounds = answer.at("referenceBounds").get<std::vector<double>>();
+                            if (!output.referenceBounds.empty() && (output.referenceBounds.size() != 4 ||
+                                !std::all_of(output.referenceBounds.begin(), output.referenceBounds.end(), [](double v) { return std::isfinite(v); }) ||
+                                output.referenceBounds[2] <= output.referenceBounds[0] || output.referenceBounds[3] <= output.referenceBounds[1]))
+                                throw std::runtime_error("invalid reference bounds");
                             output.warnings = answer.value("warnings", std::vector<std::string>());
                             if (output.error.empty()) {
                                 const size_t expected = request.operation == "render" ? static_cast<size_t>(request.width) * request.height * 4 : 0;
@@ -453,6 +458,7 @@ int runSfxPreviewWorker(const std::string& name) {
         std::vector<std::string> warnings;
         Image image;
         double duration = 1.0;
+        std::vector<double> referenceBounds;
         nlohmann::json timings = nlohmann::json::object();
         try {
             SfxFrameRequest request;
@@ -468,10 +474,14 @@ int runSfxPreviewWorker(const std::string& name) {
                         InterlockedCompareExchange(&frame.cancelTicket, 0, 0) != ticket;
                 });
                 timings = native->timings();
-                if (error.empty() && (request.operation == "render" || request.operation == "prepare")) duration = estimateSfxDuration(request.clientRoot, request.pssPath);
+                if (error.empty() && (request.operation == "render" || request.operation == "prepare")) {
+                    duration = estimateSfxDuration(request.clientRoot, request.pssPath);
+                    referenceBounds = sfxReferenceBounds(request.clientRoot, request.pssPath);
+                }
             }
         } catch (const std::exception& e) { error = std::string("特效工作进程错误: ") + e.what(); }
-        const std::string answer = nlohmann::json{{"error", error}, {"warnings", warnings}, {"duration", duration}, {"timings", timings}}.dump();
+        const std::string answer = nlohmann::json{{"error", error}, {"warnings", warnings}, {"duration", duration},
+            {"referenceBounds", referenceBounds}, {"timings", timings}}.dump();
         if (answer.size() > kJsonCapacity || image.pixels.size() > kPixelsCapacity) return 4;
         frame.jsonBytes = static_cast<uint32_t>(answer.size());
         frame.pixelBytes = static_cast<uint32_t>(image.pixels.size());

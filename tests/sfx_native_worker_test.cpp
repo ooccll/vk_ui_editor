@@ -14,6 +14,7 @@ Image::Image(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) : width(w
     for (size_t i=0; i<pixels.size(); i+=4) {pixels[i]=r;pixels[i+1]=g;pixels[i+2]=b;pixels[i+3]=a;}
 }
 double estimateSfxDuration(const std::string&, const std::string& pss) {return pss.find("delayed") != std::string::npos ? 5 : 1;}
+std::vector<double> sfxReferenceBounds(const std::string&, const std::string&) {return {};}
 }
 static pr::SfxFrameResult request(pr::SfxPreview& preview, const pr::SfxFrameRequest& r) {
     preview.request(r);

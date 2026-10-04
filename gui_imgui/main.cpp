@@ -430,6 +430,9 @@ struct AppState {
     std::string sfxIdentityKey;
     std::string sfxBackendError;
     std::vector<std::string> sfxBackendWarnings;
+    std::vector<double> sfxReferenceBounds;
+    std::string sfxBoundsDocument, sfxBoundsRoot, sfxBoundsPath;
+    int sfxBoundsNode = -1;
     float sfxPlayAccum = 0.0f;                  // 播放节流累加
     float sfxDuration = 1.0f;                   // 当前选中特效的时长（inspector 滑块上限）
     bool sfxDevForceAll = false;                // --sfx：渲染全部 SFX 节点（截图/脚本用）
@@ -512,6 +515,29 @@ void invalidateSfxPreview(AppState& st, bool cancelWork = true) {
     if (cancelWork && st.sfxService) st.sfxService->cancel(st.workspaceId, st.sfxGeneration);
     st.sfxFrame = pr::Image(); st.sfxPrepared = false; st.sfxPreparePending = false;
     st.sfxRequestKey.clear();
+}
+
+bool selectedSfxReferenceRect(const AppState& st, ImVec4& rect) {
+    if (st.sfxPlaying || !st.previewTree || st.sfxReferenceBounds.size() != 4 ||
+        st.sfxBoundsNode != st.selectedNodeId || st.sfxBoundsDocument != st.currentAbs ||
+        st.sfxBoundsRoot != st.sfxCandidate.clientRoot || st.sfxBoundsPath != st.sfxCandidate.pssPath) return false;
+    const auto it = st.previewTree->byIdx.find(st.selectedNodeId);
+    if (it == st.previewTree->byIdx.end() || !it->second->getEnabledComponent("cc.SFX")) return false;
+    const auto& node = *it->second;
+    const double angle = node.worldRotationZ * 3.14159265358979323846 / 180.0;
+    const double c = std::cos(angle), s = std::sin(angle);
+    double left = INFINITY, top = INFINITY, right = -INFINITY, bottom = -INFINITY;
+    for (int i = 0; i < 4; ++i) {
+        const double x = st.sfxReferenceBounds[(i & 1) ? 2 : 0] * node.worldScaleX;
+        const double y = st.sfxReferenceBounds[(i & 2) ? 3 : 1] * node.worldScaleY;
+        const double px = node.worldAnchorX + x*c - y*s;
+        const double py = st.imgH - (node.worldAnchorY + x*s + y*c);
+        left = std::min(left, px); right = std::max(right, px);
+        top = std::min(top, py); bottom = std::max(bottom, py);
+    }
+    if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(right) || !std::isfinite(bottom)) return false;
+    rect = ImVec4(float(left), float(top), float(right), float(bottom));
+    return true;
 }
 
 void startBackgroundSfx(AppState& selected) {
@@ -5439,7 +5465,19 @@ void drawUi(AppState& st, bool& wantQuit) {
                 break;
             }
             // 节点树收起时不画选中框（选中状态保留，展开后重新显示）
-            if (!st.nodePanelCollapsed && st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
+            ImVec4 sfxRect;
+            if (!st.nodePanelCollapsed && selectedSfxReferenceRect(st, sfxRect)) {
+                previewSelectionPath = st.selPath;
+                const auto rect = toScreenRect(sfxRect.x, sfxRect.y, sfxRect.z, sfxRect.w);
+                dl->AddRect(rect.first, rect.second, kSelectColor, 0.0f, 0, 2.0f);
+                char label[96];
+                std::snprintf(label, sizeof(label), "特效参考范围 %.0f × %.0f", sfxRect.z-sfxRect.x, sfxRect.w-sfxRect.y);
+                const ImVec2 size = ImGui::CalcTextSize(label);
+                const ImVec2 textPos(std::clamp(rect.first.x, viewPos.x+4, std::max(viewPos.x+4,viewMax.x-size.x-4)),
+                    std::clamp(rect.first.y-size.y-4, viewPos.y+4, std::max(viewPos.y+4,viewMax.y-size.y-4)));
+                dl->AddRectFilled(textPos, ImVec2(textPos.x+size.x,textPos.y+size.y), IM_COL32(25,25,30,220));
+                dl->AddText(textPos, kSelectColor, label);
+            } else if (!st.nodePanelCollapsed && st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
                 const AppState::HitNode& n = st.hits[st.selHit];
                 previewSelectionPath = n.path;
                 const auto rect = toScreenRect(n.l, n.t, n.r, n.b);
@@ -5865,6 +5903,9 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
             report["sfxEngines"].push_back({{"root",pair.first},{"launches",pair.second.service->launches()},
                 {"ready",pair.second.service->engineReady()}, {"state",pr::sfxPreviewStateName(pair.second.service->state())}});
     }
+    ImVec4 referenceRect;
+    report["sfxReferenceRect"] = selectedSfxReferenceRect(st, referenceRect)
+        ? ordered_json::array({referenceRect.x, referenceRect.y, referenceRect.z, referenceRect.w}) : ordered_json();
     report["workspaces"] = workspaceTestReport();
     if (g_session) { report["activeWorkspace"] = g_session->activeId; report["events"] = g_session->events; }
     std::string err;
@@ -5966,6 +6007,11 @@ void tickSfxPlayback(AppState& startup, bool fixedStep) {
                 target.sfxLastRequestMs = result.elapsedMs;
                 target.sfxBackendError = result.error;
                 target.sfxBackendWarnings = std::move(result.warnings);
+                target.sfxReferenceBounds = result.referenceBounds;
+                target.sfxBoundsNode = result.request.node;
+                target.sfxBoundsDocument = target.currentAbs;
+                target.sfxBoundsRoot = result.request.clientRoot;
+                target.sfxBoundsPath = result.request.pssPath;
                 target.sfxPrepared = result.error.empty();
                 if (result.request.operation == "render" && target.sfxRequested) target.sfxFrame = std::move(result.image);
                 if (std::isfinite(result.duration) && result.duration > 0.0) target.sfxDuration = float(result.duration);

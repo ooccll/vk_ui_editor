@@ -6,11 +6,13 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <cmath>
 
 namespace pr {
 namespace {
 std::mutex g_cacheMutex;
-std::map<std::string, double> g_durations;
+struct Metadata { double duration = 1.0; std::vector<double> bounds; };
+std::map<std::string, Metadata> g_metadata;
 double sfxDurationSeconds(const PssFile& pss) {
     double best = 0.0;
     for (const PssEmitter& e : pss.emitters) {
@@ -50,22 +52,32 @@ double sfxDurationSeconds(const PssFile& pss) {
 
 } // namespace
 
-double estimateSfxDuration(const std::string& root, const std::string& pssPath) {
+static Metadata sfxMetadata(const std::string& root, const std::string& pssPath) {
     std::string rel = pssPath;
     std::replace(rel.begin(), rel.end(), '\\', '/');
     const auto path = (std::filesystem::u8path(root) / std::filesystem::u8path(rel)).lexically_normal();
     const auto key = path.u8string();
     std::lock_guard<std::mutex> lock(g_cacheMutex);
-    auto found = g_durations.find(key);
-    if (found != g_durations.end()) return found->second;
+    auto found = g_metadata.find(key);
+    if (found != g_metadata.end()) return found->second;
     PssFile pss; std::string error;
-    const double duration = loadPssFile(key, pss, error) ? sfxDurationSeconds(pss) : 1.0;
-    g_durations[key] = duration;
-    return duration;
+    Metadata metadata;
+    if (loadPssFile(key, pss, error)) {
+        metadata.duration = sfxDurationSeconds(pss);
+        bool valid = true;
+        for (int i = 0; i < 3; ++i)
+            valid &= std::isfinite(pss.aabbMin[i]) && std::isfinite(pss.aabbMax[i]) && pss.aabbMax[i] >= pss.aabbMin[i];
+        if (valid && pss.aabbMax[0] > pss.aabbMin[0] && pss.aabbMax[1] > pss.aabbMin[1])
+            metadata.bounds = {pss.aabbMin[0], pss.aabbMin[1], pss.aabbMax[0], pss.aabbMax[1]};
+    }
+    g_metadata[key] = metadata;
+    return metadata;
 }
+double estimateSfxDuration(const std::string& root, const std::string& pssPath) { return sfxMetadata(root, pssPath).duration; }
+std::vector<double> sfxReferenceBounds(const std::string& root, const std::string& pssPath) { return sfxMetadata(root, pssPath).bounds; }
 void clearSfxCache() {
     std::lock_guard<std::mutex> lock(g_cacheMutex);
-    g_durations.clear();
+    g_metadata.clear();
 }
 
 std::string detectSfxRootFromPrefab(const std::string& prefabPath) {
