@@ -1,4 +1,4 @@
-// commands_render_sfx.cpp — render-sfx 子命令：带 SFX 特效近似预览的整图渲染
+// commands_render_sfx.cpp — render-sfx 子命令：通过客户端原生特效工作进程进行整图渲染
 //
 // 与 render 子命令同一渲染管线，只是额外打开 RenderOptions 的 SFX 开关并给出
 // 特效数据根。用于验证「.prefab 里的 cc.SFX 能否显示」以及导出静帧/序列供人工比对。

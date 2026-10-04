@@ -56,7 +56,7 @@ bool parseSfxRequest(const nlohmann::json& j, SfxFrameRequest& r, std::string& e
         if (r.width <= 0 || r.height <= 0 || r.width > 8192 || r.height > 8192
             || uint64_t(r.width) * r.height > 16 * 1024 * 1024
             || r.time < 0 || r.time > 3600 || r.clientRoot.empty() || r.pssPath.empty()
-            || (r.backend != "client" && r.backend != "approximate"))
+            || r.backend != "client")
             throw std::runtime_error("invalid frame request");
         return true;
     } catch (const std::exception& e) {
@@ -335,6 +335,28 @@ void SfxPreview::stop() {
 SfxPreviewState SfxPreview::state() const { return impl_->state.load(); }
 uint64_t SfxPreview::launches() const { return impl_->launches.load(); }
 
+bool renderClientSfxFrame(const SfxFrameRequest& request, Image& image,
+                         std::vector<std::string>& warnings, std::string& error) {
+    // Reuse the worker across an exported sequence. A new resource/transform gets a fresh process.
+    static thread_local std::unique_ptr<SfxPreview> service;
+    static thread_local std::string identity;
+    auto json = sfxRequestJson(request); json.erase("time");
+    const auto key = json.dump();
+    if (!service || key != identity) { service = std::make_unique<SfxPreview>(); identity = key; }
+    service->request(request);
+    SfxFrameResult result;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!service->poll(result)) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            service.reset(); image = Image(); error = "客户端特效导出等待超时"; return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    image = std::move(result.image); warnings = std::move(result.warnings); error = result.error;
+    if (!error.empty()) { service.reset(); return false; }
+    return true;
+}
+
 int runSfxPreviewWorker(const std::string& name) {
 #ifdef _WIN32
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -353,23 +375,9 @@ int runSfxPreviewWorker(const std::string& name) {
             SfxFrameRequest request;
             const auto json = nlohmann::json::parse(frame.json, frame.json + frame.jsonBytes);
             if (parseSfxRequest(json, request, error)) {
-                if (request.backend == "approximate") {
-                    renderApproximateSfxFrame(request, image, warnings, error);
-                    if (error.empty()) {
-                        std::shared_ptr<const SfxAssets> assets;
-                        if (loadSfxAssets(request.clientRoot, request.pssPath, assets, error) && assets)
-                            duration = sfxDurationSeconds(assets->pss);
-                    }
-                } else {
-                    if (!native) native = std::make_unique<NativeSfxRenderer>();
-                    native->render(request, image, warnings, error);
-                    if (error.empty()) {
-                        std::shared_ptr<const SfxAssets> assets;
-                        std::string durationError;
-                        if (loadSfxAssets(request.clientRoot, request.pssPath, assets, durationError) && assets)
-                            duration = sfxDurationSeconds(assets->pss);
-                    }
-                }
+                if (!native) native = std::make_unique<NativeSfxRenderer>();
+                native->render(request, image, warnings, error);
+                if (error.empty()) duration = estimateSfxDuration(request.clientRoot, request.pssPath);
             }
         } catch (const std::exception& e) { error = std::string("特效工作进程错误: ") + e.what(); }
         const std::string answer = nlohmann::json{{"error", error}, {"warnings", warnings}, {"duration", duration}}.dump();

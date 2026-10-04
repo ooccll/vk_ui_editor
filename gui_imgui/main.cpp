@@ -417,7 +417,6 @@ struct AppState {
     bool sfxLoop = true;                        // 当前 cc.SFX.loop
     bool sfxRequested = false;
     bool sfxRetry = false;
-    int sfxBackend = 0; // 0: client DLL; 1: explicitly selected approximate preview
     int sfxOwnerNode = -1;
     std::string sfxOwnerDocument;
     std::shared_ptr<pr::SfxPreview> sfxService;
@@ -1973,7 +1972,6 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
             pr::SfxFrameRequest request;
             request.clientRoot = st.sfxRoot;
             request.pssPath = pr::strOr(pr::member(data, "pssPath"), "");
-            request.backend = st.sfxBackend == 0 ? "client" : "approximate";
             request.width = vp.imgW; request.height = vp.imgH; request.time = ro.sfxTime;
             request.anchorX = node->worldAnchorX; request.anchorY = node->worldAnchorY;
             request.scaleX = node->worldScaleX; request.scaleY = node->worldScaleY;
@@ -4087,7 +4085,6 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         sfxState.warnings = &st.sfxWarnings;
         sfxState.requested = &st.sfxRequested;
         sfxState.retry = &st.sfxRetry;
-        sfxState.backend = &st.sfxBackend;
         sfxState.status = !st.sfxService ? "未启动" :
             (st.sfxService->state() == pr::SfxPreviewState::starting ? "启动中" :
              st.sfxService->state() == pr::SfxPreviewState::rendering ? "渲染中" :
@@ -5773,7 +5770,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         report["sfx"] = {{"selectedId", st.sfxSelectedId}, {"playing", st.sfxPlaying},
                          {"time", sfxT}, {"duration", st.sfxDuration}, {"loop", st.sfxLoop},
                          {"enabled", st.sfxEnabled}, {"root", st.sfxRoot},
-                         {"requested", st.sfxRequested}, {"backend", st.sfxBackend},
+                         {"requested", st.sfxRequested}, {"backend", "client"},
                          {"state", st.sfxService ? pr::sfxPreviewStateName(st.sfxService->state()) : "idle"},
                          {"launches", st.sfxService ? st.sfxService->launches() : 0},
                          {"error", st.sfxBackendError}, {"hasFrame", !st.sfxFrame.empty()}};
@@ -5924,7 +5921,6 @@ int main(int argc, char** argv) {
     bool devNoText = false;
     bool devSfx = false;
     bool devSfxAutoPlay = false;    // --sfx-play：选中特效节点后自动起播（自动化验证用）
-    int devSfxBackend = 0;
     std::string devSfxRoot;
     double devSfxTime = 0.0;
     bool devNoDynamicOverlay = false;
@@ -5980,7 +5976,12 @@ int main(int argc, char** argv) {
         else if (a == "--sfx-root" && i + 1 < argc) devSfxRoot = args[++i];
         else if (a == "--sfx-time" && i + 1 < argc) devSfxTime = std::atof(args[++i].c_str());
         else if (a == "--sfx-play") devSfxAutoPlay = true;
-        else if (a == "--sfx-backend" && i + 1 < argCount) devSfxBackend = args[++i] == "approximate" ? 1 : 0;
+        else if (a == "--sfx-backend") {
+            if (i + 1 >= argCount || args[++i] != "client") {
+                std::fprintf(stderr, "Only the client engine SFX backend is supported.\n");
+                return 2;
+            }
+        }
         else if (a == "--no-dynamic-overlay") devNoDynamicOverlay = true;
         else if (a == "--wireframe") devWireframe = true;
         else if (a == "--names") devNames = true;
@@ -6100,7 +6101,6 @@ int main(int argc, char** argv) {
     if (devBackground) st.showBackground = true;
     if (devNoSprites) st.sprites = false;
     if (devNoText) st.noText = true;
-    st.sfxBackend = devSfxBackend;
     if (!devSfxRoot.empty()) {
         st.sfxRoot = fromAtFile(devSfxRoot);
         st.sfxRootOverride = true;

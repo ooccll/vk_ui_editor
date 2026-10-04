@@ -19,7 +19,6 @@ struct SfxPanelState {
     bool* playing = nullptr;         // 是否正在播放（点击播放置真；拖滑块置假）
     bool* requested = nullptr;
     bool* retry = nullptr;
-    int* backend = nullptr;
     std::string status;
     float* time = nullptr;           // 该节点当前时间（秒），可直接改写
     bool* invalidated = nullptr;     // 置真请求下一帧重绘预览

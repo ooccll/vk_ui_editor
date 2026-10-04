@@ -68,7 +68,7 @@ struct RenderOptions {
     // 与字体句柄重开。调用方负责其生命周期与线程独占：同一实例不得被多个线程并发使用。
     ITextRaster* textRaster = nullptr;
 
-    // ---------------- SFX 特效近似预览（默认关闭） ----------------
+    // ---------------- 客户端原生 SFX 预览（按需启用） ----------------
     // 关闭时完全不进入 SFX 分支，既有渲染行为与像素对拍不受影响。
     bool sfxEnabled = false;
     // 特效数据根：包含 data 目录的那一层（例 G:\HD\sword3-products\client）。

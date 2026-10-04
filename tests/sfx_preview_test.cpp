@@ -1,5 +1,6 @@
 #include "sfx_preview.h"
 #include "sfx_render.h"
+#include "sfx_native.h"
 #define NOMINMAX
 #include <windows.h>
 #include <chrono>
@@ -14,11 +15,15 @@ Image::Image(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
         pixels[i] = r; pixels[i + 1] = g; pixels[i + 2] = b; pixels[i + 3] = a;
     }
 }
-bool loadSfxAssets(const std::string&, const std::string&, std::shared_ptr<const SfxAssets>& out, std::string&) {
-    out = std::make_shared<SfxAssets>(); return true;
-}
-double sfxDurationSeconds(const PssFile&) { return 3.0; }
-bool renderApproximateSfxFrame(const SfxFrameRequest& r, Image& image, std::vector<std::string>&, std::string& error) {
+double estimateSfxDuration(const std::string&, const std::string&) { return 3.0; }
+// Test-only native renderer double: fault injection never enters production code.
+struct NativeSfxRenderer::Impl {};
+NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
+NativeSfxRenderer::~NativeSfxRenderer() = default;
+bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>&, std::string& error) {
+    if (r.clientRoot.find("missing-prefab-client") != std::string::npos) {
+        error = "missing test client"; return false;
+    }
     if (r.pssPath == "crash") ExitProcess(73);
     if (r.pssPath == "hang") Sleep(INFINITE);
     if (r.pssPath == "error") { error = "test render error"; return false; }
@@ -42,7 +47,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--sfx-worker") return pr::runSfxPreviewWorker(argv[2]);
     try {
         pr::SfxFrameRequest r;
-        r.backend = "approximate"; r.clientRoot = "client"; r.pssPath = "test";
+        r.clientRoot = "client"; r.pssPath = "test";
         r.width = 16; r.height = 12;
         pr::SfxPreview service;
         check(service.state() == pr::SfxPreviewState::idle && service.launches() == 0, "must be lazy");
@@ -77,6 +82,13 @@ int main(int argc, char** argv) {
         pr::SfxPreview invalid;
         r.width = -1; invalid.request(r); result = wait(invalid);
         check(!result.error.empty() && invalid.launches() == 0, "invalid request must not launch");
+        pr::SfxPreview removedBackend;
+        r.width = 16; r.backend = "approximate";
+        removedBackend.request(r); result = wait(removedBackend);
+        check(!result.error.empty() && removedBackend.launches() == 0, "removed backend must not launch");
+        r.backend = "client"; r.clientRoot = "client";
+        pr::Image exported; std::vector<std::string> warnings; std::string exportError;
+        check(pr::renderClientSfxFrame(r, exported, warnings, exportError) && !exported.empty(), "native export entry");
         std::puts("PASS lazy startup, frame transfer, reuse, errors, crash, restart, timeout, cancel, missing DLL, validation");
         return 0;
     } catch (const std::exception& e) { std::fprintf(stderr, "FAIL %s\n", e.what()); return 1; }

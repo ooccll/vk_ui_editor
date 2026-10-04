@@ -11,8 +11,7 @@
 #include "rich_paint.h"
 #include "sprite_frame.h"
 #include "text_rich.h"
-// SFX 特效近似预览（默认不启用；仅当 RenderOptions.sfxEnabled 且给出数据根时参与）
-#include "particle_sim.h"
+// SFX 画面由隔离的客户端引擎工作进程提供。
 #include "sfx_render.h"
 #include "sfx_preview.h"
 
@@ -399,131 +398,39 @@ bool nodeIsVisible(const RenderContext& context, const Node& node) {
     return true;
 }
 
-// SFX 近似预览：把节点 cc.SFX 引用的 .pss 在当前采样时间下模拟并按公告板绘制。
-// 关闭（sfxEnabled=false）或未配置数据根时直接返回，既有渲染路径完全不受影响。
-void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effectiveOpacity) {
-    if (!context.options.sfxEnabled || context.options.sfxRoot.empty()) return;
-    // 只画选中的特效节点（或 --sfx 时的全部节点）
-    if (!context.options.sfxAllNodes && node.idx != context.options.sfxNodeId) return;
+// Interactive preview composites the asynchronous frame; exports request the same native worker.
+bool renderNodeSfx(RenderContext& context, Node& node, Image& img, double effectiveOpacity, std::string& err) {
+    if (!context.options.sfxEnabled || context.options.sfxRoot.empty()) return true;
+    if (!context.options.sfxAllNodes && node.idx != context.options.sfxNodeId) return true;
     Comp* sfxComp = node.getEnabledComponent("cc.SFX");
-    if (sfxComp == nullptr) return;
+    if (sfxComp == nullptr) return true;
     const ordered_json& data = sfxComp->json();
     const std::string pssRel = strOr(member(data, "pssPath"), "");
-    if (pssRel.empty()) return;
-
+    if (pssRel.empty()) return true;
     if (context.options.sfxExternalFrame) {
-        if (context.options.sfxFrame != nullptr && !context.options.sfxFrame->empty()) {
+        if (context.options.sfxFrame != nullptr && !context.options.sfxFrame->empty())
             composite(img, *context.options.sfxFrame, 0, 0, 1, 771, nullptr, &context.clip);
-        }
-        return;
+        return true;
     }
-
-    std::shared_ptr<const SfxAssets> assets;
-    std::string sfxErr;
-    if (!loadSfxAssets(context.options.sfxRoot, pssRel, assets, sfxErr)) {
-        if (context.options.sfxWarnings != nullptr) {
-            context.options.sfxWarnings->push_back(sfxErr);
-        }
-        return;
-    }
-    if (assets == nullptr || !assets->pssOk) return;
-    if (context.options.sfxWarnings != nullptr) {
-        for (const std::string& w : assets->warnings) {
-            context.options.sfxWarnings->push_back(node.name + ": " + w);
-        }
-    }
-    if (assets->materialSlots.empty()) return;
-
-    SfxSimParams sp;
-    sp.timeSeconds = static_cast<float>(context.options.sfxTime);
-    sp.nodeRotationDeg = static_cast<float>(node.worldRotationZ * 180.0 / kPiRender);
-    sp.zOffset = static_cast<float>(numOr(member(data, "z"), 0.5));
-    sp.perspective = truthy(member(data, "isPerspective"));
-    if (sp.perspective && context.options.sfxWarnings != nullptr) {
-        context.options.sfxWarnings->push_back(node.name + ": cc.SFX.isPerspective=true，当前采用 2D 预览投影");
-    }
-    SfxSimResult sim;
-    simulatePss(assets->pss, sp, sim);
-    if (context.options.sfxWarnings != nullptr) {
-        for (uint32_t t : sim.unsupportedModules) {
-            context.options.sfxWarnings->push_back(
-                node.name + ": 含不可近似还原的模块 type=" + std::to_string(t));
-        }
-    }
-    if (sim.particles.empty()) return;
-
     const Viewport& vp = context.viewport;
-    double ax = 0.0, ay = 0.0;
-    worldPointToScreen(node.worldAnchorX, node.worldAnchorY, vp, ax, ay);
-    const double scaleX = vp.scale * node.worldScaleX;
-    const double scaleY = vp.scale * node.worldScaleY;
-    if (std::fabs(scaleX) <= 1e-9 || std::fabs(scaleY) <= 1e-9) return;
-    if (std::getenv("PREFAB_SFX_DEBUG") != nullptr) {
-        const char* uv = assets->materialSlots.empty() ? "-"
-            : (assets->materialSlots[0].hasUv ? "uv" : "nouv");
-        std::fprintf(stderr,
-                     "[sfx] node=%s anchor=(%.1f,%.1f) scale=(%.3f,%.3f) parts=%zu slots=%zu blend=%d/%d %s\n",
-                     node.name.c_str(), ax, ay, scaleX, scaleY, sim.particles.size(),
-                     assets->materialSlots.size(), assets->srcFactor, assets->dstFactor, uv);
-    }
-
-    constexpr double kDeg2Rad = kPiRender / 180.0;
-    std::unordered_map<size_t, Image> animatedTextures;
-    for (const SfxParticle& p : sim.particles) {
-        // 按发射器的 materialIndex 选择该层的贴图与混合（超出范围回退到第 0 个材质）
-        size_t slotIdx = static_cast<size_t>(std::max(0, p.materialIndex));
-        if (assets->materialSlots.empty()) break;
-        if (slotIdx >= assets->materialSlots.size()) slotIdx = 0;
-        const SfxMaterialSlot& slot = assets->materialSlots[slotIdx];
-        if (!slot.textureOk || slot.texture.empty()) continue;
-        const Image* texPtr = &slot.texture;
-        if (slot.hasLayerAnimation) {
-            auto it = animatedTextures.find(slotIdx);
-            if (it == animatedTextures.end()) {
-                it = animatedTextures.emplace(slotIdx,
-                    composeSfxMaterialFrame(slot, context.options.sfxTime)).first;
-            }
-            if (!it->second.empty()) texPtr = &it->second;
-        }
-        const Image& tex = *texPtr;
-        const double sizeX = p.size * std::fabs(scaleX) * p.widthScale;
-        const double sizeY = (p.sizeH > 0.0f ? p.sizeH : p.size) * std::fabs(scaleY) * p.heightScale;
-        if (sizeX < 0.5 && sizeY < 0.5) continue;
-        const double cx = ax + p.x * scaleX;
-        const double cy = ay - p.y * scaleY;   // pss 的 y 轴向上，输出屏幕 y 向下
-        // 引擎 UV 空间原点在左下（vUV 向上增大），采样器原点在左上 → 垂直翻转
-        const double u0 = p.uvU0;
-        const double u1 = p.uvU1;
-        const double v0 = 1.0 - p.uvV1;
-        const double v1 = 1.0 - p.uvV0;
-        const int cr = static_cast<int>(std::lround(node.colorR * p.rgba[0]));
-        const int cg = static_cast<int>(std::lround(node.colorG * p.rgba[1]));
-        const int cb = static_cast<int>(std::lround(node.colorB * p.rgba[2]));
-        const double alpha = (effectiveOpacity / 255.0) * p.rgba[3];
-        // 材质 UV 动画：颜色层的 UV 速度/偏移/旋转（随时间推进）；无则不动
-        const double uvOffU = slot.hasLayerAnimation ? 0.0
-            : slot.uvOffU + (slot.hasUv ? context.options.sfxTime * slot.uvSpeedU : 0.0);
-        const double uvOffV = slot.hasLayerAnimation ? 0.0
-            : slot.uvOffV + (slot.hasUv ? context.options.sfxTime * slot.uvSpeedV : 0.0);
-        auto drawParticle = [&](double rotationDeg, double extraWidth, double extraHeight) {
-            drawTexturedQuad(img, tex, cx, cy, sizeX * extraWidth, sizeY * extraHeight,
-                             -rotationDeg * kDeg2Rad, u0, v0, u1, v1, cr, cg, cb, alpha,
-                             slot.srcFactor, slot.dstFactor, &context.clip, uvOffU, uvOffV,
-                             slot.hasLayerAnimation ? false : slot.hasUv,
-                             slot.hasLayerAnimation ? 0.0 : slot.uvRotDeg,
-                             p.meshShape == 9 ? 2 : ((p.meshShape >= 4 && p.meshShape <= 8) ? 1 : 0));
-        };
-        drawParticle(p.rotationDeg, 1.0, 1.0);
-        // 粒子类型的 2D 近似：蝴蝶/交叉面片需要多张相交公告板，菱形使用 45° 面片。
-        if (p.particleType == 1) {
-            drawParticle(p.rotationDeg + 90.0, 1.0, 1.0);
-        } else if (p.particleType == 2) {
-            drawParticle(p.rotationDeg + 45.0, 1.0, 1.0);
-            drawParticle(p.rotationDeg - 45.0, 1.0, 1.0);
-        } else if (p.particleType == 3) {
-            drawParticle(p.rotationDeg + 45.0, 1.0, 1.0);
-        }
-    }
+    SfxFrameRequest request;
+    request.clientRoot = context.options.sfxRoot; request.pssPath = pssRel;
+    request.width = img.width; request.height = img.height; request.time = context.options.sfxTime;
+    request.anchorX = vp.offsetX + node.worldAnchorX * vp.scale;
+    request.anchorY = vp.offsetY + node.worldAnchorY * vp.scale;
+    request.scaleX = vp.scale * node.worldScaleX; request.scaleY = vp.scale * node.worldScaleY;
+    request.rotation = node.worldRotationZ; request.opacity = effectiveOpacity;
+    request.red = node.colorR; request.green = node.colorG; request.blue = node.colorB;
+    request.z = numOr(member(data, "z"), 0.5);
+    request.perspective = truthy(member(data, "isPerspective"));
+    request.loop = member(data, "loop").is_null() || truthy(member(data, "loop"));
+    Image frame;
+    std::vector<std::string> warnings;
+    if (!renderClientSfxFrame(request, frame, warnings, err)) return false;
+    if (context.options.sfxWarnings)
+        for (const auto& w : warnings) context.options.sfxWarnings->push_back(node.name + ": " + w);
+    composite(img, frame, 0, 0, 1, 771, nullptr, &context.clip);
+    return true;
 }
 
 // renderer._render_node_contents：wireframe / 名字标签 / 动态控件分支未移植（调用方不会开启）
@@ -538,7 +445,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
 
     // SFX 特效（与节点尺寸无关，故在 sw/sh 判定之前绘制）
     if (!context.options.probeSelfImageOnly && !context.options.probeSelfTextOnly) {
-        renderNodeSfx(context, node, img, effectiveOpacity);
+        if (!renderNodeSfx(context, node, img, effectiveOpacity, err)) return false;
     }
 
     int sx = 0, sy = 0, sw = 0, sh = 0;
@@ -1307,31 +1214,6 @@ void collectSfxNodeIds(Node* root, std::set<int>& out) {
     if (root == nullptr) return;
     if (root->getEnabledComponent("cc.SFX") != nullptr) out.insert(root->idx);
     for (Node* child : root->children) collectSfxNodeIds(child, out);
-}
-
-bool renderApproximateSfxFrame(const SfxFrameRequest& request, Image& image,
-                              std::vector<std::string>& warnings, std::string& error) {
-    std::shared_ptr<const SfxAssets> assets;
-    if (!loadSfxAssets(request.clientRoot, request.pssPath, assets, error)) return false;
-    Node node;
-    node.idx = 0; node.name = "SFX";
-    node.worldAnchorX = request.anchorX; node.worldAnchorY = request.anchorY;
-    node.worldScaleX = request.scaleX; node.worldScaleY = request.scaleY;
-    node.worldRotationZ = request.rotation;
-    node.colorR = request.red; node.colorG = request.green; node.colorB = request.blue;
-    ordered_json component = {{"pssPath", request.pssPath}, {"z", request.z},
-                             {"loop", request.loop}, {"isPerspective", request.perspective}};
-    Comp comp;
-    comp.type = "cc.SFX"; comp.data = &component; comp.owner = &node;
-    node.comps.push_back(comp);
-    RenderContext context;
-    context.options.sfxEnabled = true; context.options.sfxAllNodes = true;
-    context.options.sfxRoot = request.clientRoot; context.options.sfxTime = request.time;
-    context.options.sfxWarnings = &warnings;
-    context.viewport.imgW = request.width; context.viewport.imgH = request.height;
-    image = Image(request.width, request.height, 0, 0, 0, 0);
-    renderNodeSfx(context, node, image, request.opacity);
-    return true;
 }
 
 } // namespace pr

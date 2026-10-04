@@ -1275,15 +1275,7 @@ void Inspector::drawSfx(int id) {
         ImGui::TextWrapped("未推导到特效数据根（该 prefab 不在带 client 的工程里？）");
         record(std::to_string(id) + ":sfx-panel");
     } else if (sfx_.playing != nullptr && sfx_.time != nullptr) {
-        if (sfx_.backend != nullptr) {
-            if (ImGui::Combo("后端", sfx_.backend, "客户端引擎\0近似预览\0")) {
-                *sfx_.playing = false;
-                if (sfx_.requested) *sfx_.requested = false;
-                if (sfx_.retry) *sfx_.retry = true;
-                if (sfx_.invalidated) *sfx_.invalidated = true;
-            }
-            record(std::to_string(id) + ":sfx-backend");
-        }
+        ImGui::TextDisabled("客户端引擎");
         const float dur = std::max(0.1f, sfx_.duration);
         if (*sfx_.time > dur) *sfx_.time = dur;
         if (ImGui::Button(*sfx_.playing ? "播放中…（点击重播）" : "播放")) {

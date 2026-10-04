@@ -17,9 +17,9 @@ def main():
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     source = OUT / "Native.prefab"
-    data = [{"__type__": "cc.Prefab", "data": ui.ref(1)}, ui.node("Native SFX", components=(2,)),
+    data = [{"__type__": "cc.Prefab", "data": ui.ref(1)}, ui.node("Native SFX", components=(2,), children=(3,)),
             {"__type__": "cc.SFX", "node": ui.ref(1), "_enabled": True,
-             "pssPath": args.pss, "loop": True, "z": 0.5, "isPerspective": False}]
+             "pssPath": args.pss, "loop": True, "z": 0.5, "isPerspective": False}, ui.node("Other", parent=1)]
     source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     original = source.read_bytes()
 
@@ -41,15 +41,22 @@ def main():
         return state
 
     idle = run("idle")
-    assert idle["sfx"]["backend"] == 0 and idle["sfx"]["launches"] == 0, idle["sfx"]
-    native = run("native", True, [{"frame": 8, "op": "wait", "ms": 5000},
+    assert idle["sfx"]["backend"] == "client" and idle["sfx"]["launches"] == 0, idle["sfx"]
+    playback = [{"frame": 8, "op": "wait", "ms": 5000},
         {"frame": 12, "op": "click", "target": "2:sfx-time", "x": 0.32},
         {"frame": 13, "op": "release", "target": "2:sfx-time", "x": 0.32},
-        {"frame": 18, "op": "wait", "ms": 2500}])
+        { "frame": 18, "op": "wait", "ms": 2500}]
+    native = run("native", True, playback)
     assert native["sfx"]["hasFrame"] and not native["sfx"]["error"], native["sfx"]
     assert not native["sfx"]["playing"] and native["sfx"]["launches"] == 1, native["sfx"]
     assert native["imageHash"] != idle["imageHash"], "native frame was not visible in the GUI"
-    print("PASS default native backend, lazy startup, visible native overlay, timeline pause, unchanged prefab")
+    stopped = run("stopped", True, playback + ui.click(24, "2:sfx-stop"))
+    assert not stopped["sfx"]["requested"] and stopped["sfx"]["state"] == "idle", stopped["sfx"]
+    assert stopped["imageHash"] == idle["imageHash"]
+    changed = run("changed", True, playback + [{"frame": 24, "op": "inspect", "id": 3}])
+    assert not changed["sfx"]["hasFrame"] and changed["sfx"]["state"] == "idle", changed["sfx"]
+    assert changed["imageHash"] == idle["imageHash"]
+    print("PASS native-only backend, stop, node cancellation, lazy startup, visible native overlay, timeline pause, unchanged prefab")
 
 
 if __name__ == "__main__":

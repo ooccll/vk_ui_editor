@@ -54,7 +54,8 @@ private:
 
 // Internal entry point in the same executable, before creating the GUI or loading a prefab.
 int runSfxPreviewWorker(const std::string& channel);
-bool renderApproximateSfxFrame(const SfxFrameRequest& request, Image& image,
+// Synchronous export entry point; uses the same isolated native worker as interactive preview.
+bool renderClientSfxFrame(const SfxFrameRequest& request, Image& image,
                               std::vector<std::string>& warnings, std::string& error);
 
 } // namespace pr

@@ -11,9 +11,7 @@ namespace pr {
 Image::Image(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) : width(w), height(h), pixels(size_t(w)*h*4) {
     for (size_t i=0; i<pixels.size(); i+=4) {pixels[i]=r;pixels[i+1]=g;pixels[i+2]=b;pixels[i+3]=a;}
 }
-bool renderApproximateSfxFrame(const SfxFrameRequest&, Image&, std::vector<std::string>&, std::string&) {return false;}
-bool loadSfxAssets(const std::string&, const std::string&, std::shared_ptr<const SfxAssets>&, std::string&) {return false;}
-double sfxDurationSeconds(const PssFile&) {return 1;}
+double estimateSfxDuration(const std::string&, const std::string&) {return 1;}
 }
 static pr::SfxFrameResult request(pr::SfxPreview& preview, const pr::SfxFrameRequest& r) {
     preview.request(r);
