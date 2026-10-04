@@ -101,6 +101,35 @@ void multiplyAlpha(Image& base, const Image& mask) {
     }
 }
 
+// 按材质定义应用着色（UI_标准*.fx5 的 PS：饱和度→亮度→BaseColor→ColorGrayScale）。
+// 标准 UI 材质默认中性（sat=0/亮度=1/灰度=0/白），此时直接返回、零开销。
+void applyMaterialShading(Image& img, double sat, double bright, double gray, double br, double bg,
+                          double bb) {
+    const bool neutral = sat == 0.0 && bright == 1.0 && gray == 0.0 && br == 1.0 && bg == 1.0
+        && bb == 1.0;
+    if (neutral || img.empty()) return;
+    auto lum = [](float r, float g, float b) { return 0.3f * r + 0.59f * g + 0.11f * b; };
+    auto clamp01 = [](float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); };
+    for (size_t i = 0; i + 3 < img.pixels.size(); i += 4) {
+        float r = img.pixels[i] / 255.0f, g = img.pixels[i + 1] / 255.0f,
+              b = img.pixels[i + 2] / 255.0f;
+        const float l = lum(r, g, b);
+        r += (l - r) * static_cast<float>(sat);
+        g += (l - g) * static_cast<float>(sat);
+        b += (l - b) * static_cast<float>(sat);
+        r = clamp01(r * static_cast<float>(bright) * static_cast<float>(br));
+        g = clamp01(g * static_cast<float>(bright) * static_cast<float>(bg));
+        b = clamp01(b * static_cast<float>(bright) * static_cast<float>(bb));
+        const float l2 = lum(r, g, b);
+        r += (l2 - r) * static_cast<float>(gray);
+        g += (l2 - g) * static_cast<float>(gray);
+        b += (l2 - b) * static_cast<float>(gray);
+        img.pixels[i] = static_cast<uint8_t>(clamp01(r) * 255.0f + 0.5f);
+        img.pixels[i + 1] = static_cast<uint8_t>(clamp01(g) * 255.0f + 0.5f);
+        img.pixels[i + 2] = static_cast<uint8_t>(clamp01(b) * 255.0f + 0.5f);
+    }
+}
+
 void appendWarnings(const PssFile& pss, SfxAssets& a) {
     a.warnings.insert(a.warnings.end(), pss.warnings.begin(), pss.warnings.end());
     if (pss.hasMesh) a.warnings.push_back("特效含网格(MESH)模块，无法近似还原");
@@ -180,6 +209,11 @@ struct MaterialDefInfo {
     double uvSpeedU = 0.0, uvSpeedV = 0.0;   // 归一化 UV / 秒
     double uvRotDeg = 0.0;                   // 度/秒
     double uvOffU = 0.0, uvOffV = 0.0;
+    // 着色（标准 UI 材质默认中性）
+    double saturation = 0.0;
+    double brightness = 1.0;
+    double grayScale = 0.0;
+    double baseR = 1.0, baseG = 1.0, baseB = 1.0;
 };
 
 bool readMaterialDef(const std::string& jsonDefPath, MaterialDefInfo& out) {
@@ -220,6 +254,15 @@ bool readMaterialDef(const std::string& jsonDefPath, MaterialDefInfo& out) {
         if (containsName(name, "颜色uv速度")) num2(out.uvSpeedU, out.uvSpeedV);
         else if (containsName(name, "颜色uv旋转")) num1(out.uvRotDeg);
         else if (containsName(name, "颜色uv偏移")) num2(out.uvOffU, out.uvOffV);
+        // 着色参数（标准 UI 材质默认中性）
+        else if (containsName(name, "颜色饱和度")) num1(out.saturation);
+        else if (containsName(name, "亮度")) num1(out.brightness);
+        else if (containsName(name, "colorgrayscale")) num1(out.grayScale);
+        else if (containsName(name, "basecolor") && val->is_array() && val->size() >= 3) {
+            out.baseR = val->at(0).get<double>();
+            out.baseG = val->at(1).get<double>();
+            out.baseB = val->at(2).get<double>();
+        }
     }
     return true;
 }
@@ -294,6 +337,17 @@ bool loadSfxAssets(const std::string& dataRoot, const std::string& pssRelPath,
                 slot.uvRotDeg = info.uvRotDeg;
                 slot.uvOffU = info.uvOffU;
                 slot.uvOffV = info.uvOffV;
+                slot.saturation = info.saturation;
+                slot.brightness = info.brightness;
+                slot.grayScale = info.grayScale;
+                slot.baseColorR = info.baseR;
+                slot.baseColorG = info.baseG;
+                slot.baseColorB = info.baseB;
+                if (!slot.texture.empty()) {
+                    applyMaterialShading(slot.texture, slot.saturation, slot.brightness,
+                                         slot.grayScale, slot.baseColorR, slot.baseColorG,
+                                         slot.baseColorB);
+                }
             }
         }
     }

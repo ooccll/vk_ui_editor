@@ -25,6 +25,11 @@ struct SfxMaterialSlot {
     double uvSpeedU = 0.0, uvSpeedV = 0.0;   // 归一化 UV / 秒
     double uvRotDeg = 0.0;                   // 静态 UV 旋转角（度）
     double uvOffU = 0.0, uvOffV = 0.0;       // 静态偏移
+    // 材质着色（来自材质定义；标准 UI 材质默认中性：sat=0 / 亮度=1 / 灰度=0 / 白 BaseColor）
+    double saturation = 0.0;
+    double brightness = 1.0;
+    double grayScale = 0.0;
+    double baseColorR = 1.0, baseColorG = 1.0, baseColorB = 1.0;
 };
 
 struct SfxAssets {
