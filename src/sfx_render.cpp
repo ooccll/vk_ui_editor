@@ -2,12 +2,17 @@
 #include "sfx_render.h"
 
 #include "asset_index.h"
+#include "third_party/nlohmann/json.hpp"
 
 #include <cstdio>
 #include <filesystem>
 #include <map>
 #include <mutex>
 #include <string>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace pr {
 
@@ -82,6 +87,57 @@ void appendWarnings(const PssFile& pss, SfxAssets& a) {
     if (pss.hasCameraShake) a.warnings.push_back("特效含相机震动，已忽略");
 }
 
+bool readTextFile(const std::string& utf8Path, std::string& out) {
+    FILE* f = nullptr;
+#ifdef _WIN32
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(),
+                                         static_cast<int>(utf8Path.size()), nullptr, 0);
+    if (wlen > 0) {
+        std::wstring wide(static_cast<size_t>(wlen), 0);
+        MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), static_cast<int>(utf8Path.size()),
+                            &wide[0], wlen);
+        f = _wfopen(wide.c_str(), L"rb");
+    }
+#else
+    f = std::fopen(utf8Path.c_str(), "rb");
+#endif
+    if (f == nullptr) return false;
+    out.clear();
+    char buf[16 * 1024];
+    size_t got;
+    while ((got = std::fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, got);
+    std::fclose(f);
+    return true;
+}
+
+// 引擎材质 BlendMode（KG3D_MaterialConfig_DX11_Classic.h）→ D3D 混合因子
+// （取值用于 raster_image 的 blendFactor）。0=Opaque 1=Masked 2=Translucent 3=Additive
+// 4=Modulate 5=SoftMasked 6=AlphaCompositeAdd 7=AlphaCompositeBlend 8/9=半透类。
+void blendFactorsFor(int blendMode, int& src, int& dst) {
+    switch (blendMode) {
+        case 3:   // Additive
+        case 6:   // AlphaCompositeAdd
+            src = 1; dst = 1; break;          // ONE / ONE
+        case 4:   // Modulate
+            src = 0; dst = 768; break;        // ZERO / SRCCOLOR
+        default:  // 其余按标准 alpha
+            src = 770; dst = 771; break;      // SRCALPHA / INVSRCALPHA
+    }
+}
+
+// 从材质定义读取 RenderState.BlendMode（.JsonDef 为 JSON；失败返回 -1）
+int readMaterialBlendMode(const std::string& jsonDefPath) {
+    std::string text;
+    if (!readTextFile(jsonDefPath, text)) return -1;
+    const nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return -1;
+    auto rs = j.find("RenderState");
+    if (rs == j.end() || !rs->is_object()) return -1;
+    auto bm = rs->find("BlendMode");
+    if (bm == rs->end() || !bm->is_number_integer()) return -1;
+    return bm->get<int>();
+}
+
 } // namespace
 
 bool loadSfxAssets(const std::string& dataRoot, const std::string& pssRelPath,
@@ -128,6 +184,16 @@ bool loadSfxAssets(const std::string& dataRoot, const std::string& pssRelPath,
         }
         if (!assets->textureOk) {
             assets->warnings.push_back("贴图未能加载: " + texRel);
+        }
+    }
+
+    // 材质混合模式：取第一个有定义名的材质，读其 .JsonDef 的 RenderState.BlendMode
+    for (const PssMaterial& m : assets->pss.materials) {
+        if (m.defineName.empty()) continue;
+        const int blendMode = readMaterialBlendMode(joinRoot(dataRoot, m.defineName));
+        if (blendMode >= 0) {
+            blendFactorsFor(blendMode, assets->srcFactor, assets->dstFactor);
+            break;
         }
     }
 

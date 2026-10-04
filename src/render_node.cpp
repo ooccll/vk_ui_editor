@@ -442,8 +442,9 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
     const double s = vp.scale * std::max(0.0, node.worldScaleX);
     if (s <= 0.0) return;
     if (std::getenv("PREFAB_SFX_DEBUG") != nullptr) {
-        std::fprintf(stderr, "[sfx] node=%s anchor=(%.1f,%.1f) scale=%.3f parts=%zu\n",
-                     node.name.c_str(), ax, ay, s, sim.particles.size());
+        std::fprintf(stderr, "[sfx] node=%s anchor=(%.1f,%.1f) scale=%.3f parts=%zu blend=%d/%d tex=%s\n",
+                     node.name.c_str(), ax, ay, s, sim.particles.size(), assets->srcFactor,
+                     assets->dstFactor, assets->texturePath.c_str());
     }
 
     constexpr double kDeg2Rad = kPiRender / 180.0;
@@ -464,9 +465,10 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
         const int cg = static_cast<int>(std::lround(node.colorG * p.rgba[1]));
         const int cb = static_cast<int>(std::lround(node.colorB * p.rgba[2]));
         const double alpha = (effectiveOpacity / 255.0) * p.rgba[3];
-        // 材质混合：近似预览统一用标准 alpha（引擎加法/调制等混合未还原）
+        // 材质混合模式（来自材质定义；加法/调制/标准 alpha，缺省 alpha）
         drawTexturedQuad(img, tex, cx, cy, sizePx, sizePx, -p.rotationDeg * kDeg2Rad, u0, v0, u1,
-                         v1, cr, cg, cb, alpha, 770, 771, &context.clip);
+                         v1, cr, cg, cb, alpha, assets->srcFactor, assets->dstFactor,
+                         &context.clip);
     }
 }
 

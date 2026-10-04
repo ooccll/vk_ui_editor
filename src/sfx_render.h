@@ -18,6 +18,9 @@ struct SfxAssets {
     Image texture;                 // 已解码的贴图（可能为空）
     std::string pssPath;           // 实际命中的 .pss 绝对路径
     std::string texturePath;       // 实际命中的贴图绝对路径
+    // 材质混合（来自材质定义 .JsonDef 的 RenderState.BlendMode，缺省标准 alpha）
+    int srcFactor = 770;           // D3D 混合枚举值（用于 blendFactor）
+    int dstFactor = 771;
     bool pssOk = false;
     bool textureOk = false;
     std::vector<std::string> warnings;

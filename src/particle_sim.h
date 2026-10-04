@@ -31,6 +31,7 @@ enum PssModuleType : uint32_t {
     kPssModSizeScaleLifetime = 18,
     kPssModVelocity = 19,
     kPssModVelocityLifetime = 20,
+    kPssModVelocityAndDirectionLifetime = 36,
     kPssModRotationZ = 21,
     kPssModRotationLifetime = 22,
     kPssModSubUV = 26,

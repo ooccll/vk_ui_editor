@@ -55,30 +55,33 @@ int intOf(const PssModule* m, size_t idx, int def) {
     return def;
 }
 
-// 采样一个分布到 out[0..outN-1]；RANDOM_* 类按 value + offset*rand 合成，其余原样。
+// 采样一个分布到 out[0..outN-1]；RANDOM_* 类按引擎口径合成，其余原样。
+// 引擎 KG3D_RANDOM_*::GetRandomWithNum（KG3D_ParticleMath.cpp:300）为**对称**偏移：
+//   value + offset * (2*rand - 1)  即 value ± offset（rand ∈ [0,1)）
 void distSample(const PssKeyFrame* d, float frame, float rnd, float* out, int outN) {
     for (int c = 0; c < outN; c++) out[c] = 0.0f;
     if (d == nullptr) return;
     float v[8];
     d->sampleN(frame, v, 8);
+    const float r = 2.0f * rnd - 1.0f;   // [-1, 1)
     switch (d->classId) {
         case 6:   // RANDOM_FLOAT: value, offset
         case 10:  // RANDOM_DWORD
         case 2:   // VECTOR2
-            if (outN > 0) out[0] = (d->classId == 6 || d->classId == 10) ? v[0] + v[1] * rnd : v[0];
+            if (outN > 0) out[0] = (d->classId == 6 || d->classId == 10) ? v[0] + v[1] * r : v[0];
             if (outN > 1) out[1] = v[1];
             break;
         case 7:   // RANDOM_VECTOR2: value2, offset2
-            if (outN > 0) out[0] = v[0] + v[2] * rnd;
-            if (outN > 1) out[1] = v[1] + v[3] * rnd;
+            if (outN > 0) out[0] = v[0] + v[2] * r;
+            if (outN > 1) out[1] = v[1] + v[3] * r;
             break;
         case 8:   // RANDOM_VECTOR3: value3, offset3
-            if (outN > 0) out[0] = v[0] + v[3] * rnd;
-            if (outN > 1) out[1] = v[1] + v[4] * rnd;
-            if (outN > 2) out[2] = v[2] + v[5] * rnd;
+            if (outN > 0) out[0] = v[0] + v[3] * r;
+            if (outN > 1) out[1] = v[1] + v[4] * r;
+            if (outN > 2) out[2] = v[2] + v[5] * r;
             break;
         case 9:   // RANDOM_COLOR: value4, offset4
-            for (int c = 0; c < outN && c < 4; c++) out[c] = v[c] + v[4 + c] * rnd;
+            for (int c = 0; c < outN && c < 4; c++) out[c] = v[c] + v[4 + c] * r;
             break;
         default:
             for (int c = 0; c < outN; c++) out[c] = v[c];
@@ -113,6 +116,7 @@ bool isUnsupportedModule(uint32_t type) {
         case kPssModSizeScaleLifetime:
         case kPssModVelocity:
         case kPssModVelocityLifetime:
+        case kPssModVelocityAndDirectionLifetime:
         case kPssModRotationZ:
         case kPssModRotationLifetime:
         case kPssModSubUV:
@@ -129,15 +133,6 @@ void addUnsupported(SfxSimResult& out, uint32_t type) {
         == out.unsupportedModules.end()) {
         out.unsupportedModules.push_back(type);
     }
-}
-
-// 从四元数提取绕 Z 的旋转角（近似：仅用于把 2D 发射方向转正）
-float quatZAngle(const PssKeyFrame* d, float rnd) {
-    if (d == nullptr) return 0.0f;
-    float v[4];
-    distSample(d, static_cast<float>(d->startFrame), rnd, v, 4);
-    // v = (x, y, z, w)
-    return 2.0f * std::atan2(v[2], v[3]);
 }
 
 } // namespace
@@ -166,6 +161,8 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
         const PssModule* modSizeLife = e.module(kPssModSizeLifetime);
         const PssModule* modSizeScale = e.module(kPssModSizeScaleLifetime);
         const PssModule* modVel = e.module(kPssModVelocity);
+        const PssModule* modVelLife = e.module(kPssModVelocityLifetime);
+        const PssModule* modVelDirLife = e.module(kPssModVelocityAndDirectionLifetime);
         const PssModule* modRot = e.module(kPssModRotationZ);
         const PssModule* modRotLife = e.module(kPssModRotationLifetime);
         const PssModule* modShape = nullptr;
@@ -199,21 +196,37 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
         if (rate <= 0.0f) continue;
 
         // 发射器偏移/旋转/缩放（近似：取分布常量值）
+        auto startFrame = [](const PssKeyFrame* d) {
+            return d != nullptr ? static_cast<float>(d->startFrame) : 0.0f;
+        };
+        auto lifeFrame = [](const PssKeyFrame* d, float lifeT) {
+            return d != nullptr
+                ? static_cast<float>(d->startFrame) + (d->endFrame - d->startFrame) * lifeT
+                : 0.0f;
+        };
         float trans[4] = {0, 0, 0, 0};
-        if (modTrans != nullptr) {
-            distSample(distOf(modTrans, 0), static_cast<float>(distOf(modTrans, 0)
-                ? distOf(modTrans, 0)->startFrame : 0), 0.5f, trans, 3);
-        }
+        if (modTrans != nullptr) distSample(distOf(modTrans, 0), startFrame(distOf(modTrans, 0)),
+                                            0.5f, trans, 3);
         float scaleV[4] = {1, 1, 1, 1};
-        if (modScale != nullptr) {
-            distSample(distOf(modScale, 0), static_cast<float>(distOf(modScale, 0)
-                ? distOf(modScale, 0)->startFrame : 0), 0.5f, scaleV, 3);
-        }
-        const float yaw = quatZAngle(distOf(modRotL, 0), 0.5f);
-        const float cosY = std::cos(yaw);
-        const float sinY = std::sin(yaw);
-        (void)modShape;
-        (void)modSizeLife;
+        if (modScale != nullptr) distSample(distOf(modScale, 0), startFrame(distOf(modScale, 0)),
+                                            0.5f, scaleV, 3);
+        // 发射器旋转（四元数，默认单位）
+        float quat[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        if (modRotL != nullptr) distSample(distOf(modRotL, 0), startFrame(distOf(modRotL, 0)), 0.5f,
+                                           quat, 4);
+        // v' = q v q*（与引擎把发射器旋转变换到粒子的口径一致）
+        auto rotByQuat = [&](float& x, float& y, float& z) {
+            const float qx = quat[0], qy = quat[1], qz = quat[2], qw = quat[3];
+            const float tx = 2.0f * (qy * z - qz * y);
+            const float ty = 2.0f * (qz * x - qx * z);
+            const float tz = 2.0f * (qx * y - qy * x);
+            x += qw * tx + (qy * tz - qz * ty);
+            y += qw * ty + (qz * tx - qx * tz);
+            z += qw * tz + (qx * ty - qy * tx);
+        };
+        const int shapeType = modShape != nullptr ? static_cast<int>(modShape->type) : 0;
+        // POINT/RECTANGLE/CIRQUE 时引擎把 NORMAL 方向提升为 ICON（KG3D_ParticleModule.cpp:2145）
+        const bool shapeSimple = shapeType >= kPssModShapePoint && shapeType <= kPssModShapeCirque;
 
         const int count = static_cast<int>(std::ceil(rate * emitEnd)) + 1;
         const int cap = std::min(count, kMaxParticles);
@@ -221,102 +234,155 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             const float birth = static_cast<float>(i) / rate;
             const float rnd = frand(params.seed, emitterIdx, i, 7);
             const float life = std::max(0.001f,
-                std::min(kMaxLife, distScalar(distOf(modLife, 0), static_cast<float>(
-                    distOf(modLife, 0) ? distOf(modLife, 0)->startFrame : 0), rnd, 1.0f)));
+                std::min(kMaxLife, distScalar(distOf(modLife, 0), startFrame(distOf(modLife, 0)),
+                                              rnd, 1.0f)));
             const float age = t - birth - e.delayTime;
             if (age < 0.0f || age >= life) continue;
             const float lifeT = age / life;
 
-            // 尺寸：SIZE 的 m_vSize（vector3，取 x）；再乘寿命缩放曲线
+            // ---------------- 出生位置（发射器局部）与法线 ----------------
+            float sx = trans[0] * scaleV[0];
+            float sy = trans[1] * scaleV[1];
+            float sz = 0.0f;
+            float nx = 0.0f, ny = 1.0f, nz = 0.0f;   // 法线（NORMAL 方向用）
+            if (modShape != nullptr) {
+                if (shapeType == kPssModShapeSphere) {
+                    const float radius = scalarOf(modShape, 2, 0.0f);
+                    const float theta = frand(params.seed, emitterIdx, i, 3) * 2.0f * kPi;
+                    const float phi = (frand(params.seed, emitterIdx, i, 12) - 0.5f) * kPi;
+                    const float r = radius * std::cbrt(frand(params.seed, emitterIdx, i, 13));
+                    nx = std::cos(phi) * std::cos(theta);
+                    ny = std::sin(phi);
+                    nz = std::cos(phi) * std::sin(theta);
+                    sx += r * nx; sy += r * ny; sz += r * nz;
+                } else if (shapeType == kPssModShapeRectangle) {
+                    sx += (frand(params.seed, emitterIdx, i, 4) - 0.5f) * scalarOf(modShape, 0, 0.0f);
+                    sy += (frand(params.seed, emitterIdx, i, 5) - 0.5f) * scalarOf(modShape, 1, 0.0f);
+                } else if (shapeType == kPssModShapeCirque) {
+                    const float theta = frand(params.seed, emitterIdx, i, 3) * 2.0f * kPi;
+                    const float rr = scalarOf(modShape, 1, 0.0f);
+                    nx = std::cos(theta); ny = std::sin(theta); nz = 0.0f;
+                    sx += rr * nx; sy += rr * ny;
+                }
+            }
+
+            // ---------------- 初速度方向（引擎 DIRECTION_TYPE 口径） ----------------
+            int dirType = modVel != nullptr ? intOf(modVel, 0, 0) : 0;
+            if (shapeSimple && dirType == 0) dirType = 2;   // NORMAL → ICON
+            float dirX, dirY, dirZ;
+            if (dirType == 1) {                             // RAN3D：全随机 3D
+                const float theta = frand(params.seed, emitterIdx, i, 11) * 2.0f * kPi;
+                const float phi = (frand(params.seed, emitterIdx, i, 12) - 0.5f) * kPi;
+                dirX = std::cos(phi) * std::cos(theta);
+                dirY = std::sin(phi);
+                dirZ = std::cos(phi) * std::sin(theta);
+            } else if (dirType == 2) {                      // ICON：基向量 +Y + 散射
+                const float scatterDeg = modVel != nullptr
+                    ? distScalar(distOf(modVel, 2), startFrame(distOf(modVel, 2)),
+                                 frand(params.seed, emitterIdx, i, 14), scalarOf(modVel, 2, 0.0f))
+                    : 0.0f;
+                const bool normalOffset = modVel != nullptr && scalarOf(modVel, 3, 0.0f) != 0.0f;
+                dirX = 0.0f; dirY = 1.0f; dirZ = 0.0f;
+                if (normalOffset) {
+                    // 绕轴 k=(nz,0,-nx)/|..| 把 +Y 旋转 scatter 度：v' = v·cosθ + (v×k)·sinθ
+                    const float ax = nz, az = -nx;
+                    const float len = std::sqrt(ax * ax + az * az);
+                    if (len > 1e-6f) {
+                        const float rad = scatterDeg * kPi / 180.0f;
+                        const float c = std::cos(rad), s = std::sin(rad);
+                        const float kx = ax / len, kz = az / len;
+                        dirX = kz * s;
+                        dirY = c;
+                        dirZ = -kx * s;
+                    }
+                } else {
+                    // RollPitchYaw(pitch=±scatter, yaw=±90°, roll=0) 作用于 (0,1,0)
+                    const float yaw = (frand(params.seed, emitterIdx, i, 15) * 2.0f - 1.0f) * (kPi * 0.5f);
+                    const float pitch = (frand(params.seed, emitterIdx, i, 16) < 0.5f ? -1.0f : 1.0f)
+                        * scatterDeg * kPi / 180.0f;
+                    // yaw 绕 Y 不改变 (0,1,0)；pitch 绕 X 把 Y 倾到 Z
+                    dirX = 0.0f;
+                    dirY = std::cos(pitch);
+                    dirZ = std::sin(pitch);
+                    (void)yaw;
+                }
+                const float len = std::sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ);
+                if (len > 1e-6f) { dirX /= len; dirY /= len; dirZ /= len; }
+            } else {                                        // NORMAL：粒子法线
+                const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+                if (len > 1e-6f) { dirX = nx / len; dirY = ny / len; dirZ = nz / len; }
+                else { dirX = 0.0f; dirY = 1.0f; dirZ = 0.0f; }
+            }
+
+            // 速度大小（出生值；若含寿命速度模块则按寿命曲线取值）
+            float speed = modVel != nullptr
+                ? distScalar(distOf(modVel, 1), startFrame(distOf(modVel, 1)), rnd,
+                             scalarOf(modVel, 1, 0.0f))
+                : 0.0f;
+            float vx = dirX * speed, vy = dirY * speed, vz = dirZ * speed;
+            if (modVelLife != nullptr) {                    // 20：速度随寿命
+                const PssKeyFrame* d = distOf(modVelLife, 1);
+                if (d != nullptr) {
+                    speed = distScalar(d, lifeFrame(d, lifeT), rnd, speed);
+                    vx = dirX * speed; vy = dirY * speed; vz = dirZ * speed;
+                }
+            } else if (modVelDirLife != nullptr) {          // 36：速度与方向随寿命（直接给矢量）
+                const PssKeyFrame* d = distOf(modVelDirLife, 0);
+                if (d != nullptr) {
+                    float vv[4];
+                    distSample(d, lifeFrame(d, lifeT), 0.5f, vv, 3);
+                    vx = vv[0]; vy = vv[1]; vz = vv[2];
+                }
+            }
+            // 施加发射器旋转到 出生偏移 与 速度
+            rotByQuat(sx, sy, sz);
+            rotByQuat(vx, vy, vz);
+
+            // 尺寸：SIZE 的 m_vSize(vector3/percent)；再乘寿命缩放曲线
             float size = 20.0f;
             if (modSize != nullptr) {
                 const PssKeyFrame* d = distOf(modSize, 1);
-                size = distScalar(d, static_cast<float>(d ? d->startFrame : 0), rnd, size);
+                size = distScalar(d, startFrame(d), rnd, size);
+                const float percent = scalarOf(modSize, 0, 1.0f);
+                if (percent > 0.0f) size *= percent;
                 if (size <= 0.0f) size = 20.0f;
             }
-            float sizeMul = 1.0f;
-            if (modSizeScale != nullptr) {
-                const PssKeyFrame* d = distOf(modSizeScale, 1);
-                if (d != nullptr) {
-                    const float frame = static_cast<float>(d->startFrame)
-                        + (d->endFrame - d->startFrame) * lifeT;
-                    sizeMul = distScalar(d, frame, 0.5f, 1.0f);
-                }
+            if (modSizeLife != nullptr) {                   // 17：寿命尺寸曲线（直接取值）
+                const PssKeyFrame* d = distOf(modSizeLife, 1);
+                if (d != nullptr) size = distScalar(d, lifeFrame(d, lifeT), 0.5f, size);
             }
-            size *= sizeMul;
+            if (modSizeScale != nullptr) {                  // 18：寿命尺寸缩放（相乘）
+                const PssKeyFrame* d = distOf(modSizeScale, 1);
+                if (d != nullptr) size *= distScalar(d, lifeFrame(d, lifeT), 0.5f, 1.0f);
+            }
 
             // 颜色：初始色 × 寿命颜色
             float rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};
             if (modColor != nullptr) {
-                distSample(distOf(modColor, 0), static_cast<float>(distOf(modColor, 0)
-                    ? distOf(modColor, 0)->startFrame : 0), rnd, rgba, 4);
+                distSample(distOf(modColor, 0), startFrame(distOf(modColor, 0)), rnd, rgba, 4);
             }
             float lifeCol[4] = {1, 1, 1, 1};
             if (modColorLife != nullptr) {
                 const PssKeyFrame* d = distOf(modColorLife, 0);
-                if (d != nullptr) {
-                    const float frame = static_cast<float>(d->startFrame)
-                        + (d->endFrame - d->startFrame) * lifeT;
-                    distSample(d, frame, 0.5f, lifeCol, 4);
-                }
+                if (d != nullptr) distSample(d, lifeFrame(d, lifeT), 0.5f, lifeCol, 4);
             }
             for (int c = 0; c < 4; c++) {
                 rgba[c] = std::max(0.0f, std::min(1.0f, rgba[c] * lifeCol[c]));
             }
 
-            // 速度：速度大小 ± 偏移；方向近似取随机单位向量
-            float speed = 0.0f;
-            if (modVel != nullptr) {
-                const PssKeyFrame* d = distOf(modVel, 1);
-                speed = distScalar(d, static_cast<float>(d ? d->startFrame : 0), rnd,
-                                   scalarOf(modVel, 1, 0.0f));
-            }
-            const float theta = frand(params.seed, emitterIdx, i, 11) * 2.0f * kPi;
-            const float phi = (frand(params.seed, emitterIdx, i, 12) - 0.5f) * kPi;
-            float vx = std::cos(phi) * std::cos(theta) * speed;
-            float vy = std::sin(phi) * speed;
-            float vz = std::cos(phi) * std::sin(theta) * speed;
-            (void)vz;
-
             // 旋转：ROTATION_LIFETIME 曲线值（近似按度）
             float rot = 0.0f;
             if (modRotLife != nullptr) {
                 const PssKeyFrame* d = distOf(modRotLife, 0);
-                if (d != nullptr) {
-                    const float frame = static_cast<float>(d->startFrame)
-                        + (d->endFrame - d->startFrame) * lifeT;
-                    rot = distScalar(d, frame, rnd, 0.0f);
-                }
+                if (d != nullptr) rot = distScalar(d, lifeFrame(d, lifeT), rnd, 0.0f);
             } else if (modRot != nullptr) {
-                rot = distScalar(distOf(modRot, 0), static_cast<float>(distOf(modRot, 0)
-                    ? distOf(modRot, 0)->startFrame : 0), rnd, 0.0f);
+                rot = distScalar(distOf(modRot, 0), startFrame(distOf(modRot, 0)), rnd, 0.0f);
             }
 
-            // 起始位置：发射器偏移 + 形状随机
-            float px = trans[0] * scaleV[0];
-            float py = trans[1] * scaleV[1];
-            if (modShape != nullptr) {
-                if (modShape->type == kPssModShapeSphere) {
-                    const float radius = scalarOf(modShape, 2, 0.0f);
-                    const float r = radius * std::cbrt(frand(params.seed, emitterIdx, i, 3));
-                    px += r * std::cos(phi) * std::cos(theta);
-                    py += r * std::sin(phi);
-                } else if (modShape->type == kPssModShapeRectangle) {
-                    px += (frand(params.seed, emitterIdx, i, 4) - 0.5f) * scalarOf(modShape, 0, 0.0f);
-                    py += (frand(params.seed, emitterIdx, i, 5) - 0.5f) * scalarOf(modShape, 1, 0.0f);
-                } else if (modShape->type == kPssModShapeCirque) {
-                    const float rr = scalarOf(modShape, 1, 0.0f);
-                    px += rr * std::cos(theta);
-                    py += rr * std::sin(theta);
-                }
-            }
-            // 发射器旋转（绕 Z）
-            const float rx = px * cosY - py * sinY;
-            const float ry = px * sinY + py * cosY;
             // 位置 = 起点 + 速度 × 存活时间
             SfxParticle p;
-            p.x = rx + vx * age;
-            p.y = ry + vy * age;
+            p.x = sx + vx * age;
+            p.y = sy + vy * age;
             p.size = size;
             p.rotationDeg = rot;
             for (int c = 0; c < 4; c++) p.rgba[c] = rgba[c];
