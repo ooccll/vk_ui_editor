@@ -221,6 +221,50 @@ def open_dir_menu(exe, choose):
     assert "asset-open-dir:" + ui.INITIAL_SPRITE_UUID in result["controls"], sorted(result["controls"])
 
 
+def source_sprite_map(exe):
+    """图集帧定位到未打包切图：帧名 <根名>_<相对目录>_<图集名>_<文件名>，
+    对应切图在 <工程根>/<根名>/<相对目录>/<图集名>/ 下（图集经 junction 挂在 assets 里）。
+    单独用一个干净的工程目录：本套件前面的场景会在共享工程里堆很多资源，影响资源扫描结果。"""
+    saved = (ui.OUT, ui.PROJECT, ui.PREFABS)
+    ui.OUT = saved[0] / "isolated"
+    ui.PROJECT = ui.OUT / "project"
+    ui.PREFABS = ui.PROJECT / "assets" / "Prefab"
+    ui.PREFABS.mkdir(parents=True, exist_ok=True)
+    (ui.PROJECT / "settings").mkdir(parents=True, exist_ok=True)
+    (ui.PROJECT / "settings" / "project.json").write_text("{}", encoding="utf-8")
+    try:
+        frame_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, "picker-source-sprite"))
+        atlas = ui.PROJECT / "assets" / "Probe" / "ProbeAtlas.png.meta"
+        atlas.parent.mkdir(parents=True, exist_ok=True)
+        atlas.write_text(json.dumps({
+            "uuid": str(uuid.uuid5(uuid.NAMESPACE_URL, "picker-source-atlas")), "importer": "texture",
+            "subMetas": {"Probe_ProbeAtlas_Digit_A.png": {"uuid": frame_uuid, "width": 16, "height": 16,
+                "trimX": 0, "trimY": 0, "rotated": False, "sprite": "Digit_A"}}}, ensure_ascii=False),
+            encoding="utf-8")
+        sprite = ui.PROJECT / "Probe" / "ProbeAtlas" / "Digit_A.png"
+        sprite.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGBA", (16, 16), (10, 200, 90, 255)).save(sprite)
+
+        data = ui.fixture()
+        data[12]["_spriteFrame"] = {"__uuid__": frame_uuid}
+        open_picker = [{"frame": 2, "op": "scroll", "y": 9000}] + ui.click(4, "12:/_spriteFrame")
+        result, before, after = ui.run(exe, "picker_source_sprite", open_picker, frames=126, data=data)
+        # 不套 unchanged()：这里故意把当前引用换成图集帧。
+        assert before == after and not result["dirty"]
+        assert "asset-choice:" + frame_uuid in result["controls"], sorted(result["controls"])
+        reveal = result["picker"]["revealCurrent"]
+        assert reveal == str(sprite), (reveal, str(sprite))
+        assert "/" not in reveal, reveal
+
+        # 切图被改名/删除时退回打开它所在的目录，而不是图集文件。
+        sprite.unlink()
+        result, before, after = ui.run(exe, "picker_source_sprite_gone", open_picker, frames=126, data=data)
+        assert before == after and not result["dirty"]
+        assert result["picker"]["revealCurrent"] == str(sprite.parent), result["picker"]["revealCurrent"]
+    finally:
+        ui.OUT, ui.PROJECT, ui.PREFABS = saved
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
@@ -426,6 +470,7 @@ def main():
     assert outside is None, outside
     copy_names(args.exe, open_picker, choose, unknown_data)
     open_dir_menu(args.exe, choose)
+    source_sprite_map(args.exe)
     print("All reference picker scenarios passed:", ui.OUT)
 
 

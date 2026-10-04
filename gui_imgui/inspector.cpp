@@ -349,10 +349,14 @@ std::string nativePath(const std::string& file) {
     path.make_preferred();
     return path.u8string();
 }
-// 在资源管理器里打开 file 所在目录并选中该文件；文件已不存在时退而打开其父目录。
+// 打开目录并选中其中的文件；传入目录时直接打开该目录；两者都不存在时打开其父目录。
 void revealInExplorer(const std::string& file) {
     const fs::path path = u8path(nativePath(file));
     std::error_code ec;
+    if (fs::is_directory(path, ec)) {
+        ShellExecuteW(nullptr, L"open", path.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
     if (fs::exists(path, ec)) {
         const std::wstring parameters = L"/select,\"" + path.wstring() + L"\"";
         ShellExecuteW(nullptr, L"open", L"explorer.exe", parameters.c_str(), nullptr, SW_SHOWNORMAL);
@@ -360,6 +364,36 @@ void revealInExplorer(const std::string& file) {
     }
     const std::wstring parent = path.parent_path().wstring();
     if (!parent.empty()) ShellExecuteW(nullptr, L"open", parent.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+// 图集帧的落盘位置：图集帧名形如 <根名>_<相对目录>_<图集名>_<切图文件名>，下划线在目录名和
+// 文件名里原样保留（如 Match_3、Btn_Cancel），所以只能按已知的图集来源路径拼出前缀、再取余下部分，
+// 不能反向下划线。未打包的切图放在与工程同级的 <根名> 目录下（图集根在工程外，经 junction 挂进 assets）。
+// 解析不出、或切图已被改名/删除时退回图集文件本身。
+std::string sourceSpriteFile(const std::string& projectRoot, const AssetChoice& choice) {
+    const size_t frame = choice.name.find('/');
+    if (frame == std::string::npos || projectRoot.empty()) return choice.path;
+    std::string source = choice.source;
+    while (source.rfind("..\\", 0) == 0) source.erase(0, 3);
+    const size_t first = source.find('\\');
+    if (first == std::string::npos) return choice.path;
+    const std::string root = source.substr(0, first), rest = source.substr(first + 1);
+    const size_t last = rest.find_last_of('\\');
+    const std::string dir = last == std::string::npos ? std::string() : rest.substr(0, last);
+    const std::string stem = u8path(last == std::string::npos ? rest : rest.substr(last + 1)).stem().u8string();
+    std::string prefix = root + "_";
+    for (char ch : dir) prefix += ch == '\\' ? '_' : ch;
+    if (!dir.empty()) prefix += "_";
+    prefix += stem + "_";
+    const std::string key = choice.name.substr(frame + 1);
+    if (key.rfind(prefix, 0) != 0) return choice.path;
+    fs::path folder = u8path(projectRoot) / u8path(root);
+    if (!dir.empty()) folder /= u8path(dir);
+    folder /= u8path(stem);
+    std::error_code ec;
+    const fs::path file = folder / u8path(key.substr(prefix.size()));
+    if (fs::exists(file, ec)) return file.u8string();
+    if (fs::exists(folder, ec)) return folder.u8string();
+    return choice.path;
 }
 } // namespace
 
@@ -1495,11 +1529,17 @@ void Inspector::pickerLabels() {
             if (c.uuid == currentUuid) {
                 picker_.currentLabel = displayPath(c.name);
                 std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
-                if (sprite && c.type == "cc.SpriteFrame") { currentCopyName = spriteFileName(c.name); currentPath = c.path; }
+                if (sprite && c.type == "cc.SpriteFrame") {
+                    currentCopyName = spriteFileName(c.name);
+                    currentPath = sourceSpriteFile(catalogProject_, c);
+                }
                 if (!sprite) break;
             }
             if (sprite && c.type == "cc.SpriteFrame") {
-                if (c.uuid == pendingUuid) { pendingCopyName = spriteFileName(c.name); pendingPath = c.path; }
+                if (c.uuid == pendingUuid) {
+                    pendingCopyName = spriteFileName(c.name);
+                    pendingPath = sourceSpriteFile(catalogProject_, c);
+                }
             }
         }
     }
@@ -2373,7 +2413,7 @@ void Inspector::spritePicker() {
                         ImGui::PopItemFlag();
                         record("asset-choice:" + c.uuid);
                         if (ImGui::BeginPopupContextItem("##asset-context")) {
-                            if (ImGui::MenuItem("打开切图所在目录")) revealInExplorer(c.path);
+                            if (ImGui::MenuItem("打开切图所在目录")) revealInExplorer(sourceSpriteFile(catalogProject_, c));
                             record("asset-open-dir:" + c.uuid);
                             ImGui::EndPopup();
                         }
