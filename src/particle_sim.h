@@ -41,6 +41,8 @@ enum PssModuleType : uint32_t {
     kPssModSubUVLifetime = 27,
     kPssModUVAni = 28,
     kPssModPickLauncherPos = 29,
+    kPssModParticleTrack = 30,
+    kPssModLauncherTrack = 31,
     // 受力类（Update 模块，需要按帧积分）
     kPssModForceField = 23,
     kPssModForceAggregate = 24,

@@ -133,6 +133,8 @@ bool isUnsupportedModule(uint32_t type) {
         case kPssModSubUVLifetime:
         case kPssModUVAni:
         case kPssModPickLauncherPos:
+        case kPssModParticleTrack:
+        case kPssModLauncherTrack:
             return false;
         default:
             return true;   // 力场/轨道/虚拟挡板/点光源/条件等，近似预览不还原
@@ -211,6 +213,8 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
         const PssModule* modSubUVLife = e.module(kPssModSubUVLifetime);
         const PssModule* modUVAni = e.module(kPssModUVAni);
         const PssModule* modPick = e.module(kPssModPickLauncherPos);
+        const PssModule* modParticleTrack = e.module(kPssModParticleTrack);
+        const PssModule* modLauncherTrack = e.module(kPssModLauncherTrack);
         // 受力类模块（Update，每帧改速度/位置）——存在时改用按帧积分
         const PssModule* modForce = e.module(kPssModForceField);
         const PssModule* modAggregate = e.module(kPssModForceAggregate);
@@ -776,6 +780,30 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                     }
                 }
             }
+            // TRACK / LAUNCHER_TRACK：PSS 内含的静态 TRS 先应用；外部轨迹动画由资源系统负责，
+            // 当前 2D 预览无法读取时仍保留静态偏移，避免整层消失。
+            auto applyTrack = [&](const PssModule* module) {
+                if (module == nullptr || module->params.empty() || pss.tracks.empty()) return;
+                const int trackIndex = intOf(module, 0, -1);
+                if (trackIndex < 0 || trackIndex >= static_cast<int>(pss.tracks.size())) return;
+                const PssTrack& track = pss.tracks[static_cast<size_t>(trackIndex)];
+                posX *= track.scale[0];
+                posY *= track.scale[1];
+                posZ *= track.scale[2];
+                const float qx = track.rotation[0], qy = track.rotation[1];
+                const float qz = track.rotation[2], qw = track.rotation[3];
+                const float tx = 2.0f * (qy * posZ - qz * posY);
+                const float ty = 2.0f * (qz * posX - qx * posZ);
+                const float tz = 2.0f * (qx * posY - qy * posX);
+                posX += qw * tx + (qy * tz - qz * ty);
+                posY += qw * ty + (qz * tx - qx * tz);
+                posZ += qw * tz + (qx * ty - qy * tx);
+                posX += track.translation[0];
+                posY += track.translation[1];
+                posZ += track.translation[2];
+            };
+            applyTrack(modLauncherTrack);
+            applyTrack(modParticleTrack);
             // 特效整体随宿主节点旋转：绕发射器原点旋转最终位置
             if (params.nodeRotationDeg != 0.0f) {
                 const float nr = params.nodeRotationDeg * kPi / 180.0f;

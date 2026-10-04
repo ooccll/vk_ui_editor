@@ -188,6 +188,32 @@ bool readGeneral(Reader& r, uint32_t offset, PssFile& out) {
     return !r.bad;
 }
 
+bool readTrack(const Reader& file, uint32_t offset, uint32_t length, PssFile& out) {
+    // KG3D_PARSYS_TRACK_BLOCK：固定路径 128 字节、元素数、静态 TRS、interval、timeScale。
+    constexpr uint32_t kTrackBlockSize = 220;
+    if (length < kTrackBlockSize || static_cast<size_t>(offset) + kTrackBlockSize > file.n) {
+        out.warnings.push_back("轨迹块长度异常，已跳过");
+        return false;
+    }
+    const uint8_t* base = file.p + offset;
+    PssTrack track;
+    track.path = trimFixed(reinterpret_cast<const char*>(base), 128);
+    Reader r = file;
+    r.pos = offset + 128;
+    r.u32(); // dwElementNum；外部轨迹文件的子元素不在 PSS 中展开
+    for (int i = 0; i < 3; i++) track.translation[i] = r.f32();
+    r.skip(3 * 4); // scaling center
+    r.skip(4 * 4); // scaling rotation
+    for (int i = 0; i < 3; i++) track.scale[i] = r.f32();
+    r.skip(3 * 4); // rotation center
+    for (int i = 0; i < 4; i++) track.rotation[i] = r.f32();
+    r.skip(4); // interval
+    track.timeScale = r.f32();
+    if (r.bad) return false;
+    out.tracks.push_back(std::move(track));
+    return true;
+}
+
 // 在一段内存里扫描字符串：返回所有「看起来像资源路径」的候选（GBK→UTF-8）。
 bool isImagePath(const std::string& s) {
     auto ends = [&](const char* ext) {
@@ -488,7 +514,10 @@ bool loadPssFile(const std::string& path, PssFile& out, std::string& err) {
             case 2:
                 if (!readLauncher(file, e.offset, e.length, out, err)) return false;
                 break;
-            case 3: out.hasTrack = true; break;
+            case 3:
+                out.hasTrack = true;
+                readTrack(file, e.offset, e.length, out);
+                break;
             case 4: out.hasCameraShake = true; break;
             case 5: out.hasMesh = true; break;
             case 6: out.hasParticleKindExt = true; break;

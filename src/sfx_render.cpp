@@ -133,7 +133,13 @@ void applyMaterialShading(Image& img, double sat, double bright, double gray, do
 void appendWarnings(const PssFile& pss, SfxAssets& a) {
     a.warnings.insert(a.warnings.end(), pss.warnings.begin(), pss.warnings.end());
     if (pss.hasMesh) a.warnings.push_back("特效含网格(MESH)模块，无法近似还原");
-    if (pss.hasTrack) a.warnings.push_back("特效含轨迹(TRACK)模块，无法近似还原");
+    if (pss.hasTrack) {
+        if (pss.tracks.empty()) {
+            a.warnings.push_back("特效含轨迹(TRACK)模块，但轨迹块无法解析");
+        } else {
+            a.warnings.push_back("特效含轨迹(TRACK)模块，已应用 PSS 静态变换；外部轨迹动画未还原");
+        }
+    }
     if (pss.hasCameraShake) a.warnings.push_back("特效含相机震动，已忽略");
     // mesh 粒子：几何形态无法还原，按公告板近似（尺寸已尽量取真实网格尺寸）
     const char* kMeshShapeNames[] = {"PANEL", "PANEL_XY", "BOX", "PYRAMID", "CIRQUE", "HEMISPHERE",

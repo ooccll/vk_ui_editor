@@ -117,6 +117,14 @@ struct PssMaterial {
     int renderStateFlags = 0;
 };
 
+struct PssTrack {
+    std::string path;
+    float translation[3] = {0.0f, 0.0f, 0.0f};
+    float scale[3] = {1.0f, 1.0f, 1.0f};
+    float rotation[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    float timeScale = 1.0f;
+};
+
 struct PssFile {
     uint32_t version = 0;
     bool ok = false;
@@ -130,6 +138,7 @@ struct PssFile {
     bool hasCameraShake = false;
     bool hasMesh = false;
     bool hasParticleKindExt = false;
+    std::vector<PssTrack> tracks;
 
     std::vector<PssMaterial> materials;
     std::vector<PssEmitter> emitters;
