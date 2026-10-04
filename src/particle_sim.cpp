@@ -272,26 +272,6 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                 ? static_cast<float>(d->startFrame) + (d->endFrame - d->startFrame) * lifeT
                 : 0.0f;
         };
-        float trans[4] = {0, 0, 0, 0};
-        if (modTrans != nullptr) distSample(distOf(modTrans, 0), startFrame(distOf(modTrans, 0)),
-                                            0.5f, trans, 3);
-        float scaleV[4] = {1, 1, 1, 1};
-        if (modScale != nullptr) distSample(distOf(modScale, 0), startFrame(distOf(modScale, 0)),
-                                            0.5f, scaleV, 3);
-        // 发射器旋转（四元数，默认单位）
-        float quat[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-        if (modRotL != nullptr) distSample(distOf(modRotL, 0), startFrame(distOf(modRotL, 0)), 0.5f,
-                                           quat, 4);
-        // v' = q v q*（与引擎把发射器旋转变换到粒子的口径一致）
-        auto rotByQuat = [&](float& x, float& y, float& z) {
-            const float qx = quat[0], qy = quat[1], qz = quat[2], qw = quat[3];
-            const float tx = 2.0f * (qy * z - qz * y);
-            const float ty = 2.0f * (qz * x - qx * z);
-            const float tz = 2.0f * (qx * y - qy * x);
-            x += qw * tx + (qy * tz - qz * ty);
-            y += qw * ty + (qz * tx - qx * tz);
-            z += qw * tz + (qx * ty - qy * tx);
-        };
         const int shapeType = modShape != nullptr ? static_cast<int>(modShape->type) : 0;
         // mesh 发射器：SIZE 是「网格缩放」而非像素尺寸。
         // 引擎 KG3D_ParticleMeshLauncher 把源坐标 ×100（.cpp:324），mesh 空间 1 单位 = 100 引擎单位；
@@ -327,12 +307,29 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
         for (int i = 0; i < cap; i++) {
             const float birth = births[static_cast<size_t>(i)];
             const float rnd = frand(params.seed, emitterIdx, i, 7);
+            const float spawnFrame = birth;
             const float life = std::max(0.001f,
-                std::min(kMaxLife, distScalar(distOf(modLife, 0), startFrame(distOf(modLife, 0)),
+                std::min(kMaxLife, distScalar(distOf(modLife, 0), spawnFrame,
                                               rnd, 1.0f)));
             const float age = t - birth - e.delayTime;
             if (age < 0.0f || age >= life) continue;
             const float lifeT = age / life;
+
+            float trans[4] = {0, 0, 0, 0};
+            if (modTrans != nullptr) distSample(distOf(modTrans, 0), spawnFrame, rnd, trans, 3);
+            float scaleV[4] = {1, 1, 1, 1};
+            if (modScale != nullptr) distSample(distOf(modScale, 0), spawnFrame, rnd, scaleV, 3);
+            float quat[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            if (modRotL != nullptr) distSample(distOf(modRotL, 0), spawnFrame, rnd, quat, 4);
+            auto rotByQuat = [&](float& x, float& y, float& z) {
+                const float qx = quat[0], qy = quat[1], qz = quat[2], qw = quat[3];
+                const float tx = 2.0f * (qy * z - qz * y);
+                const float ty = 2.0f * (qz * x - qx * z);
+                const float tz = 2.0f * (qx * y - qy * x);
+                x += qw * tx + (qy * tz - qz * ty);
+                y += qw * ty + (qz * tx - qx * tz);
+                z += qw * tz + (qx * ty - qy * tx);
+            };
 
             // ---------------- 出生位置（发射器局部偏移）与法线 ----------------
             // 注意：发射器变换是标准 TRS —— world = T + R·S·local。
@@ -343,7 +340,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             float nx = 0.0f, ny = 1.0f, nz = 0.0f;   // 法线（NORMAL 方向用）
             if (modShape != nullptr) {
                 if (shapeType == kPssModShapeSphere) {
-                    const float radius = distScalar(distOf(modShape, 2), startFrame(distOf(modShape, 2)),
+                    const float radius = distScalar(distOf(modShape, 2), spawnFrame,
                                                     frand(params.seed, emitterIdx, i, 22), 0.0f);
                     const float theta = frand(params.seed, emitterIdx, i, 3) * 2.0f * kPi;
                     const float phi = (frand(params.seed, emitterIdx, i, 12) - 0.5f) * kPi;
@@ -353,15 +350,15 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                     nz = std::cos(phi) * std::sin(theta);
                     sx += r * nx; sy += r * ny; sz += r * nz;
                 } else if (shapeType == kPssModShapeRectangle) {
-                    const float width = distScalar(distOf(modShape, 0), startFrame(distOf(modShape, 0)),
+                    const float width = distScalar(distOf(modShape, 0), spawnFrame,
                                                    frand(params.seed, emitterIdx, i, 23), 0.0f);
-                    const float height = distScalar(distOf(modShape, 1), startFrame(distOf(modShape, 1)),
+                    const float height = distScalar(distOf(modShape, 1), spawnFrame,
                                                     frand(params.seed, emitterIdx, i, 24), 0.0f);
                     sx += (frand(params.seed, emitterIdx, i, 4) - 0.5f) * width;
                     sy += (frand(params.seed, emitterIdx, i, 5) - 0.5f) * height;
                 } else if (shapeType == kPssModShapeCirque) {
                     const float theta = frand(params.seed, emitterIdx, i, 3) * 2.0f * kPi;
-                    const float rr = distScalar(distOf(modShape, 1), startFrame(distOf(modShape, 1)),
+                    const float rr = distScalar(distOf(modShape, 1), spawnFrame,
                                                 frand(params.seed, emitterIdx, i, 25), 0.0f);
                     nx = std::cos(theta); ny = std::sin(theta); nz = 0.0f;
                     sx += rr * nx; sy += rr * ny;
@@ -372,7 +369,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                     const int posType = intOf(modShape, 0, 0);
                     const bool sector = scalarOf(modShape, 1, 0.0f) != 0.0f;
                     const float angleDeg = scalarOf(modShape, 2, 0.0f);
-                    float radius = distScalar(distOf(modShape, 3), startFrame(distOf(modShape, 3)),
+                    float radius = distScalar(distOf(modShape, 3), spawnFrame,
                                               rnd, scalarOf(modShape, 3, 0.0f));
                     if (posType == 0) radius *= frand(params.seed, emitterIdx, i, 17);   // POS_IN
                     float a;
@@ -388,10 +385,10 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                     // 参数：initialType(0=顺序/1=随机)、slicesRadius、slicesAngle、slicesAmount、
                     //       tailEndRadius、tailEndHeight（KG3D_ParticleModule.cpp:778-802）
                     const int initialType = intOf(modShape, 0, 0);
-                    const float sliceRadius = distScalar(distOf(modShape, 1), startFrame(distOf(modShape, 1)), rnd, 0.0f);
-                    const float sliceAngle = distScalar(distOf(modShape, 2), startFrame(distOf(modShape, 2)), rnd, 0.0f);
-                    const int sliceAmount = std::max(1, static_cast<int>(distScalar(distOf(modShape, 3), startFrame(distOf(modShape, 3)), rnd, 1.0f)));
-                    const float tailRadius = distScalar(distOf(modShape, 4), startFrame(distOf(modShape, 4)), rnd, 0.0f);
+                    const float sliceRadius = distScalar(distOf(modShape, 1), spawnFrame, rnd, 0.0f);
+                    const float sliceAngle = distScalar(distOf(modShape, 2), spawnFrame, rnd, 0.0f);
+                    const int sliceAmount = std::max(1, static_cast<int>(distScalar(distOf(modShape, 3), spawnFrame, rnd, 1.0f)));
+                    const float tailRadius = distScalar(distOf(modShape, 4), spawnFrame, rnd, 0.0f);
                     int idx = initialType == 0 ? (i % sliceAmount)
                                                : static_cast<int>(frand(params.seed, emitterIdx, i, 19) * sliceAmount);
                     float radius = sliceRadius;
@@ -405,7 +402,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                     nx = std::cos(a); ny = std::sin(a); nz = 0.0f;
                     sx += nx * radius; sy += ny * radius;
                     const float tailHeight = distScalar(distOf(modShape, 5),
-                                                        startFrame(distOf(modShape, 5)),
+                                                        spawnFrame,
                                                         frand(params.seed, emitterIdx, i, 26), 0.0f);
                     sy += (frand(params.seed, emitterIdx, i, 27) - 0.5f) * tailHeight;
                 }
@@ -423,7 +420,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                 dirZ = std::cos(phi) * std::sin(theta);
             } else if (dirType == 2) {                      // ICON：基向量 +Y + 散射
                 const float scatterDeg = modVel != nullptr
-                    ? distScalar(distOf(modVel, 2), startFrame(distOf(modVel, 2)),
+                    ? distScalar(distOf(modVel, 2), spawnFrame,
                                  frand(params.seed, emitterIdx, i, 14), scalarOf(modVel, 2, 0.0f))
                     : 0.0f;
                 const bool normalOffset = modVel != nullptr && scalarOf(modVel, 3, 0.0f) != 0.0f;
@@ -461,21 +458,22 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
 
             // 速度大小（出生值；若含寿命速度模块则按寿命曲线取值）
             float speed = modVel != nullptr
-                ? distScalar(distOf(modVel, 1), startFrame(distOf(modVel, 1)), rnd,
+                ? distScalar(distOf(modVel, 1), spawnFrame, rnd,
                              scalarOf(modVel, 1, 0.0f))
                 : 0.0f;
             float vx = dirX * speed, vy = dirY * speed, vz = dirZ * speed;
             if (modVelLife != nullptr) {                    // 20：速度随寿命
                 const PssKeyFrame* d = distOf(modVelLife, 1);
                 if (d != nullptr) {
-                    speed = distScalar(d, lifeFrame(d, lifeT), rnd, speed);
+                    // 受力积分从粒子出生速度开始；无受力时可直接取当前速度。
+                    speed = distScalar(d, hasForces ? lifeFrame(d, 0.0f) : lifeFrame(d, lifeT), rnd, speed);
                     vx = dirX * speed; vy = dirY * speed; vz = dirZ * speed;
                 }
             } else if (modVelDirLife != nullptr) {          // 36：速度与方向随寿命（直接给矢量）
                 const PssKeyFrame* d = distOf(modVelDirLife, 0);
                 if (d != nullptr) {
                     float vv[4];
-                    distSample(d, lifeFrame(d, lifeT), 0.5f, vv, 3);
+                    distSample(d, hasForces ? lifeFrame(d, 0.0f) : lifeFrame(d, lifeT), 0.5f, vv, 3);
                     vx = vv[0]; vy = vv[1]; vz = vv[2];
                 }
             }
@@ -493,7 +491,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             if (modSize != nullptr) {
                 const PssKeyFrame* d = distOf(modSize, 1);
                 float sv[3] = {20.0f, 20.0f, 0.0f};
-                distSample(d, startFrame(d), rnd, sv, 3);
+                distSample(d, spawnFrame, rnd, sv, 3);
                 sizeW = sv[0];
                 sizeHt = sv[1];
                 const float percent = scalarOf(modSize, 0, 0.0f);
@@ -530,7 +528,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             // 颜色：初始色 × 寿命颜色
             float rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};
             if (modColor != nullptr) {
-                distSample(distOf(modColor, 0), startFrame(distOf(modColor, 0)), rnd, rgba, 4);
+                distSample(distOf(modColor, 0), spawnFrame, rnd, rgba, 4);
             }
             float lifeCol[4] = {1, 1, 1, 1};
             if (modColorLife != nullptr) {
@@ -547,7 +545,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                 const PssKeyFrame* d = distOf(modRotLife, 0);
                 if (d != nullptr) rot = distScalar(d, lifeFrame(d, lifeT), rnd, 0.0f);
             } else if (modRot != nullptr) {
-                rot = distScalar(distOf(modRot, 0), startFrame(distOf(modRot, 0)), rnd, 0.0f);
+                rot = distScalar(distOf(modRot, 0), spawnFrame, rnd, 0.0f);
             }
 
             // 面片朝向（引擎 PARSYS_PARTICLE_FACETYPE，KG3D_ParticleLauncher.cpp:1201-1332）：
@@ -572,27 +570,38 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                 // 受力类模块是 Update 型：按 1/30 秒步长从出生积分到当前时刻。
                 // 公式见引擎 KG3D_ParticleModule.cpp 各 Force* 模块的 Update。
                 const float dt = 1.0f / 30.0f;
-                const int steps = std::min(300, static_cast<int>(age / dt));
+                const int steps = std::min(300, static_cast<int>(std::ceil(age / dt)));
                 for (int s = 1; s <= steps; s++) {
-                    const float lt = std::min(1.0f, (s * dt) / life);
+                    const float elapsed = std::min(age, s * dt);
+                    const float stepDt = std::min(dt, elapsed - (s - 1) * dt);
+                    if (stepDt <= 0.0f) continue;
+                    const float lt = std::min(1.0f, elapsed / life);
+                    const float prevLt = std::min(1.0f, std::max(0.0f, (elapsed - stepDt) / life));
                     // 23 力场：速度 += (强度 + 每轴随机扰动) × dt
                     if (modForce != nullptr) {
                         float st[3] = {0.0f, 0.0f, 0.0f};
+                        float prev[3] = {0.0f, 0.0f, 0.0f};
                         const PssKeyFrame* sd = distOf(modForce, 0);
                         if (sd != nullptr) distSample(sd, lifeFrame(sd, lt), rnd, st, 3);
+                        if (sd != nullptr) distSample(sd, lifeFrame(sd, prevLt), rnd, prev, 3);
                         const PssKeyFrame* dd = distOf(modForce, 1);
                         const float df = dd != nullptr
                             ? distScalar(dd, lifeFrame(dd, lt), 0.5f, 0.0f) : 0.0f;
                         for (int c = 0; c < 3; c++) {
-                            st[c] += (frand(params.seed, emitterIdx, i, 40 + c) * 2.0f - 1.0f) * df;
+                            st[c] = (st[c] + prev[c]) * 0.5f
+                                + (frand(params.seed, emitterIdx, i, 40 + c + s * 3) * 2.0f - 1.0f) * df;
                         }
-                        vx += st[0] * dt; vy += st[1] * dt; vz += st[2] * dt;
+                        vx += st[0] * stepDt; vy += st[1] * stepDt; vz += st[2] * stepDt;
                     }
                     // 43 力场新：强度 + normalize(扰动)×range×5×cos(2π·freq/100·t)
                     if (modForceNew != nullptr) {
                         float st[3] = {0.0f, 0.0f, 0.0f};
                         const PssKeyFrame* sd = distOf(modForceNew, 0);
-                        if (sd != nullptr) distSample(sd, lifeFrame(sd, lt), rnd, st, 3);
+                        float prev[3] = {0.0f, 0.0f, 0.0f};
+                        if (sd != nullptr) {
+                            distSample(sd, lifeFrame(sd, lt), rnd, st, 3);
+                            distSample(sd, lifeFrame(sd, prevLt), rnd, prev, 3);
+                        }
                         float d[3];
                         for (int c = 0; c < 3; c++) {
                             const PssKeyFrame* dd = distOf(modForceNew, static_cast<size_t>(1 + c));
@@ -607,10 +616,12 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                         const PssKeyFrame* rd = distOf(modForceNew, 5);
                         const float range = rd != nullptr ? distScalar(rd, lifeFrame(rd, lt), 0.5f, 0.0f) : 0.0f;
                         const float accel = range * 5.0f
-                            * std::cos(2.0f * kPi * freq / 100.0f * (s * dt));
-                        vx += (st[0] + d[0] * accel) * dt;
-                        vy += (st[1] + d[1] * accel) * dt;
-                        vz += (st[2] + d[2] * accel) * dt;
+                            * std::cos(2.0f * kPi * freq / 100.0f * elapsed);
+                        const float prevAccel = range * 5.0f
+                            * std::cos(2.0f * kPi * freq / 100.0f * std::max(0.0f, elapsed - stepDt));
+                        vx += ((st[0] + prev[0]) * 0.5f + d[0] * (accel + prevAccel) * 0.5f) * stepDt;
+                        vy += ((st[1] + prev[1]) * 0.5f + d[1] * (accel + prevAccel) * 0.5f) * stepDt;
+                        vz += ((st[2] + prev[2]) * 0.5f + d[2] * (accel + prevAccel) * 0.5f) * stepDt;
                     }
                     // 24 聚合：朝 (x,z) 目标点、强度取 y（仅 XZ 平面）
                     if (modAggregate != nullptr) {
@@ -621,8 +632,8 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                         float dx2 = st[0] - posX, dy2 = st[1] - posY, dz2 = st[2] - posZ;
                         const float dl = std::sqrt(dx2 * dx2 + dy2 * dy2 + dz2 * dz2);
                         if (dl > 1e-6f) { dx2 /= dl; dy2 /= dl; dz2 /= dl; }
-                        vx += dx2 * mag * dt;
-                        vz += dz2 * mag * dt;
+                        vx += dx2 * mag * stepDt;
+                        vz += dz2 * mag * stepDt;
                     }
                     // 25 龙卷风：绕轴旋转 + 向轴吸引（引擎内部固定 dt=0.032×20=0.64）
                     if (modWhirl != nullptr) {
@@ -675,7 +686,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                         float dg[3] = {0.0f, 0.0f, 0.0f};
                         const PssKeyFrame* dd = distOf(modDrag, 0);
                         if (dd != nullptr) distSample(dd, lifeFrame(dd, lt), rnd, dg, 3);
-                        const float rd = 0.5f * (dt * 33.0f);
+                        const float rd = 0.5f * (stepDt * 33.0f);
                         float* vel[3] = {&vx, &vy, &vz};
                         for (int c = 0; c < 3; c++) {
                             const float dr = dg[c] * rd;
@@ -696,7 +707,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                             *vel[c] *= k > 0.0f ? k : 0.0f;
                         }
                     }
-                    posX += vx * dt; posY += vy * dt; posZ += vz * dt;
+                    posX += vx * stepDt; posY += vy * stepDt; posZ += vz * stepDt;
                 }
             } else {
                 posX += vx * age;
