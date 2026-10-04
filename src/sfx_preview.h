@@ -40,7 +40,7 @@ struct SfxFrameResult {
     nlohmann::json timings = nlohmann::json::object();
 };
 
-// Lazy, asynchronous process boundary. DLLs and particle resources are only opened by the worker.
+// Asynchronous process boundary. The GUI session prewarms and retains the worker until exit.
 class SfxPreview {
 public:
     explicit SfxPreview(int timeoutMs = 15000);

@@ -269,7 +269,10 @@ struct SfxPreview::Impl {
             output.elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                if (!restarting && output.error.empty() && request.operation != "cancel") engineReady = true;
+                if (!restarting && request.operation != "cancel") {
+                    if (output.error.empty() || output.error == "特效请求已取消") engineReady = true;
+                    else engineReady = false;
+                }
                 auto finishedIdentity = sfxRequestJson(request);
                 auto currentIdentity = sfxRequestJson(next);
                 finishedIdentity.erase("time"); currentIdentity.erase("time");
@@ -392,10 +395,9 @@ uint64_t SfxPreview::launches() const { return impl_->launches.load(); }
 
 bool renderClientSfxFrame(const SfxFrameRequest& request, Image& image,
                          std::vector<std::string>& warnings, std::string& error) {
-    // Reuse the worker across an exported sequence. A new resource/transform gets a fresh process.
+    // Reuse the engine across resources, transforms and sizes in an exported sequence.
     static thread_local std::unique_ptr<SfxPreview> service;
     static thread_local std::string identity;
-    auto json = sfxRequestJson(request); json.erase("time");
     const auto key = request.clientRoot;
     if (!service || key != identity) { service = std::make_unique<SfxPreview>(); identity = key; }
     service->request(request);
