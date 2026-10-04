@@ -262,9 +262,11 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             if (age < 0.0f || age >= life) continue;
             const float lifeT = age / life;
 
-            // ---------------- 出生位置（发射器局部）与法线 ----------------
-            float sx = trans[0] * scaleV[0];
-            float sy = trans[1] * scaleV[1];
+            // ---------------- 出生位置（发射器局部偏移）与法线 ----------------
+            // 注意：发射器变换是标准 TRS —— world = T + R·S·local。
+            // 平移模块 (5) 只作为 T 参与，**不**再随旋转/缩放变换；形状偏移才是 local。
+            float sx = 0.0f;
+            float sy = 0.0f;
             float sz = 0.0f;
             float nx = 0.0f, ny = 1.0f, nz = 0.0f;   // 法线（NORMAL 方向用）
             if (modShape != nullptr) {
@@ -356,7 +358,10 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                     vx = vv[0]; vy = vv[1]; vz = vv[2];
                 }
             }
-            // 施加发射器旋转到 出生偏移 与 速度
+            // 施加发射器变换：local 先缩放(S)再旋转(R)，最后加平移(T)
+            sx *= scaleV[0];
+            sy *= scaleV[1];
+            sz *= scaleV[2];
             rotByQuat(sx, sy, sz);
             rotByQuat(vx, vy, vz);
 
@@ -429,10 +434,10 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                 rot += 2.0f * std::atan2(quat[2], quat[3]) * 180.0f / kPi;
             }
 
-            // 位置 = 起点 + 速度 × 存活时间
+            // 位置 = 平移(T) + 旋转缩放后的出生偏移 + 速度 × 存活时间
             SfxParticle p;
-            p.x = sx + vx * age;
-            p.y = sy + vy * age;
+            p.x = trans[0] + sx + vx * age;
+            p.y = trans[1] + sy + vy * age;
             p.size = sizeW;
             p.sizeH = sizeHt;
             p.rotationDeg = rot;

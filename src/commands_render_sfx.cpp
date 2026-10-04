@@ -69,6 +69,7 @@ int cmdRenderSfx(const Args& a) {
     opt.showText = !a.has("no-text");
     opt.sprites = !a.has("no-sprites");
     opt.sfxEnabled = true;
+    opt.sfxAllNodes = true;   // 整图渲染工具：渲染该 prefab 的所有 cc.SFX 节点
     opt.sfxRoot = sfxRoot;
 
     pr::PrefabTree tree;
