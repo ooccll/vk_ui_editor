@@ -19,6 +19,9 @@ struct ProbeLog {
     }
 };
 
+// The installed x64 Engine_Lua5 uses PATH_MAX=1024 (KGLogInit copies 0x808 bytes).
+struct ProbeLogParam { char path[1024]; char ident[1024]; int options; int maxLines; };
+
 static DWORD WINAPI watchdog(void*) {
     Sleep(45000);
     std::fputs("adapter probe timed out\n", stderr);
@@ -47,12 +50,20 @@ int main(int argc, char** argv) {
     std::printf("adapter=%p error=%lu\n", adapter, adapter ? 0UL : GetLastError()); std::fflush(stdout);
     if (!adapter) return 3;
     ProbeLog log;
-    HMODULE lua = GetModuleHandleA("Engine_Lua5X64.dll");
+    HMODULE lua = LoadLibraryExA((bin + "\\Engine_Lua5X64.dll").c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     auto setLog = reinterpret_cast<int (*)(ProbeLog*)>(GetProcAddress(lua,
         "?SetLogInterface@@YAHPEAVIKGLogInterface@@@Z"));
     auto setMask = reinterpret_cast<int (*)(int)>(GetProcAddress(lua, "?KGLogSetPriorityMask@@YAHH@Z"));
+    auto initLog = reinterpret_cast<int (*)(const ProbeLogParam&, void*)>(GetProcAddress(lua,
+        "?KGLogInit@@YAHAEBU_KGLOG_PARAM@@PEAX@Z"));
+    ProbeLogParam logParam{};
+    strcpy_s(logParam.path, "."); strcpy_s(logParam.ident, "sfx_adapter");
+    logParam.options = 4; logParam.maxLines = 32768;
+    if (initLog) std::printf("log-init=%d\n", initLog(logParam, nullptr));
     if (setLog) setLog(&log);
     if (setMask) setMask(255);
+    std::printf("logger=%p callback=%p mask=%p\n", lua, setLog, setMask); std::fflush(stdout);
     auto get = reinterpret_cast<HRESULT (*)(AdapterPrefix**)>(GetProcAddress(adapter, "Get3DEngineInterface"));
     auto setRoot = reinterpret_cast<HRESULT (*)(const char*)>(GetProcAddress(adapter, "SetEngineWorkingRootDirectory"));
     if (!get || !setRoot) return 4;
@@ -69,8 +80,11 @@ int main(int argc, char** argv) {
     std::printf("set-root=0x%08lx\n", hr); std::fflush(stdout);
     if (FAILED(hr)) return 6;
     // SR editor flag disables shader-list generation and unnecessary face-make setup.
-    // A null render HWND leaves target-window creation for the later rendering probe.
-    hr = manager->Init(0, 0x40, nullptr, nullptr);
+    // The adapter's UI setup also requires a valid target; keep the probe window hidden.
+    HWND window = CreateWindowExW(0, L"STATIC", L"SFX native probe", WS_OVERLAPPEDWINDOW,
+        0, 0, 512, 512, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!window) return 6;
+    hr = manager->Init(0, 0x40, window, window);
     std::printf("adapter-init=0x%08lx\n", hr); std::fflush(stdout);
     if (FAILED(hr)) ExitProcess(7);
     HMODULE engineDll = GetModuleHandleA("KG3DEngineDX11EX64.dll");
