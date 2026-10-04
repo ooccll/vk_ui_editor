@@ -37,6 +37,7 @@ struct SfxFrameResult {
     std::string error;
     std::vector<std::string> warnings;
     double elapsedMs = 0;
+    nlohmann::json timings = nlohmann::json::object();
 };
 
 // Lazy, asynchronous process boundary. DLLs and particle resources are only opened by the worker.

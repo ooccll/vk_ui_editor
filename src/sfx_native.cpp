@@ -82,6 +82,7 @@ void preparePython(const std::filesystem::path& root) {
 }
 
 struct NativeSfxRenderer::Impl {
+    nlohmann::json metrics = nlohmann::json::object();
     HMODULE dll = nullptr;
     void* engine = nullptr;
     void* window = nullptr;
@@ -116,6 +117,7 @@ struct NativeSfxRenderer::Impl {
         if (device) device->Release();
     }
     void initialize(const SfxFrameRequest& r) {
+        const auto started = GetTickCount64();
         root = r.clientRoot; width = r.width; height = r.height;
         const auto base = std::filesystem::u8path(root);
         const auto bin = base / "bin64";
@@ -131,7 +133,11 @@ struct NativeSfxRenderer::Impl {
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (!adapterDll) throw std::runtime_error("加载客户端适配层失败，Windows 错误 " + std::to_string(GetLastError()));
         requireVersion(adapterDll, adapterVersion, "客户端适配层");
+        metrics["dllMs"] = GetTickCount64() - started;
+        const auto pythonStart = GetTickCount64();
         preparePython(base);
+        metrics["pythonMs"] = GetTickCount64() - pythonStart;
+        const auto initStart = GetTickCount64();
         Adapter* adapter = nullptr;
         check(api<HRESULT (*)(Adapter**)>(adapterDll, "Get3DEngineInterface")(&adapter), "取得客户端适配接口失败");
         if (!adapter) throw std::runtime_error("客户端适配接口为空");
@@ -140,6 +146,7 @@ struct NativeSfxRenderer::Impl {
             0, 0, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!initWindow) throw std::runtime_error("创建原生隐藏窗口失败");
         check(adapter->Init(0, 0x40, initWindow, initWindow), "客户端适配层初始化失败");
+        metrics["engineInitMs"] = GetTickCount64() - initStart;
         check(api<HRESULT (*)(void**)>(dll, "KG3D_GetEngine")(&engine), "取得原生引擎失败");
         if (!engine) throw std::runtime_error("原生引擎为空");
         check(api<HRESULT (*)(void*, ID3D11Device**)>(dll,
@@ -252,6 +259,7 @@ struct NativeSfxRenderer::Impl {
     void prepare(const SfxFrameRequest& r) {
         const auto key = assetKey(r);
         if (prepared.count(key)) return;
+        const auto started = GetTickCount64();
         reset(r);
         // Exercise real particles before waiting: texture uploads may start only after emission.
         // This hidden warmup is discarded; official playback always starts with a fresh actor.
@@ -261,6 +269,7 @@ struct NativeSfxRenderer::Impl {
         do { Sleep(5); step(0); } while (GetTickCount64() - start < 500);
         prepared.insert(key);
         reset(r);
+        metrics["prepareMs"] = GetTickCount64() - started;
     }
     void render(const SfxFrameRequest& r, Image& image) {
         if (r.operation == "cancel") return; // no drawing or simulation while idle
@@ -294,10 +303,12 @@ struct NativeSfxRenderer::Impl {
 };
 NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
 NativeSfxRenderer::~NativeSfxRenderer() = default;
+nlohmann::json NativeSfxRenderer::timings() const { return impl_->metrics; }
 bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>& warnings, std::string& error) {
     try {
         if (impl_->failed) throw std::runtime_error("原生后端初始化或渲染已失败，请重试以启动新进程");
         if (r.perspective) throw std::runtime_error("当前原生屏幕特效仅验证了正交投影，尚不支持透视模式");
+        impl_->metrics = nlohmann::json::object();
         impl_->render(r, image);
         warnings.push_back("客户端原生屏幕特效；尚未传入界面背景与深度，背景扭曲和软粒子效果未验证");
         return true;
@@ -309,6 +320,7 @@ namespace pr {
 struct NativeSfxRenderer::Impl {};
 NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
 NativeSfxRenderer::~NativeSfxRenderer() = default;
+nlohmann::json NativeSfxRenderer::timings() const { return nlohmann::json::object(); }
 bool NativeSfxRenderer::render(const SfxFrameRequest&, Image&, std::vector<std::string>&, std::string& error) {
     error = "客户端原生特效仅支持 Windows"; return false;
 }

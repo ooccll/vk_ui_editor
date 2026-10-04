@@ -8,6 +8,7 @@ public:
     NativeSfxRenderer();
     ~NativeSfxRenderer();
     bool render(const SfxFrameRequest&, Image&, std::vector<std::string>&, std::string&);
+    nlohmann::json timings() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

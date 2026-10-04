@@ -41,7 +41,7 @@ def main():
         return state
 
     idle = run("idle")
-    assert idle["sfx"]["backend"] == "client" and idle["sfx"]["launches"] == 0, idle["sfx"]
+    assert idle["sfx"]["backend"] == "client" and idle["sfx"]["launches"] == 1, idle["sfx"]
     playback = [{"frame": 8, "op": "wait", "ms": 5000},
         {"frame": 12, "op": "click", "target": "2:sfx-time", "x": 0.32},
         {"frame": 13, "op": "release", "target": "2:sfx-time", "x": 0.32},
@@ -51,11 +51,21 @@ def main():
     assert not native["sfx"]["playing"] and native["sfx"]["launches"] == 1, native["sfx"]
     assert native["imageHash"] != idle["imageHash"], "native frame was not visible in the GUI"
     stopped = run("stopped", True, playback + ui.click(24, "2:sfx-stop"))
-    assert not stopped["sfx"]["requested"] and stopped["sfx"]["state"] == "idle", stopped["sfx"]
+    assert not stopped["sfx"]["requested"] and stopped["sfx"]["engineReady"], stopped["sfx"]
     assert stopped["imageHash"] == idle["imageHash"]
     changed = run("changed", True, playback + [{"frame": 24, "op": "inspect", "id": 3}])
-    assert not changed["sfx"]["hasFrame"] and changed["sfx"]["state"] == "idle", changed["sfx"]
+    assert not changed["sfx"]["hasFrame"] and changed["sfx"]["engineReady"], changed["sfx"]
     assert changed["imageHash"] == idle["imageHash"]
+    warm = [{"frame": 4, "op": "wait", "ms": 3500}, {"frame": 8, "op": "wait", "ms": 2000}]
+    prepared = run("prepared", False, warm)
+    assert prepared["sfx"]["engineReady"] and prepared["sfx"]["prepared"] and not prepared["sfx"]["hasFrame"], prepared["sfx"]
+    replay = run("replay", False, warm + ui.click(12,"2:sfx-play") +
+        [{"frame": 16, "op": "wait", "ms": 250}] + ui.click(19,"2:sfx-play") +
+        [{"frame": 23, "op": "wait", "ms": 250}] + ui.click(25,"2:sfx-stop") + ui.click(29,"2:sfx-play") +
+        [{"frame": 33, "op": "wait", "ms": 250}])
+    assert replay["sfx"]["hasFrame"] and replay["sfx"]["launches"] == 1 and not replay["sfx"]["error"], replay["sfx"]
+    assert sum(t["operation"] == "warmup" for t in replay["sfxTimings"]) == 1, replay["sfxTimings"]
+    print("timings:", replay["sfxTimings"])
     print("PASS native-only backend, stop, node cancellation, lazy startup, visible native overlay, timeline pause, unchanged prefab")
 
 

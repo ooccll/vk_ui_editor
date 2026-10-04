@@ -464,6 +464,7 @@ struct SessionState {
     std::map<std::string, SfxSessionEngine> sfxEngines;
     std::string lastSfxRoot;
     bool sfxBackgroundStarted = false;
+    ordered_json sfxTimings = ordered_json::array();
     inspector::ComponentClipboard componentClipboard;
     std::vector<std::unique_ptr<AppState>> workspaces;
     std::unique_ptr<AppState> retiredInitial;
@@ -5837,6 +5838,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
     report["picker"] = st.inspectorUi.pickerState();
     report["componentClipboard"] = st.inspectorUi.componentClipboardState();
     report["clipboard"] = ImGui::GetClipboardText() == nullptr ? "" : ImGui::GetClipboardText();
+    if (g_session) report["sfxTimings"] = g_session->sfxTimings;
     report["workspaces"] = workspaceTestReport();
     if (g_session) { report["activeWorkspace"] = g_session->activeId; report["events"] = g_session->events; }
     std::string err;
@@ -5922,6 +5924,11 @@ void tickSfxPlayback(AppState& startup, bool fixedStep) {
             if (entry.service->engineReady()) g_session->lastSfxRoot = pair.first;
             pr::SfxFrameResult result;
             if (!entry.service->poll(result)) continue;
+            auto timing = ordered_json::parse(result.timings.dump());
+            timing["operation"] = result.request.operation; timing["elapsedMs"] = result.elapsedMs;
+            timing["workspace"] = result.request.workspace; timing["generation"] = result.request.generation;
+            g_session->sfxTimings.push_back(timing);
+            if (g_session->sfxTimings.size() > 128) g_session->sfxTimings.erase(g_session->sfxTimings.begin());
             if (result.request.operation == "warmup") {
                 entry.error = result.error; entry.warmupMs = result.elapsedMs;
             }

@@ -20,6 +20,7 @@ double estimateSfxDuration(const std::string&, const std::string&) { return 3.0;
 struct NativeSfxRenderer::Impl {};
 NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
 NativeSfxRenderer::~NativeSfxRenderer() = default;
+nlohmann::json NativeSfxRenderer::timings() const { return nlohmann::json::object(); }
 bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>&, std::string& error) {
     if (r.clientRoot.find("missing-prefab-client") != std::string::npos) {
         error = "missing test client"; return false;
@@ -27,6 +28,8 @@ bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vect
     if (r.pssPath == "crash") ExitProcess(73);
     if (r.pssPath == "hang") Sleep(INFINITE);
     if (r.pssPath == "error") { error = "test render error"; return false; }
+    if (r.operation != "render") return true;
+    if (r.pssPath == "slow") Sleep(150);
     image = Image(r.width, r.height, 20, 180, 240, 255);
     return true;
 }
@@ -82,6 +85,23 @@ int main(int argc, char** argv) {
         pr::SfxPreview invalid;
         r.width = -1; invalid.request(r); result = wait(invalid);
         check(!result.error.empty() && invalid.launches() == 0, "invalid request must not launch");
+        pr::SfxPreview tagged;
+        r.width = 16; r.clientRoot = "client"; r.workspace = 7; r.node = 5; r.generation = 1;
+        r.operation = "warmup"; r.pssPath.clear(); tagged.request(r); result = wait(tagged);
+        check(result.error.empty() && result.image.empty() && tagged.engineReady(), "engine-only warmup");
+        r.operation = "prepare"; r.pssPath = "test"; tagged.request(r); result = wait(tagged);
+        check(result.image.empty() && result.error.empty(), "preparation never publishes pixels");
+        r.operation = "render"; r.pssPath = "slow"; tagged.request(r);
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        tagged.cancel(7, 2);
+        result = wait(tagged);
+        check(result.request.operation == "cancel" && result.image.empty(), "cancel rejects in-flight pixels");
+        r.generation = 3; r.pssPath = "test"; tagged.request(r); result = wait(tagged);
+        check(result.error.empty() && tagged.launches() == 1, "replay retains engine");
+        r.pssPath = "crash"; tagged.request(r); result = wait(tagged);
+        r.pssPath = "test"; tagged.retry(r); result = wait(tagged);
+        check(result.error.empty() && tagged.launches() == 2, "explicit asynchronous retry");
+        tagged.stop();
         pr::SfxPreview removedBackend;
         r.width = 16; r.backend = "approximate";
         removedBackend.request(r); result = wait(removedBackend);

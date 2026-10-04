@@ -243,6 +243,7 @@ struct SfxPreview::Impl {
                                 throw std::runtime_error("invalid response header");
                             const auto answer = nlohmann::json::parse(frame.json, frame.json + frame.jsonBytes);
                             output.error = answer.value("error", std::string());
+                            output.timings = answer.value("timings", nlohmann::json::object());
                             output.duration = answer.value("duration", 1.0);
                             output.warnings = answer.value("warnings", std::vector<std::string>());
                             if (output.error.empty()) {
@@ -345,8 +346,10 @@ void SfxPreview::retry(const SfxFrameRequest& r) {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (impl_->thread.joinable()) {
             impl_->restarting = true; impl_->engineReady = false;
+#ifdef _WIN32
             std::lock_guard<std::mutex> channelLock(impl_->channelMutex);
             if (impl_->stopEvent) SetEvent(impl_->stopEvent);
+#endif
         }
     }
     request(r);
@@ -413,6 +416,7 @@ int runSfxPreviewWorker(const std::string& name) {
         std::vector<std::string> warnings;
         Image image;
         double duration = 1.0;
+        nlohmann::json timings = nlohmann::json::object();
         try {
             SfxFrameRequest request;
             const auto json = nlohmann::json::parse(frame.json, frame.json + frame.jsonBytes);
@@ -421,10 +425,11 @@ int runSfxPreviewWorker(const std::string& name) {
                     ? BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
                 if (!native) native = std::make_unique<NativeSfxRenderer>();
                 native->render(request, image, warnings, error);
+                timings = native->timings();
                 if (error.empty() && (request.operation == "render" || request.operation == "prepare")) duration = estimateSfxDuration(request.clientRoot, request.pssPath);
             }
         } catch (const std::exception& e) { error = std::string("特效工作进程错误: ") + e.what(); }
-        const std::string answer = nlohmann::json{{"error", error}, {"warnings", warnings}, {"duration", duration}}.dump();
+        const std::string answer = nlohmann::json{{"error", error}, {"warnings", warnings}, {"duration", duration}, {"timings", timings}}.dump();
         if (answer.size() > kJsonCapacity || image.pixels.size() > kPixelsCapacity) return 4;
         frame.jsonBytes = static_cast<uint32_t>(answer.size());
         frame.pixelBytes = static_cast<uint32_t>(image.pixels.size());

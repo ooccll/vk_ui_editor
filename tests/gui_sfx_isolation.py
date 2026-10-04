@@ -50,7 +50,7 @@ def main():
     args = parser.parse_args()
     source, client = prepare()
     idle = run(args.exe, source, client, "selected_idle")
-    assert idle["sfx"]["launches"] == 0 and idle["sfx"]["state"] == "idle", idle["sfx"]
+    assert idle["sfx"]["launches"] == 1, idle["sfx"]
     assert not idle["sfx"]["requested"] and not idle["sfx"]["hasFrame"], idle["sfx"]
     failed = run(args.exe, source, client, "missing_dll", play=True)
     assert failed["sfx"]["state"] == "failed" and failed["sfx"]["error"], failed["sfx"]
@@ -58,12 +58,12 @@ def main():
     assert failed["imageHash"] == idle["imageHash"], "SFX failure changed the UI image"
     changed = run(args.exe, source, client, "switch_node", play=True,
                   actions=[{"frame": 40, "op": "inspect", "id": 8}])
-    assert changed["sfx"]["state"] == "idle" and not changed["sfx"]["hasFrame"], changed["sfx"]
+    assert not changed["sfx"]["hasFrame"], changed["sfx"]
     assert changed["imageHash"] == idle["imageHash"], "stale effect on another node"
     stopped = run(args.exe, source, client, "stop", play=True,
                   actions=[{"frame": 40, "op": "scroll", "y": 1000}]
                   + ui.click(44, "13:sfx-stop"))
-    assert stopped["sfx"]["state"] == "idle" and not stopped["sfx"]["requested"], stopped["sfx"]
+    assert not stopped["sfx"]["requested"], stopped["sfx"]
     assert stopped["imageHash"] == idle["imageHash"], "stop did not restore the UI image"
     print("PASS selected-idle, missing-DLL UI parity, node cancellation, stop")
 
