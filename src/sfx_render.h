@@ -13,6 +13,15 @@
 
 namespace pr {
 
+struct SfxMaterialLayer {
+    Image image;
+    bool mask = false;
+    double speedU = 0.0, speedV = 0.0;
+    double rotationDeg = 0.0;
+    double offsetU = 0.0, offsetV = 0.0;
+    double alphaBoost = 0.0;
+};
+
 // 一个材质槽：贴图 + 混合模式（发射器按 materialIndex 取用）
 struct SfxMaterialSlot {
     Image texture;                 // 已解码贴图（可能为空）
@@ -30,6 +39,8 @@ struct SfxMaterialSlot {
     double brightness = 1.0;
     double grayScale = 0.0;
     double baseColorR = 1.0, baseColorG = 1.0, baseColorB = 1.0;
+    std::vector<SfxMaterialLayer> layers;
+    bool hasLayerAnimation = false;
 };
 
 struct SfxAssets {
@@ -62,5 +73,8 @@ double sfxDurationSeconds(const PssFile& pss);
 
 // 清空缓存（数据根变更或调试用）
 void clearSfxCache();
+
+// 按材质各层的 UV 动画重新合成一张当前帧纹理；无动画时返回空图，调用方继续使用缓存纹理。
+Image composeSfxMaterialFrame(const SfxMaterialSlot& slot, double timeSeconds);
 
 } // namespace pr

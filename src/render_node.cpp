@@ -460,6 +460,7 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
     }
 
     constexpr double kDeg2Rad = kPiRender / 180.0;
+    std::unordered_map<size_t, Image> animatedTextures;
     for (const SfxParticle& p : sim.particles) {
         // 按发射器的 materialIndex 选择该层的贴图与混合（超出范围回退到第 0 个材质）
         size_t slotIdx = static_cast<size_t>(std::max(0, p.materialIndex));
@@ -467,7 +468,16 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
         if (slotIdx >= assets->materialSlots.size()) slotIdx = 0;
         const SfxMaterialSlot& slot = assets->materialSlots[slotIdx];
         if (!slot.textureOk || slot.texture.empty()) continue;
-        const Image& tex = slot.texture;
+        const Image* texPtr = &slot.texture;
+        if (slot.hasLayerAnimation) {
+            auto it = animatedTextures.find(slotIdx);
+            if (it == animatedTextures.end()) {
+                it = animatedTextures.emplace(slotIdx,
+                    composeSfxMaterialFrame(slot, context.options.sfxTime)).first;
+            }
+            if (!it->second.empty()) texPtr = &it->second;
+        }
+        const Image& tex = *texPtr;
         const double sizeX = p.size * std::fabs(scaleX) * p.widthScale;
         const double sizeY = (p.sizeH > 0.0f ? p.sizeH : p.size) * std::fabs(scaleY) * p.heightScale;
         if (sizeX < 0.5 && sizeY < 0.5) continue;
@@ -483,13 +493,16 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
         const int cb = static_cast<int>(std::lround(node.colorB * p.rgba[2]));
         const double alpha = (effectiveOpacity / 255.0) * p.rgba[3];
         // 材质 UV 动画：颜色层的 UV 速度/偏移/旋转（随时间推进）；无则不动
-        const double uvOffU = slot.uvOffU + (slot.hasUv ? context.options.sfxTime * slot.uvSpeedU : 0.0);
-        const double uvOffV = slot.uvOffV + (slot.hasUv ? context.options.sfxTime * slot.uvSpeedV : 0.0);
+        const double uvOffU = slot.hasLayerAnimation ? 0.0
+            : slot.uvOffU + (slot.hasUv ? context.options.sfxTime * slot.uvSpeedU : 0.0);
+        const double uvOffV = slot.hasLayerAnimation ? 0.0
+            : slot.uvOffV + (slot.hasUv ? context.options.sfxTime * slot.uvSpeedV : 0.0);
         auto drawParticle = [&](double rotationDeg, double extraWidth, double extraHeight) {
             drawTexturedQuad(img, tex, cx, cy, sizeX * extraWidth, sizeY * extraHeight,
                              -rotationDeg * kDeg2Rad, u0, v0, u1, v1, cr, cg, cb, alpha,
                              slot.srcFactor, slot.dstFactor, &context.clip, uvOffU, uvOffV,
-                             slot.hasUv, slot.uvRotDeg,
+                             slot.hasLayerAnimation ? false : slot.hasUv,
+                             slot.hasLayerAnimation ? 0.0 : slot.uvRotDeg,
                              p.meshShape == 9 ? 2 : ((p.meshShape >= 4 && p.meshShape <= 8) ? 1 : 0));
         };
         drawParticle(p.rotationDeg, 1.0, 1.0);

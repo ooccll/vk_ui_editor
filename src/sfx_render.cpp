@@ -231,6 +231,12 @@ struct MaterialDefInfo {
     double brightness = 1.0;
     double grayScale = 0.0;
     double baseR = 1.0, baseG = 1.0, baseB = 1.0;
+    struct Layer {
+        double speedU = 0.0, speedV = 0.0;
+        double rotationDeg = 0.0;
+        double offsetU = 0.0, offsetV = 0.0;
+        double alphaBoost = 0.0;
+    } layers[3];
 };
 
 bool readMaterialDef(const std::string& jsonDefPath, MaterialDefInfo& out) {
@@ -257,6 +263,9 @@ bool readMaterialDef(const std::string& jsonDefPath, MaterialDefInfo& out) {
         const std::string name = lowerAscii(nmIt->get<std::string>());
         auto val = it.find("Value");
         if (val == it.end()) continue;
+        std::string reg;
+        auto regIt = it.find("RegisterName");
+        if (regIt != it.end() && regIt->is_string()) reg = lowerAscii(regIt->get<std::string>());
         auto num2 = [&](double& a, double& b) {
             if (val->is_array() && val->size() >= 2) {
                 a = val->at(0).get<double>();
@@ -279,6 +288,39 @@ bool readMaterialDef(const std::string& jsonDefPath, MaterialDefInfo& out) {
             out.baseR = val->at(0).get<double>();
             out.baseG = val->at(1).get<double>();
             out.baseB = val->at(2).get<double>();
+        }
+        // UI 标准双层/三层材质的寄存器布局：颜色、通道、通道2各自保存 UV 动画。
+        auto layerIndex = [&]() {
+            if (reg.find("local11_prepare") != std::string::npos || reg.find("local22_prepare") != std::string::npos
+                || reg.find("local26_prepare") != std::string::npos || reg.find("local57_prepare") != std::string::npos) return 0;
+            if (reg.find("local66_prepare") != std::string::npos || reg.find("local76_prepare") != std::string::npos
+                || reg.find("local80_prepare") != std::string::npos || reg.find("local92_prepare") != std::string::npos) return 1;
+            if (reg.find("local100_prepare") != std::string::npos || reg.find("local110_prepare") != std::string::npos
+                || reg.find("local114_prepare") != std::string::npos || reg.find("local126_prepare") != std::string::npos) return 2;
+            return -1;
+        };
+        const int li = layerIndex();
+        if (li >= 0) {
+            auto& layer = out.layers[li];
+            if (reg.find("prepare") != std::string::npos && val->is_array() && val->size() >= 2) {
+                if (reg.find("speed") != std::string::npos || reg.find("22_prepare") != std::string::npos
+                    || reg.find("76_prepare") != std::string::npos || reg.find("110_prepare") != std::string::npos) {
+                    layer.speedU = val->at(0).get<double>();
+                    layer.speedV = val->at(1).get<double>();
+                } else if (reg.find("11_prepare") != std::string::npos || reg.find("66_prepare") != std::string::npos
+                           || reg.find("100_prepare") != std::string::npos) {
+                    layer.offsetU = val->at(0).get<double>();
+                    layer.offsetV = val->at(1).get<double>();
+                }
+            } else if (val->is_number()) {
+                if (reg.find("26_prepare") != std::string::npos || reg.find("80_prepare") != std::string::npos
+                    || reg.find("114_prepare") != std::string::npos) {
+                    layer.rotationDeg = val->get<double>();
+                } else if (reg.find("57_prepare") != std::string::npos || reg.find("92_prepare") != std::string::npos
+                           || reg.find("126_prepare") != std::string::npos) {
+                    layer.alphaBoost = val->get<double>();
+                }
+            }
         }
     }
     return true;
@@ -335,6 +377,14 @@ bool loadSfxAssets(const std::string& dataRoot, const std::string& pssRelPath,
                                            + m.textureFile);
             }
         } else {
+            slot.layers.clear();
+            slot.layers.reserve(layers.size());
+            for (size_t li = 0; li < layers.size(); li++) {
+                SfxMaterialLayer layer;
+                layer.image = layers[li];
+                layer.mask = li > 0;
+                slot.layers.push_back(std::move(layer));
+            }
             slot.texture = std::move(layers[0]);
             for (size_t li = 1; li < layers.size(); li++) multiplyAlpha(slot.texture, layers[li]);
             slot.textureOk = true;
@@ -360,6 +410,20 @@ bool loadSfxAssets(const std::string& dataRoot, const std::string& pssRelPath,
                 slot.baseColorR = info.baseR;
                 slot.baseColorG = info.baseG;
                 slot.baseColorB = info.baseB;
+                for (size_t li = 0; li < slot.layers.size() && li < 3; li++) {
+                    const auto& src = info.layers[li];
+                    SfxMaterialLayer& dst = slot.layers[li];
+                    dst.speedU = src.speedU;
+                    dst.speedV = src.speedV;
+                    dst.rotationDeg = src.rotationDeg;
+                    dst.offsetU = src.offsetU;
+                    dst.offsetV = src.offsetV;
+                    dst.alphaBoost = src.alphaBoost;
+                    slot.hasLayerAnimation = slot.hasLayerAnimation
+                        || std::fabs(dst.speedU) > 1e-12 || std::fabs(dst.speedV) > 1e-12
+                        || std::fabs(dst.rotationDeg) > 1e-12 || std::fabs(dst.offsetU) > 1e-12
+                        || std::fabs(dst.offsetV) > 1e-12 || std::fabs(dst.alphaBoost) > 1e-12;
+                }
                 if (!slot.texture.empty()) {
                     applyMaterialShading(slot.texture, slot.saturation, slot.brightness,
                                          slot.grayScale, slot.baseColorR, slot.baseColorG,
@@ -387,6 +451,88 @@ bool loadSfxAssets(const std::string& dataRoot, const std::string& pssRelPath,
 void clearSfxCache() {
     std::lock_guard<std::mutex> lock(g_cacheMutex);
     g_cache.clear();
+}
+
+namespace {
+
+void sampleMaterialLayer(const Image& img, double u, double v, float out[4]) {
+    if (img.empty()) {
+        for (int c = 0; c < 4; c++) out[c] = 0.0f;
+        return;
+    }
+    u -= std::floor(u);
+    v -= std::floor(v);
+    const double sx = u * img.width - 0.5;
+    const double sy = v * img.height - 0.5;
+    const int ix = static_cast<int>(std::floor(sx));
+    const int iy = static_cast<int>(std::floor(sy));
+    const double fx = sx - ix, fy = sy - iy;
+    for (int c = 0; c < 4; c++) out[c] = 0.0f;
+    for (int oy = 0; oy < 2; oy++) {
+        for (int ox = 0; ox < 2; ox++) {
+            const int px = ((ix + ox) % img.width + img.width) % img.width;
+            const int py = ((iy + oy) % img.height + img.height) % img.height;
+            const float w = static_cast<float>((ox ? fx : 1.0 - fx) * (oy ? fy : 1.0 - fy));
+            const uint8_t* p = img.at(px, py);
+            for (int c = 0; c < 4; c++) out[c] += (p[c] / 255.0f) * w;
+        }
+    }
+}
+
+void applyLayerUv(double baseU, double baseV, const SfxMaterialLayer& layer, double time,
+                 double& outU, double& outV) {
+    double u = baseU + layer.offsetU + layer.speedU * time;
+    double v = baseV + layer.offsetV + layer.speedV * time;
+    if (layer.rotationDeg != 0.0) {
+        const double rad = layer.rotationDeg * 3.14159265358979323846 / 180.0;
+        const double c = std::cos(rad), s = std::sin(rad);
+        const double du = u - 0.5, dv = v - 0.5;
+        u = 0.5 + du * c - dv * s;
+        v = 0.5 + du * s + dv * c;
+    }
+    outU = u;
+    outV = v;
+}
+
+} // namespace
+
+Image composeSfxMaterialFrame(const SfxMaterialSlot& slot, double timeSeconds) {
+    if (slot.layers.empty() || slot.layers[0].image.empty()) return Image();
+    const Image& base = slot.layers[0].image;
+    Image out(base.width, base.height, 0, 0, 0, 0);
+    auto clamp01 = [](float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); };
+    for (int y = 0; y < out.height; y++) {
+        for (int x = 0; x < out.width; x++) {
+            const double u = (x + 0.5) / out.width;
+            const double v = (y + 0.5) / out.height;
+            double cu = u, cv = v;
+            applyLayerUv(u, v, slot.layers[0], timeSeconds, cu, cv);
+            float color[4];
+            sampleMaterialLayer(base, cu, cv, color);
+            for (size_t li = 1; li < slot.layers.size(); li++) {
+                double mu = u, mv = v;
+                applyLayerUv(u, v, slot.layers[li], timeSeconds, mu, mv);
+                float mask[4];
+                sampleMaterialLayer(slot.layers[li].image, mu, mv, mask);
+                const float alphaBoost = static_cast<float>(1.0 + slot.layers[li].alphaBoost);
+                color[3] *= clamp01(mask[3] * alphaBoost);
+            }
+            const float lum = 0.3f * color[0] + 0.59f * color[1] + 0.11f * color[2];
+            color[0] = clamp01(lum + (color[0] - lum) * static_cast<float>(slot.saturation));
+            color[1] = clamp01(lum + (color[1] - lum) * static_cast<float>(slot.saturation));
+            color[2] = clamp01(lum + (color[2] - lum) * static_cast<float>(slot.saturation));
+            color[0] = clamp01(color[0] * static_cast<float>(slot.brightness * slot.baseColorR));
+            color[1] = clamp01(color[1] * static_cast<float>(slot.brightness * slot.baseColorG));
+            color[2] = clamp01(color[2] * static_cast<float>(slot.brightness * slot.baseColorB));
+            const float lum2 = 0.3f * color[0] + 0.59f * color[1] + 0.11f * color[2];
+            color[0] = clamp01(lum2 + (color[0] - lum2) * (1.0f - static_cast<float>(slot.grayScale)));
+            color[1] = clamp01(lum2 + (color[1] - lum2) * (1.0f - static_cast<float>(slot.grayScale)));
+            color[2] = clamp01(lum2 + (color[2] - lum2) * (1.0f - static_cast<float>(slot.grayScale)));
+            uint8_t* dst = out.at(x, y);
+            for (int c = 0; c < 4; c++) dst[c] = static_cast<uint8_t>(clamp01(color[c]) * 255.0f + 0.5f);
+        }
+    }
+    return out;
 }
 
 double sfxDurationSeconds(const PssFile& pss) {
