@@ -20,6 +20,11 @@ struct SfxMaterialSlot {
     std::string texturePath;
     int srcFactor = 770;
     int dstFactor = 771;
+    // 材质 UV 动画（来自材质定义 .JsonDef 的颜色层参数；默认无动画）
+    bool hasUv = false;
+    double uvSpeedU = 0.0, uvSpeedV = 0.0;   // 归一化 UV / 秒
+    double uvRotDeg = 0.0;                   // 静态 UV 旋转角（度）
+    double uvOffU = 0.0, uvOffV = 0.0;       // 静态偏移
 };
 
 struct SfxAssets {

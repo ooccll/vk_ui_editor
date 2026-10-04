@@ -547,7 +547,8 @@ void composite(Image& base, const Image& source, int x, int y, int srcFactor, in
 void drawTexturedQuad(Image& base, const Image& tex, double cx, double cy, double w, double h,
                       double rotationRad, double u0, double v0, double u1, double v1, int r,
                       int g, int b, double alpha, int srcFactor, int dstFactor,
-                      const ClipRect* rect) {
+                      const ClipRect* rect, double uvOffsetU, double uvOffsetV, bool uvWrap,
+                      double uvRotationDeg) {
     if (base.empty() || tex.empty() || w <= 0.0 || h <= 0.0 || alpha <= 0.0) return;
     const double cosA = std::cos(rotationRad);
     const double sinA = std::sin(rotationRad);
@@ -586,17 +587,34 @@ void drawTexturedQuad(Image& base, const Image& tex, double cx, double cy, doubl
                 if (lx < -hw || lx > hw || ly < -hh || ly > hh) continue;
                 const double u = u0 + (u1 - u0) * ((lx / hw + 1.0) * 0.5);
                 const double v = v0 + (v1 - v0) * ((ly / hh + 1.0) * 0.5);
-                const double sx = u * tw - 0.5;
-                const double sy = v * th - 0.5;
+                // 材质 UV 动画：绕纹理中心旋转 → 平移（随时间推进）
+                double fu = u, fv = v;
+                if (uvRotationDeg != 0.0) {
+                    const double rad = uvRotationDeg * kPi / 180.0;
+                    const double rc = std::cos(rad), rs = std::sin(rad);
+                    const double du = fu - 0.5, dv = fv - 0.5;
+                    fu = 0.5 + du * rc - dv * rs;
+                    fv = 0.5 + du * rs + dv * rc;
+                }
+                fu += uvOffsetU;
+                fv += uvOffsetV;
+                const double sx = fu * tw - 0.5;
+                const double sy = fv * th - 0.5;
                 const int ix = static_cast<int>(std::floor(sx));
                 const int iy = static_cast<int>(std::floor(sy));
                 const double fx = sx - ix;
                 const double fy = sy - iy;
+                auto wrapIndex = [](int idx, int n) {
+                    const int m = idx % n;
+                    return m < 0 ? m + n : m;
+                };
                 float src[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                 for (int c2 = 0; c2 < 2; c2++) {
                     for (int c1 = 0; c1 < 2; c1++) {
-                        const int tx = std::min(std::max(ix + c1, 0), tex.width - 1);
-                        const int ty = std::min(std::max(iy + c2, 0), tex.height - 1);
+                        const int tx = uvWrap ? wrapIndex(ix + c1, tex.width)
+                                              : std::min(std::max(ix + c1, 0), tex.width - 1);
+                        const int ty = uvWrap ? wrapIndex(iy + c2, tex.height)
+                                              : std::min(std::max(iy + c2, 0), tex.height - 1);
                         const uint8_t* tp = tex.at(tx, ty);
                         const float wx = static_cast<float>(c1 == 0 ? 1.0 - fx : fx);
                         const float wy = static_cast<float>(c2 == 0 ? 1.0 - fy : fy);

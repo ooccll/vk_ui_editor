@@ -4,6 +4,7 @@
 #include "asset_index.h"
 #include "third_party/nlohmann/json.hpp"
 
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <map>
@@ -145,17 +146,82 @@ void blendFactorsFor(int blendMode, int& src, int& dst) {
     }
 }
 
-// 从材质定义读取 RenderState.BlendMode（.JsonDef 为 JSON；失败返回 -1）
-int readMaterialBlendMode(const std::string& jsonDefPath) {
+// 材质定义（.JsonDef）是 GBK 编码的 JSON；先转 UTF-8 再解析（直接按 UTF-8 解析会失败）。
+std::string gbkToUtf8(const std::string& raw) {
+#ifdef _WIN32
+    if (raw.empty()) return raw;
+    const int wlen = MultiByteToWideChar(936, 0, raw.data(), static_cast<int>(raw.size()), nullptr, 0);
+    if (wlen <= 0) return raw;
+    std::wstring wide(static_cast<size_t>(wlen), 0);
+    MultiByteToWideChar(936, 0, raw.data(), static_cast<int>(raw.size()), &wide[0], wlen);
+    const int u8 = WideCharToMultiByte(CP_UTF8, 0, wide.data(), wlen, nullptr, 0, nullptr, nullptr);
+    if (u8 <= 0) return raw;
+    std::string out(static_cast<size_t>(u8), 0);
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), wlen, &out[0], u8, nullptr, nullptr);
+    return out;
+#else
+    return raw;
+#endif
+}
+
+std::string lowerAscii(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+bool containsName(const std::string& name, const char* kw) {
+    return name.find(kw) != std::string::npos;
+}
+
+// 材质定义的渲染相关信息：混合模式 + 颜色层的 UV 动画参数（速度/旋转/偏移）
+struct MaterialDefInfo {
+    int blendMode = -1;
+    bool hasUv = false;
+    double uvSpeedU = 0.0, uvSpeedV = 0.0;   // 归一化 UV / 秒
+    double uvRotDeg = 0.0;                   // 度/秒
+    double uvOffU = 0.0, uvOffV = 0.0;
+};
+
+bool readMaterialDef(const std::string& jsonDefPath, MaterialDefInfo& out) {
     std::string text;
-    if (!readTextFile(jsonDefPath, text)) return -1;
-    const nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
-    if (j.is_discarded() || !j.is_object()) return -1;
+    if (!readTextFile(jsonDefPath, text)) return false;
+    std::string utf8 = gbkToUtf8(text);
+    if (utf8.size() >= 3 && static_cast<unsigned char>(utf8[0]) == 0xEF
+        && static_cast<unsigned char>(utf8[1]) == 0xBB && static_cast<unsigned char>(utf8[2]) == 0xBF) {
+        utf8.erase(0, 3);   // 去 BOM
+    }
+    const nlohmann::json j = nlohmann::json::parse(utf8, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return false;
     auto rs = j.find("RenderState");
-    if (rs == j.end() || !rs->is_object()) return -1;
-    auto bm = rs->find("BlendMode");
-    if (bm == rs->end() || !bm->is_number_integer()) return -1;
-    return bm->get<int>();
+    if (rs != j.end() && rs->is_object()) {
+        auto bm = rs->find("BlendMode");
+        if (bm != rs->end() && bm->is_number_integer()) out.blendMode = bm->get<int>();
+    }
+    auto params = j.find("Param");
+    if (params == j.end() || !params->is_array()) return true;
+    for (const auto& it : *params) {
+        if (!it.is_object()) continue;
+        auto nmIt = it.find("Name");
+        if (nmIt == it.end() || !nmIt->is_string()) continue;
+        const std::string name = lowerAscii(nmIt->get<std::string>());
+        auto val = it.find("Value");
+        if (val == it.end()) continue;
+        auto num2 = [&](double& a, double& b) {
+            if (val->is_array() && val->size() >= 2) {
+                a = val->at(0).get<double>();
+                b = val->at(1).get<double>();
+                out.hasUv = true;
+            }
+        };
+        auto num1 = [&](double& a) {
+            if (val->is_number()) { a = val->get<double>(); out.hasUv = true; }
+        };
+        // 颜色层（主漫反射）的 UV 参数
+        if (containsName(name, "颜色uv速度")) num2(out.uvSpeedU, out.uvSpeedV);
+        else if (containsName(name, "颜色uv旋转")) num1(out.uvRotDeg);
+        else if (containsName(name, "颜色uv偏移")) num2(out.uvOffU, out.uvOffV);
+    }
+    return true;
 }
 
 } // namespace
@@ -219,8 +285,16 @@ bool loadSfxAssets(const std::string& dataRoot, const std::string& pssRelPath,
             }
         }
         if (!m.defineName.empty()) {
-            const int blendMode = readMaterialBlendMode(joinRoot(dataRoot, m.defineName));
-            if (blendMode >= 0) blendFactorsFor(blendMode, slot.srcFactor, slot.dstFactor);
+            MaterialDefInfo info;
+            if (readMaterialDef(joinRoot(dataRoot, m.defineName), info)) {
+                if (info.blendMode >= 0) blendFactorsFor(info.blendMode, slot.srcFactor, slot.dstFactor);
+                slot.hasUv = info.hasUv;
+                slot.uvSpeedU = info.uvSpeedU;
+                slot.uvSpeedV = info.uvSpeedV;
+                slot.uvRotDeg = info.uvRotDeg;
+                slot.uvOffU = info.uvOffU;
+                slot.uvOffV = info.uvOffV;
+            }
         }
     }
     if (!assets->materialSlots.empty()) {

@@ -442,9 +442,12 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
     const double s = vp.scale * std::max(0.0, node.worldScaleX);
     if (s <= 0.0) return;
     if (std::getenv("PREFAB_SFX_DEBUG") != nullptr) {
-        std::fprintf(stderr, "[sfx] node=%s anchor=(%.1f,%.1f) scale=%.3f parts=%zu blend=%d/%d tex=%s\n",
-                     node.name.c_str(), ax, ay, s, sim.particles.size(), assets->srcFactor,
-                     assets->dstFactor, assets->texturePath.c_str());
+        const char* uv = assets->materialSlots.empty() ? "-"
+            : (assets->materialSlots[0].hasUv ? "uv" : "nouv");
+        std::fprintf(stderr,
+                     "[sfx] node=%s anchor=(%.1f,%.1f) scale=%.3f parts=%zu slots=%zu blend=%d/%d %s\n",
+                     node.name.c_str(), ax, ay, s, sim.particles.size(),
+                     assets->materialSlots.size(), assets->srcFactor, assets->dstFactor, uv);
     }
 
     constexpr double kDeg2Rad = kPiRender / 180.0;
@@ -471,8 +474,12 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
         const int cg = static_cast<int>(std::lround(node.colorG * p.rgba[1]));
         const int cb = static_cast<int>(std::lround(node.colorB * p.rgba[2]));
         const double alpha = (effectiveOpacity / 255.0) * p.rgba[3];
+        // 材质 UV 动画：颜色层的 UV 速度/偏移/旋转（随时间推进）；无则不动
+        const double uvOffU = slot.uvOffU + (slot.hasUv ? context.options.sfxTime * slot.uvSpeedU : 0.0);
+        const double uvOffV = slot.uvOffV + (slot.hasUv ? context.options.sfxTime * slot.uvSpeedV : 0.0);
         drawTexturedQuad(img, tex, cx, cy, sizePx, sizePx, -p.rotationDeg * kDeg2Rad, u0, v0, u1,
-                         v1, cr, cg, cb, alpha, slot.srcFactor, slot.dstFactor, &context.clip);
+                         v1, cr, cg, cb, alpha, slot.srcFactor, slot.dstFactor, &context.clip,
+                         uvOffU, uvOffV, slot.hasUv, slot.uvRotDeg);
     }
 }
 
