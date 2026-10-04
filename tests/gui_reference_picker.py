@@ -136,6 +136,12 @@ def copy_layout(result):
     assert controls["reference-open-pending-dir"][2] <= controls["reference-search-clear"][2] + 1
     window = controls["reference-window"]
     assert controls["reference-open-pending-dir"][2] <= window[2]
+    # 交给资源管理器的是规范化反斜杠路径；资源来源路径本身混用正斜杠，直接用会退到「此电脑」。
+    expected = str(ui.PROJECT / "assets" / "ZFestival.png")
+    for kind in ["current", "pending"]:
+        reveal = result["picker"]["reveal" + kind.capitalize()]
+        assert reveal == expected, (kind, reveal, expected)
+        assert "\\" in reveal and "/" not in reveal, reveal
 
 
 def copy_names(exe, open_picker, choose, unknown_data):

@@ -299,10 +299,12 @@ bool viewButton(const char* id, bool active, bool grid) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", grid ? "缩略图网格" : "资源列表");
     return pressed;
 }
-bool copyIconButton(const char* id, const char* tooltip) {
+bool copyIconButton(const char* id, const char* tooltip, ImVec4* outRect = nullptr) {
     const float size = ImGui::GetFrameHeight();
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const bool pressed = ImGui::InvisibleButton(id, ImVec2(size, size));
+    // 必须在悬停提示之前取矩形：SetTooltip 会另开工具提示窗口，覆盖 LastItemData。
+    if (outRect) *outRect = ImVec4(p.x, p.y, p.x + size, p.y + size);
     auto* draw = ImGui::GetWindowDrawList();
     const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
     draw->AddRectFilled(p, ImVec2(p.x + size, p.y + size), ImGui::GetColorU32(ImGui::IsItemHovered() ? ImGuiCol_ButtonHovered : ImGuiCol_Button), 2);
@@ -341,9 +343,15 @@ bool folderIconButton(const char* id, const char* tooltip) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
     return pressed;
 }
+// 资源来源路径可能混用正/反斜杠；explorer 的 /select 只认反斜杠，先规范化。
+std::string nativePath(const std::string& file) {
+    fs::path path = u8path(file);
+    path.make_preferred();
+    return path.u8string();
+}
 // 在资源管理器里打开 file 所在目录并选中该文件；文件已不存在时退而打开其父目录。
 void revealInExplorer(const std::string& file) {
-    const fs::path path = u8path(file);
+    const fs::path path = u8path(nativePath(file));
     std::error_code ec;
     if (fs::exists(path, ec)) {
         const std::wstring parameters = L"/select,\"" + path.wstring() + L"\"";
@@ -597,6 +605,7 @@ ordered_json Inspector::pickerState() const {
         {"previewMode", picker_.previewMode}, {"search", picker_.search}, {"cachedThumbnails", thumbnails_.size()},
         {"fontFilter", picker_.fontFilter}, {"sample", picker_.sample}, {"samplePreset", picker_.samplePreset},
         {"sampleSize", picker_.sampleSize}, {"lightBackground", picker_.lightBackground},
+        {"revealCurrent", picker_.revealCurrent}, {"revealPending", picker_.revealPending},
         {"copyTip", ImGui::GetTime() < copyTipUntil_ ? copyTipText_ : ""}};
 }
 void Inspector::selectPending(const ordered_json& value, const std::string& label) {
@@ -669,12 +678,14 @@ void Inspector::record(const std::string& key) {
     controlRects[key] = ImVec4(a.x, a.y, b.x, b.y);
 }
 void Inspector::copyButton(const char* id, const char* tooltip, const char* text) {
-    if (!copyIconButton(id, tooltip)) return;
+    ImVec4 rect;
+    if (!copyIconButton(id, tooltip, &rect)) return;
     ImGui::SetClipboardText(text);
     const char* copied = ImGui::GetClipboardText();
     if (copied && std::strcmp(copied, text) == 0) {
         copyTipText_ = "已成功复制：" + std::string(text);
         copyTipUntil_ = ImGui::GetTime() + 2.0;
+        copyTipAnchor_ = rect;
     }
 }
 void Inspector::drawCopyTip() {
@@ -1475,6 +1486,9 @@ void Inspector::pickerLabels() {
             }
         }
     }
+    // 交给资源管理器的必须是反斜杠路径，这里存下实际使用的值（也供自动化测试断言）。
+    picker_.revealCurrent = currentPath.empty() ? "" : nativePath(currentPath);
+    picker_.revealPending = pendingPath.empty() ? "" : nativePath(pendingPath);
     if (ImGui::BeginTable("##reference-labels", 2, ImGuiTableFlags_SizingStretchSame)) {
         ImGui::TableNextRow();
         auto label = [&](int column, const char* title, const char* key, char* text, size_t size,
@@ -1495,9 +1509,9 @@ void Inspector::pickerLabels() {
             }
         };
         label(0, "当前引用", "reference-current", picker_.currentText, sizeof(picker_.currentText),
-            "reference-copy-current-name", currentCopyName, "reference-open-current-dir", currentPath);
+            "reference-copy-current-name", currentCopyName, "reference-open-current-dir", picker_.revealCurrent);
         label(1, "待选引用", "reference-pending", picker_.pendingText, sizeof(picker_.pendingText),
-            "reference-copy-pending-name", pendingCopyName, "reference-open-pending-dir", pendingPath);
+            "reference-copy-pending-name", pendingCopyName, "reference-open-pending-dir", picker_.revealPending);
         ImGui::EndTable();
     }
 }

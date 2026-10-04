@@ -100,6 +100,8 @@ private:
         ordered_json pending;
         std::string currentLabel;
         std::string pendingLabel;
+        // 「打开切图所在目录」实际使用的规范化（反斜杠）路径，同时供自动化测试断言。
+        std::string revealCurrent, revealPending;
         bool genericAsset = false;
         bool grid = true;
         // 图集筛选：空表示「全部」，目录路径表示递归筛选该目录，图集文件路径表示精确筛选。
@@ -164,6 +166,8 @@ private:
     EditDocument* document_ = nullptr;
     std::string copyTipText_;
     double copyTipUntil_ = 0;
+    // 触发复制的按钮屏幕矩形(minx,miny,maxx,maxy)，提示固定锚在它旁边，不跟随鼠标
+    ImVec4 copyTipAnchor_{};
     char componentSearch_[256] = {};
     int componentMenuNode_ = -1, newComponent_ = -1;
     std::string componentMenuPrefab_;
