@@ -32,7 +32,11 @@ int main(int argc, char** argv) {
         pr::SfxPreview preview;
         pr::SfxFrameRequest r;
         r.clientRoot = "G:/HD/sword3-products/client"; r.pssPath = "data/public/TagEditor/Default.pss";
-        r.width = r.height = 512; r.anchorX = r.anchorY = 256; r.time = 0.96;
+        r.width = 1600; r.height = 900; r.anchorX = 800; r.anchorY = 450; r.time = 1.0 / 12.0;
+        if (argc > 1 && std::string(argv[1]) == "--late-start") r.time = 0.96;
+        auto early = request(preview, r);
+        if (!early.error.empty()) throw std::runtime_error(early.error);
+        r.time = 0.96;
         auto first = request(preview, r);
         if (!first.error.empty()) throw std::runtime_error(first.error);
         size_t lit = 0, transparent = 0;
@@ -42,7 +46,7 @@ int main(int argc, char** argv) {
         }
         std::printf("native lit=%zu transparent=%zu\n", lit, transparent);
         check(lit > 100 && transparent > 100, "native frame is blank or opaque");
-        stbi_write_png("build/native-worker.png",512,512,4,first.image.pixels.data(),512*4);
+        stbi_write_png("build/native-worker.png",r.width,r.height,4,first.image.pixels.data(),r.width*4);
         r.time = 1.8;
         auto later = request(preview,r);
         check(later.error.empty() && later.image.pixels != first.image.pixels, "native time did not advance");

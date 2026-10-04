@@ -42,8 +42,8 @@ def main():
     idle = run("idle")
     assert idle["sfx"]["backend"] == 0 and idle["sfx"]["launches"] == 0, idle["sfx"]
     native = run("native", True, [{"frame": 8, "op": "wait", "ms": 5000},
-        {"frame": 12, "op": "click", "target": "2:sfx-time", "x": 0.5},
-        {"frame": 13, "op": "release", "target": "2:sfx-time", "x": 0.5},
+        {"frame": 12, "op": "click", "target": "2:sfx-time", "x": 0.32},
+        {"frame": 13, "op": "release", "target": "2:sfx-time", "x": 0.32},
         {"frame": 18, "op": "wait", "ms": 2500}])
     assert native["sfx"]["hasFrame"] and not native["sfx"]["error"], native["sfx"]
     assert not native["sfx"]["playing"] and native["sfx"]["launches"] == 1, native["sfx"]

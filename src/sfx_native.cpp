@@ -95,6 +95,7 @@ struct NativeSfxRenderer::Impl {
     UINT epoch = 0;
     double time = 0;
     bool failed = false;
+    bool seenVisiblePixels = false;
     using Step = HRESULT (*)(void*);
     Step frame = nullptr, tick = nullptr, windowFrame = nullptr, begin = nullptr, end = nullptr;
     HRESULT (*now)(void*, UINT) = nullptr;
@@ -176,6 +177,7 @@ struct NativeSfxRenderer::Impl {
     void reset(const SfxFrameRequest& r) {
         if (screen) { screen->Release(); screen = nullptr; }
         epoch = GetTickCount(); time = 0;
+        seenVisiblePixels = false;
         check(now(engine, epoch), "重置特效时间失败");
         check(elapsed(engine, 0), "重置特效步长失败");
         void* actor = nullptr;
@@ -230,7 +232,7 @@ struct NativeSfxRenderer::Impl {
         step(0);
         // Lazy texture uploads can begin only after particles first become visible.
         // Settle those jobs at the requested time, without advancing the simulation clock.
-        if (resetActor) {
+        if (resetActor || !seenVisiblePixels) {
             const auto start = GetTickCount64();
             do { Sleep(5); step(0); } while (GetTickCount64() - start < 500);
         }
@@ -244,7 +246,10 @@ struct NativeSfxRenderer::Impl {
         for (int y = 0; y < height; ++y) {
             const auto row = static_cast<const uint8_t*>(map.pData) + size_t(y) * map.RowPitch;
             auto dest = image.at(0, y);
-            for (int x = 0; x < width * 4; ++x) dest[x] = uint8_t(std::lround(row[x] * tint[x % 4]));
+            for (int x = 0; x < width * 4; ++x) {
+                if (x % 4 != 3 && row[x]) seenVisiblePixels = true;
+                dest[x] = uint8_t(std::lround(row[x] * tint[x % 4]));
+            }
         }
         dc->Unmap(staging, 0);
     }
