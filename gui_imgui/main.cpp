@@ -419,6 +419,11 @@ struct AppState {
     bool sfxRetry = false;
     int sfxOwnerNode = -1;
     std::string sfxOwnerDocument;
+    uint64_t sfxGeneration = 0;
+    bool sfxWasRequested = false, sfxPreparePending = false, sfxPrepared = false;
+    ULONGLONG sfxPrepareAt = 0;
+    pr::SfxFrameRequest sfxCandidate;
+    double sfxLastRequestMs = 0;
     std::shared_ptr<pr::SfxPreview> sfxService;
     pr::Image sfxFrame;
     std::string sfxRequestKey;
@@ -450,7 +455,15 @@ struct WorkspaceRequest {
     std::string kind, path;
     uint64_t id = 0;
 };
+struct SfxSessionEngine {
+    std::shared_ptr<pr::SfxPreview> service;
+    std::string error;
+    double warmupMs = 0;
+};
 struct SessionState {
+    std::map<std::string, SfxSessionEngine> sfxEngines;
+    std::string lastSfxRoot;
+    bool sfxBackgroundStarted = false;
     inspector::ComponentClipboard componentClipboard;
     std::vector<std::unique_ptr<AppState>> workspaces;
     std::unique_ptr<AppState> retiredInitial;
@@ -466,6 +479,38 @@ struct SessionState {
     bool initialized = false, exitRequested = false, forceTabOrder = false;
 };
 SessionState* g_session = nullptr;
+
+std::string normalizeSfxRoot(const std::string& root) {
+    std::error_code ec;
+    auto path = std::filesystem::weakly_canonical(u8path(root), ec);
+    if (ec) path = std::filesystem::absolute(u8path(root), ec).lexically_normal();
+    auto wide = path.wstring();
+    if (!wide.empty()) CharLowerBuffW(wide.data(), static_cast<DWORD>(wide.size()));
+    return std::filesystem::path(wide).u8string();
+}
+std::string resolveSfxRoot(const AppState& st) {
+    if (st.sfxRootOverride && !st.sfxRoot.empty()) return normalizeSfxRoot(st.sfxRoot);
+    const auto derived = pr::detectSfxRootFromPrefab(st.currentAbs.empty() ? st.prefabRoot : st.currentAbs);
+    if (!derived.empty()) return normalizeSfxRoot(derived);
+    if (g_session && !g_session->lastSfxRoot.empty()) return normalizeSfxRoot(g_session->lastSfxRoot);
+    return normalizeSfxRoot("G:/HD/sword3-products/client");
+}
+std::shared_ptr<pr::SfxPreview> sessionSfxEngine(const std::string& root) {
+    auto& entry = g_session->sfxEngines[normalizeSfxRoot(root)];
+    if (!entry.service) {
+        entry.service = std::make_shared<pr::SfxPreview>();
+        pr::SfxFrameRequest r; r.clientRoot = normalizeSfxRoot(root); r.operation = "warmup";
+        entry.service->request(r);
+    }
+    return entry.service;
+}
+void invalidateSfxPreview(AppState& st) {
+    ++st.sfxGeneration;
+    if (st.sfxService) st.sfxService->cancel(st.workspaceId, st.sfxGeneration);
+    st.sfxFrame = pr::Image(); st.sfxPrepared = false; st.sfxPreparePending = false;
+    st.sfxRequestKey.clear();
+}
+
 std::string workspacePathKey(const std::string& path);
 std::shared_ptr<inspector::EditDocument> acquireDocument(const std::string& path, std::string& error);
 void broadcastDocumentChanges();
@@ -1896,7 +1941,7 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     st.sfxEnabled = st.sfxDevForceAll || sfxSelId >= 0;
     st.sfxSelectedId = st.sfxDevForceAll ? -1 : sfxSelId;
     if (st.sfxOwnerDocument != abs || st.sfxOwnerNode != sfxSelId) {
-        st.sfxService.reset(); st.sfxFrame = pr::Image();
+        invalidateSfxPreview(st);
         st.sfxRequested = false; st.sfxRetry = false;
         st.sfxRequestKey.clear(); st.sfxBackendError.clear(); st.sfxBackendWarnings.clear();
         st.sfxIdentityKey.clear();
@@ -1908,7 +1953,7 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     if (st.sfxSelectedId < 0) st.sfxPlaying = false;   // 选中非特效节点则停止播放
     // 特效数据根从 prefab 自动推导（显式 --sfx-root 覆盖时不再推导）
     if (st.sfxEnabled && !st.sfxRootOverride && st.sfxRootAbs != abs) {
-        const std::string derived = pr::detectSfxRootFromPrefab(abs);
+        const std::string derived = resolveSfxRoot(st);
         st.sfxRootAbs = abs;
         if (derived != st.sfxRoot) {
             st.sfxRoot = derived;
@@ -1962,11 +2007,12 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     vp.offsetY = 0.0;
     if (!st.sfxDevForceAll) {
         ro.sfxExternalFrame = true;
-        if (!st.sfxRequested) {
-            st.sfxService.reset(); st.sfxFrame = pr::Image();
-            st.sfxBackendError.clear(); st.sfxBackendWarnings.clear(); st.sfxRequestKey.clear();
+        if (!st.sfxRequested && st.sfxWasRequested) {
+            invalidateSfxPreview(st);
+            st.sfxBackendError.clear(); st.sfxBackendWarnings.clear();
         }
-        if (ro.sfxEnabled && sfxSelId >= 0) {
+        st.sfxWasRequested = st.sfxRequested;
+        if (sfxSelId >= 0 && !st.sfxRoot.empty()) {
             pr::Node* node = tree.byIdx.at(sfxSelId);
             const auto& data = node->getEnabledComponent("cc.SFX")->json();
             pr::SfxFrameRequest request;
@@ -1983,24 +2029,32 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
             request.z = pr::numOr(pr::member(data, "z"), 0.5);
             request.perspective = pr::truthy(pr::member(data, "isPerspective"));
             request.loop = st.sfxLoop;
-            const std::string key = pr::sfxRequestJson(request).dump();
+            request.clientRoot = normalizeSfxRoot(st.sfxRoot);
+            request.workspace = st.workspaceId; request.node = sfxSelId;
             auto identity = pr::sfxRequestJson(request);
-            identity.erase("time");
+            identity.erase("time"); identity.erase("generation");
             const std::string identityKey = identity.dump();
             if (identityKey != st.sfxIdentityKey) {
-                st.sfxService.reset(); st.sfxFrame = pr::Image(); st.sfxRequestKey.clear();
+                invalidateSfxPreview(st);
                 st.sfxBackendError.clear(); st.sfxBackendWarnings.clear();
                 st.sfxIdentityKey = identityKey;
+                st.sfxPreparePending = true; st.sfxPrepareAt = GetTickCount64() + 150;
             }
-            if (st.sfxRetry) {
-                st.sfxService.reset(); st.sfxFrame = pr::Image(); st.sfxRequestKey.clear();
+            if (g_session->sfxBackgroundStarted) st.sfxService = sessionSfxEngine(request.clientRoot);
+            const bool restart = st.sfxRetry;
+            if (restart) {
+                invalidateSfxPreview(st);
                 st.sfxBackendError.clear(); st.sfxBackendWarnings.clear(); st.sfxRetry = false;
             }
-            if (st.sfxBackendError.empty() && key != st.sfxRequestKey) {
-                if (!st.sfxService) st.sfxService = std::make_shared<pr::SfxPreview>();
-                st.sfxService->request(request); st.sfxRequestKey = key;
+            request.generation = st.sfxGeneration;
+            st.sfxCandidate = request;
+            const std::string key = pr::sfxRequestJson(request).dump();
+            if (st.sfxRequested && st.sfxService && st.sfxBackendError.empty() && key != st.sfxRequestKey) {
+                if (restart && st.sfxService->state() == pr::SfxPreviewState::failed) st.sfxService->retry(request);
+                else st.sfxService->request(request);
+                st.sfxPreparePending = false; st.sfxRequestKey = key;
             }
-            ro.sfxFrame = &st.sfxFrame;
+            ro.sfxFrame = st.sfxRequested ? &st.sfxFrame : nullptr;
         }
         st.sfxWarnings = st.sfxBackendWarnings;
         if (!st.sfxBackendError.empty()) st.sfxWarnings.push_back(st.sfxBackendError);
@@ -2325,6 +2379,7 @@ void loadGuiState(AppState& st) {
         return;   // 损坏的状态文件按「无状态」处理（同原版）
     }
     if (!doc.is_object()) return;
+    if (g_session) g_session->lastSfxRoot = pr::strOr(pr::member(doc, "sfx_client_root"), "");
     if (g_session && pr::member(doc, "version") == 2 && doc.contains("workspaces") && doc["workspaces"].is_array()) {
         g_session->restoreState = doc;
         for (int pass = 0; pass < 2; ++pass) for (const auto& workspace : doc["workspaces"]) {
@@ -2352,6 +2407,7 @@ void loadGuiState(AppState& st) {
 void saveGuiState(const AppState& st) {
     if (st.disableState) return;
     ordered_json doc = sessionStateJson(st);
+    if (g_session) doc["sfx_client_root"] = g_session->lastSfxRoot;
     std::string err;
     writeFileBin(u8path(guiStatePath(st)), doc.dump(2), err);   // 失败不打断界面（同原版）
 }
@@ -4086,9 +4142,10 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         sfxState.requested = &st.sfxRequested;
         sfxState.retry = &st.sfxRetry;
         sfxState.status = !st.sfxService ? "未启动" :
-            (st.sfxService->state() == pr::SfxPreviewState::starting ? "启动中" :
+            (st.sfxService->state() == pr::SfxPreviewState::starting ? "引擎准备中" :
+             st.sfxService->state() == pr::SfxPreviewState::preparing ? "素材准备中" :
              st.sfxService->state() == pr::SfxPreviewState::rendering ? "渲染中" :
-             st.sfxService->state() == pr::SfxPreviewState::failed ? "特效后端不可用" : "就绪");
+             st.sfxService->state() == pr::SfxPreviewState::failed ? "特效后端不可用" : st.sfxPrepared ? "素材就绪" : "引擎就绪");
         if (sfxState.selectedIsSfx) {
             sfxState.playing = &st.sfxPlaying;
             sfxState.time = &st.sfxNodeTimes[st.sfxSelectedId];
@@ -5771,6 +5828,8 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
                          {"time", sfxT}, {"duration", st.sfxDuration}, {"loop", st.sfxLoop},
                          {"enabled", st.sfxEnabled}, {"root", st.sfxRoot},
                          {"requested", st.sfxRequested}, {"backend", "client"},
+                         {"engineReady", st.sfxService && st.sfxService->engineReady()}, {"prepared", st.sfxPrepared},
+                         {"generation", st.sfxGeneration}, {"requestMs", st.sfxLastRequestMs},
                          {"state", st.sfxService ? pr::sfxPreviewStateName(st.sfxService->state()) : "idle"},
                          {"launches", st.sfxService ? st.sfxService->launches() : 0},
                          {"error", st.sfxBackendError}, {"hasFrame", !st.sfxFrame.empty()}};
@@ -5852,19 +5911,43 @@ std::vector<std::string> wideArgsUtf8() {
 
 // SFX 播放时钟：对当前选中特效按约 12fps 推进；loop=true 时回绕到 0。
 // fixedStep=true 用于 --shot 的定步长脚本帧。
-void tickSfxPlayback(AppState& st, bool fixedStep) {
+void tickSfxPlayback(AppState& startup, bool fixedStep) {
+    AppState& st = activeWorkspace(startup);
     static std::chrono::steady_clock::time_point g_sfxLastTick = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
-    if (st.sfxService) {
-        pr::SfxFrameResult result;
-        if (st.sfxService->poll(result)) {
-            st.sfxBackendError = result.error;
-            st.sfxBackendWarnings = std::move(result.warnings);
-            st.sfxFrame = std::move(result.image);
-            if (std::isfinite(result.duration) && result.duration > 0.0)
-                st.sfxDuration = static_cast<float>(result.duration);
-            if (!st.sfxBackendError.empty()) st.sfxPlaying = false;
-            st.previewInvalidated = true;
+    // Dispatch once per GUI tick; shared engines are not owned by a selected node or tab.
+    if (g_session && g_session->sfxBackgroundStarted) {
+        for (auto& pair : g_session->sfxEngines) {
+            auto& entry = pair.second;
+            if (entry.service->engineReady()) g_session->lastSfxRoot = pair.first;
+            pr::SfxFrameResult result;
+            if (!entry.service->poll(result)) continue;
+            if (result.request.operation == "warmup") {
+                entry.error = result.error; entry.warmupMs = result.elapsedMs;
+            }
+            for (auto& owner : g_session->workspaces) {
+                auto& target = *owner;
+                if (result.request.workspace != target.workspaceId || result.request.generation != target.sfxGeneration ||
+                    result.request.node != target.sfxSelectedId || target.sfxService != entry.service) continue;
+                if (result.request.operation == "cancel") continue;
+                target.sfxLastRequestMs = result.elapsedMs;
+                target.sfxBackendError = result.error;
+                target.sfxBackendWarnings = std::move(result.warnings);
+                target.sfxPrepared = result.error.empty();
+                if (result.request.operation == "render" && target.sfxRequested) target.sfxFrame = std::move(result.image);
+                if (std::isfinite(result.duration) && result.duration > 0.0) target.sfxDuration = float(result.duration);
+                if (!result.error.empty()) target.sfxPlaying = false;
+                target.previewInvalidated = true;
+            }
+        }
+        // Only the active tab may enqueue speculative preparation.
+        auto& selected = activeWorkspace(st);
+        if (selected.sfxPreparePending && !selected.sfxRequested && selected.sfxService && GetTickCount64() >= selected.sfxPrepareAt) {
+            selected.sfxPreparePending = false;
+            if (selected.sfxService->state() != pr::SfxPreviewState::failed) {
+                auto request = selected.sfxCandidate; request.operation = "prepare";
+                selected.sfxService->request(request);
+            }
         }
     }
     const bool playing = st.sfxPlaying && st.sfxSelectedId >= 0 && !st.currentAbs.empty()
@@ -6487,6 +6570,11 @@ int main(int argc, char** argv) {
             g_ctx->ClearRenderTargetView(g_rtv, clear);
             ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
             g_swap->Present(0, 0);
+            if (!session.sfxBackgroundStarted) {
+                session.sfxBackgroundStarted = true;
+                sessionSfxEngine(resolveSfxRoot(activeWorkspace(st)));
+                activeWorkspace(st).previewInvalidated = true;
+            }
         }
         ID3D11Texture2D* back = nullptr;
         if (SUCCEEDED(g_swap->GetBuffer(0, IID_PPV_ARGS(&back))) && back != nullptr) {
@@ -6626,6 +6714,12 @@ int main(int argc, char** argv) {
         g_ctx->ClearRenderTargetView(g_rtv, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         g_swap->Present(1, 0);
+        if (!session.sfxBackgroundStarted) {
+            session.sfxBackgroundStarted = true;
+            sessionSfxEngine(resolveSfxRoot(activeWorkspace(st)));
+            activeWorkspace(st).previewInvalidated = true;
+        }
+
     }
 
     saveGuiState(st);   // 退出时落盘（路径 + 上次打开的 prefab + 索引路径）

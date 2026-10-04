@@ -5,6 +5,8 @@
 #include <cstring>
 #include <filesystem>
 #include <stdexcept>
+#include <set>
+#include <chrono>
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
@@ -95,7 +97,10 @@ struct NativeSfxRenderer::Impl {
     UINT epoch = 0;
     double time = 0;
     bool failed = false;
-    bool seenVisiblePixels = false;
+    std::set<std::string> prepared;
+    uint64_t workspace = 0, generation = 0;
+    int node = -1;
+    HWND outputHwnd = nullptr;
     using Step = HRESULT (*)(void*);
     Step frame = nullptr, tick = nullptr, windowFrame = nullptr, begin = nullptr, end = nullptr;
     HRESULT (*now)(void*, UINT) = nullptr;
@@ -142,6 +147,7 @@ struct NativeSfxRenderer::Impl {
         device->GetImmediateContext(&dc);
         HWND hwnd = CreateWindowExW(0, L"STATIC", L"Prefab SFX output", WS_POPUP,
             0, 0, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        outputHwnd = hwnd;
         if (!hwnd) throw std::runtime_error("创建原生输出窗口失败");
         check(api<HRESULT (*)(void*, HWND, void**)>(dll,
             "?CreateTargetWindow@KG3D_Engine@@UEAAJPEAUHWND__@@PEAPEAUIKG3D_Window@@@Z")(engine, hwnd, &window), "创建原生目标失败");
@@ -177,7 +183,7 @@ struct NativeSfxRenderer::Impl {
     void reset(const SfxFrameRequest& r) {
         if (screen) { screen->Release(); screen = nullptr; }
         epoch = GetTickCount(); time = 0;
-        seenVisiblePixels = false;
+        workspace = r.workspace; generation = r.generation; node = r.node;
         check(now(engine, epoch), "重置特效时间失败");
         check(elapsed(engine, 0), "重置特效步长失败");
         void* actor = nullptr;
@@ -220,22 +226,55 @@ struct NativeSfxRenderer::Impl {
         check(renderScene(window, scene), "绘制原生特效失败");
         check(end(window), "结束原生绘制失败");
     }
+    std::string assetKey(const SfxFrameRequest& r) {
+        auto path = std::filesystem::u8path(root) / std::filesystem::u8path(r.pssPath);
+        std::error_code ec;
+        auto stamp = std::filesystem::last_write_time(path, ec);
+        return r.pssPath + (ec ? "" : std::to_string(static_cast<long long>(stamp.time_since_epoch().count())));
+    }
+    void resize(const SfxFrameRequest& r) {
+        if (width == r.width && height == r.height) return;
+        if (staging) { staging->Release(); staging = nullptr; }
+        if (back) { back->Release(); back = nullptr; }
+        rtv = nullptr;
+        SetWindowPos(outputHwnd, nullptr, 0, 0, r.width, r.height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        check(api<HRESULT (*)(void*)>(dll, "?ResizeWindow@KG3D_Window@@UEAAJXZ")(window), "调整原生目标失败");
+        auto swap = api<IDXGISwapChain* (*)(void*)>(dll, "?GetSwapChain@KG3D_Window@@UEAAPEAUIDXGISwapChain@@XZ")(window);
+        rtv = api<ID3D11RenderTargetView* (*)(void*)>(dll, "?GetSwapChainRTV@KG3D_Window@@UEAAPEAUID3D11RenderTargetView@@XZ")(window);
+        check(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back)), "取得调整后的帧缓冲失败");
+        D3D11_TEXTURE2D_DESC desc{}; back->GetDesc(&desc);
+        if (desc.Width != UINT(r.width) || desc.Height != UINT(r.height)) throw std::runtime_error("原生目标尺寸不匹配");
+        desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.MiscFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        check(device->CreateTexture2D(&desc, nullptr, &staging), "调整读回纹理失败");
+        width = r.width; height = r.height;
+        if (screen) { RECT rect{0,0,width,height}; check(screen->SetRect(&rect), "调整裁剪失败"); }
+    }
+    void prepare(const SfxFrameRequest& r) {
+        const auto key = assetKey(r);
+        if (prepared.count(key)) return;
+        reset(r);
+        // Exercise real particles before waiting: texture uploads may start only after emission.
+        // This hidden warmup is discarded; official playback always starts with a fresh actor.
+        const double sample = std::min(5.0, std::max(1.0, r.time));
+        while (time + 1e-6 < sample) { step(std::min(1.0 / 60.0, sample - time)); Sleep(1); }
+        const auto start = GetTickCount64();
+        do { Sleep(5); step(0); } while (GetTickCount64() - start < 500);
+        prepared.insert(key);
+        reset(r);
+    }
     void render(const SfxFrameRequest& r, Image& image) {
+        if (r.operation == "cancel") return; // no drawing or simulation while idle
         if (!engine) initialize(r);
-        if (root != r.clientRoot || width != r.width || height != r.height)
-            throw std::runtime_error("原生预览尺寸或客户端已变更，请重新启动特效");
-        const bool resetActor = !screen || pss != r.pssPath || r.time + 1e-6 < time;
-        if (resetActor) reset(r);
+        if (root != r.clientRoot) throw std::runtime_error("客户端目录已变更，需要另一个引擎会话");
+        if (r.operation == "warmup") return;
+        resize(r);
+        prepare(r);
+        if (r.operation == "prepare") return;
+        if (!screen || pss != r.pssPath || r.time + 1e-6 < time || workspace != r.workspace ||
+            generation != r.generation || node != r.node) reset(r);
         transform(r);
-        // Bound each simulation step; the worker timeout still bounds expensive long seeks.
         while (time + 1e-6 < r.time) step(std::min(1.0 / 60.0, r.time - time));
         step(0);
-        // Lazy texture uploads can begin only after particles first become visible.
-        // Settle those jobs at the requested time, without advancing the simulation clock.
-        if (resetActor || !seenVisiblePixels) {
-            const auto start = GetTickCount64();
-            do { Sleep(5); step(0); } while (GetTickCount64() - start < 500);
-        }
         dc->CopyResource(staging, back);
         D3D11_MAPPED_SUBRESOURCE map{};
         check(dc->Map(staging, 0, D3D11_MAP_READ, 0, &map), "读回原生图像失败");
@@ -247,7 +286,6 @@ struct NativeSfxRenderer::Impl {
             const auto row = static_cast<const uint8_t*>(map.pData) + size_t(y) * map.RowPitch;
             auto dest = image.at(0, y);
             for (int x = 0; x < width * 4; ++x) {
-                if (x % 4 != 3 && row[x]) seenVisiblePixels = true;
                 dest[x] = uint8_t(std::lround(row[x] * tint[x % 4]));
             }
         }

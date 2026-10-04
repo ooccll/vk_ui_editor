@@ -9,6 +9,9 @@
 namespace pr {
 
 struct SfxFrameRequest {
+    std::string operation = "render"; // warmup, prepare, render, cancel
+    uint64_t workspace = 0, generation = 0;
+    int node = -1;
     std::string clientRoot;
     std::string pssPath;
     std::string backend = "client";
@@ -21,7 +24,7 @@ struct SfxFrameRequest {
     bool perspective = false, loop = true;
 };
 
-enum class SfxPreviewState { idle, starting, rendering, ready, failed };
+enum class SfxPreviewState { idle, starting, preparing, rendering, ready, failed };
 const char* sfxPreviewStateName(SfxPreviewState state);
 nlohmann::json sfxRequestJson(const SfxFrameRequest& request);
 bool parseSfxRequest(const nlohmann::json& json, SfxFrameRequest& request, std::string& error);
@@ -33,6 +36,7 @@ struct SfxFrameResult {
     double duration = 1.0;
     std::string error;
     std::vector<std::string> warnings;
+    double elapsedMs = 0;
 };
 
 // Lazy, asynchronous process boundary. DLLs and particle resources are only opened by the worker.
@@ -43,10 +47,14 @@ public:
     SfxPreview(const SfxPreview&) = delete;
     SfxPreview& operator=(const SfxPreview&) = delete;
     void request(const SfxFrameRequest& request);
+    void cancel(uint64_t workspace, uint64_t generation);
+    // Explicit failure recovery; process shutdown/recreation happens on the service thread.
+    void retry(const SfxFrameRequest& request);
     bool poll(SfxFrameResult& result);
     void stop();
     SfxPreviewState state() const;
     uint64_t launches() const;
+    bool engineReady() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

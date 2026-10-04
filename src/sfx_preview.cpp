@@ -22,6 +22,7 @@ const char* sfxPreviewStateName(SfxPreviewState s) {
     switch (s) {
         case SfxPreviewState::idle: return "idle";
         case SfxPreviewState::starting: return "starting";
+        case SfxPreviewState::preparing: return "preparing";
         case SfxPreviewState::rendering: return "rendering";
         case SfxPreviewState::ready: return "ready";
         case SfxPreviewState::failed: return "failed";
@@ -30,7 +31,7 @@ const char* sfxPreviewStateName(SfxPreviewState s) {
 }
 
 nlohmann::json sfxRequestJson(const SfxFrameRequest& r) {
-    return {{"clientRoot", r.clientRoot}, {"pssPath", r.pssPath}, {"backend", r.backend},
+    return {{"operation", r.operation}, {"workspace", r.workspace}, {"generation", r.generation}, {"node", r.node}, {"clientRoot", r.clientRoot}, {"pssPath", r.pssPath}, {"backend", r.backend},
         {"width", r.width}, {"height", r.height}, {"time", r.time},
         {"anchorX", r.anchorX}, {"anchorY", r.anchorY}, {"scaleX", r.scaleX},
         {"scaleY", r.scaleY}, {"rotation", r.rotation}, {"opacity", r.opacity},
@@ -40,6 +41,9 @@ nlohmann::json sfxRequestJson(const SfxFrameRequest& r) {
 
 bool parseSfxRequest(const nlohmann::json& j, SfxFrameRequest& r, std::string& error) {
     try {
+        r.operation = j.at("operation").get<std::string>();
+        r.workspace = j.at("workspace").get<uint64_t>(); r.generation = j.at("generation").get<uint64_t>();
+        r.node = j.at("node").get<int>();
         r.clientRoot = j.at("clientRoot").get<std::string>();
         r.pssPath = j.at("pssPath").get<std::string>();
         r.backend = j.at("backend").get<std::string>();
@@ -55,7 +59,9 @@ bool parseSfxRequest(const nlohmann::json& j, SfxFrameRequest& r, std::string& e
         for (double n : numbers) if (!std::isfinite(n)) throw std::runtime_error("non-finite value");
         if (r.width <= 0 || r.height <= 0 || r.width > 8192 || r.height > 8192
             || uint64_t(r.width) * r.height > 16 * 1024 * 1024
-            || r.time < 0 || r.time > 3600 || r.clientRoot.empty() || r.pssPath.empty()
+            || r.time < 0 || r.time > 3600 || r.clientRoot.empty()
+            || ((r.operation == "render" || r.operation == "prepare") && r.pssPath.empty())
+            || (r.operation != "render" && r.operation != "warmup" && r.operation != "prepare" && r.operation != "cancel")
             || r.backend != "client")
             throw std::runtime_error("invalid frame request");
         return true;
@@ -127,7 +133,8 @@ struct SfxPreview::Impl {
     mutable std::mutex mutex;
     std::condition_variable wake;
     std::thread thread;
-    bool quitting = false, pending = false, completed = false;
+    bool quitting = false, restarting = false, pending = false, completed = false;
+    std::atomic<bool> engineReady{false};
     uint64_t serial = 0;
     SfxFrameRequest next;
     SfxFrameResult result;
@@ -200,10 +207,11 @@ struct SfxPreview::Impl {
             uint64_t current;
             {
                 std::unique_lock<std::mutex> lock(mutex);
-                wake.wait(lock, [&] { return quitting || pending; });
-                if (quitting) break;
+                wake.wait(lock, [&] { return quitting || restarting || pending; });
+                if (quitting || restarting) break;
                 request = next; current = serial; pending = false;
             }
+            const auto started = std::chrono::steady_clock::now();
             SfxFrameResult output; output.serial = current; output.request = request; output.error = startupError;
             if (output.error.empty()) {
 #ifdef _WIN32
@@ -215,7 +223,8 @@ struct SfxPreview::Impl {
                     output.error = "特效请求超过通信容量";
                 } else {
                     std::memcpy(frame.json, json.data(), json.size());
-                    state = SfxPreviewState::rendering;
+                    state = request.operation == "warmup" ? SfxPreviewState::starting :
+                        request.operation == "prepare" ? SfxPreviewState::preparing : SfxPreviewState::rendering;
                     SetEvent(channel.request.value);
                     HANDLE events[] = {channel.shutdown.value, process.value, channel.response.value};
                     const DWORD wait = WaitForMultipleObjects(3, events, FALSE, static_cast<DWORD>(timeoutMs));
@@ -237,10 +246,12 @@ struct SfxPreview::Impl {
                             output.duration = answer.value("duration", 1.0);
                             output.warnings = answer.value("warnings", std::vector<std::string>());
                             if (output.error.empty()) {
-                                const size_t expected = static_cast<size_t>(request.width) * request.height * 4;
+                                const size_t expected = request.operation == "render" ? static_cast<size_t>(request.width) * request.height * 4 : 0;
                                 if (frame.pixelBytes != expected) throw std::runtime_error("invalid frame size");
-                                output.image = Image(request.width, request.height);
-                                std::memcpy(output.image.pixels.data(), frame.pixels, expected);
+                                if (request.operation == "render") {
+                                    output.image = Image(request.width, request.height);
+                                    std::memcpy(output.image.pixels.data(), frame.pixels, expected);
+                                }
                             }
                         } catch (const std::exception& e) { output.error = std::string("特效返回数据无效: ") + e.what(); }
                     }
@@ -251,12 +262,14 @@ struct SfxPreview::Impl {
                 }
 #endif
             }
+            output.elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
             {
                 std::lock_guard<std::mutex> lock(mutex);
+                if (!restarting && output.error.empty() && request.operation != "cancel") engineReady = true;
                 auto finishedIdentity = sfxRequestJson(request);
                 auto currentIdentity = sfxRequestJson(next);
                 finishedIdentity.erase("time"); currentIdentity.erase("time");
-                if (!quitting && finishedIdentity == currentIdentity) {
+                if (!quitting && !restarting && finishedIdentity == currentIdentity) {
                     state = output.error.empty() ? SfxPreviewState::ready : SfxPreviewState::failed;
                     result = std::move(output); completed = true;
                 }
@@ -307,10 +320,38 @@ void SfxPreview::request(const SfxFrameRequest& request) {
     impl_->next = std::move(validated); ++impl_->serial; impl_->pending = true; impl_->completed = false;
     if (!impl_->thread.joinable()) {
         impl_->quitting = false; impl_->state = SfxPreviewState::starting;
-        impl_->thread = std::thread([this] { impl_->run(); });
+        impl_->thread = std::thread([this] {
+            for (;;) {
+                impl_->run();
+                std::lock_guard<std::mutex> lock(impl_->mutex);
+                if (impl_->quitting || !impl_->restarting) break;
+                impl_->restarting = false; impl_->engineReady = false;
+            }
+        });
     }
     impl_->wake.notify_one();
 }
+void SfxPreview::cancel(uint64_t workspace, uint64_t generation) {
+    SfxFrameRequest r;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (!impl_->thread.joinable() || impl_->next.workspace != workspace) return;
+        r = impl_->next;
+    }
+    r.operation = "cancel"; r.generation = generation; request(r);
+}
+void SfxPreview::retry(const SfxFrameRequest& r) {
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->thread.joinable()) {
+            impl_->restarting = true; impl_->engineReady = false;
+            std::lock_guard<std::mutex> channelLock(impl_->channelMutex);
+            if (impl_->stopEvent) SetEvent(impl_->stopEvent);
+        }
+    }
+    request(r);
+}
+bool SfxPreview::engineReady() const { return impl_->engineReady.load(); }
 bool SfxPreview::poll(SfxFrameResult& result) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!impl_->completed) return false;
@@ -330,6 +371,7 @@ void SfxPreview::stop() {
 #endif
     impl_->wake.notify_one();
     if (impl_->thread.joinable()) impl_->thread.join();
+    impl_->engineReady = false;
     impl_->state = SfxPreviewState::idle;
 }
 SfxPreviewState SfxPreview::state() const { return impl_->state.load(); }
@@ -341,7 +383,7 @@ bool renderClientSfxFrame(const SfxFrameRequest& request, Image& image,
     static thread_local std::unique_ptr<SfxPreview> service;
     static thread_local std::string identity;
     auto json = sfxRequestJson(request); json.erase("time");
-    const auto key = json.dump();
+    const auto key = request.clientRoot;
     if (!service || key != identity) { service = std::make_unique<SfxPreview>(); identity = key; }
     service->request(request);
     SfxFrameResult result;
@@ -375,9 +417,11 @@ int runSfxPreviewWorker(const std::string& name) {
             SfxFrameRequest request;
             const auto json = nlohmann::json::parse(frame.json, frame.json + frame.jsonBytes);
             if (parseSfxRequest(json, request, error)) {
+                SetPriorityClass(GetCurrentProcess(), request.operation == "warmup" || request.operation == "prepare"
+                    ? BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
                 if (!native) native = std::make_unique<NativeSfxRenderer>();
                 native->render(request, image, warnings, error);
-                if (error.empty()) duration = estimateSfxDuration(request.clientRoot, request.pssPath);
+                if (error.empty() && (request.operation == "render" || request.operation == "prepare")) duration = estimateSfxDuration(request.clientRoot, request.pssPath);
             }
         } catch (const std::exception& e) { error = std::string("特效工作进程错误: ") + e.what(); }
         const std::string answer = nlohmann::json{{"error", error}, {"warnings", warnings}, {"duration", duration}}.dump();
