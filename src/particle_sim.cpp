@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace pr {
 
@@ -117,6 +118,12 @@ bool isUnsupportedModule(uint32_t type) {
         case kPssModVelocity:
         case kPssModVelocityLifetime:
         case kPssModVelocityAndDirectionLifetime:
+        case kPssModForceField:
+        case kPssModForceAggregate:
+        case kPssModForceWhirlwind:
+        case kPssModForceDrag:
+        case kPssModForceDragJx3:
+        case kPssModForceFieldNew:
         case kPssModRotationZ:
         case kPssModRotationLifetime:
         case kPssModSubUV:
@@ -194,6 +201,17 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
         const PssModule* modSubUV = e.module(kPssModSubUV);
         const PssModule* modSubUVLife = e.module(kPssModSubUVLifetime);
         const PssModule* modUVAni = e.module(kPssModUVAni);
+        // 受力类模块（Update，每帧改速度/位置）——存在时改用按帧积分
+        const PssModule* modForce = e.module(kPssModForceField);
+        const PssModule* modAggregate = e.module(kPssModForceAggregate);
+        const PssModule* modWhirl = e.module(kPssModForceWhirlwind);
+        const PssModule* modDrag = e.module(kPssModForceDrag);
+        const PssModule* modDragJx3 = e.module(kPssModForceDragJx3);
+        const PssModule* modForceNew = e.module(kPssModForceFieldNew);
+        const bool hasForces = (modForce != nullptr || modAggregate != nullptr || modWhirl != nullptr
+            || modDrag != nullptr || modDragJx3 != nullptr || modForceNew != nullptr)
+            // 调试开关：置 PREFAB_SFX_NO_FORCE=1 可关闭受力（用于 A/B 对比验证）
+            && std::getenv("PREFAB_SFX_NO_FORCE") == nullptr;
 
         // 发射速率（粒子/秒）
         float rate = 0.0f;
@@ -435,10 +453,147 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                 rot += 2.0f * std::atan2(quat[2], quat[3]) * 180.0f / kPi;
             }
 
-            // 位置 = 平移(T) + 旋转缩放后的出生偏移 + 速度 × 存活时间
+            // 位置：出生点 = 平移(T) + 旋转缩放后的出生偏移
+            float posX = trans[0] + sx;
+            float posY = trans[1] + sy;
+            float posZ = trans[2] + sz;
+            if (hasForces) {
+                // 受力类模块是 Update 型：按 1/30 秒步长从出生积分到当前时刻。
+                // 公式见引擎 KG3D_ParticleModule.cpp 各 Force* 模块的 Update。
+                const float dt = 1.0f / 30.0f;
+                const int steps = std::min(300, static_cast<int>(age / dt));
+                for (int s = 1; s <= steps; s++) {
+                    const float lt = std::min(1.0f, (s * dt) / life);
+                    // 23 力场：速度 += (强度 + 每轴随机扰动) × dt
+                    if (modForce != nullptr) {
+                        float st[3] = {0.0f, 0.0f, 0.0f};
+                        const PssKeyFrame* sd = distOf(modForce, 0);
+                        if (sd != nullptr) distSample(sd, lifeFrame(sd, lt), rnd, st, 3);
+                        const PssKeyFrame* dd = distOf(modForce, 1);
+                        const float df = dd != nullptr
+                            ? distScalar(dd, lifeFrame(dd, lt), 0.5f, 0.0f) : 0.0f;
+                        for (int c = 0; c < 3; c++) {
+                            st[c] += (frand(params.seed, emitterIdx, i, 40 + c) * 2.0f - 1.0f) * df;
+                        }
+                        vx += st[0] * dt; vy += st[1] * dt; vz += st[2] * dt;
+                    }
+                    // 43 力场新：强度 + normalize(扰动)×range×5×cos(2π·freq/100·t)
+                    if (modForceNew != nullptr) {
+                        float st[3] = {0.0f, 0.0f, 0.0f};
+                        const PssKeyFrame* sd = distOf(modForceNew, 0);
+                        if (sd != nullptr) distSample(sd, lifeFrame(sd, lt), rnd, st, 3);
+                        float d[3];
+                        for (int c = 0; c < 3; c++) {
+                            const PssKeyFrame* dd = distOf(modForceNew, static_cast<size_t>(1 + c));
+                            d[c] = dd != nullptr
+                                ? distScalar(dd, lifeFrame(dd, lt), frand(params.seed, emitterIdx, i, 50 + c), 0.0f)
+                                : 0.0f;
+                        }
+                        const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                        if (dl > 1e-6f) { d[0] /= dl; d[1] /= dl; d[2] /= dl; }
+                        const PssKeyFrame* fd = distOf(modForceNew, 4);
+                        const float freq = fd != nullptr ? distScalar(fd, lifeFrame(fd, lt), 0.5f, 0.0f) : 0.0f;
+                        const PssKeyFrame* rd = distOf(modForceNew, 5);
+                        const float range = rd != nullptr ? distScalar(rd, lifeFrame(rd, lt), 0.5f, 0.0f) : 0.0f;
+                        const float accel = range * 5.0f
+                            * std::cos(2.0f * kPi * freq / 100.0f * (s * dt));
+                        vx += (st[0] + d[0] * accel) * dt;
+                        vy += (st[1] + d[1] * accel) * dt;
+                        vz += (st[2] + d[2] * accel) * dt;
+                    }
+                    // 24 聚合：朝 (x,z) 目标点、强度取 y（仅 XZ 平面）
+                    if (modAggregate != nullptr) {
+                        float st[3] = {0.0f, 0.0f, 0.0f};
+                        const PssKeyFrame* sd = distOf(modAggregate, 0);
+                        if (sd != nullptr) distSample(sd, lifeFrame(sd, lt), rnd, st, 3);
+                        const float mag = st[1];
+                        float dx2 = st[0] - posX, dy2 = st[1] - posY, dz2 = st[2] - posZ;
+                        const float dl = std::sqrt(dx2 * dx2 + dy2 * dy2 + dz2 * dz2);
+                        if (dl > 1e-6f) { dx2 /= dl; dy2 /= dl; dz2 /= dl; }
+                        vx += dx2 * mag * dt;
+                        vz += dz2 * mag * dt;
+                    }
+                    // 25 龙卷风：绕轴旋转 + 向轴吸引（引擎内部固定 dt=0.032×20=0.64）
+                    if (modWhirl != nullptr) {
+                        float axis[3] = {0.0f, 1.0f, 0.0f};
+                        float center[3] = {0.0f, 0.0f, 0.0f};
+                        const PssKeyFrame* ad = distOf(modWhirl, 0);
+                        if (ad != nullptr) distSample(ad, lifeFrame(ad, lt), rnd, axis, 3);
+                        const PssKeyFrame* cd = distOf(modWhirl, 1);
+                        if (cd != nullptr) distSample(cd, lifeFrame(cd, lt), rnd, center, 3);
+                        const PssKeyFrame* rdd = distOf(modWhirl, 2);
+                        const float rotSpd = rdd != nullptr ? distScalar(rdd, lifeFrame(rdd, lt), 0.5f, 0.0f) : 0.0f;
+                        const PssKeyFrame* atd = distOf(modWhirl, 3);
+                        const float attract = atd != nullptr ? distScalar(atd, lifeFrame(atd, lt), 0.5f, 0.0f) : 0.0f;
+                        const float kdt = 0.64f;   // 引擎固定值
+                        const float axLen = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+                        const float angle = rotSpd * kdt;
+                        if (axLen > 1e-6f && std::fabs(angle) > 1e-6f) {
+                            const float kx = axis[0] / axLen, ky = axis[1] / axLen, kz = axis[2] / axLen;
+                            const float c = std::cos(angle), sn = std::sin(angle);
+                            auto rotAbout = [&](float& px, float& py, float& pz, float ox, float oy, float oz) {
+                                const float dx3 = px - ox, dy3 = py - oy, dz3 = pz - oz;
+                                const float dot = dx3 * kx + dy3 * ky + dz3 * kz;
+                                const float cx3 = ky * dz3 - kz * dy3;
+                                const float cy3 = kz * dx3 - kx * dz3;
+                                const float cz3 = kx * dy3 - ky * dx3;
+                                const float rx3 = dx3 * c + cx3 * sn + kx * dot * (1.0f - c);
+                                const float ry3 = dy3 * c + cy3 * sn + ky * dot * (1.0f - c);
+                                const float rz3 = dz3 * c + cz3 * sn + kz * dot * (1.0f - c);
+                                px = ox + rx3; py = oy + ry3; pz = oz + rz3;
+                            };
+                            rotAbout(posX, posY, posZ, center[0], center[1], center[2]);
+                            rotAbout(vx, vy, vz, 0.0f, 0.0f, 0.0f);
+                        }
+                        if (std::fabs(attract) > 1e-6f) {
+                            const float px2 = posX - center[0], py2 = posY - center[1], pz2 = posZ - center[2];
+                            const float dot = px2 * axis[0] + py2 * axis[1] + pz2 * axis[2];
+                            const float l2 = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
+                            const float t3 = l2 > 1e-6f ? dot / l2 : 0.0f;
+                            float fx2 = center[0] + axis[0] * t3, fy2 = center[1] + axis[1] * t3, fz2 = center[2] + axis[2] * t3;
+                            float dx4 = px2 - (fx2 - center[0]), dy4 = py2 - (fy2 - center[1]), dz4 = pz2 - (fz2 - center[2]);
+                            const float dl4 = std::sqrt(dx4 * dx4 + dy4 * dy4 + dz4 * dz4);
+                            if (dl4 > 1e-6f) {
+                                const float k4 = -attract * kdt / dl4;
+                                posX += dx4 * k4; posY += dy4 * k4; posZ += dz4 * k4;
+                            }
+                        }
+                    }
+                    // 32 阻力：每轴线性衰减（引擎 fDeltaFrameTime = dt×33）
+                    if (modDrag != nullptr) {
+                        float dg[3] = {0.0f, 0.0f, 0.0f};
+                        const PssKeyFrame* dd = distOf(modDrag, 0);
+                        if (dd != nullptr) distSample(dd, lifeFrame(dd, lt), rnd, dg, 3);
+                        const float rd = 0.5f * (dt * 33.0f);
+                        float* vel[3] = {&vx, &vy, &vz};
+                        for (int c = 0; c < 3; c++) {
+                            const float dr = dg[c] * rd;
+                            if (dr > 0.0f) {
+                                if (std::fabs(*vel[c]) > dr) *vel[c] += (*vel[c] < 0.0f ? dr : -dr);
+                                else *vel[c] = 0.0f;
+                            }
+                        }
+                    }
+                    // 35 阻力(JX3)：每轴乘性衰减
+                    if (modDragJx3 != nullptr) {
+                        float dg[3] = {0.0f, 0.0f, 0.0f};
+                        const PssKeyFrame* dd = distOf(modDragJx3, 0);
+                        if (dd != nullptr) distSample(dd, lifeFrame(dd, lt), rnd, dg, 3);
+                        float* vel[3] = {&vx, &vy, &vz};
+                        for (int c = 0; c < 3; c++) {
+                            const float k = 1.0f - dg[c] * 0.01f;
+                            *vel[c] *= k > 0.0f ? k : 0.0f;
+                        }
+                    }
+                    posX += vx * dt; posY += vy * dt; posZ += vz * dt;
+                }
+            } else {
+                posX += vx * age;
+                posY += vy * age;
+            }
             SfxParticle p;
-            p.x = trans[0] + sx + vx * age;
-            p.y = trans[1] + sy + vy * age;
+            p.x = posX;
+            p.y = posY;
             p.size = sizeW;
             p.sizeH = sizeHt;
             p.rotationDeg = rot;

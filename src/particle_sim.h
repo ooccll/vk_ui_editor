@@ -37,6 +37,13 @@ enum PssModuleType : uint32_t {
     kPssModSubUV = 26,
     kPssModSubUVLifetime = 27,
     kPssModUVAni = 28,
+    // 受力类（Update 模块，需要按帧积分）
+    kPssModForceField = 23,
+    kPssModForceAggregate = 24,
+    kPssModForceWhirlwind = 25,
+    kPssModForceDrag = 32,
+    kPssModForceDragJx3 = 35,
+    kPssModForceFieldNew = 43,
 };
 
 struct SfxSimParams {
