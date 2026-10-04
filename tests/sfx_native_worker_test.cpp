@@ -100,7 +100,17 @@ int main(int argc, char** argv) {
         check(delayed,"test PSS has no launcher");
         std::ofstream file("build/native-delayed.pss",std::ios::binary); file.write(bytes.data(),bytes.size()); file.close();
         r.pssPath=std::filesystem::absolute("build/native-delayed.pss").u8string(); r.time=0; ++r.generation;
-        r.operation="prepare"; auto delayPrepared=request(preview,r);
+        r.operation="prepare"; preview.request(r);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const std::string delayedPath=r.pssPath;
+        preview.cancel(r.workspace,++r.generation);
+        r.operation="render";r.pssPath="data/public/TagEditor/Default.pss";r.time=0.96;
+        const auto cancelStart=std::chrono::steady_clock::now();
+        auto cancelledPrepare=request(preview,r);
+        check(cancelledPrepare.error.empty() && std::chrono::steady_clock::now()-cancelStart<std::chrono::milliseconds(600),
+            "obsolete preparation blocks latest selection");
+        r.operation="prepare";r.pssPath=delayedPath;r.time=0; ++r.generation;
+        auto delayPrepared=request(preview,r);
         check(delayPrepared.error.empty(),"delayed preparation failed");
         r.operation="render"; r.time=2.96; auto delayFrame=request(preview,r);
         check(delayFrame.error.empty(),"delayed rendering failed");

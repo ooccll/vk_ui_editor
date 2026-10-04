@@ -56,6 +56,10 @@ def main():
     assert failed["sfx"]["state"] == "failed" and failed["sfx"]["error"], failed["sfx"]
     assert failed["sfx"]["launches"] == 1 and not failed["sfx"]["playing"], failed["sfx"]
     assert failed["imageHash"] == idle["imageHash"], "SFX failure changed the UI image"
+    retried = run(args.exe, source, client, "retry", play=True,
+                  actions=[{"frame": 40, "op": "scroll", "y": 1000}] + ui.click(44, "13:sfx-play"))
+    assert retried["sfx"]["launches"] == 2 and retried["sfx"]["error"], retried["sfx"]
+    assert retried["imageHash"] == idle["imageHash"]
     changed = run(args.exe, source, client, "switch_node", play=True,
                   actions=[{"frame": 40, "op": "inspect", "id": 8}])
     assert not changed["sfx"]["hasFrame"], changed["sfx"]

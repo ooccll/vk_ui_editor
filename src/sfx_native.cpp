@@ -106,6 +106,7 @@ struct NativeSfxRenderer::Impl {
     uint64_t workspace = 0, generation = 0;
     int node = -1;
     HWND outputHwnd = nullptr;
+    std::filesystem::file_time_type dllStamp, adapterStamp;
     using Step = HRESULT (*)(void*);
     Step frame = nullptr, tick = nullptr, windowFrame = nullptr, begin = nullptr, end = nullptr;
     HRESULT (*now)(void*, UINT) = nullptr;
@@ -138,6 +139,8 @@ struct NativeSfxRenderer::Impl {
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (!adapterDll) throw std::runtime_error("加载客户端适配层失败，Windows 错误 " + std::to_string(GetLastError()));
         requireVersion(adapterDll, adapterVersion, "客户端适配层");
+        dllStamp = std::filesystem::last_write_time(bin / "KG3DEngineDX11EX64.dll");
+        adapterStamp = std::filesystem::last_write_time(bin / "KG3DEngineAdapterX64.dll");
         metrics["dllMs"] = GetTickCount64() - started;
         const auto pythonStart = GetTickCount64();
         preparePython(base);
@@ -289,6 +292,10 @@ struct NativeSfxRenderer::Impl {
         if (r.operation == "cancel") return; // no drawing or simulation while idle
         if (!engine) initialize(r);
         if (root != r.clientRoot) throw std::runtime_error("客户端目录已变更，需要另一个引擎会话");
+        const auto bin = std::filesystem::u8path(root) / "bin64";
+        if (std::filesystem::last_write_time(bin / "KG3DEngineDX11EX64.dll") != dllStamp ||
+            std::filesystem::last_write_time(bin / "KG3DEngineAdapterX64.dll") != adapterStamp)
+            throw std::runtime_error("客户端引擎文件已更新，请点击播放重新初始化");
         if (r.operation == "warmup") return;
         checkCancelled();
         resize(r);
