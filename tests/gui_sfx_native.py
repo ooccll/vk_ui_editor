@@ -13,12 +13,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
     parser.add_argument("--client", default="G:/HD/sword3-products/client")
+    parser.add_argument("--pss", default="data/public/TagEditor/Default.pss")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     source = OUT / "Native.prefab"
     data = [{"__type__": "cc.Prefab", "data": ui.ref(1)}, ui.node("Native SFX", components=(2,)),
             {"__type__": "cc.SFX", "node": ui.ref(1), "_enabled": True,
-             "pssPath": "data/public/TagEditor/Default.pss", "loop": True, "z": 0.5, "isPerspective": False}]
+             "pssPath": args.pss, "loop": True, "z": 0.5, "isPerspective": False}]
     source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     original = source.read_bytes()
 
