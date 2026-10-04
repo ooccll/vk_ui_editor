@@ -5924,7 +5924,7 @@ int main(int argc, char** argv) {
     bool devNoText = false;
     bool devSfx = false;
     bool devSfxAutoPlay = false;    // --sfx-play：选中特效节点后自动起播（自动化验证用）
-    int devSfxBackend = 1;
+    int devSfxBackend = 0;
     std::string devSfxRoot;
     double devSfxTime = 0.0;
     bool devNoDynamicOverlay = false;

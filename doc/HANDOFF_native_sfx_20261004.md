@@ -1,5 +1,43 @@
 # 原生特效后端交接（2026-10-04）
 
+## 续接后的最新进展（下方原始交接保留为历史证据）
+
+用户已明确继续，并确认没有 HD 对应源码。当前已接入原生工作进程，不再停留于加载检查。
+生产后端见 `src/sfx_native.cpp`，协议与能力边界见 `doc/SFX_isolated_backend.md`。
+
+- 确认参数 ABI 不匹配：当前客户端 `KG3D_Engine::Init` 的 RVA `0x9588e6` 指令
+  `lea rcx, [r12 + 0xf84]` 将参数中的根目录交给文件系统；Classic SDK 却把目录放在 2860。
+  HD 的目录偏移为 3972，初始化结构大小 4256，Option 大小 3880，Config 大小 68。
+  这些大小与目录偏移由编辑器**匹配的** DLL/PDB 独立佐证，不能据此宣称全套 Classic SDK 兼容。
+- 同版本编辑器符号位于 `G:/HD/sword3-products/EditorTool/QParticleSysEditorDX11/`，
+  引擎 GUID `5de0f1cf-0cf6-41fa-afa0-301b0bc53528`、age=1。UGC 适配层匹配符号位于
+  `G:/HD/sword3-products/EditorTool/UGCClient/bin64/`，GUID
+  `6560c2c9-701a-4dcc-b3b1-07128981fb8a`、age=1。**它们不是当前客户端的匹配符号。**
+- 成功路径是当前客户端自带的 `Get3DEngineInterface` + `SetEngineWorkingRootDirectory`，
+  调用 HD 接口的首项 `Init`，让适配层自行构造初始化结构。HD 前三项是 `Init / Init2 / UnInit`，
+  Classic 的 `SetDebugFlag / Init / UnInit` 不适用。
+- 当前客户端适配层 GUID 为 `38c16504-941d-4aee-b4b4-b6e6de0a7013`、age=1；
+  引擎仍为下文记录的 `d8e56e97-e48b-433b-b4b5-345df0e04a0d`、age=1。
+  生产代码检查这两个身份，仅使用已验证入口；DLL 升级必须重新探针验证。
+- 引擎内嵌 Python 重写 `Py_SetPath`，单设 `PYTHONPATH` 无效。需要在工作进程私有目录下提供
+  `PythonLib.zip` 或 `data/rcdata/PythonLib`。生产代码复制客户端自带 `.py` 文件，不分发其运行库。
+- 适配层需要真实 HWND 完成 UI 初始化；隐藏窗口即可。null HWND 会在底层引擎初始化成功后失败。
+- 原生 `data/public/TagEditor/Default.pss` 已成功出图。实验日志位于
+  `build/sfx_sdk/adapter/initialize-window.stdout.log`、`render-transparent.stdout.log`。
+  集成测试图位于 `build/native-worker.png`。当前这些是简单粒子画面证据，尚未逐类验收复杂特效。
+- 手动计时需关闭自动更新，在 `FrameMove` 后设置 elapsed，并显式增加帧编号。
+  透明绘制顺序：窗口 BeginPaint → 清为透明 → DrawScreen3DSFX → RenderScene → EndPaint。
+  GPU 读回仍是预乘 RGB，主界面使用既有 `ONE / INV_SRC_ALPHA` 合成。
+- Actor 虚基类引用计数转换由 MSVC vbtable 完成，已验证 `+32` 的 vbtable 起项为 `-32`、
+  次项指向 BaseActor，绑定屏幕特效后引用数为 2。交还创建引用后由屏幕特效管理，回拖可释放重建。
+- `tests/sfx_abi_probe.cpp` 新增 `--dll`、`--symbols`、`--type`，并打印成员和方法参数类型。
+  `tests/sfx_native_probe.cpp --initialize` 对已知不匹配的 Classic 布局返回 5，不再执行危险初始化。
+- 新增 `tests/sfx_adapter_probe.cpp` / `sfx_adapter_render.h` 用于隔离的初始化与出图实验；
+  `tests/sfx_native_worker_test.cpp` 用真实工作进程验证原生画面、透明度、前进/回拖、复用及重试。
+
+当前边界：只接入已验证的正交屏幕特效，透视模式明确报错；背景/深度未传入，复杂材质、
+Mesh/Trail/Beam/Meteor/Track 和后处理未逐项与游戏对比。不能宣称完全还原。
+
 ## 用户目标与暂停位置
 
 用户希望复用 `G:\HD\sword3-products\client` 的游戏引擎 DLL，还原 Mesh、Trail、Beam、Meteor、
