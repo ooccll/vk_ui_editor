@@ -422,7 +422,7 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
             context.options.sfxWarnings->push_back(node.name + ": " + w);
         }
     }
-    if (!assets->textureOk || assets->texture.empty()) return;
+    if (assets->materialSlots.empty()) return;
 
     SfxSimParams sp;
     sp.timeSeconds = static_cast<float>(context.options.sfxTime);
@@ -448,8 +448,14 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
     }
 
     constexpr double kDeg2Rad = kPiRender / 180.0;
-    const Image& tex = assets->texture;
     for (const SfxParticle& p : sim.particles) {
+        // 按发射器的 materialIndex 选择该层的贴图与混合（超出范围回退到第 0 个材质）
+        size_t slotIdx = static_cast<size_t>(std::max(0, p.materialIndex));
+        if (assets->materialSlots.empty()) break;
+        if (slotIdx >= assets->materialSlots.size()) slotIdx = 0;
+        const SfxMaterialSlot& slot = assets->materialSlots[slotIdx];
+        if (!slot.textureOk || slot.texture.empty()) continue;
+        const Image& tex = slot.texture;
         const double sizePx = p.size * s;
         if (sizePx < 0.5) continue;
         const double cx = ax + p.x * s;
@@ -465,10 +471,8 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
         const int cg = static_cast<int>(std::lround(node.colorG * p.rgba[1]));
         const int cb = static_cast<int>(std::lround(node.colorB * p.rgba[2]));
         const double alpha = (effectiveOpacity / 255.0) * p.rgba[3];
-        // 材质混合模式（来自材质定义；加法/调制/标准 alpha，缺省 alpha）
         drawTexturedQuad(img, tex, cx, cy, sizePx, sizePx, -p.rotationDeg * kDeg2Rad, u0, v0, u1,
-                         v1, cr, cg, cb, alpha, assets->srcFactor, assets->dstFactor,
-                         &context.clip);
+                         v1, cr, cg, cb, alpha, slot.srcFactor, slot.dstFactor, &context.clip);
     }
 }
 
@@ -1247,6 +1251,12 @@ bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
 
     out = Image(layerW, layerH, 0, 0, 0, 0);
     return renderNode(context, node, out, nullptr, 255.0, err);
+}
+
+void collectSfxNodeIds(Node* root, std::set<int>& out) {
+    if (root == nullptr) return;
+    if (root->getEnabledComponent("cc.SFX") != nullptr) out.insert(root->idx);
+    for (Node* child : root->children) collectSfxNodeIds(child, out);
 }
 
 } // namespace pr

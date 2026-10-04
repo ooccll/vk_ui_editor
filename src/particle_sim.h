@@ -58,6 +58,7 @@ struct SfxParticle {
     int subV = 0;
     int subCols = 1;
     int subRows = 1;
+    int materialIndex = 0;    // 发射器的 materialIndex（选择材质/贴图/混合）
 };
 
 struct SfxSimResult {

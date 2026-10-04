@@ -80,6 +80,11 @@ struct RenderOptions {
     std::vector<std::string>* sfxWarnings = nullptr;
 };
 
+// 收集树中所有带启用 cc.SFX 的节点 idx。SFX 预览时常把这些节点并入
+// RenderOptions::forcedVisibleNodes——特效节点在 prefab 里往往是 active=false、
+// 运行时才由逻辑激活，静态预览看不到。
+void collectSfxNodeIds(Node* root, std::set<int>& out);
+
 // 在 img 上求 alpha 达阈值的像素边界；全部低于阈值返回 false（完全透明）。
 // 返回的坐标是闭区间 [x0,x1]×[y0,y1]。
 bool alphaBounds(const Image& img, int threshold, int& x0, int& y0, int& x1, int& y1);

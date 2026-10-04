@@ -35,6 +35,8 @@ subcommands:
           [--background] [--no-text] [--no-sprites]
           SFX 特效近似预览：把 .prefab 里 cc.SFX 引用的 .pss 粒子按给定时刻渲染。
           特效数据根默认由 prefab 路径自动推导，--sfx-root 仅作显式覆盖；
+          默认强制显示带 cc.SFX 的节点（此类节点常为 active=false、运行时才激活），
+          --no-force-visible 可关闭；
           --seq 导出序列帧（默认单帧）。结果为近似，非引擎逐像素还原。
   incr-selftest <prefab> [--canvas-w N] [--canvas-h N] [--rects N] [--pretty]
           开发期验证：随机矩形裁剪重渲染与若干属性编辑后的脏矩形局部重绘，

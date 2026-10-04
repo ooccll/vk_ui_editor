@@ -13,14 +13,24 @@
 
 namespace pr {
 
+// 一个材质槽：贴图 + 混合模式（发射器按 materialIndex 取用）
+struct SfxMaterialSlot {
+    Image texture;                 // 已解码贴图（可能为空）
+    bool textureOk = false;
+    std::string texturePath;
+    int srcFactor = 770;
+    int dstFactor = 771;
+};
+
 struct SfxAssets {
     PssFile pss;
-    Image texture;                 // 已解码的贴图（可能为空）
+    Image texture;                 // material[0] 的贴图（兼容/汇总用）
     std::string pssPath;           // 实际命中的 .pss 绝对路径
     std::string texturePath;       // 实际命中的贴图绝对路径
     // 材质混合（来自材质定义 .JsonDef 的 RenderState.BlendMode，缺省标准 alpha）
-    int srcFactor = 770;           // D3D 混合枚举值（用于 blendFactor）
+    int srcFactor = 770;           // material[0] 的混合（兼容用）
     int dstFactor = 771;
+    std::vector<SfxMaterialSlot> materialSlots;   // 按 .pss 内的材质顺序
     bool pssOk = false;
     bool textureOk = false;
     std::vector<std::string> warnings;

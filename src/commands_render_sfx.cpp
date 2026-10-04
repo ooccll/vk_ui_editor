@@ -80,6 +80,12 @@ int cmdRenderSfx(const Args& a) {
     pipeline.diagnostics = &diagnostics;
     pr::preparePrefabLayout(tree, prefabPath, pipeline);
 
+    // 默认强制显示带 cc.SFX 的节点——特效节点多为 active=false、运行时才激活。
+    // --no-force-visible 可关闭，严格按 prefab 的 active 状态渲染。
+    if (!a.has("no-force-visible")) {
+        pr::collectSfxNodeIds(tree.root, opt.forcedVisibleNodes);
+    }
+
     const std::shared_ptr<const pr::AssetIndex> indexRef = pr::AssetIndex::forPrefab(prefabPath);
     pr::AtlasCache atlas(*indexRef);
     pr::RenderStats stats;

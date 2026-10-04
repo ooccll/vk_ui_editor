@@ -164,37 +164,40 @@ bool loadSfxAssets(const std::string& dataRoot, const std::string& pssRelPath,
     assets->pssOk = true;
     appendWarnings(assets->pss, *assets);
 
-    // 贴图：取第一个材质的第一张贴图
-    std::string texRel;
-    for (const PssMaterial& m : assets->pss.materials) {
-        if (!m.textureFile.empty()) { texRel = m.textureFile; break; }
-    }
-    if (texRel.empty()) {
-        assets->warnings.push_back("特效未解析出贴图路径");
-    } else {
-        for (const std::string& cand : textureCandidates(joinRoot(dataRoot, texRel))) {
-            std::string derr;
-            Image img;
-            if (decodeImage(cand, img, derr)) {
-                assets->texture = std::move(img);
-                assets->textureOk = true;
-                assets->texturePath = cand;
-                break;
+    // 逐个材质：解析贴图（.tga 缺省回退 .dds）与混合模式；发射器按 materialIndex 取用。
+    assets->materialSlots.resize(assets->pss.materials.size());
+    for (size_t mi = 0; mi < assets->pss.materials.size(); mi++) {
+        const PssMaterial& m = assets->pss.materials[mi];
+        SfxMaterialSlot& slot = assets->materialSlots[mi];
+        if (m.textureFile.empty()) {
+            assets->warnings.push_back("材质[" + std::to_string(mi) + "]未解析出贴图路径");
+        } else {
+            for (const std::string& cand : textureCandidates(joinRoot(dataRoot, m.textureFile))) {
+                std::string derr;
+                Image img;
+                if (decodeImage(cand, img, derr)) {
+                    slot.texture = std::move(img);
+                    slot.textureOk = true;
+                    slot.texturePath = cand;
+                    break;
+                }
+            }
+            if (!slot.textureOk) {
+                assets->warnings.push_back("材质[" + std::to_string(mi) + "]贴图未能加载: "
+                                           + m.textureFile);
             }
         }
-        if (!assets->textureOk) {
-            assets->warnings.push_back("贴图未能加载: " + texRel);
+        if (!m.defineName.empty()) {
+            const int blendMode = readMaterialBlendMode(joinRoot(dataRoot, m.defineName));
+            if (blendMode >= 0) blendFactorsFor(blendMode, slot.srcFactor, slot.dstFactor);
         }
     }
-
-    // 材质混合模式：取第一个有定义名的材质，读其 .JsonDef 的 RenderState.BlendMode
-    for (const PssMaterial& m : assets->pss.materials) {
-        if (m.defineName.empty()) continue;
-        const int blendMode = readMaterialBlendMode(joinRoot(dataRoot, m.defineName));
-        if (blendMode >= 0) {
-            blendFactorsFor(blendMode, assets->srcFactor, assets->dstFactor);
-            break;
-        }
+    if (!assets->materialSlots.empty()) {
+        assets->texture = assets->materialSlots[0].texture;
+        assets->textureOk = assets->materialSlots[0].textureOk;
+        assets->texturePath = assets->materialSlots[0].texturePath;
+        assets->srcFactor = assets->materialSlots[0].srcFactor;
+        assets->dstFactor = assets->materialSlots[0].dstFactor;
     }
 
     {

@@ -137,16 +137,34 @@ void addUnsupported(SfxSimResult& out, uint32_t type) {
 
 } // namespace
 
+// 引擎 PARSYS_LAUNCHER_TYPE：0=普通粒子，1=mesh 粒子，2=拖尾，3=光束，4=刀光，
+// 5=模型引用，6=声音引用，7=贴花，8=点光源，9=wwise，10=动态面板，11=FleX。
+// 其中 mesh/拖尾/光束/刀光 用「公告板贴图」近似（形态不还原，但至少能看见层）；
+// 声音/点光源/贴花/模型引用/FleX/wwise/动态面板 不产生可绘制的 2D 粒子，跳过。
+bool launcherDrawableAsBillboard(uint8_t type) {
+    return type <= 4;
+}
+bool launcherSkippable(uint8_t type) {
+    return type == 6 || type == 8 || type == 9 || type == 10 || type == 11;
+}
+
 void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& out) {
     const float t = std::max(0.0f, params.timeSeconds);
     for (size_t ei = 0; ei < pss.emitters.size(); ei++) {
         const PssEmitter& e = pss.emitters[ei];
         const int emitterIdx = static_cast<int>(ei);
 
-        // 非普通粒子（mesh/beam/trail/meteor/decal/pointlight…）无法用公告板近似
-        if (e.launcherType != 0) {
+        if (launcherSkippable(e.launcherType)) {
             addUnsupported(out, 0xFFFF0000u | e.launcherType);
             continue;
+        }
+        if (!launcherDrawableAsBillboard(e.launcherType)) {
+            addUnsupported(out, 0xFFFF0000u | e.launcherType);
+            continue;
+        }
+        if (e.launcherType != 0) {
+            // mesh/拖尾/光束/刀光：按公告板近似，标记"形态未还原"
+            addUnsupported(out, 0xFFFF0000u | e.launcherType);
         }
         for (const PssModule& m : e.modules) {
             if (isUnsupportedModule(m.type)) addUnsupported(out, m.type);
@@ -385,6 +403,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             p.y = sy + vy * age;
             p.size = size;
             p.rotationDeg = rot;
+            p.materialIndex = e.materialIndex;
             for (int c = 0; c < 4; c++) p.rgba[c] = rgba[c];
 
             // 子 UV（若给出总数则按方阵切分）

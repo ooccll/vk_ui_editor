@@ -416,6 +416,8 @@ struct AppState {
     bool sfxRootOverride = false;               // --sfx-root 显式覆盖时置位，跳过自动推导
     std::vector<std::string> sfxWarnings;       // 最近一次渲染收集到的提示
     std::set<std::string> sfxLoggedWarnings;    // 已写进日志的提示（去重）
+    std::string sfxForcedAbs;                   // 已收集「强制显示 SFX 节点」的文档
+    std::set<int> sfxForcedNodes;               // 带 cc.SFX 的节点 idx（按文档缓存）
 
     std::vector<std::string> log;
     // 有新日志行时置为要连续请求贴底的帧数（绘制日志时递减；见日志绘制处为什么不止一帧）
@@ -1880,6 +1882,15 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     ro.sfxTime = static_cast<double>(st.sfxTime);
     st.sfxWarnings.clear();
     ro.sfxWarnings = &st.sfxWarnings;
+    // SFX 预览：强制显示带 cc.SFX 的节点（多为 active=false、运行时才激活），按文档缓存
+    if (st.sfxEnabled) {
+        if (st.sfxForcedAbs != abs) {
+            st.sfxForcedAbs = abs;
+            st.sfxForcedNodes.clear();
+            pr::collectSfxNodeIds(tree.root, st.sfxForcedNodes);
+        }
+        for (int id : st.sfxForcedNodes) ro.forcedVisibleNodes.insert(id);
+    }
     const std::vector<int> keepSelPath = keepSelection;
     // 本次布局后各节点的屏幕包围盒
     pr::Viewport vp;
