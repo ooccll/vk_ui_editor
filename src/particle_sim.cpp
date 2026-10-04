@@ -318,7 +318,8 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
         const float launcherSizeUnitW = (e.launcherType == 1) ? meshUnitW : 1.0f;
         const float launcherSizeUnitH = (e.launcherType == 1) ? meshUnitH : 1.0f;
         // POINT/RECTANGLE/CIRQUE 时引擎把 NORMAL 方向提升为 ICON（KG3D_ParticleModule.cpp:2145）
-        const bool shapeSimple = shapeType >= kPssModShapePoint && shapeType <= kPssModShapeCirque;
+        const bool shapeSimple = shapeType >= static_cast<int>(kPssModShapePoint)
+            && shapeType <= static_cast<int>(kPssModShapeCirque);
 
         const int cap = std::min(static_cast<int>(births.size()), kMaxParticles);
         for (int i = 0; i < cap; i++) {
