@@ -488,10 +488,19 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                 rot = distScalar(distOf(modRot, 0), startFrame(distOf(modRot, 0)), rnd, 0.0f);
             }
 
-            // 面片朝向：FOLLOW_LAUNCHER(12)/BILLBOARD_LAUNCHERDIR(14) 时，面片随发射器朝向旋转
+            // 面片朝向（引擎 PARSYS_PARTICLE_FACETYPE，KG3D_ParticleLauncher.cpp:1201-1332）：
+            //  · 12/13 FOLLOW_LAUNCHER(_MESH)、14 BB_LAUNCHERDIR：面片随发射器朝向旋转
+            //  · 1 VELOCITY、11 BB_VELOCITY：面片 +Y 对齐粒子速度方向
+            float velRot = 0.0f;
             if (e.faceType == 12 || e.faceType == 14) {
                 rot += 2.0f * std::atan2(quat[2], quat[3]) * 180.0f / kPi;
+            } else if (e.faceType == 1 || e.faceType == 11) {
+                const float sp2 = std::sqrt(vx * vx + vy * vy);
+                if (sp2 > 1e-4f) velRot = std::atan2(vy, vx) * 180.0f / kPi - 90.0f;
             }
+            rot += velRot;
+            // 特效整体随宿主节点旋转
+            rot += params.nodeRotationDeg;
 
             // 位置：出生点 = 平移(T) + 旋转缩放后的出生偏移
             float posX = trans[0] + sx;
@@ -630,6 +639,15 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             } else {
                 posX += vx * age;
                 posY += vy * age;
+            }
+            // 特效整体随宿主节点旋转：绕发射器原点旋转最终位置
+            if (params.nodeRotationDeg != 0.0f) {
+                const float nr = params.nodeRotationDeg * kPi / 180.0f;
+                const float nc = std::cos(nr), ns = std::sin(nr);
+                const float rx4 = posX * nc - posY * ns;
+                const float ry4 = posX * ns + posY * nc;
+                posX = rx4;
+                posY = ry4;
             }
             SfxParticle p;
             p.x = posX;

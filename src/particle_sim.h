@@ -53,6 +53,8 @@ struct SfxSimParams {
     float timeSeconds = 0.0f;
     // pss 单位 → 像素的比例（通常取节点世界缩放 × 视口缩放）。
     float pixelPerUnit = 1.0f;
+    // 宿主节点的世界旋转（度）。引擎里特效整体随节点旋转，粒子面片与出生位置一起转。
+    float nodeRotationDeg = 0.0f;
     uint32_t seed = 20240501u;
 };
 

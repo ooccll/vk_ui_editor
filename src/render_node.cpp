@@ -428,6 +428,7 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
 
     SfxSimParams sp;
     sp.timeSeconds = static_cast<float>(context.options.sfxTime);
+    sp.nodeRotationDeg = static_cast<float>(node.worldRotationZ * 180.0 / kPiRender);
     SfxSimResult sim;
     simulatePss(assets->pss, sp, sim);
     if (context.options.sfxWarnings != nullptr) {
