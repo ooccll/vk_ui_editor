@@ -45,6 +45,12 @@
 软粒子及完整后处理一致性未验收。时间轴上限仍由既有 PSS 分析估算，不能当作引擎精确时长。
 过长或过重的时间跳转仍受工作进程 15 秒超时约束。
 
+特效基础形状、粒子大小及发射位置由 PSS 定义，再应用节点与祖先的世界位置、缩放和旋转。
+节点宽高不是粒子尺寸。Widget/Layout 可覆盖节点布局；根节点按普通预览规则居中。
+客户端模式的 `DrawScreen3DSFX` 不会像 movie-editor 模式那样自动应用 ScreenSfx 变换，
+因此必须同时调用原生 `IKG3D_BaseActor::SetLocal`。使用以画布中心为原点、Y 向上的正交世界坐标，
+一世界单位对应一个输出像素。暂停后的属性修改会重建对应粒子实例并渲染原时间点，保留引擎进程。
+
 已删除近似粒子模拟器、材质图层合成和粒子四边形绘制路径。PSS 解析仅保留为时间轴元数据估算，
 不用于模拟、绘制或加载近似材质。
 
@@ -65,6 +71,7 @@ zig c++ -std=c++17 -O2 -I. -Isrc tests/sfx_native_worker_test.cpp src/sfx_previe
 build/sfx_native_worker_test.exe
 python tests/gui_sfx_native.py
 python tests/gui_sfx_startup.py
+python tests/gui_sfx_transform.py
 python tests/gui_sfx_native.py --pss 'data/source/other/新特效/其他/Pss/UI_长歌门蓝条01.pss'
 ```
 
