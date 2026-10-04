@@ -79,6 +79,7 @@ struct SharedFrame {
     uint32_t magic, version, jsonBytes, pixelBytes;
     uint64_t serial;
     volatile LONG cancelTicket;
+    LONG requestTicket;
     char json[kJsonCapacity];
     uint8_t pixels[kPixelsCapacity];
 };
@@ -208,11 +209,17 @@ struct SfxPreview::Impl {
         while (true) {
             SfxFrameRequest request;
             uint64_t current;
+#ifdef _WIN32
+            LONG requestTicket = 0;
+#endif
             {
                 std::unique_lock<std::mutex> lock(mutex);
                 wake.wait(lock, [&] { return quitting || restarting || pending; });
                 if (quitting || restarting) break;
                 request = next; current = serial; pending = false;
+#ifdef _WIN32
+                if (channel.frame) requestTicket = InterlockedCompareExchange(&channel.frame->cancelTicket, 0, 0);
+#endif
             }
             const auto started = std::chrono::steady_clock::now();
             SfxFrameResult output; output.serial = current; output.request = request; output.error = startupError;
@@ -221,6 +228,7 @@ struct SfxPreview::Impl {
                 const std::string json = sfxRequestJson(request).dump();
                 SharedFrame& frame = *channel.frame;
                 frame.magic = kMagic; frame.version = kVersion; frame.serial = current;
+                frame.requestTicket = requestTicket;
                 frame.jsonBytes = static_cast<uint32_t>(json.size()); frame.pixelBytes = 0;
                 if (json.size() > kJsonCapacity) {
                     output.error = "特效请求超过通信容量";
@@ -440,7 +448,8 @@ int runSfxPreviewWorker(const std::string& name) {
                 SetPriorityClass(GetCurrentProcess(), request.operation == "warmup" || request.operation == "prepare"
                     ? BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
                 if (!native) native = std::make_unique<NativeSfxRenderer>();
-                const LONG ticket = InterlockedCompareExchange(&frame.cancelTicket, 0, 0);
+                // Snapshot belongs to the dispatched request, not the worker's later receive time.
+                const LONG ticket = frame.requestTicket;
                 native->render(request, image, warnings, error, [&] {
                     return WaitForSingleObject(channel.shutdown.value, 0) == WAIT_OBJECT_0 ||
                         InterlockedCompareExchange(&frame.cancelTicket, 0, 0) != ticket;
