@@ -407,7 +407,7 @@ struct AppState {
     bool showNames = false;     // chk_names
     std::string status = "就绪";
 
-    // ---------------- SFX 特效近似预览（试验功能） ----------------
+    // ---------------- SFX 独立进程预览 ----------------
     // 选中带 cc.SFX 的节点时自动开启预览（每个节点各自的时间轴）；默认不播放、停在 t=0。
     bool sfxEnabled = false;                    // 每帧由「选中节点是否带 SFX」推导
     std::map<int, float> sfxNodeTimes;          // 各 SFX 节点的时间（缺省 0）
@@ -417,7 +417,7 @@ struct AppState {
     bool sfxLoop = true;                        // 当前 cc.SFX.loop
     bool sfxRequested = false;
     bool sfxRetry = false;
-    int sfxBackend = 1; // 0: client DLL; 1: isolated approximate preview
+    int sfxBackend = 0; // 0: client DLL; 1: explicitly selected approximate preview
     int sfxOwnerNode = -1;
     std::string sfxOwnerDocument;
     std::shared_ptr<pr::SfxPreview> sfxService;
@@ -1885,7 +1885,7 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     ro.textRaster = st.previewTextRaster.get();
     ro.hiddenNodes = st.hiddenNodes;
     ro.forcedVisibleNodes = st.forcedVisibleNodes;
-    // SFX 特效近似预览：选中带 cc.SFX 的节点时自动开启该节点的特效；--sfx 时渲染全部节点
+    // 选中 cc.SFX 仅展示控制；播放或拖动时间轴后才启动后端。--sfx 保留开发导出入口。
     int sfxSelId = -1;
     {
         const auto sit = tree.byIdx.find(st.selectedNodeId);
@@ -5872,7 +5872,8 @@ void tickSfxPlayback(AppState& st, bool fixedStep) {
     }
     const bool playing = st.sfxPlaying && st.sfxSelectedId >= 0 && !st.currentAbs.empty()
         && st.sfxEnabled && !st.sfxRoot.empty();
-    if (playing) {
+    const bool awaitingFirstFrame = st.sfxService && st.sfxFrame.empty() && st.sfxBackendError.empty();
+    if (playing && !awaitingFirstFrame) {
         constexpr float kSfxFrame = 1.0f / 12.0f;
         bool advance = false;
         if (fixedStep) {

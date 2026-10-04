@@ -1,0 +1,273 @@
+#include "sfx_native.h"
+#include "win_process.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <stdexcept>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#include <d3d11.h>
+
+namespace pr {
+namespace {
+template<class T> T api(HMODULE dll, const char* name) {
+    auto fn = reinterpret_cast<T>(GetProcAddress(dll, name));
+    if (!fn) throw std::runtime_error(std::string("原生接口不存在: ") + name);
+    return fn;
+}
+void check(HRESULT hr, const char* step) {
+    if (FAILED(hr)) {
+        char code[32]; std::snprintf(code, sizeof(code), " (0x%08lx)", hr);
+        throw std::runtime_error(std::string(step) + code);
+    }
+}
+void requireVersion(HMODULE module, const GUID& expected, const char* name) {
+    const auto data = reinterpret_cast<const unsigned char*>(module);
+    const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(data);
+    const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(data + dos->e_lfanew);
+    const auto dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    const auto entries = reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(data + dir.VirtualAddress);
+    for (size_t i = 0; i < dir.Size / sizeof(*entries); ++i) {
+        if (entries[i].Type != IMAGE_DEBUG_TYPE_CODEVIEW || entries[i].SizeOfData < 24) continue;
+        if (entries[i].AddressOfRawData > nt->OptionalHeader.SizeOfImage - 24) continue;
+        const auto cv = data + entries[i].AddressOfRawData;
+        DWORD age = 0; std::memcpy(&age, cv + 20, 4);
+        if (!std::memcmp(cv, "RSDS", 4) && !std::memcmp(cv + 4, &expected, sizeof(GUID)) && age == 1) return;
+    }
+    throw std::runtime_error(std::string(name) + " 版本未验证，请先运行原生兼容性探针");
+}
+// Explicit profile for the installed HD client, not the incompatible Classic SDK.
+constexpr GUID engineVersion{0xd8e56e97,0xe48b,0x433b,{0xb4,0xb5,0x34,0x5d,0xf0,0xe0,0x4a,0x0d}};
+constexpr GUID adapterVersion{0x38c16504,0x941d,0x4aee,{0xb4,0xb4,0xb6,0xe6,0xde,0x0a,0x70,0x13}};
+struct Adapter { virtual HRESULT Init(unsigned, unsigned, HWND, HWND) = 0; };
+struct RefCount {
+    virtual ULONG AddRef() = 0;
+    virtual ULONG Release() = 0;
+    virtual ULONG GetRefCount() const = 0;
+};
+struct ScreenSfx : RefCount {
+    virtual HRESULT SetScreen3DSFX(void*) = 0;
+    virtual HRESULT SetRect(RECT*) = 0;
+    virtual HRESULT SetTransform(const float*) = 0;
+};
+std::string enginePath(const std::string& utf8) {
+    auto wide = utf8ToWide(utf8);
+    BOOL replaced = FALSE;
+    int count = WideCharToMultiByte(936, WC_NO_BEST_FIT_CHARS, wide.data(), static_cast<int>(wide.size()),
+        nullptr, 0, nullptr, &replaced);
+    std::string result(count, '\0');
+    if (!count || !WideCharToMultiByte(936, WC_NO_BEST_FIT_CHARS, wide.data(), static_cast<int>(wide.size()),
+        result.data(), count, nullptr, &replaced) || replaced)
+        throw std::runtime_error("客户端引擎无法表示此资源路径，请使用 GBK 可表示的路径");
+    std::replace(result.begin(), result.end(), '/', '\\');
+    return result;
+}
+void preparePython(const std::filesystem::path& root) {
+    const auto source = root / "data/rcdata/PythonLib";
+    if (!std::filesystem::is_regular_file(source / "encodings/__init__.py"))
+        throw std::runtime_error("客户端缺少 data/rcdata/PythonLib/encodings/__init__.py");
+    // The engine overrides Py_SetPath with relative paths. Copy only into the worker's private cwd.
+    const auto target = std::filesystem::current_path() / "data/rcdata/PythonLib";
+    for (const auto& item : std::filesystem::recursive_directory_iterator(source)) {
+        if (!item.is_regular_file() || item.path().extension() != L".py") continue;
+        auto dest = target / item.path().lexically_relative(source);
+        std::filesystem::create_directories(dest.parent_path());
+        std::filesystem::copy_file(item.path(), dest, std::filesystem::copy_options::overwrite_existing);
+    }
+}
+}
+
+struct NativeSfxRenderer::Impl {
+    HMODULE dll = nullptr;
+    void* engine = nullptr;
+    void* window = nullptr;
+    void* scene = nullptr;
+    ScreenSfx* screen = nullptr;
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* dc = nullptr;
+    ID3D11Texture2D* back = nullptr;
+    ID3D11Texture2D* staging = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    std::string root, pss;
+    int width = 0, height = 0;
+    UINT epoch = 0;
+    double time = 0;
+    bool failed = false;
+    using Step = HRESULT (*)(void*);
+    Step frame = nullptr, tick = nullptr, windowFrame = nullptr, begin = nullptr, end = nullptr;
+    HRESULT (*now)(void*, UINT) = nullptr;
+    HRESULT (*elapsed)(void*, float) = nullptr;
+    HRESULT (*draw)(void*, void*, void*) = nullptr;
+    HRESULT (*renderScene)(void*, void*) = nullptr;
+
+    // Engine globals and DLLs live until worker exit. Never unload a DLL with live engine objects.
+    ~Impl() {
+        if (staging) staging->Release();
+        if (back) back->Release();
+        if (dc) dc->Release();
+        if (device) device->Release();
+    }
+    void initialize(const SfxFrameRequest& r) {
+        root = r.clientRoot; width = r.width; height = r.height;
+        const auto base = std::filesystem::u8path(root);
+        const auto bin = base / "bin64";
+        if (!std::filesystem::is_regular_file(bin / "KG3DEngineDX11EX64.dll"))
+            throw std::runtime_error("客户端特效引擎 DLL 不存在: " + root + "/bin64/KG3DEngineDX11EX64.dll");
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        if (!AddDllDirectory(bin.c_str())) throw std::runtime_error("设置客户端 DLL 搜索目录失败");
+        dll = LoadLibraryExW((bin / "KG3DEngineDX11EX64.dll").c_str(), nullptr,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        if (!dll) throw std::runtime_error("加载客户端引擎及依赖失败，Windows 错误 " + std::to_string(GetLastError()));
+        requireVersion(dll, engineVersion, "客户端引擎");
+        HMODULE adapterDll = LoadLibraryExW((bin / "KG3DEngineAdapterX64.dll").c_str(), nullptr,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        if (!adapterDll) throw std::runtime_error("加载客户端适配层失败，Windows 错误 " + std::to_string(GetLastError()));
+        requireVersion(adapterDll, adapterVersion, "客户端适配层");
+        preparePython(base);
+        Adapter* adapter = nullptr;
+        check(api<HRESULT (*)(Adapter**)>(adapterDll, "Get3DEngineInterface")(&adapter), "取得客户端适配接口失败");
+        if (!adapter) throw std::runtime_error("客户端适配接口为空");
+        check(api<HRESULT (*)(const char*)>(adapterDll, "SetEngineWorkingRootDirectory")(enginePath(root).c_str()), "设置客户端根目录失败");
+        HWND initWindow = CreateWindowExW(0, L"STATIC", L"Prefab SFX worker", WS_POPUP,
+            0, 0, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!initWindow) throw std::runtime_error("创建原生隐藏窗口失败");
+        check(adapter->Init(0, 0x40, initWindow, initWindow), "客户端适配层初始化失败");
+        check(api<HRESULT (*)(void**)>(dll, "KG3D_GetEngine")(&engine), "取得原生引擎失败");
+        if (!engine) throw std::runtime_error("原生引擎为空");
+        check(api<HRESULT (*)(void*, ID3D11Device**)>(dll,
+            "?GetDevice@KG3D_Engine@@UEAAJPEAPEAUID3D11Device@@@Z")(engine, &device), "取得原生设备失败");
+        device->GetImmediateContext(&dc);
+        HWND hwnd = CreateWindowExW(0, L"STATIC", L"Prefab SFX output", WS_POPUP,
+            0, 0, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!hwnd) throw std::runtime_error("创建原生输出窗口失败");
+        check(api<HRESULT (*)(void*, HWND, void**)>(dll,
+            "?CreateTargetWindow@KG3D_Engine@@UEAAJPEAUHWND__@@PEAPEAUIKG3D_Window@@@Z")(engine, hwnd, &window), "创建原生目标失败");
+        check(api<HRESULT (*)(void*, void**)>(dll,
+            "?Create2DScene@KG3D_Engine@@UEAAJPEAPEAUIKG3D_2DScene@@@Z")(engine, &scene), "创建原生界面场景失败");
+        check(api<HRESULT (*)(void*, void*, int, BOOL)>(dll,
+            "?AddSceneView@KG3D_Window@@UEAAJPEAUIUnknown@@W4KG3D_SCENE_VIEWPORT_SOURCE@@H@Z")(window, scene, 0, TRUE), "绑定原生场景失败");
+        check(api<HRESULT (*)(void*, void*)>(dll,
+            "?SetActiveWindow@KG3D_Engine@@UEAAJPEAUIKG3D_Window@@@Z")(engine, window), "激活原生目标失败");
+        rtv = api<ID3D11RenderTargetView* (*)(void*)>(dll,
+            "?GetSwapChainRTV@KG3D_Window@@UEAAPEAUID3D11RenderTargetView@@XZ")(window);
+        auto swap = api<IDXGISwapChain* (*)(void*)>(dll,
+            "?GetSwapChain@KG3D_Window@@UEAAPEAUIDXGISwapChain@@XZ")(window);
+        if (!swap || !rtv) throw std::runtime_error("原生渲染目标为空");
+        check(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back)), "取得原生帧缓冲失败");
+        D3D11_TEXTURE2D_DESC desc{}; back->GetDesc(&desc);
+        if (desc.Width != UINT(width) || desc.Height != UINT(height) || desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || desc.SampleDesc.Count != 1)
+            throw std::runtime_error("原生帧缓冲格式不支持");
+        desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.MiscFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        check(device->CreateTexture2D(&desc, nullptr, &staging), "创建原生读回纹理失败");
+        frame = api<Step>(dll, "?FrameMove@KG3D_Engine@@UEAAJXZ");
+        tick = api<Step>(dll, "?AddEngintTimerMainFrameID@KG3D_Engine@@UEAAJXZ");
+        windowFrame = api<Step>(dll, "?FrameMove@KG3D_Window@@UEAAJXZ");
+        begin = api<Step>(dll, "?BeginPaint@KG3D_Window@@UEAAJXZ");
+        end = api<Step>(dll, "?EndPaint@KG3D_Window@@UEAAJXZ");
+        now = api<HRESULT (*)(void*, UINT)>(dll, "?SetEngineNowTime@KG3D_Engine@@UEAAJI@Z");
+        elapsed = api<HRESULT (*)(void*, float)>(dll, "?SetEngineElapsedTime@KG3D_Engine@@UEAAJM@Z");
+        renderScene = api<HRESULT (*)(void*, void*)>(dll, "?RenderScene@KG3D_Window@@UEAAJPEAUIUnknown@@@Z");
+        // Verified HD profile: 3 IUnknown slots, then DrawScreen3DSFX at method 20.
+        draw = reinterpret_cast<decltype(draw)>((*reinterpret_cast<void***>(scene))[23]);
+        check(api<HRESULT (*)(void*, BOOL)>(dll, "?SetEngineTimerUpdateState@KG3D_Engine@@UEAAJH@Z")(engine, FALSE), "切换原生计时失败");
+    }
+    void reset(const SfxFrameRequest& r) {
+        if (screen) { screen->Release(); screen = nullptr; }
+        epoch = GetTickCount(); time = 0;
+        check(now(engine, epoch), "重置特效时间失败");
+        check(elapsed(engine, 0), "重置特效步长失败");
+        void* actor = nullptr;
+        check(api<HRESULT (*)(void*, const char*, const char*, void**, ULONG, const void*)>(dll,
+            "?CreateActorFromFile@KG3D_Engine@@UEAAJPEBD0PEAPEAUIKG3D_Actor@@KPEBUKG3D_MODEL_CREATION_OPTIONS@@@Z")
+            (engine, enginePath(r.pssPath).c_str(), nullptr, &actor, 0, nullptr), "加载原生 PSS 失败");
+        if (!actor) throw std::runtime_error("原生 PSS 对象为空");
+        check(api<HRESULT (*)(void*, ScreenSfx**)>(dll,
+            "?CreateScreen3DSFX@KG3D_Engine@@UEAAJPEAPEAUIKG3D_Screen3DSFX@@@Z")(engine, &screen), "创建原生屏幕特效失败");
+        check(screen->SetScreen3DSFX(actor), "绑定原生 PSS 失败");
+        // MSVC virtual base conversion validated by the profile and the actor-lifetime probe.
+        const auto vbtable = *reinterpret_cast<const int**>(static_cast<char*>(actor) + 32);
+        if (vbtable[0] != -32 || vbtable[1] < 0 || vbtable[1] > 65536)
+            throw std::runtime_error("原生 PSS 虚基类布局不匹配");
+        auto baseActor = reinterpret_cast<RefCount*>(static_cast<char*>(actor) + 32 + vbtable[1]);
+        baseActor->Release(); // screen owns the remaining reference, including on rewind.
+        RECT rect{0, 0, width, height}; check(screen->SetRect(&rect), "设置特效裁剪失败");
+        pss = r.pssPath;
+        transform(r);
+    }
+    void transform(const SfxFrameRequest& r) {
+        const double angle = -r.rotation * 3.14159265358979323846 / 180.0;
+        const float c = float(std::cos(angle)), s = float(std::sin(angle));
+        float m[16] = {float(r.scaleX)*c,float(r.scaleX)*s,0,0,
+            -float(r.scaleY)*s,float(r.scaleY)*c,0,0, 0,0,1,0,
+            float(r.anchorX),float(height-r.anchorY),float(r.z),1};
+        check(screen->SetTransform(m), "设置原生特效变换失败");
+    }
+    void step(double delta) {
+        time += delta;
+        check(now(engine, epoch + UINT(std::llround(time * 1000))), "设置原生时间失败");
+        check(frame(engine), "推进原生引擎失败");
+        // FrameMove clears elapsed when automatic timing is disabled.
+        check(elapsed(engine, float(delta * 1000)), "设置原生步长失败");
+        check(tick(engine), "推进原生帧编号失败");
+        check(windowFrame(window), "推进原生目标失败");
+        check(begin(window), "开始原生绘制失败");
+        const float transparent[4]{}; dc->ClearRenderTargetView(rtv, transparent);
+        check(draw(scene, screen, nullptr), "提交原生特效失败");
+        check(renderScene(window, scene), "绘制原生特效失败");
+        check(end(window), "结束原生绘制失败");
+    }
+    void render(const SfxFrameRequest& r, Image& image) {
+        if (!engine) initialize(r);
+        if (root != r.clientRoot || width != r.width || height != r.height)
+            throw std::runtime_error("原生预览尺寸或客户端已变更，请重新启动特效");
+        const bool resetActor = !screen || pss != r.pssPath || r.time + 1e-6 < time;
+        if (resetActor) reset(r);
+        transform(r);
+        // Bound each simulation step; the worker timeout still bounds expensive long seeks.
+        while (time + 1e-6 < r.time) step(std::min(1.0 / 60.0, r.time - time));
+        step(0);
+        // Lazy texture uploads can begin only after particles first become visible.
+        // Settle those jobs at the requested time, without advancing the simulation clock.
+        if (resetActor) {
+            const auto start = GetTickCount64();
+            do { Sleep(5); step(0); } while (GetTickCount64() - start < 500);
+        }
+        dc->CopyResource(staging, back);
+        D3D11_MAPPED_SUBRESOURCE map{};
+        check(dc->Map(staging, 0, D3D11_MAP_READ, 0, &map), "读回原生图像失败");
+        image = Image(width, height);
+        const double opacity = std::clamp(r.opacity / 255.0, 0.0, 1.0);
+        const double tint[4] = {std::clamp(r.red / 255.0, 0.0, 1.0)*opacity,
+            std::clamp(r.green / 255.0, 0.0, 1.0)*opacity, std::clamp(r.blue / 255.0, 0.0, 1.0)*opacity, opacity};
+        for (int y = 0; y < height; ++y) {
+            const auto row = static_cast<const uint8_t*>(map.pData) + size_t(y) * map.RowPitch;
+            auto dest = image.at(0, y);
+            for (int x = 0; x < width * 4; ++x) dest[x] = uint8_t(std::lround(row[x] * tint[x % 4]));
+        }
+        dc->Unmap(staging, 0);
+    }
+};
+NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
+NativeSfxRenderer::~NativeSfxRenderer() = default;
+bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>& warnings, std::string& error) {
+    try {
+        if (impl_->failed) throw std::runtime_error("原生后端初始化或渲染已失败，请重试以启动新进程");
+        if (r.perspective) throw std::runtime_error("当前原生屏幕特效仅验证了正交投影，尚不支持透视模式");
+        impl_->render(r, image);
+        warnings.push_back("客户端原生屏幕特效；尚未传入界面背景与深度，背景扭曲和软粒子效果未验证");
+        return true;
+    } catch (const std::exception& e) { impl_->failed = true; image = Image(); error = e.what(); return false; }
+}
+}
+#else
+namespace pr {
+struct NativeSfxRenderer::Impl {};
+NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
+NativeSfxRenderer::~NativeSfxRenderer() = default;
+bool NativeSfxRenderer::render(const SfxFrameRequest&, Image&, std::vector<std::string>&, std::string& error) {
+    error = "客户端原生特效仅支持 Windows"; return false;
+}
+}
+#endif

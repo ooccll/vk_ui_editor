@@ -1,6 +1,7 @@
 #include "sfx_preview.h"
 #include "win_process.h"
 #include "sfx_render.h"
+#include "sfx_native.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -119,30 +120,6 @@ std::wstring quote(const std::wstring& value) {
     return out + L'\"';
 }
 
-bool probeClientDll(const std::string& root, std::string& error) {
-    const std::wstring bin = utf8ToWide(root) + L"\\bin64";
-    const std::wstring dll = bin + L"\\KG3DEngineDX11EX64.dll";
-    if (GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        error = "客户端特效引擎 DLL 不存在: " + root + "/bin64/KG3DEngineDX11EX64.dll";
-        return false;
-    }
-    // This changes DLL search paths only in the worker. Never alter the GUI's process directory.
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    DLL_DIRECTORY_COOKIE dir = AddDllDirectory(bin.c_str());
-    HMODULE library = LoadLibraryExW(dll.c_str(), nullptr,
-        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    const DWORD code = GetLastError();
-    if (dir) RemoveDllDirectory(dir);
-    if (!library) {
-        error = "客户端特效引擎或配套 DLL 加载失败: " + windowsError(code);
-        return false;
-    }
-    const bool found = GetProcAddress(library, "KG3D_CreateEngine") != nullptr;
-    FreeLibrary(library);
-    if (!found) error = "客户端 DLL 未导出 KG3D_CreateEngine";
-    return found;
-}
 #endif
 }
 
@@ -290,8 +267,17 @@ struct SfxPreview::Impl {
         if (process.value && WaitForSingleObject(process.value, 50) == WAIT_TIMEOUT) TerminateJobObject(job.value, 1);
         if (process.value) WaitForSingleObject(process.value, 1000);
         if (workerDirectoryCreated) {
-            DeleteFileW((workerDirectory + L"\\perf_config.ini").c_str());
-            RemoveDirectoryW(workerDirectory.c_str());
+            // The engine's Python runtime and logs are private to this generated directory.
+            // Check the absolute parent and generated basename before recursive cleanup.
+            wchar_t temp[32768];
+            const DWORD length = GetTempPathW(32768, temp);
+            std::error_code ec;
+            const auto target = std::filesystem::absolute(workerDirectory, ec).lexically_normal();
+            const bool parentMatches = !ec && length && length < 32768
+                && std::filesystem::equivalent(target.parent_path(), std::filesystem::path(temp), ec);
+            if (!ec && parentMatches
+                && target.filename().wstring().find(L"PrefabSfx-") == 0)
+                std::filesystem::remove_all(target, ec);
         }
         std::lock_guard<std::mutex> lock(channelMutex);
         stopEvent = nullptr;
@@ -355,6 +341,7 @@ int runSfxPreviewWorker(const std::string& name) {
     Channel channel;
     if (!channel.open(utf8ToWide(name), false)) return 2;
     HANDLE events[] = {channel.shutdown.value, channel.request.value};
+    std::unique_ptr<NativeSfxRenderer> native;
     while (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
         SharedFrame& frame = *channel.frame;
         if (frame.magic != kMagic || frame.version != kVersion || frame.jsonBytes > kJsonCapacity) return 3;
@@ -373,8 +360,15 @@ int runSfxPreviewWorker(const std::string& name) {
                         if (loadSfxAssets(request.clientRoot, request.pssPath, assets, error) && assets)
                             duration = sfxDurationSeconds(assets->pss);
                     }
-                } else if (probeClientDll(request.clientRoot, error)) {
-                    error = "客户端 DLL 已加载，但当前构建尚未接入与该客户端匹配的引擎接口";
+                } else {
+                    if (!native) native = std::make_unique<NativeSfxRenderer>();
+                    native->render(request, image, warnings, error);
+                    if (error.empty()) {
+                        std::shared_ptr<const SfxAssets> assets;
+                        std::string durationError;
+                        if (loadSfxAssets(request.clientRoot, request.pssPath, assets, durationError) && assets)
+                            duration = sfxDurationSeconds(assets->pss);
+                    }
                 }
             }
         } catch (const std::exception& e) { error = std::string("特效工作进程错误: ") + e.what(); }

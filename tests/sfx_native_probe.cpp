@@ -17,6 +17,13 @@ int main(int argc, char** argv) {
         std::puts("Layout only. --initialize attempts engine startup in this disposable process.");
         return 0;
     }
+    // The default HD client reads szDirection at 3972; the Classic SDK uses 2860.
+    // Do not repeat the out-of-bounds ABI experiment. The adapter owns HD initialization.
+    if (sizeof(KG3D_ENGINE_INIT_PARAM) != 4256 || sizeof(KG3D_ENGINE_OPTION) != 3880 ||
+        offsetof(KG3D_ENGINE_INIT_PARAM, szDirection) != 3972) {
+        std::puts("SDK layout does not match the installed HD client. Use sfx_adapter_probe instead.");
+        return 5;
+    }
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     AddDllDirectory(L"G:\\HD\\sword3-products\\client\\bin64");

@@ -1264,7 +1264,7 @@ void Inspector::drawWidgetOffset(int id, const std::string& name, float width) {
 }
 
 void Inspector::drawSfx(int id) {
-    // cc.SFX：上方为近似预览的播放/时间控制（仅当前选中该特效节点时可用），下方仍可编辑常规字段
+    // cc.SFX：上方为独立后端的播放/时间控制，下方仍可编辑常规字段。
     const int owner = nodeOfComponent(document_->doc.arr, id);
     const bool active = sfx_.selectedIsSfx && sfx_.nodeId >= 0 && owner == sfx_.nodeId;
     ImGui::TextUnformatted("特效预览");

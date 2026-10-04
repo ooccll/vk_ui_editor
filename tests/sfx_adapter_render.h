@@ -43,6 +43,12 @@ static void renderNativePss(HMODULE dll, void* engine, ID3D11Device* device,
     ScreenSfxPrefix* screen = nullptr;
     nativeCheck(createScreen(engine, &screen), "create-screen-sfx");
     nativeCheck(screen->SetScreen3DSFX(actor), "set-screen-sfx");
+    // IKG3D_Actor's virtual IKG3D_BaseActor base uses the MSVC vbtable at +32.
+    auto vbtable = *reinterpret_cast<const int**>(static_cast<char*>(actor) + 32);
+    std::printf("actor-vbtable=%p offsets=%d,%d\n", vbtable, vbtable[0], vbtable[1]); std::fflush(stdout);
+    auto baseActor = reinterpret_cast<ScreenSfxPrefix*>(static_cast<char*>(actor) + 32 + vbtable[1]);
+    std::printf("actor-refcount=%lu\n", baseActor->GetRefCount()); std::fflush(stdout);
+    baseActor->Release(); // screen now owns the actor reference for this probe.
     RECT rect{0, 0, 512, 512};
     nativeCheck(screen->SetRect(&rect), "set-sfx-rect");
     float transform[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 256,256,0.5f,1};
@@ -68,7 +74,6 @@ static void renderNativePss(HMODULE dll, void* engine, ID3D11Device* device,
     auto frame = nativeExport<HRESULT (*)(void*)>(dll, "?FrameMove@KG3D_Engine@@UEAAJXZ");
     auto windowFrame = nativeExport<HRESULT (*)(void*)>(dll, "?FrameMove@KG3D_Window@@UEAAJXZ");
     auto begin = nativeExport<HRESULT (*)(void*)>(dll, "?BeginPaint@KG3D_Window@@UEAAJXZ");
-    auto paint = nativeExport<HRESULT (*)(void*)>(dll, "?Paint@KG3D_Window@@UEAAJXZ");
     auto end = nativeExport<HRESULT (*)(void*)>(dll, "?EndPaint@KG3D_Window@@UEAAJXZ");
     auto renderScene = nativeExport<HRESULT (*)(void*, void*)>(dll,
         "?RenderScene@KG3D_Window@@UEAAJPEAUIUnknown@@@Z");
