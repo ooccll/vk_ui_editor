@@ -278,8 +278,8 @@ bool readLauncher(const Reader& file, uint32_t offset, uint32_t length, PssFile&
     e.launcherType = r.u8();
     e.motionType = r.u8();
     e.spawnMode = r.u8();
-    r.u8();   // byHorizontal
-    r.u8();   // byVertical
+    e.horizontal = r.u8();   // byHorizontal（子UV 网格列数）
+    e.vertical = r.u8();     // byVertical（子UV 网格行数）
     e.faceType = r.u8();
     e.particleType = r.u8();
     e.sortMode = r.u8();

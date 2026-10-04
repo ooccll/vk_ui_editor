@@ -466,13 +466,11 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
         if (sizeX < 0.5 && sizeY < 0.5) continue;
         const double cx = ax + p.x * s;
         const double cy = ay - p.y * s;   // pss 的 y 轴向上，输出屏幕 y 向下
-        double u0 = 0.0, v0 = 0.0, u1 = 1.0, v1 = 1.0;
-        if (p.subCols > 1 || p.subRows > 1) {
-            u0 = static_cast<double>(p.subU) / p.subCols;
-            u1 = static_cast<double>(p.subU + 1) / p.subCols;
-            v0 = static_cast<double>(p.subV) / p.subRows;
-            v1 = static_cast<double>(p.subV + 1) / p.subRows;
-        }
+        // 引擎 UV 空间原点在左下（vUV 向上增大），采样器原点在左上 → 垂直翻转
+        const double u0 = p.uvU0;
+        const double u1 = p.uvU1;
+        const double v0 = 1.0 - p.uvV1;
+        const double v1 = 1.0 - p.uvV0;
         const int cr = static_cast<int>(std::lround(node.colorR * p.rgba[0]));
         const int cg = static_cast<int>(std::lround(node.colorG * p.rgba[1]));
         const int cb = static_cast<int>(std::lround(node.colorB * p.rgba[2]));

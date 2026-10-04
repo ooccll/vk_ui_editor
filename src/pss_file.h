@@ -77,6 +77,8 @@ struct PssEmitter {
     uint8_t launcherType = 0;      // PARSYS_LAUNCHER_TYPE（0=普通粒子）
     uint8_t motionType = 0;
     uint8_t spawnMode = 0;
+    uint8_t horizontal = 1;        // byHorizontal：子UV 网格列数（引擎保证 >0）
+    uint8_t vertical = 1;          // byVertical：子UV 网格行数
     uint8_t faceType = 0;          // PARSYS_PARTICLE_FACETYPE
     uint8_t particleType = 0;      // PARSYS_PARTICLE_TYPE
     uint8_t sortMode = 0;

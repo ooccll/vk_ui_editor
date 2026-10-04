@@ -193,6 +193,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
         const PssModule* modScale = e.module(kPssModScale);
         const PssModule* modSubUV = e.module(kPssModSubUV);
         const PssModule* modSubUVLife = e.module(kPssModSubUVLifetime);
+        const PssModule* modUVAni = e.module(kPssModUVAni);
 
         // 发射速率（粒子/秒）
         float rate = 0.0f;
@@ -444,24 +445,50 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             p.materialIndex = e.materialIndex;
             for (int c = 0; c < 4; c++) p.rgba[c] = rgba[c];
 
-            // 子 UV（若给出总数则按方阵切分）
-            if (modSubUV != nullptr) {
-                const int total = std::max(1, intOf(modSubUV, 0, 1));
-                int cols = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(total)))));
-                p.subCols = cols;
-                p.subRows = std::max(1, (total + cols - 1) / cols);
-                int idx = 0;
-                if (modSubUVLife != nullptr) {
-                    const PssKeyFrame* d = distOf(modSubUVLife, 0);
-                    if (d != nullptr) {
-                        const float frame = static_cast<float>(d->startFrame)
-                            + (d->endFrame - d->startFrame) * lifeT;
-                        idx = std::max(0, std::min(total - 1,
-                            static_cast<int>(distScalar(d, frame, 0.5f, 0.0f))));
+            // ---------------- 子UV / UV 动画 ----------------
+            // 引擎口径：网格为发射器的 byHorizontal × byVertical，格子大小 (1/H, 1/V)；
+            // 索引 → U = idx % H，V = idx / H（KG3D_ParticleModule.cpp:3065-3080）。
+            // UVANI(28) 再在格子上叠加一个 float2 偏移（vUV = vUVBase + ani）。
+            {
+                const int gridH = e.horizontal > 0 ? static_cast<int>(e.horizontal) : 1;
+                const int gridV = e.vertical > 0 ? static_cast<int>(e.vertical) : 1;
+                float cellU = 0.0f, cellV = 0.0f;
+                if (modSubUV != nullptr || modSubUVLife != nullptr) {
+                    int idx = 0;
+                    if (modSubUVLife != nullptr) {          // 27：索引随寿命变化
+                        const PssKeyFrame* d = distOf(modSubUVLife, 0);
+                        if (d != nullptr) {
+                            idx = static_cast<int>(distScalar(d, lifeFrame(d, lifeT), 0.5f,
+                                                              static_cast<float>(idx)));
+                        }
+                    } else {                                // 26：出生时索引（随机 + 发射器时间）
+                        const PssKeyFrame* d = distOf(modSubUV, 0);
+                        if (d != nullptr) {
+                            idx = static_cast<int>(distScalar(d, startFrame(d), rnd,
+                                                              static_cast<float>(idx)));
+                        }
+                    }
+                    const int total = gridH * gridV;
+                    if (total > 0) {
+                        idx = ((idx % total) + total) % total;
+                        cellU = static_cast<float>(idx % gridH) / gridH;
+                        cellV = static_cast<float>(idx / gridH) / gridV;
                     }
                 }
-                p.subU = idx % cols;
-                p.subV = idx / cols;
+                float aniU = 0.0f, aniV = 0.0f;
+                if (modUVAni != nullptr) {                  // 28：UV 动画偏移（随寿命）
+                    const PssKeyFrame* d = distOf(modUVAni, 0);
+                    if (d != nullptr) {
+                        float a[2] = {0.0f, 0.0f};
+                        distSample(d, lifeFrame(d, lifeT), 0.5f, a, 2);
+                        aniU = a[0];
+                        aniV = a[1];
+                    }
+                }
+                p.uvU0 = cellU + aniU;
+                p.uvV0 = cellV + aniV;
+                p.uvU1 = p.uvU0 + 1.0f / gridH;
+                p.uvV1 = p.uvV0 + 1.0f / gridV;
             }
             out.particles.push_back(p);
         }

@@ -55,10 +55,9 @@ struct SfxParticle {
     float sizeH = 0.0f;       // 四边形高（pss 单位）
     float rotationDeg = 0.0f;
     float rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    int subU = 0;
-    int subV = 0;
-    int subCols = 1;
-    int subRows = 1;
+    // 纹理 UV 矩形（**引擎 UV 空间**：原点左下。默认整张 (0,0)-(1,1)）。
+    // 由 SUBUV(26) / SUBUV_LIFETIME(27) 的格子与 UVANI(28) 的偏移合成。
+    float uvU0 = 0.0f, uvV0 = 0.0f, uvU1 = 1.0f, uvV1 = 1.0f;
     int materialIndex = 0;    // 发射器的 materialIndex（选择材质/贴图/混合）
 };
 
