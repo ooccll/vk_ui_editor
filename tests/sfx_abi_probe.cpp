@@ -30,6 +30,12 @@ static bool printType(HANDLE process, DWORD64 base, const char* name) {
         if (!SymGetTypeInfo(process, base, id, TI_GET_SYMNAME, &childName)) continue;
         if (SymGetTypeInfo(process, base, id, TI_GET_OFFSET, &offset))
             std::printf("  offset=%lu name=%ls\n", offset, childName);
+        else if (tag == 5) { // SymTagFunction; also useful for checking adapter interface prefixes.
+            DWORD type = 0, args = 0;
+            SymGetTypeInfo(process, base, id, TI_GET_TYPEID, &type);
+            SymGetTypeInfo(process, base, type, TI_GET_COUNT, &args);
+            std::printf("  method=%ls args=%lu\n", childName, args);
+        }
         LocalFree(childName);
     }
     return true;

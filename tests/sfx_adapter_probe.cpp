@@ -6,12 +6,10 @@
 #include <cstring>
 #include <string>
 
-// Only the common prefix from Include/KG3DEngine/KG3DInterface.h is used.
-// This is an experimental ABI, not a declaration that the full Classic SDK is compatible.
+// HD prefix checked against the matching UGC adapter PDB: Init, Init2, UnInit.
+// Classic's SetDebugFlag prefix is different. This remains an isolated ABI experiment.
 struct AdapterPrefix {
-    virtual BOOL SetDebugFlag() = 0;
-    virtual HRESULT Init(unsigned mode, unsigned flags, HWND base, HWND render,
-                         HWND* testWindows, int testWindowCount) = 0;
+    virtual HRESULT Init(unsigned mode, unsigned flags, HWND base, HWND render) = 0;
 };
 
 static DWORD WINAPI watchdog(void*) {
@@ -58,7 +56,7 @@ int main(int argc, char** argv) {
     if (FAILED(hr)) return 6;
     // SR editor flag disables shader-list generation and unnecessary face-make setup.
     // A null render HWND leaves target-window creation for the later rendering probe.
-    hr = manager->Init(0, 0x40, nullptr, nullptr, nullptr, 0);
+    hr = manager->Init(0, 0x40, nullptr, nullptr);
     std::printf("adapter-init=0x%08lx\n", hr); std::fflush(stdout);
     if (FAILED(hr)) ExitProcess(7);
     HMODULE engineDll = GetModuleHandleA("KG3DEngineDX11EX64.dll");
