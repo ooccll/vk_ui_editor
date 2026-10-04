@@ -46,8 +46,11 @@ def main():
     assert warmed["sfx"]["prepared"] and not warmed["sfx"]["requested"] and not warmed["sfx"]["hasFrame"], warmed["sfx"]
     played = run("play_during_startup", [{"frame": 1, "op": "wait", "ms": 500}] +
         ui.click(2, "2:sfx-play") + [{"frame": 4, "op": "wait", "ms": 5000},
-        {"frame": 4, "op": "wait", "ms": 2000}], 12)
+        {"frame": 4, "op": "wait", "ms": 2000},
+        {"frame": 8, "op": "wait", "ms": 300}], 12)
     assert played["sfx"]["hasFrame"] and not played["sfx"]["error"], played["sfx"]
+    frames = [t for t in played["sfxTimings"] if t["operation"] == "render"]
+    assert frames and all("prepareMs" not in t for t in frames), frames
     print("PASS restored SFX prepares without another UI tick; play during startup reuses one engine")
     print("restored timings:", warmed["sfxTimings"])
     print("play timings:", played["sfxTimings"])

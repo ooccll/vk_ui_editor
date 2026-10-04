@@ -3,6 +3,8 @@
 主窗口第一帧提交后，后台低优先级初始化独立客户端引擎，工具会话保留它直到退出。
 主线程不等待初始化，普通 Prefab 浏览和编辑继续工作，也不加载游戏 DLL。
 选中特效节点稳定 150ms 后后台准备素材，不显示预热画面、不自动播放。
+启动恢复时已选中的特效在首帧后直接排队准备，不依赖后续鼠标操作、重绘或防抖计时。
+同一特效准备期间点击播放只切换播放轮次，保留正在进行的准备；切换素材和停止仍会取消过期任务。
 客户端根目录按显式 `--sfx-root`、当前工程推导、上次成功目录、本机默认客户端目录依次选择。
 显式路径作用于所有标签页，上次成功目录写入 GUI 状态的 `sfx_client_root`。
 
@@ -62,6 +64,7 @@ python tests/gui_sfx_isolation.py
 zig c++ -std=c++17 -O2 -I. -Isrc tests/sfx_native_worker_test.cpp src/sfx_preview.cpp src/sfx_native.cpp src/win_process.cpp -luser32 -o build/sfx_native_worker_test.exe
 build/sfx_native_worker_test.exe
 python tests/gui_sfx_native.py
+python tests/gui_sfx_startup.py
 python tests/gui_sfx_native.py --pss 'data/source/other/新特效/其他/Pss/UI_长歌门蓝条01.pss'
 ```
 

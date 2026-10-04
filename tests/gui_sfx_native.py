@@ -73,7 +73,8 @@ def main():
         [{"frame": 23, "op": "wait", "ms": 250}] + ui.click(25,"2:sfx-stop") + ui.click(29,"2:sfx-play") +
         [{"frame": 33, "op": "wait", "ms": 250}])
     assert replay["sfx"]["hasFrame"] and replay["sfx"]["launches"] == 1 and not replay["sfx"]["error"], replay["sfx"]
-    assert sum(t["operation"] == "warmup" for t in replay["sfxTimings"]) == 1, replay["sfxTimings"]
+    renders = [t for t in replay["sfxTimings"] if t["operation"] == "render"]
+    assert renders and all("engineInitMs" not in t and "prepareMs" not in t for t in renders), renders
     print("first UI frame ms:", ordinary["firstFrameMs"])
     print("timings:", replay["sfxTimings"])
     print("PASS native-only backend, stop, node cancellation, lazy startup, visible native overlay, timeline pause, unchanged prefab")
