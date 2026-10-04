@@ -105,20 +105,6 @@ bool transformSurface(const Image& image, const TransformNode& node, const Viewp
 void composite(Image& base, const Image& source, int x, int y, int srcFactor = 770,
                int dstFactor = 771, const Mask* clip = nullptr, const ClipRect* rect = nullptr);
 
-// 特效粒子四边形绘制（SFX 近似预览专用）：以 (cx, cy) 为中心、尺寸 (w, h)、绕 Z 旋转
-// rotationRad，把纹理子矩形 [u0,v0]-[u1,v1]（归一化 UV）逆向映射双线性采样并混合到
-// base。tint 与 alpha 乘入，混合口径与 composite 一致（float32 + floor(x*255+0.5)）。
-//
-// 材质 UV 动画（可选，默认关闭）：uvOffsetU/V 为归一化 UV 平移（随时间推进），
-// uvRotationDeg 为绕纹理中心 (0.5,0.5) 的旋转角；uvWrap=true 时 UV 按周期环绕采样
-// （对应引擎 gSampler_Wrap 的材质 UV 流动），否则 clamp-to-edge。
-void drawTexturedQuad(Image& base, const Image& tex, double cx, double cy, double w, double h,
-                      double rotationRad, double u0, double v0, double u1, double v1, int r,
-                      int g, int b, double alpha, int srcFactor, int dstFactor,
-                      const ClipRect* rect = nullptr, double uvOffsetU = 0.0,
-                      double uvOffsetV = 0.0, bool uvWrap = false, double uvRotationDeg = 0.0,
-                      int shapeMask = 0);
-
 // 对应 PIL.Image.resize(size, Resampling.BILINEAR)：逐通道独立缩放
 // （raster_ops.resize_texture 先 split 再逐 band resize 再 merge），
 // 复刻 libImaging/Resample.c 的 BILINEAR 8bpc 两遍实现（22 位定点系数）

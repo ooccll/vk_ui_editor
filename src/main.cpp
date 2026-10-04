@@ -34,11 +34,11 @@ subcommands:
   render-sfx <prefab> --out 输出.png [--time 秒] [--sfx-root 覆盖根]
           [--seq N --out-dir 目录 --fps F] [--canvas-w N] [--canvas-h N] [--scale F]
           [--background] [--no-text] [--no-sprites]
-          SFX 特效近似预览：把 .prefab 里 cc.SFX 引用的 .pss 粒子按给定时刻渲染。
+          通过独立客户端引擎进程渲染 cc.SFX，需提供兼容客户端及完整资源。
           特效数据根默认由 prefab 路径自动推导，--sfx-root 仅作显式覆盖；
           默认强制显示带 cc.SFX 的节点（此类节点常为 active=false、运行时才激活），
           --no-force-visible 可关闭；
-          --seq 导出序列帧（默认单帧）。结果为近似，非引擎逐像素还原。
+          --seq 导出序列帧（默认单帧）。引擎不可用时明确报错，不替换为近似画面。
   incr-selftest <prefab> [--canvas-w N] [--canvas-h N] [--rects N] [--pretty]
           开发期验证：随机矩形裁剪重渲染与若干属性编辑后的脏矩形局部重绘，
           都必须与全量重绘逐字节一致（详见 tests/README.md）。

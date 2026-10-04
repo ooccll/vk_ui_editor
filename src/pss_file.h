@@ -1,8 +1,8 @@
 #pragma once
 // pss_file.h — JX3 粒子特效文件（.pss / PARSYS）解析器
 //
-// 仅供 SFX 近似预览使用：把 .pss 二进制按引擎口径（KG3D_ParticleFileData）拆成
-// 「通用信息 / 材质 / 发射器 + 模块参数」，供 particle_sim 做近似模拟。
+// 读取 .pss 二进制的通用信息、材质、发射器和模块参数，仅用于元数据与时间轴估算。
+// 特效模拟和绘制全部由客户端引擎完成。
 //
 // 字节布局依据怀旧版 DX11 引擎（KG3D_* 模块集）：
 //   - KG3D_ParticleFileData.cpp（头/元素表/GENERAL/MATERIAL/LAUNCHER）
@@ -107,7 +107,7 @@ struct PssEmitter {
     const PssModule* module(uint32_t type) const;
 };
 
-// 材质（MATERIAL 元素）。approximate 预览只需要「贴图 + 混合」。
+// 材质元数据（MATERIAL 元素）。
 struct PssMaterial {
     std::string defineName;        // 材质定义路径（szDefineName）
     std::string textureFile;       // 第一张贴图（颜色层）资源路径
@@ -133,7 +133,7 @@ struct PssFile {
     uint32_t maxParticle = 0;
     float aabbMin[3] = {0.0f, 0.0f, 0.0f};
     float aabbMax[3] = {0.0f, 0.0f, 0.0f};
-    // 其它元素存在性（近似预览无法还原，仅用于提示）
+    // 其它元素存在性（文件元数据）
     bool hasTrack = false;
     bool hasCameraShake = false;
     bool hasMesh = false;
