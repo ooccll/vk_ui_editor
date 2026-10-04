@@ -17,6 +17,8 @@ enum PssModuleType : uint32_t {
     kPssModShapeCirque = 2,
     kPssModShapeSphere = 3,
     kPssModShapeCylinder = 4,
+    kPssModShapePolygon = 37,
+    kPssModShapeCustom = 39,
     kPssModTranslation = 5,
     kPssModRotation = 6,
     kPssModScale = 7,

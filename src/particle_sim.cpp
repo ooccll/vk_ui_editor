@@ -104,6 +104,7 @@ bool isUnsupportedModule(uint32_t type) {
         case kPssModShapeCirque:
         case kPssModShapeSphere:
         case kPssModShapeCylinder:
+        case kPssModShapePolygon:
         case kPssModTranslation:
         case kPssModRotation:
         case kPssModScale:
@@ -192,7 +193,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
         const PssModule* modRotLife = e.module(kPssModRotationLifetime);
         const PssModule* modShape = nullptr;
         for (uint32_t shapeType : {kPssModShapeSphere, kPssModShapeRectangle, kPssModShapeCirque,
-                                   kPssModShapeCylinder, kPssModShapePoint}) {
+                                   kPssModShapeCylinder, kPssModShapePolygon, kPssModShapePoint}) {
             if (e.module(shapeType) != nullptr) { modShape = e.module(shapeType); break; }
         }
         const PssModule* modTrans = e.module(kPssModTranslation);
@@ -306,6 +307,45 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                     const float rr = scalarOf(modShape, 1, 0.0f);
                     nx = std::cos(theta); ny = std::sin(theta); nz = 0.0f;
                     sx += rr * nx; sy += rr * ny;
+                } else if (shapeType == kPssModShapeCylinder) {
+                    // 参数：posType(0=边缘以内/1=边缘以上)、sector、angle、radius、height
+                    // 引擎在 XZ 平面取半径、Y 为轴向高度（KG3D_ParticleModule.cpp:649-669）。
+                    // 2D 预览把半径放到屏幕平面（与圆环/球一致），轴向高度忽略。
+                    const int posType = intOf(modShape, 0, 0);
+                    const bool sector = scalarOf(modShape, 1, 0.0f) != 0.0f;
+                    const float angleDeg = scalarOf(modShape, 2, 0.0f);
+                    float radius = distScalar(distOf(modShape, 3), startFrame(distOf(modShape, 3)),
+                                              rnd, scalarOf(modShape, 3, 0.0f));
+                    if (posType == 0) radius *= frand(params.seed, emitterIdx, i, 17);   // POS_IN
+                    float a;
+                    if (sector) {
+                        const float half = angleDeg * kPi / 180.0f * 0.5f;
+                        a = (frand(params.seed, emitterIdx, i, 18) * 2.0f - 1.0f) * half;
+                    } else {
+                        a = frand(params.seed, emitterIdx, i, 18) * 2.0f * kPi;
+                    }
+                    nx = std::cos(a); ny = std::sin(a); nz = 0.0f;
+                    sx += nx * radius; sy += ny * radius;
+                } else if (shapeType == kPssModShapePolygon) {
+                    // 参数：initialType(0=顺序/1=随机)、slicesRadius、slicesAngle、slicesAmount、
+                    //       tailEndRadius、tailEndHeight（KG3D_ParticleModule.cpp:778-802）
+                    const int initialType = intOf(modShape, 0, 0);
+                    const float sliceRadius = distScalar(distOf(modShape, 1), startFrame(distOf(modShape, 1)), rnd, 0.0f);
+                    const float sliceAngle = distScalar(distOf(modShape, 2), startFrame(distOf(modShape, 2)), rnd, 0.0f);
+                    const int sliceAmount = std::max(1, static_cast<int>(distScalar(distOf(modShape, 3), startFrame(distOf(modShape, 3)), rnd, 1.0f)));
+                    const float tailRadius = distScalar(distOf(modShape, 4), startFrame(distOf(modShape, 4)), rnd, 0.0f);
+                    int idx = initialType == 0 ? (i % sliceAmount)
+                                               : static_cast<int>(frand(params.seed, emitterIdx, i, 19) * sliceAmount);
+                    float radius = sliceRadius;
+                    if (tailRadius > 0.0f) {
+                        radius = sliceRadius + (frand(params.seed, emitterIdx, i, 20) * 2.0f - 1.0f) * tailRadius;
+                    }
+                    const float spread = (radius > 1e-6f)
+                        ? std::asin(std::min(1.0f, tailRadius / radius)) : 0.0f;
+                    const float base = static_cast<float>(idx) * sliceAngle * kPi / 180.0f;
+                    const float a = base + (frand(params.seed, emitterIdx, i, 21) * 2.0f - 1.0f) * spread;
+                    nx = std::cos(a); ny = std::sin(a); nz = 0.0f;
+                    sx += nx * radius; sy += ny * radius;
                 }
             }
 
