@@ -391,7 +391,7 @@ void Inspector::reset() {
     clearPreview();
     requestThumbnails({});
     drafts_.clear(); actions_.clear(); error.clear(); controlRects.clear(); picker_ = Picker{}; drawnNode_ = -1;
-    copyTipText_.clear(); copyTipUntil_ = 0;
+    copyTipText_.clear(); copyTipUntil_ = 0; copyTipAnchor_ = ImVec4(0, 0, 0, 0);
     componentSearch_[0] = 0; componentMenuNode_ = newComponent_ = -1; componentMenuPrefab_.clear();
     pasteDocument_ = removalDocument_ = nullptr; pasteNode_ = removalNode_ = removalComponent_ = -1;
     pasteSelection_.clear(); componentMessage_.clear(); removalRequested_ = false;
@@ -691,9 +691,26 @@ void Inspector::copyButton(const char* id, const char* tooltip, const char* text
 void Inspector::drawCopyTip() {
     if (ImGui::GetTime() >= copyTipUntil_) { copyTipText_.clear(); return; }
     // 成功反馈优先于悬停提示，并独立于鼠标是否仍悬停在复制按钮上。
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const ImGuiViewport* vp = ImGui::GetWindowViewport();
+    const float margin = 8.0f * scale_;
+    const float width = std::min(520.0f * scale_,
+        std::max(1.0f, vp->WorkSize.x - 2 * style.WindowPadding.x - 16 * scale_));
+    const ImVec2 textSize = ImGui::CalcTextSize(copyTipText_.c_str(), nullptr, false, width);
+    const ImVec2 winSize(textSize.x + style.WindowPadding.x * 2.0f, textSize.y + style.WindowPadding.y * 2.0f);
+    // 固定锚在被点击的复制按钮旁：默认落按钮右侧、顶边对齐；右侧放不下则翻到左侧。
+    // 位置取自点击瞬间记录的按钮矩形，之后不再随鼠标或界面变化（按钮消失也保持原位）。
+    const float rightSpace = vp->WorkPos.x + vp->WorkSize.x - margin - copyTipAnchor_.z;
+    const float leftSpace = copyTipAnchor_.x - margin - vp->WorkPos.x;
+    const bool placeRight = rightSpace >= winSize.x || leftSpace < winSize.x;
+    ImVec2 pos(placeRight ? copyTipAnchor_.z + margin : copyTipAnchor_.x - margin - winSize.x, copyTipAnchor_.y);
+    pos.x = std::min(pos.x, vp->WorkPos.x + vp->WorkSize.x - winSize.x - margin);
+    pos.y = std::min(pos.y, vp->WorkPos.y + vp->WorkSize.y - winSize.y - margin);
+    pos.x = std::max(pos.x, vp->WorkPos.x + margin);
+    pos.y = std::max(pos.y, vp->WorkPos.y + margin);
+    // 显式给位置后，BeginTooltipEx 不再把提示挪到鼠标处（imgui 对 Tooltip 窗口尊重 SetNextWindowPos）。
+    ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
     if (ImGui::BeginTooltipEx(ImGuiTooltipFlags_OverridePrevious, ImGuiWindowFlags_None)) {
-        const float width = std::min(520.0f * scale_,
-            std::max(1.0f, ImGui::GetWindowViewport()->WorkSize.x - 2 * ImGui::GetStyle().WindowPadding.x - 16 * scale_));
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
         ImGui::TextUnformatted(copyTipText_.c_str());
         record("copy-success-tip");
@@ -2704,6 +2721,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     itemTooltip(name.tooltip, scale_);
     ImGui::Separator();
     int copyComponent = -1;
+    ImVec4 copyComponentRect{};
     auto section = [&](int id, const std::string& title, bool component) {
         ImGui::PushID(id);
         const float textWidth = ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing() -
@@ -2719,7 +2737,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
         if (component) {
             const auto pos = ImGui::GetCursorScreenPos();
             ImGui::SetCursorScreenPos(ImVec2(headerMax.x - 3 * ImGui::GetFrameHeight() - 2 * ImGui::GetStyle().ItemSpacing.x, headerMin.y));
-            if (copyIconButton("##copy-component", "复制组件")) copyComponent = id;
+            if (copyIconButton("##copy-component", "复制组件", &copyComponentRect)) copyComponent = id;
             record(std::to_string(id) + ":component-copy");
             ImGui::SameLine();
             if (deleteIconButton("##delete-component", "删除组件")) {
@@ -2759,6 +2777,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             clipboard.store(std::move(snapshot));
             copyTipText_ = "已复制组件：" + objectType(document.doc.arr[copyComponent]);
             copyTipUntil_ = ImGui::GetTime() + 2;
+            copyTipAnchor_ = copyComponentRect;
         }
     }
     drawRemoveComponent(nodeId);
