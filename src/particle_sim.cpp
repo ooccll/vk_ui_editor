@@ -360,24 +360,46 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             rotByQuat(sx, sy, sz);
             rotByQuat(vx, vy, vz);
 
-            // 尺寸：SIZE 的 m_vSize(vector3/percent)；再乘寿命缩放曲线
-            float size = 20.0f;
+            // 尺寸：引擎 SIZE 的 vSize=(x,y,z) 是**宽/高/深**；percent>0 时 y = x*percent
+            // （KG3D_ParticleModule.cpp:1916）。z 对 2D 预览无用。
+            float sizeW = 20.0f;
+            float sizeHt = 20.0f;
             if (modSize != nullptr) {
                 const PssKeyFrame* d = distOf(modSize, 1);
-                size = distScalar(d, startFrame(d), rnd, size);
-                const float percent = scalarOf(modSize, 0, 1.0f);
-                if (percent > 0.0f) size *= percent;
-                if (size <= 0.0f) size = 20.0f;
+                float sv[3] = {20.0f, 20.0f, 0.0f};
+                distSample(d, startFrame(d), rnd, sv, 3);
+                sizeW = sv[0];
+                sizeHt = sv[1];
+                const float percent = scalarOf(modSize, 0, 0.0f);
+                if (percent > 0.0f) sizeHt = sizeW * percent;
+                if (sizeW <= 0.0f) sizeW = 20.0f;
+                if (sizeHt <= 0.0f) sizeHt = sizeW;
             }
             if (modSizeLife != nullptr) {                   // 17：寿命尺寸曲线（直接取值）
                 const PssKeyFrame* d = distOf(modSizeLife, 1);
-                if (d != nullptr) size = distScalar(d, lifeFrame(d, lifeT), 0.5f, size);
+                if (d != nullptr) {
+                    float sv[3];
+                    distSample(d, lifeFrame(d, lifeT), 0.5f, sv, 3);
+                    sizeW = sv[0];
+                    sizeHt = scalarOf(modSizeLife, 0, 0.0f) > 0.0f
+                        ? sizeW * scalarOf(modSizeLife, 0, 1.0f) : sv[1];
+                    if (sizeHt <= 0.0f) sizeHt = sizeW;
+                }
             }
             if (modSizeScale != nullptr) {                  // 18：寿命尺寸缩放（相乘）
                 const PssKeyFrame* d = distOf(modSizeScale, 1);
-                if (d != nullptr) size *= distScalar(d, lifeFrame(d, lifeT), 0.5f, 1.0f);
+                if (d != nullptr) {
+                    float sv[3];
+                    distSample(d, lifeFrame(d, lifeT), 0.5f, sv, 3);
+                    sizeW *= sv[0];
+                    sizeHt *= (sv[1] != 0.0f ? sv[1] : sv[0]);
+                }
             }
-            size *= launcherSizeUnit;
+            // 发射器缩放的跟随（近似：x/y 分别跟随）
+            sizeW *= scaleV[0] != 0.0f ? std::fabs(scaleV[0]) : 1.0f;
+            sizeHt *= scaleV[1] != 0.0f ? std::fabs(scaleV[1]) : 1.0f;
+            sizeW *= launcherSizeUnit;
+            sizeHt *= launcherSizeUnit;
 
             // 颜色：初始色 × 寿命颜色
             float rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};
@@ -402,11 +424,17 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                 rot = distScalar(distOf(modRot, 0), startFrame(distOf(modRot, 0)), rnd, 0.0f);
             }
 
+            // 面片朝向：FOLLOW_LAUNCHER(12)/BILLBOARD_LAUNCHERDIR(14) 时，面片随发射器朝向旋转
+            if (e.faceType == 12 || e.faceType == 14) {
+                rot += 2.0f * std::atan2(quat[2], quat[3]) * 180.0f / kPi;
+            }
+
             // 位置 = 起点 + 速度 × 存活时间
             SfxParticle p;
             p.x = sx + vx * age;
             p.y = sy + vy * age;
-            p.size = size;
+            p.size = sizeW;
+            p.sizeH = sizeHt;
             p.rotationDeg = rot;
             p.materialIndex = e.materialIndex;
             for (int c = 0; c < 4; c++) p.rgba[c] = rgba[c];

@@ -461,8 +461,9 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
         const SfxMaterialSlot& slot = assets->materialSlots[slotIdx];
         if (!slot.textureOk || slot.texture.empty()) continue;
         const Image& tex = slot.texture;
-        const double sizePx = p.size * s;
-        if (sizePx < 0.5) continue;
+        const double sizeX = p.size * s;
+        const double sizeY = (p.sizeH > 0.0f ? p.sizeH : p.size) * s;
+        if (sizeX < 0.5 && sizeY < 0.5) continue;
         const double cx = ax + p.x * s;
         const double cy = ay - p.y * s;   // pss 的 y 轴向上，输出屏幕 y 向下
         double u0 = 0.0, v0 = 0.0, u1 = 1.0, v1 = 1.0;
@@ -479,7 +480,7 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
         // 材质 UV 动画：颜色层的 UV 速度/偏移/旋转（随时间推进）；无则不动
         const double uvOffU = slot.uvOffU + (slot.hasUv ? context.options.sfxTime * slot.uvSpeedU : 0.0);
         const double uvOffV = slot.uvOffV + (slot.hasUv ? context.options.sfxTime * slot.uvSpeedV : 0.0);
-        drawTexturedQuad(img, tex, cx, cy, sizePx, sizePx, -p.rotationDeg * kDeg2Rad, u0, v0, u1,
+        drawTexturedQuad(img, tex, cx, cy, sizeX, sizeY, -p.rotationDeg * kDeg2Rad, u0, v0, u1,
                          v1, cr, cg, cb, alpha, slot.srcFactor, slot.dstFactor, &context.clip,
                          uvOffU, uvOffV, slot.hasUv, slot.uvRotDeg);
     }

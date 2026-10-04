@@ -51,7 +51,8 @@ struct SfxSimParams {
 struct SfxParticle {
     float x = 0.0f;
     float y = 0.0f;
-    float size = 0.0f;        // 四边形边长（pss 单位）
+    float size = 0.0f;        // 四边形宽（pss 单位）
+    float sizeH = 0.0f;       // 四边形高（pss 单位）
     float rotationDeg = 0.0f;
     float rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     int subU = 0;
