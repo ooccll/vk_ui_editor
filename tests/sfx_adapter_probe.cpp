@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include "sfx_adapter_render.h"
 
 // HD prefix checked against the matching UGC adapter PDB: Init, Init2, UnInit.
 // Classic's SetDebugFlag prefix is different. This remains an isolated ABI experiment.
@@ -31,10 +32,13 @@ static DWORD WINAPI watchdog(void*) {
 
 int main(int argc, char** argv) {
     bool initialize = false;
+    std::string pss, output = "native-sfx.png";
     std::string root = "G:\\HD\\sword3-products\\client";
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--initialize")) initialize = true;
         else if (!std::strcmp(argv[i], "--client") && i + 1 < argc) root = argv[++i];
+        else if (!std::strcmp(argv[i], "--pss") && i + 1 < argc) pss = argv[++i];
+        else if (!std::strcmp(argv[i], "--output") && i + 1 < argc) output = argv[++i];
         else { std::puts("Usage: sfx_adapter_probe [--client PATH] [--initialize]"); return 2; }
     }
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -100,6 +104,11 @@ int main(int argc, char** argv) {
     hr = getDevice(engine, &device);
     std::printf("device=0x%08lx %p\n", hr, device); std::fflush(stdout);
     bool ok = SUCCEEDED(hr) && device;
+    if (ok && !pss.empty()) {
+        try { renderNativePss(engineDll, engine, device, pss.c_str(), output.c_str()); }
+        catch (const std::exception& e) { std::printf("render failed: %s\n", e.what()); ok = false; }
+        std::fflush(stdout);
+    }
     if (device) device->Release();
     ExitProcess(ok ? 0 : 10);
 }
