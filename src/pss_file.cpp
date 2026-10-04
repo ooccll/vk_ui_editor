@@ -195,7 +195,9 @@ bool isImagePath(const std::string& s) {
         || ends(".bmp");
 }
 
-void scanStrings(const uint8_t* data, size_t len, std::string& texture, std::string& defineName) {
+// 收集实例包内所有「贴图资源」路径，按出现顺序（颜色贴图在前、通道贴图在后）。
+void scanStrings(const uint8_t* data, size_t len, std::vector<std::string>& textures,
+                 std::string& defineName) {
     size_t i = 0;
     while (i < len) {
         // 字符串起点：可打印且非 NUL
@@ -206,8 +208,11 @@ void scanStrings(const uint8_t* data, size_t len, std::string& texture, std::str
         if (slen >= 5 && slen < 512) {
             std::string s = gbkToUtf8(reinterpret_cast<const char*>(data + i), slen);
             const bool hasSep = s.find('\\') != std::string::npos || s.find('/') != std::string::npos;
-            if (hasSep && texture.empty() && isImagePath(s)) texture = s;
-            if (hasSep && defineName.empty()) {
+            if (hasSep && isImagePath(s)) {
+                if (std::find(textures.begin(), textures.end(), s) == textures.end()) {
+                    textures.push_back(s);
+                }
+            } else if (hasSep && defineName.empty()) {
                 auto lowerEnds = [&](const char* ext) {
                     std::string t = s;
                     for (char& c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -244,9 +249,12 @@ bool readMaterial(const Reader& file, uint32_t version, uint32_t offset, uint32_
     }
     const uint8_t* base = file.p;
     if (inspackLen > 0 && static_cast<size_t>(inspackOff) + inspackLen <= file.n) {
-        scanStrings(base + inspackOff, inspackLen, mat.textureFile, mat.defineName);
+        std::vector<std::string> textures;
+        scanStrings(base + inspackOff, inspackLen, textures, mat.defineName);
+        mat.textureFiles = std::move(textures);
+        if (!mat.textureFiles.empty()) mat.textureFile = mat.textureFiles.front();
     }
-    if (mat.textureFile.empty() && mat.defineName.empty()) {
+    if (mat.textureFiles.empty() && mat.defineName.empty()) {
         out.warnings.push_back("材质块未解析出贴图/材质名");
     }
     out.materials.push_back(std::move(mat));

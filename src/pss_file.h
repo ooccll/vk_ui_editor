@@ -94,7 +94,9 @@ struct PssEmitter {
 // 材质（MATERIAL 元素）。approximate 预览只需要「贴图 + 混合」。
 struct PssMaterial {
     std::string defineName;        // 材质定义路径（szDefineName）
-    std::string textureFile;       // 第一张贴图资源路径（szResourceFile）
+    std::string textureFile;       // 第一张贴图（颜色层）资源路径
+    // 该材质的全部贴图层，按实例包内的顺序（颜色贴图在前，通道贴图在后）
+    std::vector<std::string> textureFiles;
     int blendModeOverride = -1;    // RS dwBlendMode（仅 bOverWriteRS 时，否则 -1）
     int renderStateFlags = 0;
 };

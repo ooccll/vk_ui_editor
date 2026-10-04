@@ -80,6 +80,26 @@ std::vector<std::string> textureCandidates(const std::string& full) {
     return out;
 }
 
+// 把 mask 的 alpha 逐像素乘进 base 的 alpha（尺寸不符时先双线性缩放到 base 尺寸）。
+// 用于近似材质的「通道贴图提供形状/透明度」：final.a = 颜色.a × 通道.a（× 通道2.a …）。
+void multiplyAlpha(Image& base, const Image& mask) {
+    const Image* m = &mask;
+    Image scaled;
+    if (mask.width != base.width || mask.height != base.height) {
+        if (base.width <= 0 || base.height <= 0) return;
+        scaled = resizeBilinear(mask, base.width, base.height);
+        m = &scaled;
+    }
+    for (int y = 0; y < base.height; y++) {
+        const uint8_t* sp = m->at(0, y);
+        uint8_t* dp = base.at(0, y);
+        for (int x = 0; x < base.width; x++) {
+            const int ma = sp[x * 4 + 3];
+            dp[x * 4 + 3] = static_cast<uint8_t>((dp[x * 4 + 3] * ma + 127) / 255);
+        }
+    }
+}
+
 void appendWarnings(const PssFile& pss, SfxAssets& a) {
     a.warnings.insert(a.warnings.end(), pss.warnings.begin(), pss.warnings.end());
     if (pss.hasMesh) a.warnings.push_back("特效含网格(MESH)模块，无法近似还原");
@@ -169,22 +189,33 @@ bool loadSfxAssets(const std::string& dataRoot, const std::string& pssRelPath,
     for (size_t mi = 0; mi < assets->pss.materials.size(); mi++) {
         const PssMaterial& m = assets->pss.materials[mi];
         SfxMaterialSlot& slot = assets->materialSlots[mi];
-        if (m.textureFile.empty()) {
-            assets->warnings.push_back("材质[" + std::to_string(mi) + "]未解析出贴图路径");
-        } else {
-            for (const std::string& cand : textureCandidates(joinRoot(dataRoot, m.textureFile))) {
+        // 逐层加载该材质的贴图并合成：颜色层取 RGB，通道层的 alpha 依次相乘作为形状/透明度。
+        std::vector<Image> layers;
+        for (const std::string& rel : m.textureFiles) {
+            for (const std::string& cand : textureCandidates(joinRoot(dataRoot, rel))) {
                 std::string derr;
                 Image img;
                 if (decodeImage(cand, img, derr)) {
-                    slot.texture = std::move(img);
-                    slot.textureOk = true;
-                    slot.texturePath = cand;
+                    layers.push_back(std::move(img));
                     break;
                 }
             }
-            if (!slot.textureOk) {
+        }
+        if (layers.empty()) {
+            if (m.textureFile.empty()) {
+                assets->warnings.push_back("材质[" + std::to_string(mi) + "]未解析出贴图路径");
+            } else {
                 assets->warnings.push_back("材质[" + std::to_string(mi) + "]贴图未能加载: "
                                            + m.textureFile);
+            }
+        } else {
+            slot.texture = std::move(layers[0]);
+            for (size_t li = 1; li < layers.size(); li++) multiplyAlpha(slot.texture, layers[li]);
+            slot.textureOk = true;
+            slot.texturePath = joinRoot(dataRoot, m.textureFiles.front());
+            if (layers.size() > 1) {
+                assets->warnings.push_back("材质[" + std::to_string(mi) + "]为多层("
+                                           + std::to_string(layers.size()) + "层)，按颜色层+通道alpha合成");
             }
         }
         if (!m.defineName.empty()) {
