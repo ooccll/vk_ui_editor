@@ -50,7 +50,9 @@ def main():
         {"frame": 8, "op": "wait", "ms": 300}], 12)
     assert played["sfx"]["hasFrame"] and not played["sfx"]["error"], played["sfx"]
     frames = [t for t in played["sfxTimings"] if t["operation"] == "render"]
-    assert frames and all("prepareMs" not in t for t in frames), frames
+    # If play arrives during engine startup, the latest render may own the not-yet-started
+    # asset preparation; it must still reuse the session engine rather than initialize again.
+    assert frames and all("engineInitMs" not in t for t in frames), frames
     print("PASS restored SFX prepares without another UI tick; play during startup reuses one engine")
     print("restored timings:", warmed["sfxTimings"])
     print("play timings:", played["sfxTimings"])
