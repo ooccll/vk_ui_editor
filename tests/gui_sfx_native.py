@@ -50,7 +50,7 @@ def main():
     assert native["sfx"]["hasFrame"] and not native["sfx"]["error"], native["sfx"]
     assert not native["sfx"]["playing"] and native["sfx"]["launches"] == 1, native["sfx"]
     assert native["imageHash"] != idle["imageHash"], "native frame was not visible in the GUI"
-    stopped = run("stopped", True, playback + ui.click(24, "2:sfx-stop"))
+    stopped = run("stopped", True, playback + [{"frame":24,"op":"click","target":"2:sfx-time","x":0}, {"frame":25,"op":"release","target":"2:sfx-time","x":0}])
     assert not stopped["sfx"]["requested"] and stopped["sfx"]["engineReady"], stopped["sfx"]
     assert stopped["imageHash"] == idle["imageHash"]
     changed = run("changed", True, playback + [{"frame": 24, "op": "inspect", "id": 3}])
@@ -71,7 +71,7 @@ def main():
     assert rapid["sfx"]["prepared"] and not rapid["sfx"]["hasFrame"] and rapid["sfx"]["launches"]==1,rapid["sfx"]
     replay = run("replay", False, warm + ui.click(12,"2:sfx-play") +
         [{"frame": 16, "op": "wait", "ms": 250}] + ui.click(19,"2:sfx-play") +
-        [{"frame": 23, "op": "wait", "ms": 250}] + ui.click(25,"2:sfx-stop") + ui.click(29,"2:sfx-play") +
+        [{"frame": 23, "op": "wait", "ms": 250}] + [{"frame":25,"op":"click","target":"2:sfx-time","x":0}, {"frame":26,"op":"release","target":"2:sfx-time","x":0}] + ui.click(29,"2:sfx-play") +
         [{"frame": 33, "op": "wait", "ms": 250}])
     assert replay["sfx"]["hasFrame"] and replay["sfx"]["launches"] == 1 and not replay["sfx"]["error"], replay["sfx"]
     renders = [t for t in replay["sfxTimings"] if t["operation"] == "render"]

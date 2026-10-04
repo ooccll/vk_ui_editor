@@ -1293,33 +1293,23 @@ void Inspector::drawSfx(int id) {
         }
         record(std::to_string(id) + ":sfx-play");
         if (controllable && *sfx_.playing) itemTooltip("点击从头重播", scale_);
-        ImGui::SameLine();
-        if (ImGui::Button("暂停")) *sfx_.playing = false;
-        record(std::to_string(id) + ":sfx-pause");
-        ImGui::SameLine();
-        if (ImGui::Button("停止")) {
-            *sfx_.playing = false;
-            *sfx_.time = 0.0f;
-            if (sfx_.requested) *sfx_.requested = false;
-            if (sfx_.invalidated) *sfx_.invalidated = true;
-        }
-        record(std::to_string(id) + ":sfx-stop");
     }
     ImGui::EndDisabled();
     if (controllable) {
         const float dur = std::max(0.1f, sfx_.duration);
         if (*sfx_.time > dur) *sfx_.time = dur;
-        ImGui::TextUnformatted("时间");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(-1.0f);
         float t = *sfx_.time;
-        if (ImGui::SliderFloat("##sfx-time", &t, 0.0f, dur, "t=%.2fs")) {
+        const bool changed = ImGui::SliderFloat("##sfx-time", &t, 0.0f, dur, "t=%.2fs");
+        if (changed || ImGui::IsItemActivated()) {
             *sfx_.time = t;
-            *sfx_.playing = false;   // 拖动即把特效固定在该时刻
-            if (sfx_.requested) *sfx_.requested = true;
+            *sfx_.playing = false;   // 点击/拖动暂停；归零停止并清除画面。
+            if (sfx_.requested) *sfx_.requested = t > 0.0f;
             if (sfx_.invalidated != nullptr) *sfx_.invalidated = true;
         }
         record(std::to_string(id) + ":sfx-time");
+        itemTooltip("点击或拖动暂停，拖至起点停止", scale_);
     }
     ImGui::Separator();
     if (ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {

@@ -66,7 +66,7 @@ def main():
     assert changed["imageHash"] == idle["imageHash"], "stale effect on another node"
     stopped = run(args.exe, source, client, "stop", play=True,
                   actions=[{"frame": 40, "op": "scroll", "y": 1000}]
-                  + ui.click(44, "13:sfx-stop"))
+                  + [{"frame":44,"op":"click","target":"13:sfx-time","x":0}, {"frame":45,"op":"release","target":"13:sfx-time","x":0}])
     assert not stopped["sfx"]["requested"], stopped["sfx"]
     assert stopped["imageHash"] == idle["imageHash"], "stop did not restore the UI image"
     print("PASS selected-idle, missing-DLL UI parity, node cancellation, stop")
