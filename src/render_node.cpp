@@ -441,6 +441,10 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
     worldPointToScreen(node.worldAnchorX, node.worldAnchorY, vp, ax, ay);
     const double s = vp.scale * std::max(0.0, node.worldScaleX);
     if (s <= 0.0) return;
+    if (std::getenv("PREFAB_SFX_DEBUG") != nullptr) {
+        std::fprintf(stderr, "[sfx] node=%s anchor=(%.1f,%.1f) scale=%.3f parts=%zu\n",
+                     node.name.c_str(), ax, ay, s, sim.particles.size());
+    }
 
     constexpr double kDeg2Rad = kPiRender / 180.0;
     const Image& tex = assets->texture;

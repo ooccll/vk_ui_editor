@@ -23,6 +23,7 @@
 #include "prefab_tree.h"
 #include "prof.h"
 #include "render_node.h"
+#include "sfx_render.h"
 #include "search_index.h"
 #include "sha256.h"
 #include "slice_exporter.h"
@@ -32,6 +33,7 @@
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <windows.h>
+#include <chrono>
 
 #include <algorithm>
 #include <atomic>
@@ -403,6 +405,16 @@ struct AppState {
     bool showWireframe = false; // chk_wireframe
     bool showNames = false;     // chk_names
     std::string status = "就绪";
+
+    // ---------------- SFX 特效近似预览（试验功能，默认关闭） ----------------
+    bool sfxEnabled = false;
+    bool sfxPlaying = false;
+    float sfxTime = 0.0f;                       // 当前采样时间（秒）
+    float sfxPlayAccum = 0.0f;                  // 播放时的时间累加与重绘节流
+    std::string sfxRoot;                        // 特效数据根（含 data 目录的客户端根）
+    char sfxRootBuf[512] = {0};                 // InputText 缓冲
+    std::vector<std::string> sfxWarnings;       // 最近一次渲染收集到的提示
+    std::set<std::string> sfxLoggedWarnings;    // 已写进日志的提示（去重）
 
     std::vector<std::string> log;
     // 有新日志行时置为要连续请求贴底的帧数（绘制日志时递减；见日志绘制处为什么不止一帧）
@@ -1851,6 +1863,12 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     ro.textRaster = st.previewTextRaster.get();
     ro.hiddenNodes = st.hiddenNodes;
     ro.forcedVisibleNodes = st.forcedVisibleNodes;
+    // SFX 特效近似预览：仅在开关打开且给出数据根时参与
+    ro.sfxEnabled = st.sfxEnabled && !st.sfxRoot.empty();
+    ro.sfxRoot = st.sfxRoot;
+    ro.sfxTime = static_cast<double>(st.sfxTime);
+    st.sfxWarnings.clear();
+    ro.sfxWarnings = &st.sfxWarnings;
     const std::vector<int> keepSelPath = keepSelection;
     // 本次布局后各节点的屏幕包围盒
     pr::Viewport vp;
@@ -1868,7 +1886,9 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     if (allowIncremental && !forceFullPreview() && sameDocument && st.hasImage && !st.lastImage.empty() &&
         !next->dirtyAll && !st.injectLua &&  // Lua 动态子树几何随宿主联动，脏区难以界定，整图重绘
         st.lastImage.width == vp.imgW && st.lastImage.height == vp.imgH &&
-        !subtreeHasInvertedMask(*tree.root)) {
+        !subtreeHasInvertedMask(*tree.root) &&
+        // SFX 预览的粒子随时间变化，脏区无法界定，强制整图重绘
+        !(st.sfxEnabled && !st.sfxRoot.empty())) {
         bool any = false;
         auto expand = [&](const NodeScreenRect& r) {
             if (!any) { dirty = r; any = true; return; }
@@ -1925,6 +1945,10 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
         pr::ProfScope _p("gui.uploadImage");
         uploadImage(st, *target, incremental ? &dirty : nullptr);
         if (sameDocument) { st.zoom = keepZoom; st.pan = keepPan; st.fitPending = false; }
+    }
+    // SFX 提示去重写入日志（缺资源 / 含不可还原模块等）
+    for (const std::string& w : st.sfxWarnings) {
+        if (st.sfxLoggedWarnings.insert(w).second) logLine(st, "[特效] " + w);
     }
     {
         pr::ProfScope _p("gui.collectSliceSkeleton");
@@ -4576,6 +4600,44 @@ void drawUi(AppState& st, bool& wantQuit) {
             recordUiControl(st, "menu-output-directory");
             ImGui::EndMenu();
         }
+        // 特效（SFX 近似预览，试验功能）
+        const bool sfxMenuOpen = ImGui::BeginMenu("特效");
+        recordUiControl(st, "menu-sfx");
+        if (sfxMenuOpen) {
+            bool sfxOn = st.sfxEnabled;
+            if (ImGui::MenuItem("启用近似预览", nullptr, &sfxOn)) {
+                st.sfxEnabled = sfxOn;
+                if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+            }
+            recordUiControl(st, "menu-sfx-enable");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("近似预览 .prefab 里 cc.SFX 引用的 .pss 粒子特效。\n"
+                                  "画质为近似：网格/骨骼/轨道/光束/拖尾等模块不还原。");
+            ImGui::Separator();
+            ImGui::TextUnformatted("特效数据根（含 data 目录）：");
+            ImGui::SetNextItemWidth(420.0f * g_uiScale);
+            ImGui::InputTextWithHint("##sfxroot",
+                                     "如 G:/HD/sword3-products/client",
+                                     st.sfxRootBuf, sizeof(st.sfxRootBuf));
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                st.sfxRoot = st.sfxRootBuf;
+                pr::clearSfxCache();
+                st.sfxLoggedWarnings.clear();
+                if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+            }
+            recordUiControl(st, "menu-sfx-root");
+            ImGui::MenuItem("播放", nullptr, &st.sfxPlaying);
+            recordUiControl(st, "menu-sfx-play");
+            float t = st.sfxTime;
+            ImGui::SetNextItemWidth(240.0f * g_uiScale);
+            if (ImGui::SliderFloat("##sfxtime", &t, 0.0f, 10.0f, "t=%.2fs")) {
+                st.sfxTime = t;
+                st.sfxPlaying = false;
+                if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+            }
+            recordUiControl(st, "menu-sfx-time");
+            ImGui::EndMenu();
+        }
         ImGui::EndMenuBar();
     }
     if (openDirectoryRequested) openDirPicked(st);
@@ -5680,6 +5742,9 @@ int main(int argc, char** argv) {
     bool devBackground = false;
     bool devNoSprites = false;
     bool devNoText = false;
+    bool devSfx = false;
+    std::string devSfxRoot;
+    double devSfxTime = 0.0;
     bool devNoDynamicOverlay = false;
     bool devWireframe = false;
     bool devNames = false;
@@ -5729,6 +5794,9 @@ int main(int argc, char** argv) {
         else if (a == "--background") devBackground = true;
         else if (a == "--no-sprites") devNoSprites = true;
         else if (a == "--no-text") devNoText = true;
+        else if (a == "--sfx") devSfx = true;
+        else if (a == "--sfx-root" && i + 1 < argc) devSfxRoot = args[++i];
+        else if (a == "--sfx-time" && i + 1 < argc) devSfxTime = std::atof(args[++i].c_str());
         else if (a == "--no-dynamic-overlay") devNoDynamicOverlay = true;
         else if (a == "--wireframe") devWireframe = true;
         else if (a == "--names") devNames = true;
@@ -5848,6 +5916,12 @@ int main(int argc, char** argv) {
     if (devBackground) st.showBackground = true;
     if (devNoSprites) st.sprites = false;
     if (devNoText) st.noText = true;
+    if (devSfx) {
+        st.sfxEnabled = true;
+        st.sfxRoot = fromAtFile(devSfxRoot);
+        std::snprintf(st.sfxRootBuf, sizeof(st.sfxRootBuf), "%s", st.sfxRoot.c_str());
+        st.sfxTime = static_cast<float>(devSfxTime);
+    }
     if (devNoDynamicOverlay) st.dynamicOverlay = false;
     if (devWireframe) st.showWireframe = true;
     if (devNames) st.showNames = true;
@@ -6338,6 +6412,27 @@ int main(int argc, char** argv) {
         if (g_pendingWindowFit) {
             g_pendingWindowFit = false;
             fitWindowToUiScale();
+        }
+
+        // SFX 播放时钟：按约 12fps 节流推进采样时间并重渲染（0..10s 循环）。
+        // 未播放时不断重置基准，避免重新开播时 dt 突跳。
+        static std::chrono::steady_clock::time_point g_sfxLastTick = std::chrono::steady_clock::now();
+        {
+            const auto now = std::chrono::steady_clock::now();
+            const bool playing = st.sfxEnabled && st.sfxPlaying && !st.sfxRoot.empty()
+                && !st.currentAbs.empty();
+            if (playing) {
+                const float dt = std::chrono::duration<float>(now - g_sfxLastTick).count();
+                st.sfxPlayAccum += dt;
+                constexpr float kSfxFrame = 1.0f / 12.0f;
+                if (st.sfxPlayAccum >= kSfxFrame) {
+                    st.sfxPlayAccum = 0.0f;
+                    st.sfxTime += kSfxFrame;
+                    if (st.sfxTime > 10.0f) st.sfxTime = 0.0f;
+                    renderPrefab(st, st.currentAbs);
+                }
+            }
+            g_sfxLastTick = now;
         }
 
         ImGui_ImplDX11_NewFrame();
