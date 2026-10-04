@@ -325,8 +325,12 @@ void SfxPreview::request(const SfxFrameRequest& request) {
     const auto root = std::filesystem::absolute(std::filesystem::u8path(validated.clientRoot), pathError);
     if (!pathError) validated.clientRoot = root.u8string();
 #ifdef _WIN32
-    if (validated.operation == "cancel" || validated.workspace != impl_->next.workspace ||
-        validated.node != impl_->next.node || validated.generation != impl_->next.generation || validated.pssPath != impl_->next.pssPath) {
+    const bool continuePreparation = impl_->next.operation == "prepare" && validated.operation == "render" &&
+        validated.workspace == impl_->next.workspace && validated.node == impl_->next.node &&
+        validated.clientRoot == impl_->next.clientRoot && validated.pssPath == impl_->next.pssPath &&
+        validated.width == impl_->next.width && validated.height == impl_->next.height;
+    if (!continuePreparation && (validated.operation == "cancel" || validated.workspace != impl_->next.workspace ||
+        validated.node != impl_->next.node || validated.generation != impl_->next.generation || validated.pssPath != impl_->next.pssPath)) {
         std::lock_guard<std::mutex> channelLock(impl_->channelMutex);
         if (impl_->cancelTicket) InterlockedIncrement(impl_->cancelTicket);
     }

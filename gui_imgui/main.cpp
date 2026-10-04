@@ -507,11 +507,26 @@ std::shared_ptr<pr::SfxPreview> sessionSfxEngine(const std::string& root) {
     }
     return entry.service;
 }
-void invalidateSfxPreview(AppState& st) {
+void invalidateSfxPreview(AppState& st, bool cancelWork = true) {
     ++st.sfxGeneration;
-    if (st.sfxService) st.sfxService->cancel(st.workspaceId, st.sfxGeneration);
+    if (cancelWork && st.sfxService) st.sfxService->cancel(st.workspaceId, st.sfxGeneration);
     st.sfxFrame = pr::Image(); st.sfxPrepared = false; st.sfxPreparePending = false;
     st.sfxRequestKey.clear();
+}
+
+void startBackgroundSfx(AppState& selected) {
+    g_session->sfxBackgroundStarted = true;
+    sessionSfxEngine(resolveSfxRoot(selected));
+    // Restored selection is already stable. Queue its assets immediately after first present,
+    // even if no subsequent input/redraw occurs (or the window is minimized).
+    if (selected.sfxPreparePending && !selected.sfxRequested && selected.sfxSelectedId >= 0 &&
+        selected.sfxCandidate.node == selected.sfxSelectedId && !selected.sfxCandidate.pssPath.empty()) {
+        selected.sfxService = sessionSfxEngine(selected.sfxCandidate.clientRoot);
+        auto request = selected.sfxCandidate; request.operation = "prepare";
+        selected.sfxService->request(request);
+        selected.sfxPreparePending = false;
+    }
+    selected.previewInvalidated = true;
 }
 
 std::string workspacePathKey(const std::string& path);
@@ -2046,7 +2061,9 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
             if (g_session->sfxBackgroundStarted) st.sfxService = sessionSfxEngine(request.clientRoot);
             const bool restart = st.sfxRetry;
             if (restart) {
-                invalidateSfxPreview(st);
+                // New playback generation discards old pixels, but does not abort preparation
+                // of this same asset. The worker can finish it before rendering time zero.
+                invalidateSfxPreview(st, false);
                 st.sfxBackendError.clear(); st.sfxBackendWarnings.clear(); st.sfxRetry = false;
             }
             request.generation = st.sfxGeneration;
@@ -6589,9 +6606,7 @@ int main(int argc, char** argv) {
             g_swap->Present(0, 0);
             if (!session.sfxBackgroundStarted) {
                 session.firstFrameMs = GetTickCount64() - guiStartedAt;
-                session.sfxBackgroundStarted = true;
-                sessionSfxEngine(resolveSfxRoot(activeWorkspace(st)));
-                activeWorkspace(st).previewInvalidated = true;
+                startBackgroundSfx(activeWorkspace(st));
             }
         }
         ID3D11Texture2D* back = nullptr;
@@ -6734,9 +6749,7 @@ int main(int argc, char** argv) {
         g_swap->Present(1, 0);
         if (!session.sfxBackgroundStarted) {
             session.firstFrameMs = GetTickCount64() - guiStartedAt;
-                session.sfxBackgroundStarted = true;
-            sessionSfxEngine(resolveSfxRoot(activeWorkspace(st)));
-            activeWorkspace(st).previewInvalidated = true;
+            startBackgroundSfx(activeWorkspace(st));
         }
 
     }

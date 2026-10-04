@@ -17,17 +17,24 @@ Image::Image(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 }
 double estimateSfxDuration(const std::string&, const std::string&) { return 3.0; }
 // Test-only native renderer double: fault injection never enters production code.
-struct NativeSfxRenderer::Impl {};
+struct NativeSfxRenderer::Impl { int prepared = 0, cancelled = 0; };
 NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
 NativeSfxRenderer::~NativeSfxRenderer() = default;
-nlohmann::json NativeSfxRenderer::timings() const { return nlohmann::json::object(); }
-bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>&, std::string& error, const std::function<bool()>&) {
+nlohmann::json NativeSfxRenderer::timings() const { return {{"prepared", impl_->prepared}, {"cancelled", impl_->cancelled}}; }
+bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>&, std::string& error, const std::function<bool()>& cancelled) {
     if (r.clientRoot.find("missing-prefab-client") != std::string::npos) {
         error = "missing test client"; return false;
     }
     if (r.pssPath == "crash") ExitProcess(73);
     if (r.pssPath == "hang") Sleep(INFINITE);
     if (r.pssPath == "error") { error = "test render error"; return false; }
+    if (r.operation == "prepare" && r.pssPath == "preparing") {
+        for (int i = 0; i < 100; ++i) {
+            if (cancelled && cancelled()) { ++impl_->cancelled; error = "test preparation cancelled"; return false; }
+            Sleep(3);
+        }
+        ++impl_->prepared;
+    }
     if (r.operation != "render") return true;
     if (r.pssPath == "slow") Sleep(150);
     image = Image(r.width, r.height, 20, 180, 240, 255);
@@ -91,9 +98,16 @@ int main(int argc, char** argv) {
         check(result.error.empty() && result.image.empty() && tagged.engineReady(), "engine-only warmup");
         r.operation = "prepare"; r.pssPath = "test"; tagged.request(r); result = wait(tagged);
         check(result.image.empty() && result.error.empty(), "preparation never publishes pixels");
+        r.pssPath = "preparing"; tagged.request(r);
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        r.operation = "render"; ++r.generation; tagged.request(r); result = wait(tagged);
+        check(result.error.empty() && result.request.generation == r.generation && !result.image.empty(),
+              "play during preparation did not return the new playback frame");
+        check(result.timings.at("prepared") == 1 && result.timings.at("cancelled") == 0,
+              "play cancelled and restarted the same asset preparation");
         r.operation = "render"; r.pssPath = "slow"; tagged.request(r);
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
-        tagged.cancel(7, 2);
+        tagged.cancel(7, ++r.generation);
         result = wait(tagged);
         check(result.request.operation == "cancel" && result.image.empty(), "cancel rejects in-flight pixels");
         r.generation = 3; r.pssPath = "test"; tagged.request(r); result = wait(tagged);
