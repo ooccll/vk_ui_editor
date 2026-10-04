@@ -4806,6 +4806,9 @@ void drawUi(AppState& st, bool& wantQuit) {
                                ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle |
                                    ImGuiButtonFlags_MouseButtonRight);
         recordUiControl(st, "preview-canvas");
+        // 图像变换以标尺内侧的视图区为基准（见上），这里另记一份该视图区矩形：
+        // preview-canvas 覆盖含标尺的整块画布，用它换算图像坐标会差 rulerSize/2。
+        st.testControls["preview-view"] = ImVec4(viewPos.x, viewPos.y, viewMax.x, viewMax.y);
         const bool hovered = ImGui::IsItemHovered();
         const ImVec2 mouse = ImGui::GetIO().MousePos;
         const bool inTopRuler = st.showRuler && mouse.x >= viewPos.x && mouse.x <= viewMax.x &&

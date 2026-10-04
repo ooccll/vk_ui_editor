@@ -127,8 +127,18 @@ def run(exe: Path, name: str, point=None, ctrl_wheel=False, actions=(), scale=1,
     return result
 
 
+def preview_view(report):
+    """图像变换的基准矩形：标尺内侧的视图区。
+
+    preview-canvas 覆盖含标尺的整块画布，而图像以视图区居中/适配（见 main.cpp 的 viewPos），
+    用它的中心换算图像坐标会与实现差 rulerSize/2。旧报告没有 preview-view 时退回 preview-canvas。
+    """
+    controls = report["controls"]
+    return controls.get("preview-view", controls["preview-canvas"])
+
+
 def image_source_at(report, point):
-    canvas = report["controls"]["preview-canvas"]
+    canvas = preview_view(report)
     cx = (canvas[0] + canvas[2]) / 2.0
     cy = (canvas[1] + canvas[3]) / 2.0
     width, height = report["imageSize"]
@@ -156,7 +166,7 @@ def slider_input(value):
 
 
 def canvas_center(report):
-    rect = report["controls"]["preview-canvas"]
+    rect = preview_view(report)
     return ((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2)
 
 
@@ -197,7 +207,7 @@ def main():
 
     baseline = run(args.exe, "baseline", frames=6)
     check_layout(baseline, scale=1)
-    canvas = baseline["controls"]["preview-canvas"]
+    canvas = preview_view(baseline)
     point = (
         round(canvas[0] + (canvas[2] - canvas[0]) * 0.25),
         round(canvas[1] + (canvas[3] - canvas[1]) * 0.35),
