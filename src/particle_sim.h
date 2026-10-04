@@ -40,6 +40,7 @@ enum PssModuleType : uint32_t {
     kPssModSubUV = 26,
     kPssModSubUVLifetime = 27,
     kPssModUVAni = 28,
+    kPssModPickLauncherPos = 29,
     // 受力类（Update 模块，需要按帧积分）
     kPssModForceField = 23,
     kPssModForceAggregate = 24,
@@ -80,6 +81,7 @@ struct SfxParticle {
     int emitterOrder = 0;
     float age = 0.0f;
     float depth = 0.0f;
+    float velocityX = 0.0f, velocityY = 0.0f, velocityZ = 0.0f;
 };
 
 struct SfxSimResult {

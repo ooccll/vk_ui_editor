@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <map>
 
 namespace pr {
 
@@ -131,6 +132,7 @@ bool isUnsupportedModule(uint32_t type) {
         case kPssModSubUV:
         case kPssModSubUVLifetime:
         case kPssModUVAni:
+        case kPssModPickLauncherPos:
             return false;
         default:
             return true;   // 力场/轨道/虚拟挡板/点光源/条件等，近似预览不还原
@@ -159,6 +161,10 @@ bool launcherSkippable(uint8_t type) {
 
 void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& out) {
     const float t = std::max(0.0f, params.timeSeconds);
+    std::map<uint32_t, int> emitterIdToIndex;
+    for (size_t ei = 0; ei < pss.emitters.size(); ei++) {
+        emitterIdToIndex[pss.emitters[ei].id] = static_cast<int>(ei);
+    }
     for (size_t ei = 0; ei < pss.emitters.size(); ei++) {
         const PssEmitter& e = pss.emitters[ei];
         const int emitterIdx = static_cast<int>(ei);
@@ -204,6 +210,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
         const PssModule* modSubUV = e.module(kPssModSubUV);
         const PssModule* modSubUVLife = e.module(kPssModSubUVLifetime);
         const PssModule* modUVAni = e.module(kPssModUVAni);
+        const PssModule* modPick = e.module(kPssModPickLauncherPos);
         // 受力类模块（Update，每帧改速度/位置）——存在时改用按帧积分
         const PssModule* modForce = e.module(kPssModForceField);
         const PssModule* modAggregate = e.module(kPssModForceAggregate);
@@ -723,6 +730,52 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                 posX += vx * age;
                 posY += vy * age;
             }
+            // PICKLAUNCHERPOS：从指定兄弟发射器当前帧的存活粒子中选一个继承位置。
+            // 完整引擎会保留粒子指针；解析式预览用同一随机种子选取对应粒子，保证跨帧稳定。
+            if (modPick != nullptr && modPick->params.size() >= 8) {
+                const uint32_t parentId = static_cast<uint32_t>(std::max(0, intOf(modPick, 0, -1)));
+                const auto parentIt = emitterIdToIndex.find(parentId);
+                const int parentIndex = parentIt == emitterIdToIndex.end() ? -1 : parentIt->second;
+                std::vector<const SfxParticle*> parents;
+                if (parentIndex >= 0) {
+                    for (const SfxParticle& candidate : out.particles) {
+                        if (candidate.emitterOrder == parentIndex) parents.push_back(&candidate);
+                    }
+                }
+                const bool syncDeath = intOf(modPick, 7, 0) != 0;
+                if (parents.empty() && syncDeath) continue;
+                if (!parents.empty()) {
+                    const size_t pick = static_cast<size_t>(frand(params.seed, emitterIdx, i, 81)
+                        * static_cast<float>(parents.size())) % parents.size();
+                    const SfxParticle& parent = *parents[pick];
+                    const bool syncPosition = intOf(modPick, 6, 0) != 0;
+                    if (syncPosition) {
+                        posX = parent.x;
+                        posY = parent.y;
+                        posZ = parent.depth - params.zOffset;
+                    } else {
+                        posX += parent.x;
+                        posY += parent.y;
+                        posZ += parent.depth - params.zOffset;
+                    }
+                    const float range = std::max(0.0f, scalarOf(modPick, 5, 0.0f));
+                    if (range > 0.0f) {
+                        const float a = frand(params.seed, emitterIdx, i, 82) * 2.0f * kPi;
+                        const float r = std::sqrt(frand(params.seed, emitterIdx, i, 83)) * range;
+                        posX += std::cos(a) * r;
+                        posY += std::sin(a) * r;
+                    }
+                    if (intOf(modPick, 1, 0) != 0) {
+                        const float velocityScale = scalarOf(modPick, 2, 1.0f);
+                        vx = parent.velocityX * velocityScale;
+                        vy = parent.velocityY * velocityScale;
+                        vz = parent.velocityZ * velocityScale;
+                    }
+                    if (intOf(modPick, 3, 0) != 0) {
+                        rot = (parent.rotationDeg - params.nodeRotationDeg) * scalarOf(modPick, 4, 1.0f);
+                    }
+                }
+            }
             // 特效整体随宿主节点旋转：绕发射器原点旋转最终位置
             if (params.nodeRotationDeg != 0.0f) {
                 const float nr = params.nodeRotationDeg * kPi / 180.0f;
@@ -746,6 +799,9 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             p.emitterOrder = emitterIdx;
             p.age = age;
             p.depth = posZ + params.zOffset;
+            p.velocityX = vx;
+            p.velocityY = vy;
+            p.velocityZ = vz;
             for (int c = 0; c < 4; c++) p.rgba[c] = rgba[c];
 
             // ---------------- 子UV / UV 动画 ----------------
