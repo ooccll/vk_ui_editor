@@ -28,7 +28,7 @@
 `doc/HANDOFF_native_sfx_20261004.md` 的最新进展。
 
 引擎把 Python 路径写死为相对路径，因此工作进程将客户端 `data/rcdata/PythonLib` 的 `.py`
-文件复制到自己的临时目录。首次加载/回拖在目标时间暂停模拟 500ms，给异步资源任务完成的机会；
+文件复制到自己的临时目录。首次加载/回拖，以及首次可见像素出现前，在目标时间暂停模拟 500ms，给异步资源任务完成的机会；
 这不是所有素材都已加载完成的保证。退出后主进程核对临时目录父路径和生成名称再递归清理。
 
 当前仅验证正交屏幕特效；透视请求明确报错。尚未传入界面背景和场景深度，因此背景扭曲、
@@ -52,6 +52,8 @@ python tests/gui_sfx_isolation.py
 # 可选集成验证，要求本机已验证版本的 G:/HD/sword3-products/client：
 zig c++ -std=c++17 -O2 -I. -Isrc tests/sfx_native_worker_test.cpp src/sfx_preview.cpp src/sfx_native.cpp src/win_process.cpp -luser32 -o build/sfx_native_worker_test.exe
 build/sfx_native_worker_test.exe
+python tests/gui_sfx_native.py
+python tests/gui_sfx_native.py --pss 'data/source/other/新特效/其他/Pss/UI_长歌门蓝条01.pss'
 ```
 
 进程测试使用独立测试工作进程验证首次请求启动、帧传输、进程复用、渲染错误、
@@ -59,3 +61,6 @@ build/sfx_native_worker_test.exe
 GUI 测试验证未播放时不启动、缺 DLL 时普通界面像素一致、独立近似渲染以及切换节点后的清理。
 原生集成测试验证可见像素和透明区域、时间前进、回拖、进程复用、缺 PSS 和停止后重试；
 图像输出到忽略目录 `build/native-worker.png`（原生预乘 RGBA）。
+GUI 原生回归从早期播放时间拖到固定时间并暂停，验证实际合成像素变化、单进程复用及 Prefab 未改写；
+已通过默认粒子和中文路径 `UI_长歌门蓝条01.pss`，截图位于 `tests/out/gui_sfx_native/native.png`。
+2026-10-04 已完成默认目录的 CLI 与 ImGui GUI 构建，上述隔离和原生回归均通过。

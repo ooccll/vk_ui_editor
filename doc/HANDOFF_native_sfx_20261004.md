@@ -34,6 +34,10 @@
   `tests/sfx_native_probe.cpp --initialize` 对已知不匹配的 Classic 布局返回 5，不再执行危险初始化。
 - 新增 `tests/sfx_adapter_probe.cpp` / `sfx_adapter_render.h` 用于隔离的初始化与出图实验；
   `tests/sfx_native_worker_test.cpp` 用真实工作进程验证原生画面、透明度、前进/回拖、复用及重试。
+- GUI 回归发现先请求早期空帧再跳到可见时刻时，会触发延迟贴图上传；已补上首次可见像素前的
+  资源任务等待，并以 1600×900 的连续请求覆盖此问题。`tests/gui_sfx_native.py` 已验证真实 GUI
+  暂停画面，默认粒子和中文路径 `data/source/other/新特效/其他/Pss/UI_长歌门蓝条01.pss` 均出图。
+  CLI/GUI 默认输出目录构建通过；普通界面隔离回归通过，GUI 无游戏 DLL 静态导入。
 
 当前边界：只接入已验证的正交屏幕特效，透视模式明确报错；背景/深度未传入，复杂材质、
 Mesh/Trail/Beam/Meteor/Track 和后处理未逐项与游戏对比。不能宣称完全还原。
