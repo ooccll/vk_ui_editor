@@ -56,6 +56,8 @@ struct SfxSimParams {
     float pixelPerUnit = 1.0f;
     // 宿主节点的世界旋转（度）。引擎里特效整体随节点旋转，粒子面片与出生位置一起转。
     float nodeRotationDeg = 0.0f;
+    float zOffset = 0.0f;
+    bool perspective = false;
     uint32_t seed = 20240501u;
 };
 

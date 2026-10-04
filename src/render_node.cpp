@@ -429,6 +429,11 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
     SfxSimParams sp;
     sp.timeSeconds = static_cast<float>(context.options.sfxTime);
     sp.nodeRotationDeg = static_cast<float>(node.worldRotationZ * 180.0 / kPiRender);
+    sp.zOffset = static_cast<float>(numOr(member(data, "z"), 0.5));
+    sp.perspective = truthy(member(data, "isPerspective"));
+    if (sp.perspective && context.options.sfxWarnings != nullptr) {
+        context.options.sfxWarnings->push_back(node.name + ": cc.SFX.isPerspective=true，当前采用 2D 预览投影");
+    }
     SfxSimResult sim;
     simulatePss(assets->pss, sp, sim);
     if (context.options.sfxWarnings != nullptr) {

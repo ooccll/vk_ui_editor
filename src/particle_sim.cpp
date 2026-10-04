@@ -745,7 +745,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             p.sortMode = e.sortMode;
             p.emitterOrder = emitterIdx;
             p.age = age;
-            p.depth = posZ;
+            p.depth = posZ + params.zOffset;
             for (int c = 0; c < 4; c++) p.rgba[c] = rgba[c];
 
             // ---------------- 子UV / UV 动画 ----------------

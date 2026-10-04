@@ -412,7 +412,8 @@ struct AppState {
     std::map<int, float> sfxNodeTimes;          // 各 SFX 节点的时间（缺省 0）
     int sfxSelectedId = -1;                     // 当前选中且带 SFX 的节点 idx（renderPrefab 每帧更新）
     int sfxLastSelected = -1;                   // 用于感知「选中节点变化」
-    bool sfxPlaying = false;                    // 是否正在播放（一次性）
+    bool sfxPlaying = false;                    // 是否正在播放
+    bool sfxLoop = true;                        // 当前 cc.SFX.loop
     float sfxPlayAccum = 0.0f;                  // 播放节流累加
     float sfxDuration = 1.0f;                   // 当前选中特效的时长（inspector 滑块上限）
     bool sfxDevForceAll = false;                // --sfx：渲染全部 SFX 节点（截图/脚本用）
@@ -1883,6 +1884,7 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     }
     st.sfxEnabled = st.sfxDevForceAll || sfxSelId >= 0;
     st.sfxSelectedId = st.sfxDevForceAll ? -1 : sfxSelId;
+    st.sfxLoop = true;
     if (st.sfxSelectedId < 0) st.sfxPlaying = false;   // 选中非特效节点则停止播放
     // 特效数据根从 prefab 自动推导（显式 --sfx-root 覆盖时不再推导）
     if (st.sfxEnabled && !st.sfxRootOverride && st.sfxRootAbs != abs) {
@@ -1926,6 +1928,9 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
         pr::Comp* c = sit != tree.byIdx.end() && sit->second != nullptr
             ? sit->second->getEnabledComponent("cc.SFX") : nullptr;
         if (c != nullptr) {
+            const auto& sfxJson = c->json();
+            st.sfxLoop = pr::member(sfxJson, "loop").is_null()
+                ? true : pr::truthy(pr::member(sfxJson, "loop"));
             const std::string pssRel = pr::strOr(pr::member(c->json(), "pssPath"), "");
             std::shared_ptr<const pr::SfxAssets> assets;
             std::string sfxErr;
@@ -5700,7 +5705,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         const auto it = st.sfxNodeTimes.find(st.sfxSelectedId);
         if (it != st.sfxNodeTimes.end()) sfxT = it->second;
         report["sfx"] = {{"selectedId", st.sfxSelectedId}, {"playing", st.sfxPlaying},
-                         {"time", sfxT}, {"duration", st.sfxDuration},
+                         {"time", sfxT}, {"duration", st.sfxDuration}, {"loop", st.sfxLoop},
                          {"enabled", st.sfxEnabled}, {"root", st.sfxRoot}};
     }
     report["picker"] = st.inspectorUi.pickerState();
@@ -5778,8 +5783,8 @@ std::vector<std::string> wideArgsUtf8() {
     return args;
 }
 
-// SFX 播放时钟：对「当前选中的特效节点」按约 12fps 推进其时间，**一次性**播放——
-// 到达该特效时长后停在末帧（不回绕）。fixedStep=true 用于 --shot 的定步长脚本帧。
+// SFX 播放时钟：对当前选中特效按约 12fps 推进；loop=true 时回绕到 0。
+// fixedStep=true 用于 --shot 的定步长脚本帧。
 void tickSfxPlayback(AppState& st, bool fixedStep) {
     static std::chrono::steady_clock::time_point g_sfxLastTick = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
@@ -5801,8 +5806,12 @@ void tickSfxPlayback(AppState& st, bool fixedStep) {
             float& t = st.sfxNodeTimes[st.sfxSelectedId];
             t += kSfxFrame;
             if (t >= st.sfxDuration) {
-                t = st.sfxDuration;
-                st.sfxPlaying = false;   // 播完停住
+                if (st.sfxLoop && st.sfxDuration > 0.0f) {
+                    t = std::fmod(t, st.sfxDuration);
+                } else {
+                    t = st.sfxDuration;
+                    st.sfxPlaying = false;   // 播完停住
+                }
             }
             st.previewInvalidated = true;
         }
