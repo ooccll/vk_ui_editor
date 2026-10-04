@@ -137,7 +137,15 @@ bool readModule(Reader& r, PssModule& m) {
     if (m.type == kPssModuleSpawnBurst) {
         const uint32_t count = r.u32();
         if (r.bad || count > 200000) return false;
-        r.skip(static_cast<size_t>(count) * 12);   // KG3D_SPAWN_BURST
+        m.bursts.reserve(count);
+        for (uint32_t i = 0; i < count; i++) {
+            PssSpawnBurst burst;
+            burst.startTime = r.f32();
+            burst.countLow = r.i32();
+            burst.countHigh = r.i32();
+            if (r.bad) return false;
+            m.bursts.push_back(burst);
+        }
         return !r.bad;
     }
     const uint32_t numElems = r.u32();
@@ -363,6 +371,37 @@ void PssKeyFrame::sampleN(float frame, float* out, int n) const {
         i0 = static_cast<size_t>(a);
         i1 = static_cast<size_t>(std::min(a + 1, count - 1));
         t = f - static_cast<float>(a);
+    }
+    // 引擎的每帧 liner 标记决定当前段是否插值；标记为 0 时保持起始帧。
+    if (readLine && !lines.empty() && i0 < lines.size() && lines[i0] == 0) t = 0.0f;
+    // Quaternion 关键帧使用球面插值，而不是逐通道线性插值。
+    if (classId == 4 && chans >= 4 && i0 != i1 && t > 0.0f) {
+        float a[4], b[4];
+        for (int c = 0; c < 4; c++) {
+            a[c] = values[i0 * stride + c];
+            b[c] = values[i1 * stride + c];
+        }
+        float dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+        if (dot < 0.0f) {
+            dot = -dot;
+            for (float& v : b) v = -v;
+        }
+        float q[4];
+        if (dot > 0.9995f) {
+            for (int c = 0; c < 4; c++) q[c] = a[c] + (b[c] - a[c]) * t;
+        } else {
+            const float theta = std::acos(std::max(-1.0f, std::min(1.0f, dot)));
+            const float sinTheta = std::sin(theta);
+            const float wa = std::sin((1.0f - t) * theta) / sinTheta;
+            const float wb = std::sin(t * theta) / sinTheta;
+            for (int c = 0; c < 4; c++) q[c] = a[c] * wa + b[c] * wb;
+        }
+        const float len = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+        for (int c = 0; c < 4; c++) out[c] = len > 1e-6f ? q[c] / len : q[c];
+        for (int c = 4; c < chans; c++) {
+            out[c] = values[i0 * stride + c] * (1.0f - t) + values[i1 * stride + c] * t;
+        }
+        return;
     }
     for (int c = 0; c < chans; c++) {
         out[c] = values[i0 * stride + c] * (1.0f - t) + values[i1 * stride + c] * t;

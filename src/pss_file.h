@@ -64,10 +64,17 @@ struct PssParam {
     std::string str;               // STRING
 };
 
+struct PssSpawnBurst {
+    float startTime = 0.0f;
+    int32_t countLow = 0;
+    int32_t countHigh = 0;
+};
+
 // 一个模块（发射器参数项）。type 为 PARSYS_CLASS_TYPE。
 struct PssModule {
     uint32_t type = 0;
     std::vector<PssParam> params;
+    std::vector<PssSpawnBurst> bursts; // SPAWN_BURST 的自定义数据
 };
 
 // 发射器（LAUNCHER 元素）

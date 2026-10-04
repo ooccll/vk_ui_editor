@@ -216,24 +216,52 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             // 调试开关：置 PREFAB_SFX_NO_FORCE=1 可关闭受力（用于 A/B 对比验证）
             && std::getenv("PREFAB_SFX_NO_FORCE") == nullptr;
 
-        // 发射速率（粒子/秒）
-        float rate = 0.0f;
-        if (modSpawnRate != nullptr) {
-            rate = distScalar(distOf(modSpawnRate, 0), static_cast<float>(distOf(modSpawnRate, 0)
-                ? distOf(modSpawnRate, 0)->startFrame : 0), frand(params.seed, emitterIdx, 0, 1), 0.0f);
-        }
-        float emitEnd = e.durationTime;
-        if (modSpawnAmount != nullptr) {
+        // 发射时间线：保留每个粒子的真实出生时刻，避免 SPAWN_AMOUNT 的 start 被丢弃。
+        std::vector<float> births;
+        float emitEnd = e.durationTime > 0.0f ? e.durationTime : 1.0f;
+        if (modSpawnAmount != nullptr && modSpawnAmount->params.size() >= 3) {
             const float start = scalarOf(modSpawnAmount, 0, 0.0f);
             const float end = scalarOf(modSpawnAmount, 1, e.durationTime);
-            const int amount = intOf(modSpawnAmount, 2, 0);
-            const float span = std::max(0.001f, end - start);
-            rate = static_cast<float>(amount) / span;
-            emitEnd = end;
+            const int amount = std::max(0, intOf(modSpawnAmount, 2, 0));
+            emitEnd = std::max(start, end);
+            if (amount > 0 && end > start) {
+                births.reserve(static_cast<size_t>(std::min(amount, kMaxParticles)));
+                for (int i = 0; i < amount && static_cast<int>(births.size()) < kMaxParticles; i++) {
+                    births.push_back(start + (end - start) * static_cast<float>(i) / amount);
+                }
+            }
+        } else if (modSpawnRate != nullptr) {
+            const PssKeyFrame* rateDist = distOf(modSpawnRate, 0);
+            // 用固定小步长积分随发射器时间变化的 SpawnRate；保留累计小数避免系统性少发。
+            const float step = 1.0f / 60.0f;
+            float carry = 0.0f;
+            for (float tm = 0.0f; tm < emitEnd && static_cast<int>(births.size()) < kMaxParticles; tm += step) {
+                const float rate = std::max(0.0f, std::min(kMaxRate,
+                    distScalar(rateDist, tm, frand(params.seed, emitterIdx,
+                                                   static_cast<int>(tm / step), 1), 0.0f)));
+                carry += rate * step;
+                while (carry >= 1.0f && static_cast<int>(births.size()) < kMaxParticles) {
+                    births.push_back(tm);
+                    carry -= 1.0f;
+                }
+            }
         }
-        if (emitEnd <= 0.0f) emitEnd = 1.0f;
-        rate = std::max(0.0f, std::min(rate, kMaxRate));
-        if (rate <= 0.0f) continue;
+        const PssModule* modSpawnBurst = e.module(kPssModSpawnBurst);
+        if (modSpawnBurst != nullptr) {
+            for (size_t bi = 0; bi < modSpawnBurst->bursts.size(); bi++) {
+                const PssSpawnBurst& b = modSpawnBurst->bursts[bi];
+                const int lo = std::max(0, b.countLow);
+                const int hi = std::max(lo, b.countHigh);
+                const int count = lo + static_cast<int>(frand(params.seed, emitterIdx,
+                    static_cast<int>(bi), 90) * static_cast<float>(hi - lo + 1));
+                emitEnd = std::max(emitEnd, b.startTime);
+                for (int j = 0; j < count && static_cast<int>(births.size()) < kMaxParticles; j++) {
+                    births.push_back(b.startTime);
+                }
+            }
+        }
+        if (births.empty()) continue;
+        std::sort(births.begin(), births.end());
 
         // 发射器偏移/旋转/缩放（近似：取分布常量值）
         auto startFrame = [](const PssKeyFrame* d) {
@@ -295,10 +323,9 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
         // POINT/RECTANGLE/CIRQUE 时引擎把 NORMAL 方向提升为 ICON（KG3D_ParticleModule.cpp:2145）
         const bool shapeSimple = shapeType >= kPssModShapePoint && shapeType <= kPssModShapeCirque;
 
-        const int count = static_cast<int>(std::ceil(rate * emitEnd)) + 1;
-        const int cap = std::min(count, kMaxParticles);
+        const int cap = std::min(static_cast<int>(births.size()), kMaxParticles);
         for (int i = 0; i < cap; i++) {
-            const float birth = static_cast<float>(i) / rate;
+            const float birth = births[static_cast<size_t>(i)];
             const float rnd = frand(params.seed, emitterIdx, i, 7);
             const float life = std::max(0.001f,
                 std::min(kMaxLife, distScalar(distOf(modLife, 0), startFrame(distOf(modLife, 0)),
@@ -316,7 +343,8 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             float nx = 0.0f, ny = 1.0f, nz = 0.0f;   // 法线（NORMAL 方向用）
             if (modShape != nullptr) {
                 if (shapeType == kPssModShapeSphere) {
-                    const float radius = scalarOf(modShape, 2, 0.0f);
+                    const float radius = distScalar(distOf(modShape, 2), startFrame(distOf(modShape, 2)),
+                                                    frand(params.seed, emitterIdx, i, 22), 0.0f);
                     const float theta = frand(params.seed, emitterIdx, i, 3) * 2.0f * kPi;
                     const float phi = (frand(params.seed, emitterIdx, i, 12) - 0.5f) * kPi;
                     const float r = radius * std::cbrt(frand(params.seed, emitterIdx, i, 13));
@@ -325,11 +353,16 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                     nz = std::cos(phi) * std::sin(theta);
                     sx += r * nx; sy += r * ny; sz += r * nz;
                 } else if (shapeType == kPssModShapeRectangle) {
-                    sx += (frand(params.seed, emitterIdx, i, 4) - 0.5f) * scalarOf(modShape, 0, 0.0f);
-                    sy += (frand(params.seed, emitterIdx, i, 5) - 0.5f) * scalarOf(modShape, 1, 0.0f);
+                    const float width = distScalar(distOf(modShape, 0), startFrame(distOf(modShape, 0)),
+                                                   frand(params.seed, emitterIdx, i, 23), 0.0f);
+                    const float height = distScalar(distOf(modShape, 1), startFrame(distOf(modShape, 1)),
+                                                    frand(params.seed, emitterIdx, i, 24), 0.0f);
+                    sx += (frand(params.seed, emitterIdx, i, 4) - 0.5f) * width;
+                    sy += (frand(params.seed, emitterIdx, i, 5) - 0.5f) * height;
                 } else if (shapeType == kPssModShapeCirque) {
                     const float theta = frand(params.seed, emitterIdx, i, 3) * 2.0f * kPi;
-                    const float rr = scalarOf(modShape, 1, 0.0f);
+                    const float rr = distScalar(distOf(modShape, 1), startFrame(distOf(modShape, 1)),
+                                                frand(params.seed, emitterIdx, i, 25), 0.0f);
                     nx = std::cos(theta); ny = std::sin(theta); nz = 0.0f;
                     sx += rr * nx; sy += rr * ny;
                 } else if (shapeType == kPssModShapeCylinder) {
@@ -371,6 +404,10 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                     const float a = base + (frand(params.seed, emitterIdx, i, 21) * 2.0f - 1.0f) * spread;
                     nx = std::cos(a); ny = std::sin(a); nz = 0.0f;
                     sx += nx * radius; sy += ny * radius;
+                    const float tailHeight = distScalar(distOf(modShape, 5),
+                                                        startFrame(distOf(modShape, 5)),
+                                                        frand(params.seed, emitterIdx, i, 26), 0.0f);
+                    sy += (frand(params.seed, emitterIdx, i, 27) - 0.5f) * tailHeight;
                 }
             }
 
