@@ -92,6 +92,7 @@ struct NativeSfxRenderer::Impl {
     void* window = nullptr;
     void* scene = nullptr;
     ScreenSfx* screen = nullptr;
+    void* actorBase = nullptr; // borrowed virtual BaseActor, lifetime owned by screen
     ID3D11Device* device = nullptr;
     ID3D11DeviceContext* dc = nullptr;
     ID3D11Texture2D* back = nullptr;
@@ -197,6 +198,7 @@ struct NativeSfxRenderer::Impl {
         check(api<HRESULT (*)(void*, BOOL)>(dll, "?SetEngineTimerUpdateState@KG3D_Engine@@UEAAJH@Z")(engine, FALSE), "切换原生计时失败");
     }
     void reset(const SfxFrameRequest& r) {
+        actorBase = nullptr;
         if (screen) { screen->Release(); screen = nullptr; }
         epoch = GetTickCount(); time = 0;
         workspace = r.workspace; generation = r.generation; node = r.node;
@@ -215,18 +217,25 @@ struct NativeSfxRenderer::Impl {
         if (vbtable[0] != -32 || vbtable[1] < 0 || vbtable[1] > 65536)
             throw std::runtime_error("原生 PSS 虚基类布局不匹配");
         auto baseActor = reinterpret_cast<RefCount*>(static_cast<char*>(actor) + 32 + vbtable[1]);
+        actorBase = baseActor;
         baseActor->Release(); // screen owns the remaining reference, including on rewind.
         RECT rect{0, 0, width, height}; check(screen->SetRect(&rect), "设置特效裁剪失败");
         pss = r.pssPath;
         transform(r);
     }
     void transform(const SfxFrameRequest& r) {
-        const double angle = -r.rotation * 3.14159265358979323846 / 180.0;
+        const double angle = r.rotation * 3.14159265358979323846 / 180.0;
         const float c = float(std::cos(angle)), s = float(std::sin(angle));
         float m[16] = {float(r.scaleX)*c,float(r.scaleX)*s,0,0,
             -float(r.scaleY)*s,float(r.scaleY)*c,0,0, 0,0,1,0,
-            float(r.anchorX),float(height-r.anchorY),float(r.z),1};
+            float(r.anchorX-width*0.5),float(r.anchorY-height*0.5),float(r.z),1};
         check(screen->SetTransform(m), "设置原生特效变换失败");
+        // HD DrawScreen3DSFX copies ScreenSfx's matrix to the actor only in movie-editor mode.
+        // Client mode requires setting the actor itself. Its orthographic world origin is the
+        // viewport centre, with Y up; one world unit is one output pixel.
+        auto setLocal = reinterpret_cast<HRESULT (*)(void*, const float*)>(
+            (*reinterpret_cast<void***>(actorBase))[5]); // IKG3D_BaseActor::SetLocal
+        check(setLocal(actorBase, m), "设置原生粒子对象变换失败");
     }
     void step(double delta) {
         checkCancelled();
