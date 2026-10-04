@@ -126,6 +126,7 @@ bool isUnsupportedModule(uint32_t type) {
         case kPssModForceDragJx3:
         case kPssModForceFieldNew:
         case kPssModRotationZ:
+        case kPssModLauncherRotationMultiply:
         case kPssModRotationLifetime:
         case kPssModSubUV:
         case kPssModSubUVLifetime:
@@ -198,6 +199,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
         }
         const PssModule* modTrans = e.module(kPssModTranslation);
         const PssModule* modRotL = e.module(kPssModRotation);
+        if (modRotL == nullptr) modRotL = e.module(kPssModLauncherRotationMultiply);   // 34 与 6 等效
         const PssModule* modScale = e.module(kPssModScale);
         const PssModule* modSubUV = e.module(kPssModSubUV);
         const PssModule* modSubUVLife = e.module(kPssModSubUVLifetime);

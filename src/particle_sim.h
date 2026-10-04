@@ -36,6 +36,7 @@ enum PssModuleType : uint32_t {
     kPssModVelocityAndDirectionLifetime = 36,
     kPssModRotationZ = 21,
     kPssModRotationLifetime = 22,
+    kPssModLauncherRotationMultiply = 34,   // 与 6 等效（同为设置发射器旋转）
     kPssModSubUV = 26,
     kPssModSubUVLifetime = 27,
     kPssModUVAni = 28,
