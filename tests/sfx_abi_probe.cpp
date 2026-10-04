@@ -6,6 +6,22 @@
 #include <vector>
 #include <string>
 
+static std::wstring typeName(HANDLE process, DWORD64 base, ULONG id, int depth = 0) {
+    if (depth > 8) return L"...";
+    wchar_t* name = nullptr;
+    if (SymGetTypeInfo(process, base, id, TI_GET_SYMNAME, &name)) {
+        std::wstring result(name); LocalFree(name); return result;
+    }
+    DWORD tag = 0, next = 0, basic = 0;
+    ULONG64 size = 0;
+    SymGetTypeInfo(process, base, id, TI_GET_SYMTAG, &tag);
+    SymGetTypeInfo(process, base, id, TI_GET_LENGTH, &size);
+    if (SymGetTypeInfo(process, base, id, TI_GET_TYPEID, &next) && next != id)
+        return typeName(process, base, next, depth + 1) + (tag == 14 ? L"*" : L"");
+    SymGetTypeInfo(process, base, id, TI_GET_BASETYPE, &basic);
+    return L"basic" + std::to_wstring(basic) + L"/" + std::to_wstring(size);
+}
+
 static bool printType(HANDLE process, DWORD64 base, const char* name) {
     alignas(SYMBOL_INFO) char memory[sizeof(SYMBOL_INFO) + MAX_SYM_NAME]{};
     auto symbol = reinterpret_cast<SYMBOL_INFO*>(memory);
@@ -28,13 +44,25 @@ static bool printType(HANDLE process, DWORD64 base, const char* name) {
         DWORD offset = 0, tag = 0;
         SymGetTypeInfo(process, base, id, TI_GET_SYMTAG, &tag);
         if (!SymGetTypeInfo(process, base, id, TI_GET_SYMNAME, &childName)) continue;
-        if (SymGetTypeInfo(process, base, id, TI_GET_OFFSET, &offset))
-            std::printf("  offset=%lu name=%ls\n", offset, childName);
+        if (SymGetTypeInfo(process, base, id, TI_GET_OFFSET, &offset)) {
+            DWORD type = 0;
+            SymGetTypeInfo(process, base, id, TI_GET_TYPEID, &type);
+            std::printf("  offset=%lu name=%ls type=%ls\n", offset, childName, typeName(process, base, type).c_str());
+        }
         else if (tag == 5) { // SymTagFunction; also useful for checking adapter interface prefixes.
             DWORD type = 0, args = 0;
             SymGetTypeInfo(process, base, id, TI_GET_TYPEID, &type);
             SymGetTypeInfo(process, base, type, TI_GET_COUNT, &args);
-            std::printf("  method=%ls args=%lu\n", childName, args);
+            std::printf("  method=%ls args=%lu", childName, args);
+            DWORD params = 0;
+            SymGetTypeInfo(process, base, type, TI_GET_CHILDRENCOUNT, &params);
+            std::vector<unsigned char> storage(sizeof(TI_FINDCHILDREN_PARAMS) + params * sizeof(ULONG));
+            auto list = reinterpret_cast<TI_FINDCHILDREN_PARAMS*>(storage.data());
+            list->Count = params; list->Start = 0;
+            if (SymGetTypeInfo(process, base, type, TI_FINDCHILDREN, list))
+                for (DWORD n = 0; n < params; ++n)
+                    std::printf(" %ls", typeName(process, base, list->ChildId[n]).c_str());
+            std::puts("");
         }
         LocalFree(childName);
     }
