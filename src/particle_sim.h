@@ -88,6 +88,7 @@ struct SfxParticle {
     float age = 0.0f;
     float depth = 0.0f;
     float velocityX = 0.0f, velocityY = 0.0f, velocityZ = 0.0f;
+    int meshShape = -1;
 };
 
 struct SfxSimResult {

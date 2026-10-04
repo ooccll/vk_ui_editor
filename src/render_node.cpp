@@ -489,7 +489,8 @@ void renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
             drawTexturedQuad(img, tex, cx, cy, sizeX * extraWidth, sizeY * extraHeight,
                              -rotationDeg * kDeg2Rad, u0, v0, u1, v1, cr, cg, cb, alpha,
                              slot.srcFactor, slot.dstFactor, &context.clip, uvOffU, uvOffV,
-                             slot.hasUv, slot.uvRotDeg);
+                             slot.hasUv, slot.uvRotDeg,
+                             p.meshShape == 9 ? 2 : ((p.meshShape >= 4 && p.meshShape <= 8) ? 1 : 0));
         };
         drawParticle(p.rotationDeg, 1.0, 1.0);
         // 粒子类型的 2D 近似：蝴蝶/交叉面片需要多张相交公告板，菱形使用 45° 面片。

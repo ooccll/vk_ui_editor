@@ -116,7 +116,8 @@ void drawTexturedQuad(Image& base, const Image& tex, double cx, double cy, doubl
                       double rotationRad, double u0, double v0, double u1, double v1, int r,
                       int g, int b, double alpha, int srcFactor, int dstFactor,
                       const ClipRect* rect = nullptr, double uvOffsetU = 0.0,
-                      double uvOffsetV = 0.0, bool uvWrap = false, double uvRotationDeg = 0.0);
+                      double uvOffsetV = 0.0, bool uvWrap = false, double uvRotationDeg = 0.0,
+                      int shapeMask = 0);
 
 // 对应 PIL.Image.resize(size, Resampling.BILINEAR)：逐通道独立缩放
 // （raster_ops.resize_texture 先 split 再逐 band resize 再 merge），

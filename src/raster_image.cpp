@@ -548,7 +548,7 @@ void drawTexturedQuad(Image& base, const Image& tex, double cx, double cy, doubl
                       double rotationRad, double u0, double v0, double u1, double v1, int r,
                       int g, int b, double alpha, int srcFactor, int dstFactor,
                       const ClipRect* rect, double uvOffsetU, double uvOffsetV, bool uvWrap,
-                      double uvRotationDeg) {
+                      double uvRotationDeg, int shapeMask) {
     if (base.empty() || tex.empty() || w <= 0.0 || h <= 0.0 || alpha <= 0.0) return;
     const double cosA = std::cos(rotationRad);
     const double sinA = std::sin(rotationRad);
@@ -585,6 +585,13 @@ void drawTexturedQuad(Image& base, const Image& tex, double cx, double cy, doubl
                 const double lx = px * cosA + py * sinA;
                 const double ly = -px * sinA + py * cosA;
                 if (lx < -hw || lx > hw || ly < -hh || ly > hh) continue;
+                if (shapeMask != 0) {
+                    const double nx = lx / hw;
+                    const double ny = ly / hh;
+                    const double radius2 = nx * nx + ny * ny;
+                    if (shapeMask == 1 && radius2 > 1.0) continue; // sphere/hemisphere/cylinder
+                    if (shapeMask == 2 && (radius2 > 1.0 || radius2 < 0.42)) continue; // torus/cirque
+                }
                 const double u = u0 + (u1 - u0) * ((lx / hw + 1.0) * 0.5);
                 const double v = v0 + (v1 - v0) * ((ly / hh + 1.0) * 0.5);
                 // 材质 UV 动画：绕纹理中心旋转 → 平移（随时间推进）

@@ -884,6 +884,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             p.velocityX = vx;
             p.velocityY = vy;
             p.velocityZ = vz;
+            p.meshShape = e.launcherType == 1 ? e.meshShape : -1;
             for (int c = 0; c < 4; c++) p.rgba[c] = rgba[c];
 
             // ---------------- 子UV / UV 动画 ----------------
