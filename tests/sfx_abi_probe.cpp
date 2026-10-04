@@ -35,16 +35,30 @@ static bool printType(HANDLE process, DWORD64 base, const char* name) {
     return true;
 }
 
-int main() {
+int main(int argc, char** argv) {
+    const char* dll = "G:\\HD\\sword3-products\\client\\bin64\\KG3DEngineDX11EX64.dll";
+    const char* symbols = "G:\\HD\\sword3-products\\client\\DebugFiles\\bin64";
+    std::vector<const char*> types;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if ((arg == "--dll" || arg == "--symbols" || arg == "--type") && i + 1 < argc) {
+            const char* value = argv[++i];
+            if (arg == "--dll") dll = value;
+            else if (arg == "--symbols") symbols = value;
+            else types.push_back(value);
+        } else {
+            std::puts("Usage: sfx_abi_probe [--dll PATH] [--symbols DIRECTORY] [--type NAME ...]");
+            return arg == "--help" ? 0 : 1;
+        }
+    }
+    if (types.empty()) types = {"KG3D_ENGINE_INIT_PARAM", "KG3D_ENGINE_OPTION", "KG3D_ENGINE_CONFIG"};
     HANDLE process = GetCurrentProcess();
-    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
-    if (!SymInitialize(process, "G:\\HD\\sword3-products\\client\\DebugFiles\\bin64", FALSE)) return 1;
-    const DWORD64 base = SymLoadModuleEx(process, nullptr,
-        "G:\\HD\\sword3-products\\client\\bin64\\KG3DEngineDX11EX64.dll", nullptr, 0, 0, nullptr, 0);
+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_EXACT_SYMBOLS | SYMOPT_FAIL_CRITICAL_ERRORS);
+    if (!SymInitialize(process, symbols, FALSE)) return 1;
+    const DWORD64 base = SymLoadModuleEx(process, nullptr, dll, nullptr, 0, 0, nullptr, 0);
     if (!base) { std::printf("load failed: %lu\n", GetLastError()); return 2; }
-    bool complete = printType(process, base, "KG3D_ENGINE_INIT_PARAM");
-    complete = printType(process, base, "KG3D_ENGINE_OPTION") && complete;
-    complete = printType(process, base, "KG3D_ENGINE_CONFIG") && complete;
+    bool complete = true;
+    for (const char* type : types) complete = printType(process, base, type) && complete;
     IMAGEHLP_MODULE64 info{}; info.SizeOfStruct = sizeof(info);
     if (SymGetModuleInfo64(process, base, &info)) {
         std::printf("PDB=%s unmatched=%d symbols=%d\n", info.LoadedPdbName, info.PdbUnmatched, info.SymType);
