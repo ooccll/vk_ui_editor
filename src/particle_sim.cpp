@@ -135,6 +135,9 @@ bool isUnsupportedModule(uint32_t type) {
         case kPssModPickLauncherPos:
         case kPssModParticleTrack:
         case kPssModLauncherTrack:
+        case kPssModVirtualBaffle:
+        case kPssModPickLauncherPosNew:
+        case kPssModSaturate:
             return false;
         default:
             return true;   // 力场/轨道/虚拟挡板/点光源/条件等，近似预览不还原
@@ -213,8 +216,11 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
         const PssModule* modSubUVLife = e.module(kPssModSubUVLifetime);
         const PssModule* modUVAni = e.module(kPssModUVAni);
         const PssModule* modPick = e.module(kPssModPickLauncherPos);
+        const PssModule* modPickNew = e.module(kPssModPickLauncherPosNew);
         const PssModule* modParticleTrack = e.module(kPssModParticleTrack);
         const PssModule* modLauncherTrack = e.module(kPssModLauncherTrack);
+        const PssModule* modBaffle = e.module(kPssModVirtualBaffle);
+        const PssModule* modSaturate = e.module(kPssModSaturate);
         // 受力类模块（Update，每帧改速度/位置）——存在时改用按帧积分
         const PssModule* modForce = e.module(kPssModForceField);
         const PssModule* modAggregate = e.module(kPssModForceAggregate);
@@ -223,7 +229,7 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
         const PssModule* modDragJx3 = e.module(kPssModForceDragJx3);
         const PssModule* modForceNew = e.module(kPssModForceFieldNew);
         const bool hasForces = (modForce != nullptr || modAggregate != nullptr || modWhirl != nullptr
-            || modDrag != nullptr || modDragJx3 != nullptr || modForceNew != nullptr)
+            || modDrag != nullptr || modDragJx3 != nullptr || modForceNew != nullptr || modBaffle != nullptr)
             // 调试开关：置 PREFAB_SFX_NO_FORCE=1 可关闭受力（用于 A/B 对比验证）
             && std::getenv("PREFAB_SFX_NO_FORCE") == nullptr;
 
@@ -549,6 +555,13 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             for (int c = 0; c < 4; c++) {
                 rgba[c] = std::max(0.0f, std::min(1.0f, rgba[c] * lifeCol[c]));
             }
+            if (modSaturate != nullptr) {
+                const float sat = distScalar(distOf(modSaturate, 0), spawnFrame, rnd, 1.0f);
+                const float lum = 0.3f * rgba[0] + 0.59f * rgba[1] + 0.11f * rgba[2];
+                rgba[0] = std::max(0.0f, std::min(1.0f, lum + (rgba[0] - lum) * sat));
+                rgba[1] = std::max(0.0f, std::min(1.0f, lum + (rgba[1] - lum) * sat));
+                rgba[2] = std::max(0.0f, std::min(1.0f, lum + (rgba[2] - lum) * sat));
+            }
 
             // 旋转：ROTATION_LIFETIME 曲线值（近似按度）
             float rot = 0.0f;
@@ -728,7 +741,45 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                             *vel[c] *= k > 0.0f ? k : 0.0f;
                         }
                     }
+                    float bafflePrevSide = 0.0f;
+                    float baffleA = 0.0f, baffleB = 1.0f, baffleC = 0.0f, baffleD = 0.0f;
+                    if (modBaffle != nullptr && modBaffle->params.size() >= 6) {
+                        const float rx = scalarOf(modBaffle, 0, 0.0f) * kPi / 180.0f;
+                        const float ry = scalarOf(modBaffle, 1, 0.0f) * kPi / 180.0f;
+                        const float rz = scalarOf(modBaffle, 2, 0.0f) * kPi / 180.0f;
+                        // 初始挡板法线为 +Y，按引擎 RollPitchYaw 近似旋转到当前法线。
+                        float nxB = -std::sin(rx) * std::cos(ry);
+                        float nyB = std::cos(rx) * std::cos(ry);
+                        float nzB = std::sin(ry);
+                        const float nxy = std::cos(rz) * nxB - std::sin(rz) * nyB;
+                        const float nyy = std::sin(rz) * nxB + std::cos(rz) * nyB;
+                        nxB = nxy; nyB = nyy;
+                        baffleA = nxB; baffleB = nyB; baffleC = nzB;
+                        const float txB = scalarOf(modBaffle, 3, 0.0f);
+                        const float tyB = scalarOf(modBaffle, 4, 0.0f);
+                        const float tzB = scalarOf(modBaffle, 5, 0.0f);
+                        baffleD = -(baffleA * txB + baffleB * tyB + baffleC * tzB);
+                        bafflePrevSide = baffleA * posX + baffleB * posY + baffleC * posZ + baffleD;
+                    }
                     posX += vx * stepDt; posY += vy * stepDt; posZ += vz * stepDt;
+                    if (modBaffle != nullptr && modBaffle->params.size() >= 8) {
+                        const float baffleSide = baffleA * posX + baffleB * posY + baffleC * posZ + baffleD;
+                        if (bafflePrevSide * baffleSide <= 0.0f && std::fabs(bafflePrevSide - baffleSide) > 1e-5f) {
+                            const float dot = vx * baffleA + vy * baffleB + vz * baffleC;
+                            vx -= 2.0f * dot * baffleA;
+                            vy -= 2.0f * dot * baffleB;
+                            vz -= 2.0f * dot * baffleC;
+                            float dir[3] = {0.0f, 1.0f, 0.0f};
+                            distSample(distOf(modBaffle, 6), lifeFrame(distOf(modBaffle, 6), lt), rnd, dir, 3);
+                            const float speedB = distScalar(distOf(modBaffle, 7), lifeFrame(distOf(modBaffle, 7), lt), rnd, 0.0f);
+                            const float dirLen = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+                            if (dirLen > 1e-6f && speedB > 0.0f) {
+                                vx = dir[0] / dirLen * speedB;
+                                vy = dir[1] / dirLen * speedB;
+                                vz = dir[2] / dirLen * speedB;
+                            }
+                        }
+                    }
                 }
             } else {
                 posX += vx * age;
@@ -736,8 +787,10 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
             }
             // PICKLAUNCHERPOS：从指定兄弟发射器当前帧的存活粒子中选一个继承位置。
             // 完整引擎会保留粒子指针；解析式预览用同一随机种子选取对应粒子，保证跨帧稳定。
-            if (modPick != nullptr && modPick->params.size() >= 8) {
-                const uint32_t parentId = static_cast<uint32_t>(std::max(0, intOf(modPick, 0, -1)));
+            const PssModule* pickModule = modPick != nullptr ? modPick : modPickNew;
+            if (pickModule != nullptr && !pickModule->params.empty()) {
+                const bool pickNew = pickModule == modPickNew;
+                const uint32_t parentId = static_cast<uint32_t>(std::max(0, intOf(pickModule, 0, -1)));
                 const auto parentIt = emitterIdToIndex.find(parentId);
                 const int parentIndex = parentIt == emitterIdToIndex.end() ? -1 : parentIt->second;
                 std::vector<const SfxParticle*> parents;
@@ -746,13 +799,13 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                         if (candidate.emitterOrder == parentIndex) parents.push_back(&candidate);
                     }
                 }
-                const bool syncDeath = intOf(modPick, 7, 0) != 0;
+                const bool syncDeath = !pickNew && intOf(pickModule, 7, 0) != 0;
                 if (parents.empty() && syncDeath) continue;
                 if (!parents.empty()) {
                     const size_t pick = static_cast<size_t>(frand(params.seed, emitterIdx, i, 81)
                         * static_cast<float>(parents.size())) % parents.size();
                     const SfxParticle& parent = *parents[pick];
-                    const bool syncPosition = intOf(modPick, 6, 0) != 0;
+                    const bool syncPosition = !pickNew && intOf(pickModule, 6, 0) != 0;
                     if (syncPosition) {
                         posX = parent.x;
                         posY = parent.y;
@@ -762,21 +815,21 @@ void simulatePss(const PssFile& pss, const SfxSimParams& params, SfxSimResult& o
                         posY += parent.y;
                         posZ += parent.depth - params.zOffset;
                     }
-                    const float range = std::max(0.0f, scalarOf(modPick, 5, 0.0f));
+                    const float range = pickNew ? 0.0f : std::max(0.0f, scalarOf(pickModule, 5, 0.0f));
                     if (range > 0.0f) {
                         const float a = frand(params.seed, emitterIdx, i, 82) * 2.0f * kPi;
                         const float r = std::sqrt(frand(params.seed, emitterIdx, i, 83)) * range;
                         posX += std::cos(a) * r;
                         posY += std::sin(a) * r;
                     }
-                    if (intOf(modPick, 1, 0) != 0) {
-                        const float velocityScale = scalarOf(modPick, 2, 1.0f);
+                    if (!pickNew && intOf(pickModule, 1, 0) != 0) {
+                        const float velocityScale = scalarOf(pickModule, 2, 1.0f);
                         vx = parent.velocityX * velocityScale;
                         vy = parent.velocityY * velocityScale;
                         vz = parent.velocityZ * velocityScale;
                     }
-                    if (intOf(modPick, 3, 0) != 0) {
-                        rot = (parent.rotationDeg - params.nodeRotationDeg) * scalarOf(modPick, 4, 1.0f);
+                    if (!pickNew && intOf(pickModule, 3, 0) != 0) {
+                        rot = (parent.rotationDeg - params.nodeRotationDeg) * scalarOf(pickModule, 4, 1.0f);
                     }
                 }
             }
