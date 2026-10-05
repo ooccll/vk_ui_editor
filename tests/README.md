@@ -546,6 +546,16 @@ python tests/gui_node_move.py
 并覆盖三档 DPI；逐次确认未保存操作不会修改源文件。截图和报告位于 `tests/out/gui_node_move/`。
 测试报告增加 `nodeTree`（分页为 `node_tree`）及 `node-row:<id>` 整行矩形，`tree-checkpoint` 可记录拖拽中的状态。
 
+## gui_node_cut.py — 节点剪切、粘贴与快捷键
+
+```cmd
+python tests/gui_node_cut.py
+```
+
+通过实际 ImGui 输入验证节点树/画布右键“剪切”、`Ctrl+X`、剪切后粘贴、撤销/重做、根节点保护、无效草稿阻止、
+文字输入框优先、保存与放弃以及三档 DPI。测试逐次使用隔离的节点剪贴板历史，确认未保存剪切不会修改源 prefab，
+剪切快照仍可粘贴。报告位于 `tests/out/gui_node_cut/`。
+
 ## gui_list_panel.py — 左侧预制列表收起与恢复
 
 ```cmd

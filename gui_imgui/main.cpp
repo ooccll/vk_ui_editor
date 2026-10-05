@@ -2619,6 +2619,7 @@ void exportNodePng(AppState& st, const std::vector<int>& path, const std::string
 }
 
 // 节点菜单和 Ctrl+C 共用：内存快照、跨进程历史、UI 编辑器桥接与系统剪贴板名称。
+void deleteSelectedNode(AppState& st, int nodeId);
 void copyNodeToCocos(AppState& st, const std::vector<int>& path) {
     if (st.currentAbs.empty()) { logLine(st, "请先加载一个 prefab"); return; }
     const int itemIndex = nodeItemIndexOf(st, path);
@@ -2636,6 +2637,30 @@ void copyNodeToCocos(AppState& st, const std::vector<int>& path) {
     st.status = "已复制节点，可粘贴到UI编辑器和节点树：" + snapshot.nodeName;
     logLine(st, st.status);
     logLine(st, "[Clipboard] copied node name: " + snapshot.nodeName);
+}
+
+void cutNodeToCocos(AppState& st, const std::vector<int>& path) {
+    if (st.currentAbs.empty()) { logLine(st, "请先加载一个 prefab"); return; }
+    const int itemIndex = nodeItemIndexOf(st, path);
+    if (itemIndex < 0) { logLine(st, "该节点没有 itemIndex，无法剪切"); return; }
+    const auto deletionError = st.editDocument->canRemoveNode(itemIndex);
+    if (!deletionError.empty()) {
+        st.status = "节点剪切失败：" + deletionError; logLine(st, st.status); return;
+    }
+    if (!st.inspectorUi.commitAll(*st.editDocument)) {
+        st.status = "节点剪切失败：请先修正无效属性"; logLine(st, st.status); return;
+    }
+    inspector::NodeSnapshot snapshot;
+    auto error = st.editDocument->copyNode(itemIndex, snapshot);
+    if (error.empty()) error = g_session->nodeClipboard.store(snapshot);
+    if (!error.empty()) {
+        st.status = "节点剪切失败：" + error; logLine(st, st.status); return;
+    }
+    ImGui::SetClipboardText(snapshot.nodeName.c_str());
+    deleteSelectedNode(st, itemIndex);
+    st.status = "已剪切节点：" + snapshot.nodeName + "，可粘贴到节点树";
+    logLine(st, st.status);
+    logLine(st, "[Clipboard] cut node: " + snapshot.nodeName);
 }
 
 // ---- 切图导出（后台线程；对应 gui.py 的 daemon 线程 + 状态栏反馈）----
@@ -2952,9 +2977,14 @@ void nodeContextMenu(AppState& st) {
                        name.empty() ? "(unnamed)" : name.c_str(), itemIndex);
     ImGui::Separator();
     const bool valid = st.editDocument->validObject(itemIndex) && isNode(st.editDocument->doc.arr[itemIndex]);
+    const auto deletionError = st.editDocument->canRemoveNode(itemIndex);
     if (ImGui::MenuItem("复制", "Ctrl+C", false, valid)) copyNodeToCocos(st, st.ctxPath);
     recordUiControl(st, "node-copy");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("复制节点，可粘贴到UI编辑器和本工具，同时复制名称");
+    if (ImGui::MenuItem("剪切", "Ctrl+X", false, valid && deletionError.empty())) cutNodeToCocos(st, st.ctxPath);
+    recordUiControl(st, "node-cut");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !deletionError.empty())
+        ImGui::SetTooltip("%s", deletionError.c_str());
     const auto duplicationError = st.editDocument->canDuplicateNode(itemIndex);
     if (ImGui::MenuItem("创建副本", "Ctrl+D", false, duplicationError.empty())) duplicateSelectedNode(st, itemIndex);
     recordUiControl(st, "node-duplicate");
@@ -2967,7 +2997,6 @@ void nodeContextMenu(AppState& st) {
         ImGui::SetTooltip("%s", st.nodeClipboardError.c_str());
     if (ImGui::MenuItem("粘贴更多", nullptr, false, valid)) requestPasteMore(st, itemIndex);
     recordUiControl(st, "node-paste-more");
-    const auto deletionError = st.editDocument->canRemoveNode(itemIndex);
     if (ImGui::MenuItem("删除", "Del", false, deletionError.empty())) deleteSelectedNode(st, itemIndex);
     recordUiControl(st, "node-delete");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !deletionError.empty())
@@ -3698,6 +3727,11 @@ void handleShortcuts(AppState& st) {
         saveGuiState(st);
     }
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copySelected(st);
+    if (io.KeyCtrl && !io.KeyAlt && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_X, false) &&
+        (st.focusPanel == 2 || st.focusPanel == 3) && st.editDocument->validObject(st.selectedNodeId)) {
+        std::vector<int> path{0};
+        if (findPathByItemIndex(st.skeleton, path, st.selectedNodeId)) cutNodeToCocos(st, path);
+    }
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false) && (st.focusPanel == 2 || st.focusPanel == 3))
         pasteLatestNode(st, st.selectedNodeId);
     if (io.KeyCtrl && !io.KeyAlt && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_D, false) &&
@@ -3768,6 +3802,7 @@ void injectShotKey(const std::string& spec, bool down = true) {
     ImGuiIO& io = ImGui::GetIO();
     ImGuiKey key = ImGuiKey_None;
     if (spec == "ctrl+c") key = ImGuiKey_C;
+    else if (spec == "ctrl+x") key = ImGuiKey_X;
     else if (spec == "ctrl+v") key = ImGuiKey_V;
     else if (spec == "ctrl+d") key = ImGuiKey_D;
     else if (spec == "ctrl+z") key = ImGuiKey_Z;
@@ -6504,7 +6539,7 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         else if (key == "alt") ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, down);
         else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
         else if (key == "v") ImGui::GetIO().AddKeyEvent(ImGuiKey_V, down);
-        else if (key == "ctrl+c" || key == "ctrl+v" || key == "ctrl+d" || key == "ctrl+z" || key == "ctrl+y") injectShotKey(key, down);
+        else if (key == "ctrl+c" || key == "ctrl+x" || key == "ctrl+v" || key == "ctrl+d" || key == "ctrl+z" || key == "ctrl+y") injectShotKey(key, down);
         else {
             static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
                 {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},
