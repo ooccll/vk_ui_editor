@@ -3,6 +3,8 @@ import json
 import argparse
 from pathlib import Path
 import subprocess
+import threading
+import time
 from PIL import Image
 import gui_inspector_edit as ui
 
@@ -17,7 +19,9 @@ CANDIDATE = BASE + "UI_通用背景光线.pss"
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--extended", action="store_true")
-    extended = parser.parse_args().extended
+    parser.add_argument("--catalog-only", action="store_true")
+    args = parser.parse_args()
+    extended = args.extended
     OUT.mkdir(parents=True, exist_ok=True)
     source = OUT / "Picker.prefab"
     data = [{"__type__": "cc.Prefab", "data": ui.ref(1)}, ui.node("Effect", components=(2,), children=(3,)),
@@ -26,7 +30,7 @@ def main():
     source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     original = source.read_bytes()
 
-    def run(name, actions, frames=48, client=CLIENT, play=False):
+    def run(name, actions, frames=48, client=CLIENT, play=False, launches=1):
         script = OUT / (name + "_script.json")
         script.write_text(json.dumps(actions, ensure_ascii=False), encoding="utf-8")
         report = OUT / (name + ".json")
@@ -41,9 +45,39 @@ def main():
         state = json.loads(report.read_text(encoding="utf-8"))
         assert not [e for e in state["events"] if e["error"]], state["events"]
         assert source.read_bytes() == original
-        assert len(state["sfxEngines"]) == 1 and state["sfxEngines"][0]["launches"] == 1, state["sfxEngines"]
+        assert len(state["sfxEngines"]) == 1 and state["sfxEngines"][0]["launches"] == launches, state["sfxEngines"]
         print("PASS", name, state["pssPicker"])
         return state
+
+    if args.catalog_only:
+        client = OUT / "catalog-client"
+        base = client / "data/source/other/HD特效"
+        for rel in ["A/同名.pss", "B/同名.pss", "Root.PSS", "ignore.txt"]:
+            path = base/rel;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"test fixture")
+        open_catalog = ui.click(3,"2:/pssPath:choose") + [{"frame":7,"op":"wait","ms":500}]
+        duplicate = run("duplicate_search", open_catalog + ui.text_edit(11,"pss:search","同名",enter=False),client=str(client))
+        assert duplicate["pssPicker"]["count"]==3 and duplicate["pssPicker"]["filtered"]==2
+        assert duplicate["pssPicker"]["pending"]=="" and not duplicate["dirty"]
+        selected = open_catalog + ui.click(11,"pss:dir:A") + ui.click(15,"pss:row:0") + [
+            {"frame":19,"op":"wait","ms":300},{"frame":23,"op":"wait","ms":500}]
+        failed = run("failed_preview",selected,client=str(client))
+        assert failed["pssPicker"]["error"] and failed["pssPicker"]["canConfirm"] and failed["pssPicker"]["filtered"]==1
+        accepted = run("accept_failed_preview",selected+ui.click(27,"pss:confirm"),client=str(client))
+        assert accepted["document"][2]["pssPath"]=="data\\source\\other\\HD特效\\A\\同名.pss" and accepted["dirty"]
+        retry = run("retry_failed_preview",selected+ui.click(27,"pss:retry")+[{"frame":31,"op":"wait","ms":500}],client=str(client),launches=2)
+        assert retry["pssPicker"]["error"]
+        # Remove only this test-owned file while the modal is displaying it.
+        def remove_selected():
+            time.sleep(2)
+            (base/"A/同名.pss").unlink()
+        worker=threading.Thread(target=remove_selected);worker.start()
+        try:
+            deleted=run("deleted_file",selected+[{"frame":27,"op":"wait","ms":3000}]+ui.click(30,"pss:refresh")+
+                [{"frame":34,"op":"wait","ms":500}],client=str(client))
+        finally:worker.join()
+        assert not deleted["pssPicker"]["canConfirm"] and deleted["pssPicker"]["error"] and not deleted["dirty"]
+        print("PASS duplicate names, recursive directory filter, outside current path, engine failure confirmation/retry, deleted file")
+        return
 
     if extended:
         main_ready = [{"frame":3,"op":"wait","ms":5000}, {"frame":7,"op":"wait","ms":2000},
