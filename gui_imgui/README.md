@@ -29,6 +29,33 @@ build.cmd          :: 实际执行 tools\build_gui_imgui.sh
 产物 `gui_imgui/build/prefab_gui_imgui.exe`（实测约 4.8 MB，stripped；依赖仅系统 DLL：
 `USER32/GDI32/SHELL32/d3d11/d3dcompiler_47/dwmapi` + 系统 UCRT）。
 
+## 保存并生成 ccreator
+
+“文件 → 保存并生成ccreator”（`Ctrl+Alt+S`）先提交属性草稿并保存当前预制，再在后台调用
+工程 `creator-luacpp-support` 的原转换器、`CreatorReader.fbs` 与原 `flatc.exe`。普通保存和
+`Ctrl+S` 仍只保存预制。没有修改的文件也可以重新生成；首次保存先选择 `.prefab` 路径。
+
+运行需要本机 Node.js，可通过 `PREFAB_PREVIEW_NODE` 指定 `node.exe`。转换适配脚本和组件缺省值
+编入 exe，发布时无需额外携带 JS 文件。默认从本机 Creator 2.4.9 安装目录读取内置资源的 `.meta`，
+其他安装位置可通过 `PREFAB_PREVIEW_CREATOR_RESOURCES` 指定；无需启动 Creator。
+
+导出从工程资源文件和 `.meta` 离线解析 UUID、图集帧、字体、动画及其他导出依赖，不读取或改写
+Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShell 的 XML 解析器读取。
+组件缺省值只补入导出快照，动画名称按 Creator 导入规则使用文件名；源预制的未知字段和对象身份保留。
+
+配套 JSON 输出到工程 `json/Prefab/…/*.prefab.json`，二进制输出到原插件配置的目标目录
+`Prefab/…/*.prefab.ccreator`。目标目录按原 `Project.js` 的字符串连接规则解析。已有 `.meta` 原样保留，
+新预制缺少 `.meta` 时生成资源身份。成功后更新 `temp/timeCreatorfiles`，避免 Creator 重复编译。
+
+任务期间不能重复发起，同一工程在多个工具窗口之间也使用独占任务锁，异常退出后的失效锁自动恢复。
+切页和关闭分页不改变导出归属。发布前复核源文件，转换、编译或发布失败时
+保留已保存的预制和旧输出，并在日志显示“预制已保存，ccreator 生成失败”及节点、UUID 或编译错误。
+无效属性草稿或预制保存失败会阻止生成。Node 整个任务限时 60 秒，单次 flatc 限时 30 秒。
+
+2026-10-05 全量对拍：2,657 个预制、48 种序列化类型；2,602 个有效预制的 JSON 与二进制均与
+规范化后的原转换器/原编译器基准逐字节一致。55 个预制存在无法解析的资源 UUID 或空 Content 引用，
+按预期失败处理。原转换器会静默丢弃部分缺失资源，新入口明确报告这些问题。详见 `tests/out/ccreator_parity/report.json`。
+
 ## 高 DPI（4K 屏）适配
 
 程序声明了 DPI 感知（`ImGui_ImplWin32_EnableDpiAwareness`，per-monitor v2），因此 **Windows 不会

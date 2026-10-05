@@ -20,13 +20,16 @@ toks = sorted({t.replace(bs, "/") for t in s.split()
 toks = [t for t in toks if t != "src/main.cpp"]     # GUI 自带 main
 io.open(out + "/kernel.txt", "w", encoding="utf-8", newline=nl).write(nl.join(toks) + nl)
 print("[list] kernel cpp=%d (excl. main.cpp)" % len(toks))
+worker = io.open("tools/ccreator_export.js", encoding="utf-8").read()
+io.open("gui_imgui/build/ccreator_worker_data.h", "w", encoding="utf-8", newline=nl).write(
+    '#pragma once\ninline constexpr const char* kCcreatorWorkerSource = R"CCREWORKER(' + worker + ')CCREWORKER";\n')
 PY
 
 echo "[1/1] compiling ImGui + kernel + app (zig c++) ..."
 zig c++ -std=c++17 -O2 -w -ffp-contract=off \
     -I. -Isrc -Ithird_party/nlohmann -Ithird_party/stb -Ithird_party/skia-capi \
     -Ithird_party/freetype/include -I"$IG" -I"$IG/backends" \
-    gui_imgui/main.cpp gui_imgui/prefab_edit.cpp gui_imgui/node_clipboard.cpp gui_imgui/move_gizmo.cpp gui_imgui/inspector.cpp gui_imgui/font_preview.cpp gui_imgui/pss_picker.cpp \
+    gui_imgui/main.cpp gui_imgui/prefab_edit.cpp gui_imgui/node_clipboard.cpp gui_imgui/move_gizmo.cpp gui_imgui/inspector.cpp gui_imgui/font_preview.cpp gui_imgui/pss_picker.cpp gui_imgui/ccreator_export.cpp \
     "$IG/imgui.cpp" "$IG/imgui_draw.cpp" "$IG/imgui_tables.cpp" "$IG/imgui_widgets.cpp" \
     "$IG/backends/imgui_impl_win32.cpp" "$IG/backends/imgui_impl_dx11.cpp" \
     $(tr '\n' ' ' < "$OUT/lists/kernel.txt") \

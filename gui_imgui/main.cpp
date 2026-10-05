@@ -10,6 +10,7 @@
 #include "inspector.h"
 #include "node_clipboard.h"
 #include "move_gizmo.h"
+#include "ccreator_export.h"
 #include "ui_widgets.h"
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
@@ -45,6 +46,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <deque>
 #include <map>
 #include <memory>
@@ -277,6 +279,7 @@ struct AppState {
     bool actionApproved = false;
     bool unsavedPopup = false;
     bool saveRequested = false;
+    bool ccreatorRequested = false;
     int historyRequested = 0;  // -1 撤销，+1 重做；在当前帧属性提交后执行。
     NodeMoveRequest nodeMoveRequest;
     std::weak_ptr<inspector::EditDocument> treeStateDocument;
@@ -2830,6 +2833,35 @@ bool pasteNodeSnapshots(AppState& st, int parent, const std::vector<inspector::N
     return true;
 }
 
+struct CcreatorExportState {
+    uint64_t ownerId = 0;
+    std::string prefab;
+    std::future<ordered_json> pending;
+    ordered_json lastResult;
+    int starts = 0;
+};
+CcreatorExportState& ccreatorExportState() {
+    static CcreatorExportState state;
+    return state;
+}
+bool ccreatorExportBusy() { return ccreatorExportState().pending.valid(); }
+void pollWorkspaceTasks();
+void pollCcreatorExport(AppState& st) {
+    auto& job = ccreatorExportState();
+    if (!job.pending.valid() || job.pending.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
+    job.lastResult = job.pending.get();
+    if (job.lastResult.value("ok", false)) {
+        st.status = "已生成 ccreator：" + job.lastResult.value("binary_path", std::string());
+        logLine(st, st.status);
+        logLine(st, "配套 JSON：" + job.lastResult.value("json_path", std::string()));
+        for (const auto& warning : job.lastResult.value("warnings", ordered_json::array())) logLine(st, warning.get<std::string>());
+    } else {
+        st.status = "预制已保存，ccreator 生成失败：" + job.prefab;
+        logLine(st, "[错误] " + st.status);
+        logLine(st, job.lastResult.value("error", std::string("未知错误")));
+    }
+}
+
 void duplicateSelectedNode(AppState& st, int nodeId) {
     auto error = st.editDocument->canDuplicateNode(nodeId);
     if (error.empty() && !st.inspectorUi.commitAll(*st.editDocument)) error = "请先修正无效属性，再创建副本";
@@ -3755,6 +3787,8 @@ void handleShortcuts(AppState& st) {
         if (ImGui::IsKeyPressed(ImGuiKey_N, false)) requestWorkspace("new-prefab", st.workspaceId);
         if (ImGui::IsKeyPressed(ImGuiKey_S, false) && st.editDocument->hasDocument()) st.saveRequested = true;
     }
+    if (io.KeyCtrl && io.KeyAlt && !io.KeyShift && !io.KeySuper &&
+        ImGui::IsKeyPressed(ImGuiKey_S, false) && st.editDocument->hasDocument() && !ccreatorExportBusy()) st.ccreatorRequested = true;
     // 界面整体缩放（字号 + 控件尺寸一起变）：Ctrl+`+` 放大 / Ctrl+`-` 缩小 / Ctrl+`0` 复位。
     // 需要 Ctrl，不会与打字冲突，故放在下面「输入框获得焦点就让位」之前——
     // 字太小想放大时，往往正是刚点过输入框的时候。
@@ -3880,6 +3914,7 @@ void injectShotKey(const std::string& spec, bool down = true) {
     if (spec == "ctrl+c") key = ImGuiKey_C;
     else if (spec == "ctrl+n") key = ImGuiKey_N;
     else if (spec == "ctrl+s") key = ImGuiKey_S;
+    else if (spec == "ctrl+alt+s") key = ImGuiKey_S;
     else if (spec == "ctrl+x") key = ImGuiKey_X;
     else if (spec == "ctrl+v") key = ImGuiKey_V;
     else if (spec == "ctrl+d") key = ImGuiKey_D;
@@ -3896,6 +3931,10 @@ void injectShotKey(const std::string& spec, bool down = true) {
     if (spec.rfind("ctrl+", 0) == 0) {
         io.AddKeyEvent(ImGuiMod_Ctrl, down);
         io.AddKeyEvent(ImGuiKey_LeftCtrl, down);
+    }
+    if (spec == "ctrl+alt+s") {
+        io.AddKeyEvent(ImGuiMod_Alt, down);
+        io.AddKeyEvent(ImGuiKey_LeftAlt, down);
     }
     io.AddKeyEvent(key, down);
 }
@@ -4505,6 +4544,16 @@ bool saveEditedPrefab(AppState& st) {
     st.status = "已保存 prefab：" + st.currentAbs;
     logLine(st, st.status);
     return true;
+}
+
+void saveAndGenerateCcreator(AppState& st) {
+    if (ccreatorExportBusy() || !saveEditedPrefab(st)) return;
+    auto& job = ccreatorExportState();
+    job.ownerId = st.workspaceId; job.prefab = st.currentAbs; job.lastResult = ordered_json(); ++job.starts;
+    const auto prefab = job.prefab, sourceHash = pr::sha256Hex(st.editDocument->sourceBytes);
+    st.status = "预制已保存，正在生成 ccreator：" + prefab;
+    logLine(st, st.status);
+    job.pending = std::async(std::launch::async, [prefab, sourceHash] { return ccreator::generate(prefab, sourceHash); });
 }
 
 void recordUiControl(AppState& st, const std::string& name) {
@@ -5605,6 +5654,8 @@ void drawUi(AppState& st, bool& wantQuit) {
             recordUiControl(st, "menu-new-prefab");
             if (ImGui::MenuItem("保存", "Ctrl+S", false, st.editDocument->hasDocument())) st.saveRequested = true;
             recordUiControl(st, "menu-save-prefab");
+            if (ImGui::MenuItem("保存并生成ccreator", "Ctrl+Alt+S", false, st.editDocument->hasDocument() && !ccreatorExportBusy())) st.ccreatorRequested = true;
+            recordUiControl(st, "menu-save-ccreator");
             ImGui::Separator();
             openDirectoryRequested = ImGui::MenuItem("打开目录");
             recordUiControl(st, "menu-open-directory");
@@ -6563,6 +6614,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     handleListTyping(st);
     handleShortcuts(st);   // 焦点面板与当前帧编辑已更新，菜单和快捷键共用历史入口。
     if (st.saveRequested) { st.saveRequested = false; saveEditedPrefab(st); }
+    if (st.ccreatorRequested) { st.ccreatorRequested = false; saveAndGenerateCcreator(st); }
     if (st.nodeMoveRequest.source.token) performNodeMove(st);
     if (st.historyRequested) {
         const bool redo = st.historyRequested > 0; st.historyRequested = 0;
@@ -6662,6 +6714,12 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         st.zoom = action.value("zoom", st.zoom);
         st.pan.x = action.value("x", st.pan.x); st.pan.y = action.value("y", st.pan.y);
     } else if (op == "save") { if (!saveEditedPrefab(st)) error = st.inspectorUi.error; }
+    else if (op == "save-ccreator") saveAndGenerateCcreator(st);
+    else if (op == "wait-ccreator") {
+        auto& job = ccreatorExportState();
+        if (job.pending.valid() && job.pending.wait_for(std::chrono::seconds(10)) != std::future_status::ready) error = "ccreator test wait timed out";
+        else pollWorkspaceTasks();
+    }
     else if (op == "export") {
         pr::SliceExportOptions options;
         options.prefabPath = documentContextPath(st); options.document = st.editDocument->snapshot();
@@ -6679,7 +6737,7 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         else if (key == "alt") ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, down);
         else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
         else if (key == "v") ImGui::GetIO().AddKeyEvent(ImGuiKey_V, down);
-        else if (key == "ctrl+n" || key == "ctrl+s" || key == "ctrl+c" || key == "ctrl+x" || key == "ctrl+v" || key == "ctrl+d" || key == "ctrl+z" || key == "ctrl+y") injectShotKey(key, down);
+        else if (key == "ctrl+n" || key == "ctrl+s" || key == "ctrl+alt+s" || key == "ctrl+c" || key == "ctrl+x" || key == "ctrl+v" || key == "ctrl+d" || key == "ctrl+z" || key == "ctrl+y") injectShotKey(key, down);
         else {
             static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
                 {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},
@@ -6734,6 +6792,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"canUndo", st.editDocument->canUndo()}, {"canRedo", st.editDocument->canRedo()}, {"drafts", st.inspectorUi.hasDrafts()},
         {"inspector", st.showInspector}, {"selected", st.selectedNodeId}, {"current", st.currentAbs},
         {"error", st.inspectorUi.error}, {"events", st.testEvents}, {"controls", controls}, {"running", running},
+        {"ccreator", {{"busy", ccreatorExportBusy()}, {"starts", ccreatorExportState().starts}, {"result", ccreatorExportState().lastResult}}},
         {"unsavedPopup", st.unsavedPopup}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
         {"imageHash", hash}, {"imageSize", {st.imgW, st.imgH}},
         {"previewHoverDoc", {st.lastHoverDocX, st.lastHoverDocY}},

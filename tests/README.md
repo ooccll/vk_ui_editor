@@ -359,6 +359,29 @@ GUI 的「显示线框 / 显示节点名」是**画布叠加（近似）**——
 基准骨架用 `prefab_preview_c++.exe manifest --skeleton-only --with-index`
 （`--with-index` 让骨架也带 `sprite`/`text` 字段，判定需要）。
 
+## ccreator_export — 保存与原导出器对拍
+
+```powershell
+node tests/ccreator_export_test.js
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/ccreator_process_test.cpp gui_imgui/ccreator_export.cpp src/util.cpp src/sha256.cpp -luser32 -lshell32 -o gui_imgui/build/ccreator_process_test.exe
+./gui_imgui/build/ccreator_process_test.exe
+python tests/gui_ccreator_export.py
+node tests/ccreator_export_parity.js --project <Creator工程> --reference <原导出器基准目录>
+```
+
+基准目录保存由原转换器补齐 Creator 缺省值后生成的 `json/Prefab/*.prefab.json`，以及原版 flatc 编译的
+`binary/Prefab/*.prefab.ccreator`，保留相对目录。历史导出可能晚于或早于资源修改，不可统一作为当前源的基准。
+资源测试默认复制本机工程原转换器到隔离中文路径，可设置 `PREFAB_PREVIEW_CCREATOR_TEST_EXPORTER` 改变来源。
+
+后端验证离线图片/图集帧、TTF/BMFont、动画改名、Spine、TiledMap、缺省字段、UUID 保留、临时生成、
+外部修改冲突、原编译器报错和输出发布失败回滚。进程测试覆盖返回数据完整读取、非零退出、非法结果、
+超时和输出上限。GUI 测试使用实际菜单与输入事件验证快捷键、输入框焦点、无效草稿、首次保存/取消、
+重新生成、跨页与关闭页、依赖缺失和三档 DPI，并回归普通 Ctrl+S。
+
+全量对拍产物在 `tests/out/ccreator_parity/report.json`：2,657 个预制中，2,602 个有效预制的 JSON 与
+二进制逐字节一致；55 个源数据缺失引用用例均报错，无其他失败。缺失 UUID 通过独立扫描原资源和 `.meta`
+确认，不能仅凭导出器报错将测试判为通过。
+
 ## gui_inspector_edit.py — 节点属性编辑、保存与界面回归
 
 新建与保存专项验证：

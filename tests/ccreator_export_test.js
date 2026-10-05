@@ -1,0 +1,144 @@
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const worker = require('../tools/ccreator_export');
+const root = path.resolve(__dirname, '..'), out = path.join(root, 'tests', 'out', 'ccreator_export');
+const original = process.env.PREFAB_PREVIEW_CCREATOR_TEST_EXPORTER || 'G:\\HD\\sword3-products\\tools\\CocosCreator\\project\\packages\\creator-luacpp-support';
+const defaults = JSON.parse(/R"COMPS\((.*?)\)COMPS"/s.exec(fs.readFileSync(path.join(root, 'gui_imgui', 'inspector_schema_data.h'), 'utf8'))[1]);
+let checks = 0;
+function check(condition, message) {assert(condition, message); checks++;}
+function write(filename, data) {fs.mkdirSync(path.dirname(filename), {recursive: true}); fs.writeFileSync(filename, typeof data === 'string' || Buffer.isBuffer(data) ? data : JSON.stringify(data, null, 2));}
+function copyDirectory(source, target) {
+  fs.mkdirSync(target, {recursive: true});
+  for (const e of fs.readdirSync(source, {withFileTypes: true})) {
+    if (e.isDirectory()) copyDirectory(path.join(source, e.name), path.join(target, e.name));
+    else fs.copyFileSync(path.join(source, e.name), path.join(target, e.name));
+  }
+}
+function setup(name = '中文 工程') {
+  const home = path.join(out, name), project = path.join(home, 'project'), target = path.join(home, '客户端');
+  const plugin = path.join(project, 'packages', 'creator-luacpp-support'), core = path.join(plugin, 'core');
+  fs.mkdirSync(target, {recursive: true});
+  copyDirectory(path.join(original, 'core', 'parser'), path.join(core, 'parser'));
+  for (const file of ['CreatorReader.fbs', 'bin/flatc.exe']) {fs.mkdirSync(path.dirname(path.join(plugin, file)), {recursive: true}); fs.copyFileSync(path.join(original, file), path.join(plugin, file));}
+  write(path.join(project, 'settings', 'creator-luacpp-support.json'), {path: path.sep + path.relative(core, target), autoBuild: true});
+  write(path.join(project, 'settings', 'project.json'), {'collision-matrix': [[true]]});
+  const prefab = path.join(project, 'assets', 'Prefab', '子目录', '测试.prefab');
+  return {home, project, target, plugin, prefab, json: path.join(project, 'json', 'Prefab', '子目录', '测试.prefab.json'), binary: path.join(target, 'Prefab', '子目录', '测试.prefab.ccreator')};
+}
+const ref = i => ({__id__: i});
+function fixture(components = []) {
+  return [{__type__: 'cc.Prefab', data: ref(1)}, {__type__: 'cc.Node', _name: '测试根节点', _parent: null, _children: [], _components: components.map((_, i) => ref(i + 3)),
+    _active: true, _opacity: 255, _color: {__type__: 'cc.Color', r: 255, g: 255, b: 255, a: 255}, _contentSize: {__type__: 'cc.Size', width: 100, height: 100}, _anchorPoint: {__type__: 'cc.Vec2', x: 0.5, y: 0.5},
+    _trs: {array: [0, 0, 0, 0, 0, 0, 1, 1, 1, 1]}, _skewX: 0, _skewY: 0, groupIndex: 0, _prefab: ref(2), unknown: {unchanged: true}},
+    {__type__: 'cc.PrefabInfo', root: ref(1), asset: ref(0), fileId: 'stable'}, ...components.map(c => ({node: ref(1), ...c}))];
+}
+function result(f, extra = {}) {return worker.run({prefab: f.prefab, defaults, cache_dir: path.join(out, '缓存'), ...extra});}
+function fails(fn, expected) {let caught = ''; try {fn();} catch (e) {caught = e.message;} check(caught.includes(expected), 'Expected failure: ' + expected + ', got: ' + caught);}
+function find(obj, key) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  if (Object.hasOwn(obj, key)) return obj[key];
+  for (const value of Object.values(obj)) {const found = find(value, key); if (found !== undefined) return found;}
+}
+const ids = {texture: '10000000-0000-4000-8000-000000000001', sprite: '10000000-0000-4000-8000-000000000002',
+  font: '10000000-0000-4000-8000-000000000003', bmfont: '10000000-0000-4000-8000-000000000004', clip: '10000000-0000-4000-8000-000000000005',
+  atlas: '10000000-0000-4000-8000-000000000006', atlasSprite: '10000000-0000-4000-8000-000000000007', spine: '10000000-0000-4000-8000-000000000008',
+  spineAtlas: '10000000-0000-4000-8000-000000000009', map: '10000000-0000-4000-8000-000000000010'};
+function resources(f) {
+  const assets = path.join(f.project, 'assets');
+  write(path.join(assets, 'Fonts', '图片.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0eUAAAAASUVORK5CYII=', 'base64'));
+  write(path.join(assets, 'Fonts', '图片.png.meta'), {uuid: ids.texture, importer: 'texture', type: 'sprite', subMetas: {'图片': {uuid: ids.sprite, importer: 'sprite-frame', rawTextureUuid: ids.texture,
+    trimType: 'custom', trimThreshold: 1, rotated: false, width: 1, height: 1, rawWidth: 1, rawHeight: 1, trimX: 0, trimY: 0, offsetX: 0, offsetY: 0, borderTop: 0, borderBottom: 0, borderLeft: 0, borderRight: 0}}});
+  write(path.join(assets, 'Fonts', '字体.ttf'), 'test font'); write(path.join(assets, 'Fonts', '字体.ttf.meta'), {uuid: ids.font, importer: 'ttf-font'});
+  write(path.join(assets, 'Fonts', '位图.fnt'), 'info face="Test" size=32\ncommon lineHeight=32\npage id=0 file="图片.png"\nchars count=0');
+  write(path.join(assets, 'Fonts', '位图.fnt.meta'), {uuid: ids.bmfont, importer: 'bitmap-font', textureUuid: ids.texture});
+  write(path.join(assets, 'Animation', '改名动画.anim'), {__type__: 'cc.AnimationClip', _name: 'OldName', _duration: 1, sample: 60, speed: 1, wrapMode: 1, curveData: {}, events: []});
+  write(path.join(assets, 'Animation', '改名动画.anim.meta'), {uuid: ids.clip, importer: 'animation-clip'});
+  write(path.join(assets, 'UIAtlas2', '图集.plist'), '<plist><dict/></plist>');
+  write(path.join(assets, 'UIAtlas2', '图集.plist.meta'), {uuid: ids.atlas, importer: 'asset', type: 'Texture Packer', rawTextureUuid: ids.texture,
+    subMetas: {'图集帧.png': {...JSON.parse(fs.readFileSync(path.join(assets, 'Fonts', '图片.png.meta'), 'utf8')).subMetas['图片'], uuid: ids.atlasSprite}}});
+  write(path.join(assets, 'Spine', '角色.json'), {skeleton: {spine: '3.8'}, bones: []});
+  write(path.join(assets, 'Spine', '角色.json.meta'), {uuid: ids.spine, importer: 'spine', atlas: ids.spineAtlas});
+  write(path.join(assets, 'Spine', '角色.atlas'), '角色.png\nsize: 1,1');
+  write(path.join(assets, 'Spine', '角色.atlas.meta'), {uuid: ids.spineAtlas, importer: 'text'});
+  write(path.join(assets, 'Maps', '场景.tmx'), '<map><tileset><image source="../Fonts/图片.png"/></tileset></map>');
+  write(path.join(assets, 'Maps', '场景.tmx.meta'), {uuid: ids.map, importer: 'tiled-map'});
+}
+
+const f = setup(); resources(f); write(f.prefab, fixture());
+const source = fs.readFileSync(f.prefab), first = result(f);
+check(first.ok && fs.readFileSync(f.binary).toString('ascii', 4, 8) === 'CCRE', 'empty prefab generates valid binary');
+check(fs.readFileSync(f.prefab).equals(source), 'generation does not rewrite prefab');
+const meta = read(f.prefab + '.meta');
+check(meta.ver === '1.3.2' && meta.importer === 'prefab' && meta.uuid, 'new prefab has compatible meta');
+meta.extra = 'preserve'; write(f.prefab + '.meta', meta);
+result(f); check(read(f.prefab + '.meta').uuid === meta.uuid && read(f.prefab + '.meta').extra === 'preserve', 'existing meta identity and unknown fields preserved');
+check(!fs.existsSync(path.join(f.project, 'library')), 'offline export creates no Creator library');
+check(read(path.join(f.project, 'temp', 'timeCreatorfiles'))[f.json] > 0, 'incremental compilation record updated');
+const savedJson = fs.readFileSync(f.json), savedBinary = fs.readFileSync(f.binary);
+const staged = result(f, {stage_only: true});
+check(staged.json === savedJson.toString('utf8') && Buffer.from(staged.binary_base64, 'base64').equals(savedBinary), 'stage-only byte parity');
+check(fs.readFileSync(f.json).equals(savedJson) && fs.readFileSync(f.binary).equals(savedBinary), 'stage-only leaves output unchanged');
+fails(() => result(f, {source_hash: 'wrong'}), '再次保存');
+const readDirectory = fs.readdirSync; let changedDuringScan = false;
+fs.readdirSync = (dir, options) => {
+  if (dir === path.join(f.project, 'assets') && !changedDuringScan) {
+    changedDuringScan = true; const changed = fixture(); changed[1]._name = 'ExternalDuringScan'; write(f.prefab, changed);
+  }
+  return readDirectory(dir, options);
+};
+try {fails(() => result(f), '扫描期间'); check(fs.readFileSync(f.binary).equals(savedBinary), 'change during resource scan preserves old binary');}
+finally {fs.readdirSync = readDirectory; write(f.prefab, fixture());}
+write(f.prefab, fixture([{__type__: 'cc.Label', _N$string: '中文内容', _isSystemFontUsed: true}, {__type__: 'cc.LabelExt'}, {__type__: 'cc.SFX', pssPath: 'test.pss'}]));
+result(f); let parsed = read(f.json);
+check(find(parsed, 'gradientColor_bl').r === 255, 'legacy LabelExt missing colors use Creator defaults');
+check(find(parsed, 'sfx').z === 0.5 && find(parsed, 'sfx').isPerspective === false, 'SFX missing fields use Creator defaults');
+write(f.prefab, fixture([{__type__: 'cc.Sprite', _spriteFrame: {__uuid__: ids.sprite}}, {__type__: 'cc.Animation', _clips: [{__uuid__: ids.clip}], _defaultClip: {__uuid__: ids.clip}}]));
+result(f); parsed = read(f.json);
+check(find(parsed, 'spriteFrameName') === 'Fonts/图片.png', 'standalone sprite resolves offline');
+check(find(parsed, 'anim').clips[0].name === '改名动画' && find(parsed, 'anim').defaultClip === '改名动画', 'animation import uses filename');
+for (const [uuid, expected] of [[ids.font, 'TTF'], [ids.bmfont, 'BMFont']]) {
+  write(f.prefab, fixture([{__type__: 'cc.Label', _N$string: 'font', _isSystemFontUsed: false, _N$file: {__uuid__: uuid}}]));
+  result(f); check(find(read(f.json), 'fontType') === expected, expected + ' resolves offline');
+}
+write(f.prefab, fixture([{__type__: 'cc.Sprite', _spriteFrame: {__uuid__: ids.atlasSprite}}]));
+result(f); check(find(read(f.json), 'spriteFrameName') === '图集帧.png', 'texture-packer atlas frame resolves offline');
+write(f.prefab, fixture([{__type__: 'sp.Skeleton', _N$skeletonData: {__uuid__: ids.spine}}]));
+result(f); parsed = read(f.json);
+check(find(parsed, 'jsonFile') === 'creator/Spine/角色.json' && find(parsed, 'atlasFile') === 'creator/Spine/角色.atlas', 'Spine preserves original paths and metadata');
+write(f.prefab, fixture([{__type__: 'cc.TiledMap', _tmxFile: {__uuid__: ids.map}}]));
+result(f); check(find(read(f.json), 'tmxFilename') === 'creator/Fonts/图片.tmx', 'TiledMap retains original exporter path convention');
+write(f.prefab, fixture());
+const originalSchema = fs.readFileSync(path.join(f.plugin, 'CreatorReader.fbs'));
+write(path.join(f.plugin, 'CreatorReader.fbs'), 'invalid schema');
+const beforeCompilerFailure = fs.readFileSync(f.binary);
+try {fails(() => result(f), '编译失败'); check(fs.readFileSync(f.binary).equals(beforeCompilerFailure), 'compiler failure preserves binary');}
+finally {write(path.join(f.plugin, 'CreatorReader.fbs'), originalSchema);}
+const jsonBefore = fs.readFileSync(f.json), binaryBefore = fs.readFileSync(f.binary);
+write(f.prefab, fixture([{__type__: 'cc.Sprite', _spriteFrame: {__uuid__: 'missing-uuid'}}]));
+fails(() => result(f), 'missing-uuid');
+check(fs.readFileSync(f.json).equals(jsonBefore) && fs.readFileSync(f.binary).equals(binaryBefore), 'missing resource preserves old outputs');
+write(f.prefab, fixture([{__type__: 'cc.ScrollView', content: null}])); fails(() => result(f), 'Content');
+write(f.prefab, fixture());
+const outside = path.join(f.home, 'outside.prefab'); write(outside, fixture()); fails(() => worker.projectFor(outside), '工程');
+const alternate = f.prefab.slice(0, -7) + '-uppercase.PREFAB';
+write(alternate, fixture([{__type__: 'cc.Label', _N$string: 'uppercase', _isSystemFontUsed: true}, {__type__: 'cc.LabelExt'}]));
+check(worker.run({prefab: alternate, defaults, cache_dir: path.join(out, '缓存'), stage_only: true}).ok, 'uppercase prefab extension receives missing defaults');
+fs.unlinkSync(alternate);
+const oldRename = fs.renameSync, a = path.join(out, 'rollback-a'), b = path.join(out, 'rollback-b'); write(a, 'old-a'); write(b, 'old-b');
+fs.renameSync = (from, to) => {if (to === b) throw Error('injected publish failure'); return oldRename(from, to);};
+try {fails(() => worker.publish([[a, Buffer.from('new-a')], [b, Buffer.from('new-b')]]), 'injected');}
+finally {fs.renameSync = oldRename;}
+check(fs.readFileSync(a, 'utf8') === 'old-a' && fs.readFileSync(b, 'utf8') === 'old-b', 'partial publication rolls back');
+const db = worker.createOfflineDb(f.project, '', defaults);
+check(db.record(ids.texture).uuid === ids.texture, 'texture identity remains stable');
+const lock = path.join(out, '缓存', 'project-' + crypto.createHash('sha256').update(fs.realpathSync(f.project).toLowerCase()).digest('hex').slice(0, 24) + '.lock');
+write(lock, {pid: process.pid});
+try {fails(() => result(f), '另一个工具窗口');} finally {fs.unlinkSync(lock);}
+write(lock, {pid: 2147483647});
+check(result(f).ok && !fs.existsSync(lock), 'stale worker lock recovers after terminated process');
+console.log('ccreator export: ' + checks + ' checks passed');
+function read(filename) {return JSON.parse(fs.readFileSync(filename, 'utf8'));}
+module.exports = {setup, fixture, resources, defaults, out};

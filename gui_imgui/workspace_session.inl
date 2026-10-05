@@ -482,6 +482,12 @@ void closeWorkspace(uint64_t id) {
 }
 
 void pollWorkspaceTasks() {
+    auto& ccreator = ccreatorExportState();
+    if (ccreator.pending.valid()) {
+        auto* owner = workspaceById(ccreator.ownerId);
+        if (!owner) owner = workspaceById(g_session->activeId);
+        if (owner) pollCcreatorExport(*owner);
+    }
     auto& rb = rebuildState();
     if (rb.done.load()) {
         auto* owner = workspaceById(rb.ownerId);
