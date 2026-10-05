@@ -75,7 +75,7 @@ std::shared_ptr<Catalog> catalogFor(const std::string& root, bool refresh) {
                         auto resolved=fs::weakly_canonical(path,pathError);
                         if(!pathError && within(resolved,canonical)) {
                             const auto rel=path.lexically_relative(base).generic_u8string();
-                            scan->files.push_back({basePath+"/"+rel,path.filename().u8string(),folded(rel)});
+                            scan->files.push_back({basePath+"/"+rel,path.filename().u8string(),folded(basePath+"/"+rel)});
                             Directory* dir=&scan->tree;
                             std::string accumulated;
                             for(const auto& part:fs::u8path(rel).parent_path()) {

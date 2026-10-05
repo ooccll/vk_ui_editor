@@ -65,6 +65,28 @@ CLI 的 `render-sfx`、GUI 的 `--sfx` 截图和交互式播放统一使用同�
 
 ## 验证
 
+## Pss Path 选择与候选预览
+
+Pss Path 字符串输入框右侧的“选择”打开三栏弹窗：目录、文件列表和原生预览。
+目录固定为当前客户端的 `data/source/other/HD特效`，后台扫描并按客户端缓存，支持子目录、
+名称/相对路径搜索和刷新；只列出 `.pss`，不扫描或预加载所有素材内容。
+
+单击候选后防抖 150ms 再自动预览。使用固定 512×512 原生输出、正交相机、白色不透明参数；
+参考包围盒适配到画面中央，支持滚轮缩放、“适配”、重播和进度条暂停/归零。参考包围盒不精确时可手动缩放。
+候选渲染的预乘像素先合成到深色底，再上传到弹窗，避免被 ImGui 二次乘 alpha。
+
+弹窗复用会话引擎，请求新增 `target`：0 为主画布，非零为弹窗实例；与工作区、节点、轮次共同拒绝过期结果。
+打开时暂停并保留主画布画面及时间，屏蔽其渲染和推测预热请求。取消后原画面、时间、路径保留且保持暂停。
+确定或双击文件仅写回 `pssPath` 的客户端相对反斜杠路径；原路径不变时不产生修改。
+新路径清除旧画面和参考框、时间归零并预热，不自动播放或保存 Prefab。
+候选预览失败仍可确认存在且范围有效的 PSS；失效文件禁用确认。文档、节点、组件或客户端切换时取消弹窗。
+
+验证入口：`python tests/gui_pss_picker.py`、`python tests/gui_pss_picker.py --extended`、
+`python tests/gui_pss_picker.py --catalog-only`。覆盖实际目录三万余项、中文与同名搜索、
+原生像素、进度条、缩放/适配、快速切换、主画布保留、确认/取消、刷新、失效文件和缺引擎重试。
+
+## 后端回归命令
+
 ```powershell
 zig c++ -std=c++17 -O2 -I. -Isrc tests/sfx_preview_test.cpp src/sfx_preview.cpp src/win_process.cpp -o build/sfx_preview_test.exe
 build/sfx_preview_test.exe
