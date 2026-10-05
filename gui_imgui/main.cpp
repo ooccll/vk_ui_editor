@@ -294,12 +294,9 @@ struct AppState {
     bool restoreDynamicScroll = false;
     float resultsScrollY = 0.0f;
     float dynamicScrollY = 0.0f;
-    // 画布上选中节点后把节点树滚动到该行（对应原版 _select_preview_node_from_canvas 的 tree.see）
-    bool scrollTreeToSelection = false;
     // 只在一次选择动作后展开到目标；消费后允许用户手动收起祖先节点。
     std::vector<int> expandTreePath;
     bool expandTreePending = false;
-    bool treeScrollFired = false;         // 把树滚到了选中行（测试用）
     bool treeSelectedRowSeen = false;     // 树里出现过并选中了当前选中行（测试用）
     float treeScrollX = 0.0f;             // 节点树横向滚动位置/上限（测试用，配合 --shift-wheel）
     float treeScrollMaxX = 0.0f;
@@ -762,7 +759,6 @@ void selectHit(AppState& st, int index, bool revealTree = true) {
     st.selHit = index;
     st.selPath = st.hits[index].path;
     st.selectedNodeId = st.hits[index].itemIndex;
-    st.scrollTreeToSelection = true;   // 画布选中 → 节点树滚动到该行
     if (revealTree) {
         st.expandTreePath = st.selPath;
         st.expandTreePending = true;
@@ -789,7 +785,6 @@ void selectByPath(AppState& st, const std::vector<int>& path, bool revealTree = 
     if (chain && chain->is_object()) {
         st.selPath = path; st.selHit = -1;
         st.selectedNodeId = chain->value("itemIndex", -1);
-        st.scrollTreeToSelection = true;
         if (revealTree) {
             st.expandTreePath = path;
             st.expandTreePending = true;
@@ -3093,10 +3088,6 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     }
     if (!visible) ImGui::PopStyleColor();
     if (isSelectedRow) st.treeSelectedRowSeen = true;   // 测试用：树里确实出现并选中了该行
-    if (isSelectedRow && st.scrollTreeToSelection) {
-        ImGui::SetScrollHereY(0.5f);   // 滚动到选中行
-        st.treeScrollFired = true;
-    }
     if (ImGui::IsItemToggledOpen() && st.expandTreePending &&
         isPrefixPath(path, st.expandTreePath)) {
         // 手动收起优先于待处理的“展开到选择”请求。
@@ -4222,7 +4213,7 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         ImGui::EndChild();
     } else {
         if (st.restoreTreeScroll) {
-            ImGui::SetNextWindowScroll(ImVec2(st.treeScrollX, st.scrollTreeToSelection ? -1.0f : st.treeScrollY));
+            ImGui::SetNextWindowScroll(ImVec2(st.treeScrollX, st.treeScrollY));
             st.restoreTreeScroll = false;
         }
         ImGui::BeginChild("##tree", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
@@ -4231,7 +4222,7 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         if (st.skeleton.is_object()) {
             std::vector<int> rootPath{0}, toggleRequest;
             drawNode(st, st.skeleton, rootPath, true, toggleRequest, treeHover);
-            // 隐藏面板时不消费定位请求，展开后再定位到最新选择。
+            // 隐藏面板时不消费待处理的祖先展开请求，展开后再处理最新选择。
             st.expandTreePending = false;
             st.expandTreePath.clear();
             if (!toggleRequest.empty()) {
@@ -4239,7 +4230,6 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
                 st.previewInvalidated = true;
             }
         } else ImGui::TextColored(ImColor(palette::kTextFaint), "（渲染后显示）");
-        st.scrollTreeToSelection = false;
         nodeContextMenu(st);
         ImGui::EndChild();
     }
@@ -4247,7 +4237,7 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
     // 当前帧先完成输入提交和绘制，下帧再切换布局，避免点击穿透。
     if (returnToTree) {
         st.inspectorUi.commitAll(*st.editDocument);
-        st.showInspector = false; st.restoreTreeScroll = true; st.scrollTreeToSelection = false;
+        st.showInspector = false; st.restoreTreeScroll = true;
     }
     if (st.saveRequested) { st.saveRequested = false; saveEditedPrefab(st); }
     if (collapse) {
@@ -5894,7 +5884,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"horizontalGuides", st.horizontalGuides}, {"verticalGuides", st.verticalGuides},
         {"guideDragAxis", st.guideDragAxis}, {"guideDragPosition", st.guideDragPosition},
         {"guideHoverAxis", st.guideHoverAxis}, {"guideHoverIndex", st.guideHoverIndex},
-        {"treeRevealPending", st.expandTreePending}, {"treeScrollPending", st.scrollTreeToSelection}};
+        {"treeRevealPending", st.expandTreePending}, {"treeScrollPending", false}};
     const auto preview = st.inspectorUi.previewInfo();
     report["pickerPreview"] = {{"active", preview.active}, {"loading", preview.loading},
         {"label", preview.label}, {"error", preview.error}, {"width", preview.width},
@@ -6735,7 +6725,7 @@ int main(int argc, char** argv) {
                         st.lastHoverName.c_str(),
                         selNode != nullptr ? selNode->name.c_str() : "-",
                         static_cast<int>(st.selPath.size()),
-                        st.treeSelectedRowSeen ? 1 : 0, st.treeScrollFired ? 1 : 0,
+                        st.treeSelectedRowSeen ? 1 : 0, 0,
                         static_cast<double>(st.treeScrollX), static_cast<double>(st.treeScrollMaxX));
             std::fflush(stdout);
         }

@@ -195,8 +195,8 @@ prefab_preview_c++.exe render Bag/PanelBag.prefab --out tests/out/rN.png
 
 - `--hover 392,572` → `hover=LabelUsualAdorn`，像素差分显示为**虚线段**
   （x≈896 处 99px / 对应高度约 260px；y≈592 处 261px），非实线；
-- `--click 392,572` → `selHit=LabelUsualAdorn selPathLen=9 treeSelected=1 treeScroll=1`
-  （选中 + 树里出现并选中该行 + 滚动到可见）。
+- `--click 392,572` → `selHit=LabelUsualAdorn selPathLen=9 treeSelected=1 treeScroll=0`（选中节点不再改变节点树滚动位置）
+  （选中 + 树里出现并选中该行，保持原有滚动位置）。
 
 鼠标**离开预览图**时悬停态立即清空（对应原版 `_clear_preview_hover`）：
 `--hover 392,572` 整图纯白像素 416（虚线段 + 标签白边）；加 `--hover-move 20,20` 把鼠标移走后

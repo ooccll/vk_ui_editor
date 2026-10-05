@@ -797,7 +797,7 @@ python tests/engine_baseline.py ^
    **任意 `ItemAdd()` 清掉**（`imgui.cpp` 里 `ItemAdd` 末尾 `g.NextItemData.HasFlags = None`），
    而本版在 `SetNextItemOpen` 与 `TreeNodeEx` 之间先画了「可见性圆点」`SmallButton`
    —— 于是标志被吃掉、树始终停在折叠状态，画布选中后在树里看不到任何高亮。
-   已把 `SetNextItemOpen` 挪到紧贴 `TreeNodeEx` 之前，并补上 `SetScrollHereY`（对应 `tree.see`）。
+   已把 `SetNextItemOpen` 挪到紧贴 `TreeNodeEx` 之前；选中节点只展开祖先路径，不再改变节点树滚动位置。
 - 新增脚本化验证入口：`--hover x,y` / `--click x,y`（注入鼠标并报告 doc 坐标、悬停名、
   选中名、`treeSelected`、`treeScroll`）与 `--hover-batch "x,y;x,y;…"`（批量核对默认悬停项）。
 - 新增对拍 `tests/gui_hover_pick_parity.py`（已登记 tests/README.md）：用 manifest 骨架按原版元组
@@ -806,8 +806,8 @@ python tests/engine_baseline.py ^
 - 交互验证（`--shot --ui-scale 1`）：
   - `--hover 392,572` → `hover=LabelUsualAdorn`（不再是铺满屏的背景），
     像素差分显示**虚线段**：x≈896 处 99px（对应高度 ~260px）、y≈592 处 261px；
-  - `--click 392,572` → `selHit=LabelUsualAdorn selPathLen=9 treeSelected=1 treeScroll=1`
-    —— 选中、树里出现并选中该行、滚到可见。
+  - `--click 392,572` → `selHit=LabelUsualAdorn selPathLen=9 treeSelected=1 treeScroll=0`（选中节点不再改变节点树滚动位置）
+    —— 选中、树里出现并选中该行，保持原有滚动位置。
   - （差分中还有左栏 322 像素，来源是状态栏里的「渲染耗时」文字，逐次运行不同，无碍。）
 - 已知近似：骨架的 `components` 含**未启用**组件，故 `Mask/Graphics/Button` 等的优先级可能高估；
   精灵/文本以骨架 `sprite`/`text` 字段为准（只在启用时出现）。绘制顺序用前序序号近似
