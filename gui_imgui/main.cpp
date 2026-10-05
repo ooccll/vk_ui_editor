@@ -5477,7 +5477,8 @@ void drawUi(AppState& st, bool& wantQuit) {
                     std::clamp(rect.first.y-size.y-4, viewPos.y+4, std::max(viewPos.y+4,viewMax.y-size.y-4)));
                 dl->AddRectFilled(textPos, ImVec2(textPos.x+size.x,textPos.y+size.y), IM_COL32(25,25,30,220));
                 dl->AddText(textPos, kSelectColor, label);
-            } else if (!st.nodePanelCollapsed && st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
+            } else if (!st.nodePanelCollapsed && !(st.sfxPlaying && st.sfxSelectedId == st.selectedNodeId)
+                       && st.selHit >= 0 && st.selHit < static_cast<int>(st.hits.size())) {
                 const AppState::HitNode& n = st.hits[st.selHit];
                 previewSelectionPath = n.path;
                 const auto rect = toScreenRect(n.l, n.t, n.r, n.b);
