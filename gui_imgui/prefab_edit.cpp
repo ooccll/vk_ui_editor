@@ -1,11 +1,13 @@
 #include "prefab_edit.h"
 #include "inspector_schema_data.h"
+#include "cocos_clipboard.h"
 #include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <cctype>
 #include <cmath>
 #include <functional>
+#include <ctime>
 #include <set>
 
 namespace inspector {
@@ -384,6 +386,116 @@ std::string EditDocument::copyComponent(int nodeId, int componentId, ComponentSn
     for (int id : objects) { next.objects[id] = doc.arr[id]; references(doc.arr[id]); }
     snapshot = std::move(next);
     return {};
+}
+std::string validateNodeSnapshot(const NodeSnapshot& snapshot) {
+    const auto& objects = snapshot.objects;
+    if (!objects.is_array() || objects.empty() || !isNode(objects[0]) || !finite(objects))
+        return "复制的节点数据无效";
+    if (refId(objects[0].value("_parent", ordered_json())) >= 0) return "复制的根节点不能包含父节点";
+    std::string error;
+    std::function<void(const ordered_json&)> refs = [&](const ordered_json& value) {
+        if (!error.empty()) return;
+        if (value.is_object() && value.contains("__id__")) {
+            const int id = refId(value);
+            if (value.size() != 1 || id < 0 || id >= int(objects.size()) || !objects[id].is_object())
+                error = "复制的节点包含无效对象引用";
+        } else if (value.is_structured()) for (const auto& child : value) refs(child);
+    };
+    refs(objects);
+    if (!error.empty()) return error;
+    // The existing graph validator expects a cc.Prefab header, unlike bridge snapshots.
+    std::map<int, int> shifted;
+    for (int id = 0; id < int(objects.size()); ++id) shifted[id] = id + 1;
+    auto graph = ordered_json::array({ordered_json{{"__type__", "cc.Prefab"}, {"data", mkRef(1)}}});
+    for (auto object : objects) { rewriteRefsMap(object, shifted, false); graph.push_back(std::move(object)); }
+    if (!validateNodeGraph(graph, error)) return error;
+    const auto subtree = collectSubtree(objects, 0);
+    const std::set<int> reachable(subtree.begin(), subtree.end());
+    for (int id = 0; id < int(objects.size()); ++id) {
+        if (isNode(objects[id]) && !reachable.count(id)) return "复制数据包含子树外节点";
+        if (isNode(objects[id])) for (int component : compIds(objects, id))
+            if (refId(objects[component].value("node", ordered_json())) != id)
+                return "复制的组件不属于对应节点";
+    }
+    return {};
+}
+std::string EditDocument::copyNode(int nodeId, NodeSnapshot& snapshot) const {
+    if (!validObject(nodeId) || !isNode(doc.arr[nodeId])) return "请选择有效节点";
+    try {
+        NodeSnapshot next;
+        std::error_code ec;
+        next.sourcePath = fs::absolute(doc.path, ec).lexically_normal().u8string();
+        next.sourceNode = nodeId; next.sourceNodePath = nodePath(doc.arr, nodeId);
+        next.nodeName = doc.arr[nodeId].value("_name", "");
+        next.objects = pr::buildNodeSubtreePayloadFromDocument(doc.arr, std::to_string(nodeId));
+        std::time_t now = std::time(nullptr); std::tm local{};
+        localtime_s(&local, &now);
+        char stamp[32]; std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &local);
+        next.copiedAt = stamp;
+        const auto error = validateNodeSnapshot(next);
+        if (!error.empty()) return error;
+        snapshot = std::move(next);
+        return {};
+    } catch (const std::exception& e) { return e.what(); }
+}
+NodePasteResult EditDocument::pasteNodes(int parentId, const std::vector<NodeSnapshot>& snapshots) {
+    NodePasteResult result;
+    if (!validObject(parentId) || !isNode(doc.arr[parentId])) { result.error = "请选择有效的粘贴父节点"; return result; }
+    if (snapshots.empty()) { result.error = "没有选中要粘贴的节点"; return result; }
+    try {
+        auto next = doc.arr;
+        for (const auto& snapshot : snapshots) {
+            result.error = validateNodeSnapshot(snapshot);
+            if (!result.error.empty()) { result.roots.clear(); return result; }
+            const auto& objects = snapshot.objects;
+            // Only clone runtime data reachable from the root; source Prefab/PrefabInfo metadata is replaced.
+            std::set<int> live;
+            std::function<void(int)> visit;
+            std::function<void(const ordered_json&)> refs = [&](const ordered_json& value) {
+                const int id = refId(value);
+                if (id >= 0) visit(id);
+                else if (value.is_structured()) for (auto it = value.begin(); it != value.end(); ++it) {
+                    if (value.is_object() && it.key() == "_prefab") continue;
+                    refs(it.value());
+                }
+            };
+            visit = [&](int id) {
+                const auto type = objectType(objects[id]);
+                if (type == "cc.Prefab" || type == "cc.PrefabInfo" || !live.insert(id).second) return;
+                refs(objects[id]);
+            };
+            visit(0);
+            std::map<int, int> mapping;
+            for (int id : live) mapping[id] = int(next.size()) + int(mapping.size());
+            const int pastedRoot = mapping.at(0);
+            std::function<void(ordered_json&)> remap = [&](ordered_json& value) {
+                const int old = refId(value);
+                if (old >= 0) {
+                    const auto found = mapping.find(old);
+                    value = found == mapping.end() ? ordered_json() : mkRef(found->second);
+                } else if (value.is_structured()) for (auto& child : value) remap(child);
+            };
+            for (int id : live) {
+                auto object = objects[id];
+                remap(object);
+                if (isNode(object) || object.contains("node")) object["_id"] = "";
+                if (object.contains("_prefab")) object["_prefab"] = nullptr;
+                if (id == 0) object["_parent"] = mkRef(parentId);
+                next.push_back(std::move(object));
+            }
+            for (int id : live) if (isNode(objects[id])) {
+                const int target = mapping.at(id), info = int(next.size());
+                next[target]["_prefab"] = mkRef(info);
+                next.push_back(prefabInfoTemplate(rootId(next), genFileId()));
+            }
+            if (!next[parentId].contains("_children")) next[parentId]["_children"] = ordered_json::array();
+            next[parentId]["_children"].push_back(mkRef(pastedRoot));
+            result.roots.push_back(pastedRoot);
+        }
+        if (!validateNodeGraph(next, result.error)) { result.roots.clear(); return result; }
+        doc.arr = std::move(next); dirtyAll = true; updateDirty();
+    } catch (const std::exception& e) { result.error = e.what(); result.roots.clear(); }
+    return result;
 }
 ComponentPasteResult EditDocument::inspectPasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries) const {
     ordered_json next;

@@ -30,6 +30,17 @@ bool isAssignable(const std::string& actual, const std::string& expected);
 struct ComponentChoice { std::string type, name, category; ordered_json defaults; };
 const std::vector<ComponentChoice>& componentCatalog();
 
+struct NodeSnapshot {
+    std::string entryId, sourcePath, sourceNodePath, nodeName, copiedAt;
+    int sourceNode = -1;
+    ordered_json objects;
+};
+std::string validateNodeSnapshot(const NodeSnapshot& snapshot);
+struct NodePasteResult {
+    std::string error;
+    std::vector<int> roots;
+};
+
 struct ComponentSnapshot {
     uint64_t entryId = 0;
     std::string sourcePath, sourceNodePath, type;
@@ -94,6 +105,8 @@ public:
     std::string canAddComponent(int nodeId, const std::string& type) const;
     std::string addComponent(int nodeId, const std::string& type, int* addedId = nullptr);
     uint64_t objectToken(int id) const;
+    std::string copyNode(int nodeId, NodeSnapshot& snapshot) const;
+    NodePasteResult pasteNodes(int parentId, const std::vector<NodeSnapshot>& snapshots);
     std::string copyComponent(int nodeId, int componentId, ComponentSnapshot& snapshot) const;
     ComponentPasteResult inspectPasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries) const;
     ComponentPasteResult pasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries);

@@ -375,6 +375,20 @@ GUI 专项通过实际鼠标和键盘操作验证分类/搜索、自动依赖、
 放弃新增以及不同 DPI/窄面板布局；截图和 JSON 位于 `tests/out/gui_add_component/`。
 使用系统剪贴板的 GUI 回归应顺序运行，避免不同测试进程互相覆盖复制内容。
 
+节点复制、粘贴与共享历史专项验证：
+
+```cmd
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/node_clipboard_test.cpp gui_imgui/prefab_edit.cpp gui_imgui/node_clipboard.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/node_clipboard_test.exe
+gui_imgui\build\node_clipboard_test.exe
+python tests/gui_node_clipboard.py
+```
+
+模型测试覆盖子树、内部/外部引用、未知组件和 Lua 数据、身份与 PrefabInfo、批量失败原子性、保存与放弃、
+历史去重、旧桥接迁移、清空保留最近节点、损坏文件保护，以及六个实际进程的并发写入。
+GUI 测试覆盖右键菜单和 Ctrl+C/Ctrl+V、未保存编辑、多选/取消、共享历史与重启、跨分页、
+无效草稿、文字输入让位、三档 DPI 布局，以及两个同时运行的工具实例。
+历史和桥接文件均隔离在 `tests/out/node_clipboard/`、`tests/out/gui_node_clipboard/`，不会改写用户复制记录。
+
 组件复制、粘贴与删除专项验证：
 
 ```cmd

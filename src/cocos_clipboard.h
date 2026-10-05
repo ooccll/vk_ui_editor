@@ -42,6 +42,8 @@ std::string writeNodeSubtreeBridgePayload(const std::string& prefabPath, const s
                                           const std::string& nodeName);
 std::string writeNodeSubtreeBridgePayload(const std::string& prefabPath, const std::string& nodeId,
                                           const std::string& nodeName, const ordered_json* document);
+// Publish an already captured snapshot using the same version-1 bridge envelope.
+std::string writeNodeSubtreeBridgePayload(const ordered_json& payload);
 
 // 对应 _replace_sample_json：把样本 JSON 的对象容器替换为 objects，返回紧凑 JSON 文本
 std::string replaceSampleJson(const ClipboardFormat& sample,

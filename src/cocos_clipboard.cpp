@@ -27,7 +27,9 @@ namespace {
 constexpr unsigned int kCfText = 1;
 constexpr unsigned int kCfUnicodeText = 13;
 constexpr unsigned int kGmemMoveable = 0x0002;
+#ifndef _WIN32
 const char* kBridgeRuntimeEnv = "PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR";
+#endif
 
 std::string lowerAscii(const std::string& s) {
     std::string out = s;
@@ -612,11 +614,16 @@ std::vector<ordered_json> buildNodeSubtreePayloadFromDocument(const ordered_json
 
 #ifdef _WIN32
 std::string bridgeRuntimeDir() {
-    const char* configured = std::getenv(kBridgeRuntimeEnv);
-    if (configured != nullptr && *configured != '\0') {
-        char full[_MAX_PATH];
-        if (_fullpath(full, configured, _MAX_PATH) != nullptr) return full;
-        return configured;
+    const DWORD configuredLength = GetEnvironmentVariableW(L"PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR", nullptr, 0);
+    if (configuredLength > 1) {
+        std::wstring configured(configuredLength, L'\0');
+        const DWORD got = GetEnvironmentVariableW(L"PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR", configured.data(), configuredLength);
+        if (got > 0 && got < configuredLength) {
+            configured.resize(got);
+            std::error_code ec;
+            const auto full = fs::absolute(fs::path(configured), ec);
+            return ec ? fs::path(configured).u8string() : full.u8string();
+        }
     }
     wchar_t tmp[MAX_PATH];
     const DWORD len = GetTempPathW(MAX_PATH, tmp);
@@ -666,20 +673,18 @@ std::string writeNodeSubtreeBridgePayload(const std::string& prefabPath,
     ordered_json arr = ordered_json::array();
     for (const ordered_json& obj : objects) arr.push_back(obj);
     payload["objects"] = std::move(arr);
+    return writeNodeSubtreeBridgePayload(payload);
+}
 
+std::string writeNodeSubtreeBridgePayload(const ordered_json& payload) {
     const std::string dir = bridgeRuntimeDir();
+    std::error_code ec;
     fs::create_directories(u8path(dir), ec);
+    if (ec) throw std::runtime_error("无法创建桥接目录：" + ec.message());
     const std::string finalPath = bridgePayloadPath();
-    const std::string tempPath = finalPath + ".tmp";
     std::string werr;
-    if (!writeFileBin(u8path(tempPath), payload.dump(-1, ' ', false), werr)) {
+    if (!writeFileAtomic(u8path(finalPath), payload.dump(-1, ' ', false), werr)) {
         throw std::runtime_error(werr);
-    }
-    fs::rename(u8path(tempPath), u8path(finalPath), ec);
-    if (ec) {
-        // os.replace 语义：失败时再尝试直接覆盖
-        fs::remove(u8path(finalPath), ec);
-        fs::rename(u8path(tempPath), u8path(finalPath), ec);
     }
     return finalPath;
 }

@@ -6,6 +6,7 @@
 #include <cctype>
 #include <random>
 #include <system_error>
+#include <atomic>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -217,6 +218,29 @@ bool writeFileBin(const fs::path& p, const std::string& data, std::string& err) 
     }
 #endif
     return true;
+}
+
+bool writeFileAtomic(const fs::path& path, const std::string& data, std::string& err) {
+    static std::atomic<unsigned long long> serial{0};
+#ifdef _WIN32
+    const auto process = GetCurrentProcessId();
+#else
+    const auto process = std::random_device{}();
+#endif
+    auto temporary = path;
+    temporary += "." + std::to_string(process) + "." + std::to_string(++serial) + ".tmp";
+    if (!writeFileBin(temporary, data, err)) return false;
+#ifdef _WIN32
+    if (MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    err = "原子替换文件失败：" + path.u8string() + "（Win32 " + std::to_string(GetLastError()) + "）";
+#else
+    std::error_code ec;
+    fs::rename(temporary, path, ec);
+    if (!ec) return true;
+    err = "原子替换文件失败：" + path.u8string() + "：" + ec.message();
+#endif
+    std::error_code cleanup; fs::remove(temporary, cleanup);
+    return false;
 }
 
 // 16 随机字节 → base64（去 padding）= 22 字符，与 Creator fileId 格式一致

@@ -6,6 +6,7 @@
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -34,12 +35,15 @@ def run(exe, name, actions=(), focus=3, frames=28):
     script, report = OUT / (name + "_script.json"), OUT / (name + ".json")
     script.write_text(json.dumps(actions, ensure_ascii=False), encoding="utf-8")
     original = {path: path.read_bytes() for path in PREFABS.rglob("*.prefab")}
+    environment = os.environ.copy()
+    environment["PREFAB_PREVIEW_NODE_CLIPBOARD_FILE"] = str(OUT / "node_clipboard.json")
+    environment["PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR"] = str(OUT / "bridge")
     result = subprocess.run([
         str(exe), "--prefab-root", str(PREFABS), "--open", str(SOURCE),
         "--no-state", "--no-auto-index", "--ui-scale", "1", "--focus", str(focus),
         "--shot", str(OUT / (name + ".png")), "--shot-frames", str(frames),
         "--edit-script", str(script), "--edit-report", str(report),
-    ], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+    ], env=environment, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
     assert result.returncode == 0 and report.exists(), (
         name, result.returncode, result.stdout.decode("utf-8", errors="replace"))
     data = json.loads(report.read_text(encoding="utf-8"))

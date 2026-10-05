@@ -8,6 +8,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "inspector.h"
+#include "node_clipboard.h"
 #include "ui_widgets.h"
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
@@ -275,6 +276,13 @@ struct AppState {
     // 节点右键菜单（对应 gui.py._show_preview_node_context_menu）
     std::vector<int> ctxPath;      // 菜单目标节点路径
     std::vector<int> ctxRequest;   // 本帧请求打开菜单的节点路径
+    bool nodePasteRequest = false;
+    int nodePasteParent = -1;
+    uint64_t nodePasteParentToken = 0;
+    std::weak_ptr<inspector::EditDocument> nodePasteDocument;
+    std::set<std::string> nodePasteSelection;
+    std::string nodePasteError, nodeClipboardError;
+    ULONGLONG nodePasteRefreshAt = 0;
 
     // 动态 Widget 列表（Lua 动态开启且实际解析到控件时显示；对应 _dynamic_widget_tree）
     std::vector<DynamicRow> dynRows;
@@ -470,6 +478,7 @@ struct SessionState {
     bool sfxBackgroundStarted = false;
     ordered_json sfxTimings = ordered_json::array();
     inspector::ComponentClipboard componentClipboard;
+    inspector::NodeClipboard nodeClipboard;
     inspector::InspectorLanguage inspectorLanguage = inspector::InspectorLanguage::English;
     std::vector<std::unique_ptr<AppState>> workspaces;
     std::unique_ptr<AppState> retiredInitial;
@@ -2516,22 +2525,24 @@ void exportNodePng(AppState& st, const std::vector<int>& path, const std::string
     }
 }
 
-// 对应 gui.py._copy_hierarchy_selected_node：写 Cocos 桥接 payload，并把节点名放进系统剪贴板
+// 节点菜单和 Ctrl+C 共用：内存快照、跨进程历史、UI 编辑器桥接与系统剪贴板名称。
 void copyNodeToCocos(AppState& st, const std::vector<int>& path) {
     if (st.currentAbs.empty()) { logLine(st, "请先加载一个 prefab"); return; }
     const int itemIndex = nodeItemIndexOf(st, path);
     if (itemIndex < 0) { logLine(st, "该节点没有 itemIndex，无法复制"); return; }
-    const std::string name = nodeNameOf(st, path);
-    ImGui::SetClipboardText(name.c_str());   // 节点名复制失败不影响桥接（原版同语义）
-    try {
-        const std::string payload =
-            pr::writeNodeSubtreeBridgePayload(st.currentAbs, std::to_string(itemIndex), name, &st.editDocument->doc.arr);
-        st.status = "已复制节点到Cocos桥接，并复制节点名: " + name;
-        logLine(st, st.status + "（payload: " + payload + "）");
-    } catch (const std::exception& e) {
-        st.status = "节点复制失败";
-        logLine(st, std::string("[错误] 节点复制失败：") + e.what());
+    if (!st.inspectorUi.commitAll(*st.editDocument)) {
+        st.status = "节点复制失败：请先修正无效属性"; logLine(st, st.status); return;
     }
+    inspector::NodeSnapshot snapshot;
+    auto error = st.editDocument->copyNode(itemIndex, snapshot);
+    if (error.empty()) {
+        ImGui::SetClipboardText(snapshot.nodeName.c_str());
+        error = g_session->nodeClipboard.store(snapshot);
+    }
+    if (!error.empty()) { st.status = "节点复制失败：" + error; logLine(st, st.status); return; }
+    st.status = "已复制节点，可粘贴到UI编辑器和节点树：" + snapshot.nodeName;
+    logLine(st, st.status);
+    logLine(st, "[Clipboard] copied node name: " + snapshot.nodeName);
 }
 
 // ---- 切图导出（后台线程；对应 gui.py 的 daemon 线程 + 状态栏反馈）----
@@ -2618,11 +2629,130 @@ bool findPathByItemIndex(const ordered_json& entry, std::vector<int>& path, int 
     return false;
 }
 
-// ---- 节点右键菜单（对应 gui.py._show_preview_node_context_menu）----
+void recordUiControl(AppState& st, const std::string& name);
+extern float g_uiScale;
+
+bool pasteNodeSnapshots(AppState& st, int parent, const std::vector<inspector::NodeSnapshot>& snapshots) {
+    if (!st.inspectorUi.commitAll(*st.editDocument)) {
+        st.nodePasteError = "请先修正无效属性，再粘贴节点"; st.status = st.nodePasteError; logLine(st, st.status); return false;
+    }
+    const auto result = st.editDocument->pasteNodes(parent, snapshots);
+    if (!result.error.empty()) { st.nodePasteError = result.error; st.status = result.error; logLine(st, result.error); return false; }
+    // Append-only insertion keeps the parent's existing tree path and scroll position stable.
+    std::vector<int> path{0};
+    if (findPathByItemIndex(st.skeleton, path, parent)) {
+        selectByPath(st, path, false);
+        st.expandTreePath = path; st.expandTreePending = true;
+    }
+    broadcastDocumentChanges();
+    st.nodePasteError.clear();
+    st.status = "已粘贴 " + std::to_string(result.roots.size()) + " 个节点，保存后写回 prefab";
+    logLine(st, st.status);
+    return true;
+}
+
+void pasteLatestNode(AppState& st, int parent) {
+    auto& clipboard = g_session->nodeClipboard;
+    const auto error = clipboard.refresh();
+    if (!error.empty()) { st.status = error; logLine(st, error); return; }
+    if (!clipboard.latest()) { st.status = "没有已复制的节点"; logLine(st, st.status); return; }
+    pasteNodeSnapshots(st, parent, {*clipboard.latest()});
+}
+
+void requestPasteMore(AppState& st, int parent) {
+    st.nodePasteParent = parent; st.nodePasteParentToken = st.editDocument->objectToken(parent);
+    st.nodePasteDocument = st.editDocument; st.nodePasteSelection.clear();
+    st.nodePasteError.clear(); st.nodePasteRequest = true; st.nodePasteRefreshAt = 0;
+}
+
+void drawNodePastePopup(AppState& st) {
+    if (st.nodePasteRequest) { st.nodePasteRequest = false; ImGui::OpenPopup("粘贴更多节点"); }
+    const auto* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowSize(ImVec2(std::min(860.0f * g_uiScale, viewport->WorkSize.x * 0.9f),
+        std::min(480.0f * g_uiScale, viewport->WorkSize.y * 0.85f)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(540.0f * g_uiScale, viewport->WorkSize.x * 0.9f),
+        std::min(320.0f * g_uiScale, viewport->WorkSize.y * 0.85f)), viewport->WorkSize);
+    bool open = true;
+    if (!ImGui::BeginPopupModal("粘贴更多节点", &open, ImGuiWindowFlags_NoSavedSettings)) return;
+    auto& clipboard = g_session->nodeClipboard;
+    auto refresh = [&]() {
+        st.nodeClipboardError = clipboard.refresh(); st.nodePasteRefreshAt = GetTickCount64() + 500;
+        if (st.nodeClipboardError.empty()) {
+            std::set<std::string> live;
+            for (const auto& entry : clipboard.entries()) live.insert(entry.entryId);
+            for (auto it = st.nodePasteSelection.begin(); it != st.nodePasteSelection.end();)
+                if (!live.count(*it)) it = st.nodePasteSelection.erase(it); else ++it;
+        }
+    };
+    if (GetTickCount64() >= st.nodePasteRefreshAt) refresh();
+    const bool targetValid = st.editDocument == st.nodePasteDocument.lock() && st.editDocument->validObject(st.nodePasteParent)
+        && st.editDocument->objectToken(st.nodePasteParent) == st.nodePasteParentToken;
+    ImGui::TextUnformatted("已复制节点");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!st.nodeClipboardError.empty() || clipboard.entries().empty());
+    if (ImGui::Button("清空", ImVec2(ui::dialogButtonTextWidth("清空") + ImGui::GetStyle().FramePadding.x * 2, 0))) {
+        st.nodeClipboardError = clipboard.clear(); st.nodePasteSelection.clear();
+    }
+    recordUiControl(st, "node-clipboard-clear");
+    ImGui::EndDisabled();
+    const std::string message = !targetValid ? "粘贴目标已失效，请关闭弹窗重新选择节点" :
+        !st.nodeClipboardError.empty() ? st.nodeClipboardError : !st.nodePasteError.empty() ? st.nodePasteError :
+        "目标：" + nodePath(st.editDocument->doc.arr, st.nodePasteParent);
+    const float footer = ImGui::CalcTextSize(message.c_str(), nullptr, false, ImGui::GetContentRegionAvail().x).y +
+        ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2;
+    if (ImGui::BeginTable("##node-copy-history", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
+        ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable, ImVec2(0, std::max(60.0f * g_uiScale, ImGui::GetContentRegionAvail().y - footer)))) {
+        ImGui::TableSetupColumn("节点名称", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("来源预制", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("节点路径", ImGuiTableColumnFlags_WidthStretch, 1.4f);
+        ImGui::TableSetupColumn("复制时间", ImGuiTableColumnFlags_WidthFixed, 166.0f * g_uiScale);
+        ImGui::TableSetupScrollFreeze(0, 1); ImGui::TableHeadersRow();
+        if (st.nodeClipboardError.empty()) for (const auto& entry : clipboard.entries()) {
+            ImGui::PushID(entry.entryId.c_str());
+            ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+            bool checked = st.nodePasteSelection.count(entry.entryId) != 0;
+            if (ui::checkbox(entry.nodeName.empty() ? "(未命名)" : entry.nodeName.c_str(), &checked, g_uiScale)) {
+                if (checked) st.nodePasteSelection.insert(entry.entryId); else st.nodePasteSelection.erase(entry.entryId);
+            }
+            recordUiControl(st, "node-paste-choice:" + entry.entryId);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", entry.nodeName.c_str());
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(u8path(entry.sourcePath).stem().u8string().c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", entry.sourcePath.c_str());
+            ImGui::TableSetColumnIndex(2); ImGui::TextUnformatted(entry.sourceNodePath.c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", entry.sourceNodePath.c_str());
+            ImGui::TableSetColumnIndex(3); ImGui::TextUnformatted(entry.copiedAt.c_str());
+            ImGui::PopID();
+        }
+        if (st.nodeClipboardError.empty() && clipboard.entries().empty()) {
+            ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); ImGui::TextDisabled("没有已复制的节点");
+        }
+        ImGui::EndTable();
+    }
+    ImGui::TextWrapped("%s", message.c_str());
+    const ui::DialogButton buttons[] = {
+        {"粘贴所选", "node-paste-confirm", ui::kPrimaryButton, targetValid && st.nodeClipboardError.empty() && !st.nodePasteSelection.empty()},
+        {"取消", "node-paste-cancel"}};
+    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons);
+    if (clicked == 0) {
+        const auto selection = st.nodePasteSelection;
+        refresh();
+        if (st.nodeClipboardError.empty()) {
+            std::vector<inspector::NodeSnapshot> selected;
+            for (const auto& entry : clipboard.entries()) if (selection.count(entry.entryId)) selected.push_back(entry);
+            if (selected.size() != selection.size()) st.nodePasteError = "所选历史已被其他窗口清除，请重新选择";
+            else if (pasteNodeSnapshots(st, st.nodePasteParent, selected)) ImGui::CloseCurrentPopup();
+        }
+    } else if (clicked == 1 || !open || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+// ---- 节点树和画布共用的右键菜单 ----
 void nodeContextMenu(AppState& st) {
     if (!st.ctxRequest.empty()) {
         st.ctxPath = st.ctxRequest;
         st.ctxRequest.clear();
+        st.nodeClipboardError = g_session->nodeClipboard.refresh();
         ImGui::OpenPopup("##node_ctx");
     }
     if (!ImGui::BeginPopup("##node_ctx")) return;
@@ -2631,8 +2761,17 @@ void nodeContextMenu(AppState& st) {
     ImGui::TextColored(ImColor(palette::kTextFaint), "%s  (idx=%d)",
                        name.empty() ? "(unnamed)" : name.c_str(), itemIndex);
     ImGui::Separator();
-    if (ImGui::MenuItem("复制节点，可粘贴到UI编辑器")) copyNodeToCocos(st, st.ctxPath);
-    if (ImGui::MenuItem("复制节点名称")) ImGui::SetClipboardText(name.c_str());
+    const bool valid = st.editDocument->validObject(itemIndex) && isNode(st.editDocument->doc.arr[itemIndex]);
+    if (ImGui::MenuItem("复制", "Ctrl+C", false, valid)) copyNodeToCocos(st, st.ctxPath);
+    recordUiControl(st, "node-copy");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("复制节点，可粘贴到UI编辑器和本工具，同时复制名称");
+    if (ImGui::MenuItem("粘贴", "Ctrl+V", false, valid && st.nodeClipboardError.empty() && g_session->nodeClipboard.latest().has_value()))
+        pasteLatestNode(st, itemIndex);
+    recordUiControl(st, "node-paste");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !st.nodeClipboardError.empty())
+        ImGui::SetTooltip("%s", st.nodeClipboardError.c_str());
+    if (ImGui::MenuItem("粘贴更多", nullptr, false, valid)) requestPasteMore(st, itemIndex);
+    recordUiControl(st, "node-paste-more");
     ImGui::Separator();
     if (ImGui::MenuItem("导出png")) exportNodePng(st, st.ctxPath, "raw");
     if (ImGui::MenuItem("导出png（9宫图拉伸后）"))
@@ -3164,10 +3303,8 @@ void copySelected(AppState& st) {
     }
     // 画布 / 节点树：优先选中节点，其次选中动态控件
     if (st.editDocument->validObject(st.selectedNodeId)) {
-        const std::string n = st.editDocument->doc.arr[st.selectedNodeId].value("_name", "");
-        ImGui::SetClipboardText(n.c_str());
-        st.status = "已复制节点名称: " + n;
-        logLine(st, "[Clipboard] copied node name: " + n);
+        std::vector<int> path{0};
+        if (findPathByItemIndex(st.skeleton, path, st.selectedNodeId)) copyNodeToCocos(st, path);
         return;
     }
     if (st.selDyn >= 0 && st.selDyn < static_cast<int>(st.dynRows.size())) {
@@ -3235,6 +3372,8 @@ void handleShortcuts(AppState& st) {
         saveGuiState(st);
     }
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copySelected(st);
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false) && (st.focusPanel == 2 || st.focusPanel == 3))
+        pasteLatestNode(st, st.selectedNodeId);
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)) moveResultSelection(st, -1);
     else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)) moveResultSelection(st, +1);
 }
@@ -3292,6 +3431,7 @@ void injectShotKey(const std::string& spec, bool down = true) {
     ImGuiIO& io = ImGui::GetIO();
     ImGuiKey key = ImGuiKey_None;
     if (spec == "ctrl+c") key = ImGuiKey_C;
+    else if (spec == "ctrl+v") key = ImGuiKey_V;
     else if (spec == "ctrl+h") key = ImGuiKey_H;
     else if (spec == "ctrl+plus") key = ImGuiKey_Equal;   // 主键盘 `=`/`+` 键（Ctrl+Shift+`=` 也是它）
     else if (spec == "ctrl+minus") key = ImGuiKey_Minus;
@@ -5818,6 +5958,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
 
     unsavedDocumentPopup(st);
+    drawNodePastePopup(st);
     handleListTyping(st);
     handleShortcuts(st);   // Ctrl+C / 上下键（焦点面板已在上面各子窗口记录）
     ImGui::PopID();
@@ -5907,6 +6048,11 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         else if (key == "ctrl") ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down);
         else if (key == "alt") ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, down);
         else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
+        else if (key == "v") ImGui::GetIO().AddKeyEvent(ImGuiKey_V, down);
+        else if (key == "ctrl+c" || key == "ctrl+v") {
+            ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down);
+            ImGui::GetIO().AddKeyEvent(key == "ctrl+c" ? ImGuiKey_C : ImGuiKey_V, down);
+        }
         else {
             static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
                 {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},
@@ -6001,6 +6147,16 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
     }
     report["picker"] = st.inspectorUi.pickerState();
     report["componentClipboard"] = st.inspectorUi.componentClipboardState();
+    if (g_session) {
+        const auto error = g_session->nodeClipboard.refresh();
+        auto entries = ordered_json::array();
+        for (const auto& entry : g_session->nodeClipboard.entries()) entries.push_back({{"id", entry.entryId},
+            {"name", entry.nodeName}, {"source", entry.sourcePath}, {"node", entry.sourceNode},
+            {"path", entry.sourceNodePath}, {"time", entry.copiedAt}, {"selected", st.nodePasteSelection.count(entry.entryId) != 0}});
+        report["nodeClipboard"] = {{"entries", entries}, {"error", error}, {"message", st.nodePasteError},
+            {"latest", g_session->nodeClipboard.latest() ? g_session->nodeClipboard.latest()->nodeName : ""},
+            {"parent", st.nodePasteParent}};
+    }
     report["clipboard"] = ImGui::GetClipboardText() == nullptr ? "" : ImGui::GetClipboardText();
     if (g_session) {
         report["sfxTimings"] = g_session->sfxTimings;
@@ -6220,6 +6376,7 @@ int main(int argc, char** argv) {
     std::string devEditScript, devEditReport;
     int devFocus = -1;
     std::string statePathOverride;
+    std::string nodeClipboardPathOverride;
     bool devNoState = false;
     bool devPrintState = false;
     bool devSaveStateNow = false;
@@ -6237,6 +6394,7 @@ int main(int argc, char** argv) {
         else if (a == "--inspect-node" && i + 1 < argCount) devInspectNode = std::atoi(args[++i].c_str());
         else if (a == "--edit-script" && i + 1 < argCount) devEditScript = args[++i];
         else if (a == "--edit-report" && i + 1 < argCount) devEditReport = args[++i];
+        else if (a == "--node-clipboard-file" && i + 1 < argCount) nodeClipboardPathOverride = args[++i];
         else if (a == "--save-state-now") devSaveStateNow = true;
         else if (a == "--stress-threads") devStressThreads = true;
         else if (a == "--prefab-root" && i + 1 < argc) rootOverride = args[++i];
@@ -6350,6 +6508,7 @@ int main(int argc, char** argv) {
     ImGui_ImplDX11_Init(g_dev, g_ctx);
 
     SessionState session;
+    session.nodeClipboard.setPath(nodeClipboardPathOverride);
     g_session = &session;
     session.workspaces.push_back(std::make_unique<AppState>());
     AppState& st = *session.workspaces.front();

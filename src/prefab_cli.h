@@ -34,6 +34,7 @@ void printErr(const std::string& msg);
 fs::path u8path(const std::string& s);                 // UTF-8 字符串 → fs::path（Windows 转宽字符）
 bool readFileBin(const fs::path& p, std::string& out, std::string& err);
 bool writeFileBin(const fs::path& p, const std::string& data, std::string& err);
+bool writeFileAtomic(const fs::path& p, const std::string& data, std::string& err);
 std::string genFileId();                               // 22 位 base64（Creator fileId 格式）
 std::string defaultRoot();                             // 可写白名单根目录（环境变量 PREFAB_CLI_ROOT 可覆盖）
 // 用户级数据目录（%LOCALAPPDATA%\PrefabPreview；依次回退 APPDATA/TEMP，都取不到返回空串）。
