@@ -239,6 +239,7 @@ struct AppState {
     std::string selDirectory;       // 目录视图中键盘定位到的目录路径（正斜杠）
     std::string scrollDirectoryTarget; // 目录视图中待滚动到的目录路径
     bool resultListFocused = false;
+    ImGuiID searchInputId = 0;      // 当前帧搜索输入框；列表收起时清零
     int listFocusTarget = 0;        // 1=预制结果列表，2=动态 Widget 列表
 
     // 搜索索引（schema v9，进程内直连内核 search_index）
@@ -3710,14 +3711,26 @@ void handleShortcuts(AppState& st) {
         st.showSpacing = !st.showSpacing;
         saveGuiState(st);
     }
+    // 文件导航只接受列表或搜索框的实际焦点；搜索输入时仅放行上下键。
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    const bool textInputActive = io.WantTextInput ||
+        (g.ActiveId != 0 && g.InputTextState.ID == g.ActiveId);
+    const bool searchFocused = st.searchInputId != 0 &&
+        (g.ActiveId == st.searchInputId ||
+         (g.ActiveId == 0 && g.NavId == st.searchInputId && st.resultListFocused));
+    const bool resultFocused = st.resultListFocused && st.listFocusTarget == 1 &&
+        st.focusPanel == 1 && !textInputActive;
+    if (!st.listPanelCollapsed && !st.treeFocused && (searchFocused || resultFocused)) {
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)) moveResultSelection(st, -1);
+        else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)) moveResultSelection(st, +1);
+    }
     // 输入框（**含只读输入框**）正在被编辑/选择时不抢按键。
     // 只看 io.WantTextInput 不够：ImGui 1.92 起只读输入框不置该标志（imgui_widgets.cpp 里
     // ime_data->WantTextInput 的赋值带 `!is_readonly`），于是「日志框里选中文字按 Ctrl+C」会落到
     // 下面的 copySelected 变成复制节点名（并覆盖只读框自己已复制好的选中文字）。这里按
     // InputTextState 兜底——它和 ImGui 内部的 IsItemActiveAsInputText() 同一口径，只对 InputText 为真，
     // 不影响普通控件的焦点。检视器里那些只读文本框（引用预览等）同样靠这条让位。
-    ImGuiContext& g = *ImGui::GetCurrentContext();
-    if (io.WantTextInput || (g.ActiveId != 0 && g.InputTextState.ID == g.ActiveId)) return;
+    if (textInputActive) return;
     if (io.KeyCtrl && !io.KeyAlt && !io.KeyShift) {
         if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) st.historyRequested = -1;
         else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) st.historyRequested = 1;
@@ -3743,9 +3756,6 @@ void handleShortcuts(AppState& st) {
             if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, ImGuiInputFlags_None, st.treeKeyOwner)) requestNodeStep(st, st.selectedNodeId, -1);
             else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, ImGuiInputFlags_None, st.treeKeyOwner)) requestNodeStep(st, st.selectedNodeId, 1);
         }
-    } else {
-        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)) moveResultSelection(st, -1);
-        else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)) moveResultSelection(st, +1);
     }
 }
 
@@ -4518,6 +4528,7 @@ void drawSearchBar(AppState& st) {
                                  ImGuiInputTextFlags_EnterReturnsTrue)) {
         runSearch(st);
     }
+    st.searchInputId = ImGui::GetItemID();
     if (ImGui::IsItemActive()) st.listFocusTarget = 0;
     recordUiControl(st, "search-query");
     const ImVec2 qMin = ImGui::GetItemRectMin();   // 输入框矩形：行末据此画「×」
@@ -5195,7 +5206,7 @@ void drawDirectoryResults(AppState& st, float resultsH, std::string& rowTip, boo
         recordUiControl(st, "results-tree");
         return;
     }
-    if (ImGui::IsWindowFocused()) { st.resultListFocused = true; st.focusPanel = 1; }
+    if (ImGui::IsWindowFocused()) { st.resultListFocused = true; st.listFocusTarget = 1; st.focusPanel = 1; }
     DirectoryRevealTarget reveal;
     if (st.selResult >= 0 && st.selResult < static_cast<int>(st.results.size())) {
         const std::string rel = resultRelativePath(st.results[st.selResult]);
@@ -5240,6 +5251,7 @@ void setDirectoryView(AppState& st, bool directory) {
 
 void drawListPanel(AppState& st, float height) {
     st.resultListFocused = false;
+    st.searchInputId = 0;
     // 收起态不再单独画窄条：展开按钮移进预览工具条行（钉在窗口最左），左列由此可以贴到窗口左缘。
     if (st.listPanelCollapsed) return;
 
@@ -5297,7 +5309,7 @@ void drawListPanel(AppState& st, float height) {
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInner |
                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
                           ImVec2(0, resultsH))) {
-        if (ImGui::IsWindowFocused()) { st.resultListFocused = true; st.focusPanel = 1; }
+        if (ImGui::IsWindowFocused()) { st.resultListFocused = true; st.listFocusTarget = 1; st.focusPanel = 1; }
         st.restoreResultsScroll = false;
         ImGui::TableSetupScrollFreeze(0, 1);
         // 两列都按比例伸缩：固定宽会在左栏偏窄时把「描述」挤到 0 宽而完全看不到文本
