@@ -495,6 +495,17 @@ python tests/gui_workspace_tabs.py
 报告保留原活动页字段，并增加 `activeWorkspace` 和 `workspaces`；脚本新增 `new-tab`、`activate-tab`、`close-tab`、
 `reorder-tabs`、`save-session`、`directory`、`rebuild-index` 和 `export-slices`，既有操作仍针对活动页。
 
+## gui_recent_modified.py — 最近修改菜单与历史恢复
+
+```cmd
+python tests/gui_recent_modified.py
+```
+
+使用隔离 prefab 和状态文件，通过实际 ImGui 输入验证空菜单、三档 DPI、属性/数组/资源/组件编辑记录、
+无效与同值提交、修改排序及路径去重、未保存/放弃后保留、分页复用、跨目录新页、重启及显式打开恢复、
+失效文件移除、20 条上限和损坏状态兼容。截图和报告位于 `tests/out/gui_recent_modified/`。
+属性模型测试另验证编辑通知，以及加载、保存、放弃不触发通知。
+
 ## gui_list_panel.py — 左侧预制列表收起与恢复
 
 ```cmd

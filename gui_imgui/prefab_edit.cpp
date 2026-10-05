@@ -694,6 +694,7 @@ void EditDocument::updateDirty() {
     modified = doc.arr != saved;
     refreshObjectTokens();
     ++revision;
+    if (onEdited) onEdited(*this);
 }
 void EditDocument::markDirtyId(int id) {
     if (dirtyAll) return;

@@ -230,6 +230,29 @@ int main() {
         check(addition.addComponent(6, "cc.LuaBind").empty(), "add LuaBind alongside renderer");
         addition.discard();
         check(!addition.dirty() && addition.doc.arr == *additionSnapshot, "discard removes newly added components");
+        const auto notificationPath = folder / "notifications.prefab";
+        check(writeFileBin(notificationPath, dumpPrefab(original), error), "write edit notification fixture");
+        EditDocument notifications;
+        int edits = 0;
+        notifications.onEdited = [&](const EditDocument& document) {
+            check(document.doc.path == notificationPath, "notification identifies edited prefab");
+            ++edits;
+        };
+        check(notifications.load(notificationPath).empty() && edits == 0, "load does not notify edits");
+        check(notifications.set(2, "/_string", "Original").empty() && edits == 0, "same value does not notify");
+        check(!notifications.set(1, "/_opacity", 999).empty() && edits == 0, "invalid value does not notify");
+        check(notifications.set(2, "/_string", "Changed").empty() && edits == 1, "property change notifies");
+        check(notifications.set(2, "/_string", "Original").empty() && edits == 2 && !notifications.dirty(), "restoring original notifies");
+        check(notifications.setWidgetOffset(3, "left", "10px").empty() && edits == 3, "Widget offset notifies");
+        check(notifications.setWidgetOffset(3, "left", "10px").empty() && edits == 3, "same Widget offset does not notify");
+        check(notifications.resizeArray(4, "/variables", -1, "cc.LuaVariable").empty() && edits == 4, "array edit notifies once");
+        int component = -1;
+        check(notifications.addComponent(6, "cc.BlockInputEvents", &component).empty() && edits == 5, "component addition notifies");
+        check(notifications.removeComponent(6, component).error.empty() && edits == 6, "component removal notifies");
+        notifications.discard();
+        check(edits == 6, "discard does not notify edits");
+        check(notifications.set(2, "/_string", "Saved").empty() && edits == 7, "edit before save notifies");
+        check(notifications.save().empty() && notifications.load(notificationPath).empty() && edits == 7, "save and reload do not notify edits");
         std::printf("inspector model: %d checks passed\n", checks);
         return 0;
     } catch (const std::exception& e) { std::fprintf(stderr, "FAIL after %d checks: %s\n", checks, e.what()); return 1; }

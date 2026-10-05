@@ -1,5 +1,6 @@
 #pragma once
 #include "prefab_cli.h"
+#include <functional>
 #include <memory>
 
 namespace inspector {
@@ -84,6 +85,8 @@ public:
     std::string sourceBytes;
     bool modified = false;
     uint64_t revision = 0;
+    // 仅在有效编辑改变文档后通知；加载、保存和放弃不触发。
+    std::function<void(const EditDocument&)> onEdited;
     std::set<int> activeChanges;
     std::set<int> removedObjects;
     // 增量预览：记录自上次渲染后内容/几何可能变化的节点 id（== Node::idx）。

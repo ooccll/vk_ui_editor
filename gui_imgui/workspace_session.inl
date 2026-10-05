@@ -20,6 +20,113 @@ AppState& activeWorkspace(AppState& fallback) {
     return active ? *active : fallback;
 }
 
+namespace {
+constexpr size_t kRecentModifiedLimit = 20;
+
+std::string recentAbsolutePath(const std::string& path) {
+    std::error_code ec;
+    auto absolute = std::filesystem::absolute(u8path(path), ec);
+    return ec ? std::string() : absolute.lexically_normal().u8string();
+}
+} // namespace
+
+ordered_json recentModifiedJson() {
+    auto result = ordered_json::array();
+    if (g_session) for (const auto& entry : g_session->recentModified)
+        result.push_back({{"prefab_path", entry.path}, {"prefab_root", entry.root}});
+    return result;
+}
+
+void loadRecentModified(const ordered_json& config) {
+    if (!g_session) return;
+    g_session->recentModified.clear();
+    const auto& entries = pr::member(config, "recent_modified");
+    if (!entries.is_array()) return;
+    std::set<std::string> seen;
+    for (const auto& entry : entries) {
+        if (!entry.is_object()) continue;
+        const auto path = pr::strOr(pr::member(entry, "prefab_path"), "");
+        const auto root = pr::strOr(pr::member(entry, "prefab_root"), "");
+        if (path.empty() || root.empty()) continue;
+        try {
+            if (!u8path(path).is_absolute() || !u8path(root).is_absolute()) continue;
+            const auto key = workspacePathKey(path);
+            if (u8path(key).extension() != ".prefab" || !seen.insert(key).second) continue;
+            g_session->recentModified.push_back({recentAbsolutePath(path), recentAbsolutePath(root)});
+            if (g_session->recentModified.size() == kRecentModifiedLimit) break;
+        } catch (const std::exception&) { /* 损坏的历史条目不影响工作区恢复。 */ }
+    }
+}
+
+void recordRecentlyModified(const inspector::EditDocument& document) {
+    if (!g_session || document.doc.path.empty()) return;
+    AppState* owner = workspaceById(g_session->activeId);
+    if (!owner || owner->editDocument.get() != &document) {
+        owner = nullptr;
+        for (const auto& workspace : g_session->workspaces)
+            if (workspace->editDocument.get() == &document) { owner = workspace.get(); break; }
+    }
+    if (!owner) return;
+    RecentModifiedPrefab entry{recentAbsolutePath(document.doc.path.u8string()), recentAbsolutePath(owner->prefabRoot)};
+    if (entry.path.empty() || entry.root.empty()) return;
+    const auto key = workspacePathKey(entry.path);
+    auto& entries = g_session->recentModified;
+    entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const auto& previous) {
+        return workspacePathKey(previous.path) == key;
+    }), entries.end());
+    entries.insert(entries.begin(), std::move(entry));
+    if (entries.size() > kRecentModifiedLimit) entries.resize(kRecentModifiedLimit);
+    saveGuiState(*owner);
+}
+
+void openRecentModified(AppState& st, const RecentModifiedPrefab& entry) {
+    const auto key = workspacePathKey(entry.path);
+    // 先复用当前页，再按标签顺序查找已打开或尚未加载的分页。
+    auto matches = [&](const AppState& workspace) {
+        return workspacePathKey(workspace.currentAbs.empty() ? workspace.pendingRestore : workspace.currentAbs) == key;
+    };
+    if (matches(st)) return;
+    for (const auto& workspace : g_session->workspaces) if (matches(*workspace)) {
+        requestWorkspace("activate", workspace->workspaceId); return;
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(u8path(entry.path), ec)) {
+        logLine(st, "最近修改的 prefab 文件不存在：" + entry.path);
+        auto& entries = g_session->recentModified;
+        entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const auto& previous) {
+            return workspacePathKey(previous.path) == key;
+        }), entries.end());
+        saveGuiState(st); return;
+    }
+    requestWorkspace("new", st.workspaceId, entry.path, entry.root);
+}
+
+void drawRecentModifiedMenu(AppState& st) {
+    const bool open = ImGui::BeginMenu("最近修改");
+    recordUiControl(st, "menu-recent-modified");
+    if (!open) return;
+    RecentModifiedPrefab selected;
+    if (g_session->recentModified.empty()) {
+        ImGui::MenuItem("暂无最近修改", nullptr, false, false);
+        recordUiControl(st, "recent-modified-empty");
+    }
+    for (size_t i = 0; i < g_session->recentModified.size(); ++i) {
+        const auto& entry = g_session->recentModified[i];
+        const auto path = u8path(entry.path);
+        auto directory = path.parent_path(); directory.make_preferred();
+        ImGui::PushID(static_cast<int>(i));
+        if (ImGui::MenuItem(path.filename().u8string().c_str(), directory.u8string().c_str())) selected = entry;
+        recordUiControl(st, "recent-modified:" + std::to_string(i));
+        if (ImGui::IsItemHovered()) {
+            auto display = path; display.make_preferred();
+            ImGui::SetTooltip("%s", display.u8string().c_str());
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndMenu();
+    if (!selected.path.empty()) openRecentModified(st, selected);
+}
+
 std::shared_ptr<inspector::EditDocument> acquireDocument(const std::string& path, std::string& error) {
     const auto key = workspacePathKey(path);
     auto bindViews = [&](const std::shared_ptr<inspector::EditDocument>& document) {
@@ -33,6 +140,7 @@ std::shared_ptr<inspector::EditDocument> acquireDocument(const std::string& path
     auto document = std::make_shared<inspector::EditDocument>();
     error = document->load(u8path(path));
     if (!error.empty()) return {};
+    document->onEdited = recordRecentlyModified;
     if (g_session) g_session->documents[key] = document;
     bindViews(document);
     return document;
@@ -124,6 +232,7 @@ ordered_json sessionStateJson(const AppState& fallback) {
         {"index_path", active.indexPath}, {"active_workspace", active.workspaceId}, {"workspaces", ordered_json::array()}};
     result["inspector_language"] = inspector::inspectorLanguageCode(g_session
         ? g_session->inspectorLanguage : inspector::InspectorLanguage::English);
+    result["recent_modified"] = recentModifiedJson();
     if (g_session) for (const auto& workspace : g_session->workspaces) result["workspaces"].push_back(workspaceStateJson(*workspace));
     else result["workspaces"].push_back(workspaceStateJson(active));
     return result;
@@ -189,6 +298,7 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     st.leftW = std::clamp(config.value("left_width", 300.0f), 160.0f, 900.0f) * g_uiScale;
     st.rightW = std::clamp(config.value("right_width", 300.0f), 200.0f, 900.0f) * g_uiScale;
     st.logHeightBase = std::max(0.0f, config.value("log_height", kFooterBaseH));
+    st.logVisible = config.value("log_visible", true);
     st.appliedUiScale = g_uiScale;
     st.nodePanelCollapsed = config.value("node_panel_collapsed", false);
     st.listPanelCollapsed = config.value("list_panel_collapsed", false);
@@ -294,11 +404,10 @@ void initializeWorkspaces(AppState& st) {
     }
 }
 
-void requestWorkspace(const std::string& kind, uint64_t id, const std::string& path) {
-    if (g_session) g_session->requests.push_back({kind, path, id});
+void requestWorkspace(const std::string& kind, uint64_t id, const std::string& path, const std::string& root) {
+    if (g_session) g_session->requests.push_back({kind, path, id, root});
 }
 
-    st.logVisible = config.value("log_visible", true);
 void releaseWorkspaceResources(AppState& st) {
     invalidateSfxPreview(st); st.sfxService.reset();
     st.inspectorUi.invalidateAssets(); st.inspectorUi.reset();
@@ -458,6 +567,12 @@ void drawSessionUi(AppState& fallback, bool& running) {
                 workspace->workspaceId = session.nextId++;
                 workspace->prefabRoot = source->prefabRoot; workspace->indexPath = source->indexPath;
                 workspace->indexExplicit = source->indexExplicit; workspace->statePath = source->statePath;
+                if (!request.root.empty()) {
+                    workspace->prefabRoot = request.root;
+                    if (workspacePathKey(request.root) != workspacePathKey(source->prefabRoot)) {
+                        workspace->indexPath.clear(); workspace->indexExplicit = false;
+                    }
+                }
                 workspace->disableState = source->disableState; workspace->autoIndex = source->autoIndex;
                 workspace->leftW = source->leftW; workspace->rightW = source->rightW;
                 workspace->logHeightBase = source->logHeightBase;

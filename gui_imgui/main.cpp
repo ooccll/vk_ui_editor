@@ -466,6 +466,10 @@ struct AppState {
 struct WorkspaceRequest {
     std::string kind, path;
     uint64_t id = 0;
+    std::string root;
+};
+struct RecentModifiedPrefab {
+    std::string path, root;
 };
 struct SfxSessionEngine {
     std::shared_ptr<pr::SfxPreview> service;
@@ -486,6 +490,7 @@ struct SessionState {
     AppState* startup = nullptr;
     std::unordered_map<std::string, std::weak_ptr<inspector::EditDocument>> documents;
     std::deque<WorkspaceRequest> requests;
+    std::vector<RecentModifiedPrefab> recentModified;
     std::vector<ordered_json> events;
     std::vector<uint64_t> pendingOrder;
     ordered_json restoreState;
@@ -571,7 +576,11 @@ std::shared_ptr<inspector::EditDocument> acquireDocument(const std::string& path
 void broadcastDocumentChanges();
 bool hasOtherDocumentViews(const AppState& st);
 void discardWorkspaceChanges(AppState& st);
-void requestWorkspace(const std::string& kind, uint64_t id, const std::string& path = "");
+void requestWorkspace(const std::string& kind, uint64_t id, const std::string& path = "", const std::string& root = "");
+void recordRecentlyModified(const inspector::EditDocument& document);
+void loadRecentModified(const ordered_json& config);
+ordered_json recentModifiedJson();
+void drawRecentModifiedMenu(AppState& st);
 void drawWorkspaceTabs(AppState& st);
 void initializeWorkspaces(AppState& st);
 void drawSessionUi(AppState& st, bool& running);
@@ -2267,6 +2276,7 @@ void selectResult(AppState& st, int i) {
             const auto error = updated.load(u8path(row.path));
             if (!error.empty()) { logLine(st, "[错误] " + error); return; }
             const auto revision = st.editDocument->revision;
+            updated.onEdited = std::move(st.editDocument->onEdited);
             *st.editDocument = std::move(updated); st.editDocument->revision = revision + 1; st.renderedRevision = 0;
             st.inspectorUi.reset(); st.showInspector = false; clearSelection(st);
             st.hiddenNodes.clear(); st.forcedVisibleNodes.clear();
@@ -2458,6 +2468,7 @@ void loadGuiState(AppState& st, bool preferencesOnly = false) {
         return;   // 损坏的状态文件按「无状态」处理（同原版）
     }
     if (!doc.is_object()) return;
+    loadRecentModified(doc);
     if (g_session) g_session->inspectorLanguage = pr::strOr(pr::member(doc, "inspector_language"), "en") == "zh"
         ? inspector::InspectorLanguage::Chinese : inspector::InspectorLanguage::English;
     if (preferencesOnly) return;
@@ -5069,6 +5080,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         if (fileMenuOpen) {
             openDirectoryRequested = ImGui::MenuItem("打开目录");
             recordUiControl(st, "menu-open-directory");
+            drawRecentModifiedMenu(st);
             ImGui::EndMenu();
         }
         const bool viewMenuOpen = ImGui::BeginMenu("查看");
@@ -6203,6 +6215,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         ? ordered_json::array({referenceRect.x, referenceRect.y, referenceRect.z, referenceRect.w}) : ordered_json();
     report["pssPicker"] = ordered_json::parse(st.inspectorUi.pssPicker().state().dump());
     report["workspaces"] = workspaceTestReport();
+    report["recentModified"] = recentModifiedJson();
     if (g_session) { report["activeWorkspace"] = g_session->activeId; report["events"] = g_session->events; }
     std::string err;
     if (!writeFileBin(u8path(path), report.dump(2), err)) std::fprintf(stderr, "report: %s\n", err.c_str());
