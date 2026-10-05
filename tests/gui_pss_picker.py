@@ -1,5 +1,6 @@
 """Exercise the PSS modal through actual ImGui controls and the installed native engine."""
 import json
+import argparse
 from pathlib import Path
 import subprocess
 from PIL import Image
@@ -14,6 +15,9 @@ CANDIDATE = BASE + "UI_通用背景光线.pss"
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--extended", action="store_true")
+    extended = parser.parse_args().extended
     OUT.mkdir(parents=True, exist_ok=True)
     source = OUT / "Picker.prefab"
     data = [{"__type__": "cc.Prefab", "data": ui.ref(1)}, ui.node("Effect", components=(2,), children=(3,)),
@@ -40,6 +44,40 @@ def main():
         assert len(state["sfxEngines"]) == 1 and state["sfxEngines"][0]["launches"] == 1, state["sfxEngines"]
         print("PASS", name, state["pssPicker"])
         return state
+
+    if extended:
+        main_ready = [{"frame":3,"op":"wait","ms":5000}, {"frame":7,"op":"wait","ms":2000},
+            {"frame":11,"op":"click","target":"2:sfx-time","x":.32},
+            {"frame":12,"op":"release","target":"2:sfx-time","x":.32},
+            {"frame":15,"op":"wait","ms":300}]
+        popup = ui.click(18,"2:/pssPath:choose") + [{"frame":21,"op":"preview-checkpoint"},
+            {"frame":23,"op":"wait","ms":3000}, {"frame":27,"op":"wait","ms":2500}]
+        candidate = ui.click(30,"pss:file:"+CANDIDATE) + [{"frame":34,"op":"wait","ms":300},
+            {"frame":38,"op":"wait","ms":2500}, {"frame":42,"op":"wait","ms":300},
+            {"frame":45,"op":"preview-checkpoint"}]
+        restored = run("canvas_preserved",main_ready+popup+candidate+ui.click(46,"pss:cancel")+
+            [{"frame":50,"op":"wait","ms":300}],frames=55)
+        checkpoints = [e for e in restored["events"] if e["op"]=="preview-checkpoint"]
+        assert all(c["hasFrame"] for c in checkpoints),checkpoints
+        assert checkpoints[0]["imageHash"] == checkpoints[1]["imageHash"] == restored["imageHash"],checkpoints
+        assert checkpoints[0]["time"] == checkpoints[1]["time"] == restored["sfx"]["time"]
+        assert not restored["sfx"]["playing"] and not restored["dirty"]
+        # Rapid candidate selection, refresh and double click acceptance.
+        opened = ui.click(3,"2:/pssPath:choose") + [{"frame":7,"op":"wait","ms":5000},
+            {"frame":10,"op":"wait","ms":300}, {"frame":14,"op":"wait","ms":2500}]
+        rapid = run("rapid_candidates",opened+ui.click(18,"pss:file:"+CANDIDATE)+ui.click(21,"pss:file:"+CURRENT)+
+            [{"frame":24,"op":"wait","ms":300}, {"frame":28,"op":"wait","ms":2500},
+             {"frame":32,"op":"wait","ms":300}])
+        assert rapid["pssPicker"]["pending"]==CURRENT and rapid["pssPicker"]["hasFrame"] and not rapid["dirty"]
+        refreshed = run("refresh",opened+ui.click(19,"pss:refresh")+[{"frame":23,"op":"wait","ms":3500}])
+        assert refreshed["pssPicker"]["count"]>30000 and refreshed["pssPicker"]["pending"]==CURRENT
+        accepted = run("double_click",opened+ui.click(18,"pss:file:"+CANDIDATE)+ui.click(20,"pss:file:"+CANDIDATE))
+        assert not accepted["pssPicker"]["open"] and accepted["document"][2]["pssPath"]==CANDIDATE.replace("/","\\")
+        escaped = run("escape",opened+[{"frame":20,"op":"key","key":"escape","down":True},
+            {"frame":21,"op":"key","key":"escape","down":False}])
+        assert not escaped["pssPicker"]["open"] and not escaped["dirty"]
+        print("PASS main canvas preserved, rapid candidates, refresh, double-click and Escape")
+        return
 
     opened = ui.click(3, "2:/pssPath:choose") + [
         {"frame":7,"op":"wait","ms":5000}, {"frame":10,"op":"wait","ms":300},
