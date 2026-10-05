@@ -178,13 +178,13 @@ void PssPicker::tick() {
         if(p.service && p.service->state()==pr::SfxPreviewState::failed) {p.error="特效引擎不可用，点击重试";return;}
         p.send("prepare");return;
     }
-    if(p.prepared && p.error.empty() && !p.inFlight) {
+    if(p.prepared && p.error.empty()) {
         if(p.playing) {
             p.time+=delta;
-            if(p.time>=p.duration){p.time=std::fmod(p.time,p.duration);++p.generation;}
+            if(p.time>=p.duration){p.time=std::fmod(p.time,p.duration);p.cancel();}
             p.renderPending=true;
         }
-        if(p.renderPending) {p.renderPending=false;p.send("render");}
+        if(p.renderPending && !p.inFlight) {p.renderPending=false;p.send("render");}
     }
 }
 bool PssPicker::receive(const pr::SfxFrameResult& result,const std::shared_ptr<pr::SfxPreview>& service) {
@@ -218,7 +218,8 @@ nlohmann::json PssPicker::state()const {
     return {{"open",p.open},{"current",p.current},{"pending",p.pending},{"filter",p.filter},{"search",p.search},
         {"ready",p.catalog && p.catalog->ready.load()},{"count",p.catalog && p.catalog->ready?p.catalog->files.size():0},
         {"filtered",p.filtered.size()},{"target",p.target},{"generation",p.generation},{"playing",p.playing},
-        {"prepared",p.prepared},{"hasFrame",p.texture!=0},{"time",p.time},{"scale",p.scale},{"error",p.error},{"status",p.status}};
+        {"prepared",p.prepared},{"hasFrame",p.texture!=0},{"time",p.time},{"scale",p.scale},{"error",p.error},{"status",p.status},
+        {"catalogError",p.catalog && p.catalog->ready?p.catalog->error:""},{"canConfirm",p.open && validFile(p.root,p.pending)}};
 }
 
 void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
@@ -236,7 +237,12 @@ void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
     if(!ImGui::BeginPopupModal(title,&visible,ImGuiWindowFlags_NoSavedSettings)) {if(!visible)p.close();return;}
     ImGui::SetNextItemWidth(std::max(100.f,ImGui::GetContentRegionAvail().x-100*uiScale));
     ImGui::InputTextWithHint("##pss-search","搜索特效名称或相对路径",p.search,sizeof(p.search));record("search");
-    ImGui::SameLine();if(ImGui::Button("刷新")) {p.catalog=catalogFor(p.root,true);p.catalogLocated=true;p.filteredKey.clear();}record("refresh");
+    ImGui::SameLine();if(ImGui::Button("刷新")) {
+        p.catalog=catalogFor(p.root,true);p.catalogLocated=true;p.filteredKey.clear();
+        if(!p.pending.empty() && !validFile(p.root,p.pending)) {
+            p.cancel();p.clearImage();p.playing=p.preparePending=false;p.error="待选文件已失效，请重新选择";
+        }
+    }record("refresh");
     const bool ready=p.catalog->ready.load();
     if(!ready)ImGui::TextDisabled("扫描特效目录中…");
     else {ImGui::TextDisabled("%zu 个特效",p.catalog->files.size());if(!p.catalog->error.empty())ImGui::TextWrapped("%s",p.catalog->error.c_str());}

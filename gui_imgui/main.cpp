@@ -6014,7 +6014,7 @@ void tickSfxPlayback(AppState& startup, bool fixedStep) {
             if (!entry.service->poll(result)) continue;
             auto timing = ordered_json::parse(result.timings.dump());
             timing["operation"] = result.request.operation; timing["elapsedMs"] = result.elapsedMs;
-            timing["workspace"] = result.request.workspace; timing["generation"] = result.request.generation;
+            timing["workspace"] = result.request.workspace; timing["generation"] = result.request.generation; timing["target"] = result.request.target;
             g_session->sfxTimings.push_back(timing);
             if (g_session->sfxTimings.size() > 128) g_session->sfxTimings.erase(g_session->sfxTimings.begin());
             if (result.request.operation == "warmup") {
