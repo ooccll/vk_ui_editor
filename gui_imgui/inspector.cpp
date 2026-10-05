@@ -1195,6 +1195,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             flush(*document_);
             pssDocument_ = document_; pssComponent_ = id; pssNode_ = nodeOfComponent(document_->doc.arr,id);
             pssToken_ = document_->objectToken(id);
+            pssRoot_ = sfx_.clientRoot;
             if (sfx_.pickerOpened) sfx_.pickerOpened();
             auto current = document_->value(id,path);
             pssPicker_.open(sfx_.clientRoot,current.is_string()?current.get<std::string>():"",
@@ -2803,7 +2804,7 @@ void Inspector::drawRemoveComponent(int nodeId) {
     ImGui::EndPopup();
 }
 void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale, ComponentClipboard& clipboard) {
-    if (pssPicker_.isOpen() && (pssDocument_ != &document || pssNode_ != nodeId ||
+    if (pssPicker_.isOpen() && (pssDocument_ != &document || pssNode_ != nodeId || pssRoot_ != sfx_.clientRoot ||
         !document.validObject(pssComponent_) || document.objectToken(pssComponent_) != pssToken_)) pssPicker_.close();
     document_ = &document; prefabPath_ = prefabPath; scale_ = scale; controlRects.clear();
     componentClipboard_ = &clipboard;
@@ -2811,6 +2812,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     if (drawnNode_ != nodeId) { ImGui::SetScrollY(0); drawnNode_ = nodeId; }
     if (!document.validObject(nodeId) || objectType(document.doc.arr[nodeId]) != "cc.Node") {
         drawPasteComponents(nodeId); drawRemoveComponent(nodeId);
+        pssPicker_.draw(scale,controlRects);
         ImGui::TextDisabled("未选择节点"); return;
     }
     const auto project = pr::detectProjectPaths(prefabPath).projectRoot;

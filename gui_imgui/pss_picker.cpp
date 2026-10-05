@@ -246,7 +246,7 @@ void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
         ImGui::TableSetupColumn("特效",ImGuiTableColumnFlags_WidthStretch,.32f);
         ImGui::TableSetupColumn("预览",ImGuiTableColumnFlags_WidthStretch,.46f);
         ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
-        ImGui::BeginChild("##pss-dirs",ImVec2(0,bodyHeight));
+    ImGui::BeginChild("##pss-dirs",ImVec2(0,bodyHeight));
         if(ready) {
             std::function<void(const Directory&)> tree=[&](const Directory& d){
                 ImGuiTreeNodeFlags flags=ImGuiTreeNodeFlags_OpenOnArrow|ImGuiTreeNodeFlags_SpanAvailWidth;
@@ -254,6 +254,7 @@ void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
                 if(p.filter==d.path)flags|=ImGuiTreeNodeFlags_Selected;
                 if(d.path.empty() || p.filter==d.path || p.filter.rfind(d.path+"/",0)==0) ImGui::SetNextItemOpen(true,ImGuiCond_Once);
                 const bool expanded=ImGui::TreeNodeEx((d.name+"###dir-"+d.path).c_str(),flags);record("dir:"+d.path);
+                if(p.scrollSelection && p.filter==d.path)ImGui::SetScrollHereY(.5f);
                 if(ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {p.filter=d.path;p.scrollSelection=false;}
                 if(expanded){for(const auto& child:d.children)tree(child.second);ImGui::TreePop();}
             };tree(p.catalog->tree);
@@ -291,7 +292,7 @@ void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
             }
         }
         ImGui::EndChild();ImGui::TableSetColumnIndex(2);
-        ImGui::BeginChild("##pss-preview",ImVec2(0,bodyHeight));
+        ImGui::BeginChild("##pss-preview",ImVec2(0,bodyHeight),ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::BeginDisabled(!p.prepared || !p.error.empty());
         if(ImGui::Button("播放")){p.cancel();p.time=0;p.playing=p.renderPending=true;}record("play");
         ImGui::SameLine();ImGui::SetNextItemWidth(-1);

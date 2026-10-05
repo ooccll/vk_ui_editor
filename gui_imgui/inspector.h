@@ -98,6 +98,7 @@ private:
     EditDocument* pssDocument_ = nullptr;
     int pssComponent_ = -1, pssNode_ = -1;
     uint64_t pssToken_ = 0;
+    std::string pssRoot_;
     struct Draft {
         std::string buffer;
         ordered_json original;
