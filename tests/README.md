@@ -532,6 +532,20 @@ python tests/gui_recent_modified.py
 失效文件移除、20 条上限和损坏状态兼容。截图和报告位于 `tests/out/gui_recent_modified/`。
 属性模型测试另验证编辑通知，以及加载、保存、放弃不触发通知。
 
+## node_move_test.cpp / gui_node_move.py — 节点排序与跨父级拖拽
+
+```cmd
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/node_move_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/node_move_test.exe
+gui_imgui\build\node_move_test.exe
+python tests/gui_node_move.py
+```
+
+文档层覆盖同级及跨父级前插/后插/追加、完整子树和引用保留、无效目标/循环/根节点拒绝、原位置无变化、
+对象身份、通知与撤销/重做、保存重载和放弃修改。GUI 使用实际按下、移动、松开事件验证菜单和方向键焦点隔离、
+三种落点、跨父级本地属性、取消/切页/源对象失效、500 毫秒展开和边缘滚动、无效草稿、分页选择与独立展开状态，
+并覆盖三档 DPI；逐次确认未保存操作不会修改源文件。截图和报告位于 `tests/out/gui_node_move/`。
+测试报告增加 `nodeTree`（分页为 `node_tree`）及 `node-row:<id>` 整行矩形，`tree-checkpoint` 可记录拖拽中的状态。
+
 ## gui_list_panel.py — 左侧预制列表收起与恢复
 
 ```cmd

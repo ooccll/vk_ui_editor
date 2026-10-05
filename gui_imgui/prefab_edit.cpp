@@ -547,6 +547,56 @@ NodeRemoval EditDocument::removeNode(int nodeId) {
     } catch (const std::exception& e) { result.error = e.what(); }
     return result;
 }
+std::string EditDocument::canMoveNode(int nodeId, int targetId, NodeMovePlacement placement) const {
+    if (!validObject(nodeId) || !isNode(doc.arr[nodeId]) ||
+        !validObject(targetId) || !isNode(doc.arr[targetId])) return "请选择有效节点";
+    const int root = rootId(doc.arr);
+    if (nodeId == root) return "不能移动预制的根节点";
+    if (nodeId == targetId) return "不能移动到节点自身";
+    if (placement != NodeMovePlacement::Before && placement != NodeMovePlacement::After &&
+        placement != NodeMovePlacement::AsChild) return "节点移动方式无效";
+    if (targetId == root && placement != NodeMovePlacement::AsChild) return "不能插入到根节点前后";
+    std::string error;
+    if (!validateNodeGraph(doc.arr, error)) return error;
+    // 只沿父子关系查找：组件或 _prefab 引用不能把孤立节点视作树中的节点。
+    std::vector<int> connected{root};
+    for (size_t index = 0; index < connected.size(); ++index)
+        for (int child : childIds(doc.arr, connected[index])) connected.push_back(child);
+    if (std::find(connected.begin(), connected.end(), nodeId) == connected.end() ||
+        std::find(connected.begin(), connected.end(), targetId) == connected.end()) return "节点不属于当前预制树";
+    const int parent = placement == NodeMovePlacement::AsChild ? targetId : parentNodeId(doc.arr, targetId);
+    for (int id = parent; id >= 0 && id != root; id = parentNodeId(doc.arr, id))
+        if (id == nodeId) return "不能将节点移入自身或自身的后代";
+    return {};
+}
+NodeMoveResult EditDocument::moveNode(int nodeId, int targetId, NodeMovePlacement placement) {
+    NodeMoveResult result;
+    result.error = canMoveNode(nodeId, targetId, placement);
+    if (!result.error.empty()) return result;
+    try {
+        auto next = doc.arr;
+        const int oldParent = parentNodeId(next, nodeId);
+        const int newParent = placement == NodeMovePlacement::AsChild ? targetId : parentNodeId(next, targetId);
+        auto& oldChildren = next[oldParent]["_children"];
+        auto source = std::find_if(oldChildren.begin(), oldChildren.end(), [&](const ordered_json& ref) { return refId(ref) == nodeId; });
+        auto reference = *source;
+        oldChildren.erase(source);
+        if (!next[newParent].contains("_children")) next[newParent]["_children"] = ordered_json::array();
+        auto& newChildren = next[newParent]["_children"];
+        auto position = newChildren.end();
+        if (placement != NodeMovePlacement::AsChild) {
+            position = std::find_if(newChildren.begin(), newChildren.end(), [&](const ordered_json& ref) { return refId(ref) == targetId; });
+            if (placement == NodeMovePlacement::After) ++position;
+        }
+        newChildren.insert(position, std::move(reference));
+        if (oldParent != newParent) next[nodeId]["_parent"] = mkRef(newParent);
+        if (!validateNodeGraph(next, result.error) || next == doc.arr) return result;
+        HistoryTransaction transaction(*this);
+        doc.arr = std::move(next); dirtyAll = true; updateDirty();
+        result.changed = true;
+    } catch (const std::exception& e) { result.error = e.what(); }
+    return result;
+}
 ComponentPasteResult EditDocument::inspectPasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries) const {
     ordered_json next;
     return prepareComponentPaste(*this, nodeId, entries, next);

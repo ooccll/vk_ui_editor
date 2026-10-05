@@ -47,6 +47,11 @@ struct NodeRemoval {
     int parent = -1;
     std::set<int> nodes, removedObjects;
 };
+enum class NodeMovePlacement { Before, After, AsChild };
+struct NodeMoveResult {
+    std::string error;
+    bool changed = false;
+};
 
 struct ComponentSnapshot {
     uint64_t entryId = 0;
@@ -132,6 +137,8 @@ public:
     NodePasteResult pasteNodes(int parentId, const std::vector<NodeSnapshot>& snapshots);
     std::string canRemoveNode(int nodeId) const;
     NodeRemoval removeNode(int nodeId);
+    std::string canMoveNode(int nodeId, int targetId, NodeMovePlacement placement) const;
+    NodeMoveResult moveNode(int nodeId, int targetId, NodeMovePlacement placement);
     std::string copyComponent(int nodeId, int componentId, ComponentSnapshot& snapshot) const;
     ComponentPasteResult inspectPasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries) const;
     ComponentPasteResult pasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries);

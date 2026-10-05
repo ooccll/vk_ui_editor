@@ -192,6 +192,20 @@ struct NodeScreenRect {
     bool operator!=(const NodeScreenRect& o) const { return !(*this == o); }
 };
 
+struct NodeDragPayload {
+    uint64_t workspace = 0;
+    const inspector::EditDocument* document = nullptr;
+    uint64_t token = 0;
+    int node = -1;
+};
+struct NodeMoveRequest {
+    NodeDragPayload source;
+    int target = -1;
+    uint64_t targetToken = 0;
+    inspector::NodeMovePlacement placement = inspector::NodeMovePlacement::AsChild;
+};
+constexpr const char* kNodeDragType = "PREFAB_TREE_NODE";
+
 struct AppState {
     uint64_t workspaceId = 1;
     uint64_t directoryGeneration = 0;
@@ -262,6 +276,15 @@ struct AppState {
     bool unsavedPopup = false;
     bool saveRequested = false;
     int historyRequested = 0;  // -1 撤销，+1 重做；在当前帧属性提交后执行。
+    NodeMoveRequest nodeMoveRequest;
+    std::weak_ptr<inspector::EditDocument> treeStateDocument;
+    std::map<uint64_t, bool> treeNodeOpen;
+    bool treeFocused = false;
+    ImGuiID treeKeyOwner = 0;
+    bool revealTreeSelection = false, scrollTreeSelection = false;
+    uint64_t nodeDragHoverToken = 0;
+    double nodeDragHoverStarted = 0;
+    bool nodeDragHoverSeen = false, nodeDragCancelledUntilRelease = false;
     std::string pendingOpenPath;
     bool restoreTreeScroll = false;
     float treeScrollY = 0;
@@ -1924,7 +1947,7 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     const uint64_t inputRevision = next->revision;
     const float keepZoom = st.zoom;
     const ImVec2 keepPan = st.pan;
-    const auto keepSelection = sameDocument ? st.selPath : std::vector<int>{};
+    const int keepSelectionId = sameDocument ? st.selectedNodeId : -1;
     if (true) {
     pr::ProfScope _p("gui.loadPrefabTree");
     if (!pr::parsePrefabTreeData(document, tree, err)) {
@@ -2069,7 +2092,6 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
                 ? true : pr::truthy(pr::member(sfxJson, "loop"));
         }
     }
-    const std::vector<int> keepSelPath = keepSelection;
     // 本次布局后各节点的屏幕包围盒
     pr::Viewport vp;
     vp.imgW = static_cast<int>(ro.canvasWidth * ro.scale);
@@ -2234,7 +2256,14 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     if (sameDocument && st.nodeSelectionAfterRemoval >= 0) {
         std::vector<int> path{0};
         if (findPathByItemIndex(st.skeleton, path, st.nodeSelectionAfterRemoval)) selectByPath(st, path);
-    } else if (!keepSelPath.empty()) selectByPath(st, keepSelPath, false);
+    } else if (keepSelectionId >= 0) {
+        std::vector<int> path{0};
+        if (findPathByItemIndex(st.skeleton, path, keepSelectionId)) {
+            selectByPath(st, path, st.revealTreeSelection);
+            if (st.revealTreeSelection) st.scrollTreeSelection = true;
+        }
+    }
+    st.revealTreeSelection = false;
     st.nodeSelectionAfterRemoval = -1;
     if (!sameDocument) {
         st.editDocument = next;
@@ -2795,6 +2824,53 @@ void drawNodePastePopup(AppState& st) {
     ImGui::EndPopup();
 }
 
+int nodeSiblingTarget(const AppState& st, int nodeId, int step) {
+    const auto& doc = *st.editDocument;
+    if (!doc.validObject(nodeId) || !isNode(doc.doc.arr[nodeId]) || nodeId == rootId(doc.doc.arr)) return -1;
+    const auto siblings = childIds(doc.doc.arr, parentNodeId(doc.doc.arr, nodeId));
+    const auto found = std::find(siblings.begin(), siblings.end(), nodeId);
+    if (found == siblings.end()) return -1;
+    const int position = int(found - siblings.begin()) + step;
+    return position >= 0 && position < int(siblings.size()) ? siblings[position] : -1;
+}
+void requestNodeMove(AppState& st, int nodeId, int target, inspector::NodeMovePlacement placement) {
+    st.nodeMoveRequest = {{st.workspaceId, st.editDocument.get(), st.editDocument->objectToken(nodeId), nodeId},
+        target, st.editDocument->objectToken(target), placement};
+}
+void requestNodeStep(AppState& st, int nodeId, int step) {
+    const int target = nodeSiblingTarget(st, nodeId, step);
+    if (target >= 0) requestNodeMove(st, nodeId, target,
+        step < 0 ? inspector::NodeMovePlacement::Before : inspector::NodeMovePlacement::After);
+}
+bool validNodeDrag(const AppState& st, const NodeDragPayload& source) {
+    return source.workspace == st.workspaceId && source.document == st.editDocument.get() && source.token &&
+        st.editDocument->objectToken(source.node) == source.token && isNode(st.editDocument->doc.arr[source.node]);
+}
+void performNodeMove(AppState& st) {
+    const auto request = st.nodeMoveRequest; st.nodeMoveRequest = {};
+    if (!validNodeDrag(st, request.source) || !request.targetToken ||
+        st.editDocument->objectToken(request.target) != request.targetToken) return;
+    if (!st.inspectorUi.commitAll(*st.editDocument)) {
+        st.status = "节点移动失败：请先修正无效属性"; logLine(st, st.status); return;
+    }
+    const auto result = st.editDocument->moveNode(request.source.node, request.target, request.placement);
+    if (!result.error.empty()) { st.status = "节点移动失败：" + result.error; logLine(st, st.status); return; }
+    if (!result.changed) return;
+    auto update = [&](AppState& view) {
+        view.selPath.clear(); view.selHit = -1; view.treeHoverPath.clear(); view.hoverCands.clear(); view.hoverIdx = 0;
+        view.ctxPath.clear(); view.ctxRequest.clear(); view.expandTreePath.clear(); view.expandTreePending = false;
+        view.previewInvalidated = true;
+    };
+    if (g_session) {
+        for (const auto& view : g_session->workspaces) if (view->editDocument == st.editDocument) update(*view);
+    } else update(st);
+    st.selectedNodeId = request.source.node; st.revealTreeSelection = true;
+    ImGui::ClearActiveID();
+    broadcastDocumentChanges();
+    st.status = "已移动节点：" + st.editDocument->doc.arr[request.source.node].value("_name", "") + "，保存后写回 prefab";
+    logLine(st, st.status);
+}
+
 // ---- 节点树和画布共用的右键菜单 ----
 void nodeContextMenu(AppState& st) {
     if (!st.ctxRequest.empty()) {
@@ -2825,6 +2901,11 @@ void nodeContextMenu(AppState& st) {
     recordUiControl(st, "node-delete");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !deletionError.empty())
         ImGui::SetTooltip("%s", deletionError.c_str());
+    const int previous = nodeSiblingTarget(st, itemIndex, -1), next = nodeSiblingTarget(st, itemIndex, 1);
+    if (ImGui::MenuItem("上移", "↑", false, previous >= 0)) requestNodeStep(st, itemIndex, -1);
+    recordUiControl(st, "node-move-up");
+    if (ImGui::MenuItem("下移", "↓", false, next >= 0)) requestNodeStep(st, itemIndex, 1);
+    recordUiControl(st, "node-move-down");
     ImGui::Separator();
     if (ImGui::MenuItem("导出png")) exportNodePng(st, st.ctxPath, "raw");
     if (ImGui::MenuItem("导出png（9宫图拉伸后）"))
@@ -3240,6 +3321,76 @@ struct TreeHover {
     ImVec4 bounds{};
 };
 
+void cancelInvalidNodeDrag(AppState& st) {
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) st.nodeDragCancelledUntilRelease = false;
+    const auto* payload = ImGui::GetDragDropPayload();
+    if (!payload || !payload->IsDataType(kNodeDragType)) return;
+    if (payload->DataSize != sizeof(NodeDragPayload) ||
+        !validNodeDrag(st, *static_cast<const NodeDragPayload*>(payload->Data)) || st.nodePanelCollapsed || st.showInspector ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        if (ImGui::GetActiveID() == payload->SourceId) ImGui::ClearActiveID();
+        ImGui::ClearDragDrop();
+        st.nodeDragCancelledUntilRelease = true; st.nodeDragHoverToken = 0;
+    }
+}
+
+void drawNodeDragDrop(AppState& st, int idx, const std::string& name, const ImVec2& start, const ImVec2& end, ImGuiID id) {
+    using Placement = inspector::NodeMovePlacement;
+    const uint64_t token = st.editDocument->objectToken(idx);
+    const bool realNode = token && isNode(st.editDocument->doc.arr[idx]);
+    if (realNode && idx != rootId(st.editDocument->doc.arr) && !st.nodeDragCancelledUntilRelease &&
+        ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip |
+            ImGuiDragDropFlags_SourceNoHoldToOpenOthers | ImGuiDragDropFlags_PayloadAutoExpire)) {
+        const NodeDragPayload source{st.workspaceId, st.editDocument.get(), token, idx};
+        ImGui::SetDragDropPayload(kNodeDragType, &source, sizeof(source), ImGuiCond_Once);
+        // ImGui 的默认拖拽提示不限制在视口内，右侧节点树需主动把提示放到可见区域。
+        const char* tip = "上沿 / 下沿：调整顺序\n中间：作为子节点";
+        const float wrap = 220 * g_uiScale;
+        const auto nameSize = ImGui::CalcTextSize(name.c_str(), nullptr, false, wrap);
+        const auto tipSize = ImGui::CalcTextSize(tip, nullptr, false, wrap);
+        const auto& style = ImGui::GetStyle();
+        const ImVec2 size(std::max(nameSize.x, tipSize.x) + 2 * style.WindowPadding.x,
+            nameSize.y + tipSize.y + style.ItemSpacing.y + 2 * style.WindowPadding.y);
+        const auto* viewport = ImGui::GetWindowViewport();
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        const ImVec2 limit(viewport->WorkPos.x + viewport->WorkSize.x, viewport->WorkPos.y + viewport->WorkSize.y);
+        ImVec2 position(mouse.x + 16 * g_uiScale, mouse.y + 8 * g_uiScale);
+        if (position.x + size.x > limit.x) position.x = mouse.x - size.x - 16 * g_uiScale;
+        position.x = std::max(viewport->WorkPos.x, position.x);
+        position.y = std::max(viewport->WorkPos.y, std::min(position.y, limit.y - size.y));
+        ImGui::SetNextWindowPos(position);
+        if (ImGui::BeginTooltip()) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap);
+            ImGui::TextUnformatted(name.c_str()); ImGui::TextUnformatted(tip);
+            ImGui::PopTextWrapPos(); ImGui::EndTooltip();
+        }
+        ImGui::EndDragDropSource();
+    }
+    const auto* payload = ImGui::GetDragDropPayload();
+    if (!realNode || !payload || !payload->IsDataType(kNodeDragType) || payload->DataSize != sizeof(NodeDragPayload) ||
+        !ImGui::BeginDragDropTargetCustom(ImRect(start, end), id)) return;
+    const auto source = *static_cast<const NodeDragPayload*>(payload->Data);
+    const float relativeY = (ImGui::GetIO().MousePos.y - start.y) / std::max(1.0f, end.y - start.y);
+    const auto placement = relativeY < 0.25f ? Placement::Before : relativeY > 0.75f ? Placement::After : Placement::AsChild;
+    if (validNodeDrag(st, source) && st.editDocument->canMoveNode(source.node, idx, placement).empty()) {
+        const auto* accepted = ImGui::AcceptDragDropPayload(kNodeDragType,
+            ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
+        const auto color = ImGui::GetColorU32(ImGuiCol_DragDropTarget);
+        if (placement == Placement::AsChild) {
+            ImGui::GetWindowDrawList()->AddRect(start, end, color, 0, 0, 2 * g_uiScale);
+            st.nodeDragHoverSeen = true;
+            if (st.nodeDragHoverToken != token) {
+                st.nodeDragHoverToken = token; st.nodeDragHoverStarted = ImGui::GetTime();
+            } else if (ImGui::GetTime() - st.nodeDragHoverStarted >= 0.5) st.treeNodeOpen[token] = true;
+        } else {
+            const float y = placement == Placement::Before ? start.y : end.y;
+            ImGui::GetWindowDrawList()->AddLine(ImVec2(start.x, y), ImVec2(end.x, y), color, 2 * g_uiScale);
+        }
+        if (accepted && accepted->IsDelivery()) st.nodeMoveRequest = {source, idx, token, placement};
+    } else ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
+    ImGui::EndDragDropTarget();
+}
+
 void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, bool parentVisible,
               std::vector<int>& toggleRequest, TreeHover& treeHover) {
     const std::string name = pr::strOr(pr::member(entry, "name"), "(unnamed)");
@@ -3250,12 +3401,8 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     const bool selfVisible = nodeVisibleWith(st.hiddenNodes, st.forcedVisibleNodes, idx, active);
     const bool visible = parentVisible && selfVisible;
 
-    // 稳定 ID 用路径：骨架每帧重建，用对象地址会导致展开状态丢失
-    std::string key;
-    for (size_t i = 0; i < path.size(); i++) {
-        if (i > 0) key += "/";
-        key += std::to_string(path[i]);
-    }
+    // 行 ID 不再跟随兄弟位置；展开状态另按对象身份保存，跨父级时也能恢复。
+    const uint64_t token = st.editDocument->objectToken(idx);
 
     const bool forceOpen = st.expandTreePending && !leaf &&
                            path.size() < st.expandTreePath.size() &&
@@ -3265,7 +3412,7 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     const bool isSelectedRow = !st.selPath.empty() && path == st.selPath;
     if (isSelectedRow) flags |= ImGuiTreeNodeFlags_Selected;
 
-    ImGui::PushID(key.c_str());
+    ImGui::PushID(idx);
     if (ImGui::SmallButton(visible ? "●" : "○")) {
         selectByPath(st, path);
         toggleRequest = path;
@@ -3279,7 +3426,9 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     if (!visible) ImGui::PushStyleColor(ImGuiCol_Text, palette::kTextFaint);
     // 必须紧贴 TreeNodeEx 调用：中间的 SmallButton（可见性圆点）会经 ItemAdd() 清掉这个待生效标志
     if (forceOpen) ImGui::SetNextItemOpen(true, ImGuiCond_Always);   // 展开到选中节点
+    else if (st.treeNodeOpen.count(token)) ImGui::SetNextItemOpen(st.treeNodeOpen[token], ImGuiCond_Always);
     const bool open = ImGui::TreeNodeEx("node", flags, "%s", name.c_str());
+    if (!leaf) st.treeNodeOpen[token] = open;
     if (ImGui::IsItemHovered()) {
         const ordered_json& bounds = pr::member(entry, "bounds");
         if (pr::member(bounds, "left").is_number() && pr::member(bounds, "top").is_number() &&
@@ -3293,6 +3442,9 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
         }
     }
     const ImVec2 nodeStart = ImGui::GetItemRectMin();
+    const ImVec2 nodeEnd = ImGui::GetItemRectMax();
+    const ImGuiID nodeId = ImGui::GetItemID();
+    st.testControls["node-row:" + std::to_string(idx)] = ImVec4(nodeStart.x, nodeStart.y, nodeEnd.x, nodeEnd.y);
     const float nameStart = nodeStart.x + ImGui::GetTreeNodeToLabelSpacing();
     st.testControls["node:" + std::to_string(idx)] = ImVec4(nameStart, nodeStart.y,
         nameStart + ImGui::CalcTextSize(name.c_str()).x, ImGui::GetItemRectMax().y);
@@ -3304,6 +3456,7 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     }
     if (!visible) ImGui::PopStyleColor();
     if (isSelectedRow) st.treeSelectedRowSeen = true;   // 测试用：树里确实出现并选中了该行
+    if (isSelectedRow && st.scrollTreeSelection) { ImGui::SetScrollHereY(0.5f); st.scrollTreeSelection = false; }
     if (ImGui::IsItemToggledOpen() && st.expandTreePending &&
         isPrefixPath(path, st.expandTreePath)) {
         // 手动收起优先于待处理的“展开到选择”请求。
@@ -3315,6 +3468,7 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
         selectByPath(st, path);
         st.ctxRequest = path;
     }
+    drawNodeDragDrop(st, idx, name, nodeStart, nodeEnd, nodeId);
     if (open && !leaf) {
         for (int i = 0; i < static_cast<int>(children.size()); i++) {
             path.push_back(i);
@@ -3475,8 +3629,15 @@ void handleShortcuts(AppState& st) {
         pasteLatestNode(st, st.selectedNodeId);
     if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Delete, false) &&
         (st.focusPanel == 2 || st.focusPanel == 3)) deleteSelectedNode(st, st.selectedNodeId);
-    if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)) moveResultSelection(st, -1);
-    else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)) moveResultSelection(st, +1);
+    if (st.treeFocused) {
+        if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !ImGui::GetDragDropPayload()) {
+            if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, ImGuiInputFlags_None, st.treeKeyOwner)) requestNodeStep(st, st.selectedNodeId, -1);
+            else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, ImGuiInputFlags_None, st.treeKeyOwner)) requestNodeStep(st, st.selectedNodeId, 1);
+        }
+    } else {
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)) moveResultSelection(st, -1);
+        else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)) moveResultSelection(st, +1);
+    }
 }
 
 // 开发用：把一次鼠标事件注入 ImGui 输入队列（供 --hover/--click/--rclick 脚本化验证界面交互）
@@ -4562,6 +4723,17 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
             st.restoreTreeScroll = false;
         }
         ImGui::BeginChild("##tree", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+        st.treeFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+        st.treeKeyOwner = ImGui::GetCurrentWindow()->ID;
+        if (st.treeFocused) {
+            st.focusPanel = 3;
+            ImGui::SetKeyOwner(ImGuiKey_UpArrow, st.treeKeyOwner, ImGuiInputFlags_LockThisFrame);
+            ImGui::SetKeyOwner(ImGuiKey_DownArrow, st.treeKeyOwner, ImGuiInputFlags_LockThisFrame);
+        }
+        if (st.treeStateDocument.lock() != st.editDocument) {
+            st.treeStateDocument = st.editDocument; st.treeNodeOpen.clear();
+        }
+        st.nodeDragHoverSeen = false;
         st.treeScrollX = ImGui::GetScrollX(); st.treeScrollY = ImGui::GetScrollY();
         st.treeScrollMaxX = ImGui::GetScrollMaxX();
         if (st.skeleton.is_object()) {
@@ -4576,6 +4748,15 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
             }
         } else ImGui::TextColored(ImColor(palette::kTextFaint), "（渲染后显示）");
         nodeContextMenu(st);
+        if (!st.nodeDragHoverSeen) st.nodeDragHoverToken = 0;
+        const auto* drag = ImGui::GetDragDropPayload();
+        if (drag && drag->IsDataType(kNodeDragType) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+            const auto& bounds = ImGui::GetCurrentWindow()->InnerRect;
+            const float margin = 24 * g_uiScale, mouseY = ImGui::GetIO().MousePos.y;
+            float direction = mouseY < bounds.Min.y + margin ? -1.0f : mouseY > bounds.Max.y - margin ? 1.0f : 0.0f;
+            if (direction) ImGui::SetScrollY(ImGui::GetScrollY() + direction * 300 * g_uiScale * ImGui::GetIO().DeltaTime);
+        }
+        st.treeScrollY = ImGui::GetScrollY();
         ImGui::EndChild();
     }
     st.inspectorUi.flush(*st.editDocument);
@@ -5143,6 +5324,8 @@ void drawUi(AppState& st, bool& wantQuit) {
     float previewZoom = 1.0f;
     std::vector<int> previewSelectionPath;
     processDocumentAction(st, wantQuit);
+    st.treeFocused = false;
+    cancelInvalidNodeDrag(st);
     st.deferOpen = true;
     st.testControls.clear();
     st.treeHoverPath.clear();   // 每帧重建；节点树稍后悬停时再填
@@ -6107,6 +6290,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     drawNodePastePopup(st);
     handleListTyping(st);
     handleShortcuts(st);   // 焦点面板与当前帧编辑已更新，菜单和快捷键共用历史入口。
+    if (st.nodeMoveRequest.source.token) performNodeMove(st);
     if (st.historyRequested) {
         const bool redo = st.historyRequested > 0; st.historyRequested = 0;
         performHistoryAction(st, redo);
@@ -6114,6 +6298,19 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::PopID();
     ImGui::End();
     (void)wantQuit;
+}
+
+ordered_json nodeTreeTestState(const AppState& st) {
+    ordered_json open = ordered_json::object();
+    if (st.treeStateDocument.lock() == st.editDocument) {
+        for (int id = 0; id < int(st.editDocument->doc.arr.size()); ++id) {
+            const auto found = st.treeNodeOpen.find(st.editDocument->objectToken(id));
+            if (found != st.treeNodeOpen.end()) open[std::to_string(id)] = found->second;
+        }
+    }
+    const auto* payload = ImGui::GetDragDropPayload();
+    return {{"open", open}, {"selected", st.selectedNodeId}, {"scroll", {st.treeScrollX, st.treeScrollY}},
+        {"focused", st.treeFocused}, {"dragActive", payload && payload->IsDataType(kNodeDragType)}};
 }
 
 void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
@@ -6168,6 +6365,12 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
     else if (op == "window-size") ImGui::SetWindowSize(action.value("name", "").c_str(),
         ImVec2(action.value("width", 0.0f), action.value("height", 0.0f)));
     else if (op == "wait") Sleep(std::min(action.value("ms", 0u), 5000u));
+    else if (op == "tree-checkpoint") {
+        details["tree"] = nodeTreeTestState(st);
+        details["document"] = st.editDocument->doc.arr;
+        details["dirty"] = st.editDocument->dirty();
+        details["imageHash"] = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.lastImage.pixels.data()), st.lastImage.pixels.size()));
+    }
     else if (op == "preview-checkpoint") {
         details["imageHash"] = pr::sha256Hex(std::string(
             reinterpret_cast<const char*>(st.lastImage.pixels.data()),st.lastImage.pixels.size()));
@@ -6269,6 +6472,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"guideHoverAxis", st.guideHoverAxis}, {"guideHoverIndex", st.guideHoverIndex},
         {"treeRevealPending", st.expandTreePending}, {"treeScrollPending", false}};
     report["inspectorLanguage"] = inspector::inspectorLanguageCode(g_session->inspectorLanguage);
+    report["nodeTree"] = nodeTreeTestState(st);
     report["propertyLabels"] = st.showInspector && !st.nodePanelCollapsed
         ? ordered_json(st.inspectorUi.propertyLabels) : ordered_json::object();
     const auto preview = st.inspectorUi.previewInfo();

@@ -629,6 +629,7 @@ ordered_json workspaceTestReport() {
         entry["dirty"] = st.editDocument->dirty(); entry["drafts"] = st.inspectorUi.hasDrafts();
         entry["canUndo"] = st.editDocument->canUndo(); entry["canRedo"] = st.editDocument->canRedo();
         entry["document"] = st.editDocument->doc.arr; entry["error"] = st.inspectorUi.error;
+        entry["node_tree"] = nodeTreeTestState(st);
         entry["ready"] = st.workspaceReady; entry["results"] = ordered_json::array();
         for (const auto& row : st.results) entry["results"].push_back(row.path);
         entry["log"] = st.log;
