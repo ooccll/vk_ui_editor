@@ -1,5 +1,6 @@
 #pragma once
 #include "prefab_cli.h"
+#include <deque>
 #include <functional>
 #include <memory>
 
@@ -90,7 +91,7 @@ public:
     std::string sourceBytes;
     bool modified = false;
     uint64_t revision = 0;
-    // 仅在有效编辑改变文档后通知；加载、保存和放弃不触发。
+    // 有效编辑、撤销和重做改变文档后通知；加载、保存和放弃不触发。
     std::function<void(const EditDocument&)> onEdited;
     std::set<int> activeChanges;
     std::set<int> removedObjects;
@@ -103,6 +104,20 @@ public:
     std::string save();
     void discard();
     bool dirty() const { return modified; }
+    bool canUndo() const { return historyDepth_ == 0 && !undoHistory_.empty(); }
+    bool canRedo() const { return historyDepth_ == 0 && !redoHistory_.empty(); }
+    bool undo();
+    bool redo();
+    // 嵌套事务只记录最外层的前后状态，让关联字段和批量操作作为一步撤销。
+    class HistoryTransaction {
+    public:
+        explicit HistoryTransaction(EditDocument& document);
+        ~HistoryTransaction() noexcept(false);
+        HistoryTransaction(const HistoryTransaction&) = delete;
+        HistoryTransaction& operator=(const HistoryTransaction&) = delete;
+    private:
+        EditDocument& document_;
+    };
     bool validObject(int id) const;
     ordered_json value(int id, const std::string& pointer) const;
     std::string set(int id, const std::string& pointer, const ordered_json& value);
@@ -129,6 +144,18 @@ public:
     void markDirtyNode(int nodeId) { if (nodeId >= 0) dirtyNodeIds.insert(nodeId); }
     void markDirtyAll() { dirtyAll = true; }
 private:
+    struct HistoryState {
+        ordered_json objects;
+        std::vector<uint64_t> tokens;
+    };
+    static constexpr size_t kHistoryLimit = 100;
+    std::deque<HistoryState> undoHistory_, redoHistory_;
+    HistoryState historyBefore_;
+    size_t historyDepth_ = 0;
+    void beginHistoryTransaction();
+    void endHistoryTransaction();
+    void clearHistory();
+    bool restoreHistory(std::deque<HistoryState>& from, std::deque<HistoryState>& to);
     std::vector<uint64_t> objectTokens_;
     void refreshObjectTokens(bool reset = false);
     void updateDirty();

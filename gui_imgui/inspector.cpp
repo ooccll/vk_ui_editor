@@ -866,6 +866,7 @@ bool Inspector::flush(EditDocument& document) {
     forgetRemovedObjects(document.removedObjects);
     bool ok = true;
     for (const auto& a : actions_) {
+        EditDocument::HistoryTransaction transaction(document);
         std::set<int> removedObjects;
         if (a.resize && a.removeIndex >= 0) {
             const auto array = document.value(a.id, a.path);

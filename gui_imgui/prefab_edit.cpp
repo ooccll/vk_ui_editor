@@ -187,6 +187,7 @@ std::string EditDocument::canAddComponent(int nodeId, const std::string& type) c
     return prepareComponents(*this, nodeId, type, added);
 }
 std::string EditDocument::addComponent(int nodeId, const std::string& type, int* addedId) {
+    HistoryTransaction transaction(*this);
     if (addedId) *addedId = -1;
     std::vector<ordered_json> added;
     const auto error = prepareComponents(*this, nodeId, type, added);
@@ -439,6 +440,7 @@ std::string EditDocument::copyNode(int nodeId, NodeSnapshot& snapshot) const {
     } catch (const std::exception& e) { return e.what(); }
 }
 NodePasteResult EditDocument::pasteNodes(int parentId, const std::vector<NodeSnapshot>& snapshots) {
+    HistoryTransaction transaction(*this);
     NodePasteResult result;
     if (!validObject(parentId) || !isNode(doc.arr[parentId])) { result.error = "请选择有效的粘贴父节点"; return result; }
     if (snapshots.empty()) { result.error = "没有选中要粘贴的节点"; return result; }
@@ -505,6 +507,7 @@ std::string EditDocument::canRemoveNode(int nodeId) const {
     return {};
 }
 NodeRemoval EditDocument::removeNode(int nodeId) {
+    HistoryTransaction transaction(*this);
     NodeRemoval result;
     result.error = canRemoveNode(nodeId);
     if (!result.error.empty()) return result;
@@ -549,6 +552,7 @@ ComponentPasteResult EditDocument::inspectPasteComponents(int nodeId, const std:
     return prepareComponentPaste(*this, nodeId, entries, next);
 }
 ComponentPasteResult EditDocument::pasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries) {
+    HistoryTransaction transaction(*this);
     ordered_json next;
     auto result = prepareComponentPaste(*this, nodeId, entries, next);
     if (!result.error.empty()) return result;
@@ -587,6 +591,7 @@ ComponentRemoval EditDocument::inspectRemoveComponent(int nodeId, int componentI
     return result;
 }
 ComponentRemoval EditDocument::removeComponent(int nodeId, int componentId) {
+    HistoryTransaction transaction(*this);
     auto result = inspectRemoveComponent(nodeId, componentId);
     if (!result.error.empty()) return result;
     auto next = doc.arr;
@@ -720,6 +725,54 @@ Property propertyFor(const ordered_json& o, const std::string& key) {
     applyExtraTooltip(objectType(o), p);
     return p;
 }
+EditDocument::HistoryTransaction::HistoryTransaction(EditDocument& document) : document_(document) {
+    document_.beginHistoryTransaction();
+}
+EditDocument::HistoryTransaction::~HistoryTransaction() noexcept(false) { document_.endHistoryTransaction(); }
+void EditDocument::beginHistoryTransaction() {
+    if (historyDepth_ == 0) {
+        refreshObjectTokens();
+        historyBefore_ = {doc.arr, objectTokens_};
+    }
+    ++historyDepth_;
+}
+void EditDocument::endHistoryTransaction() {
+    if (--historyDepth_ != 0) return;
+    const bool changed = historyBefore_.objects != doc.arr;
+    if (changed) {
+        undoHistory_.push_back(std::move(historyBefore_));
+        if (undoHistory_.size() > kHistoryLimit) undoHistory_.pop_front();
+        redoHistory_.clear();
+    }
+    historyBefore_ = {};
+    if (changed && onEdited) onEdited(*this);
+}
+void EditDocument::clearHistory() {
+    undoHistory_.clear(); redoHistory_.clear(); historyBefore_ = {};
+}
+bool EditDocument::restoreHistory(std::deque<HistoryState>& from, std::deque<HistoryState>& to) {
+    if (historyDepth_ || from.empty()) return false;
+    auto target = std::move(from.back()); from.pop_back();
+    to.push_back({std::move(doc.arr), std::move(objectTokens_)});
+    const auto& previous = to.back().objects;
+    doc.arr = std::move(target.objects); objectTokens_ = std::move(target.tokens);
+    for (int id = 0; id < int(previous.size()); ++id) {
+        if (previous[id].is_object() && !validObject(id)) removedObjects.insert(id);
+        if (isNode(previous[id]) && validObject(id) && isNode(doc.arr[id]) &&
+            previous[id].value("_active", ordered_json()) != doc.arr[id].value("_active", ordered_json())) activeChanges.insert(id);
+    }
+    // 刚被恢复的对象不应继续携带上一编辑留下的删除通知。
+    for (auto it = removedObjects.begin(); it != removedObjects.end();) {
+        if (validObject(*it)) it = removedObjects.erase(it); else ++it;
+    }
+    // 保存基准与历史状态的对象数量可能不同，不走 updateDirty，避免裁剪历史中的尾部对象。
+    modified = doc.arr != saved;
+    dirtyNodeIds.clear(); dirtyAll = true; ++revision;
+    if (onEdited) onEdited(*this);
+    return true;
+}
+bool EditDocument::undo() { return restoreHistory(undoHistory_, redoHistory_); }
+bool EditDocument::redo() { return restoreHistory(redoHistory_, undoHistory_); }
 void EditDocument::updateDirty() {
     // New tables may reference new variables after unlinking; trace from existing records.
     if (doc.arr.size() > saved.size()) {
@@ -741,7 +794,6 @@ void EditDocument::updateDirty() {
     modified = doc.arr != saved;
     refreshObjectTokens();
     ++revision;
-    if (onEdited) onEdited(*this);
 }
 void EditDocument::markDirtyId(int id) {
     if (dirtyAll) return;
@@ -764,6 +816,7 @@ std::string EditDocument::load(const fs::path& p) {
     if (!error.empty()) return error;
     doc = std::move(next); saved = doc.arr; sourceBytes = std::move(bytes); modified = false;
     activeChanges.clear(); removedObjects.clear(); refreshObjectTokens(true); ++revision;
+    clearHistory();
     dirtyAll = true;
     return "";
 }
@@ -779,6 +832,7 @@ std::string EditDocument::save() {
 }
 void EditDocument::discard() {
     doc.arr = saved; modified = false; activeChanges.clear(); removedObjects.clear(); refreshObjectTokens(true); ++revision;
+    clearHistory();
     dirtyAll = true;
 }
 ordered_json EditDocument::value(int id, const std::string& pointer) const {
@@ -786,6 +840,7 @@ ordered_json EditDocument::value(int id, const std::string& pointer) const {
     try { return doc.arr[id].at(ordered_json::json_pointer(pointer)); } catch (...) { return nullptr; }
 }
 std::string EditDocument::setProperty(int id, const Property& p, const ordered_json& v) {
+    HistoryTransaction transaction(*this);
     if (!validObject(id)) return "属性对象不存在";
     if (p.readOnly) return "该属性只读";
     const auto before = propertyValue(doc.arr[id], p);
@@ -901,6 +956,7 @@ std::string EditDocument::set(int id, const std::string& pointer, const ordered_
     } catch (const std::exception&) { return "属性路径无效"; }
 }
 std::string EditDocument::setWidgetOffset(int id, const std::string& name, const std::string& text) {
+    HistoryTransaction transaction(*this);
     static const std::map<std::string, std::string> units = {{"top", "isAbsoluteTop"}, {"bottom", "isAbsoluteBottom"},
         {"left", "isAbsoluteLeft"}, {"right", "isAbsoluteRight"},
         {"horizontalCenter", "isAbsoluteHorizontalCenter"}, {"verticalCenter", "isAbsoluteVerticalCenter"}};
@@ -952,6 +1008,7 @@ std::string EditDocument::setWidgetOffset(int id, const std::string& name, const
     return "";
 }
 std::string EditDocument::resizeArray(int id, const std::string& pointer, int removeIndex, const std::string& type) {
+    HistoryTransaction transaction(*this);
     auto a = value(id, pointer);
     if (!a.is_array()) a = ordered_json::array();
     if (removeIndex >= 0) {

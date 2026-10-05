@@ -261,6 +261,7 @@ struct AppState {
     bool actionApproved = false;
     bool unsavedPopup = false;
     bool saveRequested = false;
+    int historyRequested = 0;  // -1 撤销，+1 重做；在当前帧属性提交后执行。
     std::string pendingOpenPath;
     bool restoreTreeScroll = false;
     float treeScrollY = 0;
@@ -3386,6 +3387,48 @@ void moveResultSelection(AppState& st, int step) {
     st.scrollResults = true;
 }
 
+bool performHistoryAction(AppState& st, bool redo) {
+    if (st.currentAbs.empty()) return false;
+    if (!st.inspectorUi.commitAll(*st.editDocument)) {
+        st.status = std::string(redo ? "重做" : "撤销") + "失败：" + st.inspectorUi.error;
+        logLine(st, st.status); return false;
+    }
+    auto& document = *st.editDocument;
+    std::vector<std::pair<AppState*, std::vector<std::pair<int, uint64_t>>>> selections;
+    auto remember = [&](AppState& view) {
+        std::vector<std::pair<int, uint64_t>> chain;
+        for (int id = view.selectedNodeId, count = 0; document.validObject(id) && count++ < int(document.doc.arr.size());
+             id = parentNodeId(document.doc.arr, id)) chain.push_back({id, document.objectToken(id)});
+        selections.push_back({&view, std::move(chain)});
+    };
+    if (g_session) {
+        for (const auto& view : g_session->workspaces) if (view->editDocument == st.editDocument) remember(*view);
+    } else remember(st);
+    if (!(redo ? document.redo() : document.undo())) return false;
+    st.inspectorUi.reset();
+    ImGui::ClearActiveID();
+    for (const auto& selection : selections) {
+        auto& view = *selection.first;
+        int selected = -1;
+        for (const auto& candidate : selection.second) {
+            if (document.validObject(candidate.first) && isNode(document.doc.arr[candidate.first]) &&
+                document.objectToken(candidate.first) == candidate.second) { selected = candidate.first; break; }
+        }
+        if (selected < 0 && !selection.second.empty()) selected = rootId(document.doc.arr);
+        if (selected != view.selectedNodeId) { view.showInspector = false; view.sfxPlaying = false; }
+        view.selectedNodeId = view.nodeSelectionAfterRemoval = selected;
+        view.selHit = -1; view.selPath.clear(); view.treeHoverPath.clear(); view.hoverCands.clear(); view.hoverIdx = 0;
+        for (int id : document.removedObjects) {
+            view.hiddenNodes.erase(id); view.forcedVisibleNodes.erase(id); view.sfxNodeTimes.erase(id);
+        }
+        view.previewInvalidated = true;
+    }
+    broadcastDocumentChanges();
+    st.status = redo ? "已重做" : "已撤销";
+    logLine(st, st.status);
+    return true;
+}
+
 void handleShortcuts(AppState& st) {
     ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) return;
@@ -3419,6 +3462,10 @@ void handleShortcuts(AppState& st) {
     // 不影响普通控件的焦点。检视器里那些只读文本框（引用预览等）同样靠这条让位。
     ImGuiContext& g = *ImGui::GetCurrentContext();
     if (io.WantTextInput || (g.ActiveId != 0 && g.InputTextState.ID == g.ActiveId)) return;
+    if (io.KeyCtrl && !io.KeyAlt && !io.KeyShift) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) st.historyRequested = -1;
+        else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) st.historyRequested = 1;
+    }
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_H, false)) {
         st.guidesVisible = !st.guidesVisible;
         saveGuiState(st);
@@ -3486,6 +3533,8 @@ void injectShotKey(const std::string& spec, bool down = true) {
     ImGuiKey key = ImGuiKey_None;
     if (spec == "ctrl+c") key = ImGuiKey_C;
     else if (spec == "ctrl+v") key = ImGuiKey_V;
+    else if (spec == "ctrl+z") key = ImGuiKey_Z;
+    else if (spec == "ctrl+y") key = ImGuiKey_Y;
     else if (spec == "ctrl+h") key = ImGuiKey_H;
     else if (spec == "ctrl+plus") key = ImGuiKey_Equal;   // 主键盘 `=`/`+` 键（Ctrl+Shift+`=` 也是它）
     else if (spec == "ctrl+minus") key = ImGuiKey_Minus;
@@ -5126,6 +5175,16 @@ void drawUi(AppState& st, bool& wantQuit) {
             drawRecentModifiedMenu(st);
             ImGui::EndMenu();
         }
+        const bool operationMenuOpen = ImGui::BeginMenu("操作");
+        recordUiControl(st, "menu-operation");
+        if (operationMenuOpen) {
+            const bool canUndo = !st.currentAbs.empty() && (st.editDocument->canUndo() || st.inspectorUi.hasDrafts());
+            if (ImGui::MenuItem("撤销", "Ctrl+Z", false, canUndo)) st.historyRequested = -1;
+            recordUiControl(st, "menu-undo");
+            if (ImGui::MenuItem("重做", "Ctrl+Y", false, st.editDocument->canRedo())) st.historyRequested = 1;
+            recordUiControl(st, "menu-redo");
+            ImGui::EndMenu();
+        }
         const bool viewMenuOpen = ImGui::BeginMenu("查看");
         recordUiControl(st, "menu-view");
         if (viewMenuOpen) {
@@ -6047,7 +6106,11 @@ void drawUi(AppState& st, bool& wantQuit) {
     unsavedDocumentPopup(st);
     drawNodePastePopup(st);
     handleListTyping(st);
-    handleShortcuts(st);   // Ctrl+C / 上下键（焦点面板已在上面各子窗口记录）
+    handleShortcuts(st);   // 焦点面板与当前帧编辑已更新，菜单和快捷键共用历史入口。
+    if (st.historyRequested) {
+        const bool redo = st.historyRequested > 0; st.historyRequested = 0;
+        performHistoryAction(st, redo);
+    }
     ImGui::PopID();
     ImGui::End();
     (void)wantQuit;
@@ -6082,6 +6145,7 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         st.searchBuf[0] = '\0'; st.selStructure.clear(); st.selFunction.clear(); refreshList(st);
         if (st.autoIndex) startRebuildIndex(st);
     }
+    else if (op == "undo" || op == "redo") st.historyRequested = op == "undo" ? -1 : 1;
     else if (op == "set") error = st.editDocument->set(action.value("id", -1), action.value("path", ""), action.at("value"));
     else if (op == "add" || op == "remove")
         error = st.editDocument->resizeArray(action.value("id", -1), action.value("path", ""),
@@ -6136,15 +6200,12 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         else if (key == "alt") ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, down);
         else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
         else if (key == "v") ImGui::GetIO().AddKeyEvent(ImGuiKey_V, down);
-        else if (key == "ctrl+c" || key == "ctrl+v") {
-            ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down);
-            ImGui::GetIO().AddKeyEvent(key == "ctrl+c" ? ImGuiKey_C : ImGuiKey_V, down);
-        }
+        else if (key == "ctrl+c" || key == "ctrl+v" || key == "ctrl+z" || key == "ctrl+y") injectShotKey(key, down);
         else {
             static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
                 {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},
                 {"backspace", ImGuiKey_Backspace}, {"tab", ImGuiKey_Tab}, {"t", ImGuiKey_T}, {"w", ImGuiKey_W},
-                {"h", ImGuiKey_H}, {"del", ImGuiKey_Delete}, {"shift", ImGuiMod_Shift}};
+                {"h", ImGuiKey_H}, {"z", ImGuiKey_Z}, {"y", ImGuiKey_Y}, {"del", ImGuiKey_Delete}, {"shift", ImGuiMod_Shift}};
             const auto it = keys.find(key);
             if (it == keys.end()) error = "unknown test key: " + key;
             else ImGui::GetIO().AddKeyEvent(it->second, down);
@@ -6181,6 +6242,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
     add(st.testControls); if (st.showInspector && !st.nodePanelCollapsed) add(st.inspectorUi.controlRects);
     const auto hash = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.lastImage.pixels.data()), st.lastImage.pixels.size()));
     ordered_json report = {{"document", st.editDocument->doc.arr}, {"dirty", st.editDocument->dirty()},
+        {"canUndo", st.editDocument->canUndo()}, {"canRedo", st.editDocument->canRedo()}, {"drafts", st.inspectorUi.hasDrafts()},
         {"inspector", st.showInspector}, {"selected", st.selectedNodeId}, {"current", st.currentAbs},
         {"error", st.inspectorUi.error}, {"events", st.testEvents}, {"controls", controls}, {"running", running},
         {"unsavedPopup", st.unsavedPopup}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},

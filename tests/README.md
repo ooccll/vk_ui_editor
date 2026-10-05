@@ -402,6 +402,19 @@ python tests/gui_node_delete.py
 GUI 测试覆盖右键菜单顺序、Del、根节点禁用、文字输入让位、无效草稿、未保存预览、共享分页选择保留和三档 DPI。
 测试仅操作 `tests/out/node_delete/` 与 `tests/out/gui_node_delete/` 的隔离文件。
 
+撤销、重做专项验证：
+
+```cmd
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/undo_redo_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/undo_redo_test.exe
+gui_imgui\build\undo_redo_test.exe
+python tests/gui_undo_redo.py
+```
+
+模型测试覆盖连续历史、失败及无变化操作、重做分支、100 步上限、别名/变换/Widget 联动、嵌套事务、
+组件与节点增删/批量粘贴、完整对象身份和引用恢复，以及跨保存基准恢复尾部对象、放弃和重载。
+GUI 测试通过实际菜单、Ctrl+Z/Ctrl+Y、文字输入、Sprite 尺寸联动与分页切换，验证输入框优先、无效及冲突草稿保留、
+共享文档历史、不同文档隔离、保存状态、节点选择和三档 DPI。产物位于 `tests/out/undo_redo/` 和 `tests/out/gui_undo_redo/`。
+
 组件复制、粘贴与删除专项验证：
 
 ```cmd
