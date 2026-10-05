@@ -197,7 +197,17 @@ bool PssPicker::receive(const pr::SfxFrameResult& result,const std::shared_ptr<p
     p.duration=std::clamp(result.duration,.1,3600.0);
     if(result.request.operation=="prepare") {
         p.bounds=result.referenceBounds;p.fit();p.prepared=p.playing=p.renderPending=true;p.time=0;
-    } else {p.image=result.image;p.imageChanged=true;}
+    } else {
+        p.image=result.image;
+        // Native pixels use premultiplied RGB (including additive particles). Composite onto
+        // the popup's opaque dark background before ImGui's standard alpha blending.
+        for(size_t i=0;i<p.image.pixels.size();i+=4) {
+            const int alpha=p.image.pixels[i+3];const int background[3]={28,29,34};
+            for(int c=0;c<3;++c)p.image.pixels[i+c]=uint8_t(std::min(255,int(p.image.pixels[i+c])+(background[c]*(255-alpha)+127)/255));
+            p.image.pixels[i+3]=255;
+        }
+        p.imageChanged=true;
+    }
     p.status="就绪";return true;
 }
 bool PssPicker::takeChoice(std::string& path){auto& p=*impl_;if(!p.choiceReady)return false;p.choiceReady=false;path=p.choice;return true;}
@@ -272,7 +282,7 @@ void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
             while(clipper.Step())for(int i=clipper.DisplayStart;i<clipper.DisplayEnd;++i) {
                 const auto& file=p.catalog->files[p.filtered[i]];
                 ImGui::PushID(file.path.c_str());
-                if(ImGui::Selectable(file.name.c_str(),folded(p.pending)==folded(file.path),ImGuiSelectableFlags_AllowDoubleClick)) {
+                if(ImGui::Selectable(file.name.c_str(),folded(p.pending)==folded(file.path),ImGuiSelectableFlags_AllowDoubleClick|ImGuiSelectableFlags_NoAutoClosePopups)) {
                     p.select(file.path);if(ImGui::IsMouseDoubleClicked(0))p.confirm();
                 }
                 record("file:"+file.path);record("row:"+std::to_string(i));
