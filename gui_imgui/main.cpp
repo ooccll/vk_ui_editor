@@ -4148,7 +4148,7 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
     const float toggleX = headerOrigin.x + headerWidth - frame;
     auto buttonWidth = [&](const char* caption) { return ImGui::CalcTextSize(caption).x + style.FramePadding.x * 2; };
     const float saveWidth = buttonWidth("保存"), backWidth = buttonWidth("返回");
-    const float zhWidth = buttonWidth("中文"), enWidth = buttonWidth("英文");
+    const float zhWidth = buttonWidth("中"), enWidth = buttonWidth("英");
     const float languageWidth = st.showInspector ? zhWidth + enWidth + 2 * gap : 0;
     const float actionsWidth = frame + languageWidth + (hasEdits ? saveWidth + gap : 0);
     const bool wrapActions = st.showInspector && headerWidth < backWidth + gap + actionsWidth;
@@ -4195,8 +4195,8 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
                 saveGuiState(st);
             }
         };
-        languageButton("中文", "inspector-language-zh", inspector::InspectorLanguage::Chinese, toggleX - languageWidth);
-        languageButton("英文", "inspector-language-en", inspector::InspectorLanguage::English, toggleX - enWidth - gap);
+        languageButton("中", "inspector-language-zh", inspector::InspectorLanguage::Chinese, toggleX - languageWidth);
+        languageButton("英", "inspector-language-en", inspector::InspectorLanguage::English, toggleX - enWidth - gap);
         st.inspectorUi.setLanguage(g_session->inspectorLanguage);
     }
     ImGui::SetCursorPos(ImVec2(toggleX, headerOrigin.y));

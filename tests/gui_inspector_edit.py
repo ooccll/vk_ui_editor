@@ -528,10 +528,18 @@ def run_panel_tests(args):
             narrow + click(4, toggle) + click(10, toggle), scale=scale)
         assert layout["inspector"] and not layout["nodePanelCollapsed"] and layout["dirty"] and before == after
         c = layout["controls"]
-        assert c["back"][2] <= c["save"][0] and c["save"][2] <= c[toggle][0]
-        assert c[toggle][2] <= c["node-panel"][2]
+        keys = ["back", "save", "inspector-language-zh", "inspector-language-en", toggle]
         if "panel-title" in c:
-            assert c["back"][2] <= c["panel-title"][0] and c["panel-title"][2] <= c["save"][0]
+            keys.append("panel-title")
+        for key in keys:
+            assert c["node-panel"][0] <= c[key][0] < c[key][2] <= c["node-panel"][2]
+        for i, key in enumerate(keys):
+            for other in keys[i + 1:]:
+                a, b = c[key], c[other]
+                assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (key, other)
+        assert c["inspector-language-zh"][2] <= c["inspector-language-en"][0]
+        assert c["inspector-language-en"][2] <= c[toggle][0]
+        assert c["inspector-language-zh"][1] == c["inspector-language-en"][1] == c[toggle][1]
 
     draft = text_edit(2, "2:/_string", "Panel draft", enter=False)
     hidden, before, after = run(args.exe, "panel_draft_hidden", draft + click(9, toggle))
@@ -563,7 +571,8 @@ def run_panel_tests(args):
 
     tree = [{"__type__": "cc.Prefab", "data": ref(1)}, node("Root", children=range(2, 62))]
     tree += [node(f"Child{i:02d}_with_a_long_name_for_horizontal_scrolling", parent=1) for i in range(2, 62)]
-    tree_scroll = click(2, "node-arrow:1") + [{"frame": 5, "op": "tree-scroll", "x": 40, "y": 400}]
+    # Shot mode selects an overlapping child and already opens the root.
+    tree_scroll = [{"frame": 5, "op": "tree-scroll", "x": 40, "y": 400}]
     base, _, _ = run(args.exe, "panel_tree_scroll", tree_scroll, inspect=None, data=tree)
     restored, before, after = run(args.exe, "panel_tree_scroll_restored",
         tree_scroll + click(8, toggle) + click(14, toggle), inspect=None, data=tree)

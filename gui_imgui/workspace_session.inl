@@ -121,6 +121,8 @@ ordered_json sessionStateJson(const AppState& fallback) {
     const AppState& active = activeWorkspace(const_cast<AppState&>(fallback));
     ordered_json result = {{"version", 2}, {"prefab_root", active.prefabRoot}, {"last_prefab", active.currentAbs},
         {"index_path", active.indexPath}, {"active_workspace", active.workspaceId}, {"workspaces", ordered_json::array()}};
+    result["inspector_language"] = inspector::inspectorLanguageCode(g_session
+        ? g_session->inspectorLanguage : inspector::InspectorLanguage::English);
     if (g_session) for (const auto& workspace : g_session->workspaces) result["workspaces"].push_back(workspaceStateJson(*workspace));
     else result["workspaces"].push_back(workspaceStateJson(active));
     return result;

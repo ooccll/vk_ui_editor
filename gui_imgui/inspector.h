@@ -1,5 +1,6 @@
 #pragma once
 #include "prefab_edit.h"
+#include "inspector_labels.h"
 #include "imgui.h"
 #include "raster_image.h"
 #include "font_preview.h"
@@ -66,6 +67,7 @@ public:
         FontPreviewMetadata font;
     };
     ~Inspector();
+    void setLanguage(InspectorLanguage language) { language_ = language; }
     // 由 main 在 draw 之前注入当前 SFX 预览状态
     void setSfxState(const SfxPanelState& s) { sfx_ = s; }
     PssPicker& pssPicker() { return pssPicker_; }
@@ -93,7 +95,9 @@ public:
     ordered_json componentClipboardState() const;
     std::string error;
     std::map<std::string, ImVec4> controlRects;
+    std::map<std::string, std::string> propertyLabels;
 private:
+    InspectorLanguage language_ = InspectorLanguage::English;
     PssPicker pssPicker_;
     EditDocument* pssDocument_ = nullptr;
     int pssComponent_ = -1, pssNode_ = -1;
