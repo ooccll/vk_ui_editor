@@ -586,6 +586,19 @@ python tests/gui_list_view.py
 普通切页保持展开和滚动、重新进入树视图、会话恢复、列表隐藏期间保留定位请求，以及文件不在结果集或恢复失败。
 逐次检查源预制未改变，截图和 JSON 位于 `tests/out/gui_list_view/`。
 
+## 节点创建副本
+
+```cmd
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/node_duplicate_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/node_duplicate_test.exe
+gui_imgui\build\node_duplicate_test.exe
+python tests/gui_node_duplicate.py
+```
+
+模型验证完整子树、组件和 Lua 引用、资源 UUID、新身份、紧接原节点插入、连续创建、未保存编辑、
+失败原子性、单步撤销重做及保存重载。GUI 使用实际菜单与 Ctrl+D 验证菜单顺序、原选择保持、按住不重复、
+剪贴板/复制历史/桥接文件不变、损坏历史不阻止操作、根节点保护、输入框与弹窗让位、无效草稿及共享分页选择。
+测试仅使用 `tests/out/node_duplicate/` 与 `tests/out/gui_node_duplicate/` 的隔离文件，涉及系统剪贴板的 GUI 回归顺序运行。
+
 ## 移动变换工具
 
 ```powershell

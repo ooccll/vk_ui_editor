@@ -138,6 +138,8 @@ public:
     uint64_t objectToken(int id) const;
     std::string copyNode(int nodeId, NodeSnapshot& snapshot) const;
     NodePasteResult pasteNodes(int parentId, const std::vector<NodeSnapshot>& snapshots);
+    std::string canDuplicateNode(int nodeId) const;
+    NodePasteResult duplicateNode(int nodeId);
     std::string canRemoveNode(int nodeId) const;
     NodeRemoval removeNode(int nodeId);
     std::string canMoveNode(int nodeId, int targetId, NodeMovePlacement placement) const;
@@ -154,6 +156,7 @@ public:
     void markDirtyNode(int nodeId) { if (nodeId >= 0) dirtyNodeIds.insert(nodeId); }
     void markDirtyAll() { dirtyAll = true; }
 private:
+    NodePasteResult pasteNodeSnapshotsAt(int parentId, const std::vector<NodeSnapshot>& snapshots, int afterNodeId);
     struct HistoryState {
         ordered_json objects;
         std::vector<uint64_t> tokens;

@@ -2744,6 +2744,27 @@ bool pasteNodeSnapshots(AppState& st, int parent, const std::vector<inspector::N
     return true;
 }
 
+void duplicateSelectedNode(AppState& st, int nodeId) {
+    auto error = st.editDocument->canDuplicateNode(nodeId);
+    if (error.empty() && !st.inspectorUi.commitAll(*st.editDocument)) error = "请先修正无效属性，再创建副本";
+    if (!error.empty()) { st.status = "创建副本失败：" + error; logLine(st, st.status); return; }
+    const std::string name = st.editDocument->doc.arr[nodeId].value("_name", "");
+    const auto result = st.editDocument->duplicateNode(nodeId);
+    if (!result.error.empty()) { st.status = "创建副本失败：" + result.error; logLine(st, st.status); return; }
+    // Sibling insertion changes paths; each shared view keeps its selected object ID.
+    auto update = [&](AppState& view) {
+        view.selPath.clear(); view.selHit = -1; view.treeHoverPath.clear(); view.hoverCands.clear(); view.hoverIdx = 0;
+        view.ctxPath.clear(); view.ctxRequest.clear(); view.expandTreePath.clear(); view.expandTreePending = false;
+        view.previewInvalidated = true;
+    };
+    if (g_session) {
+        for (const auto& view : g_session->workspaces) if (view->editDocument == st.editDocument) update(*view);
+    } else update(st);
+    broadcastDocumentChanges();
+    st.status = "已创建节点副本：" + name + "，保存后写回 prefab";
+    logLine(st, st.status);
+}
+
 void deleteSelectedNode(AppState& st, int nodeId) {
     auto error = st.editDocument->canRemoveNode(nodeId);
     if (error.empty() && !st.inspectorUi.commitAll(*st.editDocument)) error = "请先修正无效属性，再删除节点";
@@ -2934,6 +2955,11 @@ void nodeContextMenu(AppState& st) {
     if (ImGui::MenuItem("复制", "Ctrl+C", false, valid)) copyNodeToCocos(st, st.ctxPath);
     recordUiControl(st, "node-copy");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("复制节点，可粘贴到UI编辑器和本工具，同时复制名称");
+    const auto duplicationError = st.editDocument->canDuplicateNode(itemIndex);
+    if (ImGui::MenuItem("创建副本", "Ctrl+D", false, duplicationError.empty())) duplicateSelectedNode(st, itemIndex);
+    recordUiControl(st, "node-duplicate");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", duplicationError.empty() ? "在当前节点后创建同层级副本，保留原选中项" : duplicationError.c_str());
     if (ImGui::MenuItem("粘贴", "Ctrl+V", false, valid && st.nodeClipboardError.empty() && g_session->nodeClipboard.latest().has_value()))
         pasteLatestNode(st, itemIndex);
     recordUiControl(st, "node-paste");
@@ -3674,6 +3700,8 @@ void handleShortcuts(AppState& st) {
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copySelected(st);
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false) && (st.focusPanel == 2 || st.focusPanel == 3))
         pasteLatestNode(st, st.selectedNodeId);
+    if (io.KeyCtrl && !io.KeyAlt && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_D, false) &&
+        (st.focusPanel == 2 || st.focusPanel == 3)) duplicateSelectedNode(st, st.selectedNodeId);
     if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Delete, false) &&
         (st.focusPanel == 2 || st.focusPanel == 3)) deleteSelectedNode(st, st.selectedNodeId);
     if (st.treeFocused) {
@@ -3741,6 +3769,7 @@ void injectShotKey(const std::string& spec, bool down = true) {
     ImGuiKey key = ImGuiKey_None;
     if (spec == "ctrl+c") key = ImGuiKey_C;
     else if (spec == "ctrl+v") key = ImGuiKey_V;
+    else if (spec == "ctrl+d") key = ImGuiKey_D;
     else if (spec == "ctrl+z") key = ImGuiKey_Z;
     else if (spec == "ctrl+y") key = ImGuiKey_Y;
     else if (spec == "ctrl+h") key = ImGuiKey_H;
@@ -6475,7 +6504,7 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         else if (key == "alt") ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, down);
         else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
         else if (key == "v") ImGui::GetIO().AddKeyEvent(ImGuiKey_V, down);
-        else if (key == "ctrl+c" || key == "ctrl+v" || key == "ctrl+z" || key == "ctrl+y") injectShotKey(key, down);
+        else if (key == "ctrl+c" || key == "ctrl+v" || key == "ctrl+d" || key == "ctrl+z" || key == "ctrl+y") injectShotKey(key, down);
         else {
             static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
                 {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},

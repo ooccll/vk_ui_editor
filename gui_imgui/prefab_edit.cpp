@@ -440,12 +440,46 @@ std::string EditDocument::copyNode(int nodeId, NodeSnapshot& snapshot) const {
     } catch (const std::exception& e) { return e.what(); }
 }
 NodePasteResult EditDocument::pasteNodes(int parentId, const std::vector<NodeSnapshot>& snapshots) {
+    return pasteNodeSnapshotsAt(parentId, snapshots, -1);
+}
+std::string EditDocument::canDuplicateNode(int nodeId) const {
+    if (!validObject(nodeId) || !isNode(doc.arr[nodeId])) return "请选择有效节点";
+    if (nodeId == rootId(doc.arr)) return "不能为预制的根节点创建同层级副本";
+    try {
+        std::string error;
+        if (!validateNodeGraph(doc.arr, error)) return error;
+        std::vector<int> connected{rootId(doc.arr)};
+        for (size_t index = 0; index < connected.size(); ++index) {
+            if (connected[index] == nodeId) return {};
+            for (int child : childIds(doc.arr, connected[index])) connected.push_back(child);
+        }
+        return "节点不属于当前预制树";
+    } catch (const std::exception& e) { return e.what(); }
+}
+NodePasteResult EditDocument::duplicateNode(int nodeId) {
+    NodePasteResult result;
+    result.error = canDuplicateNode(nodeId);
+    if (!result.error.empty()) return result;
+    NodeSnapshot snapshot;
+    result.error = copyNode(nodeId, snapshot);
+    if (!result.error.empty()) return result;
+    return pasteNodeSnapshotsAt(parentNodeId(doc.arr, nodeId), {snapshot}, nodeId);
+}
+NodePasteResult EditDocument::pasteNodeSnapshotsAt(int parentId, const std::vector<NodeSnapshot>& snapshots, int afterNodeId) {
     HistoryTransaction transaction(*this);
     NodePasteResult result;
     if (!validObject(parentId) || !isNode(doc.arr[parentId])) { result.error = "请选择有效的粘贴父节点"; return result; }
     if (snapshots.empty()) { result.error = "没有选中要粘贴的节点"; return result; }
     try {
         auto next = doc.arr;
+        size_t insertPosition = 0;
+        if (afterNodeId >= 0) {
+            const auto& siblings = next[parentId]["_children"];
+            const auto anchor = std::find_if(siblings.begin(), siblings.end(),
+                [&](const ordered_json& child) { return refId(child) == afterNodeId; });
+            if (!siblings.is_array() || anchor == siblings.end()) { result.error = "副本的插入位置已失效"; return result; }
+            insertPosition = size_t(anchor - siblings.begin()) + 1;
+        }
         for (const auto& snapshot : snapshots) {
             result.error = validateNodeSnapshot(snapshot);
             if (!result.error.empty()) { result.roots.clear(); return result; }
@@ -491,7 +525,9 @@ NodePasteResult EditDocument::pasteNodes(int parentId, const std::vector<NodeSna
                 next.push_back(prefabInfoTemplate(rootId(next), genFileId()));
             }
             if (!next[parentId].contains("_children")) next[parentId]["_children"] = ordered_json::array();
-            next[parentId]["_children"].push_back(mkRef(pastedRoot));
+            auto& children = next[parentId]["_children"];
+            if (afterNodeId < 0) children.push_back(mkRef(pastedRoot));
+            else children.insert(children.begin() + insertPosition++, mkRef(pastedRoot));
             result.roots.push_back(pastedRoot);
         }
         if (!validateNodeGraph(next, result.error)) { result.roots.clear(); return result; }
