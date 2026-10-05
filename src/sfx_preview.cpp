@@ -31,7 +31,7 @@ const char* sfxPreviewStateName(SfxPreviewState s) {
 }
 
 nlohmann::json sfxRequestJson(const SfxFrameRequest& r) {
-    return {{"operation", r.operation}, {"workspace", r.workspace}, {"generation", r.generation}, {"node", r.node}, {"clientRoot", r.clientRoot}, {"pssPath", r.pssPath}, {"backend", r.backend},
+    return {{"target", r.target}, {"operation", r.operation}, {"workspace", r.workspace}, {"generation", r.generation}, {"node", r.node}, {"clientRoot", r.clientRoot}, {"pssPath", r.pssPath}, {"backend", r.backend},
         {"width", r.width}, {"height", r.height}, {"time", r.time},
         {"anchorX", r.anchorX}, {"anchorY", r.anchorY}, {"scaleX", r.scaleX},
         {"scaleY", r.scaleY}, {"rotation", r.rotation}, {"opacity", r.opacity},
@@ -41,6 +41,7 @@ nlohmann::json sfxRequestJson(const SfxFrameRequest& r) {
 
 bool parseSfxRequest(const nlohmann::json& j, SfxFrameRequest& r, std::string& error) {
     try {
+        r.target = j.at("target").get<uint64_t>();
         r.operation = j.at("operation").get<std::string>();
         r.workspace = j.at("workspace").get<uint64_t>(); r.generation = j.at("generation").get<uint64_t>();
         r.node = j.at("node").get<int>();
@@ -352,10 +353,10 @@ void SfxPreview::request(const SfxFrameRequest& request) {
     }
 #ifdef _WIN32
     const bool continuePreparation = impl_->next.operation == "prepare" && validated.operation == "render" &&
-        validated.workspace == impl_->next.workspace && validated.node == impl_->next.node &&
+        validated.target == impl_->next.target && validated.workspace == impl_->next.workspace && validated.node == impl_->next.node &&
         validated.clientRoot == impl_->next.clientRoot && validated.pssPath == impl_->next.pssPath &&
         validated.width == impl_->next.width && validated.height == impl_->next.height;
-    if (!continuePreparation && (validated.operation == "cancel" || validated.workspace != impl_->next.workspace ||
+    if (!continuePreparation && (validated.operation == "cancel" || validated.target != impl_->next.target || validated.workspace != impl_->next.workspace ||
         validated.node != impl_->next.node || validated.generation != impl_->next.generation || validated.pssPath != impl_->next.pssPath)) {
         std::lock_guard<std::mutex> channelLock(impl_->channelMutex);
         if (impl_->cancelTicket) InterlockedIncrement(impl_->cancelTicket);
@@ -375,11 +376,11 @@ void SfxPreview::request(const SfxFrameRequest& request) {
     }
     impl_->wake.notify_one();
 }
-void SfxPreview::cancel(uint64_t workspace, uint64_t generation) {
+void SfxPreview::cancel(uint64_t workspace, uint64_t generation, uint64_t target) {
     SfxFrameRequest r;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        if (!impl_->thread.joinable() || impl_->next.workspace != workspace) return;
+        if (!impl_->thread.joinable() || impl_->next.workspace != workspace || impl_->next.target != target) return;
         r = impl_->next;
     }
     r.operation = "cancel"; r.generation = generation; request(r);

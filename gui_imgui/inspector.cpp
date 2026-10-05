@@ -422,6 +422,7 @@ void Inspector::invalidateAssets() {
     previewImage_ = pr::Image();
 }
 void Inspector::reset() {
+    pssPicker_.close();
     clearPreview();
     requestThumbnails({});
     drafts_.clear(); actions_.clear(); error.clear(); controlRects.clear(); picker_ = Picker{}; drawnNode_ = -1;
@@ -673,6 +674,7 @@ bool Inspector::hasDrafts() const {
     return !actions_.empty();
 }
 void Inspector::forgetRemovedObjects(const std::set<int>& objects) {
+    if(objects.count(pssComponent_) || objects.count(pssNode_))pssPicker_.close();
     if (objects.empty()) return;
     for (auto it = drafts_.begin(); it != drafts_.end();) {
         if (objects.count(it->second.id)) {
@@ -1180,7 +1182,26 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         const auto& o = document_->doc.arr[ref];
         ImGui::TextDisabled("%s", o.value("name", o.value("tableName", objectType(o))).c_str());
     } else if (expandable) ImGui::TextDisabled("%s", type.c_str());
-    else drawScalar(id, path, p, v);
+    else if (objectType(document_->doc.arr[id]) == "cc.SFX" && path == "/pssPath") {
+        const float buttonWidth = ImGui::CalcTextSize("选择").x + 2 * ImGui::GetStyle().FramePadding.x;
+        const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - ImGui::GetStyle().ItemSpacing.x);
+        ImGui::BeginChild("##pss-input", ImVec2(width,ImGui::GetFrameHeight()), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
+        drawScalar(id,path,p,v);
+        ImGui::EndChild(); ImGui::SameLine();
+        if (ImGui::Button("选择")) {
+            auto draft = drafts_.find(fieldId(id,path));
+            if (draft != drafts_.end() && draft->second.touched) commitDraft(draft->second);
+            // Commit pending typed text before capturing the current value.
+            flush(*document_);
+            pssDocument_ = document_; pssComponent_ = id; pssNode_ = nodeOfComponent(document_->doc.arr,id);
+            pssToken_ = document_->objectToken(id);
+            if (sfx_.pickerOpened) sfx_.pickerOpened();
+            auto current = document_->value(id,path);
+            pssPicker_.open(sfx_.clientRoot,current.is_string()?current.get<std::string>():"",
+                sfx_.workspace,pssNode_,sfx_.service);
+        }
+        record(fieldId(id,path)+":choose");
+    } else drawScalar(id, path, p, v);
     ImGui::EndDisabled();
     if (open) {
         ImGui::BeginDisabled(p.readOnly);
@@ -2782,6 +2803,8 @@ void Inspector::drawRemoveComponent(int nodeId) {
     ImGui::EndPopup();
 }
 void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale, ComponentClipboard& clipboard) {
+    if (pssPicker_.isOpen() && (pssDocument_ != &document || pssNode_ != nodeId ||
+        !document.validObject(pssComponent_) || document.objectToken(pssComponent_) != pssToken_)) pssPicker_.close();
     document_ = &document; prefabPath_ = prefabPath; scale_ = scale; controlRects.clear();
     componentClipboard_ = &clipboard;
     forgetRemovedObjects(document.removedObjects);
@@ -2881,6 +2904,15 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     drawRemoveComponent(nodeId);
     drawAddComponent(nodeId);
     referencePicker();
+    pssPicker_.draw(scale_,controlRects);
+    std::string pssChoice;
+    if (pssPicker_.takeChoice(pssChoice) && pssDocument_ == &document && document.objectToken(pssComponent_) == pssToken_) {
+        const auto value = document.value(pssComponent_,"/pssPath");
+        if (value != pssChoice) {
+            queue(pssComponent_,"/pssPath",pssChoice);
+            if(sfx_.pickerApplied)sfx_.pickerApplied();
+        }
+    }
     if (!error.empty()) ImGui::TextWrapped("%s", error.c_str());
     if (!componentMessage_.empty()) ImGui::TextWrapped("%s", componentMessage_.c_str());
     drawCopyTip();

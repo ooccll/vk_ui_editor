@@ -3,6 +3,8 @@
 #include "imgui.h"
 #include "raster_image.h"
 #include "font_preview.h"
+#include "pss_picker.h"
+#include <functional>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -14,6 +16,10 @@ namespace inspector {
 // SFX 预览面板的外部状态（由 main 注入，避免 inspector 依赖 AppState）。
 // 仅当 selectedIsSfx 为真时面板出现播放/时间控件。
 struct SfxPanelState {
+    std::string clientRoot;
+    uint64_t workspace = 0;
+    std::shared_ptr<pr::SfxPreview> service;
+    std::function<void()> pickerOpened, pickerApplied;
     int nodeId = -1;                 // 当前选中节点
     bool selectedIsSfx = false;      // 选中节点是否带启用态 cc.SFX
     bool* playing = nullptr;         // 是否正在播放（点击播放置真；拖滑块置假）
@@ -62,6 +68,7 @@ public:
     ~Inspector();
     // 由 main 在 draw 之前注入当前 SFX 预览状态
     void setSfxState(const SfxPanelState& s) { sfx_ = s; }
+    PssPicker& pssPicker() { return pssPicker_; }
     void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
               ComponentClipboard& clipboard);
     // Call before ImGui::NewFrame(), which processes default window scrolling.
@@ -87,6 +94,10 @@ public:
     std::string error;
     std::map<std::string, ImVec4> controlRects;
 private:
+    PssPicker pssPicker_;
+    EditDocument* pssDocument_ = nullptr;
+    int pssComponent_ = -1, pssNode_ = -1;
+    uint64_t pssToken_ = 0;
     struct Draft {
         std::string buffer;
         ordered_json original;

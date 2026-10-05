@@ -104,7 +104,7 @@ struct NativeSfxRenderer::Impl {
     double time = 0;
     bool failed = false;
     std::set<std::string> prepared;
-    uint64_t workspace = 0, generation = 0;
+    uint64_t workspace = 0, generation = 0, target = 0;
     int node = -1;
     HWND outputHwnd = nullptr;
     std::filesystem::file_time_type dllStamp, adapterStamp;
@@ -201,7 +201,7 @@ struct NativeSfxRenderer::Impl {
         actorBase = nullptr;
         if (screen) { screen->Release(); screen = nullptr; }
         epoch = GetTickCount(); time = 0;
-        workspace = r.workspace; generation = r.generation; node = r.node;
+        workspace = r.workspace; generation = r.generation; node = r.node; target = r.target;
         check(now(engine, epoch), "重置特效时间失败");
         check(elapsed(engine, 0), "重置特效步长失败");
         void* actor = nullptr;
@@ -311,7 +311,7 @@ struct NativeSfxRenderer::Impl {
         prepare(r);
         if (r.operation == "prepare") return;
         if (!screen || pss != r.pssPath || r.time + 1e-6 < time || workspace != r.workspace ||
-            generation != r.generation || node != r.node) reset(r);
+            generation != r.generation || node != r.node || target != r.target) reset(r);
         transform(r);
         while (time + 1e-6 < r.time) step(std::min(1.0 / 60.0, r.time - time));
         step(0);

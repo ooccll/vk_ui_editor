@@ -545,7 +545,7 @@ void startBackgroundSfx(AppState& selected) {
     sessionSfxEngine(resolveSfxRoot(selected));
     // Restored selection is already stable. Queue its assets immediately after first present,
     // even if no subsequent input/redraw occurs (or the window is minimized).
-    if (selected.sfxPreparePending && !selected.sfxRequested && selected.sfxSelectedId >= 0 &&
+    if (!selected.inspectorUi.pssPicker().isOpen() && selected.sfxPreparePending && !selected.sfxRequested && selected.sfxSelectedId >= 0 &&
         selected.sfxCandidate.node == selected.sfxSelectedId && !selected.sfxCandidate.pssPath.empty()) {
         selected.sfxService = sessionSfxEngine(selected.sfxCandidate.clientRoot);
         auto request = selected.sfxCandidate; request.operation = "prepare";
@@ -1709,6 +1709,13 @@ void uploadInspectorPreview(AppState& st, const pr::Image& image) {
 }
 
 void syncInspectorPreview(AppState& st) {
+    pr::Image pssImage;
+    auto& pssPicker = st.inspectorUi.pssPicker();
+    if (pssPicker.takeImage(pssImage)) uploadInspectorPreview(st,pssImage);
+    if (pssPicker.isOpen()) {
+        pssPicker.setTexture(reinterpret_cast<ImTextureID>(st.inspectorPreviewSrv));
+        return;
+    }
     const auto info = st.inspectorUi.previewInfo();
     if (info.serial != st.inspectorPreviewSerial) {
         pr::Image image;
@@ -2095,7 +2102,7 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
             request.generation = st.sfxGeneration;
             st.sfxCandidate = request;
             const std::string key = pr::sfxRequestJson(request).dump();
-            if (st.sfxRequested && st.sfxService && st.sfxBackendError.empty() && key != st.sfxRequestKey) {
+            if (!st.inspectorUi.pssPicker().isOpen() && st.sfxRequested && st.sfxService && st.sfxBackendError.empty() && key != st.sfxRequestKey) {
                 if (restart && st.sfxService->state() == pr::SfxPreviewState::failed) st.sfxService->retry(request);
                 else st.sfxService->request(request);
                 st.sfxPreparePending = false; st.sfxRequestKey = key;
@@ -4180,6 +4187,18 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         }
         // SFX 预览面板状态注入：仅在选中带 cc.SFX 的节点时提供播放/时间控件
         inspector::SfxPanelState sfxState;
+        sfxState.clientRoot = st.sfxRoot.empty() ? resolveSfxRoot(st) : normalizeSfxRoot(st.sfxRoot);
+        sfxState.workspace = st.workspaceId;
+        if(g_session->sfxBackgroundStarted) sfxState.service = sessionSfxEngine(sfxState.clientRoot);
+        sfxState.pickerOpened = [&st] {
+            st.sfxPlaying = false; st.sfxPreparePending = false;
+            if(st.sfxService) st.sfxService->cancel(st.workspaceId,++st.sfxGeneration);
+        };
+        sfxState.pickerApplied = [&st] {
+            invalidateSfxPreview(st);st.sfxPlaying=st.sfxRequested=st.sfxWasRequested=false;
+            st.sfxNodeTimes[st.sfxSelectedId]=0;st.sfxIdentityKey.clear();st.sfxReferenceBounds.clear();
+            st.previewInvalidated=true;
+        };
         sfxState.selectedIsSfx = st.sfxSelectedId >= 0;
         sfxState.nodeId = st.sfxSelectedId;
         sfxState.rootReady = !st.sfxRoot.empty();
@@ -5907,6 +5926,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
     ImVec4 referenceRect;
     report["sfxReferenceRect"] = selectedSfxReferenceRect(st, referenceRect)
         ? ordered_json::array({referenceRect.x, referenceRect.y, referenceRect.z, referenceRect.w}) : ordered_json();
+    report["pssPicker"] = ordered_json::parse(st.inspectorUi.pssPicker().state().dump());
     report["workspaces"] = workspaceTestReport();
     if (g_session) { report["activeWorkspace"] = g_session->activeId; report["events"] = g_session->events; }
     std::string err;
@@ -6002,6 +6022,10 @@ void tickSfxPlayback(AppState& startup, bool fixedStep) {
             }
             for (auto& owner : g_session->workspaces) {
                 auto& target = *owner;
+                if(result.request.target != 0) {
+                    target.inspectorUi.pssPicker().receive(result,entry.service);
+                    continue;
+                }
                 if (result.request.workspace != target.workspaceId || result.request.generation != target.sfxGeneration ||
                     result.request.node != target.sfxSelectedId || target.sfxService != entry.service) continue;
                 if (result.request.operation == "cancel") continue;
@@ -6030,7 +6054,8 @@ void tickSfxPlayback(AppState& startup, bool fixedStep) {
             }
         }
     }
-    const bool playing = st.sfxPlaying && st.sfxSelectedId >= 0 && !st.currentAbs.empty()
+    st.inspectorUi.pssPicker().tick();
+    const bool playing = !st.inspectorUi.pssPicker().isOpen() && st.sfxPlaying && st.sfxSelectedId >= 0 && !st.currentAbs.empty()
         && st.sfxEnabled && !st.sfxRoot.empty();
     const bool awaitingFirstFrame = st.sfxService && st.sfxFrame.empty() && st.sfxBackendError.empty();
     if (playing && !awaitingFirstFrame) {
