@@ -5799,6 +5799,12 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
     else if (op == "window-size") ImGui::SetWindowSize(action.value("name", "").c_str(),
         ImVec2(action.value("width", 0.0f), action.value("height", 0.0f)));
     else if (op == "wait") Sleep(std::min(action.value("ms", 0u), 5000u));
+    else if (op == "preview-checkpoint") {
+        details["imageHash"] = pr::sha256Hex(std::string(
+            reinterpret_cast<const char*>(st.lastImage.pixels.data()),st.lastImage.pixels.size()));
+        details["time"] = st.sfxNodeTimes[st.sfxSelectedId];
+        details["hasFrame"] = !st.sfxFrame.empty();
+    }
     else if (op == "scroll") st.inspectorScrollRequest = action.value("y", 0.0f);
     else if (op == "tree-scroll") {
         st.treeScrollX = action.value("x", 0.0f); st.treeScrollY = action.value("y", 0.0f);

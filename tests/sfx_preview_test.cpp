@@ -121,6 +121,14 @@ int main(int argc, char** argv) {
         check(result.request.operation == "cancel" && result.image.empty(), "cancel rejects in-flight pixels");
         r.generation = 3; r.pssPath = "test"; tagged.request(r); result = wait(tagged);
         check(result.error.empty() && tagged.launches() == 1, "replay retains engine");
+        r.pssPath = "slow"; r.target = 101; tagged.request(r);
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        r.pssPath = "test"; r.target = 102; tagged.request(r);
+        tagged.cancel(r.workspace, 999, 101);
+        result = wait(tagged);
+        check(result.error.empty() && result.request.target == 102, "picker target isolation");
+        r.target = 0; tagged.request(r); result = wait(tagged);
+        check(result.error.empty() && result.request.target == 0 && tagged.launches() == 1, "canvas resumes shared engine");
         r.pssPath = "crash"; tagged.request(r); result = wait(tagged);
         r.pssPath = "test"; tagged.retry(r); result = wait(tagged);
         check(result.error.empty() && tagged.launches() == 2, "explicit asynchronous retry");
