@@ -5082,12 +5082,6 @@ void drawUi(AppState& st, bool& wantQuit) {
             recordUiControl(st, "menu-show-spacing");
             ImGui::Separator();
             recordUiControl(st, "menu-panel-separator");
-            if (ImGui::MenuItem("预制列表", nullptr, !st.listPanelCollapsed))
-                setListPanelVisible(st, st.listPanelCollapsed);
-            recordUiControl(st, "menu-list-panel");
-            if (ImGui::MenuItem("节点树", nullptr, !st.nodePanelCollapsed))
-                setNodePanelVisible(st, st.nodePanelCollapsed);
-            recordUiControl(st, "menu-node-panel");
             if (ImGui::MenuItem("日志", nullptr, st.logVisible)) setLogVisible(st, !st.logVisible);
             recordUiControl(st, "menu-log");
             ImGui::EndMenu();

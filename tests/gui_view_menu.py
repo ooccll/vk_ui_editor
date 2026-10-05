@@ -1,4 +1,4 @@
-"""Exercise view-menu panels, log layout and per-workspace restoration with real ImGui input."""
+"""Exercise view-menu options, panel arrows and per-workspace log restoration with real ImGui input."""
 import argparse
 import copy
 import json
@@ -78,31 +78,26 @@ def main():
         menu = run(exe, f"menu_{scale}", hover_click(4, "menu-view"), scale=scale)
         controls = menu["controls"]
         order = ["menu-show-ruler", "menu-show-guides", "menu-show-spacing", "menu-panel-separator",
-                 "menu-list-panel", "menu-node-panel", "menu-log"]
+                 "menu-log"]
         assert all(name in controls for name in order), controls
+        assert not {"menu-list-panel", "menu-node-panel"}.intersection(controls)
         assert all(controls[a][3] <= controls[b][1] for a, b in zip(order, order[1:])), controls
         assert menu["logVisible"] and not menu["listPanelCollapsed"] and not menu["nodePanelCollapsed"]
 
         for panel in ["list", "node"]:
-            target, toggle = f"menu-{panel}-panel", f"{panel}-panel-toggle"
+            toggle = f"{panel}-panel-toggle"
             field = "listPanelCollapsed" if panel == "list" else "nodePanelCollapsed"
             setup = [{"frame": 1, "op": "list-scroll", "results": 240}]
-            hidden = run(exe, f"{panel}_menu_hidden_{scale}", setup + menu_click(4, target), scale=scale)
-            arrow = run(exe, f"{panel}_arrow_hidden_{scale}", setup + hover_click(4, toggle), scale=scale)
+            hidden = run(exe, f"{panel}_arrow_hidden_{scale}", setup + hover_click(4, toggle), scale=scale)
             assert hidden[field] and hidden["focusPanel"] == 2
             splitter = "list-splitter" if panel == "list" else "node-panel-splitter"
             assert splitter not in hidden["controls"]
-            for value in [field, "selected", "inspector", "listSelection", "listScroll", "treeScroll",
-                          "canvasSize", "imageHash", "focusPanel", "dirty"]:
-                assert hidden[value] == arrow[value], (panel, value)
-            menu_then_arrow = run(exe, f"{panel}_menu_arrow_{scale}",
-                                  setup + menu_click(4, target) + hover_click(12, toggle), scale=scale)
-            arrow_then_menu = run(exe, f"{panel}_arrow_menu_{scale}",
-                                  setup + hover_click(4, toggle) + menu_click(10, target), scale=scale)
-            for shown in [menu_then_arrow, arrow_then_menu]:
-                assert not shown[field] and shown["canvasSize"] == baseline["canvasSize"]
-                assert shown["selected"] == baseline["selected"] and not shown["dirty"]
-                assert shown["listScroll"] == hidden["listScroll"]
+            assert hidden["selected"] == baseline["selected"] and not hidden["dirty"]
+            shown = run(exe, f"{panel}_arrow_restored_{scale}",
+                        setup + hover_click(4, toggle) + hover_click(12, toggle), scale=scale)
+            assert not shown[field] and shown["canvasSize"] == baseline["canvasSize"]
+            assert shown["selected"] == baseline["selected"] and not shown["dirty"]
+            assert shown["listScroll"] == hidden["listScroll"]
 
         resize = drag(4, 180)
         enlarged = run(exe, f"log_enlarged_{scale}", resize, scale=scale)
@@ -128,14 +123,14 @@ def main():
     assert guides["guidesVisible"] and not spacing["showSpacing"]
 
     draft = text_edit(2, "2:/_string", "Menu draft", enter=False)
-    committed = run(exe, "node_draft_hidden", draft + menu_click(10, "menu-node-panel"))
+    committed = run(exe, "node_draft_hidden", draft + hover_click(10, "node-panel-toggle"))
     assert committed["dirty"] and committed["document"][2]["_string"] == "Menu draft"
     assert committed["nodePanelCollapsed"] and committed["inspector"]
-    restored = run(exe, "node_draft_restored", draft + menu_click(10, "menu-node-panel") +
+    restored = run(exe, "node_draft_restored", draft + hover_click(10, "node-panel-toggle") +
                    hover_click(20, "node-panel-toggle"))
     assert restored["dirty"] and restored["inspector"] and "save" in restored["controls"]
     invalid = run(exe, "invalid_draft_retained", text_edit(2, "1:/_opacity", "999", enter=False) +
-                  menu_click(10, "menu-node-panel") + hover_click(20, "node-panel-toggle"))
+                  hover_click(10, "node-panel-toggle") + hover_click(20, "node-panel-toggle"))
     assert invalid["drafts"] and invalid["error"] and invalid["document"][1]["_opacity"] == 255
 
     hidden_actions = menu_click(4, "menu-log") + [{"frame": 12, "op": "open", "path": str(OTHER)}]
@@ -145,8 +140,8 @@ def main():
     copied = run(exe, "log_copy_after_restore", hidden_actions + menu_click(18, "menu-log") +
                  hover_click(26, "log-text") + key(30, "ctrl+a") + key(34, "ctrl") + key(34, "c"), frames=40)
     assert copied["clipboard"] == "\n".join(pages(copied)[1]["log"])
-    all_hidden = run(exe, "all_panels_hidden", menu_click(2, "menu-list-panel") +
-                     menu_click(10, "menu-node-panel") + menu_click(18, "menu-log"))
+    all_hidden = run(exe, "all_panels_hidden", hover_click(2, "list-panel-toggle") +
+                     hover_click(10, "node-panel-toggle") + menu_click(18, "menu-log"))
     check_hidden_log(all_hidden)
     assert all_hidden["listPanelCollapsed"] and all_hidden["nodePanelCollapsed"]
     assert {"list-panel-toggle", "node-panel-toggle"}.issubset(all_hidden["controls"])
