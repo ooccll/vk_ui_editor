@@ -111,6 +111,7 @@ ordered_json workspaceStateJson(const AppState& st) {
         {"directory_expansion_initialized", st.directoryExpansionInitialized},
         {"expanded_dirs", st.expandedDirectories},
         {"left_width", st.leftW / g_uiScale}, {"right_width", st.rightW / g_uiScale},
+        {"log_height", st.logHeightBase},
         {"hidden", st.hiddenNodes}, {"forced_visible", st.forcedVisibleNodes},
         {"show_ruler", st.showRuler}, {"guides_visible", st.guidesVisible},
         {"show_spacing", st.showSpacing},
@@ -137,6 +138,8 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
         if (config.contains(key) && !config[key].is_boolean()) invalid();
     for (const auto* key : {"left_width", "right_width", "zoom"})
         if (config.contains(key) && (!config[key].is_number() || !std::isfinite(config[key].get<double>()))) invalid();
+    if (config.contains("log_height") && (!config["log_height"].is_number() ||
+        !std::isfinite(config["log_height"].get<float>()))) invalid();
     if (config.contains("id") && (!config["id"].is_number_integer() || config["id"].get<int64_t>() <= 0)) invalid();
     if (config.contains("selected") && !config["selected"].is_number_integer()) invalid();
     if (config.contains("preview") && !config["preview"].is_object()) invalid();
@@ -185,6 +188,7 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     st.centerContentByBounds = config.value("center_content", true);
     st.leftW = std::clamp(config.value("left_width", 300.0f), 160.0f, 900.0f) * g_uiScale;
     st.rightW = std::clamp(config.value("right_width", 300.0f), 200.0f, 900.0f) * g_uiScale;
+    st.logHeightBase = std::max(0.0f, config.value("log_height", kFooterBaseH));
     st.appliedUiScale = g_uiScale;
     st.nodePanelCollapsed = config.value("node_panel_collapsed", false);
     st.listPanelCollapsed = config.value("list_panel_collapsed", false);
@@ -334,6 +338,7 @@ void closeWorkspace(uint64_t id) {
         blank->disableState = removed->disableState; blank->autoIndex = removed->autoIndex;
         applyPreviewState(*blank, buildPreviewStateJson(*removed));
         blank->leftW = removed->leftW; blank->rightW = removed->rightW;
+        blank->logHeightBase = removed->logHeightBase;
         blank->directoryView = removed->directoryView;
         session.workspaces.push_back(std::move(blank));
     }
@@ -454,6 +459,7 @@ void drawSessionUi(AppState& fallback, bool& running) {
                 workspace->indexExplicit = source->indexExplicit; workspace->statePath = source->statePath;
                 workspace->disableState = source->disableState; workspace->autoIndex = source->autoIndex;
                 workspace->leftW = source->leftW; workspace->rightW = source->rightW;
+                workspace->logHeightBase = source->logHeightBase;
                 workspace->centerContentByBounds = source->centerContentByBounds;
                 workspace->directoryView = source->directoryView;
                 applyPreviewState(*workspace, buildPreviewStateJson(*source));

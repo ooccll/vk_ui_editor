@@ -128,6 +128,7 @@ void cleanupRenderTarget() {
 }
 
 // ---------------- 应用状态 ----------------
+constexpr float kFooterBaseH = 82.0f;      // 默认底部预留（96 DPI）：分隔条 + 约三行日志
 // 结果列表行（目录浏览 / 关键词 / 精灵名 / 相似度 共用同一模型，对应 gui.py 的
 // _search_results；列表列口径：预制 / 描述——「预制」列只显示文件名，完整相对路径在悬停提示里）
 struct ResultRow {
@@ -381,6 +382,8 @@ struct AppState {
 
     float leftW = 300.0f;       // 左侧列表展开时的宽度，收起时保留
     float rightW = 300.0f;      // 右侧面板展开时的宽度，收起时保留
+    float logHeightBase = kFooterBaseH; // 用户指定的底部高度（96 DPI），小窗口临时夹取不覆盖偏好
+    float logLayoutH = 0.0f;    // 本帧实际底部预留高度（测试报告）
     // 预览渲染开关（对应原版 chk_* 与 _current_render_options）
     bool injectLua = false;     // chk_lua（Lua 动态Widget）
     bool noText = false;        // !chk_show_text（显示文字）
@@ -2296,6 +2299,23 @@ void splitterBar(const char* id, float* size, float minSize, float maxSize, floa
     ImGui::SameLine();
 }
 
+bool horizontalSplitterBar(const char* id, float* size, float minSize, float maxSize,
+                           float width, float thickness) {
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton(id, ImVec2(width, thickness));
+    const bool active = ImGui::IsItemActive();
+    const bool hovered = ImGui::IsItemHovered();
+    const float previous = *size;
+    if (active) {
+        *size = std::clamp(*size - ImGui::GetIO().MouseDelta.y, minSize, maxSize);
+    }
+    if (active || hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+    ImGui::GetWindowDrawList()->AddRectFilled(
+        p, ImVec2(p.x + width, p.y + thickness),
+        ImColor(active ? palette::kAccent : hovered ? palette::kAccentHover : palette::kBorder));
+    return *size != previous;
+}
+
 // ---------------- 输出（保存 PNG / 导出节点 / 打开目录）----------------
 std::string outputDir() {
     wchar_t exePath[MAX_PATH];
@@ -3793,9 +3813,6 @@ void openDirPicked(AppState& st) {
 // 这几个值原先是不随界面缩放的裸字面量：预留高度固定、而行高/字高随缩放一起变大，
 // 于是同一块预留区在高缩放档（4K 常见）能装的行数更少——实测日志区 uiScale 1 显示 4 行、
 // 1.5 与 2 只显示 3 行。统一乘 g_uiScale 后，各屏幕与各缩放档下的行数、占比都一致。
-constexpr float kFooterBaseH = 82.0f;      // 底部预留：分隔线 + 日志（约 3 行日志）
-// 日志区高度按 96 DPI 下一行约 25px 的基准行距校准，随 g_uiScale 同步缩放，
-// 在常用缩放档下稳定保留约 3 行日志可见高度。
 constexpr float kDynPanelBaseH = 160.0f;    // 动态 Widget 面板展开时的预留高度
 constexpr float kResultsMinBaseH = 60.0f;   // 结果列表最小高度
 
@@ -4950,8 +4967,25 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
     pollSliceExport(st);
 
-    const float footerH = kFooterBaseH * g_uiScale;
-    const float availH = ImGui::GetContentRegionAvail().y - footerH;
+    const bool sliceExportRunning = sliceExportState().running.load();
+    const float logSplitterH = 6.0f * g_uiScale;
+    const float requestedMinFooterH = logSplitterH + style.ItemSpacing.y * 2.0f +
+        style.WindowPadding.y * 2.0f + ImGui::GetTextLineHeight() +
+        (sliceExportRunning ? ImGui::GetTextLineHeightWithSpacing() : 0.0f);
+    // 上方至少容纳工具条与可滚动内容；动态列表展开时保留它原有的预留空间。
+    const float canvasMinH = ImGui::GetFrameHeight() * 2.0f + style.ItemSpacing.y * 3.0f +
+        style.WindowPadding.y * 2.0f + kResultsMinBaseH * g_uiScale;
+    const float listMinH = style.WindowPadding.y * 2.0f + ImGui::GetFrameHeight() * 2.0f +
+        style.ItemSpacing.y * 4.0f + style.SeparatorSize + kResultsMinBaseH * g_uiScale +
+        (st.dynRows.empty() ? 0.0f : kDynPanelBaseH * g_uiScale);
+    const float mainMinH = leftCollapsed ? canvasMinH : std::max(canvasMinH, listMinH);
+    const float contentH = std::max(2.0f, ImGui::GetContentRegionAvail().y);
+    // 极小窗口时两部分都留正高度，避免 BeginChild 把负尺寸解释为贴边偏移。
+    const float maxFooterH = std::max(1.0f, contentH - std::min(mainMinH, contentH * 0.5f));
+    const float minFooterH = std::min(requestedMinFooterH, maxFooterH);
+    float footerH = std::clamp(st.logHeightBase * g_uiScale, minFooterH, maxFooterH);
+    st.logLayoutH = footerH;
+    const float availH = contentH - footerH;
 
     if (std::getenv("LAYOUT_PROBE") != nullptr) {
         std::fprintf(stderr,
@@ -5690,10 +5724,15 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     // 底部：日志（自身滚动）
     // 复制名称/导出节点PNG 走节点右键菜单，整图/切图导出及打开输出目录走顶部「导出」菜单。
-    // 分隔线画在日志子窗口**外面**：它在父窗口里，不随日志滚动，始终钉在日志区顶端
-    ImGui::Separator();
-    // 全窗口共用切图任务；提示只占用固定底部区域中的一行，不改变上方画布尺寸。
-    if (sliceExportState().running.load()) {
+    // 拖动条留在父窗口，不随日志滚动；向上拖增高底部，下一帧统一更新上方布局。
+    if (horizontalSplitterBar("##splitLog", &footerH, minFooterH, maxFooterH,
+                              ImGui::GetContentRegionAvail().x, logSplitterH)) {
+        st.logHeightBase = footerH / g_uiScale;
+    }
+    recordUiControl(st, "log-splitter");
+    if (ImGui::IsItemDeactivated()) saveGuiState(st);
+    // 全窗口共用切图任务；提示使用底部区域中的一行。
+    if (sliceExportRunning) {
         ImGui::TextColored(ImColor(0xe0, 0xb0, 0x60, 0xff), "导出中…");
         recordUiControl(st, "slice-export-status");
     }
@@ -5746,6 +5785,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::EndPopup();
     }
     ImGui::EndChild();   // ##log
+    recordUiControl(st, "log-panel");
 
     ImGui::EndChild();   // ##leftcol（左列整体块到此结束）
     if (leftCollapsed) ImGui::PopStyleVar();
@@ -5917,6 +5957,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"treeScroll", {st.treeScrollX, st.treeScrollY}}, {"skeleton", st.skeleton},
         {"nodePanelCollapsed", st.nodePanelCollapsed}, {"nodePanelWidth", st.rightW},
         {"listPanelCollapsed", st.listPanelCollapsed}, {"listPanelWidth", st.leftW},
+        {"logPanelHeight", st.logLayoutH},
         {"listView", st.directoryView ? "directory" : "flat"},
         {"expandedDirectories", st.expandedDirectories},
         {"directoryRevealPending", st.directoryRevealFrames > 0},

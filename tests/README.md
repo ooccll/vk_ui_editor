@@ -494,6 +494,19 @@ python tests/gui_list_panel.py
 报告新增 `listPanelCollapsed`、`listPanelWidth`、`listScroll`、`listSelection`、`dynamicSelection` 和滚动请求状态；
 脚本新增 `list-panel`（展开宽度）与 `list-scroll`（结果及动态列表滚动位置）。
 
+## gui_log_resize.py — 日志拖动高度与分页恢复
+
+```cmd
+python tests/gui_log_resize.py
+```
+
+通过实际 ImGui 鼠标输入验证上下拖动、松开停止、最小一行与最大高度限制、左右面板收起及三档 DPI。
+另覆盖调整后复制日志、运行中缩放、分页独立高度、新分页和最后一页继承、拖动结束立即保存、重启恢复、
+旧会话默认值、损坏记录跳过、小窗口夹取不覆盖偏好，以及动态 Widget 列表在日志最大高度下仍可操作。
+仅使用 `tests/out/gui_log_resize/` 内的隔离夹具，检查预制文件未修改；该目录保留截图和 JSON 报告。
+报告增加 `logPanelHeight`（本帧实际底部预留高度）和 `log-splitter` / `log-panel` 控件矩形；
+分页会话增加 `log_height`（96 DPI 基准高度）。涉及系统剪贴板的 GUI 回归应顺序运行。
+
 ## gui_list_view.py — 预制列表平铺/目录视图
 
 ```cmd
