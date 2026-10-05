@@ -111,7 +111,7 @@ ordered_json workspaceStateJson(const AppState& st) {
         {"directory_expansion_initialized", st.directoryExpansionInitialized},
         {"expanded_dirs", st.expandedDirectories},
         {"left_width", st.leftW / g_uiScale}, {"right_width", st.rightW / g_uiScale},
-        {"log_height", st.logHeightBase},
+        {"log_height", st.logHeightBase}, {"log_visible", st.logVisible},
         {"hidden", st.hiddenNodes}, {"forced_visible", st.forcedVisibleNodes},
         {"show_ruler", st.showRuler}, {"guides_visible", st.guidesVisible},
         {"show_spacing", st.showSpacing},
@@ -134,7 +134,7 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     auto invalid = [] { throw std::runtime_error("分页状态格式错误"); };
     for (const auto* key : {"prefab_root", "index_path", "current", "search", "executed_query", "structure", "function", "similar_source", "result_mode", "list_view"})
         if (config.contains(key) && !config[key].is_string()) invalid();
-    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "list_panel_collapsed", "inspector", "directory_expansion_initialized", "show_ruler", "guides_visible", "show_spacing"})
+    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "list_panel_collapsed", "inspector", "directory_expansion_initialized", "show_ruler", "guides_visible", "show_spacing", "log_visible"})
         if (config.contains(key) && !config[key].is_boolean()) invalid();
     for (const auto* key : {"left_width", "right_width", "zoom"})
         if (config.contains(key) && (!config[key].is_number() || !std::isfinite(config[key].get<double>()))) invalid();
@@ -298,6 +298,7 @@ void requestWorkspace(const std::string& kind, uint64_t id, const std::string& p
     if (g_session) g_session->requests.push_back({kind, path, id});
 }
 
+    st.logVisible = config.value("log_visible", true);
 void releaseWorkspaceResources(AppState& st) {
     invalidateSfxPreview(st); st.sfxService.reset();
     st.inspectorUi.invalidateAssets(); st.inspectorUi.reset();

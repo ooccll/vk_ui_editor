@@ -337,7 +337,7 @@ struct AppState {
     // 辅助线属于分页视图状态，新建分页时从空状态开始。
     bool showRuler = true;
     bool guidesVisible = true;
-    // 显示选中节点与悬停节点之间的控件/视觉测距（菜单「查看 → 显示间距」，快捷键 Alt+H；默认关闭，需要时用菜单或 Alt+H 打开）
+    // 显示选中节点与悬停节点之间的控件/视觉测距（菜单「查看 → 间距」，快捷键 Alt+H；默认关闭，需要时用菜单或 Alt+H 打开）
     bool showSpacing = false;
     std::vector<float> horizontalGuides;
     std::vector<float> verticalGuides;
@@ -390,6 +390,7 @@ struct AppState {
 
     float leftW = 300.0f;       // 左侧列表展开时的宽度，收起时保留
     float rightW = 300.0f;      // 右侧面板展开时的宽度，收起时保留
+    bool logVisible = true;
     float logHeightBase = kFooterBaseH; // 用户指定的底部高度（96 DPI），小窗口临时夹取不覆盖偏好
     float logLayoutH = 0.0f;    // 本帧实际底部预留高度（测试报告）
     // 预览渲染开关（对应原版 chk_* 与 _current_render_options）
@@ -4279,6 +4280,43 @@ void unsavedDocumentPopup(AppState& st) {
     ImGui::EndPopup();
 }
 
+void setListPanelVisible(AppState& st, bool visible) {
+    if (visible == !st.listPanelCollapsed) return;
+    st.listPanelCollapsed = !visible;
+    if (visible) {
+        st.restoreResultsScroll = st.restoreDynamicScroll = true;
+    } else {
+        st.focusPanel = 2;
+        st.focusCanvasPending = true;
+    }
+    saveGuiState(st);
+}
+
+void setNodePanelVisible(AppState& st, bool visible) {
+    if (visible == !st.nodePanelCollapsed) return;
+    if (visible) {
+        st.restoreTreeScroll = st.restoreInspectorScroll = true;
+    } else {
+        st.inspectorUi.commitAll(*st.editDocument);
+        st.focusPanel = 2;
+        st.focusCanvasPending = true;
+    }
+    st.nodePanelCollapsed = !visible;
+    saveGuiState(st);
+}
+
+void setLogVisible(AppState& st, bool visible) {
+    if (visible == st.logVisible) return;
+    st.logVisible = visible;
+    if (visible) {
+        st.logScrollToEnd = 2;
+    } else {
+        st.focusPanel = 2;
+        st.focusCanvasPending = true;
+    }
+    saveGuiState(st);
+}
+
 void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
     // 收起态不再单独画窄条：展开按钮移进预览工具条行（钉在窗口最右），左列由此可以一直铺到窗口右缘。
     if (st.nodePanelCollapsed) {
@@ -4444,12 +4482,7 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         st.showInspector = false; st.restoreTreeScroll = true;
     }
     if (st.saveRequested) { st.saveRequested = false; saveEditedPrefab(st); }
-    if (collapse) {
-        st.inspectorUi.commitAll(*st.editDocument);
-        st.nodePanelCollapsed = true;
-        st.focusPanel = 2;
-        st.focusCanvasPending = true;
-    }
+    if (collapse) setNodePanelVisible(st, false);
     ImGui::EndChild();
     recordUiControl(st, "node-panel");
 }
@@ -4997,11 +5030,7 @@ void drawListPanel(AppState& st, float height) {
     if (showRowTip) drawRowTip(ImVec2(listRightX, listMin.y), rowTip);
 
     // 完成本帧列表和分隔条绘制，下帧再切换布局，避免点击穿透。
-    if (collapse) {
-        st.listPanelCollapsed = true;
-        st.focusPanel = 2;
-        st.focusCanvasPending = true;
-    }
+    if (collapse) setListPanelVisible(st, false);
 }
 
 void drawUi(AppState& st, bool& wantQuit) {
@@ -5045,12 +5074,22 @@ void drawUi(AppState& st, bool& wantQuit) {
         const bool viewMenuOpen = ImGui::BeginMenu("查看");
         recordUiControl(st, "menu-view");
         if (viewMenuOpen) {
-            if (ImGui::MenuItem("显示标尺", nullptr, &st.showRuler)) saveGuiState(st);
+            if (ImGui::MenuItem("标尺", nullptr, &st.showRuler)) saveGuiState(st);
             recordUiControl(st, "menu-show-ruler");
-            if (ImGui::MenuItem("显示辅助线", "Ctrl+H", &st.guidesVisible)) saveGuiState(st);
+            if (ImGui::MenuItem("辅助线", "Ctrl+H", &st.guidesVisible)) saveGuiState(st);
             recordUiControl(st, "menu-show-guides");
-            if (ImGui::MenuItem("显示间距", "Alt+H", &st.showSpacing)) saveGuiState(st);
+            if (ImGui::MenuItem("间距", "Alt+H", &st.showSpacing)) saveGuiState(st);
             recordUiControl(st, "menu-show-spacing");
+            ImGui::Separator();
+            recordUiControl(st, "menu-panel-separator");
+            if (ImGui::MenuItem("预制列表", nullptr, !st.listPanelCollapsed))
+                setListPanelVisible(st, st.listPanelCollapsed);
+            recordUiControl(st, "menu-list-panel");
+            if (ImGui::MenuItem("节点树", nullptr, !st.nodePanelCollapsed))
+                setNodePanelVisible(st, st.nodePanelCollapsed);
+            recordUiControl(st, "menu-node-panel");
+            if (ImGui::MenuItem("日志", nullptr, st.logVisible)) setLogVisible(st, !st.logVisible);
+            recordUiControl(st, "menu-log");
             ImGui::EndMenu();
         }
         const bool exportMenuOpen = ImGui::BeginMenu("导出");
@@ -5123,7 +5162,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     // 极小窗口时两部分都留正高度，避免 BeginChild 把负尺寸解释为贴边偏移。
     const float maxFooterH = std::max(1.0f, contentH - std::min(mainMinH, contentH * 0.5f));
     const float minFooterH = std::min(requestedMinFooterH, maxFooterH);
-    float footerH = std::clamp(st.logHeightBase * g_uiScale, minFooterH, maxFooterH);
+    float footerH = st.logVisible ? std::clamp(st.logHeightBase * g_uiScale, minFooterH, maxFooterH) : 0.0f;
     st.logLayoutH = footerH;
     const float availH = contentH - footerH;
 
@@ -5182,8 +5221,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     // 左收起：展开按钮钉在工具条行最左（收起态下也用它代表整个列表面板，供测试读取）
     if (leftExpand) {
         if (ImGui::ArrowButton("##toggle-listpanel", ImGuiDir_Right)) {
-            st.listPanelCollapsed = false;
-            st.restoreResultsScroll = st.restoreDynamicScroll = true;
+            setListPanelVisible(st, true);
         }
         recordUiControl(st, "list-panel-toggle");
         recordUiControl(st, "list-panel");
@@ -5293,9 +5331,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         ImGui::SameLine();
         ImGui::SetCursorPosX(toolbarRight - expandBtnW);
         if (ImGui::ArrowButton("##toggle-nodepanel", ImGuiDir_Left)) {
-            st.nodePanelCollapsed = false;
-            st.restoreTreeScroll = true;
-            st.restoreInspectorScroll = true;
+            setNodePanelVisible(st, true);
         }
         recordUiControl(st, "node-panel-toggle");
         recordUiControl(st, "node-panel");
@@ -5862,70 +5898,72 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::EndChild();   // ##canvascol
     if (flushX) ImGui::PopStyleVar();
 
-    // 底部：日志（自身滚动）
-    // 复制名称/导出节点PNG 走节点右键菜单，整图/切图导出及打开输出目录走顶部「导出」菜单。
-    // 拖动条留在父窗口，不随日志滚动；向上拖增高底部，下一帧统一更新上方布局。
-    if (horizontalSplitterBar("##splitLog", &footerH, minFooterH, maxFooterH,
-                              ImGui::GetContentRegionAvail().x, logSplitterH)) {
-        st.logHeightBase = footerH / g_uiScale;
+    if (st.logVisible) {
+        // 底部：日志（自身滚动）
+        // 复制名称/导出节点PNG 走节点右键菜单，整图/切图导出及打开输出目录走顶部「导出」菜单。
+        // 拖动条留在父窗口，不随日志滚动；向上拖增高底部，下一帧统一更新上方布局。
+        if (horizontalSplitterBar("##splitLog", &footerH, minFooterH, maxFooterH,
+                                  ImGui::GetContentRegionAvail().x, logSplitterH)) {
+            st.logHeightBase = footerH / g_uiScale;
+        }
+        recordUiControl(st, "log-splitter");
+        if (ImGui::IsItemDeactivated()) saveGuiState(st);
+        // 全窗口共用切图任务；提示使用底部区域中的一行。
+        if (sliceExportRunning) {
+            ImGui::TextColored(ImColor(0xe0, 0xb0, 0x60, 0xff), "导出中…");
+            recordUiControl(st, "slice-export-status");
+        }
+        // 日志：整块交给**只读多行输入框**渲染——文字可鼠标拖选/双击选词、Ctrl+A 全选、Ctrl+C 复制
+        // （原来是每行一个 TextWrapped，只能看不能选）。随之而来的两点差异：
+        //   * 滚动归输入框自己的内层子窗口管，所以「滚到最新行」是用 SetNextWindowScroll 设在那一层上
+        //     （目标值允许超出，应用时会被夹到 ScrollMax；< 0 的轴不动），而且要连请求两帧（见下）。
+        //   * 输入框激活时占住键盘，此时全局快捷键（handleShortcuts 的 Ctrl+C / 上下键 / 界面缩放）让位给
+        //     输入框，于是 Ctrl+C 走输入框自己的「复制选中」——正是要的效果；点一下别处即恢复。
+        //     注意让位不能只看 io.WantTextInput：只读输入框不置该标志（ImGui 1.92 的 ime_data 赋值带
+        //     `!is_readonly`），handleShortcuts 因此额外按 InputTextState 判定「InputText 正持有键盘」。
+        //     只读输入框没有右键菜单，下面补了一个「复制全部日志」。
+        ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_None);
+        if (st.logTextDirty) buildLogText(st);
+        // 来了新日志就贴底：平时不动滚动位置，往上翻看历史不会被一直拽回来。
+        // 连请求两帧再停：SetNextWindowScroll 设的是**下一帧** Begin 用的滚动目标，且那一刻可用的
+        // ScrollMax 还是**上一帧**量出来的内容高度——第一帧（或日志控件刚出现那帧）它还是 0，目标会被
+        // 夹成 0；第二帧 ScrollMax 已经含新内容，这才真贴到底。（原来 SetScrollHereY 也是延后一帧，
+        // 但它设在行尾、以行高登记的内容高度为准，所以一帧就够。）目标值用 1e9 而非 FLT_MAX：后者是
+        // 「无目标」的哨兵值，且 ImGui 取滚动值时会把 float 转成 int64，超大值会溢出。
+        if (st.logScrollToEnd > 0) {
+            ImGui::SetNextWindowScroll(ImVec2(-1.0f, 1e9f));
+            st.logScrollToEnd--;
+        }
+        // 内边距清零：文字落在 ##log 的内容原点（与逐行 TextWrapped 时的位置一致）；输入框自己铺的
+        // FrameBg 底色也透明掉，保持各面板「不画外框」的统一外观（内层子窗口的边框取 FrameBorderSize=0）
+        // 尺寸**必须显式给满宽高**：`ImVec2(0, ...)` 不是「铺满」，而是「用 CalcItemWidth()」，而 ImGui 给
+        // **子窗口**的默认项宽是「窗口宽度 × 0.65」（`DC.ItemWidthDefault = ImTrunc(window->Size.x * 0.65f)`），
+        // 于是日志只在日志区里占右边 65% 就折行（本地实测 1956×0.65 = 1271，与出图一致）。
+        const ImVec2 logAvail = ImGui::GetContentRegionAvail();
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::InputTextMultiline("##logtext", st.logText.data(), st.logText.size(),
+                                  ImVec2(logAvail.x, logAvail.y),
+                                  ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap,
+                                  logTextResizeCb, &st.logText);
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+        // 登记日志框矩形：脚本化测试要点进日志框才能复现「选中文字 Ctrl+C」（见 tests/gui_log_copy.py）。
+        recordUiControl(st, "log-text");
+        // 只读输入框自带 Ctrl+A/Ctrl+C，但没有右键菜单：在日志区上右键补一个「复制全部日志」。
+        // 不能用 BeginPopupContextItem：鼠标悬停的是输入框的**内层子窗口**，外层 ##log 里的那个 item
+        // 不算 hovered，菜单永远弹不出来；IsWindowHovered(ChildWindows) 才把内层子窗口算进来。
+        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+            ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+            ImGui::OpenPopup("##logcopy");
+        }
+        if (ImGui::BeginPopup("##logcopy")) {
+            if (ImGui::MenuItem("复制全部日志")) ImGui::SetClipboardText(st.logText.c_str());
+            ImGui::EndPopup();
+        }
+        ImGui::EndChild();   // ##log
+        recordUiControl(st, "log-panel");
     }
-    recordUiControl(st, "log-splitter");
-    if (ImGui::IsItemDeactivated()) saveGuiState(st);
-    // 全窗口共用切图任务；提示使用底部区域中的一行。
-    if (sliceExportRunning) {
-        ImGui::TextColored(ImColor(0xe0, 0xb0, 0x60, 0xff), "导出中…");
-        recordUiControl(st, "slice-export-status");
-    }
-    // 日志：整块交给**只读多行输入框**渲染——文字可鼠标拖选/双击选词、Ctrl+A 全选、Ctrl+C 复制
-    // （原来是每行一个 TextWrapped，只能看不能选）。随之而来的两点差异：
-    //   * 滚动归输入框自己的内层子窗口管，所以「滚到最新行」是用 SetNextWindowScroll 设在那一层上
-    //     （目标值允许超出，应用时会被夹到 ScrollMax；< 0 的轴不动），而且要连请求两帧（见下）。
-    //   * 输入框激活时占住键盘，此时全局快捷键（handleShortcuts 的 Ctrl+C / 上下键 / 界面缩放）让位给
-    //     输入框，于是 Ctrl+C 走输入框自己的「复制选中」——正是要的效果；点一下别处即恢复。
-    //     注意让位不能只看 io.WantTextInput：只读输入框不置该标志（ImGui 1.92 的 ime_data 赋值带
-    //     `!is_readonly`），handleShortcuts 因此额外按 InputTextState 判定「InputText 正持有键盘」。
-    //     只读输入框没有右键菜单，下面补了一个「复制全部日志」。
-    ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_None);
-    if (st.logTextDirty) buildLogText(st);
-    // 来了新日志就贴底：平时不动滚动位置，往上翻看历史不会被一直拽回来。
-    // 连请求两帧再停：SetNextWindowScroll 设的是**下一帧** Begin 用的滚动目标，且那一刻可用的
-    // ScrollMax 还是**上一帧**量出来的内容高度——第一帧（或日志控件刚出现那帧）它还是 0，目标会被
-    // 夹成 0；第二帧 ScrollMax 已经含新内容，这才真贴到底。（原来 SetScrollHereY 也是延后一帧，
-    // 但它设在行尾、以行高登记的内容高度为准，所以一帧就够。）目标值用 1e9 而非 FLT_MAX：后者是
-    // 「无目标」的哨兵值，且 ImGui 取滚动值时会把 float 转成 int64，超大值会溢出。
-    if (st.logScrollToEnd > 0) {
-        ImGui::SetNextWindowScroll(ImVec2(-1.0f, 1e9f));
-        st.logScrollToEnd--;
-    }
-    // 内边距清零：文字落在 ##log 的内容原点（与逐行 TextWrapped 时的位置一致）；输入框自己铺的
-    // FrameBg 底色也透明掉，保持各面板「不画外框」的统一外观（内层子窗口的边框取 FrameBorderSize=0）
-    // 尺寸**必须显式给满宽高**：`ImVec2(0, ...)` 不是「铺满」，而是「用 CalcItemWidth()」，而 ImGui 给
-    // **子窗口**的默认项宽是「窗口宽度 × 0.65」（`DC.ItemWidthDefault = ImTrunc(window->Size.x * 0.65f)`），
-    // 于是日志只在日志区里占右边 65% 就折行（本地实测 1956×0.65 = 1271，与出图一致）。
-    const ImVec2 logAvail = ImGui::GetContentRegionAvail();
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-    ImGui::InputTextMultiline("##logtext", st.logText.data(), st.logText.size(),
-                              ImVec2(logAvail.x, logAvail.y),
-                              ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap,
-                              logTextResizeCb, &st.logText);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
-    // 登记日志框矩形：脚本化测试要点进日志框才能复现「选中文字 Ctrl+C」（见 tests/gui_log_copy.py）。
-    recordUiControl(st, "log-text");
-    // 只读输入框自带 Ctrl+A/Ctrl+C，但没有右键菜单：在日志区上右键补一个「复制全部日志」。
-    // 不能用 BeginPopupContextItem：鼠标悬停的是输入框的**内层子窗口**，外层 ##log 里的那个 item
-    // 不算 hovered，菜单永远弹不出来；IsWindowHovered(ChildWindows) 才把内层子窗口算进来。
-    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
-        ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
-        ImGui::OpenPopup("##logcopy");
-    }
-    if (ImGui::BeginPopup("##logcopy")) {
-        if (ImGui::MenuItem("复制全部日志")) ImGui::SetClipboardText(st.logText.c_str());
-        ImGui::EndPopup();
-    }
-    ImGui::EndChild();   // ##log
-    recordUiControl(st, "log-panel");
 
     ImGui::EndChild();   // ##leftcol（左列整体块到此结束）
     if (leftCollapsed) ImGui::PopStyleVar();
@@ -6103,7 +6141,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"treeScroll", {st.treeScrollX, st.treeScrollY}}, {"skeleton", st.skeleton},
         {"nodePanelCollapsed", st.nodePanelCollapsed}, {"nodePanelWidth", st.rightW},
         {"listPanelCollapsed", st.listPanelCollapsed}, {"listPanelWidth", st.leftW},
-        {"logPanelHeight", st.logLayoutH},
+        {"logVisible", st.logVisible}, {"logPanelHeight", st.logLayoutH},
         {"listView", st.directoryView ? "directory" : "flat"},
         {"expandedDirectories", st.expandedDirectories},
         {"directoryRevealPending", st.directoryRevealFrames > 0},
