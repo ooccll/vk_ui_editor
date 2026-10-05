@@ -36,6 +36,14 @@ struct DialogButton {
     float width = 0.0f;
 };
 
+// 不足 4 个汉字的短按钮（确定/取消/保存/放弃…）也按 4 个汉字的最小宽度绘制，
+// 使同一行按钮宽度统一；超过 4 字的文案按自身宽度。4 个全角汉字等宽，取 4 字样本即可。
+inline float dialogButtonTextWidth(const char* label) {
+    const float text = ImGui::CalcTextSize(label).x;
+    const float minimum = ImGui::CalcTextSize("确定取消").x;
+    return std::max(text, minimum);
+}
+
 // 把按钮组整组右对齐绘制（主按钮在左、取消在右），返回被点击按钮下标，未点击返回 -1。
 // 每个按钮绘制后立即记录其矩形，保持既有控件 ID 与位置记录不变。
 template <class Record>
@@ -43,7 +51,7 @@ int dialogButtons(Record&& record, const DialogButton* buttons, int count) {
     const ImGuiStyle& style = ImGui::GetStyle();
     auto buttonWidth = [&](const DialogButton& button) {
         return button.width > 0.0f ? button.width
-                                   : ImGui::CalcTextSize(button.label).x + style.FramePadding.x * 2;
+                                   : dialogButtonTextWidth(button.label) + style.FramePadding.x * 2;
     };
     float total = style.ItemSpacing.x * (count - 1);
     for (int i = 0; i < count; ++i) total += buttonWidth(buttons[i]);

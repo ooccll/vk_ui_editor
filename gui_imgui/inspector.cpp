@@ -425,7 +425,7 @@ void Inspector::reset() {
     pssPicker_.close();
     clearPreview();
     requestThumbnails({});
-    drafts_.clear(); actions_.clear(); error.clear(); controlRects.clear(); picker_ = Picker{}; drawnNode_ = -1;
+    drafts_.clear(); actions_.clear(); error.clear(); controlRects.clear(); propertyLabels.clear(); picker_ = Picker{}; drawnNode_ = -1;
     copyTipText_.clear(); copyTipUntil_ = 0; copyTipAnchor_ = ImVec4(0, 0, 0, 0);
     componentSearch_[0] = 0; componentMenuNode_ = newComponent_ = -1; componentMenuPrefab_.clear();
     pasteDocument_ = removalDocument_ = nullptr; pasteNode_ = removalNode_ = removalComponent_ = -1;
@@ -1085,7 +1085,8 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         record(fieldId(id, path) + ":remove");
         ImGui::EndDisabled(); ImGui::SameLine();
     }
-    const auto label = p.label.empty() ? p.name : p.label;
+    const auto originalLabel = p.label.empty() ? p.name : p.label;
+    const auto label = inspectorLabel(originalLabel, language_);
     const auto type = objectType(v);
     const int ref = refId(v);
     const bool inlineReference = ref >= 0 && document_->validObject(ref) && isValueObjectType(objectType(document_->doc.arr[ref]));
@@ -1104,7 +1105,8 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         ImGui::TextWrapped("%s", label.c_str());
     } else ImGui::TextWrapped("%s", label.c_str());
     record(fieldId(id, path) + ":label");
-    itemTooltip(p.tooltip.empty() ? (fallbackTips ? label : "") : p.tooltip, scale_);
+    propertyLabels[fieldId(id, path) + ":label"] = label;
+    itemTooltip(p.tooltip.empty() ? (fallbackTips ? originalLabel : "") : p.tooltip, scale_);
     if (depth) ImGui::Unindent(depth * 8.0f * scale_);
     ImGui::TableSetColumnIndex(1);
     ImGui::BeginDisabled(p.readOnly);
@@ -1350,6 +1352,10 @@ void Inspector::drawWidget(int id) {
     const float vgap = ImGui::GetStyle().ItemSpacing.y;
     const float offsetWidth = std::min(90.0f * scale_, width);
     const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const auto top = inspectorLabel("Top", language_), bottom = inspectorLabel("Bottom", language_);
+    const auto left = inspectorLabel("Left", language_), right = inspectorLabel("Right", language_);
+    const auto horizontalCenter = inspectorLabel("Horizontal Center", language_);
+    const auto verticalCenter = inspectorLabel("Vertical Center", language_);
     auto checkboxWidth = [&](const char* label) { return frame + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(label).x; };
     auto check = [&](const char* name, const char* label, int mask) {
         const auto p = propertyFor(o, name);
@@ -1357,9 +1363,11 @@ void Inspector::drawWidget(int id) {
         const auto key = fieldId(id, "/" + p.key);
         ImGui::PushID(key.c_str());
         ImGui::PushStyleColor(ImGuiCol_CheckMark, ImVec4(1.0f, 0.62f, 0.20f, 1));
-        if (ui::checkbox(label, &enabled, scale_)) queue(id, "/" + p.key, enabled);
+        const auto caption = std::string(label) + "###" + name;
+        if (ui::checkbox(caption.c_str(), &enabled, scale_)) queue(id, "/" + p.key, enabled);
         record(key);
         record(key + ":label");
+        propertyLabels[key + ":label"] = label;
         itemTooltip(p.tooltip, scale_);
         ImGui::PopStyleColor(); ImGui::PopID();
     };
@@ -1380,9 +1388,9 @@ void Inspector::drawWidget(int id) {
     };
     const float square = std::min(128.0f * scale_, std::max(36.0f * scale_, width - 2 * 88.0f * scale_ - 2 * gap));
     const float sideWidth = std::max(1.0f, (width - square - 2 * gap) * 0.5f);
-    const bool compact = sideWidth < std::max(checkboxWidth("Left"), checkboxWidth("Right"));
+    const bool compact = sideWidth < std::max(checkboxWidth(left.c_str()), checkboxWidth(right.c_str()));
     const auto sideHeight = [&](bool enabled) { return frame + (compact ? ImGui::GetTextLineHeight() + vgap : 0) + (enabled ? frame + vgap : 0); };
-    const float topHeight = horizontalEdgeHeight("Top", (flags & 1) != 0);
+    const float topHeight = horizontalEdgeHeight(top.c_str(), (flags & 1) != 0);
     const float rowY = origin.y + topHeight + vgap + 5 * scale_;
     const float rowHeight = std::max({square, sideHeight((flags & 8) != 0), sideHeight((flags & 32) != 0)});
     const ImVec2 outer(origin.x + sideWidth + gap, rowY + (rowHeight - square) * 0.5f);
@@ -1424,7 +1432,7 @@ void Inspector::drawWidget(int id) {
     if (flags & 32) arrow(ImVec2(innerEnd.x, cy), ImVec2(outerEnd.x, cy));
     if ((flags & 40) == 40) { guide(ImVec2(inner.x, outer.y), ImVec2(inner.x, outerEnd.y)); guide(ImVec2(innerEnd.x, outer.y), ImVec2(innerEnd.x, outerEnd.y)); }
     if ((flags & 5) == 5) { guide(ImVec2(outer.x, inner.y), ImVec2(outerEnd.x, inner.y)); guide(ImVec2(outer.x, innerEnd.y), ImVec2(outerEnd.x, innerEnd.y)); }
-    horizontalEdge("isAlignTop", "Top", "top", 1, origin.y);
+    horizontalEdge("isAlignTop", top.c_str(), "top", 1, origin.y);
     auto side = [&](const char* name, const char* label, const char* offset, int mask, float x) {
         const bool enabled = (flags & mask) != 0;
         float y = rowY + (rowHeight - sideHeight(enabled)) * 0.5f;
@@ -1435,17 +1443,18 @@ void Inspector::drawWidget(int id) {
             ImGui::SetCursorScreenPos(ImVec2(x + std::max(0.0f, (sideWidth - ImGui::CalcTextSize(label).x) * 0.5f), y));
             ImGui::TextUnformatted(label);
             record(fieldId(id, "/" + propertyFor(o, name).key) + ":label");
+            propertyLabels[fieldId(id, "/" + propertyFor(o, name).key) + ":label"] = label;
             itemTooltip(propertyFor(o, name).tooltip, scale_);
             y += ImGui::GetTextLineHeight() + vgap;
         }
         if (enabled) { ImGui::SetCursorScreenPos(ImVec2(x, y)); drawWidgetOffset(id, offset, sideWidth); }
     };
-    side("isAlignLeft", "Left", "left", 8, origin.x);
-    side("isAlignRight", "Right", "right", 32, outerEnd.x + gap);
+    side("isAlignLeft", left.c_str(), "left", 8, origin.x);
+    side("isAlignRight", right.c_str(), "right", 32, outerEnd.x + gap);
     const float bottomY = rowY + rowHeight + vgap + 5 * scale_;
-    horizontalEdge("isAlignBottom", "Bottom", "bottom", 4, bottomY);
+    horizontalEdge("isAlignBottom", bottom.c_str(), "bottom", 4, bottomY);
     ImGui::SetCursorScreenPos(origin);
-    ImGui::Dummy(ImVec2(width, bottomY - origin.y + horizontalEdgeHeight("Bottom", (flags & 4) != 0)));
+    ImGui::Dummy(ImVec2(width, bottomY - origin.y + horizontalEdgeHeight(bottom.c_str(), (flags & 4) != 0)));
     ImGui::Spacing();
     auto center = [&](const char* name, const char* label, const char* offset, int mask) {
         ImGui::BeginGroup();
@@ -1454,6 +1463,7 @@ void Inspector::drawWidget(int id) {
         if (wrapLabel) {
             ImGui::SameLine(); ImGui::TextWrapped("%s", label);
             record(fieldId(id, "/" + propertyFor(o, name).key) + ":label");
+            propertyLabels[fieldId(id, "/" + propertyFor(o, name).key) + ":label"] = label;
             itemTooltip(propertyFor(o, name).tooltip, scale_);
         }
         if (flags & mask) {
@@ -1462,14 +1472,17 @@ void Inspector::drawWidget(int id) {
         }
         ImGui::EndGroup();
     };
-    center("isAlignHorizontalCenter", "Horizontal Center", "horizontalCenter", 16);
-    center("isAlignVerticalCenter", "Vertical Center", "verticalCenter", 2);
+    center("isAlignHorizontalCenter", horizontalCenter.c_str(), "horizontalCenter", 16);
+    center("isAlignVerticalCenter", verticalCenter.c_str(), "verticalCenter", 2);
     ImGui::Separator();
     if (ImGui::BeginTable("##widget-options", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.36f);
         ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.64f);
-        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); ImGui::TextWrapped("Target");
-        record(fieldId(id, "/" + token(storageKey(o, propertyFor(o, "target")))) + ":label");
+        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+        const auto targetLabel = inspectorLabel("Target", language_);
+        ImGui::TextWrapped("%s", targetLabel.c_str());
+        const auto targetLabelKey = fieldId(id, "/" + token(storageKey(o, propertyFor(o, "target")))) + ":label";
+        record(targetLabelKey); propertyLabels[targetLabelKey] = targetLabel;
         itemTooltip(propertyFor(o, "target").tooltip, scale_);
         ImGui::TableSetColumnIndex(1);
         const auto targetProperty = propertyFor(o, "target");
@@ -1503,8 +1516,11 @@ void Inspector::drawWidget(int id) {
             ImGui::TextWrapped("Target 不在当前节点的祖先链中，原引用已保留");
             record(targetKey + ":warning");
         }
-        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); ImGui::TextWrapped("Align Mode");
-        record(fieldId(id, "/" + token(storageKey(o, propertyFor(o, "alignMode")))) + ":label");
+        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+        const auto modeLabel = inspectorLabel("Align Mode", language_);
+        ImGui::TextWrapped("%s", modeLabel.c_str());
+        const auto modeLabelKey = fieldId(id, "/" + token(storageKey(o, propertyFor(o, "alignMode")))) + ":label";
+        record(modeLabelKey); propertyLabels[modeLabelKey] = modeLabel;
         itemTooltip(propertyFor(o, "alignMode").tooltip, scale_);
         ImGui::TableSetColumnIndex(1);
         const auto mode = propertyFor(o, "alignMode");
@@ -1534,8 +1550,10 @@ void Inspector::drawSkew(int id, int depth) {
     ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
     if (depth) ImGui::Indent(depth * 8.0f * scale_);
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Skew");
+    const auto label = inspectorLabel("Skew", language_);
+    ImGui::TextUnformatted(label.c_str());
     record(std::to_string(id) + ":skew-label");
+    propertyLabels[std::to_string(id) + ":skew-label"] = label;
     if (depth) ImGui::Unindent(depth * 8.0f * scale_);
     ImGui::TableSetColumnIndex(1);
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
@@ -2732,8 +2750,8 @@ void Inspector::drawPasteComponents(int nodeId) {
     if (erase) { componentClipboard_->erase(erase); pasteSelection_.erase(erase); }
     ImGui::Separator();
     const ui::DialogButton buttons[] = {
-        {"粘贴所选", "component-paste-confirm", ui::kPrimaryButton, !pasteSelection_.empty(), 110 * scale_},
-        {"取消", "component-paste-cancel", nullptr, true, 90 * scale_},
+        {"粘贴所选", "component-paste-confirm", ui::kPrimaryButton, !pasteSelection_.empty()},
+        {"取消", "component-paste-cancel"},
     };
     const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
     const bool confirm = clicked == 0;
@@ -2786,8 +2804,8 @@ void Inspector::drawRemoveComponent(int nodeId) {
         for (int id : removal.components) ImGui::TextWrapped("%s", objectType(document_->doc.arr[id]).c_str());
     ImGui::EndChild(); ImGui::Separator();
     const ui::DialogButton buttons[] = {
-        {"删除", "component-delete-confirm", ui::kDangerButton, true, 100 * scale_},
-        {"取消", "component-delete-cancel", nullptr, true, 100 * scale_},
+        {"删除", "component-delete-confirm", ui::kDangerButton},
+        {"取消", "component-delete-cancel"},
     };
     const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
     const bool confirm = clicked == 0;
@@ -2808,7 +2826,7 @@ void Inspector::drawRemoveComponent(int nodeId) {
 void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale, ComponentClipboard& clipboard) {
     if (pssPicker_.isOpen() && (pssDocument_ != &document || pssNode_ != nodeId || pssRoot_ != sfx_.clientRoot ||
         !document.validObject(pssComponent_) || document.objectToken(pssComponent_) != pssToken_)) pssPicker_.close();
-    document_ = &document; prefabPath_ = prefabPath; scale_ = scale; controlRects.clear();
+    document_ = &document; prefabPath_ = prefabPath; scale_ = scale; controlRects.clear(); propertyLabels.clear();
     componentClipboard_ = &clipboard;
     forgetRemovedObjects(document.removedObjects);
     if (drawnNode_ != nodeId) { ImGui::SetScrollY(0); drawnNode_ = nodeId; }

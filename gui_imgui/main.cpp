@@ -467,6 +467,7 @@ struct SessionState {
     bool sfxBackgroundStarted = false;
     ordered_json sfxTimings = ordered_json::array();
     inspector::ComponentClipboard componentClipboard;
+    inspector::InspectorLanguage inspectorLanguage = inspector::InspectorLanguage::English;
     std::vector<std::unique_ptr<AppState>> workspaces;
     std::unique_ptr<AppState> retiredInitial;
     AppState* startup = nullptr;
@@ -2404,7 +2405,7 @@ std::string guiStatePath(const AppState& st) {
 // 旧版把状态写在 exe 同级；这里做一次性迁移读，之后只写新位置
 std::string legacyGuiStatePath() { return exeDir() + "/gui_state.json"; }
 
-void loadGuiState(AppState& st) {
+void loadGuiState(AppState& st, bool preferencesOnly = false) {
     if (st.disableState) return;
     std::string path = guiStatePath(st);
     if (st.statePath.empty()) {
@@ -2427,6 +2428,9 @@ void loadGuiState(AppState& st) {
         return;   // 损坏的状态文件按「无状态」处理（同原版）
     }
     if (!doc.is_object()) return;
+    if (g_session) g_session->inspectorLanguage = pr::strOr(pr::member(doc, "inspector_language"), "en") == "zh"
+        ? inspector::InspectorLanguage::Chinese : inspector::InspectorLanguage::English;
+    if (preferencesOnly) return;
     if (g_session) g_session->lastSfxRoot = pr::strOr(pr::member(doc, "sfx_client_root"), "");
     if (g_session && pr::member(doc, "version") == 2 && doc.contains("workspaces") && doc["workspaces"].is_array()) {
         g_session->restoreState = doc;
@@ -4098,9 +4102,9 @@ void unsavedDocumentPopup(AppState& st) {
     if (!st.inspectorUi.error.empty()) ImGui::TextWrapped("%s", st.inspectorUi.error.c_str());
     ImGui::Separator();
     const ui::DialogButton buttons[] = {
-        {"保存", "confirm-save", ui::kPrimaryButton, true, 90 * g_uiScale},
-        {"放弃", "confirm-discard", nullptr, true, 90 * g_uiScale},
-        {"取消", "confirm-cancel", nullptr, true, 90 * g_uiScale},
+        {"保存", "confirm-save", ui::kPrimaryButton},
+        {"放弃", "confirm-discard"},
+        {"取消", "confirm-cancel"},
     };
     const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons);
     if (clicked == 0 && saveEditedPrefab(st)) {
@@ -4138,34 +4142,76 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
     if (returnToTree && st.inspectorConflictClick) returnToTree = false;
     const bool hasEdits = st.editDocument->dirty() || st.inspectorUi.hasDrafts();
     const auto& style = ImGui::GetStyle();
+    const ImVec2 headerOrigin = ImGui::GetCursorPos();
     const float headerWidth = ImGui::GetContentRegionAvail().x;
-    const float toggleX = ImGui::GetCursorPosX() + headerWidth - ImGui::GetFrameHeight();
-    const float saveWidth = ImGui::CalcTextSize("保存").x + style.FramePadding.x * 2;
-    if (st.showInspector) {
+    const float frame = ImGui::GetFrameHeight(), gap = style.ItemSpacing.x;
+    const float toggleX = headerOrigin.x + headerWidth - frame;
+    auto buttonWidth = [&](const char* caption) { return ImGui::CalcTextSize(caption).x + style.FramePadding.x * 2; };
+    const float saveWidth = buttonWidth("保存"), backWidth = buttonWidth("返回");
+    const float zhWidth = buttonWidth("中文"), enWidth = buttonWidth("英文");
+    const float languageWidth = st.showInspector ? zhWidth + enWidth + 2 * gap : 0;
+    const float actionsWidth = frame + languageWidth + (hasEdits ? saveWidth + gap : 0);
+    const bool wrapActions = st.showInspector && headerWidth < backWidth + gap + actionsWidth;
+    auto drawBack = [&] {
         if (ImGui::Button("返回")) returnToTree = true;
         recordUiControl(st, "back");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("返回节点树（也可在节点属性面板内单击鼠标右键）");
-        const float requiredWidth = ImGui::CalcTextSize("返回").x + style.FramePadding.x * 2 +
-            ImGui::CalcTextSize("节点属性").x + style.ItemSpacing.x * 2 + ImGui::GetFrameHeight() +
-            (hasEdits ? saveWidth + style.ItemSpacing.x : 0);
-        if (headerWidth >= requiredWidth) {
+    };
+    auto drawSave = [&] {
+        if (ImGui::Button("保存")) st.saveRequested = true;
+        recordUiControl(st, "save");
+    };
+    if (st.showInspector && !wrapActions) {
+        drawBack();
+        if (headerWidth >= backWidth + ImGui::CalcTextSize("节点属性").x + 2 * gap + actionsWidth) {
             ImGui::SameLine(); ImGui::TextColored(ImColor(palette::kTextDim), "节点属性");
             recordUiControl(st, "panel-title");
         }
-    } else {
+    } else if (!st.showInspector) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(ImColor(palette::kTextDim), "节点树");
         recordUiControl(st, "panel-title");
     }
-    if (hasEdits) {
-        ImGui::SameLine(toggleX - style.ItemSpacing.x - saveWidth);
-        if (ImGui::Button("保存")) st.saveRequested = true;
-        recordUiControl(st, "save");
+    if (hasEdits && !wrapActions) {
+        ImGui::SetCursorPos(ImVec2(toggleX - languageWidth - gap - saveWidth, headerOrigin.y));
+        drawSave();
     }
-    ImGui::SameLine(toggleX);
+    if (st.showInspector) {
+        auto languageButton = [&](const char* caption, const char* key, inspector::InspectorLanguage language, float x) {
+            ImGui::SetCursorPos(ImVec2(x, headerOrigin.y));
+            const bool selected = g_session->inspectorLanguage == language;
+            if (selected) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.36f, 0.69f, 1));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.46f, 0.82f, 1));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.11f, 0.27f, 0.55f, 1));
+            }
+            ImGui::PushID(key);
+            const bool clicked = ImGui::Button(caption);
+            ImGui::PopID();
+            recordUiControl(st, key);
+            if (selected) ImGui::PopStyleColor(3);
+            if (clicked && !selected) {
+                g_session->inspectorLanguage = language;
+                saveGuiState(st);
+            }
+        };
+        languageButton("中文", "inspector-language-zh", inspector::InspectorLanguage::Chinese, toggleX - languageWidth);
+        languageButton("英文", "inspector-language-en", inspector::InspectorLanguage::English, toggleX - enWidth - gap);
+        st.inspectorUi.setLanguage(g_session->inspectorLanguage);
+    }
+    ImGui::SetCursorPos(ImVec2(toggleX, headerOrigin.y));
     const bool collapse = ImGui::ArrowButton("##toggle-nodepanel", ImGuiDir_Right);
     recordUiControl(st, "node-panel-toggle");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("收起节点面板");
+    if (wrapActions) {
+        const float rowY = headerOrigin.y + frame + style.ItemSpacing.y;
+        ImGui::SetCursorPos(ImVec2(headerOrigin.x, rowY));
+        drawBack();
+        if (hasEdits) {
+            ImGui::SetCursorPos(ImVec2(headerOrigin.x + headerWidth - saveWidth, rowY));
+            drawSave();
+        }
+    }
     ImGui::Separator();
     syncInspectorPreview(st);
     if (st.showInspector) {
@@ -5886,6 +5932,9 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"guideDragAxis", st.guideDragAxis}, {"guideDragPosition", st.guideDragPosition},
         {"guideHoverAxis", st.guideHoverAxis}, {"guideHoverIndex", st.guideHoverIndex},
         {"treeRevealPending", st.expandTreePending}, {"treeScrollPending", false}};
+    report["inspectorLanguage"] = inspector::inspectorLanguageCode(g_session->inspectorLanguage);
+    report["propertyLabels"] = st.showInspector && !st.nodePanelCollapsed
+        ? ordered_json(st.inspectorUi.propertyLabels) : ordered_json::object();
     const auto preview = st.inspectorUi.previewInfo();
     report["pickerPreview"] = {{"active", preview.active}, {"loading", preview.loading},
         {"label", preview.label}, {"error", preview.error}, {"width", preview.width},
@@ -6306,9 +6355,10 @@ int main(int argc, char** argv) {
     for (int idx : preHidden) st.hiddenNodes.insert(idx);
     // 交互模式才恢复上次状态；显式给了 --state-file 时各模式都读（便于脚本化验证）
     const bool forceState = !statePathOverride.empty();
-    if (!devNoState && rootOverride.empty() &&
-        (forceState || (selftestPrefab.empty() && shotPath.empty()))) {
-        loadGuiState(st);
+    if (!devNoState) {
+        const bool restoreWorkspaceState = rootOverride.empty() &&
+            (forceState || (selftestPrefab.empty() && shotPath.empty()));
+        loadGuiState(st, !restoreWorkspaceState);
     }
     if (!autoOpen.empty() || !rootOverride.empty()) {
         session.restoreState = ordered_json(); st.restoreWorkspace = ordered_json(); st.pendingRestore.clear();
