@@ -56,6 +56,7 @@ struct NodeMoveResult {
 struct ComponentSnapshot {
     uint64_t entryId = 0;
     std::string sourcePath, sourceNodePath, type;
+    std::string sourceIdentity;
     int sourceNode = -1, sourceComponent = -1;
     std::map<int, ordered_json> objects;
     std::map<int, uint64_t> sourceTokens;
@@ -106,9 +107,14 @@ public:
     bool dirtyAll = true;
 
     std::string load(const fs::path& path);
+    void createEmpty();
+    bool hasDocument() const { return validObject(rootId(doc.arr)) && isNode(doc.arr[rootId(doc.arr)]); }
+    bool isUntitled() const { return untitled_; }
+    const std::string& identity() const { return identity_; }
     std::string save();
+    std::string saveAs(const fs::path& path, bool overwrite = false);
     void discard();
-    bool dirty() const { return modified; }
+    bool dirty() const { return isUntitled() || modified; }
     bool canUndo() const { return historyDepth_ == 0 && !undoHistory_.empty(); }
     bool canRedo() const { return historyDepth_ == 0 && !redoHistory_.empty(); }
     bool undo();
@@ -156,6 +162,8 @@ public:
     void markDirtyNode(int nodeId) { if (nodeId >= 0) dirtyNodeIds.insert(nodeId); }
     void markDirtyAll() { dirtyAll = true; }
 private:
+    std::string identity_;
+    bool untitled_ = false;
     NodePasteResult pasteNodeSnapshotsAt(int parentId, const std::vector<NodeSnapshot>& snapshots, int afterNodeId);
     struct HistoryState {
         ordered_json objects;

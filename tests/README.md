@@ -361,6 +361,20 @@ GUI 的「显示线框 / 显示节点名」是**画布叠加（近似）**——
 
 ## gui_inspector_edit.py — 节点属性编辑、保存与界面回归
 
+新建与保存专项验证：
+
+```cmd
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/new_prefab_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/new_prefab_test.exe
+gui_imgui\build\new_prefab_test.exe
+python tests/gui_new_prefab.py
+python tests/gui_new_prefab_native.py
+```
+
+模型验证空根节点及引用、未命名身份、首次保存前的编辑/撤销/复制、失败和覆盖保护、保存重载及外部冲突。
+GUI 验证真实菜单、Ctrl+N/Ctrl+S、属性输入焦点、分页独立和共享、原保存按钮、面板收起、关闭/退出及不同 DPI。
+系统保存窗口专项通过 Win32 消息操作本次测试进程的窗口，验证取消、默认扩展名和覆盖确认，不注入全局键鼠。
+夹具、截图和报告仅位于 `tests/out/new_prefab/`、`tests/out/gui_new_prefab/` 和 `tests/out/gui_new_prefab_native/`。
+
 组件添加专项验证：
 
 ```cmd

@@ -171,7 +171,7 @@ static std::string tempSuffix() {
 bool writeFileBin(const fs::path& p, const std::string& data, std::string& err) {
     fs::path parent = p.parent_path();
     if (parent.empty()) parent = fs::current_path();
-    fs::path tmp = parent / (p.filename().u8string() + ".tmp." + tempSuffix());
+    fs::path tmp = parent / u8path(p.filename().u8string() + ".tmp." + tempSuffix());
 #ifdef _WIN32
     FILE* f = _wfopen(tmp.c_str(), L"wb");
 #else

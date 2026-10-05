@@ -255,7 +255,7 @@ struct AppState {
     // （浏览索引根的子目录、或反过来），查找时按它重算键（见 descKeyFor）。
     std::string descKeyRoot;
 
-    // 当前已加载的 prefab（绝对路径；供保存/导出/「渲染」按钮复用）
+    // 已落盘 prefab 的绝对路径；未命名文档保持为空，资源解析另用 documentContextPath。
     std::string currentAbs;
     std::shared_ptr<inspector::EditDocument> editDocument = std::make_shared<inspector::EditDocument>();
     inspector::Inspector inspectorUi;
@@ -512,6 +512,18 @@ struct WorkspaceRequest {
     uint64_t id = 0;
     std::string root;
 };
+// 未命名文档的上下文仅用于资源解析，不是保存路径，也不在磁盘创建文件。
+std::string documentContextPath(const AppState& st) {
+    if (!st.currentAbs.empty()) return st.currentAbs;
+    if (!st.editDocument->isUntitled()) return {};
+    return (u8path(st.prefabRoot) / ("__untitled_" + st.editDocument->identity() + ".prefab")).u8string();
+}
+struct PrefabSaveChoice {
+    std::string path, error;
+    bool overwrite = false;
+};
+// --edit-script 可注入系统保存对话框的返回值，其余保存逻辑与交互式入口一致。
+std::deque<PrefabSaveChoice> g_testPrefabSaveChoices;
 struct RecentModifiedPrefab {
     std::string path, root;
 };
@@ -541,6 +553,7 @@ struct SessionState {
     std::string cliIndexPath;
     uint64_t activeId = 1, nextId = 2, approvedCloseId = 0;
     uint64_t selectPendingId = 1;
+    uint64_t nextUntitled = 1;
     bool initialized = false, exitRequested = false, forceTabOrder = false;
 };
 SessionState* g_session = nullptr;
@@ -556,7 +569,8 @@ std::string normalizeSfxRoot(const std::string& root) {
 std::string resolveSfxRoot(const AppState& st) {
     if (st.sfxRootOverride && !st.sfxRoot.empty()) return normalizeSfxRoot(st.sfxRoot);
     if (g_session && !g_session->explicitSfxRoot.empty()) return normalizeSfxRoot(g_session->explicitSfxRoot);
-    const auto derived = pr::detectSfxRootFromPrefab(st.currentAbs.empty() ? st.prefabRoot : st.currentAbs);
+    const auto context = documentContextPath(st);
+    const auto derived = pr::detectSfxRootFromPrefab(context.empty() ? st.prefabRoot : context);
     if (!derived.empty()) return normalizeSfxRoot(derived);
     if (g_session && !g_session->lastSfxRoot.empty()) return normalizeSfxRoot(g_session->lastSfxRoot);
     return normalizeSfxRoot("G:/HD/sword3-products/client");
@@ -1952,9 +1966,11 @@ void collectNodeRects(const pr::Node& node, const pr::Viewport& vp,
     for (const pr::Node* child : node.children) collectNodeRects(*child, vp, byIdx, out);
 }
 
-bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = false) {
-    if (abs.empty()) return false;
-    const bool keepMovePlacement = samePrefabPath(abs, st.currentAbs);
+bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncremental = false) {
+    const bool untitled = requestedPath.empty() && st.editDocument->isUntitled();
+    if (requestedPath.empty() && !untitled) return false;
+    const std::string abs = untitled ? documentContextPath(st) : requestedPath;
+    const bool keepMovePlacement = untitled || samePrefabPath(abs, st.currentAbs);
     const bool sameMoveDocument = samePrefabPath(abs, st.movePlacementPath);
     const bool captureMovePlacement = st.moveToolEnabled && (!sameMoveDocument || !st.movePlacementReady);
     const bool keepMoveAnchor = captureMovePlacement && keepMovePlacement && st.previewTree && st.previewTree->root;
@@ -1969,7 +1985,7 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     st.visualBounds.clear();   // 树重建 → 旧的像素边界全部失效
     pr::PrefabTree& tree = *st.previewTree;
     std::string err;
-    const bool sameDocument = samePrefabPath(abs, st.currentAbs) && st.editDocument->doc.arr.is_array();
+    const bool sameDocument = untitled || (samePrefabPath(abs, st.currentAbs) && st.editDocument->hasDocument());
     auto next = sameDocument ? st.editDocument : acquireDocument(abs, err);
     if (!next) { logLine(st, "[错误] " + err); return false; }
     const auto& document = next->doc.arr;
@@ -1983,7 +1999,7 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
         logLine(st, "[错误] " + err);
         return false;
     }
-    if (!sameDocument && !st.currentAbs.empty()) {
+    if (!sameDocument && st.editDocument->hasDocument()) {
         st.hiddenNodes.clear(); st.forcedVisibleNodes.clear();
     }
     broadcastDocumentChanges();
@@ -2318,12 +2334,12 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     }
     st.renderedRevision = inputRevision;
     st.previewInvalidated = false;
-    st.currentAbs = abs;
-    st.currentName = std::filesystem::path(u8path(abs)).stem().u8string();
+    st.currentAbs = untitled ? std::string() : abs;
+    if (!untitled) st.currentName = std::filesystem::path(u8path(abs)).stem().u8string();
     {
         std::error_code rec;
         const auto rel = std::filesystem::relative(u8path(abs), u8path(st.prefabRoot), rec);
-        st.currentRel = rec ? std::string() : rel.u8string();
+        st.currentRel = untitled || rec ? std::string() : rel.u8string();
     }
 
     // 状态/日志行带上本次打开的 prefab **绝对路径**：日志里同名 prefab（不同目录）才分得清。
@@ -2331,7 +2347,7 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     char buf[256];
     std::snprintf(buf, sizeof(buf), "渲染 %dx%d，%llu ms，缺失精灵帧 %d：", st.lastImage.width, st.lastImage.height,
                   static_cast<unsigned long long>(GetTickCount64() - t0), stats.missingSpriteFrames);
-    st.status = std::string(buf) + abs;
+    st.status = std::string(buf) + (untitled ? st.currentName : abs);
     logLine(st, st.status);
     return true;
 }
@@ -2510,6 +2526,50 @@ std::string pickFolderDialog(HWND owner, const std::string& initial) {
     return picked;
 }
 
+PrefabSaveChoice pickPrefabSaveDialog(HWND owner, const AppState& st) {
+    if (!g_testPrefabSaveChoices.empty()) {
+        auto result = std::move(g_testPrefabSaveChoices.front());
+        g_testPrefabSaveChoices.pop_front(); return result;
+    }
+    PrefabSaveChoice result;
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    IFileSaveDialog* dialog = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+    if (SUCCEEDED(hr)) {
+        DWORD options = 0;
+        hr = dialog->GetOptions(&options);
+        if (SUCCEEDED(hr)) hr = dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
+            FOS_OVERWRITEPROMPT | FOS_STRICTFILETYPES | FOS_NOCHANGEDIR);
+        const COMDLG_FILTERSPEC filters[] = {{L"预制文件 (*.prefab)", L"*.prefab"}};
+        if (SUCCEEDED(hr)) hr = dialog->SetFileTypes(1, filters);
+        if (SUCCEEDED(hr)) hr = dialog->SetDefaultExtension(L"prefab");
+        if (SUCCEEDED(hr)) hr = dialog->SetFileName(u8path(st.currentName + ".prefab").c_str());
+        dialog->SetTitle(L"保存预制文件");
+        auto folder = u8path(st.prefabRoot); folder.make_preferred();
+        IShellItem* start = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&start)))) {
+            dialog->SetFolder(start); start->Release();
+        }
+        if (SUCCEEDED(hr)) hr = dialog->Show(owner);
+        if (SUCCEEDED(hr)) {
+            IShellItem* item = nullptr;
+            hr = dialog->GetResult(&item);
+            if (SUCCEEDED(hr)) {
+                PWSTR path = nullptr;
+                hr = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
+                if (SUCCEEDED(hr)) { result.path = fs::path(path).u8string(); CoTaskMemFree(path); }
+                item->Release();
+            }
+        }
+        dialog->Release();
+    }
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        result.error = "保存对话框失败（HRESULT " + std::to_string(static_cast<long>(hr)) + "）";
+    result.overwrite = true;  // 系统对话框已经完成同名覆盖确认。
+    return result;
+}
+
 void openOutputDir() { openDirNative(outputDir()); }
 
 // ---------------- GUI 状态持久化 ----------------
@@ -2597,11 +2657,11 @@ std::string nodePngOutputDir() { return outputDir() + "/node_png"; }
 
 // 对应 export_prefab_node_slices（mode: raw | stretched_9slice）
 void exportNodePng(AppState& st, const std::vector<int>& path, const std::string& mode) {
-    if (st.currentAbs.empty()) { logLine(st, "请先加载一个 prefab"); return; }
+    if (!st.editDocument->hasDocument()) { logLine(st, "请先加载一个 prefab"); return; }
     const int itemIndex = nodeItemIndexOf(st, path);
     if (itemIndex < 0) { logLine(st, "该节点没有 itemIndex，无法导出"); return; }
     pr::SliceExportOptions opt;
-    opt.prefabPath = st.currentAbs;
+    opt.prefabPath = documentContextPath(st);
     opt.document = st.editDocument->snapshot();
     opt.outputDir = nodePngOutputDir();
     ordered_json res;
@@ -2622,7 +2682,7 @@ void exportNodePng(AppState& st, const std::vector<int>& path, const std::string
 // 节点菜单和 Ctrl+C 共用：内存快照、跨进程历史、UI 编辑器桥接与系统剪贴板名称。
 void deleteSelectedNode(AppState& st, int nodeId);
 void copyNodeToCocos(AppState& st, const std::vector<int>& path) {
-    if (st.currentAbs.empty()) { logLine(st, "请先加载一个 prefab"); return; }
+    if (!st.editDocument->hasDocument()) { logLine(st, "请先加载一个 prefab"); return; }
     const int itemIndex = nodeItemIndexOf(st, path);
     if (itemIndex < 0) { logLine(st, "该节点没有 itemIndex，无法复制"); return; }
     if (!st.inspectorUi.commitAll(*st.editDocument)) {
@@ -2641,7 +2701,7 @@ void copyNodeToCocos(AppState& st, const std::vector<int>& path) {
 }
 
 void cutNodeToCocos(AppState& st, const std::vector<int>& path) {
-    if (st.currentAbs.empty()) { logLine(st, "请先加载一个 prefab"); return; }
+    if (!st.editDocument->hasDocument()) { logLine(st, "请先加载一个 prefab"); return; }
     const int itemIndex = nodeItemIndexOf(st, path);
     if (itemIndex < 0) { logLine(st, "该节点没有 itemIndex，无法剪切"); return; }
     const auto deletionError = st.editDocument->canRemoveNode(itemIndex);
@@ -2679,11 +2739,11 @@ SliceExportState& sliceExportState() {
 }
 
 void startSliceExport(AppState& st) {
-    if (st.currentAbs.empty()) { logLine(st, "请先加载一个 prefab，再导出切图"); return; }
+    if (!st.editDocument->hasDocument()) { logLine(st, "请先加载一个 prefab，再导出切图"); return; }
     SliceExportState& ss = sliceExportState();
     if (ss.running.load() || ss.done.load()) { logLine(st, "切图导出进行中，请稍候…"); return; }
     pr::SliceExportOptions opt;
-    opt.prefabPath = st.currentAbs;
+    opt.prefabPath = documentContextPath(st);
     opt.document = st.editDocument->snapshot();
     opt.outputDir = sliceOutputDir(st);   // 同原版：用后端默认 1600x900 / show_text=true
     // GUI 零外部依赖：文本后端用内核内已编译的 freetype（skia 需 libSkiaSharp.dll）
@@ -2886,8 +2946,9 @@ void drawNodePastePopup(AppState& st) {
             recordUiControl(st, "node-paste-choice:" + entry.entryId);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", entry.nodeName.c_str());
             ImGui::TableSetColumnIndex(1);
-            ImGui::TextUnformatted(u8path(entry.sourcePath).stem().u8string().c_str());
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", entry.sourcePath.c_str());
+            const bool untitledSource = entry.sourcePath.rfind("untitled:", 0) == 0;
+            ImGui::TextUnformatted(untitledSource ? "未命名预制" : u8path(entry.sourcePath).stem().u8string().c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", untitledSource ? "未命名预制" : entry.sourcePath.c_str());
             ImGui::TableSetColumnIndex(2); ImGui::TextUnformatted(entry.sourceNodePath.c_str());
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", entry.sourceNodePath.c_str());
             ImGui::TableSetColumnIndex(3); ImGui::TextUnformatted(entry.copiedAt.c_str());
@@ -3644,7 +3705,7 @@ void moveResultSelection(AppState& st, int step) {
 
 bool performHistoryAction(AppState& st, bool redo) {
     finishMoveDrag(st);
-    if (st.currentAbs.empty()) return false;
+    if (!st.editDocument->hasDocument()) return false;
     if (!st.inspectorUi.commitAll(*st.editDocument)) {
         st.status = std::string(redo ? "重做" : "撤销") + "失败：" + st.inspectorUi.error;
         logLine(st, st.status); return false;
@@ -3689,6 +3750,11 @@ void handleShortcuts(AppState& st) {
     if (st.moveDrag) return;
     ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) return;
+    // 文件操作在文字输入时同样有效；保存会先提交当前属性草稿。
+    if (io.KeyCtrl && !io.KeyAlt && !io.KeyShift) {
+        if (ImGui::IsKeyPressed(ImGuiKey_N, false)) requestWorkspace("new-prefab", st.workspaceId);
+        if (ImGui::IsKeyPressed(ImGuiKey_S, false) && st.editDocument->hasDocument()) st.saveRequested = true;
+    }
     // 界面整体缩放（字号 + 控件尺寸一起变）：Ctrl+`+` 放大 / Ctrl+`-` 缩小 / Ctrl+`0` 复位。
     // 需要 Ctrl，不会与打字冲突，故放在下面「输入框获得焦点就让位」之前——
     // 字太小想放大时，往往正是刚点过输入框的时候。
@@ -3812,6 +3878,8 @@ void injectShotKey(const std::string& spec, bool down = true) {
     ImGuiIO& io = ImGui::GetIO();
     ImGuiKey key = ImGuiKey_None;
     if (spec == "ctrl+c") key = ImGuiKey_C;
+    else if (spec == "ctrl+n") key = ImGuiKey_N;
+    else if (spec == "ctrl+s") key = ImGuiKey_S;
     else if (spec == "ctrl+x") key = ImGuiKey_X;
     else if (spec == "ctrl+v") key = ImGuiKey_V;
     else if (spec == "ctrl+d") key = ImGuiKey_D;
@@ -4377,11 +4445,63 @@ void drawRowTip(const ImVec2& listTopRight, const std::string& text) {
 }
 
 bool saveEditedPrefab(AppState& st) {
+    finishMoveDrag(st);
+    if (!st.editDocument->hasDocument()) return false;
     if (!st.inspectorUi.commitAll(*st.editDocument)) {
         logLine(st, "保存失败：" + st.inspectorUi.error); return false;
     }
-    const auto error = st.editDocument->save();
+    const bool firstSave = st.editDocument->isUntitled();
+    std::string error;
+    if (firstSave) {
+        const auto choice = pickPrefabSaveDialog(g_hwnd, st);
+        error = choice.error;
+        if (error.empty() && choice.path.empty()) return false;
+        if (error.empty()) {
+            auto path = u8path(choice.path);
+            if (path.extension().empty()) path += L".prefab";
+            auto extension = path.extension().u8string();
+            for (auto& c : extension) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (extension != ".prefab") error = "请选择 .prefab 文件";
+            const auto key = workspacePathKey(path.u8string());
+            if (g_session) for (const auto& view : g_session->workspaces) {
+                const auto existing = view->currentAbs.empty() ? view->pendingRestore : view->currentAbs;
+                if (!existing.empty() && workspacePathKey(existing) == key) {
+                    error = "目标 prefab 已在工具中打开，请选择其他文件名"; break;
+                }
+            }
+            if (error.empty()) error = st.editDocument->saveAs(path, choice.overwrite);
+        }
+    } else error = st.editDocument->save();
     if (!error.empty()) { st.inspectorUi.error = error; logLine(st, "保存失败：" + error); return false; }
+    st.inspectorUi.error.clear();
+    if (firstSave) {
+        st.currentAbs = st.editDocument->doc.path.u8string();
+        st.currentName = st.editDocument->doc.path.stem().u8string();
+        std::error_code ec;
+        const auto relative = fs::relative(st.editDocument->doc.path, u8path(st.prefabRoot), ec);
+        st.currentRel = ec ? std::string() : relative.u8string();
+        if (g_session) g_session->documents[workspacePathKey(st.currentAbs)] = st.editDocument;
+        st.inspectorUi.invalidateAssets(); st.previewInvalidated = true;
+        recordRecentlyModified(*st.editDocument);
+        if (g_session) for (const auto& workspace : g_session->workspaces) {
+            if (!underRoot(st.editDocument->doc.path, workspace->prefabRoot)) continue;
+            if (workspace->workspaceReady && workspace->resultMode == "directory") {
+                refreshList(*workspace); workspace->selResult = currentPrefabResult(*workspace);
+            }
+            if (workspace->autoIndex) {
+                const auto& rebuild = rebuildState();
+                if (rebuild.running.load() || rebuild.done.load()) {
+                    // 正在运行的扫描可能早于新文件创建；完成后再扫描一次，避免遗漏。
+                    const auto queued = std::find_if(g_indexRequests.begin(), g_indexRequests.end(), [&](const auto& request) {
+                        return request.root == workspace->prefabRoot && request.output == workspace->indexPath;
+                    });
+                    if (queued == g_indexRequests.end()) g_indexRequests.push_back(
+                        {workspace->workspaceId, workspace->directoryGeneration, workspace->prefabRoot, workspace->indexPath});
+                } else startRebuildIndex(*workspace);
+            }
+        }
+        saveGuiState(st);
+    }
     st.status = "已保存 prefab：" + st.currentAbs;
     logLine(st, st.status);
     return true;
@@ -4630,13 +4750,13 @@ void processDocumentAction(AppState& st, bool& running) {
         }
     }
     // 选中节点变化 → SFX 预览的「选中特效节点」判定变化，需重渲染以显示/隐藏该特效
-    if (running && !st.currentAbs.empty() && st.selectedNodeId != st.sfxLastSelected) {
+    if (running && st.editDocument->hasDocument() && st.selectedNodeId != st.sfxLastSelected) {
         st.sfxLastSelected = st.selectedNodeId;
         st.previewInvalidated = true;
     }
     // 属性编辑触发的重绘允许走增量（脏矩形局部重绘）；其余入口（打开文件、切选项、
     // 可见性切换等）仍走全量，避免选项/可见集变化时误用增量基准。
-    if (running && !st.currentAbs.empty() && (st.editDocument->revision != st.renderedRevision || st.previewInvalidated))
+    if (running && st.editDocument->hasDocument() && (st.editDocument->revision != st.renderedRevision || st.previewInvalidated))
         renderPrefab(st, st.currentAbs, true);
 }
 
@@ -4644,7 +4764,7 @@ void unsavedDocumentPopup(AppState& st) {
     if (st.unsavedPopup && !ImGui::IsPopupOpen("未保存修改")) ImGui::OpenPopup("未保存修改");
     ImGui::SetNextWindowSize(ImVec2(450 * g_uiScale, 0), ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal("未保存修改", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
-    ImGui::TextWrapped("%s", st.currentAbs.c_str());
+    ImGui::TextWrapped("%s", (st.currentAbs.empty() ? st.currentName : st.currentAbs).c_str());
     if (!st.inspectorUi.error.empty()) ImGui::TextWrapped("%s", st.inspectorUi.error.c_str());
     ImGui::Separator();
     const ui::DialogButton buttons[] = {
@@ -4839,7 +4959,7 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         }
         st.inspectorUi.setSfxState(sfxState);
         ImGui::BeginDisabled(bool(st.moveDrag));
-        st.inspectorUi.draw(*st.editDocument, st.selectedNodeId, st.currentAbs, g_uiScale, g_session->componentClipboard);
+        st.inspectorUi.draw(*st.editDocument, st.selectedNodeId, documentContextPath(st), g_uiScale, g_session->componentClipboard);
         ImGui::EndDisabled();
         st.inspectorScrollY = ImGui::GetScrollY();
         ImGui::EndChild();
@@ -4891,7 +5011,6 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         st.inspectorUi.commitAll(*st.editDocument);
         st.showInspector = false; st.restoreTreeScroll = true;
     }
-    if (st.saveRequested) { st.saveRequested = false; saveEditedPrefab(st); }
     if (collapse) setNodePanelVisible(st, false);
     ImGui::EndChild();
     recordUiControl(st, "node-panel");
@@ -5482,6 +5601,11 @@ void drawUi(AppState& st, bool& wantQuit) {
         const bool fileMenuOpen = ImGui::BeginMenu("文件");
         recordUiControl(st, "menu-file");
         if (fileMenuOpen) {
+            if (ImGui::MenuItem("新建预制文件", "Ctrl+N")) requestWorkspace("new-prefab", st.workspaceId);
+            recordUiControl(st, "menu-new-prefab");
+            if (ImGui::MenuItem("保存", "Ctrl+S", false, st.editDocument->hasDocument())) st.saveRequested = true;
+            recordUiControl(st, "menu-save-prefab");
+            ImGui::Separator();
             openDirectoryRequested = ImGui::MenuItem("打开目录");
             recordUiControl(st, "menu-open-directory");
             drawRecentModifiedMenu(st);
@@ -5490,7 +5614,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         const bool operationMenuOpen = ImGui::BeginMenu("操作");
         recordUiControl(st, "menu-operation");
         if (operationMenuOpen) {
-            const bool canUndo = !st.currentAbs.empty() && (st.editDocument->canUndo() || st.inspectorUi.hasDrafts());
+            const bool canUndo = st.editDocument->hasDocument() && (st.editDocument->canUndo() || st.inspectorUi.hasDrafts());
             if (ImGui::MenuItem("撤销", "Ctrl+Z", false, canUndo)) st.historyRequested = -1;
             recordUiControl(st, "menu-undo");
             if (ImGui::MenuItem("重做", "Ctrl+Y", false, st.editDocument->canRedo())) st.historyRequested = 1;
@@ -5504,7 +5628,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                 finishMoveDrag(st);
                 st.movePlacementReady = false;
                 st.moveVisible = false;
-                if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+                if (st.editDocument->hasDocument()) renderPrefab(st, st.currentAbs);
                 saveGuiState(st);
             }
             recordUiControl(st, "menu-move-tool");
@@ -5526,7 +5650,7 @@ void drawUi(AppState& st, bool& wantQuit) {
             if (ImGui::MenuItem("导出整图 PNG", nullptr, false, st.hasImage)) savePng(st);
             recordUiControl(st, "menu-export-png");
             const auto& exportState = sliceExportState();
-            const bool canExportSlices = !st.currentAbs.empty() &&
+            const bool canExportSlices = st.editDocument->hasDocument() &&
                 !exportState.running.load() && !exportState.done.load();
             if (ImGui::MenuItem("导出切图 PNG", nullptr, false, canExportSlices)) startSliceExport(st);
             recordUiControl(st, "menu-export-slices");
@@ -5620,7 +5744,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         return changed;
     };
     auto optCheckbox = [&](const char* label, bool* value) {
-        if (drawCheckbox(label, value) && !st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+        if (drawCheckbox(label, value) && st.editDocument->hasDocument()) renderPrefab(st, st.currentAbs);
     };
     // 预览文字固定为「显示选项」；宽度按字号算（文字 + 箭头 + 内边距），否则会退回 ImGui 默认的整宽
     const float displayOptsWidth = ImGui::CalcTextSize("显示选项").x + ImGui::GetFrameHeight() * 1.6f;
@@ -5723,12 +5847,12 @@ void drawUi(AppState& st, bool& wantQuit) {
         // （原独立的「动态控件填充/边框」已并入此开关，用户要求）
         if (drawCheckbox("Lua 动态Widget", &st.injectLua)) {
             st.dynamicOverlay = st.injectLua;
-            if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+            if (st.editDocument->hasDocument()) renderPrefab(st, st.currentAbs);
         }
         bool showText = !st.noText;
         if (drawCheckbox("显示文字", &showText)) {
             st.noText = !showText;
-            if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+            if (st.editDocument->hasDocument()) renderPrefab(st, st.currentAbs);
         }
         optCheckbox("显示背景图", &st.showBackground);
         optCheckbox("渲染精灵", &st.sprites);
@@ -6438,6 +6562,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     drawNodePastePopup(st);
     handleListTyping(st);
     handleShortcuts(st);   // 焦点面板与当前帧编辑已更新，菜单和快捷键共用历史入口。
+    if (st.saveRequested) { st.saveRequested = false; saveEditedPrefab(st); }
     if (st.nodeMoveRequest.source.token) performNodeMove(st);
     if (st.historyRequested) {
         const bool redo = st.historyRequested > 0; st.historyRequested = 0;
@@ -6466,7 +6591,10 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
     const auto op = action.value("op", "");
     std::string error;
     ordered_json details = ordered_json::object();
-    if (op == "new-tab" || op == "activate-tab" || op == "close-tab")
+    if (op == "save-dialog")
+        g_testPrefabSaveChoices.push_back({action.value("path", ""), action.value("error", ""), action.value("overwrite", false)});
+    else if (op == "new-prefab") requestWorkspace("new-prefab", st.workspaceId);
+    else if (op == "new-tab" || op == "activate-tab" || op == "close-tab")
         requestWorkspace(op == "new-tab" ? "new" : op == "activate-tab" ? "activate" : "close",
             action.value("tab", st.workspaceId), action.value("path", ""));
     else if (op == "reorder-tabs" && g_session) {
@@ -6536,7 +6664,7 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
     } else if (op == "save") { if (!saveEditedPrefab(st)) error = st.inspectorUi.error; }
     else if (op == "export") {
         pr::SliceExportOptions options;
-        options.prefabPath = st.currentAbs; options.document = st.editDocument->snapshot();
+        options.prefabPath = documentContextPath(st); options.document = st.editDocument->snapshot();
         options.outputDir = action.value("path", ""); options.textRasterBackend = "freetype";
         details["result"] = pr::exportPrefabSlices(options);
         if (!details["result"].value("ok", false)) error = details["result"].value("error", "export failed");
@@ -6551,7 +6679,7 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         else if (key == "alt") ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, down);
         else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
         else if (key == "v") ImGui::GetIO().AddKeyEvent(ImGuiKey_V, down);
-        else if (key == "ctrl+c" || key == "ctrl+x" || key == "ctrl+v" || key == "ctrl+d" || key == "ctrl+z" || key == "ctrl+y") injectShotKey(key, down);
+        else if (key == "ctrl+n" || key == "ctrl+s" || key == "ctrl+c" || key == "ctrl+x" || key == "ctrl+v" || key == "ctrl+d" || key == "ctrl+z" || key == "ctrl+y") injectShotKey(key, down);
         else {
             static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
                 {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},
@@ -6814,7 +6942,7 @@ void tickSfxPlayback(AppState& startup, bool fixedStep) {
         }
     }
     st.inspectorUi.pssPicker().tick();
-    const bool playing = !st.inspectorUi.pssPicker().isOpen() && st.sfxPlaying && st.sfxSelectedId >= 0 && !st.currentAbs.empty()
+    const bool playing = !st.inspectorUi.pssPicker().isOpen() && st.sfxPlaying && st.sfxSelectedId >= 0 && st.editDocument->hasDocument()
         && st.sfxEnabled && !st.sfxRoot.empty();
     const bool awaitingFirstFrame = st.sfxService && st.sfxFrame.empty() && st.sfxBackendError.empty();
     if (playing && !awaitingFirstFrame) {

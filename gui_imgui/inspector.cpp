@@ -897,7 +897,7 @@ bool Inspector::flush(EditDocument& document) {
             const auto frame = sprite.value("_spriteFrame", ordered_json());
             const int mode = sprite.value("_sizeMode", 1), owner = nodeOfComponent(document.doc.arr, a.id);
             if (mode != 0 && document.validObject(owner) && frame.is_object() && frame.contains("__uuid__") && frame["__uuid__"].is_string()) {
-                const auto index = pr::AssetIndex::forPrefab(document.doc.path.u8string());
+                const auto index = pr::AssetIndex::forPrefab(prefabPath_);
                 if (const auto* meta = index->resolveSpriteFrame(frame["__uuid__"].get<std::string>())) {
                     auto size = document.doc.arr[owner].value("_contentSize", ordered_json{{"__type__", "cc.Size"}});
                     size["width"] = mode == 2 && meta->rawWidth > 0 ? meta->rawWidth : meta->width;
@@ -2773,14 +2773,15 @@ void Inspector::drawPasteComponents(int nodeId) {
                 } else pasteSelection_.erase(entry.entryId);
             }
             record("component-paste-choice:" + std::to_string(entry.entryId));
-            itemTooltip(entry.type + "\n" + entry.sourcePath + "\n" + entry.sourceNodePath +
+            const bool untitledSource = entry.sourcePath.rfind("untitled:", 0) == 0;
+            itemTooltip(entry.type + "\n" + (untitledSource ? "未命名预制" : entry.sourcePath) + "\n" + entry.sourceNodePath +
                 (state.error.empty() ? "" : "\n" + state.error), scale_);
             if (ImGui::BeginPopupContextItem("##clipboard-entry-context")) {
                 if (ImGui::MenuItem("删除")) erase = entry.entryId;
                 record("component-clipboard-delete:" + std::to_string(entry.entryId));
                 ImGui::EndPopup();
             }
-            const auto source = u8path(entry.sourcePath).filename().u8string() + "  /  " + entry.sourceNodePath;
+            const auto source = (untitledSource ? std::string("未命名预制") : u8path(entry.sourcePath).filename().u8string()) + "  /  " + entry.sourceNodePath;
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
             ImGui::TextWrapped("%s", source.c_str());
             ImGui::PopStyleColor();

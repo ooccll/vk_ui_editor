@@ -318,7 +318,9 @@ ComponentPasteResult prepareComponentPaste(const EditDocument& document, int nod
         for (const auto& object : entry.objects) if (object.first != entry.sourceComponent) {
             localIds[object.first] = int(next.size()); next.push_back(nullptr);
         }
-        const bool samePrefab = entry.sourcePath == componentPathKey(document.doc.path);
+        const bool samePrefab = entry.sourceIdentity.empty()
+            ? !document.doc.path.empty() && entry.sourcePath == componentPathKey(document.doc.path)
+            : entry.sourceIdentity == document.identity();
         std::function<ordered_json(const ordered_json&)> remap = [&](const ordered_json& value) -> ordered_json {
             const int id = refId(value);
             if (id >= 0) {
@@ -372,7 +374,8 @@ std::string EditDocument::copyComponent(int nodeId, int componentId, ComponentSn
     if (!validObject(nodeId) || !isNode(doc.arr[nodeId]) ||
         std::find(components.begin(), components.end(), componentId) == components.end()) return "组件不属于当前节点";
     ComponentSnapshot next;
-    next.sourcePath = componentPathKey(doc.path); next.sourceNodePath = nodePath(doc.arr, nodeId);
+    next.sourcePath = isUntitled() ? "untitled:" + identity_ : componentPathKey(doc.path);
+    next.sourceIdentity = identity_; next.sourceNodePath = nodePath(doc.arr, nodeId);
     next.sourceNode = nodeId; next.sourceComponent = componentId; next.type = objectType(doc.arr[componentId]);
     std::set<int> objects;
     collectInternalObjects(doc.arr, doc.arr[componentId], objects);
@@ -425,7 +428,7 @@ std::string EditDocument::copyNode(int nodeId, NodeSnapshot& snapshot) const {
     try {
         NodeSnapshot next;
         std::error_code ec;
-        next.sourcePath = fs::absolute(doc.path, ec).lexically_normal().u8string();
+        next.sourcePath = isUntitled() ? "untitled:" + identity_ : fs::absolute(doc.path, ec).lexically_normal().u8string();
         next.sourceNode = nodeId; next.sourceNodePath = nodePath(doc.arr, nodeId);
         next.nodeName = doc.arr[nodeId].value("_name", "");
         next.objects = pr::buildNodeSubtreePayloadFromDocument(doc.arr, std::to_string(nodeId));
@@ -892,6 +895,21 @@ void EditDocument::markDirtyId(int id) {
     dirtyAll = true;
 }
 bool EditDocument::validObject(int id) const { return id >= 0 && id < int(doc.arr.size()) && doc.arr[id].is_object(); }
+void EditDocument::createEmpty() {
+    auto root = nodeTemplate("NewPrefab", -1, 2);
+    root["_parent"] = nullptr;
+    doc = PrefabDoc{};
+    doc.arr = ordered_json::array({ordered_json{{"__type__", "cc.Prefab"}, {"_name", ""},
+        {"_objFlags", 0}, {"_native", ""}, {"data", mkRef(1)}, {"optimizationPolicy", 0},
+        {"asyncLoadAssets", false}}, root, prefabInfoTemplate(1, genFileId())});
+    identity_ = genFileId();
+    std::replace(identity_.begin(), identity_.end(), '/', '_');
+    std::replace(identity_.begin(), identity_.end(), '+', '-');
+    untitled_ = true;
+    saved = doc.arr; sourceBytes.clear(); modified = false;
+    activeChanges.clear(); removedObjects.clear(); dirtyNodeIds.clear();
+    refreshObjectTokens(true); ++revision; clearHistory(); dirtyAll = true;
+}
 std::string EditDocument::load(const fs::path& p) {
     // 一次读盘、一次解析：直接以读到的字节作为 sourceBytes（save 的「外部改动」基准），
     // 因此 doc 与该基准必然一致，无需再读一次并逐字段比对校验。
@@ -901,12 +919,15 @@ std::string EditDocument::load(const fs::path& p) {
     const auto error = next.loadBytes(bytes, p);
     if (!error.empty()) return error;
     doc = std::move(next); saved = doc.arr; sourceBytes = std::move(bytes); modified = false;
+    identity_ = componentPathKey(p);
+    untitled_ = false;
     activeChanges.clear(); removedObjects.clear(); refreshObjectTokens(true); ++revision;
     clearHistory();
     dirtyAll = true;
     return "";
 }
 std::string EditDocument::save() {
+    if (isUntitled()) return "未命名预制需要先选择保存位置";
     if (!modified) return "";
     std::string now, err;
     if (!readFileBin(doc.path, now, err)) return err;
@@ -916,7 +937,23 @@ std::string EditDocument::save() {
     saved = doc.arr; sourceBytes = doc.serialize(); modified = false;
     return "";
 }
+std::string EditDocument::saveAs(const fs::path& path, bool overwrite) {
+    if (!isUntitled()) return "只有未命名预制需要首次选择保存位置";
+    if (path.empty()) return "保存路径为空";
+    std::error_code ec;
+    const auto absolute = fs::absolute(path, ec).lexically_normal();
+    if (ec) return "保存路径无效：" + ec.message();
+    const bool exists = fs::exists(absolute, ec);
+    if (ec) return "无法检查保存路径：" + ec.message();
+    if (exists && !overwrite) return "目标 prefab 已存在，未覆盖文件";
+    const auto bytes = doc.serialize();
+    std::string error;
+    if (!writeFileBin(absolute, bytes, error)) return error;
+    doc.path = absolute; saved = doc.arr; sourceBytes = bytes; modified = false; untitled_ = false;
+    return {};
+}
 void EditDocument::discard() {
+    if (isUntitled()) { doc = PrefabDoc{}; saved = ordered_json(); sourceBytes.clear(); identity_.clear(); untitled_ = false; }
     doc.arr = saved; modified = false; activeChanges.clear(); removedObjects.clear(); refreshObjectTokens(true); ++revision;
     clearHistory();
     dirtyAll = true;

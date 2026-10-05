@@ -147,10 +147,10 @@ std::shared_ptr<inspector::EditDocument> acquireDocument(const std::string& path
 }
 
 bool hasOtherDocumentViews(const AppState& st) {
-    if (st.currentAbs.empty() || !g_session) return false;
+    if (!st.editDocument->hasDocument() || !g_session) return false;
     for (const auto& workspace : g_session->workspaces)
         if (workspace.get() != &st && (workspace->editDocument == st.editDocument ||
-            workspacePathKey(workspace->currentAbs.empty() ? workspace->pendingRestore : workspace->currentAbs) == workspacePathKey(st.currentAbs)))
+            (!st.currentAbs.empty() && workspacePathKey(workspace->currentAbs.empty() ? workspace->pendingRestore : workspace->currentAbs) == workspacePathKey(st.currentAbs))))
             return true;
     return false;
 }
@@ -532,7 +532,8 @@ void drawWorkspaceTabs(AppState& st) {
         st.testControls["tab-close:" + std::to_string(workspace->workspaceId)] =
             ImVec4(rect.z - ImGui::GetFrameHeight(), rect.y, rect.z, rect.w);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", workspace->prefabRoot.c_str(),
-            (workspace->currentAbs.empty() ? workspace->pendingRestore : workspace->currentAbs).c_str());
+            (workspace->editDocument->isUntitled() ? workspace->currentName + "（未保存）" :
+                workspace->currentAbs.empty() ? workspace->pendingRestore : workspace->currentAbs).c_str());
         if (!open) requestWorkspace("close", workspace->workspaceId);
         if (clicked && workspace->workspaceId != session.activeId) requestWorkspace("activate", workspace->workspaceId);
         if (selected) {
@@ -579,7 +580,7 @@ void drawSessionUi(AppState& fallback, bool& running) {
             if (!source) continue;
             auto& old = activeWorkspace(fallback);
             if (request.kind == "activate") activateWorkspace(old, request.id);
-            else if (request.kind == "new") {
+            else if (request.kind == "new" || request.kind == "new-prefab") {
                 old.inspectorUi.commitAll(*old.editDocument);
                 auto workspace = std::make_unique<AppState>();
                 workspace->workspaceId = session.nextId++;
@@ -598,8 +599,19 @@ void drawSessionUi(AppState& fallback, bool& running) {
                 workspace->directoryView = source->directoryView;
                 applyPreviewState(*workspace, buildPreviewStateJson(*source));
                 workspace->pendingRestore = request.path;
+                if (request.kind == "new-prefab") {
+                    workspace->editDocument->createEmpty();
+                    workspace->editDocument->onEdited = recordRecentlyModified;
+                    workspace->currentName = "未命名 " + std::to_string(session.nextUntitled++);
+                }
                 const auto id = workspace->workspaceId;
                 session.workspaces.push_back(std::move(workspace)); activateWorkspace(old, id);
+                if (request.kind == "new-prefab") {
+                    auto& created = *workspaceById(id);
+                    renderPrefab(created, ""); selectByPath(created, std::vector<int>{0});
+                    created.showInspector = true;
+                    saveGuiState(created);
+                }
             } else if (request.kind == "close") {
                 activateWorkspace(old, request.id);
                 source->pendingAction = source->pendingTabClose = true;
@@ -646,6 +658,7 @@ ordered_json workspaceTestReport() {
         auto entry = workspaceStateJson(st);
         entry["dirty"] = st.editDocument->dirty(); entry["drafts"] = st.inspectorUi.hasDrafts();
         entry["canUndo"] = st.editDocument->canUndo(); entry["canRedo"] = st.editDocument->canRedo();
+        entry["untitled"] = st.editDocument->isUntitled(); entry["document_name"] = st.currentName;
         entry["document"] = st.editDocument->doc.arr; entry["error"] = st.inspectorUi.error;
         entry["node_tree"] = nodeTreeTestState(st);
         entry["ready"] = st.workspaceReady; entry["results"] = ordered_json::array();
