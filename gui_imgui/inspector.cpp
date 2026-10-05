@@ -33,6 +33,13 @@ std::string token(const std::string& s) {
     return out;
 }
 std::string fieldId(int id, const std::string& path) { return std::to_string(id) + ":" + path; }
+void fitPropertyComboOptions(float textWidth) {
+    const auto& style = ImGui::GetStyle();
+    const float maximum = std::max(1.0f, ImGui::GetWindowViewport()->WorkSize.x - 2 * style.WindowPadding.x);
+    const float width = std::min(maximum, std::max(ImGui::CalcItemWidth(), textWidth + 2 * style.FramePadding.x + style.ScrollbarSize));
+    // Set only width so ImGui keeps its default popup height.
+    ImGui::SetNextWindowSize(ImVec2(width, 0));
+}
 std::string lower(std::string s) {
     for (auto& c : s) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     return s;
@@ -1019,19 +1026,39 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
     const std::string key = fieldId(id, path);
     ImGui::PushID(key.c_str());
     ImGui::SetNextItemWidth(-1);
+    std::string clippedCaption;
     if (v.is_boolean()) {
         bool b = v.get<bool>();
         if (ui::checkbox(label, &b, scale_)) queue(id, path, b);
     } else if (p.enums.is_object() && (v.is_number() || v.is_string())) {
+        auto enumType = p.type;
+        if (enumType.empty() && (p.key == "_srcBlendFactor" || p.key == "_dstBlendFactor")) enumType = "BlendFactor";
         std::string current = v.dump();
-        for (auto it = p.enums.begin(); it != p.enums.end(); ++it) if (it.value() == v) current = it.key();
+        std::vector<std::string> captions;
+        captions.reserve(p.enums.size());
+        float optionWidth = 0;
+        for (auto it = p.enums.begin(); it != p.enums.end(); ++it) {
+            captions.push_back(inspectorEnumLabel(enumType, it.key(), language_));
+            optionWidth = std::max(optionWidth, ImGui::CalcTextSize(captions.back().c_str()).x);
+            if (it.value() == v) current = captions.back();
+        }
+        propertyLabels[key + ":value"] = current;
+        const float previewWidth = std::max(0.0f, ImGui::CalcItemWidth() - ImGui::GetFrameHeight() - ImGui::GetStyle().FramePadding.x);
+        if (language_ == InspectorLanguage::Chinese) fitPropertyComboOptions(optionWidth);
         pushEditableTextColor(p.readOnly);
-        if (ImGui::BeginCombo(label, current.c_str())) {
-            for (auto it = p.enums.begin(); it != p.enums.end(); ++it) {
-                if (ImGui::Selectable(it.key().c_str(), it.value() == v)) queue(id, path, it.value());
+        const bool open = ImGui::BeginCombo(label, current.c_str());
+        if (open) {
+            size_t index = 0;
+            for (auto it = p.enums.begin(); it != p.enums.end(); ++it, ++index) {
+                const auto& caption = captions[index];
+                const auto widgetLabel = caption == it.key() ? caption : caption + "###" + it.key();
+                if (ImGui::Selectable(widgetLabel.c_str(), it.value() == v)) queue(id, path, it.value());
                 record(key + ":option:" + it.key());
+                propertyLabels[key + ":option:" + it.key()] = caption;
             }
             ImGui::EndCombo();
+        } else if (language_ == InspectorLanguage::Chinese && ImGui::CalcTextSize(current.c_str()).x > previewWidth) {
+            clippedCaption = current;
         }
         ImGui::PopStyleColor();
     } else if (v.is_number() || v.is_string()) {
@@ -1064,6 +1091,7 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
         }
     } else ImGui::TextDisabled("%s", scalarText(v).c_str());
     record(key);
+    if (!clippedCaption.empty()) itemTooltip(clippedCaption, scale_);
     if (drafts_.count(key) && drafts_[key].conflicted && ImGui::BeginPopupContextItem("##draft_conflict")) {
         if (ImGui::MenuItem("恢复当前值")) { drafts_[key].id = -1; drafts_[key].touched = false; drafts_[key].conflicted = false; error.clear(); }
         record("draft-restore:" + key);
@@ -1494,23 +1522,36 @@ void Inspector::drawWidget(int id) {
              document_->validObject(n) && isNode(document_->doc.arr[n]) && visited.insert(n).second;
              n = parentNodeId(document_->doc.arr, n)) ancestors.push_back(n);
         const bool validTarget = target.is_null() || std::find(ancestors.begin(), ancestors.end(), refId(target)) != ancestors.end();
-        const auto display = validTarget ? referenceName(target) : "无法解析的引用：" + target.dump();
+        const auto noneCaption = inspectorEnumLabel("Reference", "None", language_);
+        const auto display = target.is_null() ? noneCaption : validTarget ? referenceName(target) : "无法解析的引用：" + target.dump();
+        propertyLabels[targetKey + ":value"] = display;
         ImGui::SetNextItemWidth(-1);
+        const float previewWidth = std::max(0.0f, ImGui::CalcItemWidth() - ImGui::GetFrameHeight() - ImGui::GetStyle().FramePadding.x);
+        if (language_ == InspectorLanguage::Chinese) {
+            float optionWidth = ImGui::CalcTextSize(noneCaption.c_str()).x;
+            for (int n : ancestors) optionWidth = std::max(optionWidth, ImGui::CalcTextSize(referenceName(mkRef(n)).c_str()).x);
+            fitPropertyComboOptions(optionWidth);
+        }
         pushEditableTextColor(targetProperty.readOnly);
-        if (ImGui::BeginCombo("##widget-target", display.c_str())) {
-            if (ImGui::Selectable("None", target.is_null())) queue(id, targetPath, nullptr);
+        const bool open = ImGui::BeginCombo("##widget-target", display.c_str());
+        if (open) {
+            if (ImGui::Selectable((noneCaption + "###None").c_str(), target.is_null())) queue(id, targetPath, nullptr);
             record(targetKey + ":option:None");
+            propertyLabels[targetKey + ":option:None"] = noneCaption;
             for (int n : ancestors) {
                 const auto label = referenceName(mkRef(n));
                 ImGui::PushID(n);
                 if (ImGui::Selectable(label.c_str(), refId(target) == n)) queue(id, targetPath, mkRef(n));
                 record(targetKey + ":option:" + std::to_string(n));
+                propertyLabels[targetKey + ":option:" + std::to_string(n)] = label;
                 ImGui::PopID();
             }
             ImGui::EndCombo();
         }
         ImGui::PopStyleColor();
         record(targetKey);
+        if (!open && language_ == InspectorLanguage::Chinese && ImGui::CalcTextSize(display.c_str()).x > previewWidth)
+            itemTooltip(display, scale_);
         if (!validTarget) {
             ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1);
             ImGui::TextWrapped("Target 不在当前节点的祖先链中，原引用已保留");
