@@ -222,7 +222,9 @@ ordered_json workspaceStateJson(const AppState& st) {
         {"log_height", st.logHeightBase}, {"log_visible", st.logVisible},
         {"hidden", st.hiddenNodes}, {"forced_visible", st.forcedVisibleNodes},
         {"show_ruler", st.showRuler}, {"guides_visible", st.guidesVisible},
-        {"show_spacing", st.showSpacing},
+        {"show_spacing", st.showSpacing}, {"move_tool", st.moveToolEnabled},
+        {"move_placement", st.moveToolEnabled && st.movePlacementReady
+            ? ordered_json::array({st.movePlacement.x, st.movePlacement.y}) : ordered_json()},
         {"horizontal_guides", st.horizontalGuides}, {"vertical_guides", st.verticalGuides}};
 }
 
@@ -243,7 +245,7 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     auto invalid = [] { throw std::runtime_error("分页状态格式错误"); };
     for (const auto* key : {"prefab_root", "index_path", "current", "search", "executed_query", "structure", "function", "similar_source", "result_mode", "list_view"})
         if (config.contains(key) && !config[key].is_string()) invalid();
-    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "list_panel_collapsed", "inspector", "directory_expansion_initialized", "show_ruler", "guides_visible", "show_spacing", "log_visible"})
+    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "list_panel_collapsed", "inspector", "directory_expansion_initialized", "show_ruler", "guides_visible", "show_spacing", "move_tool", "log_visible"})
         if (config.contains(key) && !config[key].is_boolean()) invalid();
     for (const auto* key : {"left_width", "right_width", "zoom"})
         if (config.contains(key) && (!config[key].is_number() || !std::isfinite(config[key].get<double>()))) invalid();
@@ -252,6 +254,12 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     if (config.contains("id") && (!config["id"].is_number_integer() || config["id"].get<int64_t>() <= 0)) invalid();
     if (config.contains("selected") && !config["selected"].is_number_integer()) invalid();
     if (config.contains("preview") && !config["preview"].is_object()) invalid();
+    if (config.contains("move_placement") && !config["move_placement"].is_null()) {
+        const auto& placement = config["move_placement"];
+        if (!placement.is_array() || placement.size() != 2) invalid();
+        for (const auto& value : placement)
+            if (!value.is_number() || !std::isfinite(value.get<double>())) invalid();
+    }
     if (config.contains("pan")) {
         const auto& pan = config["pan"];
         if (!pan.is_array() || pan.size() != 2) invalid();
@@ -286,6 +294,14 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     st.showRuler = config.value("show_ruler", st.showRuler);
     st.guidesVisible = config.value("guides_visible", st.guidesVisible);
     st.showSpacing = config.value("show_spacing", st.showSpacing);
+    st.moveToolEnabled = config.value("move_tool", false);
+    st.movePlacementReady = st.moveToolEnabled && !st.pendingRestore.empty() &&
+        config.contains("move_placement") && config["move_placement"].is_array();
+    if (st.movePlacementReady) {
+        st.movePlacement.x = config["move_placement"][0].get<double>();
+        st.movePlacement.y = config["move_placement"][1].get<double>();
+        st.movePlacementPath = st.pendingRestore;
+    }
     st.horizontalGuides.clear();
     st.verticalGuides.clear();
     if (config.contains("horizontal_guides"))
@@ -409,6 +425,7 @@ void requestWorkspace(const std::string& kind, uint64_t id, const std::string& p
 }
 
 void releaseWorkspaceResources(AppState& st) {
+    finishMoveDrag(st);
     invalidateSfxPreview(st); st.sfxService.reset();
     st.inspectorUi.invalidateAssets(); st.inspectorUi.reset();
     releaseTexture(st); releaseInspectorPreview(st);
@@ -419,6 +436,7 @@ void releaseWorkspaceResources(AppState& st) {
 void activateWorkspace(AppState& old, uint64_t id) {
     auto* next = workspaceById(id);
     if (!next || next == &old) return;
+    finishMoveDrag(old);
     old.inspectorUi.pssPicker().close();
     old.sfxPlaying = false;
     invalidateSfxPreview(old);

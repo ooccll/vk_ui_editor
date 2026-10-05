@@ -143,6 +143,29 @@ int main() {
         }
         check(!grouped.canUndo() && grouped.canRedo() && notifications == 4, "net-zero transaction preserves redo and sends no notification");
 
+        auto moved = document("position_move.prefab");
+        const auto moveBefore = moved.doc.arr;
+        auto moveTrs = moved.doc.arr[1]["_trs"];
+        moveTrs["array"][0] = 25.5;
+        {
+            EditDocument::HistoryTransaction drag(moved);
+            check(moved.setPositionMove(1, moveTrs, 3, {{"_left", 25.5}}).empty(), "position and widget move atomically");
+            moveTrs["array"][1] = -12.25;
+            check(moved.setPositionMove(1, moveTrs, 3, {{"_left", 25.5}, {"_top", 12.25}}).empty(), "subsequent drag frame");
+        }
+        const auto moveAfter = moved.doc.arr;
+        check(moved.undo() && moved.doc.arr == moveBefore && !moved.canUndo(), "whole drag is one undo");
+        check(moved.redo() && moved.doc.arr == moveAfter, "whole drag is one redo");
+        auto badTrs = moveTrs; badTrs["array"][0] = std::numeric_limits<double>::infinity();
+        check(!moved.setPositionMove(1, badTrs, 3, {{"_left", 999}}).empty() && moved.doc.arr == moveAfter,
+              "nonfinite position leaves both objects intact");
+        check(!moved.setPositionMove(1, moveTrs, 3, {{"_top", std::numeric_limits<double>::quiet_NaN()}}).empty()
+              && moved.doc.arr == moveAfter, "nonfinite widget margin leaves both objects intact");
+        check(!moved.setPositionMove(1, moveTrs, 3, {{"_enabled", 0}}).empty() && moved.doc.arr == moveAfter,
+              "move cannot alter unrelated widget fields");
+        check(moved.setPositionMove(1, moveTrs, 3, {{"_top", nullptr}}).empty() && !moved.doc.arr[3].contains("_top"),
+              "restore an originally missing margin exactly");
+
         auto saved = document("saved.prefab");
         const auto baseline = saved.doc.arr;
         check(saved.resizeArray(4, "/variables", -1, "cc.LuaVariable").empty() && saved.save().empty(), "save appended value object");

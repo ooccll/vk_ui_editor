@@ -14,6 +14,13 @@ struct Bounds {
     double left = 0.0, bottom = 0.0, width = 0.0, height = 0.0;
 };
 
+// GUI 移动工具的视图摆放：沿用固定平移，避免编辑时自动居中。
+// 不传此参数时保持 CLI、索引与原有预览的布局行为。
+struct PreviewPlacement {
+    bool rootPosition = true;
+    double x = 0.0, y = 0.0;
+};
+
 void rotateVec(double x, double y, double degrees, double& outX, double& outY);
 
 // 引擎 updateLocalMatrix2D 的 2D 线性部分：先旋转，缩放并入，最后 skew 剪切
@@ -58,7 +65,8 @@ void translateTree(Node* root, double dx, double dy);
 // applyWidgetToNode 会把它贴到画布边上，把居中结果覆盖掉。
 // （列为参考口径的 CLI / 对拍路径保持 false，仅 GUI 预览打开。）
 void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
-                   const std::function<void(Node*)>& textMeasure, bool centerContentByBounds = false);
+                   const std::function<void(Node*)>& textMeasure, bool centerContentByBounds = false,
+                   const PreviewPlacement* placement = nullptr);
 void refreshWorldBounds(Node* root);
 
 // 对应 layout_engine.layout_dynamic_root：把注入的动态子控件根挂到宿主节点下并布局

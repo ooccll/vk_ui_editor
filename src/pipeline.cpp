@@ -74,7 +74,8 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     }
     {
         ProfScope _p("layout.computeLayout");
-        computeLayout(root, opt.canvasW, opt.canvasH, opt.cocosCanvas, textMeasure, centerByBounds);
+        computeLayout(root, opt.canvasW, opt.canvasH, opt.cocosCanvas, textMeasure, centerByBounds,
+                      opt.previewPlacement);
     }
 
     if (opt.cocosCanvas) {

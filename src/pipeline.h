@@ -6,6 +6,8 @@
 
 namespace pr {
 
+struct PreviewPlacement;
+
 struct PipelineOptions {
     double canvasW = 1600.0;
     double canvasH = 900.0;
@@ -14,6 +16,7 @@ struct PipelineOptions {
     // 仅预览用：按整棵树的内容包围盒居中（见 computeLayout 的说明）。默认 false，
     // CLI / 状态 / 对拍路径保持参考实现的「锚点居中」口径。
     bool centerContentByBounds = false;
+    const PreviewPlacement* previewPlacement = nullptr;
     // 结构化诊断（字体无法解析/无法度量等），不进入对拍状态 JSON
     std::vector<Diagnostic>* diagnostics = nullptr;
 };

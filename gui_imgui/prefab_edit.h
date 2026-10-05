@@ -127,6 +127,9 @@ public:
     ordered_json value(int id, const std::string& pointer) const;
     std::string set(int id, const std::string& pointer, const ordered_json& value);
     std::string setProperty(int id, const Property& property, const ordered_json& value);
+    // 移动工具按快照更新变换及 Widget 边距；全部校验通过后才修改，null 边距恢复缺省字段。
+    std::string setPositionMove(int nodeId, const ordered_json& trs, int widgetId,
+                                const ordered_json& margins);
     std::string setWidgetOffset(int id, const std::string& name, const std::string& text);
     std::string resizeArray(int id, const std::string& pointer, int removeIndex,
                             const std::string& elementType);

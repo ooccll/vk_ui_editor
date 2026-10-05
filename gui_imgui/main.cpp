@@ -9,6 +9,7 @@
 #include "imgui_internal.h"
 #include "inspector.h"
 #include "node_clipboard.h"
+#include "move_gizmo.h"
 #include "ui_widgets.h"
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
@@ -364,6 +365,23 @@ struct AppState {
     bool guidesVisible = true;
     // 显示选中节点与悬停节点之间的控件/视觉测距（菜单「查看 → 间距」，快捷键 Alt+H；默认关闭，需要时用菜单或 Alt+H 打开）
     bool showSpacing = false;
+    bool moveToolEnabled = false;
+    bool movePlacementReady = false;
+    std::string movePlacementPath;
+    pr::PreviewPlacement movePlacement;
+    struct MoveDrag {
+        std::shared_ptr<inspector::EditDocument> document;
+        std::unique_ptr<inspector::EditDocument::HistoryTransaction> transaction;
+        gizmo::MovePlan plan;
+        ImVec2 startMouse{};
+        float zoom = 1;
+        int handle = 0; // 1=X，2=Y，3=XY
+    };
+    std::unique_ptr<MoveDrag> moveDrag;
+    ImVec2 moveAnchor{};
+    bool moveVisible = false;
+    int moveHover = 0;
+    std::string moveError;
     std::vector<float> horizontalGuides;
     std::vector<float> verticalGuides;
     int guideDragAxis = 0;              // 1=水平线，2=垂直线
@@ -617,6 +635,8 @@ ordered_json sessionStateJson(const AppState& fallback);
 ordered_json workspaceTestReport();
 void configureWorkspaceIndex(AppState& st);
 void recordUiControl(AppState& st, const std::string& name);
+
+void finishMoveDrag(AppState& st) { st.moveDrag.reset(); }
 
 void logLine(AppState& st, const std::string& s) {
     st.log.push_back(s);
@@ -1933,6 +1953,14 @@ void collectNodeRects(const pr::Node& node, const pr::Viewport& vp,
 
 bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = false) {
     if (abs.empty()) return false;
+    const bool keepMovePlacement = samePrefabPath(abs, st.currentAbs);
+    const bool sameMoveDocument = samePrefabPath(abs, st.movePlacementPath);
+    const bool captureMovePlacement = st.moveToolEnabled && (!sameMoveDocument || !st.movePlacementReady);
+    const bool keepMoveAnchor = captureMovePlacement && keepMovePlacement && st.previewTree && st.previewTree->root;
+    double moveRootX = keepMoveAnchor ? st.previewTree->root->worldAnchorX : 0;
+    double moveRootY = keepMoveAnchor ? st.previewTree->root->worldAnchorY : 0;
+    if (!keepMovePlacement) finishMoveDrag(st);
+    if (!sameMoveDocument) st.movePlacementReady = false;
     const ULONGLONG t0 = GetTickCount64();
     // 预览树常驻 AppState：测距的视觉边界按需探测，缓存要能跨帧复用，而探测需要
     // Node*（经 tree.byIdx 取），故树不能随本函数返回而销毁。每次渲染重建一棵新树。
@@ -1971,7 +1999,24 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     po.centerContentByBounds = st.centerContentByBounds;
     {
         pr::ProfScope _p("gui.prepareLayout");
-        pr::preparePrefabLayout(tree, abs, po);
+        if (captureMovePlacement) {
+            if (!keepMoveAnchor) {
+                pr::preparePrefabLayout(tree, abs, po);
+                moveRootX = tree.root->worldAnchorX; moveRootY = tree.root->worldAnchorY;
+                if (!pr::parsePrefabTreeData(document, tree, err)) { logLine(st, "[错误] " + err); return false; }
+            }
+            st.movePlacement = pr::PreviewPlacement{};
+            po.previewPlacement = &st.movePlacement;
+            pr::preparePrefabLayout(tree, abs, po);
+            st.movePlacement.x = moveRootX - tree.root->worldAnchorX;
+            st.movePlacement.y = moveRootY - tree.root->worldAnchorY;
+            pr::translateTree(tree.root, st.movePlacement.x, st.movePlacement.y);
+            st.movePlacementReady = true;
+            st.movePlacementPath = abs;
+        } else {
+            if (st.moveToolEnabled) po.previewPlacement = &st.movePlacement;
+            pr::preparePrefabLayout(tree, abs, po);
+        }
     }
 
     // Lua 动态：注入动态子控件后再渲染，并收集列表记录（对应 gui.py 的 no_lua=False 路径；
@@ -3542,6 +3587,7 @@ void moveResultSelection(AppState& st, int step) {
 }
 
 bool performHistoryAction(AppState& st, bool redo) {
+    finishMoveDrag(st);
     if (st.currentAbs.empty()) return false;
     if (!st.inspectorUi.commitAll(*st.editDocument)) {
         st.status = std::string(redo ? "重做" : "撤销") + "失败：" + st.inspectorUi.error;
@@ -3584,6 +3630,7 @@ bool performHistoryAction(AppState& st, bool redo) {
 }
 
 void handleShortcuts(AppState& st) {
+    if (st.moveDrag) return;
     ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) return;
     // 界面整体缩放（字号 + 控件尺寸一起变）：Ctrl+`+` 放大 / Ctrl+`-` 缩小 / Ctrl+`0` 复位。
@@ -4476,6 +4523,8 @@ void drawSearchBar(AppState& st) {
 }
 
 void processDocumentAction(AppState& st, bool& running) {
+    if (st.moveDrag && (st.pendingAction || g_closeRequested || ImGui::GetIO().AppFocusLost ||
+        st.moveDrag->document != st.editDocument || st.moveDrag->plan.nodeId != st.selectedNodeId)) finishMoveDrag(st);
     if (g_closeRequested) {
         st.pendingAction = true; st.pendingClose = true; st.actionApproved = false;
         g_closeRequested = false;
@@ -4714,7 +4763,9 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
             sfxState.invalidated = &st.previewInvalidated;
         }
         st.inspectorUi.setSfxState(sfxState);
+        ImGui::BeginDisabled(bool(st.moveDrag));
         st.inspectorUi.draw(*st.editDocument, st.selectedNodeId, st.currentAbs, g_uiScale, g_session->componentClipboard);
+        ImGui::EndDisabled();
         st.inspectorScrollY = ImGui::GetScrollY();
         ImGui::EndChild();
     } else {
@@ -5317,6 +5368,8 @@ void drawListPanel(AppState& st, float height) {
     if (collapse) setListPanelVisible(st, false);
 }
 
+#include "move_gizmo_ui.inl"
+
 void drawUi(AppState& st, bool& wantQuit) {
     TreeHover treeHover;
     ImDrawList* previewDrawList = nullptr;
@@ -5371,6 +5424,14 @@ void drawUi(AppState& st, bool& wantQuit) {
         const bool viewMenuOpen = ImGui::BeginMenu("查看");
         recordUiControl(st, "menu-view");
         if (viewMenuOpen) {
+            if (ImGui::MenuItem("移动变换工具", nullptr, &st.moveToolEnabled)) {
+                finishMoveDrag(st);
+                st.movePlacementReady = false;
+                st.moveVisible = false;
+                if (!st.currentAbs.empty()) renderPrefab(st, st.currentAbs);
+                saveGuiState(st);
+            }
+            recordUiControl(st, "menu-move-tool");
             if (ImGui::MenuItem("标尺", nullptr, &st.showRuler)) saveGuiState(st);
             recordUiControl(st, "menu-show-ruler");
             if (ImGui::MenuItem("辅助线", "Ctrl+H", &st.guidesVisible)) saveGuiState(st);
@@ -5595,16 +5656,25 @@ void drawUi(AppState& st, bool& wantQuit) {
         }
         optCheckbox("显示背景图", &st.showBackground);
         optCheckbox("渲染精灵", &st.sprites);
-        optCheckbox("根节点坐标生效", &st.cocosCanvas);
-        if (ImGui::IsItemHovered())
+        if (st.moveToolEnabled) {
+            bool effectiveRootPosition = true;
+            ImGui::BeginDisabled();
+            drawCheckbox("根节点坐标生效", &effectiveRootPosition);
+            ImGui::EndDisabled();
+        } else optCheckbox("根节点坐标生效", &st.cocosCanvas);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("勾选：采用 prefab 里根节点自身的 x/y（Cocos / CLI render 口径）。\n"
                               "不勾选：根节点坐标视为 (0,0)，内容摆到画布正中。\n"
-                              "要与 Cocos 里的位置完全一致，还需取消下方的「内容包围盒居中」。");
+                              "要与 Cocos 里的位置完全一致，还需取消下方的「内容包围盒居中」。\n"
+                              "移动变换工具开启期间，根节点坐标自动生效。");
+        ImGui::BeginDisabled(st.moveToolEnabled);
         optCheckbox("内容包围盒居中", &st.centerContentByBounds);   // 预览专用，见 PipelineOptions::centerContentByBounds
-        if (ImGui::IsItemHovered())
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("把整棵树的内容包围盒摆到画布正中（预览专用）。\n"
                               "关掉则回到 Cocos / CLI 的「锚点居中」口径，位置与 Cocos 完全一致。\n"
-                              "开启时会覆盖根节点 cc.Widget 的贴边摆放。");
+                              "开启时会覆盖根节点 cc.Widget 的贴边摆放。\n"
+                              "移动变换工具开启期间，保持当前布局平移，避免拖动时重新居中。");
         // 线框/名称是画布叠加（不重渲染，勾选即时生效）
         drawCheckbox("显示线框", &st.showWireframe);
         drawCheckbox("显示节点名", &st.showNames);
@@ -5721,8 +5791,9 @@ void drawUi(AppState& st, bool& wantQuit) {
         }
         ImVec2 imgOrg(viewCenter.x + st.pan.x - st.imgW * st.zoom * 0.5f,
                       viewCenter.y + st.pan.y - st.imgH * st.zoom * 0.5f);
-        bool guideInteraction = false;
-        if (st.showRuler) {
+        const bool moveInteraction = updateMoveGizmo(st, imgOrg, viewPos, viewMax, hovered);
+        bool guideInteraction = moveInteraction;
+        if (st.showRuler && !moveInteraction) {
             // 辅助线命中检测：基准为图像原点 imgOrg（与标尺刻度、图像绘制一致）。
             // 以 imgOrg 而非视图角 viewPos 为原点，缩放/平移后辅助线才始终贴在预览图的同一位置。
             auto hitTestGuide = [&](const ImVec2& m, int& axis, int& index) {
@@ -6042,7 +6113,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                 dl->AddRect(rect.first, rect.second, kSelectColor, 0.0f, 0, 2.0f);
             }
             // 选中节点与当前悬停节点之间的控件/视觉测距，叠加在高亮框之上。
-            drawMeasurementOverlay(st, dl, imgOrg, st.zoom);
+            if (!moveInteraction) drawMeasurementOverlay(st, dl, imgOrg, st.zoom);
             if (st.guidesVisible) {
                 const ImU32 guideColor = IM_COL32(0x38, 0xb8, 0xff, 0xff);
                 const ImU32 guideHoverColor = IM_COL32(0x7f, 0xe0, 0xff, 0xff);
@@ -6095,6 +6166,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                     hoverLabel(badge);
                 }
             }
+            drawMoveGizmo(st, dl, imgOrg);
             dl->PopClipRect();
         }
         if (st.showRuler) {
@@ -6417,6 +6489,16 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         ImGui::GetIO().AddMouseWheelEvent(action.value("horizontal", 0.0f), action.value("ticks", 0.0f));
     } else if (op == "input-trickle") {
         ImGui::GetIO().ConfigInputTrickleEventQueue = action.value("enabled", true);
+    } else if (op == "pointer") {
+        ImGui::GetIO().AddMousePosEvent(action.at("x").get<float>(), action.at("y").get<float>());
+        if (action.contains("down")) ImGui::GetIO().AddMouseButtonEvent(action.value("button", 0), action.at("down").get<bool>());
+    } else if (op == "focus-event") {
+        ImGui::GetIO().AddFocusEvent(action.at("focused").get<bool>());
+    } else if (op == "move-checkpoint") {
+        details["document"] = st.editDocument->doc.arr;
+        details["dirty"] = st.editDocument->dirty();
+        details["active"] = bool(st.moveDrag);
+        details["anchor"] = {st.moveAnchor.x, st.moveAnchor.y};
     } else if (op == "click" || op == "release" || op == "hover") {
         const auto target = action.value("target", "");
         ImVec4 rect{}; bool found = false;
@@ -6467,6 +6549,10 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"drafts", st.inspectorUi.hasDrafts()}, {"focusPanel", st.focusPanel},
         {"showRuler", st.showRuler}, {"guidesVisible", st.guidesVisible},
         {"showSpacing", st.showSpacing},
+        {"moveGizmo", {{"enabled", st.moveToolEnabled}, {"visible", st.moveVisible},
+            {"active", bool(st.moveDrag)}, {"hover", st.moveHover}, {"error", st.moveError},
+            {"anchor", {st.moveAnchor.x, st.moveAnchor.y}},
+            {"placement", {st.movePlacement.x, st.movePlacement.y}}}},
         {"horizontalGuides", st.horizontalGuides}, {"verticalGuides", st.verticalGuides},
         {"guideDragAxis", st.guideDragAxis}, {"guideDragPosition", st.guideDragPosition},
         {"guideHoverAxis", st.guideHoverAxis}, {"guideHoverIndex", st.guideHoverIndex},

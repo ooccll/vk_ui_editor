@@ -585,3 +585,15 @@ python tests/gui_list_view.py
 覆盖无当前文件、同名文件精确定位、长目录文件居中、短目录标题与文件同时可见、定位后手动滚动、新建分页、
 普通切页保持展开和滚动、重新进入树视图、会话恢复、列表隐藏期间保留定位请求，以及文件不在结果集或恢复失败。
 逐次检查源预制未改变，截图和 JSON 位于 `tests/out/gui_list_view/`。
+
+## 移动变换工具
+
+```powershell
+python tests/gui_move_gizmo.py
+```
+
+使用隔离的 Prefab 与真实 ImGui 鼠标事件，覆盖默认关闭/无快捷键、每页状态恢复、三档 DPI、X/Y/XY 拖动、
+父级旋转/镜像/缩放、根节点坐标自动生效、固定居中偏移、Widget 绝对/百分比/双边对齐/祖先 Target、
+Layout 和不可逆变换禁用、零尺寸百分比目标、无效草稿、移出画布、失焦与拖动中切换共享分页、
+单步撤销重做、零位移不记历史及保存重载。截图与报告位于 `tests/out/gui_move_gizmo/`。
+原子位置/Widget 更新及非有限数校验也由 `undo_redo_test.cpp` 检查。

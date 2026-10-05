@@ -1005,6 +1005,40 @@ std::string EditDocument::set(int id, const std::string& pointer, const ordered_
         return setProperty(id, prop, object);
     } catch (const std::exception&) { return "属性路径无效"; }
 }
+std::string EditDocument::setPositionMove(int nodeId, const ordered_json& trs, int widgetId,
+                                         const ordered_json& margins) {
+    if (!validObject(nodeId) || !isNode(doc.arr[nodeId])) return "移动目标节点已失效";
+    if (!trs.is_object() || !trs.contains("array") || !trs["array"].is_array() || trs["array"].size() < 10)
+        return "节点变换数据无效";
+    for (int i = 0; i < 3; ++i)
+        if (!trs["array"][i].is_number() || !finite(trs["array"][i])) return "位置必须是有限数";
+    static const std::set<std::string> keys = {
+        "_left", "_right", "_horizontalCenter", "_bottom", "_top", "_verticalCenter"};
+    if (!margins.is_object()) return "Widget 边距数据无效";
+    if (widgetId >= 0) {
+        if (!validObject(widgetId) || objectType(doc.arr[widgetId]) != "cc.Widget" ||
+            nodeOfComponent(doc.arr, widgetId) != nodeId) return "移动目标 Widget 已失效";
+        for (auto it = margins.begin(); it != margins.end(); ++it)
+            if (!keys.count(it.key()) || (!it.value().is_null() &&
+                (!it.value().is_number() || !finite(it.value())))) return "Widget 边距必须是有限数";
+    } else if (!margins.empty()) return "移动目标 Widget 不存在";
+    bool changed = doc.arr[nodeId].value("_trs", ordered_json()) != trs;
+    if (widgetId >= 0) for (auto it = margins.begin(); it != margins.end(); ++it) {
+        const auto& widget = doc.arr[widgetId];
+        changed |= it.value().is_null() ? widget.contains(it.key())
+            : !widget.contains(it.key()) || widget[it.key()] != it.value();
+    }
+    if (!changed) return "";
+    HistoryTransaction transaction(*this);
+    doc.arr[nodeId]["_trs"] = trs;
+    if (widgetId >= 0) for (auto it = margins.begin(); it != margins.end(); ++it) {
+        if (it.value().is_null()) doc.arr[widgetId].erase(it.key());
+        else doc.arr[widgetId][it.key()] = it.value();
+    }
+    markDirtyId(nodeId);
+    updateDirty();
+    return "";
+}
 std::string EditDocument::setWidgetOffset(int id, const std::string& name, const std::string& text) {
     HistoryTransaction transaction(*this);
     static const std::map<std::string, std::string> units = {{"top", "isAbsoluteTop"}, {"bottom", "isAbsoluteBottom"},

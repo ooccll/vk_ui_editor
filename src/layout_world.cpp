@@ -460,7 +460,8 @@ void translateTree(Node* root, double dx, double dy) {
 }
 
 void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
-                   const std::function<void(Node*)>& textMeasure, bool centerContentByBounds) {
+                   const std::function<void(Node*)>& textMeasure, bool centerContentByBounds,
+                   const PreviewPlacement* placement) {
     root->worldScaleX = root->scaleX;
     root->worldScaleY = root->scaleY;
     root->worldRotationZ = root->eulerZ;
@@ -471,8 +472,9 @@ void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
     root->linC = rootLinear.c; root->linD = rootLinear.d;
     root->hasLinear = true;
 
-    root->worldAnchorX = canvasW * 0.5 + (cocosCanvas ? root->posX : 0.0);
-    root->worldAnchorY = canvasH * 0.5 + (cocosCanvas ? root->posY : 0.0);
+    const bool rootPosition = placement ? placement->rootPosition : cocosCanvas;
+    root->worldAnchorX = canvasW * 0.5 + (rootPosition ? root->posX : 0.0);
+    root->worldAnchorY = canvasH * 0.5 + (rootPosition ? root->posY : 0.0);
     updateWorldBounds(root);
     applyWidgetToNode(root, Bounds{0.0, 0.0, canvasW, canvasH});
 
@@ -499,7 +501,9 @@ void computeLayout(Node* root, double canvasW, double canvasH, bool cocosCanvas,
     // 居中可见；整屏面板的根节点本就等于画布大小，只是有动画节点向外溢出（例：PanelLeftBag 的
     // 根节点正好 1600×900、联合包围盒 2110×1100），此时画布本身就是取景框，平移只会把可见的
     // 那一部分推出画布。
-    if (centerContentByBounds) {
+    if (placement) {
+        translateTree(root, placement->x, placement->y);
+    } else if (centerContentByBounds) {
         // renderer._build_viewport 的 _root_matches_canvas_size 分支：根节点自身尺寸等于画布尺寸
         // 时，参考实现把视口偏移取成 -abs_left/-abs_bottom，等价于把根节点包围盒对到画布原点。
         // 根节点被自身 cc.Widget 摆到画布外时（例：PanelActivityCalendar 的 _left=1784.956 /
