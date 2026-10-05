@@ -11,6 +11,7 @@
 #include "node_clipboard.h"
 #include "move_gizmo.h"
 #include "ccreator_export.h"
+#include "atlas_tools.h"
 #include "ui_widgets.h"
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
@@ -2613,6 +2614,7 @@ void loadGuiState(AppState& st, bool preferencesOnly = false) {
         return;   // 损坏的状态文件按「无状态」处理（同原版）
     }
     if (!doc.is_object()) return;
+    if (doc.contains("atlas_tools")) atlas::loadPreferences(doc["atlas_tools"]);
     loadRecentModified(doc);
     if (g_session) g_session->inspectorLanguage = pr::strOr(pr::member(doc, "inspector_language"), "en") == "zh"
         ? inspector::InspectorLanguage::Chinese : inspector::InspectorLanguage::English;
@@ -2645,6 +2647,7 @@ void loadGuiState(AppState& st, bool preferencesOnly = false) {
 void saveGuiState(const AppState& st) {
     if (st.disableState) return;
     ordered_json doc = sessionStateJson(st);
+    doc["atlas_tools"] = atlas::preferences();
     if (g_session) doc["sfx_client_root"] = g_session->lastSfxRoot;
     std::string err;
     writeFileBin(u8path(guiStatePath(st)), doc.dump(2), err);   // 失败不打断界面（同原版）
@@ -5710,6 +5713,7 @@ void drawUi(AppState& st, bool& wantQuit) {
             recordUiControl(st, "menu-output-directory");
             ImGui::EndMenu();
         }
+        atlas::menu([&](const char* name) { recordUiControl(st, name); });
         ImGui::EndMenuBar();
     }
     if (openDirectoryRequested) openDirPicked(st);
@@ -6621,6 +6625,8 @@ void drawUi(AppState& st, bool& wantQuit) {
         performHistoryAction(st, redo);
     }
     ImGui::PopID();
+    atlas::draw(g_hwnd, g_uiScale, [&](const char* name) { recordUiControl(st, name); },
+        [&](const std::string& line) { logLine(st, line); }, [&] { saveGuiState(st); });
     ImGui::End();
     (void)wantQuit;
 }
@@ -6643,7 +6649,8 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
     const auto op = action.value("op", "");
     std::string error;
     ordered_json details = ordered_json::object();
-    if (op == "save-dialog")
+    if (atlas::testAction(action, error)) {}
+    else if (op == "save-dialog")
         g_testPrefabSaveChoices.push_back({action.value("path", ""), action.value("error", ""), action.value("overwrite", false)});
     else if (op == "new-prefab") requestWorkspace("new-prefab", st.workspaceId);
     else if (op == "new-tab" || op == "activate-tab" || op == "close-tab")
@@ -6793,6 +6800,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"inspector", st.showInspector}, {"selected", st.selectedNodeId}, {"current", st.currentAbs},
         {"error", st.inspectorUi.error}, {"events", st.testEvents}, {"controls", controls}, {"running", running},
         {"ccreator", {{"busy", ccreatorExportBusy()}, {"starts", ccreatorExportState().starts}, {"result", ccreatorExportState().lastResult}}},
+        {"atlas", atlas::testState()},
         {"unsavedPopup", st.unsavedPopup}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
         {"imageHash", hash}, {"imageSize", {st.imgW, st.imgH}},
         {"previewHoverDoc", {st.lastHoverDocX, st.lastHoverDocY}},
@@ -7693,6 +7701,7 @@ int main(int argc, char** argv) {
                         static_cast<double>(ImGui::GetStyle().FontScaleMain), st.status.c_str());
             std::fflush(stdout);
         }
+        atlas::shutdown();
         for (auto& workspace : session.workspaces) releaseWorkspaceResources(*workspace);
         ImGui_ImplDX11_Shutdown();
         ImGui_ImplWin32_Shutdown();
@@ -7776,6 +7785,7 @@ int main(int argc, char** argv) {
 
     }
 
+    atlas::shutdown();
     saveGuiState(st);   // 退出时落盘（路径 + 上次打开的 prefab + 索引路径）
     for (auto& workspace : session.workspaces) releaseWorkspaceResources(*workspace);
     session.workspaces.clear();

@@ -1,0 +1,500 @@
+#include "atlas_jobs.h"
+#include "raster_image.h"
+#include "sha256.h"
+#include <windows.h>
+#include <intrin.h>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cctype>
+#include <fstream>
+#include <memory>
+#include <regex>
+#include <sstream>
+#include <stdexcept>
+
+namespace atlas {
+namespace {
+struct Handle {
+    HANDLE value = nullptr;
+    ~Handle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+    Handle() = default;
+    Handle(const Handle&) = delete;
+};
+std::string pathText(const fs::path& p) { return p.u8string(); }
+std::string read(const fs::path& p) {
+    std::string data, error;
+    if (!readFileBin(p, data, error)) throw std::runtime_error(error);
+    return data;
+}
+void write(const fs::path& p, const std::string& data) {
+    std::string error;
+    if (!writeFileBin(p, data, error)) throw std::runtime_error(error);
+}
+fs::path normalized(const fs::path& p) { return fs::weakly_canonical(fs::absolute(p)); }
+std::wstring key(const fs::path& p) {
+    auto s = normalized(p).wstring();
+    if (!s.empty()) CharLowerBuffW(s.data(), DWORD(s.size()));
+    return s;
+}
+bool inside(const fs::path& p, const fs::path& root) {
+    const auto a = key(p), b = key(root);
+    return a == b || (a.size() > b.size() && a.compare(0, b.size(), b) == 0 &&
+        (a[b.size()] == L'\\' || a[b.size()] == L'/'));
+}
+void cancelled(const std::atomic<bool>& cancel) {
+    if (cancel.load()) throw std::runtime_error("任务已取消");
+}
+std::wstring environment(const wchar_t* name) {
+    wchar_t buf[32768]; const auto n = GetEnvironmentVariableW(name, buf, 32768);
+    return n && n < 32768 ? std::wstring(buf, n) : std::wstring();
+}
+struct Tools {
+    fs::path root, packer, encoder, indexDir, indexExe, indexOutput, mui;
+    std::vector<fs::path> allowed;
+};
+Tools tools() {
+    Tools t;
+    const auto override = environment(L"PREFAB_PREVIEW_ATLAS_TOOLS");
+    if (!override.empty()) t.root = normalized(fs::path(override));
+    else {
+        HKEY registry = nullptr;
+        if (RegOpenKeyExW(HKEY_CLASSES_ROOT, L"Directory\\shell\\Jx3KMUIGenAtlas\\command", 0,
+            KEY_QUERY_VALUE, &registry) != ERROR_SUCCESS) throw std::runtime_error("未找到图集工具右键配置；可设置 PREFAB_PREVIEW_ATLAS_TOOLS 指向工程 Tools 目录");
+        wchar_t command[32768]{}; DWORD length = sizeof(command), type = 0;
+        const auto result = RegQueryValueExW(registry, nullptr, nullptr, &type, reinterpret_cast<BYTE*>(command), &length);
+        RegCloseKey(registry);
+        if (result != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) throw std::runtime_error("无法读取图集工具右键配置");
+        std::wstring cmd(command);
+        if (type == REG_EXPAND_SZ) { wchar_t expanded[32768]; if (!ExpandEnvironmentStringsW(cmd.c_str(), expanded, 32768)) throw std::runtime_error("无法展开图集工具路径"); cmd = expanded; }
+        const auto end = cmd.size() && cmd.front() == L'"' ? cmd.find(L'"', 1) : cmd.find(L' ');
+        const auto executable = cmd.substr(cmd.size() && cmd.front() == L'"' ? 1 : 0,
+            end == std::wstring::npos ? std::wstring::npos : end - (cmd.front() == L'"' ? 1 : 0));
+        t.root = normalized(fs::path(executable).parent_path().parent_path());
+    }
+    t.packer = t.root / "TexturePacker/bin/TexturePacker.exe";
+    t.encoder = t.root / "Astcenc/astcenc-sse2.exe";
+    // SSE2 runs on all supported x64 machines; use AVX2 only when the OS enables its state too.
+    int cpu[4]{}; __cpuid(cpu, 1);
+    if (IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) && (cpu[2] & (1 << 29)) && (cpu[2] & (1 << 23)))
+        t.encoder = t.root / "Astcenc/astcenc-avx2.exe";
+    if (!fs::is_regular_file(t.encoder)) t.encoder = t.root / "Astcenc/astcenc-sse2.exe";
+    t.indexDir = t.root / "SpriteNameToFile"; t.indexExe = t.indexDir / "SpriteNameToFile.exe";
+    const auto ini = t.indexDir / "SpriteNameToFile.ini";
+    if (fs::is_regular_file(ini)) {
+        std::istringstream lines(read(ini)); std::string line; bool first = true;
+        while (std::getline(lines, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (first && line.compare(0, 3, "\xef\xbb\xbf") == 0) line.erase(0, 3);
+            if (line.empty()) continue;
+            const auto p = normalized(t.indexDir / u8path(line));
+            if (first) { t.indexOutput = p / "UISpriteNameToFileTab.lua"; t.mui = p.parent_path().parent_path(); first = false; }
+            else if ((p.filename() == "UIAtlas2" || p.filename() == "Resource") && fs::is_directory(p) && inside(p, t.mui)) t.allowed.push_back(p);
+        }
+    }
+    return t;
+}
+void requireFile(const fs::path& p) {
+    if (!fs::is_regular_file(p)) throw std::runtime_error("缺少工具文件：" + pathText(p));
+}
+struct Entry { fs::path source, relative; };
+struct Prepared { Tools tools; fs::path output; std::vector<Entry> entries; std::vector<fs::path> targets; };
+bool png(const fs::path& p) { auto s = p.extension().wstring(); if (!s.empty()) CharLowerBuffW(s.data(), DWORD(s.size())); return s == L".png"; }
+bool validName(const std::string& name) {
+    if (name.empty()) return false;
+    const auto wide = u8path(name).wstring();
+    if (wide.size() > 240 || wide.back() == L'.' || wide.back() == L' ' || wide.find_first_of(L"<>:\"/\\|?*") != std::wstring::npos) return false;
+    for (auto c : wide) if (c < 32) return false;
+    auto stem = wide.substr(0, wide.find(L'.')); CharUpperBuffW(stem.data(), DWORD(stem.size()));
+    if (stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL" ||
+        (stem.size() == 4 && (stem.substr(0, 3) == L"COM" || stem.substr(0, 3) == L"LPT") && stem[3] >= L'1' && stem[3] <= L'9')) return false;
+    return true;
+}
+std::vector<Entry> collect(const Request& request) {
+    std::vector<Entry> entries;
+    std::set<std::wstring> sources;
+    fs::path previousOutput;
+    if (request.pack && !request.output.empty() && validName(request.name)) previousOutput = normalized(u8path(request.output) / u8path(request.name + ".png"));
+    auto add = [&](const fs::path& source, fs::path relative) {
+        if (!png(source)) return;
+        const auto actual = normalized(source);
+        if (!previousOutput.empty() && key(actual) == key(previousOutput)) return;
+        if (sources.insert(key(actual)).second) entries.push_back({actual, request.pack ? actual.filename() : relative});
+    };
+    for (const auto& input : request.inputs) {
+        const auto path = normalized(u8path(input));
+        if (fs::is_directory(path)) {
+            if (request.recursive) {
+                for (auto it = fs::recursive_directory_iterator(path); it != fs::recursive_directory_iterator(); ++it) {
+                    const auto& entry = *it;
+                    const auto attributes = GetFileAttributesW(entry.path().c_str());
+                    if (entry.is_symlink() || (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT))) { it.disable_recursion_pending(); continue; }
+                    if (entry.is_regular_file()) add(entry.path(), entry.path().lexically_relative(path));
+                }
+            } else for (const auto& entry : fs::directory_iterator(path)) if (entry.is_regular_file()) add(entry.path(), entry.path().filename());
+        } else if (fs::is_regular_file(path) && png(path)) add(path, path.filename());
+        else throw std::runtime_error("输入不是PNG或有效目录：" + input);
+    }
+    if (entries.empty()) throw std::runtime_error("没有找到待处理的PNG图片");
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.relative.native() < b.relative.native(); });
+    std::map<std::wstring, fs::path> names;
+    for (const auto& entry : entries) {
+        auto relative = entry.relative; if (!request.pack) relative.replace_extension(".ktx");
+        auto name = relative.wstring(); CharLowerBuffW(name.data(), DWORD(name.size()));
+        const auto previous = names.find(name);
+        if (previous != names.end()) throw std::runtime_error("输出名称冲突：" + pathText(previous->second) + " 和 " + pathText(entry.source));
+        names.emplace(name, entry.source);
+    }
+    return entries;
+}
+Prepared prepare(const Request& request) {
+    Prepared p; p.tools = tools();
+    if (request.output.empty()) throw std::runtime_error("请选择保存目录");
+    p.output = normalized(u8path(request.output));
+    if (!fs::is_directory(p.output)) throw std::runtime_error("保存目录不存在：" + pathText(p.output));
+    if (request.pack) {
+        requireFile(p.tools.packer); requireFile(p.tools.indexExe);
+        if (p.tools.indexOutput.empty() || p.tools.allowed.empty()) throw std::runtime_error("游戏索引配置缺少有效的 UIAtlas2 或 Resource 目录");
+        if (!std::any_of(p.tools.allowed.begin(), p.tools.allowed.end(), [&](const fs::path& root) { return inside(p.output, root); }))
+            throw std::runtime_error("图集只能保存到游戏 UIAtlas2、Resource 或其子目录");
+        if (!validName(request.name)) throw std::runtime_error("请输入有效的图集名称，不要包含路径或文件扩展名");
+        for (const auto* ext : {".png", ".plist", ".json"}) p.targets.push_back(p.output / u8path(request.name + ext));
+        if (request.ktx) p.targets.push_back(p.output / u8path(request.name + ".ktx"));
+        else if (fs::exists(p.output / u8path(request.name + ".ktx"))) throw std::runtime_error("已有同名 KTX，请勾选同时生成KTX，或使用新的图集名称");
+    }
+    if (!request.pack || request.ktx) requireFile(p.tools.encoder);
+    p.entries = collect(request);
+    for (auto& entry : p.entries) {
+        auto relative = entry.relative; if (!request.pack) relative.replace_extension(".ktx");
+        if (!request.pack) { const auto dest = normalized(p.output / relative); if (!inside(dest, p.output)) throw std::runtime_error("输出路径超出保存目录"); p.targets.push_back(dest); }
+    }
+    return p;
+}
+ordered_json summary(const Prepared& p) {
+    ordered_json result{{"ok", true}, {"count", p.entries.size()}, {"files", ordered_json::array()}, {"targets", ordered_json::array()}, {"existing", ordered_json::array()}};
+    for (const auto& entry : p.entries) result["files"].push_back(pathText(entry.source));
+    for (const auto& target : p.targets) { result["targets"].push_back(pathText(target)); if (fs::exists(target)) result["existing"].push_back(pathText(target)); }
+    return result;
+}
+std::wstring quote(const std::wstring& arg) {
+    std::wstring out = L"\""; size_t slashes = 0;
+    for (auto c : arg) { if (c == L'\\') { ++slashes; continue; } out.append(slashes * (c == L'"' ? 2 : 1), L'\\'); slashes = 0; if (c == L'"') out += L'\\'; out += c; }
+    out.append(slashes * 2, L'\\'); return out + L"\"";
+}
+std::string textOutput(const std::string& bytes) {
+    if (bytes.empty()) return {};
+    UINT cp = CP_UTF8; auto n = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, bytes.data(), int(bytes.size()), nullptr, 0);
+    if (!n) { cp = 936; n = MultiByteToWideChar(cp, 0, bytes.data(), int(bytes.size()), nullptr, 0); }
+    std::wstring wide(n, 0); if (n) MultiByteToWideChar(cp, 0, bytes.data(), int(bytes.size()), wide.data(), n);
+    return fs::path(wide).u8string();
+}
+std::string process(const fs::path& executable, const std::vector<std::wstring>& args, const fs::path& cwd,
+    const std::atomic<bool>& cancel, int timeoutMs = 120000) {
+    cancelled(cancel); SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    Handle pipe, writePipe, child, thread, job, input;
+    if (!CreatePipe(&pipe.value, &writePipe.value, &attributes, 0)) throw std::runtime_error("无法创建任务管道");
+    SetHandleInformation(pipe.value, HANDLE_FLAG_INHERIT, 0);
+    input.value = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &attributes, OPEN_EXISTING, 0, nullptr);
+    job.value = CreateJobObjectW(nullptr, nullptr); JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!job.value || !SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) throw std::runtime_error("无法创建进程任务");
+    STARTUPINFOW startup{}; startup.cb = sizeof(startup); startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdOutput = startup.hStdError = writePipe.value; startup.hStdInput = input.value;
+    std::wstring command = quote(executable.wstring()); for (const auto& arg : args) command += L" " + quote(arg);
+    if (command.size() >= 32760) throw std::runtime_error("命令行过长");
+    PROCESS_INFORMATION info{};
+    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
+        nullptr, cwd.c_str(), &startup, &info)) throw std::runtime_error("无法启动 " + pathText(executable) + "（Win32 " + std::to_string(GetLastError()) + "）");
+    child.value = info.hProcess; thread.value = info.hThread;
+    if (!AssignProcessToJobObject(job.value, child.value)) { TerminateProcess(child.value, 1); WaitForSingleObject(child.value, 5000); throw std::runtime_error("无法管理任务进程"); }
+    struct FinishJob {
+        HANDLE job, process;
+        ~FinishJob() { TerminateJobObject(job, 1); WaitForSingleObject(process, 5000); }
+    } finish{job.value, child.value};
+    CloseHandle(writePipe.value); writePipe.value = nullptr;
+    if (ResumeThread(thread.value) == DWORD(-1)) throw std::runtime_error("无法恢复任务进程");
+    std::string output; const auto started = GetTickCount64();
+    while (true) {
+        cancelled(cancel);
+        if (timeoutMs > 0 && GetTickCount64() - started > static_cast<ULONGLONG>(timeoutMs)) throw std::runtime_error("任务进程超时：" + pathText(executable));
+        DWORD available = 0;
+        if (PeekNamedPipe(pipe.value, nullptr, 0, nullptr, &available, nullptr) && available) {
+            char buf[4096]; DWORD n = 0;
+            if (ReadFile(pipe.value, buf, DWORD(std::min<size_t>(sizeof(buf), available)), &n, nullptr)) output.append(buf, n);
+            if (output.size() > 2 * 1024 * 1024) output.erase(0, output.size() - 1024 * 1024);
+            continue;
+        }
+        if (WaitForSingleObject(child.value, 20) == WAIT_OBJECT_0) {
+            if (PeekNamedPipe(pipe.value, nullptr, 0, nullptr, &available, nullptr) && available) continue;
+            break;
+        }
+    }
+    DWORD code = 1; GetExitCodeProcess(child.value, &code);
+    if (code) throw std::runtime_error(pathText(executable.filename()) + " 失败（退出码 " + std::to_string(code) + "）：\n" + textOutput(output));
+    return textOutput(output);
+}
+struct Lock {
+    Handle handle; bool acquired = false;
+    explicit Lock(const fs::path& path) {
+        const auto name = u8path("Local\\PrefabAtlas-" + pr::sha256Hex(pathText(fs::path(key(path))))).wstring();
+        handle.value = CreateMutexW(nullptr, FALSE, name.c_str());
+        const auto status = handle.value ? WaitForSingleObject(handle.value, 0) : WAIT_FAILED;
+        acquired = status == WAIT_OBJECT_0 || status == WAIT_ABANDONED;
+        if (!acquired) throw std::runtime_error("另一工具窗口正在处理：" + pathText(path));
+    }
+    ~Lock() { if (acquired) ReleaseMutex(handle.value); }
+};
+struct Temp {
+    fs::path path;
+    bool keep = false;
+    Temp() {
+        const auto root = userDataDir(); if (root.empty()) throw std::runtime_error("无法取得工具缓存目录");
+        path = u8path(root) / "atlas" / ("task-" + std::to_string(GetCurrentProcessId()) + "-" + pr::sha256Hex(genFileId()).substr(0, 12)); fs::create_directories(path);
+    }
+    ~Temp() { if (!keep) { std::error_code ec; fs::remove_all(path, ec); } }
+};
+void replace(const fs::path& source, const fs::path& target) {
+    fs::create_directories(target.parent_path());
+    const auto incoming = target.parent_path() / (L".prefab-atlas-" + u8path(pr::sha256Hex(genFileId()).substr(0, 16)).wstring() + L".tmp");
+    try {
+        fs::copy_file(source, incoming, fs::copy_options::overwrite_existing);
+        if (!MoveFileExW(incoming.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) throw std::runtime_error("无法发布文件：" + pathText(target) + "（Win32 " + std::to_string(GetLastError()) + "）");
+    } catch (...) { std::error_code ec; fs::remove(incoming, ec); throw; }
+}
+struct Transaction {
+    fs::path backupRoot; std::vector<std::pair<fs::path, fs::path>> backups;
+    explicit Transaction(const fs::path& root) : backupRoot(root / "backup") { fs::create_directory(backupRoot); }
+    void remember(const fs::path& target) {
+        fs::path backup;
+        if (fs::exists(target)) { backup = backupRoot / std::to_string(backups.size()); fs::copy_file(target, backup); }
+        backups.emplace_back(target, backup);
+    }
+    std::string rollback() {
+        std::string errors;
+        for (auto it = backups.rbegin(); it != backups.rend(); ++it) try {
+            if (it->second.empty()) fs::remove(it->first);
+            else if (!fs::is_regular_file(it->first) || read(it->first) != read(it->second)) replace(it->second, it->first);
+        } catch (const std::exception& e) { errors += "\n恢复失败：" + std::string(e.what()); }
+        backups.clear(); return errors;
+    }
+};
+
+// TexturePacker emits the standard XML plist subset. External DTDs are never loaded.
+class Plist {
+    const std::string& xml; size_t pos = 0;
+    void space() {
+        while (pos < xml.size()) {
+            if (std::isspace(static_cast<unsigned char>(xml[pos]))) { ++pos; continue; }
+            const auto comment = xml.compare(pos, 4, "<!--") == 0;
+            if (comment || xml.compare(pos, 2, "<?") == 0 || xml.compare(pos, 9, "<!DOCTYPE") == 0) {
+                const std::string end = comment ? "-->" : xml[pos + 1] == '?' ? "?>" : ">";
+                const auto finish = xml.find(end, pos); if (finish == std::string::npos) throw std::runtime_error("plist XML不完整"); pos = finish + end.size(); continue;
+            }
+            break;
+        }
+    }
+    std::string tag() { space(); if (pos >= xml.size() || xml[pos] != '<') throw std::runtime_error("plist XML标签无效"); const auto end = xml.find('>', pos); if (end == std::string::npos) throw std::runtime_error("plist XML标签不完整"); auto value = xml.substr(pos + 1, end - pos - 1); pos = end + 1; return value; }
+    static std::string unescape(const std::string& value) {
+        std::string out;
+        for (size_t i = 0; i < value.size(); ++i) {
+            if (value[i] != '&') { out += value[i]; continue; }
+            const auto end = value.find(';', i); if (end == std::string::npos) throw std::runtime_error("plist XML实体无效");
+            const auto entity = value.substr(i + 1, end - i - 1);
+            if (entity == "amp") out += '&'; else if (entity == "lt") out += '<'; else if (entity == "gt") out += '>';
+            else if (entity == "quot") out += '"'; else if (entity == "apos") out += '\'';
+            else if (entity.size() > 1 && entity[0] == '#') {
+                const auto cp = std::stoul(entity.substr(entity[1] == 'x' ? 2 : 1), nullptr, entity[1] == 'x' ? 16 : 10);
+                if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) throw std::runtime_error("plist XML字符无效");
+                std::wstring wide; if (cp <= 0xffff) wide += wchar_t(cp); else { wide += wchar_t(0xd800 + ((cp - 0x10000) >> 10)); wide += wchar_t(0xdc00 + ((cp - 0x10000) & 1023)); } out += fs::path(wide).u8string();
+            } else throw std::runtime_error("plist XML包含未知实体");
+            i = end;
+        }
+        return out;
+    }
+    std::string string(const std::string& name) { const auto end = xml.find("</" + name + ">", pos); if (end == std::string::npos) throw std::runtime_error("plist文本不完整"); const auto text = unescape(xml.substr(pos, end - pos)); pos = end; tag(); return text; }
+    ordered_json value(int depth = 0) {
+        if (depth > 64) throw std::runtime_error("plist嵌套过深");
+        const auto type = tag();
+        if (type == "dict" || type == "array") {
+            ordered_json result = type == "dict" ? ordered_json::object() : ordered_json::array();
+            while (true) {
+                space(); if (xml.compare(pos, 2, "</") == 0) { if (tag() != "/" + type) throw std::runtime_error("plist闭合标签不匹配"); break; }
+                if (type == "dict") { if (tag() != "key") throw std::runtime_error("plist字典缺少key"); auto k = string("key"); if (result.contains(k)) throw std::runtime_error("plist中图素名称重复：" + k); result[k] = value(depth + 1); }
+                else result.push_back(value(depth + 1));
+            }
+            return result;
+        }
+        if (type == "dict/" || type == "dict /") return ordered_json::object();
+        if (type == "array/" || type == "array /") return ordered_json::array();
+        if (type == "true/" || type == "true /") return true;
+        if (type == "false/" || type == "false /") return false;
+        if (type == "string/" || type == "string /") return "";
+        if (type == "string") return string(type);
+        if (type == "integer") return std::stoll(string(type));
+        if (type == "real") return std::stod(string(type));
+        throw std::runtime_error("不支持的plist标签：" + type);
+    }
+public:
+    explicit Plist(const std::string& data) : xml(data) {}
+    ordered_json parse() { if (xml.compare(0, 3, "\xef\xbb\xbf") == 0) pos = 3; if (tag().compare(0, 5, "plist") != 0) throw std::runtime_error("不是plist XML"); auto result = value(); if (tag() != "/plist") throw std::runtime_error("plist未闭合"); return result; }
+};
+std::string escape(const std::string& value) {
+    std::string out; for (auto c : value) { if (c == '&') out += "&amp;"; else if (c == '<') out += "&lt;"; else if (c == '>') out += "&gt;"; else if (c == '"') out += "&quot;"; else if (c == '\'') out += "&apos;"; else out += c; } return out;
+}
+std::string xmlValue(const ordered_json& value) {
+    if (value.is_object()) { std::string out = "<dict>\n"; for (auto it = value.begin(); it != value.end(); ++it) out += "<key>" + escape(it.key()) + "</key>" + xmlValue(it.value()); return out + "</dict>\n"; }
+    if (value.is_array()) { std::string out = "<array>\n"; for (const auto& item : value) out += xmlValue(item); return out + "</array>\n"; }
+    if (value.is_boolean()) return value.get<bool>() ? "<true/>\n" : "<false/>\n";
+    if (value.is_number_integer()) return "<integer>" + value.dump() + "</integer>\n";
+    if (value.is_number()) return "<real>" + value.dump() + "</real>\n";
+    if (!value.is_string()) throw std::runtime_error("plist字段类型无效");
+    return "<string>" + escape(value.get<std::string>()) + "</string>\n";
+}
+std::vector<int> numbers(const std::string& value, size_t count) {
+    static const std::regex pattern("-?[0-9]+"); std::vector<int> result;
+    for (auto it = std::sregex_iterator(value.begin(), value.end(), pattern); it != std::sregex_iterator(); ++it) result.push_back(std::stoi(it->str()));
+    if (result.size() != count) throw std::runtime_error("plist坐标格式无效：" + value); return result;
+}
+void convertPlist(const fs::path& plist, const fs::path& json, const fs::path& finalTexture, const fs::path& mui, size_t count) {
+    auto data = read(plist); auto document = Plist(data).parse();
+    auto& frames = document.at("frames"); if (!frames.is_object() || frames.size() != count) throw std::runtime_error("图集图素数量与输入不一致");
+    auto base = finalTexture; base.replace_extension();
+    auto prefix = base.lexically_relative(mui).generic_u8string(); std::replace(prefix.begin(), prefix.end(), '/', '_'); prefix += '_';
+    ordered_json renamed = ordered_json::object(), output = ordered_json::array();
+    for (auto it = frames.begin(); it != frames.end(); ++it) {
+        auto name = u8path(it.key()).filename().u8string(); if (name.compare(0, prefix.size(), prefix) != 0) name = prefix + name;
+        if (renamed.contains(name)) throw std::runtime_error("图集图素名称重复：" + name);
+        const auto& frame = it.value(); const auto rect = numbers(frame.at("frame").get<std::string>(), 4);
+        const auto offset = numbers(frame.at("offset").get<std::string>(), 2), size = numbers(frame.at("sourceSize").get<std::string>(), 2);
+        renamed[name] = frame;
+        output.push_back({{"name", name}, {"rect", {{"x", rect[0]}, {"y", rect[1]}, {"w", rect[2]}, {"h", rect[3]}}},
+            {"offset", {{"x", offset[0]}, {"y", offset[1]}}}, {"rotated", frame.at("rotated")},
+            {"originalSize", {{"w", size[0]}, {"h", size[1]}}}, {"centerRect", {{"x", 0}, {"y", 0}, {"w", size[0]}, {"h", size[1]}}}});
+    }
+    frames = std::move(renamed);
+    for (const auto* field : {"textureFileName", "realTextureFileName"}) document["metadata"][field] = pathText(finalTexture.filename());
+    write(plist, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n" + xmlValue(document) + "</plist>\n");
+    write(json, output.dump(4) + "\n");
+}
+uint32_t word(const std::string& data, size_t offset) {
+    if (offset + 4 > data.size()) throw std::runtime_error("KTX文件不完整"); uint32_t out = 0; for (int i = 0; i < 4; ++i) out |= uint32_t(static_cast<unsigned char>(data[offset + i])) << (i * 8); return out;
+}
+void validateKtx(const fs::path& path, int width, int height) {
+    const auto data = read(path); const std::string magic("\xabKTX 11\xbb\r\n\x1a\n", 12);
+    if (data.size() < 68 || data.compare(0, 12, magic) != 0 || word(data, 12) != 0x04030201 || word(data, 16) != 0 ||
+        word(data, 28) != 0x93b4 || word(data, 36) != uint32_t(width) || word(data, 40) != uint32_t(height) ||
+        word(data, 44) != 0 || word(data, 48) != 0 || word(data, 52) != 1 || word(data, 56) != 1)
+        throw std::runtime_error("编码器没有生成有效的ASTC 6x6 KTX：" + pathText(path));
+    const size_t payload = (size_t(width) + 5) / 6 * ((size_t(height) + 5) / 6) * 16;
+    const size_t start = 64 + word(data, 60);
+    if (word(data, start) != payload || start + 4 + payload > data.size()) throw std::runtime_error("KTX压缩数据不完整");
+}
+void encode(const Tools& t, const fs::path& input, const fs::path& output, const fs::path& temp,
+    const std::atomic<bool>& cancel, int width, int height) {
+    fs::copy_file(input, temp / "input.png", fs::copy_options::overwrite_existing);
+    std::error_code ec; fs::remove(temp / "output.ktx", ec);
+    process(t.encoder, {L"-cl", L"input.png", L"output.ktx", L"6x6", L"-exhaustive"}, temp, cancel, 0);
+    validateKtx(temp / "output.ktx", width, height);
+    fs::copy_file(temp / "output.ktx", output, fs::copy_options::overwrite_existing);
+}
+pr::Image image(const fs::path& source) {
+    pr::Image out; std::string error; if (!pr::decodePng(pathText(source), out, error)) throw std::runtime_error("PNG读取失败：" + pathText(source) + "\n" + error); return out;
+}
+void verifyIndex(const fs::path& index, const fs::path& json, const fs::path& outputBase, const fs::path& mui) {
+    const auto text = read(index); const auto frames = ordered_json::parse(read(json));
+    std::map<std::string, std::string> files;
+    const std::regex filePattern("\\[([0-9]+)\\]\\s*=\\s*\"([^\"]+)\""), spritePattern("\\[\"([^\"]+)\"\\]\\s*=\\s*([0-9]+)");
+    for (auto it = std::sregex_iterator(text.begin(), text.end(), filePattern); it != std::sregex_iterator(); ++it) files[(*it)[1]] = (*it)[2];
+    std::map<std::string, std::string> sprites;
+    for (auto it = std::sregex_iterator(text.begin(), text.end(), spritePattern); it != std::sregex_iterator(); ++it) sprites[(*it)[1]] = (*it)[2];
+    const auto relative = outputBase.lexically_relative(mui).generic_u8string();
+    for (const auto& frame : frames) {
+        const auto name = frame.at("name").get<std::string>(); const auto match = sprites.find(name);
+        if (match == sprites.end() || !files.count(match->second)) throw std::runtime_error("游戏索引没有收录图素：" + name);
+        auto path = files.at(match->second); std::replace(path.begin(), path.end(), '\\', '/');
+        if (path != relative + ".json" && path != relative + ".plist") throw std::runtime_error("游戏索引图素路径不匹配：" + name + " → " + path);
+    }
+}
+}
+ordered_json configuration() {
+    try { const auto t = tools(); ordered_json roots = ordered_json::array(); for (const auto& root : t.allowed) roots.push_back(pathText(root)); return {{"ok", true}, {"tools", pathText(t.root)}, {"allowed_roots", roots}}; }
+    catch (const std::exception& e) { return {{"ok", false}, {"error", e.what()}}; }
+}
+ordered_json inspect(const Request& request) {
+    try { return summary(prepare(request)); } catch (const std::exception& e) { return {{"ok", false}, {"error", e.what()}}; }
+}
+ordered_json inventory(const Request& request) {
+    try { Prepared p; p.entries = collect(request); return summary(p); }
+    catch (const std::exception& e) { return {{"ok", false}, {"error", e.what()}}; }
+}
+ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progress progress) {
+    ordered_json result{{"ok", false}, {"completed", 0}, {"failed", 0}, {"remaining", 0}, {"outputs", ordered_json::array()}, {"errors", ordered_json::array()}};
+    try {
+        auto p = prepare(request); result["remaining"] = p.entries.size(); result["output_directory"] = pathText(p.output);
+        auto update = [&](const std::string& stage, int done) { if (progress) progress(stage, done, int(p.entries.size())); };
+        std::vector<std::unique_ptr<Lock>> locks;
+        if (request.pack) locks.push_back(std::make_unique<Lock>(p.tools.indexOutput));
+        auto targetLocks = p.targets; std::sort(targetLocks.begin(), targetLocks.end());
+        for (const auto& target : targetLocks) locks.push_back(std::make_unique<Lock>(target));
+        for (const auto& target : p.targets) if (!request.overwrite && fs::exists(target)) throw std::runtime_error("目标文件已存在，请确认覆盖：" + pathText(target));
+        Temp temp;
+        if (request.pack) {
+            update("检查图片并打包图集", 0); fs::create_directory(temp.path / "images");
+            bool opaque = true, samePot = true; int firstW = 0, firstH = 0;
+            for (const auto& entry : p.entries) {
+                cancelled(cancel);
+                const auto snapshot = temp.path / "images" / entry.source.filename();
+                fs::copy_file(entry.source, snapshot);
+                const auto pixels = image(snapshot);
+                if (!firstW) { firstW = pixels.width; firstH = pixels.height; }
+                if (pixels.width != firstW || pixels.height != firstH || (pixels.width & (pixels.width - 1)) || (pixels.height & (pixels.height - 1))) samePot = false;
+                for (size_t i = 3; i < pixels.pixels.size(); i += 4) if (pixels.pixels[i] < 255) { opaque = false; break; }
+            }
+            const int extrude = p.entries.size() == 1 || samePot ? 0 : 1;
+            const auto packOutput = process(p.tools.packer, {L"--format", L"cocos2d", L"--texture-format", L"png", L"--max-size", L"2048",
+                L"--size-constraints", L"NPOT", L"--disable-rotation", L"--shape-padding", L"2", L"--border-padding", L"2", L"--padding", L"0",
+                L"--inner-padding", L"0", L"--trim-mode", L"None", L"--opt", opaque ? L"RGB888" : L"RGBA8888", L"--extrude", std::to_wstring(extrude),
+                L"--force-publish", L"--data", L"atlas.plist", L"--sheet", L"atlas.png", L"images"}, temp.path, cancel);
+            result["tool_output"] = packOutput;
+            const auto atlasImage = image(temp.path / "atlas.png");
+            if (atlasImage.width > 2048 || atlasImage.height > 2048) throw std::runtime_error("图集超过2048尺寸限制");
+            convertPlist(temp.path / "atlas.plist", temp.path / "atlas.json", p.targets.front(), p.tools.mui, p.entries.size());
+            if (request.ktx) { update("生成图集KTX", 0); encode(p.tools, temp.path / "atlas.png", temp.path / "atlas.ktx", temp.path, cancel, atlasImage.width, atlasImage.height); }
+            cancelled(cancel); Transaction transaction(temp.path);
+            try {
+                update("保存图集并更新游戏索引", 0);
+                for (const auto& target : p.targets) transaction.remember(target);
+                transaction.remember(p.tools.indexOutput);
+                for (const auto& target : p.targets) { cancelled(cancel); replace(temp.path / ("atlas" + pathText(target.extension())), target); }
+                process(p.tools.indexExe, {}, p.tools.indexDir, cancel);
+                auto base = p.targets.front(); base.replace_extension();
+                verifyIndex(p.tools.indexOutput, temp.path / "atlas.json", base, p.tools.mui); cancelled(cancel);
+            } catch (const std::exception& e) {
+                const auto restoreError = transaction.rollback(); temp.keep = !restoreError.empty();
+                throw std::runtime_error(std::string(e.what()) + restoreError + (temp.keep ? "\n恢复备份保留在：" + pathText(temp.path / "backup") : ""));
+            }
+            result["completed"] = p.entries.size(); result["remaining"] = 0;
+            for (const auto& target : p.targets) result["outputs"].push_back(pathText(target));
+            result["index"] = pathText(p.tools.indexOutput); result["ok"] = true; update("图集打包完成", int(p.entries.size()));
+        } else {
+            for (size_t i = 0; i < p.entries.size(); ++i) {
+                cancelled(cancel); const auto& entry = p.entries[i]; update("转换：" + pathText(entry.relative), int(i));
+                try {
+                    const auto pixels = image(entry.source);
+                    encode(p.tools, entry.source, temp.path / "encoded.ktx", temp.path, cancel, pixels.width, pixels.height);
+                    cancelled(cancel); replace(temp.path / "encoded.ktx", p.targets[i]);
+                    result["outputs"].push_back(pathText(p.targets[i])); result["completed"] = result["completed"].get<int>() + 1;
+                } catch (const std::exception& e) {
+                    if (cancel.load()) throw;
+                    result["failed"] = result["failed"].get<int>() + 1; result["errors"].push_back(pathText(entry.source) + "：" + e.what());
+                }
+                result["remaining"] = p.entries.size() - i - 1;
+            }
+            result["ok"] = result["failed"] == 0;
+            if (!result["ok"].get<bool>()) result["error"] = "部分PNG转换失败，请查看错误列表";
+            update("KTX批量转换完成", int(p.entries.size()));
+        }
+    } catch (const std::exception& e) { result["error"] = e.what(); result["cancelled"] = cancel.load(); }
+    return result;
+}
+}

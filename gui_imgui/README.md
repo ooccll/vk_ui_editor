@@ -56,6 +56,37 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 规范化后的原转换器/原编译器基准逐字节一致。55 个预制存在无法解析的资源 UUID 或空 Content 引用，
 按预期失败处理。原转换器会静默丢弃部分缺失资源，新入口明确报告这些问题。详见 `tests/out/ccreator_parity/report.json`。
 
+## 图集打包与PNG转KTX
+
+菜单“图集”提供两个独立弹窗，无需打开预制即可使用。添加PNG图片支持多选，也可以添加目录；
+“包含子目录”默认关闭。开始前显示待处理图片数量和列表，选择输入或保存目录不会自动生成文件。
+
+“打包图集”将全部输入合并为一个图集，选择保存目录、输入不含扩展名的名称后点击“打包图集”。
+输出同名PNG、plist、游戏JSON；“同时生成KTX”默认勾选。固定沿用原默认参数：最大尺寸2048、NPOT、
+禁止旋转、不裁剪，透明度和Extrude自动计算。图素名称按相对 `client/mui` 的图集路径添加前缀。
+保存范围是索引配置中的 `UIAtlas2`、`Resource` 及子目录，Creator中的目录链接也可选择。
+完成后调用原索引生成器更新 `UISpriteNameToFileTab.lua` 并核对映射。原Creator `.meta` 不改写，
+新增或更新图集仍按Creator原导入流程刷新。输入目录的 `PackerParams.txt` 和自动切割不进入此流程。
+
+“PNG转KTX”选择图片或目录、选择任意保存目录后，点击“确认生成”才开始批量转换。
+输出沿用原图片名；递归处理时保留相对各输入目录的层级，单独选择的图片放在输出目录根层。
+编码参数固定为线性ASTC 6×6、`exhaustive`，保留原转换质量。任务显示阶段与文件进度并支持取消；
+逐张成功后发布，失败和取消保留旧KTX及此前已完成的新输出。
+
+工具从Windows已有右键菜单定位工程 `Tools` 目录；也可设置 `PREFAB_PREVIEW_ATLAS_TOOLS` 指定该目录。
+使用其 `TexturePacker/bin/TexturePacker.exe`、`Astcenc/astcenc-*.exe` 与
+`SpriteNameToFile/SpriteNameToFile.exe`、`SpriteNameToFile.ini`，无需额外Python或Node依赖。
+按CPU能力选择现有AVX2或SSE2编码器，PNG和KTX经临时目录处理以支持中文路径。
+
+同名输出在开始前统一确认覆盖；输入去重，图素或目标KTX重名会明确报错。
+图集先暂存并验证，再发布并更新索引，失败会恢复旧图集和索引；如恢复失败，日志给出保留备份的位置。
+已有同名KTX时，须勾选同步生成或使用新图集名称，避免旧压缩贴图与新图集不一致。
+多个工具窗口间通过工程和目标文件锁避免同时写入；退出工具会取消未完成任务。
+图片选择起点和两个输出目录遵守现有 `--state-file` / `--no-state` 设置，跨启动记忆。
+
+专项验证：`python tests/gui_atlas_tools.py`，使用隔离工程和真实底层工具验证菜单、确认生成、中文路径、
+PNG/plist/JSON/KTX、游戏索引、回滚、并发锁、取消、部分失败、输出目录恢复及高DPI弹窗。
+
 ## 高 DPI（4K 屏）适配
 
 程序声明了 DPI 感知（`ImGui_ImplWin32_EnableDpiAwareness`，per-monitor v2），因此 **Windows 不会

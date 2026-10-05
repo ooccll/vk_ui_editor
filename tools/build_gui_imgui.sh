@@ -29,12 +29,12 @@ echo "[1/1] compiling ImGui + kernel + app (zig c++) ..."
 zig c++ -std=c++17 -O2 -w -ffp-contract=off \
     -I. -Isrc -Ithird_party/nlohmann -Ithird_party/stb -Ithird_party/skia-capi \
     -Ithird_party/freetype/include -I"$IG" -I"$IG/backends" \
-    gui_imgui/main.cpp gui_imgui/prefab_edit.cpp gui_imgui/node_clipboard.cpp gui_imgui/move_gizmo.cpp gui_imgui/inspector.cpp gui_imgui/font_preview.cpp gui_imgui/pss_picker.cpp gui_imgui/ccreator_export.cpp \
+    gui_imgui/main.cpp gui_imgui/prefab_edit.cpp gui_imgui/node_clipboard.cpp gui_imgui/move_gizmo.cpp gui_imgui/inspector.cpp gui_imgui/font_preview.cpp gui_imgui/pss_picker.cpp gui_imgui/ccreator_export.cpp gui_imgui/atlas_jobs.cpp gui_imgui/atlas_tools.cpp \
     "$IG/imgui.cpp" "$IG/imgui_draw.cpp" "$IG/imgui_tables.cpp" "$IG/imgui_widgets.cpp" \
     "$IG/backends/imgui_impl_win32.cpp" "$IG/backends/imgui_impl_dx11.cpp" \
     $(tr '\n' ' ' < "$OUT/lists/kernel.txt") \
     build/libfreetype.a \
-    -L"$MINGWLIB" -ld3dcompiler -ld3d11 -ldxgi -ldwmapi -limm32 -lole32 -luser32 -lgdi32 -lshell32 \
+    -L"$MINGWLIB" -ld3dcompiler -ld3d11 -ldxgi -ldwmapi -limm32 -lole32 -luser32 -lgdi32 -lshell32 -ladvapi32 \
     -Wl,--subsystem,windows \
     -o "$OUT/prefab_gui_imgui.exe"
 ls -l "$OUT/prefab_gui_imgui.exe" | awk '{print "      exe=" $5}'

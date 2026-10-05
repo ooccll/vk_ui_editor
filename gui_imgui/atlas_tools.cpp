@@ -1,0 +1,248 @@
+#include "atlas_tools.h"
+#include "atlas_jobs.h"
+#include "imgui.h"
+#include "ui_widgets.h"
+#include <shobjidl.h>
+#include <shellapi.h>
+#include <array>
+#include <deque>
+#include <future>
+#include <mutex>
+
+namespace atlas {
+namespace {
+struct State {
+    Request request;
+    bool open = false, openRequested = false, overwriteRequested = false;
+    bool notified = true;
+    std::string sourceDir, packDir, ktxDir, stage, error;
+    std::array<char, 1024> name{};
+    ordered_json preview, inputFiles, result, config;
+    int done = 0, total = 0, starts = 0;
+    std::mutex mutex;
+    std::shared_ptr<std::atomic<bool>> cancel;
+    std::future<ordered_json> pending;
+    std::deque<std::vector<std::string>> choices;
+    ~State() { if (cancel) cancel->store(true); if (pending.valid()) pending.wait(); }
+};
+State& state() { static State s; return s; }
+bool busy() { return state().pending.valid(); }
+void poll() {
+    auto& s = state();
+    if (s.pending.valid() && s.pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+        s.result = s.pending.get(); s.notified = false;
+        s.error = s.result.value("error", std::string());
+    }
+}
+std::vector<std::string> picker(HWND owner, const std::string& initial, bool folder) {
+    auto& s = state();
+    if (!s.choices.empty()) { auto choice = std::move(s.choices.front()); s.choices.pop_front(); return choice; }
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    std::vector<std::string> result; IFileOpenDialog* dialog = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+    if (SUCCEEDED(hr)) {
+        DWORD options = 0; hr = dialog->GetOptions(&options);
+        if (SUCCEEDED(hr)) hr = dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR |
+            (folder ? FOS_PICKFOLDERS : FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST));
+        const COMDLG_FILTERSPEC filters[] = {{L"PNG图片 (*.png)", L"*.png"}};
+        if (!folder && SUCCEEDED(hr)) hr = dialog->SetFileTypes(1, filters);
+        dialog->SetTitle(folder ? L"选择目录" : L"选择PNG图片（可多选）");
+        if (!initial.empty()) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(SHCreateItemFromParsingName(u8path(initial).c_str(), nullptr, IID_PPV_ARGS(&item)))) { dialog->SetFolder(item); item->Release(); }
+        }
+        if (SUCCEEDED(hr)) hr = dialog->Show(owner);
+        if (SUCCEEDED(hr)) {
+            IShellItemArray* items = nullptr; hr = dialog->GetResults(&items);
+            if (SUCCEEDED(hr)) {
+                DWORD count = 0; items->GetCount(&count);
+                for (DWORD i = 0; i < count; ++i) {
+                    IShellItem* item = nullptr;
+                    if (SUCCEEDED(items->GetItemAt(i, &item))) {
+                        PWSTR path = nullptr;
+                        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) { result.push_back(fs::path(path).u8string()); CoTaskMemFree(path); }
+                        item->Release();
+                    }
+                }
+                items->Release();
+            }
+        }
+        dialog->Release();
+    }
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_CANCELLED)) s.error = "选择窗口失败（HRESULT " + std::to_string(static_cast<long>(hr)) + "）";
+    return result;
+}
+void refresh() {
+    auto& s = state(); s.request.name = s.name.data(); s.inputFiles = inventory(s.request); s.preview = inspect(s.request); s.error.clear();
+}
+void open(bool pack) {
+    auto& s = state();
+    if (busy() && s.request.pack != pack) return;
+    if (!busy()) {
+        if (s.request.pack != pack) { s.request = Request{}; s.request.pack = pack; s.preview = {}; s.result = {}; }
+        s.config = configuration();
+        s.request.output = pack ? s.packDir : s.ktxDir;
+        if (pack && s.request.output.empty() && s.config.value("ok", false) && !s.config["allowed_roots"].empty()) s.request.output = s.config["allowed_roots"][0].get<std::string>();
+        refresh();
+    }
+    s.openRequested = true;
+}
+void start(bool overwrite) {
+    auto& s = state(); if (busy()) return;
+    refresh(); if (!s.preview.value("ok", false)) { s.error = s.preview.value("error", "无法开始任务"); return; }
+    if (!overwrite && !s.preview["existing"].empty()) { s.overwriteRequested = true; return; }
+    auto request = s.request; request.overwrite = overwrite;
+    s.cancel = std::make_shared<std::atomic<bool>>(false); auto cancel = s.cancel;
+    { std::lock_guard<std::mutex> lock(s.mutex); s.stage = "准备处理"; s.done = 0; s.total = s.preview.value("count", 0); }
+    s.result = {}; s.error.clear(); s.notified = true; ++s.starts;
+    s.pending = std::async(std::launch::async, [request, cancel] {
+        return run(request, *cancel, [](const std::string& stage, int done, int total) {
+            auto& s = state(); std::lock_guard<std::mutex> lock(s.mutex); s.stage = stage; s.done = done; s.total = total;
+        });
+    });
+}
+void add(const std::vector<std::string>& paths) {
+    auto& s = state();
+    for (const auto& path : paths) {
+        if (std::find(s.request.inputs.begin(), s.request.inputs.end(), path) == s.request.inputs.end()) s.request.inputs.push_back(path);
+        std::error_code ec; s.sourceDir = fs::is_directory(u8path(path), ec) ? path : u8path(path).parent_path().u8string();
+    }
+    refresh();
+}
+}
+void menu(const Record& record) {
+    auto& s = state(); const bool expanded = ImGui::BeginMenu("图集"); record("menu-atlas");
+    if (expanded) {
+        if (ImGui::MenuItem("打包图集", nullptr, false, !busy() || s.request.pack)) open(true);
+        record("menu-atlas-pack");
+        if (ImGui::MenuItem("PNG转KTX", nullptr, false, !busy() || !s.request.pack)) open(false);
+        record("menu-atlas-ktx"); ImGui::EndMenu();
+    }
+}
+void draw(HWND owner, float scale, const Record& record, const Log& log, const std::function<void()>& save) {
+    auto& s = state(); poll();
+    if (!s.notified && s.result.is_object()) {
+        const auto title = s.request.pack ? "图集打包" : "KTX转换";
+        log(std::string(title) + (s.result.value("ok", false) ? "完成" : s.result.value("cancelled", false) ? "已取消" : "失败") +
+            "：完成 " + std::to_string(s.result.value("completed", 0)) + "，失败 " + std::to_string(s.result.value("failed", 0)) + "，未处理 " + std::to_string(s.result.value("remaining", 0)));
+        if (s.result.contains("error")) log(s.result["error"].get<std::string>());
+        for (const auto& error : s.result.value("errors", ordered_json::array())) log(error.get<std::string>());
+        for (const auto& path : s.result.value("outputs", ordered_json::array())) log("已保存：" + path.get<std::string>());
+        if (s.result.contains("index")) log("已更新游戏索引：" + s.result["index"].get<std::string>());
+        s.notified = true;
+    }
+    const char* title = s.request.pack ? "打包图集" : "PNG转KTX";
+    if (s.openRequested) { s.openRequested = false; s.open = true; ImGui::OpenPopup(title); }
+    const auto* viewport = ImGui::GetMainViewport();
+    const float width = std::min(720 * scale, viewport->WorkSize.x - 32 * scale);
+    ImGui::SetNextWindowSize(ImVec2(width, 0), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(480 * scale, width), 0),
+        ImVec2(width, viewport->WorkSize.y - 32 * scale));
+    bool openValue = s.open;
+    if (!ImGui::BeginPopupModal(title, busy() ? nullptr : &openValue, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) { s.open = false; return; }
+    s.open = openValue; bool changed = false;
+    ImGui::TextUnformatted("输入图片");
+    ImGui::BeginDisabled(busy());
+    if (ImGui::Button("添加PNG图片")) { auto paths = picker(owner, s.sourceDir, false); if (!paths.empty()) { add(paths); changed = true; } } record("atlas-add-files");
+    ImGui::SameLine(); if (ImGui::Button("添加目录")) { auto paths = picker(owner, s.sourceDir, true); if (!paths.empty()) { add(paths); changed = true; } } record("atlas-add-folder");
+    ImGui::SameLine(); if (ImGui::Button("清空")) { s.request.inputs.clear(); refresh(); changed = true; } record("atlas-clear");
+    if (ui::checkbox("包含子目录", &s.request.recursive, scale)) { refresh(); changed = true; } record("atlas-recursive");
+    ImGui::BeginChild("atlas-inputs", ImVec2(0, std::min(130 * scale, viewport->WorkSize.y * 0.15f)), ImGuiChildFlags_Borders);
+    for (size_t i = 0; i < s.request.inputs.size(); ++i) {
+        ImGui::PushID(int(i));
+        if (ImGui::SmallButton("移除")) { s.request.inputs.erase(s.request.inputs.begin() + i); refresh(); changed = true; ImGui::PopID(); break; }
+        ImGui::SameLine(); ImGui::TextWrapped("%s", s.request.inputs[i].c_str()); ImGui::PopID();
+    }
+    if (s.request.inputs.empty()) ImGui::TextDisabled("请选择PNG图片或目录");
+    ImGui::EndChild(); record("atlas-input-list");
+    ImGui::Spacing(); ImGui::TextUnformatted("保存目录");
+    if (ImGui::Button("选择保存目录")) {
+        const auto paths = picker(owner, s.request.output, true);
+        if (!paths.empty()) { s.request.output = paths[0]; (s.request.pack ? s.packDir : s.ktxDir) = paths[0]; refresh(); changed = true; }
+    } record("atlas-output-folder");
+    ImGui::SameLine(); ImGui::TextWrapped("%s", s.request.output.empty() ? "尚未选择" : s.request.output.c_str());
+    if (s.request.pack) {
+        ImGui::TextUnformatted("图集名称（不含扩展名）"); ImGui::SetNextItemWidth(-1);
+        if (ImGui::InputText("##atlas-name", s.name.data(), s.name.size())) refresh(); record("atlas-name");
+        if (ui::checkbox("同时生成KTX", &s.request.ktx, scale)) refresh(); record("atlas-with-ktx");
+        ImGui::TextDisabled("输出 PNG、plist、JSON%s；图集最大尺寸2048", s.request.ktx ? "、KTX" : "");
+        ImGui::TextWrapped("图集保存范围：游戏UIAtlas2、Resource及其子目录。");
+        if (s.config.value("ok", false) && ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip(); for (const auto& root : s.config["allowed_roots"]) ImGui::TextUnformatted(root.get<std::string>().c_str()); ImGui::EndTooltip();
+        }
+    } else ImGui::TextWrapped("输出沿用原图片名称；包含子目录时保留目录层级。ASTC 6×6，沿用原转换质量。");
+    ImGui::EndDisabled();
+    if (changed) save();
+    const int count = s.inputFiles.value("ok", false) ? s.inputFiles.value("count", 0) : 0;
+    ImGui::Separator();
+    if (busy()) {
+        std::string stage; int done, total; { std::lock_guard<std::mutex> lock(s.mutex); stage = s.stage; done = s.done; total = s.total; }
+        ImGui::TextWrapped("%s", stage.c_str());
+        const auto label = std::to_string(done) + " / " + std::to_string(total);
+        ImGui::ProgressBar(total ? float(done) / total : 0, ImVec2(-1, 0), label.c_str()); record("atlas-progress");
+    } else {
+        ImGui::Text("待处理图片：%d 张", count); record("atlas-count");
+        if (s.inputFiles.value("ok", false) && ImGui::TreeNode("查看待处理图片")) {
+            ImGui::BeginChild("atlas-preview", ImVec2(0, 100 * scale), ImGuiChildFlags_Borders);
+            for (const auto& file : s.inputFiles["files"]) ImGui::TextWrapped("%s", file.get<std::string>().c_str());
+            ImGui::EndChild(); ImGui::TreePop();
+        }
+        if (!s.error.empty()) ImGui::TextWrapped("%s", s.error.c_str());
+        else if (!s.preview.value("ok", false)) ImGui::TextWrapped("%s", s.preview.value("error", std::string()).c_str());
+        if (s.result.is_object() && s.result.contains("completed")) ImGui::Text("上次结果：完成 %d，失败 %d，未处理 %d", s.result.value("completed", 0), s.result.value("failed", 0), s.result.value("remaining", 0));
+    }
+    const ui::DialogButton buttons[] = {
+        {s.request.pack ? "打包图集" : "确认生成", "atlas-start", ui::kPrimaryButton, !busy() && count > 0 && s.preview.value("ok", false)},
+        {busy() ? "取消任务" : "关闭", "atlas-close", nullptr, true}
+    };
+    const auto clicked = ui::dialogButtons(record, buttons);
+    if (clicked == 0) start(false);
+    if (clicked == 1) { if (busy()) s.cancel->store(true); else { s.open = false; ImGui::CloseCurrentPopup(); } }
+    if (!busy() && s.result.is_object() && !s.result.value("outputs", ordered_json::array()).empty()) {
+        if (ImGui::Button("打开输出目录")) ShellExecuteW(owner, L"open", u8path(s.result.value("output_directory", s.request.output)).c_str(), nullptr, nullptr, SW_SHOWNORMAL); record("atlas-open-output");
+    }
+    if (s.overwriteRequested) { s.overwriteRequested = false; ImGui::OpenPopup("确认覆盖输出"); }
+    if (ImGui::BeginPopupModal("确认覆盖输出", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::TextUnformatted("以下文件已存在，是否全部覆盖？");
+        ImGui::BeginChild("atlas-overwrite-list", ImVec2(600 * scale, 120 * scale), ImGuiChildFlags_Borders);
+        for (const auto& path : s.preview.value("existing", ordered_json::array())) ImGui::TextWrapped("%s", path.get<std::string>().c_str()); ImGui::EndChild();
+        const ui::DialogButton confirm[] = {{"覆盖并生成", "atlas-overwrite", ui::kDangerButton}, {"取消", "atlas-overwrite-cancel"}};
+        const int choice = ui::dialogButtons(record, confirm);
+        if (choice == 0) { start(true); ImGui::CloseCurrentPopup(); }
+        if (choice == 1) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    ImGui::EndPopup();
+}
+void shutdown() { auto& s = state(); if (s.cancel) s.cancel->store(true); if (s.pending.valid()) { s.pending.wait(); poll(); } }
+ordered_json preferences() { auto& s = state(); return {{"source_directory", s.sourceDir}, {"pack_directory", s.packDir}, {"ktx_directory", s.ktxDir}}; }
+void loadPreferences(const ordered_json& data) {
+    if (!data.is_object()) return;
+    auto& s = state(); for (auto pair : {std::make_pair("source_directory", &s.sourceDir), std::make_pair("pack_directory", &s.packDir), std::make_pair("ktx_directory", &s.ktxDir)})
+        if (data.contains(pair.first) && data[pair.first].is_string()) *pair.second = data[pair.first].get<std::string>();
+}
+bool testAction(const ordered_json& action, std::string& error) {
+    auto& s = state(); const auto op = action.value("op", "");
+    if (op == "atlas-choice") s.choices.push_back(action.value("paths", std::vector<std::string>()));
+    else if (op == "atlas-setup") {
+        if (busy()) { error = "atlas task is busy"; return true; }
+        s.request = {}; s.request.pack = action.value("pack", true); s.request.inputs = action.value("inputs", std::vector<std::string>());
+        s.request.output = action.value("output", ""); s.request.recursive = action.value("recursive", false); s.request.ktx = action.value("ktx", true);
+        std::snprintf(s.name.data(), s.name.size(), "%s", action.value("name", "").c_str());
+        s.config = configuration(); s.result = {}; refresh();
+    } else if (op == "atlas-start") start(action.value("overwrite", false));
+    else if (op == "atlas-cancel") { if (s.cancel) s.cancel->store(true); }
+    else if (op == "atlas-wait") {
+        if (s.pending.valid() && s.pending.wait_for(std::chrono::seconds(60)) != std::future_status::ready) error = "atlas task wait timed out";
+        else poll();
+    } else return false;
+    return true;
+}
+ordered_json testState() {
+    auto& s = state(); std::lock_guard<std::mutex> lock(s.mutex);
+    return {{"busy", busy()}, {"open", s.open}, {"pack", s.request.pack}, {"starts", s.starts}, {"inputs", s.request.inputs},
+        {"output", s.request.output}, {"name", s.name.data()}, {"recursive", s.request.recursive}, {"ktx", s.request.ktx},
+        {"preview", s.preview}, {"inventory", s.inputFiles}, {"result", s.result}, {"stage", s.stage}, {"done", s.done}, {"total", s.total}};
+}
+}
