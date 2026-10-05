@@ -1699,15 +1699,14 @@ void Inspector::pickerFooter(bool confirm, bool cancel) {
     ImGui::Separator();
     if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
     record("reference-clear");
-    const float confirmWidth = ImGui::CalcTextSize("确定").x + ImGui::GetStyle().FramePadding.x * 2;
-    const float closeWidth = ImGui::CalcTextSize("取消").x + ImGui::GetStyle().FramePadding.x * 2;
     ImGui::SameLine();
-    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - closeWidth - ImGui::GetStyle().ItemSpacing.x - confirmWidth);
-    if (ImGui::Button("取消", ImVec2(closeWidth, 0))) cancel = true;
-    record("reference-close"); ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.36f, 0.69f, 1));
-    if (ImGui::Button("确定", ImVec2(confirmWidth, 0))) confirm = true;
-    record("reference-confirm"); ImGui::PopStyleColor();
+    const ui::DialogButton buttons[] = {
+        {"确定", "reference-confirm", ui::kPrimaryButton},
+        {"取消", "reference-close"},
+    };
+    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    confirm = confirm || clicked == 0;
+    cancel = cancel || clicked == 1;
     if (cancel || confirm) { closePicker(confirm && !cancel); ImGui::CloseCurrentPopup(); }
 }
 void Inspector::fontPicker() {
@@ -2045,7 +2044,7 @@ void Inspector::legacyReferencePicker() {
         bool confirm = false;
         bool cancel = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
         int matched = 0;
-        const float gap = ImGui::GetStyle().ItemSpacing.x, frame = ImGui::GetFrameHeight();
+        const float frame = ImGui::GetFrameHeight();
         // 底部只有两行引用信息和一行按钮，同时计入表格内边距与分隔线高度。
         const float statusHeight = ImGui::GetTextLineHeightWithSpacing() * 2 + frame +
             ImGui::GetStyle().ItemSpacing.y * 2 + ImGui::GetStyle().CellPadding.y * 2 +
@@ -2186,15 +2185,13 @@ void Inspector::legacyReferencePicker() {
         if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
         record("reference-clear");
         ImGui::SameLine();
-        const float confirmWidth = ImGui::CalcTextSize("确定").x + ImGui::GetStyle().FramePadding.x * 2;
-        const float closeWidth = ImGui::CalcTextSize("取消").x + ImGui::GetStyle().FramePadding.x * 2;
-        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x -
-            closeWidth - gap - confirmWidth);
-        if (ImGui::Button("取消", ImVec2(closeWidth, 0))) cancel = true;
-        record("reference-close"); ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.36f, 0.69f, 1));
-        if (ImGui::Button("确定", ImVec2(confirmWidth, 0))) confirm = true;
-        record("reference-confirm"); ImGui::PopStyleColor();
+        const ui::DialogButton buttons[] = {
+            {"确定", "reference-confirm", ui::kPrimaryButton},
+            {"取消", "reference-close"},
+        };
+        const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+        confirm = clicked == 0;
+        cancel = cancel || clicked == 1;
         if ((!ImGui::IsAnyItemActive() || searchActive) && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) confirm = true;
         if (cancel || confirm) { closePicker(confirm && !cancel); ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
@@ -2307,15 +2304,13 @@ void Inspector::legacyReferencePicker() {
     if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
     record("reference-clear");
     ImGui::SameLine();
-    const float confirmWidth = ImGui::CalcTextSize("确定").x + ImGui::GetStyle().FramePadding.x * 2;
-    const float closeWidth = ImGui::CalcTextSize("关闭").x + ImGui::GetStyle().FramePadding.x * 2;
-    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x -
-                         closeWidth - ImGui::GetStyle().ItemSpacing.x - confirmWidth);
-    if (ImGui::Button("关闭", ImVec2(closeWidth, 0))) { closePicker(false); ImGui::CloseCurrentPopup(); }
-    record("reference-close");
-    ImGui::SameLine();
-    if (ImGui::Button("确定", ImVec2(confirmWidth, 0))) { closePicker(true); ImGui::CloseCurrentPopup(); }
-    record("reference-confirm");
+    const ui::DialogButton buttons[] = {
+        {"确定", "reference-confirm", ui::kPrimaryButton},
+        {"取消", "reference-close"},
+    };
+    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    if (clicked == 1) { closePicker(false); ImGui::CloseCurrentPopup(); }
+    else if (clicked == 0) { closePicker(true); ImGui::CloseCurrentPopup(); }
     ImGui::EndPopup();
 }
 void Inspector::drawAtlasTree(const AtlasTreeNode& node) {
@@ -2736,10 +2731,13 @@ void Inspector::drawPasteComponents(int nodeId) {
     ImGui::EndChild();
     if (erase) { componentClipboard_->erase(erase); pasteSelection_.erase(erase); }
     ImGui::Separator();
-    ImGui::BeginDisabled(pasteSelection_.empty());
-    const bool confirm = ImGui::Button("粘贴所选", ImVec2(110 * scale_, 0)); record("component-paste-confirm");
-    ImGui::EndDisabled(); ImGui::SameLine();
-    const bool cancel = ImGui::Button("取消", ImVec2(90 * scale_, 0)); record("component-paste-cancel");
+    const ui::DialogButton buttons[] = {
+        {"粘贴所选", "component-paste-confirm", ui::kPrimaryButton, !pasteSelection_.empty(), 110 * scale_},
+        {"取消", "component-paste-cancel", nullptr, true, 90 * scale_},
+    };
+    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    const bool confirm = clicked == 0;
+    const bool cancel = clicked == 1;
     if (confirm && commitAll(*document_)) {
         selected.clear();
         for (const auto& entry : componentClipboard_->entries()) if (pasteSelection_.count(entry.entryId)) selected.push_back(entry);
@@ -2787,9 +2785,13 @@ void Inspector::drawRemoveComponent(int nodeId) {
     if (ImGui::BeginChild("##remove-component-list", ImVec2(0, std::min(180 * scale_, viewport->WorkSize.y * .3f))))
         for (int id : removal.components) ImGui::TextWrapped("%s", objectType(document_->doc.arr[id]).c_str());
     ImGui::EndChild(); ImGui::Separator();
-    const bool confirm = ImGui::Button("删除", ImVec2(100 * scale_, 0)); record("component-delete-confirm");
-    ImGui::SameLine();
-    const bool cancel = ImGui::Button("取消", ImVec2(100 * scale_, 0)); record("component-delete-cancel");
+    const ui::DialogButton buttons[] = {
+        {"删除", "component-delete-confirm", ui::kDangerButton, true, 100 * scale_},
+        {"取消", "component-delete-cancel", nullptr, true, 100 * scale_},
+    };
+    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    const bool confirm = clicked == 0;
+    const bool cancel = clicked == 1;
     if (confirm && commitAll(*document_)) {
         const auto result = document_->removeComponent(nodeId, removalComponent_);
         error = result.error;

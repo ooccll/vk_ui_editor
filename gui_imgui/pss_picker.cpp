@@ -1,4 +1,5 @@
 #include "pss_picker.h"
+#include "ui_widgets.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -327,11 +328,13 @@ void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
     ImGui::Separator();
     ImGui::TextWrapped("当前：%s",p.current.empty()?"（空）":p.current.c_str());
     ImGui::TextWrapped("待选：%s",p.pending.empty()?"（未选择）":storedPath(p.pending).c_str());
-    const float buttonsWidth = ImGui::CalcTextSize("确定").x + ImGui::CalcTextSize("取消").x
-        + 4 * ImGui::GetStyle().FramePadding.x + ImGui::GetStyle().ItemSpacing.x;
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - buttonsWidth));
-    ImGui::BeginDisabled(!validFile(p.root,p.pending));if(ImGui::Button("确定"))p.confirm();record("confirm");ImGui::EndDisabled();
-    ImGui::SameLine();if(ImGui::Button("取消") || ImGui::IsKeyPressed(ImGuiKey_Escape) || !visible)p.close();record("cancel");
+    const ui::DialogButton buttons[] = {
+        {"确定", "confirm", ui::kPrimaryButton, validFile(p.root,p.pending)},
+        {"取消", "cancel"},
+    };
+    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    if (clicked == 0) p.confirm();
+    if (clicked == 1 || ImGui::IsKeyPressed(ImGuiKey_Escape) || !visible) p.close();
     if(!p.open){ImGui::CloseCurrentPopup();p.closedPopup=false;}
     ImGui::EndPopup();
 }

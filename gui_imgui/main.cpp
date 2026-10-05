@@ -4097,23 +4097,24 @@ void unsavedDocumentPopup(AppState& st) {
     ImGui::TextWrapped("%s", st.currentAbs.c_str());
     if (!st.inspectorUi.error.empty()) ImGui::TextWrapped("%s", st.inspectorUi.error.c_str());
     ImGui::Separator();
-    if (ImGui::Button("保存", ImVec2(90 * g_uiScale, 0)) && saveEditedPrefab(st)) {
+    const ui::DialogButton buttons[] = {
+        {"保存", "confirm-save", ui::kPrimaryButton, true, 90 * g_uiScale},
+        {"放弃", "confirm-discard", nullptr, true, 90 * g_uiScale},
+        {"取消", "confirm-cancel", nullptr, true, 90 * g_uiScale},
+    };
+    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons);
+    if (clicked == 0 && saveEditedPrefab(st)) {
         st.unsavedPopup = false; st.actionApproved = true; ImGui::CloseCurrentPopup();
     }
-    recordUiControl(st, "confirm-save");
-    ImGui::SameLine();
-    if (ImGui::Button("放弃", ImVec2(90 * g_uiScale, 0))) {
+    if (clicked == 1) {
         discardWorkspaceChanges(st);
         st.unsavedPopup = false; st.actionApproved = true; ImGui::CloseCurrentPopup();
     }
-    recordUiControl(st, "confirm-discard");
-    ImGui::SameLine();
-    if (ImGui::Button("取消", ImVec2(90 * g_uiScale, 0))) {
+    if (clicked == 2) {
         st.pendingTabClose = false;
         if (g_session) g_session->exitRequested = false;
         st.pendingAction = st.unsavedPopup = st.actionApproved = false; ImGui::CloseCurrentPopup();
     }
-    recordUiControl(st, "confirm-cancel");
     ImGui::EndPopup();
 }
 
