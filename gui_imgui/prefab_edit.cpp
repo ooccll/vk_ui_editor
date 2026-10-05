@@ -497,6 +497,53 @@ NodePasteResult EditDocument::pasteNodes(int parentId, const std::vector<NodeSna
     } catch (const std::exception& e) { result.error = e.what(); result.roots.clear(); }
     return result;
 }
+std::string EditDocument::canRemoveNode(int nodeId) const {
+    if (!validObject(nodeId) || !isNode(doc.arr[nodeId])) return "请选择有效节点";
+    if (nodeId == rootId(doc.arr)) return "不能删除预制的根节点";
+    const int parent = parentNodeId(doc.arr, nodeId);
+    if (!validObject(parent) || !isNode(doc.arr[parent])) return "节点的父节点无效";
+    return {};
+}
+NodeRemoval EditDocument::removeNode(int nodeId) {
+    NodeRemoval result;
+    result.error = canRemoveNode(nodeId);
+    if (!result.error.empty()) return result;
+    try {
+        if (!validateNodeGraph(doc.arr, result.error)) return result;
+        result.parent = parentNodeId(doc.arr, nodeId);
+        for (int id : collectSubtree(doc.arr, nodeId)) if (isNode(doc.arr[id])) result.nodes.insert(id);
+        result.removedObjects = result.nodes;
+        std::set<int> retired;
+        for (int node : result.nodes) {
+            const auto components = compIds(doc.arr, node);
+            result.removedObjects.insert(components.begin(), components.end());
+            const int info = refId(doc.arr[node].value("_prefab", ordered_json()));
+            if (validObject(info) && objectType(doc.arr[info]) == "cc.PrefabInfo") retired.insert(info);
+        }
+        // Custom components can own a node without appearing in its _components array.
+        for (int id = 0; id < int(doc.arr.size()); ++id) if (doc.arr[id].is_object() &&
+            result.nodes.count(refId(doc.arr[id].value("node", ordered_json())))) result.removedObjects.insert(id);
+        auto next = doc.arr;
+        for (int id : result.removedObjects) { collectInternalObjects(next, next[id], retired); }
+        for (int id : result.removedObjects) next[id] = nullptr;
+        auto& siblings = next[result.parent]["_children"];
+        for (auto it = siblings.begin(); it != siblings.end();)
+            if (refId(*it) == nodeId) it = siblings.erase(it); else ++it;
+        for (auto& object : next) if (isNode(object) && object.contains("_components") && object["_components"].is_array()) {
+            auto& components = object["_components"];
+            for (auto it = components.begin(); it != components.end();)
+                if (result.removedObjects.count(refId(*it))) it = components.erase(it); else ++it;
+        }
+        clearObjectReferences(next, result.removedObjects);
+        const auto reclaimed = retireInternalObjects(next, retired);
+        result.removedObjects.insert(reclaimed.begin(), reclaimed.end());
+        if (!validateNodeGraph(next, result.error)) return result;
+        doc.arr = std::move(next);
+        removedObjects.insert(result.removedObjects.begin(), result.removedObjects.end());
+        dirtyAll = true; updateDirty();
+    } catch (const std::exception& e) { result.error = e.what(); }
+    return result;
+}
 ComponentPasteResult EditDocument::inspectPasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries) const {
     ordered_json next;
     return prepareComponentPaste(*this, nodeId, entries, next);

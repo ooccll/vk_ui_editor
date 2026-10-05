@@ -41,6 +41,11 @@ struct NodePasteResult {
     std::string error;
     std::vector<int> roots;
 };
+struct NodeRemoval {
+    std::string error;
+    int parent = -1;
+    std::set<int> nodes, removedObjects;
+};
 
 struct ComponentSnapshot {
     uint64_t entryId = 0;
@@ -110,6 +115,8 @@ public:
     uint64_t objectToken(int id) const;
     std::string copyNode(int nodeId, NodeSnapshot& snapshot) const;
     NodePasteResult pasteNodes(int parentId, const std::vector<NodeSnapshot>& snapshots);
+    std::string canRemoveNode(int nodeId) const;
+    NodeRemoval removeNode(int nodeId);
     std::string copyComponent(int nodeId, int componentId, ComponentSnapshot& snapshot) const;
     ComponentPasteResult inspectPasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries) const;
     ComponentPasteResult pasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries);

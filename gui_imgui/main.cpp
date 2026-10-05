@@ -245,6 +245,7 @@ struct AppState {
     inspector::Inspector inspectorUi;
     uint64_t renderedRevision = 0;
     int selectedNodeId = -1;
+    int nodeSelectionAfterRemoval = -1;
     // 增量重绘基准：上一次成功渲染时各节点的屏幕包围盒（Node::idx → 闭区间像素盒）。
     // 节点几何变化（含 Widget/同级联动位移）通过它与本次布局结果逐一比对得到脏区。
     std::map<int, NodeScreenRect> lastNodeRects;
@@ -574,6 +575,7 @@ void startBackgroundSfx(AppState& selected) {
 std::string workspacePathKey(const std::string& path);
 std::shared_ptr<inspector::EditDocument> acquireDocument(const std::string& path, std::string& error);
 void broadcastDocumentChanges();
+bool findPathByItemIndex(const ordered_json& entry, std::vector<int>& path, int want);
 bool hasOtherDocumentViews(const AppState& st);
 void discardWorkspaceChanges(AppState& st);
 void requestWorkspace(const std::string& kind, uint64_t id, const std::string& path = "", const std::string& root = "");
@@ -2228,7 +2230,11 @@ bool renderPrefab(AppState& st, const std::string& abs, bool allowIncremental = 
     st.selectedNodeId = -1;
     st.hoverCands.clear();
     st.hoverIdx = 0;
-    if (!keepSelPath.empty()) selectByPath(st, keepSelPath, false);
+    if (sameDocument && st.nodeSelectionAfterRemoval >= 0) {
+        std::vector<int> path{0};
+        if (findPathByItemIndex(st.skeleton, path, st.nodeSelectionAfterRemoval)) selectByPath(st, path);
+    } else if (!keepSelPath.empty()) selectByPath(st, keepSelPath, false);
+    st.nodeSelectionAfterRemoval = -1;
     if (!sameDocument) {
         st.editDocument = next;
         st.inspectorUi.reset(); st.showInspector = false;
@@ -2663,6 +2669,35 @@ bool pasteNodeSnapshots(AppState& st, int parent, const std::vector<inspector::N
     return true;
 }
 
+void deleteSelectedNode(AppState& st, int nodeId) {
+    auto error = st.editDocument->canRemoveNode(nodeId);
+    if (error.empty() && !st.inspectorUi.commitAll(*st.editDocument)) error = "请先修正无效属性，再删除节点";
+    if (!error.empty()) { st.status = error; logLine(st, error); return; }
+    const std::string name = st.editDocument->doc.arr[nodeId].value("_name", "");
+    const auto result = st.editDocument->removeNode(nodeId);
+    if (!result.error.empty()) { st.status = result.error; logLine(st, result.error); return; }
+    auto updateView = [&](AppState& view) {
+        const bool selectedRemoved = result.nodes.count(view.selectedNodeId) != 0;
+        const int selected = selectedRemoved ? result.parent : view.selectedNodeId;
+        if (view.editDocument->validObject(selected) && isNode(view.editDocument->doc.arr[selected])) {
+            view.selectedNodeId = view.nodeSelectionAfterRemoval = selected;
+            view.selHit = -1; view.selPath.clear();
+        }
+        if (selectedRemoved) { view.showInspector = false; view.sfxPlaying = false; }
+        for (int id : result.removedObjects) {
+            view.hiddenNodes.erase(id); view.forcedVisibleNodes.erase(id); view.sfxNodeTimes.erase(id);
+        }
+        view.treeHoverPath.clear(); view.hoverCands.clear(); view.hoverIdx = 0;
+        view.previewInvalidated = true;
+    };
+    if (g_session) {
+        for (const auto& view : g_session->workspaces) if (view->editDocument == st.editDocument) updateView(*view);
+    } else updateView(st);
+    broadcastDocumentChanges();
+    st.status = "已删除节点及子树：" + name + "（" + std::to_string(result.nodes.size()) + " 个节点），保存后写回 prefab";
+    logLine(st, st.status);
+}
+
 void pasteLatestNode(AppState& st, int parent) {
     auto& clipboard = g_session->nodeClipboard;
     const auto error = clipboard.refresh();
@@ -2784,6 +2819,11 @@ void nodeContextMenu(AppState& st) {
         ImGui::SetTooltip("%s", st.nodeClipboardError.c_str());
     if (ImGui::MenuItem("粘贴更多", nullptr, false, valid)) requestPasteMore(st, itemIndex);
     recordUiControl(st, "node-paste-more");
+    const auto deletionError = st.editDocument->canRemoveNode(itemIndex);
+    if (ImGui::MenuItem("删除", "Del", false, deletionError.empty())) deleteSelectedNode(st, itemIndex);
+    recordUiControl(st, "node-delete");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !deletionError.empty())
+        ImGui::SetTooltip("%s", deletionError.c_str());
     ImGui::Separator();
     if (ImGui::MenuItem("导出png")) exportNodePng(st, st.ctxPath, "raw");
     if (ImGui::MenuItem("导出png（9宫图拉伸后）"))
@@ -3386,6 +3426,8 @@ void handleShortcuts(AppState& st) {
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copySelected(st);
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false) && (st.focusPanel == 2 || st.focusPanel == 3))
         pasteLatestNode(st, st.selectedNodeId);
+    if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Delete, false) &&
+        (st.focusPanel == 2 || st.focusPanel == 3)) deleteSelectedNode(st, st.selectedNodeId);
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)) moveResultSelection(st, -1);
     else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)) moveResultSelection(st, +1);
 }
@@ -3450,6 +3492,7 @@ void injectShotKey(const std::string& spec, bool down = true) {
     else if (spec == "ctrl+0") key = ImGuiKey_0;
     else if (spec == "down") key = ImGuiKey_DownArrow;
     else if (spec == "up") key = ImGuiKey_UpArrow;
+    else if (spec == "del") key = ImGuiKey_Delete;
     if (key == ImGuiKey_None) return;
     if (spec.rfind("ctrl+", 0) == 0) {
         io.AddKeyEvent(ImGuiMod_Ctrl, down);
@@ -6101,7 +6144,7 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
             static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
                 {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},
                 {"backspace", ImGuiKey_Backspace}, {"tab", ImGuiKey_Tab}, {"t", ImGuiKey_T}, {"w", ImGuiKey_W},
-                {"h", ImGuiKey_H}, {"shift", ImGuiMod_Shift}};
+                {"h", ImGuiKey_H}, {"del", ImGuiKey_Delete}, {"shift", ImGuiMod_Shift}};
             const auto it = keys.find(key);
             if (it == keys.end()) error = "unknown test key: " + key;
             else ImGui::GetIO().AddKeyEvent(it->second, down);

@@ -389,6 +389,19 @@ GUI 测试覆盖右键菜单和 Ctrl+C/Ctrl+V、未保存编辑、多选/取消�
 无效草稿、文字输入让位、三档 DPI 布局，以及两个同时运行的工具实例。
 历史和桥接文件均隔离在 `tests/out/node_clipboard/`、`tests/out/gui_node_clipboard/`，不会改写用户复制记录。
 
+节点删除专项验证：
+
+```cmd
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/node_delete_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/node_delete_test.exe
+gui_imgui\build\node_delete_test.exe
+python tests/gui_node_delete.py
+```
+
+模型测试覆盖完整子树、未列在组件数组中的自定义组件、内部数据回收和共享保留、失效引用清理、索引与资源 UUID、
+根节点保护、无效目标/结构的原子失败、保存/放弃，以及删除后重新粘贴历史快照。
+GUI 测试覆盖右键菜单顺序、Del、根节点禁用、文字输入让位、无效草稿、未保存预览、共享分页选择保留和三档 DPI。
+测试仅操作 `tests/out/node_delete/` 与 `tests/out/gui_node_delete/` 的隔离文件。
+
 组件复制、粘贴与删除专项验证：
 
 ```cmd
