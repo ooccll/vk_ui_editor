@@ -39,12 +39,24 @@ def main():
 
     menu, before, after = run("menu_cut", cut_menu)
     assert menu["dirty"] and menu["document"][8] is None and menu["document"][9] is None
-    assert menu["document"][1]["_children"] == [ui.ref(6)] and menu["selected"] == 1
+    assert menu["document"][1]["_children"] == [ui.ref(6)] and menu["selected"] == 6
     assert menu["nodeClipboard"]["latest"] == "Secondary" and menu["clipboard"] == "Secondary"
 
     keyboard, before, after = run("shortcut_cut", select(4, 8) + key(9, "ctrl+x"))
     assert keyboard["document"] == menu["document"] and keyboard["nodeClipboard"]["latest"] == "Secondary"
-    assert keyboard["dirty"] and keyboard["selected"] == 1
+    assert keyboard["dirty"] and keyboard["selected"] == 6
+
+    for name, actions in (("menu_cut_first", context(4, 6) + hover_click(9, "node-cut")),
+                          ("shortcut_cut_first", select(4, 6) + key(9, "ctrl+x"))):
+        first, _, _ = run(name, actions)
+        assert first["selected"] == 8 and first["document"][6] is None
+        assert first["nodeClipboard"]["latest"] == "Hidden"
+    consecutive, _, _ = run("consecutive_cut", select(4, 6) + key(9, "ctrl+x") + [
+        {"frame": 13, "op": "tree-checkpoint"}] + key(17, "ctrl+x"))
+    checkpoint = next(event["tree"] for event in consecutive["events"] if event["op"] == "tree-checkpoint")
+    assert checkpoint["selected"] == 8 and checkpoint["focused"]
+    assert consecutive["selected"] == 1 and consecutive["document"][1]["_children"] == []
+    assert consecutive["nodeClipboard"]["latest"] == "Secondary" and len(consecutive["nodeClipboard"]["entries"]) == 2
 
     pasted, before, after = run("cut_then_paste", select(4, 8) + key(9, "ctrl+x") + select(14, 1) + key(18, "ctrl+v"))
     pasted_id = pasted["document"][1]["_children"][-1]["__id__"]
@@ -53,7 +65,7 @@ def main():
 
     history, before, after = run("cut_undo_redo", select(4, 8) + key(9, "ctrl+x") + key(14, "ctrl+z") + key(19, "ctrl+y"))
     assert history["document"] == menu["document"] and history["dirty"] and history["canUndo"]
-    assert history["nodeClipboard"]["latest"] == "Secondary"
+    assert history["nodeClipboard"]["latest"] == "Secondary" and history["selected"] == 6
 
     root, before, after = run("root_cut_disabled", context(4, 1) + hover_click(9, "node-cut") + key(14, "ctrl+x"))
     assert root["document"] == ui.fixture() and not root["dirty"] and not root["nodeClipboard"]["entries"]
@@ -75,7 +87,7 @@ def main():
 
     for scale in (1.5, 2):
         scaled, before, after = run(f"cut_scale_{scale}", cut_menu, frames=38)
-        assert scaled["document"][8] is None and scaled["nodeClipboard"]["latest"] == "Secondary"
+        assert scaled["document"][8] is None and scaled["nodeClipboard"]["latest"] == "Secondary" and scaled["selected"] == 6
     print("All node cut GUI checks passed.", flush=True)
 
 

@@ -105,9 +105,14 @@ def main():
     assert len(paste_redo["document"][8]["_children"]) == 1 and paste_redo["selected"] == 8
     deletion = click(4, "node:8") + key(8, "del") + key(14, "ctrl+z")
     delete_undo, _, _ = run("node_delete_undo", deletion, inspect=None)
-    assert delete_undo["document"] == baseline["document"] and delete_undo["selected"] == 1
+    assert delete_undo["document"] == baseline["document"] and delete_undo["selected"] == 6
     delete_redo, _, _ = run("node_delete_redo", deletion + key(20, "ctrl+y"), inspect=None)
-    assert delete_redo["document"][8] is None and delete_redo["selected"] == 1
+    assert delete_redo["document"][8] is None and delete_redo["selected"] == 6
+    first_deletion = click(4, "node:6") + key(8, "del") + key(14, "ctrl+z")
+    first_undo, _, _ = run("first_node_delete_undo", first_deletion, inspect=None)
+    assert first_undo["document"] == baseline["document"] and first_undo["selected"] == 8
+    first_redo, _, _ = run("first_node_delete_redo", first_deletion + key(20, "ctrl+y"), inspect=None)
+    assert first_redo["document"][6] is None and first_redo["selected"] == 8
 
     sprite_data = ui.fixture(); sprite_data[1]["_components"] = [ui.ref(12)]
     sprite_actions = [{"frame": 2, "op": "scroll", "y": 10000}] + click(6, "12:/_sizeMode") + click(10, "12:/_sizeMode:option:RAW")

@@ -2891,11 +2891,18 @@ void deleteSelectedNode(AppState& st, int nodeId) {
     if (error.empty() && !st.inspectorUi.commitAll(*st.editDocument)) error = "请先修正无效属性，再删除节点";
     if (!error.empty()) { st.status = error; logLine(st, error); return; }
     const std::string name = st.editDocument->doc.arr[nodeId].value("_name", "");
+    int selectionAfterRemoval = parentNodeId(st.editDocument->doc.arr, nodeId);
+    const auto siblings = childIds(st.editDocument->doc.arr, selectionAfterRemoval);
+    const auto sibling = std::find(siblings.begin(), siblings.end(), nodeId);
+    if (sibling != siblings.end()) {
+        if (sibling + 1 != siblings.end()) selectionAfterRemoval = *(sibling + 1);
+        else if (sibling != siblings.begin()) selectionAfterRemoval = *(sibling - 1);
+    }
     const auto result = st.editDocument->removeNode(nodeId);
     if (!result.error.empty()) { st.status = result.error; logLine(st, result.error); return; }
     auto updateView = [&](AppState& view) {
         const bool selectedRemoved = result.nodes.count(view.selectedNodeId) != 0;
-        const int selected = selectedRemoved ? result.parent : view.selectedNodeId;
+        const int selected = selectedRemoved ? selectionAfterRemoval : view.selectedNodeId;
         if (view.editDocument->validObject(selected) && isNode(view.editDocument->doc.arr[selected])) {
             view.selectedNodeId = view.nodeSelectionAfterRemoval = selected;
             view.selHit = -1; view.selPath.clear();
