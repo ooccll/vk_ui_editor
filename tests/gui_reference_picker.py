@@ -247,7 +247,7 @@ def source_sprite_map(exe):
 
         data = ui.fixture()
         data[12]["_spriteFrame"] = {"__uuid__": frame_uuid}
-        open_picker = [{"frame": 2, "op": "scroll", "y": 9000}] + ui.click(4, "12:/_spriteFrame")
+        open_picker = [{"frame": 2, "op": "scroll", "y": 9000}] + ui.click(4, "12:/_spriteFrame:choose")
         result, before, after = ui.run(exe, "picker_source_sprite", open_picker, frames=126, data=data)
         # 不套 unchanged()：这里故意把当前引用换成图集帧。
         assert before == after and not result["dirty"]
@@ -270,7 +270,7 @@ def main():
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
     args = parser.parse_args()
     source, rotated_uuid, broken_uuid, nested_uuid = setup()
-    open_picker = [{"frame": 2, "op": "scroll", "y": 9000}] + ui.click(4, "12:/_spriteFrame")
+    open_picker = [{"frame": 2, "op": "scroll", "y": 9000}] + ui.click(4, "12:/_spriteFrame:choose")
     choose = open_picker + ui.click(100, "asset-choice:" + ui.SPRITE_UUID)
     # 打开窗口默认定位当前引用所在图集：ZFestival.png 只有 Initial / Preview 两帧。
     current_atlas = relative_source(source)

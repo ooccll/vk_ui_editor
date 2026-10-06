@@ -93,6 +93,16 @@ def text_edit(frame, target, value, enter=True):
     return actions
 
 
+def clear_text(frame, target):
+    return click(frame, target) + [
+        {"frame": frame + 2, "op": "key", "key": "ctrl+a", "down": True},
+        {"frame": frame + 3, "op": "key", "key": "ctrl+a", "down": False},
+        {"frame": frame + 4, "op": "key", "key": "backspace", "down": True},
+        {"frame": frame + 5, "op": "key", "key": "backspace", "down": False},
+        {"frame": frame + 6, "op": "key", "key": "enter", "down": True},
+        {"frame": frame + 7, "op": "key", "key": "enter", "down": False}]
+
+
 def wheel(frame, target, ticks, horizontal=0):
     return [{"frame": frame, "op": "hover", "target": target},
             {"frame": frame, "op": "wheel", "ticks": ticks, "horizontal": horizontal}]
@@ -283,7 +293,32 @@ def main():
     assert font_ref["document"][2]["_N$file"] == {"__uuid__": font_uuid}
     assert not font_ref["document"][2]["_isSystemFontUsed"]
 
-    sprite_open = [{"frame": 2, "op": "scroll", "y": 3000}] + click(4, "12:/_spriteFrame") + click(100, "asset-choice:" + SPRITE_UUID)
+    sprite_field = [{"frame": 2, "op": "scroll", "y": 3000}]
+    sprite_copy, before, after = run(args.exe, "sprite_frame_input_copy",
+        sprite_field + copy_text(60, "12:/_spriteFrame"), frames=100)
+    assert before == after and not sprite_copy["dirty"]
+    assert sprite_copy["clipboard"] == "PreviewSprite\\InitialSprite"
+    assert "12:/_spriteFrame" in sprite_copy["controls"]
+    assert "12:/_spriteFrame:choose" in sprite_copy["controls"]
+    assert sprite_copy["controls"]["12:/_spriteFrame"][2] < sprite_copy["controls"]["12:/_spriteFrame:choose"][0]
+
+    sprite_direct, _, _ = run(args.exe, "sprite_frame_input_edit",
+        sprite_field + text_edit(60, "12:/_spriteFrame", "PreviewSprite/PreviewSprite"), frames=100)
+    assert sprite_direct["document"][12]["_spriteFrame"] == {"__uuid__": SPRITE_UUID}
+    assert sprite_direct["dirty"]
+
+    sprite_invalid, before, after = run(args.exe, "sprite_frame_input_invalid",
+        sprite_field + text_edit(60, "12:/_spriteFrame", "Missing/Frame"), frames=100)
+    assert sprite_invalid["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID}
+    assert not sprite_invalid["dirty"] and before == after
+    assert "找不到 SpriteFrame" in sprite_invalid["error"]
+
+    sprite_cleared, _, _ = run(args.exe, "sprite_frame_input_clear",
+        sprite_field + clear_text(60, "12:/_spriteFrame"), frames=100)
+    assert sprite_cleared["document"][12]["_spriteFrame"] is None
+    assert sprite_cleared["dirty"]
+
+    sprite_open = [{"frame": 2, "op": "scroll", "y": 3000}] + click(4, "12:/_spriteFrame:choose") + click(100, "asset-choice:" + SPRITE_UUID)
     pending_actions = sprite_open + click(102, "reference-details") + copy_text(106, "reference-pending")
     pending, before, after = run(args.exe, "sprite_pending", pending_actions, inspect=1, frames=120)
     assert pending["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID} and not pending["dirty"] and before == after
@@ -315,9 +350,9 @@ def main():
     assert confirmed["document"][12]["_spriteFrame"] == {"__uuid__": SPRITE_UUID} and confirmed["dirty"]
     closed, before, after = run(args.exe, "sprite_pending_close", sprite_open + click(104, "reference-close"), inspect=1, frames=120)
     assert closed["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID} and not closed["dirty"] and before == after
-    cleared, before, after = run(args.exe, "sprite_pending_clear", [{"frame": 2, "op": "scroll", "y": 3000}] + click(4, "12:/_spriteFrame") + click(100, "reference-clear"), inspect=1, frames=120)
+    cleared, before, after = run(args.exe, "sprite_pending_clear", [{"frame": 2, "op": "scroll", "y": 3000}] + click(4, "12:/_spriteFrame:choose") + click(100, "reference-clear"), inspect=1, frames=120)
     assert cleared["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID} and not cleared["dirty"]
-    cleared_confirmed, _, _ = run(args.exe, "sprite_clear_confirmed", [{"frame": 2, "op": "scroll", "y": 3000}] + click(4, "12:/_spriteFrame") + click(100, "reference-clear") + click(104, "reference-confirm"), inspect=1, frames=120)
+    cleared_confirmed, _, _ = run(args.exe, "sprite_clear_confirmed", [{"frame": 2, "op": "scroll", "y": 3000}] + click(4, "12:/_spriteFrame:choose") + click(100, "reference-clear") + click(104, "reference-confirm"), inspect=1, frames=120)
     assert cleared_confirmed["document"][12]["_spriteFrame"] is None and cleared_confirmed["dirty"]
 
     arrays, before, after = run(args.exe, "lua_array", [{"frame": 2, "op": "scroll", "y": 2000}] +
