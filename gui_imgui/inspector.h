@@ -70,6 +70,8 @@ public:
     void setLanguage(InspectorLanguage language) { language_ = language; }
     // 由 main 在 draw 之前注入当前 SFX 预览状态
     void setSfxState(const SfxPanelState& s) { sfx_ = s; }
+    // 资源元数据（如 SpriteFrame 九宫格）写回成功后通知宿主刷新渲染索引。
+    std::function<void()> assetApplied;
     PssPicker& pssPicker() { return pssPicker_; }
     void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
               ComponentClipboard& clipboard);
@@ -148,6 +150,19 @@ private:
         bool scrollTop = false;
         float thumbnailSize = 96;
         int previewMode = 0;
+        bool nineSliceEditing = false;
+        bool nineSliceLoaded = false;
+        bool nineSliceDirty = false;
+        bool nineSliceAvailable = false;
+        int nineSliceLeft = 0, nineSliceRight = 0, nineSliceTop = 0, nineSliceBottom = 0;
+        int nineSliceAppliedLeft = 0, nineSliceAppliedRight = 0;
+        int nineSliceAppliedTop = 0, nineSliceAppliedBottom = 0;
+        int nineSliceDrag = 0; // 1/2/3/4 = left/right/top/bottom
+        bool nineSliceInputConsumed = false;
+        std::string nineSliceMetaPath;
+        std::string nineSliceMetaBytes;
+        std::string nineSliceSpriteKey;
+        std::string nineSliceError;
         int fontFilter = 0, samplePreset = -1;
         bool sampleEdited = false, lightBackground = false;
         float sampleSize = 32;
@@ -258,6 +273,11 @@ private:
     ThumbnailInfo thumbnailInfo(const std::string& uuid) const;
     void selectPending(const ordered_json& value, const std::string& label);
     void closePicker(bool commit);
+    void resetNineSliceEditor();
+    void loadNineSliceEditor(const std::string& uuid);
+    bool applyNineSliceEditor();
+    void drawNineSliceEditor(const PreviewInfo& preview, ImVec2 imageMin, ImVec2 imageMax,
+                             ImVec2 clipMin, ImVec2 clipMax);
     void setReferenceLog(const std::string& text);
     std::string referenceName(const ordered_json& value) const;
     void record(const std::string& key);

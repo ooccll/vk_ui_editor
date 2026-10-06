@@ -5045,6 +5045,21 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
             sfxState.invalidated = &st.previewInvalidated;
         }
         st.inspectorUi.setSfxState(sfxState);
+        st.inspectorUi.assetApplied = [&st] {
+            pr::AssetIndex::invalidateAll();
+            if (g_session) {
+                for (auto& workspace : g_session->workspaces) {
+                    workspace->previewInvalidated = true;
+                    workspace->visualProbeIndex.reset();
+                    workspace->visualProbeAtlas.reset();
+                    if (workspace.get() != &st) workspace->inspectorUi.invalidateAssets();
+                }
+            } else {
+                st.previewInvalidated = true;
+                st.visualProbeIndex.reset();
+                st.visualProbeAtlas.reset();
+            }
+        };
         ImGui::BeginDisabled(bool(st.moveDrag));
         st.inspectorUi.draw(*st.editDocument, st.selectedNodeId, documentContextPath(st), g_uiScale, g_session->componentClipboard);
         ImGui::EndDisabled();

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <set>
 #include <thread>
 
@@ -266,6 +267,16 @@ bool loadSpritePreview(const std::string& prefabPath, const std::string& uuid, p
     if (out.empty()) error = "SpriteFrame 图片为空";
     return !out.empty();
 }
+ordered_json* findSpriteMetaEntry(ordered_json& meta, const std::string& key, const std::string& uuid) {
+    auto& subMetas = meta["subMetas"];
+    if (!subMetas.is_object()) return nullptr;
+    auto direct = subMetas.find(key);
+    if (direct != subMetas.end() && direct->is_object() &&
+        (uuid.empty() || direct->value("uuid", "") == uuid)) return &direct.value();
+    for (auto it = subMetas.begin(); it != subMetas.end(); ++it)
+        if (it.value().is_object() && it.value().value("uuid", "") == uuid) return &it.value();
+    return nullptr;
+}
 void checkerboard(ImDrawList* draw, ImVec2 start, ImVec2 end, float cell) {
     draw->PushClipRect(start, end, true);
     for (int y = 0; start.y + y * cell < end.y; ++y)
@@ -507,6 +518,7 @@ void Inspector::clearPreview() {
 }
 void Inspector::startPreview(const ordered_json& value, const std::string& label) {
     clearPreview();
+    resetNineSliceEditor();
     const bool spriteFrame = value.is_object() && value.contains("__uuid__") &&
                              value["__uuid__"].is_string() &&
                              picker_.property.type == "cc.SpriteFrame";
@@ -527,6 +539,7 @@ void Inspector::startPreview(const ordered_json& value, const std::string& label
         }
         ++previewInfo_.serial;
     }
+    // 九宫格元数据在选择器实际绘制时按需读取，避免打开弹框期间阻塞 popup 状态。
     if (spriteFrame || font) { ensureImageWorker(); imageWake_.notify_one(); }
 }
 void Inspector::ensureImageWorker() {
@@ -650,11 +663,235 @@ ordered_json Inspector::pickerState() const {
     return {{"open", picker_.open}, {"current", picker_.value}, {"pending", picker_.pending},
         {"grid", picker_.grid}, {"atlas", picker_.atlasFilter}, {"expanded", expanded},
         {"thumbnailSize", picker_.thumbnailSize},
-        {"previewMode", picker_.previewMode}, {"search", picker_.search}, {"cachedThumbnails", thumbnails_.size()},
+        {"previewMode", picker_.previewMode}, {"nineSliceEditing", picker_.nineSliceEditing},
+        {"nineSliceAvailable", picker_.nineSliceAvailable}, {"nineSliceDirty", picker_.nineSliceDirty},
+        {"nineSliceLeft", picker_.nineSliceLeft}, {"nineSliceRight", picker_.nineSliceRight},
+        {"nineSliceTop", picker_.nineSliceTop}, {"nineSliceBottom", picker_.nineSliceBottom},
+        {"search", picker_.search}, {"cachedThumbnails", thumbnails_.size()},
         {"fontFilter", picker_.fontFilter}, {"sample", picker_.sample}, {"samplePreset", picker_.samplePreset},
         {"sampleSize", picker_.sampleSize}, {"lightBackground", picker_.lightBackground},
         {"revealCurrent", picker_.revealCurrent}, {"revealPending", picker_.revealPending},
         {"copyTip", ImGui::GetTime() < copyTipUntil_ ? copyTipText_ : ""}};
+}
+void Inspector::resetNineSliceEditor() {
+    picker_.nineSliceLoaded = false;
+    picker_.nineSliceDirty = false;
+    picker_.nineSliceAvailable = false;
+    picker_.nineSliceLeft = picker_.nineSliceRight = picker_.nineSliceTop = picker_.nineSliceBottom = 0;
+    picker_.nineSliceAppliedLeft = picker_.nineSliceAppliedRight = 0;
+    picker_.nineSliceAppliedTop = picker_.nineSliceAppliedBottom = 0;
+    picker_.nineSliceDrag = 0;
+    picker_.nineSliceInputConsumed = false;
+    picker_.nineSliceMetaPath.clear();
+    picker_.nineSliceMetaBytes.clear();
+    picker_.nineSliceSpriteKey.clear();
+    picker_.nineSliceError.clear();
+    picker_.nineSliceEditing = false;
+}
+void Inspector::loadNineSliceEditor(const std::string& uuid) {
+    picker_.nineSliceLoaded = true;
+    picker_.nineSliceError.clear();
+    if (uuid.empty() || prefabPath_.empty()) return;
+    try {
+        const auto index = pr::AssetIndex::forPrefab(prefabPath_);
+        const auto* sprite = index->resolveSpriteFrame(uuid);
+        if (!sprite || sprite->plist.empty()) return;
+        const fs::path metaPath = u8path(sprite->plist + ".meta");
+        std::string bytes, error;
+        if (!readFileBin(metaPath, bytes, error)) {
+            picker_.nineSliceError = "无法读取图片元数据：" + error;
+            return;
+        }
+        ordered_json meta = ordered_json::parse(bytes, nullptr, false);
+        if (!meta.is_object()) {
+            picker_.nineSliceError = "图片元数据格式无效";
+            return;
+        }
+        ordered_json* entry = findSpriteMetaEntry(meta, sprite->sprite, uuid);
+        if (!entry) {
+            picker_.nineSliceError = "图片元数据中找不到当前帧";
+            return;
+        }
+        auto border = [&](const char* key) {
+            const auto& value = (*entry)[key];
+            if (!value.is_number()) return 0;
+            const double number = value.get<double>();
+            if (!std::isfinite(number)) return 0;
+            if (number <= 0) return 0;
+            if (number >= std::numeric_limits<int>::max()) return std::numeric_limits<int>::max();
+            return std::max(0, static_cast<int>(std::llround(number)));
+        };
+        const int width = std::max(1, static_cast<int>(std::llround(sprite->width)));
+        const int height = std::max(1, static_cast<int>(std::llround(sprite->height)));
+        picker_.nineSliceLeft = border("borderLeft");
+        picker_.nineSliceRight = border("borderRight");
+        picker_.nineSliceTop = border("borderTop");
+        picker_.nineSliceBottom = border("borderBottom");
+        picker_.nineSliceLeft = std::min(picker_.nineSliceLeft, std::max(0, width - picker_.nineSliceRight - 1));
+        picker_.nineSliceRight = std::min(picker_.nineSliceRight, std::max(0, width - picker_.nineSliceLeft - 1));
+        picker_.nineSliceTop = std::min(picker_.nineSliceTop, std::max(0, height - picker_.nineSliceBottom - 1));
+        picker_.nineSliceBottom = std::min(picker_.nineSliceBottom, std::max(0, height - picker_.nineSliceTop - 1));
+        picker_.nineSliceAppliedLeft = picker_.nineSliceLeft;
+        picker_.nineSliceAppliedRight = picker_.nineSliceRight;
+        picker_.nineSliceAppliedTop = picker_.nineSliceTop;
+        picker_.nineSliceAppliedBottom = picker_.nineSliceBottom;
+        picker_.nineSliceMetaPath = metaPath.u8string();
+        picker_.nineSliceMetaBytes = std::move(bytes);
+        picker_.nineSliceSpriteKey = sprite->sprite;
+        picker_.nineSliceAvailable = true;
+    } catch (const std::exception& e) {
+        picker_.nineSliceError = std::string("读取图片元数据失败：") + e.what();
+    }
+}
+bool Inspector::applyNineSliceEditor() {
+    if (!picker_.nineSliceAvailable || picker_.nineSliceMetaPath.empty()) return false;
+    std::string bytes, error;
+    if (!readFileBin(u8path(picker_.nineSliceMetaPath), bytes, error)) {
+        picker_.nineSliceError = "无法读取图片元数据：" + error;
+        return false;
+    }
+    if (bytes != picker_.nineSliceMetaBytes) {
+        picker_.nineSliceError = "图片元数据已被外部修改，请重新打开选择器";
+        return false;
+    }
+    ordered_json meta = ordered_json::parse(bytes, nullptr, false);
+    if (!meta.is_object()) {
+        picker_.nineSliceError = "图片元数据格式无效";
+        return false;
+    }
+    const std::string uuid = picker_.pending.is_object() ? picker_.pending.value("__uuid__", "") : "";
+    ordered_json* entry = findSpriteMetaEntry(meta, picker_.nineSliceSpriteKey, uuid);
+    if (!entry) {
+        picker_.nineSliceError = "图片元数据中找不到当前帧";
+        return false;
+    }
+    (*entry)["borderLeft"] = picker_.nineSliceLeft;
+    (*entry)["borderRight"] = picker_.nineSliceRight;
+    (*entry)["borderTop"] = picker_.nineSliceTop;
+    (*entry)["borderBottom"] = picker_.nineSliceBottom;
+    const std::string serialized = meta.dump(2);
+    if (!writeFileAtomic(u8path(picker_.nineSliceMetaPath), serialized, error)) {
+        picker_.nineSliceError = "保存九宫格失败：" + error;
+        return false;
+    }
+    picker_.nineSliceMetaBytes = serialized;
+    picker_.nineSliceAppliedLeft = picker_.nineSliceLeft;
+    picker_.nineSliceAppliedRight = picker_.nineSliceRight;
+    picker_.nineSliceAppliedTop = picker_.nineSliceTop;
+    picker_.nineSliceAppliedBottom = picker_.nineSliceBottom;
+    picker_.nineSliceDirty = false;
+    picker_.nineSliceError.clear();
+    if (assetApplied) assetApplied();
+    return true;
+}
+void Inspector::drawNineSliceEditor(const PreviewInfo& preview, ImVec2 imageMin, ImVec2 imageMax,
+                                    ImVec2 clipMin, ImVec2 clipMax) {
+    if (!picker_.nineSliceEditing || !picker_.nineSliceAvailable || preview.width <= 0 || preview.height <= 0) return;
+    const int width = std::max(1, preview.width), height = std::max(1, preview.height);
+    picker_.nineSliceRight = std::clamp(picker_.nineSliceRight, 0, width - 1);
+    picker_.nineSliceLeft = std::clamp(picker_.nineSliceLeft, 0, width - picker_.nineSliceRight - 1);
+    picker_.nineSliceBottom = std::clamp(picker_.nineSliceBottom, 0, height - 1);
+    picker_.nineSliceTop = std::clamp(picker_.nineSliceTop, 0, height - picker_.nineSliceBottom - 1);
+    const float factor = picker_.previewMode == 0
+        ? std::min((imageMax.x - imageMin.x) / float(preview.width),
+                   (imageMax.y - imageMin.y) / float(preview.height))
+        : picker_.previewMode == 1 ? 1.0f : picker_.previewMode == 2 ? 2.0f : 4.0f;
+    if (!(factor > 0) || !std::isfinite(factor)) return;
+    const float left = imageMin.x + picker_.nineSliceLeft * factor;
+    const float right = imageMax.x - picker_.nineSliceRight * factor;
+    const float top = imageMin.y + picker_.nineSliceTop * factor;
+    const float bottom = imageMax.y - picker_.nineSliceBottom * factor;
+    auto* draw = ImGui::GetForegroundDrawList();
+    const ImU32 lineColor = IM_COL32(255, 194, 64, 235);
+    const ImU32 centerColor = IM_COL32(255, 255, 255, 170);
+    draw->PushClipRect(clipMin, clipMax, true);
+    draw->AddLine(ImVec2(left, imageMin.y), ImVec2(left, imageMax.y), lineColor, std::max(1.0f, 2 * scale_));
+    draw->AddLine(ImVec2(right, imageMin.y), ImVec2(right, imageMax.y), lineColor, std::max(1.0f, 2 * scale_));
+    draw->AddLine(ImVec2(imageMin.x, top), ImVec2(imageMax.x, top), lineColor, std::max(1.0f, 2 * scale_));
+    draw->AddLine(ImVec2(imageMin.x, bottom), ImVec2(imageMax.x, bottom), lineColor, std::max(1.0f, 2 * scale_));
+    draw->AddRect(ImVec2(left, top), ImVec2(right, bottom), centerColor, 0, 0, std::max(1.0f, scale_));
+    draw->PopClipRect();
+    controlRects["reference-nine-slice-left-line"] = ImVec4(left - 4 * scale_, imageMin.y, left + 4 * scale_, imageMax.y);
+    controlRects["reference-nine-slice-right-line"] = ImVec4(right - 4 * scale_, imageMin.y, right + 4 * scale_, imageMax.y);
+    controlRects["reference-nine-slice-top-line"] = ImVec4(imageMin.x, top - 4 * scale_, imageMax.x, top + 4 * scale_);
+    controlRects["reference-nine-slice-bottom-line"] = ImVec4(imageMin.x, bottom - 4 * scale_, imageMax.x, bottom + 4 * scale_);
+
+    const ImVec2 before = ImGui::GetCursorScreenPos();
+    ImGui::SetCursorScreenPos(imageMin);
+    ImGui::InvisibleButton("##reference-nine-slice-canvas", ImVec2(imageMax.x - imageMin.x, imageMax.y - imageMin.y));
+    record("reference-nine-slice-canvas");
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const float hit = std::max(5.0f * scale_, 8.0f);
+    auto distance = [](float a, float b) { return std::fabs(a - b); };
+    if (hovered && picker_.nineSliceDrag == 0) {
+        int nearest = 0;
+        float best = hit + 1;
+        if (distance(mouse.x, left) < best) { nearest = 1; best = distance(mouse.x, left); }
+        if (distance(mouse.x, right) < best) { nearest = 2; best = distance(mouse.x, right); }
+        if (distance(mouse.y, top) < best) { nearest = 3; best = distance(mouse.y, top); }
+        if (distance(mouse.y, bottom) < best) { nearest = 4; best = distance(mouse.y, bottom); }
+        if (nearest == 1 || nearest == 2) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        else if (nearest == 3 || nearest == 4) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+        if (nearest && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) picker_.nineSliceDrag = nearest;
+    }
+    if (picker_.nineSliceDrag != 0) {
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) picker_.nineSliceDrag = 0;
+        else {
+            if (picker_.nineSliceDrag == 1)
+                picker_.nineSliceLeft = std::clamp(int(std::llround((mouse.x - imageMin.x) / factor)), 0, width - picker_.nineSliceRight - 1);
+            else if (picker_.nineSliceDrag == 2)
+                picker_.nineSliceRight = std::clamp(int(std::llround((imageMax.x - mouse.x) / factor)), 0, width - picker_.nineSliceLeft - 1);
+            else if (picker_.nineSliceDrag == 3)
+                picker_.nineSliceTop = std::clamp(int(std::llround((mouse.y - imageMin.y) / factor)), 0, height - picker_.nineSliceBottom - 1);
+            else
+                picker_.nineSliceBottom = std::clamp(int(std::llround((imageMax.y - mouse.y) / factor)), 0, height - picker_.nineSliceTop - 1);
+            picker_.nineSliceDirty = picker_.nineSliceLeft != picker_.nineSliceAppliedLeft ||
+                picker_.nineSliceRight != picker_.nineSliceAppliedRight || picker_.nineSliceTop != picker_.nineSliceAppliedTop ||
+                picker_.nineSliceBottom != picker_.nineSliceAppliedBottom;
+        }
+    }
+    ImGui::SetCursorScreenPos(before);
+    ImGui::Spacing();
+    if (ImGui::BeginTable("##reference-nine-slice-values", 2, ImGuiTableFlags_SizingStretchProp)) {
+        auto input = [&](const char* label, const char* key, int& value, int opposite, int limit) {
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1);
+            const bool submitted = ImGui::InputInt((std::string(label) + "##" + key).c_str(), &value, 1, 4, ImGuiInputTextFlags_EnterReturnsTrue);
+            if (ImGui::IsItemActive() || ImGui::IsItemDeactivatedAfterEdit() || submitted)
+                picker_.nineSliceInputConsumed = true;
+            if (submitted) {
+                value = std::clamp(value, 0, std::max(0, limit - opposite - 1));
+                picker_.nineSliceDirty = picker_.nineSliceLeft != picker_.nineSliceAppliedLeft ||
+                    picker_.nineSliceRight != picker_.nineSliceAppliedRight || picker_.nineSliceTop != picker_.nineSliceAppliedTop ||
+                    picker_.nineSliceBottom != picker_.nineSliceAppliedBottom;
+            }
+            record(std::string("reference-nine-slice-") + key);
+        };
+        input("左", "left", picker_.nineSliceLeft, picker_.nineSliceRight, std::max(1, preview.width));
+        input("右", "right", picker_.nineSliceRight, picker_.nineSliceLeft, std::max(1, preview.width));
+        input("上", "top", picker_.nineSliceTop, picker_.nineSliceBottom, std::max(1, preview.height));
+        input("下", "bottom", picker_.nineSliceBottom, picker_.nineSliceTop, std::max(1, preview.height));
+        ImGui::EndTable();
+    }
+    const float buttonWidth = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * .5f;
+    ImGui::BeginDisabled(!picker_.nineSliceDirty);
+    if (ImGui::Button("应用九宫格", ImVec2(buttonWidth, 0))) applyNineSliceEditor();
+    record("reference-nine-slice-apply");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!picker_.nineSliceDirty);
+    if (ImGui::Button("还原", ImVec2(-1, 0))) {
+        picker_.nineSliceLeft = picker_.nineSliceAppliedLeft;
+        picker_.nineSliceRight = picker_.nineSliceAppliedRight;
+        picker_.nineSliceTop = picker_.nineSliceAppliedTop;
+        picker_.nineSliceBottom = picker_.nineSliceAppliedBottom;
+        picker_.nineSliceDirty = false;
+        picker_.nineSliceError.clear();
+    }
+    record("reference-nine-slice-revert");
+    ImGui::EndDisabled();
+    if (!picker_.nineSliceError.empty()) ImGui::TextWrapped("%s", picker_.nineSliceError.c_str());
 }
 void Inspector::selectPending(const ordered_json& value, const std::string& label) {
     const bool changed = picker_.pending != value;
@@ -678,6 +915,7 @@ std::string Inspector::referenceLog() const { return picker_.logText.c_str(); }
 void Inspector::closePicker(bool commit) {
     if (commit) queue(picker_.id, picker_.path, picker_.pending);
     clearPreview();
+    resetNineSliceEditor();
     picker_.open = false;
     picker_.requested = false;
     requestThumbnails({});
@@ -2118,7 +2356,7 @@ void Inspector::fontPicker() {
             picker_.scrollSelection = true;
         }
     }
-    if ((!ImGui::IsAnyItemActive() || searchActive) && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
+    if ((!ImGui::IsAnyItemActive() || searchActive) && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
         (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
     pickerFooter(confirm, cancel);
     ImGui::EndPopup();
@@ -2557,6 +2795,9 @@ void Inspector::spritePicker() {
     const ImVec2 windowPos = ImGui::GetWindowPos(), windowSize = ImGui::GetWindowSize();
     controlRects["reference-window"] = ImVec4(windowPos.x, windowPos.y, windowPos.x + windowSize.x, windowPos.y + windowSize.y);
     picker_.open = true;
+    picker_.nineSliceInputConsumed = false;
+    if (!picker_.nineSliceLoaded && picker_.pending.is_object())
+        loadNineSliceEditor(picker_.pending.value("__uuid__", ""));
     ensureCatalog();
     bool confirm = false, cancel = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     pickerLabels();
@@ -2747,11 +2988,30 @@ void Inspector::spritePicker() {
             ImGui::PopID();
         }
         const PreviewInfo preview = previewInfo();
+        const bool canEditNineSlice = preview.active && !preview.loading && preview.error.empty() &&
+            preview.width > 0 && preview.height > 0 && picker_.nineSliceAvailable;
+        bool nineSliceEditing = picker_.nineSliceEditing;
+        ImGui::BeginDisabled(!canEditNineSlice && !nineSliceEditing);
+        if (ImGui::Checkbox("九宫格编辑", &nineSliceEditing)) {
+            picker_.nineSliceEditing = nineSliceEditing;
+            picker_.nineSliceDrag = 0;
+        }
+        record("reference-nine-slice-toggle");
+        ImGui::EndDisabled();
+        if (!picker_.nineSliceAvailable && !picker_.nineSliceError.empty()) {
+            ImGui::SameLine(); ImGui::TextDisabled("%s", picker_.nineSliceError.c_str());
+        }
         const bool detailsOpen = ImGui::GetStateStorage()->GetBool(ImGui::GetID("资源详情"), false);
         const float detailsHeight = detailsOpen ? ImGui::GetTextLineHeightWithSpacing() * 6 + ImGui::GetFrameHeightWithSpacing() * 2 : 0;
+        const float nineSliceHeight = picker_.nineSliceEditing ? 175 * scale_ : 0;
         const float canvas = std::max(40 * scale_, std::min(ImGui::GetContentRegionAvail().x,
-            ImGui::GetContentRegionAvail().y - frame - ImGui::GetTextLineHeightWithSpacing() * 3 - detailsHeight));
+            ImGui::GetContentRegionAvail().y - frame - ImGui::GetTextLineHeightWithSpacing() * 3 - detailsHeight - nineSliceHeight));
+        ImVec2 nineSliceImageMin{}, nineSliceImageMax{}, nineSliceClipMin{}, nineSliceClipMax{};
+        bool hasNineSliceImage = false;
         ImGui::BeginChild("##reference-preview-canvas", ImVec2(0, canvas), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+        nineSliceClipMin = ImGui::GetWindowPos();
+        nineSliceClipMax = ImVec2(nineSliceClipMin.x + ImGui::GetWindowSize().x,
+                                  nineSliceClipMin.y + ImGui::GetWindowSize().y);
         const ImVec2 avail = ImGui::GetContentRegionAvail(), origin = ImGui::GetCursorScreenPos();
         checkerboard(ImGui::GetWindowDrawList(), origin, ImVec2(origin.x + avail.x, origin.y + avail.y), 10 * scale_);
         if (!preview.active) ImGui::TextDisabled("未选择图片");
@@ -2763,10 +3023,15 @@ void Inspector::spritePicker() {
             const ImVec2 size(preview.width * factor, preview.height * factor);
             const ImVec2 cursor = ImGui::GetCursorPos();
             ImGui::SetCursorPos(ImVec2(cursor.x + std::max(0.0f, (avail.x - size.x) * 0.5f), cursor.y + std::max(0.0f, (avail.y - size.y) * 0.5f)));
+            const ImVec2 imageMin = ImGui::GetCursorScreenPos();
             ImGui::Image(previewTexture_, size);
             record("reference-preview");
+            const ImVec2 imageMax(imageMin.x + size.x, imageMin.y + size.y);
+            nineSliceImageMin = imageMin; nineSliceImageMax = imageMax; hasNineSliceImage = true;
         }
         ImGui::EndChild();
+        if (hasNineSliceImage && picker_.nineSliceEditing)
+            drawNineSliceEditor(preview, nineSliceImageMin, nineSliceImageMax, nineSliceClipMin, nineSliceClipMax);
         ImGui::SetNextItemWidth(-1);
         ImGui::InputText("##preview-name", picker_.pendingText, sizeof(picker_.pendingText), ImGuiInputTextFlags_ReadOnly);
         ImGui::TextDisabled("%d × %d px", preview.width, preview.height);
@@ -2787,7 +3052,7 @@ void Inspector::spritePicker() {
             picker_.scrollSelection = true;
         }
     }
-    if ((!ImGui::IsAnyItemActive() || searchActive) && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
+    if ((!ImGui::IsAnyItemActive() || searchActive) && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
         (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
     pickerFooter(confirm, cancel);
     ImGui::EndPopup();
