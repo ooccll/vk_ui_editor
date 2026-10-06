@@ -287,6 +287,13 @@ struct AppState {
     std::map<uint64_t, bool> treeNodeOpen;
     bool treeFocused = false;
     ImGuiID treeKeyOwner = 0;
+    // 节点树内联改名：按对象令牌锁定目标，避免树重建或文档切换后误写其他节点。
+    std::weak_ptr<inspector::EditDocument> renameDocument;
+    int renameNodeId = -1;
+    uint64_t renameNodeToken = 0;
+    std::string renameOriginal;
+    std::string renameBuffer;
+    bool renameFocusPending = false;
     bool revealTreeSelection = false, scrollTreeSelection = false;
     uint64_t nodeDragHoverToken = 0;
     double nodeDragHoverStarted = 0;
@@ -3553,6 +3560,72 @@ struct TreeHover {
     ImVec4 bounds{};
 };
 
+int editableTextResizeCb(ImGuiInputTextCallbackData* data) {
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        auto* buffer = static_cast<std::string*>(data->UserData);
+        buffer->resize(static_cast<size_t>(data->BufSize));
+        data->Buf = buffer->data();
+    }
+    return 0;
+}
+
+bool nodeRenameTargetValid(const AppState& st) {
+    return st.renameNodeId >= 0 && st.renameDocument.lock() == st.editDocument &&
+        st.editDocument->validObject(st.renameNodeId) &&
+        isNode(st.editDocument->doc.arr[st.renameNodeId]) &&
+        st.editDocument->objectToken(st.renameNodeId) == st.renameNodeToken;
+}
+
+void clearNodeRename(AppState& st) {
+    st.renameDocument.reset();
+    st.renameNodeId = -1;
+    st.renameNodeToken = 0;
+    st.renameOriginal.clear();
+    st.renameBuffer.clear();
+    st.renameFocusPending = false;
+}
+
+void cancelNodeRename(AppState& st) {
+    clearNodeRename(st);
+    ImGui::ClearActiveID();
+}
+
+bool beginNodeRename(AppState& st) {
+    if (st.renameNodeId >= 0 || !st.treeFocused ||
+        !st.editDocument->validObject(st.selectedNodeId) ||
+        !isNode(st.editDocument->doc.arr[st.selectedNodeId])) return false;
+    const int id = st.selectedNodeId;
+    const auto& object = st.editDocument->doc.arr[id];
+    st.renameDocument = st.editDocument;
+    st.renameNodeId = id;
+    st.renameNodeToken = st.editDocument->objectToken(id);
+    st.renameOriginal = object.contains("_name") && object["_name"].is_string()
+        ? object["_name"].get<std::string>() : std::string();
+    st.renameBuffer = st.renameOriginal;
+    st.renameBuffer.push_back('\0');
+    st.renameFocusPending = true;
+    return true;
+}
+
+bool commitNodeRename(AppState& st) {
+    if (!nodeRenameTargetValid(st)) {
+        cancelNodeRename(st);
+        return false;
+    }
+    const std::string value = st.renameBuffer.empty() ? std::string() : std::string(st.renameBuffer.c_str());
+    const std::string error = st.editDocument->set(st.renameNodeId, "/_name", value);
+    if (!error.empty()) {
+        st.status = "改名失败：" + error;
+        logLine(st, st.status);
+        return false;
+    }
+    st.status = value.empty() ? "节点名称已清空" : "节点已改名为：" + value;
+    logLine(st, st.status);
+    clearNodeRename(st);
+    ImGui::ClearActiveID();
+    return true;
+}
+
 void cancelInvalidNodeDrag(AppState& st) {
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) st.nodeDragCancelledUntilRelease = false;
     const auto* payload = ImGui::GetDragDropPayload();
@@ -3659,9 +3732,16 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     // 必须紧贴 TreeNodeEx 调用：中间的 SmallButton（可见性圆点）会经 ItemAdd() 清掉这个待生效标志
     if (forceOpen) ImGui::SetNextItemOpen(true, ImGuiCond_Always);   // 展开到选中节点
     else if (st.treeNodeOpen.count(token)) ImGui::SetNextItemOpen(st.treeNodeOpen[token], ImGuiCond_Always);
-    const bool open = ImGui::TreeNodeEx("node", flags, "%s", name.c_str());
+    const bool renaming = nodeRenameTargetValid(st) && st.renameNodeId == idx && st.renameNodeToken == token;
+    if (renaming) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0, 0, 0, 0));
+    const bool open = ImGui::TreeNodeEx("node", flags, "%s", renaming ? " " : name.c_str());
+    if (renaming) ImGui::PopStyleColor();
     if (!leaf) st.treeNodeOpen[token] = open;
-    if (ImGui::IsItemHovered()) {
+    const bool treeNodeHovered = ImGui::IsItemHovered();
+    const bool treeNodeToggled = ImGui::IsItemToggledOpen();
+    const bool treeNodeClicked = ImGui::IsItemClicked();
+    const bool treeNodeRightClicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
+    if (treeNodeHovered) {
         const ordered_json& bounds = pr::member(entry, "bounds");
         if (pr::member(bounds, "left").is_number() && pr::member(bounds, "top").is_number() &&
             pr::member(bounds, "width").is_number() && pr::member(bounds, "height").is_number()) {
@@ -3682,21 +3762,43 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
         nameStart + ImGui::CalcTextSize(name.c_str()).x, ImGui::GetItemRectMax().y);
     st.testControls["node-arrow:" + std::to_string(idx)] = ImVec4(nodeStart.x, nodeStart.y,
         nameStart, ImGui::GetItemRectMax().y);
-    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
+    const ImVec2 rowCursor = ImGui::GetCursorScreenPos();
+    bool renameSubmitted = false, renameCancelled = false, renameDeactivated = false;
+    if (renaming) {
+        const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+        const float width = std::max(80.0f * g_uiScale,
+            right - nameStart - ImGui::GetStyle().FramePadding.x);
+        ImGui::SetCursorScreenPos(ImVec2(nameStart, nodeStart.y));
+        ImGui::SetNextItemWidth(width);
+        if (st.renameFocusPending) {
+            ImGui::SetKeyboardFocusHere();
+            st.renameFocusPending = false;
+        }
+        renameSubmitted = ImGui::InputText("##node-rename", st.renameBuffer.data(), st.renameBuffer.size(),
+            ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_EnterReturnsTrue |
+                ImGuiInputTextFlags_AutoSelectAll,
+            editableTextResizeCb, &st.renameBuffer);
+        renameCancelled = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+        renameDeactivated = ImGui::IsItemDeactivated();
+        ImGui::SetCursorScreenPos(rowCursor);
+    }
+    if (treeNodeHovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
         ImGui::GetIO().MousePos.x >= nameStart && ImGui::GetIO().MousePos.x <= nameStart + ImGui::CalcTextSize(name.c_str()).x) {
         selectByPath(st, path); st.showInspector = true;
     }
+    if (renameCancelled) cancelNodeRename(st);
+    else if (renameSubmitted || renameDeactivated) commitNodeRename(st);
     if (!visible) ImGui::PopStyleColor();
     if (isSelectedRow) st.treeSelectedRowSeen = true;   // 测试用：树里确实出现并选中了该行
     if (isSelectedRow && st.scrollTreeSelection) { ImGui::SetScrollHereY(0.5f); st.scrollTreeSelection = false; }
-    if (ImGui::IsItemToggledOpen() && st.expandTreePending &&
+    if (treeNodeToggled && st.expandTreePending &&
         isPrefixPath(path, st.expandTreePath)) {
         // 手动收起优先于待处理的“展开到选择”请求。
         st.expandTreePending = false;
         st.expandTreePath.clear();
     }
-    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) selectByPath(st, path);
-    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+    if (treeNodeClicked && !treeNodeToggled) selectByPath(st, path);
+    if (treeNodeRightClicked) {
         selectByPath(st, path);
         st.ctxRequest = path;
     }
@@ -3890,7 +3992,9 @@ void handleShortcuts(AppState& st) {
     if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Delete, false) &&
         (st.focusPanel == 2 || st.focusPanel == 3)) deleteSelectedNode(st, st.selectedNodeId);
     if (st.treeFocused) {
-        if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !ImGui::GetDragDropPayload()) {
+        if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !io.KeySuper &&
+            ImGui::IsKeyPressed(ImGuiKey_F2, false)) beginNodeRename(st);
+        if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !io.KeySuper && !ImGui::GetDragDropPayload()) {
             if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, ImGuiInputFlags_None, st.treeKeyOwner)) requestNodeStep(st, st.selectedNodeId, -1);
             else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, ImGuiInputFlags_None, st.treeKeyOwner)) requestNodeStep(st, st.selectedNodeId, 1);
         }
@@ -3962,6 +4066,7 @@ void injectShotKey(const std::string& spec, bool down = true) {
     else if (spec == "ctrl+plus") key = ImGuiKey_Equal;   // 主键盘 `=`/`+` 键（Ctrl+Shift+`=` 也是它）
     else if (spec == "ctrl+minus") key = ImGuiKey_Minus;
     else if (spec == "ctrl+0") key = ImGuiKey_0;
+    else if (spec == "f2") key = ImGuiKey_F2;
     else if (spec == "down") key = ImGuiKey_DownArrow;
     else if (spec == "up") key = ImGuiKey_UpArrow;
     else if (spec == "del") key = ImGuiKey_Delete;
@@ -5676,6 +5781,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     float previewZoom = 1.0f;
     std::vector<int> previewSelectionPath;
     processDocumentAction(st, wantQuit);
+    if (st.renameNodeId >= 0 && !nodeRenameTargetValid(st)) cancelNodeRename(st);
     st.treeFocused = false;
     cancelInvalidNodeDrag(st);
     st.deferOpen = true;
@@ -6801,7 +6907,8 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
             static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
                 {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},
                 {"backspace", ImGuiKey_Backspace}, {"tab", ImGuiKey_Tab}, {"t", ImGuiKey_T}, {"w", ImGuiKey_W},
-                {"h", ImGuiKey_H}, {"z", ImGuiKey_Z}, {"y", ImGuiKey_Y}, {"del", ImGuiKey_Delete}, {"shift", ImGuiMod_Shift}};
+                {"h", ImGuiKey_H}, {"z", ImGuiKey_Z}, {"y", ImGuiKey_Y}, {"f2", ImGuiKey_F2},
+                {"del", ImGuiKey_Delete}, {"shift", ImGuiMod_Shift}};
             const auto it = keys.find(key);
             if (it == keys.end()) error = "unknown test key: " + key;
             else ImGui::GetIO().AddKeyEvent(it->second, down);

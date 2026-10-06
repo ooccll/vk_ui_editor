@@ -93,6 +93,26 @@ def text_edit(frame, target, value, enter=True):
     return actions
 
 
+def tree_rename(frame, target, value, commit=True):
+    actions = click(frame, target) + [
+        {"frame": frame + 3, "op": "key", "key": "f2", "down": True},
+        {"frame": frame + 4, "op": "key", "key": "f2", "down": False},
+        {"frame": frame + 5, "op": "key", "key": "ctrl+a", "down": True},
+        {"frame": frame + 6, "op": "key", "key": "ctrl+a", "down": False},
+    ]
+    if value:
+        actions.append({"frame": frame + 7, "op": "text", "value": value})
+        submit_frame = frame + 8
+    else:
+        actions += [{"frame": frame + 7, "op": "key", "key": "backspace", "down": True},
+                    {"frame": frame + 8, "op": "key", "key": "backspace", "down": False}]
+        submit_frame = frame + 9
+    key = "enter" if commit else "escape"
+    actions += [{"frame": submit_frame, "op": "key", "key": key, "down": True},
+                {"frame": submit_frame + 1, "op": "key", "key": key, "down": False}]
+    return actions
+
+
 def clear_text(frame, target):
     return click(frame, target) + [
         {"frame": frame + 2, "op": "key", "key": "ctrl+a", "down": True},
@@ -227,6 +247,25 @@ def main():
     assert not restored["dirty"] and "save" not in restored["controls"] and before == after
     renamed, _, after = run(args.exe, "rename_saved", text_edit(2, "1:/_name", "改名节点") + click(12, "save"))
     assert not renamed["dirty"] and renamed["selected"] == 1 and json.loads(after)[1]["_name"] == "改名节点"
+
+    tree_renamed, _, after = run(args.exe, "tree_rename", tree_rename(2, "node:8", "树上改名") + [
+        {"frame": 14, "op": "key", "key": "ctrl+z", "down": True},
+        {"frame": 15, "op": "key", "key": "ctrl+z", "down": False},
+        {"frame": 17, "op": "key", "key": "ctrl+y", "down": True},
+        {"frame": 18, "op": "key", "key": "ctrl+y", "down": False},
+        {"frame": 20, "op": "click", "target": "save"},
+        {"frame": 21, "op": "release", "target": "save"},
+    ], inspect=None, frames=28)
+    assert not tree_renamed["dirty"] and tree_renamed["selected"] == 8
+    assert json.loads(after)[8]["_name"] == "树上改名"
+    blur_actions = tree_rename(2, "node:8", "失焦提交")[:-2] + click(13, "node:1")
+    blurred, _, _ = run(args.exe, "tree_rename_blur", blur_actions, inspect=None)
+    assert blurred["dirty"] and blurred["selected"] == 1 and blurred["document"][8]["_name"] == "失焦提交"
+    cancelled, before, after = run(args.exe, "tree_rename_cancel", tree_rename(2, "node:8", "不应保存", commit=False),
+        inspect=None)
+    assert not cancelled["dirty"] and json.loads(after)[8]["_name"] == "Secondary" and before == after
+    empty, _, _ = run(args.exe, "tree_rename_empty", tree_rename(2, "node:8", ""), inspect=None)
+    assert empty["dirty"] and empty["document"][8]["_name"] == ""
 
     invalid, before, after = run(args.exe, "invalid_number", text_edit(2, "1:/_opacity", "999"))
     assert invalid["document"][1]["_opacity"] == 255 and invalid["error"] and before == after
