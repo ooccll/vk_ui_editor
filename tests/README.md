@@ -2,6 +2,14 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## gui_nine_slice.py — 图片选择器九宫格交互回归
+
+`python tests/gui_nine_slice.py` 使用隔离图片、元数据和预制，通过真实 ImGui 输入验证四边拖动、
+焦点且悬停时的滚轮调整（每格 1 像素，Shift 每格 10 像素）、细分滚轮、键盘回车与失焦提交、
+应用/还原及元数据持久化。覆盖各预览倍率、大图滚动后的坐标换算、边界和 1 像素图片，
+并检查界面缩放 1/1.5/2 下的标题同行及窄窗口布局。截图和报告位于 `tests/out/gui_nine_slice/`。
+配套回归：`python tests/gui_reference_picker.py`、`python tests/gui_inspector_edit.py --wheel-only`。
+
 ## bmfont_wrap_parity.py — BMFont 换行与溢出回归
 
 ```cmd

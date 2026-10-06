@@ -158,6 +158,7 @@ private:
         int nineSliceAppliedLeft = 0, nineSliceAppliedRight = 0;
         int nineSliceAppliedTop = 0, nineSliceAppliedBottom = 0;
         int nineSliceDrag = 0; // 1/2/3/4 = left/right/top/bottom
+        char nineSliceBuffers[4][64] = {};
         bool nineSliceInputConsumed = false;
         std::string nineSliceMetaPath;
         std::string nineSliceMetaBytes;
@@ -213,6 +214,7 @@ private:
     int wheelFrame_ = -1;
     double wheelRemainder_ = 0;
     bool wheelFast_ = false;
+    bool wheelInPicker_ = false;
     EditDocument* document_ = nullptr;
     SfxPanelState sfx_;
     std::string copyTipText_;
@@ -254,6 +256,7 @@ private:
     bool commitDraft(Draft& draft);
     bool resolveSpriteFrameText(const std::string& text, ordered_json& value, std::string& message) const;
     void adjustWithWheel(Draft& draft, const Property& property);
+    double numericWheelTicks(bool inPicker = false);
     void queue(int id, const std::string& path, const ordered_json& value);
     void referencePicker();
     void spritePicker();
@@ -278,6 +281,8 @@ private:
     bool applyNineSliceEditor();
     void drawNineSliceEditor(const PreviewInfo& preview, ImVec2 imageMin, ImVec2 imageMax,
                              ImVec2 clipMin, ImVec2 clipMax);
+    void drawNineSliceInputs(const PreviewInfo& preview);
+    void updateNineSliceDirty();
     void setReferenceLog(const std::string& text);
     std::string referenceName(const ordered_json& value) const;
     void record(const std::string& key);

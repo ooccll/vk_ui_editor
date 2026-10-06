@@ -39,8 +39,8 @@ def difference_outside(first, second, rects, margin=6, bounds=None):
     return ImageChops.subtract(changed, allowed).getbbox()
 
 
-def setup():
-    ui.OUT = ui.ROOT / "tests" / "out" / "gui_reference_picker"
+def setup(output=None):
+    ui.OUT = output or ui.ROOT / "tests" / "out" / "gui_reference_picker"
     ui.PROJECT = ui.OUT / "project"
     ui.PREFABS = ui.PROJECT / "assets" / "Prefab"
     ui.PREFABS.mkdir(parents=True, exist_ok=True)
