@@ -2486,6 +2486,34 @@ void openDirNative(const std::string& dir) {
     ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
+void openPrefabDirectory(AppState& st, const std::filesystem::path& source) {
+    std::error_code ec;
+    auto prefab = std::filesystem::absolute(source, ec);
+    if (ec) {
+        st.status = "预制路径无法解析：" + source.u8string();
+        logLine(st, st.status);
+        return;
+    }
+    prefab = prefab.lexically_normal().make_preferred();
+    const auto directory = prefab.parent_path();
+    if (!std::filesystem::is_directory(directory, ec)) {
+        st.status = "预制所在目录不存在或无法访问：" + directory.u8string();
+        logLine(st, st.status);
+        return;
+    }
+    HINSTANCE result;
+    if (std::filesystem::is_regular_file(prefab, ec)) {
+        const auto parameters = L"/select,\"" + prefab.wstring() + L"\"";
+        result = ShellExecuteW(nullptr, L"open", L"explorer.exe", parameters.c_str(), nullptr, SW_SHOWNORMAL);
+    } else {
+        result = ShellExecuteW(nullptr, L"open", directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    const auto code = reinterpret_cast<INT_PTR>(result);
+    st.status = code > 32 ? "已打开预制所在目录：" + directory.u8string() :
+        "打开预制所在目录失败（错误码 " + std::to_string(code) + "）：" + directory.u8string();
+    logLine(st, st.status);
+}
+
 // 弹出系统「选择文件夹」对话框（Vista+ 原生 IFileDialog）；取消或失败返回空串。
 // initial 非空时把浏览起点定位到该目录。COM 按调用成对初始化，未真正初始化时不反初始化。
 std::string pickFolderDialog(HWND owner, const std::string& initial) {
@@ -5310,6 +5338,8 @@ void drawDirectoryResultLeaf(AppState& st, int index, std::string& rowTip, bool&
             logLine(st, st.status + ": " + r.path);
         }
         recordUiControl(st, "result-menu-copy-path");
+        if (ImGui::MenuItem("打开预制所在目录")) openPrefabDirectory(st, u8path(r.path));
+        recordUiControl(st, "result-menu-open-directory");
         ImGui::EndPopup();
     }
     if (ImGui::IsItemHovered()) {
@@ -5512,9 +5542,7 @@ void drawListPanel(AppState& st, float height) {
             recordUiControl(st, "result:" + r.fileName);
             if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Middle))
                 requestWorkspace("new", st.workspaceId, r.path);
-            // 右键菜单：复制文件名（就是「预制」列显示的那个名字，不含 .prefab）/ 复制绝对路径
-            // （参考实现 gui.py 的结果列表右键只有一项「复制名称」=去扩展名的文件名；
-            //   本版与之同口径，另加绝对路径一项）
+            // 右键菜单始终使用点击行的预制路径。
             if (ImGui::BeginPopupContextItem("##row_ctx")) {
                 if (ImGui::MenuItem("在新分页打开")) requestWorkspace("new", st.workspaceId, r.path);
                 if (ImGui::MenuItem("复制文件名")) {
@@ -5527,6 +5555,8 @@ void drawListPanel(AppState& st, float height) {
                     st.status = "已复制绝对路径";
                     logLine(st, st.status + ": " + r.path);
                 }
+                if (ImGui::MenuItem("打开预制所在目录")) openPrefabDirectory(st, u8path(r.path));
+                recordUiControl(st, "result-menu-open-directory");
                 ImGui::EndPopup();
             }
             // 悬停提示：完整相对路径（含 reasons）+ 换行 + 描述（列表里只显示文件名，目录名靠这里看）。

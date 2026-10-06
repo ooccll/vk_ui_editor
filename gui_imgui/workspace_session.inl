@@ -523,27 +523,6 @@ std::filesystem::path workspacePrefabPath(const AppState& workspace) {
     return path.lexically_normal().make_preferred();
 }
 
-void openWorkspacePrefabDirectory(AppState& workspace, const std::filesystem::path& prefab) {
-    const auto directory = prefab.parent_path();
-    std::error_code ec;
-    if (!std::filesystem::is_directory(directory, ec)) {
-        workspace.status = "预制所在目录不存在或无法访问：" + directory.u8string();
-        logLine(workspace, workspace.status);
-        return;
-    }
-    HINSTANCE result;
-    if (std::filesystem::is_regular_file(prefab, ec)) {
-        const auto parameters = L"/select,\"" + prefab.wstring() + L"\"";
-        result = ShellExecuteW(g_hwnd, L"open", L"explorer.exe", parameters.c_str(), nullptr, SW_SHOWNORMAL);
-    } else {
-        result = ShellExecuteW(g_hwnd, L"open", directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    }
-    const auto code = reinterpret_cast<INT_PTR>(result);
-    workspace.status = code > 32 ? "已打开预制所在目录：" + directory.u8string() :
-        "打开预制所在目录失败（错误码 " + std::to_string(code) + "）：" + directory.u8string();
-    logLine(workspace, workspace.status);
-}
-
 void drawWorkspaceTabs(AppState& st) {
     if (!g_session) return;
     auto& session = *g_session;
@@ -590,7 +569,7 @@ void drawWorkspaceTabs(AppState& st) {
             }
             recordUiControl(st, "tab-menu-copy-path");
             if (ImGui::MenuItem("打开预制所在目录", nullptr, false, !path.empty()))
-                openWorkspacePrefabDirectory(*workspace, path);
+                openPrefabDirectory(*workspace, path);
             recordUiControl(st, "tab-menu-open-directory");
             ImGui::EndPopup();
         }
