@@ -63,11 +63,51 @@ def click(frame, target):
     return [{"frame": frame - 1, "op": "hover", "target": target}] + editor_click(frame, target)
 
 
+def right_click(frame, target):
+    return [{"frame": frame - 1, "op": "hover", "target": target},
+            {"frame": frame, "op": "click", "target": target, "button": 1},
+            {"frame": frame + 1, "op": "release", "target": target, "button": 1}]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe")
     args = parser.parse_args()
     exe = args.exe
+    for scale in [1, 1.5, 2]:
+        menu = run(exe, "tab_context_menu_" + str(scale), right_click(4, "tab:1"), scale=scale)
+        assert all(target in menu["controls"] for target in ["tab-menu-copy-path", "tab-menu-open-directory"])
+        copied = run(exe, "tab_copy_path_" + str(scale), right_click(4, "tab:1") +
+                     click(9, "tab-menu-copy-path"), scale=scale)
+        assert copied["clipboard"] == str(WORKING.resolve())
+        assert not copied["dirty"] and any("已复制绝对路径" in line for line in pages(copied)[1]["log"])
+
+    for target in [1, 2]:
+        copied = run(exe, "inactive_tab_copy_" + str(target), [
+            {"frame": 2, "op": "new-tab", "path": str(REMOTE)},
+            {"frame": 4, "op": "activate-tab", "tab": 3 - target}] +
+            right_click(8, "tab:" + str(target)) + click(13, "tab-menu-copy-path"))
+        assert copied["activeWorkspace"] == target
+        assert copied["clipboard"] == str((WORKING if target == 1 else REMOTE).resolve())
+        assert len(pages(copied)) == 2 and all(not page["dirty"] for page in pages(copied).values())
+
+    relative = run(exe, "tab_copy_relative_path", right_click(4, "tab:1") + click(9, "tab-menu-copy-path"),
+                   source=WORKING.relative_to(ROOT))
+    assert relative["clipboard"] == str(WORKING.resolve())
+    spaced = OUT / "中文 工程" / "assets" / "Prefab" / "中文 预制.prefab"
+    spaced.parent.mkdir(parents=True, exist_ok=True)
+    spaced.write_text(json.dumps(fixture(), ensure_ascii=False), encoding="utf-8")
+    copied = run(exe, "tab_copy_chinese_spaces", right_click(4, "tab:1") + click(9, "tab-menu-copy-path"),
+                 root=spaced.parent, source=spaced, reset=False)
+    assert copied["clipboard"] == str(spaced.resolve())
+
+    for operation in ["new-tab", "new-prefab"]:
+        for command in ["tab-menu-copy-path", "tab-menu-open-directory"]:
+            disabled = run(exe, operation + "_disabled_" + command, [{"frame": 2, "op": operation}] +
+                           right_click(6, "tab:2") + click(11, command))
+            assert not disabled["current"] and command in disabled["controls"]
+            assert not any("已复制绝对路径" in line or "已打开预制所在目录" in line for line in pages(disabled)[2]["log"])
+
     original_actions = [{"frame": 2, "op": "view", "zoom": 2.25, "x": 15, "y": 8}]
     blank = run(exe, "new_blank", original_actions + click(4, "tab-new"))
     assert len(pages(blank)) == 2 and blank["activeWorkspace"] == 2 and not blank["current"]

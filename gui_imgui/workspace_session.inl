@@ -513,6 +513,37 @@ void pollWorkspaceTasks() {
     }
 }
 
+std::filesystem::path workspacePrefabPath(const AppState& workspace) {
+    if (workspace.editDocument->isUntitled()) return {};
+    const auto& source = workspace.currentAbs.empty() ? workspace.pendingRestore : workspace.currentAbs;
+    if (source.empty()) return {};
+    std::error_code ec;
+    auto path = std::filesystem::absolute(u8path(source), ec);
+    if (ec) return {};
+    return path.lexically_normal().make_preferred();
+}
+
+void openWorkspacePrefabDirectory(AppState& workspace, const std::filesystem::path& prefab) {
+    const auto directory = prefab.parent_path();
+    std::error_code ec;
+    if (!std::filesystem::is_directory(directory, ec)) {
+        workspace.status = "预制所在目录不存在或无法访问：" + directory.u8string();
+        logLine(workspace, workspace.status);
+        return;
+    }
+    HINSTANCE result;
+    if (std::filesystem::is_regular_file(prefab, ec)) {
+        const auto parameters = L"/select,\"" + prefab.wstring() + L"\"";
+        result = ShellExecuteW(g_hwnd, L"open", L"explorer.exe", parameters.c_str(), nullptr, SW_SHOWNORMAL);
+    } else {
+        result = ShellExecuteW(g_hwnd, L"open", directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    const auto code = reinterpret_cast<INT_PTR>(result);
+    workspace.status = code > 32 ? "已打开预制所在目录：" + directory.u8string() :
+        "打开预制所在目录失败（错误码 " + std::to_string(code) + "）：" + directory.u8string();
+    logLine(workspace, workspace.status);
+}
+
 void drawWorkspaceTabs(AppState& st) {
     if (!g_session) return;
     auto& session = *g_session;
@@ -545,6 +576,23 @@ void drawWorkspaceTabs(AppState& st) {
         if (selected) {
             if (!programmaticSelection && workspace->workspaceId != session.activeId) requestWorkspace("activate", workspace->workspaceId);
             ImGui::EndTabItem();
+        }
+        // EndTabItem restores the same ID scope for selected and inactive tabs.
+        const auto contextId = "##workspace-context:" + std::to_string(workspace->workspaceId);
+        if (ImGui::BeginPopupContextItem(contextId.c_str())) {
+            const auto path = workspacePrefabPath(*workspace);
+            if (ImGui::MenuItem("复制绝对路径", nullptr, false, !path.empty())) {
+                const auto text = path.u8string();
+                ImGui::SetClipboardText(text.c_str());
+                const char* copied = ImGui::GetClipboardText();
+                workspace->status = copied && text == copied ? "已复制绝对路径" : "复制绝对路径失败";
+                logLine(*workspace, workspace->status + ": " + text);
+            }
+            recordUiControl(st, "tab-menu-copy-path");
+            if (ImGui::MenuItem("打开预制所在目录", nullptr, false, !path.empty()))
+                openWorkspacePrefabDirectory(*workspace, path);
+            recordUiControl(st, "tab-menu-open-directory");
+            ImGui::EndPopup();
         }
     }
     session.selectPendingId = 0;
