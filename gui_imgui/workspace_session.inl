@@ -560,6 +560,17 @@ void drawWorkspaceTabs(AppState& st) {
         const auto contextId = "##workspace-context:" + std::to_string(workspace->workspaceId);
         if (ImGui::BeginPopupContextItem(contextId.c_str())) {
             const auto path = workspacePrefabPath(*workspace);
+            if (ImGui::MenuItem("在新分页打开", nullptr, false, !path.empty()))
+                requestWorkspace("new", workspace->workspaceId, path.u8string());
+            recordUiControl(st, "tab-menu-open-new-tab");
+            if (ImGui::MenuItem("复制文件名", nullptr, false, !path.empty())) {
+                const auto name = path.stem().u8string();
+                ImGui::SetClipboardText(name.c_str());
+                const char* copied = ImGui::GetClipboardText();
+                workspace->status = copied && name == copied ? "已复制文件名" : "复制文件名失败";
+                logLine(*workspace, workspace->status + ": " + name);
+            }
+            recordUiControl(st, "tab-menu-copy-name");
             if (ImGui::MenuItem("复制绝对路径", nullptr, false, !path.empty())) {
                 const auto text = path.u8string();
                 ImGui::SetClipboardText(text.c_str());
