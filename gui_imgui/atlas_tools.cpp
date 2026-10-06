@@ -81,9 +81,10 @@ void open(bool pack) {
     if (busy() && s.request.pack != pack) return;
     if (!busy()) {
         if (s.request.pack != pack) { s.request = Request{}; s.request.pack = pack; s.preview = {}; s.result = {}; }
-        s.config = configuration();
-        s.request.output = pack ? s.packDir : s.ktxDir;
-        if (pack && s.request.output.empty() && s.config.value("ok", false) && !s.config["allowed_roots"].empty()) s.request.output = s.config["allowed_roots"][0].get<std::string>();
+        auto& savedDirectory = pack ? s.packDir : s.ktxDir;
+        s.config = configuration(pack, savedDirectory);
+        s.request.output = s.config.value("output_directory", std::string());
+        savedDirectory = s.request.output;
         refresh();
     }
     s.openRequested = true;
@@ -165,13 +166,20 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     if (s.request.pack) {
         ImGui::TextUnformatted("图集名称（不含扩展名）"); ImGui::SetNextItemWidth(-1);
         if (ImGui::InputText("##atlas-name", s.name.data(), s.name.size())) refresh(); record("atlas-name");
-        if (ui::checkbox("同时生成KTX", &s.request.ktx, scale)) refresh(); record("atlas-with-ktx");
-        ImGui::TextDisabled("输出 PNG、plist、JSON%s；图集最大尺寸2048", s.request.ktx ? "、KTX" : "");
+        ImGui::TextDisabled("输出 PNG、plist、JSON、KTX；图集最大尺寸2048");
         ImGui::TextWrapped("图集保存范围：游戏UIAtlas2、Resource及其子目录。");
         if (s.config.value("ok", false) && ImGui::IsItemHovered()) {
             ImGui::BeginTooltip(); for (const auto& root : s.config["allowed_roots"]) ImGui::TextUnformatted(root.get<std::string>().c_str()); ImGui::EndTooltip();
         }
-    } else ImGui::TextWrapped("输出沿用原图片名称；包含子目录时保留目录层级。ASTC 6×6，沿用原转换质量。");
+    } else ImGui::TextWrapped("保存范围：游戏Resource及其子目录。输出沿用原图片名称；包含子目录时保留目录层级。ASTC 6×6，沿用原转换质量。");
+    if (s.preview.value("ok", false)) {
+        ImGui::TextWrapped("原PNG保存到：%s", s.preview.value("source_directory", std::string()).c_str());
+        if (ImGui::TreeNode("查看成品及切图保存路径")) {
+            ImGui::BeginChild("atlas-targets", ImVec2(0, 100 * scale), ImGuiChildFlags_Borders);
+            for (const auto& target : s.preview["targets"]) ImGui::TextWrapped("%s", target.get<std::string>().c_str());
+            ImGui::EndChild(); ImGui::TreePop();
+        }
+    }
     ImGui::EndDisabled();
     if (changed) save();
     const int count = s.inputFiles.value("ok", false) ? s.inputFiles.value("count", 0) : 0;
@@ -228,9 +236,9 @@ bool testAction(const ordered_json& action, std::string& error) {
     else if (op == "atlas-setup") {
         if (busy()) { error = "atlas task is busy"; return true; }
         s.request = {}; s.request.pack = action.value("pack", true); s.request.inputs = action.value("inputs", std::vector<std::string>());
-        s.request.output = action.value("output", ""); s.request.recursive = action.value("recursive", false); s.request.ktx = action.value("ktx", true);
+        s.request.output = action.value("output", ""); s.request.recursive = action.value("recursive", false);
         std::snprintf(s.name.data(), s.name.size(), "%s", action.value("name", "").c_str());
-        s.config = configuration(); s.result = {}; refresh();
+        s.config = configuration(s.request.pack); s.result = {}; refresh();
     } else if (op == "atlas-start") start(action.value("overwrite", false));
     else if (op == "atlas-cancel") { if (s.cancel) s.cancel->store(true); }
     else if (op == "atlas-wait") {
@@ -242,7 +250,7 @@ bool testAction(const ordered_json& action, std::string& error) {
 ordered_json testState() {
     auto& s = state(); std::lock_guard<std::mutex> lock(s.mutex);
     return {{"busy", busy()}, {"open", s.open}, {"pack", s.request.pack}, {"starts", s.starts}, {"inputs", s.request.inputs},
-        {"output", s.request.output}, {"name", s.name.data()}, {"recursive", s.request.recursive}, {"ktx", s.request.ktx},
+        {"output", s.request.output}, {"name", s.name.data()}, {"recursive", s.request.recursive}, {"ktx", true},
         {"preview", s.preview}, {"inventory", s.inputFiles}, {"result", s.result}, {"stage", s.stage}, {"done", s.done}, {"total", s.total}};
 }
 }

@@ -1,6 +1,7 @@
 """Real packer/encoder and ImGui flows, with all game writes confined to a fixture."""
 import argparse
 import ctypes
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'tests/out/gui_atlas_tools'
 GAME = OUT / '中文工程'
 TOOLS = GAME / 'tools/CocosCreator/project/Tools'
+PROJECT = TOOLS.parent
 MUI = GAME / 'client/mui'
 SOURCE = OUT / '输入图片'
 PREFABS = GAME / 'tools/CocosCreator/project/assets/Prefab'
@@ -37,6 +39,13 @@ def junction(link, target):
 def fixture():
     for directory in [TOOLS, MUI / 'UIAtlas2/测试', MUI / 'Resource', MUI / 'Lua/Tab', SOURCE / '子目录', PREFABS]:
         directory.mkdir(parents=True, exist_ok=True)
+    for root in [MUI / 'UIAtlas2', MUI / 'Resource', PROJECT / 'UIAtlas2', PROJECT / 'Resource']:
+        root.mkdir(parents=True, exist_ok=True)
+        assert root.resolve().is_relative_to(GAME.resolve())
+        for file in root.rglob('*'):
+            if file.is_file():
+                assert file.resolve().is_relative_to(GAME.resolve())
+                file.unlink()
     junction(TOOLS / 'TexturePacker', REAL_TOOLS / 'TexturePacker')
     junction(TOOLS / 'Astcenc', REAL_TOOLS / 'Astcenc')
     index = TOOLS / 'SpriteNameToFile'
@@ -96,6 +105,21 @@ def digest(paths):
     return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 
+@contextmanager
+def deny_replace(path):
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                                  ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    kernel.CreateFileW.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel.CreateFileW(str(path), 0x80000000, 1, None, 3, 0, None)
+    assert handle != ctypes.c_void_p(-1).value, ctypes.get_last_error()
+    try:
+        yield
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', type=Path, default=ROOT / 'gui_imgui/build/prefab_gui_imgui.exe')
@@ -110,6 +134,8 @@ def main():
     assert {'menu-atlas-pack', 'menu-atlas-ktx'} <= menu['controls'].keys()
     opened = run(exe, 'pack_dialog', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack'), frames=14)
     assert opened['atlas']['open'] and opened['atlas']['pack'] and opened['atlas']['ktx']
+    assert 'atlas-with-ktx' not in opened['controls']
+    assert Path(opened['atlas']['output']) == MUI / 'UIAtlas2'
     assert opened['atlas']['starts'] == 0
     for scale in [1.5, 2]:
         opened = run(exe, 'pack_dialog_dpi_' + str(scale), click(3, 'menu-atlas') + click(7, 'menu-atlas-pack'), frames=14, scale=scale)
@@ -119,6 +145,7 @@ def main():
     early = run(exe, 'selection_does_not_generate', [setup(2, output, name='确认前')], frames=10)
     assert early['atlas']['preview']['count'] == 2 and early['atlas']['starts'] == 0
     assert not (output / '确认前.png').exists()
+    assert not (PROJECT / 'UIAtlas2/测试/确认前').exists()
 
     packed = backend(exe, 'pack_real_tools', setup(2, output, name='新图集'))
     assert packed['result']['ok'], packed['result']
@@ -142,13 +169,21 @@ def main():
     index_text = index_path.read_text(encoding='utf-8')
     assert 'UIAtlas2/测试/新图集.' in index_text
     assert all(entry['name'] in index_text for entry in entries)
+    source_dir = PROJECT / 'UIAtlas2/测试/新图集'
+    for name in ['红色.png', '绿色.png']:
+        assert (source_dir / name).read_bytes() == (SOURCE / name).read_bytes()
+        assert str((source_dir / name).resolve()) in [str(Path(p)) for p in packed['result']['outputs']]
+    (source_dir / '保留.txt').write_bytes(b'unrelated file')
+    (source_dir / '红色.png.meta').write_bytes(b'existing meta')
 
-    no_ktx = backend(exe, 'pack_without_ktx', setup(2, output, name='不压缩', ktx=False))
-    assert no_ktx['result']['ok'] and not (output / '不压缩.ktx').exists()
-    old = digest([base.with_suffix(ext) for ext in ['.png', '.plist', '.json', '.ktx']] + [index_path])
-    stale = backend(exe, 'prevent_stale_ktx', setup(2, output, name='新图集', ktx=False), overwrite=True)
-    assert stale['starts'] == 0 and not stale['preview']['ok'] and 'KTX' in stale['preview']['error']
-    assert digest([Path(p) for p in old]) == old
+    forced = backend(exe, 'legacy_false_still_generates_ktx', setup(2, output, name='固定压缩', ktx=False))
+    assert forced['result']['ok'] and (output / '固定压缩.ktx').exists()
+    updated = backend(exe, 'always_refresh_existing_ktx', setup(2, output, name='新图集', ktx=False), overwrite=True)
+    assert updated['result']['ok']
+    assert (source_dir / '保留.txt').read_bytes() == b'unrelated file'
+    assert (source_dir / '红色.png.meta').read_bytes() == b'existing meta'
+    old = digest([base.with_suffix(ext) for ext in ['.png', '.plist', '.json', '.ktx']] +
+                 [index_path] + list(source_dir.iterdir()))
 
     # The original indexer rejects malformed JSON. Publication must restore every previous file.
     malformed = MUI / 'Resource/坏数据.json'
@@ -157,6 +192,44 @@ def main():
     assert not failed['result']['ok'] and '退出码' in failed['result']['error'], failed
     assert digest([Path(p) for p in old]) == old
     malformed.unlink()
+
+    # A real process that cannot encode validates failure before either side is published.
+    failed_tools = PROJECT / '失败Tools'
+    failed_tools.mkdir(exist_ok=True)
+    junction(failed_tools / 'TexturePacker', REAL_TOOLS / 'TexturePacker')
+    (failed_tools / 'SpriteNameToFile').mkdir(exist_ok=True)
+    for name in ['SpriteNameToFile.exe', 'SpriteNameToFile.ini']:
+        shutil.copyfile(TOOLS / 'SpriteNameToFile' / name, failed_tools / 'SpriteNameToFile' / name)
+    (failed_tools / 'Astcenc').mkdir(exist_ok=True)
+    for name in ['astcenc-avx2.exe', 'astcenc-sse2.exe']:
+        shutil.copyfile(Path(os.environ['SystemRoot']) / 'System32/where.exe', failed_tools / 'Astcenc' / name)
+    bad_encoder = run(exe, 'encoder_failure_keeps_all_outputs', [setup(2, output, name='新图集'),
+        {'frame': 4, 'op': 'atlas-start', 'overwrite': True}, {'frame': 7, 'op': 'atlas-wait'}], frames=12,
+        env={'PREFAB_PREVIEW_ATLAS_TOOLS': str(failed_tools)})['atlas']
+    assert not bad_encoder['result']['ok'], bad_encoder
+    assert digest([Path(p) for p in old]) == old
+    for name in ['astcenc-avx2.exe', 'astcenc-sse2.exe']:
+        (failed_tools / 'Astcenc' / name).unlink()
+    no_encoder = run(exe, 'encoder_required_even_with_legacy_false', [setup(2, output, ktx=False)], frames=10,
+        env={'PREFAB_PREVIEW_ATLAS_TOOLS': str(failed_tools)})['atlas']
+    assert not no_encoder['preview']['ok'] and '缺少工具文件' in no_encoder['preview']['error']
+
+    # A sharing violation on a source copy must restore game outputs, earlier source copies and index.
+    changed = OUT / '更新输入'
+    changed.mkdir(exist_ok=True)
+    for name in ['红色.png', '绿色.png']:
+        Image.new('RGBA', (19, 12), (12, 98, 42, 210)).save(changed / name)
+    with deny_replace(source_dir / '绿色.png'):
+        failed = backend(exe, 'source_copy_failure_rolls_back_pack',
+                         setup(2, output, [changed], name='新图集'), overwrite=True)
+        assert not failed['result']['ok'] and '无法发布' in failed['result']['error'], failed
+    assert digest([Path(p) for p in old]) == old
+
+    in_place = backend(exe, 'pack_sources_already_in_place',
+                       setup(2, output, [source_dir / '红色.png', source_dir / '绿色.png'], name='新图集'), overwrite=True)
+    assert in_place['result']['ok'], in_place
+    assert not any(Path(p).parent == source_dir for p in in_place['preview']['existing'])
+    old = digest([Path(p) for p in old])
 
     # A lock held by another process blocks the whole atlas/index transaction.
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -194,7 +267,37 @@ def main():
     assert not too_big['result']['ok'] and not (output / '超大.png').exists()
     oversized.unlink()
 
-    batch = OUT / '指定KTX目录'
+    resource_pack = backend(exe, 'pack_resource_atlas', setup(2, MUI / 'Resource', name='资源图集'))
+    assert resource_pack['result']['ok'], resource_pack
+    assert (PROJECT / 'Resource/资源图集/红色.png').read_bytes() == (SOURCE / '红色.png').read_bytes()
+    escape = OUT / '越界目标'
+    escape.mkdir(exist_ok=True)
+    source_link = PROJECT / 'Resource/越界'
+    junction(source_link, escape)
+    try:
+        escaped = backend(exe, 'reject_source_junction_escape', setup(2, MUI / 'Resource', name='越界'))
+        assert escaped['starts'] == 0 and '超出' in escaped['preview']['error'], escaped
+    finally:
+        os.rmdir(source_link)
+    for invalid in [OUT, output, PROJECT / 'Resource']:
+        rejected = backend(exe, 'reject_ktx_' + invalid.name, setup(2, invalid, pack=False))
+        assert rejected['starts'] == 0 and '只能保存' in rejected['preview']['error'], rejected
+    ktx_dialog = run(exe, 'ktx_default_directory', click(3, 'menu-atlas') + click(7, 'menu-atlas-ktx'), frames=14)
+    assert Path(ktx_dialog['atlas']['output']) == MUI / 'Resource'
+
+    overlap = PROJECT / 'Resource/嵌套输入'
+    (overlap / '子目录').mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(SOURCE / '红色.png', overlap / '红色.png')
+    shutil.copyfile(SOURCE / '绿色.png', overlap / '子目录/红色.png')
+    overlap_output = MUI / 'Resource/嵌套输入/子目录'
+    overlap_output.mkdir(parents=True, exist_ok=True)
+    overlap_before = digest([overlap / '红色.png', overlap / '子目录/红色.png'])
+    rejected = backend(exe, 'reject_copy_overlapping_another_input',
+                       setup(2, overlap_output, [overlap], pack=False, recursive=True), overwrite=True)
+    assert rejected['starts'] == 0 and '覆盖另一张输入图片' in rejected['preview']['error'], rejected
+    assert digest([Path(p) for p in overlap_before]) == overlap_before
+
+    batch = MUI / 'Resource/指定KTX目录'
     batch.mkdir(exist_ok=True)
     for p in batch.rglob('*.ktx'):
         p.unlink()
@@ -203,6 +306,18 @@ def main():
     ktx(batch / '红色.ktx', 13, 9)
     ktx(batch / '绿色.ktx', 16, 16)
     assert not (SOURCE / '红色.ktx').exists()
+    batch_sources = PROJECT / 'Resource/指定KTX目录'
+    for name in ['红色.png', '绿色.png']:
+        assert (batch_sources / name).read_bytes() == (SOURCE / name).read_bytes()
+    before_pair = digest([batch / '绿色.ktx', batch_sources / '绿色.png'])
+    with deny_replace(batch_sources / '绿色.png'):
+        failed_pair = backend(exe, 'source_copy_failure_rolls_back_ktx',
+                              setup(2, batch, [changed / '绿色.png'], pack=False), overwrite=True)
+        assert failed_pair['result']['failed'] == 1 and not failed_pair['result']['ok'], failed_pair
+    assert digest([Path(p) for p in before_pair]) == before_pair
+    in_place = backend(exe, 'ktx_source_already_in_place',
+                       setup(2, batch, [batch_sources / '绿色.png'], pack=False), overwrite=True)
+    assert in_place['result']['ok'] and len(in_place['preview']['existing']) == 1, in_place
     # Use a clean folder to distinguish recursive inclusion and preserved directory hierarchy.
     tree = OUT / '目录输入'
     (tree / '一级').mkdir(parents=True, exist_ok=True)
@@ -213,6 +328,7 @@ def main():
     recursive = backend(exe, 'ktx_directory_recursive', setup(2, batch, [tree], pack=False, recursive=True), overwrite=True)
     assert recursive['result']['ok'] and recursive['result']['completed'] == 2
     ktx(batch / '一级/蓝色.ktx', 7, 11)
+    assert (batch_sources / '一级/蓝色.png').read_bytes() == (tree / '一级/蓝色.png').read_bytes()
 
     broken = tree / '坏图片.png'
     broken.write_bytes(b'not a PNG')
@@ -223,7 +339,7 @@ def main():
     broken.unlink()
 
     # Exercise native picker return values and the actual confirmation button.
-    fresh = OUT / '界面保存目录'
+    fresh = MUI / 'Resource/界面保存目录'
     fresh.mkdir(exist_ok=True)
     (fresh / '绿色.ktx').unlink(missing_ok=True)
     ui_actions = click(3, 'menu-atlas') + click(7, 'menu-atlas-ktx') + [
@@ -234,6 +350,7 @@ def main():
     selected = run(exe, 'ktx_ui_before_confirmation', ui_actions, frames=25)
     assert selected['atlas']['preview']['count'] == 1 and selected['atlas']['starts'] == 0
     assert not (fresh / '绿色.ktx').exists()
+    assert not (PROJECT / 'Resource/界面保存目录/绿色.png').exists()
     generated = run(exe, 'ktx_ui_confirmation', ui_actions + click(23, 'atlas-start') + [{'frame': 27, 'op': 'atlas-wait'}], frames=33)
     assert generated['atlas']['result']['ok'] and generated['atlas']['output'] == str(fresh)
     ktx(fresh / '绿色.ktx', 16, 16)
@@ -251,9 +368,17 @@ def main():
     assert json.loads(session.read_text(encoding='utf-8'))['atlas_tools']['ktx_directory'] == str(fresh)
     restored = run(exe, 'restore_output_preference', click(3, 'menu-atlas') + click(7, 'menu-atlas-ktx'), frames=14, state=session)
     assert restored['atlas']['output'] == str(fresh)
+    data = json.loads(session.read_text(encoding='utf-8'))
+    data['atlas_tools']['ktx_directory'] = str(output)
+    data['atlas_tools']['pack_directory'] = str(OUT)
+    session.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+    reset = run(exe, 'invalid_ktx_preference_uses_resource', click(3, 'menu-atlas') + click(7, 'menu-atlas-ktx'), frames=14, state=session)
+    assert Path(reset['atlas']['output']) == MUI / 'Resource'
+    reset = run(exe, 'invalid_pack_preference_uses_uiatlas2', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack'), frames=14, state=session)
+    assert Path(reset['atlas']['output']) == MUI / 'UIAtlas2'
     noise = SOURCE / '取消测试.png'
     Image.effect_noise((512, 512), 60).convert('RGBA').save(noise)
-    cancel_dir = OUT / '取消输出'
+    cancel_dir = MUI / 'Resource/取消输出'
     cancel_dir.mkdir(exist_ok=True)
     old_ktx = cancel_dir / '取消测试.ktx'
     old_ktx.write_bytes(b'previous KTX')
@@ -262,6 +387,7 @@ def main():
         {'frame': 7, 'op': 'atlas-cancel'}, {'frame': 9, 'op': 'atlas-wait'}], frames=13)['atlas']
     assert cancelled['result'].get('cancelled') and cancelled['result']['remaining'] == 1, cancelled
     assert old_ktx.read_bytes() == b'previous KTX'
+    assert not (PROJECT / 'Resource/取消输出/取消测试.png').exists()
     noise.unlink()
     missing = run(exe,
         'missing_tool_config', [setup(2, output), {'frame': 4, 'op': 'atlas-start'}], frames=10,

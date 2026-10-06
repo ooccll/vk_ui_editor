@@ -98,7 +98,17 @@ void requireFile(const fs::path& p) {
     if (!fs::is_regular_file(p)) throw std::runtime_error("缺少工具文件：" + pathText(p));
 }
 struct Entry { fs::path source, relative; };
-struct Prepared { Tools tools; fs::path output; std::vector<Entry> entries; std::vector<fs::path> targets; };
+struct Prepared {
+    Tools tools;
+    fs::path output, sourceDirectory;
+    std::vector<Entry> entries;
+    std::vector<fs::path> targets, sourceTargets, writes;
+};
+fs::path allowedRoot(const Tools& t, const fs::path& output, bool pack) {
+    for (const auto& root : t.allowed)
+        if ((pack || root.filename() == "Resource") && inside(output, root)) return root;
+    return {};
+}
 bool png(const fs::path& p) { auto s = p.extension().wstring(); if (!s.empty()) CharLowerBuffW(s.data(), DWORD(s.size())); return s == L".png"; }
 bool validName(const std::string& name) {
     if (name.empty()) return false;
@@ -152,28 +162,52 @@ Prepared prepare(const Request& request) {
     if (request.output.empty()) throw std::runtime_error("请选择保存目录");
     p.output = normalized(u8path(request.output));
     if (!fs::is_directory(p.output)) throw std::runtime_error("保存目录不存在：" + pathText(p.output));
+    const auto gameRoot = allowedRoot(p.tools, p.output, request.pack);
+    if (gameRoot.empty()) throw std::runtime_error(request.pack ?
+        "图集只能保存到游戏 UIAtlas2、Resource 或其子目录" : "PNG转KTX只能保存到游戏 Resource 或其子目录");
+    const auto project = p.tools.root.parent_path();
+    const auto sourceRoot = normalized(project / gameRoot.filename());
+    if (!inside(sourceRoot, project) || inside(sourceRoot, p.tools.mui))
+        throw std::runtime_error("切图根目录超出Creator工程范围");
+    p.sourceDirectory = normalized(sourceRoot / p.output.lexically_relative(gameRoot));
     if (request.pack) {
         requireFile(p.tools.packer); requireFile(p.tools.indexExe);
         if (p.tools.indexOutput.empty() || p.tools.allowed.empty()) throw std::runtime_error("游戏索引配置缺少有效的 UIAtlas2 或 Resource 目录");
-        if (!std::any_of(p.tools.allowed.begin(), p.tools.allowed.end(), [&](const fs::path& root) { return inside(p.output, root); }))
-            throw std::runtime_error("图集只能保存到游戏 UIAtlas2、Resource 或其子目录");
         if (!validName(request.name)) throw std::runtime_error("请输入有效的图集名称，不要包含路径或文件扩展名");
-        for (const auto* ext : {".png", ".plist", ".json"}) p.targets.push_back(p.output / u8path(request.name + ext));
-        if (request.ktx) p.targets.push_back(p.output / u8path(request.name + ".ktx"));
-        else if (fs::exists(p.output / u8path(request.name + ".ktx"))) throw std::runtime_error("已有同名 KTX，请勾选同时生成KTX，或使用新的图集名称");
+        for (const auto* ext : {".png", ".plist", ".json", ".ktx"}) p.targets.push_back(p.output / u8path(request.name + ext));
+        p.sourceDirectory = normalized(p.sourceDirectory / u8path(request.name));
     }
-    if (!request.pack || request.ktx) requireFile(p.tools.encoder);
+    if (!inside(p.sourceDirectory, sourceRoot)) throw std::runtime_error("切图保存目录超出Creator资源范围");
+    requireFile(p.tools.encoder);
     p.entries = collect(request);
     for (auto& entry : p.entries) {
         auto relative = entry.relative; if (!request.pack) relative.replace_extension(".ktx");
         if (!request.pack) { const auto dest = normalized(p.output / relative); if (!inside(dest, p.output)) throw std::runtime_error("输出路径超出保存目录"); p.targets.push_back(dest); }
+        const auto sourceTarget = normalized(p.sourceDirectory / entry.relative);
+        if (!inside(sourceTarget, p.sourceDirectory)) throw std::runtime_error("切图路径超出保存目录");
+        p.sourceTargets.push_back(sourceTarget);
     }
+    p.writes = p.targets;
+    for (size_t i = 0; i < p.entries.size(); ++i)
+        if (key(p.entries[i].source) != key(p.sourceTargets[i])) p.writes.push_back(p.sourceTargets[i]);
+    std::set<std::wstring> destinations, inputs;
+    for (const auto& entry : p.entries) inputs.insert(key(entry.source));
+    for (const auto& target : p.writes) {
+        if (!destinations.insert(key(target)).second) throw std::runtime_error("输出名称冲突：" + pathText(target));
+        if (inputs.count(key(target))) throw std::runtime_error("保存目标会覆盖另一张输入图片：" + pathText(target));
+        if (fs::exists(target) && !fs::is_regular_file(target)) throw std::runtime_error("目标不是文件：" + pathText(target));
+    }
+    for (const auto& target : p.targets)
+        if (!inside(target, p.output)) throw std::runtime_error("输出路径超出保存目录");
     return p;
 }
 ordered_json summary(const Prepared& p) {
     ordered_json result{{"ok", true}, {"count", p.entries.size()}, {"files", ordered_json::array()}, {"targets", ordered_json::array()}, {"existing", ordered_json::array()}};
     for (const auto& entry : p.entries) result["files"].push_back(pathText(entry.source));
-    for (const auto& target : p.targets) { result["targets"].push_back(pathText(target)); if (fs::exists(target)) result["existing"].push_back(pathText(target)); }
+    result["source_directory"] = pathText(p.sourceDirectory);
+    for (const auto& target : p.targets) result["targets"].push_back(pathText(target));
+    for (const auto& target : p.sourceTargets) result["targets"].push_back(pathText(target));
+    for (const auto& target : p.writes) if (fs::exists(target)) result["existing"].push_back(pathText(target));
     return result;
 }
 std::wstring quote(const std::wstring& arg) {
@@ -263,7 +297,7 @@ void replace(const fs::path& source, const fs::path& target) {
 }
 struct Transaction {
     fs::path backupRoot; std::vector<std::pair<fs::path, fs::path>> backups;
-    explicit Transaction(const fs::path& root) : backupRoot(root / "backup") { fs::create_directory(backupRoot); }
+    explicit Transaction(const fs::path& root) : backupRoot(root / "backup") { fs::create_directories(backupRoot); }
     void remember(const fs::path& target) {
         fs::path backup;
         if (fs::exists(target)) { backup = backupRoot / std::to_string(backups.size()); fs::copy_file(target, backup); }
@@ -416,8 +450,19 @@ void verifyIndex(const fs::path& index, const fs::path& json, const fs::path& ou
     }
 }
 }
-ordered_json configuration() {
-    try { const auto t = tools(); ordered_json roots = ordered_json::array(); for (const auto& root : t.allowed) roots.push_back(pathText(root)); return {{"ok", true}, {"tools", pathText(t.root)}, {"allowed_roots", roots}}; }
+ordered_json configuration(bool pack, const std::string& preferred) {
+    try {
+        const auto t = tools(); ordered_json roots = ordered_json::array(); fs::path output;
+        for (const auto& root : t.allowed) if (pack || root.filename() == "Resource") {
+            roots.push_back(pathText(root));
+            if (output.empty() || (pack && root.filename() == "UIAtlas2")) output = root;
+        }
+        if (!preferred.empty()) {
+            const auto previous = normalized(u8path(preferred));
+            if (fs::is_directory(previous) && !allowedRoot(t, previous, pack).empty()) output = u8path(preferred);
+        }
+        return {{"ok", true}, {"tools", pathText(t.root)}, {"allowed_roots", roots}, {"output_directory", pathText(output)}};
+    }
     catch (const std::exception& e) { return {{"ok", false}, {"error", e.what()}}; }
 }
 ordered_json inspect(const Request& request) {
@@ -431,12 +476,15 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
     ordered_json result{{"ok", false}, {"completed", 0}, {"failed", 0}, {"remaining", 0}, {"outputs", ordered_json::array()}, {"errors", ordered_json::array()}};
     try {
         auto p = prepare(request); result["remaining"] = p.entries.size(); result["output_directory"] = pathText(p.output);
+        result["source_directory"] = pathText(p.sourceDirectory);
         auto update = [&](const std::string& stage, int done) { if (progress) progress(stage, done, int(p.entries.size())); };
         std::vector<std::unique_ptr<Lock>> locks;
         if (request.pack) locks.push_back(std::make_unique<Lock>(p.tools.indexOutput));
-        auto targetLocks = p.targets; std::sort(targetLocks.begin(), targetLocks.end());
-        for (const auto& target : targetLocks) locks.push_back(std::make_unique<Lock>(target));
-        for (const auto& target : p.targets) if (!request.overwrite && fs::exists(target)) throw std::runtime_error("目标文件已存在，请确认覆盖：" + pathText(target));
+        std::set<std::wstring> targetLocks;
+        for (const auto& target : p.targets) targetLocks.insert(key(target));
+        for (const auto& target : p.sourceTargets) targetLocks.insert(key(target));
+        for (const auto& target : targetLocks) locks.push_back(std::make_unique<Lock>(fs::path(target)));
+        for (const auto& target : p.writes) if (!request.overwrite && fs::exists(target)) throw std::runtime_error("目标文件已存在，请确认覆盖：" + pathText(target));
         Temp temp;
         if (request.pack) {
             update("检查图片并打包图集", 0); fs::create_directory(temp.path / "images");
@@ -459,13 +507,18 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
             const auto atlasImage = image(temp.path / "atlas.png");
             if (atlasImage.width > 2048 || atlasImage.height > 2048) throw std::runtime_error("图集超过2048尺寸限制");
             convertPlist(temp.path / "atlas.plist", temp.path / "atlas.json", p.targets.front(), p.tools.mui, p.entries.size());
-            if (request.ktx) { update("生成图集KTX", 0); encode(p.tools, temp.path / "atlas.png", temp.path / "atlas.ktx", temp.path, cancel, atlasImage.width, atlasImage.height); }
+            update("生成图集KTX", 0); encode(p.tools, temp.path / "atlas.png", temp.path / "atlas.ktx", temp.path, cancel, atlasImage.width, atlasImage.height);
             cancelled(cancel); Transaction transaction(temp.path);
             try {
-                update("保存图集并更新游戏索引", 0);
-                for (const auto& target : p.targets) transaction.remember(target);
+                update("保存图集、切图并更新游戏索引", 0);
+                for (const auto& target : p.writes) transaction.remember(target);
                 transaction.remember(p.tools.indexOutput);
                 for (const auto& target : p.targets) { cancelled(cancel); replace(temp.path / ("atlas" + pathText(target.extension())), target); }
+                for (size_t i = 0; i < p.entries.size(); ++i) {
+                    cancelled(cancel);
+                    if (key(p.entries[i].source) != key(p.sourceTargets[i]))
+                        replace(temp.path / "images" / p.entries[i].source.filename(), p.sourceTargets[i]);
+                }
                 process(p.tools.indexExe, {}, p.tools.indexDir, cancel);
                 auto base = p.targets.front(); base.replace_extension();
                 verifyIndex(p.tools.indexOutput, temp.path / "atlas.json", base, p.tools.mui); cancelled(cancel);
@@ -475,15 +528,35 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
             }
             result["completed"] = p.entries.size(); result["remaining"] = 0;
             for (const auto& target : p.targets) result["outputs"].push_back(pathText(target));
+            for (const auto& target : p.sourceTargets) result["outputs"].push_back(pathText(target));
             result["index"] = pathText(p.tools.indexOutput); result["ok"] = true; update("图集打包完成", int(p.entries.size()));
         } else {
             for (size_t i = 0; i < p.entries.size(); ++i) {
                 cancelled(cancel); const auto& entry = p.entries[i]; update("转换：" + pathText(entry.relative), int(i));
                 try {
-                    const auto pixels = image(entry.source);
-                    encode(p.tools, entry.source, temp.path / "encoded.ktx", temp.path, cancel, pixels.width, pixels.height);
-                    cancelled(cancel); replace(temp.path / "encoded.ktx", p.targets[i]);
-                    result["outputs"].push_back(pathText(p.targets[i])); result["completed"] = result["completed"].get<int>() + 1;
+                    const auto snapshot = temp.path / "source.png";
+                    fs::copy_file(entry.source, snapshot, fs::copy_options::overwrite_existing);
+                    const auto pixels = image(snapshot);
+                    encode(p.tools, snapshot, temp.path / "encoded.ktx", temp.path, cancel, pixels.width, pixels.height);
+                    cancelled(cancel);
+                    Transaction transaction(temp.path / ("item-" + std::to_string(i)));
+                    try {
+                        transaction.remember(p.targets[i]);
+                        const bool copySource = key(entry.source) != key(p.sourceTargets[i]);
+                        if (copySource) transaction.remember(p.sourceTargets[i]);
+                        replace(temp.path / "encoded.ktx", p.targets[i]);
+                        cancelled(cancel);
+                        if (copySource) replace(snapshot, p.sourceTargets[i]);
+                        cancelled(cancel);
+                    } catch (const std::exception& e) {
+                        const auto restoreError = transaction.rollback(); temp.keep = temp.keep || !restoreError.empty();
+                        throw std::runtime_error(std::string(e.what()) + restoreError +
+                            (restoreError.empty() ? "" : "\n恢复备份保留在：" + pathText(transaction.backupRoot)));
+                    }
+                    // Completed pairs no longer need backups; large batches must not retain all old PNGs.
+                    std::error_code cleanupError; fs::remove_all(transaction.backupRoot, cleanupError);
+                    result["outputs"].push_back(pathText(p.targets[i]));
+                    result["outputs"].push_back(pathText(p.sourceTargets[i])); result["completed"] = result["completed"].get<int>() + 1;
                 } catch (const std::exception& e) {
                     if (cancel.load()) throw;
                     result["failed"] = result["failed"].get<int>() + 1; result["errors"].push_back(pathText(entry.source) + "：" + e.what());
