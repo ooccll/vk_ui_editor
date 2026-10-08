@@ -499,6 +499,7 @@ void releaseWorkspaceResources(AppState& st) {
 void activateWorkspace(AppState& old, uint64_t id) {
     auto* next = workspaceById(id);
     if (!next || next == &old) return;
+    old.ensureTreeSelectionVisibleFrames = 0;
     finishMoveDrag(old);
     finishGuideDrag(old);
     old.inspectorUi.pssPicker().close();

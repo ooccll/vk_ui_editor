@@ -297,7 +297,7 @@ struct AppState {
     ImGuiID treeKeyOwner = 0;
     std::vector<std::vector<int>> treeVisiblePaths;
     bool treeKeyboardBlocked = false;
-    bool ensureTreeSelectionVisible = false;
+    int ensureTreeSelectionVisibleFrames = 0; // 预览选中保留两帧，等待祖先展开后的滚动范围更新。
     // 节点树内联改名：按对象令牌锁定目标，避免树重建或文档切换后误写其他节点。
     std::weak_ptr<inspector::EditDocument> renameDocument;
     int renameNodeId = -1;
@@ -869,6 +869,7 @@ bool hitPreferredGreater(const AppState::HitNode& a, const AppState::HitNode& b)
 void selectHit(AppState& st, int index, bool revealTree = true) {
     if (index < 0 || index >= static_cast<int>(st.hits.size())) return;
     if (st.selectedNodeId != st.hits[index].itemIndex) st.inspectorUi.commitAll(*st.editDocument);
+    st.ensureTreeSelectionVisibleFrames = 0;
     st.selHit = index;
     st.selPath = st.hits[index].path;
     st.selectedNodeId = st.hits[index].itemIndex;
@@ -898,6 +899,7 @@ void selectByPath(AppState& st, const std::vector<int>& path, bool revealTree = 
     if (chain && chain->is_object()) {
         const int nextNode = chain->value("itemIndex", -1);
         if (st.selectedNodeId != nextNode) st.inspectorUi.commitAll(*st.editDocument);
+        st.ensureTreeSelectionVisibleFrames = 0;
         st.selPath = path; st.selHit = -1;
         st.selectedNodeId = nextNode;
         if (revealTree) {
@@ -909,6 +911,7 @@ void selectByPath(AppState& st, const std::vector<int>& path, bool revealTree = 
 
 // 画布左键点空白：取消选中（节点 + 动态控件，否则会留下「节点已取消、控件还亮着」的半截状态）
 void clearSelection(AppState& st) {
+    st.ensureTreeSelectionVisibleFrames = 0;
     if (st.selHit < 0 && st.selPath.empty() && st.selDyn < 0) return;   // 本来就没选中
     st.inspectorUi.commitAll(*st.editDocument);
     st.selHit = -1;
@@ -2031,6 +2034,7 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     const float keepZoom = st.zoom;
     const ImVec2 keepPan = st.pan;
     const int keepSelectionId = sameDocument ? st.selectedNodeId : -1;
+    const int keepTreeVisibleFrames = st.ensureTreeSelectionVisibleFrames;
     if (true) {
     pr::ProfScope _p("gui.loadPrefabTree");
     if (!pr::parsePrefabTreeData(document, tree, err)) {
@@ -2363,6 +2367,9 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
             if (st.revealTreeSelection) st.scrollTreeSelection = true;
         }
     }
+    // 选中特效引发的重绘会重新绑定同一选择，保留尚未消费的可见性请求。
+    st.ensureTreeSelectionVisibleFrames = st.selectedNodeId >= 0 && st.selectedNodeId == keepSelectionId
+        ? keepTreeVisibleFrames : 0;
     st.revealTreeSelection = false;
     st.nodeSelectionAfterRemoval = -1;
     if (!sameDocument) {
@@ -3853,11 +3860,11 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     if (!visible) ImGui::PopStyleColor();
     if (isSelectedRow) st.treeSelectedRowSeen = true;   // 测试用：树里确实出现并选中了该行
     if (isSelectedRow && st.scrollTreeSelection) { ImGui::SetScrollHereY(0.5f); st.scrollTreeSelection = false; }
-    if (isSelectedRow && st.ensureTreeSelectionVisible) {
+    if (isSelectedRow && st.ensureTreeSelectionVisibleFrames) {
         const auto& bounds = ImGui::GetCurrentWindow()->InnerRect;
         if (nodeStart.y < bounds.Min.y) ImGui::SetScrollHereY(0.0f);
         else if (nodeEnd.y > bounds.Max.y) ImGui::SetScrollHereY(1.0f);
-        st.ensureTreeSelectionVisible = false;
+        --st.ensureTreeSelectionVisibleFrames;
     }
     if (treeNodeToggled && st.expandTreePending &&
         isPrefixPath(path, st.expandTreePath)) {
@@ -4011,7 +4018,7 @@ void stepTreeSelection(AppState& st, int step) {
     const int next = position + step;
     if (next < 0 || next >= int(rows.size())) return;
     selectByPath(st, rows[next], false);
-    st.ensureTreeSelectionVisible = true;
+    st.ensureTreeSelectionVisibleFrames = 1;
 }
 
 void handleShortcuts(AppState& st) {
@@ -5172,6 +5179,8 @@ void drawNodeTreeContents(AppState& st, TreeHover& treeHover) {
     st.nodeDragHoverSeen = false;
     st.treeScrollX = ImGui::GetScrollX(); st.treeScrollY = ImGui::GetScrollY();
     st.treeScrollMaxX = ImGui::GetScrollMaxX();
+    const auto& viewport = ImGui::GetCurrentWindow()->InnerRect;
+    st.testControls["node-tree-viewport"] = ImVec4(viewport.Min.x, viewport.Min.y, viewport.Max.x, viewport.Max.y);
     if (st.skeleton.is_object()) {
         std::vector<int> rootPath{0}, toggleRequest;
         drawNode(st, st.skeleton, rootPath, true, toggleRequest, treeHover);
@@ -6709,7 +6718,10 @@ void drawUi(AppState& st, bool& wantQuit) {
                 if (dynHovered) selectDynamicRow(st, dynRow);
                 // 节点树收起时不从预览图选节点，也不清空已有选中：保留选中状态，展开后再重新高亮。
                 else if (!st.nodePanelCollapsed) {
-                    if (!st.hoverCands.empty()) selectHit(st, st.hoverCands[st.hoverIdx]);
+                    if (!st.hoverCands.empty()) {
+                        selectHit(st, st.hoverCands[st.hoverIdx]);
+                        st.ensureTreeSelectionVisibleFrames = 2;
+                    }
                     else clearSelection(st);   // 空白区域：取消选中
                 }
             }
@@ -6721,6 +6733,7 @@ void drawUi(AppState& st, bool& wantQuit) {
                     st.dynCtxRequest = dynRow;
                 } else if (!st.nodePanelCollapsed && !st.hoverCands.empty()) {
                     selectHit(st, st.hoverCands[st.hoverIdx]);
+                    st.ensureTreeSelectionVisibleFrames = 2;
                     st.ctxRequest = st.hits[st.hoverCands[st.hoverIdx]].path;
                 }
             }
@@ -7131,7 +7144,7 @@ ordered_json nodeTreeTestState(const AppState& st) {
     }
     const auto* payload = ImGui::GetDragDropPayload();
     return {{"open", open}, {"selected", st.selectedNodeId}, {"scroll", {st.treeScrollX, st.treeScrollY}},
-        {"focused", st.treeFocused}, {"dragActive", payload && payload->IsDataType(kNodeDragType)}};
+        {"focused", st.treeFocused}, {"ensureVisibleFrames", st.ensureTreeSelectionVisibleFrames}, {"dragActive", payload && payload->IsDataType(kNodeDragType)}};
 }
 
 void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
