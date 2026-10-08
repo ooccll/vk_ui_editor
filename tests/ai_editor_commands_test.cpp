@@ -135,6 +135,20 @@ int main() {
         check(replacement.removedObjects.count(oldNode) != 0, "replacement notifies views that old identity was removed");
         check(replacement.undo() && replacement.doc.arr == oldState && replacement.objectToken(oldNode) == oldToken,
               "replacement undo restores previous identity");
+        auto internal = std::make_shared<inspector::EditDocument>(); internal->createEmpty();
+        int lua = -1;
+        check(internal->addComponent(1, "cc.LuaBind", &lua).empty(), "create LuaBind owner");
+        check(internal->resizeArray(lua, "/variables", -1, "cc.LuaVariable").empty(), "create internal Lua variable");
+        prefab_ai::EditorCommands internalCommands; internalCommands.bind(internal, {1}, "project");
+        auto luaProperties = internalCommands.call("prefab_get_properties", {{"object", ref(*internal, lua)}}); success(luaProperties);
+        const int variable = refId(internal->value(lua, "/variables")[0]);
+        ordered_json variableReference;
+        for (const auto& item : luaProperties["references"]) if (item["id"] == variable) variableReference = {{"id", item["id"]}, {"token", item["token"]}};
+        check(variableReference.is_object() && variableReference["token"] == internal->objectToken(variable), "internal reference exposes stable token");
+        success(internalCommands.call("prefab_get_properties", {{"object", variableReference}}));
+        success(internalCommands.call("prefab_apply_operations", {{"documentId", internal->identity()}, {"expectedRevision", internal->revision},
+            {"requestId", "internal-variable-name"}, {"operations", {set(variableReference, "/name", "AI variable")}}}));
+        check(internal->doc.arr[variable]["name"] == "AI variable", "referenced internal object can be edited through exposed properties");
         std::printf("AI editor commands: %d checks passed\n", checks); return 0;
     } catch (const std::exception& e) { std::fprintf(stderr, "FAIL after %d checks: %s\n", checks, e.what()); return 1; }
 }

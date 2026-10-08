@@ -143,7 +143,7 @@ ordered_json editorToolSchemas() {
     };
     add("prefab_get_context", "Read the bound in-memory prefab, revision and selected nodes. Selection is context, not a hard edit boundary. Never edit the prefab file directly; use apply_operations.", objectSchema());
     add("prefab_get_tree", "Read nodes, component IDs and stable tokens from the in-memory tree. Omit root for the prefab root; depth defaults to 8 (max 64).", objectSchema({{"root", ref}, {"depth", {{"type", "integer"}, {"minimum", 0}, {"maximum", 64}}}}));
-    add("prefab_get_properties", "Read editable property paths, values, types and constraints. Include the object id and token from get_tree. Synthetic /@position, /@scale, /@rotation use {x,y,z}.", objectSchema({{"object", ref}}, {"object"}));
+    add("prefab_get_properties", "Read editable property paths, values, types and constraints. Include the object id and token from get_tree or the references returned by this tool. references lists valid objects referenced by property values, including Lua variables and tables. Query those objects to edit their exposed properties. Synthetic /@position, /@scale, /@rotation use {x,y,z}.", objectSchema({{"object", ref}}, {"object"}));
     add("prefab_get_component_catalog", "List component types that can be added, their categories and defaults.", objectSchema());
     add("prefab_search_resources", "Search project assets to obtain valid UUIDs for set_resource. Resource types use Cocos names, e.g. cc.SpriteFrame.", objectSchema({{"query", text}, {"type", text}, {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}}}}, {"query"}));
     add("prefab_capture_screenshot", "Capture the current bound prefab preview after applied edits.", objectSchema());
@@ -296,6 +296,15 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
             for (const char* key : {"_name", isNode(object) ? "_active" : "_enabled"})
                 result["properties"].push_back(propertyInfo(object, inspector::propertyFor(object, key)));
             for (const auto& property : inspector::properties(object)) result["properties"].push_back(propertyInfo(object, property));
+            result["references"] = ordered_json::array();
+            std::set<int> seen;
+            auto collect = [&](auto&& self, const ordered_json& value) -> void {
+                const int referenced = refId(value);
+                if (document_->validObject(referenced) && seen.insert(referenced).second)
+                    result["references"].push_back(objectSummary(*document_, referenced));
+                if (value.is_structured()) for (const auto& child : value) self(self, child);
+            };
+            for (const auto& property : result["properties"]) collect(collect, property["value"]);
         } else if (tool == "prefab_get_component_catalog") {
             result["components"] = ordered_json::array();
             for (const auto& component : inspector::componentCatalog()) result["components"].push_back({{"type", component.type},

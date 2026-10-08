@@ -78,9 +78,66 @@ def screenshot(result):
     return bitmap
 
 
+def lifecycle_checks(run):
+    invalid = run("invalid_shared_draft_prevents_start", text_edit(3, "1:/_contentSize/width", "1.2.3", enter=False) + [
+        action(12, "new-tab", path=str(WORKING)), action(17, "ai-test-begin")])
+    attempt = next(event for event in invalid["events"] if event["op"] == "ai-test-begin")
+    assert not attempt["started"] and not invalid["ai"]["busy"]
+    assert tabs.pages(invalid)[1]["drafts"] and invalid["activeWorkspace"] == 1
+    assert all(page["document"][1]["_contentSize"]["width"] == 320 for page in tabs.pages(invalid).values())
+
+    closed = run("close_last_target_stops_and_confirms", [action(3, "ai-test-begin"), edit(5, "Keep before close"),
+        action(9, "close-tab"), action(14, "ai-test-state")] + hover_click(18, "confirm-cancel"))
+    assert not closed["ai"]["busy"] and closed["dirty"] and len(tabs.pages(closed)) == 1
+    assert Path(closed["current"]) == WORKING.resolve() and not closed["unsavedPopup"]
+    assert closed["document"][2]["_string"] == "Keep before close"
+    discarded = run("close_last_target_discard", [action(3, "ai-test-begin"), edit(5, "Discard on close"),
+        action(9, "close-tab")] + hover_click(18, "confirm-discard"))
+    assert not discarded["ai"]["busy"] and not discarded["current"] and not discarded["unsavedPopup"]
+
+    shared_close = run("close_one_shared_target_continues", [action(2, "new-tab", path=str(WORKING)),
+        action(5, "ai-test-begin"), edit(7, "Shared remains"), action(11, "close-tab", tab=1),
+        call(16, "get_context"), edit(19, "Still running")])
+    assert shared_close["ai"]["busy"] and len(tabs.pages(shared_close)) == 1
+    assert shared_close["document"][2]["_string"] == "Still running" and shared_close["dirty"]
+
+    switched = run("open_other_file_stops_original_task", [action(3, "ai-test-begin"), edit(5, "Before switching")] +
+                   hover_click(10, "result:Other") + hover_click(18, "confirm-cancel"))
+    assert not switched["ai"]["busy"] and Path(switched["current"]) == WORKING.resolve() and switched["dirty"]
+
+    deleted = run("delete_ai_selected_node_restores_selection", [action(2, "inspect", id=8),
+        action(5, "ai-test-begin"), call(8, "apply_operations", operations=[{"op": "delete_node", "node": {"id": 8}}])])
+    success(responses(deleted)[0])
+    assert deleted["document"][8] is None and deleted["selected"] == 1
+    assert deleted["nodeTree"]["selectedNodes"] == [1] and deleted["ai"]["busy"]
+
+    new_id = len(fixture())
+    reused = run("reused_node_id_clears_old_selection_and_visibility", [action(3, "ai-test-begin"),
+        call(5, "apply_operations", operations=[{"op": "create_node", "parent": {"id": 1}, "name": "Before"}]),
+        action(9, "inspect", id=new_id)] + hover_click(13, "back") + hover_click(19, "visibility:" + str(new_id)) + [
+        call(25, "apply_operations", operations=[{"op": "delete_node", "node": {"id": new_id}},
+            {"op": "create_node", "parent": {"id": 1}, "name": "After"}])], frames=42)
+    for result in responses(reused):
+        success(result)
+    assert reused["document"][new_id]["_name"] == "After"
+    assert reused["selected"] == 1 and reused["nodeTree"]["selectedNodes"] == [1]
+    assert new_id not in tabs.pages(reused)[1]["hidden"]
+
+    state = OUT / "restored_shared_state.json"
+    run("save_shared_active_second", [action(2, "new-tab", path=str(WORKING)), action(7, "save-session")], state=state)
+    restored = run("restored_shared_uses_ready_view", [action(4, "ai-test-begin"), call(7, "capture_screenshot")] +
+        [call(frame, "search_resources", query="AI 测试资源", type="cc.SpriteFrame") for frame in (10, 20, 35)],
+        state=state, restore=True, frames=46)
+    assert restored["activeWorkspace"] == 2
+    screenshot(responses(restored)[0])
+    ready = [success(item)["data"] for item in responses(restored)[1:] if not item.get("data", {}).get("loading", True)]
+    assert ready and any(item["uuid"] == RESOURCE_UUID for item in ready[-1]["items"])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
+    parser.add_argument("--lifecycle-only", action="store_true", help="Run only cancellation, draft and structural identity cases")
     args = parser.parse_args()
     tabs.OUT = OUT
     tabs.reset_files = reset_files
@@ -95,6 +152,11 @@ def main():
             stored = json.loads(WORKING.read_text(encoding="utf-8"))
             assert stored == fixture(), name + ": AI or blocked save changed prefab on disk"
         return result
+
+    if args.lifecycle_only:
+        lifecycle_checks(run)
+        print("All AI lifecycle GUI checks passed.", flush=True)
+        return
 
     for scale in (1, 1.5):
         panel = run("left_ai_tab_" + str(scale), hover_click(4, "left-tab-ai"), scale=scale)
@@ -180,6 +242,7 @@ def main():
     assert not failed["ai"]["busy"] and not failed["dirty"]
     histories = [message for history in failed["ai"]["histories"].values() for message in history]
     assert any(message["role"] == "错误" for message in histories), histories
+    lifecycle_checks(run)
     print("All AI panel GUI checks passed.", flush=True)
 
 
