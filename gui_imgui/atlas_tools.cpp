@@ -163,12 +163,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     if (s.request.pack) {
         ImGui::TextUnformatted("图集名称（不含扩展名）"); ImGui::SameLine(); ImGui::SetNextItemWidth(-1);
         if (ImGui::InputText("##atlas-name", s.name.data(), s.name.size())) refresh(); record("atlas-name");
-        ImGui::TextDisabled("输出 PNG、plist、JSON、KTX；图集最大尺寸2048");
-        ImGui::TextWrapped("图集保存范围：游戏UIAtlas2、Resource及其子目录。");
-        if (s.config.value("ok", false) && ImGui::IsItemHovered()) {
-            ImGui::BeginTooltip(); for (const auto& root : s.config["allowed_roots"]) ImGui::TextUnformatted(root.get<std::string>().c_str()); ImGui::EndTooltip();
-        }
-    } else ImGui::TextWrapped("保存范围：游戏Resource及其子目录。输出沿用原图片名称；包含子目录时保留目录层级。ASTC 6×6，沿用原转换质量。");
+    }
     if (s.preview.value("ok", false)) {
         ImGui::TextWrapped("原PNG保存到：%s", s.preview.value("source_directory", std::string()).c_str());
         if (ImGui::TreeNode("查看成品及切图保存路径")) {
@@ -187,12 +182,6 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         const auto label = std::to_string(done) + " / " + std::to_string(total);
         ImGui::ProgressBar(total ? float(done) / total : 0, ImVec2(-1, 0), label.c_str()); record("atlas-progress");
     } else {
-        ImGui::Text("待处理图片：%d 张", count); record("atlas-count");
-        if (s.inputFiles.value("ok", false) && ImGui::TreeNode("查看待处理图片")) {
-            ImGui::BeginChild("atlas-preview", ImVec2(0, 100 * scale), ImGuiChildFlags_Borders);
-            for (const auto& file : s.inputFiles["files"]) ImGui::TextWrapped("%s", file.get<std::string>().c_str());
-            ImGui::EndChild(); ImGui::TreePop();
-        }
         if (!s.error.empty()) ImGui::TextWrapped("%s", s.error.c_str());
         else if (!s.preview.value("ok", false)) {
             const auto previewError = s.preview.value("error", std::string());
@@ -204,7 +193,24 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         {s.request.pack ? "打包图集" : "确认生成", "atlas-start", ui::kPrimaryButton, !busy() && count > 0 && s.preview.value("ok", false)},
         {busy() ? "取消任务" : "关闭", "atlas-close", nullptr, true}
     };
-    const auto clicked = ui::dialogButtons(record, buttons);
+    const auto clicked = ui::dialogButtons([&](const char* key) {
+        record(key); // Record the button before the tooltip changes the current item.
+        if (std::string(key) != "atlas-start" || !ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) return;
+        if (ImGui::BeginTooltip()) {
+            const float tipWidth = std::min(480 * scale,
+                std::max(1.0f, viewport->WorkSize.x - 2 * ImGui::GetStyle().WindowPadding.x - 16 * scale));
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + tipWidth);
+            std::string tip = s.request.pack ?
+                "输出 PNG、plist、JSON、KTX；图集最大尺寸2048\n图集保存范围：游戏UIAtlas2、Resource及其子目录。" :
+                "保存范围：游戏Resource及其子目录。输出沿用原图片名称；包含子目录时保留目录层级。ASTC 6×6，沿用原转换质量。";
+            if (s.config.value("ok", false))
+                for (const auto& root : s.config["allowed_roots"]) tip += "\n" + root.get<std::string>();
+            tip += "\n待处理图片：" + std::to_string(count) + " 张";
+            ImGui::TextUnformatted(tip.c_str()); record("atlas-start-tooltip");
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+    }, buttons);
     if (clicked == 0) start(false);
     if (clicked == 1) { if (busy()) s.cancel->store(true); else { s.open = false; ImGui::CloseCurrentPopup(); } }
     if (!busy() && s.result.is_object() && !s.result.value("outputs", ordered_json::array()).empty()) {
