@@ -192,6 +192,11 @@ struct AiSession::Impl {
             if(r==ReadResult::Closed) break;
             if(r==ReadResult::Line) output+=line+"\n";
         }
+        // Pipe EOF may precede the process handle becoming signalled.
+        while(p.running() && Clock::now()<until) {
+            if(cancelled) cancelTurn(p);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
         auto parsed=Json::parse(output,nullptr,false);
         if(parsed.is_discarded() || p.running() || p.exitCode()!=0) throw std::runtime_error("无法枚举 CLI MCP 配置；为避免调用其他工具，本次任务没有启动。");
         return parsed;
