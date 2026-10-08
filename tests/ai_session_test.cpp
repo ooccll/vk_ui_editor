@@ -20,7 +20,11 @@ static int fixture(Provider provider,bool resumed) {
         if(provider==Provider::Kscc) {
             if(text(j,"type")=="control_request") {
                 auto subtype=text(j["request"],"subtype");
-                if(subtype=="initialize") output({{"type","control_response"},{"response",{{"subtype","success"},{"request_id",j["request_id"]},{"response",{{"models",Json::array({{{"value","fixture"},{"displayName","Fixture"},{"supportedEffortLevels",{"low","high"}}}})}}}}});
+                if(subtype=="initialize") {
+                    Json models=Json::array({Json{{"value","fixture"},{"displayName","Fixture"},{"supportedEffortLevels",{"low","high"}}}});
+                    Json result={{"models",models}};
+                    output(Json{{"type","control_response"},{"response",Json{{"subtype","success"},{"request_id",j["request_id"]},{"response",result}}}});
+                }
                 if(subtype=="interrupt") return 0;
             }
             if(text(j,"type")=="user") {
@@ -77,7 +81,11 @@ static int real(Provider provider,const std::string& self,const std::string& cwd
         while(session.busy() && GetTickCount64()<until) {
             while(auto r=bridge.takeRequest()) {
                 auto method=text(r->request,"method");Json result;
-                if(method=="tools/list") result={{"tools",Json::array({{{"name","prefab_get_context"},{"description","Read the currently open in-memory prefab and its selected node."},{"inputSchema",{{"type","object"},{"properties",Json::object()}}}},{{"name","prefab_apply_operations"},{"description","Rename the selected test node to the requested name."},{"inputSchema",{{"type","object"},{"properties",{{"name",{{"type","string"}}}}},{"required",{"name"}}}}})}};
+                if(method=="tools/list") {
+                    Json get={{"name","prefab_get_context"},{"description","Read the currently open in-memory prefab and its selected node."},{"inputSchema",Json{{"type","object"},{"properties",Json::object()}}}};
+                    Json apply={{"name","prefab_apply_operations"},{"description","Rename the selected test node to the requested name."},{"inputSchema",Json{{"type","object"},{"properties",Json{{"name",Json{{"type","string"}}}}},{"required",{"name"}}}}};
+                    result={{"tools",Json::array({get,apply})}};
+                }
                 else {
                     auto tool=text(r->request["params"],"name");
                     if(tool=="prefab_get_context") {++reads;result={{"documentId",c.documentId},{"selectedNode",0},{"name",name},{"revision",edits}};}
