@@ -380,6 +380,99 @@ def navigation_tests(exe):
     assert empty["listSelection"] == -1 and Path(empty["current"]) == root / "A/PanelA.prefab"
 
 
+def arrow_scroll_tests(exe):
+    from gui_workspace_tabs import key
+
+    root = OUT / "arrow_scroll/assets/Prefab"
+    for folder, prefix in (("A", "Item"), ("Z/Deep", "Nested")):
+        for i in range(90):
+            write_prefab(root / folder / f"{prefix}{i:03}.prefab", f"{prefix}{i:03}")
+    write_prefab(root / "Tail.prefab", "Tail")
+
+    def viewport(report):
+        controls = report["controls"]
+        bounds = controls["results-tree" if report["listView"] == "directory" else "results-table"]
+        top = bounds[1]
+        if report["listView"] == "flat":
+            top = max(top, controls["results-header"][3])
+        return top, bounds[3]
+
+    def check(report, expected, edge=None):
+        assert Path(report["current"]).stem == expected, report["current"]
+        active = next(page for page in report["workspaces"] if page["id"] == report["activeWorkspace"])
+        assert Path(active["results"][report["listSelection"]]).stem == expected
+        row = report["controls"].get("result-text:" + expected, report["controls"]["result:" + expected])
+        top, bottom = viewport(report)
+        assert top - 1 <= row[1] < row[3] <= bottom + 1, (expected, row, top, bottom)
+        height = row[3] - row[1]
+        if edge == "up":
+            assert row[1] - top < height, (expected, "not at top", row, top)
+        elif edge == "down":
+            assert bottom - row[3] < height, (expected, "not at bottom", row, bottom)
+        assert not report.get("listEnsureVisiblePending", 0)
+        assert not report["listScrollPending"] and not report["directoryRevealPending"]
+
+    for scale in (1, 1.5, 2):
+        for directory in (True, False):
+            suffix = f"{'tree' if directory else 'flat'}_{scale}"
+            enter = hover_click(3, "list-view-directory") if directory else []
+            setup = enter + [{"frame": 10, "op": "list-scroll", "results": 600 * scale}]
+
+            def scenario(name, actions, source="A/Item050.prefab"):
+                return run(exe, "arrow_scroll_" + suffix + "_" + name, actions,
+                           source=root / source, root=root, scale=scale, frames=36)
+
+            baseline = scenario("baseline", setup)
+            top, bottom = viewport(baseline)
+            prefix = "result-text:Item" if directory else "result:Item"
+            visible = sorted(int(name[len(prefix):]) for name, row in baseline["controls"].items()
+                             if name.startswith(prefix) and top <= row[1] < row[3] <= bottom)
+            assert len(visible) >= 4, (suffix, visible)
+            middle = visible[len(visible) // 2]
+            focus = setup + hover_click(14, f"result:Item{middle:03}")
+            inside = scenario("inside", focus + key(19, "down") + key(23, "up"))
+            check(inside, f"Item{middle:03}")
+            assert inside["listScroll"][0] == baseline["listScroll"][0], suffix
+            search = scenario("search_focus", focus + hover_click(19, "search-query") + key(24, "down"))
+            check(search, f"Item{middle + 1:03}")
+            assert search["listScroll"][0] == baseline["listScroll"][0], suffix
+
+            for direction, start, step in (("up", visible[0], -1), ("down", visible[-1], 1)):
+                actions = setup + hover_click(14, f"result:Item{start:03}") + key(19, direction)
+                crossed = scenario(direction, actions)
+                check(crossed, f"Item{start + step:03}", direction)
+                assert (crossed["listScroll"][0] - baseline["listScroll"][0]) * step > 0, suffix
+                returned = scenario(direction + "_return", actions + key(25, "down" if step < 0 else "up"))
+                check(returned, f"Item{start:03}")
+                assert returned["listScroll"][0] == crossed["listScroll"][0], suffix
+
+            if directory:
+                enter = hover_click(3, "list-view-directory") + hover_click(7, "search-query")
+                for name, source, direction, expected, expanded in (
+                    ("expand_next", "A/Item089.prefab", "down", "Nested000", {"A", "Z", "Z/Deep"}),
+                    ("expand_previous", "Z/Deep/Nested000.prefab", "up", "Item089", {"A", "Z", "Z/Deep"}),
+                    ("expand_end", "Tail.prefab", "up", "Nested089", {"Z", "Z/Deep"}),
+                ):
+                    report = scenario(name, enter + key(12, direction), source)
+                    check(report, expected, "down")
+                    assert set(report["expandedDirectories"]) == expanded, (name, report["expandedDirectories"])
+
+    dirty = hover_click(3, "list-view-directory") + hover_click(7, "search-query") + [
+        {"frame": 9, "op": "set", "id": 2, "path": "/_string", "value": "Unsaved"},
+    ] + key(12, "down")
+    waiting = run(exe, "arrow_scroll_unsaved_wait", dirty, source=root / "A/Item089.prefab", root=root)
+    assert waiting["unsavedPopup"] and waiting["listEnsureVisiblePending"] == 2
+    cancelled = run(exe, "arrow_scroll_unsaved_cancel", dirty + hover_click(20, "confirm-cancel"),
+                    source=root / "A/Item089.prefab", root=root)
+    assert not cancelled["unsavedPopup"] and not cancelled["listEnsureVisiblePending"]
+    assert Path(cancelled["current"]).stem == "Item089" and cancelled["dirty"]
+    assert cancelled["listScroll"] == waiting["listScroll"]
+    discarded = run(exe, "arrow_scroll_unsaved_discard", dirty + hover_click(20, "confirm-discard"),
+                    source=root / "A/Item089.prefab", root=root)
+    check(discarded, "Nested000", "down")
+    assert not discarded["unsavedPopup"] and not discarded["dirty"]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe")
@@ -434,6 +527,7 @@ def main():
     interaction_tests(args.exe, hover_click(2, "list-view-directory") + hover_click(5, "result-dir:A"))
     initialization_tests(args.exe)
     navigation_tests(args.exe)
+    arrow_scroll_tests(args.exe)
     print("All list view scenarios passed; screenshots and reports:", OUT)
 
 

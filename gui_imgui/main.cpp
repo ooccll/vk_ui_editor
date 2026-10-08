@@ -347,6 +347,8 @@ struct AppState {
     // 快捷键：焦点面板（0=无 1=结果列表 2=画布 3=节点树）与结果列表滚动请求
     int focusPanel = 0;
     bool scrollResults = false;
+    int ensureResultVisibleFrames = 0; // 方向键仅滚到可见；两帧等待目录展开后的滚动范围稳定
+    int ensureResultVisibleIndex = -1; // 延迟打开完成前，不消费旧选中行的滚动请求
     bool scrollResultsToTop = false;   // 搜索/相似搜索结束后把结果列表滚回顶部
     bool restoreResultsScroll = false;
     bool restoreDynamicScroll = false;
@@ -1314,6 +1316,7 @@ void buildDescByRel(AppState& st) {
 }
 
 void refreshList(AppState& st) {
+    st.ensureResultVisibleFrames = 0;
     st.results.clear();
     st.selResult = -1;
     st.keyboardSelectionAnchor = -1;
@@ -1440,6 +1443,7 @@ void focusFirstResult(AppState& st) {
 // 查询串 = 文本 + 已选结构/功能关键词（_compose_search_query）；
 // 关键词过滤只作用于文本/相似两种模式（原版：apply_keyword_filter = 非目录 且 非精灵名搜索）。
 void runSearch(AppState& st) {
+    st.ensureResultVisibleFrames = 0;
     const std::string query = composeSearchQuery(st);
     if (query.empty()) { logLine(st, "请输入搜索关键词或选择结构/功能关键词"); return; }
     if (!ensureIndex(st)) return;
@@ -1494,6 +1498,7 @@ void runSearch(AppState& st) {
 
 // 相似度搜索：以当前加载的 prefab 为模板（对应 find_similar_prefabs）
 void runFindSimilar(AppState& st) {
+    st.ensureResultVisibleFrames = 0;
     if (st.currentAbs.empty()) { logLine(st, "请先加载一个 prefab，再查找相似"); return; }
     if (!ensureIndex(st)) return;
     st.similarSource = st.currentAbs;
@@ -2392,6 +2397,7 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
 // 精灵名命中时尝试在画布/树中选中被命中的节点（按 node_name 匹配骨架节点名）
 void selectResult(AppState& st, int i) {
     if (i < 0 || i >= static_cast<int>(st.results.size())) return;
+    if (i != st.ensureResultVisibleIndex) st.ensureResultVisibleFrames = 0;
     st.keyboardSelectionAnchor = -1;
     const ResultRow row = st.results[i];   // 渲染可能重建 results 之外的状态，这里先复制
     if (row.path.empty()) { logLine(st, "该结果没有绝对路径，无法加载"); return; }
@@ -2418,7 +2424,7 @@ void selectResult(AppState& st, int i) {
             st.hiddenNodes.clear(); st.forcedVisibleNodes.clear();
         }
     }
-    if (!renderPrefab(st, row.path)) return;
+    if (!renderPrefab(st, row.path)) { st.ensureResultVisibleFrames = 0; return; }
     st.selResult = i;
     st.selDirectory.clear();
     st.scrollDirectoryTarget.clear();
@@ -3937,7 +3943,12 @@ void moveResultSelection(AppState& st, int step) {
                                      : std::max(0, std::min(n - 1, cur + step));
     if (next < 0 || next == st.selResult) return;
     selectResult(st, next);
-    st.scrollResults = true;
+    if (st.selResult == next || (st.pendingAction && samePrefabPath(st.pendingOpenPath, st.results[next].path))) {
+        st.scrollResults = st.scrollResultsToTop = false;
+        st.directoryRevealFrames = 0;
+        st.ensureResultVisibleIndex = next;
+        st.ensureResultVisibleFrames = 2;
+    }
 }
 
 bool performHistoryAction(AppState& st, bool redo) {
@@ -5069,6 +5080,7 @@ void unsavedDocumentPopup(AppState& st) {
         st.unsavedPopup = false; st.actionApproved = true; ImGui::CloseCurrentPopup();
     }
     if (clicked == 2) {
+        st.ensureResultVisibleFrames = 0;
         st.pendingTabClose = false;
         if (g_session) g_session->exitRequested = false;
         st.pendingAction = st.unsavedPopup = st.actionApproved = false; ImGui::CloseCurrentPopup();
@@ -5564,6 +5576,7 @@ int nextDirectoryResult(const AppState& st, int currentResult, int step) {
 }
 
 void focusListTypingTarget(AppState& st, const ListTypingTarget& target) {
+    st.ensureResultVisibleFrames = 0;
     st.scrollResultsToTop = false;
     st.directoryRevealFrames = 0;
     if (target.resultIndex >= 0 && target.resultIndex < static_cast<int>(st.results.size())) {
@@ -5684,6 +5697,16 @@ struct DirectoryRevealTarget {
     float folderY = 0, fileTop = 0, fileBottom = 0;
 };
 
+void ensureResultRowVisible(AppState& st, int index) {
+    if (index != st.selResult || index != st.ensureResultVisibleIndex || st.ensureResultVisibleFrames <= 0) return;
+    auto* window = ImGui::GetCurrentWindow();
+    // ScrollToRect 自动扣除表格固定表头；X 使用可视区中心，避免横向或父窗口滚动。
+    const float x = window->InnerRect.GetCenter().x;
+    const ImRect row(ImVec2(x, ImGui::GetItemRectMin().y), ImVec2(x, ImGui::GetItemRectMax().y));
+    ImGui::ScrollToRect(window, row, ImGuiScrollFlags_KeepVisibleEdgeY | ImGuiScrollFlags_NoScrollParent);
+    --st.ensureResultVisibleFrames;
+}
+
 void drawDirectoryResultLeaf(AppState& st, int index, std::string& rowTip, bool& showRowTip,
                              DirectoryRevealTarget& reveal) {
     const ResultRow& r = st.results[index];
@@ -5700,6 +5723,7 @@ void drawDirectoryResultLeaf(AppState& st, int index, std::string& rowTip, bool&
         else { st.fitPending = true; selectResult(st, index); }
     }
     recordUiControl(st, "result:" + r.fileName);
+    ensureResultRowVisible(st, index);
     if (index == st.selResult) {
         reveal.fileSeen = true;
         reveal.fileTop = ImGui::GetItemRectMin().y;
@@ -5774,6 +5798,7 @@ void drawDirectoryResultNode(AppState& st, const DirectoryResultNode& node,
         const bool open = ImGui::TreeNodeEx("##directory", flags,
                                             "%s", child.name.c_str());
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+            st.ensureResultVisibleFrames = 0;
             if (expanded) st.expandedDirectories.erase(child.path);
             else st.expandedDirectories.insert(child.path);
             st.selDirectory.clear();
@@ -5845,6 +5870,7 @@ void drawDirectoryResults(AppState& st, float resultsH, std::string& rowTip, boo
 
 void setDirectoryView(AppState& st, bool directory) {
     if (st.directoryView == directory) return;
+    st.ensureResultVisibleFrames = 0;
     ImGui::GetCurrentContext()->TypingSelectState.Clear();
     st.selDirectory.clear();
     st.scrollDirectoryTarget.clear();
@@ -5929,6 +5955,7 @@ void drawListPanel(AppState& st, float height) {
         ImGui::TableSetupColumn("预制", ImGuiTableColumnFlags_WidthStretch, 1.2f);
         ImGui::TableSetupColumn("描述", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableHeadersRow();
+        recordUiControl(st, "results-header");
         for (int i = 0; i < static_cast<int>(st.results.size()); i++) {
             const ResultRow& r = st.results[i];
             ImGui::TableNextRow();
@@ -5945,6 +5972,7 @@ void drawListPanel(AppState& st, float height) {
                 else { st.fitPending = true; selectResult(st, i); }
             }
             recordUiControl(st, "result:" + r.fileName);
+            ensureResultRowVisible(st, i);
             if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Middle))
                 requestWorkspace("new", st.workspaceId, r.path);
             // 右键菜单始终使用点击行的预制路径。
@@ -7292,6 +7320,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"listScroll", {st.resultsScrollY, st.dynamicScrollY}}, {"listSelection", st.selResult},
         {"dynamicSelection", st.selDyn},
         {"listScrollPending", st.scrollResults}, {"listTopPending", st.scrollResultsToTop},
+        {"listEnsureVisiblePending", st.ensureResultVisibleFrames},
         {"canvasSize", {st.lastCanvasSize.x, st.lastCanvasSize.y}}, {"inspectorScroll", st.inspectorScrollY},
         {"drafts", st.inspectorUi.hasDrafts()}, {"focusPanel", st.focusPanel},
         {"showRuler", st.showRuler}, {"guidesVisible", st.guides->visible},
