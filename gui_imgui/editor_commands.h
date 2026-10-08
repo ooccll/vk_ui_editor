@@ -18,6 +18,9 @@ public:
     std::function<ordered_json(const ordered_json&)> captureScreenshot;
     void bind(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes, std::string cwd);
     void clear();
+    bool editingFinished() const { return finished_; }
+    ordered_json summary() const;
+    const ordered_json& completion() const { return completion_; }
     ordered_json call(const std::string& tool, const ordered_json& args);
     std::shared_ptr<inspector::EditDocument> document() const { return document_; }
 private:
@@ -28,6 +31,12 @@ private:
     std::string boundDocumentId_;
     struct Receipt { ordered_json arguments, result; };
     std::map<std::string, Receipt> receipts_;
+    bool finished_ = false;
+    ordered_json completion_, finishArguments_;
+    std::map<std::string, uint64_t> counts_;
+    std::set<std::pair<uint64_t, std::string>> propertyTargets_;
+    ordered_json finish(const ordered_json& args);
+    void seal();
     ordered_json context() const;
     ordered_json apply(const ordered_json& args);
 };

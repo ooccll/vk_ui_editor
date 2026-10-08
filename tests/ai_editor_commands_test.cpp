@@ -19,7 +19,7 @@ int main() {
         auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
         prefab_ai::EditorCommands commands; commands.bind(d, {1}, "project");
         const auto schema = prefab_ai::editorToolSchemas();
-        check(schema.is_array() && schema.size() == 7, "MCP tool schemas");
+        check(schema.is_array() && schema.size() == 8, "MCP tool schemas");
         for (const auto& tool : schema) check(tool["inputSchema"]["type"] == "object", "object input schema");
         auto context = commands.call("prefab_get_context", ordered_json::object()); success(context);
         check(context["selectedNodes"][0]["id"] == 1 && context["untitled"] == true, "selection and untitled context");
@@ -149,6 +149,48 @@ int main() {
         success(internalCommands.call("prefab_apply_operations", {{"documentId", internal->identity()}, {"expectedRevision", internal->revision},
             {"requestId", "internal-variable-name"}, {"operations", {set(variableReference, "/name", "AI variable")}}}));
         check(internal->doc.arr[variable]["name"] == "AI variable", "referenced internal object can be edited through exposed properties");
+        {
+        // Explicit completion seals only successful turns and counts committed changes.
+        auto completedDoc = std::make_shared<inspector::EditDocument>(); completedDoc->createEmpty();
+        prefab_ai::EditorCommands completed; completed.bind(completedDoc, {1}, "project");
+        int completionSerial = 0;
+        auto batch = [&](ordered_json ops, bool last = false) { return ordered_json{{"documentId", completedDoc->identity()},
+            {"expectedRevision", completedDoc->revision}, {"requestId", "completion-" + std::to_string(++completionSerial)},
+            {"finishEditing", last}, {"operations", ops}}; };
+        auto r = ref(*completedDoc, 1);
+        auto noChange = batch({set(r, "/_name", completedDoc->doc.arr[1]["_name"])});
+        success(completed.call("prefab_apply_operations", noChange));
+        check(completed.summary()["propertiesChanged"] == 0 && !completed.editingFinished(), "no-op does not count or finish");
+        auto failedLast = batch({set(r, "/_name", "must rollback"), set(r, "/_opacity", 999)}, true);
+        failure(completed.call("prefab_apply_operations", failedLast), "operation_failed");
+        check(!completed.editingFinished() && completed.summary()["propertiesChanged"] == 0, "failed last batch keeps editing open");
+        auto changed = batch({set(r, "/_name", "changed"), set(r, "/_name", "changed")});
+        success(completed.call("prefab_apply_operations", changed));
+        success(completed.call("prefab_apply_operations", changed));
+        check(completed.summary()["propertiesChanged"] == 1, "same value and replay do not count twice");
+        auto last = batch({set(r, "/_name", "final"), {{"op", "create_node"}, {"parent", r}, {"name", "child"}}}, true);
+        const auto finished = completed.call("prefab_apply_operations", last); success(finished);
+        check(completed.editingFinished() && finished["editingFinished"] == true, "last batch releases editing");
+        check(completed.summary()["propertiesChanged"] == 1 && completed.summary()["nodesAdded"] == 1, "local summary counts actual distinct properties and added nodes");
+        const auto finishRevision = completedDoc->revision;
+        const ordered_json finishArgs{{"documentId", completedDoc->identity()}, {"expectedRevision", finishRevision}};
+        success(completed.call("prefab_finish_editing", finishArgs));
+        check(completedDoc->revision == finishRevision, "finish does not change revision");
+        check(completedDoc->set(1, "/_name", "human").empty(), "human edits after completion");
+        failure(completed.call("prefab_apply_operations", batch({set(r, "/_name", "late")})), "editing_finished");
+        failure(completed.call("prefab_get_context", ordered_json::object()), "editing_finished");
+        success(completed.call("prefab_apply_operations", last));
+        success(completed.call("prefab_finish_editing", finishArgs));
+        check(completedDoc->doc.arr[1]["_name"] == "human", "completion retries cannot overwrite manual edits");
+        completed.bind(completedDoc, {1}, "project");
+        check(!completed.editingFinished() && completed.summary()["propertiesChanged"] == 0, "next turn starts fresh");
+        failure(completed.call("prefab_finish_editing", {{"documentId", completedDoc->identity()}, {"expectedRevision", finishRevision}}), "stale_revision");
+        check(!completed.editingFinished(), "stale finish cannot unlock");
+        auto finishOnly = ordered_json{{"documentId", completedDoc->identity()}, {"expectedRevision", completedDoc->revision}};
+        const auto beforeFinish = completedDoc->revision;
+        success(completed.call("prefab_finish_editing", finishOnly));
+        check(completed.editingFinished() && completedDoc->revision == beforeFinish, "finish without modifications is valid");
+        }
         std::printf("AI editor commands: %d checks passed\n", checks); return 0;
     } catch (const std::exception& e) { std::fprintf(stderr, "FAIL after %d checks: %s\n", checks, e.what()); return 1; }
 }

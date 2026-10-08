@@ -147,22 +147,48 @@ ordered_json editorToolSchemas() {
     add("prefab_get_component_catalog", "List component types that can be added, their categories and defaults.", objectSchema());
     add("prefab_search_resources", "Search project assets to obtain valid UUIDs for set_resource. Resource types use Cocos names, e.g. cc.SpriteFrame.", objectSchema({{"query", text}, {"type", text}, {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}}}}, {"query"}));
     add("prefab_capture_screenshot", "Capture the current bound prefab preview after applied edits.", objectSchema());
-    add("prefab_apply_operations", "Atomically edit the in-memory prefab; one call is one undo step. Read context first and send its documentId/revision as expectedRevision, a unique requestId, and objects with id/token. Newly created nodes/components may define alias and later operations use {alias}. All operations succeed together or nothing changes. Reusing a successful requestId with identical arguments returns the original result without editing. Changes remain unsaved and appear in the GUI. Use small batches for visible progress.",
-        objectSchema({{"documentId", text}, {"expectedRevision", integer}, {"requestId", text},
+    add("prefab_apply_operations", "Atomically edit the in-memory prefab; one call is one undo step. Read context first and send its documentId/revision as expectedRevision, a unique requestId, and objects with id/token. Newly created nodes/components may define alias and later operations use {alias}. All operations succeed together or nothing changes. Reusing a successful requestId with identical arguments returns the original result without editing. Changes remain unsaved and appear in the GUI. Use small batches for visible progress. Set finishEditing=true on the LAST batch to release the editor immediately. Do not write a completion report. If post-edit checks are needed, do them before calling prefab_finish_editing.",
+        objectSchema({{"documentId", text}, {"expectedRevision", integer}, {"requestId", text}, {"finishEditing", {{"type", "boolean"}, {"default", false}}},
             {"operations", {{"type", "array"}, {"minItems", 1}, {"maxItems", 256}, {"items", {{"oneOf", alternatives}}}}}},
             {"documentId", "expectedRevision", "requestId", "operations"}));
+    add("prefab_finish_editing", "Finish this editing turn after all edits and checks (also valid with no changes). Releases the editor and stops further AI generation. No further document operations are allowed. Do not generate a completion report; the editor displays its own summary.",
+        objectSchema({{"documentId", text}, {"expectedRevision", integer}}, {"documentId", "expectedRevision"}));
     return tools;
 }
 
 void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes, std::string cwd) {
-    if (document_ != document || (document && boundDocumentId_ != document->identity())) receipts_.clear();
+    if (finished_ || document_ != document || (document && boundDocumentId_ != document->identity())) {
+        receipts_.clear(); counts_.clear(); propertyTargets_.clear();
+    }
+    finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json();
     document_ = std::move(document); selectedNodes_ = std::move(selectedNodes); cwd_ = std::move(cwd);
     boundDocumentId_ = document_ ? document_->identity() : "";
     selectedTokens_.clear();
     for (int id : selectedNodes_) selectedTokens_.push_back(document_ ? document_->objectToken(id) : 0);
 }
 void EditorCommands::clear() {
+    finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json(); counts_.clear(); propertyTargets_.clear();
     document_.reset(); selectedNodes_.clear(); selectedTokens_.clear(); receipts_.clear(); cwd_.clear(); boundDocumentId_.clear();
+}
+ordered_json EditorCommands::summary() const {
+    ordered_json result = ordered_json::object();
+    for (const char* key : {"nodesAdded", "nodesRemoved", "nodesMoved", "componentsAdded", "componentsRemoved", "arrayEdits"}) {
+        auto found = counts_.find(key); result[key] = found == counts_.end() ? 0 : found->second;
+    }
+    result["propertiesChanged"] = propertyTargets_.size();
+    return result;
+}
+void EditorCommands::seal() {
+    completion_ = {{"ok", true}, {"documentId", boundDocumentId_}, {"revision", document_->revision},
+        {"editingFinished", true}, {"summary", summary()}};
+    finishArguments_ = {{"documentId", boundDocumentId_}, {"expectedRevision", document_->revision}};
+    finished_ = true;
+}
+ordered_json EditorCommands::finish(const ordered_json& args) {
+    require(stringField(args, "documentId") == boundDocumentId_, "wrong_document", "目标文档不匹配");
+    require(unsignedField(args, "expectedRevision") == document_->revision, "stale_revision", "文档已修改，请重新读取上下文");
+    require(!document_->historyBusy(), "editor_busy", "正在编辑，请等待当前操作完成");
+    seal(); return completion_;
 }
 ordered_json EditorCommands::context() const {
     ordered_json result = {{"ok", true}, {"documentId", document_->identity()}, {"revision", document_->revision},
@@ -179,6 +205,8 @@ ordered_json EditorCommands::context() const {
 
 ordered_json EditorCommands::apply(const ordered_json& args) {
     require(stringField(args, "documentId") == document_->identity(), "wrong_document", "目标文档不匹配");
+    require(!args.contains("finishEditing") || args["finishEditing"].is_boolean(), "invalid_arguments", "finishEditing 必须为布尔值");
+    const bool finishEditing = args.value("finishEditing", false);
     const auto requestId = stringField(args, "requestId");
     require(!requestId.empty() && requestId.size() <= 200, "invalid_arguments", "requestId 长度必须为 1 到 200 字节");
     const auto receipt = receipts_.find(requestId);
@@ -200,7 +228,11 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
     const auto error = document_->applyAtomic([&](inspector::EditDocument& staged) -> std::string {
         for (const auto& op : args["operations"]) {
             try {
+                const auto operationRevision = staged.revision;
                 const auto kind = stringField(op, "op");
+                auto nodeCount = [&] { size_t n = 0; for (const auto& value : staged.doc.arr) if (isNode(value)) ++n; return n; };
+                const bool structural = kind == "create_node" || kind == "duplicate_node" || kind == "delete_node";
+                const auto beforeNodes = structural ? nodeCount() : 0;
                 auto object = [&](const char* field) { return resolve(staged, op.at(field), &aliases); };
                 int created = -1;
                 std::string failure;
@@ -228,7 +260,7 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
                         }
                         failure = staged.resizeArray(id, path, index, kind == "array_add" ? stringField(op, "elementType") : "");
                     }
-                    result["object"] = reference(staged, id);
+                    result["object"] = reference(staged, id); result["path"] = path;
                 } else if (kind == "create_node") {
                     const auto createdNode = staged.createNode(object("parent")); failure = createdNode.error; created = createdNode.nodeId;
                     if (failure.empty() && op.contains("name")) failure = staged.set(created, "/_name", stringField(op, "name"));
@@ -253,6 +285,12 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
                         aliases[alias] = created; result["alias"] = alias;
                     }
                 }
+                result["changed"] = staged.revision != operationRevision;
+                if (structural) {
+                    const auto afterNodes = nodeCount();
+                    result["nodesAdded"] = afterNodes > beforeNodes ? afterNodes - beforeNodes : 0;
+                    result["nodesRemoved"] = beforeNodes > afterNodes ? beforeNodes - afterNodes : 0;
+                }
                 results.push_back(std::move(result)); ++operationIndex;
             } catch (const CommandError& e) { errorCode = e.code; return e.what(); }
               catch (const std::exception& e) { errorCode = "invalid_arguments"; return std::string("操作参数无效：") + e.what(); }
@@ -260,7 +298,19 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
         return {};
     });
     if (!error.empty()) throw CommandError(errorCode, "第 " + std::to_string(operationIndex + 1) + " 项操作失败：" + error);
-    auto result = context(); result["requestId"] = requestId; result["changed"] = document_->revision != beforeRevision;
+    if (document_->revision != beforeRevision) for (const auto& operation : results) if (operation.value("changed", false)) {
+        const auto kind = operation.value("op", "");
+        if (kind == "set_property" || kind == "set_resource")
+            propertyTargets_.insert({operation["object"]["token"].get<uint64_t>(), operation["path"].get<std::string>()});
+        else if (kind == "array_add" || kind == "array_remove") ++counts_["arrayEdits"];
+        else if (kind == "move_node") ++counts_["nodesMoved"];
+        else if (kind == "add_component") ++counts_["componentsAdded"];
+        else if (kind == "remove_component") ++counts_["componentsRemoved"];
+        counts_["nodesAdded"] += operation.value("nodesAdded", uint64_t(0));
+        counts_["nodesRemoved"] += operation.value("nodesRemoved", uint64_t(0));
+    }
+    if (finishEditing) seal();
+    auto result = context(); result["editingFinished"] = finished_; result["summary"] = summary(); result["requestId"] = requestId; result["changed"] = document_->revision != beforeRevision;
     result["results"] = std::move(results); result["aliases"] = ordered_json::object();
     for (const auto& alias : aliases) if (document_->validObject(alias.second)) result["aliases"][alias.first] = reference(*document_, alias.second);
     receipts_.emplace(requestId, Receipt{args, result});
@@ -269,9 +319,22 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
 
 ordered_json EditorCommands::call(const std::string& tool, const ordered_json& args) {
     try {
+        require(args.is_object(), "invalid_arguments", "参数必须为 JSON 对象");
+        // A sealed turn must not consult the now editable document, even after Save As.
+        if (finished_) {
+            if (tool == "prefab_finish_editing" && args == finishArguments_) return completion_;
+            if (tool == "prefab_apply_operations" && args.contains("requestId") && args["requestId"].is_string()) {
+                const auto receipt = receipts_.find(args["requestId"].get<std::string>());
+                if (receipt != receipts_.end() && receipt->second.arguments == args) {
+                    auto result = receipt->second.result; result["replayed"] = true; return result;
+                }
+            }
+            throw CommandError("editing_finished", "本轮编辑已结束，不再接受文档操作；请在下一轮提出新的修改");
+        }
         require(document_ && document_->hasDocument() && document_->identity() == boundDocumentId_, "document_closed", "目标文档已关闭或替换");
         require(args.is_object(), "invalid_arguments", "参数必须为 JSON 对象");
         if (tool == "prefab_apply_operations") return apply(args);
+        if (tool == "prefab_finish_editing") return finish(args);
         auto result = context();
         if (tool == "prefab_get_context") return result;
         if (tool == "prefab_get_tree") {
