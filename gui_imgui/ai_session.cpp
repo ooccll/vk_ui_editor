@@ -1,5 +1,6 @@
 #include "ai_session.h"
 #include "ai_transport.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -50,8 +51,11 @@ const char* instructions =
     "Use prefab_apply_operations for small meaningful batches so the user sees progress live. "
     "A tool error means no success: inspect the current context and correct the operation. "
     "Do not claim changes that the editor has not accepted. Reply concisely in the user's language.";
-Json modelJson(const std::string& id,const std::string& label,Json efforts=Json::array(),const std::string& effort={}) {
-    return Json{{"id",id},{"label",label},{"efforts",efforts},{"defaultEffort",effort}};
+Json modelJson(const std::string& id,const std::string& label,Json efforts=Json::array(),const std::string& effort={},bool isDefault=false) {
+    return Json{{"id",id},{"label",label},{"efforts",efforts},{"defaultEffort",effort},{"isDefault",isDefault}};
+}
+void defaultsFirst(Json& models) {
+    std::stable_sort(models.begin(),models.end(),[](const Json& a,const Json& b){return flag(a,"isDefault") && !flag(b,"isDefault");});
 }
 std::vector<std::string> bridgeArgs(const SessionConfig& c) { return {"--ai-mcp-stdio","--ai-pipe",c.pipeName,"--ai-token",c.token}; }
 std::string sessionKey(const SessionConfig& c) { return Json::array({int(c.provider),c.cwd,c.documentId}).dump(); }
@@ -148,6 +152,7 @@ struct AiSession::Impl {
             const auto target=str(args,"name",str(args,"tool_name"));
             const bool allowed=tool=="search_tool" || starts(tool,"prefab_editor__") || (tool=="use_tool" && starts(target,"prefab_editor__"));
             result=Json{{"decision",allowed?"allow":"deny"},{"reason",allowed?"":"Only the current prefab editor is available."},{"continue",true}};
+            if(method=="_x.ai/hooks/run") result=Json{{"result",result}};
             if(!allowed) emit(EventKind::Status,"已阻止非预制编辑工具："+tool);
         } else if(config.provider==Provider::Codex && (method=="item/commandExecution/requestApproval" || method=="item/fileChange/requestApproval")) {
             result=Json{{"decision","decline"}};
@@ -219,6 +224,7 @@ struct AiSession::Impl {
         std::map<std::string,std::string> result;
         if(config.provider==Provider::Grok) {
             for(const auto* key:{"GROK_CLAUDE_MCPS_ENABLED","GROK_CURSOR_MCPS_ENABLED","GROK_CLAUDE_HOOKS_ENABLED","GROK_CURSOR_HOOKS_ENABLED","GROK_CLAUDE_SKILLS_ENABLED","GROK_CURSOR_SKILLS_ENABLED","GROK_MANAGED_MCPS_ENABLED","GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED"}) result[key]="0";
+            result["GROK_DISABLE_AUTOUPDATER"]="1";
         }
         return result;
     }
@@ -322,11 +328,11 @@ struct AiSession::Impl {
             auto list=rpc(p,"model/list",Json{{"includeHidden",false},{"limit",100},{"cursor",cursor}});
             if(member(list,"data").is_array()) for(const auto& m:list["data"]) {
                 auto efforts=Json::array(); if(member(m,"supportedReasoningEfforts").is_array()) for(const auto& e:m["supportedReasoningEfforts"]) efforts.push_back(str(e,"reasoningEffort"));
-                models.push_back(modelJson(str(m,"model",str(m,"id")),str(m,"displayName"),efforts,str(m,"defaultReasoningEffort")));
+                models.push_back(modelJson(str(m,"model",str(m,"id")),str(m,"displayName"),efforts,str(m,"defaultReasoningEffort"),flag(m,"isDefault")));
             }
             cursor=member(list,"nextCursor");
         } while(cursor.is_string() && !cursor.get<std::string>().empty());
-        emit(EventKind::Models,{},models); if(discovery) return;
+        defaultsFirst(models);emit(EventKind::Models,{},models); if(discovery) return;
         auto previous=sessions[sessionKey(config)];
         Json request={{"cwd",config.cwd},{"approvalPolicy","never"},{"sandbox","read-only"},{"config",conf},{"developerInstructions",instructions}};
         if(!config.model.empty()) request["model"]=config.model;
@@ -358,6 +364,7 @@ struct AiSession::Impl {
                 const auto& turnResult=member(member(j,"params"),"turn"); const auto status=str(turnResult,"status");
                 if(status=="failed") throw std::runtime_error(str(member(turnResult,"error"),"message","Codex 执行失败"));
                 if(status=="interrupted") throw std::runtime_error("__cancelled__");
+                if(status!="completed") throw std::runtime_error("Codex 返回了未知的任务终态："+status);
                 return;
             }
         }
@@ -367,9 +374,9 @@ struct AiSession::Impl {
         if(list.is_array()) for(const auto& m:list) {
             const auto& meta=member(m,"_meta"); auto efforts=Json::array();
             if(member(meta,"reasoningEfforts").is_array()) for(const auto& e:meta["reasoningEfforts"]) efforts.push_back(str(e,"id",str(e,"value")));
-            models.push_back(modelJson(str(m,"modelId"),str(m,"name"),efforts,str(meta,"reasoningEffort")));
+            models.push_back(modelJson(str(m,"modelId"),str(m,"name"),efforts,str(meta,"reasoningEffort"),str(m,"modelId")==str(state,"currentModelId")));
         }
-        emit(EventKind::Models,{},models);
+        defaultsFirst(models);emit(EventKind::Models,{},models);
     }
     void grok(bool discovery,const std::string& prompt) {
         HiddenProcess p;
@@ -424,7 +431,7 @@ struct AiSession::Impl {
         auto result=rpc(p,"session/prompt",Json{{"sessionId",currentSession},{"prompt",Json::array({Json{{"type","text"},{"text",prompt}}})}},1800);
         auto reason=str(result,"stopReason");
         if(reason=="cancelled") throw std::runtime_error("__cancelled__");
-        if(reason=="refusal" || reason=="max_tokens") emit(EventKind::Status,"Grok 已停止："+reason);
+        if(reason!="end_turn") throw std::runtime_error("Grok 请求未完成（停止原因："+(reason.empty()?"协议中缺少 stopReason":reason)+"）");
     }
     bool begin(SessionConfig c,const std::string& prompt,bool discovery,std::string& error) {
         if(active.exchange(true)) {error="AI 正在执行，请等待完成或点击停止。";return false;}

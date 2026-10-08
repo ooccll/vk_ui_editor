@@ -126,6 +126,10 @@ int main(int argc,char** argv) {
         for(int i=1;i<argc;++i) if(std::string(argv[i])=="agent") return fixture(Provider::Grok,false);
         wchar_t module[32768];GetModuleFileNameW(nullptr,module,32768);
         const auto self=std::filesystem::path(module).u8string(),cwd=std::filesystem::current_path().u8string();
+        if(argc>2 && std::string(argv[1])=="--models") {
+            AiSession session;SessionConfig c;c.provider=std::string(argv[2])=="kscc"?Provider::Kscc:std::string(argv[2])=="codex"?Provider::Codex:Provider::Grok;c.cwd=cwd;std::string error;
+            require(session.discover(c,error),error);auto events=collect(session,60000);for(const auto& e:events) if(e.kind==EventKind::Models) output(e.payload);require(successful(events),"model discovery failed");return 0;
+        }
         if(argc>2 && std::string(argv[1])=="--real") return real(std::string(argv[2])=="kscc"?Provider::Kscc:std::string(argv[2])=="codex"?Provider::Codex:Provider::Grok,self,cwd,argc>3?argv[3]:"");
         if(argc>1) return 2;
         int checks=0;
