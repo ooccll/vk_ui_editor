@@ -20,6 +20,7 @@ struct AiUiState {
     std::shared_ptr<inspector::EditDocument> target;
     std::string targetName, cwd, activeKey;
     int activeProvider = 0;
+    uint64_t targetWorkspace = 0;
     bool discovering = false, cancelling = false, simulated = false;
     std::shared_ptr<prefab_ai::BridgeRequest> waiting;
 } g_ai;
@@ -58,9 +59,18 @@ void loadAiPreferences(const ordered_json& value) {
     }
 }
 AppState* aiTargetView() {
-    if (g_session) for (const auto& view : g_session->workspaces)
-        if (view->editDocument == g_ai.target) return view.get();
-    return nullptr;
+    if (!g_session) return nullptr;
+    AppState* ready = nullptr;
+    AppState* pending = nullptr;
+    for (const auto& view : g_session->workspaces) if (view->editDocument == g_ai.target) {
+        if (view->workspaceReady) {
+            if (view->workspaceId == g_ai.targetWorkspace) return view.get();
+            if (!ready || view->workspaceId == g_session->activeId) ready = view.get();
+        } else if (!pending) pending = view.get();
+    }
+    if (ready) return ready;
+    if (pending) prepareWorkspace(*pending);
+    return pending && pending->workspaceReady && pending->editDocument == g_ai.target ? pending : nullptr;
 }
 std::string aiBase64(const std::string& bytes) {
     static const char* alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -87,12 +97,19 @@ ordered_json aiFailure(const std::string& message) {
 void aiRepairViews() {
     if (!g_session || !g_ai.target) return;
     for (const auto& view : g_session->workspaces) if (view->editDocument == g_ai.target) {
+        const auto oldPrimary = view->selectedNodes.find(view->selectedNodeId);
+        const bool primaryReplaced = oldPrimary != view->selectedNodes.end() &&
+            oldPrimary->second != g_ai.target->objectToken(view->selectedNodeId);
+        if (primaryReplaced) view->selectedNodeId = -1;
         repairNodeSelection(*view);
         if (!g_ai.target->validObject(view->selectedNodeId)) singleNodeSelection(*view, rootId(g_ai.target->doc.arr));
         view->selPath.clear(); view->selHit = -1; view->hoverCands.clear(); view->hoverIdx = 0;
         view->treeHoverPath.clear(); view->ctxPath.clear(); view->ctxRequest.clear();
         view->expandTreePath.clear(); view->expandTreePending = false;
         view->nodeMoveRequest = {}; view->sfxPlaying = false; view->previewInvalidated = true;
+        for (int id : g_ai.target->removedObjects) {
+            view->hiddenNodes.erase(id); view->forcedVisibleNodes.erase(id); view->sfxNodeTimes.erase(id);
+        }
         view->inspectorUi.forgetRemovedObjects(g_ai.target->removedObjects);
     }
     broadcastDocumentChanges();
@@ -186,6 +203,7 @@ bool startAi(AppState& st, bool discover, bool simulate = false) {
     std::string error;
     if (!bridge->start(error)) { aiMessage(conversation, "错误", error); return false; }
     g_ai.bridge = std::move(bridge); g_ai.target = st.editDocument; g_ai.cwd = cwd.u8string();
+    g_ai.targetWorkspace = st.workspaceId;
     g_ai.activeKey = aiConversationKey(st); g_ai.targetName = st.currentAbs.empty() ? st.currentName : st.currentAbs;
     g_ai.activeProvider = g_ai.provider; g_ai.discovering = discover; g_ai.cancelling = false; g_ai.simulated = simulate;
     std::vector<int> selected;

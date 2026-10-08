@@ -687,6 +687,7 @@ ordered_json recentModifiedJson();
 void drawRecentModifiedMenu(AppState& st);
 void drawWorkspaceTabs(AppState& st);
 void initializeWorkspaces(AppState& st);
+void prepareWorkspace(AppState& st);
 void drawSessionUi(AppState& st, bool& running);
 AppState& activeWorkspace(AppState& fallback);
 void applyWorkspaceConfig(AppState& st, const ordered_json& config);
@@ -8440,7 +8441,7 @@ int main(int argc, char** argv) {
             }
             for (const auto& action : editActions) if (action.value("frame", 0) == frame) applyInspectorTestAction(st, action);
             auto& wheelWorkspace = activeWorkspace(st);
-            wheelWorkspace.inspectorUi.prepareWheel(wheelWorkspace.showInspector && !wheelWorkspace.nodePanelCollapsed);
+            wheelWorkspace.inspectorUi.prepareWheel(wheelWorkspace.showInspector && !wheelWorkspace.nodePanelCollapsed && !aiDocumentBusy(wheelWorkspace));
             ImGui::NewFrame();
             drawSessionUi(st, runningDummy);
             ImGui::Render();
@@ -8567,8 +8568,8 @@ int main(int argc, char** argv) {
 
         // 最小化时没有可画的内容，而 Present 也不再按刷新率节流——整帧循环会空转
         // （实测约 2 万帧/秒，白烧 CPU 并刷屏布局探针）。这里只轮询消息、不跑帧。
-        pollAiTasks();
         if (IsIconic(hwnd)) {
+            pollAiTasks();
             Sleep(10);
             continue;
         }
@@ -8585,7 +8586,7 @@ int main(int argc, char** argv) {
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         auto& wheelWorkspace = activeWorkspace(st);
-        wheelWorkspace.inspectorUi.prepareWheel(wheelWorkspace.showInspector && !wheelWorkspace.nodePanelCollapsed);
+        wheelWorkspace.inspectorUi.prepareWheel(wheelWorkspace.showInspector && !wheelWorkspace.nodePanelCollapsed && !aiDocumentBusy(wheelWorkspace));
         ImGui::NewFrame();
         drawSessionUi(st, running);
         ImGui::Render();
