@@ -119,6 +119,22 @@ int main() {
         result = commands.call("prefab_capture_screenshot", ordered_json::object()); success(result);
         check(result["data"]["width"] == 10, "screenshot callback wrapper");
         commands.clear(); failure(commands.call("prefab_get_context", ordered_json::object()), "document_closed");
+        // Unsaved tail records can reuse an index: replacement must invalidate old view state.
+        inspector::EditDocument replacement; replacement.createEmpty();
+        const int oldNode = replacement.createNode(1).nodeId;
+        const auto oldToken = replacement.objectToken(oldNode);
+        const auto oldState = replacement.doc.arr;
+        int replacementNode = -1;
+        check(replacement.applyAtomic([&](inspector::EditDocument& staged) {
+            auto error = staged.removeNode(oldNode).error;
+            if (!error.empty()) return error;
+            const auto created = staged.createNode(1); replacementNode = created.nodeId;
+            return created.error;
+        }).empty(), "delete and create one atomic batch");
+        check(replacementNode == oldNode && replacement.objectToken(oldNode) != oldToken, "tail index reused with new token");
+        check(replacement.removedObjects.count(oldNode) != 0, "replacement notifies views that old identity was removed");
+        check(replacement.undo() && replacement.doc.arr == oldState && replacement.objectToken(oldNode) == oldToken,
+              "replacement undo restores previous identity");
         std::printf("AI editor commands: %d checks passed\n", checks); return 0;
     } catch (const std::exception& e) { std::fprintf(stderr, "FAIL after %d checks: %s\n", checks, e.what()); return 1; }
 }

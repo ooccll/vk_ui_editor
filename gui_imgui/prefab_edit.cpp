@@ -738,7 +738,7 @@ std::string EditDocument::applyAtomic(const std::function<std::string(EditDocume
     HistoryTransaction transaction(*this);
     // 通知所有共享视图清除已删除对象，并更新 active 的预览覆盖状态。
     for (int id = 0; id < int(doc.arr.size()); ++id) {
-        if (validObject(id) && !next.validObject(id)) removedObjects.insert(id);
+        if (validObject(id) && (!next.validObject(id) || objectToken(id) != next.objectToken(id))) removedObjects.insert(id);
         if (isNode(doc.arr[id]) && next.validObject(id) && isNode(next.doc.arr[id]) &&
             doc.arr[id].value("_active", ordered_json()) != next.doc.arr[id].value("_active", ordered_json()))
             activeChanges.insert(id);
