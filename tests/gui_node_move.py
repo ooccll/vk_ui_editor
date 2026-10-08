@@ -77,6 +77,28 @@ def main():
         assert keyboard["document"] == expected["document"] and keyboard["selected"] == 8
         assert keyboard["current"] == baseline["current"] and keyboard["listSelection"] == baseline["listSelection"]
 
+    def canvas_focus(frame):
+        # Middle-click gives the preview focus without changing the selected node.
+        return hover_click(frame, "preview-view", button=2)
+
+    for mode in ("tree", "inspector", "collapsed", "docked"):
+        setup = hover_click(8, "node-panel-toggle") if mode == "collapsed" else []
+        if mode == "docked":
+            setup = hover_click(8, "inspector-toggle")
+        for direction, expected in (("up", up), ("down", down)):
+            actions = setup + canvas_focus(13) + key(18, "ctrl+" + direction)
+            keyboard = run(f"canvas_{mode}_move_{direction}", actions, tree=mode != "inspector")
+            assert keyboard["document"] == expected["document"] and keyboard["selected"] == 8
+            assert keyboard["dirty"] and keyboard["canUndo"]
+            assert keyboard["focusPanel"] == 2 and not keyboard["nodeTree"]["focused"]
+            assert keyboard["current"] == baseline["current"] and keyboard["listSelection"] == baseline["listSelection"]
+            undone = run(f"canvas_{mode}_undo_{direction}", actions + key(23, "ctrl+z"), tree=mode != "inspector")
+            assert undone["document"] == original and not undone["dirty"] and undone["canRedo"]
+            assert undone["selected"] == 8 and undone["focusPanel"] == 2
+    clicked_move = run("canvas_left_click_move", hover_click(8, "preview-view") + key(13, "ctrl+up"))
+    assert clicked_move["document"] == down["document"] and clicked_move["selected"] == 16
+    assert clicked_move["dirty"] and clicked_move["canUndo"] and clicked_move["focusPanel"] == 2
+
     for node, direction in ((6, "up"), (16, "down"), (1, "up"), (1, "down")):
         boundary = run(f"boundary_{node}_{direction}", hover_click(8, f"node:{node}") + key(13, "ctrl+" + direction))
         assert boundary["document"] == original and not boundary["dirty"] and not boundary["canUndo"]
@@ -105,6 +127,26 @@ def main():
         chosen = selection("select_" + direction, hover_click(8, "node:8") + key(13, direction), selected)
         assert chosen["nodeTree"]["open"] == baseline["nodeTree"]["open"] and not chosen["inspector"]
         assert chosen["nodeTree"]["scroll"] == baseline["nodeTree"]["scroll"]
+        for mode in ("tree", "inspector", "collapsed", "docked"):
+            setup = hover_click(8, "node-panel-toggle") if mode == "collapsed" else []
+            if mode == "docked":
+                setup = hover_click(8, "inspector-toggle")
+            chosen = run(f"canvas_{mode}_select_{direction}", setup + canvas_focus(13) + key(18, direction),
+                         tree=mode != "inspector")
+            assert chosen["selected"] == selected and chosen["document"] == original
+            assert not chosen["dirty"] and not chosen["canUndo"]
+            assert chosen["focusPanel"] == 2 and not chosen["nodeTree"]["focused"]
+            assert chosen["current"] == baseline["current"] and chosen["listSelection"] == baseline["listSelection"]
+            if mode != "inspector":
+                assert chosen["nodeTree"]["open"] == baseline["nodeTree"]["open"]
+            assert chosen["nodePanelCollapsed"] == (mode == "collapsed")
+    for node, direction in ((1, "up"), (16, "down")):
+        for shortcut in (direction, "ctrl+" + direction):
+            chosen = selection(f"canvas_boundary_{node}_{shortcut}", hover_click(8, f"node:{node}") +
+                               canvas_focus(13) + key(18, shortcut), node)
+            assert chosen["focusPanel"] == 2
+    chosen = selection("canvas_left_click_select", hover_click(8, "preview-view") + key(13, "up"), 8)
+    assert chosen["focusPanel"] == 2 and not chosen["nodeTree"]["focused"]
     selection("select_parent", hover_click(8, "node:6") + key(13, "up"), 1)
     selection("select_root_boundary", hover_click(8, "node:1") + key(13, "up"), 1)
     selection("select_last_boundary", hover_click(8, "node:16") + key(13, "down"), 16)
@@ -112,12 +154,20 @@ def main():
     focus_empty_tree = [dict(action, y=0.8) for action in hover_click(13, "node-tree")]
     for direction, selected in (("down", 1), ("up", 16)):
         selection("select_from_none_" + direction, clear + focus_empty_tree + key(18, direction), selected)
+        chosen = selection("canvas_select_from_none_" + direction, clear + key(13, direction), selected)
+        assert chosen["focusPanel"] == 2
     no_selection = selection("enter_without_selection", clear + focus_empty_tree + key(18, "enter"), -1)
     assert not no_selection["inspector"]
     expanded = hover_click(8, "node-arrow:6")
     selection("select_expanded_child", expanded + hover_click(13, "node:6") + key(18, "down"), 14)
     selection("select_expanded_previous", expanded + hover_click(13, "node:8") + key(18, "up"), 14)
     selection("select_after_subtree", expanded + hover_click(13, "node:14") + key(18, "down"), 8)
+    chosen = selection("canvas_select_expanded_child", expanded + hover_click(13, "node:6") +
+                       canvas_focus(18) + key(23, "down"), 14)
+    assert chosen["focusPanel"] == 2 and chosen["nodeTree"]["open"]["6"]
+    chosen = selection("canvas_collapsed_select_expanded_child", expanded + hover_click(13, "node:6") +
+                       hover_click(18, "node-panel-toggle") + canvas_focus(23) + key(28, "down"), 14)
+    assert chosen["focusPanel"] == 2 and chosen["nodePanelCollapsed"] and chosen["nodeTree"]["open"]["6"]
     for direction, selected in (("up", 1), ("down", 8)):
         hidden_selection = expanded + hover_click(13, "node:14") + hover_click(18, "node-arrow:6")
         chosen = selection("select_hidden_" + direction, hidden_selection + key(23, direction), selected)
@@ -132,10 +182,18 @@ def main():
         assert "node:6" in docked["controls"]
     popup_enter = selection("popup_enter", context(8, 8) + key(13, "enter") + key(18, "escape"), 8)
     assert not popup_enter["inspector"]
-    for shortcut in ("ctrl+up", "ctrl+down", "enter", "keypad-enter"):
+    for shortcut in ("up", "down", "ctrl+up", "ctrl+down", "enter", "keypad-enter"):
         text_input = run("input_blocks_" + shortcut.replace("+", "_"),
             ui.click(8, "8:/_opacity") + key(13, shortcut), tree=False)
         assert text_input["document"] == original and not text_input["dirty"] and text_input["selected"] == 8
+    for shortcut in ("up", "down", "ctrl+up", "ctrl+down"):
+        chosen = selection("canvas_popup_blocks_" + shortcut, canvas_focus(8) +
+                           hover_click(13, "preview-view", button=1) + key(18, shortcut) + key(23, "escape"), 16)
+        assert chosen["focusPanel"] == 2
+        dragging = canvas_focus(8) + [{"frame": 13, "op": "click", "target": "preview-view", "button": 2}] + [
+            hover(frame, "preview-view", x=0.6) for frame in (14, 15)] + key(18, shortcut) + [
+            {"frame": 23, "op": "release", "target": "preview-view", "button": 2}]
+        selection("canvas_drag_blocks_" + shortcut, dragging, 8)
     renamed = run("rename_enter_only", ui.tree_rename(8, "node:8", "Renamed"))
     assert renamed["document"][8]["_name"] == "Renamed" and not renamed["inspector"] and renamed["selected"] == 8
     for shortcut in ("up", "down", "ctrl+up", "ctrl+down"):

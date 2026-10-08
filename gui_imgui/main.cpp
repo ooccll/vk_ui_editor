@@ -299,6 +299,7 @@ struct AppState {
     bool navigationTextInputBlocked = false;
     bool focusTreePending = false;
     ImGuiID treeKeyOwner = 0;
+    ImGuiID canvasKeyOwner = 0;
     std::vector<std::vector<int>> treeVisiblePaths;
     bool treeKeyboardBlocked = false;
     int ensureTreeSelectionVisibleFrames = 0; // 预览选中保留两帧，等待祖先展开后的滚动范围更新。
@@ -4008,7 +4009,31 @@ bool performHistoryAction(AppState& st, bool redo) {
     return true;
 }
 
+void collectTreeSelectionPaths(AppState& st, const ordered_json& entry, std::vector<int>& path) {
+    if (!entry.is_object()) return;
+    st.treeVisiblePaths.push_back(path);
+    const auto& children = pr::member(entry, "children");
+    if (!children.is_array() || children.empty()) return;
+    const bool forceOpen = st.expandTreePending && path.size() < st.expandTreePath.size() &&
+        isPrefixPath(path, st.expandTreePath);
+    const auto token = st.editDocument->objectToken(pr::intOr(pr::member(entry, "itemIndex"), -1));
+    const auto saved = st.treeNodeOpen.find(token);
+    const bool open = st.treeStateDocument.lock() == st.editDocument &&
+        saved != st.treeNodeOpen.end() && saved->second;
+    if (!forceOpen && !open) return;
+    for (int i = 0; i < int(children.size()); ++i) {
+        path.push_back(i);
+        collectTreeSelectionPaths(st, children[i], path);
+        path.pop_back();
+    }
+}
+
 void stepTreeSelection(AppState& st, int step) {
+    // 属性页或收起面板时没有绘制树行，仍按保留的展开状态导航。
+    if (st.treeVisiblePaths.empty()) {
+        std::vector<int> path{0};
+        collectTreeSelectionPaths(st, st.skeleton, path);
+    }
     const auto& rows = st.treeVisiblePaths;
     if (rows.empty()) return;
     int position = step > 0 ? -1 : int(rows.size());
@@ -4115,17 +4140,26 @@ void handleShortcuts(AppState& st) {
             (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))
             st.inspectorOpenRequested = true;
     }
+    const bool canvasNavigationReady = st.canvasFocused && !st.navigationTextInputBlocked &&
+        !ImGui::IsAnyItemActive() && st.guideDragAxis == 0 &&
+        !ImGui::IsMouseDragging(ImGuiMouseButton_Left) &&
+        !ImGui::IsMouseDragging(ImGuiMouseButton_Middle) &&
+        !ImGui::IsMouseDragging(ImGuiMouseButton_Right);
+    if (((st.treeFocused && !st.treeKeyboardBlocked) || canvasNavigationReady) &&
+        st.renameNodeId < 0 && !io.KeyAlt && !io.KeyShift && !io.KeySuper && !ImGui::GetDragDropPayload()) {
+        const ImGuiID owner = st.canvasFocused ? st.canvasKeyOwner : st.treeKeyOwner;
+        int step = 0;
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, ImGuiInputFlags_None, owner)) step = -1;
+        else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, ImGuiInputFlags_None, owner)) step = 1;
+        if (step) {
+            if (io.KeyCtrl) requestNodeStep(st, st.selectedNodeId, step);
+            else stepTreeSelection(st, step);
+        }
+    }
     if (st.treeFocused && !st.treeKeyboardBlocked && st.renameNodeId < 0) {
         if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !io.KeySuper &&
             ImGui::IsKeyPressed(ImGuiKey_F2, false)) beginNodeRename(st);
         if (!io.KeyAlt && !io.KeyShift && !io.KeySuper && !ImGui::GetDragDropPayload()) {
-            int step = 0;
-            if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, ImGuiInputFlags_None, st.treeKeyOwner)) step = -1;
-            else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, ImGuiInputFlags_None, st.treeKeyOwner)) step = 1;
-            if (step) {
-                if (io.KeyCtrl) requestNodeStep(st, st.selectedNodeId, step);
-                else stepTreeSelection(st, step);
-            }
             if (!io.KeyCtrl && st.editDocument->validObject(st.selectedNodeId) &&
                 isNode(st.editDocument->doc.arr[st.selectedNodeId]) &&
                 (ImGui::IsKeyPressed(ImGuiKey_Enter, ImGuiInputFlags_None, st.treeKeyOwner) ||
@@ -6495,6 +6529,12 @@ void drawUi(AppState& st, bool& wantQuit) {
     if (st.focusCanvasPending) { ImGui::SetWindowFocus(); st.focusCanvasPending = false; }
     st.canvasFocused = ImGui::IsWindowFocused();
     if (st.canvasFocused) st.focusPanel = 2;
+    st.canvasKeyOwner = ImGui::GetCurrentWindow()->ID;
+    if (st.canvasFocused && !st.navigationTextInputBlocked && st.renameNodeId < 0 &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && !ImGui::GetDragDropPayload()) {
+        ImGui::SetKeyOwner(ImGuiKey_UpArrow, st.canvasKeyOwner, ImGuiInputFlags_LockThisFrame);
+        ImGui::SetKeyOwner(ImGuiKey_DownArrow, st.canvasKeyOwner, ImGuiInputFlags_LockThisFrame);
+    }
     const ImVec2 canvasPos = ImGui::GetCursorScreenPos();
     const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
     if (canvasSize.x > 1.0f && canvasSize.y > 1.0f) {
