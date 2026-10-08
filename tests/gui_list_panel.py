@@ -111,9 +111,10 @@ def main():
     keyboard = [{"frame": 2, "op": "list-scroll", "results": 240}] + click(4, TOGGLE) + key(8, "down")
     pending = run(exe, "selection_while_hidden", keyboard, source=PREFABS / "Item060.prefab")
     hidden_controls(pending)
-    assert pending["listScrollPending"] and Path(pending["current"]).name == "Item061.prefab"
+    # Hidden lists have no navigation focus; arrows must preserve file selection.
+    assert not pending["listScrollPending"] and Path(pending["current"]).name == "Item060.prefab"
     shown = run(exe, "selection_revealed", keyboard + click(12, TOGGLE), source=PREFABS / "Item060.prefab")
-    assert not shown["listScrollPending"] and shown["listScroll"][0] > 240
+    assert not shown["listScrollPending"] and shown["listScroll"][0] == 240
     picked = run(exe, "canvas_selection_hidden", click(4, TOGGLE) + click(8, "preview-canvas"))
     assert picked["selected"] >= 0 and picked["listPanelCollapsed"]
 

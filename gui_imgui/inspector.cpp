@@ -2686,7 +2686,7 @@ void Inspector::legacyReferencePicker() {
             {"取消", "reference-close"},
         };
         const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
-        confirm = clicked == 0;
+        confirm = confirm || clicked == 0;
         cancel = cancel || clicked == 1;
         if ((!ImGui::IsAnyItemActive() || searchActive) && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) confirm = true;
         if (cancel || confirm) { closePicker(confirm && !cancel); ImGui::CloseCurrentPopup(); }

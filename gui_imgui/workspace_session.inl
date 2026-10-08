@@ -219,6 +219,7 @@ ordered_json workspaceStateJson(const AppState& st) {
         {"directory_expansion_initialized", st.directoryExpansionInitialized},
         {"expanded_dirs", st.expandedDirectories},
         {"left_width", st.leftW / g_uiScale}, {"right_width", st.rightW / g_uiScale},
+        {"inspector_width", st.inspectorWidthBase}, {"inspector_docked", st.inspectorDocked},
         {"log_height", st.logHeightBase}, {"log_visible", st.logVisible},
         {"hidden", st.hiddenNodes}, {"forced_visible", st.forcedVisibleNodes},
         {"show_ruler", st.showRuler}, {"guides_visible", st.guidesVisible},
@@ -245,10 +246,11 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     auto invalid = [] { throw std::runtime_error("分页状态格式错误"); };
     for (const auto* key : {"prefab_root", "index_path", "current", "search", "executed_query", "structure", "function", "similar_source", "result_mode", "list_view"})
         if (config.contains(key) && !config[key].is_string()) invalid();
-    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "list_panel_collapsed", "inspector", "directory_expansion_initialized", "show_ruler", "guides_visible", "show_spacing", "move_tool", "log_visible"})
+    for (const auto* key : {"index_explicit", "center_content", "node_panel_collapsed", "list_panel_collapsed", "inspector", "inspector_docked", "directory_expansion_initialized", "show_ruler", "guides_visible", "show_spacing", "move_tool", "log_visible"})
         if (config.contains(key) && !config[key].is_boolean()) invalid();
-    for (const auto* key : {"left_width", "right_width", "zoom"})
+    for (const auto* key : {"left_width", "right_width", "inspector_width", "zoom"})
         if (config.contains(key) && (!config[key].is_number() || !std::isfinite(config[key].get<double>()))) invalid();
+    if (config.contains("inspector_width") && !std::isfinite(config["inspector_width"].get<float>())) invalid();
     if (config.contains("log_height") && (!config["log_height"].is_number() ||
         !std::isfinite(config["log_height"].get<float>()))) invalid();
     if (config.contains("id") && (!config["id"].is_number_integer() || config["id"].get<int64_t>() <= 0)) invalid();
@@ -313,6 +315,9 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     st.centerContentByBounds = config.value("center_content", true);
     st.leftW = std::clamp(config.value("left_width", 300.0f), 160.0f, 900.0f) * g_uiScale;
     st.rightW = std::clamp(config.value("right_width", 300.0f), 200.0f, 900.0f) * g_uiScale;
+    st.inspectorWidthBase = std::max(240.0f, config.value("inspector_width", 360.0f));
+    st.inspectorDocked = config.value("inspector_docked", false);
+    st.showInspector = st.inspectorDocked || config.value("inspector", false);
     st.logHeightBase = std::max(0.0f, config.value("log_height", kFooterBaseH));
     st.logVisible = config.value("log_visible", true);
     st.appliedUiScale = g_uiScale;
@@ -358,7 +363,8 @@ void prepareWorkspace(AppState& st) {
         const int selected = config.value("selected", -1);
         std::vector<int> path{0};
         if (selected >= 0 && findPathByItemIndex(st.skeleton, path, selected)) selectByPath(st, path);
-        st.showInspector = config.value("inspector", false) && st.editDocument->validObject(st.selectedNodeId);
+        st.showInspector = st.inspectorDocked ||
+            (config.value("inspector", false) && st.editDocument->validObject(st.selectedNodeId));
     }
     st.pendingRestore.clear(); st.restoreWorkspace = ordered_json(); st.workspaceReady = true;
     // 启动恢复与新分页重新定位当前文件；普通分页切换不会经过此分支。
@@ -467,6 +473,7 @@ void closeWorkspace(uint64_t id) {
         applyPreviewState(*blank, buildPreviewStateJson(*removed));
         blank->leftW = removed->leftW; blank->rightW = removed->rightW;
         blank->logHeightBase = removed->logHeightBase;
+        blank->inspectorWidthBase = removed->inspectorWidthBase;
         blank->directoryView = removed->directoryView;
         session.workspaces.push_back(std::move(blank));
     }
@@ -639,6 +646,7 @@ void drawSessionUi(AppState& fallback, bool& running) {
                 workspace->disableState = source->disableState; workspace->autoIndex = source->autoIndex;
                 workspace->leftW = source->leftW; workspace->rightW = source->rightW;
                 workspace->logHeightBase = source->logHeightBase;
+                workspace->inspectorWidthBase = source->inspectorWidthBase;
                 workspace->centerContentByBounds = source->centerContentByBounds;
                 workspace->directoryView = source->directoryView;
                 applyPreviewState(*workspace, buildPreviewStateJson(*source));

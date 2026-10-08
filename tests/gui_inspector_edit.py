@@ -366,7 +366,7 @@ def main():
     assert "PreviewSprite" in pending["clipboard"]
     assert "/" not in pending["clipboard"] and "\\" in pending["clipboard"]
     controls = pending["controls"]
-    assert controls["reference-close"][2] < controls["reference-confirm"][0]
+    assert controls["reference-confirm"][2] < controls["reference-close"][0]
     assert controls["reference-close"][1] == controls["reference-confirm"][1]
     assert controls["reference-log"][3] <= controls["reference-close"][1]
     assert controls["reference-log"][1] > controls["reference-search"][3]
@@ -382,7 +382,7 @@ def main():
         assert "reference-preview" in controls and log["pickerPreview"]["width"] == 48
         assert controls["reference-search"][1] == controls["reference-search-clear"][1]
         assert controls["reference-search"][2] < controls["reference-search-clear"][0]
-        assert controls["reference-close"][2] < controls["reference-confirm"][0]
+        assert controls["reference-confirm"][2] < controls["reference-close"][0]
         assert controls["reference-close"][1] == controls["reference-confirm"][1]
         assert controls["reference-log"][3] <= controls["reference-close"][1]
     confirmed, before, after = run(args.exe, "sprite_pending_confirm", sprite_open + click(104, "reference-confirm"), inspect=1, frames=120)

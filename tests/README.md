@@ -666,3 +666,19 @@ python tests/gui_move_gizmo.py
 Layout 和不可逆变换禁用、零尺寸百分比目标、无效草稿、移出画布、失焦与拖动中切换共享分页、
 单步撤销重做、零位移不记历史及保存重载。截图与报告位于 `tests/out/gui_move_gizmo/`。
 原子位置/Widget 更新及非有限数校验也由 `undo_redo_test.cpp` 检查。
+
+## gui_inspector_panel.py — 节点树右侧并排属性栏
+
+```cmd
+python tests/gui_inspector_panel.py
+```
+
+通过实际 ImGui 输入验证标题切换、双击打开、树/画布单击更新属性、空选择、右键不关闭、
+节点拖拽、有效及无效草稿、撤销重做、独立滚动、面板收起恢复、预制切换与分页隔离。
+覆盖三档 DPI、分隔条拖宽与最小宽度、窄窗口、会话恢复及旧记录缺省值。
+会话新增 `inspector_width`（96 DPI 基准宽度）；测试报告新增模式 `inspectorDocked`、实际宽度 `inspectorPanelWidth`
+和偏好宽度 `inspectorWidth`，控件记录新增 `inspector-toggle`、`inspector-splitter`、
+`inspector-panel`、`node-tree` 与 `inspector-content`。测试输入 `viewport-size` 调整原生窗口客户区，
+`inspector-panel` 设置属性栏测试宽度。会话另存 `inspector_docked`，旧记录默认不启用并排显示；
+未启用时验证双击切换属性页、`back` 和右键返回，启用时验证双击仍保持并排。
+夹具、截图和报告位于 `tests/out/gui_inspector_panel/`，不修改项目源预制。

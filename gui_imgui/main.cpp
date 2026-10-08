@@ -220,7 +220,6 @@ struct AppState {
     bool restoringResults = false;
     bool pendingTabClose = false;
     bool previewInvalidated = false;
-    bool inspectorConflictClick = false;
     ordered_json restoreWorkspace;
     std::string executedQuery, similarSource;
     std::string prefabRoot = kDefaultPrefabRoot;
@@ -269,6 +268,9 @@ struct AppState {
     // 节点几何变化（含 Widget/同级联动位移）通过它与本次布局结果逐一比对得到脏区。
     std::map<int, NodeScreenRect> lastNodeRects;
     bool showInspector = false;
+    bool inspectorDocked = false; // 标题开关：右侧并排常驻；关闭时沿用双击切换
+    bool inspectorConflictClick = false;
+    bool inspectorOpenRequested = false;
     bool nodePanelCollapsed = false;
     bool listPanelCollapsed = false;
     bool focusCanvasPending = false;
@@ -444,7 +446,10 @@ struct AppState {
     pr::Image lastImage;                // 最近一次渲染结果（保存 PNG 用）
 
     float leftW = 300.0f;       // 左侧列表展开时的宽度，收起时保留
-    float rightW = 300.0f;      // 右侧面板展开时的宽度，收起时保留
+    float rightW = 300.0f;      // 节点树宽度，收起时保留
+    float inspectorWidthBase = 360.0f; // 属性栏偏好宽度（96 DPI），窗口夹取不覆盖偏好
+    float rightPanelBudget = 0.0f;
+    float nodeLayoutW = 0.0f, inspectorLayoutW = 0.0f; // 本帧实际宽度
     bool logVisible = true;
     float logHeightBase = kFooterBaseH; // 用户指定的底部高度（96 DPI），小窗口临时夹取不覆盖偏好
     float logLayoutH = 0.0f;    // 本帧实际底部预留高度（测试报告）
@@ -878,8 +883,10 @@ void selectByPath(AppState& st, const std::vector<int>& path, bool revealTree = 
         return item;
     }();
     if (chain && chain->is_object()) {
+        const int nextNode = chain->value("itemIndex", -1);
+        if (st.selectedNodeId != nextNode) st.inspectorUi.commitAll(*st.editDocument);
         st.selPath = path; st.selHit = -1;
-        st.selectedNodeId = chain->value("itemIndex", -1);
+        st.selectedNodeId = nextNode;
         if (revealTree) {
             st.expandTreePath = path;
             st.expandTreePending = true;
@@ -890,6 +897,7 @@ void selectByPath(AppState& st, const std::vector<int>& path, bool revealTree = 
 // 画布左键点空白：取消选中（节点 + 动态控件，否则会留下「节点已取消、控件还亮着」的半截状态）
 void clearSelection(AppState& st) {
     if (st.selHit < 0 && st.selPath.empty() && st.selDyn < 0) return;   // 本来就没选中
+    st.inspectorUi.commitAll(*st.editDocument);
     st.selHit = -1;
     st.selPath.clear();
     st.selectedNodeId = -1;
@@ -1533,6 +1541,8 @@ void runFindSimilar(AppState& st) {
 // 由 collectDynamicWidgetRecords 的产物构造列表行；口径对应 gui.py
 // _dynamic_widget_list_text / _dynamic_widget_host_label（同名加宿主后缀、条件标记）
 void buildDynamicRows(AppState& st, const ordered_json& records, const std::string& prefabAbs) {
+    const std::string selectedId = samePrefabPath(st.currentAbs, prefabAbs) &&
+        st.selDyn >= 0 && st.selDyn < static_cast<int>(st.dynRows.size()) ? st.dynRows[st.selDyn].id : "";
     st.dynRows.clear();
     st.selDyn = -1;
     st.dynTitle.clear();
@@ -1571,6 +1581,7 @@ void buildDynamicRows(AppState& st, const ordered_json& records, const std::stri
         row.conditional = pr::truthy(pr::member(*it, "conditional"));
         if (row.conditional) addSuffix("条件");
         row.text = suffixes.empty() ? row.name : row.name + " (" + suffixes + ")";
+        if (!selectedId.empty() && row.id == selectedId) st.selDyn = static_cast<int>(st.dynRows.size());
         st.dynRows.push_back(std::move(row));
     }
     st.dynTitle = std::filesystem::path(u8path(prefabAbs)).filename().u8string() + " 动态加载了：";
@@ -2340,7 +2351,8 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     st.nodeSelectionAfterRemoval = -1;
     if (!sameDocument) {
         st.editDocument = next;
-        st.inspectorUi.reset(); st.showInspector = false;
+        st.inspectorUi.reset();
+        if (!st.inspectorDocked) st.showInspector = false;
         st.treeScrollX = st.treeScrollY = 0; st.restoreTreeScroll = true;
     }
     st.renderedRevision = inputRevision;
@@ -2387,7 +2399,9 @@ void selectResult(AppState& st, int i) {
             const auto revision = st.editDocument->revision;
             updated.onEdited = std::move(st.editDocument->onEdited);
             *st.editDocument = std::move(updated); st.editDocument->revision = revision + 1; st.renderedRevision = 0;
-            st.inspectorUi.reset(); st.showInspector = false; clearSelection(st);
+            st.inspectorUi.reset();
+            if (!st.inspectorDocked) st.showInspector = false;
+            clearSelection(st);
             st.hiddenNodes.clear(); st.forcedVisibleNodes.clear();
         }
     }
@@ -2942,7 +2956,10 @@ void deleteSelectedNode(AppState& st, int nodeId) {
             view.selectedNodeId = view.nodeSelectionAfterRemoval = selected;
             view.selHit = -1; view.selPath.clear();
         }
-        if (selectedRemoved) { view.showInspector = false; view.sfxPlaying = false; }
+        if (selectedRemoved) {
+            if (!view.inspectorDocked) view.showInspector = false;
+            view.sfxPlaying = false;
+        }
         for (int id : result.removedObjects) {
             view.hiddenNodes.erase(id); view.forcedVisibleNodes.erase(id); view.sfxNodeTimes.erase(id);
         }
@@ -3631,7 +3648,7 @@ void cancelInvalidNodeDrag(AppState& st) {
     const auto* payload = ImGui::GetDragDropPayload();
     if (!payload || !payload->IsDataType(kNodeDragType)) return;
     if (payload->DataSize != sizeof(NodeDragPayload) ||
-        !validNodeDrag(st, *static_cast<const NodeDragPayload*>(payload->Data)) || st.nodePanelCollapsed || st.showInspector ||
+        !validNodeDrag(st, *static_cast<const NodeDragPayload*>(payload->Data)) || st.nodePanelCollapsed || (st.showInspector && !st.inspectorDocked) ||
         ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         if (ImGui::GetActiveID() == payload->SourceId) ImGui::ClearActiveID();
         ImGui::ClearDragDrop();
@@ -3784,7 +3801,7 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     }
     if (treeNodeHovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
         ImGui::GetIO().MousePos.x >= nameStart && ImGui::GetIO().MousePos.x <= nameStart + ImGui::CalcTextSize(name.c_str()).x) {
-        selectByPath(st, path); st.showInspector = true;
+        selectByPath(st, path); st.inspectorOpenRequested = true;
     }
     if (renameCancelled) cancelNodeRename(st);
     else if (renameSubmitted || renameDeactivated) commitNodeRename(st);
@@ -3904,7 +3921,10 @@ bool performHistoryAction(AppState& st, bool redo) {
                 document.objectToken(candidate.first) == candidate.second) { selected = candidate.first; break; }
         }
         if (selected < 0 && !selection.second.empty()) selected = rootId(document.doc.arr);
-        if (selected != view.selectedNodeId) { view.showInspector = false; view.sfxPlaying = false; }
+        if (selected != view.selectedNodeId) {
+            if (!view.inspectorDocked) view.showInspector = false;
+            view.sfxPlaying = false;
+        }
         view.selectedNodeId = view.nodeSelectionAfterRemoval = selected;
         view.selHit = -1; view.selPath.clear(); view.treeHoverPath.clear(); view.hoverCands.clear(); view.hoverIdx = 0;
         for (int id : document.removedObjects) {
@@ -5017,16 +5037,182 @@ void setLogVisible(AppState& st, bool visible) {
     saveGuiState(st);
 }
 
-void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
+void setInspectorVisible(AppState& st, bool visible) {
+    if (visible == st.showInspector) return;
+    if (!visible) st.inspectorUi.commitAll(*st.editDocument);
+    else st.restoreInspectorScroll = true;
+    st.showInspector = visible;
+    if (!visible) st.restoreTreeScroll = true;
+    saveGuiState(st);
+}
+
+void setInspectorDocked(AppState& st, bool docked) {
+    if (st.inspectorDocked == docked) return;
+    st.inspectorDocked = docked;
+    setInspectorVisible(st, docked);
+}
+
+void drawNodeTreeContents(AppState& st, TreeHover& treeHover) {
+    if (st.restoreTreeScroll) {
+        ImGui::SetNextWindowScroll(ImVec2(st.treeScrollX, st.treeScrollY));
+        st.restoreTreeScroll = false;
+    }
+    ImGui::BeginChild("##tree", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+    st.treeFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+    st.treeKeyOwner = ImGui::GetCurrentWindow()->ID;
+    if (st.treeFocused) {
+        st.focusPanel = 3;
+        ImGui::SetKeyOwner(ImGuiKey_UpArrow, st.treeKeyOwner, ImGuiInputFlags_LockThisFrame);
+        ImGui::SetKeyOwner(ImGuiKey_DownArrow, st.treeKeyOwner, ImGuiInputFlags_LockThisFrame);
+    }
+    if (st.treeStateDocument.lock() != st.editDocument) {
+        st.treeStateDocument = st.editDocument; st.treeNodeOpen.clear();
+    }
+    st.nodeDragHoverSeen = false;
+    st.treeScrollX = ImGui::GetScrollX(); st.treeScrollY = ImGui::GetScrollY();
+    st.treeScrollMaxX = ImGui::GetScrollMaxX();
+    if (st.skeleton.is_object()) {
+        std::vector<int> rootPath{0}, toggleRequest;
+        drawNode(st, st.skeleton, rootPath, true, toggleRequest, treeHover);
+        // 隐藏面板时不消费待处理的祖先展开请求，展开后再处理最新选择。
+        st.expandTreePending = false;
+        st.expandTreePath.clear();
+        if (!toggleRequest.empty()) {
+            toggleNodeVisibility(st, toggleRequest);
+            st.previewInvalidated = true;
+        }
+    } else ImGui::TextColored(ImColor(palette::kTextFaint), "（渲染后显示）");
+    nodeContextMenu(st);
+    if (!st.nodeDragHoverSeen) st.nodeDragHoverToken = 0;
+    const auto* drag = ImGui::GetDragDropPayload();
+    if (drag && drag->IsDataType(kNodeDragType) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+        const auto& bounds = ImGui::GetCurrentWindow()->InnerRect;
+        const float margin = 24 * g_uiScale, mouseY = ImGui::GetIO().MousePos.y;
+        float direction = mouseY < bounds.Min.y + margin ? -1.0f : mouseY > bounds.Max.y - margin ? 1.0f : 0.0f;
+        if (direction) ImGui::SetScrollY(ImGui::GetScrollY() + direction * 300 * g_uiScale * ImGui::GetIO().DeltaTime);
+    }
+    st.treeScrollY = ImGui::GetScrollY();
+    ImGui::EndChild();
+    recordUiControl(st, "node-tree");
+}
+
+void drawInspectorContents(AppState& st) {
+    syncInspectorPreview(st);
+    if (st.restoreInspectorScroll) {
+        ImGui::SetNextWindowScroll(ImVec2(0, st.inspectorScrollY));
+        st.restoreInspectorScroll = false;
+    }
+    ImGui::BeginChild("##inspector", ImVec2(0, 0));
+    if (st.inspectorScrollRequest >= 0) {
+        ImGui::SetScrollY(st.inspectorScrollRequest); st.inspectorScrollRequest = -1;
+    }
+    // SFX 预览面板状态注入：仅在选中带 cc.SFX 的节点时提供播放/时间控件
+    inspector::SfxPanelState sfxState;
+    sfxState.clientRoot = st.sfxRoot.empty() ? resolveSfxRoot(st) : normalizeSfxRoot(st.sfxRoot);
+    sfxState.workspace = st.workspaceId;
+    if(g_session->sfxBackgroundStarted) sfxState.service = sessionSfxEngine(sfxState.clientRoot);
+    sfxState.pickerOpened = [&st] {
+        st.sfxPlaying = false; st.sfxPreparePending = false;
+        if(st.sfxService) st.sfxService->cancel(st.workspaceId,++st.sfxGeneration);
+    };
+    sfxState.pickerApplied = [&st] {
+        invalidateSfxPreview(st);st.sfxPlaying=st.sfxRequested=st.sfxWasRequested=false;
+        st.sfxNodeTimes[st.sfxSelectedId]=0;st.sfxIdentityKey.clear();st.sfxReferenceBounds.clear();
+        st.previewInvalidated=true;
+    };
+    sfxState.selectedIsSfx = st.sfxSelectedId >= 0;
+    sfxState.nodeId = st.sfxSelectedId;
+    sfxState.rootReady = !st.sfxRoot.empty();
+    sfxState.duration = std::max(0.1f, st.sfxDuration);
+    sfxState.warnings = &st.sfxWarnings;
+    sfxState.requested = &st.sfxRequested;
+    sfxState.retry = &st.sfxRetry;
+    sfxState.status = !st.sfxService ? "未启动" :
+        (st.sfxService->state() == pr::SfxPreviewState::starting ? "引擎准备中" :
+         st.sfxService->state() == pr::SfxPreviewState::preparing ? "素材准备中" :
+         st.sfxService->state() == pr::SfxPreviewState::rendering ? "渲染中" :
+         st.sfxService->state() == pr::SfxPreviewState::failed ? "特效后端不可用" : st.sfxPrepared ? "素材就绪" : "引擎就绪");
+    if (sfxState.selectedIsSfx) {
+        sfxState.playing = &st.sfxPlaying;
+        sfxState.time = &st.sfxNodeTimes[st.sfxSelectedId];
+        sfxState.invalidated = &st.previewInvalidated;
+    }
+    st.inspectorUi.setSfxState(sfxState);
+    st.inspectorUi.assetApplied = [&st] {
+        pr::AssetIndex::invalidateAll();
+        if (g_session) {
+            for (auto& workspace : g_session->workspaces) {
+                workspace->previewInvalidated = true;
+                workspace->visualProbeIndex.reset();
+                workspace->visualProbeAtlas.reset();
+                if (workspace.get() != &st) workspace->inspectorUi.invalidateAssets();
+            }
+        } else {
+            st.previewInvalidated = true;
+            st.visualProbeIndex.reset();
+            st.visualProbeAtlas.reset();
+        }
+    };
+    ImGui::BeginDisabled(bool(st.moveDrag));
+    st.inspectorUi.draw(*st.editDocument, st.selectedNodeId, documentContextPath(st), g_uiScale, g_session->componentClipboard);
+    ImGui::EndDisabled();
+    st.inspectorScrollY = ImGui::GetScrollY();
+    ImGui::EndChild();
+    recordUiControl(st, "inspector-content");
+}
+
+void drawInspectorHeader(AppState& st) {
+    const auto& style = ImGui::GetStyle();
+    const float gap = style.ItemSpacing.x;
+    const bool hasEdits = st.editDocument->dirty() || st.inspectorUi.hasDrafts();
+    const float actionsWidth = ImGui::CalcTextSize("中").x + ImGui::CalcTextSize("英").x +
+        style.FramePadding.x * 4 + gap + (hasEdits ? ImGui::CalcTextSize("保存").x + style.FramePadding.x * 2 + gap : 0);
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float startX = ImGui::GetCursorPosX();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ImColor(palette::kTextDim), "节点属性");
+    recordUiControl(st, "inspector-title");
+    if (available >= ImGui::CalcTextSize("节点属性").x + gap + actionsWidth)
+        ImGui::SameLine(startX + available - actionsWidth);
+    if (hasEdits) {
+        if (ImGui::Button("保存")) st.saveRequested = true;
+        recordUiControl(st, "save");
+        ImGui::SameLine();
+    }
+    auto languageButton = [&](const char* caption, const char* key, inspector::InspectorLanguage language) {
+        const bool selected = g_session->inspectorLanguage == language;
+        if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.36f, 0.69f, 1));
+        ImGui::PushID(key);
+        const bool clicked = ImGui::Button(caption);
+        ImGui::PopID();
+        recordUiControl(st, key);
+        if (selected) ImGui::PopStyleColor();
+        if (clicked && !selected) {
+            g_session->inspectorLanguage = language;
+            saveGuiState(st);
+        }
+    };
+    languageButton("中", "inspector-language-zh", inspector::InspectorLanguage::Chinese);
+    ImGui::SameLine();
+    languageButton("英", "inspector-language-en", inspector::InspectorLanguage::English);
+    st.inspectorUi.setLanguage(g_session->inspectorLanguage);
+    ImGui::Separator();
+}
+
+void drawLegacyInspectorPanel(AppState& st, float height) {
     // 收起态不再单独画窄条：展开按钮移进预览工具条行（钉在窗口最右），左列由此可以一直铺到窗口右缘。
     if (st.nodePanelCollapsed) {
         st.inspectorUi.flush(*st.editDocument);
         return;
     }
 
-    splitterBar("##splitR", &st.rightW, 200.0f * g_uiScale, 900.0f * g_uiScale, height, -1.0f);
+    float width = st.nodeLayoutW;
+    splitterBar("##splitR", &width, std::min(width, 200.0f * g_uiScale),
+                std::min(900.0f * g_uiScale, st.rightPanelBudget), height, -1.0f);
+    if (width != st.nodeLayoutW) st.rightW = width;
+    if (ImGui::IsItemDeactivated()) saveGuiState(st);
     recordUiControl(st, "node-panel-splitter");
-    ImGui::BeginChild("##nodepanel", ImVec2(0, height), ImGuiChildFlags_None,
+    ImGui::BeginChild("##nodepanel", ImVec2(st.nodeLayoutW, height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) st.focusPanel = 3;
     bool returnToTree = st.showInspector &&
@@ -5108,119 +5294,102 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         }
     }
     ImGui::Separator();
-    syncInspectorPreview(st);
-    if (st.showInspector) {
-        if (st.restoreInspectorScroll) {
-            ImGui::SetNextWindowScroll(ImVec2(0, st.inspectorScrollY));
-            st.restoreInspectorScroll = false;
-        }
-        ImGui::BeginChild("##inspector", ImVec2(0, 0));
-        if (st.inspectorScrollRequest >= 0) {
-            ImGui::SetScrollY(st.inspectorScrollRequest); st.inspectorScrollRequest = -1;
-        }
-        // SFX 预览面板状态注入：仅在选中带 cc.SFX 的节点时提供播放/时间控件
-        inspector::SfxPanelState sfxState;
-        sfxState.clientRoot = st.sfxRoot.empty() ? resolveSfxRoot(st) : normalizeSfxRoot(st.sfxRoot);
-        sfxState.workspace = st.workspaceId;
-        if(g_session->sfxBackgroundStarted) sfxState.service = sessionSfxEngine(sfxState.clientRoot);
-        sfxState.pickerOpened = [&st] {
-            st.sfxPlaying = false; st.sfxPreparePending = false;
-            if(st.sfxService) st.sfxService->cancel(st.workspaceId,++st.sfxGeneration);
-        };
-        sfxState.pickerApplied = [&st] {
-            invalidateSfxPreview(st);st.sfxPlaying=st.sfxRequested=st.sfxWasRequested=false;
-            st.sfxNodeTimes[st.sfxSelectedId]=0;st.sfxIdentityKey.clear();st.sfxReferenceBounds.clear();
-            st.previewInvalidated=true;
-        };
-        sfxState.selectedIsSfx = st.sfxSelectedId >= 0;
-        sfxState.nodeId = st.sfxSelectedId;
-        sfxState.rootReady = !st.sfxRoot.empty();
-        sfxState.duration = std::max(0.1f, st.sfxDuration);
-        sfxState.warnings = &st.sfxWarnings;
-        sfxState.requested = &st.sfxRequested;
-        sfxState.retry = &st.sfxRetry;
-        sfxState.status = !st.sfxService ? "未启动" :
-            (st.sfxService->state() == pr::SfxPreviewState::starting ? "引擎准备中" :
-             st.sfxService->state() == pr::SfxPreviewState::preparing ? "素材准备中" :
-             st.sfxService->state() == pr::SfxPreviewState::rendering ? "渲染中" :
-             st.sfxService->state() == pr::SfxPreviewState::failed ? "特效后端不可用" : st.sfxPrepared ? "素材就绪" : "引擎就绪");
-        if (sfxState.selectedIsSfx) {
-            sfxState.playing = &st.sfxPlaying;
-            sfxState.time = &st.sfxNodeTimes[st.sfxSelectedId];
-            sfxState.invalidated = &st.previewInvalidated;
-        }
-        st.inspectorUi.setSfxState(sfxState);
-        st.inspectorUi.assetApplied = [&st] {
-            pr::AssetIndex::invalidateAll();
-            if (g_session) {
-                for (auto& workspace : g_session->workspaces) {
-                    workspace->previewInvalidated = true;
-                    workspace->visualProbeIndex.reset();
-                    workspace->visualProbeAtlas.reset();
-                    if (workspace.get() != &st) workspace->inspectorUi.invalidateAssets();
-                }
-            } else {
-                st.previewInvalidated = true;
-                st.visualProbeIndex.reset();
-                st.visualProbeAtlas.reset();
-            }
-        };
-        ImGui::BeginDisabled(bool(st.moveDrag));
-        st.inspectorUi.draw(*st.editDocument, st.selectedNodeId, documentContextPath(st), g_uiScale, g_session->componentClipboard);
-        ImGui::EndDisabled();
-        st.inspectorScrollY = ImGui::GetScrollY();
-        ImGui::EndChild();
-    } else {
-        if (st.restoreTreeScroll) {
-            ImGui::SetNextWindowScroll(ImVec2(st.treeScrollX, st.treeScrollY));
-            st.restoreTreeScroll = false;
-        }
-        ImGui::BeginChild("##tree", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
-        st.treeFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
-        st.treeKeyOwner = ImGui::GetCurrentWindow()->ID;
-        if (st.treeFocused) {
-            st.focusPanel = 3;
-            ImGui::SetKeyOwner(ImGuiKey_UpArrow, st.treeKeyOwner, ImGuiInputFlags_LockThisFrame);
-            ImGui::SetKeyOwner(ImGuiKey_DownArrow, st.treeKeyOwner, ImGuiInputFlags_LockThisFrame);
-        }
-        if (st.treeStateDocument.lock() != st.editDocument) {
-            st.treeStateDocument = st.editDocument; st.treeNodeOpen.clear();
-        }
-        st.nodeDragHoverSeen = false;
-        st.treeScrollX = ImGui::GetScrollX(); st.treeScrollY = ImGui::GetScrollY();
-        st.treeScrollMaxX = ImGui::GetScrollMaxX();
-        if (st.skeleton.is_object()) {
-            std::vector<int> rootPath{0}, toggleRequest;
-            drawNode(st, st.skeleton, rootPath, true, toggleRequest, treeHover);
-            // 隐藏面板时不消费待处理的祖先展开请求，展开后再处理最新选择。
-            st.expandTreePending = false;
-            st.expandTreePath.clear();
-            if (!toggleRequest.empty()) {
-                toggleNodeVisibility(st, toggleRequest);
-                st.previewInvalidated = true;
-            }
-        } else ImGui::TextColored(ImColor(palette::kTextFaint), "（渲染后显示）");
-        nodeContextMenu(st);
-        if (!st.nodeDragHoverSeen) st.nodeDragHoverToken = 0;
-        const auto* drag = ImGui::GetDragDropPayload();
-        if (drag && drag->IsDataType(kNodeDragType) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
-            const auto& bounds = ImGui::GetCurrentWindow()->InnerRect;
-            const float margin = 24 * g_uiScale, mouseY = ImGui::GetIO().MousePos.y;
-            float direction = mouseY < bounds.Min.y + margin ? -1.0f : mouseY > bounds.Max.y - margin ? 1.0f : 0.0f;
-            if (direction) ImGui::SetScrollY(ImGui::GetScrollY() + direction * 300 * g_uiScale * ImGui::GetIO().DeltaTime);
-        }
-        st.treeScrollY = ImGui::GetScrollY();
-        ImGui::EndChild();
-    }
+    drawInspectorContents(st);
     st.inspectorUi.flush(*st.editDocument);
-    // 当前帧先完成输入提交和绘制，下帧再切换布局，避免点击穿透。
-    if (returnToTree) {
-        st.inspectorUi.commitAll(*st.editDocument);
-        st.showInspector = false; st.restoreTreeScroll = true;
-    }
+    if (returnToTree) setInspectorVisible(st, false);
     if (collapse) setNodePanelVisible(st, false);
     ImGui::EndChild();
     recordUiControl(st, "node-panel");
+}
+
+void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
+    if (!st.inspectorDocked && st.showInspector) {
+        drawLegacyInspectorPanel(st, height);
+        return;
+    }
+    if (st.nodePanelCollapsed) {
+        st.inspectorUi.flush(*st.editDocument);
+        return;
+    }
+    // 固定本帧布局，标题按钮和双击在完成绘制后再切换，避免点击穿透。
+    const bool inspectorVisible = st.inspectorDocked;
+    const auto& style = ImGui::GetStyle();
+    const float treeMax = std::max(st.nodeLayoutW, st.rightPanelBudget - st.inspectorLayoutW);
+    float treeWidth = st.nodeLayoutW;
+    splitterBar("##splitR", &treeWidth, std::min(treeWidth, 200.0f * g_uiScale),
+                std::min(900.0f * g_uiScale, treeMax), height, -1.0f);
+    if (treeWidth != st.nodeLayoutW) st.rightW = treeWidth;
+    if (ImGui::IsItemDeactivated()) saveGuiState(st);
+    recordUiControl(st, "node-panel-splitter");
+    ImGui::BeginChild("##nodepanel", ImVec2(st.nodeLayoutW, height), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) st.focusPanel = 3;
+    const ImVec2 origin = ImGui::GetCursorPos();
+    const float headerWidth = ImGui::GetContentRegionAvail().x;
+    const float frame = ImGui::GetFrameHeight(), gap = style.ItemSpacing.x;
+    const float propertyWidth = frame;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ImColor(palette::kTextDim), "节点树");
+    recordUiControl(st, "panel-title");
+    if (headerWidth < ImGui::CalcTextSize("节点树").x + propertyWidth + frame + 2 * gap)
+        ImGui::SetCursorPos(ImVec2(origin.x, origin.y + frame + style.ItemSpacing.y));
+    else ImGui::SameLine(origin.x + headerWidth - propertyWidth - frame - gap);
+    if (inspectorVisible) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ui::kPrimaryButton[0]);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::kPrimaryButton[1]);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ui::kPrimaryButton[2]);
+    }
+    const bool toggleInspector = ImGui::Button("##inspector-toggle", ImVec2(frame, frame));
+    if (inspectorVisible) ImGui::PopStyleColor(3);
+    recordUiControl(st, "inspector-toggle");
+    // 分栏图标：右侧实心区域代表属性栏，直接绘制以适配各档 DPI。
+    const ImVec2 buttonMin = ImGui::GetItemRectMin();
+    const ImVec2 iconMin(buttonMin.x + frame * 0.21f, buttonMin.y + frame * 0.25f);
+    const ImVec2 iconMax(buttonMin.x + frame * 0.79f, buttonMin.y + frame * 0.75f);
+    const float divider = iconMin.x + (iconMax.x - iconMin.x) * 0.58f;
+    auto* iconDrawList = ImGui::GetWindowDrawList();
+    const ImU32 iconColor = ImGui::GetColorU32(ImGuiCol_Text);
+    iconDrawList->AddRect(iconMin, iconMax, iconColor, g_uiScale, 0, g_uiScale);
+    iconDrawList->AddRectFilled(ImVec2(divider, iconMin.y), iconMax, iconColor);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip(inspectorVisible ? "关闭并排属性栏" : "并排显示节点属性");
+    ImGui::SameLine();
+    const bool collapse = ImGui::ArrowButton("##toggle-nodepanel", ImGuiDir_Right);
+    recordUiControl(st, "node-panel-toggle");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("收起节点面板");
+    if (!inspectorVisible && (st.editDocument->dirty() || st.inspectorUi.hasDrafts())) {
+        if (ImGui::Button("保存")) st.saveRequested = true;
+        recordUiControl(st, "save");
+    }
+    ImGui::Separator();
+    drawNodeTreeContents(st, treeHover);
+    ImGui::EndChild();
+    recordUiControl(st, "node-panel");
+
+    if (inspectorVisible) {
+        // 属性栏独立占宽，拖动仅改变其偏好宽度，节点树保持原宽度。
+        const float maxWidth = std::max(st.inspectorLayoutW,
+            st.rightPanelBudget - st.nodeLayoutW);
+        float width = st.inspectorLayoutW;
+        splitterBar("##splitInspector", &width, std::min(width, 240.0f * g_uiScale),
+                    maxWidth, height, -1.0f);
+        if (width != st.inspectorLayoutW) st.inspectorWidthBase = std::max(240.0f, width / g_uiScale);
+        if (ImGui::IsItemDeactivated()) saveGuiState(st);
+        recordUiControl(st, "inspector-splitter");
+        ImGui::BeginChild("##inspector-panel", ImVec2(st.inspectorLayoutW, height), ImGuiChildFlags_None,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) st.focusPanel = 3;
+        drawInspectorHeader(st);
+        drawInspectorContents(st);
+        ImGui::EndChild();
+        recordUiControl(st, "inspector-panel");
+    }
+    st.inspectorUi.flush(*st.editDocument);
+    if (toggleInspector) setInspectorDocked(st, !inspectorVisible);
+    if (st.inspectorOpenRequested) {
+        st.inspectorOpenRequested = false;
+        setInspectorVisible(st, true);
+    }
+    if (collapse) setNodePanelVisible(st, false);
 }
 
 struct DirectoryResultNode {
@@ -5589,7 +5758,10 @@ void drawListPanel(AppState& st, float height) {
     // 不跟随鼠标、也不跟随悬停行——不会被列表滚动/列宽变化牵动，也不会在列表里跳来跳去。
     std::string rowTip;
     bool showRowTip = false;
-    ImGui::BeginChild("##list", ImVec2(st.leftW, height), ImGuiChildFlags_None,
+    const float listAvailable = ImGui::GetContentRegionAvail().x;
+    const float listWidth = std::min(st.leftW, std::max(1.0f, listAvailable -
+        std::min(260.0f * g_uiScale, listAvailable * 0.5f) - 6.0f - ImGui::GetStyle().ItemSpacing.x * 2));
+    ImGui::BeginChild("##list", ImVec2(listWidth, height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     const bool listFocused = ImGui::IsWindowFocused();
     if (listFocused) { st.resultListFocused = true; st.focusPanel = 1; }
@@ -5879,7 +6051,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::PushID(static_cast<int>(st.workspaceId));
 
     // 菜单栏下左右分屏：左列 =「搜索/索引 + 目录列表 + 预览图 + 日志」一个整体块，
-    // 右列展开时为节点树/属性面板；收起的一侧不再留窄条（展开按钮移进预览工具条行），
+    // 右列展开时为节点树和可选的并排属性栏；收起的一侧不再留窄条（展开按钮移进预览工具条行），
     // 左列于是在该侧一直铺到窗口边缘。
     const ImVec2 full = ImGui::GetContentRegionAvail();
     const float colH = full.y;
@@ -5890,10 +6062,23 @@ void drawUi(AppState& st, bool& wantQuit) {
     // 窗口局部坐标下左列的水平范围：左收起时从窗口最左起（SetCursorPosX(0)），
     // 右收起时一直铺到窗口右边；否则按旧口径给右侧面板留位。
     const float colLeft = leftCollapsed ? 0.0f : padX;
+    const float splitSpace = 6.0f + style.ItemSpacing.x * 2.0f;
+    const float leftMinimum = (leftCollapsed ? 0.0f : st.leftW + splitSpace + 2 * padX) + 260.0f * g_uiScale;
+    const float rightBudget = std::max(2.0f, full.x - std::min(leftMinimum, full.x * 0.55f) -
+        splitSpace * (st.inspectorDocked ? 2 : 1));
+    st.rightPanelBudget = rightBudget;
+    st.nodeLayoutW = rightCollapsed ? 0.0f : std::min(st.rightW, rightBudget);
+    st.inspectorLayoutW = 0.0f;
+    if (!rightCollapsed && st.inspectorDocked) {
+        const float inspectorMin = std::min(240.0f * g_uiScale, rightBudget * 0.55f);
+        st.nodeLayoutW = std::min(st.rightW, rightBudget - inspectorMin);
+        st.inspectorLayoutW = std::min(st.inspectorWidthBase * g_uiScale, rightBudget - st.nodeLayoutW);
+    }
     const float colRight = rightCollapsed
         ? full.x + padX * 2.0f
-        : padX + full.x - st.rightW - (6.0f + style.ItemSpacing.x * 2.0f);
-    const float leftColW = std::max(260.0f * g_uiScale, colRight - colLeft);
+        : padX + full.x - st.nodeLayoutW - splitSpace -
+            (st.inspectorDocked ? st.inspectorLayoutW + splitSpace : 0.0f);
+    const float leftColW = std::max(1.0f, colRight - colLeft);
     // 任一侧收起时，容器左右内边距清零，工具条与预览区才能真正贴到窗口边缘（纵向内边距保持不变）。
     const bool flushX = leftCollapsed || rightCollapsed;
     if (leftCollapsed) ImGui::SetCursorPosX(colLeft);
@@ -5940,7 +6125,7 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     drawListPanel(st, availH);
 
-    // 中：画布 + 工具条（宽度 0 = 吃满左列剩余宽度；st.rightW 已在左列宽度里扣除）
+    // 中：画布 + 工具条（宽度 0 = 吃满左列剩余宽度；节点树及属性栏已在左列宽度里扣除）
     // 同左列：本列是固定高度的容器，内容（工具条 + 吃满的画布）不需要滚动。不给这两个标志时，
     // 工具条那几行比列宽时内容会溢出，Shift+滚轮就变成横向滚动本列——预览图会跟着跳一下。
     // 有任一侧收起时：本列横向内边距清零，工具条行与预览区才能贴到窗口边缘。
@@ -6749,7 +6934,7 @@ void drawUi(AppState& st, bool& wantQuit) {
 
     // 向画布自身的绘制列表追加，既立即响应树悬停，也保持弹窗的正常遮挡顺序。
     const ImVec4& bounds = treeHover.bounds;
-    if (previewDrawList && !treeHover.path.empty() && !st.nodePanelCollapsed && !st.showInspector &&
+    if (previewDrawList && !treeHover.path.empty() && !st.nodePanelCollapsed && (!st.showInspector || st.inspectorDocked) &&
         std::isfinite(bounds.x) && std::isfinite(bounds.y) &&
         std::isfinite(bounds.z) && std::isfinite(bounds.w) && bounds.z > bounds.x && bounds.w > bounds.y) {
         const bool selected = treeHover.path == st.selPath;
@@ -6849,11 +7034,22 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         st.pendingClose = st.actionApproved = false;
     } else if (op == "close") g_closeRequested = true;
     else if (op == "panel") st.rightW = action.value("width", st.rightW);
+    else if (op == "inspector-panel") st.inspectorWidthBase = action.value("width", st.inspectorWidthBase * g_uiScale) / g_uiScale;
     else if (op == "list-panel") st.leftW = action.value("width", st.leftW);
     else if (op == "list-scroll") {
         st.resultsScrollY = action.value("results", st.resultsScrollY);
         st.dynamicScrollY = action.value("dynamic", st.dynamicScrollY);
         st.restoreResultsScroll = st.restoreDynamicScroll = true;
+    }
+    else if (op == "viewport-size") {
+        RECT windowRect{}, clientRect{};
+        GetWindowRect(g_hwnd, &windowRect); GetClientRect(g_hwnd, &clientRect);
+        const int width = std::max(320, action.value("width", 1280));
+        const int height = std::max(240, action.value("height", 720));
+        SetWindowPos(g_hwnd, nullptr, 0, 0,
+            width + windowRect.right - windowRect.left - clientRect.right,
+            height + windowRect.bottom - windowRect.top - clientRect.bottom,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     else if (op == "window-size") ImGui::SetWindowSize(action.value("name", "").c_str(),
         ImVec2(action.value("width", 0.0f), action.value("height", 0.0f)));
@@ -6956,7 +7152,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
     const auto hash = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.lastImage.pixels.data()), st.lastImage.pixels.size()));
     ordered_json report = {{"document", st.editDocument->doc.arr}, {"dirty", st.editDocument->dirty()},
         {"canUndo", st.editDocument->canUndo()}, {"canRedo", st.editDocument->canRedo()}, {"drafts", st.inspectorUi.hasDrafts()},
-        {"inspector", st.showInspector}, {"selected", st.selectedNodeId}, {"current", st.currentAbs},
+        {"inspector", st.showInspector}, {"inspectorDocked", st.inspectorDocked}, {"selected", st.selectedNodeId}, {"current", st.currentAbs},
         {"error", st.inspectorUi.error}, {"events", st.testEvents}, {"controls", controls}, {"running", running},
         {"ccreator", {{"busy", ccreatorExportBusy()}, {"starts", ccreatorExportState().starts}, {"result", ccreatorExportState().lastResult}}},
         {"atlas", atlas::testState()},
@@ -6966,6 +7162,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"measurement", buildMeasurementReport(st)},
         {"treeScroll", {st.treeScrollX, st.treeScrollY}}, {"skeleton", st.skeleton},
         {"nodePanelCollapsed", st.nodePanelCollapsed}, {"nodePanelWidth", st.rightW},
+        {"inspectorPanelWidth", st.inspectorLayoutW}, {"inspectorWidth", st.inspectorWidthBase * g_uiScale},
         {"listPanelCollapsed", st.listPanelCollapsed}, {"listPanelWidth", st.leftW},
         {"logVisible", st.logVisible}, {"logPanelHeight", st.logLayoutH},
         {"listView", st.directoryView ? "directory" : "flat"},

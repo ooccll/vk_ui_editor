@@ -153,8 +153,10 @@ def main():
         node_id = len(long_tree)
         long_tree[1]["_children"].append(ui.ref(node_id))
         long_tree.append(ui.node("Extra " + str(i), parent=1))
+    # Shot mode disables VSync; pace frames so time-based scrolling advances whole pixels.
     scrolling = run("drag_auto_scroll", [hover(7, "node:8"), {"frame": 8, "op": "click", "target": "node:8"}] + [
-        hover(frame, "node-panel", 0.98) for frame in range(9, 34)] + [
+        action for frame in range(9, 34) for action in (
+            {"frame": frame, "op": "wait", "ms": 16}, hover(frame, "node-panel", 0.98))] + [
         {"frame": 35, "op": "release", "target": "preview-view"}], data=long_tree)
     assert scrolling["nodeTree"]["scroll"][1] > 0 and scrolling["document"] == long_tree
 

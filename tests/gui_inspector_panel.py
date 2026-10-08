@@ -1,0 +1,178 @@
+"""Side-by-side inspector: real ImGui input, resize, drafts and session restoration."""
+import argparse
+import copy
+import json
+from pathlib import Path
+import subprocess
+
+from PIL import Image
+from gui_inspector_edit import fixture, node, ref, text_edit
+from gui_workspace_tabs import click, key, right_click
+from gui_node_move import drag as drag_node, fixture as move_fixture
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "tests/out/gui_inspector_panel"
+PREFABS = OUT / "project/assets/Prefab"
+SOURCE = PREFABS / "Working.prefab"
+OTHER = PREFABS / "Other.prefab"
+TOGGLE = "inspector-toggle"
+
+
+def drag_width(frame, delta):
+    return [{"frame": frame - 1, "op": "hover", "target": "inspector-splitter"},
+            {"frame": frame, "op": "click", "target": "inspector-splitter"},
+            {"frame": frame + 1, "op": "hover", "target": "inspector-splitter", "x": 0.5 - delta / 6},
+            {"frame": frame + 2, "op": "release", "target": "inspector-splitter"}]
+
+
+def run(exe, name, actions=(), scale=1, frames=32, state=None, restore=False, data=None, blank=False):
+    SOURCE.write_text(json.dumps(fixture() if data is None else data), encoding="utf-8")
+    OTHER.write_text(json.dumps(fixture()), encoding="utf-8")
+    before = {p: p.read_bytes() for p in PREFABS.glob("*.prefab")}
+    script, report = OUT / (name + "_script.json"), OUT / (name + ".json")
+    script.write_text(json.dumps(actions), encoding="utf-8")
+    args = [str(exe), "--no-auto-index", "--ui-scale", str(scale), "--shot", str(OUT / (name + ".png")),
+            "--shot-frames", str(frames), "--edit-script", str(script), "--edit-report", str(report)]
+    if not restore:
+        args += ["--prefab-root", str(PREFABS)]
+        if not blank:
+            args += ["--open", str(SOURCE)]
+    args += ["--state-file", str(state)] if state else ["--no-state"]
+    result = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+    assert result.returncode == 0, (name, result.stdout.decode("utf-8", errors="replace"))
+    report = json.loads(report.read_text(encoding="utf-8"))
+    assert not [e for e in report["events"] if e.get("error")], (name, report["events"])
+    assert all(p.read_bytes() == value for p, value in before.items()), name
+    print("PASS", name, flush=True)
+    return report
+
+
+def layout(report, name):
+    c = report["controls"]
+    assert report["inspector"] and report["inspectorDocked"] and "node:1" in c
+    assert c["preview-canvas"][2] <= c["node-panel"][0]
+    assert c["node-panel"][2] <= c["inspector-splitter"][0] < c["inspector-panel"][0]
+    with Image.open(OUT / (name + ".png")) as shot:
+        assert c["inspector-panel"][2] <= shot.width
+    for field in ("inspectorPanelWidth", "nodePanelWidth"):
+        assert report[field] > 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
+    exe = parser.parse_args().exe
+    PREFABS.mkdir(parents=True, exist_ok=True)
+    baseline = run(exe, "default_hidden")
+    assert not baseline["inspector"] and "inspector-panel" not in baseline["controls"]
+    opened = click(4, TOGGLE)
+    for scale in (1, 1.5, 2):
+        name = f"opened_{scale}"
+        shown = run(exe, name, opened + click(10, "node:1"), scale=scale)
+        layout(shown, name)
+        button = shown["controls"][TOGGLE]
+        assert abs((button[2] - button[0]) - (button[3] - button[1])) <= 1
+        assert shown["selected"] == 1 and "1:/_opacity" in shown["controls"]
+        assert shown["inspectorWidth"] == 360 * scale
+        wider_name = f"drag_wider_{scale}"
+        wider = run(exe, wider_name, opened + drag_width(10, 80 * scale), scale=scale)
+        layout(wider, wider_name)
+        assert abs(wider["inspectorWidth"] - 440 * scale) <= 1
+        assert wider["nodePanelWidth"] == shown["nodePanelWidth"]
+        assert wider["canvasSize"][0] < shown["canvasSize"][0]
+        minimum = run(exe, f"drag_minimum_{scale}", opened + drag_width(10, -2000), scale=scale)
+        assert abs(minimum["inspectorWidth"] - 240 * scale) <= 1
+        hidden = run(exe, f"hide_again_{scale}", opened + click(12, TOGGLE), scale=scale)
+        assert not hidden["inspector"] and "inspector-panel" not in hidden["controls"]
+    for scale in (1, 1.5, 2):
+        name = f"narrow_window_{scale}"
+        narrow = run(exe, name, opened + [{"frame": 12, "op": "viewport-size", "width": 1280, "height": 800}], scale=scale)
+        layout(narrow, name)
+        assert narrow["inspectorWidth"] == 360 * scale
+        for panel, keys in [("node-panel", [TOGGLE, "node-panel-toggle"]),
+                            ("inspector-panel", ["inspector-language-zh", "inspector-language-en"])]:
+            c = narrow["controls"]
+            for control in keys:
+                assert c[panel][0] <= c[control][0] < c[control][2] <= c[panel][2], (name, control)
+    picked = run(exe, "single_click_hidden_node", opened + click(10, "node:6"))
+    assert picked["selected"] == 6 and "6:/_opacity" in picked["controls"]
+    canvas = run(exe, "canvas_selection", opened + click(10, "preview-canvas"))
+    assert canvas["selected"] == 8 and "8:/_opacity" in canvas["controls"]
+    blank_click = click(10, "preview-canvas")
+    for action in blank_click:
+        action.update(x=0.1, y=0.2)
+    empty = run(exe, "clear_selection_keeps_panel", opened + blank_click)
+    assert empty["inspector"] and empty["selected"] == -1
+    blank = run(exe, "no_document", opened, blank=True)
+    assert blank["inspector"] and blank["selected"] == -1
+    double = run(exe, "double_click", click(4, "node:1") + click(6, "node:1"))
+    assert double["inspector"] and not double["inspectorDocked"]
+    assert "back" in double["controls"] and "node:1" not in double["controls"]
+    assert "inspector-panel" not in double["controls"]
+    legacy_back = run(exe, "legacy_back", click(4, "node:1") + click(6, "node:1") + click(12, "back"))
+    assert not legacy_back["inspector"] and "node:1" in legacy_back["controls"]
+    legacy_right = run(exe, "legacy_right_click", click(4, "node:1") + click(6, "node:1") + right_click(12, "panel-title"))
+    assert not legacy_right["inspector"] and "node:1" in legacy_right["controls"]
+    fallback = run(exe, "disabled_dock_restores_double_click", opened + click(10, TOGGLE) + click(16, "node:1") + click(18, "node:1"))
+    assert fallback["inspector"] and not fallback["inspectorDocked"] and "back" in fallback["controls"]
+    dock_double = run(exe, "docked_double_click", opened + click(10, "node:1") + click(12, "node:1"))
+    layout(dock_double, "docked_double_click")
+    right = run(exe, "right_click_keeps_panel", opened + right_click(10, "inspector-title"))
+    assert right["inspector"]
+    collapsed = run(exe, "collapse_restore", opened + click(10, "node-panel-toggle") + click(17, "node-panel-toggle"))
+    layout(collapsed, "collapse_restore")
+    switched = run(exe, "switch_prefab", opened + [{"frame": 10, "op": "open", "path": str(OTHER)}])
+    assert switched["inspector"] and Path(switched["current"]) == OTHER
+    edit = opened + click(9, "node:1") + text_edit(14, "1:/_opacity", "128", enter=False)
+    modified = run(exe, "draft_switch_node", edit + click(22, "node:6"), frames=38)
+    assert modified["selected"] == 6 and modified["document"][1]["_opacity"] == 128
+    invalid = opened + click(9, "node:1") + text_edit(14, "1:/_opacity", "999", enter=False)
+    kept = run(exe, "invalid_draft_hide_restore", invalid + click(22, TOGGLE) + click(28, TOGGLE), frames=38)
+    assert kept["drafts"] and kept["error"] and kept["document"][1]["_opacity"] == 255
+    assert "1:/_opacity" in kept["controls"]
+    undone = run(exe, "undo_in_parallel_panel", edit + click(22, "node:6") + key(27, "ctrl+z"), frames=38)
+    assert undone["inspector"] and undone["document"][1]["_opacity"] == 255
+    redo = run(exe, "redo_in_parallel_panel", edit + click(22, "node:6") + key(27, "ctrl+z") + key(32, "ctrl+y"), frames=42)
+    assert redo["inspector"] and redo["document"][1]["_opacity"] == 128
+    moved = run(exe, "node_drag_with_inspector", opened + drag_node(12, 8, 6, 0.1), data=move_fixture())
+    assert moved["inspector"] and moved["document"][1]["_children"] == [ref(8), ref(6), ref(16)]
+    context = run(exe, "tree_context_with_inspector", opened + right_click(12, "node:8"))
+    assert context["inspector"] and "node-delete" in context["controls"]
+    tree = [{"__type__": "cc.Prefab", "data": ref(1)}, node("Root", children=range(2, 62))]
+    tree += [node(f"Child{i:02d}_long_name_for_horizontal_scroll", parent=1) for i in range(2, 62)]
+    scrolled = run(exe, "independent_tree_scroll", opened + [{"frame": 12, "op": "tree-scroll", "x": 30, "y": 400}], data=tree)
+    restored_scroll = run(exe, "toggle_preserves_tree_scroll", opened + [{"frame": 12, "op": "tree-scroll", "x": 30, "y": 400}] +
+                         click(18, TOGGLE) + click(24, TOGGLE), data=tree)
+    assert scrolled["treeScroll"] == restored_scroll["treeScroll"] and scrolled["treeScroll"][1] > 0
+    state = OUT / "session.json"
+    state.unlink(missing_ok=True)
+    saved = run(exe, "save_resized_state", opened + drag_width(10, 80), state=state)
+    persisted = json.loads(state.read_text(encoding="utf-8"))
+    assert persisted["workspaces"][0]["inspector"] and persisted["workspaces"][0]["inspector_width"] == 440
+    restored = run(exe, "restore_state", state=state, restore=True)
+    assert restored["inspector"] and restored["inspectorWidth"] == saved["inspectorWidth"]
+    tabs = run(exe, "new_tab_defaults_hidden", opened + [{"frame": 10, "op": "new-tab", "path": str(OTHER)}])
+    assert not tabs["inspector"] and tabs["workspaces"][0]["inspector"]
+    per_tab = run(exe, "tab_state_independent", opened + drag_width(10, 80) + [
+        {"frame": 16, "op": "new-tab", "path": str(OTHER)}] + click(22, TOGGLE) + drag_width(27, -120) + [
+        {"frame": 34, "op": "activate-tab", "tab": 1}], frames=44)
+    assert per_tab["inspector"] and per_tab["inspectorWidth"] == 440
+    assert per_tab["workspaces"][1]["inspector_width"] == 320
+    legacy = copy.deepcopy(persisted)
+    legacy["workspaces"][0].pop("inspector_width")
+    legacy["workspaces"][0].pop("inspector_docked")
+    state.write_text(json.dumps(legacy), encoding="utf-8")
+    old = run(exe, "legacy_width_default", state=state, restore=True)
+    assert old["inspector"] and old["inspectorWidth"] == 360 and not old["inspectorDocked"]
+    assert "back" in old["controls"]
+    oversized = copy.deepcopy(persisted)
+    oversized["workspaces"][0]["inspector_width"] = 10000
+    state.write_text(json.dumps(oversized), encoding="utf-8")
+    bounded = run(exe, "bounded_without_losing_preference", state=state, restore=True)
+    layout(bounded, "bounded_without_losing_preference")
+    assert bounded["inspectorPanelWidth"] < 10000 and bounded["inspectorWidth"] == 10000
+    print("All parallel inspector scenarios passed; screenshots and reports:", OUT)
+
+
+if __name__ == "__main__":
+    main()
