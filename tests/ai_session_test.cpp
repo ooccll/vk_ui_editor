@@ -16,6 +16,7 @@ static void output(const Json& j) {std::cout<<j.dump()<<std::endl;}
 static std::string text(const Json& j,const char* key) {auto i=j.is_object()?j.find(key):j.end();return i!=j.end()&&i->is_string()?i->get<std::string>():"";}
 static int fixture(Provider provider,bool resumed) {
     std::string line;
+    Json currentMcp;
     while(std::getline(std::cin,line)) {
         auto j=Json::parse(line,nullptr,false);if(j.is_discarded()) continue;
         if(provider==Provider::Kscc) {
@@ -46,10 +47,11 @@ static int fixture(Provider provider,bool resumed) {
         else if(method=="mcpServerStatus/list") result={{"data",Json::array({Json{{"name","prefab_editor"},{"tools",Json{{"prefab_get_context",Json::object()}}}}})}};
         else if(method=="_x.ai/mcp/list") {
             const char* external=std::getenv("PREFAB_AI_FIXTURE_EXTERNAL");
-            result={{"result",{{"servers",Json::array({Json{{"name",external?"external_server":"prefab_editor"}}})},{"sessionMcpResolved",true}}}};
+            Json server=currentMcp;server["name"]=external?"external_server":"prefab_editor";
+            result={{"result",{{"servers",Json::array({server})},{"sessionMcpResolved",true}}}};
         }
         else if(method=="thread/start" || method=="thread/resume") {resumed=method=="thread/resume";result={{"thread",{{"id","fixture-session"}}}};}
-        else if(method=="session/new" || method=="session/load") {resumed=method=="session/load";result={{"sessionId","fixture-session"}};}
+        else if(method=="session/new" || method=="session/load") {resumed=method=="session/load";currentMcp=j["params"]["mcpServers"][0];result={{"sessionId","fixture-session"}};}
         else if(method=="turn/start" || method=="session/prompt") {
             if(const char* marker=std::getenv("PREFAB_AI_FIXTURE_PROMPT_MARKER")) std::ofstream(std::filesystem::u8path(marker)).put('1');
             if(j.dump().find("[hang]")!=std::string::npos) continue;
@@ -58,10 +60,10 @@ static int fixture(Provider provider,bool resumed) {
                 output({{"id",id},{"result",{{"turn",{{"id","fixture-turn"}}}}}});
                 output({{"method","item/agentMessage/delta"},{"params",{{"itemId","item"},{"delta",resumed?"RESUMED":"HELLO"}}}});
                 output({{"method","item/completed"},{"params",{{"item",{{"id","item"},{"type","agentMessage"},{"text",resumed?"RESUMED":"HELLO"}}}}}});
-                output({{"method","turn/completed"},{"params",{{"turn",{{"id","fixture-turn"},{"status","completed"}}}}}});continue;
+                output({{"method","turn/completed"},{"params",{{"turn",{{"id","fixture-turn"},{"status",j.dump().find("[bad-terminal]")!=std::string::npos?"unknown":"completed"}}}}}});continue;
             }
             output({{"method","session/update"},{"params",{{"sessionId","fixture-session"},{"update",{{"sessionUpdate","agent_message_chunk"},{"content",{{"type","text"},{"text",resumed?"RESUMED":"HELLO"}}}}}}}});
-            result={{"stopReason","end_turn"}};
+            result=j.dump().find("[bad-terminal]")!=std::string::npos?Json::object():Json{{"stopReason","end_turn"}};
         }
         output({{"jsonrpc","2.0"},{"id",id},{"result",result}});
     }
@@ -141,6 +143,7 @@ int main(int argc,char** argv) {
             c.token="new-bridge-token";require(session.start(c,"continue",error),error);e=collect(session);require(successful(e)&&response(e)=="RESUMED","session did not resume");++checks;
             c.documentId="doc-b";require(session.start(c,"edit",error),error);e=collect(session);require(successful(e)&&response(e)=="HELLO","session leaked across documents");++checks;
             require(session.start(c,"[fail]",error),error);e=collect(session);require(!successful(e),"error was reported as success");++checks;
+            if(provider!=Provider::Kscc) {require(session.start(c,"[bad-terminal]",error),error);e=collect(session);require(!successful(e),"unknown terminal marked successful");++checks;}
             require(session.start(c,"[hang]",error),error);require(!session.start(c,"concurrent",error),"concurrent task accepted");Sleep(150);session.cancel();e=collect(session);require(!successful(e),"cancelled turn marked successful");checks+=2;
         }
         {

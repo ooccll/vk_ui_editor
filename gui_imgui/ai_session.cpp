@@ -87,6 +87,7 @@ struct AiSession::Impl {
     SessionConfig config;
     std::string currentSession, currentTurn;
     int serial=0;
+    Clock::time_point lastActivity=Clock::now();
     std::set<std::string> streamedItems;
     bool ksccPartial=false;
     void emit(EventKind kind,const std::string& text={},Json data={}) {
@@ -117,6 +118,7 @@ struct AiSession::Impl {
         for(;;) {
             if(cancelled) cancelTurn(p);
             if(Clock::now()>deadline) throw std::runtime_error("CLI 响应超时，请检查登录、网络或模型后重试。");
+            if(Clock::now()-lastActivity>std::chrono::seconds(120)) throw std::runtime_error("CLI 已超过 120 秒没有返回进度，请检查登录、网络或模型后重试。");
             std::string line;
             auto r=p.readLine(line,100);
             if(r==ReadResult::Closed) {
@@ -126,6 +128,7 @@ struct AiSession::Impl {
             if(r!=ReadResult::Line || line.empty()) continue;
             auto j=Json::parse(line,nullptr,false);
             if(j.is_discarded() || !j.is_object()) continue; // banners are not protocol
+            lastActivity=Clock::now();
             return j;
         }
     }
@@ -185,6 +188,7 @@ struct AiSession::Impl {
     }
     Json rpc(HiddenProcess& p,const std::string& method,const Json& params,int timeoutSeconds=90) {
         const int id=++serial;
+        lastActivity=Clock::now();
         send(p,Json{{"jsonrpc","2.0"},{"id",id},{"method",method},{"params",params}});
         auto deadline=Clock::now()+std::chrono::seconds(timeoutSeconds);
         for(;;) {
@@ -416,6 +420,7 @@ struct AiSession::Impl {
             for(const auto& server:inventory["servers"]) {
                 auto name=str(server,"name");
                 if(name!="prefab_editor") throw std::runtime_error("Grok 会话继承了其他 MCP（"+name+"）。为避免越过当前预制编辑范围，本次未启动编辑。");
+                if(str(server,"command")!=config.bridgeExe || member(server,"args")!=Json(bridgeArgs(config))) throw std::runtime_error("Grok 预制工具连接与当前编辑任务不匹配，本次未启动编辑。");
                 own=true;
             }
             if(flag(inventory,"sessionMcpResolved")) {
@@ -441,7 +446,7 @@ struct AiSession::Impl {
         std::error_code ec;
         if(c.cwd.empty() || !std::filesystem::is_directory(std::filesystem::u8path(c.cwd),ec)) {active=false;error="当前预制列表根目录不存在。";return false;}
         if(!discovery && (prompt.empty() || c.documentId.empty() || !exists(c.bridgeExe) || c.pipeName.empty() || c.token.empty())) {active=false;error="请先打开预制、输入需求并启动编辑器连接。";return false;}
-        config=std::move(c); cancelled=false; currentSession.clear();currentTurn.clear();serial=0;streamedItems.clear();ksccPartial=false;
+        config=std::move(c); cancelled=false; currentSession.clear();currentTurn.clear();serial=0;streamedItems.clear();ksccPartial=false;lastActivity=Clock::now();
         worker=std::thread([this,discovery,prompt] {
             bool ok=true;
             emit(EventKind::Status,discovery?"正在读取可用模型…":"正在连接 "+std::string(providerName(config.provider))+"…");
