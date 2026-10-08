@@ -94,6 +94,19 @@ void cancelAiTask() {
 ordered_json aiFailure(const std::string& message) {
     return {{"content", ordered_json::array({{{"type", "text"}, {"text", message}}})}, {"isError", true}};
 }
+std::string aiToolLabel(std::string tool) {
+    const auto prefix = tool.find("prefab_");
+    if (prefix != std::string::npos) tool = tool.substr(prefix);
+    const auto nested = tool.find("prefab_", 7);
+    if (nested != std::string::npos) tool = tool.substr(nested);
+    static const std::map<std::string, std::string> labels = {
+        {"prefab_get_context", "读取当前预制"}, {"prefab_get_tree", "查看节点树"},
+        {"prefab_get_properties", "读取节点与组件属性"}, {"prefab_get_component_catalog", "查看可用组件"},
+        {"prefab_search_resources", "查找现有资源"}, {"prefab_capture_screenshot", "查看最新预览图"},
+        {"prefab_apply_operations", "修改预制"}};
+    const auto found = labels.find(tool);
+    return found == labels.end() ? tool : found->second;
+}
 void aiRepairViews() {
     if (!g_session || !g_ai.target) return;
     for (const auto& view : g_session->workspaces) if (view->editDocument == g_ai.target) {
@@ -138,8 +151,14 @@ void pollAiTasks() {
                 } else {
                     if (g_ai.target->revision != before) aiRepairViews();
                     const bool ok = result.value("ok", false);
-                    const std::string summary = name + (ok ? "：完成" : "：失败");
-                    aiMessage(*g_ai.active, "操作", summary + (name == "prefab_apply_operations" || !ok ? "\n" + result.dump(2) : ""));
+                    std::string summary = aiToolLabel(name) + (ok ? "：完成" : "：失败");
+                    if (ok && name == "prefab_apply_operations" && arguments.contains("operations"))
+                        summary += "（" + std::to_string(arguments["operations"].size()) + " 项操作，可撤销）";
+                    if (!ok && result.contains("error")) {
+                        const auto& error = result["error"];
+                        summary += "\n" + (error.is_object() ? error.value("message", error.dump()) : error.dump());
+                    }
+                    aiMessage(*g_ai.active, "操作", summary);
                     ordered_json content = ordered_json::array();
                     if (result.contains("data") && result["data"].is_object() && result["data"].contains("content")) {
                         content = result["data"]["content"]; result["data"].erase("content");
@@ -156,7 +175,12 @@ void pollAiTasks() {
         switch (event.kind) {
         case prefab_ai::EventKind::Text: aiMessage(*g_ai.active, "AI", event.text, true); break;
         case prefab_ai::EventKind::Error: aiMessage(*g_ai.active, "错误", event.text); break;
-        case prefab_ai::EventKind::Status: aiMessage(*g_ai.active, "状态", event.text); break;
+        case prefab_ai::EventKind::Status:
+            if (event.payload.is_object() && event.payload.contains("tool"))
+                aiMessage(*g_ai.active, "状态", aiToolLabel(event.payload.value("tool", event.text)) +
+                    (event.payload.value("state", "") == "running" ? "…" : "：已返回"));
+            else aiMessage(*g_ai.active, "状态", event.text);
+            break;
         case prefab_ai::EventKind::Models: {
             auto& pref = g_ai.preferences[g_ai.activeProvider]; pref.models.clear();
             if (event.payload.is_array()) for (const auto& item : event.payload) {

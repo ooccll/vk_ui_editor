@@ -26,6 +26,8 @@ GUI 主线程持有文档。后台 CLI 会话只处理 UTF-8 JSON 流，所有�
 
 CLI 以隐藏的原生子进程运行，使用 Windows Job Object 管理进程树。任务先尝试协议中断，再终止未退出的子进程。每轮配置临时注入 Prefab 工具，不改写用户的全局 CLI 设置。
 
+kscc 仅加载本次编辑器 MCP；Codex 关闭 shell、使用只读文件沙箱，并仅自动批准编辑器工具。Grok 关闭兼容导入其他客户端 MCP，在发送需求前核验实际工具清单；若仍发现其他 MCP，当前版本会拒绝启动编辑并显示原因，不会自动修改用户配置。
+
 ## 编辑工具
 
 | MCP 工具 | 用途 |
@@ -47,6 +49,8 @@ CLI 以隐藏的原生子进程运行，使用 Windows Job Object 管理进程�
 - `tests/ai_editor_commands_test.cpp`：原子性、身份与版本、去重、结构操作及历史。
 - `tests/ai_transport_test.cpp`：中文路径、行分包、stderr、进程树、MCP、鉴权及取消。
 - `tests/ai_session_test.cpp`：CLI 协议夹具与模型会话。
+- `tests/ai_editor_live_test.cpp`：真实模型两轮修改文字、位置及子节点，核对源文件未写入及撤销/重做。
+- `python tests/ai_codex_probe.py --boundaries`：Codex 实际 MCP 清单及文件操作边界。
 - `python tests/gui_ai_panel.py`：分页、编辑锁、跨文档、资源、截图、停止与保存。
 
 真实模型验收使用隔离测试 Prefab，检查两轮工具调用和保存前源文件不变。模型能否使用取决于本机 CLI 的登录状态、模型权限和后端可用性；故障会显示在 AI 操作记录中。
