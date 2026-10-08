@@ -123,6 +123,10 @@ public:
     bool canRedo() const { return historyDepth_ == 0 && !redoHistory_.empty(); }
     bool undo();
     bool redo();
+    // 在隔离副本上校验整批编辑，成功后仅提交内容与对象令牌；保留原文档历史、保存基准和回调。
+    // callback 不得保留临时文档引用。失败或无改动不增加 revision、不清除 redo。
+    std::string applyAtomic(const std::function<std::string(EditDocument&)>& edit);
+    bool historyBusy() const { return historyDepth_ != 0; }
     // 嵌套事务只记录最外层的前后状态，让关联字段和批量操作作为一步撤销。
     class HistoryTransaction {
     public:

@@ -1,0 +1,124 @@
+#include "editor_commands.h"
+#include <cstdio>
+#include <stdexcept>
+
+namespace {
+int checks = 0;
+void check(bool value, const std::string& message) { ++checks; if (!value) throw std::runtime_error(message); }
+void success(const ordered_json& result) { check(result.value("ok", false), result.dump()); }
+void failure(const ordered_json& result, const std::string& code) {
+    check(!result.value("ok", true) && result["error"]["code"] == code, result.dump());
+}
+ordered_json ref(const inspector::EditDocument& d, int id) { return {{"id", id}, {"token", d.objectToken(id)}}; }
+ordered_json set(const ordered_json& object, const std::string& path, ordered_json value) {
+    return {{"op", "set_property"}, {"object", object}, {"path", path}, {"value", std::move(value)}};
+}
+}
+int main() {
+    try {
+        auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
+        prefab_ai::EditorCommands commands; commands.bind(d, {1}, "project");
+        const auto schema = prefab_ai::editorToolSchemas();
+        check(schema.is_array() && schema.size() == 7, "MCP tool schemas");
+        for (const auto& tool : schema) check(tool["inputSchema"]["type"] == "object", "object input schema");
+        auto context = commands.call("prefab_get_context", ordered_json::object()); success(context);
+        check(context["selectedNodes"][0]["id"] == 1 && context["untitled"] == true, "selection and untitled context");
+        auto properties = commands.call("prefab_get_properties", {{"object", ref(*d, 1)}}); success(properties);
+        check(properties["properties"].size() > 4, "property metadata");
+        success(commands.call("prefab_get_tree", ordered_json::object()));
+        success(commands.call("prefab_get_component_catalog", ordered_json::object()));
+        failure(commands.call("unknown", ordered_json::object()), "unknown_tool");
+        int sequence = 0;
+        auto request = [&](ordered_json operations) { return ordered_json{{"documentId", d->identity()},
+            {"expectedRevision", d->revision}, {"requestId", "test-" + std::to_string(++sequence)}, {"operations", std::move(operations)}}; };
+        auto apply = [&](const ordered_json& args) { return commands.call("prefab_apply_operations", args); };
+        const auto original = d->doc.arr;
+        const auto baseline = d->saved;
+        int notifications = 0; d->onEdited = [&](const inspector::EditDocument&) { ++notifications; };
+        success(apply(request({set(ref(*d, 1), "/_name", "Manual baseline")})));
+        const auto manual = d->doc.arr;
+        const auto revision = d->revision;
+        auto batch = request({{{"op", "create_node"}, {"parent", ref(*d, 1)}, {"name", "AI child"}, {"alias", "child"}},
+            set({{"alias", "child"}}, "/_opacity", 128),
+            {{"op", "add_component"}, {"node", {{"alias", "child"}}}, {"type", "cc.Label"}, {"alias", "label"}},
+            set({{"alias", "label"}}, "/_string", "你好 AI")});
+        auto result = apply(batch); success(result);
+        const int child = result["aliases"]["child"]["id"];
+        const auto childToken = d->objectToken(child);
+        check(d->doc.arr[child]["_opacity"] == 128 && d->revision == revision + 1 && notifications == 2, "atomic commit once and notify once");
+        check(d->saved == baseline && d->sourceBytes.empty(), "does not save document");
+        const auto aiState = d->doc.arr;
+        result = apply(batch); success(result);
+        check(result["replayed"] == true && d->revision == revision + 1 && notifications == 2, "duplicate is idempotent");
+        auto changedRequest = batch; changedRequest["operations"][0]["name"] = "different";
+        failure(apply(changedRequest), "duplicate_request");
+        check(d->undo() && d->doc.arr == manual, "whole AI batch is one undo step");
+        check(d->undo() && d->doc.arr == original, "existing undo history preserved");
+        check(d->redo() && d->redo() && d->doc.arr == aiState && d->objectToken(child) == childToken, "redo preserves object tokens");
+        auto invalid = request({set(ref(*d, child), "/_name", "must roll back"), set(ref(*d, child), "/_opacity", 999)});
+        auto beforeRevision = d->revision; const auto beforeToken = d->objectToken(child); const auto beforeNotifications = notifications;
+        failure(apply(invalid), "operation_failed");
+        check(d->doc.arr == aiState && d->revision == beforeRevision && d->objectToken(child) == beforeToken && notifications == beforeNotifications, "failed batch changes nothing");
+        check(d->undo() && d->doc.arr == manual && d->canRedo(), "undo still valid after failed batch");
+        auto failWithRedo = request({set(ref(*d, 1), "/_name", "rollback with redo"), {{"op", "delete_node"}, {"node", ref(*d, 1)}}});
+        failure(apply(failWithRedo), "operation_failed");
+        check(d->doc.arr == manual && d->canRedo() && d->redo() && d->doc.arr == aiState, "failure preserves redo stack");
+        auto stale = request({set(ref(*d, child), "/_name", "stale")}); stale["expectedRevision"] = d->revision - 1;
+        failure(apply(stale), "stale_revision");
+        auto wrongDocument = request({set(ref(*d, child), "/_name", "wrong")}); wrongDocument["documentId"] = "other";
+        failure(apply(wrongDocument), "wrong_document");
+        auto staleRef = ref(*d, child); staleRef["token"] = childToken + 100000;
+        failure(apply(request({set(staleRef, "/_name", "wrong token")})), "stale_object");
+        failure(apply(request({set(ref(*d, child), "/_parent", nullptr)})), "invalid_property");
+        failure(apply(request({set(ref(*d, child), "/inventedField", 1)})), "invalid_property");
+        const auto beforeNoop = d->revision;
+        success(apply(request({set(ref(*d, child), "/_name", d->doc.arr[child]["_name"])})));
+        check(d->revision == beforeNoop, "noop doesn't create history");
+        {
+            inspector::EditDocument::HistoryTransaction busy(*d);
+            failure(apply(request({set(ref(*d, child), "/_name", "busy")})), "editor_busy");
+        }
+        // Selection is contextual: operations outside selected subtree are permitted.
+        commands.bind(d, {child}, "project");
+        success(apply(request({set(ref(*d, 1), "/_name", "outside selection")})));
+        auto structure = request({{{"op", "duplicate_node"}, {"node", ref(*d, child)}, {"alias", "copy"}},
+            {{"op", "move_node"}, {"node", {{"alias", "copy"}}}, {"target", ref(*d, child)}, {"placement", "child"}}});
+        result = apply(structure); success(result);
+        const int copied = result["aliases"]["copy"]["id"];
+        check(parentNodeId(d->doc.arr, copied) == child, "duplicate then move by alias");
+        const auto copyRef = ref(*d, copied);
+        success(apply(request({{{"op", "delete_node"}, {"node", copyRef}}})));
+        failure(commands.call("prefab_get_properties", {{"object", copyRef}}), "stale_object");
+        check(d->undo() && d->objectToken(copied) == copyRef["token"].get<uint64_t>(), "delete undo restores identity");
+        const auto labelRef = result["aliases"].contains("label") ? result["aliases"]["label"] : ref(*d, compIds(d->doc.arr, copied).front());
+        success(apply(request({{{"op", "remove_component"}, {"node", ref(*d, copied)}, {"component", labelRef}}})));
+        check(compIds(d->doc.arr, copied).empty(), "component removal");
+        auto addSprite = request({{{"op", "add_component"}, {"node", ref(*d, copied)}, {"type", "cc.Sprite"}, {"alias", "sprite"}},
+            {{"op", "set_resource"}, {"object", {{"alias", "sprite"}}}, {"path", "/_spriteFrame"}, {"uuid", "test-resource-uuid"}}});
+        result = apply(addSprite); success(result);
+        check(d->doc.arr[result["aliases"]["sprite"]["id"].get<int>()]["_spriteFrame"]["__uuid__"] == "test-resource-uuid", "resource reference");
+        failure(apply(request({set(ref(*d, copied), "/_contentSize/width", "bad number")})), "invalid_arguments");
+        result = apply(request({{{"op", "add_component"}, {"node", ref(*d, copied)}, {"type", "cc.Button"}, {"alias", "button"}}})); success(result);
+        const int button = result["aliases"]["button"]["id"];
+        std::string arrayPath, elementType;
+        for (const auto& property : inspector::properties(d->doc.arr[button])) if (property.array && property.name == "clickEvents") {
+            arrayPath = "/" + inspector::storageKey(d->doc.arr[button], property); elementType = property.type;
+        }
+        check(!arrayPath.empty(), "button event array exists");
+        const auto beforeArray = d->doc.arr;
+        result = apply(request({{{"op", "array_add"}, {"object", ref(*d, button)}, {"path", arrayPath}, {"elementType", elementType}}})); success(result);
+        check(d->value(button, arrayPath).size() == 1, "array append");
+        failure(apply(request({{{"op", "array_remove"}, {"object", ref(*d, button)}, {"path", arrayPath}, {"index", 99}}})), "operation_failed");
+        result = apply(request({{{"op", "array_remove"}, {"object", ref(*d, button)}, {"path", arrayPath}, {"index", 0}}})); success(result);
+        check(d->value(button, arrayPath).empty(), "array remove");
+        check(d->undo() && d->value(button, arrayPath).size() == 1 && d->undo() && d->doc.arr == beforeArray, "array undo restores exact states");
+        commands.searchResources = [](const ordered_json&) { return ordered_json{{"loading", true}, {"items", ordered_json::array()}}; };
+        result = commands.call("prefab_search_resources", {{"query", "button"}}); success(result);
+        check(result["data"]["loading"] == true, "resource callback wrapper");
+        commands.captureScreenshot = [](const ordered_json&) { return ordered_json{{"content", ordered_json::array()}, {"width", 10}, {"height", 20}}; };
+        result = commands.call("prefab_capture_screenshot", ordered_json::object()); success(result);
+        check(result["data"]["width"] == 10, "screenshot callback wrapper");
+        commands.clear(); failure(commands.call("prefab_get_context", ordered_json::object()), "document_closed");
+        std::printf("AI editor commands: %d checks passed\n", checks); return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "FAIL after %d checks: %s\n", checks, e.what()); return 1; }
+}

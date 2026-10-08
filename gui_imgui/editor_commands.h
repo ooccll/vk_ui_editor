@@ -1,0 +1,35 @@
+#pragma once
+#include "prefab_edit.h"
+
+namespace prefab_ai {
+
+// MCP tools/list entries. Tools return ordinary JSON; transport supplies MCP content wrappers.
+ordered_json editorToolSchemas();
+
+// Main-thread only. Bind once when a turn starts; selection is contextual, not an edit boundary.
+// Object references: {"id":123,"token":456}; new objects may use {"alias":"newNode"}
+// inside the same apply_operations call. Each mutation requires documentId, expectedRevision,
+// a unique requestId and an operations array. Successful request IDs are never applied twice.
+class EditorCommands {
+public:
+    // Callbacks receive validated query/type/limit or screenshot arguments on the GUI thread.
+    // Return arbitrary JSON, e.g. {"resources":[...]} or {"content":[MCP image content]}.
+    std::function<ordered_json(const ordered_json&)> searchResources;
+    std::function<ordered_json(const ordered_json&)> captureScreenshot;
+    void bind(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes, std::string cwd);
+    void clear();
+    ordered_json call(const std::string& tool, const ordered_json& args);
+    std::shared_ptr<inspector::EditDocument> document() const { return document_; }
+private:
+    std::shared_ptr<inspector::EditDocument> document_;
+    std::vector<int> selectedNodes_;
+    std::vector<uint64_t> selectedTokens_;
+    std::string cwd_;
+    std::string boundDocumentId_;
+    struct Receipt { ordered_json arguments, result; };
+    std::map<std::string, Receipt> receipts_;
+    ordered_json context() const;
+    ordered_json apply(const ordered_json& args);
+};
+
+} // namespace prefab_ai

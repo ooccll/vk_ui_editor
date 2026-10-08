@@ -1,0 +1,319 @@
+#include "editor_commands.h"
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace prefab_ai {
+namespace {
+struct CommandError : std::runtime_error {
+    std::string code;
+    CommandError(std::string code, std::string message) : std::runtime_error(message), code(std::move(code)) {}
+};
+void require(bool condition, const std::string& code, const std::string& message) {
+    if (!condition) throw CommandError(code, message);
+}
+std::string stringField(const ordered_json& object, const char* key) {
+    require(object.contains(key) && object[key].is_string(), "invalid_arguments", std::string("缺少字符串字段：") + key);
+    return object[key].get<std::string>();
+}
+uint64_t unsignedField(const ordered_json& object, const char* key) {
+    require(object.contains(key) && (object[key].is_number_unsigned() ||
+        (object[key].is_number_integer() && object[key].get<int64_t>() >= 0)), "invalid_arguments", std::string("需要非负整数：") + key);
+    return object[key].get<uint64_t>();
+}
+std::string escaped(std::string value) {
+    std::string result;
+    for (char c : value) result += c == '~' ? "~0" : c == '/' ? "~1" : std::string(1, c);
+    return result;
+}
+ordered_json reference(const inspector::EditDocument& document, int id) {
+    return {{"id", id}, {"token", document.objectToken(id)}};
+}
+int resolve(const inspector::EditDocument& document, const ordered_json& ref,
+            const std::map<std::string, int>* aliases = nullptr) {
+    require(ref.is_object(), "invalid_arguments", "对象引用必须为 {id,token} 或本批次 {alias}");
+    int id = -1;
+    if (ref.contains("alias")) {
+        const auto alias = stringField(ref, "alias");
+        require(aliases && aliases->count(alias), "invalid_reference", "本批次对象别名不存在：" + alias);
+        id = aliases->at(alias);
+    } else {
+        const auto value = unsignedField(ref, "id");
+        require(value <= uint64_t(std::numeric_limits<int>::max()), "invalid_reference", "对象编号超出范围");
+        id = int(value);
+        require(unsignedField(ref, "token") != 0 && document.objectToken(id) == unsignedField(ref, "token"),
+            "stale_object", "对象令牌已失效，请重新读取节点或属性");
+    }
+    require(document.validObject(id), "invalid_reference", "对象不存在或已被删除");
+    return id;
+}
+ordered_json objectSummary(const inspector::EditDocument& document, int id) {
+    auto result = reference(document, id);
+    const auto& object = document.doc.arr[id];
+    result["type"] = inspector::objectType(object);
+    result["name"] = object.value("_name", "");
+    if (isNode(object)) {
+        result["path"] = nodePath(document.doc.arr, id);
+        result["parent"] = parentNodeId(document.doc.arr, id);
+        result["components"] = ordered_json::array();
+        for (int component : compIds(document.doc.arr, id)) if (document.validObject(component))
+            result["components"].push_back({{"id", component}, {"token", document.objectToken(component)},
+                {"type", inspector::objectType(document.doc.arr[component])}});
+    }
+    return result;
+}
+inspector::Property checkedProperty(const ordered_json& object, const std::string& path) {
+    ordered_json::json_pointer pointer(path);
+    require(!path.empty(), "invalid_property", "不允许替换整个对象");
+    while (!pointer.parent_pointer().empty()) pointer = pointer.parent_pointer();
+    const auto key = pointer.back();
+    const auto property = inspector::propertyFor(object, key);
+    bool known = key == "_name" || key == "_active" || key == "_enabled";
+    for (const auto& candidate : inspector::properties(object))
+        known |= candidate.key == property.key;
+    require(known && !property.readOnly, "invalid_property", "属性不存在或只读，请使用 get_properties 返回的路径");
+    return property;
+}
+void validatePropertyValue(const ordered_json& object, const inspector::Property& property,
+                           const std::string& path, const ordered_json& value) {
+    const auto topPath = "/" + escaped(inspector::storageKey(object, property));
+    if (path == topPath) {
+        if (property.array) require(value.is_array(), "invalid_arguments", "数组属性必须使用数组值");
+        if (property.enums.is_object() && !property.enums.empty()) {
+            bool known = false;
+            for (const auto& item : property.enums) known |= item == value;
+            require(known, "invalid_arguments", "枚举值不在允许范围内");
+        }
+        std::vector<std::string> fields;
+        if (property.type == "cc.Size") fields = {"width", "height"};
+        else if (property.type == "cc.Vec2") fields = {"x", "y"};
+        else if (property.type == "cc.Vec3") fields = {"x", "y", "z"};
+        else if (property.type == "cc.Color") fields = {"r", "g", "b", "a"};
+        for (const auto& field : fields)
+            require(value.is_object() && value.contains(field) && value[field].is_number(), "invalid_arguments", "结构属性缺少数值字段：" + field);
+    } else {
+        // A nested scalar assignment must retain the stored scalar type; the base editor
+        // validates the whole property and otherwise cannot see a malformed nested number.
+        const ordered_json::json_pointer pointer(path);
+        if (object.contains(pointer)) {
+            const auto& previous = object.at(pointer);
+            require((!previous.is_number() || value.is_number()) && (!previous.is_boolean() || value.is_boolean()) &&
+                (!previous.is_string() || value.is_string()), "invalid_arguments", "嵌套属性值类型不匹配");
+        }
+    }
+}
+ordered_json propertyInfo(const ordered_json& object, const inspector::Property& property) {
+    auto result = ordered_json{{"name", property.name}, {"label", property.label},
+        {"path", "/" + escaped(inspector::storageKey(object, property))}, {"type", property.type},
+        {"value", inspector::propertyValue(object, property)}, {"readOnly", property.readOnly},
+        {"array", property.array}, {"integer", property.integer}, {"tooltip", property.tooltip}};
+    if (std::isfinite(property.min)) result["min"] = property.min;
+    if (std::isfinite(property.max)) result["max"] = property.max;
+    if (!property.enums.is_null()) result["enum"] = property.enums;
+    return result;
+}
+ordered_json objectSchema(ordered_json properties = ordered_json::object(), ordered_json required = ordered_json::array()) {
+    return {{"type", "object"}, {"properties", std::move(properties)}, {"required", std::move(required)}, {"additionalProperties", false}};
+}
+}
+
+ordered_json editorToolSchemas() {
+    const ordered_json text = {{"type", "string"}}, integer = {{"type", "integer"}, {"minimum", 0}};
+    const auto ref = objectSchema({{"id", integer}, {"token", integer}}, {"id", "token"});
+    const ordered_json mutationRef = {{"oneOf", {ref, objectSchema({{"alias", text}}, {"alias"})}}};
+    auto operation = [&](const char* name, ordered_json fields, ordered_json required) {
+        fields["op"] = {{"type", "string"}, {"enum", {name}}}; required.push_back("op");
+        return objectSchema(std::move(fields), std::move(required));
+    };
+    auto alternatives = ordered_json::array();
+    alternatives.push_back(operation("set_property", {{"object", mutationRef}, {"path", text}, {"value", ordered_json::object()}}, {"object", "path", "value"}));
+    alternatives.push_back(operation("set_resource", {{"object", mutationRef}, {"path", text}, {"uuid", {{"type", {"string", "null"}}}}}, {"object", "path", "uuid"}));
+    alternatives.push_back(operation("array_add", {{"object", mutationRef}, {"path", text}, {"elementType", text}}, {"object", "path", "elementType"}));
+    alternatives.push_back(operation("array_remove", {{"object", mutationRef}, {"path", text}, {"index", integer}}, {"object", "path", "index"}));
+    alternatives.push_back(operation("create_node", {{"parent", mutationRef}, {"name", text}, {"alias", text}}, {"parent"}));
+    alternatives.push_back(operation("duplicate_node", {{"node", mutationRef}, {"alias", text}}, {"node"}));
+    alternatives.push_back(operation("delete_node", {{"node", mutationRef}}, {"node"}));
+    alternatives.push_back(operation("move_node", {{"node", mutationRef}, {"target", mutationRef},
+        {"placement", {{"type", "string"}, {"enum", {"before", "after", "child"}}}}}, {"node", "target", "placement"}));
+    alternatives.push_back(operation("add_component", {{"node", mutationRef}, {"type", text}, {"alias", text}}, {"node", "type"}));
+    alternatives.push_back(operation("remove_component", {{"node", mutationRef}, {"component", mutationRef}}, {"node", "component"}));
+    auto tools = ordered_json::array();
+    auto add = [&](const char* name, const char* description, ordered_json schema) {
+        tools.push_back({{"name", name}, {"description", description}, {"inputSchema", std::move(schema)}});
+    };
+    add("prefab_get_context", "Read the bound in-memory prefab, revision and selected nodes. Selection is context, not a hard edit boundary. Never edit the prefab file directly; use apply_operations.", objectSchema());
+    add("prefab_get_tree", "Read nodes, component IDs and stable tokens from the in-memory tree. Omit root for the prefab root; depth defaults to 8 (max 64).", objectSchema({{"root", ref}, {"depth", {{"type", "integer"}, {"minimum", 0}, {"maximum", 64}}}}));
+    add("prefab_get_properties", "Read editable property paths, values, types and constraints. Include the object id and token from get_tree. Synthetic /@position, /@scale, /@rotation use {x,y,z}.", objectSchema({{"object", ref}}, {"object"}));
+    add("prefab_get_component_catalog", "List component types that can be added, their categories and defaults.", objectSchema());
+    add("prefab_search_resources", "Search project assets to obtain valid UUIDs for set_resource. Resource types use Cocos names, e.g. cc.SpriteFrame.", objectSchema({{"query", text}, {"type", text}, {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}}}}, {"query"}));
+    add("prefab_capture_screenshot", "Capture the current bound prefab preview after applied edits.", objectSchema());
+    add("prefab_apply_operations", "Atomically edit the in-memory prefab; one call is one undo step. Read context first and send its documentId/revision as expectedRevision, a unique requestId, and objects with id/token. Newly created nodes/components may define alias and later operations use {alias}. All operations succeed together or nothing changes. Reusing a successful requestId with identical arguments returns the original result without editing. Changes remain unsaved and appear in the GUI. Use small batches for visible progress.",
+        objectSchema({{"documentId", text}, {"expectedRevision", integer}, {"requestId", text},
+            {"operations", {{"type", "array"}, {"minItems", 1}, {"maxItems", 256}, {"items", {{"oneOf", alternatives}}}}}},
+            {"documentId", "expectedRevision", "requestId", "operations"}));
+    return tools;
+}
+
+void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes, std::string cwd) {
+    if (document_ != document || (document && boundDocumentId_ != document->identity())) receipts_.clear();
+    document_ = std::move(document); selectedNodes_ = std::move(selectedNodes); cwd_ = std::move(cwd);
+    boundDocumentId_ = document_ ? document_->identity() : "";
+    selectedTokens_.clear();
+    for (int id : selectedNodes_) selectedTokens_.push_back(document_ ? document_->objectToken(id) : 0);
+}
+void EditorCommands::clear() {
+    document_.reset(); selectedNodes_.clear(); selectedTokens_.clear(); receipts_.clear(); cwd_.clear(); boundDocumentId_.clear();
+}
+ordered_json EditorCommands::context() const {
+    ordered_json result = {{"ok", true}, {"documentId", document_->identity()}, {"revision", document_->revision},
+        {"path", document_->isUntitled() ? "" : document_->doc.path.u8string()}, {"cwd", cwd_},
+        {"untitled", document_->isUntitled()}, {"modified", document_->dirty()},
+        {"root", reference(*document_, rootId(document_->doc.arr))}, {"selectedNodes", ordered_json::array()}};
+    for (size_t i = 0; i < selectedNodes_.size(); ++i) {
+        const int id = selectedNodes_[i];
+        if (document_->validObject(id) && document_->objectToken(id) == selectedTokens_[i])
+            result["selectedNodes"].push_back(objectSummary(*document_, id));
+    }
+    return result;
+}
+
+ordered_json EditorCommands::apply(const ordered_json& args) {
+    require(stringField(args, "documentId") == document_->identity(), "wrong_document", "目标文档不匹配");
+    const auto requestId = stringField(args, "requestId");
+    require(!requestId.empty() && requestId.size() <= 200, "invalid_arguments", "requestId 长度必须为 1 到 200 字节");
+    const auto receipt = receipts_.find(requestId);
+    if (receipt != receipts_.end()) {
+        require(receipt->second.arguments == args, "duplicate_request", "requestId 已用于不同请求，请使用新的 requestId");
+        auto result = receipt->second.result; result["replayed"] = true; result["currentRevision"] = document_->revision; return result;
+    }
+    require(receipts_.size() < 4096, "session_limit", "本会话操作记录已满，请开始新会话");
+    require(unsignedField(args, "expectedRevision") == document_->revision, "stale_revision", "文档已修改，请重新读取上下文");
+    require(!document_->historyBusy(), "editor_busy", "正在编辑，请等待当前操作完成");
+    require(args.contains("operations") && args["operations"].is_array() && !args["operations"].empty() && args["operations"].size() <= 256,
+        "invalid_arguments", "operations 必须包含 1 到 256 项操作");
+    require(args.dump().size() <= 1024 * 1024, "invalid_arguments", "单批操作不能超过 1 MB");
+    std::map<std::string, int> aliases;
+    ordered_json results = ordered_json::array();
+    std::string errorCode = "operation_failed";
+    size_t operationIndex = 0;
+    const auto beforeRevision = document_->revision;
+    const auto error = document_->applyAtomic([&](inspector::EditDocument& staged) -> std::string {
+        for (const auto& op : args["operations"]) {
+            try {
+                const auto kind = stringField(op, "op");
+                auto object = [&](const char* field) { return resolve(staged, op.at(field), &aliases); };
+                int created = -1;
+                std::string failure;
+                ordered_json result = {{"op", kind}};
+                if (kind == "set_property" || kind == "set_resource" || kind == "array_add" || kind == "array_remove") {
+                    const int id = object("object");
+                    const auto path = stringField(op, "path");
+                    const auto property = checkedProperty(staged.doc.arr[id], path);
+                    if (kind == "set_property") {
+                        validatePropertyValue(staged.doc.arr[id], property, path, op.at("value"));
+                        failure = staged.set(id, path, op.at("value"));
+                    }
+                    else if (kind == "set_resource") {
+                        require(inspector::isAssetType(property.type) && path == "/" + escaped(inspector::storageKey(staged.doc.arr[id], property)),
+                            "invalid_property", "资源只能设置到资源引用属性");
+                        const auto& uuid = op.at("uuid");
+                        require(uuid.is_null() || (uuid.is_string() && !uuid.get<std::string>().empty()), "invalid_arguments", "资源 UUID 必须为非空字符串或 null");
+                        failure = staged.set(id, path, uuid.is_null() ? ordered_json() : ordered_json{{"__uuid__", uuid}});
+                    } else {
+                        require(property.array, "invalid_property", "目标属性不是数组");
+                        int index = -1;
+                        if (kind == "array_remove") {
+                            const auto requested = unsignedField(op, "index");
+                            require(requested <= uint64_t(std::numeric_limits<int>::max()), "invalid_arguments", "数组下标超出范围"); index = int(requested);
+                        }
+                        failure = staged.resizeArray(id, path, index, kind == "array_add" ? stringField(op, "elementType") : "");
+                    }
+                    result["object"] = reference(staged, id);
+                } else if (kind == "create_node") {
+                    const auto createdNode = staged.createNode(object("parent")); failure = createdNode.error; created = createdNode.nodeId;
+                    if (failure.empty() && op.contains("name")) failure = staged.set(created, "/_name", stringField(op, "name"));
+                } else if (kind == "duplicate_node") {
+                    const auto duplicated = staged.duplicateNode(object("node")); failure = duplicated.error;
+                    if (failure.empty() && !duplicated.roots.empty()) created = duplicated.roots.front();
+                } else if (kind == "delete_node") failure = staged.removeNode(object("node")).error;
+                else if (kind == "move_node") {
+                    const auto placement = stringField(op, "placement");
+                    require(placement == "before" || placement == "after" || placement == "child", "invalid_arguments", "placement 必须为 before/after/child");
+                    failure = staged.moveNode(object("node"), object("target"), placement == "before" ? inspector::NodeMovePlacement::Before :
+                        placement == "after" ? inspector::NodeMovePlacement::After : inspector::NodeMovePlacement::AsChild).error;
+                } else if (kind == "add_component") failure = staged.addComponent(object("node"), stringField(op, "type"), &created);
+                else if (kind == "remove_component") failure = staged.removeComponent(object("node"), object("component")).error;
+                else throw CommandError("unknown_operation", "不支持的编辑操作：" + kind);
+                if (!failure.empty()) return failure;
+                if (created >= 0) {
+                    result["created"] = reference(staged, created);
+                    if (op.contains("alias")) {
+                        const auto alias = stringField(op, "alias");
+                        require(!alias.empty() && alias.size() <= 100 && !aliases.count(alias), "invalid_arguments", "对象别名为空、过长或重复");
+                        aliases[alias] = created; result["alias"] = alias;
+                    }
+                }
+                results.push_back(std::move(result)); ++operationIndex;
+            } catch (const CommandError& e) { errorCode = e.code; return e.what(); }
+              catch (const std::exception& e) { errorCode = "invalid_arguments"; return std::string("操作参数无效：") + e.what(); }
+        }
+        return {};
+    });
+    if (!error.empty()) throw CommandError(errorCode, "第 " + std::to_string(operationIndex + 1) + " 项操作失败：" + error);
+    auto result = context(); result["requestId"] = requestId; result["changed"] = document_->revision != beforeRevision;
+    result["results"] = std::move(results); result["aliases"] = ordered_json::object();
+    for (const auto& alias : aliases) if (document_->validObject(alias.second)) result["aliases"][alias.first] = reference(*document_, alias.second);
+    receipts_.emplace(requestId, Receipt{args, result});
+    return result;
+}
+
+ordered_json EditorCommands::call(const std::string& tool, const ordered_json& args) {
+    try {
+        require(document_ && document_->hasDocument() && document_->identity() == boundDocumentId_, "document_closed", "目标文档已关闭或替换");
+        require(args.is_object(), "invalid_arguments", "参数必须为 JSON 对象");
+        if (tool == "prefab_apply_operations") return apply(args);
+        auto result = context();
+        if (tool == "prefab_get_context") return result;
+        if (tool == "prefab_get_tree") {
+            const int root = args.contains("root") ? resolve(*document_, args["root"]) : rootId(document_->doc.arr);
+            require(isNode(document_->doc.arr[root]), "invalid_reference", "树根必须为节点");
+            const int depth = args.value("depth", 8);
+            require(depth >= 0 && depth <= 64, "invalid_arguments", "depth 必须在 0 到 64 之间");
+            result["nodes"] = ordered_json::array();
+            std::vector<std::pair<int, int>> pending{{root, 0}};
+            while (!pending.empty()) {
+                const auto entry = pending.back(); pending.pop_back();
+                auto node = objectSummary(*document_, entry.first);
+                const auto children = childIds(document_->doc.arr, entry.first);
+                node["children"] = children; node["depth"] = entry.second;
+                result["nodes"].push_back(std::move(node));
+                if (entry.second < depth) for (auto it = children.rbegin(); it != children.rend(); ++it) pending.push_back({*it, entry.second + 1});
+            }
+        } else if (tool == "prefab_get_properties") {
+            const int id = resolve(*document_, args.at("object"));
+            const auto& object = document_->doc.arr[id];
+            result["object"] = objectSummary(*document_, id); result["properties"] = ordered_json::array();
+            for (const char* key : {"_name", isNode(object) ? "_active" : "_enabled"})
+                result["properties"].push_back(propertyInfo(object, inspector::propertyFor(object, key)));
+            for (const auto& property : inspector::properties(object)) result["properties"].push_back(propertyInfo(object, property));
+        } else if (tool == "prefab_get_component_catalog") {
+            result["components"] = ordered_json::array();
+            for (const auto& component : inspector::componentCatalog()) result["components"].push_back({{"type", component.type},
+                {"name", component.name}, {"category", component.category}, {"defaults", component.defaults}});
+        } else if (tool == "prefab_search_resources") {
+            stringField(args, "query"); const auto limit = args.value("limit", 30);
+            require(limit >= 1 && limit <= 100, "invalid_arguments", "limit 必须在 1 到 100 之间");
+            if (args.contains("type")) stringField(args, "type");
+            require(bool(searchResources), "unavailable", "资源搜索尚未连接"); result["data"] = searchResources(args);
+        } else if (tool == "prefab_capture_screenshot") {
+            require(bool(captureScreenshot), "unavailable", "截图尚未连接"); result["data"] = captureScreenshot(args);
+        } else throw CommandError("unknown_tool", "未知工具：" + tool);
+        return result;
+    } catch (const CommandError& e) {
+        return {{"ok", false}, {"documentId", document_ ? document_->identity() : ""}, {"revision", document_ ? document_->revision : 0},
+            {"error", {{"code", e.code}, {"message", e.what()}}}};
+    } catch (const std::exception& e) {
+        return {{"ok", false}, {"error", {{"code", "invalid_arguments"}, {"message", e.what()}}}};
+    }
+}
+} // namespace prefab_ai

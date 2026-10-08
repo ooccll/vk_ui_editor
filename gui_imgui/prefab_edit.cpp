@@ -724,6 +724,32 @@ EditDocument EditDocument::stageNodes() const {
     next.historyDepth_ = 1;
     return next;
 }
+std::string EditDocument::applyAtomic(const std::function<std::string(EditDocument&)>& edit) {
+    if (historyDepth_) return "正在编辑，请等待当前操作完成";
+    auto next = stageNodes();
+    next.revision = revision;
+    std::string error;
+    try {
+        error = edit(next);
+        if (!error.empty()) return error;
+        if (!validateNodeGraph(next.doc.arr, error)) return error;
+    } catch (const std::exception& e) { return std::string("批量编辑无效：") + e.what(); }
+    if (next.doc.arr == doc.arr) return {};
+    HistoryTransaction transaction(*this);
+    // 通知所有共享视图清除已删除对象，并更新 active 的预览覆盖状态。
+    for (int id = 0; id < int(doc.arr.size()); ++id) {
+        if (validObject(id) && !next.validObject(id)) removedObjects.insert(id);
+        if (isNode(doc.arr[id]) && next.validObject(id) && isNode(next.doc.arr[id]) &&
+            doc.arr[id].value("_active", ordered_json()) != next.doc.arr[id].value("_active", ordered_json()))
+            activeChanges.insert(id);
+    }
+    doc.arr = std::move(next.doc.arr);
+    objectTokens_ = std::move(next.objectTokens_);
+    refreshObjectTokens();
+    modified = doc.arr != saved;
+    dirtyNodeIds.clear(); dirtyAll = true; ++revision;
+    return {};
+}
 NodeMoveResult EditDocument::commitNodeBatch(ordered_json next, const std::set<int>& removed) {
     NodeMoveResult result;
     if (!validateNodeGraph(next, result.error) || next == doc.arr) return result;
