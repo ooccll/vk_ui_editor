@@ -38,6 +38,8 @@ struct BridgeRequest {
     std::promise<Json> response;
     // GUI must skip a cancelled request before accessing its target document.
     std::atomic<bool> cancelled{false};
+    // True only after the MCP worker has forwarded the result to CLI stdout.
+    std::atomic<bool> responseDelivered{false};
 };
 
 // Local, current-user-only named pipe. Never calls editor code off the GUI thread.

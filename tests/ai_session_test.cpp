@@ -145,6 +145,11 @@ int main(int argc,char** argv) {
             require(session.start(c,"[fail]",error),error);e=collect(session);require(!successful(e),"error was reported as success");++checks;
             if(provider!=Provider::Kscc) {require(session.start(c,"[bad-terminal]",error),error);e=collect(session);require(!successful(e),"unknown terminal marked successful");++checks;}
             require(session.start(c,"[hang]",error),error);require(!session.start(c,"concurrent",error),"concurrent task accepted");Sleep(150);session.cancel();e=collect(session);require(!successful(e),"cancelled turn marked successful");checks+=2;
+            require(session.start(c,"[hang]",error),error);Sleep(150);auto completeAt=GetTickCount64();session.finishEditing();e=collect(session);
+            require(successful(e) && GetTickCount64()-completeAt<5000,"editor completion blocked or became cancellation");
+            for(const auto& event:e) if(event.kind==EventKind::Done) require(event.payload.value("editorFinished",false) && !event.payload.value("cancelled",true),"completion reason lost");
+            require(response(e).empty(),"completion generated a report");checks+=3;
+            require(session.start(c,"continue",error),error);e=collect(session);require(successful(e) && response(e)=="RESUMED","completion broke next turn resume");++checks;
         }
         {
             AiSession session;std::string error;SessionConfig c;c.provider=Provider::Grok;c.exe=self;c.cwd=cwd;c.documentId="guard-test";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";

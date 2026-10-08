@@ -22,11 +22,13 @@ struct AiUiState {
     int activeProvider = 0;
     uint64_t targetWorkspace = 0;
     bool discovering = false, cancelling = false, simulated = false;
-    std::shared_ptr<prefab_ai::BridgeRequest> waiting;
+    std::shared_ptr<prefab_ai::BridgeRequest> waiting, finishingReply;
+    bool completionAnnounced = false, finishStopSent = false;
+    ULONGLONG finishAt = 0;
 } g_ai;
 
 bool aiDocumentBusy(const AppState& st) {
-    return g_ai.active && !g_ai.discovering && g_ai.target == st.editDocument;
+    return g_ai.active && !g_ai.discovering && !g_ai.commands.editingFinished() && g_ai.target == st.editDocument;
 }
 void aiMessage(AiConversation& conversation, const std::string& role, const std::string& text, bool delta = false) {
     if (delta && !conversation.messages.empty() && conversation.messages.back().first == role)
@@ -87,6 +89,9 @@ std::string aiBase64(const std::string& bytes) {
 }
 void cancelAiTask() {
     if (!g_ai.active || g_ai.cancelling) return;
+    if (g_ai.commands.editingFinished() && !g_ai.simulated) {
+        g_ai.active->session.finishEditing(); g_ai.finishStopSent = true; return;
+    }
     g_ai.cancelling = true;
     g_ai.active->session.cancel();
     aiMessage(*g_ai.active, "状态", "正在停止；已完成的修改保留，可撤销。");
@@ -103,7 +108,7 @@ std::string aiToolLabel(std::string tool) {
         {"prefab_get_context", "读取当前预制"}, {"prefab_get_tree", "查看节点树"},
         {"prefab_get_properties", "读取节点与组件属性"}, {"prefab_get_component_catalog", "查看可用组件"},
         {"prefab_search_resources", "查找现有资源"}, {"prefab_capture_screenshot", "查看最新预览图"},
-        {"prefab_apply_operations", "修改预制"}};
+        {"prefab_apply_operations", "修改预制"}, {"prefab_finish_editing", "结束编辑"}};
     const auto found = labels.find(tool);
     return found == labels.end() ? tool : found->second;
 }
@@ -127,8 +132,40 @@ void aiRepairViews() {
     }
     broadcastDocumentChanges();
 }
+std::string aiLocalSummary() {
+    const auto summary = g_ai.commands.summary();
+    std::string text;
+    const std::pair<const char*, const char*> categories[] = {
+        {"propertiesChanged", "属性修改"}, {"nodesAdded", "新增节点"}, {"nodesRemoved", "删除节点"},
+        {"nodesMoved", "移动节点"}, {"componentsAdded", "新增组件"}, {"componentsRemoved", "删除组件"}, {"arrayEdits", "数组调整"}};
+    for (const auto& category : categories) {
+        const auto count = summary.value(category.first, uint64_t(0));
+        if (count) { if (!text.empty()) text += "，"; text += std::string(category.second) + " " + std::to_string(count) + " 项"; }
+    }
+    return text.empty() ? "本轮未产生修改" : text;
+}
+void announceAiCompletion() {
+    if (!g_ai.active || !g_ai.commands.editingFinished() || g_ai.completionAnnounced) return;
+    g_ai.completionAnnounced = true; g_ai.finishAt = GetTickCount64();
+    aiMessage(*g_ai.active, "完成", "编辑已完成：" + aiLocalSummary() + "。" +
+        (g_ai.target && g_ai.target->dirty() ? "当前有未保存修改，可保存或撤销。" : "当前无未保存修改。"));
+}
 void pollAiTasks() {
     if (!g_ai.active) return;
+    if (g_ai.commands.editingFinished()) {
+        announceAiCompletion();
+        if (!g_ai.finishStopSent && g_ai.finishingReply &&
+            (g_ai.finishingReply->responseDelivered || g_ai.finishingReply->cancelled || GetTickCount64() - g_ai.finishAt >= 3000)) {
+            g_ai.active->session.finishEditing(); g_ai.finishStopSent = true; g_ai.finishingReply.reset();
+        }
+        if (g_ai.target) {
+            const auto nextKey = g_ai.target->identity() + "|" + std::to_string(g_ai.activeProvider) + "|" + workspacePathKey(g_ai.cwd);
+            if (nextKey != g_ai.activeKey) {
+                auto entry = g_ai.conversations.extract(g_ai.activeKey);
+                if (!entry.empty()) { g_ai.conversations.erase(nextKey); entry.key() = nextKey; g_ai.conversations.insert(std::move(entry)); g_ai.activeKey = nextKey; }
+            }
+        }
+    }
     if (!g_ai.discovering && (!aiTargetView() || (g_session && g_session->exitRequested))) cancelAiTask();
     // One command per pump leaves the render loop a chance to display each edit.
     auto request = g_ai.waiting ? g_ai.waiting : (g_ai.bridge ? g_ai.bridge->takeRequest() : nullptr);
@@ -139,7 +176,7 @@ void pollAiTasks() {
             const auto method = request->request.value("method", std::string());
             if (request->cancelled || g_ai.cancelling) response = aiFailure("任务已停止");
             else if (method == "tools/list") response = {{"tools", prefab_ai::editorToolSchemas()}};
-            else if (method != "tools/call" || g_ai.discovering || !aiTargetView()) response = aiFailure("没有可编辑的任务文档");
+            else if (method != "tools/call" || g_ai.discovering || (!g_ai.commands.editingFinished() && !aiTargetView())) response = aiFailure("没有可编辑的任务文档");
             else {
                 const auto& params = request->request.at("params");
                 const auto name = params.at("name").get<std::string>();
@@ -168,14 +205,20 @@ void pollAiTasks() {
                 }
             }
         } catch (const std::exception& e) { response = aiFailure(e.what()); }
-        if (!g_ai.waiting) try { request->response.set_value(std::move(response)); } catch (const std::future_error&) {}
+        if (!g_ai.waiting) {
+            try { request->response.set_value(std::move(response)); } catch (const std::future_error&) {}
+            if (g_ai.commands.editingFinished() && !g_ai.completionAnnounced) {
+                announceAiCompletion(); g_ai.finishingReply = request;
+            }
+        }
     }
     bool finished = g_ai.simulated && g_ai.cancelling;
     for (const auto& event : g_ai.active->session.drainEvents()) {
         switch (event.kind) {
-        case prefab_ai::EventKind::Text: aiMessage(*g_ai.active, "AI", event.text, true); break;
-        case prefab_ai::EventKind::Error: aiMessage(*g_ai.active, "错误", event.text); break;
+        case prefab_ai::EventKind::Text: if (!g_ai.commands.editingFinished()) aiMessage(*g_ai.active, "AI", event.text, true); break;
+        case prefab_ai::EventKind::Error: if (!g_ai.commands.editingFinished()) aiMessage(*g_ai.active, "错误", event.text); break;
         case prefab_ai::EventKind::Status:
+            if (g_ai.commands.editingFinished()) break;
             if (event.payload.is_object() && event.payload.contains("tool"))
                 aiMessage(*g_ai.active, "状态", aiToolLabel(event.payload.value("tool", event.text)) +
                     (event.payload.value("state", "") == "running" ? "…" : "：已返回"));
@@ -192,14 +235,18 @@ void pollAiTasks() {
             break;
         }
         case prefab_ai::EventKind::Done:
-            if (!event.text.empty()) aiMessage(*g_ai.active, "状态", event.text);
-            if (!g_ai.discovering) aiMessage(*g_ai.active, "状态", "本轮已结束。修改尚未保存，可检查后保存或撤销。");
+            if (!g_ai.commands.editingFinished()) {
+                if (!event.text.empty()) aiMessage(*g_ai.active, "状态", event.text);
+                if (!g_ai.discovering) aiMessage(*g_ai.active, "状态",
+                    std::string(event.payload.value("success", false) ? "本轮已结束：" : "本轮已停止：") + aiLocalSummary() + "。");
+            }
             finished = true; break;
         }
     }
     if (finished) {
         if (g_ai.waiting) { try { g_ai.waiting->response.set_value(aiFailure("任务已结束")); } catch (...) {} g_ai.waiting.reset(); }
         if (g_ai.bridge) g_ai.bridge->stop();
+        g_ai.finishingReply.reset();
         g_ai.bridge.reset(); g_ai.commands.clear(); g_ai.target.reset(); g_ai.active = nullptr;
         g_ai.cancelling = g_ai.discovering = false;
         if (g_session && !g_session->workspaces.empty()) saveGuiState(*g_session->workspaces.front());
@@ -230,6 +277,7 @@ bool startAi(AppState& st, bool discover, bool simulate = false) {
     g_ai.targetWorkspace = st.workspaceId;
     g_ai.activeKey = aiConversationKey(st); g_ai.targetName = st.currentAbs.empty() ? st.currentName : st.currentAbs;
     g_ai.activeProvider = g_ai.provider; g_ai.discovering = discover; g_ai.cancelling = false; g_ai.simulated = simulate;
+    g_ai.completionAnnounced = g_ai.finishStopSent = false; g_ai.finishAt = 0; g_ai.finishingReply.reset();
     std::vector<int> selected;
     for (const auto& node : st.selectedNodes) if (st.editDocument->objectToken(node.first) == node.second) selected.push_back(node.first);
     if (selected.empty() && st.selectedNodeId >= 0) selected.push_back(st.selectedNodeId);
@@ -261,7 +309,7 @@ bool startAi(AppState& st, bool discover, bool simulate = false) {
     if (!discover) {
         prompt = "你正在 Prefab 编辑器中工作。用 prefab_editor 的工具读取并修改当前内存文档；优先处理所选节点，可调整当前文档中的相关节点。"
             "每次修改先读取最新 revision 和对象 token，并使用唯一 requestId。不要直接写文件、保存、执行命令或修改其他文档。"
-            "操作分成合理的小批次，让用户实时看到结果。结束时简要说明实际完成的修改。\n当前上下文：\n" +
+            "操作分成合理的小批次。最后一批必须设置 finishEditing=true；如需修改后检查，检查完成后调用 prefab_finish_editing。无需修改也调用结束接口。结束后不要生成完成报告或总结，工具会显示本地结果。\n当前上下文：\n" +
             g_ai.commands.call("prefab_get_context", ordered_json::object()).dump() + "\n用户要求：\n" + conversation.input;
         aiMessage(conversation, "你", conversation.input);
     }
@@ -327,8 +375,8 @@ void drawAiPanel(AppState& st) {
         ImGui::TextWrapped("所选：%s（%d 个）", st.editDocument->doc.arr[st.selectedNodeId].value("_name", "").c_str(), int(std::max<size_t>(1, st.selectedNodes.size())));
     else ImGui::TextDisabled("所选：整个 Prefab");
     if (busy) {
-        ImGui::TextWrapped("%s：%s", g_ai.discovering ? "正在连接" : "正在处理", g_ai.targetName.c_str());
-        if (ImGui::Button(g_ai.cancelling ? "正在停止…" : "停止")) cancelAiTask();
+        ImGui::TextWrapped("%s：%s", g_ai.discovering ? "正在连接" : g_ai.commands.editingFinished() ? "编辑已完成，正在释放连接（可继续编辑）" : "正在处理", g_ai.targetName.c_str());
+        if (ImGui::Button(g_ai.commands.editingFinished() ? "结束连接" : g_ai.cancelling ? "正在停止…" : "停止")) cancelAiTask();
         recordUiControl(st, "ai-stop");
         if (!g_ai.discovering && aiTargetView() && g_ai.target != st.editDocument) {
             ImGui::SameLine(); if (ImGui::Button("查看任务")) requestWorkspace("activate", aiTargetView()->workspaceId);
@@ -365,7 +413,8 @@ ordered_json aiTestReport() {
         for (const auto& item : entry.second->messages) histories[entry.first].push_back({{"role", item.first}, {"text", item.second}});
     }
     return {{"busy", g_ai.active != nullptr}, {"cwd", g_ai.cwd}, {"target", g_ai.targetName}, {"provider", g_ai.provider}, {"histories", histories},
-        {"context", g_ai.commands.document() ? g_ai.commands.call("prefab_get_context", ordered_json::object()) : ordered_json()}};
+        {"editingFinished", g_ai.commands.editingFinished()}, {"summary", g_ai.commands.summary()},
+        {"context", g_ai.commands.editingFinished() ? g_ai.commands.completion() : g_ai.commands.document() ? g_ai.commands.call("prefab_get_context", ordered_json::object()) : ordered_json()}};
 }
 bool aiTestAction(AppState& st, const ordered_json& action, ordered_json& details, std::string& error) {
     const auto op = action.value("op", "");
@@ -385,12 +434,12 @@ bool aiTestAction(AppState& st, const ordered_json& action, ordered_json& detail
     else if (op == "ai-test-call") {
         auto arguments = action.value("args", ordered_json::object());
         const auto tool = action.value("tool", "prefab_get_context");
-        if (tool == "prefab_apply_operations" && g_ai.commands.document()) {
+        if ((tool == "prefab_apply_operations" || tool == "prefab_finish_editing") && g_ai.commands.document()) {
             const auto& doc = *g_ai.commands.document();
             if (!arguments.contains("documentId")) arguments["documentId"] = doc.identity();
             if (!arguments.contains("expectedRevision")) arguments["expectedRevision"] = doc.revision;
             static int serial = 0;
-            if (!arguments.contains("requestId")) arguments["requestId"] = "gui-test-" + std::to_string(++serial);
+            if (tool == "prefab_apply_operations" && !arguments.contains("requestId")) arguments["requestId"] = "gui-test-" + std::to_string(++serial);
             if (arguments.contains("operations")) for (auto& operation : arguments["operations"])
                 for (const char* key : {"object", "node", "parent", "target", "component"})
                     if (operation.contains(key) && operation[key].is_object() && operation[key].contains("id") && !operation[key].contains("token"))
@@ -398,6 +447,9 @@ bool aiTestAction(AppState& st, const ordered_json& action, ordered_json& detail
         }
         details["result"] = g_ai.commands.call(tool, arguments);
         if (tool == "prefab_apply_operations" && details["result"].value("ok", false)) aiRepairViews();
+        announceAiCompletion();
+    } else if (op == "ai-test-text") {
+        if (g_ai.active && !g_ai.commands.editingFinished()) aiMessage(*g_ai.active, "AI", action.value("text", ""));
     } else if (op != "ai-test-state") error = "unknown AI test action";
     details["ai"] = aiTestReport();
     details["document"] = st.editDocument->doc.arr;

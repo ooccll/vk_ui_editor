@@ -50,7 +50,10 @@ const char* instructions =
     "The user's selected nodes and current document are the default target. Do not edit files or run shell commands. "
     "Use prefab_apply_operations for small meaningful batches so the user sees progress live. "
     "A tool error means no success: inspect the current context and correct the operation. "
-    "Do not claim changes that the editor has not accepted. Reply concisely in the user's language.";
+    "Mark the LAST successful prefab_apply_operations batch with finishEditing=true. "
+    "If checks must follow the last edit, complete them then call prefab_finish_editing with the current documentId/revision. "
+    "Also use prefab_finish_editing when no edits are needed. Never finish before required work/checks are done. "
+    "The host displays a local result and stops generation immediately on this signal. Do NOT generate any completion report or summary. ";
 Json modelJson(const std::string& id,const std::string& label,Json efforts=Json::array(),const std::string& effort={},bool isDefault=false) {
     return Json{{"id",id},{"label",label},{"efforts",efforts},{"defaultEffort",effort},{"isDefault",isDefault}};
 }
@@ -78,7 +81,7 @@ std::string findProviderExecutable(Provider p) {
 }
 
 struct AiSession::Impl {
-    std::atomic<bool> active{false}, cancelled{false};
+    std::atomic<bool> active{false}, cancelled{false}, editorFinished{false};
     std::thread worker;
     std::mutex mutex;
     std::vector<SessionEvent> events;
@@ -92,10 +95,16 @@ struct AiSession::Impl {
     bool ksccPartial=false;
     void emit(EventKind kind,const std::string& text={},Json data={}) {
         std::lock_guard<std::mutex> lock(mutex);
+        if (editorFinished && kind == EventKind::Text) return;
         events.push_back({kind,clean(text,config.token),std::move(data)});
     }
     void send(HiddenProcess& p,const Json& j) { std::string error; if(!p.writeLine(j.dump(),error)) throw std::runtime_error("CLI 输入失败："+error); }
-    [[noreturn]] void cancelTurn(HiddenProcess& p) {
+    [[noreturn]] void cancelTurn(HiddenProcess& p, bool completed = false) {
+        if (completed) {
+            // Let the CLI consume/persist the delivered tool result before interrupting.
+            auto settle = Clock::now() + std::chrono::milliseconds(200);
+            while (p.running() && Clock::now() < settle) { std::string ignored; p.readLine(ignored, 20); }
+        }
         try {
             if(config.provider==Provider::Kscc) send(p,Json{{"type","control_request"},{"request_id","cancel"},{"request",{{"subtype","interrupt"}}}});
             else if(config.provider==Provider::Grok && !currentSession.empty()) send(p,Json{{"jsonrpc","2.0"},{"method","session/cancel"},{"params",{{"sessionId",currentSession}}}});
@@ -112,10 +121,11 @@ struct AiSession::Impl {
         }
         // terminate owns a Job Object, including MCP grandchildren. The host
         // revokes the bridge lease when Cancel is clicked, before any late call.
-        p.terminate(); throw std::runtime_error("__cancelled__");
+        p.terminate(); throw std::runtime_error(completed ? "__editor_finished__" : "__cancelled__");
     }
     Json read(HiddenProcess& p,Clock::time_point deadline) {
         for(;;) {
+            if(editorFinished) cancelTurn(p, true);
             if(cancelled) cancelTurn(p);
             if(Clock::now()>deadline) throw std::runtime_error("CLI 响应超时，请检查登录、网络或模型后重试。");
             if(Clock::now()-lastActivity>std::chrono::seconds(120)) throw std::runtime_error("CLI 已超过 120 秒没有返回进度，请检查登录、网络或模型后重试。");
@@ -297,7 +307,7 @@ struct AiSession::Impl {
                 ksccPartial=false;
             } else if(type=="user") {
                 const auto& blocks=member(member(j,"message"),"content");
-                if(blocks.is_array()) for(const auto& b:blocks) if(str(b,"type")=="tool_result") emit(EventKind::Status,flag(b,"is_error")?"编辑工具返回错误":"编辑工具执行完成",Json{{"state",flag(b,"is_error")?"error":"completed"}});
+                if(blocks.is_array()) for(const auto& b:blocks) if(str(b,"type")=="tool_result") emit(EventKind::Status,flag(b,"is_error")?"编辑工具返回错误":"本次工具调用已返回",Json{{"state",flag(b,"is_error")?"error":"completed"}});
             } else if(type=="control_request") {
                 send(p,Json{{"type","control_response"},{"response",{{"subtype","success"},{"request_id",str(j,"request_id")},{"response",{{"behavior","deny"},{"message","Only prefab_editor tools are allowed."}}}}}});
             } else if(type=="result") {
@@ -321,7 +331,7 @@ struct AiSession::Impl {
             for(const auto& s:configured) {auto name=str(s,"name");if(!name.empty()) conf["mcp_servers."+name]=Json{{"enabled",false},{"command","disabled-by-prefab-editor"}};}
             conf["mcp_servers.prefab_editor"]={{"command",config.bridgeExe},{"args",bridgeArgs(config)},{"enabled",true},{"required",true},{"startup_timeout_sec",30}};
             Json approvals=Json::object();
-            for(const char* tool:{"prefab_get_context","prefab_get_tree","prefab_get_properties","prefab_get_component_catalog","prefab_search_resources","prefab_capture_screenshot","prefab_apply_operations"}) approvals[tool]={{"approval_mode","approve"}};
+            for(const char* tool:{"prefab_get_context","prefab_get_tree","prefab_get_properties","prefab_get_component_catalog","prefab_search_resources","prefab_capture_screenshot","prefab_apply_operations","prefab_finish_editing"}) approvals[tool]={{"approval_mode","approve"}};
             conf["mcp_servers.prefab_editor"]["tools"]=approvals;
         }
         startProcess(p,{"app-server"});
@@ -446,14 +456,19 @@ struct AiSession::Impl {
         std::error_code ec;
         if(c.cwd.empty() || !std::filesystem::is_directory(std::filesystem::u8path(c.cwd),ec)) {active=false;error="当前预制列表根目录不存在。";return false;}
         if(!discovery && (prompt.empty() || c.documentId.empty() || !exists(c.bridgeExe) || c.pipeName.empty() || c.token.empty())) {active=false;error="请先打开预制、输入需求并启动编辑器连接。";return false;}
-        config=std::move(c); cancelled=false; currentSession.clear();currentTurn.clear();serial=0;streamedItems.clear();ksccPartial=false;lastActivity=Clock::now();
+        config=std::move(c); cancelled=false; editorFinished=false; currentSession.clear();currentTurn.clear();serial=0;streamedItems.clear();ksccPartial=false;lastActivity=Clock::now();
         worker=std::thread([this,discovery,prompt] {
             bool ok=true;
             emit(EventKind::Status,discovery?"正在读取可用模型…":"正在连接 "+std::string(providerName(config.provider))+"…");
             try {version();switch(config.provider) {case Provider::Kscc:kscc(discovery,prompt);break;case Provider::Codex:codex(discovery,prompt);break;case Provider::Grok:grok(discovery,prompt);break;}}
-            catch(const std::exception& e) {ok=false;if(cancelled || std::string(e.what())=="__cancelled__") emit(EventKind::Status,"已停止；已应用的修改仍可撤销。");else emit(EventKind::Error,e.what());}
-            catch(...) {ok=false;emit(EventKind::Error,"CLI 会话发生未知错误。");}
-            emit(EventKind::Done,{},Json{{"success",ok},{"cancelled",bool(cancelled)},{"discovery",discovery},{"sessionId",currentSession}});
+            catch(const std::exception& e) {
+                ok = editorFinished;
+                if (!ok) { if(cancelled || std::string(e.what())=="__cancelled__") emit(EventKind::Status,"已停止；已应用的修改仍可撤销。"); else emit(EventKind::Error,e.what()); }
+            }
+            catch(...) {ok=editorFinished;if(!ok)emit(EventKind::Error,"CLI 会话发生未知错误。");}
+            const bool completed = editorFinished;
+            emit(EventKind::Done,{},Json{{"success",ok || completed},{"cancelled",!completed && bool(cancelled)},
+                {"editorFinished",completed},{"discovery",discovery},{"sessionId",currentSession}});
             active=false;
         }); return true;
     }
@@ -463,6 +478,7 @@ AiSession::~AiSession() {cancel();if(impl_->worker.joinable()) impl_->worker.joi
 bool AiSession::start(const SessionConfig& c,const std::string& p,std::string& e) {return impl_->begin(c,p,false,e);}
 bool AiSession::discover(const SessionConfig& c,std::string& e) {return impl_->begin(c,{},true,e);}
 void AiSession::cancel() {impl_->cancelled=true;}
+void AiSession::finishEditing() {if(impl_->active) impl_->editorFinished=true;}
 bool AiSession::busy() const {return impl_->active;}
 std::vector<SessionEvent> AiSession::drainEvents() {std::lock_guard<std::mutex> lock(impl_->mutex);std::vector<SessionEvent> r;r.swap(impl_->events);return r;}
 }

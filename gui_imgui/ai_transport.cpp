@@ -6,6 +6,7 @@
 #include <sddl.h>
 #include <algorithm>
 #include <chrono>
+#include <functional>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -162,7 +163,7 @@ bool sendFrame(HANDLE file, const Json& value, HANDLE stop, ULONGLONG deadline) 
     return transfer(file, &size, sizeof(size), true, stop, deadline) && transfer(file, data.data(), data.size(), true, stop, deadline);
 }
 
-Json bridgeCall(const std::string& pipe, const std::string& token, const Json& request, HANDLE stop) {
+Json bridgeCall(const std::string& pipe, const std::string& token, const Json& request, HANDLE stop, const std::function<bool(const Json&)>& deliver) {
     auto path = wide(pipe);
     const auto deadline = GetTickCount64() + kBridgeTimeout;
     Handle connection;
@@ -177,10 +178,12 @@ Json bridgeCall(const std::string& pipe, const std::string& token, const Json& r
     if (!sendFrame(connection.value, Json{{"token", token}, {"request", request}}, stop, deadline)) throw std::runtime_error("Editor request write failed or timed out");
     Json response;
     if (!receiveFrame(connection.value, response, stop, deadline)) throw std::runtime_error("Editor request failed or timed out");
-    unsigned char acknowledgement = 1;
-    if (!transfer(connection.value, &acknowledgement, 1, true, stop, deadline)) throw std::runtime_error("Editor response acknowledgement failed");
     if (!response.is_object()) throw std::runtime_error("Invalid editor response");
     if (response.contains("bridge_error")) throw std::runtime_error(response.at("bridge_error").get<std::string>());
+    if (!deliver(response)) throw std::runtime_error("MCP result delivery failed or cancelled");
+    unsigned char acknowledgement = 1;
+    // Acknowledgement failure after delivery must not emit a second RPC result.
+    transfer(connection.value, &acknowledgement, 1, true, stop, deadline);
     return response;
 }
 } // namespace
@@ -406,6 +409,7 @@ struct EditorBridge::Impl {
                 // Limit time a client can monopolize the single connection pre-auth.
                 if (receiveFrame(listener.value, envelope, stopEvent.value, GetTickCount64() + 5000)) {
                     Json result;
+                    std::shared_ptr<BridgeRequest> dispatched;
                     if (!envelope.is_object() || !envelope.contains("token") || !envelope["token"].is_string() ||
                         !sameSecret(envelope["token"].get<std::string>(), secret)) result = {{"bridge_error", "Editor bridge authentication failed"}};
                     else if (!envelope.contains("request") || !envelope["request"].is_object()) result = {{"bridge_error", "Invalid editor request"}};
@@ -414,7 +418,7 @@ struct EditorBridge::Impl {
                         std::string method = request.value("method", std::string());
                         if (method != "tools/list" && method != "tools/call") result = {{"bridge_error", "Editor method is not exposed"}};
                         else {
-                            auto item = std::make_shared<BridgeRequest>(); item->request = request;
+                            auto item = std::make_shared<BridgeRequest>(); item->request = request; dispatched = item;
                             auto future = item->response.get_future();
                             { std::lock_guard<std::mutex> lock(mutex); requests.push_back(item); }
                             bool completed = false;
@@ -433,8 +437,9 @@ struct EditorBridge::Impl {
                         // DisconnectNamedPipe discards unread bytes. An application
                         // acknowledgement avoids both data loss and blocking FlushFileBuffers.
                         unsigned char acknowledgement = 0;
-                        transfer(listener.value, &acknowledgement, 1, false, stopEvent.value,
-                                 std::min<ULONGLONG>(deadline, GetTickCount64() + 5000));
+                        if (transfer(listener.value, &acknowledgement, 1, false, stopEvent.value,
+                                 std::min<ULONGLONG>(deadline, GetTickCount64() + 5000)) && acknowledgement == 1 && dispatched)
+                            dispatched->responseDelivered.store(true);
                     }
                 }
             } catch (const std::exception&) { /* malformed peers cannot take down the editor */ }
@@ -556,10 +561,9 @@ int runMcpStdio(const std::string& pipe, const std::string& token) {
             pending.push_back(item);
             item->thread = std::thread([&, item, request, id] {
                 try {
-                    Json response = bridgeCall(pipe, token, request, item->stop.value);
-                    // The GUI fulfills the MCP result body, never an outer RPC envelope.
-                    if (WaitForSingleObject(item->stop.value, 0) != WAIT_OBJECT_0) emit(rpcResult(id, std::move(response)));
-                    else emit(rpcError(id, -32800, "Request cancelled"));
+                    bridgeCall(pipe, token, request, item->stop.value, [&](const Json& response) {
+                        return WaitForSingleObject(item->stop.value, 0) != WAIT_OBJECT_0 && emit(rpcResult(id, response));
+                    });
                 } catch (const std::exception& e) { emit(rpcError(id, -32603, e.what())); }
                 item->done.store(true);
             });

@@ -163,6 +163,8 @@ int main(int argc, char** argv) {
             std::string image(2 * 1024 * 1024, 'a');
             Json result{{"content", Json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", image}}})}};
             request->response.set_value(result); require(readJson(mcp)["result"] == result, "Large MCP response truncated or double wrapped");
+            for(int i=0;i<500 && !request->responseDelivered;++i) Sleep(2);
+            require(request->responseDelivered,"Editor cannot detect forwarded MCP completion result"); ++checks;
             send(mcp, {{"jsonrpc", "2.0"}, {"id", 4}, {"method", "not_exposed"}});
             require(readJson(mcp)["error"]["code"] == -32601, "Unknown MCP method was accepted");
             send(mcp, {{"jsonrpc", "2.0"}, {"id", 5}, {"method", "tools/call"}, {"params", {{"name", "waiting"}}}});

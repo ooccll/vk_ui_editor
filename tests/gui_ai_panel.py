@@ -78,6 +78,43 @@ def screenshot(result):
     return bitmap
 
 
+def completion_checks(run):
+    last = edit(5, "AI completed")
+    last["args"]["finishEditing"] = True
+    # Keep the simulated CLI alive after completion to exercise unlocked editing during cleanup.
+    unlocked = run("finish_unlocks_before_cli_exit", [action(3, "ai-test-begin"), last,
+        action(7, "ai-test-state"), action(9, "undo"), action(11, "ai-test-state"),
+        action(13, "redo"), call(15, "apply_operations", operations=[{
+            "op": "set_property", "object": {"id": 2}, "path": "/_string", "value": "late overwrite"}]),
+        action(17, "ai-test-text", text="UNWANTED_COMPLETION_REPORT"), action(19, "ai-test-state")])
+    states = [e for e in unlocked["events"] if e["op"] == "ai-test-state"]
+    assert states[0]["ai"]["busy"] and states[0]["ai"]["editingFinished"] and not states[0]["ai_busy"]
+    assert states[1]["document"] == fixture() and not states[1]["dirty"]
+    assert unlocked["document"][2]["_string"] == "AI completed"
+    assert responses(unlocked)[-1]["error"]["code"] == "editing_finished"
+    messages = [m for items in unlocked["ai"]["histories"].values() for m in items]
+    assert not any("UNWANTED_COMPLETION_REPORT" in m["text"] for m in messages)
+    assert sum(m["role"] == "完成" for m in messages) == 1
+    assert unlocked["ai"]["summary"]["propertiesChanged"] == 1
+
+    saved = run("finish_allows_save_during_cleanup", [action(3, "ai-test-begin"), last,
+        action(9, "save"), action(13, "ai-test-state")], saved=True)
+    assert saved["ai"]["busy"] and not saved["dirty"]
+    assert json.loads(WORKING.read_text(encoding="utf-8"))[2]["_string"] == "AI completed"
+
+    finished = run("finish_only_keeps_history", [action(3, "ai-test-begin"), edit(5, "one change"),
+        call(7, "finish_editing"), action(10, "undo")])
+    assert finished["ai"]["editingFinished"] and finished["document"] == fixture()
+    no_change = run("finish_without_changes", [action(3, "ai-test-begin"), call(5, "finish_editing")])
+    assert no_change["ai"]["editingFinished"] and not no_change["dirty"] and not no_change["canUndo"]
+
+    failed = edit(5, 999, node=1, path="/_opacity")
+    failed["args"]["finishEditing"] = True
+    rejected = run("failed_last_batch_keeps_lock", [action(3, "ai-test-begin"), failed, action(8, "ai-test-state")])
+    assert not rejected["ai"]["editingFinished"] and not rejected["dirty"]
+    assert next(e for e in rejected["events"] if e["op"] == "ai-test-state")["ai_busy"]
+
+
 def lifecycle_checks(run):
     invalid = run("invalid_shared_draft_prevents_start", text_edit(3, "1:/_contentSize/width", "1.2.3", enter=False) + [
         action(12, "new-tab", path=str(WORKING)), action(17, "ai-test-begin")])
@@ -267,6 +304,7 @@ def main():
     assert not failed["ai"]["busy"] and not failed["dirty"]
     histories = [message for history in failed["ai"]["histories"].values() for message in history]
     assert any(message["role"] == "错误" for message in histories), histories
+    completion_checks(run)
     lifecycle_checks(run)
     print("All AI panel GUI checks passed.", flush=True)
 
