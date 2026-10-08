@@ -48,7 +48,7 @@ def main():
 
     entries = run("menu_entries", tabs.key(3, "ctrl+n") + tabs.click(9, "menu-file"))
     controls = entries["controls"]
-    assert controls["menu-new-prefab"][1] < controls["menu-save-prefab"][1] < controls["menu-open-directory"][1]
+    assert controls["menu-open-directory"][1] < controls["menu-new-prefab"][1] < controls["menu-save-prefab"][1]
 
     multiple = run("shortcut_new_distinct", tabs.key(3, "ctrl+n") + tabs.key(9, "ctrl+n"))
     assert len(tabs.pages(multiple)) == 3

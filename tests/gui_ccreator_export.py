@@ -81,7 +81,7 @@ def main():
     for scale in (1.5, 2): successful(run('menu_export_dpi_' + str(scale), menu, scale=scale))
     layout = run('menu_layout', tabs.click(5, 'menu-file'))
     controls = layout['controls']
-    assert controls['menu-save-prefab'][1] < controls['menu-save-ccreator'][1] < controls['menu-open-directory'][1]
+    assert controls['menu-open-directory'][1] < controls['menu-save-prefab'][1] < controls['menu-save-ccreator'][1]
     empty = run('empty_workspace_disabled', [{'frame': 3, 'op': 'new-tab'}] + tabs.key(7, 'ctrl+alt+s') + tabs.click(13, 'menu-file'))
     assert not empty['current'] and empty['ccreator']['starts'] == 0
     print('All ccreator export GUI checks passed.')

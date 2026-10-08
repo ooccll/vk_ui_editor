@@ -6209,6 +6209,9 @@ void drawUi(AppState& st, bool& wantQuit) {
         const bool fileMenuOpen = ImGui::BeginMenu("文件");
         recordUiControl(st, "menu-file");
         if (fileMenuOpen) {
+            openDirectoryRequested = ImGui::MenuItem("打开目录");
+            recordUiControl(st, "menu-open-directory");
+            ImGui::Separator();
             if (ImGui::MenuItem("新建预制文件", "Ctrl+N")) requestWorkspace("new-prefab", st.workspaceId);
             recordUiControl(st, "menu-new-prefab");
             if (ImGui::MenuItem("保存", "Ctrl+S", false, st.editDocument->hasDocument())) st.saveRequested = true;
@@ -6216,8 +6219,6 @@ void drawUi(AppState& st, bool& wantQuit) {
             if (ImGui::MenuItem("保存并生成ccreator", "Ctrl+Alt+S", false, st.editDocument->hasDocument() && !ccreatorExportBusy())) st.ccreatorRequested = true;
             recordUiControl(st, "menu-save-ccreator");
             ImGui::Separator();
-            openDirectoryRequested = ImGui::MenuItem("打开目录");
-            recordUiControl(st, "menu-open-directory");
             drawRecentModifiedMenu(st);
             ImGui::EndMenu();
         }
