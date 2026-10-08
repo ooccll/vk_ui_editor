@@ -1237,6 +1237,25 @@ bool Inspector::commitAll(EditDocument& document) {
     if (ok) error.clear();
     return ok;
 }
+ordered_json Inspector::searchAssets(const std::string& prefabPath, const ordered_json& query) {
+    prefabPath_ = prefabPath;
+    ensureCatalog();
+    ordered_json result = {{"loading", !catalog_->ready.load()}, {"items", ordered_json::array()}};
+    if (!catalog_->ready) return result;
+    const auto text = lower(query.value("query", std::string()));
+    const auto type = query.value("type", std::string());
+    const int limit = std::clamp(query.value("limit", 30), 1, 100);
+    std::lock_guard<std::mutex> guard(catalog_->mutex);
+    if (!catalog_->error.empty()) result["error"] = catalog_->error;
+    for (const auto& item : catalog_->choices) {
+        if (!type.empty() && !isAssignable(item.type, type)) continue;
+        if (!text.empty() && item.searchText.find(text) == std::string::npos) continue;
+        result["items"].push_back({{"uuid", item.uuid}, {"name", item.name}, {"path", item.path}, {"type", item.type}});
+        if (result["items"].size() >= static_cast<size_t>(limit)) break;
+    }
+    return result;
+}
+
 void Inspector::ensureCatalog() {
     const auto paths = pr::detectProjectPaths(prefabPath_);
     if (catalog_ && catalogProject_ == paths.projectRoot) return;

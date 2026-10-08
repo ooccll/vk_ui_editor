@@ -12,6 +12,9 @@
 #include "move_gizmo.h"
 #include "ccreator_export.h"
 #include "atlas_tools.h"
+#include "ai_session.h"
+#include "ai_transport.h"
+#include "editor_commands.h"
 #include "ui_widgets.h"
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
@@ -289,6 +292,7 @@ struct AppState {
     bool focusInspectorPending = false;
     bool nodePanelCollapsed = false;
     bool listPanelCollapsed = false;
+    bool aiPanelSelected = false;
     bool focusCanvasPending = false;
     bool restoreInspectorScroll = false;
     float inspectorScrollY = 0;
@@ -694,6 +698,11 @@ ordered_json sessionStateJson(const AppState& fallback);
 ordered_json workspaceTestReport();
 void configureWorkspaceIndex(AppState& st);
 void recordUiControl(AppState& st, const std::string& name);
+bool aiDocumentBusy(const AppState& st);
+void cancelAiTask();
+void pollAiTasks();
+ordered_json aiPreferences();
+void loadAiPreferences(const ordered_json& value);
 
 void finishMoveDrag(AppState& st) { st.moveDrag.reset(); }
 
@@ -2798,6 +2807,7 @@ void loadGuiState(AppState& st, bool preferencesOnly = false) {
     if (!doc.is_object()) return;
     if (doc.contains("atlas_tools")) atlas::loadPreferences(doc["atlas_tools"]);
     loadRecentModified(doc);
+    loadAiPreferences(doc.value("ai", ordered_json::object()));
     loadPrefabGuides(doc);
     if (g_session) g_session->inspectorLanguage = pr::strOr(pr::member(doc, "inspector_language"), "en") == "zh"
         ? inspector::InspectorLanguage::Chinese : inspector::InspectorLanguage::English;
@@ -2831,6 +2841,7 @@ void saveGuiState(const AppState& st) {
     if (st.disableState) return;
     ordered_json doc = sessionStateJson(st);
     doc["atlas_tools"] = atlas::preferences();
+    doc["ai"] = aiPreferences();
     if (g_session) doc["sfx_client_root"] = g_session->lastSfxRoot;
     std::string err;
     writeFileBin(u8path(guiStatePath(st)), doc.dump(2), err);   // 失败不打断界面（同原版）
@@ -2889,6 +2900,7 @@ void copyNodeToCocos(AppState& st, const std::vector<int>& path) {
 }
 
 void cutNodeToCocos(AppState& st, const std::vector<int>& path) {
+    if (aiDocumentBusy(st)) { return; }
     const int id = nodeItemIndexOf(st, path);
     const auto ids = selectedNodeIds(st, id);
     auto error = st.editDocument->canRemoveNodes(ids);
@@ -2996,6 +3008,7 @@ void recordUiControl(AppState& st, const std::string& name);
 extern float g_uiScale;
 
 bool pasteNodeSnapshots(AppState& st, int parent, const std::vector<inspector::NodeSnapshot>& snapshots) {
+    if (aiDocumentBusy(st)) { return false; }
     if (!st.inspectorUi.commitAll(*st.editDocument)) {
         st.nodePasteError = "请先修正无效属性，再粘贴节点"; st.status = st.nodePasteError; logLine(st, st.status); return false;
     }
@@ -3044,6 +3057,7 @@ void pollCcreatorExport(AppState& st) {
 }
 
 void createChildNode(AppState& st, int parentId) {
+    if (aiDocumentBusy(st)) { return; }
     if (!st.inspectorUi.commitAll(*st.editDocument)) {
         st.status = "创建节点失败：请先修正无效属性"; logLine(st, st.status); return;
     }
@@ -3063,6 +3077,7 @@ void createChildNode(AppState& st, int parentId) {
 }
 
 void duplicateSelectedNode(AppState& st, int nodeId) {
+    if (aiDocumentBusy(st)) { return; }
     const auto ids = selectedNodeIds(st, nodeId);
     auto error = st.editDocument->canDuplicateNodes(ids);
     if (error.empty() && !st.inspectorUi.commitAll(*st.editDocument)) error = "请先修正无效属性，再创建副本";
@@ -3085,6 +3100,7 @@ void duplicateSelectedNode(AppState& st, int nodeId) {
 }
 
 void deleteSelectedNode(AppState& st, int nodeId) {
+    if (aiDocumentBusy(st)) { return; }
     const auto ids = selectedNodeIds(st, nodeId);
     auto error = st.editDocument->canRemoveNodes(ids);
     if (error.empty() && !st.inspectorUi.commitAll(*st.editDocument)) error = "请先修正无效属性，再删除节点";
@@ -3259,6 +3275,7 @@ bool validNodeDrag(const AppState& st, const NodeDragPayload& source) {
     return true;
 }
 void performNodeMove(AppState& st) {
+    if (aiDocumentBusy(st)) { st.nodeMoveRequest = {}; return; }
     const auto request = st.nodeMoveRequest; st.nodeMoveRequest = {};
     if (!validNodeDrag(st, request.source) || !request.targetToken ||
         st.editDocument->objectToken(request.target) != request.targetToken) return;
@@ -3785,6 +3802,7 @@ void cancelNodeRename(AppState& st) {
 }
 
 bool beginNodeRename(AppState& st) {
+    if (aiDocumentBusy(st)) { return false; }
     if (st.renameNodeId >= 0 || !st.treeFocused ||
         !st.editDocument->validObject(st.selectedNodeId) ||
         !isNode(st.editDocument->doc.arr[st.selectedNodeId])) return false;
@@ -3802,6 +3820,7 @@ bool beginNodeRename(AppState& st) {
 }
 
 bool commitNodeRename(AppState& st) {
+    if (aiDocumentBusy(st)) { return false; }
     if (!nodeRenameTargetValid(st)) {
         cancelNodeRename(st);
         return false;
@@ -4112,6 +4131,7 @@ void moveResultSelection(AppState& st, int step) {
 }
 
 bool performHistoryAction(AppState& st, bool redo) {
+    if (aiDocumentBusy(st)) { return false; }
     finishMoveDrag(st);
     if (!st.editDocument->hasDocument()) return false;
     if (!st.inspectorUi.commitAll(*st.editDocument)) {
@@ -4946,6 +4966,7 @@ void drawRowTip(const ImVec2& listTopRight, const std::string& text) {
 }
 
 bool saveEditedPrefab(AppState& st) {
+    if (aiDocumentBusy(st)) { st.status = "AI 正在编辑，请先停止任务再保存"; return false; }
     finishMoveDrag(st);
     if (!st.editDocument->hasDocument()) return false;
     if (!st.inspectorUi.commitAll(*st.editDocument)) {
@@ -5230,6 +5251,9 @@ void drawSearchBar(AppState& st) {
 }
 
 void processDocumentAction(AppState& st, bool& running) {
+    if (aiDocumentBusy(st) && (st.pendingAction || g_closeRequested) &&
+        (st.pendingClose || !hasOtherDocumentViews(st))) cancelAiTask();
+    if (aiDocumentBusy(st) && st.pendingAction && (st.pendingClose || !hasOtherDocumentViews(st))) return;
     if (st.moveDrag && (st.pendingAction || g_closeRequested || ImGui::GetIO().AppFocusLost ||
         st.moveDrag->document != st.editDocument || st.moveDrag->plan.nodeId != st.selectedNodeId)) finishMoveDrag(st);
     if (g_closeRequested) {
@@ -5487,7 +5511,7 @@ void drawInspectorContents(AppState& st) {
             st.visualProbeAtlas.reset();
         }
     };
-    ImGui::BeginDisabled(bool(st.moveDrag));
+    ImGui::BeginDisabled(bool(st.moveDrag) || aiDocumentBusy(st));
     st.inspectorUi.draw(*st.editDocument, st.selectedNodeId, documentContextPath(st), g_uiScale, g_session->componentClipboard);
     ImGui::EndDisabled();
     st.inspectorScrollY = ImGui::GetScrollY();
@@ -6117,6 +6141,8 @@ void setDirectoryView(AppState& st, bool directory) {
     st.restoreResultsScroll = true;
 }
 
+#include "ai_ui.inl"
+
 void drawListPanel(AppState& st, float height) {
     st.resultListFocused = false;
     st.searchInputId = 0;
@@ -6134,6 +6160,20 @@ void drawListPanel(AppState& st, float height) {
         std::min(260.0f * g_uiScale, listAvailable * 0.5f) - 6.0f - ImGui::GetStyle().ItemSpacing.x * 2));
     ImGui::BeginChild("##list", ImVec2(listWidth, height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    const bool aiWasSelected = st.aiPanelSelected;
+    if (ImGui::Selectable("预制列表", !st.aiPanelSelected, 0, ImVec2(ImGui::CalcTextSize("预制列表").x + 14 * g_uiScale, 0))) st.aiPanelSelected = false;
+    recordUiControl(st, "left-tab-prefabs"); ImGui::SameLine();
+    if (ImGui::Selectable("AI", st.aiPanelSelected, 0, ImVec2(38 * g_uiScale, 0))) st.aiPanelSelected = true;
+    recordUiControl(st, "left-tab-ai");
+    if (aiWasSelected != st.aiPanelSelected) { st.restoreResultsScroll = st.restoreDynamicScroll = true; saveGuiState(st); }
+    ImGui::Separator();
+    if (st.aiPanelSelected) {
+        drawAiPanel(st);
+        ImGui::EndChild(); recordUiControl(st, "list-panel");
+        splitterBar("##splitL", &st.leftW, 160.0f * g_uiScale, 700.0f, height, +1.0f);
+        recordUiControl(st, "list-splitter");
+        return;
+    }
     const bool listFocused = ImGui::IsWindowFocused();
     if (listFocused) { st.resultListFocused = true; st.focusPanel = 1; }
     if (listFocused && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) st.listFocusTarget = 1;
@@ -6367,7 +6407,7 @@ void drawUi(AppState& st, bool& wantQuit) {
             ImGui::Separator();
             if (ImGui::MenuItem("新建预制文件", "Ctrl+N")) requestWorkspace("new-prefab", st.workspaceId);
             recordUiControl(st, "menu-new-prefab");
-            if (ImGui::MenuItem("保存", "Ctrl+S", false, st.editDocument->hasDocument())) st.saveRequested = true;
+            if (ImGui::MenuItem("保存", "Ctrl+S", false, st.editDocument->hasDocument() && !aiDocumentBusy(st))) st.saveRequested = true;
             recordUiControl(st, "menu-save-prefab");
             if (ImGui::MenuItem("保存并生成ccreator", "Ctrl+Alt+S", false, st.editDocument->hasDocument() && !ccreatorExportBusy())) st.ccreatorRequested = true;
             recordUiControl(st, "menu-save-ccreator");
@@ -6378,10 +6418,10 @@ void drawUi(AppState& st, bool& wantQuit) {
         const bool operationMenuOpen = ImGui::BeginMenu("操作");
         recordUiControl(st, "menu-operation");
         if (operationMenuOpen) {
-            const bool canUndo = st.editDocument->hasDocument() && (st.editDocument->canUndo() || st.inspectorUi.hasDrafts());
+            const bool canUndo = !aiDocumentBusy(st) && st.editDocument->hasDocument() && (st.editDocument->canUndo() || st.inspectorUi.hasDrafts());
             if (ImGui::MenuItem("撤销", "Ctrl+Z", false, canUndo)) st.historyRequested = -1;
             recordUiControl(st, "menu-undo");
-            if (ImGui::MenuItem("重做", "Ctrl+Y", false, st.editDocument->canRedo())) st.historyRequested = 1;
+            if (ImGui::MenuItem("重做", "Ctrl+Y", false, !aiDocumentBusy(st) && st.editDocument->canRedo())) st.historyRequested = 1;
             recordUiControl(st, "menu-redo");
             ImGui::EndMenu();
         }
@@ -7397,7 +7437,8 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
     const auto op = action.value("op", "");
     std::string error;
     ordered_json details = ordered_json::object();
-    if (atlas::testAction(action, error)) {}
+    if (aiTestAction(st, action, details, error)) {}
+    else if (atlas::testAction(action, error)) {}
     else if (op == "save-dialog")
         g_testPrefabSaveChoices.push_back({action.value("path", ""), action.value("error", ""), action.value("overwrite", false)});
     else if (op == "new-prefab") requestWorkspace("new-prefab", st.workspaceId);
@@ -7593,6 +7634,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"treeRevealPending", st.expandTreePending}, {"treeScrollPending", false}};
     report["inspectorLanguage"] = inspector::inspectorLanguageCode(g_session->inspectorLanguage);
     report["nodeTree"] = nodeTreeTestState(st);
+    report["ai"] = aiTestReport();
     report["propertyLabels"] = st.showInspector && !st.nodePanelCollapsed
         ? ordered_json(st.inspectorUi.propertyLabels) : ordered_json::object();
     const auto preview = st.inspectorUi.previewInfo();
@@ -7810,6 +7852,14 @@ int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
     const std::vector<std::string> args = wideArgsUtf8();
+    if (args.size() >= 2 && args[1] == "--ai-mcp-stdio") {
+        std::string pipe, token;
+        for (size_t i = 2; i + 1 < args.size(); ++i) {
+            if (args[i] == "--ai-pipe") pipe = args[++i];
+            else if (args[i] == "--ai-token") token = args[++i];
+        }
+        return prefab_ai::runMcpStdio(pipe, token);
+    }
     if (args.size() == 3 && args[1] == "--sfx-worker") return pr::runSfxPreviewWorker(args[2]);
     const ULONGLONG guiStartedAt = GetTickCount64();
     const int argCount = static_cast<int>(args.size());
@@ -8466,6 +8516,7 @@ int main(int argc, char** argv) {
                         static_cast<double>(ImGui::GetStyle().FontScaleMain), st.status.c_str());
             std::fflush(stdout);
         }
+        shutdownAi();
         atlas::shutdown();
         for (auto& workspace : session.workspaces) releaseWorkspaceResources(*workspace);
         ImGui_ImplDX11_Shutdown();
@@ -8516,6 +8567,7 @@ int main(int argc, char** argv) {
 
         // 最小化时没有可画的内容，而 Present 也不再按刷新率节流——整帧循环会空转
         // （实测约 2 万帧/秒，白烧 CPU 并刷屏布局探针）。这里只轮询消息、不跑帧。
+        pollAiTasks();
         if (IsIconic(hwnd)) {
             Sleep(10);
             continue;
@@ -8550,6 +8602,7 @@ int main(int argc, char** argv) {
 
     }
 
+    shutdownAi();
     atlas::shutdown();
     saveGuiState(st);   // 退出时落盘（路径 + 上次打开的 prefab + 索引路径）
     for (auto& workspace : session.workspaces) releaseWorkspaceResources(*workspace);

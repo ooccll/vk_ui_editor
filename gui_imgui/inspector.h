@@ -92,6 +92,7 @@ public:
     ordered_json pickerState() const;
     std::string referenceLog() const;
     bool hasDrafts() const;
+    ordered_json searchAssets(const std::string& prefabPath, const ordered_json& query);
     bool conflictAt(const ImVec2& position) const;
     void forgetRemovedObjects(const std::set<int>& objects);
     ordered_json componentClipboardState() const;

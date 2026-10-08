@@ -269,7 +269,7 @@ ordered_json workspaceStateJson(const AppState& st) {
         {"result_mode", st.resultMode}, {"similar_source", st.similarSource}, {"preview", buildPreviewStateJson(st)},
         {"center_content", st.centerContentByBounds}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
         {"selected", st.selectedNodeId}, {"inspector", st.showInspector}, {"node_panel_collapsed", st.nodePanelCollapsed},
-        {"list_panel_collapsed", st.listPanelCollapsed},
+        {"list_panel_collapsed", st.listPanelCollapsed}, {"ai_panel_selected", st.aiPanelSelected},
         {"list_view", st.directoryView ? "directory" : "flat"},
         {"directory_expansion_initialized", st.directoryExpansionInitialized},
         {"expanded_dirs", st.expandedDirectories},
@@ -341,6 +341,7 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
             if (!value.is_number() || !std::isfinite(value.get<double>())) invalid();
     }
     if (config.contains("list_view") && config["list_view"] != "flat" && config["list_view"] != "directory") invalid();
+    if (config.contains("ai_panel_selected") && config["ai_panel_selected"].is_boolean()) st.aiPanelSelected = config["ai_panel_selected"].get<bool>();
     st.workspaceId = config.value("id", st.workspaceId);
     st.prefabRoot = config.value("prefab_root", st.prefabRoot);
     st.indexPath = config.value("index_path", st.indexPath);
@@ -669,6 +670,7 @@ void drawWorkspaceTabs(AppState& st) {
 
 void drawSessionUi(AppState& fallback, bool& running) {
     initializeWorkspaces(fallback);
+    pollAiTasks();
     auto& session = *g_session;
     pollWorkspaceTasks();
     if (session.approvedCloseId) { closeWorkspace(session.approvedCloseId); session.approvedCloseId = 0; }
@@ -727,7 +729,8 @@ void drawSessionUi(AppState& fallback, bool& running) {
             }
         }
     }
-    if (session.exitRequested && !activeWorkspace(fallback).unsavedPopup && !activeWorkspace(fallback).pendingAction) {
+    if (session.exitRequested && g_ai.active) { cancelAiTask(); pollAiTasks(); }
+    if (session.exitRequested && !g_ai.active && !activeWorkspace(fallback).unsavedPopup && !activeWorkspace(fallback).pendingAction) {
         AppState* pending = nullptr;
         // 先处理每页草稿，再处理共享文档；每个文档只需保存或放弃一次。
         for (const auto& workspace : session.workspaces) {
@@ -763,6 +766,7 @@ ordered_json workspaceTestReport() {
     if (g_session) for (const auto& workspace : g_session->workspaces) {
         const auto& st = *workspace;
         auto entry = workspaceStateJson(st);
+        entry["ai_busy"] = aiDocumentBusy(st); entry["document_revision"] = st.editDocument->revision; entry["rendered_revision"] = st.renderedRevision;
         entry["dirty"] = st.editDocument->dirty(); entry["drafts"] = st.inspectorUi.hasDrafts();
         entry["canUndo"] = st.editDocument->canUndo(); entry["canRedo"] = st.editDocument->canRedo();
         entry["untitled"] = st.editDocument->isUntitled(); entry["document_name"] = st.currentName;
