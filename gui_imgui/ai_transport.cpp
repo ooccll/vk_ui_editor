@@ -16,6 +16,7 @@ namespace prefab_ai {
 namespace {
 constexpr size_t kMessageLimit = 32 * 1024 * 1024;
 constexpr size_t kOutputLimit = 64 * 1024 * 1024;
+constexpr size_t kQueuedLineLimit = 65536;
 constexpr size_t kStderrLimit = 1024 * 1024;
 constexpr DWORD kBridgeTimeout = 60000;
 constexpr DWORD kInputWriteTimeout = 3000;
@@ -203,7 +204,7 @@ struct HiddenProcess::Impl {
     bool enqueue(std::string line) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         std::lock_guard<std::mutex> lock(mutex);
-        if (line.size() > kMessageLimit || outputBytes + line.size() + 1 > kOutputLimit) return false;
+        if (line.size() > kMessageLimit || outputBytes + line.size() + 1 > kOutputLimit || lines.size() >= kQueuedLineLimit) return false;
         outputBytes += line.size() + 1;
         lines.emplace_back(std::move(line)); ready.notify_all(); return true;
     }
@@ -220,7 +221,7 @@ struct HiddenProcess::Impl {
             if (overflow || partial.size() > kMessageLimit) { overflow = true; break; }
         }
         if (overflow) {
-            appendError("\nAI protocol stdout limit exceeded; process terminated.\n");
+            appendError("\nAI protocol stdout size or queued-line limit exceeded; process terminated.\n");
             if (job.valid()) TerminateJobObject(job.value, 1);
         } else if (!partial.empty()) enqueue(std::move(partial));
         std::lock_guard<std::mutex> lock(mutex); closed = true; ready.notify_all();

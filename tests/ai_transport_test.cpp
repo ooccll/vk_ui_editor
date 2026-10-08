@@ -67,6 +67,7 @@ int main(int argc, char** argv) {
                 writeStdout("{\"ok\":true}\n"); return 0;
             }
             if (mode == "--oversize") { writeStdout(std::string(33 * 1024 * 1024, 'x')); Sleep(30000); return 0; }
+            if (mode == "--empty-flood") { writeStdout(std::string(100000, '\n')); Sleep(30000); return 0; }
             if (mode == "--hang") { Sleep(30000); return 0; }
             if (mode == "--descendant") {
                 wchar_t self[32768]; GetModuleFileNameW(nullptr, self, 32768);
@@ -122,6 +123,14 @@ int main(int argc, char** argv) {
             HiddenProcess child;
             require(!child.start(self, {}, "Z:\\does-not-exist", {}, error) && !error.empty(), "Invalid cwd accepted");
             require(!child.start("unsafe%wrapper.cmd", {}, cwd, {}, error), "Unsafe wrapper path accepted"); checks += 2;
+        }
+        {
+            HiddenProcess child; require(child.start(self, {"--empty-flood"}, cwd, {}, error), error.c_str());
+            auto deadline = GetTickCount64() + 5000;
+            // Do not consume lines: even empty messages have container overhead.
+            while (child.running() && GetTickCount64() < deadline) Sleep(2);
+            require(!child.running(), "Empty-line flood bypassed the stdout queue bound");
+            require(child.takeStderr().find("queued-line limit exceeded") != std::string::npos, "Queued-line limit failure not reported"); checks += 2;
         }
         {
             HiddenProcess child; require(child.start(self, {"--hang"}, cwd, {}, error), error.c_str());
