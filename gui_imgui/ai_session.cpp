@@ -79,6 +79,7 @@ struct AiSession::Impl {
     std::mutex mutex;
     std::vector<SessionEvent> events;
     std::map<std::string,std::string> sessions;
+    std::map<std::string,std::string> versions;
     SessionConfig config;
     std::string currentSession, currentTurn;
     int serial=0;
@@ -95,6 +96,15 @@ struct AiSession::Impl {
             else if(config.provider==Provider::Grok && !currentSession.empty()) send(p,Json{{"jsonrpc","2.0"},{"method","session/cancel"},{"params",{{"sessionId",currentSession}}}});
             else if(!currentTurn.empty()) send(p,Json{{"id",++serial},{"method","turn/interrupt"},{"params",{{"threadId",currentSession},{"turnId",currentTurn}}}});
         } catch(...) {}
+        auto grace=Clock::now()+std::chrono::milliseconds(1200);
+        while(p.running() && Clock::now()<grace) {
+            std::string line;auto state=p.readLine(line,50);
+            if(state==ReadResult::Closed) break;
+            if(state==ReadResult::Line) {
+                auto reply=Json::parse(line,nullptr,false);
+                if(reply.is_object() && (str(reply,"type")=="result" || str(reply,"method")=="turn/completed" || str(member(reply,"result"),"stopReason")=="cancelled")) break;
+            }
+        }
         // terminate owns a Job Object, including MCP grandchildren. The host
         // revokes the bridge lease when Cancel is clicked, before any late call.
         p.terminate(); throw std::runtime_error("__cancelled__");
@@ -131,7 +141,7 @@ struct AiSession::Impl {
             if(options.is_array()) for(const auto& o:options) if(str(o,"kind")== (allowed?"allow_once":"reject_once")) option=str(o,"optionId");
             result=option.empty()?Json{{"outcome",{{"outcome","cancelled"}}}}:Json{{"outcome",{{"outcome","selected"},{"optionId",option}}}};
             if(!allowed) emit(EventKind::Status,"已阻止当前预制编辑范围外的工具调用");
-        } else if(config.provider==Provider::Grok && method=="x.ai/hooks/run") {
+        } else if(config.provider==Provider::Grok && (method=="x.ai/hooks/run" || method=="_x.ai/hooks/run")) {
             const auto& input=member(params,"input").is_object()?member(params,"input"):params;
             const auto tool=str(input,"toolName",str(input,"tool_name"));
             const auto& args=member(input,"toolInput").is_object()?member(input,"toolInput"):member(input,"tool_input");
@@ -161,7 +171,7 @@ struct AiSession::Impl {
                 if(type=="agentMessage" && method=="item/completed" && !streamedItems.count(str(item,"id"))) emit(EventKind::Text,str(item,"text"));
             }
             if(method=="error") emit(EventKind::Error,str(member(data,"error"),"message","Codex 请求失败"));
-        } else if(config.provider==Provider::Grok && (method=="session/update" || method=="x.ai/session/update")) {
+        } else if(config.provider==Provider::Grok && (method=="session/update" || method=="x.ai/session/update" || method=="_x.ai/session/update")) {
             const auto& u=member(data,"update"); const auto type=str(u,"sessionUpdate");
             if(type=="agent_message_chunk") emit(EventKind::Text,str(member(u,"content"),"text"));
             if(type=="tool_call" || type=="tool_call_update") emit(EventKind::Status,str(u,"title",str(u,"status","执行工具")),Json{{"tool",str(u,"title")},{"state",str(u,"status")}});
@@ -184,7 +194,7 @@ struct AiSession::Impl {
     }
     Json commandJson(const std::vector<std::string>& args) {
         HiddenProcess p; std::string error;
-        if(!p.start(config.exe,args,config.cwd,{},error)) throw std::runtime_error(error);
+        if(!p.start(config.exe,args,config.cwd,processEnv(),error)) throw std::runtime_error(error);
         std::string output; auto until=Clock::now()+std::chrono::seconds(20);
         while(Clock::now()<until) {
             if(cancelled) cancelTurn(p);
@@ -202,9 +212,33 @@ struct AiSession::Impl {
         return parsed;
     }
     Json mcpConfig() { return Json{{"mcpServers",{{"prefab_editor",{{"command",config.bridgeExe},{"args",bridgeArgs(config)}}}}}}; }
+    std::map<std::string,std::string> processEnv() const {
+        std::map<std::string,std::string> result;
+        if(config.provider==Provider::Grok) {
+            for(const auto* key:{"GROK_CLAUDE_MCPS_ENABLED","GROK_CURSOR_MCPS_ENABLED","GROK_CLAUDE_HOOKS_ENABLED","GROK_CURSOR_HOOKS_ENABLED","GROK_CLAUDE_SKILLS_ENABLED","GROK_CURSOR_SKILLS_ENABLED","GROK_MANAGED_MCPS_ENABLED","GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED"}) result[key]="0";
+        }
+        return result;
+    }
+    void version() {
+        auto previous=versions.find(config.exe);
+        if(previous!=versions.end()) {emit(EventKind::Status,previous->second);return;}
+        HiddenProcess p;std::string error,versionText;
+        if(p.start(config.exe,{"--version"},config.cwd,processEnv(),error)) {
+            auto deadline=Clock::now()+std::chrono::seconds(3);
+            while(Clock::now()<deadline && versionText.empty()) {
+                if(cancelled) cancelTurn(p);
+                std::string line;auto result=p.readLine(line,100);
+                if(result==ReadResult::Closed) break;
+                if(result==ReadResult::Line && !line.empty()) versionText=clean(line,config.token).substr(0,160);
+            }
+        }
+        if(versionText.empty()) versionText=std::string(providerName(config.provider))+"：版本未识别，将检测协议能力";
+        else versionText=std::string(providerName(config.provider))+" "+versionText;
+        versions[config.exe]=versionText;emit(EventKind::Status,versionText);
+    }
     void startProcess(HiddenProcess& p,const std::vector<std::string>& args) {
         std::string error;
-        if(!p.start(config.exe,args,config.cwd,{},error)) throw std::runtime_error("无法启动 "+std::string(providerName(config.provider))+": "+error);
+        if(!p.start(config.exe,args,config.cwd,processEnv(),error)) throw std::runtime_error("无法启动 "+std::string(providerName(config.provider))+": "+error);
     }
     Json ksccControl(HiddenProcess& p,const Json& request) {
         auto id=std::to_string(++serial);
@@ -261,7 +295,10 @@ struct AiSession::Impl {
     }
     void codex(bool discovery,const std::string& prompt) {
         HiddenProcess p;
-        Json conf={{"features.shell_tool",false},{"features.apply_patch_freeform",false},{"features.multi_agent",false},{"web_search","disabled"}};
+        // apply_patch_freeform was removed in Codex 0.160. Read-only sandbox
+        // plus denied approvals enforce file-write isolation even if a model
+        // advertises the legacy patch tool.
+        Json conf={{"features.shell_tool",false},{"features.multi_agent",false},{"web_search","disabled"}};
         for(const auto* feature:{"apps","plugins","browser_use","browser_use_external","computer_use","in_app_browser","in_app_local_automation","image_generation","workspace_dependencies","hooks","skill_search"}) conf[std::string("features.")+feature]=false;
         if(!discovery) {
             auto configured=commandJson({"mcp","list","--json"});
@@ -332,7 +369,7 @@ struct AiSession::Impl {
             if(!list.is_array()) throw std::runtime_error("Grok MCP 配置格式不兼容。");
             for(const auto& server:list) {
                 auto name=str(server,"name");
-                if(!name.empty() && name!="prefab_editor") {args.push_back("--deny");args.push_back("MCPTool("+name+"__*)");}
+                if(!name.empty() && name!="prefab_editor") throw std::runtime_error("Grok 配置了其他 MCP（"+name+"）。当前版本无法保证会话隔离，本次未启动编辑；请选择其他 CLI。");
             }
         }
         args.insert(args.end(),{"agent","--no-leader"});
@@ -344,7 +381,7 @@ struct AiSession::Impl {
         const auto& hookCaps=member(member(member(init,"agentCapabilities"),"_meta"),"x.ai/hooks");
         bool guardSupported=false; if(member(hookCaps,"blockingEvents").is_array()) for(const auto& e:hookCaps["blockingEvents"]) if(e=="pre_tool_use") guardSupported=true;
         if(!guardSupported) throw std::runtime_error("当前 Grok 不支持预制编辑所需的工具拦截协议，请升级 CLI。");
-        Json meta={{"agentProfile",{{"name","prefab-editor"},{"tools",Json::array({"search_tool","use_tool"})},{"disallowedTools",Json::array({"Agent"})},{"promptMode",{{"custom",instructions}}}}},{"rules",instructions},{"x.ai/hooks",{{"pre_tool_use",Json::array({Json{{"matcher",".*"},{"hookCallbackIds",Json::array({"prefab-editor-guard"})}}})}}}};
+        Json meta={{"agentProfile",{{"name","prefab-editor"},{"tools",Json::array({"search_tool","use_tool"})},{"disallowedTools",Json::array({"Agent"})},{"injectDefaultTools",false},{"discoverSkills",false},{"inheritSkills",false},{"promptMode",{{"custom",instructions}}}}},{"rules",instructions},{"x.ai/hooks",{{"pre_tool_use",Json::array({Json{{"matcher",".*"},{"hookCallbackIds",Json::array({"prefab-editor-guard"})}}})}}}};
         Json mcp=Json::array({Json{{"name","prefab_editor"},{"command",config.bridgeExe},{"args",bridgeArgs(config)},{"env",Json::array()}}});
         Json request={{"cwd",config.cwd},{"mcpServers",mcp},{"_meta",meta}};
         auto previous=sessions[sessionKey(config)]; if(!previous.empty()) request["sessionId"]=previous;
@@ -353,6 +390,25 @@ struct AiSession::Impl {
         if(currentSession.empty()) throw std::runtime_error("Grok 未返回会话 ID，协议不兼容。");
         sessions[sessionKey(config)]=currentSession;
         if(member(session,"models").is_object()) grokModels(session["models"]);
+        auto readyBy=Clock::now()+std::chrono::seconds(40);
+        for(;;) {
+            auto envelope=rpc(p,"_x.ai/mcp/list",Json{{"sessionId",currentSession}},15);
+            const auto& inventory=member(envelope,"result");
+            if(!member(inventory,"servers").is_array()) throw std::runtime_error("Grok 无法核验当前工具清单，未启动编辑。");
+            bool own=false;
+            for(const auto& server:inventory["servers"]) {
+                auto name=str(server,"name");
+                if(name!="prefab_editor") throw std::runtime_error("Grok 会话继承了其他 MCP（"+name+"）。为避免越过当前预制编辑范围，本次未启动编辑。");
+                own=true;
+            }
+            if(flag(inventory,"sessionMcpResolved")) {
+                if(!own) throw std::runtime_error("Grok 没有连接预制编辑工具，请检查 CLI 版本或组织策略。");
+                break;
+            }
+            if(Clock::now()>readyBy) throw std::runtime_error("Grok 预制工具连接超时；本次未发送 AI 请求。");
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        emit(EventKind::Status,"Grok 已连接当前预制编辑工具");
         if(!config.model.empty()) rpc(p,"session/set_config_option",Json{{"sessionId",currentSession},{"configId","model"},{"value",config.model}});
         if(!config.effort.empty()) rpc(p,"session/set_config_option",Json{{"sessionId",currentSession},{"configId","reasoning_effort"},{"value",config.effort}});
         auto result=rpc(p,"session/prompt",Json{{"sessionId",currentSession},{"prompt",Json::array({Json{{"type","text"},{"text",prompt}}})}},1800);
@@ -372,7 +428,7 @@ struct AiSession::Impl {
         worker=std::thread([this,discovery,prompt] {
             bool ok=true;
             emit(EventKind::Status,discovery?"正在读取可用模型…":"正在连接 "+std::string(providerName(config.provider))+"…");
-            try {switch(config.provider) {case Provider::Kscc:kscc(discovery,prompt);break;case Provider::Codex:codex(discovery,prompt);break;case Provider::Grok:grok(discovery,prompt);break;}}
+            try {version();switch(config.provider) {case Provider::Kscc:kscc(discovery,prompt);break;case Provider::Codex:codex(discovery,prompt);break;case Provider::Grok:grok(discovery,prompt);break;}}
             catch(const std::exception& e) {ok=false;if(cancelled || std::string(e.what())=="__cancelled__") emit(EventKind::Status,"已停止；已应用的修改仍可撤销。");else emit(EventKind::Error,e.what());}
             catch(...) {ok=false;emit(EventKind::Error,"CLI 会话发生未知错误。");}
             emit(EventKind::Done,{},Json{{"success",ok},{"cancelled",bool(cancelled)},{"discovery",discovery},{"sessionId",currentSession}});
