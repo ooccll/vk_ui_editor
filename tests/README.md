@@ -478,6 +478,8 @@ python tests/gui_inspector_edit.py
 python tests/gui_inspector_edit.py --widget-only
 python tests/gui_inspector_edit.py --panel-only
 python tests/gui_inspector_edit.py --wheel-only
+python tests/inspector_display_order.py
+python tests/gui_inspector_order.py
 zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/inspector_edit_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/inspector_edit_test.exe
 gui_imgui\build\inspector_edit_test.exe
 ```
@@ -486,6 +488,15 @@ GUI 脚本只修改 `tests/out/gui_inspector/` 内的隔离 prefab；通过实�
 双击进入、返回、中文输入、保存按钮、输入校验、隐藏节点、切换/关闭提示、引用选择、Lua 数组、
 未保存导出和 DPI 布局。SpriteFrame 场景还覆盖待选不落盘、图像预览、确定提交、关闭放弃、清空待确认
 以及测试 PNG/帧元数据；另验证引用信息在底部日志中保留、可选中复制、路径统一为反斜杠和关闭/确定按钮顺序。
+
+属性顺序专项验证：`inspector_display_order.py` 用本机 Creator 自带加载器重新采集 40 个 Vue 面板定义，
+核对已提交的字段顺序及来源哈希；覆盖全部 71 种可添加组件和 Node，其中 35 种使用专用面板规则。
+另验证通用面板的继承、mixins、私有可见字段、专用面板继承/覆盖和生成稳定性，确保序列化元数据逐字节不变。
+可用 `--creator`、`--engine`、`--project` 指定本机路径。采集只读取安装目录及工程模板，不执行编辑操作。
+`gui_inspector_order.py` 在 `tests/out/inspector_order/gui/` 创建隔离预制，核对 Node、Label、Sprite、
+Button、Layout、LuaBind、ScrollView、Widget 的实际控件位置；覆盖横排/竖排、按钮变色/缩放、填充精灵、
+扩展和未知字段的末尾顺序，以及 1/1.5/2 倍 DPI。各场景均检查无未保存状态、无撤销记录且源文件字节不变。
+属性模型回归也包含顺序、旧存储别名、Animation Clips、PageView 覆盖父类、Joint 混合模板和未知组件保序检查。
 
 `--wheel-only` 验证聚焦且悬停时数值滚轮调整、Shift 十倍步长、锚点/Scale/比例的 `0.1` 步长、
 Widget 单位、输入校验、边界与整数溢出、细分滚轮累积、面板滚动互斥、保存重载及三档 DPI 的窄面板。

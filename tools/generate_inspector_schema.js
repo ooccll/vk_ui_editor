@@ -6,14 +6,14 @@ const componentMetadata = require('./inspector_component_metadata');
 const positional = [], options = {};
 for (let i = 2; i < process.argv.length; ++i) {
   const arg = process.argv[i];
-  if (arg === '--creator-resources' || arg === '--output') {
+  if (arg === '--creator-resources' || arg === '--output' || arg === '--order-output' || arg === '--order-audit') {
     if (!process.argv[i + 1]) throw new Error(`Missing value for ${arg}`);
     options[arg] = process.argv[++i];
   } else if (arg.startsWith('--')) throw new Error(`Unknown option: ${arg}`);
   else positional.push(arg);
 }
 const [engine, project] = positional;
-if (!engine) throw new Error('Usage: node tools/generate_inspector_schema.js <engine> [project] [--creator-resources <resources>] [--output <header>]');
+if (!engine) throw new Error('Usage: node tools/generate_inspector_schema.js <engine> [project] [--creator-resources <resources>] [--output <header>] [--order-output <header>] [--order-audit <json>]');
 const env = {
   'cc.Color.WHITE': {__type__: 'cc.Color', r: 255, g: 255, b: 255, a: 255},
   'cc.Color.BLACK': {__type__: 'cc.Color', r: 0, g: 0, b: 0, a: 255},
@@ -257,6 +257,12 @@ for (const u of units) walk(u.ast, n => {
   classes[t] = {parent, fields};
 });
 const components = componentMetadata.build(units, classes, {name, props, value, walk, resolveType, tooltip});
+if (options['--order-output'] || options['--order-audit']) {
+  const displayOrder = require('./inspector_display_order');
+  const result = displayOrder.build(units, classes, components, {name, props, value, walk, resolveType});
+  if (options['--order-output']) displayOrder.write(options['--order-output'], result);
+  if (options['--order-audit']) fs.writeFileSync(options['--order-audit'], JSON.stringify(result.audit, null, 2) + '\n');
+}
 // These properties are drawn by Creator's custom inspectors, rather than cc.Class metadata.
 if (editorLocale.INSPECTOR) {
   for (const [field, key] of Object.entries({position: 'position', rotation: 'rotation', scale: 'scale',

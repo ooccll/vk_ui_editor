@@ -1,0 +1,652 @@
+{
+  "creatorVersion": "2.4.9",
+  "inspectors": {
+    "packages://inspector/inspectors/comps/block-input-events.js": {
+      "sha256": "dfb0cc71e15d83899864e85d7db5a4f619a9c0d00c5b59c499344c0f176a3fa5",
+      "views": {
+        "cc-block-input-events": {
+          "fields": [],
+          "templateSha256": "6fe2afb3053c82e50d776040cc53e1a97a07ec7a2706a220d4150d82fc6c7608"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/button.js": {
+      "sha256": "fedc0dc19ffbafc118a04b60ef9384adbf780953c5782d30be3cbbfec9c18f47",
+      "views": {
+        "cc-button": {
+          "fields": [
+            "target",
+            "interactable",
+            "enableAutoGrayEffect",
+            "normalMaterial",
+            "grayMaterial",
+            "transition",
+            "normalColor",
+            "pressedColor",
+            "hoverColor",
+            "disabledColor",
+            "duration",
+            "normalSprite",
+            "pressedSprite",
+            "hoverSprite",
+            "disabledSprite",
+            "zoomScale",
+            "clickEvents"
+          ],
+          "templateSha256": "01cdc22bbd7d6b34aa3acf3f8f7ebbe67ae31e75b2c6d50949c6d4a3994bc389"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/camera.js": {
+      "sha256": "2c41d8a381d7519c48cd0aedd8e65165eb89f878bf7373efae406227dffc613d",
+      "views": {
+        "cc-camera": {
+          "fields": [
+            "backgroundColor",
+            "depth",
+            "cullingMask",
+            "clearFlags",
+            "rect",
+            "zoomRatio",
+            "renderStages",
+            "nearClip",
+            "farClip",
+            "alignWithScreen",
+            "ortho",
+            "fov",
+            "orthoSize"
+          ],
+          "templateSha256": "ae9fedd25b7e61800197349b2f2d2d27349b426c89c25efa9455855eabb45ae1"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/cceditbox.js": {
+      "sha256": "415c6d2b04566a8945185867cf2aa32fc46771dbb0164f5ac3062dea1305b0b6",
+      "views": {
+        "cc-editbox": {
+          "fields": [
+            "string",
+            "placeholder",
+            "background",
+            "textLabel",
+            "placeholderLabel",
+            "returnType",
+            "inputFlag",
+            "inputMode",
+            "maxLength",
+            "tabIndex",
+            "editingDidBegan",
+            "textChanged",
+            "editingDidEnded",
+            "editingReturn"
+          ],
+          "templateSha256": "85ca7728c2ddd08692a18c294701f19c7ac66f2d4abc0cbda328c9514634611c"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/cclayout.js": {
+      "sha256": "6c63ae949c6044958a5ca42be3de614261ddab11f1ed29c96d8d1e909ce0897b",
+      "views": {
+        "cc-layout": {
+          "fields": [
+            "type",
+            "resizeMode",
+            "cellSize",
+            "startAxis",
+            "paddingLeft",
+            "paddingRight",
+            "paddingTop",
+            "paddingBottom",
+            "spacingX",
+            "spacingY",
+            "verticalDirection",
+            "horizontalDirection",
+            "affectedByScale"
+          ],
+          "templateSha256": "dd40e39f8d4996f3895a50b65eb6d5e45e9b6e0a63dfb265c2e8682b11d9bb5f"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/ccpageview.js": {
+      "sha256": "70697394a4577dcb4d6e3ff8fa0d45900b4b085168cbe4880c894b1073162aad",
+      "views": {
+        "cc-pageview": {
+          "fields": [
+            "content",
+            "sizeMode",
+            "direction",
+            "scrollThreshold",
+            "autoPageTurningThreshold",
+            "inertia",
+            "brake",
+            "elastic",
+            "bounceDuration",
+            "indicator",
+            "pageTurningSpeed",
+            "pageTurningEventTiming",
+            "pageEvents",
+            "cancelInnerEvents"
+          ],
+          "templateSha256": "17ddb4fd6725094333d7022f03401762650b7e2ad5ec9e3d3d8b526f3e21023a"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/ccwidget.js": {
+      "sha256": "e9aad2b29e99d8adbb30a92df8c2e66509c92f615c60919de9abbc058f1b0a9c",
+      "views": {
+        "cc-widget": {
+          "fields": [
+            "isAlignTop",
+            "top",
+            "isAbsoluteTop",
+            "isAlignLeft",
+            "left",
+            "isAbsoluteLeft",
+            "isAlignRight",
+            "right",
+            "isAbsoluteRight",
+            "isAlignBottom",
+            "bottom",
+            "isAbsoluteBottom",
+            "isAlignHorizontalCenter",
+            "horizontalCenter",
+            "isAbsoluteHorizontalCenter",
+            "isAlignVerticalCenter",
+            "verticalCenter",
+            "isAbsoluteVerticalCenter",
+            "target",
+            "alignMode"
+          ],
+          "templateSha256": "75847cf09ba25856dd6793686e798af85755e46e2088d9e814d1a0f229143266"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/label.js": {
+      "sha256": "38bc49febcb2b98810ce53d820c6051304068baab467543170f12f6b731486a5",
+      "views": {
+        "cc-label": {
+          "fields": [
+            "string",
+            "horizontalAlign",
+            "verticalAlign",
+            "actualFontSize",
+            "fontSize",
+            "_bmFontOriginalSize",
+            "lineHeight",
+            "spacingX",
+            "overflow",
+            "enableWrapText",
+            "font",
+            "fontFamily",
+            "enableBold",
+            "enableItalic",
+            "enableUnderline",
+            "underlineHeight",
+            "cacheMode",
+            "useSystemFont",
+            "srcBlendFactor",
+            "dstBlendFactor",
+            "materials"
+          ],
+          "templateSha256": "e82425a2306b87db92e5d41dc03c3cc857ce00965cb57ea0be9f3619a4a8b0f4"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/light.js": {
+      "sha256": "9526b108b21de71e6309cea6721090b688ae548eb27df1bccffbda7831b96570",
+      "views": {
+        "cc-light-component": {
+          "fields": [
+            "type",
+            "color",
+            "intensity",
+            "range",
+            "spotAngle",
+            "spotExp",
+            "shadowType",
+            "shadowResolution",
+            "shadowDarkness",
+            "shadowMinDepth",
+            "shadowMaxDepth",
+            "shadowFrustumSize"
+          ],
+          "templateSha256": "74d82d96f20fa0f8a08a53356ac7d8fc98ef954d2add0512b35669c0d5116de5"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/mask.js": {
+      "sha256": "ef0b8b1addd5600b7e8ffea891ef59cdab52a9e988da608a0d7247f584935376",
+      "views": {
+        "cc-mask": {
+          "fields": [
+            "type",
+            "inverted",
+            "segements",
+            "alphaThreshold",
+            "spriteFrame"
+          ],
+          "templateSha256": "7e3e3f3a7a1599be73b9ce6a4187e33c4dd528dd97633909cea88aafeaef82ff"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/missing-script.js": {
+      "sha256": "a1c1f67bf0baca74575b5897e86d8d5316e562c9b2152369323ec810daea89d5",
+      "views": {
+        "cc-missing-script": {
+          "fields": [
+            "__scriptAsset"
+          ],
+          "templateSha256": "a822e50299f414a6fa6e311b783495ad24cd42dc8806266969837c96d219968d"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/particle-system.js": {
+      "sha256": "a449e2b0862e3fc9deb5b8970a4f9de57b3e2c6ba33e05d7f283ce5e5edd548c",
+      "views": {
+        "cc-particle-system": {
+          "fields": [
+            "preview",
+            "playOnLoad",
+            "autoRemoveOnFinish",
+            "file",
+            "custom",
+            "spriteFrame",
+            "duration",
+            "emissionRate",
+            "life",
+            "lifeVar",
+            "totalParticles",
+            "startColor",
+            "startColorVar",
+            "endColor",
+            "endColorVar",
+            "angle",
+            "angleVar",
+            "startSize",
+            "startSizeVar",
+            "endSize",
+            "endSizeVar",
+            "startSpin",
+            "startSpinVar",
+            "endSpin",
+            "endSpinVar",
+            "posVar",
+            "positionType",
+            "emitterMode",
+            "gravity",
+            "speed",
+            "speedVar",
+            "tangentialAccel",
+            "tangentialAccelVar",
+            "radialAccel",
+            "radialAccelVar",
+            "rotationIsDir",
+            "startRadius",
+            "startRadiusVar",
+            "endRadius",
+            "endRadiusVar",
+            "rotatePerS",
+            "rotatePerSVar",
+            "srcBlendFactor",
+            "dstBlendFactor"
+          ],
+          "templateSha256": "a2af7d353fc3f53953652d15fb0c54d67e441b6a890f40c3dab2847bf31ca7ea"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/physics/joint.js": {
+      "sha256": "62300457c8894735399a3071b18d762a981ab5ceb841ef07b21703d4c048431c",
+      "views": {
+        "cc-physics-joint": {
+          "fields": [
+            "connectedBody",
+            "$properties"
+          ],
+          "templateSha256": "41bba87ec5b4e5e6040f67ab755b49d8a4b764b0984e9ff0a14659fd6e57f73f"
+        },
+        "cc-distance-joint": {
+          "fields": [
+            "connectedBody",
+            "$properties"
+          ],
+          "templateSha256": "f98ba62a1c3df82fb831d707be60a3a1b1cf1e41c5ddc85ce42c96485c0ba3ca"
+        },
+        "cc-revolute-joint": {
+          "fields": [
+            "connectedBody",
+            "$properties"
+          ],
+          "templateSha256": "f98ba62a1c3df82fb831d707be60a3a1b1cf1e41c5ddc85ce42c96485c0ba3ca"
+        },
+        "cc-motor-joint": {
+          "fields": [
+            "connectedBody",
+            "$properties"
+          ],
+          "templateSha256": "f98ba62a1c3df82fb831d707be60a3a1b1cf1e41c5ddc85ce42c96485c0ba3ca"
+        },
+        "cc-prismatic-joint": {
+          "fields": [
+            "connectedBody",
+            "$properties"
+          ],
+          "templateSha256": "f98ba62a1c3df82fb831d707be60a3a1b1cf1e41c5ddc85ce42c96485c0ba3ca"
+        },
+        "cc-rope-joint": {
+          "fields": [
+            "connectedBody",
+            "$properties"
+          ],
+          "templateSha256": "f98ba62a1c3df82fb831d707be60a3a1b1cf1e41c5ddc85ce42c96485c0ba3ca"
+        },
+        "cc-weld-joint": {
+          "fields": [
+            "connectedBody",
+            "$properties"
+          ],
+          "templateSha256": "f98ba62a1c3df82fb831d707be60a3a1b1cf1e41c5ddc85ce42c96485c0ba3ca"
+        },
+        "cc-wheel-joint": {
+          "fields": [
+            "connectedBody",
+            "$properties"
+          ],
+          "templateSha256": "f98ba62a1c3df82fb831d707be60a3a1b1cf1e41c5ddc85ce42c96485c0ba3ca"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/physics/points-base-collider.js": {
+      "sha256": "123de377a6caeedc219162837f135d41e51cdd2267fb132aafabf3719b8dae21",
+      "views": {
+        "points-base-collider": {
+          "fields": [
+            "threshold",
+            "$properties"
+          ],
+          "templateSha256": "e1ab51da643c122b08e6c2c17e268ad8d7b73e52e541e88b2d31268f025b7cd6"
+        },
+        "cc-physics-chain-collider": {
+          "fields": [
+            "threshold",
+            "$properties"
+          ],
+          "templateSha256": "88c46eafaed1844656c1df380b548180d19cf7f6b3fc8385a16ee646eebde7b4"
+        },
+        "cc-polygon-collider": {
+          "fields": [
+            "threshold",
+            "$properties"
+          ],
+          "templateSha256": "88c46eafaed1844656c1df380b548180d19cf7f6b3fc8385a16ee646eebde7b4"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/richtext.js": {
+      "sha256": "57f1f2d4261ad97cf4587b998f78679842996cb573e3396cbf028e2b0bacb99f",
+      "views": {
+        "cc-richtext": {
+          "fields": [
+            "string",
+            "horizontalAlign",
+            "fontSize",
+            "font",
+            "fontFamily",
+            "useSystemFont",
+            "cacheMode",
+            "maxWidth",
+            "lineHeight",
+            "imageAtlas",
+            "handleTouchEvent"
+          ],
+          "templateSha256": "dcfccee25ba39738a556106f230f6824afb210da2430324ac5187d26fd6622ce"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/safe-area.js": {
+      "sha256": "b7c109c750e334584338f61e5f0056c2a073c7518dc3f441e9bc2816bba42a1c",
+      "views": {
+        "cc-safe-area": {
+          "fields": [],
+          "templateSha256": "1e517eac6d50e909d96c63f218cde4596a59e9c19ab6971b44ddf689f9192575"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/scrollview.js": {
+      "sha256": "6e4e11cfef4c657d16ad2f474f6811ae181adbc2cbd149559b8a0db33706bde8",
+      "views": {
+        "cc-scrollview": {
+          "fields": [
+            "content",
+            "horizontal",
+            "vertical",
+            "inertia",
+            "brake",
+            "elastic",
+            "bounceDuration",
+            "horizontalScrollBar",
+            "verticalScrollBar",
+            "scrollEvents",
+            "cancelInnerEvents"
+          ],
+          "templateSha256": "500a18eee73923771495bcf958812849735f2c84f5980348a791c7a5bb585580"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/skeleton-animation.js": {
+      "sha256": "f5f6d8c9010f56f0b27949daebb357e77d4863509a60ec455f751f20e4e13d69",
+      "views": {
+        "cc-skeleton-animation": {
+          "fields": [
+            "$properties"
+          ],
+          "templateSha256": "1d2fe0eddcb10972ba6ccee02278953ec1360437b24a106fdd1ce24b0033e9e5"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/skeleton2d.js": {
+      "sha256": "d5cb17bde5bf2ef29cffd0a21142eb2ef1704dd34bfb8a84b6f58f25f76ef652",
+      "views": {
+        "skeleton2d": {
+          "fields": [
+            "$properties"
+          ],
+          "templateSha256": "4954e40bc96cb51e1029938df458b4d057c43253c0311e81a3f31a629965e22c"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/sprite.js": {
+      "sha256": "440c8ca1015b84a3cfc36c62655f077538e5e2406e0af56a2b6ed467240c23a4",
+      "views": {
+        "cc-sprite": {
+          "fields": [
+            "_atlas",
+            "spriteFrame",
+            "type",
+            "fillType",
+            "fillCenter",
+            "fillStart",
+            "fillRange",
+            "sizeMode",
+            "trim",
+            "srcBlendFactor",
+            "dstBlendFactor",
+            "materials"
+          ],
+          "templateSha256": "f9cc51848a2980762cf7b41b545cbf33aa2a2538d791e9d9feaf9985ad99b77a"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/tiled-layer.js": {
+      "sha256": "3de50fb145b59565fe8e490ed27d17ec429a92b4907f439763eea78aa10c6188",
+      "views": {
+        "cc-tiled-layer": {
+          "fields": [
+            "materials"
+          ],
+          "templateSha256": "5c97dbee0aba1744fdbc2439c3a6f6c7a121771209ab36172a163a5ef387b31b"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/toggle.js": {
+      "sha256": "568c7f8df493061c2c790917a5b378437957facd37c9ac5e3035db92b53e2cc4",
+      "views": {
+        "cc-toggle": {
+          "fields": [
+            "target",
+            "interactable",
+            "enableAutoGrayEffect",
+            "normalMaterial",
+            "grayMaterial",
+            "transition",
+            "normalColor",
+            "pressedColor",
+            "hoverColor",
+            "disabledColor",
+            "duration",
+            "normalSprite",
+            "pressedSprite",
+            "hoverSprite",
+            "disabledSprite",
+            "zoomScale",
+            "isChecked",
+            "checkMark",
+            "toggleGroup",
+            "checkEvents"
+          ],
+          "templateSha256": "a1cf6f15449ebfaf3b48613cbeee735d07aa468019db89008345db801c438e81"
+        }
+      }
+    },
+    "packages://inspector/inspectors/comps/videoplayer.js": {
+      "sha256": "821ef5a58797ffde18b058094b0c80ff5d1bd6e0610be086da945ffcba5ce691",
+      "views": {
+        "cc-videoplayer": {
+          "fields": [
+            "resourceType",
+            "remoteURL",
+            "clip",
+            "currentTime",
+            "volume",
+            "mute",
+            "keepAspectRatio",
+            "isFullscreen",
+            "stayOnBottom",
+            "videoPlayerEvent"
+          ],
+          "templateSha256": "d0740ad325fcafae7c3fa4f8b98f97ff3e1f23109cb98c67d9cf3716a6154dd4"
+        }
+      }
+    },
+    "packages://inspector/share/node-section.js": {
+      "sha256": "bcbe6e94b034ad5d24af22413253730b0b7e42870383a6fedb96e7d34c42c7ec",
+      "views": {
+        "cc-node-section": {
+          "fields": [
+            "position",
+            "angle",
+            "eulerAngles",
+            "scale",
+            "anchor",
+            "size",
+            "color",
+            "opacity",
+            "skew",
+            "group"
+          ],
+          "templateSha256": "123ec2915105a1402e57354cf46d400e4e1bd414a412ba288ced4654f9a8d533"
+        }
+      }
+    },
+    "packages://inspector/share/blend.js": {
+      "sha256": "301618cfa7e40ce02eb1043ca40c8b9c4895ba80bc619d5db0fe76a78c4803b3",
+      "views": {
+        "cc-blend-section": {
+          "fields": [
+            "srcBlendFactor",
+            "dstBlendFactor"
+          ],
+          "templateSha256": "274cc85d5ef900aec1ddba8cbfd7a5c178174d543f5701db4bfca13198b53755"
+        }
+      }
+    },
+    "packages://inspector/share/gray-material.js": {
+      "sha256": "97b629e7affdeae3dadc4574b548555f8c45c9c5f7268aed38914366f7f76f5c",
+      "views": {
+        "cc-gray-section": {
+          "fields": [
+            "normalMaterial",
+            "grayMaterial"
+          ],
+          "templateSha256": "b6b79f866bb6c3d6ebbcc968a4558937ac5991117aff728542266335907730ee"
+        }
+      }
+    },
+    "project://packages/creator-luacpp-support/inspector/CCLuaBind-inspector.js": {
+      "sha256": "6116b5792a666348717d1aa6c6626509468a930ae238f6b91150b71d2ba1a7fb",
+      "views": {
+        "luaBind-inspector": {
+          "fields": [
+            "bFirstOnEnter",
+            "scriptPath",
+            "variables",
+            "bindVariable",
+            "variablesTable",
+            "tempAddVariablesTableSubNode",
+            "tempAddVariablesTableName",
+            "constVariables",
+            "bindConstVariableName",
+            "bindConstVariableValue",
+            "animNode",
+            "fadeInClips",
+            "fadeOutClips"
+          ],
+          "templateSha256": "125966c2fb8b4ed4a468cc8c91b6e3a8c96b8a71c1f77f7a9322bca7e7165b55"
+        }
+      }
+    },
+    "project://packages/creator-luacpp-support/inspector/CCLuaRedpoint-inspector.js": {
+      "sha256": "0918eddda5e7a4f9106f977a933783c890eadba453c072d14d29c639ee0b49c8",
+      "views": {
+        "redPoint-inspector": {
+          "fields": [
+            "idList",
+            "bindIDListValue"
+          ],
+          "templateSha256": "5fff95986aa57dffb02eca3f54780ea9a5940ca05a38f75e0e1c8dc74a47d77f"
+        }
+      }
+    },
+    "project://packages/creator-luacpp-support/inspector/CCClearFlag-inspector.js": {
+      "sha256": "aff9596daec17a7ed5bea024dba1d3b0a81b90351556009d784f4d27d796c992",
+      "views": {
+        "clearFlag-inspector": {
+          "fields": [],
+          "templateSha256": "2afe0adc878853031e3706e15ffde31788170fb15490a26d495786f9d72b7e23"
+        }
+      }
+    },
+    "project://packages/creator-luacpp-support/inspector/CCPersistentUUID-inspector.js": {
+      "sha256": "c5977c21523ba76b6c4612c5ec89729d5bb9b242183cf47bb212d8ade7ed4554",
+      "views": {
+        "persistentUUID-inspector": {
+          "fields": [
+            "PersistentUUID"
+          ],
+          "templateSha256": "c7dafbbf76fb11ff9c4933c8fcfe68e98365a66a2b0306cf91c0ab42bd7fcbb2"
+        }
+      }
+    },
+    "project://packages/creator-luacpp-support/inspector/CCBindPersistent-inspector.js": {
+      "sha256": "c1082aebadabf326c2fe674b733f38ca1270f11044094d0b6c8aa5c466e7cf51",
+      "views": {
+        "bindPersistent-inspector": {
+          "fields": [
+            "persistentNodes",
+            "bindPersistentNode"
+          ],
+          "templateSha256": "840913bb8c8b0966470d6e5ec2d3546c2a7e24b4972752f3f8de71eaff4a75a6"
+        }
+      }
+    }
+  }
+}

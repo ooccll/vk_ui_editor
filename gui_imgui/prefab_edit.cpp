@@ -1,5 +1,6 @@
 #include "prefab_edit.h"
 #include "inspector_schema_data.h"
+#include "inspector_order_data.h"
 #include "cocos_clipboard.h"
 #include <algorithm>
 #include <atomic>
@@ -54,6 +55,43 @@ void collectProperties(const std::string& type, std::vector<Property>& out, std:
         Property p = fromJson(f);
         auto it = std::find_if(out.begin(), out.end(), [&](const Property& x) { return x.name == p.name; });
         if (it == out.end()) out.push_back(std::move(p)); else *it = std::move(p);
+    }
+}
+void sortDisplayProperties(std::string type, std::vector<Property>& properties) {
+    static const auto orders = [] {
+        std::map<std::string, std::map<std::string, size_t>> result;
+        const auto data = ordered_json::parse(kInspectorDisplayOrderJson);
+        for (auto it = data.begin(); it != data.end(); ++it) {
+            auto& ranks = result[it.key()];
+            for (size_t i = 0; i < it.value().size(); ++i)
+                ranks.emplace(it.value()[i].get<std::string>(), i);
+        }
+        return result;
+    }();
+    std::set<std::string> visited;
+    while (!type.empty() && visited.insert(type).second) {
+        const auto it = orders.find(type);
+        if (it != orders.end()) {
+            const auto& ranks = it->second;
+            const auto rank = [&](const Property& p) {
+                auto found = ranks.find(p.name);
+                // Custom Inspectors also expose fields (e.g. normalMaterial)
+                // that arrive through the private-field fallback editor.
+                if (found == ranks.end() && p.name == p.key) {
+                    const auto prefix = p.name.rfind("_N$", 0) == 0 ? 3u : p.name.rfind("_", 0) == 0 ? 1u : 0u;
+                    if (prefix) found = ranks.find(p.name.substr(prefix));
+                }
+                return found == ranks.end() ? ranks.size() : found->second;
+            };
+            // Only the temporary display list moves. Unknown/extension fields
+            // retain their relative order after the Creator-visible fields.
+            std::stable_sort(properties.begin(), properties.end(), [&](const Property& a, const Property& b) {
+                return rank(a) < rank(b);
+            });
+            return;
+        }
+        if (!schema().contains(type)) return;
+        type = schema()[type].value("parent", "");
     }
 }
 int flagMask(const std::string& key) {
@@ -796,6 +834,7 @@ std::vector<Property> properties(const ordered_json& o) {
         applyExtraTooltip(t, p);
         out.push_back(std::move(p));
     }
+    sortDisplayProperties(t, out);
     return out;
 }
 Property propertyFor(const ordered_json& o, const std::string& key) {

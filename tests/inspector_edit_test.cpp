@@ -12,6 +12,66 @@ void check(bool ok, const char* message) {
     ++checks;
     if (!ok) throw std::runtime_error(message);
 }
+void checkDisplayOrder(const ordered_json& object, const std::vector<std::string>& expected, const char* message) {
+    const auto before = object.dump();
+    const auto fields = inspector::properties(object);
+    size_t next = 0;
+    for (const auto& p : fields) if (next < expected.size() && p.name == expected[next]) ++next;
+    if (next != expected.size()) {
+        std::fprintf(stderr, "Missing/out of order: %s; actual:", expected[next].c_str());
+        for (const auto& p : fields) std::fprintf(stderr, " %s", p.name.c_str());
+        std::fprintf(stderr, "\n");
+    }
+    check(next == expected.size(), message);
+    check(object.dump() == before, "display sorting leaves property storage and JSON order unchanged");
+}
+ordered_json displayFixture(const std::string& type) {
+    for (const auto& c : inspector::componentCatalog()) if (c.type == type) {
+        auto object = c.defaults;
+        object["__type__"] = type;
+        return object;
+    }
+    throw std::runtime_error("Missing component fixture: " + type);
+}
+void displayOrderChecks() {
+    auto label = displayFixture("cc.Label");
+    label["unknownZ"] = 7; label["unknownA"] = 9;
+    checkDisplayOrder(label, {"string", "horizontalAlign", "verticalAlign", "fontSize", "lineHeight", "spacingX",
+        "overflow", "enableWrapText", "font", "fontFamily", "enableBold", "enableItalic", "enableUnderline",
+        "underlineHeight", "cacheMode", "useSystemFont", "materials", "writingMode", "columnDirection",
+        "verticalCharacterSpacing", "verticalColumnSpacing", "unknownZ", "unknownA"}, "Label follows Creator; extensions and unknowns stay at end");
+    label["_N$string"] = label["_string"]; label.erase("_string");
+    checkDisplayOrder(label, {"string", "fontSize", "materials", "writingMode", "unknownZ", "unknownA"}, "Label deprecated aliases do not change display order");
+    checkDisplayOrder(nodeTemplate("Node", -1, 0), {"position", "rotation", "scale", "anchorPoint", "contentSize",
+        "color", "opacity", "skewX", "skewY", "groupIndex"}, "Node Anchor precedes Size and Skew axes stay together");
+    auto sprite = displayFixture("cc.Sprite"); sprite["_type"] = 3;
+    checkDisplayOrder(sprite, {"spriteFrame", "type", "fillType", "fillCenter", "fillStart", "fillRange",
+        "sizeMode", "trim", "materials"}, "Sprite follows actual custom Inspector, including filled properties");
+    auto button = displayFixture("cc.Button");
+    button["_normalMaterial"] = nullptr; button["_grayMaterial"] = nullptr;
+    checkDisplayOrder(button, {"target", "interactable", "enableAutoGrayEffect", "normalMaterial", "grayMaterial",
+        "transition", "normalColor", "pressedColor", "hoverColor", "disabledColor", "duration", "normalSprite",
+        "pressedSprite", "hoverSprite", "disabledSprite", "zoomScale", "clickEvents"}, "Button custom materials and transition groups follow Creator");
+    checkDisplayOrder(displayFixture("cc.Layout"), {"type", "resizeMode", "cellSize", "startAxis",
+        "paddingLeft", "paddingRight", "paddingTop", "paddingBottom", "spacingX", "spacingY", "verticalDirection",
+        "horizontalDirection", "affectedByScale"}, "Layout padding matches custom Inspector order");
+    checkDisplayOrder(displayFixture("cc.LuaBind"), {"bFirstOnEnter", "scriptPath", "variables",
+        "variablesTable", "constVariables", "animNode", "fadeInClips", "fadeOutClips"}, "LuaBind generated template groups match Creator");
+    checkDisplayOrder(displayFixture("cc.Animation"), {"defaultClip", "_clips", "playOnLoad"},
+        "Generic Inspector retains visible private properties in declaration position");
+    checkDisplayOrder(displayFixture("cc.ScrollView"), {"content", "horizontal", "vertical", "inertia",
+        "elastic", "bounceDuration", "showScrollBar", "barMarginFromBoundary", "barMarginForLength", "scrollEvents",
+        "cancelInnerEvents", "bounceWhenNeeded", "whiteSwallowTouches"}, "ScrollView uses active generic Inspector");
+    checkDisplayOrder(displayFixture("cc.PageView"), {"content", "sizeMode", "direction", "scrollThreshold",
+        "autoPageTurningThreshold", "inertia", "elastic", "bounceDuration", "indicator", "pageTurningSpeed",
+        "pageTurningEventTiming", "pageEvents", "cancelInnerEvents"}, "PageView custom order overrides ScrollView parent");
+    checkDisplayOrder(displayFixture("cc.SkeletonAnimation"), {"defaultClip", "_clips", "playOnLoad", "model"},
+        "Generic template expands inherited properties in place");
+    checkDisplayOrder(displayFixture("cc.DistanceJoint"), {"connectedBody", "anchor", "connectedAnchor",
+        "collideConnected", "distance", "frequency", "dampingRatio"}, "Joint custom prefix precedes generic fields");
+    checkDisplayOrder(ordered_json{{"__type__", "unknown.Component"}, {"z", 1}, {"a", 2}}, {"z", "a"},
+        "Unknown component retains its original field order");
+}
 ordered_json fixture() {
     auto root = nodeTemplate("Root", -1, 5); root["_parent"] = nullptr;
     root["_children"] = ordered_json::array({mkRef(6)});
@@ -32,6 +92,7 @@ ordered_json fixture() {
 }
 int main() {
     try {
+        displayOrderChecks();
         const fs::path folder = u8path("tests/out/inspector_model");
         fs::create_directories(folder);
         const fs::path path = folder / u8path("编辑测试.prefab");
