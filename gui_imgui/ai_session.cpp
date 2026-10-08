@@ -262,10 +262,13 @@ struct AiSession::Impl {
     void codex(bool discovery,const std::string& prompt) {
         HiddenProcess p;
         Json conf={{"features.shell_tool",false},{"features.apply_patch_freeform",false},{"features.multi_agent",false},{"web_search","disabled"}};
+        for(const auto* feature:{"apps","plugins","browser_use","browser_use_external","computer_use","in_app_browser","in_app_local_automation","image_generation","workspace_dependencies","hooks","skill_search"}) conf[std::string("features.")+feature]=false;
         if(!discovery) {
             auto configured=commandJson({"mcp","list","--json"});
             if(!configured.is_array()) throw std::runtime_error("Codex MCP 配置格式不兼容。");
-            for(const auto& s:configured) {auto name=str(s,"name");if(!name.empty()) conf["mcp_servers."+name+".enabled"]=false;}
+            // Some built-in entries have no transport. An enabled=false leaf
+            // alone would create an invalid transport-less configuration.
+            for(const auto& s:configured) {auto name=str(s,"name");if(!name.empty()) conf["mcp_servers."+name]=Json{{"enabled",false},{"command","disabled-by-prefab-editor"}};}
             conf["mcp_servers.prefab_editor"]={{"command",config.bridgeExe},{"args",bridgeArgs(config)},{"enabled",true},{"required",true},{"startup_timeout_sec",30}};
         }
         startProcess(p,{"app-server"});
@@ -289,6 +292,11 @@ struct AiSession::Impl {
         currentSession=str(member(thread,"thread"),"id");
         if(currentSession.empty()) throw std::runtime_error("Codex 未返回线程 ID，协议不兼容。");
         sessions[sessionKey(config)]=currentSession;
+        auto inventory=rpc(p,"mcpServerStatus/list",Json{{"threadId",currentSession},{"limit",100}});
+        if(member(inventory,"data").is_array()) for(const auto& server:inventory["data"]) {
+            const auto& tools=member(server,"tools");
+            if(str(server,"name")!="prefab_editor" && !tools.empty()) throw std::runtime_error("Codex 仍暴露其他 MCP 工具，本轮任务已停止。");
+        }
         Json turn={{"threadId",currentSession},{"input",Json::array({Json{{"type","text"},{"text",prompt}}})},{"approvalPolicy","never"},{"sandboxPolicy",{{"type","readOnly"},{"networkAccess",false}}}};
         if(!config.model.empty()) turn["model"]=config.model;
         if(!config.effort.empty()) turn["effort"]=config.effort;
@@ -342,8 +350,8 @@ struct AiSession::Impl {
         if(currentSession.empty()) throw std::runtime_error("Grok 未返回会话 ID，协议不兼容。");
         sessions[sessionKey(config)]=currentSession;
         if(member(session,"models").is_object()) grokModels(session["models"]);
-        if(!config.model.empty()) rpc(p,"session/set_config_option",Json{{"sessionId",currentSession},{"configId","model"},{"value",{{"value",config.model}}}});
-        if(!config.effort.empty()) rpc(p,"session/set_config_option",Json{{"sessionId",currentSession},{"configId","reasoning_effort"},{"value",{{"value",config.effort}}}});
+        if(!config.model.empty()) rpc(p,"session/set_config_option",Json{{"sessionId",currentSession},{"configId","model"},{"value",config.model}});
+        if(!config.effort.empty()) rpc(p,"session/set_config_option",Json{{"sessionId",currentSession},{"configId","reasoning_effort"},{"value",config.effort}});
         auto result=rpc(p,"session/prompt",Json{{"sessionId",currentSession},{"prompt",Json::array({Json{{"type","text"},{"text",prompt}}})}},1800);
         auto reason=str(result,"stopReason");
         if(reason=="cancelled") throw std::runtime_error("__cancelled__");
