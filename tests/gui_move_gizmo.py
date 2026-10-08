@@ -80,6 +80,72 @@ def anchor_delta(before, after, dx, dy):
     near(b[1] - a[1], dy)
 
 
+def skeleton_node(report, node_id):
+    def find(node):
+        if node["itemIndex"] == node_id:
+            return node
+        for child in node.get("children", []):
+            found = find(child)
+            if found is not None:
+                return found
+    result = find(report["skeleton"])
+    assert result is not None, node_id
+    return result
+
+
+def local_position(report, node_id, linear):
+    transform = skeleton_node(report, node_id)["transform"]
+    x, y = transform["anchorWorldX"], transform["anchorWorldY"]
+    parent = report["document"][node_id]["_parent"]
+    if parent is None:
+        px, py = report["moveGizmo"]["placement"]
+        px += report["imageSize"][0] / 2
+        py += report["imageSize"][1] / 2
+    else:
+        transform = skeleton_node(report, parent["__id__"])["transform"]
+        px, py = transform["anchorWorldX"], transform["anchorWorldY"]
+    a, b, c, d = linear
+    determinant = a * d - b * c
+    return ((d * (x - px) - c * (y - py)) / determinant,
+            (a * (y - py) - b * (x - px)) / determinant)
+
+
+def snapped_move(before, after, delta=(40, -25), handle="xy", linear=(1, 0, 0, 1)):
+    node_id = before["selected"]
+    original = before["document"][node_id]["_trs"]["array"]
+    base = list(original[:2])
+    # Widget 的生效位置可能不同于序列化位置，使用布局报告中的世界锚点还原。
+    effective = local_position(before, node_id, linear)
+    for component in before["document"][node_id]["_components"]:
+        widget = before["document"][component["__id__"]]
+        if widget["__type__"] == "cc.Widget" and widget.get("_enabled", True):
+            flags = widget["_alignFlags"]
+            if flags & 56:
+                base[0] = effective[0]
+            if flags & 7:
+                base[1] = effective[1]
+    wx = 0 if handle == "y" else delta[0] / before["zoom"]
+    wy = 0 if handle == "x" else -delta[1] / before["zoom"]
+    a, b, c, d = linear
+    determinant = a * d - b * c
+    target = (base[0] + (d * wx - c * wy) / determinant,
+              base[1] + (a * wy - b * wx) / determinant)
+    expected = [math.copysign(math.floor(abs(value) + 0.5), value) for value in target]
+    pos = after["document"][node_id]["_trs"]["array"]
+    assert pos[:2] == expected, (pos[:2], expected, target)
+    assert pos[2:] == original[2:]
+    dx, dy = expected[0] - base[0], expected[1] - base[1]
+    anchor_delta(before, after, (a * dx + c * dy) * before["zoom"],
+                 -(b * dx + d * dy) * before["zoom"])
+    for actual, wanted in zip(local_position(after, node_id, linear), expected):
+        near(actual, wanted)
+    for event in after["events"]:
+        if event["op"] == "move-checkpoint":
+            assert event["active"]
+            values = event["document"][node_id]["_trs"]["array"][:2]
+            assert all(float(value).is_integer() for value in values), values
+
+
 def widget_fixture(flags=9, percent=False, target=False, root=False):
     data = make_fixture()
     owner = 1 if root else 8
@@ -117,16 +183,12 @@ def main():
         enabled = run(exe, f"enabled_{scale}", enable(), scale=scale)
         assert enabled["moveGizmo"]["enabled"] and enabled["moveGizmo"]["visible"]
         assert not enabled["dirty"] and not enabled["canUndo"] and enabled["imageHash"] == base["imageHash"]
-        zoom = enabled["zoom"]
         for handle, delta in (("x", (40, -25)), ("y", (40, -25)), ("xy", (40, -25))):
-            dx = 0 if handle == "y" else delta[0]
-            dy = 0 if handle == "x" else delta[1]
             moved = run(exe, f"move_{handle}_{scale}", enable() + drag(enabled, handle, delta), scale=scale)
             pos = moved["document"][8]["_trs"]["array"]
-            near(pos[0], 50 + dx / zoom); near(pos[1], 20 - dy / zoom)
+            snapped_move(enabled, moved, delta, handle)
             assert pos[2] == 7 and moved["selected"] == 8 and moved["dirty"] and moved["canUndo"]
             assert pos[3:] == enabled["document"][8]["_trs"]["array"][3:]
-            anchor_delta(enabled, moved, dx, dy)
             middle = next(event for event in moved["events"] if event["op"] == "move-checkpoint")
             assert middle["active"] and middle["dirty"] and middle["document"][8]["_trs"] == moved["document"][8]["_trs"]
         actions = enable() + drag(enabled)
@@ -134,7 +196,7 @@ def main():
         assert undone["document"] == enabled["document"] and not undone["dirty"] and not undone["canUndo"]
         anchor_delta(enabled, undone, 0, 0)
         redone = run(exe, f"redo_{scale}", actions + [{"frame": 27, "op": "undo"}, {"frame": 31, "op": "redo"}], scale=scale)
-        anchor_delta(enabled, redone, 40, -25)
+        snapped_move(enabled, redone)
         returned = run(exe, f"return_{scale}", enable() + drag(enabled, back=True), scale=scale)
         assert returned["document"] == enabled["document"] and not returned["dirty"] and not returned["canUndo"]
 
@@ -147,9 +209,7 @@ def main():
 
     root = run(exe, "root_base", enable(), inspect=1)
     root_moved = run(exe, "root_move", enable() + drag(root), inspect=1)
-    anchor_delta(root, root_moved, 40, -25)
-    near(root_moved["document"][1]["_trs"]["array"][0], 40 / root["zoom"])
-    near(root_moved["document"][1]["_trs"]["array"][1], 25 / root["zoom"])
+    snapped_move(root, root_moved)
     assert not root_moved["workspaces"][0]["preview"]["cocos_canvas"]
 
     transformed = make_fixture()
@@ -158,9 +218,7 @@ def main():
     transformed[1]["_trs"]["array"][7:9] = [-2, 0.5]
     rotated = run(exe, "rotated_base", enable(), data=transformed)
     moved = run(exe, "rotated_move", enable() + drag(rotated), data=transformed)
-    anchor_delta(rotated, moved, 40, -25)
-    near(moved["document"][8]["_trs"]["array"][0], 50 - 25 / (2 * rotated["zoom"]))
-    near(moved["document"][8]["_trs"]["array"][1], 20 - 40 / (0.5 * rotated["zoom"]))
+    snapped_move(rotated, moved, linear=(0, -2, -0.5, 0))
     off = run(exe, "rotated_off", data=transformed)
     assert off["imageHash"] == rotated["imageHash"]
 
@@ -174,7 +232,7 @@ def main():
         off = run(exe, name + "_off", data=data, inspect=inspect)
         assert off["imageHash"] == before["imageHash"]
         after = run(exe, name, enable() + drag(before), data=data, inspect=inspect)
-        anchor_delta(before, after, 40, -25)
+        snapped_move(before, after, linear=(-2, 0, 0, 0.5) if target else (1, 0, 0, 1))
         assert after["dirty"] and after["canUndo"]
         offsets_before, offsets_after = before["document"][3], after["document"][3]
         if flags == 45:
@@ -182,6 +240,47 @@ def main():
             near(offsets_after["_bottom"] + offsets_after["_top"], offsets_before["_bottom"] + offsets_before["_top"])
         restored = run(exe, name + "_undo", enable() + drag(before) + [{"frame": 27, "op": "undo"}], data=data, inspect=inspect)
         assert restored["document"] == before["document"] and not restored["dirty"] and not restored["canUndo"]
+        returned = run(exe, name + "_return", enable() + drag(before, back=True), data=data, inspect=inspect)
+        assert returned["document"] == before["document"] and not returned["dirty"] and not returned["canUndo"]
+
+    # 原有小数：单轴移动也校正另一轴；无位移和回到起点则保留原始小数。
+    fractional = make_fixture()
+    fractional[8]["_trs"]["array"][:2] = [50.25, -20.75]
+    unit_view = enable() + [{"frame": 12, "op": "view", "zoom": 1, "x": 0, "y": 0}]
+    before = run(exe, "fractional_base", unit_view, data=fractional)
+    for handle in ("x", "y", "xy"):
+        actions = unit_view + drag(before, handle, delta=(1, -1))
+        moved = run(exe, "fractional_" + handle, actions, data=fractional)
+        snapped_move(before, moved, delta=(1, -1), handle=handle)
+    restored = run(exe, "fractional_undo", actions + [{"frame": 27, "op": "undo"}], data=fractional)
+    assert restored["document"] == before["document"] and not restored["dirty"] and not restored["canUndo"]
+    redone = run(exe, "fractional_redo", actions + [{"frame": 27, "op": "undo"},
+                 {"frame": 31, "op": "redo"}], data=fractional)
+    assert redone["document"] == moved["document"]
+    for name, options in (("click", {"delta": (0, 0)}), ("return", {"back": True})):
+        restored = run(exe, "fractional_" + name, unit_view + drag(before, **options), data=fractional)
+        assert restored["document"] == before["document"] and not restored["dirty"] and not restored["canUndo"]
+
+    # 使用整数屏幕位移和单位缩放，精确检查正负半值及半值两侧。
+    for fraction, expected in ((0.49, [52, -22]), (0.5, [53, -23]), (0.51, [53, -23])):
+        data = make_fixture()
+        data[8]["_trs"]["array"][:2] = [50 + fraction, -20 - fraction]
+        before = run(exe, f"rounding_{fraction}_base", unit_view, data=data)
+        moved = run(exe, f"rounding_{fraction}", unit_view + drag(before, delta=(2, 2)), data=data)
+        snapped_move(before, moved, delta=(2, 2))
+        assert moved["document"][8]["_trs"]["array"][:2] == expected
+
+    # 多帧小幅移动按起点累计计算，不能逐帧舍弃位移或叠加取整偏移。
+    fine_view = enable() + [{"frame": 12, "op": "view", "zoom": 4, "x": 0, "y": 0}]
+    before = run(exe, "fine_base", fine_view)
+    unmoved = run(exe, "fine_below_threshold", fine_view + drag(before, delta=(1, -1)))
+    assert unmoved["document"] == before["document"] and not unmoved["dirty"] and not unmoved["canUndo"]
+    actions = drag(before, delta=(2, -2))
+    start = before["moveGizmo"]["anchor"]
+    actions.insert(2, pointer(17, (start[0] + 1, start[1] - 1)))
+    moved = run(exe, "fine_accumulated", fine_view + actions)
+    snapped_move(before, moved, delta=(2, -2))
+    assert moved["document"][8]["_trs"]["array"][:2] == [51, 21]
 
     layout = make_fixture()
     layout[1]["_components"].append(ref(len(layout)))
@@ -204,8 +303,7 @@ def main():
     zoom_actions = enable() + [{"frame": 12, "op": "view", "zoom": 0.6, "x": 60, "y": -30}]
     zoomed = run(exe, "zoom_base", zoom_actions)
     after = run(exe, "zoom_move", zoom_actions + drag(zoomed))
-    anchor_delta(zoomed, after, 40, -25)
-    near(after["document"][8]["_trs"]["array"][0], 50 + 40 / 0.6)
+    snapped_move(zoomed, after)
     near(after["zoom"], 0.6)
     start = base["moveGizmo"]["anchor"]
     end = [start[0] + 40, start[1] - 25]
@@ -224,7 +322,7 @@ def main():
     assert not wheel["dirty"] and wheel["document"] == base["document"]
     outside = run(exe, "outside_canvas", enable() + drag(base, delta=(1800, 30)))
     assert outside["dirty"] and outside["canUndo"] and not outside["moveGizmo"]["active"]
-    anchor_delta(base, outside, 1800, 30)
+    snapped_move(base, outside, delta=(1800, 30))
     assert outside["workspaces"][0]["pan"] == base["workspaces"][0]["pan"]
     click_only = run(exe, "no_movement", enable() + drag(base, delta=(0, 0)))
     assert not click_only["dirty"] and not click_only["canUndo"]
@@ -260,6 +358,7 @@ def main():
     old = run(exe, "legacy_off", state=legacy, restore=True)
     assert not old["moveGizmo"]["enabled"]
     saved = run(exe, "save_move", enable() + drag(base) + [{"frame": 28, "op": "save"}], save=True)
+    snapped_move(base, saved)
     assert not saved["dirty"] and saved["canUndo"]
     disk = json.loads(SOURCE.read_text(encoding="utf-8"))
     assert disk[8]["_trs"] == saved["document"][8]["_trs"]

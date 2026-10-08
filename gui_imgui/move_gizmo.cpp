@@ -79,12 +79,14 @@ std::string MovePlan::apply(inspector::EditDocument& document, double worldX, do
     const double determinant = parent.a * parent.d - parent.b * parent.c;
     const double dx = (parent.d * worldX - parent.c * worldY) / determinant;
     const double dy = (parent.a * worldY - parent.b * worldX) / determinant;
+    // 在局部坐标中吸附最终位置；Widget 使用同一实际位移，避免布局把取整结果覆盖。
+    const double x = std::round(baseX + dx), y = std::round(baseY + dy);
     auto nextTrs = trs;
-    nextTrs["array"][0] = baseX + dx; nextTrs["array"][1] = baseY + dy;
+    nextTrs["array"][0] = x; nextTrs["array"][1] = y;
     auto nextMargins = this->margins;
     for (int i = 0; i < 6; ++i) if (flags & kMasks[i]) {
         const double span = i < 3 ? targetWidth : targetHeight;
-        const double delta = i < 3 ? dx * targetScaleX : dy * targetScaleY;
+        const double delta = i < 3 ? (x - baseX) * targetScaleX : (y - baseY) * targetScaleY;
         const double before = nextMargins[kMargins[i]].is_number() ? nextMargins[kMargins[i]].get<double>() : 0;
         nextMargins[kMargins[i]] = before + kSigns[i] * delta / (absolute[i] ? 1 : span);
     }
