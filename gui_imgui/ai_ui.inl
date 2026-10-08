@@ -355,9 +355,10 @@ void drawAiPanel(AppState& st) {
     if (conversation.scroll) { ImGui::SetScrollHereY(1); conversation.scroll = false; }
     ImGui::EndChild(); recordUiControl(st, "ai-history");
     ImGui::BeginDisabled(busy || !st.editDocument->hasDocument());
+    const bool inputWasActive = ImGui::GetActiveID() == ImGui::GetID("##ai-input");
     ImGui::InputTextMultiline("##ai-input", conversation.input, sizeof(conversation.input), ImVec2(-1, inputH));
     recordUiControl(st, "ai-input");
-    const bool sendKey = ImGui::IsItemActive() && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+    const bool sendKey = (inputWasActive || ImGui::IsItemActive()) && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Enter, false);
     if (ImGui::Button("发送") || sendKey) startAi(st, false);
     recordUiControl(st, "ai-send"); ImGui::SameLine(); ImGui::TextDisabled("Ctrl+Enter");
     ImGui::EndDisabled();
