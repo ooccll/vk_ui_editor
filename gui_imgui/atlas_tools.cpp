@@ -185,7 +185,8 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         if (!s.error.empty()) ImGui::TextWrapped("%s", s.error.c_str());
         else if (!s.preview.value("ok", false)) {
             const auto previewError = s.preview.value("error", std::string());
-            if (previewError != "请输入有效的图集名称，不要包含路径或文件扩展名") ImGui::TextWrapped("%s", previewError.c_str());
+            if (previewError != "请输入有效的图集名称，不要包含路径或文件扩展名" &&
+                previewError != "没有找到待处理的PNG图片") ImGui::TextWrapped("%s", previewError.c_str());
         }
         if (s.result.is_object() && s.result.contains("completed")) ImGui::Text("上次结果：完成 %d，失败 %d，未处理 %d", s.result.value("completed", 0), s.result.value("failed", 0), s.result.value("remaining", 0));
     }
