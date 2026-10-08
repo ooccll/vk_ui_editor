@@ -1,6 +1,6 @@
 # Prefab AI 编辑
 
-左侧“预制列表 / AI”分页共用原来的可调宽度。打开 Prefab、选择需要调整的节点，切换到 AI，选择 kscc、Codex 或 Grok，输入需求并发送。Enter 换行，Ctrl+Enter 发送。
+左侧“预制列表 / AI编辑”分页共用原来的可调宽度。打开 Prefab、选择需要调整的节点，切换到 AI，选择 kscc、Codex 或 Grok，输入需求并发送。Enter 换行，Ctrl+Enter 发送。
 
 “刷新模型”从本机 CLI 获取模型与支持的推理档位；“CLI 默认（自动）”保留 CLI 自身的默认模型。“连接设置”允许输入原生 exe 路径和模型 ID。工具复用 CLI 的登录状态；登录失败时需先在对应 CLI 完成登录。
 

@@ -158,12 +158,21 @@ def main():
         print("All AI lifecycle GUI checks passed.", flush=True)
         return
 
-    for scale in (1, 1.5):
-        panel = run("left_ai_tab_" + str(scale), hover_click(4, "left-tab-ai"), scale=scale)
+    for scale in (1, 1.5, 2):
+        panel = run("left_ai_tab_" + str(scale), hover_click(4, "left-tab-ai") +
+                    hover_click(8, "list-panel-toggle") + hover_click(12, "list-panel-toggle"), scale=scale)
         assert tabs.pages(panel)[1]["ai_panel_selected"]
         assert all(name in panel["controls"] for name in (
             "left-tab-prefabs", "left-tab-ai", "ai-provider", "ai-model", "ai-history", "ai-input", "ai-send"))
-        assert not panel["ai"]["busy"]
+        assert not panel["ai"]["busy"] and not panel["listPanelCollapsed"]
+        controls = panel["controls"]
+        assert "list-panel-title" not in controls and "list-view-flat" not in controls
+        toggle = controls["list-panel-toggle"]
+        for name in ("left-tab-prefabs", "left-tab-ai"):
+            rect = controls[name]
+            assert rect[2] <= toggle[0]
+            assert abs((rect[1] + rect[3] - toggle[1] - toggle[3]) / 2) <= scale
+        assert controls["ai-provider"][1] > toggle[3]
         returned = run("left_prefab_tab_" + str(scale), hover_click(4, "left-tab-ai") +
                        hover_click(9, "left-tab-prefabs"), scale=scale)
         assert not tabs.pages(returned)[1]["ai_panel_selected"]

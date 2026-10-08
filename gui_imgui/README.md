@@ -54,7 +54,7 @@ build.cmd          :: 实际执行 tools\build_gui_imgui.sh
 
 ## AI 编辑
 
-左侧“AI”分页接入本机 kscc、Codex 和 Grok CLI，可选择模型及推理档位并直接编辑当前 Prefab。
+左侧“AI编辑”分页接入本机 kscc、Codex 和 Grok CLI，可选择模型及推理档位并直接编辑当前 Prefab。
 工作目录跟随当前分页的预制列表根目录，任务绑定发送时的文档和选择；修改实时显示、支持撤销，由用户手动保存。
 “刷新模型”读取可用模型，“连接设置”可指定 CLI 路径或模型 ID；Ctrl+Enter 发送，“停止”保留已完成的修改。
 接口、会话与验证说明见 [AI_cli_editor.md](../doc/AI_cli_editor.md)。

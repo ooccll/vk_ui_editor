@@ -59,6 +59,7 @@ def hidden_controls(report):
     assert not any(name.startswith(("search-", "result:", "dynamic:")) for name in controls), controls
     assert "results-table" not in controls and "dynamic-table" not in controls
     assert "list-splitter" not in controls
+    assert "left-tab-prefabs" not in controls and "left-tab-ai" not in controls
     panel, button = controls["list-panel"], controls[TOGGLE]
     assert panel[0] <= button[0] < button[2] <= panel[2]
     assert panel[1] <= button[1] < button[3] <= panel[3]
@@ -95,7 +96,18 @@ def main():
         narrow = run(exe, f"narrow_{scale}", [{"frame": 1, "op": "list-panel", "width": 160 * scale}] +
                      click(4, TOGGLE) + click(10, TOGGLE), scale=scale)
         c = narrow["controls"]
-        assert c["list-panel-title"][2] <= c[TOGGLE][0] and c[TOGGLE][2] <= c["list-panel"][2]
+        assert "list-panel-title" not in c
+        assert c["left-tab-prefabs"][2] <= c["left-tab-ai"][0] <= c["left-tab-ai"][2] <= c[TOGGLE][0]
+        assert c[TOGGLE][2] <= c["list-panel"][2]
+        header_center = (c[TOGGLE][1] + c[TOGGLE][3]) / 2
+        for name in ("left-tab-prefabs", "left-tab-ai"):
+            assert abs((c[name][1] + c[name][3]) / 2 - header_center) <= scale
+        row = ("list-view-flat", "list-view-directory", "search-query", "search-options-button", "search-button")
+        for left, right in zip(row, row[1:]):
+            assert c[left][2] <= c[right][0]
+            assert abs(c[left][1] - c[right][1]) <= scale
+        assert c["search-query"][2] - c["search-query"][0] >= 80 * scale - 1
+        assert c["list-view-flat"][1] >= c[TOGGLE][3]
         assert c["search-query"][2] <= c["search-options-button"][0] and c["search-button"][2] <= c["list-panel"][2]
 
     both = run(exe, "both_hidden", click(4, TOGGLE) + click(8, "node-panel-toggle"))

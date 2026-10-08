@@ -285,11 +285,6 @@ bool aiTextField(const char* label, std::string& text) {
 void drawAiPanel(AppState& st) {
     auto& conversation = aiConversation(st);
     const bool busy = g_ai.active != nullptr;
-    const float width = ImGui::GetContentRegionAvail().x;
-    ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("AI 编辑");
-    ImGui::SameLine(std::max(ImGui::GetCursorPosX(), width - ImGui::GetFrameHeight()));
-    if (ImGui::ArrowButton("##ai-collapse", ImGuiDir_Left)) setListPanelVisible(st, false);
-    recordUiControl(st, "list-panel-toggle");
     ImGui::BeginDisabled(busy);
     ImGui::SetNextItemWidth(-1);
     const char* names[] = {"kscc", "Codex", "Grok"};

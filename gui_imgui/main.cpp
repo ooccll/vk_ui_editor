@@ -6142,6 +6142,14 @@ void setDirectoryView(AppState& st, bool directory) {
     st.restoreResultsScroll = true;
 }
 
+// 保证两种视图按钮、搜索输入和行末操作在最窄左栏中也能完整并排。
+float minListPanelWidth() {
+    const auto& style = ImGui::GetStyle();
+    const float searchButton = ImGui::CalcTextSize("搜索").x + style.FramePadding.x * 2;
+    return style.WindowPadding.x * 2 + ImGui::GetFrameHeight() * 3 +
+        searchButton + style.ItemSpacing.x * 4 + 80.0f * g_uiScale;
+}
+
 #include "ai_ui.inl"
 
 void drawListPanel(AppState& st, float height) {
@@ -6157,38 +6165,38 @@ void drawListPanel(AppState& st, float height) {
     std::string rowTip;
     bool showRowTip = false;
     const float listAvailable = ImGui::GetContentRegionAvail().x;
-    const float listWidth = std::min(st.leftW, std::max(1.0f, listAvailable -
+    const float listWidth = std::min(st.leftW, std::max(minListPanelWidth(), listAvailable -
         std::min(260.0f * g_uiScale, listAvailable * 0.5f) - 6.0f - ImGui::GetStyle().ItemSpacing.x * 2));
     ImGui::BeginChild("##list", ImVec2(listWidth, height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    const float frame = ImGui::GetFrameHeight();
+    const float toggleX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - frame;
     const bool aiWasSelected = st.aiPanelSelected;
-    if (ImGui::Selectable("预制列表", !st.aiPanelSelected, 0, ImVec2(ImGui::CalcTextSize("预制列表").x + 14 * g_uiScale, 0))) st.aiPanelSelected = false;
+    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0, 0.5f));
+    if (ImGui::Selectable("预制列表", !st.aiPanelSelected, 0,
+        ImVec2(ImGui::CalcTextSize("预制列表").x + 14 * g_uiScale, frame))) st.aiPanelSelected = false;
     recordUiControl(st, "left-tab-prefabs"); ImGui::SameLine();
-    if (ImGui::Selectable("AI", st.aiPanelSelected, 0, ImVec2(38 * g_uiScale, 0))) st.aiPanelSelected = true;
+    if (ImGui::Selectable("AI编辑", st.aiPanelSelected, 0,
+        ImVec2(ImGui::CalcTextSize("AI编辑").x + 14 * g_uiScale, frame))) st.aiPanelSelected = true;
     recordUiControl(st, "left-tab-ai");
+    ImGui::PopStyleVar();
+    ImGui::SameLine(toggleX);
+    const bool collapse = ImGui::ArrowButton("##toggle-listpanel", ImGuiDir_Left);
+    recordUiControl(st, "list-panel-toggle");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("收起左侧面板");
     if (aiWasSelected != st.aiPanelSelected) { st.restoreResultsScroll = st.restoreDynamicScroll = true; saveGuiState(st); }
     ImGui::Separator();
     if (st.aiPanelSelected) {
         drawAiPanel(st);
         ImGui::EndChild(); recordUiControl(st, "list-panel");
-        splitterBar("##splitL", &st.leftW, 160.0f * g_uiScale, 700.0f, height, +1.0f);
+        splitterBar("##splitL", &st.leftW, minListPanelWidth(), 700.0f * g_uiScale, height, +1.0f);
         recordUiControl(st, "list-splitter");
+        if (collapse) setListPanelVisible(st, false);
         return;
     }
     const bool listFocused = ImGui::IsWindowFocused();
     if (listFocused) { st.resultListFocused = true; st.focusPanel = 1; }
     if (listFocused && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) st.listFocusTarget = 1;
-    const ImGuiStyle& listStyle = ImGui::GetStyle();
-    const float frame = ImGui::GetFrameHeight();
-    const float toggleX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - frame;
-    const float viewStart = toggleX - listStyle.ItemSpacing.x - frame * 2.0f - listStyle.ItemSpacing.x;
-    const float fullTitleWidth = ImGui::CalcTextSize("预制列表").x;
-    ImGui::AlignTextToFramePadding();
-    const float titleWidth = viewStart - ImGui::GetCursorPosX() - listStyle.ItemSpacing.x;
-    ImGui::TextColored(ImColor(palette::kTextDim),
-                       titleWidth >= fullTitleWidth ? "预制列表" : "预制");
-    recordUiControl(st, "list-panel-title");
-    ImGui::SameLine(std::max(ImGui::GetCursorPosX() + listStyle.ItemSpacing.x, viewStart));
     if (drawListViewButton(st, "##list-view-flat", "list-view-flat", !st.directoryView, false,
                            "平铺显示全部预制")) {
         st.listFocusTarget = 1;
@@ -6200,11 +6208,7 @@ void drawListPanel(AppState& st, float height) {
         st.listFocusTarget = 1;
         setDirectoryView(st, true);
     }
-    ImGui::SameLine(toggleX);
-    const bool collapse = ImGui::ArrowButton("##toggle-listpanel", ImGuiDir_Left);
-    recordUiControl(st, "list-panel-toggle");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("收起预制列表");
-    ImGui::Separator();
+    ImGui::SameLine();
     drawSearchBar(st);   // 结果表单独滚动，搜索栏留在列表顶部；其高度已从剩余空间中扣除。
     // 动态 Widget 面板只在有控件时显示（同原版 pack/pack_forget），预留其高度给结果表
     const float dynPanelH = st.dynRows.empty() ? 0.0f : kDynPanelBaseH * g_uiScale;
@@ -6347,7 +6351,7 @@ void drawListPanel(AppState& st, float height) {
     const ImVec2 listMin = ImGui::GetItemRectMin();
     // 列表列｜画布列之间的分隔条：它的左缘就是列表的视觉右边界。子窗口自身的 item 矩形不含
     // 右侧滚动条，右缘会少算一截（实测少 13px，提示框会缩在列表里），所以用分隔条来定位。
-    splitterBar("##splitL", &st.leftW, 160.0f * g_uiScale, 700.0f, height, +1.0f);
+    splitterBar("##splitL", &st.leftW, minListPanelWidth(), 700.0f * g_uiScale, height, +1.0f);
     recordUiControl(st, "list-splitter");
     const float listRightX = ImGui::GetItemRectMin().x;
     // 提示框在列表外绘制：工具提示窗口不受子窗口裁剪，位置也不会被表/子窗口改写。
@@ -6390,6 +6394,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         st.rightW = std::max(160.0f * g_uiScale, st.rightW * k);
         st.appliedUiScale = g_uiScale;
     }
+    st.leftW = std::max(st.leftW, minListPanelWidth());
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
@@ -6596,7 +6601,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         }
         recordUiControl(st, "list-panel-toggle");
         recordUiControl(st, "list-panel");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("展开预制列表");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("展开左侧面板");
         ImGui::SameLine();
     }
     // 缩放请求等画布尺寸更新后再应用，避免工具条换行时被尺寸适配再次乘上比例。
