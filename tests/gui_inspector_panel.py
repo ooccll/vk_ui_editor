@@ -111,8 +111,32 @@ def main():
     assert "inspector-panel" not in double["controls"]
     legacy_back = run(exe, "legacy_back", click(4, "node:1") + click(6, "node:1") + click(12, "back"))
     assert not legacy_back["inspector"] and "node:1" in legacy_back["controls"]
+    assert legacy_back["nodeTree"]["focused"] and legacy_back["selected"] == 1
     legacy_right = run(exe, "legacy_right_click", click(4, "node:1") + click(6, "node:1") + right_click(12, "panel-title"))
     assert not legacy_right["inspector"] and "node:1" in legacy_right["controls"]
+    assert legacy_right["nodeTree"]["focused"] and legacy_right["selected"] == 1
+    for method, return_click, target in (("right", right_click, "panel-title"), ("button", click, "back")):
+        enter_inspector = click(4, "node:8") + click(6, "node:8")
+        returned = enter_inspector + return_click(12, target)
+        for shortcut, selected in (("up", 6), ("down", 16), ("enter", 8), ("keypad-enter", 8),
+                                   ("ctrl+up", 8), ("ctrl+down", 8)):
+            report = run(exe, f"return_{method}_{shortcut}", returned + key(15, shortcut), data=move_fixture())
+            assert report["selected"] == selected
+            assert report["inspector"] == (shortcut in ("enter", "keypad-enter"))
+            expected = move_fixture()
+            if shortcut.startswith("ctrl+"):
+                expected[1]["_children"] = [ref(i) for i in ([8, 6, 16] if shortcut == "ctrl+up" else [6, 16, 8])]
+            assert report["document"] == expected
+            assert report["dirty"] == shortcut.startswith("ctrl+")
+            if not report["inspector"]:
+                assert report["nodeTree"]["focused"]
+        draft = enter_inspector + text_edit(10, "8:/_opacity", "128", enter=False) + return_click(18, target)
+        report = run(exe, f"return_{method}_active_input", draft + key(21, "up"), data=move_fixture())
+        assert report["nodeTree"]["focused"] and report["selected"] == 6 and not report["inspector"]
+        assert report["document"][8]["_opacity"] == 128 and report["dirty"] and not report["drafts"]
+        # Once restored, tree focus must not be reclaimed after the user clicks elsewhere.
+        report = run(exe, f"return_{method}_focus_once", returned + click(18, "search-query"), data=move_fixture())
+        assert not report["nodeTree"]["focused"]
     fallback = run(exe, "disabled_dock_restores_double_click", opened + click(10, TOGGLE) + click(16, "node:1") + click(18, "node:1"))
     assert fallback["inspector"] and not fallback["inspectorDocked"] and "back" in fallback["controls"]
     dock_double = run(exe, "docked_double_click", opened + click(10, "node:1") + click(12, "node:1"))
@@ -140,6 +164,15 @@ def main():
     assert context["inspector"] and "node-delete" in context["controls"]
     tree = [{"__type__": "cc.Prefab", "data": ref(1)}, node("Root", children=range(2, 62))]
     tree += [node(f"Child{i:02d}_long_name_for_horizontal_scroll", parent=1) for i in range(2, 62)]
+    for method, return_click, target in (("right", right_click, "panel-title"), ("button", click, "back")):
+        actions = [{"frame": 4, "op": "tree-scroll", "x": 30, "y": 400},
+                   {"frame": 6, "op": "tree-checkpoint"}]
+        actions += click(8, "node:20") + click(10, "node:20") + return_click(16, target)
+        report = run(exe, f"return_{method}_preserves_tree", actions, data=tree)
+        before_tree = next(event["tree"] for event in report["events"] if event["op"] == "tree-checkpoint")
+        assert report["nodeTree"]["focused"] and report["selected"] == 20 and not report["inspector"]
+        assert report["nodeTree"]["scroll"] == before_tree["scroll"] and before_tree["scroll"][1] > 0
+        assert report["nodeTree"]["open"] == before_tree["open"]
     scrolled = run(exe, "independent_tree_scroll", opened + [{"frame": 12, "op": "tree-scroll", "x": 30, "y": 400}], data=tree)
     restored_scroll = run(exe, "toggle_preserves_tree_scroll", opened + [{"frame": 12, "op": "tree-scroll", "x": 30, "y": 400}] +
                          click(18, TOGGLE) + click(24, TOGGLE), data=tree)

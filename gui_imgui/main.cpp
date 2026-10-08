@@ -293,6 +293,7 @@ struct AppState {
     std::weak_ptr<inspector::EditDocument> treeStateDocument;
     std::map<uint64_t, bool> treeNodeOpen;
     bool treeFocused = false;
+    bool focusTreePending = false;
     ImGuiID treeKeyOwner = 0;
     std::vector<std::vector<int>> treeVisiblePaths;
     bool treeKeyboardBlocked = false;
@@ -5110,6 +5111,10 @@ void drawNodeTreeContents(AppState& st, TreeHover& treeHover) {
         st.restoreTreeScroll = false;
     }
     ImGui::BeginChild("##tree", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+    if (st.focusTreePending) {
+        ImGui::SetWindowFocus();
+        st.focusTreePending = false;
+    }
     st.treeFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
     st.treeKeyOwner = ImGui::GetCurrentWindow()->ID;
     const auto& context = *ImGui::GetCurrentContext();
@@ -5357,7 +5362,12 @@ void drawLegacyInspectorPanel(AppState& st, float height) {
     ImGui::Separator();
     drawInspectorContents(st);
     st.inspectorUi.flush(*st.editDocument);
-    if (returnToTree) setInspectorVisible(st, false);
+    if (returnToTree) {
+        setInspectorVisible(st, false);
+        // 草稿提交后释放输入控件；树在下一帧重新出现时接管键盘焦点。
+        ImGui::ClearActiveID();
+        st.focusTreePending = true;
+    }
     if (collapse) setNodePanelVisible(st, false);
     ImGui::EndChild();
     recordUiControl(st, "node-panel");
