@@ -1,0 +1,64 @@
+#pragma once
+#include "third_party/nlohmann/json.hpp"
+#include <atomic>
+#include <future>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace prefab_ai {
+using Json = nlohmann::ordered_json;
+enum class ReadResult { Line, Timeout, Closed };
+
+// All text is UTF-8. stdout and stderr are continuously drained independently.
+// start/terminate are lifecycle operations; readLine/writeLine may run on a worker.
+class HiddenProcess {
+public:
+    HiddenProcess();
+    ~HiddenProcess();
+    HiddenProcess(const HiddenProcess&) = delete;
+    HiddenProcess& operator=(const HiddenProcess&) = delete;
+    bool start(const std::string& exe, const std::vector<std::string>& args,
+               const std::string& cwd, const std::map<std::string, std::string>& env,
+               std::string& error);
+    bool writeLine(const std::string& line, std::string& error);
+    ReadResult readLine(std::string& line, unsigned timeoutMs);
+    std::string takeStderr();
+    bool running() const;
+    int exitCode() const; // -1 while running or before start
+    void terminate(); // kills the child process tree and drains remaining output
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+struct BridgeRequest {
+    Json request;
+    std::promise<Json> response;
+    // GUI must skip a cancelled request before accessing its target document.
+    std::atomic<bool> cancelled{false};
+};
+
+// Local, current-user-only named pipe. Never calls editor code off the GUI thread.
+// takeRequest() is nonblocking; fulfill response on the GUI thread.
+class EditorBridge {
+public:
+    EditorBridge();
+    ~EditorBridge();
+    EditorBridge(const EditorBridge&) = delete;
+    EditorBridge& operator=(const EditorBridge&) = delete;
+    bool start(std::string& error);
+    const std::string& pipeName() const;
+    const std::string& token() const;
+    std::shared_ptr<BridgeRequest> takeRequest();
+    void stop();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Call before GUI initialization when --ai-mcp-stdio is present.
+// Reads/writes newline-delimited MCP JSON-RPC on inherited stdio, never a console.
+int runMcpStdio(const std::string& pipe, const std::string& token);
+} // namespace prefab_ai

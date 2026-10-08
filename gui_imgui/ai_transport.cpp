@@ -1,0 +1,562 @@
+#include "ai_transport.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <sddl.h>
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <thread>
+
+namespace prefab_ai {
+namespace {
+constexpr size_t kMessageLimit = 32 * 1024 * 1024;
+constexpr size_t kOutputLimit = 64 * 1024 * 1024;
+constexpr size_t kStderrLimit = 1024 * 1024;
+constexpr DWORD kBridgeTimeout = 60000;
+
+struct Handle {
+    HANDLE value = INVALID_HANDLE_VALUE;
+    Handle() = default;
+    explicit Handle(HANDLE h) : value(h) {}
+    ~Handle() { reset(); }
+    Handle(const Handle&) = delete;
+    Handle& operator=(const Handle&) = delete;
+    bool valid() const { return value && value != INVALID_HANDLE_VALUE; }
+    void reset(HANDLE h = INVALID_HANDLE_VALUE) { if (valid()) CloseHandle(value); value = h; }
+};
+
+std::wstring wide(const std::string& text) {
+    if (text.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (!n) throw std::runtime_error("Invalid UTF-8 in process configuration");
+    std::wstring result(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), result.data(), n);
+    return result;
+}
+
+std::string winError(const char* action, DWORD code = GetLastError()) {
+    return std::string(action) + " (Windows error " + std::to_string(code) + ")";
+}
+
+// Inverse of the Windows C runtime command-line parser, including final slashes.
+std::wstring quote(const std::wstring& arg) {
+    std::wstring out = L"\"";
+    size_t slashes = 0;
+    for (wchar_t c : arg) {
+        if (c == L'\\') { ++slashes; continue; }
+        out.append(slashes * (c == L'\"' ? 2 : 1), L'\\');
+        slashes = 0;
+        if (c == L'\"') out += L'\\';
+        out += c;
+    }
+    out.append(slashes * 2, L'\\');
+    return out + L'\"';
+}
+
+struct InsensitiveLess {
+    bool operator()(const std::wstring& a, const std::wstring& b) const { return _wcsicmp(a.c_str(), b.c_str()) < 0; }
+};
+std::vector<wchar_t> environment(const std::map<std::string, std::string>& overrides) {
+    std::map<std::wstring, std::wstring, InsensitiveLess> vars;
+    LPWCH original = GetEnvironmentStringsW();
+    if (!original) throw std::runtime_error(winError("Read environment"));
+    for (const wchar_t* p = original; *p; p += wcslen(p) + 1) {
+        std::wstring entry(p);
+        auto split = entry.find(L'=', entry[0] == L'=' ? 1 : 0);
+        if (split != std::wstring::npos) vars[entry.substr(0, split)] = entry.substr(split + 1);
+    }
+    FreeEnvironmentStringsW(original);
+    for (const auto& kv : overrides) {
+        if (kv.first.empty() || kv.first.find_first_of("=\0", 0, 2) != std::string::npos || kv.second.find('\0') != std::string::npos)
+            throw std::runtime_error("Invalid environment override");
+        vars[wide(kv.first)] = wide(kv.second);
+    }
+    std::vector<wchar_t> block;
+    for (const auto& kv : vars) {
+        auto entry = kv.first + L"=" + kv.second;
+        block.insert(block.end(), entry.begin(), entry.end()); block.push_back(0);
+    }
+    block.push_back(0);
+    if (block.size() == 1) block.push_back(0);
+    return block;
+}
+
+std::string randomHex() {
+    using Random = BOOLEAN (WINAPI*)(PVOID, ULONG);
+    HMODULE module = GetModuleHandleW(L"advapi32.dll");
+    auto random = reinterpret_cast<Random>(module ? GetProcAddress(module, "SystemFunction036") : nullptr);
+    unsigned char bytes[32];
+    if (!random || !random(bytes, sizeof(bytes))) throw std::runtime_error("Cannot generate bridge authentication token");
+    static const char digits[] = "0123456789abcdef";
+    std::string result;
+    for (auto byte : bytes) { result += digits[byte >> 4]; result += digits[byte & 15]; }
+    return result;
+}
+
+bool sameSecret(const std::string& a, const std::string& b) {
+    unsigned diff = static_cast<unsigned>(a.size() ^ b.size());
+    for (size_t i = 0; i < b.size(); ++i) diff |= static_cast<unsigned char>(b[i]) ^ (i < a.size() ? static_cast<unsigned char>(a[i]) : 0);
+    return diff == 0;
+}
+
+Json rpcError(const Json& id, int code, const std::string& message) {
+    return Json{{"jsonrpc", "2.0"}, {"id", id}, {"error", {{"code", code}, {"message", message}}}};
+}
+Json rpcResult(const Json& id, Json result) {
+    return Json{{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(result)}};
+}
+
+// CancelIoEx must be followed by completion before the OVERLAPPED can leave scope.
+bool finishIo(HANDLE file, OVERLAPPED& overlapped, HANDLE stop, DWORD timeout, DWORD& transferred) {
+    HANDLE events[2] = {overlapped.hEvent, stop};
+    DWORD wait = WaitForMultipleObjects(stop ? 2 : 1, events, FALSE, timeout);
+    if (wait != WAIT_OBJECT_0) {
+        CancelIoEx(file, &overlapped);
+        GetOverlappedResult(file, &overlapped, &transferred, TRUE);
+        SetLastError(wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : ERROR_OPERATION_ABORTED);
+        return false;
+    }
+    return GetOverlappedResult(file, &overlapped, &transferred, FALSE) != FALSE;
+}
+
+bool transfer(HANDLE file, void* data, size_t size, bool writing, HANDLE stop, ULONGLONG deadline) {
+    size_t offset = 0;
+    while (offset < size) {
+        if ((stop && WaitForSingleObject(stop, 0) == WAIT_OBJECT_0) || GetTickCount64() >= deadline) return false;
+        Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        if (!event.valid()) return false;
+        OVERLAPPED ov{}; ov.hEvent = event.value;
+        DWORD count = 0, request = static_cast<DWORD>(std::min<size_t>(size - offset, 65536));
+        BOOL ok = writing ? WriteFile(file, static_cast<char*>(data) + offset, request, &count, &ov)
+                          : ReadFile(file, static_cast<char*>(data) + offset, request, &count, &ov);
+        if (!ok && GetLastError() == ERROR_IO_PENDING) {
+            const auto now = GetTickCount64();
+            ok = finishIo(file, ov, stop, now < deadline ? static_cast<DWORD>(deadline - now) : 0, count);
+        }
+        if (!ok || !count) return false;
+        offset += count;
+    }
+    return true;
+}
+
+bool receiveFrame(HANDLE file, Json& value, HANDLE stop, ULONGLONG deadline) {
+    uint32_t size = 0;
+    if (!transfer(file, &size, sizeof(size), false, stop, deadline) || !size || size > kMessageLimit) return false;
+    std::string data(size, '\0');
+    if (!transfer(file, data.data(), data.size(), false, stop, deadline)) return false;
+    value = Json::parse(data, nullptr, false);
+    return !value.is_discarded();
+}
+bool sendFrame(HANDLE file, const Json& value, HANDLE stop, ULONGLONG deadline) {
+    std::string data = value.dump(-1, ' ', false, Json::error_handler_t::replace);
+    if (data.size() > kMessageLimit) return false;
+    uint32_t size = static_cast<uint32_t>(data.size());
+    return transfer(file, &size, sizeof(size), true, stop, deadline) && transfer(file, data.data(), data.size(), true, stop, deadline);
+}
+
+Json bridgeCall(const std::string& pipe, const std::string& token, const Json& request, HANDLE stop) {
+    auto path = wide(pipe);
+    const auto deadline = GetTickCount64() + kBridgeTimeout;
+    Handle connection;
+    while (!connection.valid()) {
+        if (stop && WaitForSingleObject(stop, 0) == WAIT_OBJECT_0) throw std::runtime_error("Editor request cancelled");
+        connection.reset(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr));
+        if (connection.valid()) break;
+        auto error = GetLastError();
+        if (error != ERROR_PIPE_BUSY || GetTickCount64() >= deadline) throw std::runtime_error(winError("Connect to editor", error));
+        WaitNamedPipeW(path.c_str(), 50);
+    }
+    if (!sendFrame(connection.value, Json{{"token", token}, {"request", request}}, stop, deadline)) throw std::runtime_error("Editor request write failed or timed out");
+    Json response;
+    if (!receiveFrame(connection.value, response, stop, deadline)) throw std::runtime_error("Editor request failed or timed out");
+    unsigned char acknowledgement = 1;
+    if (!transfer(connection.value, &acknowledgement, 1, true, stop, deadline)) throw std::runtime_error("Editor response acknowledgement failed");
+    if (!response.is_object()) throw std::runtime_error("Invalid editor response");
+    if (response.contains("bridge_error")) throw std::runtime_error(response.at("bridge_error").get<std::string>());
+    return response;
+}
+} // namespace
+
+struct HiddenProcess::Impl {
+    Handle process, job, input, output, errors;
+    std::thread stdoutThread, stderrThread;
+    mutable std::mutex mutex;
+    std::mutex writeMutex;
+    std::condition_variable ready;
+    std::deque<std::string> lines;
+    std::string stderrText;
+    size_t outputBytes = 0;
+    bool closed = true;
+
+    void appendError(const std::string& text) {
+        std::lock_guard<std::mutex> lock(mutex);
+        stderrText += text;
+        if (stderrText.size() > kStderrLimit) stderrText.erase(0, stderrText.size() - kStderrLimit);
+    }
+    bool enqueue(std::string line) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::lock_guard<std::mutex> lock(mutex);
+        if (line.size() > kMessageLimit || outputBytes + line.size() + 1 > kOutputLimit) return false;
+        outputBytes += line.size() + 1;
+        lines.emplace_back(std::move(line)); ready.notify_all(); return true;
+    }
+    void drainOutput() {
+        char buffer[16384]; DWORD count = 0; std::string partial; bool overflow = false;
+        while (ReadFile(output.value, buffer, sizeof(buffer), &count, nullptr) && count) {
+            partial.append(buffer, count);
+            size_t from = 0, end;
+            while ((end = partial.find('\n', from)) != std::string::npos) {
+                if (!enqueue(partial.substr(from, end - from))) { overflow = true; break; }
+                from = end + 1;
+            }
+            if (from) partial.erase(0, from);
+            if (overflow || partial.size() > kMessageLimit) { overflow = true; break; }
+        }
+        if (overflow) {
+            appendError("\nAI protocol stdout limit exceeded; process terminated.\n");
+            if (job.valid()) TerminateJobObject(job.value, 1);
+        } else if (!partial.empty()) enqueue(std::move(partial));
+        std::lock_guard<std::mutex> lock(mutex); closed = true; ready.notify_all();
+    }
+    void drainError() {
+        char buffer[8192]; DWORD count = 0;
+        while (ReadFile(errors.value, buffer, sizeof(buffer), &count, nullptr) && count) appendError(std::string(buffer, count));
+    }
+};
+
+HiddenProcess::HiddenProcess() : impl_(new Impl) {}
+HiddenProcess::~HiddenProcess() { terminate(); }
+bool HiddenProcess::start(const std::string& exe, const std::vector<std::string>& args,
+                          const std::string& cwd, const std::map<std::string, std::string>& env, std::string& error) {
+    terminate(); error.clear();
+    auto& p = *impl_;
+    p.process.reset();
+    { std::lock_guard<std::mutex> lock(p.mutex); p.lines.clear(); p.stderrText.clear(); p.outputBytes = 0; p.closed = true; }
+    try {
+        if (exe.empty() || cwd.empty() || exe.find('\0') != std::string::npos || cwd.find('\0') != std::string::npos)
+            throw std::runtime_error("CLI executable and working directory must be specified");
+        std::wstring application = wide(exe), command = quote(application), directory = wide(cwd);
+        for (const auto& arg : args) {
+            if (arg.find('\0') != std::string::npos) throw std::runtime_error("CLI argument contains NUL");
+            command += L" " + quote(wide(arg));
+        }
+        auto dot = application.find_last_of(L'.');
+        std::wstring extension = dot == std::wstring::npos ? L"" : application.substr(dot);
+        if (!_wcsicmp(extension.c_str(), L".cmd") || !_wcsicmp(extension.c_str(), L".bat")) {
+            // cmd.exe expands metacharacters even in quoted strings. Reject them;
+            // arbitrary model prompts must always be sent through stdin instead.
+            auto safe = [](const std::wstring& s) { return s.find_first_of(L"\"&|<>^%!\r\n") == std::wstring::npos; };
+            if (!safe(application)) throw std::runtime_error("Unsafe shell characters in CLI wrapper path; select its node.exe entrypoint");
+            std::wstring inner = L"\"" + application + L"\"";
+            for (const auto& arg : args) {
+                auto value = wide(arg);
+                if (!safe(value)) throw std::runtime_error("Unsafe shell characters in CLI wrapper argument; select its node.exe entrypoint");
+                inner += L" \"" + value + L"\"";
+            }
+            wchar_t system[MAX_PATH]; UINT size = GetSystemDirectoryW(system, MAX_PATH);
+            if (!size || size >= MAX_PATH) throw std::runtime_error(winError("Locate cmd.exe"));
+            application = std::wstring(system) + L"\\cmd.exe";
+            command = quote(application) + L" /d /s /c \"" + inner + L"\"";
+        }
+        auto block = environment(env);
+        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        Handle childInput, childOutput, childErrors;
+        if (!CreatePipe(&childInput.value, &p.input.value, &sa, 0) ||
+            !CreatePipe(&p.output.value, &childOutput.value, &sa, 0) ||
+            !CreatePipe(&p.errors.value, &childErrors.value, &sa, 0)) throw std::runtime_error(winError("Create process pipes"));
+        if (!SetHandleInformation(p.input.value, HANDLE_FLAG_INHERIT, 0) ||
+            !SetHandleInformation(p.output.value, HANDLE_FLAG_INHERIT, 0) ||
+            !SetHandleInformation(p.errors.value, HANDLE_FLAG_INHERIT, 0)) throw std::runtime_error(winError("Protect process pipe handles"));
+        p.job.reset(CreateJobObjectW(nullptr, nullptr));
+        if (!p.job.valid()) throw std::runtime_error(winError("Create CLI job"));
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(p.job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+            throw std::runtime_error(winError("Configure CLI job"));
+        STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup);
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+        startup.StartupInfo.wShowWindow = SW_HIDE;
+        startup.StartupInfo.hStdInput = childInput.value; startup.StartupInfo.hStdOutput = childOutput.value; startup.StartupInfo.hStdError = childErrors.value;
+        SIZE_T attributeSize = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeSize);
+        std::vector<unsigned char> attributeBytes(attributeSize);
+        startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeBytes.data());
+        if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &attributeSize)) throw std::runtime_error(winError("Initialize process handles"));
+        struct AttributeCleanup { LPPROC_THREAD_ATTRIBUTE_LIST value; ~AttributeCleanup() { DeleteProcThreadAttributeList(value); } } cleanup{startup.lpAttributeList};
+        HANDLE inherited[] = {childInput.value, childOutput.value, childErrors.value};
+        if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr))
+            throw std::runtime_error(winError("Restrict process handles"));
+        PROCESS_INFORMATION info{};
+        if (!CreateProcessW(application.c_str(), command.data(), nullptr, nullptr, TRUE,
+                            CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                            block.data(), directory.c_str(), &startup.StartupInfo, &info)) throw std::runtime_error(winError("Start CLI"));
+        p.process.reset(info.hProcess); Handle mainThread(info.hThread);
+        if (!AssignProcessToJobObject(p.job.value, p.process.value)) {
+            TerminateProcess(p.process.value, 1);
+            throw std::runtime_error(winError("Assign CLI process tree"));
+        }
+        childInput.reset(); childOutput.reset(); childErrors.reset();
+        if (ResumeThread(mainThread.value) == static_cast<DWORD>(-1)) throw std::runtime_error(winError("Resume CLI"));
+        { std::lock_guard<std::mutex> lock(p.mutex); p.closed = false; }
+        p.stdoutThread = std::thread([&p] { p.drainOutput(); });
+        p.stderrThread = std::thread([&p] { p.drainError(); });
+        return true;
+    } catch (const std::exception& e) { error = e.what(); terminate(); return false; }
+}
+
+bool HiddenProcess::writeLine(const std::string& line, std::string& error) {
+    error.clear(); auto& p = *impl_; std::lock_guard<std::mutex> writeLock(p.writeMutex);
+    if (line.size() > kMessageLimit || line.find_first_of("\r\n") != std::string::npos) { error = "Invalid or oversized AI protocol line"; return false; }
+    if (!p.input.valid()) { error = "CLI stdin is closed"; return false; }
+    const std::string data = line + "\n"; size_t offset = 0;
+    while (offset < data.size()) {
+        DWORD count = 0;
+        if (!WriteFile(p.input.value, data.data() + offset, static_cast<DWORD>(std::min<size_t>(65536, data.size() - offset)), &count, nullptr) || !count) {
+            error = winError("Write CLI stdin"); return false;
+        }
+        offset += count;
+    }
+    return true;
+}
+ReadResult HiddenProcess::readLine(std::string& line, unsigned timeoutMs) {
+    auto& p = *impl_; std::unique_lock<std::mutex> lock(p.mutex);
+    p.ready.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&p] { return !p.lines.empty() || p.closed; });
+    if (!p.lines.empty()) {
+        line = std::move(p.lines.front()); p.lines.pop_front(); p.outputBytes -= line.size() + 1; return ReadResult::Line;
+    }
+    line.clear(); return p.closed ? ReadResult::Closed : ReadResult::Timeout;
+}
+std::string HiddenProcess::takeStderr() {
+    std::lock_guard<std::mutex> lock(impl_->mutex); std::string result; result.swap(impl_->stderrText); return result;
+}
+bool HiddenProcess::running() const { return impl_->process.valid() && WaitForSingleObject(impl_->process.value, 0) == WAIT_TIMEOUT; }
+int HiddenProcess::exitCode() const {
+    DWORD code = 0;
+    if (!impl_->process.valid() || running() || !GetExitCodeProcess(impl_->process.value, &code)) return -1;
+    return static_cast<int>(code);
+}
+void HiddenProcess::terminate() {
+    auto& p = *impl_;
+    if (p.job.valid()) TerminateJobObject(p.job.value, 1);
+    else if (p.process.valid() && running()) TerminateProcess(p.process.value, 1);
+    if (p.process.valid()) WaitForSingleObject(p.process.value, 3000);
+    { std::lock_guard<std::mutex> writeLock(p.writeMutex); p.input.reset(); }
+    if (p.stdoutThread.joinable()) p.stdoutThread.join();
+    if (p.stderrThread.joinable()) p.stderrThread.join();
+    p.output.reset(); p.errors.reset(); p.job.reset();
+    // Keep the process handle so exitCode remains available after termination.
+    std::lock_guard<std::mutex> lock(p.mutex); p.closed = true; p.ready.notify_all();
+}
+
+struct EditorBridge::Impl {
+    std::string pipe, secret;
+    Handle stopEvent, listener;
+    PSECURITY_DESCRIPTOR security = nullptr;
+    std::thread worker;
+    std::mutex mutex;
+    std::deque<std::shared_ptr<BridgeRequest>> requests;
+    ~Impl() { if (security) LocalFree(security); }
+
+    void serve() {
+        while (WaitForSingleObject(stopEvent.value, 0) != WAIT_OBJECT_0) {
+            Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+            if (!event.valid()) return;
+            OVERLAPPED ov{}; ov.hEvent = event.value;
+            bool connected = ConnectNamedPipe(listener.value, &ov) != FALSE;
+            if (!connected) {
+                DWORD error = GetLastError(), unused = 0;
+                if (error == ERROR_PIPE_CONNECTED) connected = true;
+                else if (error == ERROR_IO_PENDING) connected = finishIo(listener.value, ov, stopEvent.value, INFINITE, unused);
+            }
+            if (!connected) return;
+            try {
+                const auto deadline = GetTickCount64() + kBridgeTimeout;
+                Json envelope;
+                // Limit time a client can monopolize the single connection pre-auth.
+                if (receiveFrame(listener.value, envelope, stopEvent.value, GetTickCount64() + 5000)) {
+                    Json result;
+                    if (!envelope.is_object() || !envelope.contains("token") || !envelope["token"].is_string() ||
+                        !sameSecret(envelope["token"].get<std::string>(), secret)) result = {{"bridge_error", "Editor bridge authentication failed"}};
+                    else if (!envelope.contains("request") || !envelope["request"].is_object()) result = {{"bridge_error", "Invalid editor request"}};
+                    else {
+                        const Json& request = envelope["request"];
+                        std::string method = request.value("method", std::string());
+                        if (method != "tools/list" && method != "tools/call") result = {{"bridge_error", "Editor method is not exposed"}};
+                        else {
+                            auto item = std::make_shared<BridgeRequest>(); item->request = request;
+                            auto future = item->response.get_future();
+                            { std::lock_guard<std::mutex> lock(mutex); requests.push_back(item); }
+                            bool completed = false;
+                            while (GetTickCount64() < deadline && WaitForSingleObject(stopEvent.value, 10) != WAIT_OBJECT_0) {
+                                if (future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+                                    result = future.get(); completed = true; break;
+                                }
+                                // If the CLI cancelled/exited, stale queued edits must not run.
+                                DWORD available = 0;
+                                if (!PeekNamedPipe(listener.value, nullptr, 0, nullptr, &available, nullptr)) break;
+                            }
+                            if (!completed) { item->cancelled.store(true); result = {{"bridge_error", "Editor request cancelled or timed out"}}; }
+                        }
+                    }
+                    if (sendFrame(listener.value, result, stopEvent.value, deadline)) {
+                        // DisconnectNamedPipe discards unread bytes. An application
+                        // acknowledgement avoids both data loss and blocking FlushFileBuffers.
+                        unsigned char acknowledgement = 0;
+                        transfer(listener.value, &acknowledgement, 1, false, stopEvent.value,
+                                 std::min<ULONGLONG>(deadline, GetTickCount64() + 5000));
+                    }
+                }
+            } catch (const std::exception&) { /* malformed peers cannot take down the editor */ }
+            DisconnectNamedPipe(listener.value);
+        }
+    }
+};
+
+EditorBridge::EditorBridge() : impl_(new Impl) {}
+EditorBridge::~EditorBridge() { stop(); }
+bool EditorBridge::start(std::string& error) {
+    stop(); error.clear(); auto& p = *impl_;
+    try {
+        p.secret = randomHex();
+        p.pipe = "\\\\.\\pipe\\prefab-ai-" + std::to_string(GetCurrentProcessId()) + "-" + randomHex();
+        Handle processToken;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &processToken.value)) throw std::runtime_error(winError("Read current user"));
+        DWORD size = 0; GetTokenInformation(processToken.value, TokenUser, nullptr, 0, &size);
+        std::vector<unsigned char> bytes(size);
+        if (!size || !GetTokenInformation(processToken.value, TokenUser, bytes.data(), size, &size)) throw std::runtime_error(winError("Read current user SID"));
+        LPWSTR sid = nullptr;
+        if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(bytes.data())->User.Sid, &sid)) throw std::runtime_error(winError("Convert current user SID"));
+        std::wstring sddl = L"D:P(A;;GA;;;" + std::wstring(sid) + L")"; LocalFree(sid);
+        if (p.security) { LocalFree(p.security); p.security = nullptr; }
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &p.security, nullptr))
+            throw std::runtime_error(winError("Configure editor pipe permissions"));
+        SECURITY_ATTRIBUTES sa{sizeof(sa), p.security, FALSE};
+        p.stopEvent.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        if (!p.stopEvent.valid()) throw std::runtime_error(winError("Create bridge stop event"));
+        p.listener.reset(CreateNamedPipeW(wide(p.pipe).c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                                        1, 65536, 65536, kBridgeTimeout, &sa));
+        if (!p.listener.valid()) throw std::runtime_error(winError("Create editor bridge"));
+        p.worker = std::thread([&p] { p.serve(); }); return true;
+    } catch (const std::exception& e) { error = e.what(); stop(); return false; }
+}
+const std::string& EditorBridge::pipeName() const { return impl_->pipe; }
+const std::string& EditorBridge::token() const { return impl_->secret; }
+std::shared_ptr<BridgeRequest> EditorBridge::takeRequest() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    while (!impl_->requests.empty()) {
+        auto request = impl_->requests.front(); impl_->requests.pop_front();
+        if (!request->cancelled.load()) return request;
+    }
+    return {};
+}
+void EditorBridge::stop() {
+    auto& p = *impl_;
+    if (p.stopEvent.valid()) SetEvent(p.stopEvent.value);
+    if (p.worker.joinable()) p.worker.join();
+    { std::lock_guard<std::mutex> lock(p.mutex); for (auto& request : p.requests) request->cancelled.store(true); p.requests.clear(); }
+    p.listener.reset(); p.stopEvent.reset();
+}
+
+int runMcpStdio(const std::string& pipe, const std::string& token) {
+    if (pipe.rfind("\\\\.\\pipe\\prefab-ai-", 0) != 0 || token.empty()) return 2;
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE), output = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!input || input == INVALID_HANDLE_VALUE || !output || output == INVALID_HANDLE_VALUE) return 2;
+    std::mutex outputMutex;
+    auto emit = [&](const Json& value) {
+        std::string text = value.dump(-1, ' ', false, Json::error_handler_t::replace) + "\n";
+        std::lock_guard<std::mutex> lock(outputMutex);
+        size_t offset = 0;
+        while (offset < text.size()) {
+            DWORD written = 0;
+            if (!WriteFile(output, text.data() + offset, static_cast<DWORD>(std::min<size_t>(65536, text.size() - offset)), &written, nullptr) || !written) return false;
+            offset += written;
+        }
+        return true;
+    };
+    // A worker allows notifications/cancelled to interrupt a pending editor request.
+    struct Pending {
+        Json id;
+        Handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        std::atomic<bool> done{false};
+        std::thread thread;
+        ~Pending() { if (stop.valid()) SetEvent(stop.value); if (thread.joinable()) thread.join(); }
+    };
+    std::vector<std::shared_ptr<Pending>> pending;
+    bool initialized = false;
+    auto handle = [&](const std::string& line) {
+        for (auto it = pending.begin(); it != pending.end();) {
+            if ((*it)->done.load()) {
+                if ((*it)->thread.joinable()) (*it)->thread.join();
+                it = pending.erase(it);
+            } else ++it;
+        }
+        Json request = Json::parse(line, nullptr, false);
+        if (request.is_discarded()) { emit(rpcError(nullptr, -32700, "Invalid JSON")); return; }
+        if (!request.is_object() || request.value("jsonrpc", std::string()) != "2.0" || !request.contains("method") || !request["method"].is_string()) {
+            emit(rpcError(nullptr, -32600, "Invalid JSON-RPC request")); return;
+        }
+        std::string method = request["method"].get<std::string>();
+        bool hasId = request.contains("id"); Json id = hasId ? request["id"] : Json();
+        if (hasId && !id.is_string() && !id.is_number_integer() && !id.is_null()) { emit(rpcError(nullptr, -32600, "Invalid request ID")); return; }
+        if (method == "notifications/cancelled") {
+            auto params = request.value("params", Json::object());
+            if (params.is_object() && params.contains("requestId"))
+                for (auto& active : pending) if (active->id == params["requestId"]) SetEvent(active->stop.value);
+            return;
+        }
+        if (!hasId) return; // including notifications/initialized
+        if (method == "initialize") {
+            initialized = true;
+            auto params = request.value("params", Json::object());
+            std::string requested = params.is_object() && params.contains("protocolVersion") && params["protocolVersion"].is_string()
+                                  ? params["protocolVersion"].get<std::string>() : "2024-11-05";
+            if (requested != "2024-11-05" && requested != "2025-03-26" && requested != "2025-06-18") requested = "2025-06-18";
+            emit(rpcResult(id, {{"protocolVersion", requested}, {"capabilities", {{"tools", {{"listChanged", false}}}}},
+                                {"serverInfo", {{"name", "prefab-editor"}, {"version", "1.0.0"}}},
+                                {"instructions", "Edit the bound Prefab through the supplied editor tools. Changes remain unsaved for human review."}}));
+        } else if (method == "ping") emit(rpcResult(id, Json::object()));
+        else if (!initialized) emit(rpcError(id, -32002, "Initialize the editor MCP server first"));
+        else if (method == "tools/list" || method == "tools/call") {
+            if (pending.size() >= 8) { emit(rpcError(id, -32000, "Too many editor requests")); return; }
+            for (const auto& active : pending) if (active->id == id) { emit(rpcError(id, -32600, "Duplicate active request ID")); return; }
+            auto item = std::make_shared<Pending>(); item->id = id;
+            if (!item->stop.valid()) { emit(rpcError(id, -32603, "Cannot create cancellation event")); return; }
+            pending.push_back(item);
+            item->thread = std::thread([&, item, request, id] {
+                try {
+                    Json response = bridgeCall(pipe, token, request, item->stop.value);
+                    // The GUI fulfills the MCP result body, never an outer RPC envelope.
+                    if (WaitForSingleObject(item->stop.value, 0) != WAIT_OBJECT_0) emit(rpcResult(id, std::move(response)));
+                    else emit(rpcError(id, -32800, "Request cancelled"));
+                } catch (const std::exception& e) { emit(rpcError(id, -32603, e.what())); }
+                item->done.store(true);
+            });
+        } else emit(rpcError(id, -32601, "Method not found"));
+    };
+    std::string partial; char buffer[8192]; DWORD count = 0; int result = 0;
+    while (ReadFile(input, buffer, sizeof(buffer), &count, nullptr) && count) {
+        partial.append(buffer, count);
+        size_t from = 0, end;
+        while ((end = partial.find('\n', from)) != std::string::npos) {
+            if (end - from > kMessageLimit) { emit(rpcError(nullptr, -32600, "Request too large")); result = 2; break; }
+            std::string line = partial.substr(from, end - from); from = end + 1;
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (!line.empty()) { try { handle(line); } catch (const std::exception&) { emit(rpcError(nullptr, -32600, "Invalid request shape")); } }
+        }
+        if (result) break;
+        if (from) partial.erase(0, from);
+        if (partial.size() > kMessageLimit) { emit(rpcError(nullptr, -32600, "Request too large")); result = 2; break; }
+    }
+    for (auto& active : pending) SetEvent(active->stop.value);
+    // Join explicitly: worker captures its own shared_ptr, so destruction alone
+    // could otherwise run Pending's destructor on that worker and join itself.
+    for (auto& active : pending) if (active->thread.joinable()) active->thread.join();
+    pending.clear(); return result;
+}
+} // namespace prefab_ai

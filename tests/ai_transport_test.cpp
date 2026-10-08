@@ -1,0 +1,166 @@
+#include "ai_transport.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+
+using namespace prefab_ai;
+static void require(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
+static std::string utf8(const std::wstring& text) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(n, '\0'); WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), n, nullptr, nullptr); return out;
+}
+static std::wstring wide(const std::string& text) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring out(n, L'\0'); MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), n); return out;
+}
+static void writeStdout(const std::string& text) {
+    DWORD written = 0; WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+}
+static Json readJson(HiddenProcess& process, DWORD timeout = 5000) {
+    std::string text;
+    if (process.readLine(text, timeout) != ReadResult::Line)
+        throw std::runtime_error("Expected protocol response; exit=" + std::to_string(process.exitCode()) + "; stderr=" + process.takeStderr());
+    return Json::parse(text);
+}
+static void send(HiddenProcess& process, const Json& value) {
+    std::string error; require(process.writeLine(value.dump(), error), error.c_str());
+}
+static std::shared_ptr<BridgeRequest> nextRequest(EditorBridge& bridge) {
+    auto deadline = GetTickCount64() + 5000;
+    while (GetTickCount64() < deadline) { if (auto request = bridge.takeRequest()) return request; Sleep(2); }
+    throw std::runtime_error("Editor did not receive MCP request");
+}
+static Json initialize(int id = 1) {
+    return { {"jsonrpc", "2.0"}, {"id", id}, {"method", "initialize"}, {"params", {{"protocolVersion", "2025-06-18"}, {"capabilities", Json::object()}, {"clientInfo", {{"name", "test"}, {"version", "1"}}}}} };
+}
+
+int main(int argc, char** argv) {
+    try {
+        if (argc > 1) {
+            std::string mode(argv[1]);
+            if (mode == "--mcp") return runMcpStdio(argv[2], argv[3]);
+            if (mode == "--echo") {
+                int unicodeCount = 0; LPWSTR* unicodeArgs = CommandLineToArgvW(GetCommandLineW(), &unicodeCount);
+                Json arguments = Json::array(); for (int i = 2; i < unicodeCount; ++i) arguments.push_back(utf8(unicodeArgs[i]));
+                LocalFree(unicodeArgs);
+                writeStdout(Json{{"args", arguments}, {"cwd", std::filesystem::current_path().u8string()},
+                                 {"env", std::getenv("PREFAB_AI_TEST_VALUE") ? std::getenv("PREFAB_AI_TEST_VALUE") : ""}}.dump() + "\n");
+                std::string line; while (std::getline(std::cin, line)) { if (line == "quit") break; writeStdout(line + "\r\n"); }
+                return 7;
+            }
+            if (mode == "--split") {
+                std::string text = Json{{"message", u8"分包测试：你好，世界"}}.dump() + "\r\n{\"final\":true}";
+                for (char byte : text) { writeStdout(std::string(1, byte)); Sleep(1); }
+                return 0;
+            }
+            if (mode == "--stderr") {
+                std::string flood(65536, 'e'); DWORD written;
+                for (int i = 0; i < 40; ++i) WriteFile(GetStdHandle(STD_ERROR_HANDLE), flood.data(), static_cast<DWORD>(flood.size()), &written, nullptr);
+                writeStdout("{\"ok\":true}\n"); return 0;
+            }
+            if (mode == "--oversize") { writeStdout(std::string(33 * 1024 * 1024, 'x')); Sleep(30000); return 0; }
+            if (mode == "--hang") { Sleep(30000); return 0; }
+            if (mode == "--descendant") {
+                wchar_t self[32768]; GetModuleFileNameW(nullptr, self, 32768);
+                std::wstring command = L"\"" + std::wstring(self) + L"\" --hang";
+                STARTUPINFOW startup{}; startup.cb = sizeof(startup); PROCESS_INFORMATION info{};
+                require(CreateProcessW(self, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info) != FALSE, "Cannot spawn test descendant");
+                writeStdout(Json{{"pid", info.dwProcessId}}.dump() + "\n"); CloseHandle(info.hThread); CloseHandle(info.hProcess); Sleep(30000); return 0;
+            }
+            return 3;
+        }
+        wchar_t selfPath[32768], currentPath[32768]; GetModuleFileNameW(nullptr, selfPath, 32768); GetCurrentDirectoryW(32768, currentPath);
+        const std::string self = utf8(selfPath), cwd = utf8(currentPath);
+        std::string error; int checks = 0;
+        {
+            HiddenProcess child;
+            std::vector<std::string> args{"--echo", "", "with spaces", "trailing\\", "embedded\"quote", "\\\"combo", "&%|^!<>", u8"中文路径"};
+            require(child.start(self, args, cwd, {{"PREFAB_AI_TEST_VALUE", "test-value"}}, error), error.c_str());
+            Json started = readJson(child);
+            require(started["args"] == Json(std::vector<std::string>(args.begin() + 1, args.end())), "Windows argument quoting failed");
+            require(started["env"] == "test-value", "Environment override missing");
+            require(started["cwd"].get<std::string>() == cwd, "Working directory not respected");
+            require(child.writeLine(u8"中文往返", error), error.c_str());
+            std::string line; require(child.readLine(line, 5000) == ReadResult::Line && line == u8"中文往返", "UTF-8 stdin/stdout roundtrip failed");
+            require(child.writeLine("quit", error), error.c_str());
+            for (int i = 0; i < 500 && child.running(); ++i) Sleep(2);
+            require(!child.running() && child.exitCode() == 7, "Exit status lost");
+            require(child.readLine(line, 5000) == ReadResult::Closed, "EOF not detected"); checks += 6;
+        }
+        {
+            HiddenProcess child; require(child.start(self, {"--split"}, cwd, {}, error), error.c_str());
+            require(readJson(child)["message"] == u8"分包测试：你好，世界", "Split UTF-8 line was corrupted");
+            require(readJson(child)["final"] == true, "Final unterminated line was dropped"); checks += 2;
+        }
+        {
+            HiddenProcess child; require(child.start(self, {"--stderr"}, cwd, {}, error), error.c_str());
+            require(readJson(child)["ok"] == true, "stderr flood blocked stdout");
+            auto text = child.takeStderr(); require(!text.empty() && text.size() <= 1024 * 1024, "stderr drain is not bounded"); checks += 2;
+        }
+        {
+            HiddenProcess child; require(child.start(self, {"--oversize"}, cwd, {}, error), error.c_str());
+            std::string line; require(child.readLine(line, 10000) == ReadResult::Closed, "Oversized protocol output not terminated");
+            require(child.takeStderr().find("limit exceeded") != std::string::npos, "Output limit reason missing"); checks += 2;
+        }
+        {
+            HiddenProcess child; require(child.start(self, {"--descendant"}, cwd, {}, error), error.c_str());
+            DWORD pid = readJson(child)["pid"].get<DWORD>(); HANDLE descendant = OpenProcess(SYNCHRONIZE, FALSE, pid);
+            require(descendant != nullptr, "Descendant missing before termination");
+            auto start = GetTickCount64(); child.terminate();
+            require(GetTickCount64() - start < 3000, "Termination blocked");
+            require(WaitForSingleObject(descendant, 3000) == WAIT_OBJECT_0, "Descendant survived process-tree termination"); CloseHandle(descendant); checks += 2;
+        }
+        {
+            HiddenProcess child;
+            require(!child.start(self, {}, "Z:\\does-not-exist", {}, error) && !error.empty(), "Invalid cwd accepted");
+            require(!child.start("unsafe%wrapper.cmd", {}, cwd, {}, error), "Unsafe wrapper path accepted"); checks += 2;
+        }
+        {
+            EditorBridge bridge, independent;
+            require(bridge.start(error), error.c_str()); require(independent.start(error), error.c_str());
+            require(bridge.pipeName() != independent.pipeName() && bridge.token() != independent.token(), "Editor instances share authentication");
+            HiddenProcess mcp; require(mcp.start(self, {"--mcp", bridge.pipeName(), bridge.token()}, cwd, {}, error), error.c_str());
+            send(mcp, initialize()); require(readJson(mcp)["result"]["capabilities"].contains("tools"), "MCP initialize failed");
+            send(mcp, {{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}});
+            send(mcp, {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}});
+            auto request = nextRequest(bridge); require(request->request["method"] == "tools/list", "MCP request shape changed");
+            request->response.set_value({{"tools", Json::array({{{"name", "read_document"}, {"inputSchema", {{"type", "object"}}}}})}});
+            auto listed = readJson(mcp); require(listed["id"] == 2 && listed["result"]["tools"][0]["name"] == "read_document", "MCP tools/list response wrong");
+            send(mcp, {{"jsonrpc", "2.0"}, {"id", 3}, {"method", "tools/call"}, {"params", {{"name", "read_document"}, {"arguments", {{"node", u8"节点"}}}}}});
+            request = nextRequest(bridge); require(request->request["params"]["arguments"]["node"] == u8"节点", "MCP UTF-8 argument corrupted");
+            std::string image(2 * 1024 * 1024, 'a');
+            Json result{{"content", Json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", image}}})}};
+            request->response.set_value(result); require(readJson(mcp)["result"] == result, "Large MCP response truncated or double wrapped");
+            send(mcp, {{"jsonrpc", "2.0"}, {"id", 4}, {"method", "not_exposed"}});
+            require(readJson(mcp)["error"]["code"] == -32601, "Unknown MCP method was accepted");
+            send(mcp, {{"jsonrpc", "2.0"}, {"id", 5}, {"method", "tools/call"}, {"params", {{"name", "waiting"}}}});
+            request = nextRequest(bridge);
+            send(mcp, {{"jsonrpc", "2.0"}, {"method", "notifications/cancelled"}, {"params", {{"requestId", 5}}}});
+            require(readJson(mcp).contains("error"), "MCP cancellation did not return");
+            for (int i = 0; i < 500 && !request->cancelled.load(); ++i) Sleep(2);
+            require(request->cancelled.load(), "Cancelled edit request stayed executable");
+            send(mcp, {{"jsonrpc", "2.0"}, {"id", 6}, {"method", "ping"}});
+            require(readJson(mcp)["result"].is_object(), "MCP server did not survive cancellation");
+            mcp.terminate();
+            HiddenProcess bad; require(bad.start(self, {"--mcp", bridge.pipeName(), "wrong-token"}, cwd, {}, error), error.c_str());
+            send(bad, initialize()); readJson(bad);
+            send(bad, {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}});
+            auto denied = readJson(bad); require(denied["error"]["message"].get<std::string>().find("authentication") != std::string::npos, "Wrong bridge token accepted");
+            require(!bridge.takeRequest(), "Unauthenticated request reached GUI"); bad.terminate();
+            HiddenProcess stopping; require(stopping.start(self, {"--mcp", bridge.pipeName(), bridge.token()}, cwd, {}, error), error.c_str());
+            send(stopping, initialize()); readJson(stopping);
+            send(stopping, {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}}); request = nextRequest(bridge);
+            auto start = GetTickCount64(); bridge.stop(); require(GetTickCount64() - start < 2000 && request->cancelled.load(), "Bridge stop failed to cancel pending request");
+            require(readJson(stopping).contains("error"), "Disconnected editor not reported"); stopping.terminate(); checks += 14;
+        }
+        std::printf("AI transport: %d checks passed\n", checks); return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "FAIL: %s\n", e.what()); return 1; }
+}
