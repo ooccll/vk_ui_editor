@@ -63,7 +63,7 @@ static int fixture(Provider provider,bool resumed) {
 static std::vector<SessionEvent> collect(AiSession& session,int timeout=10000) {
     auto until=GetTickCount64()+timeout;std::vector<SessionEvent> events;
     while(session.busy() && GetTickCount64()<until) {auto batch=session.drainEvents();events.insert(events.end(),batch.begin(),batch.end());Sleep(5);}
-    require(!session.busy(),"test timeout");auto batch=session.drainEvents();events.insert(events.end(),batch.begin(),batch.end());return events;
+    require(!session.busy(),"test timeout");auto batch=session.drainEvents();events.insert(events.end(),batch.begin(),batch.end());for(const auto& e:events) if(e.kind==EventKind::Error) std::cerr<<"SESSION ERROR "<<e.text<<std::endl;return events;
 }
 static bool successful(const std::vector<SessionEvent>& e) {for(auto& x:e) if(x.kind==EventKind::Done) return x.payload.value("success",false);return false;}
 static std::string response(const std::vector<SessionEvent>& e) {std::string r;for(auto& x:e) if(x.kind==EventKind::Text) r+=x.text;return r;}
@@ -121,6 +121,7 @@ int main(int argc,char** argv) {
         if(argc>2 && std::string(argv[1])=="--real") return real(std::string(argv[2])=="kscc"?Provider::Kscc:std::string(argv[2])=="codex"?Provider::Codex:Provider::Grok,self,cwd,argc>3?argv[3]:"");
         int checks=0;
         for(auto provider:{Provider::Kscc,Provider::Codex,Provider::Grok}) {
+            std::cout<<"CHECK "<<providerName(provider)<<std::endl;
             AiSession session;std::string error;SessionConfig c;c.provider=provider;c.exe=self;c.cwd=cwd;c.documentId="doc-a";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";
             require(session.discover(c,error),error);auto e=collect(session);require(successful(e),"discovery failed");bool models=false;for(auto& event:e) if(event.kind==EventKind::Models)models=!event.payload.empty();require(models,"models missing");checks+=2;
             require(session.start(c,"edit",error),error);e=collect(session);require(successful(e),"turn failed");require(response(e)=="HELLO","duplicate/missing streaming response");checks+=2;
