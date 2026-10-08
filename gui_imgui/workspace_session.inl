@@ -170,10 +170,6 @@ void drawRecentModifiedMenu(AppState& st) {
         ImGui::PushID(static_cast<int>(i));
         if (ImGui::MenuItem(path.filename().u8string().c_str(), directory.u8string().c_str())) selected = entry;
         recordUiControl(st, "recent-modified:" + std::to_string(i));
-        if (ImGui::IsItemHovered()) {
-            auto display = path; display.make_preferred();
-            ImGui::SetTooltip("%s", display.u8string().c_str());
-        }
         ImGui::PopID();
     }
     ImGui::EndMenu();
