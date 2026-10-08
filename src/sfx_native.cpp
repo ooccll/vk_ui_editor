@@ -26,24 +26,6 @@ void check(HRESULT hr, const char* step) {
         throw std::runtime_error(std::string(step) + code);
     }
 }
-void requireVersion(HMODULE module, const GUID& expected, const char* name) {
-    const auto data = reinterpret_cast<const unsigned char*>(module);
-    const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(data);
-    const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(data + dos->e_lfanew);
-    const auto dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
-    const auto entries = reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(data + dir.VirtualAddress);
-    for (size_t i = 0; i < dir.Size / sizeof(*entries); ++i) {
-        if (entries[i].Type != IMAGE_DEBUG_TYPE_CODEVIEW || entries[i].SizeOfData < 24) continue;
-        if (entries[i].AddressOfRawData > nt->OptionalHeader.SizeOfImage - 24) continue;
-        const auto cv = data + entries[i].AddressOfRawData;
-        DWORD age = 0; std::memcpy(&age, cv + 20, 4);
-        if (!std::memcmp(cv, "RSDS", 4) && !std::memcmp(cv + 4, &expected, sizeof(GUID)) && age == 1) return;
-    }
-    throw std::runtime_error(std::string(name) + " 版本未验证，请先运行原生兼容性探针");
-}
-// Explicit profile for the installed HD client, not the incompatible Classic SDK.
-constexpr GUID engineVersion{0xd8e56e97,0xe48b,0x433b,{0xb4,0xb5,0x34,0x5d,0xf0,0xe0,0x4a,0x0d}};
-constexpr GUID adapterVersion{0x38c16504,0x941d,0x4aee,{0xb4,0xb4,0xb6,0xe6,0xde,0x0a,0x70,0x13}};
 struct Adapter { virtual HRESULT Init(unsigned, unsigned, HWND, HWND) = 0; };
 struct Cancelled {};
 struct RefCount {
@@ -135,11 +117,9 @@ struct NativeSfxRenderer::Impl {
         dll = LoadLibraryExW((bin / "KG3DEngineDX11EX64.dll").c_str(), nullptr,
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (!dll) throw std::runtime_error("加载客户端引擎及依赖失败，Windows 错误 " + std::to_string(GetLastError()));
-        requireVersion(dll, engineVersion, "客户端引擎");
         HMODULE adapterDll = LoadLibraryExW((bin / "KG3DEngineAdapterX64.dll").c_str(), nullptr,
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (!adapterDll) throw std::runtime_error("加载客户端适配层失败，Windows 错误 " + std::to_string(GetLastError()));
-        requireVersion(adapterDll, adapterVersion, "客户端适配层");
         dllStamp = std::filesystem::last_write_time(bin / "KG3DEngineDX11EX64.dll");
         adapterStamp = std::filesystem::last_write_time(bin / "KG3DEngineAdapterX64.dll");
         metrics["dllMs"] = GetTickCount64() - started;
