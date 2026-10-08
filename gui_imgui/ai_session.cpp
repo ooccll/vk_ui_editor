@@ -200,7 +200,10 @@ struct AiSession::Impl {
             if(cancelled) cancelTurn(p);
             std::string line; auto r=p.readLine(line,100);
             if(r==ReadResult::Closed) break;
-            if(r==ReadResult::Line) output+=line+"\n";
+            if(r==ReadResult::Line) {
+                if(output.size()+line.size()>4*1024*1024) throw std::runtime_error("CLI 配置输出过大，已停止读取。");
+                output+=line+"\n";
+            }
         }
         // Pipe EOF may precede the process handle becoming signalled.
         while(p.running() && Clock::now()<until) {
@@ -332,11 +335,18 @@ struct AiSession::Impl {
         currentSession=str(member(thread,"thread"),"id");
         if(currentSession.empty()) throw std::runtime_error("Codex 未返回线程 ID，协议不兼容。");
         sessions[sessionKey(config)]=currentSession;
-        auto inventory=rpc(p,"mcpServerStatus/list",Json{{"threadId",currentSession},{"limit",100}});
-        if(member(inventory,"data").is_array()) for(const auto& server:inventory["data"]) {
-            const auto& tools=member(server,"tools");
-            if(str(server,"name")!="prefab_editor" && !tools.empty()) throw std::runtime_error("Codex 仍暴露其他 MCP 工具，本轮任务已停止。");
-        }
+        bool ownTools=false;Json inventoryCursor=nullptr;
+        do {
+            auto inventory=rpc(p,"mcpServerStatus/list",Json{{"threadId",currentSession},{"limit",100},{"cursor",inventoryCursor}});
+            if(!member(inventory,"data").is_array()) throw std::runtime_error("Codex 工具清单协议不兼容，本轮任务已停止。");
+            for(const auto& server:inventory["data"]) {
+                const auto& tools=member(server,"tools");
+                if(str(server,"name")!="prefab_editor" && !tools.empty()) throw std::runtime_error("Codex 仍暴露其他 MCP 工具，本轮任务已停止。");
+                if(str(server,"name")=="prefab_editor" && !tools.empty()) ownTools=true;
+            }
+            inventoryCursor=member(inventory,"nextCursor");
+        } while(inventoryCursor.is_string() && !inventoryCursor.get<std::string>().empty());
+        if(!ownTools) throw std::runtime_error("Codex 未加载预制编辑工具，请检查 CLI 或编辑器连接。");
         Json turn={{"threadId",currentSession},{"input",Json::array({Json{{"type","text"},{"text",prompt}}})},{"approvalPolicy","never"},{"sandboxPolicy",{{"type","readOnly"},{"networkAccess",false}}}};
         if(!config.model.empty()) turn["model"]=config.model;
         if(!config.effort.empty()) turn["effort"]=config.effort;

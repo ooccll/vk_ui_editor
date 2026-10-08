@@ -5,6 +5,7 @@
 #endif
 #include <windows.h>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -42,9 +43,15 @@ static int fixture(Provider provider,bool resumed) {
         if(method=="initialize") {
             if(provider==Provider::Grok) result={{"protocolVersion",1},{"agentCapabilities",{{"_meta",{{"x.ai/hooks",{{"blockingEvents",{"pre_tool_use"}}}}}}}},{"_meta",{{"modelState",{{"availableModels",Json::array({{{"modelId","fixture"},{"name","Fixture"}}})}}}}}};
         } else if(method=="model/list") result={{"data",Json::array({{{"model","fixture"},{"displayName","Fixture"},{"isDefault",true},{"defaultReasoningEffort","low"},{"supportedReasoningEfforts",Json::array({{{"reasoningEffort","low"}}})}}})}};
+        else if(method=="mcpServerStatus/list") result={{"data",Json::array({Json{{"name","prefab_editor"},{"tools",Json{{"prefab_get_context",Json::object()}}}}})}};
+        else if(method=="_x.ai/mcp/list") {
+            const char* external=std::getenv("PREFAB_AI_FIXTURE_EXTERNAL");
+            result={{"result",{{"servers",Json::array({Json{{"name",external?"external_server":"prefab_editor"}}})},{"sessionMcpResolved",true}}}};
+        }
         else if(method=="thread/start" || method=="thread/resume") {resumed=method=="thread/resume";result={{"thread",{{"id","fixture-session"}}}};}
         else if(method=="session/new" || method=="session/load") {resumed=method=="session/load";result={{"sessionId","fixture-session"}};}
         else if(method=="turn/start" || method=="session/prompt") {
+            if(const char* marker=std::getenv("PREFAB_AI_FIXTURE_PROMPT_MARKER")) std::ofstream(std::filesystem::u8path(marker)).put('1');
             if(j.dump().find("[hang]")!=std::string::npos) continue;
             if(j.dump().find("[fail]")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32000},{"message","fixture failure"}}}});continue;}
             if(provider==Provider::Codex) {
@@ -111,6 +118,7 @@ static int real(Provider provider,const std::string& self,const std::string& cwd
 int main(int argc,char** argv) {
     try {
         bool resumed=false;for(int i=1;i<argc;++i) if(std::string(argv[i])=="--resume") resumed=true;
+        if(argc>1 && std::string(argv[1])=="--version") {std::cout<<"fixture 1.0"<<std::endl;return 0;}
         if(argc>1 && std::string(argv[1])=="--ai-mcp-stdio") return runMcpStdio(argv[3],argv[5]);
         if(argc>1 && std::string(argv[1])=="mcp") {output(Json::array());return 0;}
         if(argc>1 && std::string(argv[1])=="-p") return fixture(Provider::Kscc,resumed);
@@ -119,6 +127,7 @@ int main(int argc,char** argv) {
         wchar_t module[32768];GetModuleFileNameW(nullptr,module,32768);
         const auto self=std::filesystem::path(module).u8string(),cwd=std::filesystem::current_path().u8string();
         if(argc>2 && std::string(argv[1])=="--real") return real(std::string(argv[2])=="kscc"?Provider::Kscc:std::string(argv[2])=="codex"?Provider::Codex:Provider::Grok,self,cwd,argc>3?argv[3]:"");
+        if(argc>1) return 2;
         int checks=0;
         for(auto provider:{Provider::Kscc,Provider::Codex,Provider::Grok}) {
             std::cout<<"CHECK "<<providerName(provider)<<std::endl;
@@ -129,6 +138,14 @@ int main(int argc,char** argv) {
             c.documentId="doc-b";require(session.start(c,"edit",error),error);e=collect(session);require(successful(e)&&response(e)=="HELLO","session leaked across documents");++checks;
             require(session.start(c,"[fail]",error),error);e=collect(session);require(!successful(e),"error was reported as success");++checks;
             require(session.start(c,"[hang]",error),error);require(!session.start(c,"concurrent",error),"concurrent task accepted");Sleep(150);session.cancel();e=collect(session);require(!successful(e),"cancelled turn marked successful");checks+=2;
+        }
+        {
+            AiSession session;std::string error;SessionConfig c;c.provider=Provider::Grok;c.exe=self;c.cwd=cwd;c.documentId="guard-test";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";
+            auto marker=std::filesystem::temp_directory_path()/L"prefab-ai-guard-prompt.marker";std::error_code ec;std::filesystem::remove(marker,ec);
+            SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_EXTERNAL",L"1");SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_PROMPT_MARKER",marker.c_str());
+            require(session.start(c,"must not reach model",error),error);auto e=collect(session);
+            SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_EXTERNAL",nullptr);SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_PROMPT_MARKER",nullptr);
+            require(!successful(e),"external Grok MCP was accepted");require(!std::filesystem::exists(marker),"Grok prompt sent before MCP isolation verified");checks+=2;
         }
         std::cout<<"PASS "<<checks<<" provider protocol checks"<<std::endl;return 0;
     } catch(const std::exception& e) {std::cerr<<"FAIL "<<e.what()<<std::endl;return 1;}
