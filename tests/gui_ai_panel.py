@@ -236,6 +236,22 @@ def main():
     ready = [success(result)["data"] for result in responses(resources) if not result.get("data", {}).get("loading", True)]
     assert ready and any(item["uuid"] == RESOURCE_UUID for item in ready[-1]["items"]), ready
 
+    # Type into the real multiline widget. Plain Enter inserts a newline; Ctrl+Enter
+    # submits that exact multiline text even when ImGui deactivates the input item.
+    keyboard_input = [action(3, "ai-config", provider=0, exe=str(OUT / "does-not-exist.exe"), model="fixture")] + \
+        hover_click(7, "ai-input") + [action(10, "text", value="第一行修改标题")] + tabs.key(13, "enter") + \
+        [action(17, "text", value="第二行调整字号")]
+    newline = run("ai_enter_inserts_newline_without_sending", keyboard_input, frames=25)
+    newline_messages = [message for history in newline["ai"]["histories"].values() for message in history]
+    assert not newline_messages and not newline["ai"]["busy"] and not newline["dirty"]
+    keyboard_sent = run("ai_ctrl_enter_sends_multiline_prompt", keyboard_input + [
+        action(22, "key", key="ctrl", down=True)] + tabs.key(24, "enter") + [
+        action(27, "key", key="ctrl", down=False)], frames=42)
+    keyboard_messages = [message for history in keyboard_sent["ai"]["histories"].values() for message in history]
+    assert [message["text"] for message in keyboard_messages if message["role"] == "你"] == ["第一行修改标题\n第二行调整字号"], keyboard_messages
+    assert any(message["role"] == "错误" and "找不到 CLI" in message["text"] for message in keyboard_messages), keyboard_messages
+    assert not keyboard_sent["ai"]["busy"] and not keyboard_sent["dirty"]
+
     failed = run("missing_cli_keeps_document_editable", hover_click(3, "left-tab-ai") + [
         action(6, "ai-config", provider=0, exe=str(OUT / "does-not-exist.exe"), model="fixture"),
         action(8, "ai-prompt", text="只改选中标题"), action(10, "ai-start")], frames=28)
