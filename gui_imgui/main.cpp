@@ -294,6 +294,9 @@ struct AppState {
     std::map<uint64_t, bool> treeNodeOpen;
     bool treeFocused = false;
     ImGuiID treeKeyOwner = 0;
+    std::vector<std::vector<int>> treeVisiblePaths;
+    bool treeKeyboardBlocked = false;
+    bool ensureTreeSelectionVisible = false;
     // 节点树内联改名：按对象令牌锁定目标，避免树重建或文档切换后误写其他节点。
     std::weak_ptr<inspector::EditDocument> renameDocument;
     int renameNodeId = -1;
@@ -3168,9 +3171,9 @@ void nodeContextMenu(AppState& st) {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !deletionError.empty())
         ImGui::SetTooltip("%s", deletionError.c_str());
     const int previous = nodeSiblingTarget(st, itemIndex, -1), next = nodeSiblingTarget(st, itemIndex, 1);
-    if (ImGui::MenuItem("上移", "↑", false, previous >= 0)) requestNodeStep(st, itemIndex, -1);
+    if (ImGui::MenuItem("上移", "Ctrl+↑", false, previous >= 0)) requestNodeStep(st, itemIndex, -1);
     recordUiControl(st, "node-move-up");
-    if (ImGui::MenuItem("下移", "↓", false, next >= 0)) requestNodeStep(st, itemIndex, 1);
+    if (ImGui::MenuItem("下移", "Ctrl+↓", false, next >= 0)) requestNodeStep(st, itemIndex, 1);
     recordUiControl(st, "node-move-down");
     ImGui::Separator();
     if (ImGui::MenuItem("导出png")) exportNodePng(st, st.ctxPath, "raw");
@@ -3725,6 +3728,8 @@ void drawNodeDragDrop(AppState& st, int idx, const std::string& name, const ImVe
 
 void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, bool parentVisible,
               std::vector<int>& toggleRequest, TreeHover& treeHover) {
+    // 包含滚动区域外的行，但不包含折叠分支中的子节点。
+    st.treeVisiblePaths.push_back(path);
     const std::string name = pr::strOr(pr::member(entry, "name"), "(unnamed)");
     const ordered_json& children = pr::member(entry, "children");
     const bool leaf = !children.is_array() || children.empty();
@@ -3818,6 +3823,12 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     if (!visible) ImGui::PopStyleColor();
     if (isSelectedRow) st.treeSelectedRowSeen = true;   // 测试用：树里确实出现并选中了该行
     if (isSelectedRow && st.scrollTreeSelection) { ImGui::SetScrollHereY(0.5f); st.scrollTreeSelection = false; }
+    if (isSelectedRow && st.ensureTreeSelectionVisible) {
+        const auto& bounds = ImGui::GetCurrentWindow()->InnerRect;
+        if (nodeStart.y < bounds.Min.y) ImGui::SetScrollHereY(0.0f);
+        else if (nodeEnd.y > bounds.Max.y) ImGui::SetScrollHereY(1.0f);
+        st.ensureTreeSelectionVisible = false;
+    }
     if (treeNodeToggled && st.expandTreePending &&
         isPrefixPath(path, st.expandTreePath)) {
         // 手动收起优先于待处理的“展开到选择”请求。
@@ -3948,6 +3959,23 @@ bool performHistoryAction(AppState& st, bool redo) {
     return true;
 }
 
+void stepTreeSelection(AppState& st, int step) {
+    const auto& rows = st.treeVisiblePaths;
+    if (rows.empty()) return;
+    int position = step > 0 ? -1 : int(rows.size());
+    size_t ancestorDepth = 0;
+    for (int i = 0; i < int(rows.size()); ++i) {
+        if (isPrefixPath(rows[i], st.selPath) && rows[i].size() > ancestorDepth) {
+            position = i;
+            ancestorDepth = rows[i].size();
+        }
+    }
+    const int next = position + step;
+    if (next < 0 || next >= int(rows.size())) return;
+    selectByPath(st, rows[next], false);
+    st.ensureTreeSelectionVisible = true;
+}
+
 void handleShortcuts(AppState& st) {
     if (st.moveDrag) return;
     ImGuiIO& io = ImGui::GetIO();
@@ -4021,12 +4049,22 @@ void handleShortcuts(AppState& st) {
         (st.focusPanel == 2 || st.focusPanel == 3)) duplicateSelectedNode(st, st.selectedNodeId);
     if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Delete, false) &&
         (st.focusPanel == 2 || st.focusPanel == 3)) deleteSelectedNode(st, st.selectedNodeId);
-    if (st.treeFocused) {
+    if (st.treeFocused && !st.treeKeyboardBlocked && st.renameNodeId < 0) {
         if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !io.KeySuper &&
             ImGui::IsKeyPressed(ImGuiKey_F2, false)) beginNodeRename(st);
-        if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !io.KeySuper && !ImGui::GetDragDropPayload()) {
-            if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, ImGuiInputFlags_None, st.treeKeyOwner)) requestNodeStep(st, st.selectedNodeId, -1);
-            else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, ImGuiInputFlags_None, st.treeKeyOwner)) requestNodeStep(st, st.selectedNodeId, 1);
+        if (!io.KeyAlt && !io.KeyShift && !io.KeySuper && !ImGui::GetDragDropPayload()) {
+            int step = 0;
+            if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, ImGuiInputFlags_None, st.treeKeyOwner)) step = -1;
+            else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, ImGuiInputFlags_None, st.treeKeyOwner)) step = 1;
+            if (step) {
+                if (io.KeyCtrl) requestNodeStep(st, st.selectedNodeId, step);
+                else stepTreeSelection(st, step);
+            }
+            if (!io.KeyCtrl && st.editDocument->validObject(st.selectedNodeId) &&
+                isNode(st.editDocument->doc.arr[st.selectedNodeId]) &&
+                (ImGui::IsKeyPressed(ImGuiKey_Enter, ImGuiInputFlags_None, st.treeKeyOwner) ||
+                 ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, ImGuiInputFlags_None, st.treeKeyOwner)))
+                st.inspectorOpenRequested = true;
         }
     }
 }
@@ -4097,8 +4135,8 @@ void injectShotKey(const std::string& spec, bool down = true) {
     else if (spec == "ctrl+minus") key = ImGuiKey_Minus;
     else if (spec == "ctrl+0") key = ImGuiKey_0;
     else if (spec == "f2") key = ImGuiKey_F2;
-    else if (spec == "down") key = ImGuiKey_DownArrow;
-    else if (spec == "up") key = ImGuiKey_UpArrow;
+    else if (spec == "down" || spec == "ctrl+down") key = ImGuiKey_DownArrow;
+    else if (spec == "up" || spec == "ctrl+up") key = ImGuiKey_UpArrow;
     else if (spec == "del") key = ImGuiKey_Delete;
     if (key == ImGuiKey_None) return;
     if (spec.rfind("ctrl+", 0) == 0) {
@@ -5071,10 +5109,19 @@ void drawNodeTreeContents(AppState& st, TreeHover& treeHover) {
     ImGui::BeginChild("##tree", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
     st.treeFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
     st.treeKeyOwner = ImGui::GetCurrentWindow()->ID;
+    const auto& context = *ImGui::GetCurrentContext();
+    // 在绘制重命名输入框之前记录，避免回车提交后同一帧又打开属性页。
+    st.treeKeyboardBlocked = st.renameNodeId >= 0 || ImGui::GetIO().WantTextInput ||
+        (context.ActiveId != 0 && context.InputTextState.ID == context.ActiveId);
     if (st.treeFocused) {
         st.focusPanel = 3;
+    }
+    if (st.treeFocused && !st.treeKeyboardBlocked &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && !ImGui::GetDragDropPayload()) {
         ImGui::SetKeyOwner(ImGuiKey_UpArrow, st.treeKeyOwner, ImGuiInputFlags_LockThisFrame);
         ImGui::SetKeyOwner(ImGuiKey_DownArrow, st.treeKeyOwner, ImGuiInputFlags_LockThisFrame);
+        ImGui::SetKeyOwner(ImGuiKey_Enter, st.treeKeyOwner, ImGuiInputFlags_LockThisFrame);
+        ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, st.treeKeyOwner, ImGuiInputFlags_LockThisFrame);
     }
     if (st.treeStateDocument.lock() != st.editDocument) {
         st.treeStateDocument = st.editDocument; st.treeNodeOpen.clear();
@@ -5966,6 +6013,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     processDocumentAction(st, wantQuit);
     if (st.renameNodeId >= 0 && !nodeRenameTargetValid(st)) cancelNodeRename(st);
     st.treeFocused = false;
+    st.treeVisiblePaths.clear();
     cancelInvalidNodeDrag(st);
     st.deferOpen = true;
     st.testControls.clear();
@@ -7114,9 +7162,10 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         else if (key == "alt") ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, down);
         else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
         else if (key == "v") ImGui::GetIO().AddKeyEvent(ImGuiKey_V, down);
-        else if (key == "ctrl+n" || key == "ctrl+s" || key == "ctrl+alt+s" || key == "ctrl+c" || key == "ctrl+x" || key == "ctrl+v" || key == "ctrl+d" || key == "ctrl+z" || key == "ctrl+y") injectShotKey(key, down);
+        else if (key == "ctrl+n" || key == "ctrl+s" || key == "ctrl+alt+s" || key == "ctrl+c" || key == "ctrl+x" || key == "ctrl+v" || key == "ctrl+d" || key == "ctrl+z" || key == "ctrl+y" || key == "ctrl+up" || key == "ctrl+down") injectShotKey(key, down);
         else {
             static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
+                {"keypad-enter", ImGuiKey_KeypadEnter},
                 {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},
                 {"backspace", ImGuiKey_Backspace}, {"tab", ImGuiKey_Tab}, {"t", ImGuiKey_T}, {"w", ImGuiKey_W},
                 {"h", ImGuiKey_H}, {"z", ImGuiKey_Z}, {"y", ImGuiKey_Y}, {"f2", ImGuiKey_F2},

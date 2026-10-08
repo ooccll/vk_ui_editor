@@ -73,12 +73,12 @@ def main():
     assert up["selected"] == down["selected"] == 8 and up["dirty"] and up["canUndo"]
     assert up["imageHash"] != baseline["imageHash"]
     for direction, expected in (("up", up), ("down", down)):
-        keyboard = run("key_" + direction, hover_click(8, "node:8") + key(13, direction))
+        keyboard = run("key_" + direction, hover_click(8, "node:8") + key(13, "ctrl+" + direction))
         assert keyboard["document"] == expected["document"] and keyboard["selected"] == 8
         assert keyboard["current"] == baseline["current"] and keyboard["listSelection"] == baseline["listSelection"]
 
     for node, direction in ((6, "up"), (16, "down"), (1, "up"), (1, "down")):
-        boundary = run(f"boundary_{node}_{direction}", hover_click(8, f"node:{node}") + key(13, direction))
+        boundary = run(f"boundary_{node}_{direction}", hover_click(8, f"node:{node}") + key(13, "ctrl+" + direction))
         assert boundary["document"] == original and not boundary["dirty"] and not boundary["canUndo"]
     for node, direction in ((6, "up"), (16, "down"), (1, "up"), (1, "down")):
         disabled = run(f"disabled_menu_{node}_{direction}", menu_move(node, direction))
@@ -88,10 +88,59 @@ def main():
     popup = run("popup_arrows", context(8, 8) + key(13, "up") + key(17, "escape"))
     assert popup["document"] == original and not popup["dirty"]
     invalid_draft = run("invalid_draft_blocks_move", ui.text_edit(4, "8:/_opacity", "999", enter=False) +
-        hover_click(12, "back") + hover_click(17, "node:8") + key(21, "up"), tree=False)
+        hover_click(12, "back") + hover_click(17, "node:8") + key(21, "ctrl+up"), tree=False)
     assert invalid_draft["document"] == original and invalid_draft["drafts"] and not invalid_draft["dirty"]
     result_list = run("list_arrows", hover_click(8, "result:Other") + key(13, "down"))
     assert result_list["focusPanel"] == 1 and result_list["current"] == str(source)
+
+    def selection(name, actions, selected, data=None, frames=52):
+        report = run(name, actions, data=fixture() if data is None else data, frames=frames)
+        assert report["selected"] == selected, (name, report["selected"], selected)
+        assert report["document"] == (original if data is None else data), name
+        assert not report["dirty"] and not report["canUndo"], name
+        assert report["current"] == baseline["current"] and report["listSelection"] == baseline["listSelection"], name
+        return report
+
+    for direction, selected in (("up", 6), ("down", 16)):
+        chosen = selection("select_" + direction, hover_click(8, "node:8") + key(13, direction), selected)
+        assert chosen["nodeTree"]["open"] == baseline["nodeTree"]["open"] and not chosen["inspector"]
+        assert chosen["nodeTree"]["scroll"] == baseline["nodeTree"]["scroll"]
+    selection("select_parent", hover_click(8, "node:6") + key(13, "up"), 1)
+    selection("select_root_boundary", hover_click(8, "node:1") + key(13, "up"), 1)
+    selection("select_last_boundary", hover_click(8, "node:16") + key(13, "down"), 16)
+    clear = [dict(action, x=0.1, y=0.2) for action in hover_click(8, "preview-canvas")]
+    focus_empty_tree = [dict(action, y=0.8) for action in hover_click(13, "node-tree")]
+    for direction, selected in (("down", 1), ("up", 16)):
+        selection("select_from_none_" + direction, clear + focus_empty_tree + key(18, direction), selected)
+    no_selection = selection("enter_without_selection", clear + focus_empty_tree + key(18, "enter"), -1)
+    assert not no_selection["inspector"]
+    expanded = hover_click(8, "node-arrow:6")
+    selection("select_expanded_child", expanded + hover_click(13, "node:6") + key(18, "down"), 14)
+    selection("select_expanded_previous", expanded + hover_click(13, "node:8") + key(18, "up"), 14)
+    selection("select_after_subtree", expanded + hover_click(13, "node:14") + key(18, "down"), 8)
+    for direction, selected in (("up", 1), ("down", 8)):
+        hidden_selection = expanded + hover_click(13, "node:14") + hover_click(18, "node-arrow:6")
+        chosen = selection("select_hidden_" + direction, hidden_selection + key(23, direction), selected)
+        assert not chosen["nodeTree"]["open"]["6"]
+
+    for enter in ("enter", "keypad-enter"):
+        opened = selection("open_" + enter, hover_click(8, "node:8") + key(13, "up") + key(18, enter), 6)
+        assert opened["inspector"] and not opened["inspectorDocked"] and "6:/_name" in opened["controls"]
+        docked = selection("dock_" + enter, hover_click(8, "inspector-toggle") +
+            hover_click(13, "node:8") + key(18, "up") + key(23, enter), 6)
+        assert docked["inspector"] and docked["inspectorDocked"] and "6:/_name" in docked["controls"]
+        assert "node:6" in docked["controls"]
+    popup_enter = selection("popup_enter", context(8, 8) + key(13, "enter") + key(18, "escape"), 8)
+    assert not popup_enter["inspector"]
+    for shortcut in ("ctrl+up", "ctrl+down", "enter", "keypad-enter"):
+        text_input = run("input_blocks_" + shortcut.replace("+", "_"),
+            ui.click(8, "8:/_opacity") + key(13, shortcut), tree=False)
+        assert text_input["document"] == original and not text_input["dirty"] and text_input["selected"] == 8
+    renamed = run("rename_enter_only", ui.tree_rename(8, "node:8", "Renamed"))
+    assert renamed["document"][8]["_name"] == "Renamed" and not renamed["inspector"] and renamed["selected"] == 8
+    for shortcut in ("up", "down", "ctrl+up", "ctrl+down"):
+        rename_keys = ui.tree_rename(8, "node:8", "Renamed")[:-2] + key(20, shortcut) + key(25, "escape")
+        selection("rename_blocks_" + shortcut.replace("+", "_"), rename_keys, 8)
 
     drag_up = run("drag_before", drag(8, 8, 6, 0.1))
     drag_down = run("drag_after", drag(8, 8, 16, 0.9))
@@ -159,6 +208,15 @@ def main():
             {"frame": frame, "op": "wait", "ms": 16}, hover(frame, "node-panel", 0.98))] + [
         {"frame": 35, "op": "release", "target": "preview-view"}], data=long_tree)
     assert scrolling["nodeTree"]["scroll"][1] > 0 and scrolling["document"] == long_tree
+    last = len(long_tree) - 1
+    navigation = hover_click(8, "node:16") + [a for i in range(60) for a in key(13 + i * 3, "down")]
+    scrolled = selection("select_auto_scroll", navigation, last, data=long_tree, frames=205)
+    assert scrolled["nodeTree"]["scroll"][1] > 0
+    row, tree = scrolled["controls"][f"node-row:{last}"], scrolled["controls"]["node-tree"]
+    assert tree[1] <= row[1] < row[3] <= tree[3]
+    back_up = navigation + [a for i in range(63) for a in key(200 + i * 3, "up")]
+    scrolled_up = selection("select_auto_scroll_up", back_up, 1, data=long_tree, frames=400)
+    assert scrolled_up["nodeTree"]["scroll"][1] == 0
 
     undo = run("undo_move", menu_move(8, "up") + key(19, "ctrl+z"))
     assert undo["document"] == original and not undo["dirty"] and undo["canRedo"] and undo["selected"] == 8
