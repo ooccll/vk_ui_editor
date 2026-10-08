@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 
 from PIL import Image
-from gui_inspector_edit import fixture, node, ref, text_edit
+from gui_inspector_edit import fixture, node, ref, text_edit, tree_rename
 from gui_workspace_tabs import click, key, right_click
 from gui_node_move import drag as drag_node, fixture as move_fixture
 
@@ -58,11 +58,93 @@ def layout(report, name):
         assert report[field] > 0
 
 
+def shortcut_scenarios(exe):
+    def unchanged(name, actions, **kwargs):
+        report = run(exe, name, actions, **kwargs)
+        assert report["document"] == kwargs.get("data", fixture()), name
+        assert not report["dirty"] and not report["canUndo"], name
+        return report
+
+    def returned(report, docked=False, selected=8):
+        assert report["selected"] == selected and report["nodeTree"]["focused"]
+        assert report["inspector"] == docked and report["inspectorDocked"] == docked
+        assert not report["nodePanelCollapsed"]
+
+    canvas = click(8, "preview-view")
+    for scale in (1, 1.5, 2):
+        for enter in ("enter", "keypad-enter"):
+            for docked in (False, True):
+                prefix = f"shortcut_{scale}_{enter}_{docked}"
+                setup = (click(4, TOGGLE) if docked else []) + canvas + key(12, enter)
+                opened = unchanged(prefix + "_open", setup, scale=scale)
+                assert opened["selected"] == 8 and opened["inspector"]
+                assert opened["inspectorDocked"] == docked and "8:/_opacity" in opened["controls"]
+                returned(unchanged(prefix + "_canvas_back", setup + key(18, "backspace"), scale=scale), docked)
+                title = "inspector-title" if docked else "panel-title"
+                actions = setup + click(17, title) + key(21, "backspace")
+                returned(unchanged(prefix + "_inspector_back", actions, scale=scale), docked)
+    returned(unchanged("shortcut_canvas_tree_back", canvas + key(12, "backspace")))
+    for docked in (False, True):
+        setup = (click(4, TOGGLE) if docked else []) + canvas + key(12, "enter")
+        collapsed = setup + click(16, "node-panel-toggle")
+        returned(unchanged(f"shortcut_collapsed_back_{docked}", collapsed + key(22, "backspace")), docked)
+        reopened = unchanged(f"shortcut_collapsed_enter_{docked}", collapsed + key(22, "enter"))
+        assert reopened["inspector"] and not reopened["nodePanelCollapsed"] and reopened["selected"] == 8
+    blank_canvas = [dict(action, x=0.1, y=0.2) for action in canvas]
+    no_selection = unchanged("shortcut_no_selection_enter", blank_canvas + key(12, "enter"))
+    assert no_selection["selected"] == -1 and not no_selection["inspector"]
+    returned(unchanged("shortcut_no_selection_back", blank_canvas + key(12, "backspace")), selected=-1)
+    returned(run(exe, "shortcut_no_document_back", canvas + key(12, "backspace"), blank=True), selected=-1)
+    for shortcut, selected in (("up", 6), ("down", 16), ("enter", 8), ("keypad-enter", 8)):
+        actions = click(4, "node:8") + click(6, "node:8") + key(12, "backspace") + key(17, shortcut)
+        report = unchanged("shortcut_return_then_" + shortcut, actions, data=move_fixture())
+        assert report["selected"] == selected
+        assert report["inspector"] == (shortcut in ("enter", "keypad-enter"))
+        if not report["inspector"]:
+            assert report["nodeTree"]["focused"]
+    for field, value, expected in (("_name", "Edited", "Edite"), ("_opacity", "128", 12)):
+        setup = click(4, "node:8") + click(6, "node:8")
+        actions = setup + text_edit(10, "8:/" + field, value, enter=False) + key(18, "backspace") + key(22, "enter")
+        report = run(exe, "shortcut_input_delete_" + field, actions)
+        assert report["inspector"] and not report["nodeTree"]["focused"]
+        assert report["document"][8][field] == expected and report["dirty"]
+    renamed = run(exe, "shortcut_rename_delete", tree_rename(4, "node:8", "Renamed")[:-2] +
+                  key(15, "backspace") + key(19, "enter"))
+    assert renamed["document"][8]["_name"] == "Rename" and not renamed["inspector"]
+    setup = canvas + key(12, "enter")
+    invalid = setup + text_edit(16, "8:/_opacity", "999", enter=False) + click(24, "panel-title") + key(28, "backspace")
+    report = unchanged("shortcut_invalid_draft_back", invalid, frames=38)
+    returned(report)
+    assert report["drafts"] and report["error"]
+    restored = unchanged("shortcut_invalid_draft_restore", invalid + key(32, "enter"), frames=42)
+    assert restored["inspector"] and restored["drafts"] and restored["error"]
+    # Focus routing must not survive clicking an unrelated panel.
+    for source, actions in (("canvas", canvas), ("inspector", setup + click(16, "panel-title"))):
+        report = unchanged("shortcut_search_focus_" + source, actions + click(20, "search-query") + key(24, "backspace"))
+        assert not report["nodeTree"]["focused"] and report["inspector"] == (source == "inspector")
+    for modifier in ("ctrl", "alt", "shift"):
+        for shortcut in ("enter", "backspace"):
+            actions = canvas + [{"frame": 11, "op": "key", "key": modifier, "down": True}] + key(14, shortcut) + [
+                {"frame": 17, "op": "key", "key": modifier, "down": False}]
+            report = unchanged(f"shortcut_modifier_{modifier}_{shortcut}", actions)
+            assert not report["inspector"] and not report["nodeTree"]["focused"]
+    for shortcut in ("enter", "backspace"):
+        report = unchanged("shortcut_popup_" + shortcut, right_click(8, "preview-canvas") + key(14, shortcut))
+        assert not report["inspector"] and not report["nodeTree"]["focused"]
+        assert "node-delete" in report["controls"]
+        report = unchanged("shortcut_drag_" + shortcut, drag_node(8, 8, 6, 0.1)[:-1] + key(16, shortcut), data=move_fixture())
+        assert report["nodeTree"]["dragActive"] and not report["inspector"]
+    held = setup + [{"frame": 16, "op": "key", "key": "backspace", "down": True}] + click(20, "preview-canvas")
+    report = unchanged("shortcut_backspace_no_repeat", held, frames=65)
+    assert not report["inspector"] and not report["nodeTree"]["focused"] and report["focusPanel"] == 2
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
     exe = parser.parse_args().exe
     PREFABS.mkdir(parents=True, exist_ok=True)
+    shortcut_scenarios(exe)
     baseline = run(exe, "default_hidden")
     assert not baseline["inspector"] and "inspector-panel" not in baseline["controls"]
     opened = click(4, TOGGLE)

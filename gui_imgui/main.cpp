@@ -276,6 +276,7 @@ struct AppState {
     bool inspectorDocked = false; // 标题开关：右侧并排常驻；关闭时沿用双击切换
     bool inspectorConflictClick = false;
     bool inspectorOpenRequested = false;
+    bool focusInspectorPending = false;
     bool nodePanelCollapsed = false;
     bool listPanelCollapsed = false;
     bool focusCanvasPending = false;
@@ -293,6 +294,9 @@ struct AppState {
     std::weak_ptr<inspector::EditDocument> treeStateDocument;
     std::map<uint64_t, bool> treeNodeOpen;
     bool treeFocused = false;
+    bool canvasFocused = false;
+    bool inspectorFocused = false;
+    bool navigationTextInputBlocked = false;
     bool focusTreePending = false;
     ImGuiID treeKeyOwner = 0;
     std::vector<std::vector<int>> treeVisiblePaths;
@@ -4021,6 +4025,8 @@ void stepTreeSelection(AppState& st, int step) {
     st.ensureTreeSelectionVisibleFrames = 1;
 }
 
+void returnToNodeTree(AppState& st);
+
 void handleShortcuts(AppState& st) {
     if (st.moveDrag) return;
     ImGuiIO& io = ImGui::GetIO();
@@ -4094,6 +4100,21 @@ void handleShortcuts(AppState& st) {
         (st.focusPanel == 2 || st.focusPanel == 3)) duplicateSelectedNode(st, st.selectedNodeId);
     if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Delete, false) &&
         (st.focusPanel == 2 || st.focusPanel == 3)) deleteSelectedNode(st, st.selectedNodeId);
+    if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !io.KeySuper &&
+        !st.navigationTextInputBlocked && st.renameNodeId < 0 && !ImGui::IsAnyItemActive() &&
+        !ImGui::GetDragDropPayload() && st.guideDragAxis == 0 &&
+        !ImGui::IsMouseDragging(ImGuiMouseButton_Left) &&
+        !ImGui::IsMouseDragging(ImGuiMouseButton_Middle) &&
+        !ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
+        if ((st.canvasFocused || st.inspectorFocused) && ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) {
+            returnToNodeTree(st);
+            return;
+        }
+        if (st.canvasFocused && st.editDocument->validObject(st.selectedNodeId) &&
+            isNode(st.editDocument->doc.arr[st.selectedNodeId]) &&
+            (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))
+            st.inspectorOpenRequested = true;
+    }
     if (st.treeFocused && !st.treeKeyboardBlocked && st.renameNodeId < 0) {
         if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !io.KeySuper &&
             ImGui::IsKeyPressed(ImGuiKey_F2, false)) beginNodeRename(st);
@@ -5147,6 +5168,24 @@ void setInspectorDocked(AppState& st, bool docked) {
     setInspectorVisible(st, docked);
 }
 
+void returnToNodeTree(AppState& st) {
+    if (st.inspectorDocked) st.inspectorUi.commitAll(*st.editDocument);
+    else setInspectorVisible(st, false);
+    setNodePanelVisible(st, true);
+    st.inspectorOpenRequested = false;
+    st.focusInspectorPending = false;
+    st.focusCanvasPending = false;
+    // 草稿提交后释放输入控件；树在下一帧接管键盘焦点。
+    ImGui::ClearActiveID();
+    st.focusTreePending = true;
+    std::vector<int> path{0};
+    if (st.selectedNodeId >= 0 && findPathByItemIndex(st.skeleton, path, st.selectedNodeId)) {
+        st.expandTreePath = path;
+        st.expandTreePending = true;
+        st.ensureTreeSelectionVisibleFrames = 2;
+    }
+}
+
 void drawNodeTreeContents(AppState& st, TreeHover& treeHover) {
     if (st.restoreTreeScroll) {
         ImGui::SetNextWindowScroll(ImVec2(st.treeScrollX, st.treeScrollY));
@@ -5324,7 +5363,12 @@ void drawLegacyInspectorPanel(AppState& st, float height) {
     recordUiControl(st, "node-panel-splitter");
     ImGui::BeginChild("##nodepanel", ImVec2(st.nodeLayoutW, height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) st.focusPanel = 3;
+    if (st.focusInspectorPending) {
+        ImGui::SetWindowFocus();
+        st.focusInspectorPending = false;
+    }
+    st.inspectorFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+    if (st.inspectorFocused) st.focusPanel = 3;
     bool returnToTree = st.showInspector &&
         ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_NoPopupHierarchy |
                                ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
@@ -5346,7 +5390,7 @@ void drawLegacyInspectorPanel(AppState& st, float height) {
     auto drawBack = [&] {
         if (ImGui::Button("返回")) returnToTree = true;
         recordUiControl(st, "back");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("返回节点树（也可在节点属性面板内单击鼠标右键）");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("返回节点树（Backspace，或在节点属性面板内单击鼠标右键；输入框编辑时优先删除文字）");
     };
     auto drawSave = [&] {
         if (ImGui::Button("保存")) st.saveRequested = true;
@@ -5406,12 +5450,7 @@ void drawLegacyInspectorPanel(AppState& st, float height) {
     ImGui::Separator();
     drawInspectorContents(st);
     st.inspectorUi.flush(*st.editDocument);
-    if (returnToTree) {
-        setInspectorVisible(st, false);
-        // 草稿提交后释放输入控件；树在下一帧重新出现时接管键盘焦点。
-        ImGui::ClearActiveID();
-        st.focusTreePending = true;
-    }
+    if (returnToTree) returnToNodeTree(st);
     if (collapse) setNodePanelVisible(st, false);
     ImGui::EndChild();
     recordUiControl(st, "node-panel");
@@ -5492,7 +5531,8 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         recordUiControl(st, "inspector-splitter");
         ImGui::BeginChild("##inspector-panel", ImVec2(st.inspectorLayoutW, height), ImGuiChildFlags_None,
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) st.focusPanel = 3;
+        st.inspectorFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+        if (st.inspectorFocused) st.focusPanel = 3;
         drawInspectorHeader(st);
         drawInspectorContents(st);
         ImGui::EndChild();
@@ -5500,10 +5540,6 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
     }
     st.inspectorUi.flush(*st.editDocument);
     if (toggleInspector) setInspectorDocked(st, !inspectorVisible);
-    if (st.inspectorOpenRequested) {
-        st.inspectorOpenRequested = false;
-        setInspectorVisible(st, true);
-    }
     if (collapse) setNodePanelVisible(st, false);
 }
 
@@ -6105,6 +6141,11 @@ void drawUi(AppState& st, bool& wantQuit) {
     processDocumentAction(st, wantQuit);
     if (st.renameNodeId >= 0 && !nodeRenameTargetValid(st)) cancelNodeRename(st);
     st.treeFocused = false;
+    st.canvasFocused = st.inspectorFocused = false;
+    // 输入控件绘制前记录，避免本帧提交/失焦后同一个按键又触发导航。
+    const auto& inputContext = *ImGui::GetCurrentContext();
+    st.navigationTextInputBlocked = ImGui::GetIO().WantTextInput ||
+        (inputContext.ActiveId != 0 && inputContext.InputTextState.ID == inputContext.ActiveId);
     st.treeVisiblePaths.clear();
     cancelInvalidNodeDrag(st);
     st.deferOpen = true;
@@ -6452,7 +6493,8 @@ void drawUi(AppState& st, bool& wantQuit) {
     ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (st.focusCanvasPending) { ImGui::SetWindowFocus(); st.focusCanvasPending = false; }
-    if (ImGui::IsWindowFocused()) st.focusPanel = 2;
+    st.canvasFocused = ImGui::IsWindowFocused();
+    if (st.canvasFocused) st.focusPanel = 2;
     const ImVec2 canvasPos = ImGui::GetCursorScreenPos();
     const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
     if (canvasSize.x > 1.0f && canvasSize.y > 1.0f) {
@@ -7120,6 +7162,13 @@ void drawUi(AppState& st, bool& wantQuit) {
     drawNodePastePopup(st);
     handleListTyping(st);
     handleShortcuts(st);   // 焦点面板与当前帧编辑已更新，菜单和快捷键共用历史入口。
+    if (st.inspectorOpenRequested) {
+        st.inspectorOpenRequested = false;
+        // 替换树窗口时把它的键盘焦点交给属性页；从画布打开则保留画布焦点。
+        if (!st.inspectorDocked && st.treeFocused) st.focusInspectorPending = true;
+        setNodePanelVisible(st, true);
+        setInspectorVisible(st, true);
+    }
     if (st.saveRequested) { st.saveRequested = false; saveEditedPrefab(st); }
     if (st.ccreatorRequested) { st.ccreatorRequested = false; saveAndGenerateCcreator(st); }
     if (st.nodeMoveRequest.source.token) performNodeMove(st);

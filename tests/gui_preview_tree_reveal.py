@@ -129,6 +129,12 @@ def main():
                             preview_click(nested_base, nested_targets[-1], 16), nested)
         assert_visible(nested_result, nested_targets[-1])
         assert nested_result["nodeTree"]["open"]["1"] and nested_result["nodeTree"]["open"]["2"]
+        # Middle-click focuses the canvas without selecting again or revealing the collapsed branch.
+        back = preview_click(nested_base, nested_targets[-1], 8) + key(12, "enter") + key(16, "backspace") + [
+            scroll(22, 0)] + hover_click(24, "node-arrow:2") + preview_click(nested_base, nested_targets[-1], 28, button=2) + key(32, "backspace")
+        returned = run("nested_keyboard_return", back, nested)
+        assert_visible(returned, nested_targets[-1])
+        assert returned["nodeTree"]["focused"] and returned["focusPanel"] == 3
 
         blank = [dict(action, y=0.15) for action in hover_click(20, "preview-view", x=0.1)]
         cleared = run("clear_selection", selected + blank + [scroll(25, 0)])

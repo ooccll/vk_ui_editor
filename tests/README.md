@@ -716,4 +716,6 @@ python tests/gui_inspector_panel.py
 `inspector-panel`、`node-tree` 与 `inspector-content`。测试输入 `viewport-size` 调整原生窗口客户区，
 `inspector-panel` 设置属性栏测试宽度。会话另存 `inspector_docked`，旧记录默认不启用并排显示；
 未启用时验证双击切换属性页、`back` 和右键返回，启用时验证双击仍保持并排。
+快捷键回归覆盖画布主键盘/小键盘回车、属性页及画布 Backspace 返回、并排模式保留属性栏、
+收起后展开、空选择、返回后连续导航、输入框删除与重命名、无效草稿保留、焦点隔离、修饰键、弹窗、拖拽和长按不重复。
 夹具、截图和报告位于 `tests/out/gui_inspector_panel/`，不修改项目源预制。
