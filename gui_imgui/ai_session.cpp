@@ -1,0 +1,374 @@
+#include "ai_session.h"
+#include "ai_transport.h"
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <map>
+#include <mutex>
+#include <set>
+#include <stdexcept>
+#include <thread>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+namespace prefab_ai {
+namespace {
+using Clock = std::chrono::steady_clock;
+std::string str(const Json& j, const char* key, const std::string& fallback = {}) {
+    auto i = j.is_object() ? j.find(key) : j.end();
+    return i != j.end() && i->is_string() ? i->get<std::string>() : fallback;
+}
+const Json& member(const Json& j, const char* key) {
+    static const Json empty;
+    auto i = j.is_object() ? j.find(key) : j.end();
+    return i == j.end() ? empty : *i;
+}
+bool flag(const Json& j, const char* key) { const auto& v = member(j,key); return v.is_boolean() && v.get<bool>(); }
+std::string env(const wchar_t* key) {
+#ifdef _WIN32
+    DWORD n = GetEnvironmentVariableW(key, nullptr, 0);
+    if (!n) return {};
+    std::wstring s(n, 0); GetEnvironmentVariableW(key, s.data(), n); s.resize(n-1);
+    return std::filesystem::path(s).u8string();
+#else
+    (void)key; return {};
+#endif
+}
+bool exists(const std::string& p) { std::error_code e; return !p.empty() && std::filesystem::is_regular_file(std::filesystem::u8path(p), e); }
+bool starts(const std::string& value, const std::string& prefix) { return value.compare(0,prefix.size(),prefix)==0; }
+std::string clean(std::string value, const std::string& token) {
+    if (!token.empty()) { size_t n = 0; while ((n=value.find(token,n))!=std::string::npos) { value.replace(n,token.size(),"[session-token]"); n+=15; } }
+    if(value.size()>12000) value.resize(12000);
+    return value;
+}
+const char* instructions =
+    "You are editing the prefab currently open in the host editor. Use only the prefab_editor MCP tools. "
+    "First call prefab_get_context, then inspect the relevant nodes and component properties. "
+    "The user's selected nodes and current document are the default target. Do not edit files or run shell commands. "
+    "Use prefab_apply_operations for small meaningful batches so the user sees progress live. "
+    "A tool error means no success: inspect the current context and correct the operation. "
+    "Do not claim changes that the editor has not accepted. Reply concisely in the user's language.";
+Json modelJson(const std::string& id,const std::string& label,Json efforts=Json::array(),const std::string& effort={}) {
+    return Json{{"id",id},{"label",label},{"efforts",efforts},{"defaultEffort",effort}};
+}
+std::vector<std::string> bridgeArgs(const SessionConfig& c) { return {"--ai-mcp-stdio","--ai-pipe",c.pipeName,"--ai-token",c.token}; }
+std::string sessionKey(const SessionConfig& c) { return Json::array({int(c.provider),c.cwd,c.documentId}).dump(); }
+}
+
+const char* providerName(Provider p) { switch(p) {case Provider::Kscc:return "kscc";case Provider::Codex:return "Codex";case Provider::Grok:return "Grok";} return "AI"; }
+std::string findProviderExecutable(Provider p) {
+    std::vector<std::string> candidates;
+    const auto home=env(L"USERPROFILE"), app=env(L"APPDATA"), local=env(L"LOCALAPPDATA");
+    if(p==Provider::Kscc) candidates={app+"/npm/node_modules/@seasun/kscc/kscc.exe",home+"/.local/bin/kscc.exe"};
+    if(p==Provider::Codex) candidates={local+"/Programs/OpenAI/Codex/bin/codex.exe",app+"/npm/node_modules/@openai/codex/vendor/x86_64-pc-windows-msvc/codex/codex.exe"};
+    if(p==Provider::Grok) candidates={home+"/.grok/bin/grok.exe"};
+    for(auto& c:candidates) if(exists(c)) return std::filesystem::u8path(c).lexically_normal().u8string();
+#ifdef _WIN32
+    std::wstring name=p==Provider::Kscc?L"kscc.exe":p==Provider::Codex?L"codex.exe":L"grok.exe";
+    std::wstring path(32768,0); DWORD n=SearchPathW(nullptr,name.c_str(),nullptr,DWORD(path.size()),path.data(),nullptr);
+    if(n && n<path.size()) { path.resize(n); return std::filesystem::path(path).u8string(); }
+#endif
+    return {};
+}
+
+struct AiSession::Impl {
+    std::atomic<bool> active{false}, cancelled{false};
+    std::thread worker;
+    std::mutex mutex;
+    std::vector<SessionEvent> events;
+    std::map<std::string,std::string> sessions;
+    SessionConfig config;
+    std::string currentSession, currentTurn;
+    int serial=0;
+    std::set<std::string> streamedItems;
+    bool ksccPartial=false;
+    void emit(EventKind kind,const std::string& text={},Json data={}) {
+        std::lock_guard<std::mutex> lock(mutex);
+        events.push_back({kind,clean(text,config.token),std::move(data)});
+    }
+    void send(HiddenProcess& p,const Json& j) { std::string error; if(!p.writeLine(j.dump(),error)) throw std::runtime_error("CLI 输入失败："+error); }
+    [[noreturn]] void cancelTurn(HiddenProcess& p) {
+        try {
+            if(config.provider==Provider::Kscc) send(p,Json{{"type","control_request"},{"request_id","cancel"},{"request",{{"subtype","interrupt"}}}});
+            else if(config.provider==Provider::Grok && !currentSession.empty()) send(p,Json{{"jsonrpc","2.0"},{"method","session/cancel"},{"params",{{"sessionId",currentSession}}}});
+            else if(!currentTurn.empty()) send(p,Json{{"id",++serial},{"method","turn/interrupt"},{"params",{{"threadId",currentSession},{"turnId",currentTurn}}}});
+        } catch(...) {}
+        // terminate owns a Job Object, including MCP grandchildren. The host
+        // revokes the bridge lease when Cancel is clicked, before any late call.
+        p.terminate(); throw std::runtime_error("__cancelled__");
+    }
+    Json read(HiddenProcess& p,Clock::time_point deadline) {
+        for(;;) {
+            if(cancelled) cancelTurn(p);
+            if(Clock::now()>deadline) throw std::runtime_error("CLI 响应超时，请检查登录、网络或模型后重试。");
+            std::string line;
+            auto r=p.readLine(line,100);
+            if(r==ReadResult::Closed) {
+                auto error=clean(p.takeStderr(),config.token);
+                throw std::runtime_error("CLI 已退出（"+std::to_string(p.exitCode())+"）"+(error.empty()?"":": "+error));
+            }
+            if(r!=ReadResult::Line || line.empty()) continue;
+            auto j=Json::parse(line,nullptr,false);
+            if(j.is_discarded() || !j.is_object()) continue; // banners are not protocol
+            return j;
+        }
+    }
+    bool handleRequest(HiddenProcess& p,const Json& j) {
+        const auto method=str(j,"method");
+        if(!j.contains("id") || method.empty()) return false;
+        auto id=j["id"]; const auto& params=member(j,"params");
+        Json result;
+        if(config.provider==Provider::Grok && method=="session/request_permission") {
+            const auto& call=member(params,"toolCall");
+            std::string title=str(call,"title");
+            const auto& input=member(call,"rawInput");
+            std::string target=str(input,"name",str(input,"tool_name"));
+            bool allowed=starts(target,"prefab_editor__") || starts(title,"prefab_editor__");
+            std::string option;
+            const auto& options=member(params,"options");
+            if(options.is_array()) for(const auto& o:options) if(str(o,"kind")== (allowed?"allow_once":"reject_once")) option=str(o,"optionId");
+            result=option.empty()?Json{{"outcome",{{"outcome","cancelled"}}}}:Json{{"outcome",{{"outcome","selected"},{"optionId",option}}}};
+            if(!allowed) emit(EventKind::Status,"已阻止当前预制编辑范围外的工具调用");
+        } else if(config.provider==Provider::Grok && method=="x.ai/hooks/run") {
+            const auto& input=member(params,"input").is_object()?member(params,"input"):params;
+            const auto tool=str(input,"toolName",str(input,"tool_name"));
+            const auto& args=member(input,"toolInput").is_object()?member(input,"toolInput"):member(input,"tool_input");
+            const auto target=str(args,"name",str(args,"tool_name"));
+            const bool allowed=tool=="search_tool" || starts(tool,"prefab_editor__") || (tool=="use_tool" && starts(target,"prefab_editor__"));
+            result=Json{{"decision",allowed?"allow":"deny"},{"reason",allowed?"":"Only the current prefab editor is available."},{"continue",true}};
+            if(!allowed) emit(EventKind::Status,"已阻止非预制编辑工具："+tool);
+        } else if(config.provider==Provider::Codex && (method=="item/commandExecution/requestApproval" || method=="item/fileChange/requestApproval")) {
+            result=Json{{"decision","decline"}};
+        } else if(config.provider==Provider::Codex && method=="item/permissions/requestApproval") {
+            result=Json{{"permissions",Json::object()},{"scope","turn"}};
+        } else if(config.provider==Provider::Codex && method=="item/tool/requestUserInput") {
+            result=Json{{"answers",Json::object()}};
+        } else {
+            send(p,Json{{"jsonrpc","2.0"},{"id",id},{"error",{{"code",-32601},{"message","Host only supports prefab editing tools; this request is unavailable."}}}});
+            return true;
+        }
+        send(p,Json{{"jsonrpc","2.0"},{"id",id},{"result",result}}); return true;
+    }
+    void notify(const Json& j) {
+        const auto method=str(j,"method"); const auto& data=member(j,"params");
+        if(config.provider==Provider::Codex) {
+            if(method=="item/agentMessage/delta") { streamedItems.insert(str(data,"itemId")); emit(EventKind::Text,str(data,"delta")); }
+            if(method=="item/started" || method=="item/completed") {
+                const auto& item=member(data,"item"); const auto type=str(item,"type");
+                if(type=="mcpToolCall") emit(EventKind::Status,str(item,"tool")+(method=="item/started"?" …":" 完成"),Json{{"tool",str(item,"tool")},{"state",method=="item/started"?"running":"completed"}});
+                if(type=="agentMessage" && method=="item/completed" && !streamedItems.count(str(item,"id"))) emit(EventKind::Text,str(item,"text"));
+            }
+            if(method=="error") emit(EventKind::Error,str(member(data,"error"),"message","Codex 请求失败"));
+        } else if(config.provider==Provider::Grok && (method=="session/update" || method=="x.ai/session/update")) {
+            const auto& u=member(data,"update"); const auto type=str(u,"sessionUpdate");
+            if(type=="agent_message_chunk") emit(EventKind::Text,str(member(u,"content"),"text"));
+            if(type=="tool_call" || type=="tool_call_update") emit(EventKind::Status,str(u,"title",str(u,"status","执行工具")),Json{{"tool",str(u,"title")},{"state",str(u,"status")}});
+            if(type=="plan") emit(EventKind::Status,"AI 已更新执行步骤");
+        }
+    }
+    Json rpc(HiddenProcess& p,const std::string& method,const Json& params,int timeoutSeconds=90) {
+        const int id=++serial;
+        send(p,Json{{"jsonrpc","2.0"},{"id",id},{"method",method},{"params",params}});
+        auto deadline=Clock::now()+std::chrono::seconds(timeoutSeconds);
+        for(;;) {
+            auto j=read(p,deadline);
+            if(handleRequest(p,j)) continue;
+            if(j.contains("id") && j["id"]==id) {
+                if(j.contains("error")) throw std::runtime_error(method+": "+str(j["error"],"message",j["error"].dump()));
+                return member(j,"result");
+            }
+            notify(j);
+        }
+    }
+    Json commandJson(const std::vector<std::string>& args) {
+        HiddenProcess p; std::string error;
+        if(!p.start(config.exe,args,config.cwd,{},error)) throw std::runtime_error(error);
+        std::string output; auto until=Clock::now()+std::chrono::seconds(20);
+        while(Clock::now()<until) {
+            if(cancelled) cancelTurn(p);
+            std::string line; auto r=p.readLine(line,100);
+            if(r==ReadResult::Closed) break;
+            if(r==ReadResult::Line) output+=line+"\n";
+        }
+        auto parsed=Json::parse(output,nullptr,false);
+        if(parsed.is_discarded() || p.running() || p.exitCode()!=0) throw std::runtime_error("无法枚举 CLI MCP 配置；为避免调用其他工具，本次任务没有启动。");
+        return parsed;
+    }
+    Json mcpConfig() { return Json{{"mcpServers",{{"prefab_editor",{{"command",config.bridgeExe},{"args",bridgeArgs(config)}}}}}}; }
+    void startProcess(HiddenProcess& p,const std::vector<std::string>& args) {
+        std::string error;
+        if(!p.start(config.exe,args,config.cwd,{},error)) throw std::runtime_error("无法启动 "+std::string(providerName(config.provider))+": "+error);
+    }
+    Json ksccControl(HiddenProcess& p,const Json& request) {
+        auto id=std::to_string(++serial);
+        send(p,Json{{"type","control_request"},{"request_id",id},{"request",request}});
+        auto deadline=Clock::now()+std::chrono::seconds(60);
+        for(;;) {
+            auto j=read(p,deadline);
+            if(str(j,"type")=="control_response" && str(member(j,"response"),"request_id")==id) {
+                const auto& response=member(j,"response");
+                if(str(response,"subtype")=="error") throw std::runtime_error(str(response,"error","kscc 控制协议不兼容"));
+                return member(response,"response");
+            }
+        }
+    }
+    void kscc(bool discovery,const std::string& prompt) {
+        HiddenProcess p;
+        std::vector<std::string> args={"-p","--input-format","stream-json","--output-format","stream-json","--verbose","--include-partial-messages","--tools","","--strict-mcp-config","--mcp-config",discovery?"{\"mcpServers\":{}}":mcpConfig().dump(),"--permission-mode","dontAsk","--allowedTools","mcp__prefab_editor__*","--append-system-prompt",instructions};
+        if(discovery) args.push_back("--no-session-persistence");
+        if(!config.model.empty()) {args.push_back("--model");args.push_back(config.model);}
+        if(!config.effort.empty()) {args.push_back("--effort");args.push_back(config.effort);}
+        auto previous=sessions[sessionKey(config)];
+        if(!discovery && !previous.empty()) {args.push_back("--resume");args.push_back(previous);}
+        startProcess(p,args);
+        auto init=ksccControl(p,Json{{"subtype","initialize"}});
+        auto models=Json::array();
+        if(member(init,"models").is_array()) for(const auto& m:init["models"]) if(!flag(m,"disabled")) models.push_back(modelJson(str(m,"value"),str(m,"displayName"),member(m,"supportedEffortLevels").is_array()?m["supportedEffortLevels"]:Json::array()));
+        emit(EventKind::Models,{},models);
+        if(discovery) return;
+        send(p,Json{{"type","user"},{"message",{{"role","user"},{"content",prompt}}},{"parent_tool_use_id",nullptr},{"session_id",previous}});
+        auto deadline=Clock::now()+std::chrono::minutes(30);
+        for(;;) {
+            auto j=read(p,deadline); const auto type=str(j,"type");
+            auto id=str(j,"session_id"); if(!id.empty()) {currentSession=id;sessions[sessionKey(config)]=id;}
+            if(type=="stream_event") {
+                const auto& event=member(j,"event"); const auto& delta=member(event,"delta");
+                if(str(delta,"type")=="text_delta") {ksccPartial=true;emit(EventKind::Text,str(delta,"text"));}
+            } else if(type=="assistant") {
+                const auto& blocks=member(member(j,"message"),"content");
+                if(blocks.is_array()) for(const auto& b:blocks) {
+                    if(str(b,"type")=="text" && !ksccPartial) emit(EventKind::Text,str(b,"text"));
+                    if(str(b,"type")=="tool_use") emit(EventKind::Status,str(b,"name")+" …",Json{{"tool",str(b,"name")},{"state","running"}});
+                }
+                ksccPartial=false;
+            } else if(type=="user") {
+                const auto& blocks=member(member(j,"message"),"content");
+                if(blocks.is_array()) for(const auto& b:blocks) if(str(b,"type")=="tool_result") emit(EventKind::Status,flag(b,"is_error")?"编辑工具返回错误":"编辑工具执行完成",Json{{"state",flag(b,"is_error")?"error":"completed"}});
+            } else if(type=="control_request") {
+                send(p,Json{{"type","control_response"},{"response",{{"subtype","success"},{"request_id",str(j,"request_id")},{"response",{{"behavior","deny"},{"message","Only prefab_editor tools are allowed."}}}}}});
+            } else if(type=="result") {
+                if(flag(j,"is_error") || str(j,"subtype")!="success") throw std::runtime_error(str(j,"result",member(j,"errors").dump()));
+                return;
+            }
+        }
+    }
+    void codex(bool discovery,const std::string& prompt) {
+        HiddenProcess p;
+        Json conf={{"features.shell_tool",false},{"features.apply_patch_freeform",false},{"features.multi_agent",false},{"web_search","disabled"}};
+        if(!discovery) {
+            auto configured=commandJson({"mcp","list","--json"});
+            if(!configured.is_array()) throw std::runtime_error("Codex MCP 配置格式不兼容。");
+            for(const auto& s:configured) {auto name=str(s,"name");if(!name.empty()) conf["mcp_servers."+name+".enabled"]=false;}
+            conf["mcp_servers.prefab_editor"]={{"command",config.bridgeExe},{"args",bridgeArgs(config)},{"enabled",true},{"required",true},{"startup_timeout_sec",30}};
+        }
+        startProcess(p,{"app-server"});
+        rpc(p,"initialize",Json{{"clientInfo",{{"name","prefab_editor"},{"title","Prefab Editor"},{"version","1.0"}}},{"capabilities",{{"experimentalApi",true}}}});
+        send(p,Json{{"method","initialized"}});
+        auto models=Json::array(); Json cursor=nullptr;
+        do {
+            auto list=rpc(p,"model/list",Json{{"includeHidden",false},{"limit",100},{"cursor",cursor}});
+            if(member(list,"data").is_array()) for(const auto& m:list["data"]) {
+                auto efforts=Json::array(); if(member(m,"supportedReasoningEfforts").is_array()) for(const auto& e:m["supportedReasoningEfforts"]) efforts.push_back(str(e,"reasoningEffort"));
+                models.push_back(modelJson(str(m,"model",str(m,"id")),str(m,"displayName"),efforts,str(m,"defaultReasoningEffort")));
+            }
+            cursor=member(list,"nextCursor");
+        } while(cursor.is_string() && !cursor.get<std::string>().empty());
+        emit(EventKind::Models,{},models); if(discovery) return;
+        auto previous=sessions[sessionKey(config)];
+        Json request={{"cwd",config.cwd},{"approvalPolicy","never"},{"sandbox","read-only"},{"config",conf},{"developerInstructions",instructions}};
+        if(!config.model.empty()) request["model"]=config.model;
+        if(!previous.empty()) request["threadId"]=previous;
+        auto thread=rpc(p,previous.empty()?"thread/start":"thread/resume",request);
+        currentSession=str(member(thread,"thread"),"id");
+        if(currentSession.empty()) throw std::runtime_error("Codex 未返回线程 ID，协议不兼容。");
+        sessions[sessionKey(config)]=currentSession;
+        Json turn={{"threadId",currentSession},{"input",Json::array({Json{{"type","text"},{"text",prompt}}})},{"approvalPolicy","never"},{"sandboxPolicy",{{"type","readOnly"},{"networkAccess",false}}}};
+        if(!config.model.empty()) turn["model"]=config.model;
+        if(!config.effort.empty()) turn["effort"]=config.effort;
+        auto started=rpc(p,"turn/start",turn); currentTurn=str(member(started,"turn"),"id");
+        auto deadline=Clock::now()+std::chrono::minutes(30);
+        for(;;) {
+            auto j=read(p,deadline); if(handleRequest(p,j)) continue; notify(j);
+            if(str(j,"method")=="turn/completed") {
+                const auto& turnResult=member(member(j,"params"),"turn"); const auto status=str(turnResult,"status");
+                if(status=="failed") throw std::runtime_error(str(member(turnResult,"error"),"message","Codex 执行失败"));
+                if(status=="interrupted") throw std::runtime_error("__cancelled__");
+                return;
+            }
+        }
+    }
+    void grokModels(const Json& state) {
+        auto models=Json::array(); const auto& list=member(state,"availableModels");
+        if(list.is_array()) for(const auto& m:list) {
+            const auto& meta=member(m,"_meta"); auto efforts=Json::array();
+            if(member(meta,"reasoningEfforts").is_array()) for(const auto& e:meta["reasoningEfforts"]) efforts.push_back(str(e,"id",str(e,"value")));
+            models.push_back(modelJson(str(m,"modelId"),str(m,"name"),efforts,str(meta,"reasoningEffort")));
+        }
+        emit(EventKind::Models,{},models);
+    }
+    void grok(bool discovery,const std::string& prompt) {
+        HiddenProcess p;
+        std::vector<std::string> args;
+        if(!discovery) {
+            auto list=commandJson({"mcp","list","--json"});
+            if(!list.is_array()) throw std::runtime_error("Grok MCP 配置格式不兼容。");
+            for(const auto& server:list) {
+                auto name=str(server,"name");
+                if(!name.empty() && name!="prefab_editor") {args.push_back("--deny");args.push_back("MCPTool("+name+"__*)");}
+            }
+        }
+        args.insert(args.end(),{"agent","--no-leader"});
+        if(!config.model.empty()) {args.push_back("--model");args.push_back(config.model);}
+        if(!config.effort.empty()) {args.push_back("--reasoning-effort");args.push_back(config.effort);}
+        args.push_back("stdio"); startProcess(p,args);
+        auto init=rpc(p,"initialize",Json{{"protocolVersion",1},{"clientCapabilities",Json::object()},{"clientInfo",{{"name","prefab_editor"},{"version","1.0"}}}});
+        grokModels(member(member(init,"_meta"),"modelState")); if(discovery) return;
+        const auto& hookCaps=member(member(member(init,"agentCapabilities"),"_meta"),"x.ai/hooks");
+        bool guardSupported=false; if(member(hookCaps,"blockingEvents").is_array()) for(const auto& e:hookCaps["blockingEvents"]) if(e=="pre_tool_use") guardSupported=true;
+        if(!guardSupported) throw std::runtime_error("当前 Grok 不支持预制编辑所需的工具拦截协议，请升级 CLI。");
+        Json meta={{"agentProfile",{{"name","prefab-editor"},{"tools",Json::array({"search_tool","use_tool"})},{"disallowedTools",Json::array({"Agent"})},{"promptMode",{{"custom",instructions}}}}},{"rules",instructions},{"x.ai/hooks",{{"pre_tool_use",Json::array({Json{{"matcher",".*"},{"hookCallbackIds",Json::array({"prefab-editor-guard"})}}})}}}};
+        Json mcp=Json::array({Json{{"name","prefab_editor"},{"command",config.bridgeExe},{"args",bridgeArgs(config)},{"env",Json::array()}}});
+        Json request={{"cwd",config.cwd},{"mcpServers",mcp},{"_meta",meta}};
+        auto previous=sessions[sessionKey(config)]; if(!previous.empty()) request["sessionId"]=previous;
+        auto session=rpc(p,previous.empty()?"session/new":"session/load",request);
+        currentSession=previous.empty()?str(session,"sessionId"):previous;
+        if(currentSession.empty()) throw std::runtime_error("Grok 未返回会话 ID，协议不兼容。");
+        sessions[sessionKey(config)]=currentSession;
+        if(member(session,"models").is_object()) grokModels(session["models"]);
+        if(!config.model.empty()) rpc(p,"session/set_config_option",Json{{"sessionId",currentSession},{"configId","model"},{"value",{{"value",config.model}}}});
+        if(!config.effort.empty()) rpc(p,"session/set_config_option",Json{{"sessionId",currentSession},{"configId","reasoning_effort"},{"value",{{"value",config.effort}}}});
+        auto result=rpc(p,"session/prompt",Json{{"sessionId",currentSession},{"prompt",Json::array({Json{{"type","text"},{"text",prompt}}})}},1800);
+        auto reason=str(result,"stopReason");
+        if(reason=="cancelled") throw std::runtime_error("__cancelled__");
+        if(reason=="refusal" || reason=="max_tokens") emit(EventKind::Status,"Grok 已停止："+reason);
+    }
+    bool begin(SessionConfig c,const std::string& prompt,bool discovery,std::string& error) {
+        if(active.exchange(true)) {error="AI 正在执行，请等待完成或点击停止。";return false;}
+        if(worker.joinable()) worker.join();
+        if(c.exe.empty()) c.exe=findProviderExecutable(c.provider);
+        if(!exists(c.exe)) {active=false;error="找不到 CLI 原生可执行文件，请配置工具路径。";return false;}
+        std::error_code ec;
+        if(c.cwd.empty() || !std::filesystem::is_directory(std::filesystem::u8path(c.cwd),ec)) {active=false;error="当前预制列表根目录不存在。";return false;}
+        if(!discovery && (prompt.empty() || c.documentId.empty() || !exists(c.bridgeExe) || c.pipeName.empty() || c.token.empty())) {active=false;error="请先打开预制、输入需求并启动编辑器连接。";return false;}
+        config=std::move(c); cancelled=false; currentSession.clear();currentTurn.clear();serial=0;streamedItems.clear();ksccPartial=false;
+        worker=std::thread([this,discovery,prompt] {
+            bool ok=true;
+            emit(EventKind::Status,discovery?"正在读取可用模型…":"正在连接 "+std::string(providerName(config.provider))+"…");
+            try {switch(config.provider) {case Provider::Kscc:kscc(discovery,prompt);break;case Provider::Codex:codex(discovery,prompt);break;case Provider::Grok:grok(discovery,prompt);break;}}
+            catch(const std::exception& e) {ok=false;if(cancelled || std::string(e.what())=="__cancelled__") emit(EventKind::Status,"已停止；已应用的修改仍可撤销。");else emit(EventKind::Error,e.what());}
+            catch(...) {ok=false;emit(EventKind::Error,"CLI 会话发生未知错误。");}
+            emit(EventKind::Done,{},Json{{"success",ok},{"cancelled",bool(cancelled)},{"discovery",discovery},{"sessionId",currentSession}});
+            active=false;
+        }); return true;
+    }
+};
+AiSession::AiSession():impl_(new Impl) {}
+AiSession::~AiSession() {cancel();if(impl_->worker.joinable()) impl_->worker.join();}
+bool AiSession::start(const SessionConfig& c,const std::string& p,std::string& e) {return impl_->begin(c,p,false,e);}
+bool AiSession::discover(const SessionConfig& c,std::string& e) {return impl_->begin(c,{},true,e);}
+void AiSession::cancel() {impl_->cancelled=true;}
+bool AiSession::busy() const {return impl_->active;}
+std::vector<SessionEvent> AiSession::drainEvents() {std::lock_guard<std::mutex> lock(impl_->mutex);std::vector<SessionEvent> r;r.swap(impl_->events);return r;}
+}
