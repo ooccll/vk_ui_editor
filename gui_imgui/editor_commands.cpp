@@ -211,7 +211,7 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
     require(!requestId.empty() && requestId.size() <= 200, "invalid_arguments", "requestId 长度必须为 1 到 200 字节");
     const auto receipt = receipts_.find(requestId);
     if (receipt != receipts_.end()) {
-        require(receipt->second.arguments == args, "duplicate_request", "requestId 已用于不同请求，请使用新的 requestId");
+        require(nlohmann::json(receipt->second.arguments) == nlohmann::json(args), "duplicate_request", "requestId 已用于不同请求，请使用新的 requestId");
         auto result = receipt->second.result; result["replayed"] = true; result["currentRevision"] = document_->revision; return result;
     }
     require(receipts_.size() < 4096, "session_limit", "本会话操作记录已满，请开始新会话");
@@ -322,10 +322,10 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
         require(args.is_object(), "invalid_arguments", "参数必须为 JSON 对象");
         // A sealed turn must not consult the now editable document, even after Save As.
         if (finished_) {
-            if (tool == "prefab_finish_editing" && args == finishArguments_) return completion_;
+            if (tool == "prefab_finish_editing" && nlohmann::json(args) == nlohmann::json(finishArguments_)) return completion_;
             if (tool == "prefab_apply_operations" && args.contains("requestId") && args["requestId"].is_string()) {
                 const auto receipt = receipts_.find(args["requestId"].get<std::string>());
-                if (receipt != receipts_.end() && receipt->second.arguments == args) {
+                if (receipt != receipts_.end() && nlohmann::json(receipt->second.arguments) == nlohmann::json(args)) {
                     auto result = receipt->second.result; result["replayed"] = true; return result;
                 }
             }

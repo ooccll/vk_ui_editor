@@ -97,6 +97,12 @@ def completion_checks(run):
     assert sum(m["role"] == "完成" for m in messages) == 1
     assert unlocked["ai"]["summary"]["propertiesChanged"] == 1
 
+    manual = run("finish_allows_manual_properties", [action(3, "ai-test-begin"), last] +
+        text_edit(9, "2:/_string", "Human edit after AI", enter=False) + hover_click(17, "1:/_name") + [call(22, "apply_operations", operations=[{
+            "op": "set_property", "object": {"id": 2}, "path": "/_string", "value": "late"}])])
+    assert manual["ai"]["busy"] and manual["document"][2]["_string"] == "Human edit after AI"
+    assert responses(manual)[-1]["error"]["code"] == "editing_finished"
+
     saved = run("finish_allows_save_during_cleanup", [action(3, "ai-test-begin"), last,
         action(9, "save"), action(13, "ai-test-state")], saved=True)
     assert saved["ai"]["busy"] and not saved["dirty"]

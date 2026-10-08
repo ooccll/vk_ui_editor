@@ -89,8 +89,10 @@ std::string aiBase64(const std::string& bytes) {
 }
 void cancelAiTask() {
     if (!g_ai.active || g_ai.cancelling) return;
-    if (g_ai.commands.editingFinished() && !g_ai.simulated) {
-        g_ai.active->session.finishEditing(); g_ai.finishStopSent = true; return;
+    if (g_ai.commands.editingFinished()) {
+        if (g_ai.simulated) g_ai.cancelling = true;
+        else g_ai.active->session.finishEditing();
+        g_ai.finishStopSent = true; return;
     }
     g_ai.cancelling = true;
     g_ai.active->session.cancel();

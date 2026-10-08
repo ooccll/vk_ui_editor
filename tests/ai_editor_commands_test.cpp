@@ -182,6 +182,13 @@ int main() {
         success(completed.call("prefab_apply_operations", last));
         success(completed.call("prefab_finish_editing", finishArgs));
         check(completedDoc->doc.arr[1]["_name"] == "human", "completion retries cannot overwrite manual edits");
+        const auto savePath = fs::absolute(u8path("tests/out/ai_completion_save_as.prefab"));
+        fs::create_directories(savePath.parent_path());
+        check(completedDoc->saveAs(savePath, true).empty(), "save as during cleanup");
+        ordered_json reorderedFinish{{"expectedRevision", finishRevision}, {"documentId", finishArgs["documentId"]}};
+        success(completed.call("prefab_finish_editing", reorderedFinish));
+        success(completed.call("prefab_apply_operations", last));
+        check(completedDoc->doc.arr[1]["_name"] == "human" && !completedDoc->dirty(), "retries after Save As do not consult or mutate new identity");
         completed.bind(completedDoc, {1}, "project");
         check(!completed.editingFinished() && completed.summary()["propertiesChanged"] == 0, "next turn starts fresh");
         failure(completed.call("prefab_finish_editing", {{"documentId", completedDoc->identity()}, {"expectedRevision", finishRevision}}), "stale_revision");
