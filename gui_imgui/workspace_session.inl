@@ -9,6 +9,59 @@ std::string workspacePathKey(const std::string& path) {
     return std::filesystem::path(wide).generic_u8string();
 }
 
+void finishGuideDrag(AppState& st, bool persist) {
+    const bool dragging = st.guideDragAxis != 0;
+    st.guideDragAxis = st.guideHoverAxis = 0;
+    st.guideDragIndex = st.guideHoverIndex = -1;
+    st.guideDragPosition = 0;
+    if (dragging && persist) saveGuiState(st);
+}
+
+void bindPrefabGuides(AppState& st, const std::string& path) {
+    if (!g_session || path.empty()) return;
+    auto& shared = g_session->prefabGuides[workspacePathKey(path)];
+    if (!shared) shared = std::make_shared<PrefabGuides>();
+    st.guides = shared;
+}
+
+void loadPrefabGuides(const ordered_json& config) {
+    if (!g_session) return;
+    auto import = [&](const std::string& path, const ordered_json& value) {
+        if (path.empty() || !value.is_object()) return;
+        try {
+            const auto key = workspacePathKey(path);
+            if (g_session->prefabGuides.count(key)) return;
+            auto guides = std::make_shared<PrefabGuides>();
+            if (value.contains("guides_visible")) {
+                if (!value["guides_visible"].is_boolean()) return;
+                guides->visible = value["guides_visible"].get<bool>();
+            }
+            auto read = [&](const char* name, std::vector<float>& target) {
+                if (!value.contains(name)) return true;
+                if (!value[name].is_array()) return false;
+                for (const auto& coordinate : value[name]) {
+                    if (!coordinate.is_number()) return false;
+                    const float position = coordinate.get<float>();
+                    if (!std::isfinite(position)) return false;
+                    target.push_back(position);
+                }
+                return true;
+            };
+            if (!read("horizontal_guides", guides->horizontal) || !read("vertical_guides", guides->vertical)) return;
+            g_session->prefabGuides.emplace(key, std::move(guides));
+        } catch (const std::exception&) { /* 单个损坏记录不影响其他文件。 */ }
+    };
+    const auto& stored = pr::member(config, "prefab_guides");
+    if (stored.is_object()) for (auto it = stored.begin(); it != stored.end(); ++it) import(it.key(), it.value());
+    // 先导入共享记录（包括已清空的记录），再迁移旧版分页；活动页优先，不能被惰性恢复覆盖。
+    const auto& workspaces = pr::member(config, "workspaces");
+    if (workspaces.is_array()) for (int pass = 0; pass < 2; ++pass) for (const auto& workspace : workspaces) {
+        if (!workspace.is_object() ||
+            (pass == 0 && pr::member(workspace, "id") != pr::member(config, "active_workspace"))) continue;
+        import(pr::strOr(pr::member(workspace, "current"), ""), workspace);
+    }
+}
+
 AppState* workspaceById(uint64_t id) {
     if (g_session) for (auto& workspace : g_session->workspaces)
         if (workspace->workspaceId == id) return workspace.get();
@@ -207,7 +260,13 @@ void configureWorkspaceIndex(AppState& st) {
 }
 
 ordered_json workspaceStateJson(const AppState& st) {
-    if (!st.workspaceReady && st.restoreWorkspace.is_object()) return st.restoreWorkspace;
+    if (!st.workspaceReady && st.restoreWorkspace.is_object()) {
+        auto result = st.restoreWorkspace;
+        result["horizontal_guides"] = st.guides->horizontal;
+        result["vertical_guides"] = st.guides->vertical;
+        result["guides_visible"] = st.guides->visible;
+        return result;
+    }
     return {{"id", st.workspaceId}, {"prefab_root", st.prefabRoot}, {"index_path", st.indexPath},
         {"index_explicit", st.indexExplicit}, {"current", st.currentAbs}, {"search", std::string(st.searchBuf)},
         {"executed_query", st.executedQuery}, {"structure", st.selStructure}, {"function", st.selFunction},
@@ -222,11 +281,11 @@ ordered_json workspaceStateJson(const AppState& st) {
         {"inspector_width", st.inspectorWidthBase}, {"inspector_docked", st.inspectorDocked},
         {"log_height", st.logHeightBase}, {"log_visible", st.logVisible},
         {"hidden", st.hiddenNodes}, {"forced_visible", st.forcedVisibleNodes},
-        {"show_ruler", st.showRuler}, {"guides_visible", st.guidesVisible},
+        {"show_ruler", st.showRuler}, {"guides_visible", st.guides->visible},
         {"show_spacing", st.showSpacing}, {"move_tool", st.moveToolEnabled},
         {"move_placement", st.moveToolEnabled && st.movePlacementReady
             ? ordered_json::array({st.movePlacement.x, st.movePlacement.y}) : ordered_json()},
-        {"horizontal_guides", st.horizontalGuides}, {"vertical_guides", st.verticalGuides}};
+        {"horizontal_guides", st.guides->horizontal}, {"vertical_guides", st.guides->vertical}};
 }
 
 ordered_json sessionStateJson(const AppState& fallback) {
@@ -236,6 +295,10 @@ ordered_json sessionStateJson(const AppState& fallback) {
     result["inspector_language"] = inspector::inspectorLanguageCode(g_session
         ? g_session->inspectorLanguage : inspector::InspectorLanguage::English);
     result["recent_modified"] = recentModifiedJson();
+    result["prefab_guides"] = ordered_json::object();
+    if (g_session) for (const auto& entry : g_session->prefabGuides)
+        result["prefab_guides"][entry.first] = {{"horizontal_guides", entry.second->horizontal},
+            {"vertical_guides", entry.second->vertical}, {"guides_visible", entry.second->visible}};
     if (g_session) for (const auto& workspace : g_session->workspaces) result["workspaces"].push_back(workspaceStateJson(*workspace));
     else result["workspaces"].push_back(workspaceStateJson(active));
     return result;
@@ -294,7 +357,6 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     st.similarSource = config.value("similar_source", "");
     if (config.contains("preview")) applyPreviewState(st, config["preview"]);
     st.showRuler = config.value("show_ruler", st.showRuler);
-    st.guidesVisible = config.value("guides_visible", st.guidesVisible);
     st.showSpacing = config.value("show_spacing", st.showSpacing);
     st.moveToolEnabled = config.value("move_tool", false);
     st.movePlacementReady = st.moveToolEnabled && !st.pendingRestore.empty() &&
@@ -304,14 +366,6 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
         st.movePlacement.y = config["move_placement"][1].get<double>();
         st.movePlacementPath = st.pendingRestore;
     }
-    st.horizontalGuides.clear();
-    st.verticalGuides.clear();
-    if (config.contains("horizontal_guides"))
-        for (const auto& value : config["horizontal_guides"])
-            st.horizontalGuides.push_back(value.get<float>());
-    if (config.contains("vertical_guides"))
-        for (const auto& value : config["vertical_guides"])
-            st.verticalGuides.push_back(value.get<float>());
     st.centerContentByBounds = config.value("center_content", true);
     st.leftW = std::clamp(config.value("left_width", 300.0f), 160.0f, 900.0f) * g_uiScale;
     st.rightW = std::clamp(config.value("right_width", 300.0f), 200.0f, 900.0f) * g_uiScale;
@@ -328,6 +382,7 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     st.expandedDirectories.clear();
     if (config.contains("expanded_dirs"))
         for (const auto& value : config["expanded_dirs"]) st.expandedDirectories.insert(value.get<std::string>());
+    bindPrefabGuides(st, st.pendingRestore);
     st.restoreWorkspace = config;
 }
 
@@ -432,6 +487,8 @@ void requestWorkspace(const std::string& kind, uint64_t id, const std::string& p
 
 void releaseWorkspaceResources(AppState& st) {
     finishMoveDrag(st);
+    // 关闭流程此时已移走分页指针；等 closeWorkspace 完成移除后统一保存。
+    finishGuideDrag(st, false);
     invalidateSfxPreview(st); st.sfxService.reset();
     st.inspectorUi.invalidateAssets(); st.inspectorUi.reset();
     releaseTexture(st); releaseInspectorPreview(st);
@@ -443,6 +500,7 @@ void activateWorkspace(AppState& old, uint64_t id) {
     auto* next = workspaceById(id);
     if (!next || next == &old) return;
     finishMoveDrag(old);
+    finishGuideDrag(old);
     old.inspectorUi.pssPicker().close();
     old.sfxPlaying = false;
     invalidateSfxPreview(old);

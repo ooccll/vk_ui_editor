@@ -567,6 +567,16 @@ python tests/gui_workspace_tabs.py
 报告保留原活动页字段，并增加 `activeWorkspace` 和 `workspaces`；脚本新增 `new-tab`、`activate-tab`、`close-tab`、
 `reorder-tabs`、`save-session`、`directory`、`rebuild-index` 和 `export-slices`，既有操作仍针对活动页。
 
+## gui_shared_guides.py — 同一 prefab 共享辅助线
+
+```cmd
+python tests/gui_shared_guides.py
+```
+
+通过实际标尺拖动、菜单和快捷键验证辅助线增删移动、清空和显隐跨分页同步，以及路径归一化、同名文件隔离、
+独立缩放平移、关闭全部分页后重开、重启、显式打开、旧配置迁移、惰性分页恢复、损坏记录和 `--no-state`。
+另覆盖拖动中切页/关闭与未命名 prefab 首次保存。截图和 JSON 位于 `tests/out/gui_shared_guides/`。
+
 ## gui_recent_modified.py — 最近修改菜单与历史恢复
 
 ```cmd
