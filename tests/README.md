@@ -663,6 +663,18 @@ python tests/gui_list_view.py
 普通切页保持展开和滚动、重新进入树视图、会话恢复、列表隐藏期间保留定位请求，以及文件不在结果集或恢复失败。
 逐次检查源预制未改变，截图和 JSON 位于 `tests/out/gui_list_view/`。
 
+## 创建空子节点
+
+```cmd
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/node_create_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/node_create_test.exe
+gui_imgui\build\node_create_test.exe
+python tests/gui_node_create.py
+```
+
+模型验证节点默认属性、父子引用、独立 PrefabInfo、末尾追加、连续及嵌套创建、单步撤销重做、失败原子性、保存重载和放弃。
+GUI 使用实际节点树/画布菜单验证首项及分隔线、展开与选中、无效草稿、共享分页和三档 DPI，确认保存前源文件不变且损坏剪贴板历史不阻止创建。
+测试仅使用 `tests/out/node_create/` 和 `tests/out/gui_node_create/` 的隔离文件。
+
 ## 节点创建副本
 
 ```cmd

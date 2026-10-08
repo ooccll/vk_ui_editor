@@ -480,6 +480,17 @@ std::string EditDocument::copyNode(int nodeId, NodeSnapshot& snapshot) const {
         return {};
     } catch (const std::exception& e) { return e.what(); }
 }
+NodeCreateResult EditDocument::createNode(int parentId) {
+    if (!validObject(parentId) || !isNode(doc.arr[parentId])) return {"请选择有效的父节点", -1};
+    auto node = nodeTemplate("New Node", -1, -1);
+    node["_parent"] = nullptr;
+    node["_prefab"] = nullptr;
+    NodeSnapshot snapshot;
+    snapshot.objects = ordered_json::array({std::move(node)});
+    // Reuse atomic insertion, fresh PrefabInfo identities and a single undo transaction.
+    const auto result = pasteNodeSnapshotsAt(parentId, {snapshot}, -1);
+    return {result.error, result.roots.empty() ? -1 : result.roots.front()};
+}
 NodePasteResult EditDocument::pasteNodes(int parentId, const std::vector<NodeSnapshot>& snapshots) {
     return pasteNodeSnapshotsAt(parentId, snapshots, -1);
 }

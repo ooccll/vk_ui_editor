@@ -42,6 +42,10 @@ struct NodePasteResult {
     std::string error;
     std::vector<int> roots;
 };
+struct NodeCreateResult {
+    std::string error;
+    int nodeId = -1;
+};
 struct NodeRemoval {
     std::string error;
     int parent = -1;
@@ -143,6 +147,7 @@ public:
     std::string addComponent(int nodeId, const std::string& type, int* addedId = nullptr);
     uint64_t objectToken(int id) const;
     std::string copyNode(int nodeId, NodeSnapshot& snapshot) const;
+    NodeCreateResult createNode(int parentId);
     NodePasteResult pasteNodes(int parentId, const std::vector<NodeSnapshot>& snapshots);
     std::string canDuplicateNode(int nodeId) const;
     NodePasteResult duplicateNode(int nodeId);

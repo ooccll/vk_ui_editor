@@ -2928,6 +2928,25 @@ void pollCcreatorExport(AppState& st) {
     }
 }
 
+void createChildNode(AppState& st, int parentId) {
+    if (!st.inspectorUi.commitAll(*st.editDocument)) {
+        st.status = "创建节点失败：请先修正无效属性"; logLine(st, st.status); return;
+    }
+    const auto result = st.editDocument->createNode(parentId);
+    if (!result.error.empty()) { st.status = "创建节点失败：" + result.error; logLine(st, st.status); return; }
+    // Appending preserves other views' tree paths and selections. Reveal only in this view.
+    st.selectedNodeId = result.nodeId;
+    st.nodeSelectionAfterRemoval = -1;
+    st.selPath.clear(); st.selHit = -1; st.selDyn = -1;
+    st.treeHoverPath.clear(); st.hoverCands.clear(); st.hoverIdx = 0;
+    st.sfxPlaying = false;
+    st.revealTreeSelection = true; st.previewInvalidated = true;
+    ImGui::ClearActiveID();
+    broadcastDocumentChanges();
+    st.status = "已创建子节点：New Node，保存后写回 prefab";
+    logLine(st, st.status);
+}
+
 void duplicateSelectedNode(AppState& st, int nodeId) {
     auto error = st.editDocument->canDuplicateNode(nodeId);
     if (error.empty() && !st.inspectorUi.commitAll(*st.editDocument)) error = "请先修正无效属性，再创建副本";
@@ -3147,6 +3166,10 @@ void nodeContextMenu(AppState& st) {
                        name.empty() ? "(unnamed)" : name.c_str(), itemIndex);
     ImGui::Separator();
     const bool valid = st.editDocument->validObject(itemIndex) && isNode(st.editDocument->doc.arr[itemIndex]);
+    if (ImGui::MenuItem("创建节点", nullptr, false, valid)) createChildNode(st, itemIndex);
+    recordUiControl(st, "node-create");
+    ImGui::Separator();
+    recordUiControl(st, "node-create-separator");
     const auto deletionError = st.editDocument->canRemoveNode(itemIndex);
     if (ImGui::MenuItem("复制", "Ctrl+C", false, valid)) copyNodeToCocos(st, st.ctxPath);
     recordUiControl(st, "node-copy");
