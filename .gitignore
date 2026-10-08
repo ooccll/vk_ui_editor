@@ -32,3 +32,7 @@ out/
 # 随包分发的 Skia 运行时依赖（MIT，见 third_party/skia/NOTICE.txt）。
 # 大部分 *.dll 是构建产物，但这个必须入库：默认文本后端 skia 依赖它。
 !third_party/skia/libSkiaSharp.dll
+
+# 本地 AI 会话计划和运行时生成的性能配置
+/.zcode/
+/perf_config.ini
