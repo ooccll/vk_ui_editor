@@ -34,8 +34,8 @@ def hover_click(frame: int, target: str, button=0, x=0.5):
 
 
 def run(exe: Path, name: str, actions=(), state=None, restore=False, index=None, scale=1,
-        source=PREFABS / "Root.prefab", frames=28):
-    original = {path: path.read_bytes() for path in PREFABS.rglob("*.prefab")}
+        source=PREFABS / "Root.prefab", frames=28, root=PREFABS):
+    original = {path: path.read_bytes() for path in root.rglob("*.prefab")}
     script = OUT / (name + "_script.json")
     report = OUT / (name + ".json")
     script.write_text(json.dumps(actions, ensure_ascii=False), encoding="utf-8")
@@ -47,7 +47,7 @@ def run(exe: Path, name: str, actions=(), state=None, restore=False, index=None,
     if restore:
         args += ["--state-file", str(state)]
     else:
-        args += ["--prefab-root", str(PREFABS)]
+        args += ["--prefab-root", str(root)]
         if source is not None:
             args += ["--open", str(source)]
         args += ["--state-file", str(state)] if state else ["--no-state"]
@@ -63,10 +63,10 @@ def run(exe: Path, name: str, actions=(), state=None, restore=False, index=None,
     return result
 
 
-def build_index(index: Path):
+def build_index(index: Path, root=PREFABS):
     process = subprocess.run(
         [str(ROOT / "prefab_preview_c++.exe"), "search", "--build-index",
-         "--prefab-root", str(PREFABS), "--out", str(index)],
+         "--prefab-root", str(root), "--out", str(index)],
         cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90,
     )
     assert process.returncode == 0, process.stdout.decode("utf-8", errors="replace")
@@ -315,6 +315,71 @@ def initialization_tests(exe):
     assert external["listSelection"] == -1 and not external["expandedDirectories"] and external["listScroll"][0] == 0
 
 
+def navigation_tests(exe):
+    from gui_workspace_tabs import key
+
+    root = OUT / "navigation/assets/Prefab"
+    order = [
+        "A/Sub/Deep/PanelNested.prefab", "A/Sub/WidgetSub.prefab",
+        "A/PanelA.prefab", "A/WidgetA.prefab", "A/OtherA.prefab",
+        "B/PanelB.prefab", "B/WidgetB.prefab", "B/OtherB.prefab", "Root.prefab",
+    ]
+    matches = {"A/PanelA.prefab", "A/WidgetA.prefab", "B/PanelB.prefab"}
+    for relative in order:
+        write_prefab(root / relative, "ArrowNeedle" if relative in matches else Path(relative).stem)
+    enter = hover_click(3, "list-view-directory")
+
+    def check(name, source, actions, expected, expanded, index=None):
+        report = run(exe, "navigation_" + name, actions, source=root / source if source else None,
+                     root=root, index=index)
+        assert Path(report["current"]).resolve() == (root / expected).resolve(), (name, report["current"])
+        active = next(page for page in report["workspaces"] if page["id"] == report["activeWorkspace"])
+        assert Path(active["results"][report["listSelection"]]).resolve() == (root / expected).resolve()
+        assert set(report["expandedDirectories"]) == set(expanded), (name, report["expandedDirectories"])
+        assert report["document"][2]["_string"] == ("ArrowNeedle" if expected in matches else Path(expected).stem)
+        if report["listView"] == "directory":
+            assert is_visible(report, "result:" + Path(expected).stem), name
+        assert not report["directorySelection"] and not report["unsavedPopup"]
+        return report
+
+    # Every adjacent pair must work in both directions, regardless of global type sorting.
+    for position, source in enumerate(order):
+        ancestors = {"/".join(Path(source).parts[:i]) for i in range(1, len(Path(source).parts))}
+        for direction, step in (("down", 1), ("up", -1)):
+            expected = order[max(0, min(len(order) - 1, position + step))]
+            expanded = ancestors | {"/".join(Path(expected).parts[:i]) for i in range(1, len(Path(expected).parts))}
+            check(f"{position}_{direction}", source,
+                  enter + hover_click(7, "result:" + Path(source).stem) + key(12, direction),
+                  expected, expanded)
+
+    check("hidden_current", "A/WidgetA.prefab", enter + hover_click(7, "result-dir:A") + key(12, "down"),
+          "A/OtherA.prefab", {"A"})
+    for direction, expected, expanded in (("down", order[0], {"A", "A/Sub", "A/Sub/Deep"}),
+                                           ("up", order[-1], set())):
+        check("no_selection_" + direction, None, enter + hover_click(7, "search-query") + key(12, direction),
+              expected, expanded)
+    check("search_focus_tree", "A/PanelA.prefab", enter + hover_click(7, "search-query") + key(12, "down"),
+          "A/WidgetA.prefab", {"A"})
+    check("search_focus_flat", "A/PanelA.prefab", hover_click(7, "search-query") + key(12, "down"),
+          "A/Sub/Deep/PanelNested.prefab", set())
+    check("keep_unrelated_expansion", "A/OtherA.prefab",
+          enter + hover_click(7, "result-dir:A/Sub") + hover_click(11, "result:OtherA") + key(16, "down"),
+          "B/PanelB.prefab", {"A", "A/Sub", "B"})
+
+    index = OUT / "navigation.pbi"
+    build_index(index, root)
+    search = enter + [{"frame": 7, "op": "search", "query": "ArrowNeedle"}] + hover_click(11, "search-query")
+    filtered = check("filtered", "A/PanelA.prefab", search + key(15, "down"), "A/WidgetA.prefab", {"A"}, index)
+    active = next(page for page in filtered["workspaces"] if page["id"] == filtered["activeWorkspace"])
+    assert {Path(p).relative_to(root).as_posix() for p in active["results"]} == matches
+    check("filtered_cross_directory", "A/PanelA.prefab", search + key(15, "down") + key(19, "down"),
+          "B/PanelB.prefab", {"A", "B"}, index)
+    empty = run(exe, "navigation_empty", enter + [{"frame": 7, "op": "search", "query": "NoArrowMatchesAnywhere"}] +
+                hover_click(11, "search-query") + key(15, "down") + key(19, "up"),
+                source=root / "A/PanelA.prefab", root=root, index=index)
+    assert empty["listSelection"] == -1 and Path(empty["current"]) == root / "A/PanelA.prefab"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe")
@@ -368,6 +433,7 @@ def main():
     assert "results-tree" in restored["controls"]
     interaction_tests(args.exe, hover_click(2, "list-view-directory") + hover_click(5, "result-dir:A"))
     initialization_tests(args.exe)
+    navigation_tests(args.exe)
     print("All list view scenarios passed; screenshots and reports:", OUT)
 
 

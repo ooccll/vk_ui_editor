@@ -146,11 +146,35 @@ def main():
 
     directory_down = run(args.exe, "directory_arrow_down_starts_at_match",
                           opened + text(12, "VisibleBeta") + key(16, "down"))
-    assert selected_file(directory_down) == "AlphaOne" and Path(directory_down["current"]).stem == "AlphaOne"
+    assert selected_file(directory_down) == "Filler000" and Path(directory_down["current"]).stem == "Filler000"
+    assert set(directory_down["expandedDirectories"]) == {"AGroup", "D000"}
+    visible(directory_down, "result:Filler000", "results-tree")
     directory_up = run(args.exe, "directory_arrow_up_starts_at_match",
                         opened + text(12, "VisibleBeta") + key(16, "up"))
     assert selected_file(directory_up) == "VisibleAlpha" and Path(directory_up["current"]).stem == "VisibleAlpha"
     print("PASS directory_arrow_starts_at_match", flush=True)
+
+    for name, actions, expected, directories in (
+        ("folder_down_enters_nested", tree + text(8, "AGroup") + key(12, "down"),
+         "HiddenNested", {"AGroup", "AGroup/Sub"}),
+        ("folder_up_previous_file", tree + text(8, "HiddenGroup") + key(12, "up"),
+         "Filler059", {"D059"}),
+        ("folder_down_enters_file", tree + text(8, "HiddenGroup") + key(12, "down"),
+         "HiddenPrefab", {"HiddenGroup"}),
+        ("file_up_enters_collapsed_subtree", opened + text(12, "VisibleAlpha") + key(16, "up"),
+         "HiddenNested", {"AGroup", "AGroup/Sub"}),
+    ):
+        report = run(args.exe, name, actions)
+        assert selected_file(report) == expected and Path(report["current"]).stem == expected, name
+        assert set(report["expandedDirectories"]) == directories, (name, report["expandedDirectories"])
+        assert not report["directorySelection"] and not report["unsavedPopup"]
+        visible(report, "result:" + expected, "results-tree")
+        print("PASS", name, flush=True)
+    boundary = run(args.exe, "first_folder_up_stops", tree + text(8, "AGroup") + key(12, "up"))
+    assert boundary["directorySelection"] == "AGroup" and boundary["listSelection"] == -1
+    assert not boundary["expandedDirectories"]
+    unchanged_preview(boundary, baseline)
+    print("PASS first_folder_up_stops", flush=True)
 
     for scale in (1, 2):
         folder_name = f"directory_scroll_{scale}"

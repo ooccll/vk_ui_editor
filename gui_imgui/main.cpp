@@ -3895,6 +3895,8 @@ void copySelected(AppState& st) {
 }
 
 // 上下键移动结果选择（不循环，到边界即停；同 _move_search_result_selection 的 clamp）
+int nextDirectoryResult(const AppState& st, int currentResult, int step);
+
 void moveResultSelection(AppState& st, int step) {
     const int n = static_cast<int>(st.results.size());
     if (n <= 0) return;
@@ -3907,8 +3909,9 @@ void moveResultSelection(AppState& st, int step) {
         st.keyboardSelectionAnchor = -1;
     }
     if (cur < 0 || cur >= n) cur = (step >= 0) ? -1 : n;
-    const int next = std::max(0, std::min(n - 1, cur + step));
-    if (next == st.selResult) return;
+    const int next = st.directoryView ? nextDirectoryResult(st, cur, step)
+                                     : std::max(0, std::min(n - 1, cur + step));
+    if (next < 0 || next == st.selResult) return;
     selectResult(st, next);
     st.scrollResults = true;
 }
@@ -5495,17 +5498,36 @@ const char* listTypingTargetName(void* userData, int index) {
     return (*targets)[index].name.c_str();
 }
 
-void appendDirectoryTypingTargets(const AppState& st, const DirectoryResultNode& node,
-                                  std::vector<ListTypingTarget>& targets) {
+// 输入名称只匹配展开项目；方向键沿同一树顺序遍历，包含折叠目录的文件。
+void appendDirectoryTargets(const AppState& st, const DirectoryResultNode& node,
+                            std::vector<ListTypingTarget>& targets, bool includeCollapsed) {
     for (const auto& entry : node.directories) {
         const DirectoryResultNode& child = entry.second;
         targets.push_back({child.name, child.path, -1});
-        if (st.expandedDirectories.count(child.path) != 0)
-            appendDirectoryTypingTargets(st, child, targets);
+        if (includeCollapsed || st.expandedDirectories.count(child.path) != 0)
+            appendDirectoryTargets(st, child, targets, includeCollapsed);
     }
     for (const int index : node.files) {
         targets.push_back({st.results[index].fileName, "", index});
     }
+}
+
+int nextDirectoryResult(const AppState& st, int currentResult, int step) {
+    std::vector<ListTypingTarget> targets;
+    appendDirectoryTargets(st, buildDirectoryResultTree(st), targets, true);
+    const int count = static_cast<int>(targets.size());
+    const int direction = step >= 0 ? 1 : -1;
+    int current = direction > 0 ? -1 : count;
+    for (int i = 0; i < count; ++i) {
+        const auto& target = targets[i];
+        const bool selected = st.selDirectory.empty()
+            ? target.resultIndex >= 0 && target.resultIndex == currentResult
+            : target.resultIndex < 0 && target.directoryPath == st.selDirectory;
+        if (selected) { current = i; break; }
+    }
+    for (int i = current + direction; i >= 0 && i < count; i += direction)
+        if (targets[i].resultIndex >= 0) return targets[i].resultIndex;
+    return -1;
 }
 
 void focusListTypingTarget(AppState& st, const ListTypingTarget& target) {
@@ -5550,7 +5572,7 @@ void handleListTyping(AppState& st) {
     std::vector<ListTypingTarget> targets;
     if (st.directoryView) {
         const DirectoryResultNode root = buildDirectoryResultTree(st);
-        appendDirectoryTypingTargets(st, root, targets);
+        appendDirectoryTargets(st, root, targets, false);
     } else {
         for (int i = 0; i < static_cast<int>(st.results.size()); i++)
             targets.push_back({st.results[i].fileName, "", i});
