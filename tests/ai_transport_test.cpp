@@ -124,6 +124,21 @@ int main(int argc, char** argv) {
             require(!child.start("unsafe%wrapper.cmd", {}, cwd, {}, error), "Unsafe wrapper path accepted"); checks += 2;
         }
         {
+            HiddenProcess child; require(child.start(self, {"--hang"}, cwd, {}, error), error.c_str());
+            auto start = GetTickCount64();
+            require(!child.writeLine(std::string(1024 * 1024, 'x'), error), "Blocked stdin unexpectedly accepted an oversized pipe write");
+            require(GetTickCount64() - start < 5000 && error.find("timed out") != std::string::npos, "Blocked stdin write has no deadline");
+            for (int i = 0; i < 500 && child.running(); ++i) Sleep(2);
+            require(!child.running(), "Timed out stdin writer left the CLI running"); checks += 3;
+        }
+        {
+            HiddenProcess child; require(child.start(self, {"--hang"}, cwd, {}, error), error.c_str());
+            std::atomic<bool> finished{false}; bool accepted = false; std::string writeError;
+            std::thread writer([&] { accepted = child.writeLine(std::string(1024 * 1024, 'x'), writeError); finished = true; });
+            Sleep(100); auto start = GetTickCount64(); child.terminate(); writer.join();
+            require(finished && !accepted && GetTickCount64() - start < 2000, "terminate did not interrupt the pending stdin write"); checks += 1;
+        }
+        {
             EditorBridge bridge, independent;
             require(bridge.start(error), error.c_str()); require(independent.start(error), error.c_str());
             require(bridge.pipeName() != independent.pipeName() && bridge.token() != independent.token(), "Editor instances share authentication");

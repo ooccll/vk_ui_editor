@@ -18,6 +18,7 @@ constexpr size_t kMessageLimit = 32 * 1024 * 1024;
 constexpr size_t kOutputLimit = 64 * 1024 * 1024;
 constexpr size_t kStderrLimit = 1024 * 1024;
 constexpr DWORD kBridgeTimeout = 60000;
+constexpr DWORD kInputWriteTimeout = 3000;
 
 struct Handle {
     HANDLE value = INVALID_HANDLE_VALUE;
@@ -127,7 +128,8 @@ bool finishIo(HANDLE file, OVERLAPPED& overlapped, HANDLE stop, DWORD timeout, D
 bool transfer(HANDLE file, void* data, size_t size, bool writing, HANDLE stop, ULONGLONG deadline) {
     size_t offset = 0;
     while (offset < size) {
-        if ((stop && WaitForSingleObject(stop, 0) == WAIT_OBJECT_0) || GetTickCount64() >= deadline) return false;
+        if (stop && WaitForSingleObject(stop, 0) == WAIT_OBJECT_0) { SetLastError(ERROR_OPERATION_ABORTED); return false; }
+        if (GetTickCount64() >= deadline) { SetLastError(ERROR_TIMEOUT); return false; }
         Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         if (!event.valid()) return false;
         OVERLAPPED ov{}; ov.hEvent = event.value;
@@ -183,7 +185,7 @@ Json bridgeCall(const std::string& pipe, const std::string& token, const Json& r
 } // namespace
 
 struct HiddenProcess::Impl {
-    Handle process, job, input, output, errors;
+    Handle process, job, input, output, errors, stopEvent;
     std::thread stdoutThread, stderrThread;
     mutable std::mutex mutex;
     std::mutex writeMutex;
@@ -266,8 +268,28 @@ bool HiddenProcess::start(const std::string& exe, const std::vector<std::string>
         auto block = environment(env);
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
         Handle childInput, childOutput, childErrors;
-        if (!CreatePipe(&childInput.value, &p.input.value, &sa, 0) ||
-            !CreatePipe(&p.output.value, &childOutput.value, &sa, 0) ||
+        p.stopEvent.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        if (!p.stopEvent.valid()) throw std::runtime_error(winError("Create CLI cancellation event"));
+        // Anonymous pipes cannot perform overlapped writes. A private named
+        // pipe gives the parent a cancellable writer and the child ordinary
+        // synchronous stdin, without changing the CLI's stdio contract.
+        const auto inputName = wide("\\\\.\\pipe\\prefab-ai-stdin-" + std::to_string(GetCurrentProcessId()) + "-" + randomHex());
+        p.input.reset(CreateNamedPipeW(inputName.c_str(), PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                                      1, 65536, 65536, kInputWriteTimeout, nullptr));
+        if (!p.input.valid()) throw std::runtime_error(winError("Create CLI stdin pipe"));
+        childInput.reset(CreateFileW(inputName.c_str(), GENERIC_READ, 0, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (!childInput.valid()) throw std::runtime_error(winError("Open CLI stdin pipe"));
+        Handle inputConnected(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        if (!inputConnected.valid()) throw std::runtime_error(winError("Create CLI stdin connection event"));
+        OVERLAPPED inputConnection{}; inputConnection.hEvent = inputConnected.value;
+        if (!ConnectNamedPipe(p.input.value, &inputConnection)) {
+            const DWORD connectionError = GetLastError(); DWORD unused = 0;
+            if (connectionError != ERROR_PIPE_CONNECTED &&
+                (connectionError != ERROR_IO_PENDING || !finishIo(p.input.value, inputConnection, p.stopEvent.value, kInputWriteTimeout, unused)))
+                throw std::runtime_error(winError("Connect CLI stdin pipe"));
+        }
+        if (!CreatePipe(&p.output.value, &childOutput.value, &sa, 0) ||
             !CreatePipe(&p.errors.value, &childErrors.value, &sa, 0)) throw std::runtime_error(winError("Create process pipes"));
         if (!SetHandleInformation(p.input.value, HANDLE_FLAG_INHERIT, 0) ||
             !SetHandleInformation(p.output.value, HANDLE_FLAG_INHERIT, 0) ||
@@ -313,13 +335,15 @@ bool HiddenProcess::writeLine(const std::string& line, std::string& error) {
     error.clear(); auto& p = *impl_; std::lock_guard<std::mutex> writeLock(p.writeMutex);
     if (line.size() > kMessageLimit || line.find_first_of("\r\n") != std::string::npos) { error = "Invalid or oversized AI protocol line"; return false; }
     if (!p.input.valid()) { error = "CLI stdin is closed"; return false; }
-    const std::string data = line + "\n"; size_t offset = 0;
-    while (offset < data.size()) {
-        DWORD count = 0;
-        if (!WriteFile(p.input.value, data.data() + offset, static_cast<DWORD>(std::min<size_t>(65536, data.size() - offset)), &count, nullptr) || !count) {
-            error = winError("Write CLI stdin"); return false;
-        }
-        offset += count;
+    std::string data = line + "\n";
+    if (!transfer(p.input.value, data.data(), data.size(), true, p.stopEvent.value, GetTickCount64() + kInputWriteTimeout)) {
+        const DWORD failure = GetLastError();
+        error = winError(failure == ERROR_TIMEOUT ? "CLI stdin write timed out" : "Write CLI stdin", failure);
+        // A partial JSON line cannot be safely retried. End the entire CLI tree
+        // so cancellation and the owner's destructor are guaranteed to finish.
+        if (p.stopEvent.valid()) SetEvent(p.stopEvent.value);
+        if (p.job.valid()) TerminateJobObject(p.job.value, 1);
+        return false;
     }
     return true;
 }
@@ -342,10 +366,11 @@ int HiddenProcess::exitCode() const {
 }
 void HiddenProcess::terminate() {
     auto& p = *impl_;
+    if (p.stopEvent.valid()) SetEvent(p.stopEvent.value);
     if (p.job.valid()) TerminateJobObject(p.job.value, 1);
     else if (p.process.valid() && running()) TerminateProcess(p.process.value, 1);
     if (p.process.valid()) WaitForSingleObject(p.process.value, 3000);
-    { std::lock_guard<std::mutex> writeLock(p.writeMutex); p.input.reset(); }
+    { std::lock_guard<std::mutex> writeLock(p.writeMutex); p.input.reset(); p.stopEvent.reset(); }
     if (p.stdoutThread.joinable()) p.stdoutThread.join();
     if (p.stderrThread.joinable()) p.stderrThread.join();
     p.output.reset(); p.errors.reset(); p.job.reset();
