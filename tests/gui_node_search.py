@@ -7,7 +7,7 @@ import gui_inspector_edit as ui
 from gui_list_view import hover_click
 from gui_node_move import fixture as move_fixture, drag
 from gui_node_multiselect import choose
-from gui_preview_tree_reveal import preview_click
+from gui_preview_tree_reveal import preview_click, fixture as long_tree_fixture, assert_visible
 from gui_workspace_tabs import key
 
 
@@ -82,11 +82,35 @@ def main():
         cleared = run(f"narrow_clear_{scale}", narrow + search(10, long_query) + hover_click(23, "node-search-clear"), scale=scale)
         assert cleared["nodeTree"]["query"] == "" and rows(cleared) == rows(baseline)
 
+        # 搜索期间选中深层节点：清空后展开两层祖先，且等待完整树布局后把末尾节点滚入视口。
+        data, (_, _, last) = long_tree_fixture(nested=True)
+        collapsed = hover_click(7, "node-arrow:2") + hover_click(12, "node-arrow:1")
+        selected = collapsed + search(18, "Row 74") + hover_click(28, f"node:{last}", x=0.01)
+        for method, clear in (("cross", hover_click(36, "node-search-clear")),
+                              ("keyboard", ui.clear_text(36, "node-search"))):
+            revealed = run(f"clear_reveal_{method}_{scale}", selected + [
+                {"frame": 32, "op": "tree-scroll", "x": 70, "y": 0}] + clear, data=data, scale=scale)
+            assert_visible(revealed, last)
+            assert revealed["nodeTree"]["query"] == ""
+            assert revealed["nodeTree"]["open"]["1"] and revealed["nodeTree"]["open"]["2"]
+            assert revealed["nodeTree"]["scroll"][0] == 70 and revealed["nodeTree"]["scroll"][1] > 0
+            assert revealed["nodeTree"]["selectedNodes"] == [last]
+        # 定位完成后可以自由滚动，不能每帧拉回选中行。
+        manual = run(f"clear_reveal_manual_scroll_{scale}", selected + hover_click(36, "node-search-clear") + [
+            {"frame": 48, "op": "tree-scroll", "x": 0, "y": 0}], data=data, scale=scale)
+        assert manual["selected"] == last and manual["nodeTree"]["scroll"][1] == 0
+
     filtered = search(8, "target")
     selected = run("keyboard_selection", filtered + choose(18, 14) + key(24, "down"))
     assert selected["selected"] == 16
     selected = run("range_selection", filtered + choose(18, 14) + choose(26, 16, "shift"))
     assert selected["nodeTree"]["selectedNodes"] == [14, 16]
+    multi_revealed = run("clear_reveal_multiselect", filtered + choose(18, 16) + choose(26, 14, "ctrl") + hover_click(34, "node-search-clear"))
+    assert_visible(multi_revealed, 14)
+    assert multi_revealed["nodeTree"]["open"]["6"] and multi_revealed["nodeTree"]["selectedNodes"] == [14, 16]
+    no_selection = run("clear_without_selection", filtered + choose(18, 14) + choose(26, 14, "ctrl") + hover_click(34, "node-search-clear"))
+    assert no_selection["selected"] == -1 and rows(no_selection) == [1, 6, 8, 16]
+    assert no_selection["nodeTree"]["ensureVisibleFrames"] == 0 and not no_selection["nodeTree"]["open"]["6"]
     guarded = run("typing_shortcuts", filtered + key(18, "down") + key(22, "f2") + key(26, "ctrl+d") + key(30, "enter"))
     assert guarded["selected"] == 8 and not guarded["inspector"]
     restored = run("expanded_restored", hover_click(7, "node-arrow:6") + search(12, "target") + hover_click(24, "node-search-clear"))

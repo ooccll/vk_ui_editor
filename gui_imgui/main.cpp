@@ -5753,9 +5753,18 @@ void drawNodeSearch(AppState& st, float width) {
     }
     if (changed) {
         st.treeVisiblePaths.clear();
-        st.treeScrollY = 0; st.restoreTreeScroll = true;
         st.expandTreePending = st.scrollTreeSelection = false;
         st.expandTreePath.clear(); st.ensureTreeSelectionVisibleFrames = 0;
+        std::vector<int> path{0};
+        if (!st.nodeSearchBuf[0] && st.selectedNodeId >= 0 &&
+            findPathByItemIndex(st.skeleton, path, st.selectedNodeId)) {
+            // 清空筛选后展开当前选择的祖先；保留两帧定位，等待完整树的滚动范围更新。
+            st.expandTreePath = std::move(path);
+            st.expandTreePending = true;
+            st.ensureTreeSelectionVisibleFrames = 2;
+        } else {
+            st.treeScrollY = 0; st.restoreTreeScroll = true;
+        }
     }
     refreshNodeSearch(st);
 }
