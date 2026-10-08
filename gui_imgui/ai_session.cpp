@@ -270,6 +270,9 @@ struct AiSession::Impl {
             // alone would create an invalid transport-less configuration.
             for(const auto& s:configured) {auto name=str(s,"name");if(!name.empty()) conf["mcp_servers."+name]=Json{{"enabled",false},{"command","disabled-by-prefab-editor"}};}
             conf["mcp_servers.prefab_editor"]={{"command",config.bridgeExe},{"args",bridgeArgs(config)},{"enabled",true},{"required",true},{"startup_timeout_sec",30}};
+            Json approvals=Json::object();
+            for(const char* tool:{"prefab_get_context","prefab_get_tree","prefab_get_properties","prefab_get_component_catalog","prefab_search_resources","prefab_capture_screenshot","prefab_apply_operations"}) approvals[tool]={{"approval_mode","approve"}};
+            conf["mcp_servers.prefab_editor"]["tools"]=approvals;
         }
         startProcess(p,{"app-server"});
         rpc(p,"initialize",Json{{"clientInfo",{{"name","prefab_editor"},{"title","Prefab Editor"},{"version","1.0"}}},{"capabilities",{{"experimentalApi",true}}}});
