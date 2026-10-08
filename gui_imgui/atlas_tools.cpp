@@ -143,28 +143,25 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     bool openValue = s.open;
     if (!ImGui::BeginPopupModal(title, busy() ? nullptr : &openValue, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) { s.open = false; return; }
     s.open = openValue; bool changed = false;
-    ImGui::TextUnformatted("输入图片");
     ImGui::BeginDisabled(busy());
     if (ImGui::Button("添加PNG图片")) { auto paths = picker(owner, s.sourceDir, false); if (!paths.empty()) { add(paths); changed = true; } } record("atlas-add-files");
-    ImGui::SameLine(); if (ImGui::Button("添加目录")) { auto paths = picker(owner, s.sourceDir, true); if (!paths.empty()) { add(paths); changed = true; } } record("atlas-add-folder");
     ImGui::SameLine(); if (ImGui::Button("清空")) { s.request.inputs.clear(); refresh(); changed = true; } record("atlas-clear");
-    if (ui::checkbox("包含子目录", &s.request.recursive, scale)) { refresh(); changed = true; } record("atlas-recursive");
     ImGui::BeginChild("atlas-inputs", ImVec2(0, std::min(130 * scale, viewport->WorkSize.y * 0.15f)), ImGuiChildFlags_Borders);
     for (size_t i = 0; i < s.request.inputs.size(); ++i) {
         ImGui::PushID(int(i));
         if (ImGui::SmallButton("移除")) { s.request.inputs.erase(s.request.inputs.begin() + i); refresh(); changed = true; ImGui::PopID(); break; }
         ImGui::SameLine(); ImGui::TextWrapped("%s", s.request.inputs[i].c_str()); ImGui::PopID();
     }
-    if (s.request.inputs.empty()) ImGui::TextDisabled("请选择PNG图片或目录");
+    if (s.request.inputs.empty()) ImGui::TextDisabled("请选择PNG图片");
     ImGui::EndChild(); record("atlas-input-list");
-    ImGui::Spacing(); ImGui::TextUnformatted("保存目录");
+    ImGui::Spacing();
     if (ImGui::Button("选择保存目录")) {
         const auto paths = picker(owner, s.request.output, true);
         if (!paths.empty()) { s.request.output = paths[0]; (s.request.pack ? s.packDir : s.ktxDir) = paths[0]; refresh(); changed = true; }
     } record("atlas-output-folder");
     ImGui::SameLine(); ImGui::TextWrapped("%s", s.request.output.empty() ? "尚未选择" : s.request.output.c_str());
     if (s.request.pack) {
-        ImGui::TextUnformatted("图集名称（不含扩展名）"); ImGui::SetNextItemWidth(-1);
+        ImGui::TextUnformatted("图集名称（不含扩展名）"); ImGui::SameLine(); ImGui::SetNextItemWidth(-1);
         if (ImGui::InputText("##atlas-name", s.name.data(), s.name.size())) refresh(); record("atlas-name");
         ImGui::TextDisabled("输出 PNG、plist、JSON、KTX；图集最大尺寸2048");
         ImGui::TextWrapped("图集保存范围：游戏UIAtlas2、Resource及其子目录。");
@@ -197,7 +194,10 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             ImGui::EndChild(); ImGui::TreePop();
         }
         if (!s.error.empty()) ImGui::TextWrapped("%s", s.error.c_str());
-        else if (!s.preview.value("ok", false)) ImGui::TextWrapped("%s", s.preview.value("error", std::string()).c_str());
+        else if (!s.preview.value("ok", false)) {
+            const auto previewError = s.preview.value("error", std::string());
+            if (previewError != "请输入有效的图集名称，不要包含路径或文件扩展名") ImGui::TextWrapped("%s", previewError.c_str());
+        }
         if (s.result.is_object() && s.result.contains("completed")) ImGui::Text("上次结果：完成 %d，失败 %d，未处理 %d", s.result.value("completed", 0), s.result.value("failed", 0), s.result.value("remaining", 0));
     }
     const ui::DialogButton buttons[] = {
