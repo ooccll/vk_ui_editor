@@ -9,7 +9,7 @@ ImVec2 moveAnchorScreen(const AppState& st, const ImVec2& origin) {
 bool updateMoveGizmo(AppState& st, const ImVec2& origin, const ImVec2& clipMin,
                      const ImVec2& clipMax, bool hovered) {
     st.moveVisible = false; st.moveHover = 0;
-    if (!st.moveToolEnabled || !st.movePlacementReady || !st.previewTree || !st.hasImage ||
+    if (st.selectedNodes.size() > 1 || !st.moveToolEnabled || !st.movePlacementReady || !st.previewTree || !st.hasImage ||
         !st.previewTree->byIdx.count(st.selectedNodeId)) {
         finishMoveDrag(st); return false;
     }

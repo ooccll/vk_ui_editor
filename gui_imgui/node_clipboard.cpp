@@ -79,12 +79,18 @@ std::string NodeClipboard::path() const {
 std::string NodeClipboard::refresh() { return transact(nullptr, false); }
 std::string NodeClipboard::clear() { return transact(nullptr, true); }
 std::string NodeClipboard::store(NodeSnapshot snapshot) {
-    if (snapshot.sourceNode < 0 || snapshot.sourcePath.empty()) return "复制节点的来源无效";
-    const auto error = validateNodeSnapshot(snapshot);
-    if (!error.empty()) return error;
-    return transact(&snapshot, false);
+    return storeBatch({std::move(snapshot)});
 }
-std::string NodeClipboard::transact(const NodeSnapshot* copied, bool clearHistory) {
+std::string NodeClipboard::storeBatch(const std::vector<NodeSnapshot>& snapshots) {
+    if (snapshots.empty()) return "没有选中要复制的节点";
+    for (const auto& snapshot : snapshots) {
+        if (snapshot.sourceNode < 0 || snapshot.sourcePath.empty()) return "复制节点的来源无效";
+        const auto error = validateNodeSnapshot(snapshot);
+        if (!error.empty()) return error;
+    }
+    return transact(&snapshots, false);
+}
+std::string NodeClipboard::transact(const std::vector<NodeSnapshot>* copied, bool clearHistory) {
     try {
         const auto file = u8path(path());
         std::error_code ec;
@@ -93,6 +99,7 @@ std::string NodeClipboard::transact(const NodeSnapshot* copied, bool clearHistor
         HistoryLock lock(file);
         std::vector<NodeSnapshot> entries;
         std::optional<NodeSnapshot> latest;
+        std::vector<NodeSnapshot> batch;
         bool changed = !fs::exists(file);
         if (!changed) {
             std::string bytes, error;
@@ -101,6 +108,11 @@ std::string NodeClipboard::transact(const NodeSnapshot* copied, bool clearHistor
             if (data.at("version") != 1 || data.at("legacyImported") != true || !data.at("entries").is_array())
                 return "复制历史格式无效或版本不支持";
             if (!data.at("latest").is_null()) latest = decode(data.at("latest"));
+            if (data.contains("latestBatch")) {
+                if (!data.at("latestBatch").is_array()) return "复制批次格式无效";
+                for (const auto& value : data.at("latestBatch")) batch.push_back(decode(value));
+                // 老版本程序会重写 latest 并移除扩展字段；缺少字段时按单节点读取。
+            } else if (latest) batch.push_back(*latest);
             std::set<std::string> ids;
             for (const auto& value : data.at("entries")) {
                 auto entry = decode(value);
@@ -124,36 +136,50 @@ std::string NodeClipboard::transact(const NodeSnapshot* copied, bool clearHistor
                 error = validateNodeSnapshot(entry);
                 if (!error.empty()) return "旧复制记录无效：" + error;
                 latest = entry; entries.push_back(std::move(entry));
+                batch.push_back(*latest);
             }
         }
         if (copied) {
-            auto entry = *copied;
-            entry.entryId = latest && sameSource(*latest, entry) ? latest->entryId : genFileId();
-            const auto found = std::find_if(entries.begin(), entries.end(), [&](const NodeSnapshot& other) { return sameSource(other, entry); });
-            if (found != entries.end()) { entry.entryId = found->entryId; entries.erase(found); }
-            latest = entry; entries.insert(entries.begin(), std::move(entry)); changed = true;
+            batch.clear();
+            for (auto entry : *copied) {
+                entry.entryId = latest && sameSource(*latest, entry) ? latest->entryId : genFileId();
+                const auto found = std::find_if(entries.begin(), entries.end(), [&](const NodeSnapshot& other) { return sameSource(other, entry); });
+                if (found != entries.end()) { entry.entryId = found->entryId; entries.erase(found); }
+                batch.push_back(std::move(entry));
+            }
+            entries.insert(entries.begin(), batch.begin(), batch.end());
+            // 多节点批次不伪装成单节点，旧版本也不会只粘贴其中一项。
+            latest = batch.size() == 1 ? std::optional<NodeSnapshot>(batch.front()) : std::nullopt;
+            changed = true;
         }
         if (clearHistory) { entries.clear(); changed = true; }
         if (changed) {
             auto list = ordered_json::array();
             for (const auto& entry : entries) list.push_back(encode(entry));
+            auto encodedBatch = ordered_json::array();
+            for (const auto& entry : batch) encodedBatch.push_back(encode(entry));
             const ordered_json data = {{"version", 1}, {"legacyImported", true},
-                {"latest", latest ? encode(*latest) : ordered_json()}, {"entries", std::move(list)}};
+                {"latest", latest ? encode(*latest) : ordered_json()}, {"latestBatch", std::move(encodedBatch)}, {"entries", std::move(list)}};
             std::string error;
             if (!writeFileAtomic(file, data.dump(), error)) return error;
         }
         entries_ = std::move(entries); latest_ = std::move(latest);
-        if (copied) {
+        latestBatch_ = std::move(batch);
+        if (copied && latest_) {
             const ordered_json bridge = {{"version", 1}, {"source", "prefab_preview"}, {"prefabPath", latest_->sourcePath},
                 {"nodeId", std::to_string(latest_->sourceNode)}, {"nodeName", latest_->nodeName},
                 {"createdAt", latest_->copiedAt}, {"objects", latest_->objects}};
             try { pr::writeNodeSubtreeBridgePayload(bridge); }
             catch (const std::exception& e) { return "节点已存入复制历史，但 UI 编辑器桥接写入失败：" + std::string(e.what()); }
+        } else if (copied) {
+            // 取消待消费的旧单节点桥接，避免外部编辑器粘贴过期节点。
+            fs::remove(u8path(pr::bridgePayloadPath()), ec);
+            if (ec) return "节点已存入复制历史，但清除旧 UI 编辑器桥接失败：" + ec.message();
         }
         return {};
     } catch (const std::exception& e) {
         // Never overwrite an unreadable store with a stale in-memory list.
-        entries_.clear(); latest_.reset();
+        entries_.clear(); latest_.reset(); latestBatch_.clear();
         return "复制历史访问失败：" + std::string(e.what());
     }
 }

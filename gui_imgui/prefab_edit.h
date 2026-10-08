@@ -155,6 +155,17 @@ public:
     NodeRemoval removeNode(int nodeId);
     std::string canMoveNode(int nodeId, int targetId, NodeMovePlacement placement) const;
     NodeMoveResult moveNode(int nodeId, int targetId, NodeMovePlacement placement);
+    // 按树顺序去重，并排除已有选中祖先的节点。非法或不属于树的节点使整批失败。
+    std::string nodeRoots(const std::vector<int>& ids, std::vector<int>& roots) const;
+    std::string copyNodes(const std::vector<int>& ids, std::vector<NodeSnapshot>& snapshots) const;
+    std::string canRemoveNodes(const std::vector<int>& ids) const;
+    NodeRemoval removeNodes(const std::vector<int>& ids);
+    std::string canDuplicateNodes(const std::vector<int>& ids) const;
+    NodePasteResult duplicateNodes(const std::vector<int>& ids);
+    std::string canMoveNodes(const std::vector<int>& ids, int target, NodeMovePlacement placement) const;
+    NodeMoveResult moveNodes(const std::vector<int>& ids, int target, NodeMovePlacement placement);
+    bool canStepNodes(const std::vector<int>& ids, int step) const;
+    NodeMoveResult stepNodes(const std::vector<int>& ids, int step);
     std::string copyComponent(int nodeId, int componentId, ComponentSnapshot& snapshot) const;
     ComponentPasteResult inspectPasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries) const;
     ComponentPasteResult pasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries);
@@ -167,6 +178,8 @@ public:
     void markDirtyNode(int nodeId) { if (nodeId >= 0) dirtyNodeIds.insert(nodeId); }
     void markDirtyAll() { dirtyAll = true; }
 private:
+    EditDocument stageNodes() const;
+    NodeMoveResult commitNodeBatch(ordered_json next, const std::set<int>& removed = {});
     std::string identity_;
     bool untitled_ = false;
     NodePasteResult pasteNodeSnapshotsAt(int parentId, const std::vector<NodeSnapshot>& snapshots, int afterNodeId);

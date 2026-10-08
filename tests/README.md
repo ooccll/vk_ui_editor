@@ -613,6 +613,25 @@ python tests/gui_node_move.py
 并覆盖三档 DPI；逐次确认未保存操作不会修改源文件。截图和报告位于 `tests/out/gui_node_move/`。
 测试报告增加 `nodeTree`（分页为 `node_tree`）及 `node-row:<id>` 整行矩形，`tree-checkpoint` 可记录拖拽中的状态。
 
+## node_multiselect_test.cpp / gui_node_multiselect.py — 节点树多选和批量操作
+
+```cmd
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/node_multiselect_test.cpp gui_imgui/prefab_edit.cpp gui_imgui/node_clipboard.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/node_multiselect_test.exe
+gui_imgui\build\node_multiselect_test.exe
+python tests/gui_node_multiselect.py
+```
+
+文档层覆盖树顺序、父子去重、原子批量修改、一次通知与一步撤销、边界与循环保护、跨父级移动、
+连续块排序、副本插入、保存重载、批次剪贴板和旧历史兼容。剪贴板检查整批快照、清空保留最近批次、
+损坏批次拒绝、其他读取端刷新及多节点复制清除旧单节点桥接。
+
+GUI 注入真实 ImGui 键盘和鼠标事件，覆盖 Ctrl 增减、Shift 正反范围与键盘扩选、折叠锚点、
+跨可视区域选择、普通点击收束、右键保留、拖拽三种落点及取消、批量菜单和快捷键、另一个进程粘贴、
+分页独立选择和共享删除、无效草稿与输入框焦点隔离、保存及三档 DPI。
+每个未保存场景均确认源文件字节不变；截图和报告位于 `tests/out/gui_node_multiselect/`。
+报告 `nodeTree`（分页内为 `node_tree`）新增 `selectedNodes`、`anchor`，`nodeClipboard` 新增 `latestBatch`。
+若 Windows 因锁屏等环境原因拒绝访问系统剪贴板，可显式加 `--skip-system-clipboard`，仅跳过节点名称文本的系统剪贴板断言；本工具批次存储与跨进程粘贴仍完整验证。
+
 ## gui_node_cut.py — 节点剪切、粘贴与快捷键
 
 ```cmd

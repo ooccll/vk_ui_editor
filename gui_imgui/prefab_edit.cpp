@@ -685,6 +685,175 @@ NodeMoveResult EditDocument::moveNode(int nodeId, int targetId, NodeMovePlacemen
     } catch (const std::exception& e) { result.error = e.what(); }
     return result;
 }
+std::string EditDocument::nodeRoots(const std::vector<int>& ids, std::vector<int>& roots) const {
+    roots.clear();
+    if (ids.empty()) return "请选择有效节点";
+    std::string error;
+    if (!validateNodeGraph(doc.arr, error)) return error;
+    std::set<int> wanted(ids.begin(), ids.end());
+    std::function<void(int, bool)> visit = [&](int id, bool covered) {
+        const bool selected = wanted.erase(id) != 0;
+        if (selected && !covered) roots.push_back(id);
+        for (int child : childIds(doc.arr, id)) visit(child, covered || selected);
+    };
+    visit(rootId(doc.arr), false);
+    if (!wanted.empty()) { roots.clear(); return "节点不存在或不属于当前预制树"; }
+    return {};
+}
+std::string EditDocument::copyNodes(const std::vector<int>& ids, std::vector<NodeSnapshot>& snapshots) const {
+    snapshots.clear();
+    std::vector<int> roots;
+    auto error = nodeRoots(ids, roots);
+    if (!error.empty()) return error;
+    std::vector<NodeSnapshot> next;
+    for (int id : roots) {
+        NodeSnapshot snapshot;
+        error = copyNode(id, snapshot);
+        if (!error.empty()) return error;
+        next.push_back(std::move(snapshot));
+    }
+    snapshots = std::move(next);
+    return {};
+}
+EditDocument EditDocument::stageNodes() const {
+    EditDocument next;
+    next.doc = doc; next.saved = saved;
+    next.identity_ = identity_; next.untitled_ = untitled_;
+    next.objectTokens_ = objectTokens_;
+    // 临时文档只用于构造候选结果，不创建每个节点的历史快照或发出编辑通知。
+    next.historyDepth_ = 1;
+    return next;
+}
+NodeMoveResult EditDocument::commitNodeBatch(ordered_json next, const std::set<int>& removed) {
+    NodeMoveResult result;
+    if (!validateNodeGraph(next, result.error) || next == doc.arr) return result;
+    HistoryTransaction transaction(*this);
+    doc.arr = std::move(next);
+    removedObjects.insert(removed.begin(), removed.end());
+    dirtyAll = true; updateDirty(); result.changed = true;
+    return result;
+}
+std::string EditDocument::canRemoveNodes(const std::vector<int>& ids) const {
+    std::vector<int> roots;
+    auto error = nodeRoots(ids, roots);
+    if (!error.empty()) return error;
+    for (int id : roots) { error = canRemoveNode(id); if (!error.empty()) return error; }
+    return {};
+}
+NodeRemoval EditDocument::removeNodes(const std::vector<int>& ids) {
+    NodeRemoval result;
+    result.error = canRemoveNodes(ids);
+    if (!result.error.empty()) return result;
+    std::vector<int> roots; nodeRoots(ids, roots);
+    auto next = stageNodes();
+    for (int id : roots) {
+        const auto removed = next.removeNode(id);
+        if (!removed.error.empty()) { result.error = removed.error; return result; }
+        if (result.parent < 0) result.parent = removed.parent;
+        result.nodes.insert(removed.nodes.begin(), removed.nodes.end());
+        result.removedObjects.insert(removed.removedObjects.begin(), removed.removedObjects.end());
+    }
+    result.error = commitNodeBatch(std::move(next.doc.arr), result.removedObjects).error;
+    return result;
+}
+std::string EditDocument::canDuplicateNodes(const std::vector<int>& ids) const {
+    std::vector<int> roots;
+    auto error = nodeRoots(ids, roots);
+    if (!error.empty()) return error;
+    for (int id : roots) { error = canDuplicateNode(id); if (!error.empty()) return error; }
+    return {};
+}
+NodePasteResult EditDocument::duplicateNodes(const std::vector<int>& ids) {
+    NodePasteResult result;
+    result.error = canDuplicateNodes(ids);
+    if (!result.error.empty()) return result;
+    std::vector<int> roots; nodeRoots(ids, roots);
+    // 在插入任何副本之前捕获所有源，避免先插入的副本污染后续快照。
+    std::vector<NodeSnapshot> snapshots;
+    result.error = copyNodes(roots, snapshots);
+    if (!result.error.empty()) return result;
+    auto next = stageNodes();
+    for (size_t i = 0; i < roots.size(); ++i) {
+        const auto pasted = next.pasteNodeSnapshotsAt(parentNodeId(doc.arr, roots[i]), {snapshots[i]}, roots[i]);
+        if (!pasted.error.empty()) { result.error = pasted.error; result.roots.clear(); return result; }
+        result.roots.insert(result.roots.end(), pasted.roots.begin(), pasted.roots.end());
+    }
+    result.error = commitNodeBatch(std::move(next.doc.arr)).error;
+    if (!result.error.empty()) result.roots.clear();
+    return result;
+}
+std::string EditDocument::canMoveNodes(const std::vector<int>& ids, int target, NodeMovePlacement placement) const {
+    std::vector<int> roots;
+    auto error = nodeRoots(ids, roots);
+    if (!error.empty()) return error;
+    for (int id : roots) {
+        error = canMoveNode(id, target, placement);
+        if (!error.empty()) return error;
+        for (int ancestor = target; ancestor >= 0; ancestor = parentNodeId(doc.arr, ancestor))
+            if (ancestor == id) return "不能移动到所选节点或其后代";
+    }
+    return {};
+}
+NodeMoveResult EditDocument::moveNodes(const std::vector<int>& ids, int target, NodeMovePlacement placement) {
+    const auto error = canMoveNodes(ids, target, placement);
+    if (!error.empty()) return {error, false};
+    std::vector<int> roots; nodeRoots(ids, roots);
+    auto next = doc.arr;
+    for (int id : roots) {
+        auto& children = next[parentNodeId(doc.arr, id)]["_children"];
+        for (auto it = children.begin(); it != children.end();)
+            if (refId(*it) == id) it = children.erase(it); else ++it;
+    }
+    const int parent = placement == NodeMovePlacement::AsChild ? target : parentNodeId(doc.arr, target);
+    if (!next[parent].contains("_children")) next[parent]["_children"] = ordered_json::array();
+    auto& children = next[parent]["_children"];
+    auto at = children.end();
+    if (placement != NodeMovePlacement::AsChild) {
+        at = std::find_if(children.begin(), children.end(), [&](const ordered_json& value) { return refId(value) == target; });
+        if (placement == NodeMovePlacement::After) ++at;
+    }
+    size_t position = size_t(at - children.begin());
+    for (int id : roots) {
+        children.insert(children.begin() + position++, mkRef(id));
+        next[id]["_parent"] = mkRef(parent);
+    }
+    return commitNodeBatch(std::move(next));
+}
+bool EditDocument::canStepNodes(const std::vector<int>& ids, int step) const {
+    if (step != -1 && step != 1) return false;
+    std::vector<int> roots;
+    if (!nodeRoots(ids, roots).empty() || !canRemoveNodes(roots).empty()) return false;
+    const std::set<int> selected(roots.begin(), roots.end());
+    for (int id : roots) {
+        const auto siblings = childIds(doc.arr, parentNodeId(doc.arr, id));
+        const int index = int(std::find(siblings.begin(), siblings.end(), id) - siblings.begin()) + step;
+        if (index >= 0 && index < int(siblings.size()) && !selected.count(siblings[index])) return true;
+    }
+    return false;
+}
+NodeMoveResult EditDocument::stepNodes(const std::vector<int>& ids, int step) {
+    if (step != -1 && step != 1) return {"节点移动方向无效", false};
+    auto error = canRemoveNodes(ids);
+    if (!error.empty()) return {error, false};
+    std::vector<int> roots; nodeRoots(ids, roots);
+    const std::set<int> selected(roots.begin(), roots.end());
+    std::set<int> parents;
+    for (int id : roots) parents.insert(parentNodeId(doc.arr, id));
+    auto next = doc.arr;
+    for (int parent : parents) {
+        auto& children = next[parent]["_children"];
+        if (step < 0) {
+            for (int i = 1; i < int(children.size()); ++i)
+                if (selected.count(refId(children[i])) && !selected.count(refId(children[i - 1])))
+                    std::swap(children[i], children[i - 1]);
+        } else {
+            for (int i = int(children.size()) - 2; i >= 0; --i)
+                if (selected.count(refId(children[i])) && !selected.count(refId(children[i + 1])))
+                    std::swap(children[i], children[i + 1]);
+        }
+    }
+    return commitNodeBatch(std::move(next));
+}
 ComponentPasteResult EditDocument::inspectPasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries) const {
     ordered_json next;
     return prepareComponentPaste(*this, nodeId, entries, next);
