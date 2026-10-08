@@ -307,6 +307,9 @@ struct AppState {
     NodeMoveRequest nodeMoveRequest;
     std::weak_ptr<inspector::EditDocument> treeStateDocument;
     std::map<uint64_t, bool> treeNodeOpen;
+    char nodeSearchBuf[512] = {};
+    std::set<int> nodeSearchVisible; // 仅名称命中的节点，保持骨架原始路径。
+    ImGuiID nodeSearchInputId = 0;
     bool treeFocused = false;
     bool canvasFocused = false;
     bool inspectorFocused = false;
@@ -2493,6 +2496,9 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
         finishGuideDrag(st);
         bindPrefabGuides(st, abs);
         st.editDocument = next;
+        if (ImGui::GetActiveID() == st.nodeSearchInputId) ImGui::ClearActiveID();
+        st.nodeSearchBuf[0] = '\0';
+        st.nodeSearchVisible.clear();
         st.inspectorUi.reset();
         if (!st.inspectorDocked) st.showInspector = false;
         st.treeScrollX = st.treeScrollY = 0; st.restoreTreeScroll = true;
@@ -3913,7 +3919,7 @@ void drawNodeDragDrop(AppState& st, int idx, const std::string& name, const ImVe
             st.nodeDragHoverSeen = true;
             if (st.nodeDragHoverToken != token) {
                 st.nodeDragHoverToken = token; st.nodeDragHoverStarted = ImGui::GetTime();
-            } else if (ImGui::GetTime() - st.nodeDragHoverStarted >= 0.5) st.treeNodeOpen[token] = true;
+            } else if (!st.nodeSearchBuf[0] && ImGui::GetTime() - st.nodeDragHoverStarted >= 0.5) st.treeNodeOpen[token] = true;
         } else {
             const float y = placement == Placement::Before ? start.y : end.y;
             ImGui::GetWindowDrawList()->AddLine(ImVec2(start.x, y), ImVec2(end.x, y), color, 2 * g_uiScale);
@@ -3923,13 +3929,33 @@ void drawNodeDragDrop(AppState& st, int idx, const std::string& name, const ImVe
     ImGui::EndDragDropTarget();
 }
 
+bool nodePassesSearch(const AppState& st, const ordered_json& entry) {
+    return !st.nodeSearchBuf[0] || st.nodeSearchVisible.count(entry.value("itemIndex", -1)) != 0;
+}
+
+void collectNodeSearchMatches(AppState& st, const ordered_json& entry, const std::string& query) {
+    if (!entry.is_object()) return;
+    if (pr::asciiLower(entry.value("name", "(unnamed)")).find(query) != std::string::npos)
+        st.nodeSearchVisible.insert(entry.value("itemIndex", -1));
+    const auto& children = pr::member(entry, "children");
+    if (children.is_array()) for (const auto& child : children)
+        collectNodeSearchMatches(st, child, query);
+}
+
+void refreshNodeSearch(AppState& st) {
+    st.nodeSearchVisible.clear();
+    if (st.nodeSearchBuf[0]) collectNodeSearchMatches(st, st.skeleton, pr::asciiLower(st.nodeSearchBuf));
+}
+
 void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, bool parentVisible,
               std::vector<int>& toggleRequest, TreeHover& treeHover) {
+    if (!nodePassesSearch(st, entry)) return;
     // 包含滚动区域外的行，但不包含折叠分支中的子节点。
     st.treeVisiblePaths.push_back(path);
     const std::string name = pr::strOr(pr::member(entry, "name"), "(unnamed)");
     const ordered_json& children = pr::member(entry, "children");
-    const bool leaf = !children.is_array() || children.empty();
+    const bool searching = st.nodeSearchBuf[0] != '\0';
+    const bool leaf = searching || !children.is_array() || children.empty();
     const int idx = pr::intOr(pr::member(entry, "itemIndex"), -1);
     const bool active = pr::truthy(pr::member(entry, "active"));
     const bool selfVisible = nodeVisibleWith(st.hiddenNodes, st.forcedVisibleNodes, idx, active);
@@ -3960,8 +3986,9 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     ImGui::SameLine();
     if (!visible) ImGui::PushStyleColor(ImGuiCol_Text, palette::kTextFaint);
     // 必须紧贴 TreeNodeEx 调用：中间的 SmallButton（可见性圆点）会经 ItemAdd() 清掉这个待生效标志
-    if (forceOpen) ImGui::SetNextItemOpen(true, ImGuiCond_Always);   // 展开到选中节点
-    else if (st.treeNodeOpen.count(token)) ImGui::SetNextItemOpen(st.treeNodeOpen[token], ImGuiCond_Always);
+    // 搜索结果平铺显示，清空后按正常状态恢复层级展开。
+    const bool savedOpen = st.treeNodeOpen.count(token) && st.treeNodeOpen[token];
+    ImGui::SetNextItemOpen(!searching && (forceOpen || savedOpen), ImGuiCond_Always);
     const bool renaming = nodeRenameTargetValid(st) && st.renameNodeId == idx && st.renameNodeToken == token;
     if (renaming) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0, 0, 0, 0));
     const bool open = ImGui::TreeNodeEx("node", flags, "%s", renaming ? " " : name.c_str());
@@ -4060,6 +4087,21 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
         ImGui::TreePop();
     }
     ImGui::PopID();
+}
+
+// 搜索时跳过未命中的父行，但遍历它的孩子；路径及继承可见性仍按原树计算。
+void drawNodeSearchResults(AppState& st, const ordered_json& entry, std::vector<int>& path,
+                           bool parentVisible, std::vector<int>& toggleRequest, TreeHover& treeHover) {
+    drawNode(st, entry, path, parentVisible, toggleRequest, treeHover);
+    const int idx = pr::intOr(pr::member(entry, "itemIndex"), -1);
+    const bool visible = parentVisible && nodeVisibleWith(st.hiddenNodes, st.forcedVisibleNodes, idx,
+        pr::truthy(pr::member(entry, "active")));
+    const auto& children = pr::member(entry, "children");
+    if (children.is_array()) for (int i = 0; i < int(children.size()); ++i) {
+        path.push_back(i);
+        drawNodeSearchResults(st, children[i], path, visible, toggleRequest, treeHover);
+        path.pop_back();
+    }
 }
 
 // ---- 快捷键（对应 gui.py._bind_shortcuts / _move_search_result_selection）----
@@ -4181,8 +4223,9 @@ bool performHistoryAction(AppState& st, bool redo) {
 }
 
 void collectTreeSelectionPaths(AppState& st, const ordered_json& entry, std::vector<int>& path) {
+    if (path.size() == 1) refreshNodeSearch(st);
     if (!entry.is_object()) return;
-    st.treeVisiblePaths.push_back(path);
+    if (nodePassesSearch(st, entry)) st.treeVisiblePaths.push_back(path);
     const auto& children = pr::member(entry, "children");
     if (!children.is_array() || children.empty()) return;
     const bool forceOpen = st.expandTreePending && path.size() < st.expandTreePath.size() &&
@@ -4191,7 +4234,7 @@ void collectTreeSelectionPaths(AppState& st, const ordered_json& entry, std::vec
     const auto saved = st.treeNodeOpen.find(token);
     const bool open = st.treeStateDocument.lock() == st.editDocument &&
         saved != st.treeNodeOpen.end() && saved->second;
-    if (!forceOpen && !open) return;
+    if (!st.nodeSearchBuf[0] && !forceOpen && !open) return;
     for (int i = 0; i < int(children.size()); ++i) {
         path.push_back(i);
         collectTreeSelectionPaths(st, children[i], path);
@@ -5168,6 +5211,29 @@ bool drawSearchOptionsButton(AppState& st, const ImVec2& size, ImVec2& minOut, I
     return clicked;
 }
 
+// 两处搜索框共用内置清空按钮，保持尺寸、命中区域和悬停样式一致。
+bool drawSearchClearButton(AppState& st, const char* id, const char* control,
+                           ImVec2 qMin, ImVec2 qMax, const char* tooltip) {
+    const float clearInset = 4.0f * g_uiScale;
+    const float clearSize = std::max(16.0f * g_uiScale, ImGui::GetFrameHeight() - clearInset * 2.0f);
+    const ImVec2 btnMin(qMax.x - clearSize - clearInset, qMin.y + clearInset);
+    const ImVec2 btnMax(btnMin.x + clearSize, btnMin.y + clearSize);
+    const ImVec2 cursorAfterRow = ImGui::GetCursorScreenPos();
+    ImGui::SetCursorScreenPos(btnMin);
+    const bool clearClicked = ImGui::InvisibleButton(id, ImVec2(clearSize, clearSize));
+    recordUiControl(st, control);
+    const bool clearHovered = ImGui::IsItemHovered();
+    ImDrawList* clearDl = ImGui::GetWindowDrawList();
+    if (clearHovered) clearDl->AddRectFilled(btnMin, btnMax, palette::kButtonHover, 3.0f);
+    const ImVec2 crossSize = ImGui::CalcTextSize("×");
+    clearDl->AddText(ImVec2((btnMin.x + btnMax.x - crossSize.x) * 0.5f,
+                            (btnMin.y + btnMax.y - crossSize.y) * 0.5f),
+                     clearHovered ? palette::kTextStrong : palette::kTextFaint, "×");
+    if (clearHovered) ImGui::SetTooltip(tooltip);
+    ImGui::SetCursorScreenPos(cursorAfterRow);
+    return clearClicked;
+}
+
 void drawSearchBar(AppState& st) {
     // 列表顶部固定一行：输入框吃满剩余宽度，漏斗和搜索按钮保持紧凑。
     const float rowRightX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
@@ -5224,23 +5290,8 @@ void drawSearchBar(AppState& st) {
     const bool hasSearchState = st.searchBuf[0] != '\0' || !st.selStructure.empty() ||
                                !st.selFunction.empty() || st.resultMode != "directory";
     if (hasSearchState) {
-        const float clearInset = 4.0f * g_uiScale;
-        const float clearSize = std::max(16.0f * g_uiScale, ImGui::GetFrameHeight() - clearInset * 2.0f);
-        const ImVec2 btnMin(qMax.x - clearSize - clearInset, qMin.y + clearInset);
-        const ImVec2 btnMax(btnMin.x + clearSize, btnMin.y + clearSize);
-        const ImVec2 cursorAfterRow = ImGui::GetCursorScreenPos();
-        ImGui::SetCursorScreenPos(btnMin);
-        const bool clearClicked = ImGui::InvisibleButton("##clearsearch", ImVec2(clearSize, clearSize));
-        recordUiControl(st, "search-clear");
-        const bool clearHovered = ImGui::IsItemHovered();
-        ImDrawList* clearDl = ImGui::GetWindowDrawList();
-        if (clearHovered) clearDl->AddRectFilled(btnMin, btnMax, palette::kButtonHover, 3.0f);
-        const ImVec2 crossSize = ImGui::CalcTextSize("×");
-        clearDl->AddText(ImVec2((btnMin.x + btnMax.x - crossSize.x) * 0.5f,
-                                (btnMin.y + btnMax.y - crossSize.y) * 0.5f),
-                         clearHovered ? palette::kTextStrong : palette::kTextFaint, "×");
-        if (clearHovered) ImGui::SetTooltip("清除搜索，回到全部预制");
-        ImGui::SetCursorScreenPos(cursorAfterRow);
+        const bool clearClicked = drawSearchClearButton(st, "##clearsearch", "search-clear",
+            qMin, qMax, "清除搜索，回到全部预制");
         if (clearClicked) {
             st.searchBuf[0] = '\0';
             st.selStructure.clear();
@@ -5432,7 +5483,14 @@ void drawNodeTreeContents(AppState& st, TreeHover& treeHover) {
     st.testControls["node-tree-viewport"] = ImVec4(viewport.Min.x, viewport.Min.y, viewport.Max.x, viewport.Max.y);
     if (st.skeleton.is_object()) {
         std::vector<int> rootPath{0}, toggleRequest;
-        drawNode(st, st.skeleton, rootPath, true, toggleRequest, treeHover);
+        if (st.nodeSearchBuf[0]) drawNodeSearchResults(st, st.skeleton, rootPath, true, toggleRequest, treeHover);
+        else drawNode(st, st.skeleton, rootPath, true, toggleRequest, treeHover);
+        if (st.nodeSearchBuf[0] && st.nodeSearchVisible.empty())
+            ImGui::TextColored(ImColor(palette::kTextFaint), "未找到匹配节点");
+        if (st.nodeSearchBuf[0] && !st.nodeSearchVisible.count(st.selectedNodeId)) {
+            st.ensureTreeSelectionVisibleFrames = 0;
+            st.scrollTreeSelection = false;
+        }
         // 隐藏面板时不消费待处理的祖先展开请求，展开后再处理最新选择。
         st.expandTreePending = false;
         st.expandTreePath.clear();
@@ -5666,6 +5724,42 @@ void drawLegacyInspectorPanel(AppState& st, float height) {
     recordUiControl(st, "node-panel");
 }
 
+void drawNodeSearch(AppState& st, float width) {
+    const auto& style = ImGui::GetStyle();
+    const float inset = 4.0f * g_uiScale;
+    const float clearSize = std::max(16.0f * g_uiScale, ImGui::GetFrameHeight() - 2 * inset);
+    const ImVec2 min = ImGui::GetCursorScreenPos();
+    const ImVec2 max(min.x + width, min.y + ImGui::GetFrameHeight());
+    // 绘制完整边框，文字输入区域预留右侧 × 的空间，长文字及光标不会进入按钮区域。
+    ImGui::RenderFrame(min, max, ImGui::GetColorU32(ImGuiCol_FrameBg), true, style.FrameRounding);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+    ImGui::SetNextItemWidth(std::max(1.0f, width - clearSize - 2 * inset));
+    // 文档切换使用新输入 ID，避免 ImGui 把旧输入框失焦时的文字回写到已清空的缓冲区。
+    ImGui::PushID(st.editDocument.get());
+    bool changed = ImGui::InputTextWithHint("##node-search", "搜索节点", st.nodeSearchBuf, sizeof(st.nodeSearchBuf));
+    st.nodeSearchInputId = ImGui::GetItemID();
+    ImGui::PopID();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    st.testControls["node-search"] = ImVec4(min.x, min.y, max.x, max.y);
+    // 保留整个输入框占宽，按钮覆盖其内部右端。
+    ImGui::SameLine(0, 0);
+    ImGui::Dummy(ImVec2(clearSize + 2 * inset, ImGui::GetFrameHeight()));
+    if (st.nodeSearchBuf[0] && drawSearchClearButton(st, "##node-search-clear", "node-search-clear",
+            min, max, "清除搜索，显示全部节点")) {
+        st.nodeSearchBuf[0] = '\0';
+        changed = true;
+    }
+    if (changed) {
+        st.treeVisiblePaths.clear();
+        st.treeScrollY = 0; st.restoreTreeScroll = true;
+        st.expandTreePending = st.scrollTreeSelection = false;
+        st.expandTreePath.clear(); st.ensureTreeSelectionVisibleFrames = 0;
+    }
+    refreshNodeSearch(st);
+}
+
 void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
     if (!st.inspectorDocked && st.showInspector) {
         drawLegacyInspectorPanel(st, height);
@@ -5697,9 +5791,14 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         "节点树 (" + std::to_string(st.selectedNodes.size()) + ")" : "节点树";
     ImGui::TextColored(ImColor(palette::kTextDim), "%s", treeTitle.c_str());
     recordUiControl(st, "panel-title");
-    if (headerWidth < ImGui::CalcTextSize(treeTitle.c_str()).x + propertyWidth + frame + 2 * gap)
-        ImGui::SetCursorPos(ImVec2(origin.x, origin.y + frame + style.ItemSpacing.y));
-    else ImGui::SameLine(origin.x + headerWidth - propertyWidth - frame - gap);
+    const float titleWidth = ImGui::CalcTextSize(treeTitle.c_str()).x;
+    const float actionsWidth = propertyWidth + frame + gap;
+    const bool wrapActions = headerWidth < titleWidth + 100.0f * g_uiScale + actionsWidth + 2 * gap;
+    ImGui::SameLine();
+    drawNodeSearch(st, std::max(1.0f, headerWidth - titleWidth - gap - (wrapActions ? 0 : actionsWidth + gap)));
+    if (wrapActions)
+        ImGui::SetCursorPos(ImVec2(origin.x + headerWidth - actionsWidth, origin.y + frame + style.ItemSpacing.y));
+    else ImGui::SameLine(origin.x + headerWidth - actionsWidth);
     if (inspectorVisible) {
         ImGui::PushStyleColor(ImGuiCol_Button, ui::kPrimaryButton[0]);
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::kPrimaryButton[1]);
@@ -7434,7 +7533,19 @@ ordered_json nodeTreeTestState(const AppState& st) {
     const auto* payload = ImGui::GetDragDropPayload();
     ordered_json selectedNodes = ordered_json::array();
     for (const auto& node : st.selectedNodes) selectedNodes.push_back(node.first);
-    return {{"open", open}, {"selected", st.selectedNodeId}, {"selectedNodes", selectedNodes}, {"anchor", st.selectionAnchor}, {"scroll", {st.treeScrollX, st.treeScrollY}},
+    ordered_json visibleNodes = ordered_json::array();
+    for (const auto& path : st.treeVisiblePaths) {
+        const ordered_json* entry = &st.skeleton;
+        for (size_t i = 1; i < path.size(); ++i) {
+            const auto& children = pr::member(*entry, "children");
+            if (!children.is_array() || path[i] < 0 || path[i] >= int(children.size())) {
+                entry = nullptr; break;
+            }
+            entry = &children[path[i]];
+        }
+        if (entry && entry->is_object()) visibleNodes.push_back(entry->value("itemIndex", -1));
+    }
+    return {{"query", st.nodeSearchBuf}, {"visibleNodes", visibleNodes}, {"open", open}, {"selected", st.selectedNodeId}, {"selectedNodes", selectedNodes}, {"anchor", st.selectionAnchor}, {"scroll", {st.treeScrollX, st.treeScrollY}},
         {"focused", st.treeFocused}, {"ensureVisibleFrames", st.ensureTreeSelectionVisibleFrames}, {"dragActive", payload && payload->IsDataType(kNodeDragType)}};
 }
 

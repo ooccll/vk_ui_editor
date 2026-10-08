@@ -613,6 +613,15 @@ python tests/gui_node_move.py
 并覆盖三档 DPI；逐次确认未保存操作不会修改源文件。截图和报告位于 `tests/out/gui_node_move/`。
 测试报告增加 `nodeTree`（分页为 `node_tree`）及 `node-row:<id>` 整行矩形，`tree-checkpoint` 可记录拖拽中的状态。
 
+## gui_node_search.py — 节点树名称搜索
+
+运行 `python tests/gui_node_search.py`，使用实际 ImGui 输入验证中文与英文大小写匹配、仅命中节点的平铺结果、
+折叠/隐藏/未激活节点、无结果、框内 × 及手动清空、展开状态恢复、键盘和范围选择、属性联动、
+改名及撤销重做、删除/复制/拖拽后的刷新、分页隔离与切换预制清空。
+三档 DPI 下检查框内 × 的命中区域、窄面板按钮换行与长文本；每次确认源文件未被搜索或未保存的编辑改写。
+截图和报告位于 `tests/out/gui_node_search/`。报告 `nodeTree`（分页内为 `node_tree`）增加 `query`、`visibleNodes`，
+测试控件增加 `node-search` 与有搜索词时的 `node-search-clear`。
+
 ## node_multiselect_test.cpp / gui_node_multiselect.py — 节点树多选和批量操作
 
 ```cmd
