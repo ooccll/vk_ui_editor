@@ -1,0 +1,46 @@
+#pragma once
+#include "json.hpp"
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace prefab_ai {
+enum class Provider { Kscc, Codex, Grok };
+const char* providerName(Provider provider);
+// Resolves a native executable; never starts a shell or changes CLI settings.
+std::string findProviderExecutable(Provider provider);
+struct Model {
+    std::string id, label;
+    std::vector<std::string> efforts;
+    std::string defaultEffort;
+};
+struct SessionConfig {
+    Provider provider = Provider::Kscc;
+    std::string exe, cwd, documentId, model, effort;
+    std::string bridgeExe, pipeName, token;
+};
+enum class EventKind { Text, Status, Error, Models, Done };
+struct SessionEvent {
+    EventKind kind = EventKind::Status;
+    std::string text;
+    nlohmann::ordered_json payload;
+};
+class AiSession {
+public:
+    AiSession();
+    ~AiSession();
+    AiSession(const AiSession&) = delete;
+    AiSession& operator=(const AiSession&) = delete;
+    // Starts asynchronous work. Errors before launch return false; subsequent
+    // errors arrive as Error followed by Done. Models payload is an array of
+    // {id,label,efforts,defaultEffort}. Each task ends with one Done event.
+    bool start(const SessionConfig&, const std::string& prompt, std::string& error);
+    bool discover(const SessionConfig&, std::string& error);
+    void cancel();
+    bool busy() const;
+    std::vector<SessionEvent> drainEvents();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+}
