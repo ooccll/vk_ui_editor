@@ -29,6 +29,10 @@ build.cmd          :: 实际执行 tools\build_gui_imgui.sh
 产物 `gui_imgui/build/vk_ui_editor.exe`（实测约 4.8 MB，stripped；依赖仅系统 DLL：
 `USER32/GDI32/SHELL32/d3d11/d3dcompiler_47/dwmapi` + 系统 UCRT）。
 
+构建显式定义 `IMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS`，并链接系统 `imm32` 库。
+Zig 当前使用的非 MSVC 编译环境下，ImGui 默认关闭 Windows 输入法定位；此选项启用其
+内置光标位置同步，让搜索、节点改名、属性编辑及 AI 多行输入框的中文输入法候选框跟随插入位置。
+
 ## 节点树多选与批量操作
 
 普通点击单选；`Ctrl+点击` 添加或取消节点；`Shift+点击` 按当前展开的树行顺序连续选择，
