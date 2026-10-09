@@ -1,5 +1,8 @@
 #include "editor_commands.h"
 #include <cstdio>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 
 namespace {
@@ -55,14 +58,85 @@ void validationChecks() {
     check(d->redo() && d->doc.arr == resized && d->undo() && d->doc.arr == baseline,
           "valid AI whole-property edit retains exact undo and redo after failures");
 }
+void policyChecks() {
+    using namespace prefab_ai;
+    auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
+    EditorCommands commands; commands.bind(d, {1}, "project");
+    auto request = [&](const std::string& turn) { return ordered_json{{"turnId", turn}, {"documentId", d->identity()},
+        {"expectedRevision", d->revision}, {"requestId", "same-id"}, {"operations", {set(ref(*d, 1), "/_name", "Approved change")}}}; };
+    const auto baseline = d->doc.arr;
+    for (const auto mode : {WorkMode::Discuss, WorkMode::Plan, WorkMode::Execute}) {
+        commands.configureTurn("readonly", mode, mode == WorkMode::Execute ? Permission::ReadOnly : Permission::AutoEdit);
+        failure(commands.call("prefab_apply_operations", request("readonly")), "read_only");
+        check(d->doc.arr == baseline, "discussion/plan/read-only never mutate");
+        success(commands.call("prefab_get_tree", {{"turnId", "readonly"}}));
+        success(commands.call("prefab_finish_editing", {{"turnId", "readonly"}, {"documentId", d->identity()}, {"expectedRevision", d->revision}}));
+    }
+    commands.configureTurn("confirm", WorkMode::Execute, Permission::Confirm);
+    auto args = request("confirm");
+    failure(commands.approve(args), "approval_mismatch");
+    failure(commands.call("prefab_apply_operations", args), "approval_required");
+    check(d->doc.arr == baseline, "approval leaves document unchanged");
+    auto altered = args; altered["operations"][0]["value"] = "Not approved";
+    failure(commands.approve(altered), "approval_mismatch");
+    success(commands.approve(args));
+    const auto revision = d->revision;
+    failure(commands.approve(args), "approval_mismatch");
+    auto replay = commands.call("prefab_apply_operations", args); success(replay);
+    check(replay["replayed"] && d->revision == revision, "approved retries only replay receipt");
+    args = request("confirm"); args["requestId"] = "expired";
+    failure(commands.call("prefab_apply_operations", args), "approval_required");
+    check(d->set(1, "/_name", "Manual edit").empty(), "manual revision changes during approval");
+    failure(commands.approve(args), "stale_revision");
+    check(d->doc.arr[1]["_name"] == "Manual edit", "stale approval cannot overwrite manual edit");
+    args = request("confirm"); args["requestId"] = "old-turn";
+    failure(commands.call("prefab_apply_operations", args), "approval_required");
+    commands.configureTurn("next", WorkMode::Execute, Permission::AutoEdit);
+    failure(commands.approve(args), "approval_mismatch");
+    failure(commands.call("prefab_apply_operations", args), "stale_turn");
+    failure(commands.call("prefab_get_tree", {{"turnId", "confirm"}}), "stale_turn");
+    failure(commands.call("prefab_get_tree", ordered_json::object()), "stale_turn");
+    failure(commands.call("prefab_finish_editing", {{"turnId", "confirm"}, {"documentId", d->identity()}, {"expectedRevision", d->revision}}), "stale_turn");
+    const auto context = commands.call("prefab_get_context", ordered_json::object()); success(context);
+    check(context["turnId"] == "next" && context["mode"] == "execute", "context reveals active host turn and policy");
+    failure(commands.call("prefab_ask_user", {{"turnId", "next"}, {"question", "Choose a layout"}, {"options", {"A", "B"}}}), "user_input_required");
+    failure(commands.call("prefab_ask_user", {{"turnId", "next"}, {"question", ""}}), "invalid_arguments");
+    failure(commands.call("prefab_ask_user", {{"turnId", "next"}, {"question", "Choose"}, {"options", {42}}}), "invalid_arguments");
+    success(commands.call("prefab_apply_operations", request("next")));
+    ordered_json finish = {{"turnId", "next"}, {"documentId", d->identity()}, {"expectedRevision", d->revision}};
+    success(commands.call("prefab_finish_editing", finish));
+    success(commands.call("prefab_finish_editing", finish));
+    failure(commands.call("prefab_get_tree", {{"turnId", "next"}}), "editing_finished");
+    const auto skillRoot = std::filesystem::temp_directory_path() /
+        ("prefab-policy-skill-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(skillRoot);
+    { std::ofstream file(skillRoot / "SKILL.md"); file << "---\nname: test\n---\nRead references only.\n"; }
+    { std::ofstream file(skillRoot / "guide.txt"); file << "selected resource"; }
+    std::vector<SkillEntry> skills; std::string error;
+    check(SkillCatalog::load({(skillRoot / "SKILL.md").u8string()}, skills, error), error);
+    commands.configureTurn("skills", WorkMode::Discuss, Permission::ReadOnly, skills);
+    const ordered_json resource = {{"turnId", "skills"}, {"skillPath", skills[0].path}, {"path", "guide.txt"}};
+    const auto read = commands.call("prefab_read_skill_resource", resource); success(read);
+    check(read["text"] == "selected resource", "discussion may read explicitly selected skill resources");
+    auto oldResource = resource; oldResource["turnId"] = "old";
+    failure(commands.call("prefab_read_skill_resource", oldResource), "stale_turn");
+    success(commands.call("prefab_finish_editing", {{"turnId", "skills"}, {"documentId", d->identity()}, {"expectedRevision", d->revision}}));
+    failure(commands.call("prefab_read_skill_resource", resource), "editing_finished");
+    commands.configureTurn("no-skills", WorkMode::Execute, Permission::AutoEdit);
+    auto revoked = resource; revoked["turnId"] = "no-skills";
+    failure(commands.call("prefab_read_skill_resource", revoked), "skill_resource_denied");
+    std::filesystem::remove(skillRoot / "SKILL.md"); std::filesystem::remove(skillRoot / "guide.txt"); std::filesystem::remove(skillRoot);
+    commands.clear(); failure(commands.call("prefab_get_context", ordered_json::object()), "document_closed");
+}
 }
 int main() {
     try {
         validationChecks();
+        policyChecks();
         auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
         prefab_ai::EditorCommands commands; commands.bind(d, {1}, "project");
         const auto schema = prefab_ai::editorToolSchemas();
-        check(schema.is_array() && schema.size() == 8, "MCP tool schemas");
+        check(schema.is_array() && schema.size() == 10, "MCP tool schemas");
         for (const auto& tool : schema) check(tool["inputSchema"]["type"] == "object", "object input schema");
         auto context = commands.call("prefab_get_context", ordered_json::object()); success(context);
         check(context["selectedNodes"][0]["id"] == 1 && context["untitled"] == true, "selection and untitled context");

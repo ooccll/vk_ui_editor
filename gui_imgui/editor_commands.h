@@ -1,5 +1,7 @@
 #pragma once
 #include "prefab_edit.h"
+#include "ai_policy.h"
+#include "ai_skills.h"
 
 namespace prefab_ai {
 
@@ -17,6 +19,10 @@ public:
     std::function<ordered_json(const ordered_json&)> searchResources;
     std::function<ordered_json(const ordered_json&)> captureScreenshot;
     void bind(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes, std::string cwd);
+    // Production callers configure a unique turn ID after bind. Legacy tests may use bind alone.
+    void configureTurn(std::string turnId, WorkMode mode, Permission permission, std::vector<SkillEntry> selectedSkills = {});
+    // Host-only: consumes the exact pending request and executes it after revision validation.
+    ordered_json approve(const ordered_json& exactArguments);
     void clear();
     bool editingFinished() const { return finished_; }
     ordered_json summary() const;
@@ -29,6 +35,11 @@ private:
     std::vector<uint64_t> selectedTokens_;
     std::string cwd_;
     std::string boundDocumentId_;
+    std::string turnId_;
+    WorkMode mode_ = WorkMode::Execute;
+    Permission permission_ = Permission::AutoEdit;
+    std::vector<SkillEntry> selectedSkills_;
+    ordered_json pendingApproval_, approvedArguments_;
     struct Receipt { ordered_json arguments, result; };
     std::map<std::string, Receipt> receipts_;
     bool finished_ = false;

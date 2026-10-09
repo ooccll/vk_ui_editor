@@ -111,6 +111,7 @@ ordered_json editorToolSchemas() {
     alternatives.push_back(operation("remove_component", {{"node", mutationRef}, {"component", mutationRef}}, {"node", "component"}));
     auto tools = ordered_json::array();
     auto add = [&](const char* name, const char* description, ordered_json schema) {
+        schema["properties"]["turnId"] = {{"type", "string"}, {"description", "Copy turnId from the current prefab_get_context result; required for every other tool in a configured turn."}};
         tools.push_back({{"name", name}, {"description", description}, {"inputSchema", std::move(schema)}});
     };
     add("prefab_get_context", "Read the bound in-memory prefab, revision and selected nodes. Selection is context, not a hard edit boundary. Never edit the prefab file directly; use apply_operations.", objectSchema());
@@ -119,6 +120,10 @@ ordered_json editorToolSchemas() {
     add("prefab_get_component_catalog", "List component types that can be added, their categories and defaults.", objectSchema());
     add("prefab_search_resources", "Search project assets to obtain valid UUIDs for set_resource. Resource types use Cocos names, e.g. cc.SpriteFrame.", objectSchema({{"query", text}, {"type", text}, {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}}}}, {"query"}));
     add("prefab_capture_screenshot", "Capture the current bound prefab preview after applied edits.", objectSchema());
+    add("prefab_read_skill_resource", "Read a UTF-8 text resource within a skill selected for this turn. Copy skillPath from context.skills; path must be relative to that skill directory. This tool never executes scripts.",
+        objectSchema({{"skillPath", text}, {"path", text}}, {"skillPath", "path"}));
+    add("prefab_ask_user", "Ask the user a question and wait for their answer. Provide optional concise choices.",
+        objectSchema({{"question", text}, {"options", {{"type", "array"}, {"maxItems", 8}, {"items", text}}}}, {"question"}));
     add("prefab_apply_operations", "Atomically edit the in-memory prefab; one call is one undo step. Read context first and send its documentId/revision as expectedRevision, a unique requestId, and objects with id/token. Newly created nodes/components may define alias and later operations use {alias}. All operations succeed together or nothing changes. Reusing a successful requestId with identical arguments returns the original result without editing. Changes remain unsaved and appear in the GUI. Use small batches for visible progress. Set finishEditing=true on the LAST batch to release the editor immediately. Do not write a completion report. If post-edit checks are needed, do them before calling prefab_finish_editing.",
         objectSchema({{"documentId", text}, {"expectedRevision", integer}, {"requestId", text}, {"finishEditing", {{"type", "boolean"}, {"default", false}}},
             {"operations", {{"type", "array"}, {"minItems", 1}, {"maxItems", 256}, {"items", {{"oneOf", alternatives}}}}}},
@@ -129,6 +134,8 @@ ordered_json editorToolSchemas() {
 }
 
 void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes, std::string cwd) {
+    turnId_.clear(); mode_ = WorkMode::Execute; permission_ = Permission::AutoEdit;
+    selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
     if (finished_ || document_ != document || (document && boundDocumentId_ != document->identity())) {
         receipts_.clear(); counts_.clear(); propertyTargets_.clear();
     }
@@ -138,7 +145,22 @@ void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std
     selectedTokens_.clear();
     for (int id : selectedNodes_) selectedTokens_.push_back(document_ ? document_->objectToken(id) : 0);
 }
+void EditorCommands::configureTurn(std::string turnId, WorkMode mode, Permission permission, std::vector<SkillEntry> selectedSkills) {
+    if (turnId.empty()) throw std::invalid_argument("生产 AI 轮次标识不能为空");
+    turnId_ = std::move(turnId); mode_ = mode; permission_ = permission; selectedSkills_ = std::move(selectedSkills);
+    pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json(); receipts_.clear(); counts_.clear(); propertyTargets_.clear();
+    finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json();
+}
+ordered_json EditorCommands::approve(const ordered_json& args) {
+    if (pendingApproval_.is_null() || nlohmann::json(pendingApproval_) != nlohmann::json(args))
+        return {{"ok", false}, {"error", {{"code", "approval_mismatch"}, {"message", "审批请求已失效或与原请求不一致"}}}};
+    pendingApproval_ = ordered_json(); approvedArguments_ = args;
+    auto result = call("prefab_apply_operations", args);
+    approvedArguments_ = ordered_json(); return result;
+}
 void EditorCommands::clear() {
+    turnId_.clear(); selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
+    mode_ = WorkMode::Execute; permission_ = Permission::AutoEdit;
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json(); counts_.clear(); propertyTargets_.clear();
     document_.reset(); selectedNodes_.clear(); selectedTokens_.clear(); receipts_.clear(); cwd_.clear(); boundDocumentId_.clear();
 }
@@ -154,6 +176,8 @@ void EditorCommands::seal() {
     completion_ = {{"ok", true}, {"documentId", boundDocumentId_}, {"revision", document_->revision},
         {"editingFinished", true}, {"summary", summary()}};
     finishArguments_ = {{"documentId", boundDocumentId_}, {"expectedRevision", document_->revision}};
+    if (!turnId_.empty()) { completion_["turnId"] = turnId_; finishArguments_["turnId"] = turnId_; }
+    pendingApproval_ = ordered_json(); selectedSkills_.clear();
     finished_ = true;
 }
 ordered_json EditorCommands::finish(const ordered_json& args) {
@@ -167,6 +191,9 @@ ordered_json EditorCommands::context() const {
         {"path", document_->isUntitled() ? "" : document_->doc.path.u8string()}, {"cwd", cwd_},
         {"untitled", document_->isUntitled()}, {"modified", document_->dirty()},
         {"root", reference(*document_, rootId(document_->doc.arr))}, {"selectedNodes", ordered_json::array()}};
+    result["turnId"] = turnId_; result["mode"] = workModeName(mode_); result["permission"] = permissionName(permission_);
+    result["skills"] = ordered_json::array();
+    for (const auto& skill : selectedSkills_) result["skills"].push_back({{"name", skill.name}, {"description", skill.description}, {"path", skill.path}});
     for (size_t i = 0; i < selectedNodes_.size(); ++i) {
         const int id = selectedNodes_[i];
         if (document_->validObject(id) && document_->objectToken(id) == selectedTokens_[i])
@@ -192,6 +219,13 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
     require(args.contains("operations") && args["operations"].is_array() && !args["operations"].empty() && args["operations"].size() <= 256,
         "invalid_arguments", "operations 必须包含 1 到 256 项操作");
     require(args.dump().size() <= 1024 * 1024, "invalid_arguments", "单批操作不能超过 1 MB");
+    require(mode_ == WorkMode::Execute && permission_ != Permission::ReadOnly, "read_only", "当前讨论、计划或只读模式禁止修改预制");
+    if (permission_ == Permission::Confirm && (approvedArguments_.is_null() || nlohmann::json(approvedArguments_) != nlohmann::json(args))) {
+        pendingApproval_ = args;
+        return {{"ok", false}, {"documentId", boundDocumentId_}, {"revision", document_->revision}, {"turnId", turnId_},
+            {"error", {{"code", "approval_required"}, {"message", "请确认本批预制修改"}}}, {"arguments", args}};
+    }
+    approvedArguments_ = ordered_json();
     std::map<std::string, int> aliases;
     ordered_json results = ordered_json::array();
     std::string errorCode = "operation_failed";
@@ -293,6 +327,8 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
 ordered_json EditorCommands::call(const std::string& tool, const ordered_json& args) {
     try {
         require(args.is_object(), "invalid_arguments", "参数必须为 JSON 对象");
+        if (!turnId_.empty() && (tool != "prefab_get_context" || args.contains("turnId")))
+            require(args.contains("turnId") && args["turnId"].is_string() && args["turnId"] == turnId_, "stale_turn", "轮次已失效，请读取当前上下文");
         // A sealed turn must not consult the now editable document, even after Save As.
         if (finished_) {
             if (tool == "prefab_finish_editing" && nlohmann::json(args) == nlohmann::json(finishArguments_)) return completion_;
@@ -310,6 +346,20 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
         if (tool == "prefab_finish_editing") return finish(args);
         auto result = context();
         if (tool == "prefab_get_context") return result;
+        if (tool == "prefab_read_skill_resource") {
+            std::string text, error;
+            const bool read = SkillCatalog::readResource(selectedSkills_, stringField(args, "skillPath"), stringField(args, "path"), text, error);
+            require(read, "skill_resource_denied", error);
+            result["text"] = std::move(text); return result;
+        }
+        if (tool == "prefab_ask_user") {
+            const auto question = stringField(args, "question");
+            require(!question.empty() && question.size() <= 8000, "invalid_arguments", "问题必须为 1 到 8000 字节");
+            auto options = args.value("options", ordered_json::array());
+            require(options.is_array() && options.size() <= 8, "invalid_arguments", "选项必须为最多 8 项的数组");
+            for (const auto& option : options) require(option.is_string() && !option.get<std::string>().empty() && option.get<std::string>().size() <= 1000, "invalid_arguments", "选项必须为 1 到 1000 字节的字符串");
+            return {{"ok", false}, {"turnId", turnId_}, {"error", {{"code", "user_input_required"}, {"message", question}}}, {"question", question}, {"options", options}};
+        }
         if (tool == "prefab_get_tree") {
             const int root = args.contains("root") ? resolve(*document_, args["root"]) : rootId(document_->doc.arr);
             require(isNode(document_->doc.arr[root]), "invalid_reference", "树根必须为节点");
