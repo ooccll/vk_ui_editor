@@ -94,6 +94,42 @@ IDXGISwapChain* g_swap = nullptr;
 ID3D11RenderTargetView* g_rtv = nullptr;
 bool g_closeRequested = false;
 
+// IME 提交候选词的 Enter 可能与 END COMPOSITION 在同一帧到达。
+// 在 ImGui 接收消息前跟踪组合状态，并保护释放帧，避免它同时发送 AI 草稿。
+bool g_aiImeComposing = false;
+bool g_aiImeEnterHeld = false;
+ULONGLONG g_aiImeEnterBlockedUntil = 0;
+bool aiImeComposing() { return g_aiImeComposing; }
+bool aiImeEnterBlocked() {
+    return g_aiImeComposing || g_aiImeEnterHeld || GetTickCount64() < g_aiImeEnterBlockedUntil;
+}
+void aiHandleImeMessage(UINT message, WPARAM key = 0) {
+    switch (message) {
+    case WM_IME_STARTCOMPOSITION:
+        g_aiImeComposing = true;
+        break;
+    case WM_IME_ENDCOMPOSITION:
+        g_aiImeComposing = false;
+        g_aiImeEnterBlockedUntil = GetTickCount64() + 150;
+        break;
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        if (key == VK_RETURN && aiImeEnterBlocked()) g_aiImeEnterHeld = true;
+        break;
+    case WM_KEYUP:
+    case WM_SYSKEYUP:
+        if (key == VK_RETURN && g_aiImeEnterHeld) {
+            g_aiImeEnterHeld = false;
+            g_aiImeEnterBlockedUntil = GetTickCount64() + 150;
+        }
+        break;
+    case WM_KILLFOCUS:
+        g_aiImeComposing = g_aiImeEnterHeld = false;
+        g_aiImeEnterBlockedUntil = 0;
+        break;
+    }
+}
+
 void createRenderTarget() {
     ID3D11Texture2D* back = nullptr;
     if (SUCCEEDED(g_swap->GetBuffer(0, IID_PPV_ARGS(&back))) && back != nullptr) {
@@ -7849,6 +7885,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
 
 // ---------------- Win32 窗口过程 ----------------
 LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    aiHandleImeMessage(msg, wParam);
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam)) return true;
     switch (msg) {
         case WM_SIZE: {
