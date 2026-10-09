@@ -124,6 +124,65 @@ bool finite(const ordered_json& v) {
     if (v.is_structured()) for (const auto& x : v) if (!finite(x)) return false;
     return true;
 }
+
+// 属性值的语义校验属于文档模型，而不是某个调用入口。GUI、AI 和脚本最终都
+// 经过 EditDocument::set/setProperty，因此这里必须覆盖完整属性替换、嵌套字段
+// 合成后的值以及属性别名。
+std::string validatePropertyValue(const ordered_json& object, const Property& property,
+                                  const ordered_json& value) {
+    if (!finite(value)) return "数值必须是有限数";
+    if (property.readOnly) return "该属性只读";
+    if (property.array && !value.is_array()) return "数组属性必须使用数组值";
+    if (!property.array && value.is_array()) return "非数组属性不能使用数组值";
+    if (property.enums.is_object() && !property.enums.empty()) {
+        bool known = false;
+        for (const auto& item : property.enums) known |= item == value;
+        if (!known) return "枚举值不在允许范围内";
+    }
+
+    std::string type = property.type;
+    if (type.empty() && property.fallback.is_object())
+        type = property.fallback.value("__type__", "");
+    if (type.empty() && object.contains(property.key) && object[property.key].is_object())
+        type = object[property.key].value("__type__", "");
+
+    const auto requireNumber = [&](const char* field) -> std::string {
+        if (!value.is_object() || !value.contains(field) || !value[field].is_number())
+            return std::string("结构属性缺少数值字段：") + field;
+        return {};
+    };
+    if (type == "cc.Size" || type == "cc.Vec2" || type == "cc.Vec3" ||
+        type == "cc.Vec4" || type == "cc.Color") {
+        static const char* fields[] = {"x", "y", "z", "w"};
+        const int count = type == "cc.Size" || type == "cc.Vec2" ? 2
+                        : type == "cc.Vec3" ? 3 : type == "cc.Vec4" ? 4 : 4;
+        const bool color = type == "cc.Color";
+        const bool size = type == "cc.Size";
+        static const char* sizeFields[] = {"width", "height"};
+        const char* colorFields[] = {"r", "g", "b", "a"};
+        for (int i = 0; i < count; ++i) {
+            const std::string error = requireNumber(color ? colorFields[i] : size ? sizeFields[i] : fields[i]);
+            if (!error.empty()) return error;
+            if (color && (value[colorFields[i]].get<double>() < 0.0 ||
+                          value[colorFields[i]].get<double>() > 255.0))
+                return "颜色通道必须在 0 到 255 之间";
+        }
+    }
+
+    if (type == "Boolean" || type == "cc.Boolean") {
+        if (!value.is_boolean()) return "需要布尔值";
+    } else if (type == "String" || type == "cc.String") {
+        if (!value.is_string()) return "需要字符串";
+    } else if (type == "Number" || type == "cc.Float" || type == "cc.Double") {
+        if (!value.is_number()) return "需要数值";
+    } else if (type == "Integer" || type == "cc.Integer") {
+        if (!value.is_number_integer()) return "需要整数";
+    }
+    if (property.integer && !value.is_null() && !value.is_number_integer()) return "需要整数";
+    if (value.is_number() && (value.get<double>() < property.min || value.get<double>() > property.max))
+        return "数值超出允许范围";
+    return {};
+}
 std::string pointerToken(const std::string& token) {
     std::string out;
     for (char c : token) { if (c == '~') out += "~0"; else if (c == '/') out += "~1"; else out += c; }
@@ -983,9 +1042,9 @@ std::vector<Property> properties(const ordered_json& o) {
             {{"name", "position"}, {"key", "@position"}, {"label", "Position"}},
             {{"name", "rotation"}, {"key", "@rotation"}, {"label", "Rotation"}},
             {{"name", "scale"}, {"key", "@scale"}, {"label", "Scale"}},
-            {{"name", "contentSize"}, {"key", "_contentSize"}, {"label", "Size"}},
-            {{"name", "anchorPoint"}, {"key", "_anchorPoint"}, {"label", "Anchor"}},
-            {{"name", "color"}, {"key", "_color"}, {"label", "Color"}},
+            {{"name", "contentSize"}, {"key", "_contentSize"}, {"label", "Size"}, {"type", "cc.Size"}},
+            {{"name", "anchorPoint"}, {"key", "_anchorPoint"}, {"label", "Anchor"}, {"type", "cc.Vec2"}},
+            {{"name", "color"}, {"key", "_color"}, {"label", "Color"}, {"type", "cc.Color"}, {"min", 0}, {"max", 255}},
             {{"name", "opacity"}, {"key", "_opacity"}, {"label", "Opacity"}, {"type", "cc.Integer"}, {"default", 255}, {"min", 0}, {"max", 255}},
             {{"name", "skewX"}, {"key", "_skewX"}, {"label", "Skew X"}, {"default", 0}},
             {{"name", "skewY"}, {"key", "_skewY"}, {"label", "Skew Y"}, {"default", 0}},
@@ -1210,32 +1269,49 @@ ordered_json EditDocument::value(int id, const std::string& pointer) const {
 std::string EditDocument::setProperty(int id, const Property& p, const ordered_json& v) {
     HistoryTransaction transaction(*this);
     if (!validObject(id)) return "属性对象不存在";
-    if (p.readOnly) return "该属性只读";
-    const auto before = propertyValue(doc.arr[id], p);
+    auto property = p;
+    // 不信任调用方携带的 Property 描述：重新从当前对象解析，确保别名、只读、
+    // 枚举和结构类型始终采用同一份 Inspector 元数据。
+    if (!p.key.empty()) {
+        const auto resolved = propertyFor(doc.arr[id], p.key);
+        if (!resolved.key.empty()) property = resolved;
+    }
+    const auto validation = validatePropertyValue(doc.arr[id], property, v);
+    if (!validation.empty()) return validation;
+    // Lua variable arrays store references to separate serialized objects.  Validate
+    // those references here, where the complete document is available; the generic
+    // value validator intentionally has no document-wide context.
+    if (property.array && v.is_array() &&
+        (property.type == "cc.LuaVariable" || property.type == "cc.LuaConstVariable" ||
+         property.type == "cc.LuaVariableTable")) {
+        for (const auto& item : v) {
+            const int ref = refId(item);
+            if (!validObject(ref) || objectType(doc.arr[ref]) != property.type)
+                return "数组元素引用类型无效";
+        }
+    }
+    const auto before = propertyValue(doc.arr[id], property);
     if (before == v) return "";
-    if (!finite(v)) return "数值必须是有限数";
-    if (v.is_number() && (v.get<double>() < p.min || v.get<double>() > p.max)) return "数值超出允许范围";
-    if (p.integer && v.is_number() && std::floor(v.get<double>()) != v.get<double>()) return "需要整数";
     auto& o = doc.arr[id];
-    const std::string k = storageKey(o, p);
+    const std::string k = storageKey(o, property);
     if (before.is_boolean() && !v.is_boolean()) return "需要布尔值";
     if (before.is_string() && !v.is_string()) return "需要字符串";
     if (before.is_number() && !v.is_number()) return "需要数值";
-    if (!p.array && !p.type.empty() && p.enums.is_null() && !v.is_null()) {
-        if (isAssetType(p.type) && (!v.is_object() || !v.contains("__uuid__") || !v["__uuid__"].is_string() || v["__uuid__"].get<std::string>().empty()))
+    if (!property.array && !property.type.empty() && property.enums.is_null() && !v.is_null()) {
+        if (isAssetType(property.type) && (!v.is_object() || !v.contains("__uuid__") || !v["__uuid__"].is_string() || v["__uuid__"].get<std::string>().empty()))
             return "需要资源引用";
-        if (p.type == "cc.Node" && refId(v) < 0) return "需要节点引用";
+        if (property.type == "cc.Node" && refId(v) < 0) return "需要节点引用";
     }
     if (v.is_object() && v.contains("__id__")) {
         int ref = refId(v);
         if (!validObject(ref)) return "节点或组件引用无效";
         const auto targetType = objectType(doc.arr[ref]);
-        if (p.type == "cc.Node" && targetType != "cc.Node") return "需要节点引用";
-        if (!p.type.empty() && p.type != "cc.Node" && !isValueObjectType(p.type) &&
-            p.type.rfind("cc.", 0) == 0 && !isAssetType(p.type) && !isAssignable(targetType, p.type) &&
-            !(p.type == "cc.Component" && nodeOfComponent(doc.arr, ref) >= 0))
+        if (property.type == "cc.Node" && targetType != "cc.Node") return "需要节点引用";
+        if (!property.type.empty() && property.type != "cc.Node" && !isValueObjectType(property.type) &&
+            property.type.rfind("cc.", 0) == 0 && !isAssetType(property.type) && !isAssignable(targetType, property.type) &&
+            !(property.type == "cc.Component" && nodeOfComponent(doc.arr, ref) >= 0))
             return "组件引用类型不匹配";
-        if (objectType(o) == "cc.Widget" && p.name == "target") {
+        if (objectType(o) == "cc.Widget" && property.name == "target") {
             bool ancestor = false;
             for (int n = nodeOfComponent(doc.arr, id), count = 0; n >= 0 && count++ < int(doc.arr.size());) {
                 n = parentNodeId(doc.arr, n); if (n == ref) { ancestor = true; break; }
@@ -1279,12 +1355,12 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
     } else {
         o[k] = v;
         if (k == "_active") activeChanges.insert(id);
-        for (const auto& alias : std::vector<std::string>{p.key, p.name, "_" + p.name, "_N$" + p.name})
+        for (const auto& alias : std::vector<std::string>{property.key, property.name, "_" + property.name, "_N$" + property.name})
             if (o.contains(alias) && alias != k && (o[alias].type() == v.type() || (o[alias].is_number() && v.is_number()))) o[alias] = v;
-        for (const auto& alias : p.aliases) if (o.contains(alias)) o[alias] = v;
-        if ((objectType(o) == "cc.Label" || objectType(o) == "cc.RichText") && p.name == "font")
+        for (const auto& alias : property.aliases) if (o.contains(alias)) o[alias] = v;
+        if ((objectType(o) == "cc.Label" || objectType(o) == "cc.RichText") && property.name == "font")
             o["_isSystemFontUsed"] = v.is_null();
-        if (p.name == "writingMode") {
+        if (property.name == "writingMode") {
             auto overflow = propertyFor(o, "overflow");
             auto ov = propertyValue(o, overflow);
             if (ov.is_number_integer() && ((v == 1 && ov == 3) || (v == 0 && ov == 5))) {
@@ -1293,8 +1369,8 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
                 if (o.contains("_N$overflow")) o["_N$overflow"] = replacement;
             }
         }
-        if (id < int(saved.size()) && !saved[id].contains(k) && v == p.fallback) o.erase(k);
-        if (id < int(saved.size()) && p.name == "font" && v.is_null() && !saved[id].contains("_isSystemFontUsed")) o.erase("_isSystemFontUsed");
+        if (id < int(saved.size()) && !saved[id].contains(k) && v == property.fallback) o.erase(k);
+        if (id < int(saved.size()) && property.name == "font" && v.is_null() && !saved[id].contains("_isSystemFontUsed")) o.erase("_isSystemFontUsed");
     }
     markDirtyId(id);
     updateDirty();
@@ -1411,6 +1487,10 @@ std::string EditDocument::setWidgetOffset(int id, const std::string& name, const
 }
 std::string EditDocument::resizeArray(int id, const std::string& pointer, int removeIndex, const std::string& type) {
     HistoryTransaction transaction(*this);
+    if (!validObject(id)) return "属性对象不存在";
+    const auto original = doc.arr;
+    const auto originalDirtyNodes = dirtyNodeIds;
+    const bool originalDirtyAll = dirtyAll;
     auto a = value(id, pointer);
     if (!a.is_array()) a = ordered_json::array();
     if (removeIndex >= 0) {
@@ -1422,8 +1502,6 @@ std::string EditDocument::resizeArray(int id, const std::string& pointer, int re
         if (type == "cc.LuaConstVariable") { o["name"] = ""; o["value"] = ""; }
         if (type == "cc.LuaVariableTable") { o["tableName"] = ""; o["luaVariableTable"] = ordered_json::array(); }
         const int nextId = int(doc.arr.size());
-        const std::string error = set(id, pointer, a);
-        if (!error.empty()) return error;
         doc.arr.push_back(std::move(o)); a.push_back(mkRef(nextId));
     } else if (type == "cc.Component.EventHandler" || type == "cc.ClickEvent")
         a.push_back(ordered_json{{"__type__", "cc.ClickEvent"}, {"target", nullptr}, {"component", ""},
@@ -1434,7 +1512,16 @@ std::string EditDocument::resizeArray(int id, const std::string& pointer, int re
     else a.push_back(nullptr);
     // 数组增删会改变对象数量（可能新增值对象），无法安全地折算成单节点脏区，整图重绘。
     dirtyAll = true;
-    return set(id, pointer, a);
+    const std::string error = set(id, pointer, a);
+    if (!error.empty()) {
+        // set() 校验失败时撤销临时值对象；HistoryTransaction 只记录历史，
+        // 不会自动回滚已经追加到 doc.arr 的对象。
+        doc.arr = original;
+        dirtyNodeIds = originalDirtyNodes;
+        dirtyAll = originalDirtyAll;
+        return error;
+    }
+    return {};
 }
 std::shared_ptr<const ordered_json> EditDocument::snapshot() const { return std::make_shared<const ordered_json>(doc.arr); }
 

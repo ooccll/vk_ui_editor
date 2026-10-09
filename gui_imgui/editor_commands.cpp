@@ -74,34 +74,6 @@ inspector::Property checkedProperty(const ordered_json& object, const std::strin
     require(known && !property.readOnly, "invalid_property", "属性不存在或只读，请使用 get_properties 返回的路径");
     return property;
 }
-void validatePropertyValue(const ordered_json& object, const inspector::Property& property,
-                           const std::string& path, const ordered_json& value) {
-    const auto topPath = "/" + escaped(inspector::storageKey(object, property));
-    if (path == topPath) {
-        if (property.array) require(value.is_array(), "invalid_arguments", "数组属性必须使用数组值");
-        if (property.enums.is_object() && !property.enums.empty()) {
-            bool known = false;
-            for (const auto& item : property.enums) known |= item == value;
-            require(known, "invalid_arguments", "枚举值不在允许范围内");
-        }
-        std::vector<std::string> fields;
-        if (property.type == "cc.Size") fields = {"width", "height"};
-        else if (property.type == "cc.Vec2") fields = {"x", "y"};
-        else if (property.type == "cc.Vec3") fields = {"x", "y", "z"};
-        else if (property.type == "cc.Color") fields = {"r", "g", "b", "a"};
-        for (const auto& field : fields)
-            require(value.is_object() && value.contains(field) && value[field].is_number(), "invalid_arguments", "结构属性缺少数值字段：" + field);
-    } else {
-        // A nested scalar assignment must retain the stored scalar type; the base editor
-        // validates the whole property and otherwise cannot see a malformed nested number.
-        const ordered_json::json_pointer pointer(path);
-        if (object.contains(pointer)) {
-            const auto& previous = object.at(pointer);
-            require((!previous.is_number() || value.is_number()) && (!previous.is_boolean() || value.is_boolean()) &&
-                (!previous.is_string() || value.is_string()), "invalid_arguments", "嵌套属性值类型不匹配");
-        }
-    }
-}
 ordered_json propertyInfo(const ordered_json& object, const inspector::Property& property) {
     auto result = ordered_json{{"name", property.name}, {"label", property.label},
         {"path", "/" + escaped(inspector::storageKey(object, property))}, {"type", property.type},
@@ -242,7 +214,8 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
                     const auto path = stringField(op, "path");
                     const auto property = checkedProperty(staged.doc.arr[id], path);
                     if (kind == "set_property") {
-                        validatePropertyValue(staged.doc.arr[id], property, path, op.at("value"));
+                        // 属性的结构、枚举和类型校验统一由 EditDocument 执行；这里
+                        // 只负责解析对象引用与协议字段，避免 AI 与 GUI 规则漂移。
                         failure = staged.set(id, path, op.at("value"));
                     }
                     else if (kind == "set_resource") {

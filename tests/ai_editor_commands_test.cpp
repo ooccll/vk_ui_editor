@@ -13,9 +13,52 @@ ordered_json ref(const inspector::EditDocument& d, int id) { return {{"id", id},
 ordered_json set(const ordered_json& object, const std::string& path, ordered_json value) {
     return {{"op", "set_property"}, {"object", object}, {"path", path}, {"value", std::move(value)}};
 }
+void validationChecks() {
+    auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
+    int label = -1, lua = -1;
+    check(d->addComponent(1, "cc.Label", &label).empty(), "validation Label");
+    check(d->addComponent(1, "cc.LuaBind", &lua).empty(), "validation LuaBind");
+    prefab_ai::EditorCommands commands; commands.bind(d, {1}, "project");
+    int sequence = 0, notifications = 0;
+    d->onEdited = [&](const inspector::EditDocument&) { ++notifications; };
+    auto apply = [&](ordered_json ops) { return commands.call("prefab_apply_operations", {
+        {"documentId", d->identity()}, {"expectedRevision", d->revision},
+        {"requestId", "validation-" + std::to_string(++sequence)}, {"operations", std::move(ops)}}); };
+    const auto baseline = d->doc.arr;
+    success(apply({set(ref(*d, 1), "/_contentSize", {{"__type__", "cc.Size"}, {"width", 320}, {"height", 180}})}));
+    const auto resized = d->doc.arr;
+    check(d->undo() && d->doc.arr == baseline && d->canUndo() && d->canRedo(), "AI validation establishes redo history");
+    d->clearDirty();
+    const auto revision = d->revision;
+    const auto notificationCount = notifications;
+    auto rejected = [&](int id, const std::string& path, const ordered_json& value) {
+        failure(apply({set(ref(*d, 1), "/_name", "must roll back"), set(ref(*d, id), path, value)}), "operation_failed");
+        check(d->doc.arr == baseline && d->revision == revision && notifications == notificationCount,
+              "invalid property rolls back the entire AI batch without notifying");
+        check(d->canUndo() && d->canRedo() && !d->dirtyAll && d->dirtyNodeIds.empty(),
+              "invalid AI property preserves history and preview invalidation state");
+    };
+    rejected(1, "/_contentSize", {{"width", "bad number"}, {"height", 50}});
+    rejected(1, "/_anchorPoint", {{"x", false}, {"y", 0.5}});
+    rejected(1, "/_color", {{"r", 255}, {"g", "green"}, {"b", 255}, {"a", 255}});
+    rejected(1, "/contentSize/width", "bad number");
+    rejected(1, "/anchorPoint/x", "bad number");
+    rejected(1, "/color/a", false);
+    rejected(label, "/_overflow", 999);
+    rejected(label, "/overflow", 999);
+    rejected(label, "/_N$overflow", 999);
+    rejected(lua, "/variables", 42);
+    rejected(lua, "/variables", ordered_json::array({mkRef(1)}));
+    rejected(lua, "/variables", ordered_json::array({mkRef(999999)}));
+    // Missing protocol fields still fail argument validation before editing starts.
+    failure(apply({{{"op", "set_property"}, {"object", ref(*d, 1)}, {"path", "/_name"}}}), "invalid_arguments");
+    check(d->redo() && d->doc.arr == resized && d->undo() && d->doc.arr == baseline,
+          "valid AI whole-property edit retains exact undo and redo after failures");
+}
 }
 int main() {
     try {
+        validationChecks();
         auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
         prefab_ai::EditorCommands commands; commands.bind(d, {1}, "project");
         const auto schema = prefab_ai::editorToolSchemas();
@@ -97,7 +140,7 @@ int main() {
             {{"op", "set_resource"}, {"object", {{"alias", "sprite"}}}, {"path", "/_spriteFrame"}, {"uuid", "test-resource-uuid"}}});
         result = apply(addSprite); success(result);
         check(d->doc.arr[result["aliases"]["sprite"]["id"].get<int>()]["_spriteFrame"]["__uuid__"] == "test-resource-uuid", "resource reference");
-        failure(apply(request({set(ref(*d, copied), "/_contentSize/width", "bad number")})), "invalid_arguments");
+        failure(apply(request({set(ref(*d, copied), "/_contentSize/width", "bad number")})), "operation_failed");
         result = apply(request({{{"op", "add_component"}, {"node", ref(*d, copied)}, {"type", "cc.Button"}, {"alias", "button"}}})); success(result);
         const int button = result["aliases"]["button"]["id"];
         std::string arrayPath, elementType;

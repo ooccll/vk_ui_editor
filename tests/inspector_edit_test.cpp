@@ -89,6 +89,58 @@ ordered_json fixture() {
             {"scriptPath", "original.lua"}, {"variables", ordered_json::array()}, {"constVariables", ordered_json::array()},
             {"variablesTable", ordered_json::array()}}, prefabInfoTemplate(1, "root-info"), child, prefabInfoTemplate(1, "child-info")});
 }
+void validationChecks(const fs::path& path) {
+    EditDocument d;
+    check(d.load(path).empty(), "load validation fixture");
+    const auto original = d.doc.arr;
+    int notifications = 0;
+    d.onEdited = [&](const EditDocument&) { ++notifications; };
+    check(d.set(1, "/_name", "Validation baseline").empty(), "establish existing undo history");
+    const auto baseline = d.doc.arr;
+    const ordered_json size{{"__type__", "cc.Size"}, {"width", 320}, {"height", 180}};
+    check(d.setProperty(1, inspector::propertyFor(d.doc.arr[1], "contentSize"), size).empty(), "valid whole Size through inspector API");
+    const auto resized = d.doc.arr;
+    check(d.undo() && d.doc.arr == baseline && d.canUndo() && d.canRedo(), "establish undo and redo before rejected edits");
+    d.clearDirty();
+    const auto revision = d.revision;
+    const auto notificationCount = notifications;
+    const auto activeChanges = d.activeChanges;
+    const auto removedObjects = d.removedObjects;
+    auto rejected = [&](const std::string& error) {
+        check(!error.empty(), "invalid property value must be rejected");
+        check(d.doc.arr == baseline && d.revision == revision && notifications == notificationCount,
+              "rejected edit leaves document, revision and notifications unchanged");
+        check(d.canUndo() && d.canRedo() && d.dirty() && d.saved == original,
+              "rejected edit preserves undo, redo and saved baseline");
+        check(!d.dirtyAll && d.dirtyNodeIds.empty() && d.activeChanges == activeChanges && d.removedObjects == removedObjects,
+              "rejected edit leaves preview invalidation state unchanged");
+    };
+    auto rejectBoth = [&](int id, const std::string& name, const std::string& pointer, const ordered_json& value) {
+        rejected(d.set(id, pointer, value));
+        rejected(d.setProperty(id, inspector::propertyFor(d.doc.arr[id], name), value));
+    };
+    rejectBoth(1, "contentSize", "/_contentSize", {{"width", "bad number"}, {"height", 50}});
+    rejectBoth(1, "contentSize", "/_contentSize", {{"width", 50}});
+    rejectBoth(1, "anchorPoint", "/_anchorPoint", {{"x", false}, {"y", 0.5}});
+    rejectBoth(1, "color", "/_color", {{"r", 255}, {"g", "green"}, {"b", 255}, {"a", 255}});
+    rejectBoth(1, "color", "/_color", {{"r", 256}, {"g", 0}, {"b", 0}, {"a", 255}});
+    rejected(d.set(1, "/contentSize/width", "bad number"));
+    rejected(d.set(1, "/anchorPoint/x", "bad number"));
+    rejected(d.set(1, "/color/a", false));
+    rejectBoth(2, "overflow", "/_overflow", 999);
+    rejected(d.set(2, "/overflow", 999));
+    rejected(d.set(2, "/_N$overflow", 999));
+    rejectBoth(4, "variables", "/variables", 42);
+    rejectBoth(4, "variables", "/variables", ordered_json::array({mkRef(1)}));
+    rejectBoth(4, "variables", "/variables", ordered_json::array({mkRef(999999)}));
+    rejected(d.resizeArray(4, "/variables", -1, "cc.LuaConstVariable"));
+    check(d.doc.arr.size() == baseline.size(), "failed array insertion does not leave an orphan value object");
+    rejectBoth(2, "string", "/_string", nullptr);
+    check(d.redo() && d.doc.arr == resized, "rejected edits preserve the exact redo entry");
+    check(d.undo() && d.doc.arr == baseline && d.undo() && d.doc.arr == original,
+          "valid whole-property edit and earlier edits retain exact undo states");
+    check(d.redo() && d.redo() && d.doc.arr == resized, "valid edits remain redoable after rejected writes");
+}
 }
 int main() {
     try {
@@ -101,6 +153,7 @@ int main() {
         std::string crlf;
         for (char c : source) { if (c == '\n') crlf += "\r\n"; else crlf += c; }
         check(writeFileBin(path, crlf, error), "write fixture");
+        validationChecks(path);
         EditDocument d;
         check(d.load(path).empty() && !d.dirty(), "load clean document");
         const auto tooltipRevision = d.revision;
