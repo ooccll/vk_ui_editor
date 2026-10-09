@@ -133,6 +133,76 @@ def layout_checks(run):
             panel_rect = long["controls"]["list-panel"]
             assert panel_rect[0] <= rect[0] < rect[2] <= panel_rect[2] + 1, (scale, name, rect)
             assert panel_rect[1] <= rect[1] < rect[3] <= panel_rect[3] + 1, (scale, name, rect)
+    for width in (240, 560):
+        sized = run("composer_width_" + str(width), [action(2, "ai-config"),
+                    action(3, "list-panel", width=width), action(5, "ai-prompt", text=long_text)])
+        panel_rect = sized["controls"]["list-panel"]
+        for name in ("ai-input", "ai-send", "ai-mode", "ai-permission", "ai-model", "ai-plus"):
+            rect = sized["controls"][name]
+            assert panel_rect[0] <= rect[0] < rect[2] <= panel_rect[2] + 1, (width, name, rect)
+            assert panel_rect[1] <= rect[1] < rect[3] <= panel_rect[3] + 1, (width, name, rect)
+
+
+def history_plan_question_checks(run):
+    seed = [action(2, "ai-config"), action(4, "ai-test-text", text="第一段对话的回答"),
+            action(6, "ai-prompt", text="第一段未发送草稿"), action(8, "ai-test-state")]
+    probe = run("history_first_conversation", seed)
+    original = states(probe)[0]["currentConversation"]
+    history = run("history_switch_keeps_both_drafts", seed + [action(10, "ai-new-chat"),
+        action(12, "ai-test-text", text="第二段对话的回答"), action(14, "ai-prompt", text="第二段未发送草稿"),
+        action(16, "ai-test-state"), action(18, "ai-select-chat", key=original), action(20, "ai-test-state")])
+    observed = states(history)
+    assert observed[1]["currentConversation"] != original
+    assert observed[2]["currentConversation"] == original and observed[2]["draft"] == "第一段未发送草稿"
+    draft(history, "第二段未发送草稿")
+    assert len(history["ai"]["histories"]) == 2
+
+    plan = "1. 将标题改成背包。\n2. 字号调整为 28。"
+    planned = [action(2, "ai-config", mode=1, permission=0, exe=str(OUT / "missing.exe")),
+               action(4, "ai-test-begin"), action(7, "ai-test-text", text=plan),
+               action(10, "ai-test-complete"), action(12, "ai-test-state")]
+    readonly = run("plan_button_respects_readonly", planned + hover_click(15, "ai-execute-plan") + [action(19, "ai-test-state")])
+    assert states(readonly)[0]["plan"] == plan and states(readonly)[-1]["mode"] == 1
+    assert not readonly["dirty"] and not readonly["ai"]["busy"]
+    executed = run("plan_button_prepares_execution", planned + [action(14, "ai-config", permission=2)] +
+                   hover_click(17, "ai-execute-plan") + [action(21, "ai-test-state")])
+    assert states(executed)[-1]["mode"] == 2
+    assert plan in states(executed)[-1]["draft"]
+    assert any(message["role"] == "错误" for message in messages(executed))
+    assert not executed["dirty"]
+
+    question = run("question_answer_real_composer", [action(2, "ai-config", mode=1),
+        action(4, "ai-test-begin"), call(7, "ask_user", question="标题要使用什么文字？", options=["背包", "仓库"]),
+        action(10, "ai-test-state")] + hover_click(13, "ai-answer:answer") + [
+        action(16, "text", value="使用背包" )] + hover_click(20, "ai-answer-submit") + [action(24, "ai-test-state")])
+    assert states(question)[0]["ai"]["question"]
+    assert not states(question)[-1]["ai"]["question"]
+    assert any(message["role"] == "你" and message["text"] == "使用背包" for message in messages(question))
+    assert not question["dirty"]
+
+
+def skill_checks(run):
+    directory = OUT / "中文技能目录"
+    skill = directory / "标题调整/SKILL.md"
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    skill.write_text("---\nname: 标题调整\ndescription: 检查标题文字和字号\n---\n请依据规则检查标题。\n", encoding="utf-8")
+    (skill.parent / "rules.txt").write_text("标题字号使用 28。", encoding="utf-8")
+    seed = [action(2, "ai-config", skillDirectories=[str(directory)])] + hover_click(5, "ai-plus")
+    probe = run("skill_picker_lists_chinese_skill", seed)
+    candidates = [key for key in probe["controls"] if key.startswith("ai-skill:") and "标题调整" in key]
+    assert len(candidates) == 1, candidates
+    chosen_path = candidates[0].removeprefix("ai-skill:")
+    selected = run("skill_picker_select_and_use", seed + hover_click(10, candidates[0]) + tabs.key(14, "escape") + [
+        action(17, "ai-test-state"), action(19, "ai-test-begin"), call(22, "get_context"),
+        call(25, "read_skill_resource", skillPath=chosen_path, path="rules.txt"),
+        call(28, "read_skill_resource", skillPath=chosen_path, path="../outside.txt"),
+        action(31, "ai-config", skills=[]), call(34, "get_context")])
+    assert chosen_path in states(selected)[0]["skills"]
+    results = panel.responses(selected)
+    assert results[0]["skills"][0]["name"] == "标题调整"
+    assert results[1]["ok"] and results[1]["text"] == "标题字号使用 28。"
+    assert not results[2]["ok"]
+    assert results[3]["skills"] == results[0]["skills"], "Changing next-turn skills affected the active turn"
 
 
 def main():
@@ -158,6 +228,8 @@ def main():
     copy_checks(run)
     draft_and_mode_checks(run)
     layout_checks(run)
+    history_plan_question_checks(run)
+    skill_checks(run)
     print("All AI conversation experience checks passed.", flush=True)
 
 
