@@ -6411,6 +6411,31 @@ float minListPanelWidth() {
 
 #include "ai_ui.inl"
 
+// 左侧分页使用自绘分段控件：保留 InvisibleButton 的键鼠语义和控件矩形，
+// 由绘制层负责圆角、选中态与悬停态，避免全局 Button 样式影响其他面板。
+bool drawLeftPanelTab(AppState& st, const char* controlName, const char* label,
+                      bool selected, float width, bool roundLeft, bool roundRight) {
+    const float height = ImGui::GetFrameHeight();
+    const ImVec2 min = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton(controlName, ImVec2(width, height));
+    const ImVec2 max = ImGui::GetItemRectMax();
+    const bool hovered = ImGui::IsItemHovered();
+    const float rounding = std::max(3.0f * g_uiScale, std::min(7.0f * g_uiScale, height * 0.32f));
+    ImDrawFlags roundingFlags = ImDrawFlags_RoundCornersNone;
+    if (roundLeft) roundingFlags |= ImDrawFlags_RoundCornersLeft;
+    if (roundRight) roundingFlags |= ImDrawFlags_RoundCornersRight;
+    const ImU32 fill = selected ? palette::kAccent :
+        (hovered ? palette::kButtonHover : palette::kPanelBg);
+    const ImU32 text = selected || hovered ? palette::kTextStrong : palette::kTextDim;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(min, max, fill, rounding, roundingFlags);
+    const ImVec2 textSize = ImGui::CalcTextSize(label);
+    draw->AddText(ImVec2(min.x + (width - textSize.x) * 0.5f,
+                         min.y + (height - textSize.y) * 0.5f), text, label);
+    recordUiControl(st, controlName);
+    return clicked;
+}
+
 void drawListPanel(AppState& st, float height) {
     st.resultListFocused = false;
     st.searchInputId = 0;
@@ -6431,14 +6456,22 @@ void drawListPanel(AppState& st, float height) {
     const float frame = ImGui::GetFrameHeight();
     const float toggleX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - frame;
     const bool aiWasSelected = st.aiPanelSelected;
-    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0, 0.5f));
-    if (ImGui::Selectable("预制列表", !st.aiPanelSelected, 0,
-        ImVec2(ImGui::CalcTextSize("预制列表").x + 14 * g_uiScale, frame))) st.aiPanelSelected = false;
-    recordUiControl(st, "left-tab-prefabs"); ImGui::SameLine();
-    if (ImGui::Selectable("AI编辑", st.aiPanelSelected, 0,
-        ImVec2(ImGui::CalcTextSize("AI编辑").x + 14 * g_uiScale, frame))) st.aiPanelSelected = true;
-    recordUiControl(st, "left-tab-ai");
-    ImGui::PopStyleVar();
+    const float tabPadding = 7.0f * g_uiScale;
+    const float tabGap = std::max(1.0f, g_uiScale);
+    const float prefabTabWidth = ImGui::CalcTextSize("预制列表").x + tabPadding * 2.0f;
+    const float aiTabWidth = ImGui::CalcTextSize("AI编辑").x + tabPadding * 2.0f;
+    const ImVec2 tabGroupMin = ImGui::GetCursorScreenPos();
+    const float tabGroupWidth = prefabTabWidth + tabGap + aiTabWidth;
+    ImGui::GetWindowDrawList()->AddRectFilled(
+        tabGroupMin,
+        ImVec2(tabGroupMin.x + tabGroupWidth, tabGroupMin.y + frame),
+        palette::kFieldBg,
+        std::max(3.0f * g_uiScale, std::min(7.0f * g_uiScale, frame * 0.32f)));
+    if (drawLeftPanelTab(st, "left-tab-prefabs", "预制列表", !st.aiPanelSelected,
+                         prefabTabWidth, true, false)) st.aiPanelSelected = false;
+    ImGui::SameLine(0.0f, tabGap);
+    if (drawLeftPanelTab(st, "left-tab-ai", "AI编辑", st.aiPanelSelected,
+                         aiTabWidth, false, true)) st.aiPanelSelected = true;
     ImGui::SameLine(toggleX);
     const bool collapse = ImGui::ArrowButton("##toggle-listpanel", ImGuiDir_Left);
     recordUiControl(st, "list-panel-toggle");
