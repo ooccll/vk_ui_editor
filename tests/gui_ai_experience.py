@@ -117,6 +117,25 @@ def draft_and_mode_checks(run):
         assert approval["document"][2]["_string"] == ("Approved change" if allow else "Original")
 
 
+def asynchronous_failure_checks(run):
+    submitted = "检查连接失败后是否保留这次需求"
+    seed = [action(2, "ai-config", mode=2, permission=2),
+            action(4, "ai-prompt", text=submitted), action(6, "ai-test-begin")]
+    restored = run("async_failure_restores_submitted_draft", seed + [
+        action(10, "ai-test-complete", success=False), action(13, "ai-test-state")])
+    assert not restored["ai"]["busy"] and not restored["dirty"]
+    assert states(restored)[0]["draft"] == submitted
+    assert [item["text"] for item in messages(restored) if item["role"] == "你"] == [submitted]
+
+    next_draft = "这是我正在准备的下一条需求"
+    preserved = run("async_failure_preserves_next_draft", seed + hover_click(9, "ai-input") + [
+        action(12, "text", value=next_draft), action(16, "ai-test-complete", success=False),
+        action(19, "ai-test-state")])
+    assert not preserved["ai"]["busy"] and not preserved["dirty"]
+    assert states(preserved)[0]["draft"] == next_draft
+    assert [item["text"] for item in messages(preserved) if item["role"] == "你"] == [submitted]
+
+
 def layout_checks(run):
     long_text = "这是一段用来验证自动换行和输入框高度的长中文需求。" * 24
     for scale in (1, 1.5, 2):
@@ -229,6 +248,7 @@ def main():
     keyboard_checks(run)
     copy_checks(run)
     draft_and_mode_checks(run)
+    asynchronous_failure_checks(run)
     layout_checks(run)
     history_plan_question_checks(run)
     skill_checks(run)
