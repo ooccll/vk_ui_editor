@@ -30,12 +30,36 @@ std::string aiAllText(const AiConversation& conversation) {
     for (const auto& message : conversation.messages) text += message.role + "\n" + message.text + "\n\n";
     return text;
 }
+float aiMessageHeight(const std::string& text, float width, const ImVec2& padding) {
+    // InputTextMultiline reserves ScrollbarSize even without a scrollbar and
+    // starts the text at FramePadding.x. Match its wrap algorithm (including
+    // indentation and trailing blank lines), rather than CalcTextSize's wrapping.
+    const float wrapWidth = std::max(1.0f, std::floor(width) - padding.x - ImGui::GetStyle().ScrollbarSize);
+    const char* begin = text.c_str();
+    const char* end = begin + text.size();
+    int lines = 0;
+    for (const char* p = begin; p < end;) {
+        ++lines;
+        p = ImFontCalcWordWrapPositionEx(ImGui::GetFont(), ImGui::GetFontSize(), p, end, wrapWidth, ImDrawTextFlags_WrapKeepBlanks);
+        if (p < end && *p == '\n') ++p;
+    }
+    if (lines == 0 || (!text.empty() && text.back() == '\n')) ++lines;
+    return std::ceil(lines * ImGui::GetTextLineHeight() + padding.y * 2);
+}
 void aiSelectableMessage(AppState& st, AiMessage& message, AiConversation& conversation) {
     ImGui::PushID(int(message.id));
+    ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ImColor(message.role == "错误" ? IM_COL32(245, 120, 100, 255) : palette::kTextDim), "%s", message.role.c_str());
     ImGui::SameLine();
-    if (ImGui::SmallButton("复制")) ImGui::SetClipboardText(message.text.c_str());
+    const float iconSize = ImGui::GetFrameHeight();
+    if (ImGui::Button("##copy", ImVec2(iconSize, iconSize))) ImGui::SetClipboardText(message.text.c_str());
     recordUiControl(st, "ai-copy:" + std::to_string(message.id));
+    const ImVec2 p = ImGui::GetItemRectMin();
+    auto* draw = ImGui::GetWindowDrawList();
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    draw->AddRect(ImVec2(p.x + iconSize * 0.26f, p.y + iconSize * 0.20f), ImVec2(p.x + iconSize * 0.68f, p.y + iconSize * 0.66f), color);
+    draw->AddRect(ImVec2(p.x + iconSize * 0.36f, p.y + iconSize * 0.34f), ImVec2(p.x + iconSize * 0.78f, p.y + iconSize * 0.80f), color);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("复制本条消息");
     const auto id = ImGui::GetID("##message");
     const bool selecting = ImGui::GetActiveID() == id;
     // Freeze the displayed buffer while selecting. New deltas remain in text and
@@ -45,10 +69,10 @@ void aiSelectableMessage(AppState& st, AiMessage& message, AiConversation& conve
         message.buffer.assign(message.displayed.begin(), message.displayed.end()); message.buffer.push_back(0);
     }
     const float width = ImGui::GetContentRegionAvail().x;
-    const float height = std::clamp(ImGui::CalcTextSize(message.displayed.c_str(), nullptr, false, std::max(30.0f, width - 12 * g_uiScale)).y + 8 * g_uiScale,
-        ImGui::GetTextLineHeight() + 8 * g_uiScale, 520 * g_uiScale);
+    const ImVec2 padding(2 * g_uiScale, 3 * g_uiScale);
+    const float height = aiMessageHeight(message.displayed, width, padding);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2 * g_uiScale, 3 * g_uiScale));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, padding);
     ImGui::InputTextMultiline("##message", message.buffer.data(), message.buffer.size(), ImVec2(width, height), ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
     ImGui::PopStyleVar(); ImGui::PopStyleColor();
     recordUiControl(st, "ai-message:" + std::to_string(message.id));
