@@ -15,8 +15,10 @@ static void require(bool ok,const std::string& why) {if(!ok) throw std::runtime_
 static void output(const Json& j) {std::cout<<j.dump()<<std::endl;}
 static std::string text(const Json& j,const char* key) {auto i=j.is_object()?j.find(key):j.end();return i!=j.end()&&i->is_string()?i->get<std::string>():"";}
 static int fixture(Provider provider,bool resumed) {
-    std::string line;
-    Json currentMcp;
+    std::string line, turn="fixture-turn";
+    Json currentMcp, pendingPrompt;
+    int turns=0;
+    auto codexEnd=[&](const std::string& status) {output({{"method","turn/completed"},{"params",{{"turn",{{"id",turn},{"status",status}}}}}});};
     while(std::getline(std::cin,line)) {
         auto j=Json::parse(line,nullptr,false);if(j.is_discarded()) continue;
         if(provider==Provider::Kscc) {
@@ -24,23 +26,33 @@ static int fixture(Provider provider,bool resumed) {
                 auto subtype=text(j["request"],"subtype");
                 if(subtype=="initialize") {
                     Json models=Json::array({Json{{"value","fixture"},{"displayName","Fixture"},{"supportedEffortLevels",{"low","high"}}}});
-                    Json result={{"models",models}};
-                    output(Json{{"type","control_response"},{"response",Json{{"subtype","success"},{"request_id",j["request_id"]},{"response",result}}}});
+                    output(Json{{"type","control_response"},{"response",Json{{"subtype","success"},{"request_id",j["request_id"]},{"response",{{"models",models}}}}}});
                 }
-                if(subtype=="interrupt") return 0;
+                if(subtype=="interrupt") output({{"type","result"},{"subtype","success"},{"session_id","fixture-session"}});
             }
             if(text(j,"type")=="user") {
+                output({{"type","system"},{"subtype","init"},{"session_id","fixture-session"}});
+                if(j.dump().find("[crash]")!=std::string::npos) return 3;
                 if(j.dump().find("[hang]")!=std::string::npos) continue;
                 if(j.dump().find("[fail]")!=std::string::npos) {output({{"type","result"},{"subtype","error_during_execution"},{"is_error",true},{"result","fixture failure"}});continue;}
-                output({{"type","system"},{"subtype","init"},{"session_id","fixture-session"}});
-                output({{"type","stream_event"},{"event",{{"type","content_block_delta"},{"delta",{{"type","text_delta"},{"text",resumed?"RESUMED":"HELLO"}}}}}});
-                output({{"type","assistant"},{"message",{{"content",Json::array({{{"type","text"},{"text",resumed?"RESUMED":"HELLO"}}})}}}});
-                output({{"type","result"},{"subtype","success"},{"session_id","fixture-session"}});
+                std::string reply=j.dump().find("[pid]")!=std::string::npos?std::to_string(GetCurrentProcessId()):resumed?"RESUMED":"HELLO";
+                output({{"type","stream_event"},{"event",{{"type","content_block_delta"},{"delta",{{"type","text_delta"},{"text",reply}}}}}});
+                output({{"type","assistant"},{"message",{{"content",Json::array({{{"type","text"},{"text",reply}}})}}}});
+                output({{"type","result"},{"subtype","success"},{"session_id","fixture-session"}});resumed=true;
             }
             continue;
         }
+        const auto method=text(j,"method");
+        if(method=="session/cancel") {output({{"id",pendingPrompt},{"result",{{"stopReason","cancelled"}}}});continue;}
         if(!j.contains("id")) continue;
-        auto method=text(j,"method");auto id=j["id"];Json result=Json::object();
+        auto id=j["id"];Json result=Json::object();
+        if(method.empty() && id=="fixture-question") {
+            if(j.contains("result") && j["result"].value("answers",Json::object())==Json{{"choice",{{"answers",{"A"}}}}}) {
+                output({{"method","item/agentMessage/delta"},{"params",{{"itemId","answer"},{"delta","ANSWERED"},{"turnId",turn}}}});
+                codexEnd("completed");
+            } else codexEnd("interrupted");
+            continue;
+        }
         if(method=="initialize") {
             if(provider==Provider::Grok) result={{"protocolVersion",1},{"agentCapabilities",{{"_meta",{{"x.ai/hooks",{{"blockingEvents",{"pre_tool_use"}}}}}}}},{"_meta",{{"modelState",{{"availableModels",Json::array({{{"modelId","fixture"},{"name","Fixture"}}})}}}}}};
         } else if(method=="model/list") result={{"data",Json::array({{{"model","fixture"},{"displayName","Fixture"},{"isDefault",true},{"defaultReasoningEffort","low"},{"supportedReasoningEfforts",Json::array({{{"reasoningEffort","low"}}})}}})}};
@@ -52,17 +64,26 @@ static int fixture(Provider provider,bool resumed) {
         }
         else if(method=="thread/start" || method=="thread/resume") {resumed=method=="thread/resume";result={{"thread",{{"id","fixture-session"}}}};}
         else if(method=="session/new" || method=="session/load") {resumed=method=="session/load";currentMcp=j["params"]["mcpServers"][0];result={{"sessionId","fixture-session"}};}
+        else if(method=="turn/interrupt") {output({{"id",id},{"result",Json::object()}});codexEnd("interrupted");continue;}
+        else if(method=="session/set_config_option" && j.dump().find("reconnect-only")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32601},{"message","fixture requires reconnect"}}}});continue;}
         else if(method=="turn/start" || method=="session/prompt") {
             if(const char* marker=std::getenv("PREFAB_AI_FIXTURE_PROMPT_MARKER")) std::ofstream(std::filesystem::u8path(marker)).put('1');
-            if(j.dump().find("[hang]")!=std::string::npos) continue;
+            if(j.dump().find("[crash]")!=std::string::npos) return 3;
             if(j.dump().find("[fail]")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32000},{"message","fixture failure"}}}});continue;}
+            std::string reply=j.dump().find("[pid]")!=std::string::npos?std::to_string(GetCurrentProcessId()):resumed?"RESUMED":"HELLO";
+            resumed=true;pendingPrompt=id;turn="fixture-turn-"+std::to_string(++turns);
             if(provider==Provider::Codex) {
-                output({{"id",id},{"result",{{"turn",{{"id","fixture-turn"}}}}}});
-                output({{"method","item/agentMessage/delta"},{"params",{{"itemId","item"},{"delta",resumed?"RESUMED":"HELLO"}}}});
-                output({{"method","item/completed"},{"params",{{"item",{{"id","item"},{"type","agentMessage"},{"text",resumed?"RESUMED":"HELLO"}}}}}});
-                output({{"method","turn/completed"},{"params",{{"turn",{{"id","fixture-turn"},{"status",j.dump().find("[bad-terminal]")!=std::string::npos?"unknown":"completed"}}}}}});continue;
+                output({{"id",id},{"result",{{"turn",{{"id",turn}}}}}});
+                if(j.dump().find("[hang]")!=std::string::npos) continue;
+                if(j.dump().find("[question]")!=std::string::npos) {
+                    output({{"id","fixture-question"},{"method","item/tool/requestUserInput"},{"params",{{"questions",Json::array({{{"id","choice"},{"header","Choice"},{"question","Choose one"},{"options",Json::array({{{"label","A"},{"description","First"}}})}}})}}}});continue;
+                }
+                output({{"method","item/agentMessage/delta"},{"params",{{"itemId","item"},{"delta",reply},{"turnId",turn}}}});
+                output({{"method","item/completed"},{"params",{{"turnId",turn},{"item",{{"id","item"},{"type","agentMessage"},{"text",reply}}}}}});
+                codexEnd(j.dump().find("[bad-terminal]")!=std::string::npos?"unknown":"completed");continue;
             }
-            output({{"method","session/update"},{"params",{{"sessionId","fixture-session"},{"update",{{"sessionUpdate","agent_message_chunk"},{"content",{{"type","text"},{"text",resumed?"RESUMED":"HELLO"}}}}}}}});
+            if(j.dump().find("[hang]")!=std::string::npos) continue;
+            output({{"method","session/update"},{"params",{{"sessionId","fixture-session"},{"update",{{"sessionUpdate","agent_message_chunk"},{"content",{{"type","text"},{"text",reply}}}}}}}});
             result=j.dump().find("[bad-terminal]")!=std::string::npos?Json::object():Json{{"stopReason","end_turn"}};
         }
         output({{"jsonrpc","2.0"},{"id",id},{"result",result}});
@@ -140,16 +161,60 @@ int main(int argc,char** argv) {
             AiSession session;std::string error;SessionConfig c;c.provider=provider;c.exe=self;c.cwd=cwd;c.documentId="doc-a";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";
             require(session.discover(c,error),error);auto e=collect(session);require(successful(e),"discovery failed");bool models=false;for(auto& event:e) if(event.kind==EventKind::Models)models=!event.payload.empty();require(models,"models missing");checks+=2;
             require(session.start(c,"edit",error),error);e=collect(session);require(successful(e),"turn failed");require(response(e)=="HELLO","duplicate/missing streaming response");checks+=2;
+            std::string pid;
+            for(int round=0;round<3;++round) {
+                c.turnId="reuse-"+std::to_string(round);c.readOnlyTurn=true;
+                require(session.start(c,"[pid]",error),error);e=collect(session);
+                require(successful(e) && session.connected(),"persistent connection missing");
+                if(round==0) pid=response(e); else require(response(e)==pid,"CLI process restarted between turns");
+                for(const auto& event:e) require(event.turnId==c.turnId,"event turn isolation lost");
+            }
+            c.readOnlyTurn=false;checks+=3;
+            HANDLE idle=OpenProcess(PROCESS_TERMINATE|SYNCHRONIZE,FALSE,DWORD(std::stoul(pid)));
+            require(idle!=nullptr,"cannot terminate idle fixture");TerminateProcess(idle,3);WaitForSingleObject(idle,3000);CloseHandle(idle);
+            require(!session.connected(),"idle process exit not detected");
+            require(session.start(c,"[pid]",error),error);e=collect(session);require(successful(e)&&response(e)!=pid,"idle reconnect failed");pid=response(e);checks+=2;
+            c.model="reconnect-only";require(session.start(c,"[pid]",error),error);e=collect(session);
+            require(successful(e),"model switch failed");
+            require(provider==Provider::Codex?response(e)==pid:response(e)!=pid,"model switch reconnect policy failed");
+            require(session.start(c,"continue",error),error);e=collect(session);require(successful(e)&&response(e)=="RESUMED","model switch lost conversation");checks+=2;
             c.token="new-bridge-token";require(session.start(c,"continue",error),error);e=collect(session);require(successful(e)&&response(e)=="RESUMED","session did not resume");++checks;
             c.documentId="doc-b";require(session.start(c,"edit",error),error);e=collect(session);require(successful(e)&&response(e)=="HELLO","session leaked across documents");++checks;
             require(session.start(c,"[fail]",error),error);e=collect(session);require(!successful(e),"error was reported as success");++checks;
             if(provider!=Provider::Kscc) {require(session.start(c,"[bad-terminal]",error),error);e=collect(session);require(!successful(e),"unknown terminal marked successful");++checks;}
             require(session.start(c,"[hang]",error),error);require(!session.start(c,"concurrent",error),"concurrent task accepted");Sleep(150);session.cancel();e=collect(session);require(!successful(e),"cancelled turn marked successful");checks+=2;
+            require(session.connected(),"cancellation destroyed a healthy connection");
             require(session.start(c,"[hang]",error),error);Sleep(150);auto completeAt=GetTickCount64();session.finishEditing();e=collect(session);
             require(successful(e) && GetTickCount64()-completeAt<5000,"editor completion blocked or became cancellation");
             for(const auto& event:e) if(event.kind==EventKind::Done) require(event.payload.value("editorFinished",false) && !event.payload.value("cancelled",true),"completion reason lost");
             require(response(e).empty(),"completion generated a report");checks+=3;
+            require(session.connected(),"finishEditing destroyed a healthy connection");
             require(session.start(c,"continue",error),error);e=collect(session);require(successful(e) && response(e)=="RESUMED","completion broke next turn resume");++checks;
+            require(session.start(c,"[crash]",error),error);e=collect(session);require(!successful(e) && !session.connected(),"crash not reported");
+            require(session.start(c,"continue",error),error);e=collect(session);require(successful(e)&&response(e)=="RESUMED","crash recovery lost session");checks+=2;
+            c.cwd=std::filesystem::u8path(self).parent_path().u8string();
+            require(session.start(c,"edit",error),error);e=collect(session);require(successful(e)&&response(e)=="HELLO","session leaked across cwd");c.cwd=cwd;
+            require(session.start(c,"continue",error),error);e=collect(session);require(successful(e)&&response(e)=="RESUMED","original cwd did not resume");checks+=2;
+            if(provider==Provider::Codex) {
+                for(bool stop:{false,true}) {
+                    c.turnId=stop?"question-cancel":"question-answer";
+                    require(session.start(c,"[question]",error),error);
+                    std::string questionId;auto until=GetTickCount64()+5000;
+                    while(questionId.empty() && session.busy() && GetTickCount64()<until) {
+                        for(const auto& event:session.drainEvents()) if(event.kind==EventKind::Question) {
+                            require(event.turnId==c.turnId,"question assigned to wrong turn");questionId=event.payload.value("requestId","");
+                        }
+                        Sleep(5);
+                    }
+                    require(!questionId.empty(),"question missing");
+                    require(!session.replyQuestion("stale",Json::object()),"stale answer accepted");
+                    if(stop) session.cancel();
+                    else require(session.replyQuestion(questionId,Json{{"choice",{{"answers",{"A"}}}}}),"answer rejected");
+                    e=collect(session);require(stop?!successful(e):successful(e)&&response(e)=="ANSWERED","question result incorrect");
+                    require(!session.replyQuestion(questionId,Json::object()),"late answer accepted");
+                }
+                checks+=4;
+            }
         }
         {
             AiSession session;std::string error;SessionConfig c;c.provider=Provider::Grok;c.exe=self;c.cwd=cwd;c.documentId="guard-test";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";

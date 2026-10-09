@@ -18,12 +18,15 @@ struct SessionConfig {
     Provider provider = Provider::Kscc;
     std::string exe, cwd, documentId, model, effort;
     std::string bridgeExe, pipeName, token;
+    std::string turnId, instructions;
+    bool readOnlyTurn = false;
 };
-enum class EventKind { Text, Status, Error, Models, Done };
+enum class EventKind { Text, Status, Error, Models, Done, Question, Connection };
 struct SessionEvent {
     EventKind kind = EventKind::Status;
     std::string text;
     nlohmann::ordered_json payload;
+    std::string turnId;
 };
 class AiSession {
 public:
@@ -41,6 +44,9 @@ public:
     // Stops further generation; Done reports success, distinct from user cancellation.
     void finishEditing();
     bool busy() const;
+    bool connected() const;
+    // Answers: {questionId: {answers: [text]}}. Rejects stale/duplicate replies.
+    bool replyQuestion(const std::string& requestId, const nlohmann::ordered_json& answers);
     std::vector<SessionEvent> drainEvents();
 private:
     struct Impl;
