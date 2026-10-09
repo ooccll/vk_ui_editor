@@ -66,6 +66,48 @@ def checkpoints(data):
     return [e for e in data['events'] if e['op'] == 'tree-checkpoint']
 
 
+def layout_checks(exe):
+    project, _, _ = fixture('稳定布局')
+    long_path = '刷新：G:/中文项目/' + '很长的图集目录/' * 24 + '图片.png'
+    states = [
+        {'stage': '扫描 Atlas'},
+        {'stage': '刷新：短.png', 'done': 1, 'total': 10},
+        {'stage': long_path, 'done': 8, 'total': 10},
+        {'stage': 'Atlas 刷新结束', 'done': 10, 'total': 10, 'running': False,
+         'result': {'ok': True, 'completed': 10, 'failed': 0, 'remaining': 0}},
+        {'stage': 'Atlas 刷新结束（部分失败）', 'done': 10, 'total': 10, 'running': False,
+         'result': {'ok': False, 'completed': 8, 'failed': 2, 'remaining': 0,
+                    'errors': [long_path + '：文件损坏'] * 20}},
+        {'stage': '刷新：取消时的路径.png', 'done': 5, 'total': 10, 'running': False,
+         'result': {'ok': False, 'cancelled': True, 'completed': 5, 'remaining': 5, 'error': '任务已取消'}},
+    ]
+    for scale in [1, 1.5, 2]:
+        for size in [None, (640, 480), (320, 240)]:
+            name = 'stable_layout_' + str(scale) + ('_default' if size is None else '_' + str(size[0]))
+            actions = [] if size is None else [{'frame': 1, 'op': 'viewport-size', 'width': size[0], 'height': size[1]}]
+            actions += [{'frame': 4 + i * 4, 'op': 'atlas-layout-state', **state} for i, state in enumerate(states)]
+            actions += [{'frame': 13, 'op': 'hover', 'target': 'atlas-refresh-path'}]
+            actions += [{'frame': 14, 'op': 'wait', 'ms': 350},
+                        {'frame': 15, 'op': 'wait', 'ms': 50},
+                        {'frame': 17, 'op': 'hover', 'target': 'atlas-close'}]
+            actions.sort(key=lambda a: a['frame'])
+            data = run(exe, name, project, actions, frames=29, scale=scale)
+            samples = data['atlas']['layoutSamples']
+            assert {s['stage'] for s in samples} == {s['stage'] for s in states}
+            for key in ['window', 'atlas-refresh-path', 'atlas-progress', 'atlas-close']:
+                bounds = [s[key] for s in samples]
+                assert all(b == bounds[0] for b in bounds), (name, key, bounds)
+            assert any('atlas-refresh-path-tooltip' in sample for sample in samples)
+            image_width, image_height = Image.open(OUT / (name + '.png')).size
+            for sample in samples:
+                x0, y0, x1, y1 = sample['window']
+                assert 0 <= x0 < x1 <= image_width and 0 <= y0 < y1 <= image_height, (name, sample)
+                for key in ['atlas-refresh-path', 'atlas-progress', 'atlas-close']:
+                    a, b, c, d = sample[key]
+                    assert x0 <= a < c <= x1 and y0 <= b < d <= y1, (name, key, sample)
+                assert sample['atlas-progress'][3] <= sample['atlas-close'][1], (name, sample)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', type=Path, default=ROOT / 'gui_imgui/build/prefab_gui_imgui.exe')
@@ -154,6 +196,7 @@ def main():
     data = run(exe, 'empty_refresh', empty, [{'frame': 2, 'op': 'atlas-refresh'}, {'frame': 3, 'op': 'atlas-wait'}])
     assert data['atlas']['result']['ok'] and data['atlas']['result']['completed'] == 0
     assert any('资源预览已请求更新' in line for page in data['workspaces'] for line in page['log'])
+    layout_checks(exe)
     print('All Atlas refresh scenarios passed.', flush=True)
 
 

@@ -4,6 +4,7 @@
 #include "ui_widgets.h"
 #include <shobjidl.h>
 #include <shellapi.h>
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <future>
@@ -24,10 +25,33 @@ struct State {
     std::shared_ptr<std::atomic<bool>> cancel;
     std::future<ordered_json> pending;
     std::deque<std::vector<std::string>> choices;
+    bool layoutTest = false, layoutRunning = false;
+    ordered_json layoutSamples = ordered_json::array();
     ~State() { if (cancel) cancel->store(true); if (pending.valid()) pending.wait(); }
 };
 State& state() { static State s; return s; }
 bool busy() { return state().pending.valid(); }
+// Reserve exactly one text row regardless of path length (including embedded newlines).
+void pathLine(const char* id, const std::string& text, const Record& record) {
+    auto display = text;
+    std::replace(display.begin(), display.end(), '\n', ' ');
+    std::replace(display.begin(), display.end(), '\r', ' ');
+    const auto pos = ImGui::GetCursorScreenPos();
+    const ImVec2 size(std::max(1.0f, ImGui::GetContentRegionAvail().x), ImGui::GetTextLineHeight());
+    ImGui::GetWindowDrawList()->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
+    ImGui::GetWindowDrawList()->AddText(pos, ImGui::GetColorU32(ImGuiCol_Text), display.c_str());
+    ImGui::GetWindowDrawList()->PopClipRect();
+    ImGui::Dummy(size); record(id);
+    if (ImGui::IsItemHovered()) {
+        const auto available = ImGui::GetMainViewport()->WorkSize;
+        const float tooltipWidth = std::max(1.0f, std::min(720.0f, available.x - 16));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(tooltipWidth, std::max(1.0f, available.y - 16)));
+        ImGui::BeginTooltip();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::max(1.0f, tooltipWidth - 2 * ImGui::GetStyle().WindowPadding.x));
+        ImGui::TextUnformatted(text.c_str()); record((std::string(id) + "-tooltip").c_str());
+        ImGui::PopTextWrapPos(); ImGui::EndTooltip();
+    }
+}
 void poll() {
     auto& s = state();
     if (s.pending.valid() && s.pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
@@ -164,35 +188,88 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     if (s.openRequested) { s.openRequested = false; s.open = true; ImGui::OpenPopup(title); }
     const auto* viewport = ImGui::GetMainViewport();
     const float width = std::min(720 * scale, viewport->WorkSize.x - 32 * scale);
-    ImGui::SetNextWindowSize(ImVec2(width, 0), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(480 * scale, width), 0),
-        ImVec2(width, viewport->WorkSize.y - 32 * scale));
+    if (s.refreshing) {
+        const float marginX = std::min(16 * scale, viewport->WorkSize.x * 0.03f);
+        const float marginY = std::min(16 * scale, viewport->WorkSize.y * 0.03f);
+        const ImVec2 size(std::max(1.0f, std::min(720 * scale, viewport->WorkSize.x - 2 * marginX)),
+                          std::max(1.0f, std::min(420 * scale, viewport->WorkSize.y - 2 * marginY)));
+        ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+        ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + (viewport->WorkSize.x - size.x) * 0.5f,
+                                     viewport->WorkPos.y + (viewport->WorkSize.y - size.y) * 0.5f), ImGuiCond_Always);
+    } else {
+        ImGui::SetNextWindowSize(ImVec2(width, 0), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(480 * scale, width), 0),
+            ImVec2(width, viewport->WorkSize.y - 32 * scale));
+    }
     bool openValue = s.open;
-    if (!ImGui::BeginPopupModal(title, busy() ? nullptr : &openValue, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) { s.open = false; return; }
+    const bool running = busy() || (s.layoutTest && s.layoutRunning);
+    const auto flags = ImGuiWindowFlags_NoSavedSettings | (s.refreshing
+        ? ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
+        : ImGuiWindowFlags_AlwaysAutoResize);
+    if (!ImGui::BeginPopupModal(title, running ? nullptr : &openValue, flags)) { s.open = false; return; }
     s.open = openValue; bool changed = false;
     if (s.refreshing) {
-        ImGui::TextWrapped("项目：%s", s.refreshProject.c_str());
-        ImGui::TextWrapped("读取 UIAtlas、UIAtlas2 中现有的元数据，更新图集 JSON 和资源预览。图集重新打包后，请先确保 .plist.meta 已更新。");
+        const auto& style = ImGui::GetStyle();
+        const bool compact = ImGui::GetContentRegionAvail().y < ImGui::GetTextLineHeight() +
+                             2 * ImGui::GetFrameHeight() + 3 * style.ItemSpacing.y;
+        if (compact) {
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(style.FramePadding.x, 0));
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(style.ItemSpacing.x, std::min(style.ItemSpacing.y, 4 * scale)));
+        }
+        ordered_json sample = ordered_json::object();
+        const Record layoutRecord = [&](const char* id) {
+            record(id);
+            if (s.layoutTest) {
+                const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+                sample[id] = {a.x, a.y, b.x, b.y};
+            }
+        };
+        const auto windowPos = ImGui::GetWindowPos(), windowSize = ImGui::GetWindowSize();
+        const float footerY = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeight();
+        // On very short windows, preserve the current path, progress and cancel button.
+        const float fullHeaderHeight = 2 * ImGui::GetTextLineHeight() + 2 * ImGui::GetFrameHeight() +
+                                       4 * ImGui::GetStyle().ItemSpacing.y;
+        if (ImGui::GetContentRegionAvail().y >= fullHeaderHeight)
+            pathLine("atlas-refresh-project", "项目：" + s.refreshProject, layoutRecord);
         std::string stage; int done, total;
         { std::lock_guard<std::mutex> lock(s.mutex); stage = s.stage; done = s.done; total = s.total; }
-        ImGui::TextWrapped("%s", stage.c_str());
-        if (busy()) {
-            const auto label = std::to_string(done) + " / " + std::to_string(total);
-            ImGui::ProgressBar(total ? float(done) / total : 0, ImVec2(-1, 0), label.c_str()); record("atlas-progress");
-        } else if (s.result.is_object()) {
-            ImGui::Text("完成 %d，失败 %d，未处理 %d", s.result.value("completed", 0), s.result.value("failed", 0), s.result.value("remaining", 0));
-            if (s.result.value("cancelled", false)) ImGui::TextUnformatted("任务已取消");
-            if (!s.error.empty()) ImGui::TextWrapped("%s", s.error.c_str());
-            if (!s.result.value("errors", ordered_json::array()).empty()) {
-                ImGui::BeginChild("atlas-refresh-errors", ImVec2(0, std::min(180 * scale, viewport->WorkSize.y * 0.25f)), ImGuiChildFlags_Borders);
-                for (const auto& error : s.result["errors"]) ImGui::TextWrapped("%s", error.get<std::string>().c_str());
-                ImGui::EndChild();
+        pathLine("atlas-refresh-path", stage, layoutRecord);
+        const auto label = total ? std::to_string(done) + " / " + std::to_string(total)
+                                 : running ? std::string("扫描中") : std::string("0 / 0");
+        ImGui::ProgressBar(total ? std::clamp(float(done) / total, 0.0f, 1.0f) : (!running && s.result.value("ok", false) ? 1.0f : 0.0f),
+                          ImVec2(-1, ImGui::GetFrameHeight()), "");
+        layoutRecord("atlas-progress");
+        // ImGui's default overlay follows the filled edge. Center the counter instead.
+        const auto barMin = ImGui::GetItemRectMin(), barMax = ImGui::GetItemRectMax();
+        const auto textSize = ImGui::CalcTextSize(label.c_str());
+        ImGui::GetWindowDrawList()->PushClipRect(barMin, barMax, true);
+        ImGui::GetWindowDrawList()->AddText(ImVec2((barMin.x + barMax.x - textSize.x) * 0.5f,
+                                                  (barMin.y + barMax.y - textSize.y) * 0.5f),
+                                          ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
+        ImGui::GetWindowDrawList()->PopClipRect();
+        const float detailsHeight = footerY - ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y;
+        if (detailsHeight > 0) {
+            ImGui::BeginChild("atlas-refresh-details", ImVec2(0, detailsHeight), ImGuiChildFlags_Borders);
+            if (!running && s.result.is_object()) {
+                ImGui::TextWrapped("完成 %d，失败 %d，未处理 %d", s.result.value("completed", 0), s.result.value("failed", 0), s.result.value("remaining", 0));
+                if (s.result.value("cancelled", false)) ImGui::TextUnformatted("任务已取消");
+                if (!s.error.empty()) ImGui::TextWrapped("%s", s.error.c_str());
+                for (const auto& error : s.result.value("errors", ordered_json::array())) ImGui::TextWrapped("%s", error.get<std::string>().c_str());
             }
+            ImGui::TextWrapped("读取 UIAtlas、UIAtlas2 中现有的元数据，更新图集 JSON 和资源预览。图集重新打包后，请先确保 .plist.meta 已更新。");
+            ImGui::EndChild(); layoutRecord("atlas-refresh-details");
         }
-        if (ImGui::Button(busy() ? "取消任务" : "关闭")) {
-            if (busy()) s.cancel->store(true); else { s.open = false; ImGui::CloseCurrentPopup(); }
+        ImGui::SetCursorPosY(footerY);
+        if (ImGui::Button(running ? "取消任务" : "关闭", ImVec2(std::min(120 * scale, ImGui::GetContentRegionAvail().x), ImGui::GetFrameHeight()))) {
+            if (running) { if (s.cancel) s.cancel->store(true); } else { s.open = false; ImGui::CloseCurrentPopup(); }
         }
-        record("atlas-close"); ImGui::EndPopup(); return;
+        layoutRecord("atlas-close");
+        if (s.layoutTest) {
+            sample["window"] = {windowPos.x, windowPos.y, windowPos.x + windowSize.x, windowPos.y + windowSize.y};
+            sample["stage"] = stage; sample["running"] = running; s.layoutSamples.push_back(std::move(sample));
+        }
+        if (compact) ImGui::PopStyleVar(2);
+        ImGui::EndPopup(); return;
     }
     ImGui::BeginDisabled(busy());
     if (ImGui::Button("添加PNG图片")) { auto paths = picker(owner, s.sourceDir, false); if (!paths.empty()) { add(paths); changed = true; } } record("atlas-add-files");
@@ -290,7 +367,16 @@ void loadPreferences(const ordered_json& data) {
 }
 bool testAction(const ordered_json& action, std::string& error, const std::string& projectRoot) {
     auto& s = state(); const auto op = action.value("op", "");
-    if (op == "atlas-refresh") startRefresh(projectRoot);
+    if (op == "atlas-layout-state") {
+        // --edit-script only: deterministic presentation states, never start a writer.
+        if (busy()) { error = "atlas task is busy"; return true; }
+        if (!s.layoutTest) { s.openRequested = true; s.layoutSamples = ordered_json::array(); }
+        s.layoutTest = s.refreshing = s.notified = true; s.layoutRunning = action.value("running", true);
+        s.refreshProject = projectRoot; s.stage = action.value("stage", "扫描 Atlas");
+        s.done = action.value("done", 0); s.total = action.value("total", 0);
+        s.result = action.value("result", ordered_json::object()); s.error = s.result.value("error", std::string());
+    }
+    else if (op == "atlas-refresh") startRefresh(projectRoot);
     else if (op == "atlas-choice") s.choices.push_back(action.value("paths", std::vector<std::string>()));
     else if (op == "atlas-setup") {
         if (busy()) { error = "atlas task is busy"; return true; }
@@ -312,6 +398,7 @@ ordered_json testState() {
     return {{"busy", busy()}, {"open", s.open}, {"pack", s.request.pack}, {"starts", s.starts}, {"inputs", s.request.inputs},
         {"output", s.request.output}, {"name", s.name.data()}, {"recursive", s.request.recursive}, {"ktx", true},
         {"refreshing", s.refreshing}, {"project", s.refreshProject},
+        {"layoutSamples", s.layoutSamples},
         {"preview", s.preview}, {"inventory", s.inputFiles}, {"result", s.result}, {"stage", s.stage}, {"done", s.done}, {"total", s.total}};
 }
 }
