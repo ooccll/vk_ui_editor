@@ -2,6 +2,51 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## AI 编辑：会话、权限、技能与交互
+
+从项目根目录执行以下命令。GUI 回归使用默认 `gui_imgui/build/prefab_gui_imgui.exe`，也可通过 `--exe` 指定；需要更新 GUI 时先执行 `gui_imgui\build.cmd`。若运行中的工具锁住默认构建输出，先关闭该工具进程，再使用默认目录构建。
+
+```cmd
+if not exist tests\out mkdir tests\out
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/ai_editor_commands_test.cpp gui_imgui/editor_commands.cpp gui_imgui/ai_skills.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o tests/out/ai_editor_commands_test.exe
+tests\out\ai_editor_commands_test.exe
+zig c++ -std=c++17 -O0 -w -Igui_imgui tests/ai_skills_test.cpp gui_imgui/ai_skills.cpp -o tests/out/ai_skills_test.exe
+tests\out\ai_skills_test.exe
+zig c++ -std=c++17 -O0 -w -I. -Igui_imgui tests/ai_transport_test.cpp gui_imgui/ai_transport.cpp -luser32 -lshell32 -ladvapi32 -o tests/out/ai_transport_test.exe
+tests\out\ai_transport_test.exe
+zig c++ -std=c++17 -O0 -w -I. -Igui_imgui -Ithird_party/nlohmann tests/ai_session_test.cpp gui_imgui/ai_session.cpp gui_imgui/ai_transport.cpp -luser32 -lshell32 -ladvapi32 -o tests/out/ai_session_test.exe
+tests\out\ai_session_test.exe
+python tests/gui_ai_panel.py
+python tests/gui_ai_experience.py
+```
+
+编辑命令测试除原子修改、对象 token、版本检查、去重、撤销/重做之外，还覆盖讨论/计划/只读禁止修改、精确请求审批、过期审批和 turnId、追问参数、技能封口和下一轮撤权。链接 `editor_commands.cpp` 的测试需要同时链接 `ai_skills.cpp`。
+
+技能测试覆盖 SKILL.md 元信息扫描、选中指令加载、UTF-8 文本读取、脚本文本不执行、未选中技能、父级和绝对路径、Windows junction 越界、数据流、二进制和大小上限。只使用临时目录，不会扫描或执行用户技能。
+
+传输测试覆盖中文与特殊字符、流分包、stderr/输出上限、进程树回收、MCP、鉴权、人工等待、取消和断线。以下额外构建将普通请求超时缩短到 700 ms，让审批等待跨越三倍普通超时，验证人类等待不会误超时，普通无响应请求仍会及时失败；宏仅用于测试构建。
+
+```cmd
+zig c++ -std=c++17 -O0 -w -DPREFAB_AI_TEST_BRIDGE_TIMEOUT_MS=700 -I. -Igui_imgui tests/ai_transport_test.cpp gui_imgui/ai_transport.cpp -luser32 -lshell32 -ladvapi32 -o tests/out/ai_transport_wait_test.exe
+tests\out\ai_transport_wait_test.exe
+```
+
+会话测试默认使用当前测试 exe 充当三家 CLI 的协议夹具，无需登录或调用模型，检查模型列表、连续多轮复用进程、连接重建后 resume、设置切换、只读完整回复、追问回答、停止和错误处理。
+
+`gui_ai_panel.py` 验证左侧分页、文档锁、目标/选择冻结、共享与跨文档分页、资源、截图、停止、保存及执行结束立即解锁。`gui_ai_experience.py` 验证默认 Enter 发送/Shift+Enter 换行、失败保留草稿、IME 组字状态保护、正文选中复制与按钮复制、执行中输入草稿、下轮设置冻结、讨论/计划只读、审批允许与拒绝以及多档 DPI 的换行和自适应高度。两者模拟 CLI 轮次，修改只落在隔离内存文档，并核对保存前源文件不变；报告和截图分别位于 `tests/out/gui_ai_panel/`、`tests/out/gui_ai_experience/`。
+
+涉及系统剪贴板的 GUI 回归顺序执行。IME 测试注入的是窗口消息跟踪状态，不能替代真实中文输入法验收；人工检查组字、候选确认、取消输入及失焦后再发送。
+
+可选的真实模型验收会实际调用本机已登录 CLI，单独执行，不属于默认离线回归：
+
+```cmd
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui -Ithird_party/nlohmann tests/ai_editor_live_test.cpp gui_imgui/ai_session.cpp gui_imgui/ai_transport.cpp gui_imgui/editor_commands.cpp gui_imgui/ai_skills.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -ladvapi32 -o tests/out/ai_editor_live_test.exe
+tests\out\ai_editor_live_test.exe --provider kscc
+python tests/ai_codex_probe.py --boundaries
+```
+
+真实编辑验收可用 `--provider kscc|codex|grok`、`--model ID`、`--effort LEVEL`、`--exe PATH` 选择配置；使用 `tests/out/ai_editor_live/` 下的隔离 Prefab，验证两轮编辑、保存前文件不变和撤销/重做。功能与接口说明见 [AI_cli_editor.md](../doc/AI_cli_editor.md)。
+
 ## gui_active_visibility.py — 激活状态单向同步预览显隐
 
 `python tests/gui_active_visibility.py` 使用隔离预制和真实 ImGui 控件，验证激活变化覆盖手动显隐、
