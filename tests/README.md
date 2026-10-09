@@ -2,6 +2,15 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## gui_active_visibility.py — 激活状态单向同步预览显隐
+
+`python tests/gui_active_visibility.py` 使用隔离预制和真实 ImGui 控件，验证激活变化覆盖手动显隐、
+树上显隐不修改文档或历史、隐藏父节点保持隐藏、其他节点覆盖保留，以及撤销重做和共享分页同步。
+通过画布哈希及节点树状态共同检查结果；特效用例使用缺失客户端下的播放请求和附加标签，
+验证强制显示不能抵消取消激活，无需安装客户端 DLL。截图与报告位于 `tests/out/gui_active_visibility/`。
+测试报告 `nodeTree` / `node_tree` 新增 `previewVisible`（含父级影响）、`hiddenPreviewNodes`、
+`forcedVisiblePreviewNodes`，不改变产品保存格式。
+
 ## gui_nine_slice.py — 图片选择器九宫格交互回归
 
 `python tests/gui_nine_slice.py` 使用隔离图片、元数据和预制，通过真实 ImGui 输入验证四边拖动、

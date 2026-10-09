@@ -7539,6 +7539,17 @@ void drawUi(AppState& st, bool& wantQuit) {
 }
 
 ordered_json nodeTreeTestState(const AppState& st) {
+    ordered_json previewVisible = ordered_json::object();
+    std::function<void(const ordered_json&, bool)> visit = [&](const ordered_json& entry, bool parentVisible) {
+        if (!entry.is_object()) return;
+        const int id = pr::intOr(pr::member(entry, "itemIndex"), -1);
+        const bool visible = parentVisible && nodeVisibleWith(st.hiddenNodes, st.forcedVisibleNodes, id,
+            pr::truthy(pr::member(entry, "active")));
+        previewVisible[std::to_string(id)] = visible;
+        const auto& children = pr::member(entry, "children");
+        if (children.is_array()) for (const auto& child : children) visit(child, visible);
+    };
+    visit(st.skeleton, true);
     ordered_json open = ordered_json::object();
     if (st.treeStateDocument.lock() == st.editDocument) {
         for (int id = 0; id < int(st.editDocument->doc.arr.size()); ++id) {
@@ -7561,7 +7572,8 @@ ordered_json nodeTreeTestState(const AppState& st) {
         }
         if (entry && entry->is_object()) visibleNodes.push_back(entry->value("itemIndex", -1));
     }
-    return {{"query", st.nodeSearchBuf}, {"visibleNodes", visibleNodes}, {"open", open}, {"selected", st.selectedNodeId}, {"selectedNodes", selectedNodes}, {"anchor", st.selectionAnchor}, {"scroll", {st.treeScrollX, st.treeScrollY}},
+    return {{"previewVisible", previewVisible}, {"hiddenPreviewNodes", st.hiddenNodes}, {"forcedVisiblePreviewNodes", st.forcedVisibleNodes},
+        {"query", st.nodeSearchBuf}, {"visibleNodes", visibleNodes}, {"open", open}, {"selected", st.selectedNodeId}, {"selectedNodes", selectedNodes}, {"anchor", st.selectionAnchor}, {"scroll", {st.treeScrollX, st.treeScrollY}},
         {"focused", st.treeFocused}, {"ensureVisibleFrames", st.ensureTreeSelectionVisibleFrames}, {"dragActive", payload && payload->IsDataType(kNodeDragType)}};
 }
 

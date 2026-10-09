@@ -210,7 +210,14 @@ void broadcastDocumentChanges() {
         auto& document = *workspace->editDocument;
         if (document.activeChanges.empty() && document.removedObjects.empty()) continue;
         for (const auto& view : g_session->workspaces) if (view->editDocument == workspace->editDocument) {
-            for (int id : document.activeChanges) { view->hiddenNodes.erase(id); view->forcedVisibleNodes.erase(id); }
+            for (int id : document.activeChanges) {
+                if (!document.validObject(id) || !isNode(document.doc.arr[id])) continue;
+                // 激活属性单向覆盖本节点的预览显隐；隐藏优先于特效预览的强制显示。
+                view->forcedVisibleNodes.erase(id);
+                if (document.doc.arr[id].value("_active", true)) view->hiddenNodes.erase(id);
+                else view->hiddenNodes.insert(id);
+                view->previewInvalidated = true;
+            }
             view->inspectorUi.forgetRemovedObjects(document.removedObjects);
         }
         document.activeChanges.clear();

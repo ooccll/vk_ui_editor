@@ -138,7 +138,7 @@ def copy_text(frame, target):
         {"frame": frame + 7, "op": "key", "key": "ctrl", "down": False}]
 
 
-def run(exe, name, actions=(), inspect=1, scale=1, frames=24, source=None, data=None, open_prefab=True):
+def run(exe, name, actions=(), inspect=1, scale=1, frames=24, source=None, data=None, open_prefab=True, extra=()):
     source = source or PREFABS / "Working.prefab"
     source.write_text(json.dumps(fixture() if data is None else data, ensure_ascii=False, indent=2), encoding="utf-8")
     original = source.read_bytes()
@@ -152,6 +152,7 @@ def run(exe, name, actions=(), inspect=1, scale=1, frames=24, source=None, data=
         args += ["--open", str(source)]
     if inspect is not None:
         args += ["--inspect-node", str(inspect)]
+    args += list(extra)
     proc = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
     if proc.returncode or not report.exists():
         raise AssertionError(f"{name}: GUI failed {proc.returncode}: {proc.stdout.decode('utf-8', errors='replace')}")
