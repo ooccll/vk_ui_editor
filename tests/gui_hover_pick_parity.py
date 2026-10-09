@@ -27,7 +27,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-GUI = os.path.join(ROOT, "gui_imgui", "build", "prefab_gui_imgui.exe")
+GUI = os.path.join(ROOT, "gui_imgui", "build", "vk_ui_editor.exe")
 CLI = os.path.join(ROOT, "prefab_preview_c++.exe")
 PREFAB_ROOT = "G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab"
 

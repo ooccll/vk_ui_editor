@@ -54,7 +54,7 @@ def wait_for(find, process):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor.exe")
     exe = parser.parse_args().exe
     prefabs = OUT / "中文工程/assets/Prefab"
     prefabs.mkdir(parents=True, exist_ok=True)

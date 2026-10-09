@@ -71,7 +71,7 @@ def right_click(frame, target):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor.exe")
     args = parser.parse_args()
     exe = args.exe
     for scale in [1, 1.5, 2]:

@@ -232,15 +232,15 @@ prefab_preview_c++.exe render Bag/PanelBag.prefab --out tests/out/rN.png
 ```cmd
 :: 构建
 cmd //c build.cmd                       :: 内核
-cd gui_imgui && cmd //c build.cmd       :: ImGui 前端 → gui_imgui\build\prefab_gui_imgui.exe
+cd gui_imgui && cmd //c build.cmd       :: ImGui 前端 → gui_imgui\build\vk_ui_editor.exe
 
 :: 运行
-gui_imgui\build\prefab_gui_imgui.exe
-gui_imgui\build\prefab_gui_imgui.exe --open <某.prefab>
+gui_imgui\build\vk_ui_editor.exe
+gui_imgui\build\vk_ui_editor.exe --open <某.prefab>
 
 :: 自检 / 出图（无界面）
-gui_imgui\build\prefab_gui_imgui.exe --selftest <prefab> [--lua] [--search <q|@file>] [--dump-rgba f]
-gui_imgui\build\prefab_gui_imgui.exe --shot out.png --shot-frames 3 [--lua] [--open <prefab>]
+gui_imgui\build\vk_ui_editor.exe --selftest <prefab> [--lua] [--search <q|@file>] [--dump-rgba f]
+gui_imgui\build\vk_ui_editor.exe --shot out.png --shot-frames 3 [--lua] [--open <prefab>]
 
 :: 对拍
 python tests/gui_kwfilter_parity.py

@@ -4,7 +4,7 @@
 
 ## AI 编辑：会话、权限、技能与交互
 
-从项目根目录执行以下命令。GUI 回归使用默认 `gui_imgui/build/prefab_gui_imgui.exe`，也可通过 `--exe` 指定；需要更新 GUI 时先执行 `gui_imgui\build.cmd`。若运行中的工具锁住默认构建输出，先关闭该工具进程，再使用默认目录构建。
+从项目根目录执行以下命令。GUI 回归使用默认 `gui_imgui/build/vk_ui_editor.exe`，也可通过 `--exe` 指定；需要更新 GUI 时先执行 `gui_imgui\build.cmd`。若运行中的工具锁住默认构建输出，先关闭该工具进程，再使用默认目录构建。
 
 ```cmd
 if not exist tests\out mkdir tests\out
@@ -394,7 +394,7 @@ python tests/fontinfo_parity.py --exe prefab_preview_c++.exe ^
 python tests/gui_kwfilter_parity.py
 ```
 
-比较 **ImGui 前端**（`gui_imgui/build/prefab_gui_imgui.exe --selftest --search/--struct-kw/--func-kw`）
+比较 **ImGui 前端**（`gui_imgui/build/vk_ui_editor.exe --selftest --search/--struct-kw/--func-kw`）
 与 Python 侧独立复算的「应有结果」：口径取自 `gui.py` 的
 `STRUCTURE_FILTER_RULES` / `FUNCTION_FILTER_RULES` / `_item_matches_keyword_filters` /
 `_compose_search_query` / `_result_type_priority`，检索用 `search_index.search_prefabs`

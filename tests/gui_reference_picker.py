@@ -267,7 +267,7 @@ def source_sprite_map(exe):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
+    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor.exe")
     args = parser.parse_args()
     source, rotated_uuid, broken_uuid, nested_uuid = setup()
     open_picker = [{"frame": 2, "op": "scroll", "y": 9000}] + ui.click(4, "12:/_spriteFrame:choose")

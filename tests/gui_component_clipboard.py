@@ -46,7 +46,7 @@ def components(report, node):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
+    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor.exe")
     args = parser.parse_args()
     ui.OUT = ui.ROOT / "tests/out/gui_component_clipboard"
     ui.PROJECT = ui.OUT / "project"

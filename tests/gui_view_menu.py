@@ -65,7 +65,7 @@ def check_hidden_log(report):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor.exe")
     exe = parser.parse_args().exe
     PREFABS.mkdir(parents=True, exist_ok=True)
     for path in [SOURCE, OTHER]:

@@ -36,6 +36,6 @@ zig c++ -std=c++17 -O2 -w -ffp-contract=off \
     build/libfreetype.a \
     -L"$MINGWLIB" -ld3dcompiler -ld3d11 -ldxgi -ldwmapi -limm32 -lole32 -luser32 -lgdi32 -lshell32 -ladvapi32 \
     -Wl,--subsystem,windows \
-    -o "$OUT/prefab_gui_imgui.exe"
-ls -l "$OUT/prefab_gui_imgui.exe" | awk '{print "      exe=" $5}'
-echo "[OK] $OUT/prefab_gui_imgui.exe"
+    -o "$OUT/vk_ui_editor.exe"
+ls -l "$OUT/vk_ui_editor.exe" | awk '{print "      exe=" $5}'
+echo "[OK] $OUT/vk_ui_editor.exe"

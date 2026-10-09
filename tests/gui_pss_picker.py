@@ -34,7 +34,7 @@ def main():
         script = OUT / (name + "_script.json")
         script.write_text(json.dumps(actions, ensure_ascii=False), encoding="utf-8")
         report = OUT / (name + ".json")
-        cmd = [str(ROOT / "gui_imgui/build/prefab_gui_imgui.exe"), "--no-state", "--no-auto-index",
+        cmd = [str(ROOT / "gui_imgui/build/vk_ui_editor.exe"), "--no-state", "--no-auto-index",
                "--ui-scale", "1", "--prefab-root", str(OUT), "--open", str(source), "--inspect-node", "1",
                "--sfx-root", client, "--shot", str(OUT / (name + ".png")), "--shot-frames", str(frames),
                "--edit-script", str(script), "--edit-report", str(report)]

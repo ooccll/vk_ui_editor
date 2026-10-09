@@ -166,7 +166,7 @@ def run(exe, name, actions=(), inspect=1, scale=1, frames=24, source=None, data=
 def main():
     global OUT, PROJECT, PREFABS
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor.exe")
     parser.add_argument("--widget-only", action="store_true")
     parser.add_argument("--panel-only", action="store_true")
     parser.add_argument("--wheel-only", action="store_true")

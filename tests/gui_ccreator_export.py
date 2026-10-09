@@ -19,7 +19,7 @@ BASE = json.loads((PREFABS / '子目录/测试.prefab').read_text(encoding='utf-
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--exe', type=Path, default=ROOT / 'gui_imgui/build/prefab_gui_imgui.exe')
+    parser.add_argument('--exe', type=Path, default=ROOT / 'gui_imgui/build/vk_ui_editor.exe')
     exe = parser.parse_args().exe
     tabs.OUT.mkdir(parents=True, exist_ok=True)
     os.environ['PREFAB_PREVIEW_NODE_CLIPBOARD_FILE'] = str(tabs.OUT / 'clipboard.json')

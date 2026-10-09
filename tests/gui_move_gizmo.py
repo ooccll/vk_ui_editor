@@ -173,7 +173,7 @@ def widget_fixture(flags=9, percent=False, target=False, root=False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor.exe")
     exe = parser.parse_args().exe
     PREFABS.mkdir(parents=True, exist_ok=True)
     for scale in (1, 1.5, 2):

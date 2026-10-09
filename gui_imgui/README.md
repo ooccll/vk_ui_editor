@@ -26,7 +26,7 @@ cd gui_imgui
 build.cmd          :: 实际执行 tools\build_gui_imgui.sh
 ```
 
-产物 `gui_imgui/build/prefab_gui_imgui.exe`（实测约 4.8 MB，stripped；依赖仅系统 DLL：
+产物 `gui_imgui/build/vk_ui_editor.exe`（实测约 4.8 MB，stripped；依赖仅系统 DLL：
 `USER32/GDI32/SHELL32/d3d11/d3dcompiler_47/dwmapi` + 系统 UCRT）。
 
 ## 节点树多选与批量操作
@@ -191,9 +191,9 @@ PNG/plist/JSON/KTX、游戏索引、回滚、并发锁、取消、部分失败�
 ## 运行
 
 ```cmd
-gui_imgui\build\prefab_gui_imgui.exe
-gui_imgui\build\prefab_gui_imgui.exe --prefab-root <目录> --open <某.prefab>
-gui_imgui\build\prefab_gui_imgui.exe --no-auto-index
+gui_imgui\build\vk_ui_editor.exe
+gui_imgui\build\vk_ui_editor.exe --prefab-root <目录> --open <某.prefab>
+gui_imgui\build\vk_ui_editor.exe --no-auto-index
 ```
 
 - **浏览器式工作区分页**：菜单栏下的标签栏支持“＋”/`Ctrl+T` 新建同目录空白页、拖动排序、关闭按钮/中键/`Ctrl+W` 关闭，以及 `Ctrl+Tab`/`Ctrl+Shift+Tab` 切换。关闭最后一页会留下同目录空白页。
@@ -529,12 +529,12 @@ gui_imgui\build\prefab_gui_imgui.exe --no-auto-index
 
   ```
   :: 双击选词 + Ctrl+C（复制到的就是日志里的词；--shot-frames 8 让按键落在第二次点击那一帧）
-  gui_imgui\build\prefab_gui_imgui.exe --shot k.png --shot-frames 8 --ui-scale 1 ^
+  gui_imgui\build\vk_ui_editor.exe --shot k.png --shot-frames 8 --ui-scale 1 ^
       --click "400,1105;400,1105" --key ctrl+c --open <某.prefab>
   :: → clipboard=prefab … status=渲染 1600x900，125 ms，缺失精灵帧 0：G:/HD/…/PanelBag.prefab
 
   :: 右键「复制全部日志」（第 2 个点先只移动不点击：弹出菜单要一帧才量好尺寸）
-  gui_imgui\build\prefab_gui_imgui.exe --shot k.png --shot-frames 10 --ui-scale 1 ^
+  gui_imgui\build\vk_ui_editor.exe --shot k.png --shot-frames 10 --ui-scale 1 ^
       --rclick "400,1110;hover:470,1108;click:470,1108" --open <某.prefab>
   :: → 系统剪贴板 = 整个日志（含上面那行绝对路径）
   ```
@@ -757,45 +757,45 @@ node tools/generate_inspector_schema.js '<定制引擎目录>' '<Creator工程�
 自检示例：
 
 ```cmd
-build\prefab_gui_imgui.exe --selftest "G:/.../Bag/PanelBag.prefab"
+build\vk_ui_editor.exe --selftest "G:/.../Bag/PanelBag.prefab"
 :: → selftest ok=1 inproc=1 render=1600x900 children=1
 
 :: 进程内检索自检（与内核 CLI search 对拍）
-build\prefab_gui_imgui.exe --selftest "G:/.../Public/PanelLeftBag.prefab" --search bag
+build\vk_ui_editor.exe --selftest "G:/.../Public/PanelLeftBag.prefab" --search bag
 :: → search mode=sprite count=2
-build\prefab_gui_imgui.exe --selftest "G:/.../Public/PanelLeftBag.prefab" --find-similar
+build\vk_ui_editor.exe --selftest "G:/.../Public/PanelLeftBag.prefab" --find-similar
 :: → similar count=50 mode=similar
 
 :: 切图 / 节点导出 / 复制桥（与 CLI export / node-export / clipboard 对拍）
-build\prefab_gui_imgui.exe --selftest "G:/.../Bag/PanelBag.prefab" --export-slices
+build\vk_ui_editor.exe --selftest "G:/.../Bag/PanelBag.prefab" --export-slices
 :: → 切图完成: 唯一 24 / 复用 33
-build\prefab_gui_imgui.exe --selftest "G:/.../Bag/PanelBag.prefab" --export-node 1 --copy-node 1
+build\vk_ui_editor.exe --selftest "G:/.../Bag/PanelBag.prefab" --export-node 1 --copy-node 1
 :: → 节点 PNG 导出 ... （文件数 21，模式 raw）；已复制节点，可粘贴到UI编辑器和节点树 ...
 
 :: Lua 动态：动态控件数 + 渲染逐字节对拍（GUI 用 freetype，故 CLI 也指定同后端）
 ::   注意 GUI「显示背景图」默认已开，CLI 侧要对齐就加 --background；
 ::   该 prefab 有无背景图同图，所以这里加不加 --background 的 md5 是一样的
-build\prefab_gui_imgui.exe --selftest "G:/.../Achievement/PanelAchievementContent.prefab" --lua --dump-rgba gui.rgba
+build\vk_ui_editor.exe --selftest "G:/.../Achievement/PanelAchievementContent.prefab" --lua --dump-rgba gui.rgba
 :: → selftest ok=1 ... dynamic=13
 prefab_preview_c++.exe render "G:/.../Achievement/PanelAchievementContent.prefab" --lua --background --text-backend freetype --out cli.png --dump-rgba cli.rgba
 :: → 两个 .rgba 的 md5 相同（99c2d794…）
 
 :: 用探针验证「新开一个本工具实例打开动态控件」（子实例写文件后即退出）
-build\prefab_gui_imgui.exe --selftest "G:/.../Achievement/PanelAchievementContent.prefab" --lua --launch-dyn 0 --spawn-probe C:/tmp/child_probe.json
+build\vk_ui_editor.exe --selftest "G:/.../Achievement/PanelAchievementContent.prefab" --lua --launch-dyn 0 --spawn-probe C:/tmp/child_probe.json
 :: → launch-dyn ok name=WidgetTraceCellTitle target=G:\...\Public\TraceTip\WidgetTraceCellTitle.prefab
 ::   子实例写回的 auto_open / prefab_root / disable_state(true) / preview_state(继承 wireframe、names、lua)
 
 :: 快捷键（脚本化：注入按键后打印剪贴板内容）
-build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --focus 1 --key ctrl+c
+build\vk_ui_editor.exe --shot k.png --shot-frames 2 --search bag --focus 1 --key ctrl+c
 :: → shortcut key=ctrl+c focus=1 selResult=0 clipboard=PanelHalfBag
-build\prefab_gui_imgui.exe --shot k.png --shot-frames 2 --search bag --key down
+build\vk_ui_editor.exe --shot k.png --shot-frames 2 --search bag --key down
 :: → shortcut key=down focus=0 selResult=1
 
 :: 界面缩放快捷键（打印 uiScale / fontScaleMain / status；出图尺寸也随之变化）
-build\prefab_gui_imgui.exe --shot k.png --shot-frames 4 --ui-scale 1 --key ctrl+plus
+build\vk_ui_editor.exe --shot k.png --shot-frames 4 --ui-scale 1 --key ctrl+plus
 :: → shot wrote=1 1628x989 uiScale=1.10 ... shortcut ... uiScale=1.10 fontScaleMain=1.10
 ::    status=界面缩放 110%（基准 100% × 微调 1.10x）  字号 21px  Ctrl+0 复位
-build\prefab_gui_imgui.exe --shot k.png --shot-frames 10 --ui-scale 1 --key "ctrl+plus;ctrl+plus;ctrl+plus;ctrl+0"
+build\vk_ui_editor.exe --shot k.png --shot-frames 10 --ui-scale 1 --key "ctrl+plus;ctrl+plus;ctrl+plus;ctrl+0"
 :: → 三次放大到 uiScale=1.33，再 Ctrl+0 回到 1.00（出图尺寸也回到 2282x1123）
 
 > 注：出图尺寸就是**窗口客户区**尺寸——D3D11 后备缓冲启动时即按客户区创建（旧口径里「请求尺寸比内容区

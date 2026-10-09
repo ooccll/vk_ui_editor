@@ -66,7 +66,7 @@ def selected_pixels(name, report, control):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor.exe")
     args = parser.parse_args()
     for relative in (
         "AlphaOne.prefab", "AlphaTwo.prefab", "Beta.prefab", "ZetaOne.prefab",

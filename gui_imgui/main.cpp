@@ -3505,6 +3505,115 @@ std::wstring quoteWindowsArg(const std::wstring& arg) {
     return out;
 }
 
+// ---------------- 启动自更新 ----------------
+// 与 Python 版保持相同的交互语义：启动 GUI 时静默检查共享 exe，发现较新版本后
+// 先复制到临时目录，再由独立 PowerShell 进程等待当前进程退出、覆盖并重启。
+constexpr wchar_t kUpdateSourceExe[] =
+    LR"(\\10.11.8.239\剑网3ui共享库\共享软件\剑网三界面辅助工具\vk_ui_editor.exe)";
+
+std::wstring modulePathW() {
+    std::vector<wchar_t> buffer(32768);
+    for (;;) {
+        const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (length == 0) return {};
+        if (length < buffer.size() - 1) return std::wstring(buffer.data(), length);
+        if (buffer.size() >= 1u << 20) return {};
+        buffer.resize(buffer.size() * 2);
+    }
+}
+
+bool sameFilePath(const std::filesystem::path& left, const std::filesystem::path& right) {
+    std::error_code ec;
+    if (std::filesystem::equivalent(left, right, ec) && !ec) return true;
+    ec.clear();
+    const auto leftAbs = std::filesystem::absolute(left, ec).lexically_normal();
+    if (ec) return false;
+    ec.clear();
+    const auto rightAbs = std::filesystem::absolute(right, ec).lexically_normal();
+    if (ec) return false;
+    return _wcsicmp(leftAbs.c_str(), rightAbs.c_str()) == 0;
+}
+
+bool stageUpdateExe(const std::filesystem::path& source, std::filesystem::path& staged) {
+    wchar_t tempBuffer[MAX_PATH]{};
+    const DWORD length = GetTempPathW(_countof(tempBuffer), tempBuffer);
+    if (length == 0 || length >= _countof(tempBuffer)) return false;
+    const std::filesystem::path updateDir =
+        std::filesystem::path(tempBuffer) / L"vk_ui_editor_update";
+    std::error_code ec;
+    std::filesystem::create_directories(updateDir, ec);
+    if (ec) return false;
+    staged = updateDir / (L"vk_ui_editor-" + std::to_wstring(GetCurrentProcessId()) +
+                          L"-" + std::to_wstring(GetTickCount64()) + L".exe");
+    if (!CopyFileW(source.c_str(), staged.c_str(), FALSE)) {
+        staged.clear();
+        return false;
+    }
+    return true;
+}
+
+std::wstring powershellSingleQuote(const std::wstring& value) {
+    std::wstring quoted = L"'";
+    for (const wchar_t c : value) {
+        quoted.push_back(c);
+        if (c == L'\'') quoted.push_back(L'\'');
+    }
+    quoted.push_back(L'\'');
+    return quoted;
+}
+
+bool launchUpdateHelper(const std::filesystem::path& current, const std::filesystem::path& staged) {
+    const std::wstring script =
+        L"$ErrorActionPreference='SilentlyContinue'; "
+        L"$pidToWait=" + std::to_wstring(GetCurrentProcessId()) + L"; "
+        L"$target=" + powershellSingleQuote(current.wstring()) + L"; "
+        L"$source=" + powershellSingleQuote(staged.wstring()) + L"; "
+        L"$workdir=" + powershellSingleQuote(current.parent_path().wstring()) + L"; "
+        L"try { Wait-Process -Id $pidToWait -Timeout 30 -ErrorAction SilentlyContinue } catch {}; "
+        L"$copied=$false; "
+        L"for ($i=0; $i -lt 20; $i++) { "
+        L"try { Copy-Item -LiteralPath $source -Destination $target -Force -ErrorAction Stop; "
+        L"$copied=$true; break } catch { Start-Sleep -Milliseconds 500 } }; "
+        L"if ($copied) { try { Start-Process -FilePath $target -WorkingDirectory $workdir } catch {} }; "
+        L"try { Remove-Item -LiteralPath $source -Force } catch {}";
+    std::wstring command = quoteWindowsArg(L"powershell.exe") +
+        L" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command " +
+        quoteWindowsArg(script);
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION process{};
+    std::vector<wchar_t> mutableCommand(command.begin(), command.end());
+    mutableCommand.push_back(L'\0');
+    const BOOL created = CreateProcessW(nullptr, mutableCommand.data(), nullptr, nullptr, FALSE,
+                                        CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
+    if (!created) return false;
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return true;
+}
+
+bool restartForAvailableUpdate() {
+    const std::wstring currentText = modulePathW();
+    if (currentText.empty()) return false;
+    const std::filesystem::path current(currentText);
+    const std::filesystem::path source(kUpdateSourceExe);
+    if (sameFilePath(current, source)) return false;
+    std::error_code ec;
+    const auto sourceTime = std::filesystem::last_write_time(source, ec);
+    if (ec) return false;
+    ec.clear();
+    const auto currentTime = std::filesystem::last_write_time(current, ec);
+    if (ec || sourceTime <= currentTime) return false;
+    std::filesystem::path staged;
+    if (!stageUpdateExe(source, staged)) return false;
+    if (launchUpdateHelper(current, staged)) return true;
+    std::error_code removeEc;
+    std::filesystem::remove(staged, removeEc);
+    return false;
+}
+
 std::string exePathU8() {
     wchar_t buf[MAX_PATH];
     const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
@@ -8180,6 +8289,10 @@ int main(int argc, char** argv) {
     shotSearch = fromAtFile(shotSearch);
     devStructKw = fromAtFile(devStructKw);
     devFuncKw = fromAtFile(devFuncKw);
+
+    // 自更新只属于交互式 GUI 启动；协议、worker、selftest 和截图模式在前面直接返回，
+    // 这里再排除剩余的无界面测试入口，避免自动化运行被共享目录版本打断。
+    if (selftestPrefab.empty() && shotPath.empty() && restartForAvailableUpdate()) return 0;
 
     ImGui_ImplWin32_EnableDpiAwareness();
     WNDCLASSEXW wc{sizeof(wc)};

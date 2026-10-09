@@ -32,7 +32,7 @@ def main():
         script = OUT / (name + "_script.json")
         script.write_text(json.dumps(actions), encoding="utf-8")
         report = OUT / (name + ".json")
-        process = subprocess.run([str(ROOT / "gui_imgui/build/prefab_gui_imgui.exe"), "--no-state", "--no-auto-index",
+        process = subprocess.run([str(ROOT / "gui_imgui/build/vk_ui_editor.exe"), "--no-state", "--no-auto-index",
             "--prefab-root", str(OUT), "--open", str(source), "--inspect-node", "2", "--ui-scale", "1",
             "--sfx-root", str(CLIENT), "--shot", str(OUT / (name + ".png")), "--shot-frames", "30",
             "--edit-script", str(script), "--edit-report", str(report)], cwd=ROOT, capture_output=True, timeout=25)

@@ -25,7 +25,7 @@ sys.path.insert(0, PY_TOOL)
 import search_index  # noqa: E402
 
 INDEX = os.path.join(PY_TOOL, "prefab_search_index.json")
-GUI = os.path.join(ROOT, "gui_imgui", "build", "prefab_gui_imgui.exe")
+GUI = os.path.join(ROOT, "gui_imgui", "build", "vk_ui_editor.exe")
 PREFAB = "G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab/Bag/PanelBag.prefab"
 # 临时参数文件放 ASCII 路径：`@文件` 的路径本身也走 argv，若含中文同样会被 ANSI 代码页破坏
 TMP = "C:/tmp/prefab_gui_kwfilter"

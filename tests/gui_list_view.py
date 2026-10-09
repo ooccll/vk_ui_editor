@@ -475,7 +475,7 @@ def arrow_scroll_tests(exe):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor.exe")
     args = parser.parse_args()
     if OUT.exists():
         assert OUT.resolve().is_relative_to((ROOT / "tests/out").resolve())

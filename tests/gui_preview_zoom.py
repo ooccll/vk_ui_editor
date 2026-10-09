@@ -199,7 +199,7 @@ def main():
     parser.add_argument(
         "--exe",
         type=Path,
-        default=ROOT / "gui_imgui" / "build" / "prefab_gui_imgui.exe",
+        default=ROOT / "gui_imgui" / "build" / "vk_ui_editor.exe",
     )
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)

@@ -11,7 +11,7 @@ OUT = ROOT / "tests/out/gui_sfx_native"
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor.exe")
     parser.add_argument("--client", default="G:/HD/sword3-products/client")
     parser.add_argument("--pss", default="data/public/TagEditor/Default.pss")
     args = parser.parse_args()

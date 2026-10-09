@@ -18,7 +18,7 @@ def assert_order(report, object_id, keys):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--exe', type=Path, default=ROOT / 'gui_imgui/build/prefab_gui_imgui.exe')
+    parser.add_argument('--exe', type=Path, default=ROOT / 'gui_imgui/build/vk_ui_editor.exe')
     args = parser.parse_args()
     gui.OUT = ROOT / 'tests/out/inspector_order/gui'
     gui.PROJECT = gui.OUT / 'project'

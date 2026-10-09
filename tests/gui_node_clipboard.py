@@ -16,7 +16,7 @@ PREFABS = OUT / "工程/assets/Prefab"
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor.exe")
     args = parser.parse_args()
     PREFABS.mkdir(parents=True, exist_ok=True)
     source = PREFABS / "来源.prefab"
