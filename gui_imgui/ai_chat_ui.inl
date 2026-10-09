@@ -166,25 +166,51 @@ void aiDrawSkillMenu(AppState& st, AiConversation& conversation) {
     if (ImGui::MenuItem("复制整段对话", nullptr, false, !conversation.messages.empty())) ImGui::SetClipboardText(aiAllText(conversation).c_str());
     ImGui::EndPopup();
 }
-void aiDrawModelMenu(AppState& st) {
+void aiDrawModelMenu(AppState& st, const ImVec2* restorePosition) {
+    if (restorePosition) ImGui::SetNextWindowPos(*restorePosition);
     if (!ImGui::BeginPopup("ai-model-menu")) return;
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return;
+    }
+    // Model/effort discovery can grow an already open popup near the screen edge.
+    const auto* viewport = ImGui::GetWindowViewport();
+    const auto pos = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+    ImGui::SetWindowPos(ImVec2(
+        std::max(viewport->WorkPos.x, std::min(pos.x, viewport->WorkPos.x + viewport->WorkSize.x - size.x)),
+        std::max(viewport->WorkPos.y, std::min(pos.y, viewport->WorkPos.y + viewport->WorkSize.y - size.y))));
     const char* names[] = {"kscc", "Codex", "Grok"};
     for (int i = 0; i < 3; ++i) {
         if (i) ImGui::SameLine();
-        if (ImGui::RadioButton(names[i], g_ai.provider == i)) { g_ai.provider = i; saveGuiState(st); aiDiscover(st); }
+        if (ImGui::RadioButton(names[i], g_ai.provider == i) && g_ai.provider != i) {
+            g_ai.provider = i;
+            // The composer/popup ID belongs to the conversation. Transfer the
+            // open menu once to the new provider's conversation on the next frame.
+            auto& next = aiConversation(st);
+            next.reopenModelMenu = true;
+            next.modelMenuPosition = ImGui::GetWindowPos();
+            saveGuiState(st); aiDiscover(st);
+        }
+        recordUiControl(st, "ai-provider:" + std::to_string(i));
     }
     auto& pref = g_ai.preferences[g_ai.provider];
     ImGui::SeparatorText("模型");
     if (ImGui::Selectable("CLI 默认", pref.model.empty(), ImGuiSelectableFlags_DontClosePopups)) { pref.model.clear(); pref.effort.clear(); saveGuiState(st); }
+    recordUiControl(st, "ai-model-default");
     ImGui::BeginChild("model-list", ImVec2(300 * g_uiScale, 150 * g_uiScale));
-    for (const auto& model : pref.models) if (ImGui::Selectable((model.label + "##" + model.id).c_str(), model.id == pref.model, ImGuiSelectableFlags_DontClosePopups)) {
-        pref.model = model.id; pref.effort = model.defaultEffort; saveGuiState(st);
+    for (const auto& model : pref.models) {
+        if (ImGui::Selectable((model.label + "##" + model.id).c_str(), model.id == pref.model, ImGuiSelectableFlags_DontClosePopups)) {
+            pref.model = model.id; pref.effort = model.defaultEffort; saveGuiState(st);
+        }
+        recordUiControl(st, "ai-model-option:" + model.id);
     }
     ImGui::EndChild();
     for (const auto& model : pref.models) if (model.id == pref.model && !model.efforts.empty()) {
         ImGui::SeparatorText("推理档位");
         if (ImGui::Selectable("默认档位", pref.effort.empty(), ImGuiSelectableFlags_DontClosePopups)) { pref.effort.clear(); saveGuiState(st); }
-        for (const auto& effort : model.efforts) if (ImGui::Selectable(effort.c_str(), pref.effort == effort, ImGuiSelectableFlags_DontClosePopups)) { pref.effort = effort; saveGuiState(st); }
+        for (const auto& effort : model.efforts) {
+            if (ImGui::Selectable(effort.c_str(), pref.effort == effort, ImGuiSelectableFlags_DontClosePopups)) { pref.effort = effort; saveGuiState(st); }
+            recordUiControl(st, "ai-effort-option:" + effort);
+        }
         recordUiControl(st, "ai-effort"); break;
     }
     ImGui::BeginDisabled(pref.discovery && pref.discovery->busy());
@@ -281,6 +307,10 @@ void drawAiPanel(AppState& st) {
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10 * g_uiScale);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImColor(palette::kFieldBg).Value);
     ImGui::BeginChild("##ai-composer", ImVec2(0, composerH), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    // Honour an intervening Escape/outside click instead of reopening a closed menu.
+    const bool reopenModelMenu = conversation.reopenModelMenu && ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    conversation.reopenModelMenu = false;
+    if (reopenModelMenu) ImGui::OpenPopup("ai-model-menu");
     if (!conversation.skills.empty()) {
         ImGui::BeginChild("selected-skills", ImVec2(0, line), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
         for (size_t i = 0; i < conversation.skills.size(); ++i) {
@@ -290,7 +320,7 @@ void drawAiPanel(AppState& st) {
         }
         ImGui::EndChild();
     }
-    if (conversation.focusInput) { ImGui::SetKeyboardFocusHere(); conversation.focusInput = false; }
+    if (conversation.focusInput && !ImGui::IsPopupOpen("ai-model-menu")) { ImGui::SetKeyboardFocusHere(); conversation.focusInput = false; }
     const auto inputId = ImGui::GetID("##ai-input");
     conversation.inputId = inputId;
     const bool wasActive = ImGui::GetActiveID() == inputId;
@@ -349,7 +379,7 @@ void drawAiPanel(AppState& st) {
         if (ImGui::Button("↑##send", ImVec2(sendWidth, 0)) || sendKey) startAi(st, false);
         recordUiControl(st, "ai-send"); ImGui::EndDisabled();
     }
-    aiDrawSkillMenu(st, conversation); aiDrawModelMenu(st);
+    aiDrawSkillMenu(st, conversation); aiDrawModelMenu(st, reopenModelMenu ? &conversation.modelMenuPosition : nullptr);
     ImGui::EndChild(); ImGui::PopStyleColor(); ImGui::PopStyleVar();
     recordUiControl(st, "ai-composer");
     ImGui::PopID();

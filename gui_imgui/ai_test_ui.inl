@@ -71,6 +71,8 @@ bool aiTestAction(AppState& st, const ordered_json& action, ordered_json& detail
     details["selected"] = st.selectedNodeId; details["ai_busy"] = aiDocumentBusy(st);
     auto& conversation = aiConversation(st);
     details["currentConversation"] = conversation.key; details["draft"] = conversation.input; details["inputHeight"] = conversation.inputHeight;
+    details["modelMenuOpen"] = st.testControls.count("ai-model-default") != 0;
+    details["model"] = g_ai.preferences[g_ai.provider].model; details["effort"] = g_ai.preferences[g_ai.provider].effort;
     details["mode"] = int(g_ai.mode); details["permission"] = int(g_ai.permission); details["skills"] = conversation.skills; details["plan"] = conversation.plan;
     return true;
 }

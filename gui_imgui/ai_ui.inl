@@ -19,6 +19,8 @@ struct AiConversation {
     std::vector<std::string> skills;
     uint64_t nextMessage = 1;
     ImGuiID inputId = 0;
+    bool reopenModelMenu = false;
+    ImVec2 modelMenuPosition;
     int provider = 0;
     bool scroll = false, follow = true, unread = false, focusInput = false;
     float inputHeight = 0;

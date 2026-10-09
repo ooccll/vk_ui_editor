@@ -65,6 +65,51 @@ def keyboard_checks(run):
     assert any(message["role"] == "错误" for message in messages(recovered)), recovered["ai"]
 
 
+def model_menu_checks(run):
+    models = lambda provider: [{"id": f"test-{provider}", "label": f"Model {provider}",
+                                "efforts": ["low", "high"], "defaultEffort": "low"}]
+    # Other conversations are first created by actual radio-button clicks,
+    # including their autofocus request; model discovery is then simulated.
+    seed = [action(2, "ai-config", provider=0, models=models(0), model="", effort="")]
+    steps = seed + [action(4, "ai-prompt", text="kscc 草稿")] + hover_click(7, "ai-model")
+    steps += [action(10, "ai-test-state")]
+    for frame, provider in ((13, 1), (29, 2), (45, 0)):
+        steps += hover_click(frame, f"ai-provider:{provider}")
+        steps += [action(frame + 3, "ai-config", models=models(provider))]
+        steps += [action(frame + 4, "ai-test-state")]
+        steps += hover_click(frame + 6, f"ai-model-option:test-{provider}")
+        steps += hover_click(frame + 10, "ai-effort-option:high")
+        steps += [action(frame + 13, "ai-test-state")]
+    # Return to the existing Codex conversation and retain its independent settings.
+    steps += hover_click(61, "ai-provider:1") + [action(65, "ai-test-state")]
+    steps += [action(67, "ai-prompt", text="Codex 草稿")]
+    steps += hover_click(70, "ai-provider:0") + [action(74, "ai-test-state")]
+    steps += hover_click(77, "ai-provider:0") + [action(81, "ai-test-state")]
+    opened = run("model_menu_provider_switch_stays_open", steps, frames=86)
+    observed = states(opened)
+    assert all(item["modelMenuOpen"] for item in observed), observed
+    for index, provider in enumerate((1, 2, 0)):
+        switched, selected = observed[1 + index * 2:3 + index * 2]
+        assert switched["ai"]["provider"] == provider and switched["model"] == "", switched
+        assert selected["model"] == f"test-{provider}" and selected["effort"] == "high", selected
+    assert observed[7]["model"] == "test-1" and observed[7]["effort"] == "high"
+    assert observed[8]["currentConversation"] == observed[0]["currentConversation"]
+    assert observed[8]["draft"] == "kscc 草稿"
+    draft(opened, "Codex 草稿")
+    assert len(opened["ai"]["histories"]) == 3
+    assert "ai-provider:1" in opened["controls"]
+
+    for name, close in (("escape", tabs.key(84, "escape")),
+                        ("outside", hover_click(84, "ai-history"))):
+        closed = run("model_menu_close_" + name, steps + close + [
+            action(89, "ai-test-state"), action(94, "ai-test-state")], frames=98)
+        assert all(not item["modelMenuOpen"] for item in states(closed)[-2:])
+        assert "ai-provider:1" not in closed["controls"]
+    reopened = run("model_menu_can_open_again", steps + tabs.key(84, "escape") +
+                   hover_click(90, "ai-model") + [action(95, "ai-test-state")], frames=99)
+    assert states(reopened)[-1]["modelMenuOpen"]
+
+
 def copy_checks(run):
     text = "可以选择复制的中文回答\n第二行：字号 28，位置 (10, 20)。"
     seed = [action(2, "ai-config"), action(4, "ai-test-text", text=text)]
@@ -256,6 +301,7 @@ def main():
         return result
 
     keyboard_checks(run)
+    model_menu_checks(run)
     copy_checks(run)
     draft_and_mode_checks(run)
     asynchronous_failure_checks(run)
