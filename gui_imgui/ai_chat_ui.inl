@@ -48,18 +48,8 @@ float aiMessageHeight(const std::string& text, float width, const ImVec2& paddin
 }
 void aiSelectableMessage(AppState& st, AiMessage& message, AiConversation& conversation) {
     ImGui::PushID(int(message.id));
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(ImColor(message.role == "错误" ? IM_COL32(245, 120, 100, 255) : palette::kTextDim), "%s", message.role.c_str());
-    ImGui::SameLine();
-    const float iconSize = ImGui::GetFrameHeight();
-    if (ImGui::Button("##copy", ImVec2(iconSize, iconSize))) ImGui::SetClipboardText(message.text.c_str());
-    recordUiControl(st, "ai-copy:" + std::to_string(message.id));
-    const ImVec2 p = ImGui::GetItemRectMin();
-    auto* draw = ImGui::GetWindowDrawList();
-    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
-    draw->AddRect(ImVec2(p.x + iconSize * 0.26f, p.y + iconSize * 0.20f), ImVec2(p.x + iconSize * 0.68f, p.y + iconSize * 0.66f), color);
-    draw->AddRect(ImVec2(p.x + iconSize * 0.36f, p.y + iconSize * 0.34f), ImVec2(p.x + iconSize * 0.78f, p.y + iconSize * 0.80f), color);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("复制本条消息");
+    if (message.role != "操作")
+        ImGui::TextColored(ImColor(message.role == "错误" ? IM_COL32(245, 120, 100, 255) : palette::kTextDim), "%s", message.role.c_str());
     const auto id = ImGui::GetID("##message");
     const bool selecting = ImGui::GetActiveID() == id;
     // Freeze the displayed buffer while selecting. New deltas remain in text and

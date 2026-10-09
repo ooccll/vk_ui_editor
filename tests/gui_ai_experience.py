@@ -116,12 +116,10 @@ def copy_checks(run):
     probe = run("copy_controls", seed)
     bodies = sorted(key for key in probe["controls"] if key.startswith("ai-message:"))
     copies = sorted(key for key in probe["controls"] if key.startswith("ai-copy:"))
-    assert bodies and copies, probe["controls"]
+    assert bodies and not copies, probe["controls"]
     selected = run("body_selection_ctrl_c", seed + hover_click(8, bodies[-1]) +
                    tabs.key(12, "ctrl+a") + tabs.key(16, "ctrl+c"))
     assert selected["clipboard"] == text, selected["clipboard"]
-    copied = run("visible_message_copy", seed + hover_click(8, copies[-1]))
-    assert copied["clipboard"] == text, copied["clipboard"]
 
 
 def draft_and_mode_checks(run):
