@@ -1,0 +1,161 @@
+"""Atlas JSON publication and live resource invalidation in isolated Creator projects."""
+import argparse
+import copy
+import json
+from pathlib import Path
+import subprocess
+
+from PIL import Image
+from gui_atlas_tools import deny_replace, junction
+from gui_inspector_edit import node, ref
+from gui_workspace_tabs import click
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / 'tests/out/gui_atlas_refresh'
+SPRITE = '20000000-0000-4000-8000-000000000001'
+
+
+def write(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
+
+
+def fixture(name):
+    project = OUT / name / '中文项目'
+    prefabs = project / 'assets/Prefab'
+    # Use a junction, just like the installed project. Its target is still inside this fixture.
+    atlas = project / '游戏图集/子目录'
+    atlas.mkdir(parents=True, exist_ok=True)
+    prefabs.mkdir(parents=True, exist_ok=True)
+    junction(project / 'assets/UIAtlas2', atlas.parent)
+    png = atlas / '图集.PNG'
+    Image.new('RGBA', (64, 32), (220, 20, 40, 255)).save(png)
+    Image.new('RGBA', (64, 32), (20, 220, 40, 255)).save(project / '新版.png')
+    sub = {'uuid': SPRITE, 'trimX': 0, 'trimY': 0, 'width': 64, 'height': 32,
+           'offsetX': 0, 'offsetY': 0, 'rawWidth': 64, 'rawHeight': 32, 'rotated': False,
+           'borderLeft': 0, 'borderRight': 0, 'borderTop': 0, 'borderBottom': 0,
+           'texture_path': 'UIAtlas2\\子目录\\图集.png'}
+    # The renderer uses a lowercase .png sibling, as in actual Creator atlases.
+    png = png.with_suffix('.png')
+    meta = {'uuid': '10000000-0000-4000-8000-000000000001', 'subMetas': {'帧.png': sub}}
+    write(png.with_suffix('.plist.meta'), meta)
+    sprite = {'__type__': 'cc.Sprite', 'node': ref(1), '_enabled': True,
+              '_spriteFrame': {'__uuid__': SPRITE}, '_type': 0, '_sizeMode': 0, '_isTrimmedMode': True}
+    document = [{'__type__': 'cc.Prefab', 'data': ref(1)}, node('Root', components=(2,)), sprite]
+    for name in ['One', 'Two']:
+        write(prefabs / (name + '.prefab'), document)
+    return project, png, meta
+
+
+def run(exe, name, project, actions, frames=40, scale=1):
+    script, report = OUT / (name + '_script.json'), OUT / (name + '.json')
+    write(script, actions)
+    command = [str(exe), '--prefab-root', str(project / 'assets/Prefab'), '--no-auto-index', '--no-state',
+               '--open', str(project / 'assets/Prefab/One.prefab'), '--ui-scale', str(scale),
+               '--shot', str(OUT / (name + '.png')), '--shot-frames', str(frames),
+               '--edit-script', str(script), '--edit-report', str(report)]
+    result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    assert result.returncode == 0, (name, result.stdout.decode('utf-8', errors='replace'))
+    data = json.loads(report.read_text(encoding='utf-8'))
+    assert not [e for e in data['events'] if e['error']], (name, data['events'])
+    print('PASS', name, flush=True)
+    return data
+
+
+def checkpoints(data):
+    return [e for e in data['events'] if e['op'] == 'tree-checkpoint']
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--exe', type=Path, default=ROOT / 'gui_imgui/build/prefab_gui_imgui.exe')
+    exe = parser.parse_args().exe.resolve()
+    project, png, meta = fixture('发布')
+    legacy = project / 'assets/UIAtlas/旧图集.png'
+    legacy.parent.mkdir(exist_ok=True)
+    Image.new('RGBA', (64, 32)).save(legacy)
+    bordered = copy.deepcopy(meta)
+    bordered['subMetas']['帧.png'].update(borderRight=7, offsetX=-3, rotated=True)
+    write(legacy.with_suffix('.plist.meta'), bordered)
+    write(png.with_suffix('.json'), ['old'])
+    for kind in ['缺失', '损坏']:
+        bad = png.parent / (kind + '.png')
+        Image.new('RGBA', (1, 1)).save(bad)
+        write(bad.with_suffix('.json'), [kind])
+        if kind == '损坏':
+            bad.with_suffix('.plist.meta').write_text('{', encoding='utf-8')
+    untouched = {p: p.read_bytes() for p in [png, png.with_suffix('.plist.meta'), legacy.with_suffix('.plist.meta')]}
+    data = run(exe, 'menu_refresh', project, click(3, 'menu-atlas') + click(7, 'menu-atlas-refresh') +
+               [{'frame': 10, 'op': 'atlas-wait'}], frames=16)
+    assert data['atlas']['result']['completed'] == 2 and data['atlas']['result']['failed'] == 2
+    assert not data['atlas']['result']['ok']
+    for path, before in untouched.items():
+        assert path.read_bytes() == before
+    for kind in ['缺失', '损坏']:
+        assert json.loads((png.parent / (kind + '.json')).read_text(encoding='utf-8')) == [kind]
+    frame = json.loads(png.with_suffix('.json').read_text(encoding='utf-8'))[0]
+    assert frame == {'name': '帧.png', 'texturePath': 'UIAtlas2/子目录/图集.png',
+                     'rect': {'x': 0, 'y': 0, 'w': 64, 'h': 32}, 'offset': {'x': 0, 'y': 0},
+                     'rotated': False, 'originalSize': {'w': 64, 'h': 32}}
+    frame = json.loads(legacy.with_suffix('.json').read_text(encoding='utf-8'))[0]
+    assert frame['centerRect'] == {'x': 0, 'y': 0, 'w': 57, 'h': 32}
+    assert frame['rotated'] and frame['offset']['x'] == -3
+    write(png.with_suffix('.json'), ['locked'])
+    with deny_replace(png.with_suffix('.json')):
+        data = run(exe, 'locked_json', project, [{'frame': 2, 'op': 'atlas-refresh'}, {'frame': 4, 'op': 'atlas-wait'}])
+    assert data['atlas']['result']['failed'] == 3 and data['atlas']['result']['completed'] == 1
+    assert json.loads(png.with_suffix('.json').read_text(encoding='utf-8')) == ['locked']
+    assert not list(png.parent.glob('.prefab-atlas-*.tmp'))
+    data = run(exe, 'refresh_then_pack_dialog', project, [
+        {'frame': 2, 'op': 'atlas-refresh'}, {'frame': 3, 'op': 'atlas-wait'}] +
+        click(6, 'atlas-close') + click(10, 'menu-atlas') + click(14, 'menu-atlas-pack'), frames=20)
+    assert data['atlas']['open'] and not data['atlas']['refreshing'] and not data['atlas']['result']
+
+    for scale in [1, 1.5, 2]:
+        project, png, meta = fixture('预览' + str(scale))
+        actions = [{'frame': 2, 'op': 'tree-checkpoint'},
+                   {'frame': 3, 'op': 'new-tab', 'path': str(project / 'assets/Prefab/Two.prefab')},
+                   {'frame': 6, 'op': 'set', 'id': 1, 'path': '/_name', 'value': '未保存'},
+                   {'frame': 8, 'op': 'tree-checkpoint'},
+                   {'frame': 9, 'op': 'external-copy', 'source': str(project / '新版.png'), 'path': str(png)},
+                   {'frame': 10, 'op': 'tree-checkpoint'},
+                   {'frame': 11, 'op': 'atlas-refresh'}, {'frame': 11, 'op': 'atlas-refresh'},
+                   {'frame': 12, 'op': 'atlas-wait'}] + click(15, 'atlas-close') + [
+                   {'frame': 18, 'op': 'tree-checkpoint'}, {'frame': 19, 'op': 'activate-tab', 'tab': 1},
+                   {'frame': 22, 'op': 'tree-checkpoint'}, {'frame': 23, 'op': 'activate-tab', 'tab': 2}]
+        data = run(exe, 'live_preview_' + str(scale), project, actions, scale=scale)
+        old, dirty, stale, fresh, other = checkpoints(data)
+        assert old['imageHash'] == dirty['imageHash'] == stale['imageHash']
+        assert fresh['imageHash'] != old['imageHash'] and fresh['imageHash'] == other['imageHash']
+        assert dirty['document'] == fresh['document'] and fresh['dirty'] and data['canUndo']
+        assert data['atlas']['starts'] == 1 and data['atlas']['result']['ok']
+        assert json.loads((project / 'assets/Prefab/Two.prefab').read_text(encoding='utf-8'))[1]['_name'] == 'Root'
+
+    project, png, meta = fixture('元数据')
+    pixels = Image.new('RGBA', (64, 32), (220, 20, 40, 255))
+    pixels.paste((20, 220, 40, 255), (32, 0, 64, 32))
+    pixels.save(png)
+    meta['subMetas']['帧.png'].update(width=32, rawWidth=32)
+    write(png.with_suffix('.plist.meta'), meta)
+    changed = copy.deepcopy(meta)
+    changed['subMetas']['帧.png'].update(trimX=32)
+    data = run(exe, 'metadata_reload', project, [
+        {'frame': 2, 'op': 'tree-checkpoint'},
+        {'frame': 3, 'op': 'external-write', 'path': str(png.with_suffix('.plist.meta')), 'document': changed},
+        {'frame': 4, 'op': 'atlas-refresh'}, {'frame': 5, 'op': 'atlas-wait'},
+        {'frame': 8, 'op': 'tree-checkpoint'}])
+    assert checkpoints(data)[0]['imageHash'] != checkpoints(data)[1]['imageHash']
+    assert json.loads(png.with_suffix('.json').read_text(encoding='utf-8'))[0]['rect']['x'] == 32
+
+    project, _, _ = fixture('空目录')
+    # A separate empty project remains within the fixture; no deletion through junctions.
+    empty = project / '空工程'
+    write(empty / 'assets/Prefab/One.prefab', [{'__type__': 'cc.Prefab', 'data': ref(1)}, node('Root')])
+    data = run(exe, 'empty_refresh', empty, [{'frame': 2, 'op': 'atlas-refresh'}, {'frame': 3, 'op': 'atlas-wait'}])
+    assert data['atlas']['result']['ok'] and data['atlas']['result']['completed'] == 0
+    assert any('资源预览已请求更新' in line for page in data['workspaces'] for line in page['log'])
+    print('All Atlas refresh scenarios passed.', flush=True)
+
+
+if __name__ == '__main__':
+    main()

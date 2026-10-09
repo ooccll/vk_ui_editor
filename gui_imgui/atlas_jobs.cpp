@@ -472,6 +472,92 @@ ordered_json inventory(const Request& request) {
     try { Prepared p; p.entries = collect(request); return summary(p); }
     catch (const std::exception& e) { return {{"ok", false}, {"error", e.what()}}; }
 }
+ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>& cancel, Progress progress) {
+    ordered_json result{{"ok", false}, {"completed", 0}, {"failed", 0}, {"remaining", 0},
+        {"outputs", ordered_json::array()}, {"errors", ordered_json::array()}, {"project", projectRoot}};
+    try {
+        if (projectRoot.empty() || !fs::is_directory(u8path(projectRoot) / "assets"))
+            throw std::runtime_error("无法确定当前工作区的 Cocos 项目目录");
+        if (progress) progress("扫描 Atlas", 0, 0);
+        std::map<std::wstring, fs::path> textures;
+        for (const auto* directory : {"UIAtlas", "UIAtlas2"}) {
+            const auto root = u8path(projectRoot) / "assets" / directory;
+            if (!fs::exists(root)) continue;
+            // Creator projects commonly mount these directories using Windows junctions.
+            std::set<std::wstring> visited;
+            std::vector<fs::path> pending{root};
+            while (!pending.empty()) {
+                cancelled(cancel);
+                const auto current = pending.back(); pending.pop_back();
+                if (!visited.insert(key(current)).second) continue;
+                for (const auto& entry : fs::directory_iterator(current)) {
+                    cancelled(cancel);
+                    if (entry.is_directory()) pending.push_back(entry.path());
+                    else if (entry.is_regular_file()) {
+                        auto ext = entry.path().extension().wstring();
+                        if (!ext.empty()) CharLowerBuffW(ext.data(), DWORD(ext.size()));
+                        if (ext == L".png") textures.emplace(key(entry.path()), entry.path());
+                    }
+                }
+            }
+        }
+        const int total = int(textures.size()); result["remaining"] = total;
+        Temp temp;
+        int done = 0;
+        for (const auto& texture : textures) {
+            cancelled(cancel);
+            auto metaPath = texture.second; metaPath.replace_extension(".plist.meta");
+            auto output = texture.second; output.replace_extension(".json");
+            if (progress) progress("刷新：" + pathText(texture.second), done, total);
+            try {
+                Lock lock(output);
+                const auto meta = ordered_json::parse(read(metaPath));
+                const auto& subMetas = meta.at("subMetas");
+                if (!subMetas.is_object()) throw std::runtime_error("subMetas 必须是对象");
+                ordered_json frames = ordered_json::array();
+                for (auto it = subMetas.begin(); it != subMetas.end(); ++it) {
+                    cancelled(cancel);
+                    const auto& sub = it.value();
+                    auto number = [&](const char* name) -> ordered_json {
+                        const auto& value = sub.at(name);
+                        if (!value.is_number()) throw std::runtime_error(it.key() + " 的 " + name + " 必须是数值");
+                        return value;
+                    };
+                    ordered_json frame{{"name", it.key()}};
+                    if (sub.contains("texture_path")) {
+                        auto path = sub.at("texture_path").get<std::string>();
+                        std::replace(path.begin(), path.end(), '\\', '/'); frame["texturePath"] = path;
+                    }
+                    frame["rect"] = {{"x", number("trimX")}, {"y", number("trimY")}, {"w", number("width")}, {"h", number("height")}};
+                    frame["offset"] = {{"x", number("offsetX")}, {"y", number("offsetY")}};
+                    frame["rotated"] = sub.at("rotated").get<bool>();
+                    frame["originalSize"] = {{"w", number("rawWidth")}, {"h", number("rawHeight")}};
+                    const auto left = sub.value("borderLeft", 0.0), right = sub.value("borderRight", 0.0);
+                    const auto top = sub.value("borderTop", 0.0), bottom = sub.value("borderBottom", 0.0);
+                    if (left || right || top || bottom)
+                        frame["centerRect"] = {{"x", left}, {"y", top},
+                            {"w", number("width").get<double>() - left - right}, {"h", number("height").get<double>() - top - bottom}};
+                    frames.push_back(std::move(frame));
+                }
+                write(temp.path / "refresh.json", frames.dump(1, '\t') + "\n");
+                cancelled(cancel);
+                replace(temp.path / "refresh.json", output);
+                result["outputs"].push_back(pathText(output));
+                result["completed"] = result["completed"].get<int>() + 1;
+            } catch (const std::exception& e) {
+                cancelled(cancel);
+                result["failed"] = result["failed"].get<int>() + 1;
+                result["errors"].push_back(pathText(metaPath) + "：" + e.what());
+            }
+            result["remaining"] = total - ++done;
+        }
+        result["ok"] = result["failed"] == 0;
+        if (progress) progress(total ? "Atlas 刷新结束" : "未找到 Atlas，已请求刷新资源预览", done, total);
+    } catch (const std::exception& e) {
+        result["cancelled"] = cancel.load(); result["error"] = e.what();
+    }
+    return result;
+}
 ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progress progress) {
     ordered_json result{{"ok", false}, {"completed", 0}, {"failed", 0}, {"remaining", 0}, {"outputs", ordered_json::array()}, {"errors", ordered_json::array()}};
     try {

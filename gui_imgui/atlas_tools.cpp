@@ -14,7 +14,8 @@ namespace {
 struct State {
     Request request;
     bool open = false, openRequested = false, overwriteRequested = false;
-    bool notified = true;
+    bool notified = true, refreshing = false;
+    std::string refreshProject;
     std::string sourceDir, packDir, ktxDir, stage, error;
     std::array<char, 1024> name{};
     ordered_json preview, inputFiles, result, config;
@@ -78,8 +79,11 @@ void refresh() {
 }
 void open(bool pack) {
     auto& s = state();
+    if (busy() && s.refreshing) return;
     if (busy() && s.request.pack != pack) return;
     if (!busy()) {
+        if (s.refreshing) s.result = {};
+        s.refreshing = false;
         if (s.request.pack != pack) { s.request = Request{}; s.request.pack = pack; s.preview = {}; s.result = {}; }
         auto& savedDirectory = pack ? s.packDir : s.ktxDir;
         s.config = configuration(pack, savedDirectory);
@@ -103,6 +107,22 @@ void start(bool overwrite) {
         });
     });
 }
+void startRefresh(const std::string& projectRoot) {
+    auto& s = state();
+    // A completed task must notify the UI before another job can replace its result.
+    if (busy() || !s.notified) return;
+    s.refreshing = true; s.refreshProject = projectRoot;
+    s.openRequested = true; s.result = {}; s.error.clear(); s.notified = true;
+    s.cancel = std::make_shared<std::atomic<bool>>(false); const auto cancel = s.cancel;
+    { std::lock_guard<std::mutex> lock(s.mutex); s.stage = "扫描 Atlas"; s.done = s.total = 0; }
+    ++s.starts;
+    s.pending = std::async(std::launch::async, [projectRoot, cancel] {
+        return refreshAll(projectRoot, *cancel, [](const std::string& stage, int done, int total) {
+            auto& s = state(); std::lock_guard<std::mutex> lock(s.mutex);
+            s.stage = stage; s.done = done; s.total = total;
+        });
+    });
+}
 void add(const std::vector<std::string>& paths) {
     auto& s = state();
     for (const auto& path : paths) {
@@ -112,28 +132,35 @@ void add(const std::vector<std::string>& paths) {
     refresh();
 }
 }
-void menu(const Record& record) {
+void menu(const Record& record, const std::string& projectRoot) {
     auto& s = state(); const bool expanded = ImGui::BeginMenu("图集"); record("menu-atlas");
     if (expanded) {
-        if (ImGui::MenuItem("打包图集", nullptr, false, !busy() || s.request.pack)) open(true);
+        if (ImGui::MenuItem("刷新所有 Atlas", nullptr, false, !busy() && s.notified)) startRefresh(projectRoot);
+        record("menu-atlas-refresh");
+        if (ImGui::MenuItem("打包图集", nullptr, false, !busy() || (!s.refreshing && s.request.pack))) open(true);
         record("menu-atlas-pack");
-        if (ImGui::MenuItem("PNG转KTX", nullptr, false, !busy() || !s.request.pack)) open(false);
+        if (ImGui::MenuItem("PNG转KTX", nullptr, false, !busy() || (!s.refreshing && !s.request.pack))) open(false);
         record("menu-atlas-ktx"); ImGui::EndMenu();
     }
 }
-void draw(HWND owner, float scale, const Record& record, const Log& log, const std::function<void()>& save) {
+void draw(HWND owner, float scale, const Record& record, const Log& log, const std::function<void()>& save,
+          const std::function<void()>& resourcesChanged) {
     auto& s = state(); poll();
     if (!s.notified && s.result.is_object()) {
-        const auto title = s.request.pack ? "图集打包" : "KTX转换";
+        const auto title = s.refreshing ? "刷新所有 Atlas" : s.request.pack ? "图集打包" : "KTX转换";
+        if (s.refreshing) log("刷新项目：" + s.refreshProject);
         log(std::string(title) + (s.result.value("ok", false) ? "完成" : s.result.value("cancelled", false) ? "已取消" : "失败") +
             "：完成 " + std::to_string(s.result.value("completed", 0)) + "，失败 " + std::to_string(s.result.value("failed", 0)) + "，未处理 " + std::to_string(s.result.value("remaining", 0)));
         if (s.result.contains("error")) log(s.result["error"].get<std::string>());
         for (const auto& error : s.result.value("errors", ordered_json::array())) log(error.get<std::string>());
         for (const auto& path : s.result.value("outputs", ordered_json::array())) log("已保存：" + path.get<std::string>());
         if (s.result.contains("index")) log("已更新游戏索引：" + s.result["index"].get<std::string>());
+        if (s.refreshing || s.result.value("completed", 0) > 0) {
+            resourcesChanged(); log("资源预览已请求更新");
+        }
         s.notified = true;
     }
-    const char* title = s.request.pack ? "打包图集" : "PNG转KTX";
+    const char* title = s.refreshing ? "刷新所有 Atlas" : s.request.pack ? "打包图集" : "PNG转KTX";
     if (s.openRequested) { s.openRequested = false; s.open = true; ImGui::OpenPopup(title); }
     const auto* viewport = ImGui::GetMainViewport();
     const float width = std::min(720 * scale, viewport->WorkSize.x - 32 * scale);
@@ -143,6 +170,30 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     bool openValue = s.open;
     if (!ImGui::BeginPopupModal(title, busy() ? nullptr : &openValue, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) { s.open = false; return; }
     s.open = openValue; bool changed = false;
+    if (s.refreshing) {
+        ImGui::TextWrapped("项目：%s", s.refreshProject.c_str());
+        ImGui::TextWrapped("读取 UIAtlas、UIAtlas2 中现有的元数据，更新图集 JSON 和资源预览。图集重新打包后，请先确保 .plist.meta 已更新。");
+        std::string stage; int done, total;
+        { std::lock_guard<std::mutex> lock(s.mutex); stage = s.stage; done = s.done; total = s.total; }
+        ImGui::TextWrapped("%s", stage.c_str());
+        if (busy()) {
+            const auto label = std::to_string(done) + " / " + std::to_string(total);
+            ImGui::ProgressBar(total ? float(done) / total : 0, ImVec2(-1, 0), label.c_str()); record("atlas-progress");
+        } else if (s.result.is_object()) {
+            ImGui::Text("完成 %d，失败 %d，未处理 %d", s.result.value("completed", 0), s.result.value("failed", 0), s.result.value("remaining", 0));
+            if (s.result.value("cancelled", false)) ImGui::TextUnformatted("任务已取消");
+            if (!s.error.empty()) ImGui::TextWrapped("%s", s.error.c_str());
+            if (!s.result.value("errors", ordered_json::array()).empty()) {
+                ImGui::BeginChild("atlas-refresh-errors", ImVec2(0, std::min(180 * scale, viewport->WorkSize.y * 0.25f)), ImGuiChildFlags_Borders);
+                for (const auto& error : s.result["errors"]) ImGui::TextWrapped("%s", error.get<std::string>().c_str());
+                ImGui::EndChild();
+            }
+        }
+        if (ImGui::Button(busy() ? "取消任务" : "关闭")) {
+            if (busy()) s.cancel->store(true); else { s.open = false; ImGui::CloseCurrentPopup(); }
+        }
+        record("atlas-close"); ImGui::EndPopup(); return;
+    }
     ImGui::BeginDisabled(busy());
     if (ImGui::Button("添加PNG图片")) { auto paths = picker(owner, s.sourceDir, false); if (!paths.empty()) { add(paths); changed = true; } } record("atlas-add-files");
     ImGui::SameLine(); if (ImGui::Button("清空")) { s.request.inputs.clear(); refresh(); changed = true; } record("atlas-clear");
@@ -237,11 +288,13 @@ void loadPreferences(const ordered_json& data) {
     auto& s = state(); for (auto pair : {std::make_pair("source_directory", &s.sourceDir), std::make_pair("pack_directory", &s.packDir), std::make_pair("ktx_directory", &s.ktxDir)})
         if (data.contains(pair.first) && data[pair.first].is_string()) *pair.second = data[pair.first].get<std::string>();
 }
-bool testAction(const ordered_json& action, std::string& error) {
+bool testAction(const ordered_json& action, std::string& error, const std::string& projectRoot) {
     auto& s = state(); const auto op = action.value("op", "");
-    if (op == "atlas-choice") s.choices.push_back(action.value("paths", std::vector<std::string>()));
+    if (op == "atlas-refresh") startRefresh(projectRoot);
+    else if (op == "atlas-choice") s.choices.push_back(action.value("paths", std::vector<std::string>()));
     else if (op == "atlas-setup") {
         if (busy()) { error = "atlas task is busy"; return true; }
+        s.refreshing = false;
         s.request = {}; s.request.pack = action.value("pack", true); s.request.inputs = action.value("inputs", std::vector<std::string>());
         s.request.output = action.value("output", ""); s.request.recursive = action.value("recursive", false);
         std::snprintf(s.name.data(), s.name.size(), "%s", action.value("name", "").c_str());
@@ -258,6 +311,7 @@ ordered_json testState() {
     auto& s = state(); std::lock_guard<std::mutex> lock(s.mutex);
     return {{"busy", busy()}, {"open", s.open}, {"pack", s.request.pack}, {"starts", s.starts}, {"inputs", s.request.inputs},
         {"output", s.request.output}, {"name", s.name.data()}, {"recursive", s.request.recursive}, {"ktx", true},
+        {"refreshing", s.refreshing}, {"project", s.refreshProject},
         {"preview", s.preview}, {"inventory", s.inputFiles}, {"result", s.result}, {"stage", s.stage}, {"done", s.done}, {"total", s.total}};
 }
 }

@@ -606,6 +606,29 @@ struct SessionState {
 };
 SessionState* g_session = nullptr;
 
+std::string atlasProjectRoot(const AppState& st) {
+    auto context = documentContextPath(st);
+    if (context.empty()) context = (u8path(st.prefabRoot) / "__atlas_context.prefab").u8string();
+    return pr::detectProjectPaths(context).projectRoot;
+}
+
+void invalidateResourcePreviews(AppState& fallback, bool keepActivePicker = false) {
+    pr::AssetIndex::invalidateAll();
+    auto invalidate = [&](AppState& view) {
+        if (!keepActivePicker || &view != &fallback) view.inspectorUi.invalidateAssets();
+        view.visualProbeAtlas.reset();
+        view.visualProbeIndex.reset();
+        // External resource updates have no document dirty nodes. Discard the incremental
+        // baseline so unchanged geometry cannot leave pixels from the previous texture.
+        view.lastImage = pr::Image();
+        view.lastNodeRects.clear();
+        view.previewInvalidated = true;
+    };
+    if (g_session && !g_session->workspaces.empty()) {
+        for (auto& view : g_session->workspaces) invalidate(*view);
+    } else invalidate(fallback);
+}
+
 std::string normalizeSfxRoot(const std::string& root) {
     std::error_code ec;
     auto path = std::filesystem::weakly_canonical(u8path(root), ec);
@@ -1870,12 +1893,8 @@ void pollRebuild(AppState& st) {
             st.descByRel.clear();
             ensureIndex(st);
             applyIndexDescsToRows(st);      // 目录列表的描述列随之刷新（否则会一直空着）
-            // 检索索引被重写过，通常意味着资源也动过：作废进程内资源索引，让重新导出的
-            // 图集不必重启进程就能生效。这里**不**主动重渲染——renderPrefab 是同步的，
-            // 在帧内调用会让重界面卡 300~600ms；预览在下一次点选/切换显示开关时自然刷新。
-            pr::AssetIndex::invalidateAll();
-            st.inspectorUi.invalidateAssets();
-            logLine(st, msg + "；索引已重新加载，资源索引已刷新（下次渲染生效）");
+            invalidateResourcePreviews(st);
+            logLine(st, msg + "；索引已重新加载，资源预览已请求更新");
         } else {
             logLine(st, msg);               // 索引没变，不必重新加载
         }
@@ -4962,8 +4981,7 @@ void openDirPicked(AppState& st) {
     st.descByRelBuilt = false;
     st.descByRel.clear();
     refreshList(st);          // 扫描新目录 → 目录列表
-    pr::AssetIndex::invalidateAll();   // 新目录可能属于另一个工程，资源索引一并作废重扫
-    st.inspectorUi.invalidateAssets();
+    invalidateResourcePreviews(st);
     startRebuildIndex(st);    // 后台重建索引（完成后 pollRebuild 自动重载）
     saveGuiState(st);
 }
@@ -5556,19 +5574,7 @@ void drawInspectorContents(AppState& st) {
     }
     st.inspectorUi.setSfxState(sfxState);
     st.inspectorUi.assetApplied = [&st] {
-        pr::AssetIndex::invalidateAll();
-        if (g_session) {
-            for (auto& workspace : g_session->workspaces) {
-                workspace->previewInvalidated = true;
-                workspace->visualProbeIndex.reset();
-                workspace->visualProbeAtlas.reset();
-                if (workspace.get() != &st) workspace->inspectorUi.invalidateAssets();
-            }
-        } else {
-            st.previewInvalidated = true;
-            st.visualProbeIndex.reset();
-            st.visualProbeAtlas.reset();
-        }
+        invalidateResourcePreviews(st, true);
     };
     ImGui::BeginDisabled(bool(st.moveDrag) || aiDocumentBusy(st));
     st.inspectorUi.draw(*st.editDocument, st.selectedNodeId, documentContextPath(st), g_uiScale, g_session->componentClipboard);
@@ -6577,7 +6583,7 @@ void drawUi(AppState& st, bool& wantQuit) {
             recordUiControl(st, "menu-output-directory");
             ImGui::EndMenu();
         }
-        atlas::menu([&](const char* name) { recordUiControl(st, name); });
+        atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
         ImGui::EndMenuBar();
     }
     if (openDirectoryRequested) openDirPicked(st);
@@ -7526,7 +7532,8 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
     ImGui::PopID();
     atlas::draw(g_hwnd, g_uiScale, [&](const char* name) { recordUiControl(st, name); },
-        [&](const std::string& line) { logLine(st, line); }, [&] { saveGuiState(st); });
+        [&](const std::string& line) { logLine(st, line); }, [&] { saveGuiState(st); },
+        [&] { invalidateResourcePreviews(st); });
     ImGui::End();
     (void)wantQuit;
 }
@@ -7564,7 +7571,7 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
     std::string error;
     ordered_json details = ordered_json::object();
     if (aiTestAction(st, action, details, error)) {}
-    else if (atlas::testAction(action, error)) {}
+    else if (atlas::testAction(action, error, atlasProjectRoot(st))) {}
     else if (op == "save-dialog")
         g_testPrefabSaveChoices.push_back({action.value("path", ""), action.value("error", ""), action.value("overwrite", false)});
     else if (op == "new-prefab") requestWorkspace("new-prefab", st.workspaceId);
@@ -7584,6 +7591,12 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
     else if (op == "save-session") saveGuiState(st);
     else if (op == "external-write")
         writeFileBin(u8path(action.value("path", st.currentAbs)), action.at("document").dump(2), error);
+    else if (op == "external-copy") {
+        std::error_code ec;
+        fs::copy_file(u8path(action.at("source").get<std::string>()), u8path(action.at("path").get<std::string>()),
+                      fs::copy_options::overwrite_existing, ec);
+        if (ec) error = ec.message();
+    }
     else if (op == "directory") {
         st.prefabRoot = action.value("path", st.prefabRoot); ++st.directoryGeneration;
         if (!st.indexExplicit) st.indexPath.clear();
