@@ -227,10 +227,14 @@ void drawAiPanel(AppState& st) {
     const float desiredInputH = std::clamp(textH, ImGui::GetTextLineHeight() * 3, ImGui::GetTextLineHeight() * 10) + ImGui::GetStyle().FramePadding.y * 2;
     const bool narrow = available < 420 * g_uiScale;
     const float selectedHeight = conversation.skills.empty() ? 0 : line;
-    const float contextHeight = line;
-    const float fixedBottomH = (narrow ? line * 2 : line) + selectedHeight + contextHeight + line * 3 + 32 * g_uiScale;
+    const float panelBottom = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y;
+    const float composerChromeH = (narrow ? line * 2 : line) + selectedHeight + 18 * g_uiScale;
+    // Reserve only the composer, context and history-navigation rows. Anchor the
+    // composer to the content bottom instead of leaving a padded footer beneath it.
+    const float fixedBottomH = composerChromeH + 2 * ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
     const float inputH = std::min(desiredInputH, std::max(line, ImGui::GetContentRegionAvail().y - fixedBottomH - 40 * g_uiScale));
     conversation.inputHeight = inputH;
+    const float composerH = inputH + composerChromeH;
     const float bottomH = inputH + fixedBottomH;
     const float historyH = std::max(40 * g_uiScale, ImGui::GetContentRegionAvail().y - bottomH);
     ImGui::BeginChild("##ai-history", ImVec2(0, historyH));
@@ -273,9 +277,10 @@ void drawAiPanel(AppState& st) {
     std::string context = target + " · " + (st.selectedNodeId >= 0 ? "已选 " + std::to_string(std::max<size_t>(1, st.selectedNodes.size())) + " 个节点" : "整个预制");
     ImGui::TextUnformatted(context.c_str());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("目标：%s\n工作目录：%s", target.c_str(), st.prefabRoot.c_str());
+    ImGui::SetCursorPosY(panelBottom - composerH);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10 * g_uiScale);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImColor(palette::kFieldBg).Value);
-    ImGui::BeginChild("##ai-composer", ImVec2(0, inputH + (narrow ? 2 * line : line) + selectedHeight + 18 * g_uiScale), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::BeginChild("##ai-composer", ImVec2(0, composerH), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (!conversation.skills.empty()) {
         ImGui::BeginChild("selected-skills", ImVec2(0, line), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
         for (size_t i = 0; i < conversation.skills.size(); ++i) {
@@ -346,7 +351,6 @@ void drawAiPanel(AppState& st) {
     }
     aiDrawSkillMenu(st, conversation); aiDrawModelMenu(st);
     ImGui::EndChild(); ImGui::PopStyleColor(); ImGui::PopStyleVar();
-    ImGui::TextDisabled("%s", busy ? "可写下一条草稿 · 设置下轮生效" : g_ai.ctrlEnter ? "Ctrl+Enter 发送 · Enter 换行" : "Enter 发送 · Shift+Enter 换行");
-    recordUiControl(st, "ai-send-hint");
+    recordUiControl(st, "ai-composer");
     ImGui::PopID();
 }

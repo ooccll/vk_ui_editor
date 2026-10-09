@@ -137,6 +137,13 @@ def asynchronous_failure_checks(run):
 
 
 def layout_checks(run):
+    def docked(report, scale=1):
+        assert "ai-send-hint" not in report["controls"]
+        panel_rect = report["controls"]["list-panel"]
+        composer = report["controls"]["ai-composer"]
+        # Only the existing panel padding may remain below the composer.
+        assert 0 <= panel_rect[3] - composer[3] <= 12 * scale, (panel_rect, composer)
+
     long_text = "这是一段用来验证自动换行和输入框高度的长中文需求。" * 24
     for scale in (1, 1.5, 2):
         short = run("short_composer_" + str(scale), [action(2, "ai-config"),
@@ -144,10 +151,12 @@ def layout_checks(run):
         long = run("wrapped_composer_" + str(scale), [action(2, "ai-config"),
                    action(4, "ai-prompt", text=long_text), action(8, "ai-test-state")], scale=scale)
         draft(long, long_text)
+        docked(short, scale)
+        docked(long, scale)
         small = short["controls"]["ai-input"]
         large = long["controls"]["ai-input"]
         assert large[3] - large[1] > small[3] - small[1], (scale, small, large)
-        for name in ("ai-input", "ai-send", "ai-mode", "ai-permission", "ai-model", "ai-send-hint"):
+        for name in ("ai-input", "ai-send", "ai-mode", "ai-permission", "ai-model", "ai-composer"):
             rect = long["controls"][name]
             panel_rect = long["controls"]["list-panel"]
             assert panel_rect[0] <= rect[0] < rect[2] <= panel_rect[2] + 1, (scale, name, rect)
@@ -157,8 +166,9 @@ def layout_checks(run):
     for width in (160, 240, 560):
         sized = run("composer_width_" + str(width), [action(2, "ai-config"),
                     action(3, "list-panel", width=width), action(5, "ai-prompt", text=long_text)])
+        docked(sized)
         panel_rect = sized["controls"]["list-panel"]
-        for name in ("ai-input", "ai-send", "ai-mode", "ai-permission", "ai-model", "ai-plus", "ai-send-hint"):
+        for name in ("ai-input", "ai-send", "ai-mode", "ai-permission", "ai-model", "ai-plus", "ai-composer"):
             rect = sized["controls"][name]
             assert panel_rect[0] <= rect[0] < rect[2] <= panel_rect[2] + 1, (width, name, rect)
             assert panel_rect[1] <= rect[1] < rect[3] <= panel_rect[3] + 1, (width, name, rect)
