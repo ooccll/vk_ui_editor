@@ -182,6 +182,7 @@ def main():
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/prefab_gui_imgui.exe")
     parser.add_argument("--lifecycle-only", action="store_true", help="Run only cancellation, draft and structural identity cases")
     args = parser.parse_args()
+    os.environ["PREFAB_AI_DISABLE_DISCOVERY"] = "1"
     tabs.OUT = OUT
     tabs.reset_files = reset_files
     OUT.mkdir(parents=True, exist_ok=True)
@@ -290,7 +291,7 @@ def main():
 
     # Type into the real multiline widget. Plain Enter inserts a newline; Ctrl+Enter
     # submits that exact multiline text even when ImGui deactivates the input item.
-    keyboard_input = [action(3, "ai-config", provider=0, exe=str(OUT / "does-not-exist.exe"), model="fixture")] + \
+    keyboard_input = [action(3, "ai-config", provider=0, exe=str(OUT / "does-not-exist.exe"), model="fixture", ctrlEnter=True)] + \
         hover_click(7, "ai-input") + [action(10, "text", value="第一行修改标题")] + tabs.key(13, "enter") + \
         [action(17, "text", value="第二行调整字号")]
     newline = run("ai_enter_inserts_newline_without_sending", keyboard_input, frames=25)
@@ -300,7 +301,8 @@ def main():
         action(22, "key", key="ctrl", down=True)] + tabs.key(24, "enter") + [
         action(27, "key", key="ctrl", down=False)], frames=42)
     keyboard_messages = [message for history in keyboard_sent["ai"]["histories"].values() for message in history]
-    assert [message["text"] for message in keyboard_messages if message["role"] == "你"] == ["第一行修改标题\n第二行调整字号"], keyboard_messages
+    assert not any(message["role"] == "你" for message in keyboard_messages), keyboard_messages
+    assert "第一行修改标题\n第二行调整字号" in keyboard_sent["ai"]["drafts"].values(), keyboard_sent["ai"]
     assert any(message["role"] == "错误" and "找不到 CLI" in message["text"] for message in keyboard_messages), keyboard_messages
     assert not keyboard_sent["ai"]["busy"] and not keyboard_sent["dirty"]
 
