@@ -133,7 +133,9 @@ def layout_checks(run):
             panel_rect = long["controls"]["list-panel"]
             assert panel_rect[0] <= rect[0] < rect[2] <= panel_rect[2] + 1, (scale, name, rect)
             assert panel_rect[1] <= rect[1] < rect[3] <= panel_rect[3] + 1, (scale, name, rect)
-    for width in (240, 560):
+    # Requests below the shared list panel minimum are clamped by the production
+    # layout; check the resulting visible panel rather than assuming the width.
+    for width in (160, 240, 560):
         sized = run("composer_width_" + str(width), [action(2, "ai-config"),
                     action(3, "list-panel", width=width), action(5, "ai-prompt", text=long_text)])
         panel_rect = sized["controls"]["list-panel"]
