@@ -121,6 +121,14 @@ def copy_checks(run):
                    tabs.key(12, "ctrl+a") + tabs.key(16, "ctrl+c"))
     assert selected["clipboard"] == text, selected["clipboard"]
 
+    empty_seed = [action(2, "ai-config"), action(4, "ai-test-text", text="\n\n")]
+    empty = run("whitespace_chunk_has_no_empty_message", empty_seed)
+    assert not any(key.startswith("ai-message:") for key in empty["controls"])
+    continued = run("whitespace_chunk_then_answer", empty_seed + [
+        action(8, "ai-test-text", text=text, delta=True)] + hover_click(12, "ai-message:1") +
+        tabs.key(16, "ctrl+a") + tabs.key(20, "ctrl+c"))
+    assert continued["clipboard"] == "\n\n" + text
+
 
 def draft_and_mode_checks(run):
     seed = [action(2, "ai-config", mode=2, permission=2),

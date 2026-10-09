@@ -128,7 +128,7 @@ ordered_json editorToolSchemas() {
         objectSchema({{"documentId", text}, {"expectedRevision", integer}, {"requestId", text}, {"finishEditing", {{"type", "boolean"}, {"default", false}}},
             {"operations", {{"type", "array"}, {"minItems", 1}, {"maxItems", 256}, {"items", {{"oneOf", alternatives}}}}}},
             {"documentId", "expectedRevision", "requestId", "operations"}));
-    add("prefab_finish_editing", "Finish this editing turn after all edits and checks (also valid with no changes). Releases the editor and stops further AI generation. No further document operations are allowed. Do not generate a completion report; the editor displays its own summary.",
+    add("prefab_finish_editing", "Finish an editing task after all edits and checks (also valid when the requested edit needs no changes). Releases the editor; no further document operations are allowed. If this turn made edits, the host stops generation and displays its local summary; do not generate a completion report. If no edits were made, complete your answer normally after this call. For questions or explanations, read the context and answer fully without calling this tool.",
         objectSchema({{"documentId", text}, {"expectedRevision", integer}}, {"documentId", "expectedRevision"}));
     return tools;
 }
@@ -164,6 +164,11 @@ void EditorCommands::clear() {
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json(); counts_.clear(); propertyTargets_.clear();
     document_.reset(); selectedNodes_.clear(); selectedTokens_.clear(); receipts_.clear(); cwd_.clear(); boundDocumentId_.clear();
 }
+bool EditorCommands::hasEdits() const {
+    if (!propertyTargets_.empty()) return true;
+    for (const auto& count : counts_) if (count.second != 0) return true;
+    return false;
+}
 ordered_json EditorCommands::summary() const {
     ordered_json result = ordered_json::object();
     for (const char* key : {"nodesAdded", "nodesRemoved", "nodesMoved", "componentsAdded", "componentsRemoved", "arrayEdits"}) {
@@ -175,6 +180,7 @@ ordered_json EditorCommands::summary() const {
 void EditorCommands::seal() {
     completion_ = {{"ok", true}, {"documentId", boundDocumentId_}, {"revision", document_->revision},
         {"editingFinished", true}, {"summary", summary()}};
+    if (!hasEdits()) completion_["message"] = "No edits were made this turn. The editor is unlocked, but your response is not finished. Answer the user's question fully using the context already obtained, or explain why no changes were needed. Do not call more document tools.";
     finishArguments_ = {{"documentId", boundDocumentId_}, {"expectedRevision", document_->revision}};
     if (!turnId_.empty()) { completion_["turnId"] = turnId_; finishArguments_["turnId"] = turnId_; }
     pendingApproval_ = ordered_json(); selectedSkills_.clear();

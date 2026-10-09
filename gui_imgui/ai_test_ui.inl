@@ -65,7 +65,7 @@ bool aiTestAction(AppState& st, const ordered_json& action, ordered_json& detail
             announceAiCompletion();
         }
     } else if (op == "ai-test-text") {
-        if (!g_ai.active || aiReadOnlyTurn() || !g_ai.commands.editingFinished()) aiMessage(g_ai.active ? *g_ai.active : aiConversation(st), action.value("role", "AI"), action.value("text", ""), action.value("delta", false));
+        if (!g_ai.active || !aiStopAfterEditing()) aiMessage(g_ai.active ? *g_ai.active : aiConversation(st), action.value("role", "AI"), action.value("text", ""), action.value("delta", false));
     } else if (op != "ai-test-state") error = "unknown AI test action";
     details["ai"] = aiTestReport(); details["document"] = st.editDocument->doc.arr; details["dirty"] = st.editDocument->dirty();
     details["selected"] = st.selectedNodeId; details["ai_busy"] = aiDocumentBusy(st);

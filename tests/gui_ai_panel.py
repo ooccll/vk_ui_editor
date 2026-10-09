@@ -114,6 +114,24 @@ def completion_checks(run):
     no_change = run("finish_without_changes", [action(3, "ai-test-begin"), call(5, "finish_editing")])
     assert no_change["ai"]["editingFinished"] and not no_change["dirty"] and not no_change["canUndo"]
 
+    # A question sent in Execute mode must still receive its answer if the model
+    # mistakenly finishes a no-edit turn before writing the explanation.
+    answer = "这是一个全屏预制，包含左侧导航和右侧内容区域。"
+    explained = run("no_edit_finish_keeps_answer", [action(1, "ai-config"), action(2, "ai-prompt", text="这是什么"),
+        action(3, "ai-test-begin"), action(4, "ai-test-text", text="\n\n"),
+        call(5, "finish_editing"), action(7, "ai-test-state"),
+        action(9, "ai-test-text", text=answer, delta=True), action(11, "ai-test-state"),
+        action(13, "ai-test-complete")])
+    pending = [e for e in explained["events"] if e["op"] == "ai-test-state"]
+    assert all(e["ai"]["busy"] and not e["ai_busy"] for e in pending)
+    history = [m for items in explained["ai"]["histories"].values() for m in items]
+    assert any(m["role"] == "AI" and answer in m["text"] for m in history)
+    assert all("ai-message:" + str(m["id"]) in explained["controls"]
+               for m in history if m["role"] == "AI" and answer in m["text"])
+    assert sum(m["role"] == "完成" for m in history) == 1
+    assert not explained["ai"]["busy"] and not explained["dirty"]
+    assert responses(explained)[0]["message"]
+
     failed = edit(5, 999, node=1, path="/_opacity")
     failed["args"]["finishEditing"] = True
     rejected = run("failed_last_batch_keeps_lock", [action(3, "ai-test-begin"), failed, action(8, "ai-test-state")])

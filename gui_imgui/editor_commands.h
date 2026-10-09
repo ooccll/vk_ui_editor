@@ -25,6 +25,7 @@ public:
     ordered_json approve(const ordered_json& exactArguments);
     void clear();
     bool editingFinished() const { return finished_; }
+    bool hasEdits() const;
     ordered_json summary() const;
     const ordered_json& completion() const { return completion_; }
     ordered_json call(const std::string& tool, const ordered_json& args);

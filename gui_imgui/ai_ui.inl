@@ -58,6 +58,9 @@ struct AiUiState {
 bool aiReadOnlyTurn() {
     return g_ai.activeMode != prefab_ai::WorkMode::Execute || g_ai.activePermission == prefab_ai::Permission::ReadOnly;
 }
+bool aiStopAfterEditing() {
+    return !aiReadOnlyTurn() && g_ai.commands.editingFinished() && g_ai.commands.hasEdits();
+}
 bool aiDocumentBusy(const AppState& st) {
     return g_ai.active && !aiReadOnlyTurn() && !g_ai.commands.editingFinished() && g_ai.target == st.editDocument;
 }
@@ -150,7 +153,7 @@ void cancelAiTask() {
     g_ai.status = "正在停止；已完成的修改保留，可撤销。";
 }
 void announceAiCompletion() {
-    if (!g_ai.active || aiReadOnlyTurn() || !g_ai.commands.editingFinished() || g_ai.completionAnnounced) return;
+    if (!g_ai.active || !aiStopAfterEditing() || g_ai.completionAnnounced) return;
     g_ai.completionAnnounced = true; g_ai.finishAt = GetTickCount64();
     aiMessage(*g_ai.active, "完成", "编辑已完成：" + aiLocalSummary() + "。" + (g_ai.target && g_ai.target->dirty() ? "当前有未保存修改，可保存或撤销。" : "当前无未保存修改。"));
 }
@@ -164,7 +167,7 @@ void aiRecordTool(const std::string& name, const ordered_json& arguments, const 
 void aiAfterTool(const std::string& name, const ordered_json& args, ordered_json result, const std::shared_ptr<prefab_ai::BridgeRequest>& request = nullptr) {
     if (name == "prefab_apply_operations" && result.value("ok", false)) aiRepairViews();
     aiRecordTool(name, args, result); aiReply(request, aiToolResponse(std::move(result)));
-    if (!aiReadOnlyTurn() && g_ai.commands.editingFinished() && !g_ai.completionAnnounced) { announceAiCompletion(); g_ai.finishingReply = request; }
+    if (aiStopAfterEditing() && !g_ai.completionAnnounced) { announceAiCompletion(); g_ai.finishingReply = request; }
 }
 ordered_json aiApprove(bool allow) {
     if (g_ai.approval.empty()) return {{"ok", false}, {"error", {{"code", "no_approval"}, {"message", "没有待确认修改"}}}};
@@ -243,7 +246,7 @@ void pollAiTasks() {
     }
     if (!g_ai.active) return;
     g_ai.active->session.setWaitingForUser(!g_ai.approval.empty() || !g_ai.question.empty());
-    if (!aiReadOnlyTurn() && g_ai.commands.editingFinished()) {
+    if (aiStopAfterEditing()) {
         announceAiCompletion();
         if (!g_ai.finishStopSent && g_ai.finishingReply && (g_ai.finishingReply->responseDelivered || g_ai.finishingReply->cancelled || GetTickCount64() - g_ai.finishAt >= 3000)) {
             g_ai.active->session.finishEditing(); g_ai.finishStopSent = true; g_ai.finishingReply.reset();
@@ -276,7 +279,7 @@ void pollAiTasks() {
     for (const auto& event : g_ai.active->session.drainEvents()) {
         if (!event.turnId.empty() && event.turnId != g_ai.turnId) continue;
         switch (event.kind) {
-        case prefab_ai::EventKind::Text: if (aiReadOnlyTurn() || !g_ai.commands.editingFinished()) aiMessage(*g_ai.active, "AI", event.text, true); break;
+        case prefab_ai::EventKind::Text: if (!aiStopAfterEditing()) aiMessage(*g_ai.active, "AI", event.text, true); break;
         case prefab_ai::EventKind::Error: aiMessage(*g_ai.active, "错误", event.text); break;
         case prefab_ai::EventKind::Status: g_ai.status = event.payload.is_object() && event.payload.contains("tool") ? aiToolLabel(event.payload.value("tool", event.text)) + "…" : event.text; break;
         case prefab_ai::EventKind::Connection: g_ai.active->connection = event.text; g_ai.status = event.text; break;
@@ -297,7 +300,7 @@ void pollAiTasks() {
             std::string plan; for (const auto& message : g_ai.active->messages) if (message.turnId == g_ai.turnId && message.role == "AI") { if (!plan.empty()) plan += "\n"; plan += message.text; }
             if (!plan.empty()) { g_ai.active->plan = plan; g_ai.active->planDocument = g_ai.target->identity(); }
         }
-        if (!g_ai.commands.editingFinished() && !aiReadOnlyTurn()) aiMessage(*g_ai.active, "完成", std::string(success ? "本轮已结束：" : "本轮已停止：") + aiLocalSummary() + "。");
+        if (!g_ai.completionAnnounced && !aiReadOnlyTurn()) aiMessage(*g_ai.active, "完成", std::string(success ? "本轮已结束：" : "本轮已停止：") + aiLocalSummary() + "。");
         aiReply(g_ai.waiting, aiFailure("任务已结束")); aiReply(g_ai.approvalRequest, aiFailure("任务已结束")); aiReply(g_ai.questionRequest, aiFailure("任务已结束"));
         g_ai.waiting.reset(); g_ai.approvalRequest.reset(); g_ai.questionRequest.reset(); g_ai.finishingReply.reset();
         g_ai.approval = {}; g_ai.question = {}; g_ai.answers.clear(); g_ai.nativeQuestionId.clear();
@@ -357,7 +360,7 @@ bool startAi(AppState& st, bool discover, bool simulate = false) {
     wchar_t module[32768]{}; const auto length = GetModuleFileNameW(nullptr, module, 32768); config.bridgeExe = fs::path(std::wstring(module, length)).u8string();
     config.pipeName = conversation.bridge->pipeName(); config.token = conversation.bridge->token();
     config.instructions = "本轮 turnId=" + g_ai.turnId + "。每次工具请求携带该 turnId，不能沿用旧轮次。模式=" + std::string(prefab_ai::workModeName(g_ai.activeMode)) + "，权限=" + std::string(prefab_ai::permissionName(g_ai.activePermission)) + "。每次修改读取最新 revision 和对象 token；用唯一 requestId。";
-    config.instructions += config.readOnlyTurn ? "本轮只读，请完整回答或输出计划，不要调用写入工具或 finish_editing；正常结束回复。" : "用编辑器工具修改当前内存预制，不要直接写文件或运行命令。最后一批设置 finishEditing=true，或检查完成后调用 prefab_finish_editing。之后不生成报告，编辑器显示本地摘要。";
+    config.instructions += config.readOnlyTurn ? "本轮只读，请完整回答或输出计划，不要调用写入工具或 finish_editing；正常结束回复。" : "执行模式允许编辑，但先按用户意图处理：提问、解释或查看信息时，读取上下文后完整回答，不要调用 finish_editing。只有用户要求修改时才用编辑器工具修改当前内存预制，不要直接写文件或运行命令。实际修改后的最后一批设置 finishEditing=true，或检查完成后调用 prefab_finish_editing；已有修改时不再生成完成报告，由编辑器显示本地摘要。如果本轮没有修改，则仍需完整回答问题或解释无需修改的原因，正常结束回复。";
     config.instructions += "需要用户补充时调用 prefab_ask_user。当前技能仅可使用预制工具和技能文本读取，不提供脚本、外部服务或插件执行能力。上一轮技能选择已失效，仅采用下列当前技能。\n";
     for (const auto& skill : skills) config.instructions += "\n当前技能：" + skill.name + "\n技能路径：" + skill.path + "\n" + skill.instructions + "\n";
     const std::string prompt = "当前上下文：\n" + g_ai.commands.call("prefab_get_context", ordered_json::object()).dump() + "\n用户要求：\n" + conversation.input;

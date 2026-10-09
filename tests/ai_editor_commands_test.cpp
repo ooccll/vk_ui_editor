@@ -278,6 +278,7 @@ int main() {
         auto noChange = batch({set(r, "/_name", completedDoc->doc.arr[1]["_name"])});
         success(completed.call("prefab_apply_operations", noChange));
         check(completed.summary()["propertiesChanged"] == 0 && !completed.editingFinished(), "no-op does not count or finish");
+        check(!completed.hasEdits(), "no-op leaves generation open");
         auto failedLast = batch({set(r, "/_name", "must rollback"), set(r, "/_opacity", 999)}, true);
         failure(completed.call("prefab_apply_operations", failedLast), "operation_failed");
         check(!completed.editingFinished() && completed.summary()["propertiesChanged"] == 0, "failed last batch keeps editing open");
@@ -285,6 +286,7 @@ int main() {
         success(completed.call("prefab_apply_operations", changed));
         success(completed.call("prefab_apply_operations", changed));
         check(completed.summary()["propertiesChanged"] == 1, "same value and replay do not count twice");
+        check(completed.hasEdits(), "actual edits allow host completion");
         auto last = batch({set(r, "/_name", "final"), {{"op", "create_node"}, {"parent", r}, {"name", "child"}}}, true);
         const auto finished = completed.call("prefab_apply_operations", last); success(finished);
         check(completed.editingFinished() && finished["editingFinished"] == true, "last batch releases editing");
@@ -314,6 +316,9 @@ int main() {
         const auto beforeFinish = completedDoc->revision;
         success(completed.call("prefab_finish_editing", finishOnly));
         check(completed.editingFinished() && completedDoc->revision == beforeFinish, "finish without modifications is valid");
+        check(!completed.hasEdits(), "previous turns and manual edits do not suppress this turn's answer");
+        check(completed.completion().value("message", "").find("Answer the user's question fully") != std::string::npos,
+            "no-edit finish asks for the missing answer");
         }
         std::printf("AI editor commands: %d checks passed\n", checks); return 0;
     } catch (const std::exception& e) { std::fprintf(stderr, "FAIL after %d checks: %s\n", checks, e.what()); return 1; }

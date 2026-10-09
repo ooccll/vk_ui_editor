@@ -47,6 +47,9 @@ float aiMessageHeight(const std::string& text, float width, const ImVec2& paddin
     return std::ceil(lines * ImGui::GetTextLineHeight() + padding.y * 2);
 }
 void aiSelectableMessage(AppState& st, AiMessage& message, AiConversation& conversation) {
+    // Streaming may emit separators without a response before a tool call.
+    // Keep those chunks for subsequent deltas, but do not render an empty card.
+    if (message.role == "AI" && message.text.find_first_not_of(" \t\r\n") == std::string::npos) return;
     ImGui::PushID(int(message.id));
     if (message.role != "操作")
         ImGui::TextColored(ImColor(message.role == "错误" ? IM_COL32(245, 120, 100, 255) : palette::kTextDim), "%s", message.role.c_str());
@@ -257,7 +260,7 @@ void drawAiPanel(AppState& st) {
     if (ImGui::Button("新对话")) { aiNewConversation(st); ImGui::PopID(); return; }
     recordUiControl(st, "ai-new-chat");
     if (busy) {
-        ImGui::TextWrapped("%s", g_ai.active == &conversation ? (g_ai.commands.editingFinished() && !aiReadOnlyTurn() ? "编辑已完成，正在结束本轮" : g_ai.status.c_str()) : "另一对话正在处理，可继续准备草稿");
+        ImGui::TextWrapped("%s", g_ai.active == &conversation ? (aiStopAfterEditing() ? "编辑已完成，正在结束本轮" : g_ai.status.c_str()) : "另一对话正在处理，可继续准备草稿");
         if (g_ai.active != &conversation && ImGui::SmallButton("查看任务")) {
             if (auto* view = aiTargetView()) { g_ai.provider = g_ai.activeProvider; g_ai.selectedConversations[g_ai.active->base] = g_ai.active->key; requestWorkspace("activate", view->workspaceId); }
         }
