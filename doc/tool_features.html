@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Prefab 预览与编辑工具功能概览：日常功能、相较 Cocos Creator 2.4 的专项能力及已实现优化。">
+  <title>Prefab 工具 · 功能与优势</title>
+  <style>
+    :root { color-scheme: light; --ink:#192d35; --muted:#5d7077; --line:#dce5e6; --accent:#12695b; --soft:#eaf4ef; --paper:#fff; }
+    * { box-sizing:border-box; }
+    html { scroll-behavior:smooth; scroll-padding-top:88px; }
+    body { margin:0; background:#f5f7f6; color:var(--ink); font-family:"Segoe UI","Microsoft YaHei",sans-serif; font-size:15px; line-height:1.8; }
+    a { color:var(--accent); text-underline-offset:4px; }
+    button, summary { font:inherit; }
+    a:focus-visible, button:focus-visible, summary:focus-visible { outline:3px solid #cb933a; outline-offset:5px; }
+    .wrap { max-width:1160px; margin:auto; padding:0 36px; }
+    .top { position:sticky; top:0; z-index:10; background:rgba(245,247,246,.97); border-bottom:1px solid var(--line); }
+    .top .wrap { min-height:66px; display:flex; align-items:center; justify-content:space-between; gap:20px; }
+    .brand { font-weight:750; letter-spacing:.04em; white-space:nowrap; }
+    .brand span { color:var(--accent); margin-right:10px; }
+    nav { display:flex; align-items:center; gap:22px; font-size:13px; }
+    nav a { text-decoration:none; color:var(--muted); white-space:nowrap; }
+    nav a:hover { color:var(--accent); }
+    .print { border:1px solid var(--line); background:white; border-radius:7px; color:var(--ink); padding:5px 12px; cursor:pointer; white-space:nowrap; }
+    header { padding:62px 0 38px; }
+    .eyebrow { color:var(--accent); font-size:12px; font-weight:700; letter-spacing:.14em; }
+    h1 { font-size:clamp(32px,4vw,48px); line-height:1.3; letter-spacing:-.04em; margin:13px 0 17px; }
+    .intro { max-width:740px; font-size:17px; color:var(--muted); margin:0; }
+    .hero-bottom { margin-top:27px; display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
+    .tag { display:inline-block; padding:3px 11px; border:1px solid #cbded6; border-radius:5px; color:var(--accent); font-size:12px; background:var(--soft); }
+    .date { margin-left:auto; font-size:12px; color:var(--muted); }
+    .workflow { display:grid; grid-template-columns:repeat(4,1fr); border:1px solid var(--line); border-radius:12px; background:var(--paper); overflow:hidden; }
+    .step { padding:21px 23px; border-right:1px solid var(--line); }
+    .step:last-child { border:0; }
+    .step b { display:block; font-size:16px; }
+    .step b span { color:var(--accent); margin-right:10px; font-size:12px; }
+    .step p { color:var(--muted); font-size:13px; margin:5px 0 0; }
+    section { margin-top:48px; }
+    .section-head { display:flex; align-items:baseline; gap:16px; margin-bottom:17px; }
+    .section-head .num { color:var(--accent); font-family:Consolas,monospace; font-size:13px; }
+    h2 { font-size:25px; letter-spacing:-.02em; margin:0; line-height:1.45; }
+    .section-head p { color:var(--muted); font-size:13px; margin:0 0 0 auto; }
+    .grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
+    .card { background:var(--paper); border:1px solid var(--line); padding:23px; border-radius:10px; }
+    .card h3 { font-size:16px; margin:0 0 7px; }
+    .card p { font-size:14px; margin:0; color:var(--muted); }
+    .note { color:var(--muted); font-size:13px; margin:0 0 18px; max-width:1000px; }
+    .note strong { color:var(--ink); }
+    .table-wrap { border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--paper); }
+    table { width:100%; border-collapse:collapse; table-layout:fixed; font-size:14px; }
+    caption { text-align:left; padding:14px 20px; background:#edf3f1; color:var(--accent); font-weight:600; }
+    th { text-align:left; background:#f8faf9; font-size:12px; color:var(--muted); font-weight:600; }
+    th,td { padding:17px 20px; vertical-align:top; border-bottom:1px solid var(--line); }
+    th:first-child { width:19%; }
+    th:nth-child(2) { width:24%; }
+    th:nth-child(3) { width:32%; }
+    tbody tr:last-child td { border:0; }
+    td:first-child { font-weight:650; }
+    td:last-child { color:var(--accent); background:#f7fbf8; }
+    .kind { display:block; color:var(--muted); font-size:11px; font-weight:400; margin-top:4px; }
+    .improvements { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 30px; padding:6px 25px; border:1px solid var(--line); border-radius:10px; background:var(--paper); }
+    .improvement { padding:19px 0; border-bottom:1px solid var(--line); }
+    .improvement:nth-last-child(-n+2) { border-bottom:0; }
+    .improvement h3 { margin:0 0 5px; font-size:15px; }
+    .improvement p { margin:0; color:var(--muted); font-size:13px; }
+    .improvement h3 span { color:var(--accent); margin-right:8px; }
+    .boundary { padding:23px 25px; border-left:3px solid #c49444; background:#fbf7ee; border-radius:0 10px 10px 0; }
+    .boundary h2 { font-size:18px; margin-bottom:9px; }
+    .boundary ul { margin:0; padding-left:20px; color:#665e4c; font-size:13px; }
+    .boundary li+li { margin-top:5px; }
+    details { margin-top:22px; border-top:1px solid var(--line); padding:17px 0; font-size:12px; color:var(--muted); }
+    summary { cursor:pointer; color:var(--ink); font-weight:600; }
+    .sources { display:grid; grid-template-columns:1fr 1fr; gap:25px; padding-top:12px; }
+    .sources p { margin:5px 0; }
+    .sources ul { padding-left:18px; margin:7px 0; }
+    .sources a { overflow-wrap:anywhere; }
+    footer { display:flex; justify-content:space-between; gap:15px; padding:22px 0 36px; color:var(--muted); font-size:12px; border-top:1px solid var(--line); }
+    footer a { text-decoration:none; }
+    @media(max-width:850px) {
+      .wrap { padding:0 22px; } nav { gap:14px; } .print { display:none; }
+      .grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+      th,td { padding:14px 12px; } .step { padding:18px 15px; }
+      .section-head p { display:none; }
+    }
+    @media(max-width:600px) {
+      html { scroll-padding-top:105px; }
+      .wrap { padding:0 18px; } .top .wrap { flex-direction:column; gap:6px; padding-top:10px; padding-bottom:10px; }
+      nav { gap:24px; } header { padding-top:35px; } .intro { font-size:15px; }
+      .date { width:100%; margin:0; } .workflow { grid-template-columns:repeat(2,1fr); }
+      .step:nth-child(2) { border-right:0; } .step:nth-child(-n+2) { border-bottom:1px solid var(--line); }
+      .grid,.improvements,.sources { grid-template-columns:1fr; } section { margin-top:35px; }
+      .section-head { gap:10px; } h2 { font-size:22px; } .card { padding:19px; }
+      .improvement:nth-last-child(2) { border-bottom:1px solid var(--line); }
+      table,tbody,tr,td { display:block; width:100%; } thead { display:none; }
+      caption { display:block; font-size:13px; } tr { padding:15px 18px; border-bottom:1px solid var(--line); }
+      tr:last-child { border:0; } td,tbody tr:last-child td { border:0; padding:6px 0; }
+      td:first-child { font-size:16px; } .kind { display:inline; margin-left:8px; }
+      td[data-label]::before { content:attr(data-label); display:block; color:var(--muted); font-size:11px; margin-bottom:2px; }
+      td:last-child { background:none; } footer { flex-direction:column; gap:3px; }
+    }
+    @media(prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
+    @media print {
+      @page { size:A4; margin:14mm; }
+      body { background:white; font-size:11px; } .wrap { max-width:none; padding:0; }
+      .top, .hero-bottom .date, footer a { display:none; } header { padding:0 0 20px; }
+      h1 { font-size:30px; } .intro { font-size:13px; } section { margin-top:25px; }
+      .card, .improvement, .boundary, tr, .workflow { break-inside:avoid; }
+      h2,.section-head { break-after:avoid; } .table-wrap { overflow:visible; }
+      th,td { font-size:11px; padding:10px; } .card p,.step p,.note,.improvement p,.boundary ul { font-size:11px; }
+      .card { padding:13px; } .table-wrap, .workflow { border-radius:0; }
+      a { color:inherit; } details { font-size:10px; } footer { padding-bottom:0; }
+    }
+  </style>
+</head>
+<body id="top">
+  <div class="top">
+    <div class="wrap">
+      <div class="brand"><span>▧</span>Prefab 工具指南</div>
+      <nav aria-label="页面导航">
+        <a href="#features">功能概览</a><a href="#difference">特色能力</a><a href="#better">体验优化</a>
+        <button class="print" type="button" onclick="window.print()">打印 / 存为 PDF</button>
+      </nav>
+    </div>
+  </div>
+  <main class="wrap">
+    <header>
+      <div class="eyebrow">PREFAB PREVIEW & EDITOR</div>
+      <h1>找界面、改界面、出资源。<br>日常 UI 工作，在这里完成。</h1>
+      <p class="intro">面向本项目策划、美术和 UI 开发的预制文件工具。无需启动 Creator，即可浏览和编辑界面，并接入项目的 Lua 控件、原生特效与资源生成流程。</p>
+      <div class="hero-bottom">
+        <span class="tag">独立桌面工具</span><span class="tag">适配本项目 Creator 2.4.9 预制</span><span class="tag">可视化编辑 + AI 辅助</span>
+        <span class="date">功能核对 · 2026.10.09</span>
+      </div>
+    </header>
+
+    <div class="workflow" aria-label="典型使用流程">
+      <div class="step"><b><span>01</span>找到界面</b><p>搜文字、图片名或相似预制</p></div>
+      <div class="step"><b><span>02</span>看清结构</b><p>查看节点、动态控件和特效</p></div>
+      <div class="step"><b><span>03</span>调整内容</b><p>手动修改，或用自然语言描述</p></div>
+      <div class="step"><b><span>04</span>保存与交付</b><p>保存预制，导出图片或游戏资源</p></div>
+    </div>
+
+    <section id="features" aria-labelledby="features-title">
+      <div class="section-head"><span class="num">01 /</span><h2 id="features-title">日常能做什么</h2><p>按工作目的，快速找到入口</p></div>
+      <div class="grid">
+        <article class="card"><h3>查找与浏览</h3><p>目录 / 列表浏览，按文件名、界面文字、图片资源搜索；查找相似界面，多个标签页来回对照。</p></article>
+        <article class="card"><h3>预览与检查</h3><p>画布与节点树联动，重叠节点轮换选择；查看文字、精灵和 Lua 动态控件，播放项目 PSS 特效。</p></article>
+        <article class="card"><h3>编辑与排版</h3><p>新建预制，修改属性、节点与组件；批量复制、移动、删除，配合标尺、辅助线和间距测量调整布局。</p></article>
+        <article class="card"><h3>挑选图片与字体</h3><p>图集树、缩略图和大图预览联动；字体可用当前文字试样，直接检查字号、效果和缺字。</p></article>
+        <article class="card"><h3>AI 辅助修改</h3><p>接入本机 kscc、Codex 或 Grok CLI；描述需求后直接修改当前预制，画布同步更新，支持撤销。</p></article>
+        <article class="card"><h3>导出与资源处理</h3><p>导出整图、切图、节点 PNG 和九宫格效果；保存生成 ccreator，打包图集、PNG 转 KTX、刷新 Atlas。</p></article>
+      </div>
+    </section>
+
+    <section id="difference" aria-labelledby="difference-title">
+      <div class="section-head"><span class="num">02 /</span><h2 id="difference-title">相较 Cocos，多了哪些能力</h2><p>重点看：项目适配与操作步骤的减少</p></div>
+      <p class="note"><strong>比较范围：</strong>以本项目使用的 <strong>Cocos Creator 2.4.9 / 2.4 官方内置能力</strong>为基准。“专用能力”指本工具已集成的项目流程；Creator 可通过插件扩展，项目原有插件也可能实现部分能力。普通预制编辑、撤销、合图和纹理压缩不算独有功能。<a href="#sources">查看依据</a></p>
+      <div class="table-wrap">
+        <table>
+          <caption>7 项值得优先了解的差异能力</caption>
+          <thead><tr><th scope="col">能力</th><th scope="col">Creator 官方内置</th><th scope="col">本工具提供</th><th scope="col">带来的改善</th></tr></thead>
+          <tbody>
+            <tr><td>按内容找界面<span class="kind">检索增强</span></td><td data-label="Creator 官方内置">资源面板可按文件名和类型筛选。</td><td data-label="本工具提供">还可搜预制内文字、图片资源名，按结构 / 功能筛选，找当前相似界面。</td><td data-label="带来的改善">不记得文件名，也能凭界面上的一句话或一张图找到它。</td></tr>
+            <tr><td>Lua 动态控件预览<span class="kind">项目专用</span></td><td data-label="Creator 官方内置">没有本项目 LuaBind / AddPrefab 等规则的内置静态解析。</td><td data-label="本工具提供">解析可识别的 Lua 加载关系，在预览中补出子控件，标出宿主与条件项。</td><td data-label="带来的改善">无需进入游戏，即可辅助检查运行时才挂上的控件；可直接打开子控件继续查看。</td></tr>
+            <tr><td>游戏原生 PSS 特效<span class="kind">项目专用</span></td><td data-label="Creator 官方内置">未内置本项目客户端 PSS 特效引擎。</td><td data-label="本工具提供">调用兼容客户端引擎，支持选素材预览、播放、暂停、时间轴及节点变换。</td><td data-label="带来的改善">在 UI 上查看真实引擎绘制的特效，减少往返游戏验证的位置调整。</td></tr>
+            <tr><td>对话直接编辑预制<span class="kind">工作流增强</span></td><td data-label="Creator 官方内置">2.4 官方编辑流程未提供此类 AI 对话编辑入口。</td><td data-label="本工具提供">AI 读取节点、属性、资源与截图，直接提交修改；每轮绑定发送时的文档。</td><td data-label="带来的改善">把文字、位置等多项调整交给 AI；结果实时可见，批量修改可撤销，检查后手动保存。</td></tr>
+            <tr><td>切图与结构一起导出<span class="kind">交付增强</span></td><td data-label="Creator 官方内置">没有与本工具相同的“切图＋结构说明”导出入口。</td><td data-label="本工具提供">输出去重图片、九宫格效果、合成图，以及含节点位置、文字和资源信息的清单。</td><td data-label="带来的改善">减少手工截图、裁图和记录坐标；方便设计复核或后续自动处理。</td></tr>
+            <tr><td>离线生成 ccreator<span class="kind">项目专用</span></td><td data-label="Creator 官方内置">项目 .ccreator 格式依赖原有定制转换插件。</td><td data-label="本工具提供">“保存并生成ccreator”复用原转换器与编译器，无需启动 Creator。</td><td data-label="带来的改善">保存后直接生成游戏使用的 JSON / 二进制；缺失引用明确报错，生成失败保留旧输出。</td></tr>
+            <tr><td>游戏资源一站式生成<span class="kind">项目流程整合</span></td><td data-label="Creator 官方内置">已有合图与纹理压缩；项目格式和 Lua 索引需定制衔接。</td><td data-label="本工具提供">图集生成 PNG / plist / 游戏 JSON / KTX，更新 Lua 索引并归档原图；另有 PNG 转 KTX 和 Atlas 刷新。</td><td data-label="带来的改善">减少多个外部工具间的切换；自动核对输出、刷新预览，并处理重名、取消与失败恢复。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="better" aria-labelledby="better-title">
+      <div class="section-head"><span class="num">03 /</span><h2 id="better-title">已经做了哪些优化</h2><p>操作更直接，重复工作更少</p></div>
+      <div class="improvements">
+        <article class="improvement"><h3><span>↗</span>改一点，尽量只重画一点</h3><p>符合条件的属性修改仅重绘受影响区域，复用图集缓存；Lua 动态、特效等复杂场景回到全量重绘，优先保证结果正确。</p></article>
+        <article class="improvement"><h3><span>↗</span>等待任务时，界面仍可操作</h3><p>索引增量更新，切图和资源加载放到后台；缩略图优先加载可见项，限制缓存数量，减少重复读取与内存占用。</p></article>
+        <article class="improvement"><h3><span>↗</span>特效引擎复用，故障单独处理</h3><p>引擎在后台预热，重播复用进程与素材；快速切换丢弃旧结果，特效进程异常只停止特效，普通预制编辑继续工作。</p></article>
+        <article class="improvement"><h3><span>↗</span>同时看“控件间距”和“视觉间距”</h3><p>既测节点方框，也测图片 / 文字的非透明像素边缘，避免透明留白干扰判断；辅助线随文件记忆，不写入预制。</p></article>
+        <article class="improvement"><h3><span>↗</span>多页共用文档，批量操作一步撤销</h3><p>同一预制在多个标签页同步修改与保存状态，共享最近 100 步历史；检查属性有效性与外部文件冲突，减少误覆盖。</p></article>
+        <article class="improvement"><h3><span>↗</span>选资源前，先看到实际效果</h3><p>图片可放大查看、字体可输入文字试样并列出缺字、特效可先播放再确认；配合中文属性提示与高 DPI 适配，减少试错。</p></article>
+      </div>
+    </section>
+
+    <section class="boundary" aria-labelledby="boundary-title">
+      <h2 id="boundary-title">使用前，了解这几个边界</h2>
+      <ul>
+        <li><strong>预览范围：</strong>这是项目 UI 预览 / 编辑工具；Lua 为静态分析，不执行完整游戏逻辑，最终交互与运行效果仍需在游戏中验证。</li>
+        <li><strong>特效依赖：</strong>PSS 需兼容的客户端引擎和完整资源；目前验证的是正交屏幕特效，背景扭曲、软粒子及完整后处理一致性尚未验收。</li>
+        <li><strong>其他依赖：</strong>AI 需本机 CLI 登录及模型权限；ccreator 需 Node.js 与工程转换资源；图集 / KTX 复用项目外部工具。重打包图集后仍需 Creator 导入更新 .meta。</li>
+        <li><strong>截图搜界面：</strong>桌面界面尚未接入；命令行仅有 OCR 与文本侧评分等能力，不能当作完整的以图搜图功能。</li>
+      </ul>
+    </section>
+
+    <details id="sources">
+      <summary>核对依据与比较说明</summary>
+      <p>本页根据当前 ImGui 版的说明文档和主要实现整理；“官方内置未提供”的判断是针对所列项目流程的对照归纳，不涵盖第三方插件或其他 Creator 版本。上方“改善”描述操作收益，不代表与 Creator 的性能跑分结论。</p>
+      <div class="sources">
+        <div><strong>本工具功能依据 · 仓库内文件</strong>
+          <ul>
+            <li><a href="../gui_imgui/README.md">功能、交互、导出与资源工具说明</a></li>
+            <li><a href="AI_cli_editor.md">AI 编辑、会话与撤销机制</a></li>
+            <li><a href="SFX_isolated_backend.md">原生特效、异步复用与已知边界</a></li>
+            <li><a href="../gui_imgui/main.cpp">画布、搜索、测距与局部重绘实现</a></li>
+            <li><a href="../src/main.cpp">命令行能力与截图搜索范围</a></li>
+          </ul>
+        </div>
+        <div><strong>Creator 比较依据 · 官方 2.4 文档</strong>
+          <ul>
+            <li><a href="https://docs.cocos.com/creator/2.4/manual/en/asset-workflow/prefab.html" target="_blank" rel="noopener noreferrer">Prefab：预制编辑与同步</a></li>
+            <li><a href="https://docs.cocos.com/creator/2.4/manual/zh/getting-started/basics/editor-panels/assets.html" target="_blank" rel="noopener noreferrer">资源管理器：文件名与类型搜索</a></li>
+            <li><a href="https://docs.cocos.com/creator/2.4/manual/zh/asset-workflow/auto-atlas.html" target="_blank" rel="noopener noreferrer">自动图集：Creator 已有合图能力</a></li>
+            <li><a href="https://docs.cocos.com/creator/2.4/manual/zh/asset-workflow/compress-texture.html" target="_blank" rel="noopener noreferrer">压缩纹理：Creator 已有纹理压缩能力</a></li>
+            <li><a href="https://docs.cocos.com/creator/2.4/manual/zh/extension/" target="_blank" rel="noopener noreferrer">扩展编辑器：插件可补充定制能力</a></li>
+          </ul>
+        </div>
+      </div>
+      <p>单文件 HTML，正文无需联网即可阅读。仓库依据链接需保留本页与仓库的相对位置；官方资料链接需联网。</p>
+    </details>
+    <footer><span>Prefab 预览与编辑工具 · 功能说明</span><a href="#top">回到顶部 ↑</a></footer>
+  </main>
+</body>
+</html>
