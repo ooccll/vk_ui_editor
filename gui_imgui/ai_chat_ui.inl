@@ -1,0 +1,348 @@
+// Chat presentation and composer; state and document dispatch live in ai_ui.inl.
+int aiResizeText(ImGuiInputTextCallbackData* data) {
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        auto& text = *static_cast<std::string*>(data->UserData);
+        text.resize(data->BufTextLen); data->Buf = text.data();
+    }
+    return 0;
+}
+bool aiTextField(const char* label, std::string& text) {
+    return ImGui::InputText(label, text.data(), text.capacity() + 1, ImGuiInputTextFlags_CallbackResize, aiResizeText, &text);
+}
+const char* aiModeLabel(prefab_ai::WorkMode mode) {
+    return mode == prefab_ai::WorkMode::Discuss ? "讨论" : mode == prefab_ai::WorkMode::Plan ? "计划" : "执行";
+}
+const char* aiPermissionLabel(prefab_ai::Permission permission) {
+    return permission == prefab_ai::Permission::ReadOnly ? "只读" : permission == prefab_ai::Permission::Confirm ? "修改前确认" : "自动编辑";
+}
+bool aiMenuButton(const std::string& label, const char* id, float width = 0) {
+    const float arrow = ImGui::GetFontSize();
+    if (width <= 0) width = ImGui::CalcTextSize(label.c_str()).x + ImGui::GetStyle().FramePadding.x * 2 + arrow;
+    const bool pressed = ImGui::Button(("##" + std::string(id)).c_str(), ImVec2(width, 0));
+    const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+    const auto pad = ImGui::GetStyle().FramePadding;
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), ImVec2(min.x + pad.x, min.y + pad.y), ImVec2(max.x - arrow - pad.x, max.y), max.x - arrow - pad.x, label.c_str(), nullptr, nullptr);
+    ImGui::RenderArrow(ImGui::GetWindowDrawList(), ImVec2(max.x - arrow - pad.x, min.y + pad.y), ImGui::GetColorU32(ImGuiCol_Text), ImGuiDir_Down, 0.65f);
+    return pressed;
+}
+std::string aiAllText(const AiConversation& conversation) {
+    std::string text;
+    for (const auto& message : conversation.messages) text += message.role + "\n" + message.text + "\n\n";
+    return text;
+}
+void aiSelectableMessage(AppState& st, AiMessage& message, AiConversation& conversation) {
+    ImGui::PushID(int(message.id));
+    ImGui::TextColored(ImColor(message.role == "错误" ? IM_COL32(245, 120, 100, 255) : palette::kTextDim), "%s", message.role.c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton("复制")) ImGui::SetClipboardText(message.text.c_str());
+    recordUiControl(st, "ai-copy:" + std::to_string(message.id));
+    const auto id = ImGui::GetID("##message");
+    const bool selecting = ImGui::GetActiveID() == id;
+    // Freeze the displayed buffer while selecting. New deltas remain in text and
+    // become visible on blur, so an incoming chunk cannot move a user's selection.
+    if (message.buffer.empty() || (!selecting && message.displayed != message.text)) {
+        message.displayed = message.text;
+        message.buffer.assign(message.displayed.begin(), message.displayed.end()); message.buffer.push_back(0);
+    }
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float height = std::clamp(ImGui::CalcTextSize(message.displayed.c_str(), nullptr, false, std::max(30.0f, width - 12 * g_uiScale)).y + 8 * g_uiScale,
+        ImGui::GetTextLineHeight() + 8 * g_uiScale, 520 * g_uiScale);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2 * g_uiScale, 3 * g_uiScale));
+    ImGui::InputTextMultiline("##message", message.buffer.data(), message.buffer.size(), ImVec2(width, height), ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
+    ImGui::PopStyleVar(); ImGui::PopStyleColor();
+    recordUiControl(st, "ai-message:" + std::to_string(message.id));
+    if (ImGui::IsItemActive()) { conversation.follow = false; if (message.displayed != message.text) conversation.unread = true; }
+    const auto rectMin = ImGui::GetItemRectMin(), rectMax = ImGui::GetItemRectMax();
+    if (ImGui::IsMouseHoveringRect(rectMin, rectMax) && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) ImGui::OpenPopup("message-menu");
+    if (ImGui::BeginPopup("message-menu")) {
+        if (ImGui::MenuItem("复制本条消息")) ImGui::SetClipboardText(message.text.c_str());
+        if (ImGui::MenuItem("复制整段对话")) ImGui::SetClipboardText(aiAllText(conversation).c_str());
+        ImGui::EndPopup();
+    }
+    ImGui::Spacing(); ImGui::PopID();
+}
+void aiDrawHumanInteraction(AppState& st, AiConversation& conversation) {
+    if (g_ai.active != &conversation) return;
+    if (!g_ai.approval.empty()) {
+        ImGui::SeparatorText("等待确认修改");
+        ImGui::TextWrapped("目标：%s", g_ai.targetName.c_str());
+        const auto operations = g_ai.approval.value("operations", ordered_json::array());
+        for (size_t i = 0; i < operations.size(); ++i) {
+            const auto& op = operations[i];
+            static const std::map<std::string, std::string> names = {{"set_property", "修改属性"}, {"create_node", "新增节点"}, {"delete_node", "删除节点"}, {"move_node", "移动节点"}, {"add_component", "新增组件"}, {"remove_component", "删除组件"}};
+            const auto kind = op.value("op", ""); std::string line = std::to_string(i + 1) + ". " + (names.count(kind) ? names.at(kind) : kind);
+            for (const char* field : {"object", "node", "parent", "component"}) if (op.contains(field) && op[field].is_object() && op[field].contains("id")) {
+                int id = op[field].value("id", -1); std::string name = std::to_string(id);
+                if (g_ai.target && g_ai.target->validObject(id)) name = g_ai.target->doc.arr[id].value("_name", name);
+                line += " · " + name; break;
+            }
+            if (op.contains("path") && op["path"].is_string()) line += " · " + op["path"].get<std::string>();
+            if (op.contains("value")) line += " → " + op["value"].dump();
+            if (op.contains("name") && op["name"].is_string()) line += " · " + op["name"].get<std::string>();
+            ImGui::TextWrapped("%s", line.c_str());
+        }
+        if (ImGui::TreeNode("完整修改内容")) { const auto json = operations.dump(2); ImGui::TextWrapped("%s", json.c_str()); ImGui::TreePop(); }
+        if (ImGui::Button("允许这批修改")) aiApprove(true);
+        recordUiControl(st, "ai-approve"); ImGui::SameLine();
+        if (ImGui::Button("拒绝")) aiApprove(false);
+        recordUiControl(st, "ai-reject");
+    }
+    if (!g_ai.question.empty()) {
+        ImGui::SeparatorText("请补充信息"); bool ready = true;
+        for (const auto& question : g_ai.question.value("questions", ordered_json::array())) {
+            const auto id = question.value("id", "answer"); ImGui::PushID(id.c_str());
+            ImGui::TextWrapped("%s", question.value("question", "").c_str());
+            auto& answer = g_ai.answers[id];
+            for (const auto& option : question.value("options", ordered_json::array())) {
+                const auto label = option.value("label", "");
+                if (ImGui::RadioButton(label.c_str(), answer == label)) answer = label;
+                if (ImGui::IsItemHovered() && !option.value("description", "").empty()) ImGui::SetTooltip("%s", option["description"].get<std::string>().c_str());
+            }
+            ImGui::SetNextItemWidth(-1); aiTextField("##answer", answer); recordUiControl(st, "ai-answer:" + id);
+            ready = ready && answer.find_first_not_of(" \r\n\t") != std::string::npos; ImGui::PopID();
+        }
+        ImGui::BeginDisabled(!ready);
+        if (ImGui::Button("提交回答")) aiAnswerQuestion();
+        recordUiControl(st, "ai-answer-submit"); ImGui::EndDisabled();
+    }
+}
+void aiScanSkills() {
+    if (!g_ai.skillsDirty) return;
+    g_ai.skills = g_ai.catalog.scan(g_ai.skillDirectories); g_ai.skillsDirty = false;
+}
+std::string aiSkillName(const std::string& path) {
+    for (const auto& entry : g_ai.skills) if (entry.path == path) return entry.name;
+    return u8path(path).parent_path().filename().u8string();
+}
+void aiDrawSkillMenu(AppState& st, AiConversation& conversation) {
+    if (!ImGui::BeginPopup("ai-plus-menu")) return;
+    aiScanSkills();
+    ImGui::TextUnformatted("选择 SKILL"); ImGui::SetNextItemWidth(280 * g_uiScale);
+    aiTextField("##skill-search", g_ai.skillSearch); recordUiControl(st, "ai-skill-search");
+    ImGui::BeginChild("skill-list", ImVec2(300 * g_uiScale, 180 * g_uiScale));
+    for (const auto& skill : g_ai.skills) {
+        if (!g_ai.skillSearch.empty() && (skill.name + skill.description + skill.path).find(g_ai.skillSearch) == std::string::npos) continue;
+        auto selected = std::find(conversation.skills.begin(), conversation.skills.end(), skill.path);
+        ImGui::PushID(skill.path.c_str());
+        if (ImGui::Selectable(skill.name.c_str(), selected != conversation.skills.end(), ImGuiSelectableFlags_DontClosePopups)) {
+            if (selected == conversation.skills.end()) conversation.skills.push_back(skill.path); else conversation.skills.erase(selected);
+        }
+        recordUiControl(st, "ai-skill:" + skill.path);
+        if (ImGui::IsItemHovered()) { ImGui::BeginTooltip(); ImGui::PushTextWrapPos(380 * g_uiScale); ImGui::TextUnformatted(skill.description.c_str()); ImGui::TextDisabled("%s", skill.path.c_str()); ImGui::PopTextWrapPos(); ImGui::EndTooltip(); }
+        ImGui::PopID();
+    }
+    if (g_ai.skills.empty()) ImGui::TextWrapped("尚无技能，请在下方添加技能目录。");
+    ImGui::EndChild();
+    ImGui::TextWrapped("技能可使用预制工具与文本资料；脚本、外部服务和插件执行暂不可用。");
+    if (ImGui::TreeNode("管理技能目录")) {
+        for (size_t i = 0; i < g_ai.skillDirectories.size(); ++i) {
+            ImGui::PushID(int(i)); ImGui::TextWrapped("%s", g_ai.skillDirectories[i].c_str());
+            if (ImGui::SmallButton("移除目录")) { g_ai.skillDirectories.erase(g_ai.skillDirectories.begin() + i); g_ai.skillsDirty = true; saveGuiState(st); ImGui::PopID(); break; }
+            ImGui::PopID();
+        }
+        ImGui::SetNextItemWidth(280 * g_uiScale); aiTextField("##skill-directory", g_ai.directoryInput);
+        if (ImGui::Button("浏览目录")) { auto path = pickFolderDialog(g_hwnd, g_ai.directoryInput); if (!path.empty()) g_ai.directoryInput = path; }
+        ImGui::SameLine(); ImGui::BeginDisabled(g_ai.directoryInput.empty());
+        if (ImGui::Button("添加")) {
+            if (std::find(g_ai.skillDirectories.begin(), g_ai.skillDirectories.end(), g_ai.directoryInput) == g_ai.skillDirectories.end()) g_ai.skillDirectories.push_back(g_ai.directoryInput);
+            g_ai.directoryInput.clear(); g_ai.skillsDirty = true; saveGuiState(st);
+        }
+        ImGui::EndDisabled();
+        if (ImGui::Button("刷新技能")) g_ai.skillsDirty = true;
+        for (const auto& error : g_ai.catalog.errors()) ImGui::TextWrapped("%s", error.c_str());
+        ImGui::TreePop();
+    }
+    ImGui::Separator();
+    if (ImGui::TreeNode("连接与输入设置")) {
+        auto& pref = g_ai.preferences[g_ai.provider];
+        ImGui::TextUnformatted("CLI 路径（留空自动查找）"); ImGui::SetNextItemWidth(280 * g_uiScale);
+        if (aiTextField("##ai-executable", pref.executable)) { pref.discoveredFor.clear(); saveGuiState(st); }
+        recordUiControl(st, "ai-executable");
+        if (ImGui::Checkbox("Ctrl+Enter 发送，Enter 换行", &g_ai.ctrlEnter)) saveGuiState(st);
+        recordUiControl(st, "ai-ctrl-enter"); ImGui::TreePop();
+    }
+    if (ImGui::MenuItem("复制整段对话", nullptr, false, !conversation.messages.empty())) ImGui::SetClipboardText(aiAllText(conversation).c_str());
+    ImGui::EndPopup();
+}
+void aiDrawModelMenu(AppState& st) {
+    if (!ImGui::BeginPopup("ai-model-menu")) return;
+    const char* names[] = {"kscc", "Codex", "Grok"};
+    for (int i = 0; i < 3; ++i) {
+        if (i) ImGui::SameLine();
+        if (ImGui::RadioButton(names[i], g_ai.provider == i)) { g_ai.provider = i; saveGuiState(st); aiDiscover(st); }
+    }
+    auto& pref = g_ai.preferences[g_ai.provider];
+    ImGui::SeparatorText("模型");
+    if (ImGui::Selectable("CLI 默认", pref.model.empty(), ImGuiSelectableFlags_DontClosePopups)) { pref.model.clear(); pref.effort.clear(); saveGuiState(st); }
+    ImGui::BeginChild("model-list", ImVec2(300 * g_uiScale, 150 * g_uiScale));
+    for (const auto& model : pref.models) if (ImGui::Selectable((model.label + "##" + model.id).c_str(), model.id == pref.model, ImGuiSelectableFlags_DontClosePopups)) {
+        pref.model = model.id; pref.effort = model.defaultEffort; saveGuiState(st);
+    }
+    ImGui::EndChild();
+    for (const auto& model : pref.models) if (model.id == pref.model && !model.efforts.empty()) {
+        ImGui::SeparatorText("推理档位");
+        if (ImGui::Selectable("默认档位", pref.effort.empty(), ImGuiSelectableFlags_DontClosePopups)) { pref.effort.clear(); saveGuiState(st); }
+        for (const auto& effort : model.efforts) if (ImGui::Selectable(effort.c_str(), pref.effort == effort, ImGuiSelectableFlags_DontClosePopups)) { pref.effort = effort; saveGuiState(st); }
+        recordUiControl(st, "ai-effort"); break;
+    }
+    ImGui::BeginDisabled(pref.discovery && pref.discovery->busy());
+    if (ImGui::Button("刷新模型")) aiDiscover(st, true);
+    recordUiControl(st, "ai-refresh-models"); ImGui::EndDisabled();
+    if (pref.discovery && pref.discovery->busy()) { ImGui::SameLine(); ImGui::TextDisabled("正在加载…"); }
+    if (!pref.discoveryError.empty()) ImGui::TextWrapped("%s", pref.discoveryError.c_str());
+    if (ImGui::TreeNode("手动指定模型")) {
+        ImGui::SetNextItemWidth(280 * g_uiScale);
+        if (aiTextField("##model-id", pref.model)) { pref.effort.clear(); saveGuiState(st); }
+        recordUiControl(st, "ai-model-id"); ImGui::TreePop();
+    }
+    ImGui::EndPopup();
+}
+void drawAiPanel(AppState& st) {
+    aiDiscover(st);
+    auto& conversation = aiConversation(st);
+    ImGui::PushID(conversation.key.c_str());
+    const bool busy = g_ai.active != nullptr;
+    const float line = ImGui::GetFrameHeightWithSpacing(), available = ImGui::GetContentRegionAvail().x;
+    const float newWidth = ImGui::CalcTextSize("新对话").x + ImGui::GetStyle().FramePadding.x * 2;
+    ImGui::SetNextItemWidth(std::max(30.0f, available - newWidth - ImGui::GetStyle().ItemSpacing.x));
+    if (ImGui::BeginCombo("##ai-history-selector", conversation.title.c_str())) {
+        for (const auto& entry : g_ai.conversations) if (entry.second->base == conversation.base) {
+            if (ImGui::Selectable((entry.second->title + "##" + entry.first).c_str(), entry.first == conversation.key)) g_ai.selectedConversations[conversation.base] = entry.first;
+        }
+        ImGui::EndCombo();
+    }
+    recordUiControl(st, "ai-history-selector"); ImGui::SameLine();
+    if (ImGui::Button("新对话")) { aiNewConversation(st); ImGui::PopID(); return; }
+    recordUiControl(st, "ai-new-chat");
+    if (busy) {
+        ImGui::TextWrapped("%s", g_ai.active == &conversation ? (g_ai.commands.editingFinished() && !aiReadOnlyTurn() ? "编辑已完成，正在结束本轮" : g_ai.status.c_str()) : "另一对话正在处理，可继续准备草稿");
+        if (g_ai.active != &conversation && ImGui::SmallButton("查看任务")) {
+            if (auto* view = aiTargetView()) { g_ai.provider = g_ai.activeProvider; g_ai.selectedConversations[g_ai.active->base] = g_ai.active->key; requestWorkspace("activate", view->workspaceId); }
+        }
+    } else ImGui::TextDisabled("%s", conversation.session.connected() ? "已连接 · 可继续对话" : "发送时自动连接");
+    const float wrap = std::max(30.0f, available - 30 * g_uiScale);
+    const float textH = ImGui::CalcTextSize(conversation.input.empty() ? " " : conversation.input.c_str(), nullptr, false, wrap).y;
+    const float inputH = std::clamp(textH, ImGui::GetTextLineHeight() * 3, ImGui::GetTextLineHeight() * 10) + ImGui::GetStyle().FramePadding.y * 2;
+    conversation.inputHeight = inputH;
+    const bool narrow = available < 420 * g_uiScale;
+    const float selectedHeight = conversation.skills.empty() ? 0 : line;
+    const float contextHeight = line;
+    const float bottomH = inputH + (narrow ? line * 2 : line) + selectedHeight + contextHeight + line * 2 + 24 * g_uiScale;
+    const float historyH = std::max(40 * g_uiScale, ImGui::GetContentRegionAvail().y - bottomH);
+    ImGui::BeginChild("##ai-history", ImVec2(0, historyH));
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::GetIO().MouseWheel > 0) conversation.follow = false;
+    if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 2 * g_uiScale && ImGui::GetIO().MouseWheel < 0) conversation.follow = true;
+    if (conversation.messages.empty()) ImGui::TextWrapped("描述你的需求。可以先讨论或制定计划，再让 AI 修改当前预制。修改后由你保存。");
+    for (size_t i = 0; i < conversation.messages.size();) {
+        if (conversation.messages[i].role == "操作") {
+            size_t end = i + 1; while (end < conversation.messages.size() && conversation.messages[end].role == "操作") ++end;
+            ImGui::PushID(int(conversation.messages[i].id));
+            if (ImGui::TreeNode(("操作记录（" + std::to_string(end - i) + "）").c_str())) {
+                for (size_t n = i; n < end; ++n) aiSelectableMessage(st, conversation.messages[n], conversation);
+                ImGui::TreePop();
+            }
+            ImGui::PopID(); i = end;
+        } else { aiSelectableMessage(st, conversation.messages[i], conversation); ++i; }
+    }
+    aiDrawHumanInteraction(st, conversation);
+    if (!conversation.plan.empty()) {
+        ImGui::BeginDisabled(busy || conversation.planDocument != st.editDocument->identity());
+        if (ImGui::Button("执行此计划")) {
+            if (g_ai.permission == prefab_ai::Permission::ReadOnly) aiMessage(conversation, "状态", "请先将权限切换为“修改前确认”或“自动编辑”，再执行计划。");
+            else {
+                g_ai.mode = prefab_ai::WorkMode::Execute;
+                aiSetDraft(conversation, "请基于最新预制上下文执行以下计划：\n" + conversation.plan + (conversation.input.empty() ? "" : "\n补充要求：\n" + conversation.input));
+                startAi(st, false);
+            }
+        }
+        recordUiControl(st, "ai-execute-plan"); ImGui::EndDisabled();
+    }
+    if (conversation.scroll) {
+        if (conversation.follow) { ImGui::SetScrollHereY(1); conversation.unread = false; } else conversation.unread = true;
+        conversation.scroll = false;
+    }
+    ImGui::EndChild(); recordUiControl(st, "ai-history");
+    if (conversation.unread || !conversation.follow) {
+        if (ImGui::SmallButton("回到最新")) { conversation.follow = true; conversation.scroll = true; ImGui::ClearActiveID(); }
+    } else ImGui::Dummy(ImVec2(0, ImGui::GetTextLineHeight()));
+    const std::string target = st.currentName.empty() ? "请先打开或新建 Prefab" : st.currentName;
+    std::string context = target + " · " + (st.selectedNodeId >= 0 ? "已选 " + std::to_string(std::max<size_t>(1, st.selectedNodes.size())) + " 个节点" : "整个预制");
+    ImGui::TextUnformatted(context.c_str());
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("目标：%s\n工作目录：%s", target.c_str(), st.prefabRoot.c_str());
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10 * g_uiScale);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImColor(palette::kFieldBg).Value);
+    ImGui::BeginChild("##ai-composer", ImVec2(0, inputH + (narrow ? 2 * line : line) + selectedHeight + 18 * g_uiScale), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    if (!conversation.skills.empty()) {
+        ImGui::BeginChild("selected-skills", ImVec2(0, line), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+        for (size_t i = 0; i < conversation.skills.size(); ++i) {
+            if (i) ImGui::SameLine(); ImGui::PushID(int(i));
+            if (ImGui::SmallButton((aiSkillName(conversation.skills[i]) + " ×").c_str())) { conversation.skills.erase(conversation.skills.begin() + i); ImGui::PopID(); break; }
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+    }
+    if (conversation.focusInput) { ImGui::SetKeyboardFocusHere(); conversation.focusInput = false; }
+    const auto inputId = ImGui::GetID("##ai-input");
+    conversation.inputId = inputId;
+    const bool wasActive = ImGui::GetActiveID() == inputId;
+    const bool imeBlocked = aiImeEnterBlocked();
+    if (imeBlocked && wasActive) {
+        ImGui::SetKeyOwner(ImGuiKey_Enter, ImGui::GetID("ime-enter-guard"), ImGuiInputFlags_LockThisFrame);
+        ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, ImGui::GetID("ime-enter-guard"), ImGuiInputFlags_LockThisFrame);
+    }
+    ImGuiInputTextFlags flags = ImGuiInputTextFlags_WordWrap | ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_EnterReturnsTrue;
+    if (!g_ai.ctrlEnter && !busy) flags |= ImGuiInputTextFlags_CtrlEnterForNewLine;
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+    const bool validated = ImGui::InputTextMultiline("##ai-input", conversation.input.data(), conversation.input.capacity() + 1, ImVec2(-1, inputH), flags, aiResizeText, &conversation.input);
+    ImGui::PopStyleColor(); recordUiControl(st, "ai-input");
+    if (conversation.input.empty() && !aiImeComposing()) {
+        const auto min = ImGui::GetItemRectMin();
+        ImGui::GetWindowDrawList()->AddText(ImVec2(min.x + ImGui::GetStyle().FramePadding.x + 2 * g_uiScale, min.y + ImGui::GetStyle().FramePadding.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), "描述需求，或继续追问…");
+    }
+    const bool inputActive = wasActive || ImGui::IsItemActive();
+    const bool enter = ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
+    const auto& io = ImGui::GetIO();
+    const bool sendKey = !busy && !imeBlocked && inputActive && validated && enter && !io.KeyShift && !io.KeyAlt && !io.KeySuper && (g_ai.ctrlEnter ? io.KeyCtrl : !io.KeyCtrl);
+    if (validated) conversation.focusInput = true;
+    if (ImGui::Button("＋")) ImGui::OpenPopup("ai-plus-menu");
+    recordUiControl(st, "ai-plus"); ImGui::SameLine();
+    if (aiMenuButton(aiModeLabel(g_ai.mode), "mode")) ImGui::OpenPopup("ai-mode-menu");
+    recordUiControl(st, "ai-mode");
+    if (ImGui::BeginPopup("ai-mode-menu")) {
+        for (int i = 0; i < 3; ++i) if (ImGui::Selectable(aiModeLabel(static_cast<prefab_ai::WorkMode>(i)), int(g_ai.mode) == i)) { g_ai.mode = static_cast<prefab_ai::WorkMode>(i); saveGuiState(st); }
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    const char* permissionLabel = available < 240 * g_uiScale ? (g_ai.permission == prefab_ai::Permission::Confirm ? "确认" : g_ai.permission == prefab_ai::Permission::AutoEdit ? "自动" : "只读") : aiPermissionLabel(g_ai.permission);
+    if (aiMenuButton(permissionLabel, "permission")) ImGui::OpenPopup("ai-permission-menu");
+    recordUiControl(st, "ai-permission");
+    if (ImGui::BeginPopup("ai-permission-menu")) {
+        const char* labels[] = {"只读", "修改前确认", "自动编辑当前预制"};
+        for (int i = 0; i < 3; ++i) if (ImGui::Selectable(labels[i], int(g_ai.permission) == i)) { g_ai.permission = static_cast<prefab_ai::Permission>(i); saveGuiState(st); }
+        ImGui::EndPopup();
+    }
+    if (!narrow) ImGui::SameLine();
+    auto& pref = g_ai.preferences[g_ai.provider];
+    std::string model = pref.model.empty() ? std::string(prefab_ai::providerName(static_cast<prefab_ai::Provider>(g_ai.provider))) + " · 默认" : pref.model;
+    if (!pref.effort.empty()) model += " · " + pref.effort;
+    const float sendWidth = ImGui::GetFrameHeight() + 12 * g_uiScale;
+    const float modelWidth = std::max(28.0f, ImGui::GetContentRegionAvail().x - sendWidth - ImGui::GetStyle().ItemSpacing.x);
+    if (aiMenuButton(model, "model", modelWidth)) ImGui::OpenPopup("ai-model-menu");
+    recordUiControl(st, "ai-model"); recordUiControl(st, "ai-provider");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s%s", model.c_str(), busy ? "（下轮生效）" : "");
+    ImGui::SameLine();
+    if (busy) {
+        ImGui::BeginDisabled(g_ai.cancelling);
+        if (ImGui::Button("■##stop", ImVec2(sendWidth, 0))) cancelAiTask();
+        recordUiControl(st, "ai-stop"); ImGui::EndDisabled();
+    } else {
+        ImGui::BeginDisabled(!st.editDocument->hasDocument() || conversation.input.find_first_not_of(" \r\n\t") == std::string::npos);
+        if (ImGui::Button("↑##send", ImVec2(sendWidth, 0)) || sendKey) startAi(st, false);
+        recordUiControl(st, "ai-send"); ImGui::EndDisabled();
+    }
+    aiDrawSkillMenu(st, conversation); aiDrawModelMenu(st);
+    ImGui::EndChild(); ImGui::PopStyleColor(); ImGui::PopStyleVar();
+    ImGui::TextDisabled("%s", busy ? "可写下一条草稿 · 设置下轮生效" : g_ai.ctrlEnter ? "Ctrl+Enter 发送 · Enter 换行" : "Enter 发送 · Shift+Enter 换行");
+    ImGui::PopID();
+}
