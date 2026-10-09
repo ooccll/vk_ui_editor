@@ -14,7 +14,7 @@ struct AiConversation {
     std::unique_ptr<prefab_ai::EditorBridge> bridge;
     prefab_ai::AiSession session;
     std::weak_ptr<inspector::EditDocument> document;
-    std::string base, key, title = "新对话", input, plan, planDocument, connection;
+    std::string base, key, title = "新对话", input, plan, planDocument, connection, submitted;
     std::vector<AiMessage> messages;
     std::vector<std::string> skills;
     uint64_t nextMessage = 1;
@@ -44,7 +44,7 @@ struct AiUiState {
     std::string targetName, cwd, activeKey, turnId, status;
     int activeProvider = 0;
     uint64_t targetWorkspace = 0;
-    bool cancelling = false, simulated = false, simulatedDone = false;
+    bool cancelling = false, simulated = false, simulatedDone = false, simulatedSuccess = true;
     std::shared_ptr<prefab_ai::BridgeRequest> waiting, finishingReply, approvalRequest, questionRequest;
     bool completionAnnounced = false, finishStopSent = false;
     ULONGLONG finishAt = 0;
@@ -270,14 +270,14 @@ void pollAiTasks() {
             }
         } catch (const std::exception& e) { aiReply(request, aiFailure(e.what())); }
     }
-    bool finished = g_ai.simulated && (g_ai.cancelling || g_ai.simulatedDone), success = g_ai.simulatedDone && !g_ai.cancelling;
+    bool finished = g_ai.simulated && (g_ai.cancelling || g_ai.simulatedDone), success = g_ai.simulatedDone && g_ai.simulatedSuccess && !g_ai.cancelling;
     for (const auto& event : g_ai.active->session.drainEvents()) {
         if (!event.turnId.empty() && event.turnId != g_ai.turnId) continue;
         switch (event.kind) {
         case prefab_ai::EventKind::Text: if (aiReadOnlyTurn() || !g_ai.commands.editingFinished()) aiMessage(*g_ai.active, "AI", event.text, true); break;
         case prefab_ai::EventKind::Error: aiMessage(*g_ai.active, "错误", event.text); break;
         case prefab_ai::EventKind::Status: g_ai.status = event.payload.is_object() && event.payload.contains("tool") ? aiToolLabel(event.payload.value("tool", event.text)) + "…" : event.text; break;
-        case prefab_ai::EventKind::Connection: g_ai.active->connection = event.text; break;
+        case prefab_ai::EventKind::Connection: g_ai.active->connection = event.text; g_ai.status = event.text; break;
         case prefab_ai::EventKind::Models: aiUpdateModels(g_ai.preferences[g_ai.activeProvider], event.payload); break;
         case prefab_ai::EventKind::Question:
             if (!g_ai.question.empty()) g_ai.active->session.replyQuestion(event.payload.value("requestId", ""), ordered_json::object());
@@ -287,6 +287,10 @@ void pollAiTasks() {
         }
     }
     if (finished) {
+        if (!success && !g_ai.cancelling && g_ai.active->input.empty()) {
+            aiSetDraft(*g_ai.active, g_ai.active->submitted);
+            aiMessage(*g_ai.active, "状态", "本轮未完成，已恢复发送内容；可修改后重新发送。已完成的修改仍保留。");
+        }
         if (success && g_ai.activeMode == prefab_ai::WorkMode::Plan) {
             std::string plan; for (const auto& message : g_ai.active->messages) if (message.turnId == g_ai.turnId && message.role == "AI") { if (!plan.empty()) plan += "\n"; plan += message.text; }
             if (!plan.empty()) { g_ai.active->plan = plan; g_ai.active->planDocument = g_ai.target->identity(); }
@@ -330,7 +334,7 @@ bool startAi(AppState& st, bool discover, bool simulate = false) {
     g_ai.activeKey = conversation.key; g_ai.targetName = st.currentAbs.empty() ? st.currentName : st.currentAbs;
     g_ai.turnId = std::to_string(GetCurrentProcessId()) + ":" + std::to_string(g_ai.nextTurn++);
     g_ai.activeProvider = g_ai.provider; g_ai.activeMode = g_ai.mode; g_ai.activePermission = g_ai.permission;
-    g_ai.cancelling = false; g_ai.simulated = simulate; g_ai.simulatedDone = false;
+    g_ai.cancelling = false; g_ai.simulated = simulate; g_ai.simulatedDone = false; g_ai.simulatedSuccess = true;
     g_ai.completionAnnounced = g_ai.finishStopSent = false; g_ai.finishAt = 0; g_ai.finishingReply.reset();
     std::vector<int> selected;
     for (const auto& node : st.selectedNodes) if (st.editDocument->objectToken(node.first) == node.second) selected.push_back(node.first);
@@ -359,6 +363,7 @@ bool startAi(AppState& st, bool discover, bool simulate = false) {
     if (!simulate && !conversation.session.start(config, prompt, error)) { aiMessage(conversation, "错误", error); g_ai.active = nullptr; g_ai.target.reset(); g_ai.commands.clear(); return false; }
     g_ai.latestConnection[g_ai.provider] = conversation.key;
     if (conversation.messages.empty()) conversation.title = conversation.input.substr(0, conversation.input.find('\n'));
+    conversation.submitted = conversation.input;
     aiMessage(conversation, "你", conversation.input); aiSetDraft(conversation, ""); conversation.focusInput = true;
     conversation.follow = true; conversation.scroll = true; g_ai.status = "正在处理…"; saveGuiState(st); return true;
 }

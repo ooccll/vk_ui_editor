@@ -335,7 +335,7 @@ struct AiSession::Impl {
     }
     void version() {
         auto previous=versions.find(config.exe);
-        if(previous!=versions.end()) {emit(EventKind::Status,previous->second);return;}
+        if(previous!=versions.end()) return;
         HiddenProcess p;std::string error,versionText;
         if(p.start(config.exe,{"--version"},config.cwd,processEnv(),error)) {
             auto deadline=Clock::now()+std::chrono::seconds(3);
@@ -388,6 +388,7 @@ struct AiSession::Impl {
         turnStarted=true;
         auto previous=currentSession;
         send(p,Json{{"type","user"},{"message",{{"role","user"},{"content",turnPrompt(prompt)}}},{"parent_tool_use_id",nullptr},{"session_id",previous}});
+        emit(EventKind::Status,"正在思考…");
         auto deadline=protocolNow()+std::chrono::minutes(30);
         for(;;) {
             auto j=read(p,deadline); const auto type=str(j,"type");
@@ -477,6 +478,7 @@ struct AiSession::Impl {
         if(!config.effort.empty()) turn["effort"]=config.effort;
         turnStarted=true;
         auto started=rpc(p,"turn/start",turn); currentTurn=str(member(started,"turn"),"id");
+        emit(EventKind::Status,"正在思考…");
         connectedConfig=config;
         auto deadline=protocolNow()+std::chrono::minutes(30);
         for(;;) {
@@ -565,6 +567,7 @@ struct AiSession::Impl {
             }
         }
         connectedConfig=config;
+        emit(EventKind::Status,"正在思考…");
         auto result=rpc(p,"session/prompt",Json{{"sessionId",currentSession},{"prompt",Json::array({Json{{"type","text"},{"text",turnPrompt(prompt)}}})}},1800);
         auto reason=str(result,"stopReason");
         if(reason=="cancelled") throw std::runtime_error("__cancelled__");
@@ -585,7 +588,7 @@ struct AiSession::Impl {
         {std::lock_guard<std::mutex> lock(mutex);pendingQuestion.clear();questionAnswered=false;}
         worker=std::thread([this,discovery,prompt] {
             bool ok=true;
-            emit(EventKind::Status,discovery?"正在读取可用模型…":"正在连接 "+std::string(providerName(config.provider))+"…");
+            emit(EventKind::Status,discovery?"正在读取可用模型…":connectionAlive?"正在发送…":"正在连接 "+std::string(providerName(config.provider))+"…");
             try {version();switch(config.provider) {case Provider::Kscc:kscc(discovery,prompt);break;case Provider::Codex:codex(discovery,prompt);break;case Provider::Grok:grok(discovery,prompt);break;}}
             catch(const std::exception& e) {
                 const std::string reason=e.what();

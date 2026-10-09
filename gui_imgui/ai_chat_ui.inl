@@ -70,9 +70,10 @@ void aiDrawHumanInteraction(AppState& st, AiConversation& conversation) {
         const auto operations = g_ai.approval.value("operations", ordered_json::array());
         for (size_t i = 0; i < operations.size(); ++i) {
             const auto& op = operations[i];
+            if (!op.is_object() || !op.contains("op") || !op["op"].is_string()) { ImGui::TextWrapped("第 %d 项格式无效：%s", int(i + 1), op.dump().c_str()); continue; }
             static const std::map<std::string, std::string> names = {{"set_property", "修改属性"}, {"create_node", "新增节点"}, {"delete_node", "删除节点"}, {"move_node", "移动节点"}, {"add_component", "新增组件"}, {"remove_component", "删除组件"}};
             const auto kind = op.value("op", ""); std::string line = std::to_string(i + 1) + ". " + (names.count(kind) ? names.at(kind) : kind);
-            for (const char* field : {"object", "node", "parent", "component"}) if (op.contains(field) && op[field].is_object() && op[field].contains("id")) {
+            for (const char* field : {"object", "node", "parent", "component"}) if (op.contains(field) && op[field].is_object() && op[field].contains("id") && op[field]["id"].is_number_integer()) {
                 int id = op[field].value("id", -1); std::string name = std::to_string(id);
                 if (g_ai.target && g_ai.target->validObject(id)) name = g_ai.target->doc.arr[id].value("_name", name);
                 line += " · " + name; break;
@@ -223,12 +224,14 @@ void drawAiPanel(AppState& st) {
     } else ImGui::TextDisabled("%s", conversation.session.connected() ? "已连接 · 可继续对话" : "发送时自动连接");
     const float wrap = std::max(30.0f, available - 30 * g_uiScale);
     const float textH = ImGui::CalcTextSize(conversation.input.empty() ? " " : conversation.input.c_str(), nullptr, false, wrap).y;
-    const float inputH = std::clamp(textH, ImGui::GetTextLineHeight() * 3, ImGui::GetTextLineHeight() * 10) + ImGui::GetStyle().FramePadding.y * 2;
-    conversation.inputHeight = inputH;
+    const float desiredInputH = std::clamp(textH, ImGui::GetTextLineHeight() * 3, ImGui::GetTextLineHeight() * 10) + ImGui::GetStyle().FramePadding.y * 2;
     const bool narrow = available < 420 * g_uiScale;
     const float selectedHeight = conversation.skills.empty() ? 0 : line;
     const float contextHeight = line;
-    const float bottomH = inputH + (narrow ? line * 2 : line) + selectedHeight + contextHeight + line * 2 + 24 * g_uiScale;
+    const float fixedBottomH = (narrow ? line * 2 : line) + selectedHeight + contextHeight + line * 3 + 32 * g_uiScale;
+    const float inputH = std::min(desiredInputH, std::max(line, ImGui::GetContentRegionAvail().y - fixedBottomH - 40 * g_uiScale));
+    conversation.inputHeight = inputH;
+    const float bottomH = inputH + fixedBottomH;
     const float historyH = std::max(40 * g_uiScale, ImGui::GetContentRegionAvail().y - bottomH);
     ImGui::BeginChild("##ai-history", ImVec2(0, historyH));
     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::GetIO().MouseWheel > 0) conversation.follow = false;
@@ -344,5 +347,6 @@ void drawAiPanel(AppState& st) {
     aiDrawSkillMenu(st, conversation); aiDrawModelMenu(st);
     ImGui::EndChild(); ImGui::PopStyleColor(); ImGui::PopStyleVar();
     ImGui::TextDisabled("%s", busy ? "可写下一条草稿 · 设置下轮生效" : g_ai.ctrlEnter ? "Ctrl+Enter 发送 · Enter 换行" : "Enter 发送 · Shift+Enter 换行");
+    recordUiControl(st, "ai-send-hint");
     ImGui::PopID();
 }

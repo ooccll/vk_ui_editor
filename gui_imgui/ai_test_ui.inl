@@ -30,7 +30,7 @@ bool aiTestAction(AppState& st, const ordered_json& action, ordered_json& detail
         if (op == "ai-test-begin" && aiConversation(st).input.empty()) aiConversation(st).input = "测试编辑会话";
         details["started"] = startAi(st, action.value("discover", false), op == "ai-test-begin");
     } else if (op == "ai-stop" || op == "ai-test-end") { cancelAiTask(); pollAiTasks(); }
-    else if (op == "ai-test-complete") { g_ai.simulatedDone = true; pollAiTasks(); }
+    else if (op == "ai-test-complete") { g_ai.simulatedDone = true; g_ai.simulatedSuccess = action.value("success", true); pollAiTasks(); }
     else if (op == "ai-new-chat") aiNewConversation(st);
     else if (op == "ai-select-chat") {
         const auto key = action.value("key", "");
