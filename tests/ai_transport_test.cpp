@@ -175,7 +175,45 @@ int main(int argc, char** argv) {
             require(request->cancelled.load(), "Cancelled edit request stayed executable");
             send(mcp, {{"jsonrpc", "2.0"}, {"id", 6}, {"method", "ping"}});
             require(readJson(mcp)["result"].is_object(), "MCP server did not survive cancellation");
+            send(mcp, {{"jsonrpc", "2.0"}, {"id", 7}, {"method", "tools/call"}, {"params", {{"name", "approve_edit"}}}});
+            request = nextRequest(bridge); request->waitingForUser = true;
+#ifdef PREFAB_AI_TEST_BRIDGE_TIMEOUT_MS
+            constexpr DWORD humanWait = PREFAB_AI_TEST_BRIDGE_TIMEOUT_MS * 3;
+#else
+            constexpr DWORD humanWait = 2200;
+#endif
+            const auto waitingUntil = GetTickCount64() + humanWait;
+            while (GetTickCount64() < waitingUntil) Sleep(10);
+            std::string heartbeat;
+            require(!request->cancelled && mcp.readLine(heartbeat, 0) == ReadResult::Timeout,
+                    "Human waiting timed out or leaked transport heartbeat into MCP results");
+            request->waitingForUser = false;
+            request->response.set_value({{"answer", "approved"}});
+            auto approved = readJson(mcp);
+            require(approved["id"] == 7 && approved["result"]["answer"] == "approved", "Delayed approval response lost");
+            for (int i = 0; i < 500 && !request->responseDelivered; ++i) Sleep(2);
+            require(request->responseDelivered, "Long wait used expired acknowledgement deadline"); checks += 3;
+            send(mcp, {{"jsonrpc", "2.0"}, {"id", 8}, {"method", "tools/call"}, {"params", {{"name", "ask_user"}}}});
+            request = nextRequest(bridge); request->waitingForUser = true;
+            const auto cancelAt = GetTickCount64();
+            send(mcp, {{"jsonrpc", "2.0"}, {"method", "notifications/cancelled"}, {"params", {{"requestId", 8}}}});
+            require(readJson(mcp).contains("error"), "Question cancellation did not return");
+            for (int i = 0; i < 500 && !request->cancelled; ++i) Sleep(2);
+            require(request->cancelled && GetTickCount64() - cancelAt < 2000, "Human wait blocked cancellation"); checks += 2;
+#ifdef PREFAB_AI_TEST_BRIDGE_TIMEOUT_MS
+            send(mcp, {{"jsonrpc", "2.0"}, {"id", 9}, {"method", "tools/call"}, {"params", {{"name", "unresponsive_host"}}}});
+            request = nextRequest(bridge);
+            const auto timeoutAt = GetTickCount64();
+            require(readJson(mcp).contains("error"), "Ordinary unresponsive request lost finite timeout");
+            for (int i = 0; i < 500 && !request->cancelled; ++i) Sleep(2);
+            require(request->cancelled && GetTickCount64() - timeoutAt < PREFAB_AI_TEST_BRIDGE_TIMEOUT_MS * 3,
+                    "Ordinary request timeout or host cancellation no longer bounded"); checks += 2;
+#endif
+            send(mcp, {{"jsonrpc", "2.0"}, {"id", 10}, {"method", "tools/call"}, {"params", {{"name", "ask_user"}}}});
+            request = nextRequest(bridge); request->waitingForUser = true;
             mcp.terminate();
+            for (int i = 0; i < 500 && !request->cancelled; ++i) Sleep(2);
+            require(request->cancelled, "Disconnected CLI left approval executable"); ++checks;
             HiddenProcess bad; require(bad.start(self, {"--mcp", bridge.pipeName(), "wrong-token"}, cwd, {}, error), error.c_str());
             send(bad, initialize()); readJson(bad);
             send(bad, {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}});
@@ -183,7 +221,7 @@ int main(int argc, char** argv) {
             require(!bridge.takeRequest(), "Unauthenticated request reached GUI"); bad.terminate();
             HiddenProcess stopping; require(stopping.start(self, {"--mcp", bridge.pipeName(), bridge.token()}, cwd, {}, error), error.c_str());
             send(stopping, initialize()); readJson(stopping);
-            send(stopping, {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}}); request = nextRequest(bridge);
+            send(stopping, {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}}); request = nextRequest(bridge); request->waitingForUser = true;
             auto start = GetTickCount64(); bridge.stop(); require(GetTickCount64() - start < 2000 && request->cancelled.load(), "Bridge stop failed to cancel pending request");
             require(readJson(stopping).contains("error"), "Disconnected editor not reported"); stopping.terminate(); checks += 14;
         }

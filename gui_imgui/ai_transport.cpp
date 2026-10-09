@@ -19,7 +19,12 @@ constexpr size_t kMessageLimit = 32 * 1024 * 1024;
 constexpr size_t kOutputLimit = 64 * 1024 * 1024;
 constexpr size_t kQueuedLineLimit = 65536;
 constexpr size_t kStderrLimit = 1024 * 1024;
+#ifdef PREFAB_AI_TEST_BRIDGE_TIMEOUT_MS
+constexpr DWORD kBridgeTimeout = PREFAB_AI_TEST_BRIDGE_TIMEOUT_MS;
+#else
 constexpr DWORD kBridgeTimeout = 60000;
+#endif
+constexpr DWORD kBridgeHeartbeat = kBridgeTimeout < 4000 ? kBridgeTimeout / 4 : 1000;
 constexpr DWORD kInputWriteTimeout = 3000;
 
 struct Handle {
@@ -177,13 +182,18 @@ Json bridgeCall(const std::string& pipe, const std::string& token, const Json& r
     }
     if (!sendFrame(connection.value, Json{{"token", token}, {"request", request}}, stop, deadline)) throw std::runtime_error("Editor request write failed or timed out");
     Json response;
-    if (!receiveFrame(connection.value, response, stop, deadline)) throw std::runtime_error("Editor request failed or timed out");
+    for (;;) {
+        if (!receiveFrame(connection.value, response, stop, GetTickCount64() + kBridgeTimeout)) throw std::runtime_error("Editor request failed or timed out");
+        // Internal liveness frames never become tool results or expose secrets.
+        if (response.is_object() && response.value("bridge_waiting_for_user", false)) continue;
+        break;
+    }
     if (!response.is_object()) throw std::runtime_error("Invalid editor response");
     if (response.contains("bridge_error")) throw std::runtime_error(response.at("bridge_error").get<std::string>());
     if (!deliver(response)) throw std::runtime_error("MCP result delivery failed or cancelled");
     unsigned char acknowledgement = 1;
     // Acknowledgement failure after delivery must not emit a second RPC result.
-    transfer(connection.value, &acknowledgement, 1, true, stop, deadline);
+    transfer(connection.value, &acknowledgement, 1, true, stop, GetTickCount64() + 5000);
     return response;
 }
 } // namespace
@@ -404,7 +414,6 @@ struct EditorBridge::Impl {
             }
             if (!connected) return;
             try {
-                const auto deadline = GetTickCount64() + kBridgeTimeout;
                 Json envelope;
                 // Limit time a client can monopolize the single connection pre-auth.
                 if (receiveFrame(listener.value, envelope, stopEvent.value, GetTickCount64() + 5000)) {
@@ -422,10 +431,21 @@ struct EditorBridge::Impl {
                             auto future = item->response.get_future();
                             { std::lock_guard<std::mutex> lock(mutex); requests.push_back(item); }
                             bool completed = false;
-                            while (GetTickCount64() < deadline && WaitForSingleObject(stopEvent.value, 10) != WAIT_OBJECT_0) {
+                            auto lastTick = GetTickCount64(), deadline = lastTick + kBridgeTimeout, nextHeartbeat = lastTick;
+                            while (WaitForSingleObject(stopEvent.value, 10) != WAIT_OBJECT_0 && !item->cancelled.load()) {
                                 if (future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
                                     result = future.get(); completed = true; break;
                                 }
+                                const auto now = GetTickCount64();
+                                if (item->waitingForUser.load()) {
+                                    deadline += now - lastTick;
+                                    if (now >= nextHeartbeat) {
+                                        if (!sendFrame(listener.value, Json{{"bridge_waiting_for_user", true}}, stopEvent.value, now + kBridgeTimeout)) break;
+                                        nextHeartbeat = GetTickCount64() + kBridgeHeartbeat;
+                                    }
+                                }
+                                lastTick = now;
+                                if (now >= deadline) break;
                                 // If the CLI cancelled/exited, stale queued edits must not run.
                                 DWORD available = 0;
                                 if (!PeekNamedPipe(listener.value, nullptr, 0, nullptr, &available, nullptr)) break;
@@ -433,12 +453,12 @@ struct EditorBridge::Impl {
                             if (!completed) { item->cancelled.store(true); result = {{"bridge_error", "Editor request cancelled or timed out"}}; }
                         }
                     }
-                    if (sendFrame(listener.value, result, stopEvent.value, deadline)) {
+                    if (sendFrame(listener.value, result, stopEvent.value, GetTickCount64() + kBridgeTimeout)) {
                         // DisconnectNamedPipe discards unread bytes. An application
                         // acknowledgement avoids both data loss and blocking FlushFileBuffers.
                         unsigned char acknowledgement = 0;
                         if (transfer(listener.value, &acknowledgement, 1, false, stopEvent.value,
-                                 std::min<ULONGLONG>(deadline, GetTickCount64() + 5000)) && acknowledgement == 1 && dispatched)
+                                 GetTickCount64() + 5000) && acknowledgement == 1 && dispatched)
                             dispatched->responseDelivered.store(true);
                     }
                 }

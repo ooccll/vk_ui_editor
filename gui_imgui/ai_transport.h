@@ -38,6 +38,9 @@ struct BridgeRequest {
     std::promise<Json> response;
     // GUI must skip a cancelled request before accessing its target document.
     std::atomic<bool> cancelled{false};
+    // Set only while the host is displaying a pending approval/question. This
+    // suspends execution timeout; transport I/O and cancellation stay bounded.
+    std::atomic<bool> waitingForUser{false};
     // True only after the MCP worker has forwarded the result to CLI stdout.
     std::atomic<bool> responseDelivered{false};
 };
