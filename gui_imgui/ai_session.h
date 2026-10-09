@@ -45,6 +45,12 @@ public:
     void finishEditing();
     bool busy() const;
     bool connected() const;
+    // Pauses protocol deadlines while a host approval/question awaits the user.
+    // Cancellation remains responsive. Must be cleared after the user responds.
+    void setWaitingForUser(bool waiting);
+    // Asynchronously releases an idle connection, retaining its resume IDs.
+    // Returns false if busy; busy() is true briefly while releasing resources.
+    bool disconnect();
     // Answers: {questionId: {answers: [text]}}. Rejects stale/duplicate replies.
     bool replyQuestion(const std::string& requestId, const nlohmann::ordered_json& answers);
     std::vector<SessionEvent> drainEvents();

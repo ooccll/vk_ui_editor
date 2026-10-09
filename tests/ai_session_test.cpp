@@ -154,6 +154,16 @@ int main(int argc,char** argv) {
             require(session.discover(c,error),error);auto events=collect(session,60000);for(const auto& e:events) if(e.kind==EventKind::Models) output(e.payload);require(successful(events),"model discovery failed");return 0;
         }
         if(argc>2 && std::string(argv[1])=="--real") return real(std::string(argv[2])=="kscc"?Provider::Kscc:std::string(argv[2])=="codex"?Provider::Codex:Provider::Grok,self,cwd,argc>3?argv[3]:"");
+        if(argc>1 && std::string(argv[1])=="--wait-clock") {
+            AiSession session;std::string error;SessionConfig c;c.provider=Provider::Codex;c.exe=self;c.cwd=cwd;c.documentId="clock";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";
+            require(session.start(c,"[hang]",error),error);
+            auto until=GetTickCount64()+5000;while(!session.connected() && session.busy() && GetTickCount64()<until) Sleep(5);
+            require(session.connected(),"clock fixture did not connect");session.setWaitingForUser(true);
+            for(int seconds=0;seconds<125;++seconds) {Sleep(1000);require(session.busy(),"approval wait consumed inactivity deadline");}
+            session.setWaitingForUser(false);Sleep(200);require(session.busy(),"resuming approval wait immediately expired deadline");
+            auto at=GetTickCount64();session.cancel();collect(session);require(GetTickCount64()-at<3000,"approval cancellation unresponsive");
+            std::cout<<"PASS 125 second approval watchdog pause and cancellation"<<std::endl;return 0;
+        }
         if(argc>1) return 2;
         int checks=0;
         for(auto provider:{Provider::Kscc,Provider::Codex,Provider::Grok}) {
@@ -170,6 +180,10 @@ int main(int argc,char** argv) {
                 for(const auto& event:e) require(event.turnId==c.turnId,"event turn isolation lost");
             }
             c.readOnlyTurn=false;checks+=3;
+            auto disconnectAt=GetTickCount64();require(session.disconnect(),"idle disconnect rejected");
+            require(GetTickCount64()-disconnectAt<250,"idle disconnect blocked caller");collect(session);require(!session.connected(),"idle disconnect left process alive");
+            require(session.start(c,"continue",error),error);e=collect(session);require(successful(e)&&response(e)=="RESUMED","disconnect discarded resume ID");
+            require(session.start(c,"[pid]",error),error);pid=response(collect(session));checks+=3;
             HANDLE idle=OpenProcess(PROCESS_TERMINATE|SYNCHRONIZE,FALSE,DWORD(std::stoul(pid)));
             require(idle!=nullptr,"cannot terminate idle fixture");TerminateProcess(idle,3);WaitForSingleObject(idle,3000);CloseHandle(idle);
             require(!session.connected(),"idle process exit not detected");
@@ -182,7 +196,8 @@ int main(int argc,char** argv) {
             c.documentId="doc-b";require(session.start(c,"edit",error),error);e=collect(session);require(successful(e)&&response(e)=="HELLO","session leaked across documents");++checks;
             require(session.start(c,"[fail]",error),error);e=collect(session);require(!successful(e),"error was reported as success");++checks;
             if(provider!=Provider::Kscc) {require(session.start(c,"[bad-terminal]",error),error);e=collect(session);require(!successful(e),"unknown terminal marked successful");++checks;}
-            require(session.start(c,"[hang]",error),error);require(!session.start(c,"concurrent",error),"concurrent task accepted");Sleep(150);session.cancel();e=collect(session);require(!successful(e),"cancelled turn marked successful");checks+=2;
+            require(session.start(c,"[hang]",error),error);require(!session.start(c,"concurrent",error),"concurrent task accepted");Sleep(150);
+            require(!session.disconnect(),"busy disconnect accepted");session.setWaitingForUser(true);Sleep(25);session.cancel();e=collect(session);require(!successful(e),"cancelled turn marked successful");checks+=3;
             require(session.connected(),"cancellation destroyed a healthy connection");
             require(session.start(c,"[hang]",error),error);Sleep(150);auto completeAt=GetTickCount64();session.finishEditing();e=collect(session);
             require(successful(e) && GetTickCount64()-completeAt<5000,"editor completion blocked or became cancellation");

@@ -92,6 +92,10 @@ struct AiSession::Impl {
     bool questionAnswered = false;
     std::shared_ptr<HiddenProcess> process;
     std::mutex connectionMutex;
+    std::mutex timerMutex;
+    unsigned pauseSources=0;
+    Clock::duration pausedTime{};
+    Clock::time_point pauseStarted{};
     std::atomic<bool> connectionAlive{false};
     bool ready = false, turnStarted = false;
     SessionConfig connectedConfig;
@@ -107,6 +111,17 @@ struct AiSession::Impl {
     std::set<std::string> streamedItems;
     std::set<std::string> retiredTurns;
     bool ksccPartial=false;
+    Clock::time_point protocolNow() {
+        std::lock_guard<std::mutex> lock(timerMutex);
+        return (pauseSources?pauseStarted:Clock::now())-pausedTime;
+    }
+    void pauseTimer(unsigned source,bool waiting) {
+        std::lock_guard<std::mutex> lock(timerMutex);
+        const auto before=pauseSources;
+        if(waiting) pauseSources|=source;else pauseSources&=~source;
+        if(!before && pauseSources) pauseStarted=Clock::now();
+        else if(before && !pauseSources) pausedTime+=Clock::now()-pauseStarted;
+    }
     void emit(EventKind kind,const std::string& text={},Json data={}) {
         std::lock_guard<std::mutex> lock(mutex);
         if (editorFinished && kind == EventKind::Text) return;
@@ -179,8 +194,8 @@ struct AiSession::Impl {
         for(;;) {
             if(editorFinished) cancelTurn(p, true);
             if(cancelled) cancelTurn(p);
-            if(Clock::now()>deadline) throw std::runtime_error("CLI 响应超时，请检查登录、网络或模型后重试。");
-            if(Clock::now()-lastActivity>std::chrono::seconds(120)) throw std::runtime_error("CLI 已超过 120 秒没有返回进度，请检查登录、网络或模型后重试。");
+            if(protocolNow()>deadline) throw std::runtime_error("CLI 响应超时，请检查登录、网络或模型后重试。");
+            if(protocolNow()-lastActivity>std::chrono::seconds(120)) throw std::runtime_error("CLI 已超过 120 秒没有返回进度，请检查登录、网络或模型后重试。");
             std::string line;
             auto r=p.readLine(line,100);
             if(r==ReadResult::Closed) {
@@ -190,7 +205,7 @@ struct AiSession::Impl {
             if(r!=ReadResult::Line || line.empty()) continue;
             auto j=Json::parse(line,nullptr,false);
             if(j.is_discarded() || !j.is_object()) continue; // banners are not protocol
-            lastActivity=Clock::now();
+            lastActivity=protocolNow();
             return j;
         }
     }
@@ -230,6 +245,7 @@ struct AiSession::Impl {
                 pendingQuestion=requestId; questionAnswered=false; questionAnswer=Json();
             }
             emit(EventKind::Question,"请补充信息",Json{{"requestId",requestId},{"questions",member(params,"questions")}});
+            pauseTimer(2,true);
             Json answer;
             {
                 std::unique_lock<std::mutex> lock(mutex);
@@ -238,11 +254,12 @@ struct AiSession::Impl {
                 answer=questionAnswered?questionAnswer:Json::object();
                 pendingQuestion.clear(); questionAnswered=false;
             }
+            pauseTimer(2,false);
             if(cancelled || editorFinished) {
                 send(p,Json{{"jsonrpc","2.0"},{"id",id},{"error",{{"code",-32800},{"message","Turn stopped"}}}});
                 cancelTurn(p,editorFinished);
             }
-            lastActivity=Clock::now();
+            lastActivity=protocolNow();
             result=Json{{"answers",answer}};
         } else {
             send(p,Json{{"jsonrpc","2.0"},{"id",id},{"error",{{"code",-32601},{"message","Host only supports prefab editing tools; this request is unavailable."}}}});
@@ -272,13 +289,12 @@ struct AiSession::Impl {
     Json rpc(HiddenProcess& p,const std::string& method,const Json& params,int timeoutSeconds=90) {
         const int id=++serial;
         if(method=="session/prompt") {promptRpcId=id;turnStarted=true;}
-        lastActivity=Clock::now();
+        lastActivity=protocolNow();
         send(p,Json{{"jsonrpc","2.0"},{"id",id},{"method",method},{"params",params}});
-        auto deadline=Clock::now()+std::chrono::seconds(timeoutSeconds);
+        auto deadline=protocolNow()+std::chrono::seconds(timeoutSeconds);
         for(;;) {
             auto j=read(p,deadline);
-            const auto before=Clock::now();
-            if(handleRequest(p,j)) {deadline+=Clock::now()-before;continue;}
+            if(handleRequest(p,j)) continue;
             if(j.contains("id") && j["id"]==id) {
                 if(j.contains("error")) throw std::runtime_error(method+": "+str(j["error"],"message",j["error"].dump()));
                 return member(j,"result");
@@ -341,7 +357,7 @@ struct AiSession::Impl {
     Json ksccControl(HiddenProcess& p,const Json& request) {
         auto id=std::to_string(++serial);
         send(p,Json{{"type","control_request"},{"request_id",id},{"request",request}});
-        auto deadline=Clock::now()+std::chrono::seconds(60);
+        auto deadline=protocolNow()+std::chrono::seconds(60);
         for(;;) {
             auto j=read(p,deadline);
             if(str(j,"type")=="control_response" && str(member(j,"response"),"request_id")==id) {
@@ -372,7 +388,7 @@ struct AiSession::Impl {
         turnStarted=true;
         auto previous=currentSession;
         send(p,Json{{"type","user"},{"message",{{"role","user"},{"content",turnPrompt(prompt)}}},{"parent_tool_use_id",nullptr},{"session_id",previous}});
-        auto deadline=Clock::now()+std::chrono::minutes(30);
+        auto deadline=protocolNow()+std::chrono::minutes(30);
         for(;;) {
             auto j=read(p,deadline); const auto type=str(j,"type");
             auto id=str(j,"session_id"); if(!id.empty()) {
@@ -462,9 +478,9 @@ struct AiSession::Impl {
         turnStarted=true;
         auto started=rpc(p,"turn/start",turn); currentTurn=str(member(started,"turn"),"id");
         connectedConfig=config;
-        auto deadline=Clock::now()+std::chrono::minutes(30);
+        auto deadline=protocolNow()+std::chrono::minutes(30);
         for(;;) {
-            auto j=read(p,deadline); const auto before=Clock::now(); if(handleRequest(p,j)) {deadline+=Clock::now()-before;continue;} notify(j);
+            auto j=read(p,deadline); if(handleRequest(p,j)) continue; notify(j);
             if(str(j,"method")=="turn/completed") {
                 const auto& turnResult=member(member(j,"params"),"turn");
                 if(!currentTurn.empty() && str(turnResult,"id")!=currentTurn) continue;
@@ -564,6 +580,7 @@ struct AiSession::Impl {
         if(!discovery && (prompt.empty() || c.documentId.empty() || !exists(c.bridgeExe) || c.pipeName.empty() || c.token.empty())) {active=false;error="请先打开预制、输入需求并启动编辑器连接。";return false;}
         if(!currentTurn.empty()) retiredTurns.insert(currentTurn);
         if(c.turnId.empty()) c.turnId="turn-"+std::to_string(++turnSerial);
+        {std::lock_guard<std::mutex> lock(timerMutex);pauseSources=0;pausedTime=Clock::duration{};}
         config=std::move(c); cancelled=false; editorFinished=false; currentTurn.clear();turnStarted=false;streamedItems.clear();ksccPartial=false;lastActivity=Clock::now();
         {std::lock_guard<std::mutex> lock(mutex);pendingQuestion.clear();questionAnswered=false;}
         worker=std::thread([this,discovery,prompt] {
@@ -597,6 +614,18 @@ bool AiSession::busy() const {return impl_->active;}
 bool AiSession::connected() const {
     std::lock_guard<std::mutex> lock(impl_->connectionMutex);
     return impl_->connectionAlive && impl_->process && impl_->process->running();
+}
+void AiSession::setWaitingForUser(bool waiting) {impl_->pauseTimer(1,waiting);}
+bool AiSession::disconnect() {
+    if(impl_->active.exchange(true)) return false;
+    if(impl_->worker.joinable()) impl_->worker.join();
+    impl_->connectionAlive=false;
+    impl_->worker=std::thread([this] {
+        impl_->disconnect();
+        impl_->emit(EventKind::Connection,"连接已释放，下次发送恢复对话",Json{{"state","disconnected"}});
+        impl_->active=false;
+    });
+    return true;
 }
 bool AiSession::replyQuestion(const std::string& requestId,const nlohmann::ordered_json& answers) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
