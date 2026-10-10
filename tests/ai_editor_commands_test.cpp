@@ -136,7 +136,7 @@ int main() {
         auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
         prefab_ai::EditorCommands commands; commands.bind(d, {1}, "project");
         const auto schema = prefab_ai::editorToolSchemas();
-        check(schema.is_array() && schema.size() == 10, "MCP tool schemas");
+        check(schema.is_array() && schema.size() == 12, "MCP tool schemas");
         for (const auto& tool : schema) check(tool["inputSchema"]["type"] == "object", "object input schema");
         auto context = commands.call("prefab_get_context", ordered_json::object()); success(context);
         check(context["selectedNodes"][0]["id"] == 1 && context["untitled"] == true, "selection and untitled context");

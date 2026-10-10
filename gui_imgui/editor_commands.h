@@ -18,6 +18,8 @@ public:
     // Return arbitrary JSON, e.g. {"resources":[...]} or {"content":[MCP image content]}.
     std::function<ordered_json(const ordered_json&)> searchResources;
     std::function<ordered_json(const ordered_json&)> captureScreenshot;
+    std::function<ordered_json(const ordered_json&)> captureNodeScreenshot;
+    std::function<ordered_json(const ordered_json&)> inspectNodeVisual;
     void bind(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes, std::string cwd);
     // Production callers configure a unique turn ID after bind. Legacy tests may use bind alone.
     void configureTurn(std::string turnId, WorkMode mode, Permission permission, std::vector<SkillEntry> selectedSkills = {});

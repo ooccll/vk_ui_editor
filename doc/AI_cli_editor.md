@@ -73,6 +73,8 @@ Grok 连接检查最多等待 40 秒，要求会话 MCP 解析完成、预制工
 | `prefab_get_component_catalog` | 列出可添加组件 |
 | `prefab_search_resources` | 搜索现有资源 UUID、图片帧和字体 |
 | `prefab_capture_screenshot` | 返回当前目标文档最新渲染的 PNG 图片内容；颜色、按钮、文字、位置或布局问题应在读取上下文后优先调用 |
+| `prefab_capture_node_screenshot` | 按节点引用返回该节点当前渲染区域的 PNG 图片 |
+| `prefab_inspect_node_visual` | 按节点引用返回原始贴图和当前显示的 RGB/HEX、平均色、主色及图片内容 |
 | `prefab_read_skill_resource` | 按 skillPath 和相对 path 读取本轮选中技能的文本资料 |
 | `prefab_ask_user` | 提供 question 和可选 options，等待用户回答 |
 | `prefab_apply_operations` | 原子修改属性、数组、节点和组件；最后一批可同时结束编辑 |
@@ -84,7 +86,7 @@ Grok 连接检查最多等待 40 秒，要求会话 MCP 解析完成、预制工
 
 最后一批 `prefab_apply_operations` 设置 `finishEditing: true`，仅在批量提交成功后关闭本轮编辑权限并解锁。需要修改后检查时，检查结束再调用 `prefab_finish_editing`，携带当前 turnId、documentId 和 expectedRevision。封口后拒绝新文档操作，成功请求的重试仍可返回缓存结果。本地统计排除失败、重放和无变化操作，同一属性多次修改只计一项。
 
-资源搜索复用属性面板的异步资源目录；视觉问题在读取上下文后优先调用截图工具，截图按目标文档版本刷新并以标准 MCP 图片内容传给模型，渲染失败不会以旧图冒充最新结果。
+资源搜索复用属性面板的异步资源目录；视觉问题在读取上下文后优先调用节点截图工具，精确颜色问题调用节点视觉分析工具。节点视觉分析同时返回 SpriteFrame 原始贴图颜色和当前画面颜色；透明像素不计入平均色和主色，但单点采样保留 Alpha。所有截图按目标文档版本刷新并以标准 MCP 图片内容传给模型，渲染失败不会以旧图冒充最新结果。
 
 ## 验证
 

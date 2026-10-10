@@ -37,9 +37,11 @@ def reset_files():
     image.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGBA", (8, 8), (90, 150, 220, 255)).save(image)
     image.with_suffix(".png.meta").write_text(json.dumps({
-        "uuid": "81000000-0000-4000-8000-000000000000", "type": "sprite", "subMetas": {
-            "AI 测试资源": {"uuid": RESOURCE_UUID, "trimType": "auto", "rawWidth": 8, "rawHeight": 8,
-                            "width": 8, "height": 8, "offsetX": 0, "offsetY": 0}
+        "uuid": "81000000-0000-4000-8000-000000000000", "importer": "texture", "type": "sprite", "subMetas": {
+            "AI 测试资源": {"uuid": RESOURCE_UUID, "trimType": "auto", "rawTextureUuid": "81000000-0000-4000-8000-000000000000", "rawWidth": 8, "rawHeight": 8,
+                            "width": 8, "height": 8, "trimX": 0, "trimY": 0, "offsetX": 0, "offsetY": 0},
+            "InitialSprite": {"uuid": "20000000-0000-4000-8000-000000000000", "trimType": "auto", "rawTextureUuid": "81000000-0000-4000-8000-000000000000", "rawWidth": 8, "rawHeight": 8,
+                            "width": 8, "height": 8, "trimX": 0, "trimY": 0, "offsetX": 0, "offsetY": 0}
         }
     }, ensure_ascii=False), encoding="utf-8")
 
@@ -300,6 +302,16 @@ def main():
     assert first.size == second.size and first.tobytes() != second.tobytes()
     assert results[2]["revision"] > results[0]["revision"]
     assert tabs.pages(captures)[1]["rendered_revision"] == tabs.pages(captures)[1]["document_revision"]
+
+    node_visual = run("node_visual_tools", [action(3, "ai-test-begin"),
+        call(5, "capture_node_screenshot", object={"id": 1}),
+        call(9, "inspect_node_visual", object={"id": 1}, sample={"x": 0.5, "y": 0.5})])
+    visual_results = responses(node_visual)
+    node_shot = success(visual_results[0])["data"]
+    assert node_shot["content"][0]["type"] == "image" and node_shot["bounds"]["width"] > 0
+    inspected = success(visual_results[1])["data"]
+    assert inspected["displayColors"]["center"]["hex"].startswith("#") and inspected["source"]["available"]
+    assert inspected["source"]["colors"]["dominant"]["hex"] == "#5A96DC"
 
     resources = run("resource_catalog_callback", [action(3, "ai-test-begin")] +
                     [call(frame, "search_resources", query="AI 测试资源", type="cc.SpriteFrame", limit=10)

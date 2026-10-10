@@ -59,6 +59,11 @@ bool aiTestAction(AppState& st, const ordered_json& action, ordered_json& detail
                 for (const char* key : {"object", "node", "parent", "target", "component"})
                     if (operation.contains(key) && operation[key].is_object() && operation[key].contains("id") && !operation[key].contains("token")) operation[key]["token"] = doc.objectToken(operation[key]["id"].get<int>());
         }
+        if ((tool == "prefab_capture_node_screenshot" || tool == "prefab_inspect_node_visual") && g_ai.commands.document() &&
+            arguments.contains("object") && arguments["object"].is_object() && arguments["object"].contains("id") && !arguments["object"].contains("token")) {
+            const int id = arguments["object"].value("id", -1);
+            if (g_ai.commands.document()->validObject(id)) arguments["object"]["token"] = g_ai.commands.document()->objectToken(id);
+        }
         auto result = g_ai.commands.call(tool, arguments); details["result"] = result;
         if (!aiPauseTool(tool, arguments, result)) {
             if (tool == "prefab_apply_operations" && result.value("ok", false)) aiRepairViews();

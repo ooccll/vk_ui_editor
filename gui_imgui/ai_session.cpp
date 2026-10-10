@@ -50,6 +50,7 @@ const char* baseInstructions =
     "First call prefab_get_context, then inspect the relevant nodes and component properties. "
     "For visual questions about colors, buttons, labels, positions or layout, call prefab_capture_screenshot early after reading context, "
     "use the returned image to identify the visible target, and only inspect related nodes or properties as needed. "
+    "For exact RGB/HEX or a node's texture color, call prefab_inspect_node_visual with the node reference; for a focused visual crop, call prefab_capture_node_screenshot. "
     "Do not repeatedly query unrelated nodes when the screenshot already provides the answer. "
     "The user's selected nodes and current document are the default target. Do not edit files or run shell commands. "
     "Use prefab_apply_operations for small meaningful batches so the user sees progress live. "

@@ -120,6 +120,12 @@ ordered_json editorToolSchemas() {
     add("prefab_get_component_catalog", "List component types that can be added, their categories and defaults.", objectSchema());
     add("prefab_search_resources", "Search project assets to obtain valid UUIDs for set_resource. Resource types use Cocos names, e.g. cc.SpriteFrame.", objectSchema({{"query", text}, {"type", text}, {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}}}}, {"query"}));
     add("prefab_capture_screenshot", "Capture the latest rendered preview of the bound prefab as a standard MCP image content block. Use this early for visual questions about visible colors, buttons, labels, positions or layout; combine it with the tree and properties when identifying a node.", objectSchema());
+    add("prefab_capture_node_screenshot", "Capture the rendered pixels of one node as a cropped standard MCP PNG image. Supports any visible renderable node and is read-only.",
+        objectSchema({{"object", ref}, {"scale", {{"type", "number"}, {"minimum", 0.1}, {"maximum", 4.0}}}}, {"object"}));
+    const ordered_json sample = objectSchema({{"x", {{"type", "number"}, {"minimum", 0.0}, {"maximum", 1.0}}},
+                                                {"y", {{"type", "number"}, {"minimum", 0.0}, {"maximum", 1.0}}}}, {"x", "y"});
+    add("prefab_inspect_node_visual", "Inspect one node's rendered and source visual data. Returns deterministic RGB/HEX samples, average and dominant colors; for SpriteFrame nodes it also returns the cropped source image and metadata. Use for exact color questions instead of estimating pixels from a screenshot.",
+        objectSchema({{"object", ref}, {"sample", sample}}, {"object"}));
     add("prefab_read_skill_resource", "Read a UTF-8 text resource within a skill selected for this turn. Copy skillPath from context.skills; path must be relative to that skill directory. This tool never executes scripts.",
         objectSchema({{"skillPath", text}, {"path", text}}, {"skillPath", "path"}));
     add("prefab_ask_user", "Ask the user a question and wait for their answer. Provide optional concise choices.",
@@ -408,6 +414,10 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
             require(bool(searchResources), "unavailable", "资源搜索尚未连接"); result["data"] = searchResources(args);
         } else if (tool == "prefab_capture_screenshot") {
             require(bool(captureScreenshot), "unavailable", "截图尚未连接"); result["data"] = captureScreenshot(args);
+        } else if (tool == "prefab_capture_node_screenshot") {
+            require(bool(captureNodeScreenshot), "unavailable", "节点截图尚未连接"); result["data"] = captureNodeScreenshot(args);
+        } else if (tool == "prefab_inspect_node_visual") {
+            require(bool(inspectNodeVisual), "unavailable", "节点视觉分析尚未连接"); result["data"] = inspectNodeVisual(args);
         } else throw CommandError("unknown_tool", "未知工具：" + tool);
         return result;
     } catch (const CommandError& e) {
