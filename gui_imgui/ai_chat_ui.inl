@@ -297,8 +297,12 @@ void drawAiPanel(AppState& st) {
     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::GetIO().MouseWheel > 0) conversation.follow = false;
     if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 2 * g_uiScale && ImGui::GetIO().MouseWheel < 0) conversation.follow = true;
     if (conversation.messages.empty()) ImGui::TextWrapped("描述你的需求。可以先讨论或制定计划，再让 AI 修改当前预制。修改后由你保存。");
-    for (auto& message : conversation.messages)
-        aiSelectableMessage(st, message, conversation, message.role != "操作");
+    for (size_t i = 0; i < conversation.messages.size(); ++i) {
+        auto& message = conversation.messages[i];
+        const bool operation = message.role == "操作";
+        aiSelectableMessage(st, message, conversation, !operation);
+        if (operation && (i + 1 == conversation.messages.size() || conversation.messages[i + 1].role != "操作")) ImGui::Spacing();
+    }
     aiDrawHumanInteraction(st, conversation);
     if (!conversation.plan.empty()) {
         ImGui::BeginDisabled(busy || conversation.planDocument != st.editDocument->identity());
