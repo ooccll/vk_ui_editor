@@ -138,10 +138,12 @@ def main():
     frame = json.loads(png.with_suffix('.json').read_text(encoding='utf-8'))[0]
     assert frame == {'name': '帧.png', 'texturePath': 'UIAtlas2/子目录/图集.png',
                      'rect': {'x': 0, 'y': 0, 'w': 64, 'h': 32}, 'offset': {'x': 0, 'y': 0},
-                     'rotated': False, 'originalSize': {'w': 64, 'h': 32}}
+                     'rotated': False, 'originalSize': {'w': 64, 'h': 32},
+                     'centerRect': {'x': 0, 'y': 0, 'w': 64, 'h': 32}}
     frame = json.loads(legacy.with_suffix('.json').read_text(encoding='utf-8'))[0]
-    # Cocos checks the misspelled borderRgith key, so borderRight alone omits centerRect.
-    assert 'centerRect' not in frame
+    # Cocos checks the misspelled borderRgith key. A missing key becomes undefined,
+    # and undefined != 0 is true in JavaScript, so centerRect is always emitted.
+    assert frame['centerRect'] == {'x': 0, 'y': 0, 'w': 57, 'h': 32}
     assert frame['rotated'] and frame['offset']['x'] == -3
     refreshed = png.with_suffix('.json').read_bytes()
     assert not refreshed.endswith(b'\n')

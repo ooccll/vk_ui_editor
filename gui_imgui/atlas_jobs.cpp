@@ -550,7 +550,9 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
                     const auto top = sub.value("borderTop", ordered_json(0));
                     const auto bottom = sub.value("borderBottom", ordered_json(0));
                     // Keep the current Cocos Creator plugin behavior, including its borderRgith typo.
-                    if (left != 0 || bottom != 0 || top != 0 || sub.value("borderRgith", ordered_json(0)) != 0) {
+                    // In JavaScript, a missing borderRgith is undefined and undefined != 0 is true.
+                    const bool cocosBorderTypoCondition = !sub.contains("borderRgith") || sub.at("borderRgith") != 0;
+                    if (left != 0 || bottom != 0 || top != 0 || cocosBorderTypoCondition) {
                         const auto width = number("width").get<double>() - right.get<double>() - left.get<double>();
                         const auto height = number("height").get<double>() - bottom.get<double>() - top.get<double>();
                         frame["centerRect"] = {{"x", javascriptNumber(left)}, {"y", javascriptNumber(top)},
