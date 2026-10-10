@@ -46,12 +46,14 @@ float aiMessageHeight(const std::string& text, float width, const ImVec2& paddin
     if (lines == 0 || (!text.empty() && text.back() == '\n')) ++lines;
     return std::ceil(lines * ImGui::GetTextLineHeight() + padding.y * 2);
 }
-void aiSelectableMessage(AppState& st, AiMessage& message, AiConversation& conversation) {
+void aiSelectableMessage(AppState& st, AiMessage& message, AiConversation& conversation, bool addSpacing = true) {
     // Streaming may emit separators without a response before a tool call.
     // Keep those chunks for subsequent deltas, but do not render an empty card.
     if (message.role == "AI" && message.text.find_first_not_of(" \t\r\n") == std::string::npos) return;
     ImGui::PushID(int(message.id));
-    if (message.role != "操作")
+    const bool human = message.role == "你";
+    const bool showRole = !human && message.role != "AI" && message.role != "操作";
+    if (showRole)
         ImGui::TextColored(ImColor(message.role == "错误" ? IM_COL32(245, 120, 100, 255) : palette::kTextDim), "%s", message.role.c_str());
     const auto id = ImGui::GetID("##message");
     const bool selecting = ImGui::GetActiveID() == id;
@@ -64,10 +66,18 @@ void aiSelectableMessage(AppState& st, AiMessage& message, AiConversation& conve
     const float width = ImGui::GetContentRegionAvail().x;
     const ImVec2 padding(2 * g_uiScale, 3 * g_uiScale);
     const float height = aiMessageHeight(message.displayed, width, padding);
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+    if (human) {
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, palette::kAccent);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, palette::kAccentHover);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, palette::kAccentHover);
+        ImGui::PushStyleColor(ImGuiCol_Border, palette::kAccentHover);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f * g_uiScale);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * g_uiScale);
+    } else ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, padding);
     ImGui::InputTextMultiline("##message", message.buffer.data(), message.buffer.size(), ImVec2(width, height), ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
     ImGui::PopStyleVar(); ImGui::PopStyleColor();
+    if (human) { ImGui::PopStyleVar(2); ImGui::PopStyleColor(4); }
     recordUiControl(st, "ai-message:" + std::to_string(message.id));
     if (ImGui::IsItemActive()) { conversation.follow = false; if (message.displayed != message.text) conversation.unread = true; }
     const auto rectMin = ImGui::GetItemRectMin(), rectMax = ImGui::GetItemRectMax();
@@ -77,7 +87,7 @@ void aiSelectableMessage(AppState& st, AiMessage& message, AiConversation& conve
         if (ImGui::MenuItem("复制整段对话")) ImGui::SetClipboardText(aiAllText(conversation).c_str());
         ImGui::EndPopup();
     }
-    ImGui::Spacing(); ImGui::PopID();
+    if (addSpacing) ImGui::Spacing(); ImGui::PopID();
 }
 void aiDrawHumanInteraction(AppState& st, AiConversation& conversation) {
     if (g_ai.active != &conversation) return;
@@ -284,17 +294,8 @@ void drawAiPanel(AppState& st) {
     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::GetIO().MouseWheel > 0) conversation.follow = false;
     if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 2 * g_uiScale && ImGui::GetIO().MouseWheel < 0) conversation.follow = true;
     if (conversation.messages.empty()) ImGui::TextWrapped("描述你的需求。可以先讨论或制定计划，再让 AI 修改当前预制。修改后由你保存。");
-    for (size_t i = 0; i < conversation.messages.size();) {
-        if (conversation.messages[i].role == "操作") {
-            size_t end = i + 1; while (end < conversation.messages.size() && conversation.messages[end].role == "操作") ++end;
-            ImGui::PushID(int(conversation.messages[i].id));
-            if (ImGui::TreeNode(("操作记录（" + std::to_string(end - i) + "）").c_str())) {
-                for (size_t n = i; n < end; ++n) aiSelectableMessage(st, conversation.messages[n], conversation);
-                ImGui::TreePop();
-            }
-            ImGui::PopID(); i = end;
-        } else { aiSelectableMessage(st, conversation.messages[i], conversation); ++i; }
-    }
+    for (auto& message : conversation.messages)
+        aiSelectableMessage(st, message, conversation, message.role != "操作");
     aiDrawHumanInteraction(st, conversation);
     if (!conversation.plan.empty()) {
         ImGui::BeginDisabled(busy || conversation.planDocument != st.editDocument->identity());
