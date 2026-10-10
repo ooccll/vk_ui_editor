@@ -64,7 +64,7 @@ void aiSelectableMessage(AppState& st, AiMessage& message, AiConversation& conve
         message.buffer.assign(message.displayed.begin(), message.displayed.end()); message.buffer.push_back(0);
     }
     const float width = ImGui::GetContentRegionAvail().x;
-    const ImVec2 padding(2 * g_uiScale, 3 * g_uiScale);
+    const ImVec2 padding(2 * g_uiScale, addSpacing ? 3 * g_uiScale : 0);
     const float height = aiMessageHeight(message.displayed, width, padding);
     if (human) {
         ImGui::PushStyleColor(ImGuiCol_FrameBg, palette::kAccent);
@@ -74,9 +74,11 @@ void aiSelectableMessage(AppState& st, AiMessage& message, AiConversation& conve
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f * g_uiScale);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * g_uiScale);
     } else ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+    if (!addSpacing) ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, padding);
     ImGui::InputTextMultiline("##message", message.buffer.data(), message.buffer.size(), ImVec2(width, height), ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
     ImGui::PopStyleVar();
+    if (!addSpacing) ImGui::PopStyleVar();
     if (human) { ImGui::PopStyleVar(2); ImGui::PopStyleColor(4); }
     else ImGui::PopStyleColor();
     recordUiControl(st, "ai-message:" + std::to_string(message.id));
