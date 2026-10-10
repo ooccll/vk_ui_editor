@@ -245,16 +245,13 @@ void aiDrawModelMenu(AppState& st, const ImVec2* restorePosition) {
         }
         recordUiControl(st, "ai-effort"); break;
     }
-    ImGui::BeginDisabled(pref.discovery && pref.discovery->busy());
-    if (ImGui::Button("刷新模型")) aiDiscover(st, true);
-    recordUiControl(st, "ai-refresh-models"); ImGui::EndDisabled();
-    if (pref.discovery && pref.discovery->busy()) { ImGui::SameLine(); ImGui::TextDisabled("正在加载…"); }
+    if (pref.discovery && pref.discovery->busy()) ImGui::TextDisabled("正在加载…");
     if (!pref.discoveryError.empty()) ImGui::TextWrapped("%s", pref.discoveryError.c_str());
-    if (ImGui::TreeNode("手动指定模型")) {
-        ImGui::SetNextItemWidth(280 * g_uiScale);
-        if (aiTextField("##model-id", pref.model)) { pref.effort.clear(); saveGuiState(st); }
-        recordUiControl(st, "ai-model-id"); ImGui::TreePop();
-    }
+    const ui::DialogButton buttons[] = {
+        {"确定", "ai-model-confirm", ui::kPrimaryButton, true,
+         ImGui::CalcTextSize("确认模型选择").x + ImGui::GetStyle().FramePadding.x * 2}};
+    if (ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons) == 0)
+        ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 void drawAiPanel(AppState& st) {
