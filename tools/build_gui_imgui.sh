@@ -20,13 +20,26 @@ toks = sorted({t.replace(bs, "/") for t in s.split()
 toks = [t for t in toks if t != "src/main.cpp"]     # GUI 自带 main
 io.open(out + "/kernel.txt", "w", encoding="utf-8", newline=nl).write(nl.join(toks) + nl)
 print("[list] kernel cpp=%d (excl. main.cpp)" % len(toks))
+ft = sorted({t.replace("%FT%" + bs, "third_party/freetype/").replace(bs, "/")
+             for t in s.split() if t.startswith("%FT%" + bs) and t.endswith(".c")})
+io.open(out + "/freetype.txt", "w", encoding="utf-8", newline=nl).write(nl.join(ft) + nl)
+print("[list] freetype c=%d" % len(ft))
 worker = io.open("tools/ccreator_export.js", encoding="utf-8").read()
 io.open("gui_imgui/build/ccreator_worker_data.h", "w", encoding="utf-8", newline=nl).write(
     '#pragma once\ninline constexpr const char* kCcreatorWorkerSource = R"CCREWORKER(' + worker + ')CCREWORKER";\n')
 PY
 
-echo "[1/1] compiling ImGui + kernel + app (zig c++) ..."
-zig c++ -std=c++17 -O2 -w -ffp-contract=off \
+# Always build our own portable FreeType: build/libfreetype.a may be a stale
+# native-CPU library even when the GUI itself is compiled for generic x64.
+echo "[1/2] compiling generic x64 FreeType ..."
+zig build-lib -target x86_64-windows-gnu -mcpu=baseline \
+    -static -lc -OReleaseFast -DNDEBUG -DFT2_BUILD_LIBRARY \
+    -Ithird_party/ft-config -Ithird_party/freetype/include \
+    $(tr '\n' ' ' < "$OUT/lists/freetype.txt") \
+    -femit-bin="$OUT/libfreetype.a"
+
+echo "[2/2] compiling ImGui + kernel + app (zig c++) ..."
+zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O2 -w -ffp-contract=off \
     -DIMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS \
     -I. -Isrc -Ithird_party/nlohmann -Ithird_party/stb -Ithird_party/skia-capi \
     -Ithird_party/freetype/include -I"$IG" -I"$IG/backends" \
@@ -34,7 +47,7 @@ zig c++ -std=c++17 -O2 -w -ffp-contract=off \
     "$IG/imgui.cpp" "$IG/imgui_draw.cpp" "$IG/imgui_tables.cpp" "$IG/imgui_widgets.cpp" \
     "$IG/backends/imgui_impl_win32.cpp" "$IG/backends/imgui_impl_dx11.cpp" \
     $(tr '\n' ' ' < "$OUT/lists/kernel.txt") \
-    build/libfreetype.a \
+    "$OUT/libfreetype.a" \
     -L"$MINGWLIB" -ld3dcompiler -ld3d11 -ldxgi -ldwmapi -limm32 -lole32 -luser32 -lgdi32 -lshell32 -ladvapi32 \
     -Wl,--subsystem,windows \
     -o "$OUT/vk_ui_editor.exe"

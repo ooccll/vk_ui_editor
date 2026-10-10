@@ -11,7 +11,8 @@ rem Built into a static library first: zig c++ cannot compile C sources while
 rem -std=c++17 is in effect, so the C library and the C++ tool are separate steps.
 set FT=third_party\freetype
 echo [1/2] building FreeType static library...
-zig build-lib -static -lc -OReleaseFast -DNDEBUG -DFT2_BUILD_LIBRARY ^
+rem Pin both FreeType and C++ to generic x64, never the build machine's CPU.
+zig build-lib -target x86_64-windows-gnu -mcpu=baseline -static -lc -OReleaseFast -DNDEBUG -DFT2_BUILD_LIBRARY ^
     -Ithird_party\ft-config -I%FT%\include ^
     %FT%\src\base\ftsystem.c %FT%\src\base\ftdebug.c %FT%\src\base\ftinit.c ^
     %FT%\src\base\ftbase.c %FT%\src\base\ftbitmap.c %FT%\src\base\ftglyph.c ^
@@ -29,7 +30,7 @@ rem ------------------------------------------------------- prefab_preview_c++
 rem -ffp-contract=off keeps float arithmetic step-by-step like numpy (pixel parity
 rem for the PNG path); it is harmless for the state chain.
 echo [2/2] building prefab_preview_c++.exe...
-zig c++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra ^
+zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O2 -ffp-contract=off -Wall -Wextra ^
     -I. -Isrc -Ithird_party\stb -Ithird_party\nlohmann -Ithird_party\skia-capi ^
     -Ithird_party\freetype\include ^
     src\main.cpp src\commands_state.cpp src\commands_compare.cpp src\commands_render.cpp src\commands_incr_selftest.cpp src\commands_query.cpp src\prefab_tree.cpp ^

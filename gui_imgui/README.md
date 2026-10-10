@@ -29,6 +29,16 @@ build.cmd          :: 实际执行 tools\build_gui_imgui.sh
 产物 `gui_imgui/build/vk_ui_editor.exe`（实测约 4.8 MB，stripped；依赖仅系统 DLL：
 `USER32/GDI32/SHELL32/d3d11/d3dcompiler_47/dwmapi` + 系统 UCRT）。
 
+发布构建固定使用 `-target x86_64-windows-gnu -mcpu=baseline`，主程序、内核和
+FreeType 均采用通用 x64/SSE2 指令集。GUI 构建会重新生成自己的
+`gui_imgui/build/libfreetype.a`，避免链接以前按构建机 CPU 优化的旧字体库。
+Zig 未指定 CPU 时会使用本机指令集；在其他电脑上可能直到加载预制或绘制文字时
+才触发非法指令异常（`0xC000001D`）。这类问题需要结合目标电脑 CPU 和异常代码确认，
+不能仅凭 Windows 10/11 版本判断。
+
+完成 CLI 和 GUI 构建后，运行 `python tests/windows_x64_compatibility.py` 审计两个 exe
+及各自字体库中的 AVX/BMI 等高于 SSE2 的指令。该检查不替代 Windows 10 实机验证。
+
 构建显式定义 `IMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS`，并链接系统 `imm32` 库。
 Zig 当前使用的非 MSVC 编译环境下，ImGui 默认关闭 Windows 输入法定位；此选项启用其
 内置光标位置同步，让搜索、节点改名、属性编辑及 AI 多行输入框的中文输入法候选框跟随插入位置。
