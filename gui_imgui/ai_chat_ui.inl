@@ -12,14 +12,19 @@ bool aiTextField(const char* label, std::string& text) {
 const char* aiModeLabel(prefab_ai::WorkMode mode) {
     return mode == prefab_ai::WorkMode::Discuss ? "讨论" : mode == prefab_ai::WorkMode::Plan ? "计划" : "执行";
 }
+float aiMenuButtonWidth(const char* label) {
+    return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetFontSize();
+}
 bool aiMenuButton(const std::string& label, const char* id, float width = 0) {
     const float arrow = ImGui::GetFontSize();
-    if (width <= 0) width = ImGui::CalcTextSize(label.c_str()).x + ImGui::GetStyle().FramePadding.x * 2 + arrow;
+    if (width <= 0) width = aiMenuButtonWidth(label.c_str());
     const bool pressed = ImGui::Button(("##" + std::string(id)).c_str(), ImVec2(width, 0));
     const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
     const auto pad = ImGui::GetStyle().FramePadding;
     ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), ImVec2(min.x + pad.x, min.y + pad.y), ImVec2(max.x - arrow - pad.x, max.y), max.x - arrow - pad.x, label.c_str(), nullptr, nullptr);
-    ImGui::RenderArrow(ImGui::GetWindowDrawList(), ImVec2(max.x - arrow - pad.x, min.y + pad.y), ImGui::GetColorU32(ImGuiCol_Text), ImGuiDir_Down, 0.65f);
+    const float arrowScale = 0.65f;
+    const float arrowY = (min.y + max.y - arrow * arrowScale) * 0.5f;
+    ImGui::RenderArrow(ImGui::GetWindowDrawList(), ImVec2(max.x - arrow - pad.x, arrowY), ImGui::GetColorU32(ImGuiCol_Text), ImGuiDir_Down, arrowScale);
     return pressed;
 }
 std::string aiAllText(const AiConversation& conversation) {
@@ -278,7 +283,12 @@ void drawAiPanel(AppState& st) {
     const float wrap = std::max(30.0f, available - 30 * g_uiScale);
     const float textH = ImGui::CalcTextSize(conversation.input.empty() ? " " : conversation.input.c_str(), nullptr, false, wrap).y;
     const float desiredInputH = std::clamp(textH, ImGui::GetTextLineHeight() * 3, ImGui::GetTextLineHeight() * 10) + ImGui::GetStyle().FramePadding.y * 2;
-    const bool narrow = available < 420 * g_uiScale;
+    const auto& style = ImGui::GetStyle();
+    const float sendWidth = std::max(ImGui::CalcTextSize("发送").x, ImGui::CalcTextSize("停止").x) + style.FramePadding.x * 2;
+    const float modelMinWidth = aiMenuButtonWidth("模型选择");
+    const float plusWidth = ImGui::CalcTextSize("＋").x + style.FramePadding.x * 2;
+    const float toolbarMinWidth = plusWidth + aiMenuButtonWidth(aiModeLabel(g_ai.mode)) + modelMinWidth + sendWidth + style.ItemSpacing.x * 3;
+    const bool narrow = available - style.WindowPadding.x * 2 < toolbarMinWidth;
     const float selectedHeight = conversation.skills.empty() ? 0 : line;
     const float panelBottom = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y;
     const float composerChromeH = (narrow ? line * 2 : line) + selectedHeight + 18 * g_uiScale;
@@ -377,21 +387,26 @@ void drawAiPanel(AppState& st) {
     auto& pref = g_ai.preferences[g_ai.provider];
     std::string model = pref.model.empty() ? std::string(prefab_ai::providerName(static_cast<prefab_ai::Provider>(g_ai.provider))) + " · 默认" : pref.model;
     if (!pref.effort.empty()) model += " · " + pref.effort;
-    const float sendWidth = ImGui::GetFrameHeight() + 12 * g_uiScale;
-    const float modelWidth = std::max(28.0f, ImGui::GetContentRegionAvail().x - sendWidth - ImGui::GetStyle().ItemSpacing.x);
+    const float modelWidth = std::max(modelMinWidth, ImGui::GetContentRegionAvail().x - sendWidth - style.ItemSpacing.x);
     if (aiMenuButton(model, "model", modelWidth)) ImGui::OpenPopup("ai-model-menu");
     recordUiControl(st, "ai-model"); recordUiControl(st, "ai-provider");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s%s", model.c_str(), busy ? "（下轮生效）" : "");
     ImGui::SameLine();
+    const ImVec4* buttonColors = busy ? ui::kDangerButton : ui::kPrimaryButton;
+    ImGui::PushStyleColor(ImGuiCol_Button, buttonColors[0]);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, buttonColors[1]);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, buttonColors[2]);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
     if (busy) {
         ImGui::BeginDisabled(g_ai.cancelling);
-        if (ImGui::Button("■##stop", ImVec2(sendWidth, 0))) cancelAiTask();
+        if (ImGui::Button("停止##stop", ImVec2(sendWidth, 0))) cancelAiTask();
         recordUiControl(st, "ai-stop"); ImGui::EndDisabled();
     } else {
         ImGui::BeginDisabled(!st.editDocument->hasDocument() || conversation.input.find_first_not_of(" \r\n\t") == std::string::npos);
-        if (ImGui::Button("↑##send", ImVec2(sendWidth, 0)) || sendKey) startAi(st, false);
+        if (ImGui::Button("发送##send", ImVec2(sendWidth, 0)) || sendKey) startAi(st, false);
         recordUiControl(st, "ai-send"); ImGui::EndDisabled();
     }
+    ImGui::PopStyleColor(4);
     aiDrawSkillMenu(st, conversation); aiDrawModelMenu(st, reopenModelMenu ? &conversation.modelMenuPosition : nullptr);
     ImGui::EndChild(); ImGui::PopStyleColor(); ImGui::PopStyleVar();
     recordUiControl(st, "ai-composer");
