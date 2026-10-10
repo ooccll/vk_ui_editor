@@ -119,7 +119,7 @@ ordered_json editorToolSchemas() {
     add("prefab_get_properties", "Read editable property paths, values, types and constraints. Include the object id and token from get_tree or the references returned by this tool. references lists valid objects referenced by property values, including Lua variables and tables. Query those objects to edit their exposed properties. Synthetic /@position, /@scale, /@rotation use {x,y,z}.", objectSchema({{"object", ref}}, {"object"}));
     add("prefab_get_component_catalog", "List component types that can be added, their categories and defaults.", objectSchema());
     add("prefab_search_resources", "Search project assets to obtain valid UUIDs for set_resource. Resource types use Cocos names, e.g. cc.SpriteFrame.", objectSchema({{"query", text}, {"type", text}, {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}}}}, {"query"}));
-    add("prefab_capture_screenshot", "Capture the current bound prefab preview after applied edits.", objectSchema());
+    add("prefab_capture_screenshot", "Capture the latest rendered preview of the bound prefab as a standard MCP image content block. Use this early for visual questions about visible colors, buttons, labels, positions or layout; combine it with the tree and properties when identifying a node.", objectSchema());
     add("prefab_read_skill_resource", "Read a UTF-8 text resource within a skill selected for this turn. Copy skillPath from context.skills; path must be relative to that skill directory. This tool never executes scripts.",
         objectSchema({{"skillPath", text}, {"path", text}}, {"skillPath", "path"}));
     add("prefab_ask_user", "Ask the user a question and wait for their answer. Provide optional concise choices.",

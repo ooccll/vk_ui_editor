@@ -232,9 +232,14 @@ int main() {
         commands.searchResources = [](const ordered_json&) { return ordered_json{{"loading", true}, {"items", ordered_json::array()}}; };
         result = commands.call("prefab_search_resources", {{"query", "button"}}); success(result);
         check(result["data"]["loading"] == true, "resource callback wrapper");
-        commands.captureScreenshot = [](const ordered_json&) { return ordered_json{{"content", ordered_json::array()}, {"width", 10}, {"height", 20}}; };
+        commands.captureScreenshot = [](const ordered_json&) {
+            return ordered_json{{"content", ordered_json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", "aGVsbG8="}}})}, {"width", 10}, {"height", 20}};
+        };
         result = commands.call("prefab_capture_screenshot", ordered_json::object()); success(result);
         check(result["data"]["width"] == 10, "screenshot callback wrapper");
+        check(result["data"]["content"].size() == 1 && result["data"]["content"][0]["type"] == "image" &&
+              result["data"]["content"][0]["mimeType"] == "image/png" && !result["data"]["content"][0]["data"].get<std::string>().empty(),
+              "screenshot image content wrapper");
         commands.clear(); failure(commands.call("prefab_get_context", ordered_json::object()), "document_closed");
         // Unsaved tail records can reuse an index: replacement must invalidate old view state.
         inspector::EditDocument replacement; replacement.createEmpty();

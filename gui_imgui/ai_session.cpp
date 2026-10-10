@@ -48,6 +48,9 @@ std::string clean(std::string value, const std::string& token, bool truncate = t
 const char* baseInstructions =
     "You are editing the prefab currently open in the host editor. Use only the prefab_editor MCP tools. "
     "First call prefab_get_context, then inspect the relevant nodes and component properties. "
+    "For visual questions about colors, buttons, labels, positions or layout, call prefab_capture_screenshot early after reading context, "
+    "use the returned image to identify the visible target, and only inspect related nodes or properties as needed. "
+    "Do not repeatedly query unrelated nodes when the screenshot already provides the answer. "
     "The user's selected nodes and current document are the default target. Do not edit files or run shell commands. "
     "Use prefab_apply_operations for small meaningful batches so the user sees progress live. "
     "A tool error means no success: inspect the current context and correct the operation. "
