@@ -12,9 +12,6 @@ bool aiTextField(const char* label, std::string& text) {
 const char* aiModeLabel(prefab_ai::WorkMode mode) {
     return mode == prefab_ai::WorkMode::Discuss ? "讨论" : mode == prefab_ai::WorkMode::Plan ? "计划" : "执行";
 }
-const char* aiPermissionLabel(prefab_ai::Permission permission) {
-    return permission == prefab_ai::Permission::ReadOnly ? "只读" : permission == prefab_ai::Permission::Confirm ? "修改前确认" : "自动编辑";
-}
 bool aiMenuButton(const std::string& label, const char* id, float width = 0) {
     const float arrow = ImGui::GetFontSize();
     if (width <= 0) width = ImGui::CalcTextSize(label.c_str()).x + ImGui::GetStyle().FramePadding.x * 2 + arrow;
@@ -374,15 +371,6 @@ void drawAiPanel(AppState& st) {
     recordUiControl(st, "ai-mode");
     if (ImGui::BeginPopup("ai-mode-menu")) {
         for (int i = 0; i < 3; ++i) if (ImGui::Selectable(aiModeLabel(static_cast<prefab_ai::WorkMode>(i)), int(g_ai.mode) == i)) { g_ai.mode = static_cast<prefab_ai::WorkMode>(i); saveGuiState(st); }
-        ImGui::EndPopup();
-    }
-    ImGui::SameLine();
-    const char* permissionLabel = available < 240 * g_uiScale ? (g_ai.permission == prefab_ai::Permission::Confirm ? "确认" : g_ai.permission == prefab_ai::Permission::AutoEdit ? "自动" : "只读") : aiPermissionLabel(g_ai.permission);
-    if (aiMenuButton(permissionLabel, "permission")) ImGui::OpenPopup("ai-permission-menu");
-    recordUiControl(st, "ai-permission");
-    if (ImGui::BeginPopup("ai-permission-menu")) {
-        const char* labels[] = {"只读", "修改前确认", "自动编辑当前预制"};
-        for (int i = 0; i < 3; ++i) if (ImGui::Selectable(labels[i], int(g_ai.permission) == i)) { g_ai.permission = static_cast<prefab_ai::Permission>(i); saveGuiState(st); }
         ImGui::EndPopup();
     }
     if (!narrow) ImGui::SameLine();

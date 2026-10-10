@@ -207,7 +207,7 @@ def layout_checks(run):
         small = short["controls"]["ai-input"]
         large = long["controls"]["ai-input"]
         assert large[3] - large[1] > small[3] - small[1], (scale, small, large)
-        for name in ("ai-input", "ai-send", "ai-mode", "ai-permission", "ai-model", "ai-composer"):
+        for name in ("ai-input", "ai-send", "ai-mode", "ai-model", "ai-composer"):
             rect = long["controls"][name]
             panel_rect = long["controls"]["list-panel"]
             assert panel_rect[0] <= rect[0] < rect[2] <= panel_rect[2] + 1, (scale, name, rect)
@@ -219,7 +219,7 @@ def layout_checks(run):
                     action(3, "list-panel", width=width), action(5, "ai-prompt", text=long_text)])
         docked(sized)
         panel_rect = sized["controls"]["list-panel"]
-        for name in ("ai-input", "ai-send", "ai-mode", "ai-permission", "ai-model", "ai-plus", "ai-composer"):
+        for name in ("ai-input", "ai-send", "ai-mode", "ai-model", "ai-plus", "ai-composer"):
             rect = sized["controls"][name]
             assert panel_rect[0] <= rect[0] < rect[2] <= panel_rect[2] + 1, (width, name, rect)
             assert panel_rect[1] <= rect[1] < rect[3] <= panel_rect[3] + 1, (width, name, rect)

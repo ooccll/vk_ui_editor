@@ -113,7 +113,9 @@ void loadAiPreferences(const ordered_json& value) {
     if (!value.is_object()) return;
     auto number = [&](const char* key, int def) { return value.contains(key) && value[key].is_number_integer() ? std::clamp(value[key].get<int>(), 0, 2) : def; };
     g_ai.provider = number("provider", 0); g_ai.mode = static_cast<prefab_ai::WorkMode>(number("mode", 2));
-    g_ai.permission = static_cast<prefab_ai::Permission>(number("permission", 2));
+    // 权限选择已从 AI 编辑器工具栏移除，始终使用当前预制自动编辑。
+    // 读取旧状态时也统一迁移，避免界面显示固定文案但实际仍处于只读或确认模式。
+    g_ai.permission = prefab_ai::Permission::AutoEdit;
     if (value.contains("ctrlEnter") && value["ctrlEnter"].is_boolean()) g_ai.ctrlEnter = value["ctrlEnter"].get<bool>();
     if (value.contains("skillDirectories") && value["skillDirectories"].is_array())
         for (const auto& path : value["skillDirectories"]) if (path.is_string()) g_ai.skillDirectories.push_back(path.get<std::string>());
