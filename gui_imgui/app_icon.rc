@@ -1,0 +1,3 @@
+#include "app_icon_resource.h"
+
+IDI_APP_ICON ICON "gui_imgui/resources/app_icon.ico"

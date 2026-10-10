@@ -38,7 +38,10 @@ zig build-lib -target x86_64-windows-gnu -mcpu=baseline \
     $(tr '\n' ' ' < "$OUT/lists/freetype.txt") \
     -femit-bin="$OUT/libfreetype.a"
 
-echo "[2/2] compiling ImGui + kernel + app (zig c++) ..."
+echo "[2/3] compiling Windows icon resource ..."
+zig rc -I gui_imgui -Fo "$OUT/app_icon.res" gui_imgui/app_icon.rc
+
+echo "[3/3] compiling ImGui + kernel + app (zig c++) ..."
 zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O2 -w -ffp-contract=off \
     -DIMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS \
     -I. -Isrc -Ithird_party/nlohmann -Ithird_party/stb -Ithird_party/skia-capi \
@@ -47,7 +50,7 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O2 -w -ffp-contrac
     "$IG/imgui.cpp" "$IG/imgui_draw.cpp" "$IG/imgui_tables.cpp" "$IG/imgui_widgets.cpp" \
     "$IG/backends/imgui_impl_win32.cpp" "$IG/backends/imgui_impl_dx11.cpp" \
     $(tr '\n' ' ' < "$OUT/lists/kernel.txt") \
-    "$OUT/libfreetype.a" \
+    "$OUT/libfreetype.a" "$OUT/app_icon.res" \
     -L"$MINGWLIB" -ld3dcompiler -ld3d11 -ldxgi -ldwmapi -limm32 -lole32 -luser32 -lgdi32 -lshell32 -ladvapi32 \
     -Wl,--subsystem,windows \
     -o "$OUT/vk_ui_editor.exe"

@@ -16,6 +16,7 @@
 #include "ai_transport.h"
 #include "editor_commands.h"
 #include "ui_widgets.h"
+#include "app_icon_resource.h"
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
 
@@ -8333,6 +8334,8 @@ int main(int argc, char** argv) {
     wc.lpfnWndProc = wndProc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(IDI_APP_ICON));
+    wc.hIconSm = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(IDI_APP_ICON));
     wc.lpszClassName = L"prefab_gui_imgui";
     RegisterClassExW(&wc);
     // 先按 96 DPI 基准算出初始尺寸建窗口（此时还没有窗口，窗框只能用估算值），位置取工作区正中；
