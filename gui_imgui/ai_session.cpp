@@ -63,6 +63,48 @@ void defaultsFirst(Json& models) {
     std::stable_sort(models.begin(),models.end(),[](const Json& a,const Json& b){return flag(a,"isDefault") && !flag(b,"isDefault");});
 }
 std::vector<std::string> bridgeArgs(const SessionConfig& c) { return {"--ai-mcp-stdio","--ai-pipe",c.pipeName,"--ai-token",c.token}; }
+bool grokToolsReady(const Json& inventory, const SessionConfig& config) {
+    const auto incompatible=[] { throw std::runtime_error("Grok 工具清单协议不兼容，无法核验预制工具连接；本次未发送 AI 请求。"); };
+    if(!member(inventory,"servers").is_array() || !member(inventory,"sessionMcpResolved").is_boolean()) incompatible();
+    const bool resolved=flag(inventory,"sessionMcpResolved");
+    bool own=false, ready=false;
+    for(const auto& server:inventory["servers"]) {
+        if(!member(server,"name").is_string()) incompatible();
+        const auto name=str(server,"name");
+        if(name!="prefab_editor") throw std::runtime_error("Grok 会话继承了其他 MCP（"+name+"）。为避免越过当前预制编辑范围，本次未启动编辑。");
+        if(own) incompatible();
+        own=true;
+        // Grok 1.0.46 omits args and reports command="" for client-injected
+        // MCPs, even when ready. Only compare metadata actually disclosed.
+        if(server.contains("command") && !member(server,"command").is_string()) incompatible();
+        if(server.contains("args")) {
+            if(!member(server,"args").is_array()) incompatible();
+            for(const auto& arg:server["args"]) if(!arg.is_string()) incompatible();
+        }
+        if((!str(server,"command").empty() && str(server,"command")!=config.bridgeExe) ||
+           (server.contains("args") && server["args"]!=Json(bridgeArgs(config))))
+            throw std::runtime_error("Grok 预制工具连接与当前编辑任务不匹配，本次未启动编辑。");
+        if(str(server,"type")!="stdio") incompatible();
+        const auto& session=member(server,"session");
+        if(!member(session,"enabled").is_boolean() || !member(session,"status").is_string()) incompatible();
+        const auto status=str(session,"status");
+        if(status=="unavailable" || status=="failed" || status=="needs-auth" || status=="blocked")
+            throw std::runtime_error("Grok 预制工具连接不可用（"+status+"）；请检查 CLI 和编辑器连接，本次未发送 AI 请求。");
+        if(resolved && (!flag(session,"enabled") || status=="disabled"))
+            throw std::runtime_error("Grok 预制工具已禁用；本次未发送 AI 请求。");
+        if(status!="ready" && status!="initializing" && status!="pending" && status!="disabled") incompatible();
+        // Unresolved rows can still report enabled=false during startup.
+        if(!resolved || status!="ready") continue;
+        if(!member(session,"tools").is_array()) incompatible();
+        for(const auto& tool:session["tools"]) {
+            if(!member(tool,"name").is_string() || !member(tool,"enabled").is_boolean()) incompatible();
+            if(str(tool,"name")=="prefab_get_context" && flag(tool,"enabled")) ready=true;
+        }
+        if(!ready) throw std::runtime_error("Grok 未提供已启用的 prefab_get_context 预制工具；本次未发送 AI 请求。");
+    }
+    if(resolved && !own) throw std::runtime_error("Grok 没有连接预制编辑工具，请检查 CLI 版本或组织策略。");
+    return resolved && ready;
+}
 std::string sessionKey(const SessionConfig& c) { return Json::array({int(c.provider),c.exe,c.cwd,c.documentId}).dump(); }
 std::string connectionKey(const SessionConfig& c) {
     return Json::array({sessionKey(c),c.bridgeExe,c.pipeName,c.token}).dump();
@@ -539,21 +581,11 @@ struct AiSession::Impl {
             if(member(session,"models").is_object()) grokModels(session["models"]);
             auto readyBy=Clock::now()+std::chrono::seconds(40);
             for(;;) {
-                auto envelope=rpc(p,"_x.ai/mcp/list",Json{{"sessionId",currentSession}},15);
-                const auto& inventory=member(envelope,"result");
-                if(!member(inventory,"servers").is_array()) throw std::runtime_error("Grok 无法核验当前工具清单，未启动编辑。");
-                bool own=false;
-                for(const auto& server:inventory["servers"]) {
-                    auto name=str(server,"name");
-                    if(name!="prefab_editor") throw std::runtime_error("Grok 会话继承了其他 MCP（"+name+"）。为避免越过当前预制编辑范围，本次未启动编辑。");
-                    if(str(server,"command")!=config.bridgeExe || member(server,"args")!=Json(bridgeArgs(config))) throw std::runtime_error("Grok 预制工具连接与当前编辑任务不匹配，本次未启动编辑。");
-                    own=true;
-                }
-                if(flag(inventory,"sessionMcpResolved")) {
-                    if(!own) throw std::runtime_error("Grok 没有连接预制编辑工具，请检查 CLI 版本或组织策略。");
-                    break;
-                }
-                if(Clock::now()>readyBy) throw std::runtime_error("Grok 预制工具连接超时；本次未发送 AI 请求。");
+                const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(readyBy-Clock::now()).count();
+                if(remaining<=0) throw std::runtime_error("Grok 预制工具连接超时；本次未发送 AI 请求。");
+                auto envelope=rpc(p,"_x.ai/mcp/list",Json{{"sessionId",currentSession}},int(std::min<int64_t>(15,(remaining+999)/1000)));
+                if(Clock::now()>=readyBy) throw std::runtime_error("Grok 预制工具连接超时；本次未发送 AI 请求。");
+                if(grokToolsReady(member(envelope,"result"),config)) break;
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
             emit(EventKind::Status,"Grok 已连接当前预制编辑工具");

@@ -17,7 +17,7 @@ static std::string text(const Json& j,const char* key) {auto i=j.is_object()?j.f
 static int fixture(Provider provider,bool resumed) {
     std::string line, turn="fixture-turn";
     Json currentMcp, pendingPrompt;
-    int turns=0;
+    int turns=0, inventoryPolls=0;
     auto codexEnd=[&](const std::string& status) {output({{"method","turn/completed"},{"params",{{"turn",{{"id",turn},{"status",status}}}}}});};
     while(std::getline(std::cin,line)) {
         auto j=Json::parse(line,nullptr,false);if(j.is_discarded()) continue;
@@ -58,9 +58,42 @@ static int fixture(Provider provider,bool resumed) {
         } else if(method=="model/list") result={{"data",Json::array({{{"model","fixture"},{"displayName","Fixture"},{"isDefault",true},{"defaultReasoningEffort","low"},{"supportedReasoningEfforts",Json::array({{{"reasoningEffort","low"}}})}}})}};
         else if(method=="mcpServerStatus/list") result={{"data",Json::array({Json{{"name","prefab_editor"},{"tools",Json{{"prefab_get_context",Json::object()}}}}})}};
         else if(method=="_x.ai/mcp/list") {
-            const char* external=std::getenv("PREFAB_AI_FIXTURE_EXTERNAL");
-            Json server=currentMcp;server["name"]=external?"external_server":"prefab_editor";
-            result={{"result",{{"servers",Json::array({server})},{"sessionMcpResolved",true}}}};
+            const char* value=std::getenv("PREFAB_AI_FIXTURE_GROK_INVENTORY");
+            const std::string mode=value?value:"";
+            ++inventoryPolls;
+            // Match the real CLI's client-injected MCP inventory, including
+            // independent resolution/readiness transitions before prompt.
+            Json server={{"name","prefab_editor"},{"source","local"},{"type","stdio"},{"command",""},
+                {"session",{{"enabled",inventoryPolls!=1},{"status",inventoryPolls<3?"initializing":"ready"}}}};
+            Json resolved=inventoryPolls==2 || inventoryPolls>=4;
+            if(inventoryPolls>=3) server["session"]["tools"]=Json::array({Json{{"name","prefab_get_context"},{"enabled",true}}});
+            if(mode=="timeout") {resolved=false;server["session"]["status"]="initializing";}
+            if(inventoryPolls>=4) {
+                if(mode=="metadata") {server["command"]=currentMcp["command"];server["args"]=currentMcp["args"];}
+                if(mode=="omitted-command") server.erase("command");
+                if(mode=="command-mismatch") server["command"]="other-editor.exe";
+                if(mode=="args-mismatch") {server["args"]=currentMcp["args"];server["args"][4]="old-token";}
+                if(mode=="empty-args") server["args"]=Json::array();
+                if(mode=="command-type") server["command"]=nullptr;
+                if(mode=="args-type") server["args"]="not-an-array";
+                if(mode=="arg-type") {server["args"]=currentMcp["args"];server["args"][4]=42;}
+                if(mode=="disabled") server["session"]["enabled"]=false;
+                if(mode=="unavailable") server["session"]["status"]="unavailable";
+                if(mode=="missing-tool") server["session"]["tools"]=Json::array();
+                if(mode=="disabled-tool") server["session"]["tools"][0]["enabled"]=false;
+                if(mode=="tools-type") server["session"]["tools"]=Json::object();
+                if(mode=="tool-enabled-type") server["session"]["tools"][0]["enabled"]="true";
+                if(mode=="enabled-type") server["session"]["enabled"]="true";
+                if(mode=="status-type") server["session"]["status"]=nullptr;
+                if(mode=="unknown-status") server["session"]["status"]="unknown";
+                if(mode=="resolved-type") resolved="true";
+                if(mode=="external") server["name"]="external_server";
+                if(mode=="wrong-transport") server["type"]="http";
+            }
+            Json servers=Json::array({server});
+            if(inventoryPolls>=4 && mode=="missing-server") servers=Json::array();
+            if(inventoryPolls>=4 && mode=="duplicate") servers.push_back(server);
+            result={{"result",{{"servers",servers},{"sessionMcpResolved",resolved}}}};
         }
         else if(method=="thread/start" || method=="thread/resume") {resumed=method=="thread/resume";result={{"thread",{{"id","fixture-session"}}}};}
         else if(method=="session/new" || method=="session/load") {resumed=method=="session/load";currentMcp=j["params"]["mcpServers"][0];result={{"sessionId","fixture-session"}};}
@@ -68,6 +101,7 @@ static int fixture(Provider provider,bool resumed) {
         else if(method=="session/set_config_option" && j.dump().find("reconnect-only")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32601},{"message","fixture requires reconnect"}}}});continue;}
         else if(method=="turn/start" || method=="session/prompt") {
             if(const char* marker=std::getenv("PREFAB_AI_FIXTURE_PROMPT_MARKER")) std::ofstream(std::filesystem::u8path(marker)).put('1');
+            if(provider==Provider::Grok && inventoryPolls<4) {output({{"id",id},{"error",{{"code",-32000},{"message","prompt sent before MCP ready and resolved"}}}});continue;}
             if(j.dump().find("[crash]")!=std::string::npos) return 3;
             if(j.dump().find("[fail]")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32000},{"message","fixture failure"}}}});continue;}
             std::string reply=j.dump().find("[pid]")!=std::string::npos?std::to_string(GetCurrentProcessId()):resumed?"RESUMED":"HELLO";
@@ -196,7 +230,9 @@ int main(int argc,char** argv) {
             c.documentId="doc-b";require(session.start(c,"edit",error),error);e=collect(session);require(successful(e)&&response(e)=="HELLO","session leaked across documents");++checks;
             require(session.start(c,"[fail]",error),error);e=collect(session);require(!successful(e),"error was reported as success");++checks;
             if(provider!=Provider::Kscc) {require(session.start(c,"[bad-terminal]",error),error);e=collect(session);require(!successful(e),"unknown terminal marked successful");++checks;}
-            require(session.start(c,"[hang]",error),error);require(!session.start(c,"concurrent",error),"concurrent task accepted");Sleep(150);
+            require(session.start(c,"[hang]",error),error);require(!session.start(c,"concurrent",error),"concurrent task accepted");
+            auto readyUntil=GetTickCount64()+5000;while(!session.connected() && session.busy() && GetTickCount64()<readyUntil) Sleep(5);
+            require(session.connected(),"hanging turn never connected");
             require(!session.disconnect(),"busy disconnect accepted");session.setWaitingForUser(true);Sleep(25);session.cancel();e=collect(session);require(!successful(e),"cancelled turn marked successful");checks+=3;
             require(session.connected(),"cancellation destroyed a healthy connection");
             require(session.start(c,"[hang]",error),error);Sleep(150);auto completeAt=GetTickCount64();session.finishEditing();e=collect(session);
@@ -231,13 +267,33 @@ int main(int argc,char** argv) {
                 checks+=4;
             }
         }
-        {
+        for(const auto& scenario:std::vector<std::pair<std::string,std::string>>{
+            {"metadata",""},{"omitted-command",""},
+            {"command-mismatch",u8"不匹配"},{"args-mismatch",u8"不匹配"},{"empty-args",u8"不匹配"},
+            {"command-type",u8"协议不兼容"},{"args-type",u8"协议不兼容"},{"arg-type",u8"协议不兼容"},
+            {"disabled",u8"已禁用"},{"unavailable",u8"不可用"},
+            {"missing-tool",u8"未提供已启用"},{"disabled-tool",u8"未提供已启用"},
+            {"tools-type",u8"协议不兼容"},{"tool-enabled-type",u8"协议不兼容"},
+            {"enabled-type",u8"协议不兼容"},{"status-type",u8"协议不兼容"},
+            {"unknown-status",u8"协议不兼容"},{"resolved-type",u8"协议不兼容"},
+            {"wrong-transport",u8"协议不兼容"},{"duplicate",u8"协议不兼容"},
+            {"missing-server",u8"没有连接"},{"external",u8"其他 MCP"},{"timeout",u8"连接超时"}}) {
+            std::cout<<"CHECK Grok inventory "<<scenario.first<<std::endl;
             AiSession session;std::string error;SessionConfig c;c.provider=Provider::Grok;c.exe=self;c.cwd=cwd;c.documentId="guard-test";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";
-            auto marker=std::filesystem::temp_directory_path()/L"prefab-ai-guard-prompt.marker";std::error_code ec;std::filesystem::remove(marker,ec);
-            SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_EXTERNAL",L"1");SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_PROMPT_MARKER",marker.c_str());
-            require(session.start(c,"must not reach model",error),error);auto e=collect(session);
-            SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_EXTERNAL",nullptr);SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_PROMPT_MARKER",nullptr);
-            require(!successful(e),"external Grok MCP was accepted");require(!std::filesystem::exists(marker),"Grok prompt sent before MCP isolation verified");checks+=2;
+            auto marker=std::filesystem::temp_directory_path()/("prefab-ai-guard-"+std::to_string(GetCurrentProcessId())+".marker");std::error_code ec;std::filesystem::remove(marker,ec);
+            SetEnvironmentVariableA("PREFAB_AI_FIXTURE_GROK_INVENTORY",scenario.first.c_str());SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_PROMPT_MARKER",marker.c_str());
+            const auto at=GetTickCount64();require(session.start(c,"check inventory",error),error);auto e=collect(session,45000);
+            SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_GROK_INVENTORY",nullptr);SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_PROMPT_MARKER",nullptr);
+            const bool expectedSuccess=scenario.second.empty();
+            require(successful(e)==expectedSuccess,"unexpected Grok inventory result: "+scenario.first);
+            require(std::filesystem::exists(marker)==expectedSuccess,"Grok prompt gate failed: "+scenario.first);
+            if(!expectedSuccess) {
+                bool diagnostic=false;
+                for(const auto& event:e) if(event.kind==EventKind::Error && event.text.find(scenario.second)!=std::string::npos) diagnostic=true;
+                require(diagnostic,"incorrect Grok inventory diagnostic: "+scenario.first);
+            }
+            if(scenario.first=="timeout") require(GetTickCount64()-at>=40000 && GetTickCount64()-at<44000,"MCP readiness timeout changed");
+            std::filesystem::remove(marker,ec);checks+=3;
         }
         std::cout<<"PASS "<<checks<<" provider protocol checks"<<std::endl;return 0;
     } catch(const std::exception& e) {std::cerr<<"FAIL "<<e.what()<<std::endl;return 1;}
