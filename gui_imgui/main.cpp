@@ -3108,8 +3108,8 @@ void pollCcreatorExport(AppState& st) {
     job.lastResult = job.pending.get();
     if (job.lastResult.value("ok", false)) {
         st.status = "已生成 ccreator：" + job.lastResult.value("binary_path", std::string());
-        logLine(st, st.status);
         logLine(st, "配套 JSON：" + job.lastResult.value("json_path", std::string()));
+        logLine(st, st.status);
         for (const auto& warning : job.lastResult.value("warnings", ordered_json::array())) logLine(st, warning.get<std::string>());
     } else {
         st.status = "预制已保存，ccreator 生成失败：" + job.prefab;
