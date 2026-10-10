@@ -76,8 +76,9 @@ void aiSelectableMessage(AppState& st, AiMessage& message, AiConversation& conve
     } else ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, padding);
     ImGui::InputTextMultiline("##message", message.buffer.data(), message.buffer.size(), ImVec2(width, height), ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
-    ImGui::PopStyleVar(); ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
     if (human) { ImGui::PopStyleVar(2); ImGui::PopStyleColor(4); }
+    else ImGui::PopStyleColor();
     recordUiControl(st, "ai-message:" + std::to_string(message.id));
     if (ImGui::IsItemActive()) { conversation.follow = false; if (message.displayed != message.text) conversation.unread = true; }
     const auto rectMin = ImGui::GetItemRectMin(), rectMax = ImGui::GetItemRectMax();
