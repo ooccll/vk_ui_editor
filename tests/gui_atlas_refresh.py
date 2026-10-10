@@ -140,8 +140,17 @@ def main():
                      'rect': {'x': 0, 'y': 0, 'w': 64, 'h': 32}, 'offset': {'x': 0, 'y': 0},
                      'rotated': False, 'originalSize': {'w': 64, 'h': 32}}
     frame = json.loads(legacy.with_suffix('.json').read_text(encoding='utf-8'))[0]
-    assert frame['centerRect'] == {'x': 0, 'y': 0, 'w': 57, 'h': 32}
+    # Cocos checks the misspelled borderRgith key, so borderRight alone omits centerRect.
+    assert 'centerRect' not in frame
     assert frame['rotated'] and frame['offset']['x'] == -3
+    refreshed = png.with_suffix('.json').read_bytes()
+    assert not refreshed.endswith(b'\n')
+    assert b'"x": 0.0' not in refreshed and b'"w": 57.0' not in refreshed
+    bordered['subMetas']['帧.png']['borderBottom'] = 0.5
+    write(legacy.with_suffix('.plist.meta'), bordered)
+    run(exe, 'decimal_center_rect', project, [{'frame': 2, 'op': 'atlas-refresh'}, {'frame': 4, 'op': 'atlas-wait'}])
+    frame = json.loads(legacy.with_suffix('.json').read_text(encoding='utf-8'))[0]
+    assert frame['centerRect'] == {'x': 0, 'y': 0, 'w': 57, 'h': 31.5}
     write(png.with_suffix('.json'), ['locked'])
     with deny_replace(png.with_suffix('.json')):
         data = run(exe, 'locked_json', project, [{'frame': 2, 'op': 'atlas-refresh'}, {'frame': 4, 'op': 'atlas-wait'}])

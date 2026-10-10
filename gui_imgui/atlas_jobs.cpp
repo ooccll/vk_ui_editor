@@ -6,12 +6,15 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <cctype>
 #include <fstream>
 #include <memory>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
+#include <limits>
 
 namespace atlas {
 namespace {
@@ -472,6 +475,16 @@ ordered_json inventory(const Request& request) {
     try { Prepared p; p.entries = collect(request); return summary(p); }
     catch (const std::exception& e) { return {{"ok", false}, {"error", e.what()}}; }
 }
+ordered_json javascriptNumber(const ordered_json& value) {
+    if (!value.is_number()) throw std::runtime_error("Atlas 数值字段必须是数值");
+    const auto number = value.get<double>();
+    if (std::isfinite(number) && std::floor(number) == number &&
+        number >= static_cast<double>(std::numeric_limits<int64_t>::min()) &&
+        number <= static_cast<double>(std::numeric_limits<int64_t>::max()))
+        return static_cast<int64_t>(number);
+    return number;
+}
+
 ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>& cancel, Progress progress) {
     ordered_json result{{"ok", false}, {"completed", 0}, {"failed", 0}, {"remaining", 0},
         {"outputs", ordered_json::array()}, {"errors", ordered_json::array()}, {"project", projectRoot}};
@@ -532,14 +545,20 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
                     frame["offset"] = {{"x", number("offsetX")}, {"y", number("offsetY")}};
                     frame["rotated"] = sub.at("rotated").get<bool>();
                     frame["originalSize"] = {{"w", number("rawWidth")}, {"h", number("rawHeight")}};
-                    const auto left = sub.value("borderLeft", 0.0), right = sub.value("borderRight", 0.0);
-                    const auto top = sub.value("borderTop", 0.0), bottom = sub.value("borderBottom", 0.0);
-                    if (left || right || top || bottom)
-                        frame["centerRect"] = {{"x", left}, {"y", top},
-                            {"w", number("width").get<double>() - left - right}, {"h", number("height").get<double>() - top - bottom}};
+                    const auto left = sub.value("borderLeft", ordered_json(0));
+                    const auto right = sub.value("borderRight", ordered_json(0));
+                    const auto top = sub.value("borderTop", ordered_json(0));
+                    const auto bottom = sub.value("borderBottom", ordered_json(0));
+                    // Keep the current Cocos Creator plugin behavior, including its borderRgith typo.
+                    if (left != 0 || bottom != 0 || top != 0 || sub.value("borderRgith", ordered_json(0)) != 0) {
+                        const auto width = number("width").get<double>() - right.get<double>() - left.get<double>();
+                        const auto height = number("height").get<double>() - bottom.get<double>() - top.get<double>();
+                        frame["centerRect"] = {{"x", javascriptNumber(left)}, {"y", javascriptNumber(top)},
+                            {"w", javascriptNumber(width)}, {"h", javascriptNumber(height)}};
+                    }
                     frames.push_back(std::move(frame));
                 }
-                write(temp.path / "refresh.json", frames.dump(1, '\t') + "\n");
+                write(temp.path / "refresh.json", frames.dump(1, '\t'));
                 cancelled(cancel);
                 replace(temp.path / "refresh.json", output);
                 result["outputs"].push_back(pathText(output));
