@@ -7912,6 +7912,8 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         details["imageHash"] = pr::sha256Hex(std::string(
             reinterpret_cast<const char*>(st.lastImage.pixels.data()),st.lastImage.pixels.size()));
         details["time"] = st.sfxNodeTimes[st.sfxSelectedId];
+        details["animationTime"] = st.animationNode >= 0 ? st.animationNodeTimes[st.animationNode] : 0.0f;
+        details["animationPlaying"] = st.animationPlaying;
         details["hasFrame"] = !st.sfxFrame.empty();
     }
     else if (op == "scroll") st.inspectorScrollRequest = action.value("y", 0.0f);
@@ -8305,6 +8307,7 @@ int main(int argc, char** argv) {
     bool devNoText = false;
     bool devSfx = false;
     bool devSfxAutoPlay = false;    // --sfx-play：选中特效节点后自动起播（自动化验证用）
+    bool devAnimationAutoPlay = false; // --animation-play：选中带默认 Clip 的节点后自动起播
     std::string devSfxRoot;
     double devSfxTime = 0.0;
     bool devNoDynamicOverlay = false;
@@ -8362,6 +8365,7 @@ int main(int argc, char** argv) {
         else if (a == "--sfx-root" && i + 1 < argc) devSfxRoot = args[++i];
         else if (a == "--sfx-time" && i + 1 < argc) devSfxTime = std::atof(args[++i].c_str());
         else if (a == "--sfx-play") devSfxAutoPlay = true;
+        else if (a == "--animation-play") devAnimationAutoPlay = true;
         else if (a == "--sfx-backend") {
             if (i + 1 >= argCount || args[++i] != "client") {
                 std::fprintf(stderr, "Only the client engine SFX backend is supported.\n");
@@ -8809,6 +8813,7 @@ int main(int argc, char** argv) {
         if (devInspectNode >= 0) applyInspectorTestAction(st, ordered_json{{"op", "inspect"}, {"id", devInspectNode}});
         initializeWorkspaces(st);
         bool devSfxAutoPlayStarted = false;
+        bool devAnimationAutoPlayStarted = false;
     for (int frame = 0; frame < shotFrames; frame++) {
             // SFX 预览：--sfx-play 在选中特效节点后的第一帧起播，随后按定步长推进（脚本可复现）
             if (devSfxAutoPlay && !devSfxAutoPlayStarted && st.sfxSelectedId >= 0) {
@@ -8818,6 +8823,11 @@ int main(int argc, char** argv) {
                 devSfxAutoPlayStarted = true;
             }
             tickSfxPlayback(st, /*fixedStep=*/true);
+            if (devAnimationAutoPlay && !devAnimationAutoPlayStarted && st.animationEnabled) {
+                st.animationPlaying = true;
+                st.animationNodeTimes[st.animationNode] = 0.0f;
+                devAnimationAutoPlayStarted = true;
+            }
             tickAnimationPlayback(st, /*fixedStep=*/true);
             // 缩放快捷键改了窗口尺寸：在帧间处理（换后备缓冲不能在帧中途）
             if (g_pendingWindowFit) {
