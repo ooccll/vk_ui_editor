@@ -70,7 +70,7 @@ int cmdRender(const Args& a) {
     pr::AnimationClipInfo animationInfo;
     bool animationEnabled = a.optPresent("animation");
     if (animationEnabled) {
-        pr::PrefabDoc prefab;
+        PrefabDoc prefab;
         const std::string loadErr = prefab.load(u8path(prefabPath));
         if (!loadErr.empty()) { printErr(loadErr); return 1; }
         std::string clipErr;
