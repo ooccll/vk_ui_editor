@@ -28,6 +28,7 @@ subcommands:
   render  <prefab> --out 输出.png [--dump-rgba 输出.rgba] [--canvas-w N] [--canvas-h N]
           [--scale F] [--background] [--no-text] [--no-sprites]
           [--lua] [--no-dynamic-overlay] [--hide-conditional]
+          [--animation Clip路径或UUID --animation-time 秒]
           渲染整图 PNG（固定 cocos_canvas 视口；对拍口径见 README 的 PNG 二期）。
           --dump-rgba 额外落原始 RGBA，供逐字节对拍（PNG 编码参数会影响文件字节）。
           --lua 先注入 Lua 动态子控件再渲染（默认关闭，故既有基线输出不变）。

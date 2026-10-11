@@ -1,0 +1,391 @@
+#include "animation_clip.h"
+
+#include "json_util.h"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <functional>
+#include <set>
+
+namespace pr {
+namespace {
+
+double number(const ordered_json& value, double fallback = 0.0) {
+    return value.is_number() ? value.get<double>() : fallback;
+}
+
+bool hasNumber(const ordered_json& value) {
+    return value.is_number() && std::isfinite(value.get<double>());
+}
+
+std::string lower(std::string value) {
+    for (char& c : value) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return value;
+}
+
+bool endsWith(const std::string& value, const std::string& suffix) {
+    const std::string a = lower(value), b = lower(suffix);
+    return a.size() >= b.size() && a.compare(a.size() - b.size(), b.size(), b) == 0;
+}
+
+bool parseJsonFile(const fs::path& path, ordered_json& out, std::string& err) {
+    std::string raw;
+    if (!readFileBin(path, raw, err)) return false;
+    try {
+        out = ordered_json::parse(raw);
+    } catch (const std::exception& e) {
+        err = "AnimationClip JSON 解析失败: " + std::string(e.what());
+        return false;
+    }
+    if (!out.is_object()) {
+        err = "AnimationClip 文件不是对象: " + path.u8string();
+        return false;
+    }
+    return true;
+}
+
+fs::path projectAssets(const std::string& prefabPath) {
+    const ProjectPaths paths = detectProjectPaths(prefabPath);
+    return u8path(paths.projectRoot) / "assets";
+}
+
+bool locateClipByUuid(const fs::path& assets, const std::string& uuid, fs::path& out) {
+    if (uuid.empty()) return false;
+    std::error_code ec;
+    if (!fs::is_directory(assets, ec)) return false;
+    for (fs::recursive_directory_iterator it(assets, ec), end; it != end; it.increment(ec)) {
+        if (ec) break;
+        if (!it->is_regular_file(ec) || !endsWith(it->path().filename().u8string(), ".anim.meta")) continue;
+        ordered_json meta;
+        std::string ignored;
+        if (!parseJsonFile(it->path(), meta, ignored)) continue;
+        if (strOr(member(meta, "uuid"), "") != uuid) continue;
+        fs::path candidate = it->path();
+        candidate.replace_extension(); // .meta -> .anim
+        if (fs::is_regular_file(candidate, ec)) { out = candidate; return true; }
+    }
+    return false;
+}
+
+bool resolveClipPath(const std::string& prefabPath, const std::string& ref, fs::path& out) {
+    const fs::path raw = u8path(ref);
+    std::error_code ec;
+    if (fs::is_regular_file(raw, ec)) { out = raw; return true; }
+    const fs::path base = u8path(prefabPath).parent_path();
+    const fs::path project = projectAssets(prefabPath);
+    const fs::path candidates[] = {base / raw, project / raw, project / (raw.u8string() + ".anim")};
+    for (const fs::path& candidate : candidates) {
+        if (fs::is_regular_file(candidate, ec)) { out = candidate; return true; }
+    }
+    return locateClipByUuid(project, ref, out);
+}
+
+double cubic(double a, double b, double c, double d, double t) {
+    const double u = 1.0 - t;
+    return u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
+}
+
+double curveRatio(const ordered_json& curve, double t) {
+    if (!curve.is_array() || curve.size() < 4 || !hasNumber(curve[0]) || !hasNumber(curve[1])
+        || !hasNumber(curve[2]) || !hasNumber(curve[3])) return t;
+    const double x1 = curve[0].get<double>(), y1 = curve[1].get<double>();
+    const double x2 = curve[2].get<double>(), y2 = curve[3].get<double>();
+    double low = 0.0, high = 1.0, u = t;
+    for (int i = 0; i < 12; ++i) {
+        const double x = cubic(0.0, x1, x2, 1.0, u);
+        if (x < t) low = u; else high = u;
+        u = (low + high) * 0.5;
+    }
+    return std::clamp(cubic(0.0, y1, y2, 1.0, u), 0.0, 1.0);
+}
+
+ordered_json blend(const ordered_json& a, const ordered_json& b, double t) {
+    if (hasNumber(a) && hasNumber(b)) return a.get<double>() + (b.get<double>() - a.get<double>()) * t;
+    if (a.is_array() && b.is_array() && a.size() == b.size()) {
+        ordered_json out = ordered_json::array();
+        for (size_t i = 0; i < a.size(); ++i) out.push_back(blend(a[i], b[i], t));
+        return out;
+    }
+    if (a.is_object() && b.is_object()) {
+        ordered_json out = a;
+        for (auto it = a.begin(); it != a.end(); ++it) {
+            auto jt = b.find(it.key());
+            if (jt != b.end()) out[it.key()] = blend(it.value(), *jt, t);
+        }
+        return out;
+    }
+    return t < 1.0 ? a : b;
+}
+
+ordered_json sampleCurve(const ordered_json& curve, double frame, bool& valid) {
+    valid = false;
+    if (!curve.is_array() || curve.empty()) return ordered_json();
+    const ordered_json* first = nullptr;
+    const ordered_json* last = nullptr;
+    for (const auto& key : curve) {
+        if (!key.is_object() || !hasNumber(member(key, "frame"))) continue;
+        if (!first) first = &key;
+        last = &key;
+    }
+    if (!first || !last) return ordered_json();
+    valid = true;
+    if (frame <= number(member(*first, "frame"))) return memberOr(*first, "value", ordered_json());
+    if (frame >= number(member(*last, "frame"))) return memberOr(*last, "value", ordered_json());
+    const ordered_json* left = first;
+    const ordered_json* right = last;
+    for (const auto& key : curve) {
+        if (!key.is_object() || !hasNumber(member(key, "frame"))) continue;
+        const double f = number(member(key, "frame"));
+        if (f <= frame) left = &key;
+        if (f >= frame) { right = &key; break; }
+    }
+    const double lf = number(member(*left, "frame")), rf = number(member(*right, "frame"));
+    const double raw = rf <= lf ? 1.0 : std::clamp((frame - lf) / (rf - lf), 0.0, 1.0);
+    return blend(memberOr(*left, "value", ordered_json()), memberOr(*right, "value", ordered_json()),
+                 curveRatio(member(*left, "curve"), raw));
+}
+
+std::vector<std::string> split(const std::string& value, char separator) {
+    std::vector<std::string> out;
+    size_t begin = 0;
+    while (begin <= value.size()) {
+        const size_t end = value.find(separator, begin);
+        const std::string part = value.substr(begin, end == std::string::npos ? end : end - begin);
+        if (!part.empty()) out.push_back(part);
+        if (end == std::string::npos) break;
+        begin = end + 1;
+    }
+    return out;
+}
+
+ordered_json& ensureObject(ordered_json& parent, const char* key) {
+    if (!parent.contains(key) || !parent[key].is_object()) parent[key] = ordered_json::object();
+    return parent[key];
+}
+
+ordered_json& ensureArray(ordered_json& parent, const char* key) {
+    if (!parent.contains(key) || !parent[key].is_array()) parent[key] = ordered_json::array();
+    return parent[key];
+}
+
+void setNodeProperty(ordered_json& node, const std::string& property, const ordered_json& value,
+                     bool& supported) {
+    supported = true;
+    const std::string p = property;
+    if (p == "x" || p == "y" || p == "z") {
+        const size_t index = p == "x" ? 0 : p == "y" ? 1 : 2;
+        auto& array = ensureArray(ensureObject(node, "_trs"), "array");
+        while (array.size() <= index) array.push_back(index >= 7 ? ordered_json(1.0) : ordered_json(0.0));
+        array[index] = value;
+    } else if (p == "position") {
+        if (value.is_array()) {
+            auto& array = ensureArray(ensureObject(node, "_trs"), "array");
+            for (size_t i = 0; i < std::min<size_t>(3, value.size()); ++i) {
+                while (array.size() <= i) array.push_back(0.0);
+                array[i] = value[i];
+            }
+        } else if (value.is_object()) {
+            for (const char* axis : {"x", "y", "z"}) {
+                auto it = value.find(axis);
+                if (it != value.end()) setNodeProperty(node, axis, *it, supported);
+            }
+        } else supported = false;
+    } else if (p == "rotation" || p == "rotationZ" || p == "eulerAngles") {
+        auto& euler = ensureObject(node, "_eulerAngles");
+        if (value.is_object()) {
+            auto it = value.find("z");
+            euler["z"] = it == value.end() ? value : *it;
+        } else euler["z"] = value;
+    } else if (p == "scale" || p == "scale3D") {
+        auto& array = ensureArray(ensureObject(node, "_trs"), "array");
+        if (value.is_array()) {
+            for (size_t i = 0; i < std::min<size_t>(3, value.size()); ++i) {
+                const size_t index = 7 + i;
+                while (array.size() <= index) array.push_back(1.0);
+                array[index] = value[i];
+            }
+        } else if (value.is_object()) {
+            for (const char* axis : {"x", "y", "z"}) {
+                auto it = value.find(axis);
+                if (it != value.end()) setNodeProperty(node, std::string("scale") + axis[0], *it, supported);
+            }
+        } else supported = false;
+    } else if (p == "scaleX" || p == "scaleY" || p == "scaleZ") {
+        const size_t index = p == "scaleX" ? 7 : p == "scaleY" ? 8 : 9;
+        auto& array = ensureArray(ensureObject(node, "_trs"), "array");
+        while (array.size() <= index) array.push_back(1.0);
+        array[index] = value;
+    } else if (p == "opacity") node["_opacity"] = value;
+    else if (p == "active") node["_active"] = value;
+    else if (p == "color") node["_color"] = value;
+    else if (p == "anchorPoint") node["_anchorPoint"] = value;
+    else if (p == "contentSize") node["_contentSize"] = value;
+    else if (p == "skewX" || p == "skewY") node["_" + p] = value;
+    else {
+        auto it = node.find(p);
+        if (it != node.end()) *it = value;
+        else supported = false;
+    }
+}
+
+std::string componentKey(const ordered_json& component, const std::string& property) {
+    if (!component.is_object()) return property;
+    if (component.contains(property)) return property;
+    const std::string candidates[] = {"_" + property, "_N$" + property, "N$" + property};
+    for (const std::string& candidate : candidates) if (component.contains(candidate)) return candidate;
+    if (property == "spriteFrame" && component.contains("_spriteFrame")) return "_spriteFrame";
+    if (property == "string" && component.contains("_N$string")) return "_N$string";
+    return property;
+}
+
+void setComponentProperty(ordered_json& component, const std::string& property,
+                          const ordered_json& value, bool& supported) {
+    const std::string key = componentKey(component, property);
+    if (!component.contains(key) && property.find('.') != std::string::npos) {
+        auto parts = split(property, '.');
+        if (!parts.empty()) {
+            const std::string first = componentKey(component, parts.front());
+            if (component.contains(first)) {
+                ordered_json* current = &component[first];
+                for (size_t i = 1; i < parts.size(); ++i) {
+                    if (!current->is_object()) { supported = false; return; }
+                    current = &(*current)[parts[i]];
+                }
+                *current = value; supported = true; return;
+            }
+        }
+    }
+    if (component.contains(key)) { component[key] = value; supported = true; }
+    else { component[key] = value; supported = true; }
+}
+
+int findComponent(const ordered_json& prefab, int nodeId, const std::string& key) {
+    for (int id : compIds(prefab, nodeId)) {
+        if (id < 0 || id >= static_cast<int>(prefab.size())) continue;
+        const std::string type = typeOf(prefab[id]);
+        if (type == key || type == "cc." + key || key == std::to_string(id)) return id;
+    }
+    return -1;
+}
+
+double effectiveTime(double elapsed, const AnimationClipInfo& info) {
+    const double duration = std::max(0.0, info.duration);
+    double value = std::max(0.0, elapsed) * std::max(0.0, info.speed);
+    if (duration <= 0.0) return 0.0;
+    // Creator 2.x wrap modes use loop/ping-pong values above Normal. Unknown
+    // modes are clamped so a malformed clip cannot make the preview unstable.
+    if (info.wrapMode >= 2) {
+        const double period = info.wrapMode >= 4 ? duration * 2.0 : duration;
+        value = std::fmod(value, period);
+        if (info.wrapMode >= 4 && value > duration) value = period - value;
+    } else value = std::min(value, duration);
+    return value;
+}
+
+void appendWarning(AnimationApplyReport& report, const std::string& text) {
+    if (std::find(report.warnings.begin(), report.warnings.end(), text) == report.warnings.end())
+        report.warnings.push_back(text);
+}
+
+void applySection(ordered_json& prefab, const ordered_json& section, const std::string& path,
+                  double frame, AnimationApplyReport& report) {
+    const int nodeId = findNodeByPath(prefab, path);
+    if (nodeId < 0 || nodeId >= static_cast<int>(prefab.size())) {
+        ++report.missingTargets;
+        appendWarning(report, "找不到动画目标节点: " + (path.empty() ? std::string("/") : path));
+        return;
+    }
+    const auto& node = prefab[nodeId];
+    if (!node.is_object()) return;
+    const auto& props = member(section, "props");
+    if (props.is_object()) {
+        for (auto it = props.begin(); it != props.end(); ++it) {
+            ++report.curvesSeen;
+            bool valid = false;
+            const ordered_json value = sampleCurve(it.value(), frame, valid);
+            if (!valid) { ++report.unsupportedCurves; continue; }
+            bool supported = false;
+            setNodeProperty(prefab[nodeId], it.key(), value, supported);
+            if (supported) ++report.curvesApplied;
+            else { ++report.unsupportedCurves; appendWarning(report, "不支持的节点动画属性: " + it.key()); }
+        }
+    }
+    const auto& comps = member(section, "comps");
+    if (comps.is_object()) {
+        for (auto compIt = comps.begin(); compIt != comps.end(); ++compIt) {
+            const int compId = findComponent(prefab, nodeId, compIt.key());
+            if (compId < 0) {
+                ++report.missingTargets;
+                appendWarning(report, "找不到动画目标组件: " + compIt.key() + " @ " + path);
+                continue;
+            }
+            if (!compIt.value().is_object()) continue;
+            for (auto propIt = compIt.value().begin(); propIt != compIt.value().end(); ++propIt) {
+                ++report.curvesSeen;
+                bool valid = false;
+                const ordered_json value = sampleCurve(propIt.value(), frame, valid);
+                if (!valid) { ++report.unsupportedCurves; continue; }
+                bool supported = false;
+                setComponentProperty(prefab[compId], propIt.key(), value, supported);
+                if (supported) ++report.curvesApplied;
+                else ++report.unsupportedCurves;
+            }
+        }
+    }
+}
+
+} // namespace
+
+bool loadAnimationClip(const std::string& prefabPath, const std::string& ref,
+                       ordered_json& clip, AnimationClipInfo& info, std::string& err) {
+    fs::path path;
+    if (!resolveClipPath(prefabPath, ref, path)) {
+        err = "找不到 AnimationClip: " + ref;
+        return false;
+    }
+    if (!parseJsonFile(path, clip, err)) return false;
+    if (typeOf(clip) != "cc.AnimationClip") {
+        err = "资源不是 cc.AnimationClip: " + path.u8string();
+        return false;
+    }
+    info.path = path.u8string();
+    info.name = strOr(member(clip, "_name"), path.stem().u8string());
+    info.duration = std::max(0.0, number(member(clip, "_duration")));
+    info.sample = std::max(1.0, number(member(clip, "sample"), 60.0));
+    info.speed = number(member(clip, "speed"), 1.0);
+    info.wrapMode = intOr(member(clip, "wrapMode"), 1);
+    return true;
+}
+
+bool applyAnimationClip(ordered_json& prefab, const ordered_json& clip,
+                        double elapsedSeconds, const AnimationClipInfo& info,
+                        AnimationApplyReport& report, std::string& err) {
+    report = AnimationApplyReport{};
+    if (!validateNodeGraph(prefab, err)) return false;
+    const auto& curveData = member(clip, "curveData");
+    if (!curveData.is_object()) return true;
+    const double frame = effectiveTime(elapsedSeconds, info) * info.sample;
+    applySection(prefab, curveData, "", frame, report);
+    const auto& paths = member(curveData, "paths");
+    if (paths.is_object()) {
+        for (auto it = paths.begin(); it != paths.end(); ++it)
+            if (it.value().is_object()) applySection(prefab, it.value(), it.key(), frame, report);
+    }
+    return true;
+}
+
+std::string defaultAnimationClipRef(const ordered_json& prefab, int nodeId) {
+    if (nodeId < 0 || nodeId >= static_cast<int>(prefab.size())) return {};
+    for (int id : compIds(prefab, nodeId)) {
+        if (id < 0 || id >= static_cast<int>(prefab.size()) || typeOf(prefab[id]) != "cc.Animation") continue;
+        const auto& value = member(prefab[id], "_defaultClip");
+        const std::string uuid = strOr(member(value, "__uuid__"), "");
+        if (!uuid.empty()) return uuid;
+        const auto& clips = member(prefab[id], "_clips");
+        if (clips.is_array() && !clips.empty()) return strOr(member(clips.front(), "__uuid__"), "");
+    }
+    return {};
+}
+
+} // namespace pr

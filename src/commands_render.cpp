@@ -4,6 +4,7 @@
 // no_lua=True) 且 PREFAB_PREVIEW_DISABLE_SKIA=1（Pillow 回退）。
 // 本子命令固定走 cocos_canvas 视口；按内容自适应缩放的视口属 GUI 预览，未移植。
 #include "dynamic_widgets.h"
+#include "animation_clip.h"
 #include "pipeline.h"
 #include "prof.h"
 #include "render_cli.h"
@@ -40,6 +41,7 @@ int cmdRender(const Args& a) {
         printErr("用法: prefab_render render <prefab> --out 输出.png [--canvas-w N] "
                  "[--canvas-h N] [--scale F] [--background] [--no-text] [--no-sprites] "
                  "[--dump-rgba 输出.rgba] [--text-backend NAME] "
+                 "[--animation Clip路径或UUID --animation-time 秒] "
                  "[--sprite-sampler pillow|engine|engine-quad|engine-fused|engine-premul|engine-mip|engine-trunc]");
         return 2;
     }
@@ -64,12 +66,39 @@ int cmdRender(const Args& a) {
     if (a.optPresent("text-backend")) opt.textRasterBackend = a.get("text-backend");
     if (a.optPresent("sprite-sampler")) opt.spriteSampler = a.get("sprite-sampler");
 
+    ordered_json renderDocument;
+    pr::AnimationClipInfo animationInfo;
+    bool animationEnabled = a.optPresent("animation");
+    if (animationEnabled) {
+        pr::PrefabDoc prefab;
+        const std::string loadErr = prefab.load(u8path(prefabPath));
+        if (!loadErr.empty()) { printErr(loadErr); return 1; }
+        std::string clipErr;
+        ordered_json clip;
+        if (!pr::loadAnimationClip(prefabPath, a.get("animation"), clip, animationInfo, clipErr)) {
+            printErr(clipErr); return 1;
+        }
+        double animationTime = 0.0;
+        if (!parseNumber(a, "animation-time", 0.0, animationTime, clipErr)) {
+            printErr(clipErr); return 2;
+        }
+        pr::AnimationApplyReport report;
+        if (!pr::applyAnimationClip(prefab.arr, clip, animationTime, animationInfo, report, clipErr)) {
+            printErr(clipErr); return 1;
+        }
+        renderDocument = std::move(prefab.arr);
+        for (const std::string& warning : report.warnings)
+            fprintf(stderr, "[AnimationClip] %s\n", warning.c_str());
+    }
     pr::PrefabTree tree;
     {
         pr::ProfScope _p("render.loadPrefabTree");
-        if (!pr::loadPrefabTree(u8path(prefabPath), tree, err)) {
-            printErr(err);
-            return 1;
+        if (animationEnabled) {
+            if (!pr::parsePrefabTreeData(renderDocument, tree, err)) {
+                printErr(err); return 1;
+            }
+        } else if (!pr::loadPrefabTree(u8path(prefabPath), tree, err)) {
+            printErr(err); return 1;
         }
     }
     pr::PipelineOptions pipeline;
