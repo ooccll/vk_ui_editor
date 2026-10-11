@@ -540,6 +540,13 @@ zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/inspector_edit_test.cpp gu
 gui_imgui\build\inspector_edit_test.exe
 ```
 
+```cmd
+python tests/gui_animation_clip_list.py
+```
+
+动画片段列表回归覆盖 `cc.Animation` 与 `cc.SkeletonAnimation` 的 `_clips` 默认展开、行内播放按钮、
+片段切换、单次播放自动停止、手动停止归零及源 Prefab 不落盘。
+
 GUI 脚本只修改 `tests/out/gui_inspector/` 内的隔离 prefab；通过实际 ImGui 鼠标和键盘输入验证
 双击进入、返回、中文输入、保存按钮、输入校验、隐藏节点、切换/关闭提示、引用选择、Lua 数组、
 未保存导出和 DPI 布局。SpriteFrame 场景还覆盖待选不落盘、图像预览、确定提交、关闭放弃、清空待确认

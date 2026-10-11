@@ -1578,8 +1578,14 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         (!p.array && v.is_null() && p.type != "String" && p.type != "Number" && p.type != "Boolean"));
     const bool expandable = inlineReference || v.is_array() || (p.array && v.is_null()) ||
         (v.is_object() && !vector && !color && !reference);
+    const std::string ownerType = objectType(document_->doc.arr[id]);
+    const bool animationComponent = ownerType == "cc.Animation" || ownerType == "cc.SkeletonAnimation";
+    const bool animationClipList = animationComponent && path == "/_clips";
+    const bool animationClipRow = animationComponent && animation_.clips != nullptr &&
+        path.rfind("/_clips/", 0) == 0 && reference;
     bool open = false;
     if (expandable) {
+        if (animationClipList) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
         const auto pos = ImGui::GetCursorScreenPos();
         open = ImGui::TreeNodeEx("##expand", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen, "");
         record(fieldId(id, path) + ":expand");
@@ -1596,9 +1602,25 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         drawSpriteFrameReference(id, path, p, v);
     } else if (reference) {
         const auto display = referenceName(v);
-        ImGui::SetNextItemWidth(-1);
+        const std::string animationRef = v.is_object() ? v.value("__uuid__", "") : std::string();
+        const AnimationClipRow* animationRow = nullptr;
+        if (animationClipRow && animation_.clips != nullptr) {
+            for (const auto& row : *animation_.clips) {
+                if (row.ref == animationRef) { animationRow = &row; break; }
+            }
+        }
+        const bool hasAnimationButton = animationRow != nullptr;
+        const char* animationButtonText =
+            hasAnimationButton && animation_.playing && animation_.activeRef == animationRef ? "停止" : "播放";
+        const float animationButtonWidth = hasAnimationButton
+            ? ImGui::CalcTextSize(animationButtonText).x + ImGui::GetStyle().FramePadding.x * 2.0f
+            : 0.0f;
+        const float referenceWidth = hasAnimationButton
+            ? std::max(1.0f, ImGui::GetContentRegionAvail().x - animationButtonWidth -
+                ImGui::GetStyle().ItemSpacing.x)
+            : -1.0f;
         pushEditableTextColor(p.readOnly);
-        const bool pressed = ImGui::Button((display + "###reference").c_str(), ImVec2(-1, 0));
+        const bool pressed = ImGui::Button((display + "###reference").c_str(), ImVec2(referenceWidth, 0));
         ImGui::PopStyleColor();
         if (pressed) {
             picker_.requested = true; picker_.open = true; picker_.id = id; picker_.path = path;
@@ -1627,6 +1649,26 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         }
         if (fallbackTips && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", display.c_str());
         record(fieldId(id, path));
+        if (hasAnimationButton) {
+            ImGui::SameLine();
+            const bool canPlay = animationRow->available &&
+                (animation_.playClip || animation_.stopClip);
+            ImGui::BeginDisabled(!canPlay);
+            const std::string buttonId = std::string(animationButtonText) + "###animation-clip-play";
+            const bool animationPressed = ImGui::Button(buttonId.c_str(), ImVec2(animationButtonWidth, 0));
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("功能未完工，目前动画效果与Cocos有差异");
+            if (animationPressed) {
+                const bool active = animation_.playing && animation_.activeRef == animationRef;
+                if (active) {
+                    if (animation_.stopClip) animation_.stopClip(animationRef);
+                } else if (animation_.playClip) {
+                    animation_.playClip(animationRef);
+                }
+            }
+            record(fieldId(id, path) + ":animation-clip-play");
+            ImGui::EndDisabled();
+        }
     } else if (vector) {
         std::vector<std::string> axes = type == "cc.Size" ? std::vector<std::string>{"width", "height"} : std::vector<std::string>{"x", "y"};
         if (v.contains("z") && !(objectType(document_->doc.arr[id]) == "cc.Node" && !document_->doc.arr[id].value("_is3DNode", false))) axes.push_back("z");
@@ -1829,59 +1871,6 @@ void Inspector::drawSfx(int id) {
 }
 
 void Inspector::drawAnimation(int id) {
-    const int owner = nodeOfComponent(document_->doc.arr, id);
-    const bool active = animation_.selectedIsAnimation && animation_.nodeId >= 0 && owner == animation_.nodeId;
-    const bool controllable = active && animation_.playing != nullptr && animation_.time != nullptr &&
-        animation_.duration > 0.0f;
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("动画预览");
-    if (!animation_.clipName.empty()) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("[%s]", animation_.clipName.c_str());
-    }
-    record(std::to_string(id) + ":animation-panel");
-    if (!active) {
-        itemTooltip("选中带默认 AnimationClip 的节点后可播放/拖动时间", scale_);
-    } else {
-        std::string tip = animation_.clipName.empty() ? "AnimationClip" : animation_.clipName;
-        if (!animation_.status.empty()) tip += "\n" + animation_.status;
-        itemTooltip(tip, scale_);
-    }
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!controllable);
-    if (ImGui::Button("播放")) {
-        *animation_.playing = true;
-        *animation_.time = 0.0f;
-        if (animation_.invalidated) *animation_.invalidated = true;
-    }
-    record(std::to_string(id) + ":animation-play");
-    ImGui::SameLine();
-    if (ImGui::Button("停止")) {
-        *animation_.playing = false;
-        *animation_.time = 0.0f;
-        if (animation_.invalidated) *animation_.invalidated = true;
-    }
-    record(std::to_string(id) + ":animation-stop");
-    ImGui::EndDisabled();
-    if (controllable) {
-        ImGui::SameLine();
-        if (animation_.loop != nullptr && ui::checkbox("循环", animation_.loop, scale_)) {
-            if (animation_.invalidated) *animation_.invalidated = true;
-        }
-        record(std::to_string(id) + ":animation-loop");
-        const float duration = std::max(0.01f, animation_.duration);
-        *animation_.time = std::clamp(*animation_.time, 0.0f, duration);
-        ImGui::SetNextItemWidth(-1.0f);
-        float time = *animation_.time;
-        if (ImGui::SliderFloat("##animation-time", &time, 0.0f, duration, "t=%.3fs")) {
-            *animation_.time = time;
-            *animation_.playing = false;
-            if (animation_.invalidated) *animation_.invalidated = true;
-        }
-        record(std::to_string(id) + ":animation-time");
-        itemTooltip("拖动时间轴会暂停动画", scale_);
-    }
-    ImGui::Separator();
     if (ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.43f);
         ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.57f);
@@ -3492,7 +3481,8 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             ImGui::SetCursorScreenPos(pos);
         }
         if (open && objectType(document.doc.arr[id]) == "cc.SFX") drawSfx(id);
-        else if (open && objectType(document.doc.arr[id]) == "cc.Animation") drawAnimation(id);
+        else if (open && (objectType(document.doc.arr[id]) == "cc.Animation" ||
+                          objectType(document.doc.arr[id]) == "cc.SkeletonAnimation")) drawAnimation(id);
         else if (open && objectType(document.doc.arr[id]) == "cc.Widget") drawWidget(id);
         else if (open && ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.43f);

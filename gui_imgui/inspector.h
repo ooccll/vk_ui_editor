@@ -34,17 +34,22 @@ struct SfxPanelState {
     const std::vector<std::string>* warnings = nullptr;   // 该特效的提示
 };
 
-// AnimationClip 预览状态，由主窗口注入，避免 Inspector 依赖渲染管线。
+// AnimationClip 列表播放状态，由主窗口注入，避免 Inspector 依赖渲染管线。
+struct AnimationClipRow {
+    std::string ref;
+    std::string name;
+    std::string error;
+    bool available = false;
+};
+
 struct AnimationPanelState {
     int nodeId = -1;
     bool selectedIsAnimation = false;
-    bool* playing = nullptr;
-    bool* loop = nullptr;
-    float* time = nullptr;
-    float duration = 0.0f;
-    bool* invalidated = nullptr;
-    std::string clipName;
-    std::string status;
+    const std::vector<AnimationClipRow>* clips = nullptr;
+    std::string activeRef;
+    bool playing = false;
+    std::function<void(const std::string&)> playClip;
+    std::function<void(const std::string&)> stopClip;
 };
 
 struct AssetChoice { std::string uuid, name, path, type, source, searchText; };

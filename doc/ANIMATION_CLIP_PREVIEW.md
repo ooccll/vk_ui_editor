@@ -20,19 +20,12 @@ prefab_preview_c++.exe render UI/Test.prefab `
 
 ## GUI
 
-选中带 `cc.Animation` 的节点后，在 Inspector 的“动画预览”面板中可以：
+选中带 `cc.Animation` 或 `cc.SkeletonAnimation` 的节点后，Inspector 中的 `_clips` 列表默认展开。
+每个片段行最右侧都有播放按钮。点击后从 0 秒开始播放一次，播放过程中按钮变为“停止”；点击其他片段
+会切换到新片段，点击“停止”后回到 0 秒。播放按钮悬停提示为“功能未完工，目前动画效果与Cocos有差异”。
+无法解析的片段仍保留在列表中，但播放按钮不可用。
 
-- 播放、停止和循环播放；
-- 拖动时间轴定位；
-- 查看当前 Clip 名称和解析提示。
-
-如果组件的 `Default Clip` 为空，工具会先使用 `_clips` 列表中的第一个 Clip，避免这类
-常见的 UI Prefab 没有可播放内容。
-
-循环初始状态沿用 Clip 的 `wrapMode`：普通模式默认单次播放，Loop/PingPong 等循环模式默认
-勾选循环；用户手动切换后只影响当前预览，不会写回 Prefab。
-
-自动化截图可以使用 `--animation-play`，它会在找到默认 Clip 后按固定步长播放。
+自动化截图可以使用 `--animation-play`，它会按固定步长播放列表中的第一个有效 Clip。
 
 ## 当前曲线范围
 

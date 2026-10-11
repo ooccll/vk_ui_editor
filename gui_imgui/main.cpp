@@ -259,6 +259,16 @@ struct PrefabGuides {
     std::vector<float> horizontal, vertical;
 };
 
+struct AnimationClipEntry {
+    std::string ref;
+    std::string name;
+    std::string error;
+    std::string path;
+    pr::AnimationClipInfo info;
+    ordered_json clip;
+    bool available = false;
+};
+
 struct AppState {
     uint64_t workspaceId = 1;
     uint64_t directoryGeneration = 0;
@@ -583,19 +593,18 @@ struct AppState {
     std::string sfxForcedAbs;                   // 已收集「强制显示 SFX 节点」的文档
     std::set<int> sfxForcedNodes;               // 带 cc.SFX 的节点 idx（按文档缓存，--sfx 全量用）
 
-    // ---------------- AnimationClip 预览 ----------------
+    // ---------------- AnimationClip 列表播放 ----------------
+    std::vector<AnimationClipEntry> animationClips;
+    std::string animationClipListKey;
     std::map<int, float> animationNodeTimes;
     int animationNode = -1;
     bool animationPlaying = false;
-    bool animationLoop = true;
     bool animationEnabled = false;
     std::string animationRef;
     std::string animationPath;
     std::string animationError;
     pr::AnimationClipInfo animationInfo;
     ordered_json animationClip;
-    float animationPlayAccum = 0.0f;
-    ULONGLONG animationLastLoadTick = 0;
 
     std::vector<std::string> log;
     // 有新日志行时置为要连续请求贴底的帧数（绘制日志时递减；见日志绘制处为什么不止一帧）
@@ -2187,6 +2196,87 @@ void collectNodeRects(const pr::Node& node, const pr::Viewport& vp,
     for (const pr::Node* child : node.children) collectNodeRects(*child, vp, byIdx, out);
 }
 
+std::vector<std::string> animationClipRefs(const ordered_json& prefab, int nodeId) {
+    std::vector<std::string> refs;
+    if (nodeId < 0 || nodeId >= static_cast<int>(prefab.size()) || !prefab[nodeId].is_object()) return refs;
+    for (const int componentId : compIds(prefab, nodeId)) {
+        if (componentId < 0 || componentId >= static_cast<int>(prefab.size())) continue;
+        const std::string type = prefab[componentId].value("__type__", "");
+        if (type != "cc.Animation" && type != "cc.SkeletonAnimation") continue;
+        const auto clips = prefab[componentId].value("_clips", ordered_json::array());
+        if (!clips.is_array()) continue;
+        for (const auto& value : clips) {
+            if (!value.is_object()) { refs.emplace_back(); continue; }
+            refs.push_back(value.value("__uuid__", ""));
+        }
+    }
+    return refs;
+}
+
+std::string animationClipListKey(const std::vector<std::string>& refs) {
+    std::string key;
+    for (const auto& ref : refs) {
+        key += std::to_string(ref.size());
+        key.push_back(':');
+        key += ref;
+        key.push_back('|');
+    }
+    return key;
+}
+
+void rebuildAnimationClipList(AppState& st, const std::string& prefabPath,
+                              const std::vector<std::string>& refs) {
+    st.animationClips.clear();
+    st.animationClips.reserve(refs.size());
+    for (const auto& ref : refs) {
+        AnimationClipEntry entry;
+        entry.ref = ref;
+        if (ref.empty()) {
+            entry.name = "None";
+            entry.error = "动画片段引用为空";
+            st.animationClips.push_back(std::move(entry));
+            continue;
+        }
+        std::string error;
+        if (!pr::loadAnimationClip(prefabPath, ref, entry.clip, entry.info, error)) {
+            entry.name = ref;
+            entry.error = error;
+        } else {
+            entry.name = entry.info.name.empty() ? ref : entry.info.name;
+            entry.path = entry.info.path;
+            entry.available = entry.info.duration > 0.0 && entry.clip.is_object();
+            if (!entry.available) entry.error = "AnimationClip 时长无效";
+        }
+        st.animationClips.push_back(std::move(entry));
+    }
+}
+
+AnimationClipEntry* findAnimationClip(AppState& st, const std::string& ref) {
+    for (auto& entry : st.animationClips) if (entry.ref == ref) return &entry;
+    return nullptr;
+}
+
+void playAnimationClip(AppState& st, const std::string& ref) {
+    AnimationClipEntry* entry = findAnimationClip(st, ref);
+    if (entry == nullptr || !entry->available) return;
+    st.animationRef = ref;
+    st.animationPath = entry->path;
+    st.animationError = entry->error;
+    st.animationInfo = entry->info;
+    st.animationClip = entry->clip;
+    st.animationEnabled = true;
+    st.animationPlaying = true;
+    st.animationNodeTimes[st.animationNode] = 0.0f;
+    st.previewInvalidated = true;
+}
+
+void stopAnimationClip(AppState& st, const std::string& ref) {
+    if (st.animationRef != ref) return;
+    st.animationPlaying = false;
+    st.animationNodeTimes[st.animationNode] = 0.0f;
+    st.previewInvalidated = true;
+}
+
 bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncremental = false) {
     const bool untitled = requestedPath.empty() && st.editDocument->isUntitled();
     if (requestedPath.empty() && !untitled) return false;
@@ -2213,33 +2303,37 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     // 仍然针对原始文档，预览不会把采样后的关键帧写回 Prefab。
     ordered_json renderDocument = next->doc.arr;
     const int selectedAnimationNode = st.selectedNodeId;
-    const std::string selectedAnimationRef =
-        pr::defaultAnimationClipRef(renderDocument, selectedAnimationNode);
-    if (selectedAnimationNode != st.animationNode || selectedAnimationRef != st.animationRef) {
+    const auto selectedAnimationRefs = animationClipRefs(renderDocument, selectedAnimationNode);
+    const std::string selectedAnimationListKey = animationClipListKey(selectedAnimationRefs);
+    if (selectedAnimationNode != st.animationNode || selectedAnimationListKey != st.animationClipListKey) {
         st.animationNode = selectedAnimationNode;
-        st.animationRef = selectedAnimationRef;
+        st.animationClipListKey = selectedAnimationListKey;
+        st.animationClips.clear();
         st.animationPlaying = false;
-        st.animationPlayAccum = 0.0f;
-        st.animationNodeTimes[selectedAnimationNode] = 0.0f;
-        st.animationClip = ordered_json();
-        st.animationInfo = pr::AnimationClipInfo{};
-        st.animationLoop = false;
+        st.animationEnabled = false;
+        st.animationRef.clear();
         st.animationPath.clear();
         st.animationError.clear();
-        if (!selectedAnimationRef.empty()) {
-            std::string animationError;
-            if (!pr::loadAnimationClip(abs, selectedAnimationRef, st.animationClip,
-                                       st.animationInfo, animationError)) {
-                st.animationError = animationError;
-            } else {
-                st.animationPath = st.animationInfo.path;
-                // Cocos 2.4 wrapMode：Normal=1，Loop/PingPong 等循环模式从 2 起。
-                st.animationLoop = st.animationInfo.wrapMode >= 2;
-            }
-        }
+        st.animationClip = ordered_json();
+        st.animationInfo = pr::AnimationClipInfo{};
+        st.animationNodeTimes[selectedAnimationNode] = 0.0f;
+        rebuildAnimationClipList(st, abs, selectedAnimationRefs);
     }
-    st.animationEnabled = !st.animationRef.empty() && st.animationClip.is_object() &&
-        st.animationInfo.duration > 0.0;
+    AnimationClipEntry* activeAnimation = findAnimationClip(st, st.animationRef);
+    if (activeAnimation == nullptr || !activeAnimation->available) {
+        st.animationPlaying = false;
+        st.animationEnabled = false;
+        st.animationRef.clear();
+        st.animationClip = ordered_json();
+        st.animationInfo = pr::AnimationClipInfo{};
+        st.animationError.clear();
+    } else {
+        st.animationEnabled = true;
+        st.animationClip = activeAnimation->clip;
+        st.animationInfo = activeAnimation->info;
+        st.animationPath = activeAnimation->path;
+        st.animationError = activeAnimation->error;
+    }
     const float animationTime = st.animationNodeTimes[st.animationNode];
     // 进入带动画节点时保留静态编辑画面。只有点击播放，或已经在时间轴上
     // 定位/暂停到非零时间，才把 AnimationClip 采样结果叠加到预览树；
@@ -5572,7 +5666,8 @@ void processDocumentAction(AppState& st, bool& running) {
     }
     if (running && st.editDocument->hasDocument() && st.selectedNodeId != st.animationNode) {
         st.animationPlaying = false;
-        st.animationPlayAccum = 0.0f;
+        st.animationRef.clear();
+        st.animationEnabled = false;
         st.previewInvalidated = true;
     }
     // 属性编辑触发的重绘允许走增量（脏矩形局部重绘）；其余入口（打开文件、切选项、
@@ -5788,18 +5883,19 @@ void drawInspectorContents(AppState& st) {
         sfxState.invalidated = &st.previewInvalidated;
     }
     st.inspectorUi.setSfxState(sfxState);
+    std::vector<inspector::AnimationClipRow> animationRows;
+    animationRows.reserve(st.animationClips.size());
+    for (const auto& entry : st.animationClips) {
+        animationRows.push_back({entry.ref, entry.name, entry.error, entry.available});
+    }
     inspector::AnimationPanelState animationState;
     animationState.nodeId = st.animationNode;
-    animationState.selectedIsAnimation = st.animationEnabled && st.animationNode == st.selectedNodeId;
-    animationState.playing = &st.animationPlaying;
-    animationState.loop = &st.animationLoop;
-    animationState.time = st.animationNode >= 0 ? &st.animationNodeTimes[st.animationNode] : nullptr;
-    animationState.duration = st.animationInfo.speed > 0.0
-        ? static_cast<float>(st.animationInfo.duration / st.animationInfo.speed)
-        : static_cast<float>(st.animationInfo.duration);
-    animationState.invalidated = &st.previewInvalidated;
-    animationState.clipName = st.animationInfo.name;
-    animationState.status = st.animationError;
+    animationState.selectedIsAnimation = st.animationNode == st.selectedNodeId;
+    animationState.clips = &animationRows;
+    animationState.activeRef = st.animationRef;
+    animationState.playing = st.animationPlaying;
+    animationState.playClip = [&st](const std::string& ref) { playAnimationClip(st, ref); };
+    animationState.stopClip = [&st](const std::string& ref) { stopAnimationClip(st, ref); };
     st.inspectorUi.setAnimationState(animationState);
     st.inspectorUi.assetApplied = [&st] {
         invalidateResourcePreviews(st, true);
@@ -7924,7 +8020,12 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         details["time"] = st.sfxNodeTimes[st.sfxSelectedId];
         details["animationTime"] = st.animationNode >= 0 ? st.animationNodeTimes[st.animationNode] : 0.0f;
         details["animationPlaying"] = st.animationPlaying;
-        details["animationLoop"] = st.animationLoop;
+        details["animationRef"] = st.animationRef;
+        details["animationClipCount"] = st.animationClips.size();
+        details["animationRows"] = ordered_json::array();
+        for (const auto& clip : st.animationClips)
+            details["animationRows"].push_back({{"ref", clip.ref}, {"name", clip.name},
+                {"available", clip.available}, {"error", clip.error}});
         details["hasFrame"] = !st.sfxFrame.empty();
     }
     else if (op == "scroll") st.inspectorScrollRequest = action.value("y", 0.0f);
@@ -8279,9 +8380,9 @@ void tickAnimationPlayback(AppState& startup, bool fixedStep) {
     time += step;
     const float duration = static_cast<float>(st.animationInfo.duration);
     const float playbackDuration = duration / static_cast<float>(std::max(0.0001, st.animationInfo.speed));
-    if (time >= playbackDuration) {
-        if (st.animationLoop) time = std::fmod(time, playbackDuration);
-        else { time = playbackDuration; st.animationPlaying = false; }
+    if (playbackDuration > 0.0f && time >= playbackDuration) {
+        time = playbackDuration;
+        st.animationPlaying = false;
     }
     st.previewInvalidated = true;
     lastTick = now;
@@ -8318,7 +8419,7 @@ int main(int argc, char** argv) {
     bool devNoText = false;
     bool devSfx = false;
     bool devSfxAutoPlay = false;    // --sfx-play：选中特效节点后自动起播（自动化验证用）
-    bool devAnimationAutoPlay = false; // --animation-play：选中带默认 Clip 的节点后自动起播
+    bool devAnimationAutoPlay = false; // --animation-play：选中节点后自动播放第一个有效 Clip
     std::string devSfxRoot;
     double devSfxTime = 0.0;
     bool devNoDynamicOverlay = false;
@@ -8834,9 +8935,10 @@ int main(int argc, char** argv) {
                 devSfxAutoPlayStarted = true;
             }
             tickSfxPlayback(st, /*fixedStep=*/true);
-            if (devAnimationAutoPlay && !devAnimationAutoPlayStarted && st.animationEnabled) {
-                st.animationPlaying = true;
-                st.animationNodeTimes[st.animationNode] = 0.0f;
+            if (devAnimationAutoPlay && !devAnimationAutoPlayStarted && !st.animationClips.empty()) {
+                for (const auto& clip : st.animationClips) {
+                    if (clip.available) { playAnimationClip(st, clip.ref); break; }
+                }
                 devAnimationAutoPlayStarted = true;
             }
             tickAnimationPlayback(st, /*fixedStep=*/true);
