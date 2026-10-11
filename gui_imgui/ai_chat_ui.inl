@@ -282,7 +282,7 @@ void drawAiPanel(AppState& st) {
     const float desiredInputH = std::clamp(textH, ImGui::GetTextLineHeight() * 3, ImGui::GetTextLineHeight() * 10) + ImGui::GetStyle().FramePadding.y * 2;
     const auto& style = ImGui::GetStyle();
     const float sendWidth = std::max(ImGui::CalcTextSize("发送").x, ImGui::CalcTextSize("停止").x) + style.FramePadding.x * 2;
-    const float modelMinWidth = aiMenuButtonWidth("模型选择");
+    const float modelMinWidth = aiMenuButtonWidth("模型");
     const float plusWidth = ImGui::CalcTextSize("＋").x + style.FramePadding.x * 2;
     const float toolbarMinWidth = plusWidth + aiMenuButtonWidth(aiModeLabel(g_ai.mode)) + modelMinWidth + sendWidth + style.ItemSpacing.x * 3;
     const bool narrow = available - style.WindowPadding.x * 2 < toolbarMinWidth;
