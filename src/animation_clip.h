@@ -36,7 +36,8 @@ bool loadAnimationClip(const std::string& prefabPath, const std::string& ref,
 // speed 和 wrapMode 处理；传入负数会按 0 处理。prefab 原对象不会被写回磁盘。
 bool applyAnimationClip(ordered_json& prefab, const ordered_json& clip,
                         double elapsedSeconds, const AnimationClipInfo& info,
-                        AnimationApplyReport& report, std::string& err);
+                        AnimationApplyReport& report, std::string& err,
+                        int animationRootId = -1);
 
 // 从节点的 cc.Animation 组件取得默认 Clip UUID；没有默认 Clip 时返回空串。
 std::string defaultAnimationClipRef(const ordered_json& prefab, int nodeId);

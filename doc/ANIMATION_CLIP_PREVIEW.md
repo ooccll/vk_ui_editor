@@ -15,15 +15,19 @@ prefab_preview_c++.exe render UI/Test.prefab `
 ```
 
 相对动画路径按 Prefab 所在工程的 `assets` 目录解析；传 UUID 时工具会扫描对应工程的
-`assets` 下的 `.anim.meta`。
+`assets` 下的 `.anim.meta`。Cocos Creator 2.4 的序列化曲线中 `frame` 字段按秒保存，
+工具不会再乘以 `sample`；`sample` 只用于播放时钟的采样频率。
 
 ## GUI
 
-选中带 `cc.Animation` 且有默认 Clip 的节点后，在 Inspector 的“动画预览”面板中可以：
+选中带 `cc.Animation` 的节点后，在 Inspector 的“动画预览”面板中可以：
 
 - 播放、停止和循环播放；
 - 拖动时间轴定位；
 - 查看当前 Clip 名称和解析提示。
+
+如果组件的 `Default Clip` 为空，工具会先使用 `_clips` 列表中的第一个 Clip，避免这类
+常见的 UI Prefab 没有可播放内容。
 
 自动化截图可以使用 `--animation-play`，它会在找到默认 Clip 后按固定步长播放。
 

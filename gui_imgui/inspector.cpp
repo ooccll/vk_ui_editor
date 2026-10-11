@@ -1835,6 +1835,10 @@ void Inspector::drawAnimation(int id) {
         animation_.duration > 0.0f;
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("动画预览");
+    if (!animation_.clipName.empty()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("[%s]", animation_.clipName.c_str());
+    }
     record(std::to_string(id) + ":animation-panel");
     if (!active) {
         itemTooltip("选中带默认 AnimationClip 的节点后可播放/拖动时间", scale_);

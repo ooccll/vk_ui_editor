@@ -87,6 +87,27 @@ double cubic(double a, double b, double c, double d, double t) {
 }
 
 double curveRatio(const ordered_json& curve, double t) {
+    if (curve.is_string()) {
+        const std::string name = curve.get<std::string>();
+        if (name == "linear") return t;
+        if (name == "constant") return t < 1.0 ? 0.0 : 1.0;
+        if (name == "quadIn") return t * t;
+        if (name == "quadOut") return 1.0 - (1.0 - t) * (1.0 - t);
+        if (name == "quadInOut") return t < 0.5 ? 2.0 * t * t : 1.0 - std::pow(-2.0 * t + 2.0, 2.0) / 2.0;
+        if (name == "cubicIn") return t * t * t;
+        if (name == "cubicOut") return 1.0 - std::pow(1.0 - t, 3.0);
+        if (name == "cubicInOut") return t < 0.5 ? 4.0 * t * t * t : 1.0 - std::pow(-2.0 * t + 2.0, 3.0) / 2.0;
+        if (name == "quartIn") return t * t * t * t;
+        if (name == "quartOut") return 1.0 - std::pow(1.0 - t, 4.0);
+        if (name == "quartInOut") return t < 0.5 ? 8.0 * std::pow(t, 4.0) : 1.0 - std::pow(-2.0 * t + 2.0, 4.0) / 2.0;
+        if (name == "quintIn") return std::pow(t, 5.0);
+        if (name == "quintOut") return 1.0 - std::pow(1.0 - t, 5.0);
+        if (name == "quintInOut") return t < 0.5 ? 16.0 * std::pow(t, 5.0) : 1.0 - std::pow(-2.0 * t + 2.0, 5.0) / 2.0;
+        if (name == "sineIn") return 1.0 - std::cos((t * 3.14159265358979323846) / 2.0);
+        if (name == "sineOut") return std::sin((t * 3.14159265358979323846) / 2.0);
+        if (name == "sineInOut") return -(std::cos(3.14159265358979323846 * t) - 1.0) / 2.0;
+        return t;
+    }
     if (!curve.is_array() || curve.size() < 4 || !hasNumber(curve[0]) || !hasNumber(curve[1])
         || !hasNumber(curve[2]) || !hasNumber(curve[3])) return t;
     const double x1 = curve[0].get<double>(), y1 = curve[1].get<double>();
@@ -208,7 +229,11 @@ void setNodeProperty(ordered_json& node, const std::string& property, const orde
         } else if (value.is_object()) {
             for (const char* axis : {"x", "y", "z"}) {
                 auto it = value.find(axis);
-                if (it != value.end()) setNodeProperty(node, std::string("scale") + axis[0], *it, supported);
+                if (it != value.end()) {
+                    const std::string key = std::string("scale") +
+                        static_cast<char>(axis[0] >= 'a' && axis[0] <= 'z' ? axis[0] - 'a' + 'A' : axis[0]);
+                    setNodeProperty(node, key, *it, supported);
+                }
             }
         } else supported = false;
     } else if (p == "scaleX" || p == "scaleY" || p == "scaleZ") {
@@ -288,9 +313,28 @@ void appendWarning(AnimationApplyReport& report, const std::string& text) {
         report.warnings.push_back(text);
 }
 
+int findRelativeNode(const ordered_json& prefab, int baseId, const std::string& path) {
+    int current = baseId >= 0 ? baseId : ::rootId(prefab);
+    if (current < 0) return -1;
+    if (path.empty() || path == "/") return current;
+    std::vector<std::string> parts = split(path, '/');
+    if (!parts.empty() && current >= 0 && current < static_cast<int>(prefab.size()) &&
+        prefab[current].value("_name", "") == parts.front()) parts.erase(parts.begin());
+    for (const std::string& part : parts) {
+        int next = -1;
+        for (int child : childIds(prefab, current)) {
+            if (child >= 0 && child < static_cast<int>(prefab.size()) &&
+                prefab[child].value("_name", "") == part) { next = child; break; }
+        }
+        if (next < 0) return -1;
+        current = next;
+    }
+    return current;
+}
+
 void applySection(ordered_json& prefab, const ordered_json& section, const std::string& path,
-                  double frame, AnimationApplyReport& report) {
-    const int nodeId = findNodeByPath(prefab, path);
+                  double frame, AnimationApplyReport& report, int animationRootId) {
+    const int nodeId = findRelativeNode(prefab, animationRootId, path);
     if (nodeId < 0 || nodeId >= static_cast<int>(prefab.size())) {
         ++report.missingTargets;
         appendWarning(report, "找不到动画目标节点: " + (path.empty() ? std::string("/") : path));
@@ -360,17 +404,19 @@ bool loadAnimationClip(const std::string& prefabPath, const std::string& ref,
 
 bool applyAnimationClip(ordered_json& prefab, const ordered_json& clip,
                         double elapsedSeconds, const AnimationClipInfo& info,
-                        AnimationApplyReport& report, std::string& err) {
+                        AnimationApplyReport& report, std::string& err, int animationRootId) {
     report = AnimationApplyReport{};
     if (!validateNodeGraph(prefab, err)) return false;
     const auto& curveData = member(clip, "curveData");
     if (!curveData.is_object()) return true;
-    const double frame = effectiveTime(elapsedSeconds, info) * info.sample;
-    applySection(prefab, curveData, "", frame, report);
+    // Creator 2.4 serializes curve key `frame` values in seconds. `sample` is
+    // the editor sampling rate, not a multiplier for the serialized timeline.
+    const double time = effectiveTime(elapsedSeconds, info);
+    applySection(prefab, curveData, "", time, report, animationRootId);
     const auto& paths = member(curveData, "paths");
     if (paths.is_object()) {
         for (auto it = paths.begin(); it != paths.end(); ++it)
-            if (it.value().is_object()) applySection(prefab, it.value(), it.key(), frame, report);
+            if (it.value().is_object()) applySection(prefab, it.value(), it.key(), time, report, animationRootId);
     }
     return true;
 }

@@ -5,6 +5,7 @@
 // 本子命令固定走 cocos_canvas 视口；按内容自适应缩放的视口属 GUI 预览，未移植。
 #include "dynamic_widgets.h"
 #include "animation_clip.h"
+#include "json_util.h"
 #include "pipeline.h"
 #include "prof.h"
 #include "render_cli.h"
@@ -68,6 +69,7 @@ int cmdRender(const Args& a) {
 
     ordered_json renderDocument;
     pr::AnimationClipInfo animationInfo;
+    int animationRootId = -1;
     bool animationEnabled = a.optPresent("animation");
     if (animationEnabled) {
         PrefabDoc prefab;
@@ -83,10 +85,48 @@ int cmdRender(const Args& a) {
             printErr(clipErr); return 2;
         }
         pr::AnimationApplyReport report;
-        if (!pr::applyAnimationClip(prefab.arr, clip, animationTime, animationInfo, report, clipErr)) {
+        renderDocument = std::move(prefab.arr);
+        std::string animationUuid = a.get("animation");
+        const bool looksLikeUuid = animationUuid.size() == 36 && animationUuid[8] == '-' &&
+            animationUuid[13] == '-' && animationUuid[18] == '-' && animationUuid[23] == '-';
+        if (!looksLikeUuid) {
+            std::string metaRaw, metaErr;
+            const fs::path metaPath = u8path(animationInfo.path + ".meta");
+            if (readFileBin(metaPath, metaRaw, metaErr)) {
+                ordered_json meta = ordered_json::parse(metaRaw, nullptr, false);
+                if (meta.is_object()) animationUuid = pr::strOr(pr::member(meta, "uuid"), animationUuid);
+            }
+        }
+        // CLI 没有选中节点上下文：优先将曲线挂到引用该 Clip 的第一个
+        // cc.Animation 节点；单动画 Prefab 也因此使用正确的相对路径口径。
+        for (size_t i = 0; i < renderDocument.size(); ++i) {
+            const auto& object = renderDocument[i];
+            if (object.value("__type__", "") != "cc.Animation") continue;
+            const auto& clips = pr::member(object, "_clips");
+            if (!clips.is_array() || clips.empty()) continue;
+            for (const auto& clipRef : clips) {
+                if (pr::strOr(pr::member(clipRef, "__uuid__"), "") == animationUuid) {
+                    animationRootId = nodeOfComponent(renderDocument, static_cast<int>(i));
+                    break;
+                }
+            }
+            if (animationRootId >= 0) break;
+        }
+        if (animationRootId < 0) {
+            for (size_t i = 0; i < renderDocument.size(); ++i) {
+                const auto& object = renderDocument[i];
+                if (object.value("__type__", "") != "cc.Animation") continue;
+                const auto& clips = pr::member(object, "_clips");
+                if (clips.is_array() && !clips.empty()) {
+                    animationRootId = nodeOfComponent(renderDocument, static_cast<int>(i));
+                    break;
+                }
+            }
+        }
+        if (!pr::applyAnimationClip(renderDocument, clip, animationTime, animationInfo,
+                                    report, clipErr, animationRootId)) {
             printErr(clipErr); return 1;
         }
-        renderDocument = std::move(prefab.arr);
         for (const std::string& warning : report.warnings)
             fprintf(stderr, "[AnimationClip] %s\n", warning.c_str());
     }

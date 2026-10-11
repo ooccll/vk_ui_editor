@@ -2242,7 +2242,8 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
         pr::AnimationApplyReport animationReport;
         std::string animationError;
         if (!pr::applyAnimationClip(renderDocument, st.animationClip, time,
-                                    st.animationInfo, animationReport, animationError)) {
+                                    st.animationInfo, animationReport, animationError,
+                                    selectedAnimationNode)) {
             st.animationError = animationError;
         } else if (st.animationError.empty() && !animationReport.warnings.empty()) {
             st.animationError = animationReport.warnings.front();

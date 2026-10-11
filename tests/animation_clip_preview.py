@@ -42,7 +42,7 @@ def fixture(root: Path):
         "__type__": "cc.AnimationClip", "_name": "Move", "_duration": 1,
         "sample": 60, "speed": 1, "wrapMode": 1,
         "curveData": {"paths": {"Child": {"props": {
-            "x": [{"frame": 0, "value": 0}, {"frame": 60, "value": 100}]
+            "x": [{"frame": 0, "value": 0}, {"frame": 1, "value": 100}]
         }}}}, "events": [],
     })
     write(project / "assets" / "Animation" / "Move.anim.meta", {"uuid": clip_uuid, "importer": "animation-clip"})
