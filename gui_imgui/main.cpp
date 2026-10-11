@@ -8369,10 +8369,15 @@ void tickSfxPlayback(AppState& startup, bool fixedStep) {
 // 文档保持不变。固定步长用于 --shot，真实时间用于交互式 GUI。
 void tickAnimationPlayback(AppState& startup, bool fixedStep) {
     AppState& st = activeWorkspace(startup);
-    if (!st.animationPlaying || !st.animationEnabled || st.animationNode < 0 ||
-        st.animationInfo.duration <= 0.0) return;
     static std::chrono::steady_clock::time_point lastTick = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
+    // Keep the clock anchored while stopped. Otherwise a later replay would
+    // consume the whole idle interval as one giant frame and finish at once.
+    if (!st.animationPlaying || !st.animationEnabled || st.animationNode < 0 ||
+        st.animationInfo.duration <= 0.0) {
+        lastTick = now;
+        return;
+    }
     const float step = fixedStep ? static_cast<float>(1.0 / std::max(1.0, st.animationInfo.sample))
                                  : std::chrono::duration<float>(now - lastTick).count();
     if (step <= 0.0f) { lastTick = now; return; }

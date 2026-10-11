@@ -88,11 +88,15 @@ def main():
         {"frame": 18, "op": "click", "target": "4:/_clips/1:animation-clip-play"},
         {"frame": 19, "op": "release", "target": "4:/_clips/1:animation-clip-play"},
         {"frame": 21, "op": "preview-checkpoint"},
-    ], 24)
+        {"frame": 32, "op": "click", "target": "4:/_clips/0:animation-clip-play"},
+        {"frame": 33, "op": "release", "target": "4:/_clips/0:animation-clip-play"},
+        {"frame": 35, "op": "preview-checkpoint"},
+    ], 40)
     points = checkpoints(play)
     assert points[0]["animationPlaying"] and points[0]["animationRef"] == first_uuid
     assert points[1]["animationPlaying"] and points[1]["animationRef"] == second_uuid
     assert not points[2]["animationPlaying"] and points[2]["animationTime"] == 0
+    assert points[3]["animationPlaying"] and points[3]["animationRef"] == first_uuid
     assert prefab.read_bytes() == before
 
     once = run_case(args.exe.resolve(), "play_once", prefab, [
