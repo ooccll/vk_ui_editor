@@ -23,6 +23,7 @@
 #include "asset_index.h"
 #include "cocos_clipboard.h"
 #include "dynamic_widgets.h"
+#include "animation_clip.h"
 #include "font_names.h"
 #include "index_binary.h"
 #include "json_util.h"
@@ -581,6 +582,20 @@ struct AppState {
     std::set<std::string> sfxLoggedWarnings;    // 已写进日志的提示（去重）
     std::string sfxForcedAbs;                   // 已收集「强制显示 SFX 节点」的文档
     std::set<int> sfxForcedNodes;               // 带 cc.SFX 的节点 idx（按文档缓存，--sfx 全量用）
+
+    // ---------------- AnimationClip 预览 ----------------
+    std::map<int, float> animationNodeTimes;
+    int animationNode = -1;
+    bool animationPlaying = false;
+    bool animationLoop = true;
+    bool animationEnabled = false;
+    std::string animationRef;
+    std::string animationPath;
+    std::string animationError;
+    pr::AnimationClipInfo animationInfo;
+    ordered_json animationClip;
+    float animationPlayAccum = 0.0f;
+    ULONGLONG animationLastLoadTick = 0;
 
     std::vector<std::string> log;
     // 有新日志行时置为要连续请求贴底的帧数（绘制日志时递减；见日志绘制处为什么不止一帧）
@@ -2194,7 +2209,46 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     const bool sameDocument = untitled || (samePrefabPath(abs, st.currentAbs) && st.editDocument->hasDocument());
     auto next = sameDocument ? st.editDocument : acquireDocument(abs, err);
     if (!next) { logLine(st, "[错误] " + err); return false; }
-    const auto& document = next->doc.arr;
+    // 动画只作用于本帧的内存副本。这样 Inspector 的属性编辑、撤销/重做和保存
+    // 仍然针对原始文档，预览不会把采样后的关键帧写回 Prefab。
+    ordered_json renderDocument = next->doc.arr;
+    const int selectedAnimationNode = st.selectedNodeId;
+    const std::string selectedAnimationRef =
+        pr::defaultAnimationClipRef(renderDocument, selectedAnimationNode);
+    if (selectedAnimationNode != st.animationNode || selectedAnimationRef != st.animationRef) {
+        st.animationNode = selectedAnimationNode;
+        st.animationRef = selectedAnimationRef;
+        st.animationPlaying = false;
+        st.animationPlayAccum = 0.0f;
+        st.animationNodeTimes[selectedAnimationNode] = 0.0f;
+        st.animationClip = ordered_json();
+        st.animationInfo = pr::AnimationClipInfo{};
+        st.animationPath.clear();
+        st.animationError.clear();
+        if (!selectedAnimationRef.empty()) {
+            std::string animationError;
+            if (!pr::loadAnimationClip(abs, selectedAnimationRef, st.animationClip,
+                                       st.animationInfo, animationError)) {
+                st.animationError = animationError;
+            } else {
+                st.animationPath = st.animationInfo.path;
+            }
+        }
+    }
+    st.animationEnabled = !st.animationRef.empty() && st.animationClip.is_object() &&
+        st.animationInfo.duration > 0.0;
+    if (st.animationEnabled) {
+        const float time = st.animationNodeTimes[st.animationNode];
+        pr::AnimationApplyReport animationReport;
+        std::string animationError;
+        if (!pr::applyAnimationClip(renderDocument, st.animationClip, time,
+                                    st.animationInfo, animationReport, animationError)) {
+            st.animationError = animationError;
+        } else if (st.animationError.empty() && !animationReport.warnings.empty()) {
+            st.animationError = animationReport.warnings.front();
+        }
+    }
+    const auto& document = renderDocument;
     const uint64_t inputRevision = next->revision;
     const float keepZoom = st.zoom;
     const ImVec2 keepPan = st.pan;
@@ -5506,6 +5560,11 @@ void processDocumentAction(AppState& st, bool& running) {
         st.sfxLastSelected = st.selectedNodeId;
         st.previewInvalidated = true;
     }
+    if (running && st.editDocument->hasDocument() && st.selectedNodeId != st.animationNode) {
+        st.animationPlaying = false;
+        st.animationPlayAccum = 0.0f;
+        st.previewInvalidated = true;
+    }
     // 属性编辑触发的重绘允许走增量（脏矩形局部重绘）；其余入口（打开文件、切选项、
     // 可见性切换等）仍走全量，避免选项/可见集变化时误用增量基准。
     if (running && st.editDocument->hasDocument() && (st.editDocument->revision != st.renderedRevision || st.previewInvalidated))
@@ -5719,6 +5778,19 @@ void drawInspectorContents(AppState& st) {
         sfxState.invalidated = &st.previewInvalidated;
     }
     st.inspectorUi.setSfxState(sfxState);
+    inspector::AnimationPanelState animationState;
+    animationState.nodeId = st.animationNode;
+    animationState.selectedIsAnimation = st.animationEnabled && st.animationNode == st.selectedNodeId;
+    animationState.playing = &st.animationPlaying;
+    animationState.loop = &st.animationLoop;
+    animationState.time = st.animationNode >= 0 ? &st.animationNodeTimes[st.animationNode] : nullptr;
+    animationState.duration = st.animationInfo.speed > 0.0
+        ? static_cast<float>(st.animationInfo.duration / st.animationInfo.speed)
+        : static_cast<float>(st.animationInfo.duration);
+    animationState.invalidated = &st.previewInvalidated;
+    animationState.clipName = st.animationInfo.name;
+    animationState.status = st.animationError;
+    st.inspectorUi.setAnimationState(animationState);
     st.inspectorUi.assetApplied = [&st] {
         invalidateResourcePreviews(st, true);
     };
@@ -8179,6 +8251,29 @@ void tickSfxPlayback(AppState& startup, bool fixedStep) {
     g_sfxLastTick = now;
 }
 
+// AnimationClip 播放时钟：时间推进后只让当前工作区重新采样并重绘，源 Prefab
+// 文档保持不变。固定步长用于 --shot，真实时间用于交互式 GUI。
+void tickAnimationPlayback(AppState& startup, bool fixedStep) {
+    AppState& st = activeWorkspace(startup);
+    if (!st.animationPlaying || !st.animationEnabled || st.animationNode < 0 ||
+        st.animationInfo.duration <= 0.0) return;
+    static std::chrono::steady_clock::time_point lastTick = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    const float step = fixedStep ? static_cast<float>(1.0 / std::max(1.0, st.animationInfo.sample))
+                                 : std::chrono::duration<float>(now - lastTick).count();
+    if (step <= 0.0f) { lastTick = now; return; }
+    float& time = st.animationNodeTimes[st.animationNode];
+    time += step;
+    const float duration = static_cast<float>(st.animationInfo.duration);
+    const float playbackDuration = duration / static_cast<float>(std::max(0.0001, st.animationInfo.speed));
+    if (time >= playbackDuration) {
+        if (st.animationLoop) time = std::fmod(time, playbackDuration);
+        else { time = playbackDuration; st.animationPlaying = false; }
+    }
+    st.previewInvalidated = true;
+    lastTick = now;
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -8723,6 +8818,7 @@ int main(int argc, char** argv) {
                 devSfxAutoPlayStarted = true;
             }
             tickSfxPlayback(st, /*fixedStep=*/true);
+            tickAnimationPlayback(st, /*fixedStep=*/true);
             // 缩放快捷键改了窗口尺寸：在帧间处理（换后备缓冲不能在帧中途）
             if (g_pendingWindowFit) {
                 g_pendingWindowFit = false;
@@ -8918,6 +9014,7 @@ int main(int argc, char** argv) {
 
         // SFX 播放时钟（见 tickSfxPlayback）
         tickSfxPlayback(st, /*fixedStep=*/false);
+        tickAnimationPlayback(st, /*fixedStep=*/false);
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();

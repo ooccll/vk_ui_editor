@@ -34,6 +34,19 @@ struct SfxPanelState {
     const std::vector<std::string>* warnings = nullptr;   // 该特效的提示
 };
 
+// AnimationClip 预览状态，由主窗口注入，避免 Inspector 依赖渲染管线。
+struct AnimationPanelState {
+    int nodeId = -1;
+    bool selectedIsAnimation = false;
+    bool* playing = nullptr;
+    bool* loop = nullptr;
+    float* time = nullptr;
+    float duration = 0.0f;
+    bool* invalidated = nullptr;
+    std::string clipName;
+    std::string status;
+};
+
 struct AssetChoice { std::string uuid, name, path, type, source, searchText; };
 // 左侧图集浏览器目录树：id 为规范化的资源相对路径（反斜杠），同时用作展开状态与筛选键。
 struct AtlasTreeNode {
@@ -70,6 +83,8 @@ public:
     void setLanguage(InspectorLanguage language) { language_ = language; }
     // 由 main 在 draw 之前注入当前 SFX 预览状态
     void setSfxState(const SfxPanelState& s) { sfx_ = s; }
+    // 由 main 在 draw 之前注入当前 AnimationClip 预览状态
+    void setAnimationState(const AnimationPanelState& s) { animation_ = s; }
     // 资源元数据（如 SpriteFrame 九宫格）写回成功后通知宿主刷新渲染索引。
     std::function<void()> assetApplied;
     PssPicker& pssPicker() { return pssPicker_; }
@@ -218,6 +233,7 @@ private:
     bool wheelInPicker_ = false;
     EditDocument* document_ = nullptr;
     SfxPanelState sfx_;
+    AnimationPanelState animation_;
     std::string copyTipText_;
     double copyTipUntil_ = 0;
     // 触发复制的按钮屏幕矩形(minx,miny,maxx,maxy)，提示固定锚在它旁边，不跟随鼠标
@@ -246,6 +262,7 @@ private:
     void drawSkew(int id, int depth);
     void drawWidget(int id);
     void drawSfx(int id);
+    void drawAnimation(int id);
     void drawWidgetOffset(int id, const std::string& name, float width);
     void drawValue(int id, const std::string& path, const Property& property,
                    const ordered_json& value, int depth = 0, int removeIndex = -1,

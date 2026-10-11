@@ -1828,6 +1828,66 @@ void Inspector::drawSfx(int id) {
     }
 }
 
+void Inspector::drawAnimation(int id) {
+    const int owner = nodeOfComponent(document_->doc.arr, id);
+    const bool active = animation_.selectedIsAnimation && animation_.nodeId >= 0 && owner == animation_.nodeId;
+    const bool controllable = active && animation_.playing != nullptr && animation_.time != nullptr &&
+        animation_.duration > 0.0f;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("动画预览");
+    record(std::to_string(id) + ":animation-panel");
+    if (!active) {
+        itemTooltip("选中带默认 AnimationClip 的节点后可播放/拖动时间", scale_);
+    } else {
+        std::string tip = animation_.clipName.empty() ? "AnimationClip" : animation_.clipName;
+        if (!animation_.status.empty()) tip += "\n" + animation_.status;
+        itemTooltip(tip, scale_);
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!controllable);
+    if (ImGui::Button("播放")) {
+        *animation_.playing = true;
+        *animation_.time = 0.0f;
+        if (animation_.invalidated) *animation_.invalidated = true;
+    }
+    record(std::to_string(id) + ":animation-play");
+    ImGui::SameLine();
+    if (ImGui::Button("停止")) {
+        *animation_.playing = false;
+        *animation_.time = 0.0f;
+        if (animation_.invalidated) *animation_.invalidated = true;
+    }
+    record(std::to_string(id) + ":animation-stop");
+    ImGui::EndDisabled();
+    if (controllable) {
+        ImGui::SameLine();
+        bool loop = animation_.loop != nullptr && *animation_.loop;
+        if (ImGui::Checkbox("循环", &loop) && animation_.loop != nullptr) {
+            *animation_.loop = loop;
+            if (animation_.invalidated) *animation_.invalidated = true;
+        }
+        record(std::to_string(id) + ":animation-loop");
+        const float duration = std::max(0.01f, animation_.duration);
+        *animation_.time = std::clamp(*animation_.time, 0.0f, duration);
+        ImGui::SetNextItemWidth(-1.0f);
+        float time = *animation_.time;
+        if (ImGui::SliderFloat("##animation-time", &time, 0.0f, duration, "t=%.3fs")) {
+            *animation_.time = time;
+            *animation_.playing = false;
+            if (animation_.invalidated) *animation_.invalidated = true;
+        }
+        record(std::to_string(id) + ":animation-time");
+        itemTooltip("拖动时间轴会暂停动画", scale_);
+    }
+    ImGui::Separator();
+    if (ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.43f);
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.57f);
+        drawProperties(id);
+        ImGui::EndTable();
+    }
+}
+
 void Inspector::drawWidget(int id) {
     const auto& o = document_->doc.arr[id];
     const int flags = o.value("_alignFlags", 0);
@@ -3430,6 +3490,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             ImGui::SetCursorScreenPos(pos);
         }
         if (open && objectType(document.doc.arr[id]) == "cc.SFX") drawSfx(id);
+        else if (open && objectType(document.doc.arr[id]) == "cc.Animation") drawAnimation(id);
         else if (open && objectType(document.doc.arr[id]) == "cc.Widget") drawWidget(id);
         else if (open && ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.43f);
