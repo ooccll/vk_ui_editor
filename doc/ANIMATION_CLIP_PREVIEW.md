@@ -29,6 +29,9 @@ prefab_preview_c++.exe render UI/Test.prefab `
 如果组件的 `Default Clip` 为空，工具会先使用 `_clips` 列表中的第一个 Clip，避免这类
 常见的 UI Prefab 没有可播放内容。
 
+循环初始状态沿用 Clip 的 `wrapMode`：普通模式默认单次播放，Loop/PingPong 等循环模式默认
+勾选循环；用户手动切换后只影响当前预览，不会写回 Prefab。
+
 自动化截图可以使用 `--animation-play`，它会在找到默认 Clip 后按固定步长播放。
 
 ## 当前曲线范围

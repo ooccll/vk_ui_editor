@@ -1865,9 +1865,7 @@ void Inspector::drawAnimation(int id) {
     ImGui::EndDisabled();
     if (controllable) {
         ImGui::SameLine();
-        bool loop = animation_.loop != nullptr && *animation_.loop;
-        if (ImGui::Checkbox("循环", &loop) && animation_.loop != nullptr) {
-            *animation_.loop = loop;
+        if (animation_.loop != nullptr && ui::checkbox("循环", animation_.loop, scale_)) {
             if (animation_.invalidated) *animation_.invalidated = true;
         }
         record(std::to_string(id) + ":animation-loop");

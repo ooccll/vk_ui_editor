@@ -2223,6 +2223,7 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
         st.animationNodeTimes[selectedAnimationNode] = 0.0f;
         st.animationClip = ordered_json();
         st.animationInfo = pr::AnimationClipInfo{};
+        st.animationLoop = false;
         st.animationPath.clear();
         st.animationError.clear();
         if (!selectedAnimationRef.empty()) {
@@ -2232,13 +2233,21 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
                 st.animationError = animationError;
             } else {
                 st.animationPath = st.animationInfo.path;
+                // Cocos 2.4 wrapMode：Normal=1，Loop/PingPong 等循环模式从 2 起。
+                st.animationLoop = st.animationInfo.wrapMode >= 2;
             }
         }
     }
     st.animationEnabled = !st.animationRef.empty() && st.animationClip.is_object() &&
         st.animationInfo.duration > 0.0;
-    if (st.animationEnabled) {
-        const float time = st.animationNodeTimes[st.animationNode];
+    const float animationTime = st.animationNodeTimes[st.animationNode];
+    // 进入带动画节点时保留静态编辑画面。只有点击播放，或已经在时间轴上
+    // 定位/暂停到非零时间，才把 AnimationClip 采样结果叠加到预览树；
+    // 这样开场关键帧为空的动画不会遮住节点原本的编辑画面。
+    const bool applyAnimation = st.animationEnabled &&
+        (st.animationPlaying || animationTime > 0.000001f);
+    if (applyAnimation) {
+        const float time = animationTime;
         pr::AnimationApplyReport animationReport;
         std::string animationError;
         if (!pr::applyAnimationClip(renderDocument, st.animationClip, time,
@@ -7915,6 +7924,7 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         details["time"] = st.sfxNodeTimes[st.sfxSelectedId];
         details["animationTime"] = st.animationNode >= 0 ? st.animationNodeTimes[st.animationNode] : 0.0f;
         details["animationPlaying"] = st.animationPlaying;
+        details["animationLoop"] = st.animationLoop;
         details["hasFrame"] = !st.sfxFrame.empty();
     }
     else if (op == "scroll") st.inspectorScrollRequest = action.value("y", 0.0f);
