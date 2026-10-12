@@ -1601,7 +1601,6 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     if (reference && p.type == "cc.SpriteFrame") {
         drawSpriteFrameReference(id, path, p, v);
     } else if (reference) {
-        const auto display = referenceName(v);
         const std::string animationRef = v.is_object() ? v.value("__uuid__", "") : std::string();
         const AnimationClipRow* animationRow = nullptr;
         if (animationClipRow && animation_.clips != nullptr) {
@@ -1609,6 +1608,8 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
                 if (row.ref == animationRef) { animationRow = &row; break; }
             }
         }
+        const std::string display = animationRow != nullptr && animationRow->available &&
+            !animationRow->name.empty() ? animationRow->name : referenceName(v);
         const bool hasAnimationButton = animationRow != nullptr;
         const char* animationButtonText =
             hasAnimationButton && animation_.playing && animation_.activeRef == animationRef ? "停止" : "播放";

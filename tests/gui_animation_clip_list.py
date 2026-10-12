@@ -71,11 +71,17 @@ def main():
          "_model": None},
     ])
     prefab.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    initial = run_case(args.exe.resolve(), "initial", prefab, [], 8)
+    initial = run_case(args.exe.resolve(), "initial", prefab, [
+        {"frame": 4, "op": "preview-checkpoint"},
+    ], 8)
     controls = initial["controls"]
     assert "4:/_clips:expand" in controls and "5:/_clips:expand" in controls
     assert "4:/_clips/0:animation-clip-play" in controls
     assert "5:/_clips/1:animation-clip-play" in controls
+    initial_point = checkpoints(initial)[0]
+    assert [row["name"] for row in initial_point["animationRows"]] == [
+        "Move", "Jump", "SkeletonIdle", "SkeletonRun"
+    ]
     before = prefab.read_bytes()
 
     play = run_case(args.exe.resolve(), "play_switch_stop", prefab, [
