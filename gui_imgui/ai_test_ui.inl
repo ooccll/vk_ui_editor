@@ -5,7 +5,7 @@ ordered_json aiTestReport() {
         for (const auto& item : entry.second->messages) histories[entry.first].push_back({{"id", item.id}, {"role", item.role}, {"text", item.text}, {"turnId", item.turnId}});
     }
     return {{"busy", g_ai.active != nullptr}, {"cwd", g_ai.cwd}, {"target", g_ai.targetName}, {"provider", g_ai.provider}, {"histories", histories}, {"drafts", drafts}, {"connections", connections},
-        {"mode", int(g_ai.mode)}, {"permission", int(g_ai.permission)}, {"activeMode", int(g_ai.activeMode)}, {"activePermission", int(g_ai.activePermission)}, {"turnId", g_ai.turnId},
+        {"permission", int(g_ai.permission)}, {"activePermission", int(g_ai.activePermission)}, {"turnId", g_ai.turnId},
         {"approval", g_ai.approval}, {"question", g_ai.question}, {"skillDirectories", g_ai.skillDirectories}, {"imeComposing", aiImeComposing()}, {"imeEnterBlocked", aiImeEnterBlocked()},
         {"editingFinished", g_ai.commands.editingFinished()}, {"summary", g_ai.commands.summary()},
         {"context", g_ai.commands.editingFinished() ? g_ai.commands.completion() : g_ai.commands.document() ? g_ai.commands.call("prefab_get_context", ordered_json::object()) : ordered_json()}};
@@ -19,7 +19,6 @@ bool aiTestAction(AppState& st, const ordered_json& action, ordered_json& detail
         if (action.contains("model")) pref.model = action.at("model").get<std::string>();
         if (action.contains("effort")) pref.effort = action.at("effort").get<std::string>();
         if (action.contains("models")) aiUpdateModels(pref, action["models"]);
-        g_ai.mode = static_cast<prefab_ai::WorkMode>(std::clamp(action.value("mode", int(g_ai.mode)), 0, 2));
         g_ai.permission = static_cast<prefab_ai::Permission>(std::clamp(action.value("permission", int(g_ai.permission)), 0, 2));
         g_ai.ctrlEnter = action.value("ctrlEnter", g_ai.ctrlEnter);
         if (action.contains("skillDirectories")) { g_ai.skillDirectories = action["skillDirectories"].get<std::vector<std::string>>(); g_ai.skillsDirty = true; }
@@ -78,6 +77,6 @@ bool aiTestAction(AppState& st, const ordered_json& action, ordered_json& detail
     details["currentConversation"] = conversation.key; details["draft"] = conversation.input; details["inputHeight"] = conversation.inputHeight;
     details["modelMenuOpen"] = st.testControls.count("ai-model-default") != 0;
     details["model"] = g_ai.preferences[g_ai.provider].model; details["effort"] = g_ai.preferences[g_ai.provider].effort;
-    details["mode"] = int(g_ai.mode); details["permission"] = int(g_ai.permission); details["skills"] = conversation.skills; details["plan"] = conversation.plan;
+    details["permission"] = int(g_ai.permission); details["skills"] = conversation.skills;
     return true;
 }

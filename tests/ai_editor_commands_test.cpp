@@ -68,14 +68,12 @@ void policyChecks() {
     auto request = [&](const std::string& turn) { return ordered_json{{"turnId", turn}, {"documentId", d->identity()},
         {"expectedRevision", d->revision}, {"requestId", "same-id"}, {"operations", {set(ref(*d, 1), "/_name", "Approved change")}}}; };
     const auto baseline = d->doc.arr;
-    for (const auto mode : {WorkMode::Discuss, WorkMode::Plan, WorkMode::Execute}) {
-        commands.configureTurn("readonly", mode, mode == WorkMode::Execute ? Permission::ReadOnly : Permission::AutoEdit);
-        failure(commands.call("prefab_apply_operations", request("readonly")), "read_only");
-        check(d->doc.arr == baseline, "discussion/plan/read-only never mutate");
-        success(commands.call("prefab_get_tree", {{"turnId", "readonly"}}));
-        success(commands.call("prefab_finish_editing", {{"turnId", "readonly"}, {"documentId", d->identity()}, {"expectedRevision", d->revision}}));
-    }
-    commands.configureTurn("confirm", WorkMode::Execute, Permission::Confirm);
+    commands.configureTurn("readonly", Permission::ReadOnly);
+    failure(commands.call("prefab_apply_operations", request("readonly")), "read_only");
+    check(d->doc.arr == baseline, "read-only never mutates");
+    success(commands.call("prefab_get_tree", {{"turnId", "readonly"}}));
+    success(commands.call("prefab_finish_editing", {{"turnId", "readonly"}, {"documentId", d->identity()}, {"expectedRevision", d->revision}}));
+    commands.configureTurn("confirm", Permission::Confirm);
     auto args = request("confirm");
     failure(commands.approve(args), "approval_mismatch");
     failure(commands.call("prefab_apply_operations", args), "approval_required");
@@ -94,7 +92,7 @@ void policyChecks() {
     check(d->doc.arr[1]["_name"] == "Manual edit", "stale approval cannot overwrite manual edit");
     args = request("confirm"); args["requestId"] = "old-turn";
     failure(commands.call("prefab_apply_operations", args), "approval_required");
-    commands.configureTurn("next", WorkMode::Execute, Permission::AutoEdit);
+    commands.configureTurn("next", Permission::AutoEdit);
     failure(commands.approve(args), "approval_mismatch");
     failure(commands.call("prefab_apply_operations", args), "stale_turn");
     failure(commands.call("prefab_get_tree", {{"turnId", "confirm"}}), "stale_turn");
@@ -117,7 +115,7 @@ void policyChecks() {
     { std::ofstream file(skillRoot / "guide.txt"); file << "selected resource"; }
     std::vector<SkillEntry> skills; std::string error;
     check(SkillCatalog::load({(skillRoot / "SKILL.md").u8string()}, skills, error), error);
-    commands.configureTurn("skills", WorkMode::Discuss, Permission::ReadOnly, skills);
+    commands.configureTurn("skills", Permission::ReadOnly, skills);
     const ordered_json resource = {{"turnId", "skills"}, {"skillPath", skills[0].path}, {"path", "guide.txt"}};
     const auto read = commands.call("prefab_read_skill_resource", resource); success(read);
     check(read["text"] == "selected resource", "discussion may read explicitly selected skill resources");
@@ -125,7 +123,7 @@ void policyChecks() {
     failure(commands.call("prefab_read_skill_resource", oldResource), "stale_turn");
     success(commands.call("prefab_finish_editing", {{"turnId", "skills"}, {"documentId", d->identity()}, {"expectedRevision", d->revision}}));
     failure(commands.call("prefab_read_skill_resource", resource), "editing_finished");
-    commands.configureTurn("no-skills", WorkMode::Execute, Permission::AutoEdit);
+    commands.configureTurn("no-skills", Permission::AutoEdit);
     auto revoked = resource; revoked["turnId"] = "no-skills";
     failure(commands.call("prefab_read_skill_resource", revoked), "skill_resource_denied");
     std::filesystem::remove(skillRoot / "SKILL.md"); std::filesystem::remove(skillRoot / "guide.txt"); std::filesystem::remove(skillRoot);
@@ -142,7 +140,7 @@ void boundScriptChecks() {
     auto document = std::make_shared<inspector::EditDocument>(); document->createEmpty(); int lua = -1;
     check(document->addComponent(1, "cc.LuaBind", &lua).empty(), "bound script LuaBind");
     document->doc.arr[lua]["scriptPath"] = "Lua\\UI\\Test.lua";
-    EditorCommands commands; commands.bind(document, {1}, prefabRoot.u8string()); commands.configureTurn("scripts", WorkMode::Discuss, Permission::ReadOnly);
+    EditorCommands commands; commands.bind(document, {1}, prefabRoot.u8string()); commands.configureTurn("scripts", Permission::ReadOnly);
     const auto context = commands.call("prefab_get_context", ordered_json::object()); success(context);
     check(context["boundScripts"].size() == 1 && context["boundScripts"][0]["scriptPath"] == "Lua\\UI\\Test.lua", "bound script context");
     auto search = commands.call("prefab_search_bound_script", {{"turnId", "scripts"}, {"query", "ToggleGroupAddToggle"}, {"contextLines", 1}}); success(search);

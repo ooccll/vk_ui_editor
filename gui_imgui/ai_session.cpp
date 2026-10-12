@@ -202,8 +202,7 @@ struct AiSession::Impl {
         emit(EventKind::Connection,"已连接",Json{{"state","connected"}});
     }
     std::string turnPrompt(const std::string& prompt) const {
-        std::string mode=config.readOnlyTurn ?
-            "This is a read-only discussion/planning turn. Do not modify the document. Reply fully to the user; do not call prefab_finish_editing.\n" :
+        std::string mode =
             "Editing is allowed this turn, but follow the user's intent. For questions, explanations or inspections, read the context and answer fully; do not call prefab_finish_editing. For requested edits, mark the LAST successful edit batch finishEditing=true, or finish checks then call prefab_finish_editing. After actual edits the host shows its local summary; do not generate a completion report. If no edits were made, answer fully or explain why no changes were needed and finish your response normally, even if prefab_finish_editing was called.\n";
         if(!config.turnId.empty()) mode+="Current turnId: "+config.turnId+"\n";
         return "Before inspecting or editing, read and follow these authoritative project Prefab rules. Apply the hard requirements and use the recommendations when choosing a structure. Do not quote the rules back unless the user asks.\n"

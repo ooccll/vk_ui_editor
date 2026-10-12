@@ -280,7 +280,7 @@ ordered_json editorToolSchemas() {
 }
 
 void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes, std::string cwd) {
-    turnId_.clear(); mode_ = WorkMode::Execute; permission_ = Permission::AutoEdit;
+    turnId_.clear(); permission_ = Permission::AutoEdit;
     selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
     if (finished_ || document_ != document || (document && boundDocumentId_ != document->identity())) {
         receipts_.clear(); counts_.clear(); propertyTargets_.clear();
@@ -291,9 +291,9 @@ void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std
     selectedTokens_.clear();
     for (int id : selectedNodes_) selectedTokens_.push_back(document_ ? document_->objectToken(id) : 0);
 }
-void EditorCommands::configureTurn(std::string turnId, WorkMode mode, Permission permission, std::vector<SkillEntry> selectedSkills) {
+void EditorCommands::configureTurn(std::string turnId, Permission permission, std::vector<SkillEntry> selectedSkills) {
     if (turnId.empty()) throw std::invalid_argument("生产 AI 轮次标识不能为空");
-    turnId_ = std::move(turnId); mode_ = mode; permission_ = permission; selectedSkills_ = std::move(selectedSkills);
+    turnId_ = std::move(turnId); permission_ = permission; selectedSkills_ = std::move(selectedSkills);
     pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json(); receipts_.clear(); counts_.clear(); propertyTargets_.clear();
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json();
 }
@@ -306,7 +306,7 @@ ordered_json EditorCommands::approve(const ordered_json& args) {
 }
 void EditorCommands::clear() {
     turnId_.clear(); selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
-    mode_ = WorkMode::Execute; permission_ = Permission::AutoEdit;
+    permission_ = Permission::AutoEdit;
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json(); counts_.clear(); propertyTargets_.clear();
     document_.reset(); selectedNodes_.clear(); selectedTokens_.clear(); receipts_.clear(); cwd_.clear(); boundDocumentId_.clear();
 }
@@ -343,7 +343,7 @@ ordered_json EditorCommands::context() const {
         {"path", document_->isUntitled() ? "" : document_->doc.path.u8string()}, {"cwd", cwd_},
         {"untitled", document_->isUntitled()}, {"modified", document_->dirty()},
         {"root", reference(*document_, rootId(document_->doc.arr))}, {"selectedNodes", ordered_json::array()}};
-    result["turnId"] = turnId_; result["mode"] = workModeName(mode_); result["permission"] = permissionName(permission_);
+    result["turnId"] = turnId_; result["mode"] = "execute"; result["permission"] = permissionName(permission_);
     result["boundScripts"] = boundScriptInfo(*document_, boundScripts(*document_));
     result["skills"] = ordered_json::array();
     for (const auto& skill : selectedSkills_) result["skills"].push_back({{"name", skill.name}, {"description", skill.description}, {"path", skill.path}});
@@ -372,7 +372,7 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
     require(args.contains("operations") && args["operations"].is_array() && !args["operations"].empty() && args["operations"].size() <= 256,
         "invalid_arguments", "operations 必须包含 1 到 256 项操作");
     require(args.dump().size() <= 1024 * 1024, "invalid_arguments", "单批操作不能超过 1 MB");
-    require(mode_ == WorkMode::Execute && permission_ != Permission::ReadOnly, "read_only", "当前讨论、计划或只读模式禁止修改预制");
+    require(permission_ != Permission::ReadOnly, "read_only", "当前只读权限禁止修改预制");
     if (permission_ == Permission::Confirm && (approvedArguments_.is_null() || nlohmann::json(approvedArguments_) != nlohmann::json(args))) {
         pendingApproval_ = args;
         return {{"ok", false}, {"documentId", boundDocumentId_}, {"revision", document_->revision}, {"turnId", turnId_},

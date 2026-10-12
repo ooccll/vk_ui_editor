@@ -214,13 +214,13 @@ int main(int argc,char** argv) {
             require(session.start(c,"edit",error),error);e=collect(session);require(successful(e),"turn failed");require(response(e)=="HELLO","duplicate/missing streaming response");checks+=2;
             std::string pid;
             for(int round=0;round<3;++round) {
-                c.turnId="reuse-"+std::to_string(round);c.readOnlyTurn=true;
+                c.turnId="reuse-"+std::to_string(round);
                 require(session.start(c,"[pid]",error),error);e=collect(session);
                 require(successful(e) && session.connected(),"persistent connection missing");
                 if(round==0) pid=response(e); else require(response(e)==pid,"CLI process restarted between turns");
                 for(const auto& event:e) require(event.turnId==c.turnId,"event turn isolation lost");
             }
-            c.readOnlyTurn=false;checks+=3;
+            checks+=3;
             auto disconnectAt=GetTickCount64();require(session.disconnect(),"idle disconnect rejected");
             require(GetTickCount64()-disconnectAt<250,"idle disconnect blocked caller");collect(session);require(!session.connected(),"idle disconnect left process alive");
             require(session.start(c,"continue",error),error);e=collect(session);require(successful(e)&&response(e)=="RESUMED","disconnect discarded resume ID");

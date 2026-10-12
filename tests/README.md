@@ -47,7 +47,7 @@ python tests/gui_ai_panel.py
 python tests/gui_ai_experience.py
 ```
 
-编辑命令测试除原子修改、对象 token、版本检查、去重、撤销/重做之外，还覆盖讨论/计划/只读禁止修改、精确请求审批、过期审批和 turnId、追问参数、技能封口和下一轮撤权。链接 `editor_commands.cpp` 的测试需要同时链接 `ai_skills.cpp`。
+编辑命令测试除原子修改、对象 token、版本检查、去重、撤销/重做之外，还覆盖只读权限禁止修改、精确请求审批、过期审批和 turnId、追问参数、技能封口和下一轮撤权。链接 `editor_commands.cpp` 的测试需要同时链接 `ai_skills.cpp`。
 
 技能测试覆盖 SKILL.md 元信息扫描、选中指令加载、UTF-8 文本读取、脚本文本不执行、未选中技能、父级和绝对路径、Windows junction 越界、数据流、二进制和大小上限。只使用临时目录，不会扫描或执行用户技能。
 
@@ -58,11 +58,11 @@ zig c++ -std=c++17 -O0 -w -DPREFAB_AI_TEST_BRIDGE_TIMEOUT_MS=700 -I. -Igui_imgui
 tests\out\ai_transport_wait_test.exe
 ```
 
-会话测试默认使用当前测试 exe 充当三家 CLI 的协议夹具，无需登录或调用模型，检查模型列表、连续多轮复用进程、连接重建后 resume、设置切换、只读完整回复、追问回答、停止和错误处理。
+会话测试默认使用当前测试 exe 充当三家 CLI 的协议夹具，无需登录或调用模型，检查模型列表、连续多轮复用进程、连接重建后 resume、设置切换、追问回答、停止和错误处理。
 
 Grok 夹具复现 1.0.46 的空 `command`、省略 `args` 和异步 MCP 就绪清单；覆盖参数明确不匹配、字段异常、禁用、连接不可用、缺少工具、外部 MCP 和 40 秒连接超时，并检查失败时未发送模型请求。完整会话回归因此包含约 40 秒的超时等待。
 
-`gui_ai_panel.py` 验证左侧分页、文档锁、目标/选择冻结、共享与跨文档分页、资源、截图、停止、保存及执行结束立即解锁。`gui_ai_experience.py` 验证默认 Enter 发送/Shift+Enter 换行、失败保留草稿、IME 组字状态保护、正文选中复制及消息复制按钮已移除、执行中输入草稿、下轮设置冻结、讨论/计划只读、审批允许与拒绝以及多档 DPI 的换行和自适应高度。两者模拟 CLI 轮次，修改只落在隔离内存文档，并核对保存前源文件不变；报告和截图分别位于 `tests/out/gui_ai_panel/`、`tests/out/gui_ai_experience/`。
+`gui_ai_panel.py` 验证左侧分页、文档锁、目标/选择冻结、共享与跨文档分页、资源、截图、停止、保存及执行结束立即解锁。`gui_ai_experience.py` 验证默认 Enter 发送/Shift+Enter 换行、失败保留草稿、IME 组字状态保护、模式控件移除、正文选中复制及消息复制按钮已移除、执行中输入草稿、下轮设置冻结、审批允许与拒绝以及多档 DPI 的换行和自适应高度。两者模拟 CLI 轮次，修改只落在隔离内存文档，并核对保存前源文件不变；报告和截图分别位于 `tests/out/gui_ai_panel/`、`tests/out/gui_ai_experience/`。
 
 涉及系统剪贴板的 GUI 回归顺序执行。IME 测试注入的是窗口消息跟踪状态，不能替代真实中文输入法验收；人工检查组字、候选确认、取消输入及失焦后再发送。
 

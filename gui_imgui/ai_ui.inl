@@ -14,7 +14,7 @@ struct AiConversation {
     std::unique_ptr<prefab_ai::EditorBridge> bridge;
     prefab_ai::AiSession session;
     std::weak_ptr<inspector::EditDocument> document;
-    std::string base, key, title = "新对话", input, plan, planDocument, connection, submitted;
+    std::string base, key, title = "新对话", input, connection, submitted;
     std::vector<AiMessage> messages;
     std::vector<std::string> skills;
     uint64_t nextMessage = 1;
@@ -27,7 +27,6 @@ struct AiConversation {
 };
 struct AiUiState {
     int provider = 0;
-    prefab_ai::WorkMode mode = prefab_ai::WorkMode::Execute, activeMode = prefab_ai::WorkMode::Execute;
     prefab_ai::Permission permission = prefab_ai::Permission::AutoEdit, activePermission = prefab_ai::Permission::AutoEdit;
     bool ctrlEnter = false;
     AiPreference preferences[3];
@@ -56,7 +55,7 @@ struct AiUiState {
 } g_ai;
 
 bool aiReadOnlyTurn() {
-    return g_ai.activeMode != prefab_ai::WorkMode::Execute || g_ai.activePermission == prefab_ai::Permission::ReadOnly;
+    return g_ai.activePermission == prefab_ai::Permission::ReadOnly;
 }
 bool aiStopAfterEditing() {
     return !aiReadOnlyTurn() && g_ai.commands.editingFinished() && g_ai.commands.hasEdits();
@@ -107,12 +106,12 @@ AiConversation& aiConversation(const AppState& st) {
 ordered_json aiPreferences() {
     ordered_json choices = ordered_json::array();
     for (const auto& p : g_ai.preferences) choices.push_back({{"executable", p.executable}, {"model", p.model}, {"effort", p.effort}});
-    return {{"provider", g_ai.provider}, {"providers", choices}, {"mode", int(g_ai.mode)}, {"permission", int(g_ai.permission)}, {"ctrlEnter", g_ai.ctrlEnter}, {"skillDirectories", g_ai.skillDirectories}};
+    return {{"provider", g_ai.provider}, {"providers", choices}, {"permission", int(g_ai.permission)}, {"ctrlEnter", g_ai.ctrlEnter}, {"skillDirectories", g_ai.skillDirectories}};
 }
 void loadAiPreferences(const ordered_json& value) {
     if (!value.is_object()) return;
     auto number = [&](const char* key, int def) { return value.contains(key) && value[key].is_number_integer() ? std::clamp(value[key].get<int>(), 0, 2) : def; };
-    g_ai.provider = number("provider", 0); g_ai.mode = static_cast<prefab_ai::WorkMode>(number("mode", 2));
+    g_ai.provider = number("provider", 0);
     // 权限选择已从 AI 编辑器工具栏移除，始终使用当前预制自动编辑。
     // 读取旧状态时也统一迁移，避免界面显示固定文案但实际仍处于只读或确认模式。
     g_ai.permission = prefab_ai::Permission::AutoEdit;
@@ -354,10 +353,6 @@ void pollAiTasks() {
             aiSetDraft(*g_ai.active, g_ai.active->submitted);
             aiMessage(*g_ai.active, "状态", "本轮未完成，已恢复发送内容；可修改后重新发送。已完成的修改仍保留。");
         }
-        if (success && g_ai.activeMode == prefab_ai::WorkMode::Plan) {
-            std::string plan; for (const auto& message : g_ai.active->messages) if (message.turnId == g_ai.turnId && message.role == "AI") { if (!plan.empty()) plan += "\n"; plan += message.text; }
-            if (!plan.empty()) { g_ai.active->plan = plan; g_ai.active->planDocument = g_ai.target->identity(); }
-        }
         if (!g_ai.completionAnnounced && !aiReadOnlyTurn()) aiMessage(*g_ai.active, "完成", std::string(success ? "本轮已结束：" : "本轮已停止：") + aiLocalSummary() + "。");
         aiReply(g_ai.waiting, aiFailure("任务已结束")); aiReply(g_ai.approvalRequest, aiFailure("任务已结束")); aiReply(g_ai.questionRequest, aiFailure("任务已结束"));
         g_ai.waiting.reset(); g_ai.approvalRequest.reset(); g_ai.questionRequest.reset(); g_ai.finishingReply.reset();
@@ -396,13 +391,13 @@ bool startAi(AppState& st, bool discover, bool simulate = false) {
     g_ai.target = st.editDocument; g_ai.cwd = cwd.u8string(); g_ai.targetWorkspace = st.workspaceId;
     g_ai.activeKey = conversation.key; g_ai.targetName = st.currentAbs.empty() ? st.currentName : st.currentAbs;
     g_ai.turnId = std::to_string(GetCurrentProcessId()) + ":" + std::to_string(g_ai.nextTurn++);
-    g_ai.activeProvider = g_ai.provider; g_ai.activeMode = g_ai.mode; g_ai.activePermission = g_ai.permission;
+    g_ai.activeProvider = g_ai.provider; g_ai.activePermission = g_ai.permission;
     g_ai.cancelling = false; g_ai.simulated = simulate; g_ai.simulatedDone = false; g_ai.simulatedSuccess = true;
     g_ai.completionAnnounced = g_ai.finishStopSent = false; g_ai.finishAt = 0; g_ai.finishingReply.reset();
     std::vector<int> selected;
     for (const auto& node : st.selectedNodes) if (st.editDocument->objectToken(node.first) == node.second) selected.push_back(node.first);
     if (selected.empty() && st.selectedNodeId >= 0) selected.push_back(st.selectedNodeId);
-    g_ai.commands.bind(st.editDocument, selected, g_ai.cwd); g_ai.commands.configureTurn(g_ai.turnId, g_ai.activeMode, g_ai.activePermission, skills);
+    g_ai.commands.bind(st.editDocument, selected, g_ai.cwd); g_ai.commands.configureTurn(g_ai.turnId, g_ai.activePermission, skills);
     g_ai.commands.searchResources = [](const ordered_json& query) -> ordered_json {
         auto* view = aiTargetView(); if (!view) throw std::runtime_error("目标文档已关闭"); return view->inspectorUi.searchAssets(documentContextPath(*view), query);
     };
@@ -426,11 +421,11 @@ bool startAi(AppState& st, bool discover, bool simulate = false) {
     };
     auto& pref = g_ai.preferences[g_ai.provider]; prefab_ai::SessionConfig config;
     config.provider = static_cast<prefab_ai::Provider>(g_ai.provider); config.exe = pref.executable.empty() ? prefab_ai::findProviderExecutable(config.provider) : pref.executable;
-    config.cwd = g_ai.cwd; config.documentId = st.editDocument->identity(); config.model = pref.model; config.effort = pref.effort; config.turnId = g_ai.turnId; config.readOnlyTurn = aiReadOnlyTurn();
+    config.cwd = g_ai.cwd; config.documentId = st.editDocument->identity(); config.model = pref.model; config.effort = pref.effort; config.turnId = g_ai.turnId;
     wchar_t module[32768]{}; const auto length = GetModuleFileNameW(nullptr, module, 32768); config.bridgeExe = fs::path(std::wstring(module, length)).u8string();
     config.pipeName = conversation.bridge->pipeName(); config.token = conversation.bridge->token();
-    config.instructions = "本轮 turnId=" + g_ai.turnId + "。每次工具请求携带该 turnId，不能沿用旧轮次。模式=" + std::string(prefab_ai::workModeName(g_ai.activeMode)) + "，权限=" + std::string(prefab_ai::permissionName(g_ai.activePermission)) + "。每次修改读取最新 revision 和对象 token；用唯一 requestId。";
-    config.instructions += config.readOnlyTurn ? "本轮只读，请完整回答或输出计划，不要调用写入工具或 finish_editing；正常结束回复。" : "执行模式允许编辑，但先按用户意图处理：提问、解释或查看信息时，读取上下文后完整回答，不要调用 finish_editing。只有用户要求修改时才用编辑器工具修改当前内存预制，不要直接写文件或运行命令。实际修改后的最后一批设置 finishEditing=true，或检查完成后调用 prefab_finish_editing；已有修改时不再生成完成报告，由编辑器显示本地摘要。如果本轮没有修改，则仍需完整回答问题或解释无需修改的原因，正常结束回复。";
+    config.instructions = "本轮 turnId=" + g_ai.turnId + "。每次工具请求携带该 turnId，不能沿用旧轮次。模式=execute，权限=" + std::string(prefab_ai::permissionName(g_ai.activePermission)) + "。每次修改读取最新 revision 和对象 token；用唯一 requestId。";
+    config.instructions += "执行模式允许编辑，但先按用户意图处理：提问、解释或查看信息时，读取上下文后完整回答，不要调用 finish_editing。只有用户要求修改时才用编辑器工具修改当前内存预制，不要直接写文件或运行命令。实际修改后的最后一批设置 finishEditing=true，或检查完成后调用 prefab_finish_editing；已有修改时不再生成完成报告，由编辑器显示本地摘要。如果本轮没有修改，则仍需完整回答问题或解释无需修改的原因，正常结束回复。";
     config.instructions += "视觉问题调用 prefab_capture_node_screenshot；精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。Toggle 等运行时行为检查先读取 context.boundScripts，再用 prefab_search_bound_script 查询绑定脚本；没有脚本证据时只能标为待代码确认，不要把静态字段直接判错。需要用户补充时调用 prefab_ask_user。当前技能仅可使用预制工具、绑定脚本只读搜索和技能文本读取，不提供脚本执行、外部服务或插件执行能力。上一轮技能选择已失效，仅采用下列当前技能。\n";
     for (const auto& skill : skills) config.instructions += "\n当前技能：" + skill.name + "\n技能路径：" + skill.path + "\n" + skill.instructions + "\n";
     const std::string prompt = "当前上下文：\n" + g_ai.commands.call("prefab_get_context", ordered_json::object()).dump() + "\n用户要求：\n" + conversation.input;

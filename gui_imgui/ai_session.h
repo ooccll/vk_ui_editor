@@ -19,7 +19,6 @@ struct SessionConfig {
     std::string exe, cwd, documentId, model, effort;
     std::string bridgeExe, pipeName, token;
     std::string turnId, instructions;
-    bool readOnlyTurn = false;
 };
 enum class EventKind { Text, Status, Error, Models, Done, Question, Connection };
 struct SessionEvent {
