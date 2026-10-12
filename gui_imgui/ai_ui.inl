@@ -267,6 +267,8 @@ int aiResolveNode(const AppState& view, const ordered_json& value) {
 ordered_json aiNodeVisualResult(AppState& view, int id, const ordered_json& args, bool includeImage) {
     if (!view.previewTree || view.renderedRevision != view.editDocument->revision || view.previewInvalidated)
         if (!renderPrefab(view, view.currentAbs, true)) throw std::runtime_error("最新预览渲染失败");
+    if (!ensurePreviewPixels(view)) throw std::runtime_error("无法取得预览图：GPU 画面读取失败");
+    if (view.lastImage.empty()) throw std::runtime_error("无法取得预览图：渲染结果为空");
     const auto rectIt = view.lastNodeRects.find(id); if (rectIt == view.lastNodeRects.end()) throw std::runtime_error("节点没有可见的渲染区域");
     const auto rect = rectIt->second; auto displayed = pr::cropImage(view.lastImage, rect.x0, rect.y0, rect.x1 + 1, rect.y1 + 1);
     const double outputScale = std::clamp(args.value("scale", 1.0), 0.1, 4.0);
@@ -407,6 +409,8 @@ bool startAi(AppState& st, bool discover, bool simulate = false) {
     g_ai.commands.captureScreenshot = [](const ordered_json&) -> ordered_json {
         auto* view = aiTargetView(); if (!view) throw std::runtime_error("目标文档已关闭");
         if ((view->renderedRevision != view->editDocument->revision || view->previewInvalidated) && !renderPrefab(*view, view->currentAbs, true)) throw std::runtime_error("最新修改渲染失败，不能返回旧截图");
+        if (!ensurePreviewPixels(*view)) throw std::runtime_error("无法取得预览图：GPU 画面读取失败");
+        if (view->lastImage.empty()) throw std::runtime_error("无法取得预览图：渲染结果为空");
         std::string png, error; if (view->lastImage.empty() || !pr::encodePngRgba(view->lastImage, png, error)) throw std::runtime_error("无法取得预览图：" + error);
         return {{"width", view->lastImage.width}, {"height", view->lastImage.height}, {"content", ordered_json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", aiBase64(png)}}})}};
     };
