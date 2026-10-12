@@ -309,7 +309,10 @@ void drawAiPanel(AppState& st) {
         if (conversation.follow) { ImGui::SetScrollHereY(1); conversation.unread = false; } else conversation.unread = true;
         conversation.scroll = false;
     }
-    ImGui::EndChild(); recordUiControl(st, "ai-history");
+    conversation.historyScrollY = ImGui::GetScrollY();
+    conversation.historyScrollMaxY = ImGui::GetScrollMaxY();
+    ImGui::EndChild();
+    recordUiControl(st, "ai-history");
     if (conversation.unread || !conversation.follow) {
         if (ImGui::SmallButton("回到最新")) { conversation.follow = true; conversation.scroll = true; ImGui::ClearActiveID(); }
     } else ImGui::Dummy(ImVec2(0, ImGui::GetTextLineHeight()));

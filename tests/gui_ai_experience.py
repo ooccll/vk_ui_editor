@@ -11,6 +11,7 @@ from pathlib import Path
 
 import gui_ai_panel as panel
 import gui_workspace_tabs as tabs
+from gui_inspector_edit import wheel
 from gui_list_view import hover_click
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -230,6 +231,36 @@ def history_question_checks(run):
     assert not question["dirty"]
 
 
+def pending_interaction_scroll_checks(run):
+    history = "\n".join(f"历史消息第 {index} 行" for index in range(100))
+
+    question = run("question_reveals_bottom_after_manual_scroll", [
+        action(2, "ai-config"), action(4, "ai-test-begin"),
+        action(6, "ai-test-text", text=history), action(8, "ai-test-state"),
+    ] + wheel(11, "ai-history", 100) + [
+        call(15, "ask_user", question="请选择标题文字", options=["背包", "仓库"]),
+        action(19, "ai-test-state"),
+    ] + wheel(23, "ai-history", 2) + [action(27, "ai-test-state")], frames=31)
+    question_states = states(question)
+    revealed = question_states[1]
+    assert revealed["ai"]["question"]
+    assert revealed["aiHistoryScrollMaxY"] > 0
+    assert revealed["aiHistoryScrollY"] >= revealed["aiHistoryScrollMaxY"] - 2
+    assert question["controls"]["ai-answer-submit"]
+    assert question_states[-1]["aiHistoryScrollY"] < question_states[-1]["aiHistoryScrollMaxY"] - 2
+
+    approval = run("approval_reveals_bottom_after_manual_scroll", [
+        action(2, "ai-config", permission=1), action(4, "ai-test-begin"),
+        action(6, "ai-test-text", text=history), action(8, "ai-test-state"),
+    ] + wheel(11, "ai-history", 100) + [
+        edit(15, "滚到底部后确认"), action(19, "ai-test-state")])
+    approval_state = states(approval)[1]
+    assert approval_state["ai"]["approval"]
+    assert approval_state["aiHistoryScrollMaxY"] > 0
+    assert approval_state["aiHistoryScrollY"] >= approval_state["aiHistoryScrollMaxY"] - 2
+    assert approval["controls"]["ai-approve"]
+
+
 def skill_checks(run):
     directory = OUT / "中文技能目录"
     skill = directory / "标题调整/SKILL.md"
@@ -280,6 +311,7 @@ def main():
     asynchronous_failure_checks(run)
     layout_checks(run)
     history_question_checks(run)
+    pending_interaction_scroll_checks(run)
     skill_checks(run)
     print("All AI conversation experience checks passed.", flush=True)
 

@@ -23,7 +23,7 @@ struct AiConversation {
     ImVec2 modelMenuPosition;
     int provider = 0;
     bool scroll = false, follow = true, unread = false, focusInput = false;
-    float inputHeight = 0;
+    float inputHeight = 0, historyScrollY = 0, historyScrollMaxY = 0;
 };
 struct AiUiState {
     int provider = 0;
@@ -71,6 +71,13 @@ void aiMessage(AiConversation& conversation, const std::string& role, const std:
         conversation.messages.push_back(std::move(message));
     }
     conversation.scroll = true;
+}
+void aiRevealPendingInteraction(AiConversation& conversation) {
+    // Questions and approvals block the active turn. Reveal them even when the
+    // user had scrolled up, then let normal wheel input take over again.
+    conversation.follow = true;
+    conversation.scroll = true;
+    conversation.unread = false;
 }
 void aiSetDraft(AiConversation& conversation, std::string text) {
     conversation.input = std::move(text);
@@ -195,7 +202,7 @@ bool aiPauseTool(const std::string& name, const ordered_json& args, const ordere
     if (code == "approval_required") {
         g_ai.approval = args; g_ai.approvalRequest = request;
         if (request) request->waitingForUser = true;
-        if (g_ai.active) g_ai.active->session.setWaitingForUser(true);
+        if (g_ai.active) { g_ai.active->session.setWaitingForUser(true); aiRevealPendingInteraction(*g_ai.active); }
         return true;
     }
     if (code == "user_input_required") {
@@ -204,7 +211,7 @@ bool aiPauseTool(const std::string& name, const ordered_json& args, const ordere
         g_ai.question = {{"questions", ordered_json::array({{{"id", "answer"}, {"question", args.value("question", "")}, {"options", options}}})}};
         g_ai.answers.clear(); g_ai.nativeQuestionId.clear(); g_ai.questionRequest = request;
         if (request) request->waitingForUser = true;
-        if (g_ai.active) g_ai.active->session.setWaitingForUser(true);
+        if (g_ai.active) { g_ai.active->session.setWaitingForUser(true); aiRevealPendingInteraction(*g_ai.active); }
         return true;
     }
     return false;
@@ -343,7 +350,7 @@ void pollAiTasks() {
         case prefab_ai::EventKind::Models: aiUpdateModels(g_ai.preferences[g_ai.activeProvider], event.payload); break;
         case prefab_ai::EventKind::Question:
             if (!g_ai.question.empty()) g_ai.active->session.replyQuestion(event.payload.value("requestId", ""), ordered_json::object());
-            else { g_ai.question = event.payload; g_ai.nativeQuestionId = event.payload.value("requestId", ""); g_ai.answers.clear(); }
+            else { g_ai.question = event.payload; g_ai.nativeQuestionId = event.payload.value("requestId", ""); g_ai.answers.clear(); aiRevealPendingInteraction(*g_ai.active); }
             break;
         case prefab_ai::EventKind::Done: finished = true; success = event.payload.value("success", false); break;
         }
