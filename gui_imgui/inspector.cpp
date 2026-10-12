@@ -24,6 +24,9 @@
 namespace inspector {
 namespace {
 const ImVec4 kEditableTextColor(1, 0.55f, 0, 1);
+// 仅由 UI 线程访问；跨 Inspector/分页共享，退出进程后自然清空。
+std::map<std::string, std::string> referenceSearchHistory;
+std::string referenceSearchType(const std::string& type) { return type.empty() ? "Object" : type; }
 void pushEditableTextColor(bool readOnly) {
     const bool disabled = readOnly || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled);
     ImGui::PushStyleColor(ImGuiCol_Text, disabled ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : kEditableTextColor);
@@ -1546,7 +1549,7 @@ void Inspector::drawSpriteFrameReference(int id, const std::string& path, const 
             picker_.scrollSelection = true; picker_.scrollTop = false;
             picker_.atlasReady = false; picker_.previewMode = 0;
             setReferenceLog(currentDisplay);
-            picker_.search[0] = '\0';
+            restorePickerSearch();
             picker_.genericAsset = current.is_object() && current.contains("__uuid__");
             startPreview(current, picker_.pendingLabel);
         }
@@ -1632,7 +1635,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             picker_.scrollSelection = true; picker_.scrollTop = false;
             picker_.atlasReady = false; picker_.previewMode = 0;
             setReferenceLog(display);
-            picker_.search[0] = '\0';
+            restorePickerSearch();
             picker_.genericAsset = v.is_object() && v.contains("__uuid__");
             if (fontType(p.type)) {
                 const auto& owner = document_->doc.arr[id];
@@ -2216,16 +2219,28 @@ void Inspector::pickerLabels() {
         ImGui::EndTable();
     }
 }
+void Inspector::restorePickerSearch() {
+    const auto found = referenceSearchHistory.find(referenceSearchType(picker_.property.type));
+    std::snprintf(picker_.search, sizeof(picker_.search), "%s",
+                  found == referenceSearchHistory.end() ? "" : found->second.c_str());
+    picker_.scrollTop = picker_.search[0] != '\0';
+    picker_.scrollSelection = !picker_.scrollTop;
+}
+void Inspector::rememberPickerSearch() {
+    referenceSearchHistory[referenceSearchType(picker_.property.type)] = picker_.search;
+}
 bool Inspector::pickerSearch(const char* hint) {
     const float frame = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
     ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - frame - gap));
     if (ImGui::InputTextWithHint("##reference-search", hint, picker_.search, sizeof(picker_.search))) {
         picker_.scrollTop = true; picker_.scrollSelection = false;
+        rememberPickerSearch();
     }
     const bool active = ImGui::IsItemActive();
     record("reference-search"); ImGui::SameLine();
     if (ImGui::Button("×", ImVec2(frame, frame))) {
         picker_.search[0] = '\0'; picker_.scrollTop = true; picker_.scrollSelection = false;
+        rememberPickerSearch();
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("清除搜索");
     record("reference-search-clear");
@@ -2502,6 +2517,9 @@ void Inspector::legacyReferencePicker() {
         return;
     }
     picker_.open = true;
+    const ImVec2 windowPos = ImGui::GetWindowPos(), windowSize = ImGui::GetWindowSize();
+    controlRects["reference-window"] = ImVec4(windowPos.x, windowPos.y,
+        windowPos.x + windowSize.x, windowPos.y + windowSize.y);
     const bool generic = picker_.property.type.empty() || picker_.property.type == "Object";
     if (generic) {
         int mode = picker_.genericAsset ? 1 : 0;
@@ -2771,10 +2789,16 @@ void Inspector::legacyReferencePicker() {
 
     const float clearWidth = ImGui::CalcTextSize("清空").x + ImGui::GetStyle().FramePadding.x * 2;
     ImGui::SetNextItemWidth(std::max(100.0f, ImGui::GetContentRegionAvail().x - clearWidth - ImGui::GetStyle().ItemSpacing.x));
-    ImGui::InputTextWithHint("##reference-search", "搜索", picker_.search, sizeof(picker_.search));
+    if (ImGui::InputTextWithHint("##reference-search", "搜索", picker_.search, sizeof(picker_.search))) {
+        picker_.scrollTop = true; picker_.scrollSelection = false;
+        rememberPickerSearch();
+    }
     record("reference-search");
     ImGui::SameLine();
-    if (ImGui::Button("清空", ImVec2(clearWidth, 0))) picker_.search[0] = '\0';
+    if (ImGui::Button("清空", ImVec2(clearWidth, 0))) {
+        picker_.search[0] = '\0'; picker_.scrollTop = true; picker_.scrollSelection = false;
+        rememberPickerSearch();
+    }
     record("reference-search-clear");
     ImGui::Separator();
     const auto query = lower(displayPath(picker_.search));
@@ -2782,11 +2806,12 @@ void Inspector::legacyReferencePicker() {
     const float footerHeight = logHeight + ImGui::GetTextLineHeightWithSpacing() + ImGui::GetFrameHeightWithSpacing() +
                                ImGui::GetStyle().ItemSpacing.y * 3 + 2;
     const float bodyHeight = std::max(1.0f, ImGui::GetContentRegionAvail().y - footerHeight);
-    if (ImGui::BeginTable("##reference-body", 2, ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("##reference-list", ImGuiTableColumnFlags_WidthStretch, 0.48f);
-        ImGui::TableSetupColumn("##reference-preview", ImGuiTableColumnFlags_WidthStretch, 0.52f);
-        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    {
         ImGui::BeginChild("##choices", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
+        const ImVec2 choicesPos = ImGui::GetWindowPos(), choicesSize = ImGui::GetWindowSize();
+        controlRects["reference-choices"] = ImVec4(choicesPos.x, choicesPos.y,
+            choicesPos.x + choicesSize.x, choicesPos.y + choicesSize.y);
+        if (picker_.scrollTop) { ImGui::SetScrollY(0); picker_.scrollTop = false; }
         if (asset) {
             if (!catalog_->ready) ImGui::TextDisabled("正在读取资源...");
             else {
@@ -2836,29 +2861,6 @@ void Inspector::legacyReferencePicker() {
             if (!matched) ImGui::TextDisabled("没有匹配的节点或组件");
         }
         ImGui::EndChild();
-        ImGui::TableSetColumnIndex(1);
-        ImGui::BeginChild("##reference-preview", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
-        const PreviewInfo preview = previewInfo();
-        if (!preview.active) ImGui::TextDisabled("该引用没有图片预览");
-        else if (preview.loading) ImGui::TextDisabled("正在读取预览…");
-        else if (!preview.error.empty()) ImGui::TextWrapped("预览失败：%s", displayPath(preview.error).c_str());
-        else if (previewTexture_ != 0 && preview.width > 0 && preview.height > 0) {
-            const ImVec2 avail = ImGui::GetContentRegionAvail();
-            const float fit = std::min(avail.x / static_cast<float>(preview.width),
-                                       std::max(1.0f, (avail.y - ImGui::GetFrameHeightWithSpacing()) /
-                                          static_cast<float>(preview.height)));
-            const float drawScale = std::min(fit, 1.0f);
-            const ImVec2 size(std::max(1.0f, preview.width * drawScale), std::max(1.0f, preview.height * drawScale));
-            const ImVec2 pos = ImGui::GetCursorPos();
-            ImGui::SetCursorPos(ImVec2(pos.x + std::max(0.0f, (avail.x - size.x) * 0.5f),
-                                       pos.y + std::max(0.0f, (avail.y - size.y) * 0.5f)));
-            ImGui::Image(previewTexture_, size);
-            record("reference-preview");
-            ImGui::SetCursorPosY(ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - ImGui::GetFrameHeightWithSpacing());
-            ImGui::Text("%d × %d", preview.width, preview.height);
-        } else ImGui::TextDisabled("暂无预览");
-        ImGui::EndChild();
-        ImGui::EndTable();
     }
     ImGui::Separator();
     ImGui::TextUnformatted("日志");

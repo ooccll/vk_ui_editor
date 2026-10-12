@@ -287,6 +287,8 @@ private:
     void fontPicker();
     void pickerLabels();
     bool pickerSearch(const char* hint);
+    void restorePickerSearch();
+    void rememberPickerSearch();
     void pickerDetails();
     void pickerFooter(bool confirm, bool cancel);
     void legacyReferencePicker();

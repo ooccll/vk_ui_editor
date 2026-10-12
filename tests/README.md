@@ -2,6 +2,13 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## 引用选择与搜索记忆
+
+`python tests/gui_reference_search.py` 使用隔离资源和真实 ImGui 输入，验证普通引用弹窗的全宽列表、
+搜索后确定/取消/标题栏关闭再打开、同类型字段与分页共享、不同类型隔离、清空、撤销重置及新进程清空。
+同时检查 SpriteFrame 和字体预览保留；截图与报告位于 `tests/out/gui_reference_search/`。
+配套回归：`python tests/gui_reference_picker.py`、`python tests/gui_font_picker.py`。
+
 ## GPU 预览与动画
 
 `python tests/gui_gpu_preview.py` 使用隔离资源核对 GPU 混合、图集、九宫格、平铺、填充、
