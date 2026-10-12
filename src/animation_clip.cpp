@@ -1,6 +1,8 @@
 #include "animation_clip.h"
 
 #include "json_util.h"
+#include "layout_world.h"
+#include "prefab_tree.h"
 
 #include <algorithm>
 #include <cmath>
@@ -351,7 +353,10 @@ void applySection(ordered_json& prefab, const ordered_json& section, const std::
             if (!valid) { ++report.unsupportedCurves; continue; }
             bool supported = false;
             setNodeProperty(prefab[nodeId], it.key(), value, supported);
-            if (supported) ++report.curvesApplied;
+            if (supported) {
+                ++report.curvesApplied;
+                report.overrides.push_back({nodeId, -1, it.key(), value});
+            }
             else { ++report.unsupportedCurves; appendWarning(report, "不支持的节点动画属性: " + it.key()); }
         }
     }
@@ -372,11 +377,70 @@ void applySection(ordered_json& prefab, const ordered_json& section, const std::
                 if (!valid) { ++report.unsupportedCurves; continue; }
                 bool supported = false;
                 setComponentProperty(prefab[compId], propIt.key(), value, supported);
-                if (supported) ++report.curvesApplied;
+                if (supported) {
+                    ++report.curvesApplied;
+                    report.overrides.push_back({nodeId, compId, propIt.key(), value});
+                }
                 else ++report.unsupportedCurves;
             }
         }
     }
+}
+
+void applyNodeOverride(Node& node, const std::string& property, const ordered_json& value) {
+    if (property == "x") node.posX = number(value, node.posX);
+    else if (property == "y") node.posY = number(value, node.posY);
+    else if (property == "z") node.posZ = number(value, node.posZ);
+    else if (property == "position") {
+        if (value.is_array()) {
+            if (value.size() > 0) node.posX = number(value[0], node.posX);
+            if (value.size() > 1) node.posY = number(value[1], node.posY);
+            if (value.size() > 2) node.posZ = number(value[2], node.posZ);
+        } else if (value.is_object()) {
+            if (value.contains("x")) node.posX = number(value["x"], node.posX);
+            if (value.contains("y")) node.posY = number(value["y"], node.posY);
+            if (value.contains("z")) node.posZ = number(value["z"], node.posZ);
+        }
+    } else if (property == "scaleX") node.scaleX = number(value, node.scaleX);
+    else if (property == "scaleY") node.scaleY = number(value, node.scaleY);
+    else if (property == "scaleZ") node.scaleZ = number(value, node.scaleZ);
+    else if (property == "scale" || property == "scale3D") {
+        if (value.is_array()) {
+            if (value.size() > 0) node.scaleX = number(value[0], node.scaleX);
+            if (value.size() > 1) node.scaleY = number(value[1], node.scaleY);
+            if (value.size() > 2) node.scaleZ = number(value[2], node.scaleZ);
+        } else if (value.is_object()) {
+            if (value.contains("x")) node.scaleX = number(value["x"], node.scaleX);
+            if (value.contains("y")) node.scaleY = number(value["y"], node.scaleY);
+            if (value.contains("z")) node.scaleZ = number(value["z"], node.scaleZ);
+        }
+    } else if (property == "rotation" || property == "rotationZ") {
+        node.eulerZ = value.is_object() ? number(member(value, "z"), node.eulerZ)
+                                        : number(value, node.eulerZ);
+    } else if (property == "eulerAngles") {
+        node.eulerZ = value.is_object() ? number(member(value, "z"), node.eulerZ)
+                                        : number(value, node.eulerZ);
+    } else if (property == "opacity") node.opacity = number(value, node.opacity);
+    else if (property == "active") node.active = truthy(value);
+    else if (property == "color") {
+        if (value.is_object()) {
+            node.colorR = intOr(member(value, "r"), node.colorR);
+            node.colorG = intOr(member(value, "g"), node.colorG);
+            node.colorB = intOr(member(value, "b"), node.colorB);
+            node.colorA = intOr(member(value, "a"), node.colorA);
+        }
+    } else if (property == "anchorPoint") {
+        if (value.is_object()) {
+            node.anchorX = number(member(value, "x"), node.anchorX);
+            node.anchorY = number(member(value, "y"), node.anchorY);
+        }
+    } else if (property == "contentSize") {
+        if (value.is_object()) {
+            node.width = number(member(value, "width"), node.width);
+            node.height = number(member(value, "height"), node.height);
+        }
+    } else if (property == "skewX") node.skewX = number(value, node.skewX);
+    else if (property == "skewY") node.skewY = number(value, node.skewY);
 }
 
 } // namespace
@@ -417,6 +481,43 @@ bool applyAnimationClip(ordered_json& prefab, const ordered_json& clip,
     if (paths.is_object()) {
         for (auto it = paths.begin(); it != paths.end(); ++it)
             if (it.value().is_object()) applySection(prefab, it.value(), it.key(), time, report, animationRootId);
+    }
+    return true;
+}
+
+bool applyAnimationOverrides(PrefabTree& tree, const AnimationApplyReport& report,
+                             std::string& err) {
+    for (const AnimationApplyReport::Override& override : report.overrides) {
+        auto nodeIt = tree.byIdx.find(override.nodeId);
+        if (nodeIt == tree.byIdx.end() || nodeIt->second == nullptr) {
+            err = "动画后置应用找不到节点: " + std::to_string(override.nodeId);
+            return false;
+        }
+        Node* node = nodeIt->second;
+        if (override.componentId >= 0) {
+            Comp* component = nullptr;
+            for (Comp& candidate : node->comps) {
+                if (candidate.sourceIndex == override.componentId) {
+                    component = &candidate;
+                    break;
+                }
+            }
+            if (component == nullptr || component->data == nullptr) {
+                err = "动画后置应用找不到组件: " + std::to_string(override.componentId);
+                return false;
+            }
+            bool supported = false;
+            setComponentProperty(*component->data, override.property, override.value, supported);
+            if (!supported) {
+                err = "动画后置应用不支持组件属性: " + override.property;
+                return false;
+            }
+        } else {
+            applyNodeOverride(*node, override.property, override.value);
+        }
+    }
+    if (!report.overrides.empty() && tree.root != nullptr) {
+        refreshWorldBounds(tree.root);
     }
     return true;
 }

@@ -2302,6 +2302,9 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     // 动画只作用于本帧的内存副本。这样 Inspector 的属性编辑、撤销/重做和保存
     // 仍然针对原始文档，预览不会把采样后的关键帧写回 Prefab。
     ordered_json renderDocument = next->doc.arr;
+    ordered_json layoutDocument = next->doc.arr;
+    pr::AnimationApplyReport animationReport;
+    bool animationOverridesReady = false;
     const int selectedAnimationNode = st.selectedNodeId;
     const auto selectedAnimationRefs = animationClipRefs(renderDocument, selectedAnimationNode);
     const std::string selectedAnimationListKey = animationClipListKey(selectedAnimationRefs);
@@ -2342,17 +2345,19 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
         (st.animationPlaying || animationTime > 0.000001f);
     if (applyAnimation) {
         const float time = animationTime;
-        pr::AnimationApplyReport animationReport;
         std::string animationError;
         if (!pr::applyAnimationClip(renderDocument, st.animationClip, time,
                                     st.animationInfo, animationReport, animationError,
                                     selectedAnimationNode)) {
             st.animationError = animationError;
-        } else if (st.animationError.empty() && !animationReport.warnings.empty()) {
-            st.animationError = animationReport.warnings.front();
+        } else {
+            animationOverridesReady = true;
+            if (st.animationError.empty() && !animationReport.warnings.empty()) {
+                st.animationError = animationReport.warnings.front();
+            }
         }
     }
-    const auto& document = renderDocument;
+    const auto& document = animationOverridesReady ? layoutDocument : renderDocument;
     const uint64_t inputRevision = next->revision;
     const float keepZoom = st.zoom;
     const ImVec2 keepPan = st.pan;
@@ -2403,6 +2408,14 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
         } else {
             if (st.moveToolEnabled) po.previewPlacement = &st.movePlacement;
             pr::preparePrefabLayout(tree, abs, po);
+        }
+    }
+    if (animationOverridesReady) {
+        std::string animationError;
+        if (!pr::applyAnimationOverrides(tree, animationReport, animationError)) {
+            st.animationError = animationError;
+            logLine(st, "[AnimationClip] " + animationError);
+            return false;
         }
     }
 

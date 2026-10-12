@@ -68,7 +68,9 @@ int cmdRender(const Args& a) {
     if (a.optPresent("sprite-sampler")) opt.spriteSampler = a.get("sprite-sampler");
 
     ordered_json renderDocument;
+    ordered_json layoutDocument;
     pr::AnimationClipInfo animationInfo;
+    pr::AnimationApplyReport animationReport;
     int animationRootId = -1;
     bool animationEnabled = a.optPresent("animation");
     if (animationEnabled) {
@@ -84,8 +86,8 @@ int cmdRender(const Args& a) {
         if (!parseNumber(a, "animation-time", 0.0, animationTime, clipErr)) {
             printErr(clipErr); return 2;
         }
-        pr::AnimationApplyReport report;
-        renderDocument = std::move(prefab.arr);
+        renderDocument = prefab.arr;
+        layoutDocument = prefab.arr;
         std::string animationUuid = a.get("animation");
         const bool looksLikeUuid = animationUuid.size() == 36 && animationUuid[8] == '-' &&
             animationUuid[13] == '-' && animationUuid[18] == '-' && animationUuid[23] == '-';
@@ -124,17 +126,17 @@ int cmdRender(const Args& a) {
             }
         }
         if (!pr::applyAnimationClip(renderDocument, clip, animationTime, animationInfo,
-                                    report, clipErr, animationRootId)) {
+                                    animationReport, clipErr, animationRootId)) {
             printErr(clipErr); return 1;
         }
-        for (const std::string& warning : report.warnings)
+        for (const std::string& warning : animationReport.warnings)
             fprintf(stderr, "[AnimationClip] %s\n", warning.c_str());
     }
     pr::PrefabTree tree;
     {
         pr::ProfScope _p("render.loadPrefabTree");
         if (animationEnabled) {
-            if (!pr::parsePrefabTreeData(renderDocument, tree, err)) {
+            if (!pr::parsePrefabTreeData(layoutDocument, tree, err)) {
                 printErr(err); return 1;
             }
         } else if (!pr::loadPrefabTree(u8path(prefabPath), tree, err)) {
@@ -149,6 +151,11 @@ int cmdRender(const Args& a) {
     {
         pr::ProfScope _p("render.prepareLayout");
         pr::preparePrefabLayout(tree, prefabPath, pipeline);
+    }
+    if (animationEnabled) {
+        if (!pr::applyAnimationOverrides(tree, animationReport, err)) {
+            printErr(err); return 1;
+        }
     }
 
     // --lua：注入 Lua 动态子控件后再渲染（对应参考实现 no_lua=False 路径）
