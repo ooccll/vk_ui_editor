@@ -121,7 +121,7 @@ def main():
 
     for kind, field, scroll, query in [("sprite", "12:/_spriteFrame:choose", 4000, "SearchSprite"),
                                       ("font", "2:/_N$file", 650, "SearchFont"),
-                                      ("node", "4:/animNode", 2700, "Secondary")]:
+                                      ("node", "4:/animNode:choose", 2700, "Secondary")]:
         other_open = canceled + open_field(56, field, scroll)
         other = run(kind + "_isolated", other_open, frames=120)
         assert other["picker"]["open"] and other["picker"]["search"] == "", other["picker"]

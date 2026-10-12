@@ -306,7 +306,7 @@ def main():
     # context nodes visible, while the selected item exposes path details instead
     # of the old empty image preview and duplicate log panel.
     node_pending, before, after = run(args.exe, "node_reference_pending", [{"frame": 2, "op": "scroll", "y": 1400}] +
-        click(6, "4:/animNode") + click(10, "node-choice:8"), frames=24)
+        click(6, "4:/animNode:choose") + click(10, "node-choice:8"), frames=24)
     assert node_pending["picker"]["open"] and not node_pending["dirty"] and before == after
     assert node_pending["document"][4]["animNode"] is None
     assert "reference-choices" in node_pending["controls"]
@@ -314,19 +314,19 @@ def main():
     assert "reference-current" in node_pending["controls"] and "reference-pending" in node_pending["controls"]
     assert "reference-preview" not in node_pending["controls"] and "reference-log" not in node_pending["controls"]
     node_copied, before, after = run(args.exe, "node_reference_copy_tip", [{"frame": 2, "op": "scroll", "y": 1400}] +
-        click(6, "4:/animNode") + click(10, "node-choice:8") + click(14, "reference-copy-path"), frames=28)
+        click(6, "4:/animNode:choose") + click(10, "node-choice:8") + click(14, "reference-copy-path"), frames=28)
     assert before == after and not node_copied["dirty"] and node_copied["picker"]["open"]
     assert node_copied["clipboard"] == "Root\\Secondary"
     assert node_copied["picker"]["copyTip"] == "已成功复制：Root\\Secondary"
     assert "copy-success-tip" in node_copied["controls"]
     node_double, _, _ = run(args.exe, "node_reference_double", [{"frame": 2, "op": "scroll", "y": 1400}] +
-        click(6, "4:/animNode") + click(10, "node-choice:8") + click(12, "node-choice:8"), frames=24)
+        click(6, "4:/animNode:choose") + click(10, "node-choice:8") + click(12, "node-choice:8"), frames=24)
     assert node_double["document"][4]["animNode"] == ref(8) and node_double["dirty"]
     assert not node_double["picker"]["open"]
 
     # Open an actual reference popup and choose a type-filtered node.
     node_ref, _, _ = run(args.exe, "node_reference", [{"frame": 2, "op": "scroll", "y": 1400}] +
-        click(6, "4:/animNode") + click(10, "node-choice:8") + click(14, "reference-confirm"), frames=28)
+        click(6, "4:/animNode:choose") + click(10, "node-choice:8") + click(14, "reference-confirm"), frames=28)
     assert node_ref["document"][4]["animNode"] == ref(8)
     font_ref, _, _ = run(args.exe, "font_reference", [{"frame": 2, "op": "scroll", "y": 650}] +
         click(6, "2:/_N$file") + click(100, "asset-choice:" + font_uuid) + click(104, "reference-confirm"), frames=112)
@@ -748,13 +748,13 @@ def run_widget_tests(args):
     hidden_margin, _, _ = run(args.exe, "widget_hide_margin", widget_scroll + text_edit(4, "3:/_left", "25%") +
         click(14, "3:/@isAlignLeft"), inspect=8, data=widget_fixture(8))
     assert hidden_margin["document"][3]["_left"] == 0.25 and "3:/_left" not in hidden_margin["controls"]
-    target, _, _ = run(args.exe, "widget_target", widget_scroll + click(4, "3:/_target") +
-        click(8, "3:/_target:option:6"), inspect=8, data=widget_fixture())
+    target, _, _ = run(args.exe, "widget_target", widget_scroll + click(4, "3:/_target:choose") +
+        click(8, "node-choice:6") + click(12, "reference-confirm"), inspect=8, data=widget_fixture())
     assert target["document"][3]["_target"] == ref(6) and "reference-confirm" not in target["controls"]
     none_data = widget_fixture()
     none_data[3]["_target"] = ref(6)
-    none, _, _ = run(args.exe, "widget_target_none", widget_scroll + click(4, "3:/_target") +
-        click(8, "3:/_target:option:None"), inspect=8, data=none_data)
+    none, _, _ = run(args.exe, "widget_target_none", widget_scroll + click(4, "3:/_target:choose") +
+        click(8, "node-choice:None") + click(12, "reference-confirm"), inspect=8, data=none_data)
     assert none["document"][3]["_target"] is None
     for name, value in [("ONCE", 0), ("ON_WINDOW_RESIZE", 1), ("ALWAYS", 2)]:
         mode, _, _ = run(args.exe, f"widget_mode_{name}", widget_scroll + click(4, "3:/alignMode") +
@@ -771,11 +771,11 @@ def run_widget_tests(args):
     assert "3:/customNote" in extra["controls"] and before == after
     invalid_target_data = widget_fixture()
     invalid_target_data[3]["_target"] = ref(999)
-    unresolved, before, after = run(args.exe, "widget_invalid_target", widget_scroll + click(4, "3:/_target"),
+    unresolved, before, after = run(args.exe, "widget_invalid_target", widget_scroll,
         inspect=8, data=invalid_target_data)
     assert unresolved["document"][3]["_target"] == ref(999) and before == after
     assert "3:/_target:warning" in unresolved["controls"]
-    assert "3:/_target:option:8" not in unresolved["controls"]
+    assert "3:/_target:choose" in unresolved["controls"]
     print("All Widget GUI scenarios passed; screenshots and reports:", OUT)
 
 

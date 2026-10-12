@@ -239,13 +239,8 @@ struct NodeScreenRect {
     bool operator!=(const NodeScreenRect& o) const { return !(*this == o); }
 };
 
-struct NodeDragPayload {
-    uint64_t workspace = 0;
-    const inspector::EditDocument* document = nullptr;
-    uint64_t token = 0;
-    int node = -1;
-    uint64_t batch = 0;
-};
+using inspector::NodeDragPayload;
+using inspector::kNodeDragType;
 struct NodeMoveRequest {
     NodeDragPayload source;
     int target = -1;
@@ -254,7 +249,6 @@ struct NodeMoveRequest {
     std::map<int, uint64_t> nodes;
     int step = 0;
 };
-constexpr const char* kNodeDragType = "PREFAB_TREE_NODE";
 
 struct PrefabGuides {
     bool visible = true;
@@ -329,6 +323,7 @@ struct AppState {
     uint64_t selectionAnchorToken = 0;
     int pendingSelectionClick = -1;
     uint64_t pendingSelectionToken = 0;
+    bool pendingSelectionCtrl = false, pendingSelectionShift = false, pendingSelectionDouble = false;
     std::map<int, uint64_t> draggedNodes;
     uint64_t nodeDragBatch = 0;
     int nodeSelectionAfterRemoval = -1;
@@ -3588,7 +3583,9 @@ void performNodeMove(AppState& st) {
     if (g_session) {
         for (const auto& view : g_session->workspaces) if (view->editDocument == st.editDocument) update(*view);
     } else update(st);
-    st.selectedNodeId = request.source.node; st.revealTreeSelection = true;
+    repairNodeSelection(st); st.revealTreeSelection = true;
+    if (!request.step && request.placement == inspector::NodeMovePlacement::AsChild)
+        st.treeNodeOpen[request.targetToken] = true;
     ImGui::ClearActiveID();
     broadcastDocumentChanges();
     st.status = "已移动节点：" + st.editDocument->doc.arr[request.source.node].value("_name", "") + "，保存后写回 prefab";
@@ -4239,7 +4236,11 @@ bool commitNodeRename(AppState& st) {
 
 void cancelInvalidNodeDrag(AppState& st) {
     if ((!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseReleased(ImGuiMouseButton_Left)) ||
-        ImGui::GetIO().AppFocusLost) st.pendingSelectionClick = -1;
+        ImGui::GetIO().AppFocusLost || ImGui::IsMouseDragging(ImGuiMouseButton_Left) ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) st.pendingSelectionClick = -1;
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        (ImGui::GetIO().AppFocusLost || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
+        st.nodeDragCancelledUntilRelease = true;
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) st.nodeDragCancelledUntilRelease = false;
     const auto* payload = ImGui::GetDragDropPayload();
     if (!payload || !payload->IsDataType(kNodeDragType)) return;
@@ -4256,7 +4257,7 @@ void drawNodeDragDrop(AppState& st, int idx, const std::string& name, const ImVe
     using Placement = inspector::NodeMovePlacement;
     const uint64_t token = st.editDocument->objectToken(idx);
     const bool realNode = token && isNode(st.editDocument->doc.arr[idx]);
-    if (realNode && idx != rootId(st.editDocument->doc.arr) && !st.nodeDragCancelledUntilRelease &&
+    if (realNode && !st.nodeDragCancelledUntilRelease &&
         ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip |
             ImGuiDragDropFlags_SourceNoHoldToOpenOthers | ImGuiDragDropFlags_PayloadAutoExpire)) {
         if (!ImGui::GetDragDropPayload()) {
@@ -4268,7 +4269,7 @@ void drawNodeDragDrop(AppState& st, int idx, const std::string& name, const ImVe
         const NodeDragPayload source{st.workspaceId, st.editDocument.get(), token, idx, st.nodeDragBatch};
         ImGui::SetDragDropPayload(kNodeDragType, &source, sizeof(source), ImGuiCond_Once);
         // ImGui 的默认拖拽提示不限制在视口内，右侧节点树需主动把提示放到可见区域。
-        const char* tip = "上沿 / 下沿：调整顺序\n中间：作为子节点";
+        const char* tip = "拖到引用输入框：设置引用\n树内上沿 / 下沿：调整顺序\n树内中间：作为子节点";
         const float wrap = 220 * g_uiScale;
         const auto nameSize = ImGui::CalcTextSize(name.c_str(), nullptr, false, wrap);
         const auto tipSize = ImGui::CalcTextSize(tip, nullptr, false, wrap);
@@ -4430,10 +4431,6 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
         renameDeactivated = ImGui::IsItemDeactivated();
         ImGui::SetCursorScreenPos(rowCursor);
     }
-    if (treeNodeHovered && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyShift && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
-        ImGui::GetIO().MousePos.x >= nameStart && ImGui::GetIO().MousePos.x <= nameStart + ImGui::CalcTextSize(name.c_str()).x) {
-        selectByPath(st, path); st.inspectorOpenRequested = true;
-    }
     if (renameCancelled) cancelNodeRename(st);
     else if (renameSubmitted || renameDeactivated) commitNodeRename(st);
     if (!visible) ImGui::PopStyleColor();
@@ -4453,15 +4450,20 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     }
     if (treeNodeClicked && !treeNodeToggled && ImGui::GetIO().MousePos.x >= nameStart) {
         const auto& io = ImGui::GetIO();
-        if (!io.KeyCtrl && !io.KeyShift && st.selectedNodes.count(idx) && st.selectedNodes.size() > 1) {
-            selectPrimaryNode(st, idx);
-            st.pendingSelectionClick = idx; st.pendingSelectionToken = token;
-        } else treeSelectNode(st, idx, io.KeyCtrl, io.KeyShift);
+        st.pendingSelectionClick = idx; st.pendingSelectionToken = token;
+        st.pendingSelectionCtrl = io.KeyCtrl; st.pendingSelectionShift = io.KeyShift;
+        st.pendingSelectionDouble = !io.KeyCtrl && !io.KeyShift && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
+            io.MousePos.x <= nameStart + ImGui::CalcTextSize(name.c_str()).x;
     }
     if (st.pendingSelectionClick == idx && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-        if (!ImGui::GetDragDropPayload() &&
-            token == st.pendingSelectionToken && treeNodeHovered) selectByPath(st, path, false);
+        const bool select = !ImGui::GetDragDropPayload() && !st.nodeDragCancelledUntilRelease &&
+            token == st.pendingSelectionToken && treeNodeHovered && !treeNodeToggled &&
+            ImGui::GetIO().MousePos.x >= nameStart;
         st.pendingSelectionClick = -1;
+        if (select) {
+            treeSelectNode(st, idx, st.pendingSelectionCtrl, st.pendingSelectionShift);
+            if (st.pendingSelectionDouble) st.inspectorOpenRequested = true;
+        }
     }
     if (treeNodeRightClicked) {
         if (st.selectedNodes.count(idx)) selectPrimaryNode(st, idx);
@@ -5967,6 +5969,9 @@ void drawInspectorContents(AppState& st) {
     st.inspectorUi.setAnimationState(animationState);
     st.inspectorUi.assetApplied = [&st] {
         invalidateResourcePreviews(st, true);
+    };
+    st.inspectorUi.nodeDragValid = [&st](const NodeDragPayload& source) {
+        return !aiDocumentBusy(st) && !st.moveDrag && validNodeDrag(st, source);
     };
     ImGui::BeginDisabled(bool(st.moveDrag) || aiDocumentBusy(st));
     st.inspectorUi.draw(*st.editDocument, st.selectedNodeId, documentContextPath(st), g_uiScale, g_session->componentClipboard);
@@ -8272,7 +8277,8 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
             {"latest", g_session->nodeClipboard.latest() ? g_session->nodeClipboard.latest()->nodeName : ""},
             {"parent", st.nodePasteParent}};
     }
-    report["clipboard"] = ImGui::GetClipboardText() == nullptr ? "" : ImGui::GetClipboardText();
+    const char* clipboardText = ImGui::GetClipboardText();
+    report["clipboard"] = clipboardText == nullptr ? "" : clipboardText;
     if (g_session) {
         report["sfxTimings"] = g_session->sfxTimings;
         report["firstFrameMs"] = g_session->firstFrameMs;

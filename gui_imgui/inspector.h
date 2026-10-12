@@ -1,5 +1,6 @@
 #pragma once
 #include "prefab_edit.h"
+#include "node_drag.h"
 #include "inspector_labels.h"
 #include "imgui.h"
 #include "raster_image.h"
@@ -92,6 +93,8 @@ public:
     void setAnimationState(const AnimationPanelState& s) { animation_ = s; }
     // 资源元数据（如 SpriteFrame 九宫格）写回成功后通知宿主刷新渲染索引。
     std::function<void()> assetApplied;
+    // 主窗口校验工作区、文档、对象身份与拖动批次。
+    std::function<bool(const NodeDragPayload&)> nodeDragValid;
     PssPicker& pssPicker() { return pssPicker_; }
     void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
               ComponentClipboard& clipboard);
@@ -120,6 +123,15 @@ public:
     std::map<std::string, ImVec4> controlRects;
     std::map<std::string, std::string> propertyLabels;
 private:
+    struct ReferenceDropChoice {
+        NodeDragPayload source;
+        int owner = -1, pending = -1;
+        uint64_t ownerToken = 0;
+        std::string path;
+        Property property;
+        std::vector<std::pair<int, uint64_t>> candidates;
+        bool requested = false;
+    } referenceDropChoice_;
     InspectorLanguage language_ = InspectorLanguage::English;
     PssPicker pssPicker_;
     EditDocument* pssDocument_ = nullptr;
@@ -282,6 +294,12 @@ private:
     double numericWheelTicks(bool inPicker = false);
     void queue(int id, const std::string& path, const ordered_json& value);
     void referencePicker();
+    void openReferencePicker(int id, const std::string& path, const Property& property,
+                             const ordered_json& value, const std::string& display);
+    void drawNodeReference(int id, const std::string& path, const Property& property,
+                           const ordered_json& value, const std::string& display);
+    std::vector<int> nodeReferenceCandidates(int id, const Property& property, int node, std::string& reason) const;
+    void drawReferenceDropChoice();
     void spritePicker();
     void drawAtlasTree(const AtlasTreeNode& node);
     void fontPicker();

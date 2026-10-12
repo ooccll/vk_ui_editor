@@ -9,6 +9,13 @@
 同时检查 SpriteFrame 和字体预览保留；截图与报告位于 `tests/out/gui_reference_search/`。
 配套回归：`python tests/gui_reference_picker.py`、`python tests/gui_font_picker.py`。
 
+`python tests/gui_node_reference.py` 验证节点/组件引用的只读复制输入框、选择按钮、节点树拖入、
+根节点与多选起拖、组件匹配候选、Widget 祖先限制、取消及撤销/重做/保存，并用按下与松开之间的
+检查点核对选择不提前变化。结果位于 `tests/out/gui_node_reference/`；配套回归为
+`gui_node_multiselect.py`、`gui_node_move.py`、`gui_inspector_panel.py` 和 `gui_inspector_edit.py --widget-only`。
+若 Windows 拒绝访问系统剪贴板，`gui_node_reference.py` 和 `gui_node_multiselect.py` 可加
+`--skip-system-clipboard`，仅跳过系统文本剪贴板读回断言，其余交互与文档检查照常执行。
+
 ## GPU 预览与动画
 
 `python tests/gui_gpu_preview.py` 使用隔离资源核对 GPU 混合、图集、九宫格、平铺、填充、

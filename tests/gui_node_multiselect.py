@@ -109,10 +109,10 @@ def main():
     for placement, y, expected in (("before", 0.1, [6, 16, 8]), ("after", 0.9, [8, 6, 16])):
         moved = run("drag_" + placement, pair + drag(21, 6, 8, y))
         assert children(moved, 1) == expected, (placement, children(moved, 1))
-        selection(moved, [6, 16])
+        selection(moved, [6, 16], 16)
     moved = run("drag_as_child", pair + drag(21, 6, 8))
     assert children(moved, 1) == [8] and children(moved, 8)[-2:] == [6, 16]
-    selection(moved, [6, 16])
+    selection(moved, [6, 16], 16)
     invalid = run("drag_to_selected", pair + drag(21, 6, 16))
     assert invalid["document"] == fixture() and not invalid["dirty"]
     step = run("step_up", pair + key(20, "ctrl+up"))

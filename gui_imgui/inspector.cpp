@@ -449,6 +449,7 @@ void Inspector::invalidateAssets() {
     previewImage_ = pr::Image();
 }
 void Inspector::reset() {
+    referenceDropChoice_ = ReferenceDropChoice{};
     pssPicker_.close();
     clearPreview();
     requestThumbnails({});
@@ -1541,20 +1542,158 @@ void Inspector::drawSpriteFrameReference(int id, const std::string& path, const 
         if (canOpen) {
             const auto current = document_->value(id, path);
             const auto currentDisplay = current.is_null() ? std::string() : displayPath(referenceName(current));
-            picker_.requested = true; picker_.open = true; picker_.id = id; picker_.path = path;
-            picker_.property = p; picker_.value = current; picker_.pending = current;
-            picker_.currentLabel = picker_.pendingLabel = currentDisplay;
-            std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
-            std::snprintf(picker_.pendingText, sizeof(picker_.pendingText), "%s", picker_.pendingLabel.c_str());
-            picker_.scrollSelection = true; picker_.scrollTop = false;
-            picker_.atlasReady = false; picker_.previewMode = 0;
-            setReferenceLog(currentDisplay);
-            restorePickerSearch();
-            picker_.genericAsset = current.is_object() && current.contains("__uuid__");
-            startPreview(current, picker_.pendingLabel);
+            openReferencePicker(id, path, p, current, currentDisplay);
         }
     }
     record(key + ":choose");
+}
+void Inspector::openReferencePicker(int id, const std::string& path, const Property& p,
+                                    const ordered_json& value, const std::string& display) {
+    picker_.requested = true; picker_.open = true; picker_.id = id; picker_.path = path;
+    picker_.property = p; picker_.value = value; picker_.pending = value;
+    picker_.currentLabel = picker_.pendingLabel = displayPath(display);
+    std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
+    std::snprintf(picker_.pendingText, sizeof(picker_.pendingText), "%s", picker_.pendingLabel.c_str());
+    picker_.atlasReady = false; picker_.previewMode = 0;
+    setReferenceLog(display);
+    restorePickerSearch();
+    picker_.genericAsset = value.is_object() && value.contains("__uuid__");
+    if (fontType(p.type)) {
+        const auto& owner = document_->doc.arr[id];
+        picker_.originalSample = fontSample(owner);
+        const auto size = owner.value("_fontSize", ordered_json(32));
+        picker_.sampleSize = size.is_number() ? std::clamp(size.get<float>(), 8.0f, 128.0f) : 32;
+        picker_.sampleEdited = picker_.lightBackground = false;
+        picker_.samplePreset = picker_.originalSample.empty() ? -1 : 0;
+        const std::string sample = picker_.originalSample.empty() ? "中文字体 AaBb 0123456789" : picker_.originalSample;
+        std::snprintf(picker_.sample, sizeof(picker_.sample), "%s", sample.c_str());
+        picker_.fontFilter = 0; picker_.sampleSerial = 0;
+        picker_.sampleScale = scale_;
+    }
+    startPreview(value, picker_.pendingLabel);
+}
+std::vector<int> Inspector::nodeReferenceCandidates(int id, const Property& p, int node, std::string& reason) const {
+    if (p.readOnly) { reason = "该引用为只读，不能设置"; return {}; }
+    if (!document_->validObject(id) || !document_->validObject(node) || !isNode(document_->doc.arr[node])) {
+        reason = "节点或引用字段已失效"; return {};
+    }
+    if (p.type.empty() || p.type == "Object" || p.type == "cc.Node") {
+        if (objectType(document_->doc.arr[id]) == "cc.Widget" && p.name == "target") {
+            std::set<int> visited;
+            for (int parent = parentNodeId(document_->doc.arr, nodeOfComponent(document_->doc.arr, id));
+                 document_->validObject(parent) && visited.insert(parent).second;
+                 parent = parentNodeId(document_->doc.arr, parent)) if (parent == node) return {node};
+            reason = "Widget Target 必须是当前节点的祖先"; return {};
+        }
+        return {node};
+    }
+    std::vector<int> candidates;
+    for (int component : compIds(document_->doc.arr, node)) {
+        if (!document_->validObject(component) || !isComponent(document_->doc.arr[component])) continue;
+        if (p.type == "cc.Component" || isAssignable(objectType(document_->doc.arr[component]), p.type))
+            candidates.push_back(component);
+    }
+    if (candidates.empty()) reason = "该节点没有匹配的组件：" + p.type;
+    return candidates;
+}
+void Inspector::drawNodeReference(int id, const std::string& path, const Property& p,
+                                  const ordered_json& value, const std::string& display) {
+    const auto key = fieldId(id, path);
+    const float buttonWidth = ImGui::CalcTextSize("选择").x + 2 * ImGui::GetStyle().FramePadding.x;
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - ImGui::GetStyle().ItemSpacing.x));
+    std::string text = display; text.push_back('\0');
+    pushEditableTextColor(p.readOnly);
+    ImGui::InputText("##node-reference-value", text.data(), text.size(), ImGuiInputTextFlags_ReadOnly);
+    ImGui::PopStyleColor();
+    record(key);
+    if (ImGui::BeginDragDropTarget()) {
+        const auto* payload = ImGui::GetDragDropPayload();
+        if (payload && payload->IsDataType(kNodeDragType) && payload->DataSize == sizeof(NodeDragPayload)) {
+            const auto source = *static_cast<const NodeDragPayload*>(payload->Data);
+            std::string reason;
+            std::vector<int> candidates;
+            if (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled) reason = "当前不能修改引用";
+            else if (!nodeDragValid || !nodeDragValid(source) || source.document != document_)
+                reason = "拖动节点不属于当前文档，或已失效";
+            else candidates = nodeReferenceCandidates(id, p, source.node, reason);
+            if (candidates.empty()) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
+                ImGui::SetTooltip("%s", reason.c_str());
+                if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) error = reason;
+            } else if (const auto* accepted = ImGui::AcceptDragDropPayload(kNodeDragType, ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+                if (accepted->IsDelivery()) {
+                    if (commitAll(*document_)) {
+                        error.clear();
+                        if (candidates.size() == 1) queue(id, path, mkRef(candidates.front()));
+                        else {
+                            referenceDropChoice_ = ReferenceDropChoice{};
+                            auto& choice = referenceDropChoice_;
+                            choice.source = source; choice.owner = id; choice.ownerToken = document_->objectToken(id);
+                            choice.path = path; choice.property = p; choice.requested = true;
+                            for (int candidate : candidates) choice.candidates.emplace_back(candidate, document_->objectToken(candidate));
+                        }
+                    }
+                }
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+    if (ImGui::IsItemHovered() && !ImGui::GetDragDropPayload())
+        ImGui::SetTooltip("%s\n可选中文本并复制；拖入节点设置引用", display.c_str());
+    ImGui::SameLine();
+    ImGui::BeginDisabled(p.readOnly);
+    if (ImGui::Button("选择")) openReferencePicker(id, path, p, value, display);
+    record(key + ":choose");
+    ImGui::EndDisabled();
+}
+void Inspector::drawReferenceDropChoice() {
+    auto& choice = referenceDropChoice_;
+    if (choice.requested) { ImGui::OpenPopup("选择匹配组件"); choice.requested = false; }
+    const auto* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowSize(ImVec2(std::min(540 * scale_, viewport->WorkSize.x - 24 * scale_), 0), ImGuiCond_Appearing);
+    bool open = true;
+    if (!ImGui::BeginPopupModal("选择匹配组件", &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        if (choice.owner >= 0) choice = ReferenceDropChoice{};
+        return;
+    }
+    bool valid = choice.source.document == document_ && nodeDragValid && nodeDragValid(choice.source) &&
+        document_->validObject(choice.owner) && document_->objectToken(choice.owner) == choice.ownerToken;
+    std::string reason;
+    const auto currentCandidates = valid ? nodeReferenceCandidates(choice.owner, choice.property, choice.source.node, reason) : std::vector<int>{};
+    for (const auto& candidate : choice.candidates)
+        valid = valid && document_->objectToken(candidate.first) == candidate.second &&
+            std::find(currentCandidates.begin(), currentCandidates.end(), candidate.first) != currentCandidates.end();
+    if (!valid) {
+        error = "引用字段或拖入节点已失效";
+        choice = ReferenceDropChoice{}; ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return;
+    }
+    ImGui::TextUnformatted("该节点包含多个匹配组件，请选择：");
+    bool confirm = false;
+    for (const auto& candidate : choice.candidates) {
+        const auto caption = referenceName(mkRef(candidate.first)) + "  (#" + std::to_string(candidate.first) + ")";
+        ImGui::PushID(candidate.first);
+        if (ImGui::Selectable(caption.c_str(), choice.pending == candidate.first,
+            ImGuiSelectableFlags_NoAutoClosePopups | ImGuiSelectableFlags_AllowDoubleClick)) {
+            choice.pending = candidate.first;
+            confirm = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+        }
+        record("reference-drop-component:" + std::to_string(candidate.first));
+        ImGui::PopID();
+    }
+    ImGui::Separator();
+    const ui::DialogButton buttons[] = {
+        {"确定", "reference-drop-confirm", ui::kPrimaryButton, choice.pending >= 0},
+        {"取消", "reference-drop-cancel"},
+    };
+    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    confirm = confirm || clicked == 0;
+    const bool cancel = clicked == 1 || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    if (choice.pending >= 0 && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) confirm = true;
+    if (cancel || confirm) {
+        if (confirm && !cancel) queue(choice.owner, choice.path, mkRef(choice.pending));
+        choice = ReferenceDropChoice{}; ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 void Inspector::drawValue(int id, const std::string& path, const Property& p, const ordered_json& v, int depth,
                           int removeIndex, const std::string& arrayPath) {
@@ -1579,6 +1718,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     const bool color = type == "cc.Color";
     const bool reference = !inlineReference && (ref >= 0 || (v.is_object() && v.contains("__uuid__")) ||
         (!p.array && v.is_null() && p.type != "String" && p.type != "Number" && p.type != "Boolean"));
+    const bool nodeReference = reference && !isAssetType(p.type) && !(v.is_object() && v.contains("__uuid__"));
     const bool expandable = inlineReference || v.is_array() || (p.array && v.is_null()) ||
         (v.is_object() && !vector && !color && !reference);
     const std::string ownerType = objectType(document_->doc.arr[id]);
@@ -1600,9 +1740,11 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     itemTooltip(p.tooltip.empty() ? (fallbackTips ? originalLabel : "") : p.tooltip, scale_);
     if (depth) ImGui::Unindent(depth * 8.0f * scale_);
     ImGui::TableSetColumnIndex(1);
-    ImGui::BeginDisabled(p.readOnly);
+    ImGui::BeginDisabled(p.readOnly && !nodeReference);
     if (reference && p.type == "cc.SpriteFrame") {
         drawSpriteFrameReference(id, path, p, v);
+    } else if (nodeReference) {
+        drawNodeReference(id, path, p, v, displayPath(referenceName(v)));
     } else if (reference) {
         const std::string animationRef = v.is_object() ? v.value("__uuid__", "") : std::string();
         const AnimationClipRow* animationRow = nullptr;
@@ -1627,29 +1769,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         const bool pressed = ImGui::Button((display + "###reference").c_str(), ImVec2(referenceWidth, 0));
         ImGui::PopStyleColor();
         if (pressed) {
-            picker_.requested = true; picker_.open = true; picker_.id = id; picker_.path = path;
-            picker_.property = p; picker_.value = v; picker_.pending = v;
-            picker_.currentLabel = picker_.pendingLabel = displayPath(display);
-            std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.pendingLabel.c_str());
-            std::snprintf(picker_.pendingText, sizeof(picker_.pendingText), "%s", picker_.pendingLabel.c_str());
-            picker_.scrollSelection = true; picker_.scrollTop = false;
-            picker_.atlasReady = false; picker_.previewMode = 0;
-            setReferenceLog(display);
-            restorePickerSearch();
-            picker_.genericAsset = v.is_object() && v.contains("__uuid__");
-            if (fontType(p.type)) {
-                const auto& owner = document_->doc.arr[id];
-                picker_.originalSample = fontSample(owner);
-                const auto size = owner.value("_fontSize", ordered_json(32));
-                picker_.sampleSize = size.is_number() ? std::clamp(size.get<float>(), 8.0f, 128.0f) : 32;
-                picker_.sampleEdited = picker_.lightBackground = false;
-                picker_.samplePreset = picker_.originalSample.empty() ? -1 : 0;
-                const std::string sample = picker_.originalSample.empty() ? "中文字体 AaBb 0123456789" : picker_.originalSample;
-                std::snprintf(picker_.sample, sizeof(picker_.sample), "%s", sample.c_str());
-                picker_.fontFilter = 0; picker_.sampleSerial = 0;
-                picker_.sampleScale = scale_;
-            }
-            startPreview(v, picker_.pendingLabel);
+            openReferencePicker(id, path, p, v, display);
         }
         if (fallbackTips && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", display.c_str());
         record(fieldId(id, path));
@@ -2034,33 +2154,9 @@ void Inspector::drawWidget(int id) {
         const auto noneCaption = inspectorEnumLabel("Reference", "None", language_);
         const auto display = target.is_null() ? noneCaption : validTarget ? referenceName(target) : "无法解析的引用：" + target.dump();
         propertyLabels[targetKey + ":value"] = display;
-        ImGui::SetNextItemWidth(-1);
-        const float previewWidth = std::max(0.0f, ImGui::CalcItemWidth() - ImGui::GetFrameHeight() - ImGui::GetStyle().FramePadding.x);
-        if (language_ == InspectorLanguage::Chinese) {
-            float optionWidth = ImGui::CalcTextSize(noneCaption.c_str()).x;
-            for (int n : ancestors) optionWidth = std::max(optionWidth, ImGui::CalcTextSize(referenceName(mkRef(n)).c_str()).x);
-            fitPropertyComboOptions(optionWidth);
-        }
-        pushEditableTextColor(targetProperty.readOnly);
-        const bool open = ImGui::BeginCombo("##widget-target", display.c_str());
-        if (open) {
-            if (ImGui::Selectable((noneCaption + "###None").c_str(), target.is_null())) queue(id, targetPath, nullptr);
-            record(targetKey + ":option:None");
-            propertyLabels[targetKey + ":option:None"] = noneCaption;
-            for (int n : ancestors) {
-                const auto label = referenceName(mkRef(n));
-                ImGui::PushID(n);
-                if (ImGui::Selectable(label.c_str(), refId(target) == n)) queue(id, targetPath, mkRef(n));
-                record(targetKey + ":option:" + std::to_string(n));
-                propertyLabels[targetKey + ":option:" + std::to_string(n)] = label;
-                ImGui::PopID();
-            }
-            ImGui::EndCombo();
-        }
-        ImGui::PopStyleColor();
-        record(targetKey);
-        if (!open && language_ == InspectorLanguage::Chinese && ImGui::CalcTextSize(display.c_str()).x > previewWidth)
-            itemTooltip(display, scale_);
+        ImGui::PushID(targetKey.c_str());
+        drawNodeReference(id, targetPath, targetProperty, target, displayPath(display));
+        ImGui::PopID();
         if (!validTarget) {
             ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1);
             ImGui::TextWrapped("Target 不在当前节点的祖先链中，原引用已保留");
@@ -3516,6 +3612,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     drawRemoveComponent(nodeId);
     drawAddComponent(nodeId);
     referencePicker();
+    drawReferenceDropChoice();
     pssPicker_.draw(scale_,controlRects);
     std::string pssChoice;
     if (pssPicker_.takeChoice(pssChoice) && pssDocument_ == &document && document.objectToken(pssComponent_) == pssToken_) {

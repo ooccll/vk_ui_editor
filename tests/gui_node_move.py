@@ -211,13 +211,13 @@ def main():
     expected_branch = dict(original[6], _parent=ui.ref(8))
     assert child["document"][6] == expected_branch and child["document"][14] == original[14]
     assert child["document"][4] == original[4] and child["document"][10] == original[10]
-    assert child["selected"] == 6 and child["nodeTree"]["open"]["8"] and not child["nodeTree"]["open"]["6"]
+    assert child["selected"] == 8 and child["nodeTree"]["open"]["8"] and not child["nodeTree"]["open"]["6"]
     append = run("drag_root_append", drag(8, 8, 1))
     assert append["document"] == down["document"]
     for y, order in ((0.1, [16, 14]), (0.9, [14, 16])):
         inserted = run(f"cross_parent_{y}", hover_click(8, "node-arrow:6") + drag(13, 16, 14, y))
         children(inserted, 1, [6, 8]); children(inserted, 6, order)
-        assert inserted["document"][16] == dict(original[16], _parent=ui.ref(6)) and inserted["selected"] == 16
+        assert inserted["document"][16] == dict(original[16], _parent=ui.ref(6)) and inserted["selected"] == 8
     preserved = run("expanded_branch_moves", hover_click(8, "node-arrow:6") + drag(13, 6, 16, 0.9))
     assert preserved["nodeTree"]["open"]["6"] and "node:14" in preserved["controls"]
     children(preserved, 1, [8, 16, 6])
@@ -279,7 +279,7 @@ def main():
     undo = run("undo_move", menu_move(8, "up") + key(19, "ctrl+z"))
     assert undo["document"] == original and not undo["dirty"] and undo["canRedo"] and undo["selected"] == 8
     redo = run("redo_reparent", drag(8, 6, 8) + key(19, "ctrl+z") + key(24, "ctrl+y"))
-    assert redo["document"] == child["document"] and redo["selected"] == 6
+    assert redo["document"] == child["document"] and redo["selected"] == 8
     saved = run("save_move", menu_move(8, "up") + [{"frame": 20, "op": "save"}])
     assert not saved["dirty"] and json.loads(source.read_text(encoding="utf-8")) == up["document"]
     # Each page keeps its own selected node and expansion, including selections inside a moved subtree.
