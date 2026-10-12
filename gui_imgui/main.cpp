@@ -8277,6 +8277,41 @@ std::vector<std::string> wideArgsUtf8() {
     return args;
 }
 
+// 共享库中的发布目录只用于存放和分发工具，不允许直接从那里启动 GUI。
+// 使用宽路径读取当前模块，避免中文路径经过本地代码页后匹配失败。
+bool rejectSharedLibraryLaunch() {
+    std::vector<wchar_t> buffer(512);
+    std::wstring modulePath;
+    for (;;) {
+        const DWORD length = GetModuleFileNameW(nullptr, buffer.data(),
+                                                 static_cast<DWORD>(buffer.size()));
+        if (length == 0) return false;
+        // Windows 在缓冲区不足时返回截断长度；扩大缓冲区后重试。
+        if (length < buffer.size() - 1 || buffer.size() >= 32768) {
+            modulePath.assign(buffer.data(), length);
+            break;
+        }
+        buffer.resize(buffer.size() * 2);
+    }
+
+    for (wchar_t& ch : modulePath) {
+        if (ch == L'/') ch = L'\\';
+    }
+    const std::wstring marker = L"剑网3ui共享库\\共享软件\\";
+    const size_t markerLength = marker.size();
+    if (modulePath.size() < markerLength) return false;
+    for (size_t offset = 0; offset + markerLength <= modulePath.size(); ++offset) {
+        if (CompareStringOrdinal(modulePath.data() + offset,
+                                 static_cast<int>(markerLength), marker.data(),
+                                 static_cast<int>(markerLength), TRUE) == CSTR_EQUAL) {
+            MessageBoxW(nullptr, L"请勿在共享库中直接运行", L"提示",
+                        MB_OK | MB_ICONWARNING);
+            return true;
+        }
+    }
+    return false;
+}
+
 // SFX 播放时钟：对当前选中特效按约 12fps 推进；loop=true 时回绕到 0。
 // fixedStep=true 用于 --shot 的定步长脚本帧。
 void tickSfxPlayback(AppState& startup, bool fixedStep) {
@@ -8396,6 +8431,7 @@ void tickAnimationPlayback(AppState& startup, bool fixedStep) {
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
+    if (rejectSharedLibraryLaunch()) return 0;
     const std::vector<std::string> args = wideArgsUtf8();
     if (args.size() >= 2 && args[1] == "--ai-mcp-stdio") {
         std::string pipe, token;
