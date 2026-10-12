@@ -147,7 +147,6 @@ private:
         std::string path;
         bool touched = false;
         bool integer = false;
-        bool spriteFrame = false;
         std::string widgetOffset;
         bool originalAbsolute = true;
         std::string error;
@@ -289,7 +288,6 @@ private:
     void drawScalar(int id, const std::string& path, const Property& property,
                     const ordered_json& value, const char* label = "##value");
     bool commitDraft(Draft& draft);
-    bool resolveSpriteFrameText(const std::string& text, ordered_json& value, std::string& message) const;
     void adjustWithWheel(Draft& draft, const Property& property);
     double numericWheelTicks(bool inPicker = false);
     void queue(int id, const std::string& path, const ordered_json& value);

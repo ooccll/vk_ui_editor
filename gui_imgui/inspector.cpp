@@ -1089,18 +1089,6 @@ bool Inspector::commitDraft(Draft& d) {
         return false;
     }
     const std::string text(d.buffer.c_str());
-    if (d.spriteFrame) {
-        ordered_json value;
-        if (!resolveSpriteFrameText(text, value, d.error)) return false;
-        const auto e = document_->set(d.id, d.path, value);
-        if (!e.empty()) { d.error = e; return false; }
-        d.original = value;
-        d.storedOriginal = document_->value(d.id, d.path);
-        d.touched = false;
-        d.conflicted = false;
-        d.error.clear();
-        return true;
-    }
     if (!d.widgetOffset.empty()) {
         d.error = document_->setWidgetOffset(d.id, d.widgetOffset, text);
         if (!d.error.empty()) return false;
@@ -1365,39 +1353,6 @@ std::string Inspector::referenceName(const ordered_json& v) const {
     }
     return v.dump();
 }
-bool Inspector::resolveSpriteFrameText(const std::string& text, ordered_json& value, std::string& message) const {
-    const auto query = trim(text);
-    if (query.empty()) {
-        value = nullptr;
-        message.clear();
-        return true;
-    }
-    if (!catalog_ || !catalog_->ready) {
-        message = "正在读取 SpriteFrame 资源目录，请稍后重试";
-        return false;
-    }
-    const auto normalized = lower(displayPath(query));
-    std::vector<std::string> matches;
-    {
-        std::lock_guard<std::mutex> lock(catalog_->mutex);
-        for (const auto& choice : catalog_->choices) {
-            if (choice.type != "cc.SpriteFrame") continue;
-            if (lower(choice.uuid) == normalized || lower(displayPath(choice.name)) == normalized)
-                matches.push_back(choice.uuid);
-        }
-    }
-    if (matches.empty()) {
-        message = "找不到 SpriteFrame：" + query;
-        return false;
-    }
-    if (matches.size() > 1) {
-        message = "SpriteFrame 名称不唯一，请使用完整 UUID：" + query;
-        return false;
-    }
-    value = ordered_json{{"__uuid__", matches.front()}};
-    message.clear();
-    return true;
-}
 void Inspector::drawScalar(int id, const std::string& path, const Property& p, const ordered_json& v, const char* label) {
     const std::string key = fieldId(id, path);
     ImGui::PushID(key.c_str());
@@ -1443,7 +1398,6 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
             d.id = id; d.path = path; d.original = v; d.error.clear();
             d.storedOriginal = document_->value(id, path); d.conflicted = false;
             d.integer = p.integer;
-            d.spriteFrame = false;
             d.buffer = scalarText(v); d.buffer.resize(d.buffer.size() + 128, '\0');
         }
         const bool hadError = !d.error.empty();
@@ -1479,67 +1433,21 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
 void Inspector::drawSpriteFrameReference(int id, const std::string& path, const Property& p, const ordered_json& v) {
     const std::string key = fieldId(id, path);
     ensureCatalog();
-    auto& d = drafts_[key];
-    const auto display = v.is_null() ? std::string() : displayPath(referenceName(v));
-    if (d.id < 0 || (!d.touched && d.original != v)) {
-        d.id = id;
-        d.path = path;
-        d.original = v;
-        d.storedOriginal = document_->value(id, path);
-        d.conflicted = false;
-        d.spriteFrame = true;
-        d.error.clear();
-        d.buffer = display;
-        d.buffer.resize(d.buffer.size() + 128, '\0');
-    }
-    if (!d.touched && d.original == v && std::string(d.buffer.c_str()) != display) {
-        d.buffer = display;
-        d.buffer.resize(d.buffer.size() + 128, '\0');
-    }
+    const auto fullDisplay = v.is_null() ? std::string() : displayPath(referenceName(v));
+    const auto display = v.is_null() ? std::string() : spriteFileName(fullDisplay);
+    propertyLabels[key + ":value"] = display;
 
     const float buttonWidth = ImGui::CalcTextSize("选择").x + 2 * ImGui::GetStyle().FramePadding.x;
-    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - ImGui::GetStyle().ItemSpacing.x);
-    const bool hadError = !d.error.empty();
-    ImGui::BeginChild("##sprite-frame-input", ImVec2(width, ImGui::GetFrameHeight()), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar);
-    if (hadError) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.32f, 0.12f, 0.12f, 1));
-    bool submit = false;
-    pushEditableTextColor(p.readOnly);
-    submit = ImGui::InputText("##sprite-frame-value", d.buffer.data(), d.buffer.size(),
-                              ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_EnterReturnsTrue,
-                              resizeBuffer, &d.buffer);
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - ImGui::GetStyle().ItemSpacing.x));
+    std::string text = display;
+    text.push_back('\0');
+    pushEditableTextColor(true);
+    ImGui::InputText("##sprite-frame-value", text.data(), text.size(), ImGuiInputTextFlags_ReadOnly);
     ImGui::PopStyleColor();
-    if (ImGui::IsItemEdited()) { d.touched = true; d.error.clear(); }
-    if (submit || ImGui::IsItemDeactivatedAfterEdit()) {
-        if (!commitDraft(d)) error = d.error;
-        else error.clear();
-    }
     record(key);
-    if (!d.error.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", d.error.c_str());
-    if (d.conflicted && ImGui::BeginPopupContextItem("##sprite-frame-conflict")) {
-        if (ImGui::MenuItem("恢复当前值")) {
-            d.id = -1; d.touched = false; d.conflicted = false; d.error.clear(); error.clear();
-        }
-        record("draft-restore:" + key);
-        ImGui::EndPopup();
-    }
-    if (hadError) ImGui::PopStyleColor();
-    ImGui::EndChild();
     ImGui::SameLine();
-
-    bool canOpen = true;
     if (ImGui::Button("选择")) {
-        auto draft = drafts_.find(key);
-        if (draft != drafts_.end() && draft->second.touched && !commitDraft(draft->second)) {
-            error = draft->second.error;
-            canOpen = false;
-        }
-        if (canOpen && draft != drafts_.end() && !draft->second.error.empty()) {
-            error = draft->second.error;
-            canOpen = false;
-        }
-        if (canOpen && !flush(*document_)) canOpen = false;
-        if (canOpen) {
+        if (flush(*document_)) {
             const auto current = document_->value(id, path);
             const auto currentDisplay = current.is_null() ? std::string() : displayPath(referenceName(current));
             openReferencePicker(id, path, p, current, currentDisplay);
@@ -1749,8 +1657,9 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     itemTooltip(p.tooltip.empty() ? (fallbackTips ? originalLabel : "") : p.tooltip, scale_);
     if (depth) ImGui::Unindent(depth * 8.0f * scale_);
     ImGui::TableSetColumnIndex(1);
-    ImGui::BeginDisabled(p.readOnly && !nodeReference);
-    if (reference && p.type == "cc.SpriteFrame") {
+    const bool spriteFrameReference = reference && p.type == "cc.SpriteFrame";
+    ImGui::BeginDisabled(p.readOnly && !nodeReference && !spriteFrameReference);
+    if (spriteFrameReference) {
         drawSpriteFrameReference(id, path, p, v);
     } else if (nodeReference) {
         drawNodeReference(id, path, p, v, displayPath(referenceName(v)));

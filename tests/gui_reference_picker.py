@@ -221,6 +221,46 @@ def open_dir_menu(exe, choose):
     assert "asset-open-dir:" + ui.INITIAL_SPRITE_UUID in result["controls"], sorted(result["controls"])
 
 
+def readonly_property(exe):
+    """The inspector SpriteFrame value is selectable/copyable but cannot be edited."""
+    frame_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, "picker-readonly-property"))
+    source = ui.PROJECT / "assets" / "PublicButton1" / "UIAtlas2.png"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGBA", (20, 20), (40, 150, 220, 255)).save(source)
+    frame_name = "PublicButton1\\UIAtlas2_Public_PublicButton_PublicButton1_btn_return_main.png"
+    texture_uuid = str(uuid.uuid4())
+    source.with_suffix(".png.meta").write_text(json.dumps({"uuid": texture_uuid, "importer": "texture",
+        "subMetas": {frame_name: {"uuid": frame_uuid, "rawTextureUuid": texture_uuid,
+        "width": 20, "height": 20, "rawWidth": 20, "rawHeight": 20,
+        "trimX": 0, "trimY": 0, "sprite": frame_name, "rotated": False}}}), encoding="utf-8")
+    data = ui.fixture()
+    data[12]["_spriteFrame"] = {"__uuid__": frame_uuid}
+    expected = "UIAtlas2_Public_PublicButton_PublicButton1_btn_return_main"
+    field = "12:/_spriteFrame"
+    visible = [{"frame": 2, "op": "scroll", "y": 9000}]
+
+    layout, before, after = ui.run(exe, "sprite_frame_readonly_layout", visible, data=data, frames=140)
+    assert before == after and not layout["dirty"]
+    assert layout["propertyLabels"][field + ":value"] == expected
+    assert field in layout["controls"] and field + ":choose" in layout["controls"]
+
+    copied, before, after = ui.run(exe, "sprite_frame_readonly_copy",
+        visible + ui.copy_text(24, field), data=data, frames=40)
+    assert before == after and not copied["dirty"]
+    assert copied["clipboard"] == expected
+    assert copied["document"][12]["_spriteFrame"] == {"__uuid__": frame_uuid}
+
+    edited, before, after = ui.run(exe, "sprite_frame_readonly_edit",
+        visible + ui.text_edit(24, field, "Changed", enter=True), data=data, frames=44)
+    assert before == after and not edited["dirty"]
+    assert edited["document"][12]["_spriteFrame"] == {"__uuid__": frame_uuid}
+
+    picker, before, after = ui.run(exe, "sprite_frame_readonly_picker",
+        visible + ui.click(24, field + ":choose"), data=data, frames=140)
+    assert before == after and not picker["dirty"]
+    assert picker["picker"]["open"]
+
+
 def source_sprite_map(exe):
     """图集帧定位到未打包切图：帧名 <根名>_<相对目录>_<图集名>_<文件名>，
     对应切图在 <工程根>/<根名>/<相对目录>/<图集名>/ 下（图集经 junction 挂在 assets 里）。
@@ -470,6 +510,7 @@ def main():
     assert outside is None, outside
     copy_names(args.exe, open_picker, choose, unknown_data)
     open_dir_menu(args.exe, choose)
+    readonly_property(args.exe)
     source_sprite_map(args.exe)
     print("All reference picker scenarios passed:", ui.OUT)
 
