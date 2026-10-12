@@ -191,6 +191,14 @@ def main():
     assert double["inspector"] and not double["inspectorDocked"]
     assert "back" in double["controls"] and "node:1" not in double["controls"]
     assert "inspector-panel" not in double["controls"]
+    blank_double = run(exe, "double_click_row_blank", [
+        {"frame": 4, "op": "click", "target": "node-row:1", "x": 0.95},
+        {"frame": 5, "op": "release", "target": "node-row:1", "x": 0.95},
+        {"frame": 6, "op": "click", "target": "node-row:1", "x": 0.95},
+        {"frame": 7, "op": "release", "target": "node-row:1", "x": 0.95},
+    ])
+    assert blank_double["inspector"] and blank_double["selected"] == 1
+    assert "back" in blank_double["controls"] and "node:1" not in blank_double["controls"]
     legacy_back = run(exe, "legacy_back", click(4, "node:1") + click(6, "node:1") + click(12, "back"))
     assert not legacy_back["inspector"] and "node:1" in legacy_back["controls"]
     assert legacy_back["nodeTree"]["focused"] and legacy_back["selected"] == 1

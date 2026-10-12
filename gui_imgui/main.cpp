@@ -4464,7 +4464,7 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
         st.pendingSelectionClick = idx; st.pendingSelectionToken = token;
         st.pendingSelectionCtrl = io.KeyCtrl; st.pendingSelectionShift = io.KeyShift;
         st.pendingSelectionDouble = !io.KeyCtrl && !io.KeyShift && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
-            io.MousePos.x <= nameStart + ImGui::CalcTextSize(name.c_str()).x;
+            io.MousePos.x <= nodeEnd.x;
     }
     if (st.pendingSelectionClick == idx && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         const bool select = !ImGui::GetDragDropPayload() && !st.nodeDragCancelledUntilRelease &&
