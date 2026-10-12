@@ -1,5 +1,6 @@
 #include "ai_session.h"
 #include "ai_transport.h"
+#include "prefab_ai_rules_data.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -18,6 +19,10 @@ static int fixture(Provider provider,bool resumed) {
     std::string line, turn="fixture-turn";
     Json currentMcp, pendingPrompt;
     int turns=0, inventoryPolls=0;
+    auto containsRules = [](const Json& request) {
+        const auto dumped = request.dump();
+        return dumped.find("ToggleObject") != std::string::npos && dumped.find("UIAtlas2/Public") != std::string::npos;
+    };
     auto codexEnd=[&](const std::string& status) {output({{"method","turn/completed"},{"params",{{"turn",{{"id",turn},{"status",status}}}}}});};
     while(std::getline(std::cin,line)) {
         auto j=Json::parse(line,nullptr,false);if(j.is_discarded()) continue;
@@ -31,6 +36,7 @@ static int fixture(Provider provider,bool resumed) {
                 if(subtype=="interrupt") output({{"type","result"},{"subtype","success"},{"session_id","fixture-session"}});
             }
             if(text(j,"type")=="user") {
+                if(!containsRules(j)) { std::cerr<<"fixture prompt missing embedded Prefab rules"<<std::endl; return 4; }
                 output({{"type","system"},{"subtype","init"},{"session_id","fixture-session"}});
                 if(j.dump().find("[crash]")!=std::string::npos) return 3;
                 if(j.dump().find("[hang]")!=std::string::npos) continue;
@@ -100,6 +106,7 @@ static int fixture(Provider provider,bool resumed) {
         else if(method=="turn/interrupt") {output({{"id",id},{"result",Json::object()}});codexEnd("interrupted");continue;}
         else if(method=="session/set_config_option" && j.dump().find("reconnect-only")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32601},{"message","fixture requires reconnect"}}}});continue;}
         else if(method=="turn/start" || method=="session/prompt") {
+            if(!containsRules(j)) { std::cerr<<"fixture prompt missing embedded Prefab rules"<<std::endl; return 4; }
             if(const char* marker=std::getenv("PREFAB_AI_FIXTURE_PROMPT_MARKER")) std::ofstream(std::filesystem::u8path(marker)).put('1');
             if(provider==Provider::Grok && inventoryPolls<4) {output({{"id",id},{"error",{{"code",-32000},{"message","prompt sent before MCP ready and resolved"}}}});continue;}
             if(j.dump().find("[crash]")!=std::string::npos) return 3;

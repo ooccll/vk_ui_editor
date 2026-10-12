@@ -1,5 +1,6 @@
 #include "ai_session.h"
 #include "ai_transport.h"
+#include "prefab_ai_rules_data.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -204,7 +205,9 @@ struct AiSession::Impl {
             "This is a read-only discussion/planning turn. Do not modify the document. Reply fully to the user; do not call prefab_finish_editing.\n" :
             "Editing is allowed this turn, but follow the user's intent. For questions, explanations or inspections, read the context and answer fully; do not call prefab_finish_editing. For requested edits, mark the LAST successful edit batch finishEditing=true, or finish checks then call prefab_finish_editing. After actual edits the host shows its local summary; do not generate a completion report. If no edits were made, answer fully or explain why no changes were needed and finish your response normally, even if prefab_finish_editing was called.\n";
         if(!config.turnId.empty()) mode+="Current turnId: "+config.turnId+"\n";
-        return mode+config.instructions+"\n"+prompt;
+        return "Before inspecting or editing, read and follow these authoritative project Prefab rules. Apply the hard requirements and use the recommendations when choosing a structure. Do not quote the rules back unless the user asks.\n"
+             + std::string(kPrefabAiRules) + "\n"
+             + mode+config.instructions+"\n"+prompt;
     }
     void send(HiddenProcess& p,const Json& j) { std::string error; if(!p.writeLine(j.dump(),error)) throw std::runtime_error("CLI 输入失败："+error); }
     [[noreturn]] void cancelTurn(HiddenProcess& p, bool completed = false) {

@@ -11,6 +11,9 @@ IG=third_party/imgui
 MINGWLIB=/c/Qt/Tools/mingw1310_64/x86_64-w64-mingw32/lib   # 仅借 d3dcompiler 导入库
 mkdir -p "$OUT" "$OUT/lists"
 
+echo "[0/3] embedding Prefab AI rules ..."
+python tools/embed_prefab_rules.py doc/PREFAB_AI_RULES.md gui_imgui/prefab_ai_rules_data.h
+
 python - "$OUT/lists" <<'PY'
 import io, sys
 bs = chr(92); nl = chr(10); out = sys.argv[1]
