@@ -1597,11 +1597,17 @@ std::vector<int> Inspector::nodeReferenceCandidates(int id, const Property& p, i
     return candidates;
 }
 void Inspector::drawNodeReference(int id, const std::string& path, const Property& p,
-                                  const ordered_json& value, const std::string& display) {
+                                  const ordered_json& value, const std::string& display, bool validReference) {
     const auto key = fieldId(id, path);
     const float buttonWidth = ImGui::CalcTextSize("选择").x + 2 * ImGui::GetStyle().FramePadding.x;
     ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - ImGui::GetStyle().ItemSpacing.x));
-    std::string text = display; text.push_back('\0');
+    std::string text = display;
+    const int referenced = refId(value);
+    // display 保留完整路径及非法引用诊断；仅正常的直接节点引用缩短名称。
+    if (validReference && document_->validObject(referenced) && isNode(document_->doc.arr[referenced]))
+        text = document_->doc.arr[referenced].value("_name", "");
+    propertyLabels[key + ":value"] = text;
+    text.push_back('\0');
     pushEditableTextColor(p.readOnly);
     ImGui::InputText("##node-reference-value", text.data(), text.size(), ImGuiInputTextFlags_ReadOnly);
     ImGui::PopStyleColor();
@@ -1638,8 +1644,11 @@ void Inspector::drawNodeReference(int id, const std::string& path, const Propert
         }
         ImGui::EndDragDropTarget();
     }
-    if (ImGui::IsItemHovered() && !ImGui::GetDragDropPayload())
-        ImGui::SetTooltip("%s\n可选中文本并复制；拖入节点设置引用", display.c_str());
+    if (!ImGui::GetDragDropPayload()) {
+        const auto tip = display + "\n可选中文本并复制；拖入节点设置引用";
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) propertyLabels[key + ":tooltip"] = tip;
+        itemTooltip(tip, scale_);
+    }
     ImGui::SameLine();
     ImGui::BeginDisabled(p.readOnly);
     if (ImGui::Button("选择")) openReferencePicker(id, path, p, value, display);
@@ -2155,7 +2164,7 @@ void Inspector::drawWidget(int id) {
         const auto display = target.is_null() ? noneCaption : validTarget ? referenceName(target) : "无法解析的引用：" + target.dump();
         propertyLabels[targetKey + ":value"] = display;
         ImGui::PushID(targetKey.c_str());
-        drawNodeReference(id, targetPath, targetProperty, target, displayPath(display));
+        drawNodeReference(id, targetPath, targetProperty, target, displayPath(display), validTarget);
         ImGui::PopID();
         if (!validTarget) {
             ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1);

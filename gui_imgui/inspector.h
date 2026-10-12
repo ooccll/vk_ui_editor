@@ -297,7 +297,7 @@ private:
     void openReferencePicker(int id, const std::string& path, const Property& property,
                              const ordered_json& value, const std::string& display);
     void drawNodeReference(int id, const std::string& path, const Property& property,
-                           const ordered_json& value, const std::string& display);
+                           const ordered_json& value, const std::string& display, bool validReference = true);
     std::vector<int> nodeReferenceCandidates(int id, const Property& property, int node, std::string& reason) const;
     void drawReferenceDropChoice();
     void spritePicker();

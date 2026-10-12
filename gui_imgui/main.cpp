@@ -17,6 +17,7 @@
 #include "editor_commands.h"
 #include "ui_widgets.h"
 #include "app_icon_resource.h"
+#include "node_drag_cursor.h"
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
 
@@ -97,6 +98,7 @@ bool g_gpuPreviewEnabled = true;
 IDXGISwapChain* g_swap = nullptr;
 ID3D11RenderTargetView* g_rtv = nullptr;
 bool g_closeRequested = false;
+ui::NodeDragCursor g_nodeDragCursor;
 
 // IME 提交候选词的 Enter 可能与 END COMPOSITION 在同一帧到达。
 // 在 ImGui 接收消息前跟踪组合状态，并保护释放帧，避免它同时发送 AI 草稿。
@@ -4246,11 +4248,20 @@ void cancelInvalidNodeDrag(AppState& st) {
     if (!payload || !payload->IsDataType(kNodeDragType)) return;
     if (payload->DataSize != sizeof(NodeDragPayload) ||
         !validNodeDrag(st, *static_cast<const NodeDragPayload*>(payload->Data)) || st.nodePanelCollapsed || (st.showInspector && !st.inspectorDocked) ||
-        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        ImGui::GetIO().AppFocusLost || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         if (ImGui::GetActiveID() == payload->SourceId) ImGui::ClearActiveID();
         ImGui::ClearDragDrop();
         st.nodeDragCancelledUntilRelease = true; st.nodeDragHoverToken = 0;
     }
+}
+
+void updateNodeDragCursor(const AppState& st) {
+    const auto* payload = ImGui::GetDragDropPayload();
+    const bool active = payload && payload->IsDataType(kNodeDragType) &&
+        payload->DataSize == sizeof(NodeDragPayload) && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        !ImGui::GetIO().AppFocusLost && !st.nodeDragCancelledUntilRelease &&
+        validNodeDrag(st, *static_cast<const NodeDragPayload*>(payload->Data));
+    g_nodeDragCursor.update(active, g_uiScale);
 }
 
 void drawNodeDragDrop(AppState& st, int idx, const std::string& name, const ImVec2& start, const ImVec2& end, ImGuiID id) {
@@ -8006,7 +8017,9 @@ ordered_json nodeTreeTestState(const AppState& st) {
     }
     return {{"previewVisible", previewVisible}, {"hiddenPreviewNodes", st.hiddenNodes}, {"forcedVisiblePreviewNodes", st.forcedVisibleNodes},
         {"query", st.nodeSearchBuf}, {"visibleNodes", visibleNodes}, {"open", open}, {"selected", st.selectedNodeId}, {"selectedNodes", selectedNodes}, {"anchor", st.selectionAnchor}, {"scroll", {st.treeScrollX, st.treeScrollY}},
-        {"focused", st.treeFocused}, {"ensureVisibleFrames", st.ensureTreeSelectionVisibleFrames}, {"dragActive", payload && payload->IsDataType(kNodeDragType)}};
+        {"focused", st.treeFocused}, {"ensureVisibleFrames", st.ensureTreeSelectionVisibleFrames}, {"dragActive", payload && payload->IsDataType(kNodeDragType)},
+        {"dragCursor", g_nodeDragCursor.mode()}, {"dragCursorSize", g_nodeDragCursor.size()},
+        {"grabCursorLoaded", g_nodeDragCursor.grabLoaded()}, {"dragCursorApplied", g_nodeDragCursor.nativeApplied()}};
 }
 
 void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
@@ -8303,6 +8316,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
 // ---------------- Win32 窗口过程 ----------------
 LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     aiHandleImeMessage(msg, wParam);
+    if (g_nodeDragCursor.handleMessage(msg, lParam)) return TRUE;
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam)) return true;
     switch (msg) {
         case WM_SIZE: {
@@ -9109,7 +9123,7 @@ int main(int argc, char** argv) {
                 fitWindowToUiScale();
             }
             ImGui_ImplDX11_NewFrame();
-            ImGui_ImplWin32_NewFrame();
+            g_nodeDragCursor.newFrame();
             // 注入开发用输入（--key / --hover / --click）必须在 Win32 后端 NewFrame **之后**：
             // 该后端每帧会按真实光标补一个 MousePos 事件（`UpdateMouseData` 的 MouseTracked
             // 回落分支），先注入就会被它盖掉，脚本化验证会静默失效（图与不注入时逐像素相同）。
@@ -9317,7 +9331,7 @@ int main(int argc, char** argv) {
         tickAnimationPlayback(st, /*fixedStep=*/false);
 
         ImGui_ImplDX11_NewFrame();
-        ImGui_ImplWin32_NewFrame();
+        g_nodeDragCursor.newFrame();
         auto& wheelWorkspace = activeWorkspace(st);
         wheelWorkspace.inspectorUi.prepareWheel(wheelWorkspace.showInspector && !wheelWorkspace.nodePanelCollapsed && !aiDocumentBusy(wheelWorkspace));
         ImGui::NewFrame();

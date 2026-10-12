@@ -206,6 +206,17 @@ def main():
     indicator = run("drag_indicator", [hover(7, "node:8"), {"frame": 8, "op": "click", "target": "node:8"}] + [
         hover(frame, "node-row:6", 0.1) for frame in range(9, 24)], frames=24)
     assert indicator["nodeTree"]["dragActive"] and not indicator["dirty"]
+    assert indicator["nodeTree"]["dragCursor"] == "grab" and indicator["nodeTree"]["dragCursorApplied"]
+    for scale in (1, 1.5, 2):
+        held = [hover(7, "node:8"), {"frame": 8, "op": "click", "target": "node:8"}] + [
+            hover(frame, "node-row:1", 0.1) for frame in range(9, 16)]
+        forbidden = run(f"cursor_forbidden_{scale}", held, frames=16, scale=scale)
+        assert forbidden["nodeTree"]["dragCursor"] == "not-allowed" and forbidden["nodeTree"]["dragCursorApplied"]
+        allowed = run(f"cursor_allowed_again_{scale}", held + [
+            hover(frame, "node-row:6", 0.1) for frame in range(16, 23)], frames=23, scale=scale)
+        assert allowed["nodeTree"]["dragCursor"] == "grab" and allowed["nodeTree"]["dragCursorApplied"]
+        assert allowed["nodeTree"]["grabCursorLoaded"] and allowed["nodeTree"]["dragCursorSize"] == round(32 * scale)
+        assert forbidden["document"] == allowed["document"] == original
     child = run("drag_subtree_as_child", drag(8, 6, 8))
     children(child, 1, [8, 16]); children(child, 8, [6]); children(child, 6, [14])
     expected_branch = dict(original[6], _parent=ui.ref(8))
@@ -232,11 +243,13 @@ def main():
     outside = run("drag_cancel_outside", [hover(7, "node:8"), {"frame": 8, "op": "click", "target": "node:8"},
         hover(9, "preview-view"), hover(10, "preview-view"), {"frame": 12, "op": "release", "target": "preview-view"}])
     assert outside["document"] == original and not outside["dirty"] and not outside["nodeTree"]["dragActive"]
+    assert outside["nodeTree"]["dragCursor"] == "default"
     escape_actions = drag(8, 8, 6)
     escape_actions = [a for a in escape_actions if a["frame"] != 13] + key(11, "escape") + [
         {"frame": 14, "op": "release", "target": "node-row:6"}]
     escaped = run("drag_cancel_escape", escape_actions)
     assert escaped["document"] == original and not escaped["dirty"] and not escaped["nodeTree"]["dragActive"]
+    assert escaped["nodeTree"]["dragCursor"] == "default"
     tab_cancel = run("drag_cancel_tab", [hover(7, "node:8"), {"frame": 8, "op": "click", "target": "node:8"},
         hover(9, "node-row:6"), hover(10, "node-row:6"), {"frame": 11, "op": "new-tab", "path": str(source)},
         {"frame": 16, "op": "release", "target": "node-panel"}])
@@ -245,6 +258,7 @@ def main():
         hover(9, "node-row:6"), hover(10, "node-row:6")] + key(11, "del") + [
         {"frame": 15, "op": "release", "target": "node-row:6"}])
     assert deleted_source["document"][8] is None and not deleted_source["nodeTree"]["dragActive"]
+    assert deleted_source["nodeTree"]["dragCursor"] == "default"
     children(deleted_source, 1, [6, 16])
 
     auto_open = run("drag_auto_expand", [hover(7, "node:8"), {"frame": 8, "op": "click", "target": "node:8"},

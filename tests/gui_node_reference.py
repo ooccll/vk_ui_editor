@@ -74,12 +74,30 @@ def main():
         bounds = layout["controls"]["inspector-content"]
         return max(0, layout["controls"][field][1] - bounds[1] - (bounds[3] - bounds[1]) * 0.4)
 
+    def cursor_checkpoint(report, mode="grab", scale=1):
+        states = [e["tree"] for e in report["events"] if e["op"] == "tree-checkpoint" and e["tree"]["dragActive"]]
+        assert states, report["events"]
+        state = states[-1]
+        assert state["dragCursor"] == mode and state["dragCursorApplied"], state
+        assert state["grabCursorLoaded"] and state["dragCursorSize"] == round(32 * scale), state
+
+    def tooltip(name, source_data, expected, full_path, field=TARGET, owner=1, scale=1, scroll=None):
+        layout = run(name + "_layout", source_data=source_data, owner=owner, scale=scale)
+        report = run(name, [{"frame": 24, "op": "hover", "target": field}], source_data=source_data,
+                     owner=owner, scale=scale, scroll=field_scroll(layout, field) if scroll is None else scroll)
+        assert report["propertyLabels"][field + ":value"] == expected, report["propertyLabels"]
+        assert report["propertyLabels"][field + ":tooltip"].split("\n")[0] == full_path
+        assert "property-tooltip" in report["controls"]
+        assert report["document"] == source_data and not report["dirty"]
+        return report
+
     for scale in (1, 1.5, 2):
         layout = run(f"layout_{scale}", scale=scale)
         scroll = field_scroll(layout, TARGET)
         copied = run(f"copy_{scale}", ui.copy_text(24, TARGET), scroll=scroll, scale=scale)
         if not args.skip_system_clipboard:
-            assert copied["clipboard"] == "Root\\Secondary"
+            assert copied["clipboard"] == "Secondary"
+        assert copied["propertyLabels"][TARGET + ":value"] == "Secondary"
         assert not copied["picker"]["open"] and not copied["dirty"]
         value, choose = copied["controls"][TARGET], copied["controls"][TARGET + ":choose"]
         assert value[2] < choose[0] and abs(value[1] - choose[1]) < 1
@@ -90,6 +108,10 @@ def main():
         expected = copy.deepcopy(data); expected[13]["_N$target"] = ui.ref(6)
         assert dropped["document"] == expected and dropped["dirty"]
         assert not dropped["nodeTree"]["dragActive"]
+        assert dropped["nodeTree"]["dragCursor"] == "default"
+        assert dropped["propertyLabels"][TARGET + ":value"] == "Source"
+        cursor_checkpoint(dropped, scale=scale)
+        tooltip(f"node_tip_{scale}", data, "Secondary", "Root\\Secondary", scale=scale)
 
     layout = run("layout")
     target_scroll, component_scroll = field_scroll(layout, TARGET), field_scroll(layout, COMPONENT)
@@ -100,8 +122,23 @@ def main():
     long_name[8]["_name"] = "中文节点" + "图" * 180
     long_copy = run("long_text_copy", ui.copy_text(24, TARGET), source_data=long_name, scroll=target_scroll)
     if not args.skip_system_clipboard:
-        assert long_copy["clipboard"] == "Root\\" + long_name[8]["_name"]
+        assert long_copy["clipboard"] == long_name[8]["_name"]
     assert not long_copy["dirty"]
+    tooltip("long_node_tip", long_name, long_name[8]["_name"], "Root\\" + long_name[8]["_name"])
+    for name in ("关闭按钮", "A/B\\C", ""):
+        named = copy.deepcopy(data)
+        named[8]["_name"] = name
+        tooltip("name_" + str(len(name)), named, name, "Root\\" + name.replace("/", "\\"))
+    nested = copy.deepcopy(data)
+    nested[1]["_children"] = [ui.ref(6)]
+    nested[6]["_children"] = [ui.ref(8)]
+    nested[8]["_parent"] = ui.ref(6)
+    nested[6]["_name"] = nested[8]["_name"] = "同名"
+    tooltip("same_name_tip", nested, "同名", "Root\\同名\\同名")
+    for name, reference, display in (("none", None, "None"), ("missing", ui.ref(9999), '{"__id__":9999}')):
+        unresolved = copy.deepcopy(data)
+        unresolved[13]["_N$target"] = reference
+        tooltip(name + "_tip", unresolved, display, display)
     multi = [{"frame": 22, "op": "key", "key": "ctrl", "down": True}] + hover_click(24, "node:6") + [
         {"frame": 27, "op": "key", "key": "ctrl", "down": False},
         {"frame": 29, "op": "key", "key": "shift", "down": True}] + hover_click(31, "node:1") + [
@@ -109,6 +146,8 @@ def main():
     batch = run("drop_from_multi", multi + drag(44, 6, TARGET))
     stable(batch, ids=[1, 6])
     assert batch["document"][13]["_N$target"] == ui.ref(6)
+    cursor_checkpoint(batch)
+    assert batch["nodeTree"]["dragCursor"] == "default"
     selected = run("choose_popup", hover_click(24, TARGET + ":choose") +
                    hover_click(30, "node-choice:6") + hover_click(36, "reference-confirm"), scroll=target_scroll)
     assert selected["document"][13]["_N$target"] == ui.ref(6) and not selected["picker"]["open"]
@@ -121,6 +160,8 @@ def main():
     unique = run("component_unique", drag(24, 8, COMPONENT), scroll=component_scroll)
     stable(unique)
     assert unique["document"][14]["_N$barSprite"] == ui.ref(17)
+    tooltip("component_tip", unique["document"], "cc.Sprite (Root\\Secondary)",
+            "cc.Sprite (Root\\Secondary)", field=COMPONENT)
     multiple = drag(24, 6, COMPONENT)
     pending = run("component_candidates", multiple, scroll=component_scroll)
     stable(pending)
@@ -136,6 +177,8 @@ def main():
     no_match = run("component_no_match", drag(24, 1, COMPONENT), scroll=component_scroll)
     stable(no_match)
     assert no_match["document"] == data and "cc.Sprite" in no_match["error"]
+    cursor_checkpoint(no_match, "not-allowed")
+    assert no_match["nodeTree"]["dragCursor"] == "default"
 
     dropped = drag(24, 6, TARGET)
     undo = run("drop_undo", dropped + [{"frame": 40, "op": "undo"}], scroll=target_scroll)
@@ -150,10 +193,17 @@ def main():
     aborted = run("drop_escape", escape, scroll=target_scroll)
     stable(aborted)
     assert aborted["document"] == data and not aborted["nodeTree"]["dragActive"]
+    assert aborted["nodeTree"]["dragCursor"] == "default"
+    focus_lost = run("drop_focus_lost", [a for a in dropped if a["frame"] < 30] + [
+        {"frame": 30, "op": "focus-event", "focused": False},
+        {"frame": 34, "op": "tree-checkpoint"}], scroll=target_scroll)
+    assert focus_lost["document"] == data and not focus_lost["nodeTree"]["dragActive"]
+    assert focus_lost["nodeTree"]["dragCursor"] == "default"
     cross_page = [a for a in dropped if a["frame"] < 29] + [{"frame": 29, "op": "new-tab",
                   "path": str(ui.PREFABS / "Working.prefab")}, {"frame": 34, "op": "release", "target": "node-panel"}]
     pages = run("drop_page_changed", cross_page, scroll=target_scroll)
     assert all(page["document"] == data for page in pages["workspaces"])
+    assert pages["nodeTree"]["dragCursor"] == "default"
 
     widget = ui.widget_fixture()
     widget_layout = run("widget_layout", source_data=widget, owner=8)
@@ -164,6 +214,11 @@ def main():
         assert report["document"][3]["_target"] == (ui.ref(source) if valid else None)
         if not valid:
             assert "Widget Target" in report["error"] and not report["dirty"]
+    widget[3]["_target"] = ui.ref(6)
+    tooltip("widget_target_tip", widget, "Hidden", "Root\\Hidden", field="3:/_target", owner=8)
+    widget[3]["_target"] = ui.ref(8)
+    tooltip("widget_invalid_tip", widget, '无法解析的引用：{"__id__":8}',
+            '无法解析的引用：{"__id__":8}', field="3:/_target", owner=8)
 
     # Inspect state between press and release, and cancel a held click with Escape.
     press = [{"frame": 23, "op": "hover", "target": "node:6"},

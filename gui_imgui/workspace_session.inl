@@ -756,6 +756,7 @@ void drawSessionUi(AppState& fallback, bool& running) {
     broadcastDocumentChanges();
     auto& active = activeWorkspace(fallback);
     drawUi(active, running);
+    updateNodeDragCursor(active);
     const bool modal = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     const auto& io = ImGui::GetIO();
     if (!modal && !session.exitRequested && io.KeyCtrl) {
