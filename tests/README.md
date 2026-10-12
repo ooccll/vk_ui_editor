@@ -2,6 +2,19 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## GPU 预览与动画
+
+`python tests/gui_gpu_preview.py` 使用隔离资源核对 GPU 混合、图集、九宫格、平铺、填充、
+嵌套/反向遮罩、文字、真实画布的 alpha 合成、PNG 导出、编辑/撤销和 CPU 回退恢复。
+需要 Pillow 和 NumPy；结果写到 `tests/out/gui_gpu_preview/`。
+
+加 `--achievement` 会使用本机 HD 工程的 `PanelAchievementMian.prefab`，在可见窗口中测量真实时间
+播放帧间隔（预热后 P95 ≤20 ms），核验重复播放缓存稳定、五个关键画面与 CPU 对比及源资源哈希。
+该性能测试应单独运行，避免并行测试的窗口和负载干扰。详情见 `doc/ANIMATION_CLIP_PREVIEW.md`。
+
+回归还包括 `gui_animation_clip_list.py`、`gui_workspace_tabs.py`、`gui_move_gizmo.py`、
+`gui_preview_zoom.py`、`gui_active_visibility.py`、`gui_atlas_refresh.py` 和 `gui_sfx_native.py`。
+
 ## AI 编辑：会话、权限、技能与交互
 
 从项目根目录执行以下命令。GUI 回归使用默认 `gui_imgui/build/vk_ui_editor.exe`，也可通过 `--exe` 指定；需要更新 GUI 时先执行 `gui_imgui\build.cmd`。若运行中的工具锁住默认构建输出，先关闭该工具进程，再使用默认目录构建。

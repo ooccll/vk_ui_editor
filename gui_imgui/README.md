@@ -12,12 +12,17 @@ Win32 + Direct3D 11 + [Dear ImGui](../../third_party/imgui/README.vendor.md) 的
 
 ```
 loadPrefabTree → preparePrefabLayout → AssetIndex::forPrefab → AtlasCache
-→ renderPreview(…) → pr::Image(RGBA) → 上传 D3D11 纹理 → ImDrawList::AddImage
+→ GPU 预览渲染器 → D3D11 离屏纹理 → ImDrawList::AddImage
 节点树 = collectSliceSkeleton（即 manifest 的骨架字段）
 ```
 
 因为与内核同为 zig c++（MSVC ABI），所以能单进程链接；文本后端用内核内已编译的 **freetype**，
 因此**不需要 libSkiaSharp.dll**。
+
+画布默认使用 GPU 渲染，静态编辑、拖动和动画共用此路径。图片与文字局部纹理跨帧缓存，
+GPU 执行缩放、变换、遮罩和混合；导出整图时才读取像素。`--preview-renderer cpu` 可使用原软件
+渲染路径；GPU 不支持的内容整帧回退并记录原因。CLI 和切图导出保持原口径。
+动画播放、缓存限制和性能测试见 [AnimationClip 预览](../doc/ANIMATION_CLIP_PREVIEW.md)。
 
 ## 构建
 

@@ -24,6 +24,7 @@
 #include "cocos_clipboard.h"
 #include "dynamic_widgets.h"
 #include "animation_clip.h"
+#include "gpu_preview.h"
 #include "font_names.h"
 #include "index_binary.h"
 #include "json_util.h"
@@ -92,6 +93,7 @@ const char* kDefaultPrefabRoot =
 // ---------------- D3D11 ----------------
 ID3D11Device* g_dev = nullptr;
 ID3D11DeviceContext* g_ctx = nullptr;
+bool g_gpuPreviewEnabled = true;
 IDXGISwapChain* g_swap = nullptr;
 ID3D11RenderTargetView* g_rtv = nullptr;
 bool g_closeRequested = false;
@@ -441,6 +443,11 @@ struct AppState {
     bool hasImage = false;
     ID3D11Texture2D* tex = nullptr;
     ID3D11ShaderResourceView* srv = nullptr;
+    std::unique_ptr<GpuPreview> gpuPreview;
+    bool gpuFrame = false;
+    bool previewPixelsStale = false;
+    std::string gpuFallbackReason;
+    double previewCpuMs = 0;
     int imgW = 0, imgH = 0;
     ID3D11Texture2D* inspectorPreviewTex = nullptr;
     ID3D11ShaderResourceView* inspectorPreviewSrv = nullptr;
@@ -599,6 +606,7 @@ struct AppState {
     std::map<int, float> animationNodeTimes;
     int animationNode = -1;
     bool animationPlaying = false;
+    std::chrono::steady_clock::time_point animationLastTick = std::chrono::steady_clock::now();
     bool animationEnabled = false;
     std::string animationRef;
     std::string animationPath;
@@ -679,6 +687,7 @@ void invalidateResourcePreviews(AppState& fallback, bool keepActivePicker = fals
         if (!keepActivePicker || &view != &fallback) view.inspectorUi.invalidateAssets();
         view.visualProbeAtlas.reset();
         view.visualProbeIndex.reset();
+        if (view.gpuPreview) view.gpuPreview->invalidate();
         // External resource updates have no document dirty nodes. Discard the incremental
         // baseline so unchanged geometry cannot leave pixels from the previous texture.
         view.lastImage = pr::Image();
@@ -827,6 +836,23 @@ void releaseTexture(AppState& st) {
     if (st.srv) { st.srv->Release(); st.srv = nullptr; }
     if (st.tex) { st.tex->Release(); st.tex = nullptr; }
     st.hasImage = false;
+    st.gpuFrame = false;
+    st.previewPixelsStale = false;
+}
+
+bool ensurePreviewPixels(AppState& st) {
+    if (!st.previewPixelsStale) return true;
+    std::string error;
+    if (!st.gpuPreview || !st.gpuPreview->readback(st.lastImage,error)) {
+        logLine(st,"[GPU] 读取画面失败："+error); return false;
+    }
+    st.previewPixelsStale=false;
+    return true;
+}
+
+void previewPremultipliedBlend(const ImDrawList*, const ImDrawCmd* cmd) {
+    auto* renderer=static_cast<GpuPreview*>(cmd->UserCallbackData);
+    g_ctx->OMSetBlendState(renderer->presentationBlend(),nullptr,0xffffffff);
 }
 
 void uploadImage(AppState& st, const pr::Image& image, const NodeScreenRect* dirty = nullptr) {
@@ -2266,6 +2292,7 @@ void playAnimationClip(AppState& st, const std::string& ref) {
     st.animationClip = entry->clip;
     st.animationEnabled = true;
     st.animationPlaying = true;
+    st.animationLastTick = std::chrono::steady_clock::now();
     st.animationNodeTimes[st.animationNode] = 0.0f;
     st.previewInvalidated = true;
 }
@@ -2273,6 +2300,7 @@ void playAnimationClip(AppState& st, const std::string& ref) {
 void stopAnimationClip(AppState& st, const std::string& ref) {
     if (st.animationRef != ref) return;
     st.animationPlaying = false;
+    st.animationLastTick = std::chrono::steady_clock::now();
     st.animationNodeTimes[st.animationNode] = 0.0f;
     st.previewInvalidated = true;
 }
@@ -2290,6 +2318,9 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     if (!keepMovePlacement) finishMoveDrag(st);
     if (!sameMoveDocument) st.movePlacementReady = false;
     const ULONGLONG t0 = GetTickCount64();
+    const auto cpuStart = std::chrono::steady_clock::now();
+    const bool animationOnlyFrame = st.animationEnabled && st.animationNodeTimes[st.animationNode] > 0
+        && st.renderedRevision == st.editDocument->revision;
     // 预览树常驻 AppState：测距的视觉边界按需探测，缓存要能跨帧复用，而探测需要
     // Node*（经 tree.byIdx 取），故树不能随本函数返回而销毁。每次渲染重建一棵新树。
     st.previewTree = std::make_unique<pr::PrefabTree>();
@@ -2606,7 +2637,7 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     // 增量重绘判定：仅属性编辑（allowIncremental）且各项前提成立时走局部重绘。
     bool incremental = false;
     NodeScreenRect dirty;
-    if (allowIncremental && !forceFullPreview() && sameDocument && st.hasImage && !st.lastImage.empty() &&
+    if (!g_gpuPreviewEnabled && !st.gpuFrame && allowIncremental && !forceFullPreview() && sameDocument && st.hasImage && !st.lastImage.empty() &&
         !next->dirtyAll && !st.injectLua &&  // Lua 动态子树几何随宿主联动，脏区难以界定，整图重绘
         st.lastImage.width == vp.imgW && st.lastImage.height == vp.imgH &&
         !subtreeHasInvertedMask(*tree.root) &&
@@ -2652,23 +2683,42 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
         }
     }
 
-    pr::Image fresh;                 // 全量渲染的产物；增量时直接就地改写 st.lastImage
+    pr::Image fresh;
     pr::RenderStats stats;
-    pr::Image* target = incremental ? &st.lastImage : &fresh;
-    {
-        pr::ProfScope _p(incremental ? "gui.renderPreview(incr)" : "gui.renderPreview");
-        if (!pr::renderPreview(tree.root, index, atlas, ro, *target, stats, err)) {
-            // 增量就地渲染失败时目标已被部分改写：清空基准，逼下一帧整幅重绘
-            if (incremental) st.lastImage = pr::Image();
-            logLine(st, "[错误] 渲染失败：" + err);
-            return false;
+    bool gpuRendered = false;
+    if (g_gpuPreviewEnabled) {
+        pr::ProfScope timer("gui.renderPreview(gpu)");
+        if (!st.gpuPreview) st.gpuPreview = std::make_unique<GpuPreview>(g_dev,g_ctx);
+        std::string gpuError;
+        gpuRendered = st.gpuPreview->render(tree.root,index,atlas,ro,stats,gpuError);
+        if (gpuRendered) {
+            if (st.tex != st.gpuPreview->texture()) {
+                releaseTexture(st);
+                st.tex=st.gpuPreview->texture(); st.tex->AddRef();
+                st.srv=st.gpuPreview->view(); st.srv->AddRef();
+            }
+            st.imgW=vp.imgW; st.imgH=vp.imgH; st.hasImage=true;
+            st.gpuFrame=true; st.previewPixelsStale=true;
+            st.gpuFallbackReason.clear();
+            st.fitPending=!sameDocument;
+        } else {
+            if (st.gpuFallbackReason!=gpuError) logLine(st,"[GPU] 回退 CPU："+gpuError);
+            st.gpuFallbackReason=gpuError;
+            stats=pr::RenderStats{};
         }
     }
-    {
-        pr::ProfScope _p("gui.uploadImage");
-        uploadImage(st, *target, incremental ? &dirty : nullptr);
-        if (sameDocument) { st.zoom = keepZoom; st.pan = keepPan; st.fitPending = false; }
+    if (!gpuRendered) {
+        pr::Image* target = incremental ? &st.lastImage : &fresh;
+        pr::ProfScope timer(incremental ? "gui.renderPreview(incr)" : "gui.renderPreview");
+        if (!pr::renderPreview(tree.root,index,atlas,ro,*target,stats,err)) {
+            if (incremental) st.lastImage=pr::Image();
+            logLine(st,"[错误] 渲染失败："+err); return false;
+        }
+        if (st.gpuFrame) releaseTexture(st);
+        uploadImage(st,*target,incremental?&dirty:nullptr);
+        st.gpuFrame=false; st.previewPixelsStale=false;
     }
+    if (sameDocument) { st.zoom=keepZoom;st.pan=keepPan;st.fitPending=false; }
     // SFX 提示去重写入日志（缺资源 / 含不可还原模块等）
     for (const std::string& w : st.sfxWarnings) {
         if (st.sfxLoggedWarnings.insert(w).second) logLine(st, "[特效] " + w);
@@ -2681,7 +2731,7 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     // 视觉边界不再在打开时全量预计算：每个带精灵/文字的节点都要跑一次全画布渲染
     // （3200x1800 帧缓冲 + 全图像素扫描），上千节点的面板会因此卡住数秒到数十秒。
     // 改为由 lookupVisualBounds 在真正要显示测距时按需探测并缓存（见 AppState::visualBounds）。
-    if (!incremental) st.lastImage = std::move(fresh);   // 增量时已就地改写 st.lastImage
+    if (!gpuRendered && !incremental) st.lastImage = std::move(fresh);   // 增量时已就地改写 st.lastImage
     // 本帧整图已与本次布局一致：刷新增量基准并清空脏标记（下一帧才可继续增量）。
     // 全量渲染（含刚打开的文档）同样是合法基准，故无条件清脏。
     st.lastNodeRects = std::move(nodeRects);
@@ -2743,10 +2793,11 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     // 状态/日志行带上本次打开的 prefab **绝对路径**：日志里同名 prefab（不同目录）才分得清。
     // 路径可能很长（中文路径 UTF-8 一字 3 字节），故用 std::string 拼而不用固定 buf。
     char buf[256];
-    std::snprintf(buf, sizeof(buf), "渲染 %dx%d，%llu ms，缺失精灵帧 %d：", st.lastImage.width, st.lastImage.height,
+    std::snprintf(buf, sizeof(buf), "渲染 %dx%d，%llu ms，缺失精灵帧 %d：", st.imgW, st.imgH,
                   static_cast<unsigned long long>(GetTickCount64() - t0), stats.missingSpriteFrames);
     st.status = std::string(buf) + (untitled ? st.currentName : abs);
-    logLine(st, st.status);
+    if (!animationOnlyFrame) logLine(st, st.status);
+    st.previewCpuMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-cpuStart).count();
     return true;
 }
 
@@ -2853,7 +2904,11 @@ void savePng(AppState& st) {
     name += ".png";
     const std::string path = outputDir() + "/" + name;
     std::string err;
-    if (pr::writePngRgba(path, st.lastImage, err)) logLine(st, "已保存 " + path);
+    pr::Image exportImage;
+    if (st.gpuFrame) {
+        if (!st.gpuPreview->readback(exportImage,err,true)) { logLine(st,"保存失败："+err); return; }
+    } else exportImage=st.lastImage;
+    if (pr::writePngRgba(path, exportImage, err)) logLine(st, "已保存 " + path);
     else logLine(st, "保存失败：" + err);
 }
 
@@ -7515,8 +7570,10 @@ void drawUi(AppState& st, bool& wantQuit) {
             const float h = st.imgH * st.zoom;
             const ImVec2 p0(viewCenter.x + st.pan.x - w * 0.5f,
                             viewCenter.y + st.pan.y - h * 0.5f);
+            if (st.gpuFrame) dl->AddCallback(previewPremultipliedBlend,st.gpuPreview.get());
             dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.srv)), p0,
                          ImVec2(p0.x + w, p0.y + h));
+            if (st.gpuFrame) dl->AddCallback(ImDrawCallback_ResetRenderState,nullptr);
             // 树在画布之后处理输入，留住实际图像变换和裁剪区，供当帧补画悬停框。
             previewDrawList = dl;
             previewOrigin = p0;
@@ -8022,12 +8079,21 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         ImVec2(action.value("width", 0.0f), action.value("height", 0.0f)));
     else if (op == "wait") Sleep(std::min(action.value("ms", 0u), 5000u));
     else if (op == "tree-checkpoint") {
+        ensurePreviewPixels(st);
         details["tree"] = nodeTreeTestState(st);
         details["document"] = st.editDocument->doc.arr;
         details["dirty"] = st.editDocument->dirty();
         details["imageHash"] = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.lastImage.pixels.data()), st.lastImage.pixels.size()));
     }
+    else if (op == "preview-save") {
+        if (!ensurePreviewPixels(st)) error="preview readback failed";
+        else pr::writePngRgba(action.value("path",""),st.lastImage,error);
+    }
     else if (op == "preview-checkpoint") {
+        ensurePreviewPixels(st);
+        details["renderer"]=st.gpuFrame?"gpu":"cpu";
+        details["gpuFallback"]=st.gpuFallbackReason;
+        details["gpuCacheBytes"]=st.gpuPreview?st.gpuPreview->cacheBytes():0;
         details["imageHash"] = pr::sha256Hex(std::string(
             reinterpret_cast<const char*>(st.lastImage.pixels.data()),st.lastImage.pixels.size()));
         details["time"] = st.sfxNodeTimes[st.sfxSelectedId];
@@ -8125,6 +8191,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         for (const auto& kv : rects) controls[kv.first] = {kv.second.x, kv.second.y, kv.second.z, kv.second.w};
     };
     add(st.testControls); if (st.showInspector && !st.nodePanelCollapsed) add(st.inspectorUi.controlRects);
+    ensurePreviewPixels(st);
     const auto hash = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.lastImage.pixels.data()), st.lastImage.pixels.size()));
     ordered_json report = {{"document", st.editDocument->doc.arr}, {"dirty", st.editDocument->dirty()},
         {"canUndo", st.editDocument->canUndo()}, {"canRedo", st.editDocument->canRedo()}, {"drafts", st.inspectorUi.hasDrafts()},
@@ -8133,6 +8200,8 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"ccreator", {{"busy", ccreatorExportBusy()}, {"starts", ccreatorExportState().starts}, {"result", ccreatorExportState().lastResult}}},
         {"atlas", atlas::testState()},
         {"unsavedPopup", st.unsavedPopup}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
+        {"renderer",st.gpuFrame?"gpu":"cpu"},{"gpuFallback",st.gpuFallbackReason},
+        {"gpuCacheBytes",st.gpuPreview?st.gpuPreview->cacheBytes():0},
         {"imageHash", hash}, {"imageSize", {st.imgW, st.imgH}},
         {"previewHoverDoc", {st.lastHoverDocX, st.lastHoverDocY}},
         {"measurement", buildMeasurementReport(st)},
@@ -8417,7 +8486,7 @@ void tickSfxPlayback(AppState& startup, bool fixedStep) {
 // 文档保持不变。固定步长用于 --shot，真实时间用于交互式 GUI。
 void tickAnimationPlayback(AppState& startup, bool fixedStep) {
     AppState& st = activeWorkspace(startup);
-    static std::chrono::steady_clock::time_point lastTick = std::chrono::steady_clock::now();
+    auto& lastTick = st.animationLastTick;
     const auto now = std::chrono::steady_clock::now();
     // Keep the clock anchored while stopped. Otherwise a later replay would
     // consume the whole idle interval as one giant frame and finish at once.
@@ -8473,6 +8542,7 @@ int main(int argc, char** argv) {
     bool devNoText = false;
     bool devSfx = false;
     bool devSfxAutoPlay = false;    // --sfx-play：选中特效节点后自动起播（自动化验证用）
+    std::string animationBenchmark;
     bool devAnimationAutoPlay = false; // --animation-play：选中节点后自动播放第一个有效 Clip
     std::string devSfxRoot;
     double devSfxTime = 0.0;
@@ -8531,7 +8601,14 @@ int main(int argc, char** argv) {
         else if (a == "--sfx-root" && i + 1 < argc) devSfxRoot = args[++i];
         else if (a == "--sfx-time" && i + 1 < argc) devSfxTime = std::atof(args[++i].c_str());
         else if (a == "--sfx-play") devSfxAutoPlay = true;
+        else if (a == "--preview-renderer") {
+            if (i+1>=argCount || (args[i+1]!="gpu" && args[i+1]!="cpu")) {
+                std::fprintf(stderr,"--preview-renderer requires gpu or cpu\n");return 2;
+            }
+            g_gpuPreviewEnabled=args[++i]=="gpu";
+        }
         else if (a == "--animation-play") devAnimationAutoPlay = true;
+        else if (a == "--animation-benchmark" && i+1<argCount) { animationBenchmark=args[++i];devAnimationAutoPlay=true; }
         else if (a == "--sfx-backend") {
             if (i + 1 >= argCount || args[++i] != "client") {
                 std::fprintf(stderr, "Only the client engine SFX backend is supported.\n");
@@ -8591,6 +8668,10 @@ int main(int argc, char** argv) {
 
     // 自更新只属于交互式 GUI 启动；协议、worker、selftest 和截图模式在前面直接返回，
     // 这里再排除剩余的无界面测试入口，避免自动化运行被共享目录版本打断。
+    if (!animationBenchmark.empty() && (shotPath.empty() || devInspectNode < 0)) {
+        std::fprintf(stderr,"--animation-benchmark requires --shot and --inspect-node\n");
+        return 2;
+    }
     if (selftestPrefab.empty() && shotPath.empty() && restartForAvailableUpdate()) return 0;
 
     ImGui_ImplWin32_EnableDpiAwareness();
@@ -8786,6 +8867,7 @@ int main(int argc, char** argv) {
             }
         }
         if (!devDumpRgba.empty() && st.hasImage) {
+            ensurePreviewPixels(st);
             // 落原始 RGBA 供与 CLI `render --dump-rgba` 逐字节对拍
             const std::string raw(reinterpret_cast<const char*>(st.lastImage.pixels.data()),
                                   st.lastImage.pixels.size());
@@ -8980,7 +9062,23 @@ int main(int argc, char** argv) {
         initializeWorkspaces(st);
         bool devSfxAutoPlayStarted = false;
         bool devAnimationAutoPlayStarted = false;
+        ordered_json animationSamples=ordered_json::array();
+        int animationBenchmarkPass=-1;
+        auto benchmarkLastPresent=std::chrono::steady_clock::now();
+        const double firstPreviewCpuMs=st.previewCpuMs;
+        if (!animationBenchmark.empty()) {
+            ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+            UpdateWindow(hwnd);
+        }
     for (int frame = 0; frame < shotFrames; frame++) {
+            if (!animationBenchmark.empty()) {
+                MSG msg{};
+                while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+                    TranslateMessage(&msg); DispatchMessageW(&msg);
+                    if (msg.message==WM_QUIT) runningDummy=false;
+                }
+                if (!runningDummy) break;
+            }
             // SFX 预览：--sfx-play 在选中特效节点后的第一帧起播，随后按定步长推进（脚本可复现）
             if (devSfxAutoPlay && !devSfxAutoPlayStarted && st.sfxSelectedId >= 0) {
                 st.sfxPlaying = true;
@@ -8989,13 +9087,16 @@ int main(int argc, char** argv) {
                 devSfxAutoPlayStarted = true;
             }
             tickSfxPlayback(st, /*fixedStep=*/true);
+            if (!animationBenchmark.empty() && devAnimationAutoPlayStarted && !st.animationPlaying)
+                devAnimationAutoPlayStarted=false;
             if (devAnimationAutoPlay && !devAnimationAutoPlayStarted && !st.animationClips.empty()) {
                 for (const auto& clip : st.animationClips) {
                     if (clip.available) { playAnimationClip(st, clip.ref); break; }
                 }
                 devAnimationAutoPlayStarted = true;
+                ++animationBenchmarkPass;
             }
-            tickAnimationPlayback(st, /*fixedStep=*/true);
+            tickAnimationPlayback(st, /*fixedStep=*/animationBenchmark.empty());
             // 缩放快捷键改了窗口尺寸：在帧间处理（换后备缓冲不能在帧中途）
             if (g_pendingWindowFit) {
                 g_pendingWindowFit = false;
@@ -9058,7 +9159,17 @@ int main(int argc, char** argv) {
             g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
             g_ctx->ClearRenderTargetView(g_rtv, clear);
             ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-            g_swap->Present(0, 0);
+            g_swap->Present(animationBenchmark.empty()?0:1, 0);
+            if (!animationBenchmark.empty()) {
+                const auto now=std::chrono::steady_clock::now();
+                animationSamples.push_back({{"pass",animationBenchmarkPass},
+                    {"intervalMs",std::chrono::duration<double,std::milli>(now-benchmarkLastPresent).count()},
+                    {"cpuMs",st.previewCpuMs},{"gpuMs",st.gpuPreview?st.gpuPreview->gpuMilliseconds():0},
+                    {"cacheBytes",st.gpuPreview?st.gpuPreview->cacheBytes():0},
+                    {"renderer",st.gpuFrame?"gpu":"cpu"},{"fallback",st.gpuFallbackReason},
+                    {"time",st.animationNodeTimes[st.animationNode]}});
+                benchmarkLastPresent=now;
+            }
             if (!session.sfxBackgroundStarted) {
                 session.firstFrameMs = GetTickCount64() - guiStartedAt;
                 startBackgroundSfx(activeWorkspace(st));
@@ -9098,6 +9209,11 @@ int main(int argc, char** argv) {
                 staging->Release();
             }
             back->Release();
+        }
+        if (!animationBenchmark.empty()) {
+            ordered_json report={{"firstPreviewCpuMs",firstPreviewCpuMs},{"samples",animationSamples}};
+            std::string error;
+            if (!writeFileBin(u8path(animationBenchmark),report.dump(2),error)) std::fprintf(stderr,"%s\n",error.c_str());
         }
         writeInspectorTestReport(st, devEditReport, runningDummy);
         if (!devMouse.empty()) {
@@ -9178,6 +9294,7 @@ int main(int argc, char** argv) {
         // 最小化时没有可画的内容，而 Present 也不再按刷新率节流——整帧循环会空转
         // （实测约 2 万帧/秒，白烧 CPU 并刷屏布局探针）。这里只轮询消息、不跑帧。
         if (IsIconic(hwnd)) {
+            activeWorkspace(st).animationLastTick=std::chrono::steady_clock::now();
             pollAiTasks();
             Sleep(10);
             continue;

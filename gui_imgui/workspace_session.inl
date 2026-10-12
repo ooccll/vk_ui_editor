@@ -495,7 +495,7 @@ void releaseWorkspaceResources(AppState& st) {
     finishGuideDrag(st, false);
     invalidateSfxPreview(st); st.sfxService.reset();
     st.inspectorUi.invalidateAssets(); st.inspectorUi.reset();
-    releaseTexture(st); releaseInspectorPreview(st);
+    releaseTexture(st); st.gpuPreview.reset(); releaseInspectorPreview(st);
     for (auto& texture : st.inspectorThumbnails) texture.second->Release();
     st.inspectorThumbnails.clear();
 }
@@ -503,6 +503,7 @@ void releaseWorkspaceResources(AppState& st) {
 void activateWorkspace(AppState& old, uint64_t id) {
     auto* next = workspaceById(id);
     if (!next || next == &old) return;
+    old.animationLastTick=next->animationLastTick=std::chrono::steady_clock::now();
     old.ensureTreeSelectionVisibleFrames = 0;
     finishMoveDrag(old);
     finishGuideDrag(old);
@@ -771,7 +772,8 @@ void drawSessionUi(AppState& fallback, bool& running) {
 ordered_json workspaceTestReport() {
     ordered_json result = ordered_json::array();
     if (g_session) for (const auto& workspace : g_session->workspaces) {
-        const auto& st = *workspace;
+        auto& st = *workspace;
+        ensurePreviewPixels(st);
         auto entry = workspaceStateJson(st);
         entry["ai_busy"] = aiDocumentBusy(st); entry["document_revision"] = st.editDocument->revision; entry["rendered_revision"] = st.renderedRevision;
         entry["dirty"] = st.editDocument->dirty(); entry["drafts"] = st.inspectorUi.hasDrafts();

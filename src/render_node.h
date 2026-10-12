@@ -121,4 +121,10 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
 bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
                      const RenderOptions& options, Image& out, std::string& err);
 
+// Untransformed, tightly cropped text for GPU preview caching. left/top are in
+// node-local coordinates measured from the top-left; pixels use straight alpha.
+bool renderLocalText(Node& node, const AssetIndex& index, AtlasCache& atlas,
+                     ITextRaster* raster, Image& out, double& left, double& top,
+                     std::string& err);
+
 } // namespace pr

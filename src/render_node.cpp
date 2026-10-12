@@ -1210,6 +1210,64 @@ bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
     return renderNode(context, node, out, nullptr, 255.0, err);
 }
 
+bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
+                     ITextRaster* raster, Image& out, double& left, double& top,
+                     std::string& err) {
+    if (raster == nullptr) { err = "文字栅格后端不可用"; return false; }
+    Node node = source;
+    // Capture straight glyph colors independently of the destination blend.
+    // The GPU applies the original component's factors when drawing this layer.
+    std::vector<ordered_json> textComponents;
+    textComponents.reserve(node.comps.size());
+    for (auto& component : node.comps) {
+        if (component.type != "cc.Label" && component.type != "cc.RichText") continue;
+        textComponents.push_back(component.json());
+        auto& data = textComponents.back();
+        data["_srcBlendFactor"] = 770;
+        data["_dstBlendFactor"] = 771;
+        component.data = &data;
+        component.owner = &node;
+    }
+    node.active = true;
+    node.opacity = 255;
+    node.worldScaleX = node.worldScaleY = 1;
+    node.worldRotationZ = 0;
+    node.hasLinear = false;
+    node.worldAnchorX = node.worldAnchorY = 0;
+    node.absLeft = -node.anchorX * node.width;
+    node.absBottom = -node.anchorY * node.height;
+    node.absWidth = node.worldRenderWidth = node.width;
+    node.absHeight = node.worldRenderHeight = node.height;
+    RenderContext context;
+    context.index = &index; context.atlas = &atlas; context.raster = raster;
+    context.options.probeSelfTextOnly = true;
+    context.options.sprites = false;
+    context.viewport.imgW = context.viewport.imgH = 1;
+    int x0, y0, x1, y1;
+    nodeScreenBounds(node, context.viewport, x0, y0, x1, y1);
+    const int w = x1 - x0 + 1, h = y1 - y0 + 1;
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384 || int64_t(w) * h > 64 * 1024 * 1024) {
+        err = "文字局部纹理尺寸超出 GPU 预览限制"; return false;
+    }
+    context.viewport.imgW = w; context.viewport.imgH = h;
+    context.viewport.offsetX = -x0; context.viewport.offsetY = y1;
+    out = Image(w, h);
+    if (!renderNode(context, node, out, nullptr, 255, err)) return false;
+    int l, t, r, b;
+    if (!alphaBounds(out, 1, l, t, r, b)) { out = Image(); return true; }
+    left = x0 + l + node.anchorX * node.width;
+    top = y0 + t - 1 + (1 - node.anchorY) * node.height;
+    out = cropImage(out, l, t, r + 1, b + 1);
+    // CPU composite stores accumulated RGB. Upload straight color so D3D only
+    // multiplies coverage once, including glyph edges, outlines and shadows.
+    for (size_t i = 0; i < out.pixels.size(); i += 4) {
+        const unsigned a = out.pixels[i + 3];
+        for (int c = 0; c < 3; ++c)
+            out.pixels[i + c] = a ? std::min(255u, (out.pixels[i + c] * 255u + a / 2) / a) : 0;
+    }
+    return true;
+}
+
 void collectSfxNodeIds(Node* root, std::set<int>& out) {
     if (root == nullptr) return;
     if (root->getEnabledComponent("cc.SFX") != nullptr) out.insert(root->idx);

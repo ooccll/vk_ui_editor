@@ -1657,8 +1657,6 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             ImGui::BeginDisabled(!canPlay);
             const std::string buttonId = std::string(animationButtonText) + "###animation-clip-play";
             const bool animationPressed = ImGui::Button(buttonId.c_str(), ImVec2(animationButtonWidth, 0));
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("功能未完工，目前动画效果与Cocos有差异");
             if (animationPressed) {
                 const bool active = animation_.playing && animation_.activeRef == animationRef;
                 if (active) {
