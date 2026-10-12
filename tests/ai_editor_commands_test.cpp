@@ -4,6 +4,9 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace {
 int checks = 0;
@@ -128,15 +131,45 @@ void policyChecks() {
     std::filesystem::remove(skillRoot / "SKILL.md"); std::filesystem::remove(skillRoot / "guide.txt"); std::filesystem::remove(skillRoot);
     commands.clear(); failure(commands.call("prefab_get_context", ordered_json::object()), "document_closed");
 }
+void boundScriptChecks() {
+    using namespace prefab_ai;
+    const auto root = std::filesystem::temp_directory_path() / ("prefab-bound-script-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto prefabRoot = root / "tools" / "CocosCreator" / "project" / "assets" / "Prefab";
+    const auto luaRoot = root / "client" / "mui" / "Lua" / "UI";
+    const auto outside = root / "outside"; std::filesystem::create_directories(prefabRoot); std::filesystem::create_directories(luaRoot); std::filesystem::create_directories(outside);
+    { std::ofstream file(luaRoot / "Test.lua"); file << "local x = 1\nUIHelper.ToggleGroupAddToggle(self.ToggleGroup, toggle)\nUIHelper.SetToggleGroupSelectedToggle(self.ToggleGroup, toggle)\n"; }
+    { std::ofstream file(outside / "Secret.lua"); file << "outside secret\n"; }
+    auto document = std::make_shared<inspector::EditDocument>(); document->createEmpty(); int lua = -1;
+    check(document->addComponent(1, "cc.LuaBind", &lua).empty(), "bound script LuaBind");
+    document->doc.arr[lua]["scriptPath"] = "Lua\\UI\\Test.lua";
+    EditorCommands commands; commands.bind(document, {1}, prefabRoot.u8string()); commands.configureTurn("scripts", WorkMode::Discuss, Permission::ReadOnly);
+    const auto context = commands.call("prefab_get_context", ordered_json::object()); success(context);
+    check(context["boundScripts"].size() == 1 && context["boundScripts"][0]["scriptPath"] == "Lua\\UI\\Test.lua", "bound script context");
+    auto search = commands.call("prefab_search_bound_script", {{"turnId", "scripts"}, {"query", "ToggleGroupAddToggle"}, {"contextLines", 1}}); success(search);
+    check(search["matchCount"] == 1 && search["scripts"][0]["matches"][0]["line"] == 2 && search["scripts"][0]["matches"][0]["after"].size() == 1, "bound script search and context");
+    search = commands.call("prefab_search_bound_script", {{"turnId", "scripts"}, {"query", "ToggleGroup"}}); success(search);
+    check(search["matchCount"] == 2, "bound script search all matches");
+    auto unbound = commands.call("prefab_search_bound_script", {{"turnId", "scripts"}, {"scriptPath", "Lua\\UI\\Missing.lua"}, {"query", "x"}}); failure(unbound, "script_not_bound");
+    auto traversal = commands.call("prefab_search_bound_script", {{"turnId", "scripts"}, {"scriptPath", "..\\Secret.lua"}, {"query", "secret"}}); failure(traversal, "script_not_bound");
+#ifdef _WIN32
+    const auto escape = luaRoot / "Escape.lua";
+    if (CreateSymbolicLinkW(escape.c_str(), (outside / "Secret.lua").c_str(), 0)) {
+        document->doc.arr[lua]["scriptPath"] = "Lua\\UI\\Escape.lua";
+        auto escaped = commands.call("prefab_search_bound_script", {{"turnId", "scripts"}, {"query", "secret"}}); failure(escaped, "script_resource_denied");
+    }
+#endif
+    std::filesystem::remove_all(root);
+}
 }
 int main() {
     try {
         validationChecks();
         policyChecks();
+        boundScriptChecks();
         auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
         prefab_ai::EditorCommands commands; commands.bind(d, {1}, "project");
         const auto schema = prefab_ai::editorToolSchemas();
-        check(schema.is_array() && schema.size() == 12, "MCP tool schemas");
+        check(schema.is_array() && schema.size() == 13, "MCP tool schemas");
         for (const auto& tool : schema) check(tool["inputSchema"]["type"] == "object", "object input schema");
         auto context = commands.call("prefab_get_context", ordered_json::object()); success(context);
         check(context["selectedNodes"][0]["id"] == 1 && context["untitled"] == true, "selection and untitled context");

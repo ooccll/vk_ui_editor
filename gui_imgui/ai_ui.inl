@@ -427,7 +427,7 @@ bool startAi(AppState& st, bool discover, bool simulate = false) {
     config.pipeName = conversation.bridge->pipeName(); config.token = conversation.bridge->token();
     config.instructions = "本轮 turnId=" + g_ai.turnId + "。每次工具请求携带该 turnId，不能沿用旧轮次。模式=" + std::string(prefab_ai::workModeName(g_ai.activeMode)) + "，权限=" + std::string(prefab_ai::permissionName(g_ai.activePermission)) + "。每次修改读取最新 revision 和对象 token；用唯一 requestId。";
     config.instructions += config.readOnlyTurn ? "本轮只读，请完整回答或输出计划，不要调用写入工具或 finish_editing；正常结束回复。" : "执行模式允许编辑，但先按用户意图处理：提问、解释或查看信息时，读取上下文后完整回答，不要调用 finish_editing。只有用户要求修改时才用编辑器工具修改当前内存预制，不要直接写文件或运行命令。实际修改后的最后一批设置 finishEditing=true，或检查完成后调用 prefab_finish_editing；已有修改时不再生成完成报告，由编辑器显示本地摘要。如果本轮没有修改，则仍需完整回答问题或解释无需修改的原因，正常结束回复。";
-    config.instructions += "视觉问题调用 prefab_capture_node_screenshot；精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。需要用户补充时调用 prefab_ask_user。当前技能仅可使用预制工具和技能文本读取，不提供脚本、外部服务或插件执行能力。上一轮技能选择已失效，仅采用下列当前技能。\n";
+    config.instructions += "视觉问题调用 prefab_capture_node_screenshot；精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。Toggle 等运行时行为检查先读取 context.boundScripts，再用 prefab_search_bound_script 查询绑定脚本；没有脚本证据时只能标为待代码确认，不要把静态字段直接判错。需要用户补充时调用 prefab_ask_user。当前技能仅可使用预制工具、绑定脚本只读搜索和技能文本读取，不提供脚本执行、外部服务或插件执行能力。上一轮技能选择已失效，仅采用下列当前技能。\n";
     for (const auto& skill : skills) config.instructions += "\n当前技能：" + skill.name + "\n技能路径：" + skill.path + "\n" + skill.instructions + "\n";
     const std::string prompt = "当前上下文：\n" + g_ai.commands.call("prefab_get_context", ordered_json::object()).dump() + "\n用户要求：\n" + conversation.input;
     g_ai.active = &conversation;

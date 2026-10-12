@@ -30,7 +30,7 @@ inline constexpr const char kPrefabAiRules[] = R"PREFAB0(
 ## 2. 控件结构
 
 - **Button**：按钮自身带 `Button`，Target 指向按钮自身；常用 Scale Transition、ZoomScale `0.9`（大按钮可用 `0.96`），锚点 `[0.5, 0.5]`。常见子节点为 `LuaVariable`、`ImgBg`、`LabelContent`；图标按钮可用 `LayoutContent > ImgIcon + LabelContent`。
-- **Toggle**：必须使用 `Toggle` 和正确对应选中态的 `ToggleObject`，不能用 Button 或点击事件代替；需要 `ToggleGroupIndex`，Transition 常用 Scale，锚点通常为 `[0.5, 0.5]`，状态放入 `WidgetNormal`、`WidgetLight` 或 `WidgetUp`。
+- **Toggle**：必须使用 `Toggle` 和正确对应选中态的 `ToggleObject`，不能用 Button 或点击事件代替。分组有两种合法方案：静态方案在 Toggle 上使用 `cc.ToggleGroupIndex`，`groupIndex` 大于 0 且同一逻辑组使用同一编号；运行时方案由 Lua/C++ 持有 `cc.ToggleGroup`，通过 `ToggleGroupAddToggle` 或等价 API 动态注册 Toggle。运行时方案下 `groupIndex=0` 或 `toggleGroup=null` 可以是正确状态，不要仅凭这两个字段判错。Transition 常用 Scale，锚点通常为 `[0.5, 0.5]`，状态放入 `WidgetNormal`、`WidgetLight` 或 `WidgetUp`。
 - **ScrollView**：结构为 `ScrollView > view > content > Layout`；Layout 挂在 content，动态渐入列表可配 `LayoutExt.fadeIn=true`。`Horizontal` 与 `Vertical` 二选一，滚动条预留宽度约 `20px`；优先复制项目已有 ScrollView 再修改。
 - **EditBox**：背景节点 `BACKGROUND_SPRITE`、文字节点 `TEXT_LABEL`、占位节点 `PLACEHOLDER_LABEL` 是内部约定，不改名、不塞入其他节点。文字样式通常为 `#D7F6FF`、26 号；数字输入使用 `Numeric`，需要时勾选 `EditBoxExt.ShowGameNumKeyboard`。
 - **列表项**：高频稳定结构是 `ListCellXXX > WidgetNormal + WidgetLight`；即使当前只有一个状态也建议预留。
@@ -41,6 +41,7 @@ inline constexpr const char kPrefabAiRules[] = R"PREFAB0(
 - 不要随意改动已被 `LuaBind` 使用的节点名或层级，不要为了少一层而删壳，也不要因为图片相同而合并节点。
 - 不要把 Toggle、ScrollView、EditBox 改成项目中没有出现过的结构。
 - 不确定的 `LuaBind.scriptPath`、`LuaVisible.ID`、红点 `idList`、图集帧名、`ClearFlag` 等字段必须保留正确挂点并标记待补，禁止伪造。
+- 发现 Toggle 分组字段未生效时，先检查 `LuaBind`、绑定脚本和 `cc.ToggleGroup` 的运行时注册证据。无法读取脚本时只能报告“待代码确认”，不得直接建议填充 `groupIndex`、删除 `cc.ToggleGroup` 或合并分组节点。多个 `cc.ToggleGroup` 组件本身不是错误，只有确认同一 Toggle 被多个有效分组同时管理时才报告冲突。
 
 ## 4. 布局、挂靠与锚点
 

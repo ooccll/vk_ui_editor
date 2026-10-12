@@ -1,6 +1,11 @@
 #include "editor_commands.h"
+#include <array>
 #include <algorithm>
 #include <cmath>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <stdexcept>
 
 namespace prefab_ai {
@@ -87,6 +92,138 @@ ordered_json propertyInfo(const ordered_json& object, const inspector::Property&
 ordered_json objectSchema(ordered_json properties = ordered_json::object(), ordered_json required = ordered_json::array()) {
     return {{"type", "object"}, {"properties", std::move(properties)}, {"required", std::move(required)}, {"additionalProperties", false}};
 }
+namespace fs = std::filesystem;
+struct BoundScript { std::string path; int node = -1; };
+int refId(const ordered_json& value) {
+    return value.is_object() && value.contains("__id__") && value["__id__"].is_number_integer() ? value["__id__"].get<int>() : -1;
+}
+std::string scriptKey(std::string value) {
+    std::replace(value.begin(), value.end(), '/', '\\');
+#ifdef _WIN32
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+#endif
+    return value;
+}
+std::vector<BoundScript> boundScripts(const inspector::EditDocument& document) {
+    std::vector<BoundScript> result; std::set<std::string> seen;
+    for (const auto& object : document.doc.arr) if (object.is_object() && object.value("__type__", "") == "cc.LuaBind") {
+        const auto path = object.value("scriptPath", std::string());
+        const int node = refId(object.value("node", ordered_json()));
+        if (!path.empty() && seen.insert(scriptKey(path)).second) result.push_back({path, node});
+    }
+    return result;
+}
+bool samePathPart(const fs::path& a, const fs::path& b) {
+#ifdef _WIN32
+    return _wcsicmp(a.c_str(), b.c_str()) == 0;
+#else
+    return a == b;
+#endif
+}
+bool pathWithin(const fs::path& root, const fs::path& target) {
+    auto a = root.begin(), b = target.begin();
+    for (; a != root.end(); ++a, ++b) if (b == target.end() || !samePathPart(*a, *b)) return false;
+    return b != target.end();
+}
+bool validUtf8Text(const std::string& bytes) {
+    size_t i = 0;
+    while (i < bytes.size()) {
+        const auto c = static_cast<unsigned char>(bytes[i++]);
+        if (c < 0x80) { if ((c < 0x20 && c != '\t' && c != '\r' && c != '\n') || c == 0x7f) return false; continue; }
+        unsigned count = 0, value = 0, minimum = 0;
+        if (c >= 0xc2 && c <= 0xdf) { count = 1; value = c & 31; minimum = 0x80; }
+        else if (c >= 0xe0 && c <= 0xef) { count = 2; value = c & 15; minimum = 0x800; }
+        else if (c >= 0xf0 && c <= 0xf4) { count = 3; value = c & 7; minimum = 0x10000; }
+        else return false;
+        if (i + count > bytes.size()) return false;
+        while (count--) { const auto next = static_cast<unsigned char>(bytes[i++]); if ((next & 0xc0) != 0x80) return false; value = (value << 6) | (next & 63); }
+        if (value < minimum || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return false;
+    }
+    return true;
+}
+void requireRelativeScriptPath(const std::string& path) {
+    const auto relative = fs::u8path(path);
+    require(!path.empty() && !relative.is_absolute() && !relative.has_root_path() && path.find(':') == std::string::npos,
+            "script_resource_denied", "脚本路径必须是绑定 Lua 目录内的相对路径");
+    for (const auto& part : relative) require(part != fs::path(".."), "script_resource_denied", "脚本路径不能越过绑定 Lua 目录");
+}
+fs::path resolveBoundScript(const std::string& cwd, const std::string& scriptPath) {
+    requireRelativeScriptPath(scriptPath);
+    const auto relative = fs::u8path(scriptPath); std::error_code error;
+    auto cursor = fs::absolute(fs::u8path(cwd), error).lexically_normal();
+    require(!error && fs::is_directory(cursor, error), "script_resource_denied", "当前 Prefab 根目录不可用");
+    for (int depth = 0; depth < 10 && !cursor.empty(); ++depth) {
+        const std::array<fs::path, 3> bases = {cursor / "client" / "mui", cursor / "client", cursor};
+        for (const auto& base : bases) {
+            const auto rootCandidate = base / "Lua";
+            error.clear();
+            if (!fs::is_directory(rootCandidate, error)) continue;
+            error.clear();
+            const auto root = fs::canonical(rootCandidate, error);
+            if (error) continue;
+            const auto first = relative.begin();
+            const auto candidate = ((first != relative.end() && samePathPart(*first, fs::path("Lua"))) ? base / relative : root / relative).lexically_normal();
+            error.clear();
+            if (!pathWithin(root, candidate) || !fs::is_regular_file(candidate, error)) continue;
+            error.clear();
+            const auto actual = fs::canonical(candidate, error);
+            if (!error && pathWithin(root, actual)) return actual;
+        }
+        const auto parent = cursor.parent_path(); if (parent == cursor) break; cursor = parent;
+    }
+    throw CommandError("script_resource_denied", "找不到当前 Prefab 绑定脚本，或脚本越过允许的 Lua 目录");
+}
+std::string readBoundScript(const std::string& cwd, const std::string& scriptPath) {
+    const auto path = resolveBoundScript(cwd, scriptPath); std::error_code error;
+    const auto size = fs::file_size(path, error);
+    require(!error && size <= 256 * 1024, "script_resource_denied", "绑定脚本必须是 256 KiB 以内的普通文件");
+    std::ifstream file(path, std::ios::binary); require(file.good(), "script_resource_denied", "无法读取绑定脚本");
+    std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    require(validUtf8Text(text), "script_resource_denied", "绑定脚本必须是 UTF-8 文本");
+    if (text.compare(0, 3, "\xef\xbb\xbf") == 0) text.erase(0, 3);
+    return text;
+}
+std::string shortenLine(const std::string& line) { return line.size() <= 2000 ? line : line.substr(0, 2000) + "…"; }
+ordered_json boundScriptInfo(const inspector::EditDocument& document, const std::vector<BoundScript>& scripts) {
+    ordered_json result = ordered_json::array();
+    for (const auto& script : scripts) {
+        ordered_json item = {{"scriptPath", script.path}};
+        if (document.validObject(script.node)) { item["node"] = reference(document, script.node); item["nodePath"] = nodePath(document.doc.arr, script.node); }
+        result.push_back(std::move(item));
+    }
+    return result;
+}
+ordered_json searchBoundScripts(const inspector::EditDocument& document, const std::string& cwd, const ordered_json& args) {
+    const auto query = stringField(args, "query");
+    require(!query.empty() && query.size() <= 256, "invalid_arguments", "query 必须为 1 到 256 字节的字符串");
+    require(!args.contains("contextLines") || args["contextLines"].is_number_integer(), "invalid_arguments", "contextLines 必须是整数");
+    require(!args.contains("maxMatches") || args["maxMatches"].is_number_integer(), "invalid_arguments", "maxMatches 必须是整数");
+    const int contextLines = args.value("contextLines", 2), maxMatches = args.value("maxMatches", 50);
+    require(contextLines >= 0 && contextLines <= 4, "invalid_arguments", "contextLines 必须在 0 到 4 之间");
+    require(maxMatches >= 1 && maxMatches <= 100, "invalid_arguments", "maxMatches 必须在 1 到 100 之间");
+    const auto all = boundScripts(document); std::vector<BoundScript> targets;
+    if (args.contains("scriptPath")) {
+        const auto requested = stringField(args, "scriptPath");
+        const auto found = std::find_if(all.begin(), all.end(), [&](const BoundScript& script) { return scriptKey(script.path) == scriptKey(requested); });
+        require(found != all.end(), "script_not_bound", "scriptPath 不是当前 Prefab 的绑定脚本"); targets.push_back(*found);
+    } else targets = all;
+    ordered_json result = {{"ok", true}, {"query", query}, {"searchedScripts", ordered_json::array()}, {"scripts", ordered_json::array()}, {"matchCount", 0}};
+    for (const auto& script : targets) {
+        const auto text = readBoundScript(cwd, script.path); std::vector<std::string> lines; std::istringstream input(text); std::string line;
+        while (std::getline(input, line)) { if (!line.empty() && line.back() == '\r') line.pop_back(); lines.push_back(line); }
+        result["searchedScripts"].push_back(script.path); ordered_json item = {{"scriptPath", script.path}, {"matches", ordered_json::array()}};
+        for (size_t lineIndex = 0; lineIndex < lines.size() && result["matchCount"].get<int>() < maxMatches; ++lineIndex) {
+            if (lines[lineIndex].find(query) == std::string::npos) continue;
+            ordered_json match = {{"line", lineIndex + 1}, {"text", shortenLine(lines[lineIndex])}, {"before", ordered_json::array()}, {"after", ordered_json::array()}};
+            const size_t first = lineIndex > size_t(contextLines) ? lineIndex - size_t(contextLines) : 0;
+            for (size_t i = first; i < lineIndex; ++i) match["before"].push_back(shortenLine(lines[i]));
+            for (size_t i = lineIndex + 1; i < lines.size() && i <= lineIndex + size_t(contextLines); ++i) match["after"].push_back(shortenLine(lines[i]));
+            item["matches"].push_back(std::move(match)); result["matchCount"] = result["matchCount"].get<int>() + 1;
+        }
+        if (!item["matches"].empty()) result["scripts"].push_back(std::move(item));
+    }
+    return result;
+}
 }
 
 ordered_json editorToolSchemas() {
@@ -128,6 +265,9 @@ ordered_json editorToolSchemas() {
         objectSchema({{"object", ref}, {"sample", sample}}, {"object"}));
     add("prefab_read_skill_resource", "Read a UTF-8 text resource within a skill selected for this turn. Copy skillPath from context.skills; path must be relative to that skill directory. This tool never executes scripts.",
         objectSchema({{"skillPath", text}, {"path", text}}, {"skillPath", "path"}));
+    add("prefab_search_bound_script", "Search literal text in Lua scripts bound by the current Prefab. Omit scriptPath to search all bound scripts. This is read-only and never executes code; use it to verify runtime behavior before reporting static component fields as errors.",
+        objectSchema({{"scriptPath", text}, {"query", text}, {"contextLines", {{"type", "integer"}, {"minimum", 0}, {"maximum", 4}, {"default", 2}}},
+            {"maxMatches", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}, {"default", 50}}}}, {"query"}));
     add("prefab_ask_user", "Ask the user a question and wait for their answer. Provide optional concise choices.",
         objectSchema({{"question", text}, {"options", {{"type", "array"}, {"maxItems", 8}, {"items", text}}}}, {"question"}));
     add("prefab_apply_operations", "Atomically edit the in-memory prefab; one call is one undo step. Read context first and send its documentId/revision as expectedRevision, a unique requestId, and objects with id/token. Newly created nodes/components may define alias and later operations use {alias}. All operations succeed together or nothing changes. Reusing a successful requestId with identical arguments returns the original result without editing. Changes remain unsaved and appear in the GUI. Use small batches for visible progress. Set finishEditing=true on the LAST batch to release the editor immediately. Do not write a completion report. If post-edit checks are needed, do them before calling prefab_finish_editing.",
@@ -204,6 +344,7 @@ ordered_json EditorCommands::context() const {
         {"untitled", document_->isUntitled()}, {"modified", document_->dirty()},
         {"root", reference(*document_, rootId(document_->doc.arr))}, {"selectedNodes", ordered_json::array()}};
     result["turnId"] = turnId_; result["mode"] = workModeName(mode_); result["permission"] = permissionName(permission_);
+    result["boundScripts"] = boundScriptInfo(*document_, boundScripts(*document_));
     result["skills"] = ordered_json::array();
     for (const auto& skill : selectedSkills_) result["skills"].push_back({{"name", skill.name}, {"description", skill.description}, {"path", skill.path}});
     for (size_t i = 0; i < selectedNodes_.size(); ++i) {
@@ -364,6 +505,7 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
             require(read, "skill_resource_denied", error);
             result["text"] = std::move(text); return result;
         }
+        if (tool == "prefab_search_bound_script") return searchBoundScripts(*document_, cwd_, args);
         if (tool == "prefab_ask_user") {
             const auto question = stringField(args, "question");
             require(!question.empty() && question.size() <= 8000, "invalid_arguments", "问题必须为 1 到 8000 字节");

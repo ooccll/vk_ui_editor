@@ -55,6 +55,7 @@ const char* baseInstructions =
     "Do not repeatedly query unrelated nodes when the screenshot already provides the answer. "
     "The user's selected nodes and current document are the default target. Do not edit files or run shell commands. "
     "Use prefab_apply_operations for small meaningful batches so the user sees progress live. "
+    "When judging runtime behavior such as Toggle grouping, inspect bound Lua scripts with prefab_search_bound_script before calling a static field invalid. "
     "A tool error means no success: inspect the current context and correct the operation. "
     "The host supplies the mode, turn identity and permissions anew in each user turn. "
     "Follow the current turn's instructions instead of modes or skills from previous turns. ";
@@ -482,7 +483,7 @@ struct AiSession::Impl {
                 for(const auto& s:configured) {auto name=str(s,"name");if(!name.empty()) conf["mcp_servers."+name]=Json{{"enabled",false},{"command","disabled-by-prefab-editor"}};}
                 conf["mcp_servers.prefab_editor"]={{"command",config.bridgeExe},{"args",bridgeArgs(config)},{"enabled",true},{"required",true},{"startup_timeout_sec",30}};
                 Json approvals=Json::object();
-                for(const char* tool:{"prefab_get_context","prefab_get_tree","prefab_get_properties","prefab_get_component_catalog","prefab_search_resources","prefab_capture_screenshot","prefab_apply_operations","prefab_finish_editing","prefab_ask_user","prefab_read_skill_resource"}) approvals[tool]={{"approval_mode","approve"}};
+                for(const char* tool:{"prefab_get_context","prefab_get_tree","prefab_get_properties","prefab_get_component_catalog","prefab_search_resources","prefab_capture_screenshot","prefab_apply_operations","prefab_finish_editing","prefab_ask_user","prefab_read_skill_resource","prefab_search_bound_script"}) approvals[tool]={{"approval_mode","approve"}};
                 conf["mcp_servers.prefab_editor"]["tools"]=approvals;
             }
             startProcess(p,{"app-server"});

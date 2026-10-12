@@ -76,9 +76,12 @@ Grok 连接检查最多等待 40 秒，要求会话 MCP 解析完成、预制工
 | `prefab_capture_node_screenshot` | 按节点引用返回该节点当前渲染区域的 PNG 图片 |
 | `prefab_inspect_node_visual` | 按节点引用返回原始贴图和当前显示的 RGB/HEX、平均色、主色及图片内容 |
 | `prefab_read_skill_resource` | 按 skillPath 和相对 path 读取本轮选中技能的文本资料 |
+| `prefab_search_bound_script` | 在当前 Prefab 的 LuaBind 脚本中只读搜索字面量文本，不执行脚本；用于确认运行时行为 |
 | `prefab_ask_user` | 提供 question 和可选 options，等待用户回答 |
 | `prefab_apply_operations` | 原子修改属性、数组、节点和组件；最后一批可同时结束编辑 |
 | `prefab_finish_editing` | 完成检查后或无需修改时结束当前编辑轮次 |
+
+`prefab_search_bound_script` 只读取当前 Prefab 的 `cc.LuaBind.scriptPath` 对应 Lua 文件，使用字面量搜索并返回行号和有限上下文；它不执行脚本，也不能访问未绑定、越界、二进制或超大文件。用于判断 Toggle 分组等运行时接管逻辑时，若没有脚本证据只能报告待确认风险。
 
 生产轮次中，除无 `turnId` 的 `prefab_get_context` 用于读取上下文外，所有工具请求都必须携带当前 `turnId`；提供了旧 `turnId` 的上下文请求也会拒绝。工具 schema 中该字段保持可选以兼容旧测试入口，生产校验不因此放宽。旧写请求在检查缓存收据前即被拒绝，不能跨轮重放。
 
