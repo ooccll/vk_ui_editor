@@ -151,6 +151,8 @@ public:
     std::string addComponent(int nodeId, const std::string& type, int* addedId = nullptr);
     uint64_t objectToken(int id) const;
     std::string copyNode(int nodeId, NodeSnapshot& snapshot) const;
+    // 将节点及完整子树另存为一个独立的 Cocos Creator prefab；不改变当前文档。
+    std::string saveNodeAsPrefab(int nodeId, const fs::path& path, bool overwrite = false) const;
     NodeCreateResult createNode(int parentId);
     NodePasteResult pasteNodes(int parentId, const std::vector<NodeSnapshot>& snapshots);
     std::string canDuplicateNode(int nodeId) const;

@@ -539,6 +539,64 @@ std::string EditDocument::copyNode(int nodeId, NodeSnapshot& snapshot) const {
         return {};
     } catch (const std::exception& e) { return e.what(); }
 }
+std::string EditDocument::saveNodeAsPrefab(int nodeId, const fs::path& path, bool overwrite) const {
+    if (!validObject(nodeId) || !isNode(doc.arr[nodeId])) return "请选择有效节点";
+    if (path.empty()) return "保存路径为空";
+    std::string graphError;
+    if (!validateNodeGraph(doc.arr, graphError)) return graphError;
+
+    std::error_code ec;
+    const auto absolute = fs::absolute(path, ec).lexically_normal();
+    if (ec) return "保存路径无效：" + ec.message();
+    const bool exists = fs::exists(absolute, ec);
+    if (ec) return "无法检查保存路径：" + ec.message();
+    if (exists && !overwrite) return "目标 prefab 已存在，未覆盖文件";
+    if (!fs::is_directory(absolute.parent_path(), ec)) {
+        if (ec) return "无法检查保存目录：" + ec.message();
+        return "保存目录不存在";
+    }
+
+    try {
+        // 该负载已经包含节点子树、组件和组件内部引用对象，并把导出根的父级置空。
+        const auto payload = pr::buildNodeSubtreePayloadFromDocument(doc.arr, std::to_string(nodeId));
+        if (payload.empty() || !isNode(payload.front())) return "节点子树数据为空";
+
+        // 丢弃来源 prefab 的 PrefabInfo，再为新文件中的每个节点建立独立 metadata。
+        std::map<int, int> idMap;
+        int nextId = 1; // 0 是 cc.Prefab 文件头
+        for (int old = 0; old < static_cast<int>(payload.size()); ++old) {
+            if (!payload[old].is_object() || payload[old].value("__type__", "") == "cc.Prefab" ||
+                payload[old].value("__type__", "") == "cc.PrefabInfo") continue;
+            idMap[old] = nextId++;
+        }
+        ordered_json result = ordered_json::array();
+        result.push_back(ordered_json{{"__type__", "cc.Prefab"}, {"data", mkRef(idMap.at(0))}});
+        std::vector<int> nodeIds;
+        for (int old = 0; old < static_cast<int>(payload.size()); ++old) {
+            if (!idMap.count(old)) continue;
+            auto object = payload[old];
+            rewriteRefsMap(object, idMap, true);
+            if (isNode(object)) {
+                if (old == 0) object["_parent"] = nullptr;
+                object["_prefab"] = nullptr;
+                nodeIds.push_back(idMap.at(old));
+            }
+            result.push_back(std::move(object));
+        }
+        const int root = idMap.at(0);
+        for (int node : nodeIds) {
+            const int info = static_cast<int>(result.size());
+            result[node]["_prefab"] = mkRef(info);
+            result.push_back(prefabInfoTemplate(root, genFileId()));
+        }
+        if (!validateNodeGraph(result, graphError)) return "导出 prefab 图无效：" + graphError;
+        std::string error;
+        if (!writeFileBin(absolute, dumpPrefab(result), error)) return error;
+        return {};
+    } catch (const std::exception& e) {
+        return "导出节点失败：" + std::string(e.what());
+    }
+}
 NodeCreateResult EditDocument::createNode(int parentId) {
     if (!validObject(parentId) || !isNode(doc.arr[parentId])) return {"请选择有效的父节点", -1};
     auto node = nodeTemplate("New Node", -1, -1);

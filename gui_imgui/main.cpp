@@ -3007,7 +3007,10 @@ std::string pickFolderDialog(HWND owner, const std::string& initial) {
     return picked;
 }
 
-PrefabSaveChoice pickPrefabSaveDialog(HWND owner, const AppState& st) {
+PrefabSaveChoice pickPrefabSaveDialog(HWND owner, const AppState& st,
+                                      const std::string& defaultName = {},
+                                      const std::string& initialDir = {},
+                                      const std::wstring& title = L"保存预制文件") {
     if (!g_testPrefabSaveChoices.empty()) {
         auto result = std::move(g_testPrefabSaveChoices.front());
         g_testPrefabSaveChoices.pop_front(); return result;
@@ -3024,9 +3027,10 @@ PrefabSaveChoice pickPrefabSaveDialog(HWND owner, const AppState& st) {
         const COMDLG_FILTERSPEC filters[] = {{L"预制文件 (*.prefab)", L"*.prefab"}};
         if (SUCCEEDED(hr)) hr = dialog->SetFileTypes(1, filters);
         if (SUCCEEDED(hr)) hr = dialog->SetDefaultExtension(L"prefab");
-        if (SUCCEEDED(hr)) hr = dialog->SetFileName(u8path(st.currentName + ".prefab").c_str());
-        dialog->SetTitle(L"保存预制文件");
-        auto folder = u8path(st.prefabRoot); folder.make_preferred();
+        const std::string fileName = defaultName.empty() ? st.currentName + ".prefab" : defaultName;
+        if (SUCCEEDED(hr)) hr = dialog->SetFileName(u8path(fileName).c_str());
+        dialog->SetTitle(title.c_str());
+        auto folder = u8path(initialDir.empty() ? st.prefabRoot : initialDir); folder.make_preferred();
         IShellItem* start = nullptr;
         if (SUCCEEDED(SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&start)))) {
             dialog->SetFolder(start); start->Release();
@@ -3292,6 +3296,7 @@ bool findPathByItemIndex(const ordered_json& entry, std::vector<int>& path, int 
 
 void recordUiControl(AppState& st, const std::string& name);
 extern float g_uiScale;
+extern HWND g_hwnd;
 
 bool pasteNodeSnapshots(AppState& st, int parent, const std::vector<inspector::NodeSnapshot>& snapshots) {
     if (aiDocumentBusy(st)) { return false; }
@@ -3340,6 +3345,66 @@ void pollCcreatorExport(AppState& st) {
         logLine(st, "[错误] " + st.status);
         logLine(st, job.lastResult.value("error", std::string("未知错误")));
     }
+}
+
+std::string prefabFileNameFromNode(const std::string& name) {
+    std::string result;
+    result.reserve(name.size());
+    for (unsigned char c : name) {
+        if (c < 32 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' ||
+            c == '\\' || c == '|' || c == '?' || c == '*') result += '_';
+        else result += static_cast<char>(c);
+    }
+    while (!result.empty() && (result.back() == ' ' || result.back() == '.')) result.pop_back();
+    if (result.empty()) result = "Node";
+    return result + ".prefab";
+}
+
+void saveNodeAsPrefab(AppState& st, const std::vector<int>& nodePath) {
+    if (aiDocumentBusy(st)) return;
+    const int nodeId = nodeItemIndexOf(st, nodePath);
+    if (!st.editDocument->validObject(nodeId) || !isNode(st.editDocument->doc.arr[nodeId])) {
+        st.status = "另存节点失败：请选择有效节点"; logLine(st, st.status); return;
+    }
+    if (!st.inspectorUi.commitAll(*st.editDocument)) {
+        st.status = "另存节点失败：请先修正无效属性"; logLine(st, st.status); return;
+    }
+    std::error_code ec;
+    std::string initialDir = st.prefabRoot;
+    if (!st.currentAbs.empty()) {
+        const auto source = fs::absolute(u8path(st.currentAbs), ec);
+        if (!ec) initialDir = source.parent_path().u8string();
+    }
+    const std::string nodeName = st.editDocument->doc.arr[nodeId].value("_name", "");
+    const auto choice = pickPrefabSaveDialog(g_hwnd, st, prefabFileNameFromNode(nodeName), initialDir,
+                                              L"另存节点为 prefab");
+    if (!choice.error.empty()) {
+        st.status = "另存节点失败：" + choice.error; logLine(st, st.status); return;
+    }
+    if (choice.path.empty()) return;
+    auto path = u8path(choice.path);
+    if (path.extension().empty()) path += L".prefab";
+    auto extension = path.extension().u8string();
+    for (auto& c : extension) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (extension != ".prefab") {
+        st.status = "另存节点失败：请选择 .prefab 文件"; logLine(st, st.status); return;
+    }
+    const auto key = workspacePathKey(path.u8string());
+    if (g_session) for (const auto& view : g_session->workspaces) {
+        const auto existing = view->currentAbs.empty() ? view->pendingRestore : view->currentAbs;
+        if (!existing.empty() && workspacePathKey(existing) == key) {
+            st.status = "另存节点失败：目标 prefab 已在工具中打开，请选择其他文件名";
+            logLine(st, st.status); return;
+        }
+    }
+    const std::string error = st.editDocument->saveNodeAsPrefab(nodeId, path, choice.overwrite);
+    if (!error.empty()) {
+        st.status = "另存节点失败：" + error; logLine(st, st.status); return;
+    }
+    const auto savedPath = fs::absolute(path, ec).lexically_normal().u8string();
+    st.status = "已另存节点 prefab：" + savedPath;
+    logLine(st, st.status);
+    requestWorkspace("new", st.workspaceId, savedPath);
 }
 
 void createChildNode(AppState& st, int parentId) {
@@ -3612,6 +3677,8 @@ void nodeContextMenu(AppState& st) {
     const bool valid = st.editDocument->validObject(itemIndex) && isNode(st.editDocument->doc.arr[itemIndex]);
     if (ImGui::MenuItem("创建节点", nullptr, false, valid)) createChildNode(st, itemIndex);
     recordUiControl(st, "node-create");
+    if (ImGui::MenuItem("另存节点为prefab", nullptr, false, valid)) saveNodeAsPrefab(st, st.ctxPath);
+    recordUiControl(st, "node-save-prefab");
     ImGui::Separator();
     recordUiControl(st, "node-create-separator");
     const auto ids = selectedNodeIds(st, itemIndex);
