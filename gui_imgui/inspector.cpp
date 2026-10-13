@@ -1002,9 +1002,18 @@ void Inspector::selectPending(const ordered_json& value, const std::string& labe
     if (changed) startPreview(value, picker_.pendingLabel);
     if (catalog_ && catalog_->ready && value.is_object()) {
         for (const auto& c : catalog_->choices) if (value.value("__uuid__", "") == c.uuid) {
+            if (picker_.property.type == "cc.SpriteFrame" && picker_.search[0] != '\0')
+                syncAtlasTreeSelection(c.source);
             setReferenceLog(c.path + "\n" + c.uuid); break;
         }
     } else setReferenceLog(label);
+}
+void Inspector::syncAtlasTreeSelection(const std::string& source) {
+    if (source.empty()) return;
+    picker_.atlasFilter = source;
+    for (size_t pos = source.find('\\'); pos != std::string::npos; pos = source.find('\\', pos + 1))
+        picker_.treeOpen[source.substr(0, pos)] = true;
+    picker_.atlasScrollSelection = true;
 }
 void Inspector::setReferenceLog(const std::string& text) {
     const auto normalized = displayPath(text);
@@ -1503,7 +1512,7 @@ void Inspector::openReferencePicker(int id, const std::string& path, const Prope
     picker_.currentLabel = picker_.pendingLabel = displayPath(display);
     std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
     std::snprintf(picker_.pendingText, sizeof(picker_.pendingText), "%s", picker_.pendingLabel.c_str());
-    picker_.atlasReady = false; picker_.previewMode = 0;
+    picker_.atlasReady = false; picker_.atlasScrollSelection = false; picker_.previewMode = 0;
     setReferenceLog(display);
     restorePickerSearch();
     picker_.genericAsset = value.is_object() && value.contains("__uuid__");
@@ -3015,10 +3024,16 @@ void Inspector::drawAtlasTree(const AtlasTreeNode& node) {
             record("atlas-toggle:" + child.id);
             ImGui::SameLine(0, 4 * scale_);
             if (ImGui::Selectable(label.c_str(), selected)) {
+                picker_.search[0] = '\0'; rememberPickerSearch();
                 picker_.atlasFilter = child.id;
                 picker_.scrollSelection = true; picker_.scrollTop = true;
+                picker_.atlasScrollSelection = false;
             }
             record("atlas-choice:" + child.id);
+            if (selected && picker_.atlasScrollSelection) {
+                ImGui::SetScrollHereY(0.5f);
+                picker_.atlasScrollSelection = false;
+            }
             if (open) {
                 ImGui::Indent(16 * scale_);
                 drawAtlasTree(child);
@@ -3029,10 +3044,16 @@ void Inspector::drawAtlasTree(const AtlasTreeNode& node) {
             ImGui::Dummy(ImVec2(ImGui::GetFrameHeight(), 0));
             ImGui::SameLine(0, 4 * scale_);
             if (ImGui::Selectable(label.c_str(), selected)) {
+                picker_.search[0] = '\0'; rememberPickerSearch();
                 picker_.atlasFilter = child.id;
                 picker_.scrollSelection = true; picker_.scrollTop = true;
+                picker_.atlasScrollSelection = false;
             }
             record("atlas-choice:" + child.id);
+            if (selected && picker_.atlasScrollSelection) {
+                ImGui::SetScrollHereY(0.5f);
+                picker_.atlasScrollSelection = false;
+            }
         }
         ImGui::PopID();
     }
@@ -3096,7 +3117,7 @@ void Inspector::spritePicker() {
         for (const auto& c : catalog_->choices) {
             if (c.type != "cc.SpriteFrame") continue;
             if (!query.empty() && c.searchText.find(query) == std::string::npos) continue;
-            if (!atlasFilterMatches(picker_.atlasFilter, c.source)) { ++hiddenByAtlas; continue; }
+            if (query.empty() && !atlasFilterMatches(picker_.atlasFilter, c.source)) { ++hiddenByAtlas; continue; }
             matches.push_back(&c);
         }
     }
@@ -3128,7 +3149,9 @@ void Inspector::spritePicker() {
         ImGui::TextUnformatted("图集");
         ImGui::Separator();
         if (ImGui::Selectable(("全部 (" + std::to_string(totalFrames) + ")").c_str(), picker_.atlasFilter.empty())) {
+            picker_.search[0] = '\0'; rememberPickerSearch();
             picker_.atlasFilter.clear(); picker_.scrollSelection = true; picker_.scrollTop = true;
+            picker_.atlasScrollSelection = false;
         }
         record("atlas-choice:all");
         if (catalog_->ready)
@@ -3319,8 +3342,11 @@ void Inspector::spritePicker() {
             picker_.scrollSelection = true;
         }
     }
-    if ((!ImGui::IsAnyItemActive() || searchActive) && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
-        (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
+    if (searchActive && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+        picker_.scrollTop = true;
+        picker_.scrollSelection = false;
+    } else if (!ImGui::IsAnyItemActive() && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
+               (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
     pickerFooter(confirm, cancel);
     ImGui::EndPopup();
 }

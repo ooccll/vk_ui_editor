@@ -360,6 +360,7 @@ def main():
 
     # 左侧是可展开的文件树：目录节点递归筛选、叶子图集精确筛选，「全部」置顶。
     module = relative_source(ui.PROJECT / "assets" / "Gallery" / "Module00" / "1.png")
+    module57 = relative_source(ui.PROJECT / "assets" / "Gallery" / "Module57" / "1.png")
     module_dir, deep_dir = "Gallery\\Module00", "Gallery\\Deep"
     nested_source = "Gallery\\Deep\\Nested.png"
     def module_frame(i):
@@ -433,7 +434,7 @@ def main():
     assert unknown["picker"]["expanded"] == []
     assert thumbs(unknown) > 2
 
-    # 搜索只作用于当前树节点范围内的缩略图：目录内搜索命中子目录，叶子内搜索命中不到。
+    # 搜索词存在时覆盖全部图集，不受打开窗口时定位到的当前图集限制。
     scoped_dir, before, after = ui.run(args.exe, "picker_tree_search_dir",
         open_picker + ui.click(100, "atlas-toggle:Gallery") + ui.click(104, "atlas-choice:Gallery") +
         ui.text_edit(108, "reference-search", "Module5", enter=False), frames=150)
@@ -444,7 +445,27 @@ def main():
         open_picker + ui.text_edit(104, "reference-search", "Gallery/Module57", enter=False), frames=132)
     unchanged(scoped_leaf, before, after)
     assert scoped_leaf["picker"]["atlas"] == current_atlas
-    assert thumbs(scoped_leaf) == 0
+    assert thumbs(scoped_leaf) == 1 and "asset-choice:" + module_frame(57) in scoped_leaf["controls"]
+
+    # 选中搜索结果时只联动左侧树的选中项和展开位置，搜索结果仍覆盖全部图集。
+    search_other_atlas = open_picker + ui.text_edit(104, "reference-search", "Gallery/Module57", enter=False)
+    selected_other_atlas, before, after = ui.run(args.exe, "picker_search_select_atlas",
+        search_other_atlas + ui.click(116, "asset-choice:" + module_frame(57)), frames=142)
+    unchanged(selected_other_atlas, before, after)
+    assert selected_other_atlas["picker"]["search"] == "Gallery/Module57"
+    assert selected_other_atlas["picker"]["atlas"] == module57
+    assert "Gallery" in selected_other_atlas["picker"]["expanded"]
+    assert thumbs(selected_other_atlas) == 1
+
+    # 点击目录/图集行会取消搜索并切换树筛选；展开箭头本身只改变展开状态。
+    tree_clears_search, before, after = ui.run(args.exe, "picker_tree_click_clears_search",
+        open_picker + ui.click(100, "atlas-toggle:Gallery") + ui.click(104, "atlas-choice:Gallery") +
+        ui.text_edit(108, "reference-search", "Module57", enter=False) +
+        ui.click(120, "atlas-choice:Gallery"), frames=138)
+    unchanged(tree_clears_search, before, after)
+    assert tree_clears_search["picker"]["search"] == ""
+    assert tree_clears_search["picker"]["atlas"] == "Gallery"
+    assert thumbs(tree_clears_search) > 2
 
     search = choose + ui.text_edit(104, "reference-search", ui.SPRITE_UUID, enter=False)
     searched, before, after = ui.run(args.exe, "picker_search_uuid", search, frames=125)
@@ -470,8 +491,8 @@ def main():
     entered, before, after = ui.run(args.exe, "picker_enter", choose + key(108, "enter"), frames=120)
     assert entered["dirty"] and before == after and not entered["picker"]["open"]
     assert entered["document"][12]["_spriteFrame"] == {"__uuid__": ui.SPRITE_UUID}
-    search_entered, _, _ = ui.run(args.exe, "picker_search_enter", search + key(116, "down") + key(120, "enter"), frames=130)
-    assert search_entered["dirty"] and not search_entered["picker"]["open"]
+    search_entered, before, after = ui.run(args.exe, "picker_search_enter", search + key(116, "down") + key(120, "enter"), frames=130)
+    assert not search_entered["dirty"] and before == after and search_entered["picker"]["open"]
     doubled, _, _ = ui.run(args.exe, "picker_double", choose + ui.click(102, "asset-choice:" + ui.SPRITE_UUID), frames=120)
     assert doubled["dirty"] and not doubled["picker"]["open"]
     navigated, before, after = ui.run(args.exe, "picker_keyboard", choose + key(108, "left"), frames=120)

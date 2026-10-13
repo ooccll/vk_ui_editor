@@ -178,6 +178,8 @@ private:
         bool atlasReady = false;
         // 图集树展开状态：节点 ID（规范化相对路径）→ 是否展开；打开时只展开当前图集的父目录。
         std::map<std::string, bool> treeOpen;
+        // 搜索结果选中后，让左侧图集树滚动到对应图集。
+        bool atlasScrollSelection = false;
         bool scrollSelection = true;
         bool scrollTop = false;
         float thumbnailSize = 96;
@@ -302,6 +304,7 @@ private:
     void drawReferenceDropChoice();
     void spritePicker();
     void drawAtlasTree(const AtlasTreeNode& node);
+    void syncAtlasTreeSelection(const std::string& source);
     void fontPicker();
     void pickerLabels();
     bool pickerSearch(const char* hint);
