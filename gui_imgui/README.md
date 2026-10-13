@@ -777,6 +777,12 @@ node tools/generate_inspector_schema.js '<定制引擎目录>' '<Creator工程�
 `python tests/inspector_display_order.py` 可核对安装版模板、全部组件覆盖、生成结果及序列化元数据不变性；
 `python tests/gui_inspector_order.py` 检查实际控件纵向位置、条件属性、三档 DPI 和文件未被修改。
 
+Layout 属性随 Type 动态显示：NONE 显示四边 Padding，HORIZONTAL 仅显示左右 Padding、Spacing X 和
+Horizontal Direction，VERTICAL 仅显示上下 Padding、Spacing Y 和 Vertical Direction；GRID 显示双轴选项及
+Start Axis，只有 Resize Mode 为 CHILDREN 时显示 Cell Size。Padding 使用分组标题和缩进方向标签。
+切换 Type 或 Resize Mode 会保留隐藏字段的原值，支持撤销/重做；AI/CLI 继续读写完整属性。
+GRID + CONTAINER 按子节点重算交叉轴尺寸，序列化 `_layoutSize` 缓存不再阻止重算。
+
 自检示例：
 
 ```cmd

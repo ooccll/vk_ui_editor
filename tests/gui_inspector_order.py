@@ -16,6 +16,11 @@ def assert_order(report, object_id, keys):
     assert all(a < b for a, b in zip(positions, positions[1:])), list(zip(keys, positions))
 
 
+def assert_hidden(report, object_id, keys):
+    ids = [f'{object_id}:/{key}:label' for key in keys]
+    assert all(key not in report['controls'] for key in ids), [key for key in ids if key in report['controls']]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', type=Path, default=ROOT / 'gui_imgui/build/vk_ui_editor.exe')
@@ -58,9 +63,84 @@ def main():
          'duration', 'clickEvents'], {'_N$transition': 1})
     case('button_scale', 'cc.Button', ['_N$target', '_N$interactable', '_N$transition', 'duration', 'zoomScale',
          'clickEvents'], {'_N$transition': 3})
-    case('layout', 'cc.Layout', ['_N$layoutType', '_resize', '_N$cellSize', '_N$startAxis', '_N$paddingLeft', '_N$paddingRight',
-         '_N$paddingTop', '_N$paddingBottom', '_N$spacingX', '_N$spacingY', '_N$verticalDirection', '_N$horizontalDirection',
-         '_N$affectedByScale'], {'_N$layoutType': 3})
+    layout_values = {
+        '_N$cellSize': {'__type__': 'cc.Size', 'width': 77, 'height': 55},
+        '_N$startAxis': 1, '_N$paddingLeft': 11, '_N$paddingRight': 12,
+        '_N$paddingTop': 13, '_N$paddingBottom': 14, '_N$spacingX': 15,
+        '_N$spacingY': 16, '_N$verticalDirection': 0, '_N$horizontalDirection': 1,
+        '_N$affectedByScale': True,
+    }
+    layout_keys = ['_N$layoutType', '_resize', '_N$cellSize', '_N$startAxis',
+                   '_N$paddingLeft', '_N$paddingRight', '_N$paddingTop', '_N$paddingBottom',
+                   '_N$spacingX', '_N$spacingY', '_N$verticalDirection', '_N$horizontalDirection',
+                   '_N$affectedByScale']
+
+    def layout_expected(kind, resize):
+        # Explicit Cocos mode matrix; reject extra controls as well as missing ones.
+        indices = {
+            0: [0, 1, 4, 5, 6, 7, 12],
+            1: [0, 1, 4, 5, 8, 11, 12],
+            2: [0, 1, 6, 7, 9, 10, 12],
+            3: [0, 1] + ([2] if resize == 2 else []) + list(range(3, 13)),
+        }
+        return [layout_keys[i] for i in indices[kind]]
+
+    def check_layout(report, kind, resize):
+        expected = layout_expected(kind, resize)
+        assert_order(report, 2, expected)
+        assert_hidden(report, 2, set(layout_keys) - set(expected))
+        padding = [key for key in expected if 'padding' in key]
+        assert report['controls']['2:layout-padding'][1] < report['controls'][f'2:/{padding[0]}:label'][1]
+        for key in padding:
+            assert report['propertyLabels'][f'2:/{key}:label'] == key.removeprefix('_N$padding')
+
+    for kind in range(4):
+        for resize in range(3):
+            report = case(f'layout_{kind}_{resize}', 'cc.Layout', layout_expected(kind, resize),
+                          {**layout_values, '_N$layoutType': kind, '_resize': resize})
+            check_layout(report, kind, resize)
+    for scale in (1.5, 2):
+        report = case(f'layout_grid_dpi_{scale}', 'cc.Layout', layout_expected(3, 2),
+                      {**layout_values, '_N$layoutType': 3, '_resize': 2}, scale=scale,
+                      actions=gui.click(2, '1:section'))
+        check_layout(report, 3, 2)
+
+    # Use the actual dropdown controls and verify every mode transition preserves
+    # all hidden values. No source file is saved during the transitions.
+    preserved = copy.deepcopy(catalog['cc.Layout'])
+    preserved.update({'__type__': 'cc.Layout', 'node': gui.ref(1), **layout_values,
+                      '_N$layoutType': 0, '_resize': 0})
+    preserved_data = [{'__type__': 'cc.Prefab', 'data': gui.ref(1)},
+                      gui.node('LayoutRoot', components=(2,)), preserved]
+    actions = []
+    kind, resize = 0, 0
+    transitions = [('_N$layoutType', 'HORIZONTAL', 1), ('_N$layoutType', 'VERTICAL', 2),
+                   ('_N$layoutType', 'GRID', 3), ('_resize', 'CHILDREN', 2),
+                   ('_resize', 'CONTAINER', 1), ('_N$layoutType', 'NONE', 0)]
+    for index, (key, option, value) in enumerate(transitions):
+        frame = 3 + index * 8
+        actions += gui.click(frame, f'2:/{key}') + gui.click(frame + 3, f'2:/{key}:option:{option}')
+        if key == '_resize':
+            resize = value
+        else:
+            kind = value
+        report, before, after = gui.run(args.exe, f'layout_switch_{index}', actions=actions,
+                                       data=preserved_data, frames=frame + 8)
+        expected = copy.deepcopy(preserved_data)
+        expected[2].update({'_N$layoutType': kind, '_resize': resize})
+        assert report['document'] == expected and before == after
+        assert report['dirty'] and report['canUndo']
+        check_layout(report, kind, resize)
+    final_frame = 3 + len(transitions) * 8
+    undone, before, after = gui.run(args.exe, 'layout_switch_undo', data=preserved_data,
+                                   actions=actions + [{'frame': final_frame, 'op': 'undo'}], frames=final_frame + 6)
+    check_layout(undone, 3, 1)
+    assert undone['document'][2] == {**preserved, '_N$layoutType': 3, '_resize': 1} and before == after
+    redone, before, after = gui.run(args.exe, 'layout_switch_redo', data=preserved_data,
+                                   actions=actions + [{'frame': final_frame, 'op': 'undo'},
+                                                      {'frame': final_frame + 3, 'op': 'redo'}], frames=final_frame + 9)
+    check_layout(redone, 0, 1)
+    assert redone['document'][2] == {**preserved, '_resize': 1} and before == after
     case('lua_bind', 'cc.LuaBind', ['bFirstOnEnter', 'scriptPath', 'variables', 'variablesTable', 'constVariables',
          'animNode', 'fadeInClips', 'fadeOutClips'])
     case('scroll_view', 'cc.ScrollView', ['_N$content', 'horizontal', 'vertical', 'inertia', 'elastic', 'bounceDuration',

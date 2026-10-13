@@ -563,6 +563,7 @@ python tests/gui_inspector_edit.py --panel-only
 python tests/gui_inspector_edit.py --wheel-only
 python tests/inspector_display_order.py
 python tests/gui_inspector_order.py
+python tests/layout_component_parity.py
 zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/inspector_edit_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/inspector_edit_test.exe
 gui_imgui\build\inspector_edit_test.exe
 ```
@@ -585,7 +586,11 @@ GUI 脚本只修改 `tests/out/gui_inspector/` 内的隔离 prefab；通过实�
 可用 `--creator`、`--engine`、`--project` 指定本机路径。采集只读取安装目录及工程模板，不执行编辑操作。
 `gui_inspector_order.py` 在 `tests/out/inspector_order/gui/` 创建隔离预制，核对 Node、Label、Sprite、
 Button、Layout、LuaBind、ScrollView、Widget 的实际控件位置；覆盖横排/竖排、按钮变色/缩放、填充精灵、
-扩展和未知字段的末尾顺序，以及 1/1.5/2 倍 DPI。各场景均检查无未保存状态、无撤销记录且源文件字节不变。
+扩展和未知字段的末尾顺序，以及 1/1.5/2 倍 DPI。只读场景检查无未保存状态、无撤销记录且源文件字节不变。
+Layout 覆盖四种 Type × 三种 Resize Mode 的精确显隐、Padding 分组、实际下拉切换、隐藏值保留及撤销/重做。
+`layout_component_parity.py` 通过 CLI 状态管线核对四种布局、GRID 换行与双轴方向、三种 Resize Mode、
+缩放和非活动子节点；特别检查带 `_layoutSize` 缓存的 GRID + CONTAINER 仍会重算交叉轴尺寸。
+布局用例位于 `tests/out/layout_component/`，运行前使用根目录 `build.cmd` 更新 CLI。
 属性模型回归也包含顺序、旧存储别名、Animation Clips、PageView 覆盖父类、Joint 混合模板和未知组件保序检查。
 
 `--wheel-only` 验证聚焦且悬停时数值滚轮调整、Shift 十倍步长、锚点/Scale/比例的 `0.1` 步长、

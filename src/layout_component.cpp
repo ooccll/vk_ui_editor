@@ -342,9 +342,8 @@ void applyLayoutComponent(Node* node) {
         crossSizes.push_back(cross);
     }
 
-    // 带授权 _layoutSize 的网格容器保留其网格维度
-    const bool preserveAuthoredGrid = grid && data.find("_layoutSize") != data.end();
-    if (grid && resize == 1 && !preserveAuthoredGrid) {
+    // _layoutSize 是 Creator 的尺寸缓存，不会禁用 CONTAINER 的交叉轴重算。
+    if (grid && resize == 1) {
         const double sum = pySum(crossSizes);
         if (horizontal) {
             const double newHeight = std::max(0.0, sum + top + bottom

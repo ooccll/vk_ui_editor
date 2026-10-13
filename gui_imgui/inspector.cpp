@@ -37,6 +37,42 @@ std::string token(const std::string& s) {
     return out;
 }
 std::string fieldId(int id, const std::string& path) { return std::to_string(id) + ":" + path; }
+int layoutPropertyInt(const ordered_json& object, const char* name, int fallback) {
+    const auto value = propertyValue(object, propertyFor(object, name));
+    return value.is_number() ? value.get<int>() : fallback;
+}
+bool layoutPropertyVisible(const ordered_json& object, const Property& property) {
+    if (objectType(object) != "cc.Layout") return true;
+
+    const int type = layoutPropertyInt(object, "type", 0);
+    const int resize = layoutPropertyInt(object, "resizeMode", 0);
+    const std::string name = property.name.empty() ? property.key : property.name;
+    if (name == "cellSize") {
+        return type == 3 && resize == 2; // GRID + CHILDREN
+    }
+    if (name == "startAxis") {
+        return type == 3;
+    }
+    if (name == "paddingLeft" || name == "paddingRight") {
+        return type == 0 || type == 1 || type == 3;
+    }
+    if (name == "paddingTop" || name == "paddingBottom") {
+        return type == 0 || type == 2 || type == 3;
+    }
+    if (name == "spacingX") {
+        return type == 1 || type == 3;
+    }
+    if (name == "spacingY") {
+        return type == 2 || type == 3;
+    }
+    if (name == "verticalDirection") {
+        return type == 2 || type == 3;
+    }
+    if (name == "horizontalDirection") {
+        return type == 1 || type == 3;
+    }
+    return true;
+}
 float luaVariableNameOffset(size_t count, float scale) {
     const auto lastIndex = "[" + std::to_string(count > 0 ? count - 1 : 0) + "]";
     return ImGui::CalcTextSize("-").x + 2 * ImGui::GetStyle().FramePadding.x +
@@ -2201,7 +2237,9 @@ void Inspector::drawSkew(int id, int depth) {
 void Inspector::drawProperties(int id, int depth) {
     if (!document_->validObject(id)) return;
     const auto& o = document_->doc.arr[id];
+    bool layoutPaddingHeader = false;
     for (auto p : properties(o)) {
+        if (!layoutPropertyVisible(o, p)) continue;
         if (objectType(o) == "cc.Node") {
             if (p.name == "skewX") { drawSkew(id, depth); continue; }
             if (p.name == "skewY" || p.name == "is3DNode") continue;
@@ -2219,6 +2257,22 @@ void Inspector::drawProperties(int id, int depth) {
             if (p.name == "duration" && transition != 1 && transition != 3) continue;
         }
         if (p.readOnly && propertyValue(o, p).is_null()) continue;
+        if (objectType(o) == "cc.Layout" && p.name.rfind("padding", 0) == 0 &&
+            (p.name == "paddingLeft" || p.name == "paddingRight" ||
+             p.name == "paddingTop" || p.name == "paddingBottom")) {
+            if (!layoutPaddingHeader) {
+                ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+                const auto caption = inspectorLabel("Padding", language_);
+                ImGui::TextUnformatted(caption.c_str());
+                const auto header = std::to_string(id) + ":layout-padding";
+                record(header); propertyLabels[header] = caption;
+                layoutPaddingHeader = true;
+            }
+            // Group captions are presentation only; keep storage paths and tooltips.
+            p.label = p.name.substr(7);
+            drawValue(id, "/" + token(key), p, propertyValue(o, p), depth + 1);
+            continue;
+        }
         drawValue(id, "/" + token(key), p, propertyValue(o, p), depth);
     }
 }
