@@ -37,6 +37,11 @@ std::string token(const std::string& s) {
     return out;
 }
 std::string fieldId(int id, const std::string& path) { return std::to_string(id) + ":" + path; }
+float luaVariableNameOffset(size_t count, float scale) {
+    const auto lastIndex = "[" + std::to_string(count > 0 ? count - 1 : 0) + "]";
+    return ImGui::CalcTextSize("-").x + 2 * ImGui::GetStyle().FramePadding.x +
+        ImGui::CalcTextSize(lastIndex.c_str()).x + 6 * scale;
+}
 void fitPropertyComboOptions(float textWidth) {
     const auto& style = ImGui::GetStyle();
     const float maximum = std::max(1.0f, ImGui::GetWindowViewport()->WorkSize.x - 2 * style.WindowPadding.x);
@@ -1612,10 +1617,47 @@ void Inspector::drawReferenceDropChoice() {
     }
     ImGui::EndPopup();
 }
+void Inspector::drawLuaVariableRow(int id, const std::string& path, const Property& p,
+                                   int variableId, int index, const std::string& arrayPath) {
+    const auto& variable = document_->doc.arr[variableId];
+    const auto& owner = document_->doc.arr[id];
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3 * scale_, ImGui::GetStyle().ItemSpacing.y));
+    ImGui::BeginDisabled(p.readOnly);
+    ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    const float nameX = ImGui::GetCursorPosX() + luaVariableNameOffset(owner.at("variables").size(), scale_);
+    ImGui::AlignTextToFramePadding();
+    if (ImGui::SmallButton("-")) actions_.push_back({id, arrayPath, nullptr, true, index, p.type});
+    itemTooltip("删除数组元素", scale_);
+    record(fieldId(id, path) + ":remove");
+    ImGui::SameLine(); ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(p.label.c_str());
+    record(fieldId(id, path) + ":label");
+    propertyLabels[fieldId(id, path) + ":label"] = p.label;
+    const auto nameProperty = propertyFor(variable, "name");
+    const auto namePath = "/" + token(storageKey(variable, nameProperty));
+    ImGui::SameLine(); ImGui::SetCursorPosX(nameX);
+    ImGui::BeginDisabled(nameProperty.readOnly);
+    drawScalar(variableId, namePath, nameProperty, propertyValue(variable, nameProperty));
+    ImGui::EndDisabled();
+    ImGui::TableSetColumnIndex(1);
+    const auto nodeProperty = propertyFor(variable, "node");
+    const auto nodePath = "/" + token(storageKey(variable, nodeProperty));
+    const auto nodeValue = propertyValue(variable, nodeProperty);
+    ImGui::PushID(fieldId(variableId, nodePath).c_str());
+    drawNodeReference(variableId, nodePath, nodeProperty, nodeValue, displayPath(referenceName(nodeValue)));
+    ImGui::PopID();
+    ImGui::EndDisabled(); ImGui::PopStyleVar();
+}
 void Inspector::drawValue(int id, const std::string& path, const Property& p, const ordered_json& v, int depth,
                           int removeIndex, const std::string& arrayPath) {
     if (depth > 16) return;
     ImGui::PushID(fieldId(id, path).c_str());
+    const int ref = refId(v);
+    if (removeIndex >= 0 && arrayPath == "/variables" && objectType(document_->doc.arr[id]) == "cc.LuaBind" &&
+        document_->validObject(ref) && objectType(document_->doc.arr[ref]) == "cc.LuaVariable") {
+        drawLuaVariableRow(id, path, p, ref, removeIndex, arrayPath);
+        ImGui::PopID(); return;
+    }
     const bool fallbackTips = objectType(document_->doc.arr[id]) != "cc.Widget";
     ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
     if (depth) ImGui::Indent(depth * 8.0f * scale_);
@@ -1629,7 +1671,6 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     const auto originalLabel = p.label.empty() ? p.name : p.label;
     const auto label = inspectorLabel(originalLabel, language_);
     const auto type = objectType(v);
-    const int ref = refId(v);
     const bool inlineReference = ref >= 0 && document_->validObject(ref) && isValueObjectType(objectType(document_->doc.arr[ref]));
     const bool vector = type == "cc.Vec2" || type == "cc.Vec3" || type == "cc.Vec4" || type == "cc.Size";
     const bool color = type == "cc.Color";
@@ -1641,11 +1682,13 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     const std::string ownerType = objectType(document_->doc.arr[id]);
     const bool animationComponent = ownerType == "cc.Animation" || ownerType == "cc.SkeletonAnimation";
     const bool animationClipList = animationComponent && path == "/_clips";
+    const bool luaBindList = ownerType == "cc.LuaBind" &&
+        (path == "/variables" || path == "/fadeInClips" || path == "/fadeOutClips");
     const bool animationClipRow = animationComponent && animation_.clips != nullptr &&
         path.rfind("/_clips/", 0) == 0 && reference;
     bool open = false;
     if (expandable) {
-        if (animationClipList) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+        if (animationClipList || luaBindList) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
         const auto pos = ImGui::GetCursorScreenPos();
         open = ImGui::TreeNodeEx("##expand", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen, "");
         record(fieldId(id, path) + ":expand");
@@ -1776,6 +1819,17 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         ImGui::BeginDisabled(p.readOnly);
         if (inlineReference) drawProperties(ref, depth + 1);
         else if (v.is_array()) {
+            if (ownerType == "cc.LuaBind" && path == "/variables") {
+                ImGui::TableNextRow();
+                for (int column = 0; column < 2; ++column) {
+                    ImGui::TableSetColumnIndex(column);
+                    if (column == 0) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + luaVariableNameOffset(v.size(), scale_));
+                    const auto caption = inspectorLabel(column == 0 ? "Name" : "Node", language_);
+                    ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(caption.c_str());
+                    const auto key = fieldId(id, path) + (column == 0 ? ":name-header" : ":node-header");
+                    record(key); propertyLabels[key] = caption;
+                }
+            }
             for (size_t i = 0; i < v.size(); ++i) {
                 Property element = p; element.array = false; element.label = "[" + std::to_string(i) + "]";
                 element.tooltip.clear();
@@ -3500,8 +3554,9 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
                           objectType(document.doc.arr[id]) == "cc.SkeletonAnimation")) drawAnimation(id);
         else if (open && objectType(document.doc.arr[id]) == "cc.Widget") drawWidget(id);
         else if (open && ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.43f);
-            ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.57f);
+            const float propertyWidth = objectType(document.doc.arr[id]) == "cc.LuaBind" ? 0.5f : 0.43f;
+            ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, propertyWidth);
+            ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 1 - propertyWidth);
             drawProperties(id);
             ImGui::EndTable();
         }

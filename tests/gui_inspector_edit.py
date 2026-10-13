@@ -170,6 +170,7 @@ def main():
     parser.add_argument("--widget-only", action="store_true")
     parser.add_argument("--panel-only", action="store_true")
     parser.add_argument("--wheel-only", action="store_true")
+    parser.add_argument("--lua-only", action="store_true")
     args = parser.parse_args()
     if args.widget_only:
         OUT = ROOT / "tests" / "out" / "gui_widget"
@@ -181,6 +182,10 @@ def main():
         PREFABS = PROJECT / "assets" / "Prefab"
     elif args.wheel_only:
         OUT = ROOT / "tests" / "out" / "gui_numeric_wheel"
+        PROJECT = OUT / "project"
+        PREFABS = PROJECT / "assets" / "Prefab"
+    elif args.lua_only:
+        OUT = ROOT / "tests" / "out" / "gui_lua_bind"
         PROJECT = OUT / "project"
         PREFABS = PROJECT / "assets" / "Prefab"
     PREFABS.mkdir(parents=True, exist_ok=True)
@@ -206,6 +211,9 @@ def main():
     font_uuid = "10000000-0000-4000-8000-000000000001"
     (fonts / "TestFont.ttf.meta").write_text(json.dumps({"uuid": font_uuid, "importer": "ttf-font"}), encoding="utf-8")
 
+    if args.lua_only:
+        run_lua_tests(args)
+        return
     if args.widget_only:
         run_widget_tests(args)
         return
@@ -396,12 +404,11 @@ def main():
     assert cleared_confirmed["document"][12]["_spriteFrame"] is None and cleared_confirmed["dirty"]
 
     arrays, before, after = run(args.exe, "lua_array", [{"frame": 2, "op": "scroll", "y": 2000}] +
-        click(6, "4:/variables:expand") + click(10, "4:/variables:add") +
-        click(14, "4:/variables/1:expand") + text_edit(18, "13:/name", "NewBinding"), frames=30)
+        click(10, "4:/variables:add") + text_edit(18, "13:/name", "NewBinding"), frames=30)
     assert len(arrays["document"][4]["variables"]) == 2 and arrays["document"][13]["name"] == "NewBinding"
     assert before == after and arrays["dirty"]
     removed, _, _ = run(args.exe, "lua_array_revert", [{"frame": 2, "op": "scroll", "y": 2000}] +
-        click(6, "4:/variables:expand") + click(10, "4:/variables:add") +
+        click(10, "4:/variables:add") +
         click(16, "4:/variables/1:remove"), frames=28)
     assert not removed["dirty"] and len(removed["document"]) == len(fixture())
     exported, before, after = run(args.exe, "export_unsaved", [{"frame": 2, "op": "set", "id": 2,
@@ -419,8 +426,119 @@ def main():
         assert controls["back"][2] <= controls["save"][0]
         if "panel-title" in controls:
             assert controls["panel-title"][2] <= controls["save"][0]
+    run_lua_tests(args)
     run_widget_tests(args)
     print("All inspector GUI scenarios passed; screenshots and reports:", OUT)
+
+
+def run_lua_tests(args):
+    from gui_node_reference import drag
+    from gui_list_view import hover_click as click
+
+    data = fixture()
+    data[1]["_components"] = [ref(4)]
+    data[10]["type"] = 2  # Hidden Type must survive edits and save, including non-Node values.
+    data[4]["fadeInClips"] = [{"__uuid__": "lua-fade-in"}]
+    data[4]["fadeOutClips"] = [{"__uuid__": "lua-fade-out"}]
+    setup = click(3, "1:section")
+
+    def case(name, actions=(), scale=1, source_data=None, frames=36):
+        result, before, after = run(args.exe, "lua_" + name, setup + list(actions),
+            data=data if source_data is None else source_data, scale=scale, frames=frames)
+        if not any(a["op"] == "save" for a in actions):
+            assert before == after, name
+        if len(result["document"]) > 10 and isinstance(result["document"][10], dict):
+            assert result["document"][10]["type"] == 2, name
+        return result
+
+    def assert_row(report, scale=1):
+        c = report["controls"]
+        keys = ["4:/variables/0:remove", "4:/variables/0:label", "10:/name", "10:/_node", "10:/_node:choose"]
+        assert all(k in c for k in keys), [k for k in keys if k not in c]
+        centers = [(c[k][1] + c[k][3]) / 2 for k in keys]
+        assert max(centers) - min(centers) <= scale, (keys, centers)
+        for left, right in zip(keys, keys[1:]):
+            assert c[left][2] <= c[right][0], (left, right, c[left], c[right])
+        bounds = c["node-panel"]
+        assert all(bounds[0] <= c[k][0] < c[k][2] <= bounds[2] for k in keys), (bounds, c)
+        assert "4:/variables/0:expand" not in c and "10:/type" not in c and "10:/type:label" not in c
+        assert "10:/name:label" not in c and "10:/_node:label" not in c
+        for header, value in [("4:/variables:name-header", "10:/name"), ("4:/variables:node-header", "10:/_node")]:
+            assert abs(c[header][0] - c[value][0]) <= scale and c[header][3] <= c[value][1], (header, value, c)
+        assert report["propertyLabels"]["4:/variables/0:label"] == "[0]"
+
+    for scale in (1, 1.5, 2):
+        for width in (360, 200):
+            long_data = json.loads(json.dumps(data))
+            long_data[10]["name"] = "VeryLongBindingName" * 20
+            report = case(f"layout_{width}_{scale}", [{"frame": 1, "op": "panel", "width": width * scale}],
+                          scale=scale, source_data=long_data)
+            assert_row(report, scale)
+            assert all(f"4:/{p}/0" in report["controls"] for p in ("fadeInClips", "fadeOutClips"))
+            assert report["document"] == long_data and not report["dirty"] and not report["canUndo"]
+            assert report["propertyLabels"]["4:/variables:name-header"] == "Name"
+            assert report["propertyLabels"]["4:/variables:node-header"] == "Node"
+
+    many_data = json.loads(json.dumps(data))
+    for index in range(1, 16):
+        variable = len(many_data)
+        many_data[4]["variables"].append(ref(variable))
+        many_data.append({"__type__": "cc.LuaVariable", "_node": ref(8), "name": f"Binding{index}", "type": 0})
+    many = case("many_bindings", source_data=many_data)
+    assert_row(many)
+    for index, reference in enumerate(many_data[4]["variables"]):
+        name_control = many["controls"][f'{reference["__id__"]}:/name']
+        assert name_control[0] == many["controls"]["10:/name"][0]
+        assert many["propertyLabels"][f"4:/variables/{index}:label"] == f"[{index}]"
+    assert many["document"] == many_data and not many["dirty"]
+
+    collapsed_actions = (click(8, "4:/variables:expand") + click(12, "4:/fadeInClips:expand") +
+                         click(16, "4:/fadeOutClips:expand"))
+    collapsed = case("collapsed", collapsed_actions)
+    assert not any(k in collapsed["controls"] for k in ("10:/name", "4:/fadeInClips/0", "4:/fadeOutClips/0"))
+    assert collapsed["document"] == data and not collapsed["dirty"]
+    reopened = case("reopened", collapsed_actions + click(20, "4:/variables:expand"))
+    assert_row(reopened)
+    assert "4:/fadeInClips/0" not in reopened["controls"] and not reopened["dirty"]
+    chinese = case("chinese", click(8, "inspector-language-zh"))
+    assert_row(chinese)
+    assert chinese["propertyLabels"]["4:/variables:name-header"] != "Name"
+    assert chinese["propertyLabels"]["4:/variables:node-header"] != "Node"
+
+    edit = text_edit(8, "10:/name", "RenamedBinding")
+    renamed = case("rename", edit)
+    assert renamed["document"][10]["name"] == "RenamedBinding" and renamed["dirty"]
+    undone = case("rename_undo", edit + [{"frame": 20, "op": "undo"}])
+    assert undone["document"] == data and not undone["dirty"]
+    redone = case("rename_redo", edit + [{"frame": 20, "op": "undo"}, {"frame": 24, "op": "redo"}])
+    assert redone["document"] == renamed["document"] and redone["dirty"]
+    saved = case("save", edit + [{"frame": 20, "op": "save"}])
+    saved_data = json.loads((PREFABS / "Working.prefab").read_text(encoding="utf-8"))
+    assert not saved["dirty"] and saved_data == saved["document"]
+    reloaded = case("reload", source_data=saved_data)
+    assert reloaded["document"] == saved_data and not reloaded["dirty"]
+
+    selection = click(8, "10:/_node:choose") + click(12, "node-choice:6")
+    pending = case("node_cancel", selection + click(16, "reference-close"))
+    assert pending["document"] == data and not pending["dirty"]
+    selected = case("node_select", selection + click(16, "reference-confirm"))
+    assert selected["document"][10]["_node"] == ref(6) and selected["dirty"]
+    dropped, before, after = run(args.exe, "lua_node_drop",
+        click(3, "back") + click(8, "inspector-toggle") + [{"frame": 12, "op": "inspect", "id": 1}] +
+        click(16, "1:section") + drag(24, 6, "10:/_node"), inspect=8, data=data, frames=42)
+    assert dropped["document"][10]["_node"] == ref(6) and dropped["document"][10]["type"] == 2
+    assert dropped["selected"] == 1 and dropped["dirty"] and before == after
+
+    added = case("add", click(8, "4:/variables:add") + text_edit(14, "13:/name", "NewBinding"))
+    assert added["document"][4]["variables"] == [ref(10), ref(13)]
+    assert added["document"][13]["name"] == "NewBinding" and added["document"][13]["type"] == 0
+    reverted = case("add_remove", click(8, "4:/variables:add") + click(14, "4:/variables/1:remove"))
+    assert reverted["document"] == data and not reverted["dirty"]
+    removed = case("remove", click(8, "4:/variables/0:remove"))
+    assert removed["document"][4]["variables"] == [] and removed["dirty"]
+    restored = case("remove_undo", click(8, "4:/variables/0:remove") + [{"frame": 14, "op": "undo"}])
+    assert restored["document"] == data and not restored["dirty"]
+    print("PASS LuaBind compact rows, default expansion, edits, references, history and save/reload")
 
 
 def run_wheel_tests(args):
