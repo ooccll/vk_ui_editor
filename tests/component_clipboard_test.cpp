@@ -47,6 +47,11 @@ void graph(const EditDocument& d) {
     check(validateNodeGraph(d.doc.arr, error), "valid graph after edit");
     check(pr::parsePrefabTreeData(d.doc.arr, tree, error), "parse edited document");
 }
+ordered_json compact(const ordered_json& source) {
+    std::vector<int> keep;
+    for (int id = 0; id < int(source.size()); ++id) if (!source[id].is_null()) keep.push_back(id);
+    return compactAndRemap(source, keep);
+}
 }
 int main() {
     try {
@@ -97,9 +102,16 @@ int main() {
             cross.items[0].clearedReferences == 1, "cross-file clears only unmapped references");
         check(target.doc.arr[8].is_null() && target.doc.arr[9].is_null() && target.doc.arr[10].is_null(), "retire overwritten private data");
         check(target.save().empty(), "save batch");
-        const auto saved = target.doc.arr;
-        check(target.load(target.doc.path).empty() && target.doc.arr == saved && !target.dirty(), "reload null records without renumbering");
+        const auto saved = compact(target.doc.arr);
+        std::string targetBytes, targetError;
+        check(readFileBin(target.doc.path, targetBytes, targetError) && targetBytes == dumpPrefab(saved), "save compacts null records like Cocos");
+        check(target.load(target.doc.path).empty() && target.doc.arr == saved && !target.dirty(), "reload compact records with remapped IDs");
         graph(target);
+        auto dangling = document("dangling.prefab");
+        dangling.doc.arr[8] = nullptr;
+        dangling.doc.arr[1]["dangling"] = mkRef(8);
+        dangling.modified = true;
+        check(dangling.save().find("已删除对象") != std::string::npos, "reject dangling reference during compact save");
         const auto noOp = target.revision;
         check(target.pasteComponents(1, {}).error.empty() && target.revision == noOp, "empty batch is no-op");
         check(!target.pasteComponents(-1, {label}).error.empty() && target.revision == noOp, "invalid target is atomic");
@@ -156,7 +168,7 @@ int main() {
         check(shared.doc.arr[2]["unknownData"]["peer"].is_null() && shared.doc.arr[6] == sharedData[6], "clear incoming refs while preserving node indices");
         graph(shared);
         check(shared.save().empty(), "save deletion");
-        const auto deletionSaved = shared.doc.arr;
+        const auto deletionSaved = compact(shared.doc.arr);
         check(shared.load(shared.doc.path).empty() && shared.doc.arr == deletionSaved, "reload deletion");
 
         auto multiple = document("multiple.prefab");

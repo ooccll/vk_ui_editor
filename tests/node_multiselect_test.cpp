@@ -19,6 +19,11 @@ ordered_json fixture() {
 std::string bytes(const fs::path& path) {
     std::string result, error; check(readFileBin(path, result, error), "read file"); return result;
 }
+ordered_json compact(const ordered_json& source) {
+    std::vector<int> keep;
+    for (int id = 0; id < int(source.size()); ++id) if (!source[id].is_null()) keep.push_back(id);
+    return compactAndRemap(source, keep);
+}
 }
 int main() {
     try {
@@ -69,7 +74,7 @@ int main() {
         check(childIds(d.doc.arr, 1) == std::vector<int>({5, 6, 7}) && bytes(file) == source, "delete stays in memory");
         check(d.undo() && d.doc.arr == original && d.redo(), "delete undo redo");
         check(d.save().empty(), "save batch");
-        EditDocument reloaded; check(reloaded.load(file).empty() && reloaded.doc.arr == d.doc.arr, "reload batch");
+        EditDocument reloaded; check(reloaded.load(file).empty() && reloaded.doc.arr == compact(d.doc.arr), "reload batch with compact IDs");
         check(d.undo(), "restore nodes");
         check(d.copyNodes({1, 3}, snapshots).empty() && snapshots.size() == 1, "root copy allowed");
         check(d.copyNodes({7, 2}, snapshots).empty(), "capture clipboard batch");

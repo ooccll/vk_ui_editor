@@ -39,6 +39,11 @@ void graph(const EditDocument& document) {
     check(validateNodeGraph(document.doc.arr, error), error);
     check(pr::parsePrefabTreeData(document.doc.arr, tree, error), error);
 }
+ordered_json compact(const ordered_json& source) {
+    std::vector<int> keep;
+    for (int id = 0; id < int(source.size()); ++id) if (!source[id].is_null()) keep.push_back(id);
+    return compactAndRemap(source, keep);
+}
 }
 int main() {
     try {
@@ -65,10 +70,10 @@ int main() {
         check(d.dirty() && d.dirtyAll && d.revision == initialRevision + 1, "one revision and full refresh");
         std::string disk, error; check(readFileBin(d.doc.path, disk, error) && disk == bytes, "delete only changes memory");
         check(d.save().empty(), "save deletion");
-        EditDocument saved; check(saved.load(d.doc.path).empty() && saved.doc.arr == d.doc.arr && !d.dirty(), "reload deletion");
+        EditDocument saved; check(saved.load(d.doc.path).empty() && saved.doc.arr == compact(d.doc.arr) && !d.dirty(), "reload deletion with compact IDs");
         const auto paste = d.pasteNodes(1, {snapshot}); check(paste.error.empty(), "snapshot survives source deletion"); graph(d);
         const int pasted = paste.roots[0]; const auto pastedToken = d.objectToken(pasted);
-        check(d.removeNode(pasted).error.empty() && d.doc.arr == saved.doc.arr && d.objectToken(pasted) != pastedToken, "delete new paste trims appended unreachable data");
+        check(d.removeNode(pasted).error.empty() && compact(d.doc.arr) == saved.doc.arr && d.objectToken(pasted) != pastedToken, "delete new paste trims appended unreachable data");
         check(!d.dirty(), "paste then delete restores saved content");
 
         auto discard = document("discard.prefab");

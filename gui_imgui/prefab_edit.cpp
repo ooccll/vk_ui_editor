@@ -348,6 +348,39 @@ void clearObjectReferences(ordered_json& value, const std::set<int>& removed) {
     if (removed.count(refId(value))) { value = nullptr; return; }
     if (value.is_structured()) for (auto& child : value) clearObjectReferences(child, removed);
 }
+std::string compactSaveSnapshot(const ordered_json& source, ordered_json& snapshot) {
+    if (!source.is_array()) return "预制对象列表无效";
+    std::set<int> live;
+    std::vector<int> keep;
+    keep.reserve(source.size());
+    for (int id = 0; id < int(source.size()); ++id) {
+        if (!source[id].is_null()) { live.insert(id); keep.push_back(id); }
+    }
+    std::string error;
+    std::function<void(const ordered_json&, int)> validate = [&](const ordered_json& value, int owner) {
+        if (!error.empty()) return;
+        if (value.is_object()) {
+            for (auto it = value.begin(); it != value.end(); ++it) {
+                if (it.key() == "__id__" && it.value().is_number_integer()) {
+                    const auto rawId = it.value().get<int64_t>();
+                    const int id = rawId < std::numeric_limits<int>::min() ||
+                        rawId > std::numeric_limits<int>::max() ? -1 : int(rawId);
+                    if (rawId >= int64_t(source.size()) || (id >= 0 && !live.count(id))) {
+                        error = "预制包含指向已删除对象的引用：对象 " + std::to_string(id) +
+                            (owner >= 0 ? "（对象 " + std::to_string(owner) + "）" : "");
+                        return;
+                    }
+                } else validate(it.value(), owner);
+            }
+        } else if (value.is_array()) {
+            for (const auto& child : value) validate(child, owner);
+        }
+    };
+    for (int id : keep) validate(source[id], id);
+    if (!error.empty()) return error;
+    snapshot = compactAndRemap(source, keep);
+    return {};
+}
 std::set<int> retireInternalObjects(ordered_json& arr, const std::set<int>& candidates) {
     std::set<int> live;
     std::function<void(const ordered_json&)> trace = [&](const ordered_json& value) {
@@ -1294,9 +1327,14 @@ std::string EditDocument::save() {
     std::string now, err;
     if (!readFileBin(doc.path, now, err)) return err;
     if (now != sourceBytes) return "源 prefab 已被外部修改，未覆盖文件；请保留修改并处理冲突";
-    err = doc.save();
+    ordered_json snapshot;
+    err = compactSaveSnapshot(doc.arr, snapshot);
     if (!err.empty()) return err;
-    saved = doc.arr; sourceBytes = doc.serialize(); modified = false;
+    PrefabDoc output = doc;
+    output.arr = std::move(snapshot);
+    err = output.save();
+    if (!err.empty()) return err;
+    saved = doc.arr; sourceBytes = output.serialize(); modified = false;
     return "";
 }
 std::string EditDocument::saveAs(const fs::path& path, bool overwrite) {
@@ -1308,7 +1346,12 @@ std::string EditDocument::saveAs(const fs::path& path, bool overwrite) {
     const bool exists = fs::exists(absolute, ec);
     if (ec) return "无法检查保存路径：" + ec.message();
     if (exists && !overwrite) return "目标 prefab 已存在，未覆盖文件";
-    const auto bytes = doc.serialize();
+    ordered_json snapshot;
+    const auto compactError = compactSaveSnapshot(doc.arr, snapshot);
+    if (!compactError.empty()) return compactError;
+    PrefabDoc output = doc;
+    output.arr = std::move(snapshot);
+    const auto bytes = output.serialize();
     std::string error;
     if (!writeFileBin(absolute, bytes, error)) return error;
     doc.path = absolute; saved = doc.arr; sourceBytes = bytes; modified = false; untitled_ = false;
