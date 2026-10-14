@@ -367,7 +367,7 @@ gui_imgui\build\vk_ui_editor.exe --no-auto-index
     `priority 3（有启用可渲染组件）/ 2（有启用可交互组件）/ 1（其他）` → 绘制顺序晚者 →
     面积小者 → 层级深者 → `node_id`；轮换列表按层级路径（文档序）排列
     （`_order_preview_hit_candidates`）。有对拍：`tests/gui_hover_pick_parity.py`
-    默认会把没有图片或文字的空白可见控件也加入候选；勾选「仅选中可见控件」后只保留有可见渲染内容的节点。
+    没有图片或文字的空白可见控件同样会加入候选；隐藏节点仍按可见性规则排除。
 - 右列：节点树（内核 manifest 骨架字段）、**贯通整个窗口高度**；用**路径**做稳定 ID，
   展开状态跨帧保留；点树行与点画布双向联动（画布选中会自动展开、选中并**滚动**到该节点）。
   画布左键或右键选中时，仅在目标行超出可视范围时纵向滚动；已可见时保持位置，重复选择可重新定位。
@@ -570,7 +570,7 @@ gui_imgui\build\vk_ui_editor.exe --no-auto-index
   「显示选项」右边；宽度不足时缩放控件独占下一行。滑条与 Ctrl+滚轮、窗口适配及分页恢复
   共用当前缩放状态，只改变预览视图，不重新渲染图片，也不影响保存/导出。滑条提示还说明
   可在预览图上按住鼠标右键拖动图片。预览选项全部收进「显示选项」
-  下拉：**Lua 动态Widget / 仅选中可见控件 / 显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 /
+  下拉：**Lua 动态Widget / 显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 /
   内容包围盒居中 / 显示线框 / 显示节点名**（前者改变**立即重渲染**，线框与名称是画布叠加、
   即时生效）；「Lua 动态Widget」勾上即注入动态子控件并画其填充/边框
 - 预览选项对应原版 `chk_*` 与 `_current_render_options`：
@@ -581,7 +581,6 @@ gui_imgui\build\vk_ui_editor.exe --no-auto-index
   | 显示背景图 | `RenderOptions.showBackground` | **开** | **开** |
   | 渲染精灵 | `RenderOptions.sprites` | 开 | 开 |
   | Lua 动态Widget | `RenderOptions.lua` + 注入，并同时控制 `RenderOptions.dynamicOverlay`（填充/边框） | 关 | 关 |
-  | 仅选中可见控件 | 画布命中候选过滤（不改变渲染） | 关 | — |
   | 根节点坐标生效 | `PipelineOptions.cocosCanvas` | **关** | 关 |
   | 显示线框 | 画布叠加（**近似**，见下） | 关 | 关 |
   | 显示节点名 | 画布叠加（**近似**，见下） | 关 | 关 |

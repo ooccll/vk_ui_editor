@@ -542,8 +542,6 @@ struct AppState {
     bool showBackground = true; // chk_show_background（显示背景图）；本版默认开（用户要求）
     bool sprites = true;        // chk_sprites（渲染精灵）
     bool dynamicOverlay = true; // !chk_hide_dynamic_border（动态控件填充/边框）
-    // 画布命中是否只包含有可见渲染内容的节点；默认关闭，允许选中空白可见节点。
-    bool hitVisibleOnly = false;
     // 界面上「动态控件填充/边框」已并入「Lua 动态Widget」一个开关（勾选即同时打开两者）。
     // 仍保留独立字段与 CLI 开关：一是 `--lua` / `--no-dynamic-overlay` 的逐字节对拍要用，
     // 二是没有注入 Lua 时 dynamicOverlay 本就是空转（动态控件几何为空）。
@@ -936,39 +934,29 @@ bool nodeVisibleWith(const std::set<int>& hidden, const std::set<int>& forced, i
 // 命中优先级（定义见下方 hitPriority；此处前置声明供 collectHits 使用）
 int hitPriority(const ordered_json& entry);
 
-// 递归收集节点包围盒（文档坐标，右/下为含边界）。隐藏节点始终不参与命中；
-// hitVisibleOnly 开启时额外过滤没有可见渲染内容的空白节点。
+// 递归收集节点包围盒（文档坐标，右/下为含边界）；不可见节点（含其后代）不参与命中
 void collectHits(const ordered_json& entry, std::vector<int>& path, int& order,
                  std::vector<AppState::HitNode>& out, const AppState& st, bool parentVisible) {
     const int idx = pr::intOr(pr::member(entry, "itemIndex"), -1);
     const bool active = pr::truthy(pr::member(entry, "active"));
     const bool visible = parentVisible && nodeVisibleWith(st.hiddenNodes, st.forcedVisibleNodes, idx, active);
     if (!visible) return;
-    const bool hasSpriteContent = st.sprites && pr::member(entry, "sprite").is_object();
-    const bool hasTextContent = !st.noText && pr::member(entry, "text").is_object();
-    // 其它可渲染组件（Mask/Graphics/粒子等）没有统一的 sprite/text 字段，
-    // 仍按命中优先级保留；Sprite/Label 则遵循当前“渲染精灵/显示文字”开关。
-    const bool hasVisibleContent = hasSpriteContent || hasTextContent ||
-        (!pr::member(entry, "sprite").is_object() && !pr::member(entry, "text").is_object() &&
-         hitPriority(entry) >= 3);
-    if (!st.hitVisibleOnly || hasVisibleContent) {
-        AppState::HitNode h;
-        h.path = path;
-        h.name = pr::strOr(pr::member(entry, "name"), "");
-        h.kind = pr::strOr(pr::member(entry, "kind"), "");
-        h.type = pr::strOr(pr::member(entry, "type"), "");
-        const ordered_json& b = pr::member(entry, "bounds");
-        h.l = static_cast<float>(pr::numOr(pr::member(b, "left"), 0.0));
-        h.t = static_cast<float>(pr::numOr(pr::member(b, "top"), 0.0));
-        h.r = h.l + static_cast<float>(pr::numOr(pr::member(b, "width"), 0.0));
-        h.b = h.t + static_cast<float>(pr::numOr(pr::member(b, "height"), 0.0));
-        h.order = order++;
-        h.depth = static_cast<int>(path.size()) - 1;
-        h.itemIndex = idx;
-        h.area = (h.r - h.l) * (h.b - h.t);
-        h.priority = hitPriority(entry);
-        out.push_back(std::move(h));
-    }
+    AppState::HitNode h;
+    h.path = path;
+    h.name = pr::strOr(pr::member(entry, "name"), "");
+    h.kind = pr::strOr(pr::member(entry, "kind"), "");
+    h.type = pr::strOr(pr::member(entry, "type"), "");
+    const ordered_json& b = pr::member(entry, "bounds");
+    h.l = static_cast<float>(pr::numOr(pr::member(b, "left"), 0.0));
+    h.t = static_cast<float>(pr::numOr(pr::member(b, "top"), 0.0));
+    h.r = h.l + static_cast<float>(pr::numOr(pr::member(b, "width"), 0.0));
+    h.b = h.t + static_cast<float>(pr::numOr(pr::member(b, "height"), 0.0));
+    h.order = order++;
+    h.depth = static_cast<int>(path.size()) - 1;
+    h.itemIndex = idx;
+    h.area = (h.r - h.l) * (h.b - h.t);
+    h.priority = hitPriority(entry);
+    out.push_back(std::move(h));
     const ordered_json& children = pr::member(entry, "children");
     if (children.is_array()) {
         for (int i = 0; i < static_cast<int>(children.size()); i++) {
@@ -3753,7 +3741,6 @@ ordered_json buildPreviewStateJson(const AppState& st) {
     s["names"] = st.showNames;
     s["lua"] = st.injectLua;
     s["hide_dynamic_border"] = !st.dynamicOverlay;
-    s["select_visible_only"] = st.hitVisibleOnly;
     s["cocos_canvas"] = st.cocosCanvas;
     s["show_ruler"] = st.showRuler;
     char zoom[32];
@@ -3777,7 +3764,6 @@ void applyPreviewState(AppState& st, const ordered_json& s) {
     st.showNames = asBool("names", st.showNames);
     st.injectLua = asBool("lua", st.injectLua);
     st.dynamicOverlay = !asBool("hide_dynamic_border", !st.dynamicOverlay);
-    st.hitVisibleOnly = asBool("select_visible_only", st.hitVisibleOnly);
     st.cocosCanvas = asBool("cocos_canvas", st.cocosCanvas);
     st.showRuler = asBool("show_ruler", st.showRuler);
     const ordered_json& sc = pr::member(s, "scale");
@@ -7309,17 +7295,6 @@ void drawUi(AppState& st, bool& wantQuit) {
             st.dynamicOverlay = st.injectLua;
             if (st.editDocument->hasDocument()) renderPrefab(st, st.currentAbs);
         }
-        const bool hitVisibleOnlyChanged = drawCheckbox("仅选中可见控件", &st.hitVisibleOnly);
-        recordUiControl(st, "preview-select-visible-only");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("勾选：鼠标只能选中有可见渲染内容的控件。\n"
-                              "取消勾选：也可以选中没有图片或文字的空白可见控件。\n"
-                              "active=false、父级隐藏或手动隐藏的控件始终不能选中。\n"
-                              "此选项不改变预览图的实际渲染结果。");
-        if (hitVisibleOnlyChanged) {
-            if (st.editDocument->hasDocument()) renderPrefab(st, st.currentAbs);
-            saveGuiState(st);
-        }
         bool showText = !st.noText;
         if (drawCheckbox("显示文字", &showText)) {
             st.noText = !showText;
@@ -7354,7 +7329,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     recordUiControl(st, "preview-display-options");
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 显示文字 / 显示背景图 / 渲染精灵 /\n"
-                          "仅选中可见控件 / 根节点坐标生效 / 内容包围盒居中 / 显示线框 / 显示节点名");
+                          "根节点坐标生效 / 内容包围盒居中 / 显示线框 / 显示节点名");
     if (wrapZoomControls) ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - zoomControlsWidth));
     else ImGui::SameLine();
     drawZoomControls(zoomControlsWidth);

@@ -11,8 +11,6 @@
 用与界面完全相同的规则算出默认悬停项并打印 doc 坐标与节点名；本脚本用 manifest 骨架
 （`manifest --skeleton-only --with-index`）独立复算同一 doc 坐标下的结果并比对。
 
-测试使用默认的 `select_visible_only=false`，因此有效可见但没有图片或文字的空白节点也属于候选。
-
 已知近似（本题不覆盖）：
   * 骨架的 components 含**未启用**的组件，故 Mask/Graphics/Button 等的优先级可能高估；
     精灵/文本以骨架的 sprite/text 字段为准（这两个字段只在启用时才出现）。
