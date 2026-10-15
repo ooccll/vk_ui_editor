@@ -122,7 +122,22 @@ def main():
         export = Image.open(args.exe.resolve().parent / "out/Working.png").convert("RGBA")
         pixel(export,(0,255,0,255)); pixel(image,(0,127,128,255))
 
-    enabled, _ = run("gizmo", enable(22))
+    clicked, _ = run("canvas_pass_through", hover_click(22,"preview-view"))
+    assert clicked["selected"]==3
+    context, _ = run("canvas_context_pass_through", hover_click(22,"preview-view",button=1))
+    assert context["selected"]==3 and "node-delete" in context["controls"]
+    assert "node-delete-reference" not in context["controls"]
+    for ticks in (1,2,3,4):
+        cycled, _ = run("canvas_cycle_"+str(ticks),
+            ui.wheel(22,"preview-view",ticks)+hover_click(26,"preview-view"))
+        assert cycled["selected"] in (-1,1,2,3)
+    empty=copy.deepcopy(data); empty[2]["_active"]=empty[3]["_active"]=False
+    blank, _ = run("reference_only_canvas_blank",hover_click(22,"preview-view"),fixture=empty)
+    assert blank["selected"]==-1 and len(blank["temporaryReferences"])==1
+    tree_selected, _ = run("tree_select_reference",
+        hover_click(22,"preview-view")+hover_click(28,"node:-2"))
+    assert tree_selected["selected"]==-2
+    enabled, _ = run("gizmo", hover_click(19,"preview-view")+hover_click(22,"node:-2")+enable(26))
     assert enabled["moveGizmo"]["visible"] and not enabled["moveGizmo"]["error"]
     for handle, delta in (("x",(35,0)),("y",(0,-28)),("xy",(35,-28))):
         moved, _ = run("gizmo_"+handle, enable(22)+gizmo_drag(enabled,handle,delta,frame=34))

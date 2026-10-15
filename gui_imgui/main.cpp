@@ -5258,6 +5258,8 @@ void collectHitsAt(const AppState& st, float dx, float dy, std::vector<int>& can
     preferred = -1;
     for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
         const AppState::HitNode& n = st.hits[i];
+        // Keep reference geometry for tree selection and gizmos, but let canvas input pass through it.
+        if (isTempReference(st, n.itemIndex)) continue;
         if (dx >= n.l && dx <= n.r && dy >= n.t && dy <= n.b) cands.push_back(i);
     }
     if (cands.empty()) return;
