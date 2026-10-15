@@ -7736,6 +7736,9 @@ void drawUi(AppState& st, bool& wantQuit) {
             st.hoverCands.clear(); st.hoverIdx = 0; st.lastHoverName.clear();
             saveGuiState(st);
         }
+        // 线框/名称是画布叠加（不重渲染，勾选即时生效）
+        drawCheckbox("显示线框", &st.showWireframe);
+        drawCheckbox("显示节点名", &st.showNames);
         bool showText = !st.noText;
         if (drawCheckbox("显示文字", &showText)) {
             st.noText = !showText;
@@ -7762,15 +7765,12 @@ void drawUi(AppState& st, bool& wantQuit) {
                               "关掉则回到 Cocos / CLI 的「锚点居中」口径，位置与 Cocos 完全一致。\n"
                               "开启时会覆盖根节点 cc.Widget 的贴边摆放。\n"
                               "移动变换工具开启期间，保持当前布局平移，避免拖动时重新居中。");
-        // 线框/名称是画布叠加（不重渲染，勾选即时生效）
-        drawCheckbox("显示线框", &st.showWireframe);
-        drawCheckbox("显示节点名", &st.showNames);
         ImGui::EndCombo();
     }
     recordUiControl(st, "preview-display-options");
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 优先选可见渲染节点 / 显示文字 / 显示背景图 / 渲染精灵 /\n"
-                          "根节点坐标生效 / 内容包围盒居中 / 显示线框 / 显示节点名");
+        ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 优先选可见渲染节点 / 显示线框 / 显示节点名 /\n"
+                          "显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 / 内容包围盒居中");
     if (wrapZoomControls) ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - zoomControlsWidth));
     else ImGui::SameLine();
     drawZoomControls(zoomControlsWidth);
