@@ -189,6 +189,10 @@ prefab_preview_c++.exe render Bag/PanelBag.prefab --out tests/out/rN.png
 
 ### 4.10 画布悬停/选中与树联动
 
+新增“优先选可见渲染节点”（位于“Lua 动态Widget”下，默认关闭）。关闭时按面积小、层级深、绘制晚、节点 ID 字符串大排序；开启时保留原组件优先排序。悬停、点击与批量命中共用规则，零面积节点排除。选项按分页保存并通过 `prefer_visible_renderable` 传递，旧配置默认关闭；切换不重渲染、不改变选择。动态 Widget 继续独立优先。
+
+以下数字是旧模式的历史验证记录；当前对拍脚本覆盖两种模式。
+
 `python tests/gui_hover_pick_parity.py` → 2 个 prefab × 72 个点 = **144 点 0 不一致**
 （默认悬停项按原版 `_preferred_preview_hit_candidate` 元组规则复算）。
 

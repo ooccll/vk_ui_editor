@@ -501,7 +501,7 @@ struct AppState {
     // 节点树
     ordered_json skeleton = ordered_json();
 
-    // 命中测试（由骨架 bounds 构建；顺序：优先绘制组件、越晚绘制越靠上、面积小者优先）
+    // 命中测试（由骨架 bounds 构建；支持小包围盒优先与渲染组件优先）
     struct HitNode {
         std::vector<int> path;
         std::string name, kind, type;
@@ -549,6 +549,7 @@ struct AppState {
     float logHeightBase = kFooterBaseH; // 用户指定的底部高度（96 DPI），小窗口临时夹取不覆盖偏好
     float logLayoutH = 0.0f;    // 本帧实际底部预留高度（测试报告）
     // 预览渲染开关（对应原版 chk_* 与 _current_render_options）
+    bool preferVisibleRenderable = false; // 画布默认优先小包围盒、深层节点
     bool injectLua = false;     // chk_lua（Lua 动态Widget）
     bool noText = false;        // !chk_show_text（显示文字）
     bool showBackground = true; // chk_show_background（显示背景图）；本版默认开（用户要求）
@@ -1148,13 +1149,16 @@ int hitPriority(const ordered_json& entry) {
     return 1;
 }
 
-// 对应 _preferred_preview_hit_candidate = max(元组)：
-//   priority 大者优先 → 绘制顺序晚者 → 面积小者 → 层级深者 → node_id 字符串大者
-bool hitPreferredGreater(const AppState::HitNode& a, const AppState::HitNode& b) {
-    if (a.priority != b.priority) return a.priority > b.priority;
-    if (a.order != b.order) return a.order > b.order;
+// 勾选时保留旧的组件优先规则；默认优先小包围盒，再选更深的节点。
+bool hitPreferredGreater(const AppState::HitNode& a, const AppState::HitNode& b,
+                         bool preferVisibleRenderable) {
+    if (preferVisibleRenderable) {
+        if (a.priority != b.priority) return a.priority > b.priority;
+        if (a.order != b.order) return a.order > b.order;
+    }
     if (a.area != b.area) return a.area < b.area;
     if (a.depth != b.depth) return a.depth > b.depth;
+    if (a.order != b.order) return a.order > b.order;
     return std::to_string(a.itemIndex) > std::to_string(b.itemIndex);
 }
 
@@ -4018,6 +4022,7 @@ ordered_json buildPreviewStateJson(const AppState& st) {
     s["wireframe"] = st.showWireframe;
     s["names"] = st.showNames;
     s["lua"] = st.injectLua;
+    s["prefer_visible_renderable"] = st.preferVisibleRenderable;
     s["hide_dynamic_border"] = !st.dynamicOverlay;
     s["cocos_canvas"] = st.cocosCanvas;
     s["show_ruler"] = st.showRuler;
@@ -4041,6 +4046,7 @@ void applyPreviewState(AppState& st, const ordered_json& s) {
     st.showWireframe = asBool("wireframe", st.showWireframe);
     st.showNames = asBool("names", st.showNames);
     st.injectLua = asBool("lua", st.injectLua);
+    st.preferVisibleRenderable = asBool("prefer_visible_renderable", false);
     st.dynamicOverlay = !asBool("hide_dynamic_border", !st.dynamicOverlay);
     st.cocosCanvas = asBool("cocos_canvas", st.cocosCanvas);
     st.showRuler = asBool("show_ruler", st.showRuler);
@@ -5225,21 +5231,22 @@ void injectShotKey(const std::string& spec, bool down = true) {
     io.AddKeyEvent(key, down);
 }
 
-// 按原版口径从「光标处的候选」里选出默认悬停项：
+// 按当前模式从「光标处的候选」里选出默认悬停项：
 //   候选列表按文档序排列（_order_preview_hit_candidates）；默认项取元组最大者
 //   （_preferred_preview_hit_candidate）；列表变化时把索引重置到默认项，
 //   未变化时沿用索引并按长度取模（_update_preview_hover_candidates）。
-int preferredHitIndex(const std::vector<AppState::HitNode>& hits, const std::vector<int>& cands) {
+int preferredHitIndex(const AppState& st, const std::vector<int>& cands) {
+    const auto& hits = st.hits;
     int best = 0;
     for (int k = 1; k < static_cast<int>(cands.size()); k++) {
-        if (hitPreferredGreater(hits[cands[k]], hits[cands[best]])) best = k;
+        if (hitPreferredGreater(hits[cands[k]], hits[cands[best]], st.preferVisibleRenderable)) best = k;
     }
     return best;
 }
 
 int pickHoverIndex(AppState& st, const std::vector<int>& cands, bool listChanged) {
     if (cands.empty()) return -1;
-    const int best = preferredHitIndex(st.hits, cands);
+    const int best = preferredHitIndex(st, cands);
     if (listChanged) return best;
     return st.hoverIdx % static_cast<int>(cands.size());
 }
@@ -5260,11 +5267,12 @@ void collectHitsAt(const AppState& st, float dx, float dy, std::vector<int>& can
         const AppState::HitNode& n = st.hits[i];
         // Keep reference geometry for tree selection and gizmos, but let canvas input pass through it.
         if (isTempReference(st, n.itemIndex)) continue;
-        if (dx >= n.l && dx <= n.r && dy >= n.t && dy <= n.b) cands.push_back(i);
+        if (n.r > n.l && n.b > n.t && std::isfinite(n.area) &&
+            dx >= n.l && dx <= n.r && dy >= n.t && dy <= n.b) cands.push_back(i);
     }
     if (cands.empty()) return;
     sortCandidatesByDocOrder(st.hits, cands);
-    preferred = cands[preferredHitIndex(st.hits, cands)];
+    preferred = cands[preferredHitIndex(st, cands)];
 }
 
 // ---------------- 画布叠加：线框 / 名称（近似原版 renderer 的内嵌绘制）----------------
@@ -7675,6 +7683,17 @@ void drawUi(AppState& st, bool& wantQuit) {
             st.dynamicOverlay = st.injectLua;
             if (st.editDocument->hasDocument()) renderPrefab(st, st.currentAbs);
         }
+        recordUiControl(st, "preview-lua-widgets");
+        const bool pickModeChanged = drawCheckbox("优先选可见渲染节点", &st.preferVisibleRenderable);
+        recordUiControl(st, "preview-prefer-visible-renderable");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("勾选：沿用渲染组件优先、绘制顺序优先的选取规则。\n"
+                              "不勾选：优先选包围盒更小、层级更深的节点，包括空白容器。\n"
+                              "只改变画布选取，不改变图片渲染。");
+        if (pickModeChanged) {
+            st.hoverCands.clear(); st.hoverIdx = 0; st.lastHoverName.clear();
+            saveGuiState(st);
+        }
         bool showText = !st.noText;
         if (drawCheckbox("显示文字", &showText)) {
             st.noText = !showText;
@@ -7708,7 +7727,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
     recordUiControl(st, "preview-display-options");
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 显示文字 / 显示背景图 / 渲染精灵 /\n"
+        ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 优先选可见渲染节点 / 显示文字 / 显示背景图 / 渲染精灵 /\n"
                           "根节点坐标生效 / 内容包围盒居中 / 显示线框 / 显示节点名");
     if (wrapZoomControls) ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - zoomControlsWidth));
     else ImGui::SameLine();
@@ -8696,6 +8715,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"gpuCacheBytes",st.gpuPreview?st.gpuPreview->cacheBytes():0},
         {"imageHash", hash}, {"imageSize", {st.imgW, st.imgH}},
         {"previewHoverDoc", {st.lastHoverDocX, st.lastHoverDocY}},
+        {"previewHoverName", st.lastHoverName}, {"previewState", buildPreviewStateJson(st)},
         {"measurement", buildMeasurementReport(st)},
         {"treeScroll", {st.treeScrollX, st.treeScrollY}}, {"skeleton", st.skeleton},
         {"nodePanelCollapsed", st.nodePanelCollapsed}, {"nodePanelWidth", st.rightW},
@@ -9314,14 +9334,11 @@ int main(int argc, char** argv) {
         const int kids = static_cast<int>(pr::member(st.skeleton, "children").size());
         // 命中测试核对：文档中心 (800,450) 处的候选（无鼠标也能验证排序与包围盒）
         std::vector<int> cands;
-        for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
-            const AppState::HitNode& n = st.hits[i];
-            if (800.0f >= n.l && 800.0f <= n.r && 450.0f >= n.t && 450.0f <= n.b) cands.push_back(i);
-        }
-        sortCandidatesByDocOrder(st.hits, cands);
+        int preferred = -1;
+        collectHitsAt(st, 800.0f, 450.0f, cands, preferred);
         std::printf("hits=%d centerCands=%d top=%s", static_cast<int>(st.hits.size()),
                     static_cast<int>(cands.size()),
-                    cands.empty() ? "(none)" : st.hits[cands[preferredHitIndex(st.hits, cands)]].name.c_str());
+                    preferred < 0 ? "(none)" : st.hits[preferred].name.c_str());
         // 字体实际像素高度（自检不跑帧，GetFontSize()/CalcTextSize 需要活动字体，只能从
         // 样式与图集推算：有效字号 = FontSizeBase × FontScaleMain）
         const ImFontAtlas* atlas = ImGui::GetIO().Fonts;
@@ -9498,13 +9515,10 @@ int main(int argc, char** argv) {
             // 出图用：自动选中文档中心的命中节点，便于展示高亮
             // （--hover/--click 注入鼠标时不预选，否则「悬停项==选中项」会按原版规则不画虚线框）
             std::vector<int> cands;
-            for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
-                const AppState::HitNode& n = st.hits[i];
-                if (800.0f >= n.l && 800.0f <= n.r && 450.0f >= n.t && 450.0f <= n.b) cands.push_back(i);
-            }
-            sortCandidatesByDocOrder(st.hits, cands);
-            if (!cands.empty() && devMouse.empty()) {
-                selectHit(st, cands[preferredHitIndex(st.hits, cands)]);
+            int preferred = -1;
+            collectHitsAt(st, 800.0f, 450.0f, cands, preferred);
+            if (preferred >= 0 && devMouse.empty()) {
+                selectHit(st, preferred);
             }
         }
         if (findSimilar && !st.currentAbs.empty()) {

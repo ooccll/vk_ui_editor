@@ -388,9 +388,10 @@ gui_imgui\build\vk_ui_editor.exe --no-auto-index
     点它肉眼上就是「没点到东西」，故按空白处理；根节点仍可在**节点树**里点选。
     悬停时同样按空白处理（不画「点击后将被选中」的虚线框），保证虚线框与点击结果一致。
     **本版新增行为**，Python 参考版没有（`gui.py._on_preview_canvas_click` 命中为空时直接 `return None`，
-    参考版也不会把「只命中根节点」当空白）；命中规则本身（`collectHitsAt` / `_preferred_preview_hit_candidate`）
-    未改动，`tests/gui_hover_pick_parity.py` 仍走原口径
-  - 默认悬停项按原版口径（`_preferred_preview_hit_candidate` = 候选元组最大者）：
+    参考版也不会把「只命中根节点」当空白）；两种命中排序均由 `tests/gui_hover_pick_parity.py` 验证。
+  - 默认未勾选“优先选可见渲染节点”：按包围盒面积小者、层级深者、绘制顺序晚者、节点 ID 字符串大者选择；无有效面积的节点不参与画布命中。
+    该选项位于“Lua 动态Widget”下面，切换立即生效并按分页记忆，不改变图片或当前选择。旧会话缺少字段时默认不勾选。
+  - 勾选“优先选可见渲染节点”时按原版口径（`_preferred_preview_hit_candidate` = 候选元组最大者）：
     `priority 3（有启用可渲染组件）/ 2（有启用可交互组件）/ 1（其他）` → 绘制顺序晚者 →
     面积小者 → 层级深者 → `node_id`；轮换列表按层级路径（文档序）排列
     （`_order_preview_hit_candidates`）。有对拍：`tests/gui_hover_pick_parity.py`
@@ -597,9 +598,8 @@ gui_imgui\build\vk_ui_editor.exe --no-auto-index
   「显示选项」右边；宽度不足时缩放控件独占下一行。滑条与 Ctrl+滚轮、窗口适配及分页恢复
   共用当前缩放状态，只改变预览视图，不重新渲染图片，也不影响保存/导出。滑条提示还说明
   可在预览图上按住鼠标右键拖动图片。预览选项全部收进「显示选项」
-  下拉：**Lua 动态Widget / 显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 /
-  内容包围盒居中 / 显示线框 / 显示节点名**（前者改变**立即重渲染**，线框与名称是画布叠加、
-  即时生效）；「Lua 动态Widget」勾上即注入动态子控件并画其填充/边框
+  下拉：**Lua 动态Widget / 优先选可见渲染节点 / 显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 /
+  内容包围盒居中 / 显示线框 / 显示节点名**（渲染选项改变时立即重渲染；选取模式、线框与名称即时生效，不重渲染）；「Lua 动态Widget」勾上即注入动态子控件并画其填充/边框
 - 预览选项对应原版 `chk_*` 与 `_current_render_options`：
 
   | 界面标签 | 内核字段 | 本版默认 | 原版默认 |
@@ -608,6 +608,7 @@ gui_imgui\build\vk_ui_editor.exe --no-auto-index
   | 显示背景图 | `RenderOptions.showBackground` | **开** | **开** |
   | 渲染精灵 | `RenderOptions.sprites` | 开 | 开 |
   | Lua 动态Widget | `RenderOptions.lua` + 注入，并同时控制 `RenderOptions.dynamicOverlay`（填充/边框） | 关 | 关 |
+  | 优先选可见渲染节点 | 画布默认候选排序（不改变渲染） | 关 | — |
   | 根节点坐标生效 | `PipelineOptions.cocosCanvas` | **关** | 关 |
   | 显示线框 | 画布叠加（**近似**，见下） | 关 | 关 |
   | 显示节点名 | 画布叠加（**近似**，见下） | 关 | 关 |
@@ -751,7 +752,7 @@ GUI 现在默认**不勾**「根节点坐标生效」，所以对拍时要显式
 | `--ui-scale <f>` | 强制界面缩放（默认按显示器 DPI 自动）；`--ui-scale 1` 可固定出图客户区为 2282×1123、画布区 1634×920（预览 1:1、四周约 2% 余量），便于复现文档中的历史数值 |
 | `--state-file <path>` | 改用指定的 GUI 状态文件（默认用户数据目录下 `gui_state.json`）；给了它就各模式都会读状态 |
 | `--no-state` | 完全不读/不写 GUI 会话状态 |
-| `--preview-state <json>` | 继承预览选项（键名同原版 `_current_preview_state`：`sprites`/`show_background`/`show_text`/`wireframe`/`names`/`lua`/`hide_dynamic_border`/`cocos_canvas`/`scale`）；显式开关参数会覆盖它 |
+| `--preview-state <json>` | 继承预览选项（键名同原版 `_current_preview_state`：`sprites`/`show_background`/`show_text`/`wireframe`/`names`/`lua`/`prefer_visible_renderable`/`hide_dynamic_border`/`cocos_canvas`/`scale`）；显式开关参数会覆盖它 |
 | `--launch-dyn <idx>` | （配合 `--selftest --lua`）保留旧的跨实例测试入口，新开实例打开第 idx 条动态控件；界面右键已改为新分页 |
 | `--spawn-probe <file>` / `--probe-dump <file>` | 测试用：父实例用前者指定「子实例把解析结果写到哪」，子实例收到后者后写文件并直接退出（不开界面） |
 | `--print-state` / `--save-state-now` | （配合 `--selftest --state-file`）打印读回的状态 / 立即写一次状态 |
@@ -896,3 +897,5 @@ build\vk_ui_editor.exe --shot k.png --shot-frames 10 --ui-scale 1 --key "ctrl+pl
 本版用 Ctrl+滚轮 + 加载时自动适配窗口替代）。
 深色配色取自 `gui.py` 的 ttk clam 配置（`#1e1e24` 底 / `#1a1a22` 面板 / `#d4dce8` 字 /
 `#2a6496` 强调，见 `main.cpp` 顶部 `palette`）。
+
+画布选取模式专项回归：`python tests/gui_hit_modes.py`，使用本机 `PanelPvPJJCReview.prefab` 只读验证容器与行节点悬停/点击、选项位置、滚轮轮换、切换不改底图、状态恢复与动态控件优先。
