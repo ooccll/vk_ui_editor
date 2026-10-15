@@ -133,8 +133,12 @@ def copy_layout(result):
         assert abs(folder[1] - button[1]) < 1 and abs(folder[3] - button[3]) < 1, (folder, button)
         assert abs((folder[2] - folder[0]) - (folder[3] - folder[1])) < 1, folder
     assert controls["reference-open-current-dir"][2] < controls["reference-pending"][0]
-    # 搜索行以搜索框收尾，标签行的图标列不应超出它的右缘。
-    assert controls["reference-open-pending-dir"][2] <= controls["reference-search"][2] + 1
+    # 搜索行：历史下拉在最左、清除按钮在最右；标签行的图标列不应超出搜索行右缘。
+    search, clear, history = (controls["reference-search"], controls["reference-search-clear"],
+                              controls["reference-search-history"])
+    assert abs(search[1] - clear[1]) < 1 and abs(search[1] - history[1]) < 1, (search, clear, history)
+    assert history[2] < search[0] and search[2] < clear[0], (history, search, clear)
+    assert controls["reference-open-pending-dir"][2] <= clear[2] + 1
     window = controls["reference-window"]
     assert controls["reference-open-pending-dir"][2] <= window[2]
     # 交给资源管理器的是规范化反斜杠路径；资源来源路径本身混用正斜杠，直接用会退到「此电脑」。
