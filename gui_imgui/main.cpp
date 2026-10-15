@@ -692,6 +692,7 @@ struct ReferenceDropSurface {
 struct PendingReferenceDrop {
     uint64_t workspace = 0, rootToken = 0;
     int root = -1;
+    POINT screenPoint{};
     std::weak_ptr<inspector::EditDocument> document;
     std::vector<std::string> paths;
 };
@@ -7325,19 +7326,17 @@ void drawListPanel(AppState& st, float height) {
 void receiveReferenceDrop(HWND window, HDROP drop) {
     struct FinishDrop { HDROP handle; ~FinishDrop() { DragFinish(handle); } } cleanup{drop};
     if (!g_session || !g_session->startup || !ImGui::GetCurrentContext() ||
-        !IsWindowEnabled(window) || IsIconic(window) || GImGui->OpenPopupStack.Size) return;
+        !IsWindowEnabled(window) || IsIconic(window)) return;
     POINT position{};
     if (!DragQueryPoint(drop, &position)) return;
     ClientToScreen(window, &position);
-    const auto& surface = g_referenceDropSurface;
     auto& st = activeWorkspace(*g_session->startup);
-    if (surface.workspace != st.workspaceId || surface.document.lock() != st.editDocument ||
-        position.x < surface.bounds.x || position.x >= surface.bounds.z ||
-        position.y < surface.bounds.y || position.y >= surface.bounds.w) return;
     PendingReferenceDrop request;
-    request.workspace = st.workspaceId; request.document = st.editDocument;
-    request.root = rootId(st.editDocument->doc.arr);
-    request.rootToken = st.editDocument->objectToken(request.root);
+    request.workspace = st.workspaceId; request.document = st.editDocument; request.screenPoint = position;
+    if (st.editDocument->hasDocument()) {
+        request.root = rootId(st.editDocument->doc.arr);
+        request.rootToken = st.editDocument->objectToken(request.root);
+    }
     const UINT count = DragQueryFileW(drop, 0xffffffff, nullptr, 0);
     for (UINT i=0;i<count;++i) {
         const UINT length = DragQueryFileW(drop, i, nullptr, 0);
@@ -7360,6 +7359,10 @@ void processReferenceDrops(AppState& st) {
             g_referenceDropSurface.bounds.w <= g_referenceDropSurface.bounds.y) {
             g_referenceDrops.push_front(std::move(request)); break;
         }
+        if (request.screenPoint.x < g_referenceDropSurface.bounds.x ||
+            request.screenPoint.x >= g_referenceDropSurface.bounds.z ||
+            request.screenPoint.y < g_referenceDropSurface.bounds.y ||
+            request.screenPoint.y >= g_referenceDropSurface.bounds.w) continue;
         if (request.workspace != st.workspaceId || request.document.lock() != st.editDocument ||
             g_referenceDropSurface.workspace != st.workspaceId ||
             g_referenceDropSurface.document.lock() != st.editDocument ||

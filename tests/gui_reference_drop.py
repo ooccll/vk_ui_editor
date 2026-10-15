@@ -51,6 +51,8 @@ def main():
         assert len(refs(selected))==1 and refs(selected)[0]["parent"]==8
     repeated=run("repeat_drop",[drop([files[0]],frame=2),drop([files[1]],frame=3)])
     check(repeated,2)
+    early=run("first_frame_drop",[drop([files[0]],frame=1)])
+    check(early,1)
     batch=run("batch",[drop(files)])
     check(batch,4);assert [n["path"] for n in refs(batch)]==[str(p) for p in files]
     mixed=run("mixed",[drop([broken,files[0],missing,files[1]])])
