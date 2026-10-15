@@ -729,6 +729,7 @@ ordered_json Inspector::pickerState() const {
     return {{"open", picker_.open}, {"current", picker_.value}, {"pending", picker_.pending},
         {"grid", picker_.grid}, {"atlas", picker_.atlasFilter}, {"expanded", expanded},
         {"thumbnailSize", picker_.thumbnailSize},
+        {"atlasScrollY", picker_.atlasTreeScrollY},
         {"previewMode", picker_.previewMode}, {"nineSliceEditing", picker_.nineSliceEditing},
         {"nineSliceAvailable", picker_.nineSliceAvailable}, {"nineSliceDirty", picker_.nineSliceDirty},
         {"nineSliceLeft", picker_.nineSliceLeft}, {"nineSliceRight", picker_.nineSliceRight},
@@ -3304,6 +3305,9 @@ void Inspector::spritePicker() {
             picker_.treeOpen.clear();
             for (size_t pos = currentAtlas.find('\\'); pos != std::string::npos; pos = currentAtlas.find('\\', pos + 1))
                 picker_.treeOpen[currentAtlas.substr(0, pos)] = true;
+            // 目录多时定位到的图集在可视区外，展开后同时滚到它，省去手动滚动查找。
+            // 只在打开这一帧请求一次，避免每帧强制回滚、影响用户自己滚动左树。
+            picker_.atlasScrollSelection = !currentAtlas.empty();
         }
         if (!picker_.atlasFilter.empty() && !atlasSources.count(picker_.atlasFilter) &&
             !atlasDirs.count(picker_.atlasFilter)) picker_.atlasFilter.clear();
@@ -3350,6 +3354,7 @@ void Inspector::spritePicker() {
         record("atlas-choice:all");
         if (catalog_->ready)
             drawAtlasTree(atlasTree);
+        picker_.atlasTreeScrollY = ImGui::GetScrollY();
         ImGui::EndChild();
         // 中列：缩略图网格。
         ImGui::TableSetColumnIndex(1);

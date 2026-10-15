@@ -418,6 +418,17 @@ def main():
     assert module_dir not in located["picker"]["expanded"]
     assert "atlas-choice:" + nested_source in located["controls"]
 
+    # 当前引用排在很靠下的位置：打开窗口时图集树自动滚到该节点，不用手动往下找。
+    # 依赖位于首屏之外的图集；图集数少于可视行数时该断言会失去意义。
+    scrolled_data = ui.fixture()
+    scrolled_data[12]["_spriteFrame"] = {"__uuid__": module_frame(89)}
+    module89 = relative_source(ui.PROJECT / "assets" / "Gallery" / "Module89" / "1.png")
+    scrolled, before, after = ui.run(args.exe, "picker_tree_scroll_locate", open_picker, frames=130, data=scrolled_data)
+    assert before == after and not scrolled["dirty"]
+    assert scrolled["picker"]["atlas"] == module89
+    assert "atlas-choice:" + module89 in scrolled["controls"]
+    assert scrolled["picker"]["atlasScrollY"] > 0
+
     everything, before, after = ui.run(args.exe, "picker_atlas_all",
         open_picker + ui.click(100, "atlas-choice:all"), frames=125)
     unchanged(everything, before, after)
