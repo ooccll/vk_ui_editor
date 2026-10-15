@@ -338,8 +338,8 @@ struct AppState {
     std::map<int, TempReferenceNode> tempReferenceNodes;
     std::map<std::string, std::map<int, TempReferenceNode>> tempReferencePools;
     std::string tempReferencePath;
-    int nextTempReferenceId = -1;
-    int tempReferenceContextId = -1;
+    int nextTempReferenceId = -2; // -1 is the no-selection sentinel
+    std::deque<std::string> referenceFileChoices; // Scripted file dialog results for GUI tests.
     std::map<int, uint64_t> selectedNodes;
     int selectionAnchor = -1;
     uint64_t selectionAnchorToken = 0;
@@ -1007,7 +1007,11 @@ std::string pickReferenceImageFile(HWND owner, const std::string& initial) {
 
 bool createTempReference(AppState& st, int parentId) {
     if (!st.editDocument->validObject(parentId) && !isTempReference(st, parentId)) return false;
-    const std::string path = pickReferenceImageFile(g_hwnd, {});
+    std::string path;
+    if (!st.referenceFileChoices.empty()) {
+        path = st.referenceFileChoices.front(); st.referenceFileChoices.pop_front();
+    } else path = pickReferenceImageFile(g_hwnd, {});
+
     if (path.empty()) return false;
     TempReferenceNode node;
     node.id = st.nextTempReferenceId--;
@@ -1083,6 +1087,7 @@ void injectTempReferenceSkeletonChildren(AppState& st, ordered_json& entry) {
     const int parent = entry.value("itemIndex", -1);
     auto& children = entry["children"];
     if (!children.is_array()) children = ordered_json::array();
+    for (auto& child : children) injectTempReferenceSkeletonChildren(st, child);
     std::vector<const TempReferenceNode*> childrenToAdd;
     for (const auto& kv : st.tempReferenceNodes)
         if (kv.second.parentId == parent) childrenToAdd.push_back(&kv.second);
@@ -2943,7 +2948,7 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     if (sameDocument && st.nodeSelectionAfterRemoval >= 0) {
         std::vector<int> path{0};
         if (findPathByItemIndex(st.skeleton, path, st.nodeSelectionAfterRemoval)) selectByPath(st, path);
-    } else if (keepSelectionId >= 0) {
+    } else if (keepSelectionId >= 0 || isTempReference(st, keepSelectionId)) {
         std::vector<int> path{0};
         if (findPathByItemIndex(st.skeleton, path, keepSelectionId)) {
             selectByPath(st, path, st.revealTreeSelection);
@@ -3897,6 +3902,12 @@ void nodeContextMenu(AppState& st) {
     ImGui::Separator();
     const bool temp = isTempReference(st, itemIndex);
     const bool valid = temp || (st.editDocument->validObject(itemIndex) && isNode(st.editDocument->doc.arr[itemIndex]));
+    if (!temp) {
+        if (ImGui::MenuItem("创建节点", nullptr, false, valid)) createChildNode(st, itemIndex);
+        recordUiControl(st, "node-create");
+        if (ImGui::MenuItem("另存节点为prefab", nullptr, false, valid)) saveNodeAsPrefab(st, st.ctxPath);
+        recordUiControl(st, "node-save-prefab");
+    }
     if (ImGui::MenuItem("创建参考图节点", nullptr, false, valid)) createTempReference(st, itemIndex);
     recordUiControl(st, "node-create-reference");
     if (temp && ImGui::IsItemHovered()) ImGui::SetTooltip("此节点是临时节点，用来显示参考图，不会保存到prefab中");
@@ -3911,10 +3922,6 @@ void nodeContextMenu(AppState& st) {
         ImGui::EndPopup();
         return;
     }
-    if (ImGui::MenuItem("创建节点", nullptr, false, valid)) createChildNode(st, itemIndex);
-    recordUiControl(st, "node-create");
-    if (ImGui::MenuItem("另存节点为prefab", nullptr, false, valid)) saveNodeAsPrefab(st, st.ctxPath);
-    recordUiControl(st, "node-save-prefab");
     ImGui::Separator();
     recordUiControl(st, "node-create-separator");
     const auto ids = selectedNodeIds(st, itemIndex);
@@ -4675,7 +4682,7 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     const bool visible = parentVisible && selfVisible;
 
     // 行 ID 不再跟随兄弟位置；展开状态另按对象身份保存，跨父级时也能恢复。
-    const uint64_t token = st.editDocument->objectToken(idx);
+    const uint64_t token = nodeSelectionToken(st, idx);
 
     const bool forceOpen = st.expandTreePending && !leaf &&
                            path.size() < st.expandTreePath.size() &&
@@ -6245,20 +6252,33 @@ void drawInspectorContents(AppState& st) {
         ImGui::SetScrollY(st.inspectorScrollRequest); st.inspectorScrollRequest = -1;
     }
     if (TempReferenceNode* temp = tempReference(st, st.selectedNodeId)) {
-        ImGui::TextColored(ImColor(palette::kTextDim), "临时参考图");
+        const int id = temp->id;
+        const std::string documentPath = st.tempReferencePath;
+        const auto* document = st.editDocument.get();
+        const ordered_json values = {{"x", temp->x}, {"y", temp->y},
+            {"width", temp->width}, {"height", temp->height},
+            {"opacity", int(std::lround(temp->opacity * 255.0f))}};
+        ImGui::BeginDisabled(bool(st.moveDrag) || aiDocumentBusy(st));
+        st.inspectorUi.drawReferenceProperties(documentPath + ":" + std::to_string(id), values, g_uiScale,
+            [&st, id, documentPath, document](const std::string& field, double value) -> std::string {
+                auto* node = tempReference(st, id);
+                if (!node || st.tempReferencePath != documentPath || st.editDocument.get() != document)
+                    return "临时参考图已失效";
+                if (field == "x") node->x = float(value);
+                else if (field == "y") node->y = float(value);
+                else if (field == "width") node->width = float(value);
+                else if (field == "height") node->height = float(value);
+                else if (field == "opacity") node->opacity = float(value / 255.0);
+                else return "未知参考图属性";
+                st.previewInvalidated = true;
+                return {};
+            });
         ImGui::TextWrapped("%s", temp->path.c_str());
-        ImGui::Separator();
-        bool changed = false;
-        changed |= ImGui::InputFloat("X", &temp->x, 1.0f, 10.0f, "%.1f");
-        changed |= ImGui::InputFloat("Y", &temp->y, 1.0f, 10.0f, "%.1f");
-        changed |= ImGui::InputFloat("宽度", &temp->width, 1.0f, 10.0f, "%.1f");
-        changed |= ImGui::InputFloat("高度", &temp->height, 1.0f, 10.0f, "%.1f");
-        changed |= ImGui::SliderFloat("透明度", &temp->opacity, 0.0f, 1.0f, "%.0f%%");
-        temp->width = std::max(1.0f, temp->width); temp->height = std::max(1.0f, temp->height);
-        temp->opacity = std::clamp(temp->opacity, 0.0f, 1.0f);
-        if (changed) st.previewInvalidated = true;
-        if (ImGui::Button("删除临时参考图")) removeTempReference(st, temp->id);
+        recordUiControl(st, "reference:path");
+        if (ImGui::Button("删除临时参考图")) removeTempReference(st, id);
+        recordUiControl(st, "reference:delete");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("此节点是临时节点，用来显示参考图，不会保存到prefab中");
+        ImGui::EndDisabled();
         st.inspectorScrollY = ImGui::GetScrollY();
         ImGui::EndChild();
         recordUiControl(st, "inspector-content");
@@ -8415,6 +8435,7 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
     else if (op == "add" || op == "remove")
         error = st.editDocument->resizeArray(action.value("id", -1), action.value("path", ""),
             op == "remove" ? action.value("index", 0) : -1, action.value("type", ""));
+    else if (op == "reference-file-choice") st.referenceFileChoices.push_back(action.value("path", ""));
     else if (op == "inspect") {
         std::vector<int> path{0};
         if (findPathByItemIndex(st.skeleton, path, action.value("id", -1))) { selectByPath(st, path); st.showInspector = true; }

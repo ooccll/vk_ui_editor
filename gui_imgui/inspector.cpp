@@ -490,6 +490,7 @@ void Inspector::invalidateAssets() {
     previewImage_ = pr::Image();
 }
 void Inspector::reset() {
+    referenceDrafts_.clear(); referenceIdentity_.clear();
     referenceDropChoice_ = ReferenceDropChoice{};
     pssPicker_.close();
     clearPreview();
@@ -1130,6 +1131,14 @@ void Inspector::itemTooltip(const std::string& text, float scale) {
 }
 bool Inspector::commitDraft(Draft& d) {
     if (!d.touched) return true;
+    if (d.applyTemporary) {
+        ordered_json value;
+        d.error = parseNumber(std::string(d.buffer.c_str()), d.integer, false, value);
+        if (d.error.empty()) d.error = d.applyTemporary(value.get<double>());
+        if (!d.error.empty()) return false;
+        d.original = value; d.touched = false;
+        return true;
+    }
     std::string cap = d.widgetOffset;
     if (!cap.empty()) cap[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(cap[0])));
     if (!document_->validObject(d.id) || document_->value(d.id, d.path) != d.storedOriginal ||
@@ -1275,6 +1284,7 @@ bool Inspector::flush(EditDocument& document) {
 bool Inspector::commitAll(EditDocument& document) {
     document_ = &document;
     bool ok = flush(document);
+    for (auto& kv : referenceDrafts_) if (!commitDraft(kv.second)) { error = kv.second.error; ok = false; }
     for (auto& kv : drafts_) if (!commitDraft(kv.second)) { error = kv.second.error; ok = false; }
     if (ok) error.clear();
     return ok;
@@ -1403,6 +1413,93 @@ std::string Inspector::referenceName(const ordered_json& v) const {
     }
     return v.dump();
 }
+void Inspector::drawReferenceProperties(const std::string& identity, const ordered_json& values, float scale,
+    const std::function<std::string(const std::string&, double)>& apply) {
+    scale_ = scale;
+    controlRects.clear(); propertyLabels.clear();
+    if (referenceIdentity_ != identity) {
+        referenceIdentity_ = identity; referenceDrafts_.clear(); error.clear();
+    }
+    ImGui::PushID(identity.c_str());
+    const bool open = ImGui::CollapsingHeader("Node###reference-node", ImGuiTreeNodeFlags_DefaultOpen);
+    record("reference:section");
+    itemTooltip("此节点是临时节点，用来显示参考图，不会保存到prefab中", scale_);
+    auto input = [&](const char* field, double minimum, double maximum, bool integer) {
+        const std::string key = std::string("reference:") + field;
+        const auto value = values.at(field);
+        auto& draft = referenceDrafts_[key];
+        if (draft.buffer.empty() || (!draft.touched && draft.original != value)) {
+            draft.original = value; draft.error.clear(); draft.integer = integer;
+            draft.buffer = scalarText(value); draft.buffer.resize(draft.buffer.size() + 128, '\0');
+        }
+        draft.applyTemporary = [apply, field = std::string(field), minimum, maximum](double number) {
+            if (!std::isfinite(number) || number < minimum || number > maximum)
+                return std::string("数值超出允许范围");
+            return apply(field, number);
+        };
+        Property property; property.integer = integer; property.min = minimum; property.max = maximum;
+        property.wheelStep = 1;
+        ImGui::PushID(field); ImGui::SetNextItemWidth(-1);
+        drawScalarInput(draft, property, "##value", true);
+        record(key); propertyLabels[key + ":value"] = draft.buffer.c_str();
+        ImGui::PopID();
+    };
+    auto row = [&](const char* label, const char* key) {
+        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+        const auto caption = inspectorLabel(label, language_);
+        ImGui::TextWrapped("%s", caption.c_str());
+        record(std::string("reference:") + key + ":label");
+        propertyLabels[std::string("reference:") + key + ":label"] = caption;
+        ImGui::TableSetColumnIndex(1);
+    };
+    if (open && ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.43f);
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.57f);
+        for (bool size : {false, true}) {
+            row(size ? "Size" : "Position", size ? "size" : "position");
+            const float width = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2;
+            for (int axis = 0; axis < 2; ++axis) {
+                const char* field = size ? (axis ? "height" : "width") : (axis ? "y" : "x");
+                if (axis) ImGui::SameLine();
+                ImGui::BeginGroup();
+                ImGui::BeginChild(field, ImVec2(width, ImGui::GetFrameHeight()), ImGuiChildFlags_None,
+                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(size ? (axis ? "H" : "W") : (axis ? "Y" : "X"));
+                ImGui::SameLine(0, 3 * scale_);
+                input(field, size ? 1 : -std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), false);
+                ImGui::EndChild(); ImGui::EndGroup();
+            }
+        }
+        row("Opacity", "opacity");
+        input("opacity", 0, 255, true);
+        ImGui::EndTable();
+    }
+    ImGui::Spacing(); ImGui::PopID();
+}
+
+void Inspector::drawScalarInput(Draft& d, const Property& p, const char* label, bool showError) {
+    const bool hadError = !d.error.empty();
+    if (hadError) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.32f, 0.12f, 0.12f, 1));
+    ImGuiInputTextFlags flags = ImGuiInputTextFlags_CallbackResize;
+    if (d.original.is_number()) flags |= ImGuiInputTextFlags_CharsScientific;
+    bool submit = false;
+    pushEditableTextColor(p.readOnly);
+    if (p.multiline && d.original.is_string())
+        ImGui::InputTextMultiline(label, d.buffer.data(), d.buffer.size(), ImVec2(-1, 76 * scale_), flags, resizeBuffer, &d.buffer);
+    else submit = ImGui::InputText(label, d.buffer.data(), d.buffer.size(), flags | ImGuiInputTextFlags_EnterReturnsTrue, resizeBuffer, &d.buffer);
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemEdited()) { d.touched = true; d.error.clear(); }
+    if (d.original.is_number()) adjustWithWheel(d, p);
+    if (submit || ImGui::IsItemDeactivatedAfterEdit()) {
+        if (!commitDraft(d)) error = d.error;
+        else error.clear();
+    }
+    if (hadError) ImGui::PopStyleColor();
+    if (!d.error.empty() && showError) {
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", d.error.c_str());
+    }
+}
 void Inspector::drawScalar(int id, const std::string& path, const Property& p, const ordered_json& v, const char* label) {
     const std::string key = fieldId(id, path);
     ImGui::PushID(key.c_str());
@@ -1450,26 +1547,7 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
             d.integer = p.integer;
             d.buffer = scalarText(v); d.buffer.resize(d.buffer.size() + 128, '\0');
         }
-        const bool hadError = !d.error.empty();
-        if (hadError) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.32f, 0.12f, 0.12f, 1));
-        ImGuiInputTextFlags flags = ImGuiInputTextFlags_CallbackResize;
-        if (v.is_number()) flags |= ImGuiInputTextFlags_CharsScientific;
-        bool submit = false;
-        pushEditableTextColor(p.readOnly);
-        if (p.multiline && v.is_string())
-            ImGui::InputTextMultiline(label, d.buffer.data(), d.buffer.size(), ImVec2(-1, 76 * scale_), flags, resizeBuffer, &d.buffer);
-        else submit = ImGui::InputText(label, d.buffer.data(), d.buffer.size(), flags | ImGuiInputTextFlags_EnterReturnsTrue, resizeBuffer, &d.buffer);
-        ImGui::PopStyleColor();
-        if (ImGui::IsItemEdited()) { d.touched = true; d.error.clear(); }
-        if (v.is_number()) adjustWithWheel(d, p);
-        if (submit || ImGui::IsItemDeactivatedAfterEdit()) {
-            if (!commitDraft(d)) error = d.error;
-            else error.clear();
-        }
-        if (hadError) ImGui::PopStyleColor();
-        if (!d.error.empty() && objectType(document_->doc.arr[id]) != "cc.Widget") {
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", d.error.c_str());
-        }
+        drawScalarInput(d, p, label, objectType(document_->doc.arr[id]) != "cc.Widget");
     } else ImGui::TextDisabled("%s", scalarText(v).c_str());
     record(key);
     if (!clippedCaption.empty()) itemTooltip(clippedCaption, scale_);
@@ -3560,6 +3638,9 @@ void Inspector::drawRemoveComponent(int nodeId) {
     ImGui::EndPopup();
 }
 void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale, ComponentClipboard& clipboard) {
+    if (!referenceIdentity_.empty()) {
+        referenceDrafts_.clear(); referenceIdentity_.clear(); error.clear();
+    }
     if (pssPicker_.isOpen() && (pssDocument_ != &document || pssNode_ != nodeId || pssRoot_ != sfx_.clientRoot ||
         !document.validObject(pssComponent_) || document.objectToken(pssComponent_) != pssToken_)) pssPicker_.close();
     document_ = &document; prefabPath_ = prefabPath; scale_ = scale; controlRects.clear(); propertyLabels.clear();

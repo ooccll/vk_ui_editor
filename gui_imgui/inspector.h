@@ -98,6 +98,9 @@ public:
     PssPicker& pssPicker() { return pssPicker_; }
     void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
               ComponentClipboard& clipboard);
+    // Temporary values use the same input/wheel controls without an EditDocument write.
+    void drawReferenceProperties(const std::string& identity, const ordered_json& values, float scale,
+        const std::function<std::string(const std::string&, double)>& apply);
     // Call before ImGui::NewFrame(), which processes default window scrolling.
     void prepareWheel(bool enabled);
     bool commitAll(EditDocument& document);
@@ -139,6 +142,7 @@ private:
     uint64_t pssToken_ = 0;
     std::string pssRoot_;
     struct Draft {
+        std::function<std::string(double)> applyTemporary;
         std::string buffer;
         ordered_json original;
         ordered_json storedOriginal;
@@ -212,6 +216,8 @@ private:
         char search[256] = "";
     } picker_;
     std::map<std::string, Draft> drafts_;
+    std::map<std::string, Draft> referenceDrafts_;
+    std::string referenceIdentity_;
     std::vector<Action> actions_;
     std::shared_ptr<AssetCatalog> catalog_;
     std::thread catalogWorker_;
@@ -291,6 +297,7 @@ private:
                                   const ordered_json& value);
     void drawScalar(int id, const std::string& path, const Property& property,
                     const ordered_json& value, const char* label = "##value");
+    void drawScalarInput(Draft& draft, const Property& property, const char* label, bool showError);
     bool commitDraft(Draft& draft);
     void adjustWithWheel(Draft& draft, const Property& property);
     double numericWheelTicks(bool inPicker = false);

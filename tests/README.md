@@ -2,6 +2,15 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## 临时参考图属性与菜单
+
+`python tests/gui_reference_properties.py` 使用隔离图片和真实 ImGui 控件验证菜单顺序、
+Node 分组、中英文标签、X/Y 与 W/H 布局、0–255 透明度、键盘提交、滚轮和 Shift 步长、
+非法输入与边界、失焦/弹窗滚轮隔离，以及不同 DPI 下普通/并排面板。
+所有场景断言 prefab 内容和撤销历史不变；文件对话框通过测试脚本
+`reference-file-choice` 注入路径，图片仍走实际解码和创建流程。
+共享输入控件回归使用 `python tests/gui_inspector_edit.py --wheel-only`。
+
 ## 引用选择与搜索记忆
 
 `python tests/gui_reference_search.py` 使用隔离资源和真实 ImGui 输入，验证普通引用弹窗的全宽列表、
