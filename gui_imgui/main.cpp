@@ -7351,12 +7351,20 @@ void receiveReferenceDrop(HWND window, HDROP drop) {
 void processReferenceDrops(AppState& st) {
     while (!g_referenceDrops.empty()) {
         auto request = std::move(g_referenceDrops.front()); g_referenceDrops.pop_front();
-        if (request.workspace != st.workspaceId || request.document.lock() != st.editDocument ||
-            st.pendingAction || g_closeRequested || GImGui->OpenPopupStack.Size ||
-            (g_session && !g_session->requests.empty())) continue;
         if (!st.editDocument->hasDocument()) {
             st.status = "请先打开或新建 prefab，再拖入参考图"; logLine(st, st.status); continue;
         }
+        // WM_DROPFILES may arrive before the first frame has painted the canvas. Keep the
+        // request for the next frame instead of treating the missing surface as an outside drop.
+        if (g_referenceDropSurface.bounds.z <= g_referenceDropSurface.bounds.x ||
+            g_referenceDropSurface.bounds.w <= g_referenceDropSurface.bounds.y) {
+            g_referenceDrops.push_front(std::move(request)); break;
+        }
+        if (request.workspace != st.workspaceId || request.document.lock() != st.editDocument ||
+            g_referenceDropSurface.workspace != st.workspaceId ||
+            g_referenceDropSurface.document.lock() != st.editDocument ||
+            st.pendingAction || g_closeRequested || GImGui->OpenPopupStack.Size ||
+            (g_session && !g_session->requests.empty())) continue;
         if (!request.rootToken || st.editDocument->objectToken(request.root) != request.rootToken) continue;
         if (aiDocumentBusy(st) || st.moveDrag) continue;
         if (!st.inspectorUi.commitAll(*st.editDocument)) {
@@ -7383,7 +7391,6 @@ void drawUi(AppState& st, bool& wantQuit) {
     std::vector<int> previewSelectionPath;
     processDocumentAction(st, wantQuit);
     processReferenceDrops(st);
-    g_referenceDropSurface = {};
     if (st.renameNodeId >= 0 && !nodeRenameTargetValid(st)) cancelNodeRename(st);
     st.treeFocused = false;
     st.canvasFocused = st.inspectorFocused = false;

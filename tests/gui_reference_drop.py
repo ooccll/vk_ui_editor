@@ -49,6 +49,8 @@ def main():
             {"frame":6,"op":"reference-file-choice","path":str(path)}]+
             hover_click(8,"node:8",button=1)+hover_click(13,"node-create-reference"))
         assert len(refs(selected))==1 and refs(selected)[0]["parent"]==8
+    repeated=run("repeat_drop",[drop([files[0]],frame=2),drop([files[1]],frame=3)])
+    check(repeated,2)
     batch=run("batch",[drop(files)])
     check(batch,4);assert [n["path"] for n in refs(batch)]==[str(p) for p in files]
     mixed=run("mixed",[drop([broken,files[0],missing,files[1]])])
