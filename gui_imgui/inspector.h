@@ -117,6 +117,8 @@ public:
     void setThumbnailTexture(const std::string& uuid, uint64_t generation, ImTextureID texture);
     ordered_json pickerState() const;
     std::string referenceLog() const;
+    // 消费「历史搜索词有变化」标记，宿主据此落盘 gui_state.json。
+    bool takePickerSearchHistoryDirty();
     bool hasDrafts() const;
     ordered_json searchAssets(const std::string& prefabPath, const ordered_json& query);
     bool conflictAt(const ImVec2& position) const;
@@ -280,6 +282,7 @@ private:
     uint64_t pastePreviewRevision_ = UINT64_MAX, pasteClipboardRevision_ = UINT64_MAX;
     std::map<uint64_t, ComponentPasteItem> pastePreview_;
     bool pickerInvalidated_ = false;
+    bool pickerSearchHistoryDirty_ = false;
     std::string componentMessage_;
     EditDocument* removalDocument_ = nullptr;
     int removalNode_ = -1, removalComponent_ = -1;
@@ -321,8 +324,9 @@ private:
     void fontPicker();
     void pickerLabels();
     bool pickerSearch(const char* hint);
-    void restorePickerSearch();
-    void rememberPickerSearch();
+    void resetPickerSearch();
+    void recordPickerSearchTerm();
+    void pickerSearchHistoryButton();
     void pickerDetails();
     void pickerFooter(bool confirm, bool cancel);
     void legacyReferencePicker();
@@ -349,5 +353,9 @@ private:
     void drawCopyTip();
     void itemTooltip(const std::string& text, float scale);
 };
+
+// 引用弹窗的历史搜索词：跨 Inspector 共享，由宿主写入 gui_state.json。
+ordered_json searchHistoryJson();
+void loadSearchHistory(const ordered_json& data);
 
 } // namespace inspector

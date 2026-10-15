@@ -3296,6 +3296,7 @@ void loadGuiState(AppState& st, bool preferencesOnly = false) {
     loadRecentModified(doc);
     loadAiPreferences(doc.value("ai", ordered_json::object()));
     loadPrefabGuides(doc);
+    inspector::loadSearchHistory(doc.value("reference_search_history", ordered_json::object()));
     if (g_session) g_session->inspectorLanguage = pr::strOr(pr::member(doc, "inspector_language"), "en") == "zh"
         ? inspector::InspectorLanguage::Chinese : inspector::InspectorLanguage::English;
     if (preferencesOnly) return;
@@ -3329,6 +3330,7 @@ void saveGuiState(const AppState& st) {
     ordered_json doc = sessionStateJson(st);
     doc["atlas_tools"] = atlas::preferences();
     doc["ai"] = aiPreferences();
+    doc["reference_search_history"] = inspector::searchHistoryJson();
     if (g_session) doc["sfx_client_root"] = g_session->lastSfxRoot;
     std::string err;
     writeFileBin(u8path(guiStatePath(st)), doc.dump(2), err);   // 失败不打断界面（同原版）
@@ -6543,6 +6545,7 @@ void drawLegacyInspectorPanel(AppState& st, float height) {
     ImGui::Separator();
     drawInspectorContents(st);
     st.inspectorUi.flush(*st.editDocument);
+    if (st.inspectorUi.takePickerSearchHistoryDirty()) saveGuiState(st);
     if (returnToTree) returnToNodeTree(st);
     if (collapse) setNodePanelVisible(st, false);
     ImGui::EndChild();
@@ -6684,6 +6687,7 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         recordUiControl(st, "inspector-panel");
     }
     st.inspectorUi.flush(*st.editDocument);
+    if (st.inspectorUi.takePickerSearchHistoryDirty()) saveGuiState(st);
     if (toggleInspector) setInspectorDocked(st, !inspectorVisible);
     if (collapse) setNodePanelVisible(st, false);
 }

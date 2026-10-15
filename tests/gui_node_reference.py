@@ -151,11 +151,18 @@ def main():
     selected = run("choose_popup", hover_click(24, TARGET + ":choose") +
                    hover_click(30, "node-choice:6") + hover_click(36, "reference-confirm"), scroll=target_scroll)
     assert selected["document"][13]["_N$target"] == ui.ref(6) and not selected["picker"]["open"]
-    search = run("choose_search_restored", hover_click(24, TARGET + ":choose") +
+    search = run("choose_search_reset", hover_click(24, TARGET + ":choose") +
                  ui.text_edit(30, "reference-search", "Source", enter=False) + hover_click(40, "reference-close") +
                  hover_click(46, TARGET + ":choose"), scroll=target_scroll)
-    assert search["picker"]["open"] and search["picker"]["search"] == "Source"
+    # 重开弹窗不再恢复上次搜索；历史词改从搜索框右侧的下拉框取回。
+    assert search["picker"]["open"] and search["picker"]["search"] == ""
     assert "node-choice:6" in search["controls"]
+    history = run("choose_search_history", hover_click(24, TARGET + ":choose") +
+                  ui.text_edit(30, "reference-search", "Source", enter=False) + hover_click(40, "reference-close") +
+                  hover_click(46, TARGET + ":choose") + hover_click(52, "reference-search-history") +
+                  hover_click(60, "reference-search-history:0"), scroll=target_scroll, frames=100)
+    assert history["picker"]["open"] and history["picker"]["search"] == "Source"
+    assert "node-choice:6" in history["controls"]
 
     unique = run("component_unique", drag(24, 8, COMPONENT), scroll=component_scroll)
     stable(unique)
