@@ -53,6 +53,10 @@ def main():
     check(repeated,2)
     early=run("first_frame_drop",[drop([files[0]],frame=1)])
     check(early,1)
+    # 靠画布右下边缘的落点也必须命中：真机上偶发「拖进去没反应」，原因就是落点被多加了一个
+    # 客户区原点偏移，画布右侧/底部一条带里的落点会被判成画布外。
+    edge=run("edge_drop",[drop([files[0]],x=.99,y=.99)])
+    check(edge,1)
     batch=run("batch",[drop(files)])
     check(batch,4);assert [n["path"] for n in refs(batch)]==[str(p) for p in files]
     mixed=run("mixed",[drop([broken,files[0],missing,files[1]])])

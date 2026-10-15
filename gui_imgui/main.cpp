@@ -692,11 +692,15 @@ struct ReferenceDropSurface {
 struct PendingReferenceDrop {
     uint64_t workspace = 0, rootToken = 0;
     int root = -1;
-    POINT screenPoint{};
+    // 落点，客户区坐标：与 g_referenceDropSurface.bounds（ImGui 坐标，本身即客户区坐标）同一空间。
+    POINT clientPoint{};
+    uint64_t receivedMs = 0;    // 入队时刻，用于画布迟迟未就绪时兜底丢弃
     std::weak_ptr<inspector::EditDocument> document;
     std::vector<std::string> paths;
 };
 std::deque<PendingReferenceDrop> g_referenceDrops;
+// 等到这么久画布还没画出来（窗口/布局异常等），就把请求丢掉，免得队首永久阻塞后续拖入。
+constexpr uint64_t kReferenceDropSurfaceWaitMs = 2000;
 
 
 std::string atlasProjectRoot(const AppState& st) {
@@ -993,7 +997,9 @@ std::string pickReferenceImageFile(HWND owner, const std::string& initial) {
 
 bool createTempReferenceFromFile(AppState& st, int parentId, const std::string& path) {
     if ((!st.editDocument->validObject(parentId) || !isNode(st.editDocument->doc.arr[parentId])) &&
-        !isTempReference(st, parentId)) return false;
+        !isTempReference(st, parentId)) {
+        st.status = "创建参考图失败：挂载的目标节点已失效"; logLine(st, st.status); return false;
+    }
     if (path.empty()) return false;
     TempReferenceNode node;
     node.id = st.nextTempReferenceId--;
@@ -1007,7 +1013,9 @@ bool createTempReferenceFromFile(AppState& st, int parentId, const std::string& 
     }
     node.image = decoded;
     node.width = float(decoded->width); node.height = float(decoded->height);
-    if (!st.previewTree || !st.previewTree->byIdx.count(parentId)) return false;
+    if (!st.previewTree || !st.previewTree->byIdx.count(parentId)) {
+        st.status = "创建参考图失败：预览树尚未就绪，请重试"; logLine(st, st.status); return false;
+    }
     const auto* parent = st.previewTree->byIdx.at(parentId);
     const double det = parent->linA * parent->linD - parent->linB * parent->linC;
     if (!std::isfinite(det) || std::fabs(det) < 1e-12) {
@@ -7329,10 +7337,12 @@ void receiveReferenceDrop(HWND window, HDROP drop) {
         !IsWindowEnabled(window) || IsIconic(window)) return;
     POINT position{};
     if (!DragQueryPoint(drop, &position)) return;
-    ClientToScreen(window, &position);
+    // DragQueryPoint 返回的是本窗口的客户区坐标（DROPFILES 的 fNC 为 FALSE 时的约定，见 SDK 文档），
+    // 与 ImGui 坐标系一致，这里**不能**再 ClientToScreen，否则会和画布矩形相差一个客户区原点。
     auto& st = activeWorkspace(*g_session->startup);
     PendingReferenceDrop request;
-    request.workspace = st.workspaceId; request.document = st.editDocument; request.screenPoint = position;
+    request.workspace = st.workspaceId; request.document = st.editDocument;
+    request.clientPoint = position; request.receivedMs = GetTickCount64();
     if (st.editDocument->hasDocument()) {
         request.root = rootId(st.editDocument->doc.arr);
         request.rootToken = st.editDocument->objectToken(request.root);
@@ -7347,6 +7357,12 @@ void receiveReferenceDrop(HWND window, HDROP drop) {
     if (!request.paths.empty()) g_referenceDrops.push_back(std::move(request));
 }
 
+// 拖入被拒时给出可见原因：这些分支以前都是静默 continue，用户只看到「拖进去什么都没发生」。
+void rejectReferenceDrop(AppState& st, const char* reason) {
+    st.status = std::string("拖入未生效：") + reason;
+    logLine(st, st.status);
+}
+
 void processReferenceDrops(AppState& st) {
     while (!g_referenceDrops.empty()) {
         auto request = std::move(g_referenceDrops.front()); g_referenceDrops.pop_front();
@@ -7357,24 +7373,37 @@ void processReferenceDrops(AppState& st) {
         // request for the next frame instead of treating the missing surface as an outside drop.
         if (g_referenceDropSurface.bounds.z <= g_referenceDropSurface.bounds.x ||
             g_referenceDropSurface.bounds.w <= g_referenceDropSurface.bounds.y) {
+            if (GetTickCount64() - request.receivedMs >= kReferenceDropSurfaceWaitMs) {
+                rejectReferenceDrop(st, "画布尚未就绪，请重试"); continue;
+            }
             g_referenceDrops.push_front(std::move(request)); break;
         }
-        if (request.screenPoint.x < g_referenceDropSurface.bounds.x ||
-            request.screenPoint.x >= g_referenceDropSurface.bounds.z ||
-            request.screenPoint.y < g_referenceDropSurface.bounds.y ||
-            request.screenPoint.y >= g_referenceDropSurface.bounds.w) continue;
+        // 落点和画布矩形都是客户区坐标（DragQueryPoint 的约定 + ImGui 的坐标系），可直接比较。
+        if (request.clientPoint.x < g_referenceDropSurface.bounds.x ||
+            request.clientPoint.x >= g_referenceDropSurface.bounds.z ||
+            request.clientPoint.y < g_referenceDropSurface.bounds.y ||
+            request.clientPoint.y >= g_referenceDropSurface.bounds.w) {
+            rejectReferenceDrop(st, "落点不在预览画布内，请拖到画布上"); continue;
+        }
         if (request.workspace != st.workspaceId || request.document.lock() != st.editDocument ||
             g_referenceDropSurface.workspace != st.workspaceId ||
             g_referenceDropSurface.document.lock() != st.editDocument ||
             st.pendingAction || g_closeRequested || GImGui->OpenPopupStack.Size ||
-            (g_session && !g_session->requests.empty())) continue;
-        if (!request.rootToken || st.editDocument->objectToken(request.root) != request.rootToken) continue;
-        if (aiDocumentBusy(st) || st.moveDrag) continue;
+            (g_session && !g_session->requests.empty())) {
+            rejectReferenceDrop(st, "请先关闭弹出菜单或结束当前操作，再拖入参考图"); continue;
+        }
+        if (!request.rootToken || st.editDocument->objectToken(request.root) != request.rootToken) {
+            rejectReferenceDrop(st, "文档已变化，请重新拖入参考图"); continue;
+        }
+        if (aiDocumentBusy(st)) { rejectReferenceDrop(st, "AI 正在编辑，请稍后再拖入参考图"); continue; }
+        if (st.moveDrag) { rejectReferenceDrop(st, "请先结束节点拖拽，再拖入参考图"); continue; }
         if (!st.inspectorUi.commitAll(*st.editDocument)) {
             st.status = "创建参考图失败：请先修正无效属性"; logLine(st, st.status); continue;
         }
         if (st.previewInvalidated || st.renderedRevision != st.editDocument->revision)
-            if (!renderPrefab(st, st.currentAbs, true)) continue;
+            if (!renderPrefab(st, st.currentAbs, true)) {
+                rejectReferenceDrop(st, "预览画布重建失败，请重试"); continue;
+            }
         size_t created = 0, failed = 0;
         for (const auto& path : request.paths) {
             if (createTempReferenceFromFile(st, request.root, path)) ++created; else ++failed;
@@ -8554,9 +8583,11 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         if (found == st.testControls.end()) error = "drop target not found: " + target;
         else {
             const auto& rect = found->second;
+            // DROPFILES.pt 按客户区坐标填写（真机拖放时 DragQueryPoint 也返回客户区坐标），
+            // 控件矩形本身就是客户区坐标，直接放进去即可。这里**不要** ScreenToClient：
+            // 那会替生产代码把坐标错误「抵消」掉，测试就再也测不出落点坐标系的问题。
             POINT point{LONG(rect.x+(rect.z-rect.x)*action.value("x",.5f)),
                         LONG(rect.y+(rect.w-rect.y)*action.value("y",.5f))};
-            ScreenToClient(g_hwnd, &point);
             std::wstring paths;
             for (const auto& value : action.at("paths")) { paths += u8path(value.get<std::string>()).wstring(); paths.push_back(L'\0'); }
             paths.push_back(L'\0');
