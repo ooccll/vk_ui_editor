@@ -255,6 +255,7 @@ private:
     double wheelRemainder_ = 0;
     bool wheelFast_ = false;
     bool wheelInPicker_ = false;
+    bool wheelSlider_ = false, referenceOpacityFocused_ = false;
     EditDocument* document_ = nullptr;
     SfxPanelState sfx_;
     AnimationPanelState animation_;
@@ -300,7 +301,7 @@ private:
     void drawScalarInput(Draft& draft, const Property& property, const char* label, bool showError);
     bool commitDraft(Draft& draft);
     void adjustWithWheel(Draft& draft, const Property& property);
-    double numericWheelTicks(bool inPicker = false);
+    double numericWheelTicks(bool inPicker = false, bool slider = false);
     void queue(int id, const std::string& path, const ordered_json& value);
     void referencePicker();
     void openReferencePicker(int id, const std::string& path, const Property& property,

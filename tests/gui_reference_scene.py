@@ -10,6 +10,7 @@ from gui_list_view import hover_click
 from gui_node_move import drag as tree_drag
 from gui_move_gizmo import enable, drag as gizmo_drag, skeleton_node
 from gui_workspace_tabs import key
+from gui_reference_properties import percent_edit
 
 
 def main():
@@ -66,7 +67,7 @@ def main():
     def step(frame, direction, id=-2):
         return hover_click(frame, f"node:{id}", button=1) + hover_click(frame+4, "node-reference-move-" + direction)
     def opacity(frame, value):
-        return [{"frame": frame, "op": "inspect", "id": -2}] + ui.text_edit(frame+3, "reference:opacity", str(value)) + hover_click(frame+12, "back")
+        return [{"frame": frame, "op": "inspect", "id": -2}] + percent_edit(frame+3, str(value)) + hover_click(frame+12, "back")
 
     for backend in (() if args.interactions_only else ("gpu", "cpu")):
         baseline, image = run(backend+"_top", backend=backend)
@@ -95,9 +96,9 @@ def main():
         nested, image = run(backend+"_reparent", tree_drag(24,-2,2), backend)
         assert children(nested,2)==[-2] and temp(nested)["parent"]==2
         pixel(image,(0,255,0,255))
-        for value in (0, 64, 255):
+        for value in (0, 25, 100):
             _, image = run(f"{backend}_opacity_{value}",opacity(22,value),backend)
-            pixel(image,(0,255-value,value,255))
+            pixel(image,(0,round(255*(1-value/100)),round(255*value/100),255))
         removed, image = run(backend+"_delete", [{"frame":22,"op":"inspect","id":-2}]+ui.click(26,"reference:delete"),backend)
         assert not removed["temporaryReferences"];pixel(image,(0,255,0,255))
         masked = copy.deepcopy(data)

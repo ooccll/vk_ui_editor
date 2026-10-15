@@ -8,6 +8,9 @@ import gui_inspector_edit as ui
 from gui_list_view import hover_click
 
 
+def percent_edit(frame, value):
+    return [{"frame": frame-1, "op": "key", "key": "ctrl", "down": True}] + ui.text_edit(frame, "reference:opacity", value)
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor.exe")
@@ -44,31 +47,31 @@ def main():
         assert left[1] == right[1] and left[2] < right[0]
     for field, label in (("position", "坐标"), ("size", "大小"), ("opacity", "透明度")):
         assert baseline["propertyLabels"][f"reference:{field}:label"] == label
-    assert baseline["propertyLabels"]["reference:opacity:value"] == "128"
+    assert baseline["propertyLabels"]["reference:opacity:value"] == "50%"
     english = run("english", hover_click(23, "inspector-language-en"))
     assert english["propertyLabels"]["reference:position:label"] == "Position"
     temporary_menu = run("temporary_menu", base=create + hover_click(28, "node:-2", button=1))
     for control in ("node-create-reference", "node-reference-move-up", "node-reference-move-down", "node-delete-reference"):
         assert control in temporary_menu["controls"]
-    for field, initial in (("x", 0), ("y", 0), ("width", 160), ("height", 90), ("opacity", 128)):
+    for field, initial in (("x", 0), ("y", 0), ("width", 160), ("height", 90), ("opacity", 50)):
         target = "reference:" + field
         result = run("wheel_" + field, ui.click(23, target) + ui.wheel(27, target, 1))
         actual = result["temporaryReferences"][0][field]
-        assert math.isclose(actual, (initial + 1) / 255 if field == "opacity" else initial + 1, abs_tol=1e-6)
+        assert math.isclose(actual, (initial + 1) / 100 if field == "opacity" else initial + 1, abs_tol=1e-6)
         assert result["inspectorScroll"] == baseline["inspectorScroll"]
         result = run("shift_" + field, ui.click(23, target) + [
             {"frame": 26, "op": "key", "key": "shift", "down": True}] + ui.wheel(28, target, -1))
         actual = result["temporaryReferences"][0][field]
-        assert math.isclose(actual, (initial - 10) / 255 if field == "opacity" else initial - 10, abs_tol=1e-6)
-    for field, value in (("x", "-12.5"), ("y", "21.25"), ("width", "321"), ("height", "123"), ("opacity", "203")):
-        result = run("text_" + field, ui.text_edit(23, "reference:" + field, value))
-        assert math.isclose(result["temporaryReferences"][0][field], float(value) / 255 if field == "opacity" else float(value), abs_tol=1e-6)
+        assert math.isclose(actual, (initial - 10) / 100 if field == "opacity" else initial - 10, abs_tol=1e-6)
+    for field, value in (("x", "-12.5"), ("y", "21.25"), ("width", "321"), ("height", "123"), ("opacity", "73")):
+        result = run("text_" + field, percent_edit(23, value) if field == "opacity" else ui.text_edit(23, "reference:" + field, value))
+        assert math.isclose(result["temporaryReferences"][0][field], float(value) / 100 if field == "opacity" else float(value), abs_tol=1e-6)
     blur = run("blur", ui.text_edit(23, "reference:x", "42", enter=False) + ui.click(32, "reference:y"))
     assert blur["temporaryReferences"][0]["x"] == 42
     switched = run("selection_commit", ui.text_edit(23, "reference:x", "42", enter=False) +
         [{"frame": 32, "op": "inspect", "id": 8}, {"frame": 37, "op": "inspect", "id": -2}])
     assert switched["temporaryReferences"][0]["x"] == 42
-    for field, value, original in (("width", "0", 160), ("opacity", "256", .5), ("x", "1e999", 0), ("x", "-", 0)):
+    for field, value, original in (("width", "0", 160), ("x", "1e999", 0), ("x", "-", 0)):
         result = run("invalid_" + field + "_" + value, ui.text_edit(23, "reference:" + field, value))
         assert result["temporaryReferences"][0][field] == original
         assert result["error"]
@@ -103,6 +106,20 @@ def main():
     docked = run("docked_wheel", hover_click(23, "back") + hover_click(27, "inspector-toggle") +
         ui.click(32, "reference:x") + ui.wheel(36, "reference:x", 1))
     assert docked["temporaryReferences"][0]["x"] == 1
+    for text, expected in (("-12", 0), ("150", 1), ("37.5", .375)):
+        result = run("percent_input_" + text, percent_edit(23, text))
+        assert math.isclose(result["temporaryReferences"][0]["opacity"], expected, abs_tol=1e-6)
+    dragged = run("slider_drag", [
+        {"frame":23,"op":"click","target":"reference:opacity"},
+        {"frame":26,"op":"hover","target":"reference:opacity","x":.99},
+        {"frame":28,"op":"release","target":"reference:opacity","x":.99}])
+    assert dragged["temporaryReferences"][0]["opacity"] == 1
+    passive = run("slider_unfocused", ui.wheel(23,"reference:opacity",1))
+    assert passive["temporaryReferences"][0]["opacity"] == .5
+    outside = run("slider_outside", ui.click(23,"reference:opacity") + ui.wheel(27,"reference:path",-1))
+    assert outside["temporaryReferences"][0]["opacity"] == .5
+    popup = run("slider_popup", ui.click(23,"reference:opacity") + hover_click(27,"menu-file") + ui.wheel(31,"reference:opacity",1))
+    assert popup["temporaryReferences"][0]["opacity"] == .5
     removed = run("delete", ui.click(23, "reference:delete"))
     assert not removed["temporaryReferences"]
     print("All reference property checks passed.", flush=True)

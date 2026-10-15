@@ -45,6 +45,7 @@
 #include <d3d11.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <shlobj.h>
 #include <windows.h>
 #include <chrono>
 
@@ -682,6 +683,19 @@ struct SessionState {
     bool initialized = false, exitRequested = false, forceTabOrder = false;
 };
 SessionState* g_session = nullptr;
+struct ReferenceDropSurface {
+    ImVec4 bounds{};
+    uint64_t workspace = 0;
+    std::weak_ptr<inspector::EditDocument> document;
+} g_referenceDropSurface;
+struct PendingReferenceDrop {
+    uint64_t workspace = 0, rootToken = 0;
+    int root = -1;
+    std::weak_ptr<inspector::EditDocument> document;
+    std::vector<std::string> paths;
+};
+std::deque<PendingReferenceDrop> g_referenceDrops;
+
 
 std::string atlasProjectRoot(const AppState& st) {
     auto context = documentContextPath(st);
@@ -937,6 +951,8 @@ uint64_t nodeSelectionToken(const AppState& st, int id) {
     return st.editDocument ? st.editDocument->objectToken(id) : 0;
 }
 std::string pickReferenceImageFile(HWND owner, const std::string& initial) {
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    struct FinishCom { HRESULT result; ~FinishCom() { if (SUCCEEDED(result)) CoUninitialize(); } } cleanup{initialized};
     IFileOpenDialog* dialog = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
                                   IID_PPV_ARGS(&dialog));
@@ -946,7 +962,7 @@ std::string pickReferenceImageFile(HWND owner, const std::string& initial) {
     dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
                        FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR);
     const COMDLG_FILTERSPEC filters[] = {
-        {L"图片文件", L"*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.webp"},
+        {L"图片文件", L"*.png;*.jpg;*.jpeg;*.tga;*.dds"},
         {L"所有文件", L"*.*"}
     };
     dialog->SetFileTypes(2, filters);
@@ -973,13 +989,9 @@ std::string pickReferenceImageFile(HWND owner, const std::string& initial) {
     return result;
 }
 
-bool createTempReference(AppState& st, int parentId) {
-    if (!st.editDocument->validObject(parentId) && !isTempReference(st, parentId)) return false;
-    std::string path;
-    if (!st.referenceFileChoices.empty()) {
-        path = st.referenceFileChoices.front(); st.referenceFileChoices.pop_front();
-    } else path = pickReferenceImageFile(g_hwnd, {});
-
+bool createTempReferenceFromFile(AppState& st, int parentId, const std::string& path) {
+    if ((!st.editDocument->validObject(parentId) || !isNode(st.editDocument->doc.arr[parentId])) &&
+        !isTempReference(st, parentId)) return false;
     if (path.empty()) return false;
     TempReferenceNode node;
     node.id = st.nextTempReferenceId--;
@@ -1011,6 +1023,15 @@ bool createTempReference(AppState& st, int parentId) {
     st.selHit = -1; st.selPath.clear(); st.previewInvalidated = true;
     st.status = "已创建临时参考图节点"; logLine(st, st.status + "：" + path);
     return true;
+}
+
+bool createTempReference(AppState& st, int parentId) {
+    std::string path;
+    if (!st.referenceFileChoices.empty()) {
+        path = st.referenceFileChoices.front(); st.referenceFileChoices.pop_front();
+    } else path = pickReferenceImageFile(g_hwnd, {});
+
+    return createTempReferenceFromFile(st, parentId, path);
 }
 
 void removeTempReference(AppState& st, int id) {
@@ -6273,7 +6294,7 @@ void drawInspectorContents(AppState& st) {
         const auto* document = st.editDocument.get();
         const ordered_json values = {{"x", temp->x}, {"y", temp->y},
             {"width", temp->width}, {"height", temp->height},
-            {"opacity", int(std::lround(temp->opacity * 255.0f))}};
+            {"opacity", temp->opacity * 100.0f}};
         ImGui::BeginDisabled(bool(st.moveDrag) || aiDocumentBusy(st));
         st.inspectorUi.drawReferenceProperties(documentPath + ":" + std::to_string(id), values, g_uiScale,
             [&st, id, documentPath, document](const std::string& field, double value) -> std::string {
@@ -6284,7 +6305,7 @@ void drawInspectorContents(AppState& st) {
                 else if (field == "y") node->y = float(value);
                 else if (field == "width") node->width = float(value);
                 else if (field == "height") node->height = float(value);
-                else if (field == "opacity") node->opacity = float(value / 255.0);
+                else if (field == "opacity") node->opacity = float(value / 100.0);
                 else return "未知参考图属性";
                 st.previewInvalidated = true;
                 return {};
@@ -7287,6 +7308,60 @@ void drawListPanel(AppState& st, float height) {
 
 #include "move_gizmo_ui.inl"
 
+// The native handler collects paths only. Decoding and scene changes happen on the next GUI frame.
+void receiveReferenceDrop(HWND window, HDROP drop) {
+    struct FinishDrop { HDROP handle; ~FinishDrop() { DragFinish(handle); } } cleanup{drop};
+    if (!g_session || !g_session->startup || !ImGui::GetCurrentContext() ||
+        !IsWindowEnabled(window) || IsIconic(window) || GImGui->OpenPopupStack.Size) return;
+    POINT position{};
+    if (!DragQueryPoint(drop, &position)) return;
+    ClientToScreen(window, &position);
+    const auto& surface = g_referenceDropSurface;
+    auto& st = activeWorkspace(*g_session->startup);
+    if (surface.workspace != st.workspaceId || surface.document.lock() != st.editDocument ||
+        position.x < surface.bounds.x || position.x >= surface.bounds.z ||
+        position.y < surface.bounds.y || position.y >= surface.bounds.w) return;
+    PendingReferenceDrop request;
+    request.workspace = st.workspaceId; request.document = st.editDocument;
+    request.root = rootId(st.editDocument->doc.arr);
+    request.rootToken = st.editDocument->objectToken(request.root);
+    const UINT count = DragQueryFileW(drop, 0xffffffff, nullptr, 0);
+    for (UINT i=0;i<count;++i) {
+        const UINT length = DragQueryFileW(drop, i, nullptr, 0);
+        std::vector<wchar_t> path(size_t(length)+1);
+        if (DragQueryFileW(drop, i, path.data(), UINT(path.size())))
+            request.paths.push_back(fs::path(path.data()).u8string());
+    }
+    if (!request.paths.empty()) g_referenceDrops.push_back(std::move(request));
+}
+
+void processReferenceDrops(AppState& st) {
+    while (!g_referenceDrops.empty()) {
+        auto request = std::move(g_referenceDrops.front()); g_referenceDrops.pop_front();
+        if (request.workspace != st.workspaceId || request.document.lock() != st.editDocument ||
+            st.pendingAction || g_closeRequested || GImGui->OpenPopupStack.Size ||
+            (g_session && !g_session->requests.empty())) continue;
+        if (!st.editDocument->hasDocument()) {
+            st.status = "请先打开或新建 prefab，再拖入参考图"; logLine(st, st.status); continue;
+        }
+        if (!request.rootToken || st.editDocument->objectToken(request.root) != request.rootToken) continue;
+        if (aiDocumentBusy(st) || st.moveDrag) continue;
+        if (!st.inspectorUi.commitAll(*st.editDocument)) {
+            st.status = "创建参考图失败：请先修正无效属性"; logLine(st, st.status); continue;
+        }
+        if (st.previewInvalidated || st.renderedRevision != st.editDocument->revision)
+            if (!renderPrefab(st, st.currentAbs, true)) continue;
+        size_t created = 0, failed = 0;
+        for (const auto& path : request.paths) {
+            if (createTempReferenceFromFile(st, request.root, path)) ++created; else ++failed;
+        }
+        if (failed) {
+            st.status = "参考图：成功 " + std::to_string(created) + " 张，失败 " + std::to_string(failed) + " 张；详情见日志";
+            logLine(st, st.status);
+        }
+    }
+}
+
 void drawUi(AppState& st, bool& wantQuit) {
     TreeHover treeHover;
     ImDrawList* previewDrawList = nullptr;
@@ -7294,6 +7369,8 @@ void drawUi(AppState& st, bool& wantQuit) {
     float previewZoom = 1.0f;
     std::vector<int> previewSelectionPath;
     processDocumentAction(st, wantQuit);
+    processReferenceDrops(st);
+    g_referenceDropSurface = {};
     if (st.renameNodeId >= 0 && !nodeRenameTargetValid(st)) cancelNodeRename(st);
     st.treeFocused = false;
     st.canvasFocused = st.inspectorFocused = false;
@@ -7676,6 +7753,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         // 图像变换以标尺内侧的视图区为基准（见上），这里另记一份该视图区矩形：
         // preview-canvas 覆盖含标尺的整块画布，用它换算图像坐标会差 rulerSize/2。
         st.testControls["preview-view"] = ImVec4(viewPos.x, viewPos.y, viewMax.x, viewMax.y);
+        g_referenceDropSurface = {ImVec4(viewPos.x, viewPos.y, viewMax.x, viewMax.y), st.workspaceId, st.editDocument};
         if (st.showRuler) {
             st.testControls["guide-top-ruler"] = ImVec4(viewPos.x, canvasPos.y, viewMax.x, viewPos.y);
             st.testControls["guide-left-ruler"] = ImVec4(canvasPos.x, viewPos.y, viewPos.x, viewMax.y);
@@ -8390,6 +8468,7 @@ ordered_json nodeTreeTestState(const AppState& st) {
         {"grabCursorLoaded", g_nodeDragCursor.grabLoaded()}, {"dragCursorApplied", g_nodeDragCursor.nativeApplied()}};
 }
 
+LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
     AppState& st = activeWorkspace(fallback);
     const auto op = action.value("op", "");
@@ -8435,6 +8514,30 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
     else if (op == "add" || op == "remove")
         error = st.editDocument->resizeArray(action.value("id", -1), action.value("path", ""),
             op == "remove" ? action.value("index", 0) : -1, action.value("type", ""));
+    else if (op == "drop-files") {
+        const std::string target = action.value("target", "preview-view");
+        auto found = st.testControls.find(target);
+        if (found == st.testControls.end()) error = "drop target not found: " + target;
+        else {
+            const auto& rect = found->second;
+            POINT point{LONG(rect.x+(rect.z-rect.x)*action.value("x",.5f)),
+                        LONG(rect.y+(rect.w-rect.y)*action.value("y",.5f))};
+            ScreenToClient(g_hwnd, &point);
+            std::wstring paths;
+            for (const auto& value : action.at("paths")) { paths += u8path(value.get<std::string>()).wstring(); paths.push_back(L'\0'); }
+            paths.push_back(L'\0');
+            auto block = GlobalAlloc(GHND, sizeof(DROPFILES)+paths.size()*sizeof(wchar_t));
+            auto* data = static_cast<DROPFILES*>(GlobalLock(block));
+            if (!data) { if (block) GlobalFree(block); error = "allocate drop failed"; }
+            else {
+                data->pFiles = sizeof(DROPFILES); data->pt = point; data->fWide = TRUE;
+                std::memcpy(reinterpret_cast<char*>(data)+sizeof(DROPFILES), paths.data(), paths.size()*sizeof(wchar_t));
+                GlobalUnlock(block);
+                SendMessageW(g_hwnd, WM_DROPFILES, reinterpret_cast<WPARAM>(block), 0);
+                details["queued"] = g_referenceDrops.size();
+            }
+        }
+    }
     else if (op == "reference-file-choice") st.referenceFileChoices.push_back(action.value("path", ""));
     else if (op == "inspect") {
         std::vector<int> path{0};
@@ -8586,7 +8689,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"error", st.inspectorUi.error}, {"events", st.testEvents}, {"controls", controls}, {"running", running},
         {"ccreator", {{"busy", ccreatorExportBusy()}, {"starts", ccreatorExportState().starts}, {"result", ccreatorExportState().lastResult}}},
         {"atlas", atlas::testState()},
-        {"unsavedPopup", st.unsavedPopup}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
+        {"status", st.status}, {"log", st.log}, {"unsavedPopup", st.unsavedPopup}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
         {"renderer",st.gpuFrame?"gpu":"cpu"},{"gpuFallback",st.gpuFallbackReason},
         {"gpuCacheBytes",st.gpuPreview?st.gpuPreview->cacheBytes():0},
         {"imageHash", hash}, {"imageSize", {st.imgW, st.imgH}},
@@ -8692,6 +8795,10 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
 
 // ---------------- Win32 窗口过程 ----------------
 LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_DROPFILES) {
+        receiveReferenceDrop(hwnd, reinterpret_cast<HDROP>(wParam));
+        return 0;
+    }
     aiHandleImeMessage(msg, wParam);
     if (g_nodeDragCursor.handleMessage(msg, lParam)) return TRUE;
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam)) return true;
@@ -9095,6 +9202,7 @@ int main(int argc, char** argv) {
     // 按显示器 DPI 确定窗口尺寸（物理像素），否则 4K 屏上字会显得很小
     const float uiScale = (uiScaleOverride > 0.0f) ? uiScaleOverride : queryDpiScale(hwnd);
     g_hwnd = hwnd;
+    DragAcceptFiles(hwnd, TRUE);
     int winW = 0, winH = 0;
     windowSizeForScale(uiScale, winW, winH);
     int winX = 0, winY = 0;

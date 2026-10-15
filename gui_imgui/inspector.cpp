@@ -490,7 +490,7 @@ void Inspector::invalidateAssets() {
     previewImage_ = pr::Image();
 }
 void Inspector::reset() {
-    referenceDrafts_.clear(); referenceIdentity_.clear();
+    referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; wheelSlider_ = false;
     referenceDropChoice_ = ReferenceDropChoice{};
     pssPicker_.close();
     clearPreview();
@@ -509,8 +509,10 @@ void Inspector::prepareWheel(bool enabled) {
     auto& g = *GImGui;
     if (wheelInput_ && ImGui::GetKeyOwner(ImGuiKey_MouseWheelY) == wheelInput_)
         ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, ImGuiKeyOwner_NoOwner);
-    if (!enabled || !wheelInput_ || wheelFrame_ != g.FrameCount || g.ActiveId != wheelInput_ ||
-        g.InputTextState.ID != wheelInput_ || g.IO.AppFocusLost ||
+    const bool focused = wheelSlider_ ? (referenceOpacityFocused_ && g.NavId == wheelInput_ &&
+        (!g.ActiveId || g.ActiveId == wheelInput_)) :
+        (g.ActiveId == wheelInput_ && g.InputTextState.ID == wheelInput_);
+    if (!enabled || !wheelInput_ || wheelFrame_ != g.FrameCount || !focused || g.IO.AppFocusLost ||
         (g.OpenPopupStack.Size && (!wheelInPicker_ || !picker_.open || !picker_.nineSliceEditing ||
             !g.OpenPopupStack.back().Window || !ImGui::FindWindowByID(wheelWindow_) ||
             !ImGui::IsWindowWithinBeginStackOf(ImGui::FindWindowByID(wheelWindow_), g.OpenPopupStack.back().Window)))) {
@@ -527,6 +529,12 @@ void Inspector::prepareWheel(bool enabled) {
         } else if (g.IO.ConfigInputTrickleEventQueue &&
             (event.Type == ImGuiInputEventType_MouseWheel || event.Type == ImGuiInputEventType_MouseButton ||
              event.Type == ImGuiInputEventType_Key || event.Type == ImGuiInputEventType_Text)) break;
+    }
+    if (wheelSlider_) for (const auto& event : g.InputEventsQueue) {
+        if (event.Type == ImGuiInputEventType_MouseButton && event.MouseButton.Down &&
+            !ImRect(ImVec2(wheelRect_.x, wheelRect_.y), ImVec2(wheelRect_.z, wheelRect_.w)).Contains(position)) {
+            referenceOpacityFocused_ = false; wheelRemainder_ = 0; return;
+        }
     }
     ImGuiWindow *hovered = nullptr, *underMoving = nullptr;
     ImGui::FindHoveredWindowEx(position, false, &hovered, &underMoving);
@@ -1169,9 +1177,9 @@ bool Inspector::commitDraft(Draft& d) {
     d.original = value; d.storedOriginal = document_->value(d.id, d.path); d.touched = false; d.conflicted = false;
     return true;
 }
-double Inspector::numericWheelTicks(bool inPicker) {
-    if (!ImGui::IsItemActive() || (GImGui->LastItemData.ItemFlags & ImGuiItemFlags_Disabled)) return 0;
-    wheelInPicker_ = inPicker;
+double Inspector::numericWheelTicks(bool inPicker, bool slider) {
+    if (!(slider ? (referenceOpacityFocused_ && (ImGui::IsItemFocused() || ImGui::IsItemActive())) : ImGui::IsItemActive()) || (GImGui->LastItemData.ItemFlags & ImGuiItemFlags_Disabled)) return 0;
+    wheelInPicker_ = inPicker; wheelSlider_ = slider;
     const ImGuiID input = ImGui::GetItemID();
     if (wheelInput_ != input) wheelRemainder_ = 0;
     wheelInput_ = input; wheelWindow_ = ImGui::GetCurrentWindow()->ID; wheelFrame_ = ImGui::GetFrameCount();
@@ -1418,7 +1426,7 @@ void Inspector::drawReferenceProperties(const std::string& identity, const order
     scale_ = scale;
     controlRects.clear(); propertyLabels.clear();
     if (referenceIdentity_ != identity) {
-        referenceIdentity_ = identity; referenceDrafts_.clear(); error.clear();
+        referenceIdentity_ = identity; referenceDrafts_.clear(); referenceOpacityFocused_ = false; error.clear();
     }
     ImGui::PushID(identity.c_str());
     const bool open = ImGui::CollapsingHeader("Node###reference-node", ImGuiTreeNodeFlags_DefaultOpen);
@@ -1472,7 +1480,28 @@ void Inspector::drawReferenceProperties(const std::string& identity, const order
             }
         }
         row("Opacity", "opacity");
-        input("opacity", 0, 255, true);
+        float percent = values.at("opacity").get<float>();
+        ImGui::SetNextItemWidth(-1);
+        pushEditableTextColor(false);
+        bool changed = ImGui::SliderFloat("##reference-opacity", &percent, 0, 100, "%.0f%%",
+            ImGuiSliderFlags_AlwaysClamp);
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemClicked()) referenceOpacityFocused_ = true;
+        else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::GetIO().AppFocusLost)
+            referenceOpacityFocused_ = false;
+        const auto ticks = numericWheelTicks(false, true);
+        if (ticks) {
+            percent = std::clamp(percent + float(ticks) * (ImGui::GetIO().KeyShift ? 10.f : 1.f), 0.f, 100.f);
+            changed = true;
+            if (auto* state = ImGui::GetInputTextState(ImGui::GetItemID())) state->ReloadUserBufAndKeepSelection();
+        }
+        if (changed) {
+            if (!std::isfinite(percent)) error = "需要有效百分比";
+            else error = apply("opacity", std::clamp(double(percent), 0., 100.));
+        }
+        record("reference:opacity");
+        propertyLabels["reference:opacity:value"] = wheelNumberText(percent) + "%";
+        itemTooltip("拖动调整透明度；Ctrl+单击输入百分比；点击后滚轮每格调整 1%，Shift 调整 10%", scale_);
         ImGui::EndTable();
     }
     ImGui::Spacing(); ImGui::PopID();
@@ -3639,7 +3668,7 @@ void Inspector::drawRemoveComponent(int nodeId) {
 }
 void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale, ComponentClipboard& clipboard) {
     if (!referenceIdentity_.empty()) {
-        referenceDrafts_.clear(); referenceIdentity_.clear(); error.clear();
+        referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; error.clear();
     }
     if (pssPicker_.isOpen() && (pssDocument_ != &document || pssNode_ != nodeId || pssRoot_ != sfx_.clientRoot ||
         !document.validObject(pssComponent_) || document.objectToken(pssComponent_) != pssToken_)) pssPicker_.close();

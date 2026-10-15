@@ -5,11 +5,15 @@
 ## 临时参考图属性与菜单
 
 `python tests/gui_reference_properties.py` 使用隔离图片和真实 ImGui 控件验证菜单顺序、
-Node 分组、中英文标签、X/Y 与 W/H 布局、0–255 透明度、键盘提交、滚轮和 Shift 步长、
+Node 分组、中英文标签、X/Y 与 W/H 布局、百分比透明度滑块、Ctrl+单击输入、滚轮和 Shift 步长、
 非法输入与边界、失焦/弹窗滚轮隔离，以及不同 DPI 下普通/并排面板。
 所有场景断言 prefab 内容和撤销历史不变；文件对话框通过测试脚本
 `reference-file-choice` 注入路径，图片仍走实际解码和创建流程。
 共享输入控件回归使用 `python tests/gui_inspector_edit.py --wheel-only`。
+
+`python tests/gui_reference_drop.py` 通过真实 `WM_DROPFILES` 窗口消息检查根节点挂载、
+画布居中、多文件、坏文件、画布外落点、弹窗、文档/工作区切换、空文档及不同 DPI；
+同时验证普通/渐进式 JPEG、中文路径、大写扩展名、PNG/TGA 的文件选择与拖入入口。
 
 `python tests/gui_reference_scene.py` 检查实际参考图菜单、快捷键、树拖拽和移动手柄，
 并在 CPU/GPU 两种路径读取像素验证遮挡顺序、显隐、祖先透明度、遮罩、旋转/镜像、
