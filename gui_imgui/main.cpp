@@ -7726,6 +7726,9 @@ void drawUi(AppState& st, bool& wantQuit) {
             if (st.editDocument->hasDocument()) renderPrefab(st, st.currentAbs);
         }
         recordUiControl(st, "preview-lua-widgets");
+        // 线框/名称是画布叠加（不重渲染，勾选即时生效）
+        drawCheckbox("显示线框", &st.showWireframe);
+        drawCheckbox("显示节点名", &st.showNames);
         const bool pickModeChanged = drawCheckbox("优先选可见渲染节点", &st.preferVisibleRenderable);
         recordUiControl(st, "preview-prefer-visible-renderable");
         if (ImGui::IsItemHovered())
@@ -7736,9 +7739,6 @@ void drawUi(AppState& st, bool& wantQuit) {
             st.hoverCands.clear(); st.hoverIdx = 0; st.lastHoverName.clear();
             saveGuiState(st);
         }
-        // 线框/名称是画布叠加（不重渲染，勾选即时生效）
-        drawCheckbox("显示线框", &st.showWireframe);
-        drawCheckbox("显示节点名", &st.showNames);
         bool showText = !st.noText;
         if (drawCheckbox("显示文字", &showText)) {
             st.noText = !showText;
@@ -7769,7 +7769,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     }
     recordUiControl(st, "preview-display-options");
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 优先选可见渲染节点 / 显示线框 / 显示节点名 /\n"
+        ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 显示线框 / 显示节点名 / 优先选可见渲染节点 /\n"
                           "显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 / 内容包围盒居中");
     if (wrapZoomControls) ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - zoomControlsWidth));
     else ImGui::SameLine();
