@@ -840,7 +840,7 @@ python tests/gui_node_duplicate.py
 python tests/gui_move_gizmo.py
 ```
 
-使用隔离的 Prefab 与真实 ImGui 鼠标事件，覆盖默认关闭/无快捷键、每页状态恢复、三档 DPI、X/Y/XY 拖动、
+使用隔离的 Prefab 与真实 ImGui 鼠标事件，覆盖默认开启/无快捷键、新分页与旧配置缺省开启、显式关闭后的每页状态恢复、三档 DPI、X/Y/XY 拖动、
 父级旋转/镜像/缩放、根节点坐标自动生效、固定居中偏移、Widget 绝对/百分比/双边对齐/祖先 Target、
 Layout 和不可逆变换禁用、零尺寸百分比目标、无效草稿、移出画布、失焦与拖动中切换共享分页、
 单步撤销重做、零位移不记历史及保存重载。截图与报告位于 `tests/out/gui_move_gizmo/`。

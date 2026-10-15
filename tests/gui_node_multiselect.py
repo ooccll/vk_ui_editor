@@ -183,7 +183,7 @@ def main():
         {"frame": 213, "op": "key", "key": "shift", "down": False}], data=long_tree, frames=222)
     selection(scrolled, [16] + list(range(18, len(long_tree))), len(long_tree) - 1)
     assert scrolled["nodeTree"]["scroll"][1] > 0
-    multi_gizmo = run("multi_disables_canvas_move", pair + hover_click(20, "menu-view") + hover_click(24, "menu-move-tool"))
+    multi_gizmo = run("multi_disables_canvas_move", pair)
     assert multi_gizmo["moveGizmo"]["enabled"] and not multi_gizmo["moveGizmo"]["visible"]
     selection(multi_gizmo, [6, 16])
     inspector_return = run("inspector_return_keeps_selection", pair + key(20, "enter") + hover_click(26, "back"))

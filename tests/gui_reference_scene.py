@@ -8,7 +8,7 @@ from PIL import Image
 import gui_inspector_edit as ui
 from gui_list_view import hover_click
 from gui_node_move import drag as tree_drag
-from gui_move_gizmo import enable, drag as gizmo_drag, skeleton_node
+from gui_move_gizmo import drag as gizmo_drag, skeleton_node
 from gui_workspace_tabs import key
 from gui_reference_properties import percent_edit
 
@@ -122,29 +122,30 @@ def main():
         export = Image.open(args.exe.resolve().parent / "out/Working.png").convert("RGBA")
         pixel(export,(0,255,0,255)); pixel(image,(0,127,128,255))
 
-    clicked, _ = run("canvas_pass_through", hover_click(22,"preview-view"))
+    # 点在精灵内部、锚点左侧，避开默认开启的移动手柄。
+    clicked, _ = run("canvas_pass_through", hover_click(22,"preview-view",x=.48))
     assert clicked["selected"]==3
-    context, _ = run("canvas_context_pass_through", hover_click(22,"preview-view",button=1))
+    context, _ = run("canvas_context_pass_through", hover_click(22,"preview-view",button=1,x=.48))
     assert context["selected"]==3 and "node-delete" in context["controls"]
     assert "node-delete-reference" not in context["controls"]
     for ticks in (1,2,3,4):
         cycled, _ = run("canvas_cycle_"+str(ticks),
-            ui.wheel(22,"preview-view",ticks)+hover_click(26,"preview-view"))
+            ui.wheel(22,"preview-view",ticks)+hover_click(26,"preview-view",x=.48))
         assert cycled["selected"] in (-1,1,2,3)
     empty=copy.deepcopy(data); empty[2]["_active"]=empty[3]["_active"]=False
-    blank, _ = run("reference_only_canvas_blank",hover_click(22,"preview-view"),fixture=empty)
+    blank, _ = run("reference_only_canvas_blank",hover_click(22,"preview-view",x=.48),fixture=empty)
     assert blank["selected"]==-1 and len(blank["temporaryReferences"])==1
     tree_selected, _ = run("tree_select_reference",
-        hover_click(22,"preview-view")+hover_click(28,"node:-2"))
+        hover_click(22,"preview-view",x=.48)+hover_click(28,"node:-2"))
     assert tree_selected["selected"]==-2
-    enabled, _ = run("gizmo", hover_click(19,"preview-view")+hover_click(22,"node:-2")+enable(26))
+    enabled, _ = run("gizmo", hover_click(19,"preview-view",x=.48)+hover_click(22,"node:-2"))
     assert enabled["moveGizmo"]["visible"] and not enabled["moveGizmo"]["error"]
     for handle, delta in (("x",(35,0)),("y",(0,-28)),("xy",(35,-28))):
-        moved, _ = run("gizmo_"+handle, enable(22)+gizmo_drag(enabled,handle,delta,frame=34))
+        moved, _ = run("gizmo_"+handle, gizmo_drag(enabled,handle,delta,frame=34))
         node=temp(moved)
         assert abs(node["x"]-delta[0]/enabled["zoom"])<1 and abs(node["y"]+delta[1]/enabled["zoom"])<1
         assert moved["selected"]==-2
-    hidden, _ = run("hidden_gizmo",enable(22)+hover_click(34,"visibility:-2"))
+    hidden, _ = run("hidden_gizmo",hover_click(34,"visibility:-2"))
     assert not hidden["moveGizmo"]["visible"]
     keyboard, _ = run("keyboard_step", key(22,"ctrl+up"))
     assert children(keyboard)==[2,-2,3]
@@ -169,12 +170,12 @@ def main():
     assert not deleted["temporaryReferences"]
     rotated=copy.deepcopy(data); rotated[2]["_eulerAngles"]["z"]=90
     rotated[2]["_trs"]["array"][7:9]=[2,1]
-    transformed, _ = run("transformed_gizmo",enable(22),base=hover_click(3,"back")+hover_click(7,"node-arrow:1")+create(11,2),fixture=rotated)
-    moved, _ = run("transformed_drag",enable(22)+gizmo_drag(transformed,"xy",(32,-24),frame=34),
+    transformed, _ = run("transformed_gizmo",base=hover_click(3,"back")+hover_click(7,"node-arrow:1")+create(11,2),fixture=rotated)
+    moved, _ = run("transformed_drag",gizmo_drag(transformed,"xy",(32,-24),frame=34),
         base=hover_click(3,"back")+hover_click(7,"node-arrow:1")+create(11,2),fixture=rotated)
     assert abs(temp(moved)["x"]-round(24/transformed["zoom"]/2))<.01
     assert abs(temp(moved)["y"]-round(-32/transformed["zoom"]))<.01
-    stopped, _ = run("switch_during_drag",enable(22)+gizmo_drag(enabled,"xy",(20,-10),frame=34,release=False)+
+    stopped, _ = run("switch_during_drag",gizmo_drag(enabled,"xy",(20,-10),frame=34,release=False)+
         [{"frame":40,"op":"inspect","id":2}])
     assert not stopped["moveGizmo"]["active"]
     other=ui.PREFABS/"Other.prefab";other.write_text(json.dumps(data),encoding="utf-8")
@@ -182,12 +183,12 @@ def main():
     retained, _ = run("document_roundtrip",[
         {"frame":22,"op":"open","path":str(other)}, {"frame":32,"op":"open","path":str(original)}])
     assert len(retained["temporaryReferences"])==1 and children(retained)==[2,3,-2]
-    tabbed, _ = run("workspace_drag_stop",enable(22)+gizmo_drag(enabled,"xy",(20,-10),frame=34,release=False)+[
+    tabbed, _ = run("workspace_drag_stop",gizmo_drag(enabled,"xy",(20,-10),frame=34,release=False)+[
         {"frame":40,"op":"new-tab","path":str(original)}, {"frame":49,"op":"activate-tab","tab":1}])
     assert not tabbed["moveGizmo"]["active"] and len(tabbed["temporaryReferences"])==1
     isolated, _ = run("workspace_isolation",[{"frame":22,"op":"new-tab","path":str(original)}])
     assert not isolated["temporaryReferences"]
-    singular, _ = run("singular_parent",enable(22)+[
+    singular, _ = run("singular_parent",[
         {"frame":32,"op":"set","id":1,"path":"/@scale/x","value":0}],changed=True)
     assert singular["moveGizmo"]["error"] and temp(singular)["x"]==0
     print("All reference scene checks passed.",flush=True)

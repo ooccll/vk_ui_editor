@@ -362,7 +362,7 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     if (config.contains("preview")) applyPreviewState(st, config["preview"]);
     st.showRuler = config.value("show_ruler", st.showRuler);
     st.showSpacing = config.value("show_spacing", st.showSpacing);
-    st.moveToolEnabled = config.value("move_tool", false);
+    st.moveToolEnabled = config.value("move_tool", st.moveToolEnabled);
     st.movePlacementReady = st.moveToolEnabled && !st.pendingRestore.empty() &&
         config.contains("move_placement") && config["move_placement"].is_array();
     if (st.movePlacementReady) {

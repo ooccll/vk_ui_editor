@@ -23,7 +23,7 @@ def make_fixture():
     return data
 
 
-def enable(frame=4):
+def toggle(frame=4):
     return hover_click(frame, "menu-view") + hover_click(frame + 4, "menu-move-tool")
 
 
@@ -177,38 +177,41 @@ def main():
     exe = parser.parse_args().exe
     PREFABS.mkdir(parents=True, exist_ok=True)
     for scale in (1, 1.5, 2):
-        base = run(exe, f"disabled_{scale}", scale=scale)
+        base = run(exe, f"disabled_{scale}", toggle(), scale=scale)
         assert not base["moveGizmo"]["enabled"] and not base["moveGizmo"]["visible"]
         assert not {"move-x", "move-y", "move-xy"}.intersection(base["controls"])
-        enabled = run(exe, f"enabled_{scale}", enable(), scale=scale)
+        enabled = run(exe, f"default_enabled_{scale}", scale=scale)
         assert enabled["moveGizmo"]["enabled"] and enabled["moveGizmo"]["visible"]
         assert not enabled["dirty"] and not enabled["canUndo"] and enabled["imageHash"] == base["imageHash"]
         for handle, delta in (("x", (40, -25)), ("y", (40, -25)), ("xy", (40, -25))):
-            moved = run(exe, f"move_{handle}_{scale}", enable() + drag(enabled, handle, delta), scale=scale)
+            moved = run(exe, f"move_{handle}_{scale}", drag(enabled, handle, delta), scale=scale)
             pos = moved["document"][8]["_trs"]["array"]
             snapped_move(enabled, moved, delta, handle)
             assert pos[2] == 7 and moved["selected"] == 8 and moved["dirty"] and moved["canUndo"]
             assert pos[3:] == enabled["document"][8]["_trs"]["array"][3:]
             middle = next(event for event in moved["events"] if event["op"] == "move-checkpoint")
             assert middle["active"] and middle["dirty"] and middle["document"][8]["_trs"] == moved["document"][8]["_trs"]
-        actions = enable() + drag(enabled)
+        actions = drag(enabled)
         undone = run(exe, f"undo_{scale}", actions + [{"frame": 27, "op": "undo"}], scale=scale)
         assert undone["document"] == enabled["document"] and not undone["dirty"] and not undone["canUndo"]
         anchor_delta(enabled, undone, 0, 0)
         redone = run(exe, f"redo_{scale}", actions + [{"frame": 27, "op": "undo"}, {"frame": 31, "op": "redo"}], scale=scale)
         snapped_move(enabled, redone)
-        returned = run(exe, f"return_{scale}", enable() + drag(enabled, back=True), scale=scale)
+        returned = run(exe, f"return_{scale}", drag(enabled, back=True), scale=scale)
         assert returned["document"] == enabled["document"] and not returned["dirty"] and not returned["canUndo"]
 
-    base = run(exe, "base", enable())
-    disabled = run(exe, "toggle_off", enable() + enable(16))
+    base = run(exe, "base")
+    disabled = run(exe, "toggle_off", toggle())
     assert not disabled["moveGizmo"]["enabled"] and not disabled["dirty"]
-    no_key = run(exe, "no_shortcut", [{"frame": 3, "op": "key", "key": "w", "down": True},
-                                      {"frame": 4, "op": "key", "key": "w", "down": False}])
+    reenabled = run(exe, "toggle_on", toggle() + toggle(16))
+    assert reenabled["moveGizmo"]["enabled"] and reenabled["moveGizmo"]["visible"]
+    assert not reenabled["dirty"] and not reenabled["canUndo"]
+    no_key = run(exe, "no_shortcut", toggle() + [{"frame": 16, "op": "key", "key": "w", "down": True},
+                                      {"frame": 17, "op": "key", "key": "w", "down": False}])
     assert not no_key["moveGizmo"]["enabled"]
 
-    root = run(exe, "root_base", enable(), inspect=1)
-    root_moved = run(exe, "root_move", enable() + drag(root), inspect=1)
+    root = run(exe, "root_base", inspect=1)
+    root_moved = run(exe, "root_move", drag(root), inspect=1)
     snapped_move(root, root_moved)
     assert not root_moved["workspaces"][0]["preview"]["cocos_canvas"]
 
@@ -216,10 +219,10 @@ def main():
     transformed[1]["_eulerAngles"]["z"] = 90
     transformed[1]["_trs"]["array"][3:7] = [0, 0, math.sqrt(0.5), math.sqrt(0.5)]
     transformed[1]["_trs"]["array"][7:9] = [-2, 0.5]
-    rotated = run(exe, "rotated_base", enable(), data=transformed)
-    moved = run(exe, "rotated_move", enable() + drag(rotated), data=transformed)
+    rotated = run(exe, "rotated_base", data=transformed)
+    moved = run(exe, "rotated_move", drag(rotated), data=transformed)
     snapped_move(rotated, moved, linear=(0, -2, -0.5, 0))
-    off = run(exe, "rotated_off", data=transformed)
+    off = run(exe, "rotated_off", toggle(), data=transformed)
     assert off["imageHash"] == rotated["imageHash"]
 
     for flags, percent, target, is_root in [(9, False, False, False), (36, True, False, False),
@@ -228,25 +231,25 @@ def main():
         data = widget_fixture(flags, percent, target, is_root)
         name = f"widget_{flags}_{percent}_{target}_{is_root}"
         inspect = 1 if is_root else 8
-        before = run(exe, name + "_base", enable(), data=data, inspect=inspect)
-        off = run(exe, name + "_off", data=data, inspect=inspect)
+        before = run(exe, name + "_base", data=data, inspect=inspect)
+        off = run(exe, name + "_off", toggle(), data=data, inspect=inspect)
         assert off["imageHash"] == before["imageHash"]
-        after = run(exe, name, enable() + drag(before), data=data, inspect=inspect)
+        after = run(exe, name, drag(before), data=data, inspect=inspect)
         snapped_move(before, after, linear=(-2, 0, 0, 0.5) if target else (1, 0, 0, 1))
         assert after["dirty"] and after["canUndo"]
         offsets_before, offsets_after = before["document"][3], after["document"][3]
         if flags == 45:
             near(offsets_after["_left"] + offsets_after["_right"], offsets_before["_left"] + offsets_before["_right"])
             near(offsets_after["_bottom"] + offsets_after["_top"], offsets_before["_bottom"] + offsets_before["_top"])
-        restored = run(exe, name + "_undo", enable() + drag(before) + [{"frame": 27, "op": "undo"}], data=data, inspect=inspect)
+        restored = run(exe, name + "_undo", drag(before) + [{"frame": 27, "op": "undo"}], data=data, inspect=inspect)
         assert restored["document"] == before["document"] and not restored["dirty"] and not restored["canUndo"]
-        returned = run(exe, name + "_return", enable() + drag(before, back=True), data=data, inspect=inspect)
+        returned = run(exe, name + "_return", drag(before, back=True), data=data, inspect=inspect)
         assert returned["document"] == before["document"] and not returned["dirty"] and not returned["canUndo"]
 
     # 原有小数：单轴移动也校正另一轴；无位移和回到起点则保留原始小数。
     fractional = make_fixture()
     fractional[8]["_trs"]["array"][:2] = [50.25, -20.75]
-    unit_view = enable() + [{"frame": 12, "op": "view", "zoom": 1, "x": 0, "y": 0}]
+    unit_view = [{"frame": 12, "op": "view", "zoom": 1, "x": 0, "y": 0}]
     before = run(exe, "fractional_base", unit_view, data=fractional)
     for handle in ("x", "y", "xy"):
         actions = unit_view + drag(before, handle, delta=(1, -1))
@@ -271,7 +274,7 @@ def main():
         assert moved["document"][8]["_trs"]["array"][:2] == expected
 
     # 多帧小幅移动按起点累计计算，不能逐帧舍弃位移或叠加取整偏移。
-    fine_view = enable() + [{"frame": 12, "op": "view", "zoom": 4, "x": 0, "y": 0}]
+    fine_view = [{"frame": 12, "op": "view", "zoom": 4, "x": 0, "y": 0}]
     before = run(exe, "fine_base", fine_view)
     unmoved = run(exe, "fine_below_threshold", fine_view + drag(before, delta=(1, -1)))
     assert unmoved["document"] == before["document"] and not unmoved["dirty"] and not unmoved["canUndo"]
@@ -285,22 +288,22 @@ def main():
     layout = make_fixture()
     layout[1]["_components"].append(ref(len(layout)))
     layout.append({"__type__": "cc.Layout", "node": ref(1), "_enabled": True, "_N$layoutType": 1, "_resize": 0})
-    blocked = run(exe, "layout_blocked_base", enable(), data=layout)
+    blocked = run(exe, "layout_blocked_base", data=layout)
     assert "Layout" in blocked["moveGizmo"]["error"]
-    after = run(exe, "layout_blocked", enable() + drag(blocked), data=layout)
+    after = run(exe, "layout_blocked", drag(blocked), data=layout)
     assert after["document"] == blocked["document"] and not after["dirty"]
     singular = make_fixture(); singular[1]["_trs"]["array"][7] = 0
-    blocked = run(exe, "singular", enable(), data=singular)
+    blocked = run(exe, "singular", data=singular)
     assert "不可逆" in blocked["moveGizmo"]["error"] and not blocked["dirty"]
     zero_target = widget_fixture(8, percent=True)
     zero_target[1]["_components"].remove(ref(2))
     zero_target[2]["_enabled"] = False
     zero_target[12]["_enabled"] = False
     zero_target[1]["_contentSize"]["width"] = 0
-    blocked = run(exe, "zero_percent_target", enable(), data=zero_target)
+    blocked = run(exe, "zero_percent_target", data=zero_target)
     assert "尺寸为零" in blocked["moveGizmo"]["error"] and not blocked["dirty"]
 
-    zoom_actions = enable() + [{"frame": 12, "op": "view", "zoom": 0.6, "x": 60, "y": -30}]
+    zoom_actions = [{"frame": 12, "op": "view", "zoom": 0.6, "x": 60, "y": -30}]
     zoomed = run(exe, "zoom_base", zoom_actions)
     after = run(exe, "zoom_move", zoom_actions + drag(zoomed))
     snapped_move(zoomed, after)
@@ -311,62 +314,69 @@ def main():
     for action in pan_actions:
         if "down" in action:
             action["button"] = 1
-    panned = run(exe, "pan_over_handle", enable() + pan_actions)
+    panned = run(exe, "pan_over_handle", pan_actions)
     assert not panned["dirty"] and panned["document"] == base["document"]
     near(panned["workspaces"][0]["pan"][0], 40); near(panned["workspaces"][0]["pan"][1], -25)
-    wheel = run(exe, "zoom_over_handle", enable() + [pointer(15, start),
+    wheel = run(exe, "zoom_over_handle", [pointer(15, start),
                 {"frame": 16, "op": "key", "key": "ctrl", "down": True},
                 {"frame": 17, "op": "wheel", "ticks": 1},
                 {"frame": 19, "op": "key", "key": "ctrl", "down": False}])
     near(wheel["zoom"], base["zoom"] * 1.15)
     assert not wheel["dirty"] and wheel["document"] == base["document"]
-    outside = run(exe, "outside_canvas", enable() + drag(base, delta=(1800, 30)))
+    outside = run(exe, "outside_canvas", drag(base, delta=(1800, 30)))
     assert outside["dirty"] and outside["canUndo"] and not outside["moveGizmo"]["active"]
     snapped_move(base, outside, delta=(1800, 30))
     assert outside["workspaces"][0]["pan"] == base["workspaces"][0]["pan"]
-    click_only = run(exe, "no_movement", enable() + drag(base, delta=(0, 0)))
+    click_only = run(exe, "no_movement", drag(base, delta=(0, 0)))
     assert not click_only["dirty"] and not click_only["canUndo"]
 
     invalid = text_edit(12, "8:/_opacity", "999", enter=False)
-    after = run(exe, "invalid_draft", enable() + invalid + drag(base, frame=25), frames=50)
+    after = run(exe, "invalid_draft", invalid + drag(base, frame=25), frames=50)
     assert after["drafts"] and after["error"] and not after["dirty"]
-    lost = run(exe, "focus_lost", enable() + drag(base, release=False) +
+    lost = run(exe, "focus_lost", drag(base, release=False) +
                [{"frame": 23, "op": "focus-event", "focused": False}])
     assert lost["dirty"] and lost["canUndo"] and not lost["moveGizmo"]["active"]
 
     state = OUT / "workspace_state.json"
     state.unlink(missing_ok=True)
-    session = run(exe, "session", enable() + [{"frame": 24, "op": "save-session"}], state=state)
+    session = run(exe, "session", [{"frame": 24, "op": "save-session"}], state=state)
     assert json.loads(state.read_text(encoding="utf-8"))["workspaces"][0]["move_tool"]
     restored = run(exe, "session_restore", state=state, restore=True)
     assert restored["moveGizmo"]["enabled"] and restored["moveGizmo"]["visible"]
-    new = run(exe, "new_tab_off", enable() + [{"frame": 20, "op": "new-tab"}], state=state)
-    assert not new["moveGizmo"]["enabled"]
-    shared = run(exe, "shared_switch_during_drag", enable() + drag(base, release=False) +
+    new = run(exe, "new_tab_on", toggle() + [{"frame": 20, "op": "new-tab"},
+        {"frame": 28, "op": "save-session"}], state=state)
+    assert new["moveGizmo"]["enabled"]
+    assert not new["workspaces"][0]["move_tool"] and new["workspaces"][1]["move_tool"]
+    new_restored = run(exe, "mixed_session_restore", state=state, restore=True)
+    assert not new_restored["workspaces"][0]["move_tool"] and new_restored["workspaces"][1]["move_tool"]
+    disabled_restored = run(exe, "disabled_session_restore",
+        [{"frame": 20, "op": "activate-tab", "tab": 1}], state=state, restore=True)
+    assert not disabled_restored["moveGizmo"]["enabled"] and not disabled_restored["moveGizmo"]["visible"]
+    shared = run(exe, "shared_switch_during_drag", drag(base, release=False) +
                  [{"frame": 23, "op": "new-tab", "path": str(SOURCE)},
                   {"frame": 28, "op": "activate-tab", "tab": 1},
                   pointer(30, base["moveGizmo"]["anchor"], False)])
     assert shared["moveGizmo"]["enabled"] and not shared["moveGizmo"]["active"] and shared["canUndo"]
     pages = shared["workspaces"]
-    assert pages[0]["move_tool"] and not pages[1]["move_tool"]
+    assert pages[0]["move_tool"] and pages[1]["move_tool"]
     assert pages[0]["document"] == pages[1]["document"] and pages[0]["dirty"] and pages[1]["dirty"]
     legacy_state = json.loads(state.read_text(encoding="utf-8"))
     for page in legacy_state["workspaces"]:
         page.pop("move_tool", None)
     legacy = OUT / "legacy_state.json"
     legacy.write_text(json.dumps(legacy_state), encoding="utf-8")
-    old = run(exe, "legacy_off", state=legacy, restore=True)
-    assert not old["moveGizmo"]["enabled"]
-    saved = run(exe, "save_move", enable() + drag(base) + [{"frame": 28, "op": "save"}], save=True)
+    old = run(exe, "legacy_on", state=legacy, restore=True)
+    assert old["moveGizmo"]["enabled"]
+    saved = run(exe, "save_move", drag(base) + [{"frame": 28, "op": "save"}], save=True)
     snapped_move(base, saved)
     assert not saved["dirty"] and saved["canUndo"]
     disk = json.loads(SOURCE.read_text(encoding="utf-8"))
     assert disk[8]["_trs"] == saved["document"][8]["_trs"]
-    reopened = run(exe, "saved_reopened", enable(), data=disk)
+    reopened = run(exe, "saved_reopened", data=disk)
     assert reopened["document"][8]["_trs"] == saved["document"][8]["_trs"] and not reopened["dirty"]
     root_state = OUT / "root_workspace_state.json"
     root_state.unlink(missing_ok=True)
-    root_saved = run(exe, "root_session_saved", enable() + drag(root) +
+    root_saved = run(exe, "root_session_saved", drag(root) +
                      [{"frame": 28, "op": "save"}, {"frame": 32, "op": "save-session"}],
                      inspect=1, state=root_state, save=True)
     root_restored = run(exe, "root_session_restored", state=root_state, restore=True)

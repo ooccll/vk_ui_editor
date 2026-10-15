@@ -474,7 +474,7 @@ struct AppState {
     std::shared_ptr<PrefabGuides> guides = std::make_shared<PrefabGuides>();
     // 显示选中节点与悬停节点之间的控件/视觉测距（菜单「查看 → 间距」，快捷键 Alt+H；默认关闭，需要时用菜单或 Alt+H 打开）
     bool showSpacing = false;
-    bool moveToolEnabled = false;
+    bool moveToolEnabled = true;
     bool movePlacementReady = false;
     std::string movePlacementPath;
     pr::PreviewPlacement movePlacement;
