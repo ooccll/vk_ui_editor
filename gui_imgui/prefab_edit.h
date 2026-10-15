@@ -130,7 +130,7 @@ public:
     // 嵌套事务只记录最外层的前后状态，让关联字段和批量操作作为一步撤销。
     class HistoryTransaction {
     public:
-        explicit HistoryTransaction(EditDocument& document);
+        explicit HistoryTransaction(EditDocument& document, uint64_t mergeGroup = 0);
         ~HistoryTransaction() noexcept(false);
         HistoryTransaction(const HistoryTransaction&) = delete;
         HistoryTransaction& operator=(const HistoryTransaction&) = delete;
@@ -140,6 +140,9 @@ public:
     bool validObject(int id) const;
     ordered_json value(int id, const std::string& pointer) const;
     std::string set(int id, const std::string& pointer, const ordered_json& value);
+    // 文本编辑会话：每次写入立即通知预览，相邻同组写入合为一步撤销。
+    // session 初始为 0；失焦/提交后调用方置 0，下一次输入开启新组。
+    std::string setTextDuringEdit(int id, const std::string& pointer, const std::string& value, uint64_t& session);
     std::string setProperty(int id, const Property& property, const ordered_json& value);
     // 移动工具按快照更新变换及 Widget 边距；全部校验通过后才修改，null 边距恢复缺省字段。
     std::string setPositionMove(int nodeId, const ordered_json& trs, int widgetId,
@@ -197,7 +200,8 @@ private:
     std::deque<HistoryState> undoHistory_, redoHistory_;
     HistoryState historyBefore_;
     size_t historyDepth_ = 0;
-    void beginHistoryTransaction();
+    uint64_t historyMergeGroup_ = 0, lastHistoryMergeGroup_ = 0;
+    void beginHistoryTransaction(uint64_t mergeGroup);
     void endHistoryTransaction();
     void clearHistory();
     bool restoreHistory(std::deque<HistoryState>& from, std::deque<HistoryState>& to);

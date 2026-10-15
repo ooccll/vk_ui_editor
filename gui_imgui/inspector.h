@@ -216,6 +216,11 @@ private:
         char search[256] = "";
     } picker_;
     std::map<std::string, Draft> drafts_;
+    Draft* liveTextDraft_ = nullptr;
+    uint64_t liveTextSession_ = 0;
+    ImGuiID liveTextInput_ = 0;
+    int liveTextFrame_ = -1;
+    void finishTextEdit();
     std::map<std::string, Draft> referenceDrafts_;
     std::string referenceIdentity_;
     std::vector<Action> actions_;
@@ -298,7 +303,7 @@ private:
                                   const ordered_json& value);
     void drawScalar(int id, const std::string& path, const Property& property,
                     const ordered_json& value, const char* label = "##value");
-    void drawScalarInput(Draft& draft, const Property& property, const char* label, bool showError);
+    void drawScalarInput(Draft& draft, const Property& property, const char* label, bool showError, bool liveText = false);
     bool commitDraft(Draft& draft);
     void adjustWithWheel(Draft& draft, const Property& property);
     double numericWheelTicks(bool inPicker = false, bool slider = false);

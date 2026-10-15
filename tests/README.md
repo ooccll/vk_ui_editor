@@ -560,8 +560,11 @@ GUI 测试覆盖右键菜单顺序、Del、首/中/末同级及唯一子节点�
 zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/undo_redo_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/undo_redo_test.exe
 gui_imgui\build\undo_redo_test.exe
 python tests/gui_undo_redo.py
+python tests/gui_inspector_edit.py --text-only
 ```
 
+文字实时编辑专项覆盖 Label/RichText 保持焦点时逐次写回和预览刷新、旧字符串别名、删除到空串、换行、
+连续输入合并撤销/重做，以及保存和失焦划分编辑会话；其他文本和数值仍延迟提交。
 模型测试覆盖连续历史、失败及无变化操作、重做分支、100 步上限、别名/变换/Widget 联动、嵌套事务、
 组件与节点增删/批量粘贴、完整对象身份和引用恢复，以及跨保存基准恢复尾部对象、放弃和重载。
 GUI 测试通过实际菜单、Ctrl+Z/Ctrl+Y、文字输入、Sprite 尺寸联动与分页切换，验证输入框优先、无效及冲突草稿保留、

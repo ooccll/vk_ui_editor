@@ -148,6 +148,9 @@ def run(exe, name, actions=(), inspect=1, scale=1, frames=24, source=None, data=
     args = [str(exe), "--prefab-root", str(PREFABS), "--no-state", "--no-auto-index",
             "--ui-scale", str(scale), "--shot", str(OUT / (name + ".png")), "--shot-frames", str(frames),
             "--edit-script", str(script), "--edit-report", str(report)]
+    # These overlapping fixtures expect Secondary to be picked and its ancestors expanded.
+    # Pin their selection mode; gui_hit_modes.py covers the product's small-bounds default.
+    args += ["--preview-state", json.dumps({"prefer_visible_renderable": True})]
     if open_prefab:
         args += ["--open", str(source)]
     if inspect is not None:
@@ -171,6 +174,7 @@ def main():
     parser.add_argument("--panel-only", action="store_true")
     parser.add_argument("--wheel-only", action="store_true")
     parser.add_argument("--lua-only", action="store_true")
+    parser.add_argument("--text-only", action="store_true")
     args = parser.parse_args()
     if args.widget_only:
         OUT = ROOT / "tests" / "out" / "gui_widget"
@@ -211,6 +215,9 @@ def main():
     font_uuid = "10000000-0000-4000-8000-000000000001"
     (fonts / "TestFont.ttf.meta").write_text(json.dumps({"uuid": font_uuid, "importer": "ttf-font"}), encoding="utf-8")
 
+    if args.text_only:
+        run_live_text_tests(args)
+        return
     if args.lua_only:
         run_lua_tests(args)
         return
@@ -225,6 +232,7 @@ def main():
     if args.panel_only:
         return
 
+    run_live_text_tests(args)
     baseline, before, after = run(args.exe, "baseline")
     assert not baseline["dirty"] and before == after and "save" not in baseline["controls"]
     assert baseline["selected"] == 1 and baseline["inspector"]
@@ -895,6 +903,119 @@ def run_widget_tests(args):
     assert "3:/_target:warning" in unresolved["controls"]
     assert "3:/_target:choose" in unresolved["controls"]
     print("All Widget GUI scenarios passed; screenshots and reports:", OUT)
+
+
+def run_live_text_tests(args):
+    def key(frame, name):
+        return [{"frame": frame, "op": "key", "key": name, "down": True},
+                {"frame": frame + 1, "op": "key", "key": name, "down": False}]
+
+    def checkpoint(frame):
+        return {"frame": frame, "op": "tree-checkpoint"}
+
+    def states(report):
+        return [e for e in report["events"] if e["op"] == "tree-checkpoint"]
+
+    for kind in ("label", "label_alias", "richtext"):
+        data = fixture()
+        data[1]["_components"] = [ref(2)]
+        data[1]["_children"] = []
+        if kind == "label_alias":
+            del data[2]["_string"]
+        elif kind == "richtext":
+            data[2] = {"__type__": "cc.RichText", "node": ref(1), "_enabled": True,
+                       "_N$string": "Original", "_N$fontSize": 24, "_N$lineHeight": 28,
+                       "_N$maxWidth": 320, "_isSystemFontUsed": True, "_fontFamily": "Arial"}
+        storage = "_string" if kind == "label" else "_N$string"
+        field = "2:/" + storage
+        typed = text_edit(3, field, "中", enter=False) + [checkpoint(10),
+            {"frame": 13, "op": "text", "value": "文"}, checkpoint(16)]
+        typed += key(19, "backspace") + [checkpoint(22),
+            {"frame": 25, "op": "text", "value": "粘贴内容"}, checkpoint(28)]
+        typed += key(31, "ctrl+a") + key(35, "backspace") + [checkpoint(38)]
+        report, before, after = run(args.exe, kind + "_live_text", [checkpoint(2)] + typed + [
+            {"frame": 41, "op": "undo"}, checkpoint(44),
+            {"frame": 47, "op": "redo"}, checkpoint(50)], data=data, frames=54)
+        observed = states(report)
+        assert before == after and not report["error"] and not report["drafts"]
+        for index, expected in enumerate(("中", "中文", "中", "中粘贴内容", ""), 1):
+            state = observed[index]
+            assert state["textInputActive"], (kind, index, state)
+            assert state["document"][2][storage] == expected and state["dirty"]
+            if kind == "label":
+                assert state["document"][2]["_N$string"] == expected
+            assert state["revision"] > observed[index - 1]["revision"]
+            assert state["renderedRevision"] == state["revision"]
+            assert state["imageHash"] != observed[index - 1]["imageHash"]
+        assert observed[6]["document"] == data and not observed[6]["dirty"], "one undo restores all continuous input"
+        assert observed[7]["document"][2][storage] == "" and report["canUndo"] and not report["canRedo"]
+
+        # Enter inserts a newline, then starts a new undo group for subsequent input.
+        newline = text_edit(3, field, "第一行", enter=False) + key(11, "enter") + [checkpoint(15),
+            {"frame": 18, "op": "text", "value": "第二行"}, checkpoint(21),
+            {"frame": 24, "op": "undo"}, checkpoint(27)]
+        report, before, after = run(args.exe, kind + "_live_newline", newline, data=data, frames=30)
+        observed = states(report)
+        assert observed[0]["document"][2][storage] == "第一行\n" and observed[0]["textInputActive"]
+        assert observed[1]["document"][2][storage] == "第一行\n第二行"
+        assert observed[2]["document"][2][storage] == "第一行\n" and before == after
+
+        saved = text_edit(3, field, "保存内容", enter=False) + [{"frame": 11, "op": "save"},
+            {"frame": 15, "op": "text", "value": "追加"}, checkpoint(18),
+            {"frame": 21, "op": "undo"}, checkpoint(24)]
+        report, before, after = run(args.exe, kind + "_live_save", saved, data=data, frames=28)
+        observed = states(report)
+        assert observed[0]["document"][2][storage] == "保存内容追加" and observed[0]["textInputActive"]
+        assert observed[1]["document"][2][storage] == "保存内容" and not report["dirty"]
+        assert before != after and json.loads(after)[2][storage] == "保存内容"
+
+        separated = text_edit(3, field, "First", enter=False) + click(11, "1:/_opacity")
+        separated += text_edit(15, field, "Second", enter=False) + [
+            {"frame": 23, "op": "undo"}, checkpoint(26),
+            {"frame": 29, "op": "undo"}, checkpoint(32)]
+        report, before, after = run(args.exe, kind + "_live_blur", separated, data=data, frames=36)
+        observed = states(report)
+        assert observed[0]["document"][2][storage] == "First"
+        assert observed[1]["document"] == data and not report["canUndo"] and before == after
+
+    # Partially typed RichText markup must be accepted and rendered during editing.
+    markup = "<color=#ff0000>红色"
+    report, before, after = run(args.exe, "richtext_live_markup",
+        text_edit(3, "2:/_N$string", markup, enter=False) + [checkpoint(11),
+            {"frame": 14, "op": "text", "value": "</color>"}, checkpoint(18),
+            {"frame": 21, "op": "undo"}, checkpoint(25)], data=data, frames=28)
+    observed = states(report)
+    assert observed[0]["document"][2]["_N$string"] == markup and observed[0]["textInputActive"]
+    assert observed[1]["document"][2]["_N$string"] == markup + "</color>" and observed[1]["textInputActive"]
+    assert observed[2]["document"] == data and not report["error"] and before == after
+
+    report, before, after = run(args.exe, "live_text_conflict",
+        text_edit(3, "2:/_string", "Local", enter=False) + [
+            {"frame": 11, "op": "set", "id": 2, "path": "/_string", "value": "External"},
+            {"frame": 15, "op": "text", "value": " append"}, checkpoint(19)])
+    assert states(report)[0]["textInputActive"] and report["document"][2]["_string"] == "External"
+    assert report["drafts"] and "其他分页" in report["error"] and before == after
+
+    shared = text_edit(3, "2:/_string", "First tab", enter=False) + [
+        {"frame": 11, "op": "new-tab", "path": str(PREFABS / "Working.prefab")},
+        {"frame": 15, "op": "inspect", "id": 1}]
+    shared += text_edit(19, "2:/_string", "Second tab", enter=False) + [
+        {"frame": 27, "op": "undo"}, checkpoint(31),
+        {"frame": 35, "op": "activate-tab", "tab": 1},
+        {"frame": 39, "op": "undo"}, checkpoint(43)]
+    report, before, after = run(args.exe, "live_text_shared_tabs", shared, frames=46)
+    observed = states(report)
+    assert observed[0]["document"][2]["_string"] == "First tab"
+    assert observed[1]["document"] == fixture() and not report["canUndo"] and before == after
+
+    # Non-text properties retain their existing deferred submission behavior.
+    for target, object_id, storage, value in (("1:/_name", 1, "_name", "Pending"),
+                                               ("1:/_opacity", 1, "_opacity", "128")):
+        report, before, after = run(args.exe, "text_scope_" + storage,
+            text_edit(3, target, value, enter=False) + [checkpoint(12)])
+        assert states(report)[0]["textInputActive"] and report["drafts"] and not report["dirty"]
+        assert report["document"][object_id][storage] == fixture()[object_id][storage] and before == after
+    print("All live text GUI scenarios passed; screenshots and reports:", OUT)
 
 
 if __name__ == "__main__":

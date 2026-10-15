@@ -1201,9 +1201,9 @@ std::vector<int> selectedNodeIds(const AppState& st, int fallback) {
     } else if (fallback >= 0 || isTempReference(st, fallback)) ids.push_back(fallback);
     return ids;
 }
-void selectHit(AppState& st, int index, bool revealTree = true) {
+void selectHit(AppState& st, int index, bool revealTree = true, bool commitEdits = true) {
     if (index < 0 || index >= static_cast<int>(st.hits.size())) return;
-    if (st.selectedNodeId != st.hits[index].itemIndex) st.inspectorUi.commitAll(*st.editDocument);
+    if (commitEdits && st.selectedNodeId != st.hits[index].itemIndex) st.inspectorUi.commitAll(*st.editDocument);
     st.ensureTreeSelectionVisibleFrames = 0;
     st.selHit = index;
     st.selPath = st.hits[index].path;
@@ -1218,9 +1218,9 @@ void selectHit(AppState& st, int index, bool revealTree = true) {
     st.status = buf;
 }
 
-void selectByPath(AppState& st, const std::vector<int>& path, bool revealTree = true) {
+void selectByPath(AppState& st, const std::vector<int>& path, bool revealTree = true, bool commitEdits = true) {
     for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
-        if (st.hits[i].path == path) { selectHit(st, i, revealTree); return; }
+        if (st.hits[i].path == path) { selectHit(st, i, revealTree, commitEdits); return; }
     }
     const auto chain = [&]() {
         const ordered_json* item = &st.skeleton;
@@ -1233,7 +1233,7 @@ void selectByPath(AppState& st, const std::vector<int>& path, bool revealTree = 
     }();
     if (chain && chain->is_object()) {
         const int nextNode = chain->value("itemIndex", -1);
-        if (st.selectedNodeId != nextNode) st.inspectorUi.commitAll(*st.editDocument);
+        if (commitEdits && st.selectedNodeId != nextNode) st.inspectorUi.commitAll(*st.editDocument);
         st.ensureTreeSelectionVisibleFrames = 0;
         st.selPath = path; st.selHit = -1;
         singleNodeSelection(st, nextNode);
@@ -2923,11 +2923,12 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     st.hoverIdx = 0;
     if (sameDocument && st.nodeSelectionAfterRemoval >= 0) {
         std::vector<int> path{0};
-        if (findPathByItemIndex(st.skeleton, path, st.nodeSelectionAfterRemoval)) selectByPath(st, path);
+        if (findPathByItemIndex(st.skeleton, path, st.nodeSelectionAfterRemoval)) selectByPath(st, path, true, false);
     } else if (keepSelectionId >= 0 || isTempReference(st, keepSelectionId)) {
         std::vector<int> path{0};
         if (findPathByItemIndex(st.skeleton, path, keepSelectionId)) {
-            selectByPath(st, path, st.revealTreeSelection);
+            // 重绘后重新绑定选择并非用户切换节点，不应结束仍有焦点的文字编辑。
+            selectByPath(st, path, st.revealTreeSelection, false);
             if (st.revealTreeSelection) st.scrollTreeSelection = true;
         }
     }
@@ -4961,6 +4962,8 @@ bool performHistoryAction(AppState& st, bool redo) {
     if (!(redo ? document.redo() : document.undo())) return false;
     st.inspectorUi.reset();
     ImGui::ClearActiveID();
+    // 撤销已恢复文档，丢弃输入框延后一帧的失焦回写，避免旧文本覆盖恢复值。
+    GImGui->InputTextDeactivatedState.ID = 0;
     for (const auto& selection : selections) {
         auto& view = *selection.first;
         int selected = -1;
@@ -8594,6 +8597,9 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         details["tree"] = nodeTreeTestState(st);
         details["document"] = st.editDocument->doc.arr;
         details["dirty"] = st.editDocument->dirty();
+        details["revision"] = st.editDocument->revision;
+        details["renderedRevision"] = st.renderedRevision;
+        details["textInputActive"] = ImGui::GetActiveID() != 0 && ImGui::GetActiveID() == GImGui->InputTextState.ID;
         details["imageHash"] = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.lastImage.pixels.data()), st.lastImage.pixels.size()));
     }
     else if (op == "preview-save") {

@@ -1209,12 +1209,14 @@ Property propertyFor(const ordered_json& o, const std::string& key) {
     applyExtraTooltip(objectType(o), p);
     return p;
 }
-EditDocument::HistoryTransaction::HistoryTransaction(EditDocument& document) : document_(document) {
-    document_.beginHistoryTransaction();
+EditDocument::HistoryTransaction::HistoryTransaction(EditDocument& document, uint64_t mergeGroup) : document_(document) {
+    document_.beginHistoryTransaction(mergeGroup);
 }
 EditDocument::HistoryTransaction::~HistoryTransaction() noexcept(false) { document_.endHistoryTransaction(); }
-void EditDocument::beginHistoryTransaction() {
+void EditDocument::beginHistoryTransaction(uint64_t mergeGroup) {
     if (historyDepth_ == 0) {
+        historyMergeGroup_ = mergeGroup;
+        if (!mergeGroup) lastHistoryMergeGroup_ = 0;
         refreshObjectTokens();
         historyBefore_ = {doc.arr, objectTokens_};
     }
@@ -1224,7 +1226,13 @@ void EditDocument::endHistoryTransaction() {
     if (--historyDepth_ != 0) return;
     const bool changed = historyBefore_.objects != doc.arr;
     if (changed) {
-        undoHistory_.push_back(std::move(historyBefore_));
+        if (!historyMergeGroup_ || historyMergeGroup_ != lastHistoryMergeGroup_ || undoHistory_.empty())
+            undoHistory_.push_back(std::move(historyBefore_));
+        lastHistoryMergeGroup_ = historyMergeGroup_;
+        if (historyMergeGroup_ && undoHistory_.back().objects == doc.arr) {
+            undoHistory_.pop_back();
+            lastHistoryMergeGroup_ = 0;
+        }
         if (undoHistory_.size() > kHistoryLimit) undoHistory_.pop_front();
         redoHistory_.clear();
     }
@@ -1232,9 +1240,11 @@ void EditDocument::endHistoryTransaction() {
     if (changed && onEdited) onEdited(*this);
 }
 void EditDocument::clearHistory() {
+    historyMergeGroup_ = lastHistoryMergeGroup_ = 0;
     undoHistory_.clear(); redoHistory_.clear(); historyBefore_ = {};
 }
 bool EditDocument::restoreHistory(std::deque<HistoryState>& from, std::deque<HistoryState>& to) {
+    lastHistoryMergeGroup_ = 0;
     if (historyDepth_ || from.empty()) return false;
     auto target = std::move(from.back()); from.pop_back();
     to.push_back({std::move(doc.arr), std::move(objectTokens_)});
@@ -1322,6 +1332,7 @@ std::string EditDocument::load(const fs::path& p) {
     return "";
 }
 std::string EditDocument::save() {
+    lastHistoryMergeGroup_ = 0;
     if (isUntitled()) return "未命名预制需要先选择保存位置";
     if (!modified) return "";
     std::string now, err;
@@ -1338,6 +1349,7 @@ std::string EditDocument::save() {
     return "";
 }
 std::string EditDocument::saveAs(const fs::path& path, bool overwrite) {
+    lastHistoryMergeGroup_ = 0;
     if (!isUntitled()) return "只有未命名预制需要首次选择保存位置";
     if (path.empty()) return "保存路径为空";
     std::error_code ec;
@@ -1476,6 +1488,17 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
     markDirtyId(id);
     updateDirty();
     return "";
+}
+std::string EditDocument::setTextDuringEdit(int id, const std::string& pointer, const std::string& value, uint64_t& session) {
+    if (!validObject(id)) return "属性对象不存在";
+    const auto type = objectType(doc.arr[id]);
+    if ((type != "cc.Label" && type != "cc.RichText") || pointer.empty() ||
+        pointer.find('/', 1) != std::string::npos || propertyFor(doc.arr[id], pointer.substr(1)).name != "string")
+        return "需要 Label 或 RichText 的文字属性";
+    static std::atomic<uint64_t> serial{1};
+    if (!session) session = serial.fetch_add(1);
+    HistoryTransaction transaction(*this, session);
+    return set(id, pointer, value);
 }
 std::string EditDocument::set(int id, const std::string& pointer, const ordered_json& v) {
     if (!validObject(id)) return "属性对象不存在";

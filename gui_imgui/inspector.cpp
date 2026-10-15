@@ -490,6 +490,7 @@ void Inspector::invalidateAssets() {
     previewImage_ = pr::Image();
 }
 void Inspector::reset() {
+    finishTextEdit();
     referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; wheelSlider_ = false;
     referenceDropChoice_ = ReferenceDropChoice{};
     pssPicker_.close();
@@ -1044,6 +1045,7 @@ bool Inspector::hasDrafts() const {
     return !actions_.empty();
 }
 void Inspector::forgetRemovedObjects(const std::set<int>& objects) {
+    if (liveTextDraft_ && objects.count(liveTextDraft_->id)) finishTextEdit();
     if(objects.count(pssComponent_) || objects.count(pssNode_))pssPicker_.close();
     if (objects.empty()) return;
     for (auto it = drafts_.begin(); it != drafts_.end();) {
@@ -1137,8 +1139,12 @@ void Inspector::itemTooltip(const std::string& text, float scale) {
         ImGui::EndTooltip();
     }
 }
+void Inspector::finishTextEdit() {
+    liveTextDraft_ = nullptr; liveTextSession_ = 0; liveTextInput_ = 0; liveTextFrame_ = -1;
+}
 bool Inspector::commitDraft(Draft& d) {
     if (!d.touched) return true;
+    if (liveTextDraft_ && liveTextDraft_ != &d) finishTextEdit();
     if (d.applyTemporary) {
         ordered_json value;
         d.error = parseNumber(std::string(d.buffer.c_str()), d.integer, false, value);
@@ -1172,7 +1178,9 @@ bool Inspector::commitDraft(Draft& d) {
         if (!d.error.empty()) return false;
     } else value = text;
     d.error.clear();
-    const auto e = document_->set(d.id, d.path, value);
+    const auto e = liveTextDraft_ == &d
+        ? document_->setTextDuringEdit(d.id, d.path, value.get<std::string>(), liveTextSession_)
+        : document_->set(d.id, d.path, value);
     if (!e.empty()) { d.error = e; return false; }
     d.original = value; d.storedOriginal = document_->value(d.id, d.path); d.touched = false; d.conflicted = false;
     return true;
@@ -1240,6 +1248,8 @@ void Inspector::adjustWithWheel(Draft& d, const Property& property) {
     error.clear();
 }
 bool Inspector::flush(EditDocument& document) {
+    if (document_ != &document || !actions_.empty() || (liveTextDraft_ &&
+        (ImGui::GetActiveID() != liveTextInput_ || ImGui::GetIO().AppFocusLost))) finishTextEdit();
     document_ = &document;
     forgetRemovedObjects(document.removedObjects);
     bool ok = true;
@@ -1290,6 +1300,7 @@ bool Inspector::flush(EditDocument& document) {
     return ok;
 }
 bool Inspector::commitAll(EditDocument& document) {
+    finishTextEdit();
     document_ = &document;
     bool ok = flush(document);
     for (auto& kv : referenceDrafts_) if (!commitDraft(kv.second)) { error = kv.second.error; ok = false; }
@@ -1507,7 +1518,7 @@ void Inspector::drawReferenceProperties(const std::string& identity, const order
     ImGui::Spacing(); ImGui::PopID();
 }
 
-void Inspector::drawScalarInput(Draft& d, const Property& p, const char* label, bool showError) {
+void Inspector::drawScalarInput(Draft& d, const Property& p, const char* label, bool showError, bool liveText) {
     const bool hadError = !d.error.empty();
     if (hadError) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.32f, 0.12f, 0.12f, 1));
     ImGuiInputTextFlags flags = ImGuiInputTextFlags_CallbackResize;
@@ -1518,12 +1529,22 @@ void Inspector::drawScalarInput(Draft& d, const Property& p, const char* label, 
         ImGui::InputTextMultiline(label, d.buffer.data(), d.buffer.size(), ImVec2(-1, 76 * scale_), flags, resizeBuffer, &d.buffer);
     else submit = ImGui::InputText(label, d.buffer.data(), d.buffer.size(), flags | ImGuiInputTextFlags_EnterReturnsTrue, resizeBuffer, &d.buffer);
     ImGui::PopStyleColor();
-    if (ImGui::IsItemEdited()) { d.touched = true; d.error.clear(); }
+    const bool edited = ImGui::IsItemEdited();
+    if (edited) {
+        d.touched = true; d.error.clear();
+        if (liveText && liveTextDraft_ != &d) {
+            finishTextEdit(); liveTextDraft_ = &d; liveTextInput_ = ImGui::GetItemID();
+        }
+    }
+    if (liveTextDraft_ == &d) liveTextFrame_ = ImGui::GetFrameCount();
     if (d.original.is_number()) adjustWithWheel(d, p);
-    if (submit || ImGui::IsItemDeactivatedAfterEdit()) {
+    if ((liveText && edited) || submit || ImGui::IsItemDeactivatedAfterEdit()) {
         if (!commitDraft(d)) error = d.error;
         else error.clear();
     }
+    // 多行回车仍插入换行，同时作为连续编辑的分界。
+    if (liveTextDraft_ == &d && (submit || ImGui::IsItemDeactivated() || ImGui::GetIO().AppFocusLost ||
+        (ImGui::IsItemActive() && ImGui::IsKeyPressed(ImGuiKey_Enter, false)))) finishTextEdit();
     if (hadError) ImGui::PopStyleColor();
     if (!d.error.empty() && showError) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", d.error.c_str());
@@ -1570,13 +1591,15 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
         ImGui::PopStyleColor();
     } else if (v.is_number() || v.is_string()) {
         auto& d = drafts_[key];
-        if (d.id < 0 || (!d.touched && d.original != v)) {
+        if (d.id < 0 || (!d.touched && liveTextDraft_ != &d && d.original != v)) {
             d.id = id; d.path = path; d.original = v; d.error.clear();
             d.storedOriginal = document_->value(id, path); d.conflicted = false;
             d.integer = p.integer;
             d.buffer = scalarText(v); d.buffer.resize(d.buffer.size() + 128, '\0');
         }
-        drawScalarInput(d, p, label, objectType(document_->doc.arr[id]) != "cc.Widget");
+        const auto type = objectType(document_->doc.arr[id]);
+        const bool liveText = (type == "cc.Label" || type == "cc.RichText") && p.name == "string" && v.is_string();
+        drawScalarInput(d, p, label, type != "cc.Widget", liveText);
     } else ImGui::TextDisabled("%s", scalarText(v).c_str());
     record(key);
     if (!clippedCaption.empty()) itemTooltip(clippedCaption, scale_);
@@ -3667,6 +3690,7 @@ void Inspector::drawRemoveComponent(int nodeId) {
     ImGui::EndPopup();
 }
 void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale, ComponentClipboard& clipboard) {
+    if (document_ != &document || drawnNode_ != nodeId) finishTextEdit();
     if (!referenceIdentity_.empty()) {
         referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; error.clear();
     }
@@ -3788,6 +3812,8 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     if (!error.empty()) ImGui::TextWrapped("%s", error.c_str());
     if (!componentMessage_.empty()) ImGui::TextWrapped("%s", componentMessage_.c_str());
     drawCopyTip();
+    if (liveTextDraft_ && (liveTextFrame_ != ImGui::GetFrameCount() || ImGui::GetActiveID() != liveTextInput_))
+        finishTextEdit();
     ImGui::PopStyleColor(4); ImGui::PopStyleVar(2);
 }
 
