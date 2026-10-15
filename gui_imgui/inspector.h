@@ -326,6 +326,8 @@ private:
     void fontPicker();
     void pickerLabels();
     bool pickerSearch(const char* hint);
+    // 画搜索输入框并返回本帧它是否拥有键盘输入（含 ImGui 因回车清掉焦点的这一帧）。
+    bool pickerSearchInput(const char* hint, float width);
     void resetPickerSearch();
     void recordPickerSearchTerm();
     void pickerSearchHistoryButton();

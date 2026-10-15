@@ -509,6 +509,12 @@ def main():
     assert entered["document"][12]["_spriteFrame"] == {"__uuid__": ui.SPRITE_UUID}
     search_entered, before, after = ui.run(args.exe, "picker_search_enter", search + key(116, "down") + key(120, "enter"), frames=130)
     assert not search_entered["dirty"] and before == after and search_entered["picker"]["open"]
+    # 搜索框里回车只刷新结果：焦点留在搜索框，连续两次回车同样不提交。
+    search_entered_twice, before, after = ui.run(args.exe, "picker_search_enter_twice",
+        search + key(110, "enter") + key(120, "enter"), frames=140)
+    assert not search_entered_twice["dirty"] and before == after and search_entered_twice["picker"]["open"]
+    assert search_entered_twice["picker"]["search"] == ui.SPRITE_UUID
+    assert "asset-choice:" + ui.SPRITE_UUID in search_entered_twice["controls"]
     doubled, _, _ = ui.run(args.exe, "picker_double", choose + ui.click(102, "asset-choice:" + ui.SPRITE_UUID), frames=120)
     assert doubled["dirty"] and not doubled["picker"]["open"]
     navigated, before, after = ui.run(args.exe, "picker_keyboard", choose + key(108, "left"), frames=120)

@@ -2556,16 +2556,29 @@ void Inspector::pickerSearchHistoryButton() {
     }
     ImGui::EndPopup();
 }
+bool Inspector::pickerSearchInput(const char* hint, float width) {
+    // 回车提交时 ImGui 会在同一帧先清掉输入框的活动项，所以先记下画控件之前的活动项，
+    // 用「进入这一帧时焦点就在搜索框」补上归属判断，避免该帧的回车被当成弹窗级回车。
+    const ImGuiID activeBefore = ImGui::GetActiveID();
+    ImGuiIO& io = ImGui::GetIO();
+    // 回车后保持焦点并全选（ImGui 自带机制，仅对搜索框开口），回车因此只刷新结果、不会落到「确定」上。
+    const bool keepActive = io.ConfigInputTextEnterKeepActive;
+    io.ConfigInputTextEnterKeepActive = true;
+    ImGui::SetNextItemWidth(width);
+    const bool changed = ImGui::InputTextWithHint("##reference-search", hint, picker_.search, sizeof(picker_.search));
+    io.ConfigInputTextEnterKeepActive = keepActive;
+    if (changed) { picker_.scrollTop = true; picker_.scrollSelection = false; }
+    const bool active = ImGui::IsItemActive();
+    const ImGuiID searchId = ImGui::GetItemID();
+    record("reference-search");
+    return active || activeBefore == searchId;
+}
 bool Inspector::pickerSearch(const char* hint) {
     const float frame = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
     // 历史下拉在最左，清除按钮在最右，搜索框吃满中间剩余宽度。
     pickerSearchHistoryButton(); ImGui::SameLine();
-    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - frame - gap));
-    if (ImGui::InputTextWithHint("##reference-search", hint, picker_.search, sizeof(picker_.search))) {
-        picker_.scrollTop = true; picker_.scrollSelection = false;
-    }
-    const bool active = ImGui::IsItemActive();
-    record("reference-search"); ImGui::SameLine();
+    const bool active = pickerSearchInput(hint, std::max(1.0f, ImGui::GetContentRegionAvail().x - frame - gap));
+    ImGui::SameLine();
     if (ImGui::Button("×", ImVec2(frame, frame))) {
         picker_.search[0] = '\0'; picker_.scrollTop = true; picker_.scrollSelection = false;
     }
@@ -2830,8 +2843,12 @@ void Inspector::fontPicker() {
             picker_.scrollSelection = true;
         }
     }
-    if ((!ImGui::IsAnyItemActive() || searchActive) && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
-        (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
+    // 搜索框里按回车只刷新结果；只有搜索框没在编辑时，回车才落到「确定」上。
+    if (searchActive && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+        picker_.scrollTop = true;
+        picker_.scrollSelection = false;
+    } else if (!ImGui::IsAnyItemActive() && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
+               (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
     pickerFooter(confirm, cancel);
     ImGui::EndPopup();
 }
@@ -3102,7 +3119,10 @@ void Inspector::legacyReferencePicker() {
         const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
         confirm = confirm || clicked == 0;
         cancel = cancel || clicked == 1;
-        if ((!ImGui::IsAnyItemActive() || searchActive) && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) confirm = true;
+        // 搜索框里按回车只刷新结果；只有搜索框没在编辑时，回车才落到「确定」上。
+        if (searchActive && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+            picker_.scrollTop = true; picker_.scrollSelection = false;
+        } else if (!ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) confirm = true;
         if (cancel || confirm) { closePicker(confirm && !cancel); ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
         return;
@@ -3117,11 +3137,9 @@ void Inspector::legacyReferencePicker() {
     const float clearWidth = ImGui::CalcTextSize("清空").x + ImGui::GetStyle().FramePadding.x * 2;
     // 历史下拉在最左，清空按钮在最右，搜索框吃满中间剩余宽度。
     pickerSearchHistoryButton(); ImGui::SameLine();
-    ImGui::SetNextItemWidth(std::max(100.0f, ImGui::GetContentRegionAvail().x - clearWidth - ImGui::GetStyle().ItemSpacing.x));
-    if (ImGui::InputTextWithHint("##reference-search", "搜索", picker_.search, sizeof(picker_.search))) {
-        picker_.scrollTop = true; picker_.scrollSelection = false;
-    }
-    record("reference-search"); ImGui::SameLine();
+    const bool searchActive = pickerSearchInput(
+        "搜索", std::max(100.0f, ImGui::GetContentRegionAvail().x - clearWidth - ImGui::GetStyle().ItemSpacing.x));
+    ImGui::SameLine();
     if (ImGui::Button("清空", ImVec2(clearWidth, 0))) {
         picker_.search[0] = '\0'; picker_.scrollTop = true; picker_.scrollSelection = false;
     }
@@ -3202,6 +3220,10 @@ void Inspector::legacyReferencePicker() {
         {"取消", "reference-close"},
     };
     const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    // 搜索框里按回车只刷新结果，不选中也不关闭弹窗。
+    if (searchActive && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+        picker_.scrollTop = true; picker_.scrollSelection = false;
+    }
     if (clicked == 1) { closePicker(false); ImGui::CloseCurrentPopup(); }
     else if (clicked == 0) { closePicker(true); ImGui::CloseCurrentPopup(); }
     ImGui::EndPopup();

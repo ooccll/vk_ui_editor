@@ -186,6 +186,12 @@ def main():
     assert doubled["dirty"] and not doubled["picker"]["open"]
     entered, _, _ = run("font_enter", choose("DigitB.fnt") + key(100, "enter"))
     assert entered["dirty"] and not entered["picker"]["open"]
+    # 搜索框里回车只刷新结果，不选中也不关窗；连续两次回车同样如此。
+    search_entered, _, _ = run("font_search_enter",
+        ui.text_edit(100, "reference-search", resource_id("DigitB.fnt"), enter=False) +
+        key(120, "enter") + key(132, "enter"))
+    assert search_entered["picker"]["open"] and search_entered["picker"]["search"] == resource_id("DigitB.fnt")
+    assert "asset-choice:" + resource_id("DigitB.fnt") in search_entered["controls"]
     navigated, before, after = run("font_keyboard", key(100, "down"))
     unchanged(navigated, before, after)
     assert navigated["picker"]["pending"] == {"__uuid__": resource_id("DigitB.fnt")}
