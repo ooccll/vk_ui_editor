@@ -2556,20 +2556,20 @@ void Inspector::pickerSearchHistoryButton() {
     ImGui::EndPopup();
 }
 bool Inspector::pickerSearch(const char* hint) {
-    const float frame = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
-    // 搜索框 + 清除 + 历史下拉共占一行，输入框吃满剩余宽度。
-    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - frame * 2 - gap * 2));
-    if (ImGui::InputTextWithHint("##reference-search", hint, picker_.search, sizeof(picker_.search))) {
-        picker_.scrollTop = true; picker_.scrollSelection = false;
-    }
-    const bool active = ImGui::IsItemActive();
-    record("reference-search"); ImGui::SameLine();
+    const float frame = ImGui::GetFrameHeight();
+    // 清除与历史下拉固定在最左侧，搜索框吃满同行剩余宽度。
     if (ImGui::Button("×", ImVec2(frame, frame))) {
         picker_.search[0] = '\0'; picker_.scrollTop = true; picker_.scrollSelection = false;
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("清除搜索");
     record("reference-search-clear"); ImGui::SameLine();
-    pickerSearchHistoryButton();
+    pickerSearchHistoryButton(); ImGui::SameLine();
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x));
+    if (ImGui::InputTextWithHint("##reference-search", hint, picker_.search, sizeof(picker_.search))) {
+        picker_.scrollTop = true; picker_.scrollSelection = false;
+    }
+    const bool active = ImGui::IsItemActive();
+    record("reference-search");
     ImGui::Separator();
     return active;
 }
@@ -3114,18 +3114,17 @@ void Inspector::legacyReferencePicker() {
     record("reference-current");
 
     const float clearWidth = ImGui::CalcTextSize("清空").x + ImGui::GetStyle().FramePadding.x * 2;
-    const float historyWidth = ImGui::GetFrameHeight();
-    ImGui::SetNextItemWidth(std::max(100.0f, ImGui::GetContentRegionAvail().x - clearWidth - historyWidth - ImGui::GetStyle().ItemSpacing.x * 2));
-    if (ImGui::InputTextWithHint("##reference-search", "搜索", picker_.search, sizeof(picker_.search))) {
-        picker_.scrollTop = true; picker_.scrollSelection = false;
-    }
-    record("reference-search");
-    ImGui::SameLine();
+    // 清空与历史下拉固定在最左侧，搜索框吃满同行剩余宽度。
     if (ImGui::Button("清空", ImVec2(clearWidth, 0))) {
         picker_.search[0] = '\0'; picker_.scrollTop = true; picker_.scrollSelection = false;
     }
     record("reference-search-clear"); ImGui::SameLine();
-    pickerSearchHistoryButton();
+    pickerSearchHistoryButton(); ImGui::SameLine();
+    ImGui::SetNextItemWidth(std::max(100.0f, ImGui::GetContentRegionAvail().x));
+    if (ImGui::InputTextWithHint("##reference-search", "搜索", picker_.search, sizeof(picker_.search))) {
+        picker_.scrollTop = true; picker_.scrollSelection = false;
+    }
+    record("reference-search");
     ImGui::Separator();
     const auto query = lower(displayPath(picker_.search));
     const float logHeight = ImGui::GetTextLineHeight() * 4 + ImGui::GetStyle().FramePadding.y * 2;

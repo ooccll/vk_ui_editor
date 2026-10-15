@@ -398,7 +398,7 @@ def main():
         controls = log["controls"]
         assert "reference-preview" in controls and log["pickerPreview"]["width"] == 48
         assert controls["reference-search"][1] == controls["reference-search-clear"][1]
-        assert controls["reference-search"][2] < controls["reference-search-clear"][0]
+        assert controls["reference-search-clear"][2] < controls["reference-search"][0]
         assert controls["reference-confirm"][2] < controls["reference-close"][0]
         assert controls["reference-close"][1] == controls["reference-confirm"][1]
         assert controls["reference-log"][3] <= controls["reference-close"][1]

@@ -28,7 +28,7 @@ gui_imgui/build/reference_scene_test.exe
 ## 引用选择与搜索历史
 
 `python tests/gui_reference_search.py` 使用隔离资源和真实 ImGui 输入，验证普通引用弹窗的全宽列表、
-每次打开都从空搜索开始（不再恢复上次内容）、搜索框右侧历史下拉的记录与取回、按引用类型隔离、
+每次打开都从空搜索开始（不再恢复上次内容）、搜索行最左侧历史下拉的记录与取回、按引用类型隔离、
 搜索被清空后再关闭不记入历史、同进程分页共享，以及历史随 `gui_state.json` 跨进程保留。
 同时检查 SpriteFrame 和字体预览保留；截图与报告位于 `tests/out/gui_reference_search/`。
 配套回归：`python tests/gui_reference_picker.py`、`python tests/gui_font_picker.py`。
