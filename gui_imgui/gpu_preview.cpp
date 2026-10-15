@@ -133,6 +133,12 @@ struct GpuPreview::Impl {
     std::unique_ptr<Texture> target, white;
     std::vector<std::unique_ptr<Texture>> masks;
     std::map<std::string,std::unique_ptr<Texture>> cache;
+    struct ExternalTexture {
+        std::weak_ptr<const pr::Image> image;
+        std::unique_ptr<Texture> texture;
+    };
+    std::map<const pr::Image*, ExternalTexture> externalTextures;
+    std::set<const pr::Image*> externalUsed;
     size_t bytes = 0;
     static constexpr size_t budget = 256ull * 1024 * 1024;
     uint64_t frame = 0;
@@ -429,6 +435,7 @@ struct GpuPreview::Impl {
                draw(quad(screen,x,y,1,h),white.get(),nullptr,p) && draw(quad(screen,x+w-1,y,1,h),white.get(),nullptr,p);
     }
     bool node(pr::Node& n,Texture* parent,double inherited,size_t level) {
+        if (n.externalImage && !options->showReferenceImages) return true;
         if (options->hiddenNodes.count(n.idx) || (!n.active && !options->forcedVisibleNodes.count(n.idx))) return true;
         const double opacity=inherited*std::clamp(n.opacity,0.,255.)/255.; if (opacity<=.5) return true;
         const auto m=transform(n,options->scale,target->h);
@@ -445,6 +452,16 @@ struct GpuPreview::Impl {
                 Transform screen{1,0,0,1,0,0};
                 if (!t || !draw(quad(screen,0,0,t->w,t->h),t.get(),nullptr,Parameters{},1,771)) return false;
             }
+        }
+        if (n.externalImage && !n.externalImage->empty()) {
+            auto& entry=externalTextures[n.externalImage.get()];
+            if (entry.image.lock()!=n.externalImage) {
+                entry.image=n.externalImage;
+                entry.texture=makeTexture(n.externalImage->width,n.externalImage->height,n.externalImage.get());
+            }
+            externalUsed.insert(n.externalImage.get());
+            Parameters p; p.tint[3]=float(opacity/255.);
+            if (!entry.texture || !draw(quad(m,0,0,n.width,n.height),entry.texture.get(),clip,p)) return false;
         }
         if (!nodeSprite(n,clip,opacity,m) || !text(n,clip,opacity,m)) return false;
         stats->drawnNodes++;
@@ -500,7 +517,11 @@ struct GpuPreview::Impl {
         ctx->VSSetConstantBuffers(0,1,&constants);ctx->PSSetConstantBuffers(0,1,&constants);
         ctx->PSSetSamplers(0,1,&sampler);
         startTimer();
+        externalUsed.clear();
         const bool ok=node(*root,nullptr,255,0);
+        for (auto it=externalTextures.begin();it!=externalTextures.end();) {
+            if (!externalUsed.count(it->first)) it=externalTextures.erase(it); else ++it;
+        }
         if (activeTimer) {ctx->End(activeTimer->end);ctx->End(activeTimer->disjoint);activeTimer->pending=true;}
         ctx->PSSetShaderResources(0,2,empty);ctx->OMSetRenderTargets(0,nullptr,nullptr);
         evict();
@@ -513,7 +534,7 @@ GpuPreview::~GpuPreview() = default;
 bool GpuPreview::render(pr::Node* n,const pr::AssetIndex& i,pr::AtlasCache& a,const pr::RenderOptions& o,pr::RenderStats& s,std::string& e) {
     const bool ok=impl_->render(n,i,a,o,s);if(!ok)e=impl_->failure.empty()?"GPU 预览初始化失败":impl_->failure;return ok;
 }
-void GpuPreview::invalidate() { impl_->cache.clear();impl_->bytes=0;impl_->assetIndex=nullptr; }
+void GpuPreview::invalidate() { impl_->cache.clear();impl_->externalTextures.clear();impl_->bytes=0;impl_->assetIndex=nullptr; }
 ID3D11ShaderResourceView* GpuPreview::view() const {return impl_->target?impl_->target->srv:nullptr;}
 ID3D11Texture2D* GpuPreview::texture() const {return impl_->target?impl_->target->tex:nullptr;}
 ID3D11BlendState* GpuPreview::presentationBlend() const {return impl_->blend(1,771);}

@@ -10,6 +10,7 @@
 #include "inspector.h"
 #include "node_clipboard.h"
 #include "move_gizmo.h"
+#include "reference_scene.h"
 #include "ccreator_export.h"
 #include "atlas_tools.h"
 #include "ai_session.h"
@@ -268,19 +269,7 @@ struct AnimationClipEntry {
     bool available = false;
 };
 
-struct TempReferenceNode {
-    int id = -1;                    // 负数，避免与 prefab 对象索引冲突
-    int parentId = -1;              // 真实节点索引或另一个临时节点 id
-    std::string path;
-    std::string name;
-    pr::Image image;
-    ID3D11Texture2D* texture = nullptr;
-    ID3D11ShaderResourceView* view = nullptr;
-    float x = 800.0f, y = 450.0f;
-    float width = 0.0f, height = 0.0f;
-    float opacity = 0.5f;
-    int order = 0;
-};
+using TempReferenceNode = reference::Node;
 
 struct AppState {
     uint64_t workspaceId = 1;
@@ -335,8 +324,8 @@ struct AppState {
     inspector::Inspector inspectorUi;
     uint64_t renderedRevision = 0;
     int selectedNodeId = -1;
-    std::map<int, TempReferenceNode> tempReferenceNodes;
-    std::map<std::string, std::map<int, TempReferenceNode>> tempReferencePools;
+    reference::Scene references;
+    std::map<std::string, reference::Scene> tempReferencePools;
     std::string tempReferencePath;
     int nextTempReferenceId = -2; // -1 is the no-selection sentinel
     std::deque<std::string> referenceFileChoices; // Scripted file dialog results for GUI tests.
@@ -492,6 +481,7 @@ struct AppState {
         std::shared_ptr<inspector::EditDocument> document;
         std::unique_ptr<inspector::EditDocument::HistoryTransaction> transaction;
         gizmo::MovePlan plan;
+        bool reference = false;
         ImVec2 startMouse{};
         float zoom = 1;
         int handle = 0; // 1=X，2=Y，3=XY
@@ -546,6 +536,7 @@ struct AppState {
     // 按节点隐藏 / 强制显示（对应原版的 _hidden_preview_nodes / _forced_visible_preview_nodes）
     std::set<int> hiddenNodes;          // 键 = Node::idx
     std::set<int> forcedVisibleNodes;
+    pr::RenderOptions previewRenderOptions;
     pr::Image lastImage;                // 最近一次渲染结果（保存 PNG 用）
 
     float leftW = 300.0f;       // 左侧列表展开时的宽度，收起时保留
@@ -932,12 +923,12 @@ void uploadImage(AppState& st, const pr::Image& image, const NodeScreenRect* dir
 }
 
 TempReferenceNode* tempReference(AppState& st, int id) {
-    auto it = st.tempReferenceNodes.find(id);
-    return it == st.tempReferenceNodes.end() ? nullptr : &it->second;
+    auto it = st.references.nodes.find(id);
+    return it == st.references.nodes.end() ? nullptr : &it->second;
 }
 const TempReferenceNode* tempReference(const AppState& st, int id) {
-    auto it = st.tempReferenceNodes.find(id);
-    return it == st.tempReferenceNodes.end() ? nullptr : &it->second;
+    auto it = st.references.nodes.find(id);
+    return it == st.references.nodes.end() ? nullptr : &it->second;
 }
 bool isTempReference(const AppState& st, int id) { return tempReference(st, id) != nullptr; }
 uint64_t nodeSelectionToken(const AppState& st, int id) {
@@ -945,29 +936,6 @@ uint64_t nodeSelectionToken(const AppState& st, int id) {
         return UINT64_C(0x8000000000000000) ^ static_cast<uint64_t>(-static_cast<int64_t>(temp->id));
     return st.editDocument ? st.editDocument->objectToken(id) : 0;
 }
-void releaseTempReferenceTexture(TempReferenceNode& node) {
-    if (node.view) { node.view->Release(); node.view = nullptr; }
-    if (node.texture) { node.texture->Release(); node.texture = nullptr; }
-}
-bool uploadTempReferenceTexture(TempReferenceNode& node, std::string& error) {
-    releaseTempReferenceTexture(node);
-    if (node.image.empty()) { error = "图片为空"; return false; }
-    D3D11_TEXTURE2D_DESC td{};
-    td.Width = static_cast<UINT>(node.image.width); td.Height = static_cast<UINT>(node.image.height);
-    td.MipLevels = td.ArraySize = td.SampleDesc.Count = 1;
-    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SUBRESOURCE_DATA data{}; data.pSysMem = node.image.pixels.data();
-    data.SysMemPitch = static_cast<UINT>(node.image.width) * 4;
-    if (FAILED(g_dev->CreateTexture2D(&td, &data, &node.texture))) { error = "创建参考图纹理失败"; return false; }
-    D3D11_SHADER_RESOURCE_VIEW_DESC view{}; view.Format = td.Format;
-    view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; view.Texture2D.MipLevels = 1;
-    if (FAILED(g_dev->CreateShaderResourceView(node.texture, &view, &node.view))) {
-        releaseTempReferenceTexture(node); error = "创建参考图视图失败"; return false;
-    }
-    return true;
-}
-
 std::string pickReferenceImageFile(HWND owner, const std::string& initial) {
     IFileOpenDialog* dialog = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
@@ -1015,21 +983,29 @@ bool createTempReference(AppState& st, int parentId) {
     if (path.empty()) return false;
     TempReferenceNode node;
     node.id = st.nextTempReferenceId--;
-    node.parentId = parentId;
+    node.parentId = parentId; node.parentToken = nodeSelectionToken(st, parentId);
     node.path = path;
     node.name = "参考图 · " + u8path(path).filename().u8string();
     std::string error;
-    if (!pr::decodeImage(path, node.image, error) || node.image.empty()) {
+    auto decoded = std::make_shared<pr::Image>();
+    if (!pr::decodeImage(path, *decoded, error) || decoded->empty()) {
         st.status = "创建参考图失败：" + error; logLine(st, st.status); return false;
     }
-    node.width = static_cast<float>(node.image.width);
-    node.height = static_cast<float>(node.image.height);
-    for (const auto& kv : st.tempReferenceNodes)
-        if (kv.second.parentId == parentId) node.order = std::max(node.order, kv.second.order + 1);
-    if (!uploadTempReferenceTexture(node, error)) {
-        st.status = "创建参考图失败：" + error; logLine(st, st.status); return false;
+    node.image = decoded;
+    node.width = float(decoded->width); node.height = float(decoded->height);
+    if (!st.previewTree || !st.previewTree->byIdx.count(parentId)) return false;
+    const auto* parent = st.previewTree->byIdx.at(parentId);
+    const double det = parent->linA * parent->linD - parent->linB * parent->linC;
+    if (!std::isfinite(det) || std::fabs(det) < 1e-12) {
+        st.status = "父节点变换不可逆，无法放置参考图"; logLine(st, st.status); return false;
     }
-    st.tempReferenceNodes.emplace(node.id, std::move(node));
+    const double dx = st.imgW * .5 - parent->worldAnchorX;
+    const double dy = st.imgH * .5 - parent->worldAnchorY;
+    node.x = float((parent->linD * dx - parent->linC * dy) / det);
+    node.y = float((parent->linA * dy - parent->linB * dx) / det);
+    st.references.nodes.emplace(node.id, std::move(node));
+    st.references.reconcile(*st.editDocument);
+    st.treeNodeOpen[node.parentToken] = true; st.revealTreeSelection = true;
     st.selectedNodeId = node.id; st.selectedNodes.clear();
     st.selectedNodes[node.id] = nodeSelectionToken(st, node.id);
     st.selHit = -1; st.selPath.clear(); st.previewInvalidated = true;
@@ -1038,70 +1014,37 @@ bool createTempReference(AppState& st, int parentId) {
 }
 
 void removeTempReference(AppState& st, int id) {
-    auto it = st.tempReferenceNodes.find(id);
-    if (it == st.tempReferenceNodes.end()) return;
-    std::vector<int> children;
-    for (const auto& kv : st.tempReferenceNodes) if (kv.second.parentId == id) children.push_back(kv.first);
-    for (int child : children) removeTempReference(st, child);
-    releaseTempReferenceTexture(it->second);
-    st.tempReferenceNodes.erase(it);
-    if (st.selectedNodeId == id) { st.selectedNodeId = -1; st.selectedNodes.clear(); st.selHit = -1; st.selPath.clear(); }
+    st.references.remove(id);
+    if (st.selectedNodeId == id || (st.selectedNodeId < -1 && !isTempReference(st, st.selectedNodeId))) {
+        st.selectedNodeId = -1; st.selectedNodes.clear(); st.selHit = -1; st.selPath.clear();
+    }
+    if (st.gpuPreview) st.gpuPreview->invalidate();
     st.previewInvalidated = true;
 }
 void switchTempReferenceDocument(AppState& st, const std::string& path) {
     if (st.tempReferencePath == path) return;
     if (!st.tempReferencePath.empty())
-        st.tempReferencePools[st.tempReferencePath] = std::move(st.tempReferenceNodes);
+        st.tempReferencePools[st.tempReferencePath] = std::move(st.references);
     auto it = st.tempReferencePools.find(path);
     if (it != st.tempReferencePools.end()) {
-        st.tempReferenceNodes = std::move(it->second);
-        st.tempReferencePools.erase(it);
-    } else st.tempReferenceNodes.clear();
+        st.references = std::move(it->second); st.tempReferencePools.erase(it);
+    } else st.references = {};
     st.tempReferencePath = path;
     st.selectedNodeId = -1; st.selectedNodes.clear();
 }
+bool canStepTempReference(const AppState& st, int id, int direction) {
+    return st.references.canStep(*st.editDocument, id, direction);
+}
 void stepTempReference(AppState& st, int id, int direction) {
-    TempReferenceNode* node = tempReference(st, id);
-    if (!node || direction == 0) return;
-    int siblingCount = 0;
-    for (const auto& kv : st.tempReferenceNodes)
-        if (kv.second.parentId == node->parentId) siblingCount = std::max(siblingCount, kv.second.order + 1);
-    node->order = std::clamp(node->order + direction, 0, std::max(0, siblingCount - 1));
-    st.previewInvalidated = true;
-}
-
-ordered_json tempReferenceSkeletonEntry(const TempReferenceNode& node) {
-    return ordered_json{
-        {"name", node.name}, {"itemIndex", node.id}, {"active", true},
-        {"kind", "reference"}, {"type", "TemporaryReference"},
-        {"components", ordered_json::array({"TemporaryReference"})},
-        {"sprite", ordered_json{{"temporary", true}}},
-        {"bounds", ordered_json{{"left", node.x - node.width * 0.5f},
-                                  {"top", node.y - node.height * 0.5f},
-                                  {"width", node.width}, {"height", node.height}}},
-        {"children", ordered_json::array()}
-    };
-}
-void injectTempReferenceSkeletonChildren(AppState& st, ordered_json& entry) {
-    if (!entry.is_object()) return;
-    const int parent = entry.value("itemIndex", -1);
-    auto& children = entry["children"];
-    if (!children.is_array()) children = ordered_json::array();
-    for (auto& child : children) injectTempReferenceSkeletonChildren(st, child);
-    std::vector<const TempReferenceNode*> childrenToAdd;
-    for (const auto& kv : st.tempReferenceNodes)
-        if (kv.second.parentId == parent) childrenToAdd.push_back(&kv.second);
-    std::sort(childrenToAdd.begin(), childrenToAdd.end(), [](const auto* a, const auto* b) {
-        return a->order == b->order ? a->id < b->id : a->order < b->order;
-    });
-    for (const TempReferenceNode* node : childrenToAdd) {
-        ordered_json child = tempReferenceSkeletonEntry(*node);
-        injectTempReferenceSkeletonChildren(st, child);
-        children.push_back(std::move(child));
+    if (st.references.step(*st.editDocument, id, direction)) {
+        st.previewInvalidated = true; st.revealTreeSelection = true;
     }
 }
-void injectTempReferenceSkeleton(AppState& st) {
-    if (st.skeleton.is_object()) injectTempReferenceSkeletonChildren(st, st.skeleton);
+bool previewNodeVisible(const AppState& st, int id) {
+    if (!st.previewTree || !st.previewTree->byIdx.count(id)) return false;
+    for (auto* n=st.previewTree->byIdx.at(id);n;n=n->parent)
+        if (st.hiddenNodes.count(n->idx) || (!n->active && !st.forcedVisibleNodes.count(n->idx))) return false;
+    return true;
 }
 
 // ---------------- 命中测试 ----------------
@@ -1230,7 +1173,7 @@ std::vector<int> selectedNodeIds(const AppState& st, int fallback) {
     if (st.selectedNodes.count(fallback)) {
         for (const auto& entry : st.selectedNodes)
             ids.push_back(nodeSelectionToken(st, entry.first) == entry.second ? entry.first : -1);
-    } else if (fallback >= 0) ids.push_back(fallback);
+    } else if (fallback >= 0 || isTempReference(st, fallback)) ids.push_back(fallback);
     return ids;
 }
 void selectHit(AppState& st, int index, bool revealTree = true) {
@@ -1389,6 +1332,11 @@ void toggleNodeVisibility(AppState& st, const std::vector<int>& path) {
         std::snprintf(buf, sizeof(buf), "已显示节点 idx=%d", chain.back().first);
         st.status = buf;
     }
+    for (const auto& entry : chain) if (auto* n = tempReference(st, entry.first)) {
+        n->visible = !st.hiddenNodes.count(n->id) && (entry.second || st.forcedVisibleNodes.count(n->id));
+        st.hiddenNodes.erase(n->id); st.forcedVisibleNodes.erase(n->id);
+    }
+
 }
 
 bool isPrefixPath(const std::vector<int>& prefix, const std::vector<int>& full) {
@@ -2298,7 +2246,7 @@ bool measureBoundsValid(const MeasureBounds& b) {
 // 采样画布与 commands_query 的 F07 口径一致：不含子节点、不施加 Mask、不做视口裁剪。
 bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index, pr::AtlasCache& atlas,
                              bool renderSprites, bool renderText, MeasureBounds& out) {
-    const bool hasImage = renderSprites && node.sprite() != nullptr;
+    const bool hasImage = bool(node.externalImage) || (renderSprites && node.sprite() != nullptr);
     const bool hasText = renderText && (node.label() != nullptr || node.richText() != nullptr);
     if (!hasImage && !hasText) return false;
 
@@ -2827,6 +2775,9 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
         st.sfxWarnings = st.sfxBackendWarnings;
         if (!st.sfxBackendError.empty()) st.sfxWarnings.push_back(st.sfxBackendError);
     }
+    st.references.inject(tree, *next);
+    if (!st.references.nodes.empty()) st.references.owner = next;
+    st.previewRenderOptions = ro;
     std::map<int, NodeScreenRect> nodeRects;
     collectNodeRects(*tree.root, vp, tree.byIdx, nodeRects);
 
@@ -2834,7 +2785,8 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     bool incremental = false;
     NodeScreenRect dirty;
     if (!g_gpuPreviewEnabled && !st.gpuFrame && allowIncremental && !forceFullPreview() && sameDocument && st.hasImage && !st.lastImage.empty() &&
-        !next->dirtyAll && !st.injectLua &&  // Lua 动态子树几何随宿主联动，脏区难以界定，整图重绘
+        !next->dirtyAll && !st.injectLua && st.references.nodes.empty() &&
+        std::none_of(st.lastNodeRects.begin(), st.lastNodeRects.end(), [](const auto& entry) { return entry.first < -1; }) &&  // Lua 动态子树几何随宿主联动，脏区难以界定，整图重绘
         st.lastImage.width == vp.imgW && st.lastImage.height == vp.imgH &&
         !subtreeHasInvertedMask(*tree.root) &&
         // SFX 预览的粒子随时间变化，脏区无法界定，强制整图重绘
@@ -2923,7 +2875,6 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
         pr::ProfScope _p("gui.collectSliceSkeleton");
         // 传真实 index：骨架才会带 sprite/text 字段（线框填充与节点名的判定需要）
         st.skeleton = pr::collectSliceSkeleton(tree.root, 900.0, &index);
-        injectTempReferenceSkeleton(st);
     }
     // 视觉边界不再在打开时全量预计算：每个带精灵/文字的节点都要跑一次全画布渲染
     // （3200x1800 帧缓冲 + 全图像素扫描），上千节点的面板会因此卡住数秒到数十秒。
@@ -2956,7 +2907,7 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
         }
     }
     // 选中特效引发的重绘会重新绑定同一选择，保留尚未消费的可见性请求。
-    st.ensureTreeSelectionVisibleFrames = st.selectedNodeId >= 0 && st.selectedNodeId == keepSelectionId
+    st.ensureTreeSelectionVisibleFrames = st.selectedNodeId != -1 && st.selectedNodeId == keepSelectionId
         ? keepTreeVisibleFrames : 0;
     st.revealTreeSelection = false;
     st.nodeSelectionAfterRemoval = -1;
@@ -3102,7 +3053,18 @@ void savePng(AppState& st) {
     const std::string path = outputDir() + "/" + name;
     std::string err;
     pr::Image exportImage;
-    if (st.gpuFrame) {
+    if (!st.references.nodes.empty() && st.previewTree && st.visualProbeIndex && st.visualProbeAtlas) {
+        auto options = st.previewRenderOptions;
+        options.showReferenceImages = false; options.reuseTarget = false; options.clip = {};
+        pr::RenderStats stats;
+        bool ok = false;
+        if (st.gpuFrame) {
+            GpuPreview exporter(g_dev, g_ctx);
+            ok = exporter.render(st.previewTree->root, *st.visualProbeIndex, *st.visualProbeAtlas, options, stats, err) &&
+                exporter.readback(exportImage, err, true);
+        } else ok = pr::renderPreview(st.previewTree->root, *st.visualProbeIndex, *st.visualProbeAtlas, options, exportImage, stats, err);
+        if (!ok) { logLine(st, "保存失败：" + err); return; }
+    } else if (st.gpuFrame) {
         if (!st.gpuPreview->readback(exportImage,err,true)) { logLine(st,"保存失败："+err); return; }
     } else exportImage=st.lastImage;
     if (pr::writePngRgba(path, exportImage, err)) logLine(st, "已保存 " + path);
@@ -3811,9 +3773,32 @@ void requestNodeMove(AppState& st, int nodeId, int target, inspector::NodeMovePl
     for (int id : selectedNodeIds(st, nodeId)) st.nodeMoveRequest.nodes[id] = st.editDocument->objectToken(id);
 }
 void requestNodeStep(AppState& st, int nodeId, int step) {
+    if (isTempReference(st, nodeId)) { stepTempReference(st, nodeId, step); return; }
+    if (st.selectedNodes.size() <= 1) {
+        st.references.reconcile(*st.editDocument);
+        const auto siblings = st.references.children(*st.editDocument, parentNodeId(st.editDocument->doc.arr, nodeId));
+        auto at = std::find(siblings.begin(), siblings.end(), nodeId);
+        if (at != siblings.end()) {
+            const int index = int(at - siblings.begin()) + step;
+            if (index >= 0 && index < int(siblings.size()) && isTempReference(st, siblings[index])) {
+                st.references.move(*st.editDocument, siblings[index], nodeId, step < 0 ?
+                    inspector::NodeMovePlacement::After : inspector::NodeMovePlacement::Before);
+                st.previewInvalidated = true; return;
+            }
+        }
+    }
     if (!st.editDocument->canStepNodes(selectedNodeIds(st, nodeId), step)) return;
     requestNodeMove(st, nodeId, nodeId, inspector::NodeMovePlacement::AsChild);
     st.nodeMoveRequest.step = step;
+}
+bool canStepPreviewSelection(const AppState& st, int id, int step) {
+    if (isTempReference(st, id)) return canStepTempReference(st, id, step);
+    if (st.selectedNodes.size() <= 1 && id != rootId(st.editDocument->doc.arr)) {
+        const auto siblings = st.references.children(*st.editDocument, parentNodeId(st.editDocument->doc.arr, id));
+        const auto at = std::find(siblings.begin(), siblings.end(), id);
+        if (at != siblings.end()) return step < 0 ? at != siblings.begin() : at + 1 != siblings.end();
+    }
+    return st.editDocument->canStepNodes(selectedNodeIds(st, id), step);
 }
 bool validNodeDrag(const AppState& st, const NodeDragPayload& source) {
     if (source.workspace != st.workspaceId || source.document != st.editDocument.get() || !source.token) return false;
@@ -3834,28 +3819,45 @@ int tempReferenceParent(const AppState& st, int id) {
     return parentNodeId(st.editDocument->doc.arr, id);
 }
 void moveTempReference(AppState& st, int sourceId, int targetId, inspector::NodeMovePlacement placement) {
-    TempReferenceNode* source = tempReference(st, sourceId);
-    if (!source || sourceId == targetId) return;
-    int parent = placement == inspector::NodeMovePlacement::AsChild ? targetId : tempReferenceParent(st, targetId);
-    if (parent == sourceId) return;
-    for (int p = parent; p != -1; p = tempReferenceParent(st, p)) if (p == sourceId) return;
-    source->parentId = parent;
-    int order = 0;
-    for (const auto& kv : st.tempReferenceNodes)
-        if (kv.second.parentId == parent && kv.first != sourceId) order = std::max(order, kv.second.order + 1);
-    if (placement != inspector::NodeMovePlacement::AsChild && isTempReference(st, targetId)) {
-        const int targetOrder = tempReference(st, targetId)->order;
-        source->order = placement == inspector::NodeMovePlacement::Before ? targetOrder : targetOrder + 1;
-        for (auto& kv : st.tempReferenceNodes)
-            if (kv.first != sourceId && kv.second.parentId == parent && kv.second.order >= source->order) ++kv.second.order;
-    } else source->order = order;
-    st.previewInvalidated = true;
+    if (st.references.move(*st.editDocument, sourceId, targetId, placement)) {
+        st.previewInvalidated = true; st.revealTreeSelection = true;
+        if (placement == inspector::NodeMovePlacement::AsChild)
+            st.treeNodeOpen[nodeSelectionToken(st, targetId)] = true;
+    }
+}
+struct ReferenceDrop {
+    std::vector<int> order;
+    int parent = -1, target = -1;
+    inspector::NodeMovePlacement placement = inspector::NodeMovePlacement::AsChild;
+    std::string error;
+};
+ReferenceDrop resolveReferenceDrop(const AppState& st, const std::vector<int>& ids, int target,
+                                  inspector::NodeMovePlacement placement) {
+    ReferenceDrop out;
+    if (placement == inspector::NodeMovePlacement::AsChild) {
+        out.error = "普通节点不能作为临时参考图的子节点"; return out;
+    }
+    out.parent = st.references.parent(*st.editDocument, target);
+    if (isTempReference(st, out.parent)) { out.error = "普通节点不能挂到临时参考图下"; return out; }
+    out.order = st.references.children(*st.editDocument, out.parent);
+    for (int id : ids) out.order.erase(std::remove(out.order.begin(), out.order.end(), id), out.order.end());
+    auto at = std::find(out.order.begin(), out.order.end(), target);
+    if (at == out.order.end()) { out.error = "目标已失效"; return out; }
+    if (placement == inspector::NodeMovePlacement::After) ++at;
+    const int index = int(at-out.order.begin());
+    out.order.insert(at, ids.begin(), ids.end());
+    out.target = out.parent;
+    for (size_t i=index+ids.size();i<out.order.size();++i) if (!isTempReference(st, out.order[i])) {
+        out.target = out.order[i]; out.placement = inspector::NodeMovePlacement::Before; break;
+    }
+    out.error = st.editDocument->canMoveNodes(ids, out.target, out.placement);
+    return out;
 }
 void performNodeMove(AppState& st) {
     if (aiDocumentBusy(st)) { st.nodeMoveRequest = {}; return; }
     const auto request = st.nodeMoveRequest; st.nodeMoveRequest = {};
     if (!validNodeDrag(st, request.source) || !request.targetToken ||
-        st.editDocument->objectToken(request.target) != request.targetToken) return;
+        nodeSelectionToken(st, request.target) != request.targetToken) return;
     std::vector<int> ids;
     for (const auto& node : request.nodes) {
         if (!node.second || st.editDocument->objectToken(node.first) != node.second) return;
@@ -3864,10 +3866,22 @@ void performNodeMove(AppState& st) {
     if (!st.inspectorUi.commitAll(*st.editDocument)) {
         st.status = "节点移动失败：请先修正无效属性"; logLine(st, st.status); return;
     }
+    ReferenceDrop drop;
+    const bool toReference = isTempReference(st, request.target);
+    if (toReference) {
+        drop = resolveReferenceDrop(st, ids, request.target, request.placement);
+        if (!drop.error.empty()) { st.status = drop.error; return; }
+    }
     const auto result = request.step ? st.editDocument->stepNodes(ids, request.step) :
-        st.editDocument->moveNodes(ids, request.target, request.placement);
+        st.editDocument->moveNodes(ids, toReference ? drop.target : request.target,
+                                   toReference ? drop.placement : request.placement);
     if (!result.error.empty()) { st.status = "节点移动失败：" + result.error; logLine(st, st.status); return; }
-    if (!result.changed) return;
+    if (toReference) {
+        st.references.reconcile(*st.editDocument);
+        auto& order = st.references.orders[drop.parent]; order.clear();
+        for (int id : drop.order) order.push_back({id, nodeSelectionToken(st, id)});
+    }
+    if (!result.changed && !toReference) return;
     auto update = [&](AppState& view) {
         view.selPath.clear(); view.selHit = -1; view.treeHoverPath.clear(); view.hoverCands.clear(); view.hoverIdx = 0;
         view.ctxPath.clear(); view.ctxRequest.clear(); view.expandTreePath.clear(); view.expandTreePending = false;
@@ -3912,9 +3926,9 @@ void nodeContextMenu(AppState& st) {
     recordUiControl(st, "node-create-reference");
     if (temp && ImGui::IsItemHovered()) ImGui::SetTooltip("此节点是临时节点，用来显示参考图，不会保存到prefab中");
     if (temp) {
-        if (ImGui::MenuItem("上移", nullptr, false, true)) stepTempReference(st, itemIndex, -1);
+        if (ImGui::MenuItem("上移", "Ctrl+↑", false, canStepTempReference(st, itemIndex, -1))) stepTempReference(st, itemIndex, -1);
         recordUiControl(st, "node-reference-move-up");
-        if (ImGui::MenuItem("下移", nullptr, false, true)) stepTempReference(st, itemIndex, 1);
+        if (ImGui::MenuItem("下移", "Ctrl+↓", false, canStepTempReference(st, itemIndex, 1))) stepTempReference(st, itemIndex, 1);
         recordUiControl(st, "node-reference-move-down");
         if (ImGui::MenuItem("删除临时参考图")) removeTempReference(st, itemIndex);
         recordUiControl(st, "node-delete-reference");
@@ -3949,7 +3963,7 @@ void nodeContextMenu(AppState& st) {
     recordUiControl(st, "node-delete");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !deletionError.empty())
         ImGui::SetTooltip("%s", deletionError.c_str());
-    const bool previous = st.editDocument->canStepNodes(ids, -1), next = st.editDocument->canStepNodes(ids, 1);
+    const bool previous = canStepPreviewSelection(st, itemIndex, -1), next = canStepPreviewSelection(st, itemIndex, 1);
     if (ImGui::MenuItem("上移", "Ctrl+↑", false, previous)) requestNodeStep(st, itemIndex, -1);
     recordUiControl(st, "node-move-up");
     if (ImGui::MenuItem("下移", "Ctrl+↓", false, next)) requestNodeStep(st, itemIndex, 1);
@@ -4626,7 +4640,9 @@ void drawNodeDragDrop(AppState& st, int idx, const std::string& name, const ImVe
     std::vector<int> dragged;
     for (const auto& node : st.draggedNodes) dragged.push_back(node.first);
     const bool sourceIsTemp = isTempReference(st, source.node);
-    const bool canMove = sourceIsTemp ? true : st.editDocument->canMoveNodes(dragged, idx, placement).empty();
+    const bool canMove = sourceIsTemp ? st.references.canMove(*st.editDocument, source.node, idx, placement).empty() :
+        isTempReference(st, idx) ? resolveReferenceDrop(st, dragged, idx, placement).error.empty() :
+        st.editDocument->canMoveNodes(dragged, idx, placement).empty();
     if (validNodeDrag(st, source) && canMove) {
         const auto* accepted = ImGui::AcceptDragDropPayload(kNodeDragType,
             ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
@@ -4953,7 +4969,7 @@ void collectTreeSelectionPaths(AppState& st, const ordered_json& entry, std::vec
     if (!children.is_array() || children.empty()) return;
     const bool forceOpen = st.expandTreePending && path.size() < st.expandTreePath.size() &&
         isPrefixPath(path, st.expandTreePath);
-    const auto token = st.editDocument->objectToken(pr::intOr(pr::member(entry, "itemIndex"), -1));
+    const auto token = nodeSelectionToken(st, pr::intOr(pr::member(entry, "itemIndex"), -1));
     const auto saved = st.treeNodeOpen.find(token);
     const bool open = st.treeStateDocument.lock() == st.editDocument &&
         saved != st.treeNodeOpen.end() && saved->second;
@@ -6168,7 +6184,7 @@ void returnToNodeTree(AppState& st) {
     ImGui::ClearActiveID();
     st.focusTreePending = true;
     std::vector<int> path{0};
-    if (st.selectedNodeId >= 0 && findPathByItemIndex(st.skeleton, path, st.selectedNodeId)) {
+    if (st.selectedNodeId != -1 && findPathByItemIndex(st.skeleton, path, st.selectedNodeId)) {
         st.expandTreePath = path;
         st.expandTreePending = true;
         st.ensureTreeSelectionVisibleFrames = 2;
@@ -6334,7 +6350,7 @@ void drawInspectorContents(AppState& st) {
         invalidateResourcePreviews(st, true);
     };
     st.inspectorUi.nodeDragValid = [&st](const NodeDragPayload& source) {
-        return !aiDocumentBusy(st) && !st.moveDrag && validNodeDrag(st, source);
+        return !isTempReference(st, source.node) && !aiDocumentBusy(st) && !st.moveDrag && validNodeDrag(st, source);
     };
     ImGui::BeginDisabled(bool(st.moveDrag) || aiDocumentBusy(st));
     st.inspectorUi.draw(*st.editDocument, st.selectedNodeId, documentContextPath(st), g_uiScale, g_session->componentClipboard);
@@ -7941,22 +7957,6 @@ void drawUi(AppState& st, bool& wantQuit) {
             if (st.gpuFrame) dl->AddCallback(previewPremultipliedBlend,st.gpuPreview.get());
             dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.srv)), p0,
                          ImVec2(p0.x + w, p0.y + h));
-            // 临时参考图独立于 prefab 渲染结果，按画布坐标叠加绘制；它们不会写回
-            // st.lastImage，也不会参与保存，仅在当前工作区内存中存在。
-            for (const auto& kv : st.tempReferenceNodes) {
-                const TempReferenceNode& temp = kv.second;
-                if (!temp.view || temp.width <= 0.0f || temp.height <= 0.0f) continue;
-                const ImVec2 center(imgOrg.x + temp.x * st.zoom, imgOrg.y + temp.y * st.zoom);
-                const ImVec2 a(center.x - temp.width * st.zoom * 0.5f,
-                               center.y - temp.height * st.zoom * 0.5f);
-                const ImVec2 b(center.x + temp.width * st.zoom * 0.5f,
-                               center.y + temp.height * st.zoom * 0.5f);
-                dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(temp.view)), a, b,
-                             ImVec2(0, 0), ImVec2(1, 1),
-                             IM_COL32(255, 255, 255, static_cast<int>(std::round(temp.opacity * 255.0f))));
-                if (temp.id == st.selectedNodeId)
-                    dl->AddRect(a, b, IM_COL32(0, 153, 255, 255), 0.0f, 0, 2.0f);
-            }
             if (st.gpuFrame) dl->AddCallback(ImDrawCallback_ResetRenderState,nullptr);
             // 树在画布之后处理输入，留住实际图像变换和裁剪区，供当帧补画悬停框。
             previewDrawList = dl;
@@ -8620,11 +8620,11 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
     report["inspectorLanguage"] = inspector::inspectorLanguageCode(g_session->inspectorLanguage);
     report["nodeTree"] = nodeTreeTestState(st);
     ordered_json temporaryReferences = ordered_json::array();
-    for (const auto& kv : st.tempReferenceNodes) {
+    for (const auto& kv : st.references.nodes) {
         const auto& node = kv.second;
         temporaryReferences.push_back({{"id", node.id}, {"parent", node.parentId}, {"path", node.path},
             {"x", node.x}, {"y", node.y}, {"width", node.width}, {"height", node.height},
-            {"opacity", node.opacity}});
+            {"opacity", node.opacity}, {"visible", node.visible}, {"parentToken", node.parentToken}});
     }
     report["temporaryReferences"] = std::move(temporaryReferences);
     report["ai"] = aiTestReport();

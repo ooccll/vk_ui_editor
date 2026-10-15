@@ -11,6 +11,16 @@ Node 分组、中英文标签、X/Y 与 W/H 布局、0–255 透明度、键盘�
 `reference-file-choice` 注入路径，图片仍走实际解码和创建流程。
 共享输入控件回归使用 `python tests/gui_inspector_edit.py --wheel-only`。
 
+`python tests/gui_reference_scene.py` 检查实际参考图菜单、快捷键、树拖拽和移动手柄，
+并在 CPU/GPU 两种路径读取像素验证遮挡顺序、显隐、祖先透明度、遮罩、旋转/镜像、
+导出排除参考图、工作区隔离与切换、父节点删除和不可逆变换。
+`--interactions-only` 可只执行交互场景。纯场景模型测试构建/运行：
+
+```powershell
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/reference_scene_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/reference_scene_test.exe
+gui_imgui/build/reference_scene_test.exe
+```
+
 ## 引用选择与搜索记忆
 
 `python tests/gui_reference_search.py` 使用隔离资源和真实 ImGui 输入，验证普通引用弹窗的全宽列表、

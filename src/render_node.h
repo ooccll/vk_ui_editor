@@ -24,6 +24,7 @@ struct RenderOptions {
     bool showBackground = false;   // false → 透明底（对应参考实现的 show_background=False）
     bool showText = true;
     bool sprites = true;
+    bool showReferenceImages = true; // GUI preview only; asset exports disable temporary images.
     // Lua 动态子控件（渲染前需先注入；对应参考实现的 no_lua=False 渲染路径）
     bool lua = false;
     // 动态/条件子控件的调试填充与边框（对应 _render_dynamic_widget 的 fill/border）。

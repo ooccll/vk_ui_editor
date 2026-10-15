@@ -70,17 +70,33 @@ std::string MovePlan::prepare(const inspector::EditDocument& document, pr::Node&
     return "";
 }
 
+std::string MovePlan::prepareReference(const pr::Node& node, double x, double y) {
+    *this = MovePlan{};
+    nodeId = node.idx; baseX = x; baseY = y;
+    if (node.parent) parent = {node.parent->linA, node.parent->linB, node.parent->linC, node.parent->linD};
+    const double det = parent.a * parent.d - parent.b * parent.c;
+    if (!std::isfinite(det) || std::fabs(det) < 1e-12) return "父节点变换不可逆，无法移动";
+    return {};
+}
+std::string MovePlan::position(double worldX, double worldY, double& x, double& y) const {
+    if (!std::isfinite(worldX) || !std::isfinite(worldY)) return "移动距离必须是有限数";
+    const double det = parent.a * parent.d - parent.b * parent.c;
+    if (!std::isfinite(det) || std::fabs(det) < 1e-12) return "父节点变换不可逆，无法移动";
+    if (std::fabs(worldX) < 1e-9 && std::fabs(worldY) < 1e-9) { x = baseX; y = baseY; return {}; }
+    x = std::round(baseX + (parent.d * worldX - parent.c * worldY) / det);
+    y = std::round(baseY + (parent.a * worldY - parent.b * worldX) / det);
+    return {};
+}
 std::string MovePlan::apply(inspector::EditDocument& document, double worldX, double worldY) const {
     if (document.objectToken(nodeId) != nodeToken ||
         (widgetId >= 0 && document.objectToken(widgetId) != widgetToken)) return "移动目标已失效";
     if (!std::isfinite(worldX) || !std::isfinite(worldY)) return "移动距离必须是有限数";
     if (std::fabs(worldX) < 1e-9 && std::fabs(worldY) < 1e-9)
         return document.setPositionMove(nodeId, trs, widgetId, this->margins);
-    const double determinant = parent.a * parent.d - parent.b * parent.c;
-    const double dx = (parent.d * worldX - parent.c * worldY) / determinant;
-    const double dy = (parent.a * worldY - parent.b * worldX) / determinant;
     // 在局部坐标中吸附最终位置；Widget 使用同一实际位移，避免布局把取整结果覆盖。
-    const double x = std::round(baseX + dx), y = std::round(baseY + dy);
+    double x, y;
+    const auto failure = position(worldX, worldY, x, y);
+    if (!failure.empty()) return failure;
     auto nextTrs = trs;
     nextTrs["array"][0] = x; nextTrs["array"][1] = y;
     auto nextMargins = this->margins;

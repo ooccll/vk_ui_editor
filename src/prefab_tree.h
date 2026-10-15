@@ -7,6 +7,7 @@
 namespace pr {
 
 struct Node;
+struct Image;
 
 // 注入的动态子控件（对应 core._inject_dynamic_widgets 追加到 node.dynamic_children 的记录）
 struct DynamicChild {
@@ -39,6 +40,8 @@ struct Comp {
 // 对应 Python 的 PrefabNode。数值字段统一按 double 参与计算；
 // 状态导出需要原样透传的组件字段直接读 Comp::data（保留 int/float 之别）。
 struct Node {
+    // GUI-only image payload. Never parsed from or serialized to prefab JSON.
+    std::shared_ptr<const Image> externalImage;
     int idx = -1;
     std::string name;
     bool active = true;

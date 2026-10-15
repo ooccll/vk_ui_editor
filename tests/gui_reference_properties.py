@@ -47,11 +47,10 @@ def main():
     assert baseline["propertyLabels"]["reference:opacity:value"] == "128"
     english = run("english", hover_click(23, "inspector-language-en"))
     assert english["propertyLabels"]["reference:position:label"] == "Position"
-    temporary_menu = run("temporary_menu", base=create + hover_click(19, "node:8") +
-        hover_click(23, "node-arrow:8") + hover_click(28, "node:-2", button=1))
+    temporary_menu = run("temporary_menu", base=create + hover_click(28, "node:-2", button=1))
     for control in ("node-create-reference", "node-reference-move-up", "node-reference-move-down", "node-delete-reference"):
         assert control in temporary_menu["controls"]
-    for field, initial in (("x", 800), ("y", 450), ("width", 160), ("height", 90), ("opacity", 128)):
+    for field, initial in (("x", 0), ("y", 0), ("width", 160), ("height", 90), ("opacity", 128)):
         target = "reference:" + field
         result = run("wheel_" + field, ui.click(23, target) + ui.wheel(27, target, 1))
         actual = result["temporaryReferences"][0][field]
@@ -69,7 +68,7 @@ def main():
     switched = run("selection_commit", ui.text_edit(23, "reference:x", "42", enter=False) +
         [{"frame": 32, "op": "inspect", "id": 8}, {"frame": 37, "op": "inspect", "id": -2}])
     assert switched["temporaryReferences"][0]["x"] == 42
-    for field, value, original in (("width", "0", 160), ("opacity", "256", .5), ("x", "1e999", 800), ("x", "-", 800)):
+    for field, value, original in (("width", "0", 160), ("opacity", "256", .5), ("x", "1e999", 0), ("x", "-", 0)):
         result = run("invalid_" + field + "_" + value, ui.text_edit(23, "reference:" + field, value))
         assert result["temporaryReferences"][0][field] == original
         assert result["error"]
@@ -77,17 +76,17 @@ def main():
         result = run("bound_" + field + str(ticks), ui.click(23, "reference:" + field) + ui.wheel(27, "reference:" + field, ticks))
         assert result["temporaryReferences"][0][field] == expected
     passive = run("unfocused_wheel", ui.wheel(23, "reference:x", 1))
-    assert passive["temporaryReferences"][0]["x"] == 800
+    assert passive["temporaryReferences"][0]["x"] == 0
     outside = run("outside_wheel", ui.click(23, "reference:x") + ui.wheel(27, "reference:path", -1))
-    assert outside["temporaryReferences"][0]["x"] == 800
+    assert outside["temporaryReferences"][0]["x"] == 0
     fractional = run("fractional_wheel", ui.click(23, "reference:x") +
         ui.wheel(27, "reference:x", .5) + ui.wheel(30, "reference:x", .5))
-    assert fractional["temporaryReferences"][0]["x"] == 801
+    assert fractional["temporaryReferences"][0]["x"] == 1
     popup = run("popup_wheel", ui.click(23, "reference:x") + hover_click(27, "menu-file") + ui.wheel(31, "reference:x", 1))
-    assert popup["temporaryReferences"][0]["x"] == 800
+    assert popup["temporaryReferences"][0]["x"] == 0
     blurred = run("focus_lost_wheel", ui.click(23, "reference:x") +
         [{"frame": 28, "op": "focus-event", "focused": False}] + ui.wheel(28, "reference:x", 1))
-    assert blurred["temporaryReferences"][0]["x"] == 800
+    assert blurred["temporaryReferences"][0]["x"] == 0
     recovered = run("correct_invalid_input", ui.text_edit(23, "reference:width", "0") +
         ui.text_edit(33, "reference:width", "200"))
     assert recovered["temporaryReferences"][0]["width"] == 200 and not recovered["error"]
@@ -103,7 +102,7 @@ def main():
     assert saved["temporaryReferences"][0]["x"] == 35
     docked = run("docked_wheel", hover_click(23, "back") + hover_click(27, "inspector-toggle") +
         ui.click(32, "reference:x") + ui.wheel(36, "reference:x", 1))
-    assert docked["temporaryReferences"][0]["x"] == 801
+    assert docked["temporaryReferences"][0]["x"] == 1
     removed = run("delete", ui.click(23, "reference:delete"))
     assert not removed["temporaryReferences"]
     print("All reference property checks passed.", flush=True)

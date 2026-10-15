@@ -390,6 +390,7 @@ bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip
 // renderer._node_is_visible：hidden 一票否决；forcedVisible 可覆盖 active=false。
 // 两个集合为空时与既有行为逐位一致。
 bool nodeIsVisible(const RenderContext& context, const Node& node) {
+    if (node.externalImage && !context.options.showReferenceImages) return false;
     if (!context.options.hiddenNodes.empty()
         && context.options.hiddenNodes.count(node.idx) > 0) {
         return false;
@@ -434,6 +435,43 @@ bool renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
 }
 
 // renderer._render_node_contents：wireframe / 名字标签 / 动态控件分支未移植（调用方不会开启）
+// Bilinear image sampling through the full parent matrix (including skew/reflection).
+void renderExternalImage(const Node& node, const Viewport& vp, Image& out,
+                         const Mask* mask, double opacity, const ClipRect& clip) {
+    if (!node.externalImage || node.externalImage->empty() || node.width <= 0 || node.height <= 0) return;
+    const auto& source = *node.externalImage;
+    const double a = node.linA * vp.scale, b = -node.linC * vp.scale;
+    const double c = -node.linB * vp.scale, d = node.linD * vp.scale;
+    const double determinant = a * d - b * c;
+    if (!std::isfinite(determinant) || std::fabs(determinant) < 1e-12) return;
+    const double ox = -node.anchorX * node.width, oy = (1-node.anchorY) * node.height;
+    const double tx = vp.offsetX + (node.worldAnchorX + node.linA*ox + node.linC*oy) * vp.scale;
+    const double ty = vp.imgH - vp.offsetY - (node.worldAnchorY + node.linB*ox + node.linD*oy) * vp.scale;
+    const int x0 = int(std::clamp(std::floor(vp.offsetX+node.absLeft*vp.scale), 0., double(out.width)));
+    const int x1 = int(std::clamp(std::ceil(vp.offsetX+(node.absLeft+node.absWidth)*vp.scale), 0., double(out.width)));
+    const int y0 = int(std::clamp(std::floor(vp.imgH-vp.offsetY-(node.absBottom+node.absHeight)*vp.scale), 0., double(out.height)));
+    const int y1 = int(std::clamp(std::ceil(vp.imgH-vp.offsetY-node.absBottom*vp.scale), 0., double(out.height)));
+    for (int y=y0; y<y1; ++y) for (int x=x0; x<x1; ++x) {
+        if (clip.active && (x<clip.x0 || x>=clip.x1 || y<clip.y0 || y>=clip.y1)) continue;
+        const double dx=x+.5-tx, dy=y+.5-ty;
+        const double lx=(d*dx-b*dy)/determinant, ly=(a*dy-c*dx)/determinant;
+        if (lx<0 || ly<0 || lx>=node.width || ly>=node.height) continue;
+        const double sx=std::clamp(lx/node.width*source.width-.5, 0., double(source.width-1));
+        const double sy=std::clamp(ly/node.height*source.height-.5, 0., double(source.height-1));
+        const int ix=int(sx), iy=int(sy), jx=std::min(ix+1,source.width-1), jy=std::min(iy+1,source.height-1);
+        const double fx=sx-ix, fy=sy-iy;
+        double rgba[4];
+        for (int k=0;k<4;++k)
+            rgba[k]=(source.at(ix,iy)[k]*(1-fx)+source.at(jx,iy)[k]*fx)*(1-fy)
+                   +(source.at(ix,jy)[k]*(1-fx)+source.at(jx,jy)[k]*fx)*fy;
+        const double alpha=rgba[3]/255.*opacity/255.*(mask ? mask->at(x,y)/255. : 1.);
+        auto* pixel=out.at(x,y);
+        const int tint[3]={node.colorR,node.colorG,node.colorB};
+        for (int k=0;k<3;++k) pixel[k]=uint8_t(std::clamp(std::lround(rgba[k]*tint[k]/255.*alpha+pixel[k]*(1-alpha)),0l,255l));
+        pixel[3]=uint8_t(std::clamp(std::lround(255*alpha+pixel[3]*(1-alpha)),0l,255l));
+    }
+}
+
 bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Mask* clip,
                         double inheritedOpacity, std::string& err) {
     if (!nodeIsVisible(context, node)) return true;
@@ -459,6 +497,8 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
     }
 
     bool hasSpriteTexture = false;
+    if (node.externalImage && !context.options.probeSelfTextOnly)
+        renderExternalImage(node, viewport, img, clip, effectiveOpacity, context.clip);
     Comp* spriteComp = node.sprite();
     if (spriteComp != nullptr && context.options.sprites && sw > 0 && sh > 0
         && !context.options.probeSelfTextOnly) {
