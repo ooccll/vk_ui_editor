@@ -160,9 +160,12 @@ void pollCcreatorExport(Application& app, WorkspaceState& st) {
         logLine(st, st.logging.status);
         for (const auto& warning : job.lastResult.value("warnings", ordered_json::array())) logLine(st, warning.get<std::string>());
     } else {
-        st.logging.status = "预制已保存，ccreator 生成失败：" + job.prefab;
-        logLine(st, "[错误] " + st.logging.status);
-        logLine(st, job.lastResult.value("error", std::string("未知错误")));
+        const std::string detail = job.lastResult.value("error", std::string("未知错误"));
+        const std::string message = "预制已保存，ccreator 生成失败：" + job.prefab + "；原因：" + detail;
+        if (auto* owner = workspaceById(app, job.ownerId)) {
+            reportSaveFailure(*owner, message);
+            if (owner != &st) reportSaveFailure(st, message);
+        } else reportSaveFailure(st, message);
     }
 }
 
@@ -180,13 +183,18 @@ static std::string prefabFileNameFromNode(const std::string& name) {
 }
 
 void saveNodeAsPrefab(Application& app, WorkspaceState& st, const std::vector<int>& nodePath) {
-    if (aiDocumentBusy(app, st)) return;
+    if (aiDocumentBusy(app, st)) {
+        reportSaveFailure(st, "另存节点失败：AI 正在编辑，请先停止任务再保存");
+        return;
+    }
     const int nodeId = nodeItemIndexOf(st, nodePath);
     if (!st.editDocument->validObject(nodeId) || !isNode(st.editDocument->doc.arr[nodeId])) {
-        st.logging.status = "另存节点失败：请选择有效节点"; logLine(st, st.logging.status); return;
+        reportSaveFailure(st, "另存节点失败：请选择有效节点");
+        return;
     }
     if (!st.panels.inspectorUi.commitAll(*st.editDocument)) {
-        st.logging.status = "另存节点失败：请先修正无效属性"; logLine(st, st.logging.status); return;
+        reportSaveFailure(st, "另存节点失败：请先修正无效属性");
+        return;
     }
     std::error_code ec;
     std::string initialDir = st.prefabRoot;
@@ -198,7 +206,8 @@ void saveNodeAsPrefab(Application& app, WorkspaceState& st, const std::vector<in
     const auto choice = pickPrefabSaveDialog(app, app.platform.window, st, prefabFileNameFromNode(nodeName), initialDir,
                                               L"另存节点为 prefab");
     if (!choice.error.empty()) {
-        st.logging.status = "另存节点失败：" + choice.error; logLine(st, st.logging.status); return;
+        reportSaveFailure(st, "另存节点失败：" + choice.error);
+        return;
     }
     if (choice.path.empty()) return;
     auto path = u8path(choice.path);
@@ -206,20 +215,24 @@ void saveNodeAsPrefab(Application& app, WorkspaceState& st, const std::vector<in
     auto extension = path.extension().u8string();
     for (auto& c : extension) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (extension != ".prefab") {
-        st.logging.status = "另存节点失败：请选择 .prefab 文件"; logLine(st, st.logging.status); return;
+        reportSaveFailure(st, "另存节点失败：请选择 .prefab 文件");
+        return;
     }
     const auto key = workspacePathKey(path.u8string());
     if (app.sessionReady) for (const auto& view : app.session.workspaces) {
         const auto existing = view->currentAbs.empty() ? view->pendingRestore : view->currentAbs;
         if (!existing.empty() && workspacePathKey(existing) == key) {
-            st.logging.status = "另存节点失败：目标 prefab 已在工具中打开，请选择其他文件名";
-            logLine(st, st.logging.status); return;
+            reportSaveFailure(st, "另存节点失败：目标 prefab 已在工具中打开，请选择其他文件名");
+            return;
         }
     }
     const std::string error = st.editDocument->saveNodeAsPrefab(nodeId, path, choice.overwrite);
     if (!error.empty()) {
-        st.logging.status = "另存节点失败：" + error; logLine(st, st.logging.status); return;
+        reportSaveFailure(st, "另存节点失败：" + error);
+        return;
     }
+    st.editing.saveError.clear();
+    st.editing.saveErrorPopup = false;
     const auto savedPath = fs::absolute(path, ec).lexically_normal().u8string();
     requestPrefabDirectoryRefresh(app, savedPath);
     st.logging.status = "已另存节点 prefab：" + savedPath;
@@ -228,7 +241,11 @@ void saveNodeAsPrefab(Application& app, WorkspaceState& st, const std::vector<in
 }
 
 void saveAndGenerateCcreator(Application& app, WorkspaceState& st) {
-    if (ccreatorExportBusy(app) || !saveEditedPrefab(app, st)) return;
+    if (ccreatorExportBusy(app)) {
+        reportSaveFailure(st, "保存并生成 ccreator 失败：已有生成任务正在进行");
+        return;
+    }
+    if (!saveEditedPrefab(app, st)) return;
     auto& job = ccreatorExportState(app);
     job.ownerId = st.workspaceId; job.prefab = st.currentAbs; job.lastResult = ordered_json(); ++job.starts;
     const auto prefab = job.prefab, sourceHash = pr::sha256Hex(st.editDocument->sourceBytes);

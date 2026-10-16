@@ -63,6 +63,7 @@ def main():
     missing.append({'__type__': 'cc.Sprite', 'node': {'__id__': 1}, '_spriteFrame': {'__uuid__': 'missing-resource'}})
     failed = run('failure_keeps_saved_prefab', [{'frame': 3, 'op': 'set', 'id': 1, 'path': '/_name', 'value': 'SavedWithFailure'}] + tabs.key(7, 'ctrl+alt+s') + finish(), data=missing)
     assert not failed['dirty'] and not failed['ccreator']['result']['ok'] and 'missing-resource' in failed['ccreator']['result']['error']
+    assert failed['saveErrorPopup'] and 'ccreator 生成失败' in failed['saveError'] and 'missing-resource' in failed['saveError']
     assert json.loads(SOURCE.read_text(encoding='utf-8'))[1]['_name'] == 'SavedWithFailure' and not TARGET.exists()
     newpath = PREFABS / '新建并生成.prefab'; newbinary = TARGET.parent / '新建并生成.prefab.ccreator'
     for p in (newpath, newbinary): p.unlink(missing_ok=True)

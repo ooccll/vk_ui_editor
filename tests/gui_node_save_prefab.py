@@ -1,10 +1,27 @@
 """右键菜单把节点子树另存为独立 prefab，并在新分页打开结果。"""
 import argparse
+import ctypes
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 import gui_inspector_edit as ui
 from gui_list_view import hover_click
+
+
+@contextmanager
+def deny_replace(path):
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                                   ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    kernel.CreateFileW.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel.CreateFileW(str(path), 0x80000000, 1, None, 3, 0, None)
+    assert handle != ctypes.c_void_p(-1).value, ctypes.get_last_error()
+    try:
+        yield
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def main():
@@ -57,6 +74,24 @@ def main():
     assert all(obj.get("__type__") == "cc.PrefabInfo" and obj["root"] == {"__id__": 1}
                for obj in exported if obj.get("__type__") == "cc.PrefabInfo")
     assert len(result["workspaces"]) == 2 and Path(result["current"]).resolve() == target.resolve()
+
+    target_before_lock = target.read_bytes()
+    with deny_replace(target):
+        locked = run("locked_target", [{"frame": 8, "op": "save-dialog", "path": str(target), "overwrite": True},
+                                       *hover_click(3, "back"), *hover_click(7, "node-arrow:1"),
+                                       *hover_click(13, "node:6", button=1),
+                                       *hover_click(18, "node-save-prefab")], 48)
+    assert locked["saveErrorPopup"] and "目标文件正被其他程序占用" in locked["saveError"]
+    assert "save-error-ok" in locked["controls"]
+    assert any("另存节点失败" in line and "目标文件正被其他程序占用" in line for line in locked["log"])
+    assert len(locked["workspaces"]) == 1 and target.read_bytes() == target_before_lock
+
+    closed = run("error_dialog_close", [{"frame": 8, "op": "save-dialog", "error": "模拟保存失败"},
+                                         *hover_click(3, "back"), *hover_click(7, "node-arrow:1"),
+                                         *hover_click(13, "node:6", button=1),
+                                         *hover_click(18, "node-save-prefab"),
+                                         *hover_click(32, "save-error-ok")], 44)
+    assert not closed["saveErrorPopup"] and closed["saveError"] == ""
     print("All node save-as-prefab GUI checks passed.")
 
 

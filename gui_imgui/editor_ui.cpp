@@ -148,6 +148,7 @@ void applyUiActions(Application& app, WorkspaceState& st) {
         const bool redo = st.editing.historyRequested > 0; st.editing.historyRequested = 0;
         performHistoryAction(app, st, redo);
     }
+    drawSaveErrorPopup(app, st);
 }
 
 } // namespace
@@ -162,6 +163,7 @@ void drawUi(Application& app, WorkspaceState& st, bool& wantQuit) {
         ImGui::PushID(static_cast<int>(st.workspaceId));
         drawWorkspaceLoading(app, st);
         unsavedDocumentPopup(app, st);
+        drawSaveErrorPopup(app, st);
         ImGui::PopID(); ImGui::End();
         return;
     }

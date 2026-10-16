@@ -168,6 +168,26 @@ static std::string tempSuffix() {
     return out;
 }
 
+#ifdef _WIN32
+static std::string windowsReplaceFailureReason(DWORD code) {
+    switch (code) {
+        case ERROR_SHARING_VIOLATION:
+            return "目标文件正被其他程序占用";
+        case ERROR_ACCESS_DENIED:
+            return "没有写入权限，或目标文件正被其他程序占用";
+        case ERROR_PATH_NOT_FOUND:
+            return "目标目录不存在";
+        case ERROR_DISK_FULL:
+        case ERROR_HANDLE_DISK_FULL:
+            return "磁盘空间不足";
+        case ERROR_WRITE_PROTECT:
+            return "目标磁盘受到写保护";
+        default:
+            return "Windows 文件替换失败";
+    }
+}
+#endif
+
 bool writeFileBin(const fs::path& p, const std::string& data, std::string& err) {
     fs::path parent = p.parent_path();
     if (parent.empty()) parent = fs::current_path();
@@ -204,7 +224,8 @@ bool writeFileBin(const fs::path& p, const std::string& data, std::string& err) 
     if (!replaced) {
         std::error_code cleanupEc;
         fs::remove(tmp, cleanupEc);
-        err = "替换目标文件失败: " + p.u8string() + "（Win32 错误 " + std::to_string(lastErr) + "）";
+        err = "替换目标文件失败: " + p.u8string() + "（" + windowsReplaceFailureReason(lastErr) +
+            "；Win32 错误 " + std::to_string(lastErr) + "）";
         return false;
     }
 #else

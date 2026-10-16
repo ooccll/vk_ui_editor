@@ -1,11 +1,28 @@
 """New/save menus and shortcuts, using isolated prefabs and injected native dialog results."""
 import argparse
+import ctypes
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 import gui_workspace_tabs as tabs
 from gui_inspector_edit import text_edit
+
+
+@contextmanager
+def deny_replace(path):
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                                   ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    kernel.CreateFileW.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel.CreateFileW(str(path), 0x80000000, 1, None, 3, 0, None)
+    assert handle != ctypes.c_void_p(-1).value, ctypes.get_last_error()
+    try:
+        yield
+    finally:
+        kernel.CloseHandle(handle)
 
 ROOT = Path(__file__).resolve().parents[1]
 tabs.OUT = ROOT / "tests/out/gui_new_prefab"
@@ -29,8 +46,9 @@ def main():
     os.environ["PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR"] = str(tabs.OUT / "bridge")
     target = tabs.PREFABS / "保存中文预制.prefab"
 
-    def run(name, actions, **kwargs):
-        target.unlink(missing_ok=True)
+    def run(name, actions, clean_target=True, **kwargs):
+        if clean_target:
+            target.unlink(missing_ok=True)
         kwargs.setdefault("root", tabs.PREFABS)
         kwargs.setdefault("source", tabs.WORKING)
         return tabs.run(exe, name, actions, frames=kwargs.pop("frames", 38), **kwargs)
@@ -80,7 +98,29 @@ def main():
     cancelled = run("cancel_first_save", tabs.key(3, "ctrl+n") + [choose(7)] + tabs.key(8, "ctrl+s"))
     assert cancelled["dirty"] and not cancelled["current"] and not target.exists()
     failed = run("failed_first_save", tabs.key(3, "ctrl+n") + [choose(7, target.parent / "missing/Failed.prefab")] + tabs.key(8, "ctrl+s"))
-    assert failed["dirty"] and not failed["current"] and "保存失败" in "\n".join(tabs.pages(failed)[2]["log"])
+    assert failed["dirty"] and not failed["current"] and failed["saveErrorPopup"]
+    assert "保存失败" in "\n".join(tabs.pages(failed)[2]["log"])
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"locked target")
+    locked_before = target.read_bytes()
+    with deny_replace(target):
+        locked = run("locked_first_save", tabs.key(3, "ctrl+n") +
+                     [choose(7, target, overwrite=True)] + tabs.key(10, "ctrl+s"), clean_target=False)
+    assert locked["saveErrorPopup"] and "目标文件正被其他程序占用" in locked["saveError"]
+    assert "save-error-ok" in locked["controls"]
+    assert tabs.pages(locked)[2]["dirty"] and not tabs.pages(locked)[2]["current"]
+    assert target.read_bytes() == locked_before
+
+    tabs.reset_files()
+    source_before_lock = tabs.WORKING.read_bytes()
+    with deny_replace(tabs.WORKING):
+        locked_regular = run("locked_regular_save", tabs.key(3, "ctrl+s") +
+                             [{"frame": 5, "op": "set", "id": 2, "path": "/_string", "value": "占用时修改"}] +
+                             tabs.key(10, "ctrl+s"), reset=False)
+    assert locked_regular["saveErrorPopup"] and "目标文件正被其他程序占用" in locked_regular["saveError"]
+    assert "save-error-ok" in locked_regular["controls"]
+    assert tabs.pages(locked_regular)[1]["dirty"] and tabs.WORKING.read_bytes() == source_before_lock
 
     root_field = "1:/_name"
     draft = run("save_active_input", tabs.key(3, "ctrl+n") + text_edit(7, root_field, "输入根节点", enter=False) +

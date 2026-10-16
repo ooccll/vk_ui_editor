@@ -18,11 +18,13 @@ struct EditingState {
     bool pendingClose = false;
     bool actionApproved = false;
     bool unsavedPopup = false;
+    bool saveErrorPopup = false;
     bool saveRequested = false;
     bool ccreatorRequested = false;
     int historyRequested = 0;  // -1 撤销，+1 重做；在当前帧属性提交后执行。
     NodeMoveRequest nodeMoveRequest;
     std::string pendingOpenPath;
+    std::string saveError;
 
     // 节点右键菜单（对应 gui.py._show_preview_node_context_menu）
     std::vector<int> ctxPath;      // 菜单目标节点路径

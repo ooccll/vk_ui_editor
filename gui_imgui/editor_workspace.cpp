@@ -882,6 +882,7 @@ ordered_json workspaceTestReport(Application& app) {
         entry["canUndo"] = st.editDocument->canUndo(); entry["canRedo"] = st.editDocument->canRedo();
         entry["untitled"] = st.editDocument->isUntitled(); entry["document_name"] = st.currentName;
         entry["document"] = st.editDocument->doc.arr; entry["error"] = st.panels.inspectorUi.error;
+        entry["saveErrorPopup"] = st.editing.saveErrorPopup; entry["saveError"] = st.editing.saveError;
         entry["node_tree"] = nodeTreeTestState(app, st);
         entry["ready"] = st.workspaceReady; entry["results"] = ordered_json::array();
         entry["loadStatus"] = st.workspaceReady ? "ready" : st.loading.status;

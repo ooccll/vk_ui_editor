@@ -20,6 +20,8 @@ ReferenceDrop resolveReferenceDrop(const WorkspaceState& st, const std::vector<i
 void performNodeMove(Application& app, WorkspaceState& st);
 void nodeContextMenu(Application& app, WorkspaceState& st);
 bool performHistoryAction(Application& app, WorkspaceState& st, bool redo);
+void reportSaveFailure(WorkspaceState& st, const std::string& message);
+void drawSaveErrorPopup(Application& app, WorkspaceState& st);
 bool saveEditedPrefab(Application& app, WorkspaceState& st);
 void processDocumentAction(Application& app, WorkspaceState& st, bool& running);
 void unsavedDocumentPopup(Application& app, WorkspaceState& st);

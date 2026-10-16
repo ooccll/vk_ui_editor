@@ -550,13 +550,46 @@ bool performHistoryAction(Application& app, WorkspaceState& st, bool redo) {
     return true;
 }
 
+void reportSaveFailure(WorkspaceState& st, const std::string& message) {
+    st.editing.saveError = message;
+    st.editing.saveErrorPopup = true;
+    st.logging.status = message;
+    logLine(st, message);
+}
+
+void drawSaveErrorPopup(Application& app, WorkspaceState& st) {
+    if (st.editing.saveErrorPopup && !ImGui::IsPopupOpen("保存失败")) ImGui::OpenPopup("保存失败");
+    ImGui::SetNextWindowSize(ImVec2(500.0f * app.theme.scale, 0.0f), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal("保存失败", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    ImGui::TextWrapped("%s", st.editing.saveError.c_str());
+    ImGui::Separator();
+    const ui::DialogButton buttons[] = {{"确定", "save-error-ok", ui::kPrimaryButton}};
+    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons);
+    if (clicked == 0) {
+        st.editing.saveError.clear();
+        st.editing.saveErrorPopup = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
 bool saveEditedPrefab(Application& app, WorkspaceState& st) {
-    if (workspaceLoading(st)) return false;
-    if (aiDocumentBusy(app, st)) { st.logging.status = "AI 正在编辑，请先停止任务再保存"; return false; }
+    if (workspaceLoading(st)) {
+        reportSaveFailure(st, "保存失败：分页仍在加载，请稍候");
+        return false;
+    }
+    if (aiDocumentBusy(app, st)) {
+        reportSaveFailure(st, "保存失败：AI 正在编辑，请先停止任务再保存");
+        return false;
+    }
     finishMoveDrag(st);
-    if (!st.editDocument->hasDocument()) return false;
+    if (!st.editDocument->hasDocument()) {
+        reportSaveFailure(st, "保存失败：当前没有可保存的 prefab");
+        return false;
+    }
     if (!st.panels.inspectorUi.commitAll(*st.editDocument)) {
-        logLine(st, "保存失败：" + st.panels.inspectorUi.error); return false;
+        reportSaveFailure(st, "保存失败：" + st.panels.inspectorUi.error); return false;
     }
     const bool firstSave = st.editDocument->isUntitled();
     std::string error;
@@ -580,7 +613,13 @@ bool saveEditedPrefab(Application& app, WorkspaceState& st) {
             if (error.empty()) error = st.editDocument->saveAs(path, choice.overwrite);
         }
     } else error = st.editDocument->save();
-    if (!error.empty()) { st.panels.inspectorUi.error = error; logLine(st, "保存失败：" + error); return false; }
+    if (!error.empty()) {
+        st.panels.inspectorUi.error = error;
+        reportSaveFailure(st, "保存失败：" + error);
+        return false;
+    }
+    st.editing.saveError.clear();
+    st.editing.saveErrorPopup = false;
     st.panels.inspectorUi.error.clear();
     if (firstSave) {
         st.currentAbs = st.editDocument->doc.path.u8string();

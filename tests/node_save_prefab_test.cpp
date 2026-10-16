@@ -1,6 +1,9 @@
 #include "prefab_edit.h"
 #include "prefab_tree.h"
 #include <cstdio>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace {
 int checks = 0;
@@ -51,6 +54,22 @@ int main() {
                 "fresh prefab info");
         }
         check(prefabInfos == 2, "prefab info per exported node");
+
+#ifdef _WIN32
+        const fs::path lockedPath = output / u8path("被占用.prefab");
+        std::string writeError;
+        check(writeFileBin(lockedPath, "original target", writeError), writeError);
+        const HANDLE lock = CreateFileW(lockedPath.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        check(lock != INVALID_HANDLE_VALUE, "open locked target");
+        const auto lockedError = document.saveNodeAsPrefab(child.nodeId, lockedPath, true);
+        check(lockedError.find("目标文件正被其他程序占用") != std::string::npos,
+              "locked target reports the sharing cause");
+        std::string lockedBytes;
+        check(readFileBin(lockedPath, lockedBytes, writeError) && lockedBytes == "original target",
+              "locked target remains unchanged");
+        CloseHandle(lock);
+#endif
         check(!document.saveNodeAsPrefab(-1, path, true).empty(), "reject invalid node");
         std::printf("node save prefab: %d checks passed\n", checks);
         return 0;
