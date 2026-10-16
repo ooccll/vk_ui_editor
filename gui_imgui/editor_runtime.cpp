@@ -15,6 +15,7 @@
 namespace editor {
 namespace {
 void drawInteractiveFrame(Application& app, SessionState& session, WorkspaceState& st, bool& running, ULONGLONG guiStartedAt) {
+    const double frameStart = workspaceLoadClockMs();
     // 缩放导致的后备缓冲调整必须在帧间处理。
     if (app.platform.pendingWindowFit) {
         app.platform.pendingWindowFit = false;
@@ -37,10 +38,13 @@ void drawInteractiveFrame(Application& app, SessionState& session, WorkspaceStat
     app.platform.context->ClearRenderTargetView(app.platform.renderTarget, clear);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     app.platform.swapChain->Present(1, 0);
+    app.workspaceFrameTimings.push_back(workspaceLoadClockMs() - frameStart);
+    if (app.workspaceFrameTimings.size() > 512) app.workspaceFrameTimings.erase(app.workspaceFrameTimings.begin());
     if (!session.sfxBackgroundStarted) {
         session.firstFrameMs = GetTickCount64() - guiStartedAt;
         startBackgroundSfx(app, activeWorkspace(app, st));
     }
+    app.workspaceLoader.presented(app);
 }
 
 void runInteractiveLoop(Application& app, SessionState& session, WorkspaceState& st, HWND hwnd, ULONGLONG guiStartedAt) {
@@ -69,6 +73,7 @@ void runInteractiveLoop(Application& app, SessionState& session, WorkspaceState&
 
 void shutdownSession(Application& app, WorkspaceState& st, const GuiWindow& window, bool saveState) {
     shutdownAi(app);
+    app.workspaceLoader.shutdown();
     // 后台任务可能持有工作区或 GPU 资源，必须先等待任务退出。
     app.jobs.finish();
     atlas::shutdown();

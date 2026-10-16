@@ -550,6 +550,7 @@ bool performHistoryAction(Application& app, WorkspaceState& st, bool redo) {
 }
 
 bool saveEditedPrefab(Application& app, WorkspaceState& st) {
+    if (workspaceLoading(st)) return false;
     if (aiDocumentBusy(app, st)) { st.logging.status = "AI 正在编辑，请先停止任务再保存"; return false; }
     finishMoveDrag(st);
     if (!st.editDocument->hasDocument()) return false;
@@ -649,6 +650,9 @@ void processDocumentAction(Application& app, WorkspaceState& st, bool& running) 
             }
         }
     }
+    // Loading views still process close/unsaved transactions above. Their shared
+    // document may already have a revision, but no preview has been published.
+    if (workspaceLoading(st)) return;
     // 选中节点变化 → SFX 预览的「选中特效节点」判定变化，需重渲染以显示/隐藏该特效
     if (running && st.editDocument->hasDocument() && st.selection.selectedNodeId != st.playback.sfxLastSelected) {
         st.playback.sfxLastSelected = st.selection.selectedNodeId;

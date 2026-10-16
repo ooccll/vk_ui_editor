@@ -5,8 +5,136 @@
 #include "editor_log.h"
 #include "editor_selection.h"
 #include "editor_search.h"
+#include <list>
+#include <mutex>
 
 namespace editor {
+
+// Cached values are immutable; parsing/scanning and memory accounting happen outside
+// the mutex. Views keep their own result vectors and selection/scroll state.
+namespace {
+using DescriptionMap = std::unordered_map<std::string, std::string>;
+struct SearchCatalogEntry {
+    std::string key, root, descriptionRoot;
+    std::shared_ptr<const ordered_json> index;
+    std::shared_ptr<const DescriptionMap> descriptions;
+    std::shared_ptr<const std::vector<ResultRow>> directory;
+    size_t bytes = 0;
+};
+std::mutex searchCatalogMutex;
+std::list<SearchCatalogEntry> searchCatalog;
+size_t searchCatalogBytes = 0;
+std::atomic<uint64_t> searchCatalogGeneration{0};
+std::map<std::string, std::weak_ptr<const ordered_json>> searchLiveIndexes;
+constexpr size_t searchCatalogBudget = 64u * 1024u * 1024u;
+
+size_t jsonMemory(const ordered_json& value) {
+    size_t bytes = sizeof(ordered_json);
+    if (value.is_string()) bytes += value.get_ref<const std::string&>().capacity() + sizeof(std::string);
+    else if (value.is_array()) {
+        for (const auto& child : value) bytes += jsonMemory(child);
+    } else if (value.is_object()) {
+        for (auto it = value.begin(); it != value.end(); ++it)
+            bytes += sizeof(std::string) + it.key().capacity() + jsonMemory(it.value());
+    }
+    return bytes;
+}
+size_t descriptionMemory(const DescriptionMap& values) {
+    size_t bytes = values.bucket_count() * sizeof(void*);
+    for (const auto& pair : values) bytes += sizeof(pair) + pair.first.capacity() + pair.second.capacity() + 2 * sizeof(void*);
+    return bytes;
+}
+size_t directoryMemory(const std::vector<ResultRow>& rows) {
+    size_t bytes = rows.capacity() * sizeof(ResultRow);
+    for (const auto& row : rows) {
+        for (const auto* text : {&row.name, &row.scoreText, &row.relPath, &row.fileName, &row.relShow, &row.reasons, &row.desc, &row.path}) bytes += text->capacity();
+        for (const auto& match : row.spriteMatches) bytes += jsonMemory(match);
+    }
+    return bytes;
+}
+std::string searchCatalogKey(const WorkspaceState& st, const char* kind) {
+    std::error_code ec;
+    const auto path = u8path(st.search.indexPath);
+    const auto stamp = std::filesystem::last_write_time(path, ec);
+    const auto version = ec ? 0LL : std::chrono::duration_cast<std::chrono::microseconds>(stamp.time_since_epoch()).count();
+    ec.clear();
+    const auto length = std::filesystem::file_size(path, ec);
+    return std::string(kind) + "\n" + workspacePathKey(st.prefabRoot) + "\n" +
+        workspacePathKey(st.search.indexPath) + "\n" + std::to_string(version) + ":" +
+        std::to_string(ec ? 0 : length) + ":" + std::to_string(pr::AssetIndex::cacheGeneration()) + ":" +
+        std::to_string(searchCatalogGeneration.load());
+}
+bool findSearchCatalog(const std::string& key, SearchCatalogEntry& result) {
+    std::lock_guard<std::mutex> lock(searchCatalogMutex);
+    for (auto it = searchCatalog.begin(); it != searchCatalog.end(); ++it) {
+        if (it->key != key) continue;
+        result = *it;
+        searchCatalog.splice(searchCatalog.begin(), searchCatalog, it);
+        return true;
+    }
+    const auto live = searchLiveIndexes.find(key);
+    if (live != searchLiveIndexes.end()) {
+        result.index = live->second.lock();
+        if (result.index) return true;
+    }
+    return false;
+}
+void storeSearchCatalog(SearchCatalogEntry entry) {
+    if (entry.index) {
+        std::lock_guard<std::mutex> lock(searchCatalogMutex);
+        for (auto it = searchLiveIndexes.begin(); it != searchLiveIndexes.end();)
+            if (it->second.expired()) it = searchLiveIndexes.erase(it); else ++it;
+        searchLiveIndexes[entry.key] = entry.index;
+    }
+    if (entry.bytes > searchCatalogBudget) return;
+    std::list<SearchCatalogEntry> retired;
+    {
+        std::lock_guard<std::mutex> lock(searchCatalogMutex);
+        for (auto it = searchCatalog.begin(); it != searchCatalog.end(); ++it) {
+            if (it->key != entry.key) continue;
+            searchCatalogBytes -= it->bytes;
+            retired.splice(retired.end(), searchCatalog, it);
+            break;
+        }
+        while (!searchCatalog.empty() && searchCatalogBytes + entry.bytes > searchCatalogBudget) {
+            searchCatalogBytes -= searchCatalog.back().bytes;
+            retired.splice(retired.end(), searchCatalog, std::prev(searchCatalog.end()));
+        }
+        searchCatalogBytes += entry.bytes;
+        searchCatalog.push_front(std::move(entry));
+    }
+    // Destruction of a large index must never hold up readers of another root.
+}
+}
+
+const ordered_json& searchIndex(const WorkspaceState& st) {
+    return st.search.sharedIndex ? *st.search.sharedIndex : st.search.index;
+}
+const std::unordered_map<std::string, std::string>& searchDescriptions(const WorkspaceState& st) {
+    return st.search.sharedDescByRel ? *st.search.sharedDescByRel : st.search.descByRel;
+}
+void invalidateWorkspaceSearchCatalog(const std::string& root) {
+    ++searchCatalogGeneration;
+    const auto key = root.empty() ? std::string() : workspacePathKey(root);
+    std::list<SearchCatalogEntry> retired;
+    {
+        std::lock_guard<std::mutex> lock(searchCatalogMutex);
+        searchLiveIndexes.clear();
+        for (auto it = searchCatalog.begin(); it != searchCatalog.end();) {
+            if (key.empty() || it->root == key) {
+                searchCatalogBytes -= it->bytes;
+                auto removed = it++;
+                retired.splice(retired.end(), searchCatalog, removed);
+            } else ++it;
+        }
+    }
+}
+
+uint64_t workspaceSearchCatalogGeneration() { return searchCatalogGeneration.load(); }
+
+// Initial foreground index/description loads already seed the immutable cache.
+// Avoid copying a large legacy value or the initial list on the UI thread.
+void seedWorkspaceSearchCatalog(const WorkspaceState&) {}
 
 static std::string joinJsonStrings(const ordered_json& arr, const char* sep);
 static const FilterRuleTable& structureFilterRules();
@@ -285,7 +413,7 @@ std::string descKeyFor(const WorkspaceState& st, const std::filesystem::path& ab
 
 // 目录列表的描述来源：PBIX 索引走轻量视图（只读 item 表的 rel_path/tab_descs，不物化整份索引），
 // 其余格式（schema v9 JSON）退回完整加载。这样目录刷新不会为了几十 KB 描述去解析整库。
-void buildDescByRel(WorkspaceState& st) {
+static void loadDescriptions(WorkspaceState& st) {
     st.search.descByRelBuilt = true;
     st.search.descKeyRoot.clear();       // 键的基准根随索引重设，避免沿用上一份索引的根
     if (st.search.indexPath.empty()) st.search.indexPath = resolveIndexPath(st.search.indexPath);
@@ -309,8 +437,8 @@ void buildDescByRel(WorkspaceState& st) {
         logLine(st, "[警告] 读取 PBIX 索引失败，回退 JSON：" + err);
     }
     if (ensureIndex(st)) {
-        st.search.descKeyRoot = pr::strOr(pr::member(st.search.index, "prefab_root"), "");
-        const ordered_json& items = pr::member(st.search.index, "items");
+        st.search.descKeyRoot = pr::strOr(pr::member(searchIndex(st), "prefab_root"), "");
+        const ordered_json& items = pr::member(searchIndex(st), "items");
         if (items.is_array()) {
             for (const ordered_json& item : items) {
                 const std::string rp = toSlashPath(pr::strOr(pr::member(item, "rel_path"), ""));
@@ -318,6 +446,28 @@ void buildDescByRel(WorkspaceState& st) {
             }
         }
     }
+}
+
+void buildDescByRel(WorkspaceState& st) {
+    st.search.sharedDescByRel.reset();
+    st.search.descByRel.clear();
+    if (st.search.indexPath.empty()) st.search.indexPath = resolveIndexPath(st.search.indexPath);
+    const auto key = searchCatalogKey(st, "descriptions");
+    SearchCatalogEntry cached;
+    if (findSearchCatalog(key, cached)) {
+        st.search.sharedDescByRel = cached.descriptions;
+        st.search.descKeyRoot = cached.descriptionRoot;
+        st.search.descByRelBuilt = true;
+        return;
+    }
+    loadDescriptions(st);
+    auto descriptions = std::make_shared<const DescriptionMap>(std::move(st.search.descByRel));
+    st.search.sharedDescByRel = descriptions;
+    SearchCatalogEntry entry;
+    entry.key = key; entry.root = workspacePathKey(st.prefabRoot);
+    entry.descriptionRoot = st.search.descKeyRoot; entry.descriptions = descriptions;
+    entry.bytes = descriptionMemory(*descriptions);
+    storeSearchCatalog(std::move(entry));
 }
 
 void refreshList(WorkspaceState& st) {
@@ -350,8 +500,8 @@ void refreshList(WorkspaceState& st) {
         r.relShow = rel;
         r.scoreText = "-";
         r.path = it->path().u8string();
-        const auto dit = st.search.descByRel.find(descKeyFor(st, it->path()));
-        if (dit != st.search.descByRel.end()) r.desc = dit->second;
+        const auto dit = searchDescriptions(st).find(descKeyFor(st, it->path()));
+        if (dit != searchDescriptions(st).end()) r.desc = dit->second;
         // 对应 gui.py._collect_directory_prefabs 的排序键 (type_priority, rel_path)：目录扫描没有
         // 索引项，按文件名前缀判 kind——与索引里的 prefab_kind 等价（_detect_prefab_kind 只看
         // basename 前缀）
@@ -408,14 +558,26 @@ bool ensureIndex(WorkspaceState& st) {
         logLine(st, "[错误] " + st.search.indexMsg);
         return false;
     }
-    std::string err;
-    if (!pr::loadSearchIndex(u8path(st.search.indexPath), st.search.index, err)) {
-        st.search.indexMsg = "索引加载失败：" + err;
-        logLine(st, "[错误] " + st.search.indexMsg);
-        return false;
+    st.search.sharedIndex.reset();
+    const auto key = searchCatalogKey(st, "index");
+    SearchCatalogEntry cached;
+    if (findSearchCatalog(key, cached)) st.search.sharedIndex = cached.index;
+    else {
+        std::string err;
+        auto index = std::make_shared<ordered_json>();
+        if (!pr::loadSearchIndex(u8path(st.search.indexPath), *index, err)) {
+            st.search.indexMsg = "索引加载失败：" + err;
+            logLine(st, "[错误] " + st.search.indexMsg);
+            return false;
+        }
+        st.search.sharedIndex = index;
+        SearchCatalogEntry entry;
+        entry.key = key; entry.root = workspacePathKey(st.prefabRoot);
+        entry.index = std::move(index); entry.bytes = jsonMemory(*entry.index);
+        storeSearchCatalog(std::move(entry));
     }
     st.search.indexLoaded = true;
-    const int total = pr::intOr(pr::member(st.search.index, "total_prefabs"), 0);
+    const int total = pr::intOr(pr::member(searchIndex(st), "total_prefabs"), 0);
     char buf[256];
     std::snprintf(buf, sizeof(buf), "索引已加载（%d 个 prefab）：%s", total, st.search.indexPath.c_str());
     st.search.indexMsg = buf;
@@ -444,14 +606,14 @@ static void focusFirstResult(Application& app, WorkspaceState& st) {
 // 否则退回文本打分（search_prefabs）。与原版 _search_worker 的分派一致。
 // 查询串 = 文本 + 已选结构/功能关键词（_compose_search_query）；
 // 关键词过滤只作用于文本/相似两种模式（原版：apply_keyword_filter = 非目录 且 非精灵名搜索）。
-void runSearch(Application& app, WorkspaceState& st) {
+static bool prepareQueryResults(WorkspaceState& st) {
     st.search.ensureResultVisibleFrames = 0;
     const std::string query = composeSearchQuery(st);
-    if (query.empty()) { logLine(st, "请输入搜索关键词或选择结构/功能关键词"); return; }
-    if (!ensureIndex(st)) return;
+    if (query.empty()) { logLine(st, "请输入搜索关键词或选择结构/功能关键词"); return false; }
+    if (!ensureIndex(st)) return false;
     st.search.executedQuery = st.search.searchBuf;
     const ULONGLONG t0 = GetTickCount64();
-    std::vector<ordered_json> sprite = pr::searchPrefabsBySpriteName(st.search.index, query);
+    std::vector<ordered_json> sprite = pr::searchPrefabsBySpriteName(searchIndex(st), query);
     std::vector<ordered_json> hits;
     if (!sprite.empty()) {
         st.search.resultMode = "sprite";
@@ -459,7 +621,7 @@ void runSearch(Application& app, WorkspaceState& st) {
     } else {
         st.search.resultMode = "query";
         // limit=0：不限条数，命中多少显示多少
-        hits = pr::searchPrefabs(st.search.index, query, 0);
+        hits = pr::searchPrefabs(searchIndex(st), query, 0);
     }
     st.search.results.clear();
     st.search.selResult = -1;
@@ -471,7 +633,7 @@ void runSearch(Application& app, WorkspaceState& st) {
     std::vector<FilterRule> rules;
     if (st.search.resultMode == "query") {
         rules = selectedKeywordFilters(st, ruleErr);
-        if (!ruleErr.empty()) { logLine(st, "[错误] " + ruleErr); return; }
+        if (!ruleErr.empty()) { logLine(st, "[错误] " + ruleErr); return false; }
     }
     int filteredOut = 0;
     for (const ordered_json& item : hits) {
@@ -495,34 +657,41 @@ void runSearch(Application& app, WorkspaceState& st) {
     logLine(st, st.search.resultInfo);
     // 摘要先进日志再选中：渲染日志排在搜索结果行之后，日志时序更自然；
     // 状态行由 focusFirstResult 在选中后还原为这条摘要
-    focusFirstResult(app, st);
+    return true;
+}
+
+void runSearch(Application& app, WorkspaceState& st) {
+    if (prepareQueryResults(st)) focusFirstResult(app, st);
 }
 
 // 相似度搜索：以当前加载的 prefab 为模板（对应 find_similar_prefabs）
-void runFindSimilar(Application& app, WorkspaceState& st) {
+static bool prepareSimilarResults(WorkspaceState& st, const std::string& source, const ordered_json* snapshot) {
     st.search.ensureResultVisibleFrames = 0;
-    if (st.currentAbs.empty()) { logLine(st, "请先加载一个 prefab，再查找相似"); return; }
-    if (!ensureIndex(st)) return;
-    st.search.similarSource = st.currentAbs;
+    if (source.empty()) { logLine(st, "请先加载一个 prefab，再查找相似"); return false; }
+    if (!ensureIndex(st)) return false;
+    st.search.similarSource = source;
     const std::string prefabRoot =
-        pr::strOr(pr::member(st.search.index, "prefab_root"), st.prefabRoot);
+        pr::strOr(pr::member(searchIndex(st), "prefab_root"), st.prefabRoot);
     const ULONGLONG t0 = GetTickCount64();
     pr::PrefabTree tree;
     std::string err;
-    if (!pr::parsePrefabTreeData(st.editDocument->doc.arr, tree, err)) {
+    std::string bytes;
+    const bool parsed = snapshot ? pr::parsePrefabTreeData(*snapshot, tree, err)
+        : (readFileBin(u8path(source), bytes, err) && pr::parsePrefabTree(bytes, tree, err));
+    if (!parsed) {
         logLine(st, "[错误] " + err);
-        return;
+        return false;
     }
     ordered_json target;
     try {
-        target = pr::analyzePrefab(tree, u8path(st.currentAbs), u8path(prefabRoot),
+        target = pr::analyzePrefab(tree, u8path(source), u8path(prefabRoot),
                                    pr::canonicalPrefabRoot(u8path(prefabRoot)));
     } catch (const std::exception& e) {
         logLine(st, std::string("[错误] 分析目标 prefab 失败：") + e.what());
-        return;
+        return false;
     }
     // limit=0：不限条数，命中多少显示多少
-    const std::vector<ordered_json> hits = pr::findSimilarPrefabs(st.search.index, target, 0);
+    const std::vector<ordered_json> hits = pr::findSimilarPrefabs(searchIndex(st), target, 0);
     st.search.resultMode = "similar";
     st.search.results.clear();
     st.search.selResult = -1;
@@ -531,28 +700,95 @@ void runFindSimilar(Application& app, WorkspaceState& st) {
     st.search.scrollDirectoryTarget.clear();
     std::string ruleErr;
     const std::vector<FilterRule> rules = selectedKeywordFilters(st, ruleErr);
-    if (!ruleErr.empty()) { logLine(st, "[错误] " + ruleErr); return; }
+    if (!ruleErr.empty()) { logLine(st, "[错误] " + ruleErr); return false; }
     int filteredOut = 0;
     for (const ordered_json& item : hits) {
         if (!itemMatchesKeywordFilters(item, rules)) { filteredOut++; continue; }   // 相似模式同样套用过滤
         st.search.results.push_back(makeResultRow(item));
     }
     sortResultsForDisplay(st.search.results);
+    const auto sourceName = u8path(source).stem().u8string();
     char buf[320];
     const int shownCount = static_cast<int>(st.search.results.size());
     const unsigned long long elapsedMs = static_cast<unsigned long long>(GetTickCount64() - t0);
     if (rules.empty()) {
         // 同搜索：没选结构/功能关键词时不必显示「过滤掉 0」
-        std::snprintf(buf, sizeof(buf), "与「%s」相似：%d 条（%llu ms）", st.currentName.c_str(),
+        std::snprintf(buf, sizeof(buf), "与「%s」相似：%d 条（%llu ms）", sourceName.c_str(),
                       shownCount, elapsedMs);
     } else {
-        std::snprintf(buf, sizeof(buf), "与「%s」相似：%d 条（过滤掉 %d，%llu ms）", st.currentName.c_str(),
+        std::snprintf(buf, sizeof(buf), "与「%s」相似：%d 条（过滤掉 %d，%llu ms）", sourceName.c_str(),
                       shownCount, filteredOut, elapsedMs);
     }
     st.search.resultInfo = buf;
     st.logging.status = buf;
     logLine(st, st.search.resultInfo);
-    focusFirstResult(app, st);
+    return true;
+}
+
+void runFindSimilar(Application& app, WorkspaceState& st) {
+    if (prepareSimilarResults(st, st.currentAbs, &st.editDocument->doc.arr)) focusFirstResult(app, st);
+}
+
+bool prepareWorkspaceSearch(WorkspaceState& staging, const ordered_json& config, std::string& error) {
+    error.clear();
+    try {
+        configureWorkspaceIndex(staging);
+        const auto mode = config.is_object() ? config.value("result_mode", "directory") : "directory";
+        bool restored = false;
+        if (mode == "query" || mode == "sprite") {
+            const std::string input = staging.search.searchBuf;
+            std::snprintf(staging.search.searchBuf, sizeof(staging.search.searchBuf), "%s", staging.search.executedQuery.c_str());
+            try { restored = prepareQueryResults(staging); }
+            catch (...) {
+                std::snprintf(staging.search.searchBuf, sizeof(staging.search.searchBuf), "%s", input.c_str());
+                throw;
+            }
+            std::snprintf(staging.search.searchBuf, sizeof(staging.search.searchBuf), "%s", input.c_str());
+        } else if (mode == "similar" && !staging.search.similarSource.empty()) {
+            const ordered_json* snapshot = nullptr;
+            if (samePrefabPath(staging.search.similarSource, staging.pendingRestore) &&
+                staging.editDocument && staging.editDocument->doc.arr.is_array() && !staging.editDocument->doc.arr.empty())
+                snapshot = &staging.editDocument->doc.arr;
+            restored = prepareSimilarResults(staging, staging.search.similarSource, snapshot);
+        }
+        if (restored) return true;
+        const auto key = searchCatalogKey(staging, "directory");
+        SearchCatalogEntry cached;
+        if (findSearchCatalog(key, cached)) {
+            staging.search.sharedDirectoryRows = cached.directory;
+            staging.search.sharedDescByRel = cached.descriptions;
+            staging.search.descKeyRoot = cached.descriptionRoot;
+            staging.search.descByRelBuilt = true;
+            staging.search.results = *cached.directory;
+            staging.search.resultMode = "directory";
+            staging.search.selResult = staging.search.keyboardSelectionAnchor = -1;
+            staging.search.selDirectory.clear(); staging.search.scrollDirectoryTarget.clear();
+            staging.search.resultInfo = "目录列表：" + std::to_string(staging.search.results.size()) + " 个 prefab";
+            staging.logging.status = staging.search.resultInfo;
+            logLine(staging, staging.search.resultInfo);
+        } else {
+            refreshList(staging);
+            std::error_code ec;
+            if (!std::filesystem::is_directory(u8path(staging.prefabRoot), ec)) {
+                error = staging.search.resultInfo;
+                return false;
+            }
+            auto rows = std::make_shared<const std::vector<ResultRow>>(std::move(staging.search.results));
+            staging.search.sharedDirectoryRows = rows;
+            staging.search.results = *rows;
+            SearchCatalogEntry entry;
+            entry.key = key; entry.root = workspacePathKey(staging.prefabRoot);
+            entry.directory = rows; entry.descriptions = staging.search.sharedDescByRel;
+            entry.descriptionRoot = staging.search.descKeyRoot;
+            entry.bytes = directoryMemory(*rows) + (entry.descriptions ? descriptionMemory(*entry.descriptions) : 0);
+            storeSearchCatalog(std::move(entry));
+        }
+        return true;
+    } catch (const std::exception& exception) {
+        error = exception.what();
+        logLine(staging, "[错误] 分页搜索恢复失败：" + error);
+        return false;
+    }
 }
 
 // ---------------- 动态 Widget 列表 ----------------

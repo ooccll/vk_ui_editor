@@ -61,11 +61,14 @@ struct SearchState {
     std::string indexPath;
     std::string indexMsg;
     bool indexLoaded = false;
-    ordered_json index;
+    ordered_json index; // Legacy value; sharedIndex takes precedence when loaded.
+    std::shared_ptr<const ordered_json> sharedIndex;
+    std::shared_ptr<const std::vector<ResultRow>> sharedDirectoryRows;
     // 目录浏览用的描述表：rel_path（正斜杠）→ tab_descs 连接串。
     // 目录扫描本身没有描述，靠索引补；与搜索结果共用同一份描述口径。
     bool descByRelBuilt = false;
     std::unordered_map<std::string, std::string> descByRel;
+    std::shared_ptr<const std::unordered_map<std::string, std::string>> sharedDescByRel;
     // descByRel 的键是「索引构建时的根」下的相对路径，可能与当前所选根不同
     // （浏览索引根的子目录、或反过来），查找时按它重算键（见 descKeyFor）。
     std::string descKeyRoot;

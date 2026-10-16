@@ -14,7 +14,7 @@
 | 参数与启动 | `editor_options`、`editor_startup` |
 | Windows、D3D、窗口生命周期 | `editor_platform`、`editor_window_runtime` |
 | 字体、主题、DPI、分隔条 | `editor_theme`、`editor_layout` |
-| 分页、共享文档、配置 | `editor_workspace`、`editor_persistence` |
+| 分页、共享文档、后台恢复、配置 | `editor_workspace`、`editor_workspace_load`、`editor_persistence` |
 | 搜索、索引任务、目录列表 | `editor_search`、`editor_index_jobs`、`editor_search_panel`、`editor_list_panel` |
 | 编辑与快捷键 | `editor_edit_actions`、`editor_shortcuts`；复用 `prefab_edit`、`editor_commands` |
 | 节点树、选择、属性接入 | `editor_tree_panel`、`editor_selection`、`editor_inspector_panel`；复用 `inspector` |
@@ -55,9 +55,40 @@
 后台线程持有结果状态，不直接持有分页；GUI 轮询时按任务原有的工作区、文档身份、
 对象 token 或代次校验目标。AI、SFX 和图集任务仍由各自服务管理。
 
-交互、自检、截图和 probe 模式统一由运行层清理：停止 AI，等待应用后台任务，
+交互、自检、截图和 probe 模式统一由运行层清理：停止 AI，停止并等待分页加载器，再等待应用后台任务，
 关闭图集任务，按需保存配置，结束拖动并释放工作区资源，最后销毁 ImGui、D3D 和窗口。
 自动化入口只返回退出码，不能自行重复销毁图形上下文。
+
+## 首屏后的分页加载
+
+`Application::workspaceLoader` 持有一个后台线程。当前页先完成首屏呈现，随后从当前页之后的
+分页开始逐个预热；上一页的结果被 UI 消费后才接收下一项后台预热，避免一次复制所有文档。
+点击未就绪页立即切换分页，显示“正在加载…”，可以继续切换、关闭；失败显示原因和“重试”。
+加载期间暂停编辑、保存和 AI 文档操作，关闭和未保存事务仍可处理。
+
+`WorkspaceLoader::request()` 请求加载，`prioritize()` 调整活动页优先级，`cancel()` 取消目标，
+`poll()` 在 UI 线程接收结果和上传资源，`presented()` 在呈现后接收下一项预热，
+`shutdown()` 在释放 D3D 前结束任务。任务在文档、搜索、布局、资源和像素阶段之间让出，
+前台请求优先；已经进入的单个阶段不会被强制中断。
+
+后台只操作独占 `WorkspaceState`、文档快照、AtlasCache 和文字后端。共享编辑文档按身份和
+版本复用只读预览快照，不复制每页的撤销历史。发布核验分页 ID、加载代次、根目录与索引路径、
+文档身份/版本、资源和搜索代次；磁盘读取的文档还检查时间戳和大小。失效结果丢弃并重新排队。
+最终在 UI 线程登记共享 `EditDocument`、绑定辅助线与参考图归属、恢复选择和视图状态。
+动画列表和所选 SFX 的静态元数据提前准备，未激活分页不启动 SFX 播放服务。
+
+`GpuPreview::prepare()` 在后台复用原遍历逻辑，生成独立的 `PreparedFrame`；它不访问 D3D 或 ImGui。
+UI 调用 `beginPrepared()` 和 `stepPrepared()`，每帧默认使用 4 ms 调度预算，纹理按最多
+256 KiB 的扫描行块上传，绘制命令也可跨帧恢复；完成前不发布半帧。资源创建等单次驱动调用
+不可抢占，4 ms 是调度预算，不是单帧时长保证。三个固定着色器字节码只编译一次，设备资源仍各自持有。
+GPU 准备或上传失败后，CPU 渲染仍交给后台线程，再分片上传；后续编辑继续使用原 `render()` 接口。
+
+预热包及共享文档快照按 256 MiB 预算接收，`preparedBytes()` 计量像素包，
+`retainedBytes()` 报告等待发布的资源与快照。超预算的后台页释放像素准备结果、延后到主动选择时继续；
+前台打开超大页可超过该预算。共享目录/搜索索引快照另有 64 MiB 缓存预算。
+这些是缓存保留策略，**不是进程 RSS 硬上限**：布局/解码中的临时分配、已发布工作区、字体后端、
+GPU 纹理和仍被使用的共享索引不等同于等待发布缓存。GPU 包准备完成后释放重复的解码图集，
+CPU 回退可保留受计量的较小图集缓存供后续编辑使用。
 
 ## 构建与验证入口
 
@@ -77,3 +108,5 @@
 现有回归位于 `tests/`，例如 `gui_workspace_tabs.py`、`gui_gpu_preview.py`、
 `gui_reference_drop.py`、`gui_ai_panel.py`；x64 审计入口为 `windows_x64_compatibility.py`。
 运行测试时按各脚本要求准备资源；特效真实客户端、IME 和不同 DPI 仍需相应环境验证。
+分页加载专项、并发索引与 GPU 分片专测命令见 [测试说明](../tests/README.md#分页后台加载与性能测量)。
+脚本可用 `wait-workspace-ready` 等待异步结果，不需要降低原有文档、交互或像素断言标准。

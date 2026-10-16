@@ -1,6 +1,7 @@
 #pragma once
 #include "editor_types.h"
 #include <functional>
+#include "editor_workspace_load.h"
 
 namespace editor {
 struct PlatformState {
@@ -46,6 +47,15 @@ struct Application {
     bool sessionReady = false;
     AiUiState ai;
     BackgroundJobs jobs;
+    WorkspaceLoader workspaceLoader;
+    ordered_json workspaceLoadTimings = ordered_json::array();
+    ordered_json workspaceSwitchTimings = ordered_json::array();
+    ordered_json workspaceFrameTimings = ordered_json::array();
+    uint64_t waitWorkspace = 0;
+    bool waitWorkspaceIndex = false;
+    double waitWorkspaceStarted = 0;
+    std::set<std::string> initializedIndexRoots;
+    std::deque<uint64_t> pendingWorkspaceIndexes;
     ReferenceDropSurface referenceDropSurface;
     std::deque<PendingReferenceDrop> referenceDrops;
     std::deque<PrefabSaveChoice> testPrefabSaveChoices;

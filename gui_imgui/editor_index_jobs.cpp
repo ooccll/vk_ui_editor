@@ -11,6 +11,7 @@ RebuildState& rebuildState(Application& app) {
 }
 
 void startRebuildIndex(Application& app, WorkspaceState& st) {
+    app.initializedIndexRoots.insert(workspacePathKey(st.prefabRoot));
     RebuildState& rb = rebuildState(app);
     configureWorkspaceIndex(st);
     if (rb.running.load() || rb.done.load()) {
@@ -39,7 +40,7 @@ void startRebuildIndex(Application& app, WorkspaceState& st) {
         pr::BinaryIndex binary;
         std::string error;
         if (pr::isBinaryIndex(u8path(out)) && binary.open(u8path(out), error)) root = binary.prefabRoot();
-        else if (ensureIndex(st)) root = st.search.index.value("prefab_root", root);
+        else if (ensureIndex(st)) root = searchIndex(st).value("prefab_root", root);
     }
     rb.ownerId = st.workspaceId; rb.generation = st.search.directoryGeneration;
     rb.root = st.prefabRoot; rb.output = out;
@@ -94,8 +95,9 @@ void applyIndexDescsToRows(WorkspaceState& st) {
     for (ResultRow& r : st.search.results) {
         const std::string key =
             r.path.empty() ? toSlashPath(r.relPath) : descKeyFor(st, u8path(r.path));
-        const auto it = st.search.descByRel.find(key);
-        r.desc = (it != st.search.descByRel.end()) ? it->second : std::string();
+        const auto& descriptions = searchDescriptions(st);
+        const auto it = descriptions.find(key);
+        r.desc = (it != descriptions.end()) ? it->second : std::string();
     }
 }
 

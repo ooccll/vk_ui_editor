@@ -9,12 +9,14 @@
 #include "editor_automation_state.h"
 #include "editor_playback_state.h"
 #include "editor_logging_state.h"
+#include "editor_loading_state.h"
 
 namespace editor {
 inline constexpr const char* kDefaultPrefabRoot =
     "G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab";
 
 struct WorkspaceState {
+    WorkspaceLoadingState loading;
 
     uint64_t workspaceId = 1;
     bool workspaceReady = false;

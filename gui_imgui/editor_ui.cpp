@@ -153,6 +153,18 @@ void applyUiActions(Application& app, WorkspaceState& st) {
 } // namespace
 
 void drawUi(Application& app, WorkspaceState& st, bool& wantQuit) {
+    if (workspaceLoading(st)) {
+        processDocumentAction(app, st, wantQuit);
+        st.automation.testControls.clear();
+        beginMainWindow();
+        ImGui::BeginDisabled(); drawMainMenu(app, st); ImGui::EndDisabled();
+        drawWorkspaceTabs(app, st);
+        ImGui::PushID(static_cast<int>(st.workspaceId));
+        drawWorkspaceLoading(app, st);
+        unsavedDocumentPopup(app, st);
+        ImGui::PopID(); ImGui::End();
+        return;
+    }
     CanvasOverlayState overlay;
     TreeHover treeHover;
     prepareUiFrame(app, st, wantQuit);

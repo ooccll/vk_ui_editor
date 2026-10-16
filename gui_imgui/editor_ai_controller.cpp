@@ -443,6 +443,7 @@ void pollAiTasks(Application& app) {
 }
 
 bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate ) {
+    if (workspaceLoading(st)) return false;
     if (discover) { aiDiscover(app, st, true); return true; }
     if (app.ai.active) return false;
     auto& conversation = aiConversation(app, st);

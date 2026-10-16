@@ -77,6 +77,58 @@ void startBackgroundSfx(Application& app, WorkspaceState& selected) {
     selected.preview.previewInvalidated = true;
 }
 
+void prepareStaticPlaybackMetadata(WorkspaceState& st, const std::string& prefabPath, int selectedNode) {
+    auto& playback = st.playback;
+    playback.animationNode = selectedNode;
+    const auto refs = animationClipRefs(st.editDocument->doc.arr, selectedNode);
+    playback.animationClipListKey = animationClipListKey(refs);
+    rebuildAnimationClipList(st, prefabPath, refs);
+    playback.animationNodeTimes[selectedNode] = 0;
+    playback.sfxLastSelected = selectedNode;
+    playback.sfxOwnerDocument = prefabPath;
+    if (!st.preview.previewTree) return;
+    auto found = st.preview.previewTree->byIdx.find(selectedNode);
+    auto* node = found == st.preview.previewTree->byIdx.end() ? nullptr : found->second;
+    auto* component = node ? node->getEnabledComponent("cc.SFX") : nullptr;
+    playback.sfxEnabled = component != nullptr;
+    playback.sfxSelectedId = playback.sfxOwnerNode = component ? selectedNode : -1;
+    if (!component) return;
+    const auto& data = component->json();
+    playback.sfxLoop = pr::member(data, "loop").is_null() || pr::truthy(pr::member(data, "loop"));
+    playback.sfxRoot = pr::detectSfxRootFromPrefab(prefabPath);
+    if (!playback.sfxRoot.empty()) playback.sfxRoot = normalizeSfxRoot(playback.sfxRoot);
+    playback.sfxRootAbs = prefabPath;
+    auto& request = playback.sfxCandidate;
+    request.pssPath = pr::strOr(pr::member(data, "pssPath"), "");
+    request.width = st.preview.imgW; request.height = st.preview.imgH;
+    request.anchorX = node->worldAnchorX; request.anchorY = node->worldAnchorY;
+    request.scaleX = node->worldScaleX; request.scaleY = node->worldScaleY;
+    request.rotation = node->worldRotationZ; request.opacity = node->opacity;
+    for (pr::Node* parent = node->parent; parent; parent = parent->parent) request.opacity *= parent->opacity / 255.0;
+    request.red = node->colorR; request.green = node->colorG; request.blue = node->colorB;
+    request.z = pr::numOr(pr::member(data, "z"), .5);
+    request.perspective = pr::truthy(pr::member(data, "isPerspective")); request.loop = playback.sfxLoop;
+    request.workspace = st.workspaceId; request.node = selectedNode;
+}
+
+void bindPreparedPlayback(Application& app, WorkspaceState& st) {
+    auto& playback = st.playback;
+    if (!st.workspaceReady || st.workspaceId != app.session.activeId || !app.session.sfxBackgroundStarted ||
+        playback.sfxService || !playback.sfxEnabled || playback.sfxCandidate.pssPath.empty() ||
+        playback.sfxCandidate.node != st.selection.selectedNodeId || playback.sfxOwnerDocument != st.currentAbs) return;
+    if (playback.sfxRootOverride && !playback.sfxRoot.empty()) playback.sfxRoot = normalizeSfxRoot(playback.sfxRoot);
+    else if (!app.session.explicitSfxRoot.empty()) playback.sfxRoot = normalizeSfxRoot(app.session.explicitSfxRoot);
+    else if (playback.sfxRoot.empty()) playback.sfxRoot = normalizeSfxRoot(
+        app.session.lastSfxRoot.empty() ? "G:/HD/sword3-products/client" : app.session.lastSfxRoot);
+    auto& request = playback.sfxCandidate;
+    request.clientRoot = playback.sfxRoot;
+    auto identity = pr::sfxRequestJson(request); identity.erase("time"); identity.erase("generation");
+    playback.sfxIdentityKey = identity.dump();
+    ++playback.sfxGeneration; request.generation = playback.sfxGeneration;
+    playback.sfxService = sessionSfxEngine(app, request.clientRoot);
+    playback.sfxPreparePending = true; playback.sfxPrepareAt = GetTickCount64() + 150;
+}
+
 std::vector<std::string> animationClipRefs(const ordered_json& prefab, int nodeId) {
     std::vector<std::string> refs;
     if (nodeId < 0 || nodeId >= static_cast<int>(prefab.size()) || !prefab[nodeId].is_object()) return refs;
@@ -164,6 +216,7 @@ void stopAnimationClip(WorkspaceState& st, const std::string& ref) {
 // fixedStep=true 用于 --shot 的定步长脚本帧。
 void tickSfxPlayback(Application& app, WorkspaceState& startup, bool fixedStep) {
     WorkspaceState& st = activeWorkspace(app, startup);
+    bindPreparedPlayback(app, st);
 
     const auto now = std::chrono::steady_clock::now();
     // Anchor at the first tick, as before extraction; startup loading time is not playback time.
@@ -207,7 +260,10 @@ void tickSfxPlayback(Application& app, WorkspaceState& startup, bool fixedStep) 
                 if (result.request.operation == "render" && target.playback.sfxRequested) target.playback.sfxFrame = std::move(result.image);
                 if (std::isfinite(result.duration) && result.duration > 0.0) target.playback.sfxDuration = float(result.duration);
                 if (!result.error.empty()) target.playback.sfxPlaying = false;
-                target.preview.previewInvalidated = true;
+                // Preparation only updates metadata and the canvas reference outline.
+                // Pixels change only when a requested render result arrives.
+                if (result.request.operation == "render" && target.playback.sfxRequested)
+                    target.preview.previewInvalidated = true;
             }
         }
         // Only the active tab may enqueue speculative preparation.

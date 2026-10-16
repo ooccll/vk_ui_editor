@@ -235,14 +235,29 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     const auto op = action.value("op", "");
     std::string error;
     ordered_json details = ordered_json::object();
-    if (aiTestAction(app, st, action, details, error)) {}
+    if (op == "wait-workspace-ready") {
+        app.waitWorkspace = action.value("tab", st.workspaceId);
+        app.waitWorkspaceStarted = workspaceLoadClockMs();
+        if (auto* target = workspaceById(app, app.waitWorkspace)) app.workspaceLoader.request(app, *target, true);
+        else { error = "test workspace not found"; app.waitWorkspace = 0; }
+    }
+    else if (op == "retry-workspace-load") {
+        if (auto* target = workspaceById(app, action.value("tab", st.workspaceId))) {
+            app.workspaceLoader.cancel(target->workspaceId); target->loading.requested = false;
+            app.workspaceLoader.request(app, *target, true);
+        } else error = "test workspace not found";
+    }
+    else if (op == "workspace-load-invalidate") invalidateResourcePreviews(app, st);
+    else if (op == "workspace-auto-index") st.search.autoIndex = action.value("enabled", true);
+    else if (op == "wait-workspace-index") app.waitWorkspaceIndex = true;
+    else if (aiTestAction(app, st, action, details, error)) {}
     else if (atlas::testAction(action, error, atlasProjectRoot(st))) {}
     else if (op == "save-dialog")
         app.testPrefabSaveChoices.push_back({action.value("path", ""), action.value("error", ""), action.value("overwrite", false)});
     else if (op == "new-prefab") requestWorkspace(app, "new-prefab", st.workspaceId);
     else if (op == "new-tab" || op == "activate-tab" || op == "close-tab")
         requestWorkspace(app, op == "new-tab" ? "new" : op == "activate-tab" ? "activate" : "close",
-            action.value("tab", st.workspaceId), action.value("path", ""));
+            action.value("tab", st.workspaceId), action.value("path", ""), action.value("root", ""));
     else if (op == "reorder-tabs" && app.sessionReady) {
         app.session.pendingOrder = action.at("tabs").get<std::vector<uint64_t>>(); app.session.forceTabOrder = true;
     }
@@ -553,6 +568,10 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
     report["pssPicker"] = ordered_json::parse(st.panels.inspectorUi.pssPicker().state().dump());
     report["workspaces"] = workspaceTestReport(app);
     report["recentModified"] = recentModifiedJson(app);
+    report["workspaceLoads"] = app.workspaceLoadTimings;
+    report["workspaceSwitches"] = app.workspaceSwitchTimings;
+    report["workspaceFrames"] = app.workspaceFrameTimings;
+    report["workspaceLoadBytes"] = app.workspaceLoader.retainedBytes();
     if (app.sessionReady) { report["activeWorkspace"] = app.session.activeId; report["events"] = app.session.events; }
     std::string err;
     if (!writeFileBin(u8path(path), report.dump(2), err)) std::fprintf(stderr, "report: %s\n", err.c_str());

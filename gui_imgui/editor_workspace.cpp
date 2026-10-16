@@ -17,7 +17,6 @@
 
 namespace editor {
 
-static WorkspaceState* workspaceById(Application& app, uint64_t id);
 static std::string recentAbsolutePath(const std::string& path);
 static void openRecentModified(Application& app, WorkspaceState& st, const RecentModifiedPrefab& entry);
 static ordered_json workspaceStateJson(Application& app, const WorkspaceState& st);
@@ -133,7 +132,7 @@ void loadPrefabGuides(Application& app, const ordered_json& config) {
     }
 }
 
-static WorkspaceState* workspaceById(Application& app, uint64_t id) {
+WorkspaceState* workspaceById(Application& app, uint64_t id) {
     if (app.sessionReady) for (auto& workspace : app.session.workspaces)
         if (workspace->workspaceId == id) return workspace.get();
     return nullptr;
@@ -427,6 +426,8 @@ void applyWorkspaceConfig(Application& app, WorkspaceState& st, const ordered_js
     st.search.executedQuery = config.value("executed_query", std::string(st.search.searchBuf));
     st.search.selStructure = config.value("structure", ""); st.search.selFunction = config.value("function", "");
     st.search.similarSource = config.value("similar_source", "");
+    st.selection.hiddenNodes = config.value("hidden", std::set<int>{});
+    st.selection.forcedVisibleNodes = config.value("forced_visible", std::set<int>{});
     if (config.contains("preview")) applyPreviewState(st, config["preview"]);
     st.canvas.showRuler = config.value("show_ruler", st.canvas.showRuler);
     st.canvas.showSpacing = config.value("show_spacing", st.canvas.showSpacing);
@@ -460,6 +461,10 @@ void applyWorkspaceConfig(Application& app, WorkspaceState& st, const ordered_js
 
 void prepareWorkspace(Application& app, WorkspaceState& st) {
     if (st.workspaceReady) return;
+    if (app.workspaceLoader.started() && !st.editDocument->isUntitled()) {
+        app.workspaceLoader.request(app, st, st.workspaceId == app.session.activeId);
+        return;
+    }
     const auto config = st.restoreWorkspace;
     configureWorkspaceIndex(st);
     refreshList(st);
@@ -480,9 +485,6 @@ void prepareWorkspace(Application& app, WorkspaceState& st) {
     }
     st.search.selResult = currentPrefabResult(st);
     if (config.is_object()) {
-        if (config.contains("hidden")) st.selection.hiddenNodes = config["hidden"].get<std::set<int>>();
-        if (config.contains("forced_visible")) st.selection.forcedVisibleNodes = config["forced_visible"].get<std::set<int>>();
-        if ((!st.selection.hiddenNodes.empty() || !st.selection.forcedVisibleNodes.empty()) && !st.currentAbs.empty()) renderPrefab(app, st, st.currentAbs);
         st.canvas.zoom = std::clamp(config.value("zoom", 1.0f), 0.01f, 100.0f);
         if (config.contains("pan") && config["pan"].is_array() && config["pan"].size() == 2)
             st.canvas.pan = ImVec2(config["pan"][0].get<float>(), config["pan"][1].get<float>());
@@ -554,10 +556,15 @@ void initializeWorkspaces(Application& app, WorkspaceState& st) {
 }
 
 void requestWorkspace(Application& app, const std::string& kind, uint64_t id, const std::string& path, const std::string& root) {
+    if (kind == "activate") if (auto* target = workspaceById(app, id)) {
+        target->loading.switchRequestedAt = workspaceLoadClockMs();
+        target->loading.feedbackRecorded = target->loading.visibleRecorded = false;
+    }
     if (app.sessionReady) app.session.requests.push_back({kind, path, id, root});
 }
 
 void releaseWorkspaceResources(Application& app, WorkspaceState& st) {
+    app.workspaceLoader.cancel(st.workspaceId);
     finishMoveDrag(st);
     // 关闭流程此时已移走分页指针；等 closeWorkspace 完成移除后统一保存。
     finishGuideDrag(app, st, false);
@@ -583,6 +590,7 @@ static void activateWorkspace(Application& app, WorkspaceState& old, uint64_t id
     old.panels.inspectorUi.commitAll(*old.editDocument);
     if (GImGui->InputTextState.ID == GImGui->ActiveId) ImGui::ClearActiveID();
     app.session.activeId = id; app.session.selectPendingId = id;
+    app.workspaceLoader.prioritize(id);
     prepareWorkspace(app, *next);
     next->panels.restoreTreeScroll = next->panels.restoreInspectorScroll = true;
     updateWindowTitle(app, *next);
@@ -622,6 +630,11 @@ static void closeWorkspace(Application& app, uint64_t id) {
 
 void pollWorkspaceTasks(Application& app) {
     app.jobs.reap();
+    if (!app.pendingWorkspaceIndexes.empty()) {
+        const auto id = app.pendingWorkspaceIndexes.front(); app.pendingWorkspaceIndexes.pop_front();
+        if (auto* view = workspaceById(app, id)) if (view->workspaceReady && view->search.autoIndex &&
+            !app.initializedIndexRoots.count(workspacePathKey(view->prefabRoot))) startRebuildIndex(app, *view);
+    }
     auto& ccreator = ccreatorExportState(app);
     if (ccreator.pending.valid()) {
         auto* owner = workspaceById(app, ccreator.ownerId);
@@ -823,6 +836,7 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
         } else running = false;
     }
     broadcastDocumentChanges(app);
+    app.workspaceLoader.poll(app);
     auto& active = activeWorkspace(app, fallback);
     drawUi(app, active, running);
     updateNodeDragCursor(app, active);
@@ -852,6 +866,10 @@ ordered_json workspaceTestReport(Application& app) {
         entry["document"] = st.editDocument->doc.arr; entry["error"] = st.panels.inspectorUi.error;
         entry["node_tree"] = nodeTreeTestState(app, st);
         entry["ready"] = st.workspaceReady; entry["results"] = ordered_json::array();
+        entry["loadStatus"] = st.workspaceReady ? "ready" : st.loading.status;
+        entry["loadGeneration"] = st.loading.generation;
+        entry["synchronousRenders"] = st.loading.synchronousRenders;
+        entry["loadError"] = st.loading.error;
         for (const auto& row : st.search.results) entry["results"].push_back(row.path);
         entry["log"] = st.logging.log;
         entry["list_scroll"] = {st.search.resultsScrollY, st.search.dynamicScrollY};

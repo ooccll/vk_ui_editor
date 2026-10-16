@@ -1,0 +1,625 @@
+#include "editor_workspace_load.h"
+#include "editor_context.h"
+#include "editor_workspace.h"
+#include "editor_search.h"
+#include "editor_selection.h"
+#include "editor_persistence.h"
+#include "editor_playback.h"
+#include "editor_preview.h"
+#include "editor_reference.h"
+#include "editor_log.h"
+#include "editor_index_jobs.h"
+#include "editor_test_driver.h"
+#include <condition_variable>
+
+namespace editor {
+double workspaceLoadClockMs() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+bool workspaceLoading(const WorkspaceState& st) { return st.loading.requested && !st.workspaceReady; }
+
+namespace {
+constexpr size_t kPreparationBudget = 256ull * 1024 * 1024;
+struct SnapshotLease {
+    std::weak_ptr<inspector::EditDocument> owner;
+    std::shared_ptr<inspector::EditDocument> document;
+    std::shared_ptr<std::atomic<size_t>> retained;
+    size_t bytes = 0;
+    ~SnapshotLease() { if (retained) retained->fetch_sub(bytes); }
+};
+struct LoadTask {
+    uint64_t id = 0, generation = 0, resourceGeneration = 0, revision = 0, directoryGeneration = 0, searchGeneration = 0;
+    std::atomic<bool> cancelled{false};
+    std::atomic<bool> foreground{false};
+    bool gpu = true, memoryDeferred = false;
+    int stage = 0;
+    std::string path, root, inputIndexPath, expectedIdentity, error, fallback;
+    std::weak_ptr<inspector::EditDocument> expectedDocument;
+    std::shared_ptr<SnapshotLease> snapshotLease;
+    std::shared_ptr<std::atomic<size_t>> snapshotRetained;
+    std::shared_ptr<inspector::EditDocument> snapshot;
+    std::unique_ptr<WorkspaceState> prepared = std::make_unique<WorkspaceState>();
+    std::shared_ptr<const GpuPreview::PreparedFrame> packet;
+    std::unique_ptr<GpuPreview> renderer;
+    ordered_json timings = ordered_json::array();
+    // Nonzero also serializes empty/error results until the UI consumes them.
+    size_t bytes = 1;
+    double started = 0, gpuMs = 0;
+    bool gpuStarted = false;
+    bool diskStampValid = false, changedDuringRead = false;
+    uintmax_t diskSize = 0;
+    std::filesystem::file_time_type diskTime{};
+    ID3D11Texture2D* cpuTexture = nullptr;
+    ID3D11ShaderResourceView* cpuView = nullptr;
+    int cpuRow = 0;
+    ~LoadTask() { if (cpuView) cpuView->Release(); if (cpuTexture) cpuTexture->Release(); }
+};
+
+void prepareDocument(LoadTask& task) {
+    auto& st = *task.prepared;
+    if (task.path.empty()) return;
+    if (task.snapshot) st.editDocument = task.snapshot;
+    else {
+        std::error_code ec;
+        const auto beforeTime = std::filesystem::last_write_time(u8path(task.path), ec);
+        const auto beforeSize = std::filesystem::file_size(u8path(task.path), ec);
+        task.error = st.editDocument->load(u8path(task.path));
+        if (!task.error.empty()) return;
+        task.diskTime = std::filesystem::last_write_time(u8path(task.path), ec);
+        task.diskSize = std::filesystem::file_size(u8path(task.path), ec);
+        task.diskStampValid = !ec;
+        task.changedDuringRead = ec || beforeTime != task.diskTime || beforeSize != task.diskSize;
+        if (task.changedDuringRead) { task.error = "加载期间文件已更新"; return; }
+    }
+    st.currentAbs = task.path;
+    st.currentName = u8path(task.path).stem().u8string();
+    st.preview.renderedRevision = st.editDocument->revision;
+}
+
+void prepareLayout(LoadTask& task) {
+    auto& st = *task.prepared;
+    if (task.path.empty()) return;
+    st.preview.previewTree = std::make_unique<pr::PrefabTree>();
+    auto& tree = *st.preview.previewTree;
+    if (!pr::parsePrefabTreeData(st.editDocument->doc.arr, tree, task.error)) return;
+    pr::PipelineOptions options;
+    options.canvasW = 1600; options.canvasH = 900;
+    options.cocosCanvas = st.preview.cocosCanvas;
+    options.centerContentByBounds = st.preview.centerContentByBounds;
+    if (st.canvas.moveToolEnabled && st.canvas.movePlacementReady) options.previewPlacement = &st.canvas.movePlacement;
+    pr::preparePrefabLayout(tree, task.path, options);
+    if (st.canvas.moveToolEnabled && !st.canvas.movePlacementReady) {
+        const double x = tree.root->worldAnchorX, y = tree.root->worldAnchorY;
+        if (!pr::parsePrefabTreeData(st.editDocument->doc.arr, tree, task.error)) return;
+        options.previewPlacement = &st.canvas.movePlacement;
+        pr::preparePrefabLayout(tree, task.path, options);
+        st.canvas.movePlacement.x = x - tree.root->worldAnchorX;
+        st.canvas.movePlacement.y = y - tree.root->worldAnchorY;
+        pr::translateTree(tree.root, st.canvas.movePlacement.x, st.canvas.movePlacement.y);
+        st.canvas.movePlacementReady = true;
+    }
+    st.canvas.movePlacementPath = task.path;
+    if (st.preview.injectLua) {
+        pr::InjectOptions inject; inject.showConditional = true;
+        pr::injectDynamicWidgetsRecursive(tree.root, tree, task.path, inject);
+        buildDynamicRows(st, pr::collectDynamicWidgetRecords(tree.root), task.path);
+        buildDynamicGeometry(st, pr::collectDynamicWidgetGeometry(tree.root, st.selection.hiddenNodes,
+                            st.selection.forcedVisibleNodes), 900);
+    }
+}
+
+void prepareResources(LoadTask& task) {
+    auto& st = *task.prepared;
+    if (task.path.empty()) return;
+    st.preview.visualProbeIndex = pr::AssetIndex::forPrefab(task.path);
+    st.preview.visualProbeAtlas = std::make_unique<pr::AtlasCache>(*st.preview.visualProbeIndex);
+    st.preview.previewTextRaster = pr::createTextRaster("freetype", task.error);
+    if (!st.preview.previewTextRaster) return;
+    auto& ro = st.preview.previewRenderOptions;
+    ro.canvasWidth = 1600; ro.canvasHeight = 900;
+    ro.showBackground = st.preview.showBackground; ro.showText = !st.preview.noText;
+    ro.sprites = st.preview.sprites; ro.lua = st.preview.injectLua; ro.dynamicOverlay = st.preview.dynamicOverlay;
+    ro.textRasterBackend = "freetype"; ro.textRaster = st.preview.previewTextRaster.get();
+    ro.hiddenNodes = st.selection.hiddenNodes; ro.forcedVisibleNodes = st.selection.forcedVisibleNodes;
+    // Prewarming never starts a native SFX process or advances an animation.
+    ro.sfxExternalFrame = true;
+    st.preview.skeleton = pr::collectSliceSkeleton(st.preview.previewTree->root, 900, st.preview.visualProbeIndex.get());
+    int order = 0; std::vector<int> path{0};
+    collectHits(st.preview.skeleton, path, order, st.selection.hits, st, true);
+    st.preview.imgW = 1600; st.preview.imgH = 900;
+    pr::Viewport viewport; viewport.imgW = 1600; viewport.imgH = 900;
+    const auto& byId = st.preview.previewTree->byIdx;
+    std::function<void(const pr::Node&)> collectRects = [&](const pr::Node& node) {
+        const auto found = byId.find(node.idx);
+        if (found != byId.end() && found->second == &node) {
+            NodeScreenRect rect;
+            pr::nodeScreenBounds(node, viewport, rect.x0, rect.y0, rect.x1, rect.y1);
+            st.preview.lastNodeRects[node.idx] = rect;
+        }
+        for (const auto* child : node.children) collectRects(*child);
+    };
+    collectRects(*st.preview.previewTree->root);
+    int selected = st.restoreWorkspace.is_object() ? st.restoreWorkspace.value("selected", -1) : -1;
+    std::vector<int> selectedPath{0};
+    if (selected < 0 || !findPathByItemIndex(st.preview.skeleton, selectedPath, selected)) selected = -1;
+    prepareStaticPlaybackMetadata(st, task.path, selected);
+    std::error_code ec;
+    st.currentRel = std::filesystem::relative(u8path(task.path), u8path(st.prefabRoot), ec).u8string();
+}
+
+void preparePixels(LoadTask& task) {
+    auto& st = *task.prepared;
+    pr::RenderStats stats;
+    auto& p = st.preview;
+    if (!task.path.empty()) {
+        if (task.gpu) {
+            bool budgetExceeded = false;
+            const size_t snapshotBytes = task.snapshotRetained ? task.snapshotRetained->load() : 0;
+            const size_t available = snapshotBytes >= kPreparationBudget ? 0 : kPreparationBudget - snapshotBytes;
+            if (!task.foreground.load() && !available) { task.memoryDeferred = true; return; }
+            task.packet = GpuPreview::prepare(p.previewTree->root, *p.visualProbeIndex, *p.visualProbeAtlas,
+                p.previewRenderOptions, stats, task.fallback,
+                task.foreground.load() ? size_t(-1) : available, &budgetExceeded);
+            if (budgetExceeded) {
+                // An oversized speculative frame is retried only when selected.
+                // Drop all partial decoded images while it waits in the queue.
+                p.visualProbeAtlas = std::make_unique<pr::AtlasCache>(*p.visualProbeIndex);
+                task.memoryDeferred = true; task.fallback.clear(); return;
+            }
+            if (task.packet) {
+                const auto timing = GpuPreview::preparationTimings(*task.packet);
+                task.timings.push_back({{"phase", "sprite-decode"}, {"ms", timing.spriteDecodeMs}});
+                task.timings.push_back({{"phase", "text-raster"}, {"ms", timing.textRasterMs}});
+            }
+        }
+        if (!task.packet) {
+            stats = {};
+            if (!pr::renderPreview(p.previewTree->root, *p.visualProbeIndex, *p.visualProbeAtlas,
+                                  p.previewRenderOptions, p.lastImage, stats, task.error)) return;
+        }
+        // Recorded packets own every upload pixel; a CPU fallback owns lastImage.
+        // Do not retain a second decoded atlas (textures_ was not in surfaceBytes).
+        if (task.packet || p.visualProbeAtlas->cacheBytes() > kPreparationBudget / 2)
+            p.visualProbeAtlas = std::make_unique<pr::AtlasCache>(*p.visualProbeIndex);
+    }
+    task.bytes = sizeof(LoadTask) + sizeof(WorkspaceState);
+    task.bytes += task.packet ? GpuPreview::preparedBytes(*task.packet) : p.lastImage.pixels.capacity();
+    if (p.visualProbeAtlas) task.bytes += p.visualProbeAtlas->cacheBytes();
+    task.bytes += st.editDocument->sourceBytes.capacity() + st.search.results.capacity() * sizeof(ResultRow);
+    if (!task.snapshotLease) task.bytes += 2 * st.editDocument->previewSnapshotBytes();
+    for (const auto& row : st.search.results)
+        task.bytes += row.name.capacity() + row.scoreText.capacity() + row.relPath.capacity() +
+            row.fileName.capacity() + row.relShow.capacity() + row.reasons.capacity() + row.desc.capacity() + row.path.capacity();
+    const size_t snapshots = task.snapshotRetained ? task.snapshotRetained->load() : 0;
+    if (!task.foreground.load() && (task.bytes > kPreparationBudget || snapshots > kPreparationBudget - task.bytes)) {
+        task.packet.reset(); p.lastImage = pr::Image{};
+        if (p.visualProbeIndex) p.visualProbeAtlas = std::make_unique<pr::AtlasCache>(*p.visualProbeIndex);
+        task.bytes = 0; task.memoryDeferred = true;
+    }
+}
+
+bool uploadCpu(Application& app, LoadTask& task, double deadline) {
+    const auto& image = task.prepared->preview.lastImage;
+    if (image.empty()) { task.error = "CPU 预览画面为空"; return true; }
+    if (!task.cpuTexture) {
+        D3D11_TEXTURE2D_DESC desc{}; desc.Width = image.width; desc.Height = image.height;
+        desc.MipLevels = desc.ArraySize = 1; desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1; desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(app.platform.device->CreateTexture2D(&desc, nullptr, &task.cpuTexture)) ||
+            FAILED(app.platform.device->CreateShaderResourceView(task.cpuTexture, nullptr, &task.cpuView))) {
+            task.error = "预览纹理创建失败"; return true;
+        }
+        if (workspaceLoadClockMs() >= deadline) return false;
+    }
+    do {
+        const int count = std::min(image.height - task.cpuRow, std::max(1, 262144 / std::max(4, image.width * 4)));
+        D3D11_BOX box{0, UINT(task.cpuRow), 0, UINT(image.width), UINT(task.cpuRow + count), 1};
+        app.platform.context->UpdateSubresource(task.cpuTexture, 0, &box,
+            image.pixels.data() + size_t(task.cpuRow) * image.width * 4, image.width * 4, 0);
+        task.cpuRow += count;
+    } while (task.cpuRow < image.height && workspaceLoadClockMs() < deadline);
+    if (FAILED(app.platform.device->GetDeviceRemovedReason())) {
+        task.error = "预览设备已移除"; return true;
+    }
+    return task.cpuRow == image.height;
+}
+}
+
+struct WorkspaceLoader::Impl {
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::thread worker;
+    bool started = false, stopping = false;
+    std::deque<std::shared_ptr<LoadTask>> queue, complete;
+    std::shared_ptr<LoadTask> running;
+    std::vector<std::shared_ptr<LoadTask>> uploading;
+    std::atomic<size_t> retained{0};
+    // UI-thread-only immutable snapshot sharing: never copy undo history per view.
+    std::shared_ptr<std::atomic<size_t>> snapshotRetained = std::make_shared<std::atomic<size_t>>(0);
+    std::map<std::pair<std::string, uint64_t>, std::weak_ptr<SnapshotLease>> snapshots;
+
+    void run() {
+        for (;;) {
+            std::shared_ptr<LoadTask> task;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                wake.wait(lock, [&] {
+                    return stopping || std::any_of(queue.begin(), queue.end(),
+                        [](const auto& p) { return !p->memoryDeferred || p->foreground.load(); });
+                });
+                if (stopping) return;
+                auto chosen = std::find_if(queue.begin(), queue.end(), [](const auto& p) { return p->foreground.load(); });
+                if (chosen == queue.end()) chosen = std::find_if(queue.begin(), queue.end(),
+                    [](const auto& p) { return !p->memoryDeferred; });
+                // One decoded packet at a time. A foreground request can still
+                // preempt document/search/layout stages, but waits before pixel
+                // preparation until the UI has consumed the prior packet.
+                if (retained.load() > 0 && (!(*chosen)->foreground || (*chosen)->stage >= 4)) {
+                    wake.wait_for(lock, std::chrono::milliseconds(10)); continue;
+                }
+                task = *chosen; task->memoryDeferred = false; queue.erase(chosen); running = task;
+            }
+            if (!task->cancelled.load()) {
+                SetThreadPriority(GetCurrentThread(), task->foreground.load() ? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_BELOW_NORMAL);
+                const auto before = workspaceLoadClockMs();
+                const char* phase = "document";
+                try {
+                    switch (task->stage) {
+                    case 0: prepareDocument(*task); break;
+                    case 1: phase = "directory-search";
+                        prepareWorkspaceSearch(*task->prepared, task->prepared->restoreWorkspace, task->error); break;
+                    case 2: phase = "layout"; prepareLayout(*task); break;
+                    case 3: phase = "resources"; prepareResources(*task); break;
+                    case 4: phase = "decode-raster"; preparePixels(*task); break;
+                    }
+                } catch (const std::exception& e) { task->error = e.what(); }
+                task->timings.push_back({{"phase", phase}, {"ms", workspaceLoadClockMs() - before}});
+                ++task->stage;
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                running.reset();
+                if (stopping) return;
+                if (task->cancelled.load()) continue;
+                if (task->memoryDeferred) {
+                    task->stage = 4; queue.push_back(task);
+                } else if (task->stage >= 5 || !task->error.empty()) {
+                    retained.fetch_add(task->bytes); complete.push_back(task);
+                } else queue.push_front(task);
+            }
+        }
+    }
+};
+
+WorkspaceLoader::WorkspaceLoader() : impl_(std::make_unique<Impl>()) {}
+WorkspaceLoader::~WorkspaceLoader() { shutdown(); }
+bool WorkspaceLoader::started() const { return impl_->started; }
+size_t WorkspaceLoader::retainedBytes() const { return impl_->retained.load() + impl_->snapshotRetained->load(); }
+
+void WorkspaceLoader::cancel(uint64_t id) {
+    auto& p = *impl_;
+    std::lock_guard<std::mutex> lock(p.mutex);
+    if (p.running && p.running->id == id) p.running->cancelled = true;
+    for (auto& t : p.queue) if (t->id == id) t->cancelled = true;
+    p.queue.erase(std::remove_if(p.queue.begin(), p.queue.end(), [id](const auto& t) { return t->id == id; }), p.queue.end());
+    for (auto it = p.complete.begin(); it != p.complete.end();) {
+        if ((*it)->id == id) { p.retained.fetch_sub((*it)->bytes); it = p.complete.erase(it); } else ++it;
+    }
+    for (auto it = p.uploading.begin(); it != p.uploading.end();) {
+        if ((*it)->id == id) { p.retained.fetch_sub((*it)->bytes); it = p.uploading.erase(it); } else ++it;
+    }
+    p.wake.notify_one();
+}
+
+void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foreground) {
+    if (foreground) prioritize(st.workspaceId);
+    if (st.workspaceReady || !impl_->started) return;
+    if (st.loading.requested && st.loading.status != "failed") {
+        if (foreground) {
+            st.loading.speculative = false;
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            for (auto& t : impl_->queue) if (t->id == st.workspaceId) t->foreground = true;
+            if (impl_->running && impl_->running->id == st.workspaceId) impl_->running->foreground = true;
+            impl_->wake.notify_one();
+        }
+        return;
+    }
+    cancel(st.workspaceId);
+    auto task = std::make_shared<LoadTask>();
+    task->snapshotRetained = impl_->snapshotRetained;
+    task->id = st.workspaceId; task->generation = ++st.loading.generation;
+    task->resourceGeneration = pr::AssetIndex::cacheGeneration();
+    task->path = st.pendingRestore; task->root = st.prefabRoot;
+    task->inputIndexPath = st.search.indexPath; task->directoryGeneration = st.search.directoryGeneration;
+    task->searchGeneration = workspaceSearchCatalogGeneration();
+    task->foreground = foreground; task->gpu = app.platform.gpuPreviewEnabled;
+    task->started = workspaceLoadClockMs();
+    auto& copy = *task->prepared;
+    copy.workspaceId = st.workspaceId; copy.prefabRoot = st.prefabRoot;
+    copy.pendingRestore = st.pendingRestore; copy.restoreWorkspace = st.restoreWorkspace;
+    copy.search.indexPath = st.search.indexPath; copy.search.indexExplicit = st.search.indexExplicit;
+    copy.search.executedQuery = st.search.executedQuery; copy.search.similarSource = st.search.similarSource;
+    copy.search.selStructure = st.search.selStructure; copy.search.selFunction = st.search.selFunction;
+    std::memcpy(copy.search.searchBuf, st.search.searchBuf, sizeof(copy.search.searchBuf));
+    copy.search.directoryView = st.search.directoryView; copy.search.autoIndex = st.search.autoIndex;
+    copy.search.directoryGeneration = st.search.directoryGeneration;
+    applyPreviewState(copy, buildPreviewStateJson(st));
+    copy.preview.centerContentByBounds = st.preview.centerContentByBounds;
+    copy.canvas.moveToolEnabled = st.canvas.moveToolEnabled;
+    copy.canvas.movePlacementReady = st.canvas.movePlacementReady; copy.canvas.movePlacement = st.canvas.movePlacement;
+    copy.selection.hiddenNodes = st.selection.hiddenNodes;
+    copy.selection.forcedVisibleNodes = st.selection.forcedVisibleNodes;
+    auto shared = app.session.documents.find(workspacePathKey(task->path));
+    auto document = shared == app.session.documents.end() ? nullptr : shared->second.lock();
+    if (document && document->hasDocument()) {
+        st.editDocument = document;
+        task->expectedDocument = document; task->revision = document->revision; task->expectedIdentity = document->identity();
+        auto& cached = impl_->snapshots[{document->identity(), document->revision}];
+        task->snapshotLease = cached.lock();
+        // File-backed document identity is a path; a reopened document may have
+        // the same revision but different bytes. Also validate the live owner.
+        if (task->snapshotLease && task->snapshotLease->owner.lock() != document) task->snapshotLease.reset();
+        if (!task->snapshotLease) {
+            const size_t bytes = document->previewSnapshotBytes();
+            const size_t retained = retainedBytes();
+            if (!foreground && (bytes > kPreparationBudget || retained > kPreparationBudget - bytes)) {
+                st.loading.requested = false; st.loading.speculative = true;
+                st.loading.status = "deferred"; st.loading.error.clear();
+                return; // Metadata only: selecting this page admits its necessary snapshot.
+            }
+            auto lease = std::make_shared<SnapshotLease>();
+            lease->owner = document;
+            lease->document = document->previewSnapshot();
+            lease->bytes = lease->document->previewSnapshotBytes();
+            lease->retained = impl_->snapshotRetained;
+            lease->retained->fetch_add(lease->bytes);
+            task->snapshotLease = std::move(lease); cached = task->snapshotLease;
+        }
+        task->snapshot = task->snapshotLease->document;
+        for (auto it = impl_->snapshots.begin(); it != impl_->snapshots.end();)
+            if (it->second.expired()) it = impl_->snapshots.erase(it); else ++it;
+    }
+    st.loading.requested = true; st.loading.speculative = !foreground;
+    st.loading.resourceGeneration = task->resourceGeneration;
+    st.loading.status = "queued"; st.loading.error.clear(); st.loading.requestedAt = task->started;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->queue.push_back(std::move(task));
+    }
+    impl_->wake.notify_one();
+}
+
+static bool taskCurrent(Application& app, const WorkspaceState& st, const LoadTask& task) {
+    if (st.loading.generation != task.generation || st.pendingRestore != task.path || st.prefabRoot != task.root ||
+        st.search.directoryGeneration != task.directoryGeneration || st.search.indexPath != task.inputIndexPath ||
+        workspaceSearchCatalogGeneration() != task.searchGeneration ||
+        task.resourceGeneration != pr::AssetIndex::cacheGeneration()) return false;
+    auto found = app.session.documents.find(workspacePathKey(task.path));
+    auto live = found == app.session.documents.end() ? nullptr : found->second.lock();
+    if (auto expected = task.expectedDocument.lock())
+        return live == expected && live->identity() == task.expectedIdentity && live->revision == task.revision;
+    if (task.changedDuringRead) return false;
+    if (task.diskStampValid) {
+        std::error_code ec;
+        const auto stamp = std::filesystem::last_write_time(u8path(task.path), ec);
+        const auto size = std::filesystem::file_size(u8path(task.path), ec);
+        if (ec || stamp != task.diskTime || size != task.diskSize) return false;
+    }
+    return !live || (live->revision == task.prepared->editDocument->revision &&
+                     live->sourceBytes == task.prepared->editDocument->sourceBytes);
+}
+
+void WorkspaceLoader::prioritize(uint64_t id) {
+    auto& p = *impl_;
+    std::lock_guard<std::mutex> lock(p.mutex);
+    if (p.running) p.running->foreground = p.running->id == id;
+    for (auto& task : p.queue) task->foreground = task->id == id;
+    for (auto& task : p.complete) task->foreground = task->id == id;
+    for (auto& task : p.uploading) task->foreground = task->id == id;
+    p.wake.notify_one();
+}
+
+static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& task) {
+    auto& source = *task.prepared;
+    if (!task.path.empty()) {
+        auto& reference = app.session.documents[workspacePathKey(task.path)];
+        auto document = reference.lock();
+        if (!document) {
+            document = source.editDocument;
+            document->clearDirty(); // New document: the prepared frame is its initial render baseline.
+            document->onEdited = [&app](const inspector::EditDocument& d) { recordRecentlyModified(app, d); };
+            reference = document;
+        }
+        st.editDocument = document;
+        releaseTexture(st);
+        bindPrefabGuides(app, st, task.path);
+        switchTempReferenceDocument(st, task.path);
+        st.preview = std::move(source.preview);
+        st.preview.gpuPreview = std::move(task.renderer);
+        if (st.preview.gpuPreview) {
+            st.preview.tex = st.preview.gpuPreview->texture(); st.preview.srv = st.preview.gpuPreview->view();
+            st.preview.tex->AddRef(); st.preview.srv->AddRef();
+            st.preview.gpuFrame = true; st.preview.previewPixelsStale = true;
+        } else {
+            st.preview.tex = task.cpuTexture; task.cpuTexture = nullptr;
+            st.preview.srv = task.cpuView; task.cpuView = nullptr;
+            st.preview.gpuFallbackReason = task.fallback;
+        }
+        st.preview.hasImage = true; st.preview.previewInvalidated = false;
+        st.preview.previewRenderOptions.textRaster = st.preview.previewTextRaster.get();
+        const bool rootOverride = st.playback.sfxRootOverride, forceAll = st.playback.sfxDevForceAll;
+        const float devTime = st.playback.sfxDevTime;
+        const auto explicitRoot = st.playback.sfxRoot;
+        st.playback = std::move(source.playback);
+        st.playback.sfxRootOverride = rootOverride; st.playback.sfxDevForceAll = forceAll; st.playback.sfxDevTime = devTime;
+        if (rootOverride) st.playback.sfxRoot = explicitRoot;
+        st.currentAbs = task.path; st.currentName = source.currentName; st.currentRel = source.currentRel;
+        st.selection.hits = std::move(source.selection.hits);
+        st.selection.hiddenNodes = std::move(source.selection.hiddenNodes);
+        st.selection.forcedVisibleNodes = std::move(source.selection.forcedVisibleNodes);
+        st.canvas.movePlacement = source.canvas.movePlacement;
+        st.canvas.movePlacementReady = source.canvas.movePlacementReady; st.canvas.movePlacementPath = task.path;
+        st.canvas.dynGeom = std::move(source.canvas.dynGeom);
+    }
+    st.search = std::move(source.search);
+    st.search.selResult = currentPrefabResult(st);
+    const auto config = st.restoreWorkspace;
+    if (config.is_object()) {
+        st.canvas.zoom = std::clamp(config.value("zoom", 1.0f), 0.01f, 100.0f);
+        if (config.contains("pan") && config["pan"].size() == 2) st.canvas.pan = {config["pan"][0], config["pan"][1]};
+        const int selected = config.value("selected", -1);
+        std::vector<int> path{0};
+        if (selected >= 0 && findPathByItemIndex(st.preview.skeleton, path, selected)) selectByPath(st, path, true, false);
+        st.panels.showInspector = st.panels.inspectorDocked ||
+            (config.value("inspector", false) && st.editDocument->validObject(st.selection.selectedNodeId));
+    }
+    st.search.directoryRevealFrames = 0;
+    st.search.expandedDirectories.clear();
+    st.canvas.fitPending = !config.is_object();
+    st.search.directoryExpansionInitialized = false;
+    if (st.search.directoryView) initializeDirectoryExpansion(st);
+    st.pendingRestore.clear(); st.restoreWorkspace = ordered_json(); st.workspaceReady = true;
+    st.loading.status = "ready"; st.loading.error.clear();
+    bindPreparedPlayback(app, st);
+    if (st.preview.visualProbeIndex) warmFontNamesInBackground(app, st.preview.visualProbeIndex);
+    if (st.search.autoIndex && !app.initializedIndexRoots.count(workspacePathKey(st.prefabRoot)))
+        app.pendingWorkspaceIndexes.push_back(st.workspaceId);
+    st.panels.restoreTreeScroll = st.panels.restoreInspectorScroll = true;
+    for (const auto& t : task.timings) app.workspaceLoadTimings.push_back({{"workspace", task.id}, {"generation", task.generation},
+        {"phase", t["phase"]}, {"ms", t["ms"]}});
+    app.workspaceLoadTimings.push_back({{"workspace", task.id}, {"generation", task.generation},
+        {"phase", "gpu-upload-render"}, {"ms", task.gpuMs}, {"bytes", task.bytes}});
+    while (app.workspaceLoadTimings.size() > 512) app.workspaceLoadTimings.erase(app.workspaceLoadTimings.begin());
+    logLine(st, "分页加载完成：" + st.currentName);
+}
+
+void WorkspaceLoader::poll(Application& app) {
+    auto& p = *impl_;
+    if (!p.started) return;
+    {
+        std::lock_guard<std::mutex> lock(p.mutex);
+        while (!p.complete.empty()) { p.uploading.push_back(std::move(p.complete.front())); p.complete.pop_front(); }
+        for (const auto& t : p.queue) if (auto* st = workspaceById(app, t->id)) st->loading.status = t->memoryDeferred ? "deferred" : "queued";
+        if (p.running) if (auto* st = workspaceById(app, p.running->id)) st->loading.status = "preparing";
+    }
+    if (p.uploading.empty()) return;
+    auto it = std::find_if(p.uploading.begin(), p.uploading.end(), [&](const auto& t) { return t->id == app.session.activeId; });
+    if (it == p.uploading.end()) it = p.uploading.begin();
+    auto task = *it;
+    auto* st = workspaceById(app, task->id);
+    if (!st || task->cancelled.load() || !taskCurrent(app, *st, *task)) {
+        p.retained.fetch_sub(task->bytes); p.uploading.erase(it);
+        if (st) { st->loading.requested = false; request(app, *st, st->workspaceId == app.session.activeId); }
+        p.wake.notify_one(); return;
+    }
+    const auto start = workspaceLoadClockMs();
+    bool done = !task->error.empty() || task->path.empty();
+    st->loading.status = "uploading";
+    if (!done && task->packet) {
+        bool gpuFailed = false;
+        if (!task->gpuStarted) {
+            task->renderer = std::make_unique<GpuPreview>(app.platform.device, app.platform.context);
+            task->gpuStarted = true;
+            if (!task->renderer->beginPrepared(task->packet, task->error)) { done = true; gpuFailed = true; }
+        }
+        if (!done) {
+            const auto result = task->renderer->stepPrepared(task->error, 4.0);
+            done = result != GpuPreview::PrepareStep::Pending;
+            gpuFailed = result == GpuPreview::PrepareStep::Failed;
+        }
+        if (gpuFailed) {
+            task->gpuMs += workspaceLoadClockMs() - start;
+            task->fallback = task->error.empty() ? "GPU 预览发布失败" : task->error;
+            task->error.clear(); task->gpu = false; task->gpuStarted = false;
+            // D3D ownership stays on this thread; only the CPU stage is retried.
+            task->renderer.reset(); task->packet.reset();
+            task->stage = 4;
+            p.retained.fetch_sub(task->bytes); task->bytes = 1;
+            p.uploading.erase(it);
+            {
+                std::lock_guard<std::mutex> lock(p.mutex);
+                task->foreground = task->id == app.session.activeId;
+                p.queue.push_front(task);
+            }
+            st->loading.status = "queued";
+            logLine(*st, "[GPU] 后台回退 CPU：" + task->fallback);
+            p.wake.notify_one(); return;
+        }
+    } else if (!done) done = uploadCpu(app, *task, start + 4.0);
+    task->gpuMs += workspaceLoadClockMs() - start;
+    if (!done) return;
+    if (!task->error.empty()) {
+        st->loading.status = "failed"; st->loading.error = task->error;
+        logLine(*st, "分页加载失败：" + task->error);
+    } else publishWorkspace(app, *st, *task);
+    p.retained.fetch_sub(task->bytes); p.uploading.erase(it); p.wake.notify_one();
+}
+
+void WorkspaceLoader::presented(Application& app) {
+    auto& p = *impl_;
+    if (!p.started) {
+        p.started = true; p.worker = std::thread([&p] { p.run(); });
+    }
+    bool busy = false;
+    {
+        std::lock_guard<std::mutex> lock(p.mutex);
+        busy = p.running || !p.complete.empty() || !p.uploading.empty() ||
+            std::any_of(p.queue.begin(), p.queue.end(), [](const auto& task) { return !task->memoryDeferred; });
+    }
+    // Admit a single speculative view after the previous task is fully consumed.
+    // Queued views must not eagerly clone every open document on the first frame.
+    if (!busy && retainedBytes() < kPreparationBudget) {
+        auto& views = app.session.workspaces;
+        auto active = std::find_if(views.begin(), views.end(), [&](const auto& v) { return v->workspaceId == app.session.activeId; });
+        const size_t offset = active == views.end() ? 0 : size_t(active - views.begin());
+        for (size_t n = 1; n < views.size(); ++n) {
+            auto& view = *views[(offset + n) % views.size()];
+            if (!view.workspaceReady && !view.loading.requested && view.loading.status != "deferred" &&
+                view.loading.status != "failed") {
+                request(app, view, false);
+                break;
+            }
+        }
+    }
+    for (auto& ptr : app.session.workspaces) {
+        auto& st = *ptr;
+        if (st.workspaceId != app.session.activeId || !st.loading.switchRequestedAt) continue;
+        const auto elapsed = workspaceLoadClockMs() - st.loading.switchRequestedAt;
+        if (!st.loading.feedbackRecorded) {
+            app.workspaceSwitchTimings.push_back({{"workspace", st.workspaceId}, {"phase", "feedback"}, {"ms", elapsed}});
+            st.loading.feedbackRecorded = true;
+        }
+        if (st.workspaceReady && !st.loading.visibleRecorded) {
+            app.workspaceSwitchTimings.push_back({{"workspace", st.workspaceId}, {"phase", "visible"}, {"ms", elapsed}});
+            st.loading.visibleRecorded = true;
+        }
+    }
+    while (app.workspaceSwitchTimings.size() > 512) app.workspaceSwitchTimings.erase(app.workspaceSwitchTimings.begin());
+}
+
+void WorkspaceLoader::shutdown() {
+    auto& p = *impl_;
+    {
+        std::lock_guard<std::mutex> lock(p.mutex);
+        p.stopping = true;
+        if (p.running) p.running->cancelled = true;
+        for (auto& t : p.queue) t->cancelled = true;
+        p.queue.clear();
+    }
+    p.wake.notify_all();
+    if (p.worker.joinable()) p.worker.join();
+    p.complete.clear(); p.uploading.clear(); p.retained = 0;
+}
+
+void drawWorkspaceLoading(Application& app, WorkspaceState& st) {
+    ImGui::Spacing();
+    ImGui::TextUnformatted(st.loading.status == "failed" ? "分页加载失败" : "正在加载…");
+    ImGui::TextWrapped("%s", st.pendingRestore.empty() ? st.prefabRoot.c_str() : st.pendingRestore.c_str());
+    recordUiControl(st, "workspace-loading");
+    if (!st.loading.error.empty()) {
+        ImGui::TextWrapped("%s", st.loading.error.c_str());
+        if (ImGui::Button("重试")) { st.loading.requested = false; app.workspaceLoader.request(app, st, true); }
+        recordUiControl(st, "workspace-load-retry");
+    }
+}
+}

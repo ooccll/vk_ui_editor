@@ -1,5 +1,6 @@
 #include "editor_automation.h"
 #include "editor_context.h"
+#include "editor_index_jobs.h"
 #include "editor_platform.h"
 #include "editor_workspace.h"
 #include "editor_preview.h"
@@ -115,7 +116,33 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
         ShowWindow(hwnd,SW_SHOWNOACTIVATE);
         UpdateWindow(hwnd);
     }
-    for (int frame = 0; frame < options.shotFrames; frame++) {
+    double loadingWaitStarted = 0;
+    for (int frame = 0; frame < options.shotFrames;) {
+        const double renderFrameStarted = workspaceLoadClockMs();
+        auto* waitTarget = app.waitWorkspace ? workspaceById(app, app.waitWorkspace) : nullptr;
+        if (app.waitWorkspace && (!waitTarget || waitTarget->workspaceReady || waitTarget->loading.status == "failed")) {
+            if (!waitTarget || waitTarget->loading.status == "failed") {
+                std::fprintf(stderr, "workspace readiness wait failed\n"); return 3;
+            }
+            app.waitWorkspace = 0;
+        }
+        bool controlFrame = false;
+        for (const auto& action : editActions) if (action.value("frame", 0) == frame) {
+            const std::string op = action.value("op", "");
+            if (op == "activate-tab" || op == "close-tab" || op == "retry-workspace-load" ||
+                op == "external-write" || op == "workspace-load-invalidate" || op == "wait-workspace-ready") controlFrame = true;
+        }
+        const auto& activeLoading = activeWorkspace(app, st);
+        if (app.waitWorkspaceIndex && !rebuildState(app).running.load() && !rebuildState(app).done.load() &&
+            app.pendingWorkspaceIndexes.empty() && app.jobs.indexRequests.empty()) app.waitWorkspaceIndex = false;
+        const bool holdingFrame = app.waitWorkspace || app.waitWorkspaceIndex ||
+            (!controlFrame && workspaceLoading(activeLoading) && activeLoading.loading.status != "failed");
+        if (holdingFrame) {
+            if (!loadingWaitStarted) loadingWaitStarted = workspaceLoadClockMs();
+            if (workspaceLoadClockMs() - loadingWaitStarted > 30000) {
+                std::fprintf(stderr, "workspace readiness wait timed out\n"); return 3;
+            }
+        } else loadingWaitStarted = 0;
         if (!options.animationBenchmark.empty()) {
             MSG msg{};
             while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
@@ -153,11 +180,11 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
         // 该后端每帧会按真实光标补一个 MousePos 事件（`UpdateMouseData` 的 MouseTracked
         // 回落分支），先注入就会被它盖掉，脚本化验证会静默失效（图与不注入时逐像素相同）。
         const int k = frame - keyStart;
-        if (k >= 0 && k < keyActions) injectShotKey(keySeq[k / 2], (k % 2) == 0);
+        if (!holdingFrame && k >= 0 && k < keyActions) injectShotKey(keySeq[k / 2], (k % 2) == 0);
         // --shift-wheel：前 wheelTicks 帧按住 Shift 每帧滚一格（横向滚动），
         // 下一帧松开 Shift，最后两帧再照常点一下——复现「按住 Shift 滚完、松手再点」的真实操作。
         // 滚轮要落在节点树上，故这些帧同时把位置（phase 0）也注入一遍。
-        if (wheelTicks > 0) {
+        if (!holdingFrame && wheelTicks > 0) {
             if (frame < wheelTicks) {
                 injectShotShift(true);
                 injectShotMouse(mouseSpec(mouseSeq.front()), 0);   // 只给位置
@@ -169,7 +196,7 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
         }
         // --ctrl-wheel：前 ctrlWheelTicks 帧按住 Ctrl 每帧滚一格（画布缩放），
         // 下一帧松开 Ctrl，最后两帧再照常悬停/点击。
-        if (ctrlWheelTicks > 0) {
+        if (!holdingFrame && ctrlWheelTicks > 0) {
             if (frame < ctrlWheelTicks) {
                 injectShotCtrl(true);
                 injectShotMouse(mouseSpec(mouseSeq.front()), 0);
@@ -181,10 +208,10 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
         }
         // --hover-move：倒数第二帧先悬停在画面内，最后一帧把鼠标移走，
         // 用来核对「鼠标离开预览图后悬停态被清掉」
-        if (!options.devMouseMove.empty()) {
+        if (!holdingFrame && !options.devMouseMove.empty()) {
             if (frame == options.shotFrames - 2 && !mouseSeq.empty()) injectShotMouse(mouseSpec(mouseSeq.front()));
             if (frame == options.shotFrames - 1) injectShotMouse("hover:" + options.devMouseMove);
-        } else if (!mouseSeq.empty()) {
+        } else if (!holdingFrame && !mouseSeq.empty()) {
             // 位置给对应两帧；左/右键的「按下」给前一帧、「抬起」给后一帧
             // （见 injectShotMouse 的说明：同帧按下+抬起，ImGui 会当成没按下过）
             const int mouseActions = static_cast<int>(mouseSeq.size()) * 2;
@@ -194,7 +221,7 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
                 injectShotMouse(mouseSpec(mouseSeq[mk / 2]), (mk % 2) == 0 ? 1 : 2);
             }
         }
-        for (const auto& action : editActions) if (action.value("frame", 0) == frame) applyInspectorTestAction(app, st, action);
+        for (const auto& action : editActions) if (!holdingFrame && action.value("frame", 0) == frame) applyInspectorTestAction(app, st, action);
         auto& wheelWorkspace = activeWorkspace(app, st);
         wheelWorkspace.panels.inspectorUi.prepareWheel(wheelWorkspace.panels.showInspector && !wheelWorkspace.panels.nodePanelCollapsed && !aiDocumentBusy(app, wheelWorkspace));
         ImGui::NewFrame();
@@ -205,6 +232,7 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
         app.platform.context->ClearRenderTargetView(app.platform.renderTarget, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         app.platform.swapChain->Present(options.animationBenchmark.empty()?0:1, 0);
+        app.workspaceFrameTimings.push_back(workspaceLoadClockMs() - renderFrameStarted);
         if (!options.animationBenchmark.empty()) {
             const auto now=std::chrono::steady_clock::now();
             animationSamples.push_back({{"pass",animationBenchmarkPass},
@@ -219,6 +247,9 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
             session.firstFrameMs = GetTickCount64() - guiStartedAt;
             startBackgroundSfx(app, activeWorkspace(app, st));
         }
+        app.workspaceLoader.presented(app);
+        if (!holdingFrame) ++frame;
+        else Sleep(1); // Keep rendering/polling; script time alone is paused.
     }
     ID3D11Texture2D* back = nullptr;
     if (SUCCEEDED(app.platform.swapChain->GetBuffer(0, IID_PPV_ARGS(&back))) && back != nullptr) {

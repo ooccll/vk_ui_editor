@@ -7,6 +7,10 @@ std::shared_ptr<pr::SfxPreview> sessionSfxEngine(Application& app, const std::st
 void invalidateSfxPreview(WorkspaceState& st, bool cancelWork = true);
 bool selectedSfxReferenceRect(const WorkspaceState& st, ImVec4& rect);
 void startBackgroundSfx(Application& app, WorkspaceState& selected);
+// Worker-owned state only; reads clip metadata without starting native playback.
+void prepareStaticPlaybackMetadata(WorkspaceState&, const std::string& prefabPath, int selectedNode);
+// UI thread; connects prepared SFX metadata only for the active ready workspace.
+void bindPreparedPlayback(Application&, WorkspaceState&);
 std::vector<std::string> animationClipRefs(const ordered_json& prefab, int nodeId);
 std::string animationClipListKey(const std::vector<std::string>& refs);
 void rebuildAnimationClipList(WorkspaceState& st, const std::string& prefabPath,

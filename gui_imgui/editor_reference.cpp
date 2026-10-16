@@ -165,6 +165,7 @@ void receiveReferenceDrop(Application& app, HWND window, HDROP drop) {
     // DragQueryPoint 返回的是本窗口的客户区坐标（DROPFILES 的 fNC 为 FALSE 时的约定，见 SDK 文档），
     // 与 ImGui 坐标系一致，这里**不能**再 ClientToScreen，否则会和画布矩形相差一个客户区原点。
     auto& st = activeWorkspace(app, *app.session.startup);
+    if (workspaceLoading(st)) { logLine(st, "分页仍在加载，请加载完成后再拖入参考图"); return; }
     PendingReferenceDrop request;
     request.workspace = st.workspaceId; request.document = st.editDocument;
     request.clientPoint = position; request.receivedMs = GetTickCount64();

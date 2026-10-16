@@ -19,6 +19,7 @@ static void collectNodeRects(const pr::Node& node, const pr::Viewport& vp,
 
 void invalidateResourcePreviews(Application& app, WorkspaceState& fallback, bool keepActivePicker) {
     pr::AssetIndex::invalidateAll();
+    invalidateWorkspaceSearchCatalog();
     auto invalidate = [&](WorkspaceState& view) {
         if (!keepActivePicker || &view != &fallback) view.panels.inspectorUi.invalidateAssets();
         view.preview.visualProbeAtlas.reset();
@@ -741,6 +742,7 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
 } // namespace
 
 bool renderPrefab(Application& app, WorkspaceState& st, const std::string& requestedPath, bool allowIncremental ) {
+    ++st.loading.synchronousRenders;
     PreviewRenderFrame frame;
     if (!preparePreviewDocument(app, st, frame, requestedPath)) return false;
     preparePreviewAnimation(st, frame);

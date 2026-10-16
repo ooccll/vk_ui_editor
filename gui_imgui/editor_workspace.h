@@ -1,6 +1,7 @@
 #pragma once
 #include "editor_types.h"
 namespace editor {
+WorkspaceState* workspaceById(Application& app, uint64_t id);
 std::string documentContextPath(const WorkspaceState& st);
 std::string atlasProjectRoot(const WorkspaceState& st);
 void finishMoveDrag(WorkspaceState& st);

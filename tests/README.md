@@ -15,6 +15,86 @@ gui_imgui/build/editor_background_jobs_test.exe
 
 GUI 模块继续通过下文既有的真实控件、脚本动作、截图和报告测试验证；默认构建保留全部自动化入口。
 
+## 分页后台加载与性能测量
+
+在项目根目录、完成默认 GUI 构建后运行以下命令。GUI 脚本应顺序执行，避免窗口和剪贴板互相干扰。
+
+```powershell
+python tests/gui_workspace_loading.py
+python tests/gui_workspace_loading.py --benchmark --repeats 3
+python tests/gui_workspace_loading.py --benchmark --repeats 3 --real-state "$env:LOCALAPPDATA\PrefabPreview\gui_state.json"
+```
+
+`--real-state` 需要含至少两个分页的会话配置，所有非空 `current` 路径必须存在。
+脚本只读取该文件和所引用的预制，并检查源状态及预制哈希不变；各次运行使用
+`tests/out/gui_workspace_loading/<case>/state.json` 与独立 `node_clipboard.json`，不使用真实状态作为写入目标。
+合成测试工程也位于该输出目录。`--prepare-only` 只生成样例；`--benchmark-only` 只执行测量；
+`--exe <path>` 可指定待测二进制，`--baseline <directory>` 指定基线产物目录，默认
+`tests/out/tab_loading_baseline/`。基线首屏数据取其中 `results.json` / `large_results.json`，
+大工程状态存在时使用 `large_session.original.json`，不存在则使用合成大工程。
+
+功能场景覆盖首次切入、后台未激活即就绪、快速切换/关闭、共享文档修改、磁盘文件修改、
+资源代次失效、文件缺失/修复重试、纯目录、恢复搜索/显隐/选择、共享辅助线、临时参考图隔离及 CPU/GPU 结果。
+性能测试先记录首次切换，再等待所有页就绪，重复切换测 P95；输出
+`runs.json`、各场景 `report.json`、`benchmark_*_summary.json` 及 `performance_summary.json`。
+目标为首次切换反馈、预热后反馈和呈现 P95 ≤50 ms；有可用基线时，首屏中位耗时不超过基线的 110%。
+缺基线时不评估首屏比值，不能把空比值当作已通过首屏回归。
+截图循环采用 `Present(0)`，测量的是应用调度时间，不能等同于交互窗口的显示器扫描输出；
+不强制清理磁盘缓存，首次切换 P95 的样本数仅为 `--repeats`。
+
+异步脚本新增显式等待动作：
+
+```json
+{"frame": 3, "op": "wait-workspace-ready", "tab": 2}
+```
+
+`tab` 省略时等待活动分页。动作请求/提高目标加载优先级，不改变活动分页；等待时继续绘制和轮询任务，
+暂停后续脚本帧推进，默认最多等待 30 秒。目标不存在、失败或超时均返回失败退出码 3。
+截图驱动也会在活动页加载时暂停普通交互脚本帧，切换/关闭/失效等控制动作仍可用于覆盖加载中的竞态。
+`retry-workspace-load` 与 `workspace-load-invalidate` 分别用于重试和资源失效测试。
+这些等待只调整异步完成时机，原有文档、选择、撤销、截图和像素断言不应放宽。
+
+新增报告字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `workspaces[].ready / loadStatus / loadGeneration / loadError` | 每页加载状态、任务代次与错误 |
+| `workspaces[].synchronousRenders` | 该页调用同步 `renderPrefab()` 的次数；未编辑的预热页应为 0，主动编辑/播放后可增长 |
+| `workspaceLoads` | 按分页/代次记录文档、目录搜索、布局、资源、解码栅格和 UI 上传绘制的耗时；GPU 准备另列精灵解码与文字栅格耗时 |
+| `workspaceSwitches` | 切换请求到首次反馈 `feedback` 和完整预览呈现 `visible` 的时间 |
+| `workspaceFrames` | 帧循环耗时样本，用于识别预热期间的长帧 |
+| `workspaceLoadBytes` | 尚在加载器保留的准备结果与共享快照计量，不是 RSS 或 GPU 显存占用 |
+
+`PREFAB_PROFILE=1` 还会输出 `gpu.compileShaders`、`gpu.preparedCreateTexture` 等细分打点。
+4 ms 是上传/绘制步骤的调度预算，不能抢占单次驱动资源创建。256 MiB 是预热包及快照预算，
+不是进程硬内存限制；前台打开超大页仍可继续。共享目录/索引快照缓存另限 64 MiB。
+
+资源索引并发专测使用闸门验证同项目任务合并、跨项目互不阻塞、失效代次、旧磁盘写入阻断及失败重试：
+
+```powershell
+zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O0 -w -DPREFAB_ASSET_INDEX_TESTING -I. -Isrc -Ithird_party/nlohmann tests/asset_index_concurrency_test.cpp src/asset_index.cpp src/util.cpp -o gui_imgui/build/asset_index_concurrency_test.exe
+gui_imgui/build/asset_index_concurrency_test.exe
+```
+
+GPU 准备专测复用 `gui_gpu_preview.py` 的隔离合成资源，并使用 D3D WARP 检查分片输出与原同步 GPU
+逐像素相等、4 MiB 参考图分块上传、取消/重试、旧画面不被半帧替换、缓存复用和超预算返回。
+先完成 GUI 构建，以生成内核源码清单和通用 x64 FreeType 静态库；下面只生成测试程序：
+
+```powershell
+python -c "import sys; sys.path.insert(0, 'tests'); import gui_gpu_preview as t; t.fixture()"
+$kernelSources = Get-Content gui_imgui/build/lists/kernel.txt
+zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O2 -w -ffp-contract=off `
+    -I. -Isrc -Igui_imgui -Ithird_party/nlohmann -Ithird_party/stb -Ithird_party/skia-capi -Ithird_party/freetype/include `
+    tests/gpu_prepared_test.cpp gui_imgui/gpu_preview.cpp @kernelSources gui_imgui/build/libfreetype.a `
+    -LC:/Qt/Tools/mingw1310_64/x86_64-w64-mingw32/lib -ld3dcompiler -ld3d11 -ldxgi -lole32 -luser32 -lgdi32 -lshell32 -ladvapi32 `
+    -o gui_imgui/build/gpu_prepared_test.exe
+gui_imgui/build/gpu_prepared_test.exe
+```
+
+新增专项测试不能代替既有 GUI、动画、SFX、AI 与导出回归。历史模块化阶段的已知失败及剪贴板波动见
+[当时的验证记录](out/modular_validation/README.md)；它是对照依据，不代表当前构建的测试结论。
+新一轮结果以对应二进制哈希、日志和报告为准，不把未执行或仍失败的用例记为通过。
+
 ## 临时参考图属性与菜单
 
 `python tests/gui_reference_properties.py` 使用隔离图片和真实 ImGui 控件验证菜单顺序、

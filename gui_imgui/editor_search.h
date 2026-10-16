@@ -15,6 +15,13 @@ void buildDescByRel(WorkspaceState& st);
 void refreshList(WorkspaceState& st);
 std::string resolveIndexPath(const std::string& overridePath);
 bool ensureIndex(WorkspaceState& st);
+const ordered_json& searchIndex(const WorkspaceState& st);
+const std::unordered_map<std::string, std::string>& searchDescriptions(const WorkspaceState& st);
+// Worker-only preparation of an exclusively owned staging workspace. Never renders.
+bool prepareWorkspaceSearch(WorkspaceState& staging, const ordered_json& config, std::string& error);
+void seedWorkspaceSearchCatalog(const WorkspaceState& st);
+void invalidateWorkspaceSearchCatalog(const std::string& root = {});
+uint64_t workspaceSearchCatalogGeneration();
 
 void runSearch(Application& app, WorkspaceState& st);
 void runFindSimilar(Application& app, WorkspaceState& st);
