@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <future>
 #include <mutex>
 
 #ifdef _WIN32
@@ -523,54 +524,151 @@ bool AssetIndex::loadCache(const std::string& cachePath, uint64_t signature) {
     return true;
 }
 
-// 进程内索引缓存。GUI 的后台线程（切图导出）与渲染线程可能并发调用，必须加锁。
-// 持有者拿的是 shared_ptr：invalidateAll 只清掉表里的引用，正在用的人不受影响。
+// 全局锁只保护请求登记。首个调用者在自己的线程构建，同项目调用者共享结果；
+// 不创建脱离调用方生命周期的线程，也不在映射锁内探测目录、读盘或等待任务。
+struct AssetIndexRequest {
+    std::promise<std::shared_ptr<const AssetIndex>> promise;
+    std::shared_future<std::shared_ptr<const AssetIndex>> result = promise.get_future().share();
+    std::shared_ptr<const AssetIndex> ready;
+};
+
+struct AssetIndexDiskGate {
+    std::mutex mutex;
+    bool usable = true;
+};
+
 struct AssetIndexStore {
     std::mutex mutex;
-    std::map<std::string, std::shared_ptr<const AssetIndex>> live;
+    std::atomic<uint64_t> generation{0};
+    std::map<std::string, std::shared_ptr<AssetIndexRequest>> live;
+    std::map<std::string, std::weak_ptr<AssetIndexRequest>> paths;
+    // 跨代保留同项目的磁盘闸门。仅缓存读写互斥，索引扫描/构建互不等待。
+    std::map<std::string, std::shared_ptr<AssetIndexDiskGate>> diskGates;
 };
 
 AssetIndexStore& assetIndexStore() {
-    static AssetIndexStore* store = new AssetIndexStore();
-    return *store;
+    static AssetIndexStore store;
+    return store;
 }
 
 void AssetIndex::invalidateAll() {
     AssetIndexStore& store = assetIndexStore();
-    const std::lock_guard<std::mutex> lock(store.mutex);
-    store.live.clear();
+    decltype(store.live) retired;
+    {
+        const std::lock_guard<std::mutex> lock(store.mutex);
+        ++store.generation;
+        retired.swap(store.live);
+        store.paths.clear();
+    }
+    // 大索引销毁同样不能占用全局锁。
 }
+
+uint64_t AssetIndex::cacheGeneration() {
+    return assetIndexStore().generation.load();
+}
+
+std::string assetRequestPath(const std::string& prefabPath) {
+    return toLower(withSlashes(u8path(prefabPath).lexically_normal().u8string()));
+}
+
+std::shared_ptr<const AssetIndex> AssetIndex::peekReadyForPrefab(const std::string& prefabPath) {
+    AssetIndexStore& store = assetIndexStore();
+    const std::string path = assetRequestPath(prefabPath);
+    const std::lock_guard<std::mutex> lock(store.mutex);
+    const auto it = store.paths.find(path);
+    if (it == store.paths.end()) return {};
+    const auto request = it->second.lock();
+    return request ? request->ready : nullptr;
+}
+
+#ifdef PREFAB_ASSET_INDEX_TESTING
+void assetIndexTestHook(const char* stage, const std::string& key);
+#define ASSET_INDEX_TEST_HOOK(stage) assetIndexTestHook(stage, key)
+#else
+#define ASSET_INDEX_TEST_HOOK(stage) ((void)0)
+#endif
 
 std::shared_ptr<const AssetIndex> AssetIndex::forPrefab(const std::string& prefabPath) {
     AssetIndexStore& store = assetIndexStore();
-    const std::lock_guard<std::mutex> lock(store.mutex);
-    std::map<std::string, std::shared_ptr<const AssetIndex>>& cache = store.live;
+    // 路径探测可能访问文件系统，必须在全局锁外。
     const ProjectPaths paths = detectProjectPaths(prefabPath);
     const std::string key = toLower(withSlashes(paths.projectRoot)) + "|"
                           + toLower(withSlashes(paths.atlasRoot));
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-    auto index = std::make_shared<AssetIndex>();
-    index->paths_ = paths;
-    const std::string cachePath = assetCachePath(key);
-    if (cachePath.empty()) {
-        index->build(paths);   // 取不到用户目录：纯内存索引，不落盘
-    } else {
-        const uint64_t sig = computeAssetSourceSignature(paths);
-        bool loaded = false;
-        {
-            ProfScope _p("AssetIndex.loadCache");
-            loaded = index->loadCache(cachePath, sig);
+    const std::string requestPath = assetRequestPath(prefabPath);
+    std::shared_ptr<AssetIndexRequest> request;
+    std::shared_ptr<AssetIndexDiskGate> diskGate;
+    uint64_t generation = 0;
+    bool owner = false;
+    {
+        const std::lock_guard<std::mutex> lock(store.mutex);
+        generation = store.generation.load();
+        auto& slot = store.live[key];
+        if (!slot) {
+            slot = std::make_shared<AssetIndexRequest>();
+            owner = true;
         }
-        if (!loaded) {
-            index->build(paths);
-            ProfScope _p("AssetIndex.saveCache");
-            index->saveCache(cachePath, sig);
-        }
+        request = slot;
+        store.paths[requestPath] = request;
+        auto& gate = store.diskGates[key];
+        if (!gate) gate = std::make_shared<AssetIndexDiskGate>();
+        diskGate = gate;
     }
-    cache[key] = index;
-    return index;
+    if (!owner) {
+        ASSET_INDEX_TEST_HOOK("joined");
+        return request->result.get();
+    }
+    try {
+        ASSET_INDEX_TEST_HOOK("build-start");
+        auto index = std::make_shared<AssetIndex>();
+        index->paths_ = paths;
+        const std::string cachePath = assetCachePath(key);
+        if (cachePath.empty()) {
+            index->build(paths);
+        } else {
+            const uint64_t sig = computeAssetSourceSignature(paths);
+            bool loaded = false;
+            {
+                const std::lock_guard<std::mutex> diskLock(diskGate->mutex);
+                ProfScope _p("AssetIndex.loadCache");
+                loaded = diskGate->usable && index->loadCache(cachePath, sig);
+            }
+            if (!loaded) {
+                index->build(paths);
+                ASSET_INDEX_TEST_HOOK("before-save");
+                const std::lock_guard<std::mutex> diskLock(diskGate->mutex);
+                if (store.generation.load() == generation) {
+                    ProfScope _p("AssetIndex.saveCache");
+                    index->saveCache(cachePath, sig);
+                    diskGate->usable = true;
+                    ASSET_INDEX_TEST_HOOK("after-save");
+                    // invalidateAll 不等待磁盘写入；跨代写入在释放闸门前删除，
+                    // 后续请求不可能读到已失效任务刚写出的缓存。
+                    if (store.generation.load() != generation) {
+                        diskGate->usable = false;
+                        std::error_code ec;
+                        fs::remove(u8path(cachePath), ec);
+                    }
+                }
+            }
+        }
+        {
+            const std::lock_guard<std::mutex> lock(store.mutex);
+            if (store.generation.load() == generation) request->ready = index;
+        }
+        request->promise.set_value(index);
+        return index;
+    } catch (...) {
+        request->promise.set_exception(std::current_exception());
+        {
+            const std::lock_guard<std::mutex> lock(store.mutex);
+            const auto it = store.live.find(key);
+            if (it != store.live.end() && it->second == request) store.live.erase(it);
+        }
+        throw;
+    }
 }
+
+#undef ASSET_INDEX_TEST_HOOK
 
 std::string AssetIndex::resolvePath(const std::string& uuid) const {
     auto it = entries_.find(uuid);

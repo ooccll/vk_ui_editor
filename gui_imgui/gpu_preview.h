@@ -13,6 +13,22 @@ public:
     GpuPreview& operator=(const GpuPreview&) = delete;
     bool render(pr::Node* root, const pr::AssetIndex& index, pr::AtlasCache& atlas,
                 const pr::RenderOptions& options, pr::RenderStats& stats, std::string& error);
+    // CPU-only recording: caller owns the tree, atlas and text backend while this
+    // runs. The index identity must remain valid through publication/render.
+    struct PreparedFrame;
+    static std::shared_ptr<const PreparedFrame> prepare(
+        pr::Node* root, const pr::AssetIndex& index, pr::AtlasCache& atlas,
+        const pr::RenderOptions& options, pr::RenderStats& stats, std::string& error,
+        size_t byteBudget = size_t(-1), bool* budgetExceeded = nullptr);
+    static size_t preparedBytes(const PreparedFrame& frame);
+    struct PreparationTimings { double totalMs=0, spriteDecodeMs=0, textRasterMs=0; };
+    static PreparationTimings preparationTimings(const PreparedFrame& frame);
+    enum class PrepareStep { Pending, Complete, Failed };
+    // UI thread only. The previous complete image stays visible until Complete.
+    bool beginPrepared(std::shared_ptr<const PreparedFrame> frame, std::string& error);
+    PrepareStep stepPrepared(std::string& error, double budgetMs = 4.0);
+    void cancelPrepared();
+    bool preparedPending() const;
     // Default returns accumulated RGB, matching the CPU comparison buffer.
     // PNG export requests straight alpha; presentation uses ONE/INV_SRC_ALPHA.
     bool readback(pr::Image& image, std::string& error, bool straightAlpha = false);

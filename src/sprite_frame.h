@@ -47,6 +47,11 @@ public:
                       const SpriteSettings& settings, const Image& image);
     // 缓存占用字节数（调试/测试用）
     size_t surfaceBytes() const { return surfaceBytes_; }
+    size_t cacheBytes() const {
+        size_t bytes = surfaceBytes_;
+        for (const auto& entry : textures_) bytes += entry.second.pixels.capacity();
+        return bytes;
+    }
 
 private:
     const AssetIndex& index_;

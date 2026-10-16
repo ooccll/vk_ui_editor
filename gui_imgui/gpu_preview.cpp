@@ -5,6 +5,7 @@
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -18,6 +19,7 @@ struct Texture {
     int w = 0, h = 0;
     double left = 0, top = 0;
     uint64_t used = 0;
+    size_t recordedId = size_t(-1);
     Texture() = default;
     Texture(const Texture&) = delete;
     Texture& operator=(const Texture&) = delete;
@@ -25,6 +27,12 @@ struct Texture {
     size_t bytes() const { return size_t(w) * h * 4; }
 };
 struct Vertex { float x, y, u, v; };
+struct CpuTimer {
+    double* total;
+    std::chrono::steady_clock::time_point started;
+    explicit CpuTimer(double* destination):total(destination) {if(total)started=std::chrono::steady_clock::now();}
+    ~CpuTimer() {if(total)*total+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();}
+};
 struct Parameters {
     float tint[4] = {1,1,1,1};
     float viewport[4] = {};
@@ -79,6 +87,29 @@ float4 maskPS(V v) : SV_TARGET {
 }
 )HLSL";
 
+// C++ local-static initialization serializes the one compilation per process.
+// Each renderer still owns its device-specific shader objects.
+struct ShaderBytecode {
+    ID3DBlob *vertex=nullptr, *pixel=nullptr, *mask=nullptr;
+    std::string error;
+    ShaderBytecode() {
+        pr::ProfScope timer("gpu.compileShaders");
+        auto compile=[&](const char* entry,const char* profile,ID3DBlob** code) {
+            ID3DBlob* details=nullptr;
+            const HRESULT hr=D3DCompile(shader,std::strlen(shader),"gpu_preview",nullptr,nullptr,
+                entry,profile,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,code,&details);
+            if (FAILED(hr)) {
+                char status[64];std::snprintf(status,sizeof(status),"D3DCompile (0x%08lx)",static_cast<unsigned long>(hr));
+                error=status;
+                if (details) error.append(": ").append(static_cast<const char*>(details->GetBufferPointer()),details->GetBufferSize());
+            }
+            release(details);return SUCCEEDED(hr);
+        };
+        if (compile("vs","vs_4_0",&vertex) && compile("ps","ps_4_0",&pixel)) compile("maskPS","ps_4_0",&mask);
+    }
+    ~ShaderBytecode() {release(vertex);release(pixel);release(mask);}
+};
+
 int integer(const ordered_json& obj, const char* key, int fallback) {
     return static_cast<int>(pr::numOr(pr::member(obj,key), fallback));
 }
@@ -117,6 +148,29 @@ Transform transform(const pr::Node& n, double scale, int height) {
 }
 }
 
+struct GpuPreview::PreparedFrame {
+    struct Resource {
+        int width=0,height=0;
+        bool target=false;
+        pr::Image pixels;
+        std::string cacheKey;
+        double left=0,top=0;
+    };
+    struct Command {
+        std::array<Vertex,4> quad;
+        Parameters parameters;
+        size_t image=0,clip=size_t(-1),destination=0;
+        int sourceBlend=770,destinationBlend=771;
+        bool mask=false;
+    };
+    const pr::AssetIndex* index=nullptr;
+    std::vector<Resource> resources;
+    std::vector<Command> commands;
+    size_t target=0;
+    PreparationTimings timings;
+    float background[4]={};
+};
+
 struct GpuPreview::Impl {
     ID3D11Device* dev;
     ID3D11DeviceContext* ctx;
@@ -153,8 +207,18 @@ struct GpuPreview::Impl {
     std::array<Timer,4> timers{};
     Timer* activeTimer = nullptr;
     double gpuMs = 0;
+    PreparedFrame* recording=nullptr;
+    size_t recordingResourceBytes=0,recordingBudget=size_t(-1);
+    bool recordingBudgetExceeded=false;
+    std::shared_ptr<const PreparedFrame> prepared;
+    std::vector<std::unique_ptr<Texture>> preparedOwned;
+    std::vector<Texture*> preparedTextures;
+    size_t uploadCursor=0,drawCursor=0;
+    int uploadRow=0;
+    bool preparedCleared=false;
+    Texture* preparedTarget=nullptr;
 
-    Impl(ID3D11Device* d,ID3D11DeviceContext* c):dev(d),ctx(c) { dev->AddRef(); ctx->AddRef(); }
+    Impl(ID3D11Device* d,ID3D11DeviceContext* c):dev(d),ctx(c) { if(dev)dev->AddRef(); if(ctx)ctx->AddRef(); }
     ~Impl() {
         for (auto& t:timers) { release(t.disjoint); release(t.begin); release(t.end); }
         for (auto& kv:blends) release(kv.second);
@@ -167,11 +231,29 @@ struct GpuPreview::Impl {
         char code[32]; std::snprintf(code,sizeof(code)," (0x%08lx)",static_cast<unsigned long>(hr));
         failure=std::string(operation)+code; return false;
     }
+    bool checkRecordingBudget(size_t additional=0) {
+        if (!recording) return true;
+        const size_t bytes=sizeof(PreparedFrame)+recordingResourceBytes+
+            recording->resources.capacity()*sizeof(PreparedFrame::Resource)+
+            recording->commands.capacity()*sizeof(PreparedFrame::Command);
+        if (bytes<=recordingBudget && additional<=recordingBudget-bytes) return true;
+        recordingBudgetExceeded=true;failure="GPU 预热资源超过缓存预算";return false;
+    }
     std::unique_ptr<Texture> makeTexture(int w,int h,const pr::Image* pixels=nullptr,bool rt=false) {
         if (w<=0 || h<=0 || w>16384 || h>16384 || uint64_t(w)*h*4>budget) {
             failure="GPU 纹理尺寸或容量超出限制"; return {};
         }
         auto t=std::make_unique<Texture>(); t->w=w; t->h=h;
+        if (recording) {
+            if (!checkRecordingBudget(sizeof(PreparedFrame::Resource)+(pixels?pixels->pixels.size():0))) return {};
+            PreparedFrame::Resource resource;resource.width=w;resource.height=h;resource.target=rt;
+            if (pixels) resource.pixels=*pixels;
+            t->recordedId=recording->resources.size();
+            recordingResourceBytes+=resource.pixels.pixels.capacity()+resource.cacheKey.capacity();
+            recording->resources.push_back(std::move(resource));
+            if (!checkRecordingBudget()) return {};
+            return t;
+        }
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width=w; desc.Height=h; desc.MipLevels=desc.ArraySize=1;
         desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM; desc.SampleDesc.Count=1;
@@ -198,15 +280,10 @@ struct GpuPreview::Impl {
         blends.emplace(key,state); return state;
     }
     bool init() {
-        ID3DBlob *vcode=nullptr,*pcode=nullptr,*mcode=nullptr,*errors=nullptr;
-        auto compile=[&](const char* entry,const char* profile,ID3DBlob** code) {
-            HRESULT hr=D3DCompile(shader,std::strlen(shader),"gpu_preview",nullptr,nullptr,entry,profile,
-                                 D3DCOMPILE_OPTIMIZATION_LEVEL3,0,code,&errors);
-            const bool ok=check(hr,"D3DCompile");
-            if (!ok && errors) failure.append(": ").append(static_cast<const char*>(errors->GetBufferPointer()),errors->GetBufferSize());
-            release(errors); return ok;
-        };
-        bool ok=compile("vs","vs_4_0",&vcode) && compile("ps","ps_4_0",&pcode) && compile("maskPS","ps_4_0",&mcode);
+        static const ShaderBytecode code;
+        if (!code.error.empty()) {failure=code.error;return false;}
+        auto* vcode=code.vertex;auto* pcode=code.pixel;auto* mcode=code.mask;
+        bool ok=true;
         if (ok) {
             D3D11_INPUT_ELEMENT_DESC elements[]={{"POSITION",0,DXGI_FORMAT_R32G32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
                 {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,8,D3D11_INPUT_PER_VERTEX_DATA,0}};
@@ -215,7 +292,6 @@ struct GpuPreview::Impl {
                check(dev->CreatePixelShader(mcode->GetBufferPointer(),mcode->GetBufferSize(),nullptr,&maskPS),"CreateMaskShader") &&
                check(dev->CreateInputLayout(elements,2,vcode->GetBufferPointer(),vcode->GetBufferSize(),&layout),"CreateInputLayout");
         }
-        release(vcode); release(pcode); release(mcode);
         if (!ok) return false;
         D3D11_BUFFER_DESC bd{}; bd.ByteWidth=sizeof(Vertex)*6; bd.Usage=D3D11_USAGE_DYNAMIC;
         bd.BindFlags=D3D11_BIND_VERTEX_BUFFER; bd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
@@ -255,11 +331,19 @@ struct GpuPreview::Impl {
         auto t=image.empty()?std::make_unique<Texture>():makeTexture(image.width,image.height,&image);
         if (!t) return nullptr;
         t->left=left; t->top=top; t->used=++frame; bytes+=t->bytes()+key.size()+sizeof(Texture);
+        if (recording && t->recordedId!=size_t(-1)) {
+            auto& resource=recording->resources[t->recordedId];
+            recordingResourceBytes-=resource.cacheKey.capacity();
+            resource.cacheKey=key;resource.left=left;resource.top=top;
+            recordingResourceBytes+=resource.cacheKey.capacity();
+            if (!checkRecordingBudget()) return nullptr;
+        }
         auto* result=t.get(); cache.emplace(key,std::move(t)); return result;
     }
     Texture* sprite(const std::string& uuid,bool trimmed=true) {
         const std::string key="sprite:"+uuid+(trimmed?":trim":":raw");
         if (auto* t=find(key)) return t;
+        CpuTimer timer(recording?&recording->timings.spriteDecodeMs:nullptr);
         const auto* info=assetIndex->resolveSpriteFrame(uuid);
         pr::Image image;
         if (!info || !atlas->getSpriteImage(*info,image)) {
@@ -285,11 +369,17 @@ struct GpuPreview::Impl {
     }
     bool draw(const std::array<Vertex,4>& q,Texture* image,Texture* clip,Parameters p,
               int src=770,int dst=771,Texture* destination=nullptr,bool maskPass=false) {
-        if (!image || !image->srv) return failure.empty();
-        if (!destination) destination=target.get();
-        p.viewport[0]=float(target->w); p.viewport[1]=float(target->h);
-        p.viewport[2]=1.f/target->w; p.viewport[3]=1.f/target->h;
+        if (!image || (!recording && !image->srv) || image->w<=0 || image->h<=0) return failure.empty();
+        Texture* output=preparedTarget?preparedTarget:target.get();
+        if (!destination) destination=output;
+        p.viewport[0]=float(output->w); p.viewport[1]=float(output->h);
+        p.viewport[2]=1.f/output->w; p.viewport[3]=1.f/output->h;
         p.flags[0]=clip?1.f:0.f;
+        if (recording) {
+            if (!maskPass && (!blendFactor(src) || !blendFactor(dst))) {failure="不支持的精灵混合因子";return false;}
+            recording->commands.push_back({q,p,image->recordedId,clip?clip->recordedId:size_t(-1),destination->recordedId,src,dst,maskPass});
+            return checkRecordingBudget();
+        }
         const Vertex data[]={q[0],q[1],q[2],q[0],q[2],q[3]};
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (!check(ctx->Map(vertices,0,D3D11_MAP_WRITE_DISCARD,0,&mapped),"Map vertices")) return false;
@@ -382,11 +472,12 @@ struct GpuPreview::Impl {
         Texture* t=find(key);
         if (!t) {
             pr::ProfScope timer("gpu.textRaster");
+            CpuTimer cpuTimer(recording?&recording->timings.textRasterMs:nullptr);
             pr::Image image; double l=0,top=0;
             if (!pr::renderLocalText(n,*assetIndex,*atlas,options->textRaster,image,l,top,failure)) return false;
             t=put(key,image,l,top); if (!t) return false;
         }
-        if (!t->srv) return true;
+        if ((!recording && !t->srv) || t->w<=0 || t->h<=0) return true;
         Parameters p; p.tint[3]=float(opacity/255);
         auto q=quad(m,t->left,t->top,t->w,t->h);
         auto* comp=n.label()?n.label():n.richText();
@@ -491,7 +582,100 @@ struct GpuPreview::Impl {
         }
         if (activeTimer) { ctx->Begin(activeTimer->disjoint);ctx->End(activeTimer->begin); }
     }
+    void bindPipeline(int w,int h) {
+        D3D11_VIEWPORT viewport{0,0,float(w),float(h),0,1};ctx->RSSetViewports(1,&viewport);
+        ctx->RSSetState(raster);ctx->OMSetDepthStencilState(depth,0);
+        ctx->IASetInputLayout(layout);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        UINT stride=sizeof(Vertex),offset=0;ctx->IASetVertexBuffers(0,1,&vertices,&stride,&offset);
+        ctx->VSSetShader(vs,nullptr,0);ctx->GSSetShader(nullptr,nullptr,0);
+        ctx->VSSetConstantBuffers(0,1,&constants);ctx->PSSetConstantBuffers(0,1,&constants);
+        ctx->PSSetSamplers(0,1,&sampler);
+    }
+    void unbind() {
+        ID3D11ShaderResourceView* empty[2]={};
+        ctx->PSSetShaderResources(0,2,empty);ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    }
+    void cancelPrepared() {
+        preparedTarget=nullptr;
+        prepared.reset();preparedTextures.clear();preparedOwned.clear();
+        uploadCursor=drawCursor=0;uploadRow=0;preparedCleared=false;
+    }
+    bool beginPrepared(std::shared_ptr<const PreparedFrame> frameData) {
+        cancelPrepared();failure.clear();
+        if (!frameData || frameData->target>=frameData->resources.size()) {failure="预备 GPU 画面为空";return false;}
+        if (assetIndex!=frameData->index) {cache.clear();bytes=0;assetIndex=frameData->index;}
+        prepared=std::move(frameData);
+        preparedOwned.resize(prepared->resources.size());preparedTextures.resize(prepared->resources.size(),nullptr);
+        return true;
+    }
+    PrepareStep stepPrepared(double budgetMs) {
+        if (!prepared) {failure="没有待发布的 GPU 画面";return PrepareStep::Failed;}
+        const auto started=std::chrono::steady_clock::now();
+        auto expired=[&] {return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count()>=std::max(0.,budgetMs);};
+        auto failed=[&] {unbind();cancelPrepared();return PrepareStep::Failed;};
+        if (!initialized) {
+            if (!initializationError.empty()) {failure=initializationError;return failed();}
+            if (!init()) {initializationError=failure;return failed();}
+            initialized=true;
+            if (expired()) return PrepareStep::Pending;
+        }
+        while (uploadCursor<prepared->resources.size()) {
+            const auto slot=uploadCursor;const auto& resource=prepared->resources[slot];
+            if (!preparedTextures[slot]) {
+                if (!resource.cacheKey.empty()) preparedTextures[slot]=find(resource.cacheKey);
+                if (preparedTextures[slot]) {
+                    ++uploadCursor;if (expired()) return PrepareStep::Pending;continue;
+                }
+                {
+                    pr::ProfScope timer("gpu.preparedCreateTexture");
+                    preparedOwned[slot]=makeTexture(resource.width,resource.height,nullptr,resource.target);
+                }
+                if (!preparedOwned[slot]) return failed();
+                auto* texture=preparedOwned[slot].get();
+                texture->left=resource.left;texture->top=resource.top;texture->used=++frame;
+                preparedTextures[slot]=texture;
+                if (expired()) return PrepareStep::Pending;
+            }
+            // Upload at most 256 KiB per non-preemptible D3D call. Incomplete
+            // textures remain privately owned, never entering the live cache.
+            while (!resource.pixels.empty() && uploadRow<resource.height) {
+                const UINT pitch=UINT(resource.width)*4;
+                const int rows=std::min(resource.height-uploadRow,std::max(1,int((256*1024)/pitch)));
+                D3D11_BOX box{0,UINT(uploadRow),0,UINT(resource.width),UINT(uploadRow+rows),1};
+                ctx->UpdateSubresource(preparedTextures[slot]->tex,0,&box,
+                    resource.pixels.pixels.data()+size_t(uploadRow)*pitch,pitch,0);
+                uploadRow+=rows;
+                if (expired()) return PrepareStep::Pending;
+            }
+            if (!resource.cacheKey.empty()) {
+                bytes+=preparedOwned[slot]->bytes()+resource.cacheKey.size()+sizeof(Texture);
+                cache.emplace(resource.cacheKey,std::move(preparedOwned[slot]));
+            }
+            ++uploadCursor;uploadRow=0;
+            if (expired()) return PrepareStep::Pending;
+        }
+        preparedTarget=preparedTextures[prepared->target];
+        unbind();
+        if (!preparedCleared) {ctx->ClearRenderTargetView(preparedTarget->rtv,prepared->background);preparedCleared=true;}
+        bindPipeline(preparedTarget->w,preparedTarget->h);
+        startTimer();
+        bool ok=true;
+        do {
+            if (drawCursor>=prepared->commands.size()) break;
+            const auto& command=prepared->commands[drawCursor++];
+            ok=draw(command.quad,preparedTextures[command.image],
+                command.clip==size_t(-1)?nullptr:preparedTextures[command.clip],command.parameters,
+                command.sourceBlend,command.destinationBlend,preparedTextures[command.destination],command.mask);
+        } while (ok && !expired());
+        if (activeTimer) {ctx->End(activeTimer->end);ctx->End(activeTimer->disjoint);activeTimer->pending=true;}
+        unbind();preparedTarget=nullptr;
+        if (!ok || !check(dev->GetDeviceRemovedReason(),"GPU device")) return failed();
+        if (drawCursor<prepared->commands.size()) return PrepareStep::Pending;
+        target=std::move(preparedOwned[prepared->target]);masks.clear();externalTextures.clear();
+        cancelPrepared();evict();return PrepareStep::Complete;
+    }
     bool render(pr::Node* root,const pr::AssetIndex& index,pr::AtlasCache& a,const pr::RenderOptions& o,pr::RenderStats& s) {
+        cancelPrepared();
         failure.clear();
         if (!initialized) {
             if (!initializationError.empty()) { failure=initializationError;return false; }
@@ -509,13 +693,7 @@ struct GpuPreview::Impl {
         ID3D11ShaderResourceView* empty[2]={};ctx->PSSetShaderResources(0,2,empty);
         const float bg[4]={o.showBackground?30/255.f:0,o.showBackground?30/255.f:0,o.showBackground?35/255.f:0,o.showBackground?1.f:0};
         ctx->ClearRenderTargetView(target->rtv,bg);
-        D3D11_VIEWPORT viewport{0,0,float(w),float(h),0,1};ctx->RSSetViewports(1,&viewport);
-        ctx->RSSetState(raster);ctx->OMSetDepthStencilState(depth,0);
-        ctx->IASetInputLayout(layout);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        UINT stride=sizeof(Vertex),offset=0;ctx->IASetVertexBuffers(0,1,&vertices,&stride,&offset);
-        ctx->VSSetShader(vs,nullptr,0);ctx->GSSetShader(nullptr,nullptr,0);
-        ctx->VSSetConstantBuffers(0,1,&constants);ctx->PSSetConstantBuffers(0,1,&constants);
-        ctx->PSSetSamplers(0,1,&sampler);
+        bindPipeline(w,h);
         startTimer();
         externalUsed.clear();
         const bool ok=node(*root,nullptr,255,0);
@@ -534,7 +712,48 @@ GpuPreview::~GpuPreview() = default;
 bool GpuPreview::render(pr::Node* n,const pr::AssetIndex& i,pr::AtlasCache& a,const pr::RenderOptions& o,pr::RenderStats& s,std::string& e) {
     const bool ok=impl_->render(n,i,a,o,s);if(!ok)e=impl_->failure.empty()?"GPU 预览初始化失败":impl_->failure;return ok;
 }
-void GpuPreview::invalidate() { impl_->cache.clear();impl_->externalTextures.clear();impl_->bytes=0;impl_->assetIndex=nullptr; }
+std::shared_ptr<const GpuPreview::PreparedFrame> GpuPreview::prepare(
+    pr::Node* root,const pr::AssetIndex& index,pr::AtlasCache& atlas,const pr::RenderOptions& options,
+    pr::RenderStats& stats,std::string& error,size_t byteBudget,bool* budgetExceeded) {
+    pr::ProfScope timer("gpu.prepareFrame");
+    error.clear();
+    if (budgetExceeded) *budgetExceeded=false;
+    if (!root) {error="预览树为空";return {};}
+    auto result=std::make_shared<PreparedFrame>();result->index=&index;
+    CpuTimer cpuTimer(&result->timings.totalMs);
+    Impl recorder(nullptr,nullptr);recorder.recording=result.get();
+    recorder.recordingBudget=byteBudget;
+    recorder.assetIndex=&index;recorder.atlas=&atlas;recorder.options=&options;recorder.stats=&stats;
+    recorder.target=recorder.makeTexture(int(options.canvasWidth*options.scale),int(options.canvasHeight*options.scale),nullptr,true);
+    pr::Image pixel(1,1,255,255,255,255);recorder.white=recorder.makeTexture(1,1,&pixel);
+    if (!recorder.target || !recorder.white || !recorder.node(*root,nullptr,255,0)) {
+        if (budgetExceeded) *budgetExceeded=recorder.recordingBudgetExceeded;
+        error=recorder.failure.empty()?"GPU 画面准备失败":recorder.failure;return {};
+    }
+    result->target=recorder.target->recordedId;
+    if (options.showBackground) {
+        result->background[0]=result->background[1]=30/255.f;
+        result->background[2]=35/255.f;result->background[3]=1;
+    }
+    return result;
+}
+size_t GpuPreview::preparedBytes(const PreparedFrame& frame) {
+    // Capacity, not just populated count, is charged to the prewarm budget.
+    size_t bytes=sizeof(frame)+frame.resources.capacity()*sizeof(PreparedFrame::Resource)+
+        frame.commands.capacity()*sizeof(PreparedFrame::Command);
+    for (const auto& resource:frame.resources) bytes+=resource.pixels.pixels.capacity()+resource.cacheKey.capacity();
+    return bytes;
+}
+GpuPreview::PreparationTimings GpuPreview::preparationTimings(const PreparedFrame& frame) {return frame.timings;}
+bool GpuPreview::beginPrepared(std::shared_ptr<const PreparedFrame> frame,std::string& error) {
+    const bool ok=impl_->beginPrepared(std::move(frame));if(!ok)error=impl_->failure;return ok;
+}
+GpuPreview::PrepareStep GpuPreview::stepPrepared(std::string& error,double budgetMs) {
+    const auto result=impl_->stepPrepared(budgetMs);if(result==PrepareStep::Failed)error=impl_->failure;return result;
+}
+void GpuPreview::cancelPrepared() {impl_->cancelPrepared();}
+bool GpuPreview::preparedPending() const {return bool(impl_->prepared);}
+void GpuPreview::invalidate() { impl_->cancelPrepared();impl_->cache.clear();impl_->externalTextures.clear();impl_->bytes=0;impl_->assetIndex=nullptr; }
 ID3D11ShaderResourceView* GpuPreview::view() const {return impl_->target?impl_->target->srv:nullptr;}
 ID3D11Texture2D* GpuPreview::texture() const {return impl_->target?impl_->target->tex:nullptr;}
 ID3D11BlendState* GpuPreview::presentationBlend() const {return impl_->blend(1,771);}

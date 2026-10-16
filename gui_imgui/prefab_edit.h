@@ -181,6 +181,11 @@ public:
     ComponentRemoval inspectRemoveComponent(int nodeId, int componentId) const;
     ComponentRemoval removeComponent(int nodeId, int componentId);
     std::shared_ptr<const ordered_json> snapshot() const;
+    // 只供后台预览解析的隔离副本：保留当前对象/令牌/版本/身份，不复制撤销历史、
+    // 保存基准或回调。不能替换会话中的可编辑文档，也不能用于保存。
+    std::shared_ptr<EditDocument> previewSnapshot() const;
+    // 当前对象快照的保留内存估算（含 JSON 容器容量、字符串和令牌；不序列化）。
+    size_t previewSnapshotBytes() const;
     // 增量预览的脏标记接口：渲染成功后调用 clearDirty()；外部（如可见性切换）可用
     // markDirtyNode / markDirtyAll 声明本次变更的范围。
     void clearDirty() { dirtyNodeIds.clear(); dirtyAll = false; }

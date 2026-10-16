@@ -48,6 +48,11 @@ public:
     // 手上这份也仍然有效——不需要「淘汰后不释放」那种会持续占内存的兜底。
     static std::shared_ptr<const AssetIndex> forPrefab(const std::string& prefabPath);
 
+    // 只查询本进程已请求路径的就绪结果：不探测目录、不启动构建、不等待在途任务。
+    // GUI 可轮询；首次加载由调用方管理的后台线程调用 forPrefab。
+    static std::shared_ptr<const AssetIndex> peekReadyForPrefab(const std::string& prefabPath);
+    static uint64_t cacheGeneration();
+
     // 丢弃进程内已建的资源索引：下次 forPrefab 会重新探测并（按源文件签名）读回磁盘缓存
     // 或完整重扫，使重新导出的图集不必重启进程就能生效。仍在使用的调用方由各自的
     // shared_ptr 保活，不受影响。

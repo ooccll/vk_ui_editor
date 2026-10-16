@@ -1649,4 +1649,50 @@ std::string EditDocument::resizeArray(int id, const std::string& pointer, int re
 }
 std::shared_ptr<const ordered_json> EditDocument::snapshot() const { return std::make_shared<const ordered_json>(doc.arr); }
 
+std::shared_ptr<EditDocument> EditDocument::previewSnapshot() const {
+    auto result = std::make_shared<EditDocument>();
+    result->doc = doc;
+    result->revision = revision;
+    result->identity_ = identity_;
+    result->untitled_ = untitled_;
+    result->modified = modified;
+    result->objectTokens_ = objectTokens_;
+    return result;
+}
+
+namespace {
+// 返回 JSON 值除内联 sizeof(ordered_json) 之外的保留空间。
+// ordered_json 的 object_t 是有序 vector，同样按 capacity 计入空余槽位。
+size_t previewJsonAllocation(const ordered_json& value) {
+    if (value.is_string()) {
+        const auto& text = value.get_ref<const ordered_json::string_t&>();
+        return sizeof(text) + text.capacity() + 1;
+    }
+    if (value.is_array()) {
+        const auto& array = value.get_ref<const ordered_json::array_t&>();
+        size_t result = sizeof(array) + array.capacity() * sizeof(ordered_json);
+        for (const auto& item : array) result += previewJsonAllocation(item);
+        return result;
+    }
+    if (value.is_object()) {
+        const auto& object = value.get_ref<const ordered_json::object_t&>();
+        size_t result = sizeof(object) + object.capacity() * sizeof(ordered_json::object_t::value_type);
+        for (const auto& item : object)
+            result += item.first.capacity() + 1 + previewJsonAllocation(item.second);
+        return result;
+    }
+    if (value.is_binary()) {
+        const auto& bytes = value.get_binary();
+        return sizeof(bytes) + bytes.capacity();
+    }
+    return 0;
+}
+}
+
+size_t EditDocument::previewSnapshotBytes() const {
+    return sizeof(EditDocument) + previewJsonAllocation(doc.arr) +
+        doc.path.native().capacity() * sizeof(fs::path::value_type) + identity_.capacity() + 1 +
+        objectTokens_.capacity() * sizeof(uint64_t);
+}
+
 } // namespace inspector
