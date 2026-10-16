@@ -55,6 +55,28 @@ def main():
                               ui.text_edit(22, "4:/_width", "4") + ui.click(32, "save"), frames=40)
     assert not edited["dirty"] and before != after and json.loads(after)[4]["_width"] == 4
 
+    label, before, after = run("label_created", choose("cc.Label"))
+    assert label["document"][3]["_string"] == label["document"][3]["_N$string"] and before == after
+    label_saved, before, after = run("label_chinese_saved", choose("cc.Label") +
+                                    ui.text_edit(22, "3:/_string", "火锅可以食用了", False) +
+                                    ui.click(32, "save"), frames=42)
+    saved_label = json.loads(after)
+    assert saved_label[3]["_string"] == saved_label[3]["_N$string"] == "火锅可以食用了"
+    assert not label_saved["dirty"] and before != after
+    label_reloaded, before, after = run("label_chinese_reloaded", data=saved_label)
+    assert label_reloaded["document"][3]["_N$string"] == "火锅可以食用了" and before == after
+
+    legacy = fixture()
+    legacy[1]["_components"] = [ui.ref(3)]
+    legacy.append(ui.label(1, "旧预制中文"))
+    del legacy[3]["_N$string"]
+    loaded_legacy, before, after = run("legacy_label_preview", data=legacy)
+    assert not loaded_legacy["dirty"] and before == after and "_N$string" not in loaded_legacy["document"][3]
+    saved_legacy, before, after = run("legacy_label_explicit_save", key(8, "ctrl+s"), data=legacy)
+    assert not saved_legacy["dirty"] and before != after
+    assert json.loads(after)[3]["_N$string"] == "旧预制中文"
+    assert "_N$string" not in saved_legacy["document"][3]
+
     sprite, before, after = run("sprite_custom_dependency", choose("cc.Sprite"))
     assert [o["__type__"] for o in sprite["document"][3:]] == ["cc.SpriteExt", "cc.Sprite"] and before == after
     lua, _, _ = run("lua_component", choose("cc.LuaBind"))

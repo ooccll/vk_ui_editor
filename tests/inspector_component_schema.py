@@ -30,6 +30,9 @@ const Sample = cc.Class({name: 'cc.Sample', extends: Base, mixins: [cc.ShapeMixi
 editor: CC_EDITOR && {menu: 'UI/Sample', requireComponent: require('./dependency')}, properties: {
 mode: {default: Mode.ON, type: Mode, notify() {}},
 _hidden: {default: 8, serializable: false}, _old: undefined,
+_title: {default: '旧字段文字', formerlySerializedAs: '_N$title'},
+title: {get() {return this._title;}, set(v) {this._title = v;}},
+_ignored: {default: 'runtime', formerlySerializedAs: '_N$ignored', serializable: false},
 _amount: 4, amount: {get() {if(this._runtime) return this._runtime.get(); return this._amount;}, set(v){this._amount=v;}},
 data: {default: () => [cc.v2(1, 2), cc.v2(3, 4)]}
 }});
@@ -49,6 +52,8 @@ export default class Decorated extends Base {
  editorOnly = 9;
  @property
  _kind = Kind.B;
+ @property({formerlySerializedAs: '_oldCount'})
+ count = 3;
  @property({type: Kind})
  get kind() {return this._kind;}
  set kind(v) {this._kind = v;}
@@ -74,9 +79,14 @@ export default class Decorated extends Base {
     assert defaults["_enabled"] is True and defaults["_N$mode"] == 1
     assert defaults["_size"]["width"] == 12 and defaults["_color"]["a"] == 255
     assert defaults["data"][1]["x"] == 3 and "_hidden" not in defaults and "_old" not in defaults
+    assert defaults["_title"] == defaults["_N$title"] == "旧字段文字"
+    assert "_ignored" not in defaults and "_N$ignored" not in defaults
+    title_fields = [f for f in classes["cc.Sample"]["fields"] if f["key"] in ("_title", "_N$title")]
+    assert len(title_fields) == 1 and title_fields[0]["aliases"] == ["_N$title"]
     amount = next(f for f in classes["cc.Sample"]["fields"] if f["name"] == "amount")
     assert amount["key"] == "_amount"  # Runtime getter paths must not become persisted fields.
     assert entries["cc.Decorated"]["defaults"]["_kind"] == 1
+    assert entries["cc.Decorated"]["defaults"]["count"] == entries["cc.Decorated"]["defaults"]["_oldCount"] == 3
     assert classes["cc.Decorated"]["requireComponent"] == "cc.Dependency" and classes["cc.Decorated"]["disallowMultiple"]
     assert "runtimeOnly" not in entries["cc.Decorated"]["defaults"] and "editorOnly" not in entries["cc.Decorated"]["defaults"]
     assert next(f for f in classes["cc.Decorated"]["fields"] if f["name"] == "kind")["enum"] == {"A": 0, "B": 1}
@@ -98,7 +108,11 @@ properties: {unresolved: {default: createRuntimeValue()}}});
     assert all(not f.get('type', '').startswith('.') for c in shipped_classes.values() for f in c['fields'])
     blend = next(f for f in shipped_classes['cc.Sprite']['fields'] if f['name'] == 'srcBlendFactor')
     assert blend['enum']['SRC_ALPHA'] == 770
-    print("PASS component extraction: imports, enums, private/default/notify fields, mixins, decorators, coverage and failure diagnostics")
+    label_defaults = next(c["defaults"] for c in shipped_catalog if c["type"] == "cc.Label")
+    assert label_defaults["_string"] == label_defaults["_N$string"] == ""
+    label_fields = [f for f in shipped_classes["cc.Label"]["fields"] if f["key"] in ("_string", "_N$string")]
+    assert len(label_fields) == 1 and label_fields[0]["aliases"] == ["_N$string"]
+    print("PASS component extraction: imports, enums, private/default/notify/historical fields, mixins, decorators, coverage and failure diagnostics")
 
 
 if __name__ == "__main__":

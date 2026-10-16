@@ -155,6 +155,11 @@ function build(units, classes, helpers) {
         record.unresolved.push(storage); continue;
       }
       record.defaults[storage] = def;
+      // Creator's deserializer reads the historical key when one is declared.
+      // Keep both spellings in newly added components without adding an extra
+      // inspector row for the same property.
+      const historical = value(a.formerlySerializedAs, u.vars);
+      if (typeof historical === 'string' && historical) record.defaults[historical] = def;
       const attrType = a.type?.type === 'ArrayExpression' ? a.type.elements[0] : a.type;
       const field = {name: key, key: storage, label: key.replace(/^_N\$|^_/, ''), default: def};
       if (attrType) field.type = resolveType(attrType, u);

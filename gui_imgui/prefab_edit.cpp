@@ -13,6 +13,16 @@
 
 namespace inspector {
 namespace {
+bool needsLabelStringAlias(const ordered_json& object) {
+    return object.is_object() && object.value("__type__", "") == "cc.Label" &&
+        !object.contains("_N$string") && object.contains("_string") && object["_string"].is_string();
+}
+void completeLabelStringAliases(ordered_json& objects) {
+    // Creator 2.4 reads the formerlySerializedAs key without falling back to _string.
+    // Repair only output snapshots: loading/saving must not rewrite edit history.
+    for (auto& object : objects) if (needsLabelStringAlias(object))
+        object["_N$string"] = object["_string"];
+}
 const ordered_json& schema() {
     static const ordered_json data = ordered_json::parse(kInspectorSchemaJson);
     return data;
@@ -623,6 +633,7 @@ std::string EditDocument::saveNodeAsPrefab(int nodeId, const fs::path& path, boo
             result.push_back(prefabInfoTemplate(root, genFileId()));
         }
         if (!validateNodeGraph(result, graphError)) return "导出 prefab 图无效：" + graphError;
+        completeLabelStringAliases(result);
         std::string error;
         if (!writeFileBin(absolute, dumpPrefab(result), error)) return error;
         return {};
@@ -1334,18 +1345,20 @@ std::string EditDocument::load(const fs::path& p) {
 std::string EditDocument::save() {
     lastHistoryMergeGroup_ = 0;
     if (isUntitled()) return "未命名预制需要先选择保存位置";
-    if (!modified) return "";
-    std::string now, err;
-    if (!readFileBin(doc.path, now, err)) return err;
-    if (now != sourceBytes) return "源 prefab 已被外部修改，未覆盖文件；请保留修改并处理冲突";
+    if (!modified && std::none_of(doc.arr.begin(), doc.arr.end(), needsLabelStringAlias)) return "";
     ordered_json snapshot;
-    err = compactSaveSnapshot(doc.arr, snapshot);
+    auto err = compactSaveSnapshot(doc.arr, snapshot);
     if (!err.empty()) return err;
+    completeLabelStringAliases(snapshot);
     PrefabDoc output = doc;
     output.arr = std::move(snapshot);
-    err = output.save();
-    if (!err.empty()) return err;
-    saved = doc.arr; sourceBytes = output.serialize(); modified = false;
+    const auto bytes = output.serialize();
+    if (!modified && bytes == sourceBytes) return "";
+    std::string now;
+    if (!readFileBin(doc.path, now, err)) return err;
+    if (now != sourceBytes) return "源 prefab 已被外部修改，未覆盖文件；请保留修改并处理冲突";
+    if (!writeFileBin(doc.path, bytes, err)) return err;
+    saved = doc.arr; sourceBytes = bytes; modified = false;
     return "";
 }
 std::string EditDocument::saveAs(const fs::path& path, bool overwrite) {
@@ -1361,6 +1374,7 @@ std::string EditDocument::saveAs(const fs::path& path, bool overwrite) {
     ordered_json snapshot;
     const auto compactError = compactSaveSnapshot(doc.arr, snapshot);
     if (!compactError.empty()) return compactError;
+    completeLabelStringAliases(snapshot);
     PrefabDoc output = doc;
     output.arr = std::move(snapshot);
     const auto bytes = output.serialize();
@@ -1404,8 +1418,11 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         }
     }
     const auto before = propertyValue(doc.arr[id], property);
-    if (before == v) return "";
     auto& o = doc.arr[id];
+    const bool labelString = objectType(o) == "cc.Label" && property.name == "string";
+    const bool completeLabelString = labelString &&
+        (!o.contains("_string") || o["_string"] != v || !o.contains("_N$string") || o["_N$string"] != v);
+    if (before == v && !completeLabelString) return "";
     const std::string k = storageKey(o, property);
     if (before.is_boolean() && !v.is_boolean()) return "需要布尔值";
     if (before.is_string() && !v.is_string()) return "需要字符串";
@@ -1482,7 +1499,10 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
                 if (o.contains("_N$overflow")) o["_N$overflow"] = replacement;
             }
         }
-        if (id < int(saved.size()) && !saved[id].contains(k) && v == property.fallback) o.erase(k);
+        if (labelString) {
+            o["_string"] = v;
+            o["_N$string"] = v;
+        } else if (id < int(saved.size()) && !saved[id].contains(k) && v == property.fallback) o.erase(k);
         if (id < int(saved.size()) && property.name == "font" && v.is_null() && !saved[id].contains("_isSystemFontUsed")) o.erase("_isSystemFontUsed");
     }
     markDirtyId(id);

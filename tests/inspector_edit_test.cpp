@@ -141,12 +141,124 @@ void validationChecks(const fs::path& path) {
           "valid whole-property edit and earlier edits retain exact undo states");
     check(d.redo() && d.redo() && d.doc.arr == resized, "valid edits remain redoable after rejected writes");
 }
+void labelSerializationChecks(const fs::path& folder) {
+    const auto path = folder / "legacy_label.prefab";
+    auto legacy = fixture();
+    legacy[2]["_string"] = "火锅可以食用了";
+    legacy[2].erase("_N$string");
+    const auto expectedText = legacy[2]["_string"];
+    const auto expectedBytes = dumpPrefab(legacy);
+    std::string error, disk;
+    auto reset = [&](EditDocument& d) {
+        check(writeFileBin(path, expectedBytes, error), "write isolated legacy Label fixture");
+        check(d.load(path).empty(), "load legacy Label fixture");
+    };
+    EditDocument d;
+    reset(d);
+    int edits = 0;
+    d.onEdited = [&](const EditDocument&) { ++edits; };
+    const auto revision = d.revision;
+    pr::PrefabTree preview;
+    check(pr::parsePrefabTreeData(d.doc.arr, preview, error) &&
+          preview.byIdx[1]->label()->json()["_string"] == expectedText, "legacy Label still previews its text");
+    check(d.doc.arr == legacy && !d.dirty() && !d.canUndo() && edits == 0 &&
+          readFileBin(path, disk, error) && disk == expectedBytes, "load and preview never repair source or mark it edited");
+    auto expected = legacy;
+    expected[2]["_N$string"] = expectedText;
+    check(d.save().empty() && readFileBin(path, disk, error) && ordered_json::parse(disk) == expected,
+          "explicit clean save adds Creator text field and preserves all other records and references");
+    check(!d.dirty() && d.doc.arr == legacy && d.saved == legacy && d.sourceBytes == disk &&
+          d.revision == revision && edits == 0 && !d.canUndo(), "save repairs output only without edit history or notifications");
+    const auto savedTime = fs::last_write_time(path);
+    check(d.save().empty() && fs::last_write_time(path) == savedTime,
+          "second clean save is a no-op with updated external-change baseline");
+    check(d.set(6, "/_name", "改名").empty() && d.save().empty(), "edit and save after repair uses updated source baseline");
+    expected[6]["_name"] = "改名";
+    check(readFileBin(path, disk, error) && ordered_json::parse(disk) == expected,
+          "saving unrelated edit keeps repaired text and unknown fields");
+    check(d.undo() && d.doc.arr == legacy && d.redo() && d.doc.arr[6]["_name"] == "改名",
+          "save repair does not alter existing undo and redo snapshots");
+    EditDocument reloaded;
+    check(reloaded.load(path).empty() && reloaded.doc.arr[2]["_N$string"] == expectedText,
+          "saved legacy text survives reload through Creator serialized key");
+
+    reset(d);
+    check(d.set(6, "/_name", "Other edit").empty() && d.save().empty(), "unrelated first edit also repairs legacy Label on save");
+    check(readFileBin(path, disk, error) && ordered_json::parse(disk)[2] == expected[2], "unrelated save repairs only missing alias");
+    reset(d);
+    check(d.setProperty(2, inspector::propertyFor(d.doc.arr[2], "string"), expectedText).empty() && d.dirty() &&
+          d.doc.arr[2]["_N$string"] == expectedText, "same-value property edit fills absent serialized alias");
+    const auto repaired = d.doc.arr;
+    check(d.undo() && d.doc.arr == legacy && !d.dirty() && d.redo() && d.doc.arr == repaired,
+          "same-value alias repair is one reversible edit");
+    check(d.set(2, "/_N$string", "改为中文").empty() && d.doc.arr[2]["_string"] == "改为中文",
+          "AI alias edit synchronizes canonical Label text");
+    check(d.set(2, "/_string", "").empty() && d.doc.arr[2].at("_N$string") == "" &&
+          d.doc.arr[2].at("_string") == "", "clearing text retains both explicit empty strings");
+    check(d.undo() && d.doc.arr[2]["_string"] == "改为中文" && d.redo() && d.doc.arr[2].at("_N$string") == "",
+          "empty Label string edit is reversible");
+    auto aliasOnly = legacy;
+    aliasOnly[2]["_N$string"] = expectedText; aliasOnly[2].erase("_string");
+    check(writeFileBin(path, dumpPrefab(aliasOnly), error) && d.load(path).empty(), "load serialized-alias-only Label");
+    check(d.setProperty(2, inspector::propertyFor(d.doc.arr[2], "string"), expectedText).empty() &&
+          d.doc.arr[2]["_string"] == expectedText && d.undo() && d.doc.arr == aliasOnly,
+          "same-value alias-only edit fills primary text and undoes exactly");
+
+    auto existing = legacy;
+    existing[2]["_N$string"] = "引擎已有文本";
+    check(writeFileBin(path, dumpPrefab(existing), error) && d.load(path).empty() &&
+          d.set(6, "/_name", "Other edit").empty() && d.save().empty(), "save Label with differing existing alias");
+    existing[6]["_name"] = "Other edit";
+    check(readFileBin(path, disk, error) && ordered_json::parse(disk) == existing,
+          "automatic repair never overwrites an existing serialized alias");
+
+    reset(d);
+    const auto exportedPath = folder / "legacy_label_export.prefab";
+    check(d.saveNodeAsPrefab(1, exportedPath, true).empty() && readFileBin(exportedPath, disk, error), "export legacy Label subtree");
+    const auto exported = ordered_json::parse(disk);
+    bool found = false;
+    for (const auto& object : exported) if (inspector::objectType(object) == "cc.Label") {
+        found = true;
+        check(object["_N$string"] == expectedText && object["unknownData"] == legacy[2]["unknownData"],
+              "node export repairs Label text and preserves unknown data");
+        const auto target = refId(object["clickEvents"][0]["target"]);
+        check(target >= 0 && target < int(exported.size()) && exported[target]["_name"] == "Hidden",
+              "node export preserves and remaps internal references");
+    }
+    check(found && d.doc.arr == legacy && !d.dirty() && readFileBin(path, disk, error) && disk == expectedBytes,
+          "node export leaves original document and disk untouched");
+    EditDocument untitled;
+    untitled.createEmpty();
+    untitled.doc.arr = legacy; // An imported old Label in an otherwise valid untitled document.
+    check(untitled.saveAs(folder / "legacy_label_first_save.prefab", true).empty() && !untitled.isUntitled(),
+          "first save accepts imported legacy Label");
+    check(readFileBin(untitled.doc.path, disk, error) && ordered_json::parse(disk)[2]["_N$string"] == expectedText &&
+          untitled.doc.arr == legacy, "first save repairs only output snapshot");
+
+    reset(d);
+    check(writeFileBin(path, expectedBytes + "\n", error), "simulate external modification of clean legacy document");
+    check(!d.save().empty() && !d.dirty() && d.doc.arr == legacy && d.sourceBytes == expectedBytes &&
+          readFileBin(path, disk, error) && disk == expectedBytes + "\n", "clean repair save respects external modification conflict");
+    reset(d);
+    d.doc.path = folder / "missing_label_directory" / "output.prefab";
+    check(!d.save().empty() && d.doc.arr == legacy && d.sourceBytes == expectedBytes,
+          "failed clean repair save preserves document and source baseline");
+
+    reset(d);
+    int added = -1;
+    check(d.addComponent(6, "cc.Label", &added).empty() &&
+          d.doc.arr[added].at("_string") == d.doc.arr[added].at("_N$string"), "GUI addComponent path supplies both Label text fields");
+    check(d.set(added, "/_string", "新建中文文本").empty() && d.save().empty() && reloaded.load(path).empty() &&
+          reloaded.doc.arr[added]["_string"] == "新建中文文本" && reloaded.doc.arr[added]["_N$string"] == "新建中文文本",
+          "new Label Chinese text survives save and reload with Creator serialization key");
+}
 }
 int main() {
     try {
         displayOrderChecks();
         const fs::path folder = u8path("tests/out/inspector_model");
         fs::create_directories(folder);
+        labelSerializationChecks(folder);
         const fs::path path = folder / u8path("编辑测试.prefab");
         const auto original = fixture();
         std::string source = dumpPrefab(original), error;
