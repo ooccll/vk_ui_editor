@@ -1,0 +1,31 @@
+#pragma once
+#include "editor_types.h"
+namespace editor {
+
+bool aiStopAfterEditing(Application& app);
+bool aiDocumentBusy(Application& app, const WorkspaceState& st);
+void aiMessage(Application& app, AiConversation& conversation, const std::string& role, const std::string& text, bool delta = false);
+
+void aiSetDraft(AiConversation& conversation, std::string text);
+std::string aiConversationBase(Application& app, const WorkspaceState& st);
+AiConversation& aiNewConversation(Application& app, const WorkspaceState& st);
+AiConversation& aiConversation(Application& app, const WorkspaceState& st);
+ordered_json aiPreferences(Application& app);
+void loadAiPreferences(Application& app, const ordered_json& value);
+WorkspaceState* aiTargetView(Application& app);
+
+void aiRepairViews(Application& app);
+
+void cancelAiTask(Application& app);
+void announceAiCompletion(Application& app);
+
+ordered_json aiApprove(Application& app, bool allow);
+void aiAnswerQuestion(Application& app);
+bool aiPauseTool(Application& app, const std::string& name, const ordered_json& args, const ordered_json& result, const std::shared_ptr<prefab_ai::BridgeRequest>& request = nullptr);
+void aiUpdateModels(AiPreference& pref, const ordered_json& payload);
+void aiDiscover(Application& app, WorkspaceState& st, bool force = false);
+
+void pollAiTasks(Application& app);
+bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate = false);
+void shutdownAi(Application& app);
+}

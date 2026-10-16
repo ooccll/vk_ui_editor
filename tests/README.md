@@ -2,6 +2,19 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## ImGui 模块与后台任务生命周期
+
+模块职责、状态所有权和帧内执行顺序见 [ImGui 模块结构](../doc/IMGUI_MODULES.md)。
+`editor_background_jobs_test.cpp` 使用 promise 闸门检查任务结果的所有权、已完成线程的回收、
+退出时同时等待线程与 Ccreator 任务，以及重复清理；不依赖固定睡眠。
+
+```powershell
+zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O0 -w -I. -Isrc -Igui_imgui -Ithird_party/nlohmann -Ithird_party/stb -Ithird_party/skia-capi -Ithird_party/freetype/include -Ithird_party/imgui -Ithird_party/imgui/backends tests/editor_background_jobs_test.cpp gui_imgui/editor_context.cpp -o gui_imgui/build/editor_background_jobs_test.exe
+gui_imgui/build/editor_background_jobs_test.exe
+```
+
+GUI 模块继续通过下文既有的真实控件、脚本动作、截图和报告测试验证；默认构建保留全部自动化入口。
+
 ## 临时参考图属性与菜单
 
 `python tests/gui_reference_properties.py` 使用隔离图片和真实 ImGui 控件验证菜单顺序、

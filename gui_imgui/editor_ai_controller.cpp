@@ -1,0 +1,529 @@
+#include "editor_context.h"
+#include "editor_workspace.h"
+#include "editor_preview.h"
+#include "editor_selection.h"
+#include "editor_persistence.h"
+#include "editor_tree_panel.h"
+#include "editor_ai_controller.h"
+
+namespace editor {
+
+static bool aiReadOnlyTurn(Application& app);
+static void aiRevealPendingInteraction(AiConversation& conversation);
+static std::string aiBase64(const std::string& bytes);
+static std::string aiToolLabel(std::string tool);
+static std::string aiLocalSummary(Application& app);
+static ordered_json aiFailure(const std::string& message);
+static ordered_json aiToolResponse(ordered_json result);
+static void aiReply(const std::shared_ptr<prefab_ai::BridgeRequest>& request, ordered_json response);
+static void aiRecordTool(Application& app, const std::string& name, const ordered_json& arguments, const ordered_json& result);
+static void aiAfterTool(Application& app, const std::string& name, const ordered_json& args, ordered_json result, const std::shared_ptr<prefab_ai::BridgeRequest>& request = nullptr);
+static ordered_json aiColorValue(const uint8_t* pixel);
+static ordered_json aiImageColors(const pr::Image& image, const ordered_json* sample = nullptr);
+static int aiResolveNode(const WorkspaceState& view, const ordered_json& value);
+static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, int id, const ordered_json& args, bool includeImage);
+
+static bool aiReadOnlyTurn(Application& app) {
+    return app.ai.activePermission == prefab_ai::Permission::ReadOnly;
+}
+
+bool aiStopAfterEditing(Application& app) {
+    return !aiReadOnlyTurn(app) && app.ai.commands.editingFinished() && app.ai.commands.hasEdits();
+}
+
+bool aiDocumentBusy(Application& app, const WorkspaceState& st) {
+    return app.ai.active && !aiReadOnlyTurn(app) && !app.ai.commands.editingFinished() && app.ai.target == st.editDocument;
+}
+
+void aiMessage(Application& app, AiConversation& conversation, const std::string& role, const std::string& text, bool delta ) {
+    if (delta && !conversation.messages.empty() && conversation.messages.back().role == role && conversation.messages.back().turnId == app.ai.turnId)
+        conversation.messages.back().text += text;
+    else {
+        AiMessage message; message.id = conversation.nextMessage++; message.role = role; message.text = text; message.turnId = app.ai.turnId;
+        conversation.messages.push_back(std::move(message));
+    }
+    conversation.scroll = true;
+}
+
+static void aiRevealPendingInteraction(AiConversation& conversation) {
+    // Questions and approvals block the active turn. Reveal them even when the
+    // user had scrolled up, then let normal wheel input take over again.
+    conversation.follow = true;
+    conversation.scroll = true;
+    conversation.unread = false;
+}
+
+void aiSetDraft(AiConversation& conversation, std::string text) {
+    conversation.input = std::move(text);
+    if (conversation.inputId) if (auto* state = ImGui::GetInputTextState(conversation.inputId)) state->ReloadUserBufAndMoveToEnd();
+}
+
+std::string aiConversationBase(Application& app, const WorkspaceState& st) {
+    return st.editDocument->identity() + "|" + std::to_string(app.ai.provider) + "|" + workspacePathKey(st.prefabRoot) + "|" + app.ai.preferences[app.ai.provider].executable;
+}
+
+AiConversation& aiNewConversation(Application& app, const WorkspaceState& st) {
+    const auto base = aiConversationBase(app, st), key = base + "|chat=" + std::to_string(app.ai.nextConversation++);
+    auto conversation = std::make_unique<AiConversation>(); conversation->base = base; conversation->key = key;
+    conversation->document = st.editDocument; conversation->focusInput = true; conversation->provider = app.ai.provider;
+    auto* result = conversation.get(); app.ai.conversations[key] = std::move(conversation); app.ai.selectedConversations[base] = key;
+    return *result;
+}
+
+AiConversation& aiConversation(Application& app, const WorkspaceState& st) {
+    const auto base = aiConversationBase(app, st);
+    auto found = app.ai.selectedConversations.find(base);
+    if (found != app.ai.selectedConversations.end()) {
+        auto item = app.ai.conversations.find(found->second);
+        if (item != app.ai.conversations.end()) return *item->second;
+    }
+    const auto suffix = base.substr(base.find('|'));
+    for (auto& item : app.ai.conversations) if (item.second->document.lock() == st.editDocument && item.second->base.substr(item.second->base.find('|')) == suffix) {
+        const auto oldBase = item.second->base;
+        auto selected = app.ai.selectedConversations.find(oldBase);
+        const auto selectedKey = selected == app.ai.selectedConversations.end() ? item.first : selected->second;
+        for (auto& existing : app.ai.conversations) if (existing.second->base == oldBase) existing.second->base = base;
+        app.ai.selectedConversations[base] = selectedKey; return *app.ai.conversations.at(selectedKey);
+    }
+    return aiNewConversation(app, st);
+}
+
+ordered_json aiPreferences(Application& app) {
+    ordered_json choices = ordered_json::array();
+    for (const auto& p : app.ai.preferences) choices.push_back({{"executable", p.executable}, {"model", p.model}, {"effort", p.effort}});
+    return {{"provider", app.ai.provider}, {"providers", choices}, {"permission", int(app.ai.permission)}, {"ctrlEnter", app.ai.ctrlEnter}, {"skillDirectories", app.ai.skillDirectories}};
+}
+
+void loadAiPreferences(Application& app, const ordered_json& value) {
+    if (!value.is_object()) return;
+    auto number = [&](const char* key, int def) { return value.contains(key) && value[key].is_number_integer() ? std::clamp(value[key].get<int>(), 0, 2) : def; };
+    app.ai.provider = number("provider", 0);
+    // 权限选择已从 AI 编辑器工具栏移除，始终使用当前预制自动编辑。
+    // 读取旧状态时也统一迁移，避免界面显示固定文案但实际仍处于只读或确认模式。
+    app.ai.permission = prefab_ai::Permission::AutoEdit;
+    if (value.contains("ctrlEnter") && value["ctrlEnter"].is_boolean()) app.ai.ctrlEnter = value["ctrlEnter"].get<bool>();
+    if (value.contains("skillDirectories") && value["skillDirectories"].is_array())
+        for (const auto& path : value["skillDirectories"]) if (path.is_string()) app.ai.skillDirectories.push_back(path.get<std::string>());
+    if (!value.contains("providers") || !value["providers"].is_array()) return;
+    for (size_t i = 0; i < std::min<size_t>(3, value["providers"].size()); ++i) {
+        const auto& p = value["providers"][i]; if (!p.is_object()) continue;
+        auto read = [&](const char* key, std::string& out) { if (p.contains(key) && p[key].is_string()) out = p[key].get<std::string>(); };
+        read("executable", app.ai.preferences[i].executable); read("model", app.ai.preferences[i].model); read("effort", app.ai.preferences[i].effort);
+    }
+}
+
+WorkspaceState* aiTargetView(Application& app) {
+    if (!app.sessionReady) return nullptr;
+    WorkspaceState* ready = nullptr;
+    WorkspaceState* pending = nullptr;
+    for (const auto& view : app.session.workspaces) if (view->editDocument == app.ai.target) {
+        if (view->workspaceReady) {
+            if (view->workspaceId == app.ai.targetWorkspace) return view.get();
+            if (!ready || view->workspaceId == app.session.activeId) ready = view.get();
+        } else if (!pending) pending = view.get();
+    }
+    if (ready) return ready;
+    if (pending) prepareWorkspace(app, *pending);
+    return pending && pending->workspaceReady && pending->editDocument == app.ai.target ? pending : nullptr;
+}
+
+static std::string aiBase64(const std::string& bytes) {
+    static const char* alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string encoded; encoded.reserve((bytes.size() + 2) / 3 * 4);
+    for (size_t i = 0; i < bytes.size(); i += 3) {
+        unsigned n = static_cast<unsigned char>(bytes[i]) << 16;
+        if (i + 1 < bytes.size()) n |= static_cast<unsigned char>(bytes[i + 1]) << 8;
+        if (i + 2 < bytes.size()) n |= static_cast<unsigned char>(bytes[i + 2]);
+        encoded += alphabet[n >> 18]; encoded += alphabet[(n >> 12) & 63];
+        encoded += i + 1 < bytes.size() ? alphabet[(n >> 6) & 63] : '=';
+        encoded += i + 2 < bytes.size() ? alphabet[n & 63] : '=';
+    }
+    return encoded;
+}
+
+static std::string aiToolLabel(std::string tool) {
+    const auto prefix = tool.find("prefab_");
+    if (prefix != std::string::npos) tool = tool.substr(prefix);
+    const auto nested = tool.find("prefab_", 7);
+    if (nested != std::string::npos) tool = tool.substr(nested);
+    static const std::map<std::string, std::string> labels = {
+        {"prefab_get_context", "读取当前预制"}, {"prefab_get_tree", "查看节点树"},
+        {"prefab_get_properties", "读取节点与组件属性"}, {"prefab_get_component_catalog", "查看可用组件"},
+        {"prefab_search_resources", "查找现有资源"}, {"prefab_capture_screenshot", "查看最新预览图"},
+        {"prefab_capture_node_screenshot", "查看节点截图"}, {"prefab_inspect_node_visual", "分析节点颜色"},
+        {"prefab_apply_operations", "修改预制"}, {"prefab_finish_editing", "结束编辑"},
+        {"prefab_ask_user", "等待补充信息"}, {"prefab_read_skill_resource", "读取技能资料"}, {"prefab_search_bound_script", "查询绑定脚本"}};
+    const auto found = labels.find(tool);
+    return found == labels.end() ? tool : found->second;
+}
+
+void aiRepairViews(Application& app) {
+    if (!app.sessionReady || !app.ai.target) return;
+    for (const auto& view : app.session.workspaces) if (view->editDocument == app.ai.target) {
+        const auto oldPrimary = view->selection.selectedNodes.find(view->selection.selectedNodeId);
+        const bool primaryReplaced = oldPrimary != view->selection.selectedNodes.end() &&
+            oldPrimary->second != app.ai.target->objectToken(view->selection.selectedNodeId);
+        if (primaryReplaced) view->selection.selectedNodeId = -1;
+        repairNodeSelection(*view);
+        if (!app.ai.target->validObject(view->selection.selectedNodeId)) singleNodeSelection(*view, rootId(app.ai.target->doc.arr));
+        view->selection.selPath.clear(); view->selection.selHit = -1; view->selection.hoverCands.clear(); view->selection.hoverIdx = 0;
+        view->selection.treeHoverPath.clear(); view->editing.ctxPath.clear(); view->editing.ctxRequest.clear();
+        view->panels.expandTreePath.clear(); view->panels.expandTreePending = false;
+        view->editing.nodeMoveRequest = {}; view->playback.sfxPlaying = false; view->preview.previewInvalidated = true;
+        for (int id : app.ai.target->removedObjects) {
+            view->selection.hiddenNodes.erase(id); view->selection.forcedVisibleNodes.erase(id); view->playback.sfxNodeTimes.erase(id);
+        }
+        view->panels.inspectorUi.forgetRemovedObjects(app.ai.target->removedObjects);
+    }
+    broadcastDocumentChanges(app);
+}
+
+static std::string aiLocalSummary(Application& app) {
+    const auto summary = app.ai.commands.summary();
+    std::string text;
+    const std::pair<const char*, const char*> categories[] = {
+        {"propertiesChanged", "属性修改"}, {"nodesAdded", "新增节点"}, {"nodesRemoved", "删除节点"},
+        {"nodesMoved", "移动节点"}, {"componentsAdded", "新增组件"}, {"componentsRemoved", "删除组件"}, {"arrayEdits", "数组调整"}};
+    for (const auto& category : categories) {
+        const auto count = summary.value(category.first, uint64_t(0));
+        if (count) { if (!text.empty()) text += "，"; text += std::string(category.second) + " " + std::to_string(count) + " 项"; }
+    }
+    return text.empty() ? "本轮未产生修改" : text;
+}
+
+static ordered_json aiFailure(const std::string& message) {
+    return {{"content", ordered_json::array({{{"type", "text"}, {"text", message}}})}, {"isError", true}};
+}
+
+static ordered_json aiToolResponse(ordered_json result) {
+    ordered_json content = ordered_json::array();
+    if (result.contains("data") && result["data"].is_object() && result["data"].contains("content")) {
+        content = result["data"]["content"]; result["data"].erase("content");
+    }
+    const bool ok = result.value("ok", false); content.push_back({{"type", "text"}, {"text", result.dump()}});
+    return {{"content", content}, {"isError", !ok}};
+}
+
+static void aiReply(const std::shared_ptr<prefab_ai::BridgeRequest>& request, ordered_json response) {
+    if (request) {
+        request->waitingForUser = false;
+        try { request->response.set_value(std::move(response)); } catch (const std::future_error&) {}
+    }
+}
+
+void cancelAiTask(Application& app) {
+    if (!app.ai.active || app.ai.cancelling) return;
+    app.ai.cancelling = true;
+    aiReply(app.ai.approvalRequest, aiFailure("用户已停止任务")); app.ai.approvalRequest.reset(); app.ai.approval = {};
+    aiReply(app.ai.questionRequest, aiFailure("用户已停止任务")); app.ai.questionRequest.reset(); app.ai.question = {};
+    app.ai.nativeQuestionId.clear(); app.ai.answers.clear();
+    if (app.ai.commands.editingFinished()) app.ai.active->session.finishEditing(); else app.ai.active->session.cancel();
+    app.ai.status = "正在停止；已完成的修改保留，可撤销。";
+}
+
+void announceAiCompletion(Application& app) {
+    if (!app.ai.active || !aiStopAfterEditing(app) || app.ai.completionAnnounced) return;
+    app.ai.completionAnnounced = true; app.ai.finishAt = GetTickCount64();
+    aiMessage(app, *app.ai.active, "完成", "编辑已完成：" + aiLocalSummary(app) + "。" + (app.ai.target && app.ai.target->dirty() ? "当前有未保存修改，可保存或撤销。" : "当前无未保存修改。"));
+}
+
+static void aiRecordTool(Application& app, const std::string& name, const ordered_json& arguments, const ordered_json& result) {
+    const bool ok = result.value("ok", false);
+    std::string summary = aiToolLabel(name) + (ok ? "：完成" : "：失败");
+    if (ok && name == "prefab_apply_operations" && arguments.contains("operations")) summary += "（" + std::to_string(arguments["operations"].size()) + " 项操作，可撤销）";
+    if (!ok && result.contains("error")) summary += "\n" + result["error"].value("message", result["error"].dump());
+    if (app.ai.active) aiMessage(app, *app.ai.active, "操作", summary);
+}
+
+static void aiAfterTool(Application& app, const std::string& name, const ordered_json& args, ordered_json result, const std::shared_ptr<prefab_ai::BridgeRequest>& request ) {
+    if (name == "prefab_apply_operations" && result.value("ok", false)) aiRepairViews(app);
+    aiRecordTool(app, name, args, result); aiReply(request, aiToolResponse(std::move(result)));
+    if (aiStopAfterEditing(app) && !app.ai.completionAnnounced) { announceAiCompletion(app); app.ai.finishingReply = request; }
+}
+
+ordered_json aiApprove(Application& app, bool allow) {
+    if (app.ai.approval.empty()) return {{"ok", false}, {"error", {{"code", "no_approval"}, {"message", "没有待确认修改"}}}};
+    const auto args = app.ai.approval; auto request = app.ai.approvalRequest; app.ai.approvalRequest.reset(); app.ai.approval = {};
+    ordered_json result;
+    if (!allow || app.ai.cancelling || (request && request->cancelled)) result = {{"ok", false}, {"error", {{"code", "user_rejected"}, {"message", "用户拒绝了这批修改"}}}};
+    else result = app.ai.commands.approve(args);
+    aiAfterTool(app, "prefab_apply_operations", args, result, request); return result;
+}
+
+void aiAnswerQuestion(Application& app) {
+    if (app.ai.question.empty() || !app.ai.active) return;
+    ordered_json answers = ordered_json::object(); std::string displayed;
+    for (const auto& answer : app.ai.answers) { answers[answer.first] = {{"answers", ordered_json::array({answer.second})}}; if (!displayed.empty()) displayed += "\n"; displayed += answer.second; }
+    bool replied = true;
+    if (!app.ai.nativeQuestionId.empty()) replied = app.ai.active->session.replyQuestion(app.ai.nativeQuestionId, answers);
+    else if (!app.ai.questionRequest || !app.ai.questionRequest->cancelled) aiReply(app.ai.questionRequest, aiToolResponse({{"ok", true}, {"answer", displayed}, {"turnId", app.ai.turnId}}));
+    else replied = false;
+    if (replied) aiMessage(app, *app.ai.active, "你", displayed); else aiMessage(app, *app.ai.active, "错误", "问题已失效，回答未发送。");
+    app.ai.questionRequest.reset(); app.ai.nativeQuestionId.clear(); app.ai.question = {}; app.ai.answers.clear();
+}
+
+bool aiPauseTool(Application& app, const std::string& name, const ordered_json& args, const ordered_json& result, const std::shared_ptr<prefab_ai::BridgeRequest>& request ) {
+    if (result.value("ok", false) || !result.contains("error")) return false;
+    const auto code = result["error"].value("code", "");
+    if (code == "approval_required") {
+        app.ai.approval = args; app.ai.approvalRequest = request;
+        if (request) request->waitingForUser = true;
+        if (app.ai.active) { app.ai.active->session.setWaitingForUser(true); aiRevealPendingInteraction(*app.ai.active); }
+        return true;
+    }
+    if (code == "user_input_required") {
+        ordered_json options = ordered_json::array();
+        for (const auto& option : args.value("options", ordered_json::array())) options.push_back({{"label", option}, {"description", ""}});
+        app.ai.question = {{"questions", ordered_json::array({{{"id", "answer"}, {"question", args.value("question", "")}, {"options", options}}})}};
+        app.ai.answers.clear(); app.ai.nativeQuestionId.clear(); app.ai.questionRequest = request;
+        if (request) request->waitingForUser = true;
+        if (app.ai.active) { app.ai.active->session.setWaitingForUser(true); aiRevealPendingInteraction(*app.ai.active); }
+        return true;
+    }
+    return false;
+}
+
+void aiUpdateModels(AiPreference& pref, const ordered_json& payload) {
+    if (!payload.is_array()) return;
+    pref.models.clear();
+    for (const auto& item : payload) {
+        prefab_ai::Model model; model.id = item.value("id", ""); model.label = item.value("label", model.id); model.defaultEffort = item.value("defaultEffort", "");
+        if (item.contains("efforts") && item["efforts"].is_array()) model.efforts = item["efforts"].get<std::vector<std::string>>();
+        if (!model.id.empty()) pref.models.push_back(std::move(model));
+    }
+}
+
+void aiDiscover(Application& app, WorkspaceState& st, bool force ) {
+    auto& pref = app.ai.preferences[app.ai.provider]; if (pref.discovery && pref.discovery->busy()) return;
+    prefab_ai::SessionConfig config; config.provider = static_cast<prefab_ai::Provider>(app.ai.provider);
+    config.exe = pref.executable.empty() ? prefab_ai::findProviderExecutable(config.provider) : pref.executable;
+    std::error_code ec; config.cwd = fs::absolute(u8path(st.prefabRoot), ec).u8string();
+    const auto key = config.exe + "|" + config.cwd;
+    if (!force && (std::getenv("PREFAB_AI_DISABLE_DISCOVERY") || key == pref.discoveredFor)) return;
+    pref.discoveredFor = key; pref.discoveryError.clear();
+    if (!pref.discovery) pref.discovery = std::make_unique<prefab_ai::AiSession>();
+    pref.discovery->discover(config, pref.discoveryError);
+}
+
+static ordered_json aiColorValue(const uint8_t* pixel) {
+    char hex[8]; std::snprintf(hex, sizeof(hex), "#%02X%02X%02X%02X", pixel[0], pixel[1], pixel[2], pixel[3]);
+    return {{"rgb", {pixel[0], pixel[1], pixel[2]}}, {"hex", hex}, {"alpha", pixel[3]}};
+}
+
+static ordered_json aiImageColors(const pr::Image& image, const ordered_json* sample ) {
+    ordered_json out = ordered_json::object();
+    if (image.empty()) return out;
+    auto point = [&](int x, int y) { x = std::clamp(x, 0, image.width - 1); y = std::clamp(y, 0, image.height - 1); return aiColorValue(image.at(x, y)); };
+    out["center"] = point(image.width / 2, image.height / 2);
+    if (sample && sample->is_object()) {
+        const double x = std::clamp(sample->value("x", 0.5), 0.0, 1.0), y = std::clamp(sample->value("y", 0.5), 0.0, 1.0);
+        out["sample"] = point(static_cast<int>(std::round(x * (image.width - 1))), static_cast<int>(std::round(y * (image.height - 1))));
+    }
+    uint64_t sums[4] = {}, count = 0; std::map<std::tuple<int, int, int>, uint64_t> histogram;
+    for (int y = 0; y < image.height; ++y) for (int x = 0; x < image.width; ++x) {
+        const auto* p = image.at(x, y); if (!p[3]) continue;
+        for (int c = 0; c < 4; ++c) sums[c] += p[c]; ++count;
+        ++histogram[{p[0], p[1], p[2]}];
+    }
+    if (count) {
+        uint8_t average[4] = {static_cast<uint8_t>(sums[0] / count), static_cast<uint8_t>(sums[1] / count), static_cast<uint8_t>(sums[2] / count), static_cast<uint8_t>(sums[3] / count)};
+        out["opaquePixelCount"] = count; out["average"] = aiColorValue(average);
+        auto dominant = std::max_element(histogram.begin(), histogram.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+        uint8_t main[4] = {static_cast<uint8_t>(std::get<0>(dominant->first)), static_cast<uint8_t>(std::get<1>(dominant->first)), static_cast<uint8_t>(std::get<2>(dominant->first)), 255};
+        out["dominant"] = aiColorValue(main); out["dominantPixelCount"] = dominant->second;
+    }
+    return out;
+}
+
+static int aiResolveNode(const WorkspaceState& view, const ordered_json& value) {
+    if (!value.is_object() || !value.contains("id") || !value.contains("token")) throw std::runtime_error("节点引用必须包含 id 和 token");
+    const int id = value.at("id").get<int>();
+    if (!view.editDocument->validObject(id) || !isNode(view.editDocument->doc.arr[id]) || view.editDocument->objectToken(id) != value.at("token").get<uint64_t>()) throw std::runtime_error("节点引用已失效，请重新读取节点树");
+    return id;
+}
+
+static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, int id, const ordered_json& args, bool includeImage) {
+    if (!view.preview.previewTree || view.preview.renderedRevision != view.editDocument->revision || view.preview.previewInvalidated)
+        if (!renderPrefab(app, view, view.currentAbs, true)) throw std::runtime_error("最新预览渲染失败");
+    if (!ensurePreviewPixels(view)) throw std::runtime_error("无法取得预览图：GPU 画面读取失败");
+    if (view.preview.lastImage.empty()) throw std::runtime_error("无法取得预览图：渲染结果为空");
+    const auto rectIt = view.preview.lastNodeRects.find(id); if (rectIt == view.preview.lastNodeRects.end()) throw std::runtime_error("节点没有可见的渲染区域");
+    const auto rect = rectIt->second; auto displayed = pr::cropImage(view.preview.lastImage, rect.x0, rect.y0, rect.x1 + 1, rect.y1 + 1);
+    const double outputScale = std::clamp(args.value("scale", 1.0), 0.1, 4.0);
+    if (std::abs(outputScale - 1.0) > 1e-9) displayed = pr::resizeBilinear(displayed, std::max(1, static_cast<int>(std::round(displayed.width * outputScale))), std::max(1, static_cast<int>(std::round(displayed.height * outputScale))));
+    std::string png, error; if (!pr::encodePngRgba(displayed, png, error)) throw std::runtime_error("节点截图编码失败：" + error);
+    ordered_json out = {{"node", { {"id", id}, {"name", view.editDocument->doc.arr[id].value("_name", "")}, {"path", nodePath(view.editDocument->doc.arr, id)} }},
+                        {"bounds", {{"x", rect.x0}, {"y", rect.y0}, {"width", displayed.width}, {"height", displayed.height}}},
+                        {"displayColors", aiImageColors(displayed, args.contains("sample") ? &args["sample"] : nullptr)}};
+    if (includeImage) out["content"] = ordered_json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", aiBase64(png)}}});
+    auto* node = view.preview.previewTree->byIdx.at(id); auto* sprite = node->getEnabledComponent("cc.Sprite");
+    if (sprite && sprite->json().contains("_spriteFrame") && sprite->json()["_spriteFrame"].is_object()) {
+        const auto uuid = sprite->json()["_spriteFrame"].value("__uuid__", ""); auto index = pr::AssetIndex::forPrefab(documentContextPath(view)); pr::AtlasCache atlas(*index); const auto* meta = index->resolveSpriteFrame(uuid);
+        if (meta) { pr::Image raw; if (atlas.getSpriteImage(*meta, raw)) { std::string rawPng; if (pr::encodePngRgba(raw, rawPng, error)) { out["source"] = {{"available", true}, {"uuid", uuid}, {"frame", meta->sprite}, {"texturePath", pr::spriteTexturePath(*index, *meta)}, {"width", raw.width}, {"height", raw.height}, {"colors", aiImageColors(raw)}, {"content", ordered_json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", aiBase64(rawPng)}}})}}; } } }
+        if (!out.contains("source")) out["source"] = {{"available", false}, {"reason", meta ? "SpriteFrame 贴图无法解码" : "SpriteFrame UUID 无法解析"}};
+    } else out["source"] = {{"available", false}, {"reason", "节点没有可解析的 cc.Sprite SpriteFrame"}};
+    return out;
+}
+
+void pollAiTasks(Application& app) {
+    for (auto& pref : app.ai.preferences) if (pref.discovery) for (const auto& event : pref.discovery->drainEvents()) {
+        if (event.kind == prefab_ai::EventKind::Models) aiUpdateModels(pref, event.payload);
+        if (event.kind == prefab_ai::EventKind::Error) pref.discoveryError = event.text;
+    }
+    for (auto& entry : app.ai.conversations) if (entry.second.get() != app.ai.active && entry.second->bridge) {
+        for (int n = 0; n < 8; ++n) {
+            auto request = entry.second->bridge->takeRequest(); if (!request) break;
+            aiReply(request, request->request.value("method", "") == "tools/list" ? ordered_json{{"tools", prefab_ai::editorToolSchemas()}} : aiFailure("当前没有活动轮次，请勿重放旧请求"));
+        }
+        bool hasView = false;
+        if (app.sessionReady) for (const auto& view : app.session.workspaces) if (view->editDocument == entry.second->document.lock()) { hasView = true; break; }
+        const auto selected = app.ai.selectedConversations.find(entry.second->base);
+        const auto& latest = app.ai.latestConnection[entry.second->provider];
+        if ((!hasView || (!latest.empty() && latest != entry.first) || (selected != app.ai.selectedConversations.end() && selected->second != entry.first)) && entry.second->session.connected()) entry.second->session.disconnect();
+    }
+    if (!app.ai.active) return;
+    app.ai.active->session.setWaitingForUser(!app.ai.approval.empty() || !app.ai.question.empty());
+    if (aiStopAfterEditing(app)) {
+        announceAiCompletion(app);
+        if (!app.ai.finishStopSent && app.ai.finishingReply && (app.ai.finishingReply->responseDelivered || app.ai.finishingReply->cancelled || GetTickCount64() - app.ai.finishAt >= 3000)) {
+            app.ai.active->session.finishEditing(); app.ai.finishStopSent = true; app.ai.finishingReply.reset();
+        }
+    }
+    if (!aiTargetView(app) || (app.sessionReady && app.session.exitRequested)) cancelAiTask(app);
+    if (app.ai.approvalRequest && app.ai.approvalRequest->cancelled) { app.ai.approvalRequest.reset(); app.ai.approval = {}; }
+    if (app.ai.questionRequest && app.ai.questionRequest->cancelled) { app.ai.questionRequest.reset(); app.ai.question = {}; app.ai.answers.clear(); }
+    auto request = app.ai.waiting ? app.ai.waiting : (app.ai.active->bridge ? app.ai.active->bridge->takeRequest() : nullptr);
+    if (request) {
+        app.ai.waiting.reset();
+        try {
+            const auto method = request->request.value("method", std::string());
+            if (request->cancelled || app.ai.cancelling) aiReply(request, aiFailure("任务已停止"));
+            else if (method == "tools/list") aiReply(request, {{"tools", prefab_ai::editorToolSchemas(!app.ai.commands.selectedSkills().empty())}});
+            else if (method != "tools/call" || !app.ai.target) aiReply(request, aiFailure("没有可编辑的任务文档"));
+            else {
+                const auto& params = request->request.at("params"); const auto name = params.at("name").get<std::string>();
+                const auto args = params.value("arguments", ordered_json::object());
+                if ((!app.ai.approval.empty() && name == "prefab_apply_operations") || (!app.ai.question.empty() && name == "prefab_ask_user")) aiReply(request, aiFailure("请先等待用户完成当前确认"));
+                else {
+                    auto result = app.ai.commands.call(name, args);
+                    if (result.contains("data") && result["data"].is_object() && result["data"].value("loading", false)) app.ai.waiting = request;
+                    else if (!aiPauseTool(app, name, args, result, request)) aiAfterTool(app, name, args, std::move(result), request);
+                }
+            }
+        } catch (const std::exception& e) { aiReply(request, aiFailure(e.what())); }
+    }
+    bool finished = app.ai.simulated && (app.ai.cancelling || app.ai.simulatedDone), success = app.ai.simulatedDone && app.ai.simulatedSuccess && !app.ai.cancelling;
+    for (const auto& event : app.ai.active->session.drainEvents()) {
+        if (!event.turnId.empty() && event.turnId != app.ai.turnId) continue;
+        switch (event.kind) {
+        case prefab_ai::EventKind::Text: if (!aiStopAfterEditing(app)) aiMessage(app, *app.ai.active, "AI", event.text, true); break;
+        case prefab_ai::EventKind::Error: aiMessage(app, *app.ai.active, "错误", event.text); break;
+        case prefab_ai::EventKind::Status: app.ai.status = event.payload.is_object() && event.payload.contains("tool") ? aiToolLabel(event.payload.value("tool", event.text)) + "…" : event.text; break;
+        case prefab_ai::EventKind::Connection: app.ai.active->connection = event.text; app.ai.status = event.text; break;
+        case prefab_ai::EventKind::Models: aiUpdateModels(app.ai.preferences[app.ai.activeProvider], event.payload); break;
+        case prefab_ai::EventKind::Question:
+            if (!app.ai.question.empty()) app.ai.active->session.replyQuestion(event.payload.value("requestId", ""), ordered_json::object());
+            else { app.ai.question = event.payload; app.ai.nativeQuestionId = event.payload.value("requestId", ""); app.ai.answers.clear(); aiRevealPendingInteraction(*app.ai.active); }
+            break;
+        case prefab_ai::EventKind::Done: finished = true; success = event.payload.value("success", false); break;
+        }
+    }
+    if (finished) {
+        if (!success && !app.ai.cancelling && app.ai.active->input.empty()) {
+            aiSetDraft(*app.ai.active, app.ai.active->submitted);
+            aiMessage(app, *app.ai.active, "状态", "本轮未完成，已恢复发送内容；可修改后重新发送。已完成的修改仍保留。");
+        }
+        if (!app.ai.completionAnnounced && !aiReadOnlyTurn(app)) aiMessage(app, *app.ai.active, "完成", std::string(success ? "本轮已结束：" : "本轮已停止：") + aiLocalSummary(app) + "。");
+        aiReply(app.ai.waiting, aiFailure("任务已结束")); aiReply(app.ai.approvalRequest, aiFailure("任务已结束")); aiReply(app.ai.questionRequest, aiFailure("任务已结束"));
+        app.ai.waiting.reset(); app.ai.approvalRequest.reset(); app.ai.questionRequest.reset(); app.ai.finishingReply.reset();
+        app.ai.approval = {}; app.ai.question = {}; app.ai.answers.clear(); app.ai.nativeQuestionId.clear();
+        app.ai.commands.clear(); app.ai.target.reset(); app.ai.active = nullptr; app.ai.cancelling = false; app.ai.simulatedDone = false; app.ai.status.clear();
+        if (app.sessionReady && !app.session.workspaces.empty()) saveGuiState(app, *app.session.workspaces.front());
+    }
+}
+
+bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate ) {
+    if (discover) { aiDiscover(app, st, true); return true; }
+    if (app.ai.active) return false;
+    auto& conversation = aiConversation(app, st);
+    if (!st.editDocument->hasDocument()) { aiMessage(app, conversation, "错误", "请先打开或新建 Prefab"); return false; }
+    if (conversation.input.find_first_not_of(" \t\r\n") == std::string::npos) return false;
+    std::error_code ec; const auto cwd = fs::absolute(u8path(st.prefabRoot), ec);
+    if (ec || !fs::is_directory(cwd, ec)) { aiMessage(app, conversation, "错误", "预制列表根目录不存在"); return false; }
+    std::vector<prefab_ai::SkillEntry> skills; std::string error;
+    if (!prefab_ai::SkillCatalog::load(conversation.skills, skills, error)) { aiMessage(app, conversation, "错误", error); return false; }
+    for (const auto& view : app.session.workspaces) if (view->editDocument == st.editDocument) {
+        finishMoveDrag(*view);
+        if ((view->panels.renameNodeId >= 0 && !commitNodeRename(app, *view)) || !view->panels.inspectorUi.commitAll(*st.editDocument)) {
+            aiMessage(app, conversation, "错误", "请先修正节点名称或属性草稿：" + view->panels.inspectorUi.error); requestWorkspace(app, "activate", view->workspaceId); return false;
+        }
+        view->panels.inspectorUi.reset(); view->editing.nodeMoveRequest = {};
+    }
+    if (!conversation.bridge) {
+        auto bridge = std::make_unique<prefab_ai::EditorBridge>();
+        if (!bridge->start(error)) { aiMessage(app, conversation, "错误", error); return false; }
+        conversation.bridge = std::move(bridge);
+    }
+    // Drain old queued requests before issuing the next lease.
+    for (int n = 0; n < 64; ++n) {
+        auto old = conversation.bridge->takeRequest(); if (!old) break;
+        aiReply(old, old->request.value("method", "") == "tools/list" ? ordered_json{{"tools", prefab_ai::editorToolSchemas()}} : aiFailure("旧轮次已结束，请读取新上下文"));
+    }
+    app.ai.target = st.editDocument; app.ai.cwd = cwd.u8string(); app.ai.targetWorkspace = st.workspaceId;
+    app.ai.activeKey = conversation.key; app.ai.targetName = st.currentAbs.empty() ? st.currentName : st.currentAbs;
+    app.ai.turnId = std::to_string(GetCurrentProcessId()) + ":" + std::to_string(app.ai.nextTurn++);
+    app.ai.activeProvider = app.ai.provider; app.ai.activePermission = app.ai.permission;
+    app.ai.cancelling = false; app.ai.simulated = simulate; app.ai.simulatedDone = false; app.ai.simulatedSuccess = true;
+    app.ai.completionAnnounced = app.ai.finishStopSent = false; app.ai.finishAt = 0; app.ai.finishingReply.reset();
+    std::vector<int> selected;
+    for (const auto& node : st.selection.selectedNodes) if (st.editDocument->objectToken(node.first) == node.second) selected.push_back(node.first);
+    if (selected.empty() && st.selection.selectedNodeId >= 0) selected.push_back(st.selection.selectedNodeId);
+    app.ai.commands.bind(st.editDocument, selected, app.ai.cwd); app.ai.commands.configureTurn(app.ai.turnId, app.ai.activePermission, skills);
+    app.ai.commands.searchResources = [&app](const ordered_json& query) -> ordered_json {
+        auto* view = aiTargetView(app); if (!view) throw std::runtime_error("目标文档已关闭"); return view->panels.inspectorUi.searchAssets(documentContextPath(*view), query);
+    };
+    app.ai.commands.captureScreenshot = [&app](const ordered_json&) -> ordered_json {
+        auto* view = aiTargetView(app); if (!view) throw std::runtime_error("目标文档已关闭");
+        if ((view->preview.renderedRevision != view->editDocument->revision || view->preview.previewInvalidated) && !renderPrefab(app, *view, view->currentAbs, true)) throw std::runtime_error("最新修改渲染失败，不能返回旧截图");
+        if (!ensurePreviewPixels(*view)) throw std::runtime_error("无法取得预览图：GPU 画面读取失败");
+        if (view->preview.lastImage.empty()) throw std::runtime_error("无法取得预览图：渲染结果为空");
+        std::string png, error; if (view->preview.lastImage.empty() || !pr::encodePngRgba(view->preview.lastImage, png, error)) throw std::runtime_error("无法取得预览图：" + error);
+        return {{"width", view->preview.lastImage.width}, {"height", view->preview.lastImage.height}, {"content", ordered_json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", aiBase64(png)}}})}};
+    };
+    app.ai.commands.captureNodeScreenshot = [&app](const ordered_json& args) -> ordered_json {
+        auto* view = aiTargetView(app); if (!view) throw std::runtime_error("目标文档已关闭");
+        const int id = aiResolveNode(*view, args.at("object"));
+        return aiNodeVisualResult(app, *view, id, args, true);
+    };
+    app.ai.commands.inspectNodeVisual = [&app](const ordered_json& args) -> ordered_json {
+        auto* view = aiTargetView(app); if (!view) throw std::runtime_error("目标文档已关闭");
+        const int id = aiResolveNode(*view, args.at("object"));
+        return aiNodeVisualResult(app, *view, id, args, false);
+    };
+    auto& pref = app.ai.preferences[app.ai.provider]; prefab_ai::SessionConfig config;
+    config.provider = static_cast<prefab_ai::Provider>(app.ai.provider); config.exe = pref.executable.empty() ? prefab_ai::findProviderExecutable(config.provider) : pref.executable;
+    config.cwd = app.ai.cwd; config.documentId = st.editDocument->identity(); config.model = pref.model; config.effort = pref.effort; config.turnId = app.ai.turnId;
+    config.exposeSkillResource = !skills.empty();
+    wchar_t module[32768]{}; const auto length = GetModuleFileNameW(nullptr, module, 32768); config.bridgeExe = fs::path(std::wstring(module, length)).u8string();
+    config.pipeName = conversation.bridge->pipeName(); config.token = conversation.bridge->token();
+    config.instructions = "本轮 turnId=" + app.ai.turnId + "。每次工具请求携带该 turnId，不能沿用旧轮次。模式=execute，权限=" + std::string(prefab_ai::permissionName(app.ai.activePermission)) + "。每次修改读取最新 revision 和对象 token；用唯一 requestId。";
+    config.instructions += "执行模式允许编辑，但先按用户意图处理：提问、解释或查看信息时，读取上下文后完整回答，不要调用 finish_editing。只有用户要求修改时才用编辑器工具修改当前内存预制，不要直接写文件或运行命令。实际修改后的最后一批设置 finishEditing=true，或检查完成后调用 prefab_finish_editing；已有修改时不再生成完成报告，由编辑器显示本地摘要。如果本轮没有修改，则仍需完整回答问题或解释无需修改的原因，正常结束回复。";
+    config.instructions += "视觉问题调用 prefab_capture_node_screenshot；精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。Toggle 等运行时行为检查先读取 context.boundScripts，再用 prefab_search_bound_script 查询绑定脚本；没有脚本证据时只能标为待代码确认，不要把静态字段直接判错。需要用户补充时调用 prefab_ask_user。当前技能仅可使用预制工具、绑定脚本只读搜索和技能文本读取，不提供脚本执行、外部服务或插件执行能力。上一轮技能选择已失效，仅采用下列当前技能。\n";
+    for (const auto& skill : skills) config.instructions += "\n当前技能：" + skill.name + "\n技能路径：" + skill.path + "\n" + skill.instructions + "\n";
+    const std::string prompt = "当前上下文：\n" + app.ai.commands.call("prefab_get_context", ordered_json::object()).dump() + "\n用户要求：\n" + conversation.input;
+    app.ai.active = &conversation;
+    if (!simulate && !conversation.session.start(config, prompt, error)) { aiMessage(app, conversation, "错误", error); app.ai.active = nullptr; app.ai.target.reset(); app.ai.commands.clear(); return false; }
+    app.ai.latestConnection[app.ai.provider] = conversation.key;
+    if (conversation.messages.empty()) conversation.title = conversation.input.substr(0, conversation.input.find('\n'));
+    conversation.submitted = conversation.input;
+    aiMessage(app, conversation, "你", conversation.input); aiSetDraft(conversation, ""); conversation.focusInput = true;
+    conversation.follow = true; conversation.scroll = true; app.ai.status = "正在处理…"; saveGuiState(app, st); return true;
+}
+
+void shutdownAi(Application& app) {
+    cancelAiTask(app); aiReply(app.ai.waiting, aiFailure("工具已关闭")); app.ai.waiting.reset();
+    for (auto& pref : app.ai.preferences) { if (pref.discovery) pref.discovery->cancel(); pref.discovery.reset(); }
+    for (auto& entry : app.ai.conversations) if (entry.second->bridge) entry.second->bridge->stop();
+    app.ai.conversations.clear(); app.ai.active = nullptr; app.ai.target.reset(); app.ai.commands.clear();
+}
+}

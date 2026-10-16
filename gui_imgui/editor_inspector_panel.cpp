@@ -1,0 +1,338 @@
+#include "editor_context.h"
+#include "editor_workspace.h"
+#include "editor_preview.h"
+#include "editor_playback.h"
+#include "editor_reference.h"
+#include "editor_inspector_panel.h"
+#include "editor_theme.h"
+#include "editor_persistence.h"
+#include "editor_edit_actions.h"
+#include "editor_test_driver.h"
+#include "editor_layout.h"
+#include "editor_ai_controller.h"
+
+namespace editor {
+
+static void uploadInspectorPreview(Application& app, WorkspaceState& st, const pr::Image& image);
+static void syncInspectorPreview(Application& app, WorkspaceState& st);
+
+void releaseInspectorPreview(WorkspaceState& st) {
+    if (st.preview.inspectorPreviewSrv) { st.preview.inspectorPreviewSrv->Release(); st.preview.inspectorPreviewSrv = nullptr; }
+    if (st.preview.inspectorPreviewTex) { st.preview.inspectorPreviewTex->Release(); st.preview.inspectorPreviewTex = nullptr; }
+}
+
+static void uploadInspectorPreview(Application& app, WorkspaceState& st, const pr::Image& image) {
+    releaseInspectorPreview(st);
+    if (image.empty()) return;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(image.width); td.Height = static_cast<UINT>(image.height);
+    td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA sd{}; sd.pSysMem = image.pixels.data(); sd.SysMemPitch = static_cast<UINT>(image.width) * 4;
+    if (FAILED(app.platform.device->CreateTexture2D(&td, &sd, &st.preview.inspectorPreviewTex))) return;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = td.Format; sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sv.Texture2D.MipLevels = 1;
+    if (FAILED(app.platform.device->CreateShaderResourceView(st.preview.inspectorPreviewTex, &sv, &st.preview.inspectorPreviewSrv)) ) releaseInspectorPreview(st);
+}
+
+static void syncInspectorPreview(Application& app, WorkspaceState& st) {
+    pr::Image pssImage;
+    auto& pssPicker = st.panels.inspectorUi.pssPicker();
+    if (pssPicker.takeImage(pssImage)) uploadInspectorPreview(app, st,pssImage);
+    if (pssPicker.isOpen()) {
+        pssPicker.setTexture(reinterpret_cast<ImTextureID>(st.preview.inspectorPreviewSrv));
+        return;
+    }
+    const auto info = st.panels.inspectorUi.previewInfo();
+    if (info.serial != st.preview.inspectorPreviewSerial) {
+        pr::Image image;
+        uint64_t serial = st.preview.inspectorPreviewSerial;
+        if (st.panels.inspectorUi.takePreviewImage(serial, image)) {
+            uploadInspectorPreview(app, st, image);
+            st.preview.inspectorPreviewSerial = serial;
+        }
+    }
+    st.panels.inspectorUi.setPreviewTexture(reinterpret_cast<ImTextureID>(st.preview.inspectorPreviewSrv));
+    const uint64_t generation = st.panels.inspectorUi.thumbnailGeneration();
+    const auto keys = st.panels.inspectorUi.thumbnailKeys();
+    const std::set<std::string> cached(keys.begin(), keys.end());
+    for (auto it = st.preview.inspectorThumbnails.begin(); it != st.preview.inspectorThumbnails.end();) {
+        if (generation != st.preview.inspectorThumbnailGeneration || !cached.count(it->first)) {
+            it->second->Release(); it = st.preview.inspectorThumbnails.erase(it);
+        } else ++it;
+    }
+    st.preview.inspectorThumbnailGeneration = generation;
+    for (auto& item : st.panels.inspectorUi.takeThumbnailImages()) {
+        if (item.generation != generation) continue;
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = item.image.width; td.Height = item.image.height;
+        td.MipLevels = td.ArraySize = td.SampleDesc.Count = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA data{};
+        data.pSysMem = item.image.pixels.data(); data.SysMemPitch = item.image.width * 4;
+        ID3D11Texture2D* texture = nullptr;
+        ID3D11ShaderResourceView* view = nullptr;
+        if (SUCCEEDED(app.platform.device->CreateTexture2D(&td, &data, &texture))) {
+            app.platform.device->CreateShaderResourceView(texture, nullptr, &view);
+            texture->Release();
+        }
+        if (view) {
+            auto& old = st.preview.inspectorThumbnails[item.uuid];
+            if (old) old->Release();
+            old = view;
+        }
+        st.panels.inspectorUi.setThumbnailTexture(item.uuid, generation, reinterpret_cast<ImTextureID>(view));
+    }
+}
+
+void drawInspectorContents(Application& app, WorkspaceState& st) {
+    syncInspectorPreview(app, st);
+    if (st.panels.restoreInspectorScroll) {
+        ImGui::SetNextWindowScroll(ImVec2(0, st.panels.inspectorScrollY));
+        st.panels.restoreInspectorScroll = false;
+    }
+    ImGui::BeginChild("##inspector", ImVec2(0, 0));
+    if (st.automation.inspectorScrollRequest >= 0) {
+        ImGui::SetScrollY(st.automation.inspectorScrollRequest); st.automation.inspectorScrollRequest = -1;
+    }
+    if (TempReferenceNode* temp = tempReference(st, st.selection.selectedNodeId)) {
+        const int id = temp->id;
+        const std::string documentPath = st.reference.tempReferencePath;
+        const auto* document = st.editDocument.get();
+        const ordered_json values = {{"x", temp->x}, {"y", temp->y},
+            {"width", temp->width}, {"height", temp->height},
+            {"opacity", temp->opacity * 100.0f}};
+        ImGui::BeginDisabled(bool(st.canvas.moveDrag) || aiDocumentBusy(app, st));
+        st.panels.inspectorUi.drawReferenceProperties(documentPath + ":" + std::to_string(id), values, app.theme.scale,
+            [&st, id, documentPath, document](const std::string& field, double value) -> std::string {
+                auto* node = tempReference(st, id);
+                if (!node || st.reference.tempReferencePath != documentPath || st.editDocument.get() != document)
+                    return "临时参考图已失效";
+                if (field == "x") node->x = float(value);
+                else if (field == "y") node->y = float(value);
+                else if (field == "width") node->width = float(value);
+                else if (field == "height") node->height = float(value);
+                else if (field == "opacity") node->opacity = float(value / 100.0);
+                else return "未知参考图属性";
+                st.preview.previewInvalidated = true;
+                return {};
+            });
+        ImGui::TextWrapped("%s", temp->path.c_str());
+        recordUiControl(st, "reference:path");
+        if (ImGui::Button("删除临时参考图")) removeTempReference(st, id);
+        recordUiControl(st, "reference:delete");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("此节点是临时节点，用来显示参考图，不会保存到prefab中");
+        ImGui::EndDisabled();
+        st.panels.inspectorScrollY = ImGui::GetScrollY();
+        ImGui::EndChild();
+        recordUiControl(st, "inspector-content");
+        return;
+    }
+    // SFX 预览面板状态注入：仅在选中带 cc.SFX 的节点时提供播放/时间控件
+    inspector::SfxPanelState sfxState;
+    sfxState.clientRoot = st.playback.sfxRoot.empty() ? resolveSfxRoot(app, st) : normalizeSfxRoot(st.playback.sfxRoot);
+    sfxState.workspace = st.workspaceId;
+    if(app.session.sfxBackgroundStarted) sfxState.service = sessionSfxEngine(app, sfxState.clientRoot);
+    sfxState.pickerOpened = [&st] {
+        st.playback.sfxPlaying = false; st.playback.sfxPreparePending = false;
+        if(st.playback.sfxService) st.playback.sfxService->cancel(st.workspaceId,++st.playback.sfxGeneration);
+    };
+    sfxState.pickerApplied = [&st] {
+        invalidateSfxPreview(st);st.playback.sfxPlaying=st.playback.sfxRequested=st.playback.sfxWasRequested=false;
+        st.playback.sfxNodeTimes[st.playback.sfxSelectedId]=0;st.playback.sfxIdentityKey.clear();st.playback.sfxReferenceBounds.clear();
+        st.preview.previewInvalidated=true;
+    };
+    sfxState.selectedIsSfx = st.playback.sfxSelectedId >= 0;
+    sfxState.nodeId = st.playback.sfxSelectedId;
+    sfxState.rootReady = !st.playback.sfxRoot.empty();
+    sfxState.duration = std::max(0.1f, st.playback.sfxDuration);
+    sfxState.warnings = &st.playback.sfxWarnings;
+    sfxState.requested = &st.playback.sfxRequested;
+    sfxState.retry = &st.playback.sfxRetry;
+    sfxState.status = !st.playback.sfxService ? "未启动" :
+        (st.playback.sfxService->state() == pr::SfxPreviewState::starting ? "引擎准备中" :
+         st.playback.sfxService->state() == pr::SfxPreviewState::preparing ? "素材准备中" :
+         st.playback.sfxService->state() == pr::SfxPreviewState::rendering ? "渲染中" :
+         st.playback.sfxService->state() == pr::SfxPreviewState::failed ? "特效后端不可用" : st.playback.sfxPrepared ? "素材就绪" : "引擎就绪");
+    if (sfxState.selectedIsSfx) {
+        sfxState.playing = &st.playback.sfxPlaying;
+        sfxState.time = &st.playback.sfxNodeTimes[st.playback.sfxSelectedId];
+        sfxState.invalidated = &st.preview.previewInvalidated;
+    }
+    st.panels.inspectorUi.setSfxState(sfxState);
+    std::vector<inspector::AnimationClipRow> animationRows;
+    animationRows.reserve(st.playback.animationClips.size());
+    for (const auto& entry : st.playback.animationClips) {
+        animationRows.push_back({entry.ref, entry.name, entry.error, entry.available});
+    }
+    inspector::AnimationPanelState animationState;
+    animationState.nodeId = st.playback.animationNode;
+    animationState.selectedIsAnimation = st.playback.animationNode == st.selection.selectedNodeId;
+    animationState.clips = &animationRows;
+    animationState.activeRef = st.playback.animationRef;
+    animationState.playing = st.playback.animationPlaying;
+    animationState.playClip = [&st](const std::string& ref) { playAnimationClip(st, ref); };
+    animationState.stopClip = [&st](const std::string& ref) { stopAnimationClip(st, ref); };
+    st.panels.inspectorUi.setAnimationState(animationState);
+    st.panels.inspectorUi.assetApplied = [&app, &st] {
+        invalidateResourcePreviews(app, st, true);
+    };
+    st.panels.inspectorUi.nodeDragValid = [&app, &st](const NodeDragPayload& source) {
+        return !isTempReference(st, source.node) && !aiDocumentBusy(app, st) && !st.canvas.moveDrag && validNodeDrag(st, source);
+    };
+    ImGui::BeginDisabled(bool(st.canvas.moveDrag) || aiDocumentBusy(app, st));
+    st.panels.inspectorUi.draw(*st.editDocument, st.selection.selectedNodeId, documentContextPath(st), app.theme.scale, app.session.componentClipboard);
+    ImGui::EndDisabled();
+    st.panels.inspectorScrollY = ImGui::GetScrollY();
+    ImGui::EndChild();
+    recordUiControl(st, "inspector-content");
+}
+
+void drawInspectorHeader(Application& app, WorkspaceState& st) {
+    const auto& style = ImGui::GetStyle();
+    const float gap = style.ItemSpacing.x;
+    const bool hasEdits = st.editDocument->dirty() || st.panels.inspectorUi.hasDrafts();
+    const float actionsWidth = ImGui::CalcTextSize("中").x + ImGui::CalcTextSize("英").x +
+        style.FramePadding.x * 4 + gap + (hasEdits ? ImGui::CalcTextSize("保存").x + style.FramePadding.x * 2 + gap : 0);
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float startX = ImGui::GetCursorPosX();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ImColor(palette::kTextDim), "节点属性");
+    recordUiControl(st, "inspector-title");
+    if (available >= ImGui::CalcTextSize("节点属性").x + gap + actionsWidth)
+        ImGui::SameLine(startX + available - actionsWidth);
+    if (hasEdits) {
+        if (ImGui::Button("保存")) st.editing.saveRequested = true;
+        recordUiControl(st, "save");
+        ImGui::SameLine();
+    }
+    auto languageButton = [&](const char* caption, const char* key, inspector::InspectorLanguage language) {
+        const bool selected = app.session.inspectorLanguage == language;
+        if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.36f, 0.69f, 1));
+        ImGui::PushID(key);
+        const bool clicked = ImGui::Button(caption);
+        ImGui::PopID();
+        recordUiControl(st, key);
+        if (selected) ImGui::PopStyleColor();
+        if (clicked && !selected) {
+            app.session.inspectorLanguage = language;
+            saveGuiState(app, st);
+        }
+    };
+    languageButton("中", "inspector-language-zh", inspector::InspectorLanguage::Chinese);
+    ImGui::SameLine();
+    languageButton("英", "inspector-language-en", inspector::InspectorLanguage::English);
+    st.panels.inspectorUi.setLanguage(app.session.inspectorLanguage);
+    ImGui::Separator();
+}
+
+void drawLegacyInspectorPanel(Application& app, WorkspaceState& st, float height) {
+    // 收起态不再单独画窄条：展开按钮移进预览工具条行（钉在窗口最右），左列由此可以一直铺到窗口右缘。
+    if (st.panels.nodePanelCollapsed) {
+        st.panels.inspectorUi.flush(*st.editDocument);
+        return;
+    }
+
+    float width = st.panels.nodeLayoutW;
+    splitterBar("##splitR", &width, std::min(width, 200.0f * app.theme.scale),
+                std::min(900.0f * app.theme.scale, st.panels.rightPanelBudget), height, -1.0f);
+    if (width != st.panels.nodeLayoutW) st.panels.rightW = width;
+    if (ImGui::IsItemDeactivated()) saveGuiState(app, st);
+    recordUiControl(st, "node-panel-splitter");
+    ImGui::BeginChild("##nodepanel", ImVec2(st.panels.nodeLayoutW, height), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    if (st.panels.focusInspectorPending) {
+        ImGui::SetWindowFocus();
+        st.panels.focusInspectorPending = false;
+    }
+    st.panels.inspectorFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+    if (st.panels.inspectorFocused) st.panels.focusPanel = 3;
+    bool returnToTree = st.panels.showInspector &&
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_NoPopupHierarchy |
+                               ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+    if (returnToTree && st.panels.inspectorConflictClick) returnToTree = false;
+    const bool hasEdits = st.editDocument->dirty() || st.panels.inspectorUi.hasDrafts();
+    const auto& style = ImGui::GetStyle();
+    const ImVec2 headerOrigin = ImGui::GetCursorPos();
+    const float headerWidth = ImGui::GetContentRegionAvail().x;
+    const float frame = ImGui::GetFrameHeight(), gap = style.ItemSpacing.x;
+    const float toggleX = headerOrigin.x + headerWidth - frame;
+    auto buttonWidth = [&](const char* caption) { return ImGui::CalcTextSize(caption).x + style.FramePadding.x * 2; };
+    const float saveWidth = buttonWidth("保存"), backWidth = buttonWidth("返回");
+    const float zhWidth = buttonWidth("中"), enWidth = buttonWidth("英");
+    const float languageWidth = st.panels.showInspector ? zhWidth + enWidth + 2 * gap : 0;
+    const float actionsWidth = frame + languageWidth + (hasEdits ? saveWidth + gap : 0);
+    const bool wrapActions = st.panels.showInspector && headerWidth < backWidth + gap + actionsWidth;
+    auto drawBack = [&] {
+        if (ImGui::Button("返回")) returnToTree = true;
+        recordUiControl(st, "back");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("返回节点树（Backspace，或在节点属性面板内单击鼠标右键；输入框编辑时优先删除文字）");
+    };
+    auto drawSave = [&] {
+        if (ImGui::Button("保存")) st.editing.saveRequested = true;
+        recordUiControl(st, "save");
+    };
+    if (st.panels.showInspector && !wrapActions) {
+        drawBack();
+        if (headerWidth >= backWidth + ImGui::CalcTextSize("节点属性").x + 2 * gap + actionsWidth) {
+            ImGui::SameLine(); ImGui::TextColored(ImColor(palette::kTextDim), "节点属性");
+            recordUiControl(st, "panel-title");
+        }
+    } else if (!st.panels.showInspector) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(ImColor(palette::kTextDim), "节点树");
+        recordUiControl(st, "panel-title");
+    }
+    if (hasEdits && !wrapActions) {
+        ImGui::SetCursorPos(ImVec2(toggleX - languageWidth - gap - saveWidth, headerOrigin.y));
+        drawSave();
+    }
+    if (st.panels.showInspector) {
+        auto languageButton = [&](const char* caption, const char* key, inspector::InspectorLanguage language, float x) {
+            ImGui::SetCursorPos(ImVec2(x, headerOrigin.y));
+            const bool selected = app.session.inspectorLanguage == language;
+            if (selected) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.36f, 0.69f, 1));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.46f, 0.82f, 1));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.11f, 0.27f, 0.55f, 1));
+            }
+            ImGui::PushID(key);
+            const bool clicked = ImGui::Button(caption);
+            ImGui::PopID();
+            recordUiControl(st, key);
+            if (selected) ImGui::PopStyleColor(3);
+            if (clicked && !selected) {
+                app.session.inspectorLanguage = language;
+                saveGuiState(app, st);
+            }
+        };
+        languageButton("中", "inspector-language-zh", inspector::InspectorLanguage::Chinese, toggleX - languageWidth);
+        languageButton("英", "inspector-language-en", inspector::InspectorLanguage::English, toggleX - enWidth - gap);
+        st.panels.inspectorUi.setLanguage(app.session.inspectorLanguage);
+    }
+    ImGui::SetCursorPos(ImVec2(toggleX, headerOrigin.y));
+    const bool collapse = ImGui::ArrowButton("##toggle-nodepanel", ImGuiDir_Right);
+    recordUiControl(st, "node-panel-toggle");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("收起节点面板");
+    if (wrapActions) {
+        const float rowY = headerOrigin.y + frame + style.ItemSpacing.y;
+        ImGui::SetCursorPos(ImVec2(headerOrigin.x, rowY));
+        drawBack();
+        if (hasEdits) {
+            ImGui::SetCursorPos(ImVec2(headerOrigin.x + headerWidth - saveWidth, rowY));
+            drawSave();
+        }
+    }
+    ImGui::Separator();
+    drawInspectorContents(app, st);
+    st.panels.inspectorUi.flush(*st.editDocument);
+    if (st.panels.inspectorUi.takePickerSearchHistoryDirty()) saveGuiState(app, st);
+    if (returnToTree) returnToNodeTree(app, st);
+    if (collapse) setNodePanelVisible(app, st, false);
+    ImGui::EndChild();
+    recordUiControl(st, "node-panel");
+}
+}

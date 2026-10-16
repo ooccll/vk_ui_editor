@@ -1,0 +1,560 @@
+#include "editor_context.h"
+#include "editor_platform.h"
+#include "editor_workspace.h"
+#include "editor_preview.h"
+#include "editor_playback.h"
+#include "editor_selection.h"
+#include "editor_search.h"
+#include "editor_index_jobs.h"
+#include "editor_measurement.h"
+#include "editor_export.h"
+#include "editor_persistence.h"
+#include "editor_edit_actions.h"
+#include "editor_test_driver.h"
+#include "editor_ai_controller.h"
+
+namespace editor {
+
+static ordered_json aiTestReport(Application& app);
+static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_json& action, ordered_json& details, std::string& error);
+
+// 开发用：把一次鼠标事件注入 ImGui 输入队列（供 --hover/--click/--rclick 脚本化验证界面交互）
+// spec: "hover:x,y" / "click:x,y" / "rclick:x,y"（屏幕物理像素坐标）。
+// `phase`：0=只给位置、1=按下、2=抬起。调用处把位置给最后两帧、「按下」给倒数第二帧、「抬起」
+// 给最后一帧——ImGui 的 `MouseReleased` 是「上一帧按下 && 本帧抬起」算出来的，同一帧里按下+抬起
+// 会被当成「没按下过」（Selectable / 右键菜单都在抬起那帧才触发）。
+void injectShotMouse(const std::string& spec, int phase ) {
+    const size_t colon = spec.find(':');
+    if (colon == std::string::npos) return;
+    const std::string kind = spec.substr(0, colon);
+    const std::string xy = spec.substr(colon + 1);
+    const size_t comma = xy.find(',');
+    if (comma == std::string::npos) return;
+    const float x = static_cast<float>(std::atof(xy.substr(0, comma).c_str()));
+    const float y = static_cast<float>(std::atof(xy.substr(comma + 1).c_str()));
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(x, y);
+    if (phase == 0) return;
+    if (kind == "click" || kind == "rclick") {
+        const ImGuiMouseButton btn =
+            (kind == "rclick") ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
+        io.AddMouseButtonEvent(btn, phase == 1);
+    }
+}
+
+// 开发用：Shift 的按下/抬起（供 --shift-wheel）。
+// ImGui 在 NewFrame 里按 `io.KeyShift` 决定「纵向滚轮算不算横向滚轮」（`io.MouseWheelRequestAxisSwap`），
+// 所以 Shift 必须先于滚轮事件落定：调用处从第 0 帧起按住，滚完再松开。
+void injectShotShift(bool down) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Shift, down);
+    io.AddKeyEvent(ImGuiKey_LeftShift, down);
+}
+
+// 开发用：Ctrl 的按下/抬起（供 --ctrl-wheel）。
+void injectShotCtrl(bool down) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Ctrl, down);
+    io.AddKeyEvent(ImGuiKey_LeftCtrl, down);
+}
+
+// 开发用：注入一格滚轮（纵向）。Shift 按住时 ImGui 会把它换算成横向滚动，
+// 因此这一格滚的是鼠标所在窗口的横向滚动条（节点树用它复现「滚完点不中节点」）。
+void injectShotWheel(float ticks) {
+    ImGui::GetIO().AddMouseWheelEvent(0.0f, ticks);
+}
+
+// 开发用：把一次按键事件注入 ImGui 输入队列（供 --key 脚本化验证快捷键，无界面也能跑）。
+// `down=false` 是抬起：`IsKeyPressed` 只在「上一帧没按、这一帧按下」时为真，因此同一按键
+// 连按必须成对注入（`--key a;b` 由调用处自动排成 按下/抬起 交替）。
+void injectShotKey(const std::string& spec, bool down ) {
+    ImGuiIO& io = ImGui::GetIO();
+    ImGuiKey key = ImGuiKey_None;
+    if (spec == "ctrl+c") key = ImGuiKey_C;
+    else if (spec == "ctrl+n") key = ImGuiKey_N;
+    else if (spec == "ctrl+s") key = ImGuiKey_S;
+    else if (spec == "ctrl+alt+s") key = ImGuiKey_S;
+    else if (spec == "ctrl+x") key = ImGuiKey_X;
+    else if (spec == "ctrl+v") key = ImGuiKey_V;
+    else if (spec == "ctrl+d") key = ImGuiKey_D;
+    else if (spec == "ctrl+z") key = ImGuiKey_Z;
+    else if (spec == "ctrl+y") key = ImGuiKey_Y;
+    else if (spec == "ctrl+h") key = ImGuiKey_H;
+    else if (spec == "ctrl+plus") key = ImGuiKey_Equal;   // 主键盘 `=`/`+` 键（Ctrl+Shift+`=` 也是它）
+    else if (spec == "ctrl+minus") key = ImGuiKey_Minus;
+    else if (spec == "ctrl+0") key = ImGuiKey_0;
+    else if (spec == "f2") key = ImGuiKey_F2;
+    else if (spec == "down" || spec == "ctrl+down") key = ImGuiKey_DownArrow;
+    else if (spec == "up" || spec == "ctrl+up") key = ImGuiKey_UpArrow;
+    else if (spec == "del") key = ImGuiKey_Delete;
+    if (key == ImGuiKey_None) return;
+    if (spec.rfind("ctrl+", 0) == 0) {
+        io.AddKeyEvent(ImGuiMod_Ctrl, down);
+        io.AddKeyEvent(ImGuiKey_LeftCtrl, down);
+    }
+    if (spec == "ctrl+alt+s") {
+        io.AddKeyEvent(ImGuiMod_Alt, down);
+        io.AddKeyEvent(ImGuiKey_LeftAlt, down);
+    }
+    io.AddKeyEvent(key, down);
+}
+
+void recordUiControl(WorkspaceState& st, const std::string& name) {
+    const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    st.automation.testControls[name] = ImVec4(a.x, a.y, b.x, b.y);
+}
+
+static ordered_json aiTestReport(Application& app) {
+    ordered_json histories = ordered_json::object(), drafts = ordered_json::object(), connections = ordered_json::object();
+    for (const auto& entry : app.ai.conversations) {
+        histories[entry.first] = ordered_json::array(); drafts[entry.first] = entry.second->input; connections[entry.first] = entry.second->session.connected();
+        for (const auto& item : entry.second->messages) histories[entry.first].push_back({{"id", item.id}, {"role", item.role}, {"text", item.text}, {"turnId", item.turnId}});
+    }
+    return {{"busy", app.ai.active != nullptr}, {"cwd", app.ai.cwd}, {"target", app.ai.targetName}, {"provider", app.ai.provider}, {"histories", histories}, {"drafts", drafts}, {"connections", connections},
+        {"permission", int(app.ai.permission)}, {"activePermission", int(app.ai.activePermission)}, {"turnId", app.ai.turnId},
+        {"approval", app.ai.approval}, {"question", app.ai.question}, {"skillDirectories", app.ai.skillDirectories}, {"imeComposing", aiImeComposing(app)}, {"imeEnterBlocked", aiImeEnterBlocked(app)},
+        {"editingFinished", app.ai.commands.editingFinished()}, {"summary", app.ai.commands.summary()},
+        {"context", app.ai.commands.editingFinished() ? app.ai.commands.completion() : app.ai.commands.document() ? app.ai.commands.call("prefab_get_context", ordered_json::object()) : ordered_json()}};
+}
+
+static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_json& action, ordered_json& details, std::string& error) {
+    const auto op = action.value("op", ""); if (op.rfind("ai-", 0) != 0) return false;
+    if (op == "ai-config") {
+        app.ai.provider = std::clamp(action.value("provider", app.ai.provider), 0, 2);
+        auto& pref = app.ai.preferences[app.ai.provider];
+        if (action.contains("exe")) pref.executable = action.at("exe").get<std::string>();
+        if (action.contains("model")) pref.model = action.at("model").get<std::string>();
+        if (action.contains("effort")) pref.effort = action.at("effort").get<std::string>();
+        if (action.contains("models")) aiUpdateModels(pref, action["models"]);
+        app.ai.permission = static_cast<prefab_ai::Permission>(std::clamp(action.value("permission", int(app.ai.permission)), 0, 2));
+        app.ai.ctrlEnter = action.value("ctrlEnter", app.ai.ctrlEnter);
+        if (action.contains("skillDirectories")) { app.ai.skillDirectories = action["skillDirectories"].get<std::vector<std::string>>(); app.ai.skillsDirty = true; }
+        if (action.contains("skills")) aiConversation(app, st).skills = action["skills"].get<std::vector<std::string>>();
+        st.panels.aiPanelSelected = action.value("visible", true);
+    } else if (op == "ai-prompt") aiSetDraft(aiConversation(app, st), action.value("text", ""));
+    else if (op == "ai-start" || op == "ai-test-begin") {
+        if (op == "ai-test-begin" && aiConversation(app, st).input.empty()) aiConversation(app, st).input = "测试编辑会话";
+        details["started"] = startAi(app, st, action.value("discover", false), op == "ai-test-begin");
+    } else if (op == "ai-stop" || op == "ai-test-end") { cancelAiTask(app); pollAiTasks(app); }
+    else if (op == "ai-test-complete") { app.ai.simulatedDone = true; app.ai.simulatedSuccess = action.value("success", true); pollAiTasks(app); }
+    else if (op == "ai-new-chat") aiNewConversation(app, st);
+    else if (op == "ai-select-chat") {
+        const auto key = action.value("key", "");
+        auto found = app.ai.conversations.find(key);
+        if (found != app.ai.conversations.end() && found->second->base == aiConversationBase(app, st)) app.ai.selectedConversations[found->second->base] = key;
+        else error = "conversation not found";
+    } else if (op == "ai-approve") details["result"] = aiApprove(app, action.value("allow", false));
+    else if (op == "ai-answer") { app.ai.answers[action.value("id", "answer")] = action.value("text", ""); aiAnswerQuestion(app); }
+    else if (op == "ai-test-ime") {
+        const auto phase = action.value("phase", "");
+        if (phase == "start") aiHandleImeMessage(app, WM_IME_STARTCOMPOSITION);
+        else if (phase == "end") aiHandleImeMessage(app, WM_IME_ENDCOMPOSITION);
+        else if (phase == "blur") aiHandleImeMessage(app, WM_KILLFOCUS);
+        else if (phase == "enter_down") aiHandleImeMessage(app, WM_KEYDOWN, VK_RETURN);
+        else if (phase == "enter_up") aiHandleImeMessage(app, WM_KEYUP, VK_RETURN);
+    } else if (op == "ai-test-call") {
+        auto arguments = action.value("args", ordered_json::object()); const auto tool = action.value("tool", "prefab_get_context");
+        if (!arguments.contains("turnId")) arguments["turnId"] = app.ai.turnId;
+        if ((tool == "prefab_apply_operations" || tool == "prefab_finish_editing") && app.ai.commands.document()) {
+            const auto& doc = *app.ai.commands.document();
+            if (!arguments.contains("documentId")) arguments["documentId"] = doc.identity();
+            if (!arguments.contains("expectedRevision")) arguments["expectedRevision"] = doc.revision;
+
+            if (tool == "prefab_apply_operations" && !arguments.contains("requestId")) arguments["requestId"] = "gui-test-" + std::to_string(++app.testSerial);
+            if (arguments.contains("operations")) for (auto& operation : arguments["operations"])
+                for (const char* key : {"object", "node", "parent", "target", "component"})
+                    if (operation.contains(key) && operation[key].is_object() && operation[key].contains("id") && !operation[key].contains("token")) operation[key]["token"] = doc.objectToken(operation[key]["id"].get<int>());
+        }
+        if ((tool == "prefab_capture_node_screenshot" || tool == "prefab_inspect_node_visual") && app.ai.commands.document() &&
+            arguments.contains("object") && arguments["object"].is_object() && arguments["object"].contains("id") && !arguments["object"].contains("token")) {
+            const int id = arguments["object"].value("id", -1);
+            if (app.ai.commands.document()->validObject(id)) arguments["object"]["token"] = app.ai.commands.document()->objectToken(id);
+        }
+        auto result = app.ai.commands.call(tool, arguments); details["result"] = result;
+        if (!aiPauseTool(app, tool, arguments, result)) {
+            if (tool == "prefab_apply_operations" && result.value("ok", false)) aiRepairViews(app);
+            announceAiCompletion(app);
+        }
+    } else if (op == "ai-test-text") {
+        if (!app.ai.active || !aiStopAfterEditing(app)) aiMessage(app, app.ai.active ? *app.ai.active : aiConversation(app, st), action.value("role", "AI"), action.value("text", ""), action.value("delta", false));
+    } else if (op != "ai-test-state") error = "unknown AI test action";
+    details["ai"] = aiTestReport(app); details["document"] = st.editDocument->doc.arr; details["dirty"] = st.editDocument->dirty();
+    details["selected"] = st.selection.selectedNodeId; details["ai_busy"] = aiDocumentBusy(app, st);
+    auto& conversation = aiConversation(app, st);
+    details["currentConversation"] = conversation.key; details["draft"] = conversation.input; details["inputHeight"] = conversation.inputHeight;
+    details["aiHistoryScrollY"] = conversation.historyScrollY; details["aiHistoryScrollMaxY"] = conversation.historyScrollMaxY;
+    details["modelMenuOpen"] = st.automation.testControls.count("ai-model-default") != 0;
+    details["model"] = app.ai.preferences[app.ai.provider].model; details["effort"] = app.ai.preferences[app.ai.provider].effort;
+    details["permission"] = int(app.ai.permission); details["skills"] = conversation.skills;
+    return true;
+}
+
+ordered_json nodeTreeTestState(Application& app, const WorkspaceState& st) {
+    ordered_json previewVisible = ordered_json::object();
+    std::function<void(const ordered_json&, bool)> visit = [&](const ordered_json& entry, bool parentVisible) {
+        if (!entry.is_object()) return;
+        const int id = pr::intOr(pr::member(entry, "itemIndex"), -1);
+        const bool visible = parentVisible && nodeVisibleWith(st.selection.hiddenNodes, st.selection.forcedVisibleNodes, id,
+            pr::truthy(pr::member(entry, "active")));
+        previewVisible[std::to_string(id)] = visible;
+        const auto& children = pr::member(entry, "children");
+        if (children.is_array()) for (const auto& child : children) visit(child, visible);
+    };
+    visit(st.preview.skeleton, true);
+    ordered_json open = ordered_json::object();
+    if (st.panels.treeStateDocument.lock() == st.editDocument) {
+        for (int id = 0; id < int(st.editDocument->doc.arr.size()); ++id) {
+            const auto found = st.panels.treeNodeOpen.find(st.editDocument->objectToken(id));
+            if (found != st.panels.treeNodeOpen.end()) open[std::to_string(id)] = found->second;
+        }
+    }
+    const auto* payload = ImGui::GetDragDropPayload();
+    ordered_json selectedNodes = ordered_json::array();
+    for (const auto& node : st.selection.selectedNodes) selectedNodes.push_back(node.first);
+    ordered_json visibleNodes = ordered_json::array();
+    for (const auto& path : st.panels.treeVisiblePaths) {
+        const ordered_json* entry = &st.preview.skeleton;
+        for (size_t i = 1; i < path.size(); ++i) {
+            const auto& children = pr::member(*entry, "children");
+            if (!children.is_array() || path[i] < 0 || path[i] >= int(children.size())) {
+                entry = nullptr; break;
+            }
+            entry = &children[path[i]];
+        }
+        if (entry && entry->is_object()) visibleNodes.push_back(entry->value("itemIndex", -1));
+    }
+    return {{"previewVisible", previewVisible}, {"hiddenPreviewNodes", st.selection.hiddenNodes}, {"forcedVisiblePreviewNodes", st.selection.forcedVisibleNodes},
+        {"query", st.panels.nodeSearchBuf}, {"visibleNodes", visibleNodes}, {"open", open}, {"selected", st.selection.selectedNodeId}, {"selectedNodes", selectedNodes}, {"anchor", st.selection.selectionAnchor}, {"scroll", {st.automation.treeScrollX, st.panels.treeScrollY}},
+        {"focused", st.panels.treeFocused}, {"ensureVisibleFrames", st.panels.ensureTreeSelectionVisibleFrames}, {"dragActive", payload && payload->IsDataType(kNodeDragType)},
+        {"dragCursor", app.platform.nodeDragCursor.mode()}, {"dragCursorSize", app.platform.nodeDragCursor.size()},
+        {"grabCursorLoaded", app.platform.nodeDragCursor.grabLoaded()}, {"dragCursorApplied", app.platform.nodeDragCursor.nativeApplied()}};
+}
+
+void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const ordered_json& action) {
+    WorkspaceState& st = activeWorkspace(app, fallback);
+    const auto op = action.value("op", "");
+    std::string error;
+    ordered_json details = ordered_json::object();
+    if (aiTestAction(app, st, action, details, error)) {}
+    else if (atlas::testAction(action, error, atlasProjectRoot(st))) {}
+    else if (op == "save-dialog")
+        app.testPrefabSaveChoices.push_back({action.value("path", ""), action.value("error", ""), action.value("overwrite", false)});
+    else if (op == "new-prefab") requestWorkspace(app, "new-prefab", st.workspaceId);
+    else if (op == "new-tab" || op == "activate-tab" || op == "close-tab")
+        requestWorkspace(app, op == "new-tab" ? "new" : op == "activate-tab" ? "activate" : "close",
+            action.value("tab", st.workspaceId), action.value("path", ""));
+    else if (op == "reorder-tabs" && app.sessionReady) {
+        app.session.pendingOrder = action.at("tabs").get<std::vector<uint64_t>>(); app.session.forceTabOrder = true;
+    }
+    else if (op == "rebuild-index") startRebuildIndex(app, st);
+    else if (op == "export-slices") startSliceExport(app, st);
+    else if (op == "open-dynamic") {
+        const int index = action.value("index", 0);
+        if (index < 0 || index >= int(st.search.dynRows.size())) error = "test dynamic widget not found";
+        else requestWorkspace(app, "new", st.workspaceId, st.search.dynRows[index].path);
+    }
+    else if (op == "save-session") saveGuiState(app, st);
+    else if (op == "external-write")
+        writeFileBin(u8path(action.value("path", st.currentAbs)), action.at("document").dump(2), error);
+    else if (op == "external-copy") {
+        std::error_code ec;
+        fs::copy_file(u8path(action.at("source").get<std::string>()), u8path(action.at("path").get<std::string>()),
+                      fs::copy_options::overwrite_existing, ec);
+        if (ec) error = ec.message();
+    }
+    else if (op == "directory") {
+        st.prefabRoot = action.value("path", st.prefabRoot); ++st.search.directoryGeneration;
+        if (!st.search.indexExplicit) st.search.indexPath.clear();
+        configureWorkspaceIndex(st); st.search.indexLoaded = st.search.descByRelBuilt = false; st.search.descByRel.clear();
+        st.search.expandedDirectories.clear(); st.search.directoryExpansionInitialized = false;
+        st.search.searchBuf[0] = '\0'; st.search.selStructure.clear(); st.search.selFunction.clear(); refreshList(st);
+        if (st.search.autoIndex) startRebuildIndex(app, st);
+    }
+    else if (op == "undo" || op == "redo") st.editing.historyRequested = op == "undo" ? -1 : 1;
+    else if (op == "set") error = st.editDocument->set(action.value("id", -1), action.value("path", ""), action.at("value"));
+    else if (op == "add" || op == "remove")
+        error = st.editDocument->resizeArray(action.value("id", -1), action.value("path", ""),
+            op == "remove" ? action.value("index", 0) : -1, action.value("type", ""));
+    else if (op == "drop-files") {
+        const std::string target = action.value("target", "preview-view");
+        auto found = st.automation.testControls.find(target);
+        if (found == st.automation.testControls.end()) error = "drop target not found: " + target;
+        else {
+            const auto& rect = found->second;
+            // DROPFILES.pt 按客户区坐标填写（真机拖放时 DragQueryPoint 也返回客户区坐标），
+            // 控件矩形本身就是客户区坐标，直接放进去即可。这里**不要** ScreenToClient：
+            // 那会替生产代码把坐标错误「抵消」掉，测试就再也测不出落点坐标系的问题。
+            POINT point{LONG(rect.x+(rect.z-rect.x)*action.value("x",.5f)),
+                        LONG(rect.y+(rect.w-rect.y)*action.value("y",.5f))};
+            std::wstring paths;
+            for (const auto& value : action.at("paths")) { paths += u8path(value.get<std::string>()).wstring(); paths.push_back(L'\0'); }
+            paths.push_back(L'\0');
+            auto block = GlobalAlloc(GHND, sizeof(DROPFILES)+paths.size()*sizeof(wchar_t));
+            auto* data = static_cast<DROPFILES*>(GlobalLock(block));
+            if (!data) { if (block) GlobalFree(block); error = "allocate drop failed"; }
+            else {
+                data->pFiles = sizeof(DROPFILES); data->pt = point; data->fWide = TRUE;
+                std::memcpy(reinterpret_cast<char*>(data)+sizeof(DROPFILES), paths.data(), paths.size()*sizeof(wchar_t));
+                GlobalUnlock(block);
+                SendMessageW(app.platform.window, WM_DROPFILES, reinterpret_cast<WPARAM>(block), 0);
+                details["queued"] = app.referenceDrops.size();
+            }
+        }
+    }
+    else if (op == "reference-file-choice") st.automation.referenceFileChoices.push_back(action.value("path", ""));
+    else if (op == "inspect") {
+        std::vector<int> path{0};
+        if (findPathByItemIndex(st.preview.skeleton, path, action.value("id", -1))) { selectByPath(st, path); st.panels.showInspector = true; }
+        else error = "test node not found";
+    } else if (op == "open") {
+        st.editing.pendingOpenPath = action.value("path", ""); st.editing.pendingAction = true;
+        st.editing.pendingClose = st.editing.actionApproved = false;
+    } else if (op == "close") app.platform.closeRequested = true;
+    else if (op == "panel") st.panels.rightW = action.value("width", st.panels.rightW);
+    else if (op == "inspector-panel") st.panels.inspectorWidthBase = action.value("width", st.panels.inspectorWidthBase * app.theme.scale) / app.theme.scale;
+    else if (op == "list-panel") st.panels.leftW = action.value("width", st.panels.leftW);
+    else if (op == "list-scroll") {
+        st.search.resultsScrollY = action.value("results", st.search.resultsScrollY);
+        st.search.dynamicScrollY = action.value("dynamic", st.search.dynamicScrollY);
+        st.search.restoreResultsScroll = st.search.restoreDynamicScroll = true;
+    }
+    else if (op == "viewport-size") {
+        RECT windowRect{}, clientRect{};
+        GetWindowRect(app.platform.window, &windowRect); GetClientRect(app.platform.window, &clientRect);
+        const int width = std::max(320, action.value("width", 1280));
+        const int height = std::max(240, action.value("height", 720));
+        SetWindowPos(app.platform.window, nullptr, 0, 0,
+            width + windowRect.right - windowRect.left - clientRect.right,
+            height + windowRect.bottom - windowRect.top - clientRect.bottom,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    else if (op == "window-size") ImGui::SetWindowSize(action.value("name", "").c_str(),
+        ImVec2(action.value("width", 0.0f), action.value("height", 0.0f)));
+    else if (op == "wait") Sleep(std::min(action.value("ms", 0u), 5000u));
+    else if (op == "tree-checkpoint") {
+        ensurePreviewPixels(st);
+        details["tree"] = nodeTreeTestState(app, st);
+        details["document"] = st.editDocument->doc.arr;
+        details["dirty"] = st.editDocument->dirty();
+        details["revision"] = st.editDocument->revision;
+        details["renderedRevision"] = st.preview.renderedRevision;
+        details["textInputActive"] = ImGui::GetActiveID() != 0 && ImGui::GetActiveID() == GImGui->InputTextState.ID;
+        details["imageHash"] = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.preview.lastImage.pixels.data()), st.preview.lastImage.pixels.size()));
+    }
+    else if (op == "preview-save") {
+        if (!ensurePreviewPixels(st)) error="preview readback failed";
+        else pr::writePngRgba(action.value("path",""),st.preview.lastImage,error);
+    }
+    else if (op == "preview-checkpoint") {
+        ensurePreviewPixels(st);
+        details["renderer"]=st.preview.gpuFrame?"gpu":"cpu";
+        details["gpuFallback"]=st.preview.gpuFallbackReason;
+        details["gpuCacheBytes"]=st.preview.gpuPreview?st.preview.gpuPreview->cacheBytes():0;
+        details["imageHash"] = pr::sha256Hex(std::string(
+            reinterpret_cast<const char*>(st.preview.lastImage.pixels.data()),st.preview.lastImage.pixels.size()));
+        details["time"] = st.playback.sfxNodeTimes[st.playback.sfxSelectedId];
+        details["animationTime"] = st.playback.animationNode >= 0 ? st.playback.animationNodeTimes[st.playback.animationNode] : 0.0f;
+        details["animationPlaying"] = st.playback.animationPlaying;
+        details["animationRef"] = st.playback.animationRef;
+        details["animationClipCount"] = st.playback.animationClips.size();
+        details["animationRows"] = ordered_json::array();
+        for (const auto& clip : st.playback.animationClips)
+            details["animationRows"].push_back({{"ref", clip.ref}, {"name", clip.name},
+                {"available", clip.available}, {"error", clip.error}});
+        details["hasFrame"] = !st.playback.sfxFrame.empty();
+    }
+    else if (op == "scroll") st.automation.inspectorScrollRequest = action.value("y", 0.0f);
+    else if (op == "tree-scroll") {
+        st.automation.treeScrollX = action.value("x", 0.0f); st.panels.treeScrollY = action.value("y", 0.0f);
+        st.panels.restoreTreeScroll = true;
+    }
+    else if (op == "view") {
+        st.canvas.zoom = action.value("zoom", st.canvas.zoom);
+        st.canvas.pan.x = action.value("x", st.canvas.pan.x); st.canvas.pan.y = action.value("y", st.canvas.pan.y);
+    } else if (op == "save") { if (!saveEditedPrefab(app, st)) error = st.panels.inspectorUi.error; }
+    else if (op == "save-ccreator") saveAndGenerateCcreator(app, st);
+    else if (op == "wait-ccreator") {
+        auto& job = ccreatorExportState(app);
+        if (job.pending.valid() && job.pending.wait_for(std::chrono::seconds(10)) != std::future_status::ready) error = "ccreator test wait timed out";
+        else pollWorkspaceTasks(app);
+    }
+    else if (op == "export") {
+        pr::SliceExportOptions options;
+        options.prefabPath = documentContextPath(st); options.document = st.editDocument->snapshot();
+        options.outputDir = action.value("path", ""); options.textRasterBackend = "freetype";
+        details["result"] = pr::exportPrefabSlices(options);
+        if (!details["result"].value("ok", false)) error = details["result"].value("error", "export failed");
+    }
+    else if (op == "search") {
+        std::snprintf(st.search.searchBuf, sizeof(st.search.searchBuf), "%s", action.value("query", "").c_str()); runSearch(app, st);
+    } else if (op == "text") ImGui::GetIO().AddInputCharactersUTF8(action.value("value", "").c_str());
+    else if (op == "key") {
+        const auto key = action.value("key", "enter"); const bool down = action.value("down", true);
+        if (key == "ctrl+a") { ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down); ImGui::GetIO().AddKeyEvent(ImGuiKey_A, down); }
+        else if (key == "ctrl") ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down);
+        else if (key == "alt") ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, down);
+        else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
+        else if (key == "v") ImGui::GetIO().AddKeyEvent(ImGuiKey_V, down);
+        else if (key == "ctrl+n" || key == "ctrl+s" || key == "ctrl+alt+s" || key == "ctrl+c" || key == "ctrl+x" || key == "ctrl+v" || key == "ctrl+d" || key == "ctrl+z" || key == "ctrl+y" || key == "ctrl+up" || key == "ctrl+down") injectShotKey(key, down);
+        else {
+            static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
+                {"keypad-enter", ImGuiKey_KeypadEnter},
+                {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},
+                {"backspace", ImGuiKey_Backspace}, {"tab", ImGuiKey_Tab}, {"t", ImGuiKey_T}, {"w", ImGuiKey_W},
+                {"h", ImGuiKey_H}, {"z", ImGuiKey_Z}, {"y", ImGuiKey_Y}, {"f2", ImGuiKey_F2},
+                {"del", ImGuiKey_Delete}, {"shift", ImGuiMod_Shift}};
+            const auto it = keys.find(key);
+            if (it == keys.end()) error = "unknown test key: " + key;
+            else ImGui::GetIO().AddKeyEvent(it->second, down);
+        }
+    } else if (op == "wheel") {
+        ImGui::GetIO().AddMouseWheelEvent(action.value("horizontal", 0.0f), action.value("ticks", 0.0f));
+    } else if (op == "input-trickle") {
+        ImGui::GetIO().ConfigInputTrickleEventQueue = action.value("enabled", true);
+    } else if (op == "pointer") {
+        ImGui::GetIO().AddMousePosEvent(action.at("x").get<float>(), action.at("y").get<float>());
+        if (action.contains("down")) ImGui::GetIO().AddMouseButtonEvent(action.value("button", 0), action.at("down").get<bool>());
+    } else if (op == "focus-event") {
+        ImGui::GetIO().AddFocusEvent(action.at("focused").get<bool>());
+    } else if (op == "move-checkpoint") {
+        details["document"] = st.editDocument->doc.arr;
+        details["dirty"] = st.editDocument->dirty();
+        details["active"] = bool(st.canvas.moveDrag);
+        details["anchor"] = {st.canvas.moveAnchor.x, st.canvas.moveAnchor.y};
+    } else if (op == "click" || op == "release" || op == "hover") {
+        const auto target = action.value("target", "");
+        ImVec4 rect{}; bool found = false;
+        const auto a = st.automation.testControls.find(target), b = st.panels.inspectorUi.controlRects.find(target);
+        if (a != st.automation.testControls.end()) { rect = a->second; found = true; }
+        else if (b != st.panels.inspectorUi.controlRects.end()) { rect = b->second; found = true; }
+        if (found) {
+            ImGui::GetIO().AddMousePosEvent(rect.x + (rect.z - rect.x) * action.value("x", 0.5f),
+                                          rect.y + (rect.w - rect.y) * action.value("y", 0.5f));
+            if (op != "hover") ImGui::GetIO().AddMouseButtonEvent(action.value("button", 0), op == "click");
+        } else error = "test control not found: " + target;
+    } else error = "unknown test operation";
+    details["op"] = op; details["error"] = error;
+    st.automation.testEvents.push_back(std::move(details));
+    if (app.sessionReady) app.session.events.push_back(st.automation.testEvents.back());
+}
+
+void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, const std::string& path, bool running) {
+    // 非 const：测距报告会按需探测视觉边界（见 lookupVisualBounds）。
+    WorkspaceState& st = activeWorkspace(app, const_cast<WorkspaceState&>(fallback));
+    if (path.empty()) return;
+    ordered_json controls = ordered_json::object();
+    auto add = [&](const std::map<std::string, ImVec4>& rects) {
+        for (const auto& kv : rects) controls[kv.first] = {kv.second.x, kv.second.y, kv.second.z, kv.second.w};
+    };
+    add(st.automation.testControls); if (st.panels.showInspector && !st.panels.nodePanelCollapsed) add(st.panels.inspectorUi.controlRects);
+    ensurePreviewPixels(st);
+    const auto hash = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.preview.lastImage.pixels.data()), st.preview.lastImage.pixels.size()));
+    ordered_json report = {{"document", st.editDocument->doc.arr}, {"dirty", st.editDocument->dirty()},
+        {"canUndo", st.editDocument->canUndo()}, {"canRedo", st.editDocument->canRedo()}, {"drafts", st.panels.inspectorUi.hasDrafts()},
+        {"inspector", st.panels.showInspector}, {"inspectorDocked", st.panels.inspectorDocked}, {"selected", st.selection.selectedNodeId}, {"current", st.currentAbs},
+        {"error", st.panels.inspectorUi.error}, {"events", st.automation.testEvents}, {"controls", controls}, {"running", running},
+        {"ccreator", {{"busy", ccreatorExportBusy(app)}, {"starts", ccreatorExportState(app).starts}, {"result", ccreatorExportState(app).lastResult}}},
+        {"atlas", atlas::testState()},
+        {"status", st.logging.status}, {"log", st.logging.log}, {"unsavedPopup", st.editing.unsavedPopup}, {"zoom", st.canvas.zoom}, {"pan", {st.canvas.pan.x, st.canvas.pan.y}},
+        {"renderer",st.preview.gpuFrame?"gpu":"cpu"},{"gpuFallback",st.preview.gpuFallbackReason},
+        {"gpuCacheBytes",st.preview.gpuPreview?st.preview.gpuPreview->cacheBytes():0},
+        {"imageHash", hash}, {"imageSize", {st.preview.imgW, st.preview.imgH}},
+        {"previewHoverDoc", {st.automation.lastHoverDocX, st.automation.lastHoverDocY}},
+        {"previewHoverName", st.automation.lastHoverName}, {"previewState", buildPreviewStateJson(st)},
+        {"measurement", buildMeasurementReport(st)},
+        {"treeScroll", {st.automation.treeScrollX, st.panels.treeScrollY}}, {"skeleton", st.preview.skeleton},
+        {"nodePanelCollapsed", st.panels.nodePanelCollapsed}, {"nodePanelWidth", st.panels.rightW},
+        {"inspectorPanelWidth", st.panels.inspectorLayoutW}, {"inspectorWidth", st.panels.inspectorWidthBase * app.theme.scale},
+        {"listPanelCollapsed", st.panels.listPanelCollapsed}, {"listPanelWidth", st.panels.leftW},
+        {"logVisible", st.panels.logVisible}, {"logPanelHeight", st.panels.logLayoutH},
+        {"listView", st.search.directoryView ? "directory" : "flat"},
+        {"expandedDirectories", st.search.expandedDirectories},
+        {"directoryRevealPending", st.search.directoryRevealFrames > 0},
+        {"directorySelection", st.search.selDirectory},
+        {"listScroll", {st.search.resultsScrollY, st.search.dynamicScrollY}}, {"listSelection", st.search.selResult},
+        {"dynamicSelection", st.search.selDyn},
+        {"listScrollPending", st.search.scrollResults}, {"listTopPending", st.search.scrollResultsToTop},
+        {"listEnsureVisiblePending", st.search.ensureResultVisibleFrames},
+        {"canvasSize", {st.canvas.lastCanvasSize.x, st.canvas.lastCanvasSize.y}}, {"inspectorScroll", st.panels.inspectorScrollY},
+        {"drafts", st.panels.inspectorUi.hasDrafts()}, {"focusPanel", st.panels.focusPanel},
+        {"showRuler", st.canvas.showRuler}, {"guidesVisible", st.canvas.guides->visible},
+        {"showSpacing", st.canvas.showSpacing},
+        {"moveGizmo", {{"enabled", st.canvas.moveToolEnabled}, {"visible", st.canvas.moveVisible},
+            {"active", bool(st.canvas.moveDrag)}, {"hover", st.canvas.moveHover}, {"error", st.canvas.moveError},
+            {"anchor", {st.canvas.moveAnchor.x, st.canvas.moveAnchor.y}},
+            {"placement", {st.canvas.movePlacement.x, st.canvas.movePlacement.y}}}},
+        {"horizontalGuides", st.canvas.guides->horizontal}, {"verticalGuides", st.canvas.guides->vertical},
+        {"guideDragAxis", st.canvas.guideDragAxis}, {"guideDragPosition", st.canvas.guideDragPosition},
+        {"guideHoverAxis", st.canvas.guideHoverAxis}, {"guideHoverIndex", st.canvas.guideHoverIndex},
+        {"treeRevealPending", st.panels.expandTreePending}, {"treeScrollPending", false}};
+    report["inspectorLanguage"] = inspector::inspectorLanguageCode(app.session.inspectorLanguage);
+    report["nodeTree"] = nodeTreeTestState(app, st);
+    ordered_json temporaryReferences = ordered_json::array();
+    for (const auto& kv : st.reference.references.nodes) {
+        const auto& node = kv.second;
+        temporaryReferences.push_back({{"id", node.id}, {"parent", node.parentId}, {"path", node.path},
+            {"x", node.x}, {"y", node.y}, {"width", node.width}, {"height", node.height},
+            {"opacity", node.opacity}, {"visible", node.visible}, {"parentToken", node.parentToken}});
+    }
+    report["temporaryReferences"] = std::move(temporaryReferences);
+    report["ai"] = aiTestReport(app);
+    report["propertyLabels"] = st.panels.showInspector && !st.panels.nodePanelCollapsed
+        ? ordered_json(st.panels.inspectorUi.propertyLabels) : ordered_json::object();
+    const auto preview = st.panels.inspectorUi.previewInfo();
+    report["pickerPreview"] = {{"active", preview.active}, {"loading", preview.loading},
+        {"label", preview.label}, {"error", preview.error}, {"width", preview.width},
+        {"height", preview.height}, {"serial", preview.serial}, {"fontPreview", preview.fontPreview},
+        {"font", {{"type", preview.font.type}, {"family", preview.font.family}, {"text", preview.font.text},
+            {"missing", preview.font.missing}, {"nativeSize", preview.font.nativeSize},
+            {"glyphCount", preview.font.glyphCount}, {"hasGlyphs", preview.font.hasGlyphs}}}};
+    report["referenceLog"] = st.panels.inspectorUi.referenceLog();
+    // SFX 预览状态（供自动化断言：选中/播放/时间/时长）
+    {
+        float sfxT = 0.0f;
+        const auto it = st.playback.sfxNodeTimes.find(st.playback.sfxSelectedId);
+        if (it != st.playback.sfxNodeTimes.end()) sfxT = it->second;
+        report["sfx"] = {{"selectedId", st.playback.sfxSelectedId}, {"playing", st.playback.sfxPlaying},
+                         {"time", sfxT}, {"duration", st.playback.sfxDuration}, {"loop", st.playback.sfxLoop},
+                         {"enabled", st.playback.sfxEnabled}, {"root", st.playback.sfxRoot},
+                         {"requested", st.playback.sfxRequested}, {"backend", "client"},
+                         {"engineReady", st.playback.sfxService && st.playback.sfxService->engineReady()}, {"prepared", st.playback.sfxPrepared},
+                         {"generation", st.playback.sfxGeneration}, {"requestMs", st.playback.sfxLastRequestMs},
+                         {"state", st.playback.sfxService ? pr::sfxPreviewStateName(st.playback.sfxService->state()) : "idle"},
+                         {"launches", st.playback.sfxService ? st.playback.sfxService->launches() : 0},
+                         {"error", st.playback.sfxBackendError}, {"hasFrame", !st.playback.sfxFrame.empty()}};
+    }
+    report["picker"] = st.panels.inspectorUi.pickerState();
+    report["componentClipboard"] = st.panels.inspectorUi.componentClipboardState();
+    if (app.sessionReady) {
+        const auto error = app.session.nodeClipboard.refresh();
+        auto entries = ordered_json::array();
+        for (const auto& entry : app.session.nodeClipboard.entries()) entries.push_back({{"id", entry.entryId},
+            {"name", entry.nodeName}, {"source", entry.sourcePath}, {"node", entry.sourceNode},
+            {"path", entry.sourceNodePath}, {"time", entry.copiedAt}, {"selected", st.editing.nodePasteSelection.count(entry.entryId) != 0}});
+        ordered_json batchNames = ordered_json::array();
+        for (const auto& node : app.session.nodeClipboard.latestBatch()) batchNames.push_back(node.nodeName);
+        report["nodeClipboard"] = {{"latestBatch", batchNames}, {"entries", entries}, {"error", error}, {"message", st.editing.nodePasteError},
+            {"latest", app.session.nodeClipboard.latest() ? app.session.nodeClipboard.latest()->nodeName : ""},
+            {"parent", st.editing.nodePasteParent}};
+    }
+    const char* clipboardText = ImGui::GetClipboardText();
+    report["clipboard"] = clipboardText == nullptr ? "" : clipboardText;
+    if (app.sessionReady) {
+        report["sfxTimings"] = app.session.sfxTimings;
+        report["firstFrameMs"] = app.session.firstFrameMs;
+        report["sfxEngines"] = ordered_json::array();
+        for (const auto& pair : app.session.sfxEngines)
+            report["sfxEngines"].push_back({{"root",pair.first},{"launches",pair.second.service->launches()},
+                {"ready",pair.second.service->engineReady()}, {"state",pr::sfxPreviewStateName(pair.second.service->state())}});
+    }
+    ImVec4 referenceRect;
+    report["sfxReferenceRect"] = selectedSfxReferenceRect(st, referenceRect)
+        ? ordered_json::array({referenceRect.x, referenceRect.y, referenceRect.z, referenceRect.w}) : ordered_json();
+    report["pssPicker"] = ordered_json::parse(st.panels.inspectorUi.pssPicker().state().dump());
+    report["workspaces"] = workspaceTestReport(app);
+    report["recentModified"] = recentModifiedJson(app);
+    if (app.sessionReady) { report["activeWorkspace"] = app.session.activeId; report["events"] = app.session.events; }
+    std::string err;
+    if (!writeFileBin(u8path(path), report.dump(2), err)) std::fprintf(stderr, "report: %s\n", err.c_str());
+}
+}

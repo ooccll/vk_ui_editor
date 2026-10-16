@@ -1,0 +1,54 @@
+#pragma once
+#include "editor_types.h"
+#include <functional>
+
+namespace editor {
+struct PlatformState {
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    IDXGISwapChain* swapChain = nullptr;
+    ID3D11RenderTargetView* renderTarget = nullptr;
+    HWND window = nullptr;
+    bool gpuPreviewEnabled = true, closeRequested = false, pendingWindowFit = false;
+    ui::NodeDragCursor nodeDragCursor;
+    bool imeComposing = false, imeEnterHeld = false;
+    ULONGLONG imeEnterBlockedUntil = 0;
+};
+struct ThemeState {
+    float scale = 1.0f, baseScale = 1.0f, userScale = 1.0f;
+    ImGuiStyle baseStyle;
+    bool baseStyleReady = false;
+};
+struct BackgroundJobs {
+    std::shared_ptr<RebuildState> rebuild = std::make_shared<RebuildState>();
+    std::shared_ptr<SliceExportState> slices = std::make_shared<SliceExportState>();
+    CcreatorExportState ccreator;
+    std::deque<IndexRequest> indexRequests;
+    std::shared_ptr<std::atomic<int>> fontWarmQueried = std::make_shared<std::atomic<int>>(0);
+    std::mutex warmMutex;
+    std::set<std::string> warmedProjects;
+    struct Worker {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> done;
+    };
+    std::vector<Worker> threads;
+    // Called on the GUI thread; workers capture their result state, never a view.
+    void launch(std::function<void()> work);
+    void reap();
+    void finish();
+    ~BackgroundJobs();
+};
+// One owner per GUI process. Modules receive it explicitly; no service locator.
+struct Application {
+    PlatformState platform;
+    ThemeState theme;
+    SessionState session;
+    bool sessionReady = false;
+    AiUiState ai;
+    BackgroundJobs jobs;
+    ReferenceDropSurface referenceDropSurface;
+    std::deque<PendingReferenceDrop> referenceDrops;
+    std::deque<PrefabSaveChoice> testPrefabSaveChoices;
+    int testSerial = 0;
+};
+}

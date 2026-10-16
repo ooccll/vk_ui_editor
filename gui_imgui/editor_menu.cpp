@@ -1,0 +1,86 @@
+#include "editor_context.h"
+#include "editor_menu.h"
+#include "editor_platform.h"
+#include "editor_workspace.h"
+#include "editor_preview.h"
+#include "editor_export.h"
+#include "editor_persistence.h"
+#include "editor_ai_controller.h"
+#include "editor_layout.h"
+#include "editor_test_driver.h"
+
+namespace editor {
+void drawMainMenu(Application& app, WorkspaceState& st) {
+    bool openDirectoryRequested = false;
+    if (ImGui::BeginMenuBar()) {
+        const bool fileMenuOpen = ImGui::BeginMenu("文件");
+        recordUiControl(st, "menu-file");
+        if (fileMenuOpen) {
+            openDirectoryRequested = ImGui::MenuItem("打开目录");
+            recordUiControl(st, "menu-open-directory");
+            ImGui::Separator();
+            if (ImGui::MenuItem("新建预制文件", "Ctrl+N")) requestWorkspace(app, "new-prefab", st.workspaceId);
+            recordUiControl(st, "menu-new-prefab");
+            if (ImGui::MenuItem("保存", "Ctrl+S", false, st.editDocument->hasDocument() && !aiDocumentBusy(app, st))) st.editing.saveRequested = true;
+            recordUiControl(st, "menu-save-prefab");
+            if (ImGui::MenuItem("保存并生成ccreator", "Ctrl+Alt+S", false, st.editDocument->hasDocument() && !ccreatorExportBusy(app))) st.editing.ccreatorRequested = true;
+            recordUiControl(st, "menu-save-ccreator");
+            ImGui::Separator();
+            drawRecentModifiedMenu(app, st);
+            ImGui::EndMenu();
+        }
+        const bool operationMenuOpen = ImGui::BeginMenu("操作");
+        recordUiControl(st, "menu-operation");
+        if (operationMenuOpen) {
+            const bool canUndo = !aiDocumentBusy(app, st) && st.editDocument->hasDocument() && (st.editDocument->canUndo() || st.panels.inspectorUi.hasDrafts());
+            if (ImGui::MenuItem("撤销", "Ctrl+Z", false, canUndo)) st.editing.historyRequested = -1;
+            recordUiControl(st, "menu-undo");
+            if (ImGui::MenuItem("重做", "Ctrl+Y", false, !aiDocumentBusy(app, st) && st.editDocument->canRedo())) st.editing.historyRequested = 1;
+            recordUiControl(st, "menu-redo");
+            ImGui::EndMenu();
+        }
+        const bool viewMenuOpen = ImGui::BeginMenu("查看");
+        recordUiControl(st, "menu-view");
+        if (viewMenuOpen) {
+            if (ImGui::MenuItem("移动变换工具", nullptr, &st.canvas.moveToolEnabled)) {
+                finishMoveDrag(st);
+                st.canvas.movePlacementReady = false;
+                st.canvas.moveVisible = false;
+                if (st.editDocument->hasDocument()) renderPrefab(app, st, st.currentAbs);
+                saveGuiState(app, st);
+            }
+            recordUiControl(st, "menu-move-tool");
+            if (ImGui::MenuItem("标尺", nullptr, &st.canvas.showRuler)) saveGuiState(app, st);
+            recordUiControl(st, "menu-show-ruler");
+            if (ImGui::MenuItem("辅助线", "Ctrl+H", &st.canvas.guides->visible)) saveGuiState(app, st);
+            recordUiControl(st, "menu-show-guides");
+            if (ImGui::MenuItem("间距", "Alt+H", &st.canvas.showSpacing)) saveGuiState(app, st);
+            recordUiControl(st, "menu-show-spacing");
+            ImGui::Separator();
+            recordUiControl(st, "menu-panel-separator");
+            if (ImGui::MenuItem("日志", nullptr, st.panels.logVisible)) setLogVisible(app, st, !st.panels.logVisible);
+            recordUiControl(st, "menu-log");
+            ImGui::EndMenu();
+        }
+        const bool exportMenuOpen = ImGui::BeginMenu("导出");
+        recordUiControl(st, "menu-export");
+        if (exportMenuOpen) {
+            if (ImGui::MenuItem("导出整图 PNG", nullptr, false, st.preview.hasImage)) savePng(app, st);
+            recordUiControl(st, "menu-export-png");
+            const auto& exportState = sliceExportState(app);
+            const bool canExportSlices = st.editDocument->hasDocument() &&
+                !exportState.running.load() && !exportState.done.load();
+            if (ImGui::MenuItem("导出切图 PNG", nullptr, false, canExportSlices)) startSliceExport(app, st);
+            recordUiControl(st, "menu-export-slices");
+            ImGui::Separator();
+            if (ImGui::MenuItem("打开输出目录")) openOutputDir();
+            recordUiControl(st, "menu-output-directory");
+            ImGui::EndMenu();
+        }
+        atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
+        ImGui::EndMenuBar();
+    }
+    if (openDirectoryRequested) openDirPicked(app, st);
+}
+
+}

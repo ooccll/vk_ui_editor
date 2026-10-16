@@ -1,0 +1,18 @@
+#pragma once
+#include "editor_types.h"
+namespace editor {
+std::string outputDir();
+void savePng(Application& app, WorkspaceState& st);
+
+std::string nodePngOutputDir();
+void exportNodePng(WorkspaceState& st, const std::vector<int>& path, const std::string& mode);
+SliceExportState& sliceExportState(Application& app);
+void startSliceExport(Application& app, WorkspaceState& st);
+void pollSliceExport(Application& app, WorkspaceState& st);
+CcreatorExportState& ccreatorExportState(Application& app);
+bool ccreatorExportBusy(Application& app);
+void pollCcreatorExport(Application& app, WorkspaceState& st);
+
+void saveNodeAsPrefab(Application& app, WorkspaceState& st, const std::vector<int>& nodePath);
+void saveAndGenerateCcreator(Application& app, WorkspaceState& st);
+}

@@ -1,0 +1,8 @@
+#pragma once
+#include "editor_types.h"
+namespace editor {
+
+bool updateMoveGizmo(Application& app, WorkspaceState& st, const ImVec2& origin, const ImVec2& clipMin,
+                     const ImVec2& clipMax, bool hovered);
+void drawMoveGizmo(Application& app, WorkspaceState& st, ImDrawList* dl, const ImVec2& origin);
+}

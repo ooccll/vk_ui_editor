@@ -6,6 +6,8 @@ Win32 + Direct3D 11 + [Dear ImGui](../../third_party/imgui/README.vendor.md) 的
 > 阶段 4 的整体进度、与原版差异与全部验证证据见 **`doc/STAGE4_gui_imgui.md`**；
 > 本文件只写构建/运行/选项等使用细节。
 
+开发与维护时参见 [模块结构与生命周期](../doc/IMGUI_MODULES.md)。
+
 ## 与内核的关系：进程内直连（不是子进程）
 
 直接静态链接内核源码并调用其渲染管线，不走 `prefab_preview_c++.exe`、不落中间 PNG：

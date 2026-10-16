@@ -20,6 +20,7 @@ public:
     ID3D11ShaderResourceView* view() const;
     ID3D11Texture2D* texture() const;
     ID3D11BlendState* presentationBlend() const;
+    void bindPresentationBlend() const;
     size_t cacheBytes() const;
     double gpuMilliseconds() const;
 private:

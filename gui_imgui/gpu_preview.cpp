@@ -558,3 +558,5 @@ bool GpuPreview::readback(pr::Image& image,std::string& error,bool straightAlpha
     }
     return true;
 }
+
+void GpuPreview::bindPresentationBlend() const { impl_->ctx->OMSetBlendState(presentationBlend(), nullptr, 0xffffffff); }

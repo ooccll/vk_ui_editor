@@ -1,0 +1,283 @@
+#include "editor_context.h"
+#include "editor_workspace.h"
+#include "editor_playback.h"
+
+namespace editor {
+std::string normalizeSfxRoot(const std::string& root) {
+    std::error_code ec;
+    auto path = std::filesystem::weakly_canonical(u8path(root), ec);
+    if (ec) path = std::filesystem::absolute(u8path(root), ec).lexically_normal();
+    auto wide = path.wstring();
+    if (!wide.empty()) CharLowerBuffW(wide.data(), static_cast<DWORD>(wide.size()));
+    return std::filesystem::path(wide).u8string();
+}
+
+std::string resolveSfxRoot(Application& app, const WorkspaceState& st) {
+    if (st.playback.sfxRootOverride && !st.playback.sfxRoot.empty()) return normalizeSfxRoot(st.playback.sfxRoot);
+    if (app.sessionReady && !app.session.explicitSfxRoot.empty()) return normalizeSfxRoot(app.session.explicitSfxRoot);
+    const auto context = documentContextPath(st);
+    const auto derived = pr::detectSfxRootFromPrefab(context.empty() ? st.prefabRoot : context);
+    if (!derived.empty()) return normalizeSfxRoot(derived);
+    if (app.sessionReady && !app.session.lastSfxRoot.empty()) return normalizeSfxRoot(app.session.lastSfxRoot);
+    return normalizeSfxRoot("G:/HD/sword3-products/client");
+}
+
+std::shared_ptr<pr::SfxPreview> sessionSfxEngine(Application& app, const std::string& root) {
+    auto& entry = app.session.sfxEngines[normalizeSfxRoot(root)];
+    if (!entry.service) {
+        entry.service = std::make_shared<pr::SfxPreview>();
+        pr::SfxFrameRequest r; r.clientRoot = normalizeSfxRoot(root); r.operation = "warmup";
+        entry.service->request(r);
+    }
+    return entry.service;
+}
+
+void invalidateSfxPreview(WorkspaceState& st, bool cancelWork ) {
+    ++st.playback.sfxGeneration;
+    if (cancelWork && st.playback.sfxService) st.playback.sfxService->cancel(st.workspaceId, st.playback.sfxGeneration);
+    st.playback.sfxFrame = pr::Image(); st.playback.sfxPrepared = false; st.playback.sfxPreparePending = false;
+    st.playback.sfxRequestKey.clear();
+}
+
+bool selectedSfxReferenceRect(const WorkspaceState& st, ImVec4& rect) {
+    if (st.playback.sfxPlaying || !st.preview.previewTree || st.playback.sfxReferenceBounds.size() != 4 ||
+        st.playback.sfxBoundsNode != st.selection.selectedNodeId || st.playback.sfxBoundsDocument != st.currentAbs ||
+        st.playback.sfxBoundsRoot != st.playback.sfxCandidate.clientRoot || st.playback.sfxBoundsPath != st.playback.sfxCandidate.pssPath) return false;
+    const auto it = st.preview.previewTree->byIdx.find(st.selection.selectedNodeId);
+    if (it == st.preview.previewTree->byIdx.end() || !it->second->getEnabledComponent("cc.SFX")) return false;
+    const auto& node = *it->second;
+    const double angle = node.worldRotationZ * 3.14159265358979323846 / 180.0;
+    const double c = std::cos(angle), s = std::sin(angle);
+    double left = INFINITY, top = INFINITY, right = -INFINITY, bottom = -INFINITY;
+    for (int i = 0; i < 4; ++i) {
+        const double x = st.playback.sfxReferenceBounds[(i & 1) ? 2 : 0] * node.worldScaleX;
+        const double y = st.playback.sfxReferenceBounds[(i & 2) ? 3 : 1] * node.worldScaleY;
+        const double px = node.worldAnchorX + x*c - y*s;
+        const double py = st.preview.imgH - (node.worldAnchorY + x*s + y*c);
+        left = std::min(left, px); right = std::max(right, px);
+        top = std::min(top, py); bottom = std::max(bottom, py);
+    }
+    if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(right) || !std::isfinite(bottom)) return false;
+    rect = ImVec4(float(left), float(top), float(right), float(bottom));
+    return true;
+}
+
+void startBackgroundSfx(Application& app, WorkspaceState& selected) {
+    app.session.sfxBackgroundStarted = true;
+    sessionSfxEngine(app, resolveSfxRoot(app, selected));
+    // Restored selection is already stable. Queue its assets immediately after first present,
+    // even if no subsequent input/redraw occurs (or the window is minimized).
+    if (!selected.panels.inspectorUi.pssPicker().isOpen() && selected.playback.sfxPreparePending && !selected.playback.sfxRequested && selected.playback.sfxSelectedId >= 0 &&
+        selected.playback.sfxCandidate.node == selected.playback.sfxSelectedId && !selected.playback.sfxCandidate.pssPath.empty()) {
+        selected.playback.sfxService = sessionSfxEngine(app, selected.playback.sfxCandidate.clientRoot);
+        auto request = selected.playback.sfxCandidate; request.operation = "prepare";
+        selected.playback.sfxService->request(request);
+        selected.playback.sfxPreparePending = false;
+    }
+    selected.preview.previewInvalidated = true;
+}
+
+std::vector<std::string> animationClipRefs(const ordered_json& prefab, int nodeId) {
+    std::vector<std::string> refs;
+    if (nodeId < 0 || nodeId >= static_cast<int>(prefab.size()) || !prefab[nodeId].is_object()) return refs;
+    for (const int componentId : compIds(prefab, nodeId)) {
+        if (componentId < 0 || componentId >= static_cast<int>(prefab.size())) continue;
+        const std::string type = prefab[componentId].value("__type__", "");
+        if (type != "cc.Animation" && type != "cc.SkeletonAnimation") continue;
+        const auto clips = prefab[componentId].value("_clips", ordered_json::array());
+        if (!clips.is_array()) continue;
+        for (const auto& value : clips) {
+            if (!value.is_object()) { refs.emplace_back(); continue; }
+            refs.push_back(value.value("__uuid__", ""));
+        }
+    }
+    return refs;
+}
+
+std::string animationClipListKey(const std::vector<std::string>& refs) {
+    std::string key;
+    for (const auto& ref : refs) {
+        key += std::to_string(ref.size());
+        key.push_back(':');
+        key += ref;
+        key.push_back('|');
+    }
+    return key;
+}
+
+void rebuildAnimationClipList(WorkspaceState& st, const std::string& prefabPath,
+                              const std::vector<std::string>& refs) {
+    st.playback.animationClips.clear();
+    st.playback.animationClips.reserve(refs.size());
+    for (const auto& ref : refs) {
+        AnimationClipEntry entry;
+        entry.ref = ref;
+        if (ref.empty()) {
+            entry.name = "None";
+            entry.error = "动画片段引用为空";
+            st.playback.animationClips.push_back(std::move(entry));
+            continue;
+        }
+        std::string error;
+        if (!pr::loadAnimationClip(prefabPath, ref, entry.clip, entry.info, error)) {
+            entry.name = ref;
+            entry.error = error;
+        } else {
+            entry.name = entry.info.name.empty() ? ref : entry.info.name;
+            entry.path = entry.info.path;
+            entry.available = entry.info.duration > 0.0 && entry.clip.is_object();
+            if (!entry.available) entry.error = "AnimationClip 时长无效";
+        }
+        st.playback.animationClips.push_back(std::move(entry));
+    }
+}
+
+AnimationClipEntry* findAnimationClip(WorkspaceState& st, const std::string& ref) {
+    for (auto& entry : st.playback.animationClips) if (entry.ref == ref) return &entry;
+    return nullptr;
+}
+
+void playAnimationClip(WorkspaceState& st, const std::string& ref) {
+    AnimationClipEntry* entry = findAnimationClip(st, ref);
+    if (entry == nullptr || !entry->available) return;
+    st.playback.animationRef = ref;
+    st.playback.animationPath = entry->path;
+    st.playback.animationError = entry->error;
+    st.playback.animationInfo = entry->info;
+    st.playback.animationClip = entry->clip;
+    st.playback.animationEnabled = true;
+    st.playback.animationPlaying = true;
+    st.playback.animationLastTick = std::chrono::steady_clock::now();
+    st.playback.animationNodeTimes[st.playback.animationNode] = 0.0f;
+    st.preview.previewInvalidated = true;
+}
+
+void stopAnimationClip(WorkspaceState& st, const std::string& ref) {
+    if (st.playback.animationRef != ref) return;
+    st.playback.animationPlaying = false;
+    st.playback.animationLastTick = std::chrono::steady_clock::now();
+    st.playback.animationNodeTimes[st.playback.animationNode] = 0.0f;
+    st.preview.previewInvalidated = true;
+}
+
+// SFX 播放时钟：对当前选中特效按约 12fps 推进；loop=true 时回绕到 0。
+// fixedStep=true 用于 --shot 的定步长脚本帧。
+void tickSfxPlayback(Application& app, WorkspaceState& startup, bool fixedStep) {
+    WorkspaceState& st = activeWorkspace(app, startup);
+
+    const auto now = std::chrono::steady_clock::now();
+    // Anchor at the first tick, as before extraction; startup loading time is not playback time.
+    if (!app.session.sfxClockStarted) {
+        app.session.sfxLastTick = now;
+        app.session.sfxClockStarted = true;
+    }
+    // Dispatch once per GUI tick; shared engines are not owned by a selected node or tab.
+    if (app.sessionReady && app.session.sfxBackgroundStarted) {
+        for (auto& pair : app.session.sfxEngines) {
+            auto& entry = pair.second;
+            if (entry.service->engineReady()) app.session.lastSfxRoot = pair.first;
+            pr::SfxFrameResult result;
+            if (!entry.service->poll(result)) continue;
+            auto timing = ordered_json::parse(result.timings.dump());
+            timing["operation"] = result.request.operation; timing["elapsedMs"] = result.elapsedMs;
+            timing["workspace"] = result.request.workspace; timing["generation"] = result.request.generation; timing["target"] = result.request.target;
+            app.session.sfxTimings.push_back(timing);
+            if (app.session.sfxTimings.size() > 128) app.session.sfxTimings.erase(app.session.sfxTimings.begin());
+            if (result.request.operation == "warmup") {
+                entry.error = result.error; entry.warmupMs = result.elapsedMs;
+            }
+            for (auto& owner : app.session.workspaces) {
+                auto& target = *owner;
+                if(result.request.target != 0) {
+                    target.panels.inspectorUi.pssPicker().receive(result,entry.service);
+                    continue;
+                }
+                if (result.request.workspace != target.workspaceId || result.request.generation != target.playback.sfxGeneration ||
+                    result.request.node != target.playback.sfxSelectedId || target.playback.sfxService != entry.service) continue;
+                if (result.request.operation == "cancel") continue;
+                target.playback.sfxLastRequestMs = result.elapsedMs;
+                target.playback.sfxBackendError = result.error;
+                target.playback.sfxBackendWarnings = std::move(result.warnings);
+                target.playback.sfxReferenceBounds = result.referenceBounds;
+                target.playback.sfxBoundsNode = result.request.node;
+                target.playback.sfxBoundsDocument = target.currentAbs;
+                target.playback.sfxBoundsRoot = result.request.clientRoot;
+                target.playback.sfxBoundsPath = result.request.pssPath;
+                target.playback.sfxPrepared = result.error.empty();
+                if (result.request.operation == "render" && target.playback.sfxRequested) target.playback.sfxFrame = std::move(result.image);
+                if (std::isfinite(result.duration) && result.duration > 0.0) target.playback.sfxDuration = float(result.duration);
+                if (!result.error.empty()) target.playback.sfxPlaying = false;
+                target.preview.previewInvalidated = true;
+            }
+        }
+        // Only the active tab may enqueue speculative preparation.
+        auto& selected = activeWorkspace(app, st);
+        if (selected.playback.sfxPreparePending && !selected.playback.sfxRequested && selected.playback.sfxService && GetTickCount64() >= selected.playback.sfxPrepareAt) {
+            selected.playback.sfxPreparePending = false;
+            if (selected.playback.sfxService->state() != pr::SfxPreviewState::failed) {
+                auto request = selected.playback.sfxCandidate; request.operation = "prepare";
+                selected.playback.sfxService->request(request);
+            }
+        }
+    }
+    st.panels.inspectorUi.pssPicker().tick();
+    const bool playing = !st.panels.inspectorUi.pssPicker().isOpen() && st.playback.sfxPlaying && st.playback.sfxSelectedId >= 0 && st.editDocument->hasDocument()
+        && st.playback.sfxEnabled && !st.playback.sfxRoot.empty();
+    const bool awaitingFirstFrame = st.playback.sfxService && st.playback.sfxFrame.empty() && st.playback.sfxBackendError.empty();
+    if (playing && !awaitingFirstFrame) {
+        constexpr float kSfxFrame = 1.0f / 12.0f;
+        bool advance = false;
+        if (fixedStep) {
+            advance = true;
+        } else {
+            st.playback.sfxPlayAccum += std::chrono::duration<float>(now - app.session.sfxLastTick).count();
+            if (st.playback.sfxPlayAccum >= kSfxFrame) {
+                st.playback.sfxPlayAccum = 0.0f;
+                advance = true;
+            }
+        }
+        if (advance) {
+            float& t = st.playback.sfxNodeTimes[st.playback.sfxSelectedId];
+            t += kSfxFrame;
+            if (t >= st.playback.sfxDuration) {
+                if (st.playback.sfxLoop && st.playback.sfxDuration > 0.0f) {
+                    t = std::fmod(t, st.playback.sfxDuration);
+                } else {
+                    t = st.playback.sfxDuration;
+                    st.playback.sfxPlaying = false;   // 播完停住
+                }
+            }
+            st.preview.previewInvalidated = true;
+        }
+    }
+    app.session.sfxLastTick = now;
+}
+
+// AnimationClip 播放时钟：时间推进后只让当前工作区重新采样并重绘，源 Prefab
+// 文档保持不变。固定步长用于 --shot，真实时间用于交互式 GUI。
+void tickAnimationPlayback(Application& app, WorkspaceState& startup, bool fixedStep) {
+    WorkspaceState& st = activeWorkspace(app, startup);
+    auto& lastTick = st.playback.animationLastTick;
+    const auto now = std::chrono::steady_clock::now();
+    // Keep the clock anchored while stopped. Otherwise a later replay would
+    // consume the whole idle interval as one giant frame and finish at once.
+    if (!st.playback.animationPlaying || !st.playback.animationEnabled || st.playback.animationNode < 0 ||
+        st.playback.animationInfo.duration <= 0.0) {
+        lastTick = now;
+        return;
+    }
+    const float step = fixedStep ? static_cast<float>(1.0 / std::max(1.0, st.playback.animationInfo.sample))
+                                 : std::chrono::duration<float>(now - lastTick).count();
+    if (step <= 0.0f) { lastTick = now; return; }
+    float& time = st.playback.animationNodeTimes[st.playback.animationNode];
+    time += step;
+    const float duration = static_cast<float>(st.playback.animationInfo.duration);
+    const float playbackDuration = duration / static_cast<float>(std::max(0.0001, st.playback.animationInfo.speed));
+    if (playbackDuration > 0.0f && time >= playbackDuration) {
+        time = playbackDuration;
+        st.playback.animationPlaying = false;
+    }
+    st.preview.previewInvalidated = true;
+    lastTick = now;
+}
+}

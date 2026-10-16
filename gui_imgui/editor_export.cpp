@@ -1,0 +1,237 @@
+#include "editor_context.h"
+#include "editor_platform.h"
+#include "editor_workspace.h"
+#include "editor_log.h"
+#include "editor_selection.h"
+#include "editor_export.h"
+#include "editor_edit_actions.h"
+#include "editor_ai_controller.h"
+
+namespace editor {
+
+static std::string sliceOutputDir(const WorkspaceState& st);
+static std::string prefabFileNameFromNode(const std::string& name);
+
+// ---------------- 输出（保存 PNG / 导出节点 / 打开目录）----------------
+std::string outputDir() {
+    wchar_t exePath[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    std::filesystem::path dir = (n > 0) ? std::filesystem::path(exePath).parent_path()
+                                        : std::filesystem::current_path();
+    dir /= "out";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir.u8string();
+}
+
+void savePng(Application& app, WorkspaceState& st) {
+    if (!st.preview.hasImage) { logLine(st, "还没有可保存的渲染结果"); return; }
+    std::string name = st.currentName.empty() ? std::string("preview") : st.currentName;
+    name += ".png";
+    const std::string path = outputDir() + "/" + name;
+    std::string err;
+    pr::Image exportImage;
+    if (!st.reference.references.nodes.empty() && st.preview.previewTree && st.preview.visualProbeIndex && st.preview.visualProbeAtlas) {
+        auto options = st.preview.previewRenderOptions;
+        options.showReferenceImages = false; options.reuseTarget = false; options.clip = {};
+        pr::RenderStats stats;
+        bool ok = false;
+        if (st.preview.gpuFrame) {
+            GpuPreview exporter(app.platform.device, app.platform.context);
+            ok = exporter.render(st.preview.previewTree->root, *st.preview.visualProbeIndex, *st.preview.visualProbeAtlas, options, stats, err) &&
+                exporter.readback(exportImage, err, true);
+        } else ok = pr::renderPreview(st.preview.previewTree->root, *st.preview.visualProbeIndex, *st.preview.visualProbeAtlas, options, exportImage, stats, err);
+        if (!ok) { logLine(st, "保存失败：" + err); return; }
+    } else if (st.preview.gpuFrame) {
+        if (!st.preview.gpuPreview->readback(exportImage,err,true)) { logLine(st,"保存失败："+err); return; }
+    } else exportImage=st.preview.lastImage;
+    if (pr::writePngRgba(path, exportImage, err)) logLine(st, "已保存 " + path);
+    else logLine(st, "保存失败：" + err);
+}
+
+// 切图导出目录（对应 gui.py：PNG_DIR/<prefab 基名>_png）
+
+static std::string sliceOutputDir(const WorkspaceState& st) {
+    return outputDir() + "/slice/" + (st.currentName.empty() ? "prefab" : st.currentName) + "_png";
+}
+
+// 节点 PNG 导出目录（对应 gui.py：PNG_DIR/<prefab 基名>_node_png）
+std::string nodePngOutputDir() { return outputDir() + "/node_png"; }
+
+// 对应 export_prefab_node_slices（mode: raw | stretched_9slice）
+void exportNodePng(WorkspaceState& st, const std::vector<int>& path, const std::string& mode) {
+    if (!st.editDocument->hasDocument()) { logLine(st, "请先加载一个 prefab"); return; }
+    const int itemIndex = nodeItemIndexOf(st, path);
+    if (itemIndex < 0) { logLine(st, "该节点没有 itemIndex，无法导出"); return; }
+    pr::SliceExportOptions opt;
+    opt.prefabPath = documentContextPath(st);
+    opt.document = st.editDocument->snapshot();
+    opt.outputDir = nodePngOutputDir();
+    ordered_json res;
+    try {
+        res = pr::exportPrefabNodeSlices(opt, std::to_string(itemIndex), mode);
+    } catch (const std::exception& e) {
+        logLine(st, std::string("导出失败：") + e.what());
+        return;
+    }
+    if (res.value("ok", false)) {
+        logLine(st, "节点 PNG 导出到 " + res.value("output_dir", std::string()) + "（文件数 " +
+                        std::to_string(res.value("exported_files", 0)) + "，模式 " + mode + "）");
+    } else {
+        logLine(st, "导出失败：" + res.value("error", std::string()));
+    }
+}
+
+SliceExportState& sliceExportState(Application& app) {
+    return *app.jobs.slices;
+}
+
+void startSliceExport(Application& app, WorkspaceState& st) {
+    if (!st.editDocument->hasDocument()) { logLine(st, "请先加载一个 prefab，再导出切图"); return; }
+    SliceExportState& ss = sliceExportState(app);
+    if (ss.running.load() || ss.done.load()) { logLine(st, "切图导出进行中，请稍候…"); return; }
+    pr::SliceExportOptions opt;
+    opt.prefabPath = documentContextPath(st);
+    opt.document = st.editDocument->snapshot();
+    opt.outputDir = sliceOutputDir(st);   // 同原版：用后端默认 1600x900 / show_text=true
+    // GUI 零外部依赖：文本后端用内核内已编译的 freetype（skia 需 libSkiaSharp.dll）
+    opt.textRasterBackend = "freetype";
+    st.logging.status = "切图导出中...";
+    logLine(st, "开始导出切图 → " + opt.outputDir);
+    ss.ok.store(false);
+    ss.ownerId = st.workspaceId;
+    ss.done.store(false);
+    ss.running.store(true);
+    app.jobs.launch([state = app.jobs.slices, opt]() {
+        ordered_json res;
+        try {
+            res = pr::exportPrefabSlices(opt);
+        } catch (const std::exception& e) {
+            res = ordered_json::object();
+            res["ok"] = false;
+            res["error"] = e.what();
+        }
+        SliceExportState& s = *state;
+        {
+            std::lock_guard<std::mutex> lk(s.m);
+            if (res.value("ok", false)) {
+                char buf[200];
+                std::snprintf(buf, sizeof(buf), "切图完成: 唯一 %d / 复用 %d",
+                              pr::intOr(pr::member(res, "unique_files"), 0),
+                              pr::intOr(pr::member(res, "duplicate_files"), 0));
+                s.msg = buf;
+            } else {
+                s.msg = "切图失败：" + res.value("error", std::string("unknown"));
+            }
+        }
+        s.ok.store(res.value("ok", false));
+        s.done.store(true);
+        s.running.store(false);
+    });
+}
+
+void pollSliceExport(Application& app, WorkspaceState& st) {
+    SliceExportState& ss = sliceExportState(app);
+    if (ss.ownerId != st.workspaceId) return;
+    if (!ss.done.exchange(false)) return;
+    std::string msg;
+    {
+        std::lock_guard<std::mutex> lk(ss.m);
+        msg = ss.msg;
+    }
+    st.logging.status = msg;
+    logLine(st, ss.ok.load() ? msg : ("[错误] " + msg));
+}
+
+CcreatorExportState& ccreatorExportState(Application& app) {
+    return app.jobs.ccreator;
+}
+
+bool ccreatorExportBusy(Application& app) { return ccreatorExportState(app).pending.valid(); }
+
+void pollCcreatorExport(Application& app, WorkspaceState& st) {
+    auto& job = ccreatorExportState(app);
+    if (!job.pending.valid() || job.pending.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
+    job.lastResult = job.pending.get();
+    if (job.lastResult.value("ok", false)) {
+        st.logging.status = "已生成 ccreator：" + job.lastResult.value("binary_path", std::string());
+        logLine(st, "配套 JSON：" + job.lastResult.value("json_path", std::string()));
+        logLine(st, st.logging.status);
+        for (const auto& warning : job.lastResult.value("warnings", ordered_json::array())) logLine(st, warning.get<std::string>());
+    } else {
+        st.logging.status = "预制已保存，ccreator 生成失败：" + job.prefab;
+        logLine(st, "[错误] " + st.logging.status);
+        logLine(st, job.lastResult.value("error", std::string("未知错误")));
+    }
+}
+
+static std::string prefabFileNameFromNode(const std::string& name) {
+    std::string result;
+    result.reserve(name.size());
+    for (unsigned char c : name) {
+        if (c < 32 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' ||
+            c == '\\' || c == '|' || c == '?' || c == '*') result += '_';
+        else result += static_cast<char>(c);
+    }
+    while (!result.empty() && (result.back() == ' ' || result.back() == '.')) result.pop_back();
+    if (result.empty()) result = "Node";
+    return result + ".prefab";
+}
+
+void saveNodeAsPrefab(Application& app, WorkspaceState& st, const std::vector<int>& nodePath) {
+    if (aiDocumentBusy(app, st)) return;
+    const int nodeId = nodeItemIndexOf(st, nodePath);
+    if (!st.editDocument->validObject(nodeId) || !isNode(st.editDocument->doc.arr[nodeId])) {
+        st.logging.status = "另存节点失败：请选择有效节点"; logLine(st, st.logging.status); return;
+    }
+    if (!st.panels.inspectorUi.commitAll(*st.editDocument)) {
+        st.logging.status = "另存节点失败：请先修正无效属性"; logLine(st, st.logging.status); return;
+    }
+    std::error_code ec;
+    std::string initialDir = st.prefabRoot;
+    if (!st.currentAbs.empty()) {
+        const auto source = fs::absolute(u8path(st.currentAbs), ec);
+        if (!ec) initialDir = source.parent_path().u8string();
+    }
+    const std::string nodeName = st.editDocument->doc.arr[nodeId].value("_name", "");
+    const auto choice = pickPrefabSaveDialog(app, app.platform.window, st, prefabFileNameFromNode(nodeName), initialDir,
+                                              L"另存节点为 prefab");
+    if (!choice.error.empty()) {
+        st.logging.status = "另存节点失败：" + choice.error; logLine(st, st.logging.status); return;
+    }
+    if (choice.path.empty()) return;
+    auto path = u8path(choice.path);
+    if (path.extension().empty()) path += L".prefab";
+    auto extension = path.extension().u8string();
+    for (auto& c : extension) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (extension != ".prefab") {
+        st.logging.status = "另存节点失败：请选择 .prefab 文件"; logLine(st, st.logging.status); return;
+    }
+    const auto key = workspacePathKey(path.u8string());
+    if (app.sessionReady) for (const auto& view : app.session.workspaces) {
+        const auto existing = view->currentAbs.empty() ? view->pendingRestore : view->currentAbs;
+        if (!existing.empty() && workspacePathKey(existing) == key) {
+            st.logging.status = "另存节点失败：目标 prefab 已在工具中打开，请选择其他文件名";
+            logLine(st, st.logging.status); return;
+        }
+    }
+    const std::string error = st.editDocument->saveNodeAsPrefab(nodeId, path, choice.overwrite);
+    if (!error.empty()) {
+        st.logging.status = "另存节点失败：" + error; logLine(st, st.logging.status); return;
+    }
+    const auto savedPath = fs::absolute(path, ec).lexically_normal().u8string();
+    st.logging.status = "已另存节点 prefab：" + savedPath;
+    logLine(st, st.logging.status);
+    requestWorkspace(app, "new", st.workspaceId, savedPath);
+}
+
+void saveAndGenerateCcreator(Application& app, WorkspaceState& st) {
+    if (ccreatorExportBusy(app) || !saveEditedPrefab(app, st)) return;
+    auto& job = ccreatorExportState(app);
+    job.ownerId = st.workspaceId; job.prefab = st.currentAbs; job.lastResult = ordered_json(); ++job.starts;
+    const auto prefab = job.prefab, sourceHash = pr::sha256Hex(st.editDocument->sourceBytes);
+    st.logging.status = "预制已保存，正在生成 ccreator：" + prefab;
+    logLine(st, st.logging.status);
+    job.pending = std::async(std::launch::async, [prefab, sourceHash] { return ccreator::generate(prefab, sourceHash); });
+}
+}

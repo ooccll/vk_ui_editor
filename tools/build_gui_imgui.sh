@@ -49,7 +49,44 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O2 -w -ffp-contrac
     -DIMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS \
     -I. -Isrc -Ithird_party/nlohmann -Ithird_party/stb -Ithird_party/skia-capi \
     -Ithird_party/freetype/include -I"$IG" -I"$IG/backends" \
-    gui_imgui/main.cpp gui_imgui/gpu_preview.cpp gui_imgui/ai_session.cpp gui_imgui/ai_transport.cpp gui_imgui/ai_skills.cpp gui_imgui/editor_commands.cpp gui_imgui/prefab_edit.cpp gui_imgui/node_clipboard.cpp gui_imgui/move_gizmo.cpp gui_imgui/inspector.cpp gui_imgui/font_preview.cpp gui_imgui/pss_picker.cpp gui_imgui/ccreator_export.cpp gui_imgui/atlas_jobs.cpp gui_imgui/atlas_tools.cpp \
+    gui_imgui/main.cpp \
+    gui_imgui/editor_ai_controller.cpp \
+    gui_imgui/editor_ai_panel.cpp \
+    gui_imgui/editor_automation.cpp \
+    gui_imgui/editor_canvas.cpp \
+    gui_imgui/editor_canvas_gizmo.cpp \
+    gui_imgui/editor_context.cpp \
+    gui_imgui/editor_edit_actions.cpp \
+    gui_imgui/editor_export.cpp \
+    gui_imgui/editor_index_jobs.cpp \
+    gui_imgui/editor_inspector_panel.cpp \
+    gui_imgui/editor_layout.cpp \
+    gui_imgui/editor_list_panel.cpp \
+    gui_imgui/editor_log.cpp \
+    gui_imgui/editor_log_panel.cpp \
+    gui_imgui/editor_measurement.cpp \
+    gui_imgui/editor_menu.cpp \
+    gui_imgui/editor_options.cpp \
+    gui_imgui/editor_overlay.cpp \
+    gui_imgui/editor_persistence.cpp \
+    gui_imgui/editor_platform.cpp \
+    gui_imgui/editor_playback.cpp \
+    gui_imgui/editor_preview.cpp \
+    gui_imgui/editor_reference.cpp \
+    gui_imgui/editor_runtime.cpp \
+    gui_imgui/editor_screenshot.cpp \
+    gui_imgui/editor_search.cpp \
+    gui_imgui/editor_search_panel.cpp \
+    gui_imgui/editor_selection.cpp \
+    gui_imgui/editor_shortcuts.cpp \
+    gui_imgui/editor_startup.cpp \
+    gui_imgui/editor_test_driver.cpp \
+    gui_imgui/editor_theme.cpp \
+    gui_imgui/editor_tree_panel.cpp \
+    gui_imgui/editor_ui.cpp \
+    gui_imgui/editor_window_runtime.cpp \
+    gui_imgui/editor_workspace.cpp \
+    gui_imgui/gpu_preview.cpp gui_imgui/ai_session.cpp gui_imgui/ai_transport.cpp gui_imgui/ai_skills.cpp gui_imgui/editor_commands.cpp gui_imgui/prefab_edit.cpp gui_imgui/node_clipboard.cpp gui_imgui/move_gizmo.cpp gui_imgui/inspector.cpp gui_imgui/font_preview.cpp gui_imgui/pss_picker.cpp gui_imgui/ccreator_export.cpp gui_imgui/atlas_jobs.cpp gui_imgui/atlas_tools.cpp \
     "$IG/imgui.cpp" "$IG/imgui_draw.cpp" "$IG/imgui_tables.cpp" "$IG/imgui_widgets.cpp" \
     "$IG/backends/imgui_impl_win32.cpp" "$IG/backends/imgui_impl_dx11.cpp" \
     $(tr '\n' ' ' < "$OUT/lists/kernel.txt") \
