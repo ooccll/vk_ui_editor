@@ -561,7 +561,6 @@ static void drawDirectoryResultNode(Application& app, WorkspaceState& st, const 
         const float labelX = dirMin.x + ImGui::GetTreeNodeToLabelSpacing();
         st.automation.testControls["result-dir-text:" + child.path] = ImVec4(labelX, dirMin.y,
             std::min(dirMax.x, labelX + ImGui::CalcTextSize(child.name.c_str()).x), dirMax.y);
-        if (ImGui::IsItemHovered() && !ImGui::GetDragDropPayload()) ImGui::SetTooltip("%s", child.path.c_str());
         if (open) {
             drawDirectoryResultNode(app, st, child, rowTip, showRowTip, reveal);
             ImGui::TreePop();
