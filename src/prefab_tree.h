@@ -90,6 +90,7 @@ struct Node {
     Comp* richText() { return getEnabledComponent("cc.RichText"); }
     Comp* sprite() { return getEnabledComponent("cc.Sprite"); }
     Comp* widget() { return getEnabledComponent("cc.Widget"); }
+    Comp* progressBar() { return getEnabledComponent("cc.ProgressBar"); }
 };
 
 struct PrefabTree {

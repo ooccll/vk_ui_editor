@@ -34,7 +34,7 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O2 -ffp-contract=o
     -I. -Isrc -Ithird_party\stb -Ithird_party\nlohmann -Ithird_party\skia-capi ^
     -Ithird_party\freetype\include ^
     src\main.cpp src\commands_state.cpp src\commands_compare.cpp src\commands_render.cpp src\commands_incr_selftest.cpp src\commands_query.cpp src\prefab_tree.cpp ^
-    src\layout_world.cpp src\layout_component.cpp src\pipeline.cpp src\runtime_visibility.cpp src\state_snapshot.cpp src\sfx_native.cpp src\animation_clip.cpp ^
+    src\layout_world.cpp src\layout_component.cpp src\pipeline.cpp src\progress_bar.cpp src\runtime_visibility.cpp src\state_snapshot.cpp src\sfx_native.cpp src\animation_clip.cpp ^
     src\diagnostics.cpp src\sha256.cpp src\result_envelope.cpp src\query_request.cpp src\layout_trace.cpp ^
     src\state_compare.cpp src\asset_index.cpp src\font_tables.cpp src\font_resolve.cpp ^
     src\text_common.cpp src\text_label.cpp src\text_rich.cpp src\html_parser.cpp ^

@@ -9,6 +9,7 @@
 #include "lua_analyzer.h"
 #include "pipeline.h"
 #include "prefab_id_resolver.h"
+#include "progress_bar.h"
 #include "text_prepare.h"
 
 #include <deque>
@@ -179,6 +180,9 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
                 prepareTextLayout(node, index, refresh);
             };
             layoutDynamicRoot(childTree->root, parentNode, textMeasure);
+            // 注入子树里的 cc.ProgressBar 同样要按进度改 barSprite 几何
+            applyProgressBarLayout(childTree->root);
+            refreshWorldBounds(childTree->root);
 
             DynamicChild dc;
             dc.name = dw.prefabName;

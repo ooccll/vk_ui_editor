@@ -641,6 +641,32 @@ Widget 专用面板还覆盖四方向图示、居中互斥、负数/百分比及
 覆盖 Node、Label、SpriteFrame、Lua 和 Widget 的方向、边距、Target、Align Mode；同时检查源文件和文档不变。
 截图和 JSON 位于 `tests/out/gui_tooltips/`，`property-tooltip` 控件矩形对应当帧实际显示的提示文字。
 
+## progress_bar_test.cpp — cc.ProgressBar 进度几何
+
+`cc.ProgressBar` 原先只被当普通节点树渲染（没有任何代码读组件的 `_N$progress`），因此在 Inspector 里
+改 Progress 画面毫无变化。现按引擎 `CCProgressBar._updateBarStatus`（`CCProgressBar.js` 126-192 行）
+在布局定稿后把进度换算到 `_N$barSprite`：水平/垂直模式改写该节点的尺寸/锚点/位置，填充模式改写其
+`_fillRange`。只改内存树，序列化文档与 Inspector 显示不变。
+
+```cmd
+zig c++ -std=c++17 -O0 -w -I. -Isrc tests/progress_bar_test.cpp src/progress_bar.cpp src/prefab_tree.cpp src/prefab_model.cpp src/util.cpp src/layout_trace.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o tests/out/progress_bar_test.exe
+tests\out\progress_bar_test.exe
+```
+
+用内联 prefab 逐值核对水平（progress=0/0.5/1 与越界夹取）、反向水平（锚点翻到 1、位置补偿一次）、
+垂直（锚点 Y 取 0/1、X/Y 双向补偿）、填充模式（`_fillRange` 取值与反向取负、非 FILLED 的 barSprite
+不改动）以及幂等性（预览每帧重建后重跑结果必须稳定）。
+
+端到端核对（以 `WidgetSliderOtherDescribe.prefab` 为例，`_N$totalLength=244`，barSprite 节点宽 294）：
+
+```cmd
+prefab_preview_c++.exe state <prefab> --out tests\out\wso_state.json
+prefab_preview_c++.exe render <prefab> --out tests\out\p100.png --scale 1
+```
+
+`state` 里 `TargetBar` 的 `contentSize.width` 应为 244（文档里是 294）；`render` 出图后条宽 =
+`244*progress` 像素，progress=0 时不可见，reverse=true 时从右往左填充。
+
 ## gui_reference_picker.py — SpriteFrame 图片浏览器回归
 
 ```cmd
