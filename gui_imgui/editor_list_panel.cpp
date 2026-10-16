@@ -28,11 +28,12 @@ static void focusListTypingTarget(WorkspaceState& st, const ListTypingTarget& ta
 static bool drawListViewButton(Application& app, WorkspaceState& st, const char* id, const char* controlName,
                         bool active, bool directoryIcon, const char* tooltip);
 static void ensureResultRowVisible(WorkspaceState& st, int index);
-static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int index, std::string& rowTip, bool& showRowTip,
+static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int index, std::string& rowTip, float& rowTipY, bool& showRowTip,
                              DirectoryRevealTarget& reveal);
 static void drawDirectoryResultNode(Application& app, WorkspaceState& st, const DirectoryResultNode& node,
-                             std::string& rowTip, bool& showRowTip, DirectoryRevealTarget& reveal);
-static void drawDirectoryResults(Application& app, WorkspaceState& st, float resultsH, std::string& rowTip, bool& showRowTip);
+                             std::string& rowTip, float& rowTipY, bool& showRowTip, DirectoryRevealTarget& reveal);
+static void drawDirectoryResults(Application& app, WorkspaceState& st, float resultsH, std::string& rowTip, float& rowTipY,
+                             bool& showRowTip);
 static void setDirectoryView(WorkspaceState& st, bool directory);
 static bool drawLeftPanelTab(Application& app, WorkspaceState& st, const char* controlName, const char* label,
                       bool selected, float width, bool roundLeft, bool roundRight);
@@ -159,9 +160,8 @@ void moveResultSelection(Application& app, WorkspaceState& st, int step) {
 }
 
 // 结果列表最小高度
-// 目录列表的悬停提示：仍然是提示框，但锚点**固定在列表右上角**——框以该点为左上角向右展开，
-// 即提示内容显示在**列表右侧**，顶边与列表顶对齐。位置与鼠标、与悬停的是哪一行都无关：
-// 跟随行/跟随鼠标的提示框会在列表里跳来跳去，还会压在列表文字上。
+// 文件行的悬停提示：框的 X 锚点固定在列表右侧，Y 对齐当前悬停文件行顶部，向右展开。
+// 它不跟随鼠标横向移动，也不会压在列表文字上。
 // 用工具提示窗口绘制：ImGui 对 Tooltip 窗口尊重显式给的 SetNextWindowPos（不会再挪到鼠标处），
 // 且它不吃输入、始终最上层、不受列表子窗口裁剪。
 
@@ -440,7 +440,7 @@ static void nodePrefabRowDropTarget(Application& app, WorkspaceState& st, const 
         ImGui::GetID("##node-prefab-drop"), directory, expandPath);
 }
 
-static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int index, std::string& rowTip, bool& showRowTip,
+static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int index, std::string& rowTip, float& rowTipY, bool& showRowTip,
                              DirectoryRevealTarget& reveal) {
     const ResultRow& r = st.search.results[index];
     // Files may move to another row during an automatic refresh. Keep any
@@ -514,7 +514,11 @@ static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int in
             if (!tip.empty()) tip += "\n";
             tip += r.desc;
         }
-        if (!tip.empty()) { rowTip = std::move(tip); showRowTip = true; }
+        if (!tip.empty()) {
+            rowTip = std::move(tip);
+            rowTipY = ImGui::GetItemRectMin().y;
+            showRowTip = true;
+        }
     }
     if (st.search.directoryRevealFrames == 0) {
         if (st.search.scrollResultsToTop && index == 0) ImGui::SetScrollY(0.0f);
@@ -524,7 +528,7 @@ static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int in
 }
 
 static void drawDirectoryResultNode(Application& app, WorkspaceState& st, const DirectoryResultNode& node,
-                             std::string& rowTip, bool& showRowTip, DirectoryRevealTarget& reveal) {
+                             std::string& rowTip, float& rowTipY, bool& showRowTip, DirectoryRevealTarget& reveal) {
     for (const auto& entry : node.directories) {
         const DirectoryResultNode& child = entry.second;
         const bool expanded = st.search.expandedDirectories.count(child.path) != 0;
@@ -562,15 +566,16 @@ static void drawDirectoryResultNode(Application& app, WorkspaceState& st, const 
         st.automation.testControls["result-dir-text:" + child.path] = ImVec4(labelX, dirMin.y,
             std::min(dirMax.x, labelX + ImGui::CalcTextSize(child.name.c_str()).x), dirMax.y);
         if (open) {
-            drawDirectoryResultNode(app, st, child, rowTip, showRowTip, reveal);
+            drawDirectoryResultNode(app, st, child, rowTip, rowTipY, showRowTip, reveal);
             ImGui::TreePop();
         }
         ImGui::PopID();
     }
-    for (int index : node.files) drawDirectoryResultLeaf(app, st, index, rowTip, showRowTip, reveal);
+    for (int index : node.files) drawDirectoryResultLeaf(app, st, index, rowTip, rowTipY, showRowTip, reveal);
 }
 
-static void drawDirectoryResults(Application& app, WorkspaceState& st, float resultsH, std::string& rowTip, bool& showRowTip) {
+static void drawDirectoryResults(Application& app, WorkspaceState& st, float resultsH, std::string& rowTip, float& rowTipY,
+                             bool& showRowTip) {
     initializeDirectoryExpansion(st);
     if (st.search.directoryRevealFrames > 0 && st.search.selResult < 0)
         ImGui::SetNextWindowScroll(ImVec2(0, 0));
@@ -595,7 +600,7 @@ static void drawDirectoryResults(Application& app, WorkspaceState& st, float res
         if (slash != std::string::npos) reveal.folder = rel.substr(0, slash);
     }
     const DirectoryResultNode root = buildDirectoryResultTree(st);
-    drawDirectoryResultNode(app, st, root, rowTip, showRowTip, reveal);
+    drawDirectoryResultNode(app, st, root, rowTip, rowTipY, showRowTip, reveal);
     auto* window = ImGui::GetCurrentWindow();
     if (!st.search.nodeDropRowHovered)
         nodePrefabDropTarget(app, st, window->InnerRect, ImGui::GetID("##node-prefab-root-drop"), st.prefabRoot);
@@ -690,8 +695,8 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
 
     // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列头 预制/描述）
     // 各面板都不画外框（用户要求）：区域靠底色与 6px 分隔条区分，表/树内部线条保留
-    // 目录列表的悬停提示：仍是提示框，但位置**固定在列表右侧、顶边位于搜索栏下方**（见 drawRowTip），
-    // 不跟随鼠标、也不跟随悬停行——不会被列表滚动/列宽变化牵动，也不会在列表里跳来跳去。
+    // 文件行的悬停提示：位置固定在列表右侧，顶边跟随当前悬停文件行的顶部（见 drawRowTip）。
+    // 不跟随鼠标横向移动，也不会压在列表文字上。
     std::string rowTip;
     bool showRowTip = false;
     const float listAvailable = ImGui::GetContentRegionAvail().x;
@@ -748,13 +753,13 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
     }
     ImGui::SameLine();
     drawSearchBar(app, st);   // 结果表单独滚动，搜索栏留在列表顶部；其高度已从剩余空间中扣除。
-    const float rowTipY = ImGui::GetCursorScreenPos().y;
+    float rowTipY = ImGui::GetCursorScreenPos().y;
     // 动态 Widget 面板只在有控件时显示（同原版 pack/pack_forget），预留其高度给结果表
     const float dynPanelH = st.search.dynRows.empty() ? 0.0f : kDynPanelBaseH * app.theme.scale;
     const float resultsH =
         std::max(kResultsMinBaseH * app.theme.scale, ImGui::GetContentRegionAvail().y - dynPanelH);
     if (st.search.directoryView) {
-        drawDirectoryResults(app, st, resultsH, rowTip, showRowTip);
+        drawDirectoryResults(app, st, resultsH, rowTip, rowTipY, showRowTip);
     } else {
         // 只画内部线（BordersInner）：保留表头下划线与行/列分隔线，不画表格自带的那圈外框
         // 表格的滚动子窗口在隐藏后重新出现时显式恢复；搜索回顶部优先于旧位置。
@@ -811,7 +816,7 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
                 ImGui::EndPopup();
             }
             // 悬停提示：完整相对路径（含 reasons）+ 换行 + 描述（列表里只显示文件名，目录名靠这里看）。
-            // 这里只收集文本，提示框的落点固定在列表右上角（见 drawRowTip），与是哪一行无关。
+            // 这里只收集文本和当前文件行顶部 Y，提示框横向落点固定在列表右侧（见 drawRowTip）。
             if (ImGui::IsItemHovered()) {
                 std::string tip = r.relShow;
                 if (!r.desc.empty()) {
@@ -820,6 +825,7 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
                 }
                 if (!tip.empty()) {
                     rowTip = std::move(tip);
+                    rowTipY = ImGui::GetItemRectMin().y;
                     showRowTip = true;
                 }
             }
@@ -896,7 +902,7 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
     recordUiControl(st, "list-splitter");
     const float listRightX = ImGui::GetItemRectMin().x;
     // 提示框在列表外绘制：工具提示窗口不受子窗口裁剪，位置也不会被表/子窗口改写。
-    // 起点取列表右侧、搜索栏下方（内容向列表右侧展开），与鼠标/悬停行无关。
+    // 起点取列表右侧、当前悬停文件行顶部（内容向列表右侧展开）。
     if (showRowTip) drawRowTip(app, ImVec2(listRightX, rowTipY), rowTip);
 
     // 完成本帧列表和分隔条绘制，下帧再切换布局，避免点击穿透。
