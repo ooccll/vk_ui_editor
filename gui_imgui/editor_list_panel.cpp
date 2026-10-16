@@ -691,7 +691,7 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
 
     // 左：结果列表（目录浏览 / 关键词 / 精灵名 / 相似度 共用；列头 预制/描述）
     // 各面板都不画外框（用户要求）：区域靠底色与 6px 分隔条区分，表/树内部线条保留
-    // 目录列表的悬停提示：仍是提示框，但位置**固定在列表右上角、顶边与列表顶对齐**（见 drawRowTip），
+    // 目录列表的悬停提示：仍是提示框，但位置**固定在列表右侧、顶边位于搜索栏下方**（见 drawRowTip），
     // 不跟随鼠标、也不跟随悬停行——不会被列表滚动/列宽变化牵动，也不会在列表里跳来跳去。
     std::string rowTip;
     bool showRowTip = false;
@@ -749,6 +749,7 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
     }
     ImGui::SameLine();
     drawSearchBar(app, st);   // 结果表单独滚动，搜索栏留在列表顶部；其高度已从剩余空间中扣除。
+    const float rowTipY = ImGui::GetCursorScreenPos().y;
     // 动态 Widget 面板只在有控件时显示（同原版 pack/pack_forget），预留其高度给结果表
     const float dynPanelH = st.search.dynRows.empty() ? 0.0f : kDynPanelBaseH * app.theme.scale;
     const float resultsH =
@@ -890,15 +891,14 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
     }
     ImGui::EndChild();
     recordUiControl(st, "list-panel");
-    const ImVec2 listMin = ImGui::GetItemRectMin();
     // 列表列｜画布列之间的分隔条：它的左缘就是列表的视觉右边界。子窗口自身的 item 矩形不含
     // 右侧滚动条，右缘会少算一截（实测少 13px，提示框会缩在列表里），所以用分隔条来定位。
     splitterBar("##splitL", &st.panels.leftW, minListPanelWidth(app), 700.0f * app.theme.scale, height, +1.0f);
     recordUiControl(st, "list-splitter");
     const float listRightX = ImGui::GetItemRectMin().x;
     // 提示框在列表外绘制：工具提示窗口不受子窗口裁剪，位置也不会被表/子窗口改写。
-    // 起点取列表右上角（内容向列表右侧展开、顶边与列表顶对齐），与鼠标/悬停行无关。
-    if (showRowTip) drawRowTip(app, ImVec2(listRightX, listMin.y), rowTip);
+    // 起点取列表右侧、搜索栏下方（内容向列表右侧展开），与鼠标/悬停行无关。
+    if (showRowTip) drawRowTip(app, ImVec2(listRightX, rowTipY), rowTip);
 
     // 完成本帧列表和分隔条绘制，下帧再切换布局，避免点击穿透。
     if (collapse) setListPanelVisible(app, st, false);
