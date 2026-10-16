@@ -348,6 +348,39 @@ void clearObjectReferences(ordered_json& value, const std::set<int>& removed) {
     if (removed.count(refId(value))) { value = nullptr; return; }
     if (value.is_structured()) for (auto& child : value) clearObjectReferences(child, removed);
 }
+std::string compactSaveSnapshot(const ordered_json& source, ordered_json& snapshot) {
+    if (!source.is_array()) return "预制对象列表无效";
+    std::set<int> live;
+    std::vector<int> keep;
+    keep.reserve(source.size());
+    for (int id = 0; id < int(source.size()); ++id) {
+        if (!source[id].is_null()) { live.insert(id); keep.push_back(id); }
+    }
+    std::string error;
+    std::function<void(const ordered_json&, int)> validate = [&](const ordered_json& value, int owner) {
+        if (!error.empty()) return;
+        if (value.is_object()) {
+            for (auto it = value.begin(); it != value.end(); ++it) {
+                if (it.key() == "__id__" && it.value().is_number_integer()) {
+                    const auto rawId = it.value().get<int64_t>();
+                    const int id = rawId < std::numeric_limits<int>::min() ||
+                        rawId > std::numeric_limits<int>::max() ? -1 : int(rawId);
+                    if (rawId >= int64_t(source.size()) || (id >= 0 && !live.count(id))) {
+                        error = "预制包含指向已删除对象的引用：对象 " + std::to_string(id) +
+                            (owner >= 0 ? "（对象 " + std::to_string(owner) + "）" : "");
+                        return;
+                    }
+                } else validate(it.value(), owner);
+            }
+        } else if (value.is_array()) {
+            for (const auto& child : value) validate(child, owner);
+        }
+    };
+    for (int id : keep) validate(source[id], id);
+    if (!error.empty()) return error;
+    snapshot = compactAndRemap(source, keep);
+    return {};
+}
 std::set<int> retireInternalObjects(ordered_json& arr, const std::set<int>& candidates) {
     std::set<int> live;
     std::function<void(const ordered_json&)> trace = [&](const ordered_json& value) {
@@ -538,6 +571,64 @@ std::string EditDocument::copyNode(int nodeId, NodeSnapshot& snapshot) const {
         snapshot = std::move(next);
         return {};
     } catch (const std::exception& e) { return e.what(); }
+}
+std::string EditDocument::saveNodeAsPrefab(int nodeId, const fs::path& path, bool overwrite) const {
+    if (!validObject(nodeId) || !isNode(doc.arr[nodeId])) return "请选择有效节点";
+    if (path.empty()) return "保存路径为空";
+    std::string graphError;
+    if (!validateNodeGraph(doc.arr, graphError)) return graphError;
+
+    std::error_code ec;
+    const auto absolute = fs::absolute(path, ec).lexically_normal();
+    if (ec) return "保存路径无效：" + ec.message();
+    const bool exists = fs::exists(absolute, ec);
+    if (ec) return "无法检查保存路径：" + ec.message();
+    if (exists && !overwrite) return "目标 prefab 已存在，未覆盖文件";
+    if (!fs::is_directory(absolute.parent_path(), ec)) {
+        if (ec) return "无法检查保存目录：" + ec.message();
+        return "保存目录不存在";
+    }
+
+    try {
+        // 该负载已经包含节点子树、组件和组件内部引用对象，并把导出根的父级置空。
+        const auto payload = pr::buildNodeSubtreePayloadFromDocument(doc.arr, std::to_string(nodeId));
+        if (payload.empty() || !isNode(payload.front())) return "节点子树数据为空";
+
+        // 丢弃来源 prefab 的 PrefabInfo，再为新文件中的每个节点建立独立 metadata。
+        std::map<int, int> idMap;
+        int nextId = 1; // 0 是 cc.Prefab 文件头
+        for (int old = 0; old < static_cast<int>(payload.size()); ++old) {
+            if (!payload[old].is_object() || payload[old].value("__type__", "") == "cc.Prefab" ||
+                payload[old].value("__type__", "") == "cc.PrefabInfo") continue;
+            idMap[old] = nextId++;
+        }
+        ordered_json result = ordered_json::array();
+        result.push_back(ordered_json{{"__type__", "cc.Prefab"}, {"data", mkRef(idMap.at(0))}});
+        std::vector<int> nodeIds;
+        for (int old = 0; old < static_cast<int>(payload.size()); ++old) {
+            if (!idMap.count(old)) continue;
+            auto object = payload[old];
+            rewriteRefsMap(object, idMap, true);
+            if (isNode(object)) {
+                if (old == 0) object["_parent"] = nullptr;
+                object["_prefab"] = nullptr;
+                nodeIds.push_back(idMap.at(old));
+            }
+            result.push_back(std::move(object));
+        }
+        const int root = idMap.at(0);
+        for (int node : nodeIds) {
+            const int info = static_cast<int>(result.size());
+            result[node]["_prefab"] = mkRef(info);
+            result.push_back(prefabInfoTemplate(root, genFileId()));
+        }
+        if (!validateNodeGraph(result, graphError)) return "导出 prefab 图无效：" + graphError;
+        std::string error;
+        if (!writeFileBin(absolute, dumpPrefab(result), error)) return error;
+        return {};
+    } catch (const std::exception& e) {
+        return "导出节点失败：" + std::string(e.what());
+    }
 }
 NodeCreateResult EditDocument::createNode(int parentId) {
     if (!validObject(parentId) || !isNode(doc.arr[parentId])) return {"请选择有效的父节点", -1};
@@ -1118,12 +1209,14 @@ Property propertyFor(const ordered_json& o, const std::string& key) {
     applyExtraTooltip(objectType(o), p);
     return p;
 }
-EditDocument::HistoryTransaction::HistoryTransaction(EditDocument& document) : document_(document) {
-    document_.beginHistoryTransaction();
+EditDocument::HistoryTransaction::HistoryTransaction(EditDocument& document, uint64_t mergeGroup) : document_(document) {
+    document_.beginHistoryTransaction(mergeGroup);
 }
 EditDocument::HistoryTransaction::~HistoryTransaction() noexcept(false) { document_.endHistoryTransaction(); }
-void EditDocument::beginHistoryTransaction() {
+void EditDocument::beginHistoryTransaction(uint64_t mergeGroup) {
     if (historyDepth_ == 0) {
+        historyMergeGroup_ = mergeGroup;
+        if (!mergeGroup) lastHistoryMergeGroup_ = 0;
         refreshObjectTokens();
         historyBefore_ = {doc.arr, objectTokens_};
     }
@@ -1133,7 +1226,13 @@ void EditDocument::endHistoryTransaction() {
     if (--historyDepth_ != 0) return;
     const bool changed = historyBefore_.objects != doc.arr;
     if (changed) {
-        undoHistory_.push_back(std::move(historyBefore_));
+        if (!historyMergeGroup_ || historyMergeGroup_ != lastHistoryMergeGroup_ || undoHistory_.empty())
+            undoHistory_.push_back(std::move(historyBefore_));
+        lastHistoryMergeGroup_ = historyMergeGroup_;
+        if (historyMergeGroup_ && undoHistory_.back().objects == doc.arr) {
+            undoHistory_.pop_back();
+            lastHistoryMergeGroup_ = 0;
+        }
         if (undoHistory_.size() > kHistoryLimit) undoHistory_.pop_front();
         redoHistory_.clear();
     }
@@ -1141,9 +1240,11 @@ void EditDocument::endHistoryTransaction() {
     if (changed && onEdited) onEdited(*this);
 }
 void EditDocument::clearHistory() {
+    historyMergeGroup_ = lastHistoryMergeGroup_ = 0;
     undoHistory_.clear(); redoHistory_.clear(); historyBefore_ = {};
 }
 bool EditDocument::restoreHistory(std::deque<HistoryState>& from, std::deque<HistoryState>& to) {
+    lastHistoryMergeGroup_ = 0;
     if (historyDepth_ || from.empty()) return false;
     auto target = std::move(from.back()); from.pop_back();
     to.push_back({std::move(doc.arr), std::move(objectTokens_)});
@@ -1231,17 +1332,24 @@ std::string EditDocument::load(const fs::path& p) {
     return "";
 }
 std::string EditDocument::save() {
+    lastHistoryMergeGroup_ = 0;
     if (isUntitled()) return "未命名预制需要先选择保存位置";
     if (!modified) return "";
     std::string now, err;
     if (!readFileBin(doc.path, now, err)) return err;
     if (now != sourceBytes) return "源 prefab 已被外部修改，未覆盖文件；请保留修改并处理冲突";
-    err = doc.save();
+    ordered_json snapshot;
+    err = compactSaveSnapshot(doc.arr, snapshot);
     if (!err.empty()) return err;
-    saved = doc.arr; sourceBytes = doc.serialize(); modified = false;
+    PrefabDoc output = doc;
+    output.arr = std::move(snapshot);
+    err = output.save();
+    if (!err.empty()) return err;
+    saved = doc.arr; sourceBytes = output.serialize(); modified = false;
     return "";
 }
 std::string EditDocument::saveAs(const fs::path& path, bool overwrite) {
+    lastHistoryMergeGroup_ = 0;
     if (!isUntitled()) return "只有未命名预制需要首次选择保存位置";
     if (path.empty()) return "保存路径为空";
     std::error_code ec;
@@ -1250,7 +1358,12 @@ std::string EditDocument::saveAs(const fs::path& path, bool overwrite) {
     const bool exists = fs::exists(absolute, ec);
     if (ec) return "无法检查保存路径：" + ec.message();
     if (exists && !overwrite) return "目标 prefab 已存在，未覆盖文件";
-    const auto bytes = doc.serialize();
+    ordered_json snapshot;
+    const auto compactError = compactSaveSnapshot(doc.arr, snapshot);
+    if (!compactError.empty()) return compactError;
+    PrefabDoc output = doc;
+    output.arr = std::move(snapshot);
+    const auto bytes = output.serialize();
     std::string error;
     if (!writeFileBin(absolute, bytes, error)) return error;
     doc.path = absolute; saved = doc.arr; sourceBytes = bytes; modified = false; untitled_ = false;
@@ -1375,6 +1488,17 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
     markDirtyId(id);
     updateDirty();
     return "";
+}
+std::string EditDocument::setTextDuringEdit(int id, const std::string& pointer, const std::string& value, uint64_t& session) {
+    if (!validObject(id)) return "属性对象不存在";
+    const auto type = objectType(doc.arr[id]);
+    if ((type != "cc.Label" && type != "cc.RichText") || pointer.empty() ||
+        pointer.find('/', 1) != std::string::npos || propertyFor(doc.arr[id], pointer.substr(1)).name != "string")
+        return "需要 Label 或 RichText 的文字属性";
+    static std::atomic<uint64_t> serial{1};
+    if (!session) session = serial.fetch_add(1);
+    HistoryTransaction transaction(*this, session);
+    return set(id, pointer, value);
 }
 std::string EditDocument::set(int id, const std::string& pointer, const ordered_json& v) {
     if (!validObject(id)) return "属性对象不存在";

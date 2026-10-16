@@ -18,6 +18,8 @@ struct MovePlan {
     std::string prepare(const inspector::EditDocument& document, pr::Node& node,
                         const pr::PreviewPlacement& placement);
     std::string apply(inspector::EditDocument& document, double worldX, double worldY) const;
+    std::string prepareReference(const pr::Node& node, double x, double y);
+    std::string position(double worldX, double worldY, double& x, double& y) const;
 };
 
 } // namespace gizmo

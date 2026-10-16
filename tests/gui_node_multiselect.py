@@ -109,10 +109,10 @@ def main():
     for placement, y, expected in (("before", 0.1, [6, 16, 8]), ("after", 0.9, [8, 6, 16])):
         moved = run("drag_" + placement, pair + drag(21, 6, 8, y))
         assert children(moved, 1) == expected, (placement, children(moved, 1))
-        selection(moved, [6, 16])
+        selection(moved, [6, 16], 16)
     moved = run("drag_as_child", pair + drag(21, 6, 8))
     assert children(moved, 1) == [8] and children(moved, 8)[-2:] == [6, 16]
-    selection(moved, [6, 16])
+    selection(moved, [6, 16], 16)
     invalid = run("drag_to_selected", pair + drag(21, 6, 16))
     assert invalid["document"] == fixture() and not invalid["dirty"]
     step = run("step_up", pair + key(20, "ctrl+up"))
@@ -183,7 +183,7 @@ def main():
         {"frame": 213, "op": "key", "key": "shift", "down": False}], data=long_tree, frames=222)
     selection(scrolled, [16] + list(range(18, len(long_tree))), len(long_tree) - 1)
     assert scrolled["nodeTree"]["scroll"][1] > 0
-    multi_gizmo = run("multi_disables_canvas_move", pair + hover_click(20, "menu-view") + hover_click(24, "menu-move-tool"))
+    multi_gizmo = run("multi_disables_canvas_move", pair)
     assert multi_gizmo["moveGizmo"]["enabled"] and not multi_gizmo["moveGizmo"]["visible"]
     selection(multi_gizmo, [6, 16])
     inspector_return = run("inspector_return_keeps_selection", pair + key(20, "enter") + hover_click(26, "back"))

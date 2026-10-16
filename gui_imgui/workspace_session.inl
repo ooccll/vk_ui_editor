@@ -362,7 +362,7 @@ void applyWorkspaceConfig(AppState& st, const ordered_json& config) {
     if (config.contains("preview")) applyPreviewState(st, config["preview"]);
     st.showRuler = config.value("show_ruler", st.showRuler);
     st.showSpacing = config.value("show_spacing", st.showSpacing);
-    st.moveToolEnabled = config.value("move_tool", false);
+    st.moveToolEnabled = config.value("move_tool", st.moveToolEnabled);
     st.movePlacementReady = st.moveToolEnabled && !st.pendingRestore.empty() &&
         config.contains("move_placement") && config["move_placement"].is_array();
     if (st.movePlacementReady) {
@@ -495,7 +495,7 @@ void releaseWorkspaceResources(AppState& st) {
     finishGuideDrag(st, false);
     invalidateSfxPreview(st); st.sfxService.reset();
     st.inspectorUi.invalidateAssets(); st.inspectorUi.reset();
-    releaseTexture(st); releaseInspectorPreview(st);
+    releaseTexture(st); st.gpuPreview.reset(); releaseInspectorPreview(st);
     for (auto& texture : st.inspectorThumbnails) texture.second->Release();
     st.inspectorThumbnails.clear();
 }
@@ -503,6 +503,7 @@ void releaseWorkspaceResources(AppState& st) {
 void activateWorkspace(AppState& old, uint64_t id) {
     auto* next = workspaceById(id);
     if (!next || next == &old) return;
+    old.animationLastTick=next->animationLastTick=std::chrono::steady_clock::now();
     old.ensureTreeSelectionVisibleFrames = 0;
     finishMoveDrag(old);
     finishGuideDrag(old);
@@ -755,6 +756,7 @@ void drawSessionUi(AppState& fallback, bool& running) {
     broadcastDocumentChanges();
     auto& active = activeWorkspace(fallback);
     drawUi(active, running);
+    updateNodeDragCursor(active);
     const bool modal = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     const auto& io = ImGui::GetIO();
     if (!modal && !session.exitRequested && io.KeyCtrl) {
@@ -771,7 +773,8 @@ void drawSessionUi(AppState& fallback, bool& running) {
 ordered_json workspaceTestReport() {
     ordered_json result = ordered_json::array();
     if (g_session) for (const auto& workspace : g_session->workspaces) {
-        const auto& st = *workspace;
+        auto& st = *workspace;
+        ensurePreviewPixels(st);
         auto entry = workspaceStateJson(st);
         entry["ai_busy"] = aiDocumentBusy(st); entry["document_revision"] = st.editDocument->revision; entry["rendered_revision"] = st.renderedRevision;
         entry["dirty"] = st.editDocument->dirty(); entry["drafts"] = st.inspectorUi.hasDrafts();

@@ -1,5 +1,6 @@
 #pragma once
 #include "prefab_edit.h"
+#include "node_drag.h"
 #include "inspector_labels.h"
 #include "imgui.h"
 #include "raster_image.h"
@@ -32,6 +33,24 @@ struct SfxPanelState {
     float duration = 1.0f;           // 该特效时长（滑块上限）
     bool rootReady = false;          // 数据根是否已推导到
     const std::vector<std::string>* warnings = nullptr;   // 该特效的提示
+};
+
+// AnimationClip 列表播放状态，由主窗口注入，避免 Inspector 依赖渲染管线。
+struct AnimationClipRow {
+    std::string ref;
+    std::string name;
+    std::string error;
+    bool available = false;
+};
+
+struct AnimationPanelState {
+    int nodeId = -1;
+    bool selectedIsAnimation = false;
+    const std::vector<AnimationClipRow>* clips = nullptr;
+    std::string activeRef;
+    bool playing = false;
+    std::function<void(const std::string&)> playClip;
+    std::function<void(const std::string&)> stopClip;
 };
 
 struct AssetChoice { std::string uuid, name, path, type, source, searchText; };
@@ -70,11 +89,18 @@ public:
     void setLanguage(InspectorLanguage language) { language_ = language; }
     // 由 main 在 draw 之前注入当前 SFX 预览状态
     void setSfxState(const SfxPanelState& s) { sfx_ = s; }
+    // 由 main 在 draw 之前注入当前 AnimationClip 预览状态
+    void setAnimationState(const AnimationPanelState& s) { animation_ = s; }
     // 资源元数据（如 SpriteFrame 九宫格）写回成功后通知宿主刷新渲染索引。
     std::function<void()> assetApplied;
+    // 主窗口校验工作区、文档、对象身份与拖动批次。
+    std::function<bool(const NodeDragPayload&)> nodeDragValid;
     PssPicker& pssPicker() { return pssPicker_; }
     void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
               ComponentClipboard& clipboard);
+    // Temporary values use the same input/wheel controls without an EditDocument write.
+    void drawReferenceProperties(const std::string& identity, const ordered_json& values, float scale,
+        const std::function<std::string(const std::string&, double)>& apply);
     // Call before ImGui::NewFrame(), which processes default window scrolling.
     void prepareWheel(bool enabled);
     bool commitAll(EditDocument& document);
@@ -91,6 +117,8 @@ public:
     void setThumbnailTexture(const std::string& uuid, uint64_t generation, ImTextureID texture);
     ordered_json pickerState() const;
     std::string referenceLog() const;
+    // 消费「历史搜索词有变化」标记，宿主据此落盘 gui_state.json。
+    bool takePickerSearchHistoryDirty();
     bool hasDrafts() const;
     ordered_json searchAssets(const std::string& prefabPath, const ordered_json& query);
     bool conflictAt(const ImVec2& position) const;
@@ -100,6 +128,15 @@ public:
     std::map<std::string, ImVec4> controlRects;
     std::map<std::string, std::string> propertyLabels;
 private:
+    struct ReferenceDropChoice {
+        NodeDragPayload source;
+        int owner = -1, pending = -1;
+        uint64_t ownerToken = 0;
+        std::string path;
+        Property property;
+        std::vector<std::pair<int, uint64_t>> candidates;
+        bool requested = false;
+    } referenceDropChoice_;
     InspectorLanguage language_ = InspectorLanguage::English;
     PssPicker pssPicker_;
     EditDocument* pssDocument_ = nullptr;
@@ -107,6 +144,7 @@ private:
     uint64_t pssToken_ = 0;
     std::string pssRoot_;
     struct Draft {
+        std::function<std::string(double)> applyTemporary;
         std::string buffer;
         ordered_json original;
         ordered_json storedOriginal;
@@ -115,7 +153,6 @@ private:
         std::string path;
         bool touched = false;
         bool integer = false;
-        bool spriteFrame = false;
         std::string widgetOffset;
         bool originalAbsolute = true;
         std::string error;
@@ -147,9 +184,13 @@ private:
         bool atlasReady = false;
         // 图集树展开状态：节点 ID（规范化相对路径）→ 是否展开；打开时只展开当前图集的父目录。
         std::map<std::string, bool> treeOpen;
+        // 搜索结果选中后，让左侧图集树滚动到对应图集。
+        bool atlasScrollSelection = false;
         bool scrollSelection = true;
         bool scrollTop = false;
         float thumbnailSize = 96;
+        // 左列图集树当前滚动位置，供自动化测试断言打开时已定位到当前图集。
+        float atlasTreeScrollY = 0;
         int previewMode = 0;
         bool nineSliceEditing = false;
         bool nineSliceLoaded = false;
@@ -179,6 +220,13 @@ private:
         char search[256] = "";
     } picker_;
     std::map<std::string, Draft> drafts_;
+    Draft* liveTextDraft_ = nullptr;
+    uint64_t liveTextSession_ = 0;
+    ImGuiID liveTextInput_ = 0;
+    int liveTextFrame_ = -1;
+    void finishTextEdit();
+    std::map<std::string, Draft> referenceDrafts_;
+    std::string referenceIdentity_;
     std::vector<Action> actions_;
     std::shared_ptr<AssetCatalog> catalog_;
     std::thread catalogWorker_;
@@ -216,8 +264,10 @@ private:
     double wheelRemainder_ = 0;
     bool wheelFast_ = false;
     bool wheelInPicker_ = false;
+    bool wheelSlider_ = false, referenceOpacityFocused_ = false;
     EditDocument* document_ = nullptr;
     SfxPanelState sfx_;
+    AnimationPanelState animation_;
     std::string copyTipText_;
     double copyTipUntil_ = 0;
     // 触发复制的按钮屏幕矩形(minx,miny,maxx,maxy)，提示固定锚在它旁边，不跟随鼠标
@@ -234,6 +284,7 @@ private:
     uint64_t pastePreviewRevision_ = UINT64_MAX, pasteClipboardRevision_ = UINT64_MAX;
     std::map<uint64_t, ComponentPasteItem> pastePreview_;
     bool pickerInvalidated_ = false;
+    bool pickerSearchHistoryDirty_ = false;
     std::string componentMessage_;
     EditDocument* removalDocument_ = nullptr;
     int removalNode_ = -1, removalComponent_ = -1;
@@ -246,25 +297,40 @@ private:
     void drawSkew(int id, int depth);
     void drawWidget(int id);
     void drawSfx(int id);
+    void drawAnimation(int id);
     void drawWidgetOffset(int id, const std::string& name, float width);
     void drawValue(int id, const std::string& path, const Property& property,
                    const ordered_json& value, int depth = 0, int removeIndex = -1,
                    const std::string& arrayPath = "");
+    void drawLuaVariableRow(int id, const std::string& path, const Property& property,
+                            int variableId, int index, const std::string& arrayPath);
     void drawSpriteFrameReference(int id, const std::string& path, const Property& property,
                                   const ordered_json& value);
     void drawScalar(int id, const std::string& path, const Property& property,
                     const ordered_json& value, const char* label = "##value");
+    void drawScalarInput(Draft& draft, const Property& property, const char* label, bool showError, bool liveText = false);
     bool commitDraft(Draft& draft);
-    bool resolveSpriteFrameText(const std::string& text, ordered_json& value, std::string& message) const;
     void adjustWithWheel(Draft& draft, const Property& property);
-    double numericWheelTicks(bool inPicker = false);
+    double numericWheelTicks(bool inPicker = false, bool slider = false);
     void queue(int id, const std::string& path, const ordered_json& value);
     void referencePicker();
+    void openReferencePicker(int id, const std::string& path, const Property& property,
+                             const ordered_json& value, const std::string& display);
+    void drawNodeReference(int id, const std::string& path, const Property& property,
+                           const ordered_json& value, const std::string& display, bool validReference = true);
+    std::vector<int> nodeReferenceCandidates(int id, const Property& property, int node, std::string& reason) const;
+    void drawReferenceDropChoice();
     void spritePicker();
     void drawAtlasTree(const AtlasTreeNode& node);
+    void syncAtlasTreeSelection(const std::string& source);
     void fontPicker();
     void pickerLabels();
     bool pickerSearch(const char* hint);
+    // 画搜索输入框并返回本帧它是否拥有键盘输入（含 ImGui 因回车清掉焦点的这一帧）。
+    bool pickerSearchInput(const char* hint, float width);
+    void resetPickerSearch();
+    void recordPickerSearchTerm();
+    void pickerSearchHistoryButton();
     void pickerDetails();
     void pickerFooter(bool confirm, bool cancel);
     void legacyReferencePicker();
@@ -291,5 +357,9 @@ private:
     void drawCopyTip();
     void itemTooltip(const std::string& text, float scale);
 };
+
+// 引用弹窗的历史搜索词：跨 Inspector 共享，由宿主写入 gui_state.json。
+ordered_json searchHistoryJson();
+void loadSearchHistory(const ordered_json& data);
 
 } // namespace inspector

@@ -10,6 +10,7 @@
 #include "inspector.h"
 #include "node_clipboard.h"
 #include "move_gizmo.h"
+#include "reference_scene.h"
 #include "ccreator_export.h"
 #include "atlas_tools.h"
 #include "ai_session.h"
@@ -17,12 +18,15 @@
 #include "editor_commands.h"
 #include "ui_widgets.h"
 #include "app_icon_resource.h"
+#include "node_drag_cursor.h"
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
 
 #include "asset_index.h"
 #include "cocos_clipboard.h"
 #include "dynamic_widgets.h"
+#include "animation_clip.h"
+#include "gpu_preview.h"
 #include "font_names.h"
 #include "index_binary.h"
 #include "json_util.h"
@@ -41,6 +45,7 @@
 #include <d3d11.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <shlobj.h>
 #include <windows.h>
 #include <chrono>
 
@@ -91,9 +96,12 @@ const char* kDefaultPrefabRoot =
 // ---------------- D3D11 ----------------
 ID3D11Device* g_dev = nullptr;
 ID3D11DeviceContext* g_ctx = nullptr;
+extern HWND g_hwnd;
+bool g_gpuPreviewEnabled = true;
 IDXGISwapChain* g_swap = nullptr;
 ID3D11RenderTargetView* g_rtv = nullptr;
 bool g_closeRequested = false;
+ui::NodeDragCursor g_nodeDragCursor;
 
 // IME 提交候选词的 Enter 可能与 END COMPOSITION 在同一帧到达。
 // 在 ImGui 接收消息前跟踪组合状态，并保护释放帧，避免它同时发送 AI 草稿。
@@ -236,13 +244,8 @@ struct NodeScreenRect {
     bool operator!=(const NodeScreenRect& o) const { return !(*this == o); }
 };
 
-struct NodeDragPayload {
-    uint64_t workspace = 0;
-    const inspector::EditDocument* document = nullptr;
-    uint64_t token = 0;
-    int node = -1;
-    uint64_t batch = 0;
-};
+using inspector::NodeDragPayload;
+using inspector::kNodeDragType;
 struct NodeMoveRequest {
     NodeDragPayload source;
     int target = -1;
@@ -251,12 +254,23 @@ struct NodeMoveRequest {
     std::map<int, uint64_t> nodes;
     int step = 0;
 };
-constexpr const char* kNodeDragType = "PREFAB_TREE_NODE";
 
 struct PrefabGuides {
     bool visible = true;
     std::vector<float> horizontal, vertical;
 };
+
+struct AnimationClipEntry {
+    std::string ref;
+    std::string name;
+    std::string error;
+    std::string path;
+    pr::AnimationClipInfo info;
+    ordered_json clip;
+    bool available = false;
+};
+
+using TempReferenceNode = reference::Node;
 
 struct AppState {
     uint64_t workspaceId = 1;
@@ -311,11 +325,17 @@ struct AppState {
     inspector::Inspector inspectorUi;
     uint64_t renderedRevision = 0;
     int selectedNodeId = -1;
+    reference::Scene references;
+    std::map<std::string, reference::Scene> tempReferencePools;
+    std::string tempReferencePath;
+    int nextTempReferenceId = -2; // -1 is the no-selection sentinel
+    std::deque<std::string> referenceFileChoices; // Scripted file dialog results for GUI tests.
     std::map<int, uint64_t> selectedNodes;
     int selectionAnchor = -1;
     uint64_t selectionAnchorToken = 0;
     int pendingSelectionClick = -1;
     uint64_t pendingSelectionToken = 0;
+    bool pendingSelectionCtrl = false, pendingSelectionShift = false, pendingSelectionDouble = false;
     std::map<int, uint64_t> draggedNodes;
     uint64_t nodeDragBatch = 0;
     int nodeSelectionAfterRemoval = -1;
@@ -430,6 +450,11 @@ struct AppState {
     bool hasImage = false;
     ID3D11Texture2D* tex = nullptr;
     ID3D11ShaderResourceView* srv = nullptr;
+    std::unique_ptr<GpuPreview> gpuPreview;
+    bool gpuFrame = false;
+    bool previewPixelsStale = false;
+    std::string gpuFallbackReason;
+    double previewCpuMs = 0;
     int imgW = 0, imgH = 0;
     ID3D11Texture2D* inspectorPreviewTex = nullptr;
     ID3D11ShaderResourceView* inspectorPreviewSrv = nullptr;
@@ -449,7 +474,7 @@ struct AppState {
     std::shared_ptr<PrefabGuides> guides = std::make_shared<PrefabGuides>();
     // 显示选中节点与悬停节点之间的控件/视觉测距（菜单「查看 → 间距」，快捷键 Alt+H；默认关闭，需要时用菜单或 Alt+H 打开）
     bool showSpacing = false;
-    bool moveToolEnabled = false;
+    bool moveToolEnabled = true;
     bool movePlacementReady = false;
     std::string movePlacementPath;
     pr::PreviewPlacement movePlacement;
@@ -457,6 +482,7 @@ struct AppState {
         std::shared_ptr<inspector::EditDocument> document;
         std::unique_ptr<inspector::EditDocument::HistoryTransaction> transaction;
         gizmo::MovePlan plan;
+        bool reference = false;
         ImVec2 startMouse{};
         float zoom = 1;
         int handle = 0; // 1=X，2=Y，3=XY
@@ -475,7 +501,7 @@ struct AppState {
     // 节点树
     ordered_json skeleton = ordered_json();
 
-    // 命中测试（由骨架 bounds 构建；顺序：优先绘制组件、越晚绘制越靠上、面积小者优先）
+    // 命中测试（由骨架 bounds 构建；支持小包围盒优先与渲染组件优先）
     struct HitNode {
         std::vector<int> path;
         std::string name, kind, type;
@@ -511,6 +537,7 @@ struct AppState {
     // 按节点隐藏 / 强制显示（对应原版的 _hidden_preview_nodes / _forced_visible_preview_nodes）
     std::set<int> hiddenNodes;          // 键 = Node::idx
     std::set<int> forcedVisibleNodes;
+    pr::RenderOptions previewRenderOptions;
     pr::Image lastImage;                // 最近一次渲染结果（保存 PNG 用）
 
     float leftW = 300.0f;       // 左侧列表展开时的宽度，收起时保留
@@ -522,6 +549,7 @@ struct AppState {
     float logHeightBase = kFooterBaseH; // 用户指定的底部高度（96 DPI），小窗口临时夹取不覆盖偏好
     float logLayoutH = 0.0f;    // 本帧实际底部预留高度（测试报告）
     // 预览渲染开关（对应原版 chk_* 与 _current_render_options）
+    bool preferVisibleRenderable = false; // 画布默认优先小包围盒、深层节点
     bool injectLua = false;     // chk_lua（Lua 动态Widget）
     bool noText = false;        // !chk_show_text（显示文字）
     bool showBackground = true; // chk_show_background（显示背景图）；本版默认开（用户要求）
@@ -581,6 +609,20 @@ struct AppState {
     std::set<std::string> sfxLoggedWarnings;    // 已写进日志的提示（去重）
     std::string sfxForcedAbs;                   // 已收集「强制显示 SFX 节点」的文档
     std::set<int> sfxForcedNodes;               // 带 cc.SFX 的节点 idx（按文档缓存，--sfx 全量用）
+
+    // ---------------- AnimationClip 列表播放 ----------------
+    std::vector<AnimationClipEntry> animationClips;
+    std::string animationClipListKey;
+    std::map<int, float> animationNodeTimes;
+    int animationNode = -1;
+    bool animationPlaying = false;
+    std::chrono::steady_clock::time_point animationLastTick = std::chrono::steady_clock::now();
+    bool animationEnabled = false;
+    std::string animationRef;
+    std::string animationPath;
+    std::string animationError;
+    pr::AnimationClipInfo animationInfo;
+    ordered_json animationClip;
 
     std::vector<std::string> log;
     // 有新日志行时置为要连续请求贴底的帧数（绘制日志时递减；见日志绘制处为什么不止一帧）
@@ -642,6 +684,24 @@ struct SessionState {
     bool initialized = false, exitRequested = false, forceTabOrder = false;
 };
 SessionState* g_session = nullptr;
+struct ReferenceDropSurface {
+    ImVec4 bounds{};
+    uint64_t workspace = 0;
+    std::weak_ptr<inspector::EditDocument> document;
+} g_referenceDropSurface;
+struct PendingReferenceDrop {
+    uint64_t workspace = 0, rootToken = 0;
+    int root = -1;
+    // 落点，客户区坐标：与 g_referenceDropSurface.bounds（ImGui 坐标，本身即客户区坐标）同一空间。
+    POINT clientPoint{};
+    uint64_t receivedMs = 0;    // 入队时刻，用于画布迟迟未就绪时兜底丢弃
+    std::weak_ptr<inspector::EditDocument> document;
+    std::vector<std::string> paths;
+};
+std::deque<PendingReferenceDrop> g_referenceDrops;
+// 等到这么久画布还没画出来（窗口/布局异常等），就把请求丢掉，免得队首永久阻塞后续拖入。
+constexpr uint64_t kReferenceDropSurfaceWaitMs = 2000;
+
 
 std::string atlasProjectRoot(const AppState& st) {
     auto context = documentContextPath(st);
@@ -655,6 +715,7 @@ void invalidateResourcePreviews(AppState& fallback, bool keepActivePicker = fals
         if (!keepActivePicker || &view != &fallback) view.inspectorUi.invalidateAssets();
         view.visualProbeAtlas.reset();
         view.visualProbeIndex.reset();
+        if (view.gpuPreview) view.gpuPreview->invalidate();
         // External resource updates have no document dirty nodes. Discard the incremental
         // baseline so unchanged geometry cannot leave pixels from the previous texture.
         view.lastImage = pr::Image();
@@ -803,6 +864,23 @@ void releaseTexture(AppState& st) {
     if (st.srv) { st.srv->Release(); st.srv = nullptr; }
     if (st.tex) { st.tex->Release(); st.tex = nullptr; }
     st.hasImage = false;
+    st.gpuFrame = false;
+    st.previewPixelsStale = false;
+}
+
+bool ensurePreviewPixels(AppState& st) {
+    if (!st.previewPixelsStale) return true;
+    std::string error;
+    if (!st.gpuPreview || !st.gpuPreview->readback(st.lastImage,error)) {
+        logLine(st,"[GPU] 读取画面失败："+error); return false;
+    }
+    st.previewPixelsStale=false;
+    return true;
+}
+
+void previewPremultipliedBlend(const ImDrawList*, const ImDrawCmd* cmd) {
+    auto* renderer=static_cast<GpuPreview*>(cmd->UserCallbackData);
+    g_ctx->OMSetBlendState(renderer->presentationBlend(),nullptr,0xffffffff);
 }
 
 void uploadImage(AppState& st, const pr::Image& image, const NodeScreenRect* dirty = nullptr) {
@@ -862,6 +940,142 @@ void uploadImage(AppState& st, const pr::Image& image, const NodeScreenRect* dir
     st.imgH = image.height;
     st.hasImage = true;
     st.fitPending = true;
+}
+
+TempReferenceNode* tempReference(AppState& st, int id) {
+    auto it = st.references.nodes.find(id);
+    return it == st.references.nodes.end() ? nullptr : &it->second;
+}
+const TempReferenceNode* tempReference(const AppState& st, int id) {
+    auto it = st.references.nodes.find(id);
+    return it == st.references.nodes.end() ? nullptr : &it->second;
+}
+bool isTempReference(const AppState& st, int id) { return tempReference(st, id) != nullptr; }
+uint64_t nodeSelectionToken(const AppState& st, int id) {
+    if (const auto* temp = tempReference(st, id))
+        return UINT64_C(0x8000000000000000) ^ static_cast<uint64_t>(-static_cast<int64_t>(temp->id));
+    return st.editDocument ? st.editDocument->objectToken(id) : 0;
+}
+std::string pickReferenceImageFile(HWND owner, const std::string& initial) {
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    struct FinishCom { HRESULT result; ~FinishCom() { if (SUCCEEDED(result)) CoUninitialize(); } } cleanup{initialized};
+    IFileOpenDialog* dialog = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&dialog));
+    if (FAILED(hr)) return {};
+    DWORD options = 0;
+    dialog->GetOptions(&options);
+    dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
+                       FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR);
+    const COMDLG_FILTERSPEC filters[] = {
+        {L"图片文件", L"*.png;*.jpg;*.jpeg;*.tga;*.dds"},
+        {L"所有文件", L"*.*"}
+    };
+    dialog->SetFileTypes(2, filters);
+    dialog->SetTitle(L"选择参考图");
+    if (!initial.empty()) {
+        IShellItem* folder = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(u8path(initial).parent_path().c_str(), nullptr,
+                                                   IID_PPV_ARGS(&folder)))) {
+            dialog->SetFolder(folder); folder->Release();
+        }
+    }
+    std::string result;
+    if (SUCCEEDED(dialog->Show(owner))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                result = fs::path(path).u8string(); CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+    return result;
+}
+
+bool createTempReferenceFromFile(AppState& st, int parentId, const std::string& path) {
+    if ((!st.editDocument->validObject(parentId) || !isNode(st.editDocument->doc.arr[parentId])) &&
+        !isTempReference(st, parentId)) {
+        st.status = "创建参考图失败：挂载的目标节点已失效"; logLine(st, st.status); return false;
+    }
+    if (path.empty()) return false;
+    TempReferenceNode node;
+    node.id = st.nextTempReferenceId--;
+    node.parentId = parentId; node.parentToken = nodeSelectionToken(st, parentId);
+    node.path = path;
+    node.name = "参考图 · " + u8path(path).filename().u8string();
+    std::string error;
+    auto decoded = std::make_shared<pr::Image>();
+    if (!pr::decodeImage(path, *decoded, error) || decoded->empty()) {
+        st.status = "创建参考图失败：" + error; logLine(st, st.status); return false;
+    }
+    node.image = decoded;
+    node.width = float(decoded->width); node.height = float(decoded->height);
+    if (!st.previewTree || !st.previewTree->byIdx.count(parentId)) {
+        st.status = "创建参考图失败：预览树尚未就绪，请重试"; logLine(st, st.status); return false;
+    }
+    const auto* parent = st.previewTree->byIdx.at(parentId);
+    const double det = parent->linA * parent->linD - parent->linB * parent->linC;
+    if (!std::isfinite(det) || std::fabs(det) < 1e-12) {
+        st.status = "父节点变换不可逆，无法放置参考图"; logLine(st, st.status); return false;
+    }
+    const double dx = st.imgW * .5 - parent->worldAnchorX;
+    const double dy = st.imgH * .5 - parent->worldAnchorY;
+    node.x = float((parent->linD * dx - parent->linC * dy) / det);
+    node.y = float((parent->linA * dy - parent->linB * dx) / det);
+    st.references.nodes.emplace(node.id, std::move(node));
+    st.references.reconcile(*st.editDocument);
+    st.treeNodeOpen[node.parentToken] = true; st.revealTreeSelection = true;
+    st.selectedNodeId = node.id; st.selectedNodes.clear();
+    st.selectedNodes[node.id] = nodeSelectionToken(st, node.id);
+    st.selHit = -1; st.selPath.clear(); st.previewInvalidated = true;
+    st.status = "已创建临时参考图节点"; logLine(st, st.status + "：" + path);
+    return true;
+}
+
+bool createTempReference(AppState& st, int parentId) {
+    std::string path;
+    if (!st.referenceFileChoices.empty()) {
+        path = st.referenceFileChoices.front(); st.referenceFileChoices.pop_front();
+    } else path = pickReferenceImageFile(g_hwnd, {});
+
+    return createTempReferenceFromFile(st, parentId, path);
+}
+
+void removeTempReference(AppState& st, int id) {
+    st.references.remove(id);
+    if (st.selectedNodeId == id || (st.selectedNodeId < -1 && !isTempReference(st, st.selectedNodeId))) {
+        st.selectedNodeId = -1; st.selectedNodes.clear(); st.selHit = -1; st.selPath.clear();
+    }
+    if (st.gpuPreview) st.gpuPreview->invalidate();
+    st.previewInvalidated = true;
+}
+void switchTempReferenceDocument(AppState& st, const std::string& path) {
+    if (st.tempReferencePath == path) return;
+    if (!st.tempReferencePath.empty())
+        st.tempReferencePools[st.tempReferencePath] = std::move(st.references);
+    auto it = st.tempReferencePools.find(path);
+    if (it != st.tempReferencePools.end()) {
+        st.references = std::move(it->second); st.tempReferencePools.erase(it);
+    } else st.references = {};
+    st.tempReferencePath = path;
+    st.selectedNodeId = -1; st.selectedNodes.clear();
+}
+bool canStepTempReference(const AppState& st, int id, int direction) {
+    return st.references.canStep(*st.editDocument, id, direction);
+}
+void stepTempReference(AppState& st, int id, int direction) {
+    if (st.references.step(*st.editDocument, id, direction)) {
+        st.previewInvalidated = true; st.revealTreeSelection = true;
+    }
+}
+bool previewNodeVisible(const AppState& st, int id) {
+    if (!st.previewTree || !st.previewTree->byIdx.count(id)) return false;
+    for (auto* n=st.previewTree->byIdx.at(id);n;n=n->parent)
+        if (st.hiddenNodes.count(n->idx) || (!n->active && !st.forcedVisibleNodes.count(n->idx))) return false;
+    return true;
 }
 
 // ---------------- 命中测试 ----------------
@@ -944,53 +1158,61 @@ int hitPriority(const ordered_json& entry) {
     return 1;
 }
 
-// 对应 _preferred_preview_hit_candidate = max(元组)：
-//   priority 大者优先 → 绘制顺序晚者 → 面积小者 → 层级深者 → node_id 字符串大者
-bool hitPreferredGreater(const AppState::HitNode& a, const AppState::HitNode& b) {
-    if (a.priority != b.priority) return a.priority > b.priority;
-    if (a.order != b.order) return a.order > b.order;
+// 勾选时保留旧的组件优先规则；默认优先小包围盒，再选更深的节点。
+bool hitPreferredGreater(const AppState::HitNode& a, const AppState::HitNode& b,
+                         bool preferVisibleRenderable) {
+    if (preferVisibleRenderable) {
+        if (a.priority != b.priority) return a.priority > b.priority;
+        if (a.order != b.order) return a.order > b.order;
+    }
     if (a.area != b.area) return a.area < b.area;
     if (a.depth != b.depth) return a.depth > b.depth;
+    if (a.order != b.order) return a.order > b.order;
     return std::to_string(a.itemIndex) > std::to_string(b.itemIndex);
 }
 
 void singleNodeSelection(AppState& st, int id) {
     st.selectedNodeId = id;
     st.selectedNodes.clear();
-    const auto token = st.editDocument->objectToken(id);
+    const auto token = nodeSelectionToken(st, id);
     if (token) st.selectedNodes[id] = token;
     st.selectionAnchor = id; st.selectionAnchorToken = token;
     st.pendingSelectionClick = -1;
 }
 void repairNodeSelection(AppState& st) {
     for (auto it = st.selectedNodes.begin(); it != st.selectedNodes.end();) {
-        if (!it->second || st.editDocument->objectToken(it->first) != it->second ||
-            !isNode(st.editDocument->doc.arr[it->first])) it = st.selectedNodes.erase(it);
+        const bool valid = isTempReference(st, it->first)
+            ? nodeSelectionToken(st, it->first) == it->second
+            : (it->second && st.editDocument->validObject(it->first) &&
+               st.editDocument->objectToken(it->first) == it->second &&
+               isNode(st.editDocument->doc.arr[it->first]));
+        if (!valid) it = st.selectedNodes.erase(it);
         else ++it;
     }
     if (!st.selectedNodes.empty() && !st.selectedNodes.count(st.selectedNodeId))
         st.selectedNodeId = st.selectedNodes.begin()->first;
     if (st.selectedNodes.empty()) {
-        if (st.editDocument->validObject(st.selectedNodeId) && isNode(st.editDocument->doc.arr[st.selectedNodeId]))
-            st.selectedNodes[st.selectedNodeId] = st.editDocument->objectToken(st.selectedNodeId);
+        if (isTempReference(st, st.selectedNodeId) ||
+            (st.editDocument->validObject(st.selectedNodeId) && isNode(st.editDocument->doc.arr[st.selectedNodeId])))
+            st.selectedNodes[st.selectedNodeId] = nodeSelectionToken(st, st.selectedNodeId);
         else st.selectedNodeId = -1;
     }
-    if (!st.selectionAnchorToken || st.editDocument->objectToken(st.selectionAnchor) != st.selectionAnchorToken) {
+    if (!st.selectionAnchorToken || nodeSelectionToken(st, st.selectionAnchor) != st.selectionAnchorToken) {
         st.selectionAnchor = st.selectedNodeId;
-        st.selectionAnchorToken = st.editDocument->objectToken(st.selectionAnchor);
+        st.selectionAnchorToken = nodeSelectionToken(st, st.selectionAnchor);
     }
 }
 std::vector<int> selectedNodeIds(const AppState& st, int fallback) {
     std::vector<int> ids;
     if (st.selectedNodes.count(fallback)) {
         for (const auto& entry : st.selectedNodes)
-            ids.push_back(st.editDocument->objectToken(entry.first) == entry.second ? entry.first : -1);
-    } else if (fallback >= 0) ids.push_back(fallback);
+            ids.push_back(nodeSelectionToken(st, entry.first) == entry.second ? entry.first : -1);
+    } else if (fallback >= 0 || isTempReference(st, fallback)) ids.push_back(fallback);
     return ids;
 }
-void selectHit(AppState& st, int index, bool revealTree = true) {
+void selectHit(AppState& st, int index, bool revealTree = true, bool commitEdits = true) {
     if (index < 0 || index >= static_cast<int>(st.hits.size())) return;
-    if (st.selectedNodeId != st.hits[index].itemIndex) st.inspectorUi.commitAll(*st.editDocument);
+    if (commitEdits && st.selectedNodeId != st.hits[index].itemIndex) st.inspectorUi.commitAll(*st.editDocument);
     st.ensureTreeSelectionVisibleFrames = 0;
     st.selHit = index;
     st.selPath = st.hits[index].path;
@@ -1005,9 +1227,9 @@ void selectHit(AppState& st, int index, bool revealTree = true) {
     st.status = buf;
 }
 
-void selectByPath(AppState& st, const std::vector<int>& path, bool revealTree = true) {
+void selectByPath(AppState& st, const std::vector<int>& path, bool revealTree = true, bool commitEdits = true) {
     for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
-        if (st.hits[i].path == path) { selectHit(st, i, revealTree); return; }
+        if (st.hits[i].path == path) { selectHit(st, i, revealTree, commitEdits); return; }
     }
     const auto chain = [&]() {
         const ordered_json* item = &st.skeleton;
@@ -1020,7 +1242,7 @@ void selectByPath(AppState& st, const std::vector<int>& path, bool revealTree = 
     }();
     if (chain && chain->is_object()) {
         const int nextNode = chain->value("itemIndex", -1);
-        if (st.selectedNodeId != nextNode) st.inspectorUi.commitAll(*st.editDocument);
+        if (commitEdits && st.selectedNodeId != nextNode) st.inspectorUi.commitAll(*st.editDocument);
         st.ensureTreeSelectionVisibleFrames = 0;
         st.selPath = path; st.selHit = -1;
         singleNodeSelection(st, nextNode);
@@ -1062,15 +1284,15 @@ void treeSelectNode(AppState& st, int id, bool ctrl, bool shift) {
     auto anchor = std::find(visible.begin(), visible.end(), st.selectionAnchor);
     auto target = std::find(visible.begin(), visible.end(), id);
     if (shift && anchor != visible.end() && target != visible.end() &&
-        st.editDocument->objectToken(st.selectionAnchor) == st.selectionAnchorToken) {
+        nodeSelectionToken(st, st.selectionAnchor) == st.selectionAnchorToken) {
         if (!ctrl) st.selectedNodes.clear();
         for (auto it = std::min(anchor, target); it <= std::max(anchor, target); ++it)
-            st.selectedNodes[*it] = st.editDocument->objectToken(*it);
+            st.selectedNodes[*it] = nodeSelectionToken(st, *it);
     } else {
         if (!ctrl) st.selectedNodes.clear();
         if (ctrl && !shift && st.selectedNodes.count(id)) st.selectedNodes.erase(id);
-        else st.selectedNodes[id] = st.editDocument->objectToken(id);
-        st.selectionAnchor = id; st.selectionAnchorToken = st.editDocument->objectToken(id);
+        else st.selectedNodes[id] = nodeSelectionToken(st, id);
+        st.selectionAnchor = id; st.selectionAnchorToken = nodeSelectionToken(st, id);
     }
     const int primary = st.selectedNodes.count(id) ? id :
         (st.selectedNodes.count(st.selectedNodeId) ? st.selectedNodeId :
@@ -1144,6 +1366,11 @@ void toggleNodeVisibility(AppState& st, const std::vector<int>& path) {
         std::snprintf(buf, sizeof(buf), "已显示节点 idx=%d", chain.back().first);
         st.status = buf;
     }
+    for (const auto& entry : chain) if (auto* n = tempReference(st, entry.first)) {
+        n->visible = !st.hiddenNodes.count(n->id) && (entry.second || st.forcedVisibleNodes.count(n->id));
+        st.hiddenNodes.erase(n->id); st.forcedVisibleNodes.erase(n->id);
+    }
+
 }
 
 bool isPrefixPath(const std::vector<int>& prefix, const std::vector<int>& full) {
@@ -2053,7 +2280,7 @@ bool measureBoundsValid(const MeasureBounds& b) {
 // 采样画布与 commands_query 的 F07 口径一致：不含子节点、不施加 Mask、不做视口裁剪。
 bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index, pr::AtlasCache& atlas,
                              bool renderSprites, bool renderText, MeasureBounds& out) {
-    const bool hasImage = renderSprites && node.sprite() != nullptr;
+    const bool hasImage = bool(node.externalImage) || (renderSprites && node.sprite() != nullptr);
     const bool hasText = renderText && (node.label() != nullptr || node.richText() != nullptr);
     if (!hasImage && !hasText) return false;
 
@@ -2172,10 +2399,94 @@ void collectNodeRects(const pr::Node& node, const pr::Viewport& vp,
     for (const pr::Node* child : node.children) collectNodeRects(*child, vp, byIdx, out);
 }
 
+std::vector<std::string> animationClipRefs(const ordered_json& prefab, int nodeId) {
+    std::vector<std::string> refs;
+    if (nodeId < 0 || nodeId >= static_cast<int>(prefab.size()) || !prefab[nodeId].is_object()) return refs;
+    for (const int componentId : compIds(prefab, nodeId)) {
+        if (componentId < 0 || componentId >= static_cast<int>(prefab.size())) continue;
+        const std::string type = prefab[componentId].value("__type__", "");
+        if (type != "cc.Animation" && type != "cc.SkeletonAnimation") continue;
+        const auto clips = prefab[componentId].value("_clips", ordered_json::array());
+        if (!clips.is_array()) continue;
+        for (const auto& value : clips) {
+            if (!value.is_object()) { refs.emplace_back(); continue; }
+            refs.push_back(value.value("__uuid__", ""));
+        }
+    }
+    return refs;
+}
+
+std::string animationClipListKey(const std::vector<std::string>& refs) {
+    std::string key;
+    for (const auto& ref : refs) {
+        key += std::to_string(ref.size());
+        key.push_back(':');
+        key += ref;
+        key.push_back('|');
+    }
+    return key;
+}
+
+void rebuildAnimationClipList(AppState& st, const std::string& prefabPath,
+                              const std::vector<std::string>& refs) {
+    st.animationClips.clear();
+    st.animationClips.reserve(refs.size());
+    for (const auto& ref : refs) {
+        AnimationClipEntry entry;
+        entry.ref = ref;
+        if (ref.empty()) {
+            entry.name = "None";
+            entry.error = "动画片段引用为空";
+            st.animationClips.push_back(std::move(entry));
+            continue;
+        }
+        std::string error;
+        if (!pr::loadAnimationClip(prefabPath, ref, entry.clip, entry.info, error)) {
+            entry.name = ref;
+            entry.error = error;
+        } else {
+            entry.name = entry.info.name.empty() ? ref : entry.info.name;
+            entry.path = entry.info.path;
+            entry.available = entry.info.duration > 0.0 && entry.clip.is_object();
+            if (!entry.available) entry.error = "AnimationClip 时长无效";
+        }
+        st.animationClips.push_back(std::move(entry));
+    }
+}
+
+AnimationClipEntry* findAnimationClip(AppState& st, const std::string& ref) {
+    for (auto& entry : st.animationClips) if (entry.ref == ref) return &entry;
+    return nullptr;
+}
+
+void playAnimationClip(AppState& st, const std::string& ref) {
+    AnimationClipEntry* entry = findAnimationClip(st, ref);
+    if (entry == nullptr || !entry->available) return;
+    st.animationRef = ref;
+    st.animationPath = entry->path;
+    st.animationError = entry->error;
+    st.animationInfo = entry->info;
+    st.animationClip = entry->clip;
+    st.animationEnabled = true;
+    st.animationPlaying = true;
+    st.animationLastTick = std::chrono::steady_clock::now();
+    st.animationNodeTimes[st.animationNode] = 0.0f;
+    st.previewInvalidated = true;
+}
+
+void stopAnimationClip(AppState& st, const std::string& ref) {
+    if (st.animationRef != ref) return;
+    st.animationPlaying = false;
+    st.animationLastTick = std::chrono::steady_clock::now();
+    st.animationNodeTimes[st.animationNode] = 0.0f;
+    st.previewInvalidated = true;
+}
+
 bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncremental = false) {
     const bool untitled = requestedPath.empty() && st.editDocument->isUntitled();
     if (requestedPath.empty() && !untitled) return false;
     const std::string abs = untitled ? documentContextPath(st) : requestedPath;
+    switchTempReferenceDocument(st, abs);
     const bool keepMovePlacement = untitled || samePrefabPath(abs, st.currentAbs);
     const bool sameMoveDocument = samePrefabPath(abs, st.movePlacementPath);
     const bool captureMovePlacement = st.moveToolEnabled && (!sameMoveDocument || !st.movePlacementReady);
@@ -2185,6 +2496,9 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     if (!keepMovePlacement) finishMoveDrag(st);
     if (!sameMoveDocument) st.movePlacementReady = false;
     const ULONGLONG t0 = GetTickCount64();
+    const auto cpuStart = std::chrono::steady_clock::now();
+    const bool animationOnlyFrame = st.animationEnabled && st.animationNodeTimes[st.animationNode] > 0
+        && st.renderedRevision == st.editDocument->revision;
     // 预览树常驻 AppState：测距的视觉边界按需探测，缓存要能跨帧复用，而探测需要
     // Node*（经 tree.byIdx 取），故树不能随本函数返回而销毁。每次渲染重建一棵新树。
     st.previewTree = std::make_unique<pr::PrefabTree>();
@@ -2194,7 +2508,65 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     const bool sameDocument = untitled || (samePrefabPath(abs, st.currentAbs) && st.editDocument->hasDocument());
     auto next = sameDocument ? st.editDocument : acquireDocument(abs, err);
     if (!next) { logLine(st, "[错误] " + err); return false; }
-    const auto& document = next->doc.arr;
+    // 动画只作用于本帧的内存副本。这样 Inspector 的属性编辑、撤销/重做和保存
+    // 仍然针对原始文档，预览不会把采样后的关键帧写回 Prefab。
+    ordered_json renderDocument = next->doc.arr;
+    ordered_json layoutDocument = next->doc.arr;
+    pr::AnimationApplyReport animationReport;
+    bool animationOverridesReady = false;
+    const int selectedAnimationNode = st.selectedNodeId;
+    const auto selectedAnimationRefs = animationClipRefs(renderDocument, selectedAnimationNode);
+    const std::string selectedAnimationListKey = animationClipListKey(selectedAnimationRefs);
+    if (selectedAnimationNode != st.animationNode || selectedAnimationListKey != st.animationClipListKey) {
+        st.animationNode = selectedAnimationNode;
+        st.animationClipListKey = selectedAnimationListKey;
+        st.animationClips.clear();
+        st.animationPlaying = false;
+        st.animationEnabled = false;
+        st.animationRef.clear();
+        st.animationPath.clear();
+        st.animationError.clear();
+        st.animationClip = ordered_json();
+        st.animationInfo = pr::AnimationClipInfo{};
+        st.animationNodeTimes[selectedAnimationNode] = 0.0f;
+        rebuildAnimationClipList(st, abs, selectedAnimationRefs);
+    }
+    AnimationClipEntry* activeAnimation = findAnimationClip(st, st.animationRef);
+    if (activeAnimation == nullptr || !activeAnimation->available) {
+        st.animationPlaying = false;
+        st.animationEnabled = false;
+        st.animationRef.clear();
+        st.animationClip = ordered_json();
+        st.animationInfo = pr::AnimationClipInfo{};
+        st.animationError.clear();
+    } else {
+        st.animationEnabled = true;
+        st.animationClip = activeAnimation->clip;
+        st.animationInfo = activeAnimation->info;
+        st.animationPath = activeAnimation->path;
+        st.animationError = activeAnimation->error;
+    }
+    const float animationTime = st.animationNodeTimes[st.animationNode];
+    // 进入带动画节点时保留静态编辑画面。只有点击播放，或已经在时间轴上
+    // 定位/暂停到非零时间，才把 AnimationClip 采样结果叠加到预览树；
+    // 这样开场关键帧为空的动画不会遮住节点原本的编辑画面。
+    const bool applyAnimation = st.animationEnabled &&
+        (st.animationPlaying || animationTime > 0.000001f);
+    if (applyAnimation) {
+        const float time = animationTime;
+        std::string animationError;
+        if (!pr::applyAnimationClip(renderDocument, st.animationClip, time,
+                                    st.animationInfo, animationReport, animationError,
+                                    selectedAnimationNode)) {
+            st.animationError = animationError;
+        } else {
+            animationOverridesReady = true;
+            if (st.animationError.empty() && !animationReport.warnings.empty()) {
+                st.animationError = animationReport.warnings.front();
+            }
+        }
+    }
+    const auto& document = animationOverridesReady ? layoutDocument : renderDocument;
     const uint64_t inputRevision = next->revision;
     const float keepZoom = st.zoom;
     const ImVec2 keepPan = st.pan;
@@ -2245,6 +2617,14 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
         } else {
             if (st.moveToolEnabled) po.previewPlacement = &st.movePlacement;
             pr::preparePrefabLayout(tree, abs, po);
+        }
+    }
+    if (animationOverridesReady) {
+        std::string animationError;
+        if (!pr::applyAnimationOverrides(tree, animationReport, animationError)) {
+            st.animationError = animationError;
+            logLine(st, "[AnimationClip] " + animationError);
+            return false;
         }
     }
 
@@ -2429,14 +2809,18 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
         st.sfxWarnings = st.sfxBackendWarnings;
         if (!st.sfxBackendError.empty()) st.sfxWarnings.push_back(st.sfxBackendError);
     }
+    st.references.inject(tree, *next);
+    if (!st.references.nodes.empty()) st.references.owner = next;
+    st.previewRenderOptions = ro;
     std::map<int, NodeScreenRect> nodeRects;
     collectNodeRects(*tree.root, vp, tree.byIdx, nodeRects);
 
     // 增量重绘判定：仅属性编辑（allowIncremental）且各项前提成立时走局部重绘。
     bool incremental = false;
     NodeScreenRect dirty;
-    if (allowIncremental && !forceFullPreview() && sameDocument && st.hasImage && !st.lastImage.empty() &&
-        !next->dirtyAll && !st.injectLua &&  // Lua 动态子树几何随宿主联动，脏区难以界定，整图重绘
+    if (!g_gpuPreviewEnabled && !st.gpuFrame && allowIncremental && !forceFullPreview() && sameDocument && st.hasImage && !st.lastImage.empty() &&
+        !next->dirtyAll && !st.injectLua && st.references.nodes.empty() &&
+        std::none_of(st.lastNodeRects.begin(), st.lastNodeRects.end(), [](const auto& entry) { return entry.first < -1; }) &&  // Lua 动态子树几何随宿主联动，脏区难以界定，整图重绘
         st.lastImage.width == vp.imgW && st.lastImage.height == vp.imgH &&
         !subtreeHasInvertedMask(*tree.root) &&
         // SFX 预览的粒子随时间变化，脏区无法界定，强制整图重绘
@@ -2481,23 +2865,42 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
         }
     }
 
-    pr::Image fresh;                 // 全量渲染的产物；增量时直接就地改写 st.lastImage
+    pr::Image fresh;
     pr::RenderStats stats;
-    pr::Image* target = incremental ? &st.lastImage : &fresh;
-    {
-        pr::ProfScope _p(incremental ? "gui.renderPreview(incr)" : "gui.renderPreview");
-        if (!pr::renderPreview(tree.root, index, atlas, ro, *target, stats, err)) {
-            // 增量就地渲染失败时目标已被部分改写：清空基准，逼下一帧整幅重绘
-            if (incremental) st.lastImage = pr::Image();
-            logLine(st, "[错误] 渲染失败：" + err);
-            return false;
+    bool gpuRendered = false;
+    if (g_gpuPreviewEnabled) {
+        pr::ProfScope timer("gui.renderPreview(gpu)");
+        if (!st.gpuPreview) st.gpuPreview = std::make_unique<GpuPreview>(g_dev,g_ctx);
+        std::string gpuError;
+        gpuRendered = st.gpuPreview->render(tree.root,index,atlas,ro,stats,gpuError);
+        if (gpuRendered) {
+            if (st.tex != st.gpuPreview->texture()) {
+                releaseTexture(st);
+                st.tex=st.gpuPreview->texture(); st.tex->AddRef();
+                st.srv=st.gpuPreview->view(); st.srv->AddRef();
+            }
+            st.imgW=vp.imgW; st.imgH=vp.imgH; st.hasImage=true;
+            st.gpuFrame=true; st.previewPixelsStale=true;
+            st.gpuFallbackReason.clear();
+            st.fitPending=!sameDocument;
+        } else {
+            if (st.gpuFallbackReason!=gpuError) logLine(st,"[GPU] 回退 CPU："+gpuError);
+            st.gpuFallbackReason=gpuError;
+            stats=pr::RenderStats{};
         }
     }
-    {
-        pr::ProfScope _p("gui.uploadImage");
-        uploadImage(st, *target, incremental ? &dirty : nullptr);
-        if (sameDocument) { st.zoom = keepZoom; st.pan = keepPan; st.fitPending = false; }
+    if (!gpuRendered) {
+        pr::Image* target = incremental ? &st.lastImage : &fresh;
+        pr::ProfScope timer(incremental ? "gui.renderPreview(incr)" : "gui.renderPreview");
+        if (!pr::renderPreview(tree.root,index,atlas,ro,*target,stats,err)) {
+            if (incremental) st.lastImage=pr::Image();
+            logLine(st,"[错误] 渲染失败："+err); return false;
+        }
+        if (st.gpuFrame) releaseTexture(st);
+        uploadImage(st,*target,incremental?&dirty:nullptr);
+        st.gpuFrame=false; st.previewPixelsStale=false;
     }
+    if (sameDocument) { st.zoom=keepZoom;st.pan=keepPan;st.fitPending=false; }
     // SFX 提示去重写入日志（缺资源 / 含不可还原模块等）
     for (const std::string& w : st.sfxWarnings) {
         if (st.sfxLoggedWarnings.insert(w).second) logLine(st, "[特效] " + w);
@@ -2510,7 +2913,7 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     // 视觉边界不再在打开时全量预计算：每个带精灵/文字的节点都要跑一次全画布渲染
     // （3200x1800 帧缓冲 + 全图像素扫描），上千节点的面板会因此卡住数秒到数十秒。
     // 改为由 lookupVisualBounds 在真正要显示测距时按需探测并缓存（见 AppState::visualBounds）。
-    if (!incremental) st.lastImage = std::move(fresh);   // 增量时已就地改写 st.lastImage
+    if (!gpuRendered && !incremental) st.lastImage = std::move(fresh);   // 增量时已就地改写 st.lastImage
     // 本帧整图已与本次布局一致：刷新增量基准并清空脏标记（下一帧才可继续增量）。
     // 全量渲染（含刚打开的文档）同样是合法基准，故无条件清脏。
     st.lastNodeRects = std::move(nodeRects);
@@ -2529,16 +2932,17 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     st.hoverIdx = 0;
     if (sameDocument && st.nodeSelectionAfterRemoval >= 0) {
         std::vector<int> path{0};
-        if (findPathByItemIndex(st.skeleton, path, st.nodeSelectionAfterRemoval)) selectByPath(st, path);
-    } else if (keepSelectionId >= 0) {
+        if (findPathByItemIndex(st.skeleton, path, st.nodeSelectionAfterRemoval)) selectByPath(st, path, true, false);
+    } else if (keepSelectionId >= 0 || isTempReference(st, keepSelectionId)) {
         std::vector<int> path{0};
         if (findPathByItemIndex(st.skeleton, path, keepSelectionId)) {
-            selectByPath(st, path, st.revealTreeSelection);
+            // 重绘后重新绑定选择并非用户切换节点，不应结束仍有焦点的文字编辑。
+            selectByPath(st, path, st.revealTreeSelection, false);
             if (st.revealTreeSelection) st.scrollTreeSelection = true;
         }
     }
     // 选中特效引发的重绘会重新绑定同一选择，保留尚未消费的可见性请求。
-    st.ensureTreeSelectionVisibleFrames = st.selectedNodeId >= 0 && st.selectedNodeId == keepSelectionId
+    st.ensureTreeSelectionVisibleFrames = st.selectedNodeId != -1 && st.selectedNodeId == keepSelectionId
         ? keepTreeVisibleFrames : 0;
     st.revealTreeSelection = false;
     st.nodeSelectionAfterRemoval = -1;
@@ -2572,10 +2976,11 @@ bool renderPrefab(AppState& st, const std::string& requestedPath, bool allowIncr
     // 状态/日志行带上本次打开的 prefab **绝对路径**：日志里同名 prefab（不同目录）才分得清。
     // 路径可能很长（中文路径 UTF-8 一字 3 字节），故用 std::string 拼而不用固定 buf。
     char buf[256];
-    std::snprintf(buf, sizeof(buf), "渲染 %dx%d，%llu ms，缺失精灵帧 %d：", st.lastImage.width, st.lastImage.height,
+    std::snprintf(buf, sizeof(buf), "渲染 %dx%d，%llu ms，缺失精灵帧 %d：", st.imgW, st.imgH,
                   static_cast<unsigned long long>(GetTickCount64() - t0), stats.missingSpriteFrames);
     st.status = std::string(buf) + (untitled ? st.currentName : abs);
-    logLine(st, st.status);
+    if (!animationOnlyFrame) logLine(st, st.status);
+    st.previewCpuMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-cpuStart).count();
     return true;
 }
 
@@ -2682,7 +3087,22 @@ void savePng(AppState& st) {
     name += ".png";
     const std::string path = outputDir() + "/" + name;
     std::string err;
-    if (pr::writePngRgba(path, st.lastImage, err)) logLine(st, "已保存 " + path);
+    pr::Image exportImage;
+    if (!st.references.nodes.empty() && st.previewTree && st.visualProbeIndex && st.visualProbeAtlas) {
+        auto options = st.previewRenderOptions;
+        options.showReferenceImages = false; options.reuseTarget = false; options.clip = {};
+        pr::RenderStats stats;
+        bool ok = false;
+        if (st.gpuFrame) {
+            GpuPreview exporter(g_dev, g_ctx);
+            ok = exporter.render(st.previewTree->root, *st.visualProbeIndex, *st.visualProbeAtlas, options, stats, err) &&
+                exporter.readback(exportImage, err, true);
+        } else ok = pr::renderPreview(st.previewTree->root, *st.visualProbeIndex, *st.visualProbeAtlas, options, exportImage, stats, err);
+        if (!ok) { logLine(st, "保存失败：" + err); return; }
+    } else if (st.gpuFrame) {
+        if (!st.gpuPreview->readback(exportImage,err,true)) { logLine(st,"保存失败："+err); return; }
+    } else exportImage=st.lastImage;
+    if (pr::writePngRgba(path, exportImage, err)) logLine(st, "已保存 " + path);
     else logLine(st, "保存失败：" + err);
 }
 
@@ -2784,7 +3204,10 @@ std::string pickFolderDialog(HWND owner, const std::string& initial) {
     return picked;
 }
 
-PrefabSaveChoice pickPrefabSaveDialog(HWND owner, const AppState& st) {
+PrefabSaveChoice pickPrefabSaveDialog(HWND owner, const AppState& st,
+                                      const std::string& defaultName = {},
+                                      const std::string& initialDir = {},
+                                      const std::wstring& title = L"保存预制文件") {
     if (!g_testPrefabSaveChoices.empty()) {
         auto result = std::move(g_testPrefabSaveChoices.front());
         g_testPrefabSaveChoices.pop_front(); return result;
@@ -2801,9 +3224,10 @@ PrefabSaveChoice pickPrefabSaveDialog(HWND owner, const AppState& st) {
         const COMDLG_FILTERSPEC filters[] = {{L"预制文件 (*.prefab)", L"*.prefab"}};
         if (SUCCEEDED(hr)) hr = dialog->SetFileTypes(1, filters);
         if (SUCCEEDED(hr)) hr = dialog->SetDefaultExtension(L"prefab");
-        if (SUCCEEDED(hr)) hr = dialog->SetFileName(u8path(st.currentName + ".prefab").c_str());
-        dialog->SetTitle(L"保存预制文件");
-        auto folder = u8path(st.prefabRoot); folder.make_preferred();
+        const std::string fileName = defaultName.empty() ? st.currentName + ".prefab" : defaultName;
+        if (SUCCEEDED(hr)) hr = dialog->SetFileName(u8path(fileName).c_str());
+        dialog->SetTitle(title.c_str());
+        auto folder = u8path(initialDir.empty() ? st.prefabRoot : initialDir); folder.make_preferred();
         IShellItem* start = nullptr;
         if (SUCCEEDED(SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&start)))) {
             dialog->SetFolder(start); start->Release();
@@ -2872,6 +3296,7 @@ void loadGuiState(AppState& st, bool preferencesOnly = false) {
     loadRecentModified(doc);
     loadAiPreferences(doc.value("ai", ordered_json::object()));
     loadPrefabGuides(doc);
+    inspector::loadSearchHistory(doc.value("reference_search_history", ordered_json::object()));
     if (g_session) g_session->inspectorLanguage = pr::strOr(pr::member(doc, "inspector_language"), "en") == "zh"
         ? inspector::InspectorLanguage::Chinese : inspector::InspectorLanguage::English;
     if (preferencesOnly) return;
@@ -2905,6 +3330,7 @@ void saveGuiState(const AppState& st) {
     ordered_json doc = sessionStateJson(st);
     doc["atlas_tools"] = atlas::preferences();
     doc["ai"] = aiPreferences();
+    doc["reference_search_history"] = inspector::searchHistoryJson();
     if (g_session) doc["sfx_client_root"] = g_session->lastSfxRoot;
     std::string err;
     writeFileBin(u8path(guiStatePath(st)), doc.dump(2), err);   // 失败不打断界面（同原版）
@@ -3069,6 +3495,7 @@ bool findPathByItemIndex(const ordered_json& entry, std::vector<int>& path, int 
 
 void recordUiControl(AppState& st, const std::string& name);
 extern float g_uiScale;
+extern HWND g_hwnd;
 
 bool pasteNodeSnapshots(AppState& st, int parent, const std::vector<inspector::NodeSnapshot>& snapshots) {
     if (aiDocumentBusy(st)) { return false; }
@@ -3117,6 +3544,66 @@ void pollCcreatorExport(AppState& st) {
         logLine(st, "[错误] " + st.status);
         logLine(st, job.lastResult.value("error", std::string("未知错误")));
     }
+}
+
+std::string prefabFileNameFromNode(const std::string& name) {
+    std::string result;
+    result.reserve(name.size());
+    for (unsigned char c : name) {
+        if (c < 32 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' ||
+            c == '\\' || c == '|' || c == '?' || c == '*') result += '_';
+        else result += static_cast<char>(c);
+    }
+    while (!result.empty() && (result.back() == ' ' || result.back() == '.')) result.pop_back();
+    if (result.empty()) result = "Node";
+    return result + ".prefab";
+}
+
+void saveNodeAsPrefab(AppState& st, const std::vector<int>& nodePath) {
+    if (aiDocumentBusy(st)) return;
+    const int nodeId = nodeItemIndexOf(st, nodePath);
+    if (!st.editDocument->validObject(nodeId) || !isNode(st.editDocument->doc.arr[nodeId])) {
+        st.status = "另存节点失败：请选择有效节点"; logLine(st, st.status); return;
+    }
+    if (!st.inspectorUi.commitAll(*st.editDocument)) {
+        st.status = "另存节点失败：请先修正无效属性"; logLine(st, st.status); return;
+    }
+    std::error_code ec;
+    std::string initialDir = st.prefabRoot;
+    if (!st.currentAbs.empty()) {
+        const auto source = fs::absolute(u8path(st.currentAbs), ec);
+        if (!ec) initialDir = source.parent_path().u8string();
+    }
+    const std::string nodeName = st.editDocument->doc.arr[nodeId].value("_name", "");
+    const auto choice = pickPrefabSaveDialog(g_hwnd, st, prefabFileNameFromNode(nodeName), initialDir,
+                                              L"另存节点为 prefab");
+    if (!choice.error.empty()) {
+        st.status = "另存节点失败：" + choice.error; logLine(st, st.status); return;
+    }
+    if (choice.path.empty()) return;
+    auto path = u8path(choice.path);
+    if (path.extension().empty()) path += L".prefab";
+    auto extension = path.extension().u8string();
+    for (auto& c : extension) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (extension != ".prefab") {
+        st.status = "另存节点失败：请选择 .prefab 文件"; logLine(st, st.status); return;
+    }
+    const auto key = workspacePathKey(path.u8string());
+    if (g_session) for (const auto& view : g_session->workspaces) {
+        const auto existing = view->currentAbs.empty() ? view->pendingRestore : view->currentAbs;
+        if (!existing.empty() && workspacePathKey(existing) == key) {
+            st.status = "另存节点失败：目标 prefab 已在工具中打开，请选择其他文件名";
+            logLine(st, st.status); return;
+        }
+    }
+    const std::string error = st.editDocument->saveNodeAsPrefab(nodeId, path, choice.overwrite);
+    if (!error.empty()) {
+        st.status = "另存节点失败：" + error; logLine(st, st.status); return;
+    }
+    const auto savedPath = fs::absolute(path, ec).lexically_normal().u8string();
+    st.status = "已另存节点 prefab：" + savedPath;
+    logLine(st, st.status);
+    requestWorkspace("new", st.workspaceId, savedPath);
 }
 
 void createChildNode(AppState& st, int parentId) {
@@ -3323,25 +3810,91 @@ void requestNodeMove(AppState& st, int nodeId, int target, inspector::NodeMovePl
     for (int id : selectedNodeIds(st, nodeId)) st.nodeMoveRequest.nodes[id] = st.editDocument->objectToken(id);
 }
 void requestNodeStep(AppState& st, int nodeId, int step) {
+    if (isTempReference(st, nodeId)) { stepTempReference(st, nodeId, step); return; }
+    if (st.selectedNodes.size() <= 1) {
+        st.references.reconcile(*st.editDocument);
+        const auto siblings = st.references.children(*st.editDocument, parentNodeId(st.editDocument->doc.arr, nodeId));
+        auto at = std::find(siblings.begin(), siblings.end(), nodeId);
+        if (at != siblings.end()) {
+            const int index = int(at - siblings.begin()) + step;
+            if (index >= 0 && index < int(siblings.size()) && isTempReference(st, siblings[index])) {
+                st.references.move(*st.editDocument, siblings[index], nodeId, step < 0 ?
+                    inspector::NodeMovePlacement::After : inspector::NodeMovePlacement::Before);
+                st.previewInvalidated = true; return;
+            }
+        }
+    }
     if (!st.editDocument->canStepNodes(selectedNodeIds(st, nodeId), step)) return;
     requestNodeMove(st, nodeId, nodeId, inspector::NodeMovePlacement::AsChild);
     st.nodeMoveRequest.step = step;
 }
+bool canStepPreviewSelection(const AppState& st, int id, int step) {
+    if (isTempReference(st, id)) return canStepTempReference(st, id, step);
+    if (st.selectedNodes.size() <= 1 && id != rootId(st.editDocument->doc.arr)) {
+        const auto siblings = st.references.children(*st.editDocument, parentNodeId(st.editDocument->doc.arr, id));
+        const auto at = std::find(siblings.begin(), siblings.end(), id);
+        if (at != siblings.end()) return step < 0 ? at != siblings.begin() : at + 1 != siblings.end();
+    }
+    return st.editDocument->canStepNodes(selectedNodeIds(st, id), step);
+}
 bool validNodeDrag(const AppState& st, const NodeDragPayload& source) {
-    if (source.workspace != st.workspaceId || source.document != st.editDocument.get() || !source.token ||
-        st.editDocument->objectToken(source.node) != source.token || !isNode(st.editDocument->doc.arr[source.node])) return false;
+    if (source.workspace != st.workspaceId || source.document != st.editDocument.get() || !source.token) return false;
+    if (isTempReference(st, source.node)) {
+        if (nodeSelectionToken(st, source.node) != source.token) return false;
+    } else if (!st.editDocument->validObject(source.node) ||
+               st.editDocument->objectToken(source.node) != source.token ||
+               !isNode(st.editDocument->doc.arr[source.node])) return false;
     if (source.batch) {
         if (source.batch != st.nodeDragBatch || st.draggedNodes.empty()) return false;
         for (const auto& node : st.draggedNodes)
-            if (!node.second || st.editDocument->objectToken(node.first) != node.second) return false;
+            if (!node.second || nodeSelectionToken(st, node.first) != node.second) return false;
     }
     return true;
+}
+int tempReferenceParent(const AppState& st, int id) {
+    if (const auto* temp = tempReference(st, id)) return temp->parentId;
+    return parentNodeId(st.editDocument->doc.arr, id);
+}
+void moveTempReference(AppState& st, int sourceId, int targetId, inspector::NodeMovePlacement placement) {
+    if (st.references.move(*st.editDocument, sourceId, targetId, placement)) {
+        st.previewInvalidated = true; st.revealTreeSelection = true;
+        if (placement == inspector::NodeMovePlacement::AsChild)
+            st.treeNodeOpen[nodeSelectionToken(st, targetId)] = true;
+    }
+}
+struct ReferenceDrop {
+    std::vector<int> order;
+    int parent = -1, target = -1;
+    inspector::NodeMovePlacement placement = inspector::NodeMovePlacement::AsChild;
+    std::string error;
+};
+ReferenceDrop resolveReferenceDrop(const AppState& st, const std::vector<int>& ids, int target,
+                                  inspector::NodeMovePlacement placement) {
+    ReferenceDrop out;
+    if (placement == inspector::NodeMovePlacement::AsChild) {
+        out.error = "普通节点不能作为临时参考图的子节点"; return out;
+    }
+    out.parent = st.references.parent(*st.editDocument, target);
+    if (isTempReference(st, out.parent)) { out.error = "普通节点不能挂到临时参考图下"; return out; }
+    out.order = st.references.children(*st.editDocument, out.parent);
+    for (int id : ids) out.order.erase(std::remove(out.order.begin(), out.order.end(), id), out.order.end());
+    auto at = std::find(out.order.begin(), out.order.end(), target);
+    if (at == out.order.end()) { out.error = "目标已失效"; return out; }
+    if (placement == inspector::NodeMovePlacement::After) ++at;
+    const int index = int(at-out.order.begin());
+    out.order.insert(at, ids.begin(), ids.end());
+    out.target = out.parent;
+    for (size_t i=index+ids.size();i<out.order.size();++i) if (!isTempReference(st, out.order[i])) {
+        out.target = out.order[i]; out.placement = inspector::NodeMovePlacement::Before; break;
+    }
+    out.error = st.editDocument->canMoveNodes(ids, out.target, out.placement);
+    return out;
 }
 void performNodeMove(AppState& st) {
     if (aiDocumentBusy(st)) { st.nodeMoveRequest = {}; return; }
     const auto request = st.nodeMoveRequest; st.nodeMoveRequest = {};
     if (!validNodeDrag(st, request.source) || !request.targetToken ||
-        st.editDocument->objectToken(request.target) != request.targetToken) return;
+        nodeSelectionToken(st, request.target) != request.targetToken) return;
     std::vector<int> ids;
     for (const auto& node : request.nodes) {
         if (!node.second || st.editDocument->objectToken(node.first) != node.second) return;
@@ -3350,10 +3903,22 @@ void performNodeMove(AppState& st) {
     if (!st.inspectorUi.commitAll(*st.editDocument)) {
         st.status = "节点移动失败：请先修正无效属性"; logLine(st, st.status); return;
     }
+    ReferenceDrop drop;
+    const bool toReference = isTempReference(st, request.target);
+    if (toReference) {
+        drop = resolveReferenceDrop(st, ids, request.target, request.placement);
+        if (!drop.error.empty()) { st.status = drop.error; return; }
+    }
     const auto result = request.step ? st.editDocument->stepNodes(ids, request.step) :
-        st.editDocument->moveNodes(ids, request.target, request.placement);
+        st.editDocument->moveNodes(ids, toReference ? drop.target : request.target,
+                                   toReference ? drop.placement : request.placement);
     if (!result.error.empty()) { st.status = "节点移动失败：" + result.error; logLine(st, st.status); return; }
-    if (!result.changed) return;
+    if (toReference) {
+        st.references.reconcile(*st.editDocument);
+        auto& order = st.references.orders[drop.parent]; order.clear();
+        for (int id : drop.order) order.push_back({id, nodeSelectionToken(st, id)});
+    }
+    if (!result.changed && !toReference) return;
     auto update = [&](AppState& view) {
         view.selPath.clear(); view.selHit = -1; view.treeHoverPath.clear(); view.hoverCands.clear(); view.hoverIdx = 0;
         view.ctxPath.clear(); view.ctxRequest.clear(); view.expandTreePath.clear(); view.expandTreePending = false;
@@ -3362,7 +3927,9 @@ void performNodeMove(AppState& st) {
     if (g_session) {
         for (const auto& view : g_session->workspaces) if (view->editDocument == st.editDocument) update(*view);
     } else update(st);
-    st.selectedNodeId = request.source.node; st.revealTreeSelection = true;
+    repairNodeSelection(st); st.revealTreeSelection = true;
+    if (!request.step && request.placement == inspector::NodeMovePlacement::AsChild)
+        st.treeNodeOpen[request.targetToken] = true;
     ImGui::ClearActiveID();
     broadcastDocumentChanges();
     st.status = "已移动节点：" + st.editDocument->doc.arr[request.source.node].value("_name", "") + "，保存后写回 prefab";
@@ -3384,9 +3951,28 @@ void nodeContextMenu(AppState& st) {
                        name.empty() ? "(unnamed)" : name.c_str(), itemIndex);
     if (st.selectedNodes.size() > 1) ImGui::Text("已选 %d 个节点", int(st.selectedNodes.size()));
     ImGui::Separator();
-    const bool valid = st.editDocument->validObject(itemIndex) && isNode(st.editDocument->doc.arr[itemIndex]);
-    if (ImGui::MenuItem("创建节点", nullptr, false, valid)) createChildNode(st, itemIndex);
-    recordUiControl(st, "node-create");
+    const bool temp = isTempReference(st, itemIndex);
+    const bool valid = temp || (st.editDocument->validObject(itemIndex) && isNode(st.editDocument->doc.arr[itemIndex]));
+    if (!temp) {
+        if (ImGui::MenuItem("创建节点", nullptr, false, valid)) createChildNode(st, itemIndex);
+        recordUiControl(st, "node-create");
+        if (ImGui::MenuItem("另存节点为prefab", nullptr, false, valid)) saveNodeAsPrefab(st, st.ctxPath);
+        recordUiControl(st, "node-save-prefab");
+    }
+    if (ImGui::MenuItem("创建参考图节点", nullptr, false, valid)) createTempReference(st, itemIndex);
+    recordUiControl(st, "node-create-reference");
+    if (temp && ImGui::IsItemHovered()) ImGui::SetTooltip("此节点是临时节点，用来显示参考图，不会保存到prefab中");
+    if (temp) {
+        if (ImGui::MenuItem("上移", "Ctrl+↑", false, canStepTempReference(st, itemIndex, -1))) stepTempReference(st, itemIndex, -1);
+        recordUiControl(st, "node-reference-move-up");
+        if (ImGui::MenuItem("下移", "Ctrl+↓", false, canStepTempReference(st, itemIndex, 1))) stepTempReference(st, itemIndex, 1);
+        recordUiControl(st, "node-reference-move-down");
+        if (ImGui::MenuItem("删除临时参考图")) removeTempReference(st, itemIndex);
+        recordUiControl(st, "node-delete-reference");
+        ImGui::Separator();
+        ImGui::EndPopup();
+        return;
+    }
     ImGui::Separator();
     recordUiControl(st, "node-create-separator");
     const auto ids = selectedNodeIds(st, itemIndex);
@@ -3414,7 +4000,7 @@ void nodeContextMenu(AppState& st) {
     recordUiControl(st, "node-delete");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !deletionError.empty())
         ImGui::SetTooltip("%s", deletionError.c_str());
-    const bool previous = st.editDocument->canStepNodes(ids, -1), next = st.editDocument->canStepNodes(ids, 1);
+    const bool previous = canStepPreviewSelection(st, itemIndex, -1), next = canStepPreviewSelection(st, itemIndex, 1);
     if (ImGui::MenuItem("上移", "Ctrl+↑", false, previous)) requestNodeStep(st, itemIndex, -1);
     recordUiControl(st, "node-move-up");
     if (ImGui::MenuItem("下移", "Ctrl+↓", false, next)) requestNodeStep(st, itemIndex, 1);
@@ -3448,6 +4034,7 @@ ordered_json buildPreviewStateJson(const AppState& st) {
     s["wireframe"] = st.showWireframe;
     s["names"] = st.showNames;
     s["lua"] = st.injectLua;
+    s["prefer_visible_renderable"] = st.preferVisibleRenderable;
     s["hide_dynamic_border"] = !st.dynamicOverlay;
     s["cocos_canvas"] = st.cocosCanvas;
     s["show_ruler"] = st.showRuler;
@@ -3471,6 +4058,7 @@ void applyPreviewState(AppState& st, const ordered_json& s) {
     st.showWireframe = asBool("wireframe", st.showWireframe);
     st.showNames = asBool("names", st.showNames);
     st.injectLua = asBool("lua", st.injectLua);
+    st.preferVisibleRenderable = asBool("prefer_visible_renderable", false);
     st.dynamicOverlay = !asBool("hide_dynamic_border", !st.dynamicOverlay);
     st.cocosCanvas = asBool("cocos_canvas", st.cocosCanvas);
     st.showRuler = asBool("show_ruler", st.showRuler);
@@ -4013,36 +4601,51 @@ bool commitNodeRename(AppState& st) {
 
 void cancelInvalidNodeDrag(AppState& st) {
     if ((!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseReleased(ImGuiMouseButton_Left)) ||
-        ImGui::GetIO().AppFocusLost) st.pendingSelectionClick = -1;
+        ImGui::GetIO().AppFocusLost || ImGui::IsMouseDragging(ImGuiMouseButton_Left) ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) st.pendingSelectionClick = -1;
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        (ImGui::GetIO().AppFocusLost || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
+        st.nodeDragCancelledUntilRelease = true;
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) st.nodeDragCancelledUntilRelease = false;
     const auto* payload = ImGui::GetDragDropPayload();
     if (!payload || !payload->IsDataType(kNodeDragType)) return;
     if (payload->DataSize != sizeof(NodeDragPayload) ||
         !validNodeDrag(st, *static_cast<const NodeDragPayload*>(payload->Data)) || st.nodePanelCollapsed || (st.showInspector && !st.inspectorDocked) ||
-        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        ImGui::GetIO().AppFocusLost || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         if (ImGui::GetActiveID() == payload->SourceId) ImGui::ClearActiveID();
         ImGui::ClearDragDrop();
         st.nodeDragCancelledUntilRelease = true; st.nodeDragHoverToken = 0;
     }
 }
 
+void updateNodeDragCursor(const AppState& st) {
+    const auto* payload = ImGui::GetDragDropPayload();
+    const bool active = payload && payload->IsDataType(kNodeDragType) &&
+        payload->DataSize == sizeof(NodeDragPayload) && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        !ImGui::GetIO().AppFocusLost && !st.nodeDragCancelledUntilRelease &&
+        validNodeDrag(st, *static_cast<const NodeDragPayload*>(payload->Data));
+    g_nodeDragCursor.update(active, g_uiScale);
+}
+
 void drawNodeDragDrop(AppState& st, int idx, const std::string& name, const ImVec2& start, const ImVec2& end, ImGuiID id) {
     using Placement = inspector::NodeMovePlacement;
-    const uint64_t token = st.editDocument->objectToken(idx);
-    const bool realNode = token && isNode(st.editDocument->doc.arr[idx]);
-    if (realNode && idx != rootId(st.editDocument->doc.arr) && !st.nodeDragCancelledUntilRelease &&
+    const uint64_t token = nodeSelectionToken(st, idx);
+    const bool realNode = !isTempReference(st, idx) && token &&
+        st.editDocument->validObject(idx) && isNode(st.editDocument->doc.arr[idx]);
+    const bool canDrag = realNode || isTempReference(st, idx);
+    if (canDrag && !st.nodeDragCancelledUntilRelease &&
         ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip |
             ImGuiDragDropFlags_SourceNoHoldToOpenOthers | ImGuiDragDropFlags_PayloadAutoExpire)) {
         if (!ImGui::GetDragDropPayload()) {
             st.draggedNodes.clear();
-            for (int node : selectedNodeIds(st, idx)) st.draggedNodes[node] = st.editDocument->objectToken(node);
+            for (int node : selectedNodeIds(st, idx)) st.draggedNodes[node] = nodeSelectionToken(st, node);
             ++st.nodeDragBatch;
         }
         st.pendingSelectionClick = -1;
         const NodeDragPayload source{st.workspaceId, st.editDocument.get(), token, idx, st.nodeDragBatch};
         ImGui::SetDragDropPayload(kNodeDragType, &source, sizeof(source), ImGuiCond_Once);
         // ImGui 的默认拖拽提示不限制在视口内，右侧节点树需主动把提示放到可见区域。
-        const char* tip = "上沿 / 下沿：调整顺序\n中间：作为子节点";
+        const char* tip = "拖到引用输入框：设置引用\n树内上沿 / 下沿：调整顺序\n树内中间：作为子节点";
         const float wrap = 220 * g_uiScale;
         const auto nameSize = ImGui::CalcTextSize(name.c_str(), nullptr, false, wrap);
         const auto tipSize = ImGui::CalcTextSize(tip, nullptr, false, wrap);
@@ -4068,14 +4671,18 @@ void drawNodeDragDrop(AppState& st, int idx, const std::string& name, const ImVe
         ImGui::EndDragDropSource();
     }
     const auto* payload = ImGui::GetDragDropPayload();
-    if (!realNode || !payload || !payload->IsDataType(kNodeDragType) || payload->DataSize != sizeof(NodeDragPayload) ||
+    if ((!realNode && !isTempReference(st, idx)) || !payload || !payload->IsDataType(kNodeDragType) || payload->DataSize != sizeof(NodeDragPayload) ||
         !ImGui::BeginDragDropTargetCustom(ImRect(start, end), id)) return;
     const auto source = *static_cast<const NodeDragPayload*>(payload->Data);
     const float relativeY = (ImGui::GetIO().MousePos.y - start.y) / std::max(1.0f, end.y - start.y);
     const auto placement = relativeY < 0.25f ? Placement::Before : relativeY > 0.75f ? Placement::After : Placement::AsChild;
     std::vector<int> dragged;
     for (const auto& node : st.draggedNodes) dragged.push_back(node.first);
-    if (validNodeDrag(st, source) && st.editDocument->canMoveNodes(dragged, idx, placement).empty()) {
+    const bool sourceIsTemp = isTempReference(st, source.node);
+    const bool canMove = sourceIsTemp ? st.references.canMove(*st.editDocument, source.node, idx, placement).empty() :
+        isTempReference(st, idx) ? resolveReferenceDrop(st, dragged, idx, placement).error.empty() :
+        st.editDocument->canMoveNodes(dragged, idx, placement).empty();
+    if (validNodeDrag(st, source) && canMove) {
         const auto* accepted = ImGui::AcceptDragDropPayload(kNodeDragType,
             ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
         const auto color = ImGui::GetColorU32(ImGuiCol_DragDropTarget);
@@ -4089,7 +4696,10 @@ void drawNodeDragDrop(AppState& st, int idx, const std::string& name, const ImVe
             const float y = placement == Placement::Before ? start.y : end.y;
             ImGui::GetWindowDrawList()->AddLine(ImVec2(start.x, y), ImVec2(end.x, y), color, 2 * g_uiScale);
         }
-        if (accepted && accepted->IsDelivery()) st.nodeMoveRequest = {source, idx, token, placement, st.draggedNodes};
+        if (accepted && accepted->IsDelivery()) {
+            if (sourceIsTemp) moveTempReference(st, source.node, idx, placement);
+            else st.nodeMoveRequest = {source, idx, token, placement, st.draggedNodes};
+        }
     } else ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
     ImGui::EndDragDropTarget();
 }
@@ -4127,7 +4737,7 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     const bool visible = parentVisible && selfVisible;
 
     // 行 ID 不再跟随兄弟位置；展开状态另按对象身份保存，跨父级时也能恢复。
-    const uint64_t token = st.editDocument->objectToken(idx);
+    const uint64_t token = nodeSelectionToken(st, idx);
 
     const bool forceOpen = st.expandTreePending && !leaf &&
                            path.size() < st.expandTreePath.size() &&
@@ -4160,6 +4770,8 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     if (renaming) ImGui::PopStyleColor();
     if (!leaf) st.treeNodeOpen[token] = open;
     const bool treeNodeHovered = ImGui::IsItemHovered();
+    if (treeNodeHovered && isTempReference(st, idx))
+        ImGui::SetTooltip("此节点是临时节点，用来显示参考图，不会保存到prefab中");
     const bool treeNodeToggled = ImGui::IsItemToggledOpen();
     const bool treeNodeClicked = ImGui::IsItemClicked();
     const bool treeNodeRightClicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
@@ -4204,10 +4816,6 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
         renameDeactivated = ImGui::IsItemDeactivated();
         ImGui::SetCursorScreenPos(rowCursor);
     }
-    if (treeNodeHovered && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyShift && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
-        ImGui::GetIO().MousePos.x >= nameStart && ImGui::GetIO().MousePos.x <= nameStart + ImGui::CalcTextSize(name.c_str()).x) {
-        selectByPath(st, path); st.inspectorOpenRequested = true;
-    }
     if (renameCancelled) cancelNodeRename(st);
     else if (renameSubmitted || renameDeactivated) commitNodeRename(st);
     if (!visible) ImGui::PopStyleColor();
@@ -4227,15 +4835,20 @@ void drawNode(AppState& st, const ordered_json& entry, std::vector<int>& path, b
     }
     if (treeNodeClicked && !treeNodeToggled && ImGui::GetIO().MousePos.x >= nameStart) {
         const auto& io = ImGui::GetIO();
-        if (!io.KeyCtrl && !io.KeyShift && st.selectedNodes.count(idx) && st.selectedNodes.size() > 1) {
-            selectPrimaryNode(st, idx);
-            st.pendingSelectionClick = idx; st.pendingSelectionToken = token;
-        } else treeSelectNode(st, idx, io.KeyCtrl, io.KeyShift);
+        st.pendingSelectionClick = idx; st.pendingSelectionToken = token;
+        st.pendingSelectionCtrl = io.KeyCtrl; st.pendingSelectionShift = io.KeyShift;
+        st.pendingSelectionDouble = !io.KeyCtrl && !io.KeyShift && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
+            io.MousePos.x <= nodeEnd.x;
     }
     if (st.pendingSelectionClick == idx && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-        if (!ImGui::GetDragDropPayload() &&
-            token == st.pendingSelectionToken && treeNodeHovered) selectByPath(st, path, false);
+        const bool select = !ImGui::GetDragDropPayload() && !st.nodeDragCancelledUntilRelease &&
+            token == st.pendingSelectionToken && treeNodeHovered && !treeNodeToggled &&
+            ImGui::GetIO().MousePos.x >= nameStart;
         st.pendingSelectionClick = -1;
+        if (select) {
+            treeSelectNode(st, idx, st.pendingSelectionCtrl, st.pendingSelectionShift);
+            if (st.pendingSelectionDouble) st.inspectorOpenRequested = true;
+        }
     }
     if (treeNodeRightClicked) {
         if (st.selectedNodes.count(idx)) selectPrimaryNode(st, idx);
@@ -4360,6 +4973,8 @@ bool performHistoryAction(AppState& st, bool redo) {
     if (!(redo ? document.redo() : document.undo())) return false;
     st.inspectorUi.reset();
     ImGui::ClearActiveID();
+    // 撤销已恢复文档，丢弃输入框延后一帧的失焦回写，避免旧文本覆盖恢复值。
+    GImGui->InputTextDeactivatedState.ID = 0;
     for (const auto& selection : selections) {
         auto& view = *selection.first;
         int selected = -1;
@@ -4395,7 +5010,7 @@ void collectTreeSelectionPaths(AppState& st, const ordered_json& entry, std::vec
     if (!children.is_array() || children.empty()) return;
     const bool forceOpen = st.expandTreePending && path.size() < st.expandTreePath.size() &&
         isPrefixPath(path, st.expandTreePath);
-    const auto token = st.editDocument->objectToken(pr::intOr(pr::member(entry, "itemIndex"), -1));
+    const auto token = nodeSelectionToken(st, pr::intOr(pr::member(entry, "itemIndex"), -1));
     const auto saved = st.treeNodeOpen.find(token);
     const bool open = st.treeStateDocument.lock() == st.editDocument &&
         saved != st.treeNodeOpen.end() && saved->second;
@@ -4630,21 +5245,22 @@ void injectShotKey(const std::string& spec, bool down = true) {
     io.AddKeyEvent(key, down);
 }
 
-// 按原版口径从「光标处的候选」里选出默认悬停项：
+// 按当前模式从「光标处的候选」里选出默认悬停项：
 //   候选列表按文档序排列（_order_preview_hit_candidates）；默认项取元组最大者
 //   （_preferred_preview_hit_candidate）；列表变化时把索引重置到默认项，
 //   未变化时沿用索引并按长度取模（_update_preview_hover_candidates）。
-int preferredHitIndex(const std::vector<AppState::HitNode>& hits, const std::vector<int>& cands) {
+int preferredHitIndex(const AppState& st, const std::vector<int>& cands) {
+    const auto& hits = st.hits;
     int best = 0;
     for (int k = 1; k < static_cast<int>(cands.size()); k++) {
-        if (hitPreferredGreater(hits[cands[k]], hits[cands[best]])) best = k;
+        if (hitPreferredGreater(hits[cands[k]], hits[cands[best]], st.preferVisibleRenderable)) best = k;
     }
     return best;
 }
 
 int pickHoverIndex(AppState& st, const std::vector<int>& cands, bool listChanged) {
     if (cands.empty()) return -1;
-    const int best = preferredHitIndex(st.hits, cands);
+    const int best = preferredHitIndex(st, cands);
     if (listChanged) return best;
     return st.hoverIdx % static_cast<int>(cands.size());
 }
@@ -4663,11 +5279,14 @@ void collectHitsAt(const AppState& st, float dx, float dy, std::vector<int>& can
     preferred = -1;
     for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
         const AppState::HitNode& n = st.hits[i];
-        if (dx >= n.l && dx <= n.r && dy >= n.t && dy <= n.b) cands.push_back(i);
+        // Keep reference geometry for tree selection and gizmos, but let canvas input pass through it.
+        if (isTempReference(st, n.itemIndex)) continue;
+        if (n.r > n.l && n.b > n.t && std::isfinite(n.area) &&
+            dx >= n.l && dx <= n.r && dy >= n.t && dy <= n.b) cands.push_back(i);
     }
     if (cands.empty()) return;
     sortCandidatesByDocOrder(st.hits, cands);
-    preferred = cands[preferredHitIndex(st.hits, cands)];
+    preferred = cands[preferredHitIndex(st, cands)];
 }
 
 // ---------------- 画布叠加：线框 / 名称（近似原版 renderer 的内嵌绘制）----------------
@@ -5506,6 +6125,12 @@ void processDocumentAction(AppState& st, bool& running) {
         st.sfxLastSelected = st.selectedNodeId;
         st.previewInvalidated = true;
     }
+    if (running && st.editDocument->hasDocument() && st.selectedNodeId != st.animationNode) {
+        st.animationPlaying = false;
+        st.animationRef.clear();
+        st.animationEnabled = false;
+        st.previewInvalidated = true;
+    }
     // 属性编辑触发的重绘允许走增量（脏矩形局部重绘）；其余入口（打开文件、切选项、
     // 可见性切换等）仍走全量，避免选项/可见集变化时误用增量基准。
     if (running && st.editDocument->hasDocument() && (st.editDocument->revision != st.renderedRevision || st.previewInvalidated))
@@ -5604,7 +6229,7 @@ void returnToNodeTree(AppState& st) {
     ImGui::ClearActiveID();
     st.focusTreePending = true;
     std::vector<int> path{0};
-    if (st.selectedNodeId >= 0 && findPathByItemIndex(st.skeleton, path, st.selectedNodeId)) {
+    if (st.selectedNodeId != -1 && findPathByItemIndex(st.skeleton, path, st.selectedNodeId)) {
         st.expandTreePath = path;
         st.expandTreePending = true;
         st.ensureTreeSelectionVisibleFrames = 2;
@@ -5687,6 +6312,39 @@ void drawInspectorContents(AppState& st) {
     if (st.inspectorScrollRequest >= 0) {
         ImGui::SetScrollY(st.inspectorScrollRequest); st.inspectorScrollRequest = -1;
     }
+    if (TempReferenceNode* temp = tempReference(st, st.selectedNodeId)) {
+        const int id = temp->id;
+        const std::string documentPath = st.tempReferencePath;
+        const auto* document = st.editDocument.get();
+        const ordered_json values = {{"x", temp->x}, {"y", temp->y},
+            {"width", temp->width}, {"height", temp->height},
+            {"opacity", temp->opacity * 100.0f}};
+        ImGui::BeginDisabled(bool(st.moveDrag) || aiDocumentBusy(st));
+        st.inspectorUi.drawReferenceProperties(documentPath + ":" + std::to_string(id), values, g_uiScale,
+            [&st, id, documentPath, document](const std::string& field, double value) -> std::string {
+                auto* node = tempReference(st, id);
+                if (!node || st.tempReferencePath != documentPath || st.editDocument.get() != document)
+                    return "临时参考图已失效";
+                if (field == "x") node->x = float(value);
+                else if (field == "y") node->y = float(value);
+                else if (field == "width") node->width = float(value);
+                else if (field == "height") node->height = float(value);
+                else if (field == "opacity") node->opacity = float(value / 100.0);
+                else return "未知参考图属性";
+                st.previewInvalidated = true;
+                return {};
+            });
+        ImGui::TextWrapped("%s", temp->path.c_str());
+        recordUiControl(st, "reference:path");
+        if (ImGui::Button("删除临时参考图")) removeTempReference(st, id);
+        recordUiControl(st, "reference:delete");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("此节点是临时节点，用来显示参考图，不会保存到prefab中");
+        ImGui::EndDisabled();
+        st.inspectorScrollY = ImGui::GetScrollY();
+        ImGui::EndChild();
+        recordUiControl(st, "inspector-content");
+        return;
+    }
     // SFX 预览面板状态注入：仅在选中带 cc.SFX 的节点时提供播放/时间控件
     inspector::SfxPanelState sfxState;
     sfxState.clientRoot = st.sfxRoot.empty() ? resolveSfxRoot(st) : normalizeSfxRoot(st.sfxRoot);
@@ -5719,8 +6377,25 @@ void drawInspectorContents(AppState& st) {
         sfxState.invalidated = &st.previewInvalidated;
     }
     st.inspectorUi.setSfxState(sfxState);
+    std::vector<inspector::AnimationClipRow> animationRows;
+    animationRows.reserve(st.animationClips.size());
+    for (const auto& entry : st.animationClips) {
+        animationRows.push_back({entry.ref, entry.name, entry.error, entry.available});
+    }
+    inspector::AnimationPanelState animationState;
+    animationState.nodeId = st.animationNode;
+    animationState.selectedIsAnimation = st.animationNode == st.selectedNodeId;
+    animationState.clips = &animationRows;
+    animationState.activeRef = st.animationRef;
+    animationState.playing = st.animationPlaying;
+    animationState.playClip = [&st](const std::string& ref) { playAnimationClip(st, ref); };
+    animationState.stopClip = [&st](const std::string& ref) { stopAnimationClip(st, ref); };
+    st.inspectorUi.setAnimationState(animationState);
     st.inspectorUi.assetApplied = [&st] {
         invalidateResourcePreviews(st, true);
+    };
+    st.inspectorUi.nodeDragValid = [&st](const NodeDragPayload& source) {
+        return !isTempReference(st, source.node) && !aiDocumentBusy(st) && !st.moveDrag && validNodeDrag(st, source);
     };
     ImGui::BeginDisabled(bool(st.moveDrag) || aiDocumentBusy(st));
     st.inspectorUi.draw(*st.editDocument, st.selectedNodeId, documentContextPath(st), g_uiScale, g_session->componentClipboard);
@@ -5870,6 +6545,7 @@ void drawLegacyInspectorPanel(AppState& st, float height) {
     ImGui::Separator();
     drawInspectorContents(st);
     st.inspectorUi.flush(*st.editDocument);
+    if (st.inspectorUi.takePickerSearchHistoryDirty()) saveGuiState(st);
     if (returnToTree) returnToNodeTree(st);
     if (collapse) setNodePanelVisible(st, false);
     ImGui::EndChild();
@@ -6011,6 +6687,7 @@ void drawNodePanel(AppState& st, float height, TreeHover& treeHover) {
         recordUiControl(st, "inspector-panel");
     }
     st.inspectorUi.flush(*st.editDocument);
+    if (st.inspectorUi.takePickerSearchHistoryDirty()) saveGuiState(st);
     if (toggleInspector) setInspectorDocked(st, !inspectorVisible);
     if (collapse) setNodePanelVisible(st, false);
 }
@@ -6657,6 +7334,91 @@ void drawListPanel(AppState& st, float height) {
 
 #include "move_gizmo_ui.inl"
 
+// The native handler collects paths only. Decoding and scene changes happen on the next GUI frame.
+void receiveReferenceDrop(HWND window, HDROP drop) {
+    struct FinishDrop { HDROP handle; ~FinishDrop() { DragFinish(handle); } } cleanup{drop};
+    if (!g_session || !g_session->startup || !ImGui::GetCurrentContext() ||
+        !IsWindowEnabled(window) || IsIconic(window)) return;
+    POINT position{};
+    if (!DragQueryPoint(drop, &position)) return;
+    // DragQueryPoint 返回的是本窗口的客户区坐标（DROPFILES 的 fNC 为 FALSE 时的约定，见 SDK 文档），
+    // 与 ImGui 坐标系一致，这里**不能**再 ClientToScreen，否则会和画布矩形相差一个客户区原点。
+    auto& st = activeWorkspace(*g_session->startup);
+    PendingReferenceDrop request;
+    request.workspace = st.workspaceId; request.document = st.editDocument;
+    request.clientPoint = position; request.receivedMs = GetTickCount64();
+    if (st.editDocument->hasDocument()) {
+        request.root = rootId(st.editDocument->doc.arr);
+        request.rootToken = st.editDocument->objectToken(request.root);
+    }
+    const UINT count = DragQueryFileW(drop, 0xffffffff, nullptr, 0);
+    for (UINT i=0;i<count;++i) {
+        const UINT length = DragQueryFileW(drop, i, nullptr, 0);
+        std::vector<wchar_t> path(size_t(length)+1);
+        if (DragQueryFileW(drop, i, path.data(), UINT(path.size())))
+            request.paths.push_back(fs::path(path.data()).u8string());
+    }
+    if (!request.paths.empty()) g_referenceDrops.push_back(std::move(request));
+}
+
+// 拖入被拒时给出可见原因：这些分支以前都是静默 continue，用户只看到「拖进去什么都没发生」。
+void rejectReferenceDrop(AppState& st, const char* reason) {
+    st.status = std::string("拖入未生效：") + reason;
+    logLine(st, st.status);
+}
+
+void processReferenceDrops(AppState& st) {
+    while (!g_referenceDrops.empty()) {
+        auto request = std::move(g_referenceDrops.front()); g_referenceDrops.pop_front();
+        if (!st.editDocument->hasDocument()) {
+            st.status = "请先打开或新建 prefab，再拖入参考图"; logLine(st, st.status); continue;
+        }
+        // WM_DROPFILES may arrive before the first frame has painted the canvas. Keep the
+        // request for the next frame instead of treating the missing surface as an outside drop.
+        if (g_referenceDropSurface.bounds.z <= g_referenceDropSurface.bounds.x ||
+            g_referenceDropSurface.bounds.w <= g_referenceDropSurface.bounds.y) {
+            if (GetTickCount64() - request.receivedMs >= kReferenceDropSurfaceWaitMs) {
+                rejectReferenceDrop(st, "画布尚未就绪，请重试"); continue;
+            }
+            g_referenceDrops.push_front(std::move(request)); break;
+        }
+        // 落点和画布矩形都是客户区坐标（DragQueryPoint 的约定 + ImGui 的坐标系），可直接比较。
+        if (request.clientPoint.x < g_referenceDropSurface.bounds.x ||
+            request.clientPoint.x >= g_referenceDropSurface.bounds.z ||
+            request.clientPoint.y < g_referenceDropSurface.bounds.y ||
+            request.clientPoint.y >= g_referenceDropSurface.bounds.w) {
+            rejectReferenceDrop(st, "落点不在预览画布内，请拖到画布上"); continue;
+        }
+        if (request.workspace != st.workspaceId || request.document.lock() != st.editDocument ||
+            g_referenceDropSurface.workspace != st.workspaceId ||
+            g_referenceDropSurface.document.lock() != st.editDocument ||
+            st.pendingAction || g_closeRequested || GImGui->OpenPopupStack.Size ||
+            (g_session && !g_session->requests.empty())) {
+            rejectReferenceDrop(st, "请先关闭弹出菜单或结束当前操作，再拖入参考图"); continue;
+        }
+        if (!request.rootToken || st.editDocument->objectToken(request.root) != request.rootToken) {
+            rejectReferenceDrop(st, "文档已变化，请重新拖入参考图"); continue;
+        }
+        if (aiDocumentBusy(st)) { rejectReferenceDrop(st, "AI 正在编辑，请稍后再拖入参考图"); continue; }
+        if (st.moveDrag) { rejectReferenceDrop(st, "请先结束节点拖拽，再拖入参考图"); continue; }
+        if (!st.inspectorUi.commitAll(*st.editDocument)) {
+            st.status = "创建参考图失败：请先修正无效属性"; logLine(st, st.status); continue;
+        }
+        if (st.previewInvalidated || st.renderedRevision != st.editDocument->revision)
+            if (!renderPrefab(st, st.currentAbs, true)) {
+                rejectReferenceDrop(st, "预览画布重建失败，请重试"); continue;
+            }
+        size_t created = 0, failed = 0;
+        for (const auto& path : request.paths) {
+            if (createTempReferenceFromFile(st, request.root, path)) ++created; else ++failed;
+        }
+        if (failed) {
+            st.status = "参考图：成功 " + std::to_string(created) + " 张，失败 " + std::to_string(failed) + " 张；详情见日志";
+            logLine(st, st.status);
+        }
+    }
+}
+
 void drawUi(AppState& st, bool& wantQuit) {
     TreeHover treeHover;
     ImDrawList* previewDrawList = nullptr;
@@ -6664,6 +7426,7 @@ void drawUi(AppState& st, bool& wantQuit) {
     float previewZoom = 1.0f;
     std::vector<int> previewSelectionPath;
     processDocumentAction(st, wantQuit);
+    processReferenceDrops(st);
     if (st.renameNodeId >= 0 && !nodeRenameTargetValid(st)) cancelNodeRename(st);
     st.treeFocused = false;
     st.canvasFocused = st.inspectorFocused = false;
@@ -6966,6 +7729,20 @@ void drawUi(AppState& st, bool& wantQuit) {
             st.dynamicOverlay = st.injectLua;
             if (st.editDocument->hasDocument()) renderPrefab(st, st.currentAbs);
         }
+        recordUiControl(st, "preview-lua-widgets");
+        // 线框/名称是画布叠加（不重渲染，勾选即时生效）
+        drawCheckbox("显示线框", &st.showWireframe);
+        drawCheckbox("显示节点名", &st.showNames);
+        const bool pickModeChanged = drawCheckbox("优先选可见渲染节点", &st.preferVisibleRenderable);
+        recordUiControl(st, "preview-prefer-visible-renderable");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("勾选：沿用渲染组件优先、绘制顺序优先的选取规则。\n"
+                              "不勾选：优先选包围盒更小、层级更深的节点，包括空白容器。\n"
+                              "只改变画布选取，不改变图片渲染。");
+        if (pickModeChanged) {
+            st.hoverCands.clear(); st.hoverIdx = 0; st.lastHoverName.clear();
+            saveGuiState(st);
+        }
         bool showText = !st.noText;
         if (drawCheckbox("显示文字", &showText)) {
             st.noText = !showText;
@@ -6992,15 +7769,12 @@ void drawUi(AppState& st, bool& wantQuit) {
                               "关掉则回到 Cocos / CLI 的「锚点居中」口径，位置与 Cocos 完全一致。\n"
                               "开启时会覆盖根节点 cc.Widget 的贴边摆放。\n"
                               "移动变换工具开启期间，保持当前布局平移，避免拖动时重新居中。");
-        // 线框/名称是画布叠加（不重渲染，勾选即时生效）
-        drawCheckbox("显示线框", &st.showWireframe);
-        drawCheckbox("显示节点名", &st.showNames);
         ImGui::EndCombo();
     }
     recordUiControl(st, "preview-display-options");
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 显示文字 / 显示背景图 / 渲染精灵 /\n"
-                          "根节点坐标生效 / 内容包围盒居中 / 显示线框 / 显示节点名");
+        ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 显示线框 / 显示节点名 / 优先选可见渲染节点 /\n"
+                          "显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 / 内容包围盒居中");
     if (wrapZoomControls) ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - zoomControlsWidth));
     else ImGui::SameLine();
     drawZoomControls(zoomControlsWidth);
@@ -7046,6 +7820,7 @@ void drawUi(AppState& st, bool& wantQuit) {
         // 图像变换以标尺内侧的视图区为基准（见上），这里另记一份该视图区矩形：
         // preview-canvas 覆盖含标尺的整块画布，用它换算图像坐标会差 rulerSize/2。
         st.testControls["preview-view"] = ImVec4(viewPos.x, viewPos.y, viewMax.x, viewMax.y);
+        g_referenceDropSurface = {ImVec4(viewPos.x, viewPos.y, viewMax.x, viewMax.y), st.workspaceId, st.editDocument};
         if (st.showRuler) {
             st.testControls["guide-top-ruler"] = ImVec4(viewPos.x, canvasPos.y, viewMax.x, viewPos.y);
             st.testControls["guide-left-ruler"] = ImVec4(canvasPos.x, viewPos.y, viewPos.x, viewMax.y);
@@ -7324,8 +8099,10 @@ void drawUi(AppState& st, bool& wantQuit) {
             const float h = st.imgH * st.zoom;
             const ImVec2 p0(viewCenter.x + st.pan.x - w * 0.5f,
                             viewCenter.y + st.pan.y - h * 0.5f);
+            if (st.gpuFrame) dl->AddCallback(previewPremultipliedBlend,st.gpuPreview.get());
             dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.srv)), p0,
                          ImVec2(p0.x + w, p0.y + h));
+            if (st.gpuFrame) dl->AddCallback(ImDrawCallback_ResetRenderState,nullptr);
             // 树在画布之后处理输入，留住实际图像变换和裁剪区，供当帧补画悬停框。
             previewDrawList = dl;
             previewOrigin = p0;
@@ -7753,9 +8530,12 @@ ordered_json nodeTreeTestState(const AppState& st) {
     }
     return {{"previewVisible", previewVisible}, {"hiddenPreviewNodes", st.hiddenNodes}, {"forcedVisiblePreviewNodes", st.forcedVisibleNodes},
         {"query", st.nodeSearchBuf}, {"visibleNodes", visibleNodes}, {"open", open}, {"selected", st.selectedNodeId}, {"selectedNodes", selectedNodes}, {"anchor", st.selectionAnchor}, {"scroll", {st.treeScrollX, st.treeScrollY}},
-        {"focused", st.treeFocused}, {"ensureVisibleFrames", st.ensureTreeSelectionVisibleFrames}, {"dragActive", payload && payload->IsDataType(kNodeDragType)}};
+        {"focused", st.treeFocused}, {"ensureVisibleFrames", st.ensureTreeSelectionVisibleFrames}, {"dragActive", payload && payload->IsDataType(kNodeDragType)},
+        {"dragCursor", g_nodeDragCursor.mode()}, {"dragCursorSize", g_nodeDragCursor.size()},
+        {"grabCursorLoaded", g_nodeDragCursor.grabLoaded()}, {"dragCursorApplied", g_nodeDragCursor.nativeApplied()}};
 }
 
+LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
     AppState& st = activeWorkspace(fallback);
     const auto op = action.value("op", "");
@@ -7801,6 +8581,33 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
     else if (op == "add" || op == "remove")
         error = st.editDocument->resizeArray(action.value("id", -1), action.value("path", ""),
             op == "remove" ? action.value("index", 0) : -1, action.value("type", ""));
+    else if (op == "drop-files") {
+        const std::string target = action.value("target", "preview-view");
+        auto found = st.testControls.find(target);
+        if (found == st.testControls.end()) error = "drop target not found: " + target;
+        else {
+            const auto& rect = found->second;
+            // DROPFILES.pt 按客户区坐标填写（真机拖放时 DragQueryPoint 也返回客户区坐标），
+            // 控件矩形本身就是客户区坐标，直接放进去即可。这里**不要** ScreenToClient：
+            // 那会替生产代码把坐标错误「抵消」掉，测试就再也测不出落点坐标系的问题。
+            POINT point{LONG(rect.x+(rect.z-rect.x)*action.value("x",.5f)),
+                        LONG(rect.y+(rect.w-rect.y)*action.value("y",.5f))};
+            std::wstring paths;
+            for (const auto& value : action.at("paths")) { paths += u8path(value.get<std::string>()).wstring(); paths.push_back(L'\0'); }
+            paths.push_back(L'\0');
+            auto block = GlobalAlloc(GHND, sizeof(DROPFILES)+paths.size()*sizeof(wchar_t));
+            auto* data = static_cast<DROPFILES*>(GlobalLock(block));
+            if (!data) { if (block) GlobalFree(block); error = "allocate drop failed"; }
+            else {
+                data->pFiles = sizeof(DROPFILES); data->pt = point; data->fWide = TRUE;
+                std::memcpy(reinterpret_cast<char*>(data)+sizeof(DROPFILES), paths.data(), paths.size()*sizeof(wchar_t));
+                GlobalUnlock(block);
+                SendMessageW(g_hwnd, WM_DROPFILES, reinterpret_cast<WPARAM>(block), 0);
+                details["queued"] = g_referenceDrops.size();
+            }
+        }
+    }
+    else if (op == "reference-file-choice") st.referenceFileChoices.push_back(action.value("path", ""));
     else if (op == "inspect") {
         std::vector<int> path{0};
         if (findPathByItemIndex(st.skeleton, path, action.value("id", -1))) { selectByPath(st, path); st.showInspector = true; }
@@ -7831,15 +8638,35 @@ void applyInspectorTestAction(AppState& fallback, const ordered_json& action) {
         ImVec2(action.value("width", 0.0f), action.value("height", 0.0f)));
     else if (op == "wait") Sleep(std::min(action.value("ms", 0u), 5000u));
     else if (op == "tree-checkpoint") {
+        ensurePreviewPixels(st);
         details["tree"] = nodeTreeTestState(st);
         details["document"] = st.editDocument->doc.arr;
         details["dirty"] = st.editDocument->dirty();
+        details["revision"] = st.editDocument->revision;
+        details["renderedRevision"] = st.renderedRevision;
+        details["textInputActive"] = ImGui::GetActiveID() != 0 && ImGui::GetActiveID() == GImGui->InputTextState.ID;
         details["imageHash"] = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.lastImage.pixels.data()), st.lastImage.pixels.size()));
     }
+    else if (op == "preview-save") {
+        if (!ensurePreviewPixels(st)) error="preview readback failed";
+        else pr::writePngRgba(action.value("path",""),st.lastImage,error);
+    }
     else if (op == "preview-checkpoint") {
+        ensurePreviewPixels(st);
+        details["renderer"]=st.gpuFrame?"gpu":"cpu";
+        details["gpuFallback"]=st.gpuFallbackReason;
+        details["gpuCacheBytes"]=st.gpuPreview?st.gpuPreview->cacheBytes():0;
         details["imageHash"] = pr::sha256Hex(std::string(
             reinterpret_cast<const char*>(st.lastImage.pixels.data()),st.lastImage.pixels.size()));
         details["time"] = st.sfxNodeTimes[st.sfxSelectedId];
+        details["animationTime"] = st.animationNode >= 0 ? st.animationNodeTimes[st.animationNode] : 0.0f;
+        details["animationPlaying"] = st.animationPlaying;
+        details["animationRef"] = st.animationRef;
+        details["animationClipCount"] = st.animationClips.size();
+        details["animationRows"] = ordered_json::array();
+        for (const auto& clip : st.animationClips)
+            details["animationRows"].push_back({{"ref", clip.ref}, {"name", clip.name},
+                {"available", clip.available}, {"error", clip.error}});
         details["hasFrame"] = !st.sfxFrame.empty();
     }
     else if (op == "scroll") st.inspectorScrollRequest = action.value("y", 0.0f);
@@ -7926,6 +8753,7 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         for (const auto& kv : rects) controls[kv.first] = {kv.second.x, kv.second.y, kv.second.z, kv.second.w};
     };
     add(st.testControls); if (st.showInspector && !st.nodePanelCollapsed) add(st.inspectorUi.controlRects);
+    ensurePreviewPixels(st);
     const auto hash = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.lastImage.pixels.data()), st.lastImage.pixels.size()));
     ordered_json report = {{"document", st.editDocument->doc.arr}, {"dirty", st.editDocument->dirty()},
         {"canUndo", st.editDocument->canUndo()}, {"canRedo", st.editDocument->canRedo()}, {"drafts", st.inspectorUi.hasDrafts()},
@@ -7933,9 +8761,12 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"error", st.inspectorUi.error}, {"events", st.testEvents}, {"controls", controls}, {"running", running},
         {"ccreator", {{"busy", ccreatorExportBusy()}, {"starts", ccreatorExportState().starts}, {"result", ccreatorExportState().lastResult}}},
         {"atlas", atlas::testState()},
-        {"unsavedPopup", st.unsavedPopup}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
+        {"status", st.status}, {"log", st.log}, {"unsavedPopup", st.unsavedPopup}, {"zoom", st.zoom}, {"pan", {st.pan.x, st.pan.y}},
+        {"renderer",st.gpuFrame?"gpu":"cpu"},{"gpuFallback",st.gpuFallbackReason},
+        {"gpuCacheBytes",st.gpuPreview?st.gpuPreview->cacheBytes():0},
         {"imageHash", hash}, {"imageSize", {st.imgW, st.imgH}},
         {"previewHoverDoc", {st.lastHoverDocX, st.lastHoverDocY}},
+        {"previewHoverName", st.lastHoverName}, {"previewState", buildPreviewStateJson(st)},
         {"measurement", buildMeasurementReport(st)},
         {"treeScroll", {st.treeScrollX, st.treeScrollY}}, {"skeleton", st.skeleton},
         {"nodePanelCollapsed", st.nodePanelCollapsed}, {"nodePanelWidth", st.rightW},
@@ -7964,6 +8795,14 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
         {"treeRevealPending", st.expandTreePending}, {"treeScrollPending", false}};
     report["inspectorLanguage"] = inspector::inspectorLanguageCode(g_session->inspectorLanguage);
     report["nodeTree"] = nodeTreeTestState(st);
+    ordered_json temporaryReferences = ordered_json::array();
+    for (const auto& kv : st.references.nodes) {
+        const auto& node = kv.second;
+        temporaryReferences.push_back({{"id", node.id}, {"parent", node.parentId}, {"path", node.path},
+            {"x", node.x}, {"y", node.y}, {"width", node.width}, {"height", node.height},
+            {"opacity", node.opacity}, {"visible", node.visible}, {"parentToken", node.parentToken}});
+    }
+    report["temporaryReferences"] = std::move(temporaryReferences);
     report["ai"] = aiTestReport();
     report["propertyLabels"] = st.showInspector && !st.nodePanelCollapsed
         ? ordered_json(st.inspectorUi.propertyLabels) : ordered_json::object();
@@ -8004,7 +8843,8 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
             {"latest", g_session->nodeClipboard.latest() ? g_session->nodeClipboard.latest()->nodeName : ""},
             {"parent", st.nodePasteParent}};
     }
-    report["clipboard"] = ImGui::GetClipboardText() == nullptr ? "" : ImGui::GetClipboardText();
+    const char* clipboardText = ImGui::GetClipboardText();
+    report["clipboard"] = clipboardText == nullptr ? "" : clipboardText;
     if (g_session) {
         report["sfxTimings"] = g_session->sfxTimings;
         report["firstFrameMs"] = g_session->firstFrameMs;
@@ -8028,7 +8868,12 @@ void writeInspectorTestReport(const AppState& fallback, const std::string& path,
 
 // ---------------- Win32 窗口过程 ----------------
 LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_DROPFILES) {
+        receiveReferenceDrop(hwnd, reinterpret_cast<HDROP>(wParam));
+        return 0;
+    }
     aiHandleImeMessage(msg, wParam);
+    if (g_nodeDragCursor.handleMessage(msg, lParam)) return TRUE;
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam)) return true;
     switch (msg) {
         case WM_SIZE: {
@@ -8089,6 +8934,41 @@ std::vector<std::string> wideArgsUtf8() {
     }
     LocalFree(wargv);
     return args;
+}
+
+// 共享库中的发布目录只用于存放和分发工具，不允许直接从那里启动 GUI。
+// 使用宽路径读取当前模块，避免中文路径经过本地代码页后匹配失败。
+bool rejectSharedLibraryLaunch() {
+    std::vector<wchar_t> buffer(512);
+    std::wstring modulePath;
+    for (;;) {
+        const DWORD length = GetModuleFileNameW(nullptr, buffer.data(),
+                                                 static_cast<DWORD>(buffer.size()));
+        if (length == 0) return false;
+        // Windows 在缓冲区不足时返回截断长度；扩大缓冲区后重试。
+        if (length < buffer.size() - 1 || buffer.size() >= 32768) {
+            modulePath.assign(buffer.data(), length);
+            break;
+        }
+        buffer.resize(buffer.size() * 2);
+    }
+
+    for (wchar_t& ch : modulePath) {
+        if (ch == L'/') ch = L'\\';
+    }
+    const std::wstring marker = L"剑网3ui共享库\\共享软件\\";
+    const size_t markerLength = marker.size();
+    if (modulePath.size() < markerLength) return false;
+    for (size_t offset = 0; offset + markerLength <= modulePath.size(); ++offset) {
+        if (CompareStringOrdinal(modulePath.data() + offset,
+                                 static_cast<int>(markerLength), marker.data(),
+                                 static_cast<int>(markerLength), TRUE) == CSTR_EQUAL) {
+            MessageBoxW(nullptr, L"请勿在共享库中直接运行", L"提示",
+                        MB_OK | MB_ICONWARNING);
+            return true;
+        }
+    }
+    return false;
 }
 
 // SFX 播放时钟：对当前选中特效按约 12fps 推进；loop=true 时回绕到 0。
@@ -8179,9 +9059,38 @@ void tickSfxPlayback(AppState& startup, bool fixedStep) {
     g_sfxLastTick = now;
 }
 
+// AnimationClip 播放时钟：时间推进后只让当前工作区重新采样并重绘，源 Prefab
+// 文档保持不变。固定步长用于 --shot，真实时间用于交互式 GUI。
+void tickAnimationPlayback(AppState& startup, bool fixedStep) {
+    AppState& st = activeWorkspace(startup);
+    auto& lastTick = st.animationLastTick;
+    const auto now = std::chrono::steady_clock::now();
+    // Keep the clock anchored while stopped. Otherwise a later replay would
+    // consume the whole idle interval as one giant frame and finish at once.
+    if (!st.animationPlaying || !st.animationEnabled || st.animationNode < 0 ||
+        st.animationInfo.duration <= 0.0) {
+        lastTick = now;
+        return;
+    }
+    const float step = fixedStep ? static_cast<float>(1.0 / std::max(1.0, st.animationInfo.sample))
+                                 : std::chrono::duration<float>(now - lastTick).count();
+    if (step <= 0.0f) { lastTick = now; return; }
+    float& time = st.animationNodeTimes[st.animationNode];
+    time += step;
+    const float duration = static_cast<float>(st.animationInfo.duration);
+    const float playbackDuration = duration / static_cast<float>(std::max(0.0001, st.animationInfo.speed));
+    if (playbackDuration > 0.0f && time >= playbackDuration) {
+        time = playbackDuration;
+        st.animationPlaying = false;
+    }
+    st.previewInvalidated = true;
+    lastTick = now;
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
+    if (rejectSharedLibraryLaunch()) return 0;
     const std::vector<std::string> args = wideArgsUtf8();
     if (args.size() >= 2 && args[1] == "--ai-mcp-stdio") {
         std::string pipe, token;
@@ -8210,6 +9119,8 @@ int main(int argc, char** argv) {
     bool devNoText = false;
     bool devSfx = false;
     bool devSfxAutoPlay = false;    // --sfx-play：选中特效节点后自动起播（自动化验证用）
+    std::string animationBenchmark;
+    bool devAnimationAutoPlay = false; // --animation-play：选中节点后自动播放第一个有效 Clip
     std::string devSfxRoot;
     double devSfxTime = 0.0;
     bool devNoDynamicOverlay = false;
@@ -8267,6 +9178,14 @@ int main(int argc, char** argv) {
         else if (a == "--sfx-root" && i + 1 < argc) devSfxRoot = args[++i];
         else if (a == "--sfx-time" && i + 1 < argc) devSfxTime = std::atof(args[++i].c_str());
         else if (a == "--sfx-play") devSfxAutoPlay = true;
+        else if (a == "--preview-renderer") {
+            if (i+1>=argCount || (args[i+1]!="gpu" && args[i+1]!="cpu")) {
+                std::fprintf(stderr,"--preview-renderer requires gpu or cpu\n");return 2;
+            }
+            g_gpuPreviewEnabled=args[++i]=="gpu";
+        }
+        else if (a == "--animation-play") devAnimationAutoPlay = true;
+        else if (a == "--animation-benchmark" && i+1<argCount) { animationBenchmark=args[++i];devAnimationAutoPlay=true; }
         else if (a == "--sfx-backend") {
             if (i + 1 >= argCount || args[++i] != "client") {
                 std::fprintf(stderr, "Only the client engine SFX backend is supported.\n");
@@ -8326,6 +9245,10 @@ int main(int argc, char** argv) {
 
     // 自更新只属于交互式 GUI 启动；协议、worker、selftest 和截图模式在前面直接返回，
     // 这里再排除剩余的无界面测试入口，避免自动化运行被共享目录版本打断。
+    if (!animationBenchmark.empty() && (shotPath.empty() || devInspectNode < 0)) {
+        std::fprintf(stderr,"--animation-benchmark requires --shot and --inspect-node\n");
+        return 2;
+    }
     if (selftestPrefab.empty() && shotPath.empty() && restartForAvailableUpdate()) return 0;
 
     ImGui_ImplWin32_EnableDpiAwareness();
@@ -8352,6 +9275,7 @@ int main(int argc, char** argv) {
     // 按显示器 DPI 确定窗口尺寸（物理像素），否则 4K 屏上字会显得很小
     const float uiScale = (uiScaleOverride > 0.0f) ? uiScaleOverride : queryDpiScale(hwnd);
     g_hwnd = hwnd;
+    DragAcceptFiles(hwnd, TRUE);
     int winW = 0, winH = 0;
     windowSizeForScale(uiScale, winW, winH);
     int winX = 0, winY = 0;
@@ -8461,14 +9385,11 @@ int main(int argc, char** argv) {
         const int kids = static_cast<int>(pr::member(st.skeleton, "children").size());
         // 命中测试核对：文档中心 (800,450) 处的候选（无鼠标也能验证排序与包围盒）
         std::vector<int> cands;
-        for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
-            const AppState::HitNode& n = st.hits[i];
-            if (800.0f >= n.l && 800.0f <= n.r && 450.0f >= n.t && 450.0f <= n.b) cands.push_back(i);
-        }
-        sortCandidatesByDocOrder(st.hits, cands);
+        int preferred = -1;
+        collectHitsAt(st, 800.0f, 450.0f, cands, preferred);
         std::printf("hits=%d centerCands=%d top=%s", static_cast<int>(st.hits.size()),
                     static_cast<int>(cands.size()),
-                    cands.empty() ? "(none)" : st.hits[cands[preferredHitIndex(st.hits, cands)]].name.c_str());
+                    preferred < 0 ? "(none)" : st.hits[preferred].name.c_str());
         // 字体实际像素高度（自检不跑帧，GetFontSize()/CalcTextSize 需要活动字体，只能从
         // 样式与图集推算：有效字号 = FontSizeBase × FontScaleMain）
         const ImFontAtlas* atlas = ImGui::GetIO().Fonts;
@@ -8521,6 +9442,7 @@ int main(int argc, char** argv) {
             }
         }
         if (!devDumpRgba.empty() && st.hasImage) {
+            ensurePreviewPixels(st);
             // 落原始 RGBA 供与 CLI `render --dump-rgba` 逐字节对拍
             const std::string raw(reinterpret_cast<const char*>(st.lastImage.pixels.data()),
                                   st.lastImage.pixels.size());
@@ -8644,13 +9566,10 @@ int main(int argc, char** argv) {
             // 出图用：自动选中文档中心的命中节点，便于展示高亮
             // （--hover/--click 注入鼠标时不预选，否则「悬停项==选中项」会按原版规则不画虚线框）
             std::vector<int> cands;
-            for (int i = 0; i < static_cast<int>(st.hits.size()); i++) {
-                const AppState::HitNode& n = st.hits[i];
-                if (800.0f >= n.l && 800.0f <= n.r && 450.0f >= n.t && 450.0f <= n.b) cands.push_back(i);
-            }
-            sortCandidatesByDocOrder(st.hits, cands);
-            if (!cands.empty() && devMouse.empty()) {
-                selectHit(st, cands[preferredHitIndex(st.hits, cands)]);
+            int preferred = -1;
+            collectHitsAt(st, 800.0f, 450.0f, cands, preferred);
+            if (preferred >= 0 && devMouse.empty()) {
+                selectHit(st, preferred);
             }
         }
         if (findSimilar && !st.currentAbs.empty()) {
@@ -8714,7 +9633,24 @@ int main(int argc, char** argv) {
         if (devInspectNode >= 0) applyInspectorTestAction(st, ordered_json{{"op", "inspect"}, {"id", devInspectNode}});
         initializeWorkspaces(st);
         bool devSfxAutoPlayStarted = false;
+        bool devAnimationAutoPlayStarted = false;
+        ordered_json animationSamples=ordered_json::array();
+        int animationBenchmarkPass=-1;
+        auto benchmarkLastPresent=std::chrono::steady_clock::now();
+        const double firstPreviewCpuMs=st.previewCpuMs;
+        if (!animationBenchmark.empty()) {
+            ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+            UpdateWindow(hwnd);
+        }
     for (int frame = 0; frame < shotFrames; frame++) {
+            if (!animationBenchmark.empty()) {
+                MSG msg{};
+                while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+                    TranslateMessage(&msg); DispatchMessageW(&msg);
+                    if (msg.message==WM_QUIT) runningDummy=false;
+                }
+                if (!runningDummy) break;
+            }
             // SFX 预览：--sfx-play 在选中特效节点后的第一帧起播，随后按定步长推进（脚本可复现）
             if (devSfxAutoPlay && !devSfxAutoPlayStarted && st.sfxSelectedId >= 0) {
                 st.sfxPlaying = true;
@@ -8723,13 +9659,23 @@ int main(int argc, char** argv) {
                 devSfxAutoPlayStarted = true;
             }
             tickSfxPlayback(st, /*fixedStep=*/true);
+            if (!animationBenchmark.empty() && devAnimationAutoPlayStarted && !st.animationPlaying)
+                devAnimationAutoPlayStarted=false;
+            if (devAnimationAutoPlay && !devAnimationAutoPlayStarted && !st.animationClips.empty()) {
+                for (const auto& clip : st.animationClips) {
+                    if (clip.available) { playAnimationClip(st, clip.ref); break; }
+                }
+                devAnimationAutoPlayStarted = true;
+                ++animationBenchmarkPass;
+            }
+            tickAnimationPlayback(st, /*fixedStep=*/animationBenchmark.empty());
             // 缩放快捷键改了窗口尺寸：在帧间处理（换后备缓冲不能在帧中途）
             if (g_pendingWindowFit) {
                 g_pendingWindowFit = false;
                 fitWindowToUiScale();
             }
             ImGui_ImplDX11_NewFrame();
-            ImGui_ImplWin32_NewFrame();
+            g_nodeDragCursor.newFrame();
             // 注入开发用输入（--key / --hover / --click）必须在 Win32 后端 NewFrame **之后**：
             // 该后端每帧会按真实光标补一个 MousePos 事件（`UpdateMouseData` 的 MouseTracked
             // 回落分支），先注入就会被它盖掉，脚本化验证会静默失效（图与不注入时逐像素相同）。
@@ -8785,7 +9731,17 @@ int main(int argc, char** argv) {
             g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
             g_ctx->ClearRenderTargetView(g_rtv, clear);
             ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-            g_swap->Present(0, 0);
+            g_swap->Present(animationBenchmark.empty()?0:1, 0);
+            if (!animationBenchmark.empty()) {
+                const auto now=std::chrono::steady_clock::now();
+                animationSamples.push_back({{"pass",animationBenchmarkPass},
+                    {"intervalMs",std::chrono::duration<double,std::milli>(now-benchmarkLastPresent).count()},
+                    {"cpuMs",st.previewCpuMs},{"gpuMs",st.gpuPreview?st.gpuPreview->gpuMilliseconds():0},
+                    {"cacheBytes",st.gpuPreview?st.gpuPreview->cacheBytes():0},
+                    {"renderer",st.gpuFrame?"gpu":"cpu"},{"fallback",st.gpuFallbackReason},
+                    {"time",st.animationNodeTimes[st.animationNode]}});
+                benchmarkLastPresent=now;
+            }
             if (!session.sfxBackgroundStarted) {
                 session.firstFrameMs = GetTickCount64() - guiStartedAt;
                 startBackgroundSfx(activeWorkspace(st));
@@ -8825,6 +9781,11 @@ int main(int argc, char** argv) {
                 staging->Release();
             }
             back->Release();
+        }
+        if (!animationBenchmark.empty()) {
+            ordered_json report={{"firstPreviewCpuMs",firstPreviewCpuMs},{"samples",animationSamples}};
+            std::string error;
+            if (!writeFileBin(u8path(animationBenchmark),report.dump(2),error)) std::fprintf(stderr,"%s\n",error.c_str());
         }
         writeInspectorTestReport(st, devEditReport, runningDummy);
         if (!devMouse.empty()) {
@@ -8905,6 +9866,7 @@ int main(int argc, char** argv) {
         // 最小化时没有可画的内容，而 Present 也不再按刷新率节流——整帧循环会空转
         // （实测约 2 万帧/秒，白烧 CPU 并刷屏布局探针）。这里只轮询消息、不跑帧。
         if (IsIconic(hwnd)) {
+            activeWorkspace(st).animationLastTick=std::chrono::steady_clock::now();
             pollAiTasks();
             Sleep(10);
             continue;
@@ -8918,9 +9880,10 @@ int main(int argc, char** argv) {
 
         // SFX 播放时钟（见 tickSfxPlayback）
         tickSfxPlayback(st, /*fixedStep=*/false);
+        tickAnimationPlayback(st, /*fixedStep=*/false);
 
         ImGui_ImplDX11_NewFrame();
-        ImGui_ImplWin32_NewFrame();
+        g_nodeDragCursor.newFrame();
         auto& wheelWorkspace = activeWorkspace(st);
         wheelWorkspace.inspectorUi.prepareWheel(wheelWorkspace.showInspector && !wheelWorkspace.nodePanelCollapsed && !aiDocumentBusy(wheelWorkspace));
         ImGui::NewFrame();

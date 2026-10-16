@@ -11,6 +11,7 @@ from pathlib import Path
 
 import gui_ai_panel as panel
 import gui_workspace_tabs as tabs
+from gui_inspector_edit import wheel
 from gui_list_view import hover_click
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -130,8 +131,8 @@ def copy_checks(run):
     assert continued["clipboard"] == "\n\n" + text
 
 
-def draft_and_mode_checks(run):
-    seed = [action(2, "ai-config", mode=2, permission=2),
+def draft_and_execute_checks(run):
+    seed = [action(2, "ai-config", permission=2),
             action(4, "ai-prompt", text="正在执行的第一轮"), action(6, "ai-test-begin")]
     prepared = run("busy_composer_keeps_next_draft", seed + hover_click(10, "ai-input") + [
         action(13, "text", value="下一轮：把标题改成背包"), action(16, "ai-test-state")])
@@ -139,28 +140,8 @@ def draft_and_mode_checks(run):
     draft(prepared, "下一轮：把标题改成背包")
     assert [item["text"] for item in messages(prepared) if item["role"] == "你"] == ["正在执行的第一轮"]
 
-    snapshot = run("next_mode_does_not_change_active_turn", seed + [
-        action(9, "ai-config", mode=1, permission=0), action(11, "ai-test-state"),
-        edit(14, "First turn may still edit"), action(17, "ai-test-complete"),
-        action(20, "ai-prompt", text="下一轮只做计划"), action(22, "ai-test-begin"),
-        edit(25, "Must not write"), action(28, "ai-test-state")])
-    observed = states(snapshot)
-    assert observed[0]["mode"] == 1 and observed[0]["permission"] == 0
-    assert observed[0]["ai"]["activeMode"] == 2 and observed[0]["ai"]["activePermission"] == 2
-    results = panel.responses(snapshot)
-    assert results[0]["ok"] and not results[1]["ok"], results
-    assert snapshot["document"][2]["_string"] == "First turn may still edit"
-
-    for mode in (0, 1):
-        readonly = run("readonly_mode_" + str(mode), [action(2, "ai-config", mode=mode, permission=2),
-            action(4, "ai-test-begin"), edit(7, "Forbidden"),
-            action(10, "ai-test-text", text="这是讨论或计划的完整回答。"),
-            action(13, "ai-test-complete")])
-        assert not panel.responses(readonly)[0]["ok"] and not readonly["dirty"]
-        assert any(message["text"] == "这是讨论或计划的完整回答。" for message in messages(readonly))
-
     for allow in (False, True):
-        approval = run("approve_edit_" + str(allow), [action(2, "ai-config", mode=2, permission=1),
+        approval = run("approve_edit_" + str(allow), [action(2, "ai-config", permission=1),
             action(4, "ai-test-begin"), edit(7, "Approved change"), action(10, "ai-test-state"),
             action(13, "ai-approve", allow=allow), action(16, "ai-test-state")])
         assert not states(approval)[0]["dirty"]
@@ -170,7 +151,7 @@ def draft_and_mode_checks(run):
 
 def asynchronous_failure_checks(run):
     submitted = "检查连接失败后是否保留这次需求"
-    seed = [action(2, "ai-config", mode=2, permission=2),
+    seed = [action(2, "ai-config", permission=2),
             action(4, "ai-prompt", text=submitted), action(6, "ai-test-begin")]
     restored = run("async_failure_restores_submitted_draft", seed + [
         action(10, "ai-test-complete", success=False), action(13, "ai-test-state")])
@@ -190,6 +171,7 @@ def asynchronous_failure_checks(run):
 def layout_checks(run):
     def docked(report, scale=1):
         assert "ai-send-hint" not in report["controls"]
+        assert "ai-mode" not in report["controls"]
         panel_rect = report["controls"]["list-panel"]
         composer = report["controls"]["ai-composer"]
         # Only the existing panel padding may remain below the composer.
@@ -207,7 +189,7 @@ def layout_checks(run):
         small = short["controls"]["ai-input"]
         large = long["controls"]["ai-input"]
         assert large[3] - large[1] > small[3] - small[1], (scale, small, large)
-        for name in ("ai-input", "ai-send", "ai-mode", "ai-model", "ai-composer"):
+        for name in ("ai-input", "ai-send", "ai-model", "ai-composer"):
             rect = long["controls"][name]
             panel_rect = long["controls"]["list-panel"]
             assert panel_rect[0] <= rect[0] < rect[2] <= panel_rect[2] + 1, (scale, name, rect)
@@ -219,13 +201,13 @@ def layout_checks(run):
                     action(3, "list-panel", width=width), action(5, "ai-prompt", text=long_text)])
         docked(sized)
         panel_rect = sized["controls"]["list-panel"]
-        for name in ("ai-input", "ai-send", "ai-mode", "ai-model", "ai-plus", "ai-composer"):
+        for name in ("ai-input", "ai-send", "ai-model", "ai-plus", "ai-composer"):
             rect = sized["controls"][name]
             assert panel_rect[0] <= rect[0] < rect[2] <= panel_rect[2] + 1, (width, name, rect)
             assert panel_rect[1] <= rect[1] < rect[3] <= panel_rect[3] + 1, (width, name, rect)
 
 
-def history_plan_question_checks(run):
+def history_question_checks(run):
     seed = [action(2, "ai-config"), action(4, "ai-test-text", text="第一段对话的回答"),
             action(6, "ai-prompt", text="第一段未发送草稿"), action(8, "ai-test-state")]
     probe = run("history_first_conversation", seed)
@@ -239,21 +221,7 @@ def history_plan_question_checks(run):
     draft(history, "第二段未发送草稿")
     assert len(history["ai"]["histories"]) == 2
 
-    plan = "1. 将标题改成背包。\n2. 字号调整为 28。"
-    planned = [action(2, "ai-config", mode=1, permission=0, exe=str(OUT / "missing.exe")),
-               action(4, "ai-test-begin"), action(7, "ai-test-text", text=plan),
-               action(10, "ai-test-complete"), action(12, "ai-test-state")]
-    readonly = run("plan_button_respects_readonly", planned + hover_click(15, "ai-execute-plan") + [action(19, "ai-test-state")])
-    assert states(readonly)[0]["plan"] == plan and states(readonly)[-1]["mode"] == 1
-    assert not readonly["dirty"] and not readonly["ai"]["busy"]
-    executed = run("plan_button_prepares_execution", planned + [action(14, "ai-config", permission=2)] +
-                   hover_click(17, "ai-execute-plan") + [action(21, "ai-test-state")])
-    assert states(executed)[-1]["mode"] == 2
-    assert plan in states(executed)[-1]["draft"]
-    assert any(message["role"] == "错误" for message in messages(executed))
-    assert not executed["dirty"]
-
-    question = run("question_answer_real_composer", [action(2, "ai-config", mode=1),
+    question = run("question_answer_real_composer", [action(2, "ai-config"),
         action(4, "ai-test-begin"), call(7, "ask_user", question="标题要使用什么文字？", options=["背包", "仓库"]),
         action(10, "ai-test-state")] + hover_click(13, "ai-answer:answer") + [
         action(16, "text", value="使用背包" )] + hover_click(20, "ai-answer-submit") + [action(24, "ai-test-state")])
@@ -261,6 +229,36 @@ def history_plan_question_checks(run):
     assert not states(question)[-1]["ai"]["question"]
     assert any(message["role"] == "你" and message["text"] == "使用背包" for message in messages(question))
     assert not question["dirty"]
+
+
+def pending_interaction_scroll_checks(run):
+    history = "\n".join(f"历史消息第 {index} 行" for index in range(100))
+
+    question = run("question_reveals_bottom_after_manual_scroll", [
+        action(2, "ai-config"), action(4, "ai-test-begin"),
+        action(6, "ai-test-text", text=history), action(8, "ai-test-state"),
+    ] + wheel(11, "ai-history", 100) + [
+        call(15, "ask_user", question="请选择标题文字", options=["背包", "仓库"]),
+        action(19, "ai-test-state"),
+    ] + wheel(23, "ai-history", 2) + [action(27, "ai-test-state")], frames=31)
+    question_states = states(question)
+    revealed = question_states[1]
+    assert revealed["ai"]["question"]
+    assert revealed["aiHistoryScrollMaxY"] > 0
+    assert revealed["aiHistoryScrollY"] >= revealed["aiHistoryScrollMaxY"] - 2
+    assert question["controls"]["ai-answer-submit"]
+    assert question_states[-1]["aiHistoryScrollY"] < question_states[-1]["aiHistoryScrollMaxY"] - 2
+
+    approval = run("approval_reveals_bottom_after_manual_scroll", [
+        action(2, "ai-config", permission=1), action(4, "ai-test-begin"),
+        action(6, "ai-test-text", text=history), action(8, "ai-test-state"),
+    ] + wheel(11, "ai-history", 100) + [
+        edit(15, "滚到底部后确认"), action(19, "ai-test-state")])
+    approval_state = states(approval)[1]
+    assert approval_state["ai"]["approval"]
+    assert approval_state["aiHistoryScrollMaxY"] > 0
+    assert approval_state["aiHistoryScrollY"] >= approval_state["aiHistoryScrollMaxY"] - 2
+    assert approval["controls"]["ai-approve"]
 
 
 def skill_checks(run):
@@ -309,10 +307,11 @@ def main():
     keyboard_checks(run)
     model_menu_checks(run)
     copy_checks(run)
-    draft_and_mode_checks(run)
+    draft_and_execute_checks(run)
     asynchronous_failure_checks(run)
     layout_checks(run)
-    history_plan_question_checks(run)
+    history_question_checks(run)
+    pending_interaction_scroll_checks(run)
     skill_checks(run)
     print("All AI conversation experience checks passed.", flush=True)
 

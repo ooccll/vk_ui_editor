@@ -9,9 +9,6 @@ int aiResizeText(ImGuiInputTextCallbackData* data) {
 bool aiTextField(const char* label, std::string& text) {
     return ImGui::InputText(label, text.data(), text.capacity() + 1, ImGuiInputTextFlags_CallbackResize, aiResizeText, &text);
 }
-const char* aiModeLabel(prefab_ai::WorkMode mode) {
-    return mode == prefab_ai::WorkMode::Discuss ? "讨论" : mode == prefab_ai::WorkMode::Plan ? "计划" : "执行";
-}
 float aiMenuButtonWidth(const char* label) {
     return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetFontSize();
 }
@@ -282,9 +279,9 @@ void drawAiPanel(AppState& st) {
     const float desiredInputH = std::clamp(textH, ImGui::GetTextLineHeight() * 3, ImGui::GetTextLineHeight() * 10) + ImGui::GetStyle().FramePadding.y * 2;
     const auto& style = ImGui::GetStyle();
     const float sendWidth = std::max(ImGui::CalcTextSize("发送").x, ImGui::CalcTextSize("停止").x) + style.FramePadding.x * 2;
-    const float modelMinWidth = aiMenuButtonWidth("模型选择");
+    const float modelMinWidth = aiMenuButtonWidth("模型");
     const float plusWidth = ImGui::CalcTextSize("＋").x + style.FramePadding.x * 2;
-    const float toolbarMinWidth = plusWidth + aiMenuButtonWidth(aiModeLabel(g_ai.mode)) + modelMinWidth + sendWidth + style.ItemSpacing.x * 3;
+    const float toolbarMinWidth = plusWidth + modelMinWidth + sendWidth + style.ItemSpacing.x * 2;
     const bool narrow = available - style.WindowPadding.x * 2 < toolbarMinWidth;
     const float selectedHeight = conversation.skills.empty() ? 0 : line;
     const float panelBottom = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y;
@@ -300,7 +297,7 @@ void drawAiPanel(AppState& st) {
     ImGui::BeginChild("##ai-history", ImVec2(0, historyH));
     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::GetIO().MouseWheel > 0) conversation.follow = false;
     if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 2 * g_uiScale && ImGui::GetIO().MouseWheel < 0) conversation.follow = true;
-    if (conversation.messages.empty()) ImGui::TextWrapped("描述你的需求。可以先讨论或制定计划，再让 AI 修改当前预制。修改后由你保存。");
+    if (conversation.messages.empty()) ImGui::TextWrapped("描述你的需求，AI 将读取上下文并按要求回答或修改当前预制。修改后由你保存。");
     for (size_t i = 0; i < conversation.messages.size(); ++i) {
         auto& message = conversation.messages[i];
         const bool operation = message.role == "操作";
@@ -308,23 +305,14 @@ void drawAiPanel(AppState& st) {
         if (operation && (i + 1 == conversation.messages.size() || conversation.messages[i + 1].role != "操作")) ImGui::Spacing();
     }
     aiDrawHumanInteraction(st, conversation);
-    if (!conversation.plan.empty()) {
-        ImGui::BeginDisabled(busy || conversation.planDocument != st.editDocument->identity());
-        if (ImGui::Button("执行此计划")) {
-            if (g_ai.permission == prefab_ai::Permission::ReadOnly) aiMessage(conversation, "状态", "请先将权限切换为“修改前确认”或“自动编辑”，再执行计划。");
-            else {
-                g_ai.mode = prefab_ai::WorkMode::Execute;
-                aiSetDraft(conversation, "请基于最新预制上下文执行以下计划：\n" + conversation.plan + (conversation.input.empty() ? "" : "\n补充要求：\n" + conversation.input));
-                startAi(st, false);
-            }
-        }
-        recordUiControl(st, "ai-execute-plan"); ImGui::EndDisabled();
-    }
     if (conversation.scroll) {
         if (conversation.follow) { ImGui::SetScrollHereY(1); conversation.unread = false; } else conversation.unread = true;
         conversation.scroll = false;
     }
-    ImGui::EndChild(); recordUiControl(st, "ai-history");
+    conversation.historyScrollY = ImGui::GetScrollY();
+    conversation.historyScrollMaxY = ImGui::GetScrollMaxY();
+    ImGui::EndChild();
+    recordUiControl(st, "ai-history");
     if (conversation.unread || !conversation.follow) {
         if (ImGui::SmallButton("回到最新")) { conversation.follow = true; conversation.scroll = true; ImGui::ClearActiveID(); }
     } else ImGui::Dummy(ImVec2(0, ImGui::GetTextLineHeight()));
@@ -374,12 +362,6 @@ void drawAiPanel(AppState& st) {
     if (validated) conversation.focusInput = true;
     if (ImGui::Button("＋")) ImGui::OpenPopup("ai-plus-menu");
     recordUiControl(st, "ai-plus"); ImGui::SameLine();
-    if (aiMenuButton(aiModeLabel(g_ai.mode), "mode")) ImGui::OpenPopup("ai-mode-menu");
-    recordUiControl(st, "ai-mode");
-    if (ImGui::BeginPopup("ai-mode-menu")) {
-        for (int i = 0; i < 3; ++i) if (ImGui::Selectable(aiModeLabel(static_cast<prefab_ai::WorkMode>(i)), int(g_ai.mode) == i)) { g_ai.mode = static_cast<prefab_ai::WorkMode>(i); saveGuiState(st); }
-        ImGui::EndPopup();
-    }
     if (!narrow) ImGui::SameLine();
     auto& pref = g_ai.preferences[g_ai.provider];
     std::string model = pref.model.empty() ? std::string(prefab_ai::providerName(static_cast<prefab_ai::Provider>(g_ai.provider))) + " · 默认" : pref.model;

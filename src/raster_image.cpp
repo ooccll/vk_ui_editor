@@ -15,9 +15,10 @@
 
 #define STB_IMAGE_IMPLEMENTATION
 // 特效贴图多为 .tga（KVG/粒子材质引用），与既有的 PNG 一并编入同一份内置 stb，
-// 不引入任何新依赖。其余格式仍不编入。
+// 不引入任何新依赖；参考图同时支持普通和渐进式 JPEG。
 #define STBI_ONLY_PNG
 #define STBI_ONLY_TGA
+#define STBI_ONLY_JPEG
 #include "stb_image.h"
 
 // 只编到内存（STBI_WRITE_NO_STDIO）：落盘由下面的宽字符路径写文件负责
@@ -309,11 +310,11 @@ bool decodeImage(const std::string& path, Image& out, std::string& err) {
         return false;
     }
     int w = 0, h = 0, channels = 0;
-    // stb 按魔数自动识别 PNG/TGA，无需按扩展名分派。
+    // stb 按魔数自动识别 PNG/TGA/JPEG，无需按扩展名分派。
     stbi_uc* data = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()),
                                           static_cast<int>(bytes.size()), &w, &h, &channels, 4);
     if (data == nullptr) {
-        err = "贴图解码失败（支持 PNG/TGA/DDS）: " + path;
+        err = "贴图解码失败（支持 PNG/JPG/JPEG/TGA/DDS）: " + path;
         return false;
     }
     out.width = w;

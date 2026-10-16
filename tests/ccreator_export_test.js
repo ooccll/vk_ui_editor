@@ -81,6 +81,27 @@ const savedJson = fs.readFileSync(f.json), savedBinary = fs.readFileSync(f.binar
 const staged = result(f, {stage_only: true});
 check(staged.json === savedJson.toString('utf8') && Buffer.from(staged.binary_base64, 'base64').equals(savedBinary), 'stage-only byte parity');
 check(fs.readFileSync(f.json).equals(savedJson) && fs.readFileSync(f.binary).equals(savedBinary), 'stage-only leaves output unchanged');
+const tombstone = fixture([
+  {__type__: 'cc.Layout'},
+  {__type__: 'cc.Label', _N$string: '保留组件', _isSystemFontUsed: true},
+]);
+tombstone[1]._components = [ref(4)];
+tombstone[3] = null;
+write(f.prefab, tombstone);
+const tombstoneSource = fs.readFileSync(f.prefab);
+const tombstoneResult = result(f);
+check(tombstoneResult.ok && fs.readFileSync(f.binary).toString('ascii', 4, 8) === 'CCRE', 'null component slot is compacted for export');
+check(fs.readFileSync(f.json, 'utf8').includes('保留组件'), 'component references are remapped after compaction');
+check(fs.readFileSync(f.prefab).equals(tombstoneSource), 'null-slot export does not rewrite prefab');
+const dangling = fixture([
+  {__type__: 'cc.Layout'},
+  {__type__: 'cc.Label', _N$string: '悬空引用', _isSystemFontUsed: true},
+]);
+dangling[3] = null;
+write(f.prefab, dangling);
+fails(() => result(f), '已删除对象');
+write(f.prefab, fixture());
+result(f);
 fails(() => result(f, {source_hash: 'wrong'}), '再次保存');
 const readDirectory = fs.readdirSync; let changedDuringScan = false;
 fs.readdirSync = (dir, options) => {

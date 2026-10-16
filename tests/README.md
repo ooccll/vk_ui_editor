@@ -2,6 +2,57 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## 临时参考图属性与菜单
+
+`python tests/gui_reference_properties.py` 使用隔离图片和真实 ImGui 控件验证菜单顺序、
+Node 分组、中英文标签、X/Y 与 W/H 布局、百分比透明度滑块、Ctrl+单击输入、滚轮和 Shift 步长、
+非法输入与边界、失焦/弹窗滚轮隔离，以及不同 DPI 下普通/并排面板。
+所有场景断言 prefab 内容和撤销历史不变；文件对话框通过测试脚本
+`reference-file-choice` 注入路径，图片仍走实际解码和创建流程。
+共享输入控件回归使用 `python tests/gui_inspector_edit.py --wheel-only`。
+
+`python tests/gui_reference_drop.py` 通过真实 `WM_DROPFILES` 窗口消息检查根节点挂载、
+画布居中、多文件、坏文件、画布外落点、弹窗、文档/工作区切换、空文档及不同 DPI；
+同时验证普通/渐进式 JPEG、中文路径、大写扩展名、PNG/TGA 的文件选择与拖入入口。
+
+`python tests/gui_reference_scene.py` 检查实际参考图菜单、快捷键、树拖拽和移动手柄，
+并在 CPU/GPU 两种路径读取像素验证遮挡顺序、显隐、祖先透明度、遮罩、旋转/镜像、
+导出排除参考图、工作区隔离与切换、父节点删除和不可逆变换。
+`--interactions-only` 可只执行交互场景。纯场景模型测试构建/运行：
+
+```powershell
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/reference_scene_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/reference_scene_test.exe
+gui_imgui/build/reference_scene_test.exe
+```
+
+## 引用选择与搜索历史
+
+`python tests/gui_reference_search.py` 使用隔离资源和真实 ImGui 输入，验证普通引用弹窗的全宽列表、
+每次打开都从空搜索开始（不再恢复上次内容）、搜索行最左侧历史下拉的记录与取回、按引用类型隔离、
+搜索被清空后再关闭不记入历史、同进程分页共享，以及历史随 `gui_state.json` 跨进程保留。
+同时检查 SpriteFrame 和字体预览保留；截图与报告位于 `tests/out/gui_reference_search/`。
+配套回归：`python tests/gui_reference_picker.py`、`python tests/gui_font_picker.py`。
+
+`python tests/gui_node_reference.py` 验证节点/组件引用的只读复制输入框、选择按钮、节点树拖入、
+根节点与多选起拖、组件匹配候选、Widget 祖先限制、取消及撤销/重做/保存，并用按下与松开之间的
+检查点核对选择不提前变化。结果位于 `tests/out/gui_node_reference/`；配套回归为
+`gui_node_multiselect.py`、`gui_node_move.py`、`gui_inspector_panel.py` 和 `gui_inspector_edit.py --widget-only`。
+若 Windows 拒绝访问系统剪贴板，`gui_node_reference.py` 和 `gui_node_multiselect.py` 可加
+`--skip-system-clipboard`，仅跳过系统文本剪贴板读回断言，其余交互与文档检查照常执行。
+
+## GPU 预览与动画
+
+`python tests/gui_gpu_preview.py` 使用隔离资源核对 GPU 混合、图集、九宫格、平铺、填充、
+嵌套/反向遮罩、文字、真实画布的 alpha 合成、PNG 导出、编辑/撤销和 CPU 回退恢复。
+需要 Pillow 和 NumPy；结果写到 `tests/out/gui_gpu_preview/`。
+
+加 `--achievement` 会使用本机 HD 工程的 `PanelAchievementMian.prefab`，在可见窗口中测量真实时间
+播放帧间隔（预热后 P95 ≤20 ms），核验重复播放缓存稳定、五个关键画面与 CPU 对比及源资源哈希。
+该性能测试应单独运行，避免并行测试的窗口和负载干扰。详情见 `doc/ANIMATION_CLIP_PREVIEW.md`。
+
+回归还包括 `gui_animation_clip_list.py`、`gui_workspace_tabs.py`、`gui_move_gizmo.py`、
+`gui_preview_zoom.py`、`gui_active_visibility.py`、`gui_atlas_refresh.py` 和 `gui_sfx_native.py`。
+
 ## AI 编辑：会话、权限、技能与交互
 
 从项目根目录执行以下命令。GUI 回归使用默认 `gui_imgui/build/vk_ui_editor.exe`，也可通过 `--exe` 指定；需要更新 GUI 时先执行 `gui_imgui\build.cmd`。若运行中的工具锁住默认构建输出，先关闭该工具进程，再使用默认目录构建。
@@ -20,7 +71,7 @@ python tests/gui_ai_panel.py
 python tests/gui_ai_experience.py
 ```
 
-编辑命令测试除原子修改、对象 token、版本检查、去重、撤销/重做之外，还覆盖讨论/计划/只读禁止修改、精确请求审批、过期审批和 turnId、追问参数、技能封口和下一轮撤权。链接 `editor_commands.cpp` 的测试需要同时链接 `ai_skills.cpp`。
+编辑命令测试除原子修改、对象 token、版本检查、去重、撤销/重做之外，还覆盖只读权限禁止修改、精确请求审批、过期审批和 turnId、追问参数、技能封口和下一轮撤权。链接 `editor_commands.cpp` 的测试需要同时链接 `ai_skills.cpp`。
 
 技能测试覆盖 SKILL.md 元信息扫描、选中指令加载、UTF-8 文本读取、脚本文本不执行、未选中技能、父级和绝对路径、Windows junction 越界、数据流、二进制和大小上限。只使用临时目录，不会扫描或执行用户技能。
 
@@ -31,11 +82,11 @@ zig c++ -std=c++17 -O0 -w -DPREFAB_AI_TEST_BRIDGE_TIMEOUT_MS=700 -I. -Igui_imgui
 tests\out\ai_transport_wait_test.exe
 ```
 
-会话测试默认使用当前测试 exe 充当三家 CLI 的协议夹具，无需登录或调用模型，检查模型列表、连续多轮复用进程、连接重建后 resume、设置切换、只读完整回复、追问回答、停止和错误处理。
+会话测试默认使用当前测试 exe 充当三家 CLI 的协议夹具，无需登录或调用模型，检查模型列表、连续多轮复用进程、连接重建后 resume、设置切换、追问回答、停止和错误处理。
 
 Grok 夹具复现 1.0.46 的空 `command`、省略 `args` 和异步 MCP 就绪清单；覆盖参数明确不匹配、字段异常、禁用、连接不可用、缺少工具、外部 MCP 和 40 秒连接超时，并检查失败时未发送模型请求。完整会话回归因此包含约 40 秒的超时等待。
 
-`gui_ai_panel.py` 验证左侧分页、文档锁、目标/选择冻结、共享与跨文档分页、资源、截图、停止、保存及执行结束立即解锁。`gui_ai_experience.py` 验证默认 Enter 发送/Shift+Enter 换行、失败保留草稿、IME 组字状态保护、正文选中复制及消息复制按钮已移除、执行中输入草稿、下轮设置冻结、讨论/计划只读、审批允许与拒绝以及多档 DPI 的换行和自适应高度。两者模拟 CLI 轮次，修改只落在隔离内存文档，并核对保存前源文件不变；报告和截图分别位于 `tests/out/gui_ai_panel/`、`tests/out/gui_ai_experience/`。
+`gui_ai_panel.py` 验证左侧分页、文档锁、目标/选择冻结、共享与跨文档分页、资源、截图、停止、保存及执行结束立即解锁。`gui_ai_experience.py` 验证默认 Enter 发送/Shift+Enter 换行、失败保留草稿、IME 组字状态保护、模式控件移除、正文选中复制及消息复制按钮已移除、执行中输入草稿、下轮设置冻结、审批允许与拒绝以及多档 DPI 的换行和自适应高度。两者模拟 CLI 轮次，修改只落在隔离内存文档，并核对保存前源文件不变；报告和截图分别位于 `tests/out/gui_ai_panel/`、`tests/out/gui_ai_experience/`。
 
 涉及系统剪贴板的 GUI 回归顺序执行。IME 测试注入的是窗口消息跟踪状态，不能替代真实中文输入法验收；人工检查组字、候选确认、取消输入及失焦后再发送。
 
@@ -510,8 +561,11 @@ GUI 测试覆盖右键菜单顺序、Del、首/中/末同级及唯一子节点�
 zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/undo_redo_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/undo_redo_test.exe
 gui_imgui\build\undo_redo_test.exe
 python tests/gui_undo_redo.py
+python tests/gui_inspector_edit.py --text-only
 ```
 
+文字实时编辑专项覆盖 Label/RichText 保持焦点时逐次写回和预览刷新、旧字符串别名、删除到空串、换行、
+连续输入合并撤销/重做，以及保存和失焦划分编辑会话；其他文本和数值仍延迟提交。
 模型测试覆盖连续历史、失败及无变化操作、重做分支、100 步上限、别名/变换/Widget 联动、嵌套事务、
 组件与节点增删/批量粘贴、完整对象身份和引用恢复，以及跨保存基准恢复尾部对象、放弃和重载。
 GUI 测试通过实际菜单、Ctrl+Z/Ctrl+Y、文字输入、Sprite 尺寸联动与分页切换，验证输入框优先、无效及冲突草稿保留、
@@ -536,9 +590,17 @@ python tests/gui_inspector_edit.py --panel-only
 python tests/gui_inspector_edit.py --wheel-only
 python tests/inspector_display_order.py
 python tests/gui_inspector_order.py
+python tests/layout_component_parity.py
 zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/inspector_edit_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/inspector_edit_test.exe
 gui_imgui\build\inspector_edit_test.exe
 ```
+
+```cmd
+python tests/gui_animation_clip_list.py
+```
+
+动画片段列表回归覆盖 `cc.Animation` 与 `cc.SkeletonAnimation` 的 `_clips` 默认展开、行内播放按钮、
+片段切换、单次播放自动停止、手动停止归零及源 Prefab 不落盘。
 
 GUI 脚本只修改 `tests/out/gui_inspector/` 内的隔离 prefab；通过实际 ImGui 鼠标和键盘输入验证
 双击进入、返回、中文输入、保存按钮、输入校验、隐藏节点、切换/关闭提示、引用选择、Lua 数组、
@@ -551,7 +613,11 @@ GUI 脚本只修改 `tests/out/gui_inspector/` 内的隔离 prefab；通过实�
 可用 `--creator`、`--engine`、`--project` 指定本机路径。采集只读取安装目录及工程模板，不执行编辑操作。
 `gui_inspector_order.py` 在 `tests/out/inspector_order/gui/` 创建隔离预制，核对 Node、Label、Sprite、
 Button、Layout、LuaBind、ScrollView、Widget 的实际控件位置；覆盖横排/竖排、按钮变色/缩放、填充精灵、
-扩展和未知字段的末尾顺序，以及 1/1.5/2 倍 DPI。各场景均检查无未保存状态、无撤销记录且源文件字节不变。
+扩展和未知字段的末尾顺序，以及 1/1.5/2 倍 DPI。只读场景检查无未保存状态、无撤销记录且源文件字节不变。
+Layout 覆盖四种 Type × 三种 Resize Mode 的精确显隐、Padding 分组、实际下拉切换、隐藏值保留及撤销/重做。
+`layout_component_parity.py` 通过 CLI 状态管线核对四种布局、GRID 换行与双轴方向、三种 Resize Mode、
+缩放和非活动子节点；特别检查带 `_layoutSize` 缓存的 GRID + CONTAINER 仍会重算交叉轴尺寸。
+布局用例位于 `tests/out/layout_component/`，运行前使用根目录 `build.cmd` 更新 CLI。
 属性模型回归也包含顺序、旧存储别名、Animation Clips、PageView 覆盖父类、Joint 混合模板和未知组件保序检查。
 
 `--wheel-only` 验证聚焦且悬停时数值滚轮调整、Shift 十倍步长、锚点/Scale/比例的 `0.1` 步长、
@@ -575,6 +641,32 @@ Widget 专用面板还覆盖四方向图示、居中互斥、负数/百分比及
 覆盖 Node、Label、SpriteFrame、Lua 和 Widget 的方向、边距、Target、Align Mode；同时检查源文件和文档不变。
 截图和 JSON 位于 `tests/out/gui_tooltips/`，`property-tooltip` 控件矩形对应当帧实际显示的提示文字。
 
+## progress_bar_test.cpp — cc.ProgressBar 进度几何
+
+`cc.ProgressBar` 原先只被当普通节点树渲染（没有任何代码读组件的 `_N$progress`），因此在 Inspector 里
+改 Progress 画面毫无变化。现按引擎 `CCProgressBar._updateBarStatus`（`CCProgressBar.js` 126-192 行）
+在布局定稿后把进度换算到 `_N$barSprite`：水平/垂直模式改写该节点的尺寸/锚点/位置，填充模式改写其
+`_fillRange`。只改内存树，序列化文档与 Inspector 显示不变。
+
+```cmd
+zig c++ -std=c++17 -O0 -w -I. -Isrc tests/progress_bar_test.cpp src/progress_bar.cpp src/prefab_tree.cpp src/prefab_model.cpp src/util.cpp src/layout_trace.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o tests/out/progress_bar_test.exe
+tests\out\progress_bar_test.exe
+```
+
+用内联 prefab 逐值核对水平（progress=0/0.5/1 与越界夹取）、反向水平（锚点翻到 1、位置补偿一次）、
+垂直（锚点 Y 取 0/1、X/Y 双向补偿）、填充模式（`_fillRange` 取值与反向取负、非 FILLED 的 barSprite
+不改动）以及幂等性（预览每帧重建后重跑结果必须稳定）。
+
+端到端核对（以 `WidgetSliderOtherDescribe.prefab` 为例，`_N$totalLength=244`，barSprite 节点宽 294）：
+
+```cmd
+prefab_preview_c++.exe state <prefab> --out tests\out\wso_state.json
+prefab_preview_c++.exe render <prefab> --out tests\out\p100.png --scale 1
+```
+
+`state` 里 `TargetBar` 的 `contentSize.width` 应为 244（文档里是 294）；`render` 出图后条宽 =
+`244*progress` 像素，progress=0 时不可见，reverse=true 时从右往左填充。
+
 ## gui_reference_picker.py — SpriteFrame 图片浏览器回归
 
 ```cmd
@@ -583,14 +675,16 @@ python tests/gui_reference_picker.py
 
 在隔离工程中生成透明小图、旋转裁剪图集、90 个同名资源和缺图条目，通过实际 ImGui 输入验证网格/列表、
 缩略图大小、当前帧定位、三列布局（左侧图集文件树 / 中间缩略图 / 右侧预览）、「全部」与目录/图集筛选、
-打开窗口时默认定位当前引用所在图集（含嵌套目录时自动展开全部父目录；定位不到时退回「全部」且不展开）、
-目录展开/收起与递归筛选、叶子图集精确筛选、名称/路径/UUID 搜索、搜索只在当前树节点范围内生效、搜索清除、复制、
-方向键、回车、双击和取消。
+打开窗口时默认定位当前引用所在图集（含嵌套目录时自动展开全部父目录并把树滚到该节点；
+定位不到时退回「全部」且不展开）、
+目录展开/收起与递归筛选、叶子图集精确筛选、名称/路径/UUID 全图集搜索、搜索结果联动图集树、点击树节点取消搜索、搜索清除、复制、
+搜索框内回车只刷新结果（焦点留在搜索框，连续回车也不提交）、弹窗级方向键/回车/双击和取消。
 三档 DPI 检查控件布局和后台按需加载；截图像素检查透明棋盘格、放大预览及旋转裁剪颜色。
 缩略图悬停不再弹 TIP：比较「悬停缩略图」与「悬停图集项」两张截图，差异必须只落在两个被悬停的控件矩形内
 （旧版的两行 TIP 会画出缩略图矩形之外，从而失败）。
 树节点的自动化定位用控件记录 `atlas-toggle:<相对路径>`（展开箭头）与 `atlas-choice:<相对路径>`（目录/叶子行），
-`atlas-choice:all` 仍是「全部」；报告里的 `picker.expanded` 给出当前展开的目录列表。
+`atlas-choice:all` 仍是「全部」；报告里的 `picker.expanded` 给出当前展开的目录列表，
+`picker.atlasScrollY` 给出左侧图集树当前滚动位置（引用排在首屏之外时打开即为正，验证自动滚动定位）。
 输出位于 `tests/out/gui_reference_picker/`，源 prefab 在选择/取消过程中保持不变。
 
 ## gui_font_picker.py — 字体列表及文字试样回归
@@ -602,6 +696,7 @@ python tests/gui_font_picker.py
 在隔离工程中生成彩色数字位图字体、缺页/二进制 FNT、损坏/缺失字体和同名矢量字体，复制 Windows 的
 Arial、Arial Bold、微软雅黑 TTC，验证中文路径加载及真实字形像素。覆盖三档 DPI、当前项定位、类型和路径筛选、
 试样预设、自定义文本保留、字号上下限、背景原色、缺字提示、路径/UUID 复制、快捷选择及确认/取消语义。
+搜索框内回车只刷新结果、不提交也不关窗（连续回车同样如此）；弹窗级回车仍然确认。
 另验证快速切换不显示旧试样、RichText 纯文本及 TTFFont 类型限制；测试中预览设置不修改组件，确认前源文件不变。
 输出位于 `tests/out/gui_font_picker/`；需要 Pillow 及上述 Windows 系统字体。
 
@@ -778,7 +873,7 @@ python tests/gui_node_duplicate.py
 python tests/gui_move_gizmo.py
 ```
 
-使用隔离的 Prefab 与真实 ImGui 鼠标事件，覆盖默认关闭/无快捷键、每页状态恢复、三档 DPI、X/Y/XY 拖动、
+使用隔离的 Prefab 与真实 ImGui 鼠标事件，覆盖默认开启/无快捷键、新分页与旧配置缺省开启、显式关闭后的每页状态恢复、三档 DPI、X/Y/XY 拖动、
 父级旋转/镜像/缩放、根节点坐标自动生效、固定居中偏移、Widget 绝对/百分比/双边对齐/祖先 Target、
 Layout 和不可逆变换禁用、零尺寸百分比目标、无效草稿、移出画布、失焦与拖动中切换共享分页、
 单步撤销重做、零位移不记历史及保存重载。截图与报告位于 `tests/out/gui_move_gizmo/`。

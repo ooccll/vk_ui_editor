@@ -19,7 +19,9 @@ struct SessionConfig {
     std::string exe, cwd, documentId, model, effort;
     std::string bridgeExe, pipeName, token;
     std::string turnId, instructions;
-    bool readOnlyTurn = false;
+    // Clients fetch tools/list once per connection, so a change of the exposed tool set
+    // must rebuild the connection instead of only changing the next turn's command list.
+    bool exposeSkillResource = false;
 };
 enum class EventKind { Text, Status, Error, Models, Done, Question, Connection };
 struct SessionEvent {

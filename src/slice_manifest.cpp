@@ -139,6 +139,10 @@ ordered_json sliceNodeEntry(Node* node, const std::vector<int>& pathIndices, int
     entry["name"] = node->name;
     entry["type"] = isGroup ? "group" : "layer";
     entry["kind"] = detectNodeKind(node);
+    if (node->externalImage) {
+        entry["kind"] = "reference";
+        entry["sprite"] = ordered_json{{"temporary", true}};
+    }
     entry["visible"] = localVisible;
     entry["active"] = localVisible;
     entry["effectiveVisible"] = visibleInOutput;

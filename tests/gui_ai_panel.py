@@ -251,6 +251,7 @@ def main():
     assert len(contexts) == 2
     for context in contexts:
         success(context)
+        assert context["mode"] == "execute"
         assert [node["id"] for node in context["selectedNodes"]] == [6, 16]
         assert Path(context["cwd"]) == PREFABS.resolve()
     assert selected["nodeTree"]["selectedNodes"] == [8]

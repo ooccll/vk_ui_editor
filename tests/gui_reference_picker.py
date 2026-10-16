@@ -133,7 +133,12 @@ def copy_layout(result):
         assert abs(folder[1] - button[1]) < 1 and abs(folder[3] - button[3]) < 1, (folder, button)
         assert abs((folder[2] - folder[0]) - (folder[3] - folder[1])) < 1, folder
     assert controls["reference-open-current-dir"][2] < controls["reference-pending"][0]
-    assert controls["reference-open-pending-dir"][2] <= controls["reference-search-clear"][2] + 1
+    # 搜索行：历史下拉在最左、清除按钮在最右；标签行的图标列不应超出搜索行右缘。
+    search, clear, history = (controls["reference-search"], controls["reference-search-clear"],
+                              controls["reference-search-history"])
+    assert abs(search[1] - clear[1]) < 1 and abs(search[1] - history[1]) < 1, (search, clear, history)
+    assert history[2] < search[0] and search[2] < clear[0], (history, search, clear)
+    assert controls["reference-open-pending-dir"][2] <= clear[2] + 1
     window = controls["reference-window"]
     assert controls["reference-open-pending-dir"][2] <= window[2]
     # 交给资源管理器的是规范化反斜杠路径；资源来源路径本身混用正斜杠，直接用会退到「此电脑」。
@@ -219,6 +224,46 @@ def open_dir_menu(exe, choose):
     unchanged(result, before, after)
     assert result["picker"]["open"]
     assert "asset-open-dir:" + ui.INITIAL_SPRITE_UUID in result["controls"], sorted(result["controls"])
+
+
+def readonly_property(exe):
+    """The inspector SpriteFrame value is selectable/copyable but cannot be edited."""
+    frame_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, "picker-readonly-property"))
+    source = ui.PROJECT / "assets" / "PublicButton1" / "UIAtlas2.png"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGBA", (20, 20), (40, 150, 220, 255)).save(source)
+    frame_name = "PublicButton1\\UIAtlas2_Public_PublicButton_PublicButton1_btn_return_main.png"
+    texture_uuid = str(uuid.uuid4())
+    source.with_suffix(".png.meta").write_text(json.dumps({"uuid": texture_uuid, "importer": "texture",
+        "subMetas": {frame_name: {"uuid": frame_uuid, "rawTextureUuid": texture_uuid,
+        "width": 20, "height": 20, "rawWidth": 20, "rawHeight": 20,
+        "trimX": 0, "trimY": 0, "sprite": frame_name, "rotated": False}}}), encoding="utf-8")
+    data = ui.fixture()
+    data[12]["_spriteFrame"] = {"__uuid__": frame_uuid}
+    expected = "UIAtlas2_Public_PublicButton_PublicButton1_btn_return_main"
+    field = "12:/_spriteFrame"
+    visible = [{"frame": 2, "op": "scroll", "y": 9000}]
+
+    layout, before, after = ui.run(exe, "sprite_frame_readonly_layout", visible, data=data, frames=140)
+    assert before == after and not layout["dirty"]
+    assert layout["propertyLabels"][field + ":value"] == expected
+    assert field in layout["controls"] and field + ":choose" in layout["controls"]
+
+    copied, before, after = ui.run(exe, "sprite_frame_readonly_copy",
+        visible + ui.copy_text(24, field), data=data, frames=40)
+    assert before == after and not copied["dirty"]
+    assert copied["clipboard"] == expected
+    assert copied["document"][12]["_spriteFrame"] == {"__uuid__": frame_uuid}
+
+    edited, before, after = ui.run(exe, "sprite_frame_readonly_edit",
+        visible + ui.text_edit(24, field, "Changed", enter=True), data=data, frames=44)
+    assert before == after and not edited["dirty"]
+    assert edited["document"][12]["_spriteFrame"] == {"__uuid__": frame_uuid}
+
+    picker, before, after = ui.run(exe, "sprite_frame_readonly_picker",
+        visible + ui.click(24, field + ":choose"), data=data, frames=140)
+    assert before == after and not picker["dirty"]
+    assert picker["picker"]["open"]
 
 
 def source_sprite_map(exe):
@@ -320,6 +365,7 @@ def main():
 
     # 左侧是可展开的文件树：目录节点递归筛选、叶子图集精确筛选，「全部」置顶。
     module = relative_source(ui.PROJECT / "assets" / "Gallery" / "Module00" / "1.png")
+    module57 = relative_source(ui.PROJECT / "assets" / "Gallery" / "Module57" / "1.png")
     module_dir, deep_dir = "Gallery\\Module00", "Gallery\\Deep"
     nested_source = "Gallery\\Deep\\Nested.png"
     def module_frame(i):
@@ -376,6 +422,17 @@ def main():
     assert module_dir not in located["picker"]["expanded"]
     assert "atlas-choice:" + nested_source in located["controls"]
 
+    # 当前引用排在很靠下的位置：打开窗口时图集树自动滚到该节点，不用手动往下找。
+    # 依赖位于首屏之外的图集；图集数少于可视行数时该断言会失去意义。
+    scrolled_data = ui.fixture()
+    scrolled_data[12]["_spriteFrame"] = {"__uuid__": module_frame(89)}
+    module89 = relative_source(ui.PROJECT / "assets" / "Gallery" / "Module89" / "1.png")
+    scrolled, before, after = ui.run(args.exe, "picker_tree_scroll_locate", open_picker, frames=130, data=scrolled_data)
+    assert before == after and not scrolled["dirty"]
+    assert scrolled["picker"]["atlas"] == module89
+    assert "atlas-choice:" + module89 in scrolled["controls"]
+    assert scrolled["picker"]["atlasScrollY"] > 0
+
     everything, before, after = ui.run(args.exe, "picker_atlas_all",
         open_picker + ui.click(100, "atlas-choice:all"), frames=125)
     unchanged(everything, before, after)
@@ -393,7 +450,7 @@ def main():
     assert unknown["picker"]["expanded"] == []
     assert thumbs(unknown) > 2
 
-    # 搜索只作用于当前树节点范围内的缩略图：目录内搜索命中子目录，叶子内搜索命中不到。
+    # 搜索词存在时覆盖全部图集，不受打开窗口时定位到的当前图集限制。
     scoped_dir, before, after = ui.run(args.exe, "picker_tree_search_dir",
         open_picker + ui.click(100, "atlas-toggle:Gallery") + ui.click(104, "atlas-choice:Gallery") +
         ui.text_edit(108, "reference-search", "Module5", enter=False), frames=150)
@@ -404,7 +461,27 @@ def main():
         open_picker + ui.text_edit(104, "reference-search", "Gallery/Module57", enter=False), frames=132)
     unchanged(scoped_leaf, before, after)
     assert scoped_leaf["picker"]["atlas"] == current_atlas
-    assert thumbs(scoped_leaf) == 0
+    assert thumbs(scoped_leaf) == 1 and "asset-choice:" + module_frame(57) in scoped_leaf["controls"]
+
+    # 选中搜索结果时只联动左侧树的选中项和展开位置，搜索结果仍覆盖全部图集。
+    search_other_atlas = open_picker + ui.text_edit(104, "reference-search", "Gallery/Module57", enter=False)
+    selected_other_atlas, before, after = ui.run(args.exe, "picker_search_select_atlas",
+        search_other_atlas + ui.click(116, "asset-choice:" + module_frame(57)), frames=142)
+    unchanged(selected_other_atlas, before, after)
+    assert selected_other_atlas["picker"]["search"] == "Gallery/Module57"
+    assert selected_other_atlas["picker"]["atlas"] == module57
+    assert "Gallery" in selected_other_atlas["picker"]["expanded"]
+    assert thumbs(selected_other_atlas) == 1
+
+    # 点击目录/图集行会取消搜索并切换树筛选；展开箭头本身只改变展开状态。
+    tree_clears_search, before, after = ui.run(args.exe, "picker_tree_click_clears_search",
+        open_picker + ui.click(100, "atlas-toggle:Gallery") + ui.click(104, "atlas-choice:Gallery") +
+        ui.text_edit(108, "reference-search", "Module57", enter=False) +
+        ui.click(120, "atlas-choice:Gallery"), frames=138)
+    unchanged(tree_clears_search, before, after)
+    assert tree_clears_search["picker"]["search"] == ""
+    assert tree_clears_search["picker"]["atlas"] == "Gallery"
+    assert thumbs(tree_clears_search) > 2
 
     search = choose + ui.text_edit(104, "reference-search", ui.SPRITE_UUID, enter=False)
     searched, before, after = ui.run(args.exe, "picker_search_uuid", search, frames=125)
@@ -430,8 +507,14 @@ def main():
     entered, before, after = ui.run(args.exe, "picker_enter", choose + key(108, "enter"), frames=120)
     assert entered["dirty"] and before == after and not entered["picker"]["open"]
     assert entered["document"][12]["_spriteFrame"] == {"__uuid__": ui.SPRITE_UUID}
-    search_entered, _, _ = ui.run(args.exe, "picker_search_enter", search + key(116, "down") + key(120, "enter"), frames=130)
-    assert search_entered["dirty"] and not search_entered["picker"]["open"]
+    search_entered, before, after = ui.run(args.exe, "picker_search_enter", search + key(116, "down") + key(120, "enter"), frames=130)
+    assert not search_entered["dirty"] and before == after and search_entered["picker"]["open"]
+    # 搜索框里回车只刷新结果：焦点留在搜索框，连续两次回车同样不提交。
+    search_entered_twice, before, after = ui.run(args.exe, "picker_search_enter_twice",
+        search + key(110, "enter") + key(120, "enter"), frames=140)
+    assert not search_entered_twice["dirty"] and before == after and search_entered_twice["picker"]["open"]
+    assert search_entered_twice["picker"]["search"] == ui.SPRITE_UUID
+    assert "asset-choice:" + ui.SPRITE_UUID in search_entered_twice["controls"]
     doubled, _, _ = ui.run(args.exe, "picker_double", choose + ui.click(102, "asset-choice:" + ui.SPRITE_UUID), frames=120)
     assert doubled["dirty"] and not doubled["picker"]["open"]
     navigated, before, after = ui.run(args.exe, "picker_keyboard", choose + key(108, "left"), frames=120)
@@ -470,6 +553,7 @@ def main():
     assert outside is None, outside
     copy_names(args.exe, open_picker, choose, unknown_data)
     open_dir_menu(args.exe, choose)
+    readonly_property(args.exe)
     source_sprite_map(args.exe)
     print("All reference picker scenarios passed:", ui.OUT)
 

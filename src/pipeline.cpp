@@ -5,6 +5,7 @@
 #include "layout_trace.h"
 #include "layout_world.h"
 #include "prof.h"
+#include "progress_bar.h"
 #include "runtime_visibility.h"
 #include "text_prepare.h"
 
@@ -85,6 +86,11 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
         refreshAutoLabelSizes(root, index, refresh);
         refreshWorldBounds(root);
     }
+
+    // cc.ProgressBar 的进度几何：Creator 在反序列化与改 progress 时就地把 barSprite 的
+    // 尺寸/锚点/位置改掉，因此必须晚于 SpriteFrame 尺寸与 Layout/Widget 才和 Creator 观感一致。
+    applyProgressBarLayout(root);
+    refreshWorldBounds(root);
 }
 
 } // namespace pr

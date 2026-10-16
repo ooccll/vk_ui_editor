@@ -24,6 +24,7 @@ struct RenderOptions {
     bool showBackground = false;   // false → 透明底（对应参考实现的 show_background=False）
     bool showText = true;
     bool sprites = true;
+    bool showReferenceImages = true; // GUI preview only; asset exports disable temporary images.
     // Lua 动态子控件（渲染前需先注入；对应参考实现的 no_lua=False 渲染路径）
     bool lua = false;
     // 动态/条件子控件的调试填充与边框（对应 _render_dynamic_widget 的 fill/border）。
@@ -120,5 +121,11 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
 // 像素落位与整图渲染同一条路径（同一 viewport 口径）。
 bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
                      const RenderOptions& options, Image& out, std::string& err);
+
+// Untransformed, tightly cropped text for GPU preview caching. left/top are in
+// node-local coordinates measured from the top-left; pixels use straight alpha.
+bool renderLocalText(Node& node, const AssetIndex& index, AtlasCache& atlas,
+                     ITextRaster* raster, Image& out, double& left, double& top,
+                     std::string& err);
 
 } // namespace pr

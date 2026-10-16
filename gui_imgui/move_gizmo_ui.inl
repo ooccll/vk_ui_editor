@@ -11,7 +11,8 @@ bool updateMoveGizmo(AppState& st, const ImVec2& origin, const ImVec2& clipMin,
     st.moveVisible = false; st.moveHover = 0;
     if (aiDocumentBusy(st)) { finishMoveDrag(st); return false; }
     if (st.selectedNodes.size() > 1 || !st.moveToolEnabled || !st.movePlacementReady || !st.previewTree || !st.hasImage ||
-        !st.previewTree->byIdx.count(st.selectedNodeId)) {
+        !st.previewTree->byIdx.count(st.selectedNodeId) ||
+        (isTempReference(st, st.selectedNodeId) && !previewNodeVisible(st, st.selectedNodeId))) {
         finishMoveDrag(st); return false;
     }
     st.moveAnchor = moveAnchorScreen(st, origin);
@@ -20,7 +21,12 @@ bool updateMoveGizmo(AppState& st, const ImVec2& origin, const ImVec2& clipMin,
     }
     st.moveVisible = true;
     gizmo::MovePlan plan;
-    st.moveError = plan.prepare(*st.editDocument, *st.previewTree->byIdx.at(st.selectedNodeId), st.movePlacement);
+    auto prepare = [&]() {
+        const auto* temp = tempReference(st, st.selectedNodeId);
+        auto* node = st.previewTree->byIdx.at(st.selectedNodeId);
+        return temp ? plan.prepareReference(*node, temp->x, temp->y) : plan.prepare(*st.editDocument, *node, st.movePlacement);
+    };
+    st.moveError = prepare();
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const float x = (mouse.x - st.moveAnchor.x) / g_uiScale;
     const float y = (mouse.y - st.moveAnchor.y) / g_uiScale;
@@ -44,15 +50,16 @@ bool updateMoveGizmo(AppState& st, const ImVec2& origin, const ImVec2& clipMin,
                 st.moveError = st.inspectorUi.error;
             if (st.moveError.empty()) {
                 // 有效属性草稿可能刚改变布局；在捕获拖动基线前刷新。
-                if (st.renderedRevision != st.editDocument->revision) renderPrefab(st, st.currentAbs, true);
-                st.moveError = plan.prepare(*st.editDocument, *st.previewTree->byIdx.at(st.selectedNodeId), st.movePlacement);
+                if (st.previewInvalidated || st.renderedRevision != st.editDocument->revision) renderPrefab(st, st.currentAbs, true);
+                st.moveError = prepare();
             }
             if (st.moveError.empty()) {
                 auto drag = std::make_unique<AppState::MoveDrag>();
                 drag->document = st.editDocument;
                 drag->plan = std::move(plan); drag->startMouse = mouse;
                 drag->zoom = st.zoom; drag->handle = st.moveHover;
-                drag->transaction = std::make_unique<inspector::EditDocument::HistoryTransaction>(*drag->document);
+                drag->reference = isTempReference(st, st.selectedNodeId);
+                if (!drag->reference) drag->transaction = std::make_unique<inspector::EditDocument::HistoryTransaction>(*drag->document);
                 st.moveDrag = std::move(drag);
                 ImGui::ClearActiveID(); ImGui::SetWindowFocus(); st.focusPanel = 2;
             } else { st.status = "移动失败：" + st.moveError; logLine(st, st.status); }
@@ -69,7 +76,18 @@ bool updateMoveGizmo(AppState& st, const ImVec2& origin, const ImVec2& clipMin,
         double dy = -(mouse.y - drag.startMouse.y) / drag.zoom;
         if (drag.handle == 1) dy = 0;
         if (drag.handle == 2) dx = 0;
-        const auto error = drag.plan.apply(*drag.document, dx, dy);
+        std::string error;
+        if (drag.reference) {
+            auto* node = tempReference(st, drag.plan.nodeId);
+            double x = 0, y = 0;
+            if (!node) error = "移动目标已失效";
+            else {
+                error = drag.plan.position(dx, dy, x, y);
+                if (error.empty() && (node->x != x || node->y != y)) {
+                    node->x = float(x); node->y = float(y); st.previewInvalidated = true;
+                }
+            }
+        } else error = drag.plan.apply(*drag.document, dx, dy);
         if (!error.empty()) {
             st.moveError = error; st.status = "移动失败：" + error; logLine(st, st.status);
             finishMoveDrag(st);

@@ -11,6 +11,9 @@ IG=third_party/imgui
 MINGWLIB=/c/Qt/Tools/mingw1310_64/x86_64-w64-mingw32/lib   # 仅借 d3dcompiler 导入库
 mkdir -p "$OUT" "$OUT/lists"
 
+echo "[0/3] embedding Prefab AI rules ..."
+python tools/embed_prefab_rules.py doc/PREFAB_AI_RULES.md gui_imgui/prefab_ai_rules_data.h
+
 python - "$OUT/lists" <<'PY'
 import io, sys
 bs = chr(92); nl = chr(10); out = sys.argv[1]
@@ -46,7 +49,7 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O2 -w -ffp-contrac
     -DIMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS \
     -I. -Isrc -Ithird_party/nlohmann -Ithird_party/stb -Ithird_party/skia-capi \
     -Ithird_party/freetype/include -I"$IG" -I"$IG/backends" \
-    gui_imgui/main.cpp gui_imgui/ai_session.cpp gui_imgui/ai_transport.cpp gui_imgui/ai_skills.cpp gui_imgui/editor_commands.cpp gui_imgui/prefab_edit.cpp gui_imgui/node_clipboard.cpp gui_imgui/move_gizmo.cpp gui_imgui/inspector.cpp gui_imgui/font_preview.cpp gui_imgui/pss_picker.cpp gui_imgui/ccreator_export.cpp gui_imgui/atlas_jobs.cpp gui_imgui/atlas_tools.cpp \
+    gui_imgui/main.cpp gui_imgui/gpu_preview.cpp gui_imgui/ai_session.cpp gui_imgui/ai_transport.cpp gui_imgui/ai_skills.cpp gui_imgui/editor_commands.cpp gui_imgui/prefab_edit.cpp gui_imgui/node_clipboard.cpp gui_imgui/move_gizmo.cpp gui_imgui/inspector.cpp gui_imgui/font_preview.cpp gui_imgui/pss_picker.cpp gui_imgui/ccreator_export.cpp gui_imgui/atlas_jobs.cpp gui_imgui/atlas_tools.cpp \
     "$IG/imgui.cpp" "$IG/imgui_draw.cpp" "$IG/imgui_tables.cpp" "$IG/imgui_widgets.cpp" \
     "$IG/backends/imgui_impl_win32.cpp" "$IG/backends/imgui_impl_dx11.cpp" \
     $(tr '\n' ' ' < "$OUT/lists/kernel.txt") \

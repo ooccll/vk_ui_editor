@@ -1,5 +1,6 @@
 #include "ai_session.h"
 #include "ai_transport.h"
+#include "prefab_ai_rules_data.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -18,6 +19,10 @@ static int fixture(Provider provider,bool resumed) {
     std::string line, turn="fixture-turn";
     Json currentMcp, pendingPrompt;
     int turns=0, inventoryPolls=0;
+    auto containsRules = [](const Json& request) {
+        const auto dumped = request.dump();
+        return dumped.find("ToggleObject") != std::string::npos && dumped.find("UIAtlas2/Public") != std::string::npos;
+    };
     auto codexEnd=[&](const std::string& status) {output({{"method","turn/completed"},{"params",{{"turn",{{"id",turn},{"status",status}}}}}});};
     while(std::getline(std::cin,line)) {
         auto j=Json::parse(line,nullptr,false);if(j.is_discarded()) continue;
@@ -31,6 +36,7 @@ static int fixture(Provider provider,bool resumed) {
                 if(subtype=="interrupt") output({{"type","result"},{"subtype","success"},{"session_id","fixture-session"}});
             }
             if(text(j,"type")=="user") {
+                if(!containsRules(j)) { std::cerr<<"fixture prompt missing embedded Prefab rules"<<std::endl; return 4; }
                 output({{"type","system"},{"subtype","init"},{"session_id","fixture-session"}});
                 if(j.dump().find("[crash]")!=std::string::npos) return 3;
                 if(j.dump().find("[hang]")!=std::string::npos) continue;
@@ -100,6 +106,7 @@ static int fixture(Provider provider,bool resumed) {
         else if(method=="turn/interrupt") {output({{"id",id},{"result",Json::object()}});codexEnd("interrupted");continue;}
         else if(method=="session/set_config_option" && j.dump().find("reconnect-only")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32601},{"message","fixture requires reconnect"}}}});continue;}
         else if(method=="turn/start" || method=="session/prompt") {
+            if(!containsRules(j)) { std::cerr<<"fixture prompt missing embedded Prefab rules"<<std::endl; return 4; }
             if(const char* marker=std::getenv("PREFAB_AI_FIXTURE_PROMPT_MARKER")) std::ofstream(std::filesystem::u8path(marker)).put('1');
             if(provider==Provider::Grok && inventoryPolls<4) {output({{"id",id},{"error",{{"code",-32000},{"message","prompt sent before MCP ready and resolved"}}}});continue;}
             if(j.dump().find("[crash]")!=std::string::npos) return 3;
@@ -207,13 +214,13 @@ int main(int argc,char** argv) {
             require(session.start(c,"edit",error),error);e=collect(session);require(successful(e),"turn failed");require(response(e)=="HELLO","duplicate/missing streaming response");checks+=2;
             std::string pid;
             for(int round=0;round<3;++round) {
-                c.turnId="reuse-"+std::to_string(round);c.readOnlyTurn=true;
+                c.turnId="reuse-"+std::to_string(round);
                 require(session.start(c,"[pid]",error),error);e=collect(session);
                 require(successful(e) && session.connected(),"persistent connection missing");
                 if(round==0) pid=response(e); else require(response(e)==pid,"CLI process restarted between turns");
                 for(const auto& event:e) require(event.turnId==c.turnId,"event turn isolation lost");
             }
-            c.readOnlyTurn=false;checks+=3;
+            checks+=3;
             auto disconnectAt=GetTickCount64();require(session.disconnect(),"idle disconnect rejected");
             require(GetTickCount64()-disconnectAt<250,"idle disconnect blocked caller");collect(session);require(!session.connected(),"idle disconnect left process alive");
             require(session.start(c,"continue",error),error);e=collect(session);require(successful(e)&&response(e)=="RESUMED","disconnect discarded resume ID");

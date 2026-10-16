@@ -36,7 +36,7 @@ std::string aiToolLabel(std::string tool) {
         {"prefab_search_resources", "查找现有资源"}, {"prefab_capture_screenshot", "查看最新预览图"},
         {"prefab_capture_node_screenshot", "查看节点截图"}, {"prefab_inspect_node_visual", "分析节点颜色"},
         {"prefab_apply_operations", "修改预制"}, {"prefab_finish_editing", "结束编辑"},
-        {"prefab_ask_user", "等待补充信息"}, {"prefab_read_skill_resource", "读取技能资料"}};
+        {"prefab_ask_user", "等待补充信息"}, {"prefab_read_skill_resource", "读取技能资料"}, {"prefab_search_bound_script", "查询绑定脚本"}};
     const auto found = labels.find(tool);
     return found == labels.end() ? tool : found->second;
 }

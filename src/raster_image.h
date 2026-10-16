@@ -54,7 +54,7 @@ struct ClipRect {
 // 解码 PNG（stb_image），统一转 RGBA8888；失败返回 false
 bool decodePng(const std::string& path, Image& out, std::string& err);
 
-// 按魔数自动识别 PNG/TGA 解码（同一个内置 stb），统一转 RGBA8888。
+// 按魔数自动识别 PNG/TGA/JPEG（内置 stb）及 DDS，统一转 RGBA8888。
 // 特效贴图（SFX/pss 引用的材质纹理）多为 .tga，走这条。
 bool decodeImage(const std::string& path, Image& out, std::string& err);
 

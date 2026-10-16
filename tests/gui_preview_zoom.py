@@ -283,7 +283,12 @@ def main():
         check_layout(result, scale=scale)
         reset = run(args.exe, f"default_zoom_{scale}", scale=scale,
                     actions=view + click(4, "preview-zoom-reset"))
-        assert reset["pan"] == [0, 0] and math.isclose(reset["zoom"], result["zoom"], abs_tol=1e-5)
+        # New workspaces start at 100%; Reset fits the image to the available
+        # view, which can be smaller on high-DPI displays (both renderers).
+        view_width, view_height = reset["canvasSize"]
+        image_width, image_height = reset["imageSize"]
+        fitted = min(view_width / image_width, view_height / image_height) * .98
+        assert reset["pan"] == [0, 0] and math.isclose(reset["zoom"], fitted, abs_tol=1e-5)
     narrow_actions = [{"frame": 2, "op": "list-panel", "width": 700},
                       {"frame": 3, "op": "panel", "width": 900}]
     narrow = run(args.exe, "layout_narrow", actions=narrow_actions)
@@ -292,10 +297,12 @@ def main():
                   [{"frame": 4, "op": "panel", "width": 1260}])
     check_layout(compact, wrapped=False, scale=1)
     slider = compact["controls"]["preview-zoom"]
-    assert 70 <= slider[2] - slider[0] < 130, slider
-    wrapped = run(args.exe, "layout_wrapped", actions=narrow_actions +
+    assert 70 <= slider[2] - slider[0] <= 130, slider
+    # Pane widths are now clamped to preserve the 280px minimum canvas, so
+    # requesting a still wider node pane must retain the compact single row.
+    wrapped = run(args.exe, "layout_minimum", actions=narrow_actions +
                   [{"frame": 4, "op": "panel", "width": 1300}])
-    check_layout(wrapped, wrapped=True, scale=1)
+    check_layout(wrapped, wrapped=False, scale=1)
     print("PASS preview zoom controls, fit reset, tabs, session and DPI layouts", flush=True)
 
 

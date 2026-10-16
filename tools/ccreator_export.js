@@ -124,8 +124,29 @@ function createOfflineDb(project, resources, defaults) {
   }
   function normalize(filename) {
     if (normalized.has(filename)) return normalized.get(filename);
-    const raw = fs.readFileSync(filename), objects = JSON.parse(raw.toString('utf8').replace(/^\uFEFF/, ''));
+    const raw = fs.readFileSync(filename), parsed = JSON.parse(raw.toString('utf8').replace(/^\uFEFF/, ''));
     loadedSources.set(filename, hash(raw));
+    if (!Array.isArray(parsed)) throw Error('预制对象列表无效：' + filename);
+    // The editor keeps deleted objects as null tombstones so existing __id__ values
+    // remain stable in the saved prefab.  The original converter iterates every
+    // array slot and expects an object, so compact only this in-memory export copy.
+    const remap = new Map(), objects = [];
+    for (let i = 0; i < parsed.length; ++i) if (parsed[i] !== null) {
+      remap.set(i, objects.length); objects.push(parsed[i]);
+    }
+    if (objects.length !== parsed.length) {
+      const rewrite = value => {
+        if (Array.isArray(value)) { for (const child of value) rewrite(child); return; }
+        if (!value || typeof value !== 'object') return;
+        if (Object.hasOwn(value, '__id__') && Number.isInteger(value.__id__)) {
+          const next = remap.get(value.__id__);
+          if (next === undefined) throw Error('预制包含指向已删除对象的引用：对象 ' + value.__id__);
+          value.__id__ = next;
+        }
+        for (const child of Object.values(value)) rewrite(child);
+      };
+      for (const object of objects) rewrite(object);
+    }
     for (let i = 0; i < objects.length; ++i) {
       const o = objects[i], defs = defaultMap.get(o.__type__);
       if (defs) for (const [key, value] of Object.entries(defs)) if (!Object.hasOwn(o, key)) o[key] = copy(value);

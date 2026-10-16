@@ -337,6 +337,7 @@ inline std::string inspectorLabel(const std::string& original, InspectorLanguage
         {"orthosize", "正交视窗大小"},
         {"overflow", "溢出处理"},
         {"packable", "允许打包"},
+        {"padding", "内边距"},
         {"paddingbottom", "下内边距"},
         {"paddingleft", "左内边距"},
         {"paddingright", "右内边距"},

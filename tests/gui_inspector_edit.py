@@ -148,6 +148,9 @@ def run(exe, name, actions=(), inspect=1, scale=1, frames=24, source=None, data=
     args = [str(exe), "--prefab-root", str(PREFABS), "--no-state", "--no-auto-index",
             "--ui-scale", str(scale), "--shot", str(OUT / (name + ".png")), "--shot-frames", str(frames),
             "--edit-script", str(script), "--edit-report", str(report)]
+    # These overlapping fixtures expect Secondary to be picked and its ancestors expanded.
+    # Pin their selection mode; gui_hit_modes.py covers the product's small-bounds default.
+    args += ["--preview-state", json.dumps({"prefer_visible_renderable": True})]
     if open_prefab:
         args += ["--open", str(source)]
     if inspect is not None:
@@ -170,6 +173,8 @@ def main():
     parser.add_argument("--widget-only", action="store_true")
     parser.add_argument("--panel-only", action="store_true")
     parser.add_argument("--wheel-only", action="store_true")
+    parser.add_argument("--lua-only", action="store_true")
+    parser.add_argument("--text-only", action="store_true")
     args = parser.parse_args()
     if args.widget_only:
         OUT = ROOT / "tests" / "out" / "gui_widget"
@@ -181,6 +186,10 @@ def main():
         PREFABS = PROJECT / "assets" / "Prefab"
     elif args.wheel_only:
         OUT = ROOT / "tests" / "out" / "gui_numeric_wheel"
+        PROJECT = OUT / "project"
+        PREFABS = PROJECT / "assets" / "Prefab"
+    elif args.lua_only:
+        OUT = ROOT / "tests" / "out" / "gui_lua_bind"
         PROJECT = OUT / "project"
         PREFABS = PROJECT / "assets" / "Prefab"
     PREFABS.mkdir(parents=True, exist_ok=True)
@@ -206,6 +215,12 @@ def main():
     font_uuid = "10000000-0000-4000-8000-000000000001"
     (fonts / "TestFont.ttf.meta").write_text(json.dumps({"uuid": font_uuid, "importer": "ttf-font"}), encoding="utf-8")
 
+    if args.text_only:
+        run_live_text_tests(args)
+        return
+    if args.lua_only:
+        run_lua_tests(args)
+        return
     if args.widget_only:
         run_widget_tests(args)
         return
@@ -217,6 +232,7 @@ def main():
     if args.panel_only:
         return
 
+    run_live_text_tests(args)
     baseline, before, after = run(args.exe, "baseline")
     assert not baseline["dirty"] and before == after and "save" not in baseline["controls"]
     assert baseline["selected"] == 1 and baseline["inspector"]
@@ -306,7 +322,7 @@ def main():
     # context nodes visible, while the selected item exposes path details instead
     # of the old empty image preview and duplicate log panel.
     node_pending, before, after = run(args.exe, "node_reference_pending", [{"frame": 2, "op": "scroll", "y": 1400}] +
-        click(6, "4:/animNode") + click(10, "node-choice:8"), frames=24)
+        click(6, "4:/animNode:choose") + click(10, "node-choice:8"), frames=24)
     assert node_pending["picker"]["open"] and not node_pending["dirty"] and before == after
     assert node_pending["document"][4]["animNode"] is None
     assert "reference-choices" in node_pending["controls"]
@@ -314,19 +330,19 @@ def main():
     assert "reference-current" in node_pending["controls"] and "reference-pending" in node_pending["controls"]
     assert "reference-preview" not in node_pending["controls"] and "reference-log" not in node_pending["controls"]
     node_copied, before, after = run(args.exe, "node_reference_copy_tip", [{"frame": 2, "op": "scroll", "y": 1400}] +
-        click(6, "4:/animNode") + click(10, "node-choice:8") + click(14, "reference-copy-path"), frames=28)
+        click(6, "4:/animNode:choose") + click(10, "node-choice:8") + click(14, "reference-copy-path"), frames=28)
     assert before == after and not node_copied["dirty"] and node_copied["picker"]["open"]
     assert node_copied["clipboard"] == "Root\\Secondary"
     assert node_copied["picker"]["copyTip"] == "已成功复制：Root\\Secondary"
     assert "copy-success-tip" in node_copied["controls"]
     node_double, _, _ = run(args.exe, "node_reference_double", [{"frame": 2, "op": "scroll", "y": 1400}] +
-        click(6, "4:/animNode") + click(10, "node-choice:8") + click(12, "node-choice:8"), frames=24)
+        click(6, "4:/animNode:choose") + click(10, "node-choice:8") + click(12, "node-choice:8"), frames=24)
     assert node_double["document"][4]["animNode"] == ref(8) and node_double["dirty"]
     assert not node_double["picker"]["open"]
 
     # Open an actual reference popup and choose a type-filtered node.
     node_ref, _, _ = run(args.exe, "node_reference", [{"frame": 2, "op": "scroll", "y": 1400}] +
-        click(6, "4:/animNode") + click(10, "node-choice:8") + click(14, "reference-confirm"), frames=28)
+        click(6, "4:/animNode:choose") + click(10, "node-choice:8") + click(14, "reference-confirm"), frames=28)
     assert node_ref["document"][4]["animNode"] == ref(8)
     font_ref, _, _ = run(args.exe, "font_reference", [{"frame": 2, "op": "scroll", "y": 650}] +
         click(6, "2:/_N$file") + click(100, "asset-choice:" + font_uuid) + click(104, "reference-confirm"), frames=112)
@@ -396,12 +412,11 @@ def main():
     assert cleared_confirmed["document"][12]["_spriteFrame"] is None and cleared_confirmed["dirty"]
 
     arrays, before, after = run(args.exe, "lua_array", [{"frame": 2, "op": "scroll", "y": 2000}] +
-        click(6, "4:/variables:expand") + click(10, "4:/variables:add") +
-        click(14, "4:/variables/1:expand") + text_edit(18, "13:/name", "NewBinding"), frames=30)
+        click(10, "4:/variables:add") + text_edit(18, "13:/name", "NewBinding"), frames=30)
     assert len(arrays["document"][4]["variables"]) == 2 and arrays["document"][13]["name"] == "NewBinding"
     assert before == after and arrays["dirty"]
     removed, _, _ = run(args.exe, "lua_array_revert", [{"frame": 2, "op": "scroll", "y": 2000}] +
-        click(6, "4:/variables:expand") + click(10, "4:/variables:add") +
+        click(10, "4:/variables:add") +
         click(16, "4:/variables/1:remove"), frames=28)
     assert not removed["dirty"] and len(removed["document"]) == len(fixture())
     exported, before, after = run(args.exe, "export_unsaved", [{"frame": 2, "op": "set", "id": 2,
@@ -419,8 +434,119 @@ def main():
         assert controls["back"][2] <= controls["save"][0]
         if "panel-title" in controls:
             assert controls["panel-title"][2] <= controls["save"][0]
+    run_lua_tests(args)
     run_widget_tests(args)
     print("All inspector GUI scenarios passed; screenshots and reports:", OUT)
+
+
+def run_lua_tests(args):
+    from gui_node_reference import drag
+    from gui_list_view import hover_click as click
+
+    data = fixture()
+    data[1]["_components"] = [ref(4)]
+    data[10]["type"] = 2  # Hidden Type must survive edits and save, including non-Node values.
+    data[4]["fadeInClips"] = [{"__uuid__": "lua-fade-in"}]
+    data[4]["fadeOutClips"] = [{"__uuid__": "lua-fade-out"}]
+    setup = click(3, "1:section")
+
+    def case(name, actions=(), scale=1, source_data=None, frames=36):
+        result, before, after = run(args.exe, "lua_" + name, setup + list(actions),
+            data=data if source_data is None else source_data, scale=scale, frames=frames)
+        if not any(a["op"] == "save" for a in actions):
+            assert before == after, name
+        if len(result["document"]) > 10 and isinstance(result["document"][10], dict):
+            assert result["document"][10]["type"] == 2, name
+        return result
+
+    def assert_row(report, scale=1):
+        c = report["controls"]
+        keys = ["4:/variables/0:remove", "4:/variables/0:label", "10:/name", "10:/_node", "10:/_node:choose"]
+        assert all(k in c for k in keys), [k for k in keys if k not in c]
+        centers = [(c[k][1] + c[k][3]) / 2 for k in keys]
+        assert max(centers) - min(centers) <= scale, (keys, centers)
+        for left, right in zip(keys, keys[1:]):
+            assert c[left][2] <= c[right][0], (left, right, c[left], c[right])
+        bounds = c["node-panel"]
+        assert all(bounds[0] <= c[k][0] < c[k][2] <= bounds[2] for k in keys), (bounds, c)
+        assert "4:/variables/0:expand" not in c and "10:/type" not in c and "10:/type:label" not in c
+        assert "10:/name:label" not in c and "10:/_node:label" not in c
+        for header, value in [("4:/variables:name-header", "10:/name"), ("4:/variables:node-header", "10:/_node")]:
+            assert abs(c[header][0] - c[value][0]) <= scale and c[header][3] <= c[value][1], (header, value, c)
+        assert report["propertyLabels"]["4:/variables/0:label"] == "[0]"
+
+    for scale in (1, 1.5, 2):
+        for width in (360, 200):
+            long_data = json.loads(json.dumps(data))
+            long_data[10]["name"] = "VeryLongBindingName" * 20
+            report = case(f"layout_{width}_{scale}", [{"frame": 1, "op": "panel", "width": width * scale}],
+                          scale=scale, source_data=long_data)
+            assert_row(report, scale)
+            assert all(f"4:/{p}/0" in report["controls"] for p in ("fadeInClips", "fadeOutClips"))
+            assert report["document"] == long_data and not report["dirty"] and not report["canUndo"]
+            assert report["propertyLabels"]["4:/variables:name-header"] == "Name"
+            assert report["propertyLabels"]["4:/variables:node-header"] == "Node"
+
+    many_data = json.loads(json.dumps(data))
+    for index in range(1, 16):
+        variable = len(many_data)
+        many_data[4]["variables"].append(ref(variable))
+        many_data.append({"__type__": "cc.LuaVariable", "_node": ref(8), "name": f"Binding{index}", "type": 0})
+    many = case("many_bindings", source_data=many_data)
+    assert_row(many)
+    for index, reference in enumerate(many_data[4]["variables"]):
+        name_control = many["controls"][f'{reference["__id__"]}:/name']
+        assert name_control[0] == many["controls"]["10:/name"][0]
+        assert many["propertyLabels"][f"4:/variables/{index}:label"] == f"[{index}]"
+    assert many["document"] == many_data and not many["dirty"]
+
+    collapsed_actions = (click(8, "4:/variables:expand") + click(12, "4:/fadeInClips:expand") +
+                         click(16, "4:/fadeOutClips:expand"))
+    collapsed = case("collapsed", collapsed_actions)
+    assert not any(k in collapsed["controls"] for k in ("10:/name", "4:/fadeInClips/0", "4:/fadeOutClips/0"))
+    assert collapsed["document"] == data and not collapsed["dirty"]
+    reopened = case("reopened", collapsed_actions + click(20, "4:/variables:expand"))
+    assert_row(reopened)
+    assert "4:/fadeInClips/0" not in reopened["controls"] and not reopened["dirty"]
+    chinese = case("chinese", click(8, "inspector-language-zh"))
+    assert_row(chinese)
+    assert chinese["propertyLabels"]["4:/variables:name-header"] != "Name"
+    assert chinese["propertyLabels"]["4:/variables:node-header"] != "Node"
+
+    edit = text_edit(8, "10:/name", "RenamedBinding")
+    renamed = case("rename", edit)
+    assert renamed["document"][10]["name"] == "RenamedBinding" and renamed["dirty"]
+    undone = case("rename_undo", edit + [{"frame": 20, "op": "undo"}])
+    assert undone["document"] == data and not undone["dirty"]
+    redone = case("rename_redo", edit + [{"frame": 20, "op": "undo"}, {"frame": 24, "op": "redo"}])
+    assert redone["document"] == renamed["document"] and redone["dirty"]
+    saved = case("save", edit + [{"frame": 20, "op": "save"}])
+    saved_data = json.loads((PREFABS / "Working.prefab").read_text(encoding="utf-8"))
+    assert not saved["dirty"] and saved_data == saved["document"]
+    reloaded = case("reload", source_data=saved_data)
+    assert reloaded["document"] == saved_data and not reloaded["dirty"]
+
+    selection = click(8, "10:/_node:choose") + click(12, "node-choice:6")
+    pending = case("node_cancel", selection + click(16, "reference-close"))
+    assert pending["document"] == data and not pending["dirty"]
+    selected = case("node_select", selection + click(16, "reference-confirm"))
+    assert selected["document"][10]["_node"] == ref(6) and selected["dirty"]
+    dropped, before, after = run(args.exe, "lua_node_drop",
+        click(3, "back") + click(8, "inspector-toggle") + [{"frame": 12, "op": "inspect", "id": 1}] +
+        click(16, "1:section") + drag(24, 6, "10:/_node"), inspect=8, data=data, frames=42)
+    assert dropped["document"][10]["_node"] == ref(6) and dropped["document"][10]["type"] == 2
+    assert dropped["selected"] == 1 and dropped["dirty"] and before == after
+
+    added = case("add", click(8, "4:/variables:add") + text_edit(14, "13:/name", "NewBinding"))
+    assert added["document"][4]["variables"] == [ref(10), ref(13)]
+    assert added["document"][13]["name"] == "NewBinding" and added["document"][13]["type"] == 0
+    reverted = case("add_remove", click(8, "4:/variables:add") + click(14, "4:/variables/1:remove"))
+    assert reverted["document"] == data and not reverted["dirty"]
+    removed = case("remove", click(8, "4:/variables/0:remove"))
+    assert removed["document"][4]["variables"] == [] and removed["dirty"]
+    restored = case("remove_undo", click(8, "4:/variables/0:remove") + [{"frame": 14, "op": "undo"}])
+    assert restored["document"] == data and not restored["dirty"]
+    print("PASS LuaBind compact rows, default expansion, edits, references, history and save/reload")
 
 
 def run_wheel_tests(args):
@@ -748,13 +874,13 @@ def run_widget_tests(args):
     hidden_margin, _, _ = run(args.exe, "widget_hide_margin", widget_scroll + text_edit(4, "3:/_left", "25%") +
         click(14, "3:/@isAlignLeft"), inspect=8, data=widget_fixture(8))
     assert hidden_margin["document"][3]["_left"] == 0.25 and "3:/_left" not in hidden_margin["controls"]
-    target, _, _ = run(args.exe, "widget_target", widget_scroll + click(4, "3:/_target") +
-        click(8, "3:/_target:option:6"), inspect=8, data=widget_fixture())
+    target, _, _ = run(args.exe, "widget_target", widget_scroll + click(4, "3:/_target:choose") +
+        click(8, "node-choice:6") + click(12, "reference-confirm"), inspect=8, data=widget_fixture())
     assert target["document"][3]["_target"] == ref(6) and "reference-confirm" not in target["controls"]
     none_data = widget_fixture()
     none_data[3]["_target"] = ref(6)
-    none, _, _ = run(args.exe, "widget_target_none", widget_scroll + click(4, "3:/_target") +
-        click(8, "3:/_target:option:None"), inspect=8, data=none_data)
+    none, _, _ = run(args.exe, "widget_target_none", widget_scroll + click(4, "3:/_target:choose") +
+        click(8, "node-choice:None") + click(12, "reference-confirm"), inspect=8, data=none_data)
     assert none["document"][3]["_target"] is None
     for name, value in [("ONCE", 0), ("ON_WINDOW_RESIZE", 1), ("ALWAYS", 2)]:
         mode, _, _ = run(args.exe, f"widget_mode_{name}", widget_scroll + click(4, "3:/alignMode") +
@@ -771,12 +897,125 @@ def run_widget_tests(args):
     assert "3:/customNote" in extra["controls"] and before == after
     invalid_target_data = widget_fixture()
     invalid_target_data[3]["_target"] = ref(999)
-    unresolved, before, after = run(args.exe, "widget_invalid_target", widget_scroll + click(4, "3:/_target"),
+    unresolved, before, after = run(args.exe, "widget_invalid_target", widget_scroll,
         inspect=8, data=invalid_target_data)
     assert unresolved["document"][3]["_target"] == ref(999) and before == after
     assert "3:/_target:warning" in unresolved["controls"]
-    assert "3:/_target:option:8" not in unresolved["controls"]
+    assert "3:/_target:choose" in unresolved["controls"]
     print("All Widget GUI scenarios passed; screenshots and reports:", OUT)
+
+
+def run_live_text_tests(args):
+    def key(frame, name):
+        return [{"frame": frame, "op": "key", "key": name, "down": True},
+                {"frame": frame + 1, "op": "key", "key": name, "down": False}]
+
+    def checkpoint(frame):
+        return {"frame": frame, "op": "tree-checkpoint"}
+
+    def states(report):
+        return [e for e in report["events"] if e["op"] == "tree-checkpoint"]
+
+    for kind in ("label", "label_alias", "richtext"):
+        data = fixture()
+        data[1]["_components"] = [ref(2)]
+        data[1]["_children"] = []
+        if kind == "label_alias":
+            del data[2]["_string"]
+        elif kind == "richtext":
+            data[2] = {"__type__": "cc.RichText", "node": ref(1), "_enabled": True,
+                       "_N$string": "Original", "_N$fontSize": 24, "_N$lineHeight": 28,
+                       "_N$maxWidth": 320, "_isSystemFontUsed": True, "_fontFamily": "Arial"}
+        storage = "_string" if kind == "label" else "_N$string"
+        field = "2:/" + storage
+        typed = text_edit(3, field, "中", enter=False) + [checkpoint(10),
+            {"frame": 13, "op": "text", "value": "文"}, checkpoint(16)]
+        typed += key(19, "backspace") + [checkpoint(22),
+            {"frame": 25, "op": "text", "value": "粘贴内容"}, checkpoint(28)]
+        typed += key(31, "ctrl+a") + key(35, "backspace") + [checkpoint(38)]
+        report, before, after = run(args.exe, kind + "_live_text", [checkpoint(2)] + typed + [
+            {"frame": 41, "op": "undo"}, checkpoint(44),
+            {"frame": 47, "op": "redo"}, checkpoint(50)], data=data, frames=54)
+        observed = states(report)
+        assert before == after and not report["error"] and not report["drafts"]
+        for index, expected in enumerate(("中", "中文", "中", "中粘贴内容", ""), 1):
+            state = observed[index]
+            assert state["textInputActive"], (kind, index, state)
+            assert state["document"][2][storage] == expected and state["dirty"]
+            if kind == "label":
+                assert state["document"][2]["_N$string"] == expected
+            assert state["revision"] > observed[index - 1]["revision"]
+            assert state["renderedRevision"] == state["revision"]
+            assert state["imageHash"] != observed[index - 1]["imageHash"]
+        assert observed[6]["document"] == data and not observed[6]["dirty"], "one undo restores all continuous input"
+        assert observed[7]["document"][2][storage] == "" and report["canUndo"] and not report["canRedo"]
+
+        # Enter inserts a newline, then starts a new undo group for subsequent input.
+        newline = text_edit(3, field, "第一行", enter=False) + key(11, "enter") + [checkpoint(15),
+            {"frame": 18, "op": "text", "value": "第二行"}, checkpoint(21),
+            {"frame": 24, "op": "undo"}, checkpoint(27)]
+        report, before, after = run(args.exe, kind + "_live_newline", newline, data=data, frames=30)
+        observed = states(report)
+        assert observed[0]["document"][2][storage] == "第一行\n" and observed[0]["textInputActive"]
+        assert observed[1]["document"][2][storage] == "第一行\n第二行"
+        assert observed[2]["document"][2][storage] == "第一行\n" and before == after
+
+        saved = text_edit(3, field, "保存内容", enter=False) + [{"frame": 11, "op": "save"},
+            {"frame": 15, "op": "text", "value": "追加"}, checkpoint(18),
+            {"frame": 21, "op": "undo"}, checkpoint(24)]
+        report, before, after = run(args.exe, kind + "_live_save", saved, data=data, frames=28)
+        observed = states(report)
+        assert observed[0]["document"][2][storage] == "保存内容追加" and observed[0]["textInputActive"]
+        assert observed[1]["document"][2][storage] == "保存内容" and not report["dirty"]
+        assert before != after and json.loads(after)[2][storage] == "保存内容"
+
+        separated = text_edit(3, field, "First", enter=False) + click(11, "1:/_opacity")
+        separated += text_edit(15, field, "Second", enter=False) + [
+            {"frame": 23, "op": "undo"}, checkpoint(26),
+            {"frame": 29, "op": "undo"}, checkpoint(32)]
+        report, before, after = run(args.exe, kind + "_live_blur", separated, data=data, frames=36)
+        observed = states(report)
+        assert observed[0]["document"][2][storage] == "First"
+        assert observed[1]["document"] == data and not report["canUndo"] and before == after
+
+    # Partially typed RichText markup must be accepted and rendered during editing.
+    markup = "<color=#ff0000>红色"
+    report, before, after = run(args.exe, "richtext_live_markup",
+        text_edit(3, "2:/_N$string", markup, enter=False) + [checkpoint(11),
+            {"frame": 14, "op": "text", "value": "</color>"}, checkpoint(18),
+            {"frame": 21, "op": "undo"}, checkpoint(25)], data=data, frames=28)
+    observed = states(report)
+    assert observed[0]["document"][2]["_N$string"] == markup and observed[0]["textInputActive"]
+    assert observed[1]["document"][2]["_N$string"] == markup + "</color>" and observed[1]["textInputActive"]
+    assert observed[2]["document"] == data and not report["error"] and before == after
+
+    report, before, after = run(args.exe, "live_text_conflict",
+        text_edit(3, "2:/_string", "Local", enter=False) + [
+            {"frame": 11, "op": "set", "id": 2, "path": "/_string", "value": "External"},
+            {"frame": 15, "op": "text", "value": " append"}, checkpoint(19)])
+    assert states(report)[0]["textInputActive"] and report["document"][2]["_string"] == "External"
+    assert report["drafts"] and "其他分页" in report["error"] and before == after
+
+    shared = text_edit(3, "2:/_string", "First tab", enter=False) + [
+        {"frame": 11, "op": "new-tab", "path": str(PREFABS / "Working.prefab")},
+        {"frame": 15, "op": "inspect", "id": 1}]
+    shared += text_edit(19, "2:/_string", "Second tab", enter=False) + [
+        {"frame": 27, "op": "undo"}, checkpoint(31),
+        {"frame": 35, "op": "activate-tab", "tab": 1},
+        {"frame": 39, "op": "undo"}, checkpoint(43)]
+    report, before, after = run(args.exe, "live_text_shared_tabs", shared, frames=46)
+    observed = states(report)
+    assert observed[0]["document"][2]["_string"] == "First tab"
+    assert observed[1]["document"] == fixture() and not report["canUndo"] and before == after
+
+    # Non-text properties retain their existing deferred submission behavior.
+    for target, object_id, storage, value in (("1:/_name", 1, "_name", "Pending"),
+                                               ("1:/_opacity", 1, "_opacity", "128")):
+        report, before, after = run(args.exe, "text_scope_" + storage,
+            text_edit(3, target, value, enter=False) + [checkpoint(12)])
+        assert states(report)[0]["textInputActive"] and report["drafts"] and not report["dirty"]
+        assert report["document"][object_id][storage] == fixture()[object_id][storage] and before == after
+    print("All live text GUI scenarios passed; screenshots and reports:", OUT)
 
 
 if __name__ == "__main__":

@@ -83,6 +83,43 @@ int main() {
         check(!d.set(1, "/_opacity", 999).empty() && d.set(2, "/_string", "First").empty() && d.canRedo(), "invalid and no-op edits preserve redo");
         check(d.set(2, "/_string", "Branch").empty() && !d.canRedo(), "new edit clears redo branch");
 
+        auto live = document("live_text.prefab");
+        uint64_t session = 0;
+        int liveNotifications = 0;
+        live.onEdited = [&](const EditDocument&) { ++liveNotifications; };
+        const auto liveBefore = live.doc.arr;
+        auto liveRevision = live.revision;
+        for (const auto* text : {"A", "AB", "ABC"}) {
+            check(live.setTextDuringEdit(2, "/_string", text, session).empty(), "live text accepts input");
+            check(live.doc.arr[2]["_N$string"] == text && live.revision > liveRevision && live.dirty(),
+                  "each input updates aliases, dirty state and revision");
+            check(live.canUndo() && !live.historyBusy(), "live text does not hold the document busy across frames");
+            liveRevision = live.revision;
+        }
+        check(liveNotifications == 3, "every live update notifies preview observers");
+        check(live.undo() && live.doc.arr == liveBefore && !live.canUndo(), "continuous input is one undo");
+        check(live.redo() && live.doc.arr[2]["_string"] == "ABC", "redo restores final input");
+        session = 0;
+        check(live.setTextDuringEdit(2, "/_N$string", "New session", session).empty(), "alias input in a new session");
+        check(live.undo() && live.doc.arr[2]["_string"] == "ABC", "new session has its own undo step");
+        check(live.setTextDuringEdit(2, "/_string", "After undo", session).empty(), "typing after undo starts a new branch");
+        check(live.undo() && live.doc.arr[2]["_string"] == "ABC", "undo cannot merge across history restore");
+        live.discard(); session = 0;
+        check(live.setTextDuringEdit(2, "/_string", "Temporary", session).empty() &&
+              live.setTextDuringEdit(2, "/_string", "Original", session).empty(), "restore original within live session");
+        check(!live.canUndo() && !live.dirty(), "net-zero live session leaves no undo entry");
+        check(live.setTextDuringEdit(2, "/_string", "Before other edit", session).empty(), "resume after net-zero input");
+        check(live.set(1, "/_opacity", 128).empty(), "unrelated edit between input frames");
+        check(live.setTextDuringEdit(2, "/_string", "After other edit", session).empty(), "resume after unrelated edit");
+        check(live.undo() && live.doc.arr[2]["_string"] == "Before other edit" && live.doc.arr[1]["_opacity"] == 128,
+              "live group never absorbs unrelated changes");
+        check(live.undo() && live.doc.arr[1]["_opacity"] == 255, "unrelated change has its own history");
+        live.discard(); session = 0;
+        check(live.setTextDuringEdit(2, "/_string", "Saved", session).empty() && live.save().empty(), "save live text");
+        check(live.setTextDuringEdit(2, "/_string", "After save", session).empty() && live.undo() && !live.dirty(),
+              "save splits the live session even while input stays active");
+        check(!live.setTextDuringEdit(1, "/_name", "Rejected", session).empty(), "live API only edits visible text components");
+
         auto property = document("property.prefab");
         roundTrip(property, [&] { check(property.set(1, "/@rotation/z", 90).empty(), "edit rotation and quaternion"); });
         auto offset = document("offset.prefab");

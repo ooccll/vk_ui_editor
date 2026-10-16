@@ -24,6 +24,17 @@
 namespace inspector {
 namespace {
 const ImVec4 kEditableTextColor(1, 0.55f, 0, 1);
+// 仅由 UI 线程访问；跨 Inspector/分页共享，并随 gui_state.json 落盘。
+// 按引用类型分组，组内最近使用过的搜索词排在前面。
+std::map<std::string, std::vector<std::string>> referenceSearchHistory;
+constexpr size_t kReferenceSearchHistoryLimit = 10;
+std::string referenceSearchType(const std::string& type) { return type.empty() ? "Object" : type; }
+std::string trimSearchTerm(const std::string& value) {
+    size_t begin = 0, end = value.size();
+    while (begin < end && std::isspace(static_cast<unsigned char>(value[begin]))) ++begin;
+    while (end > begin && std::isspace(static_cast<unsigned char>(value[end - 1]))) --end;
+    return value.substr(begin, end - begin);
+}
 void pushEditableTextColor(bool readOnly) {
     const bool disabled = readOnly || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled);
     ImGui::PushStyleColor(ImGuiCol_Text, disabled ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : kEditableTextColor);
@@ -34,6 +45,47 @@ std::string token(const std::string& s) {
     return out;
 }
 std::string fieldId(int id, const std::string& path) { return std::to_string(id) + ":" + path; }
+int layoutPropertyInt(const ordered_json& object, const char* name, int fallback) {
+    const auto value = propertyValue(object, propertyFor(object, name));
+    return value.is_number() ? value.get<int>() : fallback;
+}
+bool layoutPropertyVisible(const ordered_json& object, const Property& property) {
+    if (objectType(object) != "cc.Layout") return true;
+
+    const int type = layoutPropertyInt(object, "type", 0);
+    const int resize = layoutPropertyInt(object, "resizeMode", 0);
+    const std::string name = property.name.empty() ? property.key : property.name;
+    if (name == "cellSize") {
+        return type == 3 && resize == 2; // GRID + CHILDREN
+    }
+    if (name == "startAxis") {
+        return type == 3;
+    }
+    if (name == "paddingLeft" || name == "paddingRight") {
+        return type == 0 || type == 1 || type == 3;
+    }
+    if (name == "paddingTop" || name == "paddingBottom") {
+        return type == 0 || type == 2 || type == 3;
+    }
+    if (name == "spacingX") {
+        return type == 1 || type == 3;
+    }
+    if (name == "spacingY") {
+        return type == 2 || type == 3;
+    }
+    if (name == "verticalDirection") {
+        return type == 2 || type == 3;
+    }
+    if (name == "horizontalDirection") {
+        return type == 1 || type == 3;
+    }
+    return true;
+}
+float luaVariableNameOffset(size_t count, float scale) {
+    const auto lastIndex = "[" + std::to_string(count > 0 ? count - 1 : 0) + "]";
+    return ImGui::CalcTextSize("-").x + 2 * ImGui::GetStyle().FramePadding.x +
+        ImGui::CalcTextSize(lastIndex.c_str()).x + 6 * scale;
+}
 void fitPropertyComboOptions(float textWidth) {
     const auto& style = ImGui::GetStyle();
     const float maximum = std::max(1.0f, ImGui::GetWindowViewport()->WorkSize.x - 2 * style.WindowPadding.x);
@@ -446,6 +498,9 @@ void Inspector::invalidateAssets() {
     previewImage_ = pr::Image();
 }
 void Inspector::reset() {
+    finishTextEdit();
+    referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; wheelSlider_ = false;
+    referenceDropChoice_ = ReferenceDropChoice{};
     pssPicker_.close();
     clearPreview();
     requestThumbnails({});
@@ -463,8 +518,10 @@ void Inspector::prepareWheel(bool enabled) {
     auto& g = *GImGui;
     if (wheelInput_ && ImGui::GetKeyOwner(ImGuiKey_MouseWheelY) == wheelInput_)
         ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, ImGuiKeyOwner_NoOwner);
-    if (!enabled || !wheelInput_ || wheelFrame_ != g.FrameCount || g.ActiveId != wheelInput_ ||
-        g.InputTextState.ID != wheelInput_ || g.IO.AppFocusLost ||
+    const bool focused = wheelSlider_ ? (referenceOpacityFocused_ && g.NavId == wheelInput_ &&
+        (!g.ActiveId || g.ActiveId == wheelInput_)) :
+        (g.ActiveId == wheelInput_ && g.InputTextState.ID == wheelInput_);
+    if (!enabled || !wheelInput_ || wheelFrame_ != g.FrameCount || !focused || g.IO.AppFocusLost ||
         (g.OpenPopupStack.Size && (!wheelInPicker_ || !picker_.open || !picker_.nineSliceEditing ||
             !g.OpenPopupStack.back().Window || !ImGui::FindWindowByID(wheelWindow_) ||
             !ImGui::IsWindowWithinBeginStackOf(ImGui::FindWindowByID(wheelWindow_), g.OpenPopupStack.back().Window)))) {
@@ -481,6 +538,12 @@ void Inspector::prepareWheel(bool enabled) {
         } else if (g.IO.ConfigInputTrickleEventQueue &&
             (event.Type == ImGuiInputEventType_MouseWheel || event.Type == ImGuiInputEventType_MouseButton ||
              event.Type == ImGuiInputEventType_Key || event.Type == ImGuiInputEventType_Text)) break;
+    }
+    if (wheelSlider_) for (const auto& event : g.InputEventsQueue) {
+        if (event.Type == ImGuiInputEventType_MouseButton && event.MouseButton.Down &&
+            !ImRect(ImVec2(wheelRect_.x, wheelRect_.y), ImVec2(wheelRect_.z, wheelRect_.w)).Contains(position)) {
+            referenceOpacityFocused_ = false; wheelRemainder_ = 0; return;
+        }
     }
     ImGuiWindow *hovered = nullptr, *underMoving = nullptr;
     ImGui::FindHoveredWindowEx(position, false, &hovered, &underMoving);
@@ -666,6 +729,7 @@ ordered_json Inspector::pickerState() const {
     return {{"open", picker_.open}, {"current", picker_.value}, {"pending", picker_.pending},
         {"grid", picker_.grid}, {"atlas", picker_.atlasFilter}, {"expanded", expanded},
         {"thumbnailSize", picker_.thumbnailSize},
+        {"atlasScrollY", picker_.atlasTreeScrollY},
         {"previewMode", picker_.previewMode}, {"nineSliceEditing", picker_.nineSliceEditing},
         {"nineSliceAvailable", picker_.nineSliceAvailable}, {"nineSliceDirty", picker_.nineSliceDirty},
         {"nineSliceLeft", picker_.nineSliceLeft}, {"nineSliceRight", picker_.nineSliceRight},
@@ -957,9 +1021,18 @@ void Inspector::selectPending(const ordered_json& value, const std::string& labe
     if (changed) startPreview(value, picker_.pendingLabel);
     if (catalog_ && catalog_->ready && value.is_object()) {
         for (const auto& c : catalog_->choices) if (value.value("__uuid__", "") == c.uuid) {
+            if (picker_.property.type == "cc.SpriteFrame" && picker_.search[0] != '\0')
+                syncAtlasTreeSelection(c.source);
             setReferenceLog(c.path + "\n" + c.uuid); break;
         }
     } else setReferenceLog(label);
+}
+void Inspector::syncAtlasTreeSelection(const std::string& source) {
+    if (source.empty()) return;
+    picker_.atlasFilter = source;
+    for (size_t pos = source.find('\\'); pos != std::string::npos; pos = source.find('\\', pos + 1))
+        picker_.treeOpen[source.substr(0, pos)] = true;
+    picker_.atlasScrollSelection = true;
 }
 void Inspector::setReferenceLog(const std::string& text) {
     const auto normalized = displayPath(text);
@@ -970,6 +1043,7 @@ void Inspector::setReferenceLog(const std::string& text) {
 std::string Inspector::referenceLog() const { return picker_.logText.c_str(); }
 void Inspector::closePicker(bool commit) {
     if (commit) queue(picker_.id, picker_.path, picker_.pending);
+    recordPickerSearchTerm();
     clearPreview();
     resetNineSliceEditor();
     picker_.open = false;
@@ -981,6 +1055,7 @@ bool Inspector::hasDrafts() const {
     return !actions_.empty();
 }
 void Inspector::forgetRemovedObjects(const std::set<int>& objects) {
+    if (liveTextDraft_ && objects.count(liveTextDraft_->id)) finishTextEdit();
     if(objects.count(pssComponent_) || objects.count(pssNode_))pssPicker_.close();
     if (objects.empty()) return;
     for (auto it = drafts_.begin(); it != drafts_.end();) {
@@ -1074,8 +1149,20 @@ void Inspector::itemTooltip(const std::string& text, float scale) {
         ImGui::EndTooltip();
     }
 }
+void Inspector::finishTextEdit() {
+    liveTextDraft_ = nullptr; liveTextSession_ = 0; liveTextInput_ = 0; liveTextFrame_ = -1;
+}
 bool Inspector::commitDraft(Draft& d) {
     if (!d.touched) return true;
+    if (liveTextDraft_ && liveTextDraft_ != &d) finishTextEdit();
+    if (d.applyTemporary) {
+        ordered_json value;
+        d.error = parseNumber(std::string(d.buffer.c_str()), d.integer, false, value);
+        if (d.error.empty()) d.error = d.applyTemporary(value.get<double>());
+        if (!d.error.empty()) return false;
+        d.original = value; d.touched = false;
+        return true;
+    }
     std::string cap = d.widgetOffset;
     if (!cap.empty()) cap[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(cap[0])));
     if (!document_->validObject(d.id) || document_->value(d.id, d.path) != d.storedOriginal ||
@@ -1085,18 +1172,6 @@ bool Inspector::commitDraft(Draft& d) {
         return false;
     }
     const std::string text(d.buffer.c_str());
-    if (d.spriteFrame) {
-        ordered_json value;
-        if (!resolveSpriteFrameText(text, value, d.error)) return false;
-        const auto e = document_->set(d.id, d.path, value);
-        if (!e.empty()) { d.error = e; return false; }
-        d.original = value;
-        d.storedOriginal = document_->value(d.id, d.path);
-        d.touched = false;
-        d.conflicted = false;
-        d.error.clear();
-        return true;
-    }
     if (!d.widgetOffset.empty()) {
         d.error = document_->setWidgetOffset(d.id, d.widgetOffset, text);
         if (!d.error.empty()) return false;
@@ -1113,14 +1188,16 @@ bool Inspector::commitDraft(Draft& d) {
         if (!d.error.empty()) return false;
     } else value = text;
     d.error.clear();
-    const auto e = document_->set(d.id, d.path, value);
+    const auto e = liveTextDraft_ == &d
+        ? document_->setTextDuringEdit(d.id, d.path, value.get<std::string>(), liveTextSession_)
+        : document_->set(d.id, d.path, value);
     if (!e.empty()) { d.error = e; return false; }
     d.original = value; d.storedOriginal = document_->value(d.id, d.path); d.touched = false; d.conflicted = false;
     return true;
 }
-double Inspector::numericWheelTicks(bool inPicker) {
-    if (!ImGui::IsItemActive() || (GImGui->LastItemData.ItemFlags & ImGuiItemFlags_Disabled)) return 0;
-    wheelInPicker_ = inPicker;
+double Inspector::numericWheelTicks(bool inPicker, bool slider) {
+    if (!(slider ? (referenceOpacityFocused_ && (ImGui::IsItemFocused() || ImGui::IsItemActive())) : ImGui::IsItemActive()) || (GImGui->LastItemData.ItemFlags & ImGuiItemFlags_Disabled)) return 0;
+    wheelInPicker_ = inPicker; wheelSlider_ = slider;
     const ImGuiID input = ImGui::GetItemID();
     if (wheelInput_ != input) wheelRemainder_ = 0;
     wheelInput_ = input; wheelWindow_ = ImGui::GetCurrentWindow()->ID; wheelFrame_ = ImGui::GetFrameCount();
@@ -1181,6 +1258,8 @@ void Inspector::adjustWithWheel(Draft& d, const Property& property) {
     error.clear();
 }
 bool Inspector::flush(EditDocument& document) {
+    if (document_ != &document || !actions_.empty() || (liveTextDraft_ &&
+        (ImGui::GetActiveID() != liveTextInput_ || ImGui::GetIO().AppFocusLost))) finishTextEdit();
     document_ = &document;
     forgetRemovedObjects(document.removedObjects);
     bool ok = true;
@@ -1231,8 +1310,10 @@ bool Inspector::flush(EditDocument& document) {
     return ok;
 }
 bool Inspector::commitAll(EditDocument& document) {
+    finishTextEdit();
     document_ = &document;
     bool ok = flush(document);
+    for (auto& kv : referenceDrafts_) if (!commitDraft(kv.second)) { error = kv.second.error; ok = false; }
     for (auto& kv : drafts_) if (!commitDraft(kv.second)) { error = kv.second.error; ok = false; }
     if (ok) error.clear();
     return ok;
@@ -1361,38 +1442,123 @@ std::string Inspector::referenceName(const ordered_json& v) const {
     }
     return v.dump();
 }
-bool Inspector::resolveSpriteFrameText(const std::string& text, ordered_json& value, std::string& message) const {
-    const auto query = trim(text);
-    if (query.empty()) {
-        value = nullptr;
-        message.clear();
-        return true;
+void Inspector::drawReferenceProperties(const std::string& identity, const ordered_json& values, float scale,
+    const std::function<std::string(const std::string&, double)>& apply) {
+    scale_ = scale;
+    controlRects.clear(); propertyLabels.clear();
+    if (referenceIdentity_ != identity) {
+        referenceIdentity_ = identity; referenceDrafts_.clear(); referenceOpacityFocused_ = false; error.clear();
     }
-    if (!catalog_ || !catalog_->ready) {
-        message = "正在读取 SpriteFrame 资源目录，请稍后重试";
-        return false;
+    ImGui::PushID(identity.c_str());
+    const bool open = ImGui::CollapsingHeader("Node###reference-node", ImGuiTreeNodeFlags_DefaultOpen);
+    record("reference:section");
+    itemTooltip("此节点是临时节点，用来显示参考图，不会保存到prefab中", scale_);
+    auto input = [&](const char* field, double minimum, double maximum, bool integer) {
+        const std::string key = std::string("reference:") + field;
+        const auto value = values.at(field);
+        auto& draft = referenceDrafts_[key];
+        if (draft.buffer.empty() || (!draft.touched && draft.original != value)) {
+            draft.original = value; draft.error.clear(); draft.integer = integer;
+            draft.buffer = scalarText(value); draft.buffer.resize(draft.buffer.size() + 128, '\0');
+        }
+        draft.applyTemporary = [apply, field = std::string(field), minimum, maximum](double number) {
+            if (!std::isfinite(number) || number < minimum || number > maximum)
+                return std::string("数值超出允许范围");
+            return apply(field, number);
+        };
+        Property property; property.integer = integer; property.min = minimum; property.max = maximum;
+        property.wheelStep = 1;
+        ImGui::PushID(field); ImGui::SetNextItemWidth(-1);
+        drawScalarInput(draft, property, "##value", true);
+        record(key); propertyLabels[key + ":value"] = draft.buffer.c_str();
+        ImGui::PopID();
+    };
+    auto row = [&](const char* label, const char* key) {
+        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+        const auto caption = inspectorLabel(label, language_);
+        ImGui::TextWrapped("%s", caption.c_str());
+        record(std::string("reference:") + key + ":label");
+        propertyLabels[std::string("reference:") + key + ":label"] = caption;
+        ImGui::TableSetColumnIndex(1);
+    };
+    if (open && ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.43f);
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.57f);
+        for (bool size : {false, true}) {
+            row(size ? "Size" : "Position", size ? "size" : "position");
+            const float width = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2;
+            for (int axis = 0; axis < 2; ++axis) {
+                const char* field = size ? (axis ? "height" : "width") : (axis ? "y" : "x");
+                if (axis) ImGui::SameLine();
+                ImGui::BeginGroup();
+                ImGui::BeginChild(field, ImVec2(width, ImGui::GetFrameHeight()), ImGuiChildFlags_None,
+                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(size ? (axis ? "H" : "W") : (axis ? "Y" : "X"));
+                ImGui::SameLine(0, 3 * scale_);
+                input(field, size ? 1 : -std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), false);
+                ImGui::EndChild(); ImGui::EndGroup();
+            }
+        }
+        row("Opacity", "opacity");
+        float percent = values.at("opacity").get<float>();
+        ImGui::SetNextItemWidth(-1);
+        pushEditableTextColor(false);
+        bool changed = ImGui::SliderFloat("##reference-opacity", &percent, 0, 100, "%.0f%%",
+            ImGuiSliderFlags_AlwaysClamp);
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemClicked()) referenceOpacityFocused_ = true;
+        else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::GetIO().AppFocusLost)
+            referenceOpacityFocused_ = false;
+        const auto ticks = numericWheelTicks(false, true);
+        if (ticks) {
+            percent = std::clamp(percent + float(ticks) * (ImGui::GetIO().KeyShift ? 10.f : 1.f), 0.f, 100.f);
+            changed = true;
+            if (auto* state = ImGui::GetInputTextState(ImGui::GetItemID())) state->ReloadUserBufAndKeepSelection();
+        }
+        if (changed) {
+            if (!std::isfinite(percent)) error = "需要有效百分比";
+            else error = apply("opacity", std::clamp(double(percent), 0., 100.));
+        }
+        record("reference:opacity");
+        propertyLabels["reference:opacity:value"] = wheelNumberText(percent) + "%";
+        itemTooltip("拖动调整透明度；Ctrl+单击输入百分比；点击后滚轮每格调整 1%，Shift 调整 10%", scale_);
+        ImGui::EndTable();
     }
-    const auto normalized = lower(displayPath(query));
-    std::vector<std::string> matches;
-    {
-        std::lock_guard<std::mutex> lock(catalog_->mutex);
-        for (const auto& choice : catalog_->choices) {
-            if (choice.type != "cc.SpriteFrame") continue;
-            if (lower(choice.uuid) == normalized || lower(displayPath(choice.name)) == normalized)
-                matches.push_back(choice.uuid);
+    ImGui::Spacing(); ImGui::PopID();
+}
+
+void Inspector::drawScalarInput(Draft& d, const Property& p, const char* label, bool showError, bool liveText) {
+    const bool hadError = !d.error.empty();
+    if (hadError) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.32f, 0.12f, 0.12f, 1));
+    ImGuiInputTextFlags flags = ImGuiInputTextFlags_CallbackResize;
+    if (d.original.is_number()) flags |= ImGuiInputTextFlags_CharsScientific;
+    bool submit = false;
+    pushEditableTextColor(p.readOnly);
+    if (p.multiline && d.original.is_string())
+        ImGui::InputTextMultiline(label, d.buffer.data(), d.buffer.size(), ImVec2(-1, 76 * scale_), flags, resizeBuffer, &d.buffer);
+    else submit = ImGui::InputText(label, d.buffer.data(), d.buffer.size(), flags | ImGuiInputTextFlags_EnterReturnsTrue, resizeBuffer, &d.buffer);
+    ImGui::PopStyleColor();
+    const bool edited = ImGui::IsItemEdited();
+    if (edited) {
+        d.touched = true; d.error.clear();
+        if (liveText && liveTextDraft_ != &d) {
+            finishTextEdit(); liveTextDraft_ = &d; liveTextInput_ = ImGui::GetItemID();
         }
     }
-    if (matches.empty()) {
-        message = "找不到 SpriteFrame：" + query;
-        return false;
+    if (liveTextDraft_ == &d) liveTextFrame_ = ImGui::GetFrameCount();
+    if (d.original.is_number()) adjustWithWheel(d, p);
+    if ((liveText && edited) || submit || ImGui::IsItemDeactivatedAfterEdit()) {
+        if (!commitDraft(d)) error = d.error;
+        else error.clear();
     }
-    if (matches.size() > 1) {
-        message = "SpriteFrame 名称不唯一，请使用完整 UUID：" + query;
-        return false;
+    // 多行回车仍插入换行，同时作为连续编辑的分界。
+    if (liveTextDraft_ == &d && (submit || ImGui::IsItemDeactivated() || ImGui::GetIO().AppFocusLost ||
+        (ImGui::IsItemActive() && ImGui::IsKeyPressed(ImGuiKey_Enter, false)))) finishTextEdit();
+    if (hadError) ImGui::PopStyleColor();
+    if (!d.error.empty() && showError) {
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", d.error.c_str());
     }
-    value = ordered_json{{"__uuid__", matches.front()}};
-    message.clear();
-    return true;
 }
 void Inspector::drawScalar(int id, const std::string& path, const Property& p, const ordered_json& v, const char* label) {
     const std::string key = fieldId(id, path);
@@ -1435,33 +1601,15 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
         ImGui::PopStyleColor();
     } else if (v.is_number() || v.is_string()) {
         auto& d = drafts_[key];
-        if (d.id < 0 || (!d.touched && d.original != v)) {
+        if (d.id < 0 || (!d.touched && liveTextDraft_ != &d && d.original != v)) {
             d.id = id; d.path = path; d.original = v; d.error.clear();
             d.storedOriginal = document_->value(id, path); d.conflicted = false;
             d.integer = p.integer;
-            d.spriteFrame = false;
             d.buffer = scalarText(v); d.buffer.resize(d.buffer.size() + 128, '\0');
         }
-        const bool hadError = !d.error.empty();
-        if (hadError) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.32f, 0.12f, 0.12f, 1));
-        ImGuiInputTextFlags flags = ImGuiInputTextFlags_CallbackResize;
-        if (v.is_number()) flags |= ImGuiInputTextFlags_CharsScientific;
-        bool submit = false;
-        pushEditableTextColor(p.readOnly);
-        if (p.multiline && v.is_string())
-            ImGui::InputTextMultiline(label, d.buffer.data(), d.buffer.size(), ImVec2(-1, 76 * scale_), flags, resizeBuffer, &d.buffer);
-        else submit = ImGui::InputText(label, d.buffer.data(), d.buffer.size(), flags | ImGuiInputTextFlags_EnterReturnsTrue, resizeBuffer, &d.buffer);
-        ImGui::PopStyleColor();
-        if (ImGui::IsItemEdited()) { d.touched = true; d.error.clear(); }
-        if (v.is_number()) adjustWithWheel(d, p);
-        if (submit || ImGui::IsItemDeactivatedAfterEdit()) {
-            if (!commitDraft(d)) error = d.error;
-            else error.clear();
-        }
-        if (hadError) ImGui::PopStyleColor();
-        if (!d.error.empty() && objectType(document_->doc.arr[id]) != "cc.Widget") {
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", d.error.c_str());
-        }
+        const auto type = objectType(document_->doc.arr[id]);
+        const bool liveText = (type == "cc.Label" || type == "cc.RichText") && p.name == "string" && v.is_string();
+        drawScalarInput(d, p, label, type != "cc.Widget", liveText);
     } else ImGui::TextDisabled("%s", scalarText(v).c_str());
     record(key);
     if (!clippedCaption.empty()) itemTooltip(clippedCaption, scale_);
@@ -1475,88 +1623,226 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
 void Inspector::drawSpriteFrameReference(int id, const std::string& path, const Property& p, const ordered_json& v) {
     const std::string key = fieldId(id, path);
     ensureCatalog();
-    auto& d = drafts_[key];
-    const auto display = v.is_null() ? std::string() : displayPath(referenceName(v));
-    if (d.id < 0 || (!d.touched && d.original != v)) {
-        d.id = id;
-        d.path = path;
-        d.original = v;
-        d.storedOriginal = document_->value(id, path);
-        d.conflicted = false;
-        d.spriteFrame = true;
-        d.error.clear();
-        d.buffer = display;
-        d.buffer.resize(d.buffer.size() + 128, '\0');
-    }
-    if (!d.touched && d.original == v && std::string(d.buffer.c_str()) != display) {
-        d.buffer = display;
-        d.buffer.resize(d.buffer.size() + 128, '\0');
-    }
+    const auto fullDisplay = v.is_null() ? std::string() : displayPath(referenceName(v));
+    const auto display = v.is_null() ? std::string() : spriteFileName(fullDisplay);
+    propertyLabels[key + ":value"] = display;
 
     const float buttonWidth = ImGui::CalcTextSize("选择").x + 2 * ImGui::GetStyle().FramePadding.x;
-    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - ImGui::GetStyle().ItemSpacing.x);
-    const bool hadError = !d.error.empty();
-    ImGui::BeginChild("##sprite-frame-input", ImVec2(width, ImGui::GetFrameHeight()), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar);
-    if (hadError) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.32f, 0.12f, 0.12f, 1));
-    bool submit = false;
-    pushEditableTextColor(p.readOnly);
-    submit = ImGui::InputText("##sprite-frame-value", d.buffer.data(), d.buffer.size(),
-                              ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_EnterReturnsTrue,
-                              resizeBuffer, &d.buffer);
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - ImGui::GetStyle().ItemSpacing.x));
+    std::string text = display;
+    text.push_back('\0');
+    pushEditableTextColor(true);
+    ImGui::InputText("##sprite-frame-value", text.data(), text.size(), ImGuiInputTextFlags_ReadOnly);
     ImGui::PopStyleColor();
-    if (ImGui::IsItemEdited()) { d.touched = true; d.error.clear(); }
-    if (submit || ImGui::IsItemDeactivatedAfterEdit()) {
-        if (!commitDraft(d)) error = d.error;
-        else error.clear();
-    }
     record(key);
-    if (!d.error.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", d.error.c_str());
-    if (d.conflicted && ImGui::BeginPopupContextItem("##sprite-frame-conflict")) {
-        if (ImGui::MenuItem("恢复当前值")) {
-            d.id = -1; d.touched = false; d.conflicted = false; d.error.clear(); error.clear();
-        }
-        record("draft-restore:" + key);
-        ImGui::EndPopup();
-    }
-    if (hadError) ImGui::PopStyleColor();
-    ImGui::EndChild();
     ImGui::SameLine();
-
-    bool canOpen = true;
     if (ImGui::Button("选择")) {
-        auto draft = drafts_.find(key);
-        if (draft != drafts_.end() && draft->second.touched && !commitDraft(draft->second)) {
-            error = draft->second.error;
-            canOpen = false;
-        }
-        if (canOpen && draft != drafts_.end() && !draft->second.error.empty()) {
-            error = draft->second.error;
-            canOpen = false;
-        }
-        if (canOpen && !flush(*document_)) canOpen = false;
-        if (canOpen) {
+        if (flush(*document_)) {
             const auto current = document_->value(id, path);
             const auto currentDisplay = current.is_null() ? std::string() : displayPath(referenceName(current));
-            picker_.requested = true; picker_.open = true; picker_.id = id; picker_.path = path;
-            picker_.property = p; picker_.value = current; picker_.pending = current;
-            picker_.currentLabel = picker_.pendingLabel = currentDisplay;
-            std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
-            std::snprintf(picker_.pendingText, sizeof(picker_.pendingText), "%s", picker_.pendingLabel.c_str());
-            picker_.scrollSelection = true; picker_.scrollTop = false;
-            picker_.atlasReady = false; picker_.previewMode = 0;
-            setReferenceLog(currentDisplay);
-            picker_.search[0] = '\0';
-            picker_.genericAsset = current.is_object() && current.contains("__uuid__");
-            startPreview(current, picker_.pendingLabel);
+            openReferencePicker(id, path, p, current, currentDisplay);
         }
     }
     record(key + ":choose");
+}
+void Inspector::openReferencePicker(int id, const std::string& path, const Property& p,
+                                    const ordered_json& value, const std::string& display) {
+    picker_.requested = true; picker_.open = true; picker_.id = id; picker_.path = path;
+    picker_.property = p; picker_.value = value; picker_.pending = value;
+    picker_.currentLabel = picker_.pendingLabel = displayPath(display);
+    std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
+    std::snprintf(picker_.pendingText, sizeof(picker_.pendingText), "%s", picker_.pendingLabel.c_str());
+    picker_.atlasReady = false; picker_.atlasScrollSelection = false; picker_.previewMode = 0;
+    setReferenceLog(display);
+    resetPickerSearch();
+    picker_.genericAsset = value.is_object() && value.contains("__uuid__");
+    if (fontType(p.type)) {
+        const auto& owner = document_->doc.arr[id];
+        picker_.originalSample = fontSample(owner);
+        const auto size = owner.value("_fontSize", ordered_json(32));
+        picker_.sampleSize = size.is_number() ? std::clamp(size.get<float>(), 8.0f, 128.0f) : 32;
+        picker_.sampleEdited = picker_.lightBackground = false;
+        picker_.samplePreset = picker_.originalSample.empty() ? -1 : 0;
+        const std::string sample = picker_.originalSample.empty() ? "中文字体 AaBb 0123456789" : picker_.originalSample;
+        std::snprintf(picker_.sample, sizeof(picker_.sample), "%s", sample.c_str());
+        picker_.fontFilter = 0; picker_.sampleSerial = 0;
+        picker_.sampleScale = scale_;
+    }
+    startPreview(value, picker_.pendingLabel);
+}
+std::vector<int> Inspector::nodeReferenceCandidates(int id, const Property& p, int node, std::string& reason) const {
+    if (p.readOnly) { reason = "该引用为只读，不能设置"; return {}; }
+    if (!document_->validObject(id) || !document_->validObject(node) || !isNode(document_->doc.arr[node])) {
+        reason = "节点或引用字段已失效"; return {};
+    }
+    if (p.type.empty() || p.type == "Object" || p.type == "cc.Node") {
+        if (objectType(document_->doc.arr[id]) == "cc.Widget" && p.name == "target") {
+            std::set<int> visited;
+            for (int parent = parentNodeId(document_->doc.arr, nodeOfComponent(document_->doc.arr, id));
+                 document_->validObject(parent) && visited.insert(parent).second;
+                 parent = parentNodeId(document_->doc.arr, parent)) if (parent == node) return {node};
+            reason = "Widget Target 必须是当前节点的祖先"; return {};
+        }
+        return {node};
+    }
+    std::vector<int> candidates;
+    for (int component : compIds(document_->doc.arr, node)) {
+        if (!document_->validObject(component) || !isComponent(document_->doc.arr[component])) continue;
+        if (p.type == "cc.Component" || isAssignable(objectType(document_->doc.arr[component]), p.type))
+            candidates.push_back(component);
+    }
+    if (candidates.empty()) reason = "该节点没有匹配的组件：" + p.type;
+    return candidates;
+}
+void Inspector::drawNodeReference(int id, const std::string& path, const Property& p,
+                                  const ordered_json& value, const std::string& display, bool validReference) {
+    const auto key = fieldId(id, path);
+    const float buttonWidth = ImGui::CalcTextSize("选择").x + 2 * ImGui::GetStyle().FramePadding.x;
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - ImGui::GetStyle().ItemSpacing.x));
+    std::string text = display;
+    const int referenced = refId(value);
+    // display 保留完整路径及非法引用诊断；仅正常的直接节点引用缩短名称。
+    if (validReference && document_->validObject(referenced) && isNode(document_->doc.arr[referenced]))
+        text = document_->doc.arr[referenced].value("_name", "");
+    propertyLabels[key + ":value"] = text;
+    text.push_back('\0');
+    pushEditableTextColor(p.readOnly);
+    ImGui::InputText("##node-reference-value", text.data(), text.size(), ImGuiInputTextFlags_ReadOnly);
+    ImGui::PopStyleColor();
+    record(key);
+    if (ImGui::BeginDragDropTarget()) {
+        const auto* payload = ImGui::GetDragDropPayload();
+        if (payload && payload->IsDataType(kNodeDragType) && payload->DataSize == sizeof(NodeDragPayload)) {
+            const auto source = *static_cast<const NodeDragPayload*>(payload->Data);
+            std::string reason;
+            std::vector<int> candidates;
+            if (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled) reason = "当前不能修改引用";
+            else if (!nodeDragValid || !nodeDragValid(source) || source.document != document_)
+                reason = "拖动节点不属于当前文档，或已失效";
+            else candidates = nodeReferenceCandidates(id, p, source.node, reason);
+            if (candidates.empty()) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
+                ImGui::SetTooltip("%s", reason.c_str());
+                if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) error = reason;
+            } else if (const auto* accepted = ImGui::AcceptDragDropPayload(kNodeDragType, ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+                if (accepted->IsDelivery()) {
+                    if (commitAll(*document_)) {
+                        error.clear();
+                        if (candidates.size() == 1) queue(id, path, mkRef(candidates.front()));
+                        else {
+                            referenceDropChoice_ = ReferenceDropChoice{};
+                            auto& choice = referenceDropChoice_;
+                            choice.source = source; choice.owner = id; choice.ownerToken = document_->objectToken(id);
+                            choice.path = path; choice.property = p; choice.requested = true;
+                            for (int candidate : candidates) choice.candidates.emplace_back(candidate, document_->objectToken(candidate));
+                        }
+                    }
+                }
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+    if (!ImGui::GetDragDropPayload()) {
+        const auto tip = display + "\n可选中文本并复制；拖入节点设置引用";
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) propertyLabels[key + ":tooltip"] = tip;
+        itemTooltip(tip, scale_);
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(p.readOnly);
+    if (ImGui::Button("选择")) openReferencePicker(id, path, p, value, display);
+    record(key + ":choose");
+    ImGui::EndDisabled();
+}
+void Inspector::drawReferenceDropChoice() {
+    auto& choice = referenceDropChoice_;
+    if (choice.requested) { ImGui::OpenPopup("选择匹配组件"); choice.requested = false; }
+    const auto* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowSize(ImVec2(std::min(540 * scale_, viewport->WorkSize.x - 24 * scale_), 0), ImGuiCond_Appearing);
+    bool open = true;
+    if (!ImGui::BeginPopupModal("选择匹配组件", &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        if (choice.owner >= 0) choice = ReferenceDropChoice{};
+        return;
+    }
+    bool valid = choice.source.document == document_ && nodeDragValid && nodeDragValid(choice.source) &&
+        document_->validObject(choice.owner) && document_->objectToken(choice.owner) == choice.ownerToken;
+    std::string reason;
+    const auto currentCandidates = valid ? nodeReferenceCandidates(choice.owner, choice.property, choice.source.node, reason) : std::vector<int>{};
+    for (const auto& candidate : choice.candidates)
+        valid = valid && document_->objectToken(candidate.first) == candidate.second &&
+            std::find(currentCandidates.begin(), currentCandidates.end(), candidate.first) != currentCandidates.end();
+    if (!valid) {
+        error = "引用字段或拖入节点已失效";
+        choice = ReferenceDropChoice{}; ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return;
+    }
+    ImGui::TextUnformatted("该节点包含多个匹配组件，请选择：");
+    bool confirm = false;
+    for (const auto& candidate : choice.candidates) {
+        const auto caption = referenceName(mkRef(candidate.first)) + "  (#" + std::to_string(candidate.first) + ")";
+        ImGui::PushID(candidate.first);
+        if (ImGui::Selectable(caption.c_str(), choice.pending == candidate.first,
+            ImGuiSelectableFlags_NoAutoClosePopups | ImGuiSelectableFlags_AllowDoubleClick)) {
+            choice.pending = candidate.first;
+            confirm = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+        }
+        record("reference-drop-component:" + std::to_string(candidate.first));
+        ImGui::PopID();
+    }
+    ImGui::Separator();
+    const ui::DialogButton buttons[] = {
+        {"确定", "reference-drop-confirm", ui::kPrimaryButton, choice.pending >= 0},
+        {"取消", "reference-drop-cancel"},
+    };
+    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    confirm = confirm || clicked == 0;
+    const bool cancel = clicked == 1 || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    if (choice.pending >= 0 && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) confirm = true;
+    if (cancel || confirm) {
+        if (confirm && !cancel) queue(choice.owner, choice.path, mkRef(choice.pending));
+        choice = ReferenceDropChoice{}; ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+void Inspector::drawLuaVariableRow(int id, const std::string& path, const Property& p,
+                                   int variableId, int index, const std::string& arrayPath) {
+    const auto& variable = document_->doc.arr[variableId];
+    const auto& owner = document_->doc.arr[id];
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3 * scale_, ImGui::GetStyle().ItemSpacing.y));
+    ImGui::BeginDisabled(p.readOnly);
+    ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    const float nameX = ImGui::GetCursorPosX() + luaVariableNameOffset(owner.at("variables").size(), scale_);
+    ImGui::AlignTextToFramePadding();
+    if (ImGui::SmallButton("-")) actions_.push_back({id, arrayPath, nullptr, true, index, p.type});
+    itemTooltip("删除数组元素", scale_);
+    record(fieldId(id, path) + ":remove");
+    ImGui::SameLine(); ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(p.label.c_str());
+    record(fieldId(id, path) + ":label");
+    propertyLabels[fieldId(id, path) + ":label"] = p.label;
+    const auto nameProperty = propertyFor(variable, "name");
+    const auto namePath = "/" + token(storageKey(variable, nameProperty));
+    ImGui::SameLine(); ImGui::SetCursorPosX(nameX);
+    ImGui::BeginDisabled(nameProperty.readOnly);
+    drawScalar(variableId, namePath, nameProperty, propertyValue(variable, nameProperty));
+    ImGui::EndDisabled();
+    ImGui::TableSetColumnIndex(1);
+    const auto nodeProperty = propertyFor(variable, "node");
+    const auto nodePath = "/" + token(storageKey(variable, nodeProperty));
+    const auto nodeValue = propertyValue(variable, nodeProperty);
+    ImGui::PushID(fieldId(variableId, nodePath).c_str());
+    drawNodeReference(variableId, nodePath, nodeProperty, nodeValue, displayPath(referenceName(nodeValue)));
+    ImGui::PopID();
+    ImGui::EndDisabled(); ImGui::PopStyleVar();
 }
 void Inspector::drawValue(int id, const std::string& path, const Property& p, const ordered_json& v, int depth,
                           int removeIndex, const std::string& arrayPath) {
     if (depth > 16) return;
     ImGui::PushID(fieldId(id, path).c_str());
+    const int ref = refId(v);
+    if (removeIndex >= 0 && arrayPath == "/variables" && objectType(document_->doc.arr[id]) == "cc.LuaBind" &&
+        document_->validObject(ref) && objectType(document_->doc.arr[ref]) == "cc.LuaVariable") {
+        drawLuaVariableRow(id, path, p, ref, removeIndex, arrayPath);
+        ImGui::PopID(); return;
+    }
     const bool fallbackTips = objectType(document_->doc.arr[id]) != "cc.Widget";
     ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
     if (depth) ImGui::Indent(depth * 8.0f * scale_);
@@ -1570,16 +1856,24 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     const auto originalLabel = p.label.empty() ? p.name : p.label;
     const auto label = inspectorLabel(originalLabel, language_);
     const auto type = objectType(v);
-    const int ref = refId(v);
     const bool inlineReference = ref >= 0 && document_->validObject(ref) && isValueObjectType(objectType(document_->doc.arr[ref]));
     const bool vector = type == "cc.Vec2" || type == "cc.Vec3" || type == "cc.Vec4" || type == "cc.Size";
     const bool color = type == "cc.Color";
     const bool reference = !inlineReference && (ref >= 0 || (v.is_object() && v.contains("__uuid__")) ||
         (!p.array && v.is_null() && p.type != "String" && p.type != "Number" && p.type != "Boolean"));
+    const bool nodeReference = reference && !isAssetType(p.type) && !(v.is_object() && v.contains("__uuid__"));
     const bool expandable = inlineReference || v.is_array() || (p.array && v.is_null()) ||
         (v.is_object() && !vector && !color && !reference);
+    const std::string ownerType = objectType(document_->doc.arr[id]);
+    const bool animationComponent = ownerType == "cc.Animation" || ownerType == "cc.SkeletonAnimation";
+    const bool animationClipList = animationComponent && path == "/_clips";
+    const bool luaBindList = ownerType == "cc.LuaBind" &&
+        (path == "/variables" || path == "/fadeInClips" || path == "/fadeOutClips");
+    const bool animationClipRow = animationComponent && animation_.clips != nullptr &&
+        path.rfind("/_clips/", 0) == 0 && reference;
     bool open = false;
     if (expandable) {
+        if (animationClipList || luaBindList) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
         const auto pos = ImGui::GetCursorScreenPos();
         open = ImGui::TreeNodeEx("##expand", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen, "");
         record(fieldId(id, path) + ":expand");
@@ -1591,42 +1885,58 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     itemTooltip(p.tooltip.empty() ? (fallbackTips ? originalLabel : "") : p.tooltip, scale_);
     if (depth) ImGui::Unindent(depth * 8.0f * scale_);
     ImGui::TableSetColumnIndex(1);
-    ImGui::BeginDisabled(p.readOnly);
-    if (reference && p.type == "cc.SpriteFrame") {
+    const bool spriteFrameReference = reference && p.type == "cc.SpriteFrame";
+    ImGui::BeginDisabled(p.readOnly && !nodeReference && !spriteFrameReference);
+    if (spriteFrameReference) {
         drawSpriteFrameReference(id, path, p, v);
+    } else if (nodeReference) {
+        drawNodeReference(id, path, p, v, displayPath(referenceName(v)));
     } else if (reference) {
-        const auto display = referenceName(v);
-        ImGui::SetNextItemWidth(-1);
+        const std::string animationRef = v.is_object() ? v.value("__uuid__", "") : std::string();
+        const AnimationClipRow* animationRow = nullptr;
+        if (animationClipRow && animation_.clips != nullptr) {
+            for (const auto& row : *animation_.clips) {
+                if (row.ref == animationRef) { animationRow = &row; break; }
+            }
+        }
+        const std::string display = animationRow != nullptr && animationRow->available &&
+            !animationRow->name.empty() ? animationRow->name : referenceName(v);
+        const bool hasAnimationButton = animationRow != nullptr;
+        const char* animationButtonText =
+            hasAnimationButton && animation_.playing && animation_.activeRef == animationRef ? "停止" : "播放";
+        const float animationButtonWidth = hasAnimationButton
+            ? ImGui::CalcTextSize(animationButtonText).x + ImGui::GetStyle().FramePadding.x * 2.0f
+            : 0.0f;
+        const float referenceWidth = hasAnimationButton
+            ? std::max(1.0f, ImGui::GetContentRegionAvail().x - animationButtonWidth -
+                ImGui::GetStyle().ItemSpacing.x)
+            : -1.0f;
         pushEditableTextColor(p.readOnly);
-        const bool pressed = ImGui::Button((display + "###reference").c_str(), ImVec2(-1, 0));
+        const bool pressed = ImGui::Button((display + "###reference").c_str(), ImVec2(referenceWidth, 0));
         ImGui::PopStyleColor();
         if (pressed) {
-            picker_.requested = true; picker_.open = true; picker_.id = id; picker_.path = path;
-            picker_.property = p; picker_.value = v; picker_.pending = v;
-            picker_.currentLabel = picker_.pendingLabel = displayPath(display);
-            std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.pendingLabel.c_str());
-            std::snprintf(picker_.pendingText, sizeof(picker_.pendingText), "%s", picker_.pendingLabel.c_str());
-            picker_.scrollSelection = true; picker_.scrollTop = false;
-            picker_.atlasReady = false; picker_.previewMode = 0;
-            setReferenceLog(display);
-            picker_.search[0] = '\0';
-            picker_.genericAsset = v.is_object() && v.contains("__uuid__");
-            if (fontType(p.type)) {
-                const auto& owner = document_->doc.arr[id];
-                picker_.originalSample = fontSample(owner);
-                const auto size = owner.value("_fontSize", ordered_json(32));
-                picker_.sampleSize = size.is_number() ? std::clamp(size.get<float>(), 8.0f, 128.0f) : 32;
-                picker_.sampleEdited = picker_.lightBackground = false;
-                picker_.samplePreset = picker_.originalSample.empty() ? -1 : 0;
-                const std::string sample = picker_.originalSample.empty() ? "中文字体 AaBb 0123456789" : picker_.originalSample;
-                std::snprintf(picker_.sample, sizeof(picker_.sample), "%s", sample.c_str());
-                picker_.fontFilter = 0; picker_.sampleSerial = 0;
-                picker_.sampleScale = scale_;
-            }
-            startPreview(v, picker_.pendingLabel);
+            openReferencePicker(id, path, p, v, display);
         }
         if (fallbackTips && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", display.c_str());
         record(fieldId(id, path));
+        if (hasAnimationButton) {
+            ImGui::SameLine();
+            const bool canPlay = animationRow->available &&
+                (animation_.playClip || animation_.stopClip);
+            ImGui::BeginDisabled(!canPlay);
+            const std::string buttonId = std::string(animationButtonText) + "###animation-clip-play";
+            const bool animationPressed = ImGui::Button(buttonId.c_str(), ImVec2(animationButtonWidth, 0));
+            if (animationPressed) {
+                const bool active = animation_.playing && animation_.activeRef == animationRef;
+                if (active) {
+                    if (animation_.stopClip) animation_.stopClip(animationRef);
+                } else if (animation_.playClip) {
+                    animation_.playClip(animationRef);
+                }
+            }
+            record(fieldId(id, path) + ":animation-clip-play");
+            ImGui::EndDisabled();
+        }
     } else if (vector) {
         std::vector<std::string> axes = type == "cc.Size" ? std::vector<std::string>{"width", "height"} : std::vector<std::string>{"x", "y"};
         if (v.contains("z") && !(objectType(document_->doc.arr[id]) == "cc.Node" && !document_->doc.arr[id].value("_is3DNode", false))) axes.push_back("z");
@@ -1694,6 +2004,17 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         ImGui::BeginDisabled(p.readOnly);
         if (inlineReference) drawProperties(ref, depth + 1);
         else if (v.is_array()) {
+            if (ownerType == "cc.LuaBind" && path == "/variables") {
+                ImGui::TableNextRow();
+                for (int column = 0; column < 2; ++column) {
+                    ImGui::TableSetColumnIndex(column);
+                    if (column == 0) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + luaVariableNameOffset(v.size(), scale_));
+                    const auto caption = inspectorLabel(column == 0 ? "Name" : "Node", language_);
+                    ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(caption.c_str());
+                    const auto key = fieldId(id, path) + (column == 0 ? ":name-header" : ":node-header");
+                    record(key); propertyLabels[key] = caption;
+                }
+            }
             for (size_t i = 0; i < v.size(); ++i) {
                 Property element = p; element.array = false; element.label = "[" + std::to_string(i) + "]";
                 element.tooltip.clear();
@@ -1820,6 +2141,15 @@ void Inspector::drawSfx(int id) {
         itemTooltip("点击或拖动暂停，拖至起点停止", scale_);
     }
     ImGui::Separator();
+    if (ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.43f);
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.57f);
+        drawProperties(id);
+        ImGui::EndTable();
+    }
+}
+
+void Inspector::drawAnimation(int id) {
     if (ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.43f);
         ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.57f);
@@ -1981,33 +2311,9 @@ void Inspector::drawWidget(int id) {
         const auto noneCaption = inspectorEnumLabel("Reference", "None", language_);
         const auto display = target.is_null() ? noneCaption : validTarget ? referenceName(target) : "无法解析的引用：" + target.dump();
         propertyLabels[targetKey + ":value"] = display;
-        ImGui::SetNextItemWidth(-1);
-        const float previewWidth = std::max(0.0f, ImGui::CalcItemWidth() - ImGui::GetFrameHeight() - ImGui::GetStyle().FramePadding.x);
-        if (language_ == InspectorLanguage::Chinese) {
-            float optionWidth = ImGui::CalcTextSize(noneCaption.c_str()).x;
-            for (int n : ancestors) optionWidth = std::max(optionWidth, ImGui::CalcTextSize(referenceName(mkRef(n)).c_str()).x);
-            fitPropertyComboOptions(optionWidth);
-        }
-        pushEditableTextColor(targetProperty.readOnly);
-        const bool open = ImGui::BeginCombo("##widget-target", display.c_str());
-        if (open) {
-            if (ImGui::Selectable((noneCaption + "###None").c_str(), target.is_null())) queue(id, targetPath, nullptr);
-            record(targetKey + ":option:None");
-            propertyLabels[targetKey + ":option:None"] = noneCaption;
-            for (int n : ancestors) {
-                const auto label = referenceName(mkRef(n));
-                ImGui::PushID(n);
-                if (ImGui::Selectable(label.c_str(), refId(target) == n)) queue(id, targetPath, mkRef(n));
-                record(targetKey + ":option:" + std::to_string(n));
-                propertyLabels[targetKey + ":option:" + std::to_string(n)] = label;
-                ImGui::PopID();
-            }
-            ImGui::EndCombo();
-        }
-        ImGui::PopStyleColor();
-        record(targetKey);
-        if (!open && language_ == InspectorLanguage::Chinese && ImGui::CalcTextSize(display.c_str()).x > previewWidth)
-            itemTooltip(display, scale_);
+        ImGui::PushID(targetKey.c_str());
+        drawNodeReference(id, targetPath, targetProperty, target, displayPath(display), validTarget);
+        ImGui::PopID();
         if (!validTarget) {
             ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1);
             ImGui::TextWrapped("Target 不在当前节点的祖先链中，原引用已保留");
@@ -2080,7 +2386,9 @@ void Inspector::drawSkew(int id, int depth) {
 void Inspector::drawProperties(int id, int depth) {
     if (!document_->validObject(id)) return;
     const auto& o = document_->doc.arr[id];
+    bool layoutPaddingHeader = false;
     for (auto p : properties(o)) {
+        if (!layoutPropertyVisible(o, p)) continue;
         if (objectType(o) == "cc.Node") {
             if (p.name == "skewX") { drawSkew(id, depth); continue; }
             if (p.name == "skewY" || p.name == "is3DNode") continue;
@@ -2098,6 +2406,22 @@ void Inspector::drawProperties(int id, int depth) {
             if (p.name == "duration" && transition != 1 && transition != 3) continue;
         }
         if (p.readOnly && propertyValue(o, p).is_null()) continue;
+        if (objectType(o) == "cc.Layout" && p.name.rfind("padding", 0) == 0 &&
+            (p.name == "paddingLeft" || p.name == "paddingRight" ||
+             p.name == "paddingTop" || p.name == "paddingBottom")) {
+            if (!layoutPaddingHeader) {
+                ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+                const auto caption = inspectorLabel("Padding", language_);
+                ImGui::TextUnformatted(caption.c_str());
+                const auto header = std::to_string(id) + ":layout-padding";
+                record(header); propertyLabels[header] = caption;
+                layoutPaddingHeader = true;
+            }
+            // Group captions are presentation only; keep storage paths and tooltips.
+            p.label = p.name.substr(7);
+            drawValue(id, "/" + token(key), p, propertyValue(o, p), depth + 1);
+            continue;
+        }
         drawValue(id, "/" + token(key), p, propertyValue(o, p), depth);
     }
 }
@@ -2166,14 +2490,95 @@ void Inspector::pickerLabels() {
         ImGui::EndTable();
     }
 }
+ordered_json searchHistoryJson() {
+    ordered_json result = ordered_json::object();
+    for (const auto& entry : referenceSearchHistory) if (!entry.second.empty()) result[entry.first] = entry.second;
+    return result;
+}
+void loadSearchHistory(const ordered_json& data) {
+    referenceSearchHistory.clear();
+    if (!data.is_object()) return;
+    for (auto it = data.begin(); it != data.end(); ++it) {
+        if (!it.value().is_array()) continue;
+        auto& history = referenceSearchHistory[it.key()];
+        for (const auto& item : it.value()) {
+            if (!item.is_string()) continue;
+            const std::string term = trimSearchTerm(item.get<std::string>());
+            if (term.empty() || std::find(history.begin(), history.end(), term) != history.end()) continue;
+            history.push_back(term);
+            if (history.size() >= kReferenceSearchHistoryLimit) break;
+        }
+    }
+}
+bool Inspector::takePickerSearchHistoryDirty() {
+    const bool dirty = pickerSearchHistoryDirty_;
+    pickerSearchHistoryDirty_ = false;
+    return dirty;
+}
+void Inspector::resetPickerSearch() {
+    // 每次打开弹窗都从空搜索开始，历史只通过下拉框取回。
+    picker_.search[0] = '\0';
+    picker_.scrollTop = false;
+    picker_.scrollSelection = true;
+}
+void Inspector::recordPickerSearchTerm() {
+    const std::string term = trimSearchTerm(picker_.search);
+    if (term.empty()) return;
+    auto& history = referenceSearchHistory[referenceSearchType(picker_.property.type)];
+    history.erase(std::remove(history.begin(), history.end(), term), history.end());
+    history.insert(history.begin(), term);
+    if (history.size() > kReferenceSearchHistoryLimit) history.resize(kReferenceSearchHistoryLimit);
+    pickerSearchHistoryDirty_ = true;
+}
+void Inspector::pickerSearchHistoryButton() {
+    if (ImGui::ArrowButton("##reference-search-history", ImGuiDir_Down))
+        ImGui::OpenPopup("##reference-search-history");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("历史搜索记录");
+    record("reference-search-history");
+    if (!ImGui::BeginPopup("##reference-search-history")) return;
+    const auto found = referenceSearchHistory.find(referenceSearchType(picker_.property.type));
+    const std::vector<std::string> empty;
+    const auto& history = found == referenceSearchHistory.end() ? empty : found->second;
+    if (history.empty()) {
+        ImGui::TextDisabled("暂无历史搜索记录");
+        record("reference-search-history-empty");
+    } else {
+        for (size_t i = 0; i < history.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::Selectable(history[i].c_str(), picker_.search == history[i])) {
+                std::snprintf(picker_.search, sizeof(picker_.search), "%s", history[i].c_str());
+                picker_.scrollTop = true; picker_.scrollSelection = false;
+                ImGui::CloseCurrentPopup();
+            }
+            record("reference-search-history:" + std::to_string(i));
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndPopup();
+}
+bool Inspector::pickerSearchInput(const char* hint, float width) {
+    // 回车提交时 ImGui 会在同一帧先清掉输入框的活动项，所以先记下画控件之前的活动项，
+    // 用「进入这一帧时焦点就在搜索框」补上归属判断，避免该帧的回车被当成弹窗级回车。
+    const ImGuiID activeBefore = ImGui::GetActiveID();
+    ImGuiIO& io = ImGui::GetIO();
+    // 回车后保持焦点并全选（ImGui 自带机制，仅对搜索框开口），回车因此只刷新结果、不会落到「确定」上。
+    const bool keepActive = io.ConfigInputTextEnterKeepActive;
+    io.ConfigInputTextEnterKeepActive = true;
+    ImGui::SetNextItemWidth(width);
+    const bool changed = ImGui::InputTextWithHint("##reference-search", hint, picker_.search, sizeof(picker_.search));
+    io.ConfigInputTextEnterKeepActive = keepActive;
+    if (changed) { picker_.scrollTop = true; picker_.scrollSelection = false; }
+    const bool active = ImGui::IsItemActive();
+    const ImGuiID searchId = ImGui::GetItemID();
+    record("reference-search");
+    return active || activeBefore == searchId;
+}
 bool Inspector::pickerSearch(const char* hint) {
     const float frame = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
-    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - frame - gap));
-    if (ImGui::InputTextWithHint("##reference-search", hint, picker_.search, sizeof(picker_.search))) {
-        picker_.scrollTop = true; picker_.scrollSelection = false;
-    }
-    const bool active = ImGui::IsItemActive();
-    record("reference-search"); ImGui::SameLine();
+    // 历史下拉在最左，清除按钮在最右，搜索框吃满中间剩余宽度。
+    pickerSearchHistoryButton(); ImGui::SameLine();
+    const bool active = pickerSearchInput(hint, std::max(1.0f, ImGui::GetContentRegionAvail().x - frame - gap));
+    ImGui::SameLine();
     if (ImGui::Button("×", ImVec2(frame, frame))) {
         picker_.search[0] = '\0'; picker_.scrollTop = true; picker_.scrollSelection = false;
     }
@@ -2438,8 +2843,12 @@ void Inspector::fontPicker() {
             picker_.scrollSelection = true;
         }
     }
-    if ((!ImGui::IsAnyItemActive() || searchActive) && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
-        (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
+    // 搜索框里按回车只刷新结果；只有搜索框没在编辑时，回车才落到「确定」上。
+    if (searchActive && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+        picker_.scrollTop = true;
+        picker_.scrollSelection = false;
+    } else if (!ImGui::IsAnyItemActive() && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
+               (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
     pickerFooter(confirm, cancel);
     ImGui::EndPopup();
 }
@@ -2452,6 +2861,9 @@ void Inspector::legacyReferencePicker() {
         return;
     }
     picker_.open = true;
+    const ImVec2 windowPos = ImGui::GetWindowPos(), windowSize = ImGui::GetWindowSize();
+    controlRects["reference-window"] = ImVec4(windowPos.x, windowPos.y,
+        windowPos.x + windowSize.x, windowPos.y + windowSize.y);
     const bool generic = picker_.property.type.empty() || picker_.property.type == "Object";
     if (generic) {
         int mode = picker_.genericAsset ? 1 : 0;
@@ -2707,7 +3119,10 @@ void Inspector::legacyReferencePicker() {
         const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
         confirm = confirm || clicked == 0;
         cancel = cancel || clicked == 1;
-        if ((!ImGui::IsAnyItemActive() || searchActive) && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) confirm = true;
+        // 搜索框里按回车只刷新结果；只有搜索框没在编辑时，回车才落到「确定」上。
+        if (searchActive && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+            picker_.scrollTop = true; picker_.scrollSelection = false;
+        } else if (!ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) confirm = true;
         if (cancel || confirm) { closePicker(confirm && !cancel); ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
         return;
@@ -2720,11 +3135,14 @@ void Inspector::legacyReferencePicker() {
     record("reference-current");
 
     const float clearWidth = ImGui::CalcTextSize("清空").x + ImGui::GetStyle().FramePadding.x * 2;
-    ImGui::SetNextItemWidth(std::max(100.0f, ImGui::GetContentRegionAvail().x - clearWidth - ImGui::GetStyle().ItemSpacing.x));
-    ImGui::InputTextWithHint("##reference-search", "搜索", picker_.search, sizeof(picker_.search));
-    record("reference-search");
+    // 历史下拉在最左，清空按钮在最右，搜索框吃满中间剩余宽度。
+    pickerSearchHistoryButton(); ImGui::SameLine();
+    const bool searchActive = pickerSearchInput(
+        "搜索", std::max(100.0f, ImGui::GetContentRegionAvail().x - clearWidth - ImGui::GetStyle().ItemSpacing.x));
     ImGui::SameLine();
-    if (ImGui::Button("清空", ImVec2(clearWidth, 0))) picker_.search[0] = '\0';
+    if (ImGui::Button("清空", ImVec2(clearWidth, 0))) {
+        picker_.search[0] = '\0'; picker_.scrollTop = true; picker_.scrollSelection = false;
+    }
     record("reference-search-clear");
     ImGui::Separator();
     const auto query = lower(displayPath(picker_.search));
@@ -2732,11 +3150,12 @@ void Inspector::legacyReferencePicker() {
     const float footerHeight = logHeight + ImGui::GetTextLineHeightWithSpacing() + ImGui::GetFrameHeightWithSpacing() +
                                ImGui::GetStyle().ItemSpacing.y * 3 + 2;
     const float bodyHeight = std::max(1.0f, ImGui::GetContentRegionAvail().y - footerHeight);
-    if (ImGui::BeginTable("##reference-body", 2, ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("##reference-list", ImGuiTableColumnFlags_WidthStretch, 0.48f);
-        ImGui::TableSetupColumn("##reference-preview", ImGuiTableColumnFlags_WidthStretch, 0.52f);
-        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    {
         ImGui::BeginChild("##choices", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
+        const ImVec2 choicesPos = ImGui::GetWindowPos(), choicesSize = ImGui::GetWindowSize();
+        controlRects["reference-choices"] = ImVec4(choicesPos.x, choicesPos.y,
+            choicesPos.x + choicesSize.x, choicesPos.y + choicesSize.y);
+        if (picker_.scrollTop) { ImGui::SetScrollY(0); picker_.scrollTop = false; }
         if (asset) {
             if (!catalog_->ready) ImGui::TextDisabled("正在读取资源...");
             else {
@@ -2786,29 +3205,6 @@ void Inspector::legacyReferencePicker() {
             if (!matched) ImGui::TextDisabled("没有匹配的节点或组件");
         }
         ImGui::EndChild();
-        ImGui::TableSetColumnIndex(1);
-        ImGui::BeginChild("##reference-preview", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
-        const PreviewInfo preview = previewInfo();
-        if (!preview.active) ImGui::TextDisabled("该引用没有图片预览");
-        else if (preview.loading) ImGui::TextDisabled("正在读取预览…");
-        else if (!preview.error.empty()) ImGui::TextWrapped("预览失败：%s", displayPath(preview.error).c_str());
-        else if (previewTexture_ != 0 && preview.width > 0 && preview.height > 0) {
-            const ImVec2 avail = ImGui::GetContentRegionAvail();
-            const float fit = std::min(avail.x / static_cast<float>(preview.width),
-                                       std::max(1.0f, (avail.y - ImGui::GetFrameHeightWithSpacing()) /
-                                          static_cast<float>(preview.height)));
-            const float drawScale = std::min(fit, 1.0f);
-            const ImVec2 size(std::max(1.0f, preview.width * drawScale), std::max(1.0f, preview.height * drawScale));
-            const ImVec2 pos = ImGui::GetCursorPos();
-            ImGui::SetCursorPos(ImVec2(pos.x + std::max(0.0f, (avail.x - size.x) * 0.5f),
-                                       pos.y + std::max(0.0f, (avail.y - size.y) * 0.5f)));
-            ImGui::Image(previewTexture_, size);
-            record("reference-preview");
-            ImGui::SetCursorPosY(ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - ImGui::GetFrameHeightWithSpacing());
-            ImGui::Text("%d × %d", preview.width, preview.height);
-        } else ImGui::TextDisabled("暂无预览");
-        ImGui::EndChild();
-        ImGui::EndTable();
     }
     ImGui::Separator();
     ImGui::TextUnformatted("日志");
@@ -2824,6 +3220,10 @@ void Inspector::legacyReferencePicker() {
         {"取消", "reference-close"},
     };
     const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    // 搜索框里按回车只刷新结果，不选中也不关闭弹窗。
+    if (searchActive && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+        picker_.scrollTop = true; picker_.scrollSelection = false;
+    }
     if (clicked == 1) { closePicker(false); ImGui::CloseCurrentPopup(); }
     else if (clicked == 0) { closePicker(true); ImGui::CloseCurrentPopup(); }
     ImGui::EndPopup();
@@ -2841,10 +3241,16 @@ void Inspector::drawAtlasTree(const AtlasTreeNode& node) {
             record("atlas-toggle:" + child.id);
             ImGui::SameLine(0, 4 * scale_);
             if (ImGui::Selectable(label.c_str(), selected)) {
+                picker_.search[0] = '\0';
                 picker_.atlasFilter = child.id;
                 picker_.scrollSelection = true; picker_.scrollTop = true;
+                picker_.atlasScrollSelection = false;
             }
             record("atlas-choice:" + child.id);
+            if (selected && picker_.atlasScrollSelection) {
+                ImGui::SetScrollHereY(0.5f);
+                picker_.atlasScrollSelection = false;
+            }
             if (open) {
                 ImGui::Indent(16 * scale_);
                 drawAtlasTree(child);
@@ -2855,10 +3261,16 @@ void Inspector::drawAtlasTree(const AtlasTreeNode& node) {
             ImGui::Dummy(ImVec2(ImGui::GetFrameHeight(), 0));
             ImGui::SameLine(0, 4 * scale_);
             if (ImGui::Selectable(label.c_str(), selected)) {
+                picker_.search[0] = '\0';
                 picker_.atlasFilter = child.id;
                 picker_.scrollSelection = true; picker_.scrollTop = true;
+                picker_.atlasScrollSelection = false;
             }
             record("atlas-choice:" + child.id);
+            if (selected && picker_.atlasScrollSelection) {
+                ImGui::SetScrollHereY(0.5f);
+                picker_.atlasScrollSelection = false;
+            }
         }
         ImGui::PopID();
     }
@@ -2915,6 +3327,9 @@ void Inspector::spritePicker() {
             picker_.treeOpen.clear();
             for (size_t pos = currentAtlas.find('\\'); pos != std::string::npos; pos = currentAtlas.find('\\', pos + 1))
                 picker_.treeOpen[currentAtlas.substr(0, pos)] = true;
+            // 目录多时定位到的图集在可视区外，展开后同时滚到它，省去手动滚动查找。
+            // 只在打开这一帧请求一次，避免每帧强制回滚、影响用户自己滚动左树。
+            picker_.atlasScrollSelection = !currentAtlas.empty();
         }
         if (!picker_.atlasFilter.empty() && !atlasSources.count(picker_.atlasFilter) &&
             !atlasDirs.count(picker_.atlasFilter)) picker_.atlasFilter.clear();
@@ -2922,7 +3337,7 @@ void Inspector::spritePicker() {
         for (const auto& c : catalog_->choices) {
             if (c.type != "cc.SpriteFrame") continue;
             if (!query.empty() && c.searchText.find(query) == std::string::npos) continue;
-            if (!atlasFilterMatches(picker_.atlasFilter, c.source)) { ++hiddenByAtlas; continue; }
+            if (query.empty() && !atlasFilterMatches(picker_.atlasFilter, c.source)) { ++hiddenByAtlas; continue; }
             matches.push_back(&c);
         }
     }
@@ -2954,11 +3369,14 @@ void Inspector::spritePicker() {
         ImGui::TextUnformatted("图集");
         ImGui::Separator();
         if (ImGui::Selectable(("全部 (" + std::to_string(totalFrames) + ")").c_str(), picker_.atlasFilter.empty())) {
+            picker_.search[0] = '\0';
             picker_.atlasFilter.clear(); picker_.scrollSelection = true; picker_.scrollTop = true;
+            picker_.atlasScrollSelection = false;
         }
         record("atlas-choice:all");
         if (catalog_->ready)
             drawAtlasTree(atlasTree);
+        picker_.atlasTreeScrollY = ImGui::GetScrollY();
         ImGui::EndChild();
         // 中列：缩略图网格。
         ImGui::TableSetColumnIndex(1);
@@ -3145,8 +3563,11 @@ void Inspector::spritePicker() {
             picker_.scrollSelection = true;
         }
     }
-    if ((!ImGui::IsAnyItemActive() || searchActive) && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
-        (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
+    if (searchActive && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+        picker_.scrollTop = true;
+        picker_.scrollSelection = false;
+    } else if (!ImGui::IsAnyItemActive() && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
+               (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
     pickerFooter(confirm, cancel);
     ImGui::EndPopup();
 }
@@ -3360,6 +3781,10 @@ void Inspector::drawRemoveComponent(int nodeId) {
     ImGui::EndPopup();
 }
 void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale, ComponentClipboard& clipboard) {
+    if (document_ != &document || drawnNode_ != nodeId) finishTextEdit();
+    if (!referenceIdentity_.empty()) {
+        referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; error.clear();
+    }
     if (pssPicker_.isOpen() && (pssDocument_ != &document || pssNode_ != nodeId || pssRoot_ != sfx_.clientRoot ||
         !document.validObject(pssComponent_) || document.objectToken(pssComponent_) != pssToken_)) pssPicker_.close();
     document_ = &document; prefabPath_ = prefabPath; scale_ = scale; controlRects.clear(); propertyLabels.clear();
@@ -3430,10 +3855,13 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             ImGui::SetCursorScreenPos(pos);
         }
         if (open && objectType(document.doc.arr[id]) == "cc.SFX") drawSfx(id);
+        else if (open && (objectType(document.doc.arr[id]) == "cc.Animation" ||
+                          objectType(document.doc.arr[id]) == "cc.SkeletonAnimation")) drawAnimation(id);
         else if (open && objectType(document.doc.arr[id]) == "cc.Widget") drawWidget(id);
         else if (open && ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.43f);
-            ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.57f);
+            const float propertyWidth = objectType(document.doc.arr[id]) == "cc.LuaBind" ? 0.5f : 0.43f;
+            ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, propertyWidth);
+            ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 1 - propertyWidth);
             drawProperties(id);
             ImGui::EndTable();
         }
@@ -3462,6 +3890,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     drawRemoveComponent(nodeId);
     drawAddComponent(nodeId);
     referencePicker();
+    drawReferenceDropChoice();
     pssPicker_.draw(scale_,controlRects);
     std::string pssChoice;
     if (pssPicker_.takeChoice(pssChoice) && pssDocument_ == &document && document.objectToken(pssComponent_) == pssToken_) {
@@ -3474,6 +3903,8 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     if (!error.empty()) ImGui::TextWrapped("%s", error.c_str());
     if (!componentMessage_.empty()) ImGui::TextWrapped("%s", componentMessage_.c_str());
     drawCopyTip();
+    if (liveTextDraft_ && (liveTextFrame_ != ImGui::GetFrameCount() || ImGui::GetActiveID() != liveTextInput_))
+        finishTextEdit();
     ImGui::PopStyleColor(4); ImGui::PopStyleVar(2);
 }
 

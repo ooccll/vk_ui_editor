@@ -33,6 +33,16 @@ bool within(const fs::path& root, const fs::path& target) {
     for (; a != root.end(); ++a, ++b) if (b == target.end() || !samePath(*a, *b)) return false;
     return b != target.end();
 }
+// Comparison key for a caller-supplied skillPath. Models copy paths by hand, so accept the
+// same file written with other separators, different case or a trailing separator.
+std::string skillKey(const std::string& value) {
+    auto key = fs::u8path(trim(value)).lexically_normal().generic_u8string();
+    while (key.size() > 1 && key.back() == '/') key.pop_back();
+#ifdef _WIN32
+    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+#endif
+    return key;
+}
 #ifdef _WIN32
 struct FileHandle {
     HANDLE value = INVALID_HANDLE_VALUE;
@@ -155,8 +165,10 @@ bool SkillCatalog::readResource(const std::vector<SkillEntry>& selected, const s
                                const std::string& relativePath, std::string& text, std::string& error) {
     text.clear(); error.clear();
     try {
-        const auto found = std::find_if(selected.begin(), selected.end(), [&](const SkillEntry& s) { return s.path == skillPath; });
-        if (found == selected.end()) throw std::runtime_error("本轮未选择该技能");
+        const auto key = skillKey(skillPath);
+        const auto found = std::find_if(selected.begin(), selected.end(), [&](const SkillEntry& s) {
+            return !key.empty() && (skillKey(s.path) == key || skillKey(s.root) == key); });
+        if (found == selected.end()) throw std::runtime_error("skillPath 不是本轮选中的技能");
         const auto relative = fs::u8path(relativePath);
         if (relativePath.empty() || relative.is_absolute() || relative.has_root_path() || relativePath.find(':') != std::string::npos)
             throw std::runtime_error("技能资源必须使用目录内相对路径");

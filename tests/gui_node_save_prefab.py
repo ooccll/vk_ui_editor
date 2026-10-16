@@ -1,0 +1,64 @@
+"""右键菜单把节点子树另存为独立 prefab，并在新分页打开结果。"""
+import argparse
+import json
+from pathlib import Path
+
+import gui_inspector_edit as ui
+from gui_list_view import hover_click
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor.exe")
+    args = parser.parse_args()
+    ui.OUT = ui.ROOT / "tests/out/gui_node_save_prefab"
+    ui.PROJECT = ui.OUT / "project"
+    ui.PREFABS = ui.PROJECT / "assets/Prefab"
+    ui.PREFABS.mkdir(parents=True, exist_ok=True)
+    source = ui.PREFABS / "Working.prefab"
+    target = ui.PREFABS / "Hidden.prefab"
+    data = ui.widget_fixture()
+    source.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    original = source.read_bytes()
+    import subprocess
+
+    def run(name, actions, frames, scale=1):
+        script = ui.OUT / (name + "_script.json")
+        report = ui.OUT / (name + ".json")
+        script.write_text(json.dumps(actions, ensure_ascii=False), encoding="utf-8")
+        command = [str(args.exe), "--prefab-root", str(ui.PREFABS), "--open", str(source),
+                   "--inspect-node", "1", "--no-state", "--no-auto-index", "--ui-scale", str(scale),
+                   "--shot", str(ui.OUT / (name + ".png")), "--shot-frames", str(frames),
+                   "--edit-script", str(script), "--edit-report", str(report)]
+        process = subprocess.run(command, cwd=ui.ROOT, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, timeout=90)
+        assert process.returncode == 0 and report.exists(), process.stdout.decode("utf-8", errors="replace")
+        result = json.loads(report.read_text(encoding="utf-8"))
+        assert not [event for event in result["events"] if event.get("error")], result["events"]
+        return result
+
+    for scale in (1, 1.5, 2):
+        layout = run("menu_layout_" + str(scale), [*hover_click(3, "back"), *hover_click(7, "node-arrow:1"),
+                                                    *hover_click(13, "node:6", button=1)], 22, scale)
+        assert layout["controls"]["node-create"][3] <= layout["controls"]["node-save-prefab"][1]
+        assert layout["controls"]["node-save-prefab"][3] <= layout["controls"]["node-create-separator"][1]
+    target.unlink(missing_ok=True)
+    result = run("save", [{"frame": 8, "op": "save-dialog", "path": str(target)},
+                           *hover_click(3, "back"), *hover_click(7, "node-arrow:1"),
+                           *hover_click(13, "node:6", button=1), *hover_click(18, "node-save-prefab")], 48)
+    assert source.read_bytes() == original
+    assert target.exists(), "导出文件未生成"
+    exported = json.loads(target.read_text(encoding="utf-8"))
+    assert exported[0]["__type__"] == "cc.Prefab" and exported[0]["data"] == {"__id__": 1}
+    assert exported[1]["__type__"] == "cc.Node" and exported[1]["_name"] == "Hidden"
+    assert exported[1]["_parent"] is None
+    child_id = exported[1]["_children"][0]["__id__"]
+    assert exported[child_id]["_name"] == "Secondary" and exported[child_id]["_parent"] == {"__id__": 1}
+    assert all(obj.get("__type__") == "cc.PrefabInfo" and obj["root"] == {"__id__": 1}
+               for obj in exported if obj.get("__type__") == "cc.PrefabInfo")
+    assert len(result["workspaces"]) == 2 and Path(result["current"]).resolve() == target.resolve()
+    print("All node save-as-prefab GUI checks passed.")
+
+
+if __name__ == "__main__":
+    main()

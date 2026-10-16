@@ -4,6 +4,8 @@
 // no_lua=True) 且 PREFAB_PREVIEW_DISABLE_SKIA=1（Pillow 回退）。
 // 本子命令固定走 cocos_canvas 视口；按内容自适应缩放的视口属 GUI 预览，未移植。
 #include "dynamic_widgets.h"
+#include "animation_clip.h"
+#include "json_util.h"
 #include "pipeline.h"
 #include "prof.h"
 #include "render_cli.h"
@@ -40,6 +42,7 @@ int cmdRender(const Args& a) {
         printErr("用法: prefab_render render <prefab> --out 输出.png [--canvas-w N] "
                  "[--canvas-h N] [--scale F] [--background] [--no-text] [--no-sprites] "
                  "[--dump-rgba 输出.rgba] [--text-backend NAME] "
+                 "[--animation Clip路径或UUID --animation-time 秒] "
                  "[--sprite-sampler pillow|engine|engine-quad|engine-fused|engine-premul|engine-mip|engine-trunc]");
         return 2;
     }
@@ -64,12 +67,80 @@ int cmdRender(const Args& a) {
     if (a.optPresent("text-backend")) opt.textRasterBackend = a.get("text-backend");
     if (a.optPresent("sprite-sampler")) opt.spriteSampler = a.get("sprite-sampler");
 
+    ordered_json renderDocument;
+    ordered_json layoutDocument;
+    pr::AnimationClipInfo animationInfo;
+    pr::AnimationApplyReport animationReport;
+    int animationRootId = -1;
+    bool animationEnabled = a.optPresent("animation");
+    if (animationEnabled) {
+        PrefabDoc prefab;
+        const std::string loadErr = prefab.load(u8path(prefabPath));
+        if (!loadErr.empty()) { printErr(loadErr); return 1; }
+        std::string clipErr;
+        ordered_json clip;
+        if (!pr::loadAnimationClip(prefabPath, a.get("animation"), clip, animationInfo, clipErr)) {
+            printErr(clipErr); return 1;
+        }
+        double animationTime = 0.0;
+        if (!parseNumber(a, "animation-time", 0.0, animationTime, clipErr)) {
+            printErr(clipErr); return 2;
+        }
+        renderDocument = prefab.arr;
+        layoutDocument = prefab.arr;
+        std::string animationUuid = a.get("animation");
+        const bool looksLikeUuid = animationUuid.size() == 36 && animationUuid[8] == '-' &&
+            animationUuid[13] == '-' && animationUuid[18] == '-' && animationUuid[23] == '-';
+        if (!looksLikeUuid) {
+            std::string metaRaw, metaErr;
+            const fs::path metaPath = u8path(animationInfo.path + ".meta");
+            if (readFileBin(metaPath, metaRaw, metaErr)) {
+                ordered_json meta = ordered_json::parse(metaRaw, nullptr, false);
+                if (meta.is_object()) animationUuid = pr::strOr(pr::member(meta, "uuid"), animationUuid);
+            }
+        }
+        // CLI 没有选中节点上下文：优先将曲线挂到引用该 Clip 的第一个
+        // cc.Animation 节点；单动画 Prefab 也因此使用正确的相对路径口径。
+        for (size_t i = 0; i < renderDocument.size(); ++i) {
+            const auto& object = renderDocument[i];
+            if (object.value("__type__", "") != "cc.Animation") continue;
+            const auto& clips = pr::member(object, "_clips");
+            if (!clips.is_array() || clips.empty()) continue;
+            for (const auto& clipRef : clips) {
+                if (pr::strOr(pr::member(clipRef, "__uuid__"), "") == animationUuid) {
+                    animationRootId = nodeOfComponent(renderDocument, static_cast<int>(i));
+                    break;
+                }
+            }
+            if (animationRootId >= 0) break;
+        }
+        if (animationRootId < 0) {
+            for (size_t i = 0; i < renderDocument.size(); ++i) {
+                const auto& object = renderDocument[i];
+                if (object.value("__type__", "") != "cc.Animation") continue;
+                const auto& clips = pr::member(object, "_clips");
+                if (clips.is_array() && !clips.empty()) {
+                    animationRootId = nodeOfComponent(renderDocument, static_cast<int>(i));
+                    break;
+                }
+            }
+        }
+        if (!pr::applyAnimationClip(renderDocument, clip, animationTime, animationInfo,
+                                    animationReport, clipErr, animationRootId)) {
+            printErr(clipErr); return 1;
+        }
+        for (const std::string& warning : animationReport.warnings)
+            fprintf(stderr, "[AnimationClip] %s\n", warning.c_str());
+    }
     pr::PrefabTree tree;
     {
         pr::ProfScope _p("render.loadPrefabTree");
-        if (!pr::loadPrefabTree(u8path(prefabPath), tree, err)) {
-            printErr(err);
-            return 1;
+        if (animationEnabled) {
+            if (!pr::parsePrefabTreeData(layoutDocument, tree, err)) {
+                printErr(err); return 1;
+            }
+        } else if (!pr::loadPrefabTree(u8path(prefabPath), tree, err)) {
+            printErr(err); return 1;
         }
     }
     pr::PipelineOptions pipeline;
@@ -80,6 +151,11 @@ int cmdRender(const Args& a) {
     {
         pr::ProfScope _p("render.prepareLayout");
         pr::preparePrefabLayout(tree, prefabPath, pipeline);
+    }
+    if (animationEnabled) {
+        if (!pr::applyAnimationOverrides(tree, animationReport, err)) {
+            printErr(err); return 1;
+        }
     }
 
     // --lua：注入 Lua 动态子控件后再渲染（对应参考实现 no_lua=False 路径）
