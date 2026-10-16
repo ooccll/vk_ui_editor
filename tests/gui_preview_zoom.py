@@ -223,11 +223,11 @@ def main():
     assert max(abs(before[i] - hover_doc[i]) for i in range(2)) < 1e-3, (before, hover_doc)
     print(f"PASS Ctrl+滚轮锚点保持: point={point} source={before}")
 
-    for name, x, expected in [("slider_min", 0.01, 0.05), ("slider_max", 0.99, 8.0)]:
+    for name, x, expected in [("slider_min", 0.01, 0.05), ("slider_max", 0.99, 20.0)]:
         result = run(args.exe, name, actions=click(4, "preview-zoom", x))
         assert math.isclose(result["zoom"], expected, abs_tol=1e-5), result["zoom"]
         assert result["imageHash"] == baseline["imageHash"]
-    for value, expected in [(250, 2.5), (0, 0.05), (10000, 8.0)]:
+    for value, expected in [(250, 2.5), (0, 0.05), (2000, 20.0), (10000, 20.0)]:
         result = run(args.exe, f"slider_input_{value}", actions=slider_input(value))
         assert math.isclose(result["zoom"], expected, abs_tol=1e-5), result["zoom"]
 

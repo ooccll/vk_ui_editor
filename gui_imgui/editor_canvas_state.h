@@ -84,7 +84,7 @@ struct CanvasState {
 // ---------------- 命中测试 ----------------
 constexpr float kMinZoom = 0.05f;
 
-constexpr float kMaxZoom = 8.0f;
+constexpr float kMaxZoom = 20.0f;
 
 // 画布区小于此边长时视为「退化尺寸」（窗口被最小化/挤到不可用），不参与预览的等比换算：
 // 最小化时客户区为 0，而布局仍会把画布区算成「宽有效、高只剩几像素」（实测 390x4），

@@ -85,7 +85,7 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
         }
         recordUiControl(st, "preview-zoom");
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("缩放预览图片（5%%–800%%）；Ctrl+单击可输入百分比。\n"
+            ImGui::SetTooltip("缩放预览图片（5%%–2000%%）；Ctrl+单击可输入百分比。\n"
                               "在预览图上按住鼠标右键可以拖动图片");
         ImGui::SameLine();
         const bool resetClicked = ImGui::InvisibleButton("##preview-zoom-reset-icon",
