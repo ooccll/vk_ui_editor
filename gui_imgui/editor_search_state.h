@@ -65,9 +65,11 @@ struct SearchState {
     bool resultListFocused = false;
     ImGuiID searchInputId = 0;      // 当前帧搜索输入框；列表收起时清零
     int listFocusTarget = 0;        // 1=预制结果列表，2=动态 Widget 列表
-    // 当前打开的 prefab 是否在本帧列表视口中可见；列表收起、AI 分页或折叠目录均为 false。
+    // 当前打开的 prefab 是否在本帧列表视口中可见；列表收起时沿用收起前的记录。
     bool currentPrefabVisible = false;
     int currentPrefabResultIndex = -1;
+    // 列表收起后保留收起前的可见性；这样收起前已可见的 prefab 不会凭空出现定位按钮。
+    std::string currentPrefabVisiblePathWhileCollapsed;
 
     // 搜索索引（schema v9，进程内直连内核 search_index）
     std::string indexPath;

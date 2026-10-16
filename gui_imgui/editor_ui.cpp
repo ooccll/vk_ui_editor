@@ -33,7 +33,9 @@ void prepareUiFrame(Application& app, WorkspaceState& st, bool& wantQuit) {
     st.panels.treeVisiblePaths.clear();
     cancelInvalidNodeDrag(st);
     st.search.nodeDropDirectory.clear();
-    st.search.currentPrefabVisible = false;
+    st.search.currentPrefabVisible = st.panels.listPanelCollapsed &&
+        !st.search.currentPrefabVisiblePathWhileCollapsed.empty() &&
+        workspacePathKey(st.currentAbs) == st.search.currentPrefabVisiblePathWhileCollapsed;
     if (!st.search.nodeDropHoverSeen) st.search.nodeDropHoverId = 0;
     st.search.nodeDropRowHovered = st.search.nodeDropHoverSeen = false;
     st.editing.deferOpen = true;

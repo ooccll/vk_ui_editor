@@ -2,14 +2,18 @@
 #include "editor_selection.h"
 #include "editor_persistence.h"
 #include "editor_layout.h"
+#include "editor_workspace.h"
 
 namespace editor {
 void setListPanelVisible(Application& app, WorkspaceState& st, bool visible) {
     if (visible == !st.panels.listPanelCollapsed) return;
     st.panels.listPanelCollapsed = !visible;
     if (visible) {
+        st.search.currentPrefabVisiblePathWhileCollapsed.clear();
         st.search.restoreResultsScroll = st.search.restoreDynamicScroll = true;
     } else {
+        st.search.currentPrefabVisiblePathWhileCollapsed = st.search.currentPrefabVisible
+            ? workspacePathKey(st.currentAbs) : std::string();
         st.panels.focusPanel = 2;
         st.panels.focusCanvasPending = true;
     }

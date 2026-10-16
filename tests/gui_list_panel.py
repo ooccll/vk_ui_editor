@@ -136,6 +136,9 @@ def main():
                            click(4, TOGGLE) + click(10, "choose-file"), source=PREFABS / "Item060.prefab")
     assert not collapsed_choose["listPanelCollapsed"] and "choose-file" not in collapsed_choose["controls"]
     assert collapsed_choose["listScroll"][0] > 0 and Path(collapsed_choose["current"]).name == "Item060.prefab"
+    collapsed_visible = run(exe, "choose_current_file_stays_hidden_after_collapsing_visible_row",
+                            click(4, TOGGLE), source=PREFABS / "Item000.prefab")
+    assert collapsed_visible["listPanelCollapsed"] and "choose-file" not in collapsed_visible["controls"]
     picked = run(exe, "canvas_selection_hidden", click(4, TOGGLE) + click(8, "preview-canvas"))
     assert picked["selected"] >= 0 and picked["listPanelCollapsed"]
 
