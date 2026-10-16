@@ -7,6 +7,7 @@
 #include "editor_export.h"
 #include "editor_edit_actions.h"
 #include "editor_ai_controller.h"
+#include "editor_reference.h"
 
 namespace editor {
 
@@ -182,12 +183,11 @@ static std::string prefabFileNameFromNode(const std::string& name) {
     return result + ".prefab";
 }
 
-void saveNodeAsPrefab(Application& app, WorkspaceState& st, const std::vector<int>& nodePath) {
+static void saveNodePrefab(Application& app, WorkspaceState& st, int nodeId, const std::string& directory = {}) {
     if (aiDocumentBusy(app, st)) {
         reportSaveFailure(st, "另存节点失败：AI 正在编辑，请先停止任务再保存");
         return;
     }
-    const int nodeId = nodeItemIndexOf(st, nodePath);
     if (!st.editDocument->validObject(nodeId) || !isNode(st.editDocument->doc.arr[nodeId])) {
         reportSaveFailure(st, "另存节点失败：请选择有效节点");
         return;
@@ -197,14 +197,27 @@ void saveNodeAsPrefab(Application& app, WorkspaceState& st, const std::vector<in
         return;
     }
     std::error_code ec;
-    std::string initialDir = st.prefabRoot;
-    if (!st.currentAbs.empty()) {
+    std::string initialDir = directory.empty() ? st.prefabRoot : directory;
+    if (directory.empty() && !st.currentAbs.empty()) {
         const auto source = fs::absolute(u8path(st.currentAbs), ec);
         if (!ec) initialDir = source.parent_path().u8string();
     }
     const std::string nodeName = st.editDocument->doc.arr[nodeId].value("_name", "");
-    const auto choice = pickPrefabSaveDialog(app, app.platform.window, st, prefabFileNameFromNode(nodeName), initialDir,
-                                              L"另存节点为 prefab");
+    const std::string fileName = prefabFileNameFromNode(nodeName);
+    PrefabSaveChoice choice;
+    bool showDialog = directory.empty();
+    if (!showDialog) {
+        if (!fs::is_directory(u8path(directory), ec)) {
+            reportSaveFailure(st, "另存节点失败：" + (ec ? ec.message() : std::string("保存目录不存在")));
+            return;
+        }
+        choice.path = (u8path(directory) / u8path(fileName)).u8string();
+        choice.overwrite = false;
+        showDialog = fs::exists(u8path(choice.path), ec);
+        if (ec) { reportSaveFailure(st, "另存节点失败：无法检查保存路径：" + ec.message()); return; }
+    }
+    if (showDialog) choice = pickPrefabSaveDialog(app, app.platform.window, st, fileName, initialDir,
+                                                L"另存节点为 prefab");
     if (!choice.error.empty()) {
         reportSaveFailure(st, "另存节点失败：" + choice.error);
         return;
@@ -238,6 +251,19 @@ void saveNodeAsPrefab(Application& app, WorkspaceState& st, const std::vector<in
     st.logging.status = "已另存节点 prefab：" + savedPath;
     logLine(st, st.logging.status);
     requestWorkspace(app, "new", st.workspaceId, savedPath);
+}
+
+void saveNodeAsPrefab(Application& app, WorkspaceState& st, const std::vector<int>& nodePath) {
+    saveNodePrefab(app, st, nodeItemIndexOf(st, nodePath));
+}
+
+void performNodeSaveDrop(Application& app, WorkspaceState& st) {
+    const auto source = st.editing.nodeSaveSource;
+    const auto directory = std::move(st.editing.nodeSaveDirectory);
+    st.editing.nodeSaveSource = {};
+    st.editing.nodeSaveDirectory.clear();
+    if (directory.empty() || !validNodeDrag(st, source) || isTempReference(st, source.node)) return;
+    saveNodePrefab(app, st, source.node, directory);
 }
 
 void saveAndGenerateCcreator(Application& app, WorkspaceState& st) {

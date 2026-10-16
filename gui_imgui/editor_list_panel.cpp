@@ -12,6 +12,8 @@
 #include "editor_search_panel.h"
 #include "editor_layout.h"
 #include "editor_ai_panel.h"
+#include "editor_ai_controller.h"
+#include "editor_reference.h"
 
 namespace editor {
 
@@ -211,6 +213,14 @@ static DirectoryResultNode buildDirectoryResultTree(const WorkspaceState& st) {
             if (child.name.empty()) {
                 child.name = part;
                 child.path = node->path.empty() ? part : node->path + "/" + part;
+                if (!row.path.empty()) {
+                    auto directory = u8path(row.path);
+                    for (const auto& component : u8path(rel.substr(slash + 1))) {
+                        (void)component;
+                        directory = directory.parent_path();
+                    }
+                    child.absoluteDirectory = directory.lexically_normal().u8string();
+                }
             }
             node = &child;
             begin = slash + 1;
@@ -383,6 +393,52 @@ static void ensureResultRowVisible(WorkspaceState& st, int index) {
     --st.search.ensureResultVisibleFrames;
 }
 
+// 目标范围覆盖整行（含缩进），并裁到可视区。无效行同样占据落点，不能穿透为根目录。
+static void nodePrefabDropTarget(Application& app, WorkspaceState& st, ImRect rect, ImGuiID id,
+                                 const std::string& directory, const std::string& expandPath = {}) {
+    const auto* payload = ImGui::GetDragDropPayload();
+    if (!payload || !payload->IsDataType(kNodeDragType)) return;
+    rect.ClipWith(ImGui::GetCurrentWindow()->InnerClipRect);
+    if (!ImGui::IsMouseHoveringRect(rect.Min, rect.Max) ||
+        !ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) return;
+    st.search.nodeDropRowHovered = true;
+    if (!ImGui::BeginDragDropTargetCustom(rect, id)) return;
+    std::error_code ec;
+    const bool valid = payload->DataSize == sizeof(NodeDragPayload) &&
+        validNodeDrag(st, *static_cast<const NodeDragPayload*>(payload->Data)) &&
+        !isTempReference(st, static_cast<const NodeDragPayload*>(payload->Data)->node) &&
+        !aiDocumentBusy(app, st) && !directory.empty() && fs::is_directory(u8path(directory), ec);
+    if (valid) {
+        st.search.nodeDropDirectory = directory;
+        const auto* accepted = ImGui::AcceptDragDropPayload(kNodeDragType,
+            ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
+        ImGui::GetWindowDrawList()->AddRect(rect.Min, rect.Max, ImGui::GetColorU32(ImGuiCol_DragDropTarget),
+                                          0, 0, 2 * app.theme.scale);
+        if (!expandPath.empty()) {
+            st.search.nodeDropHoverSeen = true;
+            if (st.search.nodeDropHoverId != id) {
+                st.search.nodeDropHoverId = id;
+                st.search.nodeDropHoverStarted = ImGui::GetTime();
+            } else if (ImGui::GetTime() - st.search.nodeDropHoverStarted >= 0.5)
+                st.search.expandedDirectories.insert(expandPath);
+        }
+        if (accepted && accepted->IsDelivery()) {
+            st.editing.nodeSaveSource = *static_cast<const NodeDragPayload*>(accepted->Data);
+            st.editing.nodeSaveDirectory = directory;
+        }
+    } else ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
+    ImGui::EndDragDropTarget();
+}
+
+static void nodePrefabRowDropTarget(Application& app, WorkspaceState& st, const std::string& directory,
+                                    const std::string& expandPath = {}) {
+    const auto* window = ImGui::GetCurrentWindow();
+    nodePrefabDropTarget(app, st,
+        ImRect(ImVec2(window->InnerRect.Min.x, ImGui::GetItemRectMin().y),
+               ImVec2(window->InnerRect.Max.x, ImGui::GetItemRectMax().y)),
+        ImGui::GetID("##node-prefab-drop"), directory, expandPath);
+}
+
 static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int index, std::string& rowTip, bool& showRowTip,
                              DirectoryRevealTarget& reveal) {
     const ResultRow& r = st.search.results[index];
@@ -401,6 +457,7 @@ static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int in
         else { st.canvas.fitPending = true; selectResult(app, st, index); }
     }
     recordUiControl(st, "result:" + r.fileName);
+    nodePrefabRowDropTarget(app, st, u8path(r.path).parent_path().u8string());
     ensureResultRowVisible(st, index);
     if (index == st.search.selResult) {
         reveal.fileSeen = true;
@@ -446,7 +503,7 @@ static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int in
         recordUiControl(st, "result-menu-open-directory");
         ImGui::EndPopup();
     }
-    if (ImGui::IsItemHovered()) {
+    if (ImGui::IsItemHovered() && !ImGui::GetDragDropPayload()) {
         std::string tip = r.relShow;
         if (!r.desc.empty()) {
             if (!tip.empty()) tip += "\n";
@@ -487,6 +544,7 @@ static void drawDirectoryResultNode(Application& app, WorkspaceState& st, const 
         recordUiControl(st, "result-dir:" + child.path);
         const ImVec2 dirMin = ImGui::GetItemRectMin();
         const ImVec2 dirMax = ImGui::GetItemRectMax();
+        nodePrefabRowDropTarget(app, st, child.absoluteDirectory, child.path);
         if (st.search.scrollDirectoryTarget == child.path) {
             ImGui::SetScrollHereY(0.5f);
             st.search.scrollDirectoryTarget.clear();
@@ -498,7 +556,7 @@ static void drawDirectoryResultNode(Application& app, WorkspaceState& st, const 
         const float labelX = dirMin.x + ImGui::GetTreeNodeToLabelSpacing();
         st.automation.testControls["result-dir-text:" + child.path] = ImVec4(labelX, dirMin.y,
             std::min(dirMax.x, labelX + ImGui::CalcTextSize(child.name.c_str()).x), dirMax.y);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", child.path.c_str());
+        if (ImGui::IsItemHovered() && !ImGui::GetDragDropPayload()) ImGui::SetTooltip("%s", child.path.c_str());
         if (open) {
             drawDirectoryResultNode(app, st, child, rowTip, showRowTip, reveal);
             ImGui::TreePop();
@@ -528,6 +586,20 @@ static void drawDirectoryResults(Application& app, WorkspaceState& st, float res
     }
     const DirectoryResultNode root = buildDirectoryResultTree(st);
     drawDirectoryResultNode(app, st, root, rowTip, showRowTip, reveal);
+    auto* window = ImGui::GetCurrentWindow();
+    if (!st.search.nodeDropRowHovered)
+        nodePrefabDropTarget(app, st, window->InnerRect, ImGui::GetID("##node-prefab-root-drop"), st.prefabRoot);
+    if (!st.search.nodeDropHoverSeen) st.search.nodeDropHoverId = 0;
+    const auto* payload = ImGui::GetDragDropPayload();
+    if (payload && payload->IsDataType(kNodeDragType) && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+        const float edge = 24 * app.theme.scale;
+        const float y = ImGui::GetIO().MousePos.y;
+        const float direction = y < window->InnerRect.Min.y + edge ? -1.0f :
+                                y > window->InnerRect.Max.y - edge ? 1.0f : 0.0f;
+        if (direction) ImGui::SetScrollY(std::clamp(ImGui::GetScrollY() + direction * 360 * app.theme.scale *
+            ImGui::GetIO().DeltaTime, 0.0f, ImGui::GetScrollMaxY()));
+    }
     if (st.search.directoryRevealFrames > 0) {
         if (reveal.fileSeen) {
             const ImGuiWindow* window = ImGui::GetCurrentWindow();

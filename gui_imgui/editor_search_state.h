@@ -50,6 +50,10 @@ struct SearchState {
     bool directoryView = false;  // false = 平铺结果表，true = 按相对路径显示目录树
     bool directoryExpansionInitialized = false;
     std::set<std::string> expandedDirectories;
+    std::string nodeDropDirectory; // 当前帧有效落点，供节点拖拽提示使用
+    ImGuiID nodeDropHoverId = 0;
+    double nodeDropHoverStarted = 0;
+    bool nodeDropRowHovered = false, nodeDropHoverSeen = false;
     int directoryRevealFrames = 0; // 一次定位请求跨两帧等待展开后的内容高度稳定，隐藏时不消费
     std::string selDirectory;       // 目录视图中键盘定位到的目录路径（正斜杠）
     std::string scrollDirectoryTarget; // 目录视图中待滚动到的目录路径
@@ -124,6 +128,7 @@ using FilterRuleTable = std::map<std::string, FilterRule>;
 struct DirectoryResultNode {
     std::string name;
     std::string path;
+    std::string absoluteDirectory; // 从结果绝对路径反推，不能假定 rel_path 相对当前列表根
     std::map<std::string, DirectoryResultNode> directories;
     std::vector<int> files;
 };

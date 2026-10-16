@@ -14,5 +14,6 @@ bool ccreatorExportBusy(Application& app);
 void pollCcreatorExport(Application& app, WorkspaceState& st);
 
 void saveNodeAsPrefab(Application& app, WorkspaceState& st, const std::vector<int>& nodePath);
+void performNodeSaveDrop(Application& app, WorkspaceState& st);
 void saveAndGenerateCcreator(Application& app, WorkspaceState& st);
 }

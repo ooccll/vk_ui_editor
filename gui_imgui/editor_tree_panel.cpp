@@ -139,7 +139,11 @@ static void drawNodeDragDrop(Application& app, WorkspaceState& st, int idx, cons
         const NodeDragPayload source{st.workspaceId, st.editDocument.get(), token, idx, st.selection.nodeDragBatch};
         ImGui::SetDragDropPayload(kNodeDragType, &source, sizeof(source), ImGuiCond_Once);
         // ImGui 的默认拖拽提示不限制在视口内，右侧节点树需主动把提示放到可见区域。
-        const char* tip = "拖到引用输入框：设置引用\n树内上沿 / 下沿：调整顺序\n树内中间：作为子节点";
+        const std::string tipText = st.search.nodeDropDirectory.empty() ?
+            std::string("拖到引用输入框：设置引用\n树内上沿 / 下沿：调整顺序\n树内中间：作为子节点") +
+                (realNode ? "\n拖到预制目录：另存拖起的节点" : "") :
+            "另存拖起的节点及子树到：\n" + st.search.nodeDropDirectory;
+        const char* tip = tipText.c_str();
         const float wrap = 220 * app.theme.scale;
         const auto nameSize = ImGui::CalcTextSize(name.c_str(), nullptr, false, wrap);
         const auto tipSize = ImGui::CalcTextSize(tip, nullptr, false, wrap);

@@ -31,6 +31,9 @@ void prepareUiFrame(Application& app, WorkspaceState& st, bool& wantQuit) {
         (inputContext.ActiveId != 0 && inputContext.InputTextState.ID == inputContext.ActiveId);
     st.panels.treeVisiblePaths.clear();
     cancelInvalidNodeDrag(st);
+    st.search.nodeDropDirectory.clear();
+    if (!st.search.nodeDropHoverSeen) st.search.nodeDropHoverId = 0;
+    st.search.nodeDropRowHovered = st.search.nodeDropHoverSeen = false;
     st.editing.deferOpen = true;
     st.automation.testControls.clear();
     st.selection.treeHoverPath.clear();   // 每帧重建；节点树稍后悬停时再填
@@ -144,6 +147,7 @@ void applyUiActions(Application& app, WorkspaceState& st) {
     if (st.editing.saveRequested) { st.editing.saveRequested = false; saveEditedPrefab(app, st); }
     if (st.editing.ccreatorRequested) { st.editing.ccreatorRequested = false; saveAndGenerateCcreator(app, st); }
     if (st.editing.nodeMoveRequest.source.token) performNodeMove(app, st);
+    if (st.editing.nodeSaveSource.token) performNodeSaveDrop(app, st);
     if (st.editing.historyRequested) {
         const bool redo = st.editing.historyRequested > 0; st.editing.historyRequested = 0;
         performHistoryAction(app, st, redo);

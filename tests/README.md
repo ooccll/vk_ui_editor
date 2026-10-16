@@ -2,6 +2,16 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## 拖拽节点另存 prefab
+
+默认 GUI 构建后运行 `python tests/gui_node_drop_prefab.py`。测试通过真实按下、移动和松开鼠标，
+验证目录/文件行/根目录空白处保存、中文文件名、多选仅导出拖起节点、同名改名/覆盖/取消、
+已打开目标与文件占用保护、拖拽取消和节点失效、悬停展开、边缘滚动及不同界面缩放。
+每轮使用 `tests/out/gui_node_drop_prefab/<运行标识>/` 下的独立工程，保留操作脚本、截图、报告和进程日志，
+检查导出子树及组件引用、源文件和源文档保持不变，并等待真实目录刷新确认结果。
+相关回归：`gui_node_save_prefab.py`、`gui_node_move.py`、`gui_node_multiselect.py`、
+`gui_node_reference.py`、`gui_list_view.py`、`gui_directory_refresh.py`。
+
 ## ImGui 模块与后台任务生命周期
 
 模块职责、状态所有权和帧内执行顺序见 [ImGui 模块结构](../doc/IMGUI_MODULES.md)。
