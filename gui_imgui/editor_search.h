@@ -40,4 +40,6 @@ void runFindSimilar(Application& app, WorkspaceState& st);
 void buildDynamicRows(WorkspaceState& st, const ordered_json& records, const std::string& prefabAbs);
 void buildDynamicGeometry(WorkspaceState& st, const ordered_json& geometry, double canvasH);
 void selectResult(Application& app, WorkspaceState& st, int i);
+// 请求仅在当前结果列表中定位当前打开的 prefab，不改变文档或选中项。
+bool requestCurrentPrefabReveal(WorkspaceState& st);
 }

@@ -12,6 +12,7 @@
 #include "editor_persistence.h"
 #include "editor_edit_actions.h"
 #include "editor_list_panel.h"
+#include "editor_search.h"
 #include "editor_tree_panel.h"
 #include "editor_shortcuts.h"
 #include "editor_test_driver.h"
@@ -32,6 +33,7 @@ void prepareUiFrame(Application& app, WorkspaceState& st, bool& wantQuit) {
     st.panels.treeVisiblePaths.clear();
     cancelInvalidNodeDrag(st);
     st.search.nodeDropDirectory.clear();
+    st.search.currentPrefabVisible = false;
     if (!st.search.nodeDropHoverSeen) st.search.nodeDropHoverId = 0;
     st.search.nodeDropRowHovered = st.search.nodeDropHoverSeen = false;
     st.editing.deferOpen = true;

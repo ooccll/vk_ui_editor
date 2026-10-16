@@ -127,6 +127,15 @@ def main():
     assert not pending["listScrollPending"] and Path(pending["current"]).name == "Item060.prefab"
     shown = run(exe, "selection_revealed", keyboard + click(12, TOGGLE), source=PREFABS / "Item060.prefab")
     assert not shown["listScrollPending"] and shown["listScroll"][0] == 240
+    choose = run(exe, "choose_current_file", source=PREFABS / "Item060.prefab")
+    assert "choose-file" in choose["controls"]
+    chosen = run(exe, "choose_current_file_revealed", click(4, "choose-file"), source=PREFABS / "Item060.prefab")
+    assert "choose-file" not in chosen["controls"]
+    assert chosen["listScroll"][0] > 0 and Path(chosen["current"]).name == "Item060.prefab"
+    collapsed_choose = run(exe, "choose_current_file_from_collapsed",
+                           click(4, TOGGLE) + click(10, "choose-file"), source=PREFABS / "Item060.prefab")
+    assert not collapsed_choose["listPanelCollapsed"] and "choose-file" not in collapsed_choose["controls"]
+    assert collapsed_choose["listScroll"][0] > 0 and Path(collapsed_choose["current"]).name == "Item060.prefab"
     picked = run(exe, "canvas_selection_hidden", click(4, TOGGLE) + click(8, "preview-canvas"))
     assert picked["selected"] >= 0 and picked["listPanelCollapsed"]
 

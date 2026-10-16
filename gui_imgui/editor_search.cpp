@@ -398,6 +398,35 @@ int currentPrefabResult(const WorkspaceState& st) {
     return -1;
 }
 
+static void addResultAncestors(WorkspaceState& st, const ResultRow& row);
+
+bool requestCurrentPrefabReveal(WorkspaceState& st) {
+    const int index = currentPrefabResult(st);
+    if (index < 0 || index >= static_cast<int>(st.search.results.size())) return false;
+
+    st.search.scrollResults = false;
+    st.search.scrollResultsToTop = false;
+    st.search.restoreResultsScroll = false;
+    st.search.ensureResultVisibleIndex = -1;
+    st.search.ensureResultVisibleFrames = 0;
+    st.search.selDirectory.clear();
+    st.search.scrollDirectoryTarget.clear();
+    if (st.search.directoryView) {
+        const int previousSelection = st.search.selResult;
+        initializeDirectoryExpansion(st);
+        st.search.selResult = previousSelection;
+        addResultAncestors(st, st.search.results[index]);
+        st.search.prefabRevealScrollPath = workspacePathKey(st.search.results[index].path);
+        st.search.directoryRevealFrames = 2;
+    } else {
+        st.search.prefabRevealScrollPath.clear();
+        st.search.ensureResultVisibleIndex = index;
+        st.search.ensureResultVisibleFrames = 2;
+        st.search.scrollResults = true;
+    }
+    return true;
+}
+
 static void addResultAncestors(WorkspaceState& st, const ResultRow& row) {
     const std::string rel = resultRelativePath(row);
     size_t slash = rel.find('/');

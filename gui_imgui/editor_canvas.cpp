@@ -12,6 +12,7 @@
 #include "editor_layout.h"
 #include "editor_canvas_gizmo.h"
 #include "editor_test_driver.h"
+#include "editor_search.h"
 
 namespace editor {
 namespace {
@@ -48,7 +49,10 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
     const bool leftExpand = st.panels.listPanelCollapsed;
     const bool rightExpand = st.panels.nodePanelCollapsed;
     const float expandBtnW = ImGui::GetFrameHeight();
-    const float leftReserve = leftExpand ? expandBtnW + itemSpacing : 0.0f;
+    const bool showChooseFile = st.search.currentPrefabResultIndex >= 0 && !st.search.currentPrefabVisible;
+    const float chooseFileWidth = ImGui::CalcTextSize("选择文件").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float leftReserve = (leftExpand ? expandBtnW + itemSpacing : 0.0f) +
+        (showChooseFile ? chooseFileWidth + itemSpacing : 0.0f);
     const float rightReserve = rightExpand ? expandBtnW + itemSpacing : 0.0f;
     // 右对齐组（显示选项 + 缩放）可用宽度要在扣掉左右两个展开按钮之后
     const float toolbarGroupAvail = std::max(1.0f, toolbarAvailableWidth - leftReserve - rightReserve);
@@ -70,6 +74,18 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
         recordUiControl(st, "list-panel-toggle");
         recordUiControl(st, "list-panel");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("展开左侧面板");
+        ImGui::SameLine();
+    }
+    if (showChooseFile) {
+        if (ImGui::Button("选择文件", ImVec2(chooseFileWidth, 0))) {
+            const bool wasAiPanelSelected = st.panels.aiPanelSelected;
+            st.panels.aiPanelSelected = false;
+            if (st.panels.listPanelCollapsed) setListPanelVisible(app, st, true);
+            requestCurrentPrefabReveal(st);
+            if (wasAiPanelSelected) saveGuiState(app, st);
+        }
+        recordUiControl(st, "choose-file");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("在预制列表中定位当前打开的 prefab");
         ImGui::SameLine();
     }
     // 缩放请求等画布尺寸更新后再应用，避免工具条换行时被尺寸适配再次乘上比例。

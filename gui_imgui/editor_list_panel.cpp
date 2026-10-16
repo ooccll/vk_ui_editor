@@ -458,6 +458,8 @@ static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int in
         else { st.canvas.fitPending = true; selectResult(app, st, index); }
     }
     recordUiControl(st, "result:" + r.fileName);
+    if (index == st.search.currentPrefabResultIndex && ImGui::IsItemVisible())
+        st.search.currentPrefabVisible = true;
     nodePrefabRowDropTarget(app, st, u8path(r.path).parent_path().u8string());
     ensureResultRowVisible(st, index);
     const bool revealTarget = !st.search.prefabRevealScrollPath.empty() &&
@@ -682,6 +684,8 @@ static bool drawLeftPanelTab(Application& app, WorkspaceState& st, const char* c
 void drawListPanel(Application& app, WorkspaceState& st, float height) {
     st.search.resultListFocused = false;
     st.search.searchInputId = 0;
+    // 列表后台刷新在本帧轮询后才完成；这里重新计算，保证工具栏看到的是最新结果集。
+    st.search.currentPrefabResultIndex = currentPrefabResult(st);
     // 收起态不再单独画窄条：展开按钮移进预览工具条行（钉在窗口最左），左列由此可以贴到窗口左缘。
     if (st.panels.listPanelCollapsed) return;
 
@@ -784,6 +788,8 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
                 else { st.canvas.fitPending = true; selectResult(app, st, i); }
             }
             recordUiControl(st, "result:" + r.fileName);
+            if (i == st.search.currentPrefabResultIndex && ImGui::IsItemVisible())
+                st.search.currentPrefabVisible = true;
             ensureResultRowVisible(st, i);
             if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Middle))
                 requestWorkspace(app, "new", st.workspaceId, r.path);
