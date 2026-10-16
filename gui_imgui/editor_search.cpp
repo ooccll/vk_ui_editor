@@ -415,14 +415,21 @@ static bool pathIsInRoot(const std::string& root, const std::string& path) {
            pathKey[rootKey.size()] == '/';
 }
 
+static void clearPrefabRevealRequest(WorkspaceState& st) {
+    st.search.pendingPrefabRevealPath.clear();
+    st.search.pendingPrefabSelectionPath.clear();
+    st.search.prefabRevealScrollPath.clear();
+}
+
 bool requestPrefabReveal(WorkspaceState& st, const std::string& path) {
     if (!pathIsInRoot(st.prefabRoot, path)) {
-        st.search.pendingPrefabRevealPath.clear();
+        clearPrefabRevealRequest(st);
         st.logging.status = "已另存节点 prefab：" + path;
         logLine(st, "另存节点 prefab 不在当前预制列表根目录下，未切换列表：" + path);
         return false;
     }
     st.search.pendingPrefabRevealPath = workspacePathKey(path);
+    st.search.pendingPrefabSelectionPath = st.currentAbs.empty() ? std::string() : workspacePathKey(st.currentAbs);
     // Keep the text in the input box for reference, but remove the effective
     // query so the newly written file can be found by the complete directory scan.
     st.search.executedQuery.clear();
@@ -445,16 +452,28 @@ bool revealPendingPrefab(WorkspaceState& st) {
     for (int i = 0; i < static_cast<int>(st.search.results.size()); ++i) {
         if (workspacePathKey(st.search.results[i].path) != st.search.pendingPrefabRevealPath) continue;
         if (st.search.directoryView) initializeDirectoryExpansion(st);
-        st.search.selResult = i;
+        int selection = -1;
+        if (!st.search.pendingPrefabSelectionPath.empty())
+            for (int j = 0; j < static_cast<int>(st.search.results.size()); ++j)
+                if (workspacePathKey(st.search.results[j].path) == st.search.pendingPrefabSelectionPath) {
+                    selection = j;
+                    break;
+                }
+        st.search.selResult = selection;
         st.search.keyboardSelectionAnchor = -1;
         st.search.selDirectory.clear();
         st.search.scrollDirectoryTarget.clear();
         st.search.scrollResults = true;
         if (st.search.directoryView) {
             addResultAncestors(st, st.search.results[i]);
+            st.search.prefabRevealScrollPath = st.search.pendingPrefabRevealPath;
             st.search.directoryRevealFrames = 2;
+        } else {
+            st.search.ensureResultVisibleIndex = i;
+            st.search.ensureResultVisibleFrames = 2;
         }
         st.search.pendingPrefabRevealPath.clear();
+        st.search.pendingPrefabSelectionPath.clear();
         return true;
     }
     return false;
@@ -833,7 +852,7 @@ static bool prepareQueryResults(WorkspaceState& st) {
 }
 
 void runSearch(Application& app, WorkspaceState& st) {
-    st.search.pendingPrefabRevealPath.clear();
+    clearPrefabRevealRequest(st);
     if (prepareQueryResults(st)) focusFirstResult(app, st);
 }
 
@@ -899,7 +918,7 @@ static bool prepareSimilarResults(WorkspaceState& st, const std::string& source,
 }
 
 void runFindSimilar(Application& app, WorkspaceState& st) {
-    st.search.pendingPrefabRevealPath.clear();
+    clearPrefabRevealRequest(st);
     if (prepareSimilarResults(st, st.currentAbs, &st.editDocument->doc.arr)) focusFirstResult(app, st);
 }
 
@@ -1072,7 +1091,7 @@ void buildDynamicGeometry(WorkspaceState& st, const ordered_json& geometry, doub
 // 精灵名命中时尝试在画布/树中选中被命中的节点（按 node_name 匹配骨架节点名）
 void selectResult(Application& app, WorkspaceState& st, int i) {
     if (i < 0 || i >= static_cast<int>(st.search.results.size())) return;
-    st.search.pendingPrefabRevealPath.clear();
+    clearPrefabRevealRequest(st);
     if (i != st.search.ensureResultVisibleIndex) st.search.ensureResultVisibleFrames = 0;
     st.search.keyboardSelectionAnchor = -1;
     const ResultRow row = st.search.results[i];   // 渲染可能重建 results 之外的状态，这里先复制

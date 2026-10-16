@@ -384,13 +384,14 @@ static bool drawListViewButton(Application& app, WorkspaceState& st, const char*
 }
 
 static void ensureResultRowVisible(WorkspaceState& st, int index) {
-    if (index != st.search.selResult || index != st.search.ensureResultVisibleIndex || st.search.ensureResultVisibleFrames <= 0) return;
+    if (index != st.search.ensureResultVisibleIndex || st.search.ensureResultVisibleFrames <= 0) return;
     auto* window = ImGui::GetCurrentWindow();
     // ScrollToRect 自动扣除表格固定表头；X 使用可视区中心，避免横向或父窗口滚动。
     const float x = window->InnerRect.GetCenter().x;
     const ImRect row(ImVec2(x, ImGui::GetItemRectMin().y), ImVec2(x, ImGui::GetItemRectMax().y));
     ImGui::ScrollToRect(window, row, ImGuiScrollFlags_KeepVisibleEdgeY | ImGuiScrollFlags_NoScrollParent);
     --st.search.ensureResultVisibleFrames;
+    if (st.search.ensureResultVisibleFrames == 0) st.search.scrollResults = false;
 }
 
 // 目标范围覆盖整行（含缩进），并裁到可视区。无效行同样占据落点，不能穿透为根目录。
@@ -459,7 +460,9 @@ static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int in
     recordUiControl(st, "result:" + r.fileName);
     nodePrefabRowDropTarget(app, st, u8path(r.path).parent_path().u8string());
     ensureResultRowVisible(st, index);
-    if (index == st.search.selResult) {
+    const bool revealTarget = !st.search.prefabRevealScrollPath.empty() &&
+        workspacePathKey(r.path) == st.search.prefabRevealScrollPath;
+    if (revealTarget || (st.search.prefabRevealScrollPath.empty() && index == st.search.selResult)) {
         reveal.fileSeen = true;
         reveal.fileTop = ImGui::GetItemRectMin().y;
         reveal.fileBottom = ImGui::GetItemRectMax().y;
@@ -579,8 +582,14 @@ static void drawDirectoryResults(Application& app, WorkspaceState& st, float res
     }
     if (ImGui::IsWindowFocused()) { st.search.resultListFocused = true; st.search.listFocusTarget = 1; st.panels.focusPanel = 1; }
     DirectoryRevealTarget reveal;
-    if (st.search.selResult >= 0 && st.search.selResult < static_cast<int>(st.search.results.size())) {
-        const std::string rel = resultRelativePath(st.search.results[st.search.selResult]);
+    const int revealIndex = [&] {
+        if (!st.search.prefabRevealScrollPath.empty())
+            for (int i = 0; i < static_cast<int>(st.search.results.size()); ++i)
+                if (workspacePathKey(st.search.results[i].path) == st.search.prefabRevealScrollPath) return i;
+        return st.search.selResult;
+    }();
+    if (revealIndex >= 0 && revealIndex < static_cast<int>(st.search.results.size())) {
+        const std::string rel = resultRelativePath(st.search.results[revealIndex]);
         const size_t slash = rel.rfind('/');
         if (slash != std::string::npos) reveal.folder = rel.substr(0, slash);
     }
@@ -610,6 +619,7 @@ static void drawDirectoryResults(Application& app, WorkspaceState& st, float res
                 ImGui::SetScrollFromPosY((reveal.fileTop + reveal.fileBottom) * 0.5f - window->Pos.y, 0.5f);
         } else ImGui::SetScrollY(0);
         --st.search.directoryRevealFrames;
+        if (st.search.directoryRevealFrames == 0) st.search.prefabRevealScrollPath.clear();
     }
     st.search.resultsScrollY = ImGui::GetScrollY();
     st.search.restoreResultsScroll = false;
@@ -810,7 +820,8 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
             // 搜索/相似搜索刚填完列表时先回到顶部（选中第一条时 SetScrollHereY 也会贴顶，
             // 这里显式兜住「结果为空」与列表停在旧滚动位置两种情况）
             if (st.search.scrollResultsToTop && i == 0) ImGui::SetScrollY(0.0f);
-            if (st.search.scrollResults && i == st.search.selResult) ImGui::SetScrollHereY(0.5f);
+            if (st.search.scrollResults && st.search.ensureResultVisibleFrames <= 0 && i == st.search.selResult)
+                ImGui::SetScrollHereY(0.5f);
             // 文本在各自列内绘制（受列宽裁剪），避免长路径串到描述列。
             // 先切到列 1、再切回列 0：TableSetColumnIndex 仅在列号变化时才把光标重设回行首
             // （imgui_tables.cpp 的 CurrentColumn != column_n 分支），否则路径会掉到下一行。

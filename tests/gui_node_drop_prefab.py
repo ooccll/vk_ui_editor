@@ -84,6 +84,10 @@ class Runner:
             current = source if expected_current is None else expected_current
             assert Path(result["current"]).resolve() == current.resolve(), result["current"]
             assert len(result["workspaces"]) == 1
+            page = result["workspaces"][0]
+            selected_index = page.get("list_selection", -1)
+            assert selected_index >= 0 and Path(page["results"][selected_index]).resolve() == current.resolve(), \
+                (name, page.get("list_selection"), current)
             checkpoint = next(e for e in result["events"] if e["op"] == "tree-checkpoint")
             assert checkpoint["document"] == json.loads(original) and not checkpoint["dirty"], name
             exported = json.loads(saved.read_text(encoding="utf-8"))

@@ -74,6 +74,8 @@ def main():
     assert all(obj.get("__type__") == "cc.PrefabInfo" and obj["root"] == {"__id__": 1}
                for obj in exported if obj.get("__type__") == "cc.PrefabInfo")
     assert len(result["workspaces"]) == 1 and Path(result["current"]).resolve() == source.resolve()
+    page = result["workspaces"][0]
+    assert Path(page["results"][page["list_selection"]]).resolve() == source.resolve()
 
     target_before_lock = target.read_bytes()
     with deny_replace(target):

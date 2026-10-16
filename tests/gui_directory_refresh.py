@@ -210,7 +210,7 @@ def save_flows(runner):
     report = runner.run("save_node", root, source, actions)
     assert target.exists() and len(pages(report)) == 1 and Path(report["current"]) == source
     page = pages(report)[1]
-    assert target.resolve() in paths(page) and selected(page) == target.resolve()
+    assert target.resolve() in paths(page) and selected(page) == source.resolve()
 
 
 def search_and_draft(runner):
