@@ -356,6 +356,10 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
             height + windowRect.bottom - windowRect.top - clientRect.bottom,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    else if (op == "minimize-window") {
+        ShowWindow(app.platform.window, SW_SHOWMINNOACTIVE);
+        if (!IsIconic(app.platform.window)) error = "window did not minimize";
+    }
     else if (op == "window-size") ImGui::SetWindowSize(action.value("name", "").c_str(),
         ImVec2(action.value("width", 0.0f), action.value("height", 0.0f)));
     else if (op == "wait") Sleep(std::min(action.value("ms", 0u), 5000u));

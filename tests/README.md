@@ -2,6 +2,15 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## 重开时恢复预览相对大小
+
+默认 GUI 构建后运行 `python tests/gui_preview_restore.py`，使用隔离工程与状态文件，
+通过真实 Win32 窗口尺寸变化验证 140% 缩放和平移在重开后的等比换算、相同尺寸及重复重开、
+不同界面缩放、后台分页首次切入与切回、未就绪分页记录保留、旧配置和损坏的可选尺寸字段。
+`minimize-window` 测试动作调用 Win32 最小化并检查成功，用于验证最小化后保存、关闭和重开。
+报告和截图保存在 `tests/out/gui_preview_zoom/relative_*`，不修改真实会话或预制。
+相关回归：`gui_preview_zoom.py`、`gui_workspace_tabs.py`、`gui_workspace_loading.py`。
+
 ## 拖拽节点另存 prefab
 
 默认 GUI 构建后运行 `python tests/gui_node_drop_prefab.py`。测试通过真实按下、移动和松开鼠标，

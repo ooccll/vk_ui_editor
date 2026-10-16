@@ -465,8 +465,7 @@ static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& tas
     st.search.selResult = currentPrefabResult(st);
     const auto config = st.restoreWorkspace;
     if (config.is_object()) {
-        st.canvas.zoom = std::clamp(config.value("zoom", 1.0f), 0.01f, 100.0f);
-        if (config.contains("pan") && config["pan"].size() == 2) st.canvas.pan = {config["pan"][0], config["pan"][1]};
+        restoreWorkspaceCanvas(st, config);
         const int selected = config.value("selected", -1);
         std::vector<int> path{0};
         if (selected >= 0 && findPathByItemIndex(st.preview.skeleton, path, selected)) selectByPath(st, path, true, false);

@@ -330,6 +330,27 @@ void configureWorkspaceIndex(WorkspaceState& st) {
     if (workspacePathKey(indexedRoot) != workspacePathKey(st.prefabRoot)) changePath();
 }
 
+static bool validCanvasSize(ImVec2 size) {
+    return std::isfinite(size.x) && std::isfinite(size.y) &&
+        size.x > kMinCanvasSideForZoom && size.y > kMinCanvasSideForZoom;
+}
+
+void restoreWorkspaceCanvas(WorkspaceState& st, const ordered_json& config) {
+    st.canvas.zoom = std::clamp(config.value("zoom", 1.0f), 0.01f, 100.0f);
+    if (config.contains("pan") && config["pan"].is_array() && config["pan"].size() == 2)
+        st.canvas.pan = ImVec2(config["pan"][0].get<float>(), config["pan"][1].get<float>());
+    st.canvas.fitPending = false;
+    st.canvas.lastCanvasSize = ImVec2(0, 0);
+    // 图片就绪后才恢复旧尺寸，首次绘制复用窗口缩放逻辑。后台未显示的分页
+    // 也保留这个基准，直到首次切入；旧配置或损坏的可选字段仍按原百分比恢复。
+    const auto& size = pr::member(config, "canvas_size");
+    if (st.preview.hasImage && size.is_array() && size.size() == 2 &&
+        size[0].is_number() && size[1].is_number()) {
+        const ImVec2 saved(size[0].get<float>(), size[1].get<float>());
+        if (validCanvasSize(saved)) st.canvas.lastCanvasSize = saved;
+    }
+}
+
 static ordered_json workspaceStateJson(Application& app, const WorkspaceState& st) {
     if (!st.workspaceReady && st.restoreWorkspace.is_object()) {
         auto result = st.restoreWorkspace;
@@ -338,7 +359,7 @@ static ordered_json workspaceStateJson(Application& app, const WorkspaceState& s
         result["guides_visible"] = st.canvas.guides->visible;
         return result;
     }
-    return {{"id", st.workspaceId}, {"prefab_root", st.prefabRoot}, {"index_path", st.search.indexPath},
+    ordered_json result = {{"id", st.workspaceId}, {"prefab_root", st.prefabRoot}, {"index_path", st.search.indexPath},
         {"index_explicit", st.search.indexExplicit}, {"current", st.currentAbs}, {"search", std::string(st.search.searchBuf)},
         {"executed_query", st.search.executedQuery}, {"structure", st.search.selStructure}, {"function", st.search.selFunction},
         {"result_mode", st.search.resultMode}, {"similar_source", st.search.similarSource}, {"preview", buildPreviewStateJson(st)},
@@ -357,6 +378,9 @@ static ordered_json workspaceStateJson(Application& app, const WorkspaceState& s
         {"move_placement", st.canvas.moveToolEnabled && st.canvas.movePlacementReady
             ? ordered_json::array({st.canvas.movePlacement.x, st.canvas.movePlacement.y}) : ordered_json()},
         {"horizontal_guides", st.canvas.guides->horizontal}, {"vertical_guides", st.canvas.guides->vertical}};
+    if (st.preview.hasImage && validCanvasSize(st.canvas.lastCanvasSize))
+        result["canvas_size"] = {st.canvas.lastCanvasSize.x, st.canvas.lastCanvasSize.y};
+    return result;
 }
 
 ordered_json sessionStateJson(Application& app, const WorkspaceState& fallback) {
@@ -486,10 +510,7 @@ void prepareWorkspace(Application& app, WorkspaceState& st) {
     }
     st.search.selResult = currentPrefabResult(st);
     if (config.is_object()) {
-        st.canvas.zoom = std::clamp(config.value("zoom", 1.0f), 0.01f, 100.0f);
-        if (config.contains("pan") && config["pan"].is_array() && config["pan"].size() == 2)
-            st.canvas.pan = ImVec2(config["pan"][0].get<float>(), config["pan"][1].get<float>());
-        st.canvas.fitPending = false;
+        restoreWorkspaceCanvas(st, config);
         const int selected = config.value("selected", -1);
         std::vector<int> path{0};
         if (selected >= 0 && findPathByItemIndex(st.preview.skeleton, path, selected)) selectByPath(st, path);
