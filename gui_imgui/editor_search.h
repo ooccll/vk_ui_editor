@@ -13,6 +13,10 @@ void initializeDirectoryExpansion(WorkspaceState& st);
 std::string descKeyFor(const WorkspaceState& st, const std::filesystem::path& absFile);
 void buildDescByRel(WorkspaceState& st);
 void refreshList(WorkspaceState& st);
+// Keep the current document open while returning the list to the full directory
+// view and revealing a newly saved prefab when it belongs to this list root.
+bool requestPrefabReveal(WorkspaceState& st, const std::string& path);
+bool revealPendingPrefab(WorkspaceState& st);
 // Disk-only scan; leaves rows untouched on failure. Safe for a background worker.
 bool scanDirectoryRows(const std::string& root, std::vector<ResultRow>& rows, std::string& error,
                        std::string* fingerprint = nullptr);

@@ -208,8 +208,9 @@ def save_flows(runner):
                *hover_click(15, "node:6", button=1), *hover_click(20, "node-save-prefab"),
                wait(23, [target], tab=1, count=4), wait(24, [target], count=4)]
     report = runner.run("save_node", root, source, actions)
-    assert target.exists() and len(pages(report)) == 2 and Path(report["current"]) == target
-    assert all(target.resolve() in paths(page) for page in pages(report).values())
+    assert target.exists() and len(pages(report)) == 1 and Path(report["current"]) == source
+    page = pages(report)[1]
+    assert target.resolve() in paths(page) and selected(page) == target.resolve()
 
 
 def search_and_draft(runner):

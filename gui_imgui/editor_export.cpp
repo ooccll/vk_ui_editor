@@ -1,5 +1,6 @@
 #include "editor_context.h"
 #include "editor_directory_refresh.h"
+#include "editor_search.h"
 #include "editor_platform.h"
 #include "editor_workspace.h"
 #include "editor_log.h"
@@ -250,7 +251,7 @@ static void saveNodePrefab(Application& app, WorkspaceState& st, int nodeId, con
     requestPrefabDirectoryRefresh(app, savedPath);
     st.logging.status = "已另存节点 prefab：" + savedPath;
     logLine(st, st.logging.status);
-    requestWorkspace(app, "new", st.workspaceId, savedPath);
+    if (requestPrefabReveal(st, savedPath)) refreshList(st);
 }
 
 void saveNodeAsPrefab(Application& app, WorkspaceState& st, const std::vector<int>& nodePath) {

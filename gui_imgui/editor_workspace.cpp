@@ -53,6 +53,7 @@ void openDirPicked(Application& app, WorkspaceState& st) {
     const std::string dir = pickFolderDialog(app.platform.window, st.prefabRoot);
     if (dir.empty()) return;
     st.prefabRoot = dir;
+    st.search.pendingPrefabRevealPath.clear();
     ++st.search.directoryGeneration;
     if (!st.search.indexExplicit) st.search.indexPath.clear();
     configureWorkspaceIndex(st);

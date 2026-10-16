@@ -1,4 +1,4 @@
-"""右键菜单把节点子树另存为独立 prefab，并在新分页打开结果。"""
+"""右键菜单把节点子树另存为独立 prefab，并留在当前分页定位结果。"""
 import argparse
 import ctypes
 import json
@@ -73,7 +73,7 @@ def main():
     assert exported[child_id]["_name"] == "Secondary" and exported[child_id]["_parent"] == {"__id__": 1}
     assert all(obj.get("__type__") == "cc.PrefabInfo" and obj["root"] == {"__id__": 1}
                for obj in exported if obj.get("__type__") == "cc.PrefabInfo")
-    assert len(result["workspaces"]) == 2 and Path(result["current"]).resolve() == target.resolve()
+    assert len(result["workspaces"]) == 1 and Path(result["current"]).resolve() == source.resolve()
 
     target_before_lock = target.read_bytes()
     with deny_replace(target):

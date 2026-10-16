@@ -46,7 +46,7 @@ class Runner:
         return root
 
     def run(self, name, root, actions, *, saved=None, scale=1, flat=False, frames=65, index=None,
-            filtered=False):
+            filtered=False, expected_current=None):
         folder = root.parents[2]
         source = root / "Working.prefab"
         original = source.read_bytes()
@@ -55,12 +55,11 @@ class Runner:
             prefix += hover_click(8, "list-view-directory")
         suffix = []
         if saved:
-            suffix = [action(45, "wait-workspace-ready", tab=2),
-                      action(47, "activate-tab", tab=1), action(48, "wait-workspace-ready"),
-                      action(49, "tree-checkpoint"), action(50, "activate-tab", tab=2),
-                      action(51, "wait-workspace-ready")]
-            if not filtered:
-                suffix.append(action(46, "wait-directory-refresh", tab=1, contains=[str(saved)]))
+            # Saving a node keeps the source prefab in the current tab.  Wait
+            # for the directory refresh, then checkpoint the unchanged source
+            # document and its list selection.
+            suffix = [action(45, "wait-directory-refresh", tab=1, contains=[str(saved)]),
+                      action(48, "tree-checkpoint")]
         script = sorted(prefix + list(actions) + suffix, key=lambda a: a["frame"])
         write(folder / "actions.json", script)
         env = dict(os.environ, PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR=str(folder / "bridge"),
@@ -82,8 +81,9 @@ class Runner:
         assert source.read_bytes() == original, name + ": source file changed"
         if saved:
             assert saved.exists(), name + ": output missing"
-            assert Path(result["current"]).resolve() == saved.resolve(), result["current"]
-            assert len(result["workspaces"]) == 2
+            current = source if expected_current is None else expected_current
+            assert Path(result["current"]).resolve() == current.resolve(), result["current"]
+            assert len(result["workspaces"]) == 1
             checkpoint = next(e for e in result["events"] if e["op"] == "tree-checkpoint")
             assert checkpoint["document"] == json.loads(original) and not checkpoint["dirty"], name
             exported = json.loads(saved.read_text(encoding="utf-8"))
@@ -224,7 +224,8 @@ def main():
     assert process.returncode == 0, process.stdout.decode("utf-8", errors="replace")
     runner.run("index_root_differs", root, [action(12, "search", query="Existing"),
                action(13, "wait-workspace-ready")] + hover_click(18, "node-arrow:1") + drag("result-dir:Prefab/目标", frame=25),
-               saved=root / "目标/Branch.prefab", index=index, filtered=True)
+               saved=root / "目标/Branch.prefab", index=index, filtered=True,
+               expected_current=root / "目标/Existing.prefab")
 
     write(runner.out / "runs.json", runner.names)
     print(f"All {len(runner.names)} node drop prefab GUI checks passed. {runner.out}")

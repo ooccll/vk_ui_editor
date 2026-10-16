@@ -50,6 +50,9 @@ struct SearchState {
     bool directoryView = false;  // false = 平铺结果表，true = 按相对路径显示目录树
     bool directoryExpansionInitialized = false;
     std::set<std::string> expandedDirectories;
+    // 保存节点为 prefab 后，留在当前文档并等待目录刷新后定位新文件。
+    // 保存路径不在当前列表根目录下时为空，不切换列表根目录。
+    std::string pendingPrefabRevealPath;
     std::string nodeDropDirectory; // 当前帧有效落点，供节点拖拽提示使用
     ImGuiID nodeDropHoverId = 0;
     double nodeDropHoverStarted = 0;
