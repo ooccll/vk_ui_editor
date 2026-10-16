@@ -1,4 +1,5 @@
 #include "editor_commands.h"
+#include <cctype>
 #include <cstdio>
 #include <chrono>
 #include <filesystem>
@@ -119,13 +120,30 @@ void policyChecks() {
     const ordered_json resource = {{"turnId", "skills"}, {"skillPath", skills[0].path}, {"path", "guide.txt"}};
     const auto read = commands.call("prefab_read_skill_resource", resource); success(read);
     check(read["text"] == "selected resource", "discussion may read explicitly selected skill resources");
+    auto wrongSkill = resource; wrongSkill["skillPath"] = (skillRoot / "other" / "SKILL.md").u8string();
+    const auto denied = commands.call("prefab_read_skill_resource", wrongSkill);
+    failure(denied, "skill_resource_denied");
+    check(denied["error"]["message"].get<std::string>().find(skills[0].path) != std::string::npos, "denial lists every available skillPath");
+    auto directorySkill = resource; directorySkill["skillPath"] = skills[0].root;
+    success(commands.call("prefab_read_skill_resource", directorySkill));
+    std::string slashed = skills[0].path; for (auto& c : slashed) if (c == '\\') c = '/';
+    auto separatorSkill = resource; separatorSkill["skillPath"] = slashed;
+    success(commands.call("prefab_read_skill_resource", separatorSkill));
+#ifdef _WIN32
+    std::string upper = skills[0].path;
+    for (auto& c : upper) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    auto caseSkill = resource; caseSkill["skillPath"] = upper;
+    success(commands.call("prefab_read_skill_resource", caseSkill));
+#endif
     auto oldResource = resource; oldResource["turnId"] = "old";
     failure(commands.call("prefab_read_skill_resource", oldResource), "stale_turn");
     success(commands.call("prefab_finish_editing", {{"turnId", "skills"}, {"documentId", d->identity()}, {"expectedRevision", d->revision}}));
     failure(commands.call("prefab_read_skill_resource", resource), "editing_finished");
     commands.configureTurn("no-skills", Permission::AutoEdit);
     auto revoked = resource; revoked["turnId"] = "no-skills";
-    failure(commands.call("prefab_read_skill_resource", revoked), "skill_resource_denied");
+    const auto unselected = commands.call("prefab_read_skill_resource", revoked);
+    failure(unselected, "skill_not_selected");
+    check(unselected["error"]["message"].get<std::string>().find("未选择技能资料") != std::string::npos, "missing selection is reported as such, not as a bad argument");
     std::filesystem::remove(skillRoot / "SKILL.md"); std::filesystem::remove(skillRoot / "guide.txt"); std::filesystem::remove(skillRoot);
     commands.clear(); failure(commands.call("prefab_get_context", ordered_json::object()), "document_closed");
 }
@@ -169,6 +187,10 @@ int main() {
         const auto schema = prefab_ai::editorToolSchemas();
         check(schema.is_array() && schema.size() == 13, "MCP tool schemas");
         for (const auto& tool : schema) check(tool["inputSchema"]["type"] == "object", "object input schema");
+        const auto withoutSkills = prefab_ai::editorToolSchemas(false);
+        check(withoutSkills.size() == 12, "skill reader is withheld when the turn selected no skill");
+        for (const auto& tool : withoutSkills) check(tool["name"] != "prefab_read_skill_resource", "hidden tool is absent from tools/list");
+        check(commands.selectedSkills().empty(), "a bound but unconfigured turn grants no skill");
         auto context = commands.call("prefab_get_context", ordered_json::object()); success(context);
         check(context["selectedNodes"][0]["id"] == 1 && context["untitled"] == true, "selection and untitled context");
         auto properties = commands.call("prefab_get_properties", {{"object", ref(*d, 1)}}); success(properties);

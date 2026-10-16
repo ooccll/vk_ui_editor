@@ -226,7 +226,7 @@ ordered_json searchBoundScripts(const inspector::EditDocument& document, const s
 }
 }
 
-ordered_json editorToolSchemas() {
+ordered_json editorToolSchemas(bool includeSkillResource) {
     const ordered_json text = {{"type", "string"}}, integer = {{"type", "integer"}, {"minimum", 0}};
     const auto ref = objectSchema({{"id", integer}, {"token", integer}}, {"id", "token"});
     const ordered_json mutationRef = {{"oneOf", {ref, objectSchema({{"alias", text}}, {"alias"})}}};
@@ -263,7 +263,7 @@ ordered_json editorToolSchemas() {
                                                 {"y", {{"type", "number"}, {"minimum", 0.0}, {"maximum", 1.0}}}}, {"x", "y"});
     add("prefab_inspect_node_visual", "Inspect one node's rendered and source visual data. Returns deterministic RGB/HEX samples, average and dominant colors; for SpriteFrame nodes it also returns the cropped source image and metadata. Use for exact color questions instead of estimating pixels from a screenshot.",
         objectSchema({{"object", ref}, {"sample", sample}}, {"object"}));
-    add("prefab_read_skill_resource", "Read a UTF-8 text resource within a skill selected for this turn. Copy skillPath from context.skills; path must be relative to that skill directory. This tool never executes scripts.",
+    if (includeSkillResource) add("prefab_read_skill_resource", "Read a UTF-8 text resource within a skill selected for this turn. Copy skillPath from context.skills (either its path or the skill directory is accepted); path must be relative to that skill directory. This tool never executes scripts.",
         objectSchema({{"skillPath", text}, {"path", text}}, {"skillPath", "path"}));
     add("prefab_search_bound_script", "Search literal text in Lua scripts bound by the current Prefab. Omit scriptPath to search all bound scripts. This is read-only and never executes code; use it to verify runtime behavior before reporting static component fields as errors.",
         objectSchema({{"scriptPath", text}, {"query", text}, {"contextLines", {{"type", "integer"}, {"minimum", 0}, {"maximum", 4}, {"default", 2}}},
@@ -500,9 +500,13 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
         auto result = context();
         if (tool == "prefab_get_context") return result;
         if (tool == "prefab_read_skill_resource") {
+            require(!selectedSkills_.empty(), "skill_not_selected", "本轮未选择技能资料，无法读取技能文件；请先在对话中选择技能。");
             std::string text, error;
-            const bool read = SkillCatalog::readResource(selectedSkills_, stringField(args, "skillPath"), stringField(args, "path"), text, error);
-            require(read, "skill_resource_denied", error);
+            if (!SkillCatalog::readResource(selectedSkills_, stringField(args, "skillPath"), stringField(args, "path"), text, error)) {
+                std::string available;
+                for (const auto& skill : selectedSkills_) available += (available.empty() ? "" : "；") + skill.path;
+                throw CommandError("skill_resource_denied", error + "。本轮可用 skillPath：" + available);
+            }
             result["text"] = std::move(text); return result;
         }
         if (tool == "prefab_search_bound_script") return searchBoundScripts(*document_, cwd_, args);

@@ -325,7 +325,7 @@ void pollAiTasks() {
         try {
             const auto method = request->request.value("method", std::string());
             if (request->cancelled || g_ai.cancelling) aiReply(request, aiFailure("任务已停止"));
-            else if (method == "tools/list") aiReply(request, {{"tools", prefab_ai::editorToolSchemas()}});
+            else if (method == "tools/list") aiReply(request, {{"tools", prefab_ai::editorToolSchemas(!g_ai.commands.selectedSkills().empty())}});
             else if (method != "tools/call" || !g_ai.target) aiReply(request, aiFailure("没有可编辑的任务文档"));
             else {
                 const auto& params = request->request.at("params"); const auto name = params.at("name").get<std::string>();
@@ -429,6 +429,7 @@ bool startAi(AppState& st, bool discover, bool simulate = false) {
     auto& pref = g_ai.preferences[g_ai.provider]; prefab_ai::SessionConfig config;
     config.provider = static_cast<prefab_ai::Provider>(g_ai.provider); config.exe = pref.executable.empty() ? prefab_ai::findProviderExecutable(config.provider) : pref.executable;
     config.cwd = g_ai.cwd; config.documentId = st.editDocument->identity(); config.model = pref.model; config.effort = pref.effort; config.turnId = g_ai.turnId;
+    config.exposeSkillResource = !skills.empty();
     wchar_t module[32768]{}; const auto length = GetModuleFileNameW(nullptr, module, 32768); config.bridgeExe = fs::path(std::wstring(module, length)).u8string();
     config.pipeName = conversation.bridge->pipeName(); config.token = conversation.bridge->token();
     config.instructions = "本轮 turnId=" + g_ai.turnId + "。每次工具请求携带该 turnId，不能沿用旧轮次。模式=execute，权限=" + std::string(prefab_ai::permissionName(g_ai.activePermission)) + "。每次修改读取最新 revision 和对象 token；用唯一 requestId。";

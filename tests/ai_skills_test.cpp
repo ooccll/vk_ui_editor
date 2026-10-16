@@ -1,4 +1,6 @@
 #include "ai_skills.h"
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -53,6 +55,17 @@ int main() {
         check(selected.size() == 1 && selected[0].instructions.find("Use editor tools") != std::string::npos, "load selected instructions");
         auto read = [&](const std::string& path) { return prefab_ai::SkillCatalog::readResource(selected, entries[0].path, path, text, error); };
         check(read("references/guide.md") && text == "资源说明\n", "read UTF-8 resource");
+        auto readAs = [&](const std::string& skillPath) { return prefab_ai::SkillCatalog::readResource(selected, skillPath, "references/guide.md", text, error); };
+        check(readAs(entries[0].root) && text == "资源说明\n", "a hand-written skillPath may name the skill directory");
+        std::string slashed = entries[0].path; std::replace(slashed.begin(), slashed.end(), '\\', '/');
+        check(readAs(slashed) && text == "资源说明\n", "a hand-written skillPath may use forward slashes");
+        check(readAs(entries[0].path + "/") && text == "资源说明\n", "a trailing separator still resolves");
+#ifdef _WIN32
+        std::string lowered = entries[0].path;
+        std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        check(readAs(lowered) && text == "资源说明\n", "skillPath is matched case-insensitively on Windows");
+#endif
+        check(!readAs(entries[0].root + "/.."), "reject a skillPath outside the selected skill");
         check(read("scripts/example.py") && text.find("must never execute") != std::string::npos, "scripts are inert text");
         check(!read("../outside/secret.txt"), "reject parent traversal");
         check(!read((root / "outside" / "secret.txt").u8string()), "reject absolute path");

@@ -110,7 +110,7 @@ bool grokToolsReady(const Json& inventory, const SessionConfig& config) {
 }
 std::string sessionKey(const SessionConfig& c) { return Json::array({int(c.provider),c.exe,c.cwd,c.documentId}).dump(); }
 std::string connectionKey(const SessionConfig& c) {
-    return Json::array({sessionKey(c),c.bridgeExe,c.pipeName,c.token}).dump();
+    return Json::array({sessionKey(c),c.bridgeExe,c.pipeName,c.token,c.exposeSkillResource}).dump();
 }
 }
 

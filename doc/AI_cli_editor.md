@@ -30,9 +30,9 @@ AI 编辑器固定使用执行模式：按用户意图回答问题、检查上�
 
 在“＋ → 管理技能目录”手动添加目录，工具递归扫描其中的 `SKILL.md`，展示名称、描述和路径。可搜索并选择多个技能；已选技能显示为可移除标签。首次使用不自动导入其他客户端的技能目录。
 
-每轮发送时重新读取选中技能的指令。AI 可使用预制工具，并通过 `prefab_read_skill_resource` 读取所选技能目录内的 UTF-8 文本参考资料；文件限制为 256 KiB，全部选中指令总量限制为 1 MiB。绝对资源路径、目录越界、Windows junction/符号链接逃逸、数据流、二进制和过大文件会被拒绝。
+每轮发送时重新读取选中技能的指令。AI 可使用预制工具，并通过 `prefab_read_skill_resource` 读取所选技能目录内的 UTF-8 文本参考资料；文件限制为 256 KiB，全部选中指令总量限制为 1 MiB。绝对资源路径、目录越界、Windows junction/符号链接逃逸、数据流、二进制和过大文件会被拒绝。`skillPath` 按规范化路径比对，容忍分隔符、大小写、末尾分隔符，也接受技能目录本身。该工具只在选中技能时出现在工具清单中；未选中时的调用会被拒绝并提示原因。
 
-技能不提供脚本执行、外部服务或插件执行能力；脚本文件即使作为文本读取也不会运行。选中技能不能扩大当前文档编辑范围、模式或权限。下一轮重新授权，结束或取消的轮次不能继续读取技能资源。技能目录偏好可保存，具体技能选择跟随本次运行中的对话。
+技能不提供脚本执行、外部服务或插件执行能力；脚本文件即使作为文本读取也不会运行。选中技能不能扩大当前文档编辑范围、模式或权限。下一轮重新授权，结束或取消的轮次不能继续读取技能资源。技能目录偏好可保存，具体技能选择跟随本次运行中的对话。技能选择在「有技能」与「无技能」之间切换时会重建连接，使 CLI 重新获取工具清单。
 
 ## 文档、会话与连接
 
@@ -71,7 +71,7 @@ Grok 连接检查最多等待 40 秒，要求会话 MCP 解析完成、预制工
 | `prefab_capture_screenshot` | 返回当前目标文档最新渲染的 PNG 图片内容；颜色、按钮、文字、位置或布局问题应在读取上下文后优先调用 |
 | `prefab_capture_node_screenshot` | 按节点引用返回该节点当前渲染区域的 PNG 图片 |
 | `prefab_inspect_node_visual` | 按节点引用返回原始贴图和当前显示的 RGB/HEX、平均色、主色及图片内容 |
-| `prefab_read_skill_resource` | 按 skillPath 和相对 path 读取本轮选中技能的文本资料 |
+| `prefab_read_skill_resource` | 按 skillPath 和相对 path 读取本轮选中技能的文本资料；仅在本轮选中技能时提供 |
 | `prefab_search_bound_script` | 在当前 Prefab 的 LuaBind 脚本中只读搜索字面量文本，不执行脚本；用于确认运行时行为 |
 | `prefab_ask_user` | 提供 question 和可选 options，等待用户回答 |
 | `prefab_apply_operations` | 原子修改属性、数组、节点和组件；最后一批可同时结束编辑 |
@@ -91,8 +91,8 @@ Grok 连接检查最多等待 40 秒，要求会话 MCP 解析完成、预制工
 
 构建命令见 [tests/README.md](../tests/README.md#ai-编辑会话权限技能与交互)。
 
-- `ai_editor_commands_test.cpp`：原子性、撤销、身份与版本、去重、只读权限、精确审批、过期轮次和技能撤权。
-- `ai_skills_test.cpp`：扫描与 UTF-8 资料读取、Windows junction 越界、二进制、大小限制和未选中技能拒绝。
+- `ai_editor_commands_test.cpp`：原子性、撤销、身份与版本、去重、只读权限、精确审批、过期轮次、技能撤权、技能工具按需暴露和 skillPath 容错。
+- `ai_skills_test.cpp`：扫描与 UTF-8 资料读取、Windows junction 越界、二进制、大小限制、未选中技能拒绝和 skillPath 规范化匹配。
 - `ai_transport_test.cpp`：中文、分包、stderr、进程树、MCP、鉴权、人工等待、取消和断线；可压缩超时测试等待超过普通 deadline 的场景。
 - `ai_session_test.cpp`：三家 CLI 协议夹具、同进程多轮、恢复连接、设置切换、只读回复、追问和取消。
 - `python tests/gui_ai_panel.py`：分页、编辑锁、跨文档、资源、截图、停止与保存。
