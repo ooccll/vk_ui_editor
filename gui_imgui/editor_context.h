@@ -4,6 +4,7 @@
 #include "editor_workspace_load.h"
 
 namespace editor {
+struct PrefabRefreshService;
 struct PlatformState {
     ID3D11Device* device = nullptr;
     ID3D11DeviceContext* context = nullptr;
@@ -11,6 +12,7 @@ struct PlatformState {
     ID3D11RenderTargetView* renderTarget = nullptr;
     HWND window = nullptr;
     bool gpuPreviewEnabled = true, closeRequested = false, pendingWindowFit = false;
+    bool wasMinimized = false;
     ui::NodeDragCursor nodeDragCursor;
     bool imeComposing = false, imeEnterHeld = false;
     ULONGLONG imeEnterBlockedUntil = 0;
@@ -47,6 +49,8 @@ struct Application {
     bool sessionReady = false;
     AiUiState ai;
     BackgroundJobs jobs;
+    std::shared_ptr<PrefabRefreshService> prefabRefresh;
+    ordered_json waitDirectoryRefresh;
     WorkspaceLoader workspaceLoader;
     ordered_json workspaceLoadTimings = ordered_json::array();
     ordered_json workspaceSwitchTimings = ordered_json::array();

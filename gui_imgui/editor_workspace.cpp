@@ -14,6 +14,7 @@
 #include "editor_test_driver.h"
 #include "editor_ai_controller.h"
 #include "editor_ui.h"
+#include "editor_directory_refresh.h"
 
 namespace editor {
 
@@ -646,18 +647,32 @@ void pollWorkspaceTasks(Application& app) {
         auto* owner = workspaceById(app, rb.ownerId);
         if (owner && owner->search.directoryGeneration == rb.generation) pollRebuild(app, *owner);
         else rb.done.store(false);
+        if (rb.ok.load() && rb.reloaded.load()) prefabRefreshIndexUpdated(app, rb.output);
+        if (rb.listRefresh && (!rb.ok.load() || rb.incomplete.load())) prefabRefreshIndexFailed(app, rb.output);
         if (rb.ok.load() && rb.reloaded.load()) for (const auto& workspace : app.session.workspaces) {
             if (workspace.get() == owner || workspacePathKey(workspace->search.indexPath) != workspacePathKey(rb.output)) continue;
             workspace->search.indexLoaded = workspace->search.descByRelBuilt = false; workspace->search.descByRel.clear();
-            if (workspace->workspaceReady) applyIndexDescsToRows(*workspace);
-            workspace->panels.inspectorUi.invalidateAssets();
+            if (!rb.listRefresh) {
+                if (workspace->workspaceReady) applyIndexDescsToRows(*workspace);
+                workspace->panels.inspectorUi.invalidateAssets();
+            }
         }
     }
     if (!rb.running.load() && !rb.done.load()) while (!app.jobs.indexRequests.empty()) {
         auto request = app.jobs.indexRequests.front(); app.jobs.indexRequests.pop_front();
         auto* owner = workspaceById(app, request.ownerId);
+        if (request.listRefresh && (!owner || owner->search.directoryGeneration != request.generation)) {
+            owner = nullptr;
+            for (const auto& candidate : app.session.workspaces) {
+                if (candidate->workspaceReady && candidate->search.autoIndex &&
+                    workspacePathKey(candidate->prefabRoot) == workspacePathKey(request.root) &&
+                    workspacePathKey(candidate->search.indexPath) == workspacePathKey(request.output)) {
+                    owner = candidate.get(); request.generation = owner->search.directoryGeneration; break;
+                }
+            }
+        }
         if (!owner || owner->search.directoryGeneration != request.generation) continue;
-        startRebuildIndex(app, *owner); break;
+        startRebuildIndex(app, *owner, request.listRefresh); break;
     }
     auto& exportState = sliceExportState(app);
     if (exportState.done.load()) {
@@ -837,6 +852,9 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
     }
     broadcastDocumentChanges(app);
     app.workspaceLoader.poll(app);
+    // Directory changes update the list independently of document/GPU loading.
+    // Reconcile newly published workspaces before their first visible frame.
+    pollPrefabDirectoryRefresh(app);
     auto& active = activeWorkspace(app, fallback);
     drawUi(app, active, running);
     updateNodeDragCursor(app, active);

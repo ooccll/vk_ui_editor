@@ -1,5 +1,6 @@
 #include "editor_automation.h"
 #include "editor_context.h"
+#include "editor_directory_refresh.h"
 #include "editor_index_jobs.h"
 #include "editor_platform.h"
 #include "editor_workspace.h"
@@ -135,12 +136,27 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
         const auto& activeLoading = activeWorkspace(app, st);
         if (app.waitWorkspaceIndex && !rebuildState(app).running.load() && !rebuildState(app).done.load() &&
             app.pendingWorkspaceIndexes.empty() && app.jobs.indexRequests.empty()) app.waitWorkspaceIndex = false;
-        const bool holdingFrame = app.waitWorkspace || app.waitWorkspaceIndex ||
+        if (app.waitDirectoryRefresh.is_object()) {
+            const auto& wait = app.waitDirectoryRefresh;
+            auto* target = workspaceById(app, wait.value("tab", uint64_t(0)));
+            bool satisfied = target && target->workspaceReady;
+            std::set<std::string> paths;
+            if (target) for (const auto& row : target->search.results) paths.insert(workspacePathKey(row.path));
+            for (const auto& path : wait.value("contains", std::vector<std::string>{})) satisfied &= paths.count(workspacePathKey(path)) != 0;
+            for (const auto& path : wait.value("excludes", std::vector<std::string>{})) satisfied &= paths.count(workspacePathKey(path)) == 0;
+            if (wait.contains("expectedCount")) satisfied &= paths.size() == wait["expectedCount"].get<size_t>();
+            if (wait.value("idle", false)) satisfied &= prefabDirectoryRefreshIdle(app);
+            if (wait.contains("failedScans")) satisfied &= prefabDirectoryRefreshReport(app)["failedScans"].get<uint64_t>() >= wait["failedScans"].get<uint64_t>();
+            if (satisfied) app.waitDirectoryRefresh = nullptr;
+        }
+        const bool holdingFrame = app.waitWorkspace || app.waitWorkspaceIndex || app.waitDirectoryRefresh.is_object() ||
             (!controlFrame && workspaceLoading(activeLoading) && activeLoading.loading.status != "failed");
         if (holdingFrame) {
             if (!loadingWaitStarted) loadingWaitStarted = workspaceLoadClockMs();
             if (workspaceLoadClockMs() - loadingWaitStarted > 30000) {
-                std::fprintf(stderr, "workspace readiness wait timed out\n"); return 3;
+                std::fprintf(stderr, "workspace readiness wait timed out at frame %d: %s\n", frame, app.waitDirectoryRefresh.dump().c_str());
+                writeInspectorTestReport(app, st, options.devEditReport, runningDummy);
+                return 3;
             }
         } else loadingWaitStarted = 0;
         if (!options.animationBenchmark.empty()) {

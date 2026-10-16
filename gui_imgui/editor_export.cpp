@@ -1,4 +1,5 @@
 #include "editor_context.h"
+#include "editor_directory_refresh.h"
 #include "editor_platform.h"
 #include "editor_workspace.h"
 #include "editor_log.h"
@@ -220,6 +221,7 @@ void saveNodeAsPrefab(Application& app, WorkspaceState& st, const std::vector<in
         st.logging.status = "另存节点失败：" + error; logLine(st, st.logging.status); return;
     }
     const auto savedPath = fs::absolute(path, ec).lexically_normal().u8string();
+    requestPrefabDirectoryRefresh(app, savedPath);
     st.logging.status = "已另存节点 prefab：" + savedPath;
     logLine(st, st.logging.status);
     requestWorkspace(app, "new", st.workspaceId, savedPath);

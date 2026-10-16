@@ -11,6 +11,7 @@
 #include "editor_startup.h"
 #include "editor_window_runtime.h"
 #include "editor_persistence.h"
+#include "editor_directory_refresh.h"
 
 namespace editor {
 namespace {
@@ -73,6 +74,7 @@ void runInteractiveLoop(Application& app, SessionState& session, WorkspaceState&
 
 void shutdownSession(Application& app, WorkspaceState& st, const GuiWindow& window, bool saveState) {
     shutdownAi(app);
+    shutdownPrefabDirectoryRefresh(app);
     app.workspaceLoader.shutdown();
     // 后台任务可能持有工作区或 GPU 资源，必须先等待任务退出。
     app.jobs.finish();

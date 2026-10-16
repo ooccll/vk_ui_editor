@@ -386,7 +386,9 @@ static void ensureResultRowVisible(WorkspaceState& st, int index) {
 static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int index, std::string& rowTip, bool& showRowTip,
                              DirectoryRevealTarget& reveal) {
     const ResultRow& r = st.search.results[index];
-    ImGui::PushID(index);
+    // Files may move to another row during an automatic refresh. Keep any
+    // pending mouse interaction/context menu bound to the same file.
+    ImGui::PushID(r.path.c_str());
     const bool sel = index == st.search.selResult;
     ImVec2 textPos = ImGui::GetCursorScreenPos();
     // 与同层目录名称对齐，为目录展开箭头保留同样的文字前距。
@@ -688,7 +690,7 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
             const ResultRow& r = st.search.results[i];
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
-            ImGui::PushID(i);
+            ImGui::PushID(r.path.c_str());
             const bool sel = (i == st.search.selResult);
             // 透明行选择器（跨列）：整行可点选；文本另在各自列内绘制，避免长路径串到描述列
             if (ImGui::Selectable("##row", sel,

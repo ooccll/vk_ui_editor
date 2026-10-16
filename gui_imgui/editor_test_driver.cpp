@@ -12,6 +12,7 @@
 #include "editor_edit_actions.h"
 #include "editor_test_driver.h"
 #include "editor_ai_controller.h"
+#include "editor_directory_refresh.h"
 
 namespace editor {
 
@@ -235,7 +236,19 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     const auto op = action.value("op", "");
     std::string error;
     ordered_json details = ordered_json::object();
-    if (op == "wait-workspace-ready") {
+    if (op == "wait-directory-refresh") {
+        app.waitDirectoryRefresh = action;
+        app.waitDirectoryRefresh["tab"] = action.value("tab", st.workspaceId);
+    }
+    else if (op == "directory-checkpoint") details = prefabDirectoryRefreshReport(app);
+    else if (op == "directory-resume") SendMessageW(app.platform.window, WM_ACTIVATEAPP, TRUE, 0);
+    else if (op == "external-rename" || op == "external-remove") {
+        std::error_code ec;
+        if (op == "external-rename") fs::rename(u8path(action.at("source").get<std::string>()), u8path(action.at("path").get<std::string>()), ec);
+        else fs::remove(u8path(action.at("path").get<std::string>()), ec);
+        if (ec) error = ec.message();
+    }
+    else if (op == "wait-workspace-ready") {
         app.waitWorkspace = action.value("tab", st.workspaceId);
         app.waitWorkspaceStarted = workspaceLoadClockMs();
         if (auto* target = workspaceById(app, app.waitWorkspace)) app.workspaceLoader.request(app, *target, true);

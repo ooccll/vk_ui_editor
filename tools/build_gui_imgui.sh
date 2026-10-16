@@ -56,6 +56,7 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O2 -w -ffp-contrac
     gui_imgui/editor_canvas.cpp \
     gui_imgui/editor_canvas_gizmo.cpp \
     gui_imgui/editor_context.cpp \
+    gui_imgui/editor_directory_refresh.cpp gui_imgui/directory_monitor.cpp \
     gui_imgui/editor_edit_actions.cpp \
     gui_imgui/editor_export.cpp \
     gui_imgui/editor_index_jobs.cpp \

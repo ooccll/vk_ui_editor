@@ -5,6 +5,7 @@
 #include "editor_theme.h"
 #include "editor_export.h"
 #include "editor_persistence.h"
+#include "editor_directory_refresh.h"
 
 namespace editor {
 
@@ -425,7 +426,12 @@ LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (app.platform.nodeDragCursor.handleMessage(msg, lParam)) return TRUE;
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam)) return true;
     switch (msg) {
+        case WM_ACTIVATEAPP:
+            if (wParam) requestPrefabDirectoryRefresh(app);
+            break;
         case WM_SIZE: {
+            if (app.platform.wasMinimized && wParam != SIZE_MINIMIZED) requestPrefabDirectoryRefresh(app);
+            app.platform.wasMinimized = wParam == SIZE_MINIMIZED;
             if (app.platform.device != nullptr && wParam != SIZE_MINIMIZED) {
                 cleanupRenderTarget(app);
                 app.platform.swapChain->ResizeBuffers(0, static_cast<UINT>(LOWORD(lParam)),

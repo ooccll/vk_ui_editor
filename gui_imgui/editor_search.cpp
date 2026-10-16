@@ -19,12 +19,14 @@ struct SearchCatalogEntry {
     std::shared_ptr<const ordered_json> index;
     std::shared_ptr<const DescriptionMap> descriptions;
     std::shared_ptr<const std::vector<ResultRow>> directory;
+    uint64_t directoryVersion = 0;
     size_t bytes = 0;
 };
 std::mutex searchCatalogMutex;
 std::list<SearchCatalogEntry> searchCatalog;
 size_t searchCatalogBytes = 0;
 std::atomic<uint64_t> searchCatalogGeneration{0};
+std::map<std::string, uint64_t> directoryCatalogVersions;
 std::map<std::string, std::weak_ptr<const ordered_json>> searchLiveIndexes;
 constexpr size_t searchCatalogBudget = 64u * 1024u * 1024u;
 
@@ -52,17 +54,23 @@ size_t directoryMemory(const std::vector<ResultRow>& rows) {
     }
     return bytes;
 }
-std::string searchCatalogKey(const WorkspaceState& st, const char* kind) {
+std::string searchCatalogKey(const WorkspaceState& st, const char* kind, uint64_t* directoryVersion = nullptr) {
     std::error_code ec;
     const auto path = u8path(st.search.indexPath);
     const auto stamp = std::filesystem::last_write_time(path, ec);
     const auto version = ec ? 0LL : std::chrono::duration_cast<std::chrono::microseconds>(stamp.time_since_epoch()).count();
     ec.clear();
     const auto length = std::filesystem::file_size(path, ec);
+    std::string directorySuffix;
+    if (std::string(kind) == "directory") {
+        const auto version = directoryCatalogGeneration(st.prefabRoot);
+        if (directoryVersion) *directoryVersion = version;
+        directorySuffix = ":directory:" + std::to_string(version);
+    }
     return std::string(kind) + "\n" + workspacePathKey(st.prefabRoot) + "\n" +
         workspacePathKey(st.search.indexPath) + "\n" + std::to_string(version) + ":" +
         std::to_string(ec ? 0 : length) + ":" + std::to_string(pr::AssetIndex::cacheGeneration()) + ":" +
-        std::to_string(searchCatalogGeneration.load());
+        std::to_string(searchCatalogGeneration.load()) + directorySuffix;
 }
 bool findSearchCatalog(const std::string& key, SearchCatalogEntry& result) {
     std::lock_guard<std::mutex> lock(searchCatalogMutex);
@@ -90,6 +98,7 @@ void storeSearchCatalog(SearchCatalogEntry entry) {
     std::list<SearchCatalogEntry> retired;
     {
         std::lock_guard<std::mutex> lock(searchCatalogMutex);
+        if (entry.directory && directoryCatalogVersions[entry.root] != entry.directoryVersion) return;
         for (auto it = searchCatalog.begin(); it != searchCatalog.end(); ++it) {
             if (it->key != entry.key) continue;
             searchCatalogBytes -= it->bytes;
@@ -131,6 +140,29 @@ void invalidateWorkspaceSearchCatalog(const std::string& root) {
 }
 
 uint64_t workspaceSearchCatalogGeneration() { return searchCatalogGeneration.load(); }
+
+uint64_t directoryCatalogGeneration(const std::string& root) {
+    const auto key = workspacePathKey(root);
+    std::lock_guard<std::mutex> lock(searchCatalogMutex);
+    const auto found = directoryCatalogVersions.find(key);
+    return found == directoryCatalogVersions.end() ? 0 : found->second;
+}
+
+void invalidateDirectoryCatalog(const std::string& root) {
+    const auto key = workspacePathKey(root);
+    std::list<SearchCatalogEntry> retired;
+    {
+        std::lock_guard<std::mutex> lock(searchCatalogMutex);
+        ++directoryCatalogVersions[key];
+        for (auto it = searchCatalog.begin(); it != searchCatalog.end();) {
+            if (it->root == key && it->directory) {
+                searchCatalogBytes -= it->bytes;
+                auto removed = it++;
+                retired.splice(retired.end(), searchCatalog, removed);
+            } else ++it;
+        }
+    }
+}
 
 // Initial foreground index/description loads already seed the immutable cache.
 // Avoid copying a large legacy value or the initial list on the UI thread.
@@ -470,56 +502,141 @@ void buildDescByRel(WorkspaceState& st) {
     storeSearchCatalog(std::move(entry));
 }
 
-void refreshList(WorkspaceState& st) {
+bool scanDirectoryRows(const std::string& rootPath, std::vector<ResultRow>& rows,
+                       std::string& error, std::string* fingerprint) {
+    error.clear();
+    std::vector<ResultRow> scanned;
+    std::vector<std::string> metadata;
+    try {
+        std::error_code ec;
+        const auto root = u8path(rootPath);
+        if (!std::filesystem::is_directory(root, ec)) {
+            error = "目录不可用：" + rootPath + (ec ? "；错误码 " + std::to_string(ec.value()) : "");
+            return false;
+        }
+        auto fail = [&](const std::filesystem::path& path) {
+            // Windows system-category messages may use the local ANSI code page.
+            // Logs/session reports are UTF-8; keep the native error code instead.
+            error = "扫描目录失败：" + path.u8string() + "；错误码 " + std::to_string(ec.value());
+            return false;
+        };
+        std::filesystem::recursive_directory_iterator it(root, ec), end;
+        if (ec) return fail(root);
+        for (; it != end; it.increment(ec)) {
+            if (ec) return fail(root);
+            const auto path = it->path();
+            const bool regular = it->is_regular_file(ec);
+            if (ec) return fail(path);
+            if (!regular || pr::asciiLower(path.extension().u8string()) != ".prefab") continue;
+            ResultRow row;
+            row.relPath = path.lexically_relative(root).u8string();
+            row.name = path.stem().u8string();
+            row.fileName = fileNameOfRel(row.relPath);
+            row.relShow = row.relPath;
+            row.scoreText = "-";
+            row.path = path.u8string();
+            row.typePriority = kindTypePriority(std::string(), pr::asciiLower(row.name));
+            if (fingerprint) {
+                const auto size = it->file_size(ec);
+                if (ec) return fail(path);
+                const auto stamp = it->last_write_time(ec);
+                if (ec) return fail(path);
+                const auto key = workspacePathKey(row.path);
+                metadata.push_back(std::to_string(key.size()) + ":" + key + ":" +
+                    std::to_string(row.relPath.size()) + ":" + row.relPath + ":" +
+                    std::to_string(size) + ":" +
+                    std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(stamp.time_since_epoch()).count()));
+            }
+            scanned.push_back(std::move(row));
+        }
+        // increment may fail and also turn the iterator into end.
+        if (ec) return fail(root);
+        std::stable_sort(scanned.begin(), scanned.end(), [](const ResultRow& a, const ResultRow& b) {
+            if (a.typePriority != b.typePriority) return a.typePriority < b.typePriority;
+            return toSlashPath(a.relPath) < toSlashPath(b.relPath);
+        });
+        std::string signature;
+        if (fingerprint) {
+            std::sort(metadata.begin(), metadata.end());
+            for (const auto& item : metadata) signature += std::to_string(item.size()) + ":" + item;
+            signature = pr::sha256Hex(signature);
+        }
+        rows = std::move(scanned);
+        if (fingerprint) *fingerprint = std::move(signature);
+        return true;
+    } catch (const std::filesystem::filesystem_error& exception) {
+        error = "扫描目录失败：" + rootPath + "；错误码 " + std::to_string(exception.code().value());
+        return false;
+    } catch (const std::exception& exception) {
+        error = "扫描目录失败：" + rootPath + "；" + exception.what();
+        return false;
+    }
+}
+
+static bool prepareDirectoryResults(WorkspaceState& st, std::string& error) {
+    std::vector<ResultRow> rows;
+    if (!scanDirectoryRows(st.prefabRoot, rows, error)) {
+        st.search.resultInfo = error;
+        logLine(st, "[错误] " + error);
+        return false;
+    }
+    if (!st.search.descByRelBuilt) buildDescByRel(st);
+    for (auto& row : rows) {
+        const auto found = searchDescriptions(st).find(descKeyFor(st, u8path(row.path)));
+        if (found != searchDescriptions(st).end()) row.desc = found->second;
+    }
     st.search.ensureResultVisibleFrames = 0;
-    st.search.results.clear();
+    st.search.results = std::move(rows);
     st.search.selResult = -1;
     st.search.keyboardSelectionAnchor = -1;
     st.search.selDirectory.clear();
     st.search.scrollDirectoryTarget.clear();
     st.search.resultMode = "directory";
-    std::error_code ec;
-    const std::filesystem::path root(u8path(st.prefabRoot).wstring());
-    if (!std::filesystem::is_directory(root, ec)) {
-        st.search.resultInfo = "目录不存在：" + st.prefabRoot;
-        logLine(st, "[错误] " + st.search.resultInfo);
-        return;
-    }
-    // 目录本身不带描述，从索引按 rel_path 建一张描述表补齐（索引可能不存在，那就留空）
-    if (!st.search.descByRelBuilt) buildDescByRel(st);
-    for (std::filesystem::recursive_directory_iterator it(root, ec), end; it != end; it.increment(ec)) {
-        if (ec) break;
-        if (!it->is_regular_file(ec)) continue;
-        const std::string p = it->path().u8string();
-        if (p.size() < 7 || p.compare(p.size() - 7, 7, ".prefab") != 0) continue;
-        std::string rel = std::filesystem::relative(it->path(), root, ec).u8string();
-        ResultRow r;
-        r.name = std::filesystem::path(u8path(rel)).stem().u8string();
-        r.relPath = rel;
-        r.fileName = fileNameOfRel(rel);
-        r.relShow = rel;
-        r.scoreText = "-";
-        r.path = it->path().u8string();
-        const auto dit = searchDescriptions(st).find(descKeyFor(st, it->path()));
-        if (dit != searchDescriptions(st).end()) r.desc = dit->second;
-        // 对应 gui.py._collect_directory_prefabs 的排序键 (type_priority, rel_path)：目录扫描没有
-        // 索引项，按文件名前缀判 kind——与索引里的 prefab_kind 等价（_detect_prefab_kind 只看
-        // basename 前缀）
-        r.typePriority = kindTypePriority(std::string(), pr::asciiLower(r.name));
-        st.search.results.push_back(std::move(r));
-    }
-    std::stable_sort(st.search.results.begin(), st.search.results.end(),
-                     [](const ResultRow& a, const ResultRow& b) {
-                         if (a.typePriority != b.typePriority) return a.typePriority < b.typePriority;
-                         // rel_path 统一成正斜杠再比（Python 索引里的 rel_path 用 '/'，Windows 的
-                         // '\' 在与其它字符比较时次序会不同）
-                         return toSlashPath(a.relPath) < toSlashPath(b.relPath);
-                     });
-    char buf[160];
-    std::snprintf(buf, sizeof(buf), "目录列表：%d 个 prefab", static_cast<int>(st.search.results.size()));
-    st.search.resultInfo = buf;
-    st.logging.status = buf;
+    st.search.resultInfo = "目录列表：" + std::to_string(st.search.results.size()) + " 个 prefab";
+    st.logging.status = st.search.resultInfo;
     logLine(st, st.search.resultInfo);
+    return true;
+}
+
+void refreshList(WorkspaceState& st) {
+    std::string error;
+    prepareDirectoryResults(st, error);
+}
+
+void applyRefreshedRows(WorkspaceState& st, std::vector<ResultRow> rows, std::string mode, std::string info) {
+    // This runs on the UI thread: weakly_canonical would stat every row (and
+    // can block on remote roots). Both snapshots use absolute/lexical paths.
+    auto pathKey = [&](const ResultRow& row) {
+        std::error_code ec;
+        const auto path = row.path.empty() ? u8path(st.prefabRoot) / u8path(row.relPath) : u8path(row.path);
+        auto normalized = std::filesystem::absolute(path, ec).lexically_normal();
+        if (ec) normalized = path.lexically_normal();
+        auto wide = normalized.wstring();
+        if (!wide.empty()) CharLowerBuffW(wide.data(), static_cast<DWORD>(wide.size()));
+        return std::filesystem::path(wide).generic_u8string();
+    };
+    auto keyAt = [&](int index) {
+        if (index < 0 || index >= static_cast<int>(st.search.results.size())) return std::string();
+        return pathKey(st.search.results[index]);
+    };
+    const auto selected = keyAt(st.search.selResult);
+    const auto anchor = keyAt(st.search.keyboardSelectionAnchor);
+    const auto visible = keyAt(st.search.ensureResultVisibleIndex);
+    st.search.results = std::move(rows);
+    st.search.sharedDirectoryRows.reset();
+    st.search.selResult = st.search.keyboardSelectionAnchor = st.search.ensureResultVisibleIndex = -1;
+    if (!selected.empty() || !anchor.empty() || !visible.empty())
+        for (int i = 0; i < static_cast<int>(st.search.results.size()); ++i) {
+            const auto key = keyAt(i);
+            if (!selected.empty() && key == selected && st.search.selResult < 0) st.search.selResult = i;
+            if (!anchor.empty() && key == anchor && st.search.keyboardSelectionAnchor < 0) st.search.keyboardSelectionAnchor = i;
+            if (!visible.empty() && key == visible && st.search.ensureResultVisibleIndex < 0) st.search.ensureResultVisibleIndex = i;
+        }
+    if (st.search.ensureResultVisibleIndex < 0) st.search.ensureResultVisibleFrames = 0;
+    if (st.search.selResult < 0) st.search.scrollResults = false;
+    st.search.resultMode = std::move(mode);
+    st.search.resultInfo = std::move(info);
+    st.search.restoreResultsScroll = true;
 }
 
 // ---------------- 搜索索引 ----------------
@@ -729,6 +846,32 @@ void runFindSimilar(Application& app, WorkspaceState& st) {
     if (prepareSimilarResults(st, st.currentAbs, &st.editDocument->doc.arr)) focusFirstResult(app, st);
 }
 
+bool prepareAutoSearch(WorkspaceState& staging, std::string& error) {
+    error.clear();
+    const std::string input = staging.search.searchBuf;
+    bool prepared = false;
+    const auto previousLogSize = staging.logging.log.size();
+    try {
+        if (staging.search.resultMode == "query" || staging.search.resultMode == "sprite") {
+            std::snprintf(staging.search.searchBuf, sizeof(staging.search.searchBuf), "%s", staging.search.executedQuery.c_str());
+            prepared = prepareQueryResults(staging);
+        } else if (staging.search.resultMode == "similar") {
+            const auto& current = staging.currentAbs.empty() ? staging.pendingRestore : staging.currentAbs;
+            const ordered_json* snapshot = nullptr;
+            if (samePrefabPath(staging.search.similarSource, current) && staging.editDocument &&
+                staging.editDocument->doc.arr.is_array() && !staging.editDocument->doc.arr.empty())
+                snapshot = &staging.editDocument->doc.arr;
+            prepared = prepareSimilarResults(staging, staging.search.similarSource, snapshot);
+        } else error = "当前列表不是搜索结果";
+    } catch (const std::exception& exception) {
+        error = exception.what();
+    }
+    std::snprintf(staging.search.searchBuf, sizeof(staging.search.searchBuf), "%s", input.c_str());
+    if (!prepared && error.empty()) error = staging.logging.log.size() > previousLogSize
+        ? staging.logging.log.back() : "搜索结果刷新失败";
+    return prepared;
+}
+
 bool prepareWorkspaceSearch(WorkspaceState& staging, const ordered_json& config, std::string& error) {
     error.clear();
     try {
@@ -752,7 +895,8 @@ bool prepareWorkspaceSearch(WorkspaceState& staging, const ordered_json& config,
             restored = prepareSimilarResults(staging, staging.search.similarSource, snapshot);
         }
         if (restored) return true;
-        const auto key = searchCatalogKey(staging, "directory");
+        uint64_t directoryVersion = 0;
+        const auto key = searchCatalogKey(staging, "directory", &directoryVersion);
         SearchCatalogEntry cached;
         if (findSearchCatalog(key, cached)) {
             staging.search.sharedDirectoryRows = cached.directory;
@@ -767,17 +911,13 @@ bool prepareWorkspaceSearch(WorkspaceState& staging, const ordered_json& config,
             staging.logging.status = staging.search.resultInfo;
             logLine(staging, staging.search.resultInfo);
         } else {
-            refreshList(staging);
-            std::error_code ec;
-            if (!std::filesystem::is_directory(u8path(staging.prefabRoot), ec)) {
-                error = staging.search.resultInfo;
-                return false;
-            }
+            if (!prepareDirectoryResults(staging, error)) return false;
             auto rows = std::make_shared<const std::vector<ResultRow>>(std::move(staging.search.results));
             staging.search.sharedDirectoryRows = rows;
             staging.search.results = *rows;
             SearchCatalogEntry entry;
             entry.key = key; entry.root = workspacePathKey(staging.prefabRoot);
+            entry.directoryVersion = directoryVersion;
             entry.directory = rows; entry.descriptions = staging.search.sharedDescByRel;
             entry.descriptionRoot = staging.search.descKeyRoot;
             entry.bytes = directoryMemory(*rows) + (entry.descriptions ? descriptionMemory(*entry.descriptions) : 0);

@@ -15,6 +15,37 @@ gui_imgui/build/editor_background_jobs_test.exe
 
 GUI 模块继续通过下文既有的真实控件、脚本动作、截图和报告测试验证；默认构建保留全部自动化入口。
 
+## 预制目录自动刷新
+
+完成默认 GUI 构建后，顺序运行：
+
+```powershell
+python tests/gui_directory_refresh.py
+```
+
+底层监听测试使用真实临时目录，覆盖批量 200 文件、持续变化的最长合并等待、70 个根目录、
+目录身份替换、故障恢复、重复订阅与退出取消，可独立构建运行：
+
+```powershell
+$env:PATH = 'C:\Qt\Tools\mingw1310_64\bin;' + $env:PATH
+g++ -std=c++17 -Wall -Wextra -Werror -Igui_imgui tests/directory_monitor_test.cpp gui_imgui/directory_monitor.cpp -o gui_imgui/build/directory_monitor_test.exe
+gui_imgui/build/directory_monitor_test.exe
+```
+
+测试在 `tests/out/gui_directory_refresh/<运行标识>/` 创建独立中文工程、状态、索引和剪贴板，
+运行中的文件增删改名直接执行文件系统操作，不主动调用列表刷新。覆盖文件及目录改名、
+递归新增和复制、批量合并、多分页同步、选中项删除后保留未保存文档、目录展开与滚动位置、
+已打开右键菜单的目标保持、首次保存、节点另存、搜索索引更新与输入草稿、缺失索引自动生成、
+关闭自动索引、切换根目录、恢复激活补查，
+以及根目录暂时不可访问时保留旧列表并自动恢复。
+每个场景保留脚本、截图、报告和进程日志，汇总在 `runs.json`。
+
+`wait-directory-refresh` 根据指定分页的 `contains`、`excludes` 和 `expectedCount` 等待真实结果，
+等待期间继续绘制和处理后台任务；`idle: true` 用于初始监听与扫描就绪。
+变化后的等待必须指定结果条件，不能仅用空闲状态推断系统通知已经到达。
+`directory-checkpoint` 保存扫描计数与分页列表状态，用于检查批量合并和刷新前后状态保持。
+测试帧号只控制输入顺序，不依赖固定睡眠判断刷新完成。
+
 ## 分页后台加载与性能测量
 
 在项目根目录、完成默认 GUI 构建后运行以下命令。GUI 脚本应顺序执行，避免窗口和剪贴板互相干扰。

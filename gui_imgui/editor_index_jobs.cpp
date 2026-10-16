@@ -10,7 +10,7 @@ RebuildState& rebuildState(Application& app) {
     return *app.jobs.rebuild;
 }
 
-void startRebuildIndex(Application& app, WorkspaceState& st) {
+void startRebuildIndex(Application& app, WorkspaceState& st, bool listRefresh) {
     app.initializedIndexRoots.insert(workspacePathKey(st.prefabRoot));
     RebuildState& rb = rebuildState(app);
     configureWorkspaceIndex(st);
@@ -18,7 +18,7 @@ void startRebuildIndex(Application& app, WorkspaceState& st) {
         if (rb.root == st.prefabRoot && rb.output == st.search.indexPath) return;
         for (const auto& request : app.jobs.indexRequests)
             if (request.root == st.prefabRoot && request.output == st.search.indexPath) return;
-        app.jobs.indexRequests.push_back({st.workspaceId, st.search.directoryGeneration, st.prefabRoot, st.search.indexPath});
+        app.jobs.indexRequests.push_back({st.workspaceId, st.search.directoryGeneration, st.prefabRoot, st.search.indexPath, listRefresh});
         logLine(st, "索引重建已排队"); return;
     }
     std::string out = st.search.indexPath.empty() ? resolveIndexPath("") : st.search.indexPath;
@@ -43,6 +43,7 @@ void startRebuildIndex(Application& app, WorkspaceState& st) {
         else if (ensureIndex(st)) root = searchIndex(st).value("prefab_root", root);
     }
     rb.ownerId = st.workspaceId; rb.generation = st.search.directoryGeneration;
+    rb.listRefresh = listRefresh;
     rb.root = st.prefabRoot; rb.output = out;
     {
         std::lock_guard<std::mutex> lk(rb.m);
@@ -58,8 +59,14 @@ void startRebuildIndex(Application& app, WorkspaceState& st) {
         pr::BuildStats stats;
         // 增量重建：以目标索引上已有的 PBIX 为基线，只重算变化的 prefab；
         // 内容完全没变时不回写文件（此时 rebuiltPaths 为空，轮询方不需要重新加载）
-        const bool o = pr::buildSearchIndexIncremental(u8path(root), u8path(out), built, &stats, err);
+        bool o = false;
+        try { o = pr::buildSearchIndexIncremental(u8path(root), u8path(out), built, &stats, err); }
+        catch (const std::filesystem::filesystem_error& exception) {
+            err = "索引文件访问失败，错误码 " + std::to_string(exception.code().value());
+        }
+        catch (const std::exception& exception) { err = exception.what(); }
         RebuildState& r = *state;
+        r.incomplete.store(o && pr::intOr(pr::member(built, "failed_count"), 0) != 0);
         {
             std::lock_guard<std::mutex> lk(r.m);
             if (o) {
@@ -116,10 +123,12 @@ void pollRebuild(Application& app, WorkspaceState& st) {
             st.search.indexLoaded = false;
             st.search.descByRelBuilt = false;      // 描述表也要跟着新索引重建
             st.search.descByRel.clear();
-            ensureIndex(st);
-            applyIndexDescsToRows(st);      // 目录列表的描述列随之刷新（否则会一直空着）
-            invalidateResourcePreviews(app, st);
-            logLine(st, msg + "；索引已重新加载，资源预览已请求更新");
+            if (!rb.listRefresh) {
+                ensureIndex(st);
+                applyIndexDescsToRows(st);
+                invalidateResourcePreviews(app, st);
+            }
+            logLine(st, msg);
         } else {
             logLine(st, msg);               // 索引没变，不必重新加载
         }

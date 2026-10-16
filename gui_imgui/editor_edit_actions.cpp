@@ -1,4 +1,5 @@
 #include "editor_context.h"
+#include "editor_directory_refresh.h"
 #include "editor_platform.h"
 #include "editor_workspace.h"
 #include "editor_preview.h"
@@ -591,25 +592,9 @@ bool saveEditedPrefab(Application& app, WorkspaceState& st) {
         if (app.sessionReady) app.session.documents[workspacePathKey(st.currentAbs)] = st.editDocument;
         st.panels.inspectorUi.invalidateAssets(); st.preview.previewInvalidated = true;
         recordRecentlyModified(app, *st.editDocument);
-        if (app.sessionReady) for (const auto& workspace : app.session.workspaces) {
-            if (!underRoot(st.editDocument->doc.path, workspace->prefabRoot)) continue;
-            if (workspace->workspaceReady && workspace->search.resultMode == "directory") {
-                refreshList(*workspace); workspace->search.selResult = currentPrefabResult(*workspace);
-            }
-            if (workspace->search.autoIndex) {
-                const auto& rebuild = rebuildState(app);
-                if (rebuild.running.load() || rebuild.done.load()) {
-                    // 正在运行的扫描可能早于新文件创建；完成后再扫描一次，避免遗漏。
-                    const auto queued = std::find_if(app.jobs.indexRequests.begin(), app.jobs.indexRequests.end(), [&](const auto& request) {
-                        return request.root == workspace->prefabRoot && request.output == workspace->search.indexPath;
-                    });
-                    if (queued == app.jobs.indexRequests.end()) app.jobs.indexRequests.push_back(
-                        {workspace->workspaceId, workspace->search.directoryGeneration, workspace->prefabRoot, workspace->search.indexPath});
-                } else startRebuildIndex(app, *workspace);
-            }
-        }
         saveGuiState(app, st);
     }
+    requestPrefabDirectoryRefresh(app, st.currentAbs);
     st.logging.status = "已保存 prefab：" + st.currentAbs;
     logLine(st, st.logging.status);
     return true;
