@@ -30,6 +30,18 @@ struct SessionEvent {
     nlohmann::ordered_json payload;
     std::string turnId;
 };
+// An inline image supplied with a user prompt. `data` is normally the
+// base64 payload; callers may instead put a complete data URL in either
+// `data` or `dataUrl`.
+struct AiAttachment {
+    std::string mimeType = "image/png";
+    std::string data;
+    std::string dataUrl;
+};
+struct PromptContent {
+    std::string text;
+    std::vector<AiAttachment> attachments;
+};
 class AiSession {
 public:
     AiSession();
@@ -40,6 +52,9 @@ public:
     // errors arrive as Error followed by Done. Models payload is an array of
     // {id,label,efforts,defaultEffort}. Each task ends with one Done event.
     bool start(const SessionConfig&, const std::string& prompt, std::string& error);
+    // Starts a turn with text and optional inline image attachments. The
+    // string overload above remains the source-compatible text-only path.
+    bool start(const SessionConfig&, const PromptContent&, std::string& error);
     bool discover(const SessionConfig&, std::string& error);
     void cancel();
     // Call after the editor has sealed the turn and delivered its final tool result.

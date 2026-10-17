@@ -41,6 +41,24 @@ std::string env(const wchar_t* key) {
 }
 bool exists(const std::string& p) { std::error_code e; return !p.empty() && std::filesystem::is_regular_file(std::filesystem::u8path(p), e); }
 bool starts(const std::string& value, const std::string& prefix) { return value.compare(0,prefix.size(),prefix)==0; }
+std::string attachmentDataUrl(const AiAttachment& attachment) {
+    const std::string value = !attachment.dataUrl.empty() ? attachment.dataUrl : attachment.data;
+    if (starts(value, "data:")) return value;
+    if (value.empty()) throw std::runtime_error("图片附件缺少 base64 数据");
+    const auto mime = attachment.mimeType.empty() ? std::string("application/octet-stream") : attachment.mimeType;
+    return "data:" + mime + ";base64," + value;
+}
+void splitDataUrl(const std::string& value, std::string& mime, std::string& data) {
+    if (!starts(value, "data:")) { mime.clear(); data = value; return; }
+    const auto comma = value.find(',');
+    if (comma == std::string::npos) throw std::runtime_error("图片附件 data URL 格式无效");
+    const auto metadata = value.substr(5, comma - 5);
+    const auto semicolon = metadata.find(';');
+    mime = semicolon == std::string::npos ? metadata : metadata.substr(0, semicolon);
+    data = value.substr(comma + 1);
+    if (mime.empty()) mime = "application/octet-stream";
+    if (data.empty()) throw std::runtime_error("图片附件 data URL 缺少数据");
+}
 std::string clean(std::string value, const std::string& token, bool truncate = true) {
     if (!token.empty()) { size_t n = 0; while ((n=value.find(token,n))!=std::string::npos) { value.replace(n,token.size(),"[session-token]"); n+=15; } }
     if(truncate && value.size()>12000) value.resize(12000);
@@ -416,7 +434,7 @@ struct AiSession::Impl {
             }
         }
     }
-    void kscc(bool discovery,const std::string& prompt) {
+    void kscc(bool discovery,const PromptContent& prompt) {
         auto& p=connection(discovery);
         if(!ready) {
             std::vector<std::string> args={"-p","--input-format","stream-json","--output-format","stream-json","--verbose","--include-partial-messages","--tools","","--strict-mcp-config","--mcp-config",discovery?"{\"mcpServers\":{}}":mcpConfig().dump(),"--permission-mode","dontAsk","--allowedTools","mcp__prefab_editor__*","--append-system-prompt",baseInstructions};
@@ -436,7 +454,12 @@ struct AiSession::Impl {
         }
         turnStarted=true;
         auto previous=currentSession;
-        send(p,Json{{"type","user"},{"message",{{"role","user"},{"content",turnPrompt(prompt)}}},{"parent_tool_use_id",nullptr},{"session_id",previous}});
+        Json content=Json::array({Json{{"type","text"},{"text",turnPrompt(prompt.text)}}});
+        for(const auto& attachment:prompt.attachments) {
+            std::string mime,data; splitDataUrl(attachmentDataUrl(attachment),mime,data);
+            content.push_back(Json{{"type","image"},{"source",{{"type","base64"},{"media_type",mime},{"data",data}}}});
+        }
+        send(p,Json{{"type","user"},{"message",{{"role","user"},{"content",content}}},{"parent_tool_use_id",nullptr},{"session_id",previous}});
         emit(EventKind::Status,"正在思考…");
         auto deadline=protocolNow()+std::chrono::minutes(30);
         for(;;) {
@@ -466,7 +489,7 @@ struct AiSession::Impl {
             }
         }
     }
-    void codex(bool discovery,const std::string& prompt) {
+    void codex(bool discovery,const PromptContent& prompt) {
         auto& p=connection(discovery);
         if(!ready) {
             // apply_patch_freeform was removed in Codex 0.160. Read-only sandbox
@@ -522,7 +545,9 @@ struct AiSession::Impl {
             if(!ownTools) throw std::runtime_error("Codex 未加载预制编辑工具，请检查 CLI 或编辑器连接。");
             markReady();
         }
-        Json turn={{"threadId",currentSession},{"input",Json::array({Json{{"type","text"},{"text",turnPrompt(prompt)}}})},{"approvalPolicy","never"},{"sandboxPolicy",{{"type","readOnly"},{"networkAccess",false}}}};
+        Json input=Json::array({Json{{"type","text"},{"text",turnPrompt(prompt.text)}}});
+        for(const auto& attachment:prompt.attachments) input.push_back(Json{{"type","image"},{"url",attachmentDataUrl(attachment)}});
+        Json turn={{"threadId",currentSession},{"input",input},{"approvalPolicy","never"},{"sandboxPolicy",{{"type","readOnly"},{"networkAccess",false}}}};
         if(!config.model.empty()) turn["model"]=config.model;
         if(!config.effort.empty()) turn["effort"]=config.effort;
         turnStarted=true;
@@ -552,7 +577,8 @@ struct AiSession::Impl {
         }
         defaultsFirst(models);emit(EventKind::Models,{},models);
     }
-    void grok(bool discovery,const std::string& prompt) {
+    void grok(bool discovery,const PromptContent& prompt) {
+        if(!prompt.attachments.empty()) throw std::runtime_error("Grok 当前会话协议不支持图片附件，请改用 Codex 或移除图片后重试。");
         auto& p=connection(discovery);
         const bool reused=ready;
         if(!ready) {
@@ -607,25 +633,26 @@ struct AiSession::Impl {
         }
         connectedConfig=config;
         emit(EventKind::Status,"正在思考…");
-        auto result=rpc(p,"session/prompt",Json{{"sessionId",currentSession},{"prompt",Json::array({Json{{"type","text"},{"text",turnPrompt(prompt)}}})}},1800);
+        auto result=rpc(p,"session/prompt",Json{{"sessionId",currentSession},{"prompt",Json::array({Json{{"type","text"},{"text",turnPrompt(prompt.text)}}})}},1800);
         auto reason=str(result,"stopReason");
         if(reason=="cancelled") throw std::runtime_error("__cancelled__");
         if(reason!="end_turn") throw std::runtime_error("Grok 请求未完成（停止原因："+(reason.empty()?"协议中缺少 stopReason":reason)+"）");
     }
-    bool begin(SessionConfig c,const std::string& prompt,bool discovery,std::string& error) {
+    bool begin(SessionConfig c,PromptContent prompt,bool discovery,std::string& error) {
         if(active.exchange(true)) {error="AI 正在执行，请等待完成或点击停止。";return false;}
         if(worker.joinable()) worker.join();
         if(c.exe.empty()) c.exe=findProviderExecutable(c.provider);
         if(!exists(c.exe)) {active=false;error="找不到 CLI 原生可执行文件，请配置工具路径。";return false;}
         std::error_code ec;
         if(c.cwd.empty() || !std::filesystem::is_directory(std::filesystem::u8path(c.cwd),ec)) {active=false;error="当前预制列表根目录不存在。";return false;}
-        if(!discovery && (prompt.empty() || c.documentId.empty() || !exists(c.bridgeExe) || c.pipeName.empty() || c.token.empty())) {active=false;error="请先打开预制、输入需求并启动编辑器连接。";return false;}
+        if(!discovery && (prompt.text.empty() && prompt.attachments.empty() || c.documentId.empty() || !exists(c.bridgeExe) || c.pipeName.empty() || c.token.empty())) {active=false;error="请先打开预制、输入需求并启动编辑器连接。";return false;}
+        if(!discovery && c.provider==Provider::Grok && !prompt.attachments.empty()) {active=false;error="Grok 当前会话协议不支持图片附件，请改用 Codex 或移除图片后重试。";return false;}
         if(!currentTurn.empty()) retiredTurns.insert(currentTurn);
         if(c.turnId.empty()) c.turnId="turn-"+std::to_string(++turnSerial);
         {std::lock_guard<std::mutex> lock(timerMutex);pauseSources=0;pausedTime=Clock::duration{};}
         config=std::move(c); cancelled=false; editorFinished=false; currentTurn.clear();turnStarted=false;streamedItems.clear();ksccPartial=false;lastActivity=Clock::now();
         {std::lock_guard<std::mutex> lock(mutex);pendingQuestion.clear();questionAnswered=false;}
-        worker=std::thread([this,discovery,prompt] {
+        worker=std::thread([this,discovery,prompt=std::move(prompt)] {
             bool ok=true;
             emit(EventKind::Status,discovery?"正在读取可用模型…":connectionAlive?"正在发送…":"正在连接 "+std::string(providerName(config.provider))+"…");
             try {version();switch(config.provider) {case Provider::Kscc:kscc(discovery,prompt);break;case Provider::Codex:codex(discovery,prompt);break;case Provider::Grok:grok(discovery,prompt);break;}}
@@ -648,8 +675,9 @@ struct AiSession::Impl {
 };
 AiSession::AiSession():impl_(new Impl) {}
 AiSession::~AiSession() {cancel();if(impl_->worker.joinable()) impl_->worker.join();impl_->disconnect();}
-bool AiSession::start(const SessionConfig& c,const std::string& p,std::string& e) {return impl_->begin(c,p,false,e);}
-bool AiSession::discover(const SessionConfig& c,std::string& e) {return impl_->begin(c,{},true,e);}
+bool AiSession::start(const SessionConfig& c,const std::string& p,std::string& e) {return start(c,PromptContent{p,{}},e);}
+bool AiSession::start(const SessionConfig& c,const PromptContent& p,std::string& e) {return impl_->begin(c,p,false,e);}
+bool AiSession::discover(const SessionConfig& c,std::string& e) {return impl_->begin(c,PromptContent{},true,e);}
 void AiSession::cancel() {impl_->cancelled=true;impl_->questionReady.notify_all();}
 void AiSession::finishEditing() {if(impl_->active) impl_->editorFinished=true;impl_->questionReady.notify_all();}
 bool AiSession::busy() const {return impl_->active;}
