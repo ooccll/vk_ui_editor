@@ -68,8 +68,13 @@ def main():
 
         def run(name, actions=(), source_data=None):
             original = data if source_data is None else source_data
-            report, before, after = ui.run(args.exe, f"{name}_{scale}", actions, data=original,
-                                          inspect=None, scale=scale, frames=40)
+            # The default-enabled move gizmo covers the selected node's center;
+            # these clicks exercise selection/reveal, not manipulation of its handle.
+            setup = hover_click(2, "menu-view") + hover_click(6, "menu-move-tool")
+            selection_actions = [dict(action, frame=action["frame"] + 8) for action in actions]
+            report, before, after = ui.run(args.exe, f"{name}_{scale}", setup + selection_actions, data=original,
+                                          inspect=None, scale=scale, frames=48)
+            assert not report["moveGizmo"]["enabled"]
             assert before == after and report["document"] == original
             assert not report["dirty"] and not report["canUndo"]
             assert report["nodeTree"]["ensureVisibleFrames"] == 0

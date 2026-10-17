@@ -37,6 +37,7 @@ struct PanelState {
     std::weak_ptr<inspector::EditDocument> renameDocument;
     int renameNodeId = -1;
     uint64_t renameNodeToken = 0;
+    ImGuiID renameInputId = 0;
     std::string renameOriginal;
     std::string renameBuffer;
     bool renameFocusPending = false;

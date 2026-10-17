@@ -45,6 +45,7 @@ static void clearNodeRename(WorkspaceState& st) {
     st.panels.renameDocument.reset();
     st.panels.renameNodeId = -1;
     st.panels.renameNodeToken = 0;
+    st.panels.renameInputId = 0;
     st.panels.renameOriginal.clear();
     st.panels.renameBuffer.clear();
     st.panels.renameFocusPending = false;
@@ -88,8 +89,10 @@ bool commitNodeRename(Application& app, WorkspaceState& st) {
     }
     st.logging.status = value.empty() ? "节点名称已清空" : "节点已改名为：" + value;
     logLine(st, st.logging.status);
+    const bool renameActive = ImGui::GetActiveID() == st.panels.renameInputId;
     clearNodeRename(st);
-    ImGui::ClearActiveID();
+    // 失焦提交时，新的按钮可能已经持有 ActiveID；保留它才能在松开时完成点击。
+    if (renameActive) ImGui::ClearActiveID();
     return true;
 }
 
@@ -310,6 +313,7 @@ static void drawNode(Application& app, WorkspaceState& st, const ordered_json& e
             ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_EnterReturnsTrue |
                 ImGuiInputTextFlags_AutoSelectAll,
             editableTextResizeCb, &st.panels.renameBuffer);
+        st.panels.renameInputId = ImGui::GetItemID();
         renameCancelled = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
         renameDeactivated = ImGui::IsItemDeactivated();
         ImGui::SetCursorScreenPos(rowCursor);
@@ -381,6 +385,33 @@ static void drawNodeSearchResults(Application& app, WorkspaceState& st, const or
     }
 }
 
+static void syncTreeStateDocument(WorkspaceState& st) {
+    if (st.panels.treeStateDocument.lock() != st.editDocument) {
+        st.panels.treeStateDocument = st.editDocument;
+        st.panels.treeNodeOpen.clear();
+    }
+}
+
+static void setNodeBranchesOpen(WorkspaceState& st, const ordered_json& entry, bool open) {
+    const auto& children = pr::member(entry, "children");
+    if (!children.is_array() || children.empty()) return;
+    const auto token = nodeSelectionToken(st, pr::intOr(pr::member(entry, "itemIndex"), -1));
+    if (token) st.panels.treeNodeOpen[token] = open;
+    // 折叠分支内的节点也必须更新，避免再次打开父级时恢复旧的展开状态。
+    for (const auto& child : children) setNodeBranchesOpen(st, child, open);
+}
+
+static void setAllNodeBranchesOpen(Application& app, WorkspaceState& st, bool open) {
+    if (st.panels.renameNodeId >= 0 && !commitNodeRename(app, st)) return;
+    syncTreeStateDocument(st);
+    setNodeBranchesOpen(st, st.preview.skeleton, open);
+    // 用户批量操作优先于本次选择留下的定位请求；后续新的选择仍可正常展开祖先。
+    st.panels.expandTreePending = st.panels.revealTreeSelection = st.panels.scrollTreeSelection = false;
+    st.panels.expandTreePath.clear();
+    st.panels.ensureTreeSelectionVisibleFrames = 0;
+    st.panels.treeVisiblePaths.clear();
+}
+
 static void drawNodeTreeContents(Application& app, WorkspaceState& st, TreeHover& treeHover) {
     if (st.panels.restoreTreeScroll) {
         ImGui::SetNextWindowScroll(ImVec2(st.automation.treeScrollX, st.panels.treeScrollY));
@@ -407,9 +438,7 @@ static void drawNodeTreeContents(Application& app, WorkspaceState& st, TreeHover
         ImGui::SetKeyOwner(ImGuiKey_Enter, st.panels.treeKeyOwner, ImGuiInputFlags_LockThisFrame);
         ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, st.panels.treeKeyOwner, ImGuiInputFlags_LockThisFrame);
     }
-    if (st.panels.treeStateDocument.lock() != st.editDocument) {
-        st.panels.treeStateDocument = st.editDocument; st.panels.treeNodeOpen.clear();
-    }
+    syncTreeStateDocument(st);
     st.panels.nodeDragHoverSeen = false;
     st.automation.treeScrollX = ImGui::GetScrollX(); st.panels.treeScrollY = ImGui::GetScrollY();
     st.automation.treeScrollMaxX = ImGui::GetScrollMaxX();
@@ -553,6 +582,19 @@ void drawNodePanel(Application& app, WorkspaceState& st, float height, TreeHover
     const bool collapse = ImGui::ArrowButton("##toggle-nodepanel", ImGuiDir_Right);
     recordUiControl(st, "node-panel-toggle");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("收起节点面板");
+    const bool searching = st.panels.nodeSearchBuf[0] != '\0';
+    ImGui::BeginDisabled(searching || !st.preview.skeleton.is_object());
+    if (ImGui::Button("全部展开")) setAllNodeBranchesOpen(app, st, true);
+    recordUiControl(st, "node-expand-all");
+    if (searching && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("清除搜索后使用");
+    const float collapseWidth = ImGui::CalcTextSize("全部收起").x + 2 * style.FramePadding.x;
+    if (ImGui::GetItemRectSize().x + gap + collapseWidth <= headerWidth) ImGui::SameLine();
+    if (ImGui::Button("全部收起")) setAllNodeBranchesOpen(app, st, false);
+    recordUiControl(st, "node-collapse-all");
+    if (searching && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("清除搜索后使用");
+    ImGui::EndDisabled();
     if (!inspectorVisible && (st.editDocument->dirty() || st.panels.inspectorUi.hasDrafts())) {
         if (ImGui::Button("保存")) st.editing.saveRequested = true;
         recordUiControl(st, "save");
