@@ -16,6 +16,18 @@ ordered_json editorToolSchemas(bool includeSkillResource = true);
 // a unique requestId and an operations array. Successful request IDs are never applied twice.
 class EditorCommands {
 public:
+    struct DocumentBinding {
+        std::shared_ptr<inspector::EditDocument> document;
+        std::vector<int> selectedNodes;
+        std::vector<uint64_t> selectedTokens;
+        std::string cwd;
+    };
+    using DocumentCallback = std::function<ordered_json(const ordered_json&)>;
+    // 宿主负责工作区/异步加载；回调始终在 GUI 线程调用，返回值直接作为工具结果。
+    DocumentCallback listDocumentsCallback;
+    DocumentCallback openDocumentCallback;
+    DocumentCallback waitDocumentCallback;
+
     // Callbacks receive validated query/type/limit or screenshot arguments on the GUI thread.
     // Return arbitrary JSON, e.g. {"resources":[...]} or {"content":[MCP image content]}.
     std::function<ordered_json(const ordered_json&)> searchResources;
@@ -23,6 +35,11 @@ public:
     std::function<ordered_json(const ordered_json&)> captureNodeScreenshot;
     std::function<ordered_json(const ordered_json&)> inspectNodeVisual;
     void bind(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes, std::string cwd);
+    // 在当前轮次绑定额外文档。文档 ID 来自 EditDocument::identity()，重复绑定会更新选择上下文。
+    void attachDocument(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes = {}, std::string cwd = {});
+    void detachDocument(const std::string& documentId);
+    const std::map<std::string, DocumentBinding>& documentBindings() const { return documentBindings_; }
+    void setDocumentCallbacks(DocumentCallback list, DocumentCallback open, DocumentCallback wait);
     // Production callers configure a unique turn ID after bind. Legacy tests may use bind alone.
     void configureTurn(std::string turnId, Permission permission, std::vector<SkillEntry> selectedSkills = {});
     // Skills granted for the current turn; empty before configureTurn and after the turn is sealed.
@@ -42,6 +59,7 @@ private:
     std::vector<uint64_t> selectedTokens_;
     std::string cwd_;
     std::string boundDocumentId_;
+    std::map<std::string, DocumentBinding> documentBindings_;
     std::string turnId_;
     Permission permission_ = Permission::AutoEdit;
     std::vector<SkillEntry> selectedSkills_;

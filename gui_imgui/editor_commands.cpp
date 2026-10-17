@@ -251,22 +251,28 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
         schema["properties"]["turnId"] = {{"type", "string"}, {"description", "Copy turnId from the current prefab_get_context result; required for every other tool in a configured turn."}};
         tools.push_back({{"name", name}, {"description", description}, {"inputSchema", std::move(schema)}});
     };
+    add("prefab_list_documents", "List Prefab documents currently bound to this turn and documents known by the host. Use documentId from the result for cross-Prefab reads and edits.",
+        objectSchema());
+    add("prefab_open_document", "Ask the host to open a Prefab document. Opening may be asynchronous; keep the returned requestId and call prefab_wait_document.",
+        objectSchema({{"path", text}, {"documentId", text}}, {"path"}));
+    add("prefab_wait_document", "Wait for an asynchronous Prefab open request. The host returns pending, ready, or failed state and may attach the ready document to this turn.",
+        objectSchema({{"requestId", text}, {"timeoutMs", {{"type", "integer"}, {"minimum", 0}, {"maximum", 30000}}}}, {"requestId"}));
     add("prefab_get_context", "Read the bound in-memory prefab, revision and selected nodes. Selection is context, not a hard edit boundary. Never edit the prefab file directly; use apply_operations.", objectSchema());
-    add("prefab_get_tree", "Read nodes, component IDs and stable tokens from the in-memory tree. Omit root for the prefab root; depth defaults to 8 (max 64).", objectSchema({{"root", ref}, {"depth", {{"type", "integer"}, {"minimum", 0}, {"maximum", 64}}}}));
-    add("prefab_get_properties", "Read editable property paths, values, types and constraints. Include the object id and token from get_tree or the references returned by this tool. references lists valid objects referenced by property values, including Lua variables and tables. Query those objects to edit their exposed properties. Synthetic /@position, /@scale, /@rotation use {x,y,z}.", objectSchema({{"object", ref}}, {"object"}));
+    add("prefab_get_tree", "Read nodes, component IDs and stable tokens from the in-memory tree. Omit root for the prefab root; depth defaults to 8 (max 64).", objectSchema({{"documentId", text}, {"root", ref}, {"depth", {{"type", "integer"}, {"minimum", 0}, {"maximum", 64}}}}));
+    add("prefab_get_properties", "Read editable property paths, values, types and constraints. Include the object id and token from get_tree or the references returned by this tool. references lists valid objects referenced by property values, including Lua variables and tables. Query those objects to edit their exposed properties. Synthetic /@position, /@scale, /@rotation use {x,y,z}.", objectSchema({{"documentId", text}, {"object", ref}}, {"object"}));
     add("prefab_get_component_catalog", "List component types that can be added, their categories and defaults.", objectSchema());
-    add("prefab_search_resources", "Search project assets to obtain valid UUIDs for set_resource. Resource types use Cocos names, e.g. cc.SpriteFrame.", objectSchema({{"query", text}, {"type", text}, {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}}}}, {"query"}));
-    add("prefab_capture_screenshot", "Capture the latest rendered preview of the bound prefab as a standard MCP image content block. Use this early for visual questions about visible colors, buttons, labels, positions or layout; combine it with the tree and properties when identifying a node.", objectSchema());
+    add("prefab_search_resources", "Search project assets to obtain valid UUIDs for set_resource. Resource types use Cocos names, e.g. cc.SpriteFrame.", objectSchema({{"documentId", text}, {"query", text}, {"type", text}, {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}}}}, {"query"}));
+    add("prefab_capture_screenshot", "Capture the latest rendered preview of the bound prefab as a standard MCP image content block. Use this early for visual questions about visible colors, buttons, labels, positions or layout; combine it with the tree and properties when identifying a node.", objectSchema({{"documentId", text}}));
     add("prefab_capture_node_screenshot", "Capture the rendered pixels of one node as a cropped standard MCP PNG image. Supports any visible renderable node and is read-only.",
-        objectSchema({{"object", ref}, {"scale", {{"type", "number"}, {"minimum", 0.1}, {"maximum", 4.0}}}}, {"object"}));
+        objectSchema({{"documentId", text}, {"object", ref}, {"scale", {{"type", "number"}, {"minimum", 0.1}, {"maximum", 4.0}}}}, {"object"}));
     const ordered_json sample = objectSchema({{"x", {{"type", "number"}, {"minimum", 0.0}, {"maximum", 1.0}}},
                                                 {"y", {{"type", "number"}, {"minimum", 0.0}, {"maximum", 1.0}}}}, {"x", "y"});
     add("prefab_inspect_node_visual", "Inspect one node's rendered and source visual data. Returns deterministic RGB/HEX samples, average and dominant colors; for SpriteFrame nodes it also returns the cropped source image and metadata. Use for exact color questions instead of estimating pixels from a screenshot.",
-        objectSchema({{"object", ref}, {"sample", sample}}, {"object"}));
+        objectSchema({{"documentId", text}, {"object", ref}, {"sample", sample}}, {"object"}));
     if (includeSkillResource) add("prefab_read_skill_resource", "Read a UTF-8 text resource within a skill selected for this turn. Copy skillPath from context.skills (either its path or the skill directory is accepted); path must be relative to that skill directory. This tool never executes scripts.",
         objectSchema({{"skillPath", text}, {"path", text}}, {"skillPath", "path"}));
     add("prefab_search_bound_script", "Search literal text in Lua scripts bound by the current Prefab. Omit scriptPath to search all bound scripts. This is read-only and never executes code; use it to verify runtime behavior before reporting static component fields as errors.",
-        objectSchema({{"scriptPath", text}, {"query", text}, {"contextLines", {{"type", "integer"}, {"minimum", 0}, {"maximum", 4}, {"default", 2}}},
+        objectSchema({{"documentId", text}, {"scriptPath", text}, {"query", text}, {"contextLines", {{"type", "integer"}, {"minimum", 0}, {"maximum", 4}, {"default", 2}}},
             {"maxMatches", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}, {"default", 50}}}}, {"query"}));
     add("prefab_ask_user", "Ask the user a question and wait for their answer. Provide optional concise choices.",
         objectSchema({{"question", text}, {"options", {{"type", "array"}, {"maxItems", 8}, {"items", text}}}}, {"question"}));
@@ -290,6 +296,33 @@ void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std
     boundDocumentId_ = document_ ? document_->identity() : "";
     selectedTokens_.clear();
     for (int id : selectedNodes_) selectedTokens_.push_back(document_ ? document_->objectToken(id) : 0);
+    documentBindings_.clear();
+    attachDocument(document_, selectedNodes_, cwd_);
+}
+
+void EditorCommands::attachDocument(std::shared_ptr<inspector::EditDocument> document,
+                                     std::vector<int> selectedNodes, std::string cwd) {
+    if (!document) return;
+    const auto id = document->identity();
+    if (id.empty()) return;
+    DocumentBinding binding;
+    binding.document = std::move(document);
+    binding.selectedNodes = std::move(selectedNodes);
+    binding.cwd = std::move(cwd);
+    for (const int node : binding.selectedNodes)
+        binding.selectedTokens.push_back(binding.document->objectToken(node));
+    documentBindings_[id] = std::move(binding);
+}
+
+void EditorCommands::detachDocument(const std::string& documentId) {
+    if (documentId.empty() || documentId == boundDocumentId_) return;
+    documentBindings_.erase(documentId);
+}
+
+void EditorCommands::setDocumentCallbacks(DocumentCallback list, DocumentCallback open, DocumentCallback wait) {
+    listDocumentsCallback = std::move(list);
+    openDocumentCallback = std::move(open);
+    waitDocumentCallback = std::move(wait);
 }
 void EditorCommands::configureTurn(std::string turnId, Permission permission, std::vector<SkillEntry> selectedSkills) {
     if (turnId.empty()) throw std::invalid_argument("生产 AI 轮次标识不能为空");
@@ -308,7 +341,7 @@ void EditorCommands::clear() {
     turnId_.clear(); selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
     permission_ = Permission::AutoEdit;
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json(); counts_.clear(); propertyTargets_.clear();
-    document_.reset(); selectedNodes_.clear(); selectedTokens_.clear(); receipts_.clear(); cwd_.clear(); boundDocumentId_.clear();
+    document_.reset(); selectedNodes_.clear(); selectedTokens_.clear(); receipts_.clear(); cwd_.clear(); boundDocumentId_.clear(); documentBindings_.clear();
 }
 bool EditorCommands::hasEdits() const {
     if (!propertyTargets_.empty()) return true;
@@ -478,10 +511,47 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
 }
 
 ordered_json EditorCommands::call(const std::string& tool, const ordered_json& args) {
+    struct RouteScope {
+        EditorCommands* owner = nullptr;
+        bool active = false;
+        std::shared_ptr<inspector::EditDocument> document;
+        std::vector<int> selectedNodes;
+        std::vector<uint64_t> selectedTokens;
+        std::string cwd, boundDocumentId;
+        ~RouteScope() {
+            if (!active) return;
+            owner->document_ = std::move(document);
+            owner->selectedNodes_ = std::move(selectedNodes);
+            owner->selectedTokens_ = std::move(selectedTokens);
+            owner->cwd_ = std::move(cwd);
+            owner->boundDocumentId_ = std::move(boundDocumentId);
+        }
+    } route{this};
     try {
         require(args.is_object(), "invalid_arguments", "参数必须为 JSON 对象");
         if (!turnId_.empty() && (tool != "prefab_get_context" || args.contains("turnId")))
             require(args.contains("turnId") && args["turnId"].is_string() && args["turnId"] == turnId_, "stale_turn", "轮次已失效，请读取当前上下文");
+        const bool hostDocumentTool = tool == "prefab_list_documents" || tool == "prefab_open_document" || tool == "prefab_wait_document";
+        if (!hostDocumentTool && args.contains("documentId")) {
+            require(args["documentId"].is_string() && !args["documentId"].get<std::string>().empty(), "invalid_arguments", "documentId 必须是非空字符串");
+            const auto requested = args["documentId"].get<std::string>();
+            if (requested != boundDocumentId_) {
+                const auto found = documentBindings_.find(requested);
+                require(found != documentBindings_.end(), "unknown_document", "documentId 未绑定到当前轮次，请先调用 prefab_open_document 并等待完成");
+                require(found->second.document && found->second.document->hasDocument(), "document_closed", "目标文档已关闭或尚未加载");
+                route.document = document_;
+                route.selectedNodes = selectedNodes_;
+                route.selectedTokens = selectedTokens_;
+                route.cwd = cwd_;
+                route.boundDocumentId = boundDocumentId_;
+                route.active = true;
+                document_ = found->second.document;
+                selectedNodes_ = found->second.selectedNodes;
+                selectedTokens_ = found->second.selectedTokens;
+                cwd_ = found->second.cwd;
+                boundDocumentId_ = requested;
+            }
+        }
         // A sealed turn must not consult the now editable document, even after Save As.
         if (finished_) {
             if (tool == "prefab_finish_editing" && nlohmann::json(args) == nlohmann::json(finishArguments_)) return completion_;
@@ -495,6 +565,24 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
         }
         require(document_ && document_->hasDocument() && document_->identity() == boundDocumentId_, "document_closed", "目标文档已关闭或替换");
         require(args.is_object(), "invalid_arguments", "参数必须为 JSON 对象");
+        if (tool == "prefab_list_documents") {
+            require(bool(listDocumentsCallback), "unavailable", "文档列表尚未连接");
+            return listDocumentsCallback(args);
+        }
+        if (tool == "prefab_open_document") {
+            require(bool(openDocumentCallback), "unavailable", "文档打开尚未连接");
+            stringField(args, "path");
+            return openDocumentCallback(args);
+        }
+        if (tool == "prefab_wait_document") {
+            require(bool(waitDocumentCallback), "unavailable", "文档等待尚未连接");
+            stringField(args, "requestId");
+            if (args.contains("timeoutMs")) {
+                require(args["timeoutMs"].is_number_integer(), "invalid_arguments", "timeoutMs 必须为整数");
+                require(args["timeoutMs"].get<int>() >= 0 && args["timeoutMs"].get<int>() <= 30000, "invalid_arguments", "timeoutMs 必须在 0 到 30000 之间");
+            }
+            return waitDocumentCallback(args);
+        }
         if (tool == "prefab_apply_operations") return apply(args);
         if (tool == "prefab_finish_editing") return finish(args);
         auto result = context();
