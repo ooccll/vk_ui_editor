@@ -107,11 +107,14 @@ void recordUiControl(WorkspaceState& st, const std::string& name) {
 
 static ordered_json aiTestReport(Application& app) {
     ordered_json histories = ordered_json::object(), drafts = ordered_json::object(), connections = ordered_json::object();
+    ordered_json attachments = ordered_json::object();
     for (const auto& entry : app.ai.conversations) {
         histories[entry.first] = ordered_json::array(); drafts[entry.first] = entry.second->input; connections[entry.first] = entry.second->session.connected();
+        attachments[entry.first] = ordered_json::array();
+        for (const auto& item : entry.second->draftAttachments) attachments[entry.first].push_back({{"id", item.id}, {"name", item.name}, {"width", item.width}, {"height", item.height}, {"thumbnail", !item.thumbnailData.empty()}});
         for (const auto& item : entry.second->messages) histories[entry.first].push_back({{"id", item.id}, {"role", item.role}, {"text", item.text}, {"turnId", item.turnId}});
     }
-    return {{"busy", app.ai.active != nullptr}, {"cwd", app.ai.cwd}, {"target", app.ai.targetName}, {"provider", app.ai.provider}, {"histories", histories}, {"drafts", drafts}, {"connections", connections},
+    return {{"busy", app.ai.active != nullptr}, {"cwd", app.ai.cwd}, {"target", app.ai.targetName}, {"provider", app.ai.provider}, {"histories", histories}, {"drafts", drafts}, {"attachments", attachments}, {"connections", connections},
         {"permission", int(app.ai.permission)}, {"activePermission", int(app.ai.activePermission)}, {"turnId", app.ai.turnId},
         {"approval", app.ai.approval}, {"question", app.ai.question}, {"skillDirectories", app.ai.skillDirectories}, {"imeComposing", aiImeComposing(app)}, {"imeEnterBlocked", aiImeEnterBlocked(app)},
         {"editingFinished", app.ai.commands.editingFinished()}, {"summary", app.ai.commands.summary()},

@@ -24,7 +24,9 @@ struct AiAttachment {
     std::string path;
     std::string mime = "application/octet-stream";
     std::vector<uint8_t> data;
+    std::vector<uint8_t> thumbnailData;
     int width = 0, height = 0;
+    int thumbnailWidth = 0, thumbnailHeight = 0;
     bool image = false;
 };
 
@@ -36,6 +38,9 @@ struct AiConversation {
     std::string base, key, title = "新对话", input, connection, submitted;
     // 输入框中的草稿附件与已提交到最近一轮的附件分开保存，便于失败后恢复。
     std::vector<AiAttachment> draftAttachments, submittedAttachments;
+    // GUI-thread-only thumbnail textures; the attachment vectors remain copyable
+    // when a turn is frozen for the provider request.
+    std::map<uint64_t, ID3D11ShaderResourceView*> attachmentTextures;
     std::vector<AiMessage> messages;
     std::vector<std::string> skills;
     uint64_t nextMessage = 1;
@@ -74,6 +79,12 @@ struct AiUiState {
     // ImGui 客户区坐标；窗口过程用它把 WM_DROPFILES 路由到聊天附件。
     ImVec4 composerBounds{};
     uint64_t composerWorkspace = 0;
+    AiConversation* attachmentPreviewConversation = nullptr;
+    uint64_t attachmentPreviewId = 0;
+    ID3D11ShaderResourceView* attachmentPreviewSrv = nullptr;
+    int attachmentPreviewWidth = 0, attachmentPreviewHeight = 0;
+    bool attachmentPreviewLoaded = false;
+    int pasteConsumedFrame = -1;
     ULONGLONG finishAt = 0;
     ordered_json approval, question;
     std::map<std::string, std::string> answers;

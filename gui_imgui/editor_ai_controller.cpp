@@ -5,6 +5,7 @@
 #include "editor_persistence.h"
 #include "editor_tree_panel.h"
 #include "editor_ai_controller.h"
+#include "editor_ai_panel.h"
 #include <fstream>
 
 namespace editor {
@@ -661,14 +662,15 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     aiMessage(app, conversation, "你", submittedText);
     if (!conversation.messages.empty()) for (const auto& attachment : conversation.submittedAttachments)
         conversation.messages.back().attachments.push_back(attachment.name);
-    aiSetDraft(conversation, ""); conversation.draftAttachments.clear(); conversation.focusInput = true;
+    aiSetDraft(conversation, ""); releaseAiAttachmentTextures(app, conversation); conversation.draftAttachments.clear(); conversation.focusInput = true;
     conversation.follow = true; conversation.scroll = true; app.ai.status = "正在处理…"; saveGuiState(app, st); return true;
 }
 
 void shutdownAi(Application& app) {
     cancelAiTask(app); aiReply(app.ai.waiting, aiFailure("工具已关闭")); app.ai.waiting.reset();
     for (auto& pref : app.ai.preferences) { if (pref.discovery) pref.discovery->cancel(); pref.discovery.reset(); }
-    for (auto& entry : app.ai.conversations) if (entry.second->bridge) entry.second->bridge->stop();
+    for (auto& entry : app.ai.conversations) { releaseAiAttachmentTextures(app, *entry.second); if (entry.second->bridge) entry.second->bridge->stop(); }
+    if (app.ai.attachmentPreviewSrv) { app.ai.attachmentPreviewSrv->Release(); app.ai.attachmentPreviewSrv = nullptr; }
     app.ai.conversations.clear(); app.ai.active = nullptr; app.ai.target.reset(); app.ai.commands.clear();
 }
 }

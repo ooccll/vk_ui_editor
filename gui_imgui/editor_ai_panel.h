@@ -6,4 +6,8 @@ void drawAiPanel(Application& app, WorkspaceState& st);
 
 // 由 Win32 窗口过程转发的文件拖放。point 使用客户区坐标。
 bool aiHandleDropFiles(Application& app, HDROP drop, POINT point);
+// Returns true only when an image was consumed from WM_PASTE; text paste should
+// be allowed to continue through the normal ImGui/Win32 handler.
+bool aiHandlePaste(Application& app);
+void releaseAiAttachmentTextures(Application& app, AiConversation& conversation);
 }

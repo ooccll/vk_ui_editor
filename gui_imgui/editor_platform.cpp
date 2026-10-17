@@ -562,6 +562,7 @@ LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         else receiveReferenceDrop(app, hwnd, drop);
         return 0;
     }
+    if (msg == WM_PASTE && aiHandlePaste(app)) return 0;
     aiHandleImeMessage(app, msg, wParam);
     if (app.platform.nodeDragCursor.handleMessage(msg, lParam)) return TRUE;
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam)) return true;
