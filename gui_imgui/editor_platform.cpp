@@ -223,39 +223,72 @@ std::vector<std::string> pickAiAttachmentFiles(HWND owner, const std::string& in
     return result;
 }
 
+static uint8_t clipboardMaskValue(uint32_t value, uint32_t mask) {
+    if (!mask) return 0;
+    unsigned shift = 0; while (((mask >> shift) & 1u) == 0u && shift < 32) ++shift;
+    const uint32_t normalized = (value & mask) >> shift;
+    const uint32_t maxValue = mask >> shift;
+    return static_cast<uint8_t>((normalized * 255u + maxValue / 2u) / maxValue);
+}
+
 static bool clipboardDibToImage(const void* raw, pr::Image& image) {
     if (!raw) return false;
     const auto* header = static_cast<const BITMAPINFOHEADER*>(raw);
-    if (header->biSize < sizeof(BITMAPINFOHEADER) || header->biWidth <= 0 || header->biHeight == 0)
+    if (header->biSize < sizeof(BITMAPINFOHEADER) || header->biWidth <= 0 || header->biHeight == 0 || header->biPlanes != 1)
         return false;
-    const int width = header->biWidth;
-    const int height = std::abs(header->biHeight);
-    BITMAPINFO info{}; std::memcpy(&info.bmiHeader, header, sizeof(BITMAPINFOHEADER));
-    info.bmiHeader.biHeight = height; info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-    HDC dc = GetDC(nullptr);
-    std::vector<uint8_t> bgra(static_cast<size_t>(width) * height * 4);
-    const int rows = GetDIBits(dc, nullptr, 0, 0, nullptr, &info, DIB_RGB_COLORS);
-    (void)rows;
-    // GetDIBits requires a bitmap object. Build one from the clipboard bits using
-    // a temporary DIB section so both CF_DIB and CF_DIBV5 are handled uniformly.
-    HBITMAP bitmap = CreateDIBitmap(dc, header, CBM_INIT,
-                                    static_cast<const uint8_t*>(raw) + header->biSize,
-                                    &info, DIB_RGB_COLORS);
-    if (!bitmap) { ReleaseDC(nullptr, dc); return false; }
-    BITMAPINFO outInfo{}; outInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    outInfo.bmiHeader.biWidth = width; outInfo.bmiHeader.biHeight = -height;
-    outInfo.bmiHeader.biPlanes = 1; outInfo.bmiHeader.biBitCount = 32; outInfo.bmiHeader.biCompression = BI_RGB;
-    const bool ok = GetDIBits(dc, bitmap, 0, height, bgra.data(), &outInfo, DIB_RGB_COLORS) != 0;
-    DeleteObject(bitmap); ReleaseDC(nullptr, dc);
-    if (!ok) return false;
-    image = pr::Image(width, height);
-    for (size_t i = 0; i < static_cast<size_t>(width) * height; ++i) {
-        image.pixels[i * 4 + 0] = bgra[i * 4 + 2];
-        image.pixels[i * 4 + 1] = bgra[i * 4 + 1];
-        image.pixels[i * 4 + 2] = bgra[i * 4 + 0];
-        image.pixels[i * 4 + 3] = bgra[i * 4 + 3] ? bgra[i * 4 + 3] : 255;
+    const int width = header->biWidth, height = std::abs(header->biHeight);
+    const int bits = header->biBitCount;
+    if (bits != 16 && bits != 24 && bits != 32) return false;
+    if (static_cast<uint64_t>(width) * static_cast<uint64_t>(height) > 64ull * 1024ull * 1024ull) return false;
+    const auto* bytes = static_cast<const uint8_t*>(raw);
+    size_t offset = header->biSize;
+    uint32_t redMask = 0x00ff0000u, greenMask = 0x0000ff00u, blueMask = 0x000000ffu, alphaMask = 0;
+    if (header->biCompression == BI_BITFIELDS) {
+        if (header->biSize >= sizeof(BITMAPV4HEADER)) {
+            const auto* v4 = reinterpret_cast<const BITMAPV4HEADER*>(raw);
+            redMask = v4->bV4RedMask; greenMask = v4->bV4GreenMask; blueMask = v4->bV4BlueMask;
+            alphaMask = v4->bV4AlphaMask;
+        } else {
+            const auto* masks = reinterpret_cast<const uint32_t*>(bytes + offset);
+            redMask = masks[0]; greenMask = masks[1]; blueMask = masks[2]; offset += 12;
+        }
+    } else if (bits == 16) {
+        redMask = 0x7c00u; greenMask = 0x03e0u; blueMask = 0x001fu;
     }
+    const size_t rowBytes = ((static_cast<size_t>(width) * bits + 31u) / 32u) * 4u;
+    const auto* pixels = bytes + offset;
+    image = pr::Image(width, height);
+    for (int y = 0; y < height; ++y) {
+        const int sourceY = header->biHeight > 0 ? height - 1 - y : y;
+        const auto* row = pixels + static_cast<size_t>(sourceY) * rowBytes;
+        for (int x = 0; x < width; ++x) {
+            uint32_t value = 0;
+            if (bits == 16) value = row[x * 2] | (static_cast<uint32_t>(row[x * 2 + 1]) << 8);
+            else if (bits == 24) value = row[x * 3] | (static_cast<uint32_t>(row[x * 3 + 1]) << 8) | (static_cast<uint32_t>(row[x * 3 + 2]) << 16);
+            else value = row[x * 4] | (static_cast<uint32_t>(row[x * 4 + 1]) << 8) |
+                (static_cast<uint32_t>(row[x * 4 + 2]) << 16) | (static_cast<uint32_t>(row[x * 4 + 3]) << 24);
+            auto* pixel = image.at(x, y);
+            pixel[0] = clipboardMaskValue(value, blueMask);
+            pixel[1] = clipboardMaskValue(value, greenMask);
+            pixel[2] = clipboardMaskValue(value, redMask);
+            pixel[3] = alphaMask ? clipboardMaskValue(value, alphaMask) : 255;
+            if (bits == 32 && !alphaMask && pixel[3] == 0) pixel[3] = 255;
+        }
+    }
+    return true;
+}
+
+static bool clipboardBitmapToImage(HBITMAP bitmap, pr::Image& image) {
+    if (!bitmap) return false;
+    BITMAP info{}; if (!GetObjectW(bitmap, sizeof(info), &info) || info.bmWidth <= 0 || info.bmHeight <= 0) return false;
+    HDC dc = GetDC(nullptr); if (!dc) return false;
+    BITMAPINFO request{}; request.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); request.bmiHeader.biWidth = info.bmWidth;
+    request.bmiHeader.biHeight = -info.bmHeight; request.bmiHeader.biPlanes = 1; request.bmiHeader.biBitCount = 32; request.bmiHeader.biCompression = BI_RGB;
+    std::vector<uint8_t> pixels(static_cast<size_t>(info.bmWidth) * info.bmHeight * 4);
+    const bool ok = GetDIBits(dc, bitmap, 0, info.bmHeight, pixels.data(), &request, DIB_RGB_COLORS) == info.bmHeight;
+    ReleaseDC(nullptr, dc); if (!ok) return false;
+    image = pr::Image(info.bmWidth, info.bmHeight);
+    for (size_t i = 0; i < pixels.size(); i += 4) { image.pixels[i] = pixels[i + 2]; image.pixels[i + 1] = pixels[i + 1]; image.pixels[i + 2] = pixels[i]; image.pixels[i + 3] = pixels[i + 3] ? pixels[i + 3] : 255; }
     return true;
 }
 
@@ -263,8 +296,20 @@ bool captureClipboardImage(pr::Image& image, std::string& error) {
     image = pr::Image{}; error.clear();
     if (!OpenClipboard(nullptr)) { error = "无法打开剪贴板"; return false; }
     bool ok = false;
-    if (HANDLE data = GetClipboardData(CF_DIBV5)) ok = clipboardDibToImage(GlobalLock(data), image), GlobalUnlock(data);
-    if (!ok) if (HANDLE data = GetClipboardData(CF_DIB)) ok = clipboardDibToImage(GlobalLock(data), image), GlobalUnlock(data);
+    const UINT pngFormat = RegisterClipboardFormatW(L"PNG");
+    if (pngFormat) if (HANDLE data = GetClipboardData(pngFormat)) {
+        if (const auto* raw = static_cast<const char*>(GlobalLock(data))) {
+            std::string bytes(raw, raw + GlobalSize(data)); std::string decodeError;
+            ok = pr::decodeImageBytes(bytes, image, decodeError); GlobalUnlock(data);
+        }
+    }
+    if (!ok) if (HANDLE data = GetClipboardData(CF_DIBV5)) {
+        const auto* raw = GlobalLock(data); ok = clipboardDibToImage(raw, image); if (raw) GlobalUnlock(data);
+    }
+    if (!ok) if (HANDLE data = GetClipboardData(CF_DIB)) {
+        const auto* raw = GlobalLock(data); ok = clipboardDibToImage(raw, image); if (raw) GlobalUnlock(data);
+    }
+    if (!ok) if (HBITMAP bitmap = static_cast<HBITMAP>(GetClipboardData(CF_BITMAP))) ok = clipboardBitmapToImage(bitmap, image);
     if (!ok) error = "剪贴板中没有位图截图";
     CloseClipboard(); return ok;
 }

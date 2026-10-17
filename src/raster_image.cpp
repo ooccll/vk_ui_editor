@@ -114,23 +114,32 @@ Image::Image(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 Mask::Mask(int w, int h, uint8_t value)
     : width(w), height(h), pixels(static_cast<size_t>(std::max(0, w)) * std::max(0, h), value) {}
 
-bool decodePng(const std::string& path, Image& out, std::string& err) {
-    std::string bytes;
-    if (!readFileBytes(path, bytes)) {
-        err = "PNG 读取失败: " + path;
-        return false;
-    }
+bool decodeImageBytes(const std::string& bytes, Image& out, std::string& err) {
+    if (bytes.empty()) { err = "图片数据为空"; return false; }
     int w = 0, h = 0, channels = 0;
     stbi_uc* data = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()),
                                           static_cast<int>(bytes.size()), &w, &h, &channels, 4);
     if (data == nullptr) {
-        err = "PNG 解码失败: " + path;
+        err = "图片解码失败";
         return false;
     }
     out.width = w;
     out.height = h;
     out.pixels.assign(data, data + static_cast<size_t>(w) * h * 4);
     stbi_image_free(data);
+    return true;
+}
+
+bool decodePng(const std::string& path, Image& out, std::string& err) {
+    std::string bytes;
+    if (!readFileBytes(path, bytes)) {
+        err = "PNG 读取失败: " + path;
+        return false;
+    }
+    if (!decodeImageBytes(bytes, out, err)) {
+        err = "PNG 解码失败: " + path;
+        return false;
+    }
     return true;
 }
 
