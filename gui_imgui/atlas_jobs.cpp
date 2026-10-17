@@ -445,6 +445,7 @@ void convertPlist(const fs::path& plist, const fs::path& json, const fs::path& f
     write(plist, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n" + xmlValue(document) + "</plist>\n");
     write(json, output.dump(4) + "\n");
 }
+pr::Image image(const fs::path& source);
 std::string stableUuid(const fs::path& path, const std::string& salt) {
     auto hex = pr::sha256Hex(pathText(path) + "|" + salt);
     hex[12] = '4'; hex[16] = (hex[16] == '8' || hex[16] == '9' || (hex[16] >= 'a' && hex[16] <= 'b')) ? hex[16] : '8';
@@ -701,7 +702,7 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
                 const auto base = p.sourceDirectory.filename().u8string();
                 for (const auto* ext : {".png", ".plist", ".json", ".ktx"})
                     if (!fs::is_regular_file(p.output / u8path(base + ext))) throw std::runtime_error("右键图集流程缺少输出：" + pathText(p.output / u8path(base + ext)));
-                update("生成 Creator META", 0); writeCreatorMetas(p, temp);
+                update("生成 Creator META", 0); writeCreatorMetas(p, temp.path);
                 for (const auto* ext : {".png.meta", ".plist.meta", ".json.meta", ".ktx.meta"}) {
                     const auto source = temp.path / "creator-meta" / u8path(base + ext);
                     replace(source, p.output / u8path(base + ext));
