@@ -454,10 +454,14 @@ struct AiSession::Impl {
         }
         turnStarted=true;
         auto previous=currentSession;
-        Json content=Json::array({Json{{"type","text"},{"text",turnPrompt(prompt.text)}}});
-        for(const auto& attachment:prompt.attachments) {
-            std::string mime,data; splitDataUrl(attachmentDataUrl(attachment),mime,data);
-            content.push_back(Json{{"type","image"},{"source",{{"type","base64"},{"media_type",mime},{"data",data}}}});
+        Json content;
+        if(prompt.attachments.empty()) content=turnPrompt(prompt.text);
+        else {
+            content=Json::array({Json{{"type","text"},{"text",turnPrompt(prompt.text)}}});
+            for(const auto& attachment:prompt.attachments) {
+                std::string mime,data; splitDataUrl(attachmentDataUrl(attachment),mime,data);
+                content.push_back(Json{{"type","image"},{"source",{{"type","base64"},{"media_type",mime},{"data",data}}}});
+            }
         }
         send(p,Json{{"type","user"},{"message",{{"role","user"},{"content",content}}},{"parent_tool_use_id",nullptr},{"session_id",previous}});
         emit(EventKind::Status,"正在思考…");
