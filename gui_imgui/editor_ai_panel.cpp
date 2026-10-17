@@ -245,7 +245,7 @@ static void aiDrawAttachmentPreview(Application& app) {
         if (app.ai.attachmentPreviewSrv) {
             const ImVec2 avail = ImGui::GetContentRegionAvail();
             const float maxWidth = std::max(1.0f, avail.x - 8.0f);
-            const float maxHeight = std::max(1.0f, avail.y - ImGui::GetFrameHeightWithSpacing() - 8.0f);
+            const float maxHeight = std::max(1.0f, avail.y - 8.0f);
             const float scale = std::min(maxWidth / std::max(1, app.ai.attachmentPreviewWidth), maxHeight / std::max(1, app.ai.attachmentPreviewHeight));
             const ImVec2 imageSize(app.ai.attachmentPreviewWidth * scale, app.ai.attachmentPreviewHeight * scale);
             const ImVec2 imageOrigin = ImGui::GetCursorPos();
@@ -256,7 +256,7 @@ static void aiDrawAttachmentPreview(Application& app) {
         }
     }
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) open = false;
-    if (ImGui::Button("关闭") || !open) { ImGui::CloseCurrentPopup(); aiReleaseAttachmentPreview(app); }
+    if (!open) { ImGui::CloseCurrentPopup(); aiReleaseAttachmentPreview(app); }
     ImGui::EndPopup();
 }
 
