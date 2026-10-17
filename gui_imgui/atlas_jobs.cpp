@@ -53,7 +53,7 @@ std::wstring environment(const wchar_t* name) {
     return n && n < 32768 ? std::wstring(buf, n) : std::wstring();
 }
 struct Tools {
-    fs::path root, packer, encoder, indexDir, indexExe, indexOutput, mui;
+    fs::path root, atlasPacker, plistToJson, packer, encoder, indexDir, indexExe, indexOutput, mui, rightClickSourceRoot;
     std::vector<fs::path> allowed;
 };
 Tools tools() {
@@ -73,8 +73,17 @@ Tools tools() {
         const auto end = cmd.size() && cmd.front() == L'"' ? cmd.find(L'"', 1) : cmd.find(L' ');
         const auto executable = cmd.substr(cmd.size() && cmd.front() == L'"' ? 1 : 0,
             end == std::wstring::npos ? std::wstring::npos : end - (cmd.front() == L'"' ? 1 : 0));
+        t.atlasPacker = normalized(fs::path(executable));
         t.root = normalized(fs::path(executable).parent_path().parent_path());
     }
+    if (t.atlasPacker.empty()) t.atlasPacker = t.root / "TexUnpacker/AtlasPacker.exe";
+    t.plistToJson = t.root / "TexUnpacker/PlistToJson.exe";
+    const auto projectRoot = t.root.parent_path();
+    const auto legacyRoot = normalized(projectRoot.parent_path() / "UIAtlas");
+    const auto projectAtlas = normalized(projectRoot / "UIAtlas");
+    const auto projectAtlas2 = normalized(projectRoot / "UIAtlas2");
+    t.rightClickSourceRoot = fs::is_directory(projectAtlas) ? projectAtlas
+        : fs::is_directory(projectAtlas2) ? projectAtlas2 : legacyRoot;
     t.packer = t.root / "TexturePacker/bin/TexturePacker.exe";
     t.encoder = t.root / "Astcenc/astcenc-sse2.exe";
     // SSE2 runs on all supported x64 machines; use AVX2 only when the OS enables its state too.
@@ -103,6 +112,7 @@ void requireFile(const fs::path& p) {
 struct Entry { fs::path source, relative; };
 struct Prepared {
     Tools tools;
+    bool rightClick = false;
     fs::path output, sourceDirectory;
     std::vector<Entry> entries;
     std::vector<fs::path> targets, sourceTargets, writes;
@@ -162,6 +172,28 @@ std::vector<Entry> collect(const Request& request) {
 }
 Prepared prepare(const Request& request) {
     Prepared p; p.tools = tools();
+    p.rightClick = request.pack && request.rightClick;
+    if (p.rightClick) {
+        if (request.inputs.size() != 1) throw std::runtime_error("右键兼容打包必须选择一个图集源目录");
+        requireFile(p.tools.atlasPacker); requireFile(p.tools.plistToJson); requireFile(p.tools.indexExe);
+        if (p.tools.indexOutput.empty() || p.tools.mui.empty()) throw std::runtime_error("图集工具配置缺少有效的 MUI 或索引路径");
+        p.sourceDirectory = normalized(u8path(request.inputs.front()));
+        if (!fs::is_directory(p.sourceDirectory)) throw std::runtime_error("右键兼容打包的输入必须是目录");
+        if (!inside(p.sourceDirectory, p.tools.rightClickSourceRoot) || key(p.sourceDirectory) == key(p.tools.rightClickSourceRoot))
+            throw std::runtime_error("图集源目录必须位于右键工具的 UIAtlas 根目录下");
+        const auto relative = p.sourceDirectory.lexically_relative(p.tools.rightClickSourceRoot);
+        p.output = normalized(p.tools.mui / relative);
+        if (!inside(p.output, p.tools.mui)) throw std::runtime_error("右键图集输出路径超出 MUI 根目录");
+        for (const auto* ext : {".png", ".plist", ".json", ".ktx", ".png.meta", ".plist.meta", ".json.meta", ".ktx.meta"})
+            p.targets.push_back(p.output / u8path(p.sourceDirectory.filename().u8string() + ext));
+        Request collectRequest = request; collectRequest.rightClick = false; collectRequest.output.clear(); collectRequest.name.clear();
+        p.entries = collect(collectRequest);
+        if (p.entries.empty()) throw std::runtime_error("源目录中没有找到待处理的PNG图片");
+        p.writes = p.targets;
+        for (const auto& target : p.targets)
+            if (fs::exists(target) && !fs::is_regular_file(target)) throw std::runtime_error("目标不是文件：" + pathText(target));
+        return p;
+    }
     if (request.output.empty()) throw std::runtime_error("请选择保存目录");
     p.output = normalized(u8path(request.output));
     if (!fs::is_directory(p.output)) throw std::runtime_error("保存目录不存在：" + pathText(p.output));
@@ -413,6 +445,69 @@ void convertPlist(const fs::path& plist, const fs::path& json, const fs::path& f
     write(plist, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n" + xmlValue(document) + "</plist>\n");
     write(json, output.dump(4) + "\n");
 }
+std::string stableUuid(const fs::path& path, const std::string& salt) {
+    auto hex = pr::sha256Hex(pathText(path) + "|" + salt);
+    hex[12] = '4'; hex[16] = (hex[16] == '8' || hex[16] == '9' || (hex[16] >= 'a' && hex[16] <= 'b')) ? hex[16] : '8';
+    return hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) + "-" + hex.substr(16, 4) + "-" + hex.substr(20, 12);
+}
+ordered_json readJsonObject(const fs::path& path) {
+    if (!fs::exists(path)) return ordered_json::object();
+    auto value = ordered_json::parse(read(path));
+    if (!value.is_object()) throw std::runtime_error("META 必须是对象：" + pathText(path));
+    return value;
+}
+std::string uuidOr(ordered_json& object, const std::string& fallback) {
+    if (!object.contains("uuid") || !object["uuid"].is_string() || object["uuid"].get<std::string>().empty()) object["uuid"] = fallback;
+    return object["uuid"].get<std::string>();
+}
+void writeCreatorMetas(const Prepared& p, const fs::path& temp) {
+    const auto base = p.sourceDirectory.filename().u8string();
+    const auto pngPath = p.output / u8path(base + ".png");
+    const auto plistPath = p.output / u8path(base + ".plist");
+    const auto jsonPath = p.output / u8path(base + ".json");
+    const auto ktxPath = p.output / u8path(base + ".ktx");
+    const auto metaRoot = temp / "creator-meta";
+    fs::create_directories(metaRoot);
+    const auto oldTexture = readJsonObject(u8path(pathText(pngPath) + ".meta"));
+    auto texture = oldTexture;
+    const auto textureUuid = uuidOr(texture, stableUuid(pngPath, "texture"));
+    const auto pixels = image(pngPath);
+    texture["ver"] = texture.value("ver", "2.3.7"); texture["importer"] = "texture"; texture["type"] = "raw";
+    texture["width"] = pixels.width; texture["height"] = pixels.height; texture["subMetas"] = texture.value("subMetas", ordered_json::object());
+    write(metaRoot / u8path(base + ".png.meta"), texture.dump(2) + "\n");
+
+    auto plist = readJsonObject(u8path(pathText(plistPath) + ".meta"));
+    const auto atlasUuid = uuidOr(plist, stableUuid(plistPath, "atlas"));
+    plist["ver"] = plist.value("ver", "1.2.6"); plist["importer"] = "asset"; plist["type"] = "Texture Packer";
+    plist["rawTextureUuid"] = textureUuid; plist["size"] = {{"width", pixels.width}, {"height", pixels.height}};
+    auto document = Plist(read(plistPath)).parse();
+    const auto& frames = document.at("frames"); if (!frames.is_object()) throw std::runtime_error("图集 plist 缺少 frames：" + pathText(plistPath));
+    auto subMetas = plist.value("subMetas", ordered_json::object());
+    for (auto it = frames.begin(); it != frames.end(); ++it) {
+        auto sub = subMetas.value(it.key(), ordered_json::object());
+        const auto rect = numbers(it.value().at("frame").get<std::string>(), 4);
+        const auto offset = numbers(it.value().at("offset").get<std::string>(), 2);
+        const auto size = numbers(it.value().at("sourceSize").get<std::string>(), 2);
+        sub["ver"] = sub.value("ver", "1.0.6"); sub["importer"] = "sprite-frame";
+        sub["uuid"] = uuidOr(sub, stableUuid(plistPath, "sprite:" + it.key())); sub["rawTextureUuid"] = textureUuid;
+        sub["trimType"] = sub.value("trimType", "auto"); sub["trimThreshold"] = sub.value("trimThreshold", 1);
+        sub["rotated"] = it.value().value("rotated", false); sub["width"] = rect[2]; sub["height"] = rect[3];
+        sub["rawWidth"] = size[0]; sub["rawHeight"] = size[1]; sub["trimX"] = rect[0]; sub["trimY"] = rect[1];
+        sub["offsetX"] = offset[0]; sub["offsetY"] = offset[1];
+        for (const auto* field : {"borderTop", "borderBottom", "borderLeft", "borderRight"}) sub[field] = sub.value(field, 0);
+        sub["spriteType"] = sub.value("spriteType", "normal"); sub["subMetas"] = sub.value("subMetas", ordered_json::object());
+        subMetas[it.key()] = std::move(sub);
+    }
+    plist["subMetas"] = std::move(subMetas);
+    write(metaRoot / u8path(base + ".plist.meta"), plist.dump(2) + "\n");
+
+    auto jsonMeta = readJsonObject(u8path(pathText(jsonPath) + ".meta"));
+    jsonMeta["ver"] = jsonMeta.value("ver", "1.0.2"); jsonMeta["uuid"] = uuidOr(jsonMeta, stableUuid(jsonPath, "json")); jsonMeta["importer"] = "json"; jsonMeta["subMetas"] = jsonMeta.value("subMetas", ordered_json::object());
+    write(metaRoot / u8path(base + ".json.meta"), jsonMeta.dump(2) + "\n");
+    auto ktxMeta = readJsonObject(u8path(pathText(ktxPath) + ".meta"));
+    ktxMeta["ver"] = ktxMeta.value("ver", "1.0.3"); ktxMeta["uuid"] = uuidOr(ktxMeta, stableUuid(ktxPath, "ktx")); ktxMeta["importer"] = "asset"; ktxMeta["subMetas"] = ktxMeta.value("subMetas", ordered_json::object());
+    write(metaRoot / u8path(base + ".ktx.meta"), ktxMeta.dump(2) + "\n");
+}
 uint32_t word(const std::string& data, size_t offset) {
     if (offset + 4 > data.size()) throw std::runtime_error("KTX文件不完整"); uint32_t out = 0; for (int i = 0; i < 4; ++i) out |= uint32_t(static_cast<unsigned char>(data[offset + i])) << (i * 8); return out;
 }
@@ -593,6 +688,35 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
         for (const auto& target : targetLocks) locks.push_back(std::make_unique<Lock>(fs::path(target)));
         for (const auto& target : p.writes) if (!request.overwrite && fs::exists(target)) throw std::runtime_error("目标文件已存在，请确认覆盖：" + pathText(target));
         Temp temp;
+        if (p.rightClick) {
+            update("执行右键图集打包", 0);
+            Transaction transaction(temp.path);
+            try {
+                for (const auto& target : p.writes) transaction.remember(target);
+                transaction.remember(p.tools.indexOutput);
+                process(p.tools.atlasPacker, {p.sourceDirectory.wstring()}, p.tools.atlasPacker.parent_path(), cancel, 0);
+                cancelled(cancel);
+                update("生成图集 JSON", 0);
+                process(p.tools.plistToJson, {p.output.wstring()}, p.tools.plistToJson.parent_path(), cancel, 0);
+                const auto base = p.sourceDirectory.filename().u8string();
+                for (const auto* ext : {".png", ".plist", ".json", ".ktx"})
+                    if (!fs::is_regular_file(p.output / u8path(base + ext))) throw std::runtime_error("右键图集流程缺少输出：" + pathText(p.output / u8path(base + ext)));
+                update("生成 Creator META", 0); writeCreatorMetas(p, temp);
+                for (const auto* ext : {".png.meta", ".plist.meta", ".json.meta", ".ktx.meta"}) {
+                    const auto source = temp.path / "creator-meta" / u8path(base + ext);
+                    replace(source, p.output / u8path(base + ext));
+                }
+                verifyIndex(p.tools.indexOutput, p.output / u8path(base + ".json"), p.output / u8path(base), p.tools.mui);
+            } catch (const std::exception& e) {
+                const auto restoreError = transaction.rollback(); temp.keep = !restoreError.empty();
+                throw std::runtime_error(std::string(e.what()) + restoreError + (temp.keep ? "\n恢复备份保留在：" + pathText(temp.path / "backup") : ""));
+            }
+            result["completed"] = p.entries.size(); result["remaining"] = 0;
+            for (const auto& target : p.targets) result["outputs"].push_back(pathText(target));
+            result["index"] = pathText(p.tools.indexOutput); result["ok"] = true;
+            update("右键图集流程完成", int(p.entries.size()));
+            return result;
+        }
         if (request.pack) {
             update("检查图片并打包图集", 0); fs::create_directory(temp.path / "images");
             bool opaque = true, samePot = true; int firstW = 0, firstH = 0;

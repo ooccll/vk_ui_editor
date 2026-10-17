@@ -109,6 +109,7 @@ void open(bool pack) {
         if (s.refreshing) s.result = {};
         s.refreshing = false;
         if (s.request.pack != pack) { s.request = Request{}; s.request.pack = pack; s.preview = {}; s.result = {}; }
+        if (pack) s.request.rightClick = true;
         auto& savedDirectory = pack ? s.packDir : s.ktxDir;
         s.config = configuration(pack, savedDirectory);
         s.request.output = s.config.value("output_directory", std::string());
@@ -272,25 +273,30 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::EndPopup(); return;
     }
     ImGui::BeginDisabled(busy());
-    if (ImGui::Button("添加PNG图片")) { auto paths = picker(owner, s.sourceDir, false); if (!paths.empty()) { add(paths); changed = true; } } record("atlas-add-files");
-    ImGui::SameLine(); if (ImGui::Button("清空")) { s.request.inputs.clear(); refresh(); changed = true; } record("atlas-clear");
-    ImGui::BeginChild("atlas-inputs", ImVec2(0, std::min(130 * scale, viewport->WorkSize.y * 0.15f)), ImGuiChildFlags_Borders);
-    for (size_t i = 0; i < s.request.inputs.size(); ++i) {
-        ImGui::PushID(int(i));
-        if (ImGui::SmallButton("移除")) { s.request.inputs.erase(s.request.inputs.begin() + i); refresh(); changed = true; ImGui::PopID(); break; }
-        ImGui::SameLine(); ImGui::TextWrapped("%s", s.request.inputs[i].c_str()); ImGui::PopID();
-    }
-    if (s.request.inputs.empty()) ImGui::TextDisabled("请选择PNG图片");
-    ImGui::EndChild(); record("atlas-input-list");
-    ImGui::Spacing();
-    if (ImGui::Button("选择保存目录")) {
-        const auto paths = picker(owner, s.request.output, true);
-        if (!paths.empty()) { s.request.output = paths[0]; (s.request.pack ? s.packDir : s.ktxDir) = paths[0]; refresh(); changed = true; }
-    } record("atlas-output-folder");
-    ImGui::SameLine(); ImGui::TextWrapped("%s", s.request.output.empty() ? "尚未选择" : s.request.output.c_str());
     if (s.request.pack) {
-        ImGui::TextUnformatted("图集名称（不含扩展名）"); ImGui::SameLine(); ImGui::SetNextItemWidth(-1);
-        if (ImGui::InputText("##atlas-name", s.name.data(), s.name.size())) refresh(); record("atlas-name");
+        if (ImGui::Button("选择图集源目录")) {
+            const auto paths = picker(owner, s.sourceDir, true);
+            if (!paths.empty()) { s.request.inputs = {paths[0]}; s.request.output = paths[0]; s.sourceDir = paths[0]; s.packDir = paths[0]; refresh(); changed = true; }
+        } record("atlas-source-folder");
+        ImGui::SameLine(); ImGui::TextWrapped("%s", s.request.inputs.empty() ? "尚未选择" : s.request.inputs.front().c_str());
+        ImGui::TextDisabled("输出位置、图集名称和参数由右键 AtlasPacker 按源目录决定");
+    } else {
+        if (ImGui::Button("添加PNG图片")) { auto paths = picker(owner, s.sourceDir, false); if (!paths.empty()) { add(paths); changed = true; } } record("atlas-add-files");
+        ImGui::SameLine(); if (ImGui::Button("清空")) { s.request.inputs.clear(); refresh(); changed = true; } record("atlas-clear");
+        ImGui::BeginChild("atlas-inputs", ImVec2(0, std::min(130 * scale, viewport->WorkSize.y * 0.15f)), ImGuiChildFlags_Borders);
+        for (size_t i = 0; i < s.request.inputs.size(); ++i) {
+            ImGui::PushID(int(i));
+            if (ImGui::SmallButton("移除")) { s.request.inputs.erase(s.request.inputs.begin() + i); refresh(); changed = true; ImGui::PopID(); break; }
+            ImGui::SameLine(); ImGui::TextWrapped("%s", s.request.inputs[i].c_str()); ImGui::PopID();
+        }
+        if (s.request.inputs.empty()) ImGui::TextDisabled("请选择PNG图片");
+        ImGui::EndChild(); record("atlas-input-list");
+        ImGui::Spacing();
+        if (ImGui::Button("选择保存目录")) {
+            const auto paths = picker(owner, s.request.output, true);
+            if (!paths.empty()) { s.request.output = paths[0]; s.ktxDir = paths[0]; refresh(); changed = true; }
+        } record("atlas-output-folder");
+        ImGui::SameLine(); ImGui::TextWrapped("%s", s.request.output.empty() ? "尚未选择" : s.request.output.c_str());
     }
     if (s.preview.value("ok", false)) {
         ImGui::TextWrapped("原PNG保存到：%s", s.preview.value("source_directory", std::string()).c_str());
@@ -330,7 +336,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
                 std::max(1.0f, viewport->WorkSize.x - 2 * ImGui::GetStyle().WindowPadding.x - 16 * scale));
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + tipWidth);
             std::string tip = s.request.pack ?
-                "输出 PNG、plist、JSON、KTX；图集最大尺寸2048\n图集保存范围：游戏UIAtlas2、Resource及其子目录。" :
+                "按右键菜单完整流程生成 PNG、plist、JSON、KTX 和 META；请选择右键图集源目录。" :
                 "保存范围：游戏Resource及其子目录。输出沿用原图片名称；包含子目录时保留目录层级。ASTC 6×6，沿用原转换质量。";
             if (s.config.value("ok", false))
                 for (const auto& root : s.config["allowed_roots"]) tip += "\n" + root.get<std::string>();
