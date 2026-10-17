@@ -600,37 +600,44 @@ std::string EditDocument::saveNodeAsPrefab(int nodeId, const fs::path& path, boo
     }
 
     try {
-        // 该负载已经包含节点子树、组件和组件内部引用对象，并把导出根的父级置空。
-        const auto payload = pr::buildNodeSubtreePayloadFromDocument(doc.arr, std::to_string(nodeId));
-        if (payload.empty() || !isNode(payload.front())) return "节点子树数据为空";
+        ordered_json result;
+        if (nodeId == rootId(doc.arr)) {
+            // 完整预制另存保留文件头、对象顺序及节点标识；只压缩删除留下的空槽。
+            const auto error = compactSaveSnapshot(doc.arr, result);
+            if (!error.empty()) return error;
+        } else {
+            // 该负载已经包含节点子树、组件和组件内部引用对象，并把导出根的父级置空。
+            const auto payload = pr::buildNodeSubtreePayloadFromDocument(doc.arr, std::to_string(nodeId));
+            if (payload.empty() || !isNode(payload.front())) return "节点子树数据为空";
 
-        // 丢弃来源 prefab 的 PrefabInfo，再为新文件中的每个节点建立独立 metadata。
-        std::map<int, int> idMap;
-        int nextId = 1; // 0 是 cc.Prefab 文件头
-        for (int old = 0; old < static_cast<int>(payload.size()); ++old) {
-            if (!payload[old].is_object() || payload[old].value("__type__", "") == "cc.Prefab" ||
-                payload[old].value("__type__", "") == "cc.PrefabInfo") continue;
-            idMap[old] = nextId++;
-        }
-        ordered_json result = ordered_json::array();
-        result.push_back(ordered_json{{"__type__", "cc.Prefab"}, {"data", mkRef(idMap.at(0))}});
-        std::vector<int> nodeIds;
-        for (int old = 0; old < static_cast<int>(payload.size()); ++old) {
-            if (!idMap.count(old)) continue;
-            auto object = payload[old];
-            rewriteRefsMap(object, idMap, true);
-            if (isNode(object)) {
-                if (old == 0) object["_parent"] = nullptr;
-                object["_prefab"] = nullptr;
-                nodeIds.push_back(idMap.at(old));
+            // 丢弃来源 prefab 的 PrefabInfo，再为新文件中的每个节点建立独立 metadata。
+            std::map<int, int> idMap;
+            int nextId = 1; // 0 是 cc.Prefab 文件头
+            for (int old = 0; old < static_cast<int>(payload.size()); ++old) {
+                if (!payload[old].is_object() || payload[old].value("__type__", "") == "cc.Prefab" ||
+                    payload[old].value("__type__", "") == "cc.PrefabInfo") continue;
+                idMap[old] = nextId++;
             }
-            result.push_back(std::move(object));
-        }
-        const int root = idMap.at(0);
-        for (int node : nodeIds) {
-            const int info = static_cast<int>(result.size());
-            result[node]["_prefab"] = mkRef(info);
-            result.push_back(prefabInfoTemplate(root, genFileId()));
+            result = ordered_json::array();
+            result.push_back(ordered_json{{"__type__", "cc.Prefab"}, {"data", mkRef(idMap.at(0))}});
+            std::vector<int> nodeIds;
+            for (int old = 0; old < static_cast<int>(payload.size()); ++old) {
+                if (!idMap.count(old)) continue;
+                auto object = payload[old];
+                rewriteRefsMap(object, idMap, true);
+                if (isNode(object)) {
+                    if (old == 0) object["_parent"] = nullptr;
+                    object["_prefab"] = nullptr;
+                    nodeIds.push_back(idMap.at(old));
+                }
+                result.push_back(std::move(object));
+            }
+            const int root = idMap.at(0);
+            for (int node : nodeIds) {
+                const int info = static_cast<int>(result.size());
+                result[node]["_prefab"] = mkRef(info);
+                result.push_back(prefabInfoTemplate(root, genFileId()));
+            }
         }
         if (!validateNodeGraph(result, graphError)) return "导出 prefab 图无效：" + graphError;
         completeLabelStringAliases(result);

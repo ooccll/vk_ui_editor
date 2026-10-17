@@ -1,4 +1,4 @@
-"""右键菜单把节点子树另存为独立 prefab，并留在当前分页定位结果。"""
+"""右键另存完整 prefab 或节点子树，保留来源文档及完整 prefab 的对象身份。"""
 import argparse
 import ctypes
 import json
@@ -35,6 +35,14 @@ def main():
     source = ui.PREFABS / "Working.prefab"
     target = ui.PREFABS / "Hidden.prefab"
     data = ui.widget_fixture()
+    data[0].update({"_name": "完整预制", "_objFlags": 8, "_native": "source.asset",
+                    "optimizationPolicy": 2, "asyncLoadAssets": True, "readonly": True,
+                    "customHeader": {"version": 7, "node": ui.ref(8)}})
+    for node_id, info_id in ((1, 5), (6, 7), (8, 11)):
+        data[node_id]["_prefab"] = ui.ref(info_id)
+        data[info_id]["customInfo"] = "保留 " + data[info_id]["fileId"]
+    # 另存只在输出补齐 Label 别名，不能因此改动来源内存文档。
+    del data[2]["_N$string"]
     source.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     original = source.read_bytes()
     import subprocess
@@ -53,6 +61,31 @@ def main():
         result = json.loads(report.read_text(encoding="utf-8"))
         assert not [event for event in result["events"] if event.get("error")], result["events"]
         return result
+
+    root_target = ui.PREFABS / "Complete.prefab"
+    root_target.unlink(missing_ok=True)
+    root_meta = root_target.with_suffix(".prefab.meta")
+    meta_bytes = b'{"ver":"1.2.9","uuid":"existing-target-uuid","custom":true}\n'
+    root_meta.write_bytes(meta_bytes)
+    expected = json.loads(json.dumps(data))
+    expected[2]["_N$string"] = expected[2]["_string"]
+    root_bytes = None
+    for overwrite in (False, True):
+        saved = run("root_overwrite" if overwrite else "root_save",
+                    [{"frame": 8, "op": "save-dialog", "path": str(root_target), "overwrite": overwrite},
+                     *hover_click(3, "back"), *hover_click(13, "node:1", button=1),
+                     *hover_click(18, "node-save-prefab")], 48)
+        assert not saved["saveErrorPopup"], saved["saveError"]
+        assert root_target.exists(), "完整 prefab 导出文件未生成"
+        exported_root = json.loads(root_target.read_text(encoding="utf-8"))
+        assert exported_root == expected, "完整另存必须保留文件头、对象顺序、引用和 fileId"
+        assert saved["document"] == data and source.read_bytes() == original
+        assert not saved["dirty"] and not saved["canUndo"] and not saved["canRedo"]
+        assert len(saved["workspaces"]) == 1 and Path(saved["current"]).resolve() == source.resolve()
+        assert root_meta.read_bytes() == meta_bytes
+        if root_bytes is not None:
+            assert root_target.read_bytes() == root_bytes, "连续覆盖必须生成相同内容"
+        root_bytes = root_target.read_bytes()
 
     for scale in (1, 1.5, 2):
         layout = run("menu_layout_" + str(scale), [*hover_click(3, "back"), *hover_click(7, "node-arrow:1"),
