@@ -15,15 +15,30 @@ struct AiMessage {
     std::vector<char> buffer;
 };
 
+// 聊天输入附件。文件附件只保存路径，发送时由会话控制器读取；截图/剪贴板
+// 附件直接携带 PNG 数据，避免临时文件生命周期影响草稿恢复。
+struct AiAttachment {
+    uint64_t id = 0;
+    std::string name;
+    std::string path;
+    std::string mime = "application/octet-stream";
+    std::vector<uint8_t> data;
+    int width = 0, height = 0;
+    bool image = false;
+};
+
 struct AiConversation {
     // Destroy the session/MCP children before the bridge.
     std::unique_ptr<prefab_ai::EditorBridge> bridge;
     prefab_ai::AiSession session;
     std::weak_ptr<inspector::EditDocument> document;
     std::string base, key, title = "新对话", input, connection, submitted;
+    // 输入框中的草稿附件与已提交到最近一轮的附件分开保存，便于失败后恢复。
+    std::vector<AiAttachment> draftAttachments, submittedAttachments;
     std::vector<AiMessage> messages;
     std::vector<std::string> skills;
     uint64_t nextMessage = 1;
+    uint64_t nextAttachment = 1;
     ImGuiID inputId = 0;
     bool reopenModelMenu = false;
     ImVec2 modelMenuPosition;
@@ -55,6 +70,9 @@ struct AiUiState {
     bool cancelling = false, simulated = false, simulatedDone = false, simulatedSuccess = true;
     std::shared_ptr<prefab_ai::BridgeRequest> waiting, finishingReply, approvalRequest, questionRequest;
     bool completionAnnounced = false, finishStopSent = false;
+    // ImGui 客户区坐标；窗口过程用它把 WM_DROPFILES 路由到聊天附件。
+    ImVec4 composerBounds{};
+    uint64_t composerWorkspace = 0;
     ULONGLONG finishAt = 0;
     ordered_json approval, question;
     std::map<std::string, std::string> answers;

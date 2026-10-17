@@ -5,6 +5,8 @@
 #include "editor_test_driver.h"
 #include "editor_ai_controller.h"
 #include "editor_ai_panel.h"
+#include "editor_preview.h"
+#include <fstream>
 
 namespace editor {
 
@@ -20,6 +22,75 @@ static void aiScanSkills(Application& app);
 static std::string aiSkillName(Application& app, const std::string& path);
 static void aiDrawSkillMenu(Application& app, WorkspaceState& st, AiConversation& conversation);
 static void aiDrawModelMenu(Application& app, WorkspaceState& st, const ImVec2* restorePosition);
+
+static std::string aiAttachmentMime(const std::string& path) {
+    auto ext = u8path(path).extension().u8string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    if (ext == ".png") return "image/png";
+    if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
+    if (ext == ".webp") return "image/webp";
+    if (ext == ".gif") return "image/gif";
+    if (ext == ".bmp") return "image/bmp";
+    return "application/octet-stream";
+}
+
+static void aiAppendFileAttachment(AiConversation& conversation, const std::string& path) {
+    if (path.empty() || conversation.draftAttachments.size() >= 16) return;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(u8path(path), ec)) return;
+    for (const auto& item : conversation.draftAttachments) if (item.path == path) return;
+    AiAttachment attachment;
+    attachment.id = conversation.nextAttachment++;
+    attachment.path = path; attachment.name = u8path(path).filename().u8string();
+    attachment.mime = aiAttachmentMime(path); attachment.image = attachment.mime.rfind("image/", 0) == 0;
+    conversation.draftAttachments.push_back(std::move(attachment));
+}
+
+static bool aiAppendImageAttachment(AiConversation& conversation, const pr::Image& image, const std::string& name) {
+    if (image.empty() || conversation.draftAttachments.size() >= 16) return false;
+    std::string png, error;
+    if (!pr::encodePngRgba(image, png, error)) return false;
+    AiAttachment attachment;
+    attachment.id = conversation.nextAttachment++; attachment.name = name; attachment.mime = "image/png";
+    attachment.data.assign(png.begin(), png.end()); attachment.width = image.width; attachment.height = image.height; attachment.image = true;
+    conversation.draftAttachments.push_back(std::move(attachment)); return true;
+}
+
+static void aiDrawAttachmentRow(Application& app, WorkspaceState& st, AiConversation& conversation) {
+    if (conversation.draftAttachments.empty()) return;
+    ImGui::BeginChild("ai-attachments", ImVec2(0, ImGui::GetFrameHeightWithSpacing()), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+    for (size_t i = 0; i < conversation.draftAttachments.size(); ++i) {
+        if (i) ImGui::SameLine();
+        auto& item = conversation.draftAttachments[i]; ImGui::PushID(static_cast<int>(item.id));
+        std::string label = (item.image ? "图片 " : "文件 ") + item.name + " ×";
+        if (ImGui::SmallButton(label.c_str())) { conversation.draftAttachments.erase(conversation.draftAttachments.begin() + i); ImGui::PopID(); break; }
+        if (ImGui::IsItemHovered()) {
+            if (!item.path.empty()) ImGui::SetTooltip("%s", item.path.c_str());
+            else if (item.width > 0) ImGui::SetTooltip("PNG · %d×%d", item.width, item.height);
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    recordUiControl(st, "ai-attachments");
+}
+
+bool aiHandleDropFiles(Application& app, HDROP drop, POINT point) {
+    const auto bounds = app.ai.composerBounds;
+    if (app.ai.composerWorkspace == 0 || point.x < bounds.x || point.y < bounds.y ||
+        point.x > bounds.z || point.y > bounds.w) return false;
+    WorkspaceState* workspace = nullptr;
+    for (const auto& item : app.session.workspaces) if (item && item->workspaceId == app.ai.composerWorkspace) { workspace = item.get(); break; }
+    if (!workspace) return false;
+    auto& conversation = aiConversation(app, *workspace);
+    const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+    std::vector<wchar_t> buffer(32768);
+    for (UINT i = 0; i < count; ++i) {
+        const UINT length = DragQueryFileW(drop, i, buffer.data(), static_cast<UINT>(buffer.size()));
+        if (length == 0 || length >= buffer.size()) continue;
+        aiAppendFileAttachment(conversation, std::filesystem::path(std::wstring(buffer.data(), length)).u8string());
+    }
+    return count != 0;
+}
 
 // Chat presentation and composer; document dispatch lives in editor_ai_controller.cpp.
 
@@ -181,6 +252,28 @@ static std::string aiSkillName(Application& app, const std::string& path) {
 
 static void aiDrawSkillMenu(Application& app, WorkspaceState& st, AiConversation& conversation) {
     if (!ImGui::BeginPopup("ai-plus-menu")) return;
+    ImGui::TextUnformatted("添加附件");
+    if (ImGui::Button("选择文件…")) {
+        for (const auto& path : pickAiAttachmentFiles(app.platform.window, app.ai.cwd)) aiAppendFileAttachment(conversation, path);
+        ImGui::CloseCurrentPopup();
+    }
+    recordUiControl(st, "ai-attachment-file");
+    ImGui::SameLine();
+    if (ImGui::Button("粘贴截图")) {
+        pr::Image image; std::string error;
+        if (!captureClipboardImage(image, error)) aiMessage(app, conversation, "状态", error);
+        else if (!aiAppendImageAttachment(conversation, image, "剪贴板截图.png")) aiMessage(app, conversation, "状态", "剪贴板截图编码失败");
+        ImGui::CloseCurrentPopup();
+    }
+    recordUiControl(st, "ai-attachment-clipboard");
+    ImGui::SameLine();
+    if (ImGui::Button("当前预览截图")) {
+        if (!st.preview.hasImage || st.preview.lastImage.empty()) aiMessage(app, conversation, "状态", "当前预览尚未生成截图");
+        else if (!aiAppendImageAttachment(conversation, st.preview.lastImage, "当前预览.png")) aiMessage(app, conversation, "状态", "当前预览截图编码失败");
+        ImGui::CloseCurrentPopup();
+    }
+    recordUiControl(st, "ai-attachment-preview");
+    ImGui::Separator();
     aiScanSkills(app);
     ImGui::TextUnformatted("选择 SKILL"); ImGui::SetNextItemWidth(280 * app.theme.scale);
     aiTextField("##skill-search", app.ai.skillSearch); recordUiControl(st, "ai-skill-search");
@@ -320,8 +413,9 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const float toolbarMinWidth = plusWidth + modelMinWidth + sendWidth + style.ItemSpacing.x * 2;
     const bool narrow = available - style.WindowPadding.x * 2 < toolbarMinWidth;
     const float selectedHeight = conversation.skills.empty() ? 0 : line;
+    const float attachmentHeight = conversation.draftAttachments.empty() ? 0 : line;
     const float panelBottom = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y;
-    const float composerChromeH = (narrow ? line * 2 : line) + selectedHeight + 18 * app.theme.scale;
+    const float composerChromeH = (narrow ? line * 2 : line) + selectedHeight + attachmentHeight + 18 * app.theme.scale;
     // Reserve only the composer, context and history-navigation rows. Anchor the
     // composer to the content bottom instead of leaving a padded footer beneath it.
     const float fixedBottomH = composerChromeH + 2 * ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
@@ -360,6 +454,10 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10 * app.theme.scale);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImColor(palette::kFieldBg).Value);
     ImGui::BeginChild("##ai-composer", ImVec2(0, composerH), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    const auto composerMin = ImGui::GetWindowPos();
+    const auto composerMax = ImVec2(composerMin.x + ImGui::GetWindowSize().x, composerMin.y + ImGui::GetWindowSize().y);
+    app.ai.composerBounds = ImVec4(composerMin.x, composerMin.y, composerMax.x, composerMax.y);
+    app.ai.composerWorkspace = st.workspaceId;
     // Honour an intervening Escape/outside click instead of reopening a closed menu.
     const bool reopenModelMenu = conversation.reopenModelMenu && ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     conversation.reopenModelMenu = false;
@@ -373,6 +471,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
         }
         ImGui::EndChild();
     }
+    aiDrawAttachmentRow(app, st, conversation);
     if (conversation.focusInput && !ImGui::IsPopupOpen("ai-model-menu")) { ImGui::SetKeyboardFocusHere(); conversation.focusInput = false; }
     const auto inputId = ImGui::GetID("##ai-input");
     conversation.inputId = inputId;

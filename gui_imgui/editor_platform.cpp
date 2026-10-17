@@ -1,5 +1,6 @@
 #include "editor_context.h"
 #include "editor_platform.h"
+#include "editor_ai_panel.h"
 #include "editor_log.h"
 #include "editor_reference.h"
 #include "editor_theme.h"
@@ -175,6 +176,92 @@ std::string pickFolderDialog(HWND owner, const std::string& initial) {
     }
     if (needUninit) CoUninitialize();
     return picked;
+}
+
+std::vector<std::string> pickAiAttachmentFiles(HWND owner, const std::string& initial) {
+    std::vector<std::string> result;
+    const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool needUninit = SUCCEEDED(hrInit);
+    IFileOpenDialog* dlg = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&dlg));
+    if (SUCCEEDED(hr)) {
+        DWORD opts = 0;
+        if (SUCCEEDED(dlg->GetOptions(&opts)))
+            dlg->SetOptions(opts | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+        if (!initial.empty()) {
+            auto startPath = u8path(initial); startPath.make_preferred();
+            IShellItem* start = nullptr;
+            if (SUCCEEDED(SHCreateItemFromParsingName(startPath.c_str(), nullptr, IID_PPV_ARGS(&start)))) {
+                dlg->SetFolder(start); start->Release();
+            }
+        }
+        if (SUCCEEDED(dlg->Show(owner))) {
+            IShellItemArray* items = nullptr;
+            if (SUCCEEDED(dlg->GetResults(&items))) {
+                DWORD count = 0; items->GetCount(&count);
+                for (DWORD i = 0; i < count; ++i) {
+                    IShellItem* item = nullptr; PWSTR path = nullptr;
+                    if (SUCCEEDED(items->GetItemAt(i, &item)) &&
+                        SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                        result.push_back(std::filesystem::path(std::wstring(path)).u8string());
+                        CoTaskMemFree(path);
+                    }
+                    if (item) item->Release();
+                }
+                items->Release();
+            }
+        }
+        dlg->Release();
+    }
+    if (needUninit) CoUninitialize();
+    return result;
+}
+
+static bool clipboardDibToImage(const void* raw, pr::Image& image) {
+    if (!raw) return false;
+    const auto* header = static_cast<const BITMAPINFOHEADER*>(raw);
+    if (header->biSize < sizeof(BITMAPINFOHEADER) || header->biWidth <= 0 || header->biHeight == 0)
+        return false;
+    const int width = header->biWidth;
+    const int height = std::abs(header->biHeight);
+    BITMAPINFO info{}; std::memcpy(&info.bmiHeader, header, sizeof(BITMAPINFOHEADER));
+    info.bmiHeader.biHeight = height; info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    HDC dc = GetDC(nullptr);
+    std::vector<uint8_t> bgra(static_cast<size_t>(width) * height * 4);
+    const int rows = GetDIBits(dc, nullptr, 0, 0, nullptr, &info, DIB_RGB_COLORS);
+    (void)rows;
+    // GetDIBits requires a bitmap object. Build one from the clipboard bits using
+    // a temporary DIB section so both CF_DIB and CF_DIBV5 are handled uniformly.
+    HBITMAP bitmap = CreateDIBitmap(dc, header, CBM_INIT,
+                                    static_cast<const uint8_t*>(raw) + header->biSize,
+                                    &info, DIB_RGB_COLORS);
+    if (!bitmap) { ReleaseDC(nullptr, dc); return false; }
+    BITMAPINFO outInfo{}; outInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    outInfo.bmiHeader.biWidth = width; outInfo.bmiHeader.biHeight = -height;
+    outInfo.bmiHeader.biPlanes = 1; outInfo.bmiHeader.biBitCount = 32; outInfo.bmiHeader.biCompression = BI_RGB;
+    const bool ok = GetDIBits(dc, bitmap, 0, height, bgra.data(), &outInfo, DIB_RGB_COLORS) != 0;
+    DeleteObject(bitmap); ReleaseDC(nullptr, dc);
+    if (!ok) return false;
+    image = pr::Image(width, height);
+    for (size_t i = 0; i < static_cast<size_t>(width) * height; ++i) {
+        image.pixels[i * 4 + 0] = bgra[i * 4 + 2];
+        image.pixels[i * 4 + 1] = bgra[i * 4 + 1];
+        image.pixels[i * 4 + 2] = bgra[i * 4 + 0];
+        image.pixels[i * 4 + 3] = bgra[i * 4 + 3] ? bgra[i * 4 + 3] : 255;
+    }
+    return true;
+}
+
+bool captureClipboardImage(pr::Image& image, std::string& error) {
+    image = pr::Image{}; error.clear();
+    if (!OpenClipboard(nullptr)) { error = "无法打开剪贴板"; return false; }
+    bool ok = false;
+    if (HANDLE data = GetClipboardData(CF_DIBV5)) ok = clipboardDibToImage(GlobalLock(data), image), GlobalUnlock(data);
+    if (!ok) if (HANDLE data = GetClipboardData(CF_DIB)) ok = clipboardDibToImage(GlobalLock(data), image), GlobalUnlock(data);
+    if (!ok) error = "剪贴板中没有位图截图";
+    CloseClipboard(); return ok;
 }
 
 PrefabSaveChoice pickPrefabSaveDialog(Application& app, HWND owner, const WorkspaceState& st,
@@ -419,7 +506,10 @@ LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (!application) return DefWindowProcW(hwnd, msg, wParam, lParam);
     auto& app = *application;
     if (msg == WM_DROPFILES) {
-        receiveReferenceDrop(app, hwnd, reinterpret_cast<HDROP>(wParam));
+        const HDROP drop = reinterpret_cast<HDROP>(wParam);
+        POINT point{};
+        if (DragQueryPoint(drop, &point) && aiHandleDropFiles(app, drop, point)) DragFinish(drop);
+        else receiveReferenceDrop(app, hwnd, drop);
         return 0;
     }
     aiHandleImeMessage(app, msg, wParam);

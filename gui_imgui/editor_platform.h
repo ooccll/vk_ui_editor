@@ -11,6 +11,9 @@ std::string exeDir();
 void openDirNative(const std::string& dir);
 void openPrefabDirectory(WorkspaceState& st, const std::filesystem::path& source);
 std::string pickFolderDialog(HWND owner, const std::string& initial);
+std::vector<std::string> pickAiAttachmentFiles(HWND owner, const std::string& initial = {});
+// 读取系统剪贴板中的位图/DIB，统一转为 RGBA8888；调用方负责在 GUI 线程使用。
+bool captureClipboardImage(pr::Image& image, std::string& error);
 PrefabSaveChoice pickPrefabSaveDialog(Application& app, HWND owner, const WorkspaceState& st,
                                       const std::string& defaultName = {},
                                       const std::string& initialDir = {},
