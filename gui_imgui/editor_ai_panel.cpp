@@ -145,7 +145,14 @@ static uint64_t aiDrawAttachmentRow(Application& app, WorkspaceState& st, AiConv
             ImGui::PopID(); ImGui::EndGroup(); break;
         }
         ImGui::SetCursorScreenPos(ImVec2(cardStart.x, imageMax.y + 2.0f * app.theme.scale));
-        ImGui::TextDisabled("%s", item.name.c_str());
+        ImGui::Dummy(ImVec2(cardSize.x, ImGui::GetTextLineHeight()));
+        const auto nameMin = ImGui::GetItemRectMin();
+        const auto nameMax = ImGui::GetItemRectMax();
+        ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(),
+            ImVec2(nameMin.x + 2.0f * app.theme.scale, nameMin.y),
+            ImVec2(nameMax.x - 2.0f * app.theme.scale, nameMax.y),
+            nameMax.x - 2.0f * app.theme.scale, item.name.c_str(), nullptr, nullptr);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", item.name.c_str());
         if (clicked) { app.ai.attachmentPreviewConversation = &conversation; app.ai.attachmentPreviewId = item.id; app.ai.attachmentPreviewLoaded = false; openPreview = true; }
         ImGui::EndGroup(); ImGui::PopID();
         if (openPreview) previewId = item.id;
