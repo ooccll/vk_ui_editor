@@ -204,13 +204,22 @@ static void aiDrawAttachmentPreview(Application& app) {
     auto* conversation = app.ai.attachmentPreviewConversation;
     if (!conversation) return;
     bool open = true;
-    if (!ImGui::BeginPopupModal("ai-attachment-preview", &open, ImGuiWindowFlags_AlwaysAutoResize)) {
+    const auto* viewport = ImGui::GetMainViewport();
+    const ImVec2 work = viewport ? viewport->WorkSize : ImVec2(1280.0f, 720.0f);
+    const ImVec2 minSize(std::min(520.0f, work.x * 0.9f), std::min(380.0f, work.y * 0.9f));
+    const ImVec2 maxSize(std::max(minSize.x, work.x * 0.95f), std::max(minSize.y, work.y * 0.95f));
+    const ImVec2 initialSize(std::clamp(work.x * 0.75f, minSize.x, maxSize.x), std::clamp(work.y * 0.75f, minSize.y, maxSize.y));
+    ImGui::SetNextWindowSize(initialSize, ImGuiCond_Appearing);
+    if (viewport) ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + viewport->WorkSize.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(minSize, maxSize);
+    if (!ImGui::BeginPopupModal("ai-attachment-preview", &open, ImGuiWindowFlags_NoScrollbar)) {
         return;
     }
     const auto* attachment = aiDraftAttachment(*conversation, app.ai.attachmentPreviewId);
     if (!attachment) {
         ImGui::TextUnformatted("图片附件已移除");
     } else {
+        ImGui::Text("原图：%s", attachment->name.c_str());
         if (!app.ai.attachmentPreviewLoaded) {
             std::string bytes, error;
             pr::Image image;
@@ -228,10 +237,13 @@ static void aiDrawAttachmentPreview(Application& app) {
         }
         if (app.ai.attachmentPreviewSrv) {
             const ImVec2 avail = ImGui::GetContentRegionAvail();
-            const float scale = std::min(1.0f, std::min((avail.x - 8.0f) / std::max(1, app.ai.attachmentPreviewWidth), (avail.y - 48.0f) / std::max(1, app.ai.attachmentPreviewHeight)));
+            const float maxWidth = std::max(1.0f, avail.x - 8.0f);
+            const float maxHeight = std::max(1.0f, avail.y - ImGui::GetFrameHeightWithSpacing() - 8.0f);
+            const float scale = std::min(maxWidth / std::max(1, app.ai.attachmentPreviewWidth), maxHeight / std::max(1, app.ai.attachmentPreviewHeight));
             ImGui::Image(reinterpret_cast<ImTextureID>(app.ai.attachmentPreviewSrv), ImVec2(app.ai.attachmentPreviewWidth * scale, app.ai.attachmentPreviewHeight * scale));
         }
     }
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) open = false;
     if (ImGui::Button("关闭") || !open) { ImGui::CloseCurrentPopup(); aiReleaseAttachmentPreview(app); }
     ImGui::EndPopup();
 }
