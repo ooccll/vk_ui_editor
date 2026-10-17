@@ -247,7 +247,12 @@ static void aiDrawAttachmentPreview(Application& app) {
             const float maxWidth = std::max(1.0f, avail.x - 8.0f);
             const float maxHeight = std::max(1.0f, avail.y - ImGui::GetFrameHeightWithSpacing() - 8.0f);
             const float scale = std::min(maxWidth / std::max(1, app.ai.attachmentPreviewWidth), maxHeight / std::max(1, app.ai.attachmentPreviewHeight));
-            ImGui::Image(reinterpret_cast<ImTextureID>(app.ai.attachmentPreviewSrv), ImVec2(app.ai.attachmentPreviewWidth * scale, app.ai.attachmentPreviewHeight * scale));
+            const ImVec2 imageSize(app.ai.attachmentPreviewWidth * scale, app.ai.attachmentPreviewHeight * scale);
+            const ImVec2 imageOrigin = ImGui::GetCursorPos();
+            ImGui::SetCursorPos(ImVec2(imageOrigin.x + std::max(0.0f, (maxWidth - imageSize.x) * 0.5f),
+                                       imageOrigin.y + std::max(0.0f, (maxHeight - imageSize.y) * 0.5f)));
+            ImGui::Image(reinterpret_cast<ImTextureID>(app.ai.attachmentPreviewSrv), imageSize);
+            ImGui::SetCursorPos(ImVec2(imageOrigin.x, imageOrigin.y + maxHeight));
         }
     }
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) open = false;
