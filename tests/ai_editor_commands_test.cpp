@@ -176,19 +176,37 @@ void boundScriptChecks() {
 #endif
     std::filesystem::remove_all(root);
 }
+void multiDocumentChecks() {
+    using namespace prefab_ai;
+    auto first = std::make_shared<inspector::EditDocument>(); first->createEmpty();
+    auto second = std::make_shared<inspector::EditDocument>(); second->createEmpty();
+    EditorCommands commands; commands.bind(first, {1}, "project"); commands.configureTurn("multi", Permission::AutoEdit);
+    commands.attachDocument(second, {1}, "project");
+    const auto firstId = first->identity(), secondId = second->identity();
+    auto context = commands.call("prefab_get_context", {{"turnId", "multi"}, {"documentId", secondId}});
+    success(context); check(context["documentId"] == secondId, "cross document context routes to second document");
+    auto args = ordered_json{{"turnId", "multi"}, {"documentId", secondId}, {"expectedRevision", second->revision},
+        {"requestId", "second-change"}, {"operations", {set(ref(*second, 1), "/_name", "second")}}};
+    success(commands.call("prefab_apply_operations", args));
+    check(second->doc.arr[1]["_name"] == "second" && first->doc.arr[1].value("_name", "") != "second", "cross document edit is isolated");
+    auto unknown = args; unknown["documentId"] = "missing"; unknown["requestId"] = "missing-doc";
+    failure(commands.call("prefab_apply_operations", unknown), "unknown_document");
+    check(first->identity() == firstId, "primary document remains bound after routed call");
+}
 }
 int main() {
     try {
         validationChecks();
         policyChecks();
         boundScriptChecks();
+        multiDocumentChecks();
         auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
         prefab_ai::EditorCommands commands; commands.bind(d, {1}, "project");
         const auto schema = prefab_ai::editorToolSchemas();
-        check(schema.is_array() && schema.size() == 13, "MCP tool schemas");
+        check(schema.is_array() && schema.size() == 16, "MCP tool schemas");
         for (const auto& tool : schema) check(tool["inputSchema"]["type"] == "object", "object input schema");
         const auto withoutSkills = prefab_ai::editorToolSchemas(false);
-        check(withoutSkills.size() == 12, "skill reader is withheld when the turn selected no skill");
+        check(withoutSkills.size() == 15, "skill reader is withheld when the turn selected no skill");
         for (const auto& tool : withoutSkills) check(tool["name"] != "prefab_read_skill_resource", "hidden tool is absent from tools/list");
         check(commands.selectedSkills().empty(), "a bound but unconfigured turn grants no skill");
         auto context = commands.call("prefab_get_context", ordered_json::object()); success(context);

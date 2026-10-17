@@ -5,6 +5,7 @@
 #include "editor_persistence.h"
 #include "editor_tree_panel.h"
 #include "editor_ai_controller.h"
+#include <fstream>
 
 namespace editor {
 
@@ -32,7 +33,9 @@ bool aiStopAfterEditing(Application& app) {
 }
 
 bool aiDocumentBusy(Application& app, const WorkspaceState& st) {
-    return app.ai.active && !aiReadOnlyTurn(app) && !app.ai.commands.editingFinished() && app.ai.target == st.editDocument;
+    if (!app.ai.active || aiReadOnlyTurn(app) || app.ai.commands.editingFinished()) return false;
+    if (app.ai.target == st.editDocument) return true;
+    return app.ai.commands.documentBindings().find(st.editDocument ? st.editDocument->identity() : "") != app.ai.commands.documentBindings().end();
 }
 
 void aiMessage(Application& app, AiConversation& conversation, const std::string& role, const std::string& text, bool delta ) {
@@ -127,6 +130,66 @@ WorkspaceState* aiTargetView(Application& app) {
     return pending && pending->workspaceReady && pending->editDocument == app.ai.target ? pending : nullptr;
 }
 
+static WorkspaceState* aiViewForDocument(Application& app, const std::string& documentId) {
+    if (!app.sessionReady || documentId.empty()) return nullptr;
+    for (const auto& view : app.session.workspaces)
+        if (view->editDocument && view->editDocument->identity() == documentId) return view.get();
+    return nullptr;
+}
+
+static WorkspaceState* aiViewForArgs(Application& app, const ordered_json& args) {
+    if (args.is_object() && args.contains("documentId") && args["documentId"].is_string()) {
+        if (auto* view = aiViewForDocument(app, args["documentId"].get<std::string>())) return view;
+    }
+    return aiTargetView(app);
+}
+
+static bool aiHasTargetView(Application& app) {
+    if (!app.sessionReady) return false;
+    for (const auto& binding : app.ai.commands.documentBindings())
+        if (binding.second.document && aiViewForDocument(app, binding.first)) return true;
+    return app.ai.target && aiTargetView(app);
+}
+
+static bool aiPathWithin(const fs::path& root, const fs::path& target) {
+    const auto normalizedRoot = root.lexically_normal();
+    const auto normalizedTarget = target.lexically_normal();
+    auto a = normalizedRoot.begin(), b = normalizedTarget.begin();
+    for (; a != normalizedRoot.end(); ++a, ++b)
+        if (b == normalizedTarget.end() || _wcsicmp(a->c_str(), b->c_str()) != 0) return false;
+    return b != normalizedTarget.end();
+}
+
+static std::string aiBase64Bytes(const std::string& bytes) {
+    static const char* alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out; out.reserve((bytes.size() + 2) / 3 * 4);
+    for (size_t i = 0; i < bytes.size(); i += 3) {
+        unsigned n = static_cast<unsigned char>(bytes[i]) << 16;
+        if (i + 1 < bytes.size()) n |= static_cast<unsigned char>(bytes[i + 1]) << 8;
+        if (i + 2 < bytes.size()) n |= static_cast<unsigned char>(bytes[i + 2]);
+        out += alphabet[n >> 18]; out += alphabet[(n >> 12) & 63];
+        out += i + 1 < bytes.size() ? alphabet[(n >> 6) & 63] : '=';
+        out += i + 2 < bytes.size() ? alphabet[n & 63] : '=';
+    }
+    return out;
+}
+
+static bool aiReadAttachment(const AiAttachment& attachment, std::string& bytes, std::string& error) {
+    bytes.clear(); error.clear();
+    if (!attachment.data.empty()) {
+        bytes.assign(reinterpret_cast<const char*>(attachment.data.data()), attachment.data.size());
+        return true;
+    }
+    if (attachment.path.empty()) { error = "图片附件没有数据"; return false; }
+    if (!attachment.image) { error = "仅支持图片附件：" + attachment.name; return false; }
+    std::ifstream file(u8path(attachment.path), std::ios::binary);
+    if (!file.good()) { error = "无法读取图片附件：" + attachment.path; return false; }
+    bytes.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    if (bytes.empty()) { error = "图片附件为空：" + attachment.path; return false; }
+    if (bytes.size() > 8 * 1024 * 1024) { error = "图片附件超过 8 MiB：" + attachment.name; return false; }
+    return true;
+}
+
 static std::string aiBase64(const std::string& bytes) {
     static const char* alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string encoded; encoded.reserve((bytes.size() + 2) / 3 * 4);
@@ -147,6 +210,7 @@ static std::string aiToolLabel(std::string tool) {
     const auto nested = tool.find("prefab_", 7);
     if (nested != std::string::npos) tool = tool.substr(nested);
     static const std::map<std::string, std::string> labels = {
+        {"prefab_list_documents", "列出预制分页"}, {"prefab_open_document", "打开其它预制"}, {"prefab_wait_document", "等待预制加载"},
         {"prefab_get_context", "读取当前预制"}, {"prefab_get_tree", "查看节点树"},
         {"prefab_get_properties", "读取节点与组件属性"}, {"prefab_get_component_catalog", "查看可用组件"},
         {"prefab_search_resources", "查找现有资源"}, {"prefab_capture_screenshot", "查看最新预览图"},
@@ -158,8 +222,11 @@ static std::string aiToolLabel(std::string tool) {
 }
 
 void aiRepairViews(Application& app) {
-    if (!app.sessionReady || !app.ai.target) return;
-    for (const auto& view : app.session.workspaces) if (view->editDocument == app.ai.target) {
+    if (!app.sessionReady || !app.ai.active) return;
+    std::set<std::shared_ptr<inspector::EditDocument>> targets;
+    for (const auto& item : app.ai.commands.documentBindings()) if (item.second.document) targets.insert(item.second.document);
+    if (app.ai.target) targets.insert(app.ai.target);
+    for (const auto& view : app.session.workspaces) if (targets.count(view->editDocument)) {
         const auto oldPrimary = view->selection.selectedNodes.find(view->selection.selectedNodeId);
         const bool primaryReplaced = oldPrimary != view->selection.selectedNodes.end() &&
             oldPrimary->second != app.ai.target->objectToken(view->selection.selectedNodeId);
@@ -389,7 +456,7 @@ void pollAiTasks(Application& app) {
             app.ai.active->session.finishEditing(); app.ai.finishStopSent = true; app.ai.finishingReply.reset();
         }
     }
-    if (!aiTargetView(app) || (app.sessionReady && app.session.exitRequested)) cancelAiTask(app);
+    if (!aiHasTargetView(app) || (app.sessionReady && app.session.exitRequested)) cancelAiTask(app);
     if (app.ai.approvalRequest && app.ai.approvalRequest->cancelled) { app.ai.approvalRequest.reset(); app.ai.approval = {}; }
     if (app.ai.questionRequest && app.ai.questionRequest->cancelled) { app.ai.questionRequest.reset(); app.ai.question = {}; app.ai.answers.clear(); }
     auto request = app.ai.waiting ? app.ai.waiting : (app.ai.active->bridge ? app.ai.active->bridge->takeRequest() : nullptr);
@@ -431,6 +498,7 @@ void pollAiTasks(Application& app) {
     if (finished) {
         if (!success && !app.ai.cancelling && app.ai.active->input.empty()) {
             aiSetDraft(*app.ai.active, app.ai.active->submitted);
+            app.ai.active->draftAttachments = app.ai.active->submittedAttachments;
             aiMessage(app, *app.ai.active, "状态", "本轮未完成，已恢复发送内容；可修改后重新发送。已完成的修改仍保留。");
         }
         if (!app.ai.completionAnnounced && !aiReadOnlyTurn(app)) aiMessage(app, *app.ai.active, "完成", std::string(success ? "本轮已结束：" : "本轮已停止：") + aiLocalSummary(app) + "。");
@@ -448,7 +516,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     if (app.ai.active) return false;
     auto& conversation = aiConversation(app, st);
     if (!st.editDocument->hasDocument()) { aiMessage(app, conversation, "错误", "请先打开或新建 Prefab"); return false; }
-    if (conversation.input.find_first_not_of(" \t\r\n") == std::string::npos) return false;
+    if (conversation.input.find_first_not_of(" \t\r\n") == std::string::npos && conversation.draftAttachments.empty()) return false;
     std::error_code ec; const auto cwd = fs::absolute(u8path(st.prefabRoot), ec);
     if (ec || !fs::is_directory(cwd, ec)) { aiMessage(app, conversation, "错误", "预制列表根目录不存在"); return false; }
     std::vector<prefab_ai::SkillEntry> skills; std::string error;
@@ -480,11 +548,57 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     for (const auto& node : st.selection.selectedNodes) if (st.editDocument->objectToken(node.first) == node.second) selected.push_back(node.first);
     if (selected.empty() && st.selection.selectedNodeId >= 0) selected.push_back(st.selection.selectedNodeId);
     app.ai.commands.bind(st.editDocument, selected, app.ai.cwd); app.ai.commands.configureTurn(app.ai.turnId, app.ai.activePermission, skills);
+    app.ai.commands.setDocumentCallbacks(
+        [&app](const ordered_json&) -> ordered_json {
+            ordered_json docs = ordered_json::array();
+            for (const auto& view : app.session.workspaces) if (view && view->editDocument) {
+                docs.push_back({{"documentId", view->editDocument->identity()}, {"workspaceId", view->workspaceId},
+                    {"path", view->currentAbs}, {"name", view->currentName}, {"ready", view->workspaceReady},
+                    {"loading", workspaceLoading(*view)}, {"modified", view->editDocument->dirty()},
+                    {"active", view->workspaceId == app.session.activeId}, {"locked", aiDocumentBusy(app, *view)}});
+            }
+            return {{"ok", true}, {"documents", docs}};
+        },
+        [&app, root = app.ai.cwd](const ordered_json& args) -> ordered_json {
+            const auto requested = fs::absolute(u8path(args.at("path").get<std::string>())).lexically_normal();
+            const auto rootPath = fs::absolute(u8path(root)).lexically_normal();
+            if (requested.extension() != ".prefab" || !aiPathWithin(rootPath, requested))
+                return {{"ok", false}, {"error", {{"code", "path_denied"}, {"message", "只能打开当前预制根目录内的 .prefab"}}}};
+            const auto path = requested.u8string();
+            const auto requestId = std::string("open:") + workspacePathKey(path);
+            for (const auto& view : app.session.workspaces) if (view && samePrefabPath(view->currentAbs, path)) {
+                if (view->workspaceReady && view->editDocument && view->editDocument->hasDocument()) {
+                    std::vector<int> selectedNodes;
+                    if (view->selection.selectedNodeId >= 0) selectedNodes.push_back(view->selection.selectedNodeId);
+                    app.ai.commands.attachDocument(view->editDocument, selectedNodes, root);
+                    return {{"ok", true}, {"requestId", requestId}, {"ready", true}, {"documentId", view->editDocument->identity()}, {"workspaceId", view->workspaceId}, {"path", path}};
+                }
+                return {{"ok", true}, {"requestId", requestId}, {"ready", false}, {"loading", true}, {"workspaceId", view->workspaceId}, {"path", path}};
+            }
+            auto* owner = workspaceById(app, app.session.activeId);
+            if (!owner) return {{"ok", false}, {"error", {{"code", "workspace_unavailable"}, {"message", "当前没有可用工作区"}}}};
+            requestWorkspace(app, "new", owner->workspaceId, path, root);
+            return {{"ok", true}, {"requestId", requestId}, {"ready", false}, {"loading", true}, {"path", path}};
+        },
+        [&app, root = app.ai.cwd](const ordered_json& args) -> ordered_json {
+            const auto requestId = args.at("requestId").get<std::string>();
+            const auto prefix = std::string("open:");
+            const auto path = requestId.rfind(prefix, 0) == 0 ? requestId.substr(prefix.size()) : std::string();
+            for (const auto& view : app.session.workspaces) if (view && !path.empty() && samePrefabPath(view->currentAbs, path)) {
+                if (!view->workspaceReady || !view->editDocument || !view->editDocument->hasDocument())
+                    return {{"ok", true}, {"requestId", requestId}, {"ready", false}, {"loading", true}, {"workspaceId", view->workspaceId}, {"path", view->currentAbs}};
+                std::vector<int> selectedNodes;
+                if (view->selection.selectedNodeId >= 0) selectedNodes.push_back(view->selection.selectedNodeId);
+                app.ai.commands.attachDocument(view->editDocument, selectedNodes, root);
+                return {{"ok", true}, {"requestId", requestId}, {"ready", true}, {"loading", false}, {"documentId", view->editDocument->identity()}, {"workspaceId", view->workspaceId}, {"path", view->currentAbs}};
+            }
+            return {{"ok", true}, {"requestId", requestId}, {"ready", false}, {"loading", true}};
+        });
     app.ai.commands.searchResources = [&app](const ordered_json& query) -> ordered_json {
-        auto* view = aiTargetView(app); if (!view) throw std::runtime_error("目标文档已关闭"); return view->panels.inspectorUi.searchAssets(documentContextPath(*view), query);
+        auto* view = aiViewForArgs(app, query); if (!view) throw std::runtime_error("目标文档已关闭"); return view->panels.inspectorUi.searchAssets(documentContextPath(*view), query);
     };
-    app.ai.commands.captureScreenshot = [&app](const ordered_json&) -> ordered_json {
-        auto* view = aiTargetView(app); if (!view) throw std::runtime_error("目标文档已关闭");
+    app.ai.commands.captureScreenshot = [&app](const ordered_json& args) -> ordered_json {
+        auto* view = aiViewForArgs(app, args); if (!view) throw std::runtime_error("目标文档已关闭");
         if ((view->preview.renderedRevision != view->editDocument->revision || view->preview.previewInvalidated) && !renderPrefab(app, *view, view->currentAbs, true)) throw std::runtime_error("最新修改渲染失败，不能返回旧截图");
         if (!ensurePreviewPixels(*view)) throw std::runtime_error("无法取得预览图：GPU 画面读取失败");
         if (view->preview.lastImage.empty()) throw std::runtime_error("无法取得预览图：渲染结果为空");
@@ -492,12 +606,12 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
         return {{"width", view->preview.lastImage.width}, {"height", view->preview.lastImage.height}, {"content", ordered_json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", aiBase64(png)}}})}};
     };
     app.ai.commands.captureNodeScreenshot = [&app](const ordered_json& args) -> ordered_json {
-        auto* view = aiTargetView(app); if (!view) throw std::runtime_error("目标文档已关闭");
+        auto* view = aiViewForArgs(app, args); if (!view) throw std::runtime_error("目标文档已关闭");
         const int id = aiResolveNode(*view, args.at("object"));
         return aiNodeVisualResult(app, *view, id, args, true);
     };
     app.ai.commands.inspectNodeVisual = [&app](const ordered_json& args) -> ordered_json {
-        auto* view = aiTargetView(app); if (!view) throw std::runtime_error("目标文档已关闭");
+        auto* view = aiViewForArgs(app, args); if (!view) throw std::runtime_error("目标文档已关闭");
         const int id = aiResolveNode(*view, args.at("object"));
         return aiNodeVisualResult(app, *view, id, args, false);
     };
@@ -512,12 +626,42 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     config.instructions += "视觉问题调用 prefab_capture_node_screenshot；精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。Toggle 等运行时行为检查先读取 context.boundScripts，再用 prefab_search_bound_script 查询绑定脚本；没有脚本证据时只能标为待代码确认，不要把静态字段直接判错。需要用户补充时调用 prefab_ask_user。当前技能仅可使用预制工具、绑定脚本只读搜索和技能文本读取，不提供脚本执行、外部服务或插件执行能力。上一轮技能选择已失效，仅采用下列当前技能。\n";
     for (const auto& skill : skills) config.instructions += "\n当前技能：" + skill.name + "\n技能路径：" + skill.path + "\n" + skill.instructions + "\n";
     const std::string prompt = "当前上下文：\n" + app.ai.commands.call("prefab_get_context", ordered_json::object()).dump() + "\n用户要求：\n" + conversation.input;
+    prefab_ai::PromptContent content; content.text = prompt;
+    conversation.submittedAttachments = conversation.draftAttachments;
+    size_t totalAttachmentBytes = 0;
+    for (const auto& attachment : conversation.submittedAttachments) {
+        std::string bytes, attachmentError;
+        if (!aiReadAttachment(attachment, bytes, attachmentError)) {
+            aiMessage(app, conversation, "错误", attachmentError); conversation.submittedAttachments.clear(); return false;
+        }
+        totalAttachmentBytes += bytes.size();
+        if (totalAttachmentBytes > 20 * 1024 * 1024) {
+            aiMessage(app, conversation, "错误", "图片附件总大小超过 20 MiB，请移除部分附件后重试。"); conversation.submittedAttachments.clear(); return false;
+        }
+        prefab_ai::AiAttachment image;
+        image.mimeType = attachment.mime.empty() ? "image/png" : attachment.mime;
+        image.data = aiBase64Bytes(bytes);
+        content.attachments.push_back(std::move(image));
+    }
     app.ai.active = &conversation;
-    if (!simulate && !conversation.session.start(config, prompt, error)) { aiMessage(app, conversation, "错误", error); app.ai.active = nullptr; app.ai.target.reset(); app.ai.commands.clear(); return false; }
+    if (!simulate && !conversation.session.start(config, content, error)) { aiMessage(app, conversation, "错误", error); app.ai.active = nullptr; app.ai.target.reset(); app.ai.commands.clear(); return false; }
     app.ai.latestConnection[app.ai.provider] = conversation.key;
     if (conversation.messages.empty()) conversation.title = conversation.input.substr(0, conversation.input.find('\n'));
     conversation.submitted = conversation.input;
-    aiMessage(app, conversation, "你", conversation.input); aiSetDraft(conversation, ""); conversation.focusInput = true;
+    std::string submittedText = conversation.input;
+    if (!conversation.submittedAttachments.empty()) {
+        submittedText += submittedText.empty() ? "" : "\n";
+        submittedText += "[图片附件：";
+        for (size_t i = 0; i < conversation.submittedAttachments.size(); ++i) {
+            if (i) submittedText += "、";
+            submittedText += conversation.submittedAttachments[i].name;
+        }
+        submittedText += "]";
+    }
+    aiMessage(app, conversation, "你", submittedText);
+    if (!conversation.messages.empty()) for (const auto& attachment : conversation.submittedAttachments)
+        conversation.messages.back().attachments.push_back(attachment.name);
+    aiSetDraft(conversation, ""); conversation.draftAttachments.clear(); conversation.focusInput = true;
     conversation.follow = true; conversation.scroll = true; app.ai.status = "正在处理…"; saveGuiState(app, st); return true;
 }
 

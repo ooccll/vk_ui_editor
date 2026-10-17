@@ -66,6 +66,8 @@ private:
     ordered_json pendingApproval_, approvedArguments_;
     struct Receipt { ordered_json arguments, result; };
     std::map<std::string, Receipt> receipts_;
+    std::set<std::string> finishedDocuments_;
+    std::map<std::string, ordered_json> completionByDocument_, finishArgumentsByDocument_;
     bool finished_ = false;
     ordered_json completion_, finishArguments_;
     std::map<std::string, uint64_t> counts_;

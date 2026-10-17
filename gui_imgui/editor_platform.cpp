@@ -189,6 +189,11 @@ std::vector<std::string> pickAiAttachmentFiles(HWND owner, const std::string& in
         DWORD opts = 0;
         if (SUCCEEDED(dlg->GetOptions(&opts)))
             dlg->SetOptions(opts | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+        const COMDLG_FILTERSPEC filters[] = {
+            {L"图片文件", L"*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tga;*.dds"},
+            {L"所有文件", L"*.*"}
+        };
+        dlg->SetFileTypes(2, filters);
         if (!initial.empty()) {
             auto startPath = u8path(initial); startPath.make_preferred();
             IShellItem* start = nullptr;

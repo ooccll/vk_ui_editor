@@ -181,6 +181,9 @@ static void aiSelectableMessage(Application& app, WorkspaceState& st, AiMessage&
     if (!addSpacing) ImGui::PopStyleVar();
     if (human) { ImGui::PopStyleVar(2); ImGui::PopStyleColor(4); }
     else ImGui::PopStyleColor();
+    if (!message.attachments.empty()) {
+        ImGui::TextDisabled("附件：%s", [&] { std::string names; for (size_t i = 0; i < message.attachments.size(); ++i) { if (i) names += "、"; names += message.attachments[i]; } return names; }().c_str());
+    }
     recordUiControl(st, "ai-message:" + std::to_string(message.id));
     if (ImGui::IsItemActive()) { conversation.follow = false; if (message.displayed != message.text) conversation.unread = true; }
     const auto rectMin = ImGui::GetItemRectMin(), rectMax = ImGui::GetItemRectMax();
@@ -516,7 +519,8 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
         if (ImGui::Button("停止##stop", ImVec2(sendWidth, 0))) cancelAiTask(app);
         recordUiControl(st, "ai-stop"); ImGui::EndDisabled();
     } else {
-        ImGui::BeginDisabled(!st.editDocument->hasDocument() || conversation.input.find_first_not_of(" \r\n\t") == std::string::npos);
+        ImGui::BeginDisabled(!st.editDocument->hasDocument() ||
+                             (conversation.input.find_first_not_of(" \r\n\t") == std::string::npos && conversation.draftAttachments.empty()));
         if (ImGui::Button("发送##send", ImVec2(sendWidth, 0)) || sendKey) startAi(app, st, false);
         recordUiControl(st, "ai-send"); ImGui::EndDisabled();
     }

@@ -257,7 +257,7 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
         objectSchema({{"path", text}, {"documentId", text}}, {"path"}));
     add("prefab_wait_document", "Wait for an asynchronous Prefab open request. The host returns pending, ready, or failed state and may attach the ready document to this turn.",
         objectSchema({{"requestId", text}, {"timeoutMs", {{"type", "integer"}, {"minimum", 0}, {"maximum", 30000}}}}, {"requestId"}));
-    add("prefab_get_context", "Read the bound in-memory prefab, revision and selected nodes. Selection is context, not a hard edit boundary. Never edit the prefab file directly; use apply_operations.", objectSchema());
+    add("prefab_get_context", "Read the bound in-memory prefab, revision and selected nodes. Pass documentId to inspect another open Prefab. Selection is context, not a hard edit boundary. Never edit the prefab file directly; use apply_operations.", objectSchema({{"documentId", text}}));
     add("prefab_get_tree", "Read nodes, component IDs and stable tokens from the in-memory tree. Omit root for the prefab root; depth defaults to 8 (max 64).", objectSchema({{"documentId", text}, {"root", ref}, {"depth", {{"type", "integer"}, {"minimum", 0}, {"maximum", 64}}}}));
     add("prefab_get_properties", "Read editable property paths, values, types and constraints. Include the object id and token from get_tree or the references returned by this tool. references lists valid objects referenced by property values, including Lua variables and tables. Query those objects to edit their exposed properties. Synthetic /@position, /@scale, /@rotation use {x,y,z}.", objectSchema({{"documentId", text}, {"object", ref}}, {"object"}));
     add("prefab_get_component_catalog", "List component types that can be added, their categories and defaults.", objectSchema());
@@ -292,6 +292,7 @@ void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std
         receipts_.clear(); counts_.clear(); propertyTargets_.clear();
     }
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json();
+    finishedDocuments_.clear(); completionByDocument_.clear(); finishArgumentsByDocument_.clear();
     document_ = std::move(document); selectedNodes_ = std::move(selectedNodes); cwd_ = std::move(cwd);
     boundDocumentId_ = document_ ? document_->identity() : "";
     selectedTokens_.clear();
@@ -312,6 +313,7 @@ void EditorCommands::attachDocument(std::shared_ptr<inspector::EditDocument> doc
     for (const int node : binding.selectedNodes)
         binding.selectedTokens.push_back(binding.document->objectToken(node));
     documentBindings_[id] = std::move(binding);
+    if (!finishedDocuments_.count(id)) finished_ = false;
 }
 
 void EditorCommands::detachDocument(const std::string& documentId) {
@@ -329,6 +331,7 @@ void EditorCommands::configureTurn(std::string turnId, Permission permission, st
     turnId_ = std::move(turnId); permission_ = permission; selectedSkills_ = std::move(selectedSkills);
     pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json(); receipts_.clear(); counts_.clear(); propertyTargets_.clear();
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json();
+    finishedDocuments_.clear(); completionByDocument_.clear(); finishArgumentsByDocument_.clear();
 }
 ordered_json EditorCommands::approve(const ordered_json& args) {
     if (pendingApproval_.is_null() || nlohmann::json(pendingApproval_) != nlohmann::json(args))
@@ -340,7 +343,8 @@ ordered_json EditorCommands::approve(const ordered_json& args) {
 void EditorCommands::clear() {
     turnId_.clear(); selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
     permission_ = Permission::AutoEdit;
-    finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json(); counts_.clear(); propertyTargets_.clear();
+    finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json();
+    finishedDocuments_.clear(); completionByDocument_.clear(); finishArgumentsByDocument_.clear(); counts_.clear(); propertyTargets_.clear();
     document_.reset(); selectedNodes_.clear(); selectedTokens_.clear(); receipts_.clear(); cwd_.clear(); boundDocumentId_.clear(); documentBindings_.clear();
 }
 bool EditorCommands::hasEdits() const {
@@ -362,14 +366,19 @@ void EditorCommands::seal() {
     if (!hasEdits()) completion_["message"] = "No edits were made this turn. The editor is unlocked, but your response is not finished. Answer the user's question fully using the context already obtained, or explain why no changes were needed. Do not call more document tools.";
     finishArguments_ = {{"documentId", boundDocumentId_}, {"expectedRevision", document_->revision}};
     if (!turnId_.empty()) { completion_["turnId"] = turnId_; finishArguments_["turnId"] = turnId_; }
-    pendingApproval_ = ordered_json(); selectedSkills_.clear();
-    finished_ = true;
+    pendingApproval_ = ordered_json();
+    finishedDocuments_.insert(boundDocumentId_);
+    completionByDocument_[boundDocumentId_] = completion_;
+    finishArgumentsByDocument_[boundDocumentId_] = finishArguments_;
+    finished_ = !documentBindings_.empty() && std::all_of(documentBindings_.begin(), documentBindings_.end(),
+        [&](const auto& item) { return finishedDocuments_.count(item.first) != 0; });
+    if (finished_) selectedSkills_.clear();
 }
 ordered_json EditorCommands::finish(const ordered_json& args) {
     require(stringField(args, "documentId") == boundDocumentId_, "wrong_document", "目标文档不匹配");
     require(unsignedField(args, "expectedRevision") == document_->revision, "stale_revision", "文档已修改，请重新读取上下文");
     require(!document_->historyBusy(), "editor_busy", "正在编辑，请等待当前操作完成");
-    seal(); return completion_;
+    seal(); return completionByDocument_[boundDocumentId_];
 }
 ordered_json EditorCommands::context() const {
     ordered_json result = {{"ok", true}, {"documentId", document_->identity()}, {"revision", document_->revision},
@@ -503,7 +512,7 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
         counts_["nodesRemoved"] += operation.value("nodesRemoved", uint64_t(0));
     }
     if (finishEditing) seal();
-    auto result = context(); result["editingFinished"] = finished_; result["summary"] = summary(); result["requestId"] = requestId; result["changed"] = document_->revision != beforeRevision;
+    auto result = context(); result["editingFinished"] = finishedDocuments_.count(boundDocumentId_) != 0; result["summary"] = summary(); result["requestId"] = requestId; result["changed"] = document_->revision != beforeRevision;
     result["results"] = std::move(results); result["aliases"] = ordered_json::object();
     for (const auto& alias : aliases) if (document_->validObject(alias.second)) result["aliases"][alias.first] = reference(*document_, alias.second);
     receipts_.emplace(requestId, Receipt{args, result});
@@ -537,7 +546,12 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
             const auto requested = args["documentId"].get<std::string>();
             if (requested != boundDocumentId_) {
                 const auto found = documentBindings_.find(requested);
-                require(found != documentBindings_.end(), "unknown_document", "documentId 未绑定到当前轮次，请先调用 prefab_open_document 并等待完成");
+                const bool legacyUnknown = found == documentBindings_.end() && documentBindings_.size() <= 1;
+                if (!legacyUnknown)
+                    require(found != documentBindings_.end(), "unknown_document", "documentId 未绑定到当前轮次，请先调用 prefab_open_document 并等待完成");
+                if (found == documentBindings_.end()) {
+                    // Leave the primary binding selected so apply()/finish() reports wrong_document.
+                } else {
                 require(found->second.document && found->second.document->hasDocument(), "document_closed", "目标文档已关闭或尚未加载");
                 route.document = document_;
                 route.selectedNodes = selectedNodes_;
@@ -550,7 +564,20 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
                 selectedTokens_ = found->second.selectedTokens;
                 cwd_ = found->second.cwd;
                 boundDocumentId_ = requested;
+                }
             }
+        }
+        if (finishedDocuments_.count(boundDocumentId_)) {
+            if (tool == "prefab_finish_editing" && finishArgumentsByDocument_.count(boundDocumentId_) &&
+                nlohmann::json(args) == nlohmann::json(finishArgumentsByDocument_.at(boundDocumentId_)))
+                return completionByDocument_.at(boundDocumentId_);
+            if (tool == "prefab_apply_operations" && args.contains("requestId") && args["requestId"].is_string()) {
+                const auto receipt = receipts_.find(args["requestId"].get<std::string>());
+                if (receipt != receipts_.end() && nlohmann::json(receipt->second.arguments) == nlohmann::json(args)) {
+                    auto result = receipt->second.result; result["replayed"] = true; return result;
+                }
+            }
+            throw CommandError("editing_finished", "该预制本轮编辑已结束，请操作其它目标或开始新一轮");
         }
         // A sealed turn must not consult the now editable document, even after Save As.
         if (finished_) {

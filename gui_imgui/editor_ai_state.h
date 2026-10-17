@@ -12,6 +12,7 @@ struct AiPreference {
 struct AiMessage {
     uint64_t id = 0;
     std::string role, text, turnId, displayed;
+    std::vector<std::string> attachments;
     std::vector<char> buffer;
 };
 
