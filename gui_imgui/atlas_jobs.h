@@ -5,7 +5,7 @@
 
 namespace atlas {
 struct Request {
-    bool pack = true, recursive = false, overwrite = false;
+    bool pack = true, recursive = false, overwrite = false, rightClick = false;
     std::vector<std::string> inputs;
     std::string output, name;
 };
