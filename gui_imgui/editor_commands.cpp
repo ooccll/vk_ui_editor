@@ -563,8 +563,6 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
             }
             throw CommandError("editing_finished", "本轮编辑已结束，不再接受文档操作；请在下一轮提出新的修改");
         }
-        require(document_ && document_->hasDocument() && document_->identity() == boundDocumentId_, "document_closed", "目标文档已关闭或替换");
-        require(args.is_object(), "invalid_arguments", "参数必须为 JSON 对象");
         if (tool == "prefab_list_documents") {
             require(bool(listDocumentsCallback), "unavailable", "文档列表尚未连接");
             return listDocumentsCallback(args);
@@ -583,6 +581,8 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
             }
             return waitDocumentCallback(args);
         }
+        require(document_ && document_->hasDocument() && document_->identity() == boundDocumentId_, "document_closed", "目标文档已关闭或替换");
+        require(args.is_object(), "invalid_arguments", "参数必须为 JSON 对象");
         if (tool == "prefab_apply_operations") return apply(args);
         if (tool == "prefab_finish_editing") return finish(args);
         auto result = context();
