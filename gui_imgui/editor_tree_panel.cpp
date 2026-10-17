@@ -521,6 +521,26 @@ static void drawNodeSearch(Application& app, WorkspaceState& st, float width) {
     refreshNodeSearch(st);
 }
 
+static bool drawTreeExpansionButton(Application& app, bool expand, bool searching) {
+    const float size = ImGui::GetFrameHeight();
+    const bool clicked = ImGui::Button(expand ? "##node-expand-all" : "##node-collapse-all", ImVec2(size, size));
+    const ImVec2 min = ImGui::GetItemRectMin();
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    auto* draw = ImGui::GetWindowDrawList();
+    for (int i = 0; i < 2; ++i) {
+        const float y = min.y + size * ((expand ? 0.30f : 0.48f) + 0.22f * i);
+        const ImVec2 tip(min.x + size * 0.50f, y + size * (expand ? 0.18f : -0.18f));
+        draw->AddLine(ImVec2(min.x + size * 0.26f, y), tip, color, 1.6f * app.theme.scale);
+        draw->AddLine(tip, ImVec2(min.x + size * 0.74f, y), color, 1.6f * app.theme.scale);
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        const char* label = expand ? "全部展开" : "全部收起";
+        if (searching) ImGui::SetTooltip("%s\n清除搜索后使用", label);
+        else ImGui::SetTooltip("%s", label);
+    }
+    return clicked;
+}
+
 void drawNodePanel(Application& app, WorkspaceState& st, float height, TreeHover& treeHover) {
     if (!st.panels.inspectorDocked && st.panels.showInspector) {
         drawLegacyInspectorPanel(app, st, height);
@@ -584,18 +604,14 @@ void drawNodePanel(Application& app, WorkspaceState& st, float height, TreeHover
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("收起节点面板");
     const bool searching = st.panels.nodeSearchBuf[0] != '\0';
     ImGui::BeginDisabled(searching || !st.preview.skeleton.is_object());
-    if (ImGui::Button("全部展开")) setAllNodeBranchesOpen(app, st, true);
+    if (drawTreeExpansionButton(app, true, searching)) setAllNodeBranchesOpen(app, st, true);
     recordUiControl(st, "node-expand-all");
-    if (searching && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("清除搜索后使用");
-    const float collapseWidth = ImGui::CalcTextSize("全部收起").x + 2 * style.FramePadding.x;
-    if (ImGui::GetItemRectSize().x + gap + collapseWidth <= headerWidth) ImGui::SameLine();
-    if (ImGui::Button("全部收起")) setAllNodeBranchesOpen(app, st, false);
+    ImGui::SameLine();
+    if (drawTreeExpansionButton(app, false, searching)) setAllNodeBranchesOpen(app, st, false);
     recordUiControl(st, "node-collapse-all");
-    if (searching && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("清除搜索后使用");
     ImGui::EndDisabled();
     if (!inspectorVisible && (st.editDocument->dirty() || st.panels.inspectorUi.hasDrafts())) {
+        ImGui::SameLine();
         if (ImGui::Button("保存")) st.editing.saveRequested = true;
         recordUiControl(st, "save");
     }
