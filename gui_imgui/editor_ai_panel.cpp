@@ -125,9 +125,11 @@ static void aiDrawAttachmentRow(Application& app, WorkspaceState& st, AiConversa
         const ImVec2 cardSize(112.0f * app.theme.scale, 84.0f * app.theme.scale);
         const auto texture = conversation.attachmentTextures.count(item.id) ? conversation.attachmentTextures.at(item.id) : nullptr;
         bool clicked = false;
+        bool openPreview = false;
         if (texture) clicked = ImGui::ImageButton("##attachment-image", reinterpret_cast<ImTextureID>(texture), ImVec2(cardSize.x, 66.0f * app.theme.scale));
         else clicked = ImGui::Button("图片", ImVec2(cardSize.x, 66.0f * app.theme.scale));
         const auto imageMin = ImGui::GetItemRectMin(), imageMax = ImGui::GetItemRectMax();
+        recordUiControl(st, "ai-attachment:" + std::to_string(item.id));
         ImGui::SetCursorScreenPos(ImVec2(imageMax.x - 20.0f * app.theme.scale, imageMin.y + 2.0f * app.theme.scale));
         const bool removeButton = ImGui::InvisibleButton("##remove", ImVec2(18.0f * app.theme.scale, 18.0f * app.theme.scale));
         const auto removeMin = ImGui::GetItemRectMin(), removeMax = ImGui::GetItemRectMax();
@@ -143,9 +145,9 @@ static void aiDrawAttachmentRow(Application& app, WorkspaceState& st, AiConversa
         }
         ImGui::SetCursorScreenPos(ImVec2(cardStart.x, imageMax.y + 2.0f * app.theme.scale));
         ImGui::TextDisabled("%s", item.name.c_str());
-        recordUiControl(st, "ai-attachment:" + std::to_string(item.id));
-        if (clicked) { app.ai.attachmentPreviewConversation = &conversation; app.ai.attachmentPreviewId = item.id; app.ai.attachmentPreviewLoaded = false; ImGui::OpenPopup("ai-attachment-preview"); }
+        if (clicked) { app.ai.attachmentPreviewConversation = &conversation; app.ai.attachmentPreviewId = item.id; app.ai.attachmentPreviewLoaded = false; openPreview = true; }
         ImGui::EndGroup(); ImGui::PopID();
+        if (openPreview) ImGui::OpenPopup("ai-attachment-preview");
     }
     ImGui::EndChild();
     recordUiControl(st, "ai-attachments");
@@ -201,7 +203,6 @@ static void aiDrawAttachmentPreview(Application& app) {
     if (!conversation) return;
     bool open = true;
     if (!ImGui::BeginPopupModal("ai-attachment-preview", &open, ImGuiWindowFlags_AlwaysAutoResize)) {
-        if (!ImGui::IsPopupOpen("ai-attachment-preview")) aiReleaseAttachmentPreview(app);
         return;
     }
     const auto* attachment = aiDraftAttachment(*conversation, app.ai.attachmentPreviewId);
