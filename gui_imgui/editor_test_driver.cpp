@@ -114,7 +114,7 @@ static ordered_json aiTestReport(Application& app) {
         for (const auto& item : entry.second->draftAttachments) attachments[entry.first].push_back({{"id", item.id}, {"name", item.name}, {"width", item.width}, {"height", item.height}, {"thumbnail", !item.thumbnailData.empty()}});
         for (const auto& item : entry.second->messages) histories[entry.first].push_back({{"id", item.id}, {"role", item.role}, {"text", item.text}, {"turnId", item.turnId}});
     }
-    return {{"busy", app.ai.active != nullptr}, {"cwd", app.ai.cwd}, {"target", app.ai.targetName}, {"provider", app.ai.provider}, {"histories", histories}, {"drafts", drafts}, {"attachments", attachments}, {"attachmentPreviewOpen", app.ai.attachmentPreviewConversation != nullptr}, {"connections", connections},
+    return {{"busy", app.ai.active != nullptr}, {"cwd", app.ai.cwd}, {"target", app.ai.targetName}, {"provider", app.ai.provider}, {"histories", histories}, {"drafts", drafts}, {"attachments", attachments}, {"attachmentPreviewOpen", app.ai.attachmentPreviewConversation != nullptr}, {"attachmentPreviewLoaded", app.ai.attachmentPreviewLoaded && app.ai.attachmentPreviewSrv != nullptr}, {"attachmentPreviewSize", {app.ai.attachmentPreviewWidth, app.ai.attachmentPreviewHeight}}, {"connections", connections},
         {"permission", int(app.ai.permission)}, {"activePermission", int(app.ai.activePermission)}, {"turnId", app.ai.turnId},
         {"approval", app.ai.approval}, {"question", app.ai.question}, {"skillDirectories", app.ai.skillDirectories}, {"imeComposing", aiImeComposing(app)}, {"imeEnterBlocked", aiImeEnterBlocked(app)},
         {"editingFinished", app.ai.commands.editingFinished()}, {"summary", app.ai.commands.summary()},

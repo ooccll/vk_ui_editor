@@ -111,8 +111,9 @@ void releaseAiAttachmentTextures(Application& app, AiConversation& conversation)
     if (app.ai.attachmentPreviewConversation == &conversation) aiReleaseAttachmentPreview(app);
 }
 
-static void aiDrawAttachmentRow(Application& app, WorkspaceState& st, AiConversation& conversation) {
-    if (conversation.draftAttachments.empty()) return;
+static uint64_t aiDrawAttachmentRow(Application& app, WorkspaceState& st, AiConversation& conversation) {
+    if (conversation.draftAttachments.empty()) return 0;
+    uint64_t previewId = 0;
     ImGui::BeginChild("ai-attachments", ImVec2(0, 104.0f * app.theme.scale), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
     for (size_t i = 0; i < conversation.draftAttachments.size(); ++i) {
         if (i) ImGui::SameLine(0, 8.0f * app.theme.scale);
@@ -147,10 +148,11 @@ static void aiDrawAttachmentRow(Application& app, WorkspaceState& st, AiConversa
         ImGui::TextDisabled("%s", item.name.c_str());
         if (clicked) { app.ai.attachmentPreviewConversation = &conversation; app.ai.attachmentPreviewId = item.id; app.ai.attachmentPreviewLoaded = false; openPreview = true; }
         ImGui::EndGroup(); ImGui::PopID();
-        if (openPreview) ImGui::OpenPopup("ai-attachment-preview");
+        if (openPreview) previewId = item.id;
     }
     ImGui::EndChild();
     recordUiControl(st, "ai-attachments");
+    return previewId;
 }
 
 bool aiHandleDropFiles(Application& app, HDROP drop, POINT point) {
@@ -608,7 +610,13 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
         }
         ImGui::EndChild();
     }
-    aiDrawAttachmentRow(app, st, conversation);
+    const uint64_t previewId = aiDrawAttachmentRow(app, st, conversation);
+    if (previewId) {
+        app.ai.attachmentPreviewConversation = &conversation;
+        app.ai.attachmentPreviewId = previewId;
+        app.ai.attachmentPreviewLoaded = false;
+        ImGui::OpenPopup("ai-attachment-preview");
+    }
     aiDrawAttachmentPreview(app);
     if (conversation.focusInput && !ImGui::IsPopupOpen("ai-model-menu")) { ImGui::SetKeyboardFocusHere(); conversation.focusInput = false; }
     const auto inputId = ImGui::GetID("##ai-input");
