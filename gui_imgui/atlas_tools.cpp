@@ -389,6 +389,7 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
         s.refreshing = false;
         s.request = {}; s.request.pack = action.value("pack", true); s.request.inputs = action.value("inputs", std::vector<std::string>());
         s.request.output = action.value("output", ""); s.request.recursive = action.value("recursive", false);
+        s.request.rightClick = action.value("rightClick", false);
         std::snprintf(s.name.data(), s.name.size(), "%s", action.value("name", "").c_str());
         s.config = configuration(s.request.pack); s.result = {}; refresh();
     } else if (op == "atlas-start") start(action.value("overwrite", false));

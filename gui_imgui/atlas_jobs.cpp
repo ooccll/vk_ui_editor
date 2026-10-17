@@ -82,8 +82,8 @@ Tools tools() {
     const auto legacyRoot = normalized(projectRoot.parent_path() / "UIAtlas");
     const auto projectAtlas = normalized(projectRoot / "UIAtlas");
     const auto projectAtlas2 = normalized(projectRoot / "UIAtlas2");
-    t.rightClickSourceRoot = fs::is_directory(projectAtlas) ? projectAtlas
-        : fs::is_directory(projectAtlas2) ? projectAtlas2 : legacyRoot;
+    t.rightClickSourceRoot = fs::is_directory(legacyRoot) ? legacyRoot
+        : fs::is_directory(projectAtlas) ? projectAtlas : projectAtlas2;
     t.packer = t.root / "TexturePacker/bin/TexturePacker.exe";
     t.encoder = t.root / "Astcenc/astcenc-sse2.exe";
     // SSE2 runs on all supported x64 machines; use AVX2 only when the OS enables its state too.
