@@ -101,10 +101,10 @@ Tools tools() {
             if (key(existing.source) == key(canonical)) return;
         t.rightClickRoots.push_back({canonical, outputRelative});
     };
+    addRightClickRoot(projectAtlas2, fs::path("UIAtlas2"));
     addRightClickRoot(assetsAtlas2, fs::path("UIAtlas2"));
     addRightClickRoot(legacyRoot, {});
     addRightClickRoot(projectAtlas, {});
-    addRightClickRoot(projectAtlas2, {});
     t.packer = t.root / "TexturePacker/bin/TexturePacker.exe";
     t.encoder = t.root / "Astcenc/astcenc-sse2.exe";
     // SSE2 runs on all supported x64 machines; use AVX2 only when the OS enables its state too.

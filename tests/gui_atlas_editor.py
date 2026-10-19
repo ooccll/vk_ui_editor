@@ -15,7 +15,7 @@ OUT = ROOT / "tests" / "out" / "gui_atlas_editor"
 GAME = OUT / "AtlasEditorProject"
 PROJECT = GAME / "tools" / "CocosCreator" / "project"
 PREFABS = PROJECT / "assets" / "Prefab"
-ATLAS = PROJECT / "assets" / "UIAtlas2"
+ATLAS = PROJECT / "UIAtlas2"
 EXTERNAL = OUT / "外部图片"
 
 
@@ -127,6 +127,7 @@ def main():
     assert not editor["gridView"] and editor["thumbnailSize"] == 120 and editor["previewMode"] == 2
     for control in ("atlas-tree-search", "atlas-tree-clear", "atlas-view-grid", "atlas-view-list", "atlas-thumbnail-size", "atlas-preview"):
         assert control in report["controls"], control
+    assert "atlas-refresh-editor" not in report["controls"]
     assert (ATLAS / "A" / "重命名.png").is_file()
     assert not (ATLAS / "A" / "单张.png").exists()
     assert not (ATLAS / "A" / "甲.png").exists()

@@ -50,6 +50,7 @@ struct State {
     bool gridView = true;
     float thumbnailSize = 96.0f;
     int previewMode = 0;
+    bool ensureDirVisible = false;
     std::array<char, 4096> pathBuffer{};
     std::string pathBufferKey;
     std::array<char, 4096> pathBuffer2{};
@@ -102,7 +103,7 @@ void releaseTextures(State& s) {
 void scanAtlasBrowser(const std::string& projectRoot) {
     auto& s = state();
     fs::path root;
-    if (!projectRoot.empty()) { s.projectRoot = projectRoot; root = textPath(projectRoot) / L"assets" / L"UIAtlas2"; s.atlasRoot = norm(root); }
+    if (!projectRoot.empty()) { s.projectRoot = projectRoot; root = textPath(projectRoot) / L"UIAtlas2"; s.atlasRoot = norm(root); }
     else root = textPath(s.atlasRoot);
     s.atlasDirs.clear(); s.atlasImages.clear();
     std::error_code ec;
@@ -132,6 +133,16 @@ void setSelectedDir(const std::string& dir) {
     std::sort(s.atlasImages.begin(), s.atlasImages.end());
     s.request.inputs = {s.selectedDir};
     s.inputFiles = inventory(s.request); s.preview = inspect(s.request);
+}
+void expandSelectedPath(State& s) {
+    if (s.selectedDir.empty() || s.atlasRoot.empty()) return;
+    fs::path current = textPath(s.selectedDir).parent_path();
+    const fs::path root = textPath(s.atlasRoot);
+    while (current != root && !current.empty()) { s.treeOpen[norm(current)] = true; current = current.parent_path(); }
+    s.treeOpen[s.atlasRoot] = true; s.ensureDirVisible = true;
+}
+void clearTreeSearchKeepSelection(State& s) {
+    s.treeSearch[0] = '\0'; s.treeSearchKey.clear(); expandSelectedPath(s);
 }
 bool recyclePath(const std::string& path) {
     std::wstring w = textPath(path).wstring(); w.push_back(L'\0');
@@ -270,6 +281,8 @@ bool drawAtlasTree(const Record& record) {
             record((std::string("atlas-tree-toggle:") + rel).c_str()); ImGui::SameLine(0, 4.0f);
         } else ImGui::Dummy(ImVec2(ImGui::GetFrameHeight(), 0)), ImGui::SameLine(0, 4.0f);
         if (ImGui::Selectable(label.c_str(), selected)) { setSelectedDir(dir); changed = true; }
+        if (selected && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) { clearTreeSearchKeepSelection(s); changed = true; }
+        if (selected && s.ensureDirVisible) { ImGui::SetScrollHereY(0.5f); s.ensureDirVisible = false; }
         record((std::string("atlas-dir:") + rel).c_str());
         if (ImGui::BeginPopupContextItem("##atlas-dir-menu")) {
             if (ImGui::MenuItem("打开目录")) openExplorer(dir);
@@ -293,13 +306,13 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
     if (ImGui::Button("添加图片")) { const auto paths = picker(owner, s.selectedDir, false); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-files");
     ImGui::SameLine(); if (ImGui::Button("添加目录")) { const auto paths = picker(owner, s.selectedDir, true); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-directory");
     ImGui::SameLine(); if (ImGui::Button("粘贴图片")) handlePaste(); record("atlas-paste-image");
-    ImGui::SameLine(); if (ImGui::Button("刷新")) { scanAtlasBrowser({}); s.lastEdit = "已刷新"; changed = true; } record("atlas-refresh-editor");
-    ImGui::SameLine(); if (ImGui::Button("网格")) s.gridView = true; record("atlas-view-grid");
-    ImGui::SameLine(); if (ImGui::Button("列表")) s.gridView = false; record("atlas-view-list");
-    ImGui::SameLine(); ImGui::SetNextItemWidth(110 * scale); ImGui::SliderFloat("##atlas-thumb-size", &s.thumbnailSize, 64, 160, "%.0f px"); record("atlas-thumbnail-size");
     ImGui::Separator();
-    ImGui::SetNextItemWidth(-1); ImGui::InputTextWithHint("##atlas-tree-search", "搜索目录名或相对路径", s.treeSearch.data(), s.treeSearch.size()); record("atlas-tree-search");
-    ImGui::SameLine(); if (ImGui::SmallButton("×")) { s.treeSearch[0] = '\0'; s.treeSearchKey.clear(); } record("atlas-tree-clear");
+    const float clearWidth = ImGui::GetFrameHeight();
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - clearWidth - ImGui::GetStyle().ItemSpacing.x));
+    ImGui::InputTextWithHint("##atlas-tree-search", "搜索目录名或相对路径", s.treeSearch.data(), s.treeSearch.size()); record("atlas-tree-search");
+    ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x);
+    if (ImGui::Button("×", ImVec2(clearWidth, 0))) clearTreeSearchKeepSelection(s);
+    record("atlas-tree-clear");
     const float leftWidth = std::max(190.0f * scale, ImGui::GetContentRegionAvail().x * 0.22f);
     if (ImGui::BeginTable("atlas-editor-columns", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable)) {
         ImGui::TableSetupColumn("目录", ImGuiTableColumnFlags_WidthStretch, 0.22f);
@@ -311,6 +324,13 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         ImGui::EndChild(); record("atlas-directory-tree");
         ImGui::TableSetColumnIndex(1);
         ImGui::BeginChild("atlas-editor-thumbnails", ImVec2(0, 360 * scale), ImGuiChildFlags_Borders);
+        ImGui::BeginGroup();
+        if (ImGui::Button("▦")) s.gridView = true; record("atlas-view-grid");
+        ImGui::SameLine(); if (ImGui::Button("☷")) s.gridView = false; record("atlas-view-list");
+        ImGui::SameLine(); if (ImGui::Button("−")) s.thumbnailSize = std::max(64.0f, s.thumbnailSize - 8.0f); record("atlas-thumbnail-minus");
+        ImGui::SameLine(); ImGui::SetNextItemWidth(110 * scale); ImGui::SliderFloat("##atlas-thumb-size", &s.thumbnailSize, 64, 160, "%.0f px"); record("atlas-thumbnail-size");
+        ImGui::SameLine(); if (ImGui::Button("＋")) s.thumbnailSize = std::min(160.0f, s.thumbnailSize + 8.0f); record("atlas-thumbnail-plus");
+        ImGui::EndGroup(); ImGui::Separator();
         if (s.atlasImages.empty()) ImGui::TextDisabled("当前目录没有直属 PNG 图片");
         for (const auto& imagePath : s.atlasImages) {
             auto it = s.textures.find(imagePath);
@@ -462,7 +482,7 @@ void open(bool pack, const std::string& projectRoot = {}) {
         if (pack) {
             s.request.rightClick = true;
             if (!projectRoot.empty()) {
-                s.atlasRoot = norm(textPath(projectRoot) / L"assets" / L"UIAtlas2");
+                s.atlasRoot = norm(textPath(projectRoot) / L"UIAtlas2");
                 scanAtlasBrowser(projectRoot);
                 if (s.selectedDir.empty() || s.selectedDir == s.atlasRoot) s.selectedDir = s.atlasRoot;
                 s.request.inputs = {s.selectedDir}; s.request.output = s.selectedDir; s.sourceDir = s.selectedDir;
@@ -548,7 +568,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     const char* title = s.refreshing ? "刷新所有 Atlas" : s.request.pack ? "打包图集" : "PNG转KTX";
     if (s.openRequested) { s.openRequested = false; s.open = true; ImGui::OpenPopup(title); }
     const auto* viewport = ImGui::GetMainViewport();
-    const float width = std::min(720 * scale, viewport->WorkSize.x - 32 * scale);
+    const float width = std::min(1100 * scale, viewport->WorkSize.x - 32 * scale);
     if (s.refreshing) {
         const float marginX = std::min(16 * scale, viewport->WorkSize.x * 0.03f);
         const float marginY = std::min(16 * scale, viewport->WorkSize.y * 0.03f);
@@ -558,15 +578,16 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + (viewport->WorkSize.x - size.x) * 0.5f,
                                      viewport->WorkPos.y + (viewport->WorkSize.y - size.y) * 0.5f), ImGuiCond_Always);
     } else {
-        ImGui::SetNextWindowSize(ImVec2(width, 0), ImGuiCond_Appearing);
-        ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(480 * scale, width), 0),
+        const float height = std::min(760 * scale, viewport->WorkSize.y - 32 * scale);
+        ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(820 * scale, width), std::min(600 * scale, height)),
             ImVec2(width, viewport->WorkSize.y - 32 * scale));
     }
     bool openValue = s.open;
     const bool running = busy() || (s.layoutTest && s.layoutRunning);
     const auto flags = ImGuiWindowFlags_NoSavedSettings | (s.refreshing
         ? ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
-        : ImGuiWindowFlags_AlwaysAutoResize);
+        : (s.request.pack ? ImGuiWindowFlags_None : ImGuiWindowFlags_AlwaysAutoResize));
     if (!ImGui::BeginPopupModal(title, running ? nullptr : &openValue, flags)) { s.open = false; return; }
     s.open = openValue; bool changed = false;
     if (s.refreshing) {
@@ -798,7 +819,7 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
         s.result = action.value("result", ordered_json::object()); s.error = s.result.value("error", std::string());
     }
     else if (op == "atlas-refresh") {
-        if (action.value("editor", false) || s.request.pack) { s.atlasRoot = norm(textPath(projectRoot) / L"assets" / L"UIAtlas2"); scanAtlasBrowser(projectRoot); setSelectedDir(action.value("directory", s.atlasRoot)); s.open = true; s.openRequested = true; }
+        if (action.value("editor", false) || s.request.pack) { s.atlasRoot = norm(textPath(projectRoot) / L"UIAtlas2"); scanAtlasBrowser(projectRoot); setSelectedDir(action.value("directory", s.atlasRoot)); s.open = true; s.openRequested = true; }
         else startRefresh(projectRoot);
     }
     else if (op == "atlas-choice") s.choices.push_back(action.value("paths", std::vector<std::string>()));
@@ -812,7 +833,7 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
         s.config = configuration(s.request.pack); s.result = {}; refresh();
     } else if (op == "atlas-editor-open") {
         if (busy()) { error = "atlas task is busy"; return true; }
-        s.request = {}; s.request.pack = true; s.request.rightClick = true; s.atlasRoot = norm(textPath(projectRoot) / L"assets" / L"UIAtlas2");
+        s.request = {}; s.request.pack = true; s.request.rightClick = true; s.atlasRoot = norm(textPath(projectRoot) / L"UIAtlas2");
         scanAtlasBrowser(projectRoot); setSelectedDir(action.value("directory", s.atlasRoot)); s.open = true; s.openRequested = true; s.lastEdit.clear();
     } else if (op == "atlas-select-dir") {
         setSelectedDir(action.value("path", s.atlasRoot));
