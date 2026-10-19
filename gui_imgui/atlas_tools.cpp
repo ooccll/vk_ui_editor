@@ -7,6 +7,8 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <cmath>
 #include <deque>
 #include <filesystem>
 #include <future>
@@ -24,12 +26,17 @@ struct State {
     std::string refreshProject;
     std::string sourceDir, packDir, ktxDir, stage, error;
     std::string projectRoot, atlasRoot, selectedDir, deletePath, renamePath, pendingCopySource, pendingCopyTarget;
+    std::string selectedImage;
     std::array<char, 1024> name{};
     std::array<char, 1024> renameName{};
     ordered_json preview, inputFiles, result, config;
     std::vector<std::string> atlasDirs;
     std::vector<std::string> atlasImages;
     std::unordered_map<std::string, Texture> textures;
+    std::unordered_map<std::string, std::pair<int, int>> textureSizes;
+    Texture previewTexture = nullptr;
+    std::string previewPath;
+    int previewWidth = 0, previewHeight = 0;
     TextureUpload upload;
     TextureRelease release;
     bool deleteRequested = false, renameRequested = false, overwriteSourceRequested = false;
@@ -37,6 +44,14 @@ struct State {
     bool dropFocused = false;
     ImVec4 dropBounds{};
     std::string lastEdit;
+    std::array<char, 256> treeSearch{};
+    std::string treeSearchKey;
+    std::unordered_map<std::string, bool> treeOpen;
+    bool gridView = true;
+    float thumbnailSize = 96.0f;
+    int previewMode = 0;
+    std::array<char, 4096> pathBuffer{};
+    std::string pathBufferKey;
     int done = 0, total = 0, starts = 0;
     std::mutex mutex;
     std::shared_ptr<std::atomic<bool>> cancel;
@@ -77,6 +92,9 @@ bool insideAtlasRoot(const std::string& path, const std::string& root) {
 void releaseTextures(State& s) {
     if (s.release) for (auto& item : s.textures) if (item.second) s.release(item.second);
     s.textures.clear();
+    s.textureSizes.clear();
+    if (s.release && s.previewTexture) s.release(s.previewTexture);
+    s.previewTexture = nullptr; s.previewPath.clear(); s.previewWidth = s.previewHeight = 0;
 }
 void scanAtlasBrowser(const std::string& projectRoot) {
     auto& s = state();
@@ -103,7 +121,7 @@ void scanAtlasBrowser(const std::string& projectRoot) {
 void setSelectedDir(const std::string& dir) {
     auto& s = state();
     if (!s.atlasRoot.empty() && !insideAtlasRoot(norm(textPath(dir)), s.atlasRoot)) { s.error = "目录不在 UIAtlas2 根目录内"; return; }
-    releaseTextures(s); s.selectedDir = norm(textPath(dir)); s.request.inputs = {s.selectedDir};
+    releaseTextures(s); s.selectedImage.clear(); s.selectedDir = norm(textPath(dir)); s.request.inputs = {s.selectedDir};
     s.sourceDir = s.selectedDir;
     s.atlasImages.clear(); std::error_code ec;
     if (fs::is_directory(textPath(s.selectedDir), ec)) for (const auto& entry : fs::directory_iterator(textPath(s.selectedDir), ec))
@@ -172,15 +190,80 @@ void openRename(const std::string& path) {
     auto& s = state(); s.renamePath = path; std::snprintf(s.renameName.data(), s.renameName.size(), "%s", u8path(path).filename().u8string().c_str()); s.renameRequested = true;
 }
 void openDelete(const std::string& path) { auto& s = state(); s.deletePath = path; s.deleteRequested = true; }
+std::string lowerText(std::string value) {
+    for (char& c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return value;
+}
+bool treeSearchMatches(const State& s, const std::string& dir) {
+    if (!s.treeSearch[0]) return true;
+    const auto query = lowerText(s.treeSearch.data());
+    const auto rel = lowerText(pathText(textPath(dir).lexically_relative(textPath(s.atlasRoot))));
+    return rel.find(query) != std::string::npos;
+}
+bool treeParentOpen(const State& s, const std::string& dir) {
+    if (dir == s.atlasRoot || s.treeSearch[0]) return true;
+    const auto rel = textPath(dir).lexically_relative(textPath(s.atlasRoot));
+    auto parent = textPath(s.atlasRoot) / rel;
+    parent = parent.parent_path();
+    while (parent != textPath(s.atlasRoot)) {
+        const auto key = norm(parent);
+        auto it = s.treeOpen.find(key);
+        if (it != s.treeOpen.end() && !it->second) return false;
+        parent = parent.parent_path();
+    }
+    return true;
+}
+void syncPathBuffer(State& s, const std::string& path) {
+    if (s.pathBufferKey == path) return;
+    s.pathBufferKey = path; std::snprintf(s.pathBuffer.data(), s.pathBuffer.size(), "%s", path.c_str());
+}
+void drawReadOnlyPath(State& s, const char* id, const std::string& path, const Record& record) {
+    syncPathBuffer(s, path); ImGui::SetNextItemWidth(-1);
+    ImGui::InputText(id, s.pathBuffer.data(), s.pathBuffer.size(), ImGuiInputTextFlags_ReadOnly);
+    record(id);
+}
+void ensurePreviewTexture(State& s, const std::string& path) {
+    if (s.previewPath == path) return;
+    if (s.release && s.previewTexture) s.release(s.previewTexture);
+    s.previewTexture = nullptr; s.previewPath = path; s.previewWidth = s.previewHeight = 0;
+    pr::Image image; std::string error;
+    if (!s.upload || !pr::decodeImage(path, image, error) || image.empty()) return;
+    s.previewWidth = image.width; s.previewHeight = image.height; s.previewTexture = s.upload(image);
+}
+void drawCheckerboard(ImDrawList* draw, ImVec2 min, ImVec2 max, float cell) {
+    const ImU32 a = IM_COL32(58, 58, 64, 255), b = IM_COL32(42, 42, 48, 255);
+    draw->AddRectFilled(min, max, b);
+    for (float y = min.y; y < max.y; y += cell) for (float x = min.x; x < max.x; x += cell) {
+        const int ix = int((x - min.x) / cell), iy = int((y - min.y) / cell);
+        if ((ix + iy) % 2 == 0) draw->AddRectFilled(ImVec2(x, y), ImVec2(std::min(x + cell, max.x), std::min(y + cell, max.y)), a);
+    }
+}
+void drawThumbnailImage(State& s, const std::string& path, ImVec2 min, ImVec2 max) {
+    drawCheckerboard(ImGui::GetWindowDrawList(), min, max, 8.0f);
+    auto it = s.textures.find(path); if (it == s.textures.end() || !it->second) return;
+    const auto sizeIt = s.textureSizes.find(path); if (sizeIt == s.textureSizes.end()) return;
+    const float factor = std::min((max.x - min.x) / sizeIt->second.first, (max.y - min.y) / sizeIt->second.second);
+    const ImVec2 size(sizeIt->second.first * factor, sizeIt->second.second * factor);
+    const ImVec2 origin(min.x + (max.x - min.x - size.x) * .5f, min.y + (max.y - min.y - size.y) * .5f);
+    ImGui::GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(it->second), origin, ImVec2(origin.x + size.x, origin.y + size.y));
+}
 bool drawAtlasTree(const Record& record) {
     auto& s = state(); bool changed = false;
     for (const auto& dir : s.atlasDirs) {
-    const auto rel = dir == s.atlasRoot ? std::string(".") : pathText(textPath(dir).lexically_relative(textPath(s.atlasRoot)));
+        if (!treeSearchMatches(s, dir) || !treeParentOpen(s, dir)) continue;
+        const auto rel = dir == s.atlasRoot ? std::string(".") : pathText(textPath(dir).lexically_relative(textPath(s.atlasRoot)));
         const int depth = dir == s.atlasRoot ? 0 : int(std::count(rel.begin(), rel.end(), '/')) + int(std::count(rel.begin(), rel.end(), '\\'));
         const bool selected = dir == s.selectedDir;
         ImGui::PushID(dir.c_str());
         if (depth) ImGui::Indent(depth * 12.0f * ImGui::GetIO().FontGlobalScale);
         const auto label = pathText(textPath(dir).filename());
+        bool hasChild = false; const std::string prefix = dir == s.atlasRoot ? s.atlasRoot : dir + "\\";
+        for (const auto& other : s.atlasDirs) if (other != dir && other.rfind(prefix, 0) == 0 && other.find('\\', prefix.size()) == std::string::npos) { hasChild = true; break; }
+        if (hasChild) {
+            bool& open = s.treeOpen[dir]; if (dir == s.atlasRoot && !s.treeOpen.count(dir)) open = true;
+            if (ImGui::ArrowButton("##toggle", open ? ImGuiDir_Down : ImGuiDir_Right)) open = !open;
+            record((std::string("atlas-tree-toggle:") + rel).c_str()); ImGui::SameLine(0, 4.0f);
+        } else ImGui::Dummy(ImVec2(ImGui::GetFrameHeight(), 0)), ImGui::SameLine(0, 4.0f);
         if (ImGui::Selectable(label.c_str(), selected)) { setSelectedDir(dir); changed = true; }
         record((std::string("atlas-dir:") + rel).c_str());
         if (ImGui::BeginPopupContextItem("##atlas-dir-menu")) {
@@ -200,27 +283,31 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
     s.dropFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (!s.overwriteSourceRequested && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
         ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) { handlePaste(); changed = true; }
-    ImGui::TextWrapped("源目录：%s", s.selectedDir.empty() ? s.atlasRoot.c_str() : s.selectedDir.c_str());
+    const std::string activePath = s.selectedImage.empty() ? s.selectedDir : s.selectedImage;
+    drawReadOnlyPath(s, "##atlas-active-path", activePath, record);
     if (ImGui::Button("添加图片")) { const auto paths = picker(owner, s.selectedDir, false); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-files");
     ImGui::SameLine(); if (ImGui::Button("添加目录")) { const auto paths = picker(owner, s.selectedDir, true); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-directory");
     ImGui::SameLine(); if (ImGui::Button("粘贴图片")) handlePaste(); record("atlas-paste-image");
-    ImGui::SameLine(); if (ImGui::Button("刷新")) { s.lastEdit = "已刷新"; changed = true; } record("atlas-refresh-editor");
+    ImGui::SameLine(); if (ImGui::Button("刷新")) { scanAtlasBrowser({}); s.lastEdit = "已刷新"; changed = true; } record("atlas-refresh-editor");
+    ImGui::SameLine(); if (ImGui::Button("网格")) s.gridView = true; record("atlas-view-grid");
+    ImGui::SameLine(); if (ImGui::Button("列表")) s.gridView = false; record("atlas-view-list");
+    ImGui::SameLine(); ImGui::SetNextItemWidth(110 * scale); ImGui::SliderFloat("##atlas-thumb-size", &s.thumbnailSize, 64, 160, "%.0f px"); record("atlas-thumbnail-size");
     ImGui::Separator();
-    const float leftWidth = std::max(170.0f * scale, ImGui::GetContentRegionAvail().x * 0.30f);
-    if (ImGui::BeginTable("atlas-editor-columns", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable)) {
-        ImGui::TableSetupColumn("目录", ImGuiTableColumnFlags_WidthFixed, leftWidth);
-        ImGui::TableSetupColumn("图片", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::SetNextItemWidth(-1); ImGui::InputTextWithHint("##atlas-tree-search", "搜索目录名或相对路径", s.treeSearch.data(), s.treeSearch.size()); record("atlas-tree-search");
+    ImGui::SameLine(); if (ImGui::SmallButton("×")) { s.treeSearch[0] = '\0'; s.treeSearchKey.clear(); } record("atlas-tree-clear");
+    const float leftWidth = std::max(190.0f * scale, ImGui::GetContentRegionAvail().x * 0.22f);
+    if (ImGui::BeginTable("atlas-editor-columns", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable)) {
+        ImGui::TableSetupColumn("目录", ImGuiTableColumnFlags_WidthStretch, 0.22f);
+        ImGui::TableSetupColumn("缩略图", ImGuiTableColumnFlags_WidthStretch, 0.52f);
+        ImGui::TableSetupColumn("预览", ImGuiTableColumnFlags_WidthStretch, 0.26f);
         ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
-        ImGui::BeginChild("atlas-directory-tree", ImVec2(0, 260 * scale), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("atlas-directory-tree", ImVec2(0, 360 * scale), ImGuiChildFlags_Borders);
         if (s.atlasBrowserReady) drawAtlasTree(record); else ImGui::TextDisabled("UIAtlas2 目录不存在");
         ImGui::EndChild(); record("atlas-directory-tree");
         ImGui::TableSetColumnIndex(1);
-        ImGui::BeginChild("atlas-editor-thumbnails", ImVec2(0, 260 * scale), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("atlas-editor-thumbnails", ImVec2(0, 360 * scale), ImGuiChildFlags_Borders);
         if (s.atlasImages.empty()) ImGui::TextDisabled("当前目录没有直属 PNG 图片");
-        int index = 0;
         for (const auto& imagePath : s.atlasImages) {
-            if (index++ % 4) ImGui::SameLine();
-            ImGui::PushID(imagePath.c_str()); ImGui::BeginGroup();
             auto it = s.textures.find(imagePath);
             if (it == s.textures.end() && s.upload) {
                 pr::Image image; std::string error;
@@ -228,20 +315,58 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     const float side = 88.0f * scale; const float factor = std::min(side / image.width, side / image.height);
                     auto thumb = pr::resizeBilinear(image, std::max(1, int(image.width * factor)), std::max(1, int(image.height * factor)));
                     s.textures[imagePath] = s.upload(thumb);
+                    s.textureSizes[imagePath] = {image.width, image.height};
                 }
             }
-            it = s.textures.find(imagePath);
-            if (it != s.textures.end() && it->second) ImGui::Image(reinterpret_cast<ImTextureID>(it->second), ImVec2(88 * scale, 88 * scale));
-            else ImGui::Button("PNG", ImVec2(88 * scale, 88 * scale));
-            const auto label = pathText(textPath(imagePath).filename());
-            ImGui::TextWrapped("%s", label.c_str());
-            if (ImGui::SmallButton("删除")) openDelete(imagePath); ImGui::SameLine();
-            if (ImGui::SmallButton("重命名")) openRename(imagePath);
-            if (ImGui::BeginPopupContextItem("##atlas-image-menu")) { if (ImGui::MenuItem("打开所在目录")) openExplorer(imagePath); if (ImGui::MenuItem("删除")) openDelete(imagePath); if (ImGui::MenuItem("重命名")) openRename(imagePath); ImGui::EndPopup(); }
-            ImGui::EndGroup(); ImGui::PopID(); record("atlas-thumbnail");
+        }
+        if (s.gridView) {
+            const int columns = std::max(1, int(ImGui::GetContentRegionAvail().x / (s.thumbnailSize * scale + 18 * scale)));
+            if (ImGui::BeginTable("atlas-thumbnail-grid", columns, ImGuiTableFlags_SizingFixedFit)) {
+                for (const auto& imagePath : s.atlasImages) {
+                    ImGui::TableNextColumn(); ImGui::PushID(imagePath.c_str());
+                    const float side = s.thumbnailSize * scale;
+                    ImGui::InvisibleButton("##thumb", ImVec2(side, side));
+                    const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+                    drawThumbnailImage(s, imagePath, min, max); if (ImGui::IsItemClicked()) s.selectedImage = imagePath;
+                    record("atlas-thumbnail");
+                    if (ImGui::BeginPopupContextItem("##atlas-image-menu")) { if (ImGui::MenuItem("打开所在目录")) openExplorer(imagePath); if (ImGui::MenuItem("删除")) openDelete(imagePath); if (ImGui::MenuItem("重命名")) openRename(imagePath); ImGui::EndPopup(); }
+                    const auto label = pathText(textPath(imagePath).filename()); ImGui::TextWrapped("%s", label.c_str());
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+            }
+        } else {
+            for (const auto& imagePath : s.atlasImages) {
+                ImGui::PushID(imagePath.c_str());
+                ImGui::InvisibleButton("##thumb", ImVec2(s.thumbnailSize * scale, 48 * scale));
+                const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+                drawThumbnailImage(s, imagePath, min, ImVec2(min.x + 48 * scale, max.y)); if (ImGui::IsItemClicked()) s.selectedImage = imagePath;
+                ImGui::SameLine(); ImGui::TextWrapped("%s\n%s", pathText(textPath(imagePath).filename()).c_str(), imagePath.c_str());
+                if (ImGui::BeginPopupContextItem("##atlas-image-menu")) { if (ImGui::MenuItem("打开所在目录")) openExplorer(imagePath); if (ImGui::MenuItem("删除")) openDelete(imagePath); if (ImGui::MenuItem("重命名")) openRename(imagePath); ImGui::EndPopup(); }
+                ImGui::PopID(); record("atlas-thumbnail");
+            }
         }
         ImGui::EndChild(); record("atlas-editor-thumbnails");
         const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax(); s.dropBounds = {min.x, min.y, max.x, max.y};
+        ImGui::TableSetColumnIndex(2);
+        ImGui::BeginChild("atlas-preview", ImVec2(0, 360 * scale), ImGuiChildFlags_Borders);
+        ImGui::TextUnformatted("预览"); record("atlas-preview-title");
+        const char* modes[] = {"适应", "1×", "2×", "4×"};
+        for (int i = 0; i < 4; ++i) { ImGui::SameLine(); if (ImGui::Button(modes[i])) s.previewMode = i; record((std::string("atlas-preview-zoom:") + std::to_string(i)).c_str()); }
+        ensurePreviewTexture(s, s.selectedImage);
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        ImGui::BeginChild("atlas-preview-canvas", ImVec2(0, std::max(80.0f, avail.y - 70 * scale)), ImGuiChildFlags_Borders);
+        const ImVec2 pmin = ImGui::GetCursorScreenPos(), pmax(pmin.x + ImGui::GetContentRegionAvail().x, pmin.y + ImGui::GetContentRegionAvail().y);
+        drawCheckerboard(ImGui::GetWindowDrawList(), pmin, pmax, 10 * scale);
+        if (s.previewTexture && s.previewWidth > 0 && s.previewHeight > 0) {
+            const float factor = s.previewMode == 0 ? std::min((pmax.x - pmin.x) / s.previewWidth, (pmax.y - pmin.y) / s.previewHeight) : float(1 << (s.previewMode - 1));
+            const ImVec2 size(s.previewWidth * factor, s.previewHeight * factor), origin(pmin.x + ((pmax.x - pmin.x) - size.x) * .5f, pmin.y + ((pmax.y - pmin.y) - size.y) * .5f);
+            ImGui::GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(s.previewTexture), origin, ImVec2(origin.x + size.x, origin.y + size.y)); record("atlas-preview-image");
+        } else ImGui::TextDisabled("未选择图片");
+        ImGui::EndChild();
+        drawReadOnlyPath(s, "##atlas-preview-path", s.selectedImage, record);
+        if (s.previewWidth > 0) ImGui::TextDisabled("%d × %d px", s.previewWidth, s.previewHeight);
+        ImGui::EndChild();
         ImGui::EndTable();
     }
     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::BeginDragDropTarget()) ImGui::EndDragDropTarget();
@@ -681,6 +806,14 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
         scanAtlasBrowser(projectRoot); setSelectedDir(action.value("directory", s.atlasRoot)); s.open = true; s.openRequested = true; s.lastEdit.clear();
     } else if (op == "atlas-select-dir") {
         setSelectedDir(action.value("path", s.atlasRoot));
+    } else if (op == "atlas-select-image") {
+        s.selectedImage = action.value("path", std::string());
+    } else if (op == "atlas-tree-search") {
+        std::snprintf(s.treeSearch.data(), s.treeSearch.size(), "%s", action.value("query", std::string()).c_str());
+    } else if (op == "atlas-tree-clear") {
+        s.treeSearch[0] = '\0'; s.treeSearchKey.clear();
+    } else if (op == "atlas-view") {
+        s.gridView = action.value("grid", true); s.thumbnailSize = action.value("thumbnailSize", s.thumbnailSize); s.previewMode = action.value("previewMode", s.previewMode);
     } else if (op == "atlas-add-files" || op == "atlas-add-directory") {
         importPaths(action.value("paths", std::vector<std::string>()));
     } else if (op == "atlas-delete") {
@@ -707,6 +840,8 @@ ordered_json testState() {
         {"editorRoot", s.atlasRoot}, {"directories", s.atlasDirs}, {"selectedDirectory", s.selectedDir},
         {"thumbnails", s.atlasImages}, {"atlasRoot", s.atlasRoot}, {"atlasDirs", s.atlasDirs},
         {"selectedDir", s.selectedDir}, {"atlasImages", s.atlasImages},
+        {"selectedImage", s.selectedImage}, {"treeSearch", s.treeSearch.data()}, {"gridView", s.gridView},
+        {"thumbnailSize", s.thumbnailSize}, {"previewMode", s.previewMode},
         {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.overwriteSourceRequested},
         {"lastEdit", s.lastEdit},
         {"layoutSamples", s.layoutSamples},
