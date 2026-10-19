@@ -51,6 +51,7 @@ struct State {
     bool gridView = true;
     float thumbnailSize = 96.0f;
     int previewMode = 0;
+    float treeScrollY = 0.0f;
     bool ensureDirVisible = false;
     std::array<char, 4096> pathBuffer{};
     std::string pathBufferKey;
@@ -150,8 +151,10 @@ void expandSelectedPath(State& s) {
     while (current != root && !current.empty()) { s.treeOpen[norm(current)] = true; current = current.parent_path(); }
     s.treeOpen[s.atlasRoot] = true; s.ensureDirVisible = true;
 }
-void clearTreeSearchKeepSelection(State& s) {
-    s.treeSearch[0] = '\0'; s.treeSearchKey.clear(); s.treeScrollTop = true; expandSelectedPath(s);
+void clearTreeSearchKeepSelection(State& s, bool scrollTop = true) {
+    s.treeSearch[0] = '\0'; s.treeSearchKey.clear();
+    if (scrollTop) s.treeScrollTop = true;
+    expandSelectedPath(s);
 }
 bool recyclePath(const std::string& path) {
     std::wstring w = textPath(path).wstring(); w.push_back(L'\0');
@@ -299,6 +302,12 @@ void drawThumbnailImage(State& s, const std::string& path, ImVec2 min, ImVec2 ma
     const ImVec2 origin(min.x + (max.x - min.x - size.x) * .5f, min.y + (max.y - min.y - size.y) * .5f);
     ImGui::GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(it->second), origin, ImVec2(origin.x + size.x, origin.y + size.y));
 }
+void drawClippedText(ImDrawList* draw, ImVec2 pos, float width, const std::string& text, ImU32 color) {
+    if (width <= 0) return;
+    draw->PushClipRect(pos, ImVec2(pos.x + width, pos.y + ImGui::GetTextLineHeight()), true);
+    draw->AddText(pos, color, text.c_str());
+    draw->PopClipRect();
+}
 bool drawAtlasTree(const Record& record) {
     auto& s = state(); bool changed = false;
     updateTreeSearch(s);
@@ -322,8 +331,12 @@ bool drawAtlasTree(const Record& record) {
             if (ImGui::ArrowButton("##toggle", open ? ImGuiDir_Down : ImGuiDir_Right)) open = !open;
             record((std::string("atlas-tree-toggle:") + rel).c_str()); ImGui::SameLine(0, 4.0f);
         } else ImGui::Dummy(ImVec2(ImGui::GetFrameHeight(), 0)), ImGui::SameLine(0, 4.0f);
-        if (ImGui::Selectable(label.c_str(), selected)) { setSelectedDir(dir); changed = true; }
-        if (selected && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) { clearTreeSearchKeepSelection(s); changed = true; }
+        const bool clicked = ImGui::Selectable(label.c_str(), selected);
+        const bool doubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+        if (clicked && !doubleClicked) { setSelectedDir(dir); changed = true; }
+        // A double-click is a navigation gesture only while filtering. In the
+        // normal tree it must not reselect the directory or alter its scroll.
+        if (doubleClicked && s.treeSearch[0]) clearTreeSearchKeepSelection(s, false);
         if (selected && s.ensureDirVisible) { ImGui::SetScrollHereY(0.5f); s.ensureDirVisible = false; }
         record((std::string("atlas-dir:") + rel).c_str());
         if (ImGui::BeginPopupContextItem("##atlas-dir-menu")) {
@@ -346,17 +359,17 @@ float outputPathPanelHeight(const State& s, float scale) {
     const float content = (targets + 2) * line + style.ItemSpacing.y * 3 + style.WindowPadding.y * 2;
     return std::min(220.0f * scale, std::max(96.0f * scale, content));
 }
-float atlasFooterReserve(const State& s, float scale) {
+float atlasFooterHeight(const State& s, float scale) {
     const auto& style = ImGui::GetStyle();
     const float line = ImGui::GetTextLineHeightWithSpacing();
     const float frame = ImGui::GetFrameHeight();
-    float reserve = outputPathPanelHeight(s, scale) + style.ItemSpacing.y * 3 + style.SeparatorTextPadding.y;
-    reserve += line * 2 + frame + style.ItemSpacing.y;
+    float reserve = style.SeparatorSize + style.ItemSpacing.y;
+    reserve += line * 2 + frame + style.ItemSpacing.y * 2;
     if (!busy() && s.result.is_object() && !s.result.value("outputs", ordered_json::array()).empty())
         reserve += frame + style.ItemSpacing.y;
     return reserve + style.WindowPadding.y;
 }
-void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& changed, float footerReserve) {
+void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& changed, float footerY) {
     auto& s = state();
     s.dropFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (!s.overwriteSourceRequested && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
@@ -373,7 +386,9 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
     ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x);
     if (ImGui::Button("×", ImVec2(clearWidth, 0))) clearTreeSearchKeepSelection(s);
     record("atlas-tree-clear");
-    const float bodyHeight = std::max(160.0f * scale, ImGui::GetContentRegionAvail().y - footerReserve);
+    const float pathHeight = outputPathPanelHeight(s, scale);
+    const float bodyHeight = std::max(80.0f * scale,
+        footerY - ImGui::GetCursorPosY() - pathHeight - ImGui::GetStyle().ItemSpacing.y * 2);
     if (ImGui::BeginTable("atlas-editor-columns", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable)) {
         ImGui::TableSetupColumn("目录", ImGuiTableColumnFlags_WidthStretch, 0.22f);
         ImGui::TableSetupColumn("缩略图", ImGuiTableColumnFlags_WidthStretch, 0.52f);
@@ -381,6 +396,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
         ImGui::BeginChild("atlas-directory-tree", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
         if (s.atlasBrowserReady) drawAtlasTree(record); else ImGui::TextDisabled("UIAtlas2 目录不存在");
+        s.treeScrollY = ImGui::GetScrollY();
         ImGui::EndChild(); record("atlas-directory-tree");
         ImGui::TableSetColumnIndex(1);
         ImGui::BeginChild("atlas-editor-thumbnails", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
@@ -405,17 +421,41 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
             }
         }
         if (s.gridView) {
-            const int columns = std::max(1, int(ImGui::GetContentRegionAvail().x / (s.thumbnailSize * scale + 18 * scale)));
-            if (ImGui::BeginTable("atlas-thumbnail-grid", columns, ImGuiTableFlags_SizingFixedFit)) {
+            const float available = ImGui::GetContentRegionAvail().x;
+            const float minimumCell = s.thumbnailSize * scale + 18 * scale;
+            const int maxColumns = std::max(1, int((available + 18 * scale) / minimumCell));
+            const int columns = std::min(maxColumns, std::max(1, int(s.atlasImages.size())));
+            if (ImGui::BeginTable("atlas-thumbnail-grid", columns,
+                                  ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
                 for (const auto& imagePath : s.atlasImages) {
                     ImGui::TableNextColumn(); ImGui::PushID(imagePath.c_str());
-                    const float side = s.thumbnailSize * scale;
-                    ImGui::InvisibleButton("##thumb", ImVec2(side, side));
-                    const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-                    drawThumbnailImage(s, imagePath, min, max); if (ImGui::IsItemClicked()) s.selectedImage = imagePath;
+                    const float cellWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+                    const float side = std::min(s.thumbnailSize * scale, cellWidth);
+                    const float labelHeight = ImGui::GetTextLineHeightWithSpacing() * 2 + 8 * scale;
+                    const float cellHeight = side + labelHeight;
+                    const ImVec2 cellMin = ImGui::GetCursorScreenPos();
+                    ImGui::InvisibleButton("##thumb", ImVec2(cellWidth, cellHeight));
+                    const ImVec2 cellMax = ImGui::GetItemRectMax();
+                    const bool hovered = ImGui::IsItemHovered();
+                    const bool selected = s.selectedImage == imagePath;
+                    auto* draw = ImGui::GetWindowDrawList();
+                    draw->AddRectFilled(cellMin, cellMax,
+                        ImGui::GetColorU32(selected ? ImGuiCol_Header : hovered ? ImGuiCol_HeaderHovered : ImGuiCol_ChildBg),
+                        2 * scale);
+                    const ImVec2 imageMin(cellMin.x + (cellWidth - side) * 0.5f, cellMin.y);
+                    const ImVec2 imageMax(imageMin.x + side, imageMin.y + side);
+                    drawThumbnailImage(s, imagePath, imageMin, imageMax);
+                    const auto label = pathText(textPath(imagePath).filename());
+                    drawClippedText(draw, ImVec2(cellMin.x + 4 * scale, imageMax.y + 4 * scale),
+                                    std::max(1.0f, cellWidth - 8 * scale), label,
+                                    ImGui::GetColorU32(ImGuiCol_Text));
+                    if (selected)
+                        draw->AddRect(cellMin, cellMax, ImGui::GetColorU32(ImGuiCol_ButtonActive), 2 * scale, 0, 2 * scale);
+                    if (ImGui::IsItemClicked()) s.selectedImage = imagePath;
                     record("atlas-thumbnail");
+                    record(("atlas-thumbnail:" + imagePath).c_str());
+                    if (selected) record("atlas-thumbnail-selected");
                     if (ImGui::BeginPopupContextItem("##atlas-image-menu")) { if (ImGui::MenuItem("打开所在目录")) openExplorer(imagePath); if (ImGui::MenuItem("删除")) openDelete(imagePath); if (ImGui::MenuItem("重命名")) openRename(imagePath); ImGui::EndPopup(); }
-                    const auto label = pathText(textPath(imagePath).filename()); ImGui::TextWrapped("%s", label.c_str());
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
@@ -423,12 +463,31 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         } else {
             for (const auto& imagePath : s.atlasImages) {
                 ImGui::PushID(imagePath.c_str());
-                ImGui::InvisibleButton("##thumb", ImVec2(s.thumbnailSize * scale, 48 * scale));
-                const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-                drawThumbnailImage(s, imagePath, min, ImVec2(min.x + 48 * scale, max.y)); if (ImGui::IsItemClicked()) s.selectedImage = imagePath;
-                ImGui::SameLine(); ImGui::TextWrapped("%s\n%s", pathText(textPath(imagePath).filename()).c_str(), imagePath.c_str());
+                const float rowWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+                const float rowHeight = std::max(48 * scale, ImGui::GetTextLineHeightWithSpacing() * 2 + 8 * scale);
+                const ImVec2 rowMin = ImGui::GetCursorScreenPos();
+                ImGui::InvisibleButton("##thumb", ImVec2(rowWidth, rowHeight));
+                const ImVec2 rowMax = ImGui::GetItemRectMax();
+                const bool hovered = ImGui::IsItemHovered();
+                const bool selected = s.selectedImage == imagePath;
+                auto* draw = ImGui::GetWindowDrawList();
+                draw->AddRectFilled(rowMin, rowMax,
+                    ImGui::GetColorU32(selected ? ImGuiCol_Header : hovered ? ImGuiCol_HeaderHovered : ImGuiCol_ChildBg),
+                    2 * scale);
+                const float imageSide = std::min(48 * scale, rowHeight);
+                drawThumbnailImage(s, imagePath, rowMin, ImVec2(rowMin.x + imageSide, rowMin.y + imageSide));
+                const float textX = rowMin.x + imageSide + 8 * scale;
+                const float textWidth = std::max(1.0f, rowWidth - imageSide - 12 * scale);
+                drawClippedText(draw, ImVec2(textX, rowMin.y + 4 * scale), textWidth,
+                                pathText(textPath(imagePath).filename()), ImGui::GetColorU32(ImGuiCol_Text));
+                drawClippedText(draw, ImVec2(textX, rowMin.y + 4 * scale + ImGui::GetTextLineHeightWithSpacing()),
+                                textWidth, imagePath, ImGui::GetColorU32(ImGuiCol_TextDisabled));
+                if (selected)
+                    draw->AddRect(rowMin, rowMax, ImGui::GetColorU32(ImGuiCol_ButtonActive), 2 * scale, 0, 2 * scale);
+                if (ImGui::IsItemClicked()) s.selectedImage = imagePath;
+                if (selected) record("atlas-thumbnail-selected");
                 if (ImGui::BeginPopupContextItem("##atlas-image-menu")) { if (ImGui::MenuItem("打开所在目录")) openExplorer(imagePath); if (ImGui::MenuItem("删除")) openDelete(imagePath); if (ImGui::MenuItem("重命名")) openRename(imagePath); ImGui::EndPopup(); }
-                ImGui::PopID(); record("atlas-thumbnail");
+                ImGui::PopID(); record("atlas-thumbnail"); record(("atlas-thumbnail:" + imagePath).c_str());
             }
         }
         ImGui::EndChild(); record("atlas-editor-thumbnails");
@@ -632,7 +691,8 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     const char* title = s.refreshing ? "刷新所有 Atlas" : s.request.pack ? "打包图集" : "PNG转KTX";
     if (s.openRequested) { s.openRequested = false; s.open = true; ImGui::OpenPopup(title); }
     const auto* viewport = ImGui::GetMainViewport();
-    const float width = std::min(1100 * scale, viewport->WorkSize.x - 32 * scale);
+    const float maxWidth = std::max(1.0f, viewport->WorkSize.x - 32 * scale);
+    const float width = std::min(1100 * scale, maxWidth);
     if (s.refreshing) {
         const float marginX = std::min(16 * scale, viewport->WorkSize.x * 0.03f);
         const float marginY = std::min(16 * scale, viewport->WorkSize.y * 0.03f);
@@ -645,7 +705,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         const float height = std::min(760 * scale, viewport->WorkSize.y - 32 * scale);
         ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Appearing);
         ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(820 * scale, width), std::min(600 * scale, height)),
-            ImVec2(width, viewport->WorkSize.y - 32 * scale));
+            ImVec2(maxWidth, viewport->WorkSize.y - 32 * scale));
     }
     bool openValue = s.open;
     const bool running = busy() || (s.layoutTest && s.layoutRunning);
@@ -718,8 +778,9 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::EndPopup(); return;
     }
     ImGui::BeginDisabled(busy());
+    const float footerY = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y - atlasFooterHeight(s, scale);
     if (s.request.pack) {
-        drawAtlasEditor(owner, scale, record, changed, atlasFooterReserve(s, scale));
+        drawAtlasEditor(owner, scale, record, changed, footerY);
     } else {
         if (ImGui::Button("添加PNG图片")) { auto paths = picker(owner, s.sourceDir, false); if (!paths.empty()) { add(paths); changed = true; } } record("atlas-add-files");
         ImGui::SameLine(); if (ImGui::Button("清空")) { s.request.inputs.clear(); refresh(); changed = true; } record("atlas-clear");
@@ -755,6 +816,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     }
     ImGui::EndDisabled();
     if (changed) save();
+    if (s.request.pack) ImGui::SetCursorPosY(footerY);
     const int count = s.inputFiles.is_object() && s.inputFiles.value("ok", false) ? s.inputFiles.value("count", 0) : 0;
     ImGui::Separator();
     if (busy()) {
@@ -946,6 +1008,7 @@ ordered_json testState() {
         {"selectedDir", s.selectedDir}, {"atlasImages", s.atlasImages},
         {"selectedImage", s.selectedImage}, {"treeSearch", s.treeSearch.data()}, {"gridView", s.gridView},
         {"thumbnailSize", s.thumbnailSize}, {"previewMode", s.previewMode},
+        {"treeScrollY", s.treeScrollY}, {"treeScrollTop", s.treeScrollTop},
         {"expandedDirectories", expanded}, {"canStart", !busy() && count > 0 && s.preview.is_object() && s.preview.value("ok", false) &&
             (!s.request.pack || s.selectedDir != s.atlasRoot)},
         {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.overwriteSourceRequested},

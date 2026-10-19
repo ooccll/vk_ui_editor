@@ -53,6 +53,10 @@ def click(frame, target):
     ]
 
 
+def double_click(frame, target):
+    return click(frame, target) + click(frame + 3, target)
+
+
 def run(exe: Path, name: str, actions, frames=36):
     OUT.mkdir(parents=True, exist_ok=True)
     script = OUT / (name + "_script.json")
@@ -140,6 +144,26 @@ def main():
     assert (ATLAS / "A" / "粘贴模拟.png").is_file()
     assert (ATLAS / "A" / "子目录" / "单张.png").is_file()
 
+    # Grid cells stretch to the full thumbnail pane; clicking a cell exposes a
+    # persistent selected state and keeps the preview selection synchronized.
+    fixture()
+    grid = run(exe, "thumbnail_grid_fill", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 4, "op": "atlas-add-files", "paths": [str(EXTERNAL / "单张.png"), str(EXTERNAL / "粘贴模拟.png"), str(EXTERNAL / "拖放.png")]},
+        {"frame": 6, "op": "atlas-view", "grid": True, "thumbnailSize": 96},
+    ], frames=12)
+    thumbnails = grid["controls"]["atlas-editor-thumbnails"]
+    tile = grid["controls"]["atlas-thumbnail"]
+    assert tile[2] >= thumbnails[2] - 20, (tile, thumbnails)
+    selected = run(exe, "thumbnail_grid_selected", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 4, "op": "atlas-add-files", "paths": [str(EXTERNAL / "单张.png"), str(EXTERNAL / "粘贴模拟.png"), str(EXTERNAL / "拖放.png")]},
+        {"frame": 6, "op": "atlas-view", "grid": True, "thumbnailSize": 96},
+        {"frame": 8, "op": "atlas-select-image", "path": str(ATLAS / "A" / "拖放.png")},
+    ], frames=14)
+    assert selected["atlas"]["selectedImage"].endswith("拖放.png")
+    assert "atlas-thumbnail-selected" in selected["controls"]
+
     # 打开嵌套目录时自动展开父目录；箭头只影响展开状态，不改变当前目录。
     fixture()
     nested = run(exe, "nested_directory_location", [
@@ -165,6 +189,26 @@ def main():
     ], frames=10)
     assert "atlas-dir:A" in searched["controls"]
     assert "atlas-dir:A\\子目录" in searched["controls"]
+
+    # Search double-click clears the filter and keeps the selected directory in view.
+    searched_double = run(exe, "nested_directory_search_double_click", [
+        {"frame": 2, "op": "atlas-editor-open"},
+        {"frame": 4, "op": "atlas-tree-search", "query": "子目录"},
+    ] + double_click(6, "atlas-dir:A\\子目录"), frames=14)
+    assert searched_double["atlas"]["treeSearch"] == ""
+    assert str(ATLAS / "A") in searched_double["atlas"]["expandedDirectories"]
+    assert "atlas-dir:A\\子目录" in searched_double["controls"]
+
+    # In the normal tree, double-clicking does not reset or move the tree.
+    normal_before = run(exe, "nested_directory_normal_before_double_click", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A" / "子目录")},
+    ], frames=8)
+    normal_after = run(exe, "nested_directory_normal_double_click", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A" / "子目录")},
+    ] + double_click(4, "atlas-dir:A\\子目录"), frames=12)
+    assert normal_after["atlas"]["treeSearch"] == ""
+    assert normal_after["atlas"]["expandedDirectories"] == normal_before["atlas"]["expandedDirectories"]
+    assert abs(normal_after["atlas"]["treeScrollY"] - normal_before["atlas"]["treeScrollY"]) < 1
 
     # 根目录是浏览锚点，不能直接走右键兼容打包流程。
     root_start = run(exe, "root_directory_start", [
