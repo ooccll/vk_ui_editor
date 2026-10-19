@@ -667,7 +667,7 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
             static_cast<double>(st.canvas.previewCanvasHeight), &(*frame.indexRef));
     }
     // 视觉边界不再在打开时全量预计算：每个带精灵/文字的节点都要跑一次全画布渲染
-    // （3200x1800 帧缓冲 + 全图像素扫描），上千节点的面板会因此卡住数秒到数十秒。
+    // （当前画布尺寸各加一圈余量的帧缓冲 + 全图像素扫描），上千节点的面板会因此卡住数秒到数十秒。
     // 改为由 lookupVisualBounds 在真正要显示测距时按需探测并缓存（见 WorkspaceState::visualBounds）。
     if (!frame.gpuRendered && !frame.incremental) st.preview.lastImage = std::move(frame.fresh);   // 增量时已就地改写 st.lastImage
     // 本帧整图已与本次布局一致：刷新增量基准并清空脏标记（下一帧才可继续增量）。
