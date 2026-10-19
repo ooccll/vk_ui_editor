@@ -32,6 +32,19 @@ std::string withSlashes(std::string s) {
     for (auto& c : s) if (c == '\\') c = '/';
     return s;
 }
+std::string pathUtf8(const fs::path& path) {
+#ifdef _WIN32
+    const auto wide = path.wstring();
+    if (wide.empty()) return {};
+    const int size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    if (size <= 0) return {};
+    std::string out(size, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), size, nullptr, nullptr);
+    return out;
+#else
+    return path.generic_string();
+#endif
+}
 
 std::vector<std::string> splitSlashes(const std::string& s) {
     std::vector<std::string> parts;
@@ -237,7 +250,7 @@ ProjectPaths detectProjectPaths(const std::string& prefabPath) {
     ProjectPaths paths;
     std::error_code ec;
     const fs::path abs = fs::absolute(u8path(prefabPath), ec);
-    const std::string normalized = withSlashes(abs.u8string());
+    const std::string normalized = withSlashes(pathUtf8(abs));
     const std::vector<std::string> parts = splitSlashes(normalized);
 
     std::string projectRoot;
@@ -245,7 +258,7 @@ ProjectPaths detectProjectPaths(const std::string& prefabPath) {
         if (toLower(parts[i]) != "assets") continue;
         const fs::path candidate = u8path(joinParts(parts, i));
         if (fs::exists(candidate / "assets" / "Prefab", ec)) {
-            projectRoot = candidate.u8string();
+            projectRoot = pathUtf8(candidate);
             break;
         }
     }
@@ -258,9 +271,9 @@ ProjectPaths detectProjectPaths(const std::string& prefabPath) {
     const fs::path project = u8path(projectRoot);
     const fs::path toolsRoot = project.parent_path().parent_path();
     const fs::path repoRoot = toolsRoot.parent_path();
-    paths.clientMui = (repoRoot / "client" / "mui").u8string();
-    paths.atlasRoot = (repoRoot / "client" / "mui" / "UIAtlas2").u8string();
-    paths.prefabRoot = (project / "assets" / "Prefab").u8string();
+    paths.clientMui = pathUtf8(repoRoot / "client" / "mui");
+    paths.atlasRoot = pathUtf8(repoRoot / "client" / "mui" / "UIAtlas2");
+    paths.prefabRoot = pathUtf8(project / "assets" / "Prefab");
     return paths;
 }
 
