@@ -77,7 +77,7 @@ def run(exe: Path, name: str, actions, frames=36):
 
 def state(report):
     atlas = report["atlas"]
-    for key in ("atlasRoot", "selectedDir", "atlasDirs", "atlasImages", "lastEdit"):
+    for key in ("atlasRoot", "selectedDir", "atlasDirs", "atlasImages", "lastEdit", "expandedDirectories", "canStart"):
         assert key in atlas, ("testState missing atlas editor field", key, atlas)
     return atlas
 
@@ -128,6 +128,9 @@ def main():
     for control in ("atlas-tree-search", "atlas-tree-clear", "atlas-view-grid", "atlas-view-list", "atlas-thumbnail-size", "atlas-preview"):
         assert control in report["controls"], control
     assert "atlas-refresh-editor" not in report["controls"]
+    tree = report["controls"]["atlas-directory-tree"]
+    close = report["controls"]["atlas-close"]
+    assert close[1] > tree[3], (tree, close)
     assert (ATLAS / "A" / "重命名.png").is_file()
     assert not (ATLAS / "A" / "单张.png").exists()
     assert not (ATLAS / "A" / "甲.png").exists()
@@ -136,6 +139,41 @@ def main():
     assert (ATLAS / "A" / "子目录" / "乙.png").is_file() is False
     assert (ATLAS / "A" / "粘贴模拟.png").is_file()
     assert (ATLAS / "A" / "子目录" / "单张.png").is_file()
+
+    # 打开嵌套目录时自动展开父目录；箭头只影响展开状态，不改变当前目录。
+    fixture()
+    nested = run(exe, "nested_directory_location", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A" / "子目录")},
+    ], frames=10)
+    nested_atlas = state(nested)
+    assert str(ATLAS / "A" / "子目录") == nested_atlas["selectedDir"]
+    assert str(ATLAS) in nested_atlas["expandedDirectories"]
+    assert str(ATLAS / "A") in nested_atlas["expandedDirectories"]
+    assert "atlas-dir:A" in nested["controls"]
+    assert "atlas-dir:A\\子目录" in nested["controls"]
+
+    collapsed = run(exe, "nested_directory_collapse", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A" / "子目录")},
+    ] + click(4, "atlas-tree-toggle:A"), frames=10)
+    assert "atlas-dir:A" in collapsed["controls"]
+    assert "atlas-dir:A\\子目录" not in collapsed["controls"]
+
+    # 搜索只过滤目录树，匹配的嵌套目录会带出父级路径并自动展开。
+    searched = run(exe, "nested_directory_search", [
+        {"frame": 2, "op": "atlas-editor-open"},
+        {"frame": 4, "op": "atlas-tree-search", "query": "子目录"},
+    ], frames=10)
+    assert "atlas-dir:A" in searched["controls"]
+    assert "atlas-dir:A\\子目录" in searched["controls"]
+
+    # 根目录是浏览锚点，不能直接走右键兼容打包流程。
+    root_start = run(exe, "root_directory_start", [
+        {"frame": 2, "op": "atlas-editor-open"},
+        {"frame": 4, "op": "atlas-select-dir", "path": str(ATLAS)},
+        {"frame": 6, "op": "atlas-start"},
+    ], frames=10)
+    assert root_start["atlas"]["starts"] == 0
+    assert "请选择 UIAtlas2 下的图集源目录" in root_start["atlas"]["error"]
     print("All atlas editor checks passed.", flush=True)
 
 

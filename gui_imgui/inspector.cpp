@@ -354,27 +354,6 @@ void clippedText(ImDrawList* draw, ImVec2 pos, float width, const std::string& t
     draw->AddText(pos, color, label.c_str());
     draw->PopClipRect();
 }
-bool viewButton(const char* id, bool active, bool grid) {
-    const float size = ImGui::GetFrameHeight();
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const bool pressed = ImGui::InvisibleButton(id, ImVec2(size, size));
-    auto* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(p, ImVec2(p.x + size, p.y + size), ImGui::GetColorU32(active ? ImGuiCol_ButtonActive :
-        ImGui::IsItemHovered() ? ImGuiCol_ButtonHovered : ImGuiCol_Button), 2);
-    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
-    if (grid) {
-        for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
-            const ImVec2 a(p.x + size * (0.25f + x * 0.30f), p.y + size * (0.25f + y * 0.30f));
-            draw->AddRectFilled(a, ImVec2(a.x + size * 0.20f, a.y + size * 0.20f), color);
-        }
-    } else for (int y = 0; y < 3; ++y) {
-        const float top = p.y + size * (0.25f + y * 0.22f);
-        draw->AddRectFilled(ImVec2(p.x + size * 0.24f, top), ImVec2(p.x + size * 0.32f, top + size * 0.08f), color);
-        draw->AddRectFilled(ImVec2(p.x + size * 0.42f, top), ImVec2(p.x + size * 0.76f, top + size * 0.08f), color);
-    }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", grid ? "缩略图网格" : "资源列表");
-    return pressed;
-}
 bool copyIconButton(const char* id, const char* tooltip, ImVec4* outRect = nullptr) {
     const float size = ImGui::GetFrameHeight();
     const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -3381,9 +3360,9 @@ void Inspector::spritePicker() {
         // 中列：缩略图网格。
         ImGui::TableSetColumnIndex(1);
         ImGui::BeginChild("##reference-browser", ImVec2(0, bodyHeight));
-        if (viewButton("##grid-view", picker_.grid, true)) { picker_.grid = true; picker_.scrollSelection = true; }
+        if (ui::viewButton("##grid-view", picker_.grid, true)) { picker_.grid = true; picker_.scrollSelection = true; }
         record("reference-grid"); ImGui::SameLine();
-        if (viewButton("##list-view", !picker_.grid, false)) { picker_.grid = false; picker_.scrollSelection = true; }
+        if (ui::viewButton("##list-view", !picker_.grid, false)) { picker_.grid = false; picker_.scrollSelection = true; }
         record("reference-list"); ImGui::SameLine();
         ImGui::SetNextItemWidth(std::min(140 * scale_, ImGui::GetContentRegionAvail().x));
         if (ImGui::SliderFloat("缩略图", &picker_.thumbnailSize, 64, 160, "%.0f px", ImGuiSliderFlags_AlwaysClamp))

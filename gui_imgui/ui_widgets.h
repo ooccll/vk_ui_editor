@@ -36,6 +36,33 @@ struct DialogButton {
     float width = 0.0f;
 };
 
+// Compact grid/list toggle used by resource pickers and image browsers. Draw the
+// glyph with primitives instead of relying on a font symbol that may be missing
+// from the active CJK font.
+inline bool viewButton(const char* id, bool active, bool grid) {
+    const float size = ImGui::GetFrameHeight();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(size, size));
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(p, ImVec2(p.x + size, p.y + size), ImGui::GetColorU32(
+        active ? ImGuiCol_ButtonActive : ImGui::IsItemHovered() ? ImGuiCol_ButtonHovered : ImGuiCol_Button), 2);
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    if (grid) {
+        for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
+            const ImVec2 a(p.x + size * (0.25f + x * 0.30f), p.y + size * (0.25f + y * 0.30f));
+            draw->AddRectFilled(a, ImVec2(a.x + size * 0.20f, a.y + size * 0.20f), color);
+        }
+    } else for (int y = 0; y < 3; ++y) {
+        const float top = p.y + size * (0.25f + y * 0.22f);
+        draw->AddRectFilled(ImVec2(p.x + size * 0.24f, top),
+                            ImVec2(p.x + size * 0.32f, top + size * 0.08f), color);
+        draw->AddRectFilled(ImVec2(p.x + size * 0.42f, top),
+                            ImVec2(p.x + size * 0.76f, top + size * 0.08f), color);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", grid ? "缩略图网格" : "资源列表");
+    return pressed;
+}
+
 // 不足 4 个汉字的短按钮（确定/取消/保存/放弃…）也按 4 个汉字的最小宽度绘制，
 // 使同一行按钮宽度统一；超过 4 字的文案按自身宽度。4 个全角汉字等宽，取 4 字样本即可。
 inline float dialogButtonTextWidth(const char* label) {

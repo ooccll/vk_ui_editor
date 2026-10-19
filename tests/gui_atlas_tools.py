@@ -137,6 +137,12 @@ def main():
     assert 'atlas-with-ktx' not in opened['controls']
     assert Path(opened['atlas']['output']) == MUI / 'UIAtlas2'
     assert opened['atlas']['starts'] == 0
+    path_layout = run(exe, 'pack_path_layout', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') + [
+        {'frame': 10, 'op': 'atlas-select-dir', 'path': str(PROJECT / 'UIAtlas2' / '测试')},
+        {'frame': 12, 'op': 'atlas-add-files', 'paths': [str(SOURCE / '红色.png')]},
+    ], frames=18)
+    assert {'atlas-output-paths', 'atlas-source-directory-title', 'atlas-output-path-title'} <= path_layout['controls'].keys()
+    assert path_layout['controls']['atlas-output-paths'][3] < path_layout['controls']['atlas-close'][1]
     for scale in [1.5, 2]:
         opened = run(exe, 'pack_dialog_dpi_' + str(scale), click(3, 'menu-atlas') + click(7, 'menu-atlas-pack'), frames=14, scale=scale)
         assert opened['atlas']['open'] and 'atlas-start' in opened['controls']
