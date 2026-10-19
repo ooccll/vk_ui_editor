@@ -1,5 +1,6 @@
 #include "editor_context.h"
 #include "editor_platform.h"
+#include "atlas_tools.h"
 #include "editor_ai_panel.h"
 #include "editor_log.h"
 #include "editor_reference.h"
@@ -558,10 +559,21 @@ LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_DROPFILES) {
         const HDROP drop = reinterpret_cast<HDROP>(wParam);
         POINT point{};
-        if (DragQueryPoint(drop, &point) && aiHandleDropFiles(app, drop, point)) DragFinish(drop);
-        else receiveReferenceDrop(app, hwnd, drop);
+        // The atlas editor owns drops that land in its modal first. Keep the
+        // handle alive until the consumer has copied all paths; only the
+        // consumer that returns true is responsible for cleanup. The AI and
+        // reference handlers retain their existing fallback behavior.
+        const bool hasPoint = DragQueryPoint(drop, &point);
+        if (hasPoint && atlas::handleDropFiles(drop, point)) {
+            DragFinish(drop);
+        } else if (hasPoint && aiHandleDropFiles(app, drop, point)) {
+            DragFinish(drop);
+        } else {
+            receiveReferenceDrop(app, hwnd, drop);
+        }
         return 0;
     }
+    if (msg == WM_PASTE && atlas::handlePaste()) return 0;
     if (msg == WM_PASTE && aiHandlePaste(app)) return 0;
     aiHandleImeMessage(app, msg, wParam);
     if (app.platform.nodeDragCursor.handleMessage(msg, lParam)) return TRUE;
