@@ -368,7 +368,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
             const ImVec2 size(s.previewWidth * factor, s.previewHeight * factor), origin(pmin.x + ((pmax.x - pmin.x) - size.x) * .5f, pmin.y + ((pmax.y - pmin.y) - size.y) * .5f);
             ImGui::GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(s.previewTexture), origin, ImVec2(origin.x + size.x, origin.y + size.y)); record("atlas-preview-image");
         } else ImGui::TextDisabled("未选择图片");
-        ImGui::EndChild();
+        ImGui::EndChild(); record("atlas-preview");
         drawReadOnlyPath(s, "##atlas-preview-path", s.selectedImage, record, true);
         if (s.previewWidth > 0) ImGui::TextDisabled("%d × %d px", s.previewWidth, s.previewHeight);
         ImGui::EndChild();
