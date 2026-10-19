@@ -74,6 +74,7 @@ struct State {
     std::string refreshProject;
     std::string sourceDir, packDir, ktxDir, stage, error;
     std::string projectRoot, atlasRoot, selectedDir, deletePath, renamePath, newDirectoryParent, pendingCopySource, pendingCopyTarget;
+    std::string pendingSelectedDir;
     std::string selectedImage;
     std::array<char, 1024> name{};
     std::array<char, 1024> renameName{};
@@ -661,15 +662,15 @@ bool drawAtlasTree(const Record& record) {
     rebuildTreeRows(s);
     if (s.treeScrollTop) { ImGui::SetScrollY(0); s.treeScrollTop = false; }
     for (const int rowIndex : s.visibleTreeRows) {
-        const auto& row = s.treeRows[rowIndex];
-        const auto& dir = row.path;
-        const auto& rel = row.relative;
+        const auto row = s.treeRows[rowIndex];
+        const auto dir = row.path;
+        const auto rel = row.relative;
         const int depth = row.depth;
         const bool selected = dir == s.selectedDir;
         ImGui::PushID(dir.c_str());
         const float indent = depth ? depth * ImGui::GetStyle().IndentSpacing : 0.0f;
         if (indent > 0.0f) ImGui::Indent(indent);
-        const auto& label = row.label;
+        const auto label = row.label;
         const bool hasChild = row.hasChild;
         if (hasChild) {
             bool& open = s.treeOpen[dir]; if (dir == s.atlasRoot && !s.treeOpen.count(dir)) open = true;
@@ -686,10 +687,9 @@ bool drawAtlasTree(const Record& record) {
             // its textures, clears the selected image and rescans the directory),
             // and no click may move the tree: reveal only stays for callers that
             // locate a directory on purpose.
-            if (dir != s.selectedDir) setSelectedDir(dir, /*reveal=*/false);
+            if (dir != s.selectedDir) s.pendingSelectedDir = dir;
             // Selecting a directory also opens its children; the arrow still owns collapsing.
             if (hasChild) s.treeOpen[dir] = true;
-            changed = true;
         }
         // A double-click is a navigation gesture only while filtering: it clears the
         // filter, keeps the selection and re-opens its path. The reveal is deferred
@@ -724,7 +724,7 @@ bool drawAtlasTree(const Record& record) {
 }
 // Keep the output-path detail panel at roughly five text rows.
 float outputPathPanelHeight(const State& s) {
-    if (!s.preview.value("ok", false)) return 0.0f;
+    if (!s.request.pack && !s.preview.value("ok", false)) return 0.0f;
     const auto& style = ImGui::GetStyle();
     return style.WindowPadding.y * 2 + ImGui::GetTextLineHeight() * 5.0f;
 }
@@ -975,8 +975,8 @@ void pollBrowser(State& s) {
     }
     for (auto& result : ready) {
         if (result.generation != s.browserGeneration) continue;
-        s.atlasBrowserLoading = false;
         if (!result.error.empty()) {
+            s.atlasBrowserLoading = false;
             s.atlasBrowserReady = false;
             s.error = result.error;
             continue;
@@ -988,6 +988,7 @@ void pollBrowser(State& s) {
         s.atlasImages = std::move(result.images);
         s.atlasBrowserReady = result.metadataReady;
         if (result.metadataReady && result.inputFiles.is_null() && result.preview.is_null()) continue;
+        s.atlasBrowserLoading = false;
         s.request.inputs = {s.selectedDir};
         s.inputFiles = std::move(result.inputFiles);
         s.preview = std::move(result.preview);
@@ -1103,6 +1104,10 @@ void open(bool pack, const std::string& projectRoot = {}) {
 }
 void start(bool overwrite) {
     auto& s = state(); if (busy()) return;
+    if (s.request.pack && s.atlasBrowserLoading) {
+        s.error = "正在加载图集信息，请稍候";
+        return;
+    }
     if (s.request.pack && !s.atlasRoot.empty() && norm(textPath(s.selectedDir)) == norm(textPath(s.atlasRoot))) {
         s.error = "请选择 UIAtlas2 下的图集源目录";
         return;
@@ -1301,18 +1306,24 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         } record("atlas-output-folder");
         ImGui::SameLine(); ImGui::TextWrapped("%s", s.request.output.empty() ? "尚未选择" : s.request.output.c_str());
     }
-    if (s.preview.value("ok", false)) {
+    if (s.request.pack || s.preview.value("ok", false)) {
         ImGui::BeginChild("atlas-output-paths", ImVec2(0, outputPathPanelHeight(s)),
                           ImGuiChildFlags_Borders, ImGuiWindowFlags_AlwaysVerticalScrollbar);
-        ImGui::TextUnformatted("原PNG保存到：");
-        record("atlas-source-directory-title");
-        drawReadOnlyPath(s, "##atlas-source-directory", s.preview.value("source_directory", std::string()), record, true);
-        ImGui::TextUnformatted("查看成品保存路径");
-        record("atlas-output-path-title");
-        for (size_t i = 0; i < s.preview["targets"].size(); ++i) {
-            const auto& target = s.preview["targets"][i];
-            std::string id = "##atlas-target-" + std::to_string(i);
-            drawReadOnlyPath(s, id.c_str(), target.get<std::string>(), record, true);
+        if (s.request.pack && s.atlasBrowserLoading) {
+            ImGui::TextDisabled("正在加载图集信息…");
+        } else if (s.preview.value("ok", false)) {
+            ImGui::TextUnformatted("原PNG保存到：");
+            record("atlas-source-directory-title");
+            drawReadOnlyPath(s, "##atlas-source-directory", s.preview.value("source_directory", std::string()), record, true);
+            ImGui::TextUnformatted("查看成品保存路径");
+            record("atlas-output-path-title");
+            for (size_t i = 0; i < s.preview["targets"].size(); ++i) {
+                const auto& target = s.preview["targets"][i];
+                std::string id = "##atlas-target-" + std::to_string(i);
+                drawReadOnlyPath(s, id.c_str(), target.get<std::string>(), record, true);
+            }
+        } else if (s.request.pack) {
+            ImGui::TextDisabled("当前目录没有可处理的 PNG 图片");
         }
         ImGui::EndChild(); record("atlas-output-paths");
     }
@@ -1337,7 +1348,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     }
     const ui::DialogButton buttons[] = {
         {s.request.pack ? "打包图集" : "确认生成", "atlas-start", ui::kPrimaryButton,
-            !busy() && count > 0 && s.preview.value("ok", false) &&
+            !busy() && !s.atlasBrowserLoading && count > 0 && s.preview.value("ok", false) &&
             (!s.request.pack || s.selectedDir != s.atlasRoot)},
         {busy() ? "取消任务" : "关闭", "atlas-close", nullptr, true}
     };
@@ -1436,6 +1447,14 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::EndPopup();
     }
     ImGui::EndPopup();
+    if (!s.pendingSelectedDir.empty()) {
+        const std::string selectedDir = std::move(s.pendingSelectedDir);
+        s.pendingSelectedDir.clear();
+        if (selectedDir != s.selectedDir) {
+            setSelectedDir(selectedDir, /*reveal=*/false);
+            save();
+        }
+    }
 }
 void shutdown(const TextureRelease& release) { auto& s = state(); if (release) s.release = release; releaseTextures(s); if (s.cancel) s.cancel->store(true); if (s.pending.valid()) { s.pending.wait(); poll(); } }
 bool handleDropFiles(HDROP drop, POINT point) {
@@ -1529,7 +1548,7 @@ ordered_json testState() {
         {"editorRoot", s.atlasRoot}, {"directories", s.atlasDirs}, {"selectedDirectory", s.selectedDir},
         {"thumbnails", s.atlasImages}, {"atlasRoot", s.atlasRoot}, {"atlasDirs", s.atlasDirs},
         {"selectedDir", s.selectedDir}, {"atlasImages", s.atlasImages},
-        {"selectedImage", s.selectedImage}, {"treeSearch", s.treeSearch.data()}, {"gridView", s.gridView},
+        {"selectedImage", s.selectedImage}, {"pendingSelectedDir", s.pendingSelectedDir}, {"treeSearch", s.treeSearch.data()}, {"gridView", s.gridView},
         {"newDirectoryParent", s.newDirectoryParent}, {"newDirectoryName", s.newDirectoryName.data()},
         {"thumbnailSize", s.thumbnailSize}, {"previewMode", s.previewMode},
         {"treeScrollY", s.treeScrollY}, {"treeScrollTop", s.treeScrollTop},
@@ -1538,7 +1557,7 @@ ordered_json testState() {
         {"dirMenuOpenFrames", s.dirMenuOpenFrames},
         {"browserLoading", s.atlasBrowserLoading}, {"thumbnailLoaded", s.textures.size()},
         {"thumbnailPending", thumbnailPending}, {"thumbnailQueued", thumbnailQueued},
-        {"expandedDirectories", expanded}, {"canStart", !busy() && count > 0 && s.preview.is_object() && s.preview.value("ok", false) &&
+        {"expandedDirectories", expanded}, {"canStart", !busy() && !s.atlasBrowserLoading && count > 0 && s.preview.is_object() && s.preview.value("ok", false) &&
             (!s.request.pack || s.selectedDir != s.atlasRoot)},
         {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.newDirectoryRequested || s.overwriteSourceRequested},
         {"lastEdit", s.lastEdit}, {"error", s.error},
