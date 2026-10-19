@@ -91,7 +91,7 @@ void setSelectedDir(const std::string& dir) {
     auto& s = state();
     if (!s.atlasRoot.empty() && !insideAtlasRoot(norm(u8path(dir)), s.atlasRoot)) { s.error = "目录不在 UIAtlas2 根目录内"; return; }
     releaseTextures(s); s.selectedDir = norm(u8path(dir)); s.request.inputs = {s.selectedDir};
-    s.sourceDir = s.selectedDir; s.request.output = s.selectedDir;
+    s.sourceDir = s.selectedDir;
     s.atlasImages.clear(); std::error_code ec;
     if (fs::is_directory(u8path(s.selectedDir), ec)) for (const auto& entry : fs::directory_iterator(u8path(s.selectedDir), ec))
         if (!ec && entry.is_regular_file(ec) && isPng(entry.path())) s.atlasImages.push_back(norm(entry.path()));
@@ -116,7 +116,7 @@ void refreshAtlasImages() {
         for (const auto& entry : fs::directory_iterator(u8path(s.selectedDir), ec)) if (!ec && entry.is_regular_file(ec) && isPng(entry.path())) s.atlasImages.push_back(norm(entry.path()));
         std::sort(s.atlasImages.begin(), s.atlasImages.end());
     }
-    if (!s.selectedDir.empty()) { s.request.inputs = {s.selectedDir}; s.request.output = s.selectedDir; s.inputFiles = inventory(s.request); s.preview = inspect(s.request); }
+    if (!s.selectedDir.empty()) { s.request.inputs = {s.selectedDir}; s.inputFiles = inventory(s.request); s.preview = inspect(s.request); }
 }
 void importPaths(const std::vector<std::string>& paths, bool overwrite = false) {
     auto& s = state(); if (s.selectedDir.empty()) { s.error = "请先选择目标图集目录"; return; }
