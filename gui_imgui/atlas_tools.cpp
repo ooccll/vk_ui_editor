@@ -202,7 +202,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
     if (ImGui::Button("添加图片")) { const auto paths = picker(owner, s.selectedDir, false); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-files");
     ImGui::SameLine(); if (ImGui::Button("添加目录")) { const auto paths = picker(owner, s.selectedDir, true); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-directory");
     ImGui::SameLine(); if (ImGui::Button("粘贴图片")) handlePaste(); record("atlas-paste-image");
-    ImGui::SameLine(); if (ImGui::Button("刷新")) { scanAtlasBrowser(fs::path(s.atlasRoot).parent_path().parent_path().u8string()); setSelectedDir(s.selectedDir); changed = true; } record("atlas-refresh-editor");
+    ImGui::SameLine(); if (ImGui::Button("刷新")) { scanAtlasBrowser(pathText(textPath(s.atlasRoot).parent_path().parent_path())); setSelectedDir(s.selectedDir); changed = true; } record("atlas-refresh-editor");
     ImGui::Separator();
     const float leftWidth = std::max(170.0f * scale, ImGui::GetContentRegionAvail().x * 0.30f);
     if (ImGui::BeginTable("atlas-editor-columns", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable)) {
@@ -330,7 +330,7 @@ void open(bool pack, const std::string& projectRoot = {}) {
         if (pack) {
             s.request.rightClick = true;
             if (!projectRoot.empty()) {
-                s.atlasRoot = norm(u8path(projectRoot) / "assets" / "UIAtlas2");
+                s.atlasRoot = norm(textPath(projectRoot) / L"assets" / L"UIAtlas2");
                 scanAtlasBrowser(projectRoot);
                 if (s.selectedDir.empty() || s.selectedDir == s.atlasRoot) s.selectedDir = s.atlasRoot;
                 s.request.inputs = {s.selectedDir}; s.request.output = s.selectedDir; s.sourceDir = s.selectedDir;
@@ -636,8 +636,8 @@ bool handlePaste() {
     auto& s = state(); if (!s.open || !s.request.pack || s.selectedDir.empty() || busy() || !s.dropFocused) return false;
     pr::Image image; std::string error; if (!editor::captureClipboardImage(image, error) || image.empty()) { s.error = error; return false; }
     std::string png, encodeError; if (!pr::encodePngRgba(image, png, encodeError)) { s.error = encodeError; return false; }
-    const auto target = (u8path(s.selectedDir) / u8path("剪贴板.png")).u8string();
-    const fs::path tmp = u8path(s.selectedDir) / ".剪贴板.png.tmp";
+    const auto target = pathText(textPath(s.selectedDir) / L"剪贴板.png");
+    const fs::path tmp = textPath(s.selectedDir) / L".剪贴板.png.tmp";
     if (!writeFileBin(tmp, png, error)) { s.error = error; return false; }
     std::error_code ec;
     if (fs::exists(u8path(target), ec)) { s.pendingCopySource = tmp.u8string(); s.pendingCopyTarget = target; s.overwriteSourceRequested = true; return true; }
@@ -662,7 +662,7 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
         s.result = action.value("result", ordered_json::object()); s.error = s.result.value("error", std::string());
     }
     else if (op == "atlas-refresh") {
-        if (action.value("editor", false) || s.request.pack) { s.atlasRoot = norm(u8path(projectRoot) / "assets" / "UIAtlas2"); scanAtlasBrowser(projectRoot); setSelectedDir(action.value("directory", s.atlasRoot)); s.open = true; s.openRequested = true; }
+        if (action.value("editor", false) || s.request.pack) { s.atlasRoot = norm(textPath(projectRoot) / L"assets" / L"UIAtlas2"); scanAtlasBrowser(projectRoot); setSelectedDir(action.value("directory", s.atlasRoot)); s.open = true; s.openRequested = true; }
         else startRefresh(projectRoot);
     }
     else if (op == "atlas-choice") s.choices.push_back(action.value("paths", std::vector<std::string>()));
@@ -676,7 +676,7 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
         s.config = configuration(s.request.pack); s.result = {}; refresh();
     } else if (op == "atlas-editor-open") {
         if (busy()) { error = "atlas task is busy"; return true; }
-        s.request = {}; s.request.pack = true; s.request.rightClick = true; s.atlasRoot = norm(u8path(projectRoot) / "assets" / "UIAtlas2");
+        s.request = {}; s.request.pack = true; s.request.rightClick = true; s.atlasRoot = norm(textPath(projectRoot) / L"assets" / L"UIAtlas2");
         scanAtlasBrowser(projectRoot); setSelectedDir(action.value("directory", s.atlasRoot)); s.open = true; s.openRequested = true; s.lastEdit.clear();
     } else if (op == "atlas-select-dir") {
         setSelectedDir(action.value("path", s.atlasRoot));
@@ -689,7 +689,7 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
     } else if (op == "atlas-paste-image") {
         const auto source = action.value("source", std::string()); if (!source.empty()) importPaths({source});
     } else if (op == "atlas-refresh-editor") {
-        if (!s.atlasRoot.empty()) { scanAtlasBrowser(fs::path(s.atlasRoot).parent_path().parent_path().u8string()); setSelectedDir(s.selectedDir.empty() ? s.atlasRoot : s.selectedDir); }
+        if (!s.atlasRoot.empty()) { scanAtlasBrowser(pathText(textPath(s.atlasRoot).parent_path().parent_path())); setSelectedDir(s.selectedDir.empty() ? s.atlasRoot : s.selectedDir); }
     } else if (op == "atlas-start") start(action.value("overwrite", false));
     else if (op == "atlas-cancel") { if (s.cancel) s.cancel->store(true); }
     else if (op == "atlas-wait") {
