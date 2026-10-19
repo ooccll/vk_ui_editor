@@ -61,7 +61,7 @@ def double_click(frame, target):
     return click(frame, target) + click(frame + 3, target)
 
 
-def run(exe: Path, name: str, actions, frames=36):
+def run(exe: Path, name: str, actions, frames=36, extra=()):
     OUT.mkdir(parents=True, exist_ok=True)
     script = OUT / (name + "_script.json")
     report = OUT / (name + ".json")
@@ -71,7 +71,7 @@ def run(exe: Path, name: str, actions, frames=36):
     env["PREFAB_PREVIEW_ATLAS_TOOLS"] = str(PROJECT / "Tools")
     args = [str(exe), "--prefab-root", str(PREFABS), "--no-auto-index", "--no-state",
             "--shot", str(OUT / (name + ".png")), "--shot-frames", str(frames),
-            "--edit-script", str(script), "--edit-report", str(report)]
+            "--edit-script", str(script), "--edit-report", str(report)] + list(extra)
     process = subprocess.run(args, cwd=ROOT, env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, timeout=90)
     assert process.returncode == 0 and report.exists(), (name, process.returncode,
@@ -195,6 +195,21 @@ def main():
     # Every level is indented relative to its parent, including the first level under the root.
     assert expanded["controls"]["atlas-dir:A"][0] > expanded["controls"]["atlas-dir:."][0]
     assert expanded["controls"]["atlas-dir:A\\子目录"][0] > expanded["controls"]["atlas-dir:A"][0]
+
+    # 右键目录行必须弹出菜单，且不能顺带把打包弹窗关掉。
+    menu_base = run(exe, "directory_context_menu_base", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A" / "子目录")},
+    ], frames=10)
+    menu_row = menu_base["controls"]["atlas-dir:A\\子目录"]
+    menu_x = (menu_row[0] + menu_row[2]) / 2
+    menu_y = (menu_row[1] + menu_row[3]) / 2
+    menu = run(exe, "directory_context_menu", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A" / "子目录")},
+    ], frames=20, extra=[
+        "--rclick", f"rclick:{menu_x:.0f},{menu_y:.0f};hover:5,5;hover:6,6",
+    ])
+    assert menu["atlas"]["open"] is True, menu["atlas"]
+    assert menu["atlas"]["dirMenuOpenFrames"] >= 2, menu["atlas"]
 
     # 搜索只过滤目录树，匹配的嵌套目录会带出父级路径并自动展开。
     searched = run(exe, "nested_directory_search", [

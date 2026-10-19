@@ -68,6 +68,9 @@ struct State {
     int directoryLoads = 0;
     int selectionReveals = 0;
     int edgeReveals = 0;
+    // Diagnostics for the directory context menu: how many frames the popup
+    // stayed open. Used by the GUI test to assert right-click opens a menu.
+    int dirMenuOpenFrames = 0;
     std::array<char, 4096> pathBuffer{};
     std::string pathBufferKey;
     std::array<char, 4096> pathBuffer2{};
@@ -386,6 +389,7 @@ bool drawAtlasTree(const Record& record) {
         }
         record((std::string("atlas-dir:") + rel).c_str());
         if (ImGui::BeginPopupContextItem("##atlas-dir-menu")) {
+            ++s.dirMenuOpenFrames;
             if (ImGui::MenuItem("打开目录")) openExplorer(dir);
             if (ImGui::MenuItem("重命名")) openRename(dir);
             if (ImGui::MenuItem("移入回收站")) openDelete(dir);
@@ -801,11 +805,18 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             ImVec2(maxWidth, viewport->WorkSize.y - 32 * scale));
     }
     bool openValue = s.open;
+    const ImGuiID modalId = ImGui::GetCurrentWindow()->GetID(title);
     const bool running = busy() || (s.layoutTest && s.layoutRunning);
     const auto flags = ImGuiWindowFlags_NoSavedSettings | (s.refreshing
         ? ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
         : (s.request.pack ? ImGuiWindowFlags_None : ImGuiWindowFlags_AlwaysAutoResize));
-    if (!ImGui::BeginPopupModal(title, running ? nullptr : &openValue, flags)) { s.open = false; return; }
+    if (!ImGui::BeginPopupModal(title, running ? nullptr : &openValue, flags)) {
+        // A stacked popup (such as the directory context menu) can momentarily
+        // make BeginPopupModal's level-based open check fail and clear p_open.
+        // Keep the dialog unless its modal popup is gone from the whole stack.
+        if (!ImGui::IsPopupOpen(modalId, ImGuiPopupFlags_AnyPopupLevel)) s.open = false;
+        return;
+    }
     s.open = openValue; bool changed = false;
     const ImVec2 dialogPos = ImGui::GetWindowPos(), dialogSize = ImGui::GetWindowSize();
     s.dialogMin = dialogPos;
@@ -1108,6 +1119,7 @@ ordered_json testState() {
         {"treeScrollY", s.treeScrollY}, {"treeScrollTop", s.treeScrollTop},
         {"directoryLoads", s.directoryLoads}, {"selectionReveals", s.selectionReveals},
         {"edgeReveals", s.edgeReveals},
+        {"dirMenuOpenFrames", s.dirMenuOpenFrames},
         {"expandedDirectories", expanded}, {"canStart", !busy() && count > 0 && s.preview.is_object() && s.preview.value("ok", false) &&
             (!s.request.pack || s.selectedDir != s.atlasRoot)},
         {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.overwriteSourceRequested},
