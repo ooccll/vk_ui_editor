@@ -52,8 +52,16 @@ std::wstring environment(const wchar_t* name) {
     wchar_t buf[32768]; const auto n = GetEnvironmentVariableW(name, buf, 32768);
     return n && n < 32768 ? std::wstring(buf, n) : std::wstring();
 }
+struct RightClickRoot {
+    // source is the canonical on-disk root accepted by AtlasPacker. outputRelative
+    // is the path below the configured MUI directory where the packer publishes
+    // the corresponding atlas files.  The assets/UIAtlas2 source tree has a
+    // different logical output root from the historical UIAtlas trees.
+    fs::path source, outputRelative;
+};
 struct Tools {
-    fs::path root, atlasPacker, plistToJson, packer, encoder, indexDir, indexExe, indexOutput, mui, rightClickSourceRoot;
+    fs::path root, atlasPacker, plistToJson, packer, encoder, indexDir, indexExe, indexOutput, mui;
+    std::vector<RightClickRoot> rightClickRoots;
     std::vector<fs::path> allowed;
 };
 Tools tools() {
@@ -79,11 +87,24 @@ Tools tools() {
     if (t.atlasPacker.empty()) t.atlasPacker = t.root / "TexUnpacker/AtlasPacker.exe";
     t.plistToJson = t.root / "TexUnpacker/PlistToJson.exe";
     const auto projectRoot = t.root.parent_path();
-    const auto legacyRoot = normalized(projectRoot.parent_path() / "UIAtlas");
-    const auto projectAtlas = normalized(projectRoot / "UIAtlas");
-    const auto projectAtlas2 = normalized(projectRoot / "UIAtlas2");
-    t.rightClickSourceRoot = fs::is_directory(legacyRoot) ? legacyRoot
-        : fs::is_directory(projectAtlas) ? projectAtlas : projectAtlas2;
+    const auto legacyRoot = projectRoot.parent_path() / "UIAtlas";
+    const auto projectAtlas = projectRoot / "UIAtlas";
+    const auto projectAtlas2 = projectRoot / "UIAtlas2";
+    const auto assetsAtlas2 = projectRoot / "assets" / "UIAtlas2";
+    // Prefer the Creator assets tree used by the atlas editor.  Keep all of the
+    // old right-click layouts as fallbacks; junctions are canonicalized and
+    // de-duplicated so a linked assets/UIAtlas2 does not create ambiguous maps.
+    auto addRightClickRoot = [&](const fs::path& source, const fs::path& outputRelative) {
+        if (!fs::is_directory(source)) return;
+        const auto canonical = normalized(source);
+        for (const auto& existing : t.rightClickRoots)
+            if (key(existing.source) == key(canonical)) return;
+        t.rightClickRoots.push_back({canonical, outputRelative});
+    };
+    addRightClickRoot(assetsAtlas2, fs::path("UIAtlas2"));
+    addRightClickRoot(legacyRoot, {});
+    addRightClickRoot(projectAtlas, {});
+    addRightClickRoot(projectAtlas2, {});
     t.packer = t.root / "TexturePacker/bin/TexturePacker.exe";
     t.encoder = t.root / "Astcenc/astcenc-sse2.exe";
     // SSE2 runs on all supported x64 machines; use AVX2 only when the OS enables its state too.
@@ -179,10 +200,16 @@ Prepared prepare(const Request& request) {
         if (p.tools.indexOutput.empty() || p.tools.mui.empty()) throw std::runtime_error("图集工具配置缺少有效的 MUI 或索引路径");
         p.sourceDirectory = normalized(u8path(request.inputs.front()));
         if (!fs::is_directory(p.sourceDirectory)) throw std::runtime_error("右键兼容打包的输入必须是目录");
-        if (!inside(p.sourceDirectory, p.tools.rightClickSourceRoot) || key(p.sourceDirectory) == key(p.tools.rightClickSourceRoot))
-            throw std::runtime_error("图集源目录必须位于右键工具的 UIAtlas 根目录下");
-        const auto relative = p.sourceDirectory.lexically_relative(p.tools.rightClickSourceRoot);
-        p.output = normalized(p.tools.mui / relative);
+        const RightClickRoot* sourceRoot = nullptr;
+        for (const auto& candidate : p.tools.rightClickRoots) {
+            if (inside(p.sourceDirectory, candidate.source) && key(p.sourceDirectory) != key(candidate.source)) {
+                sourceRoot = &candidate;
+                break;
+            }
+        }
+        if (!sourceRoot) throw std::runtime_error("图集源目录必须位于右键工具的 UIAtlas2 根目录下，且不能直接选择根目录");
+        const auto relative = p.sourceDirectory.lexically_relative(sourceRoot->source);
+        p.output = normalized(p.tools.mui / sourceRoot->outputRelative / relative);
         if (!inside(p.output, p.tools.mui)) throw std::runtime_error("右键图集输出路径超出 MUI 根目录");
         for (const auto* ext : {".png", ".plist", ".json", ".ktx", ".png.meta", ".plist.meta", ".json.meta", ".ktx.meta"})
             p.targets.push_back(p.output / u8path(p.sourceDirectory.filename().u8string() + ext));
