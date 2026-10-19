@@ -55,6 +55,11 @@ struct State {
     int previewMode = 0;
     float treeScrollY = 0.0f;
     bool ensureDirVisible = false;
+    // Diagnostics for the automated tests: how many times the editor really
+    // reloaded the selected directory, and how many times it scrolled the tree
+    // to reveal it. Both let a test tell a single click from a double-click.
+    int directoryLoads = 0;
+    int selectionReveals = 0;
     std::array<char, 4096> pathBuffer{};
     std::string pathBufferKey;
     std::array<char, 4096> pathBuffer2{};
@@ -104,7 +109,7 @@ void releaseTextures(State& s) {
     if (s.release && s.previewTexture) s.release(s.previewTexture);
     s.previewTexture = nullptr; s.previewPath.clear(); s.previewWidth = s.previewHeight = 0;
 }
-void expandSelectedPath(State& s);
+void expandSelectedPath(State& s, bool reveal = true);
 void scanAtlasBrowser(const std::string& projectRoot) {
     auto& s = state();
     fs::path root;
@@ -128,7 +133,7 @@ void scanAtlasBrowser(const std::string& projectRoot) {
     std::sort(s.atlasImages.begin(), s.atlasImages.end());
     expandSelectedPath(s);
 }
-void setSelectedDir(const std::string& dir) {
+void setSelectedDir(const std::string& dir, bool reveal = true) {
     auto& s = state();
     if (!s.atlasRoot.empty() && !insideAtlasRoot(norm(textPath(dir)), s.atlasRoot)) { s.error = "目录不在 UIAtlas2 根目录内"; return; }
     releaseTextures(s); s.selectedImage.clear(); s.selectedDir = norm(textPath(dir)); s.request.inputs = {s.selectedDir};
@@ -139,24 +144,28 @@ void setSelectedDir(const std::string& dir) {
     std::sort(s.atlasImages.begin(), s.atlasImages.end());
     s.request.inputs = {s.selectedDir};
     s.inputFiles = inventory(s.request); s.preview = inspect(s.request);
-    expandSelectedPath(s);
+    ++s.directoryLoads;
+    expandSelectedPath(s, reveal);
 }
-void expandSelectedPath(State& s) {
+// `reveal` asks the tree to scroll the selected directory into view. Clicks pass
+// false so clicking a row never moves the tree; programmatic selection keeps the
+// default and still locates the directory.
+void expandSelectedPath(State& s, bool reveal) {
+    s.ensureDirVisible = reveal;
     if (s.selectedDir.empty() || s.atlasRoot.empty()) return;
     if (norm(textPath(s.selectedDir)) == norm(textPath(s.atlasRoot))) {
         s.treeOpen[s.atlasRoot] = true;
-        s.ensureDirVisible = true;
         return;
     }
     fs::path current = textPath(s.selectedDir).parent_path();
     const fs::path root = textPath(s.atlasRoot);
     while (current != root && !current.empty()) { s.treeOpen[norm(current)] = true; current = current.parent_path(); }
-    s.treeOpen[s.atlasRoot] = true; s.ensureDirVisible = true;
+    s.treeOpen[s.atlasRoot] = true;
 }
-void clearTreeSearchKeepSelection(State& s, bool scrollTop = true) {
+void clearTreeSearchKeepSelection(State& s, bool scrollTop = true, bool reveal = true) {
     s.treeSearch[0] = '\0'; s.treeSearchKey.clear();
     if (scrollTop) s.treeScrollTop = true;
-    expandSelectedPath(s);
+    expandSelectedPath(s, reveal);
 }
 bool recyclePath(const std::string& path) {
     std::wstring w = textPath(path).wstring(); w.push_back(L'\0');
@@ -335,18 +344,25 @@ bool drawAtlasTree(const Record& record) {
             if (ImGui::ArrowButton("##toggle", open ? ImGuiDir_Down : ImGuiDir_Right)) open = !open;
             record((std::string("atlas-tree-toggle:") + rel).c_str()); ImGui::SameLine(0, 4.0f);
         } else ImGui::Dummy(ImVec2(ImGui::GetFrameHeight(), 0)), ImGui::SameLine(0, 4.0f);
-        const bool clicked = ImGui::Selectable(label.c_str(), selected);
+        // AllowDoubleClick makes ImGui suppress the second release of a double-click
+        // (ButtonBehavior's is_double_click_release), so the click action below runs
+        // once per single click instead of once per release.
+        const bool clicked = ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick);
         const bool doubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
         if (clicked && !doubleClicked) {
-            setSelectedDir(dir);
+            // Re-clicking the current directory must not reload it (which releases
+            // its textures, clears the selected image and rescans the directory),
+            // and no click may move the tree: reveal only stays for callers that
+            // locate a directory on purpose.
+            if (dir != s.selectedDir) setSelectedDir(dir, /*reveal=*/false);
             // Selecting a directory also opens its children; the arrow still owns collapsing.
             if (hasChild) s.treeOpen[dir] = true;
             changed = true;
         }
-        // A double-click is a navigation gesture only while filtering. In the
-        // normal tree it must not reselect the directory or alter its scroll.
-        if (doubleClicked && s.treeSearch[0]) clearTreeSearchKeepSelection(s, false);
-        if (selected && s.ensureDirVisible) { ImGui::SetScrollHereY(0.5f); s.ensureDirVisible = false; }
+        // A double-click is a navigation gesture only while filtering: it clears the
+        // filter, keeps the selection, re-opens its path and leaves the scroll alone.
+        if (doubleClicked && s.treeSearch[0]) clearTreeSearchKeepSelection(s, /*scrollTop=*/false, /*reveal=*/false);
+        if (selected && s.ensureDirVisible) { ImGui::SetScrollHereY(0.5f); s.ensureDirVisible = false; ++s.selectionReveals; }
         record((std::string("atlas-dir:") + rel).c_str());
         if (ImGui::BeginPopupContextItem("##atlas-dir-menu")) {
             if (ImGui::MenuItem("打开目录")) openExplorer(dir);
@@ -1068,6 +1084,7 @@ ordered_json testState() {
         {"selectedImage", s.selectedImage}, {"treeSearch", s.treeSearch.data()}, {"gridView", s.gridView},
         {"thumbnailSize", s.thumbnailSize}, {"previewMode", s.previewMode},
         {"treeScrollY", s.treeScrollY}, {"treeScrollTop", s.treeScrollTop},
+        {"directoryLoads", s.directoryLoads}, {"selectionReveals", s.selectionReveals},
         {"expandedDirectories", expanded}, {"canStart", !busy() && count > 0 && s.preview.is_object() && s.preview.value("ok", false) &&
             (!s.request.pack || s.selectedDir != s.atlasRoot)},
         {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.overwriteSourceRequested},

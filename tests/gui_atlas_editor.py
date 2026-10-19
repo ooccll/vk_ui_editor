@@ -28,6 +28,10 @@ def fixture():
     # Keep the tree small enough for deterministic thumbnail and directory order checks.
     for path in (PREFABS, ATLAS / "A" / "子目录", ATLAS / "B", EXTERNAL / "导入目录" / "子目录"):
         path.mkdir(parents=True, exist_ok=True)
+    # One scrollable sibling subtree: its filtered view is what makes
+    # 「双击清空过滤不移动目录树」可断言（行数超过一屏，居中定位才会真的滚动）。
+    for index in range(40):
+        (ATLAS / "Z滚动" / f"D{index:02d}").mkdir(parents=True, exist_ok=True)
     for path in ATLAS.rglob("*"):
         if path.is_file():
             path.unlink()
@@ -201,13 +205,21 @@ def main():
     assert "atlas-dir:A\\子目录" in searched["controls"]
 
     # Search double-click clears the filter and keeps the selected directory in view.
+    searched_single = run(exe, "nested_directory_search_select", [
+        {"frame": 2, "op": "atlas-editor-open"},
+        {"frame": 4, "op": "atlas-tree-search", "query": "子目录"},
+    ] + click(6, "atlas-dir:A\\子目录"), frames=14)
     searched_double = run(exe, "nested_directory_search_double_click", [
         {"frame": 2, "op": "atlas-editor-open"},
         {"frame": 4, "op": "atlas-tree-search", "query": "子目录"},
-    ] + double_click(6, "atlas-dir:A\\子目录"), frames=14)
+    ] + double_click(6, "atlas-dir:A\\子目录"), frames=18)
     assert searched_double["atlas"]["treeSearch"] == ""
     assert str(ATLAS / "A") in searched_double["atlas"]["expandedDirectories"]
     assert "atlas-dir:A\\子目录" in searched_double["controls"]
+    # 双击不重复执行：第二次点击（抬起）不得再加载一次目录。
+    assert (searched_double["atlas"]["directoryLoads"]
+            == searched_single["atlas"]["directoryLoads"]), (
+        searched_single["atlas"], searched_double["atlas"])
 
     # In the normal tree, double-clicking does not reset or move the tree.
     normal_before = run(exe, "nested_directory_normal_before_double_click", [
@@ -219,6 +231,54 @@ def main():
     assert normal_after["atlas"]["treeSearch"] == ""
     assert normal_after["atlas"]["expandedDirectories"] == normal_before["atlas"]["expandedDirectories"]
     assert abs(normal_after["atlas"]["treeScrollY"] - normal_before["atlas"]["treeScrollY"]) < 1
+    # 双击已选中的目录：不重新加载、不重新定位。
+    assert normal_after["atlas"]["directoryLoads"] == normal_before["atlas"]["directoryLoads"], (
+        normal_before["atlas"], normal_after["atlas"])
+    assert normal_after["atlas"]["selectionReveals"] == normal_before["atlas"]["selectionReveals"]
+
+    # 目录行双击与单击加载次数一致：双击的第二次抬起被 ImGui 抑制（AllowDoubleClick）。
+    click_loads = run(exe, "directory_click_loads", [
+        {"frame": 2, "op": "atlas-editor-open"},
+    ] + click(4, "atlas-dir:A"), frames=12)
+    double_loads = run(exe, "directory_double_click_loads", [
+        {"frame": 2, "op": "atlas-editor-open"},
+    ] + double_click(4, "atlas-dir:A"), frames=16)
+    assert (double_loads["atlas"]["directoryLoads"]
+            == click_loads["atlas"]["directoryLoads"]), (click_loads["atlas"], double_loads["atlas"])
+    assert double_loads["atlas"]["expandedDirectories"] == click_loads["atlas"]["expandedDirectories"]
+    assert double_loads["atlas"]["selectionReveals"] == click_loads["atlas"]["selectionReveals"]
+    assert abs(double_loads["atlas"]["treeScrollY"] - click_loads["atlas"]["treeScrollY"]) < 1
+
+    # 点击/双击已选中目录不清空已选图片，也不重复刷新缩略图。
+    selected_before = run(exe, "selected_directory_baseline", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 4, "op": "atlas-select-image", "path": str(ATLAS / "A" / "图集根.png")},
+    ], frames=12)
+    selected_after = run(exe, "selected_directory_double_click", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 4, "op": "atlas-select-image", "path": str(ATLAS / "A" / "图集根.png")},
+    ] + double_click(6, "atlas-dir:A"), frames=16)
+    assert selected_after["atlas"]["selectedImage"].endswith("图集根.png"), selected_after["atlas"]
+    assert selected_after["atlas"]["selectedImage"] == selected_before["atlas"]["selectedImage"]
+    assert selected_after["atlas"]["directoryLoads"] == selected_before["atlas"]["directoryLoads"]
+    assert selected_after["atlas"]["selectionReveals"] == selected_before["atlas"]["selectionReveals"]
+
+    # 过滤态双击：清空过滤、保留选中项、重新展开其路径，且不把选中项移到视口中间。
+    filter_before = run(exe, "clear_filter_position_baseline", [
+        {"frame": 2, "op": "atlas-editor-open"},
+        {"frame": 4, "op": "atlas-tree-search", "query": "滚动"},
+    ], frames=12)
+    filter_after = run(exe, "clear_filter_keeps_position", [
+        {"frame": 2, "op": "atlas-editor-open"},
+        {"frame": 4, "op": "atlas-tree-search", "query": "滚动"},
+    ] + double_click(6, "atlas-dir:Z滚动\\D05"), frames=18)
+    assert filter_after["atlas"]["treeSearch"] == ""
+    assert filter_after["atlas"]["selectedDir"].endswith("D05"), filter_after["atlas"]
+    assert str(ATLAS / "Z滚动") in filter_after["atlas"]["expandedDirectories"]
+    # 关键判据：双击路径不请求定位、不改变滚动位置（修前会 SetScrollHereY 居中）。
+    assert (filter_after["atlas"]["selectionReveals"]
+            == filter_before["atlas"]["selectionReveals"]), (filter_before["atlas"], filter_after["atlas"])
+    assert abs(filter_after["atlas"]["treeScrollY"] - filter_before["atlas"]["treeScrollY"]) < 1
 
     # 根目录是浏览锚点，不能直接走右键兼容打包流程。
     root_start = run(exe, "root_directory_start", [
