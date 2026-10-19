@@ -41,7 +41,11 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
     };
     // 预览文字固定为「显示选项」；宽度按字号算（文字 + 箭头 + 内边距），否则会退回 ImGui 默认的整宽
     const float displayOptsWidth = ImGui::CalcTextSize("显示选项").x + ImGui::GetFrameHeight() * 1.6f;
-    const std::string canvasSizeLabel = "画布";
+    const bool customCanvasSize = st.canvas.previewCanvasWidth != kDefaultPreviewCanvasWidth ||
+        st.canvas.previewCanvasHeight != kDefaultPreviewCanvasHeight;
+    const std::string canvasSizeLabel = customCanvasSize
+        ? std::to_string(st.canvas.previewCanvasWidth) + "×" + std::to_string(st.canvas.previewCanvasHeight)
+        : "画布";
     const float canvasSizeButtonWidth = ImGui::CalcTextSize(canvasSizeLabel.c_str()).x +
         ImGui::GetStyle().FramePadding.x * 2.0f;
     const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
@@ -151,12 +155,18 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
         ImGui::EndDisabled();
     };
     ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - toolbarGroupWidth));
+    if (customCanvasSize) {
+        ImGui::PushStyleColor(ImGuiCol_Button, palette::kAccent);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette::kAccentHover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette::kAccentHover);
+    }
     if (ImGui::Button(canvasSizeLabel.c_str(), ImVec2(canvasSizeButtonWidth, 0))) {
         st.canvas.previewCanvasWidthDraft = st.canvas.previewCanvasWidth;
         st.canvas.previewCanvasHeightDraft = st.canvas.previewCanvasHeight;
         st.canvas.previewCanvasSizeError.clear();
         ImGui::OpenPopup("##preview-canvas-size");
     }
+    if (customCanvasSize) ImGui::PopStyleColor(3);
     recordUiControl(st, "preview-canvas-size");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("设置当前分页的预览画布分辨率：%d×%d（不写入会话状态）",
                                                    st.canvas.previewCanvasWidth, st.canvas.previewCanvasHeight);
