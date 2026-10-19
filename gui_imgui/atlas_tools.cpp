@@ -444,12 +444,6 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
     const std::string activePath = s.selectedImage.empty() ? s.selectedDir : s.selectedImage;
     drawReadOnlyPath(s, "##atlas-active-path", activePath, record);
     ImGui::Separator();
-    const float clearWidth = ImGui::GetFrameHeight();
-    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - clearWidth - ImGui::GetStyle().ItemSpacing.x));
-    ImGui::InputTextWithHint("##atlas-tree-search", "搜索目录名或相对路径", s.treeSearch.data(), s.treeSearch.size()); record("atlas-tree-search");
-    ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x);
-    if (ImGui::Button("×", ImVec2(clearWidth, 0))) clearTreeSearchKeepSelection(s);
-    record("atlas-tree-clear");
     const float pathHeight = outputPathPanelHeight(s);
     const float bodyHeight = std::max(80.0f * scale,
         footerY - ImGui::GetCursorPosY() - pathHeight - ImGui::GetStyle().ItemSpacing.y * 2);
@@ -458,7 +452,14 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         ImGui::TableSetupColumn("缩略图", ImGuiTableColumnFlags_WidthStretch, 0.52f);
         ImGui::TableSetupColumn("预览", ImGuiTableColumnFlags_WidthStretch, 0.26f);
         ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
-        ImGui::BeginChild("atlas-directory-tree", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
+        const float clearWidth = ImGui::GetFrameHeight();
+        ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - clearWidth - ImGui::GetStyle().ItemSpacing.x));
+        ImGui::InputTextWithHint("##atlas-tree-search", "搜索目录名或相对路径", s.treeSearch.data(), s.treeSearch.size()); record("atlas-tree-search");
+        ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x);
+        if (ImGui::Button("×", ImVec2(clearWidth, 0))) clearTreeSearchKeepSelection(s);
+        record("atlas-tree-clear");
+        const float treeHeight = std::max(1.0f, bodyHeight - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.y);
+        ImGui::BeginChild("atlas-directory-tree", ImVec2(0, treeHeight), ImGuiChildFlags_Borders);
         if (s.atlasBrowserReady) drawAtlasTree(record); else ImGui::TextDisabled("UIAtlas2 目录不存在");
         s.treeScrollY = ImGui::GetScrollY();
         ImGui::EndChild(); record("atlas-directory-tree");
