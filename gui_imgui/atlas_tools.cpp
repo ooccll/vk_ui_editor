@@ -10,16 +10,64 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <condition_variable>
 #include <deque>
 #include <filesystem>
 #include <future>
 #include <mutex>
 #include <set>
+#include <thread>
+#include <unordered_set>
 #include <unordered_map>
 #include <vector>
 
 namespace atlas {
 namespace {
+struct ThumbnailJob {
+    uint64_t generation = 0;
+    uint64_t request = 0;
+    std::string path;
+    bool preview = false;
+};
+struct ThumbnailReady {
+    uint64_t generation = 0;
+    uint64_t request = 0;
+    std::string path;
+    bool preview = false;
+    bool failed = false;
+    pr::Image image;
+    int sourceWidth = 0;
+    int sourceHeight = 0;
+};
+struct BrowserJob {
+    uint64_t generation = 0;
+    std::string projectRoot;
+    std::string atlasRoot;
+    std::string selectedDir;
+    Request request;
+};
+struct BrowserReady {
+    uint64_t generation = 0;
+    bool metadataReady = false;
+    std::string atlasRoot;
+    std::string selectedDir;
+    std::vector<std::string> dirs;
+    std::vector<std::string> images;
+    ordered_json inputFiles;
+    ordered_json preview;
+    std::string error;
+};
+struct TreeRow {
+    std::string path;
+    std::string relative;
+    std::string relativeLower;
+    std::string label;
+    int parent = -1;
+    int depth = 0;
+    bool hasChild = false;
+    bool matches = true;
+    bool branch = true;
+};
 struct State {
     Request request;
     bool open = false, openRequested = false, overwriteRequested = false;
@@ -33,7 +81,12 @@ struct State {
     ordered_json preview, inputFiles, result, config;
     std::vector<std::string> atlasDirs;
     std::vector<std::string> atlasImages;
+    std::vector<TreeRow> treeRows;
+    std::vector<int> visibleTreeRows;
+    bool atlasBrowserLoading = false;
     std::unordered_map<std::string, Texture> textures;
+    std::unordered_set<std::string> thumbnailPending;
+    std::unordered_set<std::string> thumbnailFailed;
     std::unordered_map<std::string, std::pair<int, int>> textureSizes;
     Texture previewTexture = nullptr;
     std::string previewPath;
@@ -78,12 +131,42 @@ struct State {
     std::unordered_map<std::string, std::array<char, 4096>> pathBuffers;
     int done = 0, total = 0, starts = 0;
     std::mutex mutex;
+    std::mutex thumbnailMutex;
+    std::condition_variable thumbnailCondition;
+    std::deque<ThumbnailJob> thumbnailJobs;
+    std::deque<ThumbnailReady> thumbnailReady;
+    std::thread thumbnailWorker;
+    bool thumbnailStop = false;
+    uint64_t thumbnailGeneration = 0;
+    uint64_t previewRequest = 0;
+    std::mutex browserMutex;
+    std::condition_variable browserCondition;
+    std::deque<BrowserJob> browserJobs;
+    std::deque<BrowserReady> browserReady;
+    std::thread browserWorker;
+    bool browserStop = false;
+    uint64_t browserGeneration = 0;
     std::shared_ptr<std::atomic<bool>> cancel;
     std::future<ordered_json> pending;
     std::deque<std::vector<std::string>> choices;
     bool layoutTest = false, layoutRunning = false;
     ordered_json layoutSamples = ordered_json::array();
-    ~State() { if (cancel) cancel->store(true); if (pending.valid()) pending.wait(); }
+    ~State() {
+        if (cancel) cancel->store(true);
+        if (pending.valid()) pending.wait();
+        {
+            std::lock_guard<std::mutex> lock(thumbnailMutex);
+            thumbnailStop = true;
+        }
+        thumbnailCondition.notify_all();
+        if (thumbnailWorker.joinable()) thumbnailWorker.join();
+        {
+            std::lock_guard<std::mutex> lock(browserMutex);
+            browserStop = true;
+        }
+        browserCondition.notify_all();
+        if (browserWorker.joinable()) browserWorker.join();
+    }
 };
 State& state() { static State s; return s; }
 bool busy() { return state().pending.valid(); }
@@ -113,50 +196,224 @@ bool insideAtlasRoot(const std::string& path, const std::string& root) {
     if (ec) return false; CharLowerBuffW(a.data(), DWORD(a.size())); CharLowerBuffW(b.data(), DWORD(b.size()));
     return a == b || (a.size() > b.size() && a.compare(0, b.size(), b) == 0 && (a[b.size()] == L'\\' || a[b.size()] == L'/'));
 }
+void startThumbnailWorker(State& s) {
+    if (s.thumbnailWorker.joinable()) return;
+    s.thumbnailWorker = std::thread([&s] {
+        for (;;) {
+            ThumbnailJob job;
+            {
+                std::unique_lock<std::mutex> lock(s.thumbnailMutex);
+                s.thumbnailCondition.wait(lock, [&] { return s.thumbnailStop || !s.thumbnailJobs.empty(); });
+                if (s.thumbnailStop) return;
+                job = std::move(s.thumbnailJobs.front());
+                s.thumbnailJobs.pop_front();
+            }
+            ThumbnailReady ready;
+            ready.generation = job.generation;
+            ready.request = job.request;
+            ready.path = job.path;
+            ready.preview = job.preview;
+            std::string error;
+            pr::Image decoded;
+            if (!pr::decodeImage(job.path, decoded, error) || decoded.empty()) {
+                ready.failed = true;
+            } else {
+                ready.sourceWidth = decoded.width;
+                ready.sourceHeight = decoded.height;
+                if (job.preview) {
+                    ready.image = std::move(decoded);
+                } else {
+                    const float side = 88.0f;
+                    const float factor = std::min(side / decoded.width, side / decoded.height);
+                    ready.image = pr::resizeBilinear(decoded, std::max(1, int(decoded.width * factor)),
+                                                      std::max(1, int(decoded.height * factor)));
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lock(s.thumbnailMutex);
+                if (s.thumbnailStop) return;
+                s.thumbnailReady.push_back(std::move(ready));
+            }
+        }
+    });
+}
+void startBrowserWorker(State& s) {
+    if (s.browserWorker.joinable()) return;
+    s.browserWorker = std::thread([&s] {
+        for (;;) {
+            BrowserJob job;
+            {
+                std::unique_lock<std::mutex> lock(s.browserMutex);
+                s.browserCondition.wait(lock, [&] { return s.browserStop || !s.browserJobs.empty(); });
+                if (s.browserStop) return;
+                job = std::move(s.browserJobs.front());
+                s.browserJobs.pop_front();
+            }
+            BrowserReady ready;
+            ready.generation = job.generation;
+            ready.atlasRoot = job.atlasRoot;
+            ready.selectedDir = job.selectedDir;
+            try {
+                const fs::path root = textPath(job.atlasRoot);
+                std::error_code ec;
+                if (!fs::is_directory(root, ec)) throw std::runtime_error("UIAtlas2 目录不存在");
+                ready.dirs.push_back(norm(root));
+                for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+                     it != end; it.increment(ec)) {
+                    if (ec) { ec.clear(); continue; }
+                    if (it->is_directory(ec)) ready.dirs.push_back(norm(it->path()));
+                }
+                std::sort(ready.dirs.begin(), ready.dirs.end(), [&](const auto& a, const auto& b) {
+                    if (a == ready.atlasRoot) return true;
+                    if (b == ready.atlasRoot) return false;
+                    return a < b;
+                });
+                std::string selected = job.selectedDir;
+                if (selected.empty() || !fs::is_directory(textPath(selected), ec) ||
+                    !insideAtlasRoot(norm(textPath(selected)), ready.atlasRoot)) selected = ready.atlasRoot;
+                ready.selectedDir = selected = norm(textPath(selected));
+                for (const auto& entry : fs::directory_iterator(textPath(selected), ec))
+                    if (!ec && entry.is_regular_file(ec) && isPng(entry.path())) ready.images.push_back(norm(entry.path()));
+                std::sort(ready.images.begin(), ready.images.end());
+                ready.metadataReady = true;
+                {
+                    std::lock_guard<std::mutex> lock(s.browserMutex);
+                    if (s.browserStop) return;
+                    s.browserReady.push_back(ready);
+                }
+                Request request = job.request;
+                request.inputs = {selected};
+                request.output = selected;
+                ready.inputFiles = inventory(request);
+                ready.preview = inspect(request);
+            } catch (const std::exception& e) {
+                ready.error = e.what();
+            }
+            {
+                std::lock_guard<std::mutex> lock(s.browserMutex);
+                if (s.browserStop) return;
+                s.browserReady.push_back(std::move(ready));
+            }
+        }
+    });
+}
+void queueThumbnail(State& s, const std::string& path) {
+    if (path.empty() || s.textures.find(path) != s.textures.end() || s.thumbnailFailed.count(path)) return;
+    startThumbnailWorker(s);
+    std::lock_guard<std::mutex> lock(s.thumbnailMutex);
+    if (!s.thumbnailPending.insert(path).second) return;
+    s.thumbnailJobs.push_back({s.thumbnailGeneration, 0, path, false});
+    s.thumbnailCondition.notify_one();
+}
+void queuePreview(State& s, const std::string& path) {
+    if (path.empty()) return;
+    startThumbnailWorker(s);
+    std::lock_guard<std::mutex> lock(s.thumbnailMutex);
+    s.thumbnailJobs.push_back({s.thumbnailGeneration, ++s.previewRequest, path, true});
+    s.thumbnailCondition.notify_one();
+}
+void scheduleBrowserScan(State& s, const std::string& projectRoot, const std::string& selectedDir);
 void releaseTextures(State& s) {
+    {
+        std::lock_guard<std::mutex> lock(s.thumbnailMutex);
+        ++s.thumbnailGeneration;
+        s.thumbnailJobs.clear();
+        s.thumbnailReady.clear();
+        s.thumbnailPending.clear();
+        s.thumbnailFailed.clear();
+    }
     if (s.release) for (auto& item : s.textures) if (item.second) s.release(item.second);
     s.textures.clear();
     s.textureSizes.clear();
     if (s.release && s.previewTexture) s.release(s.previewTexture);
-    s.previewTexture = nullptr; s.previewPath.clear(); s.previewWidth = s.previewHeight = 0;
+    s.previewTexture = nullptr; s.previewPath.clear(); s.previewWidth = s.previewHeight = 0; ++s.previewRequest;
 }
 void expandSelectedPath(State& s, bool reveal = true);
-void scanAtlasBrowser(const std::string& projectRoot) {
-    auto& s = state();
-    fs::path root;
-    if (!projectRoot.empty()) { s.projectRoot = projectRoot; root = textPath(projectRoot) / L"UIAtlas2"; s.atlasRoot = norm(root); }
-    else root = textPath(s.atlasRoot);
-    s.atlasDirs.clear(); s.atlasImages.clear();
+void primeBrowserSnapshot(State& s, const std::string& selectedDir, bool reveal) {
+    s.atlasDirs.clear();
+    s.atlasImages.clear();
     std::error_code ec;
-    if (!fs::is_directory(textPath(s.atlasRoot), ec)) { s.atlasBrowserReady = false; return; }
-    s.atlasBrowserReady = true; s.atlasDirs.push_back(s.atlasRoot);
-    for (fs::recursive_directory_iterator it(textPath(s.atlasRoot), fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
-        if (ec) { ec.clear(); continue; }
-        if (it->is_directory(ec)) s.atlasDirs.push_back(norm(it->path()));
+    const fs::path root = textPath(s.atlasRoot);
+    if (!fs::is_directory(root, ec)) return;
+    s.atlasDirs.push_back(norm(root));
+    fs::path current = root;
+    const fs::path selected = textPath(selectedDir);
+    while (true) {
+        for (const auto& entry : fs::directory_iterator(current, ec)) {
+            if (ec) { ec.clear(); break; }
+            if (entry.is_directory(ec)) s.atlasDirs.push_back(norm(entry.path()));
+        }
+        if (norm(current) == norm(selected)) break;
+        const auto relative = selected.lexically_relative(current);
+        if (relative.empty()) break;
+        const auto next = current / relative.begin()->wstring();
+        if (next == current || !insideAtlasRoot(norm(next), s.atlasRoot)) break;
+        current = next;
+        if (current.empty()) break;
     }
+    const auto knownDirs = s.atlasDirs;
+    for (const auto& known : knownDirs) {
+        for (const auto& entry : fs::directory_iterator(textPath(known), ec)) {
+            if (ec) { ec.clear(); break; }
+            if (entry.is_directory(ec)) s.atlasDirs.push_back(norm(entry.path()));
+        }
+    }
+    std::sort(s.atlasDirs.begin(), s.atlasDirs.end());
+    s.atlasDirs.erase(std::unique(s.atlasDirs.begin(), s.atlasDirs.end()), s.atlasDirs.end());
+    for (const auto& entry : fs::directory_iterator(selected, ec))
+        if (!ec && entry.is_regular_file(ec) && isPng(entry.path())) s.atlasImages.push_back(norm(entry.path()));
     std::sort(s.atlasDirs.begin(), s.atlasDirs.end(), [&](const auto& a, const auto& b) {
-        if (a == s.atlasRoot) return true; if (b == s.atlasRoot) return false;
+        if (a == s.atlasRoot) return true;
+        if (b == s.atlasRoot) return false;
         return a < b;
     });
-    if (s.selectedDir.empty() || !fs::is_directory(textPath(s.selectedDir), ec) || !insideAtlasRoot(norm(s.selectedDir), s.atlasRoot)) s.selectedDir = s.atlasRoot;
-    for (const auto& entry : fs::directory_iterator(textPath(s.selectedDir), ec))
-        if (!ec && entry.is_regular_file(ec) && isPng(entry.path())) s.atlasImages.push_back(norm(entry.path()));
     std::sort(s.atlasImages.begin(), s.atlasImages.end());
+    s.atlasBrowserReady = true;
+    expandSelectedPath(s, reveal);
+}
+void scheduleBrowserScan(State& s, const std::string& projectRoot, const std::string& selectedDir, bool reveal = true) {
+    startBrowserWorker(s);
+    s.atlasBrowserLoading = true;
+    s.atlasBrowserReady = false;
+    s.atlasDirs.clear();
+    s.treeRows.clear();
+    s.visibleTreeRows.clear();
+    s.atlasImages.clear();
+    s.inputFiles = ordered_json::object();
+    s.preview = ordered_json::object();
+    releaseTextures(s);
+    primeBrowserSnapshot(s, selectedDir.empty() ? s.atlasRoot : selectedDir, reveal);
+    BrowserJob job;
+    job.generation = ++s.browserGeneration;
+    job.projectRoot = projectRoot;
+    job.atlasRoot = s.atlasRoot;
+    job.selectedDir = selectedDir.empty() ? s.selectedDir : norm(textPath(selectedDir));
+    job.request = s.request;
+    {
+        std::lock_guard<std::mutex> lock(s.browserMutex);
+        s.browserJobs.clear();
+        s.browserReady.clear();
+        s.browserJobs.push_back(std::move(job));
+    }
+    s.browserCondition.notify_one();
+}
+void scanAtlasBrowser(const std::string& projectRoot) {
+    auto& s = state();
+    if (!projectRoot.empty()) {
+        s.projectRoot = projectRoot;
+        s.atlasRoot = norm(textPath(projectRoot) / L"UIAtlas2");
+    }
+    if (s.selectedDir.empty()) s.selectedDir = s.atlasRoot;
     expandSelectedPath(s);
+    scheduleBrowserScan(s, projectRoot, s.selectedDir, true);
 }
 void setSelectedDir(const std::string& dir, bool reveal = true) {
     auto& s = state();
     if (!s.atlasRoot.empty() && !insideAtlasRoot(norm(textPath(dir)), s.atlasRoot)) { s.error = "目录不在 UIAtlas2 根目录内"; return; }
-    releaseTextures(s); s.selectedImage.clear(); s.selectedDir = norm(textPath(dir)); s.request.inputs = {s.selectedDir};
+    s.selectedImage.clear(); s.selectedDir = norm(textPath(dir)); s.request.inputs = {s.selectedDir};
     s.sourceDir = s.selectedDir;
-    s.atlasImages.clear(); std::error_code ec;
-    if (fs::is_directory(textPath(s.selectedDir), ec)) for (const auto& entry : fs::directory_iterator(textPath(s.selectedDir), ec))
-        if (!ec && entry.is_regular_file(ec) && isPng(entry.path())) s.atlasImages.push_back(norm(entry.path()));
-    std::sort(s.atlasImages.begin(), s.atlasImages.end());
-    s.request.inputs = {s.selectedDir};
-    s.inputFiles = inventory(s.request); s.preview = inspect(s.request);
-    ++s.directoryLoads;
     expandSelectedPath(s, reveal);
+    scheduleBrowserScan(s, {}, s.selectedDir, reveal);
 }
 // `reveal` asks the tree to scroll the selected directory into view. Clicks pass
 // false so clicking a row never moves the tree; programmatic selection keeps the
@@ -190,12 +447,10 @@ bool copyPng(const std::string& source, const std::string& target, bool overwrit
     fs::rename(tmp, dst, ec); if (ec) { fs::remove(tmp); return false; } return true;
 }
 void refreshAtlasImages() {
-    auto& s = state(); releaseTextures(s); if (!s.selectedDir.empty()) {
-        std::error_code ec; s.atlasImages.clear();
-        for (const auto& entry : fs::directory_iterator(textPath(s.selectedDir), ec)) if (!ec && entry.is_regular_file(ec) && isPng(entry.path())) s.atlasImages.push_back(norm(entry.path()));
-        std::sort(s.atlasImages.begin(), s.atlasImages.end());
-    }
-    if (!s.selectedDir.empty()) { s.request.inputs = {s.selectedDir}; s.inputFiles = inventory(s.request); s.preview = inspect(s.request); }
+    auto& s = state();
+    if (s.selectedDir.empty()) return;
+    s.request.inputs = {s.selectedDir};
+    scheduleBrowserScan(s, {}, s.selectedDir, false);
 }
 void importPaths(const std::vector<std::string>& paths, bool overwrite = false) {
     auto& s = state(); if (s.selectedDir.empty()) { s.error = "请先选择目标图集目录"; return; }
@@ -242,31 +497,58 @@ std::string lowerText(std::string value) {
     for (char& c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return value;
 }
-bool treeSearchMatches(const State& s, const std::string& dir) {
-    if (!s.treeSearch[0]) return true;
+void rebuildTreeRows(State& s) {
+    s.treeRows.clear();
+    s.visibleTreeRows.clear();
+    s.treeRows.reserve(s.atlasDirs.size());
+    std::unordered_map<std::string, int> indexes;
+    indexes.reserve(s.atlasDirs.size());
+    for (const auto& dir : s.atlasDirs) {
+        TreeRow row;
+        row.path = dir;
+        row.relative = dir == s.atlasRoot ? "." : pathText(textPath(dir).lexically_relative(textPath(s.atlasRoot)));
+        row.relativeLower = lowerText(row.relative);
+        row.label = pathText(textPath(dir).filename());
+        s.treeRows.push_back(std::move(row));
+        indexes[dir] = int(s.treeRows.size()) - 1;
+    }
+    for (auto& row : s.treeRows) {
+        if (row.path == s.atlasRoot) continue;
+        const auto parent = norm(textPath(row.path).parent_path());
+        const auto it = indexes.find(parent);
+        if (it != indexes.end()) {
+            row.parent = it->second;
+            row.depth = s.treeRows[row.parent].depth + 1;
+            s.treeRows[row.parent].hasChild = true;
+        }
+    }
     const auto query = lowerText(s.treeSearch.data());
-    const auto rel = lowerText(pathText(textPath(dir).lexically_relative(textPath(s.atlasRoot))));
-    if (rel.find(query) != std::string::npos) return true;
-    const std::string prefix = dir == s.atlasRoot ? s.atlasRoot + "\\" : dir + "\\";
-    for (const auto& other : s.atlasDirs) {
-        if (other == dir || other.rfind(prefix, 0) != 0) continue;
-        const auto otherRel = lowerText(pathText(textPath(other).lexically_relative(textPath(s.atlasRoot))));
-        if (otherRel.find(query) != std::string::npos) return true;
+    for (auto& row : s.treeRows) row.matches = query.empty() || row.relativeLower.find(query) != std::string::npos;
+    for (int i = int(s.treeRows.size()) - 1; i >= 0; --i) {
+        auto& row = s.treeRows[i];
+        row.branch = row.matches;
+        if (row.parent >= 0 && row.branch) s.treeRows[row.parent].branch = true;
     }
-    return false;
-}
-bool treeParentOpen(const State& s, const std::string& dir) {
-    if (dir == s.atlasRoot) return true;
-    const auto rel = textPath(dir).lexically_relative(textPath(s.atlasRoot));
-    auto parent = textPath(s.atlasRoot) / rel;
-    parent = parent.parent_path();
-    while (parent != textPath(s.atlasRoot)) {
-        const auto key = norm(parent);
-        auto it = s.treeOpen.find(key);
-        if (it != s.treeOpen.end() && !it->second) return false;
-        parent = parent.parent_path();
+    for (int i = 0; i < int(s.treeRows.size()); ++i) {
+        if (s.treeRows[i].branch) continue;
+        for (int child = 0; child < int(s.treeRows.size()); ++child) {
+            if (!s.treeRows[child].matches) continue;
+            for (int parent = s.treeRows[child].parent; parent >= 0; parent = s.treeRows[parent].parent) {
+                if (parent == i) { s.treeRows[i].branch = true; break; }
+            }
+            if (s.treeRows[i].branch) break;
+        }
     }
-    return true;
+    for (int i = 0; i < int(s.treeRows.size()); ++i) {
+        const auto& row = s.treeRows[i];
+        if (!row.branch) continue;
+        bool visible = true;
+        for (int parent = row.parent; parent >= 0; parent = s.treeRows[parent].parent) {
+            const auto it = s.treeOpen.find(s.treeRows[parent].path);
+            if (it != s.treeOpen.end() && !it->second) { visible = false; break; }
+        }
+        if (visible) s.visibleTreeRows.push_back(i);
+    }
 }
 void updateTreeSearch(State& s) {
     const std::string query = lowerText(s.treeSearch.data());
@@ -275,13 +557,14 @@ void updateTreeSearch(State& s) {
     s.treeScrollTop = true;
     // A new query cancels a pending reveal request (it belongs to the previous view).
     s.ensureDirVisibleEdge = false;
+    rebuildTreeRows(s);
     if (query.empty()) { expandSelectedPath(s); return; }
     // Open every ancestor of a matching branch once when the query changes.
     // Users can still close a branch afterwards with its independent arrow.
-    for (const auto& dir : s.atlasDirs) {
-        if (!treeSearchMatches(s, dir)) continue;
-        if (dir == s.atlasRoot) { s.treeOpen[s.atlasRoot] = true; continue; }
-        fs::path current = textPath(dir).parent_path();
+    for (const auto& row : s.treeRows) {
+        if (!row.matches) continue;
+        if (row.path == s.atlasRoot) { s.treeOpen[s.atlasRoot] = true; continue; }
+        fs::path current = textPath(row.path).parent_path();
         const fs::path root = textPath(s.atlasRoot);
         while (current != root && !current.empty()) {
             s.treeOpen[norm(current)] = true;
@@ -305,9 +588,7 @@ void ensurePreviewTexture(State& s, const std::string& path) {
     if (s.previewPath == path) return;
     if (s.release && s.previewTexture) s.release(s.previewTexture);
     s.previewTexture = nullptr; s.previewPath = path; s.previewWidth = s.previewHeight = 0;
-    pr::Image image; std::string error;
-    if (!s.upload || !pr::decodeImage(path, image, error) || image.empty()) return;
-    s.previewWidth = image.width; s.previewHeight = image.height; s.previewTexture = s.upload(image);
+    if (!path.empty()) queuePreview(s, path);
 }
 void drawCheckerboard(ImDrawList* draw, ImVec2 min, ImVec2 max, float cell) {
     const ImU32 a = IM_COL32(58, 58, 64, 255), b = IM_COL32(42, 42, 48, 255);
@@ -334,24 +615,21 @@ void drawClippedText(ImDrawList* draw, ImVec2 pos, float width, const std::strin
 }
 bool drawAtlasTree(const Record& record) {
     auto& s = state(); bool changed = false;
+    rebuildTreeRows(s);
     updateTreeSearch(s);
+    rebuildTreeRows(s);
     if (s.treeScrollTop) { ImGui::SetScrollY(0); s.treeScrollTop = false; }
-    for (const auto& dir : s.atlasDirs) {
-        if (!treeSearchMatches(s, dir) || !treeParentOpen(s, dir)) continue;
-        const auto rel = dir == s.atlasRoot ? std::string(".") : pathText(textPath(dir).lexically_relative(textPath(s.atlasRoot)));
-        const int depth = dir == s.atlasRoot ? 0
-            : 1 + int(std::count(rel.begin(), rel.end(), '/')) + int(std::count(rel.begin(), rel.end(), '\\'));
+    for (const int rowIndex : s.visibleTreeRows) {
+        const auto& row = s.treeRows[rowIndex];
+        const auto& dir = row.path;
+        const auto& rel = row.relative;
+        const int depth = row.depth;
         const bool selected = dir == s.selectedDir;
         ImGui::PushID(dir.c_str());
         const float indent = depth ? depth * ImGui::GetStyle().IndentSpacing : 0.0f;
         if (indent > 0.0f) ImGui::Indent(indent);
-        const auto label = pathText(textPath(dir).filename());
-        bool hasChild = false;
-        const fs::path dirPath = textPath(dir);
-        for (const auto& other : s.atlasDirs) {
-            if (other == dir) continue;
-            if (textPath(other).parent_path() == dirPath) { hasChild = true; break; }
-        }
+        const auto& label = row.label;
+        const bool hasChild = row.hasChild;
         if (hasChild) {
             bool& open = s.treeOpen[dir]; if (dir == s.atlasRoot && !s.treeOpen.count(dir)) open = true;
             if (ImGui::ArrowButton("##toggle", open ? ImGuiDir_Down : ImGuiDir_Right)) open = !open;
@@ -464,7 +742,9 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         record("atlas-tree-clear");
         const float treeHeight = std::max(1.0f, bodyHeight - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.y);
         ImGui::BeginChild("atlas-directory-tree", ImVec2(0, treeHeight), ImGuiChildFlags_Borders);
-        if (s.atlasBrowserReady) drawAtlasTree(record); else ImGui::TextDisabled("UIAtlas2 目录不存在");
+        if (s.atlasBrowserLoading && !s.atlasBrowserReady) ImGui::TextDisabled("正在扫描图集目录…");
+        else if (s.atlasBrowserReady) drawAtlasTree(record);
+        else ImGui::TextDisabled("UIAtlas2 目录不存在");
         s.treeScrollY = ImGui::GetScrollY();
         ImGui::EndChild(); record("atlas-directory-tree");
         ImGui::TableSetColumnIndex(1);
@@ -515,18 +795,6 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         ImGui::SameLine(); if (ImGui::Button(addLabels[1])) handlePaste(); record("atlas-paste-image");
         ImGui::EndGroup(); ImGui::Separator();
         if (s.atlasImages.empty()) ImGui::TextDisabled("当前目录没有直属 PNG 图片");
-        for (const auto& imagePath : s.atlasImages) {
-            auto it = s.textures.find(imagePath);
-            if (it == s.textures.end() && s.upload) {
-                pr::Image image; std::string error;
-                if (pr::decodeImage(imagePath, image, error) && !image.empty()) {
-                    const float side = 88.0f * scale; const float factor = std::min(side / image.width, side / image.height);
-                    auto thumb = pr::resizeBilinear(image, std::max(1, int(image.width * factor)), std::max(1, int(image.height * factor)));
-                    s.textures[imagePath] = s.upload(thumb);
-                    s.textureSizes[imagePath] = {image.width, image.height};
-                }
-            }
-        }
         if (s.gridView) {
             const float available = ImGui::GetContentRegionAvail().x;
             const float minimumCell = s.thumbnailSize * scale + 18 * scale;
@@ -543,6 +811,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     const ImVec2 cellMin = ImGui::GetCursorScreenPos();
                     ImGui::InvisibleButton("##thumb", ImVec2(cellWidth, cellHeight));
                     const ImVec2 cellMax = ImGui::GetItemRectMax();
+                    if (ImGui::IsRectVisible(cellMin, cellMax)) queueThumbnail(s, imagePath);
                     const bool hovered = ImGui::IsItemHovered();
                     const bool selected = s.selectedImage == imagePath;
                     auto* draw = ImGui::GetWindowDrawList();
@@ -579,6 +848,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                 const ImVec2 rowMin = ImGui::GetCursorScreenPos();
                 ImGui::InvisibleButton("##thumb", ImVec2(rowWidth, rowHeight));
                 const ImVec2 rowMax = ImGui::GetItemRectMax();
+                if (ImGui::IsRectVisible(rowMin, rowMax)) queueThumbnail(s, imagePath);
                 const bool hovered = ImGui::IsItemHovered();
                 const bool selected = s.selectedImage == imagePath;
                 auto* draw = ImGui::GetWindowDrawList();
@@ -659,6 +929,72 @@ void poll() {
         s.error = s.result.value("error", std::string());
     }
 }
+void pollBrowser(State& s) {
+    std::deque<BrowserReady> ready;
+    {
+        std::lock_guard<std::mutex> lock(s.browserMutex);
+        ready.swap(s.browserReady);
+    }
+    for (auto& result : ready) {
+        if (result.generation != s.browserGeneration) continue;
+        s.atlasBrowserLoading = false;
+        if (!result.error.empty()) {
+            s.atlasBrowserReady = false;
+            s.error = result.error;
+            continue;
+        }
+        s.atlasRoot = result.atlasRoot;
+        s.selectedDir = result.selectedDir;
+        s.sourceDir = s.selectedDir;
+        s.atlasDirs = std::move(result.dirs);
+        s.atlasImages = std::move(result.images);
+        s.atlasBrowserReady = result.metadataReady;
+        if (result.metadataReady && result.inputFiles.is_null() && result.preview.is_null()) continue;
+        s.request.inputs = {s.selectedDir};
+        s.inputFiles = std::move(result.inputFiles);
+        s.preview = std::move(result.preview);
+        s.atlasBrowserReady = true;
+        s.error.clear();
+        ++s.directoryLoads;
+    }
+}
+void drainTextureUploads(State& s) {
+    if (!s.upload) return;
+    size_t bytes = 0;
+    int uploaded = 0;
+    constexpr size_t kUploadBudget = 2 * 1024 * 1024;
+    constexpr int kUploadCount = 3;
+    for (;;) {
+        ThumbnailReady result;
+        {
+            std::lock_guard<std::mutex> lock(s.thumbnailMutex);
+            if (s.thumbnailReady.empty() || uploaded >= kUploadCount) break;
+            if (!s.thumbnailReady.front().preview && bytes > 0 &&
+                bytes + s.thumbnailReady.front().image.pixels.size() > kUploadBudget) break;
+            result = std::move(s.thumbnailReady.front());
+            s.thumbnailReady.pop_front();
+        }
+        if (!result.preview) {
+            s.thumbnailPending.erase(result.path);
+            if (result.generation != s.thumbnailGeneration) continue;
+            if (result.failed || result.image.empty()) { s.thumbnailFailed.insert(result.path); continue; }
+            auto texture = s.upload(result.image);
+            if (!texture) { s.thumbnailFailed.insert(result.path); continue; }
+            s.textures[result.path] = texture;
+            s.textureSizes[result.path] = {result.sourceWidth, result.sourceHeight};
+            bytes += result.image.pixels.size();
+            ++uploaded;
+            continue;
+        }
+        if (result.generation != s.thumbnailGeneration || result.request != s.previewRequest ||
+            result.path != s.previewPath) continue;
+        if (result.failed || result.image.empty()) continue;
+        s.previewWidth = result.sourceWidth;
+        s.previewHeight = result.sourceHeight;
+        s.previewTexture = s.upload(result.image);
+        ++uploaded;
+    }
+}
 std::vector<std::string> picker(HWND owner, const std::string& initial, bool folder) {
     auto& s = state();
     if (!s.choices.empty()) { auto choice = std::move(s.choices.front()); s.choices.pop_front(); return choice; }
@@ -708,7 +1044,7 @@ void open(bool pack, const std::string& projectRoot = {}) {
     if (!busy()) {
         if (s.refreshing) s.result = {};
         s.refreshing = false;
-        if (s.request.pack != pack) { s.request = Request{}; s.request.pack = pack; s.preview = {}; s.result = {}; }
+        if (s.request.pack != pack) { s.request = Request{}; s.request.pack = pack; s.preview = ordered_json::object(); s.result = ordered_json::object(); }
         if (pack) {
             s.request.rightClick = true;
             if (!projectRoot.empty()) {
@@ -784,7 +1120,7 @@ void menu(const Record& record, const std::string& projectRoot) {
 void draw(HWND owner, float scale, const Record& record, const Log& log, const std::function<void()>& save,
           const std::function<void()>& resourcesChanged, const TextureUpload& upload,
           const TextureRelease& release) {
-    auto& s = state(); s.upload = upload; s.release = release; poll();
+    auto& s = state(); s.upload = upload; s.release = release; poll(); pollBrowser(s); drainTextureUploads(s);
     if (!s.notified && s.result.is_object()) {
         const auto title = s.refreshing ? "刷新所有 Atlas" : s.request.pack ? "图集打包" : "KTX转换";
         if (s.refreshing) log("刷新项目：" + s.refreshProject);
@@ -1123,6 +1459,12 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
 }
 ordered_json testState() {
     auto& s = state(); std::lock_guard<std::mutex> lock(s.mutex);
+    size_t thumbnailPending = 0, thumbnailQueued = 0;
+    {
+        std::lock_guard<std::mutex> thumbnailLock(s.thumbnailMutex);
+        thumbnailPending = s.thumbnailPending.size();
+        thumbnailQueued = s.thumbnailJobs.size() + s.thumbnailReady.size();
+    }
     std::vector<std::string> expanded;
     for (const auto& entry : s.treeOpen) if (entry.second) expanded.push_back(entry.first);
     std::sort(expanded.begin(), expanded.end());
@@ -1140,6 +1482,8 @@ ordered_json testState() {
         {"directoryLoads", s.directoryLoads}, {"selectionReveals", s.selectionReveals},
         {"edgeReveals", s.edgeReveals},
         {"dirMenuOpenFrames", s.dirMenuOpenFrames},
+        {"browserLoading", s.atlasBrowserLoading}, {"thumbnailLoaded", s.textures.size()},
+        {"thumbnailPending", thumbnailPending}, {"thumbnailQueued", thumbnailQueued},
         {"expandedDirectories", expanded}, {"canStart", !busy() && count > 0 && s.preview.is_object() && s.preview.value("ok", false) &&
             (!s.request.pack || s.selectedDir != s.atlasRoot)},
         {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.overwriteSourceRequested},

@@ -324,6 +324,19 @@ def main():
     ], frames=10)
     assert root_start["atlas"]["starts"] == 0
     assert "请选择 UIAtlas2 下的图集源目录" in root_start["atlas"]["error"]
+
+    # 大目录首次打开只排队当前视口附近的缩略图，GPU 上传也按帧限额。
+    fixture()
+    perf_dir = ATLAS / "性能目录"
+    perf_dir.mkdir(parents=True, exist_ok=True)
+    for index in range(80):
+        image(perf_dir / (f"{index:03d}.png"), (index % 255, 80, 150, 255), (32, 24))
+    lazy = run(exe, "thumbnail_lazy_loading", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(perf_dir)},
+    ], frames=5)
+    assert lazy["atlas"]["atlasImages"] and len(lazy["atlas"]["atlasImages"]) == 80
+    assert lazy["atlas"]["thumbnailLoaded"] <= 3, lazy["atlas"]
+    assert lazy["atlas"]["thumbnailQueued"] < 80, lazy["atlas"]
     print("All atlas editor checks passed.", flush=True)
 
 
