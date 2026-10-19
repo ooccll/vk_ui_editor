@@ -192,6 +192,17 @@ def main():
     assert expanded["controls"]["atlas-dir:A"][0] > expanded["controls"]["atlas-dir:."][0]
     assert expanded["controls"]["atlas-dir:A\\子目录"][0] > expanded["controls"]["atlas-dir:A"][0]
 
+    # Switching atlases must not discard the populated tree before the scan returns.
+    kept = run(exe, "directory_switch_keeps_tree", [
+        {"frame": 2, "op": "atlas-editor-open"},
+    ] + click(4, "atlas-dir:A") + [
+        {"frame": 8, "op": "atlas-browser-hold", "hold": True},
+    ] + click(10, "atlas-dir:B"), frames=16)
+    assert "atlas-dir:A\子目录" in kept["controls"]
+    assert kept["atlas"]["treeResets"] == 0, kept["atlas"]
+    assert Path(kept["atlas"]["selectedDir"]).resolve() == (ATLAS / "B").resolve()
+
+
     # 右键目录行必须弹出菜单，且不能顺带把打包弹窗关掉。
     menu_base = run(exe, "directory_context_menu_base", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A" / "子目录")},
