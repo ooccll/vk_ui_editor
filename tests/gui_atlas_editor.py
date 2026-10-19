@@ -346,11 +346,17 @@ def main():
     assert filter_after["atlas"]["treeSearch"] == ""
     assert filter_after["atlas"]["selectedDir"].endswith("D05"), filter_after["atlas"]
     assert str(ATLAS / "Z滚动") in filter_after["atlas"]["expandedDirectories"]
-    # 关键判据：双击路径不请求居中定位、不改变滚动位置（选中行本来就在视口内）。
+    # 关键判据：双击路径不请求居中定位。清过滤后兄弟节点会插到选中行上方，
+    # 滚动会补偿这个插入量，使选中行停在双击前的视口位置。
     assert (filter_after["atlas"]["selectionReveals"]
             == filter_before["atlas"]["selectionReveals"]), (filter_before["atlas"], filter_after["atlas"])
-    assert abs(filter_after["atlas"]["treeScrollY"] - filter_before["atlas"]["treeScrollY"]) < 1
-    # 但会请求一次贴边显示：选中行已在视口内时该请求不产生任何滚动。
+    before_row = filter_before["controls"]["atlas-dir:Z滚动\\D05"]
+    before_tree = filter_before["controls"]["atlas-directory-tree"]
+    after_row = filter_after["controls"]["atlas-dir:Z滚动\\D05"]
+    after_tree = filter_after["controls"]["atlas-directory-tree"]
+    assert abs((after_row[1] - after_tree[1]) - (before_row[1] - before_tree[1])) <= 1, (
+        before_tree, before_row, after_tree, after_row)
+    # 视口内的行走锚点恢复，同样记一次定位；位置断言在上面。
     assert (filter_after["atlas"]["edgeReveals"]
             == filter_before["atlas"]["edgeReveals"] + 1), (filter_before["atlas"], filter_after["atlas"])
 

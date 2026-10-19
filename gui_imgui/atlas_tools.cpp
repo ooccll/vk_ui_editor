@@ -115,6 +115,11 @@ struct State {
     // the next frame, where the expanded tree is complete.
     bool ensureDirVisibleEdge = false;
     int ensureDirVisibleEdgeFrame = -1;
+    // Viewport offset captured on the filtered row. The next frame restores it
+    // against the full tree so siblings inserted above the row do not push it.
+    bool anchorDirVisible = false;
+    int anchorDirFrame = -1;
+    float anchorDirViewportY = 0.0f;
     // Diagnostics for the automated tests: how many times the editor really
     // reloaded the selected directory, and how many times it asked the tree to
     // reveal it (centered for programmatic selection, edge-aligned otherwise).
@@ -696,11 +701,30 @@ bool drawAtlasTree(const Record& record) {
         // to the next frame (see State::ensureDirVisibleEdge).
         if (doubleClicked && s.treeSearch[0]) {
             clearTreeSearchKeepSelection(s, /*scrollTop=*/false, /*reveal=*/false);
-            s.ensureDirVisibleEdge = true;
-            s.ensureDirVisibleEdgeFrame = ImGui::GetFrameCount();
+            const ImRect viewport = ImGui::GetCurrentWindow()->InnerRect;
+            const ImVec2 rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
+            const bool fullyVisible = rowMin.y >= viewport.Min.y && rowMax.y <= viewport.Max.y;
+            if (fullyVisible) {
+                s.anchorDirVisible = true;
+                s.anchorDirFrame = ImGui::GetFrameCount();
+                s.anchorDirViewportY = rowMin.y - viewport.Min.y;
+                s.ensureDirVisibleEdge = false;
+            } else {
+                s.anchorDirVisible = false;
+                s.ensureDirVisibleEdge = true;
+                s.ensureDirVisibleEdgeFrame = ImGui::GetFrameCount();
+            }
         }
         if (selected && s.ensureDirVisible) {
             ImGui::SetScrollHereY(0.5f); s.ensureDirVisible = false; ++s.selectionReveals;
+        } else if (selected && s.anchorDirVisible && ImGui::GetFrameCount() > s.anchorDirFrame) {
+            // SetScrollFromPosY adds the current scroll itself. local Y is the
+            // row top measured from the window origin, shifted up by the offset
+            // it had inside the viewport when the filter was cleared.
+            auto* window = ImGui::GetCurrentWindow();
+            const float localY = ImGui::GetItemRectMin().y - window->Pos.y - s.anchorDirViewportY;
+            ImGui::SetScrollFromPosY(window, localY, 0.0f);
+            s.anchorDirVisible = false; ++s.edgeReveals;
         } else if (selected && s.ensureDirVisibleEdge && ImGui::GetFrameCount() > s.ensureDirVisibleEdgeFrame) {
             // Scroll as little as possible: an already visible row must not move.
             ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY | ImGuiScrollFlags_NoScrollParent);
