@@ -204,7 +204,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
     if (ImGui::Button("添加图片")) { const auto paths = picker(owner, s.selectedDir, false); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-files");
     ImGui::SameLine(); if (ImGui::Button("添加目录")) { const auto paths = picker(owner, s.selectedDir, true); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-directory");
     ImGui::SameLine(); if (ImGui::Button("粘贴图片")) handlePaste(); record("atlas-paste-image");
-    ImGui::SameLine(); if (ImGui::Button("刷新")) { scanAtlasBrowser({}); changed = true; } record("atlas-refresh-editor");
+    ImGui::SameLine(); if (ImGui::Button("刷新")) { s.lastEdit = "已刷新"; changed = true; } record("atlas-refresh-editor");
     ImGui::Separator();
     const float leftWidth = std::max(170.0f * scale, ImGui::GetContentRegionAvail().x * 0.30f);
     if (ImGui::BeginTable("atlas-editor-columns", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable)) {
@@ -691,7 +691,7 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
     } else if (op == "atlas-paste-image") {
         const auto source = action.value("source", std::string()); if (!source.empty()) importPaths({source});
     } else if (op == "atlas-refresh-editor") {
-        if (!s.atlasRoot.empty()) scanAtlasBrowser({});
+        s.lastEdit = "已刷新";
     } else if (op == "atlas-start") start(action.value("overwrite", false));
     else if (op == "atlas-cancel") { if (s.cancel) s.cancel->store(true); }
     else if (op == "atlas-wait") {
