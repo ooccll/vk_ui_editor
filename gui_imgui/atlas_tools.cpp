@@ -51,17 +51,15 @@ bool busy() { return state().pending.valid(); }
 void openExplorer(const std::string& path);
 std::vector<std::string> picker(HWND owner, const std::string& initial, bool folder);
 fs::path textPath(const std::string& text) {
-    try { return u8path(text); } catch (...) {
-        const int length = MultiByteToWideChar(CP_ACP, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-        if (length <= 0) return fs::path();
-        std::wstring wide(length, L'\0'); MultiByteToWideChar(CP_ACP, 0, text.data(), static_cast<int>(text.size()), wide.data(), length); return fs::path(wide);
-    }
+    const int utf8Length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (utf8Length > 0) { std::wstring wide(utf8Length, L'\0'); MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), utf8Length); return fs::path(wide); }
+    const int length = MultiByteToWideChar(CP_ACP, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (length <= 0) return fs::path();
+    std::wstring wide(length, L'\0'); MultiByteToWideChar(CP_ACP, 0, text.data(), static_cast<int>(text.size()), wide.data(), length); return fs::path(wide);
 }
 std::string pathText(const fs::path& path) {
-    try { return path.u8string(); } catch (...) {
-        const auto wide = path.wstring(); const int length = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
-        if (length <= 0) return {}; std::string text(length, '\0'); WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), text.data(), length, nullptr, nullptr); return text;
-    }
+    const auto wide = path.wstring(); const int length = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    if (length <= 0) return {}; std::string text(length, '\0'); WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), text.data(), length, nullptr, nullptr); return text;
 }
 std::string norm(const fs::path& p) {
     std::error_code ec; auto q = fs::weakly_canonical(fs::absolute(p, ec), ec);
