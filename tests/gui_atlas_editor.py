@@ -9,7 +9,10 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "tests" / "out" / "gui_atlas_editor"
-GAME = OUT / "中文工程"
+# Keep the project root ASCII: Windows' filesystem locale conversion is exercised
+# by the Chinese filenames below, while the project discovery path remains stable
+# in JSON reports on machines whose active code page is not UTF-8.
+GAME = OUT / "AtlasEditorProject"
 PROJECT = GAME / "tools" / "CocosCreator" / "project"
 PREFABS = PROJECT / "assets" / "Prefab"
 ATLAS = PROJECT / "assets" / "UIAtlas2"
