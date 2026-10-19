@@ -67,7 +67,7 @@ def hidden_controls(report):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor_debug.exe")
     args = parser.parse_args()
     exe = args.exe
     write_prefab(WORKING)

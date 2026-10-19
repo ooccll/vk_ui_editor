@@ -27,7 +27,7 @@ def main():
         script = OUT / (name + "_script.json")
         script.write_text(json.dumps(actions), encoding="utf-8")
         report = OUT / (name + ".json")
-        result = subprocess.run([str(ROOT / "gui_imgui/build/vk_ui_editor.exe"),
+        result = subprocess.run([str(ROOT / "gui_imgui/build/vk_ui_editor_debug.exe"),
             "--state-file", str(state_file), "--no-auto-index", "--ui-scale", "1",
             "--shot", str(OUT / (name + ".png")), "--shot-frames", str(frames),
             "--edit-script", str(script), "--edit-report", str(report)],

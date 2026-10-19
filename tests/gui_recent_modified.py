@@ -66,7 +66,7 @@ def run(exe, name, actions=(), state=None, seed=None, restore=False, scale=1, al
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     exe = parser.parse_args().exe
 
     empty = run(exe, "empty_menu", menu())

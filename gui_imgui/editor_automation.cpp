@@ -26,6 +26,7 @@ std::optional<int> runProcessMode(const std::vector<std::string>& args) {
     return std::nullopt;
 }
 
+#ifdef EDITOR_ENABLE_GUI_TESTS
 int runStartupProbe(Application& app, SessionState& session, WorkspaceState& st, const ApplicationOptions& options) {
     ordered_json probe = ordered_json::object();
     probe["auto_open"] = options.autoOpen;
@@ -203,5 +204,6 @@ int runSelftest(Application& app, SessionState& session, WorkspaceState& st, con
     for (const std::string& l : st.logging.log) std::printf("  %s\n", l.c_str());
     return ok ? 0 : 1;
 }
+#endif
 
 }

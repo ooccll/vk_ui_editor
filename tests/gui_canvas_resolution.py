@@ -75,7 +75,7 @@ def size_actions(width, height, start=4):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path,
-                        default=ROOT / "gui_imgui" / "build" / "vk_ui_editor.exe")
+                        default=ROOT / "gui_imgui" / "build" / "vk_ui_editor_debug.exe")
     args = parser.parse_args()
     prepare_fixture()
 

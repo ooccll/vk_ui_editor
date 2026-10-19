@@ -36,7 +36,7 @@ def visible(state, node):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor.exe")
+    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     args = parser.parse_args()
     ui.OUT = ui.ROOT / "tests/out/gui_active_visibility"
     ui.PROJECT = ui.OUT / "project"

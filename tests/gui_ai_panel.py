@@ -199,7 +199,7 @@ def lifecycle_checks(run):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     parser.add_argument("--lifecycle-only", action="store_true", help="Run only cancellation, draft and structural identity cases")
     args = parser.parse_args()
     os.environ["PREFAB_AI_DISABLE_DISCOVERY"] = "1"

@@ -300,7 +300,7 @@ def unavailable_root_recovers(runner):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     runner = Runner(parser.parse_args().exe)
     for scenario in (crud_and_shared_pages, batch_and_view_state, open_context_menu_keeps_target, save_flows,
                      search_and_draft, disabled_index, missing_index_is_built, switching_roots_and_resume,

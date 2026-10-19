@@ -10,7 +10,7 @@ from gui_move_gizmo import skeleton_node
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--exe",type=Path,default=ui.ROOT/"gui_imgui/build/vk_ui_editor.exe")
+    ap.add_argument("--exe",type=Path,default=ui.ROOT/"gui_imgui/build/vk_ui_editor_debug.exe")
     args=ap.parse_args()
     ui.OUT=ui.ROOT/"tests/out/gui_reference_drop"
     ui.PROJECT=ui.OUT/"project";ui.PREFABS=ui.PROJECT/"assets/Prefab"

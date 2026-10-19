@@ -236,7 +236,7 @@ def functional_tests(runner, assets):
     hidden_state["active_workspace"] = 2
     foreground = runner.run("visibility_foreground", hidden_state)
     assert background["imageHash"] == foreground["imageHash"]
-    original_exe = BASELINE / "vk_ui_editor.exe"
+    original_exe = BASELINE / "vk_ui_editor_debug.exe"
     if original_exe.exists():
         original = Runner(original_exe).run("visibility_original_binary", hidden_state)
         assert background["imageHash"] == original["imageHash"]
@@ -339,7 +339,7 @@ def benchmark(runner, name, state, repeats, baseline_file=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument("--benchmark", action="store_true")
     parser.add_argument("--benchmark-only", action="store_true")

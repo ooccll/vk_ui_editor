@@ -24,7 +24,7 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     prepare_fixture()
 
-    exe = ROOT / "gui_imgui" / "build" / "vk_ui_editor.exe"
+    exe = ROOT / "gui_imgui" / "build" / "vk_ui_editor_debug.exe"
     baseline = run(exe, "measurement_baseline", frames=5)
     canvas = baseline["controls"]["preview-canvas"]
     cx = (canvas[0] + canvas[2]) / 2.0

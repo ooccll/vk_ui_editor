@@ -26,7 +26,7 @@ def deny_replace(path):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor.exe")
+    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     args = parser.parse_args()
     ui.OUT = ui.ROOT / "tests/out/gui_node_save_prefab"
     ui.PROJECT = ui.OUT / "project"

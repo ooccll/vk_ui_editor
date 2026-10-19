@@ -41,7 +41,7 @@ def scenario(exe, name, target, data, inspect=1, setup=(), scale=1, lifecycle=Fa
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=gui.ROOT / "gui_imgui" / "build" / "vk_ui_editor.exe")
+    parser.add_argument("--exe", type=Path, default=gui.ROOT / "gui_imgui" / "build" / "vk_ui_editor_debug.exe")
     args = parser.parse_args()
     gui.OUT = OUT
     gui.PROJECT = OUT / "project"

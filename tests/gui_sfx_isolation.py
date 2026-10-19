@@ -46,7 +46,7 @@ def run(exe, source, client, name, play=False, actions=(), inspect=1):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     args = parser.parse_args()
     source, client = prepare()
     idle = run(args.exe, source, client, "selected_idle")

@@ -104,7 +104,7 @@ def run_state(exe, name, actions, state_file, frames=96):
 def main():
     global DATA
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor.exe")
+    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     args = parser.parse_args()
     DATA = setup()
 

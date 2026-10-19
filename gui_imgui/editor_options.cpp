@@ -3,6 +3,25 @@
 #include "editor_platform.h"
 
 namespace editor {
+#ifndef EDITOR_ENABLE_GUI_TESTS
+static bool isGuiTestOption(const std::string& option) {
+    static const char* const kTestOptions[] = {
+        "--selftest", "--selftest-out", "--print-state", "--inspect-node",
+        "--edit-script", "--edit-report", "--node-clipboard-file", "--save-state-now",
+        "--stress-threads", "--search", "--find-similar", "--export-slices", "--lua",
+        "--background", "--no-sprites", "--no-text", "--sfx", "--sfx-root", "--sfx-time",
+        "--sfx-play", "--animation-play", "--animation-benchmark", "--sfx-backend",
+        "--no-dynamic-overlay", "--wireframe", "--names", "--preview-state", "--spawn-probe",
+        "--probe-dump", "--hover", "--click", "--rclick", "--hover-batch", "--hover-move",
+        "--shift-wheel", "--ctrl-wheel", "--dump-rgba", "--key", "--focus", "--struct-kw",
+        "--func-kw", "--export-node", "--copy-node", "--shot", "--shot-frames", "--hide",
+        "--launch-dyn"
+    };
+    for (const char* candidate : kTestOptions) if (option == candidate) return true;
+    return false;
+}
+#endif
+
 std::string resolveOptionText(const std::string& raw) {
     if (raw.empty() || raw[0] != '@') return raw;
     std::string text;
@@ -21,6 +40,12 @@ int parseApplicationOptions(int argc, const std::vector<std::string>& args, Appl
     const int argCount = static_cast<int>(args.size());
     for (int i = 1; i < argCount; i++) {
         const std::string a = args[i];
+#ifndef EDITOR_ENABLE_GUI_TESTS
+        if (isGuiTestOption(a)) {
+            std::fprintf(stderr, "当前发布版不包含 GUI 测试功能，请使用 vk_ui_editor_debug.exe\n");
+            return 2;
+        }
+#endif
         if (a == "--selftest" && i + 1 < argc) options.selftestPrefab = args[++i];
         else if (a == "--selftest-out" && i + 1 < argc) options.selftestOut = args[++i];
         else if (a == "--print-state") options.devPrintState = true;

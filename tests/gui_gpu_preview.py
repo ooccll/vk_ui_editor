@@ -17,7 +17,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "tests/out/gui_gpu_preview"
-EXE = ROOT / "gui_imgui/build/vk_ui_editor.exe"
+EXE = ROOT / "gui_imgui/build/vk_ui_editor_debug.exe"
 
 
 def write(path, value):

@@ -91,7 +91,7 @@ def check_bar_color(name, report, expected):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor_debug.exe")
     exe = parser.parse_args().exe
     SOURCE.parent.mkdir(parents=True, exist_ok=True)
     SOURCE.write_text(json.dumps(fixture(), ensure_ascii=False), encoding="utf-8")

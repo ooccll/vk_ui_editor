@@ -15,7 +15,7 @@ from gui_reference_properties import percent_edit
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor.exe")
+    ap.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     ap.add_argument("--interactions-only", action="store_true")
     args = ap.parse_args()
     ui.OUT = ui.ROOT / "tests/out/gui_reference_scene"

@@ -60,7 +60,7 @@ def log_selection_actions(copy_frame):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor.exe")
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor_debug.exe")
     args = parser.parse_args()
     SOURCE.parent.mkdir(parents=True, exist_ok=True)
     SOURCE.write_text(json.dumps(fixture(), ensure_ascii=False), encoding="utf-8")

@@ -8,7 +8,7 @@ from gui_preview_zoom import click, preview_view
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "tests/out/gui_hit_modes"
-EXE = ROOT / "gui_imgui/build/vk_ui_editor.exe"
+EXE = ROOT / "gui_imgui/build/vk_ui_editor_debug.exe"
 SOURCE = Path("G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab/PvP/PvPJJC/PvPJJCReview/PanelPvPJJCReview.prefab")
 
 

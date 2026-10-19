@@ -19,14 +19,16 @@ case "$MODE" in
         CXX_FLAGS=(-O2 -ffunction-sections -fdata-sections)
         LINK_FLAGS=(-Wl,--gc-sections -Wl,--strip-all)
         FT_FLAGS=(-OReleaseFast -DNDEBUG)
+        TEST_SOURCES=()
         rm -f "$OUT/vk_ui_editor.pdb"
         ;;
     debug)
         EXE="$OUT/vk_ui_editor_debug.exe"
         FT_LIB="$OUT/libfreetype_debug.a"
-        CXX_FLAGS=(-O0 -gcodeview)
+        CXX_FLAGS=(-O0 -gcodeview -DEDITOR_ENABLE_GUI_TESTS)
         LINK_FLAGS=()
         FT_FLAGS=(-ODebug -fno-strip)
+        TEST_SOURCES=(gui_imgui/editor_screenshot.cpp gui_imgui/editor_test_driver.cpp)
         ;;
     *)
         echo "usage: $0 [release|debug]"
@@ -98,19 +100,18 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 "${CXX_FLAGS[@]}" -
     gui_imgui/editor_preview.cpp \
     gui_imgui/editor_reference.cpp \
     gui_imgui/editor_runtime.cpp \
-    gui_imgui/editor_screenshot.cpp \
     gui_imgui/editor_search.cpp \
     gui_imgui/editor_search_panel.cpp \
     gui_imgui/editor_selection.cpp \
     gui_imgui/editor_shortcuts.cpp \
     gui_imgui/editor_startup.cpp \
-    gui_imgui/editor_test_driver.cpp \
     gui_imgui/editor_theme.cpp \
     gui_imgui/editor_tree_panel.cpp \
     gui_imgui/editor_ui.cpp \
     gui_imgui/editor_window_runtime.cpp \
     gui_imgui/editor_workspace.cpp gui_imgui/editor_workspace_load.cpp \
     gui_imgui/gpu_preview.cpp gui_imgui/ai_session.cpp gui_imgui/ai_transport.cpp gui_imgui/ai_skills.cpp gui_imgui/editor_commands.cpp gui_imgui/prefab_edit.cpp gui_imgui/node_clipboard.cpp gui_imgui/move_gizmo.cpp gui_imgui/inspector.cpp gui_imgui/font_preview.cpp gui_imgui/pss_picker.cpp gui_imgui/ccreator_export.cpp gui_imgui/atlas_jobs.cpp gui_imgui/atlas_tools.cpp \
+    "${TEST_SOURCES[@]}" \
     "$IG/imgui.cpp" "$IG/imgui_draw.cpp" "$IG/imgui_tables.cpp" "$IG/imgui_widgets.cpp" \
     "$IG/backends/imgui_impl_win32.cpp" "$IG/backends/imgui_impl_dx11.cpp" \
     $(tr '\n' ' ' < "$OUT/lists/kernel.txt") \

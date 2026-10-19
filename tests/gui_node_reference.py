@@ -43,7 +43,7 @@ def drag(frame, source, target):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor.exe")
+    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     parser.add_argument("--skip-system-clipboard", action="store_true",
                         help="Skip only OS text clipboard assertions when Windows denies clipboard access")
     args = parser.parse_args()

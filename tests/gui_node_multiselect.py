@@ -18,7 +18,7 @@ def choose(frame, node, *modifiers, button=0):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor.exe")
+    parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     parser.add_argument("--skip-system-clipboard", action="store_true",
                         help="Skip only the OS text clipboard assertion when Windows denies clipboard access")
     args = parser.parse_args()
