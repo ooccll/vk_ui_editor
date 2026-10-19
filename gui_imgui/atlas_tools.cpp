@@ -691,7 +691,9 @@ ordered_json testState() {
         {"output", s.request.output}, {"name", s.name.data()}, {"recursive", s.request.recursive}, {"ktx", true},
         {"refreshing", s.refreshing}, {"project", s.refreshProject},
         {"editorRoot", s.atlasRoot}, {"directories", s.atlasDirs}, {"selectedDirectory", s.selectedDir},
-        {"thumbnails", s.atlasImages}, {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.overwriteSourceRequested},
+        {"thumbnails", s.atlasImages}, {"atlasRoot", s.atlasRoot}, {"atlasDirs", s.atlasDirs},
+        {"selectedDir", s.selectedDir}, {"atlasImages", s.atlasImages},
+        {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.overwriteSourceRequested},
         {"lastEdit", s.lastEdit},
         {"layoutSamples", s.layoutSamples},
         {"preview", s.preview}, {"inventory", s.inputFiles}, {"result", s.result}, {"stage", s.stage}, {"done", s.done}, {"total", s.total}};
