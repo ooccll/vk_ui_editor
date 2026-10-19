@@ -151,11 +151,11 @@ def main():
     # Source actions live in the right half of the thumbnail pane, the detail panel
     # stays near five rows, and the footer no longer leaves a band under the buttons.
     thumbnails = path_layout['controls']['atlas-editor-thumbnails']
-    for control in ('atlas-add-files', 'atlas-paste-image'):
-        rect = path_layout['controls'][control]
-        assert thumbnails[0] <= rect[0] and rect[2] <= thumbnails[2], (control, rect, thumbnails)
-        assert thumbnails[1] <= rect[1] and rect[3] <= thumbnails[3], (control, rect, thumbnails)
-        assert rect[0] > (thumbnails[0] + thumbnails[2]) / 2, (control, rect, thumbnails)
+    rect = path_layout['controls']['atlas-add-files']
+    assert thumbnails[0] <= rect[0] and rect[2] <= thumbnails[2], ('atlas-add-files', rect, thumbnails)
+    assert thumbnails[1] <= rect[1] and rect[3] <= thumbnails[3], ('atlas-add-files', rect, thumbnails)
+    assert rect[0] > (thumbnails[0] + thumbnails[2]) / 2, ('atlas-add-files', rect, thumbnails)
+    assert not any('paste' in name.lower() for name in path_layout['controls'])
     assert 'atlas-add-directory' not in path_layout['controls']
 
     add_menu = run(exe, 'pack_add_image_menu', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') +

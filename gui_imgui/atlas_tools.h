@@ -16,7 +16,6 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
           const TextureRelease& release = {});
 void shutdown(const TextureRelease& release = {});
 bool handleDropFiles(HDROP drop, POINT point);
-bool handlePaste();
 ordered_json preferences();
 void loadPreferences(const ordered_json& data);
 bool testAction(const ordered_json& action, std::string& error, const std::string& projectRoot);

@@ -1,6 +1,5 @@
 #include "atlas_tools.h"
 #include "atlas_jobs.h"
-#include "editor_platform.h"
 #include "imgui.h"
 #include "imgui_internal.h" // ScrollToItem + ImGuiScrollFlags_KeepVisibleEdgeY
 #include "ui_widgets.h"
@@ -96,7 +95,6 @@ struct State {
     TextureRelease release;
     bool deleteRequested = false, renameRequested = false, newDirectoryRequested = false, overwriteSourceRequested = false;
     bool atlasBrowserReady = false;
-    bool dropFocused = false;
     ImVec4 dropBounds{};
     ImVec2 dialogWorkSize{};
     ImVec2 dialogMin{}, dialogMax{};
@@ -765,9 +763,6 @@ float atlasFooterHeight(State& s, float width) {
 }
 void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& changed, float footerY) {
     auto& s = state();
-    s.dropFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-    if (!s.overwriteSourceRequested && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
-        ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) { handlePaste(); changed = true; }
     const std::string activePath = s.selectedImage.empty() ? s.selectedDir : s.selectedImage;
     drawReadOnlyPath(s, "##atlas-active-path", activePath, record);
     ImGui::Separator();
@@ -802,9 +797,8 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         ImGui::SameLine(); if (ImGui::Button("+")) s.thumbnailSize = std::min(160.0f, s.thumbnailSize + 8.0f); record("atlas-thumbnail-plus");
         // Adding sources belongs to the thumbnail pane; keep the group flush right.
         const ImGuiStyle& style = ImGui::GetStyle();
-        const char* addLabels[] = {"添加图片", "粘贴图片"};
-        float addWidth = style.ItemSpacing.x;
-        for (const char* label : addLabels) addWidth += ImGui::CalcTextSize(label).x + style.FramePadding.x * 2;
+        const char* addLabel = "添加图片";
+        const float addWidth = ImGui::CalcTextSize(addLabel).x + style.FramePadding.x * 2;
         ImGui::SameLine();
         const float addAvail = ImGui::GetContentRegionAvail().x;
         if (addAvail >= addWidth) {
@@ -815,7 +809,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
                 std::max(0.0f, ImGui::GetContentRegionAvail().x - addWidth));
         }
-        if (ImGui::Button(addLabels[0])) ImGui::OpenPopup("##atlas-add-image-menu");
+        if (ImGui::Button(addLabel)) ImGui::OpenPopup("##atlas-add-image-menu");
         record("atlas-add-files");
         if (ImGui::BeginPopup("##atlas-add-image-menu", ImGuiWindowFlags_NoSavedSettings)) {
             if (ImGui::MenuItem("选择PNG文件")) {
@@ -837,7 +831,6 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
             record("atlas-add-directory-help");
             ImGui::EndPopup();
         }
-        ImGui::SameLine(); if (ImGui::Button(addLabels[1])) handlePaste(); record("atlas-paste-image");
         ImGui::EndGroup(); ImGui::Separator();
         if (s.atlasImages.empty()) ImGui::TextDisabled("当前目录没有直属 PNG 图片");
         if (s.gridView) {
@@ -1435,14 +1428,10 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         const ui::DialogButton buttons[] = {{"覆盖", "atlas-copy-overwrite", ui::kDangerButton}, {"跳过", "atlas-copy-skip"}};
         const int choice = ui::dialogButtons(record, buttons);
         if (choice == 0) {
-            std::error_code ec;
-            if (u8path(s.pendingCopySource).filename().u8string() == ".剪贴板.png.tmp") {
-                fs::rename(u8path(s.pendingCopySource), u8path(s.pendingCopyTarget), ec);
-                if (ec) s.error = "覆盖剪贴板图片失败：" + ec.message(); else { refreshAtlasImages(); s.lastEdit = "已覆盖剪贴板图片"; }
-            } else importPaths({s.pendingCopySource}, true);
+            importPaths({s.pendingCopySource}, true);
             s.pendingCopySource.clear(); s.pendingCopyTarget.clear();
         }
-        if (choice == 1) { std::error_code ec; if (u8path(s.pendingCopySource).filename().u8string() == ".剪贴板.png.tmp") fs::remove(u8path(s.pendingCopySource), ec); s.pendingCopySource.clear(); s.pendingCopyTarget.clear(); refreshAtlasImages(); }
+        if (choice == 1) { s.pendingCopySource.clear(); s.pendingCopyTarget.clear(); refreshAtlasImages(); }
         if (choice == 0 || choice == 1) { changed = true; ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
     }
@@ -1455,18 +1444,6 @@ bool handleDropFiles(HDROP drop, POINT point) {
     const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0); std::vector<std::string> paths;
     for (UINT i = 0; i < count; ++i) { const UINT length = DragQueryFileW(drop, i, nullptr, 0); std::wstring value(length + 1, L'\0'); DragQueryFileW(drop, i, value.data(), length + 1); paths.push_back(pathText(fs::path(value))); }
     if (paths.empty()) return false; importPaths(paths); return true;
-}
-bool handlePaste() {
-    auto& s = state(); if (!s.open || !s.request.pack || s.selectedDir.empty() || busy() || !s.dropFocused) return false;
-    pr::Image image; std::string error; if (!editor::captureClipboardImage(image, error) || image.empty()) { s.error = error; return false; }
-    std::string png, encodeError; if (!pr::encodePngRgba(image, png, encodeError)) { s.error = encodeError; return false; }
-    const auto target = pathText(textPath(s.selectedDir) / L"剪贴板.png");
-    const fs::path tmp = textPath(s.selectedDir) / L".剪贴板.png.tmp";
-    if (!writeFileBin(tmp, png, error)) { s.error = error; return false; }
-    std::error_code ec;
-    if (fs::exists(u8path(target), ec)) { s.pendingCopySource = tmp.u8string(); s.pendingCopyTarget = target; s.overwriteSourceRequested = true; return true; }
-    fs::rename(tmp, u8path(target), ec); if (ec) { fs::remove(tmp); s.error = "保存剪贴板图片失败：" + ec.message(); return false; }
-    refreshAtlasImages(); s.lastEdit = "已粘贴图片"; return true;
 }
 ordered_json preferences() { auto& s = state(); return {{"source_directory", s.sourceDir}, {"pack_directory", s.packDir}, {"ktx_directory", s.ktxDir}}; }
 void loadPreferences(const ordered_json& data) {
@@ -1523,8 +1500,6 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
         const auto path = action.value("path", std::string()); if (action.value("confirm", false)) deletePath(path); else { s.deletePath = path; s.deleteRequested = true; }
     } else if (op == "atlas-rename") {
         const auto path = action.value("path", std::string()); const auto name = action.value("name", std::string()); if (action.value("confirm", false)) renamePath(path, name); else openRename(path);
-    } else if (op == "atlas-paste-image") {
-        const auto source = action.value("source", std::string()); if (!source.empty()) importPaths({source});
     } else if (op == "atlas-refresh-editor") {
         s.lastEdit = "已刷新";
     } else if (op == "atlas-start") start(action.value("overwrite", false));

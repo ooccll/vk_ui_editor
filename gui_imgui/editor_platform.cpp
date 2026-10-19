@@ -573,7 +573,6 @@ LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
     }
-    if (msg == WM_PASTE && atlas::handlePaste()) return 0;
     if (msg == WM_PASTE && aiHandlePaste(app)) return 0;
     aiHandleImeMessage(app, msg, wParam);
     if (app.platform.nodeDragCursor.handleMessage(msg, lParam)) return TRUE;

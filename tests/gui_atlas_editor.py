@@ -43,7 +43,6 @@ def fixture():
     image(ATLAS / "B" / "乙.png", (30, 180, 80, 255))
     image(EXTERNAL / "单张.png", (220, 170, 30, 255))
     image(EXTERNAL / "拖放.png", (110, 40, 180, 255))
-    image(EXTERNAL / "粘贴模拟.png", (40, 160, 180, 255))
     image(EXTERNAL / "导入目录" / "甲.png", (80, 80, 80, 255))
     image(EXTERNAL / "导入目录" / "子目录" / "乙.png", (150, 40, 120, 255))
 
@@ -100,9 +99,6 @@ def main():
         {"frame": 4, "op": "atlas-select-dir", "path": str(ATLAS / "A")},
         {"frame": 6, "op": "atlas-add-files", "paths": [str(EXTERNAL / "单张.png")]},
         {"frame": 8, "op": "atlas-add-directory", "paths": [str(EXTERNAL / "导入目录")]},
-        # The test action emulates a decoded clipboard image without depending on the
-        # host clipboard; the WM_PASTE path is covered by the native manual smoke test.
-        {"frame": 10, "op": "atlas-paste-image", "source": str(EXTERNAL / "粘贴模拟.png")},
         {"frame": 12, "op": "atlas-select-dir", "path": str(ATLAS / "A" / "子目录")},
         {"frame": 14, "op": "atlas-add-files", "paths": [str(EXTERNAL / "单张.png")]},
         {"frame": 16, "op": "atlas-refresh-editor"},
@@ -146,7 +142,6 @@ def main():
     # Directory import is deliberately flattened into the selected atlas directory.
     assert (ATLAS / "A" / "乙.png").is_file()
     assert (ATLAS / "A" / "子目录" / "乙.png").is_file() is False
-    assert (ATLAS / "A" / "粘贴模拟.png").is_file()
     assert (ATLAS / "A" / "子目录" / "单张.png").is_file()
 
     # Grid cells stretch to the full thumbnail pane; clicking a cell exposes a
@@ -154,7 +149,7 @@ def main():
     fixture()
     grid = run(exe, "thumbnail_grid_fill", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
-        {"frame": 4, "op": "atlas-add-files", "paths": [str(EXTERNAL / "单张.png"), str(EXTERNAL / "粘贴模拟.png"), str(EXTERNAL / "拖放.png")]},
+        {"frame": 4, "op": "atlas-add-files", "paths": [str(EXTERNAL / "单张.png"), str(EXTERNAL / "拖放.png")]},
         {"frame": 6, "op": "atlas-view", "grid": True, "thumbnailSize": 96},
     ], frames=12)
     thumbnails = grid["controls"]["atlas-editor-thumbnails"]
@@ -162,7 +157,7 @@ def main():
     assert tile[2] >= thumbnails[2] - 20, (tile, thumbnails)
     selected = run(exe, "thumbnail_grid_selected", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
-        {"frame": 4, "op": "atlas-add-files", "paths": [str(EXTERNAL / "单张.png"), str(EXTERNAL / "粘贴模拟.png"), str(EXTERNAL / "拖放.png")]},
+        {"frame": 4, "op": "atlas-add-files", "paths": [str(EXTERNAL / "单张.png"), str(EXTERNAL / "拖放.png")]},
         {"frame": 6, "op": "atlas-view", "grid": True, "thumbnailSize": 96},
         {"frame": 8, "op": "atlas-select-image", "path": str(ATLAS / "A" / "拖放.png")},
     ], frames=14)
