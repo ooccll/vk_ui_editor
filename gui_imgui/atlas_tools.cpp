@@ -2,6 +2,7 @@
 #include "atlas_jobs.h"
 #include "editor_platform.h"
 #include "imgui.h"
+#include "imgui_internal.h" // ScrollToItem + ImGuiScrollFlags_KeepVisibleEdgeY
 #include "ui_widgets.h"
 #include <shobjidl.h>
 #include <shellapi.h>
@@ -55,11 +56,18 @@ struct State {
     int previewMode = 0;
     float treeScrollY = 0.0f;
     bool ensureDirVisible = false;
+    // Pending "bring the selected row back into view, edge-aligned" request. The
+    // filter is cleared in the middle of the row loop, so the same frame still
+    // lays the clicked row out at its filtered position: the request waits for
+    // the next frame, where the expanded tree is complete.
+    bool ensureDirVisibleEdge = false;
+    int ensureDirVisibleEdgeFrame = -1;
     // Diagnostics for the automated tests: how many times the editor really
-    // reloaded the selected directory, and how many times it scrolled the tree
-    // to reveal it. Both let a test tell a single click from a double-click.
+    // reloaded the selected directory, and how many times it asked the tree to
+    // reveal it (centered for programmatic selection, edge-aligned otherwise).
     int directoryLoads = 0;
     int selectionReveals = 0;
+    int edgeReveals = 0;
     std::array<char, 4096> pathBuffer{};
     std::string pathBufferKey;
     std::array<char, 4096> pathBuffer2{};
@@ -262,6 +270,8 @@ void updateTreeSearch(State& s) {
     if (query == s.treeSearchKey) return;
     s.treeSearchKey = query;
     s.treeScrollTop = true;
+    // A new query cancels a pending reveal request (it belongs to the previous view).
+    s.ensureDirVisibleEdge = false;
     if (query.empty()) { expandSelectedPath(s); return; }
     // Open every ancestor of a matching branch once when the query changes.
     // Users can still close a branch afterwards with its independent arrow.
@@ -360,9 +370,20 @@ bool drawAtlasTree(const Record& record) {
             changed = true;
         }
         // A double-click is a navigation gesture only while filtering: it clears the
-        // filter, keeps the selection, re-opens its path and leaves the scroll alone.
-        if (doubleClicked && s.treeSearch[0]) clearTreeSearchKeepSelection(s, /*scrollTop=*/false, /*reveal=*/false);
-        if (selected && s.ensureDirVisible) { ImGui::SetScrollHereY(0.5f); s.ensureDirVisible = false; ++s.selectionReveals; }
+        // filter, keeps the selection and re-opens its path. The reveal is deferred
+        // to the next frame (see State::ensureDirVisibleEdge).
+        if (doubleClicked && s.treeSearch[0]) {
+            clearTreeSearchKeepSelection(s, /*scrollTop=*/false, /*reveal=*/false);
+            s.ensureDirVisibleEdge = true;
+            s.ensureDirVisibleEdgeFrame = ImGui::GetFrameCount();
+        }
+        if (selected && s.ensureDirVisible) {
+            ImGui::SetScrollHereY(0.5f); s.ensureDirVisible = false; ++s.selectionReveals;
+        } else if (selected && s.ensureDirVisibleEdge && ImGui::GetFrameCount() > s.ensureDirVisibleEdgeFrame) {
+            // Scroll as little as possible: an already visible row must not move.
+            ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY | ImGuiScrollFlags_NoScrollParent);
+            s.ensureDirVisibleEdge = false; ++s.edgeReveals;
+        }
         record((std::string("atlas-dir:") + rel).c_str());
         if (ImGui::BeginPopupContextItem("##atlas-dir-menu")) {
             if (ImGui::MenuItem("打开目录")) openExplorer(dir);
@@ -1085,6 +1106,7 @@ ordered_json testState() {
         {"thumbnailSize", s.thumbnailSize}, {"previewMode", s.previewMode},
         {"treeScrollY", s.treeScrollY}, {"treeScrollTop", s.treeScrollTop},
         {"directoryLoads", s.directoryLoads}, {"selectionReveals", s.selectionReveals},
+        {"edgeReveals", s.edgeReveals},
         {"expandedDirectories", expanded}, {"canStart", !busy() && count > 0 && s.preview.is_object() && s.preview.value("ok", false) &&
             (!s.request.pack || s.selectedDir != s.atlasRoot)},
         {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.overwriteSourceRequested},

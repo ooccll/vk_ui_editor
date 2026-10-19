@@ -275,10 +275,30 @@ def main():
     assert filter_after["atlas"]["treeSearch"] == ""
     assert filter_after["atlas"]["selectedDir"].endswith("D05"), filter_after["atlas"]
     assert str(ATLAS / "Z滚动") in filter_after["atlas"]["expandedDirectories"]
-    # 关键判据：双击路径不请求定位、不改变滚动位置（修前会 SetScrollHereY 居中）。
+    # 关键判据：双击路径不请求居中定位、不改变滚动位置（选中行本来就在视口内）。
     assert (filter_after["atlas"]["selectionReveals"]
             == filter_before["atlas"]["selectionReveals"]), (filter_before["atlas"], filter_after["atlas"])
     assert abs(filter_after["atlas"]["treeScrollY"] - filter_before["atlas"]["treeScrollY"]) < 1
+    # 但会请求一次贴边显示：选中行已在视口内时该请求不产生任何滚动。
+    assert (filter_after["atlas"]["edgeReveals"]
+            == filter_before["atlas"]["edgeReveals"] + 1), (filter_before["atlas"], filter_after["atlas"])
+
+    # 过滤态双击搜索结果项：清过滤后选中行在整棵树里可能落在视口外，必须被滚入视口
+    # （贴边滚动：只滚到能看见，不居中）。
+    revealed = run(exe, "filtered_double_click_reveals_row", [
+        {"frame": 2, "op": "atlas-editor-open"},
+        {"frame": 4, "op": "atlas-tree-search", "query": "D3"},
+    ] + double_click(6, "atlas-dir:Z滚动\\D30"), frames=20)
+    revealed_atlas = revealed["atlas"]
+    assert revealed_atlas["treeSearch"] == ""
+    assert revealed_atlas["selectedDir"].endswith("D30"), revealed_atlas
+    assert str(ATLAS / "Z滚动") in revealed_atlas["expandedDirectories"]
+    row = revealed["controls"]["atlas-dir:Z滚动\\D30"]
+    tree = revealed["controls"]["atlas-directory-tree"]
+    assert tree[1] <= row[1] and row[3] <= tree[3], (tree, row)
+    assert revealed_atlas["treeScrollY"] > 0, revealed_atlas
+    assert revealed_atlas["edgeReveals"] >= 1, revealed_atlas
+    assert revealed_atlas["selectionReveals"] == filter_before["atlas"]["selectionReveals"], revealed_atlas
 
     # 根目录是浏览锚点，不能直接走右键兼容打包流程。
     root_start = run(exe, "root_directory_start", [
