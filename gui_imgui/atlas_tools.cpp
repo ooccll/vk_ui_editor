@@ -58,6 +58,11 @@ bool isPng(const fs::path& p) {
     auto e = p.extension().wstring(); if (!e.empty()) CharLowerBuffW(e.data(), DWORD(e.size()));
     return e == L".png";
 }
+bool insideAtlasRoot(const std::string& path, const std::string& root) {
+    std::error_code ec; const auto rel = fs::relative(u8path(path), u8path(root), ec);
+    if (ec || rel.empty()) return !ec;
+    auto text = rel.u8string(); return text != ".." && text.rfind("..\\", 0) != 0 && text.rfind("../", 0) != 0 && !fs::path(text).is_absolute();
+}
 void releaseTextures(State& s) {
     if (s.release) for (auto& item : s.textures) if (item.second) s.release(item.second);
     s.textures.clear();
@@ -77,14 +82,14 @@ void scanAtlasBrowser(const std::string& projectRoot) {
         if (a == s.atlasRoot) return true; if (b == s.atlasRoot) return false;
         return a < b;
     });
-    if (s.selectedDir.empty() || !fs::is_directory(u8path(s.selectedDir), ec) ||
-        (norm(u8path(s.selectedDir)).compare(0, s.atlasRoot.size(), s.atlasRoot) != 0)) s.selectedDir = s.atlasRoot;
+    if (s.selectedDir.empty() || !fs::is_directory(u8path(s.selectedDir), ec) || !insideAtlasRoot(norm(s.selectedDir), s.atlasRoot)) s.selectedDir = s.atlasRoot;
     for (const auto& entry : fs::directory_iterator(u8path(s.selectedDir), ec))
         if (!ec && entry.is_regular_file(ec) && isPng(entry.path())) s.atlasImages.push_back(norm(entry.path()));
     std::sort(s.atlasImages.begin(), s.atlasImages.end());
 }
 void setSelectedDir(const std::string& dir) {
     auto& s = state();
+    if (!s.atlasRoot.empty() && !insideAtlasRoot(norm(u8path(dir)), s.atlasRoot)) { s.error = "目录不在 UIAtlas2 根目录内"; return; }
     releaseTextures(s); s.selectedDir = norm(u8path(dir)); s.request.inputs = {s.selectedDir};
     s.sourceDir = s.selectedDir; s.request.output = s.selectedDir;
     s.atlasImages.clear(); std::error_code ec;

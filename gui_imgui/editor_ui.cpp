@@ -19,6 +19,22 @@
 #include "editor_layout.h"
 
 namespace editor {
+
+static atlas::Texture uploadAtlasTexture(Application& app, const pr::Image& image) {
+    if (image.empty() || !app.platform.device) return nullptr;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(image.width); td.Height = static_cast<UINT>(image.height);
+    td.MipLevels = td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA data{}; data.pSysMem = image.pixels.data(); data.SysMemPitch = image.width * 4;
+    ID3D11Texture2D* texture = nullptr; ID3D11ShaderResourceView* view = nullptr;
+    if (FAILED(app.platform.device->CreateTexture2D(&td, &data, &texture))) return nullptr;
+    const HRESULT result = app.platform.device->CreateShaderResourceView(texture, nullptr, &view);
+    texture->Release(); return SUCCEEDED(result) ? reinterpret_cast<atlas::Texture>(view) : nullptr;
+}
+static void releaseAtlasTexture(atlas::Texture texture) {
+    if (texture) reinterpret_cast<ID3D11ShaderResourceView*>(texture)->Release();
+}
 namespace {
 void prepareUiFrame(Application& app, WorkspaceState& st, bool& wantQuit) {
     processDocumentAction(app, st, wantQuit);
@@ -198,7 +214,9 @@ void drawUi(Application& app, WorkspaceState& st, bool& wantQuit) {
     ImGui::PopID();
     atlas::draw(app.platform.window, app.theme.scale, [&](const char* name) { recordUiControl(st, name); },
         [&](const std::string& line) { logLine(st, line); }, [&] { saveGuiState(app, st); },
-        [&] { invalidateResourcePreviews(app, st); });
+        [&] { invalidateResourcePreviews(app, st); },
+        [&](const pr::Image& image) { return uploadAtlasTexture(app, image); },
+        releaseAtlasTexture);
     ImGui::End();
 }
 

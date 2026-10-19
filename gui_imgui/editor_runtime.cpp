@@ -78,7 +78,9 @@ void shutdownSession(Application& app, WorkspaceState& st, const GuiWindow& wind
     app.workspaceLoader.shutdown();
     // 后台任务可能持有工作区或 GPU 资源，必须先等待任务退出。
     app.jobs.finish();
-    atlas::shutdown();
+    atlas::shutdown([](atlas::Texture texture) {
+        if (texture) reinterpret_cast<ID3D11ShaderResourceView*>(texture)->Release();
+    });
     if (saveState) saveGuiState(app, st);
     for (auto& workspace : app.session.workspaces) releaseWorkspaceResources(app, *workspace);
     app.session.workspaces.clear();
