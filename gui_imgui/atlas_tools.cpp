@@ -615,7 +615,7 @@ bool handleDropFiles(HDROP drop, POINT point) {
     if (paths.empty()) return false; importPaths(paths); return true;
 }
 bool handlePaste() {
-    auto& s = state(); if (!s.open || !s.request.pack || s.selectedDir.empty() || busy()) return false;
+    auto& s = state(); if (!s.open || !s.request.pack || s.selectedDir.empty() || busy() || !s.dropFocused) return false;
     pr::Image image; std::string error; if (!editor::captureClipboardImage(image, error) || image.empty()) { s.error = error; return false; }
     std::string png, encodeError; if (!pr::encodePngRgba(image, png, encodeError)) { s.error = encodeError; return false; }
     const auto target = (u8path(s.selectedDir) / u8path("剪贴板.png")).u8string();
