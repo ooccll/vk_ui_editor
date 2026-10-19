@@ -120,6 +120,19 @@ def deny_replace(path):
         kernel.CloseHandle(handle)
 
 
+
+def assert_open_button(data):
+    path = data['controls']['##atlas-active-path']
+    button = data['controls']['atlas-open-active-path']
+    assert button[0] >= path[2] - 1, (path, button)
+    assert abs(button[1] - path[1]) <= 1, (path, button)
+    assert abs((button[3] - button[1]) - (path[3] - path[1])) <= 1, (path, button)
+    assert abs((button[2] - button[0]) - (button[3] - button[1])) <= 1, (path, button)
+    dialog = data['atlas']['dialogBounds']
+    assert button[2] <= dialog[2], (button, dialog)
+    assert not any(name.startswith('##atlas-target-') and name.endswith('-open') for name in data['controls'])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', type=Path, default=ROOT / 'gui_imgui/build/vk_ui_editor.exe')
@@ -135,6 +148,7 @@ def main():
     opened = run(exe, 'pack_dialog', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack'), frames=14)
     assert opened['atlas']['open'] and opened['atlas']['pack'] and opened['atlas']['ktx']
     assert 'atlas-with-ktx' not in opened['controls']
+    assert_open_button(opened)
     assert Path(opened['atlas']['output']) == MUI / 'UIAtlas2'
     assert opened['atlas']['starts'] == 0
     resized = run(exe, 'pack_dialog_resized', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') + [
@@ -142,6 +156,11 @@ def main():
     ], frames=16)
     assert resized['controls']['atlas-preview'][2] > opened['controls']['atlas-preview'][2] + 100
     assert resized['controls']['atlas-close'][1] > resized['controls']['atlas-directory-tree'][3]
+    narrow = run(exe, 'pack_dialog_narrow', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') + [
+        {'frame': 10, 'op': 'window-size', 'name': '打包图集', 'width': 980, 'height': 720},
+    ], frames=16)
+    assert_open_button(narrow)
+    assert narrow['controls']['##atlas-active-path'][2] < opened['controls']['##atlas-active-path'][2]
     path_layout = run(exe, 'pack_path_layout', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') + [
         {'frame': 10, 'op': 'atlas-select-dir', 'path': str(PROJECT / 'UIAtlas2' / '测试')},
         {'frame': 12, 'op': 'atlas-add-files', 'paths': [str(SOURCE / '红色.png')]},
