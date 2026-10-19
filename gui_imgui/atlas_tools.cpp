@@ -23,7 +23,7 @@ struct State {
     bool notified = true, refreshing = false;
     std::string refreshProject;
     std::string sourceDir, packDir, ktxDir, stage, error;
-    std::string atlasRoot, selectedDir, deletePath, renamePath, pendingCopySource, pendingCopyTarget;
+    std::string projectRoot, atlasRoot, selectedDir, deletePath, renamePath, pendingCopySource, pendingCopyTarget;
     std::array<char, 1024> name{};
     std::array<char, 1024> renameName{};
     ordered_json preview, inputFiles, result, config;
@@ -80,6 +80,7 @@ void releaseTextures(State& s) {
 }
 void scanAtlasBrowser(const std::string& projectRoot) {
     auto& s = state();
+    s.projectRoot = projectRoot;
     const fs::path root = textPath(projectRoot) / L"assets" / L"UIAtlas2";
     s.atlasRoot = norm(root); s.atlasDirs.clear(); s.atlasImages.clear();
     std::error_code ec;
@@ -157,14 +158,14 @@ void renamePath(const std::string& path, const std::string& name) {
     fs::rename(source, target, ec); if (ec) { s.error = "重命名失败：" + ec.message(); return; }
     s.lastEdit = "已重命名"; s.error.clear();
     if (path == s.selectedDir) s.selectedDir = pathText(target);
-    if (!s.atlasRoot.empty()) { scanAtlasBrowser(pathText(textPath(s.atlasRoot).parent_path().parent_path())); setSelectedDir(s.selectedDir); }
+    if (!s.atlasRoot.empty()) { scanAtlasBrowser(s.projectRoot); setSelectedDir(s.selectedDir); }
 }
 void deletePath(const std::string& path) {
     auto& s = state(); if (path.empty() || path == s.atlasRoot) { s.error = "不能删除图集根目录"; return; }
     if (!recyclePath(path)) { s.error = "删除失败：" + path; return; }
     if (path == s.selectedDir) s.selectedDir = pathText(textPath(path).parent_path());
     s.lastEdit = "已移入回收站"; s.error.clear();
-    if (!s.atlasRoot.empty()) { scanAtlasBrowser(pathText(textPath(s.atlasRoot).parent_path().parent_path())); setSelectedDir(s.selectedDir); }
+    if (!s.atlasRoot.empty()) { scanAtlasBrowser(s.projectRoot); setSelectedDir(s.selectedDir); }
 }
 void openRename(const std::string& path) {
     auto& s = state(); s.renamePath = path; std::snprintf(s.renameName.data(), s.renameName.size(), "%s", u8path(path).filename().u8string().c_str()); s.renameRequested = true;
@@ -202,7 +203,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
     if (ImGui::Button("添加图片")) { const auto paths = picker(owner, s.selectedDir, false); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-files");
     ImGui::SameLine(); if (ImGui::Button("添加目录")) { const auto paths = picker(owner, s.selectedDir, true); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-directory");
     ImGui::SameLine(); if (ImGui::Button("粘贴图片")) handlePaste(); record("atlas-paste-image");
-    ImGui::SameLine(); if (ImGui::Button("刷新")) { scanAtlasBrowser(pathText(textPath(s.atlasRoot).parent_path().parent_path())); setSelectedDir(s.selectedDir); changed = true; } record("atlas-refresh-editor");
+    ImGui::SameLine(); if (ImGui::Button("刷新")) { scanAtlasBrowser(s.projectRoot); setSelectedDir(s.selectedDir); changed = true; } record("atlas-refresh-editor");
     ImGui::Separator();
     const float leftWidth = std::max(170.0f * scale, ImGui::GetContentRegionAvail().x * 0.30f);
     if (ImGui::BeginTable("atlas-editor-columns", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable)) {
@@ -689,7 +690,7 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
     } else if (op == "atlas-paste-image") {
         const auto source = action.value("source", std::string()); if (!source.empty()) importPaths({source});
     } else if (op == "atlas-refresh-editor") {
-        if (!s.atlasRoot.empty()) { scanAtlasBrowser(pathText(textPath(s.atlasRoot).parent_path().parent_path())); setSelectedDir(s.selectedDir.empty() ? s.atlasRoot : s.selectedDir); }
+        if (!s.atlasRoot.empty()) { scanAtlasBrowser(s.projectRoot); setSelectedDir(s.selectedDir.empty() ? s.atlasRoot : s.selectedDir); }
     } else if (op == "atlas-start") start(action.value("overwrite", false));
     else if (op == "atlas-cancel") { if (s.cancel) s.cancel->store(true); }
     else if (op == "atlas-wait") {
