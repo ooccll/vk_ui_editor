@@ -211,6 +211,60 @@ def main():
     ])
     assert menu["atlas"]["open"] is True, menu["atlas"]
     assert menu["atlas"]["dirMenuOpenFrames"] >= 2, menu["atlas"]
+    assert "atlas-new-directory" in menu["controls"], menu["controls"]
+
+    # 新建图集名称必须由用户输入，且严格只允许 ASCII 英文字母和数字。
+    fixture()
+    empty_name = run(exe, "new_directory_empty_name", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 4, "op": "atlas-new-directory", "path": str(ATLAS / "A"), "name": ""},
+    ], frames=10)
+    assert "英文字母或数字" in empty_name["atlas"]["error"]
+    assert not (ATLAS / "A" / "新图集").exists()
+
+    fixture()
+    invalid_name = run(exe, "new_directory_invalid_name", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 4, "op": "atlas-new-directory", "path": str(ATLAS / "A"), "name": "中文_Atlas"},
+    ], frames=10)
+    assert "英文字母或数字" in invalid_name["atlas"]["error"]
+    assert not (ATLAS / "A" / "中文_Atlas").exists()
+
+    new_root = ATLAS / "NewAtlas01"
+    new_child = ATLAS / "A" / "Atlas02"
+    for path in (new_root, new_child):
+        if path.exists():
+            import shutil
+            shutil.rmtree(path)
+    fixture()
+    created = run(exe, "new_directory_valid", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS)},
+        {"frame": 4, "op": "atlas-new-directory", "path": str(ATLAS), "name": "NewAtlas01"},
+    ], frames=20)
+    assert new_root.is_dir()
+    assert Path(created["atlas"]["selectedDir"]).resolve() == new_root.resolve()
+    assert str(new_root) in created["atlas"]["expandedDirectories"]
+    assert new_root.resolve() in {Path(path).resolve() for path in created["atlas"]["atlasDirs"]}
+
+    created_child = run(exe, "new_directory_nested", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 4, "op": "atlas-new-directory", "path": str(ATLAS / "A"), "name": "Atlas02"},
+    ], frames=20)
+    assert new_child.is_dir()
+    assert Path(created_child["atlas"]["selectedDir"]).resolve() == new_child.resolve()
+
+    duplicate = run(exe, "new_directory_duplicate", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 4, "op": "atlas-new-directory", "path": str(ATLAS / "A"), "name": "Atlas02"},
+    ], frames=10)
+    assert "目标名称已存在" in duplicate["atlas"]["error"]
+
+    outside = run(exe, "new_directory_outside_root", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 4, "op": "atlas-new-directory", "path": str(EXTERNAL), "name": "Outside01"},
+    ], frames=10)
+    assert "UIAtlas2 根目录" in outside["atlas"]["error"]
+    assert not (EXTERNAL / "Outside01").exists()
 
     # 搜索只过滤目录树，匹配的嵌套目录会带出父级路径并自动展开。
     searched = run(exe, "nested_directory_search", [

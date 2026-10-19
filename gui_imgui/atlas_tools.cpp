@@ -74,10 +74,11 @@ struct State {
     bool notified = true, refreshing = false;
     std::string refreshProject;
     std::string sourceDir, packDir, ktxDir, stage, error;
-    std::string projectRoot, atlasRoot, selectedDir, deletePath, renamePath, pendingCopySource, pendingCopyTarget;
+    std::string projectRoot, atlasRoot, selectedDir, deletePath, renamePath, newDirectoryParent, pendingCopySource, pendingCopyTarget;
     std::string selectedImage;
     std::array<char, 1024> name{};
     std::array<char, 1024> renameName{};
+    std::array<char, 1024> newDirectoryName{};
     ordered_json preview, inputFiles, result, config;
     std::vector<std::string> atlasDirs;
     std::vector<std::string> atlasImages;
@@ -93,7 +94,7 @@ struct State {
     int previewWidth = 0, previewHeight = 0;
     TextureUpload upload;
     TextureRelease release;
-    bool deleteRequested = false, renameRequested = false, overwriteSourceRequested = false;
+    bool deleteRequested = false, renameRequested = false, newDirectoryRequested = false, overwriteSourceRequested = false;
     bool atlasBrowserReady = false;
     bool dropFocused = false;
     ImVec4 dropBounds{};
@@ -493,6 +494,48 @@ void openRename(const std::string& path) {
     auto& s = state(); s.renamePath = path; std::snprintf(s.renameName.data(), s.renameName.size(), "%s", u8path(path).filename().u8string().c_str()); s.renameRequested = true;
 }
 void openDelete(const std::string& path) { auto& s = state(); s.deletePath = path; s.deleteRequested = true; }
+bool validAtlasDirectoryName(const std::string& name) {
+    if (name.empty()) return false;
+    for (const unsigned char c : name)
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) return false;
+    return true;
+}
+bool createAtlasDirectory(const std::string& parent, const std::string& name) {
+    auto& s = state();
+    if (!validAtlasDirectoryName(name)) {
+        s.error = "图集名称必须为英文字母或数字";
+        return false;
+    }
+    const fs::path parentPath = textPath(parent);
+    if (s.atlasRoot.empty() || !insideAtlasRoot(norm(parentPath), s.atlasRoot) || !fs::is_directory(parentPath)) {
+        s.error = "目标目录不在 UIAtlas2 根目录内";
+        return false;
+    }
+    const fs::path target = parentPath / textPath(name);
+    std::error_code ec;
+    if (fs::exists(target, ec)) {
+        s.error = "目标名称已存在：" + pathText(target);
+        return false;
+    }
+    if (!fs::create_directory(target, ec)) {
+        s.error = "新建图集失败：" + (ec ? ec.message() : std::string("无法创建目录"));
+        return false;
+    }
+    const std::string targetText = norm(target);
+    s.error.clear();
+    s.lastEdit = "已新建图集";
+    setSelectedDir(targetText, true);
+    s.treeOpen[targetText] = true;
+    clearTreeSearchKeepSelection(s, true, true);
+    return true;
+}
+void openNewDirectory(const std::string& parent) {
+    auto& s = state();
+    s.newDirectoryParent = parent;
+    s.newDirectoryName.fill('\0');
+    s.newDirectoryRequested = true;
+    s.error.clear();
+}
 std::string lowerText(std::string value) {
     for (char& c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return value;
@@ -669,6 +712,8 @@ bool drawAtlasTree(const Record& record) {
         if (ImGui::BeginPopupContextItem("##atlas-dir-menu")) {
             ++s.dirMenuOpenFrames;
             if (ImGui::MenuItem("打开目录")) openExplorer(dir);
+            if (ImGui::MenuItem("新建图集")) openNewDirectory(dir);
+            record("atlas-new-directory");
             if (ImGui::MenuItem("重命名")) openRename(dir);
             if (ImGui::MenuItem("移入回收站")) openDelete(dir);
             ImGui::EndPopup();
@@ -1337,6 +1382,34 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         if (choice == 1) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
+    if (s.newDirectoryRequested) { s.newDirectoryRequested = false; ImGui::OpenPopup("新建图集"); }
+    if (ImGui::BeginPopupModal("新建图集", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::TextWrapped("在以下目录中新建图集：\n%s", s.newDirectoryParent.c_str());
+        ImGui::InputText("目录名称", s.newDirectoryName.data(), s.newDirectoryName.size());
+        record("atlas-new-directory-name");
+        ImGui::TextDisabled("仅支持英文字母和数字，且不能为空");
+        if (!s.error.empty()) ImGui::TextWrapped("%s", s.error.c_str());
+        const ui::DialogButton buttons[] = {
+            {"新建", "atlas-new-directory-confirm", ui::kPrimaryButton},
+            {"取消", "atlas-new-directory-cancel"}
+        };
+        const int choice = ui::dialogButtons(record, buttons);
+        if (choice == 0) {
+            if (createAtlasDirectory(s.newDirectoryParent, s.newDirectoryName.data())) {
+                changed = true;
+                s.newDirectoryParent.clear();
+                s.newDirectoryName.fill('\0');
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        if (choice == 1) {
+            s.newDirectoryParent.clear();
+            s.newDirectoryName.fill('\0');
+            s.error.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
     if (s.deleteRequested) { s.deleteRequested = false; ImGui::OpenPopup("确认删除图集资源"); }
     if (ImGui::BeginPopupModal("确认删除图集资源", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
         ImGui::TextWrapped("确定将以下资源移入回收站吗？\n%s", s.deletePath.c_str());
@@ -1441,6 +1514,11 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
         s.gridView = action.value("grid", true); s.thumbnailSize = action.value("thumbnailSize", s.thumbnailSize); s.previewMode = action.value("previewMode", s.previewMode);
     } else if (op == "atlas-add-files" || op == "atlas-add-directory") {
         importPaths(action.value("paths", std::vector<std::string>()));
+    } else if (op == "atlas-new-directory") {
+        const auto parent = action.value("path", s.selectedDir.empty() ? s.atlasRoot : s.selectedDir);
+        const auto name = action.value("name", std::string());
+        if (action.value("confirm", true)) createAtlasDirectory(parent, name);
+        else openNewDirectory(parent);
     } else if (op == "atlas-delete") {
         const auto path = action.value("path", std::string()); if (action.value("confirm", false)) deletePath(path); else { s.deletePath = path; s.deleteRequested = true; }
     } else if (op == "atlas-rename") {
@@ -1477,6 +1555,7 @@ ordered_json testState() {
         {"thumbnails", s.atlasImages}, {"atlasRoot", s.atlasRoot}, {"atlasDirs", s.atlasDirs},
         {"selectedDir", s.selectedDir}, {"atlasImages", s.atlasImages},
         {"selectedImage", s.selectedImage}, {"treeSearch", s.treeSearch.data()}, {"gridView", s.gridView},
+        {"newDirectoryParent", s.newDirectoryParent}, {"newDirectoryName", s.newDirectoryName.data()},
         {"thumbnailSize", s.thumbnailSize}, {"previewMode", s.previewMode},
         {"treeScrollY", s.treeScrollY}, {"treeScrollTop", s.treeScrollTop},
         {"directoryLoads", s.directoryLoads}, {"selectionReveals", s.selectionReveals},
@@ -1486,7 +1565,7 @@ ordered_json testState() {
         {"thumbnailPending", thumbnailPending}, {"thumbnailQueued", thumbnailQueued},
         {"expandedDirectories", expanded}, {"canStart", !busy() && count > 0 && s.preview.is_object() && s.preview.value("ok", false) &&
             (!s.request.pack || s.selectedDir != s.atlasRoot)},
-        {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.overwriteSourceRequested},
+        {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.newDirectoryRequested || s.overwriteSourceRequested},
         {"lastEdit", s.lastEdit}, {"error", s.error},
         {"dialogBounds", {s.dialogMin.x, s.dialogMin.y, s.dialogMax.x, s.dialogMax.y}},
         {"layoutSamples", s.layoutSamples},
