@@ -57,15 +57,18 @@ GPU 执行缩放、变换、遮罩和混合；导出整图时才读取像素。`
 
 ```cmd
 cd gui_imgui
-build.cmd          :: 实际执行 tools\build_gui_imgui.sh
+build.cmd          :: 发布版，实际执行 tools\build_gui_imgui.sh release
+build.cmd debug    :: 调试版，保留 CodeView/PDB 符号
 ```
 
-产物 `gui_imgui/build/vk_ui_editor.exe`（实测约 4.8 MB，stripped；依赖仅系统 DLL：
-`USER32/GDI32/SHELL32/d3d11/d3dcompiler_47/dwmapi` + 系统 UCRT）。
+发布产物为 `gui_imgui/build/vk_ui_editor.exe`，使用函数/数据分节、未使用节回收和符号剥离来控制体积；
+调试产物为 `gui_imgui/build/vk_ui_editor_debug.exe` 及同名 `.pdb`。调试版只用于定位问题，
+不要复制到发布目录。两种构建都只依赖系统 DLL：`USER32/GDI32/SHELL32/d3d11/d3dcompiler_47/dwmapi`
+和系统 UCRT。
 
 发布构建固定使用 `-target x86_64-windows-gnu -mcpu=baseline`，主程序、内核和
-FreeType 均采用通用 x64/SSE2 指令集。GUI 构建会重新生成自己的
-`gui_imgui/build/libfreetype.a`，避免链接以前按构建机 CPU 优化的旧字体库。
+FreeType 均采用通用 x64/SSE2 指令集。GUI 发布构建会重新生成自己的
+`gui_imgui/build/libfreetype.a`，调试构建使用 `libfreetype_debug.a`，避免链接以前按构建机 CPU 优化的旧字体库。
 Zig 未指定 CPU 时会使用本机指令集；在其他电脑上可能直到加载预制或绘制文字时
 才触发非法指令异常（`0xC000001D`）。这类问题需要结合目标电脑 CPU 和异常代码确认，
 不能仅凭 Windows 10/11 版本判断。

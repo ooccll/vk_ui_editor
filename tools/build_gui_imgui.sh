@@ -11,6 +11,29 @@ IG=third_party/imgui
 MINGWLIB=/c/Qt/Tools/mingw1310_64/x86_64-w64-mingw32/lib   # 仅借 d3dcompiler 导入库
 mkdir -p "$OUT" "$OUT/lists"
 
+MODE="${1:-release}"
+case "$MODE" in
+    release)
+        EXE="$OUT/vk_ui_editor.exe"
+        FT_LIB="$OUT/libfreetype.a"
+        CXX_FLAGS=(-O2 -ffunction-sections -fdata-sections)
+        LINK_FLAGS=(-Wl,--gc-sections -Wl,--strip-all)
+        FT_FLAGS=(-OReleaseFast -DNDEBUG)
+        rm -f "$OUT/vk_ui_editor.pdb"
+        ;;
+    debug)
+        EXE="$OUT/vk_ui_editor_debug.exe"
+        FT_LIB="$OUT/libfreetype_debug.a"
+        CXX_FLAGS=(-O0 -gcodeview)
+        LINK_FLAGS=()
+        FT_FLAGS=(-ODebug -fno-strip)
+        ;;
+    *)
+        echo "usage: $0 [release|debug]"
+        exit 2
+        ;;
+esac
+
 echo "[0/3] embedding Prefab AI rules ..."
 python tools/embed_prefab_rules.py doc/PREFAB_AI_RULES.md gui_imgui/prefab_ai_rules_data.h
 
@@ -36,16 +59,16 @@ PY
 # native-CPU library even when the GUI itself is compiled for generic x64.
 echo "[1/2] compiling generic x64 FreeType ..."
 zig build-lib -target x86_64-windows-gnu -mcpu=baseline \
-    -static -lc -OReleaseFast -DNDEBUG -DFT2_BUILD_LIBRARY \
+    -static -lc "${FT_FLAGS[@]}" -DFT2_BUILD_LIBRARY \
     -Ithird_party/ft-config -Ithird_party/freetype/include \
     $(tr '\n' ' ' < "$OUT/lists/freetype.txt") \
-    -femit-bin="$OUT/libfreetype.a"
+    -femit-bin="$FT_LIB"
 
 echo "[2/3] compiling Windows icon resource ..."
 zig rc -I gui_imgui -Fo "$OUT/app_icon.res" gui_imgui/app_icon.rc
 
 echo "[3/3] compiling ImGui + kernel + app (zig c++) ..."
-zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O2 -w -ffp-contract=off \
+zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 "${CXX_FLAGS[@]}" -w -ffp-contract=off \
     -DIMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS \
     -I. -Isrc -Ithird_party/nlohmann -Ithird_party/stb -Ithird_party/skia-capi \
     -Ithird_party/freetype/include -I"$IG" -I"$IG/backends" \
@@ -91,9 +114,10 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O2 -w -ffp-contrac
     "$IG/imgui.cpp" "$IG/imgui_draw.cpp" "$IG/imgui_tables.cpp" "$IG/imgui_widgets.cpp" \
     "$IG/backends/imgui_impl_win32.cpp" "$IG/backends/imgui_impl_dx11.cpp" \
     $(tr '\n' ' ' < "$OUT/lists/kernel.txt") \
-    "$OUT/libfreetype.a" "$OUT/app_icon.res" \
+    "$FT_LIB" "$OUT/app_icon.res" \
     -L"$MINGWLIB" -ld3dcompiler -ld3d11 -ldxgi -ldwmapi -limm32 -lole32 -luser32 -lgdi32 -lshell32 -ladvapi32 \
+    "${LINK_FLAGS[@]}" \
     -Wl,--subsystem,windows \
-    -o "$OUT/vk_ui_editor.exe"
-ls -l "$OUT/vk_ui_editor.exe" | awk '{print "      exe=" $5}'
-echo "[OK] $OUT/vk_ui_editor.exe"
+    -o "$EXE"
+ls -l "$EXE" | awk '{print "      exe=" $5}'
+echo "[OK] $EXE ($MODE)"
