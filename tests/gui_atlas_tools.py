@@ -138,7 +138,7 @@ def main():
     assert Path(opened['atlas']['output']) == MUI / 'UIAtlas2'
     assert opened['atlas']['starts'] == 0
     resized = run(exe, 'pack_dialog_resized', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') + [
-        {'frame': 10, 'op': 'window-size', 'name': '打包图集', 'width': 1400, 'height': 820},
+        {'frame': 10, 'op': 'window-size', 'name': '打包图集', 'width': 1600, 'height': 900},
     ], frames=16)
     assert resized['controls']['atlas-preview'][2] > opened['controls']['atlas-preview'][2] + 100
     assert resized['controls']['atlas-close'][1] > resized['controls']['atlas-directory-tree'][3]
@@ -148,6 +148,25 @@ def main():
     ], frames=18)
     assert {'atlas-output-paths', 'atlas-source-directory-title', 'atlas-output-path-title'} <= path_layout['controls'].keys()
     assert path_layout['controls']['atlas-output-paths'][3] < path_layout['controls']['atlas-close'][1]
+    # Source actions live in the right half of the thumbnail pane, the detail panel
+    # stays near five rows, and the footer no longer leaves a band under the buttons.
+    thumbnails = path_layout['controls']['atlas-editor-thumbnails']
+    for control in ('atlas-add-files', 'atlas-add-directory', 'atlas-paste-image'):
+        rect = path_layout['controls'][control]
+        assert thumbnails[0] <= rect[0] and rect[2] <= thumbnails[2], (control, rect, thumbnails)
+        assert thumbnails[1] <= rect[1] and rect[3] <= thumbnails[3], (control, rect, thumbnails)
+        assert rect[0] > (thumbnails[0] + thumbnails[2]) / 2, (control, rect, thumbnails)
+    output_paths = path_layout['controls']['atlas-output-paths']
+    assert 90 < output_paths[3] - output_paths[1] < 135, output_paths
+    dialog = path_layout['atlas']['dialogBounds']
+    assert dialog[3] - path_layout['controls']['atlas-start'][3] < 30, (dialog, path_layout['controls']['atlas-start'])
+    # Centering follows the main window size instead of staying at the first position.
+    recentered = run(exe, 'pack_dialog_recenter', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') + [
+        {'frame': 10, 'op': 'viewport-size', 'width': 1200, 'height': 700},
+    ], frames=18)
+    bounds = recentered['atlas']['dialogBounds']
+    assert abs((bounds[0] + bounds[2]) / 2 - 600) <= 2, bounds
+    assert abs((bounds[1] + bounds[3]) / 2 - 350) <= 2, bounds
     for scale in [1.5, 2]:
         opened = run(exe, 'pack_dialog_dpi_' + str(scale), click(3, 'menu-atlas') + click(7, 'menu-atlas-pack'), frames=14, scale=scale)
         assert opened['atlas']['open'] and 'atlas-start' in opened['controls']

@@ -43,6 +43,8 @@ struct State {
     bool atlasBrowserReady = false;
     bool dropFocused = false;
     ImVec4 dropBounds{};
+    ImVec2 dialogWorkSize{};
+    ImVec2 dialogMin{}, dialogMax{};
     std::string lastEdit;
     std::array<char, 256> treeSearch{};
     std::string treeSearchKey;
@@ -315,10 +317,12 @@ bool drawAtlasTree(const Record& record) {
     for (const auto& dir : s.atlasDirs) {
         if (!treeSearchMatches(s, dir) || !treeParentOpen(s, dir)) continue;
         const auto rel = dir == s.atlasRoot ? std::string(".") : pathText(textPath(dir).lexically_relative(textPath(s.atlasRoot)));
-        const int depth = dir == s.atlasRoot ? 0 : int(std::count(rel.begin(), rel.end(), '/')) + int(std::count(rel.begin(), rel.end(), '\\'));
+        const int depth = dir == s.atlasRoot ? 0
+            : 1 + int(std::count(rel.begin(), rel.end(), '/')) + int(std::count(rel.begin(), rel.end(), '\\'));
         const bool selected = dir == s.selectedDir;
         ImGui::PushID(dir.c_str());
-        if (depth) ImGui::Indent(depth * 12.0f * ImGui::GetIO().FontGlobalScale);
+        const float indent = depth ? depth * ImGui::GetStyle().IndentSpacing : 0.0f;
+        if (indent > 0.0f) ImGui::Indent(indent);
         const auto label = pathText(textPath(dir).filename());
         bool hasChild = false;
         const fs::path dirPath = textPath(dir);
@@ -333,7 +337,12 @@ bool drawAtlasTree(const Record& record) {
         } else ImGui::Dummy(ImVec2(ImGui::GetFrameHeight(), 0)), ImGui::SameLine(0, 4.0f);
         const bool clicked = ImGui::Selectable(label.c_str(), selected);
         const bool doubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-        if (clicked && !doubleClicked) { setSelectedDir(dir); changed = true; }
+        if (clicked && !doubleClicked) {
+            setSelectedDir(dir);
+            // Selecting a directory also opens its children; the arrow still owns collapsing.
+            if (hasChild) s.treeOpen[dir] = true;
+            changed = true;
+        }
         // A double-click is a navigation gesture only while filtering. In the
         // normal tree it must not reselect the directory or alter its scroll.
         if (doubleClicked && s.treeSearch[0]) clearTreeSearchKeepSelection(s, false);
@@ -345,28 +354,49 @@ bool drawAtlasTree(const Record& record) {
             if (ImGui::MenuItem("移入回收站")) openDelete(dir);
             ImGui::EndPopup();
         }
-        if (depth) ImGui::Unindent(depth * 12.0f * ImGui::GetIO().FontGlobalScale);
+        if (indent > 0.0f) ImGui::Unindent(indent);
         ImGui::PopID();
     }
     if (s.atlasDirs.size() == 1) ImGui::TextDisabled("暂无图集子目录");
     return changed;
 }
-float outputPathPanelHeight(const State& s, float scale) {
+// Keep the output-path detail panel at roughly five text rows.
+float outputPathPanelHeight(const State& s) {
     if (!s.preview.value("ok", false)) return 0.0f;
     const auto& style = ImGui::GetStyle();
-    const float line = ImGui::GetTextLineHeightWithSpacing();
-    const int targets = int(s.preview.value("targets", ordered_json::array()).size());
-    const float content = (targets + 2) * line + style.ItemSpacing.y * 3 + style.WindowPadding.y * 2;
-    return std::min(220.0f * scale, std::max(96.0f * scale, content));
+    return style.WindowPadding.y * 2 + ImGui::GetTextLineHeight() * 5.0f;
 }
-float atlasFooterHeight(const State& s, float scale) {
+float wrappedTextHeight(const std::string& text, float width) {
+    if (text.empty()) return 0.0f;
+    return ImGui::CalcTextSize(text.c_str(), nullptr, false, std::max(1.0f, width)).y;
+}
+std::string footerMessage(State& s) {
+    if (busy()) { std::lock_guard<std::mutex> lock(s.mutex); return s.stage; }
+    if (!s.error.empty()) return s.error;
+    if (!s.preview.value("ok", false)) {
+        const auto previewError = s.preview.value("error", std::string());
+        if (previewError != "请输入有效的图集名称，不要包含路径或文件扩展名" &&
+            previewError != "没有找到待处理的PNG图片") return previewError;
+    }
+    return {};
+}
+bool showsOpenOutput(const State& s) {
+    return !busy() && s.result.is_object() && !s.result.value("outputs", ordered_json::array()).empty();
+}
+// Reserve only what the footer actually draws so no empty band is left under the buttons.
+float atlasFooterHeight(State& s, float width) {
     const auto& style = ImGui::GetStyle();
-    const float line = ImGui::GetTextLineHeightWithSpacing();
-    const float frame = ImGui::GetFrameHeight();
     float reserve = style.SeparatorSize + style.ItemSpacing.y;
-    reserve += line * 2 + frame + style.ItemSpacing.y * 2;
-    if (!busy() && s.result.is_object() && !s.result.value("outputs", ordered_json::array()).empty())
-        reserve += frame + style.ItemSpacing.y;
+    const std::string message = footerMessage(s);
+    if (busy()) {
+        reserve += std::max(ImGui::GetTextLineHeight(), wrappedTextHeight(message, width)) + style.ItemSpacing.y;
+        reserve += ImGui::GetFrameHeight() + style.ItemSpacing.y;
+    } else {
+        if (!message.empty()) reserve += wrappedTextHeight(message, width) + style.ItemSpacing.y;
+        if (s.result.is_object() && s.result.contains("completed")) reserve += ImGui::GetTextLineHeightWithSpacing();
+    }
+    reserve += ImGui::GetFrameHeight();
+    if (showsOpenOutput(s)) reserve += style.ItemSpacing.y + ImGui::GetFrameHeight();
     return reserve + style.WindowPadding.y;
 }
 void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& changed, float footerY) {
@@ -376,9 +406,6 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) { handlePaste(); changed = true; }
     const std::string activePath = s.selectedImage.empty() ? s.selectedDir : s.selectedImage;
     drawReadOnlyPath(s, "##atlas-active-path", activePath, record);
-    if (ImGui::Button("添加图片")) { const auto paths = picker(owner, s.selectedDir, false); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-files");
-    ImGui::SameLine(); if (ImGui::Button("添加目录")) { const auto paths = picker(owner, s.selectedDir, true); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-directory");
-    ImGui::SameLine(); if (ImGui::Button("粘贴图片")) handlePaste(); record("atlas-paste-image");
     ImGui::Separator();
     const float clearWidth = ImGui::GetFrameHeight();
     ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - clearWidth - ImGui::GetStyle().ItemSpacing.x));
@@ -386,7 +413,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
     ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x);
     if (ImGui::Button("×", ImVec2(clearWidth, 0))) clearTreeSearchKeepSelection(s);
     record("atlas-tree-clear");
-    const float pathHeight = outputPathPanelHeight(s, scale);
+    const float pathHeight = outputPathPanelHeight(s);
     const float bodyHeight = std::max(80.0f * scale,
         footerY - ImGui::GetCursorPosY() - pathHeight - ImGui::GetStyle().ItemSpacing.y * 2);
     if (ImGui::BeginTable("atlas-editor-columns", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable)) {
@@ -406,6 +433,24 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         ImGui::SameLine(); if (ImGui::Button("-")) s.thumbnailSize = std::max(64.0f, s.thumbnailSize - 8.0f); record("atlas-thumbnail-minus");
         ImGui::SameLine(); ImGui::SetNextItemWidth(110 * scale); ImGui::SliderFloat("##atlas-thumb-size", &s.thumbnailSize, 64, 160, "%.0f px"); record("atlas-thumbnail-size");
         ImGui::SameLine(); if (ImGui::Button("+")) s.thumbnailSize = std::min(160.0f, s.thumbnailSize + 8.0f); record("atlas-thumbnail-plus");
+        // Adding sources belongs to the thumbnail pane; keep the group flush right.
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const char* addLabels[] = {"添加图片", "添加目录", "粘贴图片"};
+        float addWidth = style.ItemSpacing.x * 2;
+        for (const char* label : addLabels) addWidth += ImGui::CalcTextSize(label).x + style.FramePadding.x * 2;
+        ImGui::SameLine();
+        const float addAvail = ImGui::GetContentRegionAvail().x;
+        if (addAvail >= addWidth) {
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + addAvail - addWidth);
+        } else {
+            // Wrap to a second toolbar row when the pane is too narrow to share one row.
+            ImGui::NewLine();
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                std::max(0.0f, ImGui::GetContentRegionAvail().x - addWidth));
+        }
+        if (ImGui::Button(addLabels[0])) { const auto paths = picker(owner, s.selectedDir, false); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-files");
+        ImGui::SameLine(); if (ImGui::Button(addLabels[1])) { const auto paths = picker(owner, s.selectedDir, true); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-directory");
+        ImGui::SameLine(); if (ImGui::Button(addLabels[2])) handlePaste(); record("atlas-paste-image");
         ImGui::EndGroup(); ImGui::Separator();
         if (s.atlasImages.empty()) ImGui::TextDisabled("当前目录没有直属 PNG 图片");
         for (const auto& imagePath : s.atlasImages) {
@@ -431,7 +476,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     ImGui::TableNextColumn(); ImGui::PushID(imagePath.c_str());
                     const float cellWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x);
                     const float side = std::min(s.thumbnailSize * scale, cellWidth);
-                    const float labelHeight = ImGui::GetTextLineHeightWithSpacing() * 2 + 8 * scale;
+                    const float labelHeight = ImGui::GetTextLineHeightWithSpacing() + 8 * scale;
                     const float cellHeight = side + labelHeight;
                     const ImVec2 cellMin = ImGui::GetCursorScreenPos();
                     ImGui::InvisibleButton("##thumb", ImVec2(cellWidth, cellHeight));
@@ -446,9 +491,13 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     const ImVec2 imageMax(imageMin.x + side, imageMin.y + side);
                     drawThumbnailImage(s, imagePath, imageMin, imageMax);
                     const auto label = pathText(textPath(imagePath).filename());
-                    drawClippedText(draw, ImVec2(cellMin.x + 4 * scale, imageMax.y + 4 * scale),
-                                    std::max(1.0f, cellWidth - 8 * scale), label,
-                                    ImGui::GetColorU32(ImGuiCol_Text));
+                    const float labelWidth = ImGui::CalcTextSize(label.c_str()).x;
+                    const float labelAvail = std::max(1.0f, cellWidth - 8 * scale);
+                    const float labelX = labelWidth > labelAvail
+                        ? cellMin.x + 4 * scale
+                        : cellMin.x + (cellWidth - labelWidth) * 0.5f;
+                    drawClippedText(draw, ImVec2(labelX, imageMax.y + 4 * scale),
+                                    labelAvail, label, ImGui::GetColorU32(ImGuiCol_Text));
                     if (selected)
                         draw->AddRect(cellMin, cellMax, ImGui::GetColorU32(ImGuiCol_ButtonActive), 2 * scale, 0, 2 * scale);
                     if (ImGui::IsItemClicked()) s.selectedImage = imagePath;
@@ -692,7 +741,10 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     if (s.openRequested) { s.openRequested = false; s.open = true; ImGui::OpenPopup(title); }
     const auto* viewport = ImGui::GetMainViewport();
     const float maxWidth = std::max(1.0f, viewport->WorkSize.x - 32 * scale);
-    const float width = std::min(1100 * scale, maxWidth);
+    const float width = std::min(1320 * scale, maxWidth);
+    const bool viewportResized = s.dialogWorkSize.x != viewport->WorkSize.x ||
+                                 s.dialogWorkSize.y != viewport->WorkSize.y;
+    s.dialogWorkSize = viewport->WorkSize;
     if (s.refreshing) {
         const float marginX = std::min(16 * scale, viewport->WorkSize.x * 0.03f);
         const float marginY = std::min(16 * scale, viewport->WorkSize.y * 0.03f);
@@ -702,9 +754,12 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + (viewport->WorkSize.x - size.x) * 0.5f,
                                      viewport->WorkPos.y + (viewport->WorkSize.y - size.y) * 0.5f), ImGuiCond_Always);
     } else {
-        const float height = std::min(760 * scale, viewport->WorkSize.y - 32 * scale);
-        ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Appearing);
-        ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(820 * scale, width), std::min(600 * scale, height)),
+        const float height = std::min(880 * scale, viewport->WorkSize.y - 32 * scale);
+        const ImVec2 size(width, height);
+        const ImGuiCond cond = viewportResized ? ImGuiCond_Always : ImGuiCond_Appearing;
+        ImGui::SetNextWindowSize(size, cond);
+        ImGui::SetNextWindowPos(viewport->GetCenter(), cond, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(960 * scale, width), std::min(680 * scale, height)),
             ImVec2(maxWidth, viewport->WorkSize.y - 32 * scale));
     }
     bool openValue = s.open;
@@ -714,6 +769,9 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         : (s.request.pack ? ImGuiWindowFlags_None : ImGuiWindowFlags_AlwaysAutoResize));
     if (!ImGui::BeginPopupModal(title, running ? nullptr : &openValue, flags)) { s.open = false; return; }
     s.open = openValue; bool changed = false;
+    const ImVec2 dialogPos = ImGui::GetWindowPos(), dialogSize = ImGui::GetWindowSize();
+    s.dialogMin = dialogPos;
+    s.dialogMax = ImVec2(dialogPos.x + dialogSize.x, dialogPos.y + dialogSize.y);
     if (s.refreshing) {
         const auto& style = ImGui::GetStyle();
         const bool compact = ImGui::GetContentRegionAvail().y < ImGui::GetTextLineHeight() +
@@ -778,7 +836,8 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::EndPopup(); return;
     }
     ImGui::BeginDisabled(busy());
-    const float footerY = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y - atlasFooterHeight(s, scale);
+    const float contentWidth = ImGui::GetContentRegionAvail().x;
+    const float footerY = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y - atlasFooterHeight(s, contentWidth);
     if (s.request.pack) {
         drawAtlasEditor(owner, scale, record, changed, footerY);
     } else {
@@ -800,7 +859,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::SameLine(); ImGui::TextWrapped("%s", s.request.output.empty() ? "尚未选择" : s.request.output.c_str());
     }
     if (s.preview.value("ok", false)) {
-        ImGui::BeginChild("atlas-output-paths", ImVec2(0, outputPathPanelHeight(s, scale)),
+        ImGui::BeginChild("atlas-output-paths", ImVec2(0, outputPathPanelHeight(s)),
                           ImGuiChildFlags_Borders, ImGuiWindowFlags_AlwaysVerticalScrollbar);
         ImGui::TextUnformatted("原PNG保存到：");
         record("atlas-source-directory-title");
@@ -1013,6 +1072,7 @@ ordered_json testState() {
             (!s.request.pack || s.selectedDir != s.atlasRoot)},
         {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.overwriteSourceRequested},
         {"lastEdit", s.lastEdit}, {"error", s.error},
+        {"dialogBounds", {s.dialogMin.x, s.dialogMin.y, s.dialogMax.x, s.dialogMax.y}},
         {"layoutSamples", s.layoutSamples},
         {"preview", s.preview}, {"inventory", s.inputFiles}, {"result", s.result}, {"stage", s.stage}, {"done", s.done}, {"total", s.total}};
 }

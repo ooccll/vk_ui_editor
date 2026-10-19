@@ -182,6 +182,16 @@ def main():
     assert "atlas-dir:A" in collapsed["controls"]
     assert "atlas-dir:A\\子目录" not in collapsed["controls"]
 
+    # Clicking a directory row selects it and opens its children; the arrow still owns collapsing.
+    expanded = run(exe, "directory_click_expands", [
+        {"frame": 2, "op": "atlas-editor-open"},
+    ] + click(4, "atlas-dir:A"), frames=10)
+    assert str(ATLAS / "A") in expanded["atlas"]["expandedDirectories"]
+    assert "atlas-dir:A\\子目录" in expanded["controls"]
+    # Every level is indented relative to its parent, including the first level under the root.
+    assert expanded["controls"]["atlas-dir:A"][0] > expanded["controls"]["atlas-dir:."][0]
+    assert expanded["controls"]["atlas-dir:A\\子目录"][0] > expanded["controls"]["atlas-dir:A"][0]
+
     # 搜索只过滤目录树，匹配的嵌套目录会带出父级路径并自动展开。
     searched = run(exe, "nested_directory_search", [
         {"frame": 2, "op": "atlas-editor-open"},
