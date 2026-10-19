@@ -34,6 +34,18 @@ std::string documentContextPath(const WorkspaceState& st) {
 
 std::string atlasProjectRoot(const WorkspaceState& st) {
     auto context = documentContextPath(st);
+    if (!st.prefabRoot.empty()) {
+        std::error_code ec;
+        const auto prefabRoot = std::filesystem::weakly_canonical(u8path(st.prefabRoot), ec);
+        if (!ec && prefabRoot.filename() == L"Prefab" && prefabRoot.parent_path().filename() == L"assets") {
+            const auto project = prefabRoot.parent_path().parent_path();
+            const auto wide = project.wstring();
+            const int length = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+            std::string result(std::max(0, length), '\0');
+            if (length > 0) WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), result.data(), length, nullptr, nullptr);
+            return result;
+        }
+    }
     if (context.empty()) context = (u8path(st.prefabRoot) / "__atlas_context.prefab").u8string();
     return pr::detectProjectPaths(context).projectRoot;
 }
