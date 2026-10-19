@@ -174,23 +174,26 @@ def check_layout(report, wrapped=None, scale=1):
     controls = report["controls"]
     slider, reset = [controls[name] for name in ("preview-zoom", "preview-zoom-reset")]
     options = controls["preview-display-options"]
+    canvas_size = controls["preview-canvas-size"]
     canvas = controls["preview-canvas"]
     assert "preview-zoom-label" not in controls, controls
-    assert slider[0] >= canvas[0] - 1 and options[0] >= canvas[0] - 1, controls
+    assert slider[0] >= canvas[0] - 1 and options[0] >= canvas[0] - 1 and canvas_size[0] >= canvas[0] - 1, controls
     assert math.isclose(reset[2], canvas[2], abs_tol=1), controls
     assert reset[2] - reset[0] <= 40 * scale + 1, controls
     assert slider[2] - slider[0] <= 130 * scale + 1, controls
     assert slider[3] < canvas[1] and reset[3] < canvas[1], controls
     assert math.isclose(slider[1], reset[1], abs_tol=1), controls
     assert "menu-export" in controls and "preview-output-directory" not in controls, controls
-    if wrapped is None:
-        wrapped = slider[1] > options[3]
+    actual_wrapped = slider[1] > options[3]
+    if wrapped is not None:
+        assert actual_wrapped == wrapped, controls
+    wrapped = actual_wrapped
     if wrapped:
         assert slider[0] < slider[2] <= reset[0] < reset[2], controls
-        assert math.isclose(options[2], canvas[2], abs_tol=1), controls
+        assert options[2] <= canvas_size[0] < canvas_size[2] <= canvas[2] + 1, controls
         assert options[3] < slider[1], controls
     else:
-        assert options[2] <= slider[0] < slider[2] <= reset[0] < reset[2], controls
+        assert options[2] <= canvas_size[0] < canvas_size[2] <= slider[0] < slider[2] <= reset[0] < reset[2], controls
         assert math.isclose(slider[1], options[1], abs_tol=1), controls
 
 
@@ -295,14 +298,14 @@ def main():
     check_layout(narrow, wrapped=False, scale=1)
     compact = run(args.exe, "layout_compact", actions=narrow_actions +
                   [{"frame": 4, "op": "panel", "width": 1260}])
-    check_layout(compact, wrapped=False, scale=1)
+    check_layout(compact, wrapped=True, scale=1)
     slider = compact["controls"]["preview-zoom"]
     assert 70 <= slider[2] - slider[0] <= 130, slider
     # Pane widths are now clamped to preserve the 280px minimum canvas, so
     # requesting a still wider node pane must retain the compact single row.
     wrapped = run(args.exe, "layout_minimum", actions=narrow_actions +
                   [{"frame": 4, "op": "panel", "width": 1300}])
-    check_layout(wrapped, wrapped=False, scale=1)
+    check_layout(wrapped, wrapped=True, scale=1)
     print("PASS preview zoom controls, fit reset, tabs, session and DPI layouts", flush=True)
 
 

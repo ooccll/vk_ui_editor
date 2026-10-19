@@ -45,7 +45,7 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
         st.canvas.previewCanvasHeight != kDefaultPreviewCanvasHeight;
     const std::string canvasSizeLabel = customCanvasSize
         ? std::to_string(st.canvas.previewCanvasWidth) + "×" + std::to_string(st.canvas.previewCanvasHeight)
-        : "画布";
+        : "画布大小";
     const float canvasSizeButtonWidth = ImGui::CalcTextSize(canvasSizeLabel.c_str()).x +
         ImGui::GetStyle().FramePadding.x * 2.0f;
     const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
@@ -61,7 +61,7 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
     const float leftReserve = (leftExpand ? expandBtnW + itemSpacing : 0.0f) +
         (showChooseFile ? chooseFileWidth + itemSpacing : 0.0f);
     const float rightReserve = rightExpand ? expandBtnW + itemSpacing : 0.0f;
-    // 右对齐组（画布尺寸 + 显示选项 + 缩放）可用宽度要在扣掉左右两个展开按钮之后
+    // 右对齐组（显示选项 + 画布尺寸 + 缩放）可用宽度要在扣掉左右两个展开按钮之后
     const float toolbarGroupAvail = std::max(1.0f, toolbarAvailableWidth - leftReserve - rightReserve);
     const float resetZoomWidth = ImGui::GetFrameHeight();
     const float zoomSliderMaxWidth = 130.0f * app.theme.scale;
@@ -155,6 +155,62 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
         ImGui::EndDisabled();
     };
     ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - toolbarGroupWidth));
+    ImGui::SetNextItemWidth(displayOptsWidth);
+    if (ImGui::BeginCombo("##displayopts", "显示选项")) {
+        // 「Lua 动态Widget」一个开关同时管两件事：注入动态子控件 + 画它们的填充/边框
+        // （原独立的「动态控件填充/边框」已并入此开关，用户要求）
+        if (drawCheckbox("Lua 动态Widget", &st.preview.injectLua)) {
+            st.preview.dynamicOverlay = st.preview.injectLua;
+            if (st.editDocument->hasDocument()) renderPrefab(app, st, st.currentAbs);
+        }
+        recordUiControl(st, "preview-lua-widgets");
+        // 线框/名称是画布叠加（不重渲染，勾选即时生效）
+        drawCheckbox("显示线框", &st.canvas.showWireframe);
+        drawCheckbox("显示节点名", &st.canvas.showNames);
+        const bool pickModeChanged = drawCheckbox("优先选可见渲染节点", &st.selection.preferVisibleRenderable);
+        recordUiControl(st, "preview-prefer-visible-renderable");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("勾选：沿用渲染组件优先、绘制顺序优先的选取规则。\n"
+                              "不勾选：优先选包围盒更小、层级更深的节点，包括空白容器。\n"
+                              "只改变画布选取，不改变图片渲染。");
+        if (pickModeChanged) {
+            st.selection.hoverCands.clear(); st.selection.hoverIdx = 0; st.automation.lastHoverName.clear();
+            saveGuiState(app, st);
+        }
+        bool showText = !st.preview.noText;
+        if (drawCheckbox("显示文字", &showText)) {
+            st.preview.noText = !showText;
+            if (st.editDocument->hasDocument()) renderPrefab(app, st, st.currentAbs);
+        }
+        optCheckbox("显示背景图", &st.preview.showBackground);
+        optCheckbox("渲染精灵", &st.preview.sprites);
+        if (st.canvas.moveToolEnabled) {
+            bool effectiveRootPosition = true;
+            ImGui::BeginDisabled();
+            drawCheckbox("根节点坐标生效", &effectiveRootPosition);
+            ImGui::EndDisabled();
+        } else optCheckbox("根节点坐标生效", &st.preview.cocosCanvas);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("勾选：采用 prefab 里根节点自身的 x/y（Cocos / CLI render 口径）。\n"
+                              "不勾选：根节点坐标视为 (0,0)，内容摆到画布正中。\n"
+                              "要与 Cocos 里的位置完全一致，还需取消下方的「内容包围盒居中」。\n"
+                              "移动变换工具开启期间，根节点坐标自动生效。\n");
+        ImGui::BeginDisabled(st.canvas.moveToolEnabled);
+        optCheckbox("内容包围盒居中", &st.preview.centerContentByBounds);   // 预览专用，见 PipelineOptions::centerContentByBounds
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("把整棵树的内容包围盒摆到画布正中（预览专用）。\n"
+                              "关掉则回到 Cocos / CLI 的「锚点居中」口径，位置与 Cocos 完全一致。\n"
+                              "开启时会覆盖根节点 cc.Widget 的贴边摆放。\n"
+                              "移动变换工具开启期间，保持当前布局平移，避免拖动时重新居中。");
+        ImGui::EndCombo();
+    }
+    recordUiControl(st, "preview-display-options");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 显示线框 / 显示节点名 / 优先选可见渲染节点 /\n"
+                          "显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 / 内容包围盒居中");
+    ImGui::SameLine();
+    auto drawCanvasSizeControl = [&]() {
     if (customCanvasSize) {
         ImGui::PushStyleColor(ImGuiCol_Button, palette::kAccent);
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette::kAccentHover);
@@ -236,61 +292,8 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
         recordUiControl(st, "preview-canvas-reset");
         ImGui::EndPopup();
     }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(displayOptsWidth);
-    if (ImGui::BeginCombo("##displayopts", "显示选项")) {
-        // 「Lua 动态Widget」一个开关同时管两件事：注入动态子控件 + 画它们的填充/边框
-        // （原独立的「动态控件填充/边框」已并入此开关，用户要求）
-        if (drawCheckbox("Lua 动态Widget", &st.preview.injectLua)) {
-            st.preview.dynamicOverlay = st.preview.injectLua;
-            if (st.editDocument->hasDocument()) renderPrefab(app, st, st.currentAbs);
-        }
-        recordUiControl(st, "preview-lua-widgets");
-        // 线框/名称是画布叠加（不重渲染，勾选即时生效）
-        drawCheckbox("显示线框", &st.canvas.showWireframe);
-        drawCheckbox("显示节点名", &st.canvas.showNames);
-        const bool pickModeChanged = drawCheckbox("优先选可见渲染节点", &st.selection.preferVisibleRenderable);
-        recordUiControl(st, "preview-prefer-visible-renderable");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("勾选：沿用渲染组件优先、绘制顺序优先的选取规则。\n"
-                              "不勾选：优先选包围盒更小、层级更深的节点，包括空白容器。\n"
-                              "只改变画布选取，不改变图片渲染。");
-        if (pickModeChanged) {
-            st.selection.hoverCands.clear(); st.selection.hoverIdx = 0; st.automation.lastHoverName.clear();
-            saveGuiState(app, st);
-        }
-        bool showText = !st.preview.noText;
-        if (drawCheckbox("显示文字", &showText)) {
-            st.preview.noText = !showText;
-            if (st.editDocument->hasDocument()) renderPrefab(app, st, st.currentAbs);
-        }
-        optCheckbox("显示背景图", &st.preview.showBackground);
-        optCheckbox("渲染精灵", &st.preview.sprites);
-        if (st.canvas.moveToolEnabled) {
-            bool effectiveRootPosition = true;
-            ImGui::BeginDisabled();
-            drawCheckbox("根节点坐标生效", &effectiveRootPosition);
-            ImGui::EndDisabled();
-        } else optCheckbox("根节点坐标生效", &st.preview.cocosCanvas);
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("勾选：采用 prefab 里根节点自身的 x/y（Cocos / CLI render 口径）。\n"
-                              "不勾选：根节点坐标视为 (0,0)，内容摆到画布正中。\n"
-                              "要与 Cocos 里的位置完全一致，还需取消下方的「内容包围盒居中」。\n"
-                              "移动变换工具开启期间，根节点坐标自动生效。");
-        ImGui::BeginDisabled(st.canvas.moveToolEnabled);
-        optCheckbox("内容包围盒居中", &st.preview.centerContentByBounds);   // 预览专用，见 PipelineOptions::centerContentByBounds
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("把整棵树的内容包围盒摆到画布正中（预览专用）。\n"
-                              "关掉则回到 Cocos / CLI 的「锚点居中」口径，位置与 Cocos 完全一致。\n"
-                              "开启时会覆盖根节点 cc.Widget 的贴边摆放。\n"
-                              "移动变换工具开启期间，保持当前布局平移，避免拖动时重新居中。");
-        ImGui::EndCombo();
-    }
-    recordUiControl(st, "preview-display-options");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 显示线框 / 显示节点名 / 优先选可见渲染节点 /\n"
-                          "显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 / 内容包围盒居中");
+    };
+    drawCanvasSizeControl();
     if (wrapZoomControls) ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - zoomControlsWidth));
     else ImGui::SameLine();
     drawZoomControls(zoomControlsWidth);
