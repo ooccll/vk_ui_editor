@@ -22,6 +22,15 @@ case "$MODE" in
         TEST_SOURCES=()
         rm -f "$OUT/vk_ui_editor.pdb"
         ;;
+    small)
+        EXE="$OUT/vk_ui_editor_small.exe"
+        FT_LIB="$OUT/libfreetype_small.a"
+        CXX_FLAGS=(-Oz -ffunction-sections -fdata-sections)
+        LINK_FLAGS=(-Wl,--gc-sections -Wl,--strip-all)
+        FT_FLAGS=(-OReleaseSmall -DNDEBUG)
+        TEST_SOURCES=()
+        rm -f "$OUT/vk_ui_editor_small.pdb"
+        ;;
     debug)
         EXE="$OUT/vk_ui_editor_debug.exe"
         FT_LIB="$OUT/libfreetype_debug.a"
@@ -31,7 +40,7 @@ case "$MODE" in
         TEST_SOURCES=(gui_imgui/editor_screenshot.cpp gui_imgui/editor_test_driver.cpp)
         ;;
     *)
-        echo "usage: $0 [release|debug]"
+        echo "usage: $0 [release|small|debug]"
         exit 2
         ;;
 esac

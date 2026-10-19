@@ -58,10 +58,12 @@ GPU 执行缩放、变换、遮罩和混合；导出整图时才读取像素。`
 ```cmd
 cd gui_imgui
 build.cmd          :: 发布版，实际执行 tools\build_gui_imgui.sh release
+buildsmall.cmd     :: 小体积版，实际执行 tools\build_gui_imgui.sh small
 build.cmd debug    :: 调试版，保留 CodeView/PDB 符号
 ```
 
 发布产物为 `gui_imgui/build/vk_ui_editor.exe`，使用函数/数据分节、未使用节回收和符号剥离来控制体积；
+小体积产物为 `gui_imgui/build/vk_ui_editor_small.exe`，使用 `-Oz`，不覆盖标准发布版；
 发布版不编译 GUI 自检、截图脚本和编辑自动化入口。调试产物为
 `gui_imgui/build/vk_ui_editor_debug.exe` 及同名 `.pdb`，保留完整测试功能；测试脚本默认使用调试版。
 调试版只用于定位问题和回归验证，不要复制到发布目录。两种构建都只依赖系统 DLL：`USER32/GDI32/SHELL32/d3d11/d3dcompiler_47/dwmapi`
