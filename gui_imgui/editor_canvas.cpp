@@ -41,6 +41,9 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
     };
     // 预览文字固定为「显示选项」；宽度按字号算（文字 + 箭头 + 内边距），否则会退回 ImGui 默认的整宽
     const float displayOptsWidth = ImGui::CalcTextSize("显示选项").x + ImGui::GetFrameHeight() * 1.6f;
+    const std::string canvasSizeLabel = "画布";
+    const float canvasSizeButtonWidth = ImGui::CalcTextSize(canvasSizeLabel.c_str()).x +
+        ImGui::GetStyle().FramePadding.x * 2.0f;
     const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
     const float toolbarLeft = ImGui::GetCursorPosX();
     const float toolbarAvailableWidth = ImGui::GetContentRegionAvail().x;
@@ -54,18 +57,17 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
     const float leftReserve = (leftExpand ? expandBtnW + itemSpacing : 0.0f) +
         (showChooseFile ? chooseFileWidth + itemSpacing : 0.0f);
     const float rightReserve = rightExpand ? expandBtnW + itemSpacing : 0.0f;
-    // 右对齐组（显示选项 + 缩放）可用宽度要在扣掉左右两个展开按钮之后
+    // 右对齐组（画布尺寸 + 显示选项 + 缩放）可用宽度要在扣掉左右两个展开按钮之后
     const float toolbarGroupAvail = std::max(1.0f, toolbarAvailableWidth - leftReserve - rightReserve);
     const float resetZoomWidth = ImGui::GetFrameHeight();
     const float zoomSliderMaxWidth = 130.0f * app.theme.scale;
     const float zoomFixedWidth = resetZoomWidth + itemSpacing;
     const float minZoomSliderWidth = 70.0f * app.theme.scale;
-    const bool wrapZoomControls = toolbarGroupAvail <
-        displayOptsWidth + itemSpacing + zoomFixedWidth + minZoomSliderWidth;
+    const float preZoomWidth = canvasSizeButtonWidth + itemSpacing + displayOptsWidth + itemSpacing;
+    const bool wrapZoomControls = toolbarGroupAvail < preZoomWidth + zoomFixedWidth + minZoomSliderWidth;
     const float zoomControlsWidth = std::min(zoomSliderMaxWidth + zoomFixedWidth,
-        toolbarGroupAvail - (wrapZoomControls ? 0.0f : displayOptsWidth + itemSpacing));
-    const float toolbarGroupWidth = wrapZoomControls ? displayOptsWidth :
-        displayOptsWidth + itemSpacing + zoomControlsWidth;
+        toolbarGroupAvail - (wrapZoomControls ? 0.0f : preZoomWidth));
+    const float toolbarGroupWidth = wrapZoomControls ? preZoomWidth : preZoomWidth + zoomControlsWidth;
     // 左收起：展开按钮钉在工具条行最左（收起态下也用它代表整个列表面板，供测试读取）
     if (leftExpand) {
         if (ImGui::ArrowButton("##toggle-listpanel", ImGuiDir_Right)) {
@@ -149,6 +151,82 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
         ImGui::EndDisabled();
     };
     ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - toolbarGroupWidth));
+    if (ImGui::Button(canvasSizeLabel.c_str(), ImVec2(canvasSizeButtonWidth, 0))) {
+        st.canvas.previewCanvasWidthDraft = st.canvas.previewCanvasWidth;
+        st.canvas.previewCanvasHeightDraft = st.canvas.previewCanvasHeight;
+        st.canvas.previewCanvasSizeError.clear();
+        ImGui::OpenPopup("##preview-canvas-size");
+    }
+    recordUiControl(st, "preview-canvas-size");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("设置当前分页的预览画布分辨率：%d×%d（不写入会话状态）",
+                                                   st.canvas.previewCanvasWidth, st.canvas.previewCanvasHeight);
+    if (ImGui::BeginPopup("##preview-canvas-size", ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::TextUnformatted("预览画布尺寸");
+        ImGui::Text("当前：%d×%d", st.canvas.previewCanvasWidth, st.canvas.previewCanvasHeight);
+        ImGui::SetNextItemWidth(180.0f * app.theme.scale);
+        ImGui::InputInt("宽##preview-canvas-width", &st.canvas.previewCanvasWidthDraft, 1, 100);
+        recordUiControl(st, "preview-canvas-width");
+        ImGui::SetNextItemWidth(180.0f * app.theme.scale);
+        ImGui::InputInt("高##preview-canvas-height", &st.canvas.previewCanvasHeightDraft, 1, 100);
+        recordUiControl(st, "preview-canvas-height");
+        if (!st.canvas.previewCanvasSizeError.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
+            ImGui::TextWrapped("%s", st.canvas.previewCanvasSizeError.c_str());
+            ImGui::PopStyleColor();
+        }
+        const bool canApply = st.canvas.previewCanvasWidthDraft >= kMinPreviewCanvasDimension &&
+            st.canvas.previewCanvasWidthDraft <= kMaxPreviewCanvasDimension &&
+            st.canvas.previewCanvasHeightDraft >= kMinPreviewCanvasDimension &&
+            st.canvas.previewCanvasHeightDraft <= kMaxPreviewCanvasDimension;
+        if (!canApply) st.canvas.previewCanvasSizeError = "宽高必须是 1 到 100000 之间的整数";
+        if (ImGui::Button("应用##preview-canvas-apply", ImVec2(90.0f * app.theme.scale, 0))) {
+            if (canApply) {
+                const bool changed = st.canvas.previewCanvasWidth != st.canvas.previewCanvasWidthDraft ||
+                    st.canvas.previewCanvasHeight != st.canvas.previewCanvasHeightDraft;
+                st.canvas.previewCanvasSizeError.clear();
+                if (changed) {
+                    st.canvas.previewCanvasWidth = st.canvas.previewCanvasWidthDraft;
+                    st.canvas.previewCanvasHeight = st.canvas.previewCanvasHeightDraft;
+                    st.preview.lastImage = pr::Image();
+                    st.preview.lastNodeRects.clear();
+                    st.preview.visualBounds.clear();
+                    st.preview.previewInvalidated = true;
+                    if (st.editDocument->hasDocument() && !renderPrefab(app, st, st.currentAbs, false)) {
+                        st.canvas.previewCanvasSizeError = "重新渲染预览失败";
+                    } else {
+                        st.canvas.fitPending = true;
+                    }
+                }
+                if (st.canvas.previewCanvasSizeError.empty()) ImGui::CloseCurrentPopup();
+            }
+        }
+        recordUiControl(st, "preview-canvas-apply");
+        ImGui::SameLine();
+        if (ImGui::Button("恢复默认##preview-canvas-reset", ImVec2(100.0f * app.theme.scale, 0))) {
+            st.canvas.previewCanvasWidthDraft = kDefaultPreviewCanvasWidth;
+            st.canvas.previewCanvasHeightDraft = kDefaultPreviewCanvasHeight;
+            st.canvas.previewCanvasSizeError.clear();
+            const bool changed = st.canvas.previewCanvasWidth != kDefaultPreviewCanvasWidth ||
+                st.canvas.previewCanvasHeight != kDefaultPreviewCanvasHeight;
+            if (changed) {
+                st.canvas.previewCanvasWidth = kDefaultPreviewCanvasWidth;
+                st.canvas.previewCanvasHeight = kDefaultPreviewCanvasHeight;
+                st.preview.lastImage = pr::Image();
+                st.preview.lastNodeRects.clear();
+                st.preview.visualBounds.clear();
+                st.preview.previewInvalidated = true;
+                if (st.editDocument->hasDocument() && !renderPrefab(app, st, st.currentAbs, false)) {
+                    st.canvas.previewCanvasSizeError = "重新渲染预览失败";
+                } else {
+                    st.canvas.fitPending = true;
+                }
+            }
+            if (st.canvas.previewCanvasSizeError.empty()) ImGui::CloseCurrentPopup();
+        }
+        recordUiControl(st, "preview-canvas-reset");
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
     ImGui::SetNextItemWidth(displayOptsWidth);
     if (ImGui::BeginCombo("##displayopts", "显示选项")) {
         // 「Lua 动态Widget」一个开关同时管两件事：注入动态子控件 + 画它们的填充/边框

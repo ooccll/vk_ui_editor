@@ -11,6 +11,9 @@
 报告和截图保存在 `tests/out/gui_preview_zoom/relative_*`，不修改真实会话或预制。
 相关回归：`gui_preview_zoom.py`、`gui_workspace_tabs.py`、`gui_workspace_loading.py`。
 
+运行 `python tests/gui_canvas_resolution.py` 验证工具栏修改预览画布宽高、不同分页的临时设置、
+非法输入处理，以及保存会话后重启仍恢复默认 `1600×900`。
+
 ## 拖拽节点另存 prefab
 
 默认 GUI 构建后运行 `python tests/gui_node_drop_prefab.py`。测试通过真实按下、移动和松开鼠标，

@@ -349,6 +349,10 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     std::memcpy(copy.search.searchBuf, st.search.searchBuf, sizeof(copy.search.searchBuf));
     copy.search.directoryView = st.search.directoryView; copy.search.autoIndex = st.search.autoIndex;
     copy.search.directoryGeneration = st.search.directoryGeneration;
+    copy.canvas.previewCanvasWidth = st.canvas.previewCanvasWidth;
+    copy.canvas.previewCanvasHeight = st.canvas.previewCanvasHeight;
+    copy.canvas.previewCanvasWidthDraft = st.canvas.previewCanvasWidthDraft;
+    copy.canvas.previewCanvasHeightDraft = st.canvas.previewCanvasHeightDraft;
     applyPreviewState(copy, buildPreviewStateJson(st));
     copy.preview.centerContentByBounds = st.preview.centerContentByBounds;
     copy.canvas.moveToolEnabled = st.canvas.moveToolEnabled;
