@@ -222,6 +222,11 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 专项验证：`python tests/gui_atlas_tools.py`，使用隔离工程和真实底层工具验证菜单、确认生成、中文路径、
 PNG/plist/JSON/KTX、游戏索引、回滚、并发锁、取消、部分失败、输出目录恢复及高DPI弹窗。
 
+打包图集弹窗还提供 UIAtlas2 目录编辑器：左侧浏览 `project/assets/UIAtlas2` 目录树，右侧显示当前目录直属 PNG
+缩略图。图片和目录可重命名；外部图片、目录、拖入文件及剪贴板截图会复制到当前目录，目录导入递归收集后平铺，
+同名文件逐项确认覆盖。删除源图片或空目录前需要确认，资源会移入 Windows 回收站。编辑完成后仍使用右键兼容的
+`AtlasPacker.exe` 流程，继续生成 META、JSON、KTX 并更新游戏索引。
+
 ## 高 DPI（4K 屏）适配
 
 程序声明了 DPI 感知（`ImGui_ImplWin32_EnableDpiAwareness`，per-monitor v2），因此 **Windows 不会
