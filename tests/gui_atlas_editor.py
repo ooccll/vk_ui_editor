@@ -106,8 +106,13 @@ def main():
         {"frame": 26, "op": "drop-files", "target": "atlas-editor-thumbnails",
          "paths": [str(EXTERNAL / "拖放.png")]},
         {"frame": 30, "op": "atlas-refresh-editor"},
+        {"frame": 32, "op": "atlas-tree-search", "query": "A"},
+        {"frame": 34, "op": "atlas-tree-search", "query": "A"},
+        {"frame": 36, "op": "atlas-tree-clear"},
+        {"frame": 38, "op": "atlas-select-image", "path": str(ATLAS / "B" / "乙.png")},
+        {"frame": 40, "op": "atlas-view", "grid": False, "thumbnailSize": 120, "previewMode": 2},
     ]
-    report = run(exe, "editor_operations", actions, frames=38)
+    report = run(exe, "editor_operations", actions, frames=48)
     editor = state(report)
     assert Path(editor["atlasRoot"]).resolve() == ATLAS.resolve()
     assert Path(editor["selectedDir"]).resolve() == (ATLAS / "B").resolve()
@@ -118,6 +123,10 @@ def main():
     # source tree assertion deterministic even when the host rejects synthetic
     # DROPFILES payloads before they reach the modal.
     assert {Path(path).name for path in editor["atlasImages"]} == {"乙.png"}
+    assert editor["selectedImage"].endswith("B\\乙.png")
+    assert not editor["gridView"] and editor["thumbnailSize"] == 120 and editor["previewMode"] == 2
+    for control in ("atlas-tree-search", "atlas-tree-clear", "atlas-view-grid", "atlas-view-list", "atlas-thumbnail-size", "atlas-preview"):
+        assert control in report["controls"], control
     assert (ATLAS / "A" / "重命名.png").is_file()
     assert not (ATLAS / "A" / "单张.png").exists()
     assert not (ATLAS / "A" / "甲.png").exists()
