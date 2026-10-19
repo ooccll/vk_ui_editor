@@ -477,8 +477,8 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         ImGui::SameLine(); if (ImGui::Button("+")) s.thumbnailSize = std::min(160.0f, s.thumbnailSize + 8.0f); record("atlas-thumbnail-plus");
         // Adding sources belongs to the thumbnail pane; keep the group flush right.
         const ImGuiStyle& style = ImGui::GetStyle();
-        const char* addLabels[] = {"添加图片", "添加目录", "粘贴图片"};
-        float addWidth = style.ItemSpacing.x * 2;
+        const char* addLabels[] = {"添加图片", "粘贴图片"};
+        float addWidth = style.ItemSpacing.x;
         for (const char* label : addLabels) addWidth += ImGui::CalcTextSize(label).x + style.FramePadding.x * 2;
         ImGui::SameLine();
         const float addAvail = ImGui::GetContentRegionAvail().x;
@@ -490,9 +490,29 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
                 std::max(0.0f, ImGui::GetContentRegionAvail().x - addWidth));
         }
-        if (ImGui::Button(addLabels[0])) { const auto paths = picker(owner, s.selectedDir, false); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-files");
-        ImGui::SameLine(); if (ImGui::Button(addLabels[1])) { const auto paths = picker(owner, s.selectedDir, true); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-directory");
-        ImGui::SameLine(); if (ImGui::Button(addLabels[2])) handlePaste(); record("atlas-paste-image");
+        if (ImGui::Button(addLabels[0])) ImGui::OpenPopup("##atlas-add-image-menu");
+        record("atlas-add-files");
+        if (ImGui::BeginPopup("##atlas-add-image-menu", ImGuiWindowFlags_NoSavedSettings)) {
+            if (ImGui::MenuItem("选择PNG文件")) {
+                const auto paths = picker(owner, s.selectedDir, false);
+                if (!paths.empty()) importPaths(paths);
+                changed = true;
+                ImGui::CloseCurrentPopup();
+            }
+            record("atlas-add-file-choice");
+            if (ImGui::MenuItem("选择目录")) {
+                const auto paths = picker(owner, s.selectedDir, true);
+                if (!paths.empty()) importPaths(paths);
+                changed = true;
+                ImGui::CloseCurrentPopup();
+            }
+            record("atlas-add-directory-choice");
+            ImGui::SameLine();
+            ImGui::TextDisabled("会把子目录的PNG也一起添加进来");
+            record("atlas-add-directory-help");
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine(); if (ImGui::Button(addLabels[1])) handlePaste(); record("atlas-paste-image");
         ImGui::EndGroup(); ImGui::Separator();
         if (s.atlasImages.empty()) ImGui::TextDisabled("当前目录没有直属 PNG 图片");
         for (const auto& imagePath : s.atlasImages) {

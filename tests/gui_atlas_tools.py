@@ -151,11 +151,31 @@ def main():
     # Source actions live in the right half of the thumbnail pane, the detail panel
     # stays near five rows, and the footer no longer leaves a band under the buttons.
     thumbnails = path_layout['controls']['atlas-editor-thumbnails']
-    for control in ('atlas-add-files', 'atlas-add-directory', 'atlas-paste-image'):
+    for control in ('atlas-add-files', 'atlas-paste-image'):
         rect = path_layout['controls'][control]
         assert thumbnails[0] <= rect[0] and rect[2] <= thumbnails[2], (control, rect, thumbnails)
         assert thumbnails[1] <= rect[1] and rect[3] <= thumbnails[3], (control, rect, thumbnails)
         assert rect[0] > (thumbnails[0] + thumbnails[2]) / 2, (control, rect, thumbnails)
+    assert 'atlas-add-directory' not in path_layout['controls']
+
+    add_menu = run(exe, 'pack_add_image_menu', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') +
+                   click(10, 'atlas-add-files'), frames=14)
+    assert {'atlas-add-files', 'atlas-add-file-choice', 'atlas-add-directory-choice',
+            'atlas-add-directory-help'} <= add_menu['controls'].keys()
+    assert 'atlas-add-directory' not in add_menu['controls']
+
+    # The directory choice keeps the existing recursive import behavior.
+    recursive_target = PROJECT / 'UIAtlas2' / '递归导入'
+    recursive_target.mkdir(parents=True, exist_ok=True)
+    recursive_import = run(exe, 'pack_add_directory_from_menu', click(3, 'menu-atlas') +
+                           click(7, 'menu-atlas-pack') + [
+                               {'frame': 10, 'op': 'atlas-select-dir',
+                                'path': str(recursive_target)},
+                           ] + click(12, 'atlas-add-files') + [
+                               {'frame': 14, 'op': 'atlas-choice', 'paths': [str(SOURCE)]},
+                           ] + click(16, 'atlas-add-directory-choice'), frames=22)
+    imported = {path.name for path in recursive_target.glob('*.png')}
+    assert {'红色.png', '绿色.png', '蓝色.png'} <= imported
     output_paths = path_layout['controls']['atlas-output-paths']
     assert 90 < output_paths[3] - output_paths[1] < 135, output_paths
     dialog = path_layout['atlas']['dialogBounds']

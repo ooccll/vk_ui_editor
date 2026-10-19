@@ -135,6 +135,7 @@ def main():
     assert not editor["gridView"] and editor["thumbnailSize"] == 120 and editor["previewMode"] == 2
     for control in ("atlas-tree-search", "atlas-tree-clear", "atlas-view-grid", "atlas-view-list", "atlas-thumbnail-size", "atlas-preview"):
         assert control in report["controls"], control
+    assert "atlas-add-directory" not in report["controls"]
     assert "atlas-refresh-editor" not in report["controls"]
     tree = report["controls"]["atlas-directory-tree"]
     close = report["controls"]["atlas-close"]
