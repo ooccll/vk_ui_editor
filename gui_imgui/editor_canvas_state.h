@@ -35,6 +35,13 @@ struct PrefabGuides {
     std::vector<float> horizontal, vertical;
 };
 
+// 预览渲染画布的默认尺寸与输入边界。尺寸属于当前进程内的临时预览设置，
+// 不写入 gui_state.json；重新启动后恢复默认值。
+constexpr int kDefaultPreviewCanvasWidth = 1600;
+constexpr int kDefaultPreviewCanvasHeight = 900;
+constexpr int kMinPreviewCanvasDimension = 1;
+constexpr int kMaxPreviewCanvasDimension = 100000;
+
 struct CanvasState {
     // 画布上的动态控件命中（对应 gui.py._find_dynamic_widgets_at；晚者优先、按 id 去重）
     std::vector<DynGeom> dynGeom;
@@ -42,6 +49,11 @@ struct CanvasState {
     int dynHoverIdx = 0;
 
     // 画布视图
+    int previewCanvasWidth = kDefaultPreviewCanvasWidth;
+    int previewCanvasHeight = kDefaultPreviewCanvasHeight;
+    int previewCanvasWidthDraft = kDefaultPreviewCanvasWidth;
+    int previewCanvasHeightDraft = kDefaultPreviewCanvasHeight;
+    std::string previewCanvasSizeError;
     float zoom = 1.0f;
     ImVec2 pan{0.0f, 0.0f};
     bool fitPending = false;

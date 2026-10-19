@@ -6,7 +6,8 @@ namespace editor {
 
 static bool measureBoundsValid(const MeasureBounds& b);
 static bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index, pr::AtlasCache& atlas,
-                             bool renderSprites, bool renderText, MeasureBounds& out);
+                             bool renderSprites, bool renderText, int canvasWidth, int canvasHeight,
+                             MeasureBounds& out);
 static const MeasureBounds* lookupVisualBounds(WorkspaceState& st, int idx);
 static bool measurementTargetSelected(WorkspaceState& st, MeasureTarget& out);
 static bool measurementTargetHovered(WorkspaceState& st, MeasureTarget& out);
@@ -33,7 +34,8 @@ static bool measureBoundsValid(const MeasureBounds& b) {
 // 采样画布与 commands_query 的 F07 口径一致：不含子节点、不施加 Mask、不做视口裁剪。
 
 static bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index, pr::AtlasCache& atlas,
-                             bool renderSprites, bool renderText, MeasureBounds& out) {
+                             bool renderSprites, bool renderText, int canvasWidth, int canvasHeight,
+                             MeasureBounds& out) {
     const bool hasImage = bool(node.externalImage) || (renderSprites && node.sprite() != nullptr);
     const bool hasText = renderText && (node.label() != nullptr || node.richText() != nullptr);
     if (!hasImage && !hasText) return false;
@@ -42,8 +44,8 @@ static bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index,
     int minX = 0, minY = 0, maxX = -1, maxY = -1;
     auto sample = [&](bool imageLayer) {
         pr::RenderOptions options;
-        options.canvasWidth = 1600;
-        options.canvasHeight = 900;
+        options.canvasWidth = canvasWidth;
+        options.canvasHeight = canvasHeight;
         options.scale = 1.0;
         options.showBackground = false;
         options.showText = !imageLayer;
@@ -67,11 +69,11 @@ static bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index,
     if (hasText) sample(false);
     if (!found) return false;
 
-    // renderNodeLayer 的采样画布为 3200x1800，整图 1600x900 居中放置。
+    // renderNodeLayer 的采样画布在当前画布尺寸上各留一圈余量，整图居中放置。
     // 渲染器的 absLeft/absBottom 已经是画布文档坐标，因此这里只减去采样视口偏移，
     // 不再重复换算到以画布中心为原点的世界坐标。
-    constexpr double sampleOffsetX = 800.0;
-    constexpr double sampleOffsetY = 450.0;
+    const double sampleOffsetX = static_cast<double>(canvasWidth) * 0.5;
+    const double sampleOffsetY = static_cast<double>(canvasHeight) * 0.5;
     out.l = static_cast<float>(static_cast<double>(minX) - sampleOffsetX);
     out.r = static_cast<float>(static_cast<double>(maxX + 1) - sampleOffsetX);
     out.t = static_cast<float>(static_cast<double>(minY) - sampleOffsetY);
@@ -96,7 +98,8 @@ static const MeasureBounds* lookupVisualBounds(WorkspaceState& st, int idx) {
         }
         if (node != nullptr && st.preview.visualProbeIndex && st.preview.visualProbeAtlas) {
             ok = collectNodeVisualBounds(*node, *st.preview.visualProbeIndex,
-                                         *st.preview.visualProbeAtlas, st.preview.sprites, !st.preview.noText, bounds);
+                                         *st.preview.visualProbeAtlas, st.preview.sprites, !st.preview.noText,
+                                         st.canvas.previewCanvasWidth, st.canvas.previewCanvasHeight, bounds);
         }
         it = st.preview.visualBounds.emplace(idx, bounds).first;
         if (!ok) return nullptr;   // 失败也留在缓存里，避免每帧重复探测

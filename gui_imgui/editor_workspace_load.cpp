@@ -83,7 +83,8 @@ void prepareLayout(LoadTask& task) {
     auto& tree = *st.preview.previewTree;
     if (!pr::parsePrefabTreeData(st.editDocument->doc.arr, tree, task.error)) return;
     pr::PipelineOptions options;
-    options.canvasW = 1600; options.canvasH = 900;
+    options.canvasW = st.canvas.previewCanvasWidth;
+    options.canvasH = st.canvas.previewCanvasHeight;
     options.cocosCanvas = st.preview.cocosCanvas;
     options.centerContentByBounds = st.preview.centerContentByBounds;
     if (st.canvas.moveToolEnabled && st.canvas.movePlacementReady) options.previewPlacement = &st.canvas.movePlacement;
@@ -104,7 +105,7 @@ void prepareLayout(LoadTask& task) {
         pr::injectDynamicWidgetsRecursive(tree.root, tree, task.path, inject);
         buildDynamicRows(st, pr::collectDynamicWidgetRecords(tree.root), task.path);
         buildDynamicGeometry(st, pr::collectDynamicWidgetGeometry(tree.root, st.selection.hiddenNodes,
-                            st.selection.forcedVisibleNodes), 900);
+                            st.selection.forcedVisibleNodes), st.canvas.previewCanvasHeight);
     }
 }
 
@@ -116,18 +117,23 @@ void prepareResources(LoadTask& task) {
     st.preview.previewTextRaster = pr::createTextRaster("freetype", task.error);
     if (!st.preview.previewTextRaster) return;
     auto& ro = st.preview.previewRenderOptions;
-    ro.canvasWidth = 1600; ro.canvasHeight = 900;
+    ro.canvasWidth = st.canvas.previewCanvasWidth;
+    ro.canvasHeight = st.canvas.previewCanvasHeight;
     ro.showBackground = st.preview.showBackground; ro.showText = !st.preview.noText;
     ro.sprites = st.preview.sprites; ro.lua = st.preview.injectLua; ro.dynamicOverlay = st.preview.dynamicOverlay;
     ro.textRasterBackend = "freetype"; ro.textRaster = st.preview.previewTextRaster.get();
     ro.hiddenNodes = st.selection.hiddenNodes; ro.forcedVisibleNodes = st.selection.forcedVisibleNodes;
     // Prewarming never starts a native SFX process or advances an animation.
     ro.sfxExternalFrame = true;
-    st.preview.skeleton = pr::collectSliceSkeleton(st.preview.previewTree->root, 900, st.preview.visualProbeIndex.get());
+    st.preview.skeleton = pr::collectSliceSkeleton(st.preview.previewTree->root,
+        st.canvas.previewCanvasHeight, st.preview.visualProbeIndex.get());
     int order = 0; std::vector<int> path{0};
     collectHits(st.preview.skeleton, path, order, st.selection.hits, st, true);
-    st.preview.imgW = 1600; st.preview.imgH = 900;
-    pr::Viewport viewport; viewport.imgW = 1600; viewport.imgH = 900;
+    st.preview.imgW = st.canvas.previewCanvasWidth;
+    st.preview.imgH = st.canvas.previewCanvasHeight;
+    pr::Viewport viewport;
+    viewport.imgW = st.canvas.previewCanvasWidth;
+    viewport.imgH = st.canvas.previewCanvasHeight;
     const auto& byId = st.preview.previewTree->byIdx;
     std::function<void(const pr::Node&)> collectRects = [&](const pr::Node& node) {
         const auto found = byId.find(node.idx);

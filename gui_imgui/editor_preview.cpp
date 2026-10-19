@@ -83,7 +83,7 @@ static void uploadImage(Application& app, WorkspaceState& st, const pr::Image& i
         return;
     }
     // 尺寸未变且已有纹理时，沿用旧纹理整幅覆盖，避免重复 CreateTexture2D/创建 SRV
-    // （画布固定 1600x900，同一会话内连续打开不同文件几乎总能命中）。
+    // （同一会话内连续打开不同文件通常尺寸不变，几乎总能命中）。
     if (st.preview.tex != nullptr && st.preview.hasImage && st.preview.imgW == image.width && st.preview.imgH == image.height) {
         app.platform.context->UpdateSubresource(st.preview.tex, 0, nullptr, image.pixels.data(),
                                  static_cast<UINT>(image.width) * 4, 0);
@@ -326,8 +326,8 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
     broadcastDocumentChanges(app);
     }
     frame.po = pr::PipelineOptions{};
-    frame.po.canvasW = 1600.0;
-    frame.po.canvasH = 900.0;
+    frame.po.canvasW = static_cast<double>(st.canvas.previewCanvasWidth);
+    frame.po.canvasH = static_cast<double>(st.canvas.previewCanvasHeight);
     frame.po.cocosCanvas = st.preview.cocosCanvas;             // 与 render 子命令同口径（本版默认 false，见 WorkspaceState 注释）
     // 预览专用：按整棵树的内容包围盒居中。根锚点不是 (0.5,0.5) 的 prefab（如列表 cell）按参考
     // 口径会有一半伸出画布被裁掉；根节点自带 cc.Widget(left/right/top/bottom) 时，根节点的贴边
@@ -401,8 +401,8 @@ void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRender
     }
     frame.atlas = &(*st.preview.visualProbeAtlas);
     frame.ro = pr::RenderOptions{};
-    frame.ro.canvasWidth = 1600;
-    frame.ro.canvasHeight = 900;
+    frame.ro.canvasWidth = st.canvas.previewCanvasWidth;
+    frame.ro.canvasHeight = st.canvas.previewCanvasHeight;
     frame.ro.scale = 1.0;
     frame.ro.showBackground = st.preview.showBackground;
     frame.ro.showText = !st.preview.noText;
@@ -663,7 +663,8 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
     {
         pr::ProfScope _p("gui.collectSliceSkeleton");
         // 传真实 index：骨架才会带 sprite/text 字段（线框填充与节点名的判定需要）
-        st.preview.skeleton = pr::collectSliceSkeleton(frame.tree->root, 900.0, &(*frame.indexRef));
+        st.preview.skeleton = pr::collectSliceSkeleton(frame.tree->root,
+            static_cast<double>(st.canvas.previewCanvasHeight), &(*frame.indexRef));
     }
     // 视觉边界不再在打开时全量预计算：每个带精灵/文字的节点都要跑一次全画布渲染
     // （3200x1800 帧缓冲 + 全图像素扫描），上千节点的面板会因此卡住数秒到数十秒。
