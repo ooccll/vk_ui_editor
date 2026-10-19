@@ -52,6 +52,9 @@ struct State {
     int previewMode = 0;
     std::array<char, 4096> pathBuffer{};
     std::string pathBufferKey;
+    std::array<char, 4096> pathBuffer2{};
+    std::string pathBufferKey2;
+    std::unordered_map<std::string, std::array<char, 4096>> pathBuffers;
     int done = 0, total = 0, starts = 0;
     std::mutex mutex;
     std::shared_ptr<std::atomic<bool>> cancel;
@@ -213,13 +216,15 @@ bool treeParentOpen(const State& s, const std::string& dir) {
     }
     return true;
 }
-void syncPathBuffer(State& s, const std::string& path) {
-    if (s.pathBufferKey == path) return;
-    s.pathBufferKey = path; std::snprintf(s.pathBuffer.data(), s.pathBuffer.size(), "%s", path.c_str());
+void syncPathBuffer(State& s, const std::string& id, const std::string& path) {
+    auto& buffer = s.pathBuffers[id];
+    if (std::string(buffer.data()) == path) return;
+    std::snprintf(buffer.data(), buffer.size(), "%s", path.c_str());
 }
-void drawReadOnlyPath(State& s, const char* id, const std::string& path, const Record& record) {
-    syncPathBuffer(s, path); ImGui::SetNextItemWidth(-1);
-    ImGui::InputText(id, s.pathBuffer.data(), s.pathBuffer.size(), ImGuiInputTextFlags_ReadOnly);
+void drawReadOnlyPath(State& s, const char* id, const std::string& path, const Record& record, bool = false) {
+    syncPathBuffer(s, id, path); ImGui::SetNextItemWidth(-1);
+    auto& buffer = s.pathBuffers[id];
+    ImGui::InputText(id, buffer.data(), buffer.size(), ImGuiInputTextFlags_ReadOnly);
     record(id);
 }
 void ensurePreviewTexture(State& s, const std::string& path) {
@@ -364,7 +369,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
             ImGui::GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(s.previewTexture), origin, ImVec2(origin.x + size.x, origin.y + size.y)); record("atlas-preview-image");
         } else ImGui::TextDisabled("未选择图片");
         ImGui::EndChild();
-        drawReadOnlyPath(s, "##atlas-preview-path", s.selectedImage, record);
+        drawReadOnlyPath(s, "##atlas-preview-path", s.selectedImage, record, true);
         if (s.previewWidth > 0) ImGui::TextDisabled("%d × %d px", s.previewWidth, s.previewHeight);
         ImGui::EndChild();
         ImGui::EndTable();
@@ -649,10 +654,15 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::SameLine(); ImGui::TextWrapped("%s", s.request.output.empty() ? "尚未选择" : s.request.output.c_str());
     }
     if (s.preview.value("ok", false)) {
-        ImGui::TextWrapped("原PNG保存到：%s", s.preview.value("source_directory", std::string()).c_str());
+        ImGui::TextUnformatted("原PNG保存到：");
+        drawReadOnlyPath(s, "##atlas-source-directory", s.preview.value("source_directory", std::string()), record, true);
         if (ImGui::TreeNode("查看成品及切图保存路径")) {
             ImGui::BeginChild("atlas-targets", ImVec2(0, 100 * scale), ImGuiChildFlags_Borders);
-            for (const auto& target : s.preview["targets"]) ImGui::TextWrapped("%s", target.get<std::string>().c_str());
+            for (size_t i = 0; i < s.preview["targets"].size(); ++i) {
+                const auto& target = s.preview["targets"][i];
+                std::string id = "##atlas-target-" + std::to_string(i);
+                drawReadOnlyPath(s, id.c_str(), target.get<std::string>(), record, true);
+            }
             ImGui::EndChild(); ImGui::TreePop();
         }
     }
