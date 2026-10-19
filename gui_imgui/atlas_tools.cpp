@@ -1,5 +1,6 @@
 #include "atlas_tools.h"
 #include "atlas_jobs.h"
+#include "editor_platform.h"
 #include "imgui.h"
 #include "ui_widgets.h"
 #include <shobjidl.h>
@@ -7,8 +8,12 @@
 #include <algorithm>
 #include <array>
 #include <deque>
+#include <filesystem>
 #include <future>
 #include <mutex>
+#include <set>
+#include <unordered_map>
+#include <vector>
 
 namespace atlas {
 namespace {
@@ -18,8 +23,20 @@ struct State {
     bool notified = true, refreshing = false;
     std::string refreshProject;
     std::string sourceDir, packDir, ktxDir, stage, error;
+    std::string atlasRoot, selectedDir, deletePath, renamePath, pendingCopySource, pendingCopyTarget;
     std::array<char, 1024> name{};
+    std::array<char, 1024> renameName{};
     ordered_json preview, inputFiles, result, config;
+    std::vector<std::string> atlasDirs;
+    std::vector<std::string> atlasImages;
+    std::unordered_map<std::string, Texture> textures;
+    TextureUpload upload;
+    TextureRelease release;
+    bool deleteRequested = false, renameRequested = false, overwriteSourceRequested = false;
+    bool atlasBrowserReady = false;
+    bool dropFocused = false;
+    ImVec4 dropBounds{};
+    std::string lastEdit;
     int done = 0, total = 0, starts = 0;
     std::mutex mutex;
     std::shared_ptr<std::atomic<bool>> cancel;
@@ -31,6 +48,189 @@ struct State {
 };
 State& state() { static State s; return s; }
 bool busy() { return state().pending.valid(); }
+void openExplorer(const std::string& path);
+std::vector<std::string> picker(HWND owner, const std::string& initial, bool folder);
+std::string norm(const fs::path& p) {
+    std::error_code ec; auto q = fs::weakly_canonical(fs::absolute(p, ec), ec);
+    return (ec ? p : q).u8string();
+}
+bool isPng(const fs::path& p) {
+    auto e = p.extension().wstring(); if (!e.empty()) CharLowerBuffW(e.data(), DWORD(e.size()));
+    return e == L".png";
+}
+void releaseTextures(State& s) {
+    if (s.release) for (auto& item : s.textures) if (item.second) s.release(item.second);
+    s.textures.clear();
+}
+void scanAtlasBrowser(const std::string& projectRoot) {
+    auto& s = state();
+    const fs::path root = u8path(projectRoot) / "assets" / "UIAtlas2";
+    s.atlasRoot = norm(root); s.atlasDirs.clear(); s.atlasImages.clear();
+    std::error_code ec;
+    if (!fs::is_directory(u8path(s.atlasRoot), ec)) { s.atlasBrowserReady = false; return; }
+    s.atlasBrowserReady = true; s.atlasDirs.push_back(s.atlasRoot);
+    for (fs::recursive_directory_iterator it(u8path(s.atlasRoot), fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+        if (ec) { ec.clear(); continue; }
+        if (it->is_directory(ec)) s.atlasDirs.push_back(norm(it->path()));
+    }
+    std::sort(s.atlasDirs.begin(), s.atlasDirs.end(), [&](const auto& a, const auto& b) {
+        if (a == s.atlasRoot) return true; if (b == s.atlasRoot) return false;
+        return a < b;
+    });
+    if (s.selectedDir.empty() || !fs::is_directory(u8path(s.selectedDir), ec) ||
+        (norm(u8path(s.selectedDir)).compare(0, s.atlasRoot.size(), s.atlasRoot) != 0)) s.selectedDir = s.atlasRoot;
+    for (const auto& entry : fs::directory_iterator(u8path(s.selectedDir), ec))
+        if (!ec && entry.is_regular_file(ec) && isPng(entry.path())) s.atlasImages.push_back(norm(entry.path()));
+    std::sort(s.atlasImages.begin(), s.atlasImages.end());
+}
+void setSelectedDir(const std::string& dir) {
+    auto& s = state();
+    releaseTextures(s); s.selectedDir = norm(u8path(dir)); s.request.inputs = {s.selectedDir};
+    s.sourceDir = s.selectedDir; s.request.output = s.selectedDir;
+    s.atlasImages.clear(); std::error_code ec;
+    if (fs::is_directory(u8path(s.selectedDir), ec)) for (const auto& entry : fs::directory_iterator(u8path(s.selectedDir), ec))
+        if (!ec && entry.is_regular_file(ec) && isPng(entry.path())) s.atlasImages.push_back(norm(entry.path()));
+    std::sort(s.atlasImages.begin(), s.atlasImages.end());
+    s.request.inputs = {s.selectedDir};
+    s.inputFiles = inventory(s.request); s.preview = inspect(s.request);
+}
+bool recyclePath(const std::string& path) {
+    std::wstring w = u8path(path).wstring(); w.push_back(L'\0');
+    SHFILEOPSTRUCTW op{}; op.wFunc = FO_DELETE; op.pFrom = w.c_str(); op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
+    return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+}
+bool copyPng(const std::string& source, const std::string& target, bool overwrite) {
+    std::error_code ec; const fs::path dst = u8path(target), tmp = dst.parent_path() / ("." + dst.filename().u8string() + ".tmp");
+    fs::copy_file(u8path(source), tmp, overwrite ? fs::copy_options::overwrite_existing : fs::copy_options::none, ec);
+    if (ec) return false;
+    fs::rename(tmp, dst, ec); if (ec) { fs::remove(tmp); return false; } return true;
+}
+void refreshAtlasImages() {
+    auto& s = state(); releaseTextures(s); if (!s.selectedDir.empty()) {
+        std::error_code ec; s.atlasImages.clear();
+        for (const auto& entry : fs::directory_iterator(u8path(s.selectedDir), ec)) if (!ec && entry.is_regular_file(ec) && isPng(entry.path())) s.atlasImages.push_back(norm(entry.path()));
+        std::sort(s.atlasImages.begin(), s.atlasImages.end());
+    }
+    if (!s.selectedDir.empty()) { s.request.inputs = {s.selectedDir}; s.request.output = s.selectedDir; s.inputFiles = inventory(s.request); s.preview = inspect(s.request); }
+}
+void importPaths(const std::vector<std::string>& paths, bool overwrite = false) {
+    auto& s = state(); if (s.selectedDir.empty()) { s.error = "请先选择目标图集目录"; return; }
+    for (const auto& raw : paths) {
+        const fs::path source = u8path(raw); std::error_code ec;
+        if (fs::is_directory(source, ec)) {
+            for (fs::recursive_directory_iterator it(source, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+                if (ec) { ec.clear(); continue; }
+                if (it->is_regular_file(ec) && isPng(it->path())) {
+                    const auto target = (u8path(s.selectedDir) / it->path().filename()).u8string();
+                    if (fs::exists(u8path(target), ec) && !overwrite) { s.pendingCopySource = it->path().u8string(); s.pendingCopyTarget = target; s.overwriteSourceRequested = true; return; }
+                    if (!copyPng(it->path().u8string(), target, overwrite)) s.error = "复制图片失败：" + target;
+                }
+            }
+        } else if (fs::is_regular_file(source, ec) && isPng(source)) {
+            const auto target = (u8path(s.selectedDir) / source.filename()).u8string();
+            if (fs::exists(u8path(target), ec) && !overwrite) { s.pendingCopySource = source.u8string(); s.pendingCopyTarget = target; s.overwriteSourceRequested = true; return; }
+            if (!copyPng(source.u8string(), target, overwrite)) s.error = "复制图片失败：" + target;
+        }
+    }
+    refreshAtlasImages(); s.lastEdit = "已添加图片";
+}
+void renamePath(const std::string& path, const std::string& name) {
+    auto& s = state(); if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\:*?\"<>|") != std::string::npos) { s.error = "名称无效"; return; }
+    const fs::path source = u8path(path), target = source.parent_path() / u8path(name); std::error_code ec;
+    if (fs::exists(target, ec)) { s.error = "目标名称已存在：" + target.u8string(); return; }
+    fs::rename(source, target, ec); if (ec) { s.error = "重命名失败：" + ec.message(); return; }
+    s.lastEdit = "已重命名"; s.error.clear();
+    if (path == s.selectedDir) s.selectedDir = target.u8string();
+    if (!s.atlasRoot.empty()) { scanAtlasBrowser(fs::path(s.atlasRoot).parent_path().parent_path().u8string()); setSelectedDir(s.selectedDir); }
+}
+void deletePath(const std::string& path) {
+    auto& s = state(); if (path.empty() || path == s.atlasRoot) { s.error = "不能删除图集根目录"; return; }
+    if (!recyclePath(path)) { s.error = "删除失败：" + path; return; }
+    if (path == s.selectedDir) s.selectedDir = u8path(path).parent_path().u8string();
+    s.lastEdit = "已移入回收站"; s.error.clear();
+    if (!s.atlasRoot.empty()) { scanAtlasBrowser(fs::path(s.atlasRoot).parent_path().parent_path().u8string()); setSelectedDir(s.selectedDir); }
+}
+void openRename(const std::string& path) {
+    auto& s = state(); s.renamePath = path; std::snprintf(s.renameName.data(), s.renameName.size(), "%s", u8path(path).filename().u8string().c_str()); s.renameRequested = true;
+}
+void openDelete(const std::string& path) { auto& s = state(); s.deletePath = path; s.deleteRequested = true; }
+bool drawAtlasTree(const Record& record) {
+    auto& s = state(); bool changed = false;
+    for (const auto& dir : s.atlasDirs) {
+        const auto rel = dir == s.atlasRoot ? std::string(".") : u8path(dir).lexically_relative(u8path(s.atlasRoot)).u8string();
+        const int depth = dir == s.atlasRoot ? 0 : int(std::count(rel.begin(), rel.end(), '/')) + int(std::count(rel.begin(), rel.end(), '\\'));
+        const bool selected = dir == s.selectedDir;
+        ImGui::PushID(dir.c_str());
+        if (depth) ImGui::Indent(depth * 12.0f * ImGui::GetIO().FontGlobalScale);
+        if (ImGui::Selectable(u8path(dir).filename().u8string().c_str(), selected)) { setSelectedDir(dir); changed = true; }
+        record((std::string("atlas-dir:") + rel).c_str());
+        if (ImGui::BeginPopupContextItem("##atlas-dir-menu")) {
+            if (ImGui::MenuItem("打开目录")) openExplorer(dir);
+            if (ImGui::MenuItem("重命名")) openRename(dir);
+            if (ImGui::MenuItem("移入回收站")) openDelete(dir);
+            ImGui::EndPopup();
+        }
+        if (depth) ImGui::Unindent(depth * 12.0f * ImGui::GetIO().FontGlobalScale);
+        ImGui::PopID();
+    }
+    if (s.atlasDirs.size() == 1) ImGui::TextDisabled("暂无图集子目录");
+    return changed;
+}
+void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& changed) {
+    auto& s = state();
+    s.dropFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    if (!s.overwriteSourceRequested && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+        ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) { handlePaste(); changed = true; }
+    ImGui::TextWrapped("源目录：%s", s.selectedDir.empty() ? s.atlasRoot.c_str() : s.selectedDir.c_str());
+    if (ImGui::Button("添加图片")) { const auto paths = picker(owner, s.selectedDir, false); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-files");
+    ImGui::SameLine(); if (ImGui::Button("添加目录")) { const auto paths = picker(owner, s.selectedDir, true); if (!paths.empty()) importPaths(paths); changed = true; } record("atlas-add-directory");
+    ImGui::SameLine(); if (ImGui::Button("粘贴图片")) handlePaste(); record("atlas-paste-image");
+    ImGui::SameLine(); if (ImGui::Button("刷新")) { scanAtlasBrowser(fs::path(s.atlasRoot).parent_path().parent_path().u8string()); setSelectedDir(s.selectedDir); changed = true; } record("atlas-refresh-editor");
+    ImGui::Separator();
+    const float leftWidth = std::max(170.0f * scale, ImGui::GetContentRegionAvail().x * 0.30f);
+    if (ImGui::BeginTable("atlas-editor-columns", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable)) {
+        ImGui::TableSetupColumn("目录", ImGuiTableColumnFlags_WidthFixed, leftWidth);
+        ImGui::TableSetupColumn("图片", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+        ImGui::BeginChild("atlas-directory-tree", ImVec2(0, 260 * scale), ImGuiChildFlags_Borders);
+        if (s.atlasBrowserReady) drawAtlasTree(record); else ImGui::TextDisabled("UIAtlas2 目录不存在");
+        ImGui::EndChild(); record("atlas-directory-tree");
+        ImGui::TableSetColumnIndex(1);
+        ImGui::BeginChild("atlas-editor-thumbnails", ImVec2(0, 260 * scale), ImGuiChildFlags_Borders);
+        if (s.atlasImages.empty()) ImGui::TextDisabled("当前目录没有直属 PNG 图片");
+        int index = 0;
+        for (const auto& imagePath : s.atlasImages) {
+            if (index++ % 4) ImGui::SameLine();
+            ImGui::PushID(imagePath.c_str()); ImGui::BeginGroup();
+            auto it = s.textures.find(imagePath);
+            if (it == s.textures.end() && s.upload) {
+                pr::Image image; std::string error;
+                if (pr::decodeImage(imagePath, image, error) && !image.empty()) {
+                    const float side = 88.0f * scale; const float factor = std::min(side / image.width, side / image.height);
+                    auto thumb = pr::resizeBilinear(image, std::max(1, int(image.width * factor)), std::max(1, int(image.height * factor)));
+                    s.textures[imagePath] = s.upload(thumb);
+                }
+            }
+            it = s.textures.find(imagePath);
+            if (it != s.textures.end() && it->second) ImGui::Image(reinterpret_cast<ImTextureID>(it->second), ImVec2(88 * scale, 88 * scale));
+            else ImGui::Button("PNG", ImVec2(88 * scale, 88 * scale));
+            ImGui::TextWrapped("%s", u8path(imagePath).filename().u8string().c_str());
+            if (ImGui::SmallButton("删除")) openDelete(imagePath); ImGui::SameLine();
+            if (ImGui::SmallButton("重命名")) openRename(imagePath);
+            if (ImGui::BeginPopupContextItem("##atlas-image-menu")) { if (ImGui::MenuItem("打开所在目录")) openExplorer(imagePath); if (ImGui::MenuItem("删除")) openDelete(imagePath); if (ImGui::MenuItem("重命名")) openRename(imagePath); ImGui::EndPopup(); }
+            ImGui::EndGroup(); ImGui::PopID(); record("atlas-thumbnail");
+        }
+        ImGui::EndChild(); record("atlas-editor-thumbnails");
+        const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax(); s.dropBounds = {min.x, min.y, max.x, max.y};
+        ImGui::EndTable();
+    }
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::BeginDragDropTarget()) ImGui::EndDragDropTarget();
+}
+void openExplorer(const std::string& path) {
+    const fs::path p = u8path(path); std::error_code ec;
+    if (fs::is_directory(p, ec)) ShellExecuteW(nullptr, L"open", p.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    else { const auto args = L"/select,\"" + p.wstring() + L"\""; ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL); }
+}
 // Reserve exactly one text row regardless of path length (including embedded newlines).
 void pathLine(const char* id, const std::string& text, const Record& record) {
     auto display = text;
@@ -101,7 +301,7 @@ std::vector<std::string> picker(HWND owner, const std::string& initial, bool fol
 void refresh() {
     auto& s = state(); s.request.name = s.name.data(); s.inputFiles = inventory(s.request); s.preview = inspect(s.request); s.error.clear();
 }
-void open(bool pack) {
+void open(bool pack, const std::string& projectRoot = {}) {
     auto& s = state();
     if (busy() && s.refreshing) return;
     if (busy() && s.request.pack != pack) return;
@@ -109,12 +309,21 @@ void open(bool pack) {
         if (s.refreshing) s.result = {};
         s.refreshing = false;
         if (s.request.pack != pack) { s.request = Request{}; s.request.pack = pack; s.preview = {}; s.result = {}; }
-        if (pack) s.request.rightClick = true;
+        if (pack) {
+            s.request.rightClick = true;
+            if (!projectRoot.empty()) {
+                s.atlasRoot = norm(u8path(projectRoot) / "assets" / "UIAtlas2");
+                scanAtlasBrowser(projectRoot);
+                if (s.selectedDir.empty() || s.selectedDir == s.atlasRoot) s.selectedDir = s.atlasRoot;
+                s.request.inputs = {s.selectedDir}; s.request.output = s.selectedDir; s.sourceDir = s.selectedDir;
+                refreshAtlasImages();
+            }
+        }
         auto& savedDirectory = pack ? s.packDir : s.ktxDir;
         s.config = configuration(pack, savedDirectory);
         s.request.output = s.config.value("output_directory", std::string());
         savedDirectory = s.request.output;
-        refresh();
+        if (pack && !s.selectedDir.empty()) refreshAtlasImages(); else refresh();
     }
     s.openRequested = true;
 }
@@ -162,15 +371,16 @@ void menu(const Record& record, const std::string& projectRoot) {
     if (expanded) {
         if (ImGui::MenuItem("刷新所有 Atlas", nullptr, false, !busy() && s.notified)) startRefresh(projectRoot);
         record("menu-atlas-refresh");
-        if (ImGui::MenuItem("打包图集", nullptr, false, !busy() || (!s.refreshing && s.request.pack))) open(true);
+        if (ImGui::MenuItem("打包图集", nullptr, false, !busy() || (!s.refreshing && s.request.pack))) open(true, projectRoot);
         record("menu-atlas-pack");
         if (ImGui::MenuItem("PNG转KTX", nullptr, false, !busy() || (!s.refreshing && !s.request.pack))) open(false);
         record("menu-atlas-ktx"); ImGui::EndMenu();
     }
 }
 void draw(HWND owner, float scale, const Record& record, const Log& log, const std::function<void()>& save,
-          const std::function<void()>& resourcesChanged) {
-    auto& s = state(); poll();
+          const std::function<void()>& resourcesChanged, const TextureUpload& upload,
+          const TextureRelease& release) {
+    auto& s = state(); s.upload = upload; s.release = release; poll();
     if (!s.notified && s.result.is_object()) {
         const auto title = s.refreshing ? "刷新所有 Atlas" : s.request.pack ? "图集打包" : "KTX转换";
         if (s.refreshing) log("刷新项目：" + s.refreshProject);
@@ -274,12 +484,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     }
     ImGui::BeginDisabled(busy());
     if (s.request.pack) {
-        if (ImGui::Button("选择图集源目录")) {
-            const auto paths = picker(owner, s.sourceDir, true);
-            if (!paths.empty()) { s.request.inputs = {paths[0]}; s.request.output = paths[0]; s.sourceDir = paths[0]; s.packDir = paths[0]; refresh(); changed = true; }
-        } record("atlas-source-folder");
-        ImGui::SameLine(); ImGui::TextWrapped("%s", s.request.inputs.empty() ? "尚未选择" : s.request.inputs.front().c_str());
-        ImGui::TextDisabled("输出位置、图集名称和参数由右键 AtlasPacker 按源目录决定");
+        drawAtlasEditor(owner, scale, record, changed);
     } else {
         if (ImGui::Button("添加PNG图片")) { auto paths = picker(owner, s.sourceDir, false); if (!paths.empty()) { add(paths); changed = true; } } record("atlas-add-files");
         ImGui::SameLine(); if (ImGui::Button("清空")) { s.request.inputs.clear(); refresh(); changed = true; } record("atlas-clear");
@@ -362,9 +567,65 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         if (choice == 1) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
+    if (s.deleteRequested) { s.deleteRequested = false; ImGui::OpenPopup("确认删除图集资源"); }
+    if (ImGui::BeginPopupModal("确认删除图集资源", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::TextWrapped("确定将以下资源移入回收站吗？\n%s", s.deletePath.c_str());
+        const ui::DialogButton buttons[] = {{"移入回收站", "atlas-delete-confirm", ui::kDangerButton}, {"取消", "atlas-delete-cancel"}};
+        const int choice = ui::dialogButtons(record, buttons);
+        if (choice == 0) { deletePath(s.deletePath); refreshAtlasImages(); changed = true; ImGui::CloseCurrentPopup(); }
+        if (choice == 1) { s.deletePath.clear(); ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+    }
+    if (s.renameRequested) { s.renameRequested = false; ImGui::OpenPopup("重命名图集资源"); }
+    if (ImGui::BeginPopupModal("重命名图集资源", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::TextWrapped("资源：%s", s.renamePath.c_str());
+        ImGui::InputText("新名称", s.renameName.data(), s.renameName.size());
+        const ui::DialogButton buttons[] = {{"确定", "atlas-rename-confirm", ui::kPrimaryButton}, {"取消", "atlas-rename-cancel"}};
+        const int choice = ui::dialogButtons(record, buttons);
+        if (choice == 0) { renamePath(s.renamePath, s.renameName.data()); refreshAtlasImages(); changed = true; ImGui::CloseCurrentPopup(); }
+        if (choice == 1) { s.renamePath.clear(); ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+    }
+    if (s.overwriteSourceRequested) { s.overwriteSourceRequested = false; ImGui::OpenPopup("确认覆盖源图片"); }
+    if (ImGui::BeginPopupModal("确认覆盖源图片", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::TextWrapped("目标图片已存在，是否覆盖？\n%s", s.pendingCopyTarget.c_str());
+        const ui::DialogButton buttons[] = {{"覆盖", "atlas-copy-overwrite", ui::kDangerButton}, {"跳过", "atlas-copy-skip"}};
+        const int choice = ui::dialogButtons(record, buttons);
+        if (choice == 0) {
+            std::error_code ec;
+            if (u8path(s.pendingCopySource).filename().u8string() == ".剪贴板.png.tmp") {
+                fs::rename(u8path(s.pendingCopySource), u8path(s.pendingCopyTarget), ec);
+                if (ec) s.error = "覆盖剪贴板图片失败：" + ec.message(); else { refreshAtlasImages(); s.lastEdit = "已覆盖剪贴板图片"; }
+            } else importPaths({s.pendingCopySource}, true);
+            s.pendingCopySource.clear(); s.pendingCopyTarget.clear();
+        }
+        if (choice == 1) { std::error_code ec; if (u8path(s.pendingCopySource).filename().u8string() == ".剪贴板.png.tmp") fs::remove(u8path(s.pendingCopySource), ec); s.pendingCopySource.clear(); s.pendingCopyTarget.clear(); refreshAtlasImages(); }
+        if (choice == 0 || choice == 1) { changed = true; ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+    }
     ImGui::EndPopup();
 }
-void shutdown() { auto& s = state(); if (s.cancel) s.cancel->store(true); if (s.pending.valid()) { s.pending.wait(); poll(); } }
+void shutdown(const TextureRelease& release) { auto& s = state(); if (release) s.release = release; releaseTextures(s); if (s.cancel) s.cancel->store(true); if (s.pending.valid()) { s.pending.wait(); poll(); } }
+bool handleDropFiles(HDROP drop, POINT point) {
+    auto& s = state(); if (!s.open || !s.request.pack || s.selectedDir.empty() || busy()) return false;
+    if (auto* raw = ImGui::GetMainViewport()->PlatformHandleRaw) ClientToScreen(static_cast<HWND>(raw), &point);
+    if (!s.dropFocused || point.x < s.dropBounds.x || point.x > s.dropBounds.z || point.y < s.dropBounds.y || point.y > s.dropBounds.w) return false;
+    const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0); std::vector<std::string> paths;
+    for (UINT i = 0; i < count; ++i) { const UINT length = DragQueryFileW(drop, i, nullptr, 0); std::wstring value(length + 1, L'\0'); DragQueryFileW(drop, i, value.data(), length + 1); paths.push_back(fs::path(value).u8string()); }
+    if (paths.empty()) return false; importPaths(paths); return true;
+}
+bool handlePaste() {
+    auto& s = state(); if (!s.open || !s.request.pack || s.selectedDir.empty() || busy()) return false;
+    pr::Image image; std::string error; if (!editor::captureClipboardImage(image, error) || image.empty()) { s.error = error; return false; }
+    std::string png, encodeError; if (!pr::encodePngRgba(image, png, encodeError)) { s.error = encodeError; return false; }
+    const auto target = (u8path(s.selectedDir) / u8path("剪贴板.png")).u8string();
+    const fs::path tmp = u8path(s.selectedDir) / ".剪贴板.png.tmp";
+    if (!writeFileBin(tmp, png, error)) { s.error = error; return false; }
+    std::error_code ec;
+    if (fs::exists(u8path(target), ec)) { s.pendingCopySource = tmp.u8string(); s.pendingCopyTarget = target; s.overwriteSourceRequested = true; return true; }
+    fs::rename(tmp, u8path(target), ec); if (ec) { fs::remove(tmp); s.error = "保存剪贴板图片失败：" + ec.message(); return false; }
+    refreshAtlasImages(); s.lastEdit = "已粘贴图片"; return true;
+}
 ordered_json preferences() { auto& s = state(); return {{"source_directory", s.sourceDir}, {"pack_directory", s.packDir}, {"ktx_directory", s.ktxDir}}; }
 void loadPreferences(const ordered_json& data) {
     if (!data.is_object()) return;
@@ -382,7 +643,10 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
         s.done = action.value("done", 0); s.total = action.value("total", 0);
         s.result = action.value("result", ordered_json::object()); s.error = s.result.value("error", std::string());
     }
-    else if (op == "atlas-refresh") startRefresh(projectRoot);
+    else if (op == "atlas-refresh") {
+        if (action.value("editor", false) || s.request.pack) { s.atlasRoot = norm(u8path(projectRoot) / "assets" / "UIAtlas2"); scanAtlasBrowser(projectRoot); setSelectedDir(action.value("directory", s.atlasRoot)); s.open = true; s.openRequested = true; }
+        else startRefresh(projectRoot);
+    }
     else if (op == "atlas-choice") s.choices.push_back(action.value("paths", std::vector<std::string>()));
     else if (op == "atlas-setup") {
         if (busy()) { error = "atlas task is busy"; return true; }
@@ -392,6 +656,22 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
         s.request.rightClick = action.value("rightClick", false);
         std::snprintf(s.name.data(), s.name.size(), "%s", action.value("name", "").c_str());
         s.config = configuration(s.request.pack); s.result = {}; refresh();
+    } else if (op == "atlas-editor-open") {
+        if (busy()) { error = "atlas task is busy"; return true; }
+        s.request = {}; s.request.pack = true; s.request.rightClick = true; s.atlasRoot = norm(u8path(projectRoot) / "assets" / "UIAtlas2");
+        scanAtlasBrowser(projectRoot); setSelectedDir(action.value("directory", s.atlasRoot)); s.open = true; s.openRequested = true; s.lastEdit.clear();
+    } else if (op == "atlas-select-dir") {
+        setSelectedDir(action.value("path", s.atlasRoot));
+    } else if (op == "atlas-add-files" || op == "atlas-add-directory") {
+        importPaths(action.value("paths", std::vector<std::string>()));
+    } else if (op == "atlas-delete") {
+        const auto path = action.value("path", std::string()); if (action.value("confirm", false)) deletePath(path); else { s.deletePath = path; s.deleteRequested = true; }
+    } else if (op == "atlas-rename") {
+        const auto path = action.value("path", std::string()); const auto name = action.value("name", std::string()); if (action.value("confirm", false)) renamePath(path, name); else openRename(path);
+    } else if (op == "atlas-paste-image") {
+        const auto source = action.value("source", std::string()); if (!source.empty()) importPaths({source});
+    } else if (op == "atlas-refresh-editor") {
+        if (!s.atlasRoot.empty()) { scanAtlasBrowser(fs::path(s.atlasRoot).parent_path().parent_path().u8string()); setSelectedDir(s.selectedDir.empty() ? s.atlasRoot : s.selectedDir); }
     } else if (op == "atlas-start") start(action.value("overwrite", false));
     else if (op == "atlas-cancel") { if (s.cancel) s.cancel->store(true); }
     else if (op == "atlas-wait") {
@@ -405,6 +685,9 @@ ordered_json testState() {
     return {{"busy", busy()}, {"open", s.open}, {"pack", s.request.pack}, {"starts", s.starts}, {"inputs", s.request.inputs},
         {"output", s.request.output}, {"name", s.name.data()}, {"recursive", s.request.recursive}, {"ktx", true},
         {"refreshing", s.refreshing}, {"project", s.refreshProject},
+        {"editorRoot", s.atlasRoot}, {"directories", s.atlasDirs}, {"selectedDirectory", s.selectedDir},
+        {"thumbnails", s.atlasImages}, {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.overwriteSourceRequested},
+        {"lastEdit", s.lastEdit},
         {"layoutSamples", s.layoutSamples},
         {"preview", s.preview}, {"inventory", s.inputFiles}, {"result", s.result}, {"stage", s.stage}, {"done", s.done}, {"total", s.total}};
 }
