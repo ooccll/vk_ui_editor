@@ -627,7 +627,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
 }
 void shutdown(const TextureRelease& release) { auto& s = state(); if (release) s.release = release; releaseTextures(s); if (s.cancel) s.cancel->store(true); if (s.pending.valid()) { s.pending.wait(); poll(); } }
 bool handleDropFiles(HDROP drop, POINT point) {
-    auto& s = state(); if (!s.open || !s.request.pack || s.selectedDir.empty() || busy()) return false;
+    auto& s = state(); if (!s.request.pack || s.selectedDir.empty() || busy()) return false;
     (void)point;
     const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0); std::vector<std::string> paths;
     for (UINT i = 0; i < count; ++i) { const UINT length = DragQueryFileW(drop, i, nullptr, 0); std::wstring value(length + 1, L'\0'); DragQueryFileW(drop, i, value.data(), length + 1); paths.push_back(pathText(fs::path(value))); }
