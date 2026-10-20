@@ -212,6 +212,7 @@ State& state() { static State s; return s; }
 bool busy() { return state().pending.valid(); }
 void openExplorer(const std::string& path);
 void refreshSubdirs(State& s);
+bool atlasPathLess(const std::string& a, const std::string& b);
 void clearDirRename(State& s);
 bool beginDirRename(State& s, const std::string& path);
 std::vector<std::string> picker(HWND owner, const std::string& initial, bool folder);
@@ -309,7 +310,7 @@ void startBrowserWorker(State& s) {
                 std::sort(ready.dirs.begin(), ready.dirs.end(), [&](const auto& a, const auto& b) {
                     if (a == ready.atlasRoot) return true;
                     if (b == ready.atlasRoot) return false;
-                    return a < b;
+                    return atlasPathLess(a, b);
                 });
                 std::string selected = job.selectedDir;
                 if (selected.empty() || !fs::is_directory(textPath(selected), ec) ||
@@ -438,14 +439,14 @@ void primeBrowserSnapshot(State& s, const std::string& selectedDir, bool reveal)
             if (entry.is_directory(ec)) s.atlasDirs.push_back(norm(entry.path()));
         }
     }
-    std::sort(s.atlasDirs.begin(), s.atlasDirs.end());
+    std::sort(s.atlasDirs.begin(), s.atlasDirs.end(), atlasPathLess);
     s.atlasDirs.erase(std::unique(s.atlasDirs.begin(), s.atlasDirs.end()), s.atlasDirs.end());
     for (const auto& entry : fs::directory_iterator(selected, ec))
         if (!ec && entry.is_regular_file(ec) && isPng(entry.path())) s.atlasImages.push_back(norm(entry.path()));
     std::sort(s.atlasDirs.begin(), s.atlasDirs.end(), [&](const auto& a, const auto& b) {
-        if (a == s.atlasRoot) return true;
+        if (a == s.atlasRoot) return true;   // prefix of every other path, so it already sorts first
         if (b == s.atlasRoot) return false;
-        return a < b;
+        return atlasPathLess(a, b);
     });
     std::sort(s.atlasImages.begin(), s.atlasImages.end());
     repairThumbnailSelection(s);
@@ -491,7 +492,7 @@ void refreshSubdirs(State& s) {
         if (dir.find('\\', prefix.size()) != std::string::npos) continue;  // nested deeper
         s.atlasSubdirs.push_back(dir);
     }
-    std::sort(s.atlasSubdirs.begin(), s.atlasSubdirs.end());
+    std::sort(s.atlasSubdirs.begin(), s.atlasSubdirs.end(), atlasPathLess);
     if (!s.selectedSubdir.empty() &&
         std::find(s.atlasSubdirs.begin(), s.atlasSubdirs.end(), s.selectedSubdir) == s.atlasSubdirs.end())
         s.selectedSubdir.clear();
@@ -699,11 +700,26 @@ void retainListedThumbnails(State& s) {
         it = s.textures.erase(it);
     }
 }
+// Directories are ordered by path components, so a directory's subtree always stays
+// directly after it. Raw byte order would place "...\Activity\ActivityItem" after
+// "...\ActivityCalendar" because '\\' (0x5C) sorts after uppercase letters, which
+// made expanded children look like they belonged to the next sibling.
+bool atlasPathLess(const std::string& a, const std::string& b) {
+    const size_t shared = std::min(a.size(), b.size());
+    for (size_t i = 0; i < shared; ++i) {
+        const auto key = [](char c) {
+            return (c == '\\' || c == '/') ? static_cast<unsigned char>(0x01) : static_cast<unsigned char>(c);
+        };
+        const unsigned char x = key(a[i]), y = key(b[i]);
+        if (x != y) return x < y;
+    }
+    return a.size() < b.size();
+}
 void sortAtlasDirs(State& s) {
     std::sort(s.atlasDirs.begin(), s.atlasDirs.end(), [&](const auto& a, const auto& b) {
-        if (a == s.atlasRoot) return true;
+        if (a == s.atlasRoot) return true;   // the root is a prefix of every other path anyway
         if (b == s.atlasRoot) return false;
-        return a < b;
+        return atlasPathLess(a, b);
     });
     s.atlasDirs.erase(std::unique(s.atlasDirs.begin(), s.atlasDirs.end()), s.atlasDirs.end());
 }

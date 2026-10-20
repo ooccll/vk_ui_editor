@@ -599,6 +599,27 @@ def main():
     assert over_ruler["atlas"]["dirMenuOpenFrames"] >= 2, over_ruler["atlas"]
     assert "atlas-new-directory" in over_ruler["controls"], over_ruler["controls"]
 
+    # 目录树排序按路径分量：展开某个目录后，子目录必须紧跟其后，而不是排到名字以它
+    # 开头的兄弟目录（例如 Activity 的子目录不能排到 ActivityCalendar 之后）。
+    import shutil as _order_shutil
+    fixture()
+    activity_dir = ATLAS / "Activity"
+    (activity_dir / "ActivityItem").mkdir(parents=True, exist_ok=True)
+    (ATLAS / "ActivityCalendar").mkdir(parents=True, exist_ok=True)
+    order = run(exe, "directory_children_follow_parent", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(activity_dir)},
+    ] + click(8, "atlas-tree-toggle:Activity") + [
+        {"frame": 16, "op": "atlas-checkpoint", "label": "expanded"},
+    ], frames=20)
+    parent_row = order["controls"]["atlas-dir:Activity"]
+    child_row = order["controls"]["atlas-dir:Activity\\ActivityItem"]
+    sibling_row = order["controls"]["atlas-dir:ActivityCalendar"]
+    assert parent_row[1] < child_row[1] < sibling_row[1], (parent_row, child_row, sibling_row)
+    assert child_row[0] > parent_row[0], (parent_row, child_row)
+    _order_shutil.rmtree(activity_dir, ignore_errors=True)
+    _order_shutil.rmtree(ATLAS / "ActivityCalendar", ignore_errors=True)
+    fixture()
+
     # 目录树改名：右键菜单「改名 / F2」进入就地编辑（和资源管理器一致），
     # 回车提交、点别的目录失焦提交。
     import shutil as _shutil
