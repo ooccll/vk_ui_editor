@@ -1079,9 +1079,6 @@ std::string footerMessage(State& s) {
     }
     return {};
 }
-bool showsOpenOutput(const State& s) {
-    return !busy() && s.result.is_object() && !s.result.value("outputs", ordered_json::array()).empty();
-}
 // Reserve only what the footer actually draws so no empty band is left under the buttons.
 float atlasFooterHeight(State& s, float width) {
     const auto& style = ImGui::GetStyle();
@@ -1095,7 +1092,6 @@ float atlasFooterHeight(State& s, float width) {
         if (s.result.is_object() && s.result.contains("completed")) reserve += ImGui::GetTextLineHeightWithSpacing();
     }
     reserve += ImGui::GetFrameHeight();
-    if (showsOpenOutput(s)) reserve += style.ItemSpacing.y + ImGui::GetFrameHeight();
     return reserve + style.WindowPadding.y;
 }
 void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& changed, float footerY) {
