@@ -61,6 +61,15 @@ def double_click(frame, target):
     return click(frame, target) + click(frame + 3, target)
 
 
+def search_edit(frame, target, value):
+    """Type into the actual search control before interacting with a result."""
+    return click(frame, target) + [
+        {"frame": frame + 2, "op": "key", "key": "ctrl+a", "down": True},
+        {"frame": frame + 3, "op": "key", "key": "ctrl+a", "down": False},
+        {"frame": frame + 4, "op": "text", "value": value},
+    ]
+
+
 def run(exe: Path, name: str, actions, frames=36, extra=()):
     OUT.mkdir(parents=True, exist_ok=True)
     script = OUT / (name + "_script.json")
@@ -418,6 +427,23 @@ def main():
     assert revealed_atlas["treeScrollY"] > 0, revealed_atlas
     assert revealed_atlas["edgeReveals"] >= 1, revealed_atlas
     assert revealed_atlas["selectionReveals"] == filter_before["atlas"]["selectionReveals"], revealed_atlas
+
+    # Real search-box input followed by a result double-click must select the
+    # clicked path before the deferred reveal runs. This covers the first-search
+    # frame ordering that direct atlas-tree-search actions do not exercise.
+    real_search = run(exe, "real_search_then_double_click", [
+        {"frame": 2, "op": "atlas-editor-open"},
+    ] + search_edit(4, "atlas-tree-search", "D3") +
+        double_click(12, "atlas-dir:Z滚动\\D30") +
+        search_edit(20, "atlas-tree-search", "D3") +
+        double_click(28, "atlas-dir:Z滚动\\D30"), frames=44)
+    real_search_atlas = real_search["atlas"]
+    assert real_search_atlas["selectedDir"].endswith("Z滚动\\D30"), real_search_atlas
+    assert str(ATLAS / "Z滚动") in real_search_atlas["expandedDirectories"]
+    real_row = real_search["controls"]["atlas-dir:Z滚动\\D30"]
+    real_tree = real_search["controls"]["atlas-directory-tree"]
+    assert real_tree[1] <= real_row[1] and real_row[3] <= real_tree[3], (real_tree, real_row)
+    assert real_search_atlas["directoryLoads"] == 2, real_search_atlas
 
     # 根目录是浏览锚点，不能直接走右键兼容打包流程。
     root_start = run(exe, "root_directory_start", [

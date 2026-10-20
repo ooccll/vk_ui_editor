@@ -121,6 +121,11 @@ struct State {
     bool anchorDirVisible = false;
     int anchorDirFrame = -1;
     float anchorDirViewportY = 0.0f;
+    std::string anchorDirPath;
+    // The path selected by a filtered double-click. Selection is committed
+    // after the popup finishes drawing, so scrolling must follow this path
+    // instead of the row's old selected snapshot.
+    std::string pendingRevealDir;
     // Diagnostics for the automated tests: how many times the editor really
     // reloaded the selected directory, and how many times it asked the tree to
     // reveal it (centered for programmatic selection, edge-aligned otherwise).
@@ -493,6 +498,27 @@ void expandSelectedPath(State& s, bool reveal) {
     while (current != root && !current.empty()) { s.treeOpen[norm(current)] = true; current = current.parent_path(); }
     s.treeOpen[s.atlasRoot] = true;
 }
+void expandPath(State& s, const std::string& path, bool reveal) {
+    s.ensureDirVisible = reveal;
+    if (path.empty() || s.atlasRoot.empty()) return;
+    if (norm(textPath(path)) == norm(textPath(s.atlasRoot))) {
+        s.treeOpen[s.atlasRoot] = true;
+        return;
+    }
+    fs::path current = textPath(path).parent_path();
+    const fs::path root = textPath(s.atlasRoot);
+    while (current != root && !current.empty()) { s.treeOpen[norm(current)] = true; current = current.parent_path(); }
+    s.treeOpen[s.atlasRoot] = true;
+}
+void clearPendingFilteredReveal(State& s) {
+    s.pendingRevealDir.clear();
+    s.anchorDirVisible = false;
+    s.anchorDirPath.clear();
+    s.anchorDirFrame = -1;
+    s.anchorDirViewportY = 0.0f;
+    s.ensureDirVisibleEdge = false;
+    s.ensureDirVisibleEdgeFrame = -1;
+}
 void clearTreeSearchKeepSelection(State& s, bool scrollTop = true, bool reveal = true) {
     s.treeSearch[0] = '\0'; s.treeSearchKey.clear();
     if (scrollTop) s.treeScrollTop = true;
@@ -665,7 +691,7 @@ void updateTreeSearch(State& s) {
     s.treeSearchKey = query;
     s.treeScrollTop = true;
     // A new query cancels a pending reveal request (it belongs to the previous view).
-    s.ensureDirVisibleEdge = false;
+    clearPendingFilteredReveal(s);
     rebuildTreeRows(s);
     if (query.empty()) { expandSelectedPath(s); return; }
     // Open every ancestor of a matching branch once when the query changes.
@@ -757,6 +783,7 @@ bool drawAtlasTree(const Record& record) {
         const auto rel = row.relative;
         const int depth = row.depth;
         const bool selected = dir == s.selectedDir;
+        const bool revealTarget = !s.pendingRevealDir.empty() && dir == s.pendingRevealDir;
         ImGui::PushID(dir.c_str());
         const float indent = depth ? depth * ImGui::GetStyle().IndentSpacing : 0.0f;
         if (indent > 0.0f) ImGui::Indent(indent);
@@ -782,19 +809,24 @@ bool drawAtlasTree(const Record& record) {
             if (hasChild) s.treeOpen[dir] = true;
         }
         // A double-click is a navigation gesture only while filtering: it clears the
-        // filter, keeps the selection and re-opens its path. The reveal is deferred
-        // to the next frame (see State::ensureDirVisibleEdge).
+        // filter, selects the clicked path and re-opens it. The reveal is deferred
+        // to the next frame (see State::pendingRevealDir).
         if (doubleClicked && s.treeSearch[0]) {
+            if (dir != s.selectedDir) s.pendingSelectedDir = dir;
+            s.pendingRevealDir = dir;
             clearTreeSearchKeepSelection(s, /*scrollTop=*/false, /*reveal=*/false);
+            expandPath(s, dir, /*reveal=*/false);
             const ImRect viewport = ImGui::GetCurrentWindow()->InnerRect;
             const ImVec2 rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
             const bool fullyVisible = rowMin.y >= viewport.Min.y && rowMax.y <= viewport.Max.y;
             if (fullyVisible) {
                 s.anchorDirVisible = true;
+                s.anchorDirPath = dir;
                 s.anchorDirFrame = ImGui::GetFrameCount();
                 s.anchorDirViewportY = rowMin.y - viewport.Min.y;
                 s.ensureDirVisibleEdge = false;
             } else {
+                s.anchorDirPath.clear();
                 s.anchorDirVisible = false;
                 s.ensureDirVisibleEdge = true;
                 s.ensureDirVisibleEdgeFrame = ImGui::GetFrameCount();
@@ -802,7 +834,7 @@ bool drawAtlasTree(const Record& record) {
         }
         if (selected && s.ensureDirVisible) {
             ImGui::SetScrollHereY(0.5f); s.ensureDirVisible = false; ++s.selectionReveals;
-        } else if (selected && s.anchorDirVisible && ImGui::GetFrameCount() > s.anchorDirFrame) {
+        } else if (revealTarget && s.anchorDirVisible && s.anchorDirPath == dir && ImGui::GetFrameCount() > s.anchorDirFrame) {
             // SetScrollFromPosY adds the current scroll itself. local Y is the
             // row top measured from the window origin, shifted up by the offset
             // it had inside the viewport when the filter was cleared.
@@ -810,10 +842,11 @@ bool drawAtlasTree(const Record& record) {
             const float localY = ImGui::GetItemRectMin().y - window->Pos.y - s.anchorDirViewportY;
             ImGui::SetScrollFromPosY(window, localY, 0.0f);
             s.anchorDirVisible = false; ++s.edgeReveals;
-        } else if (selected && s.ensureDirVisibleEdge && ImGui::GetFrameCount() > s.ensureDirVisibleEdgeFrame) {
+            s.pendingRevealDir.clear(); s.anchorDirPath.clear();
+        } else if (revealTarget && s.ensureDirVisibleEdge && ImGui::GetFrameCount() > s.ensureDirVisibleEdgeFrame) {
             // Scroll as little as possible: an already visible row must not move.
             ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY | ImGuiScrollFlags_NoScrollParent);
-            s.ensureDirVisibleEdge = false; ++s.edgeReveals;
+            s.ensureDirVisibleEdge = false; ++s.edgeReveals; s.pendingRevealDir.clear();
         }
         record((std::string("atlas-dir:") + rel).c_str());
         if (ImGui::BeginPopupContextItem("##atlas-dir-menu")) {
@@ -1123,6 +1156,7 @@ void pollBrowser(State& s) {
             s.atlasBrowserReady = false;
             s.error = result.error;
             s.scanError = true;
+            clearPendingFilteredReveal(s);
             continue;
         }
         s.atlasRoot = result.atlasRoot;
@@ -1357,7 +1391,10 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         // A stacked popup (such as the directory context menu) can momentarily
         // make BeginPopupModal's level-based open check fail and clear p_open.
         // Keep the dialog unless its modal popup is gone from the whole stack.
-        if (!ImGui::IsPopupOpen(modalId, ImGuiPopupFlags_AnyPopupLevel)) s.open = false;
+        if (!ImGui::IsPopupOpen(modalId, ImGuiPopupFlags_AnyPopupLevel)) {
+            s.open = false;
+            clearPendingFilteredReveal(s);
+        }
         return;
     }
     s.open = openValue; bool changed = false;
