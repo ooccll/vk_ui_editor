@@ -7,38 +7,47 @@
 
 namespace ui {
 
-// 将确认类模态框在主界面工作区首次出现时居中；ImGuiCond_Appearing
-// 保留用户后续手动拖动的位置，不在每帧把窗口抢回中心。
-inline void centerNextModal() {
-    const auto* viewport = ImGui::GetMainViewport();
-    if (viewport) ImGui::SetNextWindowPos(
-        ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
-               viewport->WorkPos.y + viewport->WorkSize.y * 0.5f),
-        ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+struct ModalCenterState {
+    bool tracking = false;
+    bool forceCenter = false;
+    ImVec2 size{};
+};
+
+inline std::unordered_map<ImGuiID, ModalCenterState>& modalCenterStates() {
+    static std::unordered_map<ImGuiID, ModalCenterState> states;
+    return states;
 }
 
-// 某些嵌套模态框在首次 Begin 时不会接受 Appearing 条件的位置；在
-// BeginPopupModal 已建立窗口后补一次首帧定位，同时仍允许用户随后拖动。
-inline void centerCurrentModalIfAppearing() {
-    struct ModalState { int frame = -1; ImVec2 size{}; };
-    static std::unordered_map<ImGuiID, ModalState> states;
-    const ImGuiID id = ImGui::GetID("##center-modal-state");
-    const int frame = ImGui::GetFrameCount();
-    const ImVec2 size = ImGui::GetWindowSize();
-    auto& state = states[id];
-    const bool resizedAfterAppearing = state.frame == frame - 1 &&
-        (state.size.x != size.x || state.size.y != size.y);
-    if (!ImGui::IsWindowAppearing() && !resizedAfterAppearing) {
-        state.frame = frame;
-        state.size = size;
+inline ImVec2 modalCenter() {
+    const auto* viewport = ImGui::GetMainViewport();
+    return viewport ? ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
+                             viewport->WorkPos.y + viewport->WorkSize.y * 0.5f) : ImVec2();
+}
+
+// 在 ImGui 完成本帧自动尺寸计算前提交 pivot 居中位置。弹窗尺寸稳定后
+// 停止提交位置，保留用户后续手动拖动的位置。
+inline void centerNextModal(const char* popupName) {
+    const ImGuiID id = ImGui::GetID(popupName);
+    auto& state = modalCenterStates()[id];
+    if (!ImGui::IsPopupOpen(popupName)) {
+        state = {};
         return;
     }
-    const auto* viewport = ImGui::GetMainViewport();
-    if (!viewport) { state.frame = frame; state.size = size; return; }
-    const ImVec2 center(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
-                        viewport->WorkPos.y + viewport->WorkSize.y * 0.5f);
-    ImGui::SetWindowPos(ImVec2(center.x - size.x * 0.5f, center.y - size.y * 0.5f), ImGuiCond_Always);
-    state.frame = frame;
+    if (!state.tracking || state.forceCenter)
+        ImGui::SetNextWindowPos(modalCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+}
+
+// 在 BeginPopupModal 成功后只记录本帧尺寸，不移动已经绘制的窗口。
+inline void updateModalCenterState(const char* popupName) {
+    const ImGuiID id = ImGui::GetID(popupName);
+    auto& state = modalCenterStates()[id];
+    if (!ImGui::IsPopupOpen(popupName)) {
+        state = {};
+        return;
+    }
+    const ImVec2 size = ImGui::GetWindowSize();
+    state.forceCenter = !state.tracking || state.size.x != size.x || state.size.y != size.y;
+    state.tracking = true;
     state.size = size;
 }
 

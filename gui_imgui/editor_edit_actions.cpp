@@ -205,9 +205,9 @@ void drawNodePastePopup(Application& app, WorkspaceState& st) {
     ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(540.0f * app.theme.scale, viewport->WorkSize.x * 0.9f),
         std::min(320.0f * app.theme.scale, viewport->WorkSize.y * 0.85f)), viewport->WorkSize);
     bool open = true;
-    ui::centerNextModal();
+    ui::centerNextModal("粘贴更多节点");
     if (!ImGui::BeginPopupModal("粘贴更多节点", &open, ImGuiWindowFlags_NoSavedSettings)) return;
-    ui::centerCurrentModalIfAppearing();
+    ui::updateModalCenterState("粘贴更多节点");
     auto& clipboard = app.session.nodeClipboard;
     auto refresh = [&]() {
         st.editing.nodeClipboardError = clipboard.refresh(); st.editing.nodePasteRefreshAt = GetTickCount64() + 500;
@@ -279,7 +279,6 @@ void drawNodePastePopup(Application& app, WorkspaceState& st) {
             else if (pasteNodeSnapshots(app, st, st.editing.nodePasteParent, selected)) ImGui::CloseCurrentPopup();
         }
     } else if (clicked == 1 || !open || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
-    ui::centerCurrentModalIfAppearing();
     ImGui::EndPopup();
 }
 
@@ -563,10 +562,10 @@ void reportSaveFailure(WorkspaceState& st, const std::string& message) {
 void drawSaveErrorPopup(Application& app, WorkspaceState& st) {
     if (st.editing.saveErrorPopup && !ImGui::IsPopupOpen("保存失败")) ImGui::OpenPopup("保存失败");
     ImGui::SetNextWindowSize(ImVec2(500.0f * app.theme.scale, 0.0f), ImGuiCond_Appearing);
-    ui::centerNextModal();
+    ui::centerNextModal("保存失败");
     if (!ImGui::BeginPopupModal("保存失败", nullptr,
                                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
-    ui::centerCurrentModalIfAppearing();
+    ui::updateModalCenterState("保存失败");
     ImGui::TextWrapped("%s", st.editing.saveError.c_str());
     ImGui::Separator();
     const ui::DialogButton buttons[] = {{"确定", "save-error-ok", ui::kPrimaryButton}};
@@ -576,7 +575,6 @@ void drawSaveErrorPopup(Application& app, WorkspaceState& st) {
         st.editing.saveErrorPopup = false;
         ImGui::CloseCurrentPopup();
     }
-    ui::centerCurrentModalIfAppearing();
     ImGui::EndPopup();
 }
 
@@ -703,9 +701,9 @@ void processDocumentAction(Application& app, WorkspaceState& st, bool& running) 
 void unsavedDocumentPopup(Application& app, WorkspaceState& st) {
     if (st.editing.unsavedPopup && !ImGui::IsPopupOpen("未保存修改")) ImGui::OpenPopup("未保存修改");
     ImGui::SetNextWindowSize(ImVec2(450 * app.theme.scale, 0), ImGuiCond_Appearing);
-    ui::centerNextModal();
+    ui::centerNextModal("未保存修改");
     if (!ImGui::BeginPopupModal("未保存修改", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
-    ui::centerCurrentModalIfAppearing();
+    ui::updateModalCenterState("未保存修改");
     ImGui::TextWrapped("%s", (st.currentAbs.empty() ? st.currentName : st.currentAbs).c_str());
     if (!st.panels.inspectorUi.error.empty()) ImGui::TextWrapped("%s", st.panels.inspectorUi.error.c_str());
     ImGui::Separator();
@@ -728,7 +726,6 @@ void unsavedDocumentPopup(Application& app, WorkspaceState& st) {
         if (app.sessionReady) app.session.exitRequested = false;
         st.editing.pendingAction = st.editing.unsavedPopup = st.editing.actionApproved = false; ImGui::CloseCurrentPopup();
     }
-    ui::centerCurrentModalIfAppearing();
     ImGui::EndPopup();
 }
 }
