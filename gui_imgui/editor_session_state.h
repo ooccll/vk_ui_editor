@@ -6,6 +6,8 @@ struct WorkspaceRequest {
     std::string kind, path;
     uint64_t id = 0;
     std::string root;
+    bool activate = true, aiOwned = false;
+    std::string aiTurnId;
 };
 
 struct RecentModifiedPrefab {

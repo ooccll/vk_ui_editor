@@ -21,6 +21,9 @@ struct WorkspaceState {
     uint64_t workspaceId = 1;
     bool workspaceReady = false;
     bool pendingTabClose = false;
+    // AI 跨文档读取创建的后台分页不切换当前页；轮次结束时按所有权回收。
+    bool aiOwned = false, aiUserVisited = false;
+    std::string aiTurnId;
     ordered_json restoreWorkspace;
     std::string prefabRoot = kDefaultPrefabRoot;
 

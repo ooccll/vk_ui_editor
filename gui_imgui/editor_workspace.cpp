@@ -409,7 +409,13 @@ ordered_json sessionStateJson(Application& app, const WorkspaceState& fallback) 
     if (app.sessionReady) for (const auto& entry : app.session.prefabGuides)
         result["prefab_guides"][entry.first] = {{"horizontal_guides", entry.second->horizontal},
             {"vertical_guides", entry.second->vertical}, {"guides_visible", entry.second->visible}};
-    if (app.sessionReady) for (const auto& workspace : app.session.workspaces) result["workspaces"].push_back(workspaceStateJson(app, *workspace));
+    if (app.sessionReady) for (const auto& workspace : app.session.workspaces) {
+        // Clean, unvisited AI pages are transient and must not reappear as normal
+        // pages after a restart if cleanup was queued at the same frame as save.
+        if (workspace->aiOwned && !workspace->aiUserVisited && !workspace->editDocument->dirty() &&
+            !workspace->panels.inspectorUi.hasDrafts()) continue;
+        result["workspaces"].push_back(workspaceStateJson(app, *workspace));
+    }
     else result["workspaces"].push_back(workspaceStateJson(app, active));
     return result;
 }
@@ -592,12 +598,25 @@ void initializeWorkspaces(Application& app, WorkspaceState& st) {
     }
 }
 
-void requestWorkspace(Application& app, const std::string& kind, uint64_t id, const std::string& path, const std::string& root) {
+void requestWorkspace(Application& app, const std::string& kind, uint64_t id, const std::string& path, const std::string& root,
+                      bool activate, bool aiOwned, const std::string& aiTurnId) {
     if (kind == "activate") if (auto* target = workspaceById(app, id)) {
+        if (target->aiOwned) target->aiUserVisited = true;
         target->loading.switchRequestedAt = workspaceLoadClockMs();
         target->loading.feedbackRecorded = target->loading.visibleRecorded = false;
     }
-    if (app.sessionReady) app.session.requests.push_back({kind, path, id, root});
+    if (app.sessionReady) app.session.requests.push_back({kind, path, id, root, activate, aiOwned, aiTurnId});
+}
+
+void cleanupAiWorkspaces(Application& app, const std::string& turnId) {
+    if (!app.sessionReady || turnId.empty()) return;
+    for (const auto& workspace : app.session.workspaces) {
+        if (!workspace->aiOwned || workspace->aiTurnId != turnId || workspace->pendingTabClose ||
+            workspace->workspaceId == app.session.activeId || workspace->aiUserVisited ||
+            workspace->editDocument->dirty() || workspace->panels.inspectorUi.hasDrafts()) continue;
+        workspace->pendingTabClose = true;
+        requestWorkspace(app, "close-background", workspace->workspaceId);
+    }
 }
 
 void releaseWorkspaceResources(Application& app, WorkspaceState& st) {
@@ -740,24 +759,33 @@ void drawWorkspaceTabs(Application& app, WorkspaceState& st) {
         if (title.empty() && !workspace->pendingRestore.empty()) title = u8path(workspace->pendingRestore).stem().u8string();
         if (title.empty()) title = u8path(workspace->prefabRoot).filename().u8string();
         if (title.empty()) title = "新分页";
+        if (workspace->aiOwned) title = "AI · " + title;
         title += "###workspace" + std::to_string(workspace->workspaceId);
         tabIds[ImGui::GetID(title.c_str())] = workspace->workspaceId;
         bool open = true;
         ImGuiTabItemFlags flags = workspace->editDocument->dirty() || workspace->panels.inspectorUi.hasDrafts() ? ImGuiTabItemFlags_UnsavedDocument : ImGuiTabItemFlags_None;
         if (session.selectPendingId == workspace->workspaceId) flags |= ImGuiTabItemFlags_SetSelected;
+        if (workspace->aiOwned) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.78f, 1.0f, 1.0f));
         const bool selected = ImGui::BeginTabItem(title.c_str(), &open, flags);
+        if (workspace->aiOwned) ImGui::PopStyleColor();
         const bool clicked = ImGui::IsItemClicked();
         recordUiControl(st, "tab:" + std::to_string(workspace->workspaceId));
         const auto rect = st.automation.testControls["tab:" + std::to_string(workspace->workspaceId)];
         st.automation.testControls["tab-close:" + std::to_string(workspace->workspaceId)] =
             ImVec4(rect.z - ImGui::GetFrameHeight(), rect.y, rect.z, rect.w);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", workspace->prefabRoot.c_str(),
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s%s\n%s", workspace->aiOwned ? "AI 后台分页\n" : "", workspace->prefabRoot.c_str(),
             (workspace->editDocument->isUntitled() ? workspace->currentName + "（未保存）" :
                 workspace->currentAbs.empty() ? workspace->pendingRestore : workspace->currentAbs).c_str());
         if (!open) requestWorkspace(app, "close", workspace->workspaceId);
-        if (clicked && workspace->workspaceId != session.activeId) requestWorkspace(app, "activate", workspace->workspaceId);
+        if (clicked && workspace->workspaceId != session.activeId) {
+            if (workspace->aiOwned) workspace->aiUserVisited = true;
+            requestWorkspace(app, "activate", workspace->workspaceId);
+        }
         if (selected) {
-            if (!programmaticSelection && workspace->workspaceId != session.activeId) requestWorkspace(app, "activate", workspace->workspaceId);
+            if (!programmaticSelection && workspace->workspaceId != session.activeId) {
+                if (workspace->aiOwned) workspace->aiUserVisited = true;
+                requestWorkspace(app, "activate", workspace->workspaceId);
+            }
             ImGui::EndTabItem();
         }
         // EndTabItem restores the same ID scope for selected and inactive tabs.
@@ -829,10 +857,24 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
             if (!source) continue;
             auto& old = activeWorkspace(app, fallback);
             if (request.kind == "activate") activateWorkspace(app, old, request.id);
+            else if (request.kind == "close-background") {
+                if (request.id == session.activeId) continue;
+                auto found = std::find_if(session.workspaces.begin(), session.workspaces.end(),
+                    [&](const auto& workspace) { return workspace->workspaceId == request.id; });
+                if (found == session.workspaces.end()) continue;
+                auto removed = std::move(*found);
+                releaseWorkspaceResources(app, *removed);
+                session.workspaces.erase(found);
+                if (auto* active = workspaceById(app, session.activeId)) {
+                    active->panels.restoreTreeScroll = active->panels.restoreInspectorScroll = true;
+                    saveGuiState(app, *active);
+                }
+            }
             else if (request.kind == "new" || request.kind == "new-prefab") {
-                old.panels.inspectorUi.commitAll(*old.editDocument);
+                if (request.activate) old.panels.inspectorUi.commitAll(*old.editDocument);
                 auto workspace = std::make_unique<WorkspaceState>();
                 workspace->workspaceId = session.nextId++;
+                workspace->aiOwned = request.aiOwned; workspace->aiTurnId = request.aiTurnId;
                 workspace->prefabRoot = source->prefabRoot; workspace->search.indexPath = source->search.indexPath;
                 workspace->search.indexExplicit = source->search.indexExplicit; workspace->statePath = source->statePath;
                 if (!request.root.empty()) {
@@ -855,7 +897,9 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
                     workspace->currentName = "未命名 " + std::to_string(session.nextUntitled++);
                 }
                 const auto id = workspace->workspaceId;
-                session.workspaces.push_back(std::move(workspace)); activateWorkspace(app, old, id);
+                session.workspaces.push_back(std::move(workspace));
+                if (request.activate) activateWorkspace(app, old, id);
+                else if (auto* created = workspaceById(app, id)) prepareWorkspace(app, *created);
                 if (request.kind == "new-prefab") {
                     auto& created = *workspaceById(app, id);
                     renderPrefab(app, created, ""); selectByPath(created, std::vector<int>{0});
@@ -913,6 +957,8 @@ ordered_json workspaceTestReport(Application& app) {
         auto& st = *workspace;
         ensurePreviewPixels(st);
         auto entry = workspaceStateJson(app, st);
+        entry["aiOwned"] = st.aiOwned; entry["aiUserVisited"] = st.aiUserVisited;
+        entry["loadingStatus"] = st.loading.status; entry["loadingError"] = st.loading.error;
         entry["ai_busy"] = aiDocumentBusy(app, st); entry["document_revision"] = st.editDocument->revision; entry["rendered_revision"] = st.preview.renderedRevision;
         entry["dirty"] = st.editDocument->dirty(); entry["drafts"] = st.panels.inspectorUi.hasDrafts();
         entry["canUndo"] = st.editDocument->canUndo(); entry["canRedo"] = st.editDocument->canRedo();

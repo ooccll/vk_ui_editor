@@ -72,6 +72,10 @@ def responses(report):
     return [event["result"] for event in report["events"] if event["op"] == "ai-test-call"]
 
 
+def workspace_key(path):
+    return str(Path(path).resolve()).replace("\\", "/").lower()
+
+
 def success(result):
     assert result.get("ok"), result
     return result
@@ -264,6 +268,61 @@ def main():
         assert Path(context["cwd"]) == PREFABS.resolve()
     assert selected["nodeTree"]["selectedNodes"] == [8]
     assert selected["ai"]["busy"] and Path(selected["ai"]["target"]) == WORKING.resolve()
+
+    # AI opens another prefab in a background-owned page. The user's active page
+    # remains unchanged, the page becomes ready, and the owner marker is visible
+    # in the workspace report for lifecycle cleanup.
+    other_request = "open:" + workspace_key(OTHER)
+    background = run("ai_background_document", [
+        action(3, "ai-test-begin"),
+        call(8, "open_document", path=str(OTHER)),
+        call(32, "wait_document", requestId=other_request),
+        call(52, "wait_document", requestId=other_request),
+        call(64, "list_documents")], frames=76)
+    background_pages = tabs.pages(background)
+    assert background["activeWorkspace"] == 1
+    assert background_pages[1]["current"] == str(WORKING.resolve())
+    assert len(background_pages) == 2 and background_pages[2]["aiOwned"] and background_pages[2]["loadingStatus"] == "ready"
+    assert success(responses(background)[-1])["documents"][1]["active"] is False
+
+    missing = run("ai_background_document_missing", [
+        action(3, "ai-test-begin"),
+        call(8, "open_document", path=str(PREFABS / "Missing.prefab"))])
+    missing_result = responses(missing)[0]
+    assert not missing_result["ok"] and missing_result["error"]["code"] == "path_not_found"
+    assert len(tabs.pages(missing)) == 1 and missing["activeWorkspace"] == 1
+
+    broken_path = PREFABS / "Broken.prefab"
+    broken_request = "open:" + workspace_key(broken_path)
+    broken = run("ai_background_document_load_failure", [
+        action(3, "external-write", path=str(broken_path), document={"not": "a prefab"}),
+        action(8, "ai-test-begin"),
+        call(16, "open_document", path=str(broken_path)),
+        call(40, "wait_document", requestId=broken_request),
+        call(60, "wait_document", requestId=broken_request)], frames=76)
+    broken_results = responses(broken)
+    assert any(not result.get("ok", True) and result["error"]["code"] == "load_failed" for result in broken_results)
+    assert len(tabs.pages(broken)) == 1 and broken["activeWorkspace"] == 1
+
+    # Finishing the turn closes an untouched AI-owned background page.
+    cleaned = run("ai_background_document_cleanup", [
+        action(3, "ai-test-begin"),
+        call(8, "open_document", path=str(OTHER)),
+        call(32, "wait_document", requestId=other_request),
+        call(52, "wait_document", requestId=other_request),
+        action(64, "ai-test-complete")], frames=82)
+    assert len(tabs.pages(cleaned)) == 1 and cleaned["activeWorkspace"] == 1
+
+    # A user visit takes ownership of the AI page, so turn cleanup preserves it.
+    visited = run("ai_background_document_user_visit", [
+        action(3, "ai-test-begin"),
+        call(8, "open_document", path=str(OTHER)),
+        call(32, "wait_document", requestId=other_request),
+        call(52, "wait_document", requestId=other_request),
+        action(62, "activate-tab", tab=2),
+        action(70, "ai-test-complete")], frames=88)
+    visited_pages = tabs.pages(visited)
+    assert visited["activeWorkspace"] == 2 and visited_pages[2]["aiOwned"] and visited_pages[2]["aiUserVisited"]
 
     # Temporary reference-image nodes expose exact geometry and source pixels through
     # the AI tools, independent of the 0.5 canvas blend.
