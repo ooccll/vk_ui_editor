@@ -1844,6 +1844,7 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
         s.done = action.value("done", 0); s.total = action.value("total", 0);
         s.result = action.value("result", ordered_json::object()); s.error = s.result.value("error", std::string());
     }
+    else if (op == "atlas-refresh-all") startRefresh(projectRoot);
     else if (op == "atlas-refresh") {
         if (action.value("editor", false) || s.request.pack) { s.atlasRoot = norm(textPath(projectRoot) / L"UIAtlas2"); scanAtlasBrowser(projectRoot); setSelectedDir(action.value("directory", s.atlasRoot)); s.open = true; s.openRequested = true; }
         else startRefresh(projectRoot);

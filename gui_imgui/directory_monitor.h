@@ -4,17 +4,19 @@
 #include <string>
 #include <vector>
 
-// Owns one worker for all open prefab roots. Notifications request a full
-// inventory check; this class never reads prefab contents or touches UI state.
+// Owns one worker for a set of roots. Notifications request an inventory check;
+// this class never reads file contents or touches UI state.
 class DirectoryMonitor {
 public:
-    DirectoryMonitor();
+    enum class Mode { Prefabs, Resources };
+    explicit DirectoryMonitor(Mode mode = Mode::Prefabs);
     ~DirectoryMonitor();
     DirectoryMonitor(const DirectoryMonitor&) = delete;
     DirectoryMonitor& operator=(const DirectoryMonitor&) = delete;
 
     // UTF-8 absolute, lexically normalized, case-folded Windows root key.
     static std::string normalizeRoot(const std::string& root);
+    static bool resourceName(const std::wstring& name);
     // Called on the main thread; identical frame inputs are a cheap no-op.
     void setRoots(const std::vector<std::string>& roots);
     void request(const std::string& root);

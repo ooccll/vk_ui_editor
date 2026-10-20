@@ -106,7 +106,7 @@ public:
     bool commitAll(EditDocument& document);
     bool flush(EditDocument& document);
     void reset();
-    void invalidateAssets();
+    void invalidateAssets(bool resumePicker = false);
     PreviewInfo previewInfo() const;
     bool takePreviewImage(uint64_t& serial, pr::Image& image);
     void setPreviewTexture(ImTextureID texture);

@@ -147,6 +147,13 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
             if (wait.contains("expectedCount")) satisfied &= paths.size() == wait["expectedCount"].get<size_t>();
             if (wait.value("idle", false)) satisfied &= prefabDirectoryRefreshIdle(app);
             if (wait.contains("failedScans")) satisfied &= prefabDirectoryRefreshReport(app)["failedScans"].get<uint64_t>() >= wait["failedScans"].get<uint64_t>();
+            if (wait.contains("resourceRefreshes")) {
+                const auto resources = prefabDirectoryRefreshReport(app);
+                satisfied &= resources.value("resourceRefreshes", uint64_t(0)) >= wait["resourceRefreshes"].get<uint64_t>() &&
+                    resources.value("resourcesIdle", false) && target && !target->preview.previewInvalidated;
+            }
+            for (const auto& control : wait.value("controls", std::vector<std::string>{}))
+                satisfied &= target && target->panels.inspectorUi.controlRects.count(control) != 0;
             if (satisfied) app.waitDirectoryRefresh = nullptr;
         }
         const bool holdingFrame = app.waitWorkspace || app.waitWorkspaceIndex || app.waitDirectoryRefresh.is_object() ||

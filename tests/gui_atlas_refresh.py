@@ -49,6 +49,10 @@ def fixture(name):
 
 def run(exe, name, project, actions, frames=40, scale=1):
     script, report = OUT / (name + '_script.json'), OUT / (name + '.json')
+    # The atlas browser's refresh action now has a different meaning. Request
+    # explicit Atlas JSON publication regardless of the browser's pack state.
+    actions = [{**action, 'op': 'atlas-refresh-all'} if action['op'] == 'atlas-refresh' else action
+               for action in actions]
     write(script, actions)
     command = [str(exe), '--prefab-root', str(project / 'assets/Prefab'), '--no-auto-index', '--no-state',
                '--open', str(project / 'assets/Prefab/One.prefab'), '--ui-scale', str(scale),
@@ -178,7 +182,9 @@ def main():
                    {'frame': 22, 'op': 'tree-checkpoint'}, {'frame': 23, 'op': 'activate-tab', 'tab': 2}]
         data = run(exe, 'live_preview_' + str(scale), project, actions, scale=scale)
         old, dirty, stale, fresh, other = checkpoints(data)
-        assert old['imageHash'] == dirty['imageHash'] == stale['imageHash']
+        assert old['imageHash'] == dirty['imageHash']
+        # Auto-refresh can already publish the replacement before the menu click.
+        assert stale['imageHash'] in (old['imageHash'], fresh['imageHash'])
         assert fresh['imageHash'] != old['imageHash'] and fresh['imageHash'] == other['imageHash']
         assert dirty['document'] == fresh['document'] and fresh['dirty'] and data['canUndo']
         assert data['atlas']['starts'] == 1 and data['atlas']['result']['ok']

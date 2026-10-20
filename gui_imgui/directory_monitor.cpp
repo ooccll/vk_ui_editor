@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cwchar>
 #include <cwctype>
 #include <filesystem>
 #include <map>
@@ -24,13 +25,17 @@ constexpr auto debounce = std::chrono::milliseconds(500);
 constexpr auto maximumBatch = std::chrono::seconds(2);
 constexpr auto retryInterval = std::chrono::seconds(5);
 
-bool prefabName(const wchar_t* name, std::size_t length) {
-    constexpr wchar_t extension[] = L".prefab";
-    constexpr std::size_t count = sizeof(extension) / sizeof(wchar_t) - 1;
+bool endsWith(const wchar_t* name, std::size_t length, const wchar_t* extension) {
+    const std::size_t count = std::wcslen(extension);
     if (length < count) return false;
     for (std::size_t i = 0; i < count; ++i)
         if (std::towlower(name[length - count + i]) != extension[i]) return false;
     return true;
+}
+bool resourceName(const wchar_t* name, std::size_t length) {
+    for (const auto* suffix : {L".png", L".plist", L".meta", L".ttf", L".ttc", L".otf", L".fnt"})
+        if (endsWith(name, length, suffix)) return true;
+    return false;
 }
 }
 
@@ -80,9 +85,10 @@ struct DirectoryMonitor::Impl {
     HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
     std::map<std::string, std::unique_ptr<Root>> roots;
     std::vector<std::unique_ptr<Root>> retired;
+    const Mode mode;
     std::thread worker;
 
-    Impl() : worker([this] { run(); }) {}
+    explicit Impl(Mode value) : mode(value), worker([this] { run(); }) {}
     ~Impl() {
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -184,7 +190,7 @@ struct DirectoryMonitor::Impl {
 
     // Malformed/overflowed buffers must request a full check, never silently
     // accept a partial set of events. The directory channel needs no stat calls.
-    static bool relevant(const Channel& channel, DWORD bytes) {
+    bool relevant(const Channel& channel, DWORD bytes) const {
         if (!bytes || bytes > channel.buffer.size()) return true;
         std::size_t offset = 0;
         while (offset < bytes) {
@@ -193,7 +199,10 @@ struct DirectoryMonitor::Impl {
             const auto* event = reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(channel.buffer.data() + offset);
             if (event->FileNameLength % sizeof(wchar_t) != 0 || event->FileNameLength > bytes - offset - header)
                 return true;
-            if (channel.directories || prefabName(event->FileName, event->FileNameLength / sizeof(wchar_t))) return true;
+            const auto length = event->FileNameLength / sizeof(wchar_t);
+            if (channel.directories || (mode == Mode::Resources
+                ? ::resourceName(event->FileName, length)
+                : endsWith(event->FileName, length, L".prefab"))) return true;
             if (!event->NextEntryOffset) return false;
             if (event->NextEntryOffset < header + event->FileNameLength || event->NextEntryOffset >= bytes - offset ||
                 event->NextEntryOffset % alignof(DWORD) != 0) return true;
@@ -304,8 +313,12 @@ struct DirectoryMonitor::Impl {
     }
 };
 
-DirectoryMonitor::DirectoryMonitor() : impl_(std::make_unique<Impl>()) {}
+DirectoryMonitor::DirectoryMonitor(Mode mode) : impl_(std::make_unique<Impl>(mode)) {}
 DirectoryMonitor::~DirectoryMonitor() = default;
+
+bool DirectoryMonitor::resourceName(const std::wstring& name) {
+    return ::resourceName(name.data(), name.size());
+}
 
 std::string DirectoryMonitor::normalizeRoot(const std::string& root) {
     if (root.empty()) return {};

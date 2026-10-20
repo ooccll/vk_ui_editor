@@ -21,7 +21,8 @@ void invalidateResourcePreviews(Application& app, WorkspaceState& fallback, bool
     pr::AssetIndex::invalidateAll();
     invalidateWorkspaceSearchCatalog();
     auto invalidate = [&](WorkspaceState& view) {
-        if (!keepActivePicker || &view != &fallback) view.panels.inspectorUi.invalidateAssets();
+        if (!keepActivePicker || &view != &fallback) view.panels.inspectorUi.invalidateAssets(true);
+        view.preview.previewTextRaster.reset();
         view.preview.visualProbeAtlas.reset();
         view.preview.visualProbeIndex.reset();
         if (view.preview.gpuPreview) view.preview.gpuPreview->invalidate();

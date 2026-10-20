@@ -106,13 +106,14 @@ void basicChanges(const fs::path& base) {
     require(waitRoot(monitor, root), "removed root can reattach");
 }
 
-void batching(const fs::path& base) {
+void batching(const fs::path& base, DirectoryMonitor::Mode mode = DirectoryMonitor::Mode::Prefabs) {
     const auto root = base / "batch";
     fs::create_directories(root);
-    DirectoryMonitor monitor;
+    DirectoryMonitor monitor(mode);
     monitor.setRoots({root.u8string()});
     require(waitRoot(monitor, root), "batch watcher ready");
-    for (int i = 0; i < 200; ++i) write(root / (std::to_string(i) + ".prefab"));
+    const std::string suffix = mode == DirectoryMonitor::Mode::Resources ? ".png.meta" : ".prefab";
+    for (int i = 0; i < 200; ++i) write(root / (std::to_string(i) + suffix));
     require(waitRoot(monitor, root), "batch files trigger refresh");
     require(countFor(monitor, 1000ms) <= 1, "batch notifications merge into at most two checks");
 
@@ -123,7 +124,7 @@ void batching(const fs::path& base) {
     std::thread writer([&] {
         int i = 0;
         while (!stop) {
-            write(root / "continuous.prefab", std::to_string(++i));
+            write(root / ("continuous" + suffix), std::to_string(++i));
             std::this_thread::sleep_for(50ms);
         }
     });
@@ -133,27 +134,50 @@ void batching(const fs::path& base) {
     require(notified, "continuous writes cannot starve the two-second batch deadline");
 }
 
-void recovery(const fs::path& base) {
+void recovery(const fs::path& base, DirectoryMonitor::Mode mode = DirectoryMonitor::Mode::Prefabs) {
     const auto root = base / "recover";
     {
-        DirectoryMonitor monitor;
+        DirectoryMonitor monitor(mode);
         monitor.setRoots({root.u8string()});
         require(waitRoot(monitor, root), "missing directory requests fallback inventory");
         fs::create_directories(root);
         require(waitRoot(monitor, root, 6500ms), "missing directory watcher recovers on retry");
-        write(root / "found.prefab");
+        write(root / (mode == DirectoryMonitor::Mode::Resources ? "found.png" : "found.prefab"));
         require(waitRoot(monitor, root), "recovered watcher receives prefab changes");
     }
     {
-        DirectoryMonitor monitor;
+        DirectoryMonitor monitor(mode);
         monitor.setRoots({root.u8string()});
         require(waitRoot(monitor, root), "replacement watcher ready");
         fs::rename(root, base / "moved-root");
         fs::create_directories(root);
         require(waitRoot(monitor, root, 6500ms), "renamed root identity change is detected");
         require(waitRoot(monitor, root, 6500ms), "replacement directory watcher reattaches");
-        write(root / "replacement.prefab");
+        write(root / (mode == DirectoryMonitor::Mode::Resources ? "replacement.png.meta" : "replacement.prefab"));
         require(waitRoot(monitor, root), "replacement root events are monitored");
+    }
+}
+
+void resourceChanges(const fs::path& base) {
+    const auto root = base / "resources";
+    fs::create_directories(root / "nested");
+    DirectoryMonitor monitor(DirectoryMonitor::Mode::Resources);
+    monitor.setRoots({root.u8string()});
+    require(waitRoot(monitor, root), "resource watcher ready");
+    for (const auto* name : {"ignored.txt", "ignored.prefab", "export.json", "temporary.tmp", "unsupported.jpg"})
+        write(root / name);
+    require(countFor(monitor, 800ms) == 0, "unrelated writes do not invalidate resources");
+    for (const auto* name : {"new.PNG", "new.png.meta", "new.plist.meta", "new.plist", "new.ttf", "new.otf", "new.ttc", "new.fnt"}) {
+        const auto file = root / "nested" / name;
+        write(file);
+        require(waitRoot(monitor, root), "resource added recursively");
+        write(file, "changed");
+        require(waitRoot(monitor, root), "resource modified");
+        const auto renamed = root / (std::string("renamed-") + name);
+        fs::rename(file, renamed);
+        require(waitRoot(monitor, root), "resource moved or renamed");
+        fs::remove(renamed);
+        require(waitRoot(monitor, root), "resource removed");
     }
 }
 
@@ -191,6 +215,10 @@ int main() {
         basicChanges(fixture.base);
         batching(fixture.base);
         recovery(fixture.base);
+        resourceChanges(fixture.base);
+        fs::create_directories(fixture.base / "resource-mode");
+        batching(fixture.base / "resource-mode", DirectoryMonitor::Mode::Resources);
+        recovery(fixture.base / "resource-mode", DirectoryMonitor::Mode::Resources);
         manyRootsAndShutdown(fixture.base);
         std::cout << "All directory monitor tests passed." << std::endl;
         return 0;

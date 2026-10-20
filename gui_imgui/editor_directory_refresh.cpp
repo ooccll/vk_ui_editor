@@ -4,6 +4,7 @@
 #include "editor_search.h"
 #include "editor_index_jobs.h"
 #include "editor_log.h"
+#include "editor_preview.h"
 #include "directory_monitor.h"
 
 namespace editor {
@@ -15,6 +16,34 @@ struct ScanResult {
     std::string fingerprint, error;
     double elapsed = 0;
 };
+struct ResourceScan {
+    std::atomic<bool> done{false};
+    std::vector<std::string> roots;
+    std::string fingerprint, error;
+};
+
+// File stats run in a worker, never on each UI frame. Sorting also coalesces
+// overlapping roots. Ignore unrelated files and empty-directory notifications.
+std::string resourceFingerprint(const std::vector<std::string>& roots) {
+    std::map<std::string, std::pair<uintmax_t, int64_t>> files;
+    for (const auto& root : roots) {
+        std::error_code ec;
+        const auto path = u8path(root);
+        if (!fs::exists(path, ec) && !ec) continue;
+        if (ec) throw fs::filesystem_error("resource root", path, ec);
+        for (const auto& entry : fs::recursive_directory_iterator(path)) {
+            if (!entry.is_regular_file() || !DirectoryMonitor::resourceName(entry.path().filename().wstring())) continue;
+            files[entry.path().generic_u8string()] = {entry.file_size(), entry.last_write_time().time_since_epoch().count()};
+        }
+    }
+    std::string bytes;
+    for (const auto& file : files) {
+        bytes += file.first; bytes += '\0';
+        bytes += std::to_string(file.second.first); bytes += ':';
+        bytes += std::to_string(file.second.second); bytes += '\0';
+    }
+    return pr::sha256Hex(bytes);
+}
 struct RootRefresh {
     std::string path, fingerprint, error;
     std::shared_ptr<ScanResult> scan;
@@ -57,6 +86,13 @@ bool containsPath(const std::string& root, const std::string& path) {
 
 struct PrefabRefreshService {
     DirectoryMonitor monitor;
+    DirectoryMonitor resourceMonitor{DirectoryMonitor::Mode::Resources};
+    std::map<std::string, std::vector<std::string>> resourceContexts;
+    std::vector<std::string> resourceRoots;
+    std::shared_ptr<ResourceScan> resourceScan;
+    std::string resourceFingerprint, resourceError;
+    bool resourcesRequested = false;
+    uint64_t resourceRetryAt = 0, resourceScans = 0, resourceRefreshes = 0;
     std::map<std::string, RootRefresh> roots;
     std::map<uint64_t, ViewRefresh> views;
     std::map<std::string, uint64_t> indexes;
@@ -74,6 +110,69 @@ void requestPrefabDirectoryRefresh(Application& app, const std::string& path) {
     auto& state = service(app);
     for (const auto& view : app.session.workspaces)
         if (path.empty() || containsPath(view->prefabRoot, path)) state.monitor.request(view->prefabRoot);
+    if (path.empty()) for (const auto& root : state.resourceRoots) state.resourceMonitor.request(root);
+}
+
+static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
+    const auto now = GetTickCount64();
+    std::set<std::string> contexts, roots;
+    for (const auto& view : app.session.workspaces) {
+        if (view->prefabRoot.empty()) continue;
+        const auto key = DirectoryMonitor::normalizeRoot(view->prefabRoot);
+        contexts.insert(key);
+        auto found = state.resourceContexts.find(key);
+        if (found == state.resourceContexts.end()) {
+            const auto paths = pr::detectProjectPaths((u8path(view->prefabRoot) / "__resource_context.prefab").u8string());
+            const auto assets = u8path(paths.projectRoot) / "assets";
+            std::vector<std::string> watched;
+            // Explicitly attach junction entry points: a recursive assets handle
+            // does not report changes made directly in their external targets.
+            for (const auto& path : {assets, assets / "UIAtlas", assets / "UIAtlas2", assets / "Texture",
+                                    u8path(paths.atlasRoot), u8path(paths.atlasRoot).parent_path() / "Texture"})
+                watched.push_back(DirectoryMonitor::normalizeRoot(path.u8string()));
+            found = state.resourceContexts.emplace(key, std::move(watched)).first;
+        }
+        roots.insert(found->second.begin(), found->second.end());
+    }
+    for (auto it = state.resourceContexts.begin(); it != state.resourceContexts.end();)
+        if (!contexts.count(it->first)) it = state.resourceContexts.erase(it); else ++it;
+    std::vector<std::string> next(roots.begin(), roots.end());
+    if (state.resourceRoots != next) {
+        state.resourceRoots = std::move(next);
+        state.resourcesRequested = true;
+    }
+    state.resourceMonitor.setRoots(state.resourceRoots);
+    if (!state.resourceMonitor.poll().empty()) state.resourcesRequested = true;
+    if (state.resourceScan && state.resourceScan->done.load()) {
+        auto result = std::move(state.resourceScan);
+        ++state.resourceScans;
+        if (result->roots != state.resourceRoots) state.resourcesRequested = true;
+        else if (!result->error.empty()) {
+            if (state.resourceError != result->error && !app.session.workspaces.empty())
+                logLine(*app.session.workspaces.front(), "[警告] 资源自动检查失败，将自动重试：" + result->error);
+            state.resourceError = result->error; state.resourceRetryAt = now + 5000;
+        } else {
+            state.resourceError.clear(); state.resourceRetryAt = 0;
+            if (state.resourceFingerprint != result->fingerprint && !app.session.workspaces.empty()) {
+                state.resourceFingerprint = result->fingerprint;
+                ++state.resourceRefreshes;
+                invalidateResourcePreviews(app, *app.session.workspaces.front());
+                for (const auto& view : app.session.workspaces)
+                    logLine(*view, "检测到资源目录更新：资源索引与选择器缓存已刷新，预览将自动重绘");
+            }
+        }
+    }
+    if (!state.resourceScan && !state.resourceRoots.empty() &&
+        (state.resourcesRequested || (state.resourceRetryAt && now >= state.resourceRetryAt))) {
+        state.resourcesRequested = false; state.resourceRetryAt = 0;
+        auto result = state.resourceScan = std::make_shared<ResourceScan>();
+        result->roots = state.resourceRoots;
+        app.jobs.launch([result] {
+            try { result->fingerprint = resourceFingerprint(result->roots); }
+            catch (const std::exception& e) { result->error = e.what(); }
+            result->done.store(true);
+        });
+    }
 }
 
 void prefabRefreshIndexUpdated(Application& app, const std::string& output) {
@@ -97,6 +196,7 @@ void pollPrefabDirectoryRefresh(Application& app) {
     if (!app.sessionReady) return;
     auto& state = service(app);
     const auto now = GetTickCount64();
+    pollResourceRefresh(app, state);
     std::vector<std::string> roots;
     std::set<std::string> activeRoots;
     std::set<uint64_t> activeViews;
@@ -265,6 +365,10 @@ ordered_json prefabDirectoryRefreshReport(Application& app) {
     if (app.prefabRefresh) {
         result["scans"] = app.prefabRefresh->scans; result["failedScans"] = app.prefabRefresh->failedScans;
         result["scanMs"] = app.prefabRefresh->scanMs;
+        result["resourceScans"] = app.prefabRefresh->resourceScans;
+        result["resourceRefreshes"] = app.prefabRefresh->resourceRefreshes;
+        result["resourcesIdle"] = !app.prefabRefresh->resourceScan && !app.prefabRefresh->resourcesRequested &&
+            !app.prefabRefresh->resourceRetryAt && !app.prefabRefresh->resourceFingerprint.empty();
     }
     for (const auto& view : app.session.workspaces) {
         ordered_json paths = ordered_json::array();

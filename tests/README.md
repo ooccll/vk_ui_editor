@@ -1013,6 +1013,19 @@ python tests/gui_node_duplicate.py
 剪贴板/复制历史/桥接文件不变、损坏历史不阻止操作、根节点保护、输入框与弹窗让位、无效草稿及共享分页选择。
 测试仅使用 `tests/out/node_duplicate/` 与 `tests/out/gui_node_duplicate/` 的隔离文件，涉及系统剪贴板的 GUI 回归顺序运行。
 
+## 图片资源自动热刷新
+
+```powershell
+zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O1 -Wall -Wextra -Werror -Igui_imgui tests/directory_monitor_test.cpp gui_imgui/directory_monitor.cpp -o gui_imgui/build/directory_monitor_test.exe
+gui_imgui/build/directory_monitor_test.exe
+python tests/gui_resource_refresh.py
+```
+
+监听单测同时覆盖原有 prefab 模式和资源模式，包括增删改名、大小写后缀、无关文件过滤、批量合并、缺失目录恢复和取消监听。
+GUI 通过外部文件操作触发真实监听，不调用手动刷新接口；条件等待持续绘制，覆盖 PNG 与元数据分批到达、选择器实时选用、删除恢复、
+目录联接目标中的图集元数据和像素替换、CPU/GPU 预览、已打开的后台分页、未保存编辑与缩放位置保留，以及打开中的九宫格元数据与草稿。
+夹具、截图和报告位于 `tests/out/gui_resource_refresh/`，每次使用独立子目录。
+
 ## 移动变换工具
 
 ```powershell

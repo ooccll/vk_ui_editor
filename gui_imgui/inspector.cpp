@@ -453,7 +453,8 @@ std::string sourceSpriteFile(const std::string& projectRoot, const AssetChoice& 
 } // namespace
 
 Inspector::~Inspector() { invalidateAssets(); }
-void Inspector::invalidateAssets() {
+void Inspector::invalidateAssets(bool resumePicker) {
+    const auto previousPreview = previewInfo();
     if (catalog_) {
         { std::lock_guard<std::mutex> lock(catalog_->mutex); catalog_->canceled = true; }
         catalog_->loaded.notify_all();
@@ -467,14 +468,33 @@ void Inspector::invalidateAssets() {
     }
     imageWake_.notify_one();
     if (imageWorker_.joinable()) imageWorker_.join();
-    std::lock_guard<std::mutex> lock(previewMutex_);
-    imageStopped_ = false;
-    previewRequested_ = false;
-    thumbnails_.clear(); thumbnailQueue_.clear(); thumbnailInFlight_.clear();
-    ++thumbnailGeneration_;
-    ++previewInfo_.serial;
-    previewInfo_.active = previewInfo_.loading = false;
-    previewImage_ = pr::Image();
+    {
+        std::lock_guard<std::mutex> lock(previewMutex_);
+        imageStopped_ = false;
+        previewRequested_ = false;
+        thumbnails_.clear(); thumbnailQueue_.clear(); thumbnailInFlight_.clear();
+        ++thumbnailGeneration_;
+        ++previewInfo_.serial;
+        previewInfo_.active = previewInfo_.loading = false;
+        previewImage_ = pr::Image();
+    }
+    if (resumePicker && picker_.open) {
+        // Preserve search/selection and unsaved nine-slice drafts. Clean metadata
+        // can be reread on the next draw without closing the popup.
+        if (!picker_.nineSliceDirty && !picker_.nineSliceDrag) {
+            const bool editing = picker_.nineSliceEditing;
+            resetNineSliceEditor();
+            picker_.nineSliceEditing = editing;
+        }
+        if (previousPreview.active) {
+            {
+                std::lock_guard<std::mutex> lock(previewMutex_);
+                previewInfo_.active = previewInfo_.loading = previewRequested_ = true;
+                previewInfo_.error.clear();
+            }
+            ensureImageWorker(); imageWake_.notify_one();
+        }
+    }
 }
 void Inspector::reset() {
     finishTextEdit();
@@ -1330,7 +1350,11 @@ void Inspector::ensureCatalog() {
         try {
         std::set<std::string> uuids, roots;
         roots.insert((u8path(paths.projectRoot) / "assets").u8string());
-        if (!paths.atlasRoot.empty()) roots.insert(paths.atlasRoot);
+        if (!paths.atlasRoot.empty()) {
+            roots.insert(paths.atlasRoot);
+            // Match AssetIndex's standalone texture root even without an assets junction.
+            roots.insert((u8path(paths.atlasRoot).parent_path() / "Texture").u8string());
+        }
         auto collect = [&](auto&& self, const ordered_json& meta, const fs::path& resource,
                            const std::string& display, bool sub) -> void {
             if (!meta.is_object() || catalog->canceled) return;
@@ -1348,7 +1372,7 @@ void Inspector::ensureCatalog() {
             fs::recursive_directory_iterator it(u8path(root), fs::directory_options::skip_permission_denied, ec), end;
             while (!ec && it != end && !catalog->canceled) {
                 const auto file = it->path();
-                if (it->is_regular_file(ec) && file.extension() == ".meta") {
+                if (it->is_regular_file(ec) && lower(file.extension().u8string()) == ".meta") {
                     std::string bytes, err;
                     if (readFileBin(file, bytes, err)) {
                         auto j = ordered_json::parse(bytes, nullptr, false);
