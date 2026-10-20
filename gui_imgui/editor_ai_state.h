@@ -1,5 +1,6 @@
 #pragma once
 #include "editor_common.h"
+#include <set>
 
 namespace editor {
 // 会话持有通信对象；文档编辑操作始终在 GUI 线程执行。
@@ -71,6 +72,9 @@ struct AiUiState {
     AiConversation* active = nullptr;
     std::shared_ptr<inspector::EditDocument> target;
     std::string targetName, cwd, activeKey, turnId, status;
+    // 本轮通过 prefab_search_resources(type=cc.Prefab) 返回的真实路径。
+    // prefab_open_document 只能打开这里登记过的路径，避免模型猜目录。
+    std::set<std::string> searchedPrefabPaths;
     int activeProvider = 0;
     uint64_t targetWorkspace = 0;
     bool cancelling = false, simulated = false, simulatedDone = false, simulatedSuccess = true;

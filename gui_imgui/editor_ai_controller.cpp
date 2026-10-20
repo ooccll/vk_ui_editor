@@ -754,6 +754,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     app.ai.target = st.editDocument; app.ai.cwd = cwd.u8string(); app.ai.targetWorkspace = st.workspaceId;
     app.ai.activeKey = conversation.key; app.ai.targetName = st.currentAbs.empty() ? st.currentName : st.currentAbs;
     app.ai.turnId = std::to_string(GetCurrentProcessId()) + ":" + std::to_string(app.ai.nextTurn++);
+    app.ai.searchedPrefabPaths.clear();
     app.ai.activeProvider = app.ai.provider; app.ai.activePermission = app.ai.permission;
     app.ai.cancelling = false; app.ai.simulated = simulate; app.ai.simulatedDone = false; app.ai.simulatedSuccess = true;
     app.ai.completionAnnounced = app.ai.finishStopSent = false; app.ai.finishAt = 0; app.ai.finishingReply.reset();
@@ -788,6 +789,9 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
             std::error_code pathError;
             if (requested.extension() != ".prefab" || !aiPathWithin(rootPath, requested))
                 return {{"ok", false}, {"error", {{"code", "path_denied"}, {"message", "只能打开当前预制根目录内的 .prefab"}}}};
+            if (!app.ai.searchedPrefabPaths.count(workspacePathKey(requested.u8string())))
+                return {{"ok", false}, {"error", {{"code", "path_not_searched"},
+                    {"message", "必须先调用 prefab_search_resources，并使用 type=cc.Prefab 返回的 items[].path 原样打开；不能根据文件名猜目录"}}}};
             if (!fs::is_regular_file(requested, pathError))
                 return {{"ok", false}, {"error", {{"code", "path_not_found"}, {"message", "预制文件不存在：" + requested.u8string()}}}};
             const auto path = requested.u8string();
@@ -844,7 +848,17 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
                     {"error", {{"code", "request_not_found"}, {"message", "找不到对应的分页加载请求"}}}};
         });
     app.ai.commands.searchResources = [&app](const ordered_json& query) -> ordered_json {
-        auto* view = aiViewForArgs(app, query); if (!view) throw std::runtime_error("目标文档已关闭"); return view->panels.inspectorUi.searchAssets(documentContextPath(*view), query);
+        auto* view = aiViewForArgs(app, query); if (!view) throw std::runtime_error("目标文档已关闭");
+        auto result = view->panels.inspectorUi.searchAssets(documentContextPath(*view), query);
+        if (query.value("type", std::string()) == "cc.Prefab" && !result.value("loading", false) && result.contains("items") && result["items"].is_array()) {
+            for (const auto& item : result["items"]) if (item.is_object() && item.value("type", "") == "cc.Prefab" && item.contains("path") && item["path"].is_string()) {
+                const auto raw = u8path(item["path"].get<std::string>());
+                const auto rootPath = fs::absolute(u8path(app.ai.cwd)).lexically_normal();
+                const auto absolute = (raw.is_absolute() ? raw : rootPath / raw).lexically_normal();
+                app.ai.searchedPrefabPaths.insert(workspacePathKey(absolute.u8string()));
+            }
+        }
+        return result;
     };
     app.ai.commands.captureScreenshot = [&app](const ordered_json& args) -> ordered_json {
         auto* view = aiViewForArgs(app, args); if (!view) throw std::runtime_error("目标文档已关闭");
@@ -875,7 +889,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     config.pipeName = conversation.bridge->pipeName(); config.token = conversation.bridge->token();
     config.instructions = "本轮 turnId=" + app.ai.turnId + "。每次工具请求携带该 turnId，不能沿用旧轮次。模式=execute，权限=" + std::string(prefab_ai::permissionName(app.ai.activePermission)) + "。每次修改读取最新 revision 和对象 token；用唯一 requestId。";
     config.instructions += "执行模式允许编辑，但先按用户意图处理：提问、解释或查看信息时，读取上下文后完整回答，不要调用 finish_editing。只有用户要求修改时才用编辑器工具修改当前内存预制，不要直接写文件或运行命令。实际修改后的最后一批设置 finishEditing=true，或检查完成后调用 prefab_finish_editing；已有修改时不再生成完成报告，由编辑器显示本地摘要。如果本轮没有修改，则仍需完整回答问题或解释无需修改的原因，正常结束回复。";
-    config.instructions += "视觉问题调用 prefab_capture_node_screenshot；参考图节点先调用 prefab_inspect_node_visual 获取总览，若返回 mode=overview 或需要确认小控件、文字和间距，则用原图像素坐标 region={x,y,width,height} 再调用该工具读取原尺寸局部图。位置和大小必须依据 node 的 x/y/width/height、原图尺寸和 bounds 等结构化字段判断，不能从缩小总览图估算；局部区域单边最多 2048 像素，过大时拆成多个区域。精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。Toggle 等运行时行为检查先读取 context.boundScripts，再用 prefab_search_bound_script 查询绑定脚本；没有脚本证据时只能标为待代码确认，不要把静态字段直接判错。需要用户补充时调用 prefab_ask_user。当前技能仅可使用预制工具、绑定脚本只读搜索和技能文本读取，不提供脚本执行、外部服务或插件执行能力。上一轮技能选择已失效，仅采用下列当前技能。\n";
+    config.instructions += "打开未分页预制必须先调用 prefab_search_resources，type=cc.Prefab；若 loading=true 就等待后重试；只可把返回 items[].path 原样传给 prefab_open_document，禁止根据文件名猜测或拼接目录。视觉问题调用 prefab_capture_node_screenshot；参考图节点先调用 prefab_inspect_node_visual 获取总览，若返回 mode=overview 或需要确认小控件、文字和间距，则用原图像素坐标 region={x,y,width,height} 再调用该工具读取原尺寸局部图。位置和大小必须依据 node 的 x/y/width/height、原图尺寸和 bounds 等结构化字段判断，不能从缩小总览图估算；局部区域单边最多 2048 像素，过大时拆成多个区域。精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。Toggle 等运行时行为检查先读取 context.boundScripts，再用 prefab_search_bound_script 查询绑定脚本；没有脚本证据时只能标为待代码确认，不要把静态字段直接判错。需要用户补充时调用 prefab_ask_user。当前技能仅可使用预制工具、绑定脚本只读搜索和技能文本读取，不提供脚本执行、外部服务或插件执行能力。上一轮技能选择已失效，仅采用下列当前技能。\n";
     for (const auto& skill : skills) config.instructions += "\n当前技能：" + skill.name + "\n技能路径：" + skill.path + "\n" + skill.instructions + "\n";
     const std::string prompt = "当前上下文：\n" + app.ai.commands.call("prefab_get_context", ordered_json::object()).dump() + "\n用户要求：\n" + conversation.input;
     prefab_ai::PromptContent content; content.text = prompt;

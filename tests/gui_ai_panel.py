@@ -33,6 +33,10 @@ def reset_files():
         data = fixture()
         data[2]["_string"] = data[2]["_N$string"] = text
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        path.with_suffix(path.suffix + ".meta").write_text(json.dumps({
+            "uuid": "81000000-0000-4000-8000-00000000000" + str(1 if path == WORKING else 2),
+            "importer": "prefab"
+        }, ensure_ascii=False), encoding="utf-8")
     image = PREFABS.parent / "Texture/AI 测试资源.png"
     image.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGBA", (8, 8), (90, 150, 220, 255)).save(image)
@@ -275,31 +279,41 @@ def main():
     other_request = "open:" + workspace_key(OTHER)
     background = run("ai_background_document", [
         action(3, "ai-test-begin"),
-        call(8, "open_document", path=str(OTHER)),
-        call(32, "wait_document", requestId=other_request),
-        call(52, "wait_document", requestId=other_request),
-        call(64, "list_documents")], frames=76)
+        call(8, "search_resources", query="Other", type="cc.Prefab"),
+        call(20, "search_resources", query="Other", type="cc.Prefab"),
+        call(32, "search_resources", query="Other", type="cc.Prefab"),
+        call(44, "open_document", path=str(OTHER)),
+        call(64, "wait_document", requestId=other_request),
+        call(82, "wait_document", requestId=other_request),
+        call(94, "list_documents")], frames=108)
     background_pages = tabs.pages(background)
     assert background["activeWorkspace"] == 1
     assert background_pages[1]["current"] == str(WORKING.resolve())
     assert len(background_pages) == 2 and background_pages[2]["aiOwned"] and background_pages[2]["loadingStatus"] == "ready"
-    assert success(responses(background)[-1])["documents"][1]["active"] is False
+    background_results = responses(background)
+    assert any(workspace_key(item.get("path", "")) == workspace_key(str(OTHER.resolve()))
+               for result in background_results for item in result.get("data", {}).get("items", []))
+    assert success(background_results[-1])["documents"][1]["active"] is False
 
     missing = run("ai_background_document_missing", [
         action(3, "ai-test-begin"),
         call(8, "open_document", path=str(PREFABS / "Missing.prefab"))])
     missing_result = responses(missing)[0]
-    assert not missing_result["ok"] and missing_result["error"]["code"] == "path_not_found"
+    assert not missing_result["ok"] and missing_result["error"]["code"] == "path_not_searched"
     assert len(tabs.pages(missing)) == 1 and missing["activeWorkspace"] == 1
 
     broken_path = PREFABS / "Broken.prefab"
     broken_request = "open:" + workspace_key(broken_path)
     broken = run("ai_background_document_load_failure", [
         action(3, "external-write", path=str(broken_path), document={"not": "a prefab"}),
+        action(4, "external-write", path=str(broken_path) + ".meta", document={"uuid": "81000000-0000-4000-8000-000000000099", "importer": "prefab"}),
         action(8, "ai-test-begin"),
-        call(16, "open_document", path=str(broken_path)),
-        call(40, "wait_document", requestId=broken_request),
-        call(60, "wait_document", requestId=broken_request)], frames=76)
+        call(16, "search_resources", query="Broken", type="cc.Prefab"),
+        call(28, "search_resources", query="Broken", type="cc.Prefab"),
+        call(40, "search_resources", query="Broken", type="cc.Prefab"),
+        call(52, "open_document", path=str(broken_path)),
+        call(72, "wait_document", requestId=broken_request),
+        call(90, "wait_document", requestId=broken_request)], frames=108)
     broken_results = responses(broken)
     assert any(not result.get("ok", True) and result["error"]["code"] == "load_failed" for result in broken_results)
     assert len(tabs.pages(broken)) == 1 and broken["activeWorkspace"] == 1
@@ -307,20 +321,26 @@ def main():
     # Finishing the turn closes an untouched AI-owned background page.
     cleaned = run("ai_background_document_cleanup", [
         action(3, "ai-test-begin"),
-        call(8, "open_document", path=str(OTHER)),
-        call(32, "wait_document", requestId=other_request),
-        call(52, "wait_document", requestId=other_request),
-        action(64, "ai-test-complete")], frames=82)
+        call(8, "search_resources", query="Other", type="cc.Prefab"),
+        call(20, "search_resources", query="Other", type="cc.Prefab"),
+        call(32, "search_resources", query="Other", type="cc.Prefab"),
+        call(44, "open_document", path=str(OTHER)),
+        call(64, "wait_document", requestId=other_request),
+        call(82, "wait_document", requestId=other_request),
+        action(94, "ai-test-complete")], frames=112)
     assert len(tabs.pages(cleaned)) == 1 and cleaned["activeWorkspace"] == 1
 
     # A user visit takes ownership of the AI page, so turn cleanup preserves it.
     visited = run("ai_background_document_user_visit", [
         action(3, "ai-test-begin"),
-        call(8, "open_document", path=str(OTHER)),
-        call(32, "wait_document", requestId=other_request),
-        call(52, "wait_document", requestId=other_request),
-        action(62, "activate-tab", tab=2),
-        action(70, "ai-test-complete")], frames=88)
+        call(8, "search_resources", query="Other", type="cc.Prefab"),
+        call(20, "search_resources", query="Other", type="cc.Prefab"),
+        call(32, "search_resources", query="Other", type="cc.Prefab"),
+        call(44, "open_document", path=str(OTHER)),
+        call(64, "wait_document", requestId=other_request),
+        call(82, "wait_document", requestId=other_request),
+        action(90, "activate-tab", tab=2),
+        action(98, "ai-test-complete")], frames=118)
     visited_pages = tabs.pages(visited)
     assert visited["activeWorkspace"] == 2 and visited_pages[2]["aiOwned"] and visited_pages[2]["aiUserVisited"]
 

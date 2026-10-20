@@ -68,11 +68,11 @@ Grok 连接检查最多等待 40 秒，要求会话 MCP 解析完成、预制工
 |---|---|
 | `prefab_get_context` | 读取文档、版本、选中节点、当前 turnId、模式、权限和所选技能 |
 | `prefab_list_documents` | 列出已打开分页、加载状态、未保存状态和 AI 锁定状态 |
-| `prefab_open_document` / `prefab_wait_document` | 在当前预制根目录内后台打开其它 Prefab 并等待加载完成 |
+| `prefab_open_document` / `prefab_wait_document` | 必须先用 `prefab_search_resources(type=cc.Prefab)` 获取完整路径，再在当前预制根目录内后台打开其它 Prefab 并等待加载完成 |
 | `prefab_get_tree` | 读取节点树、组件 ID 和稳定对象令牌 |
 | `prefab_get_properties` | 读取属性、字段类型和校验规则 |
 | `prefab_get_component_catalog` | 列出可添加组件 |
-| `prefab_search_resources` | 搜索现有资源 UUID、图片帧和字体 |
+| `prefab_search_resources` | 搜索现有资源 UUID、图片帧、字体和 Prefab 文件；打开未分页 Prefab 时必须指定 `type=cc.Prefab` 并使用返回的完整 `path` |
 | `prefab_capture_screenshot` | 返回当前目标文档最新渲染的 PNG 图片内容；颜色、按钮、文字、位置或布局问题应在读取上下文后优先调用 |
 | `prefab_capture_node_screenshot` | 按节点引用返回该节点当前渲染区域的 PNG 图片；大图会返回受控总览并附发送尺寸元数据 |
 | `prefab_inspect_node_visual` | 按节点引用返回几何信息、原始贴图颜色和图片内容；大图先返回总览，可用原图像素 `region={x,y,width,height}` 读取不缩放的局部区域 |

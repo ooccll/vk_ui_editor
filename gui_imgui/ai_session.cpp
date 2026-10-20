@@ -74,7 +74,7 @@ const char* baseInstructions =
     "Use the returned node geometry and original image dimensions for all position/size judgments; never estimate layout sizes from a resized overview. "
     "For exact RGB/HEX or a node's texture color, call prefab_inspect_node_visual with the node reference; for a focused rendered crop, call prefab_capture_node_screenshot. "
     "Do not repeatedly query unrelated nodes when the screenshot already provides the answer. "
-    "The user's selected nodes and current document are the default target. Use prefab_list_documents and prefab_open_document to inspect or edit other Prefab pages; those pages open in the background without changing the user's active tab. Pass the returned documentId on every cross-document tool call. Do not edit files or run shell commands. "
+    "The user's selected nodes and current document are the default target. To inspect another unopened Prefab, first call prefab_search_resources with type=cc.Prefab, wait and retry while loading=true, choose the exact returned items[].path, then pass that path unchanged to prefab_open_document; never guess or concatenate directories. Use prefab_list_documents for already known pages. Opened pages stay in the background without changing the user's active tab. Pass the returned documentId on every cross-document tool call. Do not edit files or run shell commands. "
     "Use prefab_apply_operations for small meaningful batches so the user sees progress live. "
     "When judging runtime behavior such as Toggle grouping, inspect bound Lua scripts with prefab_search_bound_script before calling a static field invalid. "
     "A tool error means no success: inspect the current context and correct the operation. "
