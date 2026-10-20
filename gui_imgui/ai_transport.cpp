@@ -95,51 +95,125 @@ const char* machineName(WORD machine) {
     }
 }
 
+WORD readWord(const unsigned char* p) { return WORD(p[0]) | WORD(p[1]) << 8; }
+DWORD readDword(const unsigned char* p) { return DWORD(p[0]) | DWORD(p[1]) << 8 | DWORD(p[2]) << 16 | DWORD(p[3]) << 24; }
+
 // CreateProcessW only reports ERROR_BAD_EXE_FORMAT long after the file was
 // resolved. Inspecting the image first turns a bare 193 into an actionable
 // reason, which matters when the CLI was installed from the wrong platform or
 // its download was blocked by a proxy or antivirus.
+struct PeImage {
+    bool readable = false, headerValid = false;
+    unsigned long long size = 0;
+    unsigned char leading[8]{};
+    DWORD peOffset = 0;
+    WORD machine = 0, characteristics = 0, optionalSize = 0, sections = 0;
+    DWORD sizeOfImage = 0, sizeOfHeaders = 0;
+    WORD magic = 0, subsystem = 0;
+    bool truncated = false;
+};
+
+PeImage readPeImage(const std::wstring& path) {
+    PeImage image;
+    Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    if (!file.valid()) return image;
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file.value, &size)) return image;
+    image.readable = true;
+    image.size = static_cast<unsigned long long>(size.QuadPart);
+    if (!image.size) return image;
+    unsigned char dos[64]{};
+    DWORD read = 0;
+    if (!ReadFile(file.value, dos, sizeof(dos), &read, nullptr) || read < 8) return image;
+    for (int i = 0; i < 8 && i < static_cast<int>(read); ++i) image.leading[i] = dos[i];
+    if (dos[0] != 'M' || dos[1] != 'Z' || read < 64) return image;
+    image.peOffset = readDword(dos + 0x3c);
+    LARGE_INTEGER position{}; position.QuadPart = image.peOffset;
+    unsigned char coff[24]{};
+    if (!SetFilePointerEx(file.value, position, nullptr, FILE_BEGIN) ||
+        !ReadFile(file.value, coff, sizeof(coff), &read, nullptr) || read < sizeof(coff)) return image;
+    if (coff[0] != 'P' || coff[1] != 'E' || coff[2] != 0 || coff[3] != 0) return image;
+    image.machine = readWord(coff + 4);
+    image.sections = readWord(coff + 6);
+    image.optionalSize = readWord(coff + 20);
+    image.characteristics = readWord(coff + 22);
+    if (image.optionalSize < 72) return image;
+    position.QuadPart = image.peOffset + 24;
+    unsigned char optional[72]{};
+    if (!SetFilePointerEx(file.value, position, nullptr, FILE_BEGIN) ||
+        !ReadFile(file.value, optional, sizeof(optional), &read, nullptr) || read < sizeof(optional)) return image;
+    image.magic = readWord(optional);
+    image.sizeOfImage = readDword(optional + 56);
+    image.sizeOfHeaders = readDword(optional + 60);
+    image.subsystem = readWord(optional + 68);
+    image.headerValid = true;
+    // A blocked or interrupted download keeps the headers but loses the body.
+    // Compare every raw section against the real file size before letting the
+    // loader fail with a message that cannot name the problem.
+    if (!image.sections || image.sections > 96) {
+        image.truncated = true;
+        return image;
+    }
+    position.QuadPart = image.peOffset + 24 + image.optionalSize;
+    if (!SetFilePointerEx(file.value, position, nullptr, FILE_BEGIN)) { image.truncated = true; return image; }
+    for (WORD i = 0; i < image.sections; ++i) {
+        unsigned char section[40]{};
+        if (!ReadFile(file.value, section, sizeof(section), &read, nullptr) || read < sizeof(section)) { image.truncated = true; break; }
+        const DWORD rawSize = readDword(section + 16), rawOffset = readDword(section + 20);
+        if (rawSize && static_cast<unsigned long long>(rawOffset) + rawSize > image.size) { image.truncated = true; break; }
+    }
+    if (image.sizeOfHeaders > image.size) image.truncated = true;
+    return image;
+}
+
+bool machineRunnable(WORD host, WORD machine) {
+    if (host == 0x8664) return machine == 0x8664 || machine == 0x014c;
+    if (host == 0x014c) return machine == 0x014c;
+    if (host == 0xAA64) return machine == 0xAA64 || machine == 0xA641 || machine == 0x8664 || machine == 0x014c;
+    if (host == 0x01c4) return machine == 0x01c4;
+    return false;
+}
+
 std::string executableProblem(const std::wstring& path) {
     const auto extension = lowerExtension(path);
     if (extension == L".cmd" || extension == L".bat") return {};
-    Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
-    if (!file.valid()) return {};
-    LARGE_INTEGER size{};
-    if (!GetFileSizeEx(file.value, &size)) return {};
+    const auto image = readPeImage(path);
+    if (!image.readable) return {};
     const std::string location = "（" + narrow(path) + "）";
-    if (size.QuadPart == 0) return "文件大小为 0 字节，安装或下载没有完成" + location;
-    unsigned char header[64]{};
-    DWORD read = 0;
-    if (!ReadFile(file.value, header, sizeof(header), &read, nullptr) || read < 2)
-        return "文件内容无法读取完整" + location;
-    if (header[0] != 'M' || header[1] != 'Z') {
-        if (read >= 4 && header[0] == 0x7f && header[1] == 'E' && header[2] == 'L' && header[3] == 'F')
+    if (!image.size) return "文件大小为 0 字节，安装或下载没有完成" + location;
+    if (image.leading[0] != 'M' || image.leading[1] != 'Z') {
+        if (image.leading[0] == 0x7f && image.leading[1] == 'E' && image.leading[2] == 'L' && image.leading[3] == 'F')
             return "这是 Linux ELF 程序，Windows 无法直接运行" + location;
-        if (header[0] == '#' && header[1] == '!')
+        if (image.leading[0] == '#' && image.leading[1] == '!')
             return "这是脚本文件，不是 Windows 可执行程序" + location;
         if (extension == L".ps1" || extension == L".psm1")
             return "这是 PowerShell 脚本，不能直接启动；请改选同目录的 .cmd 启动器或原生 .exe" + location;
-        if (header[0] == '<')
+        if (image.leading[0] == '<')
             return "文件内容是网页而不是可执行程序，下载可能被代理或安全软件拦截" + location;
         return "文件头不是 MZ，不是有效的 Windows 可执行文件（可能损坏或未完整下载）" + location;
     }
-    if (read < 64) return "PE 文件头不完整，文件已损坏" + location;
-    const DWORD peOffset = DWORD(header[0x3c]) | DWORD(header[0x3d]) << 8 | DWORD(header[0x3e]) << 16 | DWORD(header[0x3f]) << 24;
-    unsigned char signature[6]{};
-    LARGE_INTEGER position{}; position.QuadPart = peOffset;
-    if (!SetFilePointerEx(file.value, position, nullptr, FILE_BEGIN) ||
-        !ReadFile(file.value, signature, sizeof(signature), &read, nullptr) || read < sizeof(signature))
-        return "PE 文件头不完整，文件已损坏" + location;
-    if (signature[0] != 'P' || signature[1] != 'E' || signature[2] != 0 || signature[3] != 0)
-        return "缺少 PE 签名，文件已损坏" + location;
-    const WORD machine = WORD(signature[4]) | WORD(signature[5]) << 8;
-    const WORD host = hostMachine();
-    if (host == 0x014c && (machine == 0x8664 || machine == 0xAA64))
-        return std::string("这是 ") + machineName(machine) + " 程序，当前是 32 位 Windows，无法运行" + location;
-    if (host == 0x8664 && machine == 0xAA64)
-        return "这是 ARM64 程序，当前是 x64 Windows，无法运行" + location;
+    if (!image.headerValid) return "PE 文件头不完整或损坏" + location;
+    if (image.magic != 0x10b && image.magic != 0x20b) return "PE 可选头格式不受支持，文件已损坏" + location;
+    if (image.characteristics & 0x2000) return "这是 DLL 而不是可执行程序（文件名可能被改成了 .exe）" + location;
+    if (!machineRunnable(hostMachine(), image.machine))
+        return std::string("这是 ") + machineName(image.machine) + " 程序，当前是 " + machineName(hostMachine()) + " 系统，无法运行" + location;
+    if (image.truncated)
+        return "文件被截断或不完整：实际 " + std::to_string(image.size) + " 字节，小于 PE 头声明的映像大小（安装或下载未完成）" + location;
     return {};
+}
+
+std::string executableFacts(const std::wstring& path) {
+    const auto image = readPeImage(path);
+    if (!image.readable) return {};
+    std::string facts = std::to_string(image.size) + " 字节";
+    if (!image.headerValid) return facts + "，PE 头无效";
+    facts += std::string("，") + machineName(image.machine);
+    facts += "，子系统 " + std::to_string(image.subsystem);
+    facts += "，" + std::to_string(image.sections) + " 个节";
+    facts += "，映像声明 " + std::to_string(image.sizeOfImage) + " 字节";
+    if (image.characteristics & 0x2000) facts += "，带 DLL 标记";
+    return facts;
 }
 
 // Inverse of the Windows C runtime command-line parser, including final slashes.
@@ -437,8 +511,14 @@ bool HiddenProcess::start(const std::string& exe, const std::vector<std::string>
             std::string reason = winError("Start CLI", failure);
             if (failure == ERROR_BAD_EXE_FORMAT) {
                 auto problem = executableProblem(application);
-                if (problem.empty()) problem = "目标不是可加载的 Windows 可执行文件（可能被杀毒软件拦截或与系统位数不匹配）（" + narrow(application) + "）";
-                reason += "；" + problem;
+                if (!problem.empty()) {
+                    reason += "；" + problem;
+                } else {
+                    const auto facts = executableFacts(application);
+                    reason += "；目标不是可加载的 Windows 可执行文件";
+                    if (!facts.empty()) reason += "（" + facts + "）";
+                    reason += "（" + narrow(application) + "）";
+                }
             }
             throw std::runtime_error(reason);
         }

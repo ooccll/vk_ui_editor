@@ -148,8 +148,34 @@ int main(int argc, char** argv) {
                     "Intercepted-download diagnostic missing");
             require(executableProblem(self).empty(), "Valid executable was rejected by the pre-check");
             require(!executableProblem(pagePath.u8string()).empty(), "Invalid executable passed the pre-check");
-            for (const auto& path : {scriptPath, emptyPath, elfPath, pagePath}) std::filesystem::remove(path);
-            checks += 7;
+            // A download that keeps the headers but loses the body is exactly the
+            // case CreateProcess reports as a bare 193.
+            const auto truncatedPath = directory / "prefab-ai-truncated.exe";
+            std::filesystem::copy_file(std::filesystem::path(selfPath), truncatedPath, std::filesystem::copy_options::overwrite_existing);
+            std::filesystem::resize_file(truncatedPath, 1024);
+            require(executableProblem(truncatedPath.u8string()).find(u8"截断") != std::string::npos, "Truncated image not detected");
+            require(!bad.start(truncatedPath.u8string(), {}, cwd, {}, error) && error.find(u8"截断") != std::string::npos,
+                    "Truncated image startup error lacks the reason");
+            const auto dllPath = directory / "prefab-ai-dll.exe";
+            std::filesystem::copy_file(std::filesystem::path(selfPath), dllPath, std::filesystem::copy_options::overwrite_existing);
+            {
+                std::fstream patch(dllPath, std::ios::in | std::ios::out | std::ios::binary);
+                char offset[4]{}, value[2]{};
+                patch.seekg(0x3c); patch.read(offset, 4);
+                const auto pe = static_cast<std::streamoff>(DWORD(static_cast<unsigned char>(offset[0])) |
+                    DWORD(static_cast<unsigned char>(offset[1])) << 8 |
+                    DWORD(static_cast<unsigned char>(offset[2])) << 16 |
+                    DWORD(static_cast<unsigned char>(offset[3])) << 24);
+                patch.seekg(pe + 22); patch.read(value, 2);
+                const WORD characteristics = WORD(static_cast<unsigned char>(value[0]) | static_cast<unsigned char>(value[1]) << 8) | 0x2000;
+                const char updated[2] = {static_cast<char>(characteristics & 0xff), static_cast<char>(characteristics >> 8)};
+                patch.seekp(pe + 22); patch.write(updated, 2); patch.flush();
+            }
+            require(executableProblem(dllPath.u8string()).find("DLL") != std::string::npos, "DLL image not detected");
+            require(!bad.start(dllPath.u8string(), {}, cwd, {}, error) && error.find("DLL") != std::string::npos,
+                    "DLL image startup error lacks the reason");
+            for (const auto& path : {scriptPath, emptyPath, elfPath, pagePath, truncatedPath, dllPath}) std::filesystem::remove(path);
+            checks += 12;
         }
         {
             HiddenProcess child; require(child.start(self, {"--empty-flood"}, cwd, {}, error), error.c_str());
