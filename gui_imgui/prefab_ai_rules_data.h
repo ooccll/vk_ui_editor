@@ -14,7 +14,7 @@ inline constexpr const char kPrefabAiRules[] = R"PREFAB0(
 
 - 根节点名称必须等于 prefab 文件名，并使用 `Panel` 前缀；弹窗使用 `Pop`，大内容单页可用 `Page`，侧面板可用 `Side`。
 - 全屏、贴边或弹窗根节点按场景加 `SafeArea`；Panel 默认保留 `LuaBind`。
-- 总控动画壳使用 `AniAll`，动画分块使用 `WidgetAni*`，可交互内容挂在 `WidgetAnchor*` 下，不要直接挂到 `WidgetAni*` 根节点。
+- 总控动画壳使用 `AniAll`，动画分块使用 `WidgetAni*`，可交互内容挂在 `WidgetAnchor*` 下，不要直接挂到 `WidgetAni*` 根节点。例如左栏分页、列表、标题行应放在 `WidgetAnchorLeft` 下，不要与 `WidgetBgShadow`、`BtnMask` 并列直接挂到 `WidgetAniLeft` 根下；策划明确要求特殊层级时按需求处理。
 - 弹窗通常保留 `WidgetAniMiddle`，侧面板通常保留 `WidgetAniLeft` 或 `WidgetAniRight`。
 - 弹窗内容使用 `WidgetAnchorContent`，按规范尺寸设置后居中挂靠到根节点。
 - 常见动画名：`Ani_FullScreen_Show/Hide`、`AniPopUpShow/Hide`、`AniLeftShow/Hide`、`AniRightShow/Hide`。
@@ -31,8 +31,10 @@ inline constexpr const char kPrefabAiRules[] = R"PREFAB0(
 
 - **Button**：按钮自身带 `Button`，Target 指向按钮自身；常用 Scale Transition、ZoomScale `0.9`（大按钮可用 `0.96`），锚点 `[0.5, 0.5]`。常见子节点为 `LuaVariable`、`ImgBg`、`LabelContent`；图标按钮可用 `LayoutContent > ImgIcon + LabelContent`。
 - **Toggle**：必须使用 `Toggle` 和正确对应选中态的 `ToggleObject`，不能用 Button 或点击事件代替。分组有两种合法方案：静态方案在 Toggle 上使用 `cc.ToggleGroupIndex`，`groupIndex` 大于 0 且同一逻辑组使用同一编号；运行时方案由 Lua/C++ 持有 `cc.ToggleGroup`，通过 `ToggleGroupAddToggle` 或等价 API 动态注册 Toggle。运行时方案下 `groupIndex=0` 或 `toggleGroup=null` 可以是正确状态，不要仅凭这两个字段判错。Transition 常用 Scale，锚点通常为 `[0.5, 0.5]`，状态放入 `WidgetNormal`、`WidgetLight` 或 `WidgetUp`。
-- **ScrollView**：结构为 `ScrollView > view > content > Layout`；Layout 挂在 content，动态渐入列表可配 `LayoutExt.fadeIn=true`。`Horizontal` 与 `Vertical` 二选一，滚动条预留宽度约 `20px`；优先复制项目已有 ScrollView 再修改。
-- **EditBox**：背景节点 `BACKGROUND_SPRITE`、文字节点 `TEXT_LABEL`、占位节点 `PLACEHOLDER_LABEL` 是内部约定，不改名、不塞入其他节点。文字样式通常为 `#D7F6FF`、26 号；数字输入使用 `Numeric`，需要时勾选 `EditBoxExt.ShowGameNumKeyboard`。
+- **ScrollView**：结构为 `ScrollView > view > content > Layout`；Layout 挂在 content，动态渐入列表可配 `LayoutExt.fadeIn=true`。`Horizontal` 与 `Vertical` 二选一，滚动条预留宽度约 `20px`；优先复制项目已有 ScrollView 再修改。需要同时与标题对齐并显示滚动条时，可让整个 ScrollView 向外 `-20px` 挂靠，再将内部 Layout 向左挂 `20px`。
+- **EditBox**：背景节点 `BACKGROUND_SPRITE`、文字节点 `TEXT_LABEL`、占位节点 `PLACEHOLDER_LABEL` 是内部约定，不改名、不塞入其他节点。背景图常比输入框宽、高各大 `4px`，可通过四边向外 `-2px` 挂靠实现。文字样式通常为 `#D7F6FF`、26 号；数字输入使用 `Numeric`，需要时勾选 `EditBoxExt.ShowGameNumKeyboard`。
+- **ProgressBar**：`Total Length` 不会随 Widget 挂靠自动调整，需手动设置；需要自适应长度时应确认程序支持，不能仅修改挂靠就认为长度会同步。
+- **MiniScene**：通常对父级四边 `0px` 挂靠，以铺满对应模型预览容器。
 - **列表项**：高频稳定结构是 `ListCellXXX > WidgetNormal + WidgetLight`；即使当前只有一个状态也建议预留。
 
 ## 3. 修改红线
@@ -45,11 +47,15 @@ inline constexpr const char kPrefabAiRules[] = R"PREFAB0(
 
 ## 4. 布局、挂靠与锚点
 
-- `cc.Widget` 只能挂靠父级；Target 为空表示父级。能使用挂靠时优先使用挂靠。
-- 设计画布为 `1600 × 900`。常用参考值：顶部 `96px`，有左导航时左侧 `20px`，右侧内容壳 `Left 290px + Right 20px`，无底部导航底部 `30px`，有底部导航底部 `118px`；侧面板宽度约 `490`（带导航约 `590`）；弹窗内容区通常 `Top 80px / Bottom 20px`，带按钮时底部约 `100px`。
+- `cc.Widget` 只能挂靠父级，不能挂靠平级或子级；Target 为空表示直接父级。`Top / Bottom / Left / Right` 可使用绝对值或百分比，`Horizontal Center / Vertical Center` 可设置偏移。能使用挂靠时优先使用挂靠，便于父级调整后子内容跟随适配。
+- 设计画布为 `1600 × 900`。本文中的常见尺寸和边距仅在无明确需求时作为参考，明确需求与既有业务布局优先，不要机械套用数值。
+- 全屏界面常用参考值：顶部 `96px`，有左导航时左侧 `20px`，右侧内容壳 `Left 290px + Right 20px`，无底部导航底部 `30px`，有底部导航底部 `118px`。
+- 弹窗内容区通常 `Top 80px / Bottom 20px`，带按钮时底部约 `100px`；左右常用 `30px`，小弹窗特殊情况可用左右 `80px`。
+- 侧面板宽度约 `490`（带导航约 `590`）；右侧板 `WidgetAnchorRight` 贴右边，左侧板对应贴左边。Widget 层级的侧面板容器通常对父级四边 `0px` 挂靠以铺满；四边铺满仅适用于相应容器，不要套用到固定尺寸头像、图标等节点。
 - `alignFlags`：`TOP=1`、`MID=2`、`BOT=4`、`LEFT=8`、`CENTER=16`、`RIGHT=32`。固定尺寸头像或图标通常用 `LEFT|MID = 10`；`33` 是 `TOP|RIGHT`，不是左侧垂直居中。
 - 水平 Layout 的子节点 Y 锚点为 `0`；垂直 Layout 的子节点 X 锚点为 `0`；Grid Layout 子节点锚点为 `[0, 0]`；内容从中间扩散时 Layout 的 X 锚点为 `0.5`；居右排版时 X 锚点为 `1`。
-- 多段文案应增加 `LayoutText` 等容器挂竖直 Layout 配 spacing/padding，不要让多个 Label 各自对父节点挂 Widget，否则会重叠。
+- 多行、多段文案或图文信息块应增加 `LayoutText` 等容器，容器内部用竖直 Layout 配左/顶对齐、spacing/padding，容器整体再通过 Widget 相对行背景定位。不要让多个 Label 各自对同一父节点使用相同的“左对齐 + 垂直居中”Widget 挂靠，否则容易重叠。
+- 表格类全屏界面中，同一行不同信息块需要不同对齐方式时，建议为每个信息块分别套壳，在各自壳内独立对齐和挂靠。
 - 固定商品格子不建议直接用 Layout-Grid 做一行 N 格；可用外层 `WidgetxxxCellGroup` 左右挂 0，内部 Cell 采用百分比挂靠。
 
 ## 5. Lua、文本与其他组件
