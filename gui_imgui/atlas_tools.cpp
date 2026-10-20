@@ -1256,7 +1256,8 @@ void openExplorer(const std::string& path) {
 #ifdef EDITOR_ENABLE_GUI_TESTS
         state().lastExplorerPath = pathText(directory);
 #else
-        ShellExecuteW(nullptr, L"open", directory.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        const auto parameters = L"\"" + directory.wstring() + L"\"";
+        ShellExecuteW(nullptr, L"open", L"explorer.exe", parameters.c_str(), nullptr, SW_SHOWNORMAL);
 #endif
     };
     auto selectFile = [](const fs::path& file) {
