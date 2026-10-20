@@ -26,7 +26,7 @@ def image(path: Path, color, size=(13, 9)):
 
 def fixture():
     # Keep the tree small enough for deterministic thumbnail and directory order checks.
-    for path in (PREFABS, ATLAS / "A" / "子目录", ATLAS / "B", EXTERNAL / "导入目录" / "子目录"):
+    for path in (PREFABS, ATLAS / "A" / "子目录", ATLAS / "B", ATLAS / "C", EXTERNAL / "导入目录" / "子目录"):
         path.mkdir(parents=True, exist_ok=True)
     # One scrollable sibling subtree: its filtered view is what makes
     # 「双击清空过滤不移动目录树」可断言（行数超过一屏，居中定位才会真的滚动）。
@@ -41,6 +41,7 @@ def fixture():
     image(ATLAS / "A" / "图集根.png", (220, 50, 50, 255))
     image(ATLAS / "A" / "子目录" / "嵌套.png", (30, 80, 220, 255), (7, 11))
     image(ATLAS / "B" / "乙.png", (30, 180, 80, 255))
+    image(ATLAS / "C" / "大图.png", (100, 80, 180, 255), (1600, 1200))
     image(EXTERNAL / "单张.png", (220, 170, 30, 255))
     image(EXTERNAL / "拖放.png", (110, 40, 180, 255))
     image(EXTERNAL / "导入目录" / "甲.png", (80, 80, 80, 255))
@@ -132,6 +133,7 @@ def main():
     for control in ("atlas-tree-search", "atlas-tree-clear", "atlas-view-grid", "atlas-view-list", "atlas-thumbnail-size", "atlas-preview"):
         assert control in report["controls"], control
     assert "atlas-add-directory" not in report["controls"]
+    assert "atlas-preview-zoom-active:2" in report["controls"]
     assert "atlas-refresh-editor" not in report["controls"]
     tree = report["controls"]["atlas-directory-tree"]
     close = report["controls"]["atlas-close"]
@@ -163,6 +165,35 @@ def main():
     ], frames=14)
     assert selected["atlas"]["selectedImage"].endswith("拖放.png")
     assert "atlas-thumbnail-selected" in selected["controls"]
+
+    # The preview chooses 1x for an image that fits and adapts oversized images.
+    fixture()
+    small_preview = run(exe, "preview_zoom_small", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "B")},
+        {"frame": 4, "op": "atlas-select-image", "path": str(ATLAS / "B" / "乙.png")},
+    ], frames=16)
+    assert small_preview["atlas"]["previewMode"] == 1, small_preview["atlas"]
+    assert small_preview["atlas"]["previewModeAutomatic"] is True
+    assert "atlas-preview-zoom-active:1" in small_preview["controls"]
+
+    large_preview = run(exe, "preview_zoom_large", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "C")},
+        {"frame": 4, "op": "atlas-select-image", "path": str(ATLAS / "C" / "大图.png")},
+    ], frames=16)
+    assert large_preview["atlas"]["previewMode"] == 0, large_preview["atlas"]
+    assert large_preview["atlas"]["previewModeAutomatic"] is True
+    assert "atlas-preview-zoom-active:0" in large_preview["controls"]
+
+    # A manual zoom remains selected when the preview dialog is resized.
+    manual_preview = run(exe, "preview_zoom_manual", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "C")},
+        {"frame": 4, "op": "atlas-select-image", "path": str(ATLAS / "C" / "大图.png")},
+        {"frame": 8, "op": "atlas-view", "previewMode": 2},
+        {"frame": 10, "op": "window-size", "name": "打包图集", "width": 1600, "height": 900},
+    ], frames=18)
+    assert manual_preview["atlas"]["previewMode"] == 2, manual_preview["atlas"]
+    assert manual_preview["atlas"]["previewModeAutomatic"] is False
+    assert "atlas-preview-zoom-active:2" in manual_preview["controls"]
 
     # 打开嵌套目录时自动展开父目录；箭头只影响展开状态，不改变当前目录。
     fixture()

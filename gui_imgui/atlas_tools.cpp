@@ -107,6 +107,7 @@ struct State {
     bool gridView = true;
     float thumbnailSize = 96.0f;
     int previewMode = 0;
+    bool previewModeAutomatic = true;
     float treeScrollY = 0.0f;
     bool ensureDirVisible = false;
     // Pending "bring the selected row back into view, edge-aligned" request. The
@@ -714,7 +715,12 @@ void ensurePreviewTexture(State& s, const std::string& path) {
     if (s.previewPath == path) return;
     if (s.release && s.previewTexture) s.release(s.previewTexture);
     s.previewTexture = nullptr; s.previewPath = path; s.previewWidth = s.previewHeight = 0;
+    s.previewModeAutomatic = true;
     if (!path.empty()) queuePreview(s, path);
+}
+void updateAutomaticPreviewMode(State& s, ImVec2 canvasSize) {
+    if (!s.previewModeAutomatic || s.previewWidth <= 0 || s.previewHeight <= 0) return;
+    s.previewMode = s.previewWidth <= canvasSize.x && s.previewHeight <= canvasSize.y ? 1 : 0;
 }
 void drawCheckerboard(ImDrawList* draw, ImVec2 min, ImVec2 max, float cell) {
     const ImU32 a = IM_COL32(58, 58, 64, 255), b = IM_COL32(42, 42, 48, 255);
@@ -1023,10 +1029,22 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax(); s.dropBounds = {min.x, min.y, max.x, max.y};
         ImGui::TableSetColumnIndex(2);
         ImGui::BeginChild("atlas-preview", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
+        ensurePreviewTexture(s, s.selectedImage);
+        const ImVec2 panelAvail = ImGui::GetContentRegionAvail();
+        const ImVec2 estimatedCanvasSize(panelAvail.x,
+            std::max(80.0f, panelAvail.y - ImGui::GetFrameHeightWithSpacing() - 70 * scale));
+        updateAutomaticPreviewMode(s, estimatedCanvasSize);
         ImGui::TextUnformatted("预览"); record("atlas-preview-title");
         const char* modes[] = {"适应", "1×", "2×", "4×"};
-        for (int i = 0; i < 4; ++i) { ImGui::SameLine(); if (ImGui::Button(modes[i])) s.previewMode = i; record((std::string("atlas-preview-zoom:") + std::to_string(i)).c_str()); }
-        ensurePreviewTexture(s, s.selectedImage);
+        for (int i = 0; i < 4; ++i) {
+            ImGui::SameLine();
+            const bool active = s.previewMode == i;
+            if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            if (ImGui::Button(modes[i])) { s.previewMode = i; s.previewModeAutomatic = false; }
+            record((std::string("atlas-preview-zoom:") + std::to_string(i)).c_str());
+            if (active) record((std::string("atlas-preview-zoom-active:") + std::to_string(i)).c_str());
+            if (active) ImGui::PopStyleColor();
+        }
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         ImGui::BeginChild("atlas-preview-canvas", ImVec2(0, std::max(80.0f, avail.y - 70 * scale)), ImGuiChildFlags_Borders);
         const ImVec2 pmin = ImGui::GetCursorScreenPos(), pmax(pmin.x + ImGui::GetContentRegionAvail().x, pmin.y + ImGui::GetContentRegionAvail().y);
@@ -1637,7 +1655,11 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
     } else if (op == "atlas-tree-clear") {
         s.treeSearch[0] = '\0'; s.treeSearchKey.clear();
     } else if (op == "atlas-view") {
-        s.gridView = action.value("grid", true); s.thumbnailSize = action.value("thumbnailSize", s.thumbnailSize); s.previewMode = action.value("previewMode", s.previewMode);
+        s.gridView = action.value("grid", true); s.thumbnailSize = action.value("thumbnailSize", s.thumbnailSize);
+        if (action.contains("previewMode")) {
+            s.previewMode = std::clamp(action.value("previewMode", s.previewMode), 0, 3);
+            s.previewModeAutomatic = false;
+        }
     } else if (op == "atlas-add-files" || op == "atlas-add-directory") {
         importPaths(action.value("paths", std::vector<std::string>()));
     } else if (op == "atlas-new-directory") {
@@ -1681,6 +1703,7 @@ ordered_json testState() {
         {"selectedImage", s.selectedImage}, {"pendingSelectedDir", s.pendingSelectedDir}, {"treeSearch", s.treeSearch.data()}, {"gridView", s.gridView},
         {"newDirectoryParent", s.newDirectoryParent}, {"newDirectoryName", s.newDirectoryName.data()},
         {"thumbnailSize", s.thumbnailSize}, {"previewMode", s.previewMode},
+        {"previewModeAutomatic", s.previewModeAutomatic}, {"previewWidth", s.previewWidth}, {"previewHeight", s.previewHeight},
         {"treeScrollY", s.treeScrollY}, {"treeScrollTop", s.treeScrollTop},
         {"directoryLoads", s.directoryLoads}, {"treeResets", s.treeResets}, {"selectionReveals", s.selectionReveals},
         {"edgeReveals", s.edgeReveals},
