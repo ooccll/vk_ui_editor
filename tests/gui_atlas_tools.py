@@ -176,9 +176,9 @@ def main():
         {'frame': 10, 'op': 'atlas-select-dir', 'path': str(PROJECT / 'UIAtlas2' / '测试')},
         {'frame': 12, 'op': 'atlas-add-files', 'paths': [str(SOURCE / '红色.png')]},
     ], frames=18)
-    assert {'atlas-output-paths', 'atlas-source-directory-title', 'atlas-output-path-title'} <= path_layout['controls'].keys()
+    assert {'atlas-output-paths', 'atlas-output-path-title'} <= path_layout['controls'].keys()
+    assert 'atlas-source-directory-title' not in path_layout['controls']
     assert path_layout['controls']['atlas-output-paths'][3] < path_layout['controls']['atlas-close'][1]
-    assert_title_button(path_layout, 'atlas-source-directory-title', 'atlas-open-source-directory')
     assert_title_button(path_layout, 'atlas-output-path-title', 'atlas-open-output-directory')
     preview = path_layout['atlas']['preview']
     source = Path(preview['source_directory'])

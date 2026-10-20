@@ -1793,12 +1793,9 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         if (s.request.pack && s.atlasBrowserLoading && !s.preview.value("ok", false)) {
             ImGui::TextDisabled("正在加载图集信息…");
         } else if (s.preview.value("ok", false)) {
-            const std::string sourceDirectory = s.preview.value("source_directory", std::string());
             std::string productDirectory;
             if (s.preview.contains("targets") && !s.preview["targets"].empty())
                 productDirectory = u8path(s.preview["targets"].front().get<std::string>()).parent_path().u8string();
-            drawPathTitle("原PNG保存路径", "atlas-source-directory-title", "atlas-open-source-directory", sourceDirectory, record);
-            drawReadOnlyPath(s, "##atlas-source-directory", sourceDirectory, record, true);
             drawPathTitle("图集成品保存路径", "atlas-output-path-title", "atlas-open-output-directory", productDirectory, record);
             for (size_t i = 0; i < s.preview["targets"].size(); ++i) {
                 const auto& target = s.preview["targets"][i];
