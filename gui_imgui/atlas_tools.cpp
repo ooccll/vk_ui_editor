@@ -1833,6 +1833,13 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         }
         if (s.result.is_object() && s.result.contains("completed")) ImGui::Text("上次结果：完成 %d，失败 %d，未处理 %d", s.result.value("completed", 0), s.result.value("failed", 0), s.result.value("remaining", 0));
     }
+    // Keep the output shortcut on the action row: the dialog buttons right-align
+    // themselves in the remaining width.
+    if (!busy() && s.result.is_object() && !s.result.value("outputs", ordered_json::array()).empty()) {
+        if (ImGui::Button("打开输出目录")) ShellExecuteW(owner, L"open", u8path(s.result.value("output_directory", s.request.output)).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        record("atlas-open-output");
+        ImGui::SameLine();
+    }
     const ui::DialogButton buttons[] = {
         {s.request.pack ? "打包图集" : "确认生成", "atlas-start", ui::kPrimaryButton,
             !busy() && !s.atlasBrowserLoading && count > 0 && s.preview.value("ok", false) &&
@@ -1866,9 +1873,6 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             s.contextMenuDir.clear();
             ImGui::CloseCurrentPopup();
         }
-    }
-    if (!busy() && s.result.is_object() && !s.result.value("outputs", ordered_json::array()).empty()) {
-        if (ImGui::Button("打开输出目录")) ShellExecuteW(owner, L"open", u8path(s.result.value("output_directory", s.request.output)).c_str(), nullptr, nullptr, SW_SHOWNORMAL); record("atlas-open-output");
     }
     const float confirmationWidth = std::max(1.0f, std::min(600 * scale, viewport->WorkSize.x - 32 * scale));
     if (s.overwriteRequested) { s.overwriteRequested = false; ImGui::OpenPopup("确认覆盖输出"); }
