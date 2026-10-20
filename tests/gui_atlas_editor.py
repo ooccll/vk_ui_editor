@@ -494,6 +494,20 @@ def main():
     assert menu["atlas"]["dirMenuOpenFrames"] >= 2, menu["atlas"]
     assert "atlas-new-directory" in menu["controls"], menu["controls"]
 
+    # Repeated right-clicks on different rows must keep the modal alive while
+    # the shared directory menu is reopened at the latest row.
+    repeat_targets = ["atlas-dir:A", "atlas-dir:B", "atlas-dir:C", "atlas-dir:.", "atlas-dir:A"]
+    repeat_points = []
+    for target in repeat_targets:
+        row = menu_base["controls"][target]
+        repeat_points.append(f"{(row[0] + row[2]) / 2:.0f},{(row[1] + row[3]) / 2:.0f}")
+    repeated = run(exe, "directory_context_menu_repeated", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A" / "子目录")},
+    ], frames=24, extra=["--rclick", ";".join(repeat_points)])
+    assert repeated["atlas"]["open"] is True, repeated["atlas"]
+    assert repeated["atlas"]["dirMenuOpenFrames"] >= 2, repeated["atlas"]
+    assert "atlas-new-directory" in repeated["controls"], repeated["controls"]
+
     # 新建图集名称必须由用户输入，且严格只允许 ASCII 英文字母和数字。
     fixture()
     empty_name = run(exe, "new_directory_empty_name", [

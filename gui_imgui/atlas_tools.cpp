@@ -147,6 +147,11 @@ struct State {
     // Diagnostics for the directory context menu: how many frames the popup
     // stayed open. Used by the GUI test to assert right-click opens a menu.
     int dirMenuOpenFrames = 0;
+    // Directory context menus are opened from the modal's window level rather
+    // than from the tree child window. Keeping the target separately avoids
+    // nesting one popup per tree row in the modal popup stack.
+    std::string contextMenuDir;
+    bool contextMenuRequested = false;
     std::array<char, 4096> pathBuffer{};
     std::string pathBufferKey;
     std::array<char, 4096> pathBuffer2{};
@@ -1032,14 +1037,14 @@ bool drawAtlasTree(const Record& record) {
             }
         }
         record((std::string("atlas-dir:") + rel).c_str());
-        if (ImGui::BeginPopupContextItem("##atlas-dir-menu")) {
-            ++s.dirMenuOpenFrames;
-            if (ImGui::MenuItem("打开目录")) openExplorer(dir);
-            if (ImGui::MenuItem("新建图集")) openNewDirectory(dir);
-            record("atlas-new-directory");
-            if (ImGui::MenuItem("重命名")) openRename(dir);
-            if (ImGui::MenuItem("移入回收站")) openDelete(dir);
-            ImGui::EndPopup();
+        // Do not begin a popup while the tree child window is active. A popup
+        // opened here becomes a child of that window and repeated right-clicks
+        // can make Dear ImGui trim the modal popup from the stack. Capture the
+        // row target and open the shared menu after the table is closed.
+        if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+            ImGui::IsMouseHoveringRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax())) {
+            s.contextMenuDir = dir;
+            s.contextMenuRequested = true;
         }
         if (indent > 0.0f) ImGui::Unindent(indent);
         ImGui::PopID();
@@ -1308,6 +1313,20 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         if (s.previewWidth > 0) ImGui::TextDisabled("%d × %d px", s.previewWidth, s.previewHeight);
         ImGui::EndChild();
         ImGui::EndTable();
+    }
+    if (s.contextMenuRequested) {
+        s.contextMenuRequested = false;
+        ImGui::OpenPopup("##atlas-dir-menu");
+    }
+    if (ImGui::BeginPopup("##atlas-dir-menu")) {
+        ++s.dirMenuOpenFrames;
+        const std::string dir = s.contextMenuDir;
+        if (ImGui::MenuItem("打开目录")) openExplorer(dir);
+        if (ImGui::MenuItem("新建图集")) openNewDirectory(dir);
+        record("atlas-new-directory");
+        if (ImGui::MenuItem("重命名")) openRename(dir);
+        if (ImGui::MenuItem("移入回收站")) openDelete(dir);
+        ImGui::EndPopup();
     }
     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::BeginDragDropTarget()) ImGui::EndDragDropTarget();
 }
@@ -1664,6 +1683,8 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         if (!ImGui::IsPopupOpen(modalId, ImGuiPopupFlags_AnyPopupLevel)) {
             s.open = false;
             s.pendingSelectedDir.clear();
+            s.contextMenuRequested = false;
+            s.contextMenuDir.clear();
             clearPendingFilteredReveal(s);
         }
         return;
@@ -1725,7 +1746,12 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         }
         ImGui::SetCursorPosY(footerY);
         if (ImGui::Button(running ? "取消任务" : "关闭", ImVec2(std::min(120 * scale, ImGui::GetContentRegionAvail().x), ImGui::GetFrameHeight()))) {
-            if (running) { if (s.cancel) s.cancel->store(true); } else { s.open = false; ImGui::CloseCurrentPopup(); }
+            if (running) { if (s.cancel) s.cancel->store(true); } else {
+                s.open = false;
+                s.contextMenuRequested = false;
+                s.contextMenuDir.clear();
+                ImGui::CloseCurrentPopup();
+            }
         }
         layoutRecord("atlas-close");
         if (s.layoutTest) {
@@ -1825,7 +1851,15 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         }
     }, buttons);
     if (clicked == 0) start(false);
-    if (clicked == 1) { if (busy()) s.cancel->store(true); else { s.open = false; ImGui::CloseCurrentPopup(); } }
+    if (clicked == 1) {
+        if (busy()) s.cancel->store(true);
+        else {
+            s.open = false;
+            s.contextMenuRequested = false;
+            s.contextMenuDir.clear();
+            ImGui::CloseCurrentPopup();
+        }
+    }
     if (!busy() && s.result.is_object() && !s.result.value("outputs", ordered_json::array()).empty()) {
         if (ImGui::Button("打开输出目录")) ShellExecuteW(owner, L"open", u8path(s.result.value("output_directory", s.request.output)).c_str(), nullptr, nullptr, SW_SHOWNORMAL); record("atlas-open-output");
     }
