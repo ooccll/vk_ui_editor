@@ -454,18 +454,6 @@ std::vector<int> numbers(const std::string& value, size_t count) {
     for (auto it = std::sregex_iterator(value.begin(), value.end(), pattern); it != std::sregex_iterator(); ++it) result.push_back(std::stoi(it->str()));
     if (result.size() != count) throw std::runtime_error("plist坐标格式无效：" + value); return result;
 }
-// PlistToJson.exe reads coordinates with re.findall(r'\d+', ...), which keeps
-// digit runs only and therefore drops signs exactly like the Python tool does.
-std::vector<int> decimalNumbers(const std::string& value, size_t count) {
-    std::vector<int> result;
-    for (size_t i = 0; i < value.size();) {
-        if (!std::isdigit(static_cast<unsigned char>(value[i]))) { ++i; continue; }
-        int number = 0;
-        while (i < value.size() && std::isdigit(static_cast<unsigned char>(value[i]))) number = number * 10 + (value[i++] - '0');
-        result.push_back(number);
-    }
-    if (result.size() != count) throw std::runtime_error("plist坐标格式无效：" + value); return result;
-}
 void convertPlist(const fs::path& plist, const fs::path& json, const fs::path& finalTexture, const fs::path& mui, size_t count) {
     auto data = read(plist); auto document = Plist(data).parse();
     auto& frames = document.at("frames"); if (!frames.is_object() || frames.size() != count) throw std::runtime_error("图集图素数量与输入不一致");
@@ -488,25 +476,6 @@ void convertPlist(const fs::path& plist, const fs::path& json, const fs::path& f
     write(json, output.dump(4) + "\n");
 }
 pr::Image image(const fs::path& source);
-// Byte-for-byte replacement for Tools/TexUnpacker/PlistToJson.exe: a frame
-// array with four-space indentation, UTF-8 without BOM and no trailing newline.
-// Keep the field order and the digits-only coordinate parsing in sync with it.
-void convertPlistToJson(const fs::path& plist, const fs::path& json) {
-    const auto document = Plist(read(plist)).parse();
-    const auto& frames = document.at("frames");
-    if (!frames.is_object()) throw std::runtime_error("图集 plist 缺少 frames：" + pathText(plist));
-    ordered_json output = ordered_json::array();
-    for (auto it = frames.begin(); it != frames.end(); ++it) {
-        const auto& frame = it.value();
-        const auto rect = decimalNumbers(frame.at("frame").get<std::string>(), 4);
-        const auto offset = decimalNumbers(frame.at("offset").get<std::string>(), 2);
-        const auto size = decimalNumbers(frame.at("sourceSize").get<std::string>(), 2);
-        output.push_back({{"name", it.key()}, {"rect", {{"x", rect[0]}, {"y", rect[1]}, {"w", rect[2]}, {"h", rect[3]}}},
-            {"offset", {{"x", offset[0]}, {"y", offset[1]}}}, {"rotated", frame.at("rotated")},
-            {"originalSize", {{"w", size[0]}, {"h", size[1]}}}, {"centerRect", {{"x", 0}, {"y", 0}, {"w", size[0]}, {"h", size[1]}}}});
-    }
-    write(json, output.dump(4));
-}
 std::string stableUuid(const fs::path& path, const std::string& salt) {
     auto hex = pr::sha256Hex(pathText(path) + "|" + salt);
     hex[12] = '4'; hex[16] = (hex[16] == '8' || hex[16] == '9' || (hex[16] >= 'a' && hex[16] <= 'b')) ? hex[16] : '8';
@@ -536,7 +505,7 @@ void writeCreatorMetas(const Prepared& p, const fs::path& temp) {
     const auto pixels = image(pngPath);
     texture["ver"] = texture.value("ver", "2.3.7"); texture["importer"] = "texture"; texture["type"] = "raw";
     texture["width"] = pixels.width; texture["height"] = pixels.height; texture["subMetas"] = texture.value("subMetas", ordered_json::object());
-    write(metaRoot / u8path(base + ".png.meta"), texture.dump(2) + "\n");
+    write(metaRoot / u8path(base + ".png.meta"), texture.dump(2));
 
     auto plist = readJsonObject(u8path(pathText(plistPath) + ".meta"));
     const auto atlasUuid = uuidOr(plist, stableUuid(plistPath, "atlas"));
@@ -561,14 +530,14 @@ void writeCreatorMetas(const Prepared& p, const fs::path& temp) {
         subMetas[it.key()] = std::move(sub);
     }
     plist["subMetas"] = std::move(subMetas);
-    write(metaRoot / u8path(base + ".plist.meta"), plist.dump(2) + "\n");
+    write(metaRoot / u8path(base + ".plist.meta"), plist.dump(2));
 
     auto jsonMeta = readJsonObject(u8path(pathText(jsonPath) + ".meta"));
     jsonMeta["ver"] = jsonMeta.value("ver", "1.0.2"); jsonMeta["uuid"] = uuidOr(jsonMeta, stableUuid(jsonPath, "json")); jsonMeta["importer"] = "json"; jsonMeta["subMetas"] = jsonMeta.value("subMetas", ordered_json::object());
-    write(metaRoot / u8path(base + ".json.meta"), jsonMeta.dump(2) + "\n");
+    write(metaRoot / u8path(base + ".json.meta"), jsonMeta.dump(2));
     auto ktxMeta = readJsonObject(u8path(pathText(ktxPath) + ".meta"));
     ktxMeta["ver"] = ktxMeta.value("ver", "1.0.3"); ktxMeta["uuid"] = uuidOr(ktxMeta, stableUuid(ktxPath, "ktx")); ktxMeta["importer"] = "asset"; ktxMeta["subMetas"] = ktxMeta.value("subMetas", ordered_json::object());
-    write(metaRoot / u8path(base + ".ktx.meta"), ktxMeta.dump(2) + "\n");
+    write(metaRoot / u8path(base + ".ktx.meta"), ktxMeta.dump(2));
 }
 uint32_t word(const std::string& data, size_t offset) {
     if (offset + 4 > data.size()) throw std::runtime_error("KTX文件不完整"); uint32_t out = 0; for (int i = 0; i < 4; ++i) out |= uint32_t(static_cast<unsigned char>(data[offset + i])) << (i * 8); return out;
@@ -641,6 +610,54 @@ ordered_json javascriptNumber(const ordered_json& value) {
         return static_cast<int64_t>(number);
     return number;
 }
+// The atlas meta is the only place nine-slice borders live (the packed plist has
+// none), so frame JSON must be rebuilt from it instead of from the plist.
+ordered_json metaFrame(const std::string& name, const ordered_json& sub) {
+    auto number = [&](const char* field) -> ordered_json {
+        const auto& value = sub.at(field);
+        if (!value.is_number()) throw std::runtime_error(name + " 的 " + field + " 必须是数值");
+        return value;
+    };
+    ordered_json frame{{"name", name}};
+    if (sub.contains("texture_path")) {
+        auto path = sub.at("texture_path").get<std::string>();
+        std::replace(path.begin(), path.end(), '\\', '/'); frame["texturePath"] = path;
+    }
+    frame["rect"] = {{"x", number("trimX")}, {"y", number("trimY")}, {"w", number("width")}, {"h", number("height")}};
+    frame["offset"] = {{"x", number("offsetX")}, {"y", number("offsetY")}};
+    frame["rotated"] = sub.at("rotated").get<bool>();
+    frame["originalSize"] = {{"w", number("rawWidth")}, {"h", number("rawHeight")}};
+    const auto left = sub.value("borderLeft", ordered_json(0));
+    const auto right = sub.value("borderRight", ordered_json(0));
+    const auto top = sub.value("borderTop", ordered_json(0));
+    const auto bottom = sub.value("borderBottom", ordered_json(0));
+    // Keep the current Cocos Creator plugin behavior, including its borderRgith typo.
+    // In JavaScript, a missing borderRgith is undefined and undefined != 0 is true.
+    const bool cocosBorderTypoCondition = !sub.contains("borderRgith") || sub.at("borderRgith") != 0;
+    if (left != 0 || bottom != 0 || top != 0 || cocosBorderTypoCondition) {
+        const auto width = number("width").get<double>() - right.get<double>() - left.get<double>();
+        const auto height = number("height").get<double>() - bottom.get<double>() - top.get<double>();
+        frame["centerRect"] = {{"x", javascriptNumber(left)}, {"y", javascriptNumber(top)},
+            {"w", javascriptNumber(width)}, {"h", javascriptNumber(height)}};
+    }
+    return frame;
+}
+// Rebuild the frame JSON from the atlas meta after repacking. An unchanged atlas
+// must stay byte-identical, so keep the existing indentation (the repository
+// files use tab indentation without a trailing newline) and emit no newline.
+void convertMetaToJson(const fs::path& meta, const fs::path& json) {
+    const auto document = ordered_json::parse(read(meta));
+    const auto& subMetas = document.at("subMetas");
+    if (!subMetas.is_object()) throw std::runtime_error("subMetas 必须是对象：" + pathText(meta));
+    ordered_json frames = ordered_json::array();
+    for (auto it = subMetas.begin(); it != subMetas.end(); ++it) frames.push_back(metaFrame(it.key(), it.value()));
+    bool tabs = true; std::string previous, error;
+    if (readFileBin(json, previous, error)) {
+        const auto newline = previous.find('\n');
+        tabs = newline == std::string::npos || (newline + 1 < previous.size() && previous[newline + 1] == '\t');
+    }
+    write(json, tabs ? frames.dump(1, '\t') : frames.dump(4));
+}
 
 ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>& cancel, Progress progress) {
     ordered_json result{{"ok", false}, {"completed", 0}, {"failed", 0}, {"remaining", 0},
@@ -687,35 +704,7 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
                 ordered_json frames = ordered_json::array();
                 for (auto it = subMetas.begin(); it != subMetas.end(); ++it) {
                     cancelled(cancel);
-                    const auto& sub = it.value();
-                    auto number = [&](const char* name) -> ordered_json {
-                        const auto& value = sub.at(name);
-                        if (!value.is_number()) throw std::runtime_error(it.key() + " 的 " + name + " 必须是数值");
-                        return value;
-                    };
-                    ordered_json frame{{"name", it.key()}};
-                    if (sub.contains("texture_path")) {
-                        auto path = sub.at("texture_path").get<std::string>();
-                        std::replace(path.begin(), path.end(), '\\', '/'); frame["texturePath"] = path;
-                    }
-                    frame["rect"] = {{"x", number("trimX")}, {"y", number("trimY")}, {"w", number("width")}, {"h", number("height")}};
-                    frame["offset"] = {{"x", number("offsetX")}, {"y", number("offsetY")}};
-                    frame["rotated"] = sub.at("rotated").get<bool>();
-                    frame["originalSize"] = {{"w", number("rawWidth")}, {"h", number("rawHeight")}};
-                    const auto left = sub.value("borderLeft", ordered_json(0));
-                    const auto right = sub.value("borderRight", ordered_json(0));
-                    const auto top = sub.value("borderTop", ordered_json(0));
-                    const auto bottom = sub.value("borderBottom", ordered_json(0));
-                    // Keep the current Cocos Creator plugin behavior, including its borderRgith typo.
-                    // In JavaScript, a missing borderRgith is undefined and undefined != 0 is true.
-                    const bool cocosBorderTypoCondition = !sub.contains("borderRgith") || sub.at("borderRgith") != 0;
-                    if (left != 0 || bottom != 0 || top != 0 || cocosBorderTypoCondition) {
-                        const auto width = number("width").get<double>() - right.get<double>() - left.get<double>();
-                        const auto height = number("height").get<double>() - bottom.get<double>() - top.get<double>();
-                        frame["centerRect"] = {{"x", javascriptNumber(left)}, {"y", javascriptNumber(top)},
-                            {"w", javascriptNumber(width)}, {"h", javascriptNumber(height)}};
-                    }
-                    frames.push_back(std::move(frame));
+                    frames.push_back(metaFrame(it.key(), it.value()));
                 }
                 write(temp.path / "refresh.json", frames.dump(1, '\t'));
                 cancelled(cancel);
@@ -759,12 +748,16 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
                 process(p.tools.atlasPacker, {p.sourceDirectory.wstring()}, p.tools.atlasPacker.parent_path(), cancel, 600000);
                 cancelled(cancel);
                 update("生成图集 JSON", 0);
-                convertPlistToJson(withExtension(p.outputBase, ".plist"), withExtension(p.outputBase, ".json"));
-                process(p.tools.indexExe, {}, p.tools.indexDir, cancel);
                 const auto base = p.sourceDirectory.filename().u8string();
-                for (const auto* ext : {".png", ".plist", ".json", ".ktx"})
+                for (const auto* ext : {".png", ".plist", ".ktx"})
                     if (!fs::is_regular_file(withExtension(p.outputBase, ext))) throw std::runtime_error("右键图集流程缺少输出：" + pathText(withExtension(p.outputBase, ext)));
-                update("生成 Creator META", 0); writeCreatorMetas(p, temp.path);
+                // The meta carries the nine-slice borders, so it is written first and
+                // the frame JSON is rebuilt from it to keep repacks identical.
+                writeCreatorMetas(p, temp.path);
+                convertMetaToJson(temp.path / "creator-meta" / u8path(base + ".plist.meta"), withExtension(p.outputBase, ".json"));
+                process(p.tools.indexExe, {}, p.tools.indexDir, cancel);
+                if (!fs::is_regular_file(withExtension(p.outputBase, ".json"))) throw std::runtime_error("右键图集流程缺少输出：" + pathText(withExtension(p.outputBase, ".json")));
+                update("生成 Creator META", 0);
                 for (const auto* ext : {".png.meta", ".plist.meta", ".json.meta", ".ktx.meta"}) {
                     const auto source = temp.path / "creator-meta" / u8path(base + ext);
                     replace(source, withExtension(p.outputBase, ext));
