@@ -74,8 +74,8 @@ Grok 连接检查最多等待 40 秒，要求会话 MCP 解析完成、预制工
 | `prefab_get_component_catalog` | 列出可添加组件 |
 | `prefab_search_resources` | 搜索现有资源 UUID、图片帧和字体 |
 | `prefab_capture_screenshot` | 返回当前目标文档最新渲染的 PNG 图片内容；颜色、按钮、文字、位置或布局问题应在读取上下文后优先调用 |
-| `prefab_capture_node_screenshot` | 按节点引用返回该节点当前渲染区域的 PNG 图片 |
-| `prefab_inspect_node_visual` | 按节点引用返回原始贴图和当前显示的 RGB/HEX、平均色、主色及图片内容 |
+| `prefab_capture_node_screenshot` | 按节点引用返回该节点当前渲染区域的 PNG 图片；大图会返回受控总览并附发送尺寸元数据 |
+| `prefab_inspect_node_visual` | 按节点引用返回几何信息、原始贴图颜色和图片内容；大图先返回总览，可用原图像素 `region={x,y,width,height}` 读取不缩放的局部区域 |
 | `prefab_read_skill_resource` | 按 skillPath 和相对 path 读取本轮选中技能的文本资料；仅在本轮选中技能时提供 |
 | `prefab_search_bound_script` | 在当前 Prefab 的 LuaBind 脚本中只读搜索字面量文本，不执行脚本；用于确认运行时行为 |
 | `prefab_ask_user` | 提供 question 和可选 options，等待用户回答 |

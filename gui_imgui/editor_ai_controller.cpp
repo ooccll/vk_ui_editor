@@ -8,6 +8,7 @@
 #include "editor_ai_controller.h"
 #include "editor_ai_panel.h"
 #include <fstream>
+#include <limits>
 
 namespace editor {
 
@@ -25,6 +26,23 @@ static ordered_json aiColorValue(const uint8_t* pixel);
 static ordered_json aiImageColors(const pr::Image& image, const ordered_json* sample = nullptr);
 static int aiResolveNode(const WorkspaceState& view, const ordered_json& value);
 static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, int id, const ordered_json& args, bool includeImage);
+
+namespace {
+constexpr int kAiImageMaxDimension = 2048;
+constexpr size_t kAiImagePayloadBudget = 4 * 1024 * 1024;
+constexpr int kAiNativeRegionMaxDimension = 2048;
+
+struct AiImagePayload {
+    pr::Image image;
+    std::string png;
+    bool resized = false;
+};
+
+struct AiImageRegion {
+    int x = 0, y = 0, width = 0, height = 0;
+    bool specified = false;
+};
+}
 
 static bool aiReadOnlyTurn(Application& app) {
     return app.ai.activePermission == prefab_ai::Permission::ReadOnly;
@@ -260,6 +278,98 @@ static std::string aiLocalSummary(Application& app) {
     return text.empty() ? "本轮未产生修改" : text;
 }
 
+static ordered_json aiImageBlock(const std::string& png) {
+    return {{"type", "image"}, {"mimeType", "image/png"}, {"data", aiBase64(png)}};
+}
+
+static AiImagePayload aiPrepareOverview(const pr::Image& source) {
+    if (source.empty()) throw std::runtime_error("图片数据为空");
+    const int sourceMax = std::max(source.width, source.height);
+    double scale = sourceMax > kAiImageMaxDimension
+        ? static_cast<double>(kAiImageMaxDimension) / sourceMax : 1.0;
+    int lastWidth = 0, lastHeight = 0;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        const int width = std::max(1, static_cast<int>(std::round(source.width * scale)));
+        const int height = std::max(1, static_cast<int>(std::round(source.height * scale)));
+        if (width == lastWidth && height == lastHeight) { scale *= 0.75; continue; }
+        lastWidth = width; lastHeight = height;
+        AiImagePayload payload;
+        payload.resized = width != source.width || height != source.height;
+        payload.image = payload.resized ? pr::resizeBilinear(source, width, height) : source;
+        std::string error;
+        if (!pr::encodePngRgba(payload.image, payload.png, error))
+            throw std::runtime_error("图片编码失败：" + error);
+        if (payload.image.width <= kAiImageMaxDimension && payload.image.height <= kAiImageMaxDimension &&
+            payload.png.size() <= kAiImagePayloadBudget) return payload;
+        scale *= 0.75;
+    }
+    throw std::runtime_error("图片过大，无法生成 AI 可读取的总览图");
+}
+
+static int aiRegionInteger(const ordered_json& region, const char* key, int minimum) {
+    if (!region.contains(key) || !region[key].is_number_integer())
+        throw std::runtime_error("参考图区域必须包含整数 " + std::string(key));
+    const auto value = region[key].get<int64_t>();
+    if (value < minimum || value > std::numeric_limits<int>::max())
+        throw std::runtime_error("参考图区域 " + std::string(key) + " 超出范围");
+    return static_cast<int>(value);
+}
+
+static AiImageRegion aiReferenceRegion(const ordered_json& args, const pr::Image& source) {
+    if (!args.contains("region")) return {0, 0, source.width, source.height, false};
+    const auto& region = args.at("region");
+    if (!region.is_object()) throw std::runtime_error("参考图 region 必须是对象");
+    AiImageRegion result;
+    result.specified = true;
+    result.x = aiRegionInteger(region, "x", 0);
+    result.y = aiRegionInteger(region, "y", 0);
+    result.width = aiRegionInteger(region, "width", 1);
+    result.height = aiRegionInteger(region, "height", 1);
+    if (result.x >= source.width || result.y >= source.height ||
+        result.width > source.width - result.x || result.height > source.height - result.y)
+        throw std::runtime_error("参考图 region 超出原图范围");
+    if (result.width > kAiNativeRegionMaxDimension || result.height > kAiNativeRegionMaxDimension)
+        throw std::runtime_error("参考图原尺寸局部过大，请缩小 region 后重试（单边最多 2048 像素）");
+    return result;
+}
+
+static AiImagePayload aiPrepareNativeRegion(const pr::Image& source, const AiImageRegion& region) {
+    AiImagePayload payload;
+    payload.image = pr::cropImage(source, region.x, region.y, region.x + region.width, region.y + region.height);
+    std::string error;
+    if (!pr::encodePngRgba(payload.image, payload.png, error))
+        throw std::runtime_error("参考图局部编码失败：" + error);
+    if (payload.png.size() > kAiImagePayloadBudget)
+        throw std::runtime_error("参考图原尺寸局部编码后超过 4 MiB，请缩小 region 后重试");
+    return payload;
+}
+
+static void aiStripEmbeddedImages(ordered_json& value) {
+    if (value.is_array()) {
+        for (auto& child : value) aiStripEmbeddedImages(child);
+        return;
+    }
+    if (!value.is_object()) return;
+    for (auto it = value.begin(); it != value.end(); ++it) {
+        if (it.key() == "content" && it.value().is_array()) {
+            bool hasImage = false;
+            for (const auto& item : it.value())
+                if (item.is_object() && item.value("type", "") == "image" && item.contains("data")) { hasImage = true; break; }
+            if (hasImage) {
+                ordered_json summary = ordered_json::array();
+                for (const auto& item : it.value()) {
+                    if (item.is_object() && item.value("type", "") == "image")
+                        summary.push_back({{"type", "image"}, {"mimeType", item.value("mimeType", "image/png")}, {"omitted", true}});
+                    else summary.push_back(item);
+                }
+                it.value() = std::move(summary);
+                continue;
+            }
+        }
+        aiStripEmbeddedImages(it.value());
+    }
+}
+
 static ordered_json aiFailure(const std::string& message) {
     return {{"content", ordered_json::array({{{"type", "text"}, {"text", message}}})}, {"isError", true}};
 }
@@ -269,6 +379,13 @@ static ordered_json aiToolResponse(ordered_json result) {
     if (result.contains("data") && result["data"].is_object() && result["data"].contains("content")) {
         content = result["data"]["content"]; result["data"].erase("content");
     }
+    if (content.empty() && result.contains("data") && result["data"].is_object() &&
+        result["data"].contains("source") && result["data"]["source"].is_object() &&
+        result["data"]["source"].contains("content")) {
+        content = result["data"]["source"]["content"];
+        result["data"]["source"].erase("content");
+    }
+    aiStripEmbeddedImages(result);
     const bool ok = result.value("ok", false); content.push_back({{"type", "text"}, {"text", result.dump()}});
     return {{"content", content}, {"isError", !ok}};
 }
@@ -461,24 +578,46 @@ static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, i
     const auto rect = rectIt->second; auto displayed = pr::cropImage(view.preview.lastImage, rect.x0, rect.y0, rect.x1 + 1, rect.y1 + 1);
     const double outputScale = std::clamp(args.value("scale", 1.0), 0.1, 4.0);
     if (std::abs(outputScale - 1.0) > 1e-9) displayed = pr::resizeBilinear(displayed, std::max(1, static_cast<int>(std::round(displayed.width * outputScale))), std::max(1, static_cast<int>(std::round(displayed.height * outputScale))));
-    std::string png, error; if (!pr::encodePngRgba(displayed, png, error)) throw std::runtime_error("节点截图编码失败：" + error);
     ordered_json nodeInfo = refNode
         ? ordered_json{{"id", id}, {"token", reference::Scene::temporaryToken(id)}, {"name", refNode->name},
-                       {"path", refNode->path}, {"kind", "referenceImage"}, {"readOnly", true}}
+                       {"path", refNode->path}, {"kind", "referenceImage"}, {"readOnly", true},
+                       {"parent", refNode->parentId}, {"parentToken", refNode->parentToken},
+                       {"imageWidth", refNode->image ? refNode->image->width : 0},
+                       {"imageHeight", refNode->image ? refNode->image->height : 0},
+                       {"x", refNode->x}, {"y", refNode->y}, {"width", refNode->width},
+                       {"height", refNode->height}, {"opacity", refNode->opacity}, {"visible", refNode->visible}}
         : ordered_json{{"id", id}, {"name", view.editDocument->doc.arr[id].value("_name", "")}, {"path", nodePath(view.editDocument->doc.arr, id)}};
     ordered_json out = {{"node", std::move(nodeInfo)},
                         {"bounds", {{"x", rect.x0}, {"y", rect.y0}, {"width", displayed.width}, {"height", displayed.height}}},
                         {"displayColors", aiImageColors(displayed, args.contains("sample") ? &args["sample"] : nullptr)}};
-    if (includeImage) out["content"] = ordered_json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", aiBase64(png)}}});
+    if (includeImage) {
+        const auto displayPayload = aiPrepareOverview(displayed);
+        out["content"] = ordered_json::array({aiImageBlock(displayPayload.png)});
+        out["displayImage"] = {{"originalWidth", displayed.width}, {"originalHeight", displayed.height},
+                                {"sentWidth", displayPayload.image.width}, {"sentHeight", displayPayload.image.height},
+                                {"sentBytes", displayPayload.png.size()}, {"resized", displayPayload.resized}};
+    }
     if (refNode) {
         if (refNode->image && !refNode->image->empty()) {
-            std::string rawPng;
-            if (pr::encodePngRgba(*refNode->image, rawPng, error))
-                out["source"] = {{"available", true}, {"kind", "referenceImage"}, {"path", refNode->path},
-                    {"width", refNode->image->width}, {"height", refNode->image->height},
-                    {"colors", aiImageColors(*refNode->image)},
-                    {"content", ordered_json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", aiBase64(rawPng)}}})}};
-            else out["source"] = {{"available", false}, {"reason", "参考图编码失败：" + error}};
+            const auto& source = *refNode->image;
+            ordered_json sourceInfo = {{"available", true}, {"kind", "referenceImage"}, {"path", refNode->path},
+                {"width", source.width}, {"height", source.height}, {"originalWidth", source.width},
+                {"originalHeight", source.height}, {"colors", aiImageColors(source)}};
+            if (!includeImage) {
+                const auto region = aiReferenceRegion(args, source);
+                const auto payload = region.specified ? aiPrepareNativeRegion(source, region) : aiPrepareOverview(source);
+                sourceInfo["mode"] = region.specified ? "nativeRegion" : (payload.resized ? "overview" : "nativeFull");
+                sourceInfo["sentWidth"] = payload.image.width; sourceInfo["sentHeight"] = payload.image.height;
+                sourceInfo["sentBytes"] = payload.png.size(); sourceInfo["resized"] = payload.resized;
+                if (region.specified) {
+                    sourceInfo["region"] = {{"x", region.x}, {"y", region.y}, {"width", region.width}, {"height", region.height}};
+                    sourceInfo["regionColors"] = aiImageColors(payload.image);
+                }
+                out["content"] = ordered_json::array({aiImageBlock(payload.png)});
+            } else {
+                sourceInfo["mode"] = "metadataOnly";
+            }
+            out["source"] = std::move(sourceInfo);
         } else out["source"] = {{"available", false}, {"reason", "参考图数据为空"}};
         return out;
     }
@@ -487,7 +626,19 @@ static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, i
     auto* sprite = node ? node->getEnabledComponent("cc.Sprite") : nullptr;
     if (sprite && sprite->json().contains("_spriteFrame") && sprite->json()["_spriteFrame"].is_object()) {
         const auto uuid = sprite->json()["_spriteFrame"].value("__uuid__", ""); auto index = pr::AssetIndex::forPrefab(documentContextPath(view)); pr::AtlasCache atlas(*index); const auto* meta = index->resolveSpriteFrame(uuid);
-        if (meta) { pr::Image raw; if (atlas.getSpriteImage(*meta, raw)) { std::string rawPng; if (pr::encodePngRgba(raw, rawPng, error)) { out["source"] = {{"available", true}, {"uuid", uuid}, {"frame", meta->sprite}, {"texturePath", pr::spriteTexturePath(*index, *meta)}, {"width", raw.width}, {"height", raw.height}, {"colors", aiImageColors(raw)}, {"content", ordered_json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", aiBase64(rawPng)}}})}}; } } }
+        if (meta) { pr::Image raw; if (atlas.getSpriteImage(*meta, raw)) {
+            auto sourceInfo = ordered_json{{"available", true}, {"uuid", uuid}, {"frame", meta->sprite},
+                {"texturePath", pr::spriteTexturePath(*index, *meta)}, {"width", raw.width}, {"height", raw.height},
+                {"originalWidth", raw.width}, {"originalHeight", raw.height}, {"colors", aiImageColors(raw)}};
+            if (!includeImage) {
+                const auto payload = aiPrepareOverview(raw);
+                sourceInfo["mode"] = payload.resized ? "overview" : "nativeFull";
+                sourceInfo["sentWidth"] = payload.image.width; sourceInfo["sentHeight"] = payload.image.height;
+                sourceInfo["sentBytes"] = payload.png.size(); sourceInfo["resized"] = payload.resized;
+                out["content"] = ordered_json::array({aiImageBlock(payload.png)});
+            } else sourceInfo["mode"] = "metadataOnly";
+            out["source"] = std::move(sourceInfo);
+        } }
         if (!out.contains("source")) out["source"] = {{"available", false}, {"reason", meta ? "SpriteFrame 贴图无法解码" : "SpriteFrame UUID 无法解析"}};
     } else out["source"] = {{"available", false}, {"reason", "节点没有可解析的 cc.Sprite SpriteFrame"}};
     return out;
@@ -670,8 +821,11 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
         if ((view->preview.renderedRevision != view->editDocument->revision || view->preview.previewInvalidated) && !renderPrefab(app, *view, view->currentAbs, true)) throw std::runtime_error("最新修改渲染失败，不能返回旧截图");
         if (!ensurePreviewPixels(*view)) throw std::runtime_error("无法取得预览图：GPU 画面读取失败");
         if (view->preview.lastImage.empty()) throw std::runtime_error("无法取得预览图：渲染结果为空");
-        std::string png, error; if (view->preview.lastImage.empty() || !pr::encodePngRgba(view->preview.lastImage, png, error)) throw std::runtime_error("无法取得预览图：" + error);
-        return {{"width", view->preview.lastImage.width}, {"height", view->preview.lastImage.height}, {"content", ordered_json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", aiBase64(png)}}})}};
+        const auto payload = aiPrepareOverview(view->preview.lastImage);
+        return {{"width", view->preview.lastImage.width}, {"height", view->preview.lastImage.height},
+                {"sentWidth", payload.image.width}, {"sentHeight", payload.image.height},
+                {"sentBytes", payload.png.size()}, {"resized", payload.resized},
+                {"content", ordered_json::array({aiImageBlock(payload.png)})}};
     };
     app.ai.commands.captureNodeScreenshot = [&app](const ordered_json& args) -> ordered_json {
         auto* view = aiViewForArgs(app, args); if (!view) throw std::runtime_error("目标文档已关闭");
@@ -691,7 +845,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     config.pipeName = conversation.bridge->pipeName(); config.token = conversation.bridge->token();
     config.instructions = "本轮 turnId=" + app.ai.turnId + "。每次工具请求携带该 turnId，不能沿用旧轮次。模式=execute，权限=" + std::string(prefab_ai::permissionName(app.ai.activePermission)) + "。每次修改读取最新 revision 和对象 token；用唯一 requestId。";
     config.instructions += "执行模式允许编辑，但先按用户意图处理：提问、解释或查看信息时，读取上下文后完整回答，不要调用 finish_editing。只有用户要求修改时才用编辑器工具修改当前内存预制，不要直接写文件或运行命令。实际修改后的最后一批设置 finishEditing=true，或检查完成后调用 prefab_finish_editing；已有修改时不再生成完成报告，由编辑器显示本地摘要。如果本轮没有修改，则仍需完整回答问题或解释无需修改的原因，正常结束回复。";
-    config.instructions += "视觉问题调用 prefab_capture_node_screenshot；精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。Toggle 等运行时行为检查先读取 context.boundScripts，再用 prefab_search_bound_script 查询绑定脚本；没有脚本证据时只能标为待代码确认，不要把静态字段直接判错。需要用户补充时调用 prefab_ask_user。当前技能仅可使用预制工具、绑定脚本只读搜索和技能文本读取，不提供脚本执行、外部服务或插件执行能力。上一轮技能选择已失效，仅采用下列当前技能。\n";
+    config.instructions += "视觉问题调用 prefab_capture_node_screenshot；参考图节点先调用 prefab_inspect_node_visual 获取总览，若返回 mode=overview 或需要确认小控件、文字和间距，则用原图像素坐标 region={x,y,width,height} 再调用该工具读取原尺寸局部图。位置和大小必须依据 node 的 x/y/width/height、原图尺寸和 bounds 等结构化字段判断，不能从缩小总览图估算；局部区域单边最多 2048 像素，过大时拆成多个区域。精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。Toggle 等运行时行为检查先读取 context.boundScripts，再用 prefab_search_bound_script 查询绑定脚本；没有脚本证据时只能标为待代码确认，不要把静态字段直接判错。需要用户补充时调用 prefab_ask_user。当前技能仅可使用预制工具、绑定脚本只读搜索和技能文本读取，不提供脚本执行、外部服务或插件执行能力。上一轮技能选择已失效，仅采用下列当前技能。\n";
     for (const auto& skill : skills) config.instructions += "\n当前技能：" + skill.name + "\n技能路径：" + skill.path + "\n" + skill.instructions + "\n";
     const std::string prompt = "当前上下文：\n" + app.ai.commands.call("prefab_get_context", ordered_json::object()).dump() + "\n用户要求：\n" + conversation.input;
     prefab_ai::PromptContent content; content.text = prompt;

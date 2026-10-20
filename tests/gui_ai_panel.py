@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 import gui_workspace_tabs as tabs
 from gui_inspector_edit import text_edit
@@ -44,6 +44,14 @@ def reset_files():
                             "width": 8, "height": 8, "trimX": 0, "trimY": 0, "offsetX": 0, "offsetY": 0}
         }
     }, ensure_ascii=False), encoding="utf-8")
+    large = OUT / "AI 大参考图.png"
+    large_image = Image.new("RGBA", (3000, 2000), (24, 30, 48, 255))
+    draw = ImageDraw.Draw(large_image)
+    for x in range(0, 3000, 120):
+        draw.rectangle((x, 0, min(2999, x + 59), 1999), fill=(42 + (x // 120) % 5 * 18, 96, 168, 255))
+    draw.rectangle((420, 260, 1260, 760), fill=(235, 190, 72, 255), outline=(255, 255, 255, 255), width=8)
+    draw.rectangle((1680, 1120, 2520, 1660), fill=(72, 186, 126, 255), outline=(255, 255, 255, 255), width=8)
+    large_image.save(large)
 
 
 def action(frame, op, **kwargs):
@@ -257,8 +265,8 @@ def main():
     assert selected["nodeTree"]["selectedNodes"] == [8]
     assert selected["ai"]["busy"] and Path(selected["ai"]["target"]) == WORKING.resolve()
 
-    # Temporary reference-image nodes are readable through the AI tools; their original
-    # pixels come back as source content, independent of the 0.5 canvas blend.
+    # Temporary reference-image nodes expose exact geometry and source pixels through
+    # the AI tools, independent of the 0.5 canvas blend.
     reference_image = PREFABS.parent / "Texture/AI 测试资源.png"
     reference_token = (1 << 52) | 2  # reference::Scene::temporaryToken(-2)，可被 double 精确表示
     reference = run("reference_node_is_readable", [
@@ -279,8 +287,36 @@ def main():
     assert reference_shot["node"]["kind"] == "referenceImage" and reference_shot["bounds"]["width"] > 0
     reference_visual = success(reference_results[3])["data"]
     assert reference_visual["source"]["available"] and reference_visual["source"]["kind"] == "referenceImage"
-    reference_source = base64.b64decode(reference_visual["source"]["content"][0]["data"], validate=True)
+    assert reference_visual["source"]["mode"] == "nativeFull"
+    assert reference_visual["source"]["originalWidth"] == 8 and reference_visual["source"]["originalHeight"] == 8
+    reference_source = base64.b64decode(reference_visual["content"][0]["data"], validate=True)
     assert Image.open(io.BytesIO(reference_source)).size == (8, 8)
+
+    large_reference_image = OUT / "AI 大参考图.png"
+    large_reference = run("large_reference_overview", [
+        action(3, "drop-files", target="preview-view", paths=[str(large_reference_image)]),
+        action(10, "ai-test-begin"),
+        call(18, "inspect_node_visual", object={"id": -2, "token": reference_token})])
+    large_visual = success(responses(large_reference)[0])["data"]
+    large_source = large_visual["source"]
+    assert large_source["mode"] == "overview" and large_source["originalWidth"] == 3000 and large_source["originalHeight"] == 2000
+    overview = Image.open(io.BytesIO(base64.b64decode(large_visual["content"][0]["data"], validate=True)))
+    assert overview.size == (large_source["sentWidth"], large_source["sentHeight"])
+    assert overview.size != (large_source["originalWidth"], large_source["originalHeight"])
+    assert large_visual["node"]["imageWidth"] == 3000 and large_visual["node"]["imageHeight"] == 2000
+    assert large_visual["node"]["width"] == 3000 and large_visual["node"]["height"] == 2000
+
+    large_region = run("large_reference_native_region", [
+        action(3, "drop-files", target="preview-view", paths=[str(large_reference_image)]),
+        action(10, "ai-test-begin"),
+        call(18, "inspect_node_visual", object={"id": -2, "token": reference_token},
+             region={"x": 420, "y": 260, "width": 840, "height": 500})])
+    region_visual = success(responses(large_region)[0])["data"]
+    region_source = region_visual["source"]
+    assert region_source["mode"] == "nativeRegion" and region_source["region"] == {"x": 420, "y": 260, "width": 840, "height": 500}
+    region_image = Image.open(io.BytesIO(base64.b64decode(region_visual["content"][0]["data"], validate=True))).convert("RGBA")
+    expected_region = Image.open(large_reference_image).convert("RGBA").crop((420, 260, 1260, 760))
+    assert region_image.size == expected_region.size and region_image.tobytes() == expected_region.tobytes()
 
     # Real keyboard and inspector controls cannot alter the document while AI owns it.
     locked = run("manual_save_undo_and_inputs_blocked", [action(3, "ai-test-begin"), edit(5, "AI owns document"),
