@@ -11,6 +11,11 @@ namespace prefab_ai {
 using Json = nlohmann::ordered_json;
 enum class ReadResult { Line, Timeout, Closed };
 
+// Returns a UTF-8 reason when `path` cannot be launched as a Windows program
+// (wrong platform, truncated download, script shim, architecture mismatch).
+// Empty when the file looks launchable, is a .cmd/.bat wrapper, or is unreadable.
+std::string executableProblem(const std::string& path);
+
 // All text is UTF-8. stdout and stderr are continuously drained independently.
 // start/terminate are lifecycle operations; readLine/writeLine may run on a worker.
 class HiddenProcess {

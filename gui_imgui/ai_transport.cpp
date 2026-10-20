@@ -51,6 +51,97 @@ std::string winError(const char* action, DWORD code = GetLastError()) {
     return std::string(action) + " (Windows error " + std::to_string(code) + ")";
 }
 
+std::string narrow(const std::wstring& text) {
+    if (text.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (!n) return {};
+    std::string result(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(), n, nullptr, nullptr);
+    return result;
+}
+
+std::wstring lowerExtension(const std::wstring& path) {
+    auto dot = path.find_last_of(L'.');
+    auto slash = path.find_last_of(L"\\/");
+    if (dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash)) return {};
+    std::wstring extension = path.substr(dot);
+    for (auto& c : extension) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+    return extension;
+}
+
+#ifndef PROCESSOR_ARCHITECTURE_ARM64
+#define PROCESSOR_ARCHITECTURE_ARM64 12
+#endif
+
+WORD hostMachine() {
+    SYSTEM_INFO info{};
+    GetNativeSystemInfo(&info);
+    switch (info.wProcessorArchitecture) {
+    case PROCESSOR_ARCHITECTURE_INTEL: return 0x014c;
+    case PROCESSOR_ARCHITECTURE_ARM: return 0x01c4;
+    case PROCESSOR_ARCHITECTURE_ARM64: return 0xAA64;
+    default: return 0x8664;
+    }
+}
+
+const char* machineName(WORD machine) {
+    switch (machine) {
+    case 0x8664: return "x64";
+    case 0x014c: return "x86";
+    case 0xAA64: return "ARM64";
+    case 0x01c4: return "ARM";
+    case 0x0200: return "IA64";
+    default: return "未知架构";
+    }
+}
+
+// CreateProcessW only reports ERROR_BAD_EXE_FORMAT long after the file was
+// resolved. Inspecting the image first turns a bare 193 into an actionable
+// reason, which matters when the CLI was installed from the wrong platform or
+// its download was blocked by a proxy or antivirus.
+std::string executableProblem(const std::wstring& path) {
+    const auto extension = lowerExtension(path);
+    if (extension == L".cmd" || extension == L".bat") return {};
+    Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    if (!file.valid()) return {};
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file.value, &size)) return {};
+    const std::string location = "（" + narrow(path) + "）";
+    if (size.QuadPart == 0) return "文件大小为 0 字节，安装或下载没有完成" + location;
+    unsigned char header[64]{};
+    DWORD read = 0;
+    if (!ReadFile(file.value, header, sizeof(header), &read, nullptr) || read < 2)
+        return "文件内容无法读取完整" + location;
+    if (header[0] != 'M' || header[1] != 'Z') {
+        if (read >= 4 && header[0] == 0x7f && header[1] == 'E' && header[2] == 'L' && header[3] == 'F')
+            return "这是 Linux ELF 程序，Windows 无法直接运行" + location;
+        if (header[0] == '#' && header[1] == '!')
+            return "这是脚本文件，不是 Windows 可执行程序" + location;
+        if (extension == L".ps1" || extension == L".psm1")
+            return "这是 PowerShell 脚本，不能直接启动；请改选同目录的 .cmd 启动器或原生 .exe" + location;
+        if (header[0] == '<')
+            return "文件内容是网页而不是可执行程序，下载可能被代理或安全软件拦截" + location;
+        return "文件头不是 MZ，不是有效的 Windows 可执行文件（可能损坏或未完整下载）" + location;
+    }
+    if (read < 64) return "PE 文件头不完整，文件已损坏" + location;
+    const DWORD peOffset = DWORD(header[0x3c]) | DWORD(header[0x3d]) << 8 | DWORD(header[0x3e]) << 16 | DWORD(header[0x3f]) << 24;
+    unsigned char signature[6]{};
+    LARGE_INTEGER position{}; position.QuadPart = peOffset;
+    if (!SetFilePointerEx(file.value, position, nullptr, FILE_BEGIN) ||
+        !ReadFile(file.value, signature, sizeof(signature), &read, nullptr) || read < sizeof(signature))
+        return "PE 文件头不完整，文件已损坏" + location;
+    if (signature[0] != 'P' || signature[1] != 'E' || signature[2] != 0 || signature[3] != 0)
+        return "缺少 PE 签名，文件已损坏" + location;
+    const WORD machine = WORD(signature[4]) | WORD(signature[5]) << 8;
+    const WORD host = hostMachine();
+    if (host == 0x014c && (machine == 0x8664 || machine == 0xAA64))
+        return std::string("这是 ") + machineName(machine) + " 程序，当前是 32 位 Windows，无法运行" + location;
+    if (host == 0x8664 && machine == 0xAA64)
+        return "这是 ARM64 程序，当前是 x64 Windows，无法运行" + location;
+    return {};
+}
+
 // Inverse of the Windows C runtime command-line parser, including final slashes.
 std::wstring quote(const std::wstring& arg) {
     std::wstring out = L"\"";
@@ -198,6 +289,15 @@ Json bridgeCall(const std::string& pipe, const std::string& token, const Json& r
 }
 } // namespace
 
+std::string executableProblem(const std::string& path) {
+    if (path.empty()) return {};
+    try {
+        return executableProblem(wide(path));
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
 struct HiddenProcess::Impl {
     Handle process, job, input, output, errors, stopEvent;
     std::thread stdoutThread, stderrThread;
@@ -261,9 +361,8 @@ bool HiddenProcess::start(const std::string& exe, const std::vector<std::string>
             if (arg.find('\0') != std::string::npos) throw std::runtime_error("CLI argument contains NUL");
             command += L" " + quote(wide(arg));
         }
-        auto dot = application.find_last_of(L'.');
-        std::wstring extension = dot == std::wstring::npos ? L"" : application.substr(dot);
-        if (!_wcsicmp(extension.c_str(), L".cmd") || !_wcsicmp(extension.c_str(), L".bat")) {
+        std::wstring extension = lowerExtension(application);
+        if (extension == L".cmd" || extension == L".bat") {
             // cmd.exe expands metacharacters even in quoted strings. Reject them;
             // arbitrary model prompts must always be sent through stdin instead.
             auto safe = [](const std::wstring& s) { return s.find_first_of(L"\"&|<>^%!\r\n") == std::wstring::npos; };
@@ -278,6 +377,9 @@ bool HiddenProcess::start(const std::string& exe, const std::vector<std::string>
             if (!size || size >= MAX_PATH) throw std::runtime_error(winError("Locate cmd.exe"));
             application = std::wstring(system) + L"\\cmd.exe";
             command = quote(application) + L" /d /s /c \"" + inner + L"\"";
+        } else {
+            auto problem = executableProblem(application);
+            if (!problem.empty()) throw std::runtime_error("CLI 可执行文件无效：" + problem);
         }
         auto block = environment(env);
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -330,7 +432,16 @@ bool HiddenProcess::start(const std::string& exe, const std::vector<std::string>
         PROCESS_INFORMATION info{};
         if (!CreateProcessW(application.c_str(), command.data(), nullptr, nullptr, TRUE,
                             CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-                            block.data(), directory.c_str(), &startup.StartupInfo, &info)) throw std::runtime_error(winError("Start CLI"));
+                            block.data(), directory.c_str(), &startup.StartupInfo, &info)) {
+            const DWORD failure = GetLastError();
+            std::string reason = winError("Start CLI", failure);
+            if (failure == ERROR_BAD_EXE_FORMAT) {
+                auto problem = executableProblem(application);
+                if (problem.empty()) problem = "目标不是可加载的 Windows 可执行文件（可能被杀毒软件拦截或与系统位数不匹配）（" + narrow(application) + "）";
+                reason += "；" + problem;
+            }
+            throw std::runtime_error(reason);
+        }
         p.process.reset(info.hProcess); Handle mainThread(info.hThread);
         if (!AssignProcessToJobObject(p.job.value, p.process.value)) {
             TerminateProcess(p.process.value, 1);

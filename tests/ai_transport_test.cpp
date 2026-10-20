@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -123,6 +124,32 @@ int main(int argc, char** argv) {
             HiddenProcess child;
             require(!child.start(self, {}, "Z:\\does-not-exist", {}, error) && !error.empty(), "Invalid cwd accepted");
             require(!child.start("unsafe%wrapper.cmd", {}, cwd, {}, error), "Unsafe wrapper path accepted"); checks += 2;
+        }
+        {
+            // A non-PE target must be diagnosed before CreateProcess reports a bare 193.
+            const auto directory = std::filesystem::temp_directory_path();
+            const auto scriptPath = directory / "prefab-ai-script.exe";
+            { std::ofstream out(scriptPath, std::ios::binary); out << "#!/bin/sh\necho hi\n"; }
+            HiddenProcess bad;
+            require(!bad.start(scriptPath.u8string(), {}, cwd, {}, error), "Script file accepted as executable");
+            require(error.find(u8"脚本") != std::string::npos && error.find("prefab-ai-script.exe") != std::string::npos,
+                    "Script diagnostic missing or does not name the file");
+            const auto emptyPath = directory / "prefab-ai-empty.exe";
+            { std::ofstream out(emptyPath, std::ios::binary); }
+            require(!bad.start(emptyPath.u8string(), {}, cwd, {}, error) && error.find(u8"0 字节") != std::string::npos,
+                    "Truncated executable diagnostic missing");
+            const auto elfPath = directory / "prefab-ai-linux.exe";
+            { std::ofstream out(elfPath, std::ios::binary); out << "\x7f" "ELF\x02\x01\x01" "payload"; }
+            require(!bad.start(elfPath.u8string(), {}, cwd, {}, error) && error.find("Linux") != std::string::npos,
+                    "Wrong-platform diagnostic missing");
+            const auto pagePath = directory / "prefab-ai-page.exe";
+            { std::ofstream out(pagePath, std::ios::binary); out << "<!DOCTYPE html><html></html>"; }
+            require(!bad.start(pagePath.u8string(), {}, cwd, {}, error) && error.find(u8"网页") != std::string::npos,
+                    "Intercepted-download diagnostic missing");
+            require(executableProblem(self).empty(), "Valid executable was rejected by the pre-check");
+            require(!executableProblem(pagePath.u8string()).empty(), "Invalid executable passed the pre-check");
+            for (const auto& path : {scriptPath, emptyPath, elfPath, pagePath}) std::filesystem::remove(path);
+            checks += 7;
         }
         {
             HiddenProcess child; require(child.start(self, {"--empty-flood"}, cwd, {}, error), error.c_str());

@@ -136,14 +136,26 @@ const char* providerName(Provider p) { switch(p) {case Provider::Kscc:return "ks
 std::string findProviderExecutable(Provider p) {
     std::vector<std::string> candidates;
     const auto home=env(L"USERPROFILE"), app=env(L"APPDATA"), local=env(L"LOCALAPPDATA");
-    if(p==Provider::Kscc) candidates={app+"/npm/node_modules/@seasun/kscc/kscc.exe",home+"/.local/bin/kscc.exe"};
+    if(p==Provider::Kscc) candidates={app+"/npm/node_modules/@seasun/kscc/kscc.exe",home+"/.local/bin/kscc.exe",app+"/npm/kscc.cmd"};
     if(p==Provider::Codex) candidates={local+"/Programs/OpenAI/Codex/bin/codex.exe",app+"/npm/node_modules/@openai/codex/vendor/x86_64-pc-windows-msvc/codex/codex.exe"};
     if(p==Provider::Grok) candidates={home+"/.grok/bin/grok.exe"};
-    for(auto& c:candidates) if(exists(c)) return std::filesystem::u8path(c).lexically_normal().u8string();
+    // A candidate that exists but is not a loadable Windows image (wrong platform,
+    // blocked or truncated download) must not shadow the next candidate. Keep the
+    // first such path so the caller can explain what is actually wrong with it.
+    std::string invalid;
+    for(auto& c:candidates) if(exists(c)) {
+        if(executableProblem(c).empty()) return std::filesystem::u8path(c).lexically_normal().u8string();
+        if(invalid.empty()) invalid=std::filesystem::u8path(c).lexically_normal().u8string();
+    }
+    if(!invalid.empty()) return invalid;
 #ifdef _WIN32
     std::wstring name=p==Provider::Kscc?L"kscc.exe":p==Provider::Codex?L"codex.exe":L"grok.exe";
     std::wstring path(32768,0); DWORD n=SearchPathW(nullptr,name.c_str(),nullptr,DWORD(path.size()),path.data(),nullptr);
-    if(n && n<path.size()) { path.resize(n); return std::filesystem::path(path).u8string(); }
+    if(n && n<path.size()) {
+        path.resize(n);
+        // Return even an invalid image; begin() reports the specific reason.
+        return std::filesystem::path(path).u8string();
+    }
 #endif
     return {};
 }
@@ -413,13 +425,17 @@ struct AiSession::Impl {
                 if(result==ReadResult::Line && !line.empty()) versionText=clean(line,config.token).substr(0,160);
             }
         }
-        if(versionText.empty()) versionText=std::string(providerName(config.provider))+"：版本未识别，将检测协议能力";
+        if(versionText.empty()) versionText=std::string(providerName(config.provider))+(error.empty()?"：版本未识别，将检测协议能力":"：无法启动（"+error+"）");
         else versionText=std::string(providerName(config.provider))+" "+versionText;
         versions[config.exe]=versionText;emit(EventKind::Status,versionText);
     }
     void startProcess(HiddenProcess& p,const std::vector<std::string>& args) {
         std::string error;
-        if(!p.start(config.exe,args,config.cwd,processEnv(),error)) throw std::runtime_error("无法启动 "+std::string(providerName(config.provider))+": "+error);
+        if(!p.start(config.exe,args,config.cwd,processEnv(),error)) {
+            std::string message="无法启动 "+std::string(providerName(config.provider))+": "+error;
+            if(error.find(config.exe)==std::string::npos) message+="（CLI 路径："+config.exe+"）";
+            throw std::runtime_error(message);
+        }
     }
     Json ksccControl(HiddenProcess& p,const Json& request) {
         auto id=std::to_string(++serial);
@@ -646,7 +662,17 @@ struct AiSession::Impl {
         if(active.exchange(true)) {error="AI 正在执行，请等待完成或点击停止。";return false;}
         if(worker.joinable()) worker.join();
         if(c.exe.empty()) c.exe=findProviderExecutable(c.provider);
-        if(!exists(c.exe)) {active=false;error="找不到 CLI 原生可执行文件，请配置工具路径。";return false;}
+        if(!exists(c.exe)) {
+            active=false;
+            error=c.exe.empty()?"找不到 CLI 可执行文件；请安装对应 CLI 或在“连接与输入设置”中指定路径。"
+                               :"找不到 CLI 可执行文件："+c.exe+"；请在“连接与输入设置”中修改路径。";
+            return false;
+        }
+        if(auto problem=executableProblem(c.exe); !problem.empty()) {
+            active=false;
+            error=std::string(providerName(c.provider))+" CLI 无法启动："+problem;
+            return false;
+        }
         std::error_code ec;
         if(c.cwd.empty() || !std::filesystem::is_directory(std::filesystem::u8path(c.cwd),ec)) {active=false;error="当前预制列表根目录不存在。";return false;}
         if(!discovery && (prompt.text.empty() && prompt.attachments.empty() || c.documentId.empty() || !exists(c.bridgeExe) || c.pipeName.empty() || c.token.empty())) {active=false;error="请先打开预制、输入需求并启动编辑器连接。";return false;}

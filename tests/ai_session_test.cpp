@@ -207,6 +207,22 @@ int main(int argc,char** argv) {
         }
         if(argc>1) return 2;
         int checks=0;
+        {
+            // An intercepted download or a wrong-platform install must be reported
+            // with the offending path instead of surfacing as Windows error 193.
+            std::string error;
+            const auto pagePath=std::filesystem::temp_directory_path()/"prefab-ai-session-page.exe";
+            { std::ofstream out(pagePath, std::ios::binary); out<<"<!DOCTYPE html><html></html>"; }
+            AiSession broken;SessionConfig bad;bad.provider=Provider::Kscc;bad.exe=pagePath.u8string();bad.cwd=cwd;
+            require(!broken.discover(bad,error),"Invalid CLI image was accepted");
+            require(error.find(u8"网页")!=std::string::npos && error.find("prefab-ai-session-page.exe")!=std::string::npos,
+                    "Invalid CLI error does not name the reason and path");
+            std::filesystem::remove(pagePath);
+            AiSession missing;SessionConfig absent;absent.provider=Provider::Kscc;absent.exe="Z:\\no-such-kscc.exe";absent.cwd=cwd;
+            require(!missing.discover(absent,error),"Missing CLI accepted");
+            require(error.find("Z:\\no-such-kscc.exe")!=std::string::npos,"Missing CLI error does not name the path");
+            checks+=3;
+        }
         for(auto provider:{Provider::Kscc,Provider::Codex,Provider::Grok}) {
             std::cout<<"CHECK "<<providerName(provider)<<std::endl;
             AiSession session;std::string error;SessionConfig c;c.provider=provider;c.exe=self;c.cwd=cwd;c.documentId="doc-a";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";
