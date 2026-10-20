@@ -529,6 +529,20 @@ def main():
     assert nested_menu["atlas"]["dirMenuOpenFrames"] >= 2, nested_menu["atlas"]
     assert "atlas-new-directory" in nested_menu["controls"], nested_menu["controls"]
 
+    # 主画布的标尺矩形留在弹窗背后，屏幕坐标会与目录树重叠。在弹窗内、恰好落在
+    # 标尺竖条上的位置右键时，画布标尺菜单不能把整个模态弹窗从 ImGui 弹窗堆栈里裁掉。
+    ruler = nested_menu_base["controls"]["guide-left-ruler"]
+    ruler_x = (ruler[0] + ruler[2]) / 2
+    assert nested_row[0] <= ruler_x <= nested_row[2], (nested_row, ruler)
+    over_ruler = run(exe, "directory_context_menu_over_canvas_ruler", [
+        {"frame": 2, "op": "atlas-editor-open"},
+    ] + click(4, "atlas-tree-toggle:Bag"), frames=20, extra=[
+        "--rclick", f"rclick:{ruler_x:.0f},{nested_y:.0f};hover:5,5;hover:6,6",
+    ])
+    assert over_ruler["atlas"]["open"] is True, over_ruler["atlas"]
+    assert over_ruler["atlas"]["dirMenuOpenFrames"] >= 2, over_ruler["atlas"]
+    assert "atlas-new-directory" in over_ruler["controls"], over_ruler["controls"]
+
     # 新建图集名称必须由用户输入，且严格只允许 ASCII 英文字母和数字。
     fixture()
     empty_name = run(exe, "new_directory_empty_name", [

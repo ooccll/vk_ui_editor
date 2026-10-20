@@ -509,7 +509,10 @@ void updateCanvasGuides(Application& app, WorkspaceState& st, CanvasFrame& frame
         } else if (st.canvas.guideHoverAxis == 2) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
         }
-        if ((inTopRuler || inLeftRuler) && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        // hovered 会排除被弹窗遮挡的情形（例如模态的打包图集弹窗）。少了它，鼠标在弹窗
+        // 内的位置只要恰好落在这条标尺的屏幕矩形上，就会在弹窗的上一层调用 OpenPopup，
+        // ImGui 会按 BeginPopup 层级把整个模态弹窗从堆栈里裁掉，表现为弹窗整体消失。
+        if (hovered && (inTopRuler || inLeftRuler) && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
             ImGui::OpenPopup("##ruler_ctx");
             guideInteraction = true;
         }
