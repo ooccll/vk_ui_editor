@@ -70,6 +70,14 @@ def search_edit(frame, target, value):
     ]
 
 
+def replace_active_text(frame, value):
+    return [
+        {"frame": frame, "op": "key", "key": "ctrl+a", "down": True},
+        {"frame": frame + 1, "op": "key", "key": "ctrl+a", "down": False},
+        {"frame": frame + 2, "op": "text", "value": value},
+    ]
+
+
 def press(frame, key):
     return [
         {"frame": frame, "op": "key", "key": key, "down": True},
@@ -244,8 +252,8 @@ def thumbnail_selection_regression(exe):
         modified_click(22, "atlas-thumbnail:" + d, "shift") + \
         modified_click_combo(28, "atlas-thumbnail:" + a, ("ctrl", "shift")) + [
             {"frame": 35, "op": "atlas-checkpoint", "label": "selected"},
-        ] + press(38, "f2") + search_edit(44, "atlas-rename-name", rename_target.name) + \
-        click(56, "atlas-rename-confirm") + [{"frame": 78, "op": "atlas-checkpoint", "label": "renamed"}]
+        ] + press(38, "f2") + replace_active_text(44, rename_target.stem) + \
+        press(54, "enter") + [{"frame": 78, "op": "atlas-checkpoint", "label": "renamed"}]
     renamed = run(exe, "thumbnail_selection_rename", rename_actions, frames=84)
     points = {e["label"]: e for e in renamed["events"] if e["op"] == "atlas-checkpoint"}
     selected = points["selected"]["atlas"]
@@ -271,6 +279,59 @@ def thumbnail_selection_regression(exe):
     assert not (ATLAS / "A" / "c.png").exists()
     assert (ATLAS / "A" / "d.png").is_file(), after_delete
     assert after_delete["selectedImages"] == [] and after_delete["selectedImage"] == "", after_delete
+
+    fixture()
+    make_ascii_images()
+    a, b = [str(ATLAS / "A" / name) for name in ("a.png", "b.png")]
+    active = run(exe, "thumbnail_inline_rename_active", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+    ] + click(12, "atlas-thumbnail:" + a) + press(18, "f2") + [
+        {"frame": 22, "op": "atlas-checkpoint", "label": "active"},
+    ] + press(24, "escape") + [{"frame": 30, "op": "atlas-checkpoint", "label": "cancelled"}], frames=34)
+    active_points = {e["label"]: e for e in active["events"] if e["op"] == "atlas-checkpoint"}
+    active_atlas = active_points["active"]["atlas"]
+    assert active_atlas["inlineRenameActive"] and active_atlas["inlineRenamePath"] == a, active_atlas
+    assert active_atlas["inlineRenameName"] == "a" and "atlas-inline-rename" in active_points["active"]["controls"], active_atlas
+    cancelled_atlas = active_points["cancelled"]["atlas"]
+    assert not cancelled_atlas["inlineRenameActive"] and (ATLAS / "A" / "a.png").is_file(), cancelled_atlas
+
+    switched = run(exe, "thumbnail_inline_rename_directory_switch", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+    ] + click(12, "atlas-thumbnail:" + a) + press(18, "f2") + click(26, "atlas-dir:B") +
+        [{"frame": 42, "op": "atlas-checkpoint", "label": "switched"}], frames=46)
+    switched_atlas = next(e for e in switched["events"] if e.get("label") == "switched")["atlas"]
+    assert not switched_atlas["inlineRenameActive"] and switched_atlas["selectedDir"].endswith("\\B"), switched_atlas
+
+    blurred = run(exe, "thumbnail_inline_rename_blur", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+    ] + click(12, "atlas-thumbnail:" + a) + press(18, "f2") + replace_active_text(23, "blurred") +
+        click(32, "atlas-thumbnail:" + b) + [{"frame": 52, "op": "atlas-checkpoint", "label": "blurred"}], frames=56)
+    blurred_atlas = next(e for e in blurred["events"] if e.get("label") == "blurred")["atlas"]
+    assert (ATLAS / "A" / "blurred.png").is_file() and not (ATLAS / "A" / "a.png").exists(), blurred_atlas
+    assert blurred_atlas["selectedImage"] == b and not blurred_atlas["inlineRenameActive"], blurred_atlas
+
+    fixture()
+    make_ascii_images()
+    a = str(ATLAS / "A" / "a.png")
+    invalid = run(exe, "thumbnail_inline_rename_invalid", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+    ] + click(12, "atlas-thumbnail:" + a) + press(18, "f2") + replace_active_text(23, "bad/name") +
+        press(28, "enter") + [{"frame": 40, "op": "atlas-checkpoint", "label": "invalid"}], frames=44)
+    invalid_atlas = next(e for e in invalid["events"] if e.get("label") == "invalid")["atlas"]
+    assert invalid_atlas["inlineRenameActive"] and "名称无效" in invalid_atlas["error"], invalid_atlas
+    assert (ATLAS / "A" / "a.png").is_file()
+
+    fixture()
+    make_ascii_images()
+    a = str(ATLAS / "A" / "a.png")
+    list_view = run(exe, "thumbnail_inline_rename_list", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 6, "op": "atlas-view", "grid": False},
+    ] + click(12, "atlas-thumbnail:" + a) + press(18, "f2") + [
+        {"frame": 22, "op": "atlas-checkpoint", "label": "list-active"},
+    ] + press(24, "escape"), frames=30)
+    list_atlas = next(e for e in list_view["events"] if e.get("label") == "list-active")["atlas"]
+    assert list_atlas["gridView"] is False and list_atlas["inlineRenameActive"], list_atlas
 
 
 def main():

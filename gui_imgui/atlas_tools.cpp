@@ -79,6 +79,11 @@ struct State {
     std::string selectedImage;
     std::unordered_set<std::string> selectedImages;
     std::string selectionAnchor;
+    bool inlineRenameActive = false, inlineRenameFocusPending = false;
+    bool inlineRenameCommitPending = false;
+    std::string inlineRenamePath;
+    std::array<char, 1024> inlineRenameName{};
+    ImGuiID inlineRenameInputId = 0;
     std::array<char, 1024> name{};
     std::array<char, 1024> renameName{};
     std::array<char, 1024> newDirectoryName{};
@@ -438,13 +443,67 @@ void loadDirectoryImages(State& s, const std::string& selectedDir) {
     std::sort(s.atlasImages.begin(), s.atlasImages.end());
     repairThumbnailSelection(s);
 }
+void clearInlineRename(State& s);
 void clearThumbnailSelection(State& s) {
+    clearInlineRename(s);
     s.selectedImage.clear();
     s.selectedImages.clear();
     s.selectionAnchor.clear();
 }
+void refreshAtlasImages();
+bool renamePath(const std::string& path, const std::string& name);
+void clearInlineRename(State& s) {
+    s.inlineRenameActive = false;
+    s.inlineRenameFocusPending = false;
+    s.inlineRenameCommitPending = false;
+    s.inlineRenamePath.clear();
+    s.inlineRenameName.fill('\0');
+    s.inlineRenameInputId = 0;
+}
+bool beginInlineRename(State& s, const std::string& path) {
+    if (path.empty() || !s.selectedImages.count(path)) return false;
+    const auto stem = pathText(textPath(path).stem());
+    if (stem.empty()) return false;
+    s.inlineRenamePath = path;
+    std::snprintf(s.inlineRenameName.data(), s.inlineRenameName.size(), "%s", stem.c_str());
+    s.inlineRenameActive = true;
+    s.inlineRenameFocusPending = true;
+    s.inlineRenameCommitPending = false;
+    s.inlineRenameInputId = 0;
+    s.error.clear();
+    return true;
+}
+bool commitInlineRename(State& s) {
+    if (!s.inlineRenameActive || s.inlineRenamePath.empty()) return true;
+    const std::string stem = s.inlineRenameName.data();
+    if (stem.empty()) { s.error = "名称无效"; s.inlineRenameFocusPending = true; return false; }
+    const auto extension = pathText(textPath(s.inlineRenamePath).extension());
+    const bool renamed = renamePath(s.inlineRenamePath, stem + (extension.empty() ? ".png" : extension));
+    if (!renamed) { s.inlineRenameFocusPending = true; return false; }
+    clearInlineRename(s);
+    refreshAtlasImages();
+    return true;
+}
+bool drawInlineRenameInput(State& s, const std::string& path, const ImVec2& pos, float width,
+                           const Record& record) {
+    if (!s.inlineRenameActive || s.inlineRenamePath != path) return false;
+    ImGui::SetCursorScreenPos(pos);
+    ImGui::SetNextItemWidth(std::max(1.0f, width));
+    if (s.inlineRenameFocusPending) {
+        ImGui::SetKeyboardFocusHere();
+        s.inlineRenameFocusPending = false;
+    }
+    const bool submitted = ImGui::InputText("##atlas-inline-rename", s.inlineRenameName.data(),
+        s.inlineRenameName.size(), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+    s.inlineRenameInputId = ImGui::GetItemID();
+    record("atlas-inline-rename");
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) clearInlineRename(s);
+    else if (submitted || ImGui::IsItemDeactivated()) s.inlineRenameCommitPending = true;
+    return true;
+}
 void repairThumbnailSelection(State& s) {
     const std::unordered_set<std::string> listed(s.atlasImages.begin(), s.atlasImages.end());
+    if (s.inlineRenameActive && !listed.count(s.inlineRenamePath)) clearInlineRename(s);
     for (auto it = s.selectedImages.begin(); it != s.selectedImages.end(); ) {
         if (listed.count(*it)) ++it;
         else it = s.selectedImages.erase(it);
@@ -571,6 +630,7 @@ void setSelectedDir(const std::string& dir, bool reveal = true) {
     auto& s = state();
     if (!s.atlasRoot.empty() && !insideAtlasRoot(norm(textPath(dir)), s.atlasRoot)) { s.error = "目录不在 UIAtlas2 根目录内"; return; }
     if (norm(textPath(dir)) != s.reveal.path) clearPendingFilteredReveal(s);
+    clearInlineRename(s);
     clearThumbnailSelection(s); s.selectedDir = norm(textPath(dir)); s.request.inputs = {s.selectedDir};
     s.sourceDir = s.selectedDir;
     expandSelectedPath(s, reveal);
@@ -639,17 +699,18 @@ void importPaths(const std::vector<std::string>& paths, bool overwrite = false) 
     }
     refreshAtlasImages(); s.lastEdit = "已添加图片";
 }
-void renamePath(const std::string& path, const std::string& name) {
-    auto& s = state(); if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\:*?\"<>|") != std::string::npos) { s.error = "名称无效"; return; }
+bool renamePath(const std::string& path, const std::string& name) {
+    auto& s = state(); if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\:*?\"<>|") != std::string::npos) { s.error = "名称无效"; return false; }
     const fs::path source = textPath(path), target = source.parent_path() / textPath(name); std::error_code ec;
-    if (fs::exists(target, ec)) { s.error = "目标名称已存在：" + pathText(target); return; }
-    fs::rename(source, target, ec); if (ec) { s.error = "重命名失败：" + ec.message(); return; }
+    if (fs::exists(target, ec)) { s.error = "目标名称已存在：" + pathText(target); return false; }
+    fs::rename(source, target, ec); if (ec) { s.error = "重命名失败：" + ec.message(); return false; }
     if (s.selectedImages.erase(path)) s.selectedImages.insert(pathText(target));
     if (s.selectedImage == path) s.selectedImage = pathText(target);
     if (s.selectionAnchor == path) s.selectionAnchor = pathText(target);
     s.lastEdit = "已重命名"; s.error.clear();
     if (path == s.selectedDir) s.selectedDir = pathText(target);
     if (!s.atlasRoot.empty()) scanAtlasBrowser({});
+    return true;
 }
 void deletePath(const std::string& path) {
     auto& s = state(); if (path.empty() || path == s.atlasRoot) { s.error = "不能删除图集根目录"; return; }
@@ -662,7 +723,7 @@ void deletePath(const std::string& path) {
     if (!s.atlasRoot.empty()) scanAtlasBrowser({});
 }
 void openRename(const std::string& path) {
-    auto& s = state(); s.renamePath = path; std::snprintf(s.renameName.data(), s.renameName.size(), "%s", u8path(path).filename().u8string().c_str()); s.renameRequested = true;
+    auto& s = state(); clearInlineRename(s); s.renamePath = path; std::snprintf(s.renameName.data(), s.renameName.size(), "%s", u8path(path).filename().u8string().c_str()); s.renameRequested = true;
 }
 void openDelete(const std::string& path) { auto& s = state(); s.deletePaths.clear(); s.deletePath = path; s.deleteRequested = true; }
 void openDeleteSelection(const std::vector<std::string>& paths) {
@@ -1123,6 +1184,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     const ImVec2 cellMax = ImGui::GetItemRectMax();
                     if (ImGui::IsRectVisible(cellMin, cellMax)) queueThumbnail(s, imagePath);
                     const bool hovered = ImGui::IsItemHovered();
+                    const bool itemClicked = ImGui::IsItemClicked();
                     const bool selected = s.selectedImages.count(imagePath) > 0;
                     const bool primary = s.selectedImage == imagePath;
                     auto* draw = ImGui::GetWindowDrawList();
@@ -1138,11 +1200,14 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     const float labelX = labelWidth > labelAvail
                         ? cellMin.x + 4 * scale
                         : cellMin.x + (cellWidth - labelWidth) * 0.5f;
-                    drawClippedText(draw, ImVec2(labelX, imageMax.y + 4 * scale),
-                                    labelAvail, label, ImGui::GetColorU32(ImGuiCol_Text));
+                    const bool inlineEditing = drawInlineRenameInput(s, imagePath,
+                        ImVec2(cellMin.x + 4 * scale, imageMax.y + 2 * scale), labelAvail, record);
+                    if (!inlineEditing)
+                        drawClippedText(draw, ImVec2(labelX, imageMax.y + 4 * scale),
+                                        labelAvail, label, ImGui::GetColorU32(ImGuiCol_Text));
                     if (primary)
                         draw->AddRect(cellMin, cellMax, ImGui::GetColorU32(ImGuiCol_ButtonActive), 2 * scale, 0, 2 * scale);
-                    if (ImGui::IsItemClicked()) {
+                    if (itemClicked) {
                         const auto& io = ImGui::GetIO();
                         selectThumbnail(s, imagePath, io.KeyCtrl, io.KeyShift);
                     }
@@ -1165,6 +1230,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                 const ImVec2 rowMax = ImGui::GetItemRectMax();
                 if (ImGui::IsRectVisible(rowMin, rowMax)) queueThumbnail(s, imagePath);
                 const bool hovered = ImGui::IsItemHovered();
+                const bool itemClicked = ImGui::IsItemClicked();
                 const bool selected = s.selectedImages.count(imagePath) > 0;
                 const bool primary = s.selectedImage == imagePath;
                 auto* draw = ImGui::GetWindowDrawList();
@@ -1175,13 +1241,17 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                 drawThumbnailImage(s, imagePath, rowMin, ImVec2(rowMin.x + imageSide, rowMin.y + imageSide));
                 const float textX = rowMin.x + imageSide + 8 * scale;
                 const float textWidth = std::max(1.0f, rowWidth - imageSide - 12 * scale);
-                drawClippedText(draw, ImVec2(textX, rowMin.y + 4 * scale), textWidth,
-                                pathText(textPath(imagePath).filename()), ImGui::GetColorU32(ImGuiCol_Text));
+                const auto label = pathText(textPath(imagePath).filename());
+                const bool inlineEditing = drawInlineRenameInput(s, imagePath,
+                    ImVec2(textX, rowMin.y + 2 * scale), textWidth, record);
+                if (!inlineEditing)
+                    drawClippedText(draw, ImVec2(textX, rowMin.y + 4 * scale), textWidth,
+                                    label, ImGui::GetColorU32(ImGuiCol_Text));
                 drawClippedText(draw, ImVec2(textX, rowMin.y + 4 * scale + ImGui::GetTextLineHeightWithSpacing()),
                                 textWidth, imagePath, ImGui::GetColorU32(ImGuiCol_TextDisabled));
                 if (primary)
                     draw->AddRect(rowMin, rowMax, ImGui::GetColorU32(ImGuiCol_ButtonActive), 2 * scale, 0, 2 * scale);
-                if (ImGui::IsItemClicked()) {
+                if (itemClicked) {
                     const auto& io = ImGui::GetIO();
                     selectThumbnail(s, imagePath, io.KeyCtrl, io.KeyShift);
                 }
@@ -1190,6 +1260,10 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                 if (ImGui::BeginPopupContextItem("##atlas-image-menu")) { if (ImGui::MenuItem("打开所在目录")) openExplorer(imagePath); if (ImGui::MenuItem("删除")) openDelete(imagePath); if (ImGui::MenuItem("重命名")) openRename(imagePath); ImGui::EndPopup(); }
                 ImGui::PopID(); record("atlas-thumbnail"); record(("atlas-thumbnail:" + imagePath).c_str());
             }
+        }
+        if (s.inlineRenameCommitPending) {
+            s.inlineRenameCommitPending = false;
+            commitInlineRename(s);
         }
         thumbnailPaneHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
         ImGui::EndChild(); record("atlas-editor-thumbnails");
@@ -1200,7 +1274,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         if (thumbnailShortcutReady && ImGui::IsKeyPressed(ImGuiKey_Delete, false))
             openDeleteSelection(selectedThumbnailPaths(s));
         if (thumbnailShortcutReady && ImGui::IsKeyPressed(ImGuiKey_F2, false) && !s.selectedImage.empty())
-            openRename(s.selectedImage);
+            beginInlineRename(s, s.selectedImage);
         const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax(); s.dropBounds = {min.x, min.y, max.x, max.y};
         ImGui::TableSetColumnIndex(2);
         ImGui::BeginChild("atlas-preview", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
@@ -1855,7 +1929,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::EndPopup();
     }
     ImGui::EndPopup();
-    if (!s.open) { clearPendingFilteredReveal(s); s.pendingSelectedDir.clear(); }
+    if (!s.open) { clearInlineRename(s); clearPendingFilteredReveal(s); s.pendingSelectedDir.clear(); }
 
 }
 void shutdown(const TextureRelease& release) { auto& s = state(); if (release) s.release = release; releaseTextures(s); drainRetiredTextures(s, true); if (s.cancel) s.cancel->store(true); if (s.pending.valid()) { s.pending.wait(); poll(); } }
@@ -1961,6 +2035,8 @@ ordered_json testState() {
         {"thumbnails", s.atlasImages}, {"atlasRoot", s.atlasRoot}, {"atlasDirs", s.atlasDirs},
         {"selectedDir", s.selectedDir}, {"atlasImages", s.atlasImages},
         {"selectedImage", s.selectedImage}, {"selectedImages", selectedThumbnailPaths(s)}, {"selectionAnchor", s.selectionAnchor},
+        {"inlineRenameActive", s.inlineRenameActive}, {"inlineRenamePath", s.inlineRenamePath},
+        {"inlineRenameName", s.inlineRenameName.data()},
         {"pendingSelectedDir", s.pendingSelectedDir}, {"treeSearch", s.treeSearch.data()}, {"gridView", s.gridView},
         {"newDirectoryParent", s.newDirectoryParent}, {"newDirectoryName", s.newDirectoryName.data()},
         {"thumbnailSize", s.thumbnailSize}, {"previewMode", s.previewMode},
