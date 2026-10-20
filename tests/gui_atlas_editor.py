@@ -70,6 +70,31 @@ def search_edit(frame, target, value):
     ]
 
 
+def press(frame, key):
+    return [
+        {"frame": frame, "op": "key", "key": key, "down": True},
+        {"frame": frame + 1, "op": "key", "key": key, "down": False},
+    ]
+
+
+def modified_click(frame, target, modifier):
+    return modified_click_combo(frame, target, (modifier,))
+
+
+def modified_click_combo(frame, target, modifiers):
+    return [
+        {"frame": frame + index, "op": "key", "key": modifier, "down": True}
+        for index, modifier in enumerate(modifiers)
+    ] + [
+        {"frame": frame + 1, "op": "hover", "target": target},
+        {"frame": frame + 2, "op": "click", "target": target},
+        {"frame": frame + 3, "op": "release", "target": target},
+    ] + [
+        {"frame": frame + 4 + index, "op": "key", "key": modifier, "down": False}
+        for index, modifier in enumerate(modifiers)
+    ]
+
+
 def run(exe: Path, name: str, actions, frames=36, extra=()):
     OUT.mkdir(parents=True, exist_ok=True)
     script = OUT / (name + "_script.json")
@@ -202,6 +227,50 @@ def navigation_regression(exe):
     assert renamed_path.is_file(), a
     assert a["retiredDrawnThisFrame"] > 0 and a["texturesReleased"] > 0, a
     assert a["textureReleaseViolations"] == 0 and a["retiredTextures"] == 0, a
+
+
+def thumbnail_selection_regression(exe):
+    def make_ascii_images():
+        for index, name in enumerate(("a.png", "b.png", "c.png", "d.png")):
+            image(ATLAS / "A" / name, (20 + index * 20, 80, 140, 255))
+
+    fixture()
+    make_ascii_images()
+    a, b, c, d = [str(ATLAS / "A" / name) for name in ("a.png", "b.png", "c.png", "d.png")]
+    rename_target = ATLAS / "A" / "renamed.png"
+    rename_actions = [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+    ] + click(12, "atlas-thumbnail:" + a) + modified_click(16, "atlas-thumbnail:" + c, "ctrl") + \
+        modified_click(22, "atlas-thumbnail:" + d, "shift") + \
+        modified_click_combo(28, "atlas-thumbnail:" + a, ("ctrl", "shift")) + [
+            {"frame": 35, "op": "atlas-checkpoint", "label": "selected"},
+        ] + press(38, "f2") + search_edit(44, "atlas-rename-name", rename_target.name) + \
+        click(56, "atlas-rename-confirm") + [{"frame": 78, "op": "atlas-checkpoint", "label": "renamed"}]
+    renamed = run(exe, "thumbnail_selection_rename", rename_actions, frames=84)
+    points = {e["label"]: e for e in renamed["events"] if e["op"] == "atlas-checkpoint"}
+    selected = points["selected"]["atlas"]
+    assert selected["selectedImages"] == [a, b, c, d], selected
+    assert selected["selectedImage"] == a and selected["selectionAnchor"] == c, selected
+    after = points["renamed"]["atlas"]
+    assert after["selectedImages"] == [b, c, d, str(rename_target)], after
+    assert after["selectedImage"] == str(rename_target) and after["selectionAnchor"] == c, after
+    assert rename_target.is_file() and not (ATLAS / "A" / "a.png").exists(), after
+
+    fixture()
+    make_ascii_images()
+    a, b, c, d = [str(ATLAS / "A" / name) for name in ("a.png", "b.png", "c.png", "d.png")]
+    delete_actions = [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+    ] + click(12, "atlas-thumbnail:" + a) + modified_click(16, "atlas-thumbnail:" + b, "ctrl") + \
+        modified_click(22, "atlas-thumbnail:" + c, "ctrl") + press(30, "del") + \
+        click(34, "atlas-delete-confirm") + [{"frame": 58, "op": "atlas-checkpoint", "label": "deleted"}]
+    deleted = run(exe, "thumbnail_selection_delete", delete_actions, frames=64)
+    after_delete = next(e for e in deleted["events"] if e.get("label") == "deleted")["atlas"]
+    assert not (ATLAS / "A" / "a.png").exists()
+    assert not (ATLAS / "A" / "b.png").exists()
+    assert not (ATLAS / "A" / "c.png").exists()
+    assert (ATLAS / "A" / "d.png").is_file(), after_delete
+    assert after_delete["selectedImages"] == [] and after_delete["selectedImage"] == "", after_delete
 
 
 def main():
@@ -573,6 +642,7 @@ def main():
     # the bounded lazy-upload window rather than a single-frame scheduling detail.
     assert lazy["atlas"]["thumbnailLoaded"] <= 6, lazy["atlas"]
     assert lazy["atlas"]["thumbnailQueued"] < 80, lazy["atlas"]
+    thumbnail_selection_regression(exe)
     navigation_regression(exe)
     print("All atlas editor checks passed.", flush=True)
 
