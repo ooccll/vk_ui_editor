@@ -196,12 +196,12 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 “刷新所有 Atlas”仍用于按元数据重新生成游戏 JSON；没有 Atlas 时仍刷新本工具缓存。自动热刷新只更新工具内的资源缓存，不生成游戏 JSON。打包图集和PNG转KTX有成功输出后同样自动刷新预览。
 专项验证：`python tests/gui_atlas_refresh.py`。
 
-“打包图集”和“PNG转KTX”各有独立弹窗，无需打开预制即可使用。添加PNG图片支持多选；
+“图集-查看与打包”和“PNG转KTX”各有独立弹窗，无需打开预制即可使用。添加PNG图片支持多选；
 选择图片或保存目录不会自动生成文件。悬停“打包图集”或“确认生成”按钮可查看输出说明、
 保存范围及实际目录、待处理图片数量；按钮置灰时也显示TIP，数量随添加、移除和清空实时更新。
 正文不再单独显示这些说明、数量及“查看待处理图片”折叠列表。
 
-“打包图集”选择右键菜单使用的图集源目录后，直接执行同一个 `AtlasPacker.exe`。
+“图集-查看与打包”选择右键菜单使用的图集源目录后，直接执行同一个 `AtlasPacker.exe`。
 因此递归处理、`PackerParams.txt`、自动切图、`参考*.png` 排除、TexturePacker 参数、ASTC 参数和输出目录
 都以右键工具为准。随后调用同目录的 `PlistToJson.exe` 生成同名游戏 JSON，并更新
 `UISpriteNameToFileTab.lua`。工具会按 Creator 2.4 的图集格式生成或更新 PNG、PLIST、JSON、KTX 的

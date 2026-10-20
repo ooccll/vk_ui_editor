@@ -1615,12 +1615,14 @@ void add(const std::vector<std::string>& paths) {
 void menu(const Record& record, const std::string& projectRoot) {
     auto& s = state(); const bool expanded = ImGui::BeginMenu("图集"); record("menu-atlas");
     if (expanded) {
-        if (ImGui::MenuItem("刷新所有 Atlas", nullptr, false, !busy() && s.notified)) startRefresh(projectRoot);
-        record("menu-atlas-refresh");
-        if (ImGui::MenuItem("打包图集", nullptr, false, !busy() || (!s.refreshing && s.request.pack))) open(true, projectRoot);
+        if (ImGui::MenuItem("图集-查看与打包", nullptr, false, !busy() || (!s.refreshing && s.request.pack))) open(true, projectRoot);
         record("menu-atlas-pack");
         if (ImGui::MenuItem("PNG转KTX", nullptr, false, !busy() || (!s.refreshing && !s.request.pack))) open(false);
-        record("menu-atlas-ktx"); ImGui::EndMenu();
+        record("menu-atlas-ktx");
+        // Refreshing every atlas is the rarest action, so it stays last.
+        if (ImGui::MenuItem("刷新所有 Atlas", nullptr, false, !busy() && s.notified)) startRefresh(projectRoot);
+        record("menu-atlas-refresh");
+        ImGui::EndMenu();
     }
 }
 void draw(HWND owner, float scale, const Record& record, const Log& log, const std::function<void()>& save,
