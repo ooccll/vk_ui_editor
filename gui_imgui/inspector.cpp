@@ -1738,10 +1738,12 @@ void Inspector::drawReferenceDropChoice() {
     const auto* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowSize(ImVec2(std::min(540 * scale_, viewport->WorkSize.x - 24 * scale_), 0), ImGuiCond_Appearing);
     bool open = true;
+    ui::centerNextModal();
     if (!ImGui::BeginPopupModal("选择匹配组件", &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
         if (choice.owner >= 0) choice = ReferenceDropChoice{};
         return;
     }
+    ui::centerCurrentModalIfAppearing();
     bool valid = choice.source.document == document_ && nodeDragValid && nodeDragValid(choice.source) &&
         document_->validObject(choice.owner) && document_->objectToken(choice.owner) == choice.ownerToken;
     std::string reason;
@@ -1779,6 +1781,7 @@ void Inspector::drawReferenceDropChoice() {
         if (confirm && !cancel) queue(choice.owner, choice.path, mkRef(choice.pending));
         choice = ReferenceDropChoice{}; ImGui::CloseCurrentPopup();
     }
+    ui::centerCurrentModalIfAppearing();
     ImGui::EndPopup();
 }
 void Inspector::drawLuaVariableRow(int id, const std::string& path, const Property& p,
@@ -3712,6 +3715,7 @@ void Inspector::drawPasteComponents(int nodeId) {
     if (!error.empty()) ImGui::TextWrapped("%s", error.c_str());
     if (!componentMessage_.empty()) ImGui::TextWrapped("%s", componentMessage_.c_str());
     if (cancel || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    ui::centerCurrentModalIfAppearing();
     ImGui::EndPopup();
 }
 void Inspector::drawRemoveComponent(int nodeId) {
@@ -3730,7 +3734,9 @@ void Inspector::drawRemoveComponent(int nodeId) {
     }
     const auto viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowSize(ImVec2(std::min(420 * scale_, viewport->WorkSize.x - 24 * scale_), 0), ImGuiCond_Appearing);
+    ui::centerNextModal();
     if (!ImGui::BeginPopupModal("删除组件确认", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    ui::centerCurrentModalIfAppearing();
     const auto removal = document_->inspectRemoveComponent(nodeId, removalComponent_);
     if (removalDocument_ != document_ || removalNode_ != nodeId || removalToken_ != document_->objectToken(removalComponent_) || !removal.error.empty()) {
         ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return;

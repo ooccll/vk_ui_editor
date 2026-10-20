@@ -1718,7 +1718,9 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         if (ImGui::Button("打开输出目录")) ShellExecuteW(owner, L"open", u8path(s.result.value("output_directory", s.request.output)).c_str(), nullptr, nullptr, SW_SHOWNORMAL); record("atlas-open-output");
     }
     if (s.overwriteRequested) { s.overwriteRequested = false; ImGui::OpenPopup("确认覆盖输出"); }
+    ui::centerNextModal();
     if (ImGui::BeginPopupModal("确认覆盖输出", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ui::centerCurrentModalIfAppearing();
         ImGui::TextUnformatted("以下文件已存在，是否全部覆盖？");
         ImGui::BeginChild("atlas-overwrite-list", ImVec2(600 * scale, 120 * scale), ImGuiChildFlags_Borders);
         for (const auto& path : s.preview.value("existing", ordered_json::array())) ImGui::TextWrapped("%s", path.get<std::string>().c_str()); ImGui::EndChild();
@@ -1726,10 +1728,13 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         const int choice = ui::dialogButtons(record, confirm);
         if (choice == 0) { start(true); ImGui::CloseCurrentPopup(); }
         if (choice == 1) ImGui::CloseCurrentPopup();
+        ui::centerCurrentModalIfAppearing();
         ImGui::EndPopup();
     }
     if (s.newDirectoryRequested) { s.newDirectoryRequested = false; ImGui::OpenPopup("新建图集"); }
+    ui::centerNextModal();
     if (ImGui::BeginPopupModal("新建图集", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ui::centerCurrentModalIfAppearing();
         ImGui::TextWrapped("在以下目录中新建图集：\n%s", s.newDirectoryParent.c_str());
         ImGui::InputText("目录名称", s.newDirectoryName.data(), s.newDirectoryName.size());
         record("atlas-new-directory-name");
@@ -1754,10 +1759,13 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             s.error.clear();
             ImGui::CloseCurrentPopup();
         }
+        ui::centerCurrentModalIfAppearing();
         ImGui::EndPopup();
     }
     if (s.deleteRequested) { s.deleteRequested = false; ImGui::OpenPopup("确认删除图集资源"); }
+    ui::centerNextModal();
     if (ImGui::BeginPopupModal("确认删除图集资源", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ui::centerCurrentModalIfAppearing();
         const std::vector<std::string> paths = s.deletePaths.empty() ? std::vector<std::string>{s.deletePath} : s.deletePaths;
         if (paths.size() > 1) ImGui::TextWrapped("确定将选中的 %d 个资源移入回收站吗？", static_cast<int>(paths.size()));
         else ImGui::TextWrapped("确定将以下资源移入回收站吗？\n%s", paths.front().c_str());
@@ -1774,10 +1782,13 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             s.deletePaths.clear(); s.deletePath.clear(); changed = true; ImGui::CloseCurrentPopup();
         }
         if (choice == 1) { s.deletePaths.clear(); s.deletePath.clear(); ImGui::CloseCurrentPopup(); }
+        ui::centerCurrentModalIfAppearing();
         ImGui::EndPopup();
     }
     if (s.renameRequested) { s.renameRequested = false; ImGui::OpenPopup("重命名图集资源"); }
+    ui::centerNextModal();
     if (ImGui::BeginPopupModal("重命名图集资源", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ui::centerCurrentModalIfAppearing();
         ImGui::TextWrapped("资源：%s", s.renamePath.c_str());
         ImGui::InputText("新名称", s.renameName.data(), s.renameName.size());
         record("atlas-rename-name");
@@ -1785,10 +1796,13 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         const int choice = ui::dialogButtons(record, buttons);
         if (choice == 0) { renamePath(s.renamePath, s.renameName.data()); refreshAtlasImages(); changed = true; ImGui::CloseCurrentPopup(); }
         if (choice == 1) { s.renamePath.clear(); ImGui::CloseCurrentPopup(); }
+        ui::centerCurrentModalIfAppearing();
         ImGui::EndPopup();
     }
     if (s.overwriteSourceRequested) { s.overwriteSourceRequested = false; ImGui::OpenPopup("确认覆盖源图片"); }
+    ui::centerNextModal();
     if (ImGui::BeginPopupModal("确认覆盖源图片", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ui::centerCurrentModalIfAppearing();
         ImGui::TextWrapped("目标图片已存在，是否覆盖？\n%s", s.pendingCopyTarget.c_str());
         const ui::DialogButton buttons[] = {{"覆盖", "atlas-copy-overwrite", ui::kDangerButton}, {"跳过", "atlas-copy-skip"}};
         const int choice = ui::dialogButtons(record, buttons);
@@ -1798,6 +1812,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         }
         if (choice == 1) { s.pendingCopySource.clear(); s.pendingCopyTarget.clear(); refreshAtlasImages(); }
         if (choice == 0 || choice == 1) { changed = true; ImGui::CloseCurrentPopup(); }
+        ui::centerCurrentModalIfAppearing();
         ImGui::EndPopup();
     }
     ImGui::EndPopup();
