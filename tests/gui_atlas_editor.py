@@ -599,6 +599,80 @@ def main():
     assert over_ruler["atlas"]["dirMenuOpenFrames"] >= 2, over_ruler["atlas"]
     assert "atlas-new-directory" in over_ruler["controls"], over_ruler["controls"]
 
+    # 目录树改名：右键菜单「改名 / F2」进入就地编辑（和资源管理器一致），
+    # 回车提交、点别的目录失焦提交。
+    import shutil as _shutil
+    def at_checkpoint(report, label):
+        return next(e for e in report["events"] if e.get("label") == label)["atlas"]
+
+    def clear_rename_leftovers():
+        for leftover in ("A2", "A3", "A4"):
+            path = ATLAS / leftover
+            if path.exists():
+                _shutil.rmtree(path, ignore_errors=True)
+
+    fixture()
+    clear_rename_leftovers()
+    f2_rename = run(exe, "directory_inline_rename_f2", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 10, "op": "hover", "target": "atlas-directory-tree"},
+    ] + press(14, "f2") + [
+        {"frame": 18, "op": "atlas-checkpoint", "label": "active"},
+    ] + replace_active_text(22, "A2") + press(30, "enter") + [
+        {"frame": 46, "op": "atlas-checkpoint", "label": "renamed"},
+    ], frames=50)
+    f2_event = next(e for e in f2_rename["events"] if e.get("label") == "active")
+    f2_active = f2_event["atlas"]
+    assert f2_active["dirRenameActive"] and f2_active["dirRenamePath"].endswith("\\A"), f2_active
+    assert f2_active["dirRenameName"] == "A" and "atlas-dir-rename" in f2_event["controls"], f2_event["controls"]
+    f2_done = at_checkpoint(f2_rename, "renamed")
+    assert not f2_done["dirRenameActive"], f2_done
+    assert Path(f2_done["selectedDir"]).resolve() == (ATLAS / "A2").resolve(), f2_done
+    assert (ATLAS / "A2").is_dir() and not (ATLAS / "A").exists(), f2_done
+
+    fixture()
+    clear_rename_leftovers()
+    blur_rename = run(exe, "directory_inline_rename_blur", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 10, "op": "hover", "target": "atlas-directory-tree"},
+    ] + press(14, "f2") + replace_active_text(22, "A3") + click(30, "atlas-dir:B") + [
+        {"frame": 50, "op": "atlas-checkpoint", "label": "blurred"},
+    ], frames=54)
+    blur_done = at_checkpoint(blur_rename, "blurred")
+    assert not blur_done["dirRenameActive"] and (ATLAS / "A3").is_dir(), blur_done
+    assert Path(blur_done["selectedDir"]).resolve() == (ATLAS / "B").resolve(), blur_done
+
+    fixture()
+    clear_rename_leftovers()
+    menu_base = run(exe, "directory_inline_rename_menu_base", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+    ], frames=10)
+    rename_row = menu_base["controls"]["atlas-dir:A"]
+    rename_x = (rename_row[0] + rename_row[2]) / 2
+    rename_y = (rename_row[1] + rename_row[3]) / 2
+    menu_rename = run(exe, "directory_inline_rename_menu", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 8, "op": "pointer", "x": rename_x, "y": rename_y},
+        {"frame": 9, "op": "pointer", "x": rename_x, "y": rename_y, "down": True, "button": 1},
+        {"frame": 10, "op": "pointer", "x": rename_x, "y": rename_y, "down": False, "button": 1},
+        {"frame": 14, "op": "atlas-checkpoint", "label": "menu"},
+    ] + click(20, "atlas-dir-rename-menu") + [
+        {"frame": 28, "op": "atlas-checkpoint", "label": "active"},
+    ] + replace_active_text(32, "A4") + press(40, "enter") + [
+        {"frame": 56, "op": "atlas-checkpoint", "label": "renamed"},
+    ], frames=60)
+    menu_event = next(e for e in menu_rename["events"] if e.get("label") == "menu")
+    assert "atlas-dir-rename-menu" in menu_event["controls"], menu_event["controls"]
+    menu_event = next(e for e in menu_rename["events"] if e.get("label") == "active")
+    menu_active = menu_event["atlas"]
+    assert menu_active["dirRenameActive"] and menu_active["dirRenamePath"].endswith("\\A"), menu_active
+    assert "atlas-dir-rename" in menu_event["controls"], menu_event["controls"]
+    menu_done = at_checkpoint(menu_rename, "renamed")
+    assert not menu_done["dirRenameActive"] and (ATLAS / "A4").is_dir(), menu_done
+
+    clear_rename_leftovers()
+    fixture()
+
     # 新建图集名称必须由用户输入，且严格只允许 ASCII 英文字母和数字。
     fixture()
     empty_name = run(exe, "new_directory_empty_name", [

@@ -79,6 +79,11 @@ struct State {
     std::string selectedImage;
     std::unordered_set<std::string> selectedImages;
     std::string selectionAnchor;
+    // Inline rename of a directory row in the tree (Windows Explorer style).
+    bool dirRenameActive = false, dirRenameFocusPending = false;
+    bool dirRenameCommitPending = false, dirRenameCommitOnBlur = false;
+    std::string dirRenamePath;
+    std::array<char, 512> dirRenameName{};
     bool inlineRenameActive = false, inlineRenameFocusPending = false;
     bool inlineRenameCommitPending = false;
     // True when the pending commit came from losing focus (clicking another
@@ -207,6 +212,8 @@ State& state() { static State s; return s; }
 bool busy() { return state().pending.valid(); }
 void openExplorer(const std::string& path);
 void refreshSubdirs(State& s);
+void clearDirRename(State& s);
+bool beginDirRename(State& s, const std::string& path);
 std::vector<std::string> picker(HWND owner, const std::string& initial, bool folder);
 fs::path textPath(const std::string& text) {
     const int utf8Length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
@@ -491,6 +498,14 @@ void refreshSubdirs(State& s) {
 }
 void refreshAtlasImages();
 bool renamePath(const std::string& path, const std::string& name);
+void clearDirRename(State& s) {
+    s.dirRenameActive = false;
+    s.dirRenameFocusPending = false;
+    s.dirRenameCommitPending = false;
+    s.dirRenameCommitOnBlur = false;
+    s.dirRenamePath.clear();
+    s.dirRenameName.fill('\0');
+}
 void clearInlineRename(State& s) {
     s.inlineRenameActive = false;
     s.inlineRenameFocusPending = false;
@@ -500,10 +515,53 @@ void clearInlineRename(State& s) {
     s.inlineRenameName.fill('\0');
     s.inlineRenameInputId = 0;
 }
+bool sameNameIgnoringCase(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) return false;
+    return true;
+}
+bool beginDirRename(State& s, const std::string& path) {
+    // The atlas root is fixed by the packer layout, so it cannot be renamed inline.
+    if (path.empty() || path == s.atlasRoot) return false;
+    const auto name = pathText(textPath(path).filename());
+    if (name.empty()) return false;
+    clearInlineRename(s);
+    s.dirRenamePath = path;
+    std::snprintf(s.dirRenameName.data(), s.dirRenameName.size(), "%s", name.c_str());
+    s.dirRenameActive = true;
+    s.dirRenameFocusPending = true;
+    s.dirRenameCommitPending = false;
+    s.dirRenameCommitOnBlur = false;
+    s.error.clear();
+    return true;
+}
+bool commitDirRename(State& s) {
+    if (!s.dirRenameActive || s.dirRenamePath.empty()) return true;
+    // Like the thumbnail rename: losing focus always leaves the edit state, Enter keeps
+    // the field open so a rejected name can be corrected in place.
+    const bool commitOnBlur = s.dirRenameCommitOnBlur;
+    s.dirRenameCommitOnBlur = false;
+    auto fail = [&]() {
+        if (commitOnBlur) clearDirRename(s);
+        else s.dirRenameFocusPending = true;
+        return false;
+    };
+    const std::string name = s.dirRenameName.data();
+    if (name.empty()) { s.error = "名称无效"; return fail(); }
+    if (sameNameIgnoringCase(name, pathText(textPath(s.dirRenamePath).filename()))) {
+        clearDirRename(s);
+        return true;
+    }
+    if (!renamePath(s.dirRenamePath, name)) return fail();
+    clearDirRename(s);
+    return true;
+}
 bool beginInlineRename(State& s, const std::string& path) {
     if (path.empty() || !s.selectedImages.count(path)) return false;
     const auto stem = pathText(textPath(path).stem());
     if (stem.empty()) return false;
+    clearDirRename(s);
     s.inlineRenamePath = path;
     std::snprintf(s.inlineRenameName.data(), s.inlineRenameName.size(), "%s", stem.c_str());
     s.inlineRenameActive = true;
@@ -512,12 +570,6 @@ bool beginInlineRename(State& s, const std::string& path) {
     s.inlineRenameCommitOnBlur = false;
     s.inlineRenameInputId = 0;
     s.error.clear();
-    return true;
-}
-bool sameNameIgnoringCase(const std::string& a, const std::string& b) {
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); ++i)
-        if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) return false;
     return true;
 }
 bool commitInlineRename(State& s) {
@@ -1050,34 +1102,56 @@ bool drawAtlasTree(const Record& record) {
             }
             record((std::string("atlas-tree-toggle:") + rel).c_str()); ImGui::SameLine(0, 4.0f);
         } else ImGui::Dummy(ImVec2(ImGui::GetFrameHeight(), 0)), ImGui::SameLine(0, 4.0f);
-        // AllowDoubleClick makes ImGui suppress the second release of a double-click
-        // (ButtonBehavior's is_double_click_release), so the click action below runs
-        // once per single click instead of once per release.
-        const bool clicked = ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick);
-        const bool doubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-        if (clicked && !doubleClicked) {
-            clearPendingFilteredReveal(s);
-            // Re-clicking the current directory must not reload it (which releases
-            // its textures, clears the selected image and rescans the directory),
-            // and no click may move the tree: reveal only stays for callers that
-            // locate a directory on purpose.
-            if (dir != s.selectedDir) s.pendingSelectedDir = dir;
-            // Selecting a directory also opens its children; the arrow still owns collapsing.
-            if (hasChild) s.treeOpen[dir] = true;
-        }
-        if (doubleClicked && s.treeSearch[0]) {
-            // Capture a path and viewport offset, never a reference into treeRows.
-            clearPendingFilteredReveal(s);
-            s.pendingSelectedDir = dir;
-            s.treeSearch[0] = '\0'; s.treeSearchKey.clear();
-            s.treeScrollTop = false; s.ensureDirVisible = false;
-            expandPath(s, dir, false);
-            const auto& viewport = ImGui::GetCurrentWindow()->InnerRect;
-            s.reveal.path = dir;
-            s.reveal.requestedFrame = ImGui::GetFrameCount();
-            s.reveal.anchor = ImGui::GetItemRectMin().y >= viewport.Min.y &&
-                              ImGui::GetItemRectMax().y <= viewport.Max.y;
-            s.reveal.viewportY = ImGui::GetItemRectMin().y - viewport.Min.y;
+        // 目录改名：输入框就地替换行标签，回车提交、Esc 取消、点别处失焦提交（与缩略图改名一致）。
+        const bool renaming = s.dirRenameActive && s.dirRenamePath == dir;
+        if (renaming) {
+            ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x));
+            if (s.dirRenameFocusPending) {
+                ImGui::SetKeyboardFocusHere();
+                s.dirRenameFocusPending = false;
+            }
+            const bool submitted = ImGui::InputText("##atlas-dir-rename", s.dirRenameName.data(),
+                s.dirRenameName.size(), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+            record("atlas-dir-rename");
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+                clearDirRename(s);
+            } else if (submitted) {
+                s.dirRenameCommitPending = true;
+                s.dirRenameCommitOnBlur = false;
+            } else if (ImGui::IsItemDeactivated()) {
+                s.dirRenameCommitPending = true;
+                s.dirRenameCommitOnBlur = true;
+            }
+        } else {
+            // AllowDoubleClick makes ImGui suppress the second release of a double-click
+            // (ButtonBehavior's is_double_click_release), so the click action below runs
+            // once per single click instead of once per release.
+            const bool clicked = ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick);
+            const bool doubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+            if (clicked && !doubleClicked) {
+                clearPendingFilteredReveal(s);
+                // Re-clicking the current directory must not reload it (which releases
+                // its textures, clears the selected image and rescans the directory),
+                // and no click may move the tree: reveal only stays for callers that
+                // locate a directory on purpose.
+                if (dir != s.selectedDir) s.pendingSelectedDir = dir;
+                // Selecting a directory also opens its children; the arrow still owns collapsing.
+                if (hasChild) s.treeOpen[dir] = true;
+            }
+            if (doubleClicked && s.treeSearch[0]) {
+                // Capture a path and viewport offset, never a reference into treeRows.
+                clearPendingFilteredReveal(s);
+                s.pendingSelectedDir = dir;
+                s.treeSearch[0] = '\0'; s.treeSearchKey.clear();
+                s.treeScrollTop = false; s.ensureDirVisible = false;
+                expandPath(s, dir, false);
+                const auto& viewport = ImGui::GetCurrentWindow()->InnerRect;
+                s.reveal.path = dir;
+                s.reveal.requestedFrame = ImGui::GetFrameCount();
+                s.reveal.anchor = ImGui::GetItemRectMin().y >= viewport.Min.y &&
+                                  ImGui::GetItemRectMax().y <= viewport.Max.y;
+                s.reveal.viewportY = ImGui::GetItemRectMin().y - viewport.Min.y;
+            }
         }
         if (selected && s.ensureDirVisible) {
             ImGui::SetScrollHereY(0.5f); s.ensureDirVisible = false; ++s.selectionReveals;
@@ -1124,7 +1198,7 @@ bool drawAtlasTree(const Record& record) {
         // behind the dialog is also treated as a directory click.
         const ImRect rowRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         const ImVec2 mouse = ImGui::GetIO().MousePos;
-        if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+        if (!renaming && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
             rowRect.Contains(mouse) &&
             ImRect(s.dialogMin, s.dialogMax).Contains(mouse)) {
             s.contextMenuDir = dir;
@@ -1139,6 +1213,16 @@ bool drawAtlasTree(const Record& record) {
         if (indent > 0.0f) ImGui::Unindent(indent);
         ImGui::PopID();
     }
+    if (s.dirRenameCommitPending) {
+        s.dirRenameCommitPending = false;
+        commitDirRename(s);
+    }
+    // F2 over the tree starts the Windows-style inline rename of the current directory.
+    const auto& treeIo = ImGui::GetIO();
+    if (!s.dirRenameActive && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && !treeIo.WantTextInput &&
+        !ImGui::IsAnyItemActive() && !treeIo.KeyCtrl && !treeIo.KeyShift && !treeIo.KeyAlt && !treeIo.KeySuper &&
+        ImGui::IsKeyPressed(ImGuiKey_F2, false))
+        beginDirRename(s, s.selectedDir);
     if (s.atlasDirs.size() == 1) ImGui::TextDisabled("暂无图集子目录");
     return changed;
 }
@@ -1492,7 +1576,9 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         if (ImGui::MenuItem("打开目录")) openExplorer(dir);
         if (ImGui::MenuItem("新建图集")) openNewDirectory(dir);
         record("atlas-new-directory");
-        if (ImGui::MenuItem("重命名")) openRename(dir);
+        // Windows-style inline rename; the atlas root itself stays fixed.
+        if (ImGui::MenuItem("改名", "F2", false, !dir.empty() && dir != s.atlasRoot)) beginDirRename(s, dir);
+        record("atlas-dir-rename-menu");
         if (ImGui::MenuItem("移入回收站")) openDelete(dir);
         ImGui::EndPopup();
     }
@@ -2242,6 +2328,8 @@ ordered_json testState() {
         {"selectedImage", s.selectedImage}, {"selectedImages", selectedThumbnailPaths(s)}, {"selectionAnchor", s.selectionAnchor},
         {"inlineRenameActive", s.inlineRenameActive}, {"inlineRenamePath", s.inlineRenamePath},
         {"inlineRenameName", s.inlineRenameName.data()},
+        {"dirRenameActive", s.dirRenameActive}, {"dirRenamePath", s.dirRenamePath},
+        {"dirRenameName", s.dirRenameName.data()},
         {"pendingSelectedDir", s.pendingSelectedDir}, {"treeSearch", s.treeSearch.data()}, {"gridView", s.gridView},
         {"newDirectoryParent", s.newDirectoryParent}, {"newDirectoryName", s.newDirectoryName.data()},
         {"thumbnailSize", s.thumbnailSize}, {"previewMode", s.previewMode},
