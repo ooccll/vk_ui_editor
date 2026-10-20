@@ -1041,8 +1041,15 @@ bool drawAtlasTree(const Record& record) {
         // opened here becomes a child of that window and repeated right-clicks
         // can make Dear ImGui trim the modal popup from the stack. Capture the
         // row target and open the shared menu after the table is closed.
+        // IsMouseHoveringRect is clipped to the tree, but it does not know that
+        // a modal is open. Require the release to belong to this row and to land
+        // inside the atlas dialog, otherwise a right-click on the main window
+        // behind the dialog is also treated as a directory click.
+        const ImRect rowRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
         if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
-            ImGui::IsMouseHoveringRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax())) {
+            rowRect.Contains(mouse) &&
+            ImRect(s.dialogMin, s.dialogMax).Contains(mouse)) {
             s.contextMenuDir = dir;
             s.contextMenuRequested = true;
         }

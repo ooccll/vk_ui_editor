@@ -26,7 +26,10 @@ def image(path: Path, color, size=(13, 9)):
 
 def fixture():
     # Keep the tree small enough for deterministic thumbnail and directory order checks.
-    for path in (PREFABS, ATLAS / "A" / "子目录", ATLAS / "B", ATLAS / "C", EXTERNAL / "导入目录" / "子目录"):
+    for path in (PREFABS, ATLAS / "A" / "子目录", ATLAS / "B", ATLAS / "C",
+                 ATLAS / "Bag" / "ChildTabIcon" / "Normal",
+                 ATLAS / "Bag" / "ChildTabIcon" / "Selected",
+                 EXTERNAL / "导入目录" / "子目录"):
         path.mkdir(parents=True, exist_ok=True)
     # One scrollable sibling subtree: its filtered view is what makes
     # 「双击清空过滤不移动目录树」可断言（行数超过一屏，居中定位才会真的滚动）。
@@ -507,6 +510,24 @@ def main():
     assert repeated["atlas"]["open"] is True, repeated["atlas"]
     assert repeated["atlas"]["dirMenuOpenFrames"] >= 2, repeated["atlas"]
     assert "atlas-new-directory" in repeated["controls"], repeated["controls"]
+
+    # Expanding a real nested branch before right-clicking its directory must
+    # keep the modal alive. This mirrors Bag/ChildTabIcon in the game project,
+    # including the nested Normal/Selected children.
+    nested_menu_base = run(exe, "directory_context_menu_nested_base", [
+        {"frame": 2, "op": "atlas-editor-open"},
+    ] + click(4, "atlas-tree-toggle:Bag"), frames=10)
+    nested_row = nested_menu_base["controls"]["atlas-dir:Bag\\ChildTabIcon"]
+    nested_x = (nested_row[0] + nested_row[2]) / 2
+    nested_y = (nested_row[1] + nested_row[3]) / 2
+    nested_menu = run(exe, "directory_context_menu_nested", [
+        {"frame": 2, "op": "atlas-editor-open"},
+    ] + click(4, "atlas-tree-toggle:Bag"), frames=20, extra=[
+        "--rclick", f"rclick:{nested_x:.0f},{nested_y:.0f};hover:5,5;hover:6,6",
+    ])
+    assert nested_menu["atlas"]["open"] is True, nested_menu["atlas"]
+    assert nested_menu["atlas"]["dirMenuOpenFrames"] >= 2, nested_menu["atlas"]
+    assert "atlas-new-directory" in nested_menu["controls"], nested_menu["controls"]
 
     # 新建图集名称必须由用户输入，且严格只允许 ASCII 英文字母和数字。
     fixture()
