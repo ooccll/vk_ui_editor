@@ -1340,7 +1340,7 @@ void drawPathTitle(const char* label, const char* titleId, const char* buttonId,
     record(titleId);
     ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x);
     ImGui::BeginDisabled(path.empty());
-    const bool open = folderIconButton((std::string("##") + buttonId).c_str(), "打开目录");
+    const bool open = folderIconButton((std::string("##") + buttonId).c_str(), "打开目录并选中文件");
     ImGui::EndDisabled();
     record(buttonId);
     if (open && !path.empty()) openExplorer(path);
@@ -1793,10 +1793,15 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         if (s.request.pack && s.atlasBrowserLoading && !s.preview.value("ok", false)) {
             ImGui::TextDisabled("正在加载图集信息…");
         } else if (s.preview.value("ok", false)) {
-            std::string productDirectory;
-            if (s.preview.contains("targets") && !s.preview["targets"].empty())
-                productDirectory = u8path(s.preview["targets"].front().get<std::string>()).parent_path().u8string();
-            drawPathTitle("图集成品保存路径", "atlas-output-path-title", "atlas-open-output-directory", productDirectory, record);
+            // Point the shortcut at the packed PNG so Explorer selects it. The
+            // directory is used while the atlas has not been produced yet.
+            std::string productFile;
+            for (const auto& target : s.preview.value("targets", ordered_json::array())) {
+                const auto path = target.get<std::string>();
+                if (productFile.empty()) productFile = path;
+                if (isPng(u8path(path))) { productFile = path; break; }
+            }
+            drawPathTitle("图集成品保存路径", "atlas-output-path-title", "atlas-open-output-directory", productFile, record);
             for (size_t i = 0; i < s.preview["targets"].size(); ++i) {
                 const auto& target = s.preview["targets"][i];
                 std::string id = "##atlas-target-" + std::to_string(i);
