@@ -81,6 +81,9 @@ struct State {
     std::string selectionAnchor;
     bool inlineRenameActive = false, inlineRenameFocusPending = false;
     bool inlineRenameCommitPending = false;
+    // True when the pending commit came from losing focus (clicking another
+    // thumbnail or the canvas) instead of Enter. A blur always ends the edit.
+    bool inlineRenameCommitOnBlur = false;
     std::string inlineRenamePath;
     std::array<char, 1024> inlineRenameName{};
     ImGuiID inlineRenameInputId = 0;
@@ -461,6 +464,7 @@ void clearInlineRename(State& s) {
     s.inlineRenameActive = false;
     s.inlineRenameFocusPending = false;
     s.inlineRenameCommitPending = false;
+    s.inlineRenameCommitOnBlur = false;
     s.inlineRenamePath.clear();
     s.inlineRenameName.fill('\0');
     s.inlineRenameInputId = 0;
@@ -474,17 +478,40 @@ bool beginInlineRename(State& s, const std::string& path) {
     s.inlineRenameActive = true;
     s.inlineRenameFocusPending = true;
     s.inlineRenameCommitPending = false;
+    s.inlineRenameCommitOnBlur = false;
     s.inlineRenameInputId = 0;
     s.error.clear();
     return true;
 }
+bool sameNameIgnoringCase(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) return false;
+    return true;
+}
 bool commitInlineRename(State& s) {
     if (!s.inlineRenameActive || s.inlineRenamePath.empty()) return true;
+    // Losing focus (clicking another thumbnail, the canvas, a directory, ...) must
+    // always leave the edit state. Only Enter keeps the field open so an invalid
+    // name can be corrected in place.
+    const bool commitOnBlur = s.inlineRenameCommitOnBlur;
+    s.inlineRenameCommitOnBlur = false;
+    auto fail = [&]() {
+        if (commitOnBlur) clearInlineRename(s);
+        else s.inlineRenameFocusPending = true;
+        return false;
+    };
     const std::string stem = s.inlineRenameName.data();
-    if (stem.empty()) { s.error = "名称无效"; s.inlineRenameFocusPending = true; return false; }
+    if (stem.empty()) { s.error = "名称无效"; return fail(); }
     const auto extension = pathText(textPath(s.inlineRenamePath).extension());
-    const bool renamed = renamePath(s.inlineRenamePath, stem + (extension.empty() ? ".png" : extension));
-    if (!renamed) { s.inlineRenameFocusPending = true; return false; }
+    // Keeping the current name (or only changing its case) is not an error: a blur
+    // used to report "目标名称已存在" and re-focus the field, so clicking another
+    // thumbnail could never leave the edit state.
+    if (sameNameIgnoringCase(stem, pathText(textPath(s.inlineRenamePath).stem()))) {
+        clearInlineRename(s);
+        return true;
+    }
+    if (!renamePath(s.inlineRenamePath, stem + (extension.empty() ? ".png" : extension))) return fail();
     clearInlineRename(s);
     refreshAtlasImages();
     return true;
@@ -502,8 +529,15 @@ bool drawInlineRenameInput(State& s, const std::string& path, const ImVec2& pos,
         s.inlineRenameName.size(), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
     s.inlineRenameInputId = ImGui::GetItemID();
     record("atlas-inline-rename");
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) clearInlineRename(s);
-    else if (submitted || ImGui::IsItemDeactivated()) s.inlineRenameCommitPending = true;
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        clearInlineRename(s);
+    } else if (submitted) {
+        s.inlineRenameCommitPending = true;
+        s.inlineRenameCommitOnBlur = false;
+    } else if (ImGui::IsItemDeactivated()) {
+        s.inlineRenameCommitPending = true;
+        s.inlineRenameCommitOnBlur = true;
+    }
     return true;
 }
 void repairThumbnailSelection(State& s) {

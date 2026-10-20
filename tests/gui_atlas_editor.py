@@ -313,6 +313,20 @@ def thumbnail_selection_regression(exe):
     assert (ATLAS / "A" / "blurred.png").is_file() and not (ATLAS / "A" / "a.png").exists(), blurred_atlas
     assert blurred_atlas["selectedImage"] == b and not blurred_atlas["inlineRenameActive"], blurred_atlas
 
+    # 不改名就直接点别的缩略图同样要退出改名状态：旧实现把它当成重名报错并重新聚焦，
+    # 点多少下都退不出来。
+    fixture()
+    make_ascii_images()
+    a, b = [str(ATLAS / "A" / name) for name in ("a.png", "b.png")]
+    unchanged = run(exe, "thumbnail_inline_rename_blur_unchanged", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+    ] + click(12, "atlas-thumbnail:" + a) + press(18, "f2") + click(26, "atlas-thumbnail:" + b) +
+        [{"frame": 46, "op": "atlas-checkpoint", "label": "unchanged"}], frames=50)
+    unchanged_atlas = next(e for e in unchanged["events"] if e.get("label") == "unchanged")["atlas"]
+    assert not unchanged_atlas["inlineRenameActive"], unchanged_atlas
+    assert unchanged_atlas["selectedImage"] == b, unchanged_atlas
+    assert (ATLAS / "A" / "a.png").is_file() and not unchanged_atlas["error"], unchanged_atlas
+
     fixture()
     make_ascii_images()
     a = str(ATLAS / "A" / "a.png")
