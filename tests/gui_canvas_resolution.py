@@ -72,6 +72,20 @@ def size_actions(width, height, start=4):
             click(start + 20, "preview-canvas-apply"))
 
 
+def wheel_actions(ticks, shifted=False):
+    """聚焦宽度输入框后滚轮调值，Enter 提交再应用。"""
+    events = click(4, "preview-canvas-size") + click(8, "preview-canvas-width")
+    if shifted:
+        events += [{"frame": 11, "op": "key", "key": "shift", "down": True},
+                   {"frame": 12, "op": "wheel", "ticks": ticks},
+                   {"frame": 13, "op": "key", "key": "shift", "down": False}]
+    else:
+        events += [{"frame": 12, "op": "wheel", "ticks": ticks}]
+    return events + [{"frame": 15, "op": "key", "key": "enter", "down": True},
+                     {"frame": 16, "op": "key", "key": "enter", "down": False}] + \
+        click(20, "preview-canvas-apply")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path,
@@ -90,6 +104,13 @@ def main():
 
     tall = run(args.exe, "tall", actions=size_actions(800, 1200), frames=42)
     assert tall["imageSize"] == [800, 1200], tall
+
+    wheeled = run(args.exe, "wheel", actions=wheel_actions(2), frames=34)
+    assert wheeled["imageSize"] == [1602, 900], wheeled
+    assert "渲染 1602x900" in wheeled["status"], wheeled["status"]
+
+    wheeled_shift = run(args.exe, "wheel_shift", actions=wheel_actions(2, shifted=True), frames=34)
+    assert wheeled_shift["imageSize"] == [1620, 900], wheeled_shift
 
     for value in (0, -1, 100001):
         invalid = run(args.exe, f"invalid_{value}", actions=click(4, "preview-canvas-size") +

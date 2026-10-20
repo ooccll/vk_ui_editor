@@ -229,12 +229,30 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
     if (ImGui::BeginPopup("##preview-canvas-size", ImGuiWindowFlags_NoSavedSettings)) {
         ImGui::TextUnformatted("预览画布尺寸");
         ImGui::Text("当前：%d×%d", st.canvas.previewCanvasWidth, st.canvas.previewCanvasHeight);
-        ImGui::SetNextItemWidth(180.0f * app.theme.scale);
-        ImGui::InputInt("宽##preview-canvas-width", &st.canvas.previewCanvasWidthDraft, 1, 100);
-        recordUiControl(st, "preview-canvas-width");
-        ImGui::SetNextItemWidth(180.0f * app.theme.scale);
-        ImGui::InputInt("高##preview-canvas-height", &st.canvas.previewCanvasHeightDraft, 1, 100);
-        recordUiControl(st, "preview-canvas-height");
+        // 标签固定在左侧；InputInt 会强制附带 -/+ 按钮，这里改用 InputScalar 的无步进模式。
+        // 输入框正在编辑且鼠标悬停其上时，滚轮可调整数值（Shift 加速）。
+        auto canvasSizeInput = [&](const char* label, const char* id, int& value, const char* control) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(label);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(180.0f * app.theme.scale);
+            ImGui::InputScalar(id, ImGuiDataType_S32, &value, nullptr, nullptr, "%d");
+            recordUiControl(st, control);
+            if (ImGui::IsItemActive() && ImGui::IsItemHovered()) {
+                const int ticks = static_cast<int>(ImGui::GetIO().MouseWheel);
+                if (ticks != 0) {
+                    const int step = ImGui::GetIO().KeyShift ? 10 : 1;
+                    value = std::clamp(value + ticks * step,
+                                       kMinPreviewCanvasDimension, kMaxPreviewCanvasDimension);
+                    // 编辑态下 ImGui 使用内部文本缓冲，需显式重载，否则失焦时旧文本会写回。
+                    if (auto* state = ImGui::GetInputTextState(ImGui::GetItemID()))
+                        state->ReloadUserBufAndKeepSelection();
+                    ImGui::MarkItemEdited(ImGui::GetItemID());
+                }
+            }
+        };
+        canvasSizeInput("宽", "##preview-canvas-width", st.canvas.previewCanvasWidthDraft, "preview-canvas-width");
+        canvasSizeInput("高", "##preview-canvas-height", st.canvas.previewCanvasHeightDraft, "preview-canvas-height");
         if (!st.canvas.previewCanvasSizeError.empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
             ImGui::TextWrapped("%s", st.canvas.previewCanvasSizeError.c_str());
