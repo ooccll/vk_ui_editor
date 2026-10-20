@@ -497,6 +497,21 @@ def main():
     assert menu["atlas"]["dirMenuOpenFrames"] >= 2, menu["atlas"]
     assert "atlas-new-directory" in menu["controls"], menu["controls"]
 
+    # 右键别的目录行时，该行同时成为当前目录（与左键一致），中间列表随之切换，
+    # 菜单目标与当前目录不会分叉。
+    select_row = menu_base["controls"]["atlas-dir:B"]
+    select_x = (select_row[0] + select_row[2]) / 2
+    select_y = (select_row[1] + select_row[3]) / 2
+    select_menu = run(exe, "directory_context_menu_selects_row", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A" / "子目录")},
+    ], frames=20, extra=[
+        "--rclick", f"rclick:{select_x:.0f},{select_y:.0f};hover:5,5;hover:6,6",
+    ])
+    assert Path(select_menu["atlas"]["selectedDir"]).resolve() == (ATLAS / "B").resolve(), select_menu["atlas"]
+    assert {Path(path).name for path in select_menu["atlas"]["atlasImages"]} == {"乙.png"}, select_menu["atlas"]
+    assert select_menu["atlas"]["dirMenuOpenFrames"] >= 2, select_menu["atlas"]
+    assert "atlas-new-directory" in select_menu["controls"], select_menu["controls"]
+
     # Repeated right-clicks on different rows must keep the modal alive while
     # the shared directory menu is reopened at the latest row.
     repeat_targets = ["atlas-dir:A", "atlas-dir:B", "atlas-dir:C", "atlas-dir:.", "atlas-dir:A"]

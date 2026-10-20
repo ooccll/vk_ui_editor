@@ -1052,6 +1052,12 @@ bool drawAtlasTree(const Record& record) {
             ImRect(s.dialogMin, s.dialogMax).Contains(mouse)) {
             s.contextMenuDir = dir;
             s.contextMenuRequested = true;
+            // Windows Explorer also makes the right-clicked row the current one.
+            // Select it exactly like a left click (no scroll, expand children) so
+            // the menu target and the middle pane always show the same directory.
+            clearPendingFilteredReveal(s);
+            if (dir != s.selectedDir) s.pendingSelectedDir = dir;
+            if (hasChild) s.treeOpen[dir] = true;
         }
         if (indent > 0.0f) ImGui::Unindent(indent);
         ImGui::PopID();
