@@ -619,6 +619,7 @@ struct EditorBridge::Impl {
                         if (method != "tools/list" && method != "tools/call") result = {{"bridge_error", "Editor method is not exposed"}};
                         else {
                             auto item = std::make_shared<BridgeRequest>(); item->request = request; dispatched = item;
+                            item->receivedAtTick = GetTickCount64();
                             auto future = item->response.get_future();
                             { std::lock_guard<std::mutex> lock(mutex); requests.push_back(item); }
                             bool completed = false;
@@ -649,8 +650,10 @@ struct EditorBridge::Impl {
                         // acknowledgement avoids both data loss and blocking FlushFileBuffers.
                         unsigned char acknowledgement = 0;
                         if (transfer(listener.value, &acknowledgement, 1, false, stopEvent.value,
-                                 GetTickCount64() + 5000) && acknowledgement == 1 && dispatched)
+                                 GetTickCount64() + 5000) && acknowledgement == 1 && dispatched) {
+                            dispatched->deliveredAtTick = GetTickCount64();
                             dispatched->responseDelivered.store(true);
+                        }
                     }
                 }
             } catch (const std::exception&) { /* malformed peers cannot take down the editor */ }

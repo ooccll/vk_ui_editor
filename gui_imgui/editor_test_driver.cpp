@@ -17,6 +17,7 @@
 namespace editor {
 
 static ordered_json aiTestReport(Application& app);
+static std::map<std::string, std::future<ordered_json>> aiTestReplies;
 static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_json& action, ordered_json& details, std::string& error);
 
 // 开发用：把一次鼠标事件注入 ImGui 输入队列（供 --hover/--click/--rclick 脚本化验证界面交互）
@@ -118,6 +119,9 @@ static ordered_json aiTestReport(Application& app) {
         {"permission", int(app.ai.permission)}, {"activePermission", int(app.ai.activePermission)}, {"turnId", app.ai.turnId},
         {"approval", app.ai.approval}, {"question", app.ai.question}, {"skillDirectories", app.ai.skillDirectories}, {"imeComposing", aiImeComposing(app)}, {"imeEnterBlocked", aiImeEnterBlocked(app)},
         {"editingFinished", app.ai.commands.editingFinished()}, {"summary", app.ai.commands.summary()},
+        {"performance", {{"session", app.ai.performance.session}, {"tools", app.ai.performance.rows}, {"localPhases", app.ai.performance.localPhases},
+            {"toolCalls", app.ai.performance.calls}, {"cacheHits", app.ai.performance.cacheHits},
+            {"cacheMisses", app.ai.performance.cacheMisses}, {"cacheBytes", app.ai.performance.cacheBytes}}},
         {"context", app.ai.commands.editingFinished() ? app.ai.commands.completion() : app.ai.commands.document() ? app.ai.commands.call("prefab_get_context", ordered_json::object()) : ordered_json()}};
 }
 
@@ -174,11 +178,40 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
             const int id = arguments["object"].value("id", -1);
             if (app.ai.commands.document()->validObject(id)) arguments["object"]["token"] = app.ai.commands.document()->objectToken(id);
         }
-        auto result = app.ai.commands.call(tool, arguments); details["result"] = result;
-        if (!aiPauseTool(app, tool, arguments, result)) {
-            if (tool == "prefab_apply_operations" && result.value("ok", false)) aiRepairViews(app);
-            announceAiCompletion(app);
+        if (action.value("bridge", false)) {
+            if (app.ai.waiting) error = "another tool request is pending";
+            else {
+                auto request = std::make_shared<prefab_ai::BridgeRequest>();
+                request->request = {{"method", "tools/call"}, {"params", {{"name", tool}, {"arguments", arguments}}}};
+                request->receivedAtTick = GetTickCount64();
+                aiTestReplies[action.value("label", "tool")] = request->response.get_future();
+                app.ai.waiting = request; app.ai.nextToolPollAt = 0;
+                details["queued"] = true;
+            }
+        } else {
+            const auto toolStart = std::chrono::steady_clock::now();
+            auto result = callAiTool(app, tool, arguments); details["result"] = result;
+            details["toolMs"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - toolStart).count();
+            if (!aiPauseTool(app, tool, arguments, result)) {
+                if (tool == "prefab_apply_operations" && result.value("ok", false)) aiRepairViews(app);
+                announceAiCompletion(app);
+            }
         }
+    } else if (op == "ai-test-resource-delay") {
+        const auto readyAt = GetTickCount64() + action.value("ms", 150u);
+        const auto search = app.ai.commands.searchResources;
+        app.ai.commands.searchResources = [readyAt, search](const ordered_json& query) -> ordered_json {
+            if (GetTickCount64() < readyAt) return {{"loading", true}, {"items", ordered_json::array()}};
+            return search(query);
+        };
+    } else if (op == "ai-test-redraw") {
+        st.preview.noText = action.value("noText", st.preview.noText);
+        st.preview.previewInvalidated = true;
+        if (!renderPrefab(app, st, st.currentAbs, true)) error = "test redraw failed";
+    } else if (op == "ai-test-take-result") {
+        const auto found = aiTestReplies.find(action.value("label", "tool"));
+        details["ready"] = found != aiTestReplies.end() && found->second.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready;
+        if (details["ready"] == true) { details["result"] = found->second.get(); aiTestReplies.erase(found); }
     } else if (op == "ai-test-text") {
         if (!app.ai.active || !aiStopAfterEditing(app)) aiMessage(app, app.ai.active ? *app.ai.active : aiConversation(app, st), action.value("role", "AI"), action.value("text", ""), action.value("delta", false));
     } else if (op != "ai-test-state") error = "unknown AI test action";

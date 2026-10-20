@@ -721,6 +721,7 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
         st.automation.treeScrollX = st.panels.treeScrollY = 0; st.panels.restoreTreeScroll = true;
     }
     st.preview.renderedRevision = frame.inputRevision;
+    ++st.preview.frameSerial;
     st.preview.previewInvalidated = false;
     st.currentAbs = frame.untitled ? std::string() : frame.abs;
     if (!frame.untitled) st.currentName = std::filesystem::path(u8path(frame.abs)).stem().u8string();

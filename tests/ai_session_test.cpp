@@ -24,6 +24,9 @@ static int fixture(Provider provider,bool resumed) {
         return dumped.find("ToggleObject") != std::string::npos && dumped.find("UIAtlas2/Public") != std::string::npos;
     };
     auto codexEnd=[&](const std::string& status) {output({{"method","turn/completed"},{"params",{{"turn",{{"id",turn},{"status",status}}}}}});};
+    auto policyReply = [](const Json& request) {
+        return request.dump().find("already includes authoritative prefab_get_context") != std::string::npos ? "CONTEXT_PROVIDED" : "CONTEXT_REQUIRED";
+    };
     while(std::getline(std::cin,line)) {
         auto j=Json::parse(line,nullptr,false);if(j.is_discarded()) continue;
         if(provider==Provider::Kscc) {
@@ -42,6 +45,7 @@ static int fixture(Provider provider,bool resumed) {
                 if(j.dump().find("[hang]")!=std::string::npos) continue;
                 if(j.dump().find("[fail]")!=std::string::npos) {output({{"type","result"},{"subtype","error_during_execution"},{"is_error",true},{"result","fixture failure"}});continue;}
                 std::string reply=j.dump().find("[pid]")!=std::string::npos?std::to_string(GetCurrentProcessId()):resumed?"RESUMED":"HELLO";
+                if (j.dump().find("[context-policy]") != std::string::npos) reply = policyReply(j);
                 output({{"type","stream_event"},{"event",{{"type","content_block_delta"},{"delta",{{"type","text_delta"},{"text",reply}}}}}});
                 output({{"type","assistant"},{"message",{{"content",Json::array({{{"type","text"},{"text",reply}}})}}}});
                 output({{"type","result"},{"subtype","success"},{"session_id","fixture-session"}});resumed=true;
@@ -112,6 +116,7 @@ static int fixture(Provider provider,bool resumed) {
             if(j.dump().find("[crash]")!=std::string::npos) return 3;
             if(j.dump().find("[fail]")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32000},{"message","fixture failure"}}}});continue;}
             std::string reply=j.dump().find("[pid]")!=std::string::npos?std::to_string(GetCurrentProcessId()):resumed?"RESUMED":"HELLO";
+            if (j.dump().find("[context-policy]") != std::string::npos) reply = policyReply(j);
             resumed=true;pendingPrompt=id;turn="fixture-turn-"+std::to_string(++turns);
             if(provider==Provider::Codex) {
                 output({{"id",id},{"result",{{"turn",{{"id",turn}}}}}});
@@ -228,6 +233,19 @@ int main(int argc,char** argv) {
             AiSession session;std::string error;SessionConfig c;c.provider=provider;c.exe=self;c.cwd=cwd;c.documentId="doc-a";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";
             require(session.discover(c,error),error);auto e=collect(session);require(successful(e),"discovery failed");bool models=false;for(auto& event:e) if(event.kind==EventKind::Models)models=!event.payload.empty();require(models,"models missing");checks+=2;
             require(session.start(c,"edit",error),error);e=collect(session);require(successful(e),"turn failed");require(response(e)=="HELLO","duplicate/missing streaming response");checks+=2;
+            for (const auto& event : e) if (event.kind == EventKind::Done) {
+                const auto& metrics = event.payload.at("performance");
+                require(metrics["workerMs"].get<double>() >= metrics["setupMs"].get<double>(), "invalid session timing");
+                require(metrics.contains("firstSignalMs") && metrics["phases"].is_array(), "missing first response/setup metrics");
+            }
+            for (bool provided : {true, false}) {
+                c.initialContextProvided = provided;
+                require(session.start(c,"[context-policy]",error),error); e=collect(session);
+                require(successful(e) && response(e) == (provided ? "CONTEXT_PROVIDED" : "CONTEXT_REQUIRED"), "initial context policy incorrect");
+                for (const auto& event : e) if (event.kind == EventKind::Done)
+                    require(event.payload["performance"]["connectionReused"] == true, "warm turn unexpectedly restarted CLI");
+            }
+            checks += 5;
             std::string pid;
             for(int round=0;round<3;++round) {
                 c.turnId="reuse-"+std::to_string(round);

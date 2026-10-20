@@ -295,8 +295,8 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
         objectSchema());
     add("prefab_open_document", "Open a Prefab only by passing an exact path previously returned by prefab_search_resources with type=cc.Prefab. Never guess or concatenate directory names. Opening may be asynchronous; keep the returned requestId and call prefab_wait_document.",
         objectSchema({{"path", text}, {"documentId", text}}, {"path"}));
-    add("prefab_wait_document", "Wait for an asynchronous Prefab open request. The host returns pending, ready, or failed state and may attach the ready document to this turn.",
-        objectSchema({{"requestId", text}, {"timeoutMs", {{"type", "integer"}, {"minimum", 0}, {"maximum", 30000}}}}, {"requestId"}));
+    add("prefab_wait_document", "Wait for an asynchronous Prefab open request. The host waits locally without blocking the UI (default 10000 ms, max 30000); timeoutMs=0 polls immediately. Returns ready or failed when known, otherwise pending at the deadline. Reuse requestId; do not open duplicate pages.",
+        objectSchema({{"requestId", text}, {"timeoutMs", {{"type", "integer"}, {"minimum", 0}, {"maximum", 30000}, {"default", 10000}}}}, {"requestId"}));
     add("prefab_get_context", "Read the bound in-memory prefab, revision and selected nodes. Pass documentId to inspect another open Prefab. Selection is context, not a hard edit boundary. Selected temporary reference-image nodes are returned with kind=referenceImage and negative ids. Never edit the prefab file directly; use apply_operations.", objectSchema({{"documentId", text}}));
     add("prefab_get_tree", "Read nodes, component IDs and stable tokens from the in-memory tree. Omit root for the prefab root; depth defaults to 8 (max 64). Temporary reference-image nodes (negative ids, kind=referenceImage, readOnly) are listed alongside document nodes; pass their id/token to read their properties or image.", objectSchema({{"documentId", text}, {"root", ref}, {"depth", {{"type", "integer"}, {"minimum", 0}, {"maximum", 64}}}}));
     add("prefab_get_properties", "Read editable property paths, values, types and constraints. Include the object id and token from get_tree or the references returned by this tool. references lists valid objects referenced by property values, including Lua variables and tables. Query those objects to edit their exposed properties. Synthetic /@position, /@scale, /@rotation use {x,y,z}. For reference-image nodes it returns read-only metadata such as the source path and image size.", objectSchema({{"documentId", text}, {"object", ref}}, {"object"}));
@@ -312,7 +312,8 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
                                                {"height", {{"type", "integer"}, {"minimum", 1}}}},
                                               {"x", "y", "width", "height"});
     add("prefab_inspect_node_visual", "Inspect one node's rendered and source visual data. Returns deterministic RGB/HEX samples, geometry and source metadata. The returned image is an original-size image when it fits the transport budget, otherwise a bounded overview. For reference-image nodes, pass region={x,y,width,height} in original image pixels to read a native-resolution detail crop; keep each side at most 2048 pixels and request smaller regions when needed. Use structured geometry for layout and the image for visual details.",
-        objectSchema({{"documentId", text}, {"object", ref}, {"sample", sample}, {"region", region}}, {"object"}));
+        objectSchema({{"documentId", text}, {"object", ref}, {"sample", sample}, {"region", region},
+            {"includeImage", {{"type", "boolean"}, {"default", true}, {"description", "Set false for exact colors/metadata only; omit PNG encoding and transfer. Use true for reference image/region visual details."}}}}, {"object"}));
     if (includeSkillResource) add("prefab_read_skill_resource", "Read a UTF-8 text resource within a skill selected for this turn. Copy skillPath from context.skills (either its path or the skill directory is accepted); path must be relative to that skill directory. This tool never executes scripts.",
         objectSchema({{"skillPath", text}, {"path", text}}, {"skillPath", "path"}));
     add("prefab_search_bound_script", "Search literal text in Lua scripts bound by the current Prefab. Omit scriptPath to search all bound scripts. This is read-only and never executes code; use it to verify runtime behavior before reporting static component fields as errors.",
@@ -794,6 +795,7 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
         } else if (tool == "prefab_capture_node_screenshot") {
             require(bool(captureNodeScreenshot), "unavailable", "节点截图尚未连接"); result["data"] = captureNodeScreenshot(args);
         } else if (tool == "prefab_inspect_node_visual") {
+            require(!args.contains("includeImage") || args["includeImage"].is_boolean(), "invalid_arguments", "includeImage 必须为布尔值");
             require(bool(inspectNodeVisual), "unavailable", "节点视觉分析尚未连接"); result["data"] = inspectNodeVisual(args);
         } else throw CommandError("unknown_tool", "未知工具：" + tool);
         return result;

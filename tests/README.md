@@ -215,9 +215,12 @@ zig c++ -std=c++17 -O0 -w -I. -Igui_imgui -Ithird_party/nlohmann tests/ai_sessio
 tests\out\ai_session_test.exe
 python tests/gui_ai_panel.py
 python tests/gui_ai_experience.py
+python tests/gui_ai_performance.py
 ```
 
 编辑命令测试除原子修改、对象 token、版本检查、去重、撤销/重做之外，还覆盖只读权限禁止修改、精确请求审批、过期审批和 turnId、追问参数、技能封口和下一轮撤权。链接 `editor_commands.cpp` 的测试需要同时链接 `ai_skills.cpp`。
+
+`gui_ai_performance.py` 验证相同画面的图片缓存、文档 revision 和预览重绘失效、参考图原尺寸像素及精确色值、无图片的颜色查询、本地搜索/分页等待、重复打开去重和取消。`tests/out/gui_ai_performance/performance.json` 保存冷/热工具耗时，仅比较本地工具，不包含真实模型请求。`ai_session_test.cpp` 还验证预注入上下文提示及 CLI 冷/热连接的耗时字段。
 
 技能测试覆盖 SKILL.md 元信息扫描、选中指令加载、UTF-8 文本读取、脚本文本不执行、未选中技能、父级和绝对路径、Windows junction 越界、数据流、二进制和大小上限。只使用临时目录，不会扫描或执行用户技能。
 

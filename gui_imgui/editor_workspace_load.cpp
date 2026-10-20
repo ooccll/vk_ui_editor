@@ -444,7 +444,9 @@ static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& tas
         releaseTexture(st);
         bindPrefabGuides(app, st, task.path);
         switchTempReferenceDocument(st, task.path);
+        const auto previousFrameSerial = st.preview.frameSerial;
         st.preview = std::move(source.preview);
+        st.preview.frameSerial = previousFrameSerial + 1;
         st.preview.gpuPreview = std::move(task.renderer);
         if (st.preview.gpuPreview) {
             st.preview.tex = st.preview.gpuPreview->texture(); st.preview.srv = st.preview.gpuPreview->view();

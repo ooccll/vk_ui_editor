@@ -9,6 +9,8 @@
 #include "editor_ai_panel.h"
 #include <fstream>
 #include <limits>
+#include <unordered_map>
+#include "editor_log.h"
 
 namespace editor {
 
@@ -31,6 +33,21 @@ namespace {
 constexpr int kAiImageMaxDimension = 2048;
 constexpr size_t kAiImagePayloadBudget = 4 * 1024 * 1024;
 constexpr int kAiNativeRegionMaxDimension = 2048;
+constexpr size_t kAiVisualCacheBudget = 16 * 1024 * 1024;
+
+double aiClockMs() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+struct AiPhaseTimer {
+    Application& app;
+    const char* phase;
+    double start = aiClockMs();
+    ~AiPhaseTimer() {
+        auto& phases = app.ai.performance.localPhases;
+        phases[phase] = phases.value(phase, 0.0) + aiClockMs() - start;
+    }
+};
 
 struct AiImagePayload {
     pr::Image image;
@@ -282,7 +299,8 @@ static ordered_json aiImageBlock(const std::string& png) {
     return {{"type", "image"}, {"mimeType", "image/png"}, {"data", aiBase64(png)}};
 }
 
-static AiImagePayload aiPrepareOverview(const pr::Image& source) {
+static AiImagePayload aiPrepareOverview(Application& app, const pr::Image& source) {
+    AiPhaseTimer phase{app, "imageEncodingMs"};
     if (source.empty()) throw std::runtime_error("图片数据为空");
     const int sourceMax = std::max(source.width, source.height);
     double scale = sourceMax > kAiImageMaxDimension
@@ -333,7 +351,8 @@ static AiImageRegion aiReferenceRegion(const ordered_json& args, const pr::Image
     return result;
 }
 
-static AiImagePayload aiPrepareNativeRegion(const pr::Image& source, const AiImageRegion& region) {
+static AiImagePayload aiPrepareNativeRegion(Application& app, const pr::Image& source, const AiImageRegion& region) {
+    AiPhaseTimer phase{app, "imageEncodingMs"};
     AiImagePayload payload;
     payload.image = pr::cropImage(source, region.x, region.y, region.x + region.width, region.y + region.height);
     std::string error;
@@ -390,6 +409,89 @@ static ordered_json aiToolResponse(ordered_json result) {
     return {{"content", content}, {"isError", !ok}};
 }
 
+static void aiCollectDeliveries(Application& app) {
+    auto& perf = app.ai.performance;
+    for (auto it = perf.deliveries.begin(); it != perf.deliveries.end();) {
+        const auto delivered = it->request->deliveredAtTick.load();
+        if (delivered && it->row < perf.rows.size())
+            perf.rows[it->row]["deliveryMs"] = delivered >= it->readyAt ? delivered - it->readyAt : 0;
+        if (delivered || it->request->cancelled || GetTickCount64() - it->readyAt > 60000) it = perf.deliveries.erase(it);
+        else ++it;
+    }
+}
+
+ordered_json callAiTool(Application& app, const std::string& name, const ordered_json& args,
+                       const std::shared_ptr<prefab_ai::BridgeRequest>& request) {
+    auto& perf = app.ai.performance;
+    const auto start = aiClockMs();
+    const auto hits = perf.cacheHits;
+    const bool retry = request && request->performanceIndex != size_t(-1);
+    size_t index = retry ? request->performanceIndex : perf.rows.size();
+    if (!retry) {
+        ++perf.calls;
+        if (index < 512) perf.rows.push_back({{"tool", name}, {"atMs", start - perf.startedAt},
+            {"attempts", 0}, {"editorMs", 0.0}, {"cacheHits", 0}, {"waitPolls", 0}, {"queueMs", 0},
+            {"gapBeforeMs", start - (perf.lastToolReturnedAt ? perf.lastToolReturnedAt : perf.startedAt)}});
+        if (request) {
+            request->performanceIndex = index;
+            request->firstDispatchTick = GetTickCount64();
+            if (index < perf.rows.size() && request->receivedAtTick)
+                perf.rows[index]["queueMs"] = request->firstDispatchTick - request->receivedAtTick;
+        }
+    }
+    auto result = app.ai.commands.call(name, args);
+    const double editorMs = aiClockMs() - start;
+    perf.editorMs += editorMs;
+    if (index < perf.rows.size()) {
+        auto& row = perf.rows[index];
+        row["attempts"] = row["attempts"].get<int>() + 1;
+        row["editorMs"] = row["editorMs"].get<double>() + editorMs;
+        row["cacheHits"] = row["cacheHits"].get<uint64_t>() + perf.cacheHits - hits;
+        const bool loading = (result.contains("data") && result["data"].is_object() && result["data"].value("loading", false)) || result.value("loading", false);
+        if (loading) row["waitPolls"] = row["waitPolls"].get<int>() + 1;
+        row["pending"] = loading; row["ok"] = result.value("ok", false);
+        row["totalMs"] = request ? std::max(row["editorMs"].get<double>(), double(GetTickCount64() - request->firstDispatchTick)) : editorMs;
+        // Size and image counts describe the actual tool result, never log its content.
+        size_t imageBytes = 0, images = 0;
+        auto countImages = [&](auto&& self, const ordered_json& value) -> void {
+            if (value.is_object() && value.contains("type") && value["type"].is_string() && value["type"] == "image" && value.contains("data") && value["data"].is_string()) {
+                ++images; imageBytes += value["data"].get_ref<const std::string&>().size(); return;
+            }
+            if (value.is_structured()) for (const auto& child : value) self(self, child);
+        };
+        countImages(countImages, result);
+        row["responseBytes"] = result.dump().size(); row["imageCount"] = images; row["imageBase64Bytes"] = imageBytes;
+        if (!request && !loading) perf.lastToolReturnedAt = aiClockMs();
+    }
+    return result;
+}
+
+static ordered_json aiCachedVisual(Application& app, WorkspaceState& view, const std::string& tool,
+                                    const ordered_json& args, const std::function<ordered_json()>& render) {
+    auto& perf = app.ai.performance;
+    auto parameters = args; parameters.erase("turnId"); parameters.erase("documentId");
+    const auto key = std::to_string(view.workspaceId) + ":" + tool + ":" + parameters.dump();
+    const auto generation = pr::AssetIndex::cacheGeneration();
+    auto found = perf.visuals.find(key);
+    if (found != perf.visuals.end()) {
+        const auto& cached = found->second;
+        if (!view.preview.previewInvalidated && cached.document.lock() == view.editDocument &&
+            cached.revision == view.editDocument->revision && cached.frameSerial == view.preview.frameSerial &&
+            cached.resourceGeneration == generation) { ++perf.cacheHits; return cached.result; }
+        perf.cacheBytes -= cached.bytes; perf.visuals.erase(found);
+    }
+    ++perf.cacheMisses;
+    auto result = render();
+    const auto bytes = result.dump().size();
+    if (bytes <= kAiVisualCacheBudget) {
+        if (perf.cacheBytes + bytes > kAiVisualCacheBudget) { perf.visuals.clear(); perf.cacheBytes = 0; }
+        perf.visuals[key] = {view.editDocument, view.editDocument->revision, view.preview.frameSerial,
+                             pr::AssetIndex::cacheGeneration(), result, bytes};
+        perf.cacheBytes += bytes;
+    }
+    return result;
+}
+
 static void aiReply(const std::shared_ptr<prefab_ai::BridgeRequest>& request, ordered_json response) {
     if (request) {
         request->waitingForUser = false;
@@ -423,7 +525,20 @@ static void aiRecordTool(Application& app, const std::string& name, const ordere
 
 static void aiAfterTool(Application& app, const std::string& name, const ordered_json& args, ordered_json result, const std::shared_ptr<prefab_ai::BridgeRequest>& request ) {
     if (name == "prefab_apply_operations" && result.value("ok", false)) aiRepairViews(app);
-    aiRecordTool(app, name, args, result); aiReply(request, aiToolResponse(std::move(result)));
+    aiRecordTool(app, name, args, result);
+    if (request && request->performanceIndex < app.ai.performance.rows.size()) {
+        auto& row = app.ai.performance.rows[request->performanceIndex];
+        row["ok"] = result.value("ok", false);
+        row["pending"] = result.value("loading", false);
+    }
+    const auto packagingStart = aiClockMs();
+    auto response = aiToolResponse(std::move(result));
+    if (request && request->performanceIndex < app.ai.performance.rows.size()) {
+        app.ai.performance.rows[request->performanceIndex]["responseBuildMs"] = aiClockMs() - packagingStart;
+        app.ai.performance.deliveries.push_back({request, request->performanceIndex, GetTickCount64()});
+    }
+    aiReply(request, std::move(response));
+    app.ai.performance.lastToolReturnedAt = aiClockMs();
     if (aiStopAfterEditing(app) && !app.ai.completionAnnounced) { announceAiCompletion(app); app.ai.finishingReply = request; }
 }
 
@@ -505,20 +620,28 @@ static ordered_json aiImageColors(const pr::Image& image, const ordered_json* sa
         const double x = std::clamp(sample->value("x", 0.5), 0.0, 1.0), y = std::clamp(sample->value("y", 0.5), 0.0, 1.0);
         out["sample"] = point(static_cast<int>(std::round(x * (image.width - 1))), static_cast<int>(std::round(y * (image.height - 1))));
     }
-    uint64_t sums[4] = {}, count = 0; std::map<std::tuple<int, int, int>, uint64_t> histogram;
+    uint64_t sums[4] = {}, count = 0; std::unordered_map<uint32_t, uint64_t> histogram;
     for (int y = 0; y < image.height; ++y) for (int x = 0; x < image.width; ++x) {
         const auto* p = image.at(x, y); if (!p[3]) continue;
         for (int c = 0; c < 4; ++c) sums[c] += p[c]; ++count;
-        ++histogram[{p[0], p[1], p[2]}];
+        ++histogram[(uint32_t(p[0]) << 16) | (uint32_t(p[1]) << 8) | p[2]];
     }
     if (count) {
         uint8_t average[4] = {static_cast<uint8_t>(sums[0] / count), static_cast<uint8_t>(sums[1] / count), static_cast<uint8_t>(sums[2] / count), static_cast<uint8_t>(sums[3] / count)};
         out["opaquePixelCount"] = count; out["average"] = aiColorValue(average);
-        auto dominant = std::max_element(histogram.begin(), histogram.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
-        uint8_t main[4] = {static_cast<uint8_t>(std::get<0>(dominant->first)), static_cast<uint8_t>(std::get<1>(dominant->first)), static_cast<uint8_t>(std::get<2>(dominant->first)), 255};
+        // Preserve the old ordered-map tie rule: choose the lexicographically smallest RGB.
+        auto dominant = std::max_element(histogram.begin(), histogram.end(), [](const auto& a, const auto& b) {
+            return a.second < b.second || (a.second == b.second && a.first > b.first);
+        });
+        uint8_t main[4] = {static_cast<uint8_t>(dominant->first >> 16), static_cast<uint8_t>(dominant->first >> 8), static_cast<uint8_t>(dominant->first), 255};
         out["dominant"] = aiColorValue(main); out["dominantPixelCount"] = dominant->second;
     }
     return out;
+}
+
+static ordered_json aiTimedColors(Application& app, const pr::Image& image, const ordered_json* sample = nullptr) {
+    AiPhaseTimer phase{app, "colorAnalysisMs"};
+    return aiImageColors(image, sample);
 }
 
 static uint64_t aiTokenValue(const ordered_json& value) {
@@ -570,9 +693,12 @@ static int aiResolveNode(const WorkspaceState& view, const ordered_json& value) 
 static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, int id, const ordered_json& args, bool includeImage) {
     const auto* refNode = tempReference(view, id);
     if (refNode && !refNode->visible) throw std::runtime_error("参考图节点当前不可见，无法截图");
-    if (!view.preview.previewTree || view.preview.renderedRevision != view.editDocument->revision || view.preview.previewInvalidated)
+    if (!view.preview.previewTree || view.preview.renderedRevision != view.editDocument->revision || view.preview.previewInvalidated) {
+        AiPhaseTimer phase{app, "renderMs"};
         if (!renderPrefab(app, view, view.currentAbs, true)) throw std::runtime_error("最新预览渲染失败");
-    if (!ensurePreviewPixels(view)) throw std::runtime_error("无法取得预览图：GPU 画面读取失败");
+    }
+    { AiPhaseTimer phase{app, "readbackMs"};
+        if (!ensurePreviewPixels(view)) throw std::runtime_error("无法取得预览图：GPU 画面读取失败"); }
     if (view.preview.lastImage.empty()) throw std::runtime_error("无法取得预览图：渲染结果为空");
     const auto rectIt = view.preview.lastNodeRects.find(id); if (rectIt == view.preview.lastNodeRects.end()) throw std::runtime_error("节点没有可见的渲染区域");
     const auto rect = rectIt->second; auto displayed = pr::cropImage(view.preview.lastImage, rect.x0, rect.y0, rect.x1 + 1, rect.y1 + 1);
@@ -589,9 +715,9 @@ static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, i
         : ordered_json{{"id", id}, {"name", view.editDocument->doc.arr[id].value("_name", "")}, {"path", nodePath(view.editDocument->doc.arr, id)}};
     ordered_json out = {{"node", std::move(nodeInfo)},
                         {"bounds", {{"x", rect.x0}, {"y", rect.y0}, {"width", displayed.width}, {"height", displayed.height}}},
-                        {"displayColors", aiImageColors(displayed, args.contains("sample") ? &args["sample"] : nullptr)}};
+                        {"displayColors", aiTimedColors(app, displayed, args.contains("sample") ? &args["sample"] : nullptr)}};
     if (includeImage) {
-        const auto displayPayload = aiPrepareOverview(displayed);
+        const auto displayPayload = aiPrepareOverview(app, displayed);
         out["content"] = ordered_json::array({aiImageBlock(displayPayload.png)});
         out["displayImage"] = {{"originalWidth", displayed.width}, {"originalHeight", displayed.height},
                                 {"sentWidth", displayPayload.image.width}, {"sentHeight", displayPayload.image.height},
@@ -600,21 +726,26 @@ static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, i
     if (refNode) {
         if (refNode->image && !refNode->image->empty()) {
             const auto& source = *refNode->image;
+            auto& perf = app.ai.performance;
+            if (perf.colorSource.lock() != refNode->image) {
+                perf.sourceColors = aiTimedColors(app, source); perf.colorSource = refNode->image;
+            }
             ordered_json sourceInfo = {{"available", true}, {"kind", "referenceImage"}, {"path", refNode->path},
                 {"width", source.width}, {"height", source.height}, {"originalWidth", source.width},
-                {"originalHeight", source.height}, {"colors", aiImageColors(source)}};
-            if (!includeImage) {
+                {"originalHeight", source.height}, {"colors", perf.sourceColors}};
+            if (!includeImage && args.value("includeImage", true)) {
                 const auto region = aiReferenceRegion(args, source);
-                const auto payload = region.specified ? aiPrepareNativeRegion(source, region) : aiPrepareOverview(source);
+                const auto payload = region.specified ? aiPrepareNativeRegion(app, source, region) : aiPrepareOverview(app, source);
                 sourceInfo["mode"] = region.specified ? "nativeRegion" : (payload.resized ? "overview" : "nativeFull");
                 sourceInfo["sentWidth"] = payload.image.width; sourceInfo["sentHeight"] = payload.image.height;
                 sourceInfo["sentBytes"] = payload.png.size(); sourceInfo["resized"] = payload.resized;
                 if (region.specified) {
                     sourceInfo["region"] = {{"x", region.x}, {"y", region.y}, {"width", region.width}, {"height", region.height}};
-                    sourceInfo["regionColors"] = aiImageColors(payload.image);
+                    sourceInfo["regionColors"] = aiTimedColors(app, payload.image);
                 }
                 out["content"] = ordered_json::array({aiImageBlock(payload.png)});
             } else {
+                if (args.contains("region")) throw std::runtime_error("region 局部读取需要 includeImage=true");
                 sourceInfo["mode"] = "metadataOnly";
             }
             out["source"] = std::move(sourceInfo);
@@ -629,9 +760,9 @@ static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, i
         if (meta) { pr::Image raw; if (atlas.getSpriteImage(*meta, raw)) {
             auto sourceInfo = ordered_json{{"available", true}, {"uuid", uuid}, {"frame", meta->sprite},
                 {"texturePath", pr::spriteTexturePath(*index, *meta)}, {"width", raw.width}, {"height", raw.height},
-                {"originalWidth", raw.width}, {"originalHeight", raw.height}, {"colors", aiImageColors(raw)}};
-            if (!includeImage) {
-                const auto payload = aiPrepareOverview(raw);
+                {"originalWidth", raw.width}, {"originalHeight", raw.height}, {"colors", aiTimedColors(app, raw)}};
+            if (!includeImage && args.value("includeImage", true)) {
+                const auto payload = aiPrepareOverview(app, raw);
                 sourceInfo["mode"] = payload.resized ? "overview" : "nativeFull";
                 sourceInfo["sentWidth"] = payload.image.width; sourceInfo["sentHeight"] = payload.image.height;
                 sourceInfo["sentBytes"] = payload.png.size(); sourceInfo["resized"] = payload.resized;
@@ -661,6 +792,7 @@ void pollAiTasks(Application& app) {
         if ((!hasView || (!latest.empty() && latest != entry.first) || (selected != app.ai.selectedConversations.end() && selected->second != entry.first)) && entry.second->session.connected()) entry.second->session.disconnect();
     }
     if (!app.ai.active) return;
+    aiCollectDeliveries(app);
     app.ai.active->session.setWaitingForUser(!app.ai.approval.empty() || !app.ai.question.empty());
     if (aiStopAfterEditing(app)) {
         announceAiCompletion(app);
@@ -672,11 +804,18 @@ void pollAiTasks(Application& app) {
     if (app.ai.approvalRequest && app.ai.approvalRequest->cancelled) { app.ai.approvalRequest.reset(); app.ai.approval = {}; }
     if (app.ai.questionRequest && app.ai.questionRequest->cancelled) { app.ai.questionRequest.reset(); app.ai.question = {}; app.ai.answers.clear(); }
     auto request = app.ai.waiting ? app.ai.waiting : (app.ai.active->bridge ? app.ai.active->bridge->takeRequest() : nullptr);
+    if (app.ai.waiting && GetTickCount64() < app.ai.nextToolPollAt && !request->cancelled && !app.ai.cancelling) request.reset();
     if (request) {
         app.ai.waiting.reset();
         try {
             const auto method = request->request.value("method", std::string());
-            if (request->cancelled || app.ai.cancelling) aiReply(request, aiFailure("任务已停止"));
+            if (request->cancelled || app.ai.cancelling) {
+                if (request->performanceIndex < app.ai.performance.rows.size()) {
+                    auto& row = app.ai.performance.rows[request->performanceIndex];
+                    row["cancelled"] = true; row["ok"] = false; row["pending"] = false;
+                }
+                aiReply(request, aiFailure("任务已停止"));
+            }
             else if (method == "tools/list") aiReply(request, {{"tools", prefab_ai::editorToolSchemas(!app.ai.commands.selectedSkills().empty())}});
             else if (method != "tools/call" || !app.ai.target) aiReply(request, aiFailure("没有可编辑的任务文档"));
             else {
@@ -684,9 +823,16 @@ void pollAiTasks(Application& app) {
                 const auto args = params.value("arguments", ordered_json::object());
                 if ((!app.ai.approval.empty() && name == "prefab_apply_operations") || (!app.ai.question.empty() && name == "prefab_ask_user")) aiReply(request, aiFailure("请先等待用户完成当前确认"));
                 else {
-                    auto result = app.ai.commands.call(name, args);
-                    if (result.contains("data") && result["data"].is_object() && result["data"].value("loading", false)) app.ai.waiting = request;
-                    else if (!aiPauseTool(app, name, args, result, request)) aiAfterTool(app, name, args, std::move(result), request);
+                    auto result = callAiTool(app, name, args, request);
+                    const bool resourcePending = result.contains("data") && result["data"].is_object() && result["data"].value("loading", false);
+                    const bool documentPending = name == "prefab_wait_document" && result.value("loading", false);
+                    const uint64_t waitLimit = resourcePending ? 50000 : documentPending ? uint64_t(std::clamp(args.value("timeoutMs", 10000), 0, 30000)) : 0;
+                    if ((resourcePending || documentPending) && GetTickCount64() - request->firstDispatchTick < waitLimit) {
+                        app.ai.waiting = request; app.ai.nextToolPollAt = GetTickCount64() + 50;
+                    } else {
+                        if (resourcePending) result = {{"ok", false}, {"error", {{"code", "resource_timeout"}, {"message", "资源目录加载超时，请稍后重试"}}}};
+                        if (!aiPauseTool(app, name, args, result, request)) aiAfterTool(app, name, args, std::move(result), request);
+                    }
                 }
             }
         } catch (const std::exception& e) { aiReply(request, aiFailure(e.what())); }
@@ -704,10 +850,32 @@ void pollAiTasks(Application& app) {
             if (!app.ai.question.empty()) app.ai.active->session.replyQuestion(event.payload.value("requestId", ""), ordered_json::object());
             else { app.ai.question = event.payload; app.ai.nativeQuestionId = event.payload.value("requestId", ""); app.ai.answers.clear(); aiRevealPendingInteraction(*app.ai.active); }
             break;
-        case prefab_ai::EventKind::Done: finished = true; success = event.payload.value("success", false); break;
+        case prefab_ai::EventKind::Done:
+            finished = true; success = event.payload.value("success", false);
+            if (event.payload.contains("performance")) app.ai.performance.session = event.payload["performance"];
+            break;
         }
     }
     if (finished) {
+        aiCollectDeliveries(app);
+        auto& perf = app.ai.performance;
+        perf.session["totalMs"] = aiClockMs() - perf.startedAt;
+        perf.session["editorMs"] = perf.editorMs;
+        perf.session["nonEditorMs"] = std::max(0.0, perf.session["totalMs"].get<double>() - perf.editorMs);
+        perf.session["toolCalls"] = perf.calls;
+        perf.session["cacheHits"] = perf.cacheHits;
+        perf.session["localPhases"] = perf.localPhases;
+        perf.session["workspaceLoads"] = ordered_json::array();
+        std::set<uint64_t> ownedWorkspaces;
+        for (const auto& view : app.session.workspaces)
+            if (view->aiTurnId == app.ai.turnId) ownedWorkspaces.insert(view->workspaceId);
+        for (const auto& phase : app.workspaceLoadTimings)
+            if (ownedWorkspaces.count(phase.value("workspace", uint64_t(0)))) perf.session["workspaceLoads"].push_back(phase);
+        if (auto* target = aiTargetView(app)) {
+            logLine(*target, "[AI耗时] " + ordered_json{{"turnId", app.ai.turnId}, {"summary", perf.session}, {"tools", perf.rows}}.dump());
+        }
+        perf.visuals.clear(); perf.cacheBytes = 0; perf.colorSource.reset(); perf.sourceColors = ordered_json();
+        perf.deliveries.clear();
         if (!success && !app.ai.cancelling && app.ai.active->input.empty()) {
             aiSetDraft(*app.ai.active, app.ai.active->submitted);
             app.ai.active->draftAttachments = app.ai.active->submittedAttachments;
@@ -755,6 +923,9 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     app.ai.activeKey = conversation.key; app.ai.targetName = st.currentAbs.empty() ? st.currentName : st.currentAbs;
     app.ai.turnId = std::to_string(GetCurrentProcessId()) + ":" + std::to_string(app.ai.nextTurn++);
     app.ai.searchedPrefabPaths.clear();
+    app.ai.performance = AiToolPerformance{};
+    app.ai.performance.startedAt = aiClockMs();
+    app.ai.nextToolPollAt = 0;
     app.ai.activeProvider = app.ai.provider; app.ai.activePermission = app.ai.permission;
     app.ai.cancelling = false; app.ai.simulated = simulate; app.ai.simulatedDone = false; app.ai.simulatedSuccess = true;
     app.ai.completionAnnounced = app.ai.finishStopSent = false; app.ai.finishAt = 0; app.ai.finishingReply.reset();
@@ -796,6 +967,10 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
                 return {{"ok", false}, {"error", {{"code", "path_not_found"}, {"message", "预制文件不存在：" + requested.u8string()}}}};
             const auto path = requested.u8string();
             const auto requestId = std::string("open:") + workspacePathKey(path);
+            for (const auto& queued : app.session.requests)
+                if (queued.kind == "new" && queued.aiOwned && queued.aiTurnId == app.ai.turnId &&
+                    workspacePathKey(queued.path) == workspacePathKey(path))
+                    return {{"ok", true}, {"requestId", requestId}, {"ready", false}, {"loading", true}, {"path", path}};
             for (const auto& view : app.session.workspaces) if (view && samePrefabPath(view->currentAbs.empty() ? view->pendingRestore : view->currentAbs, path)) {
                 if (view->loading.status == "failed") {
                     const auto message = view->loading.error.empty() ? "分页加载失败" : view->loading.error;
@@ -844,12 +1019,20 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
                 return {{"ok", true}, {"requestId", requestId}, {"ready", true}, {"loading", false}, {"documentId", view->editDocument->identity()},
                         {"workspaceId", view->workspaceId}, {"path", view->currentAbs}, {"active", view->workspaceId == app.session.activeId}};
             }
+            for (const auto& queued : app.session.requests)
+                if (queued.aiOwned && queued.aiTurnId == app.ai.turnId && workspacePathKey(queued.path) == path)
+                    return {{"ok", true}, {"requestId", requestId}, {"ready", false}, {"loading", true}, {"path", queued.path}};
             return {{"ok", false}, {"requestId", requestId}, {"ready", false}, {"loading", false},
                     {"error", {{"code", "request_not_found"}, {"message", "找不到对应的分页加载请求"}}}};
         });
     app.ai.commands.searchResources = [&app](const ordered_json& query) -> ordered_json {
         auto* view = aiViewForArgs(app, query); if (!view) throw std::runtime_error("目标文档已关闭");
-        auto result = view->panels.inspectorUi.searchAssets(documentContextPath(*view), query);
+        // Cross-document calls in one project share the primary view's live catalog.
+        // Reuse the existing worker rather than scanning every AI background page.
+        auto* catalogView = aiTargetView(app);
+        if (!catalogView || pr::detectProjectPaths(documentContextPath(*catalogView)).projectRoot !=
+            pr::detectProjectPaths(documentContextPath(*view)).projectRoot) catalogView = view;
+        auto result = catalogView->panels.inspectorUi.searchAssets(documentContextPath(*view), query);
         if (query.value("type", std::string()) == "cc.Prefab" && !result.value("loading", false) && result.contains("items") && result["items"].is_array()) {
             for (const auto& item : result["items"]) if (item.is_object() && item.value("type", "") == "cc.Prefab" && item.contains("path") && item["path"].is_string()) {
                 const auto raw = u8path(item["path"].get<std::string>());
@@ -862,34 +1045,41 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     };
     app.ai.commands.captureScreenshot = [&app](const ordered_json& args) -> ordered_json {
         auto* view = aiViewForArgs(app, args); if (!view) throw std::runtime_error("目标文档已关闭");
-        if ((view->preview.renderedRevision != view->editDocument->revision || view->preview.previewInvalidated) && !renderPrefab(app, *view, view->currentAbs, true)) throw std::runtime_error("最新修改渲染失败，不能返回旧截图");
-        if (!ensurePreviewPixels(*view)) throw std::runtime_error("无法取得预览图：GPU 画面读取失败");
-        if (view->preview.lastImage.empty()) throw std::runtime_error("无法取得预览图：渲染结果为空");
-        const auto payload = aiPrepareOverview(view->preview.lastImage);
-        return {{"width", view->preview.lastImage.width}, {"height", view->preview.lastImage.height},
-                {"sentWidth", payload.image.width}, {"sentHeight", payload.image.height},
-                {"sentBytes", payload.png.size()}, {"resized", payload.resized},
-                {"content", ordered_json::array({aiImageBlock(payload.png)})}};
+        return aiCachedVisual(app, *view, "screenshot", args, [&]() -> ordered_json {
+            if (view->preview.renderedRevision != view->editDocument->revision || view->preview.previewInvalidated) {
+                AiPhaseTimer phase{app, "renderMs"};
+                if (!renderPrefab(app, *view, view->currentAbs, true)) throw std::runtime_error("最新修改渲染失败，不能返回旧截图");
+            }
+            { AiPhaseTimer phase{app, "readbackMs"};
+                if (!ensurePreviewPixels(*view)) throw std::runtime_error("无法取得预览图：GPU 画面读取失败"); }
+            if (view->preview.lastImage.empty()) throw std::runtime_error("无法取得预览图：渲染结果为空");
+            const auto payload = aiPrepareOverview(app, view->preview.lastImage);
+            return {{"width", view->preview.lastImage.width}, {"height", view->preview.lastImage.height},
+                    {"sentWidth", payload.image.width}, {"sentHeight", payload.image.height},
+                    {"sentBytes", payload.png.size()}, {"resized", payload.resized},
+                    {"content", ordered_json::array({aiImageBlock(payload.png)})}};
+        });
     };
     app.ai.commands.captureNodeScreenshot = [&app](const ordered_json& args) -> ordered_json {
         auto* view = aiViewForArgs(app, args); if (!view) throw std::runtime_error("目标文档已关闭");
         const int id = aiResolveNode(*view, args.at("object"));
-        return aiNodeVisualResult(app, *view, id, args, true);
+        return aiCachedVisual(app, *view, "nodeScreenshot", args, [&] { return aiNodeVisualResult(app, *view, id, args, true); });
     };
     app.ai.commands.inspectNodeVisual = [&app](const ordered_json& args) -> ordered_json {
         auto* view = aiViewForArgs(app, args); if (!view) throw std::runtime_error("目标文档已关闭");
         const int id = aiResolveNode(*view, args.at("object"));
-        return aiNodeVisualResult(app, *view, id, args, false);
+        return aiCachedVisual(app, *view, "nodeVisual", args, [&] { return aiNodeVisualResult(app, *view, id, args, false); });
     };
     auto& pref = app.ai.preferences[app.ai.provider]; prefab_ai::SessionConfig config;
     config.provider = static_cast<prefab_ai::Provider>(app.ai.provider); config.exe = pref.executable.empty() ? prefab_ai::findProviderExecutable(config.provider) : pref.executable;
     config.cwd = app.ai.cwd; config.documentId = st.editDocument->identity(); config.model = pref.model; config.effort = pref.effort; config.turnId = app.ai.turnId;
     config.exposeSkillResource = !skills.empty();
+    config.initialContextProvided = true;
     wchar_t module[32768]{}; const auto length = GetModuleFileNameW(nullptr, module, 32768); config.bridgeExe = fs::path(std::wstring(module, length)).u8string();
     config.pipeName = conversation.bridge->pipeName(); config.token = conversation.bridge->token();
     config.instructions = "本轮 turnId=" + app.ai.turnId + "。每次工具请求携带该 turnId，不能沿用旧轮次。模式=execute，权限=" + std::string(prefab_ai::permissionName(app.ai.activePermission)) + "。每次修改读取最新 revision 和对象 token；用唯一 requestId。";
     config.instructions += "执行模式允许编辑，但先按用户意图处理：提问、解释或查看信息时，读取上下文后完整回答，不要调用 finish_editing。只有用户要求修改时才用编辑器工具修改当前内存预制，不要直接写文件或运行命令。实际修改后的最后一批设置 finishEditing=true，或检查完成后调用 prefab_finish_editing；已有修改时不再生成完成报告，由编辑器显示本地摘要。如果本轮没有修改，则仍需完整回答问题或解释无需修改的原因，正常结束回复。";
-    config.instructions += "打开未分页预制必须先调用 prefab_search_resources，type=cc.Prefab；若 loading=true 就等待后重试；只可把返回 items[].path 原样传给 prefab_open_document，禁止根据文件名猜测或拼接目录。视觉问题调用 prefab_capture_node_screenshot；参考图节点先调用 prefab_inspect_node_visual 获取总览，若返回 mode=overview 或需要确认小控件、文字和间距，则用原图像素坐标 region={x,y,width,height} 再调用该工具读取原尺寸局部图。位置和大小必须依据 node 的 x/y/width/height、原图尺寸和 bounds 等结构化字段判断，不能从缩小总览图估算；局部区域单边最多 2048 像素，过大时拆成多个区域。精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。Toggle 等运行时行为检查先读取 context.boundScripts，再用 prefab_search_bound_script 查询绑定脚本；没有脚本证据时只能标为待代码确认，不要把静态字段直接判错。需要用户补充时调用 prefab_ask_user。当前技能仅可使用预制工具、绑定脚本只读搜索和技能文本读取，不提供脚本执行、外部服务或插件执行能力。上一轮技能选择已失效，仅采用下列当前技能。\n";
+    config.instructions += "本轮需求已附最新上下文，直接使用，不必重复读取；修改工具结果自带最新 revision。单纯大小、坐标和属性问题读取节点树/属性，不请求图片；只问色值时使用 prefab_inspect_node_visual(includeImage=false)。打开未分页预制必须先调用 prefab_search_resources，type=cc.Prefab；若 loading=true 就等待后重试；只可把返回 items[].path 原样传给 prefab_open_document，禁止根据文件名猜测或拼接目录。视觉对照问题调用 prefab_capture_node_screenshot；参考图节点先调用 prefab_inspect_node_visual 获取总览，若返回 mode=overview 或需要确认小控件、文字和间距，则用原图像素坐标 region={x,y,width,height} 再调用该工具读取原尺寸局部图。位置和大小必须依据 node 的 x/y/width/height、原图尺寸和 bounds 等结构化字段判断，不能从缩小总览图估算；局部区域单边最多 2048 像素，过大时拆成多个区域。精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。Toggle 等运行时行为检查先读取 context.boundScripts，再用 prefab_search_bound_script 查询绑定脚本；没有脚本证据时只能标为待代码确认，不要把静态字段直接判错。需要用户补充时调用 prefab_ask_user。当前技能仅可使用预制工具、绑定脚本只读搜索和技能文本读取，不提供脚本执行、外部服务或插件执行能力。上一轮技能选择已失效，仅采用下列当前技能。\n";
     for (const auto& skill : skills) config.instructions += "\n当前技能：" + skill.name + "\n技能路径：" + skill.path + "\n" + skill.instructions + "\n";
     const std::string prompt = "当前上下文：\n" + app.ai.commands.call("prefab_get_context", ordered_json::object()).dump() + "\n用户要求：\n" + conversation.input;
     prefab_ai::PromptContent content; content.text = prompt;

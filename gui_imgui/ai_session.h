@@ -22,6 +22,7 @@ struct SessionConfig {
     // Clients fetch tools/list once per connection, so a change of the exposed tool set
     // must rebuild the connection instead of only changing the next turn's command list.
     bool exposeSkillResource = false;
+    bool initialContextProvided = false;
 };
 enum class EventKind { Text, Status, Error, Models, Done, Question, Connection };
 struct SessionEvent {

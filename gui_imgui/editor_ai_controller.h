@@ -26,6 +26,9 @@ void aiUpdateModels(AiPreference& pref, const ordered_json& payload);
 void aiDiscover(Application& app, WorkspaceState& st, bool force = false);
 
 void pollAiTasks(Application& app);
+// Production dispatch, also used by GUI fixtures so timing and caching are tested.
+ordered_json callAiTool(Application& app, const std::string& name, const ordered_json& args,
+                       const std::shared_ptr<prefab_ai::BridgeRequest>& request = nullptr);
 bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate = false);
 void shutdownAi(Application& app);
 }

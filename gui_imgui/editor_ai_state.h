@@ -54,6 +54,28 @@ struct AiConversation {
     float inputHeight = 0, historyScrollY = 0, historyScrollMaxY = 0;
 };
 
+struct AiVisualCacheEntry {
+    std::weak_ptr<inspector::EditDocument> document;
+    uint64_t revision = 0, frameSerial = 0, resourceGeneration = 0;
+    ordered_json result;
+    size_t bytes = 0;
+};
+
+struct AiToolPerformance {
+    ordered_json rows = ordered_json::array(), session = ordered_json::object();
+    ordered_json localPhases = ordered_json::object();
+    double startedAt = 0, lastToolReturnedAt = 0;
+    double editorMs = 0;
+    uint64_t calls = 0, cacheHits = 0, cacheMisses = 0;
+    size_t cacheBytes = 0;
+    std::map<std::string, AiVisualCacheEntry> visuals;
+    // Full-reference exact color statistics are shared by native region requests.
+    std::weak_ptr<const pr::Image> colorSource;
+    ordered_json sourceColors;
+    struct Delivery { std::shared_ptr<prefab_ai::BridgeRequest> request; size_t row; uint64_t readyAt; };
+    std::vector<Delivery> deliveries;
+};
+
 struct AiUiState {
     int provider = 0;
     prefab_ai::Permission permission = prefab_ai::Permission::AutoEdit, activePermission = prefab_ai::Permission::AutoEdit;
@@ -75,6 +97,8 @@ struct AiUiState {
     // 本轮通过 prefab_search_resources(type=cc.Prefab) 返回的真实路径。
     // prefab_open_document 只能打开这里登记过的路径，避免模型猜目录。
     std::set<std::string> searchedPrefabPaths;
+    AiToolPerformance performance;
+    ULONGLONG nextToolPollAt = 0;
     int activeProvider = 0;
     uint64_t targetWorkspace = 0;
     bool cancelling = false, simulated = false, simulatedDone = false, simulatedSuccess = true;

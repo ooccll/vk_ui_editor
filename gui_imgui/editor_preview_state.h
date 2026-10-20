@@ -16,6 +16,8 @@ struct NodeScreenRect {
 struct PreviewState {
     bool previewInvalidated = false;
     uint64_t renderedRevision = 0;
+    // Changes for every published frame, including animations and preview options.
+    uint64_t frameSerial = 0;
     // 增量重绘基准：上一次成功渲染时各节点的屏幕包围盒（Node::idx → 闭区间像素盒）。
     // 节点几何变化（含 Widget/同级联动位移）通过它与本次布局结果逐一比对得到脏区。
     std::map<int, NodeScreenRect> lastNodeRects;

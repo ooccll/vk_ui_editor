@@ -1,6 +1,7 @@
 #pragma once
 #include "third_party/nlohmann/json.hpp"
 #include <atomic>
+#include <cstdint>
 #include <future>
 #include <map>
 #include <memory>
@@ -48,6 +49,11 @@ struct BridgeRequest {
     std::atomic<bool> waitingForUser{false};
     // True only after the MCP worker has forwarded the result to CLI stdout.
     std::atomic<bool> responseDelivered{false};
+    uint64_t receivedAtTick = 0;
+    std::atomic<uint64_t> deliveredAtTick{0};
+    // GUI thread only: merge asynchronous polls into one logical tool call.
+    size_t performanceIndex = size_t(-1);
+    uint64_t firstDispatchTick = 0;
 };
 
 // Local, current-user-only named pipe. Never calls editor code off the GUI thread.

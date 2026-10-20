@@ -34,7 +34,8 @@ def reset_files():
         data[2]["_string"] = data[2]["_N$string"] = text
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         path.with_suffix(path.suffix + ".meta").write_text(json.dumps({
-            "uuid": "81000000-0000-4000-8000-00000000000" + str(1 if path == WORKING else 2),
+            # Prefabs must not shadow the sprite UUID during catalog de-duplication.
+            "uuid": "82000000-0000-4000-8000-00000000000" + str(1 if path == WORKING else 2),
             "importer": "prefab"
         }, ensure_ascii=False), encoding="utf-8")
     image = PREFABS.parent / "Texture/AI 测试资源.png"

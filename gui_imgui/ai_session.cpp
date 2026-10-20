@@ -19,6 +19,15 @@
 namespace prefab_ai {
 namespace {
 using Clock = std::chrono::steady_clock;
+struct PhaseTimer {
+    Json& phases;
+    std::string name;
+    Clock::time_point start = Clock::now();
+    ~PhaseTimer() {
+        if (phases.size() < 128) phases.push_back({{"phase", name},
+            {"ms", std::chrono::duration<double, std::milli>(Clock::now() - start).count()}});
+    }
+};
 std::string str(const Json& j, const char* key, const std::string& fallback = {}) {
     auto i = j.is_object() ? j.find(key) : j.end();
     return i != j.end() && i->is_string() ? i->get<std::string>() : fallback;
@@ -66,8 +75,8 @@ std::string clean(std::string value, const std::string& token, bool truncate = t
 }
 const char* baseInstructions =
     "You are editing Prefab documents in the host editor. Use only the prefab_editor MCP tools. "
-    "First call prefab_get_context, then inspect the relevant nodes and component properties. "
-    "For visual questions about colors, buttons, labels, positions or layout, call prefab_capture_screenshot early after reading context, "
+    "Use authoritative context supplied in the current user turn; only call prefab_get_context first if none was supplied. Inspect relevant nodes and properties without repeating unrelated reads. "
+    "For exact position, size or property questions, read the tree/properties without images. For appearance or visual layout comparisons, call prefab_capture_screenshot early using the supplied context, "
     "use the returned image to identify the visible target, and only inspect related nodes or properties as needed. "
     "For reference-image nodes, call prefab_inspect_node_visual for a source-image overview; if the overview is resized or a small control/detail needs confirmation, call it again with region={x,y,width,height} in the original image pixels. "
     "Native reference regions are not resized and are limited to 2048 pixels per side; use several smaller regions when needed. "
@@ -192,6 +201,14 @@ struct AiSession::Impl {
     std::set<std::string> streamedItems;
     std::set<std::string> retiredTurns;
     bool ksccPartial=false;
+    Json performance = Json::object(), phases = Json::array();
+    Clock::time_point workerAt{}, promptAt{};
+    bool promptMeasured = false;
+    void measurePrompt() {
+        if (promptMeasured) return;
+        promptMeasured = true; promptAt = Clock::now();
+        performance["setupMs"] = std::chrono::duration<double, std::milli>(promptAt - workerAt).count();
+    }
     Clock::time_point protocolNow() {
         std::lock_guard<std::mutex> lock(timerMutex);
         return (pauseSources?pauseStarted:Clock::now())-pausedTime;
@@ -204,6 +221,9 @@ struct AiSession::Impl {
         else if(before && !pauseSources) pausedTime+=Clock::now()-pauseStarted;
     }
     void emit(EventKind kind,const std::string& text={},Json data={}) {
+        if (promptMeasured && !performance.contains("firstSignalMs") &&
+            (kind == EventKind::Text || (kind == EventKind::Status && data.is_object() && data.contains("tool"))))
+            performance["firstSignalMs"] = std::chrono::duration<double, std::milli>(Clock::now() - promptAt).count();
         std::lock_guard<std::mutex> lock(mutex);
         if (editorFinished && kind == EventKind::Text) return;
         events.push_back({kind,clean(text,config.token,kind!=EventKind::Text),std::move(data),config.turnId});
@@ -238,6 +258,9 @@ struct AiSession::Impl {
         std::string mode =
             "Editing is allowed this turn, but follow the user's intent. For questions, explanations or inspections, read the context and answer fully; do not call prefab_finish_editing. For requested edits, mark the LAST successful edit batch finishEditing=true, or finish checks then call prefab_finish_editing. After actual edits the host shows its local summary; do not generate a completion report. If no edits were made, answer fully or explain why no changes were needed and finish your response normally, even if prefab_finish_editing was called.\n";
         if(!config.turnId.empty()) mode+="Current turnId: "+config.turnId+"\n";
+        mode += config.initialContextProvided
+            ? "The current prompt already includes authoritative prefab_get_context for this turn. Use it directly; do not repeat that initial call. Results of reads/edits include revision/context; refresh only after stale state or when switching documents. For geometry/properties use the tree/properties tools, not screenshots. For exact colors only use prefab_inspect_node_visual with includeImage=false.\n"
+            : "No initial host context was supplied. Call prefab_get_context before inspecting or editing.\n";
         return "Before inspecting or editing, read and follow these authoritative project Prefab rules. Apply the hard requirements and use the recommendations when choosing a structure. Do not quote the rules back unless the user asks.\n"
              + std::string(kPrefabAiRules) + "\n"
              + mode+config.instructions+"\n"+prompt;
@@ -369,6 +392,8 @@ struct AiSession::Impl {
         }
     }
     Json rpc(HiddenProcess& p,const std::string& method,const Json& params,int timeoutSeconds=90) {
+        Json ignored = Json::array();
+        PhaseTimer phase{method == "session/prompt" || method == "turn/start" ? ignored : phases, method};
         const int id=++serial;
         if(method=="session/prompt") {promptRpcId=id;turnStarted=true;}
         lastActivity=protocolNow();
@@ -385,6 +410,7 @@ struct AiSession::Impl {
         }
     }
     Json commandJson(const std::vector<std::string>& args) {
+        PhaseTimer phase{phases, "cli-config"};
         HiddenProcess p; std::string error;
         if(!p.start(config.exe,args,config.cwd,processEnv(),error)) throw std::runtime_error(error);
         std::string output; auto until=Clock::now()+std::chrono::seconds(20);
@@ -418,6 +444,7 @@ struct AiSession::Impl {
     void version() {
         auto previous=versions.find(config.exe);
         if(previous!=versions.end()) return;
+        PhaseTimer phase{phases, "cli-version"};
         HiddenProcess p;std::string error,versionText;
         if(p.start(config.exe,{"--version"},config.cwd,processEnv(),error)) {
             auto deadline=Clock::now()+std::chrono::seconds(3);
@@ -433,6 +460,8 @@ struct AiSession::Impl {
         versions[config.exe]=versionText;emit(EventKind::Status,versionText);
     }
     void startProcess(HiddenProcess& p,const std::vector<std::string>& args) {
+        PhaseTimer phase{phases, "cli-start"};
+        performance["connectionReused"] = false;
         std::string error;
         if(!p.start(config.exe,args,config.cwd,processEnv(),error)) {
             std::string message="无法启动 "+std::string(providerName(config.provider))+": "+error;
@@ -441,6 +470,7 @@ struct AiSession::Impl {
         }
     }
     Json ksccControl(HiddenProcess& p,const Json& request) {
+        PhaseTimer phase{phases, "kscc-control/" + str(request, "subtype")};
         auto id=std::to_string(++serial);
         send(p,Json{{"type","control_request"},{"request_id",id},{"request",request}});
         auto deadline=protocolNow()+std::chrono::seconds(60);
@@ -482,6 +512,7 @@ struct AiSession::Impl {
                 content.push_back(Json{{"type","image"},{"source",{{"type","base64"},{"media_type",mime},{"data",data}}}});
             }
         }
+        measurePrompt();
         send(p,Json{{"type","user"},{"message",{{"role","user"},{"content",content}}},{"parent_tool_use_id",nullptr},{"session_id",previous}});
         emit(EventKind::Status,"正在思考…");
         auto deadline=protocolNow()+std::chrono::minutes(30);
@@ -574,6 +605,7 @@ struct AiSession::Impl {
         if(!config.model.empty()) turn["model"]=config.model;
         if(!config.effort.empty()) turn["effort"]=config.effort;
         turnStarted=true;
+        measurePrompt();
         auto started=rpc(p,"turn/start",turn); currentTurn=str(member(started,"turn"),"id");
         emit(EventKind::Status,"正在思考…");
         connectedConfig=config;
@@ -656,6 +688,7 @@ struct AiSession::Impl {
         }
         connectedConfig=config;
         emit(EventKind::Status,"正在思考…");
+        measurePrompt();
         auto result=rpc(p,"session/prompt",Json{{"sessionId",currentSession},{"prompt",Json::array({Json{{"type","text"},{"text",turnPrompt(prompt.text)}}})}},1800);
         auto reason=str(result,"stopReason");
         if(reason=="cancelled") throw std::runtime_error("__cancelled__");
@@ -687,6 +720,9 @@ struct AiSession::Impl {
         {std::lock_guard<std::mutex> lock(mutex);pendingQuestion.clear();questionAnswered=false;}
         worker=std::thread([this,discovery,prompt=std::move(prompt)] {
             bool ok=true;
+            workerAt = Clock::now(); promptMeasured = false;
+            phases = Json::array(); performance = {{"connectionReused", ready}, {"promptTextBytes", prompt.text.size()},
+                {"initialContextProvided", config.initialContextProvided}, {"attachmentCount", prompt.attachments.size()}};
             emit(EventKind::Status,discovery?"正在读取可用模型…":connectionAlive?"正在发送…":"正在连接 "+std::string(providerName(config.provider))+"…");
             try {version();switch(config.provider) {case Provider::Kscc:kscc(discovery,prompt);break;case Provider::Codex:codex(discovery,prompt);break;case Provider::Grok:grok(discovery,prompt);break;}}
             catch(const std::exception& e) {
@@ -700,8 +736,12 @@ struct AiSession::Impl {
             {std::lock_guard<std::mutex> lock(mutex);pendingQuestion.clear();questionAnswered=false;}
             if(!connectionAlive) emit(EventKind::Connection,"连接已释放，下次发送自动重连",Json{{"state","disconnected"}});
             const bool completed = editorFinished;
+            performance["workerMs"] = std::chrono::duration<double, std::milli>(Clock::now() - workerAt).count();
+            performance["phases"] = phases;
+            { std::lock_guard<std::mutex> lock(timerMutex);
+                performance["userWaitMs"] = std::chrono::duration<double, std::milli>(pausedTime + (pauseSources ? Clock::now() - pauseStarted : Clock::duration{})).count(); }
             emit(EventKind::Done,{},Json{{"success",ok || completed},{"cancelled",!completed && bool(cancelled)},
-                {"editorFinished",completed},{"discovery",discovery},{"sessionId",currentSession}});
+                {"editorFinished",completed},{"discovery",discovery},{"sessionId",currentSession},{"performance",performance}});
             active=false;
         }); return true;
     }
