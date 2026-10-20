@@ -260,7 +260,7 @@ def main():
     # Temporary reference-image nodes are readable through the AI tools; their original
     # pixels come back as source content, independent of the 0.5 canvas blend.
     reference_image = PREFABS.parent / "Texture/AI 测试资源.png"
-    reference_token = (1 << 63) ^ 2  # reference::Scene::temporaryToken(-2)
+    reference_token = (1 << 52) | 2  # reference::Scene::temporaryToken(-2)，可被 double 精确表示
     reference = run("reference_node_is_readable", [
         action(3, "drop-files", target="preview-view", paths=[str(reference_image)]),
         action(10, "ai-test-begin"),

@@ -195,7 +195,7 @@ void multiDocumentChecks() {
 }
 void referenceNodeChecks() {
     auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
-    const uint64_t token = UINT64_C(0x8000000000000000) ^ 2; // temporary token for id -2
+    const uint64_t token = (UINT64_C(1) << 52) | 2; // temporary token for id -2, exactly representable as double
     prefab_ai::EditorCommands commands;
     commands.referenceNodes = [token](const std::string&) {
         return ordered_json::array({ordered_json{
@@ -242,6 +242,9 @@ void referenceNodeChecks() {
     auto badToken = ordered_json{{"id", -2}, {"token", token + 1}};
     failure(commands.call("prefab_get_properties", {{"object", badToken}}), "invalid_reference");
     failure(commands.call("prefab_get_tree", {{"root", badToken}}), "invalid_reference");
+    // 客户端可能把 token 序列化成字符串或浮点数，仍需精确接受。
+    success(commands.call("prefab_get_properties", {{"object", {{"id", -2}, {"token", std::to_string(token)}}}}));
+    success(commands.call("prefab_get_properties", {{"object", {{"id", -2}, {"token", static_cast<double>(token)}}}}));
     // 参考图节点只读，不能进入编辑操作。
     failure(commands.call("prefab_apply_operations", {{"documentId", d->identity()}, {"expectedRevision", d->revision},
         {"requestId", "reference-edit"}, {"operations", ordered_json::array({{

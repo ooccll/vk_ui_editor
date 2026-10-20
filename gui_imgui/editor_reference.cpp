@@ -24,8 +24,7 @@ const TempReferenceNode* tempReference(const WorkspaceState& st, int id) {
 bool isTempReference(const WorkspaceState& st, int id) { return tempReference(st, id) != nullptr; }
 
 uint64_t nodeSelectionToken(const WorkspaceState& st, int id) {
-    if (const auto* temp = tempReference(st, id))
-        return UINT64_C(0x8000000000000000) ^ static_cast<uint64_t>(-static_cast<int64_t>(temp->id));
+    if (isTempReference(st, id)) return reference::Scene::temporaryToken(id);
     return st.editDocument ? st.editDocument->objectToken(id) : 0;
 }
 

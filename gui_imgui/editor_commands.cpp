@@ -72,6 +72,19 @@ uint64_t tokenField(const ordered_json& value) {
     const auto& token = value["token"];
     if (token.is_number_unsigned()) return token.get<uint64_t>();
     if (token.is_number_integer()) return static_cast<uint64_t>(token.get<int64_t>());
+    // AI 客户端可能把 token 变成 double 或字符串，按精确可表示范围接受。
+    if (token.is_number_float()) {
+        const auto number = token.get<double>();
+        return number >= 0 && number <= 9007199254740991.0 ? static_cast<uint64_t>(number) : 0;
+    }
+    if (token.is_string()) {
+        const auto text = token.get<std::string>();
+        try {
+            size_t used = 0;
+            const auto parsed = std::stoull(text, &used, 10);
+            return used == text.size() ? parsed : 0;
+        } catch (const std::exception&) { return 0; }
+    }
     return 0;
 }
 ordered_json referenceNodeList(const std::function<ordered_json(const std::string&)>& provider, const std::string& documentId) {

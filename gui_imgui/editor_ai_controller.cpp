@@ -407,6 +407,19 @@ static ordered_json aiImageColors(const pr::Image& image, const ordered_json* sa
 static uint64_t aiTokenValue(const ordered_json& value) {
     if (value.is_number_unsigned()) return value.get<uint64_t>();
     if (value.is_number_integer()) return static_cast<uint64_t>(value.get<int64_t>());
+    // AI 客户端可能把 token 变成 double 或字符串，按精确可表示范围接受。
+    if (value.is_number_float()) {
+        const auto number = value.get<double>();
+        return number >= 0 && number <= 9007199254740991.0 ? static_cast<uint64_t>(number) : 0;
+    }
+    if (value.is_string()) {
+        const auto text = value.get<std::string>();
+        try {
+            size_t used = 0;
+            const auto parsed = std::stoull(text, &used, 10);
+            return used == text.size() ? parsed : 0;
+        } catch (const std::exception&) { return 0; }
+    }
     return 0;
 }
 
@@ -593,9 +606,11 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     app.ai.cancelling = false; app.ai.simulated = simulate; app.ai.simulatedDone = false; app.ai.simulatedSuccess = true;
     app.ai.completionAnnounced = app.ai.finishStopSent = false; app.ai.finishAt = 0; app.ai.finishingReply.reset();
     app.ai.commands.referenceNodes = [&app](const std::string& documentId) -> ordered_json {
-        for (const auto& view : app.session.workspaces)
-            if (view && view->editDocument && view->editDocument->identity() == documentId) return aiReferenceNodes(*view);
-        return ordered_json::array();
+        // 与节点工具使用同一视图，避免多分页显示同一文档时拿到另一份参考图池。
+        WorkspaceState* view = aiTargetView(app);
+        if (!view || !view->editDocument || view->editDocument->identity() != documentId)
+            view = aiViewForDocument(app, documentId);
+        return view ? aiReferenceNodes(*view) : ordered_json::array();
     };
     std::vector<int> selected;
     for (const auto& node : st.selection.selectedNodes) if (nodeSelectionToken(st, node.first) == node.second) selected.push_back(node.first);

@@ -25,7 +25,11 @@ struct Scene {
     std::shared_ptr<inspector::EditDocument> owner;
     std::map<int, Node> nodes;
     std::map<int, std::vector<Identity>> orders;
-    static uint64_t temporaryToken(int id) { return UINT64_C(0x8000000000000000) ^ uint64_t(-int64_t(id)); }
+    // 参考图 token 必须能被 AI 客户端的 JSON 数字（IEEE double）精确表示：
+    // 2^52 以上再叠加大整数会丢精度，导致模型回传 token 与服务端不一致。
+    static uint64_t temporaryToken(int id) {
+        return (UINT64_C(1) << 52) | (static_cast<uint64_t>(-static_cast<int64_t>(id)) & 0xffffffffULL);
+    }
     uint64_t token(const inspector::EditDocument& doc, int id) const {
         return nodes.count(id) ? temporaryToken(id) : doc.objectToken(id);
     }
