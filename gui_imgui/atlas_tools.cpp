@@ -1134,6 +1134,14 @@ float atlasFooterHeight(State& s, float width) {
     reserve += ImGui::GetFrameHeight();
     return reserve + style.WindowPadding.y;
 }
+// Thumbnail context menu. Del/F2 mirror the shortcuts of the thumbnail pane, so
+// the right-click menu advertises them instead of the folder shortcut.
+void drawThumbnailMenu(const std::string& imagePath) {
+    if (!ImGui::BeginPopupContextItem("##atlas-image-menu")) return;
+    if (ImGui::MenuItem("删除", "Del")) openDelete(imagePath);
+    if (ImGui::MenuItem("重命名", "F2")) openRename(imagePath);
+    ImGui::EndPopup();
+}
 void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& changed, float footerY) {
     auto& s = state();
     const std::string activePath = s.selectedImage.empty() ? s.selectedDir : s.selectedImage;
@@ -1263,7 +1271,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     record(("atlas-thumbnail:" + imagePath).c_str());
                     if (selected) record("atlas-thumbnail-selected");
                     if (selected && s.selectedImages.size() > 1) record("atlas-thumbnail-multi-selected");
-                    if (ImGui::BeginPopupContextItem("##atlas-image-menu")) { if (ImGui::MenuItem("打开所在目录")) openExplorer(imagePath); if (ImGui::MenuItem("删除")) openDelete(imagePath); if (ImGui::MenuItem("重命名")) openRename(imagePath); ImGui::EndPopup(); }
+                    drawThumbnailMenu(imagePath);
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
@@ -1305,7 +1313,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                 }
                 if (selected) record("atlas-thumbnail-selected");
                 if (selected && s.selectedImages.size() > 1) record("atlas-thumbnail-multi-selected");
-                if (ImGui::BeginPopupContextItem("##atlas-image-menu")) { if (ImGui::MenuItem("打开所在目录")) openExplorer(imagePath); if (ImGui::MenuItem("删除")) openDelete(imagePath); if (ImGui::MenuItem("重命名")) openRename(imagePath); ImGui::EndPopup(); }
+                drawThumbnailMenu(imagePath);
                 ImGui::PopID(); record("atlas-thumbnail"); record(("atlas-thumbnail:" + imagePath).c_str());
             }
         }
