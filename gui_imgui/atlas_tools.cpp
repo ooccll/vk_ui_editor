@@ -1310,7 +1310,12 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
             const float factor = s.previewMode == 0 ? std::min((pmax.x - pmin.x) / s.previewWidth, (pmax.y - pmin.y) / s.previewHeight) : float(1 << (s.previewMode - 1));
             const ImVec2 size(s.previewWidth * factor, s.previewHeight * factor), origin(pmin.x + ((pmax.x - pmin.x) - size.x) * .5f, pmin.y + ((pmax.y - pmin.y) - size.y) * .5f);
             ImGui::GetWindowDrawList()->AddImage(drawTextureId(s, s.previewTexture), origin, ImVec2(origin.x + size.x, origin.y + size.y)); record("atlas-preview-image");
-        } else ImGui::TextDisabled("未选择图片");
+        } else if (s.selectedImage.empty()) {
+            // Only the "nothing selected" state shows the hint. While a newly
+            // selected image is still being decoded, keep the bare checkerboard
+            // so switching images does not flash this text every frame.
+            ImGui::TextDisabled("未选择图片");
+        }
         ImGui::EndChild(); record("atlas-preview");
         drawReadOnlyPath(s, "##atlas-preview-path", s.selectedImage, record, true);
         if (s.previewWidth > 0) ImGui::TextDisabled("%d × %d px", s.previewWidth, s.previewHeight);
