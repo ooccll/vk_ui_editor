@@ -257,6 +257,31 @@ def main():
     assert selected["nodeTree"]["selectedNodes"] == [8]
     assert selected["ai"]["busy"] and Path(selected["ai"]["target"]) == WORKING.resolve()
 
+    # Temporary reference-image nodes are readable through the AI tools; their original
+    # pixels come back as source content, independent of the 0.5 canvas blend.
+    reference_image = PREFABS.parent / "Texture/AI 测试资源.png"
+    reference_token = (1 << 63) ^ 2  # reference::Scene::temporaryToken(-2)
+    reference = run("reference_node_is_readable", [
+        action(3, "drop-files", target="preview-view", paths=[str(reference_image)]),
+        action(10, "ai-test-begin"),
+        call(16, "get_tree"),
+        call(22, "get_context"),
+        call(28, "capture_node_screenshot", object={"id": -2, "token": reference_token}),
+        call(34, "inspect_node_visual", object={"id": -2, "token": reference_token}, sample={"x": 0.5, "y": 0.5})])
+    assert reference["temporaryReferences"] and reference["temporaryReferences"][0]["id"] == -2
+    reference_results = responses(reference)
+    reference_tree = success(reference_results[0])["nodes"]
+    reference_row = next(node for node in reference_tree if node["id"] == -2)
+    assert reference_row["kind"] == "referenceImage" and reference_row["readOnly"] and reference_row["token"] == reference_token
+    reference_context = success(reference_results[1])["selectedNodes"]
+    assert any(node["id"] == -2 for node in reference_context), reference_context
+    reference_shot = success(reference_results[2])["data"]
+    assert reference_shot["node"]["kind"] == "referenceImage" and reference_shot["bounds"]["width"] > 0
+    reference_visual = success(reference_results[3])["data"]
+    assert reference_visual["source"]["available"] and reference_visual["source"]["kind"] == "referenceImage"
+    reference_source = base64.b64decode(reference_visual["source"]["content"][0]["data"], validate=True)
+    assert Image.open(io.BytesIO(reference_source)).size == (8, 8)
+
     # Real keyboard and inspector controls cannot alter the document while AI owns it.
     locked = run("manual_save_undo_and_inputs_blocked", [action(3, "ai-test-begin"), edit(5, "AI owns document"),
         action(8, "save"), action(10, "undo"), action(12, "redo")] + tabs.key(15, "ctrl+s") +

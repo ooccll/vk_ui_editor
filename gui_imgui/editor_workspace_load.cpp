@@ -455,7 +455,8 @@ static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& tas
             st.preview.srv = task.cpuView; task.cpuView = nullptr;
             st.preview.gpuFallbackReason = task.fallback;
         }
-        st.preview.hasImage = true; st.preview.previewInvalidated = false;
+        // 预热帧在参考图池切回之前就渲染完成，不能当作含参考图的最终画面。
+        st.preview.hasImage = true; st.preview.previewInvalidated = !st.reference.references.nodes.empty();
         st.preview.previewRenderOptions.textRaster = st.preview.previewTextRaster.get();
         const bool rootOverride = st.playback.sfxRootOverride, forceAll = st.playback.sfxDevForceAll;
         const float devTime = st.playback.sfxDevTime;

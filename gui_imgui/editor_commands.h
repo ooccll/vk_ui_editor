@@ -34,6 +34,9 @@ public:
     std::function<ordered_json(const ordered_json&)> captureScreenshot;
     std::function<ordered_json(const ordered_json&)> captureNodeScreenshot;
     std::function<ordered_json(const ordered_json&)> inspectNodeVisual;
+    // 临时参考图节点不属于 EditDocument，由宿主按 documentId 提供只读摘要数组：
+    // {id,token,parent,parentToken,name,path,imageWidth,imageHeight,x,y,width,height,opacity,visible}
+    std::function<ordered_json(const std::string& documentId)> referenceNodes;
     void bind(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes, std::string cwd);
     // 在当前轮次绑定额外文档。文档 ID 来自 EditDocument::identity()，重复绑定会更新选择上下文。
     void attachDocument(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes = {}, std::string cwd = {});

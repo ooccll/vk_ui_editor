@@ -431,7 +431,9 @@ static void aiDrawSkillMenu(Application& app, WorkspaceState& st, AiConversation
     recordUiControl(st, "ai-attachment-file");
     ImGui::SameLine();
     if (ImGui::Button("当前预览截图")) {
-        if (!st.preview.hasImage || st.preview.lastImage.empty()) aiMessage(app, conversation, "状态", "当前预览尚未生成截图");
+        const bool stale = st.editDocument && (st.preview.renderedRevision != st.editDocument->revision || st.preview.previewInvalidated);
+        if (stale && !renderPrefab(app, st, st.currentAbs, true)) aiMessage(app, conversation, "状态", "当前预览渲染失败，无法生成截图");
+        else if (!ensurePreviewPixels(st) || !st.preview.hasImage || st.preview.lastImage.empty()) aiMessage(app, conversation, "状态", "当前预览尚未生成截图");
         else if (!aiAppendImageAttachment(conversation, st.preview.lastImage, "当前预览.png")) aiMessage(app, conversation, "状态", "当前预览截图编码失败");
         ImGui::CloseCurrentPopup();
     }

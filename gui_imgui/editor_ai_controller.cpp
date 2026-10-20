@@ -4,6 +4,7 @@
 #include "editor_selection.h"
 #include "editor_persistence.h"
 #include "editor_tree_panel.h"
+#include "editor_reference.h"
 #include "editor_ai_controller.h"
 #include "editor_ai_panel.h"
 #include <fstream>
@@ -403,14 +404,42 @@ static ordered_json aiImageColors(const pr::Image& image, const ordered_json* sa
     return out;
 }
 
+static uint64_t aiTokenValue(const ordered_json& value) {
+    if (value.is_number_unsigned()) return value.get<uint64_t>();
+    if (value.is_number_integer()) return static_cast<uint64_t>(value.get<int64_t>());
+    return 0;
+}
+
+static ordered_json aiReferenceNodes(const WorkspaceState& view) {
+    ordered_json list = ordered_json::array();
+    for (const auto& pair : view.reference.references.nodes) {
+        const auto& node = pair.second;
+        list.push_back({{"id", node.id}, {"token", reference::Scene::temporaryToken(node.id)},
+            {"parent", node.parentId}, {"parentToken", node.parentToken}, {"name", node.name}, {"path", node.path},
+            {"kind", "referenceImage"}, {"imageWidth", node.image ? node.image->width : 0},
+            {"imageHeight", node.image ? node.image->height : 0},
+            {"x", node.x}, {"y", node.y}, {"width", node.width}, {"height", node.height},
+            {"opacity", node.opacity}, {"visible", node.visible}});
+    }
+    return list;
+}
+
 static int aiResolveNode(const WorkspaceState& view, const ordered_json& value) {
     if (!value.is_object() || !value.contains("id") || !value.contains("token")) throw std::runtime_error("节点引用必须包含 id 和 token");
     const int id = value.at("id").get<int>();
-    if (!view.editDocument->validObject(id) || !isNode(view.editDocument->doc.arr[id]) || view.editDocument->objectToken(id) != value.at("token").get<uint64_t>()) throw std::runtime_error("节点引用已失效，请重新读取节点树");
+    const auto token = aiTokenValue(value.at("token"));
+    if (id < 0) {
+        if (!isTempReference(view, id) || reference::Scene::temporaryToken(id) != token)
+            throw std::runtime_error("参考图节点引用已失效，请重新读取节点树");
+        return id;
+    }
+    if (!view.editDocument->validObject(id) || !isNode(view.editDocument->doc.arr[id]) || view.editDocument->objectToken(id) != token) throw std::runtime_error("节点引用已失效，请重新读取节点树");
     return id;
 }
 
 static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, int id, const ordered_json& args, bool includeImage) {
+    const auto* refNode = tempReference(view, id);
+    if (refNode && !refNode->visible) throw std::runtime_error("参考图节点当前不可见，无法截图");
     if (!view.preview.previewTree || view.preview.renderedRevision != view.editDocument->revision || view.preview.previewInvalidated)
         if (!renderPrefab(app, view, view.currentAbs, true)) throw std::runtime_error("最新预览渲染失败");
     if (!ensurePreviewPixels(view)) throw std::runtime_error("无法取得预览图：GPU 画面读取失败");
@@ -420,11 +449,29 @@ static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, i
     const double outputScale = std::clamp(args.value("scale", 1.0), 0.1, 4.0);
     if (std::abs(outputScale - 1.0) > 1e-9) displayed = pr::resizeBilinear(displayed, std::max(1, static_cast<int>(std::round(displayed.width * outputScale))), std::max(1, static_cast<int>(std::round(displayed.height * outputScale))));
     std::string png, error; if (!pr::encodePngRgba(displayed, png, error)) throw std::runtime_error("节点截图编码失败：" + error);
-    ordered_json out = {{"node", { {"id", id}, {"name", view.editDocument->doc.arr[id].value("_name", "")}, {"path", nodePath(view.editDocument->doc.arr, id)} }},
+    ordered_json nodeInfo = refNode
+        ? ordered_json{{"id", id}, {"token", reference::Scene::temporaryToken(id)}, {"name", refNode->name},
+                       {"path", refNode->path}, {"kind", "referenceImage"}, {"readOnly", true}}
+        : ordered_json{{"id", id}, {"name", view.editDocument->doc.arr[id].value("_name", "")}, {"path", nodePath(view.editDocument->doc.arr, id)}};
+    ordered_json out = {{"node", std::move(nodeInfo)},
                         {"bounds", {{"x", rect.x0}, {"y", rect.y0}, {"width", displayed.width}, {"height", displayed.height}}},
                         {"displayColors", aiImageColors(displayed, args.contains("sample") ? &args["sample"] : nullptr)}};
     if (includeImage) out["content"] = ordered_json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", aiBase64(png)}}});
-    auto* node = view.preview.previewTree->byIdx.at(id); auto* sprite = node->getEnabledComponent("cc.Sprite");
+    if (refNode) {
+        if (refNode->image && !refNode->image->empty()) {
+            std::string rawPng;
+            if (pr::encodePngRgba(*refNode->image, rawPng, error))
+                out["source"] = {{"available", true}, {"kind", "referenceImage"}, {"path", refNode->path},
+                    {"width", refNode->image->width}, {"height", refNode->image->height},
+                    {"colors", aiImageColors(*refNode->image)},
+                    {"content", ordered_json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", aiBase64(rawPng)}}})}};
+            else out["source"] = {{"available", false}, {"reason", "参考图编码失败：" + error}};
+        } else out["source"] = {{"available", false}, {"reason", "参考图数据为空"}};
+        return out;
+    }
+    auto treeIt = view.preview.previewTree->byIdx.find(id);
+    auto* node = treeIt == view.preview.previewTree->byIdx.end() ? nullptr : treeIt->second;
+    auto* sprite = node ? node->getEnabledComponent("cc.Sprite") : nullptr;
     if (sprite && sprite->json().contains("_spriteFrame") && sprite->json()["_spriteFrame"].is_object()) {
         const auto uuid = sprite->json()["_spriteFrame"].value("__uuid__", ""); auto index = pr::AssetIndex::forPrefab(documentContextPath(view)); pr::AtlasCache atlas(*index); const auto* meta = index->resolveSpriteFrame(uuid);
         if (meta) { pr::Image raw; if (atlas.getSpriteImage(*meta, raw)) { std::string rawPng; if (pr::encodePngRgba(raw, rawPng, error)) { out["source"] = {{"available", true}, {"uuid", uuid}, {"frame", meta->sprite}, {"texturePath", pr::spriteTexturePath(*index, *meta)}, {"width", raw.width}, {"height", raw.height}, {"colors", aiImageColors(raw)}, {"content", ordered_json::array({{{"type", "image"}, {"mimeType", "image/png"}, {"data", aiBase64(rawPng)}}})}}; } } }
@@ -545,9 +592,14 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     app.ai.activeProvider = app.ai.provider; app.ai.activePermission = app.ai.permission;
     app.ai.cancelling = false; app.ai.simulated = simulate; app.ai.simulatedDone = false; app.ai.simulatedSuccess = true;
     app.ai.completionAnnounced = app.ai.finishStopSent = false; app.ai.finishAt = 0; app.ai.finishingReply.reset();
+    app.ai.commands.referenceNodes = [&app](const std::string& documentId) -> ordered_json {
+        for (const auto& view : app.session.workspaces)
+            if (view && view->editDocument && view->editDocument->identity() == documentId) return aiReferenceNodes(*view);
+        return ordered_json::array();
+    };
     std::vector<int> selected;
-    for (const auto& node : st.selection.selectedNodes) if (st.editDocument->objectToken(node.first) == node.second) selected.push_back(node.first);
-    if (selected.empty() && st.selection.selectedNodeId >= 0) selected.push_back(st.selection.selectedNodeId);
+    for (const auto& node : st.selection.selectedNodes) if (nodeSelectionToken(st, node.first) == node.second) selected.push_back(node.first);
+    if (selected.empty() && st.selection.selectedNodeId != -1) selected.push_back(st.selection.selectedNodeId);
     app.ai.commands.bind(st.editDocument, selected, app.ai.cwd); app.ai.commands.configureTurn(app.ai.turnId, app.ai.activePermission, skills);
     app.ai.commands.setDocumentCallbacks(
         [&app](const ordered_json&) -> ordered_json {
@@ -570,7 +622,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
             for (const auto& view : app.session.workspaces) if (view && samePrefabPath(view->currentAbs, path)) {
                 if (view->workspaceReady && view->editDocument && view->editDocument->hasDocument()) {
                     std::vector<int> selectedNodes;
-                    if (view->selection.selectedNodeId >= 0) selectedNodes.push_back(view->selection.selectedNodeId);
+                    if (view->selection.selectedNodeId != -1) selectedNodes.push_back(view->selection.selectedNodeId);
                     app.ai.commands.attachDocument(view->editDocument, selectedNodes, root);
                     return {{"ok", true}, {"requestId", requestId}, {"ready", true}, {"documentId", view->editDocument->identity()}, {"workspaceId", view->workspaceId}, {"path", path}};
                 }
@@ -589,7 +641,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
                 if (!view->workspaceReady || !view->editDocument || !view->editDocument->hasDocument())
                     return {{"ok", true}, {"requestId", requestId}, {"ready", false}, {"loading", true}, {"workspaceId", view->workspaceId}, {"path", view->currentAbs}};
                 std::vector<int> selectedNodes;
-                if (view->selection.selectedNodeId >= 0) selectedNodes.push_back(view->selection.selectedNodeId);
+                if (view->selection.selectedNodeId != -1) selectedNodes.push_back(view->selection.selectedNodeId);
                 app.ai.commands.attachDocument(view->editDocument, selectedNodes, root);
                 return {{"ok", true}, {"requestId", requestId}, {"ready", true}, {"loading", false}, {"documentId", view->editDocument->identity()}, {"workspaceId", view->workspaceId}, {"path", view->currentAbs}};
             }

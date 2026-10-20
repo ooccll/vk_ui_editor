@@ -67,6 +67,33 @@ ordered_json objectSummary(const inspector::EditDocument& document, int id) {
     }
     return result;
 }
+uint64_t tokenField(const ordered_json& value) {
+    if (!value.is_object() || !value.contains("token")) return 0;
+    const auto& token = value["token"];
+    if (token.is_number_unsigned()) return token.get<uint64_t>();
+    if (token.is_number_integer()) return static_cast<uint64_t>(token.get<int64_t>());
+    return 0;
+}
+ordered_json referenceNodeList(const std::function<ordered_json(const std::string&)>& provider, const std::string& documentId) {
+    if (!provider) return ordered_json::array();
+    auto list = provider(documentId);
+    return list.is_array() ? list : ordered_json::array();
+}
+const ordered_json* findReferenceNode(const ordered_json& list, int id) {
+    for (const auto& entry : list)
+        if (entry.is_object() && entry.value("id", 0) == id) return &entry;
+    return nullptr;
+}
+ordered_json referenceNodeSummary(const ordered_json& node) {
+    ordered_json result = ordered_json::object();
+    for (const char* key : {"id", "token", "parent", "parentToken", "name", "path",
+                            "imageWidth", "imageHeight", "x", "y", "width", "height", "opacity", "visible"})
+        if (node.contains(key)) result[key] = node[key];
+    result["type"] = "ReferenceImageNode";
+    result["kind"] = "referenceImage";
+    result["readOnly"] = true;
+    return result;
+}
 inspector::Property checkedProperty(const ordered_json& object, const std::string& path) {
     ordered_json::json_pointer pointer(path);
     require(!path.empty(), "invalid_property", "不允许替换整个对象");
@@ -257,17 +284,17 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
         objectSchema({{"path", text}, {"documentId", text}}, {"path"}));
     add("prefab_wait_document", "Wait for an asynchronous Prefab open request. The host returns pending, ready, or failed state and may attach the ready document to this turn.",
         objectSchema({{"requestId", text}, {"timeoutMs", {{"type", "integer"}, {"minimum", 0}, {"maximum", 30000}}}}, {"requestId"}));
-    add("prefab_get_context", "Read the bound in-memory prefab, revision and selected nodes. Pass documentId to inspect another open Prefab. Selection is context, not a hard edit boundary. Never edit the prefab file directly; use apply_operations.", objectSchema({{"documentId", text}}));
-    add("prefab_get_tree", "Read nodes, component IDs and stable tokens from the in-memory tree. Omit root for the prefab root; depth defaults to 8 (max 64).", objectSchema({{"documentId", text}, {"root", ref}, {"depth", {{"type", "integer"}, {"minimum", 0}, {"maximum", 64}}}}));
-    add("prefab_get_properties", "Read editable property paths, values, types and constraints. Include the object id and token from get_tree or the references returned by this tool. references lists valid objects referenced by property values, including Lua variables and tables. Query those objects to edit their exposed properties. Synthetic /@position, /@scale, /@rotation use {x,y,z}.", objectSchema({{"documentId", text}, {"object", ref}}, {"object"}));
+    add("prefab_get_context", "Read the bound in-memory prefab, revision and selected nodes. Pass documentId to inspect another open Prefab. Selection is context, not a hard edit boundary. Selected temporary reference-image nodes are returned with kind=referenceImage and negative ids. Never edit the prefab file directly; use apply_operations.", objectSchema({{"documentId", text}}));
+    add("prefab_get_tree", "Read nodes, component IDs and stable tokens from the in-memory tree. Omit root for the prefab root; depth defaults to 8 (max 64). Temporary reference-image nodes (negative ids, kind=referenceImage, readOnly) are listed alongside document nodes; pass their id/token to read their properties or image.", objectSchema({{"documentId", text}, {"root", ref}, {"depth", {{"type", "integer"}, {"minimum", 0}, {"maximum", 64}}}}));
+    add("prefab_get_properties", "Read editable property paths, values, types and constraints. Include the object id and token from get_tree or the references returned by this tool. references lists valid objects referenced by property values, including Lua variables and tables. Query those objects to edit their exposed properties. Synthetic /@position, /@scale, /@rotation use {x,y,z}. For reference-image nodes it returns read-only metadata such as the source path and image size.", objectSchema({{"documentId", text}, {"object", ref}}, {"object"}));
     add("prefab_get_component_catalog", "List component types that can be added, their categories and defaults.", objectSchema());
     add("prefab_search_resources", "Search project assets to obtain valid UUIDs for set_resource. Resource types use Cocos names, e.g. cc.SpriteFrame.", objectSchema({{"documentId", text}, {"query", text}, {"type", text}, {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}}}}, {"query"}));
     add("prefab_capture_screenshot", "Capture the latest rendered preview of the bound prefab as a standard MCP image content block. Use this early for visual questions about visible colors, buttons, labels, positions or layout; combine it with the tree and properties when identifying a node.", objectSchema({{"documentId", text}}));
-    add("prefab_capture_node_screenshot", "Capture the rendered pixels of one node as a cropped standard MCP PNG image. Supports any visible renderable node and is read-only.",
+    add("prefab_capture_node_screenshot", "Capture the rendered pixels of one node as a cropped standard MCP PNG image. Supports any visible renderable node, including temporary reference-image nodes whose id/token come from get_tree, and is read-only.",
         objectSchema({{"documentId", text}, {"object", ref}, {"scale", {{"type", "number"}, {"minimum", 0.1}, {"maximum", 4.0}}}}, {"object"}));
     const ordered_json sample = objectSchema({{"x", {{"type", "number"}, {"minimum", 0.0}, {"maximum", 1.0}}},
                                                 {"y", {{"type", "number"}, {"minimum", 0.0}, {"maximum", 1.0}}}}, {"x", "y"});
-    add("prefab_inspect_node_visual", "Inspect one node's rendered and source visual data. Returns deterministic RGB/HEX samples, average and dominant colors; for SpriteFrame nodes it also returns the cropped source image and metadata. Use for exact color questions instead of estimating pixels from a screenshot.",
+    add("prefab_inspect_node_visual", "Inspect one node's rendered and source visual data. Returns deterministic RGB/HEX samples, average and dominant colors; for SpriteFrame nodes it also returns the cropped source image and metadata, and for reference-image nodes it returns the original full-resolution reference image and its path. Use for exact color questions instead of estimating pixels from a screenshot.",
         objectSchema({{"documentId", text}, {"object", ref}, {"sample", sample}}, {"object"}));
     if (includeSkillResource) add("prefab_read_skill_resource", "Read a UTF-8 text resource within a skill selected for this turn. Copy skillPath from context.skills (either its path or the skill directory is accepted); path must be relative to that skill directory. This tool never executes scripts.",
         objectSchema({{"skillPath", text}, {"path", text}}, {"skillPath", "path"}));
@@ -295,8 +322,14 @@ void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std
     finishedDocuments_.clear(); completionByDocument_.clear(); finishArgumentsByDocument_.clear();
     document_ = std::move(document); selectedNodes_ = std::move(selectedNodes); cwd_ = std::move(cwd);
     boundDocumentId_ = document_ ? document_->identity() : "";
+    const auto references = referenceNodeList(referenceNodes, boundDocumentId_);
     selectedTokens_.clear();
-    for (int id : selectedNodes_) selectedTokens_.push_back(document_ ? document_->objectToken(id) : 0);
+    for (int id : selectedNodes_) {
+        if (id < 0) {
+            const auto* node = findReferenceNode(references, id);
+            selectedTokens_.push_back(node ? tokenField(*node) : 0);
+        } else selectedTokens_.push_back(document_ ? document_->objectToken(id) : 0);
+    }
     documentBindings_.clear();
     attachDocument(document_, selectedNodes_, cwd_);
 }
@@ -310,8 +343,13 @@ void EditorCommands::attachDocument(std::shared_ptr<inspector::EditDocument> doc
     binding.document = std::move(document);
     binding.selectedNodes = std::move(selectedNodes);
     binding.cwd = std::move(cwd);
-    for (const int node : binding.selectedNodes)
-        binding.selectedTokens.push_back(binding.document->objectToken(node));
+    const auto references = referenceNodeList(referenceNodes, id);
+    for (const int node : binding.selectedNodes) {
+        if (node < 0) {
+            const auto* entry = findReferenceNode(references, node);
+            binding.selectedTokens.push_back(entry ? tokenField(*entry) : 0);
+        } else binding.selectedTokens.push_back(binding.document->objectToken(node));
+    }
     documentBindings_[id] = std::move(binding);
     if (!finishedDocuments_.count(id)) finished_ = false;
 }
@@ -389,9 +427,14 @@ ordered_json EditorCommands::context() const {
     result["boundScripts"] = boundScriptInfo(*document_, boundScripts(*document_));
     result["skills"] = ordered_json::array();
     for (const auto& skill : selectedSkills_) result["skills"].push_back({{"name", skill.name}, {"description", skill.description}, {"path", skill.path}});
+    const auto references = referenceNodeList(referenceNodes, document_->identity());
     for (size_t i = 0; i < selectedNodes_.size(); ++i) {
         const int id = selectedNodes_[i];
-        if (document_->validObject(id) && document_->objectToken(id) == selectedTokens_[i])
+        if (id < 0) {
+            const auto* node = findReferenceNode(references, id);
+            if (node && tokenField(*node) == selectedTokens_[i]) result["selectedNodes"].push_back(referenceNodeSummary(*node));
+        }
+        else if (document_->validObject(id) && document_->objectToken(id) == selectedTokens_[i])
             result["selectedNodes"].push_back(objectSummary(*document_, id));
     }
     return result;
@@ -634,22 +677,78 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
             return {{"ok", false}, {"turnId", turnId_}, {"error", {{"code", "user_input_required"}, {"message", question}}}, {"question", question}, {"options", options}};
         }
         if (tool == "prefab_get_tree") {
-            const int root = args.contains("root") ? resolve(*document_, args["root"]) : rootId(document_->doc.arr);
-            require(isNode(document_->doc.arr[root]), "invalid_reference", "树根必须为节点");
+            const auto references = referenceNodeList(referenceNodes, document_->identity());
+            std::map<int, std::vector<const ordered_json*>> referenceChildren;
+            for (const auto& entry : references) if (entry.is_object())
+                referenceChildren[entry.value("parent", -1)].push_back(&entry);
+            int root = rootId(document_->doc.arr);
+            bool referenceRoot = false;
+            if (args.contains("root")) {
+                const auto& value = args["root"];
+                const int requested = value.is_object() && value.contains("id") && value["id"].is_number_integer()
+                    ? value["id"].get<int>() : 0;
+                if (requested < 0) {
+                    const auto* node = findReferenceNode(references, requested);
+                    require(node && tokenField(*node) == tokenField(value), "invalid_reference", "参考图节点引用已失效，请重新读取节点树");
+                    root = requested; referenceRoot = true;
+                } else root = resolve(*document_, value);
+            }
+            if (!referenceRoot) require(isNode(document_->doc.arr[root]), "invalid_reference", "树根必须为节点");
             const int depth = args.value("depth", 8);
             require(depth >= 0 && depth <= 64, "invalid_arguments", "depth 必须在 0 到 64 之间");
             result["nodes"] = ordered_json::array();
             std::vector<std::pair<int, int>> pending{{root, 0}};
+            std::set<int> emitted;
             while (!pending.empty()) {
                 const auto entry = pending.back(); pending.pop_back();
-                auto node = objectSummary(*document_, entry.first);
-                const auto children = childIds(document_->doc.arr, entry.first);
+                if (!emitted.insert(entry.first).second) continue;
+                ordered_json node, children = ordered_json::array();
+                if (entry.first < 0) {
+                    const auto* nodeRef = findReferenceNode(references, entry.first);
+                    if (!nodeRef) continue;
+                    node = referenceNodeSummary(*nodeRef);
+                } else {
+                    node = objectSummary(*document_, entry.first);
+                    for (int child : childIds(document_->doc.arr, entry.first)) children.push_back(child);
+                }
+                const auto extra = referenceChildren.find(entry.first);
+                if (extra != referenceChildren.end())
+                    for (const auto* child : extra->second) children.push_back(child->value("id", 0));
                 node["children"] = children; node["depth"] = entry.second;
                 result["nodes"].push_back(std::move(node));
-                if (entry.second < depth) for (auto it = children.rbegin(); it != children.rend(); ++it) pending.push_back({*it, entry.second + 1});
+                if (entry.second < depth)
+                    for (auto it = children.rbegin(); it != children.rend(); ++it) pending.push_back({it->get<int>(), entry.second + 1});
             }
         } else if (tool == "prefab_get_properties") {
-            const int id = resolve(*document_, args.at("object"));
+            const auto& objectRef = args.at("object");
+            const int requested = objectRef.is_object() && objectRef.contains("id") && objectRef["id"].is_number_integer()
+                ? objectRef["id"].get<int>() : 0;
+            if (requested < 0) {
+                const auto references = referenceNodeList(referenceNodes, document_->identity());
+                const auto* node = findReferenceNode(references, requested);
+                require(node && tokenField(*node) == tokenField(objectRef), "invalid_reference", "参考图节点引用已失效，请重新读取节点树");
+                result["object"] = referenceNodeSummary(*node);
+                result["properties"] = ordered_json::array();
+                auto addProperty = [&](const char* key, const char* label, const char* type) {
+                    ordered_json property = {{"name", key}, {"label", label}, {"path", std::string("/") + key}, {"type", type},
+                        {"readOnly", true}, {"array", false}, {"integer", std::string(type) == "integer"}};
+                    if (node->contains(key)) property["value"] = (*node)[key];
+                    result["properties"].push_back(std::move(property));
+                };
+                addProperty("name", "名称", "string");
+                addProperty("path", "参考图文件", "string");
+                addProperty("imageWidth", "图像宽度", "integer");
+                addProperty("imageHeight", "图像高度", "integer");
+                addProperty("x", "X", "number");
+                addProperty("y", "Y", "number");
+                addProperty("width", "宽度", "number");
+                addProperty("height", "高度", "number");
+                addProperty("opacity", "不透明度", "number");
+                addProperty("visible", "可见", "boolean");
+                result["references"] = ordered_json::array();
+                return result;
+            }
+            const int id = resolve(*document_, objectRef);
             const auto& object = document_->doc.arr[id];
             result["object"] = objectSummary(*document_, id); result["properties"] = ordered_json::array();
             for (const char* key : {"_name", isNode(object) ? "_active" : "_enabled"})

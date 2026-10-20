@@ -193,6 +193,60 @@ void multiDocumentChecks() {
     failure(commands.call("prefab_apply_operations", unknown), "unknown_document");
     check(first->identity() == firstId, "primary document remains bound after routed call");
 }
+void referenceNodeChecks() {
+    auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
+    const uint64_t token = UINT64_C(0x8000000000000000) ^ 2; // temporary token for id -2
+    prefab_ai::EditorCommands commands;
+    commands.referenceNodes = [token](const std::string&) {
+        return ordered_json::array({ordered_json{
+            {"id", -2}, {"token", token}, {"parent", 1}, {"parentToken", UINT64_C(1)},
+            {"name", "参考图 · ref.png"}, {"path", "assets/ref.png"},
+            {"imageWidth", 64}, {"imageHeight", 32},
+            {"x", 10.0}, {"y", 20.0}, {"width", 64.0}, {"height", 32.0},
+            {"opacity", 0.5}, {"visible", true}}});
+    };
+    commands.bind(d, {-2}, "project");
+
+    auto context = commands.call("prefab_get_context", ordered_json::object()); success(context);
+    check(context["selectedNodes"].size() == 1 && context["selectedNodes"][0]["id"] == -2 &&
+          context["selectedNodes"][0]["kind"] == "referenceImage" && context["selectedNodes"][0]["readOnly"] == true,
+          "reference node is selected context");
+
+    auto tree = commands.call("prefab_get_tree", ordered_json::object()); success(tree);
+    bool found = false, childListed = false;
+    for (const auto& node : tree["nodes"]) {
+        if (node.value("id", 0) == -2) {
+            found = true;
+            check(node["token"].get<uint64_t>() == token, "reference node token");
+            check(node["path"] == "assets/ref.png" && node["imageWidth"] == 64, "reference node metadata");
+            check(node["readOnly"] == true, "reference node is read-only");
+        }
+        if (node.value("id", 0) == 1) {
+            for (const auto& child : node["children"]) if (child == -2) childListed = true;
+        }
+    }
+    check(found && childListed, "reference node listed under its parent");
+
+    auto subtree = commands.call("prefab_get_tree", {{"root", {{"id", -2}, {"token", token}}}}); success(subtree);
+    check(subtree["nodes"].size() == 1 && subtree["nodes"][0]["id"] == -2, "reference node as tree root");
+
+    auto properties = commands.call("prefab_get_properties", {{"object", {{"id", -2}, {"token", token}}}}); success(properties);
+    check(properties["object"]["kind"] == "referenceImage" && properties["properties"].size() >= 8, "reference node properties");
+    bool readOnly = true, hasPath = false;
+    for (const auto& property : properties["properties"]) {
+        if (!property.value("readOnly", false)) readOnly = false;
+        if (property.value("name", "") == "path" && property["value"] == "assets/ref.png") hasPath = true;
+    }
+    check(readOnly && hasPath, "reference properties are read-only with source path");
+
+    auto badToken = ordered_json{{"id", -2}, {"token", token + 1}};
+    failure(commands.call("prefab_get_properties", {{"object", badToken}}), "invalid_reference");
+    failure(commands.call("prefab_get_tree", {{"root", badToken}}), "invalid_reference");
+    // 参考图节点只读，不能进入编辑操作。
+    failure(commands.call("prefab_apply_operations", {{"documentId", d->identity()}, {"expectedRevision", d->revision},
+        {"requestId", "reference-edit"}, {"operations", ordered_json::array({{
+            {"op", "delete_node"}, {"node", {{"id", -2}, {"token", token}}}}})}}), "invalid_arguments");
+}
 }
 int main() {
     try {
@@ -200,6 +254,7 @@ int main() {
         policyChecks();
         boundScriptChecks();
         multiDocumentChecks();
+        referenceNodeChecks();
         auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
         prefab_ai::EditorCommands commands; commands.bind(d, {1}, "project");
         const auto schema = prefab_ai::editorToolSchemas();
