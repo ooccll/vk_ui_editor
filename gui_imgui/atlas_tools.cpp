@@ -1044,6 +1044,20 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
     }
     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::BeginDragDropTarget()) ImGui::EndDragDropTarget();
 }
+
+void drawPathTitle(const char* label, const char* titleId, const char* buttonId, const std::string& path, const Record& record, bool requireDirectory = false) {
+    std::error_code ec;
+    const bool missingDirectory = requireDirectory && (path.empty() || !fs::is_directory(u8path(path), ec));
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    record(titleId);
+    ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x);
+    ImGui::BeginDisabled(path.empty() || missingDirectory);
+    const bool open = folderIconButton((std::string("##") + buttonId).c_str(), "打开目录");
+    ImGui::EndDisabled();
+    record(buttonId);
+    if (open && !path.empty() && !missingDirectory) openExplorer(path);
+}
 void openExplorer(const std::string& path) {
     const fs::path p = u8path(path); std::error_code ec;
     if (fs::is_directory(p, ec)) ShellExecuteW(nullptr, L"open", p.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -1424,11 +1438,13 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         if (s.request.pack && s.atlasBrowserLoading && !s.preview.value("ok", false)) {
             ImGui::TextDisabled("正在加载图集信息…");
         } else if (s.preview.value("ok", false)) {
-            ImGui::TextUnformatted("原PNG保存到：");
-            record("atlas-source-directory-title");
-            drawReadOnlyPath(s, "##atlas-source-directory", s.preview.value("source_directory", std::string()), record, true);
-            ImGui::TextUnformatted("查看成品保存路径");
-            record("atlas-output-path-title");
+            const std::string sourceDirectory = s.preview.value("source_directory", std::string());
+            std::string productDirectory;
+            if (s.preview.contains("targets") && !s.preview["targets"].empty())
+                productDirectory = u8path(s.preview["targets"].front().get<std::string>()).parent_path().u8string();
+            drawPathTitle("原PNG保存路径", "atlas-source-directory-title", "atlas-open-source-directory", sourceDirectory, record);
+            drawReadOnlyPath(s, "##atlas-source-directory", sourceDirectory, record, true);
+            drawPathTitle("图集成品保存路径", "atlas-output-path-title", "atlas-open-output-directory", productDirectory, record, true);
             for (size_t i = 0; i < s.preview["targets"].size(); ++i) {
                 const auto& target = s.preview["targets"][i];
                 std::string id = "##atlas-target-" + std::to_string(i);

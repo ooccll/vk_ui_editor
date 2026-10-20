@@ -133,6 +133,17 @@ def assert_open_button(data):
     assert not any(name.startswith('##atlas-target-') and name.endswith('-open') for name in data['controls'])
 
 
+
+def assert_title_button(data, title, button):
+    title_rect = data['controls'][title]
+    button_rect = data['controls'][button]
+    assert button_rect[0] >= title_rect[2] - 1, (title_rect, button_rect)
+    assert button_rect[1] <= title_rect[1] + 1, (title_rect, button_rect)
+    assert button_rect[3] >= title_rect[3] - 1, (title_rect, button_rect)
+    assert abs((button_rect[2] - button_rect[0]) - (button_rect[3] - button_rect[1])) <= 1, button_rect
+    assert button_rect[2] <= data['controls']['atlas-output-paths'][2], (button_rect, data['controls']['atlas-output-paths'])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', type=Path, default=ROOT / 'gui_imgui/build/vk_ui_editor_debug.exe')
@@ -167,6 +178,22 @@ def main():
     ], frames=18)
     assert {'atlas-output-paths', 'atlas-source-directory-title', 'atlas-output-path-title'} <= path_layout['controls'].keys()
     assert path_layout['controls']['atlas-output-paths'][3] < path_layout['controls']['atlas-close'][1]
+    assert_title_button(path_layout, 'atlas-source-directory-title', 'atlas-open-source-directory')
+    assert_title_button(path_layout, 'atlas-output-path-title', 'atlas-open-output-directory')
+    preview = path_layout['atlas']['preview']
+    source = Path(preview['source_directory'])
+    product = Path(preview['targets'][0]).parent
+    removed = MUI / 'UIAtlas2' / '测试'
+    if removed.exists():
+        shutil.rmtree(removed)
+    before_pack = run(exe, 'pack_product_missing', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') + [
+        {'frame': 10, 'op': 'atlas-select-dir', 'path': str(PROJECT / 'UIAtlas2' / '测试')},
+        {'frame': 12, 'op': 'atlas-add-files', 'paths': [str(SOURCE / '红色.png')]},
+    ] + click(16, 'atlas-open-output-directory'), frames=20)
+    assert before_pack['events'][-2]['op'] == 'click'
+    assert before_pack['atlas']['starts'] == 0
+    removed.mkdir(parents=True, exist_ok=True)
+    assert len({Path(item).parent.resolve() for item in preview['targets']}) == 1
     # Source actions live in the right half of the thumbnail pane, the detail panel
     # stays near five rows, and the footer no longer leaves a band under the buttons.
     thumbnails = path_layout['controls']['atlas-editor-thumbnails']
