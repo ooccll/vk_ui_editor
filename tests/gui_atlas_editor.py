@@ -350,6 +350,30 @@ def thumbnail_selection_regression(exe):
     list_atlas = next(e for e in list_view["events"] if e.get("label") == "list-active")["atlas"]
     assert list_atlas["gridView"] is False and list_atlas["inlineRenameActive"], list_atlas
 
+    # 缩略图区像资源管理器一样同时列出子目录和图片：单击子目录只高亮、不进入，
+    # 双击才进入该目录并加载它的图片。
+    fixture()
+    make_ascii_images()
+    folder = ATLAS / "A" / "子目录"
+    clicked = run(exe, "thumbnail_subdir_single_click", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+    ] + click(10, "atlas-subdir:" + str(folder)) + [
+        {"frame": 26, "op": "atlas-checkpoint", "label": "clicked"},
+    ], frames=30)
+    clicked_atlas = next(e for e in clicked["events"] if e.get("label") == "clicked")["atlas"]
+    assert Path(clicked_atlas["selectedSubdir"]).resolve() == folder.resolve(), clicked_atlas
+    assert Path(clicked_atlas["selectedDir"]).resolve() == (ATLAS / "A").resolve(), clicked_atlas
+    assert "atlas-subdir-selected" in clicked["controls"], clicked["controls"]
+
+    opened = run(exe, "thumbnail_subdir_double_click", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+    ] + double_click(10, "atlas-subdir:" + str(folder)) + [
+        {"frame": 44, "op": "atlas-checkpoint", "label": "opened"},
+    ], frames=48)
+    opened_atlas = next(e for e in opened["events"] if e.get("label") == "opened")["atlas"]
+    assert Path(opened_atlas["selectedDir"]).resolve() == folder.resolve(), opened_atlas
+    assert {Path(path).name for path in opened_atlas["atlasImages"]} == {"嵌套.png"}, opened_atlas
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -417,7 +441,10 @@ def main():
     ], frames=12)
     thumbnails = grid["controls"]["atlas-editor-thumbnails"]
     tile = grid["controls"]["atlas-thumbnail"]
-    assert tile[2] >= thumbnails[2] - 20, (tile, thumbnails)
+    # 子目录磁贴排在图片前面，少量条目共用一行；单元格仍会拉伸到明显大于 96px，
+    # 而不是固定成缩略图尺寸。
+    assert tile[2] > 96 + 20, (tile, thumbnails)
+    assert tile[2] <= thumbnails[2], (tile, thumbnails)
     selected = run(exe, "thumbnail_grid_selected", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
         {"frame": 4, "op": "atlas-add-files", "paths": [str(EXTERNAL / "单张.png"), str(EXTERNAL / "拖放.png")]},

@@ -93,6 +93,10 @@ struct State {
     ordered_json preview, inputFiles, result, config;
     std::vector<std::string> atlasDirs;
     std::vector<std::string> atlasImages;
+    // Direct subdirectories of selectedDir, listed as folder tiles above the images
+    // (Windows Explorer style). Double-clicking one enters it.
+    std::vector<std::string> atlasSubdirs;
+    std::string selectedSubdir;
     std::vector<TreeRow> treeRows;
     std::vector<int> visibleTreeRows;
     bool atlasBrowserLoading = false;
@@ -202,6 +206,7 @@ struct State {
 State& state() { static State s; return s; }
 bool busy() { return state().pending.valid(); }
 void openExplorer(const std::string& path);
+void refreshSubdirs(State& s);
 std::vector<std::string> picker(HWND owner, const std::string& initial, bool folder);
 fs::path textPath(const std::string& text) {
     const int utf8Length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
@@ -437,6 +442,7 @@ void primeBrowserSnapshot(State& s, const std::string& selectedDir, bool reveal)
     });
     std::sort(s.atlasImages.begin(), s.atlasImages.end());
     repairThumbnailSelection(s);
+    refreshSubdirs(s);
     s.atlasBrowserReady = true;
     expandSelectedPath(s, reveal);
 }
@@ -450,6 +456,7 @@ void loadDirectoryImages(State& s, const std::string& selectedDir) {
     }
     std::sort(s.atlasImages.begin(), s.atlasImages.end());
     repairThumbnailSelection(s);
+    refreshSubdirs(s);
 }
 void clearInlineRename(State& s);
 void clearThumbnailSelection(State& s) {
@@ -457,6 +464,30 @@ void clearThumbnailSelection(State& s) {
     s.selectedImage.clear();
     s.selectedImages.clear();
     s.selectionAnchor.clear();
+    s.selectedSubdir.clear();
+}
+bool pathHasPrefixIgnoringCase(const std::string& path, const std::string& prefix) {
+    if (path.size() < prefix.size()) return false;
+    for (size_t i = 0; i < prefix.size(); ++i)
+        if (std::tolower(static_cast<unsigned char>(path[i])) != std::tolower(static_cast<unsigned char>(prefix[i]))) return false;
+    return true;
+}
+// The thumbnail pane lists the direct children of selectedDir the way Explorer does:
+// folders first, then the PNG files. Directories come from the scanned atlas tree, so
+// no extra filesystem walk is needed.
+void refreshSubdirs(State& s) {
+    s.atlasSubdirs.clear();
+    if (s.selectedDir.empty()) { s.selectedSubdir.clear(); return; }
+    const std::string prefix = s.selectedDir.back() == '\\' ? s.selectedDir : s.selectedDir + '\\';
+    for (const auto& dir : s.atlasDirs) {
+        if (dir.size() <= prefix.size() || !pathHasPrefixIgnoringCase(dir, prefix)) continue;
+        if (dir.find('\\', prefix.size()) != std::string::npos) continue;  // nested deeper
+        s.atlasSubdirs.push_back(dir);
+    }
+    std::sort(s.atlasSubdirs.begin(), s.atlasSubdirs.end());
+    if (!s.selectedSubdir.empty() &&
+        std::find(s.atlasSubdirs.begin(), s.atlasSubdirs.end(), s.selectedSubdir) == s.atlasSubdirs.end())
+        s.selectedSubdir.clear();
 }
 void refreshAtlasImages();
 bool renamePath(const std::string& path, const std::string& name);
@@ -561,6 +592,7 @@ void repairThumbnailSelection(State& s) {
 void selectThumbnail(State& s, const std::string& path, bool ctrl, bool shift) {
     const auto target = std::find(s.atlasImages.begin(), s.atlasImages.end(), path);
     if (target == s.atlasImages.end()) return;
+    s.selectedSubdir.clear();
     const auto anchor = std::find(s.atlasImages.begin(), s.atlasImages.end(), s.selectionAnchor);
     if (shift && anchor != s.atlasImages.end()) {
         if (!ctrl) s.selectedImages.clear();
@@ -970,6 +1002,17 @@ void drawThumbnailImage(State& s, const std::string& path, ImVec2 min, ImVec2 ma
     const ImVec2 origin(min.x + (max.x - min.x - size.x) * .5f, min.y + (max.y - min.y - size.y) * .5f);
     ImGui::GetWindowDrawList()->AddImage(drawTextureId(s, it->second), origin, ImVec2(origin.x + size.x, origin.y + size.y));
 }
+// Folder tile for the subdirectory entries listed above the PNG thumbnails.
+void drawFolderGlyph(ImDrawList* draw, ImVec2 min, ImVec2 max, ImU32 color) {
+    const float w = max.x - min.x, h = max.y - min.y;
+    if (w <= 2 || h <= 2) return;
+    const ImVec2 tabMin(min.x, min.y + h * 0.10f);
+    const ImVec2 tabMax(min.x + w * 0.46f, min.y + h * 0.40f);
+    const ImVec2 bodyMin(min.x, min.y + h * 0.28f);
+    const ImVec2 bodyMax(max.x, max.y - h * 0.04f);
+    draw->AddRectFilled(tabMin, tabMax, color, 2.0f);
+    draw->AddRectFilled(bodyMin, bodyMax, color, 2.0f);
+}
 void drawClippedText(ImDrawList* draw, ImVec2 pos, float width, const std::string& text, ImU32 color) {
     if (width <= 0) return;
     draw->PushClipRect(pos, ImVec2(pos.x + width, pos.y + ImGui::GetTextLineHeight()), true);
@@ -1221,14 +1264,51 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
             ImGui::EndPopup();
         }
         ImGui::EndGroup(); ImGui::Separator();
-        if (s.atlasImages.empty()) ImGui::TextDisabled("当前目录没有直属 PNG 图片");
+        const size_t entryCount = s.atlasSubdirs.size() + s.atlasImages.size();
+        if (entryCount == 0) ImGui::TextDisabled("当前目录没有图片或子目录");
         if (s.gridView) {
             const float available = ImGui::GetContentRegionAvail().x;
             const float minimumCell = s.thumbnailSize * scale + 18 * scale;
             const int maxColumns = std::max(1, int((available + 18 * scale) / minimumCell));
-            const int columns = std::min(maxColumns, std::max(1, int(s.atlasImages.size())));
+            const int columns = std::min(maxColumns, std::max(1, int(entryCount)));
             if (ImGui::BeginTable("atlas-thumbnail-grid", columns,
                                   ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
+                for (const auto& dir : s.atlasSubdirs) {
+                    ImGui::TableNextColumn(); ImGui::PushID(dir.c_str());
+                    const float cellWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+                    const float side = std::min(s.thumbnailSize * scale, cellWidth);
+                    const float labelHeight = ImGui::GetTextLineHeightWithSpacing() + 8 * scale;
+                    const float cellHeight = side + labelHeight;
+                    const ImVec2 cellMin = ImGui::GetCursorScreenPos();
+                    ImGui::InvisibleButton("##subdir", ImVec2(cellWidth, cellHeight));
+                    const ImVec2 cellMax = ImGui::GetItemRectMax();
+                    const bool hovered = ImGui::IsItemHovered();
+                    const bool itemClicked = ImGui::IsItemClicked();
+                    // Double-click enters the folder, single click only highlights it.
+                    const bool doubleClicked = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                    const bool selected = s.selectedSubdir == dir;
+                    auto* draw = ImGui::GetWindowDrawList();
+                    draw->AddRectFilled(cellMin, cellMax,
+                        ImGui::GetColorU32(selected ? ImGuiCol_Header : hovered ? ImGuiCol_HeaderHovered : ImGuiCol_ChildBg),
+                        2 * scale);
+                    const ImVec2 iconMin(cellMin.x + (cellWidth - side) * 0.5f, cellMin.y + side * 0.12f);
+                    const ImVec2 iconMax(iconMin.x + side, iconMin.y + side * 0.76f);
+                    drawFolderGlyph(draw, iconMin, iconMax, ImGui::GetColorU32(ImGuiCol_TextDisabled));
+                    const auto label = pathText(textPath(dir).filename());
+                    const float labelWidth = ImGui::CalcTextSize(label.c_str()).x;
+                    const float labelAvail = std::max(1.0f, cellWidth - 8 * scale);
+                    const float labelX = labelWidth > labelAvail
+                        ? cellMin.x + 4 * scale
+                        : cellMin.x + (cellWidth - labelWidth) * 0.5f;
+                    drawClippedText(draw, ImVec2(labelX, cellMin.y + side + 4 * scale), labelAvail,
+                                    label, ImGui::GetColorU32(ImGuiCol_Text));
+                    record("atlas-subdir");
+                    record(("atlas-subdir:" + dir).c_str());
+                    if (selected) record("atlas-subdir-selected");
+                    if (itemClicked) { clearThumbnailSelection(s); s.selectedSubdir = dir; }
+                    if (doubleClicked) s.pendingSelectedDir = dir;
+                    ImGui::PopID();
+                }
                 for (const auto& imagePath : s.atlasImages) {
                     ImGui::TableNextColumn(); ImGui::PushID(imagePath.c_str());
                     const float cellWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x);
@@ -1277,6 +1357,38 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                 ImGui::EndTable();
             }
         } else {
+            for (const auto& dir : s.atlasSubdirs) {
+                ImGui::PushID(dir.c_str());
+                const float rowWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+                const float rowHeight = std::max(48 * scale, ImGui::GetTextLineHeightWithSpacing() * 2 + 8 * scale);
+                const ImVec2 rowMin = ImGui::GetCursorScreenPos();
+                ImGui::InvisibleButton("##subdir", ImVec2(rowWidth, rowHeight));
+                const ImVec2 rowMax = ImGui::GetItemRectMax();
+                const bool hovered = ImGui::IsItemHovered();
+                const bool itemClicked = ImGui::IsItemClicked();
+                const bool doubleClicked = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                const bool selected = s.selectedSubdir == dir;
+                auto* draw = ImGui::GetWindowDrawList();
+                draw->AddRectFilled(rowMin, rowMax,
+                    ImGui::GetColorU32(selected ? ImGuiCol_Header : hovered ? ImGuiCol_HeaderHovered : ImGuiCol_ChildBg),
+                    2 * scale);
+                const float iconSide = std::min(48 * scale, rowHeight);
+                drawFolderGlyph(draw, ImVec2(rowMin.x + iconSide * 0.16f, rowMin.y + iconSide * 0.16f),
+                                ImVec2(rowMin.x + iconSide * 0.84f, rowMin.y + iconSide * 0.84f),
+                                ImGui::GetColorU32(ImGuiCol_TextDisabled));
+                const float textX = rowMin.x + iconSide + 8 * scale;
+                const float textWidth = std::max(1.0f, rowWidth - iconSide - 12 * scale);
+                drawClippedText(draw, ImVec2(textX, rowMin.y + 4 * scale), textWidth,
+                                pathText(textPath(dir).filename()), ImGui::GetColorU32(ImGuiCol_Text));
+                drawClippedText(draw, ImVec2(textX, rowMin.y + 4 * scale + ImGui::GetTextLineHeightWithSpacing()),
+                                textWidth, dir, ImGui::GetColorU32(ImGuiCol_TextDisabled));
+                record("atlas-subdir");
+                record(("atlas-subdir:" + dir).c_str());
+                if (selected) record("atlas-subdir-selected");
+                if (itemClicked) { clearThumbnailSelection(s); s.selectedSubdir = dir; }
+                if (doubleClicked) s.pendingSelectedDir = dir;
+                ImGui::PopID();
+            }
             for (const auto& imagePath : s.atlasImages) {
                 ImGui::PushID(imagePath.c_str());
                 const float rowWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x);
@@ -1493,6 +1605,7 @@ void pollBrowser(State& s) {
         s.atlasDirs = std::move(result.dirs);
         s.atlasImages = std::move(result.images);
         repairThumbnailSelection(s);
+        refreshSubdirs(s);
         s.atlasBrowserReady = result.metadataReady;
         if (result.metadataReady && result.inputFiles.is_null() && result.preview.is_null()) continue;
         s.atlasBrowserLoading = false;
@@ -2125,6 +2238,7 @@ ordered_json testState() {
         {"editorRoot", s.atlasRoot}, {"directories", s.atlasDirs}, {"selectedDirectory", s.selectedDir},
         {"thumbnails", s.atlasImages}, {"atlasRoot", s.atlasRoot}, {"atlasDirs", s.atlasDirs},
         {"selectedDir", s.selectedDir}, {"atlasImages", s.atlasImages},
+        {"atlasSubdirs", s.atlasSubdirs}, {"selectedSubdir", s.selectedSubdir},
         {"selectedImage", s.selectedImage}, {"selectedImages", selectedThumbnailPaths(s)}, {"selectionAnchor", s.selectionAnchor},
         {"inlineRenameActive", s.inlineRenameActive}, {"inlineRenamePath", s.inlineRenamePath},
         {"inlineRenameName", s.inlineRenameName.data()},
