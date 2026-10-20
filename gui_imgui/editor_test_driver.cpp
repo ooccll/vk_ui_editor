@@ -267,6 +267,17 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     else if (op == "workspace-auto-index") st.search.autoIndex = action.value("enabled", true);
     else if (op == "wait-workspace-index") app.waitWorkspaceIndex = true;
     else if (aiTestAction(app, st, action, details, error)) {}
+    else if (op == "atlas-checkpoint") {
+        details["atlas"] = atlas::testState();
+        details["frame"] = ImGui::GetFrameCount();
+        details["label"] = action.value("label", "");
+        details["controls"] = ordered_json::object();
+        for (const auto& entry : st.automation.testControls)
+            if (entry.first.rfind("atlas-", 0) == 0) {
+                const auto& r = entry.second;
+                details["controls"][entry.first] = {r.x, r.y, r.z, r.w};
+            }
+    }
     else if (atlas::testAction(action, error, atlasProjectRoot(st))) {}
     else if (op == "save-dialog")
         app.testPrefabSaveChoices.push_back({action.value("path", ""), action.value("error", ""), action.value("overwrite", false)});

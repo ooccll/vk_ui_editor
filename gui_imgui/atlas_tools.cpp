@@ -7,6 +7,7 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cctype>
 #include <cmath>
 #include <condition_variable>
@@ -110,22 +111,20 @@ struct State {
     bool previewModeAutomatic = true;
     float treeScrollY = 0.0f;
     bool ensureDirVisible = false;
-    // Pending "bring the selected row back into view, edge-aligned" request. The
-    // filter is cleared in the middle of the row loop, so the same frame still
-    // lays the clicked row out at its filtered position: the request waits for
-    // the next frame, where the expanded tree is complete.
-    bool ensureDirVisibleEdge = false;
-    int ensureDirVisibleEdgeFrame = -1;
-    // Viewport offset captured on the filtered row. The next frame restores it
-    // against the full tree so siblings inserted above the row do not push it.
-    bool anchorDirVisible = false;
-    int anchorDirFrame = -1;
-    float anchorDirViewportY = 0.0f;
-    std::string anchorDirPath;
-    // The path selected by a filtered double-click. Selection is committed
-    // after the popup finishes drawing, so scrolling must follow this path
-    // instead of the row's old selected snapshot.
-    std::string pendingRevealDir;
+    struct Reveal {
+        std::string path;
+        int requestedFrame = -1, appliedFrame = -1;
+        bool anchor = false;
+        float viewportY = 0, contentY = 0, viewportHeight = 0;
+        uint64_t generation = 0;
+    } reveal;
+    struct RetiredTexture { Texture texture; int frame; };
+    std::vector<RetiredTexture> retiredTextures;
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    std::unordered_map<Texture, int> textureDrawFrames;
+    int texturesReleased = 0, textureReleaseViolations = 0, releasedDrawnTextures = 0;
+    int retiredDrawnThisFrame = 0;
+#endif
     // Diagnostics for the automated tests: how many times the editor really
     // reloaded the selected directory, and how many times it asked the tree to
     // reveal it (centered for programmatic selection, edge-aligned otherwise).
@@ -328,6 +327,40 @@ void queuePreview(State& s, const std::string& path) {
     s.thumbnailCondition.notify_one();
 }
 void scheduleBrowserScan(State& s, const std::string& projectRoot, const std::string& selectedDir);
+// ImDrawCmd holds a raw SRV: EndPopup is NOT a render submission boundary.
+void retireTexture(State& s, Texture texture) {
+    if (!texture) return;
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    const auto drawn = s.textureDrawFrames.find(texture);
+    if (drawn != s.textureDrawFrames.end() && drawn->second == ImGui::GetFrameCount())
+        ++s.retiredDrawnThisFrame;
+#endif
+    s.retiredTextures.push_back({texture, ImGui::GetFrameCount()});
+}
+void drainRetiredTextures(State& s, bool shutdown = false) {
+    const int frame = ImGui::GetFrameCount();
+    for (auto it = s.retiredTextures.begin(); it != s.retiredTextures.end(); ) {
+        if (!shutdown && it->frame >= frame) { ++it; continue; }
+#ifdef EDITOR_ENABLE_GUI_TESTS
+        const auto drawn = s.textureDrawFrames.find(it->texture);
+        if (drawn != s.textureDrawFrames.end()) ++s.releasedDrawnTextures;
+        if (!shutdown && drawn != s.textureDrawFrames.end() && drawn->second >= frame) {
+            ++s.textureReleaseViolations;
+            assert(false && "Atlas texture released before its draw commands were submitted");
+        }
+        s.textureDrawFrames.erase(it->texture);
+        ++s.texturesReleased;
+#endif
+        if (s.release) s.release(it->texture);
+        it = s.retiredTextures.erase(it);
+    }
+}
+ImTextureID drawTextureId(State& s, Texture texture) {
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    s.textureDrawFrames[texture] = ImGui::GetFrameCount();
+#endif
+    return reinterpret_cast<ImTextureID>(texture);
+}
 void releaseTextures(State& s) {
     {
         std::lock_guard<std::mutex> lock(s.thumbnailMutex);
@@ -337,13 +370,14 @@ void releaseTextures(State& s) {
         s.thumbnailPending.clear();
         s.thumbnailFailed.clear();
     }
-    if (s.release) for (auto& item : s.textures) if (item.second) s.release(item.second);
+    for (auto& item : s.textures) retireTexture(s, item.second);
     s.textures.clear();
     s.textureSizes.clear();
-    if (s.release && s.previewTexture) s.release(s.previewTexture);
+    retireTexture(s, s.previewTexture);
     s.previewTexture = nullptr; s.previewPath.clear(); s.previewWidth = s.previewHeight = 0; ++s.previewRequest;
 }
 void expandSelectedPath(State& s, bool reveal = true);
+void clearPendingFilteredReveal(State& s);
 void primeBrowserSnapshot(State& s, const std::string& selectedDir, bool reveal) {
     if (!s.atlasDirs.empty()) ++s.treeResets;
     s.atlasDirs.clear();
@@ -420,7 +454,7 @@ void retainListedThumbnails(State& s) {
     }
     for (auto it = s.textures.begin(); it != s.textures.end(); ) {
         if (keep.count(it->first)) { ++it; continue; }
-        if (s.release && it->second) s.release(it->second);
+        retireTexture(s, it->second);
         s.textureSizes.erase(it->first);
         it = s.textures.erase(it);
     }
@@ -478,6 +512,7 @@ void scanAtlasBrowser(const std::string& projectRoot) {
 void setSelectedDir(const std::string& dir, bool reveal = true) {
     auto& s = state();
     if (!s.atlasRoot.empty() && !insideAtlasRoot(norm(textPath(dir)), s.atlasRoot)) { s.error = "目录不在 UIAtlas2 根目录内"; return; }
+    if (norm(textPath(dir)) != s.reveal.path) clearPendingFilteredReveal(s);
     s.selectedImage.clear(); s.selectedDir = norm(textPath(dir)); s.request.inputs = {s.selectedDir};
     s.sourceDir = s.selectedDir;
     expandSelectedPath(s, reveal);
@@ -486,18 +521,6 @@ void setSelectedDir(const std::string& dir, bool reveal = true) {
 // `reveal` asks the tree to scroll the selected directory into view. Clicks pass
 // false so clicking a row never moves the tree; programmatic selection keeps the
 // default and still locates the directory.
-void expandSelectedPath(State& s, bool reveal) {
-    s.ensureDirVisible = reveal;
-    if (s.selectedDir.empty() || s.atlasRoot.empty()) return;
-    if (norm(textPath(s.selectedDir)) == norm(textPath(s.atlasRoot))) {
-        s.treeOpen[s.atlasRoot] = true;
-        return;
-    }
-    fs::path current = textPath(s.selectedDir).parent_path();
-    const fs::path root = textPath(s.atlasRoot);
-    while (current != root && !current.empty()) { s.treeOpen[norm(current)] = true; current = current.parent_path(); }
-    s.treeOpen[s.atlasRoot] = true;
-}
 void expandPath(State& s, const std::string& path, bool reveal) {
     s.ensureDirVisible = reveal;
     if (path.empty() || s.atlasRoot.empty()) return;
@@ -510,16 +533,12 @@ void expandPath(State& s, const std::string& path, bool reveal) {
     while (current != root && !current.empty()) { s.treeOpen[norm(current)] = true; current = current.parent_path(); }
     s.treeOpen[s.atlasRoot] = true;
 }
+void expandSelectedPath(State& s, bool reveal) { expandPath(s, s.selectedDir, reveal); }
 void clearPendingFilteredReveal(State& s) {
-    s.pendingRevealDir.clear();
-    s.anchorDirVisible = false;
-    s.anchorDirPath.clear();
-    s.anchorDirFrame = -1;
-    s.anchorDirViewportY = 0.0f;
-    s.ensureDirVisibleEdge = false;
-    s.ensureDirVisibleEdgeFrame = -1;
+    s.reveal = {};
 }
 void clearTreeSearchKeepSelection(State& s, bool scrollTop = true, bool reveal = true) {
+    clearPendingFilteredReveal(s);
     s.treeSearch[0] = '\0'; s.treeSearchKey.clear();
     if (scrollTop) s.treeScrollTop = true;
     expandSelectedPath(s, reveal);
@@ -739,7 +758,7 @@ bool folderIconButton(const char* id, const char* tooltip) {
 }
 void ensurePreviewTexture(State& s, const std::string& path) {
     if (s.previewPath == path) return;
-    if (s.release && s.previewTexture) s.release(s.previewTexture);
+    retireTexture(s, s.previewTexture);
     s.previewTexture = nullptr; s.previewPath = path; s.previewWidth = s.previewHeight = 0;
     s.previewModeAutomatic = true;
     if (!path.empty()) queuePreview(s, path);
@@ -763,7 +782,7 @@ void drawThumbnailImage(State& s, const std::string& path, ImVec2 min, ImVec2 ma
     const float factor = std::min((max.x - min.x) / sizeIt->second.first, (max.y - min.y) / sizeIt->second.second);
     const ImVec2 size(sizeIt->second.first * factor, sizeIt->second.second * factor);
     const ImVec2 origin(min.x + (max.x - min.x - size.x) * .5f, min.y + (max.y - min.y - size.y) * .5f);
-    ImGui::GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(it->second), origin, ImVec2(origin.x + size.x, origin.y + size.y));
+    ImGui::GetWindowDrawList()->AddImage(drawTextureId(s, it->second), origin, ImVec2(origin.x + size.x, origin.y + size.y));
 }
 void drawClippedText(ImDrawList* draw, ImVec2 pos, float width, const std::string& text, ImU32 color) {
     if (width <= 0) return;
@@ -773,9 +792,16 @@ void drawClippedText(ImDrawList* draw, ImVec2 pos, float width, const std::strin
 }
 bool drawAtlasTree(const Record& record) {
     auto& s = state(); bool changed = false;
+    auto* treeWindow = ImGui::GetCurrentWindow();
+    if ((ImGui::IsWindowHovered() && (ImGui::GetIO().MouseWheel != 0 || ImGui::GetIO().MouseWheelH != 0)) ||
+        ImGui::GetActiveID() == ImGui::GetWindowScrollbarID(treeWindow, ImGuiAxis_Y))
+        clearPendingFilteredReveal(s);
     rebuildTreeRows(s);
     updateTreeSearch(s);
     rebuildTreeRows(s);
+    if (!s.reveal.path.empty() && !s.atlasBrowserLoading &&
+        std::none_of(s.treeRows.begin(), s.treeRows.end(), [&](const TreeRow& row) { return row.path == s.reveal.path; }))
+        clearPendingFilteredReveal(s);
     if (s.treeScrollTop) { ImGui::SetScrollY(0); s.treeScrollTop = false; }
     for (const int rowIndex : s.visibleTreeRows) {
         const auto row = s.treeRows[rowIndex];
@@ -783,7 +809,6 @@ bool drawAtlasTree(const Record& record) {
         const auto rel = row.relative;
         const int depth = row.depth;
         const bool selected = dir == s.selectedDir;
-        const bool revealTarget = !s.pendingRevealDir.empty() && dir == s.pendingRevealDir;
         ImGui::PushID(dir.c_str());
         const float indent = depth ? depth * ImGui::GetStyle().IndentSpacing : 0.0f;
         if (indent > 0.0f) ImGui::Indent(indent);
@@ -791,7 +816,9 @@ bool drawAtlasTree(const Record& record) {
         const bool hasChild = row.hasChild;
         if (hasChild) {
             bool& open = s.treeOpen[dir]; if (dir == s.atlasRoot && !s.treeOpen.count(dir)) open = true;
-            if (ImGui::ArrowButton("##toggle", open ? ImGuiDir_Down : ImGuiDir_Right)) open = !open;
+            if (ImGui::ArrowButton("##toggle", open ? ImGuiDir_Down : ImGuiDir_Right)) {
+                open = !open; clearPendingFilteredReveal(s);
+            }
             record((std::string("atlas-tree-toggle:") + rel).c_str()); ImGui::SameLine(0, 4.0f);
         } else ImGui::Dummy(ImVec2(ImGui::GetFrameHeight(), 0)), ImGui::SameLine(0, 4.0f);
         // AllowDoubleClick makes ImGui suppress the second release of a double-click
@@ -800,6 +827,7 @@ bool drawAtlasTree(const Record& record) {
         const bool clicked = ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick);
         const bool doubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
         if (clicked && !doubleClicked) {
+            clearPendingFilteredReveal(s);
             // Re-clicking the current directory must not reload it (which releases
             // its textures, clears the selected image and rescans the directory),
             // and no click may move the tree: reveal only stays for callers that
@@ -808,45 +836,53 @@ bool drawAtlasTree(const Record& record) {
             // Selecting a directory also opens its children; the arrow still owns collapsing.
             if (hasChild) s.treeOpen[dir] = true;
         }
-        // A double-click is a navigation gesture only while filtering: it clears the
-        // filter, selects the clicked path and re-opens it. The reveal is deferred
-        // to the next frame (see State::pendingRevealDir).
         if (doubleClicked && s.treeSearch[0]) {
-            if (dir != s.selectedDir) s.pendingSelectedDir = dir;
-            s.pendingRevealDir = dir;
-            clearTreeSearchKeepSelection(s, /*scrollTop=*/false, /*reveal=*/false);
-            expandPath(s, dir, /*reveal=*/false);
-            const ImRect viewport = ImGui::GetCurrentWindow()->InnerRect;
-            const ImVec2 rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
-            const bool fullyVisible = rowMin.y >= viewport.Min.y && rowMax.y <= viewport.Max.y;
-            if (fullyVisible) {
-                s.anchorDirVisible = true;
-                s.anchorDirPath = dir;
-                s.anchorDirFrame = ImGui::GetFrameCount();
-                s.anchorDirViewportY = rowMin.y - viewport.Min.y;
-                s.ensureDirVisibleEdge = false;
-            } else {
-                s.anchorDirPath.clear();
-                s.anchorDirVisible = false;
-                s.ensureDirVisibleEdge = true;
-                s.ensureDirVisibleEdgeFrame = ImGui::GetFrameCount();
-            }
+            // Capture a path and viewport offset, never a reference into treeRows.
+            clearPendingFilteredReveal(s);
+            s.pendingSelectedDir = dir;
+            s.treeSearch[0] = '\0'; s.treeSearchKey.clear();
+            s.treeScrollTop = false; s.ensureDirVisible = false;
+            expandPath(s, dir, false);
+            const auto& viewport = ImGui::GetCurrentWindow()->InnerRect;
+            s.reveal.path = dir;
+            s.reveal.requestedFrame = ImGui::GetFrameCount();
+            s.reveal.anchor = ImGui::GetItemRectMin().y >= viewport.Min.y &&
+                              ImGui::GetItemRectMax().y <= viewport.Max.y;
+            s.reveal.viewportY = ImGui::GetItemRectMin().y - viewport.Min.y;
         }
         if (selected && s.ensureDirVisible) {
             ImGui::SetScrollHereY(0.5f); s.ensureDirVisible = false; ++s.selectionReveals;
-        } else if (revealTarget && s.anchorDirVisible && s.anchorDirPath == dir && ImGui::GetFrameCount() > s.anchorDirFrame) {
-            // SetScrollFromPosY adds the current scroll itself. local Y is the
-            // row top measured from the window origin, shifted up by the offset
-            // it had inside the viewport when the filter was cleared.
+        }
+        if (dir == s.reveal.path && ImGui::GetFrameCount() > s.reveal.requestedFrame) {
             auto* window = ImGui::GetCurrentWindow();
-            const float localY = ImGui::GetItemRectMin().y - window->Pos.y - s.anchorDirViewportY;
-            ImGui::SetScrollFromPosY(window, localY, 0.0f);
-            s.anchorDirVisible = false; ++s.edgeReveals;
-            s.pendingRevealDir.clear(); s.anchorDirPath.clear();
-        } else if (revealTarget && s.ensureDirVisibleEdge && ImGui::GetFrameCount() > s.ensureDirVisibleEdgeFrame) {
-            // Scroll as little as possible: an already visible row must not move.
-            ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY | ImGuiScrollFlags_NoScrollParent);
-            s.ensureDirVisibleEdge = false; ++s.edgeReveals; s.pendingRevealDir.clear();
+            const auto& viewport = window->InnerRect;
+            const auto rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
+            const float contentY = rowMin.y - window->Pos.y + window->Scroll.y;
+            const bool visible = rowMin.y >= viewport.Min.y && rowMax.y <= viewport.Max.y;
+            const bool stable = s.reveal.appliedFrame >= 0 &&
+                s.reveal.appliedFrame < ImGui::GetFrameCount() &&
+                s.reveal.generation == s.browserGeneration &&
+                std::abs(contentY - s.reveal.contentY) <= 1 &&
+                std::abs(viewport.GetHeight() - s.reveal.viewportHeight) <= 1;
+            if (stable && visible && !s.atlasBrowserLoading) {
+                ++s.edgeReveals;
+                clearPendingFilteredReveal(s);
+            } else {
+                // BeginChild applies last frame's scroll target. Verify on a later
+                // frame, including after an asynchronous tree/metadata update.
+                if (s.reveal.anchor && (!stable || !visible)) {
+                    const float offset = std::clamp(s.reveal.viewportY, 0.0f,
+                        std::max(0.0f, viewport.GetHeight() - (rowMax.y - rowMin.y)));
+                    ImGui::SetScrollFromPosY(window,
+                        rowMin.y - window->Pos.y - offset, 0.0f);
+                } else if (!visible) {
+                    ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY | ImGuiScrollFlags_NoScrollParent);
+                }
+                s.reveal.appliedFrame = ImGui::GetFrameCount();
+                s.reveal.contentY = contentY;
+                s.reveal.viewportHeight = viewport.GetHeight();
+                s.reveal.generation = s.browserGeneration;
+            }
         }
         record((std::string("atlas-dir:") + rel).c_str());
         if (ImGui::BeginPopupContextItem("##atlas-dir-menu")) {
@@ -1085,7 +1121,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         if (s.previewTexture && s.previewWidth > 0 && s.previewHeight > 0) {
             const float factor = s.previewMode == 0 ? std::min((pmax.x - pmin.x) / s.previewWidth, (pmax.y - pmin.y) / s.previewHeight) : float(1 << (s.previewMode - 1));
             const ImVec2 size(s.previewWidth * factor, s.previewHeight * factor), origin(pmin.x + ((pmax.x - pmin.x) - size.x) * .5f, pmin.y + ((pmax.y - pmin.y) - size.y) * .5f);
-            ImGui::GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(s.previewTexture), origin, ImVec2(origin.x + size.x, origin.y + size.y)); record("atlas-preview-image");
+            ImGui::GetWindowDrawList()->AddImage(drawTextureId(s, s.previewTexture), origin, ImVec2(origin.x + size.x, origin.y + size.y)); record("atlas-preview-image");
         } else ImGui::TextDisabled("未选择图片");
         ImGui::EndChild(); record("atlas-preview");
         drawReadOnlyPath(s, "##atlas-preview-path", s.selectedImage, record, true);
@@ -1192,11 +1228,14 @@ void drainTextureUploads(State& s) {
             s.thumbnailReady.pop_front();
         }
         if (!result.preview) {
-            s.thumbnailPending.erase(result.path);
             if (result.generation != s.thumbnailGeneration) continue;
+            s.thumbnailPending.erase(result.path);
+            // A worker may finish the previous directory's thumbnail after a switch.
+            if (std::find(s.atlasImages.begin(), s.atlasImages.end(), result.path) == s.atlasImages.end()) continue;
             if (result.failed || result.image.empty()) { s.thumbnailFailed.insert(result.path); continue; }
             auto texture = s.upload(result.image);
             if (!texture) { s.thumbnailFailed.insert(result.path); continue; }
+            retireTexture(s, s.textures[result.path]);
             s.textures[result.path] = texture;
             s.textureSizes[result.path] = {result.sourceWidth, result.sourceHeight};
             bytes += result.image.pixels.size();
@@ -1208,6 +1247,7 @@ void drainTextureUploads(State& s) {
         if (result.failed || result.image.empty()) continue;
         s.previewWidth = result.sourceWidth;
         s.previewHeight = result.sourceHeight;
+        retireTexture(s, s.previewTexture);
         s.previewTexture = s.upload(result.image);
         ++uploaded;
     }
@@ -1341,7 +1381,19 @@ void menu(const Record& record, const std::string& projectRoot) {
 void draw(HWND owner, float scale, const Record& record, const Log& log, const std::function<void()>& save,
           const std::function<void()>& resourcesChanged, const TextureUpload& upload,
           const TextureRelease& release) {
-    auto& s = state(); s.upload = upload; s.release = release; poll(); pollBrowser(s); drainTextureUploads(s);
+    auto& s = state(); s.upload = upload; s.release = release;
+    drainRetiredTextures(s);
+    // Commit navigation before any atlas draw commands or browser results can
+    // use the previous selection. New generation rejects stale worker results.
+    if (!s.pendingSelectedDir.empty()) {
+        const std::string selectedDir = std::move(s.pendingSelectedDir);
+        s.pendingSelectedDir.clear();
+        if (selectedDir != s.selectedDir) {
+            setSelectedDir(selectedDir, /*reveal=*/false);
+            save();
+        }
+    }
+    poll(); pollBrowser(s); drainTextureUploads(s);
     if (!s.notified && s.result.is_object()) {
         const auto title = s.refreshing ? "刷新所有 Atlas" : s.request.pack ? "图集打包" : "KTX转换";
         if (s.refreshing) log("刷新项目：" + s.refreshProject);
@@ -1393,6 +1445,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         // Keep the dialog unless its modal popup is gone from the whole stack.
         if (!ImGui::IsPopupOpen(modalId, ImGuiPopupFlags_AnyPopupLevel)) {
             s.open = false;
+            s.pendingSelectedDir.clear();
             clearPendingFilteredReveal(s);
         }
         return;
@@ -1610,6 +1663,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     if (ImGui::BeginPopupModal("重命名图集资源", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
         ImGui::TextWrapped("资源：%s", s.renamePath.c_str());
         ImGui::InputText("新名称", s.renameName.data(), s.renameName.size());
+        record("atlas-rename-name");
         const ui::DialogButton buttons[] = {{"确定", "atlas-rename-confirm", ui::kPrimaryButton}, {"取消", "atlas-rename-cancel"}};
         const int choice = ui::dialogButtons(record, buttons);
         if (choice == 0) { renamePath(s.renamePath, s.renameName.data()); refreshAtlasImages(); changed = true; ImGui::CloseCurrentPopup(); }
@@ -1630,16 +1684,10 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::EndPopup();
     }
     ImGui::EndPopup();
-    if (!s.pendingSelectedDir.empty()) {
-        const std::string selectedDir = std::move(s.pendingSelectedDir);
-        s.pendingSelectedDir.clear();
-        if (selectedDir != s.selectedDir) {
-            setSelectedDir(selectedDir, /*reveal=*/false);
-            save();
-        }
-    }
+    if (!s.open) { clearPendingFilteredReveal(s); s.pendingSelectedDir.clear(); }
+
 }
-void shutdown(const TextureRelease& release) { auto& s = state(); if (release) s.release = release; releaseTextures(s); if (s.cancel) s.cancel->store(true); if (s.pending.valid()) { s.pending.wait(); poll(); } }
+void shutdown(const TextureRelease& release) { auto& s = state(); if (release) s.release = release; releaseTextures(s); drainRetiredTextures(s, true); if (s.cancel) s.cancel->store(true); if (s.pending.valid()) { s.pending.wait(); poll(); } }
 bool handleDropFiles(HDROP drop, POINT point) {
     auto& s = state(); if (!s.request.pack || s.selectedDir.empty() || busy()) return false;
     (void)point;
@@ -1690,7 +1738,7 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
     } else if (op == "atlas-tree-search") {
         std::snprintf(s.treeSearch.data(), s.treeSearch.size(), "%s", action.value("query", std::string()).c_str());
     } else if (op == "atlas-tree-clear") {
-        s.treeSearch[0] = '\0'; s.treeSearchKey.clear();
+        clearTreeSearchKeepSelection(s);
     } else if (op == "atlas-view") {
         s.gridView = action.value("grid", true); s.thumbnailSize = action.value("thumbnailSize", s.thumbnailSize);
         if (action.contains("previewMode")) {
@@ -1742,6 +1790,13 @@ ordered_json testState() {
         {"thumbnailSize", s.thumbnailSize}, {"previewMode", s.previewMode},
         {"previewModeAutomatic", s.previewModeAutomatic}, {"previewWidth", s.previewWidth}, {"previewHeight", s.previewHeight},
         {"treeScrollY", s.treeScrollY}, {"treeScrollTop", s.treeScrollTop},
+        {"pendingRevealDir", s.reveal.path}, {"revealAppliedFrame", s.reveal.appliedFrame},
+        {"retiredTextures", s.retiredTextures.size()},
+#ifdef EDITOR_ENABLE_GUI_TESTS
+        {"texturesReleased", s.texturesReleased}, {"releasedDrawnTextures", s.releasedDrawnTextures},
+        {"retiredDrawnThisFrame", s.retiredDrawnThisFrame},
+        {"textureReleaseViolations", s.textureReleaseViolations},
+#endif
         {"directoryLoads", s.directoryLoads}, {"treeResets", s.treeResets}, {"selectionReveals", s.selectionReveals},
         {"edgeReveals", s.edgeReveals},
         {"dirMenuOpenFrames", s.dirMenuOpenFrames},

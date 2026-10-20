@@ -83,6 +83,7 @@ def run(exe: Path, name: str, actions, frames=36, extra=()):
             "--edit-script", str(script), "--edit-report", str(report)] + list(extra)
     process = subprocess.run(args, cwd=ROOT, env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, timeout=90)
+    (OUT / (name + ".log")).write_bytes(process.stdout)
     assert process.returncode == 0 and report.exists(), (name, process.returncode,
         process.stdout.decode("utf-8", errors="replace"))
     data = json.loads(report.read_text(encoding="utf-8"))
@@ -97,6 +98,110 @@ def state(report):
     for key in ("atlasRoot", "selectedDir", "atlasDirs", "atlasImages", "lastEdit", "expandedDirectories", "canStart"):
         assert key in atlas, ("testState missing atlas editor field", key, atlas)
     return atlas
+
+
+def fixed_double_click(frame, rect):
+    # Resolve once before clicking. Both presses and releases stay at the same
+    # screen position, even if a broken first click moves the directory row.
+    x, y = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+    return [{"frame": frame - 1, "op": "pointer", "x": x, "y": y}] + [
+        {"frame": frame + offset, "op": "pointer", "x": x, "y": y, "down": down}
+        for offset, down in [(0, True), (1, False), (3, True), (4, False)]
+    ]
+
+
+def navigation_regression(exe):
+    target = ATLAS / "Z滚动" / "D30" / "Nested" / "NavTarget"
+    target.mkdir(parents=True, exist_ok=True)
+    key = "atlas-dir:Z滚动\\D30\\Nested\\NavTarget"
+    for i in range(12):
+        image(ATLAS / "C" / f"nav{i:02d}.png", (20, 30 + i, 90, 255))
+    prefix = [{"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "C")},
+              {"frame": 30, "op": "atlas-select-image", "path": str(ATLAS / "C" / "大图.png")},
+              {"frame": 65, "op": "atlas-checkpoint", "label": "loaded"}]
+    prefix += search_edit(70, "atlas-tree-search", "NavTarget")
+    baseline = run(exe, "navigation_filtered_baseline", prefix, frames=90)
+    loaded = next(e for e in baseline["events"] if e.get("label") == "loaded")["atlas"]
+    assert loaded["thumbnailLoaded"] >= 6 and loaded["previewWidth"] == 1600, loaded
+    dbl = fixed_double_click(95, baseline["controls"][key])
+
+    def checkpoint(frame, label):
+        return {"frame": frame, "op": "atlas-checkpoint", "label": label}
+
+    def checkpoints(report):
+        return {e["label"]: e for e in report["events"] if e["op"] == "atlas-checkpoint"}
+
+    def located(snapshot):
+        a = snapshot["atlas"]
+        assert a["selectedDir"] == str(target) and a["treeSearch"] == "", a
+        assert not a["pendingRevealDir"] and not a["pendingSelectedDir"], a
+        assert str(target.parent) in a["expandedDirectories"], a
+        row, tree = snapshot["controls"][key], snapshot["controls"]["atlas-directory-tree"]
+        assert tree[1] <= row[1] and row[3] <= tree[3], (tree, row)
+        assert a["textureReleaseViolations"] == 0, a
+
+    # Check the first navigation before starting another search. Keep per-frame
+    # samples in the report so failures show selection/layout/scroll ordering.
+    first = prefix + dbl + [checkpoint(f, f"step{f}") for f in range(99, 106)] + [checkpoint(125, "first")]
+    repeat = first + search_edit(135, "atlas-tree-search", "NavTarget") + \
+        fixed_double_click(155, baseline["controls"][key]) + [checkpoint(180, "second")]
+    report = run(exe, "navigation_first_and_second", repeat, frames=185)
+    points = checkpoints(report)
+    located(points["first"])
+    located(points["second"])
+    assert points["first"]["atlas"]["directoryLoads"] == points["loaded"]["atlas"]["directoryLoads"] + 1
+    assert points["second"]["atlas"]["directoryLoads"] == points["first"]["atlas"]["directoryLoads"]
+    assert points["first"]["atlas"]["releasedDrawnTextures"] >= 6
+    assert points["first"]["atlas"]["retiredTextures"] == 0
+
+    held = prefix + [{"frame": 91, "op": "atlas-browser-hold", "hold": True}] + dbl
+    delayed = run(exe, "navigation_delayed_scan_resize", held + [checkpoint(108, "pending"),
+        {"frame": 110, "op": "window-size", "name": "打包图集", "width": 1100, "height": 700},
+        {"frame": 120, "op": "atlas-browser-hold", "hold": False}, checkpoint(150, "settled")], frames=155)
+    assert checkpoints(delayed)["pending"]["atlas"]["pendingRevealDir"] == str(target)
+    located(checkpoints(delayed)["settled"])
+
+    cancelled = run(exe, "navigation_new_search_cancels", held + search_edit(110, "atlas-tree-search", "D2") +
+        [{"frame": 130, "op": "atlas-browser-hold", "hold": False}, checkpoint(150, "cancelled")], frames=155)
+    assert not checkpoints(cancelled)["cancelled"]["atlas"]["pendingRevealDir"]
+    assert checkpoints(cancelled)["cancelled"]["atlas"]["treeSearch"] == "D2"
+
+    wheel = run(exe, "navigation_wheel_cancels", held + [
+        {"frame": 109, "op": "hover", "target": "atlas-directory-tree"},
+        {"frame": 110, "op": "wheel", "ticks": -2}, checkpoint(115, "cancelled"),
+        {"frame": 120, "op": "atlas-browser-hold", "hold": False}], frames=140)
+    assert not checkpoints(wheel)["cancelled"]["atlas"]["pendingRevealDir"]
+
+    closed = run(exe, "navigation_close_reopen", held + click(110, "atlas-close") + [
+        checkpoint(116, "closed"), {"frame": 120, "op": "atlas-browser-hold", "hold": False},
+        {"frame": 125, "op": "atlas-editor-open", "directory": str(ATLAS / "B")},
+        checkpoint(150, "reopened")], frames=155)
+    assert not checkpoints(closed)["closed"]["atlas"]["pendingRevealDir"]
+    assert checkpoints(closed)["reopened"]["atlas"]["selectedDir"] == str(ATLAS / "B")
+
+    collapsed = run(exe, "navigation_collapse_cancels", held +
+        click(110, "atlas-tree-toggle:Z滚动\\D30\\Nested") + [checkpoint(116, "cancelled"),
+        {"frame": 120, "op": "atlas-browser-hold", "hold": False}], frames=140)
+    assert not checkpoints(collapsed)["cancelled"]["atlas"]["pendingRevealDir"]
+    assert str(target.parent) not in checkpoints(collapsed)["cancelled"]["atlas"]["expandedDirectories"]
+
+    switched = run(exe, "navigation_change_target", held + [
+        {"frame": 110, "op": "atlas-select-dir", "path": str(ATLAS / "B")},
+        {"frame": 120, "op": "atlas-browser-hold", "hold": False}, checkpoint(150, "switched")], frames=155)
+    assert not checkpoints(switched)["switched"]["atlas"]["pendingRevealDir"]
+    assert checkpoints(switched)["switched"]["atlas"]["selectedDir"] == str(ATLAS / "B")
+
+    # Confirm a rename AFTER the thumbnail grid has emitted this frame's draw
+    # commands. This exercises retirement of a texture used in the SAME frame.
+    renamed_path = ATLAS / "C" / "nav-renamed.png"
+    renamed = run(exe, "texture_retire_after_draw", prefix[:3] + [
+        {"frame": 70, "op": "atlas-rename", "path": str(ATLAS / "C" / "nav00.png"), "confirm": False},
+    ] + search_edit(76, "atlas-rename-name", renamed_path.name) + click(88, "atlas-rename-confirm") +
+        [checkpoint(110, "released")], frames=115)
+    a = checkpoints(renamed)["released"]["atlas"]
+    assert renamed_path.is_file(), a
+    assert a["retiredDrawnThisFrame"] > 0 and a["texturesReleased"] > 0, a
+    assert a["textureReleaseViolations"] == 0 and a["retiredTextures"] == 0, a
 
 
 def main():
@@ -356,7 +461,7 @@ def main():
     click_loads = run(exe, "directory_click_loads", [
         {"frame": 2, "op": "atlas-editor-open"},
     ] + click(4, "atlas-dir:A"), frames=12)
-    # Directory selection is committed after the tree frame finishes. The
+    # Directory selection is committed before the following frame draws. The
     # output-path area remains reserved while the asynchronous scan completes,
     # so the lower controls do not move when the preview arrives.
     assert click_loads["atlas"]["pendingSelectedDir"] == ""
@@ -468,6 +573,7 @@ def main():
     # the bounded lazy-upload window rather than a single-frame scheduling detail.
     assert lazy["atlas"]["thumbnailLoaded"] <= 6, lazy["atlas"]
     assert lazy["atlas"]["thumbnailQueued"] < 80, lazy["atlas"]
+    navigation_regression(exe)
     print("All atlas editor checks passed.", flush=True)
 
 
