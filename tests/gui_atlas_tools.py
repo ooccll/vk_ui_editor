@@ -188,12 +188,18 @@ def main():
         shutil.rmtree(removed)
     before_pack = run(exe, 'pack_product_missing', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') + [
         {'frame': 10, 'op': 'atlas-select-dir', 'path': str(PROJECT / 'UIAtlas2' / '测试')},
-        {'frame': 12, 'op': 'atlas-add-files', 'paths': [str(SOURCE / '红色.png')]},
-    ] + click(16, 'atlas-open-output-directory'), frames=20)
+        {'frame': 12, 'op': 'atlas-add-files', 'paths': [str(SOURCE / '绿色.png')]},
+    ] + click(24, 'atlas-open-output-directory'), frames=28)
     assert before_pack['events'][-2]['op'] == 'click'
     assert before_pack['atlas']['starts'] == 0
+    assert Path(before_pack['atlas']['lastExplorerPath']).resolve() == (MUI / 'UIAtlas2').resolve()
     removed.mkdir(parents=True, exist_ok=True)
     assert len({Path(item).parent.resolve() for item in preview['targets']}) == 1
+
+    selected_file = run(exe, 'pack_open_existing_file', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') + [
+        {'frame': 10, 'op': 'atlas-select-image', 'path': str(SOURCE / '红色.png')},
+    ] + click(20, 'atlas-open-active-path'), frames=24)
+    assert Path(selected_file['atlas']['lastExplorerPath']).resolve() == (SOURCE / '红色.png').resolve()
     # Source actions live in the right half of the thumbnail pane, the detail panel
     # stays near five rows, and the footer no longer leaves a band under the buttons.
     thumbnails = path_layout['controls']['atlas-editor-thumbnails']

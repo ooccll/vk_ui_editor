@@ -127,6 +127,7 @@ struct State {
     std::unordered_map<Texture, int> textureDrawFrames;
     int texturesReleased = 0, textureReleaseViolations = 0, releasedDrawnTextures = 0;
     int retiredDrawnThisFrame = 0;
+    std::string lastExplorerPath;
 #endif
     // Diagnostics for the automated tests: how many times the editor really
     // reloaded the selected directory, and how many times it asked the tree to
@@ -1237,23 +1238,58 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::BeginDragDropTarget()) ImGui::EndDragDropTarget();
 }
 
-void drawPathTitle(const char* label, const char* titleId, const char* buttonId, const std::string& path, const Record& record, bool requireDirectory = false) {
-    std::error_code ec;
-    const bool missingDirectory = requireDirectory && (path.empty() || !fs::is_directory(u8path(path), ec));
+void drawPathTitle(const char* label, const char* titleId, const char* buttonId, const std::string& path, const Record& record) {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(label);
     record(titleId);
     ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x);
-    ImGui::BeginDisabled(path.empty() || missingDirectory);
+    ImGui::BeginDisabled(path.empty());
     const bool open = folderIconButton((std::string("##") + buttonId).c_str(), "打开目录");
     ImGui::EndDisabled();
     record(buttonId);
-    if (open && !path.empty() && !missingDirectory) openExplorer(path);
+    if (open && !path.empty()) openExplorer(path);
 }
 void openExplorer(const std::string& path) {
-    const fs::path p = u8path(path); std::error_code ec;
-    if (fs::is_directory(p, ec)) ShellExecuteW(nullptr, L"open", p.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    else { const auto args = L"/select,\"" + p.wstring() + L"\""; ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL); }
+    const fs::path p = u8path(path);
+    if (p.empty()) return;
+    auto openDirectory = [](const fs::path& directory) {
+#ifdef EDITOR_ENABLE_GUI_TESTS
+        state().lastExplorerPath = pathText(directory);
+#else
+        ShellExecuteW(nullptr, L"open", directory.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#endif
+    };
+    auto selectFile = [](const fs::path& file) {
+#ifdef EDITOR_ENABLE_GUI_TESTS
+        state().lastExplorerPath = pathText(file);
+#else
+        const auto args = L"/select,\"" + file.wstring() + L"\"";
+        ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+#endif
+    };
+    std::error_code ec;
+    if (fs::is_directory(p, ec)) {
+        openDirectory(p);
+        return;
+    }
+    ec.clear();
+    if (fs::exists(p, ec)) {
+        selectFile(p);
+        return;
+    }
+    // The output directory may not exist until the atlas is generated. Walk up
+    // to the nearest existing directory so the user can still locate its
+    // eventual parent instead of leaving the button disabled.
+    for (fs::path parent = p; !parent.empty();) {
+        ec.clear();
+        if (fs::is_directory(parent, ec)) {
+            openDirectory(parent);
+            return;
+        }
+        const auto next = parent.parent_path();
+        if (next == parent) break;
+        parent = next;
+    }
 }
 // Reserve exactly one text row regardless of path length (including embedded newlines).
 void pathLine(const char* id, const std::string& text, const Record& record) {
@@ -1658,7 +1694,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
                 productDirectory = u8path(s.preview["targets"].front().get<std::string>()).parent_path().u8string();
             drawPathTitle("原PNG保存路径", "atlas-source-directory-title", "atlas-open-source-directory", sourceDirectory, record);
             drawReadOnlyPath(s, "##atlas-source-directory", sourceDirectory, record, true);
-            drawPathTitle("图集成品保存路径", "atlas-output-path-title", "atlas-open-output-directory", productDirectory, record, true);
+            drawPathTitle("图集成品保存路径", "atlas-output-path-title", "atlas-open-output-directory", productDirectory, record);
             for (size_t i = 0; i < s.preview["targets"].size(); ++i) {
                 const auto& target = s.preview["targets"][i];
                 std::string id = "##atlas-target-" + std::to_string(i);
@@ -1934,6 +1970,7 @@ ordered_json testState() {
         {"texturesReleased", s.texturesReleased}, {"releasedDrawnTextures", s.releasedDrawnTextures},
         {"retiredDrawnThisFrame", s.retiredDrawnThisFrame},
         {"textureReleaseViolations", s.textureReleaseViolations},
+        {"lastExplorerPath", s.lastExplorerPath},
 #endif
         {"directoryLoads", s.directoryLoads}, {"treeResets", s.treeResets}, {"selectionReveals", s.selectionReveals},
         {"edgeReveals", s.edgeReveals},
