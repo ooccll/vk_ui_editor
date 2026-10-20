@@ -1256,8 +1256,9 @@ void openExplorer(const std::string& path) {
 #ifdef EDITOR_ENABLE_GUI_TESTS
         state().lastExplorerPath = pathText(directory);
 #else
-        const auto parameters = L"\"" + directory.wstring() + L"\"";
-        ShellExecuteW(nullptr, L"open", L"explorer.exe", parameters.c_str(), nullptr, SW_SHOWNORMAL);
+        // Open the folder itself. explorer.exe "<path>" treats a trailing backslash
+        // as an escaped quote and opens nothing, so pass the folder path directly.
+        ShellExecuteW(nullptr, L"open", directory.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 #endif
     };
     auto selectFile = [](const fs::path& file) {
