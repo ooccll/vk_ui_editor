@@ -386,6 +386,14 @@ bool transformSurface(const Image& image, const TransformNode& node, const Viewp
     double tx = viewport.offsetX + node.worldAnchorX * scale + co * sx * ox - si * sy * oy;
     double ty = viewport.imgH - viewport.offsetY - node.worldAnchorY * scale
               - si * sx * ox - co * sy * oy;
+    if (node.hasLinear) {
+        // Same local-top-left to document matrix as GPU text quads, including
+        // parent nonuniform scale, skew and reflections.
+        a = node.linA * scale; b = -node.linC * scale;
+        c = -node.linB * scale; d = node.linD * scale;
+        tx = viewport.offsetX + (node.worldAnchorX + node.linA * ox + node.linC * oy) * scale;
+        ty = viewport.imgH - viewport.offsetY - (node.worldAnchorY + node.linB * ox + node.linD * oy) * scale;
+    }
     if (hasLocalSize) {
         const double rx = localSizeW / image.width;
         const double ry = localSizeH / image.height;

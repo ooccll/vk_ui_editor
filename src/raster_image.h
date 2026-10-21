@@ -86,6 +86,8 @@ struct Viewport {
 
 // raster_ops.transform_surface 的节点参数
 struct TransformNode {
+    bool hasLinear = false;
+    double linA = 1.0, linB = 0.0, linC = 0.0, linD = 1.0;
     double worldScaleX = 1.0;
     double worldScaleY = 1.0;
     double worldRotationZ = 0.0;

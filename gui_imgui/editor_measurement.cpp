@@ -7,7 +7,7 @@ namespace editor {
 
 static bool measureBoundsValid(const MeasureBounds& b);
 static bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index, pr::AtlasCache& atlas,
-                             bool renderSprites, bool renderText, int canvasWidth, int canvasHeight,
+                             bool renderSprites, bool renderText, int canvasWidth, int canvasHeight, bool gpuText,
                              MeasureBounds& out);
 static const MeasureBounds* lookupVisualBounds(WorkspaceState& st, int idx);
 static bool measurementTargetSelected(WorkspaceState& st, MeasureTarget& out);
@@ -35,7 +35,7 @@ static bool measureBoundsValid(const MeasureBounds& b) {
 // 采样画布与 commands_query 的 F07 口径一致：不含子节点、不施加 Mask、不做视口裁剪。
 
 static bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index, pr::AtlasCache& atlas,
-                             bool renderSprites, bool renderText, int canvasWidth, int canvasHeight,
+                             bool renderSprites, bool renderText, int canvasWidth, int canvasHeight, bool gpuText,
                              MeasureBounds& out) {
     const bool hasImage = bool(node.externalImage) || (renderSprites && node.sprite() != nullptr);
     const bool hasText = renderText && (node.label() != nullptr || node.richText() != nullptr);
@@ -52,6 +52,7 @@ static bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index,
         options.showText = !imageLayer;
         options.sprites = imageLayer;
         options.textRasterBackend = "freetype";
+        options.probeGpuText = gpuText;
         options.probeSelfImageOnly = imageLayer;
         options.probeSelfTextOnly = !imageLayer;
         pr::Image layer;
@@ -99,7 +100,7 @@ static const MeasureBounds* lookupVisualBounds(WorkspaceState& st, int idx) {
         if (node != nullptr && st.preview.visualProbeIndex && st.preview.visualProbeAtlas) {
             ok = collectNodeVisualBounds(*node, *st.preview.visualProbeIndex,
                                          *st.preview.visualProbeAtlas, st.preview.sprites, !st.preview.noText,
-                                         st.canvas.previewCanvasWidth, st.canvas.previewCanvasHeight, bounds);
+                                         st.canvas.previewCanvasWidth, st.canvas.previewCanvasHeight, st.preview.gpuFrame, bounds);
         }
         it = st.preview.visualBounds.emplace(idx, bounds).first;
         if (!ok) return nullptr;   // 失败也留在缓存里，避免每帧重复探测

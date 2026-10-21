@@ -688,6 +688,24 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
     const std::string labelFontPath =
         labelComp != nullptr ? resolveFontRefPath(labelComp->json(), *context.index) : "";
     const bool bmFontLabel = endsWithLower(labelFontPath, ".fnt");
+    if (context.options.probeSemantic && context.options.probeGpuText && context.options.showText && labelComp && bmFontLabel) {
+        // BMFont's legacy CPU path rasterizes directly into a screen rectangle.
+        // Probe the local texture used by GPU preview instead, then transform it once.
+        Node local = node;
+        local.colorA = toU8(std::min(effectiveOpacity, double(node.colorA)));
+        local.comps.erase(std::remove_if(local.comps.begin(),local.comps.end(),
+            [](const Comp& c){return c.type=="cc.RichText";}),local.comps.end());
+        Image surface, placed;double left=0,top=0;int px=0,py=0;
+        if (!renderLocalText(local,*context.index,*context.atlas,context.raster,surface,left,top,err,&context.options))return false;
+        auto transform=transformNodeOf(node);
+        transform.hasLinear=node.hasLinear;transform.linA=node.linA;transform.linB=node.linB;
+        transform.linC=node.linC;transform.linD=node.linD;
+        if (transformSurface(surface,transform,viewport,left,top,false,0,0,false,placed,px,py)) {
+            const auto& data=labelComp->json();
+            composite(img,placed,px,py,intField(data,"_srcBlendFactor",770),intField(data,"_dstBlendFactor",771),clip,&context.clip);
+        }
+        labelHandled=true;
+    }
     if (context.options.showText && labelComp != nullptr && !bmFontLabel) {
         const ordered_json& data = labelComp->json();
         const LabelLayout* layout = node.labelLayout.get();
@@ -1245,6 +1263,8 @@ bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
         probe.showText = true;       // 文字层：只画文字
         probe.sprites = false;
     }
+    if(probe.probeGpuText&&probe.probeSelfTextOnly&&node.label()&&
+        endsWithLower(resolveFontRefPath(node.label()->json(),index),".fnt"))probe.probeSemantic=true;
 
     const double scale = options.scale > 0.0 ? options.scale : 1.0;
     const int scaledW = static_cast<int>(options.canvasWidth * scale);
@@ -1375,7 +1395,7 @@ bool probeNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
 
 bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
                      ITextRaster* raster, Image& out, double& left, double& top,
-                     std::string& err) {
+                     std::string& err, const RenderOptions* probeOptions) {
     if (raster == nullptr) { err = "文字栅格后端不可用"; return false; }
     Node node = source;
     // Capture straight glyph colors independently of the destination blend.
@@ -1405,9 +1425,31 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
     context.index = &index; context.atlas = &atlas; context.raster = raster;
     context.options.probeSelfTextOnly = true;
     context.options.sprites = false;
+    if (probeOptions) {
+        context.options.probeUnclippedText=probeOptions->probeUnclippedText;
+        context.options.probeGlyphOnly=probeOptions->probeGlyphOnly;
+        context.options.probeTransparentStroke=probeOptions->probeTransparentStroke;
+    }
     context.viewport.imgW = context.viewport.imgH = 1;
     int x0, y0, x1, y1;
     nodeScreenBounds(node, context.viewport, x0, y0, x1, y1);
+    if (context.options.probeUnclippedText) {
+        // The local BMFont texture must retain overflow glyphs while preserving
+        // the exact wrapping, shrink size and pen positions of the clipped version.
+        if (auto* label=node.label()) {
+            const auto path=resolveFontRefPath(label->json(),index);
+            if (endsWithLower(path,".fnt")) {
+                const auto* font=loadBmFont(path);
+                if (!font||font->chars.empty()||font->pages.empty()){err="位图字体资源不可用";return false;}
+                double advance=font->fontSize;
+                for(const auto& ch:font->chars)advance=std::max(advance,double(std::abs(ch.second.xadvance)+ch.second.width+std::abs(ch.second.xoffset)));
+                const auto text=firstString(label->json(),"_N$string","_string","");
+                const double extent=(text.size()+2)*advance*std::max(1.,firstNumber(label->json(),"_fontSize","_N$fontSize",26.)/std::max(1,font->fontSize));
+                if(!std::isfinite(extent)||extent>32000){err="位图字体探测尺寸超限";return false;}
+                const int pad=int(std::ceil(extent));x0-=pad;y0-=pad;x1+=pad;y1+=pad;
+            }
+        }
+    }
     const int w = x1 - x0 + 1, h = y1 - y0 + 1;
     if (w <= 0 || h <= 0 || w > 16384 || h > 16384 || int64_t(w) * h > 64 * 1024 * 1024) {
         err = "文字局部纹理尺寸超出 GPU 预览限制"; return false;

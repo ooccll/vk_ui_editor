@@ -59,6 +59,7 @@ struct RenderOptions {
     bool probeGlyphOnly = false;           // 保留排版，仅去掉文字装饰和内嵌图片
     bool probeUnclippedText = false;       // 保留断行/字号/落位，扩展采样画布
     bool probeSemantic = false;            // 新事实查询遵守继承透明度
+    bool probeGpuText = false;             // 文字探测对齐当前 GPU 预览的局部纹理路径
 
     // 增量重绘：active 时只写入该输出像素矩形内的像素，矩形外保持 out 的原值。
     // active=false（默认）为整幅渲染，行为与历史完全一致。
@@ -141,6 +142,6 @@ bool probeNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
 // node-local coordinates measured from the top-left; pixels use straight alpha.
 bool renderLocalText(Node& node, const AssetIndex& index, AtlasCache& atlas,
                      ITextRaster* raster, Image& out, double& left, double& top,
-                     std::string& err);
+                     std::string& err, const RenderOptions* probeOptions = nullptr);
 
 } // namespace pr
