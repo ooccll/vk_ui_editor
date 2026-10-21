@@ -12,9 +12,9 @@ inline void drawAiContextUsage(Application& app, WorkspaceState& st, const AiCon
     // The normal border nearly disappears against the composer background.
     const auto& background = ImGui::GetStyleColorVec4(ImGuiCol_ChildBg);
     const auto& text = ImGui::GetStyleColorVec4(ImGuiCol_Text);
-    const ImVec4 track(background.x + (text.x - background.x) * .55f,
-        background.y + (text.y - background.y) * .55f,
-        background.z + (text.z - background.z) * .55f, 1);
+    const ImVec4 track(background.x + (text.x - background.x) * .45f,
+        background.y + (text.y - background.y) * .45f,
+        background.z + (text.z - background.z) * .45f, 1);
     draw->AddCircle(center, radius, ImGui::GetColorU32(track), 40, thickness);
     const auto& usage = conversation.contextUsage;
     if (usage.used && usage.capacity && *usage.used > 0) {
