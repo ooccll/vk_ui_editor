@@ -1120,7 +1120,7 @@ python tests/gui_ai_layout_sources.py
 `node_query_test.cpp` 使用内存文档验证组合条件、同名中文节点、子树分页、属性别名、重复组件、自定义组件、参考图、按需事实和参数校验。构建：
 
 ```cmd
-zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/node_query_test.cpp gui_imgui/node_query.cpp gui_imgui/prefab_edit.cpp src/query_request.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o tests/out/node_query_test.exe
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/node_query_test.cpp gui_imgui/node_query.cpp gui_imgui/spatial_query.cpp gui_imgui/prefab_edit.cpp src/query_request.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o tests/out/node_query_test.exe
 tests\out\node_query_test.exe
 ```
 
@@ -1144,6 +1144,19 @@ python tests/gui_ai_visual_facts.py
 文字字形/效果、Label/富文本/BMFont、批量部分失败、显式回退、同帧修改和缓存。
 debug 专用 `bounds-pixel-oracle` 从节点及祖先遮罩独立整画布渲染，不调用边界探测实现，用来核对边界和像素数。
 同时比较查询前后预览像素、文档脏状态和撤销状态。输出位于 `tests/out/gui_ai_visual_facts/`。
+
+## AI 区域与像素关系查询
+
+```powershell
+zig c++ -std=c++17 -O0 -w -I. -Isrc tests/spatial_query_test.cpp gui_imgui/spatial_query.cpp -o tests/out/spatial_query_test.exe
+tests/out/spatial_query_test.exe
+python tests/gui_ai_spatial.py
+```
+
+单测覆盖几何关系、稀疏像素集合的平移对照、透明空洞、像素并集、浮点矩形、数值条件、稳定排序、
+预算拒绝、未知与空形状，以及 64 MiB 掩码 LRU 淘汰和请求中的参照持有。
+GUI 覆盖生产空间接口、像素交集/越界独立渲染对照、分页、缓存、同帧修改、动画、遮罩、参考图、多视图。
+`spatial-pixel-oracle` 仅在 debug 中使用整画布渲染逐像素比较，不调用查询关系或掩码实现。
 
 ## AI 布局控制与完成前验收
 

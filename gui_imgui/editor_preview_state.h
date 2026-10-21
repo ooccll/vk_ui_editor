@@ -2,6 +2,7 @@
 #include "editor_common.h"
 #include "editor_canvas_state.h"
 #include "layout_sources.h"
+#include "pixel_shape.h"
 
 namespace editor {
 
@@ -49,6 +50,8 @@ struct PreviewState {
     std::map<int, MeasureBounds> visualBounds;
     uint64_t factsFrame = UINT64_MAX;
     std::map<int, ordered_json> boundFacts, textFacts;
+    prefab_ai::spatial::MaskCache pixelMasks;
+    uint64_t visualProbeCount=0;
     // 惰性探测所需的常驻上下文：它们必须比单次 renderPrefab 活得久，否则缓存里的
     // 结果无法在后续帧复用。previewTree 是 move-only 的解析树（Node 在堆上，
     // 树移动后 Node* 地址不变），byIdx 直接给出 idx → Node*。

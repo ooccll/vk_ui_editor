@@ -63,6 +63,16 @@ int main(){try {
         bool rejected=false;try{query({{"include",{"bounds"}},{"bounds",option}});}catch(const std::exception&){rejected=true;}
         check(rejected,"unknown probe modes rejected");
     }
+    env.spatialShape=[&](int id,const ordered_json&,bool){prefab_ai::spatial::Shape s;s.available=true;s.bounds=prefab_ai::rectangle(id*10,0,id*10+5,5);return s;};
+    ordered_json spatial={{"reference",{{"rect",{{"left",0},{"top",0},{"width",1000},{"height",10}}}}},{"relations",{"inside"}},{"orderBy","distance"}};
+    r=query({{"spatial",spatial},{"offset",1},{"limit",1},{"include",{"layout"}}});
+    check(r["total"]==4&&r["nodes"][0]["id"]==a&&r["hasMore"]&&r["nextOffset"]==2,"spatial filtering precedes stable sorting and pagination");
+    check(r["complete"]==true&&r["nodes"][0].contains("spatial")&&!r["nodes"][0]["layout"].empty(),"spatial facts coexist with projected layout");
+    spatial["reference"]={{"node",{{"id",1},{"token",doc.objectToken(1)}}}};spatial["relations"]={"outside"};
+    r=query({{"root",{{"id",a},{"token",doc.objectToken(a)}}},{"spatial",spatial}});
+    check(r["total"]==3&&r["spatial"]["candidateCount"]==3,"reference outside candidate subtree allowed");
+    spatial["reference"]["node"]["token"]=999999;bool stale=false;try{query({{"spatial",spatial}});}catch(const prefab_ai::spatial::Error& e){stale=e.code=="stale_object";}
+    check(stale,"spatial reference token validation");
     p=condition("effectiveProperty","exact",120);p["key"]="contentSize.width";
     r=query({{"select",{{"all",{p}}}},{"limit",2}});check(r["total"]==5&&!r["nodes"][0].contains("layout"),"effective matching does not imply layout projection");
     scene.nodes[-2].name="新参考图";r=query({{"select",{{"all",{condition("name","exact","新参考图")}}}}});check(r["total"]==1,"reference changes invalidate index without document edits");

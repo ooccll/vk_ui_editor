@@ -17,6 +17,7 @@ void prepareCache(WorkspaceState& st) {
     if(st.preview.factsFrame!=st.preview.frameSerial) {
         st.preview.factsFrame=st.preview.frameSerial;
         st.preview.boundFacts.clear();st.preview.textFacts.clear();
+        st.preview.pixelMasks.clear();
     }
 }
 pr::Node* previewNode(WorkspaceState& st,int id) {
@@ -39,10 +40,11 @@ ordered_json imageBounds(const pr::Image& image,double dx,double dy,const std::s
     uint64_t count=0;for(size_t i=3;i<image.pixels.size();i+=4)if(image.pixels[i]>=32)++count;
     return {{"available",true},{"bounds",prefab_ai::rectangle(l-dx,t-dy,r+1-dx,b+1-dy)},{"pixelCount",count}};
 }
-ordered_json layerFacts(WorkspaceState& st,int id,const std::string& kind) {
+ordered_json layerFacts(WorkspaceState& st,int id,const std::string& kind,bool keepPixels=false,const std::string& requestedClip="unclipped") {
     prepareCache(st);
     auto& cache=st.preview.boundFacts[id];
-    if(cache.contains(kind))return cache[kind];
+    if(cache.contains(kind)&&(!keepPixels||kind=="control"||!cache[kind].value(requestedClip,ordered_json::object()).value("available",false)
+        ||st.preview.pixelMasks.get({id,kind,requestedClip})))return cache[kind];
     auto* n=previewNode(st,id);
     auto result=ordered_json::object();
     auto missing=[&](const std::string& reason){return ordered_json{{"unclipped",unavailable(reason)},{"clipped",unavailable(reason)},{"clipping",{{"known",false},{"changed",nullptr}}}};};
@@ -54,7 +56,10 @@ ordered_json layerFacts(WorkspaceState& st,int id,const std::string& kind) {
         return cache[kind]={{"unclipped",{{"available",true},{"bounds",prefab_ai::rectangle(l,t,l+n->absWidth,t+n->absHeight)}}}};
     }
     if(kind=="visual") {
-        auto image=layerFacts(st,id,"image"),text=layerFacts(st,id,"textVisual");
+        auto image=layerFacts(st,id,"image",keepPixels,requestedClip);
+        auto imageMask=keepPixels?st.preview.pixelMasks.get({id,"image",requestedClip}):nullptr;
+        auto text=layerFacts(st,id,"textVisual",keepPixels,requestedClip);
+        if(keepPixels)st.preview.pixelMasks.put({id,"visual",requestedClip},prefab_ai::spatial::unionMask(imageMask,st.preview.pixelMasks.get({id,"textVisual",requestedClip})));
         for(const char* clip:{"unclipped","clipped"}) {
             const auto& a=image[clip];const auto& b=text[clip];
             auto benign=[](const ordered_json& x) {const auto r=x.value("reason","");return r=="no_component"||r=="empty_content"||r=="transparent_or_below_threshold"||r=="hidden"||r=="fully_clipped"||r=="layer_disabled";};
@@ -80,6 +85,7 @@ ordered_json layerFacts(WorkspaceState& st,int id,const std::string& kind) {
     options.hiddenNodes=st.selection.hiddenNodes;options.forcedVisibleNodes=st.selection.forcedVisibleNodes;
     options.probeSelfImageOnly=image;options.probeSelfTextOnly=!image;options.probeGlyphOnly=kind=="textInk";
     pr::NodeLayerProbe probe;std::string error;
+    ++st.preview.visualProbeCount;
     const bool ok=pr::probeNodeLayer(*n,*st.preview.visualProbeIndex,*st.preview.visualProbeAtlas,options,probe,error);
     const bool beforeValid=ok||probe.reason=="missing_mask_resource"||probe.reason=="unsupported_mask";
     std::string empty="transparent_or_below_threshold";
@@ -89,6 +95,8 @@ ordered_json layerFacts(WorkspaceState& st,int id,const std::string& kind) {
     }
     result["unclipped"]=beforeValid?imageBounds(probe.before,probe.offsetX,probe.offsetY,empty):unavailable(probe.reason.empty()?"probe_failed":probe.reason);
     result["clipped"]=ok?imageBounds(probe.after,probe.offsetX,probe.offsetY,probe.hidden?"hidden":result["unclipped"].value("available",false)?"fully_clipped":empty):unavailable(probe.reason);
+    if(keepPixels&&result[requestedClip].value("available",false))st.preview.pixelMasks.put({id,kind,requestedClip},
+        prefab_ai::spatial::pixelMask(requestedClip=="clipped"?probe.after:probe.before,int(probe.offsetX),int(probe.offsetY)));
     uint64_t removed=0;
     if(ok)for(size_t i=3;i<probe.before.pixels.size();i+=4)if(probe.before.pixels[i]>=32&&probe.after.pixels[i]<probe.before.pixels[i])++removed;
     result["clipping"]={{"known",ok},{"changed",ok?ordered_json(removed>0):ordered_json(nullptr)},
@@ -98,6 +106,18 @@ ordered_json layerFacts(WorkspaceState& st,int id,const std::string& kind) {
     if(!error.empty())result["diagnostic"]=error;
     return cache[kind]=result;
 }
+}
+
+prefab_ai::spatial::Shape nodeSpatialShape(WorkspaceState& st,int id,const ordered_json& spec,bool pixels) {
+    const auto kind=spec.value("kind",std::string("control")),clip=spec.value("clip",std::string("unclipped"));
+    auto facts=layerFacts(st,id,kind,pixels&&kind!="control",clip);
+    const auto value=facts.value(clip,unavailable("unsupported_clip"));
+    prefab_ai::spatial::Shape out;out.available=value.value("available",false);out.reason=value.value("reason","");out.bounds=value.value("bounds",ordered_json());
+    if(out.available&&pixels&&kind!="control") {
+        out.pixels=st.preview.pixelMasks.get({id,kind,clip});
+        if(!out.pixels){out.available=false;out.reason="sampling_limit";}
+    }
+    return out;
 }
 
 ordered_json nodeBoundsFacts(WorkspaceState& st,int id,const ordered_json& options) {

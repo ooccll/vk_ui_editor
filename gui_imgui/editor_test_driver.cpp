@@ -407,6 +407,25 @@ ordered_json nodeTreeTestState(Application& app, const WorkspaceState& st) {
         {"grabCursorLoaded", app.platform.nodeDragCursor.grabLoaded()}, {"dragCursorApplied", app.platform.nodeDragCursor.nativeApplied()}};
 }
 
+static bool oracleLayer(WorkspaceState& st,int id,const std::string& kind,pr::Image& pixels,std::string& error) {
+
+        if(!st.preview.previewTree||!st.preview.previewTree->byIdx.count(id)){error="oracle node missing";return false;}
+        std::vector<std::unique_ptr<pr::Node>> chain;
+        pr::Node* original=st.preview.previewTree->byIdx.at(id);
+        for(auto* n=original;n;n=n->parent) {
+            auto copy=std::make_unique<pr::Node>(*n);copy->children.clear();copy->dynamicChildren.clear();copy->parent=nullptr;
+            if(n!=original)copy->comps.erase(std::remove_if(copy->comps.begin(),copy->comps.end(),[](const pr::Comp& c){return c.type!="cc.Mask";}),copy->comps.end());
+            if(!chain.empty()){copy->children.push_back(chain.back().get());chain.back()->parent=copy.get();}
+            chain.push_back(std::move(copy));
+        }
+        pr::RenderOptions options;options.canvasWidth=st.canvas.previewCanvasWidth;options.canvasHeight=st.canvas.previewCanvasHeight;
+        options.textRasterBackend="freetype";options.sprites=kind=="image"||kind=="visual";
+        options.showText=kind!="image";options.probeGlyphOnly=kind=="textInk";
+        options.hiddenNodes=st.selection.hiddenNodes;options.forcedVisibleNodes=st.selection.forcedVisibleNodes;
+        pr::RenderStats stats;
+        return pr::renderPreview(chain.back().get(),*st.preview.visualProbeIndex,*st.preview.visualProbeAtlas,options,pixels,stats,error);
+}
+
 void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const ordered_json& action) {
     WorkspaceState& st = activeWorkspace(app, fallback);
     const auto op = action.value("op", "");
@@ -578,26 +597,20 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     else if (op == "bounds-pixel-oracle") {
         // Independent full-canvas rendering of the target and its ancestor mask chain.
         // No probeNodeLayer / semantic boundary implementation is used here.
-        const int id=action.at("node");
-        if(!st.preview.previewTree||!st.preview.previewTree->byIdx.count(id)){error="oracle node missing";return;}
-        std::vector<std::unique_ptr<pr::Node>> chain;
-        pr::Node* original=st.preview.previewTree->byIdx.at(id);
-        for(auto* n=original;n;n=n->parent) {
-            auto copy=std::make_unique<pr::Node>(*n);copy->children.clear();copy->dynamicChildren.clear();copy->parent=nullptr;
-            if(n!=original)copy->comps.erase(std::remove_if(copy->comps.begin(),copy->comps.end(),[](const pr::Comp& c){return c.type!="cc.Mask";}),copy->comps.end());
-            if(!chain.empty()){copy->children.push_back(chain.back().get());chain.back()->parent=copy.get();}
-            chain.push_back(std::move(copy));
-        }
-        pr::RenderOptions options;options.canvasWidth=st.canvas.previewCanvasWidth;options.canvasHeight=st.canvas.previewCanvasHeight;
-        options.textRasterBackend="freetype";options.sprites=action.value("kind","")=="image";
-        options.showText=!options.sprites;options.probeGlyphOnly=action.value("kind","")=="textInk";
-        options.hiddenNodes=st.selection.hiddenNodes;options.forcedVisibleNodes=st.selection.forcedVisibleNodes;
-        pr::Image pixels;pr::RenderStats stats;
-        if(!pr::renderPreview(chain.back().get(),*st.preview.visualProbeIndex,*st.preview.visualProbeAtlas,options,pixels,stats,error))return;
+        pr::Image pixels;
+        if(!oracleLayer(st,action.at("node"),action.value("kind",std::string("image")),pixels,error))return;
         int l=0,t=0,r=0,b=0;details["available"]=pr::alphaBounds(pixels,32,l,t,r,b);
         if(details["available"]==true)details["bounds"]={{"left",l},{"top",t},{"right",r+1},{"bottom",b+1},{"width",r+1-l},{"height",b+1-t}};
         uint64_t count=0;for(size_t i=3;i<pixels.pixels.size();i+=4)if(pixels.pixels[i]>=32)++count;
         details["pixelCount"]=count;
+    }
+    else if (op == "spatial-pixel-oracle") {
+        pr::Image a,b;
+        if(!oracleLayer(st,action.at("a"),action.value("aKind",std::string("image")),a,error)||
+           !oracleLayer(st,action.at("b"),action.value("bKind",std::string("image")),b,error))return;
+        uint64_t aCount=0,bCount=0,intersection=0;
+        for(size_t i=3;i<a.pixels.size();i+=4) {const bool x=a.pixels[i]>=32,y=b.pixels[i]>=32;aCount+=x;bCount+=y;intersection+=x&&y;}
+        details["pixels"]={{"reference",aCount},{"candidate",bCount},{"intersection",intersection},{"outside",bCount-intersection}};
     }
     else if (op == "preview-checkpoint") {
         details["renderedRevision"]=st.preview.renderedRevision;
@@ -607,6 +620,9 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         details["layoutSourcesCaptured"]=st.preview.layoutSources.captured;
         details["layoutSourceWrites"]=st.preview.layoutSources.trace.writes.size();
         details["boundFactsNodes"]=st.preview.boundFacts.size();
+        details["pixelMaskBytes"]=st.preview.pixelMasks.used;
+        details["pixelMaskCount"]=st.preview.pixelMasks.entries.size();
+        details["visualProbeCount"]=st.preview.visualProbeCount;
         ensurePreviewPixels(st);
         details["renderer"]=st.preview.gpuFrame?"gpu":"cpu";
         details["gpuFallback"]=st.preview.gpuFallbackReason;

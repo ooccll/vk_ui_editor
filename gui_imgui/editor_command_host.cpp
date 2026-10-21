@@ -152,6 +152,7 @@ ordered_json queryNodes(Application& app,WorkspaceState& view,const ordered_json
     environment.renderedRevision=view.preview.renderedRevision;environment.frameSerial=view.preview.frameSerial;
     environment.bounds=[&](int id){return nodeBoundsFacts(view,id,p.value("bounds",ordered_json::object()));};
     environment.textMetrics=[&](int id){return nodeTextMetrics(view,id);};
+    environment.spatialShape=[&](int id,const ordered_json& spec,bool pixels){return nodeSpatialShape(view,id,spec,pixels);};
     environment.layoutSources=[&](int id)->ordered_json {
         if(!view.preview.previewTree)return {{"available",false},{"reason","node_not_in_preview"}};
         return prefab_ai::describeLayoutSources(view.preview.layoutSources,*view.editDocument,view.reference.references,
@@ -177,7 +178,9 @@ ordered_json queryNodes(Application& app,WorkspaceState& view,const ordered_json
         if(!result["available"].get<bool>())result["reason"]="uuid_unresolved";
         cache.resources[uuid]=result;return result;
     };
-    try{return prefab_ai::query::run(request,environment,cache.index);}catch(const std::exception& e){throw HostError("invalid_arguments",e.what());}
+    try{return prefab_ai::query::run(request,environment,cache.index);}
+    catch(const prefab_ai::spatial::Error& e){auto result=fail(e.code,e.what());result["error"]["details"]=e.details;return result;}
+    catch(const std::exception& e){throw HostError("invalid_arguments",e.what());}
 }
 
 ordered_json executeHost(Application& app,const ordered_json& args) {

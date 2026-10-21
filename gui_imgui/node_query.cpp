@@ -75,6 +75,7 @@ ordered_json property(const Environment& env,int id,const std::string& key) {
 }
 Request parse(const ordered_json& p) {
     validateCommandValue(p,schema());Request out;out.parameters=p;
+    if(p.contains("spatial")){spatial::validate(p["spatial"]);out.needsLayout=true;}
     auto input=ordered_json::object();
     if(p.contains("select")&&(!p["select"].value("all",ordered_json::array()).empty()||!p["select"].value("any",ordered_json::array()).empty()))input["select"]=p["select"];
     std::string code,message;
@@ -112,6 +113,8 @@ ordered_json run(const Request& req,const Environment& env,Cache& cache) {
     if(req.needsLayout){result["renderedRevision"]=env.renderedRevision;result["frameSerial"]=env.frameSerial;evidence["renderedRevision"]=env.renderedRevision;}
     std::set<std::string> include;for(const auto& g:req.parameters.value("include",ordered_json::array()))include.insert(g.get<std::string>());
     const size_t offset=req.parameters.value("offset",size_t(0)),limit=req.parameters.value("limit",size_t(50));size_t total=0;
+    std::vector<const ordered_json*> candidates;
+    std::map<int,std::vector<std::string>> matchReasons;
     for(const auto& row:cache.rows) {
         const int id=row["id"];if(!scope.count(id))continue;
         auto state=row;ordered_json geometry;
@@ -120,10 +123,31 @@ ordered_json run(const Request& req,const Environment& env,Cache& cache) {
         pr::QueryNodeView view;view.state=&state;view.sourceObjectIndex=id;view.document=&env.document.doc.arr;view.declaredNode=&raw;
         std::vector<std::string> reasons;
         if(req.filter.selectApplied&&!pr::matchNode(view,req.filter,reasons))continue;
+        candidates.push_back(&row);matchReasons[id]=std::move(reasons);
+    }
+    std::vector<spatial::Match> matches;
+    if(req.parameters.contains("spatial")) {
+        const auto& params=req.parameters["spatial"];const auto& reference=params["reference"];
+        if(reference.contains("node")) {
+            const auto& r=reference["node"];const int id=r["id"];
+            bool foundNode=false;for(const auto& row:cache.rows)if(row["id"]==id){foundNode=true;break;}
+            if(!foundNode)throw spatial::Error("invalid_reference","参照必须为当前视图中的有效节点");
+            if(env.references.token(env.document,id)!=r["token"].get<uint64_t>())throw spatial::Error("stale_object","参照节点令牌过期");
+        }
+        if(!env.spatialShape)throw spatial::Error("probe_unavailable","空间事实接口不可用");
+        std::vector<ordered_json> refs;for(const auto* row:candidates)refs.push_back({{"id",(*row)["id"]},{"token",(*row)["token"]}});
+        auto filtered=spatial::filter(params,refs,env.spatialShape);matches=std::move(filtered.matches);
+        result["spatial"]=std::move(filtered.summary);result["complete"]=result["spatial"]["complete"];
+        result["spatial"]["revision"]=env.document.revision;result["spatial"]["frameSerial"]=env.frameSerial;
+    } else for(size_t i=0;i<candidates.size();++i)matches.push_back({i,0,ordered_json()});
+    for(const auto& match:matches) {
+        const auto& row=*candidates[match.index];const int id=row["id"];ordered_json geometry;
+        const auto referenceRaw=id<0?declared(env,id):ordered_json();const auto& raw=id<0?referenceRaw:env.document.doc.arr[id];
         const size_t ordinal=total++;if(ordinal<offset||result["nodes"].size()>=limit)continue;
-        ordered_json node;for(const char* key:{"id","token","name","path","parent","type","kind"})node[key]=row[key];node["matchReasons"]=reasons;
+        ordered_json node;for(const char* key:{"id","token","name","path","parent","type","kind"})node[key]=row[key];node["matchReasons"]=matchReasons[id];
+        if(!match.facts.is_null())node["spatial"]=match.facts;
         if(include.count("layout")) {
-            if(!req.effectiveFilter&&env.layout)geometry=env.layout(id);
+            if(env.layout)geometry=env.layout(id);
             node["layout"]=geometry;
             node["layout"]["active"]=id<0?raw.value("visible",true):raw.value("_active",true);
             node["layout"]["activeInHierarchy"]=row["activeInHierarchy"];

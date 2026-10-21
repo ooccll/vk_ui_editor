@@ -2,6 +2,7 @@
 #include "prefab_edit.h"
 #include "query_request.h"
 #include "reference_scene.h"
+#include "spatial_query.h"
 #include <functional>
 
 namespace prefab_ai::query {
@@ -16,7 +17,7 @@ inline ordered_json schema() {
         {"op",{{"type","string"},{"enum",{"exact","contains","prefix","suffix","exists"}}}},
         {"value",{{"type",{"string","number","boolean","null"}}}},{"component",text},{"key",text}}, {"field","op"});
     auto conditions=ordered_json{{"type","array"},{"items",condition},{"maxItems",128}};
-    return object({{"root",ref},{"select",object({{"all",conditions},{"any",conditions}})},
+    return object({{"root",ref},{"select",object({{"all",conditions},{"any",conditions}})},{"spatial",spatial::schema(ref)},
         {"include",{{"type","array"},{"maxItems",8},{"items",{{"type","string"},{"enum",{"layout","components","text","resource","positionControl","layoutSources","bounds","textMetrics"}}}}}},
         {"bounds",object({
             {"kinds",{{"type","array"},{"minItems",1},{"maxItems",5},{"items",{{"type","string"},{"enum",{"control","image","textInk","textVisual","visual"}}}}}},
@@ -46,6 +47,7 @@ struct Environment {
     std::function<ordered_json(const std::string&)> resource;
     std::function<ordered_json(int)> layoutSources;
     std::function<ordered_json(int)> bounds, textMetrics;
+    spatial::ShapeReader spatialShape;
     uint64_t renderedRevision = 0, frameSerial = 0;
 };
 ordered_json run(const Request& request, const Environment& environment, Cache& cache);
