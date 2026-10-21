@@ -10,8 +10,34 @@
 #include "editor_test_driver.h"
 
 namespace editor {
+static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested) {
+    const char* title = "关于###about-dialog";
+    if (requested) {
+        app.aboutVersionTime = exeModifiedTime();
+        ImGui::OpenPopup(title);
+    }
+    ImGui::SetNextWindowSize(ImVec2(360.0f * app.theme.scale, 0.0f), ImGuiCond_Appearing);
+    ui::centerNextModal(title);
+    bool open = true;
+    if (!ImGui::BeginPopupModal(title, &open,
+                               ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    ui::updateModalCenterState(title);
+    ImGui::TextUnformatted("反馈问题可找张育铭");
+    recordUiControl(st, "about-feedback");
+    ImGui::Text("当前版本：%s", app.aboutVersionTime.empty() ? "无法读取" : app.aboutVersionTime.c_str());
+    recordUiControl(st, "about-version");
+    ImGui::Spacing();
+    ImGui::Separator();
+    const ui::DialogButton buttons[] = {{"关闭", "about-close", ui::kPrimaryButton}};
+    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons);
+    ImGui::SetItemDefaultFocus();
+    if (clicked == 0 || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 void drawMainMenu(Application& app, WorkspaceState& st) {
     bool openDirectoryRequested = false;
+    bool openAboutRequested = false;
     if (ImGui::BeginMenuBar()) {
         const bool fileMenuOpen = ImGui::BeginMenu("文件");
         recordUiControl(st, "menu-file");
@@ -78,8 +104,16 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             ImGui::EndMenu();
         }
         atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
+        const bool helpMenuOpen = ImGui::BeginMenu("帮助");
+        recordUiControl(st, "menu-help");
+        if (helpMenuOpen) {
+            openAboutRequested = ImGui::MenuItem("关于");
+            recordUiControl(st, "menu-about");
+            ImGui::EndMenu();
+        }
         ImGui::EndMenuBar();
     }
+    drawAboutPopup(app, st, openAboutRequested);
     if (openDirectoryRequested) openDirPicked(app, st);
 }
 

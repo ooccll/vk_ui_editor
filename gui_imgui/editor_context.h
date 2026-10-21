@@ -45,6 +45,7 @@ struct BackgroundJobs {
 struct Application {
     PlatformState platform;
     ThemeState theme;
+    std::string aboutVersionTime;
     SessionState session;
     bool sessionReady = false;
     AiUiState ai;

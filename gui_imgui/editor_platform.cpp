@@ -400,6 +400,22 @@ static std::wstring modulePathW() {
     }
 }
 
+std::string exeModifiedTime() {
+    const std::wstring path = modulePathW();
+    if (path.empty()) return {};
+    WIN32_FILE_ATTRIBUTE_DATA attributes{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attributes)) return {};
+    SYSTEMTIME utc{}, local{};
+    if (!FileTimeToSystemTime(&attributes.ftLastWriteTime, &utc) ||
+        !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local)) return {};
+    char formatted[32]{};
+    std::snprintf(formatted, sizeof(formatted), "%04u-%02u-%02u %02u:%02u",
+                  static_cast<unsigned>(local.wYear), static_cast<unsigned>(local.wMonth),
+                  static_cast<unsigned>(local.wDay), static_cast<unsigned>(local.wHour),
+                  static_cast<unsigned>(local.wMinute));
+    return formatted;
+}
+
 static bool sameFilePath(const std::filesystem::path& left, const std::filesystem::path& right) {
     std::error_code ec;
     if (std::filesystem::equivalent(left, right, ec) && !ec) return true;
