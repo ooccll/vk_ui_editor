@@ -127,6 +127,19 @@ def fixture():
     n=cell("flip",5,2)
     comp(n,"cc.SpriteExt",flippedX=True,flippedY=True)
     n=cell("smallNine",6,2,None,w=3,h=3);sprite(n,sliced,_type=1)
+    # Engine-specific features: the CPU ellipse/tile implementation is not an
+    # oracle for these. Check independently known interior pixels instead.
+    for column, segments in enumerate((4,6,10)):
+        n=cell("polygon"+str(segments),column,3,white)
+        comp(n,"cc.Mask",_type=1,_segments=segments)
+    n=cell("borderedTile",3,3,None);sprite(n,sliced,_type=2)
+    n=cell("flippedTile",4,3,None);sprite(n,pattern,_type=2)
+    comp(n,"cc.SpriteExt",flippedX=True,flippedY=True)
+    tiny=texture("tiny",np.full((1,1,4),[60,120,180,255]))
+    n=cell("denseTile",5,3,None,w=180,h=180);sprite(n,tiny,_type=2)
+    n=cell("invertedPolygon",6,3,None,w=100,h=100)
+    comp(n,"cc.Mask",_type=1,_segments=4,**{"_N$inverted":True})
+    child=node("polygonChild",parent=n);sprite(child,white)
     prefab=project/"Prefab"/"Gpu.prefab"
     write(prefab,data)
     return prefab,cells
@@ -180,6 +193,17 @@ def main():
     assert pixel("fill1",0,40)[3]==255 and pixel("fill1",0,-40)[3]==0
     assert pixel("fill2",20,-20)[3]==255 and pixel("fill2",-20,20)[3]==0
     assert pixel("rotation",60,0)[3]==255 and pixel("rotation",45,45)[3]==0
+    assert pixel("polygon4",30,30)[3]==0 and pixel("polygon4",20,20)[3]==255
+    assert pixel("polygon6",0,45)[3]==0 and pixel("polygon6",0,40)[3]==255
+    assert pixel("polygon10")[3]==255 and pixel("polygon10",45,45)[3]==0
+    assert pixel("invertedPolygon",30,30)[3]==255 and pixel("invertedPolygon",20,20)[3]==0
+    equal(pixel("borderedTile",-49,0),[255,255,255,255])
+    equal(pixel("borderedTile",-34,0),[0,0,255,255])
+    equal(pixel("borderedTile",0,-49),[255,255,255,255])
+    equal(pixel("denseTile",-80,-80),[60,120,180,255])
+    equal(pixel("denseTile",80,80),[60,120,180,255])
+    # Mirrored tile starts at the right/top instead of the left/bottom.
+    equal(pixel("flippedTile",45,-45),[0,0,255,255])
     # Opaque and mask interiors match CPU; boundary resampling can differ.
     metrics={}
     for name in ("simple","alpha","add","nine","tiled","trim","atlasRotation","fill0","fill1","fill2","mask0","mask1","mask2","inverted","nested","rotation","reflection","text","rich"):

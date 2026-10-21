@@ -43,10 +43,12 @@ struct Parameters {
     float mask[4] = {}; // kind, inverted, threshold, has parent
     float flags[4] = {}; // has clip, missing image mask, degenerate mask
     float uvBounds[4] = {0,0,1,1};
+    float tiled[4] = {}; // enabled, repeat X, repeat Y
+    float sampleRect[4] = {0,0,1,1};
 };
 static constexpr const char* shader = R"HLSL(
 cbuffer Parameters : register(b0) {
-    float4 tint, viewport, fill, center, inv0, inv1, maskInfo, flags, uvBounds;
+    float4 tint, viewport, fill, center, inv0, inv1, maskInfo, flags, uvBounds, tiled, sampleRect;
 };
 Texture2D source : register(t0);
 Texture2D maskTexture : register(t1);
@@ -71,13 +73,24 @@ float4 ps(V v) : SV_TARGET {
         }
         if (abs(range) < 1e-7) discard;
     }
-    return source.Sample(linearClamp,clamp(v.uv,uvBounds.xy,uvBounds.zw)) * tint;
+    float2 uv = v.uv;
+    if (tiled.x > .5) {
+        if (tiled.y > .5) uv.x = frac(uv.x);
+        if (tiled.z > .5) uv.y = frac(uv.y);
+        uv = lerp(sampleRect.xy, sampleRect.zw, uv);
+    }
+    return source.Sample(linearClamp,clamp(uv,uvBounds.xy,uvBounds.zw)) * tint;
 }
 float4 maskPS(V v) : SV_TARGET {
     float2 uv = float2(dot(float3(v.p.xy,1),inv0.xyz),dot(float3(v.p.xy,1),inv1.xyz));
     bool inside = all(uv >= 0) && all(uv < 1) && flags.z < .5;
     if (maskInfo.x > .5 && maskInfo.x < 1.5) {
-        float2 d = (uv-.5)*2; inside = inside && dot(d,d) <= 1;
+        // Creator's ellipse is an inscribed polygon, including low-segment
+        // diamond/hexagon masks. Reflecting Y preserves its first vertex at +X.
+        float2 d = (uv-.5)*2;
+        float step = 6.28318530718 / flags.w;
+        float mid = (floor(atan2(d.y,d.x) / step) + .5) * step;
+        inside = inside && dot(d,float2(cos(mid),sin(mid))) <= cos(step*.5);
     } else if (maskInfo.x > 1.5) {
         inside = inside && flags.y < .5 && source.Sample(linearClamp,uv).a >= maskInfo.z;
     }
@@ -445,10 +458,35 @@ struct GpuPreview::Impl {
             return true;
         }
         if (kind==2) {
-            if (std::ceil(n.width/t->w)*std::ceil(n.height/t->h)>16384) { failure="平铺精灵超过单帧绘制上限"; return false; }
-            for (double bottom=n.height;bottom>0;bottom-=t->h) for (double x=0;x<n.width;x+=t->w) {
-                const double w=std::min(double(t->w),n.width-x),h=std::min(double(t->h),bottom);
-                if (!patch(x,bottom-h,w,h,0,1-h/t->h,w/t->w,1)) return false;
+            // Creator combines the leading border and first center tile, then
+            // repeats the center and finishes with the trailing border. Three
+            // spans per axis reproduce that mapping without O(tile count) draws.
+            struct Span { double start,length,from,to,period; bool repeat; };
+            auto spans=[](double size,double texture,double leading,double trailing) {
+                leading=std::clamp(leading,0.,texture);
+                trailing=std::clamp(trailing,0.,texture-leading);
+                const double middle=texture-leading-trailing;
+                const double available=std::max(0.,size-leading-trailing);
+                const double borderScale=leading+trailing>size?size/(leading+trailing):1.;
+                const double first=std::min(middle,available);
+                const double end=leading*borderScale+available;
+                return std::array<Span,3>{{
+                    {0,leading*borderScale+first,0,leading+first,1,false},
+                    {leading*borderScale+first,available-first,leading,texture-trailing,std::max(1.,middle),true},
+                    {end,size-end,texture-trailing,texture,1,false}
+                }};
+            };
+            const auto* info=assetIndex->resolveSpriteFrame(uuid);
+            const auto xs=spans(n.width,t->w,info->borderLeft,info->borderRight);
+            const auto ys=spans(n.height,t->h,info->borderBottom,info->borderTop);
+            for (const auto& y:ys) for (const auto& x:xs) {
+                if (x.length<=0 || y.length<=0) continue;
+                p.tiled[0]=1; p.tiled[1]=x.repeat?1.f:0.f; p.tiled[2]=y.repeat?1.f:0.f;
+                p.sampleRect[0]=float(x.from/t->w);p.sampleRect[2]=float(x.to/t->w);
+                p.sampleRect[1]=float(1-y.to/t->h);p.sampleRect[3]=float(1-y.from/t->h);
+                if (!patch(x.start,n.height-y.start-y.length,x.length,y.length,
+                           0,y.repeat?-y.length/y.period:0,
+                           x.repeat?x.length/x.period:1,y.repeat?0:1)) return false;
             }
             return true;
         }
@@ -495,6 +533,7 @@ struct GpuPreview::Impl {
         p.mask[1]=jsonBool(data,"_N$inverted",jsonBool(data,"_inverted",false))?1.f:0.f;
         p.mask[2]=float(pr::numOr(pr::firstNonNull(data,"_N$alphaThreshold","_alphaThreshold"),.1));
         p.mask[3]=parent?1.f:0.f;
+        p.flags[3]=float(std::clamp(integer(data,"_segments",64),3,10000));
         const double det=m.a*m.d-m.b*m.c;
         if (std::abs(det)<1e-12 || n.width<=0 || n.height<=0) p.flags[2]=1;
         else {
