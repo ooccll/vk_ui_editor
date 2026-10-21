@@ -1280,6 +1280,30 @@ bool Inspector::flush(EditDocument& document) {
     forgetRemovedObjects(document.removedObjects);
     bool ok = true;
     for (const auto& a : actions_) {
+        if (a.labelFontPreset) {
+            const auto e = document.applyAtomic([&](EditDocument& next) -> std::string {
+                if (!next.validObject(a.id) || objectType(next.doc.arr[a.id]) != "cc.Label")
+                    return "字号预设的 Label 已失效";
+                for (const auto* name : {"fontSize", "lineHeight"}) {
+                    const auto message = next.setProperty(a.id, propertyFor(next.doc.arr[a.id], name), a.value);
+                    if (!message.empty()) return message;
+                }
+                return {};
+            });
+            if (!e.empty()) { error = e; ok = false; }
+            else {
+                // 成功后丢弃两项旧草稿，避免失焦或保存时把预设覆盖回去。
+                for (auto it = drafts_.begin(); it != drafts_.end();) {
+                    const auto& d = it->second;
+                    const auto name = d.id == a.id ? propertyFor(document.doc.arr[a.id], d.path.substr(1)).name : "";
+                    if (name == "fontSize" || name == "lineHeight") {
+                        if (error == d.error) error.clear();
+                        it = drafts_.erase(it);
+                    } else ++it;
+                }
+            }
+            continue;
+        }
         EditDocument::HistoryTransaction transaction(document);
         std::set<int> removedObjects;
         if (a.resize && a.removeIndex >= 0) {
@@ -1583,7 +1607,11 @@ void Inspector::drawScalarInput(Draft& d, const Property& p, const char* label, 
 void Inspector::drawScalar(int id, const std::string& path, const Property& p, const ordered_json& v, const char* label) {
     const std::string key = fieldId(id, path);
     ImGui::PushID(key.c_str());
-    ImGui::SetNextItemWidth(-1);
+    const bool fontPresets = v.is_number() && p.name == "fontSize" && objectType(document_->doc.arr[id]) == "cc.Label";
+    const float presetButtonWidth = ImGui::GetFrameHeight();
+    ImGui::SetNextItemWidth(fontPresets
+        ? std::max(1.0f, ImGui::GetContentRegionAvail().x - presetButtonWidth - ImGui::GetStyle().ItemSpacing.x)
+        : -1);
     std::string clippedCaption;
     if (v.is_boolean()) {
         bool b = v.get<bool>();
@@ -1637,6 +1665,34 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
         if (ImGui::MenuItem("恢复当前值")) { drafts_[key].id = -1; drafts_[key].touched = false; drafts_[key].conflicted = false; error.clear(); }
         record("draft-restore:" + key);
         ImGui::EndPopup();
+    }
+    if (fontPresets) {
+        ImGui::SameLine();
+        if (ImGui::Button("…##font-presets", ImVec2(presetButtonWidth, 0))) ImGui::OpenPopup("##font-presets-menu");
+        record(key + ":presets");
+        itemTooltip("选择字号，同时设置字号和行高", scale_);
+        if (ImGui::BeginPopup("##font-presets-menu", ImGuiWindowFlags_NoSavedSettings)) {
+            static const struct { int size; const char* caption; } presets[] = {
+                {20, "20-辅助说明，三级按钮"},
+                {24, "24-次级内容"},
+                {26, "26-正文，二级按钮"},
+                {30, "30-中小面板标题，一级按钮"},
+                {38, "38-大型面板标题"},
+            };
+            const auto lineHeight = propertyValue(document_->doc.arr[id], propertyFor(document_->doc.arr[id], "lineHeight"));
+            for (const auto& preset : presets) {
+                if (ImGui::Selectable(preset.caption, v == preset.size && lineHeight == preset.size)) {
+                    Action action{id, path, preset.size};
+                    action.labelFontPreset = true;
+                    actions_.push_back(std::move(action));
+                }
+                const auto optionKey = key + ":preset:" + std::to_string(preset.size);
+                record(optionKey);
+                propertyLabels[optionKey] = preset.caption;
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
     }
     ImGui::PopID();
 }

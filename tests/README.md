@@ -757,6 +757,7 @@ python tests/gui_inspector_edit.py
 python tests/gui_inspector_edit.py --widget-only
 python tests/gui_inspector_edit.py --panel-only
 python tests/gui_inspector_edit.py --wheel-only
+python tests/gui_label_font_presets.py
 python tests/inspector_display_order.py
 python tests/gui_inspector_order.py
 python tests/layout_component_parity.py
@@ -775,6 +776,10 @@ GUI 脚本只修改 `tests/out/gui_inspector/` 内的隔离 prefab；通过实�
 双击进入、返回、中文输入、保存按钮、输入校验、隐藏节点、切换/关闭提示、引用选择、Lua 数组、
 未保存导出和 DPI 布局。SpriteFrame 场景还覆盖待选不落盘、图像预览、确定提交、关闭放弃、清空待确认
 以及测试 PNG/帧元数据；另验证引用信息在底部日志中保留、可选中复制、路径统一为反斜杠和关闭/确定按钮顺序。
+
+Label 字号预设专项验证：`gui_label_font_presets.py` 覆盖五档字号与行高联动、取消、一步撤销/重做、
+重复选择不增加历史或清除重做、保存重载、无效草稿替换、字段别名、手动输入/滚轮，以及三档 DPI 的窄面板菜单布局。
+截图和报告位于 `tests/out/gui_label_font_presets/`。
 
 属性顺序专项验证：`inspector_display_order.py` 用本机 Creator 自带加载器重新采集 40 个 Vue 面板定义，
 核对已提交的字段顺序及来源哈希；覆盖全部 71 种可添加组件和 Node，其中 35 种使用专用面板规则。

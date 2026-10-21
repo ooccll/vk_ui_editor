@@ -165,6 +165,7 @@ private:
         bool resize = false;
         int removeIndex = -1;
         std::string elementType;
+        bool labelFontPreset = false;
     };
     struct Picker {
         bool requested = false;
