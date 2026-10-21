@@ -228,15 +228,54 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
                                                    st.canvas.previewCanvasWidth, st.canvas.previewCanvasHeight);
     if (ImGui::BeginPopup("##preview-canvas-size", ImGuiWindowFlags_NoSavedSettings)) {
         ImGui::TextUnformatted("预览画布尺寸");
-        ImGui::Text("当前：%d×%d", st.canvas.previewCanvasWidth, st.canvas.previewCanvasHeight);
+        struct CanvasSizePreset {
+            const char* label;
+            int width, height;
+            const char* control;
+        };
+        const CanvasSizePreset presets[] = {
+            {"默认（1600×900）", kDefaultPreviewCanvasWidth, kDefaultPreviewCanvasHeight, "preview-canvas-preset-default"},
+            {"16:9（1920×1080）", 1920, 1080, "preview-canvas-preset-16-9"},
+            {"16:10（1920×1200）", 1920, 1200, "preview-canvas-preset-16-10"},
+            {"21:9（2560×1080）", 2560, 1080, "preview-canvas-preset-21-9"},
+            {"4:3（1600×1200）", 1600, 1200, "preview-canvas-preset-4-3"},
+            {"5:4（1280×1024）", 1280, 1024, "preview-canvas-preset-5-4"},
+        };
+        const auto& popupStyle = ImGui::GetStyle();
+        float presetWidth = 0.0f;
+        for (const auto& preset : presets)
+            presetWidth = std::max(presetWidth, ImGui::CalcTextSize(preset.label).x + popupStyle.FramePadding.x * 2.0f);
+        for (int i = 0; i < 6; ++i) {
+            if (i % 3 != 0) ImGui::SameLine();
+            const auto& preset = presets[i];
+            const bool selected = st.canvas.previewCanvasWidthDraft == preset.width &&
+                st.canvas.previewCanvasHeightDraft == preset.height;
+            if (selected) {
+                ImGui::PushStyleColor(ImGuiCol_Button, palette::kAccent);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette::kAccentHover);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette::kAccentHover);
+            }
+            if (ImGui::Button(preset.label, ImVec2(presetWidth, 0))) {
+                st.canvas.previewCanvasWidthDraft = preset.width;
+                st.canvas.previewCanvasHeightDraft = preset.height;
+                st.canvas.previewCanvasSizeError.clear();
+            }
+            if (selected) ImGui::PopStyleColor(3);
+            recordUiControl(st, preset.control);
+        }
+        const float inputsWidth = (presetWidth * 3.0f - popupStyle.ItemSpacing.x -
+            ImGui::CalcTextSize("宽").x - ImGui::CalcTextSize("高").x) * 0.5f;
         // 标签固定在左侧；InputInt 会强制附带 -/+ 按钮，这里改用 InputScalar 的无步进模式。
         // 输入框正在编辑且鼠标悬停其上时，滚轮可调整数值（Shift 加速）。
         auto canvasSizeInput = [&](const char* label, const char* id, int& value, const char* control) {
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(label);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(180.0f * app.theme.scale);
+            ImGui::SetNextItemWidth(inputsWidth);
+            // 草稿在打字时同步，预设匹配无需等待回车或失焦。
+            ImGui::PushItemFlag(ImGuiItemFlags_LiveEditOnInputScalar, true);
             ImGui::InputScalar(id, ImGuiDataType_S32, &value, nullptr, nullptr, "%d");
+            ImGui::PopItemFlag();
             recordUiControl(st, control);
             if (ImGui::IsItemActive() && ImGui::IsItemHovered()) {
                 const int ticks = static_cast<int>(ImGui::GetIO().MouseWheel);
@@ -252,6 +291,7 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
             }
         };
         canvasSizeInput("宽", "##preview-canvas-width", st.canvas.previewCanvasWidthDraft, "preview-canvas-width");
+        ImGui::SameLine();
         canvasSizeInput("高", "##preview-canvas-height", st.canvas.previewCanvasHeightDraft, "preview-canvas-height");
         if (!st.canvas.previewCanvasSizeError.empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
