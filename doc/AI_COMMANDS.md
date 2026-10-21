@@ -30,6 +30,30 @@ AI 与菜单、快捷键共用现有编辑、搜索、预览、资源和导出�
 
 该操作直接复制完整子树、组件和保真数据，沿用现有引用重映射与子树外引用处理规则，父子重复选择按原规则去重，目标一次提交、一步撤销。它不使用或覆盖共享节点剪贴板、系统剪贴板。
 
+## 显式节点测距
+
+先用 `prefab_get_capabilities({turnId,command:"measure.get"})` 获取参数定义，再调用：
+
+```json
+{
+  "turnId": "本轮标识",
+  "command": "measure.get",
+  "documentId": "目标文档标识",
+  "requestId": "measure-pair-1",
+  "parameters": {
+    "a": {"id": 6, "token": 101},
+    "b": {"id": 8, "token": 202}
+  }
+}
+```
+
+- `a`、`b` 必须同时提供或同时省略；引用取自本轮实际节点树读取结果，支持同一文档中的预制节点和临时参考图。可在外层用 `workspaceId` 指定视图，参考图须存在于该视图。
+- 显式测量先确保预览与最新修改一致，从完整骨架读取边界，不依赖选择、悬停或“显示间距”开关；有有效几何的隐藏／被裁剪节点也可测量。它不修改选择、悬停、文档内容或 revision。
+- 返回 `measurement.source="explicit"`，兼容字段 `selected` 对应 `a`、`hovered` 对应 `b`；`selectedControl`／`hoveredControl` 是控件边界，`selectedVisual`／`hoveredVisual` 是节点自身图片、文字的非透明像素边界，视觉边界不可用时回退控件边界。
+- `control`、`visual` 均为 `{a:[x,y],b:[x,y],px:距离}` 线段数组，坐标以画布左上角为原点、单位为像素，沿用界面的分离、包含和重叠测距规则。`enabled` 只表示界面绘制开关，关闭时仍返回数据。
+- 同一节点返回 `invalid_arguments`；过期 token 或非节点引用沿用 `stale_object`／`invalid_reference`；无有效几何或最新预览渲染失败返回 `measurement_unavailable`。
+- `parameters={}` 保持原有选中／悬停测距，无有效配对返回 `measurement.active=false`。读命令无需 `expectedRevision`。修改后重新测量必须使用新的 `requestId`，相同成功请求会重放原收据。
+
 ## 功能覆盖清单
 
 每组列出用户可调用的命令及对应行为。底层属性和资源类型继续以现有组件 schema、资源目录及实际环境为准。

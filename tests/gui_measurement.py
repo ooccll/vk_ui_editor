@@ -4,7 +4,7 @@
 
 import math
 
-from gui_preview_zoom import OUT, ROOT, prepare_fixture, run
+from gui_preview_zoom import OUT, ROOT, prepare_fixture, preview_view, run
 
 
 def alt_h(frame):
@@ -26,14 +26,15 @@ def main():
 
     exe = ROOT / "gui_imgui" / "build" / "vk_ui_editor_debug.exe"
     baseline = run(exe, "measurement_baseline", frames=5)
-    canvas = baseline["controls"]["preview-canvas"]
+    canvas = preview_view(baseline)
     cx = (canvas[0] + canvas[2]) / 2.0
     cy = (canvas[1] + canvas[3]) / 2.0
     zoom = baseline["zoom"]
     width, height = baseline["imageSize"]
     origin = (cx - width * zoom / 2.0, cy - height * zoom / 2.0)
     # fixture 的 Root 与 Secondary 在中心重叠；选中 Root，再移到 Secondary 的右侧。
-    hover = (round(origin[0] + 850 * zoom), round(origin[1] + 450 * zoom))
+    # 避开默认开启的移动轴（中心水平线），以免其拦截节点悬停。
+    hover = (round(origin[0] + 850 * zoom), round(origin[1] + 440 * zoom))
     # 「显示间距」默认关闭，先 Alt+H 打开，才画控件/视觉测距。
     report = run(
         exe,
@@ -64,8 +65,9 @@ def main():
     tree = run(
         exe,
         "measurement_tree_hover",
-        actions=alt_h(1) + tree_click(4, "node:1") + [{"frame": 8, "op": "hover", "target": "node:8"}],
-        frames=12,
+        actions=alt_h(1) + tree_click(4, "node:1") + tree_click(8, "node-arrow:1") + [
+            {"frame": 11, "op": "hover", "target": "node:8"}],
+        frames=16,
     )
     tree_measure = tree["measurement"]
     assert tree_measure["active"] and tree_measure["source"] == "tree", tree_measure
@@ -73,6 +75,19 @@ def main():
     assert tree_measure["hovered"]["name"] == "Secondary"
     assert len(tree_measure["control"]) == len(control), tree_measure
     assert len(tree_measure["visual"]) == len(visual), tree_measure
+
+    # 显式 AI 接口与真实界面的控件/视觉测距使用相同边界和算法。
+    explicit = run(exe, "measurement_explicit_parity", actions=[
+        {"frame": 2, "op": "ai-test-begin"},
+        {"frame": 4, "op": "ai-test-call", "tool": "prefab_execute_command", "args": {
+            "command": "measure.get", "parameters": {"a": {"id": 1}, "b": {"id": 8}}}}
+    ], frames=9)
+    result = next(e["result"] for e in explicit["events"] if e["op"] == "ai-test-call")
+    assert result["ok"], result
+    pair = result["measurement"]
+    assert pair["source"] == "explicit" and not pair["enabled"], pair
+    for field in ("control", "visual", "selectedControl", "hoveredControl", "selectedVisual", "hoveredVisual"):
+        assert pair[field] == measurement[field], (field, pair, measurement)
 
     # 「显示间距」默认关闭：即使存在有效的选中/悬停配对也不画，并把关闭状态持久化到会话。
     # （Alt+H 打开的方向由上面的 measurement_overlap 覆盖。）

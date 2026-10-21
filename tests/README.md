@@ -1105,6 +1105,12 @@ python tests/gui_panel_resize.py
 报告的 `layoutReferenceWidth`、`layoutWidths` 和 `panelRatios` 分别表示比例基准、实际四栏宽度和用户偏好比例。
 同时核对实际控件矩形及预制内容未修改；截图和报告保存在 `tests/out/gui_panel_resize/`。
 
+## AI 显式双节点测距
+
+`python tests/gui_ai_measurement.py` 使用隔离工程和生产 `measure.get` 命令，覆盖无选择／悬停、关闭间距显示、控件与透明像素边界、分离／包含／重叠、隐藏／裁剪节点、临时参考图、同帧修改后重测、Layout 重算、收据重放及无效引用。核对测量前后的选择、显示状态、revision 和脏状态；报告与截图位于 `tests/out/gui_ai_measurement/`。
+
+`ai_editor_commands_test.cpp` 覆盖能力 schema 和参数校验，`python tests/gui_measurement.py` 对照原有鼠标测距与显式 AI 测距结果。GUI 测试使用 `gui_imgui/build/vk_ui_editor_debug.exe`。
+
 ## AI 布局控制与完成前验收
 
 `ai_layout_verification_test.cpp` 与 `ai_editor_commands_test.cpp` 使用相同链接命令构建（替换测试源码和输出名）。专项覆盖按轴识别父级 Layout/自身 Widget、字段别名、禁用与隐藏、组件查询、批内套壳与新对象、原子回滚、撤销/重做，以及跨文档、过期/无关证据、最新几何与图片、无变化操作和验收后完成。

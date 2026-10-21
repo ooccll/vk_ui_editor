@@ -266,6 +266,38 @@ void multiDocumentChecks() {
     failure(commands.call("prefab_apply_operations", unknown), "unknown_document");
     check(first->identity() == firstId, "primary document remains bound after routed call");
 }
+void measurementSchemaChecks() {
+    using namespace prefab_ai;
+    auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
+    const int child = d->createNode(1).nodeId;
+    EditorCommands commands; commands.bind(d, {}, "project"); commands.configureTurn("measure", Permission::ReadOnly);
+    int calls = 0, sequence = 0;
+    commands.executeCommandCallback = [&](const ordered_json&) { ++calls; return ordered_json{{"ok", true}}; };
+    const auto caps = commands.call("prefab_get_capabilities", {{"turnId", "measure"}, {"command", "measure.get"}});
+    success(caps);
+    const auto& schema = caps["commands"][0]["inputSchema"];
+    check(schema["properties"].contains("a") && schema["properties"].contains("b") && schema["oneOf"].size() == 2,
+          "measurement discovery includes optional paired references");
+    auto query = [&](const ordered_json& p) { return commands.call("prefab_execute_command", {
+        {"turnId", "measure"}, {"documentId", d->identity()}, {"command", "measure.get"},
+        {"requestId", "measure-" + std::to_string(++sequence)}, {"parameters", p}}); };
+    const ordered_json pair{{"a", ref(*d, 1)}, {"b", ref(*d, child)}};
+    success(query(ordered_json::object()));
+    success(query(pair));
+    auto temporary = pair; temporary["b"] = {{"id", -2}, {"token", (UINT64_C(1) << 52) + 2}};
+    success(query(temporary));
+    check(calls == 3, "read-only measurement permits implicit, explicit and reference-image schemas without expectedRevision");
+    for (const auto& p : ordered_json::array({
+        ordered_json{{"a", pair["a"]}}, ordered_json{{"b", pair["b"]}},
+        ordered_json{{"a", nullptr}, {"b", pair["b"]}},
+        ordered_json{{"a", {{"id", 1}}}, {"b", pair["b"]}},
+        ordered_json{{"a", {{"id", "1"}, {"token", 1}}}, {"b", pair["b"]}},
+        ordered_json{{"a", {{"id", 1}, {"token", 0}}}, {"b", pair["b"]}},
+        ordered_json{{"a", {{"id", 1}, {"token", 1}, {"path", "Root"}}}, {"b", pair["b"]}},
+        ordered_json{{"a", pair["a"]}, {"b", pair["b"]}, {"basis", "layout"}}
+    })) failure(query(p), "invalid_arguments");
+    check(calls == 3, "invalid measurement parameters never reach the host");
+}
 void documentTargetChecks() {
     using namespace prefab_ai;
     auto makeDocument = [] { auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty(); return d; };
@@ -466,6 +498,7 @@ int main() {
         policyChecks();
         boundScriptChecks();
         multiDocumentChecks();
+        measurementSchemaChecks();
         documentTargetChecks();
         referenceNodeChecks();
         auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();

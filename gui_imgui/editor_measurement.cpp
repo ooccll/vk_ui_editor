@@ -86,7 +86,6 @@ static bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index,
 // 调用方应回退到控件 bounds。每帧只会有选中/悬停这两个节点落到这里。
 
 static const MeasureBounds* lookupVisualBounds(WorkspaceState& st, int idx) {
-    if (idx < 0) return nullptr;
     auto it = st.preview.visualBounds.find(idx);
     if (it == st.preview.visualBounds.end()) {
         MeasureBounds bounds;
@@ -161,7 +160,7 @@ static bool measurementTargetHovered(WorkspaceState& st, MeasureTarget& out) {
 }
 
 static bool measurementSameTarget(const MeasureTarget& a, const MeasureTarget& b) {
-    return a.dynamic == b.dynamic && a.id >= 0 && a.id == b.id;
+    return a.dynamic == b.dynamic && a.id == b.id;
 }
 
 // 由节点树路径构造测距目标：控件 bounds 取骨架 bounds，视觉 bounds 取渲染时记录的非透明像素边界。
@@ -351,17 +350,16 @@ static ordered_json measurementSegmentsJson(const std::vector<MeasureSegment>& s
     return out;
 }
 
-ordered_json buildMeasurementReport(WorkspaceState& st) {
-    MeasureTarget selected, hovered;
+static ordered_json measurementReport(const MeasureTarget& selected, const MeasureTarget& hovered,
+                                      const char* source, bool enabled) {
     ordered_json out = ordered_json::object();
-    const MeasureSource source = resolveMeasurement(st, selected, hovered);
-    if (source == MeasureSource::None || measurementSameTarget(selected, hovered)) {
+    if (measurementSameTarget(selected, hovered)) {
         out["active"] = false;
         return out;
     }
     out["active"] = true;
-    out["enabled"] = st.canvas.showSpacing;
-    out["source"] = source == MeasureSource::Tree ? "tree" : "canvas";
+    out["enabled"] = enabled;
+    out["source"] = source;
     out["selected"] = ordered_json{{"name", selected.name}, {"id", selected.id},
                                     {"dynamic", selected.dynamic}};
     out["hovered"] = ordered_json{{"name", hovered.name}, {"id", hovered.id},
@@ -380,5 +378,22 @@ ordered_json buildMeasurementReport(WorkspaceState& st) {
     out["selectedVisual"] = measurementBoundsJson(selectedVisual);
     out["hoveredVisual"] = measurementBoundsJson(hoveredVisual);
     return out;
+}
+
+ordered_json buildMeasurementReport(WorkspaceState& st) {
+    MeasureTarget selected, hovered;
+    const MeasureSource source = resolveMeasurement(st, selected, hovered);
+    if (source == MeasureSource::None) return {{"active", false}};
+    return measurementReport(selected, hovered, source == MeasureSource::Tree ? "tree" : "canvas", st.canvas.showSpacing);
+}
+
+ordered_json buildMeasurementReport(WorkspaceState& st, int a, int b) {
+    MeasureTarget selected, hovered;
+    std::vector<int> aPath{0}, bPath{0};
+    if (!findPathByItemIndex(st.preview.skeleton, aPath, a) ||
+        !findPathByItemIndex(st.preview.skeleton, bPath, b) ||
+        !measurementTargetFromPath(st, aPath, selected) ||
+        !measurementTargetFromPath(st, bPath, hovered)) return {{"active", false}};
+    return measurementReport(selected, hovered, "explicit", st.canvas.showSpacing);
 }
 }

@@ -257,7 +257,30 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         if(p.value("revealFile",false))requestCurrentPrefabReveal(view);v.previewInvalidated=true;saveGuiState(app,view);result["state"]=viewState(view);
     } else if(command=="guides.set") {
         if(p.contains("horizontal"))view.canvas.guides->horizontal=p["horizontal"].get<std::vector<float>>();if(p.contains("vertical"))view.canvas.guides->vertical=p["vertical"].get<std::vector<float>>();view.canvas.guides->visible=p.value("visible",view.canvas.guides->visible);saveGuiState(app,view);
-    } else if(command=="measure.get")result["measurement"]=buildMeasurementReport(view);
+    } else if(command=="measure.get") {
+        if(p.empty())result["measurement"]=buildMeasurementReport(view);
+        else {
+            const auto ids=nodeIds(view,ordered_json::array({p.at("a"),p.at("b")}),true);
+            requireHost(ids[0]!=ids[1],"a、b 必须指定两个不同节点","invalid_arguments");
+            if(!view.preview.previewTree||view.preview.previewInvalidated||view.preview.renderedRevision!=doc.revision) {
+                // 重绘会重建命中列表；按节点身份恢复悬停，避免只读测量改变人工测距目标。
+                std::vector<int> hovered;int primary=-1;
+                for(int i=0;i<int(view.selection.hoverCands.size());++i) {
+                    const int hit=view.selection.hoverCands[i];
+                    if(hit<0||hit>=int(view.selection.hits.size()))continue;
+                    hovered.push_back(view.selection.hits[hit].itemIndex);
+                    if(i==view.selection.hoverIdx)primary=hovered.back();
+                }
+                requireHost(renderPrefab(app,view,view.currentAbs,true),"最新测距预览渲染失败","measurement_unavailable");
+                for(int id:hovered)for(int i=0;i<int(view.selection.hits.size());++i)if(view.selection.hits[i].itemIndex==id) {
+                    if(id==primary)view.selection.hoverIdx=int(view.selection.hoverCands.size());
+                    view.selection.hoverCands.push_back(i);break;
+                }
+            }
+            result["measurement"]=buildMeasurementReport(view,ids[0],ids[1]);
+            requireHost(result["measurement"].value("active",false),"指定节点没有可用的测距几何边界","measurement_unavailable");
+        }
+    }
     else if(command=="reference.create") {requireHost(createTempReferenceFromFile(view,objectId(view,p["parent"],true),p["path"]),view.logging.status);result["object"]={{"id",view.selection.selectedNodeId},{"token",nodeSelectionToken(view,view.selection.selectedNodeId)}};
     } else if(command=="reference.move") {
         const int id=objectId(view,p["object"],true),target=objectId(view,p["target"],true);requireHost(isTempReference(view,id),"对象不是临时参考图");
