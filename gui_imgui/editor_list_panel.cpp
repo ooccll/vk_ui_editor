@@ -509,7 +509,7 @@ static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int in
         ImGui::EndPopup();
     }
     if (ImGui::IsItemHovered() && !ImGui::GetDragDropPayload()) {
-        std::string tip = r.relShow;
+        std::string tip = r.relPath;
         if (!r.desc.empty()) {
             if (!tip.empty()) tip += "\n";
             tip += r.desc;
@@ -812,10 +812,10 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
                 recordUiControl(st, "result-menu-open-directory");
                 ImGui::EndPopup();
             }
-            // 悬停提示：完整相对路径（含 reasons）+ 换行 + 描述（列表里只显示文件名，目录名靠这里看）。
+            // 悬停提示：完整相对路径 + 换行 + 描述（列表里只显示文件名，目录名靠这里看）。
             // 这里只收集文本和当前文件行顶部 Y，提示框横向落点固定在列表右侧（见 drawRowTip）。
             if (ImGui::IsItemHovered()) {
-                std::string tip = r.relShow;
+                std::string tip = r.relPath;
                 if (!r.desc.empty()) {
                     if (!tip.empty()) tip += "\n";
                     tip += r.desc;
