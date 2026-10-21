@@ -53,6 +53,8 @@ public:
     bool editingFinished() const { return finished_; }
     bool hasEdits() const;
     ordered_json summary() const;
+    // Host-only committed batch diffs; never sent to the model with tool responses.
+    const ordered_json& changes() const { return changes_; }
     const ordered_json& completion() const { return completion_; }
     ordered_json call(const std::string& tool, const ordered_json& args);
     std::shared_ptr<inspector::EditDocument> document() const { return document_; }
@@ -75,6 +77,7 @@ private:
     ordered_json completion_, finishArguments_;
     std::map<std::string, uint64_t> counts_;
     std::set<std::pair<uint64_t, std::string>> propertyTargets_;
+    ordered_json changes_ = ordered_json::array();
     ordered_json finish(const ordered_json& args);
     void seal();
     ordered_json context() const;

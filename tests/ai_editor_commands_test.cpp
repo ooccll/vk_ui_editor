@@ -413,18 +413,31 @@ int main() {
         success(completed.call("prefab_apply_operations", noChange));
         check(completed.summary()["propertiesChanged"] == 0 && !completed.editingFinished(), "no-op does not count or finish");
         check(!completed.hasEdits(), "no-op leaves generation open");
+        check(completed.changes().empty(), "no-op has no detail records");
         auto failedLast = batch({set(r, "/_name", "must rollback"), set(r, "/_opacity", 999)}, true);
         failure(completed.call("prefab_apply_operations", failedLast), "operation_failed");
         check(!completed.editingFinished() && completed.summary()["propertiesChanged"] == 0, "failed last batch keeps editing open");
+        check(completed.changes().empty(), "atomic failure does not leak staged details");
         auto changed = batch({set(r, "/_name", "changed"), set(r, "/_name", "changed")});
         success(completed.call("prefab_apply_operations", changed));
         success(completed.call("prefab_apply_operations", changed));
         check(completed.summary()["propertiesChanged"] == 1, "same value and replay do not count twice");
+        check(completed.changes().size() == 1 && completed.changes()[0]["changes"].size() == 1, "replay and repeated same value have one committed diff");
+        check(completed.changes()[0]["changes"][0]["after"] == "changed", "committed property after value");
         check(completed.hasEdits(), "actual edits allow host completion");
         auto last = batch({set(r, "/_name", "final"), {{"op", "create_node"}, {"parent", r}, {"name", "child"}}}, true);
         const auto finished = completed.call("prefab_apply_operations", last); success(finished);
         check(completed.editingFinished() && finished["editingFinished"] == true, "last batch releases editing");
         check(completed.summary()["propertiesChanged"] == 1 && completed.summary()["nodesAdded"] == 1, "local summary counts actual distinct properties and added nodes");
+        check(completed.changes().size() == 2, "separate batches retain chronological details");
+        bool foundCreated = false, foundLinked = false, foundBefore = false;
+        for (const auto& row : completed.changes()[1]["changes"]) {
+            foundCreated |= row["kind"] == "added" && row["nodePath"] == "final/child";
+            foundLinked |= row.value("property", "") == "/_children";
+            foundBefore |= row.value("property", "") == "/_name" && row["before"] == "changed" && row["after"] == "final";
+        }
+        check(foundCreated && foundLinked && foundBefore, "details include created node, implicit linkage and prior batch value");
+        const auto retainedDetails = completed.changes();
         const auto finishRevision = completedDoc->revision;
         const ordered_json finishArgs{{"documentId", completedDoc->identity()}, {"expectedRevision", finishRevision}};
         success(completed.call("prefab_finish_editing", finishArgs));
@@ -444,6 +457,7 @@ int main() {
         check(completedDoc->doc.arr[1]["_name"] == "human" && !completedDoc->dirty(), "retries after Save As do not consult or mutate new identity");
         completed.bind(completedDoc, {1}, "project");
         check(!completed.editingFinished() && completed.summary()["propertiesChanged"] == 0, "next turn starts fresh");
+        check(completed.changes().empty() && retainedDetails.size() == 2, "history snapshots survive command reset");
         failure(completed.call("prefab_finish_editing", {{"documentId", completedDoc->identity()}, {"expectedRevision", finishRevision}}), "stale_revision");
         check(!completed.editingFinished(), "stale finish cannot unlock");
         auto finishOnly = ordered_json{{"documentId", completedDoc->identity()}, {"expectedRevision", completedDoc->revision}};
@@ -453,6 +467,19 @@ int main() {
         check(!completed.hasEdits(), "previous turns and manual edits do not suppress this turn's answer");
         check(completed.completion().value("message", "").find("Answer the user's question fully") != std::string::npos,
             "no-edit finish asks for the missing answer");
+        }
+        {
+            auto first = std::make_shared<inspector::EditDocument>(); first->createEmpty();
+            auto second = std::make_shared<inspector::EditDocument>(); second->createEmpty();
+            prefab_ai::EditorCommands multi; multi.bind(first, {1}, "project"); multi.attachDocument(second, {1}, "project");
+            const ordered_json args{{"documentId", second->identity()}, {"expectedRevision", second->revision},
+                {"requestId", "second-only"}, {"operations", {set(ref(*second, 1), "/_name", "second edited")}}};
+            success(multi.call("prefab_apply_operations", args));
+            check(multi.changes().size() == 1 && multi.changes()[0]["documentId"] == second->identity(), "details routed to secondary document");
+            check(multi.changes()[0]["changes"][0]["token"] == second->objectToken(1), "detail identity uses target token, not overlapping primary id");
+            success(multi.call("prefab_apply_operations", args));
+            check(multi.changes().size() == 1, "secondary retry has no duplicate details");
+            multi.clear(); check(multi.changes().empty(), "clear discards current turn details");
         }
         std::printf("AI editor commands: %d checks passed\n", checks); return 0;
     } catch (const std::exception& e) { std::fprintf(stderr, "FAIL after %d checks: %s\n", checks, e.what()); return 1; }

@@ -10,13 +10,6 @@ struct AiPreference {
     std::unique_ptr<prefab_ai::AiSession> discovery;
 };
 
-struct AiMessage {
-    uint64_t id = 0;
-    std::string role, text, turnId, displayed;
-    std::vector<std::string> attachments;
-    std::vector<char> buffer;
-};
-
 // 聊天输入附件。文件附件只保存路径，发送时由会话控制器读取；截图/剪贴板
 // 附件直接携带 PNG 数据，避免临时文件生命周期影响草稿恢复。
 struct AiAttachment {
@@ -29,6 +22,24 @@ struct AiAttachment {
     int width = 0, height = 0;
     int thumbnailWidth = 0, thumbnailHeight = 0;
     bool image = false;
+};
+
+struct AiDocumentChanges {
+    std::weak_ptr<inspector::EditDocument> document;
+    std::string documentId, name, label;
+    bool dirty = false; // Snapshot at completion, not the current save state.
+    ordered_json batches = ordered_json::array();
+};
+
+struct AiMessage {
+    uint64_t id = 0;
+    std::string role, text, turnId, displayed;
+    std::vector<std::string> attachments;
+    std::vector<char> buffer;
+    std::vector<AiDocumentChanges> documents;
+    bool canRestore = false;
+    std::string restoreText;
+    std::vector<AiAttachment> restoreAttachments;
 };
 
 struct AiConversation {

@@ -112,8 +112,20 @@ static ordered_json aiTestReport(Application& app) {
     for (const auto& entry : app.ai.conversations) {
         histories[entry.first] = ordered_json::array(); drafts[entry.first] = entry.second->input; connections[entry.first] = entry.second->session.connected();
         attachments[entry.first] = ordered_json::array();
-        for (const auto& item : entry.second->draftAttachments) attachments[entry.first].push_back({{"id", item.id}, {"name", item.name}, {"width", item.width}, {"height", item.height}, {"thumbnail", !item.thumbnailData.empty()}});
-        for (const auto& item : entry.second->messages) histories[entry.first].push_back({{"id", item.id}, {"role", item.role}, {"text", item.text}, {"turnId", item.turnId}});
+        for (const auto& item : entry.second->draftAttachments) attachments[entry.first].push_back({{"id", item.id}, {"name", item.name}, {"width", item.width}, {"height", item.height}, {"thumbnail", !item.thumbnailData.empty()}, {"bytes", item.data.size()}});
+        for (const auto& item : entry.second->messages) {
+            ordered_json documents = ordered_json::array();
+            for (const auto& document : item.documents) {
+                auto batches = document.batches;
+                for (auto& batch : batches) for (auto& change : batch["changes"])
+                    change["locateError"] = aiLocateChange(app, document, change, false);
+                documents.push_back({{"documentId", document.documentId}, {"name", document.name}, {"dirty", document.dirty}, {"batches", std::move(batches)}});
+            }
+            ordered_json recovery = ordered_json::array();
+            for (const auto& attachment : item.restoreAttachments) recovery.push_back({{"name", attachment.name}, {"bytes", attachment.data.size()}});
+            histories[entry.first].push_back({{"id", item.id}, {"role", item.role}, {"text", item.text}, {"turnId", item.turnId},
+                {"documents", std::move(documents)}, {"canRestore", item.canRestore}, {"restoreText", item.restoreText}, {"restoreAttachments", std::move(recovery)}});
+        }
     }
     return {{"busy", app.ai.active != nullptr}, {"cwd", app.ai.cwd}, {"target", app.ai.targetName}, {"provider", app.ai.provider}, {"histories", histories}, {"drafts", drafts}, {"attachments", attachments}, {"attachmentPreviewOpen", app.ai.attachmentPreviewConversation != nullptr}, {"attachmentPreviewLoaded", app.ai.attachmentPreviewLoaded && app.ai.attachmentPreviewSrv != nullptr}, {"attachmentPreviewSize", {app.ai.attachmentPreviewWidth, app.ai.attachmentPreviewHeight}}, {"connections", connections},
         {"permission", int(app.ai.permission)}, {"activePermission", int(app.ai.activePermission)}, {"turnId", app.ai.turnId},
@@ -162,9 +174,14 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
         else if (phase == "enter_up") aiHandleImeMessage(app, WM_KEYUP, VK_RETURN);
     } else if (op == "ai-test-call") {
         auto arguments = action.value("args", ordered_json::object()); const auto tool = action.value("tool", "prefab_get_context");
+        if (action.contains("documentTab")) for (const auto& view : app.session.workspaces)
+            if (view->workspaceId == action["documentTab"].get<uint64_t>()) arguments["documentId"] = view->editDocument->identity();
         if (!arguments.contains("turnId")) arguments["turnId"] = app.ai.turnId;
         if ((tool == "prefab_apply_operations" || tool == "prefab_finish_editing") && app.ai.commands.document()) {
-            const auto& doc = *app.ai.commands.document();
+            auto document = app.ai.commands.document();
+            const auto found = app.ai.commands.documentBindings().find(arguments.value("documentId", document->identity()));
+            if (found != app.ai.commands.documentBindings().end()) document = found->second.document;
+            const auto& doc = *document;
             if (!arguments.contains("documentId")) arguments["documentId"] = doc.identity();
             if (!arguments.contains("expectedRevision")) arguments["expectedRevision"] = doc.revision;
 
@@ -212,6 +229,19 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
         const auto found = aiTestReplies.find(action.value("label", "tool"));
         details["ready"] = found != aiTestReplies.end() && found->second.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready;
         if (details["ready"] == true) { details["result"] = found->second.get(); aiTestReplies.erase(found); }
+    } else if (op == "ai-test-restore") {
+        auto& conversation = aiConversation(app, st); details["restored"] = false;
+        for (const auto& message : conversation.messages) if (message.id == action.value("messageId", uint64_t(0)))
+            details["restored"] = aiRestoreFailedDraft(app, conversation, message);
+    } else if (op == "ai-test-locate-change") {
+        bool found = false;
+        for (auto& entry : app.ai.conversations) for (auto& message : entry.second->messages)
+            for (const auto& document : message.documents) if (document.name.find(action.value("documentName", "")) != std::string::npos)
+                for (const auto& batch : document.batches) for (const auto& change : batch["changes"])
+                    if (!found && change.value("property", "") == action.value("property", "")) {
+                        details["locateError"] = aiLocateChange(app, document, change, true); found = true;
+                    }
+        if (!found) error = "change record not found";
     } else if (op == "ai-test-text") {
         if (!app.ai.active || !aiStopAfterEditing(app)) aiMessage(app, app.ai.active ? *app.ai.active : aiConversation(app, st), action.value("role", "AI"), action.value("text", ""), action.value("delta", false));
     } else if (op != "ai-test-state") error = "unknown AI test action";

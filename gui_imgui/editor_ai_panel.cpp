@@ -361,6 +361,59 @@ static void aiSelectableMessage(Application& app, WorkspaceState& st, AiMessage&
         if (ImGui::MenuItem("复制整段对话")) ImGui::SetClipboardText(aiAllText(conversation).c_str());
         ImGui::EndPopup();
     }
+    if (message.canRestore) {
+        const bool occupied = !conversation.input.empty() || !conversation.draftAttachments.empty();
+        ImGui::BeginDisabled(occupied);
+        if (ImGui::SmallButton("恢复上次需求")) aiRestoreFailedDraft(app, conversation, message);
+        recordUiControl(st, "ai-restore:" + std::to_string(message.id));
+        ImGui::EndDisabled();
+        if (occupied) ImGui::TextDisabled("先清空草稿和附件即可恢复");
+    }
+    if (!message.documents.empty()) {
+        const bool opened = ImGui::TreeNode("查看改动");
+        recordUiControl(st, "ai-changes:" + std::to_string(message.id));
+        if (opened) {
+            for (size_t d = 0; d < message.documents.size(); ++d) {
+                const auto& document = message.documents[d]; ImGui::PushID(int(d));
+                ImGui::TextWrapped("%s", document.label.c_str());
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", document.name.c_str());
+                if (document.batches.empty()) ImGui::TextDisabled("本轮未修改此文档");
+                size_t rowIndex = 0, batchIndex = 0;
+                for (const auto& batch : document.batches) {
+                    ImGui::TextDisabled("第 %d 批", int(++batchIndex));
+                    for (const auto& change : batch["changes"]) {
+                        ImGui::PushID(int(rowIndex));
+                        const auto kind = change.value("kind", "");
+                        const auto path = change.value("nodePath", "");
+                        ImGui::TextWrapped("%s · %s · %s", kind == "added" ? "新增" : kind == "removed" ? "删除" : "修改",
+                            path.c_str(), change.value("type", "").c_str());
+                        const auto oldPath = change.value("beforeNodePath", path);
+                        if (oldPath != path) ImGui::TextWrapped("原路径：%s", oldPath.c_str());
+                        if (kind == "property") {
+                            const std::string before = change.value("beforePresent", false) ? change["before"].dump() : "（不存在）";
+                            const std::string after = change.value("afterPresent", false) ? change["after"].dump() : "（不存在）";
+                            const auto values = change.value("property", "") + "：" + before + " → " + after;
+                            // Large array values stay available without flooding the summary.
+                            if (values.size() > 512) {
+                                if (ImGui::TreeNode("属性前后值", "%s · 查看完整前后值", change.value("property", "").c_str())) {
+                                    ImGui::TextWrapped("%s", values.c_str()); ImGui::TreePop();
+                                }
+                            } else ImGui::TextWrapped("%s", values.c_str());
+                        }
+                        const auto reason = aiLocateChange(app, document, change, false);
+                        ImGui::BeginDisabled(!reason.empty());
+                        if (ImGui::SmallButton("定位节点")) aiLocateChange(app, document, change, true);
+                        recordUiControl(st, "ai-change-locate:" + std::to_string(message.id) + ":" + std::to_string(d) + ":" + std::to_string(rowIndex));
+                        ImGui::EndDisabled();
+                        if (!reason.empty()) ImGui::TextDisabled("%s", reason.c_str());
+                        ImGui::PopID(); ++rowIndex;
+                    }
+                }
+                ImGui::PopID();
+            }
+            ImGui::TreePop();
+        }
+    }
     if (addSpacing) ImGui::Spacing(); ImGui::PopID();
 }
 

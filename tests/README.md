@@ -215,6 +215,7 @@ zig c++ -std=c++17 -O0 -w -I. -Igui_imgui -Ithird_party/nlohmann tests/ai_sessio
 tests\out\ai_session_test.exe
 python tests/gui_ai_panel.py
 python tests/gui_ai_experience.py
+python tests/gui_ai_review_fixes.py
 python tests/gui_ai_performance.py
 ```
 

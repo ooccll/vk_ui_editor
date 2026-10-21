@@ -98,6 +98,37 @@ void aiSetDraft(AiConversation& conversation, std::string text) {
     if (conversation.inputId) if (auto* state = ImGui::GetInputTextState(conversation.inputId)) state->ReloadUserBufAndMoveToEnd();
 }
 
+bool aiRestoreFailedDraft(Application& app, AiConversation& conversation, const AiMessage& message) {
+    if (!message.canRestore || !conversation.input.empty() || !conversation.draftAttachments.empty()) return false;
+    releaseAiAttachmentTextures(app, conversation);
+    aiSetDraft(conversation, message.restoreText);
+    conversation.draftAttachments = message.restoreAttachments;
+    conversation.focusInput = true;
+    return true;
+}
+
+std::string aiLocateChange(Application& app, const AiDocumentChanges& result, const ordered_json& change, bool navigate) {
+    const auto document = result.document.lock();
+    if (!document) return "文档已关闭";
+    WorkspaceState* target = nullptr;
+    for (const auto& view : app.session.workspaces) if (view->editDocument == document && view->workspaceReady) {
+        target = view.get(); if (view->workspaceId == app.session.activeId) break;
+    }
+    if (!target) return "文档已关闭或尚未加载";
+    const int object = change.value("id", -1), node = change.value("nodeId", -1);
+    if (!document->validObject(object) || document->objectToken(object) != change.value("token", uint64_t(0))) return "对象已删除或替换";
+    if (!document->validObject(node) || document->objectToken(node) != change.value("nodeToken", uint64_t(0))) return "所属节点已删除或无法定位";
+    if (navigate) {
+        singleNodeSelection(*target, node);
+        target->panels.nodeSearchBuf[0] = '\0';
+        target->panels.revealTreeSelection = target->panels.scrollTreeSelection = true;
+        target->panels.ensureTreeSelectionVisibleFrames = 2;
+        target->preview.previewInvalidated = true;
+        requestWorkspace(app, "activate", target->workspaceId);
+    }
+    return {};
+}
+
 std::string aiConversationBase(Application& app, const WorkspaceState& st) {
     return st.editDocument->identity() + "|" + std::to_string(app.ai.provider) + "|" + workspacePathKey(st.prefabRoot) + "|" + app.ai.preferences[app.ai.provider].executable;
 }
@@ -264,20 +295,21 @@ void aiRepairViews(Application& app) {
     for (const auto& item : app.ai.commands.documentBindings()) if (item.second.document) targets.insert(item.second.document);
     if (app.ai.target) targets.insert(app.ai.target);
     for (const auto& view : app.session.workspaces) if (targets.count(view->editDocument)) {
+        const auto& document = *view->editDocument;
         const auto oldPrimary = view->selection.selectedNodes.find(view->selection.selectedNodeId);
         const bool primaryReplaced = oldPrimary != view->selection.selectedNodes.end() &&
-            oldPrimary->second != app.ai.target->objectToken(view->selection.selectedNodeId);
+            oldPrimary->second != document.objectToken(view->selection.selectedNodeId);
         if (primaryReplaced) view->selection.selectedNodeId = -1;
         repairNodeSelection(*view);
-        if (!app.ai.target->validObject(view->selection.selectedNodeId)) singleNodeSelection(*view, rootId(app.ai.target->doc.arr));
+        if (!document.validObject(view->selection.selectedNodeId)) singleNodeSelection(*view, rootId(document.doc.arr));
         view->selection.selPath.clear(); view->selection.selHit = -1; view->selection.hoverCands.clear(); view->selection.hoverIdx = 0;
         view->selection.treeHoverPath.clear(); view->editing.ctxPath.clear(); view->editing.ctxRequest.clear();
         view->panels.expandTreePath.clear(); view->panels.expandTreePending = false;
         view->editing.nodeMoveRequest = {}; view->playback.sfxPlaying = false; view->preview.previewInvalidated = true;
-        for (int id : app.ai.target->removedObjects) {
+        for (int id : document.removedObjects) {
             view->selection.hiddenNodes.erase(id); view->selection.forcedVisibleNodes.erase(id); view->playback.sfxNodeTimes.erase(id);
         }
-        view->panels.inspectorUi.forgetRemovedObjects(app.ai.target->removedObjects);
+        view->panels.inspectorUi.forgetRemovedObjects(document.removedObjects);
     }
     broadcastDocumentChanges(app);
 }
@@ -293,6 +325,29 @@ static std::string aiLocalSummary(Application& app) {
         if (count) { if (!text.empty()) text += "，"; text += std::string(category.second) + " " + std::to_string(count) + " 项"; }
     }
     return text.empty() ? "本轮未产生修改" : text;
+}
+
+static void aiCompletionMessage(Application& app, const std::string& prefix) {
+    if (!app.ai.active) return;
+    aiMessage(app, *app.ai.active, "完成", prefix + aiLocalSummary(app) + "。");
+    auto& message = app.ai.active->messages.back();
+    for (const auto& binding : app.ai.commands.documentBindings()) {
+        if (!binding.second.document) continue;
+        const auto& doc = *binding.second.document;
+        AiDocumentChanges result;
+        result.document = binding.second.document; result.documentId = binding.first;
+        result.name = doc.isUntitled() ? "未命名预制" : doc.doc.path.u8string();
+        result.label = doc.isUntitled() ? result.name : doc.doc.path.lexically_relative(u8path(binding.second.cwd)).u8string();
+        if (result.label.empty()) result.label = doc.doc.path.filename().u8string();
+        result.dirty = doc.dirty();
+        size_t count = 0;
+        for (const auto& batch : app.ai.commands.changes()) if (batch.value("documentId", "") == binding.first) {
+            result.batches.push_back(batch); count += batch["changes"].size();
+        }
+        message.text += "\n" + result.label + "：" + (count ? std::to_string(result.batches.size()) + " 批修改" : "本轮无修改") +
+            (result.dirty ? "；结束时有未保存修改" : "；结束时无未保存修改");
+        message.documents.push_back(std::move(result));
+    }
 }
 
 static ordered_json aiImageBlock(const std::string& png) {
@@ -512,7 +567,7 @@ void cancelAiTask(Application& app) {
 void announceAiCompletion(Application& app) {
     if (!app.ai.active || !aiStopAfterEditing(app) || app.ai.completionAnnounced) return;
     app.ai.completionAnnounced = true; app.ai.finishAt = GetTickCount64();
-    aiMessage(app, *app.ai.active, "完成", "编辑已完成：" + aiLocalSummary(app) + "。" + (app.ai.target && app.ai.target->dirty() ? "当前有未保存修改，可保存或撤销。" : "当前无未保存修改。"));
+    aiCompletionMessage(app, "编辑已完成：");
 }
 
 static void aiRecordTool(Application& app, const std::string& name, const ordered_json& arguments, const ordered_json& result) {
@@ -876,12 +931,18 @@ void pollAiTasks(Application& app) {
         }
         perf.visuals.clear(); perf.cacheBytes = 0; perf.colorSource.reset(); perf.sourceColors = ordered_json();
         perf.deliveries.clear();
-        if (!success && !app.ai.cancelling && app.ai.active->input.empty()) {
-            aiSetDraft(*app.ai.active, app.ai.active->submitted);
-            app.ai.active->draftAttachments = app.ai.active->submittedAttachments;
-            aiMessage(app, *app.ai.active, "状态", "本轮未完成，已恢复发送内容；可修改后重新发送。已完成的修改仍保留。");
+        if (!success && !app.ai.cancelling) {
+            auto& conversation = *app.ai.active;
+            const bool emptyDraft = conversation.input.empty() && conversation.draftAttachments.empty();
+            aiMessage(app, conversation, "状态", emptyDraft
+                ? "本轮未完成，已恢复发送内容；可修改后重新发送。已完成的修改仍保留。"
+                : "本轮未完成，已保留新草稿和附件。清空草稿后可恢复上次需求；已完成的修改仍保留。");
+            auto& message = conversation.messages.back();
+            message.canRestore = true; message.restoreText = conversation.submitted;
+            message.restoreAttachments = conversation.submittedAttachments;
+            if (emptyDraft) aiRestoreFailedDraft(app, conversation, message);
         }
-        if (!app.ai.completionAnnounced && !aiReadOnlyTurn(app)) aiMessage(app, *app.ai.active, "完成", std::string(success ? "本轮已结束：" : "本轮已停止：") + aiLocalSummary(app) + "。");
+        if (!app.ai.completionAnnounced && !aiReadOnlyTurn(app)) aiCompletionMessage(app, success ? "本轮已结束：" : "本轮已停止：");
         aiReply(app.ai.waiting, aiFailure("任务已结束")); aiReply(app.ai.approvalRequest, aiFailure("任务已结束")); aiReply(app.ai.questionRequest, aiFailure("任务已结束"));
         app.ai.waiting.reset(); app.ai.approvalRequest.reset(); app.ai.questionRequest.reset(); app.ai.finishingReply.reset();
         app.ai.approval = {}; app.ai.question = {}; app.ai.answers.clear(); app.ai.nativeQuestionId.clear();
@@ -1085,7 +1146,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     prefab_ai::PromptContent content; content.text = prompt;
     conversation.submittedAttachments = conversation.draftAttachments;
     size_t totalAttachmentBytes = 0;
-    for (const auto& attachment : conversation.submittedAttachments) {
+    for (auto& attachment : conversation.submittedAttachments) {
         std::string bytes, attachmentError;
         if (!aiReadAttachment(attachment, bytes, attachmentError)) {
             aiMessage(app, conversation, "错误", attachmentError); conversation.submittedAttachments.clear(); return false;
@@ -1098,6 +1159,8 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
         image.mimeType = attachment.mime.empty() ? "image/png" : attachment.mime;
         image.data = aiBase64Bytes(bytes);
         content.attachments.push_back(std::move(image));
+        // Keep the bytes actually sent, even if the source file is later replaced.
+        attachment.data.assign(bytes.begin(), bytes.end()); attachment.path.clear();
     }
     app.ai.active = &conversation;
     if (!simulate && !conversation.session.start(config, content, error)) { aiMessage(app, conversation, "错误", error); app.ai.active = nullptr; app.ai.target.reset(); app.ai.commands.clear(); return false; }

@@ -67,6 +67,49 @@ ordered_json objectSummary(const inspector::EditDocument& document, int id) {
     }
     return result;
 }
+
+// Compare the staged batch with the live document before committing it. This
+// includes implicit edits (aliases, widget linkage, parent/component arrays).
+ordered_json batchChanges(const inspector::EditDocument& before, const inspector::EditDocument& after) {
+    ordered_json changes = ordered_json::array();
+    auto describe = [](const inspector::EditDocument& document, int id) {
+        const auto& value = document.doc.arr[id];
+        int node = isNode(value) ? id : -1;
+        if (node < 0 && value.contains("node") && value["node"].is_object()) node = value["node"].value("__id__", -1);
+        if (!document.validObject(node) || !isNode(document.doc.arr[node])) node = -1;
+        return ordered_json{{"id", id}, {"token", document.objectToken(id)}, {"type", inspector::objectType(value)},
+            {"nodeId", node}, {"nodeToken", document.objectToken(node)},
+            {"nodePath", node >= 0 ? nodePath(document.doc.arr, node) : std::string("内部对象 #") + std::to_string(id)}};
+    };
+    for (int id = 0; id < int(std::max(before.doc.arr.size(), after.doc.arr.size())); ++id) {
+        const bool oldValid = before.validObject(id), newValid = after.validObject(id);
+        const bool same = oldValid && newValid && before.objectToken(id) == after.objectToken(id);
+        if (oldValid && !same) {
+            auto row = describe(before, id); row["kind"] = "removed";
+            changes.push_back(std::move(row));
+        }
+        if (newValid && !same) {
+            auto row = describe(after, id); row["kind"] = "added";
+            changes.push_back(std::move(row));
+        }
+        if (!same || before.doc.arr[id] == after.doc.arr[id]) continue;
+        const auto& oldValue = before.doc.arr[id]; const auto& newValue = after.doc.arr[id];
+        std::set<std::string> keys;
+        for (auto it = oldValue.begin(); it != oldValue.end(); ++it) keys.insert(it.key());
+        for (auto it = newValue.begin(); it != newValue.end(); ++it) keys.insert(it.key());
+        for (const auto& key : keys) {
+            const bool oldHas = oldValue.contains(key), newHas = newValue.contains(key);
+            if (oldHas && newHas && oldValue[key] == newValue[key]) continue;
+            auto row = describe(after, id); row["kind"] = "property"; row["property"] = "/" + escaped(key);
+            row["beforePresent"] = oldHas; row["afterPresent"] = newHas;
+            row["before"] = oldHas ? oldValue[key] : ordered_json();
+            row["after"] = newHas ? newValue[key] : ordered_json();
+            row["beforeNodePath"] = describe(before, id)["nodePath"];
+            changes.push_back(std::move(row));
+        }
+    }
+    return changes;
+}
 uint64_t tokenField(const ordered_json& value) {
     if (!value.is_object() || !value.contains("token")) return 0;
     const auto& token = value["token"];
@@ -331,6 +374,7 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
 }
 
 void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes, std::string cwd) {
+    changes_ = ordered_json::array();
     turnId_.clear(); permission_ = Permission::AutoEdit;
     selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
     if (finished_ || document_ != document || (document && boundDocumentId_ != document->identity())) {
@@ -385,6 +429,7 @@ void EditorCommands::setDocumentCallbacks(DocumentCallback list, DocumentCallbac
 void EditorCommands::configureTurn(std::string turnId, Permission permission, std::vector<SkillEntry> selectedSkills) {
     if (turnId.empty()) throw std::invalid_argument("生产 AI 轮次标识不能为空");
     turnId_ = std::move(turnId); permission_ = permission; selectedSkills_ = std::move(selectedSkills);
+    changes_ = ordered_json::array();
     pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json(); receipts_.clear(); counts_.clear(); propertyTargets_.clear();
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json();
     finishedDocuments_.clear(); completionByDocument_.clear(); finishArgumentsByDocument_.clear();
@@ -397,6 +442,7 @@ ordered_json EditorCommands::approve(const ordered_json& args) {
     approvedArguments_ = ordered_json(); return result;
 }
 void EditorCommands::clear() {
+    changes_ = ordered_json::array();
     turnId_.clear(); selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
     permission_ = Permission::AutoEdit;
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json();
@@ -487,6 +533,7 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
     std::string errorCode = "operation_failed";
     size_t operationIndex = 0;
     const auto beforeRevision = document_->revision;
+    ordered_json pendingChanges = ordered_json::array();
     const auto error = document_->applyAtomic([&](inspector::EditDocument& staged) -> std::string {
         for (const auto& op : args["operations"]) {
             try {
@@ -558,9 +605,12 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
             } catch (const CommandError& e) { errorCode = e.code; return e.what(); }
               catch (const std::exception& e) { errorCode = "invalid_arguments"; return std::string("操作参数无效：") + e.what(); }
         }
+        pendingChanges = batchChanges(*document_, staged);
         return {};
     });
     if (!error.empty()) throw CommandError(errorCode, "第 " + std::to_string(operationIndex + 1) + " 项操作失败：" + error);
+    if (document_->revision != beforeRevision && !pendingChanges.empty())
+        changes_.push_back({{"documentId", boundDocumentId_}, {"requestId", requestId}, {"changes", std::move(pendingChanges)}});
     if (document_->revision != beforeRevision) for (const auto& operation : results) if (operation.value("changed", false)) {
         const auto kind = operation.value("op", "");
         if (kind == "set_property" || kind == "set_resource")

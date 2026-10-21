@@ -7,6 +7,9 @@ bool aiDocumentBusy(Application& app, const WorkspaceState& st);
 void aiMessage(Application& app, AiConversation& conversation, const std::string& role, const std::string& text, bool delta = false);
 
 void aiSetDraft(AiConversation& conversation, std::string text);
+bool aiRestoreFailedDraft(Application& app, AiConversation& conversation, const AiMessage& message);
+// Empty means the target is valid. navigate=false only checks availability.
+std::string aiLocateChange(Application& app, const AiDocumentChanges& document, const ordered_json& change, bool navigate);
 std::string aiConversationBase(Application& app, const WorkspaceState& st);
 AiConversation& aiNewConversation(Application& app, const WorkspaceState& st);
 AiConversation& aiConversation(Application& app, const WorkspaceState& st);

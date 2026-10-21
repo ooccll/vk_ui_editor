@@ -400,9 +400,10 @@ def main():
 
     # Real keyboard and inspector controls cannot alter the document while AI owns it.
     locked = run("manual_save_undo_and_inputs_blocked", [action(3, "ai-test-begin"), edit(5, "AI owns document"),
-        action(8, "save"), action(10, "undo"), action(12, "redo")] + tabs.key(15, "ctrl+s") +
-        tabs.key(18, "ctrl+z") + text_edit(22, "1:/_contentSize/width", "999") + hover_click(32, "back") +
-        hover_click(38, "node-arrow:1") + choose(44, 8) + tabs.key(49, "del") + tabs.key(53, "ctrl+d") + tabs.key(57, "ctrl+x"), frames=66)
+        action(8, "save")] + hover_click(10, "save-error-ok") + [action(13, "undo"), action(15, "redo")] +
+        tabs.key(18, "ctrl+s") + hover_click(22, "save-error-ok") + tabs.key(26, "ctrl+z") +
+        text_edit(30, "1:/_contentSize/width", "999") + hover_click(40, "back") +
+        hover_click(46, "node-arrow:1") + choose(52, 8) + tabs.key(57, "del") + tabs.key(61, "ctrl+d") + tabs.key(65, "ctrl+x"), frames=74)
     assert locked["ai"]["busy"] and locked["dirty"] and locked["canUndo"]
     assert locked["document"][2]["_string"] == "AI owns document"
     assert locked["document"][1]["_contentSize"]["width"] == 320
@@ -412,10 +413,10 @@ def main():
 
     shared_actions = [action(2, "new-tab", path=str(WORKING)), action(4, "new-tab", path=str(OTHER)),
         action(6, "activate-tab", tab=1), action(8, "ai-test-begin"), edit(10, "AI shared"),
-        action(13, "activate-tab", tab=2), action(15, "undo"), action(17, "save"),
-        action(19, "activate-tab", tab=3), call(21, "get_context"), edit(23, "Still original target"),
-        action(26, "set", id=2, path="/_string", value="Independent manual edit"), action(28, "save")]
-    shared = run("shared_document_lock_and_target_binding", shared_actions, frames=40)
+        action(13, "activate-tab", tab=2), action(15, "undo"), action(17, "save")] + hover_click(20, "save-error-ok") + [
+        action(24, "activate-tab", tab=3), call(26, "get_context"), edit(28, "Still original target"),
+        action(31, "set", id=2, path="/_string", value="Independent manual edit"), action(33, "save")]
+    shared = run("shared_document_lock_and_target_binding", shared_actions, frames=45)
     pages = tabs.pages(shared)
     assert shared["activeWorkspace"] == 3 and shared["ai"]["busy"]
     assert pages[1]["ai_busy"] and pages[2]["ai_busy"] and not pages[3]["ai_busy"]
