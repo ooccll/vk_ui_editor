@@ -20,6 +20,78 @@ ordered_json ref(const inspector::EditDocument& d, int id) { return {{"id", id},
 ordered_json set(const ordered_json& object, const std::string& path, ordered_json value) {
     return {{"op", "set_property"}, {"object", object}, {"path", path}, {"value", std::move(value)}};
 }
+void operationNamingChecks() {
+    const auto schemas = prefab_ai::editorToolSchemas();
+    bool found = false;
+    for (const auto& tool : schemas) if (tool["name"] == "prefab_apply_operations") {
+        const auto& variants = tool["inputSchema"]["properties"]["operations"]["items"]["oneOf"];
+        for (const auto& variant : variants) {
+            const auto& names = variant["properties"]["op"]["enum"];
+            if (names[0] != "set_property") continue;
+            check(names == ordered_json::array({"set_property", "setProperty"}), "schema exposes only the exact property alias");
+            check(variant["required"] == ordered_json::array({"object", "path", "value", "op"}), "both spellings require identical fields");
+            found = true;
+        }
+    }
+    check(found, "property operation schema exists");
+    for (const char* spelling : {"set_property", "setProperty"}) {
+        auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
+        prefab_ai::EditorCommands commands; commands.bind(d, {1}, "project");
+        commands.configureTurn("naming", prefab_ai::Permission::AutoEdit);
+        int sequence = 0, notifications = 0;
+        d->onEdited = [&](const inspector::EditDocument&) { ++notifications; };
+        auto property = [&](const std::string& path, ordered_json value) {
+            auto operation = set(ref(*d, 1), path, std::move(value)); operation["op"] = spelling; return operation;
+        };
+        auto request = [&](ordered_json operations) { return ordered_json{{"turnId", "naming"}, {"documentId", d->identity()},
+            {"expectedRevision", d->revision}, {"requestId", "naming-" + std::to_string(++sequence)}, {"operations", std::move(operations)}}; };
+        auto apply = [&](const ordered_json& args) { return commands.call("prefab_apply_operations", args); };
+        const auto baseline = d->doc.arr;
+        const auto revision = d->revision;
+        auto args = request({property("/_name", "First try"), property("/_opacity", 128)});
+        const auto originalArgs = args;
+        auto result = apply(args); success(result);
+        check(args == originalArgs && d->revision == revision + 1 && notifications == 1, "first call commits once without rewriting request");
+        check(result["results"][0]["op"] == "set_property" && result["results"][1]["op"] == "set_property", "results use canonical operation name");
+        check(d->doc.arr[1]["_name"] == "First try" && d->doc.arr[1]["_opacity"] == 128 &&
+              commands.summary()["propertiesChanged"] == 2 && commands.changes().size() == 1, "both spellings edit and count properties");
+        const auto edited = d->doc.arr;
+        result = apply(args); success(result);
+        check(result["replayed"] && d->revision == revision + 1 && notifications == 1 && commands.changes().size() == 1,
+              "identical request replays without duplicate edits or details");
+        auto renamed = args; renamed["operations"][0]["op"] = std::string(spelling) == "setProperty" ? "set_property" : "setProperty";
+        failure(apply(renamed), "duplicate_request");
+        check(d->undo() && d->doc.arr == baseline && d->redo() && d->doc.arr == edited, "either spelling is one undo/redo step");
+        success(apply(request({property("/_name", "Second edit")})));
+        check(commands.summary()["propertiesChanged"] == 2, "same property remains counted once");
+        check(d->undo() && d->doc.arr == edited && d->canRedo(), "failed batches start with redo history available");
+        const auto beforeFailure = d->revision;
+        const auto beforeNotifications = notifications;
+        const auto beforeDetails = commands.changes();
+        auto unchanged = [&] {
+            check(d->doc.arr == edited && d->revision == beforeFailure && notifications == beforeNotifications &&
+                  d->canRedo() && commands.changes() == beforeDetails && commands.summary()["propertiesChanged"] == 2,
+                  "rejected batch preserves document, history, details and counts");
+        };
+        failure(apply(request({property("/_name", "Roll back"), property("/_opacity", 999)})), "operation_failed"); unchanged();
+        auto missing = property("/_name", "Missing value"); missing.erase("value");
+        failure(apply(request({property("/_opacity", 64), missing})), "invalid_arguments"); unchanged();
+        auto wrongField = property("/_name", "Wrong object field"); wrongField["target"] = wrongField["object"]; wrongField.erase("object");
+        failure(apply(request({wrongField})), "invalid_arguments"); unchanged();
+        for (const char* unknown : {"SetProperty", "setproperty", "set_property_typo"}) {
+            auto operation = property("/_name", "Unknown spelling"); operation["op"] = unknown;
+            failure(apply(request({property("/_opacity", 64), operation})), "unknown_operation"); unchanged();
+        }
+        commands.configureTurn("naming", prefab_ai::Permission::Confirm);
+        args = request({property("/_name", "Approved spelling")});
+        failure(apply(args), "approval_required");
+        renamed = args; renamed["operations"][0]["op"] = std::string(spelling) == "setProperty" ? "set_property" : "setProperty";
+        failure(commands.approve(renamed), "approval_mismatch");
+        check(d->doc.arr == edited, "approval does not normalize the original request");
+        success(commands.approve(args));
+        check(d->doc.arr[1]["_name"] == "Approved spelling", "exact approved spelling succeeds");
+    }
+}
 void validationChecks() {
     auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
     int label = -1, lua = -1;
@@ -253,6 +325,7 @@ void referenceNodeChecks() {
 }
 int main() {
     try {
+        operationNamingChecks();
         validationChecks();
         policyChecks();
         boundScriptChecks();

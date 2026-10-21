@@ -105,6 +105,8 @@ AI 轮次的首条需求已经带有当前 `prefab_get_context`，模型直接�
 
 写请求还需 `documentId`、`expectedRevision`、唯一 `requestId` 和 `operations`。对象引用使用 `id` / `token`；同批新建对象可通过 `alias` 引用。成功请求的相同重试只返回原结果，不重复编辑。确认模式先返回 `approval_required` 交由宿主等待批准；追问返回 `user_input_required`，UI 收集回答后才向 CLI 完成该工具请求。具体结构以 `editorToolSchemas()` 为准。
 
+属性修改统一使用 `{"op":"set_property","object":{"id":编号,"token":令牌},"path":"属性路径","value":属性值}`，`path` 使用属性工具返回的路径。三种 CLI 的每轮提示均要求使用规范名称；`setProperty` 仅兼容操作名，必须携带相同的 `object`、`path`、`value`，不推测其它参数名。兼容请求的结果统一返回 `set_property`，复用属性校验、原子提交、统计和撤销逻辑；审批及重复请求仍比对原始参数，同一 requestId 改写操作名也视为不同请求。其它未知操作继续报错。
+
 最后一批 `prefab_apply_operations` 设置 `finishEditing: true`，仅在批量提交成功后关闭本轮编辑权限并解锁。需要修改后检查时，检查结束再调用 `prefab_finish_editing`，携带当前 turnId、documentId 和 expectedRevision。封口后拒绝新文档操作，成功请求的重试仍可返回缓存结果。本地统计排除失败、重放和无变化操作，同一属性多次修改只计一项。
 
 资源搜索复用属性面板的异步资源目录；视觉问题在读取上下文后优先调用节点截图工具，精确颜色问题调用节点视觉分析工具。节点视觉分析同时返回 SpriteFrame 原始贴图颜色和当前画面颜色；透明像素不计入平均色和主色，但单点采样保留 Alpha。所有截图按目标文档版本刷新并以标准 MCP 图片内容传给模型，渲染失败不会以旧图冒充最新结果。

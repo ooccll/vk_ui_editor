@@ -318,7 +318,10 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
         return objectSchema(std::move(fields), std::move(required));
     };
     auto alternatives = ordered_json::array();
-    alternatives.push_back(operation("set_property", {{"object", mutationRef}, {"path", text}, {"value", ordered_json::object()}}, {"object", "path", "value"}));
+    auto propertyOperation = operation("set_property", {{"object", mutationRef}, {"path", text}, {"value", ordered_json::object()}}, {"object", "path", "value"});
+    propertyOperation["properties"]["op"]["enum"].push_back("setProperty");
+    propertyOperation["description"] = "Set a property using object, path and value. Always generate op=set_property; setProperty is accepted only as a compatibility alias with identical parameters.";
+    alternatives.push_back(std::move(propertyOperation));
     alternatives.push_back(operation("set_resource", {{"object", mutationRef}, {"path", text}, {"uuid", {{"type", {"string", "null"}}}}}, {"object", "path", "uuid"}));
     alternatives.push_back(operation("array_add", {{"object", mutationRef}, {"path", text}, {"elementType", text}}, {"object", "path", "elementType"}));
     alternatives.push_back(operation("array_remove", {{"object", mutationRef}, {"path", text}, {"index", integer}}, {"object", "path", "index"}));
@@ -364,7 +367,7 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
             {"maxMatches", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}, {"default", 50}}}}, {"query"}));
     add("prefab_ask_user", "Ask the user a question and wait for their answer. Provide optional concise choices.",
         objectSchema({{"question", text}, {"options", {{"type", "array"}, {"maxItems", 8}, {"items", text}}}}, {"question"}));
-    add("prefab_apply_operations", "Atomically edit the in-memory prefab; one call is one undo step. Read context first and send its documentId/revision as expectedRevision, a unique requestId, and objects with id/token. Newly created nodes/components may define alias and later operations use {alias}. All operations succeed together or nothing changes. Reusing a successful requestId with identical arguments returns the original result without editing. Changes remain unsaved and appear in the GUI. Use small batches for visible progress. Set finishEditing=true on the LAST batch to release the editor immediately. Do not write a completion report. If post-edit checks are needed, do them before calling prefab_finish_editing.",
+    add("prefab_apply_operations", "Atomically edit the in-memory prefab; one call is one undo step. For property edits always use op=set_property with object, path and value from the schema. setProperty is a compatibility alias only; do not generate it or invent parameter names. Read context first and send its documentId/revision as expectedRevision, a unique requestId, and objects with id/token. Newly created nodes/components may define alias and later operations use {alias}. All operations succeed together or nothing changes. Reusing a successful requestId with identical arguments returns the original result without editing. Changes remain unsaved and appear in the GUI. Use small batches for visible progress. Set finishEditing=true on the LAST batch to release the editor immediately. Do not write a completion report. If post-edit checks are needed, do them before calling prefab_finish_editing.",
         objectSchema({{"documentId", text}, {"expectedRevision", integer}, {"requestId", text}, {"finishEditing", {{"type", "boolean"}, {"default", false}}},
             {"operations", {{"type", "array"}, {"minItems", 1}, {"maxItems", 256}, {"items", {{"oneOf", alternatives}}}}}},
             {"documentId", "expectedRevision", "requestId", "operations"}));
@@ -538,7 +541,9 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
         for (const auto& op : args["operations"]) {
             try {
                 const auto operationRevision = staged.revision;
-                const auto kind = stringField(op, "op");
+                auto kind = stringField(op, "op");
+                // Normalize dispatch/results only; keep args intact for approval and replay checks.
+                if (kind == "setProperty") kind = "set_property";
                 auto nodeCount = [&] { size_t n = 0; for (const auto& value : staged.doc.arr) if (isNode(value)) ++n; return n; };
                 const bool structural = kind == "create_node" || kind == "duplicate_node" || kind == "delete_node";
                 const auto beforeNodes = structural ? nodeCount() : 0;

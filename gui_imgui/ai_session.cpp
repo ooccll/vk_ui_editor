@@ -262,6 +262,7 @@ struct AiSession::Impl {
     std::string turnPrompt(const std::string& prompt) const {
         std::string mode =
             "Editing is allowed this turn, but follow the user's intent. For questions, explanations or inspections, read the context and answer fully; do not call prefab_finish_editing. For requested edits, mark the LAST successful edit batch finishEditing=true, or finish checks then call prefab_finish_editing. After actual edits the host shows its local summary; do not generate a completion report. If no edits were made, answer fully or explain why no changes were needed and finish your response normally, even if prefab_finish_editing was called.\n";
+        mode += "Property edits must use op=set_property with object, path and value as defined by prefab_apply_operations. Do not generate setProperty; it is a compatibility alias only. Do not invent operation names or parameter fields.\n";
         if(!config.turnId.empty()) mode+="Current turnId: "+config.turnId+"\n";
         mode += config.initialContextProvided
             ? "The current prompt already includes authoritative prefab_get_context for this turn. Use it directly; do not repeat that initial call. Results of reads/edits include revision/context; refresh only after stale state or when switching documents. For geometry/properties use the tree/properties tools, not screenshots. For exact colors only use prefab_inspect_node_visual with includeImage=false.\n"
