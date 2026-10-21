@@ -24,14 +24,11 @@ def usage(state):
 def check_ring_shade(path, controls):
     image = Image.open(path).convert("RGB")
     left, top, right, bottom = map(round, controls["ai-context-usage"])
-    def luminance(rgb):
-        linear = [(v / 255 / 12.92 if v / 255 <= .04045 else ((v / 255 + .055) / 1.055) ** 2.4) for v in rgb]
-        return sum(v * weight for v, weight in zip(linear, (.2126, .7152, .0722)))
-    background = luminance(image.getpixel(((left + right) // 2, (top + bottom) // 2)))
-    ring = max(luminance(image.getpixel((x, y))) for x in range(left, right) for y in range(top, bottom))
+    background = image.getpixel(((left + right) // 2, (top + bottom) // 2))
+    ring = max((image.getpixel((x, y)) for x in range(left, right) for y in range(top, bottom)), key=sum)
     ml, mt, mr, _ = map(round, controls["ai-model"])
-    model = luminance(image.getpixel(((ml + mr) // 2, mt + 2)))
-    assert background < ring < model and ring >= model * .7, (background, ring, model)
+    model = image.getpixel(((ml + mr) // 2, mt + 2))
+    assert ring == model and ring != background, (background, ring, model)
 
 
 def main():
