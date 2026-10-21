@@ -525,8 +525,10 @@ gui_imgui\build\vk_ui_editor.exe --no-auto-index
   支持节点变换、颜色、启用状态和全部已有组件；内置及项目扩展字段使用随 exe 分发的属性描述，
   未知组件按 JSON 字段类型显示。枚举用下拉、资源和节点引用用搜索选择器，Lua 变量及数组可展开编辑。
 - **添加组件**：节点属性末尾的「添加组件」打开分类菜单，可按名称、类型或中文分类搜索。
-  目录随 exe 内置本机 Creator 2.4.9 的 **71 个内置及定制组件**，包含 LuaBind、SpriteExt、Mask、Camera、
-  Spine 和 DragonBones；正常使用无需启动 Creator。单击条目立即添加到当前节点，Esc 或点击菜单外关闭。
+  菜单按原顺序提供渲染组件、Lua组件、Mesh 组件、UI 组件共 **49 个组件**，包含 LuaBind、SpriteExt、Mask、
+  Spine 和 DragonBones；正常使用无需启动 Creator。碰撞组件、其他组件、物理组件及其 Collider、Joint 分类
+  不在菜单或搜索结果中显示。完整目录仍内置本机 Creator 2.4.9 的 71 个内置及定制组件，供 AI 添加、粘贴和
+  依赖补齐使用；已有组件继续正常读取、编辑。单击条目立即添加到当前节点，Esc 或点击菜单外关闭。
   自动补齐声明的依赖（例如 LabelOutline → Label、Sprite → SpriteExt），复用已有依赖，遵守继承链上的
   重复限制；冲突条目禁用并在悬停时说明原因。全部依赖通过检查后一次性加入，不留下部分修改。
   添加前校验属性草稿，无效或分页冲突草稿阻止添加。成功后展开并滚动到新组件，保持节点选择，

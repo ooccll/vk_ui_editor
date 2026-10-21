@@ -40,8 +40,28 @@ def main():
     baseline, before, after = run("baseline")
     assert "component-add" in baseline["controls"] and not baseline["dirty"] and before == after
     category, before, after = run("category_menu", open_menu())
-    assert "component-search" in category["controls"] and "component-category:Lua组件" in category["controls"]
+    assert "component-search" in category["controls"]
+    category_keys = sorted((k for k in category["controls"] if k.startswith("component-category:")),
+                           key=lambda k: category["controls"][k][1])
+    assert category_keys == ["component-category:" + name for name in ("渲染组件", "Lua组件", "Mesh 组件", "UI 组件")]
     assert before == after and not category["dirty"]
+
+    all_choices, before, after = run("visible_catalog", open_menu() + ui.text_edit(6, "component-search", ".", False))
+    assert sum(k.startswith("component-choice:") for k in all_choices["controls"]) == 49
+    assert before == after and not all_choices["dirty"]
+    hidden_queries = (("碰撞组件", "Box Collider", "cc.BoxCollider"),
+                      ("其他组件", "Camera", "cc.Camera"),
+                      ("物理组件", "Rigid Body", "cc.RigidBody"),
+                      ("物理组件/Collider", "Chain", "cc.PhysicsChainCollider"),
+                      ("物理组件/Joint", "Distance", "cc.DistanceJoint"))
+    for category_index, queries in enumerate(hidden_queries):
+        for query_index, query in enumerate(queries):
+            hidden, before, after = run(f"hidden_search_{category_index}_{query_index}", open_menu() +
+                                       ui.text_edit(6, "component-search", query, False))
+            assert "component-search" in hidden["controls"]
+            assert not any(k.startswith("component-choice:") for k in hidden["controls"]), query
+            assert before == after and not hidden["dirty"]
+
     by_category, before, after = run("category_add", open_menu() + ui.click(8, "component-category:UI 组件") +
                                    ui.click(12, "component-choice:cc.BlockInputEvents"))
     assert by_category["document"][3]["__type__"] == "cc.BlockInputEvents" and before == after

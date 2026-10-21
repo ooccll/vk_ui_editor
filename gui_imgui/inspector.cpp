@@ -3748,6 +3748,10 @@ void Inspector::drawAddComponent(int nodeId) {
         std::string category;
         bool expanded = false, any = false;
         for (const auto& choice : componentCatalog()) {
+            // 仅精简添加菜单，其他入口继续使用完整组件目录。
+            if (choice.category == "碰撞组件" || choice.category == "其他组件" ||
+                choice.category == "物理组件" || choice.category == "物理组件/Collider" ||
+                choice.category == "物理组件/Joint") continue;
             if (!query.empty() && lower(choice.name + " " + choice.type + " " + choice.category).find(query) == std::string::npos) continue;
             any = true;
             if (query.empty()) {
