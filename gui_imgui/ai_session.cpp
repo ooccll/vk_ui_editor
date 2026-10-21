@@ -75,6 +75,7 @@ std::string clean(std::string value, const std::string& token, bool truncate = t
     return value;
 }
 const char* baseInstructions =
+    "For every document-scoped command, including reads and views, put documentId at the top level beside command/parameters, never inside parameters. Copy it from current context or the document list; omission only works with a single valid bound document. Send the observed expectedRevision for mutations; the host never fills revisions. For documentId errors, use error.details.documents to correct the target. "
     "For editor features discover prefab_get_capabilities and call prefab_execute_command with the exact schema. Use node.copy_to for cross-Prefab subtree copies instead of recreating nodes and components. Ordinary edits stay unsaved unless saving is requested. Wait for all requested save/export/background steps before prefab_finish_task; do not finish editing early. "
     "You are editing Prefab documents in the host editor. Use only the prefab_editor MCP tools. "
     "Use authoritative context supplied in the current user turn; only call prefab_get_context first if none was supplied. Inspect relevant nodes and properties without repeating unrelated reads. "

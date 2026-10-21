@@ -128,7 +128,11 @@ AI 轮次的首条需求已经带有当前 `prefab_get_context`，模型直接�
 
 生产轮次中，除无 `turnId` 的 `prefab_get_context` 用于读取上下文外，所有工具请求都必须携带当前 `turnId`；提供了旧 `turnId` 的上下文请求也会拒绝。工具 schema 中该字段保持可选以兼容旧测试入口，生产校验不因此放宽。旧写请求在检查缓存收据前即被拒绝，不能跨轮重放。
 
-写请求还需 `documentId`、`expectedRevision`、唯一 `requestId` 和 `operations`。对象引用使用 `id` / `token`；同批新建对象可通过 `alias` 引用。成功请求的相同重试只返回原结果，不重复编辑。确认模式先返回 `approval_required` 交由宿主等待批准；追问返回 `user_input_required`，UI 收集回答后才向 CLI 完成该工具请求。具体结构以 `editorToolSchemas()` 为准。
+写请求还需目标 `documentId`、`expectedRevision`、唯一 `requestId` 和 `operations`。`prefab_execute_command` 中所有 `scope=document` 的命令（包括查询和界面操作）均应在最外层、与 `command` / `parameters` 同级提供 `documentId`，不能放入 `parameters`；其中 effect 既非 `read` 也非 `view` 的命令还须提供读取到的 `expectedRevision`。
+
+通用命令、批量修改和结束编辑在漏传 `documentId` 时，仅当本轮只绑定一个已加载、身份未变且未结束编辑的预制，才自动补齐目标；空字符串、null、错误类型及未知标识不会被替换，多文档或显式指定了 `workspaceId` 时必须明确选择文档。目标错误的 `error.details` 提供 `tool`、`command`（通用命令）、`field` 和 `documents`（有效目标的 `documentId`、`name`、`revision`），供 AI 修正后重试。只使用本轮已有绑定，不扫描资源或依据当前分页猜测，也不补齐版本号。
+
+对象引用使用 `id` / `token`；同批新建对象可通过 `alias` 引用。成功请求的相同重试只返回原结果，不重复编辑；原始参数变化仍视为不同请求。补齐后的目标随请求固定，打开其它预制、切页或关闭目标都不会使重试或批准转向另一文档。确认模式先返回 `approval_required` 交由宿主等待批准；追问返回 `user_input_required`，UI 收集回答后才向 CLI 完成该工具请求。具体结构以 `editorToolSchemas()` 为准。
 
 属性修改统一使用 `{"op":"set_property","object":{"id":编号,"token":令牌},"path":"属性路径","value":属性值}`，`path` 使用属性工具返回的路径。三种 CLI 的每轮提示均要求使用规范名称；`setProperty` 仅兼容操作名，必须携带相同的 `object`、`path`、`value`，不推测其它参数名。兼容请求的结果统一返回 `set_property`，复用属性校验、原子提交、统计和撤销逻辑；审批及重复请求仍比对原始参数，同一 requestId 改写操作名也视为不同请求。其它未知操作继续报错。
 

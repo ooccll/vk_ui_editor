@@ -337,6 +337,13 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
     auto tools = ordered_json::array();
     auto add = [&](const char* name, const char* description, ordered_json schema) {
         schema["properties"]["turnId"] = {{"type", "string"}, {"description", "Copy turnId from the current prefab_get_context result; required for every other tool in a configured turn."}};
+        const std::string tool = name;
+        if (tool == "prefab_execute_command" || tool == "prefab_apply_operations" || tool == "prefab_finish_editing") {
+            schema["properties"]["documentId"] = {{"type", "string"}, {"minLength", 1},
+                {"description", "Target Prefab identity at the top level, outside parameters. Required for document-scoped calls, including reads/views. Omission is accepted only when exactly one document is bound, loaded, unchanged in identity and not finished, and no workspaceId is supplied; otherwise provide an explicit ID from context or document listing. Never use null or an empty string."}};
+            auto& required = schema["required"];
+            required.erase(std::remove(required.begin(), required.end(), ordered_json("documentId")), required.end());
+        }
         tools.push_back({{"name", name}, {"description", description}, {"inputSchema", std::move(schema)}});
     };
     add("prefab_list_documents", "List Prefab documents currently bound to this turn and documents known by the host. Use documentId from the result for cross-Prefab reads and edits.",
@@ -377,7 +384,7 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
         objectSchema({{"documentId", text}, {"expectedRevision", integer}}, {"documentId", "expectedRevision"}));
     add("prefab_get_capabilities", "Discover ALL editor commands by category or exact command, including parameter schemas and preconditions. Prefer complete commands over rebuilding nodes/properties. node.copy_to copies complete subtrees across Prefabs. Query this before using execute_command. AI configuration is human-managed.",
         objectSchema({{"category",text},{"command",text}}));
-    add("prefab_execute_command", "Execute a discovered editor command with schema-validated parameters. For document mutations supply documentId and expectedRevision. Every execution requires a unique requestId (identical successful retries are replayed). Changes stay in memory unless the user requested save/export. Use node.copy_to for cross-Prefab copying; never reconstruct its subtree manually. Finish ALL edits, saves, exports and jobs before prefab_finish_task.",
+    add("prefab_execute_command", "Execute a discovered editor command with schema-validated parameters. Every scope=document command, including reads and views, needs top-level documentId outside parameters; only a single valid bound document permits omission. Commands whose effect is neither read nor view also need top-level expectedRevision; it is never filled automatically. Every execution requires a unique requestId (identical successful retries are replayed). Changes stay in memory unless the user requested save/export. Use node.copy_to for cross-Prefab copying; never reconstruct its subtree manually. Finish ALL edits, saves, exports and jobs before prefab_finish_task.",
         objectSchema({{"command",text},{"parameters",{{"type","object"}}},{"documentId",text},{"workspaceId",integer},{"expectedRevision",integer},{"requestId",text}}, {"command","parameters","requestId"}));
     add("prefab_wait_job", "Wait locally for an editor background job. Returns its actual progress, result and artifacts; pending is not success. timeoutMs defaults to 10000, max 30000, zero polls. Do not repeatedly restart a pending job.",
         objectSchema({{"jobId",text},{"timeoutMs",{{"type","integer"},{"minimum",0},{"maximum",30000}}}}, {"jobId"}));
@@ -387,6 +394,7 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
 }
 
 void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes, std::string cwd) {
+    resolvedTargets_.clear();
     extendedTask_ = taskFinished_ = false;
     changes_ = ordered_json::array();
     verification_.clear();
@@ -448,6 +456,7 @@ void EditorCommands::setDocumentCallbacks(DocumentCallback list, DocumentCallbac
 void EditorCommands::configureTurn(std::string turnId, Permission permission, std::vector<SkillEntry> selectedSkills) {
     if (turnId.empty()) throw std::invalid_argument("生产 AI 轮次标识不能为空");
     turnId_ = std::move(turnId); permission_ = permission; selectedSkills_ = std::move(selectedSkills);
+    resolvedTargets_.clear();
     extendedTask_ = taskFinished_ = false;
     changes_ = ordered_json::array();
     verification_.clear();
@@ -463,6 +472,7 @@ ordered_json EditorCommands::approve(const ordered_json& args) {
     approvedArguments_ = ordered_json(); return result;
 }
 void EditorCommands::clear() {
+    resolvedTargets_.clear();
     extendedTask_ = taskFinished_ = false;
     changes_ = ordered_json::array();
     verification_.clear();
@@ -764,6 +774,100 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
 }
 
 ordered_json EditorCommands::call(const std::string& tool, const ordered_json& args) {
+    // Dispatch owns the ordinary protocol checks. Never resolve or replay an old turn.
+    if (!args.is_object() || (!turnId_.empty() &&
+        (!args.contains("turnId") || !args["turnId"].is_string() || args["turnId"] != turnId_)) ||
+        (tool == "prefab_execute_command" && taskFinished_)) return dispatch(tool, args);
+    const bool execute = tool == "prefab_execute_command";
+    const bool apply = tool == "prefab_apply_operations";
+    const bool finish = tool == "prefab_finish_editing";
+    if (!execute && !apply && !finish) return dispatch(tool, args);
+
+    std::string key, receiptKey;
+    if (finish) key = tool + ":" + nlohmann::json(args).dump();
+    else if (args.contains("requestId") && args["requestId"].is_string()) {
+        receiptKey = (execute ? "command:" : "") + args["requestId"].get<std::string>();
+        key = tool + ":" + args["requestId"].get<std::string>();
+    }
+    try {
+        auto effective = args;
+        const auto pinned = resolvedTargets_.find(key);
+        if (pinned != resolvedTargets_.end()) {
+            require(nlohmann::json(args) == nlohmann::json(pinned->second.arguments), "duplicate_request", "requestId 已用于不同请求，请使用新的 requestId");
+            effective["documentId"] = pinned->second.documentId;
+            // Successful retries use their original receipt even after the binding changes.
+            const auto receipt = receipts_.find(receiptKey);
+            if (receipt != receipts_.end() && nlohmann::json(effective) == nlohmann::json(receipt->second.arguments)) {
+                auto result = receipt->second.result; result["replayed"] = true;
+                result["verification"] = verificationStatus(execute ? "" : pinned->second.documentId);
+                const auto current = documentBindings_.find(pinned->second.documentId);
+                if (apply && !finishedDocuments_.count(pinned->second.documentId) && current != documentBindings_.end() &&
+                    current->second.document && current->second.document->identity() == pinned->second.documentId)
+                    result["currentRevision"] = current->second.document->revision;
+                return result;
+            }
+            if (finish && !pinned->second.completion.is_null()) return pinned->second.completion;
+        }
+        bool documentCommand = apply || finish;
+        if (execute && args.contains("command") && args["command"].is_string())
+            for (const auto& definition : editorCapabilities()) if (definition["command"] == args["command"])
+                documentCommand = definition["scope"] == "document";
+        if (!documentCommand) return dispatch(tool, args);
+        // Explicit successful requests keep the existing receipt and sealed-turn behavior.
+        const auto receipt = receipts_.find(receiptKey);
+        if (receipt != receipts_.end() && nlohmann::json(effective) == nlohmann::json(receipt->second.arguments)) return dispatch(tool, effective);
+        if (finish && effective.contains("documentId") && effective["documentId"].is_string()) {
+            const auto done = finishArgumentsByDocument_.find(effective["documentId"].get<std::string>());
+            if (done != finishArgumentsByDocument_.end() && nlohmann::json(done->second) == nlohmann::json(effective)) return dispatch(tool, effective);
+        }
+        auto reject = [&](const std::string& code, const std::string& message) -> void {
+            auto documents = ordered_json::array();
+            for (const auto& entry : documentBindings_) {
+                const auto& document = entry.second.document;
+                if (!document || !document->hasDocument() || document->identity() != entry.first || finishedDocuments_.count(entry.first)) continue;
+                documents.push_back({{"documentId", entry.first}, {"name", document->isUntitled() ? "未命名预制" : document->doc.path.filename().u8string()}, {"revision", document->revision}});
+            }
+            auto details = ordered_json{{"tool", tool}, {"field", "documentId"}, {"documents", documents},
+                {"hint", "从 documents 选择目标，在工具参数最外层传入 documentId；修改还需提供读取到的 expectedRevision。"}};
+            const auto command = execute && args.contains("command") && args["command"].is_string() ? args["command"].get<std::string>() : tool;
+            if (execute) details["command"] = command;
+            throw CommandError(code, command + "：" + message, std::move(details));
+        };
+        if (!effective.contains("documentId")) {
+            if (effective.contains("workspaceId")) reject("invalid_arguments", "已指定 workspaceId，文档级命令仍需明确的 documentId，不能根据分页猜测目标。");
+            if (documentBindings_.size() != 1) reject("invalid_arguments", documentBindings_.empty()
+                ? "缺少 documentId，当前没有绑定的目标预制，请先打开或新建预制。"
+                : "缺少 documentId，本轮绑定了多个预制，请明确指定目标。可用目标见 error.details.documents。");
+            effective["documentId"] = documentBindings_.begin()->first;
+        }
+        if (!effective["documentId"].is_string() || effective["documentId"].get<std::string>().empty())
+            reject("invalid_arguments", "documentId 必须为非空字符串，请使用工具返回的文档标识。");
+        const auto id = effective["documentId"].get<std::string>();
+        const auto binding = documentBindings_.find(id);
+        if (binding == documentBindings_.end()) reject(!execute && documentBindings_.size() <= 1 ? "wrong_document" : "unknown_document", "documentId 未绑定到本轮，请从可用目标中选择或先打开目标预制。");
+        if (!binding->second.document || !binding->second.document->hasDocument() || binding->second.document->identity() != id)
+            reject("document_closed", "目标预制已关闭、尚未加载或身份已变化，请重新读取可用文档。");
+        if (finishedDocuments_.count(id)) reject("editing_finished", "目标预制本轮编辑已结束，请开始新轮次。");
+        if (!key.empty() && pinned == resolvedTargets_.end())
+            require(resolvedTargets_.size() < 4096, "session_limit", "本轮操作过多，请开始新轮次");
+        if (!approvedArguments_.is_null() && nlohmann::json(approvedArguments_) == nlohmann::json(args)) approvedArguments_ = effective;
+        auto result = dispatch(tool, effective);
+        const bool approval = result.contains("error") && result["error"].value("code", "") == "approval_required";
+        const bool question = result.contains("error") && result["error"].value("code", "") == "user_input_required";
+        if (!key.empty() && (result.value("ok", false) || approval || question))
+            resolvedTargets_[key] = {args, id, finish && result.value("ok", false) ? result : ordered_json()};
+        if (approval) {
+            // The UI approves exactly the original request; only execution uses the pinned target.
+            pendingApproval_ = args; result["arguments"] = args;
+        }
+        return result;
+    } catch (const CommandError& e) {
+        return {{"ok", false}, {"turnId", turnId_}, {"verification", verificationStatus()},
+            {"error", {{"code", e.code}, {"message", e.what()}, {"details", e.details}}}};
+    }
+}
+
+ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_json& args) {
     struct RouteScope {
         EditorCommands* owner = nullptr;
         bool active = false;

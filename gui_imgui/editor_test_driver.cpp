@@ -251,6 +251,8 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
             const int id = arguments["object"].value("id", -1);
             if (app.ai.commands.document()->validObject(id)) arguments["object"]["token"] = app.ai.commands.document()->objectToken(id);
         }
+        if (action.value("omitDocumentId", false)) arguments.erase("documentId");
+        if (action.value("omitExpectedRevision", false)) arguments.erase("expectedRevision");
         if (action.value("bridge", false)) {
             if (app.ai.waiting) error = "another tool request is pending";
             else {

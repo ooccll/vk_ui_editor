@@ -266,6 +266,141 @@ void multiDocumentChecks() {
     failure(commands.call("prefab_apply_operations", unknown), "unknown_document");
     check(first->identity() == firstId, "primary document remains bound after routed call");
 }
+void documentTargetChecks() {
+    using namespace prefab_ai;
+    auto makeDocument = [] { auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty(); return d; };
+    auto first = makeDocument(), second = makeDocument();
+    EditorCommands commands; commands.bind(first, {1}, "project"); commands.configureTurn("targets", Permission::AutoEdit);
+    int calls = 0;
+    commands.executeCommandCallback = [&](const ordered_json& args) {
+        ++calls;
+        check(args.contains("documentId") || args["command"] == "application.info", "document callback receives resolved outer target");
+        return ordered_json{{"ok", true}};
+    };
+    auto query = [](const std::string& request) { return ordered_json{{"turnId", "targets"}, {"command", "measure.get"},
+        {"requestId", request}, {"parameters", ordered_json::object()}}; };
+    auto original = query("read");
+    auto result = commands.call("prefab_execute_command", original); success(result);
+    check(result["documentId"] == first->identity() && calls == 1 && !original.contains("documentId"), "single document is inferred without changing caller arguments");
+    commands.attachDocument(second);
+    result = commands.call("prefab_execute_command", original); success(result);
+    check(result["replayed"] == true && result["documentId"] == first->identity() && calls == 1, "replay keeps initial target after another document opens");
+    auto altered = original; altered["documentId"] = first->identity();
+    failure(commands.call("prefab_execute_command", altered), "duplicate_request");
+    auto missing = query("ambiguous");
+    result = commands.call("prefab_execute_command", missing); failure(result, "invalid_arguments");
+    check(result["error"]["details"]["field"] == "documentId" && result["error"]["details"]["command"] == "measure.get" &&
+        result["error"]["details"]["documents"].size() == 2, "ambiguous target returns command and both repair candidates");
+    for (const auto& document : result["error"]["details"]["documents"])
+        check(document.contains("documentId") && document.contains("name") && document.contains("revision"), "candidate includes ID, display name and observed revision");
+    for (const auto& invalid : ordered_json::array({nullptr, "", 42, false})) {
+        auto args = query("bad-type"); args["documentId"] = invalid;
+        failure(commands.call("prefab_execute_command", args), "invalid_arguments");
+    }
+    auto unknown = query("unknown"); unknown["documentId"] = "unknown";
+    failure(commands.call("prefab_execute_command", unknown), "unknown_document");
+    check(calls == 1, "target errors never reach the command callback");
+    auto explicitRead = query("explicit"); explicitRead["documentId"] = second->identity();
+    success(commands.call("prefab_execute_command", explicitRead));
+    altered = explicitRead; altered.erase("documentId");
+    failure(commands.call("prefab_execute_command", altered), "duplicate_request");
+    commands.detachDocument(first->identity());
+    result = commands.call("prefab_execute_command", original); success(result);
+    check(result["documentId"] == first->identity() && calls == 2, "cached result survives original binding removal without executing on remaining document");
+    auto workspace = query("workspace"); workspace["command"] = "application.info";
+    success(commands.call("prefab_execute_command", workspace));
+    commands.bind(nullptr, {}, "project"); commands.configureTurn("targets", Permission::AutoEdit);
+    result = commands.call("prefab_execute_command", query("blank")); failure(result, "invalid_arguments");
+    check(result["error"]["details"]["documents"].empty(), "blank workspace reports no candidate");
+    auto unloaded = makeDocument(); unloaded->doc.arr = ordered_json::array();
+    commands.bind(unloaded, {}, "project"); commands.configureTurn("targets", Permission::AutoEdit);
+    failure(commands.call("prefab_execute_command", query("unloaded")), "document_closed");
+    commands.bind(first, {1}, "project"); commands.configureTurn("targets", Permission::AutoEdit);
+    first->createEmpty();
+    result = commands.call("prefab_execute_command", query("replaced")); failure(result, "document_closed");
+    check(result["error"]["details"]["documents"].empty(), "identity replacement cannot be inferred as old target");
+
+    first = makeDocument(); second = makeDocument();
+    commands.bind(first, {1}, "project"); commands.configureTurn("targets", Permission::AutoEdit);
+    auto edit = ordered_json{{"turnId", "targets"}, {"requestId", "edit"}, {"expectedRevision", first->revision},
+        {"operations", {set(ref(*first, 1), "/_name", "Inferred edit")}}};
+    const auto secondBefore = second->doc.arr;
+    success(commands.call("prefab_apply_operations", edit)); const auto revision = first->revision;
+    commands.attachDocument(second);
+    result = commands.call("prefab_apply_operations", edit); success(result);
+    check(result["replayed"] == true && result["currentRevision"] == revision && first->revision == revision && second->doc.arr == secondBefore, "batch replay preserves revision metadata and neither duplicates edits nor edits new target");
+    altered = edit; altered["operations"][0]["value"] = "changed raw request";
+    failure(commands.call("prefab_apply_operations", altered), "duplicate_request");
+    altered = edit; altered["requestId"] = "ambiguous-edit";
+    failure(commands.call("prefab_apply_operations", altered), "invalid_arguments");
+    commands.detachDocument(second->identity());
+    altered["requestId"] = "stale";
+    failure(commands.call("prefab_apply_operations", altered), "stale_revision");
+    altered["requestId"] = "missing-revision"; altered.erase("expectedRevision");
+    failure(commands.call("prefab_apply_operations", altered), "invalid_arguments");
+    check(first->revision == revision && second->doc.arr == secondBefore, "failed calls leave both documents unchanged");
+    commands.configureTurn("targets", Permission::ReadOnly);
+    edit["expectedRevision"] = first->revision;
+    failure(commands.call("prefab_apply_operations", edit), "read_only");
+    commands.bind(first, {1}, "project"); commands.configureTurn("targets", Permission::AutoEdit);
+    auto finish = ordered_json{{"turnId", "targets"}, {"expectedRevision", first->revision}};
+    success(commands.call("prefab_finish_editing", finish)); commands.attachDocument(second);
+    auto reordered = ordered_json{{"expectedRevision", first->revision}, {"turnId", "targets"}};
+    result = commands.call("prefab_finish_editing", reordered); success(result);
+    check(result["documentId"] == first->identity(), "completion replay remains fixed and ignores JSON field order");
+    first->createEmpty();
+    success(commands.call("prefab_finish_editing", finish));
+    check(second->doc.arr == secondBefore, "completed implicit request cannot finish remaining document after original replacement");
+    commands.configureTurn("new-turn", Permission::AutoEdit);
+    failure(commands.call("prefab_finish_editing", finish), "stale_turn");
+
+    for (const auto& tool : {"prefab_apply_operations", "prefab_execute_command"}) {
+        first = makeDocument(); second = makeDocument();
+        const auto initialRevision = first->revision;
+        commands.bind(first, {1}, "project"); commands.configureTurn("targets", Permission::Confirm);
+        ordered_json args = {{"turnId", "targets"}, {"requestId", "approved"}, {"expectedRevision", first->revision}};
+        if (std::string(tool) == "prefab_apply_operations") args["operations"] = {set(ref(*first, 1), "/_name", "Approved implicit target")};
+        else { args["command"] = "node.create"; args["parameters"] = {{"parent", ref(*first, 1)}, {"name", "Approved implicit target"}}; }
+        result = commands.call(tool, args); failure(result, "approval_required");
+        check(result["arguments"] == args && !result["arguments"].contains("documentId"), "approval preserves exact original arguments");
+        commands.attachDocument(second); const auto untouched = second->doc.arr;
+        altered = args; altered["documentId"] = second->identity();
+        failure(commands.approve(altered), "approval_mismatch");
+        success(commands.approve(args));
+        check(first->revision > initialRevision && second->doc.arr == untouched, "approval uses first resolved target after new document opens");
+        failure(commands.approve(args), "approval_mismatch");
+        result = commands.call(tool, args); success(result); check(result["replayed"] == true, "approved implicit request replays original receipt");
+        commands.bind(first, {1}, "project"); commands.configureTurn("targets", Permission::Confirm);
+        args["requestId"] = "replaced-pending"; args["expectedRevision"] = first->revision;
+        failure(commands.call(tool, args), "approval_required");
+        first->createEmpty(); commands.attachDocument(second);
+        result = commands.approve(args); failure(result, "document_closed");
+        check(second->doc.arr == untouched, "replaced pending target is rejected without switching documents");
+    }
+    first = makeDocument(); commands.bind(first, {1}, "project"); commands.configureTurn("targets", Permission::Confirm);
+    edit["requestId"] = "stale-approval"; edit["expectedRevision"] = first->revision; edit["operations"][0]["object"] = ref(*first, 1);
+    failure(commands.call("prefab_apply_operations", edit), "approval_required");
+    check(first->set(1, "/_name", "Manual change").empty(), "manual change while implicit approval is pending");
+    failure(commands.approve(edit), "stale_revision");
+    first = makeDocument(); second = makeDocument();
+    commands.bind(first, {1}, "project"); commands.configureTurn("targets", Permission::AutoEdit);
+    int attempts = 0;
+    const auto unchanged = second->doc.arr;
+    commands.executeCommandCallback = [&](const ordered_json& args) {
+        check(args["documentId"] == first->identity(), "file confirmation uses the first resolved target");
+        if (++attempts == 1) return ordered_json{{"ok", false}, {"error", {{"code", "user_input_required"}, {"message", "Confirm save"}}}};
+        return ordered_json{{"ok", true}};
+    };
+    auto save = query("confirmed-file"); save["command"] = "document.save"; save["expectedRevision"] = first->revision;
+    failure(commands.call("prefab_execute_command", save), "user_input_required");
+    commands.attachDocument(second);
+    success(commands.call("prefab_execute_command", save));
+    check(attempts == 2 && second->doc.arr == unchanged, "opening another document during a file question cannot redirect the retry");
+    commands.bind(first, {1}, "project"); commands.configureTurn("targets", Permission::AutoEdit);
+    auto selectedPage = query("page-only"); selectedPage["workspaceId"] = 2;
+    failure(commands.call("prefab_execute_command", selectedPage), "invalid_arguments");
+}
+
 void referenceNodeChecks() {
     auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
     const uint64_t token = (UINT64_C(1) << 52) | 2; // temporary token for id -2, exactly representable as double
@@ -331,6 +466,7 @@ int main() {
         policyChecks();
         boundScriptChecks();
         multiDocumentChecks();
+        documentTargetChecks();
         referenceNodeChecks();
         auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
         prefab_ai::EditorCommands commands; commands.bind(d, {1}, "project");

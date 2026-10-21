@@ -13,7 +13,7 @@ ordered_json editorToolSchemas(bool includeSkillResource = true);
 
 // Main-thread only. Bind once when a turn starts; selection is contextual, not an edit boundary.
 // Object references: {"id":123,"token":456}; new objects may use {"alias":"newNode"}
-// inside the same apply_operations call. Each mutation requires documentId, expectedRevision,
+// inside the same apply_operations call. Each mutation requires a resolved documentId, expectedRevision,
 // a unique requestId and an operations array. Successful request IDs are never applied twice.
 class EditorCommands {
 public:
@@ -77,6 +77,8 @@ private:
     bool pendingCommand_ = false;
     struct Receipt { ordered_json arguments, result; };
     std::map<std::string, Receipt> receipts_;
+    struct ResolvedTarget { ordered_json arguments; std::string documentId; ordered_json completion; };
+    std::map<std::string, ResolvedTarget> resolvedTargets_;
     std::set<std::string> finishedDocuments_;
     std::map<std::string, ordered_json> completionByDocument_, finishArgumentsByDocument_;
     bool finished_ = false;
@@ -91,6 +93,7 @@ private:
     ordered_json context() const;
     ordered_json apply(const ordered_json& args);
     ordered_json executeCommand(const ordered_json& args);
+    ordered_json dispatch(const std::string& tool, const ordered_json& args);
 };
 
 } // namespace prefab_ai

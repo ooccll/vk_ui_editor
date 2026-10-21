@@ -214,6 +214,31 @@ def main():
     messages=[m for history in report["ai"]["histories"].values() for m in history]
     assert not report["ai"]["busy"] and any("后台任务已完成" in m["text"] for m in messages),"CLI completion discarded a pending job result"
     assert list((PROJECT/"early-done-slices").rglob("*.png")),"background export did not finish"
+    report = run("document_target_omission_single_document", [action(3, "ai-test-begin"),
+        command(7, "measure.get", omitDocumentId=True), command(10, "node.tree", omitDocumentId=True),
+        command(13, "node.create", {"parent": {"id": 1}, "name": "InferredTarget"}, omitDocumentId=True),
+        tool(16, "apply_operations", args={"operations": [{"op": "set_property", "object": {"id": 1}, "path": "/_name", "value": "InferredBatch"}]}, omitDocumentId=True),
+        action(20, "ai-test-verify"), tool(23, "finish_editing", args={}, omitDocumentId=True)], frames=35)
+    results = values(report)
+    assert all(r.get("ok") for r in results), results
+    assert len({r["documentId"] for r in results}) == 1
+    assert report["document"][1]["_name"] == "InferredBatch" and any(o.get("_name") == "InferredTarget" for o in report["document"] if isinstance(o, dict))
+
+    pinned = command(7, "measure.get", envelope={"requestId": "pinned-read"}, omitDocumentId=True)
+    replay = dict(pinned, frame=24)
+    report = run("document_target_replay_after_open_and_tab_switch", [action(3, "ai-test-begin"), pinned,
+        action(12, "new-tab", path=str(OTHER)), action(15, "wait-workspace-ready", tab=2), command(20, "workspace.list"), replay,
+        command(27, "measure.get", omitDocumentId=True), command(30, "measure.get", documentTab=2)], frames=40)
+    results = values(report)
+    assert results[0]["ok"] and results[2]["ok"] and results[2]["replayed"] and results[2]["documentId"] == results[0]["documentId"]
+    error = results[3]["error"]
+    assert error["code"] == "invalid_arguments" and error["details"]["field"] == "documentId" and len(error["details"]["documents"]) == 2
+    assert results[4]["ok"] and results[4]["documentId"] != results[0]["documentId"]
+    assert report["activeWorkspace"] == 2 and all(not page["dirty"] for page in tabs.pages(report).values())
+
+    report = run("document_target_never_infers_revision", [action(3, "ai-test-begin"),
+        command(7, "node.create", {"parent": {"id": 1}, "name": "MustNotCreate"}, omitDocumentId=True, omitExpectedRevision=True)], frames=18)
+    assert values(report)[0]["error"]["code"] == "invalid_arguments" and report["document"] == fixture() and not report["dirty"]
     print("All production AI command GUI checks passed.", flush=True)
 
 

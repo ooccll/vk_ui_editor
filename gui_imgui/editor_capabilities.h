@@ -18,7 +18,7 @@ inline const ordered_json& editorCapabilities() {
         auto add=[&](const char* id,const char* category,const char* title,const char* effect,const char* scope,ordered_json fields=ordered_json::object(),ordered_json required=ordered_json::array(),bool core=false) {
             out.push_back({{"command",id},{"category",category},{"title",title},{"effect",effect},{"scope",scope},{"core",core},
                 {"inputSchema",commandObject(std::move(fields),std::move(required))},
-                {"preconditions",std::string(scope)=="document" ? "Bound document, current expectedRevision for edits/files, stable id/token for objects" : "Active workspace/turn; file paths must be in the granted scope"},
+                {"preconditions",std::string(scope)=="document" ? "Top-level documentId is required, including reads/views, outside parameters; omission only with exactly one valid unfinished bound document. Top-level expectedRevision is also required when effect is neither read nor view; never inferred. Use stable id/token for objects." : "Active workspace/turn; file paths must be in the granted scope"},
                 {"result","ok, current document/revision or jobId; errors never indicate success"}});
         };
         add("node.copy_to","nodes","将另一预制的节点完整复制到目标父节点","edit","document",{{"sourceDocumentId",text},{"sourceRevision",integer},{"nodes",refs},{"parent",ref}}, {"sourceDocumentId","sourceRevision","nodes","parent"},true);
