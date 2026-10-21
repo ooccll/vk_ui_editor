@@ -158,6 +158,12 @@ def fixture():
     n=node("wideMaskSource",_active=False,w=20000,h=8);sprite(n,wide_mask)
     periodic=texture("periodic",np.array([[[255,0,0,255],[0,255,0,255],[0,0,255,255]]],dtype=np.uint8))
     n=node("periodicSpriteSource",_active=False,w=20000,h=8);sprite(n,periodic,_type=2)
+    rectangular=np.zeros((6,10,4),dtype=np.uint8)
+    rectangular[:,:,0]=(np.arange(10)*20)[None,:]
+    rectangular[:,:,1]=(np.arange(6)*30)[:,None];rectangular[:,:,2:]=255
+    rectangular_frame=texture("rectangular_rotated",rectangular,rotated=True,width=6,height=10,
+        rawWidth=10,rawHeight=14,offsetX=1,offsetY=-1,borderLeft=1,borderRight=2,borderTop=2,borderBottom=3)
+    n=node("rectangularRotatedSource",_active=False,w=6,h=10);sprite(n,rectangular_frame)
     prefab=project/"Prefab"/"Gpu.prefab"
     write(prefab,data)
     return prefab,cells
@@ -200,7 +206,7 @@ def main():
     displayed=ui_image[round(origin[1]+py*zoom),round(origin[0]+px*zoom),:3]
     equal(displayed,[138,10,12])
     equal(pixel("simple",-25,-25),[255,0,0,255]);equal(pixel("reflection",-25,-25),[0,255,0,255])
-    equal(pixel("flip",-25,-25),[255,255,0,255])
+    equal(pixel("flip",-25,-25),[255,0,0,255])
     equal(pixel("nine",-49,0),[255,255,255,255]);equal(pixel("nine"),[0,0,255,255])
     assert pixel("mask1",-45,-45)[3]==0 and pixel("mask1")[3]==255
     assert pixel("mask2",-25,0)[3]==255 and pixel("mask2",25,0)[3]==0
@@ -220,8 +226,10 @@ def main():
     equal(pixel("borderedTile",0,-49),[255,255,255,255])
     equal(pixel("denseTile",-80,-80),[60,120,180,255])
     equal(pixel("denseTile",80,80),[60,120,180,255])
-    # Mirrored tile starts at the right/top instead of the left/bottom.
-    equal(pixel("flippedTile",45,-45),[0,0,255,255])
+    # SpriteExt flags are exporter metadata; Creator does not flip the preview.
+    for dx,dy in ((-40,-40),(40,-40),(-40,40),(40,40)):
+        equal(pixel("flip",dx,dy),pixel("simple",dx,dy))
+        equal(pixel("flippedTile",dx,dy),pixel("tiled",dx,dy))
     # Opaque and mask interiors match CPU; boundary resampling can differ.
     metrics={}
     for name in ("simple","alpha","add","nine","tiled","trim","atlasRotation","fill0","fill1","fill2","mask0","mask1","mask2","inverted","nested","rotation","reflection","text","rich"):

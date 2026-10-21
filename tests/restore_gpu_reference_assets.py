@@ -33,11 +33,14 @@ def main():
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--only", required=True, help="One relative prefab, without extension")
     parser.add_argument("--svn", default="C:/Program Files/TortoiseSVN/bin/svn.exe")
+    parser.add_argument("--builtin-root", type=Path,
+                        default=Path("C:/ProgramData/cocos/editors/Creator/2.4.9/resources/static/default-assets"))
     args = parser.parse_args()
     output = args.output_root.resolve()
     source_root = args.repo_root.resolve()
     reference_root = args.reference_root.resolve()
-    for protected in (source_root, reference_root):
+    builtin_root = args.builtin_root.resolve()
+    for protected in (source_root, reference_root, builtin_root):
         if output == protected or protected in output.parents:
             parser.error("Output must be outside source working copy and references")
     if output.exists() and any(output.iterdir()):
@@ -83,6 +86,14 @@ def main():
     metadata_bytes = {}
     historical_entries = {}
     located_texture_ids = {}
+    builtin_paths = {}
+    for meta in builtin_root.rglob("*.meta"):
+        try:
+            metadata = json.loads(meta.read_text(encoding="utf-8-sig"))
+            if metadata.get("uuid"):
+                builtin_paths[metadata["uuid"]] = meta
+        except (OSError, ValueError):
+            continue
 
     def historical_atlas_files(folder="UIAtlas2"):
         if folder not in historical_entries:
@@ -160,18 +171,26 @@ def main():
         return None
 
     def restore(path):
-        rel = path.relative_to(source_root)
+        builtin = builtin_root in path.parents
+        rel = (Path("client/mui/Texture/__creator_builtin") / path.relative_to(builtin_root)
+               if builtin else path.relative_to(source_root))
         if rel.as_posix() in downloaded:
             return downloaded[rel.as_posix()]
-        url = repository_url + "/" + quote(rel.as_posix(), safe="/") + "@" + operative_revision
-        data = metadata_bytes.get(rel.as_posix())
-        if data is None:
-            data = svn("cat", "-r", operative_revision, url)
+        if builtin:
+            data = path.read_bytes()
+        else:
+            url = repository_url + "/" + quote(rel.as_posix(), safe="/") + "@" + operative_revision
+            data = metadata_bytes.get(rel.as_posix())
+            if data is None:
+                data = svn("cat", "-r", operative_revision, url)
         target = output / "game" / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         downloaded[rel.as_posix()] = target
-        manifest["files"].append({"path": rel.as_posix(), "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
+        record = {"path": rel.as_posix(), "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+        if builtin:
+            record.update(sourceKind="creator-builtin", source=str(path))
+        manifest["files"].append(record)
         return target
 
     try:
@@ -180,6 +199,13 @@ def main():
             if asset.get("texture") or not asset.get("nativeUrl"):
                 continue
             meta = paths.get(uuid)
+            if meta is None and uuid in builtin_paths:
+                candidate = builtin_paths[uuid]
+                metadata = json.loads(candidate.read_text(encoding="utf-8-sig"))
+                frames = {item.get("uuid"): item for item in metadata.get("subMetas", {}).values()}
+                observed = [item for item in assets.values() if item.get("texture", {}).get("uuid") == uuid]
+                if all(item["uuid"] in frames and observed_frame_matches(item, frames[item["uuid"]]) for item in observed):
+                    meta = candidate
             if meta is None:
                 meta = locate_historical_texture(uuid)
             if meta is None:

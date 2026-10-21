@@ -77,6 +77,10 @@ int wmain(int argc, wchar_t** argv) {
                     pr::PipelineOptions pipeline;
                     pipeline.canvasW = state.at("width").get<int>();
                     pipeline.canvasH = state.at("height").get<int>();
+                    // The historical exporter explicitly disabled custom
+                    // scripts. Do not apply later game-side ToggleObject rules.
+                    pipeline.runtimeVisibility = false;
+                    result["layoutPolicy"] = "static-builtins";
                     pr::preparePrefabLayout(tree, resourcePrefab, pipeline);
                     auto index = pr::AssetIndex::forPrefab(resourcePrefab);
                     pr::AtlasCache atlas(*index);

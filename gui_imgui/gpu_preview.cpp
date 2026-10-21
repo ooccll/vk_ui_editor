@@ -620,8 +620,7 @@ struct GpuPreview::Impl {
         Texture* sample=nullptr;
         const auto* frameInfo=assetIndex->resolveSpriteFrame(uuid);
         bool atlasSampling=false;
-        if (kind<=1 && frameInfo && !frameInfo->rotated &&
-            (kind==1 || jsonBool(data,"_isTrimmedMode",true))) {
+        if (kind<=1 && frameInfo) {
             const auto key="atlas:"+(frameInfo->rawTextureUuid.empty()?frameInfo->plist:frameInfo->rawTextureUuid);
             sample=find(key);
             // Keep cropped-frame support for textures that still require the
@@ -635,9 +634,9 @@ struct GpuPreview::Impl {
                 }
             }
             if (sample && frameInfo->width>0 && frameInfo->height>0 && frameInfo->trimX>=0 && frameInfo->trimY>=0 &&
-                frameInfo->trimX+frameInfo->width<=sample->w && frameInfo->trimY+frameInfo->height<=sample->h) {
-                frameSize.w=int(frameInfo->trimX+frameInfo->width)-int(frameInfo->trimX);
-                frameSize.h=int(frameInfo->trimY+frameInfo->height)-int(frameInfo->trimY);
+                frameInfo->trimX+(frameInfo->rotated?frameInfo->height:frameInfo->width)<=sample->w &&
+                frameInfo->trimY+(frameInfo->rotated?frameInfo->width:frameInfo->height)<=sample->h) {
+                frameSize.w=int(frameInfo->width);frameSize.h=int(frameInfo->height);
                 t=&frameSize;
                 atlasSampling=true;
             }
@@ -649,10 +648,8 @@ struct GpuPreview::Impl {
         if (!t) return failure.empty();
         const int src=integer(data,"_srcBlendFactor",770), dst=integer(data,"_dstBlendFactor",771);
         Parameters p; p.tint[0]=n.colorR/255.f; p.tint[1]=n.colorG/255.f; p.tint[2]=n.colorB/255.f; p.tint[3]=float(opacity/255);
-        bool flipX=false,flipY=false;
-        if (auto* ext=n.getEnabledComponent("cc.SpriteExt")) {
-            flipX=jsonBool(ext->json(),"flippedX",false); flipY=jsonBool(ext->json(),"flippedY",false);
-        }
+        // Creator stores SpriteExt flags for the game exporter; the component
+        // has no rendering behavior. Node reflections are already in m.
         auto patch=[&](double x,double y,double w,double h,double u0,double v0,double u1,double v1) {
             if (w<=0 || h<=0) return true;
             if (kind==1) {
@@ -661,13 +658,17 @@ struct GpuPreview::Impl {
                 p.uvBounds[2]=float(std::max((u0+u1)/2,u1-.5/t->w));
                 p.uvBounds[3]=float(std::max((v0+v1)/2,v1-.5/t->h));
             }
-            // Flip local geometry to retain asymmetric nine-slice borders.
-            auto q=quad(m,flipX?n.width-x:x,flipY?n.height-y:y,flipX?-w:w,flipY?-h:h,u0,v0,u1,v1);
+            auto q=quad(m,x,y,w,h,u0,v0,u1,v1);
             Parameters parameters=p;
             if (atlasSampling) {
-                for(auto& vertex:q) {
-                    vertex.u=float((frameInfo->trimX+double(vertex.u)*t->w)/sample->w);
-                    vertex.v=float((frameInfo->trimY+double(vertex.v)*t->h)/sample->h);
+                // Normalize once, after atlas coordinates are calculated in
+                // double precision. Rounding frame UVs first changes filtering.
+                const double us[]={u0,u1,u1,u0},vs[]={v0,v0,v1,v1};
+                for(size_t i=0;i<q.size();++i) {
+                    const double x=frameInfo->rotated?(1-vs[i])*t->h:us[i]*t->w;
+                    const double y=frameInfo->rotated?us[i]*t->w:vs[i]*t->h;
+                    q[i].u=float((frameInfo->trimX+x)/sample->w);
+                    q[i].v=float((frameInfo->trimY+y)/sample->h);
                 }
                 // The engine samples the complete atlas across slice boundaries;
                 // clamping each patch to half a texel changes stretched edges.
@@ -761,7 +762,7 @@ struct GpuPreview::Impl {
             std::sort(edge.begin(),edge.end(),[](const auto& a,const auto& b){return a.first<b.first;});
             Transform centered=m;centered.x-=activeView.projectionWidth*.5;centered.y-=activeView.projectionHeight*.5;
             auto vertex=[&](Point point) {
-                return centered.vertex(flipX?n.width-point.x:point.x,flipY?point.y:n.height-point.y,
+                return centered.vertex(point.x,n.height-point.y,
                     point.x/n.width,1-point.y/n.height);
             };
             std::vector<Vertex> geometry;
@@ -769,8 +770,16 @@ struct GpuPreview::Impl {
                 geometry.push_back(vertex({cx,cy}));geometry.push_back(vertex(edge[i-1].second));geometry.push_back(vertex(edge[i].second));
             }
             if(geometry.empty())return true;
-            const auto bounds=quad(m,flipX?n.width:0,flipY?n.height:0,flipX?-n.width:n.width,flipY?-n.height:n.height);
+            const auto bounds=quad(m,0,0,n.width,n.height);
             return draw(bounds,t,clip,p,src,dst,nullptr,false,&geometry);
+        }
+        if(atlasSampling&&!jsonBool(data,"_isTrimmedMode",true)) {
+            const double originalWidth=frameInfo->rawWidth,originalHeight=frameInfo->rawHeight;
+            if(originalWidth<=0||originalHeight<=0)return true;
+            const double sx=n.width/originalWidth,sy=n.height/originalHeight;
+            const double x=((originalWidth-frameInfo->width)*.5+frameInfo->offsetX)*sx;
+            const double y=((originalHeight-frameInfo->height)*.5-frameInfo->offsetY)*sy;
+            return patch(x,y,frameInfo->width*sx,frameInfo->height*sy,0,0,1,1);
         }
         return patch(0,0,n.width,n.height,0,0,1,1);
     }

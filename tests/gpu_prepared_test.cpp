@@ -205,6 +205,38 @@ int main(int argc,char** argv) {
                       "streaming export exceeds the full-image memory limit without downscaling");
             }
             {
+                pr::Node* source=nullptr;
+                for(auto& entry:tree.storage)if(entry->name=="rectangularRotatedSource")source=entry.get();
+                check(source,"rectangular rotated fixture exists");
+                pr::Node sprite=*source;sprite.active=true;sprite.parent=nullptr;sprite.children.clear();
+                sprite.worldAnchorX=3;sprite.worldAnchorY=5;sprite.hasLinear=false;
+                sprite.worldScaleX=sprite.worldScaleY=1;sprite.worldRotationZ=0;
+                auto data=sprite.sprite()->json();
+                for(auto& component:sprite.comps){component.owner=&sprite;if(component.type=="cc.Sprite")component.data=&data;}
+                auto small=options;small.canvasWidth=6;small.canvasHeight=10;
+                GpuPreview rotated(device,context);
+                for(int kind:{0,1}) {
+                    data["_type"]=kind;
+                    check(rotated.render(&sprite,*index,atlas,small,stats,error),error);
+                    check(rotated.readback(actual,error),error);
+                    for(int y=0;y<10;++y)for(int x=0;x<6;++x) {
+                        const auto* pixel=actual.at(x,y);
+                        check(pixel[0]==(9-y)*20&&pixel[1]==x*30&&pixel[2]==255&&pixel[3]==255,
+                              "rectangular rotated simple/sliced source pixels");
+                    }
+                }
+                data["_type"]=0;data["_isTrimmedMode"]=false;
+                sprite.width=10;sprite.height=14;sprite.worldAnchorX=5;sprite.worldAnchorY=7;
+                small.canvasWidth=10;small.canvasHeight=14;
+                check(rotated.render(&sprite,*index,atlas,small,stats,error),error);
+                check(rotated.readback(actual,error),error);
+                for(int y=0;y<14;++y)for(int x=0;x<10;++x) {
+                    const bool inside=x>=3&&x<9&&y>=3&&y<13;const auto* pixel=actual.at(x,y);
+                    check(pixel[3]==(inside?255:0),"untrimmed atlas uses frame offset and original dimensions");
+                    if(inside)check(pixel[0]==(12-y)*20&&pixel[1]==(x-3)*30,"untrimmed rotated atlas preserves texels");
+                }
+            }
+            {
                 auto pixels=std::make_shared<pr::Image>(20000,8);
                 for(int y=0;y<pixels->height;++y)for(int x=0;x<pixels->width;++x) {
                     auto* p=pixels->at(x,y);p[0]=uint8_t((x/2048)*20);p[1]=uint8_t(y*20);p[2]=(x&1)?255:0;p[3]=255;

@@ -10,7 +10,7 @@ import restore_gpu_reference_assets as restore
 
 class HistoricalRestoreTest(unittest.TestCase):
     def run_restore(self, folder, include_frame=True, unsafe_output=False, changed_texture_uuid=False,
-                    runtime_texture_uuid=False, wrong_geometry=False):
+                    runtime_texture_uuid=False, wrong_geometry=False, builtin=False):
         root = Path(folder)
         repo, refs, output = root / "source", root / "references", root / "output"
         atlas = repo / "client/mui/UIAtlas2/Test"
@@ -35,6 +35,16 @@ class HistoricalRestoreTest(unittest.TestCase):
         blobs = {"Sheet.png.meta": b'{"uuid":"texture"}', "Sheet.png": b"historical pixels",
                  "Sheet.plist.meta": json.dumps({"uuid": "atlas", "subMetas": {"frame": frame}}).encode(),
                  "Sheet.plist": b"historical frame layout"}
+        builtin_root = root / "creator-default-assets"
+        if builtin:
+            builtin_root.mkdir()
+            builtin_frame = {**frame, "uuid": "builtin-frame", "rawTextureUuid": "builtin-texture"}
+            (builtin_root / "panel.png.meta").write_text(json.dumps({"uuid": "builtin-texture", "subMetas": {"panel": builtin_frame}}))
+            (builtin_root / "panel.png").write_bytes(b"original creator builtin pixels")
+            asset = json.loads(json.dumps(state["nodes"][0]["spriteFrame"]))
+            asset.update(uuid="builtin-frame", name="panel", texture={"uuid": "builtin-texture", "nativeUrl": "library/panel.png"})
+            state["nodes"].append({"spriteFrame": asset})
+            (refs / "Test.state.json").write_text(json.dumps(state), encoding="utf-8")
 
         def fake_svn(command, **kwargs):
             self.assertIn("--non-interactive", command)
@@ -48,7 +58,8 @@ class HistoricalRestoreTest(unittest.TestCase):
             return SimpleNamespace(returncode=0, stdout=data, stderr=b"")
 
         argv = ["restore", "--repo-root", str(repo), "--reference-root", str(refs),
-                "--output-root", str(repo / "forbidden" if unsafe_output else output), "--only", "Test"]
+                "--output-root", str(repo / "forbidden" if unsafe_output else output), "--only", "Test",
+                "--builtin-root", str(builtin_root)]
         with patch("sys.argv", argv), patch.object(restore.subprocess, "run", side_effect=fake_svn) as svn:
             if unsafe_output:
                 with self.assertRaises(SystemExit):
@@ -71,6 +82,14 @@ class HistoricalRestoreTest(unittest.TestCase):
         self.assertEqual(len(report["missing"]), 2 if wrong_geometry else 0 if include_frame else 1)
         if runtime_texture_uuid and not wrong_geometry:
             self.assertEqual(len(report["textureIdentityDifferences"]), 1)
+        if builtin:
+            self.assertEqual((output / "game/client/mui/Texture/__creator_builtin/panel.png").read_bytes(),
+                             b"original creator builtin pixels")
+            self.assertEqual(sum(f.get("sourceKind") == "creator-builtin" for f in report["files"]), 2)
+
+    def test_creator_builtins_are_real_files_with_recorded_provenance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.run_restore(folder, builtin=True)
 
     def test_restore_uses_pinned_history_without_touching_source(self):
         with tempfile.TemporaryDirectory() as folder:

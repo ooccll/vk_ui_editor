@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from gpu_engine_baseline import compare_png, inspect_case, sha256, strict_pass
+from gpu_engine_baseline import compare_png, inspect_case, sha256, strict_pass, verify_engine_replay
 
 
 class StrictBaselineTest(unittest.TestCase):
@@ -32,13 +32,31 @@ class StrictBaselineTest(unittest.TestCase):
 
     def test_partial_empty_or_unverified_runs_never_pass(self):
         complete = {"probe": {"status": "rendered"}, "gpu": {"exact": True},
-                    "engineReplay": {"exact": True}}
+                    "engineReplay": {"exact": True, "verified": True}}
         self.assertTrue(strict_pass([complete], 1))
         self.assertFalse(strict_pass([], 0))
         self.assertFalse(strict_pass([complete], 2))
         for field in ("probe", "gpu", "engineReplay"):
             self.assertFalse(strict_pass([{k: v for k, v in complete.items() if k != field}], 1))
         self.assertFalse(strict_pass([{**complete, "probe": {"status": "missing-resources"}}], 1))
+        self.assertFalse(strict_pass([{**complete, "engineReplay": {"exact": True}}], 1))
+
+    def test_identical_png_requires_matching_replay_provenance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            refs, replay = root / "refs", root / "replay"
+            refs.mkdir(); replay.mkdir()
+            for directory in (refs, replay):
+                Image.new("RGBA", (2, 2)).save(directory / "Test.png")
+            record = {"relative": "Test.png", "referenceSha256": sha256(refs / "Test.png"),
+                      "snapshotSha256": "snapshot", "exporter": {"snapshotSha256": "old-exporter"}}
+            self.assertFalse(verify_engine_replay(replay, refs, record)["verified"])
+            proof = {**record, "exactReplay": True, "engineFingerprintsMatch": True, "exporterSnapshotSha256": "old-exporter"}
+            (replay / "verification.json").write_text(json.dumps(proof))
+            self.assertTrue(verify_engine_replay(replay, refs, record)["verified"])
+            proof["exporterSnapshotSha256"] = "new-exporter"
+            (replay / "verification.json").write_text(json.dumps(proof))
+            self.assertFalse(verify_engine_replay(replay, refs, record)["verified"])
 
     def test_historical_objects_survive_current_prefab_changes(self):
         with tempfile.TemporaryDirectory() as folder:

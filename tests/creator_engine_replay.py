@@ -1,13 +1,38 @@
 """Run the original Creator exporter only in an isolated historical restore."""
 import argparse
+import hashlib
+import io
 import json
 import os
 import shutil
 import subprocess
+import tarfile
 import uuid
 from pathlib import Path
 
 from gpu_engine_baseline import compare_png, sha256, write_json
+
+
+def copy_historical_exporter(source, destination, expected_hash, history_root):
+    """Use the actual archived package, never patch current behavior to fit pixels."""
+    # A matching snapshot helper alone does not certify the working copy's
+    # scene-script.js. Select the complete archived package even if it matches.
+    package = "tools/prefab_preview/cocos_exporter/prefab-png-exporter"
+    def git(*arguments):
+        return subprocess.check_output(["git", "-C", str(history_root), *arguments], stderr=subprocess.PIPE)
+    commits = git("log", "--all", "--format=%H", "--", package + "/static-snapshot.js").decode().splitlines()
+    for commit in commits:
+        snapshot = git("show", commit + ":" + package + "/static-snapshot.js")
+        if hashlib.sha256(snapshot).hexdigest() != expected_hash:
+            continue
+        archive = git("archive", "--format=tar", commit + ":" + package)
+        destination.mkdir(parents=True)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as stream:
+            stream.extractall(destination, filter="data")
+        if sha256(destination / "static-snapshot.js") != expected_hash:
+            raise ValueError("Archived exporter hash mismatch")
+        return {"repository": str(history_root), "commit": commit, "package": package, "snapshotSha256": expected_hash}
+    raise ValueError("No historical exporter matches snapshot hash " + expected_hash)
 
 
 def main():
@@ -17,6 +42,7 @@ def main():
     parser.add_argument("--creator", type=Path, default=Path("C:/ProgramData/cocos/editors/Creator/2.4.9/CocosCreator.exe"))
     parser.add_argument("--engine", type=Path, default=Path("G:/HD/sword3-products/tools/CocosCreator/engine"))
     parser.add_argument("--exporter", type=Path, default=Path("G:/HD/sword3-products/tools/CocosCreator/project/packages/prefab-png-exporter"))
+    parser.add_argument("--exporter-history-root", type=Path, default=Path(__file__).resolve().parents[3])
     parser.add_argument("--capture-text", action="store_true", help="Capture original Label canvases without changing rendering")
     parser.add_argument("--capture-textures", action="store_true", help="Read original GPU texture storage for sampling diagnosis")
     parser.add_argument("--capture-gpu-state", action="store_true", help="Record the original final draw's shader uniforms")
@@ -60,8 +86,9 @@ def main():
         source = base / "game/client/mui" / name
         if source.exists():
             shutil.copytree(source, project / "assets" / name)
-    shutil.copytree(args.exporter, project / "packages/prefab-png-exporter",
-                    ignore=shutil.ignore_patterns(".prefab-png-exporter-paths.json", "tests"))
+    exporter_provenance = copy_historical_exporter(args.exporter.resolve(), project / "packages/prefab-png-exporter",
+        state["exporter"]["snapshotSha256"], args.exporter_history_root.resolve())
+    write_json(replay_root / "exporter-provenance.json", exporter_provenance)
     if args.capture_text or args.capture_textures or args.capture_gpu_state:
         # Instrument only this disposable exporter copy, after snapshot capture
         # and before camera render. No engine method or source exporter is patched.
@@ -141,7 +168,15 @@ def main():
                 uniforms[info.name]=ArrayBuffer.isView(value)?Array.from(value):value;
               }
               const debug=gl.getExtension('WEBGL_debug_renderer_info');
+              const shaderDebug=gl.getExtension('WEBGL_debug_shaders');
+              const shaders=program?(gl.getAttachedShaders(program)||[]).map(shader=>({
+                type:gl.getShaderParameter(shader,gl.SHADER_TYPE),source:gl.getShaderSource(shader),
+                translated:shaderDebug?shaderDebug.getTranslatedShaderSource(shader):null
+              })):[];
               Fs.writeFileSync(args.gpuStatePath,JSON.stringify({uniforms,viewport:Array.from(gl.getParameter(gl.VIEWPORT)),
+                shaders,blendEnabled:gl.isEnabled(gl.BLEND),
+                blend:[gl.BLEND_SRC_RGB,gl.BLEND_DST_RGB,gl.BLEND_SRC_ALPHA,gl.BLEND_DST_ALPHA,
+                       gl.BLEND_EQUATION_RGB,gl.BLEND_EQUATION_ALPHA].map(key=>gl.getParameter(key)),
                 renderer:debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER)},null,2));
             }
 '''
@@ -181,9 +216,11 @@ def main():
         fingerprint_matches = generated.get("engine") == state.get("engine")
     comparison = compare_png(reference_root / (relative + ".png"), output_png)
     result = {"exitCode": exit_code, "engineFingerprintsMatch": fingerprint_matches, "pixels": comparison,
+              "relative": relative + ".png", "referenceSha256": sha256(reference_root / (relative + ".png")),
+              "snapshotSha256": sha256(snapshot),
               "exactReplay": exit_code == 0 and fingerprint_matches and comparison["exact"],
               "replayRoot": str(replay_root), "creatorSha256": sha256(args.creator),
-              "exporterSnapshotSha256": sha256(args.exporter / "static-snapshot.js")}
+              "exporterSnapshotSha256": exporter_provenance["snapshotSha256"], "exporterProvenance": exporter_provenance}
     write_json(replay_root / "verification.json", result)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["exactReplay"] else 1

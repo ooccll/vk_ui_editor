@@ -78,7 +78,24 @@ def strict_pass(cases, expected_count):
     return bool(cases) and len(cases) == expected_count and all(
         c.get("probe", {}).get("status") == "rendered"
         and c.get("gpu", {}).get("exact") is True
-        and c.get("engineReplay", {}).get("exact") is True for c in cases)
+        and c.get("engineReplay", {}).get("exact") is True
+        and c.get("engineReplay", {}).get("verified") is True for c in cases)
+
+
+def verify_engine_replay(root, reference_root, record):
+    if root is None:
+        return {"status": "not-verified", "exact": False, "verified": False}
+    result = compare_png(reference_root / record["relative"], root / record["relative"])
+    proof = root / (record["relative"] + ".verification.json")
+    if not proof.is_file():
+        proof = root / "verification.json"
+    verification = json.loads(proof.read_text(encoding="utf-8")) if proof.is_file() else {}
+    result["verified"] = bool(verification.get("exactReplay") and verification.get("engineFingerprintsMatch")
+        and verification.get("relative") == record["relative"]
+        and verification.get("referenceSha256") == record["referenceSha256"]
+        and verification.get("snapshotSha256") == record["snapshotSha256"]
+        and verification.get("exporterSnapshotSha256") == record["exporter"].get("snapshotSha256"))
+    return result
 
 
 def main():
@@ -161,15 +178,16 @@ def main():
             record["probe"] = by_relative.get(rel, {"status": "missing"})
             for key, root in (("gpu", output_root / "gpu"), ("engineReplay", args.engine_replay_root)):
                 try:
-                    record[key] = compare_png(reference_root / rel, root / rel) if root else {
-                        "status": "not-verified", "exact": False}
+                    record[key] = (verify_engine_replay(root, reference_root, record) if key == "engineReplay"
+                                   else compare_png(reference_root / rel, root / rel))
                 except (OSError, ValueError) as error:
                     record[key] = {"status": "invalid", "exact": False, "error": str(error)}
     passed = strict_pass(cases, len(all_relatives)) and process_status == 0
     summary = {"selected": len(cases), "referenceCount": len(all_relatives),
                "sourceStatus": dict(Counter(c["sourceStatus"] for c in cases)),
                "gpuExact": sum(c.get("gpu", {}).get("exact", False) for c in cases),
-               "engineReplayExact": sum(c.get("engineReplay", {}).get("exact", False) for c in cases),
+               "engineReplayExact": sum(c.get("engineReplay", {}).get("exact", False) and
+                                        c.get("engineReplay", {}).get("verified", False) for c in cases),
                "probeStatus": process_status, "strictPass": passed}
     write_json(output_root / "report.json", {"summary": summary, "cases": cases})
     print(json.dumps(summary, ensure_ascii=False, indent=2))
