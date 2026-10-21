@@ -135,12 +135,35 @@ def alpha_cases(exe):
     assert alpha.getextrema()[1]==64 and not facts["bounds"]["kinds"]["textInk"]["clipped"]["available"]
 
 
+def overflow_cases(exe):
+    for name,text,max_width in (("wide_glyph",'<size=80>W</size>',10),("fits",'Hi',160),
+                                ("auto_width",'Hi',0),("multiline",'Hi<br/><size=80>W</size>',10),
+                                ("wide_image",'<img src="icon" width="120" height="16"/>',10)):
+        data=fixture()
+        data[3]={"__type__":"cc.RichText","node":ref(2),"_enabled":True,"_N$string":text,
+            "_fontSize":24,"_lineHeight":100,"_maxWidth":max_width,"_horizontalAlign":0,"_N$imageAtlas":{"__uuid__":ATLAS},"_font":None}
+        facts,_=run(exe,"overflow_"+name,data,compare_ink=name!="wide_image")
+        metric=facts["textMetrics"]["components"][0]
+        assert metric["available"] and "layoutBoxSize" in metric,metric
+        if name in ("wide_glyph","multiline"):
+            assert metric["layoutBoxSize"]["width"]==10 and metric["nodeSize"]["width"]==10
+            assert metric["layoutSize"]["width"]>60 and metric["overflow"]["x"]>50,metric
+        elif name=="wide_image":
+            assert metric["layoutSize"]["width"]==120 and metric["overflow"]["x"]==110,metric
+        else:
+            assert metric["overflow"]["x"]==0,metric
+            if name=="fits":assert metric["layoutSize"]["width"]<metric["layoutBoxSize"]["width"]==160
+            else:assert metric["layoutSize"]["width"]==metric["layoutBoxSize"]["width"]
+        print("METRICS",name,metric["layoutSize"],metric["layoutBoxSize"],metric["overflow"],flush=True)
+
+
 def main():
     parser=argparse.ArgumentParser();parser.add_argument("--exe",type=Path,default=ROOT/"gui_imgui/build/vk_ui_editor_debug.exe")
-    parser.add_argument("--group",choices=("all","bitmap","alpha"),default="all")
+    parser.add_argument("--group",choices=("all","bitmap","alpha","overflow"),default="all")
     args=parser.parse_args();setup()
     if args.group in ("all","bitmap"):bitmap_cases(args.exe)
     if args.group in ("all","alpha"):alpha_cases(args.exe)
+    if args.group in ("all","overflow"):overflow_cases(args.exe)
     print("All requested text fact regressions passed.",flush=True)
 
 

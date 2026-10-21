@@ -1152,6 +1152,7 @@ debug 专用 `bounds-pixel-oracle` 从节点及祖先遮罩独立整画布渲染
 并验证查询不改变预览像素、文档和撤销历史。
 还覆盖 Label、BMFont、RichText 的颜色 alpha 与节点/祖先透明度叠加、alpha=32 阈值附近、cacheMode、文字效果及 CPU 回退。
 富文本完整视觉层使用 `bounds-pixel-oracle renderer=gpu` 核对真实局部纹理裁剪，避免以 CPU 路径的额外绘制区域作为正确答案。
+`--group bitmap|alpha|overflow` 可分别验证三项修复；overflow 覆盖超宽字形、内嵌图片、多行、正常适配及自动宽度，并区分内容宽度和排版框。
 
 ```powershell
 zig c++ -std=c++17 -O0 -w -I. -Isrc tests/spatial_query_test.cpp gui_imgui/spatial_query.cpp -o tests/out/spatial_query_test.exe

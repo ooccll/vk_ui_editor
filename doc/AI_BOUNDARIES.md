@@ -46,6 +46,8 @@ textMetrics.components 返回启用 Label/RichText 的对象引用、lineCount�
 actualFontSizes、actualFontSize、layoutSize、nodeSize、overflow，支持 BMFont。
 字号和排版尺寸是局部单位，未乘父级缩放。多字号富文本 actualFontSize=null，使用 actualFontSizes 集合。
 overflow.x/y 是排版占用宽高超过节点宽高的非负差值；实际像素裁剪另看 clipping，两者不能混用。
+RichText 的 layoutSize.width 使用实际各行内容宽度的最大值（含内嵌图片），不会用 maxWidth 代替；
+layoutBoxSize 单独保留排版框尺寸。即使单个字形或图片宽于 maxWidth，也会报告对应的水平 overflow。
 组件的 available=false 表示对应排版事实无法取得。
 
 这些信息不自动满足编辑验收；需要最新几何证据时同时 include layout，属性和截图验收沿用原规则。

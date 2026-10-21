@@ -147,7 +147,11 @@ ordered_json nodeTextMetrics(WorkspaceState& st,int id) {
         m["object"]={{"id",c->sourceIndex},{"token",st.editDocument->objectToken(c->sourceIndex)}};
         double width=0,height=0;auto sizes=ordered_json::array();size_t lines=0;
         if(c->type=="cc.RichText"&&n->richLayout) {
-            const auto& layout=*n->richLayout;lines=layout.lines.size();width=layout.width;height=layout.height;
+            const auto& layout=*n->richLayout;lines=layout.lines.size();height=layout.height;
+            // RichLayout.width is the configured wrap box when maxWidth is set.
+            // An oversized glyph/image can exceed it; report actual row advances.
+            for(double lineWidth:layout.lineWidths)width=std::max(width,lineWidth);
+            m["layoutBoxSize"]={{"width",layout.width},{"height",layout.height}};
             std::set<double> unique;for(const auto& line:layout.lines)for(const auto& f:line)if(!f.isImage)unique.insert(f.span.style.size);
             for(double s:unique)sizes.push_back(s);m["available"]=true;
         } else if(c->type=="cc.Label") {
