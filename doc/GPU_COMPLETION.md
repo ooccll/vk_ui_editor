@@ -48,3 +48,15 @@ python tests/gpu_engine_baseline.py --engine-replay-root <原引擎重放目录>
 已完成：GPU 遮罩按 `_segments` 绘制内接多边形；带边框平铺以最多九个区域绘制，
 移除 16384 块限制。合成场景、实际画布显示及后台准备一致性测试通过。
 这些局部测试不等于全库像素验收；文字、深层遮罩、超大资源及全库零差异仍待完成。
+
+2026-10-22 首轮硬件 GPU / FreeType / 历史预制对象 / 当前资源对比：2655 张均出图，
+443 张 RGBA 完全一致；2618 个用例未报告缺失精灵，37 个用例有缺失精灵，
+原引擎重放尚未验证，因此严格验收失败。完整报告保存在本地
+`tests/out/gpu_historical_freetype/report.json`，不把这一轮当作资源已冻结的最终基线。
+探针的 `diagnostics` 保存缺失资源 UUID，便于恢复历史资源。
+
+已验证的资源漂移示例：旧 `WidgetHomepageBadgeTog` 引用
+`fb93190f-090f-4de8-a956-5bacb9c3de47`（`UIAtlas2_Chat_HomePage_imgd2`）。
+当前 HomePage 图集元数据已没有该帧；SVN 在参考图生成时间的
+`client/mui/UIAtlas2/Chat/HomePage.plist.meta` 仍包含该 UUID 及对应帧区域。
+必须恢复该时点的图集图片和元数据，不能把缺帧当作 GPU 不支持。

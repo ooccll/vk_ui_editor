@@ -66,6 +66,9 @@ int wmain(int argc, wchar_t** argv) {
                     require(gpu.readback(image, error), error);
                     require(pr::writePngRgba(job.at("output").get<std::string>(), image, error), error);
                     result["missingSpriteFrames"] = stats.missingSpriteFrames;
+                    result["diagnostics"] = ordered_json::array();
+                    for (const auto& diagnostic : stats.diagnostics)
+                        result["diagnostics"].push_back(pr::diagnosticToJson(diagnostic, nullptr));
                     result["status"] = stats.missingSpriteFrames ? "missing-resources" : "rendered";
                     allOk = allOk && stats.missingSpriteFrames == 0;
                 } catch (const std::exception& ex) {
