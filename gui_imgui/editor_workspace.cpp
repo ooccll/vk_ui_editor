@@ -761,14 +761,24 @@ void drawWorkspaceTabs(Application& app, WorkspaceState& st) {
         if (title.empty()) title = "新分页";
         if (workspace->aiOwned) title = "AI · " + title;
         title += "###workspace" + std::to_string(workspace->workspaceId);
-        tabIds[ImGui::GetID(title.c_str())] = workspace->workspaceId;
+        const ImGuiID tabId = ImGui::GetID(title.c_str());
+        tabIds[tabId] = workspace->workspaceId;
         bool open = true;
         ImGuiTabItemFlags flags = workspace->editDocument->dirty() || workspace->panels.inspectorUi.hasDrafts() ? ImGuiTabItemFlags_UnsavedDocument : ImGuiTabItemFlags_None;
         if (session.selectPendingId == workspace->workspaceId) flags |= ImGuiTabItemFlags_SetSelected;
         if (workspace->aiOwned) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.78f, 1.0f, 1.0f));
+        // The first item lays out the bar and consumes its previous selection request.
+        const ImGuiID pendingSelection = bar->WantLayout ? 0 : bar->NextSelectedTabId;
         const bool selected = ImGui::BeginTabItem(title.c_str(), &open, flags);
         if (workspace->aiOwned) ImGui::PopStyleColor();
         const bool clicked = ImGui::IsItemClicked();
+        // ImGui queues focus on both right-button press and release. Keep context
+        // menus independent of selection, preserving left-click and SetSelected.
+        if (!clicked && open && !(flags & ImGuiTabItemFlags_SetSelected) &&
+            bar->NextSelectedTabId == tabId &&
+            ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup | ImGuiHoveredFlags_AllowWhenOverlappedByItem) &&
+            (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsMouseReleased(ImGuiMouseButton_Right)))
+            bar->NextSelectedTabId = pendingSelection;
         recordUiControl(st, "tab:" + std::to_string(workspace->workspaceId));
         const auto rect = st.automation.testControls["tab:" + std::to_string(workspace->workspaceId)];
         st.automation.testControls["tab-close:" + std::to_string(workspace->workspaceId)] =

@@ -82,14 +82,48 @@ def main():
         assert copied["clipboard"] == str(WORKING.resolve())
         assert not copied["dirty"] and any("已复制绝对路径" in line for line in pages(copied)[1]["log"])
 
-    for target in [1, 2]:
-        copied = run(exe, "inactive_tab_copy_" + str(target), [
-            {"frame": 2, "op": "new-tab", "path": str(REMOTE)},
-            {"frame": 4, "op": "activate-tab", "tab": 3 - target}] +
-            right_click(8, "tab:" + str(target)) + click(13, "tab-menu-copy-path"))
-        assert copied["activeWorkspace"] == target
-        assert copied["clipboard"] == str((WORKING if target == 1 else REMOTE).resolve())
-        assert len(pages(copied)) == 2 and all(not page["dirty"] for page in pages(copied).values())
+        for target in [1, 2]:
+            active = 3 - target
+            target_path = WORKING if target == 1 else OTHER
+            active_path = OTHER if target == 1 else WORKING
+            suffix = str(target) + "_" + str(scale)
+            setup = [{"frame": 2, "op": "new-tab", "path": str(OTHER)},
+                     {"frame": 4, "op": "activate-tab", "tab": active},
+                     {"frame": 6, "op": "view", "zoom": 2.25, "x": 15, "y": 8}]
+            context = setup + right_click(9, "tab:" + str(target))
+
+            def assert_active_kept(report):
+                assert report["activeWorkspace"] == active
+                assert Path(report["current"]) == active_path
+                assert report["zoom"] == 2.25 and report["pan"] == [15, 8]
+                assert len(pages(report)) == 2 and all(not page["dirty"] for page in pages(report).values())
+
+            # Hold long enough to detect focus queued on press before release.
+            pressed = run(exe, "inactive_tab_press_" + suffix, context[:-1], scale=scale)
+            assert_active_kept(pressed)
+            menu = run(exe, "inactive_tab_menu_" + suffix, context, scale=scale)
+            assert_active_kept(menu)
+            assert "tab-menu-copy-path" in menu["controls"]
+            # The popup padding can cover the tab center; dismiss above it.
+            dismiss = [{**action, "y": 0.1} for action in click(15, "tab:" + str(active))]
+            cancelled = run(exe, "inactive_tab_cancel_" + suffix, context + dismiss, scale=scale)
+            assert_active_kept(cancelled)
+            assert "tab-menu-copy-path" not in cancelled["controls"]
+
+            for command, expected in [("tab-menu-copy-path", str(target_path.resolve())),
+                                      ("tab-menu-copy-name", target_path.stem)]:
+                copied = run(exe, "inactive_" + command + "_" + suffix,
+                             context + click(15, command), scale=scale)
+                assert_active_kept(copied)
+                assert copied["clipboard"] == expected
+
+            switched = run(exe, "inactive_tab_left_click_" + suffix,
+                           context + dismiss + click(19, "tab:" + str(target)), scale=scale)
+            assert switched["activeWorkspace"] == target and Path(switched["current"]) == target_path
+            opened = run(exe, "inactive_tab_open_new_" + suffix,
+                         context + click(15, "tab-menu-open-new-tab"), scale=scale)
+            assert len(pages(opened)) == 3 and opened["activeWorkspace"] == 3
+            assert Path(opened["current"]) == target_path
 
     relative = run(exe, "tab_copy_relative_path", right_click(4, "tab:1") + click(9, "tab-menu-copy-path"),
                    source=WORKING.relative_to(ROOT))
@@ -102,11 +136,13 @@ def main():
     assert copied["clipboard"] == str(spaced.resolve())
 
     for operation in ["new-tab", "new-prefab"]:
-        for command in ["tab-menu-copy-path", "tab-menu-open-directory"]:
+        for command in ["tab-menu-open-new-tab", "tab-menu-copy-name", "tab-menu-copy-path", "tab-menu-open-directory"]:
             disabled = run(exe, operation + "_disabled_" + command, [{"frame": 2, "op": operation}] +
+                           [{"frame": 4, "op": "activate-tab", "tab": 1}] +
                            right_click(6, "tab:2") + click(11, command))
-            assert not disabled["current"] and command in disabled["controls"]
-            assert not any("已复制绝对路径" in line or "已打开预制所在目录" in line for line in pages(disabled)[2]["log"])
+            assert disabled["activeWorkspace"] == 1 and Path(disabled["current"]) == WORKING
+            assert len(pages(disabled)) == 2 and not pages(disabled)[2]["current"] and command in disabled["controls"]
+            assert not any("已复制" in line or "已打开预制所在目录" in line for line in pages(disabled)[2]["log"])
 
     original_actions = [{"frame": 2, "op": "view", "zoom": 2.25, "x": 15, "y": 8}]
     blank = run(exe, "new_blank", original_actions + click(4, "tab-new"))
@@ -165,15 +201,18 @@ def main():
     conflict_actions = text_edit(2, "1:/_contentSize/width", "1.2.3", enter=False) + [
         {"frame": 8, "op": "new-tab", "path": str(WORKING)},
         {"frame": 10, "op": "set", "id": 1, "path": "/_contentSize/width", "value": 400},
-        {"frame": 12, "op": "activate-tab", "tab": 1}]
+        {"frame": 12, "op": "activate-tab", "tab": 1},
+        # Conflicts are detected when the retained draft is committed again.
+        {"frame": 14, "op": "activate-tab", "tab": 2},
+        {"frame": 16, "op": "activate-tab", "tab": 1}]
     invalid = run(exe, "invalid_draft_and_conflict", conflict_actions)
     assert invalid["drafts"] and invalid["document"][1]["_contentSize"]["width"] == 400
     assert "其他分页" in invalid["error"]
     recovered_draft = run(exe, "conflict_restore_current", conflict_actions + [
-        {"frame": 14, "op": "hover", "target": "1:/_contentSize/width"},
-        {"frame": 15, "op": "click", "target": "1:/_contentSize/width", "button": 1},
-        {"frame": 16, "op": "release", "target": "1:/_contentSize/width", "button": 1}] +
-        click(19, "draft-restore:1:/_contentSize/width"))
+        {"frame": 18, "op": "hover", "target": "1:/_contentSize/width"},
+        {"frame": 19, "op": "click", "target": "1:/_contentSize/width", "button": 1},
+        {"frame": 20, "op": "release", "target": "1:/_contentSize/width", "button": 1}] +
+        click(23, "draft-restore:1:/_contentSize/width"))
     assert recovered_draft["inspector"] and not recovered_draft["drafts"] and not recovered_draft["error"]
     assert recovered_draft["document"][1]["_contentSize"]["width"] == 400
 
