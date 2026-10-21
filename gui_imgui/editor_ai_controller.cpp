@@ -26,6 +26,7 @@ static void aiRecordTool(Application& app, const std::string& name, const ordere
 static void aiAfterTool(Application& app, const std::string& name, const ordered_json& args, ordered_json result, const std::shared_ptr<prefab_ai::BridgeRequest>& request = nullptr);
 static ordered_json aiColorValue(const uint8_t* pixel);
 static ordered_json aiImageColors(const pr::Image& image, const ordered_json* sample = nullptr);
+static uint64_t aiTokenValue(const ordered_json& value);
 static int aiResolveNode(const WorkspaceState& view, const ordered_json& value);
 static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, int id, const ordered_json& args, bool includeImage);
 
@@ -570,9 +571,63 @@ void announceAiCompletion(Application& app) {
     aiCompletionMessage(app, "编辑已完成：");
 }
 
+static std::string aiToolNodeName(Application& app, const std::string& tool, const ordered_json& args, const ordered_json& result) {
+    const bool tree = tool == "prefab_get_tree";
+    const bool properties = tool == "prefab_get_properties";
+    const bool visual = tool == "prefab_capture_node_screenshot" || tool == "prefab_inspect_node_visual";
+    if ((!tree && !properties && !visual) || (tree && !args.contains("root"))) return {};
+
+    // Successful reads already identify the actual target, including reference images.
+    if (result.value("ok", false)) {
+        const ordered_json* node = nullptr;
+        if (tree && result.contains("nodes") && result["nodes"].is_array() && !result["nodes"].empty()) node = &result["nodes"][0];
+        else if (visual && result.contains("data") && result["data"].is_object() && result["data"].contains("node")) node = &result["data"]["node"];
+        else if (properties && result.contains("object") && result["object"].is_object() && result["object"].contains("path")) node = &result["object"];
+        if (node && node->is_object() && node->contains("name") && (*node)["name"].is_string()) return (*node)["name"].get<std::string>();
+    }
+
+    // Components and failed reads need a validated reference in the request's document.
+    try {
+        const auto documentId = args.value("documentId", result.value("documentId", app.ai.target ? app.ai.target->identity() : ""));
+        const auto& bindings = app.ai.commands.documentBindings();
+        const auto binding = bindings.find(documentId);
+        if (binding == bindings.end() || !binding->second.document) return {};
+        const auto& document = *binding->second.document;
+        const auto& ref = args.at(tree ? "root" : "object");
+        if (!ref.is_object() || !ref.contains("id") || !ref["id"].is_number_integer() || !ref.contains("token")) return {};
+        const auto rawId = ref["id"].get<int64_t>();
+        if (rawId < std::numeric_limits<int>::min() || rawId > std::numeric_limits<int>::max()) return {};
+        int id = static_cast<int>(rawId);
+        const auto token = aiTokenValue(ref["token"]);
+        if (!token) return {};
+        if (id < 0) {
+            if (app.ai.commands.referenceNodes) for (const auto& node : app.ai.commands.referenceNodes(documentId))
+                if (node.value("id", 0) == id && node.contains("token") && aiTokenValue(node["token"]) == token) return node.value("name", "");
+            return {};
+        }
+        if (!document.validObject(id) || document.objectToken(id) != token) return {};
+        if (!isNode(document.doc.arr[id])) {
+            if (!properties) return {};
+            id = refId(document.doc.arr[id].value("node", ordered_json()));
+        }
+        if (document.validObject(id) && isNode(document.doc.arr[id])) return document.doc.arr[id].value("_name", "");
+    } catch (const std::exception&) {
+        // A display label must never turn an invalid tool request into a UI error.
+    }
+    return {};
+}
+
 static void aiRecordTool(Application& app, const std::string& name, const ordered_json& arguments, const ordered_json& result) {
     const bool ok = result.value("ok", false);
-    std::string summary = aiToolLabel(name) + (ok ? "：完成" : "：失败");
+    const auto node = aiToolNodeName(app, name, arguments, result);
+    std::string label = aiToolLabel(name);
+    if (!node.empty()) {
+        if (name == "prefab_get_properties") label = "读取[" + node + "]与组件属性";
+        else if (name == "prefab_inspect_node_visual") label = "分析[" + node + "]颜色";
+        else if (name == "prefab_capture_node_screenshot") label = "查看[" + node + "]截图";
+        else if (name == "prefab_get_tree") label = "查看[" + node + "]节点树";
+    }
+    std::string summary = label + (ok ? "：完成" : "：失败");
     if (ok && name == "prefab_apply_operations" && arguments.contains("operations")) summary += "（" + std::to_string(arguments["operations"].size()) + " 项操作，可撤销）";
     if (!ok && result.contains("error")) summary += "\n" + result["error"].value("message", result["error"].dump());
     if (app.ai.active) aiMessage(app, *app.ai.active, "操作", summary);
