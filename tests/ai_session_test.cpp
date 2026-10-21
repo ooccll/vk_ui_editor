@@ -23,6 +23,35 @@ static int fixture(Provider provider,bool resumed) {
     Json currentMcp, pendingPrompt;
     std::map<std::string, bool> pendingPermissions;
     int turns=0, inventoryPolls=0;
+    bool usageOnStop = false, usageRequested = false;
+    auto emitUsage = [&](int64_t used, const std::string& session = "fixture-session", const std::string& turnOverride = "") {
+        if (provider == Provider::Kscc) {
+            Json usage = {{"input_tokens", used - 7000}, {"cache_read_input_tokens", 5000}, {"cache_creation_input_tokens", 1000}, {"output_tokens", 1000}};
+            Json message = {{"id", "usage-" + std::to_string(used)}, {"model", "fixture"}, {"usage", usage}};
+            output({{"type", "stream_event"}, {"session_id", session}, {"event", {{"type", "message_start"}, {"message", message}}}});
+            output({{"type", "assistant"}, {"session_id", session}, {"message", message}});
+        } else if (provider == Provider::Codex) {
+            output({{"method", "thread/tokenUsage/updated"}, {"params", {{"threadId", session}, {"turnId", turnOverride.empty() ? turn : turnOverride},
+                {"tokenUsage", {{"last", {{"totalTokens", used}}}, {"total", {{"totalTokens", 999999}}}, {"modelContextWindow", 128000}}}}}});
+        } else output({{"method", "session/update"}, {"params", {{"sessionId", session}, {"update", {{"sessionUpdate", "usage_update"}, {"used", used}, {"size", 128000}}}}}});
+    };
+    auto ksccResult = [&] {
+        Json result = {{"type", "result"}, {"subtype", "success"}, {"session_id", "fixture-session"}};
+        if (usageRequested) result["modelUsage"] = {{"fixture", {{"contextWindow", 128000}}}};
+        output(result);
+    };
+    auto fixtureUsage = [&](const Json& request) {
+        const auto body = request.dump();
+        usageRequested = body.find("[usage") != std::string::npos;
+        usageOnStop = body.find("[usage-stop]") != std::string::npos;
+        if (!usageRequested || usageOnStop) return;
+        emitUsage(32000);
+        if (body.find("[usage-shrink]") != std::string::npos) emitUsage(8000);
+        if (body.find("[usage-stale]") != std::string::npos) {
+            emitUsage(999000, "foreign-session");
+            if (provider == Provider::Codex) emitUsage(999000, "fixture-session", "retired-turn");
+        }
+    };
     auto containsTurnInstructions = [](const Json& request) {
         const auto dumped = request.dump();
         return dumped.find("ToggleObject") != std::string::npos && dumped.find("UIAtlas2/Public") != std::string::npos &&
@@ -57,11 +86,13 @@ static int fixture(Provider provider,bool resumed) {
                     Json models=Json::array({Json{{"value","fixture"},{"displayName","Fixture"},{"supportedEffortLevels",{"low","high"}}}});
                     output(Json{{"type","control_response"},{"response",Json{{"subtype","success"},{"request_id",j["request_id"]},{"response",{{"models",models}}}}}});
                 }
-                if(subtype=="interrupt") output({{"type","result"},{"subtype","success"},{"session_id","fixture-session"}});
+                if(subtype=="interrupt") { if (usageOnStop) emitUsage(32000); ksccResult(); }
             }
             if(text(j,"type")=="user") {
                 if(!containsTurnInstructions(j)) { std::cerr<<"fixture prompt missing Prefab rules or property-edit instructions"<<std::endl; return 4; }
                 output({{"type","system"},{"subtype","init"},{"session_id","fixture-session"}});
+                fixtureUsage(j);
+                if (usageOnStop) continue;
                 if(j.dump().find("[crash]")!=std::string::npos) return 3;
                 if(j.dump().find("[hang]")!=std::string::npos) continue;
                 if(j.dump().find("[fail]")!=std::string::npos) {output({{"type","result"},{"subtype","error_during_execution"},{"is_error",true},{"result","fixture failure"}});continue;}
@@ -79,12 +110,12 @@ static int fixture(Provider provider,bool resumed) {
                 if (j.dump().find("[context-policy]") != std::string::npos) reply = policyReply(j);
                 output({{"type","stream_event"},{"event",{{"type","content_block_delta"},{"delta",{{"type","text_delta"},{"text",reply}}}}}});
                 output({{"type","assistant"},{"message",{{"content",Json::array({{{"type","text"},{"text",reply}}})}}}});
-                output({{"type","result"},{"subtype","success"},{"session_id","fixture-session"}});resumed=true;
+                ksccResult();resumed=true;
             }
             continue;
         }
         const auto method=text(j,"method");
-        if(method=="session/cancel") {output({{"id",pendingPrompt},{"result",{{"stopReason","cancelled"}}}});continue;}
+        if(method=="session/cancel") {if (usageOnStop) emitUsage(32000);output({{"id",pendingPrompt},{"result",{{"stopReason","cancelled"}}}});continue;}
         if(!j.contains("id")) continue;
         auto id=j["id"];Json result=Json::object();
         if(method.empty() && pendingPermissions.count(id.is_string()?id.get<std::string>():"")) {
@@ -161,7 +192,7 @@ static int fixture(Provider provider,bool resumed) {
             require(meta.at("agentProfile").at("injectDefaultTools")==false,"Grok tool scope expanded");
             resumed=method=="session/load";currentMcp=j["params"]["mcpServers"][0];result={{"sessionId","fixture-session"}};
         }
-        else if(method=="turn/interrupt") {output({{"id",id},{"result",Json::object()}});codexEnd("interrupted");continue;}
+        else if(method=="turn/interrupt") {if (usageOnStop) emitUsage(32000);output({{"id",id},{"result",Json::object()}});codexEnd("interrupted");continue;}
         else if(method=="session/set_config_option" && j.dump().find("reconnect-only")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32601},{"message","fixture requires reconnect"}}}});continue;}
         else if(method=="turn/start" || method=="session/prompt") {
             if(!containsTurnInstructions(j)) { std::cerr<<"fixture prompt missing Prefab rules or property-edit instructions"<<std::endl; return 4; }
@@ -176,6 +207,8 @@ static int fixture(Provider provider,bool resumed) {
                 require(j.at("params").at("approvalPolicy")=="never" &&
                     j.at("params").at("sandboxPolicy")==Json{{"type","dangerFullAccess"}},"Codex turn reverted to restricted permissions");
                 output({{"id",id},{"result",{{"turn",{{"id",turn}}}}}});
+                fixtureUsage(j);
+                if (usageOnStop) continue;
                 if(j.dump().find("[hang]")!=std::string::npos) continue;
                 if(j.dump().find("[question]")!=std::string::npos) {
                     output({{"id","fixture-question"},{"method","item/tool/requestUserInput"},{"params",{{"questions",Json::array({{{"id","choice"},{"header","Choice"},{"question","Choose one"},{"options",Json::array({{{"label","A"},{"description","First"}}})}}})}}}});continue;
@@ -184,6 +217,8 @@ static int fixture(Provider provider,bool resumed) {
                 output({{"method","item/completed"},{"params",{{"turnId",turn},{"item",{{"id","item"},{"type","agentMessage"},{"text",reply}}}}}});
                 codexEnd(j.dump().find("[bad-terminal]")!=std::string::npos?"unknown":"completed");continue;
             }
+            fixtureUsage(j);
+            if (usageOnStop) continue;
             if(j.dump().find("[hang]")!=std::string::npos) continue;
             if(j.dump().find("[permissions]")!=std::string::npos) {
                 auto names=permissionTools;names.push_back("bash");names.push_back("prefab_editor_other__tool");
@@ -332,6 +367,25 @@ int main(int argc,char** argv) {
             AiSession session;std::string error;SessionConfig c;c.provider=provider;c.exe=self;c.cwd=cwd;c.documentId="doc-a";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";
             require(session.discover(c,error),error);auto e=collect(session);require(successful(e),"discovery failed");bool models=false;for(auto& event:e) if(event.kind==EventKind::Models)models=!event.payload.empty();require(models,"models missing");checks+=2;
             require(session.start(c,"edit",error),error);e=collect(session);require(successful(e),"turn failed");require(response(e)=="HELLO","duplicate/missing streaming response");checks+=2;
+            for (const auto& scenario : std::vector<std::pair<std::string, int64_t>>{{"[usage]", 32000}, {"[usage-stale]", 32000}, {"[usage-shrink]", 8000}}) {
+                require(session.start(c, scenario.first, error), error);
+                auto usageEvents = collect(session); require(successful(usageEvents), "usage fixture turn failed");
+                ContextUsage latest; int reports = 0;
+                for (const auto& event : usageEvents) if (event.kind == EventKind::Usage) {
+                    latest = ContextUsage::fromJson(event.payload); ++reports;
+                    require(latest.used && *latest.used <= 32000, "foreign session or stale turn usage leaked");
+                }
+                require(reports > 0 && latest.used == scenario.second && latest.capacity == 128000, "usage event missing or accumulated");
+                checks += 2;
+            }
+            require(session.start(c, "[usage-stop]", error), error);
+            auto usageReady = GetTickCount64() + 3000;
+            while (!session.connected() && session.busy() && GetTickCount64() < usageReady) Sleep(5);
+            Sleep(150); session.cancel();
+            auto cancelledUsage = collect(session); ContextUsage stoppedUsage;
+            for (const auto& event : cancelledUsage) if (event.kind == EventKind::Usage) stoppedUsage = ContextUsage::fromJson(event.payload);
+            require(!successful(cancelledUsage) && stoppedUsage.used == 32000 && stoppedUsage.capacity == 128000, "terminal drain discarded final usage");
+            ++checks;
             if(provider!=Provider::Codex) {
                 require(session.start(c,"[permissions]",error),error);auto permissions=collect(session);
                 require(successful(permissions) && response(permissions)=="PERMISSIONS_OK","editor tool permissions were not automatically granted");++checks;

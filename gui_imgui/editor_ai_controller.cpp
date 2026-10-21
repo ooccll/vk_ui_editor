@@ -956,6 +956,7 @@ void pollAiTasks(Application& app) {
         case prefab_ai::EventKind::Status: app.ai.status = event.payload.is_object() && event.payload.contains("tool") ? aiToolLabel(event.payload.value("tool", event.text)) + "…" : event.text; break;
         case prefab_ai::EventKind::Connection: app.ai.active->connection = event.text; app.ai.status = event.text; break;
         case prefab_ai::EventKind::Models: aiUpdateModels(app.ai.preferences[app.ai.activeProvider], event.payload); break;
+        case prefab_ai::EventKind::Usage: app.ai.active->contextUsage = prefab_ai::ContextUsage::fromJson(event.payload); break;
         case prefab_ai::EventKind::Question:
             if (!app.ai.question.empty()) app.ai.active->session.replyQuestion(event.payload.value("requestId", ""), ordered_json::object());
             else { app.ai.question = event.payload; app.ai.nativeQuestionId = event.payload.value("requestId", ""); app.ai.answers.clear(); aiRevealPendingInteraction(*app.ai.active); }

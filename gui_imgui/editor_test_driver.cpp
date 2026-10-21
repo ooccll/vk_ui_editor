@@ -107,9 +107,11 @@ void recordUiControl(WorkspaceState& st, const std::string& name) {
 }
 
 static ordered_json aiTestReport(Application& app) {
+    ordered_json contextUsage = ordered_json::object();
     ordered_json histories = ordered_json::object(), drafts = ordered_json::object(), connections = ordered_json::object();
     ordered_json attachments = ordered_json::object();
     for (const auto& entry : app.ai.conversations) {
+        contextUsage[entry.first] = entry.second->contextUsage.json();
         histories[entry.first] = ordered_json::array(); drafts[entry.first] = entry.second->input; connections[entry.first] = entry.second->session.connected();
         attachments[entry.first] = ordered_json::array();
         for (const auto& item : entry.second->draftAttachments) attachments[entry.first].push_back({{"id", item.id}, {"name", item.name}, {"width", item.width}, {"height", item.height}, {"thumbnail", !item.thumbnailData.empty()}, {"bytes", item.data.size()}});
@@ -128,7 +130,7 @@ static ordered_json aiTestReport(Application& app) {
         }
     }
     return {{"busy", app.ai.active != nullptr}, {"cwd", app.ai.cwd}, {"target", app.ai.targetName}, {"provider", app.ai.provider}, {"histories", histories}, {"drafts", drafts}, {"attachments", attachments}, {"attachmentPreviewOpen", app.ai.attachmentPreviewConversation != nullptr}, {"attachmentPreviewLoaded", app.ai.attachmentPreviewLoaded && app.ai.attachmentPreviewSrv != nullptr}, {"attachmentPreviewSize", {app.ai.attachmentPreviewWidth, app.ai.attachmentPreviewHeight}}, {"connections", connections},
-        {"permission", int(app.ai.permission)}, {"activePermission", int(app.ai.activePermission)}, {"turnId", app.ai.turnId},
+        {"contextUsage", contextUsage}, {"permission", int(app.ai.permission)}, {"activePermission", int(app.ai.activePermission)}, {"turnId", app.ai.turnId},
         {"approval", app.ai.approval}, {"question", app.ai.question}, {"skillDirectories", app.ai.skillDirectories}, {"imeComposing", aiImeComposing(app)}, {"imeEnterBlocked", aiImeEnterBlocked(app)},
         {"editingFinished", app.ai.commands.editingFinished()}, {"summary", app.ai.commands.summary()},
         {"performance", {{"session", app.ai.performance.session}, {"tools", app.ai.performance.rows}, {"localPhases", app.ai.performance.localPhases},
@@ -242,6 +244,13 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
                         details["locateError"] = aiLocateChange(app, document, change, true); found = true;
                     }
         if (!found) error = "change record not found";
+    } else if (op == "ai-test-usage") {
+        auto& conversation = app.ai.active ? *app.ai.active : aiConversation(app, st);
+        if (!action.contains("turnId") || action.value("turnId", "") == app.ai.turnId) {
+            auto usage = action.value("usage", ordered_json::object());
+            usage["reportedAtMs"] = prefab_ai::ContextUsage::nowMs();
+            conversation.contextUsage = prefab_ai::ContextUsage::fromJson(usage);
+        }
     } else if (op == "ai-test-text") {
         if (!app.ai.active || !aiStopAfterEditing(app)) aiMessage(app, app.ai.active ? *app.ai.active : aiConversation(app, st), action.value("role", "AI"), action.value("text", ""), action.value("delta", false));
     } else if (op != "ai-test-state" && op != "ai-wait") error = "unknown AI test action";
@@ -249,6 +258,7 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
     details["selected"] = st.selection.selectedNodeId; details["ai_busy"] = aiDocumentBusy(app, st);
     auto& conversation = aiConversation(app, st);
     details["currentConversation"] = conversation.key; details["draft"] = conversation.input; details["inputHeight"] = conversation.inputHeight;
+    details["contextUsageTooltip"] = conversation.contextUsage.tooltip(prefab_ai::providerName(static_cast<prefab_ai::Provider>(conversation.provider)));
     details["aiTextSelection"] = aiHistorySelectedText(conversation);
     details["aiTextFocused"] = aiHistoryTextFocused(app, st);
     details["aiHistoryScrollY"] = conversation.historyScrollY; details["aiHistoryScrollMaxY"] = conversation.historyScrollMaxY;

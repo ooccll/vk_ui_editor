@@ -1,5 +1,6 @@
 #pragma once
 #include "json.hpp"
+#include "ai_context_usage.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -24,7 +25,7 @@ struct SessionConfig {
     bool exposeSkillResource = false;
     bool initialContextProvided = false;
 };
-enum class EventKind { Text, Status, Error, Models, Done, Question, Connection };
+enum class EventKind { Text, Status, Error, Models, Done, Question, Connection, Usage };
 struct SessionEvent {
     EventKind kind = EventKind::Status;
     std::string text;

@@ -198,6 +198,8 @@ struct AiSession::Impl {
     std::map<std::string,std::string> versions;
     SessionConfig config;
     std::string currentSession, currentTurn;
+    std::string usageModel;
+    ContextUsageTracker contextUsage;
     int serial=0;
     uint64_t turnSerial=0, questionSerial=0;
     Clock::time_point lastActivity=Clock::now();
@@ -236,6 +238,7 @@ struct AiSession::Impl {
         if(process) process->terminate();
         {std::lock_guard<std::mutex> lock(connectionMutex);process.reset();}
         currentSession.clear(); currentTurn.clear(); retiredTurns.clear();
+        usageModel.clear();
         if(!codexCatalogPath.empty()) {std::error_code error;std::filesystem::remove(codexCatalogPath,error);codexCatalogPath.clear();}
         codexCatalogModels.clear();
     }
@@ -272,6 +275,28 @@ struct AiSession::Impl {
              + mode+config.instructions+"\n"+prompt;
     }
     void send(HiddenProcess& p,const Json& j) { std::string error; if(!p.writeLine(j.dump(),error)) throw std::runtime_error("CLI 输入失败："+error); }
+    void trackUsage(const Json& j) {
+        if (!turnStarted) return;
+        bool updated = false;
+        if (config.provider == Provider::Kscc) {
+            const auto session = str(j, "session_id");
+            if (!session.empty() && session != currentSession) return;
+            updated = contextUsage.kscc(j, config.model);
+        } else {
+            const auto& data = member(j, "params");
+            const auto method = str(j, "method");
+            if (config.provider == Provider::Codex) {
+                if (method != "thread/tokenUsage/updated" || str(data, "threadId") != currentSession ||
+                    currentTurn.empty() || str(data, "turnId") != currentTurn || retiredTurns.count(str(data, "turnId"))) return;
+                updated = contextUsage.codex(data, usageModel);
+            } else {
+                if ((method != "session/update" && method != "x.ai/session/update" && method != "_x.ai/session/update") ||
+                    str(data, "sessionId") != currentSession || str(member(data, "update"), "sessionUpdate") != "usage_update") return;
+                updated = contextUsage.grok(member(data, "update"), usageModel);
+            }
+        }
+        if (updated) emit(EventKind::Usage, {}, contextUsage.snapshot.json());
+    }
     [[noreturn]] void cancelTurn(HiddenProcess& p, bool completed = false) {
         bool terminal = !turnStarted;
         try {
@@ -287,6 +312,7 @@ struct AiSession::Impl {
             if(state==ReadResult::Line) {
                 auto reply=Json::parse(line,nullptr,false);
                 if(!reply.is_object()) continue;
+                trackUsage(reply);
                 if(config.provider==Provider::Kscc) terminal=str(reply,"type")=="result";
                 else if(config.provider==Provider::Codex) {
                     const auto& ended=member(member(reply,"params"),"turn");
@@ -317,6 +343,7 @@ struct AiSession::Impl {
             auto j=Json::parse(line,nullptr,false);
             if(j.is_discarded() || !j.is_object()) continue; // banners are not protocol
             lastActivity=protocolNow();
+            trackUsage(j);
             return j;
         }
     }
@@ -551,7 +578,10 @@ struct AiSession::Impl {
         for(;;) {
             auto j=read(p,deadline); const auto type=str(j,"type");
             auto id=str(j,"session_id"); if(!id.empty()) {
-                if(!previous.empty() && id!=previous) throw std::runtime_error("kscc 未恢复原会话，本轮已停止。请显式新建对话后再试。");
+                if(!currentSession.empty() && id!=currentSession) {
+                    if(type=="system" && str(j,"subtype")=="init") throw std::runtime_error("kscc 未恢复原会话，本轮已停止。请显式新建对话后再试。");
+                    continue; // Delayed updates from another session are unrelated.
+                }
                 currentSession=id;sessions[sessionKey(config)]=id;
             }
             if(type=="stream_event") {
@@ -622,6 +652,7 @@ struct AiSession::Impl {
                 throw std::runtime_error("所选 Codex 模型不在当前工具配置目录中，请重新连接后选择列表中的模型。");
             if(!previous.empty()) request["threadId"]=previous;
             auto thread=rpc(p,previous.empty()?"thread/start":"thread/resume",request);
+            usageModel=str(thread,"model",str(request,"model"));
             currentSession=str(member(thread,"thread"),"id");
             if(currentSession.empty()) throw std::runtime_error("Codex 未返回线程 ID，协议不兼容。");
             if(!previous.empty() && currentSession!=previous) throw std::runtime_error("Codex 未恢复原会话，本轮已停止。请显式新建对话后再试。");
@@ -645,6 +676,7 @@ struct AiSession::Impl {
             throw std::runtime_error("所选 Codex 模型不在当前工具配置目录中，请重新连接后选择列表中的模型。");
         for(const auto& attachment:prompt.attachments) input.push_back(Json{{"type","image"},{"url",attachmentDataUrl(attachment)}});
         Json turn={{"threadId",currentSession},{"input",input},{"approvalPolicy","never"},{"sandboxPolicy",{{"type","dangerFullAccess"}}}};
+        if(!config.model.empty()) usageModel=config.model;
         if(!config.model.empty()) turn["model"]=config.model;
         if(!config.effort.empty()) turn["effort"]=config.effort;
         turnStarted=true;
@@ -667,6 +699,7 @@ struct AiSession::Impl {
         }
     }
     void grokModels(const Json& state) {
+        if(!str(state,"currentModelId").empty()) usageModel=str(state,"currentModelId");
         auto models=Json::array(); const auto& list=member(state,"availableModels");
         if(list.is_array()) for(const auto& m:list) {
             const auto& meta=member(m,"_meta"); auto efforts=Json::array();
@@ -730,6 +763,7 @@ struct AiSession::Impl {
             }
         }
         connectedConfig=config;
+        if(!config.model.empty()) usageModel=config.model;
         emit(EventKind::Status,"正在思考…");
         measurePrompt();
         auto result=rpc(p,"session/prompt",Json{{"sessionId",currentSession},{"prompt",Json::array({Json{{"type","text"},{"text",turnPrompt(prompt.text)}}})}},1800);
@@ -760,6 +794,7 @@ struct AiSession::Impl {
         if(c.turnId.empty()) c.turnId="turn-"+std::to_string(++turnSerial);
         {std::lock_guard<std::mutex> lock(timerMutex);pauseSources=0;pausedTime=Clock::duration{};}
         config=std::move(c); cancelled=false; editorFinished=false; currentTurn.clear();turnStarted=false;streamedItems.clear();ksccPartial=false;lastActivity=Clock::now();
+        contextUsage.beginTurn();
         {std::lock_guard<std::mutex> lock(mutex);pendingQuestion.clear();questionAnswered=false;}
         worker=std::thread([this,discovery,prompt=std::move(prompt)] {
             bool ok=true;

@@ -6,6 +6,7 @@
 #include "editor_ai_controller.h"
 #include "editor_ai_panel.h"
 #include "editor_preview.h"
+#include "editor_ai_context_usage.h"
 #include <fstream>
 
 namespace editor {
@@ -601,7 +602,8 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const float sendWidth = std::max(ImGui::CalcTextSize("发送").x, ImGui::CalcTextSize("停止").x) + style.FramePadding.x * 2;
     const float modelMinWidth = aiMenuButtonWidth("模型");
     const float plusWidth = ImGui::CalcTextSize("＋").x + style.FramePadding.x * 2;
-    const float toolbarMinWidth = plusWidth + modelMinWidth + sendWidth + style.ItemSpacing.x * 2;
+    const float usageWidth = ImGui::GetFrameHeight();
+    const float toolbarMinWidth = plusWidth + modelMinWidth + usageWidth + sendWidth + style.ItemSpacing.x * 3;
     const bool narrow = available - style.WindowPadding.x * 2 < toolbarMinWidth;
     const float selectedHeight = conversation.skills.empty() ? 0 : line;
     const float attachmentHeight = conversation.draftAttachments.empty() ? 0 : 104.0f * app.theme.scale;
@@ -719,15 +721,17 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const bool sendKey = !busy && !imeBlocked && inputActive && validated && enter && !io.KeyShift && !io.KeyAlt && !io.KeySuper && (app.ai.ctrlEnter ? io.KeyCtrl : !io.KeyCtrl);
     if (validated) conversation.focusInput = true;
     if (ImGui::Button("＋")) ImGui::OpenPopup("ai-plus-menu");
-    recordUiControl(st, "ai-plus"); ImGui::SameLine();
+    recordUiControl(st, "ai-plus");
     if (!narrow) ImGui::SameLine();
     auto& pref = app.ai.preferences[app.ai.provider];
     std::string model = pref.model.empty() ? std::string(prefab_ai::providerName(static_cast<prefab_ai::Provider>(app.ai.provider))) + " · 默认" : pref.model;
     if (!pref.effort.empty()) model += " · " + pref.effort;
-    const float modelWidth = std::max(modelMinWidth, ImGui::GetContentRegionAvail().x - sendWidth - style.ItemSpacing.x);
+    const float modelWidth = std::max(modelMinWidth, ImGui::GetContentRegionAvail().x - usageWidth - sendWidth - style.ItemSpacing.x * 2);
     if (aiMenuButton(model, "model", modelWidth)) ImGui::OpenPopup("ai-model-menu");
     recordUiControl(st, "ai-model"); recordUiControl(st, "ai-provider");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s%s", model.c_str(), busy ? "（下轮生效）" : "");
+    ImGui::SameLine();
+    drawAiContextUsage(app, st, conversation);
     ImGui::SameLine();
     const ImVec4* buttonColors = busy ? ui::kDangerButton : ui::kPrimaryButton;
     ImGui::PushStyleColor(ImGuiCol_Button, buttonColors[0]);

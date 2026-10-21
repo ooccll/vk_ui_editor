@@ -57,6 +57,7 @@ struct AiConversation {
     std::vector<AiMessage> messages;
     AiTextSelection textSelection;
     std::vector<std::string> skills;
+    prefab_ai::ContextUsage contextUsage;
     uint64_t nextMessage = 1;
     uint64_t nextAttachment = 1;
     ImGuiID inputId = 0;
