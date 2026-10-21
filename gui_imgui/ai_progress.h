@@ -156,7 +156,7 @@ struct AiProgressState {
         const auto second = static_cast<long long>((frozen ? finishedAt : now) / 1000);
         if (viewSecond == second && viewRevision == revision) return cachedView;
         viewSecond = second; viewRevision = revision;
-        cachedView.stage = std::string(progressPhaseName(phase)) + " · 已耗时 " + progressDuration(elapsed(now));
+        cachedView.stage = "已耗时 " + progressDuration(elapsed(now));
         const bool current = hostActive || humanWaiting || (!hostSeen && !cliTool.empty());
         cachedView.document = std::string(current ? "当前文档：" : hostSeen ? "最近处理：" : "任务文档：") + documentLabel;
         cachedView.path = documentPath;

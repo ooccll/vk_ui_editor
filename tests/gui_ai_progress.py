@@ -66,7 +66,7 @@ def main():
         expect(60000 <= final["humanWaitMs"] < 70000 and 90000 <= final["totalMs"] < 100000)
         expect(final["frozen"] and final["phase"] == "已停止" and not first["stalled"])
         expect(abs(final["totalMs"] - r["ai"]["performance"]["session"]["totalMs"]) < .01)
-        expect(any("总耗时" in m["text"] and "等待回答/确认" in m["text"] for rows in r["ai"]["histories"].values() for m in rows))
+        expect(any("总耗时" in m["text"] and "其中等待" not in m["text"] for rows in r["ai"]["histories"].values() for m in rows))
     run("multiple_questions_accumulate_wait_and_cancel", seed + [call(6, "ask_user", question="选择标题", options=["背包"]),
         action(8, "ai-test-clock", advanceMs=45000), event(10, "connecting"), action(12, "ai-test-state"),
         action(14, "ai-answer", text="背包"), action(16, "ai-test-clock", advanceMs=30000),
@@ -115,6 +115,9 @@ def main():
 
     def layout(r):
         controls = r["controls"]; p = controls["ai-progress"]; composer = controls["ai-composer"]
+        expect("ai-progress-document" not in controls and "ai-progress-activity" not in controls)
+        expect(r["ai"]["progress"]["stage"].startswith("已耗时 "))
+        expect(p == controls["ai-progress-stage"])
         expect(p[3] <= controls["ai-history"][1] and p[3] < composer[1])
         expect(controls["ai-input"][3] <= composer[3] and controls["ai-stop"][3] <= composer[3])
     for scale in (1, 1.5, 2):

@@ -1069,8 +1069,7 @@ void pollAiTasks(Application& app) {
             if (emptyDraft) aiRestoreFailedDraft(app, conversation, message);
         }
         if (!app.ai.completionAnnounced && !aiReadOnlyTurn(app)) aiCompletionMessage(app, success ? "本轮已结束：" : "本轮已停止：");
-        const auto elapsedText = "总耗时 " + prefab_ai::progressDuration(app.ai.progress.elapsed(progressEnd)) +
-            " · 其中等待回答/确认 " + prefab_ai::progressDuration(app.ai.progress.totalWait(progressEnd));
+        const auto elapsedText = "总耗时 " + prefab_ai::progressDuration(app.ai.progress.elapsed(progressEnd));
         bool appendedTime = false;
         for (auto it = app.ai.active->messages.rbegin(); it != app.ai.active->messages.rend(); ++it)
             if (it->turnId == app.ai.turnId && it->role == "完成") { it->text += "\n" + elapsedText; appendedTime = true; break; }

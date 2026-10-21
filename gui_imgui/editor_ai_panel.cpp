@@ -717,26 +717,9 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     recordUiControl(st, "ai-new-chat");
     if (busy) {
         const auto& progress = app.ai.progress.view(aiProgressNow(app));
-        ImGui::BeginGroup();
-        ImGui::TextWrapped("%s", progress.stage.c_str()); recordUiControl(st, "ai-progress-stage");
-        const auto position = ImGui::GetCursorScreenPos();
-        const float width = ImGui::GetContentRegionAvail().x;
-        ImGui::Dummy(ImVec2(width, ImGui::GetTextLineHeight()));
-        ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), position, ImVec2(position.x + width, position.y + ImGui::GetTextLineHeight()),
-            position.x + width, progress.document.c_str(), nullptr, nullptr);
-        recordUiControl(st, "ai-progress-document");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", progress.path.empty() ? progress.document.c_str() : progress.path.c_str());
-        if (app.ai.progress.humanWaiting) ImGui::TextWrapped("%s", progress.activity.c_str());
-        else {
-            const auto activityPosition = ImGui::GetCursorScreenPos();
-            ImGui::Dummy(ImVec2(width, ImGui::GetTextLineHeight()));
-            ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), activityPosition,
-                ImVec2(activityPosition.x + width, activityPosition.y + ImGui::GetTextLineHeight()), activityPosition.x + width,
-                progress.activity.c_str(), nullptr, nullptr);
-        }
-        recordUiControl(st, "ai-progress-activity");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", progress.activity.c_str());
-        ImGui::EndGroup(); recordUiControl(st, "ai-progress");
+        ImGui::TextUnformatted(progress.stage.c_str());
+        recordUiControl(st, "ai-progress-stage");
+        recordUiControl(st, "ai-progress");
         if (app.ai.active != &conversation) {
             if (ImGui::SmallButton("查看任务")) {
                 if (auto* view = aiTargetView(app)) { app.ai.provider = app.ai.activeProvider; app.ai.selectedConversations[app.ai.active->base] = app.ai.active->key; requestWorkspace(app, "activate", view->workspaceId); }
