@@ -14,6 +14,7 @@
 #include "editor_test_driver.h"
 #include "editor_ai_controller.h"
 #include "editor_ui.h"
+#include "editor_layout.h"
 #include "editor_directory_refresh.h"
 
 namespace editor {
@@ -393,6 +394,9 @@ static ordered_json workspaceStateJson(Application& app, const WorkspaceState& s
         {"move_placement", st.canvas.moveToolEnabled && st.canvas.movePlacementReady
             ? ordered_json::array({st.canvas.movePlacement.x, st.canvas.movePlacement.y}) : ordered_json()},
         {"horizontal_guides", st.canvas.guides->horizontal}, {"vertical_guides", st.canvas.guides->vertical}};
+    for (const auto& entry : {std::make_pair("left_ratio", st.panels.leftRatio),
+            std::make_pair("right_ratio", st.panels.rightRatio), std::make_pair("inspector_ratio", st.panels.inspectorRatio)})
+        if (std::isfinite(entry.second) && entry.second > 0.0f && entry.second < 1.0f) result[entry.first] = entry.second;
     if (st.preview.hasImage && validCanvasSize(st.canvas.lastCanvasSize))
         result["canvas_size"] = {st.canvas.lastCanvasSize.x, st.canvas.lastCanvasSize.y};
     return result;
@@ -489,6 +493,14 @@ void applyWorkspaceConfig(Application& app, WorkspaceState& st, const ordered_js
     st.panels.leftW = std::clamp(config.value("left_width", 300.0f), 160.0f, 900.0f) * app.theme.scale;
     st.panels.rightW = std::clamp(config.value("right_width", 300.0f), 200.0f, 900.0f) * app.theme.scale;
     st.panels.inspectorWidthBase = std::max(240.0f, config.value("inspector_width", 360.0f));
+    const auto ratio = [&](const char* key) {
+        const auto value = config.find(key);
+        if (value == config.end() || !value->is_number()) return 0.0f;
+        const float number = value->get<float>();
+        return std::isfinite(number) && number > 0.0f && number < 1.0f ? number : 0.0f;
+    };
+    st.panels.leftRatio = ratio("left_ratio"); st.panels.rightRatio = ratio("right_ratio");
+    st.panels.inspectorRatio = ratio("inspector_ratio"); st.panels.layoutReferenceW = 0.0f;
     st.panels.inspectorDocked = config.value("inspector_docked", false);
     st.panels.showInspector = st.panels.inspectorDocked || config.value("inspector", false);
     st.panels.logHeightBase = std::max(0.0f, config.value("log_height", kFooterBaseH));
@@ -667,9 +679,8 @@ static void closeWorkspace(Application& app, uint64_t id) {
         blank->search.indexExplicit = removed->search.indexExplicit; blank->statePath = removed->statePath;
         blank->disableState = removed->disableState; blank->search.autoIndex = removed->search.autoIndex;
         applyPreviewState(*blank, buildPreviewStateJson(*removed));
-        blank->panels.leftW = removed->panels.leftW; blank->panels.rightW = removed->panels.rightW;
+        inheritPanelWidths(blank->panels, removed->panels);
         blank->panels.logHeightBase = removed->panels.logHeightBase;
-        blank->panels.inspectorWidthBase = removed->panels.inspectorWidthBase;
         blank->search.directoryView = removed->search.directoryView;
         session.workspaces.push_back(std::move(blank));
     }
@@ -894,9 +905,8 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
                     }
                 }
                 workspace->disableState = source->disableState; workspace->search.autoIndex = source->search.autoIndex;
-                workspace->panels.leftW = source->panels.leftW; workspace->panels.rightW = source->panels.rightW;
+                inheritPanelWidths(workspace->panels, source->panels);
                 workspace->panels.logHeightBase = source->panels.logHeightBase;
-                workspace->panels.inspectorWidthBase = source->panels.inspectorWidthBase;
                 workspace->preview.centerContentByBounds = source->preview.centerContentByBounds;
                 workspace->search.directoryView = source->search.directoryView;
                 applyPreviewState(*workspace, buildPreviewStateJson(*source));

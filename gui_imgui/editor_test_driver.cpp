@@ -14,6 +14,7 @@
 #include "editor_ai_controller.h"
 #include "editor_capabilities.h"
 #include "editor_directory_refresh.h"
+#include "editor_layout.h"
 
 namespace editor {
 
@@ -524,9 +525,9 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         st.editing.pendingOpenPath = action.value("path", ""); st.editing.pendingAction = true;
         st.editing.pendingClose = st.editing.actionApproved = false;
     } else if (op == "close") app.platform.closeRequested = true;
-    else if (op == "panel") st.panels.rightW = action.value("width", st.panels.rightW);
-    else if (op == "inspector-panel") st.panels.inspectorWidthBase = action.value("width", st.panels.inspectorWidthBase * app.theme.scale) / app.theme.scale;
-    else if (op == "list-panel") st.panels.leftW = action.value("width", st.panels.leftW);
+    else if (op == "panel") setPanelPreferredWidth(app, st, WidthPanel::Node, action.value("width", st.panels.rightW));
+    else if (op == "inspector-panel") setPanelPreferredWidth(app, st, WidthPanel::Inspector, action.value("width", st.panels.inspectorWidthBase * app.theme.scale));
+    else if (op == "list-panel") setPanelPreferredWidth(app, st, WidthPanel::List, action.value("width", st.panels.leftW));
     else if (op == "list-scroll") {
         st.search.resultsScrollY = action.value("results", st.search.resultsScrollY);
         st.search.dynamicScrollY = action.value("dynamic", st.search.dynamicScrollY);
@@ -562,6 +563,17 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     else if (op == "preview-save") {
         if (!ensurePreviewPixels(st)) error="preview readback failed";
         else pr::writePngRgba(action.value("path",""),st.preview.lastImage,error);
+    }
+    else if (op == "layout-checkpoint") {
+        details["referenceWidth"] = st.panels.layoutReferenceW;
+        details["widths"] = {st.panels.listLayoutW, st.panels.canvasLayoutW, st.panels.nodeLayoutW, st.panels.inspectorLayoutW};
+        details["ratios"] = {st.panels.leftRatio, st.panels.rightRatio, st.panels.inspectorRatio};
+        details["canvasSize"] = {st.canvas.lastCanvasSize.x, st.canvas.lastCanvasSize.y};
+        details["controls"] = ordered_json::object();
+        for (const auto& entry : st.automation.testControls) {
+            const auto& r = entry.second;
+            details["controls"][entry.first] = {r.x, r.y, r.z, r.w};
+        }
     }
     else if (op == "preview-checkpoint") {
         ensurePreviewPixels(st);
@@ -614,7 +626,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         else if (key == "super") ImGui::GetIO().AddKeyEvent(ImGuiMod_Super, down);
         else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
         else if (key == "v") ImGui::GetIO().AddKeyEvent(ImGuiKey_V, down);
-        else if (key == "ctrl+n" || key == "ctrl+s" || key == "ctrl+alt+s" || key == "ctrl+c" || key == "ctrl+x" || key == "ctrl+v" || key == "ctrl+d" || key == "ctrl+z" || key == "ctrl+y" || key == "ctrl+up" || key == "ctrl+down") injectShotKey(key, down);
+        else if (key == "ctrl+n" || key == "ctrl+s" || key == "ctrl+alt+s" || key == "ctrl+c" || key == "ctrl+x" || key == "ctrl+v" || key == "ctrl+d" || key == "ctrl+z" || key == "ctrl+y" || key == "ctrl+up" || key == "ctrl+down" || key == "ctrl+plus" || key == "ctrl+minus" || key == "ctrl+0") injectShotKey(key, down);
         else {
             static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
                 {"keypad-enter", ImGuiKey_KeypadEnter},
@@ -688,6 +700,9 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
         {"nodePanelCollapsed", st.panels.nodePanelCollapsed}, {"nodePanelWidth", st.panels.rightW},
         {"inspectorPanelWidth", st.panels.inspectorLayoutW}, {"inspectorWidth", st.panels.inspectorWidthBase * app.theme.scale},
         {"listPanelCollapsed", st.panels.listPanelCollapsed}, {"listPanelWidth", st.panels.leftW},
+        {"layoutReferenceWidth", st.panels.layoutReferenceW},
+        {"layoutWidths", {st.panels.listLayoutW, st.panels.canvasLayoutW, st.panels.nodeLayoutW, st.panels.inspectorLayoutW}},
+        {"panelRatios", {st.panels.leftRatio, st.panels.rightRatio, st.panels.inspectorRatio}},
         {"logVisible", st.panels.logVisible}, {"logPanelHeight", st.panels.logLayoutH},
         {"listView", st.search.directoryView ? "directory" : "flat"},
         {"expandedDirectories", st.search.expandedDirectories},

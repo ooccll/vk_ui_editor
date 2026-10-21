@@ -553,12 +553,7 @@ void drawNodePanel(Application& app, WorkspaceState& st, float height, TreeHover
     // 固定本帧布局，标题按钮和双击在完成绘制后再切换，避免点击穿透。
     const bool inspectorVisible = st.panels.inspectorDocked;
     const auto& style = ImGui::GetStyle();
-    const float treeMax = std::max(st.panels.nodeLayoutW, st.panels.rightPanelBudget - st.panels.inspectorLayoutW);
-    float treeWidth = st.panels.nodeLayoutW;
-    splitterBar("##splitR", &treeWidth, std::min(treeWidth, 200.0f * app.theme.scale),
-                std::min(900.0f * app.theme.scale, treeMax), height, -1.0f);
-    if (treeWidth != st.panels.nodeLayoutW) st.panels.rightW = treeWidth;
-    if (ImGui::IsItemDeactivated()) saveGuiState(app, st);
+    drawPanelSplitter(app, st, WidthPanel::Node, height);
     recordUiControl(st, "node-panel-splitter");
     ImGui::BeginChild("##nodepanel", ImVec2(st.panels.nodeLayoutW, height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -621,14 +616,7 @@ void drawNodePanel(Application& app, WorkspaceState& st, float height, TreeHover
     recordUiControl(st, "node-panel");
 
     if (inspectorVisible) {
-        // 属性栏独立占宽，拖动仅改变其偏好宽度，节点树保持原宽度。
-        const float maxWidth = std::max(st.panels.inspectorLayoutW,
-            st.panels.rightPanelBudget - st.panels.nodeLayoutW);
-        float width = st.panels.inspectorLayoutW;
-        splitterBar("##splitInspector", &width, std::min(width, 240.0f * app.theme.scale),
-                    maxWidth, height, -1.0f);
-        if (width != st.panels.inspectorLayoutW) st.panels.inspectorWidthBase = std::max(240.0f, width / app.theme.scale);
-        if (ImGui::IsItemDeactivated()) saveGuiState(app, st);
+        drawPanelSplitter(app, st, WidthPanel::Inspector, height);
         recordUiControl(st, "inspector-splitter");
         ImGui::BeginChild("##inspector-panel", ImVec2(st.panels.inspectorLayoutW, height), ImGuiChildFlags_None,
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);

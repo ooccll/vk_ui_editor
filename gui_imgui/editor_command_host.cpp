@@ -244,8 +244,10 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         v.injectLua=p.value("lua",v.injectLua);v.dynamicOverlay=v.injectLua;v.noText=!p.value("text",!v.noText);v.showBackground=p.value("background",v.showBackground);v.sprites=p.value("sprites",v.sprites);v.cocosCanvas=p.value("cocosCanvas",v.cocosCanvas);v.centerContentByBounds=p.value("centerContent",v.centerContentByBounds);
         if(p.contains("listVisible"))setListPanelVisible(app,view,p["listVisible"]);if(p.contains("nodeVisible"))setNodePanelVisible(app,view,p["nodeVisible"]);
         if(p.contains("inspectorVisible"))setInspectorVisible(app,view,p["inspectorVisible"]);if(p.contains("inspectorDocked"))setInspectorDocked(app,view,p["inspectorDocked"]);if(p.contains("logVisible"))setLogVisible(app,view,p["logVisible"]);
-        panels.leftW=std::clamp(p.value("listWidth",panels.leftW),160.f*app.theme.scale,900.f*app.theme.scale);panels.rightW=std::clamp(p.value("nodeWidth",panels.rightW),200.f*app.theme.scale,900.f*app.theme.scale);
-        panels.inspectorWidthBase=std::clamp(p.value("inspectorWidth",panels.inspectorWidthBase),200.f,900.f);panels.logHeightBase=std::max(24.f,p.value("logHeight",panels.logHeightBase));view.search.directoryView=p.value("directoryView",view.search.directoryView);
+        if(p.contains("listWidth"))setPanelPreferredWidth(app,view,WidthPanel::List,std::max(160.f*app.theme.scale,p["listWidth"].get<float>()));
+        if(p.contains("nodeWidth"))setPanelPreferredWidth(app,view,WidthPanel::Node,std::max(200.f*app.theme.scale,p["nodeWidth"].get<float>()));
+        if(p.contains("inspectorWidth"))setPanelPreferredWidth(app,view,WidthPanel::Inspector,std::max(240.f,p["inspectorWidth"].get<float>())*app.theme.scale);
+        panels.logHeightBase=std::max(24.f,p.value("logHeight",panels.logHeightBase));view.search.directoryView=p.value("directoryView",view.search.directoryView);
         if(p.contains("treeScroll")){panels.treeScrollY=p["treeScroll"].get<float>();panels.restoreTreeScroll=true;}if(p.contains("listScroll")){view.search.resultsScrollY=p["listScroll"].get<float>();view.search.restoreResultsScroll=true;}
         if(p.contains("treeScrollX")){view.automation.treeScrollX=p["treeScrollX"].get<float>();panels.restoreTreeScroll=true;}
         if(p.contains("inspectorScroll")){panels.inspectorScrollY=p["inspectorScroll"].get<float>();panels.restoreInspectorScroll=true;}

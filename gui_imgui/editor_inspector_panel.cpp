@@ -234,11 +234,7 @@ void drawLegacyInspectorPanel(Application& app, WorkspaceState& st, float height
         return;
     }
 
-    float width = st.panels.nodeLayoutW;
-    splitterBar("##splitR", &width, std::min(width, 200.0f * app.theme.scale),
-                std::min(900.0f * app.theme.scale, st.panels.rightPanelBudget), height, -1.0f);
-    if (width != st.panels.nodeLayoutW) st.panels.rightW = width;
-    if (ImGui::IsItemDeactivated()) saveGuiState(app, st);
+    drawPanelSplitter(app, st, WidthPanel::Node, height);
     recordUiControl(st, "node-panel-splitter");
     ImGui::BeginChild("##nodepanel", ImVec2(st.panels.nodeLayoutW, height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);

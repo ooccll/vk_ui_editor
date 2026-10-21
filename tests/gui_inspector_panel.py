@@ -170,7 +170,7 @@ def main():
         name = f"narrow_window_{scale}"
         narrow = run(exe, name, opened + [{"frame": 12, "op": "viewport-size", "width": 1280, "height": 800}], scale=scale)
         layout(narrow, name)
-        assert narrow["inspectorWidth"] == 360 * scale
+        assert abs(narrow["inspectorWidth"] - narrow["panelRatios"][2] * narrow["layoutReferenceWidth"]) <= 1
         for panel, keys in [("node-panel", [TOGGLE, "node-panel-toggle"]),
                             ("inspector-panel", ["inspector-language-zh", "inspector-language-en"])]:
             c = narrow["controls"]
@@ -284,16 +284,20 @@ def main():
     legacy = copy.deepcopy(persisted)
     legacy["workspaces"][0].pop("inspector_width")
     legacy["workspaces"][0].pop("inspector_docked")
+    for field in ("left_ratio", "right_ratio", "inspector_ratio"):
+        legacy["workspaces"][0].pop(field, None)
     state.write_text(json.dumps(legacy), encoding="utf-8")
     old = run(exe, "legacy_width_default", state=state, restore=True)
     assert old["inspector"] and old["inspectorWidth"] == 360 and not old["inspectorDocked"]
     assert "back" in old["controls"]
     oversized = copy.deepcopy(persisted)
     oversized["workspaces"][0]["inspector_width"] = 10000
+    oversized["workspaces"][0].pop("inspector_ratio", None)
     state.write_text(json.dumps(oversized), encoding="utf-8")
     bounded = run(exe, "bounded_without_losing_preference", state=state, restore=True)
     layout(bounded, "bounded_without_losing_preference")
-    assert bounded["inspectorPanelWidth"] < 10000 and bounded["inspectorWidth"] == 10000
+    assert 0 < bounded["inspectorPanelWidth"] < bounded["layoutReferenceWidth"]
+    assert 0 < bounded["panelRatios"][2] < 1
     print("All parallel inspector scenarios passed; screenshots and reports:", OUT)
 
 

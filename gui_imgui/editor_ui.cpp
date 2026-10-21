@@ -60,16 +60,6 @@ void prepareUiFrame(Application& app, WorkspaceState& st, bool& wantQuit) {
     st.selection.treeHoverPath.clear();   // 每帧重建；节点树稍后悬停时再填
     st.panels.inspectorConflictClick = st.panels.inspectorUi.conflictAt(ImGui::GetIO().MousePos);
     st.panels.inspectorUi.controlRects.clear();
-    // DPI 变化（拖到另一块屏）时，面板宽度按比例跟随，保持视觉比例不突变
-    if (st.panels.appliedUiScale <= 0.0f) {
-        st.panels.appliedUiScale = app.theme.scale;
-    } else if (app.theme.scale != st.panels.appliedUiScale) {
-        const float k = app.theme.scale / st.panels.appliedUiScale;
-        st.panels.leftW = std::max(160.0f * app.theme.scale, st.panels.leftW * k);
-        st.panels.rightW = std::max(160.0f * app.theme.scale, st.panels.rightW * k);
-        st.panels.appliedUiScale = app.theme.scale;
-    }
-    st.panels.leftW = std::max(st.panels.leftW, minListPanelWidth(app));
 }
 
 void beginMainWindow() {
@@ -105,17 +95,7 @@ UiLayout beginWorkspaceColumns(Application& app, WorkspaceState& st) {
     // 右收起时一直铺到窗口右边；否则按旧口径给右侧面板留位。
     const float colLeft = leftCollapsed ? 0.0f : padX;
     const float splitSpace = 6.0f + style.ItemSpacing.x * 2.0f;
-    const float leftMinimum = (leftCollapsed ? 0.0f : st.panels.leftW + splitSpace + 2 * padX) + 260.0f * app.theme.scale;
-    const float rightBudget = std::max(2.0f, full.x - std::min(leftMinimum, full.x * 0.55f) -
-        splitSpace * (st.panels.inspectorDocked ? 2 : 1));
-    st.panels.rightPanelBudget = rightBudget;
-    st.panels.nodeLayoutW = rightCollapsed ? 0.0f : std::min(st.panels.rightW, rightBudget);
-    st.panels.inspectorLayoutW = 0.0f;
-    if (!rightCollapsed && st.panels.inspectorDocked) {
-        const float inspectorMin = std::min(240.0f * app.theme.scale, rightBudget * 0.55f);
-        st.panels.nodeLayoutW = std::min(st.panels.rightW, rightBudget - inspectorMin);
-        st.panels.inspectorLayoutW = std::min(st.panels.inspectorWidthBase * app.theme.scale, rightBudget - st.panels.nodeLayoutW);
-    }
+    calculateWorkspaceWidths(app, st, full.x);
     const float colRight = rightCollapsed
         ? full.x + padX * 2.0f
         : padX + full.x - st.panels.nodeLayoutW - splitSpace -
@@ -137,7 +117,7 @@ void reportWorkspaceLayout(Application& app, const WorkspaceState& st, const UiL
         std::fprintf(stderr,
                      "[layout] 窗口内容宽=%.0f 左列=%.0f 左缘=%.0f 右缘=%.0f 节点树=%.0f  (uiScale=%.2f)\n",
                      full.x, leftColW, colLeft, colRight,
-                     rightCollapsed ? 0.0f : st.panels.rightW, app.theme.scale);
+                     st.panels.nodeLayoutW, app.theme.scale);
     }
 }
 

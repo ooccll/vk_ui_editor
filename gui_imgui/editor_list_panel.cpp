@@ -699,10 +699,7 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
     // 不跟随鼠标横向移动，也不会压在列表文字上。
     std::string rowTip;
     bool showRowTip = false;
-    const float listAvailable = ImGui::GetContentRegionAvail().x;
-    const float listWidth = std::min(st.panels.leftW, std::max(minListPanelWidth(app), listAvailable -
-        std::min(260.0f * app.theme.scale, listAvailable * 0.5f) - 6.0f - ImGui::GetStyle().ItemSpacing.x * 2));
-    ImGui::BeginChild("##list", ImVec2(listWidth, height), ImGuiChildFlags_None,
+    ImGui::BeginChild("##list", ImVec2(st.panels.listLayoutW, height), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     const float frame = ImGui::GetFrameHeight();
     const float toggleX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - frame;
@@ -732,7 +729,7 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
     if (st.panels.aiPanelSelected) {
         drawAiPanel(app, st);
         ImGui::EndChild(); recordUiControl(st, "list-panel");
-        splitterBar("##splitL", &st.panels.leftW, minListPanelWidth(app), 700.0f * app.theme.scale, height, +1.0f);
+        drawPanelSplitter(app, st, WidthPanel::List, height);
         recordUiControl(st, "list-splitter");
         if (collapse) setListPanelVisible(app, st, false);
         return;
@@ -898,7 +895,7 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
     recordUiControl(st, "list-panel");
     // 列表列｜画布列之间的分隔条：它的左缘就是列表的视觉右边界。子窗口自身的 item 矩形不含
     // 右侧滚动条，右缘会少算一截（实测少 13px，提示框会缩在列表里），所以用分隔条来定位。
-    splitterBar("##splitL", &st.panels.leftW, minListPanelWidth(app), 700.0f * app.theme.scale, height, +1.0f);
+    drawPanelSplitter(app, st, WidthPanel::List, height);
     recordUiControl(st, "list-splitter");
     const float listRightX = ImGui::GetItemRectMin().x;
     // 提示框在列表外绘制：工具提示窗口不受子窗口裁剪，位置也不会被表/子窗口改写。

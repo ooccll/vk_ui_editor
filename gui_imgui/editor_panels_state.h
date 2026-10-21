@@ -54,11 +54,12 @@ struct PanelState {
     std::vector<int> expandTreePath;
     bool expandTreePending = false;
 
-    float leftW = 300.0f;       // 左侧列表展开时的宽度，收起时保留
-    float rightW = 300.0f;      // 节点树宽度，收起时保留
-    float inspectorWidthBase = 360.0f; // 属性栏偏好宽度（96 DPI），窗口夹取不覆盖偏好
-    float rightPanelBudget = 0.0f;
-    float nodeLayoutW = 0.0f, inspectorLayoutW = 0.0f; // 本帧实际宽度
+    float leftW = 300.0f, rightW = 300.0f; // 比例对应的偏好宽度，兼容旧会话
+    float inspectorWidthBase = 360.0f; // 属性栏偏好宽度（96 DPI）
+    float leftRatio = 0.0f, rightRatio = 0.0f, inspectorRatio = 0.0f; // 0：等待旧宽度初始化
+    float layoutReferenceW = 0.0f; // 标准展开布局扣除间距、内边距后的净宽度
+    float listLayoutW = 0.0f, nodeLayoutW = 0.0f, inspectorLayoutW = 0.0f, canvasLayoutW = 0.0f;
+    float listMinW = 0.0f, nodeMinW = 0.0f, inspectorMinW = 0.0f, canvasMinW = 0.0f;
     bool logVisible = true;
     float logHeightBase = kFooterBaseH; // 用户指定的底部高度（96 DPI），小窗口临时夹取不覆盖偏好
     float logLayoutH = 0.0f;    // 本帧实际底部预留高度（测试报告）

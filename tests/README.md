@@ -1082,6 +1082,19 @@ python tests/gui_inspector_panel.py
 夹具、截图和报告位于 `tests/out/gui_inspector_panel/`，不修改项目源预制。
 
 
+## gui_panel_resize.py — 窗口缩放与面板比例
+
+```cmd
+python tests/gui_panel_resize.py
+```
+
+通过原生 `viewport-size`、真实分隔条输入及 `layout-checkpoint` 检查预制列表、预览、节点树和并排属性栏。
+覆盖三档 DPI 下的窗口放大、缩小及往返、极小窗口约束后恢复、三条分隔条的新比例及松开即保存、
+收起时缩放再展开、并排属性栏切换、分页独立/继承、关闭最后分页、重启恢复、旧会话与无效比例回退。
+会话可选字段 `left_ratio`、`right_ratio`、`inspector_ratio` 优先于兼容宽度字段；
+报告的 `layoutReferenceWidth`、`layoutWidths` 和 `panelRatios` 分别表示比例基准、实际四栏宽度和用户偏好比例。
+同时核对实际控件矩形及预制内容未修改；截图和报告保存在 `tests/out/gui_panel_resize/`。
+
 ## AI 布局控制与完成前验收
 
 `ai_layout_verification_test.cpp` 与 `ai_editor_commands_test.cpp` 使用相同链接命令构建（替换测试源码和输出名）。专项覆盖按轴识别父级 Layout/自身 Widget、字段别名、禁用与隐藏、组件查询、批内套壳与新对象、原子回滚、撤销/重做，以及跨文档、过期/无关证据、最新几何与图片、无变化操作和验收后完成。
