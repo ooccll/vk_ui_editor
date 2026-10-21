@@ -430,7 +430,11 @@ void EditorCommands::attachDocument(std::shared_ptr<inspector::EditDocument> doc
 }
 
 void EditorCommands::detachDocument(const std::string& documentId) {
-    if (documentId.empty() || documentId == boundDocumentId_) return;
+    if (documentId.empty())return;
+    if(documentId == boundDocumentId_) {
+        if(!extendedTask_)return;
+        document_.reset();boundDocumentId_.clear();selectedNodes_.clear();selectedTokens_.clear();
+    }
     documentBindings_.erase(documentId);
 }
 
@@ -655,7 +659,9 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
     for(const auto& item:editorCapabilities())if(item["command"]==command){definition=&item;break;}
     require(definition,"unknown_command","未知命令，请先查询能力清单："+command);
     require(args.contains("parameters"),"invalid_arguments","缺少 parameters");
-    try { validateCommandValue(args["parameters"],(*definition)["inputSchema"]); }
+    auto commandSchema=(*definition)["inputSchema"];
+    if(command=="property.apply")for(const auto& tool:editorToolSchemas(false))if(tool["name"]=="prefab_apply_operations")commandSchema["properties"]["operations"]=tool["inputSchema"]["properties"]["operations"];
+    try { validateCommandValue(args["parameters"],commandSchema); }
     catch(const std::exception& e){throw CommandError("invalid_arguments",e.what());}
     const auto& p=args["parameters"];
     const auto request=stringField(args,"requestId");
@@ -711,7 +717,7 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
         result=executeCommandCallback(args);
     }
     if(result.value("ok",false)) {
-        result["command"]=command; result["requestId"]=request;
+        result["command"]=command; result["commandRequestId"]=request;if(!result.contains("requestId"))result["requestId"]=request;
         if(target) {
             result["documentId"]=target->identity(); result["revision"]=target->revision;
             if(before->revision!=target->revision) {
@@ -759,6 +765,10 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
                 if(args.contains("command") && item["command"]!=stringField(args,"command"))continue;
                 item["available"]=item.value("core",false)||bool(executeCommandCallback);
                 item["requiresDocument"]=item["scope"]=="document";
+                if(item["requiresDocument"].get<bool>()&&!std::any_of(documentBindings_.begin(),documentBindings_.end(),[](const auto& entry){return entry.second.document&&entry.second.document->hasDocument();})) {
+                    item["available"]=false;item["unavailableReason"]="需要先打开或新建目标预制";
+                }
+                if(item["command"]=="property.apply")for(const auto& tool:editorToolSchemas(false))if(tool["name"]=="prefab_apply_operations")item["inputSchema"]["properties"]["operations"]=tool["inputSchema"]["properties"]["operations"];
                 if(!args.contains("category")&&!args.contains("command"))item.erase("inputSchema");
                 list.push_back(std::move(item));
             }
@@ -767,6 +777,8 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
         if (tool == "prefab_wait_job" || tool == "prefab_cancel_job" || tool == "prefab_finish_task") {
             if(taskFinished_&&tool=="prefab_finish_task")return completion_;
             require(!taskFinished_,"editing_finished","本轮任务已结束"); extendedTask_=true;
+            if(tool!="prefab_finish_task")require(!stringField(args,"jobId").empty(),"invalid_arguments","jobId 不能为空");
+            if(args.contains("timeoutMs"))require(args["timeoutMs"].is_number_integer()&&args["timeoutMs"].get<int64_t>()>=0&&args["timeoutMs"].get<int64_t>()<=30000,"invalid_arguments","timeoutMs 必须在 0 到 30000 之间");
             require(bool(taskCallback),"unavailable","任务服务未连接");
             auto result=taskCallback({{"tool",tool},{"arguments",args}});
             if(tool=="prefab_finish_task" && result.value("ok",false)) {

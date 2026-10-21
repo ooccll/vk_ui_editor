@@ -158,6 +158,7 @@ def main():
         tool(16, "get_tree", args={}), command(19, "asset.nine_slice", {"uuid": "20000000-0000-4000-8000-000000000000"}),
         command(22, "asset.nine_slice", {"uuid": "20000000-0000-4000-8000-000000000000", "left": 1, "right": 2, "top": 3, "bottom": 4}),
         command(25, "asset.preview", {"uuid": "20000000-0000-4000-8000-000000000000"}),
+        command(26, "asset.preview", {"path": str(PROJECT / "assets/Texture/input.png")}),
         command(28, "asset.search", {"query": "input", "type": "cc.SpriteFrame"}, envelope={"requestId": "asset-query"}),
         action(30, "wait", ms=150),
         command(33, "asset.search", {"query": "input", "type": "cc.SpriteFrame"}, envelope={"requestId": "asset-query"}),
@@ -181,6 +182,28 @@ def main():
     failed = values(report)[-1]
     assert not failed["ok"] and failed["status"] == "failed" and failed["error"]["code"] == "job_failed"
     assert not failed["result"]["ok"], "background failure was reported as success"
+
+    report = run("search_and_workspace_commands", [action(3,"ai-prompt",text="重建索引并搜索预制，调整分页"), action(4,"ai-test-begin"),
+        command(7,"search.rebuild",record="index"), action(10,"wait",ms=500), tool(13,"wait_job",args={},jobFrom="index"),
+        command(17,"search.query",{"query":"Other"}), command(20,"search.results"),
+        command(23,"document.open",{"path":str(OTHER)},record="opened"),
+        tool(28,"wait_document",args={"timeoutMs":0},requestFrom="opened"), command(31,"search.similar"),
+        command(34,"workspace.new",record="blank"), tool(40,"wait_job",args={},jobFrom="blank"),
+        command(44,"workspace.activate",{"id":3}), command(48,"workspace.reorder",{"ids":[3,1,2]}),
+        command(52,"workspace.close",{"id":3}), command(56,"workspace.directory",{"path":str(PREFABS)}),
+        tool(61,"finish_task",args={}), action(66,"ai-test-complete")],frames=75)
+    assert all(r.get("ok") for r in values(report)), [r for r in values(report) if not r.get("ok")]
+    assert len(tabs.pages(report))==1 and tabs.pages(report)[1]["document"]==fixture(), "search replaced the task document or retained an unused AI background page"
+    assert any(r.get("total",0)>0 for r in values(report)), "search returned no results"
+    report=run("negative_save_intent",[action(3,"ai-prompt",text="修改标题，不保存"),action(4,"ai-test-begin"),
+        command(7,"property.apply",{"operations":[{"op":"set_property","object":{"id":1},"path":"/_name","value":"Unsaved"}]}),
+        command(10,"document.save"),action(14,"ai-answer",text="取消"),tool(18,"finish_task",args={}),action(23,"ai-test-complete")],frames=32)
+    assert values(report)[1]["error"]["code"]=="user_input_required" and report["dirty"],"negative save intent granted file write permission"
+    report=run("cli_completion_waits_for_background_jobs",[action(3,"ai-prompt",text="导出所有切图"),action(4,"ai-test-begin"),
+        command(7,"export.slices",{"path":str(PROJECT/"early-done-slices")}),action(7,"ai-test-complete"),action(9,"ai-wait",timeoutMs=10000)],frames=32)
+    messages=[m for history in report["ai"]["histories"].values() for m in history]
+    assert not report["ai"]["busy"] and any("后台任务已完成" in m["text"] for m in messages),"CLI completion discarded a pending job result"
+    assert list((PROJECT/"early-done-slices").rglob("*.png")),"background export did not finish"
     print("All production AI command GUI checks passed.", flush=True)
 
 

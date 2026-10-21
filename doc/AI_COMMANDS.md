@@ -1,0 +1,63 @@
+# AI 制作功能与界面命令清单
+
+AI 与菜单、快捷键共用现有编辑、搜索、预览、资源和导出实现。下面的清单覆盖当前制作功能与界面操作；模型、连接、技能和对话设置仍由用户管理。
+
+## 调用方式
+
+1. `prefab_get_capabilities({turnId})` 返回分组命令摘要、前置条件与可用状态。指定 `category` 或完整 `command` 获取参数 schema；无文档时仍可发现所有命令，需要文档的命令会注明不可用原因。
+2. `prefab_execute_command({turnId,command,parameters,requestId,...})` 执行命令。文档命令携带 `documentId`；文档编辑、保存、复制携带 `expectedRevision`。对象使用工具返回的 `{id,token}`。`workspaceId` 可明确指定同一文档的哪个视图。
+3. 相同成功 `requestId` 与原参数重试只返回收据。不同参数必须换 ID。返回值的 `commandRequestId` 表示此次命令；打开文档返回的 `requestId` 保留为异步打开请求 ID，用于 `prefab_wait_document`。
+4. 后台操作返回 `jobId`。调用 `prefab_wait_job({turnId,jobId,timeoutMs})`，默认在宿主等待 10 秒，最多 30 秒，0 为立即查询。`loading=true` 表示仍未完成；失败返回真实错误和结果。可取消任务使用 `prefab_cancel_job`；不能中断的工作明确报告，不伪装成已取消。
+5. 完成所有编辑、检查、要求的保存和后台任务后，使用 `prefab_finish_task({turnId})`。它不自动保存。原 MCP 工具及 `prefab_finish_editing` 保持兼容；新连续任务避免提前封口。
+
+跨预制复制示例（ID、token、revision 均取自本轮实际读取结果）：
+
+```json
+{
+  "turnId": "本轮标识",
+  "command": "node.copy_to",
+  "documentId": "目标文档标识",
+  "expectedRevision": 12,
+  "requestId": "copy-branch-1",
+  "parameters": {
+    "sourceDocumentId": "源文档标识",
+    "sourceRevision": 5,
+    "nodes": [{"id": 6, "token": 101}],
+    "parent": {"id": 8, "token": 202}
+  }
+}
+```
+
+该操作直接复制完整子树、组件和保真数据，沿用现有引用重映射与子树外引用处理规则，父子重复选择按原规则去重，目标一次提交、一步撤销。它不使用或覆盖共享节点剪贴板、系统剪贴板。
+
+## 功能覆盖清单
+
+每组列出用户可调用的命令及对应行为。底层属性和资源类型继续以现有组件 schema、资源目录及实际环境为准。
+
+- **节点编辑与树操作**：`node.copy_to`、`node.copy`、`node.cut`、`node.duplicate`、`node.delete`、`node.create`、`node.move`、`node.step`、`node.paste`、`node.clipboard`、`node.select`、`node.visibility`、`node.tree`。覆盖多选、完整复制、剪切、副本、上下移与跨父级移动、最近一批及指定历史粘贴、清空历史、选择定位、预览显隐、名称搜索及全部/指定节点展开收起。
+- **组件与属性**：`component.copy`、`component.paste`、`component.clipboard`、`component.remove`、`property.apply`。覆盖组件复制/粘贴、同类型覆盖、复制条目删除和清空、依赖删除预检、实际删除；`property.apply` 复用 `prefab_apply_operations` 的完整操作 schema，覆盖属性、数组、资源/对象引用、添加和删除组件。粘贴批次任一条目无效时不提交其它条目。
+- **预制文件**：`document.new`、`document.open`、`document.save`、`document.save_node`、`document.undo`、`document.redo`。覆盖空预制新建、后台打开、普通保存、首次选择保存路径、节点另存预制、撤销和重做。打开文档沿用真实路径发现与加载流程，保存仍执行草稿和文件类型等原有校验。
+- **分页与目录**：`workspace.list`、`workspace.new`、`workspace.activate`、`workspace.close`、`workspace.reorder`、`workspace.directory`。覆盖分页/最近修改读取、空白分页、新建/切换/关闭/排序、切换根目录。关闭最后一份含未保存内容的文档必须明确 `unsaved=save|discard|cancel`，不会默默丢弃。
+- **搜索和索引**：`search.query`、`search.similar`、`search.results`、`search.dynamic_open`、`search.rebuild`。覆盖文件名/文字/图片资源搜索、结构/功能筛选、相似搜索、结果和动态 Widget 读取/打开、后台重建索引。AI 查询不会自动用第一条结果替换任务文档。
+- **画布、布局与辅助工具**：`view.get`、`view.set`、`guides.set`、`measure.get`。覆盖预览大小、缩放/平移/适配、标尺/间距/移动工具、线框/名称、Lua 动态、文字/背景/图片、根坐标/居中方式、面板显示/停靠/尺寸、列表目录视图/展开、界面缩放、属性语言、列表/树/属性滚动、当前文件定位、辅助线与测距。原本持久化的偏好继续持久化，临时画布尺寸不新增持久化。
+- **临时参考图**：`reference.create`、`reference.update`、`reference.move`、`reference.remove`。覆盖文件导入、位置/尺寸/不透明度（0～1）/显隐调整、上下移、重挂父级和删除；仍不写进 prefab，也不参与布局。
+- **动画与特效**：`animation.list`、`animation.control`、`sfx.control`。覆盖动画列表/状态读取、播放/停止/时间定位，以及特效播放/停止/定位/重试。需要工具原有的动画资源或客户端特效环境。
+- **日志与程序界面**：`log.read`、`log.copy`、`clipboard.write`、`application.info`、`application.reveal`、`application.close`。覆盖日志读取/复制、名称/路径等文字复制、版本/环境/路径范围读取、资源管理器定位和关闭工具。退出在任务结果送达后执行，仍保留未保存内容处理。
+- **资源查询、预览与九宫格**：`asset.search`、`asset.preview`、`asset.nine_slice`。覆盖资源 UUID/路径/类型搜索、SpriteFrame 原图、字体文字试样/字号/背景、九宫格边距读取和应用。九宫格复用现有元数据写入与冲突校验；AI 使用独立编辑实例，避免覆盖用户选择器的草稿。
+- **导出与生成**：`export.screenshot`、`export.node`、`export.slices`、`export.ccreator`。覆盖界面 PNG、节点原图/九宫格拉伸图、全预制切图、保存并生成 Ccreator。截图与界面导出共用实现并排除临时参考图；长任务读取发送时的快照。
+- **图集与 KTX**：`atlas.list`、`atlas.configuration`、`atlas.inspect`、`atlas.configure`、`atlas.create`、`atlas.import`、`atlas.rename`、`atlas.delete`、`atlas.pack`、`atlas.ktx`、`atlas.refresh`。覆盖浏览、工具/输出目录查询、输入与目标预检、图集/KTX 面板打开关闭和显示设置、新建图集、导入 PNG/目录、改名、移入回收站、后台打包、PNG 转 KTX、刷新全部 Atlas。执行复用原工具链、命名规则、输出校验与回滚；AI 与界面写任务互斥。
+
+## 文件与任务边界
+
+- 默认输入/输出范围为当前项目、项目已配置资源入口、工具既有输出目录。用户在本轮明确指定的额外路径才加入范围；模型自己传参数不能授权新路径。路径按 Windows 实际解析结果校验，避免 `..` 和目录联接绕过。
+- 普通编辑不落盘。要求保存、生成或另存时才调用保存；覆盖/删除对象不明确时通过现有 AI 提问界面补充。已经明确要求的操作不重复确认；取消提问不授予路径或执行权限。
+- 编辑命令校验轮次、文档身份、revision 和 token。当前任务的受校验调用可保存/撤销，人工界面的任务锁保持生效。切页、关闭、另存路径变化不会把旧引用自动改指向别的文档。
+- 任务结束前检查后台结果；CLI 提前结束时，宿主仍等待已经启动的后台任务并显示实际结果。停止只取消可取消任务，已提交的内存修改和文件产物保留并如实返回。关闭分页后移除对应的文档绑定，避免继续编辑已关闭对象。原始 PNG 可通过 `asset.preview(path=...)` 直接预览，不要求先有 UUID；`atlas.list` 支持 offset/limit 并返回 total/hasMore，完整浏览不会静默截断。
+
+## 验收入口
+
+- `tests/ai_editor_commands_test.cpp`：跨预制引用/未知字段/组件保真、父子去重、原子失败、一步撤销/重做、版本/token/轮次过期、审批、重放、异步请求身份、资源加载收据、空白任务与关闭文档。
+- `python tests/gui_ai_commands.py`：生产 GUI 分发下的复制—编辑—保存—导出、普通修改不保存、空白分页新建保存、路径取消、图集文件管理、参考图与九宫格、节点另存、后台错误，以及搜索/索引/分页连续流程。
+- `python tests/ai_capability_coverage.py`：核对本清单与实际 GUI 返回的能力列表一致，新增功能不会只接入代码而漏记清单，或只写清单却没有命令。
+- `python tests/gui_ai_commands_live.py --provider kscc|codex|grok`：使用本机 CLI 登录和默认模型进行真实发现及跨预制复制，核对一步撤销/重做和源文件未保存。
+- 现有 `gui_ai_panel.py`、`gui_ai_performance.py`、`gui_workspace_tabs.py`、`gui_node_clipboard.py`、`gui_component_clipboard.py`、`gui_nine_slice.py`、`gui_ccreator_export.py`、`gui_atlas_tools.py` 继续验证原界面和底层流程。

@@ -1045,7 +1045,8 @@ void pollAiTasks(Application& app) {
             }
         } catch (const std::exception& e) { app.ai.progress.endTool("工具调用", false, aiProgressNow(app)); aiReply(request, aiFailure(e.what())); }
     }
-    bool finished = app.ai.simulated && (app.ai.cancelling || app.ai.simulatedDone), success = app.ai.simulatedDone && app.ai.simulatedSuccess && !app.ai.cancelling;
+    bool finished = app.ai.cliDone || (app.ai.simulated && (app.ai.cancelling || app.ai.simulatedDone));
+    bool success = (app.ai.cliDone ? app.ai.cliSuccess : app.ai.simulatedDone && app.ai.simulatedSuccess) && !app.ai.cancelling;
     for (const auto& event : app.ai.active->session.drainEvents()) {
         if (!event.turnId.empty() && event.turnId != app.ai.turnId) continue;
         aiObserveProgressEvent(app, event);
@@ -1062,10 +1063,12 @@ void pollAiTasks(Application& app) {
             break;
         case prefab_ai::EventKind::Done:
             finished = true; success = event.payload.value("success", false);
+            app.ai.cliDone=true;app.ai.cliSuccess=success;
             if (event.payload.contains("performance")) app.ai.performance.session = event.payload["performance"];
             break;
         }
     }
+    if(finished&&!app.ai.cancelling&&commandJobsPending(app)){finished=false;app.ai.status="正在等待后台任务的实际结果…";}
     if (finished) {
         const auto progressEnd = aiProgressNow(app);
         app.ai.progress.finish(progressEnd, success, app.ai.cancelling);
@@ -1157,6 +1160,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     app.ai.nextToolPollAt = 0;
     app.ai.activeProvider = app.ai.provider; app.ai.activePermission = app.ai.permission;
     app.ai.cancelling = false; app.ai.simulated = simulate; app.ai.simulatedDone = false; app.ai.simulatedSuccess = true;
+    app.ai.cliDone=app.ai.cliSuccess=false;
     app.ai.completionAnnounced = app.ai.finishStopSent = false; app.ai.finishAt = 0; app.ai.finishingReply.reset();
     app.ai.commands.referenceNodes = [&app](const std::string& documentId) -> ordered_json {
         // 与节点工具使用同一视图，避免多分页显示同一文档时拿到另一份参考图池。
@@ -1190,7 +1194,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
             std::error_code pathError;
             if (requested.extension() != ".prefab" || !commandPathAllowed(app,requested.u8string()))
                 return {{"ok", false}, {"error", {{"code", "path_denied"}, {"message", "只能打开本轮项目或用户指定路径内的 .prefab"}}}};
-            if (!app.ai.searchedPrefabPaths.count(workspacePathKey(requested.u8string())))
+            if (!app.ai.searchedPrefabPaths.count(workspacePathKey(requested.u8string())) && !commandExplicitPathAllowed(app,requested.u8string()))
                 return {{"ok", false}, {"error", {{"code", "path_not_searched"},
                     {"message", "必须先调用 prefab_search_resources，并使用 type=cc.Prefab 返回的 items[].path 原样打开；不能根据文件名猜目录"}}}};
             if (!fs::is_regular_file(requested, pathError))

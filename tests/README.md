@@ -201,6 +201,8 @@ gui_imgui/build/reference_scene_test.exe
 
 ## AI 编辑：会话、权限、技能与交互
 
+完整制作命令回归：先构建 debug，然后运行 `python tests/gui_ai_commands.py` 和 `python tests/ai_capability_coverage.py`。覆盖能力发现、跨预制保真复制、批量组件、撤销重做、连续保存导出、空白工作区、路径授权取消、图集文件操作、参考图、九宫格、搜索与分页任务。真实 CLI 验收为 `python tests/gui_ai_commands_live.py --provider kscc`，也可选择 `codex` 或 `grok`；测试仅使用隔离 fixture，核对源文件不变和整次复制一步撤销。功能清单见 `doc/AI_COMMANDS.md`。
+
 上下文占用验证：`zig c++ -std=c++17 -O0 -w -Igui_imgui -Ithird_party/nlohmann tests/ai_context_usage_test.cpp -o tests/out/ai_context_usage_test.exe` 后运行生成的 exe；覆盖三种计数口径、重复消息、缓存、缺失/异常字段和模型切换。`ai_session_test.cpp` 同时检查真实协议事件的会话/轮次隔离、压缩回落和停止时的尾部统计。`python tests/gui_ai_context_usage.py` 检查圆环、悬停提示、对话独立性、失败/停止保留以及多档缩放和窄面板布局，产物位于 `tests/out/gui_ai_context_usage/`。
 
 从项目根目录执行以下命令。GUI 回归使用默认 `gui_imgui/build/vk_ui_editor_debug.exe`，也可通过 `--exe` 指定；需要更新 GUI 时先执行 `gui_imgui\build.cmd debug`。若运行中的工具锁住默认构建输出，先关闭该工具进程，再使用默认目录构建。发布版 `vk_ui_editor.exe` 不包含这些测试入口。

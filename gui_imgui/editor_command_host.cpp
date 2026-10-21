@@ -65,7 +65,7 @@ void readUserPaths(CommandHostState& state,const std::string& prompt) {
 }
 bool requested(const CommandHostState& state,std::initializer_list<const char*> words) {
     auto text=state.prompt;for(auto& c:text)c=char(std::tolower((unsigned char)c));
-    for(const auto word:words)for(const auto prefix:{"不要","不允许","禁止","无需","不用","不需要","do not ","don't "})if(text.find(std::string(prefix)+word)!=std::string::npos)return false;
+    for(const auto word:words)for(const auto prefix:{"不","不要","不允许","禁止","无需","不用","不需要","do not ","don't "})if(text.find(std::string(prefix)+word)!=std::string::npos)return false;
     for(const auto word:words)if(text.find(word)!=std::string::npos)return true;return false;
 }
 WorkspaceState& hostView(Application& app,const ordered_json& args) {
@@ -90,9 +90,9 @@ ordered_json rootRefs(WorkspaceState& view,const std::vector<int>& roots) {
 void guardPath(Application& app,const std::string& raw) {
     requireHost(!raw.empty()&&commandPathAllowed(app,raw),"路径未在本轮授权范围内："+raw+"。请向用户确认此路径，不能通过命令参数自行授权。","path_denied");
 }
-ordered_json question(Application& app,const ordered_json& args,const std::string& text) {
+ordered_json question(Application& app,const ordered_json& args,const std::string& text,ordered_json options=ordered_json::array({"允许本次操作","取消"})) {
     app.ai.commandHost->pending=args;
-    return {{"ok",false},{"error",{{"code","user_input_required"},{"message",text}}},{"question",text},{"options",{"允许本次操作","取消"}}};
+    return {{"ok",false},{"error",{{"code","user_input_required"},{"message",text}}},{"question",text},{"options",options}};
 }
 std::shared_ptr<HostJob> newJob(Application& app,const std::string& kind,uint64_t workspace=0) {
     auto& state=*app.ai.commandHost;requireHost(state.jobs.size()<256,"后台任务记录已满");auto job=std::make_shared<HostJob>();
@@ -113,12 +113,18 @@ bool saveForCommand(Application& app,WorkspaceState& view,const ordered_json& p)
     return saveEditedPrefab(app,view,&choice);
 }
 ordered_json viewState(const WorkspaceState& v) {
-    return {{"workspaceId",v.workspaceId},{"documentId",v.editDocument?v.editDocument->identity():""},{"zoom",v.canvas.zoom},{"panX",v.canvas.pan.x},{"panY",v.canvas.pan.y},
+    ordered_json result={{"workspaceId",v.workspaceId},{"documentId",v.editDocument?v.editDocument->identity():""},{"zoom",v.canvas.zoom},{"panX",v.canvas.pan.x},{"panY",v.canvas.pan.y},
         {"canvasWidth",v.canvas.previewCanvasWidth},{"canvasHeight",v.canvas.previewCanvasHeight},{"ruler",v.canvas.showRuler},{"spacing",v.canvas.showSpacing},{"moveTool",v.canvas.moveToolEnabled},
         {"wireframe",v.canvas.showWireframe},{"names",v.canvas.showNames},{"lua",v.preview.injectLua},{"text",!v.preview.noText},{"background",v.preview.showBackground},{"sprites",v.preview.sprites},
         {"cocosCanvas",v.preview.cocosCanvas},{"centerContent",v.preview.centerContentByBounds},{"listVisible",!v.panels.listPanelCollapsed},{"nodeVisible",!v.panels.nodePanelCollapsed},
         {"inspectorVisible",v.panels.showInspector},{"inspectorDocked",v.panels.inspectorDocked},{"logVisible",v.panels.logVisible},{"listWidth",v.panels.leftW},{"nodeWidth",v.panels.rightW},
         {"inspectorWidth",v.panels.inspectorWidthBase},{"logHeight",v.panels.logHeightBase},{"directoryView",v.search.directoryView},{"horizontal",v.canvas.guides->horizontal},{"vertical",v.canvas.guides->vertical},{"guidesVisible",v.canvas.guides->visible}};
+    result["selectedNodes"]=ordered_json::array();for(const auto& entry:v.selection.selectedNodes)result["selectedNodes"].push_back({{"id",entry.first},{"token",entry.second}});
+    result["hiddenNodes"]=v.selection.hiddenNodes;result["forcedVisibleNodes"]=v.selection.forcedVisibleNodes;
+    result["nodeQuery"]=v.panels.nodeSearchBuf;result["expandedDirectories"]=v.search.expandedDirectories;
+    result["treeScroll"]=v.panels.treeScrollY;result["treeScrollX"]=v.automation.treeScrollX;result["inspectorScroll"]=v.panels.inspectorScrollY;result["listScroll"]=v.search.resultsScrollY;
+    result["query"]=v.search.executedQuery;result["structure"]=v.search.selStructure;result["function"]=v.search.selFunction;
+    return result;
 }
 ordered_json executeHost(Application& app,const ordered_json& args) {
     auto& state=*app.ai.commandHost;const auto command=args.at("command").get<std::string>();const auto& p=args.at("parameters");
@@ -130,7 +136,7 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     if(p.contains("inputs"))for(const auto& path:p["inputs"])guardPath(app,path);
     const bool confirmed=state.confirmed.count(fingerprint(args));
     const bool saveCommand=command=="document.save"||command=="document.save_node"||command=="export.ccreator";
-    if(saveCommand&&!confirmed&&!requested(state,{"保存","另存","生成","save","export","导出"}))return question(app,args,"本次任务尚未要求保存。是否执行 "+command+"？");
+    if(saveCommand&&!confirmed&&!requested(state,{"保存","另存","生成","save","generate"}))return question(app,args,"本次任务尚未要求保存。是否执行 "+command+"？");
     if(command=="atlas.delete"&&!confirmed) {
         const auto name=u8path(p.at("path").get<std::string>()).filename().u8string();
         if(!requested(state,{"删除","回收站","清理","delete","remove"})||state.prompt.find(name)==std::string::npos)
@@ -184,7 +190,7 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         const auto& all=app.session.componentClipboard.entries();std::vector<inspector::ComponentSnapshot> entries=all;
         if(p.contains("entries")){entries.clear();for(const auto& id:p["entries"]){auto found=std::find_if(all.begin(),all.end(),[&](const auto& e){return e.entryId==id;});requireHost(found!=all.end(),"组件复制列表已失效");entries.push_back(*found);}}
         requireHost(!entries.empty(),"没有可粘贴的组件");inspector::ComponentPasteResult pasted;
-        const auto error=doc.applyAtomic([&](auto& staged){pasted=staged.pasteComponents(objectId(view,p["node"]),entries);return pasted.error;});requireHost(error.empty(),error);
+        const auto error=doc.applyAtomic([&](auto& staged){pasted=staged.pasteComponents(objectId(view,p["node"]),entries);for(const auto& item:pasted.items)if(!item.error.empty())return item.error;return pasted.error;});requireHost(error.empty(),error);
         result["items"]=ordered_json::array();for(const auto& item:pasted.items)result["items"].push_back({{"entryId",item.entryId},{"type",item.type},{"id",item.targetId},{"overwritten",item.overwritten},{"clearedReferences",item.clearedReferences},{"error",item.error}});
     } else if(command=="component.remove") {
         const int node=objectId(view,p["node"]),component=objectId(view,p["component"]);const auto removed=p.value("inspect",false)?doc.inspectRemoveComponent(node,component):doc.removeComponent(node,component);
@@ -205,7 +211,7 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     } else if(command=="workspace.close") {
         auto* target=workspaceById(app,p["id"].get<uint64_t>());requireHost(target,"分页不存在");
         if(target->editDocument->dirty()&&!hasOtherDocumentViews(app,*target)) {
-            const auto choice=p.value("unsaved","");if(choice.empty())return question(app,args,"此分页存在未保存内容，请明确选择保存、放弃或取消后重新调用。\n"+target->currentName);
+            const auto choice=p.value("unsaved","");if(choice.empty())return question(app,args,"此分页存在未保存内容，请明确选择保存、放弃或取消后重新调用。\n"+target->currentName,ordered_json::array({"保存","放弃","取消"}));
             if(choice=="cancel")return fail("cancelled","已取消关闭分页");
             if(choice=="save")requireHost(saveForCommand(app,*target,p),target->editing.saveError);else target->editDocument->discard();
         }
@@ -218,7 +224,8 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         requireHost(fs::is_directory(u8path(p["path"].get<std::string>())),"目录不存在");view.prefabRoot=p["path"].get<std::string>();++view.search.directoryGeneration;
         view.search.indexPath.clear();view.search.indexExplicit=false;view.search.indexLoaded=false;configureWorkspaceIndex(view);refreshList(view);saveGuiState(app,view);
     } else if(command=="search.query"||command=="search.similar") {
-        if(command=="search.query"){std::snprintf(view.search.searchBuf,sizeof(view.search.searchBuf),"%s",p.at("query").get<std::string>().c_str());view.search.selStructure=p.value("structure","");view.search.selFunction=p.value("function","");runSearch(app,view);}else runFindSimilar(app,view);
+        if(command=="search.query"){std::snprintf(view.search.searchBuf,sizeof(view.search.searchBuf),"%s",p.at("query").get<std::string>().c_str());view.search.selStructure=p.value("structure","");view.search.selFunction=p.value("function","");}
+        requireHost(prepareCommandSearch(view,command=="search.similar"),view.logging.log.empty()?"搜索失败，请检查索引":view.logging.log.back(),"search_failed");
         result["count"]=view.search.results.size();result["status"]=view.search.resultInfo;
     } else if(command=="search.results") {
         result["items"]=ordered_json::array();const auto offset=p.value("offset",size_t(0)),limit=p.value("limit",size_t(100));
@@ -240,6 +247,9 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         panels.leftW=std::clamp(p.value("listWidth",panels.leftW),160.f*app.theme.scale,900.f*app.theme.scale);panels.rightW=std::clamp(p.value("nodeWidth",panels.rightW),200.f*app.theme.scale,900.f*app.theme.scale);
         panels.inspectorWidthBase=std::clamp(p.value("inspectorWidth",panels.inspectorWidthBase),200.f,900.f);panels.logHeightBase=std::max(24.f,p.value("logHeight",panels.logHeightBase));view.search.directoryView=p.value("directoryView",view.search.directoryView);
         if(p.contains("treeScroll")){panels.treeScrollY=p["treeScroll"].get<float>();panels.restoreTreeScroll=true;}if(p.contains("listScroll")){view.search.resultsScrollY=p["listScroll"].get<float>();view.search.restoreResultsScroll=true;}
+        if(p.contains("treeScrollX")){view.automation.treeScrollX=p["treeScrollX"].get<float>();panels.restoreTreeScroll=true;}
+        if(p.contains("inspectorScroll")){panels.inspectorScrollY=p["inspectorScroll"].get<float>();panels.restoreInspectorScroll=true;}
+        if(p.contains("expandedDirectories"))view.search.expandedDirectories=p["expandedDirectories"].get<std::set<std::string>>();
         if(p.contains("uiScale"))applyUiScale(app,p["uiScale"].get<float>());
         if(p.contains("language"))app.session.inspectorLanguage=p["language"]=="zh"?inspector::InspectorLanguage::Chinese:inspector::InspectorLanguage::English;
         if(p.value("revealFile",false))requestCurrentPrefabReveal(view);v.previewInvalidated=true;saveGuiState(app,view);result["state"]=viewState(view);
@@ -275,13 +285,15 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         const auto path=documentContextPath(view);result["data"]=view.panels.inspectorUi.searchAssets(path,p);
         if(p.value("type","")=="cc.Prefab")for(const auto& item:result["data"].value("items",ordered_json::array()))if(item.contains("path"))app.ai.searchedPrefabPaths.insert(workspacePathKey(item["path"]));
     } else if(command=="asset.preview"||command=="asset.nine_slice") {
-        const auto prefab=documentContextPath(view);const auto index=pr::AssetIndex::forPrefab(prefab);const auto uuid=p.at("uuid").get<std::string>();
+        const auto prefab=documentContextPath(view);const auto index=pr::AssetIndex::forPrefab(prefab);const auto uuid=p.value("uuid","");
+        requireHost(!uuid.empty()||(command=="asset.preview"&&!p.value("path","").empty()),"请提供资源 uuid 或图片 path","invalid_arguments");
         if(command=="asset.nine_slice") {
             const auto* sprite=index->resolveSpriteFrame(uuid);requireHost(sprite,"图片资源不存在");guardPath(app,sprite->plist+".meta");
             inspector::Inspector editor;result=editor.editNineSlice(prefab,p);if(result.value("changed",false))invalidateResourcePreviews(app,view,true);
         } else {
             pr::Image image;std::string error;
-            if(const auto* frame=index->resolveSpriteFrame(uuid)) {pr::AtlasCache atlas(*index);requireHost(atlas.getSpriteImage(*frame,image),"无法解码图片资源");}
+            if(!p.value("path","").empty())requireHost(pr::decodeImage(p["path"],image,error),error);
+            else if(const auto* frame=index->resolveSpriteFrame(uuid)) {pr::AtlasCache atlas(*index);requireHost(atlas.getSpriteImage(*frame,image),"无法解码图片资源");}
             else {inspector::FontPreviewSettings settings;settings.text=p.value("text","");settings.automatic=settings.text.empty();settings.size=p.value("size",32.f);settings.light=p.value("light",false);pr::GlyphEngine engine;inspector::FontPreviewMetadata metadata;requireHost(inspector::renderFontPreview(prefab,uuid,settings,engine,image,metadata,error),error);result["font"]={{"family",metadata.family},{"missing",metadata.missing}};}
             result["data"]=aiCommandImage(app,image);
         }
@@ -297,12 +309,23 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         launchJob(app,job,[path,hash]{return ccreator::generate(path,hash);});return jobStarted(job);
     } else if(command=="atlas.list") {
         const auto path=p.value("path",(u8path(atlasProjectRoot(view))/"UIAtlas2").u8string());guardPath(app,path);requireHost(fs::is_directory(u8path(path)),"图集目录不存在");result["items"]=ordered_json::array();
-        auto add=[&](const auto& entry){if(result["items"].size()<2000)result["items"].push_back({{"path",entry.path().u8string()},{"directory",entry.is_directory()}});};
-        if(p.value("recursive",false)){for(const auto& e:fs::recursive_directory_iterator(u8path(path)))add(e);}else for(const auto& e:fs::directory_iterator(u8path(path)))add(e);
+        std::vector<fs::directory_entry> entries;
+        if(p.value("recursive",false)){for(const auto& e:fs::recursive_directory_iterator(u8path(path)))entries.push_back(e);}else for(const auto& e:fs::directory_iterator(u8path(path)))entries.push_back(e);
+        std::sort(entries.begin(),entries.end(),[](const auto& a,const auto& b){return a.path().u8string()<b.path().u8string();});
+        const auto offset=p.value("offset",size_t(0)),limit=p.value("limit",size_t(2000));
+        for(size_t i=offset;i<entries.size()&&i-offset<limit;++i)result["items"].push_back({{"path",entries[i].path().u8string()},{"directory",entries[i].is_directory()}});
+        result["offset"]=offset;result["total"]=entries.size();result["hasMore"]=offset<entries.size()&&entries.size()-offset>limit;
+    } else if(command=="atlas.configuration") {result=atlas::configuration(p.value("pack",true));
+    } else if(command=="atlas.inspect") {
+        atlas::Request request;request.pack=p.value("pack",true);request.inputs=p["inputs"].get<std::vector<std::string>>();request.output=p["output"];request.name=p.value("name","");request.recursive=p.value("recursive",false);result=atlas::inspect(request);
     } else if(command=="atlas.pack"||command=="atlas.ktx"||command=="atlas.refresh") {
         requireHost(!atlas::editorBusy(),"已有图集任务正在运行","resource_busy");
         const auto project=atlasProjectRoot(view);guardPath(app,project);
         atlas::Request request;request.pack=command!="atlas.ktx";request.inputs=p.value("inputs",std::vector<std::string>{});request.output=p.value("output","");request.name=p.value("name","");request.recursive=p.value("recursive",false);request.overwrite=p.value("overwrite",false);
+        if(command!="atlas.refresh") {
+            const auto preview=atlas::inspect(request);if(!preview.value("ok",false))return fail("preflight_failed",preview.value("error","图集任务预检失败"));
+            for(const auto& target:preview.value("writes",ordered_json::array()))guardPath(app,target.get<std::string>());
+        }
         auto job=newJob(app,"atlas",view.workspaceId);job->cancellable=true;
         atlas::setExternalBusy(true);
         launchJob(app,job,[job,request,project,command]{auto progress=[job](const std::string& stage,int done,int total){std::lock_guard<std::mutex> lock(job->mutex);job->stage=stage;job->current=done;job->total=total;};return command=="atlas.refresh"?atlas::refreshAll(project,job->cancel,progress):atlas::run(request,job->cancel,progress);});return jobStarted(job);
@@ -317,12 +340,27 @@ bool commandPathAllowed(Application& app,const std::string& raw) {
     try{const auto path=canonicalPath(u8path(raw));for(const auto& grant:app.ai.commandHost->grants)if(grant.recursive?within(grant.path,path):pathKey(grant.path)==pathKey(path))return true;}catch(...){}return false;
 }
 bool commandHostActive(const Application& app) {return app.ai.commandHost&&app.ai.commandHost->turn==app.ai.turnId;}
+bool commandJobsPending(const Application& app) {
+    if(!commandHostActive(app))return false;
+    for(const auto& entry:app.ai.commandHost->jobs)if(entry.second->turn==app.ai.turnId&&!entry.second->done)return true;
+    return false;
+}
+bool commandExplicitPathAllowed(Application& app,const std::string& raw) {
+    if(!commandHostActive(app))return false;
+    try{const auto path=canonicalPath(u8path(raw));for(const auto& grant:app.ai.commandHost->grants)if(!grant.recursive&&pathKey(grant.path)==pathKey(path))return true;}catch(...){}return false;
+}
 void connectCommandHost(Application& app,WorkspaceState& view,const std::string& prompt) {
     if(!app.ai.commandHost)app.ai.commandHost=std::make_shared<CommandHostState>();auto& state=*app.ai.commandHost;
     state.turn=app.ai.turnId;state.prompt=prompt;state.grants.clear();state.pending=ordered_json();state.confirmed.clear();state.closeRequested=false;
     for(auto it=state.jobs.begin();it!=state.jobs.end();)if(it->second->done)it=state.jobs.erase(it);else ++it;
     for(const auto& path:{app.ai.cwd,atlasProjectRoot(view),outputDir(),nodePngOutputDir()})try{grantPath(state,path,true);}catch(...){}
     const auto project=u8path(atlasProjectRoot(view));for(const auto& child:{"UIAtlas","UIAtlas2","Texture","Resource","assets"})try{const auto path=project/child;if(fs::is_directory(path))grantPath(state,path.u8string(),true);}catch(...){}
+    for(const bool pack:{true,false})try {
+        const auto config=atlas::configuration(pack);if(config.value("ok",false)){
+            for(const auto& root:config["allowed_roots"])grantPath(state,root.get<std::string>(),true);
+            if(config.contains("index_output"))grantPath(state,config["index_output"].get<std::string>(),false);
+        }
+    }catch(...){}
     if(!requested(state,{"不要访问","禁止访问","不允许访问","do not access"}))readUserPaths(state,prompt);
     app.ai.commands.executeCommandCallback=[&app](const ordered_json& args){try{return executeHost(app,args);}catch(const HostError& e){if(e.code=="path_denied")return question(app,args,std::string(e.what())+"\n是否授权本次命令中列明的路径？\n"+args.at("parameters").dump());return fail(e.code,e.what());}catch(const std::exception& e){return fail("operation_failed",e.what());}};
     app.ai.commands.taskCallback=[&app](const ordered_json& request)->ordered_json {
@@ -340,6 +378,14 @@ void connectCommandHost(Application& app,WorkspaceState& view,const std::string&
 }
 void pollCommandHost(Application& app) {
     if(!app.ai.commandHost)return;auto& state=*app.ai.commandHost;
+    if(app.ai.commands.workspaceTask()) {
+        std::vector<std::string> closed;
+        for(const auto& binding:app.ai.commands.documentBindings()) {
+            bool open=false;for(const auto& view:app.session.workspaces)if(view->editDocument==binding.second.document)open=true;
+            if(!open)closed.push_back(binding.first);
+        }
+        for(const auto& id:closed)app.ai.commands.detachDocument(id);
+    }
     for(const auto& entry:state.jobs) {
         auto job=entry.second;
         if(!job->done&&job->kind=="workspace") {
@@ -351,7 +397,17 @@ void pollCommandHost(Application& app) {
         if(!job->done&&job->kind=="index"&&!app.jobs.rebuild->running) {
             std::lock_guard<std::mutex> lock(job->mutex);std::lock_guard<std::mutex> source(app.jobs.rebuild->m);job->result={{"ok",bool(app.jobs.rebuild->ok)},{"message",app.jobs.rebuild->msg},{"path",app.jobs.rebuild->output}};job->done=true;
         }
-        if(job->done&&!job->notified){job->notified=true;if(job->kind=="atlas"){atlas::setExternalBusy(false);if(auto* view=workspaceById(app,job->workspace))invalidateResourcePreviews(app,*view,true);}}
+        if(job->done&&!job->notified){job->notified=true;
+            if(job->kind=="atlas"){atlas::setExternalBusy(false);if(auto* view=workspaceById(app,job->workspace))invalidateResourcePreviews(app,*view,true);}
+            if(job->turn==app.ai.turnId&&app.ai.active) {
+                std::lock_guard<std::mutex> lock(job->mutex);const bool ok=job->result.value("ok",false);
+                std::string message=std::string("后台任务")+(ok?"已完成":"失败");
+                for(const auto key:{"message","path","binary_path","output_dir"})if(job->result.contains(key)&&job->result[key].is_string())message+="\n"+job->result[key].get<std::string>();
+                if(!ok&&job->result.contains("error"))message+="\n"+(job->result["error"].is_string()?job->result["error"].get<std::string>():job->result["error"].dump());
+                if(job->result.contains("outputs")&&job->result["outputs"].is_array()) {size_t count=0;for(const auto& output:job->result["outputs"])if(output.is_string()&&count++<8)message+="\n"+output.get<std::string>();if(count>8)message+="\n共 "+std::to_string(count)+" 个输出文件";}
+                aiMessage(app,*app.ai.active,ok?"状态":"错误",message);
+            }
+        }
     }
     if(state.closeRequested&&(!app.ai.active||app.ai.finishStopSent)){state.closeRequested=false;app.platform.closeRequested=true;}
 }

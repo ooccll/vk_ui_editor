@@ -977,6 +977,11 @@ bool prepareAutoSearch(WorkspaceState& staging, std::string& error) {
     return prepared;
 }
 
+bool prepareCommandSearch(WorkspaceState& st, bool similar) {
+    clearPrefabRevealRequest(st);
+    return similar ? prepareSimilarResults(st,st.currentAbs,&st.editDocument->doc.arr) : prepareQueryResults(st);
+}
+
 bool prepareWorkspaceSearch(WorkspaceState& staging, const ordered_json& config, std::string& error) {
     error.clear();
     try {

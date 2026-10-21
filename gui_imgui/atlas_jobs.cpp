@@ -267,12 +267,13 @@ Prepared prepare(const Request& request) {
     return p;
 }
 ordered_json summary(const Prepared& p) {
-    ordered_json result{{"ok", true}, {"count", p.entries.size()}, {"files", ordered_json::array()}, {"targets", ordered_json::array()}, {"existing", ordered_json::array()}};
+    ordered_json result{{"ok", true}, {"count", p.entries.size()}, {"files", ordered_json::array()}, {"targets", ordered_json::array()}, {"existing", ordered_json::array()}, {"writes",ordered_json::array()}};
     for (const auto& entry : p.entries) result["files"].push_back(pathText(entry.source));
     result["source_directory"] = pathText(p.sourceDirectory);
     for (const auto& target : p.targets) result["targets"].push_back(pathText(target));
     for (const auto& target : p.sourceTargets) result["targets"].push_back(pathText(target));
     for (const auto& target : p.writes) if (fs::exists(target)) result["existing"].push_back(pathText(target));
+    for (const auto& target : p.writes)result["writes"].push_back(pathText(target));
     return result;
 }
 std::wstring quote(const std::wstring& arg) {
@@ -590,7 +591,7 @@ ordered_json configuration(bool pack, const std::string& preferred) {
             const auto previous = normalized(u8path(preferred));
             if (fs::is_directory(previous) && !allowedRoot(t, previous, pack).empty()) output = u8path(preferred);
         }
-        return {{"ok", true}, {"tools", pathText(t.root)}, {"allowed_roots", roots}, {"output_directory", pathText(output)}};
+        return {{"ok", true}, {"tools", pathText(t.root)}, {"allowed_roots", roots}, {"output_directory", pathText(output)}, {"index_output",pathText(t.indexOutput)}};
     }
     catch (const std::exception& e) { return {{"ok", false}, {"error", e.what()}}; }
 }

@@ -37,6 +37,8 @@ uint64_t directoryCatalogGeneration(const std::string& root);
 
 void runSearch(Application& app, WorkspaceState& st);
 void runFindSimilar(Application& app, WorkspaceState& st);
+// Same query implementation as the UI, without opening the first hit in the task's document view.
+bool prepareCommandSearch(WorkspaceState& st, bool similar);
 void buildDynamicRows(WorkspaceState& st, const ordered_json& records, const std::string& prefabAbs);
 void buildDynamicGeometry(WorkspaceState& st, const ordered_json& geometry, double canvasH);
 void selectResult(Application& app, WorkspaceState& st, int i);

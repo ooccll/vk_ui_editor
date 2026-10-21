@@ -47,6 +47,8 @@ def fixture():
                 assert file.resolve().is_relative_to(GAME.resolve())
                 file.unlink()
     junction(TOOLS / 'TexturePacker', REAL_TOOLS / 'TexturePacker')
+    junction(TOOLS / 'TexUnpacker', REAL_TOOLS / 'TexUnpacker')
+    (PROJECT / 'UIAtlas2/测试').mkdir(parents=True, exist_ok=True)
     junction(TOOLS / 'Astcenc', REAL_TOOLS / 'Astcenc')
     index = TOOLS / 'SpriteNameToFile'
     index.mkdir(exist_ok=True)

@@ -209,6 +209,7 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
             if (view->workspaceId == action["documentTab"].get<uint64_t>()) arguments["documentId"] = view->editDocument->identity();
         if (!arguments.contains("turnId")) arguments["turnId"] = app.ai.turnId;
         if(action.contains("jobFrom"))arguments["jobId"]=aiCommandResults.at(action["jobFrom"].get<std::string>()).at("jobId");
+        if(action.contains("requestFrom"))arguments["requestId"]=aiCommandResults.at(action["requestFrom"].get<std::string>()).at("requestId");
         if(action.contains("documentFrom")) {
             const auto& prior=aiCommandResults.at(action["documentFrom"].get<std::string>());
             arguments["documentId"]=prior.contains("result")?prior["result"]["documentId"]:prior["documentId"];
@@ -229,7 +230,7 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
                     p["sourceDocumentId"]=view->editDocument->identity();if(!p.contains("sourceRevision"))p["sourceRevision"]=view->editDocument->revision;
                     fill(fill,p["nodes"],*view->editDocument);
                 }
-                fill(fill,p,*document);
+                for(auto& child:p)fill(fill,child,*document);
             }
         }
         if ((tool == "prefab_apply_operations" || tool == "prefab_finish_editing") && app.ai.commands.document()) {

@@ -2261,6 +2261,7 @@ ordered_json executeEditorCommand(const std::string& command, const ordered_json
     s.error.clear(); s.atlasRoot=norm(textPath(projectRoot)/L"UIAtlas2");
     const auto path=p.value("path",s.atlasRoot);
     if(command=="atlas.configure") {
+        if(!p.value("open",true)){s.open=false;s.openRequested=false;return {{"ok",true},{"open",false}};}
         open(p.value("pack",true),projectRoot);
         if(s.request.pack && !path.empty())setSelectedDir(path);
         s.gridView=p.value("grid",s.gridView);s.thumbnailSize=p.value("thumbnailSize",s.thumbnailSize);

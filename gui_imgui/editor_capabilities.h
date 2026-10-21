@@ -10,8 +10,8 @@ inline ordered_json commandObject(ordered_json fields = ordered_json::object(), 
 inline const ordered_json& editorCapabilities() {
     static const ordered_json definitions = [] {
         ordered_json out = ordered_json::array();
-        const ordered_json text={{"type","string"}}, boolean={{"type","boolean"}}, number={{"type","number"}}, integer={{"type","integer"}};
-        const auto ref=commandObject({{"id",integer},{"token",{{"type","integer"},{"minimum",1}}}}, {"id","token"});
+        const ordered_json text={{"type","string"}}, boolean={{"type","boolean"}}, number={{"type","number"},{"minimum",-1e9},{"maximum",1e9}}, integer={{"type","integer"}};
+        const auto ref=commandObject({{"id",{{"type","integer"},{"minimum",-2147483648LL},{"maximum",2147483647}}},{"token",{{"type","integer"},{"minimum",1}}}}, {"id","token"});
         const ordered_json refs={{"type","array"},{"items",ref},{"minItems",1},{"maxItems",256}};
         const ordered_json strings={{"type","array"},{"items",text},{"maxItems",4096}};
         auto choices=[&](std::initializer_list<const char*> values) { auto s=text; s["enum"]=ordered_json::array(); for(auto v:values)s["enum"].push_back(v); return s; };
@@ -57,7 +57,7 @@ inline const ordered_json& editorCapabilities() {
             {"canvasWidth",{{"type","integer"},{"minimum",1},{"maximum",100000}}},{"canvasHeight",{{"type","integer"},{"minimum",1},{"maximum",100000}}},
             {"ruler",boolean},{"spacing",boolean},{"moveTool",boolean},{"wireframe",boolean},{"names",boolean},{"lua",boolean},{"text",boolean},{"background",boolean},{"sprites",boolean},{"cocosCanvas",boolean},{"centerContent",boolean},
             {"listVisible",boolean},{"nodeVisible",boolean},{"inspectorVisible",boolean},{"inspectorDocked",boolean},{"logVisible",boolean},{"directoryView",boolean},{"listWidth",number},{"nodeWidth",number},{"inspectorWidth",number},{"logHeight",number},
-            {"uiScale",{{"type","number"},{"minimum",0.5},{"maximum",3}}},{"language",choices({"en","zh"})},{"revealFile",boolean},{"treeScroll",number},{"listScroll",number}});
+            {"uiScale",{{"type","number"},{"minimum",0.5},{"maximum",3}}},{"language",choices({"en","zh"})},{"revealFile",boolean},{"treeScroll",number},{"treeScrollX",number},{"listScroll",number},{"inspectorScroll",number},{"expandedDirectories",strings}});
         add("guides.set","view","设置或清空辅助线","view","workspace",{{"horizontal",{{"type","array"},{"items",number},{"maxItems",1000}}},{"vertical",{{"type","array"},{"items",number},{"maxItems",1000}}},{"visible",boolean}});
         add("measure.get","view","读取选中节点及测距数据","read","document");
         add("reference.create","view","从文件创建参考图","view","document",{{"parent",ref},{"path",text}},{"parent","path"});
@@ -74,14 +74,16 @@ inline const ordered_json& editorCapabilities() {
         add("application.reveal","application","在资源管理器定位文件或目录","view","workspace",{{"path",text}},{"path"});
         add("application.close","application","结束任务后关闭工具（处理未保存内容）","view","workspace");
         add("asset.search","assets","查询图片、字体和资源 UUID","read","workspace",{{"query",text},{"type",text},{"limit",{{"type","integer"},{"minimum",1},{"maximum",100}}}},{"query"});
-        add("asset.preview","assets","预览资源图片或字体文字试样","read","workspace",{{"uuid",text},{"text",text},{"size",{{"type","number"},{"minimum",1},{"maximum",512}}},{"light",boolean}},{"uuid"});
+        add("asset.preview","assets","按 UUID 或原图路径预览图片、字体试样","read","workspace",{{"uuid",text},{"path",text},{"text",text},{"size",{{"type","number"},{"minimum",1},{"maximum",512}}},{"light",boolean}});
         add("asset.nine_slice","assets","读取或应用图片九宫格边距","file","workspace",{{"uuid",text},{"left",{{"type","integer"},{"minimum",0}}},{"right",{{"type","integer"},{"minimum",0}}},{"top",{{"type","integer"},{"minimum",0}}},{"bottom",{{"type","integer"},{"minimum",0}}}},{"uuid"});
         add("export.screenshot","export","导出界面截图","file","document",{{"path",text}},{"path"});
         add("export.node","export","导出节点 PNG 或九宫格拉伸图","file","document",{{"node",ref},{"path",text},{"mode",choices({"raw","stretched_9slice"})}},{"node","path"});
         add("export.slices","export","后台导出全部切图 PNG","file","document",{{"path",text}},{"path"});
         add("export.ccreator","export","保存并后台生成 Ccreator","file","document",{{"path",text},{"overwrite",boolean}});
-        add("atlas.list","atlas","浏览图集目录与 PNG 文件","read","workspace",{{"path",text},{"recursive",boolean}});
-        add("atlas.configure","atlas","打开图集或 KTX 面板并配置显示","view","workspace",{{"pack",boolean},{"path",text},{"grid",boolean},{"thumbnailSize",{{"type","number"},{"minimum",32},{"maximum",512}}},{"previewMode",{{"type","integer"},{"minimum",0},{"maximum",3}}}});
+        add("atlas.list","atlas","分页浏览图集目录与 PNG 文件","read","workspace",{{"path",text},{"recursive",boolean},{"offset",{{"type","integer"},{"minimum",0}}},{"limit",{{"type","integer"},{"minimum",1},{"maximum",2000}}}});
+        add("atlas.configuration","atlas","读取打包和转换的工具及可用输出目录","read","workspace",{{"pack",boolean}});
+        add("atlas.inspect","atlas","预检打包或转换的输入、输出和已有文件","read","workspace",{{"pack",boolean},{"inputs",strings},{"output",text},{"name",text},{"recursive",boolean}},{"inputs","output"});
+        add("atlas.configure","atlas","打开或关闭图集/KTX面板并配置显示","view","workspace",{{"open",boolean},{"pack",boolean},{"path",text},{"grid",boolean},{"thumbnailSize",{{"type","number"},{"minimum",32},{"maximum",512}}},{"previewMode",{{"type","integer"},{"minimum",0},{"maximum",3}}}});
         add("atlas.create","atlas","新建图集目录","file","workspace",{{"path",text},{"name",text}},{"path","name"});
         add("atlas.import","atlas","导入图片或目录","file","workspace",{{"path",text},{"inputs",strings},{"overwrite",boolean}},{"path","inputs"});
         add("atlas.rename","atlas","重命名图片或图集目录","file","workspace",{{"path",text},{"name",text}},{"path","name"});
@@ -93,8 +95,16 @@ inline const ordered_json& editorCapabilities() {
     return definitions;
 }
 inline void validateCommandValue(const ordered_json& value,const ordered_json& schema,const std::string& path="parameters") {
+    if(schema.contains("oneOf")) {
+        int matched=0;for(const auto& variant:schema["oneOf"])try{validateCommandValue(value,variant,path);++matched;}catch(const std::exception&){}
+        if(matched!=1)throw std::invalid_argument(path+" 与工具定义的参数结构不匹配");return;
+    }
+    if(schema.contains("type")&&schema["type"].is_array()) {
+        for(const auto& type:schema["type"]){auto choice=schema;choice["type"]=type;try{if(type=="null"&&value.is_null())return;validateCommandValue(value,choice,path);return;}catch(const std::exception&){}}
+        throw std::invalid_argument(path+" 类型不在允许值中");
+    }
     const auto type=schema.value("type","");
-    const bool valid=type.empty() || (type=="object"&&value.is_object()) || (type=="array"&&value.is_array()) || (type=="string"&&value.is_string()) || (type=="boolean"&&value.is_boolean()) || (type=="integer"&&value.is_number_integer()) || (type=="number"&&value.is_number());
+    const bool valid=type.empty() || (type=="null"&&value.is_null()) || (type=="object"&&value.is_object()) || (type=="array"&&value.is_array()) || (type=="string"&&value.is_string()) || (type=="boolean"&&value.is_boolean()) || (type=="integer"&&value.is_number_integer()) || (type=="number"&&value.is_number());
     if(!valid)throw std::invalid_argument(path+" 类型应为 "+type);
     if(schema.contains("enum") && std::find(schema["enum"].begin(),schema["enum"].end(),value)==schema["enum"].end())throw std::invalid_argument(path+" 不在允许值中");
     if(value.is_number()) { const double n=value.get<double>(); if(!std::isfinite(n)||(schema.contains("minimum")&&n<schema["minimum"].get<double>())||(schema.contains("maximum")&&n>schema["maximum"].get<double>()))throw std::invalid_argument(path+" 数值越界"); }

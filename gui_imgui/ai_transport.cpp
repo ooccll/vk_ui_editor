@@ -764,7 +764,7 @@ int runMcpStdio(const std::string& pipe, const std::string& token) {
             if (requested != "2024-11-05" && requested != "2025-03-26" && requested != "2025-06-18") requested = "2025-06-18";
             emit(rpcResult(id, {{"protocolVersion", requested}, {"capabilities", {{"tools", {{"listChanged", false}}}}},
                                 {"serverInfo", {{"name", "prefab-editor"}, {"version", "1.0.0"}}},
-                                {"instructions", "Edit the bound Prefab through the supplied editor tools. Changes remain unsaved for human review."}}));
+                                {"instructions", "Use prefab_get_capabilities to discover editor and workspace commands. Ordinary edits remain unsaved unless saving is explicitly requested. Await requested background jobs and use prefab_finish_task after all steps."}}));
         } else if (method == "ping") emit(rpcResult(id, Json::object()));
         else if (!initialized) emit(rpcError(id, -32002, "Initialize the editor MCP server first"));
         else if (method == "tools/list" || method == "tools/call") {

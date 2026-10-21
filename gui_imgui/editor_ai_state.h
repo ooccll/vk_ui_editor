@@ -136,6 +136,7 @@ struct AiUiState {
     int activeProvider = 0;
     uint64_t targetWorkspace = 0;
     bool cancelling = false, simulated = false, simulatedDone = false, simulatedSuccess = true;
+    bool cliDone = false, cliSuccess = false;
     std::shared_ptr<prefab_ai::BridgeRequest> waiting, finishingReply, approvalRequest, questionRequest;
     bool completionAnnounced = false, finishStopSent = false;
     // ImGui 客户区坐标；窗口过程用它把 WM_DROPFILES 路由到聊天附件。
