@@ -1,0 +1,177 @@
+"""Strict historical engine comparison. Does not rewrite references or assets.
+
+The native test probe renders sourcePrefab.objects with the production GPU code.
+Reference pixels and observed node states are comparison-only. Current assets
+are not certified as historical: an independent Creator replay must also match.
+"""
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def sha256(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def compare_png(reference, candidate):
+    if not candidate.is_file():
+        return {"status": "missing", "exact": False}
+    with Image.open(reference) as source, Image.open(candidate) as output:
+        a = np.asarray(source.convert("RGBA"), dtype=np.int16)
+        b = np.asarray(output.convert("RGBA"), dtype=np.int16)
+    if a.shape != b.shape:
+        return {"status": "size-mismatch", "exact": False,
+                "referenceShape": list(a.shape), "candidateShape": list(b.shape)}
+    delta = np.abs(a-b)
+    mismatch = np.any(delta != 0, axis=2)
+    ys, xs = np.where(mismatch)
+    return {"status": "compared", "exact": not bool(mismatch.any()),
+            "mismatchPixels": int(mismatch.sum()), "maxChannelDifference": int(delta.max()),
+            "rgbaMae": float(delta.mean()),
+            "differenceBounds": [int(xs.min()), int(ys.min()), int(xs.max())+1, int(ys.max())+1]
+            if xs.size else None}
+
+
+def inspect_case(reference_root, prefab_root, relative):
+    png = reference_root / relative
+    snapshot = png.with_suffix(".state.json")
+    state = json.loads(snapshot.read_text(encoding="utf-8-sig"))
+    if state.get("schema") != "prefab-static-node-state":
+        raise ValueError(f"Unexpected snapshot schema: {snapshot}")
+    if state.get("observation", {}).get("policy") != "static-builtins":
+        raise ValueError(f"Unsupported observation policy: {snapshot}")
+    source = state["sourcePrefab"]
+    if not isinstance(source.get("objects"), list) or not source.get("sha256"):
+        raise ValueError(f"Missing historical source: {snapshot}")
+    with Image.open(png) as image:
+        if image.size != (state["width"], state["height"]):
+            raise ValueError(f"PNG/snapshot size mismatch: {snapshot}")
+    current = prefab_root / relative.with_suffix(".prefab")
+    current_hash = sha256(current) if current.is_file() else None
+    return {"relative": relative.as_posix(), "snapshot": str(snapshot.resolve()),
+            "resourcePrefab": str(current.resolve()), "referenceSha256": sha256(png),
+            "snapshotSha256": sha256(snapshot), "historicalSourceSha256": source["sha256"],
+            "currentSourceSha256": current_hash,
+            "sourceStatus": "missing" if current_hash is None else
+            "matches" if current_hash == source["sha256"] else "changed",
+            "engine": state.get("engine", {}), "exporter": state.get("exporter", {}),
+            "generatedAt": state.get("generatedAt"),
+            "historicalAssetsVerified": False}
+
+
+def strict_pass(cases, expected_count):
+    return bool(cases) and len(cases) == expected_count and all(
+        c.get("probe", {}).get("status") == "rendered"
+        and c.get("gpu", {}).get("exact") is True
+        and c.get("engineReplay", {}).get("exact") is True for c in cases)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reference-root", type=Path, default=Path("M:/png"))
+    parser.add_argument("--prefab-root", type=Path,
+                        default=Path("G:/HD/sword3-products/tools/CocosCreator/project/assets/Prefab"))
+    parser.add_argument("--output-root", type=Path, required=True)
+    parser.add_argument("--probe", type=Path, default=ROOT / "gui_imgui/build/gpu_engine_probe.exe")
+    parser.add_argument("--engine-replay-root", type=Path)
+    parser.add_argument("--driver", choices=("hardware", "warp"), default="hardware")
+    parser.add_argument("--text-backend", choices=("freetype", "skia"), default="freetype")
+    parser.add_argument("--audit-only", action="store_true")
+    parser.add_argument("--only", action="append", default=[])
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--timeout", type=float, default=3600)
+    args = parser.parse_args()
+    reference_root = args.reference_root.resolve()
+    output_root = args.output_root.resolve()
+    # Outputs must never be placed inside the reference set or source project.
+    asset_root = next((p for p in [args.prefab_root.resolve(), *args.prefab_root.resolve().parents]
+                       if p.name.lower() == "assets"), args.prefab_root.resolve())
+    for protected in (reference_root, asset_root):
+        if output_root == protected or protected in output_root.parents:
+            parser.error("output-root must be outside references and source assets")
+    if output_root.exists() and any(output_root.iterdir()):
+        parser.error("output-root must be new or empty")
+    all_relatives = sorted(p.relative_to(reference_root) for p in reference_root.rglob("*.png"))
+    wanted = {s.replace("\\", "/").removesuffix(".prefab").removesuffix(".png") for s in args.only}
+    relatives = [p for p in all_relatives if not wanted or p.with_suffix("").as_posix() in wanted]
+    if args.limit is not None:
+        if args.limit <= 0:
+            parser.error("limit must be positive")
+        relatives = relatives[:args.limit]
+    if not relatives:
+        parser.error("No reference cases selected")
+    cases = []
+    for relative in relatives:
+        try:
+            record = inspect_case(reference_root, args.prefab_root, relative)
+        except (OSError, ValueError, KeyError) as error:
+            record = {"relative": relative.as_posix(), "sourceStatus": "invalid", "error": str(error)}
+        cases.append(record)
+    output_root.mkdir(parents=True, exist_ok=True)
+    manifest = {"driver": args.driver, "textBackend": args.text_backend,
+                "results": str(output_root / "probe.jsonl"), "cases": []}
+    for record in cases:
+        if record["sourceStatus"] != "invalid":
+            candidate = output_root / "gpu" / record["relative"]
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            manifest["cases"].append({**record, "output": str(candidate)})
+    write_json(output_root / "manifest.json", manifest)
+    process_status = "audit-only"
+    if not args.audit_only:
+        environment = dict(os.environ)
+        environment.pop("PIPELINE_CENTER_BOUNDS", None)
+        # Make the explicit Skia comparison independent of working directory.
+        if args.text_backend == "skia":
+            environment["PREFAB_PREVIEW_SKIA_DLL"] = str(ROOT / "third_party/skia/libSkiaSharp.dll")
+        try:
+            completed = subprocess.run([str(args.probe.resolve()), str(output_root / "manifest.json")],
+                                       timeout=args.timeout, env=environment)
+            process_status = completed.returncode
+        except (OSError, subprocess.TimeoutExpired) as error:
+            process_status = str(error)
+        results_path = output_root / "probe.jsonl"
+        by_relative = {}
+        if results_path.is_file():
+            for line in results_path.read_text(encoding="utf-8").splitlines():
+                try:
+                    item = json.loads(line); by_relative[item["relative"]] = item
+                except (ValueError, KeyError):
+                    continue  # interrupted final record is reported as missing
+        for record in cases:
+            rel = record["relative"]
+            record["probe"] = by_relative.get(rel, {"status": "missing"})
+            for key, root in (("gpu", output_root / "gpu"), ("engineReplay", args.engine_replay_root)):
+                try:
+                    record[key] = compare_png(reference_root / rel, root / rel) if root else {
+                        "status": "not-verified", "exact": False}
+                except (OSError, ValueError) as error:
+                    record[key] = {"status": "invalid", "exact": False, "error": str(error)}
+    passed = strict_pass(cases, len(all_relatives)) and process_status == 0
+    summary = {"selected": len(cases), "referenceCount": len(all_relatives),
+               "sourceStatus": dict(Counter(c["sourceStatus"] for c in cases)),
+               "gpuExact": sum(c.get("gpu", {}).get("exact", False) for c in cases),
+               "engineReplayExact": sum(c.get("engineReplay", {}).get("exact", False) for c in cases),
+               "probeStatus": process_status, "strictPass": passed}
+    write_json(output_root / "report.json", {"summary": summary, "cases": cases})
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    # Audit success means valid input metadata, never completed GPU acceptance.
+    return (0 if all(c["sourceStatus"] != "invalid" for c in cases) else 1) if args.audit_only else (0 if passed else 1)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

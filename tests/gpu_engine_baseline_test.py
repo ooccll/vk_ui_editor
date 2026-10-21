@@ -1,0 +1,71 @@
+"""Failure/acceptance checks for strict historical comparisons."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from gpu_engine_baseline import compare_png, inspect_case, sha256, strict_pass
+
+
+class StrictBaselineTest(unittest.TestCase):
+    def test_every_rgba_channel_counts_even_when_transparent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            reference = root / "reference.png"
+            candidate = root / "candidate.png"
+            a = np.zeros((2, 3, 4), dtype=np.uint8)
+            Image.fromarray(a).save(reference)
+            Image.fromarray(a).save(candidate)
+            self.assertTrue(compare_png(reference, candidate)["exact"])
+            for channel in range(4):
+                changed = a.copy(); changed[1, 2, channel] = 1
+                Image.fromarray(changed).save(candidate)
+                result = compare_png(reference, candidate)
+                self.assertFalse(result["exact"])
+                self.assertEqual(result["mismatchPixels"], 1)
+                self.assertEqual(result["differenceBounds"], [2, 1, 3, 2])
+            Image.fromarray(np.zeros((3, 2, 4), dtype=np.uint8)).save(candidate)
+            self.assertEqual(compare_png(reference, candidate)["status"], "size-mismatch")
+
+    def test_partial_empty_or_unverified_runs_never_pass(self):
+        complete = {"probe": {"status": "rendered"}, "gpu": {"exact": True},
+                    "engineReplay": {"exact": True}}
+        self.assertTrue(strict_pass([complete], 1))
+        self.assertFalse(strict_pass([], 0))
+        self.assertFalse(strict_pass([complete], 2))
+        for field in ("probe", "gpu", "engineReplay"):
+            self.assertFalse(strict_pass([{k: v for k, v in complete.items() if k != field}], 1))
+        self.assertFalse(strict_pass([{**complete, "probe": {"status": "missing-resources"}}], 1))
+
+    def test_historical_objects_survive_current_prefab_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            refs, prefabs = root / "references", root / "prefabs"
+            refs.mkdir(); prefabs.mkdir()
+            current = prefabs / "Test.prefab"
+            current.write_text('[{"__type__":"cc.Prefab"}]', encoding="utf-8")
+            original_hash = sha256(current)
+            snapshot = refs / "Test.state.json"
+            document = {"schema": "prefab-static-node-state", "width": 3, "height": 2,
+                        "observation": {"policy": "static-builtins"},
+                        "sourcePrefab": {"sha256": original_hash, "objects": [{"old": True}]}}
+            snapshot.write_text(json.dumps(document), encoding="utf-8")
+            Image.fromarray(np.zeros((2, 3, 4), dtype=np.uint8)).save(refs / "Test.png")
+            self.assertEqual(inspect_case(refs, prefabs, Path("Test.png"))["sourceStatus"], "matches")
+            current.write_text('[{"new":true}]', encoding="utf-8")
+            result = inspect_case(refs, prefabs, Path("Test.png"))
+            self.assertEqual(result["sourceStatus"], "changed")
+            self.assertEqual(result["historicalSourceSha256"], original_hash)
+            self.assertFalse(result["historicalAssetsVerified"])
+            self.assertEqual(json.loads(snapshot.read_text())["sourcePrefab"]["objects"], [{"old": True}])
+            document["observation"]["policy"] = "live-game"
+            snapshot.write_text(json.dumps(document), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "observation policy"):
+                inspect_case(refs, prefabs, Path("Test.png"))
+
+
+if __name__ == "__main__":
+    unittest.main()
