@@ -227,7 +227,15 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("设置当前分页的预览画布分辨率：%d×%d（不写入会话状态）",
                                                    st.canvas.previewCanvasWidth, st.canvas.previewCanvasHeight);
     if (ImGui::BeginPopup("##preview-canvas-size", ImGuiWindowFlags_NoSavedSettings)) {
+        // 即时修改已经生效；Esc 只关闭弹窗，不让 InputScalar 撤回进入编辑时的数值。
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            ImGui::ClearActiveID();
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            return;
+        }
         ImGui::TextUnformatted("预览画布尺寸");
+        bool canvasSizeEdited = false;
         struct CanvasSizePreset {
             const char* label;
             int width, height;
@@ -259,6 +267,7 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
                 st.canvas.previewCanvasWidthDraft = preset.width;
                 st.canvas.previewCanvasHeightDraft = preset.height;
                 st.canvas.previewCanvasSizeError.clear();
+                canvasSizeEdited = true;
             }
             if (selected) ImGui::PopStyleColor(3);
             recordUiControl(st, preset.control);
@@ -273,9 +282,10 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
             ImGui::TextUnformatted(label);
             ImGui::SameLine();
             ImGui::SetNextItemWidth(inputsWidth);
-            // 草稿在打字时同步，预设匹配无需等待回车或失焦。
+            // 草稿在打字时同步；空输入按 0 校验，不改变已经生效的画布。
             ImGui::PushItemFlag(ImGuiItemFlags_LiveEditOnInputScalar, true);
-            ImGui::InputScalar(id, ImGuiDataType_S32, &value, nullptr, nullptr, "%d");
+            canvasSizeEdited |= ImGui::InputScalar(id, ImGuiDataType_S32, &value, nullptr, nullptr, "%d",
+                                                  ImGuiInputTextFlags_ParseEmptyRefVal);
             ImGui::PopItemFlag();
             recordUiControl(st, control);
             if (ImGui::IsItemActive() && ImGui::IsItemHovered()) {
@@ -288,47 +298,41 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
                     if (auto* state = ImGui::GetInputTextState(ImGui::GetItemID()))
                         state->ReloadUserBufAndKeepSelection();
                     ImGui::MarkItemEdited(ImGui::GetItemID());
+                    canvasSizeEdited = true;
                 }
             }
         };
         canvasSizeInput("宽", "##preview-canvas-width", st.canvas.previewCanvasWidthDraft, "preview-canvas-width");
         ImGui::SameLine();
         canvasSizeInput("高", "##preview-canvas-height", st.canvas.previewCanvasHeightDraft, "preview-canvas-height");
+        const bool canApply = st.canvas.previewCanvasWidthDraft >= kMinPreviewCanvasDimension &&
+            st.canvas.previewCanvasWidthDraft <= kMaxPreviewCanvasDimension &&
+            st.canvas.previewCanvasHeightDraft >= kMinPreviewCanvasDimension &&
+            st.canvas.previewCanvasHeightDraft <= kMaxPreviewCanvasDimension;
+        if (!canApply) {
+            st.canvas.previewCanvasSizeError = "宽高必须是 1 到 100000 之间的整数";
+        } else if (canvasSizeEdited) {
+            st.canvas.previewCanvasSizeError.clear();
+            if (st.canvas.previewCanvasWidth != st.canvas.previewCanvasWidthDraft ||
+                st.canvas.previewCanvasHeight != st.canvas.previewCanvasHeightDraft) {
+                st.canvas.previewCanvasWidth = st.canvas.previewCanvasWidthDraft;
+                st.canvas.previewCanvasHeight = st.canvas.previewCanvasHeightDraft;
+                st.preview.lastImage = pr::Image();
+                st.preview.lastNodeRects.clear();
+                st.preview.visualBounds.clear();
+                // 本帧的宽高修改合并为一次同步重绘，不设置失效标志，避免失败后逐帧重试。
+                if (st.editDocument->hasDocument() && !renderPrefab(app, st, st.currentAbs, false)) {
+                    st.canvas.previewCanvasSizeError = "重新渲染预览失败";
+                } else {
+                    st.canvas.fitPending = true;
+                }
+            }
+        }
         if (!st.canvas.previewCanvasSizeError.empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
             ImGui::TextWrapped("%s", st.canvas.previewCanvasSizeError.c_str());
             ImGui::PopStyleColor();
         }
-        const bool canApply = st.canvas.previewCanvasWidthDraft >= kMinPreviewCanvasDimension &&
-            st.canvas.previewCanvasWidthDraft <= kMaxPreviewCanvasDimension &&
-            st.canvas.previewCanvasHeightDraft >= kMinPreviewCanvasDimension &&
-            st.canvas.previewCanvasHeightDraft <= kMaxPreviewCanvasDimension;
-        if (!canApply) st.canvas.previewCanvasSizeError = "宽高必须是 1 到 100000 之间的整数";
-        const float applyButtonWidth = 90.0f * app.theme.scale;
-        const float popupContentWidth = presetWidth * 3.0f + popupStyle.ItemSpacing.x * 2.0f;
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + popupContentWidth - applyButtonWidth);
-        if (ImGui::Button("应用##preview-canvas-apply", ImVec2(applyButtonWidth, 0))) {
-            if (canApply) {
-                const bool changed = st.canvas.previewCanvasWidth != st.canvas.previewCanvasWidthDraft ||
-                    st.canvas.previewCanvasHeight != st.canvas.previewCanvasHeightDraft;
-                st.canvas.previewCanvasSizeError.clear();
-                if (changed) {
-                    st.canvas.previewCanvasWidth = st.canvas.previewCanvasWidthDraft;
-                    st.canvas.previewCanvasHeight = st.canvas.previewCanvasHeightDraft;
-                    st.preview.lastImage = pr::Image();
-                    st.preview.lastNodeRects.clear();
-                    st.preview.visualBounds.clear();
-                    st.preview.previewInvalidated = true;
-                    if (st.editDocument->hasDocument() && !renderPrefab(app, st, st.currentAbs, false)) {
-                        st.canvas.previewCanvasSizeError = "重新渲染预览失败";
-                    } else {
-                        st.canvas.fitPending = true;
-                    }
-                }
-                if (st.canvas.previewCanvasSizeError.empty()) ImGui::CloseCurrentPopup();
-            }
-        }
-        recordUiControl(st, "preview-canvas-apply");
         ImGui::EndPopup();
     }
     };
