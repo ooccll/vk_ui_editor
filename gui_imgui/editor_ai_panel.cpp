@@ -386,6 +386,42 @@ static int aiResizeText(ImGuiInputTextCallbackData* data) {
     return 0;
 }
 
+struct AiComposerInput {
+    Application& app;
+    AiConversation& conversation;
+};
+
+static int aiComposerInputCallback(ImGuiInputTextCallbackData* data) {
+    auto& context = *static_cast<AiComposerInput*>(data->UserData);
+    auto& conversation = context.conversation;
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        conversation.input.resize(data->BufTextLen); data->Buf = conversation.input.data();
+        return 0;
+    }
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackEdit) {
+        conversation.inputHistoryPosition = -1;
+        return 0;
+    }
+    const auto& io = ImGui::GetIO();
+    if (aiImeComposing(context.app) || io.KeyCtrl || io.KeyShift || io.KeyAlt || io.KeySuper) return 0;
+    const int direction = ImGui::IsKeyPressed(ImGuiKey_UpArrow) ? -1 : ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? 1 : 0;
+    const auto& history = context.app.ai.inputHistory;
+    if (!direction || history.empty()) return 0;
+    int position = conversation.inputHistoryPosition;
+    if (position < 0) {
+        if (data->BufTextLen != 0 || direction > 0) return 0;
+        position = int(history.size());
+    }
+    position = std::clamp(position + direction, 0, int(history.size()));
+    // Multiline inputs cannot use CallbackHistory. Replace the buffer after
+    // normal cursor handling, and leave the caret at the end of each recall.
+    data->DeleteChars(0, data->BufTextLen);
+    if (position < int(history.size())) data->InsertChars(0, history[position].c_str());
+    data->CursorPos = data->SelectionStart = data->SelectionEnd = data->BufTextLen;
+    conversation.inputHistoryPosition = position < int(history.size()) ? position : -1;
+    return 0;
+}
+
 static bool aiTextField(const char* label, std::string& text) {
     return ImGui::InputText(label, text.data(), text.capacity() + 1, ImGuiInputTextFlags_CallbackResize, aiResizeText, &text);
 }
@@ -836,10 +872,11 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
         ImGui::SetKeyOwner(ImGuiKey_Enter, ImGui::GetID("ime-enter-guard"), ImGuiInputFlags_LockThisFrame);
         ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, ImGui::GetID("ime-enter-guard"), ImGuiInputFlags_LockThisFrame);
     }
-    ImGuiInputTextFlags flags = ImGuiInputTextFlags_WordWrap | ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_EnterReturnsTrue;
+    ImGuiInputTextFlags flags = ImGuiInputTextFlags_WordWrap | ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_CallbackEdit | ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_EnterReturnsTrue;
     if (!app.ai.ctrlEnter && !busy) flags |= ImGuiInputTextFlags_CtrlEnterForNewLine;
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
-    const bool validated = ImGui::InputTextMultiline("##ai-input", conversation.input.data(), conversation.input.capacity() + 1, ImVec2(-1, inputH), flags, aiResizeText, &conversation.input);
+    AiComposerInput inputContext{app, conversation};
+    const bool validated = ImGui::InputTextMultiline("##ai-input", conversation.input.data(), conversation.input.capacity() + 1, ImVec2(-1, inputH), flags, aiComposerInputCallback, &inputContext);
     ImGui::PopStyleColor(); recordUiControl(st, "ai-input");
     if (conversation.input.empty() && !aiImeComposing(app)) {
         const auto min = ImGui::GetItemRectMin();

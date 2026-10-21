@@ -70,6 +70,7 @@ struct AiConversation {
     uint64_t nextMessage = 1;
     uint64_t nextAttachment = 1;
     ImGuiID inputId = 0;
+    int inputHistoryPosition = -1; // -1 means the composer is editing a normal draft.
     bool reopenModelMenu = false;
     ImVec2 modelMenuPosition;
     int provider = 0;
@@ -104,6 +105,7 @@ struct AiUiState {
     int provider = 0;
     prefab_ai::Permission permission = prefab_ai::Permission::AutoEdit, activePermission = prefab_ai::Permission::AutoEdit;
     bool ctrlEnter = false;
+    std::vector<std::string> inputHistory; // Oldest first; shared across conversations and saved with preferences.
     AiPreference preferences[3];
     std::map<std::string, std::unique_ptr<AiConversation>> conversations;
     std::map<std::string, std::string> selectedConversations;

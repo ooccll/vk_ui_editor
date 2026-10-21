@@ -219,6 +219,7 @@ zig c++ -std=c++17 -O0 -Igui_imgui tests/ai_progress_test.cpp -o tests/out/ai_pr
 tests\out\ai_progress_test.exe
 python tests/gui_ai_panel.py
 python tests/gui_ai_experience.py
+python tests/gui_ai_input_history.py
 python tests/gui_ai_review_fixes.py
 python tests/gui_ai_images.py
 python tests/gui_ai_progress.py
@@ -251,6 +252,8 @@ Grok 夹具复现 1.0.46 的空 `command`、省略 `args` 和异步 MCP 就绪�
 `python tests/gui_ai_text_selection.py` 通过实际鼠标事件验证跨操作日志、提问、AI 回复和完成提示的正反拖选、中文局部选取、换行与缩放、边缘自动滚动、右键复制选区、键盘扩选、流式冻结以及输入框和对话切换后的焦点隔离。核对系统剪贴板并检查未保存的源文件不变，产物位于 `tests/out/gui_ai_text_selection/`。
 
 `python tests/gui_ai_history_navigation.py` 验证“回到最新”的显隐与实际内容可见性一致，覆盖三档缩放下的点击/拖选、流式文字冻结和刷新、滚轮与原生滚动条回到底部、自动跟随无闪现、导航行布局稳定，以及窗口和面板尺寸变化。使用实际鼠标/键盘事件并核对源文件未被保存，产物位于 `tests/out/gui_ai_history_navigation/`。
+
+`python tests/gui_ai_input_history.py` 通过真实键盘事件验证输入框空白时的上下键历史切换、首尾边界、三档缩放、中文多行及长文本扩容、编辑后退出、草稿保护、修饰键和 IME 保护、附件与技能保留、执行中调出历史，以及跨对话、预制和服务商共用。使用隔离 `--state-file` 验证重启恢复、最近 100 条截断、重复提交、失败语义、旧配置兼容和 `--no-state`；不调用真实模型，产物位于 `tests/out/gui_ai_input_history/`。
 
 涉及系统剪贴板的 GUI 回归顺序执行。IME 测试注入的是窗口消息跟踪状态，不能替代真实中文输入法验收；人工检查组字、候选确认、取消输入及失焦后再发送。
 

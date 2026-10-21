@@ -150,7 +150,7 @@ static ordered_json aiTestReport(Application& app) {
         {"stage", progressView.stage}, {"document", progressView.document}, {"activity", progressView.activity},
         {"stalled", progressView.stalled}, {"frozen", progress.frozen}, {"hostActive", progress.hostActive}};
 
-    return {{"progress", std::move(progressReport)}, {"attachmentNotices", notices}, {"imageStorage", {{"images", images.size()}, {"bytes", imageBytes}, {"textureBytes", app.ai.thumbnailTextureBytes},
+    return {{"inputHistory", app.ai.inputHistory}, {"progress", std::move(progressReport)}, {"attachmentNotices", notices}, {"imageStorage", {{"images", images.size()}, {"bytes", imageBytes}, {"textureBytes", app.ai.thumbnailTextureBytes},
         {"textures", app.ai.thumbnailTextures.size()}, {"uploads", app.ai.thumbnailUploads}, {"budget", app.ai.thumbnailTextureBudget}}},
         {"imagePreview", {{"zoom", app.ai.attachmentPreviewZoom}, {"fitZoom", app.ai.attachmentPreviewFitZoom},
         {"pan", {app.ai.attachmentPreviewPan.x, app.ai.attachmentPreviewPan.y}}, {"area", {app.ai.attachmentPreviewArea.x, app.ai.attachmentPreviewArea.y}},
@@ -562,6 +562,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         if (key == "ctrl+a") { ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down); ImGui::GetIO().AddKeyEvent(ImGuiKey_A, down); }
         else if (key == "ctrl") ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down);
         else if (key == "alt") ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, down);
+        else if (key == "super") ImGui::GetIO().AddKeyEvent(ImGuiMod_Super, down);
         else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
         else if (key == "v") ImGui::GetIO().AddKeyEvent(ImGuiKey_V, down);
         else if (key == "ctrl+n" || key == "ctrl+s" || key == "ctrl+alt+s" || key == "ctrl+c" || key == "ctrl+x" || key == "ctrl+v" || key == "ctrl+d" || key == "ctrl+z" || key == "ctrl+y" || key == "ctrl+up" || key == "ctrl+down") injectShotKey(key, down);

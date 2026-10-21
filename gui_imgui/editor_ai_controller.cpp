@@ -31,6 +31,7 @@ static int aiResolveNode(const WorkspaceState& view, const ordered_json& value);
 static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, int id, const ordered_json& args, bool includeImage);
 
 namespace {
+constexpr size_t kAiInputHistoryLimit = 100;
 constexpr int kAiImageMaxDimension = 2048;
 constexpr size_t kAiImagePayloadBudget = 4 * 1024 * 1024;
 constexpr int kAiNativeRegionMaxDimension = 2048;
@@ -143,6 +144,7 @@ static void aiRevealPendingInteraction(AiConversation& conversation) {
 }
 
 void aiSetDraft(AiConversation& conversation, std::string text) {
+    conversation.inputHistoryPosition = -1;
     conversation.input = std::move(text);
     if (conversation.inputId) if (auto* state = ImGui::GetInputTextState(conversation.inputId)) state->ReloadUserBufAndMoveToEnd();
 }
@@ -210,11 +212,34 @@ AiConversation& aiConversation(Application& app, const WorkspaceState& st) {
 ordered_json aiPreferences(Application& app) {
     ordered_json choices = ordered_json::array();
     for (const auto& p : app.ai.preferences) choices.push_back({{"executable", p.executable}, {"model", p.model}, {"effort", p.effort}});
-    return {{"provider", app.ai.provider}, {"providers", choices}, {"permission", int(app.ai.permission)}, {"ctrlEnter", app.ai.ctrlEnter}, {"skillDirectories", app.ai.skillDirectories}};
+    return {{"provider", app.ai.provider}, {"providers", choices}, {"permission", int(app.ai.permission)}, {"ctrlEnter", app.ai.ctrlEnter}, {"skillDirectories", app.ai.skillDirectories}, {"inputHistory", app.ai.inputHistory}};
+}
+
+static void aiResetInputHistoryNavigation(AiUiState& ai) {
+    for (auto& entry : ai.conversations) entry.second->inputHistoryPosition = -1;
+}
+
+static void aiRememberInput(AiUiState& ai, const std::string& text) {
+    if (text.find_first_not_of(" \t\r\n") == std::string::npos) return;
+    ai.inputHistory.push_back(text);
+    if (ai.inputHistory.size() > kAiInputHistoryLimit)
+        ai.inputHistory.erase(ai.inputHistory.begin(), ai.inputHistory.end() - kAiInputHistoryLimit);
+    aiResetInputHistoryNavigation(ai);
 }
 
 void loadAiPreferences(Application& app, const ordered_json& value) {
     if (!value.is_object()) return;
+    app.ai.inputHistory.clear();
+    aiResetInputHistoryNavigation(app.ai);
+    if (value.contains("inputHistory") && value["inputHistory"].is_array()) {
+        const auto& history = value["inputHistory"];
+        for (auto it = history.rbegin(); it != history.rend() && app.ai.inputHistory.size() < kAiInputHistoryLimit; ++it)
+            if (it->is_string()) {
+                const auto text = it->get<std::string>();
+                if (text.find_first_not_of(" \t\r\n") != std::string::npos) app.ai.inputHistory.push_back(text);
+            }
+        std::reverse(app.ai.inputHistory.begin(), app.ai.inputHistory.end());
+    }
     auto number = [&](const char* key, int def) { return value.contains(key) && value[key].is_number_integer() ? std::clamp(value[key].get<int>(), 0, 2) : def; };
     app.ai.provider = number("provider", 0);
     // 权限选择已从 AI 编辑器工具栏移除，始终使用当前预制自动编辑。
@@ -1304,6 +1329,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     if (conversation.messages.empty()) conversation.title = conversation.input.empty() && !conversation.submittedAttachments.empty()
         ? conversation.submittedAttachments.front().name : conversation.input.substr(0, conversation.input.find('\n'));
     conversation.submitted = conversation.input;
+    aiRememberInput(app.ai, conversation.submitted);
     aiMessage(app, conversation, "你", conversation.input);
     conversation.messages.back().attachments = conversation.submittedAttachments;
     aiSetDraft(conversation, ""); conversation.draftAttachments.clear(); conversation.attachmentNotice.clear(); conversation.focusInput = true;
