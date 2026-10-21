@@ -1105,6 +1105,16 @@ python tests/gui_panel_resize.py
 报告的 `layoutReferenceWidth`、`layoutWidths` 和 `panelRatios` 分别表示比例基准、实际四栏宽度和用户偏好比例。
 同时核对实际控件矩形及预制内容未修改；截图和报告保存在 `tests/out/gui_panel_resize/`。
 
+## AI 尺寸控制与静态布局来源
+
+```cmd
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/layout_sources_test.cpp gui_imgui/layout_sources.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp src/layout_trace.cpp -luser32 -lshell32 -o tests/out/layout_sources_test.exe
+tests\out\layout_sources_test.exe
+python tests/gui_ai_layout_sources.py
+```
+
+单测覆盖 Widget、各类 Layout/resize、图片和文字尺寸模式、BMFont、ProgressBar、顺序/未变化写入、默认与未知来源、失效快照，以及线程隔离、嵌套和异常恢复。GUI 专项对比采集前后的像素，检查按需采集、缓存、未保存修改、尺寸说明不新增拦截、字体/资源缺失、Basic Layout、世界变换、动画前后对照、参考图、多文档和资源失效；输出位于 `tests/out/gui_ai_layout_sources/`。`preview-checkpoint` 增加 `layoutSourcesCaptured/layoutSourceWrites`。
+
 ## AI 多条件节点查询
 
 `node_query_test.cpp` 使用内存文档验证组合条件、同名中文节点、子树分页、属性别名、重复组件、自定义组件、参考图、按需事实和参数校验。构建：

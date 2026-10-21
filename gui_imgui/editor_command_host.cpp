@@ -140,7 +140,7 @@ ordered_json queryNodes(Application& app,WorkspaceState& view,const ordered_json
     prefab_ai::query::Request request;
     try{request=prefab_ai::query::parse(p);}catch(const std::exception& e){throw HostError("invalid_arguments",e.what());}
     if(p.contains("root"))nodeIds(view,ordered_json::array({p["root"]}),true);
-    if(request.needsLayout)requireHost(refreshPreviewForFacts(app,view),"最新查询布局无法生成","layout_unavailable");
+    if(request.needsLayout)requireHost(refreshPreviewForFacts(app,view,request.needsSources),"最新查询布局无法生成","layout_unavailable");
     auto& cache=app.ai.commandHost->queries[view.workspaceId];
     if(cache.frame!=view.preview.frameSerial||cache.index.document!=view.editDocument.get()) {cache.geometry.clear();cache.frame=view.preview.frameSerial;}
     const auto context=documentContextPath(view);
@@ -149,6 +149,11 @@ ordered_json queryNodes(Application& app,WorkspaceState& view,const ordered_json
     }
     prefab_ai::query::Environment environment{*view.editDocument,view.reference.references};
     environment.renderedRevision=view.preview.renderedRevision;environment.frameSerial=view.preview.frameSerial;
+    environment.layoutSources=[&](int id)->ordered_json {
+        if(!view.preview.previewTree)return {{"available",false},{"reason","node_not_in_preview"}};
+        return prefab_ai::describeLayoutSources(view.preview.layoutSources,*view.editDocument,view.reference.references,
+            *view.preview.previewTree,id,view.canvas.previewCanvasHeight);
+    };
     environment.layout=[&](int id)->ordered_json {
         auto cached=cache.geometry.find(id);if(cached!=cache.geometry.end())return cached->second;
         auto& tree=view.preview.previewTree;

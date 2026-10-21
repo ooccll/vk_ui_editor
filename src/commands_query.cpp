@@ -925,9 +925,10 @@ int cmdQuery(const Args& a) {
     std::vector<pr::Diagnostic> diagnostics;
     popt.diagnostics = &diagnostics;
     pr::LayoutTrace trace;
-    if (traceNeeded) pr::setActiveLayoutTrace(&trace);
-    pr::preparePrefabLayout(tree, prefabPath, popt);
-    pr::setActiveLayoutTrace(nullptr);
+    {
+        pr::ScopedLayoutTrace capture(traceNeeded ? &trace : nullptr);
+        pr::preparePrefabLayout(tree, prefabPath, popt);
+    }
 
     // 写入链按源索引分组（与状态/像素无关，仅采集）
     std::map<int, ordered_json> writesByIdx;

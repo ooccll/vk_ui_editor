@@ -580,6 +580,8 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         details["frameSerial"]=st.preview.frameSerial;
         details["synchronousRenders"]=st.loading.synchronousRenders;
         details["previewInvalidated"]=st.preview.previewInvalidated;
+        details["layoutSourcesCaptured"]=st.preview.layoutSources.captured;
+        details["layoutSourceWrites"]=st.preview.layoutSources.trace.writes.size();
         ensurePreviewPixels(st);
         details["renderer"]=st.preview.gpuFrame?"gpu":"cpu";
         details["gpuFallback"]=st.preview.gpuFallbackReason;

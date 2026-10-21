@@ -86,7 +86,10 @@ Request parse(const ordered_json& p) {
         if(c.field=="id"&&c.hasValue&&!c.value.is_number_integer())throw std::invalid_argument("节点 id 必须是整数");
         if(c.field=="effectiveProperty")out.needsLayout=out.effectiveFilter=true;
     }
-    for(const auto& g:p.value("include",ordered_json::array()))if(g=="layout")out.needsLayout=true;
+    for(const auto& g:p.value("include",ordered_json::array())) {
+        if(g=="layout")out.needsLayout=true;
+        if(g=="layoutSources")out.needsLayout=out.needsSources=true;
+    }
     return out;
 }
 ordered_json run(const Request& req,const Environment& env,Cache& cache) {
@@ -128,6 +131,7 @@ ordered_json run(const Request& req,const Environment& env,Cache& cache) {
         if(include.count("components")){node["components"]=row["components"];for(auto& c:node["components"]){c.erase("sourceObjectIndex");c.erase("string");c.erase("spriteFrame");}}
         if(include.count("text")) {node["text"]=ordered_json::array();for(const auto& c:row["components"])if(c.contains("string"))node["text"].push_back({{"object",{{"id",c["id"]},{"token",c["token"]}}},{"type",c["type"]},{"value",c["string"]}});}
         if(include.count("positionControl"))node["positionControl"]=id<0?ordered_json():validation::positionControl(env.document,id);
+        if(include.count("layoutSources"))node["layoutSources"]=env.layoutSources?env.layoutSources(id):ordered_json{{"available",false},{"reason","source_capture_unavailable"}};
         if(include.count("resource")) {
             node["resource"]=ordered_json::array();
             if(id<0)node["resource"].push_back({{"kind","referenceImage"},{"assetPath",raw["path"]},{"available",bool(env.references.nodes.at(id).image)}});

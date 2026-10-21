@@ -61,13 +61,41 @@ AI 与菜单、快捷键共用现有编辑、搜索、预览、资源和导出�
 - `root` 是包含自身的子树范围，省略时从文档根查询；支持预制节点和临时参考图，`kind` 分别为 `prefab`、`referenceImage`。动态注入节点不作为本命令的编辑对象。
 - `select` 省略或条件全空时匹配范围内全部节点；全部 `all` 成立，且非空 `any` 至少一项成立。可筛选 `name/path/parentName/componentType/text/spriteFrameUuid`，或 `id/kind/activeInHierarchy`，也兼容 `sourceObjectIndex/parentSourceObjectIndex` 整数条件。
 - 字符串条件支持 `exact/contains/prefix/suffix/exists`；整数、布尔和属性值只支持 `exact/exists`，`exists` 不带 value。声明属性条件为 `{field:"property",component:"组件类型或cc.Node",key:"序列化键",op:"exact",value:...}`；有效属性条件为 `{field:"effectiveProperty",key:"contentSize.width",op:"exact",value:120}`，键集沿用 CLI 查询（位置、尺寸、锚点、缩放、opacity、activeInHierarchy 和 world 事实），不接受任意表达式。
-- `include` 默认空，只返回身份摘要和匹配原因。`layout` 返回最新有效几何，`components` 返回全部组件引用（含自定义组件），`text` 返回 Label/RichText 配置文字，`resource` 返回资源引用和基础解析状态，`positionControl` 复用现有坐标控制来源。文字组不做排版/溢出诊断，资源组不生成图片或颜色统计。
+- `include` 默认空，只返回身份摘要和匹配原因。`layout` 返回最新有效几何，`components` 返回全部组件引用（含自定义组件），`text` 返回 Label/RichText 配置文字，`resource` 返回资源引用和基础解析状态，`positionControl` 返回 X/Y/宽高的配置控制来源，`layoutSources` 按需返回静态布局计算链。文字组不做排版/溢出诊断，资源组不生成图片或颜色统计。
 - `properties` 的 `keys` 支持现有属性键或别名，例如 `position/contentSize/_name`、`string/fontSize`；省略 `component` 时读取节点本身，指定类型时读取该节点上所有同类型组件。每项返回所属 `object={id,token}`、真实 `path`、值、类型、只读/数组/枚举/范围等编辑约束。缺少组件或属性逐项返回 `available=false` 和原因；参考图元数据只读。
 - 结果 `nodes` 按树的前序顺序排列，身份使用可直接编辑的整数 `id/token`，同名节点不会合并。`offset/limit` 默认 `0/50`，单页最多 200；以 `total/hasMore/nextOffset` 翻页，跨页核对文档 revision；布局查询另返回 `renderedRevision/frameSerial`，状态变化后从头重查。
 - `layout.position` 是父级局部坐标（Y 向上），`layout.world` 是画布中心世界坐标（Y 向上），`layout.bounds` 与测距相同，使用画布左上角原点、Y 向下。`coordinateSpace` 明确标记这些口径。没有预览几何的目标返回 `available=false`，不会伪造尺寸。
 - 身份、文字和声明属性查询不触发重绘；请求布局或有效属性条件时，才按需生成最新预览。先筛选、分页，再生成所需事实；缓存按文档、参考图、预览帧和资源版本失效。查询不修改内容、选择、悬停或撤销历史。
 - `activeInHierarchy` 是静态层级激活状态，不保证可见、未被遮挡或运行时显示。返回的 `evidence` 只允许覆盖本页实际读取的相关属性和最新几何验收；身份、无关属性、旧收据和配置文字不能替代所需验收或截图。新增对象或无法按属性拆分的变更仍需 `prefab_get_properties` 完整读取；部分属性查询后若仍有 properties 待验收项，也可用该入口完整检查对应对象。
 - 资源记录的 `assetPath` 是资源文件路径，`propertyPath` 是引用该资源的对象属性指针；参考图资源提供自己的 `assetPath`，避免把属性路径误当作文件路径。
+
+## 尺寸控制与静态布局来源
+
+`positionControl` 在原有 X/Y 摘要上增加 `width/height`，同样提供 `directEditable/controllers`。它描述配置中可能接管局部尺寸的 Widget、Layout、Sprite、Label/RichText 和 ProgressBar，参数含真实属性路径、单位和当前声明值。尺寸项是说明信息，宿主不新增宽高修改拦截；字体类型仅凭声明无法判定时会给出 `applicability=font-kind-dependent`。隐藏、资源缺失或某帧没有写入不等于没有配置控制。
+
+需要解释实际覆盖过程时，使用现有 `node.query`，例如：
+
+```json
+{
+  "turnId": "本轮标识",
+  "documentId": "目标文档标识",
+  "command": "node.query",
+  "requestId": "explain-layout-1",
+  "parameters": {
+    "select": {"all": [{"field":"id","op":"exact","value":6}]},
+    "include": ["layoutSources", "layout", "positionControl"]
+  }
+}
+```
+
+- `layoutSources` 是按需采集的静态布局报告，固定 `scope=staticLayout`，带 `documentId/revision/frameSerial/resourceGeneration`。只有显式请求该组时才采集；当前帧没有有效轨迹则刷新一次，重复读取同一帧复用结果。普通查询和日常预览不额外记录轨迹。
+- `declared` 是最终有效布局轮次开始前的声明/默认值，`present` 区分序列化字段是否存在；`effective` 是静态布局完成、动画应用之前的结果。X/Y 是父级局部坐标（Y 向上），宽高是局部 contentSize。
+- `writes` 按实际写入顺序记录 `sequence/axis/stage/componentType/field/before/after/changed`，覆盖图片自动尺寸、文字/BMFont 度量、Widget、Layout、ProgressBar 和 Widget 边距回写。预定位试算和动态注入子树不混入此链。
+- 可定位的写入提供来源组件的 `id/token`、`sourceIndex` 和 `triggerPath`。共享的 `sources[sourceIndex]` 提供来源节点、`triggerProperties` 属性 schema 及当前内存文档中的 `declaredParameters`，避免每轮写入重复发送相同参数。写入事件的前后值及 `effective.calculatedWidgetMargins` 来自计算副本，不代表文档已修改。
+- `finalSource` 取每轴最后一次真实写入，`changed=false` 也可成为最终来源；无写入且有效值等于初值时标为 `declared/default`，轨迹无法解释的差异标为 `unknown`。配置控制与最后写入者含义不同，例如 CLAMP 文字度量可能原值写回，但宽高仍可由声明设置。
+- `previewEffective` 是同一帧动画等后置处理后的预览值；`postLayoutInfluences` 中的动画标记为 `tracked=false`，`previewMatchesStatic` 表示六个局部几何量是否一致。动画、Lua 和未建模组件的运行时影响不伪称已追踪，不能把静态来源解释为它们的最终控制者。
+- `transform/ancestorTransforms` 说明缩放、旋转和世界包围盒，世界边界使用画布左上角原点、Y 向下；局部宽高与世界包围盒尺寸不能直接等同。参考图返回 `origin=referenceMetadata`，注明不参与 Prefab Layout，尺寸来源为参考图属性，修改仍使用 `reference.update`。
+- 来源报告不替代属性/截图验收；同时请求 `layout` 才沿用已有最新几何证据。跨帧、修改、资源更新、视图变化后使用新 `requestId` 读取最新报告，旧请求重放保留原有收据语义。
 
 ## 显式节点测距
 

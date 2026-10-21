@@ -216,7 +216,7 @@ def main():
     assert rs[1]["documentId"] != rs[2]["documentId"]
     assert rs[3]["error"]["code"] == "wrong_document" and rs[4]["error"]["code"] == "stale_object", rs
 
-    _, rs = run("invalid_parameters", [query(7, {"include": ["layoutSources"]}),
+    _, rs = run("invalid_parameters", [query(7, {"include": ["unknownLayoutGroup"]}),
         query(9, {"select": {"all": [cond("text", "x", "regex")]}}), query(11, {"limit": 201}),
         query(13, {"root": {"id": 10}}), query(15, {"unknown": True})])
     assert [r["error"]["code"] for r in rs] == ["invalid_arguments", "invalid_arguments", "invalid_arguments", "invalid_reference", "invalid_arguments"]

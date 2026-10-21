@@ -182,6 +182,8 @@ struct PreviewRenderFrame {
     ULONGLONG t0 = 0;
     std::chrono::steady_clock::time_point cpuStart;
     bool animationOnlyFrame = false;
+    bool collectLayoutSources = false;
+    prefab_ai::StaticLayoutSources layoutSources;
     pr::PrefabTree* tree = nullptr;
     std::string err;
     bool sameDocument = false;
@@ -234,6 +236,7 @@ bool preparePreviewDocument(Application& app, WorkspaceState& st, PreviewRenderF
     // Node*（经 tree.byIdx 取），故树不能随本函数返回而销毁。每次渲染重建一棵新树。
     st.preview.previewTree = std::make_unique<pr::PrefabTree>();
     st.preview.visualBounds.clear();   // 树重建 → 旧的像素边界全部失效
+    st.preview.layoutSources=prefab_ai::StaticLayoutSources{};
     frame.tree = &(*st.preview.previewTree);
     frame.err = std::string{};
     frame.sameDocument = frame.untitled || (samePrefabPath(frame.abs, st.currentAbs) && st.editDocument->hasDocument());
@@ -336,17 +339,26 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
     // 两种情形都由「全布局结束后按整棵树的联合包围盒整体平移」解决。
     // CLI 与对拍路径不受影响。
     frame.po.centerContentByBounds = st.preview.centerContentByBounds;
+    auto finalLayout=[&] {
+        if(frame.collectLayoutSources)prefab_ai::captureLayoutDeclarations(frame.layoutSources,*frame.tree,*frame.next);
+        pr::ScopedLayoutTrace trace(frame.collectLayoutSources?&frame.layoutSources.trace:nullptr);
+        pr::preparePrefabLayout(*frame.tree,frame.abs,frame.po);
+        if(frame.collectLayoutSources) {
+            prefab_ai::captureStaticLayoutResult(frame.layoutSources,*frame.tree);
+            frame.layoutSources.resourceGeneration=pr::AssetIndex::cacheGeneration();
+        }
+    };
     {
         pr::ProfScope _p("gui.prepareLayout");
         if (frame.captureMovePlacement) {
             if (!frame.keepMoveAnchor) {
-                pr::preparePrefabLayout((*frame.tree), frame.abs, frame.po);
+                {pr::ScopedLayoutTrace quiet(nullptr);pr::preparePrefabLayout((*frame.tree), frame.abs, frame.po);}
                 frame.moveRootX = frame.tree->root->worldAnchorX; frame.moveRootY = frame.tree->root->worldAnchorY;
                 if (!pr::parsePrefabTreeData(document, (*frame.tree), frame.err)) { logLine(st, "[错误] " + frame.err); return false; }
             }
             st.canvas.movePlacement = pr::PreviewPlacement{};
             frame.po.previewPlacement = &st.canvas.movePlacement;
-            pr::preparePrefabLayout((*frame.tree), frame.abs, frame.po);
+            finalLayout();
             st.canvas.movePlacement.x = frame.moveRootX - frame.tree->root->worldAnchorX;
             st.canvas.movePlacement.y = frame.moveRootY - frame.tree->root->worldAnchorY;
             pr::translateTree(frame.tree->root, st.canvas.movePlacement.x, st.canvas.movePlacement.y);
@@ -354,10 +366,13 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
             st.canvas.movePlacementPath = frame.abs;
         } else {
             if (st.canvas.moveToolEnabled) frame.po.previewPlacement = &st.canvas.movePlacement;
-            pr::preparePrefabLayout((*frame.tree), frame.abs, frame.po);
+            finalLayout();
         }
     }
     if (frame.animationOverridesReady) {
+        if(frame.collectLayoutSources)for(const auto& o:frame.animationReport.overrides)frame.layoutSources.animation.push_back({
+            {"kind","animation"},{"tracked",false},{"nodeId",o.nodeId},{"componentId",o.componentId},
+            {"property",o.property},{"clip",st.playback.animationRef},{"time",st.playback.animationNodeTimes[st.playback.animationNode]}});
         std::string animationError;
         if (!pr::applyAnimationOverrides((*frame.tree), frame.animationReport, animationError)) {
             st.playback.animationError = animationError;
@@ -722,6 +737,10 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
     }
     st.preview.renderedRevision = frame.inputRevision;
     ++st.preview.frameSerial;
+    if(frame.collectLayoutSources) {
+        frame.layoutSources.frameSerial=st.preview.frameSerial;
+        st.preview.layoutSources=std::move(frame.layoutSources);
+    }
     st.preview.previewInvalidated = false;
     st.currentAbs = frame.untitled ? std::string() : frame.abs;
     if (!frame.untitled) st.currentName = std::filesystem::path(u8path(frame.abs)).stem().u8string();
@@ -744,15 +763,18 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
 
 } // namespace
 
-bool refreshPreviewForFacts(Application& app, WorkspaceState& st) {
-    if(st.preview.previewTree&&!st.preview.previewInvalidated&&st.preview.renderedRevision==st.editDocument->revision)return true;
+bool refreshPreviewForFacts(Application& app, WorkspaceState& st, bool requireLayoutSources) {
+    const auto& sources=st.preview.layoutSources;
+    const bool traced=sources.captured&&sources.documentId==st.editDocument->identity()&&sources.revision==st.editDocument->revision&&
+        sources.frameSerial==st.preview.frameSerial&&sources.resourceGeneration==pr::AssetIndex::cacheGeneration();
+    if(st.preview.previewTree&&!st.preview.previewInvalidated&&st.preview.renderedRevision==st.editDocument->revision&&(!requireLayoutSources||traced))return true;
     std::vector<int> hovered;int primary=-1;
     for(int i=0;i<int(st.selection.hoverCands.size());++i) {
         const int hit=st.selection.hoverCands[i];if(hit<0||hit>=int(st.selection.hits.size()))continue;
         hovered.push_back(st.selection.hits[hit].itemIndex);
         if(i==st.selection.hoverIdx)primary=hovered.back();
     }
-    if(!renderPrefab(app,st,st.currentAbs,true))return false;
+    if(!renderPrefab(app,st,st.currentAbs,true,requireLayoutSources))return false;
     for(int id:hovered)for(int i=0;i<int(st.selection.hits.size());++i)if(st.selection.hits[i].itemIndex==id) {
         if(id==primary)st.selection.hoverIdx=int(st.selection.hoverCands.size());
         st.selection.hoverCands.push_back(i);break;
@@ -760,9 +782,12 @@ bool refreshPreviewForFacts(Application& app, WorkspaceState& st) {
     return true;
 }
 
-bool renderPrefab(Application& app, WorkspaceState& st, const std::string& requestedPath, bool allowIncremental ) {
+bool renderPrefab(Application& app, WorkspaceState& st, const std::string& requestedPath, bool allowIncremental, bool collectLayoutSources ) {
     ++st.loading.synchronousRenders;
+    // 采集可主动刷新本来有效的帧；失败时不能把半成品树继续当作旧帧几何。
+    st.preview.previewInvalidated=true;
     PreviewRenderFrame frame;
+    frame.collectLayoutSources=collectLayoutSources;
     if (!preparePreviewDocument(app, st, frame, requestedPath)) return false;
     preparePreviewAnimation(st, frame);
     if (!preparePreviewLayout(app, st, frame)) return false;

@@ -1,10 +1,10 @@
-// layout_trace.cpp — 布局写入轨迹采集（全局单例指针；未设置时不产生任何记录）
+// layout_trace.cpp — 每线程布局写入轨迹采集；未设置时不产生任何记录
 #include "layout_trace.h"
 
 namespace pr {
 
 namespace {
-LayoutTrace* gTrace = nullptr;
+thread_local LayoutTrace* gTrace = nullptr;
 }
 
 LayoutTrace* activeLayoutTrace() { return gTrace; }

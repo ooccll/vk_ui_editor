@@ -17,7 +17,7 @@ inline ordered_json schema() {
         {"value",{{"type",{"string","number","boolean","null"}}}},{"component",text},{"key",text}}, {"field","op"});
     auto conditions=ordered_json{{"type","array"},{"items",condition},{"maxItems",128}};
     return object({{"root",ref},{"select",object({{"all",conditions},{"any",conditions}})},
-        {"include",{{"type","array"},{"maxItems",5},{"items",{{"type","string"},{"enum",{"layout","components","text","resource","positionControl"}}}}}},
+        {"include",{{"type","array"},{"maxItems",6},{"items",{{"type","string"},{"enum",{"layout","components","text","resource","positionControl","layoutSources"}}}}}},
         {"properties",{{"type","array"},{"maxItems",64},{"items",object({{"component",text},
             {"keys",{{"type","array"},{"minItems",1},{"maxItems",64},{"items",text}}}}, {"keys"})}}},
         {"offset",{{"type","integer"},{"minimum",0},{"maximum",2147483647}}},
@@ -26,7 +26,7 @@ inline ordered_json schema() {
 struct Request {
     pr::QueryRequest filter;
     ordered_json parameters;
-    bool needsLayout = false, effectiveFilter = false;
+    bool needsLayout = false, effectiveFilter = false, needsSources = false;
 };
 Request parse(const ordered_json& parameters);
 struct Cache {
@@ -41,6 +41,7 @@ struct Environment {
     // Geometry comes from the host's latest in-memory preview, never a disk Prefab.
     std::function<ordered_json(int)> layout;
     std::function<ordered_json(const std::string&)> resource;
+    std::function<ordered_json(int)> layoutSources;
     uint64_t renderedRevision = 0, frameSerial = 0;
 };
 ordered_json run(const Request& request, const Environment& environment, Cache& cache);

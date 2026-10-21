@@ -30,6 +30,16 @@ struct LayoutTrace {
 LayoutTrace* activeLayoutTrace();
 void setActiveLayoutTrace(LayoutTrace* trace);
 
+// 可嵌套，异常离开时恢复同一线程先前的采集器。
+class ScopedLayoutTrace {
+    LayoutTrace* previous_;
+public:
+    explicit ScopedLayoutTrace(LayoutTrace* trace) : previous_(activeLayoutTrace()) { setActiveLayoutTrace(trace); }
+    ~ScopedLayoutTrace() { setActiveLayoutTrace(previous_); }
+    ScopedLayoutTrace(const ScopedLayoutTrace&) = delete;
+    ScopedLayoutTrace& operator=(const ScopedLayoutTrace&) = delete;
+};
+
 // 记录点：仅当采集开启时写入
 void traceLayoutWrite(int nodeIndex, const char* axis, const char* stage,
                       const char* componentType, int sourceComponentIndex,

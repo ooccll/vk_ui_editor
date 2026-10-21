@@ -43,6 +43,8 @@ inline ordered_json positionControl(const inspector::EditDocument& d, int object
         {"active", d.doc.arr[node].value("_active",true)},
         {"x", {{"directEditable",true},{"controllers",ordered_json::array()}}},
         {"y", {{"directEditable",true},{"controllers",ordered_json::array()}}},
+        {"width", {{"directEditable",true},{"controllers",ordered_json::array()}}},
+        {"height", {{"directEditable",true},{"controllers",ordered_json::array()}}},
         {"ancestorInfluences",ordered_json::array()},
         {"note","描述配置中的局部坐标约束；隐藏后重新激活仍会生效。祖先整体移动不等于接管本节点局部坐标；动画/Lua 运行时影响需另外查证。"}};
     auto add = [&](const char* axis, ordered_json control) { out[axis]["directEditable"] = false; out[axis]["controllers"].push_back(std::move(control)); };
@@ -74,6 +76,73 @@ inline ordered_json positionControl(const inspector::EditDocument& d, int object
         if(kind==1||kind==3)add("x",c);
         if(kind==2||kind==3)add("y",c);
     }
+    // 尺寸摘要仅描述配置，不扩大已有坐标修改拦截范围。
+    auto sizeController=[&](int id,const char* kind,std::initializer_list<const char*> keys,const char* hint) {
+        const int sourceNode=owner(d,id);
+        ordered_json c={{"kind",kind},{"object",ref(d,id)},{"node",sourceNode>=0?ref(d,sourceNode):ordered_json()},{"parameters",ordered_json::array()},{"hint",hint}};
+        for(const char* key:keys)c["parameters"].push_back(parameter(d.doc.arr[id],key));
+        return c;
+    };
+    if(widget>=0) {
+        const auto& o=d.doc.arr[widget];const int flags=o.value("_alignFlags",0);
+        for(int axis=0;axis<2;++axis)if((flags&(axis?5:40))==(axis?5:40)) {
+            auto c=sizeController(widget,"Widget",{"_alignFlags","target"},"尺寸由双边挂靠计算，调整两边边距及目标，保留 px/百分比单位");
+            const char* sides[][2]={{"left","right"},{"top","bottom"}};
+            for(const char* key:sides[axis]) {
+                auto p=parameter(o,key);const auto unit=parameter(o,(std::string("isAbs")+(key[0]=='l'?"Left":key[0]=='r'?"Right":key[0]=='t'?"Top":"Bottom")).c_str());
+                p["unit"]=unit["value"]==false?"percentRatio":"px";p["unitProperty"]=unit;c["parameters"].push_back(std::move(p));
+            }
+            add(axis?"height":"width",std::move(c));
+        }
+    }
+    for(const auto site:{std::pair<int,bool>{layout,false},std::pair<int,bool>{component(d,node,"cc.Layout"),true}})if(site.first>=0) {
+        const auto& o=d.doc.arr[site.first];const int kind=layoutType(o),resize=o.value("_resize",0);
+        auto c=sizeController(site.first,"Layout",{"_N$layoutType","_resize","_N$startAxis","_N$cellSize","_N$spacingX","_N$spacingY","_N$paddingLeft","_N$paddingRight","_N$paddingTop","_N$paddingBottom","_N$affectedByScale"},
+            site.second?"容器尺寸按活跃子项和 padding/spacing 计算；Basic Layout 也可调整尺寸和锚点":"尺寸由父级 Layout 的 CHILDREN 模式计算，调整容器、间距或 cellSize");
+        const auto start=parameter(o,"startAxis")["value"];const bool horizontal=!start.is_number()||start.get<int>()==0;
+        if(site.second&&resize==1) {
+            if(kind==0||kind==1||(kind==3&&!horizontal))add("width",c);
+            if(kind==0||kind==2||(kind==3&&horizontal))add("height",c);
+        } else if(!site.second&&resize==2) {
+            if(kind==1||kind==3)add("width",c);
+            if(kind==2||kind==3)add("height",c);
+        }
+    }
+    const int sprite=component(d,node,"cc.Sprite");
+    if(sprite>=0) {
+        const auto mode=parameter(d.doc.arr[sprite],"sizeMode")["value"];
+        if(mode.is_number()&&(mode.get<int>()==1||mode.get<int>()==2)) {
+            auto c=sizeController(sprite,"Sprite",{"sizeMode","spriteFrame"},"自动尺寸来自 SpriteFrame；资源未解析时可能没有实际写入，请核对 layoutSources");
+            add("width",c);add("height",c);
+        }
+    }
+    const int rich=component(d,node,"cc.RichText"),label=component(d,node,"cc.Label");
+    if(rich>=0) {
+        auto c=sizeController(rich,"RichText",{"string","maxWidth","fontSize","lineHeight","font"},"尺寸由富文本排版计算，调整文案、字体或 maxWidth；隐藏或资源缺失时可能跳过");
+        add("width",c);add("height",c);
+    } else if(label>=0) {
+        const auto& o=d.doc.arr[label];const auto v=parameter(o,"overflow")["value"];const int overflow=v.is_number()?v.get<int>():0;
+        auto c=sizeController(label,"Label",{"string","overflow","fontSize","lineHeight","enableWrapText","font"},"自动尺寸依赖文字/字体和 overflow；BMFont 仅 ResizeHeight 写高度，实际执行以 layoutSources 为准");
+        bool bitmap=false,known=false;
+        for(const char* key:{"_N$file","_font"})if(o.contains(key)) {
+            const auto& f=o[key];
+            if(f.is_string()){const auto path=f.get<std::string>();bitmap=path.size()>=4&&path.substr(path.size()-4)==".fnt";known=true;}
+            if(f.is_object()&&f.contains("__id__")){const int id=f.value("__id__",-1);if(d.validObject(id)){bitmap=inspector::objectType(d.doc.arr[id])=="cc.BitmapFont";known=true;}}
+        }
+        if(o.value("_isSystemFontUsed",false))known=true;
+        if(!known)c["applicability"]="font-kind-dependent";
+        if(overflow==0&&!bitmap){add("width",c);add("height",c);}else if(overflow==3)add("height",c);
+    }
+    if(sprite>=0&&d.doc.arr[sprite].value("_type",0)!=3)for(int id=0;id<int(d.doc.arr.size());++id)if(d.validObject(id)&&inspector::objectType(d.doc.arr[id])=="cc.ProgressBar"&&enabled(d.doc.arr[id])) {
+        if(owner(d,id)<0)continue;
+        const auto& o=d.doc.arr[id];const auto r=parameter(o,"barSprite")["value"];
+        if(!r.is_object()||r.value("__id__",-1)!=sprite)continue;
+        const auto value=parameter(o,"mode")["value"];const int mode=value.is_number()?value.get<int>():0;
+        if(mode!=0&&mode!=1)continue;
+        auto c=sizeController(id,"ProgressBar",{"barSprite","mode","progress","totalLength","reverse"},"进度条在普通布局后按 totalLength × progress 覆盖目标尺寸，FILLED 模式不改变宽高");
+        add(mode==0?"width":"height",std::move(c));
+    }
+    out["sizeNote"]="width/height 是局部 contentSize 的配置控制说明，不增加尺寸修改拦截；实际写入、资源失败和动画影响查询 layoutSources，世界包围盒还受缩放/旋转影响。";
     std::set<int> seen;
     for(int n=parent;d.validObject(n)&&seen.insert(n).second;n=parentNodeId(d.doc.arr,n)) {
         auto a=ordered_json{{"node",ref(d,n)},{"path",nodePath(d.doc.arr,n)},{"components",ordered_json::array()}};
