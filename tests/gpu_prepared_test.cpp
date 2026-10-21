@@ -38,6 +38,16 @@ int main(int argc,char** argv) {
         auto prepared=work.get();check(bool(prepared),error);
         check(GpuPreview::preparedBytes(*prepared)>4*1024*1024,"prepared bytes include decoded pixels");
         {
+            // Recording checks the device-storage budget without allocating a
+            // 256 MiB target. The fixture's deep chain exceeds the mask budget
+            // at this canvas size, even though it fits the normal 1600x900 view.
+            auto largeOptions=options;largeOptions.canvasWidth=largeOptions.canvasHeight=8192;
+            pr::AtlasCache privateAtlas(*index);pr::RenderStats limitedStats;
+            auto limited=GpuPreview::prepare(tree.root,*index,privateAtlas,largeOptions,limitedStats,error);
+            check(!limited && error.find("256 MiB")!=std::string::npos,"mask storage budget is enforced during recording");
+            error.clear();
+        }
+        {
             pr::AtlasCache privateAtlas(*index);pr::RenderStats limitedStats;
             bool exceeded=false;
             auto limited=GpuPreview::prepare(tree.root,*index,privateAtlas,options,limitedStats,error,1024*1024,&exceeded);

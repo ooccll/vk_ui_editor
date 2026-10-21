@@ -130,8 +130,15 @@ def fixture():
     # Engine-specific features: the CPU ellipse/tile implementation is not an
     # oracle for these. Check independently known interior pixels instead.
     for column, segments in enumerate((4,6,10)):
-        n=cell("polygon"+str(segments),column,3,white)
+        n=cell("polygon"+str(segments),column,3,None)
         comp(n,"cc.Mask",_type=1,_segments=segments)
+        if segments==4:
+            # All forty ancestor masks must stay on the GPU, including the
+            # recorded/background path tested by gpu_prepared_test.cpp.
+            for depth in range(40):
+                n=node("deepMask"+str(depth),parent=n)
+                comp(n,"cc.Mask",_type=0)
+        sprite(n,white)
     n=cell("borderedTile",3,3,None);sprite(n,sliced,_type=2)
     n=cell("flippedTile",4,3,None);sprite(n,pattern,_type=2)
     comp(n,"cc.SpriteExt",flippedX=True,flippedY=True)

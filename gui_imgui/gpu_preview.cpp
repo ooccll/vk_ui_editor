@@ -17,6 +17,7 @@ struct Texture {
     ID3D11ShaderResourceView* srv = nullptr;
     ID3D11RenderTargetView* rtv = nullptr;
     int w = 0, h = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
     double left = 0, top = 0;
     uint64_t used = 0;
     size_t recordedId = size_t(-1);
@@ -24,7 +25,7 @@ struct Texture {
     Texture(const Texture&) = delete;
     Texture& operator=(const Texture&) = delete;
     ~Texture() { release(rtv); release(srv); release(tex); }
-    size_t bytes() const { return size_t(w) * h * 4; }
+    size_t bytes() const { return size_t(w) * h * (format==DXGI_FORMAT_R8_UNORM?1:4); }
 };
 struct Vertex { float x, y, u, v; };
 struct CpuTimer {
@@ -164,6 +165,7 @@ Transform transform(const pr::Node& n, double scale, int height) {
 struct GpuPreview::PreparedFrame {
     struct Resource {
         int width=0,height=0;
+        DXGI_FORMAT format=DXGI_FORMAT_R8G8B8A8_UNORM;
         bool target=false;
         pr::Image pixels;
         std::string cacheKey;
@@ -252,14 +254,15 @@ struct GpuPreview::Impl {
         if (bytes<=recordingBudget && additional<=recordingBudget-bytes) return true;
         recordingBudgetExceeded=true;failure="GPU 预热资源超过缓存预算";return false;
     }
-    std::unique_ptr<Texture> makeTexture(int w,int h,const pr::Image* pixels=nullptr,bool rt=false) {
-        if (w<=0 || h<=0 || w>16384 || h>16384 || uint64_t(w)*h*4>budget) {
+    std::unique_ptr<Texture> makeTexture(int w,int h,const pr::Image* pixels=nullptr,bool rt=false,bool singleChannel=false) {
+        if (w<=0 || h<=0 || w>16384 || h>16384 || uint64_t(w)*h*(singleChannel?1:4)>budget) {
             failure="GPU 纹理尺寸或容量超出限制"; return {};
         }
         auto t=std::make_unique<Texture>(); t->w=w; t->h=h;
+        t->format=singleChannel?DXGI_FORMAT_R8_UNORM:DXGI_FORMAT_R8G8B8A8_UNORM;
         if (recording) {
             if (!checkRecordingBudget(sizeof(PreparedFrame::Resource)+(pixels?pixels->pixels.size():0))) return {};
-            PreparedFrame::Resource resource;resource.width=w;resource.height=h;resource.target=rt;
+            PreparedFrame::Resource resource;resource.width=w;resource.height=h;resource.target=rt;resource.format=t->format;
             if (pixels) resource.pixels=*pixels;
             t->recordedId=recording->resources.size();
             recordingResourceBytes+=resource.pixels.pixels.capacity()+resource.cacheKey.capacity();
@@ -269,7 +272,7 @@ struct GpuPreview::Impl {
         }
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width=w; desc.Height=h; desc.MipLevels=desc.ArraySize=1;
-        desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM; desc.SampleDesc.Count=1;
+        desc.Format=t->format; desc.SampleDesc.Count=1;
         desc.Usage=D3D11_USAGE_DEFAULT;
         desc.BindFlags=D3D11_BIND_SHADER_RESOURCE | (rt?D3D11_BIND_RENDER_TARGET:0);
         D3D11_SUBRESOURCE_DATA data{};
@@ -523,9 +526,15 @@ struct GpuPreview::Impl {
     }
     Texture* mask(pr::Node& n,const Transform& m,Texture* parent,size_t level) {
         auto* comp=n.getEnabledComponent("cc.Mask"); if (!comp) return parent;
-        if (level>=32) { failure="遮罩嵌套超过 32 层"; return nullptr; }
+        // Mask coverage needs only one channel. Bound actual storage rather
+        // than imposing an arbitrary depth limit; supported depth now scales
+        // with the target size without unbounded GPU allocations.
+        const uint64_t maskBytes=uint64_t(target->w)*target->h;
+        if (!maskBytes || maskBytes>budget || level>=budget/maskBytes) {
+            failure="遮罩纹理超过 256 MiB 资源预算"; return nullptr;
+        }
         while (masks.size()<=level) masks.push_back(nullptr);
-        if (!masks[level]) masks[level]=makeTexture(target->w,target->h,nullptr,true);
+        if (!masks[level]) masks[level]=makeTexture(target->w,target->h,nullptr,true,true);
         auto* result=masks[level].get(); if (!result) return nullptr;
         Parameters p; const auto& data=comp->json();
         p.mask[0]=float(integer(data,"_type",0));
@@ -667,7 +676,8 @@ struct GpuPreview::Impl {
                 }
                 {
                     pr::ProfScope timer("gpu.preparedCreateTexture");
-                    preparedOwned[slot]=makeTexture(resource.width,resource.height,nullptr,resource.target);
+                    preparedOwned[slot]=makeTexture(resource.width,resource.height,nullptr,resource.target,
+                                                   resource.format==DXGI_FORMAT_R8_UNORM);
                 }
                 if (!preparedOwned[slot]) return failed();
                 auto* texture=preparedOwned[slot].get();
