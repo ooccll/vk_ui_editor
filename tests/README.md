@@ -215,9 +215,13 @@ zig c++ -std=c++17 -O0 -w -I. -Igui_imgui tests/ai_transport_test.cpp gui_imgui/
 tests\out\ai_transport_test.exe
 zig c++ -std=c++17 -O0 -w -I. -Igui_imgui -Ithird_party/nlohmann tests/ai_session_test.cpp gui_imgui/ai_session.cpp gui_imgui/ai_transport.cpp -luser32 -lshell32 -ladvapi32 -o tests/out/ai_session_test.exe
 tests\out\ai_session_test.exe
+zig c++ -std=c++17 -O0 -Igui_imgui tests/ai_progress_test.cpp -o tests/out/ai_progress_test.exe
+tests\out\ai_progress_test.exe
 python tests/gui_ai_panel.py
 python tests/gui_ai_experience.py
 python tests/gui_ai_review_fixes.py
+python tests/gui_ai_images.py
+python tests/gui_ai_progress.py
 python tests/gui_ai_performance.py
 ```
 

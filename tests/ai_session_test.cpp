@@ -18,6 +18,10 @@ static const std::vector<std::string> permissionTools={"prefab_inspect_node_visu
 static void require(bool ok,const std::string& why) {if(!ok) throw std::runtime_error(why);}
 static void output(const Json& j) {std::cout<<j.dump()<<std::endl;}
 static std::string text(const Json& j,const char* key) {auto i=j.is_object()?j.find(key):j.end();return i!=j.end()&&i->is_string()?i->get<std::string>():"";}
+static bool hasProgressPhase(const std::vector<SessionEvent>& events, const std::string& phase) {
+    for (const auto& event : events) if (event.payload.is_object() && event.payload.value("phase", "") == phase) return true;
+    return false;
+}
 static int fixture(Provider provider,bool resumed) {
     std::string line, turn="fixture-turn";
     Json currentMcp, pendingPrompt;
@@ -40,7 +44,24 @@ static int fixture(Provider provider,bool resumed) {
         if (usageRequested) result["modelUsage"] = {{"fixture", {{"contextWindow", 128000}}}};
         output(result);
     };
+    auto fixtureProgress = [&](const Json& request) {
+        if (request.dump().find("[progress]") == std::string::npos) return;
+        for (const bool failed : {false, true}) {
+            const std::string tool = failed ? "prefab_apply_operations" : "prefab_search_resources";
+            if (provider == Provider::Kscc) {
+                output({{"type","assistant"},{"session_id","fixture-session"},{"message",{{"content",Json::array({{{"type","tool_use"},{"name",tool}}})}}}});
+                output({{"type","user"},{"session_id","fixture-session"},{"message",{{"content",Json::array({{{"type","tool_result"},{"is_error",failed}}})}}}});
+            } else if (provider == Provider::Codex) {
+                for (const auto* method : {"item/started", "item/completed"})
+                    output({{"method",method},{"params",{{"threadId","fixture-session"},{"turnId",turn},{"item",{{"type","mcpToolCall"},{"tool",tool},{"status",failed?"failed":"completed"}}}}}});
+            } else {
+                for (const auto* state : {"in_progress", failed?"failed":"completed"})
+                    output({{"method","session/update"},{"params",{{"sessionId","fixture-session"},{"update",{{"sessionUpdate","tool_call_update"},{"title",tool},{"status",state}}}}}});
+            }
+        }
+    };
     auto fixtureUsage = [&](const Json& request) {
+        fixtureProgress(request);
         const auto body = request.dump();
         usageRequested = body.find("[usage") != std::string::npos;
         usageOnStop = body.find("[usage-stop]") != std::string::npos;
@@ -366,7 +387,19 @@ int main(int argc,char** argv) {
             std::cout<<"CHECK "<<providerName(provider)<<std::endl;
             AiSession session;std::string error;SessionConfig c;c.provider=provider;c.exe=self;c.cwd=cwd;c.documentId="doc-a";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";
             require(session.discover(c,error),error);auto e=collect(session);require(successful(e),"discovery failed");bool models=false;for(auto& event:e) if(event.kind==EventKind::Models)models=!event.payload.empty();require(models,"models missing");checks+=2;
+            require(hasProgressPhase(e,"connecting"),"cold connection phase missing"); ++checks;
             require(session.start(c,"edit",error),error);e=collect(session);require(successful(e),"turn failed");require(response(e)=="HELLO","duplicate/missing streaming response");checks+=2;
+            require(session.start(c,"[progress]",error),error); auto progressEvents=collect(session);
+            bool sent=false, started=false, completed=false, failed=false;
+            for (const auto& event:progressEvents) if(event.kind==EventKind::Status && event.payload.is_object()) {
+                sent |= event.payload.value("phase","")=="waiting_ai";
+                if (event.payload.value("phase","")=="tool") {
+                    const auto state=event.payload.value("state","");
+                    started |= state=="running" || state=="in_progress";
+                    completed |= state=="completed"; failed |= state=="error" || state=="failed";
+                }
+            }
+            require(successful(progressEvents) && sent && started && completed && failed,"structured progress phases missing"); checks+=5;
             for (const auto& scenario : std::vector<std::pair<std::string, int64_t>>{{"[usage]", 32000}, {"[usage-stale]", 32000}, {"[usage-shrink]", 8000}}) {
                 require(session.start(c, scenario.first, error), error);
                 auto usageEvents = collect(session); require(successful(usageEvents), "usage fixture turn failed");
@@ -415,6 +448,7 @@ int main(int argc,char** argv) {
             auto disconnectAt=GetTickCount64();require(session.disconnect(),"idle disconnect rejected");
             require(GetTickCount64()-disconnectAt<250,"idle disconnect blocked caller");collect(session);require(!session.connected(),"idle disconnect left process alive");
             require(session.start(c,"continue",error),error);e=collect(session);require(successful(e)&&response(e)=="RESUMED","disconnect discarded resume ID");
+            require(hasProgressPhase(e,"reconnecting"),"resume connection phase missing"); ++checks;
             require(session.start(c,"[pid]",error),error);pid=response(collect(session));checks+=3;
             HANDLE idle=OpenProcess(PROCESS_TERMINATE|SYNCHRONIZE,FALSE,DWORD(std::stoul(pid)));
             require(idle!=nullptr,"cannot terminate idle fixture");TerminateProcess(idle,3);WaitForSingleObject(idle,3000);CloseHandle(idle);

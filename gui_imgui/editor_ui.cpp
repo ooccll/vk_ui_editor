@@ -1,3 +1,4 @@
+#include "editor_ai_panel.h"
 #include "editor_context.h"
 #include "editor_ui.h"
 #include "editor_canvas.h"
@@ -188,7 +189,7 @@ void drawUi(Application& app, WorkspaceState& st, bool& wantQuit) {
         drawWorkspaceLoading(app, st);
         unsavedDocumentPopup(app, st);
         drawSaveErrorPopup(app, st);
-        ImGui::PopID(); ImGui::End();
+        ImGui::PopID(); drawAiAttachmentPreview(app, st); ImGui::End();
         return;
     }
     CanvasOverlayState overlay;
@@ -217,6 +218,7 @@ void drawUi(Application& app, WorkspaceState& st, bool& wantQuit) {
         [&] { invalidateResourcePreviews(app, st); },
         [&](const pr::Image& image) { return uploadAtlasTexture(app, image); },
         releaseAtlasTexture);
+    drawAiAttachmentPreview(app, st);
     ImGui::End();
 }
 

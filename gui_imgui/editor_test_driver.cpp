@@ -109,12 +109,23 @@ void recordUiControl(WorkspaceState& st, const std::string& name) {
 static ordered_json aiTestReport(Application& app) {
     ordered_json contextUsage = ordered_json::object();
     ordered_json histories = ordered_json::object(), drafts = ordered_json::object(), connections = ordered_json::object();
-    ordered_json attachments = ordered_json::object();
+    ordered_json attachments = ordered_json::object(), notices = ordered_json::object();
+    std::map<uint64_t, size_t> images;
+    auto describe = [&](const AiAttachment& attachment) {
+        const auto image = attachment.image;
+        if (image) images[image->identity] = image->data.size();
+        return ordered_json{{"id", attachment.id}, {"name", attachment.name}, {"path", attachment.path},
+            {"width", image ? image->width : 0}, {"height", image ? image->height : 0},
+            {"thumbnail", image && !image->thumbnailData.empty()}, {"bytes", image ? image->data.size() : 0},
+            {"imageId", image ? image->identity : 0}, {"hash", image ? pr::sha256Hex(std::string(image->data.begin(), image->data.end())) : ""}};
+    };
     for (const auto& entry : app.ai.conversations) {
         contextUsage[entry.first] = entry.second->contextUsage.json();
         histories[entry.first] = ordered_json::array(); drafts[entry.first] = entry.second->input; connections[entry.first] = entry.second->session.connected();
         attachments[entry.first] = ordered_json::array();
-        for (const auto& item : entry.second->draftAttachments) attachments[entry.first].push_back({{"id", item.id}, {"name", item.name}, {"width", item.width}, {"height", item.height}, {"thumbnail", !item.thumbnailData.empty()}, {"bytes", item.data.size()}});
+        notices[entry.first] = entry.second->attachmentNotice;
+        for (const auto& item : entry.second->draftAttachments) attachments[entry.first].push_back(describe(item));
+        for (const auto& item : entry.second->submittedAttachments) describe(item);
         for (const auto& item : entry.second->messages) {
             ordered_json documents = ordered_json::array();
             for (const auto& document : item.documents) {
@@ -124,12 +135,28 @@ static ordered_json aiTestReport(Application& app) {
                 documents.push_back({{"documentId", document.documentId}, {"name", document.name}, {"dirty", document.dirty}, {"batches", std::move(batches)}});
             }
             ordered_json recovery = ordered_json::array();
-            for (const auto& attachment : item.restoreAttachments) recovery.push_back({{"name", attachment.name}, {"bytes", attachment.data.size()}});
+            for (const auto& attachment : item.restoreAttachments) recovery.push_back(describe(attachment));
+            ordered_json messageImages = ordered_json::array();
+            for (const auto& attachment : item.attachments) messageImages.push_back(describe(attachment));
             histories[entry.first].push_back({{"id", item.id}, {"role", item.role}, {"text", item.text}, {"turnId", item.turnId},
-                {"documents", std::move(documents)}, {"canRestore", item.canRestore}, {"restoreText", item.restoreText}, {"restoreAttachments", std::move(recovery)}});
+                {"documents", std::move(documents)}, {"attachments", std::move(messageImages)}, {"canRestore", item.canRestore}, {"restoreText", item.restoreText}, {"restoreAttachments", std::move(recovery)}});
         }
     }
-    return {{"busy", app.ai.active != nullptr}, {"cwd", app.ai.cwd}, {"target", app.ai.targetName}, {"provider", app.ai.provider}, {"histories", histories}, {"drafts", drafts}, {"attachments", attachments}, {"attachmentPreviewOpen", app.ai.attachmentPreviewConversation != nullptr}, {"attachmentPreviewLoaded", app.ai.attachmentPreviewLoaded && app.ai.attachmentPreviewSrv != nullptr}, {"attachmentPreviewSize", {app.ai.attachmentPreviewWidth, app.ai.attachmentPreviewHeight}}, {"connections", connections},
+    size_t imageBytes = 0; for (const auto& image : images) imageBytes += image.second;
+    const auto now = aiProgressNow(app); const auto& progress = app.ai.progress; const auto& progressView = progress.view(now);
+    ordered_json progressReport = {{"phase", prefab_ai::progressPhaseName(progress.phase)}, {"turnId", progress.turnId},
+        {"totalMs", progress.elapsed(now)}, {"humanWaitMs", progress.totalWait(now)}, {"currentWaitMs", progress.currentWait(now)},
+        {"lastActivityAt", progress.lastActivityAt}, {"documentId", progress.documentId}, {"path", progress.documentPath},
+        {"stage", progressView.stage}, {"document", progressView.document}, {"activity", progressView.activity},
+        {"stalled", progressView.stalled}, {"frozen", progress.frozen}, {"hostActive", progress.hostActive}};
+
+    return {{"progress", std::move(progressReport)}, {"attachmentNotices", notices}, {"imageStorage", {{"images", images.size()}, {"bytes", imageBytes}, {"textureBytes", app.ai.thumbnailTextureBytes},
+        {"textures", app.ai.thumbnailTextures.size()}, {"uploads", app.ai.thumbnailUploads}, {"budget", app.ai.thumbnailTextureBudget}}},
+        {"imagePreview", {{"zoom", app.ai.attachmentPreviewZoom}, {"fitZoom", app.ai.attachmentPreviewFitZoom},
+        {"pan", {app.ai.attachmentPreviewPan.x, app.ai.attachmentPreviewPan.y}}, {"area", {app.ai.attachmentPreviewArea.x, app.ai.attachmentPreviewArea.y}},
+        {"imageId", app.ai.attachmentPreviewImage ? app.ai.attachmentPreviewImage->identity : 0}, {"error", app.ai.attachmentPreviewError},
+        {"retiredTextures", app.ai.retiredAttachmentTextures.size()}}},
+        {"busy", app.ai.active != nullptr}, {"cwd", app.ai.cwd}, {"target", app.ai.targetName}, {"provider", app.ai.provider}, {"histories", histories}, {"drafts", drafts}, {"attachments", attachments}, {"attachmentPreviewOpen", app.ai.attachmentPreviewConversation != nullptr}, {"attachmentPreviewLoaded", app.ai.attachmentPreviewLoaded && app.ai.attachmentPreviewSrv != nullptr}, {"attachmentPreviewSize", {app.ai.attachmentPreviewWidth, app.ai.attachmentPreviewHeight}}, {"connections", connections},
         {"contextUsage", contextUsage}, {"permission", int(app.ai.permission)}, {"activePermission", int(app.ai.activePermission)}, {"turnId", app.ai.turnId},
         {"approval", app.ai.approval}, {"question", app.ai.question}, {"skillDirectories", app.ai.skillDirectories}, {"imeComposing", aiImeComposing(app)}, {"imeEnterBlocked", aiImeEnterBlocked(app)},
         {"editingFinished", app.ai.commands.editingFinished()}, {"summary", app.ai.commands.summary()},
@@ -231,6 +258,25 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
         const auto found = aiTestReplies.find(action.value("label", "tool"));
         details["ready"] = found != aiTestReplies.end() && found->second.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready;
         if (details["ready"] == true) { details["result"] = found->second.get(); aiTestReplies.erase(found); }
+    } else if (op == "ai-test-clock") {
+        app.ai.progressTestOffsetMs += std::max(0.0, action.value("advanceMs", 0.0));
+    } else if (op == "ai-test-progress-event") {
+        prefab_ai::SessionEvent event;
+        const auto kind = action.value("kind", "status");
+        event.kind = kind == "text" ? prefab_ai::EventKind::Text : kind == "connection" ? prefab_ai::EventKind::Connection : prefab_ai::EventKind::Status;
+        event.turnId = action.value("turnId", app.ai.turnId); event.text = action.value("text", "");
+        event.payload = action.value("payload", ordered_json::object()); aiObserveProgressEvent(app, event);
+    } else if (op == "ai-test-thumbnail-budget") {
+        app.ai.thumbnailTextureBudget = std::clamp<size_t>(action.value("bytes", size_t(16 * 1024 * 1024)), 65536, 16 * 1024 * 1024);
+    } else if (op == "ai-test-image-error") {
+        // Fault injection replaces only this historical payload; the UI must keep
+        // a persistent, retryable decode error rather than displaying an old image.
+        auto& conversation = aiConversation(app, st);
+        for (auto& message : conversation.messages) if (message.id == action.value("messageId", uint64_t(1)) && !message.attachments.empty()) {
+            auto image = std::make_shared<AiImageData>(*message.attachments.front().image);
+            image->data = {0, 1, 2, 3}; image->identity += uint64_t(1) << 48;
+            message.attachments.front().image = std::move(image);
+        }
     } else if (op == "ai-test-restore") {
         auto& conversation = aiConversation(app, st); details["restored"] = false;
         for (const auto& message : conversation.messages) if (message.id == action.value("messageId", uint64_t(0)))

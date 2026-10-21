@@ -3,6 +3,8 @@
 namespace editor {
 
 bool aiStopAfterEditing(Application& app);
+double aiProgressNow(Application& app);
+void aiObserveProgressEvent(Application& app, const prefab_ai::SessionEvent& event);
 bool aiDocumentBusy(Application& app, const WorkspaceState& st);
 void aiMessage(Application& app, AiConversation& conversation, const std::string& role, const std::string& text, bool delta = false);
 

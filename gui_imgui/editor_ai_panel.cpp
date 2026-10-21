@@ -24,6 +24,8 @@ static void aiDrawSkillMenu(Application& app, WorkspaceState& st, AiConversation
 static void aiDrawModelMenu(Application& app, WorkspaceState& st, const ImVec2* restorePosition);
 static void aiReleaseAttachmentPreview(Application& app);
 
+static constexpr size_t kAiAttachmentBudget = 20 * 1024 * 1024;
+
 static std::string aiAttachmentMime(const std::string& path) {
     auto ext = u8path(path).extension().u8string();
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
@@ -35,147 +37,236 @@ static std::string aiAttachmentMime(const std::string& path) {
     return "application/octet-stream";
 }
 
-static void aiAppendFileAttachment(AiConversation& conversation, const std::string& path) {
-    if (path.empty() || conversation.draftAttachments.size() >= 16) return;
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(u8path(path), ec)) return;
-    for (const auto& item : conversation.draftAttachments) if (item.path == path) return;
-    AiAttachment attachment;
-    attachment.id = conversation.nextAttachment++;
-    attachment.path = path; attachment.name = u8path(path).filename().u8string();
-    attachment.mime = aiAttachmentMime(path); attachment.image = attachment.mime.rfind("image/", 0) == 0;
-    if (attachment.image) {
-        pr::Image image; std::string error;
-        if (pr::decodeImage(path, image, error) && !image.empty()) {
-            attachment.width = image.width; attachment.height = image.height;
-            const float scale = std::min(1.0f, std::min(112.0f / std::max(1, image.width), 78.0f / std::max(1, image.height)));
-            const pr::Image thumbnail = scale < 0.999f
-                ? pr::resizeBilinear(image, std::max(1, int(std::round(image.width * scale))), std::max(1, int(std::round(image.height * scale))))
-                : image;
-            std::string thumbnailPng;
-            if (pr::encodePngRgba(thumbnail, thumbnailPng, error)) {
-                attachment.thumbnailData.assign(thumbnailPng.begin(), thumbnailPng.end());
-                attachment.thumbnailWidth = thumbnail.width; attachment.thumbnailHeight = thumbnail.height;
-            }
+static std::shared_ptr<const AiImageData> aiImageSnapshot(const std::string& bytes, const std::string& mime, std::string& error) {
+    auto image = std::make_shared<AiImageData>();
+    static uint64_t nextIdentity = 1;
+    image->identity = nextIdentity++; image->mime = mime;
+    image->data.assign(bytes.begin(), bytes.end());
+    pr::Image decoded;
+    if (!pr::decodeImageBytes(bytes, decoded, error) || decoded.empty()) {
+        if (error.empty()) error = "图片格式不支持或数据损坏";
+        // Preserve the existing CLI image-input contract even when the local
+        // decoder cannot display a format accepted by the provider.
+        image->decodeError = error; return image;
+    }
+    image->width = decoded.width; image->height = decoded.height;
+    const float scale = std::min(1.0f, std::min(112.0f / decoded.width, 78.0f / decoded.height));
+    const auto thumbnail = scale < 1 ? pr::resizeBilinear(decoded, std::max(1, int(std::round(decoded.width * scale))),
+        std::max(1, int(std::round(decoded.height * scale)))) : decoded;
+    std::string png;
+    if (!pr::encodePngRgba(thumbnail, png, error)) { image->decodeError = error; return image; }
+    image->thumbnailData.assign(png.begin(), png.end());
+    image->thumbnailWidth = thumbnail.width; image->thumbnailHeight = thumbnail.height;
+    return image;
+}
+
+bool freezeAiAttachment(AiAttachment& attachment, std::string& error) {
+    error.clear();
+    if (attachment.path.empty()) {
+        if (attachment.image && !attachment.image->data.empty()) return true;
+        error = "图片附件没有数据：" + attachment.name; return false;
+    }
+    if (attachment.mime.rfind("image/", 0) != 0) { error = "仅支持图片附件：" + attachment.name; return false; }
+    std::ifstream file(u8path(attachment.path), std::ios::binary);
+    if (!file) { error = "无法读取图片附件：" + attachment.path; return false; }
+    std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (bytes.empty() || bytes.size() > 8 * 1024 * 1024) { error = "图片为空或超过 8 MiB：" + attachment.name; return false; }
+    // Same bytes keep the identity shared with the file draft's thumbnail.
+    if (!attachment.image || attachment.image->mime != attachment.mime ||
+        attachment.image->data.size() != bytes.size() || !std::equal(bytes.begin(), bytes.end(), attachment.image->data.begin(),
+            [](char a, uint8_t b) { return uint8_t(a) == b; })) {
+        auto snapshot = aiImageSnapshot(bytes, attachment.mime, error);
+        if (!snapshot) return false;
+        attachment.image = std::move(snapshot);
+    }
+    attachment.path.clear(); return true;
+}
+
+bool reuseAiAttachment(AiConversation& conversation, const AiAttachment& attachment) {
+    if (!attachment.image) { conversation.attachmentNotice = "图片数据不可用"; return false; }
+    for (const auto& draft : conversation.draftAttachments) if (draft.image == attachment.image) {
+        conversation.attachmentNotice = "已在草稿中"; return false;
+    }
+    if (conversation.draftAttachments.size() >= 16) { conversation.attachmentNotice = "草稿最多添加 16 张图片"; return false; }
+    size_t total = attachment.image->data.size();
+    for (const auto& draft : conversation.draftAttachments) {
+        if (draft.path.empty()) total += draft.image ? draft.image->data.size() : 0;
+        else {
+            std::error_code ec; const auto bytes = std::filesystem::file_size(u8path(draft.path), ec);
+            if (ec) { conversation.attachmentNotice = "无法读取草稿附件，请先移除或修复：" + draft.name; return false; }
+            if (bytes > kAiAttachmentBudget) { conversation.attachmentNotice = "图片附件总大小不能超过 20 MiB"; return false; }
+            total += size_t(bytes);
         }
     }
-    conversation.draftAttachments.push_back(std::move(attachment));
+    if (total > kAiAttachmentBudget) { conversation.attachmentNotice = "图片附件总大小不能超过 20 MiB"; return false; }
+    auto added = attachment; added.id = conversation.nextAttachment++; added.path.clear();
+    conversation.draftAttachments.push_back(std::move(added));
+    conversation.attachmentNotice = "已加入草稿"; conversation.focusInput = true; return true;
+}
+
+static void aiAppendFileAttachment(AiConversation& conversation, const std::string& path) {
+    if (path.empty()) return;
+    if (conversation.draftAttachments.size() >= 16) { conversation.attachmentNotice = "草稿最多添加 16 张图片"; return; }
+    for (const auto& item : conversation.draftAttachments) if (item.path == path) { conversation.attachmentNotice = "已在草稿中"; return; }
+    AiAttachment attachment; attachment.id = conversation.nextAttachment++; attachment.name = u8path(path).filename().u8string();
+    attachment.path = path; attachment.mime = aiAttachmentMime(path);
+    std::string error;
+    if (!freezeAiAttachment(attachment, error)) { conversation.attachmentNotice = error; return; }
+    // File drafts are refreshed again at send time.
+    attachment.path = path; conversation.draftAttachments.push_back(std::move(attachment)); conversation.attachmentNotice.clear();
 }
 
 static bool aiAppendImageAttachment(AiConversation& conversation, const pr::Image& image, const std::string& name) {
     if (image.empty() || conversation.draftAttachments.size() >= 16) return false;
     std::string png, error;
     if (!pr::encodePngRgba(image, png, error)) return false;
-    AiAttachment attachment;
-    attachment.id = conversation.nextAttachment++; attachment.name = name; attachment.mime = "image/png";
-    attachment.data.assign(png.begin(), png.end()); attachment.width = image.width; attachment.height = image.height; attachment.image = true;
-    const float scale = std::min(1.0f, std::min(112.0f / std::max(1, image.width), 78.0f / std::max(1, image.height)));
-    const pr::Image thumbnail = scale < 0.999f
-        ? pr::resizeBilinear(image, std::max(1, int(std::round(image.width * scale))), std::max(1, int(std::round(image.height * scale))))
-        : image;
-    std::string thumbnailPng;
-    if (pr::encodePngRgba(thumbnail, thumbnailPng, error)) {
-        attachment.thumbnailData.assign(thumbnailPng.begin(), thumbnailPng.end());
-        attachment.thumbnailWidth = thumbnail.width; attachment.thumbnailHeight = thumbnail.height;
-    }
-    conversation.draftAttachments.push_back(std::move(attachment)); return true;
+    auto snapshot = aiImageSnapshot(png, "image/png", error); if (!snapshot) return false;
+    AiAttachment attachment; attachment.id = conversation.nextAttachment++; attachment.name = name;
+    attachment.mime = "image/png"; attachment.image = std::move(snapshot);
+    conversation.draftAttachments.push_back(std::move(attachment)); conversation.attachmentNotice.clear(); return true;
 }
 
-static ID3D11ShaderResourceView* aiUploadAttachmentTexture(Application& app, const std::vector<uint8_t>& png, int& width, int& height) {
-    if (!app.platform.device || png.empty()) return nullptr;
-    std::string bytes(reinterpret_cast<const char*>(png.data()), png.size()), error;
+static ID3D11ShaderResourceView* aiUploadAttachmentTexture(Application& app, const std::vector<uint8_t>& bytes, int& width, int& height, std::string& error) {
+    if (!app.platform.device || bytes.empty()) { error = "图片数据或图形设备不可用"; return nullptr; }
     pr::Image image;
-    if (!pr::decodeImageBytes(bytes, image, error) || image.empty()) return nullptr;
+    if (!pr::decodeImageBytes(std::string(bytes.begin(), bytes.end()), image, error) || image.empty()) return nullptr;
     D3D11_TEXTURE2D_DESC desc{}; desc.Width = image.width; desc.Height = image.height; desc.MipLevels = desc.ArraySize = 1;
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; desc.SampleDesc.Count = 1; desc.Usage = D3D11_USAGE_DEFAULT; desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     D3D11_SUBRESOURCE_DATA data{}; data.pSysMem = image.pixels.data(); data.SysMemPitch = image.width * 4;
     ID3D11Texture2D* texture = nullptr; ID3D11ShaderResourceView* view = nullptr;
-    if (FAILED(app.platform.device->CreateTexture2D(&desc, &data, &texture))) return nullptr;
-    if (FAILED(app.platform.device->CreateShaderResourceView(texture, nullptr, &view))) view = nullptr;
+    if (FAILED(app.platform.device->CreateTexture2D(&desc, &data, &texture))) { error = "原图纹理创建失败"; return nullptr; }
+    if (FAILED(app.platform.device->CreateShaderResourceView(texture, nullptr, &view))) { view = nullptr; error = "图片纹理视图创建失败"; }
     texture->Release(); width = image.width; height = image.height; return view;
 }
 
-static void aiReleaseAttachmentTexture(AiConversation& conversation, uint64_t id) {
-    auto it = conversation.attachmentTextures.find(id);
-    if (it == conversation.attachmentTextures.end()) return;
-    if (it->second) it->second->Release(); conversation.attachmentTextures.erase(it);
+static void aiReleaseAttachmentPreview(Application& app) {
+    auto& ai = app.ai;
+    // Draw commands can still reference a texture in the frame where a popup closes.
+    if (ai.attachmentPreviewSrv) ai.retiredAttachmentTextures.push_back({ImGui::GetFrameCount(), ai.attachmentPreviewSrv});
+    ai.attachmentPreviewSrv = nullptr; ai.attachmentPreviewConversation = nullptr; ai.attachmentPreviewImage.reset();
+    ai.attachmentPreviewWorkspace = 0; ai.attachmentPreviewRequested = false;
+    ai.attachmentPreviewWidth = ai.attachmentPreviewHeight = 0; ai.attachmentPreviewLoaded = false;
+    ai.attachmentPreviewError.clear();
 }
 
-static void aiReleaseAllAttachmentTextures(AiConversation& conversation) {
-    for (auto& item : conversation.attachmentTextures) if (item.second) item.second->Release();
-    conversation.attachmentTextures.clear();
+void releaseAiAttachmentTextures(Application& app) {
+    aiReleaseAttachmentPreview(app);
+    for (auto& entry : app.ai.thumbnailTextures) if (entry.second.srv) entry.second.srv->Release();
+    app.ai.thumbnailTextures.clear(); app.ai.thumbnailTextureBytes = 0;
+    for (auto& entry : app.ai.retiredAttachmentTextures) entry.second->Release();
+    app.ai.retiredAttachmentTextures.clear();
 }
 
-void releaseAiAttachmentTextures(Application& app, AiConversation& conversation) {
-    aiReleaseAllAttachmentTextures(conversation);
-    if (app.ai.attachmentPreviewConversation == &conversation) aiReleaseAttachmentPreview(app);
-}
-
-static uint64_t aiDrawAttachmentRow(Application& app, WorkspaceState& st, AiConversation& conversation) {
-    if (conversation.draftAttachments.empty()) return 0;
-    uint64_t previewId = 0;
-    ImGui::BeginChild("ai-attachments", ImVec2(0, 104.0f * app.theme.scale), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
-    for (size_t i = 0; i < conversation.draftAttachments.size(); ++i) {
-        if (i) ImGui::SameLine(0, 8.0f * app.theme.scale);
-        auto& item = conversation.draftAttachments[i]; ImGui::PushID(static_cast<int>(item.id));
-        if (!item.thumbnailData.empty() && !conversation.attachmentTextures.count(item.id)) {
-            int w = 0, h = 0; if (auto* view = aiUploadAttachmentTexture(app, item.thumbnailData, w, h)) conversation.attachmentTextures[item.id] = view;
-        }
-        ImGui::BeginGroup();
-        const auto cardStart = ImGui::GetCursorScreenPos();
-        const ImVec2 cardSize(112.0f * app.theme.scale, 84.0f * app.theme.scale);
-        const auto texture = conversation.attachmentTextures.count(item.id) ? conversation.attachmentTextures.at(item.id) : nullptr;
-        bool clicked = false;
-        bool openPreview = false;
-        if (texture) clicked = ImGui::ImageButton("##attachment-image", reinterpret_cast<ImTextureID>(texture), ImVec2(cardSize.x, 66.0f * app.theme.scale));
-        else clicked = ImGui::Button("图片", ImVec2(cardSize.x, 66.0f * app.theme.scale));
-        const auto imageMin = ImGui::GetItemRectMin(), imageMax = ImGui::GetItemRectMax();
-        recordUiControl(st, "ai-attachment:" + std::to_string(item.id));
-        ImGui::SetCursorScreenPos(ImVec2(imageMax.x - 20.0f * app.theme.scale, imageMin.y + 2.0f * app.theme.scale));
-        const bool removeButton = ImGui::InvisibleButton("##remove", ImVec2(18.0f * app.theme.scale, 18.0f * app.theme.scale));
-        const auto removeMin = ImGui::GetItemRectMin(), removeMax = ImGui::GetItemRectMax();
-        ImGui::GetWindowDrawList()->AddText(ImVec2(removeMin.x + 3.0f * app.theme.scale, removeMin.y),
-            ImGui::GetColorU32(ImGuiCol_Text), "×");
-        const bool remove = removeButton || (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsMouseHoveringRect(removeMin, removeMax));
-        recordUiControl(st, "ai-attachment-remove:" + std::to_string(item.id));
-        if (remove) {
-            if (app.ai.attachmentPreviewConversation == &conversation && app.ai.attachmentPreviewId == item.id) aiReleaseAttachmentPreview(app);
-            aiReleaseAttachmentTexture(conversation, item.id);
-            conversation.draftAttachments.erase(conversation.draftAttachments.begin() + i);
-            ImGui::PopID(); ImGui::EndGroup(); break;
-        }
-        ImGui::SetCursorScreenPos(ImVec2(cardStart.x, imageMax.y + 2.0f * app.theme.scale));
-        ImGui::Dummy(ImVec2(cardSize.x, ImGui::GetTextLineHeight()));
-        const auto nameMin = ImGui::GetItemRectMin();
-        const auto nameMax = ImGui::GetItemRectMax();
-        ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(),
-            ImVec2(nameMin.x + 2.0f * app.theme.scale, nameMin.y),
-            ImVec2(nameMax.x - 2.0f * app.theme.scale, nameMax.y),
-            nameMax.x - 2.0f * app.theme.scale, item.name.c_str(), nullptr, nullptr);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", item.name.c_str());
-        if (clicked) { app.ai.attachmentPreviewConversation = &conversation; app.ai.attachmentPreviewId = item.id; app.ai.attachmentPreviewLoaded = false; openPreview = true; }
-        ImGui::EndGroup(); ImGui::PopID();
-        if (openPreview) previewId = item.id;
+static ID3D11ShaderResourceView* aiThumbnail(Application& app, const std::shared_ptr<const AiImageData>& image) {
+    if (!image) return nullptr;
+    auto& ai = app.ai; const int frame = ImGui::GetFrameCount();
+    auto found = ai.thumbnailTextures.find(image->identity);
+    if (found != ai.thumbnailTextures.end()) { found->second.lastFrame = frame; return found->second.srv; }
+    const size_t bytes = size_t(image->thumbnailWidth) * image->thumbnailHeight * 4;
+    while (ai.thumbnailTextureBytes + bytes > ai.thumbnailTextureBudget) {
+        auto oldest = ai.thumbnailTextures.end();
+        for (auto it = ai.thumbnailTextures.begin(); it != ai.thumbnailTextures.end(); ++it)
+            if (it->second.lastFrame < frame && (oldest == ai.thumbnailTextures.end() || it->second.lastFrame < oldest->second.lastFrame)) oldest = it;
+        if (oldest == ai.thumbnailTextures.end()) return nullptr;
+        if (oldest->second.srv) oldest->second.srv->Release(); ai.thumbnailTextureBytes -= oldest->second.bytes; ai.thumbnailTextures.erase(oldest);
     }
-    ImGui::EndChild();
-    recordUiControl(st, "ai-attachments");
-    return previewId;
+    AiThumbnailTexture entry; entry.image = image; entry.lastFrame = frame;
+    int width = 0, height = 0;
+    if (!image->decodeError.empty()) entry.error = image->decodeError;
+    else entry.srv = aiUploadAttachmentTexture(app, image->thumbnailData, width, height, entry.error);
+    if (entry.srv) { entry.bytes = size_t(width) * height * 4; ai.thumbnailTextureBytes += entry.bytes; ++ai.thumbnailUploads; }
+    const auto srv = entry.srv; ai.thumbnailTextures[image->identity] = std::move(entry); return srv;
+}
+
+static void aiOpenImage(Application& app, WorkspaceState& st, AiConversation& conversation, const AiAttachment& attachment) {
+    aiReleaseAttachmentPreview(app);
+    app.ai.attachmentPreviewConversation = &conversation; app.ai.attachmentPreviewImage = attachment.image;
+    app.ai.attachmentPreviewName = attachment.name; app.ai.attachmentPreviewWorkspace = st.workspaceId;
+    app.ai.attachmentPreviewRequested = true; app.ai.attachmentPreviewFit = true; app.ai.attachmentPreviewPan = {};
+}
+
+static void aiDrawImageCard(Application& app, WorkspaceState& st, AiConversation& conversation, const AiAttachment& item,
+                            float width, bool history, uint64_t messageId, bool& remove) {
+    const auto image = item.image;
+    const float s = app.theme.scale, height = (history ? 78 : 66) * s;
+    const auto origin = ImGui::GetCursorScreenPos();
+    ImGui::PushID(static_cast<int>(item.id)); ImGui::BeginGroup();
+    const bool visible = ImGui::IsRectVisible(ImVec2(width, height));
+    const auto texture = visible ? aiThumbnail(app, image) : nullptr;
+    if (!history) ImGui::SetNextItemAllowOverlap();
+    const bool clicked = ImGui::InvisibleButton("image", ImVec2(width, height));
+    const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+    const std::string control = history ? "ai-history-image:" + std::to_string(messageId) + ":" + std::to_string(item.id) : "ai-attachment:" + std::to_string(item.id);
+    recordUiControl(st, control);
+    if (visible) {
+        auto* draw = ImGui::GetWindowDrawList(); draw->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_FrameBg), 4 * s);
+        if (texture && image) {
+            const float fit = std::min(width / image->width, height / image->height);
+            const ImVec2 size(image->width * fit, image->height * fit);
+            const ImVec2 p(min.x + (width - size.x) * .5f, min.y + (height - size.y) * .5f);
+            draw->AddImage(reinterpret_cast<ImTextureID>(texture), p, ImVec2(p.x + size.x, p.y + size.y));
+        } else draw->AddText(ImVec2(min.x + 4 * s, min.y + 4 * s), ImGui::GetColorU32(ImGuiCol_Text), "点击查看图片");
+    }
+    if (!history) {
+        ImGui::SetCursorScreenPos(ImVec2(max.x - 20 * s, min.y + 2 * s));
+        remove = ImGui::SmallButton("×"); recordUiControl(st, "ai-attachment-remove:" + std::to_string(item.id));
+        remove = remove || (ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+            ImGui::IsMouseHoveringRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()) &&
+            ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem));
+    }
+    if (clicked && !remove) aiOpenImage(app, st, conversation, item);
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, max.y + 2 * s));
+    const auto namePos = ImGui::GetCursorScreenPos(); ImGui::Dummy(ImVec2(width, ImGui::GetTextLineHeight()));
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), namePos, ImVec2(namePos.x + width, namePos.y + ImGui::GetTextLineHeight()), namePos.x + width, item.name.c_str(), nullptr, nullptr);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", item.name.c_str());
+    if (history) {
+        if (image && image->width > 0) ImGui::TextDisabled("%d × %d", image->width, image->height);
+        else ImGui::TextDisabled("尺寸不可用");
+        if (ImGui::SmallButton("加入草稿")) reuseAiAttachment(conversation, item);
+        recordUiControl(st, "ai-history-reuse:" + std::to_string(messageId) + ":" + std::to_string(item.id));
+    }
+    if (visible && image) {
+        const auto found = app.ai.thumbnailTextures.find(image->identity);
+        if (found != app.ai.thumbnailTextures.end() && !found->second.error.empty()) {
+            ImGui::TextWrapped("%s", found->second.error.c_str());
+            if (ImGui::SmallButton("重试缩略图")) app.ai.thumbnailTextures.erase(found);
+        }
+    }
+    ImGui::EndGroup(); ImGui::PopID();
+}
+
+static void aiDrawAttachmentRow(Application& app, WorkspaceState& st, AiConversation& conversation) {
+    if (conversation.draftAttachments.empty()) return;
+    ImGui::BeginChild("ai-attachments", ImVec2(0, 104 * app.theme.scale), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+    for (size_t i = 0; i < conversation.draftAttachments.size(); ++i) {
+        if (i) ImGui::SameLine(0, 8 * app.theme.scale);
+        bool remove = false; aiDrawImageCard(app, st, conversation, conversation.draftAttachments[i], 112 * app.theme.scale, false, 0, remove);
+        if (remove) { conversation.draftAttachments.erase(conversation.draftAttachments.begin() + i); conversation.attachmentNotice.clear(); break; }
+    }
+    ImGui::EndChild(); recordUiControl(st, "ai-attachments");
+}
+
+static void aiDrawHistoryImages(Application& app, WorkspaceState& st, AiConversation& conversation, const AiMessage& message) {
+    const float available = ImGui::GetContentRegionAvail().x, gap = ImGui::GetStyle().ItemSpacing.x;
+    const float width = std::min(112 * app.theme.scale, std::max(1.0f, available));
+    const int columns = std::max(1, int((available + gap) / (width + gap)));
+    for (size_t i = 0; i < message.attachments.size(); ++i) {
+        if (i % columns) ImGui::SameLine(0, gap);
+        bool ignored = false; aiDrawImageCard(app, st, conversation, message.attachments[i], width, true, message.id, ignored);
+    }
 }
 
 bool aiHandleDropFiles(Application& app, HDROP drop, POINT point) {
     const auto bounds = app.ai.composerBounds;
-    if (app.ai.composerWorkspace == 0 || point.x < bounds.x || point.y < bounds.y ||
-        point.x > bounds.z || point.y > bounds.w) return false;
+    if (!app.ai.composerWorkspace || point.x < bounds.x || point.y < bounds.y || point.x > bounds.z || point.y > bounds.w) return false;
     WorkspaceState* workspace = nullptr;
-    for (const auto& item : app.session.workspaces) if (item && item->workspaceId == app.ai.composerWorkspace) { workspace = item.get(); break; }
+    for (const auto& item : app.session.workspaces) if (item->workspaceId == app.ai.composerWorkspace) { workspace = item.get(); break; }
     if (!workspace) return false;
     auto& conversation = aiConversation(app, *workspace);
-    const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-    std::vector<wchar_t> buffer(32768);
+    const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0); std::vector<wchar_t> buffer(32768);
     for (UINT i = 0; i < count; ++i) {
-        const UINT length = DragQueryFileW(drop, i, buffer.data(), static_cast<UINT>(buffer.size()));
-        if (length == 0 || length >= buffer.size()) continue;
-        aiAppendFileAttachment(conversation, std::filesystem::path(std::wstring(buffer.data(), length)).u8string());
+        const UINT length = DragQueryFileW(drop, i, buffer.data(), UINT(buffer.size()));
+        if (length && length < buffer.size()) aiAppendFileAttachment(conversation, std::filesystem::path(std::wstring(buffer.data(), length)).u8string());
     }
     return count != 0;
 }
@@ -184,8 +275,7 @@ bool aiHandlePaste(Application& app) {
     if (!app.ai.composerWorkspace || ImGui::GetCurrentContext() == nullptr) return false;
     if (app.ai.pasteConsumedFrame == ImGui::GetFrameCount()) return true;
     WorkspaceState* workspace = nullptr;
-    for (const auto& item : app.session.workspaces)
-        if (item && item->workspaceId == app.ai.composerWorkspace) { workspace = item.get(); break; }
+    for (const auto& item : app.session.workspaces) if (item->workspaceId == app.ai.composerWorkspace) { workspace = item.get(); break; }
     if (!workspace) return false;
     auto& conversation = aiConversation(app, *workspace);
     if (ImGui::GetActiveID() != conversation.inputId) return false;
@@ -196,66 +286,92 @@ bool aiHandlePaste(Application& app) {
     return added;
 }
 
-static const AiAttachment* aiDraftAttachment(const AiConversation& conversation, uint64_t id) {
-    for (const auto& attachment : conversation.draftAttachments) if (attachment.id == id) return &attachment;
-    return nullptr;
-}
-
-static void aiReleaseAttachmentPreview(Application& app) {
-    if (app.ai.attachmentPreviewSrv) { app.ai.attachmentPreviewSrv->Release(); app.ai.attachmentPreviewSrv = nullptr; }
-    app.ai.attachmentPreviewConversation = nullptr; app.ai.attachmentPreviewId = 0;
-    app.ai.attachmentPreviewWidth = app.ai.attachmentPreviewHeight = 0; app.ai.attachmentPreviewLoaded = false;
-}
-
-static void aiDrawAttachmentPreview(Application& app) {
-    auto* conversation = app.ai.attachmentPreviewConversation;
-    if (!conversation) return;
+void drawAiAttachmentPreview(Application& app, WorkspaceState& st) {
+    auto& ai = app.ai; const int frame = ImGui::GetFrameCount();
+    for (auto it = ai.retiredAttachmentTextures.begin(); it != ai.retiredAttachmentTextures.end();) {
+        if (it->first < frame) { it->second->Release(); it = ai.retiredAttachmentTextures.erase(it); } else ++it;
+    }
+    for (auto it = ai.thumbnailTextures.begin(); it != ai.thumbnailTextures.end();) {
+        if (it->second.image.expired() && it->second.lastFrame < frame) {
+            if (it->second.srv) it->second.srv->Release(); ai.thumbnailTextureBytes -= it->second.bytes; it = ai.thumbnailTextures.erase(it);
+        } else ++it;
+    }
+    bool invalid = false;
+    if (ai.attachmentPreviewConversation) {
+        invalid = ai.attachmentPreviewWorkspace != st.workspaceId || !st.panels.aiPanelSelected ||
+            &aiConversation(app, st) != ai.attachmentPreviewConversation;
+        for (const auto& request : app.session.requests)
+            if (request.kind == "activate" || ((request.kind == "new" || request.kind == "new-prefab") && request.activate) ||
+                (request.kind == "close" && request.id == ai.attachmentPreviewWorkspace)) invalid = true;
+    }
+    const auto popupId = ImGui::GetID("图片预览###ai-attachment-preview");
+    if (invalid) {
+        for (int i = 0; i < GImGui->OpenPopupStack.Size; ++i) if (GImGui->OpenPopupStack[i].PopupId == popupId) { ImGui::ClosePopupToLevel(i, true); break; }
+        aiReleaseAttachmentPreview(app); return;
+    }
+    if (!ai.attachmentPreviewConversation) return;
+    if (ai.attachmentPreviewRequested) { ImGui::OpenPopup("图片预览###ai-attachment-preview"); ai.attachmentPreviewRequested = false; }
     bool open = true;
-    const auto* viewport = ImGui::GetMainViewport();
-    const ImVec2 work = viewport ? viewport->WorkSize : ImVec2(1280.0f, 720.0f);
-    const ImVec2 minSize(std::min(520.0f, work.x * 0.9f), std::min(380.0f, work.y * 0.9f));
-    const ImVec2 maxSize(std::max(minSize.x, work.x * 0.95f), std::max(minSize.y, work.y * 0.95f));
-    const ImVec2 initialSize(std::clamp(work.x * 0.75f, minSize.x, maxSize.x), std::clamp(work.y * 0.75f, minSize.y, maxSize.y));
-    ImGui::SetNextWindowSize(initialSize, ImGuiCond_Appearing);
-    if (viewport) ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + viewport->WorkSize.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSizeConstraints(minSize, maxSize);
-    if (!ImGui::BeginPopupModal("ai-attachment-preview", &open, ImGuiWindowFlags_NoScrollbar)) {
+    const auto* viewport = ImGui::GetMainViewport(); const auto work = viewport->WorkSize;
+    ImGui::SetNextWindowSize(ImVec2(work.x * .75f, work.y * .75f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + work.x * .5f, viewport->WorkPos.y + work.y * .5f), ImGuiCond_Appearing, ImVec2(.5f,.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(520.0f,work.x*.9f),std::min(380.0f,work.y*.9f)), ImVec2(work.x*.95f,work.y*.95f));
+    if (!ImGui::BeginPopupModal("图片预览###ai-attachment-preview", &open, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+        if (!ImGui::IsPopupOpen("图片预览###ai-attachment-preview")) aiReleaseAttachmentPreview(app);
         return;
     }
-    const auto* attachment = aiDraftAttachment(*conversation, app.ai.attachmentPreviewId);
-    if (!attachment) {
-        ImGui::TextUnformatted("图片附件已移除");
-    } else {
-        ImGui::Text("原图：%s", attachment->name.c_str());
-        if (!app.ai.attachmentPreviewLoaded) {
-            std::string bytes, error;
-            pr::Image image;
-            if (!attachment->data.empty()) {
-                bytes.assign(reinterpret_cast<const char*>(attachment->data.data()), attachment->data.size());
-                pr::decodeImageBytes(bytes, image, error);
-            } else if (!attachment->path.empty()) pr::decodeImage(attachment->path, image, error);
-            if (!image.empty()) {
-                std::string png; if (!pr::encodePngRgba(image, png, error)) png.clear();
-                std::vector<uint8_t> encoded(png.begin(), png.end());
-                app.ai.attachmentPreviewSrv = aiUploadAttachmentTexture(app, encoded, app.ai.attachmentPreviewWidth, app.ai.attachmentPreviewHeight);
-                if (!app.ai.attachmentPreviewSrv) ImGui::TextWrapped("原图纹理创建失败");
-            } else ImGui::TextWrapped("无法读取原图：%s", error.empty() ? "文件不存在或格式不支持" : error.c_str());
-            app.ai.attachmentPreviewLoaded = true;
-        }
-        if (app.ai.attachmentPreviewSrv) {
-            const ImVec2 avail = ImGui::GetContentRegionAvail();
-            const float maxWidth = std::max(1.0f, avail.x - 8.0f);
-            const float maxHeight = std::max(1.0f, avail.y - 8.0f);
-            const float scale = std::min(maxWidth / std::max(1, app.ai.attachmentPreviewWidth), maxHeight / std::max(1, app.ai.attachmentPreviewHeight));
-            const ImVec2 imageSize(app.ai.attachmentPreviewWidth * scale, app.ai.attachmentPreviewHeight * scale);
-            const ImVec2 imageOrigin = ImGui::GetCursorPos();
-            ImGui::SetCursorPos(ImVec2(imageOrigin.x + std::max(0.0f, (maxWidth - imageSize.x) * 0.5f),
-                                       imageOrigin.y + std::max(0.0f, (maxHeight - imageSize.y) * 0.5f)));
-            ImGui::Image(reinterpret_cast<ImTextureID>(app.ai.attachmentPreviewSrv), imageSize);
-            ImGui::SetCursorPos(ImVec2(imageOrigin.x, imageOrigin.y + maxHeight));
-        }
+    const auto image = ai.attachmentPreviewImage;
+    ImGui::TextWrapped("%s", ai.attachmentPreviewName.c_str());
+    if (ImGui::Button("适应窗口")) { ai.attachmentPreviewFit = true; ai.attachmentPreviewPan = {}; }
+    recordUiControl(st, "ai-image-fit"); ImGui::SameLine();
+    if (ImGui::Button("100%")) { ai.attachmentPreviewFit = false; ai.attachmentPreviewZoom = 1; ai.attachmentPreviewPan = {}; }
+    recordUiControl(st, "ai-image-actual"); ImGui::SameLine();
+    if (ImGui::Button("加入草稿")) {
+        AiAttachment attachment; attachment.name = ai.attachmentPreviewName; attachment.image = image;
+        if (image) attachment.mime = image->mime; reuseAiAttachment(*ai.attachmentPreviewConversation, attachment);
     }
+    recordUiControl(st, "ai-image-reuse"); ImGui::SameLine();
+    if (ImGui::Button("关闭")) open = false;
+    recordUiControl(st, "ai-image-close");
+    if (image) ImGui::Text("%d × %d · %.0f%%", image->width, image->height, ai.attachmentPreviewZoom * 100);
+    if (!ai.attachmentPreviewConversation->attachmentNotice.empty()) ImGui::TextWrapped("%s", ai.attachmentPreviewConversation->attachmentNotice.c_str());
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) open = false;
+    if (open && !ai.attachmentPreviewLoaded) {
+        ai.attachmentPreviewError.clear();
+        if (image) ai.attachmentPreviewSrv = aiUploadAttachmentTexture(app, image->data, ai.attachmentPreviewWidth, ai.attachmentPreviewHeight, ai.attachmentPreviewError);
+        else ai.attachmentPreviewError = "图片数据不可用";
+        ai.attachmentPreviewLoaded = true;
+    }
+    if (open && !ai.attachmentPreviewSrv) {
+        ImGui::TextWrapped("%s", ai.attachmentPreviewError.c_str());
+        if (ImGui::Button("重试")) ai.attachmentPreviewLoaded = false;
+        recordUiControl(st, "ai-image-retry");
+    } else if (open) {
+        const ImVec2 area(std::max(1.0f, ImGui::GetContentRegionAvail().x), std::max(1.0f, ImGui::GetContentRegionAvail().y));
+        const auto origin = ImGui::GetCursorScreenPos(); const ImVec2 center(origin.x + area.x * .5f, origin.y + area.y * .5f);
+        const auto fb = ImGui::GetIO().DisplayFramebufferScale;
+        const float w = ai.attachmentPreviewWidth / std::max(1.0f, fb.x), h = ai.attachmentPreviewHeight / std::max(1.0f, fb.y);
+        ai.attachmentPreviewArea = area; ai.attachmentPreviewFitZoom = std::min(1.0f, std::min(area.x / w, area.y / h));
+        auto& zoom = ai.attachmentPreviewZoom; auto& pan = ai.attachmentPreviewPan;
+        zoom = ai.attachmentPreviewFit ? ai.attachmentPreviewFitZoom : std::clamp(zoom, ai.attachmentPreviewFitZoom, 8.0f);
+        ImGui::InvisibleButton("image-canvas", area, ImGuiButtonFlags_MouseButtonLeft); recordUiControl(st, "ai-image-canvas");
+        const auto& io = ImGui::GetIO();
+        if (ImGui::IsItemHovered() && io.MouseWheel != 0) {
+            ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, ImGui::GetItemID());
+            const float next = std::clamp(zoom * std::pow(1.2f, io.MouseWheel), ai.attachmentPreviewFitZoom, 8.0f);
+            const float ratio = next / zoom;
+            pan.x = io.MousePos.x - center.x - (io.MousePos.x - center.x - pan.x) * ratio;
+            pan.y = io.MousePos.y - center.y - (io.MousePos.y - center.y - pan.y) * ratio;
+            zoom = next; ai.attachmentPreviewFit = zoom == ai.attachmentPreviewFitZoom;
+        }
+        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) { pan.x += io.MouseDelta.x; pan.y += io.MouseDelta.y; }
+        const ImVec2 size(w * zoom, h * zoom);
+        const float dx = std::max(0.0f, (size.x - area.x) * .5f), dy = std::max(0.0f, (size.y - area.y) * .5f);
+        pan.x = std::clamp(pan.x, -dx, dx); pan.y = std::clamp(pan.y, -dy, dy);
+        const ImVec2 p(center.x - size.x*.5f + pan.x, center.y - size.y*.5f + pan.y);
+        auto* draw = ImGui::GetWindowDrawList(); draw->PushClipRect(origin, ImVec2(origin.x+area.x,origin.y+area.y),true);
+        draw->AddImage(reinterpret_cast<ImTextureID>(ai.attachmentPreviewSrv), p, ImVec2(p.x+size.x,p.y+size.y)); draw->PopClipRect();
+    }
     if (!open) { ImGui::CloseCurrentPopup(); aiReleaseAttachmentPreview(app); }
     ImGui::EndPopup();
 }
@@ -291,9 +407,19 @@ static bool aiMenuButton(const std::string& label, const char* id, float width )
     return pressed;
 }
 
+static std::string aiMessageCopyText(const AiMessage& message) {
+    std::string text = message.text;
+    if (!message.attachments.empty()) {
+        text += text.empty() ? "" : "\n"; text += "[图片附件：";
+        for (size_t i = 0; i < message.attachments.size(); ++i) { if (i) text += "、"; text += message.attachments[i].name; }
+        text += "]";
+    }
+    return text;
+}
+
 static std::string aiAllText(const AiConversation& conversation) {
     std::string text;
-    for (const auto& message : conversation.messages) text += message.role + "\n" + message.text + "\n\n";
+    for (const auto& message : conversation.messages) text += message.role + "\n" + aiMessageCopyText(message) + "\n\n";
     return text;
 }
 
@@ -328,13 +454,12 @@ static void aiSelectableMessage(Application& app, WorkspaceState& st, AiMessage&
         const auto selected = aiHistorySelectedText(conversation);
         if (ImGui::MenuItem("复制选中文字", nullptr, false, !selected.empty())) ImGui::SetClipboardText(selected.c_str());
         recordUiControl(st, "ai-copy-selection");
-        if (ImGui::MenuItem("复制本条消息")) ImGui::SetClipboardText(message.text.c_str());
+        if (ImGui::MenuItem("复制本条消息")) ImGui::SetClipboardText(aiMessageCopyText(message).c_str());
+        recordUiControl(st, "ai-copy-message:" + std::to_string(message.id));
         if (ImGui::MenuItem("复制整段对话")) ImGui::SetClipboardText(aiAllText(conversation).c_str());
         ImGui::EndPopup();
     }
-    if (!message.attachments.empty()) {
-        ImGui::TextDisabled("附件：%s", [&] { std::string names; for (size_t i = 0; i < message.attachments.size(); ++i) { if (i) names += "、"; names += message.attachments[i]; } return names; }().c_str());
-    }
+    aiDrawHistoryImages(app, st, conversation, message);
     if (message.canRestore) {
         const bool occupied = !conversation.input.empty() || !conversation.draftAttachments.empty();
         ImGui::BeginDisabled(occupied);
@@ -512,6 +637,7 @@ static void aiDrawSkillMenu(Application& app, WorkspaceState& st, AiConversation
         recordUiControl(st, "ai-ctrl-enter"); ImGui::TreePop();
     }
     if (ImGui::MenuItem("复制整段对话", nullptr, false, !conversation.messages.empty())) ImGui::SetClipboardText(aiAllText(conversation).c_str());
+    recordUiControl(st, "ai-copy-all");
     ImGui::EndPopup();
 }
 
@@ -590,9 +716,32 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     if (ImGui::Button("新对话")) { aiNewConversation(app, st); ImGui::PopID(); return; }
     recordUiControl(st, "ai-new-chat");
     if (busy) {
-        ImGui::TextWrapped("%s", app.ai.active == &conversation ? (aiStopAfterEditing(app) ? "编辑已完成，正在结束本轮" : app.ai.status.c_str()) : "另一对话正在处理，可继续准备草稿");
-        if (app.ai.active != &conversation && ImGui::SmallButton("查看任务")) {
-            if (auto* view = aiTargetView(app)) { app.ai.provider = app.ai.activeProvider; app.ai.selectedConversations[app.ai.active->base] = app.ai.active->key; requestWorkspace(app, "activate", view->workspaceId); }
+        const auto& progress = app.ai.progress.view(aiProgressNow(app));
+        ImGui::BeginGroup();
+        ImGui::TextWrapped("%s", progress.stage.c_str()); recordUiControl(st, "ai-progress-stage");
+        const auto position = ImGui::GetCursorScreenPos();
+        const float width = ImGui::GetContentRegionAvail().x;
+        ImGui::Dummy(ImVec2(width, ImGui::GetTextLineHeight()));
+        ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), position, ImVec2(position.x + width, position.y + ImGui::GetTextLineHeight()),
+            position.x + width, progress.document.c_str(), nullptr, nullptr);
+        recordUiControl(st, "ai-progress-document");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", progress.path.empty() ? progress.document.c_str() : progress.path.c_str());
+        if (app.ai.progress.humanWaiting) ImGui::TextWrapped("%s", progress.activity.c_str());
+        else {
+            const auto activityPosition = ImGui::GetCursorScreenPos();
+            ImGui::Dummy(ImVec2(width, ImGui::GetTextLineHeight()));
+            ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), activityPosition,
+                ImVec2(activityPosition.x + width, activityPosition.y + ImGui::GetTextLineHeight()), activityPosition.x + width,
+                progress.activity.c_str(), nullptr, nullptr);
+        }
+        recordUiControl(st, "ai-progress-activity");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", progress.activity.c_str());
+        ImGui::EndGroup(); recordUiControl(st, "ai-progress");
+        if (app.ai.active != &conversation) {
+            if (ImGui::SmallButton("查看任务")) {
+                if (auto* view = aiTargetView(app)) { app.ai.provider = app.ai.activeProvider; app.ai.selectedConversations[app.ai.active->base] = app.ai.active->key; requestWorkspace(app, "activate", view->workspaceId); }
+            }
+            recordUiControl(st, "ai-view-task");
         }
     } else ImGui::TextDisabled("%s", conversation.session.connected() ? "已连接 · 可继续对话" : "发送时自动连接");
     const float wrap = std::max(30.0f, available - 30 * app.theme.scale);
@@ -611,7 +760,8 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const float composerChromeH = (narrow ? line * 2 : line) + selectedHeight + attachmentHeight + 18 * app.theme.scale;
     // Reserve only the composer, context and history-navigation rows. Anchor the
     // composer to the content bottom instead of leaving a padded footer beneath it.
-    const float fixedBottomH = composerChromeH + 2 * ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+    const float noticeHeight = conversation.attachmentNotice.empty() ? 0 : ImGui::GetTextLineHeightWithSpacing();
+    const float fixedBottomH = composerChromeH + 2 * ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y + noticeHeight;
     const float inputH = std::min(desiredInputH, std::max(line, ImGui::GetContentRegionAvail().y - fixedBottomH - 40 * app.theme.scale));
     conversation.inputHeight = inputH;
     const float composerH = inputH + composerChromeH;
@@ -667,6 +817,10 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     std::string context = target + " · " + (st.selection.selectedNodeId >= 0 ? "已选 " + std::to_string(std::max<size_t>(1, st.selection.selectedNodes.size())) + " 个节点" : "整个预制");
     ImGui::TextUnformatted(context.c_str());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("目标：%s\n工作目录：%s", target.c_str(), st.prefabRoot.c_str());
+    if (!conversation.attachmentNotice.empty()) {
+        ImGui::TextUnformatted(conversation.attachmentNotice.c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", conversation.attachmentNotice.c_str());
+    }
     ImGui::SetCursorPosY(panelBottom - composerH);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10 * app.theme.scale);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImColor(palette::kFieldBg).Value);
@@ -688,15 +842,8 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
         }
         ImGui::EndChild();
     }
-    const uint64_t previewId = aiDrawAttachmentRow(app, st, conversation);
-    if (previewId) {
-        app.ai.attachmentPreviewConversation = &conversation;
-        app.ai.attachmentPreviewId = previewId;
-        app.ai.attachmentPreviewLoaded = false;
-        ImGui::OpenPopup("ai-attachment-preview");
-    }
-    aiDrawAttachmentPreview(app);
-    if (conversation.focusInput && !ImGui::IsPopupOpen("ai-model-menu")) { ImGui::SetKeyboardFocusHere(); conversation.focusInput = false; }
+    aiDrawAttachmentRow(app, st, conversation);
+    if (conversation.focusInput && !app.ai.attachmentPreviewConversation && !ImGui::IsPopupOpen("ai-model-menu")) { ImGui::SetKeyboardFocusHere(); conversation.focusInput = false; }
     const auto inputId = ImGui::GetID("##ai-input");
     conversation.inputId = inputId;
     const bool wasActive = ImGui::GetActiveID() == inputId;

@@ -1,6 +1,7 @@
 #pragma once
 #include "editor_common.h"
 #include "editor_ai_text.h"
+#include "ai_progress.h"
 #include <set>
 
 namespace editor {
@@ -11,18 +12,28 @@ struct AiPreference {
     std::unique_ptr<prefab_ai::AiSession> discovery;
 };
 
-// 聊天输入附件。文件附件只保存路径，发送时由会话控制器读取；截图/剪贴板
-// 附件直接携带 PNG 数据，避免临时文件生命周期影响草稿恢复。
-struct AiAttachment {
-    uint64_t id = 0;
-    std::string name;
-    std::string path;
+// Immutable encoded image shared by drafts, submitted messages and recovery.
+struct AiImageData {
+    uint64_t identity = 0;
+    std::string decodeError;
     std::string mime = "application/octet-stream";
     std::vector<uint8_t> data;
     std::vector<uint8_t> thumbnailData;
     int width = 0, height = 0;
     int thumbnailWidth = 0, thumbnailHeight = 0;
-    bool image = false;
+};
+struct AiAttachment {
+    uint64_t id = 0;
+    std::string name, path, mime = "application/octet-stream";
+    // Nonempty path means a file draft: re-read it when freezing the send.
+    std::shared_ptr<const AiImageData> image;
+};
+struct AiThumbnailTexture {
+    std::weak_ptr<const AiImageData> image;
+    ID3D11ShaderResourceView* srv = nullptr;
+    size_t bytes = 0;
+    int lastFrame = -1;
+    std::string error;
 };
 
 struct AiDocumentChanges {
@@ -35,7 +46,7 @@ struct AiDocumentChanges {
 struct AiMessage {
     uint64_t id = 0;
     std::string role, text, turnId, displayed;
-    std::vector<std::string> attachments;
+    std::vector<AiAttachment> attachments;
     AiTextLayout textLayout;
     std::vector<AiDocumentChanges> documents;
     bool canRestore = false;
@@ -51,9 +62,7 @@ struct AiConversation {
     std::string base, key, title = "新对话", input, connection, submitted;
     // 输入框中的草稿附件与已提交到最近一轮的附件分开保存，便于失败后恢复。
     std::vector<AiAttachment> draftAttachments, submittedAttachments;
-    // GUI-thread-only thumbnail textures; the attachment vectors remain copyable
-    // when a turn is frozen for the provider request.
-    std::map<uint64_t, ID3D11ShaderResourceView*> attachmentTextures;
+    std::string attachmentNotice;
     std::vector<AiMessage> messages;
     AiTextSelection textSelection;
     std::vector<std::string> skills;
@@ -113,6 +122,11 @@ struct AiUiState {
     // prefab_open_document 只能打开这里登记过的路径，避免模型猜目录。
     std::set<std::string> searchedPrefabPaths;
     AiToolPerformance performance;
+    prefab_ai::AiProgressState progress;
+    std::map<std::string, std::string> progressLoads;
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    double progressTestOffsetMs = 0;
+#endif
     ULONGLONG nextToolPollAt = 0;
     int activeProvider = 0;
     uint64_t targetWorkspace = 0;
@@ -122,8 +136,18 @@ struct AiUiState {
     // ImGui 客户区坐标；窗口过程用它把 WM_DROPFILES 路由到聊天附件。
     ImVec4 composerBounds{};
     uint64_t composerWorkspace = 0;
+    std::map<uint64_t, AiThumbnailTexture> thumbnailTextures;
+    size_t thumbnailTextureBytes = 0;
+    size_t thumbnailTextureBudget = 16 * 1024 * 1024;
+    uint64_t thumbnailUploads = 0;
     AiConversation* attachmentPreviewConversation = nullptr;
-    uint64_t attachmentPreviewId = 0;
+    std::shared_ptr<const AiImageData> attachmentPreviewImage;
+    std::string attachmentPreviewName, attachmentPreviewError;
+    uint64_t attachmentPreviewWorkspace = 0;
+    bool attachmentPreviewRequested = false, attachmentPreviewFit = true;
+    float attachmentPreviewZoom = 1, attachmentPreviewFitZoom = 1;
+    ImVec2 attachmentPreviewPan{}, attachmentPreviewArea{};
+    std::vector<std::pair<int, ID3D11ShaderResourceView*>> retiredAttachmentTextures;
     ID3D11ShaderResourceView* attachmentPreviewSrv = nullptr;
     int attachmentPreviewWidth = 0, attachmentPreviewHeight = 0;
     bool attachmentPreviewLoaded = false;

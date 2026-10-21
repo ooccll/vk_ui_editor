@@ -62,6 +62,54 @@ struct AiImageRegion {
 };
 }
 
+double aiProgressNow(Application& app) {
+    double now = aiClockMs();
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    now += app.ai.progressTestOffsetMs;
+#endif
+    return now;
+}
+
+void aiObserveProgressEvent(Application& app, const prefab_ai::SessionEvent& event) {
+    auto& progress = app.ai.progress;
+    if (!app.ai.active || !progress.accepts(event.turnId)) return;
+    const auto now = aiProgressNow(app);
+    if (event.kind == prefab_ai::EventKind::Text) progress.text(event.text, now);
+    else if (event.kind == prefab_ai::EventKind::Question) progress.humanWait(true, false, now);
+    else if (event.kind == prefab_ai::EventKind::Status && event.payload.is_object()) {
+        if (event.payload.contains("phase")) progress.sessionPhase(event.payload.value("phase", ""), now);
+        if (event.payload.contains("tool") || event.payload.contains("state")) {
+            const auto tool = event.payload.value("tool", progress.tool);
+            progress.advisoryTool(tool, event.payload.value("state", ""), aiToolLabel(tool), now);
+        }
+    } else if (event.kind == prefab_ai::EventKind::Connection && event.payload.is_object()) {
+        if (event.payload.value("state", "") == "connecting")
+            progress.sessionPhase(event.payload.value("phase", "connecting"), now);
+    } else if (event.kind == prefab_ai::EventKind::Error && !progress.protectedPhase() && !progress.hostActive)
+        progress.activity("收到错误信息", now);
+}
+
+static void aiProgressDocument(Application& app, const std::string& name, const ordered_json& args) {
+    auto& ai = app.ai; std::string path, id;
+    if (name == "prefab_open_document" && args.contains("path") && args["path"].is_string() &&
+        ai.searchedPrefabPaths.count(workspacePathKey(args["path"].get<std::string>()))) path = args["path"].get<std::string>();
+    else if (name == "prefab_wait_document" && args.contains("requestId") && args["requestId"].is_string()) {
+        const auto found = ai.progressLoads.find(args["requestId"].get<std::string>());
+        if (found != ai.progressLoads.end()) path = found->second;
+    }
+    if (path.empty()) {
+        if (args.contains("documentId") && !args["documentId"].is_string()) return;
+        id = args.value("documentId", ai.target ? ai.target->identity() : "");
+        const auto found = ai.commands.documentBindings().find(id);
+        if (found == ai.commands.documentBindings().end() || !found->second.document) return;
+        const auto& document = *found->second.document;
+        path = document.isUntitled() ? "" : document.doc.path.u8string();
+    }
+    auto label = path.empty() ? std::string("未命名预制") : u8path(path).lexically_relative(u8path(ai.cwd)).u8string();
+    if (label.empty()) label = u8path(path).filename().u8string();
+    ai.progress.document(id, label, path);
+}
+
 static bool aiReadOnlyTurn(Application& app) {
     return app.ai.activePermission == prefab_ai::Permission::ReadOnly;
 }
@@ -101,7 +149,6 @@ void aiSetDraft(AiConversation& conversation, std::string text) {
 
 bool aiRestoreFailedDraft(Application& app, AiConversation& conversation, const AiMessage& message) {
     if (!message.canRestore || !conversation.input.empty() || !conversation.draftAttachments.empty()) return false;
-    releaseAiAttachmentTextures(app, conversation);
     aiSetDraft(conversation, message.restoreText);
     conversation.draftAttachments = message.restoreAttachments;
     conversation.focusInput = true;
@@ -241,22 +288,6 @@ static std::string aiBase64Bytes(const std::string& bytes) {
         out += i + 2 < bytes.size() ? alphabet[n & 63] : '=';
     }
     return out;
-}
-
-static bool aiReadAttachment(const AiAttachment& attachment, std::string& bytes, std::string& error) {
-    bytes.clear(); error.clear();
-    if (!attachment.data.empty()) {
-        bytes.assign(reinterpret_cast<const char*>(attachment.data.data()), attachment.data.size());
-        return true;
-    }
-    if (attachment.path.empty()) { error = "图片附件没有数据"; return false; }
-    if (!attachment.image) { error = "仅支持图片附件：" + attachment.name; return false; }
-    std::ifstream file(u8path(attachment.path), std::ios::binary);
-    if (!file.good()) { error = "无法读取图片附件：" + attachment.path; return false; }
-    bytes.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-    if (bytes.empty()) { error = "图片附件为空：" + attachment.path; return false; }
-    if (bytes.size() > 8 * 1024 * 1024) { error = "图片附件超过 8 MiB：" + attachment.name; return false; }
-    return true;
 }
 
 static std::string aiBase64(const std::string& bytes) {
@@ -495,7 +526,34 @@ ordered_json callAiTool(Application& app, const std::string& name, const ordered
                 perf.rows[index]["queueMs"] = request->firstDispatchTick - request->receivedAtTick;
         }
     }
+    const bool currentTurn = app.ai.active && args.is_object() &&
+        ((name == "prefab_get_context" && !args.contains("turnId")) ||
+         (args.contains("turnId") && args["turnId"].is_string() && args["turnId"] == app.ai.turnId));
+    bool observed = false;
+    if (currentTurn) {
+        const auto key = request ? std::to_string(reinterpret_cast<uintptr_t>(request.get())) : "local:" + std::to_string(perf.calls);
+        observed = app.ai.progress.beginTool(key, name, aiToolLabel(name), aiProgressNow(app));
+        if (observed) aiProgressDocument(app, name, args);
+    }
     auto result = app.ai.commands.call(name, args);
+    if (observed) {
+        if ((name == "prefab_open_document" || name == "prefab_wait_document") && result.value("ok", false) &&
+            result.contains("path") && result["path"].is_string() && !result["path"].get<std::string>().empty()) {
+            const auto path = result["path"].get<std::string>();
+            auto label = u8path(path).lexically_relative(u8path(app.ai.cwd)).u8string();
+            if (label.empty()) label = u8path(path).filename().u8string();
+            app.ai.progress.document(result.value("documentId", ""), label, path);
+        }
+        if (name == "prefab_open_document" && result.value("ok", false) && result.contains("requestId") && result["requestId"].is_string())
+            app.ai.progressLoads[result["requestId"].get<std::string>()] = app.ai.progress.documentPath;
+        const bool resourcePending = result.contains("data") && result["data"].is_object() && result["data"].value("loading", false);
+        const bool documentPending = name == "prefab_wait_document" && result.value("loading", false);
+        if (resourcePending || documentPending) {
+            std::string state = resourcePending ? "正在等待资源目录" : "正在等待预制加载";
+            if (documentPending && result.contains("status") && result["status"].is_string()) state += " · " + result["status"].get<std::string>();
+            app.ai.progress.loading(state, aiProgressNow(app));
+        } else app.ai.progress.endTool(aiToolLabel(name), result.value("ok", false), aiProgressNow(app));
+    }
     const double editorMs = aiClockMs() - start;
     perf.editorMs += editorMs;
     if (index < perf.rows.size()) {
@@ -557,7 +615,7 @@ static void aiReply(const std::shared_ptr<prefab_ai::BridgeRequest>& request, or
 
 void cancelAiTask(Application& app) {
     if (!app.ai.active || app.ai.cancelling) return;
-    app.ai.cancelling = true;
+    app.ai.cancelling = true; app.ai.progress.stopping(aiProgressNow(app));
     aiReply(app.ai.approvalRequest, aiFailure("用户已停止任务")); app.ai.approvalRequest.reset(); app.ai.approval = {};
     aiReply(app.ai.questionRequest, aiFailure("用户已停止任务")); app.ai.questionRequest.reset(); app.ai.question = {};
     app.ai.nativeQuestionId.clear(); app.ai.answers.clear();
@@ -567,6 +625,7 @@ void cancelAiTask(Application& app) {
 
 void announceAiCompletion(Application& app) {
     if (!app.ai.active || !aiStopAfterEditing(app) || app.ai.completionAnnounced) return;
+    app.ai.progress.finishing(aiProgressNow(app));
     app.ai.completionAnnounced = true; app.ai.finishAt = GetTickCount64();
     aiCompletionMessage(app, "编辑已完成：");
 }
@@ -634,6 +693,7 @@ static void aiRecordTool(Application& app, const std::string& name, const ordere
 }
 
 static void aiAfterTool(Application& app, const std::string& name, const ordered_json& args, ordered_json result, const std::shared_ptr<prefab_ai::BridgeRequest>& request ) {
+    app.ai.progress.endTool(aiToolLabel(name), result.value("ok", false), aiProgressNow(app));
     if (name == "prefab_apply_operations" && result.value("ok", false)) aiRepairViews(app);
     aiRecordTool(app, name, args, result);
     if (request && request->performanceIndex < app.ai.performance.rows.size()) {
@@ -655,6 +715,8 @@ static void aiAfterTool(Application& app, const std::string& name, const ordered
 ordered_json aiApprove(Application& app, bool allow) {
     if (app.ai.approval.empty()) return {{"ok", false}, {"error", {{"code", "no_approval"}, {"message", "没有待确认修改"}}}};
     const auto args = app.ai.approval; auto request = app.ai.approvalRequest; app.ai.approvalRequest.reset(); app.ai.approval = {};
+    app.ai.progress.humanWait(!app.ai.question.empty(), false, aiProgressNow(app), allow ? "已确认修改" : "已拒绝修改");
+    if (allow && app.ai.progress.beginTool("approval", "prefab_apply_operations", "修改预制", aiProgressNow(app))) aiProgressDocument(app, "prefab_apply_operations", args);
     ordered_json result;
     if (!allow || app.ai.cancelling || (request && request->cancelled)) result = {{"ok", false}, {"error", {{"code", "user_rejected"}, {"message", "用户拒绝了这批修改"}}}};
     else result = app.ai.commands.approve(args);
@@ -671,6 +733,7 @@ void aiAnswerQuestion(Application& app) {
     else replied = false;
     if (replied) aiMessage(app, *app.ai.active, "你", displayed); else aiMessage(app, *app.ai.active, "错误", "问题已失效，回答未发送。");
     app.ai.questionRequest.reset(); app.ai.nativeQuestionId.clear(); app.ai.question = {}; app.ai.answers.clear();
+    app.ai.progress.humanWait(false, !app.ai.approval.empty(), aiProgressNow(app), replied ? "已收到回答" : "问题已失效");
 }
 
 bool aiPauseTool(Application& app, const std::string& name, const ordered_json& args, const ordered_json& result, const std::shared_ptr<prefab_ai::BridgeRequest>& request ) {
@@ -678,6 +741,7 @@ bool aiPauseTool(Application& app, const std::string& name, const ordered_json& 
     const auto code = result["error"].value("code", "");
     if (code == "approval_required") {
         app.ai.approval = args; app.ai.approvalRequest = request;
+        app.ai.progress.humanWait(!app.ai.question.empty(), true, aiProgressNow(app));
         if (request) request->waitingForUser = true;
         if (app.ai.active) { app.ai.active->session.setWaitingForUser(true); aiRevealPendingInteraction(*app.ai.active); }
         return true;
@@ -687,6 +751,7 @@ bool aiPauseTool(Application& app, const std::string& name, const ordered_json& 
         for (const auto& option : args.value("options", ordered_json::array())) options.push_back({{"label", option}, {"description", ""}});
         app.ai.question = {{"questions", ordered_json::array({{{"id", "answer"}, {"question", args.value("question", "")}, {"options", options}}})}};
         app.ai.answers.clear(); app.ai.nativeQuestionId.clear(); app.ai.questionRequest = request;
+        app.ai.progress.humanWait(true, !app.ai.approval.empty(), aiProgressNow(app));
         if (request) request->waitingForUser = true;
         if (app.ai.active) { app.ai.active->session.setWaitingForUser(true); aiRevealPendingInteraction(*app.ai.active); }
         return true;
@@ -913,6 +978,7 @@ void pollAiTasks(Application& app) {
     if (!aiHasTargetView(app) || (app.sessionReady && app.session.exitRequested)) cancelAiTask(app);
     if (app.ai.approvalRequest && app.ai.approvalRequest->cancelled) { app.ai.approvalRequest.reset(); app.ai.approval = {}; }
     if (app.ai.questionRequest && app.ai.questionRequest->cancelled) { app.ai.questionRequest.reset(); app.ai.question = {}; app.ai.answers.clear(); }
+    app.ai.progress.humanWait(!app.ai.question.empty(), !app.ai.approval.empty(), aiProgressNow(app));
     auto request = app.ai.waiting ? app.ai.waiting : (app.ai.active->bridge ? app.ai.active->bridge->takeRequest() : nullptr);
     if (app.ai.waiting && GetTickCount64() < app.ai.nextToolPollAt && !request->cancelled && !app.ai.cancelling) request.reset();
     if (request) {
@@ -945,15 +1011,16 @@ void pollAiTasks(Application& app) {
                     }
                 }
             }
-        } catch (const std::exception& e) { aiReply(request, aiFailure(e.what())); }
+        } catch (const std::exception& e) { app.ai.progress.endTool("工具调用", false, aiProgressNow(app)); aiReply(request, aiFailure(e.what())); }
     }
     bool finished = app.ai.simulated && (app.ai.cancelling || app.ai.simulatedDone), success = app.ai.simulatedDone && app.ai.simulatedSuccess && !app.ai.cancelling;
     for (const auto& event : app.ai.active->session.drainEvents()) {
         if (!event.turnId.empty() && event.turnId != app.ai.turnId) continue;
+        aiObserveProgressEvent(app, event);
         switch (event.kind) {
         case prefab_ai::EventKind::Text: if (!aiStopAfterEditing(app)) aiMessage(app, *app.ai.active, "AI", event.text, true); break;
         case prefab_ai::EventKind::Error: aiMessage(app, *app.ai.active, "错误", event.text); break;
-        case prefab_ai::EventKind::Status: app.ai.status = event.payload.is_object() && event.payload.contains("tool") ? aiToolLabel(event.payload.value("tool", event.text)) + "…" : event.text; break;
+        case prefab_ai::EventKind::Status: app.ai.status = event.text; break;
         case prefab_ai::EventKind::Connection: app.ai.active->connection = event.text; app.ai.status = event.text; break;
         case prefab_ai::EventKind::Models: aiUpdateModels(app.ai.preferences[app.ai.activeProvider], event.payload); break;
         case prefab_ai::EventKind::Usage: app.ai.active->contextUsage = prefab_ai::ContextUsage::fromJson(event.payload); break;
@@ -968,9 +1035,12 @@ void pollAiTasks(Application& app) {
         }
     }
     if (finished) {
+        const auto progressEnd = aiProgressNow(app);
+        app.ai.progress.finish(progressEnd, success, app.ai.cancelling);
         aiCollectDeliveries(app);
         auto& perf = app.ai.performance;
-        perf.session["totalMs"] = aiClockMs() - perf.startedAt;
+        perf.session["totalMs"] = app.ai.progress.elapsed(progressEnd);
+        perf.session["humanWaitMs"] = app.ai.progress.totalWait(progressEnd);
         perf.session["editorMs"] = perf.editorMs;
         perf.session["nonEditorMs"] = std::max(0.0, perf.session["totalMs"].get<double>() - perf.editorMs);
         perf.session["toolCalls"] = perf.calls;
@@ -999,6 +1069,12 @@ void pollAiTasks(Application& app) {
             if (emptyDraft) aiRestoreFailedDraft(app, conversation, message);
         }
         if (!app.ai.completionAnnounced && !aiReadOnlyTurn(app)) aiCompletionMessage(app, success ? "本轮已结束：" : "本轮已停止：");
+        const auto elapsedText = "总耗时 " + prefab_ai::progressDuration(app.ai.progress.elapsed(progressEnd)) +
+            " · 其中等待回答/确认 " + prefab_ai::progressDuration(app.ai.progress.totalWait(progressEnd));
+        bool appendedTime = false;
+        for (auto it = app.ai.active->messages.rbegin(); it != app.ai.active->messages.rend(); ++it)
+            if (it->turnId == app.ai.turnId && it->role == "完成") { it->text += "\n" + elapsedText; appendedTime = true; break; }
+        if (!appendedTime) aiMessage(app, *app.ai.active, "状态", elapsedText);
         aiReply(app.ai.waiting, aiFailure("任务已结束")); aiReply(app.ai.approvalRequest, aiFailure("任务已结束")); aiReply(app.ai.questionRequest, aiFailure("任务已结束"));
         app.ai.waiting.reset(); app.ai.approvalRequest.reset(); app.ai.questionRequest.reset(); app.ai.finishingReply.reset();
         app.ai.approval = {}; app.ai.question = {}; app.ai.answers.clear(); app.ai.nativeQuestionId.clear();
@@ -1042,6 +1118,12 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     app.ai.searchedPrefabPaths.clear();
     app.ai.performance = AiToolPerformance{};
     app.ai.performance.startedAt = aiClockMs();
+    app.ai.progress.start(app.ai.turnId, aiProgressNow(app), conversation.session.connected());
+    app.ai.progressLoads.clear();
+    const auto initialPath = st.currentAbs;
+    auto initialLabel = initialPath.empty() ? st.currentName : u8path(initialPath).lexically_relative(u8path(app.ai.cwd)).u8string();
+    if (initialLabel.empty()) initialLabel = initialPath.empty() ? "未命名预制" : u8path(initialPath).filename().u8string();
+    app.ai.progress.document(st.editDocument->identity(), initialLabel, initialPath);
     app.ai.nextToolPollAt = 0;
     app.ai.activeProvider = app.ai.provider; app.ai.activePermission = app.ai.permission;
     app.ai.cancelling = false; app.ai.simulated = simulate; app.ai.simulatedDone = false; app.ai.simulatedSuccess = true;
@@ -1203,48 +1285,37 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     conversation.submittedAttachments = conversation.draftAttachments;
     size_t totalAttachmentBytes = 0;
     for (auto& attachment : conversation.submittedAttachments) {
-        std::string bytes, attachmentError;
-        if (!aiReadAttachment(attachment, bytes, attachmentError)) {
+        std::string attachmentError;
+        if (!freezeAiAttachment(attachment, attachmentError)) {
             aiMessage(app, conversation, "错误", attachmentError); conversation.submittedAttachments.clear(); return false;
         }
+        const auto& bytes = attachment.image->data;
         totalAttachmentBytes += bytes.size();
         if (totalAttachmentBytes > 20 * 1024 * 1024) {
             aiMessage(app, conversation, "错误", "图片附件总大小超过 20 MiB，请移除部分附件后重试。"); conversation.submittedAttachments.clear(); return false;
         }
         prefab_ai::AiAttachment image;
-        image.mimeType = attachment.mime.empty() ? "image/png" : attachment.mime;
-        image.data = aiBase64Bytes(bytes);
+        image.mimeType = attachment.image->mime;
+        image.data = aiBase64Bytes(std::string(bytes.begin(), bytes.end()));
         content.attachments.push_back(std::move(image));
-        // Keep the bytes actually sent, even if the source file is later replaced.
-        attachment.data.assign(bytes.begin(), bytes.end()); attachment.path.clear();
     }
     app.ai.active = &conversation;
     if (!simulate && !conversation.session.start(config, content, error)) { aiMessage(app, conversation, "错误", error); app.ai.active = nullptr; app.ai.target.reset(); app.ai.commands.clear(); return false; }
     app.ai.latestConnection[app.ai.provider] = conversation.key;
-    if (conversation.messages.empty()) conversation.title = conversation.input.substr(0, conversation.input.find('\n'));
+    if (conversation.messages.empty()) conversation.title = conversation.input.empty() && !conversation.submittedAttachments.empty()
+        ? conversation.submittedAttachments.front().name : conversation.input.substr(0, conversation.input.find('\n'));
     conversation.submitted = conversation.input;
-    std::string submittedText = conversation.input;
-    if (!conversation.submittedAttachments.empty()) {
-        submittedText += submittedText.empty() ? "" : "\n";
-        submittedText += "[图片附件：";
-        for (size_t i = 0; i < conversation.submittedAttachments.size(); ++i) {
-            if (i) submittedText += "、";
-            submittedText += conversation.submittedAttachments[i].name;
-        }
-        submittedText += "]";
-    }
-    aiMessage(app, conversation, "你", submittedText);
-    if (!conversation.messages.empty()) for (const auto& attachment : conversation.submittedAttachments)
-        conversation.messages.back().attachments.push_back(attachment.name);
-    aiSetDraft(conversation, ""); releaseAiAttachmentTextures(app, conversation); conversation.draftAttachments.clear(); conversation.focusInput = true;
+    aiMessage(app, conversation, "你", conversation.input);
+    conversation.messages.back().attachments = conversation.submittedAttachments;
+    aiSetDraft(conversation, ""); conversation.draftAttachments.clear(); conversation.attachmentNotice.clear(); conversation.focusInput = true;
     conversation.follow = true; conversation.scroll = true; app.ai.status = "正在处理…"; saveGuiState(app, st); return true;
 }
 
 void shutdownAi(Application& app) {
     cancelAiTask(app); aiReply(app.ai.waiting, aiFailure("工具已关闭")); app.ai.waiting.reset();
     for (auto& pref : app.ai.preferences) { if (pref.discovery) pref.discovery->cancel(); pref.discovery.reset(); }
-    for (auto& entry : app.ai.conversations) { releaseAiAttachmentTextures(app, *entry.second); if (entry.second->bridge) entry.second->bridge->stop(); }
-    if (app.ai.attachmentPreviewSrv) { app.ai.attachmentPreviewSrv->Release(); app.ai.attachmentPreviewSrv = nullptr; }
+    for (auto& entry : app.ai.conversations) if (entry.second->bridge) entry.second->bridge->stop();
+    releaseAiAttachmentTextures(app);
     app.ai.conversations.clear(); app.ai.active = nullptr; app.ai.target.reset(); app.ai.commands.clear();
 }
 }

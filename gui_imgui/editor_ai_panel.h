@@ -9,5 +9,8 @@ bool aiHandleDropFiles(Application& app, HDROP drop, POINT point);
 // Returns true only when an image was consumed from WM_PASTE; text paste should
 // be allowed to continue through the normal ImGui/Win32 handler.
 bool aiHandlePaste(Application& app);
-void releaseAiAttachmentTextures(Application& app, AiConversation& conversation);
+bool freezeAiAttachment(AiAttachment& attachment, std::string& error);
+bool reuseAiAttachment(AiConversation& conversation, const AiAttachment& attachment);
+void drawAiAttachmentPreview(Application& app, WorkspaceState& st);
+void releaseAiAttachmentTextures(Application& app);
 }

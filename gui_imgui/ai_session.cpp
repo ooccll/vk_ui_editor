@@ -250,11 +250,12 @@ struct AiSession::Impl {
         // Removing an explicit override needs the CLI's real default again.
         if((config.model.empty() && !connectedConfig.model.empty()) || (config.effort.empty() && !connectedConfig.effort.empty())) changed=true;
         if(discovery || changed || !process || !process->running() || !ready) {
-            const bool reconnect=bool(process);
+            const auto previousSession = sessions.find(sessionKey(config));
+            const bool reconnect=bool(process) || (!discovery && previousSession!=sessions.end() && !previousSession->second.empty());
             disconnect();
             {std::lock_guard<std::mutex> lock(connectionMutex);process=std::make_shared<HiddenProcess>();}
             connectedConfig=config;
-            emit(EventKind::Connection,reconnect?"正在重新连接…":"正在连接…",Json{{"state","connecting"}});
+            emit(EventKind::Connection,reconnect?"正在重新连接…":"正在连接…",Json{{"state","connecting"},{"phase",reconnect?"reconnecting":"connecting"}});
         }
         return *process;
     }
@@ -413,14 +414,18 @@ struct AiSession::Impl {
             if(method=="item/agentMessage/delta") { streamedItems.insert(str(data,"itemId")); emit(EventKind::Text,str(data,"delta")); }
             if(method=="item/started" || method=="item/completed") {
                 const auto& item=member(data,"item"); const auto type=str(item,"type");
-                if(type=="mcpToolCall") emit(EventKind::Status,str(item,"tool")+(method=="item/started"?" …":" 完成"),Json{{"tool",str(item,"tool")},{"state",method=="item/started"?"running":"completed"}});
+                if(type=="mcpToolCall") {
+                    const bool failed = str(item,"status")=="failed" || !member(item,"error").is_null();
+                    const auto state = method=="item/started" ? "running" : failed ? "error" : "completed";
+                    emit(EventKind::Status,str(item,"tool")+(method=="item/started"?" …":failed?" 失败":" 完成"),Json{{"tool",str(item,"tool")},{"state",state},{"phase","tool"}});
+                }
                 if(type=="agentMessage" && method=="item/completed" && !streamedItems.count(str(item,"id"))) emit(EventKind::Text,str(item,"text"));
             }
             if(method=="error") emit(EventKind::Error,str(member(data,"error"),"message","Codex 请求失败"));
         } else if(config.provider==Provider::Grok && (method=="session/update" || method=="x.ai/session/update" || method=="_x.ai/session/update")) {
             const auto& u=member(data,"update"); const auto type=str(u,"sessionUpdate");
             if(type=="agent_message_chunk") emit(EventKind::Text,str(member(u,"content"),"text"));
-            if(type=="tool_call" || type=="tool_call_update") emit(EventKind::Status,str(u,"title",str(u,"status","执行工具")),Json{{"tool",str(u,"title")},{"state",str(u,"status")}});
+            if(type=="tool_call" || type=="tool_call_update") emit(EventKind::Status,str(u,"title",str(u,"status","执行工具")),Json{{"tool",str(u,"title")},{"state",str(u,"status")},{"phase","tool"}});
             if(type=="plan") emit(EventKind::Status,"AI 已更新执行步骤");
         }
     }
@@ -573,7 +578,7 @@ struct AiSession::Impl {
         }
         measurePrompt();
         send(p,Json{{"type","user"},{"message",{{"role","user"},{"content",content}}},{"parent_tool_use_id",nullptr},{"session_id",previous}});
-        emit(EventKind::Status,"正在思考…");
+        emit(EventKind::Status,"正在思考…",Json{{"phase","waiting_ai"}});
         auto deadline=protocolNow()+std::chrono::minutes(30);
         for(;;) {
             auto j=read(p,deadline); const auto type=str(j,"type");
@@ -591,12 +596,12 @@ struct AiSession::Impl {
                 const auto& blocks=member(member(j,"message"),"content");
                 if(blocks.is_array()) for(const auto& b:blocks) {
                     if(str(b,"type")=="text" && !ksccPartial) emit(EventKind::Text,str(b,"text"));
-                    if(str(b,"type")=="tool_use") emit(EventKind::Status,str(b,"name")+" …",Json{{"tool",str(b,"name")},{"state","running"}});
+                    if(str(b,"type")=="tool_use") emit(EventKind::Status,str(b,"name")+" …",Json{{"tool",str(b,"name")},{"state","running"},{"phase","tool"}});
                 }
                 ksccPartial=false;
             } else if(type=="user") {
                 const auto& blocks=member(member(j,"message"),"content");
-                if(blocks.is_array()) for(const auto& b:blocks) if(str(b,"type")=="tool_result") emit(EventKind::Status,flag(b,"is_error")?"编辑工具返回错误":"本次工具调用已返回",Json{{"state",flag(b,"is_error")?"error":"completed"}});
+                if(blocks.is_array()) for(const auto& b:blocks) if(str(b,"type")=="tool_result") emit(EventKind::Status,flag(b,"is_error")?"编辑工具返回错误":"本次工具调用已返回",Json{{"state",flag(b,"is_error")?"error":"completed"},{"phase","tool"}});
             } else if(type=="control_request") {
                 const auto& request=member(j,"request");
                 const bool allowed=str(request,"subtype")=="can_use_tool" && starts(str(request,"tool_name"),"mcp__prefab_editor__");
@@ -682,7 +687,7 @@ struct AiSession::Impl {
         turnStarted=true;
         measurePrompt();
         auto started=rpc(p,"turn/start",turn); currentTurn=str(member(started,"turn"),"id");
-        emit(EventKind::Status,"正在思考…");
+        emit(EventKind::Status,"正在思考…",Json{{"phase","waiting_ai"}});
         connectedConfig=config;
         auto deadline=protocolNow()+std::chrono::minutes(30);
         for(;;) {
@@ -758,13 +763,13 @@ struct AiSession::Impl {
                 if(config.effort!=connectedConfig.effort) rpc(p,"session/set_config_option",Json{{"sessionId",currentSession},{"configId","reasoning_effort"},{"value",config.effort}});
             } catch(const std::exception&) {
                 if(cancelled || editorFinished) throw;
-                disconnect(); emit(EventKind::Status,"当前 CLI 不支持热切换，正在恢复原会话…");
+                disconnect(); emit(EventKind::Status,"当前 CLI 不支持热切换，正在恢复原会话…",Json{{"phase","reconnecting"}});
                 grok(discovery,prompt); return;
             }
         }
         connectedConfig=config;
         if(!config.model.empty()) usageModel=config.model;
-        emit(EventKind::Status,"正在思考…");
+        emit(EventKind::Status,"正在思考…",Json{{"phase","waiting_ai"}});
         measurePrompt();
         auto result=rpc(p,"session/prompt",Json{{"sessionId",currentSession},{"prompt",Json::array({Json{{"type","text"},{"text",turnPrompt(prompt.text)}}})}},1800);
         auto reason=str(result,"stopReason");
@@ -801,7 +806,7 @@ struct AiSession::Impl {
             workerAt = Clock::now(); promptMeasured = false;
             phases = Json::array(); performance = {{"connectionReused", ready}, {"promptTextBytes", prompt.text.size()},
                 {"initialContextProvided", config.initialContextProvided}, {"attachmentCount", prompt.attachments.size()}};
-            emit(EventKind::Status,discovery?"正在读取可用模型…":connectionAlive?"正在发送…":"正在连接 "+std::string(providerName(config.provider))+"…");
+            emit(EventKind::Status,discovery?"正在读取可用模型…":connectionAlive?"正在发送…":"正在连接 "+std::string(providerName(config.provider))+"…",Json{{"phase",discovery?"discovering":connectionAlive?"sending":"connecting"}});
             try {version();switch(config.provider) {case Provider::Kscc:kscc(discovery,prompt);break;case Provider::Codex:codex(discovery,prompt);break;case Provider::Grok:grok(discovery,prompt);break;}}
             catch(const std::exception& e) {
                 const std::string reason=e.what();
