@@ -252,6 +252,8 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
     details["aiTextSelection"] = aiHistorySelectedText(conversation);
     details["aiTextFocused"] = aiHistoryTextFocused(app, st);
     details["aiHistoryScrollY"] = conversation.historyScrollY; details["aiHistoryScrollMaxY"] = conversation.historyScrollMaxY;
+    details["aiHistoryFollow"] = conversation.follow; details["aiHistoryDeferredText"] = conversation.deferredText;
+    details["aiBackToLatestVisible"] = st.automation.testControls.count("ai-back-to-latest") != 0;
     details["modelMenuOpen"] = st.automation.testControls.count("ai-model-default") != 0;
     details["model"] = app.ai.preferences[app.ai.provider].model; details["effort"] = app.ai.preferences[app.ai.provider].effort;
     details["permission"] = int(app.ai.permission); details["skills"] = conversation.skills;

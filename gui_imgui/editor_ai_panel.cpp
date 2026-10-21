@@ -617,8 +617,10 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const float historyH = std::max(40 * app.theme.scale, ImGui::GetContentRegionAvail().y - bottomH);
     ImGui::BeginChild("##ai-history", ImVec2(0, historyH));
     aiHistoryTextBegin(conversation, st.workspaceId);
-    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::GetIO().MouseWheel > 0) conversation.follow = false;
-    if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 2 * app.theme.scale && ImGui::GetIO().MouseWheel < 0) conversation.follow = true;
+    const float bottomTolerance = 2 * app.theme.scale;
+    // A scrollbar drag or keyboard scroll can move upward without a wheel event.
+    if (ImGui::GetScrollY() < conversation.historyScrollY - bottomTolerance ||
+        (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::GetIO().MouseWheel > 0)) conversation.follow = false;
     if (conversation.messages.empty()) ImGui::TextWrapped("描述你的需求，AI 将读取上下文并按要求回答或修改当前预制。修改后由你保存。");
     for (size_t i = 0; i < conversation.messages.size(); ++i) {
         auto& message = conversation.messages[i];
@@ -628,17 +630,37 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     }
     aiHistoryTextEnd(conversation);
     aiDrawHumanInteraction(app, st, conversation);
-    if (conversation.scroll) {
-        if (conversation.follow) { ImGui::SetScrollHereY(1); conversation.unread = false; } else conversation.unread = true;
-        conversation.scroll = false;
-    }
+    // GetScrollMaxY() uses the previous frame's content size. Use this frame's
+    // laid-out content, including images and pending questions/approvals.
+    const auto* historyWindow = ImGui::GetCurrentWindow();
+    const float contentHeight = std::floor(historyWindow->DC.CursorMaxPos.y - historyWindow->DC.CursorStartPos.y);
+    const float scrollMaxY = std::max(0.0f, contentHeight + historyWindow->WindowPadding.y * 2 - historyWindow->InnerRect.GetHeight());
+    const bool atBottom = ImGui::GetScrollY() >= scrollMaxY - bottomTolerance;
+    const bool holdingText = aiHistoryTextFocused(app, st) || conversation.textSelection.contextMenu;
+    if (atBottom && !holdingText && !conversation.deferredText) conversation.follow = true;
+    const bool scrollToLatest = conversation.follow && (conversation.scroll || !atBottom);
+    if (scrollToLatest) ImGui::SetScrollHereY(1);
+    conversation.scroll = false;
+    // Pausing follow for selection does not imply that anything remains unseen.
+    // A requested automatic scroll is applied next frame; do not flash the button.
+    const bool hadUnseenContent = conversation.unread;
+    conversation.unread = conversation.deferredText || (!atBottom && !scrollToLatest);
     conversation.historyScrollY = ImGui::GetScrollY();
-    conversation.historyScrollMaxY = ImGui::GetScrollMaxY();
+    conversation.historyScrollMaxY = scrollMaxY;
     ImGui::EndChild();
     recordUiControl(st, "ai-history");
-    if (conversation.unread || !conversation.follow) {
+    // Mouse-down on this button blurs the text selection and may immediately
+    // reveal all pending text. Keep the button alive until its release is handled.
+    const auto latestOrigin = ImGui::GetCursorScreenPos();
+    const ImVec2 latestEnd(latestOrigin.x + ImGui::CalcTextSize("回到最新").x + ImGui::GetStyle().FramePadding.x * 2,
+                           latestOrigin.y + ImGui::GetTextLineHeight());
+    const bool pressingLatest = hadUnseenContent && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+        ImGui::IsMouseHoveringRect(latestOrigin, latestEnd) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    if (conversation.unread || pressingLatest || ImGui::GetActiveID() == ImGui::GetID("回到最新")) {
         if (ImGui::SmallButton("回到最新")) { conversation.follow = true; conversation.scroll = true; ImGui::ClearActiveID(); }
+        recordUiControl(st, "ai-back-to-latest");
     } else ImGui::Dummy(ImVec2(0, ImGui::GetTextLineHeight()));
+    recordUiControl(st, "ai-latest-navigation");
     const std::string target = st.currentName.empty() ? "请先打开或新建 Prefab" : st.currentName;
     std::string context = target + " · " + (st.selection.selectedNodeId >= 0 ? "已选 " + std::to_string(std::max<size_t>(1, st.selection.selectedNodes.size())) + " 个节点" : "整个预制");
     ImGui::TextUnformatted(context.c_str());

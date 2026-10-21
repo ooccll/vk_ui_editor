@@ -162,12 +162,13 @@ void aiHistoryTextBegin(AiConversation& conversation, uint64_t workspace) {
     const bool focused = ImGui::GetActiveID() == owner ||
         (selection.contextMenu && ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId));
     selection.contextMenu = false;
+    conversation.deferredText = false;
     for (auto& message : conversation.messages) {
         const auto roleText = hasRole(message) ? message.role + "\n" + message.text : std::string();
         const auto& text = hasRole(message) ? roleText : message.text;
         if (message.textLayout.lines.empty() || (!focused && message.displayed != text)) {
             message.displayed = text; message.textLayout.width = -1;
-        } else if (focused && message.displayed != text) conversation.unread = true;
+        } else if (focused && visible(message) && message.displayed != text) conversation.deferredText = true;
     }
 }
 

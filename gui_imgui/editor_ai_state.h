@@ -64,6 +64,7 @@ struct AiConversation {
     ImVec2 modelMenuPosition;
     int provider = 0;
     bool scroll = false, follow = true, unread = false, focusInput = false;
+    bool deferredText = false; // New streaming text held by the history selection.
     float inputHeight = 0, historyScrollY = 0, historyScrollMaxY = 0;
 };
 
