@@ -649,8 +649,14 @@ struct GpuPreview::Impl {
         const int src=integer(data,"_srcBlendFactor",770), dst=integer(data,"_dstBlendFactor",771);
         // Creator packs cascaded opacity into the vertex color's alpha byte.
         Parameters p; p.tint[0]=n.colorR/255.f; p.tint[1]=n.colorG/255.f; p.tint[2]=n.colorB/255.f; p.tint[3]=float(std::floor(opacity)/255);
-        // Creator stores SpriteExt flags for the game exporter; the component
-        // has no rendering behavior. Node reflections are already in m.
+        // Preserve game-side SpriteExt semantics, even though the historical
+        // Creator exporter only serialized these flags. Node scale composes
+        // with this local reflection through m.
+        bool flipX=false,flipY=false;
+        if(auto* ext=n.getEnabledComponent("cc.SpriteExt")) {
+            flipX=jsonBool(ext->json(),"flippedX",false);
+            flipY=jsonBool(ext->json(),"flippedY",false);
+        }
         auto patch=[&](double x,double y,double w,double h,double u0,double v0,double u1,double v1) {
             if (w<=0 || h<=0) return true;
             if (kind==1) {
@@ -659,7 +665,7 @@ struct GpuPreview::Impl {
                 p.uvBounds[2]=float(std::max((u0+u1)/2,u1-.5/t->w));
                 p.uvBounds[3]=float(std::max((v0+v1)/2,v1-.5/t->h));
             }
-            auto q=quad(m,x,y,w,h,u0,v0,u1,v1);
+            auto q=quad(m,flipX?n.width-x:x,flipY?n.height-y:y,flipX?-w:w,flipY?-h:h,u0,v0,u1,v1);
             Parameters parameters=p;
             if (atlasSampling) {
                 // Normalize once, after atlas coordinates are calculated in
@@ -763,7 +769,7 @@ struct GpuPreview::Impl {
             std::sort(edge.begin(),edge.end(),[](const auto& a,const auto& b){return a.first<b.first;});
             Transform centered=m;centered.x-=activeView.projectionWidth*.5;centered.y-=activeView.projectionHeight*.5;
             auto vertex=[&](Point point) {
-                return centered.vertex(point.x,n.height-point.y,
+                return centered.vertex(flipX?n.width-point.x:point.x,flipY?point.y:n.height-point.y,
                     point.x/n.width,1-point.y/n.height);
             };
             std::vector<Vertex> geometry;
@@ -771,7 +777,7 @@ struct GpuPreview::Impl {
                 geometry.push_back(vertex({cx,cy}));geometry.push_back(vertex(edge[i-1].second));geometry.push_back(vertex(edge[i].second));
             }
             if(geometry.empty())return true;
-            const auto bounds=quad(m,0,0,n.width,n.height);
+            const auto bounds=quad(m,flipX?n.width:0,flipY?n.height:0,flipX?-n.width:n.width,flipY?-n.height:n.height);
             return draw(bounds,t,clip,p,src,dst,nullptr,false,&geometry);
         }
         if(atlasSampling&&!jsonBool(data,"_isTrimmedMode",true)) {

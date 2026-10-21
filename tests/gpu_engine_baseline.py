@@ -47,6 +47,25 @@ def compare_png(reference, candidate):
             if xs.size else None}
 
 
+def semantic_differences(state):
+    """Inventory only; flags and observed visibility never alter rendering."""
+    objects = state["sourcePrefab"]["objects"]
+    observed = {str(n.get("sourceId")): n for n in state.get("nodes", [])}
+    differences = []
+    for index, component in enumerate(objects):
+        if component.get("__type__") != "cc.SpriteExt":
+            continue
+        x, y = bool(component.get("flippedX", False)), bool(component.get("flippedY", False))
+        if not (x or y):
+            continue
+        node_id = (component.get("node") or {}).get("__id__")
+        node = observed.get(str(node_id), {})
+        differences.append({"kind": "game-sprite-ext-flip", "componentIndex": index, "nodeId": node_id,
+                            "path": node.get("path"), "activeInReference": node.get("activeInHierarchy"),
+                            "enabled": component.get("_enabled", True), "flippedX": x, "flippedY": y})
+    return differences
+
+
 def inspect_case(reference_root, prefab_root, relative):
     png = reference_root / relative
     snapshot = png.with_suffix(".state.json")
@@ -71,7 +90,7 @@ def inspect_case(reference_root, prefab_root, relative):
             "matches" if current_hash == source["sha256"] else "changed",
             "engine": state.get("engine", {}), "exporter": state.get("exporter", {}),
             "generatedAt": state.get("generatedAt"),
-            "historicalAssetsVerified": False}
+            "historicalAssetsVerified": False, "semanticDifferences": semantic_differences(state)}
 
 
 def strict_pass(cases, expected_count):
@@ -81,6 +100,7 @@ def strict_pass(cases, expected_count):
           and c.get("resourceAudit", {}).get("historicallyUnbound")
           and c.get("resourceAudit", {}).get("unexpected") == []))
         and c.get("gpu", {}).get("exact") is True
+        and not c.get("semanticDifferences")
         and c.get("engineReplay", {}).get("exact") is True
         and c.get("engineReplay", {}).get("verified") is True for c in cases)
 
@@ -211,13 +231,21 @@ def main():
                 except (OSError, ValueError) as error:
                     record[key] = {"status": "invalid", "exact": False, "error": str(error)}
     passed = strict_pass(cases, len(all_relatives)) and process_status in (0, 1)
+    exceptions = [c for c in cases if c.get("semanticDifferences")]
+    ordinary = [c for c in cases if not c.get("semanticDifferences")]
     summary = {"selected": len(cases), "referenceCount": len(all_relatives),
                "sourceStatus": dict(Counter(c["sourceStatus"] for c in cases)),
                "gpuExact": sum(c.get("gpu", {}).get("exact", False) for c in cases),
                "engineReplayExact": sum(c.get("engineReplay", {}).get("exact", False) and
                                         c.get("engineReplay", {}).get("verified", False) for c in cases),
+               "semanticDifferenceCases": len(exceptions),
+               "casesOutsideSemanticDifferences": len(ordinary),
+               "gpuExactOutsideSemanticDifferences": sum(c.get("gpu", {}).get("exact", False) for c in ordinary),
                "probeStatus": process_status, "strictPass": passed}
     write_json(output_root / "report.json", {"summary": summary, "cases": cases})
+    write_json(output_root / "semantic-differences.json", {
+        "policy": "Preserve game-side SpriteExt flips; historical Creator did not render them. Raw pixel differences remain recorded.",
+        "cases": [{"relative": c["relative"], "nodes": c["semanticDifferences"], "gpu": c.get("gpu")} for c in exceptions]})
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     # Audit success means valid input metadata, never completed GPU acceptance.
     return (0 if all(c["sourceStatus"] != "invalid" for c in cases) else 1) if args.audit_only else (0 if passed else 1)

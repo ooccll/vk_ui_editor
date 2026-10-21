@@ -215,6 +215,24 @@ int main(int argc,char** argv) {
                 for(auto& component:sprite.comps){component.owner=&sprite;if(component.type=="cc.Sprite")component.data=&data;}
                 auto small=options;small.canvasWidth=6;small.canvasHeight=10;
                 GpuPreview rotated(device,context);
+                ordered_json extData={{"_enabled",true},{"flippedX",false},{"flippedY",false}};
+                pr::Comp ext;ext.type="cc.SpriteExt";ext.data=&extData;ext.owner=&sprite;sprite.comps.push_back(ext);
+                auto checkReflections=[&] {
+                    const pr::Image original=actual;
+                    for(const auto axes:std::array<std::array<bool,2>,3>{{{{true,false}},{{false,true}},{{true,true}}}}) {
+                        extData["flippedX"]=axes[0];extData["flippedY"]=axes[1];
+                        check(rotated.render(&sprite,*index,atlas,small,stats,error),error);
+                        check(rotated.readback(actual,error),error);
+                        for(int y=0;y<actual.height;++y)for(int x=0;x<actual.width;++x)
+                            check(std::memcmp(actual.at(x,y),original.at(axes[0]?actual.width-1-x:x,axes[1]?actual.height-1-y:y),4)==0,
+                                  "SpriteExt mirrors the full sprite including asymmetric borders and offsets");
+                    }
+                    extData["_enabled"]=false;
+                    check(rotated.render(&sprite,*index,atlas,small,stats,error),error);
+                    check(rotated.readback(actual,error),error);
+                    check(actual.pixels==original.pixels,"disabled SpriteExt does not reflect the image");
+                    extData["_enabled"]=true;extData["flippedX"]=false;extData["flippedY"]=false;
+                };
                 for(int kind:{0,1}) {
                     data["_type"]=kind;
                     check(rotated.render(&sprite,*index,atlas,small,stats,error),error);
@@ -224,6 +242,7 @@ int main(int argc,char** argv) {
                         check(pixel[0]==(9-y)*20&&pixel[1]==x*30&&pixel[2]==255&&pixel[3]==255,
                               "rectangular rotated simple/sliced source pixels");
                     }
+                    checkReflections();
                 }
                 data["_type"]=0;data["_isTrimmedMode"]=false;
                 sprite.width=10;sprite.height=14;sprite.worldAnchorX=5;sprite.worldAnchorY=7;
@@ -235,6 +254,12 @@ int main(int argc,char** argv) {
                     check(pixel[3]==(inside?255:0),"untrimmed atlas uses frame offset and original dimensions");
                     if(inside)check(pixel[0]==(12-y)*20&&pixel[1]==(x-3)*30,"untrimmed rotated atlas preserves texels");
                 }
+                checkReflections();
+                data["_type"]=3;data["_fillType"]=2;data["_fillStart"]=.07;data["_fillRange"]=.21;
+                data["_fillCenter"]={{"x",.37},{"y",.43}};
+                check(rotated.render(&sprite,*index,atlas,small,stats,error),error);
+                check(rotated.readback(actual,error),error);checkReflections();
+                data["_type"]=0;
                 pr::Node parent;parent.idx=-150;parent.opacity=200;parent.children.push_back(&sprite);
                 sprite.parent=&parent;sprite.opacity=200;
                 check(rotated.render(&parent,*index,atlas,small,stats,error),error);

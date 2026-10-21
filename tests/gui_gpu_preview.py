@@ -206,7 +206,7 @@ def main():
     displayed=ui_image[round(origin[1]+py*zoom),round(origin[0]+px*zoom),:3]
     equal(displayed,[138,10,12])
     equal(pixel("simple",-25,-25),[255,0,0,255]);equal(pixel("reflection",-25,-25),[0,255,0,255])
-    equal(pixel("flip",-25,-25),[255,0,0,255])
+    equal(pixel("flip",-25,-25),[255,255,0,255])
     equal(pixel("nine",-49,0),[255,255,255,255]);equal(pixel("nine"),[0,0,255,255])
     assert pixel("mask1",-45,-45)[3]==0 and pixel("mask1")[3]==255
     assert pixel("mask2",-25,0)[3]==255 and pixel("mask2",25,0)[3]==0
@@ -226,10 +226,10 @@ def main():
     equal(pixel("borderedTile",0,-49),[255,255,255,255])
     equal(pixel("denseTile",-80,-80),[60,120,180,255])
     equal(pixel("denseTile",80,80),[60,120,180,255])
-    # SpriteExt flags are exporter metadata; Creator does not flip the preview.
+    # The preview deliberately retains game-side SpriteExt reflection.
     for dx,dy in ((-40,-40),(40,-40),(-40,40),(40,40)):
-        equal(pixel("flip",dx,dy),pixel("simple",dx,dy))
-        equal(pixel("flippedTile",dx,dy),pixel("tiled",dx,dy))
+        equal(pixel("flip",dx,dy),pixel("simple",-dx-1,-dy-1))
+        equal(pixel("flippedTile",dx,dy),pixel("tiled",-dx-1,-dy-1))
     # Opaque and mask interiors match CPU; boundary resampling can differ.
     metrics={}
     for name in ("simple","alpha","add","nine","tiled","trim","atlasRotation","fill0","fill1","fill2","mask0","mask1","mask2","inverted","nested","rotation","reflection","text","rich"):

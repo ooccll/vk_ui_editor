@@ -7,10 +7,26 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from gpu_engine_baseline import compare_png, inspect_case, sha256, strict_pass, verify_engine_replay, audit_unresolved_resources
+from gpu_engine_baseline import compare_png, inspect_case, sha256, strict_pass, verify_engine_replay, audit_unresolved_resources, semantic_differences
 
 
 class StrictBaselineTest(unittest.TestCase):
+    def test_game_sprite_flip_is_listed_without_masking_pixel_results(self):
+        state = {"sourcePrefab": {"objects": [
+            {"__type__": "cc.SpriteExt", "node": {"__id__": 3}, "flippedX": True},
+            {"__type__": "cc.SpriteExt", "node": {"__id__": 4}, "flippedY": True, "_enabled": False},
+            {"__type__": "cc.SpriteExt", "flippedX": False, "flippedY": False}]},
+            "nodes": [{"sourceId": "3", "path": "Root/Icon", "activeInHierarchy": True}]}
+        before = json.dumps(state)
+        exceptions = semantic_differences(state)
+        self.assertEqual(len(exceptions), 2)
+        self.assertEqual(exceptions[0]["path"], "Root/Icon")
+        self.assertFalse(exceptions[1]["enabled"])
+        self.assertEqual(json.dumps(state), before)
+        record = {"probe": {"status": "rendered"}, "gpu": {"exact": True},
+                  "engineReplay": {"exact": True, "verified": True}, "semanticDifferences": exceptions}
+        self.assertFalse(strict_pass([record], 1))
+
     def test_every_rgba_channel_counts_even_when_transparent(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
