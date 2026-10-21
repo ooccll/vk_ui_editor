@@ -59,6 +59,9 @@ struct QueryNodeView {
     const ordered_json* writes = nullptr;      // 该节点的布局写入链
     const ordered_json* textFacts = nullptr;   // 文本排版与溢出事实（F05）
     const ordered_json* resourceFacts = nullptr;   // 资源解析与尺寸来源（F06）
+    // 编辑器内存查询可提供完整声明；不受渲染树的组件覆盖范围限制。
+    const ordered_json* document = nullptr;
+    const ordered_json* declaredNode = nullptr;
 };
 
 // 支持的 include 组（identity 恒含，不在此列）

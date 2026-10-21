@@ -1105,6 +1105,17 @@ python tests/gui_panel_resize.py
 报告的 `layoutReferenceWidth`、`layoutWidths` 和 `panelRatios` 分别表示比例基准、实际四栏宽度和用户偏好比例。
 同时核对实际控件矩形及预制内容未修改；截图和报告保存在 `tests/out/gui_panel_resize/`。
 
+## AI 多条件节点查询
+
+`node_query_test.cpp` 使用内存文档验证组合条件、同名中文节点、子树分页、属性别名、重复组件、自定义组件、参考图、按需事实和参数校验。构建：
+
+```cmd
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/node_query_test.cpp gui_imgui/node_query.cpp gui_imgui/prefab_edit.cpp src/query_request.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o tests/out/node_query_test.exe
+tests\out\node_query_test.exe
+```
+
+`python tests/gui_ai_node_query.py` 通过生产 `node.query` 命令验证未保存修改、最新有效布局、字段投影、懒重绘、参考图缓存、多文档/视图隔离及属性/几何验收，确认身份、无关读取和旧收据不会解除待验收项，文字配置不能替代图片验收。报告和截图位于 `tests/out/gui_ai_node_query/`。`preview-checkpoint` 记录 `renderedRevision/frameSerial/synchronousRenders/previewInvalidated`，用于核对声明查询没有触发重绘。
+
 ## AI 显式双节点测距
 
 `python tests/gui_ai_measurement.py` 使用隔离工程和生产 `measure.get` 命令，覆盖无选择／悬停、关闭间距显示、控件与透明像素边界、分离／包含／重叠、隐藏／裁剪节点、临时参考图、同帧修改后重测、Layout 重算、收据重放及无效引用。核对测量前后的选择、显示状态、revision 和脏状态；报告与截图位于 `tests/out/gui_ai_measurement/`。

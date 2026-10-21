@@ -7,4 +7,5 @@ bool ensurePreviewPixels(WorkspaceState& st);
 void previewPremultipliedBlend(const ImDrawList*, const ImDrawCmd* cmd);
 
 bool renderPrefab(Application& app, WorkspaceState& st, const std::string& requestedPath, bool allowIncremental = false);
+bool refreshPreviewForFacts(Application& app, WorkspaceState& st);
 }

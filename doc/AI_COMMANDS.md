@@ -30,6 +30,45 @@ AI 与菜单、快捷键共用现有编辑、搜索、预览、资源和导出�
 
 该操作直接复制完整子树、组件和保真数据，沿用现有引用重映射与子树外引用处理规则，父子重复选择按原规则去重，目标一次提交、一步撤销。它不使用或覆盖共享节点剪贴板、系统剪贴板。
 
+## 多条件节点查询与按需事实
+
+`node.query` 查询当前未保存的内存文档。用 `prefab_get_capabilities({turnId,command:"node.query"})` 获取参数 schema，再通过 `prefab_execute_command` 调用：
+
+```json
+{
+  "turnId": "本轮标识",
+  "command": "node.query",
+  "documentId": "目标文档标识",
+  "requestId": "query-labels-1",
+  "parameters": {
+    "root": {"id": 6, "token": 101},
+    "select": {
+      "all": [
+        {"field": "componentType", "op": "exact", "value": "cc.Label"},
+        {"field": "text", "op": "contains", "value": "领取"}
+      ],
+      "any": []
+    },
+    "include": ["layout", "positionControl"],
+    "properties": [{"component": "cc.Label", "keys": ["string", "fontSize"]}],
+    "offset": 0,
+    "limit": 50
+  }
+}
+```
+
+- 外层沿用文档、轮次和请求收据校验；可用 `workspaceId` 指定视图，参考图属于该视图。读命令无需 `expectedRevision`。每次读取最新事实用新的 `requestId`，相同成功请求只重放原收据。
+- `root` 是包含自身的子树范围，省略时从文档根查询；支持预制节点和临时参考图，`kind` 分别为 `prefab`、`referenceImage`。动态注入节点不作为本命令的编辑对象。
+- `select` 省略或条件全空时匹配范围内全部节点；全部 `all` 成立，且非空 `any` 至少一项成立。可筛选 `name/path/parentName/componentType/text/spriteFrameUuid`，或 `id/kind/activeInHierarchy`，也兼容 `sourceObjectIndex/parentSourceObjectIndex` 整数条件。
+- 字符串条件支持 `exact/contains/prefix/suffix/exists`；整数、布尔和属性值只支持 `exact/exists`，`exists` 不带 value。声明属性条件为 `{field:"property",component:"组件类型或cc.Node",key:"序列化键",op:"exact",value:...}`；有效属性条件为 `{field:"effectiveProperty",key:"contentSize.width",op:"exact",value:120}`，键集沿用 CLI 查询（位置、尺寸、锚点、缩放、opacity、activeInHierarchy 和 world 事实），不接受任意表达式。
+- `include` 默认空，只返回身份摘要和匹配原因。`layout` 返回最新有效几何，`components` 返回全部组件引用（含自定义组件），`text` 返回 Label/RichText 配置文字，`resource` 返回资源引用和基础解析状态，`positionControl` 复用现有坐标控制来源。文字组不做排版/溢出诊断，资源组不生成图片或颜色统计。
+- `properties` 的 `keys` 支持现有属性键或别名，例如 `position/contentSize/_name`、`string/fontSize`；省略 `component` 时读取节点本身，指定类型时读取该节点上所有同类型组件。每项返回所属 `object={id,token}`、真实 `path`、值、类型、只读/数组/枚举/范围等编辑约束。缺少组件或属性逐项返回 `available=false` 和原因；参考图元数据只读。
+- 结果 `nodes` 按树的前序顺序排列，身份使用可直接编辑的整数 `id/token`，同名节点不会合并。`offset/limit` 默认 `0/50`，单页最多 200；以 `total/hasMore/nextOffset` 翻页，跨页核对文档 revision；布局查询另返回 `renderedRevision/frameSerial`，状态变化后从头重查。
+- `layout.position` 是父级局部坐标（Y 向上），`layout.world` 是画布中心世界坐标（Y 向上），`layout.bounds` 与测距相同，使用画布左上角原点、Y 向下。`coordinateSpace` 明确标记这些口径。没有预览几何的目标返回 `available=false`，不会伪造尺寸。
+- 身份、文字和声明属性查询不触发重绘；请求布局或有效属性条件时，才按需生成最新预览。先筛选、分页，再生成所需事实；缓存按文档、参考图、预览帧和资源版本失效。查询不修改内容、选择、悬停或撤销历史。
+- `activeInHierarchy` 是静态层级激活状态，不保证可见、未被遮挡或运行时显示。返回的 `evidence` 只允许覆盖本页实际读取的相关属性和最新几何验收；身份、无关属性、旧收据和配置文字不能替代所需验收或截图。新增对象或无法按属性拆分的变更仍需 `prefab_get_properties` 完整读取；部分属性查询后若仍有 properties 待验收项，也可用该入口完整检查对应对象。
+- 资源记录的 `assetPath` 是资源文件路径，`propertyPath` 是引用该资源的对象属性指针；参考图资源提供自己的 `assetPath`，避免把属性路径误当作文件路径。
+
 ## 显式节点测距
 
 先用 `prefab_get_capabilities({turnId,command:"measure.get"})` 获取参数定义，再调用：
@@ -58,7 +97,7 @@ AI 与菜单、快捷键共用现有编辑、搜索、预览、资源和导出�
 
 每组列出用户可调用的命令及对应行为。底层属性和资源类型继续以现有组件 schema、资源目录及实际环境为准。
 
-- **节点编辑与树操作**：`node.copy_to`、`node.copy`、`node.cut`、`node.duplicate`、`node.delete`、`node.create`、`node.move`、`node.step`、`node.paste`、`node.clipboard`、`node.select`、`node.visibility`、`node.tree`。覆盖多选、完整复制、剪切、副本、上下移与跨父级移动、最近一批及指定历史粘贴、清空历史、选择定位、预览显隐、名称搜索及全部/指定节点展开收起。
+- **节点编辑与树操作**：`node.copy_to`、`node.copy`、`node.cut`、`node.duplicate`、`node.delete`、`node.create`、`node.move`、`node.step`、`node.paste`、`node.clipboard`、`node.select`、`node.visibility`、`node.tree`、`node.query`。覆盖多选、完整复制、剪切、副本、上下移与跨父级移动、最近一批及指定历史粘贴、清空历史、选择定位、预览显隐、名称搜索及全部/指定节点展开收起，以及内存节点组合筛选、子树分页、按需批量读取事实和指定属性。
 - **组件与属性**：`component.copy`、`component.paste`、`component.clipboard`、`component.remove`、`property.apply`。覆盖组件复制/粘贴、同类型覆盖、复制条目删除和清空、依赖删除预检、实际删除；`property.apply` 复用 `prefab_apply_operations` 的完整操作 schema，覆盖属性、数组、资源/对象引用、添加和删除组件。粘贴批次任一条目无效时不提交其它条目。
 - **预制文件**：`document.new`、`document.open`、`document.save`、`document.save_node`、`document.undo`、`document.redo`。覆盖空预制新建、后台打开、普通保存、首次选择保存路径、节点另存预制、撤销和重做。打开文档沿用真实路径发现与加载流程，保存仍执行草稿和文件类型等原有校验。
 - **分页与目录**：`workspace.list`、`workspace.new`、`workspace.activate`、`workspace.close`、`workspace.reorder`、`workspace.directory`。覆盖分页/最近修改读取、空白分页、新建/切换/关闭/排序、切换根目录。关闭最后一份含未保存内容的文档必须明确 `unsaved=save|discard|cancel`，不会默默丢弃。

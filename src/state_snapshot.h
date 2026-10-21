@@ -4,6 +4,9 @@
 
 namespace pr {
 
+// 与静态快照同口径的单节点有效几何，不读取文件、不遍历子树。
+ordered_json buildNodeGeometryState(Node* node, double canvasW, double canvasH);
+
 // 产出 schema = prefab-preview-static-node-state 的状态对象
 ordered_json buildPreviewState(Node* root, double canvasW, double canvasH,
                                const std::string& prefabPath);

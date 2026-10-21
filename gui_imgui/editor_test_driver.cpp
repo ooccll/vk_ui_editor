@@ -576,6 +576,10 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         }
     }
     else if (op == "preview-checkpoint") {
+        details["renderedRevision"]=st.preview.renderedRevision;
+        details["frameSerial"]=st.preview.frameSerial;
+        details["synchronousRenders"]=st.loading.synchronousRenders;
+        details["previewInvalidated"]=st.preview.previewInvalidated;
         ensurePreviewPixels(st);
         details["renderer"]=st.preview.gpuFrame?"gpu":"cpu";
         details["gpuFallback"]=st.preview.gpuFallbackReason;

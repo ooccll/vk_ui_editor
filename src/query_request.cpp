@@ -55,6 +55,19 @@ const ordered_json& componentsOf(const ordered_json& entry) {
 
 // declared 属性：在节点组件里查序列化键
 bool matchDeclaredProperty(const QueryNodeView& view, const SelectCondition& cond) {
+    if (view.document && view.declaredNode) {
+        auto matches = [&](const ordered_json& data) {
+            auto it = data.find(cond.key);
+            return it != data.end() && (cond.op == "exists" ? !it->is_null() : valueEquals(*it, cond.value));
+        };
+        if (cond.component == "cc.Node") return member(*view.state,"kind") != "referenceImage" && matches(*view.declaredNode);
+        if (cond.component == "referenceImage") return member(*view.state,"kind") == "referenceImage" && matches(*view.declaredNode);
+        for (const auto& c : componentsOf(*view.state)) if (c.value("type", "") == cond.component) {
+            const int id = c.value("sourceObjectIndex", -1);
+            if (id >= 0 && id < int(view.document->size()) && matches((*view.document)[id])) return true;
+        }
+        return false;
+    }
     if (view.node == nullptr) return false;
     for (const Comp& comp : view.node->comps) {
         if (comp.type != cond.component) continue;
@@ -91,6 +104,12 @@ bool effectiveValue(const ordered_json& entry, const std::string& key, ordered_j
 bool matchCondition(const QueryNodeView& view, const SelectCondition& c) {
     const ordered_json& entry = *view.state;
 
+    if (c.field == "id" || c.field == "kind") {
+        const auto& value = member(entry, c.field.c_str());
+        if (c.op == "exists") return !value.is_null();
+        return value.is_string() ? stringOp(value.get<std::string>(), c.op, valueString(c.value)) : valueEquals(value, c.value);
+    }
+
     if (c.field == "sourceObjectIndex") {
         if (c.op == "exists") return true;
         return c.value.is_number()
@@ -108,13 +127,20 @@ bool matchCondition(const QueryNodeView& view, const SelectCondition& c) {
     }
     if (c.field == "parentName") {
         Node* parent = view.node != nullptr ? view.node->parent : nullptr;
-        if (parent == nullptr) return false;   // 根节点没有父节点：不是"存在但为空"
+        if (parent == nullptr) {
+            const auto& name = member(entry, "parentName");
+            if (!name.is_string()) return false;
+            return c.op == "exists" || stringOp(name.get<std::string>(), c.op, valueString(c.value));
+        }
         if (c.op == "exists") return true;
         return stringOp(parent->name, c.op, valueString(c.value));
     }
     if (c.field == "parentSourceObjectIndex") {
         Node* parent = view.node != nullptr ? view.node->parent : nullptr;
-        if (parent == nullptr) return false;
+        if (parent == nullptr) {
+            const auto& id = member(entry, "parentSourceObjectIndex");
+            return !id.is_null() && (c.op == "exists" || valueEquals(id, c.value));
+        }
         if (c.op == "exists") return true;
         return c.value.is_number() && static_cast<double>(parent->idx) == c.value.get<double>();
     }
@@ -171,11 +197,11 @@ bool matchCondition(const QueryNodeView& view, const SelectCondition& c) {
 
 bool isStringField(const std::string& field) {
     return field == "name" || field == "path" || field == "componentType"
-        || field == "text" || field == "spriteFrameUuid" || field == "parentName";
+        || field == "text" || field == "spriteFrameUuid" || field == "parentName" || field == "kind";
 }
 
 bool isKnownField(const std::string& field) {
-    return isStringField(field) || field == "sourceObjectIndex"
+    return isStringField(field) || field == "id" || field == "sourceObjectIndex"
         || field == "parentSourceObjectIndex" || field == "activeInHierarchy"
         || field == "property" || field == "effectiveProperty";
 }
@@ -248,6 +274,9 @@ bool parseCondition(const ordered_json& body, SelectCondition& out, std::string&
             message = "不支持的 effectiveProperty key: " + out.key;
             return false;
         }
+    }
+    if (out.field == "id" && out.op != "exists" && !out.value.is_string() && !out.value.is_number_integer()) {
+        message = "field id 的 value 必须是整数或字符串"; return false;
     }
     return true;
 }

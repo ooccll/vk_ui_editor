@@ -744,6 +744,22 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
 
 } // namespace
 
+bool refreshPreviewForFacts(Application& app, WorkspaceState& st) {
+    if(st.preview.previewTree&&!st.preview.previewInvalidated&&st.preview.renderedRevision==st.editDocument->revision)return true;
+    std::vector<int> hovered;int primary=-1;
+    for(int i=0;i<int(st.selection.hoverCands.size());++i) {
+        const int hit=st.selection.hoverCands[i];if(hit<0||hit>=int(st.selection.hits.size()))continue;
+        hovered.push_back(st.selection.hits[hit].itemIndex);
+        if(i==st.selection.hoverIdx)primary=hovered.back();
+    }
+    if(!renderPrefab(app,st,st.currentAbs,true))return false;
+    for(int id:hovered)for(int i=0;i<int(st.selection.hits.size());++i)if(st.selection.hits[i].itemIndex==id) {
+        if(id==primary)st.selection.hoverIdx=int(st.selection.hoverCands.size());
+        st.selection.hoverCands.push_back(i);break;
+    }
+    return true;
+}
+
 bool renderPrefab(Application& app, WorkspaceState& st, const std::string& requestedPath, bool allowIncremental ) {
     ++st.loading.synchronousRenders;
     PreviewRenderFrame frame;

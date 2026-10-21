@@ -18,6 +18,8 @@
 #include "editor_theme.h"
 #include "editor_persistence.h"
 #include "editor_measurement.h"
+#include "node_query.h"
+#include "state_snapshot.h"
 #include "editor_platform.h"
 #include "atlas_jobs.h"
 #include "atlas_tools.h"
@@ -47,6 +49,14 @@ fs::path canonicalPath(const fs::path& path) {
 }
 }
 struct CommandHostState {
+    struct QueryFacts {
+        prefab_ai::query::Cache index;
+        uint64_t frame=UINT64_MAX, generation=UINT64_MAX;
+        std::string resourceContext;
+        std::map<int,ordered_json> geometry;
+        std::map<std::string,ordered_json> resources;
+    };
+    std::map<uint64_t,QueryFacts> queries;
     std::string turn,prompt;std::vector<PathGrant> grants;
     std::map<std::string,std::shared_ptr<HostJob>> jobs;uint64_t nextJob=1;
     ordered_json pending;std::set<std::string> confirmed;
@@ -126,6 +136,42 @@ ordered_json viewState(const WorkspaceState& v) {
     result["query"]=v.search.executedQuery;result["structure"]=v.search.selStructure;result["function"]=v.search.selFunction;
     return result;
 }
+ordered_json queryNodes(Application& app,WorkspaceState& view,const ordered_json& p) {
+    prefab_ai::query::Request request;
+    try{request=prefab_ai::query::parse(p);}catch(const std::exception& e){throw HostError("invalid_arguments",e.what());}
+    if(p.contains("root"))nodeIds(view,ordered_json::array({p["root"]}),true);
+    if(request.needsLayout)requireHost(refreshPreviewForFacts(app,view),"最新查询布局无法生成","layout_unavailable");
+    auto& cache=app.ai.commandHost->queries[view.workspaceId];
+    if(cache.frame!=view.preview.frameSerial||cache.index.document!=view.editDocument.get()) {cache.geometry.clear();cache.frame=view.preview.frameSerial;}
+    const auto context=documentContextPath(view);
+    if(cache.generation!=pr::AssetIndex::cacheGeneration()||cache.resourceContext!=context) {
+        cache.resources.clear();cache.generation=pr::AssetIndex::cacheGeneration();cache.resourceContext=context;
+    }
+    prefab_ai::query::Environment environment{*view.editDocument,view.reference.references};
+    environment.renderedRevision=view.preview.renderedRevision;environment.frameSerial=view.preview.frameSerial;
+    environment.layout=[&](int id)->ordered_json {
+        auto cached=cache.geometry.find(id);if(cached!=cache.geometry.end())return cached->second;
+        auto& tree=view.preview.previewTree;
+        if(!tree||!tree->byIdx.count(id))return {{"available",false},{"reason","node_not_in_preview"}};
+        auto* n=tree->byIdx.at(id);auto result=pr::buildNodeGeometryState(n,view.canvas.previewCanvasWidth,view.canvas.previewCanvasHeight);
+        result["available"]=true;result["size"]=result["contentSize"];
+        result["bounds"]={{"left",n->absLeft},{"top",view.canvas.previewCanvasHeight-n->absBottom-n->absHeight},{"width",n->absWidth},{"height",n->absHeight}};
+        result["coordinateSpace"]={{"position","parent-local-y-up"},{"world","canvas-center-y-up"},{"bounds","canvas-top-left-y-down"}};
+        result["geometryEvidence"]={{"id",id},{"token",nodeSelectionToken(view,id)},{"position",result["position"]},{"size",result["size"]},
+            {"worldBounds",{{"left",n->absLeft},{"bottom",n->absBottom},{"width",n->absWidth},{"height",n->absHeight}}}};
+        cache.geometry[id]=result;return result;
+    };
+    environment.resource=[&](const std::string& uuid)->ordered_json {
+        auto cached=cache.resources.find(uuid);if(cached!=cache.resources.end())return cached->second;
+        auto index=pr::AssetIndex::forPrefab(context);const auto* sprite=index->resolveSpriteFrame(uuid);
+        const auto path=index->resolvePath(uuid);auto result=ordered_json{{"available",sprite||!path.empty()},{"assetPath",path}};
+        if(sprite){result["frame"]=sprite->sprite;result["texturePath"]=pr::spriteTexturePath(*index,*sprite);}
+        if(!result["available"].get<bool>())result["reason"]="uuid_unresolved";
+        cache.resources[uuid]=result;return result;
+    };
+    try{return prefab_ai::query::run(request,environment,cache.index);}catch(const std::exception& e){throw HostError("invalid_arguments",e.what());}
+}
+
 ordered_json executeHost(Application& app,const ordered_json& args) {
     auto& state=*app.ai.commandHost;const auto command=args.at("command").get<std::string>();const auto& p=args.at("parameters");
     auto& view=hostView(app,args);auto& doc=*view.editDocument;auto result=ordered_json{{"ok",true}};
@@ -143,6 +189,7 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
             return question(app,args,"是否将以下对象移入回收站？\n"+p.at("path").get<std::string>());
     }
     if(p.value("overwrite",false)&&!confirmed&&!requested(state,{"覆盖","替换","overwrite","replace"}))return question(app,args,"是否允许本次操作覆盖已有文件？\n"+p.dump());
+    if(command=="node.query")return queryNodes(app,view,p);
     if(command=="node.copy"||command=="node.cut") {
         const auto ids=nodeIds(view,p["nodes"]);std::vector<inspector::NodeSnapshot> copies;
         auto error=command=="node.cut"?doc.canRemoveNodes(ids):std::string();requireHost(error.empty(),error);
@@ -262,21 +309,7 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         else {
             const auto ids=nodeIds(view,ordered_json::array({p.at("a"),p.at("b")}),true);
             requireHost(ids[0]!=ids[1],"a、b 必须指定两个不同节点","invalid_arguments");
-            if(!view.preview.previewTree||view.preview.previewInvalidated||view.preview.renderedRevision!=doc.revision) {
-                // 重绘会重建命中列表；按节点身份恢复悬停，避免只读测量改变人工测距目标。
-                std::vector<int> hovered;int primary=-1;
-                for(int i=0;i<int(view.selection.hoverCands.size());++i) {
-                    const int hit=view.selection.hoverCands[i];
-                    if(hit<0||hit>=int(view.selection.hits.size()))continue;
-                    hovered.push_back(view.selection.hits[hit].itemIndex);
-                    if(i==view.selection.hoverIdx)primary=hovered.back();
-                }
-                requireHost(renderPrefab(app,view,view.currentAbs,true),"最新测距预览渲染失败","measurement_unavailable");
-                for(int id:hovered)for(int i=0;i<int(view.selection.hits.size());++i)if(view.selection.hits[i].itemIndex==id) {
-                    if(id==primary)view.selection.hoverIdx=int(view.selection.hoverCands.size());
-                    view.selection.hoverCands.push_back(i);break;
-                }
-            }
+            requireHost(refreshPreviewForFacts(app,view),"最新测距预览渲染失败","measurement_unavailable");
             result["measurement"]=buildMeasurementReport(view,ids[0],ids[1]);
             requireHost(result["measurement"].value("active",false),"指定节点没有可用的测距几何边界","measurement_unavailable");
         }
@@ -376,7 +409,7 @@ bool commandExplicitPathAllowed(Application& app,const std::string& raw) {
 }
 void connectCommandHost(Application& app,WorkspaceState& view,const std::string& prompt) {
     if(!app.ai.commandHost)app.ai.commandHost=std::make_shared<CommandHostState>();auto& state=*app.ai.commandHost;
-    state.turn=app.ai.turnId;state.prompt=prompt;state.grants.clear();state.pending=ordered_json();state.confirmed.clear();state.closeRequested=false;
+    state.turn=app.ai.turnId;state.prompt=prompt;state.grants.clear();state.pending=ordered_json();state.confirmed.clear();state.closeRequested=false;state.queries.clear();
     for(auto it=state.jobs.begin();it!=state.jobs.end();)if(it->second->done)it=state.jobs.erase(it);else ++it;
     for(const auto& path:{app.ai.cwd,atlasProjectRoot(view),outputDir(),nodePngOutputDir()})try{grantPath(state,path,true);}catch(...){}
     const auto project=u8path(atlasProjectRoot(view));for(const auto& child:{"UIAtlas","UIAtlas2","Texture","Resource","assets"})try{const auto path=project/child;if(fs::is_directory(path))grantPath(state,path.u8string(),true);}catch(...){}

@@ -1,5 +1,6 @@
 #pragma once
 #include "prefab_cli.h"
+#include "node_query.h"
 
 namespace prefab_ai {
 // The same descriptors drive discovery and host-side argument validation. No test
@@ -31,6 +32,9 @@ inline const ordered_json& editorCapabilities() {
         add("node.select","nodes","选择并定位节点","view","document",{{"nodes",refs},{"reveal",boolean}},{"nodes"});
         add("node.visibility","nodes","设置节点预览显隐","view","document",{{"nodes",refs},{"visible",boolean}},{"nodes","visible"});
         add("node.tree","nodes","搜索、展开或收起节点树","view","document",{{"query",text},{"nodes",refs},{"expanded",boolean},{"all",boolean}});
+        add("node.query","nodes","组合筛选内存节点并按需批量读取事实与指定属性","read","document");
+        out.back()["inputSchema"]=query::schema();
+        out.back()["preconditions"]="Read current unsaved memory. root scopes an inclusive subtree; select.all AND select.any (if nonempty). include defaults to identity only: layout/components/text/resource/positionControl. properties=[{component?:type,keys:[property keys or aliases]}]. Results are preorder, paged by offset/limit (50, max 200). Compare revision/frameSerial across pages; use new requestId for fresh reads. activeInHierarchy is static activation, not runtime visibility. Returned id/token and property paths can be used directly for editing.";
         add("component.copy","components","复制组件","clipboard","document",{{"node",ref},{"component",ref}},{"node","component"});
         add("component.paste","components","粘贴组件并处理引用","edit","document",{{"node",ref},{"entries",{{"type","array"},{"items",integer}}}},{"node"});
         add("component.clipboard","components","读取、删除条目或清空组件复制列表","clipboard","workspace",{{"clear",boolean},{"remove",{{"type","array"},{"items",integer},{"maxItems",256}}}});

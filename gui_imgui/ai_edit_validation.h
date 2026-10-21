@@ -1,5 +1,6 @@
 #pragma once
 #include "prefab_edit.h"
+#include "ai_property_info.h"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -108,7 +109,7 @@ inline bool hasVisual(const inspector::EditDocument& d,int node) {
 
 // Evidence is collected only by successful host tools, never by model-supplied flags.
 class Verification {
-    struct Need { std::string kind;int id=-1;uint64_t token=0;bool done=false; };
+    struct Need { std::string kind;int id=-1;uint64_t token=0;bool done=false;std::set<std::string> paths,readPaths;bool fullRead=false; };
     struct State { uint64_t revision=0;std::weak_ptr<inspector::EditDocument> document;std::vector<Need> needs;std::set<std::string> limitations; };
     std::map<std::string,State> states_;
 public:
@@ -116,7 +117,7 @@ public:
     void changed(const std::shared_ptr<inspector::EditDocument>& doc,const inspector::EditDocument& before,const ordered_json& changes) {
         if(changes.empty())return;
         auto& s=states_[doc->identity()];s.document=doc;s.revision=doc->revision;s.limitations.clear();
-        for(auto& n:s.needs)n.done=false;
+        for(auto& n:s.needs){n.done=false;n.readPaths.clear();}
         s.needs.erase(std::remove_if(s.needs.begin(),s.needs.end(),[&](const Need& n){return !doc->validObject(n.id)||doc->objectToken(n.id)!=n.token||(n.kind=="geometry"&&!active(*doc,n.id))||(n.kind=="image"&&!hasOwnVisual(*doc,n.id));}),s.needs.end());
         auto add=[&](const char* kind,int id){if(!doc->validObject(id))return;for(const auto& n:s.needs)if(n.kind==kind&&n.id==id&&n.token==doc->objectToken(id))return;s.needs.push_back({kind,id,doc->objectToken(id),false});};
         auto geometry=[&](int id){if(active(*doc,id))add("geometry",id);};
@@ -142,7 +143,21 @@ public:
                 if(type=="cc.Node")add("tree",parentNodeId(doc->doc.arr,id));
                 geometry(node);image(node);
             }
-            if(property!="/_children"&&property!="/_components"&&property!="/_parent")add("properties",id);
+            if(property!="/_children"&&property!="/_components"&&property!="/_parent") {
+                add("properties",id);
+                for(auto& need:s.needs)if(need.kind=="properties"&&need.id==id) {
+                    if(property.empty()){need.fullRead=true;continue;}
+                    if(property=="/_trs"&&row.contains("before")&&row.contains("after")) {
+                        const auto a=row["before"].value("array",ordered_json::array()),b=row["after"].value("array",ordered_json::array());
+                        if(a.size()!=10||b.size()!=10){need.fullRead=true;continue;}
+                        for(size_t i=0;i<10;++i)if(a[i]!=b[i])need.paths.insert(i<3?"/@position":i<7?"/@rotation":"/@scale");
+                    } else if(property=="/_eulerAngles")need.paths.insert("/@rotation");
+                    else {
+                        const auto key=ordered_json::json_pointer(property).back();
+                        need.paths.insert(propertyInfo(doc->doc.arr[id],inspector::propertyFor(doc->doc.arr[id],key))["path"].get<std::string>());
+                    }
+                }
+            }
             if(type=="cc.Layout") {
                 geometry(node);for(int c:childIds(doc->doc.arr,node))geometry(c);
             } else if(type=="cc.Widget" || (type=="cc.Node"&&(property=="/_trs"||property=="/_contentSize"||property=="/_anchorPoint"||property=="/_eulerAngles"||property=="/_skewX"||property=="/_skewY"))) {
@@ -187,8 +202,21 @@ public:
     }
     void observed(const inspector::EditDocument& d,const std::string& tool,const ordered_json& args,const ordered_json& result) {
         auto it=states_.find(d.identity());if(it==states_.end()||!result.value("ok",false))return;
-        auto& s=it->second;if(s.revision!=d.revision){s.revision=d.revision;for(auto& n:s.needs)n.done=false;}
+        auto& s=it->second;if(s.revision!=d.revision){s.revision=d.revision;for(auto& n:s.needs){n.done=false;n.readPaths.clear();}}
         auto mark=[&](const char* kind,int id,uint64_t token){for(auto& n:s.needs)if(n.kind==kind&&n.id==id&&n.token==token)n.done=true;};
+        if(tool=="node.query") {
+            if(result.value("replayed",false)||!result.contains("evidence"))return;
+            const auto& e=result["evidence"];
+            if(e.value("documentId","")!=d.identity()||e.value("revision",uint64_t(-1))!=d.revision)return;
+            for(const auto& p:e.value("properties",ordered_json::array()))for(auto& n:s.needs)
+                if(n.kind=="properties"&&n.id==p.value("id",-1)&&n.token==p.value("token",uint64_t(0))&&!n.fullRead) {
+                    n.readPaths.insert(p.value("path",""));
+                    if(!n.paths.empty()&&std::includes(n.readPaths.begin(),n.readPaths.end(),n.paths.begin(),n.paths.end()))n.done=true;
+                }
+            if(e.value("renderedRevision",uint64_t(-1))==d.revision)
+                for(const auto& g:e.value("geometry",ordered_json::array()))if(g.contains("position")&&g.contains("size")&&g.contains("worldBounds"))mark("geometry",g.value("id",-1),g.value("token",uint64_t(0)));
+            return;
+        }
         if(tool=="prefab_get_properties"&&result.contains("object")) {const auto& o=result["object"];mark("properties",o.value("id",-1),o.value("token",uint64_t(0)));}
         if(tool=="prefab_get_tree"&&result.contains("nodes"))for(const auto& o:result["nodes"])mark("tree",o.value("id",-1),o.value("token",uint64_t(0)));
         if(!result.contains("data")||!result["data"].is_object())return;

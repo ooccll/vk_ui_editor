@@ -1,5 +1,6 @@
 #include "editor_commands.h"
 #include "editor_capabilities.h"
+#include "ai_property_info.h"
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -163,16 +164,6 @@ inspector::Property checkedProperty(const ordered_json& object, const std::strin
         known |= candidate.key == property.key;
     require(known && !property.readOnly, "invalid_property", "属性不存在或只读，请使用 get_properties 返回的路径");
     return property;
-}
-ordered_json propertyInfo(const ordered_json& object, const inspector::Property& property) {
-    auto result = ordered_json{{"name", property.name}, {"label", property.label},
-        {"path", "/" + escaped(inspector::storageKey(object, property))}, {"type", property.type},
-        {"value", inspector::propertyValue(object, property)}, {"readOnly", property.readOnly},
-        {"array", property.array}, {"integer", property.integer}, {"tooltip", property.tooltip}};
-    if (std::isfinite(property.min)) result["min"] = property.min;
-    if (std::isfinite(property.max)) result["max"] = property.max;
-    if (!property.enums.is_null()) result["enum"] = property.enums;
-    return result;
 }
 ordered_json objectSchema(ordered_json properties = ordered_json::object(), ordered_json required = ordered_json::array()) {
     return {{"type", "object"}, {"properties", std::move(properties)}, {"required", std::move(required)}, {"additionalProperties", false}};
@@ -755,6 +746,7 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
         result["command"]=command; result["commandRequestId"]=request;if(!result.contains("requestId"))result["requestId"]=request;
         if(target) {
             result["documentId"]=target->identity(); result["revision"]=target->revision;
+            if(command=="node.query")verification_.observed(*target,"node.query",p,result);
             if(before->revision!=target->revision) {
                 auto differences=batchChanges(*before,*target);
                 verification_.changed(target,*before,differences);

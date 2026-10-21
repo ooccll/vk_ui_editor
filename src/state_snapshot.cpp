@@ -390,6 +390,49 @@ std::string isoNowUtc() {
     return buf;
 }
 
+ordered_json buildNodeGeometryState(Node* node, double canvasW, double canvasH) {
+    const ordered_json matrix = worldMatrix(node, canvasW, canvasH);
+    const ordered_json selfCorners = matrixCorners(matrix, node);
+    const double halfTheta = toRadians(node->worldRotationZ * 0.5);
+
+    ordered_json world = ordered_json::object();
+    world["position"] = vec3(node->worldAnchorX - canvasW * 0.5,
+                             node->worldAnchorY - canvasH * 0.5, 0.0);
+    world["matrix"] = matrix;
+    ordered_json worldScale = ordered_json::object();
+    worldScale["x"] = num2(node->worldScaleX);
+    worldScale["y"] = num2(node->worldScaleY);
+    worldScale["z"] = num2(node->scaleZ);
+    world["scale"] = worldScale;
+    world["rotation"] = quatDict(0.0, 0.0, msSin(halfTheta), msCos(halfTheta));
+    world["selfCorners"] = selfCorners;
+    world["selfBoundingBox"] = cornersBounds(selfCorners);
+    ordered_json bbox = ordered_json::object();
+    bbox["x"] = num2(node->absLeft - canvasW * 0.5);
+    bbox["y"] = num2(node->absBottom - canvasH * 0.5);
+    bbox["width"] = num2(node->absWidth);
+    bbox["height"] = num2(node->absHeight);
+    world["boundingBox"] = bbox;
+
+    ordered_json entry = ordered_json::object();
+    entry["opacity"] = num2(node->opacity);
+    entry["color"] = colorParts(node->colorR, node->colorG, node->colorB, node->colorA);
+    entry["position"] = vec3(node->posX, node->posY, node->posZ);
+    entry["scale"] = vec3(node->scaleX, node->scaleY, node->scaleZ);
+    entry["eulerAngles"] = vec3(0.0, 0.0, node->eulerZ);
+    entry["rotation"] = quatDict(node->quatX, node->quatY, node->quatZ, node->quatW);
+    ordered_json size = ordered_json::object();
+    size["width"] = num2(node->width);
+    size["height"] = num2(node->height);
+    entry["contentSize"] = size;
+    ordered_json anchor = ordered_json::object();
+    anchor["x"] = num2(node->anchorX);
+    anchor["y"] = num2(node->anchorY);
+    entry["anchorPoint"] = anchor;
+    entry["world"] = world;
+    return entry;
+}
+
 ordered_json buildPreviewState(Node* root, double canvasW, double canvasH,
                                const std::string& prefabPath) {
     ordered_json nodes = ordered_json::array();
@@ -403,28 +446,7 @@ ordered_json buildPreviewState(Node* root, double canvasW, double canvasH,
             const std::string nodeId = "node:" + std::to_string(nodes.size());
             const bool activeInHierarchy = parentActive && node->active;
 
-            const ordered_json matrix = worldMatrix(node, canvasW, canvasH);
-            const ordered_json selfCorners = matrixCorners(matrix, node);
-            const double halfTheta = toRadians(node->worldRotationZ * 0.5);
-
-            ordered_json world = ordered_json::object();
-            world["position"] = vec3(node->worldAnchorX - canvasW * 0.5,
-                                     node->worldAnchorY - canvasH * 0.5, 0.0);
-            world["matrix"] = matrix;
-            ordered_json worldScale = ordered_json::object();
-            worldScale["x"] = num2(node->worldScaleX);
-            worldScale["y"] = num2(node->worldScaleY);
-            worldScale["z"] = num2(node->scaleZ);
-            world["scale"] = worldScale;
-            world["rotation"] = quatDict(0.0, 0.0, msSin(halfTheta), msCos(halfTheta));
-            world["selfCorners"] = selfCorners;
-            world["selfBoundingBox"] = cornersBounds(selfCorners);
-            ordered_json bbox = ordered_json::object();
-            bbox["x"] = num2(node->absLeft - canvasW * 0.5);
-            bbox["y"] = num2(node->absBottom - canvasH * 0.5);
-            bbox["width"] = num2(node->absWidth);
-            bbox["height"] = num2(node->absHeight);
-            world["boundingBox"] = bbox;
+            const auto geometry = buildNodeGeometryState(node, canvasW, canvasH);
 
             ordered_json comps = ordered_json::array();
             for (size_t i = 0; i < node->comps.size(); i++) {
@@ -443,21 +465,7 @@ ordered_json buildPreviewState(Node* root, double canvasW, double canvasH,
             entry["origin"] = "prefab";
             entry["active"] = node->active;
             entry["activeInHierarchy"] = activeInHierarchy;
-            entry["opacity"] = num2(node->opacity);
-            entry["color"] = colorParts(node->colorR, node->colorG, node->colorB, node->colorA);
-            entry["position"] = vec3(node->posX, node->posY, node->posZ);
-            entry["scale"] = vec3(node->scaleX, node->scaleY, node->scaleZ);
-            entry["eulerAngles"] = vec3(0.0, 0.0, node->eulerZ);
-            entry["rotation"] = quatDict(node->quatX, node->quatY, node->quatZ, node->quatW);
-            ordered_json size = ordered_json::object();
-            size["width"] = num2(node->width);
-            size["height"] = num2(node->height);
-            entry["contentSize"] = size;
-            ordered_json anchor = ordered_json::object();
-            anchor["x"] = num2(node->anchorX);
-            anchor["y"] = num2(node->anchorY);
-            entry["anchorPoint"] = anchor;
-            entry["world"] = world;
+            entry.update(geometry);
             entry["components"] = comps;
             nodes.push_back(entry);
 
