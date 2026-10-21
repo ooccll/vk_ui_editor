@@ -27,6 +27,8 @@ public:
     DocumentCallback listDocumentsCallback;
     DocumentCallback openDocumentCallback;
     DocumentCallback waitDocumentCallback;
+    DocumentCallback executeCommandCallback;
+    DocumentCallback taskCallback;
 
     // Callbacks receive validated query/type/limit or screenshot arguments on the GUI thread.
     // Return arbitrary JSON, e.g. {"resources":[...]} or {"content":[MCP image content]}.
@@ -50,7 +52,7 @@ public:
     // Host-only: consumes the exact pending request and executes it after revision validation.
     ordered_json approve(const ordered_json& exactArguments);
     void clear();
-    bool editingFinished() const { return finished_; }
+    bool editingFinished() const { return extendedTask_ ? taskFinished_ : finished_; }
     bool hasEdits() const;
     ordered_json summary() const;
     // Host-only committed batch diffs; never sent to the model with tool responses.
@@ -74,6 +76,7 @@ private:
     std::set<std::string> finishedDocuments_;
     std::map<std::string, ordered_json> completionByDocument_, finishArgumentsByDocument_;
     bool finished_ = false;
+    bool extendedTask_ = false, taskFinished_ = false;
     ordered_json completion_, finishArguments_;
     std::map<std::string, uint64_t> counts_;
     std::set<std::pair<uint64_t, std::string>> propertyTargets_;
@@ -82,6 +85,7 @@ private:
     void seal();
     ordered_json context() const;
     ordered_json apply(const ordered_json& args);
+    ordered_json executeCommand(const ordered_json& args);
 };
 
 } // namespace prefab_ai

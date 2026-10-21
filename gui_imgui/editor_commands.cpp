@@ -1,4 +1,5 @@
 #include "editor_commands.h"
+#include "editor_capabilities.h"
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -373,6 +374,14 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
             {"documentId", "expectedRevision", "requestId", "operations"}));
     add("prefab_finish_editing", "Finish an editing task after all edits and checks (also valid when the requested edit needs no changes). Releases the editor; no further document operations are allowed. If this turn made edits, the host stops generation and displays its local summary; do not generate a completion report. If no edits were made, complete your answer normally after this call. For questions or explanations, read the context and answer fully without calling this tool.",
         objectSchema({{"documentId", text}, {"expectedRevision", integer}}, {"documentId", "expectedRevision"}));
+    add("prefab_get_capabilities", "Discover ALL editor commands by category or exact command, including parameter schemas and preconditions. Prefer complete commands over rebuilding nodes/properties. node.copy_to copies complete subtrees across Prefabs. Query this before using execute_command. AI configuration is human-managed.",
+        objectSchema({{"category",text},{"command",text}}));
+    add("prefab_execute_command", "Execute a discovered editor command with schema-validated parameters. For document mutations supply documentId and expectedRevision. Every execution requires a unique requestId (identical successful retries are replayed). Changes stay in memory unless the user requested save/export. Use node.copy_to for cross-Prefab copying; never reconstruct its subtree manually. Finish ALL edits, saves, exports and jobs before prefab_finish_task.",
+        objectSchema({{"command",text},{"parameters",{{"type","object"}}},{"documentId",text},{"workspaceId",integer},{"expectedRevision",integer},{"requestId",text}}, {"command","parameters","requestId"}));
+    add("prefab_wait_job", "Wait locally for an editor background job. Returns its actual progress, result and artifacts; pending is not success. timeoutMs defaults to 10000, max 30000, zero polls. Do not repeatedly restart a pending job.",
+        objectSchema({{"jobId",text},{"timeoutMs",{{"type","integer"},{"minimum",0},{"maximum",30000}}}}, {"jobId"}));
+    add("prefab_cancel_job", "Request cancellation of a cancellable editor job; completed writes remain completed. Non-cancellable work reports its real status.",objectSchema({{"jobId",text}},{"jobId"}));
+    add("prefab_finish_task", "Finish the entire workspace task only after all editing, requested saving, exports and background jobs have completed. Also works without an open Prefab. Does not save automatically.",objectSchema());
     return tools;
 }
 
@@ -432,6 +441,7 @@ void EditorCommands::setDocumentCallbacks(DocumentCallback list, DocumentCallbac
 void EditorCommands::configureTurn(std::string turnId, Permission permission, std::vector<SkillEntry> selectedSkills) {
     if (turnId.empty()) throw std::invalid_argument("生产 AI 轮次标识不能为空");
     turnId_ = std::move(turnId); permission_ = permission; selectedSkills_ = std::move(selectedSkills);
+    extendedTask_ = taskFinished_ = false;
     changes_ = ordered_json::array();
     pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json(); receipts_.clear(); counts_.clear(); propertyTargets_.clear();
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json();
@@ -445,6 +455,7 @@ ordered_json EditorCommands::approve(const ordered_json& args) {
     approvedArguments_ = ordered_json(); return result;
 }
 void EditorCommands::clear() {
+    extendedTask_ = taskFinished_ = false;
     changes_ = ordered_json::array();
     turnId_.clear(); selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
     permission_ = Permission::AutoEdit;
@@ -486,6 +497,7 @@ ordered_json EditorCommands::finish(const ordered_json& args) {
     seal(); return completionByDocument_[boundDocumentId_];
 }
 ordered_json EditorCommands::context() const {
+    if (!document_ || !document_->hasDocument()) return {{"ok",true},{"documentId",nullptr},{"revision",0},{"cwd",cwd_},{"turnId",turnId_},{"mode","execute"},{"permission",permissionName(permission_)},{"selectedNodes",ordered_json::array()},{"hasDocument",false}};
     ordered_json result = {{"ok", true}, {"documentId", document_->identity()}, {"revision", document_->revision},
         {"path", document_->isUntitled() ? "" : document_->doc.path.u8string()}, {"cwd", cwd_},
         {"untitled", document_->isUntitled()}, {"modified", document_->dirty()},
@@ -635,6 +647,82 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
     return result;
 }
 
+ordered_json EditorCommands::executeCommand(const ordered_json& args) {
+    const auto command=stringField(args,"command");
+    const ordered_json* definition=nullptr;
+    for(const auto& item:editorCapabilities())if(item["command"]==command){definition=&item;break;}
+    require(definition,"unknown_command","未知命令，请先查询能力清单："+command);
+    require(args.contains("parameters"),"invalid_arguments","缺少 parameters");
+    try { validateCommandValue(args["parameters"],(*definition)["inputSchema"]); }
+    catch(const std::exception& e){throw CommandError("invalid_arguments",e.what());}
+    const auto& p=args["parameters"];
+    const auto request=stringField(args,"requestId");
+    require(!request.empty()&&request.size()<=200&&args.dump().size()<=1024*1024,"invalid_arguments","requestId 或命令大小越界");
+    const auto key="command:"+request;
+    const auto cached=receipts_.find(key);
+    if(cached!=receipts_.end()) {
+        require(nlohmann::json(cached->second.arguments)==nlohmann::json(args),"duplicate_request","requestId 已用于不同命令");
+        auto out=cached->second.result; out["replayed"]=true; return out;
+    }
+    require(receipts_.size()<4096,"session_limit","本轮操作过多，请开始新轮次");
+    const auto effect=definition->value("effect","");
+    require(permission_!=Permission::ReadOnly || effect=="read","read_only","只读轮次禁止执行修改命令");
+    std::shared_ptr<inspector::EditDocument> target;
+    if((*definition)["scope"]=="document") {
+        const auto id=stringField(args,"documentId"); const auto found=documentBindings_.find(id);
+        require(found!=documentBindings_.end()&&found->second.document&&found->second.document->hasDocument(),"unknown_document","目标文档未打开或未绑定");
+        require(!finishedDocuments_.count(id),"editing_finished","目标文档已结束编辑");
+        target=found->second.document;
+        if(effect!="read"&&effect!="view")require(unsignedField(args,"expectedRevision")==target->revision,"stale_revision","目标版本已变化，请读取上下文");
+        require(!target->historyBusy(),"editor_busy","文档正在编辑");
+    }
+    auto before=target ? target->previewSnapshot() : nullptr;
+    ordered_json result;
+    if(command=="property.apply" || command=="node.create") {
+        auto batch=args; batch.erase("command"); batch.erase("parameters"); batch.erase("workspaceId");
+        batch["requestId"]="command-operation:"+request;
+        batch["operations"]=command=="property.apply" ? p["operations"] : ordered_json::array({{{"op","create_node"},{"parent",p["parent"]},{"name",p.value("name","New Node")}}});
+        result=call("prefab_apply_operations",batch);
+        if(result.value("ok",false))receipts_.emplace(key,Receipt{args,result});
+        return result;
+    } else if(command=="node.copy_to") {
+        const auto src=documentBindings_.find(stringField(p,"sourceDocumentId"));
+        require(src!=documentBindings_.end()&&src->second.document&&src->second.document->hasDocument(),"unknown_document","源文档尚未绑定");
+        require(unsignedField(p,"sourceRevision")==src->second.document->revision,"stale_revision","源文档已变化，请重新读取");
+        std::vector<int> nodes; for(const auto& ref:p["nodes"])nodes.push_back(resolve(*src->second.document,ref));
+        const int parent=resolve(*target,p["parent"]);
+        std::vector<inspector::NodeSnapshot> snapshots;
+        auto error=src->second.document->copyNodes(nodes,snapshots);
+        require(error.empty(),"operation_failed",error);
+        inspector::NodePasteResult pasted;
+        error=target->applyAtomic([&](inspector::EditDocument& staged){pasted=staged.pasteNodes(parent,snapshots);return pasted.error;});
+        require(error.empty(),"operation_failed",error);
+        result={{"ok",true},{"roots",ordered_json::array()}};
+        for(int id:pasted.roots)result["roots"].push_back(objectSummary(*target,id));
+    } else {
+        require(bool(executeCommandCallback),"unavailable","宿主命令服务未连接");
+        result=executeCommandCallback(args);
+    }
+    if(result.value("ok",false)) {
+        result["command"]=command; result["requestId"]=request;
+        if(target) {
+            result["documentId"]=target->identity(); result["revision"]=target->revision;
+            if(before->revision!=target->revision) {
+                auto differences=batchChanges(*before,*target);
+                changes_.push_back({{"requestId",request},{"documentId",target->identity()},{"beforeRevision",before->revision},{"revision",target->revision},{"changes",differences}});
+                for(const auto& row:differences) {
+                    if(row["kind"]=="property")propertyTargets_.insert({row["token"].get<uint64_t>(),row.value("property","")});
+                    else if(row["type"]=="cc.Node")++counts_[row["kind"]=="added"?"nodesAdded":"nodesRemoved"];
+                    else ++counts_[row["kind"]=="added"?"componentsAdded":"componentsRemoved"];
+                }
+                result["changed"]=true;
+            }
+        }
+        receipts_.emplace(key,Receipt{args,result});
+    }
+    return result;
+}
+
 ordered_json EditorCommands::call(const std::string& tool, const ordered_json& args) {
     struct RouteScope {
         EditorCommands* owner = nullptr;
@@ -656,6 +744,29 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
         require(args.is_object(), "invalid_arguments", "参数必须为 JSON 对象");
         if (!turnId_.empty() && (tool != "prefab_get_context" || args.contains("turnId")))
             require(args.contains("turnId") && args["turnId"].is_string() && args["turnId"] == turnId_, "stale_turn", "轮次已失效，请读取当前上下文");
+        if (tool == "prefab_get_capabilities") {
+            require(!taskFinished_,"editing_finished","本轮任务已结束"); extendedTask_ = true;
+            auto list=ordered_json::array();
+            for(auto item:editorCapabilities()) {
+                if(args.contains("category") && item["category"]!=stringField(args,"category"))continue;
+                if(args.contains("command") && item["command"]!=stringField(args,"command"))continue;
+                item["available"]=item.value("core",false)||bool(executeCommandCallback);
+                item["requiresDocument"]=item["scope"]=="document";
+                list.push_back(std::move(item));
+            }
+            return {{"ok",true},{"turnId",turnId_},{"commands",list},{"saving","Only when requested; ordinary edits remain in memory"}};
+        }
+        if (tool == "prefab_wait_job" || tool == "prefab_cancel_job" || tool == "prefab_finish_task") {
+            require(!taskFinished_,"editing_finished","本轮任务已结束"); extendedTask_=true;
+            require(bool(taskCallback),"unavailable","任务服务未连接");
+            auto result=taskCallback({{"tool",tool},{"arguments",args}});
+            if(tool=="prefab_finish_task" && result.value("ok",false)) {
+                taskFinished_=finished_=true; selectedSkills_.clear();
+                completion_={{"ok",true},{"editingFinished",true},{"turnId",turnId_},{"summary",summary()}};
+            }
+            return result;
+        }
+        if (tool == "prefab_execute_command") { require(!taskFinished_,"editing_finished","本轮任务已结束"); extendedTask_=true; return executeCommand(args); }
         const bool hostDocumentTool = tool == "prefab_list_documents" || tool == "prefab_open_document" || tool == "prefab_wait_document";
         if (!hostDocumentTool && args.contains("documentId")) {
             require(args["documentId"].is_string() && !args["documentId"].get<std::string>().empty(), "invalid_arguments", "documentId 必须是非空字符串");
@@ -724,10 +835,10 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
             }
             return waitDocumentCallback(args);
         }
-        require(document_ && document_->hasDocument() && document_->identity() == boundDocumentId_, "document_closed", "目标文档已关闭或替换");
+        if(tool=="prefab_get_context" && (!document_ || !document_->hasDocument())) {
+            require(!turnId_.empty(),"document_closed","没有活动文档或工作区轮次"); return context();
+        }
         require(args.is_object(), "invalid_arguments", "参数必须为 JSON 对象");
-        if (tool == "prefab_apply_operations") return apply(args);
-        if (tool == "prefab_finish_editing") return finish(args);
         auto result = context();
         if (tool == "prefab_get_context") return result;
         if (tool == "prefab_read_skill_resource") {
@@ -749,6 +860,9 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
             for (const auto& option : options) require(option.is_string() && !option.get<std::string>().empty() && option.get<std::string>().size() <= 1000, "invalid_arguments", "选项必须为 1 到 1000 字节的字符串");
             return {{"ok", false}, {"turnId", turnId_}, {"error", {{"code", "user_input_required"}, {"message", question}}}, {"question", question}, {"options", options}};
         }
+        require(document_ && document_->hasDocument() && document_->identity() == boundDocumentId_, "document_closed", "目标文档已关闭或替换");
+        if (tool == "prefab_apply_operations") return apply(args);
+        if (tool == "prefab_finish_editing") return finish(args);
         if (tool == "prefab_get_tree") {
             const auto references = referenceNodeList(referenceNodes, document_->identity());
             std::map<int, std::vector<const ordered_json*>> referenceChildren;

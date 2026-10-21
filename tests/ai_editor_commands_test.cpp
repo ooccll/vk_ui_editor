@@ -334,10 +334,10 @@ int main() {
         auto d = std::make_shared<inspector::EditDocument>(); d->createEmpty();
         prefab_ai::EditorCommands commands; commands.bind(d, {1}, "project");
         const auto schema = prefab_ai::editorToolSchemas();
-        check(schema.is_array() && schema.size() == 16, "MCP tool schemas");
+        check(schema.is_array() && schema.size() == 21, "MCP tool schemas include capability discovery, commands and jobs");
         for (const auto& tool : schema) check(tool["inputSchema"]["type"] == "object", "object input schema");
         const auto withoutSkills = prefab_ai::editorToolSchemas(false);
-        check(withoutSkills.size() == 15, "skill reader is withheld when the turn selected no skill");
+        check(withoutSkills.size() + 1 == schema.size(), "skill reader is withheld when the turn selected no skill");
         for (const auto& tool : withoutSkills) check(tool["name"] != "prefab_read_skill_resource", "hidden tool is absent from tools/list");
         check(commands.selectedSkills().empty(), "a bound but unconfigured turn grants no skill");
         auto context = commands.call("prefab_get_context", ordered_json::object()); success(context);
@@ -553,6 +553,46 @@ int main() {
             success(multi.call("prefab_apply_operations", args));
             check(multi.changes().size() == 1, "secondary retry has no duplicate details");
             multi.clear(); check(multi.changes().empty(), "clear discards current turn details");
+        }
+        {
+            auto source=std::make_shared<inspector::EditDocument>(); source->createEmpty();
+            auto target=std::make_shared<inspector::EditDocument>(); target->createEmpty();
+            const int parent=source->createNode(1).nodeId;
+            const int child=source->createNode(parent).nodeId;
+            source->doc.arr[parent]["futureField"]={{"nested",{{"__id__",child}}},{"uuid",{{"__uuid__","unchanged-resource"}}}};
+            int widget=-1; check(source->addComponent(child,"cc.Widget",&widget).empty(),"source component");
+            const auto original=target->doc.arr, sourceOriginal=source->doc.arr;
+            prefab_ai::EditorCommands commands; commands.bind(target,{1},"project"); commands.attachDocument(source);
+            commands.configureTurn("capabilities",prefab_ai::Permission::AutoEdit);
+            auto caps=commands.call("prefab_get_capabilities",{{"turnId","capabilities"},{"command","node.copy_to"}});success(caps);
+            check(caps["commands"].size()==1 && caps["commands"][0]["available"],"copy capability discoverable");
+            ordered_json args={{"turnId","capabilities"},{"command","node.copy_to"},{"requestId","copy"},{"documentId",target->identity()},{"expectedRevision",target->revision},
+                {"parameters",{{"sourceDocumentId",source->identity()},{"sourceRevision",source->revision},{"nodes",{ref(*source,parent),ref(*source,child)}},{"parent",ref(*target,1)}}}};
+            auto copied=commands.call("prefab_execute_command",args);success(copied);
+            check(copied["roots"].size()==1,"selected descendant copied only once");
+            const int root=copied["roots"][0]["id"], remapped=target->doc.arr[root]["_children"][0]["__id__"];
+            check(target->doc.arr[root]["futureField"]["nested"]["__id__"]==remapped,"unknown internal references remapped");
+            check(target->doc.arr[root]["futureField"]["uuid"]["__uuid__"]=="unchanged-resource","resource reference retained");
+            check(!compIds(target->doc.arr,remapped).empty()&&source->doc.arr==sourceOriginal,"components preserved; source unchanged");
+            const auto edited=target->doc.arr; const auto rev=target->revision;
+            auto replay=commands.call("prefab_execute_command",args);success(replay);
+            check(replay["replayed"]&&target->revision==rev&&commands.changes().size()==1,"copy retry commits once");
+            auto bad=args;bad["parameters"]["parent"]=ref(*target,root);failure(commands.call("prefab_execute_command",bad),"duplicate_request");
+            bad=args;bad["requestId"]="stale";failure(commands.call("prefab_execute_command",bad),"stale_revision");
+            bad["expectedRevision"]=rev;bad["parameters"]["sourceRevision"]=0;failure(commands.call("prefab_execute_command",bad),"stale_revision");
+            bad["parameters"]["sourceRevision"]=source->revision;bad["parameters"]["nodes"][0]["token"]=0;failure(commands.call("prefab_execute_command",bad),"invalid_arguments");
+            check(target->doc.arr==edited&&target->undo()&&target->doc.arr==original&&target->redo()&&target->doc.arr==edited,"failures atomic; full subtree one undo/redo");
+            bad=args;bad["requestId"]="invalid-field";bad["parameters"]["unknown"]=true;failure(commands.call("prefab_execute_command",bad),"invalid_arguments");
+            bad=args;bad["turnId"]="old";failure(commands.call("prefab_execute_command",bad),"stale_turn");
+            commands.configureTurn("readonly",prefab_ai::Permission::ReadOnly);args["turnId"]="readonly";args["expectedRevision"]=target->revision;
+            failure(commands.call("prefab_execute_command",args),"read_only");
+            commands.bind(nullptr,{},"project");commands.configureTurn("blank",prefab_ai::Permission::AutoEdit);
+            success(commands.call("prefab_get_context",{{"turnId","blank"}}));
+            commands.executeCommandCallback=[](const ordered_json&){return ordered_json{{"ok",true},{"name","workspace"}};};
+            success(commands.call("prefab_execute_command",{{"turnId","blank"},{"command","application.info"},{"parameters",ordered_json::object()},{"requestId","info"}}));
+            commands.taskCallback=[](const ordered_json&){return ordered_json{{"ok",true}};};
+            success(commands.call("prefab_finish_task",{{"turnId","blank"}}));check(commands.editingFinished(),"blank task finished");
+            failure(commands.call("prefab_execute_command",{{"turnId","blank"},{"command","application.info"},{"parameters",ordered_json::object()},{"requestId","late"}}),"editing_finished");
         }
         std::printf("AI editor commands: %d checks passed\n", checks); return 0;
     } catch (const std::exception& e) { std::fprintf(stderr, "FAIL after %d checks: %s\n", checks, e.what()); return 1; }
