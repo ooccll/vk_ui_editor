@@ -263,6 +263,7 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
             if (selected) ImGui::PopStyleColor(3);
             recordUiControl(st, preset.control);
         }
+        ImGui::Separator();
         const float inputsWidth = (presetWidth * 3.0f - popupStyle.ItemSpacing.x -
             ImGui::CalcTextSize("宽").x - ImGui::CalcTextSize("高").x) * 0.5f;
         // 标签固定在左侧；InputInt 会强制附带 -/+ 按钮，这里改用 InputScalar 的无步进模式。
@@ -303,7 +304,10 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
             st.canvas.previewCanvasHeightDraft >= kMinPreviewCanvasDimension &&
             st.canvas.previewCanvasHeightDraft <= kMaxPreviewCanvasDimension;
         if (!canApply) st.canvas.previewCanvasSizeError = "宽高必须是 1 到 100000 之间的整数";
-        if (ImGui::Button("应用##preview-canvas-apply", ImVec2(90.0f * app.theme.scale, 0))) {
+        const float applyButtonWidth = 90.0f * app.theme.scale;
+        const float popupContentWidth = presetWidth * 3.0f + popupStyle.ItemSpacing.x * 2.0f;
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + popupContentWidth - applyButtonWidth);
+        if (ImGui::Button("应用##preview-canvas-apply", ImVec2(applyButtonWidth, 0))) {
             if (canApply) {
                 const bool changed = st.canvas.previewCanvasWidth != st.canvas.previewCanvasWidthDraft ||
                     st.canvas.previewCanvasHeight != st.canvas.previewCanvasHeightDraft;
@@ -325,29 +329,6 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
             }
         }
         recordUiControl(st, "preview-canvas-apply");
-        ImGui::SameLine();
-        if (ImGui::Button("恢复默认##preview-canvas-reset", ImVec2(100.0f * app.theme.scale, 0))) {
-            st.canvas.previewCanvasWidthDraft = kDefaultPreviewCanvasWidth;
-            st.canvas.previewCanvasHeightDraft = kDefaultPreviewCanvasHeight;
-            st.canvas.previewCanvasSizeError.clear();
-            const bool changed = st.canvas.previewCanvasWidth != kDefaultPreviewCanvasWidth ||
-                st.canvas.previewCanvasHeight != kDefaultPreviewCanvasHeight;
-            if (changed) {
-                st.canvas.previewCanvasWidth = kDefaultPreviewCanvasWidth;
-                st.canvas.previewCanvasHeight = kDefaultPreviewCanvasHeight;
-                st.preview.lastImage = pr::Image();
-                st.preview.lastNodeRects.clear();
-                st.preview.visualBounds.clear();
-                st.preview.previewInvalidated = true;
-                if (st.editDocument->hasDocument() && !renderPrefab(app, st, st.currentAbs, false)) {
-                    st.canvas.previewCanvasSizeError = "重新渲染预览失败";
-                } else {
-                    st.canvas.fitPending = true;
-                }
-            }
-            if (st.canvas.previewCanvasSizeError.empty()) ImGui::CloseCurrentPopup();
-        }
-        recordUiControl(st, "preview-canvas-reset");
         ImGui::EndPopup();
     }
     };
