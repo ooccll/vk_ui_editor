@@ -15,6 +15,7 @@ OUT=ROOT/"tests/out/gui_ai_text_facts_regressions"
 PROJECT=OUT/"project"
 PREFABS=PROJECT/"assets/Prefab"
 FONT="60000000-0000-4000-8000-000000000001"
+ATLAS="60000000-0000-4000-8000-000000000002"
 
 
 def fixture():
@@ -36,12 +37,16 @@ def setup():
     Image.new("RGBA",(32,16),(255,255,255,255)).save(fonts/"Test.png")
     (fonts/"Test.fnt").write_text('info face="Test" size=16\ncommon lineHeight=20 base=16 scaleW=32 scaleH=16 pages=1 packed=0\npage id=0 file="Test.png"\nchars count=1\nchar id=65 x=0 y=0 width=8 height=12 xoffset=0 yoffset=0 xadvance=8 page=0 chnl=15\n',encoding="utf-8")
     (fonts/"Test.fnt.meta").write_text(json.dumps({"uuid":FONT,"importer":"bitmap-font"}),encoding="utf-8")
+    atlas=PROJECT/"assets/UIAtlas";atlas.mkdir(parents=True,exist_ok=True)
+    Image.new("RGBA",(32,16),(200,100,40,255)).save(atlas/"Inline.png")
+    (atlas/"Inline.plist.meta").write_text(json.dumps({"uuid":ATLAS,"subMetas":{"icon.png":{
+        "uuid":"regression-inline-frame","trimX":0,"trimY":0,"width":32,"height":16,"rawWidth":32,"rawHeight":16,"offsetX":0,"offsetY":0,"rotated":False}}}),encoding="utf-8")
     os.environ["PREFAB_AI_DISABLE_DISCOVERY"]="1"
     os.environ["PREFAB_PREVIEW_NODE_CLIPBOARD_FILE"]=str(OUT/"clipboard.json")
     os.environ["PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR"]=str(OUT/"bridge")
 
 
-def run(exe,name,data,renderer="gpu"):
+def run(exe,name,data,renderer="gpu",compare_ink=True):
     source=PREFABS/(name+".prefab");source.write_text(json.dumps(data,ensure_ascii=False),encoding="utf-8");original=source.read_bytes()
     script=OUT/(name+"_script.json");report=OUT/(name+".json")
     before=PROJECT/(name+"_before.png");after=PROJECT/(name+"_after.png")
@@ -68,7 +73,7 @@ def run(exe,name,data,renderer="gpu"):
     box=binary.getbbox();count=binary.histogram()[255]
     actual=None if box is None else dict(left=box[0],top=box[1],right=box[2],bottom=box[3],width=box[2]-box[0],height=box[3]-box[1])
     facts=rs[2]["nodes"][0]
-    for kind in ("textInk","textVisual","visual"):
+    for kind in (("textInk","textVisual","visual") if compare_ink else ("textVisual","visual")):
         value=facts["bounds"]["kinds"][kind]["clipped"]
         assert value["available"]==(actual is not None),(name,kind,value,actual)
         if actual is not None:assert value["bounds"]==actual,(name,kind,value,actual)
@@ -79,12 +84,12 @@ def run(exe,name,data,renderer="gpu"):
         if name.startswith("bm_") and name!="bm_mask":assert rs[5]["measurement"]["hoveredVisual"]==actual
     else:
         assert not rs[3]["measurement"]["semantic"]["available"] and rs[4]["nodes"]==[] and rs[4]["complete"]
+        if renderer=="gpu":assert not rs[5]["measurement"]["visualStatus"]["b"]["available"]
     print("PASS",name,actual,flush=True)
     return facts,alpha
 
 
-def main():
-    parser=argparse.ArgumentParser();parser.add_argument("--exe",type=Path,default=ROOT/"gui_imgui/build/vk_ui_editor_debug.exe");args=parser.parse_args();setup()
+def bitmap_cases(exe):
     for name in ("bm_normal","bm_scale2","bm_rotate90","bm_parent_matrix","bm_reflected","bm_shrink","bm_mask"):
         data=fixture()
         if name=="bm_scale2":data[2]["_trs"]["array"][7:9]=[2,2]
@@ -96,10 +101,47 @@ def main():
         if name=="bm_mask":
             data[1]["_contentSize"].update(width=35,height=18);data[1]["_components"]=[ref(4)];data[2]["_trs"]["array"][7:9]=[2,2]
             data.append({"__type__":"cc.Mask","node":ref(1),"_enabled":True,"_type":0})
-        run(args.exe,name,data)
+        run(exe,name,data)
     data=fixture();data[2]["_trs"]["array"][7:9]=[2,2]
-    run(args.exe,"bm_cpu_scale2",data,renderer="cpu")
-    print("All GPU text fact regressions passed.",flush=True)
+    run(exe,"bm_cpu_scale2",data,renderer="cpu")
+
+
+def alpha_cases(exe):
+    for kind in ("label","bm","rich"):
+        for opacity,color in ((128,50),(128,128)):
+            data=fixture()
+            if kind=="label":data[3]=label(2,"ABCDE");data[3]["_N$overflow"]=1
+            if kind=="rich":data[3]={"__type__":"cc.RichText","node":ref(2),"_enabled":True,"_N$string":"ABCDE","_fontSize":24,"_lineHeight":30,"_maxWidth":160,"_horizontalAlign":0,"_font":None}
+            data[2]["_opacity"]=opacity;data[2]["_color"]["a"]=color
+            _,alpha=run(exe,f"alpha_{kind}_{opacity}_{color}",data)
+            assert alpha.getextrema()[1]==(25 if color==50 else 64)
+    for parent in (128,64):
+        data=fixture();data[3]=label(2,"ABCDE");data[3]["_N$overflow"]=1
+        data[1]["_opacity"]=parent;data[2]["_opacity"]=128;data[2]["_color"]["a"]=128
+        run(exe,f"alpha_parent_{parent}",data)
+    data=fixture();data[3]=label(2,"ABCDE");data[3]["_N$overflow"]=1;data[3]["_N$cacheMode"]=2
+    data[2]["_opacity"]=128;data[2]["_color"]["a"]=50
+    run(exe,"alpha_cache_mode_2",data)
+    data[3]["_N$cacheMode"]=0
+    run(exe,"alpha_cpu_cache_mode_0",data,renderer="cpu")
+    data[2]["_opacity"]=200;data[2]["_color"]["a"]=128;data[2]["_components"]+=[ref(4),ref(5)];data[3]["_styleFlags"]=4
+    data.extend([{"__type__":"cc.LabelOutline","node":ref(2),"_enabled":True,"_width":3,"_color":{"r":0,"g":0,"b":0,"a":255}},
+        {"__type__":"cc.LabelShadow","node":ref(2),"_enabled":True,"_offset":{"x":6,"y":-4},"_blur":2,"_color":{"r":0,"g":0,"b":0,"a":255}}])
+    run(exe,"alpha_text_effects",data,compare_ink=False)
+    data=fixture();data[1]["_opacity"]=128;data[2]["_opacity"]=128;data[2]["_color"]["a"]=50
+    data[3]={"__type__":"cc.RichText","node":ref(2),"_enabled":True,"_N$string":'A<img src="icon" width=32 height=16/>B',
+        "_fontSize":24,"_lineHeight":30,"_maxWidth":160,"_horizontalAlign":0,"_N$imageAtlas":{"__uuid__":ATLAS},"_font":None}
+    facts,alpha=run(exe,"alpha_rich_inline_image",data,compare_ink=False)
+    assert alpha.getextrema()[1]==64 and not facts["bounds"]["kinds"]["textInk"]["clipped"]["available"]
+
+
+def main():
+    parser=argparse.ArgumentParser();parser.add_argument("--exe",type=Path,default=ROOT/"gui_imgui/build/vk_ui_editor_debug.exe")
+    parser.add_argument("--group",choices=("all","bitmap","alpha"),default="all")
+    args=parser.parse_args();setup()
+    if args.group in ("all","bitmap"):bitmap_cases(args.exe)
+    if args.group in ("all","alpha"):alpha_cases(args.exe)
+    print("All requested text fact regressions passed.",flush=True)
 
 
 if __name__=="__main__":main()

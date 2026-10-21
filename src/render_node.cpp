@@ -472,6 +472,15 @@ void renderExternalImage(const Node& node, const Viewport& vp, Image& out,
     }
 }
 
+void modulateProbeTextOpacity(Image& image,double opacity) {
+    const double factor=std::clamp(opacity,0.,255.)/255.;
+    if(factor==1)return;
+    // GPU text textures already carry glyph/style/color alpha. Node and ancestor
+    // opacity tint that texture after sampling; they must not replace color alpha.
+    for(size_t i=3;i<image.pixels.size();i+=4)
+        image.pixels[i]=uint8_t(std::floor(image.pixels[i]*factor+.5));
+}
+
 bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Mask* clip,
                         double inheritedOpacity, std::string& err) {
     if (!nodeIsVisible(context, node)) return true;
@@ -692,7 +701,6 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
         // BMFont's legacy CPU path rasterizes directly into a screen rectangle.
         // Probe the local texture used by GPU preview instead, then transform it once.
         Node local = node;
-        local.colorA = toU8(std::min(effectiveOpacity, double(node.colorA)));
         local.comps.erase(std::remove_if(local.comps.begin(),local.comps.end(),
             [](const Comp& c){return c.type=="cc.RichText";}),local.comps.end());
         Image surface, placed;double left=0,top=0;int px=0,py=0;
@@ -701,6 +709,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
         transform.hasLinear=node.hasLinear;transform.linA=node.linA;transform.linB=node.linB;
         transform.linC=node.linC;transform.linD=node.linD;
         if (transformSurface(surface,transform,viewport,left,top,false,0,0,false,placed,px,py)) {
+            modulateProbeTextOpacity(placed,effectiveOpacity);
             const auto& data=labelComp->json();
             composite(img,placed,px,py,intField(data,"_srcBlendFactor",770),intField(data,"_dstBlendFactor",771),clip,&context.clip);
         }
@@ -751,7 +760,8 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             layout = &expanded;
         }
         const int cacheMode = firstInt(data, "_N$cacheMode", "_cacheMode", 0);
-        const double opacity = context.options.probeSemantic || cacheMode == 2 ? effectiveOpacity : 255.0;
+        const bool gpuProbe=context.options.probeSemantic&&context.options.probeGpuText;
+        const double opacity = !gpuProbe&&cacheMode==2 ? effectiveOpacity : 255.0;
         LabelPaintInput input;
         input.font.file = fontFile;
         input.color[0] = static_cast<uint8_t>(node.colorR);
@@ -769,6 +779,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             if (transformSurface(surface, transformNodeOf(node), viewport, layout->left,
                                  layout->top, /*hasLocalSize=*/false, 0.0, 0.0,
                                  /*halfGridSprite=*/false, placed, px, py)) {
+                if(gpuProbe)modulateProbeTextOpacity(placed,effectiveOpacity);
                 composite(img, placed, px, py, intField(data, "_srcBlendFactor", 770),
                           intField(data, "_dstBlendFactor", 771), clip, &context.clip);
             }
@@ -833,7 +844,21 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
     }
 
     // RichText
-    if (context.options.showText && richComp != nullptr && sw > 0 && sh > 0) {
+    bool richHandled=false;
+    if(context.options.probeSemantic&&context.options.probeGpuText&&context.options.showText&&richComp&&sw>0&&sh>0) {
+        Node local=node;
+        local.comps.erase(std::remove_if(local.comps.begin(),local.comps.end(),[](const Comp& c){return c.type=="cc.Label";}),local.comps.end());
+        Image surface,placed;double left=0,top=0;int px=0,py=0;
+        if(!renderLocalText(local,*context.index,*context.atlas,context.raster,surface,left,top,err,&context.options))return false;
+        auto transform=transformNodeOf(node);transform.hasLinear=node.hasLinear;
+        transform.linA=node.linA;transform.linB=node.linB;transform.linC=node.linC;transform.linD=node.linD;
+        if(transformSurface(surface,transform,viewport,left,top,false,0,0,false,placed,px,py)) {
+            modulateProbeTextOpacity(placed,effectiveOpacity);
+            alphaCompositeClipped(*layer,placed,px,py);
+        }
+        richHandled=true;
+    }
+    if (context.options.showText && richComp != nullptr && sw > 0 && sh > 0 && !richHandled) {
         const RichLayout* layout = node.richLayout.get();
         if (layout != nullptr) {
             const bool singlePlain = isSinglePlainCanvas(*layout);
@@ -848,8 +873,8 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             // 会让 loadFontTables 失败并整图报错）
             input.font.file =
                 acquireFont(resolveFontRefPath(richComp->json(), *context.index)).file;
-            input.textOpacity = context.options.probeSemantic ? effectiveOpacity : 255.0;
-            input.imageOpacity = effectiveOpacity;
+            input.textOpacity = 255.0;
+            input.imageOpacity = context.options.probeSemantic&&context.options.probeGpuText ? 255.0 : effectiveOpacity;
             input.nativeCanvas = nativeCanvas;
             input.glyphOnly = context.options.probeGlyphOnly;
             const ordered_json& atlas = firstNonNull(richComp->json(), "_N$imageAtlas", "_imageAtlas");
@@ -902,7 +927,10 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                     placedOk = placeTextSurface(painted.image, node, viewport, left, top, placed,
                                                 px, py);
                 }
-                if (placedOk) alphaCompositeClipped(*layer, placed, px, py);
+                if (placedOk) {
+                    if(context.options.probeSemantic&&context.options.probeGpuText)modulateProbeTextOpacity(placed,effectiveOpacity);
+                    alphaCompositeClipped(*layer, placed, px, py);
+                }
             }
         }
     }
@@ -1263,8 +1291,7 @@ bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
         probe.showText = true;       // 文字层：只画文字
         probe.sprites = false;
     }
-    if(probe.probeGpuText&&probe.probeSelfTextOnly&&node.label()&&
-        endsWithLower(resolveFontRefPath(node.label()->json(),index),".fnt"))probe.probeSemantic=true;
+    if(probe.probeGpuText&&probe.probeSelfTextOnly)probe.probeSemantic=true;
 
     const double scale = options.scale > 0.0 ? options.scale : 1.0;
     const int scaledW = static_cast<int>(options.canvasWidth * scale);
@@ -1290,7 +1317,10 @@ bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
     context.viewport.offsetY = static_cast<double>(layerH - scaledH) / 2.0;
 
     out = Image(layerW, layerH, 0, 0, 0, 0);
-    return renderNode(context, node, out, nullptr, 255.0, err);
+    double inherited=255.;
+    if(probe.probeGpuText&&probe.probeSelfTextOnly)
+        for(auto* parent=node.parent;parent;parent=parent->parent)inherited*=std::clamp(parent->opacity,0.,255.)/255.;
+    return renderNode(context, node, out, nullptr, inherited, err);
 }
 
 bool probeNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
@@ -1448,6 +1478,16 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
                 if(!std::isfinite(extent)||extent>32000){err="位图字体探测尺寸超限";return false;}
                 const int pad=int(std::ceil(extent));x0-=pad;y0-=pad;x1+=pad;y1+=pad;
             }
+        }
+        if(node.richLayout) {
+            const auto& layout=*node.richLayout;double extent=16;
+            for(const auto& line:layout.lines)for(const auto& fragment:line) {
+                const auto& span=fragment.span;
+                extent=std::max(extent,layout.width+layout.height+fragment.width+span.style.size*3
+                    +std::abs(span.offsetX)+std::abs(span.offsetY)+span.imageWidth+span.imageHeight+span.style.outlineWidth*2);
+            }
+            if(!std::isfinite(extent)||extent>32000){err="富文本探测尺寸超限";return false;}
+            const int pad=int(std::ceil(extent));x0-=pad;y0-=pad;x1+=pad;y1+=pad;
         }
     }
     const int w = x1 - x0 + 1, h = y1 - y0 + 1;

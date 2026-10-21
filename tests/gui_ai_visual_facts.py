@@ -165,7 +165,7 @@ def main():
 
     data[5]["_N$string"]='<size=20>A</size><img src="icon" width=64 height=32/><size=32>B</size>'
     data[5]["_N$imageAtlas"]={"__uuid__":ATLAS}
-    r,rs=run("richtext_inline_image",data,[query(),action(7,"bounds-pixel-oracle",node=2,kind="textVisual"),action(7,"bounds-pixel-oracle",node=2,kind="textInk")])
+    r,rs=run("richtext_inline_image",data,[query(),action(7,"bounds-pixel-oracle",node=2,kind="textVisual",renderer="gpu"),action(7,"bounds-pixel-oracle",node=2,kind="textInk")])
     assert bounds(rs[0],"textVisual")["pixelCount"]>bounds(rs[0],"textInk")["pixelCount"]+1000
     oracles=[e for e in r["events"] if e["op"]=="bounds-pixel-oracle"]
     for kind,oracle in zip(("textVisual","textInk"),oracles):assert bounds(rs[0],kind)["bounds"]==oracle["bounds"]

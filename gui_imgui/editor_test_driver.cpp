@@ -407,7 +407,7 @@ ordered_json nodeTreeTestState(Application& app, const WorkspaceState& st) {
         {"grabCursorLoaded", app.platform.nodeDragCursor.grabLoaded()}, {"dragCursorApplied", app.platform.nodeDragCursor.nativeApplied()}};
 }
 
-static bool oracleLayer(WorkspaceState& st,int id,const std::string& kind,pr::Image& pixels,std::string& error) {
+static bool oracleLayer(Application& app,WorkspaceState& st,int id,const std::string& kind,pr::Image& pixels,std::string& error,bool gpu=false) {
 
         if(!st.preview.previewTree||!st.preview.previewTree->byIdx.count(id)){error="oracle node missing";return false;}
         std::vector<std::unique_ptr<pr::Node>> chain;
@@ -423,6 +423,13 @@ static bool oracleLayer(WorkspaceState& st,int id,const std::string& kind,pr::Im
         options.showText=kind!="image";options.probeGlyphOnly=kind=="textInk";
         options.hiddenNodes=st.selection.hiddenNodes;options.forcedVisibleNodes=st.selection.forcedVisibleNodes;
         pr::RenderStats stats;
+        if(gpu) {
+            if(kind=="textInk"){error="GPU oracle only supports full rendered layers";return false;}
+            auto raster=pr::createTextRaster("freetype",error);if(!raster)return false;
+            options.textRaster=raster.get();
+            GpuPreview renderer(app.platform.device,app.platform.context);
+            return renderer.render(chain.back().get(),*st.preview.visualProbeIndex,*st.preview.visualProbeAtlas,options,stats,error)&&renderer.readback(pixels,error,true);
+        }
         return pr::renderPreview(chain.back().get(),*st.preview.visualProbeIndex,*st.preview.visualProbeAtlas,options,pixels,stats,error);
 }
 
@@ -598,7 +605,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         // Independent full-canvas rendering of the target and its ancestor mask chain.
         // No probeNodeLayer / semantic boundary implementation is used here.
         pr::Image pixels;
-        if(!oracleLayer(st,action.at("node"),action.value("kind",std::string("image")),pixels,error))return;
+        if(!oracleLayer(app,st,action.at("node"),action.value("kind",std::string("image")),pixels,error,action.value("renderer","")=="gpu"))return;
         int l=0,t=0,r=0,b=0;details["available"]=pr::alphaBounds(pixels,32,l,t,r,b);
         if(details["available"]==true)details["bounds"]={{"left",l},{"top",t},{"right",r+1},{"bottom",b+1},{"width",r+1-l},{"height",b+1-t}};
         uint64_t count=0;for(size_t i=3;i<pixels.pixels.size();i+=4)if(pixels.pixels[i]>=32)++count;
@@ -606,8 +613,8 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     }
     else if (op == "spatial-pixel-oracle") {
         pr::Image a,b;
-        if(!oracleLayer(st,action.at("a"),action.value("aKind",std::string("image")),a,error)||
-           !oracleLayer(st,action.at("b"),action.value("bKind",std::string("image")),b,error))return;
+        if(!oracleLayer(app,st,action.at("a"),action.value("aKind",std::string("image")),a,error)||
+           !oracleLayer(app,st,action.at("b"),action.value("bKind",std::string("image")),b,error))return;
         uint64_t aCount=0,bCount=0,intersection=0;
         for(size_t i=3;i<a.pixels.size();i+=4) {const bool x=a.pixels[i]>=32,y=b.pixels[i]>=32;aCount+=x;bCount+=y;intersection+=x&&y;}
         details["pixels"]={{"reference",aCount},{"candidate",bCount},{"intersection",intersection},{"outside",bCount-intersection}};
