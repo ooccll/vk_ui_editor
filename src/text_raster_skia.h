@@ -11,7 +11,7 @@
 namespace pr {
 
 // 创建 Skia 后端；失败返回 nullptr 并在 err 中写明原因。
-std::unique_ptr<ITextRaster> createSkiaTextRaster(std::string& err);
+std::unique_ptr<ITextRaster> createSkiaTextRaster(std::string& err, bool engineCanvas = false);
 
 // 探测可用性（只做加载与符号解析，不创建实例）。
 bool skiaTextRasterAvailable(std::string& reason);

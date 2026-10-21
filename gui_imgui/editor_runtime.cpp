@@ -100,6 +100,7 @@ int runApplication(int argc, char** argv) {
     ApplicationOptions options;
     if (const int result = parseApplicationOptions(argc, args, options)) return result;
     app.platform.gpuPreviewEnabled = options.gpuPreviewEnabled;
+    app.platform.previewTextBackend = options.previewTextBackend;
     if (options.selftestPrefab.empty() && options.shotPath.empty() && restartForAvailableUpdate()) return 0;
 
     GuiWindow window;

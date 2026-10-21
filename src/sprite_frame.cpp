@@ -159,10 +159,8 @@ void AtlasCache::prefetch(const std::vector<std::string>& texturePaths) {
     }
 }
 
-bool AtlasCache::getSpriteImage(const SpriteMeta& info, Image& out) {
-    const std::string texturePath = spriteTexturePath(index_, info);
-    if (texturePath.empty()) return false;
-
+const Image* AtlasCache::getTextureImage(const std::string& texturePath) {
+    if (texturePath.empty()) return nullptr;
     auto cached = textures_.find(texturePath);
     if (cached == textures_.end()) {
         Image texture;
@@ -172,11 +170,17 @@ bool AtlasCache::getSpriteImage(const SpriteMeta& info, Image& out) {
             if (profEnabled()) {
                 std::fprintf(stderr, "[prof]   decode-on-demand %s\n", texturePath.c_str());
             }
-            if (!decodePng(texturePath, texture, err)) return false;
+            if (!decodePng(texturePath, texture, err)) return nullptr;
         }
         cached = textures_.emplace(texturePath, std::move(texture)).first;
     }
-    const Image& atlas = cached->second;
+    return &cached->second;
+}
+
+bool AtlasCache::getSpriteImage(const SpriteMeta& info, Image& out) {
+    const Image* source=getTextureImage(spriteTexturePath(index_,info));
+    if (!source) return false;
+    const Image& atlas=*source;
 
     const double trimX = info.trimX;
     const double trimY = info.trimY;

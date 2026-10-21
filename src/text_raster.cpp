@@ -11,7 +11,7 @@ namespace pr {
 
 const char* defaultTextRasterBackend() { return "freetype"; }
 
-std::string availableTextRasterBackends() { return "freetype, skia"; }
+std::string availableTextRasterBackends() { return "freetype, skia, cocos"; }
 
 std::unique_ptr<ITextRaster> createTextRaster(const std::string& backend, std::string& err) {
     // "pillow" 作为历史别名，与 "freetype" 等价（同一实现）。
@@ -21,6 +21,7 @@ std::unique_ptr<ITextRaster> createTextRaster(const std::string& backend, std::s
     if (backend == "skia") {
         return createSkiaTextRaster(err);   // 失败时 err 已写明原因（DLL 缺失等）
     }
+    if (backend == "cocos") return createSkiaTextRaster(err, true);
     err = "未知文本栅格后端: " + backend + "（可用: " + availableTextRasterBackends() + "）";
     return nullptr;
 }

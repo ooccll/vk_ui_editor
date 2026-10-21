@@ -90,12 +90,16 @@ def main():
     parser.add_argument("--probe", type=Path, default=ROOT / "gui_imgui/build/gpu_engine_probe.exe")
     parser.add_argument("--engine-replay-root", type=Path)
     parser.add_argument("--driver", choices=("hardware", "warp"), default="hardware")
-    parser.add_argument("--text-backend", choices=("freetype", "skia"), default="freetype")
+    parser.add_argument("--adapter", type=int, default=-1, help="Explicit DXGI hardware adapter index; -1 uses the system default")
+    parser.add_argument("--text-backend", choices=("freetype", "skia", "cocos"), default="freetype")
     parser.add_argument("--audit-only", action="store_true")
+    parser.add_argument("--dump-text", action="store_true", help="Dump candidate Label canvases for diagnosis")
     parser.add_argument("--only", action="append", default=[])
     parser.add_argument("--limit", type=int)
     parser.add_argument("--timeout", type=float, default=3600)
     args = parser.parse_args()
+    if args.adapter < -1 or (args.adapter >= 0 and args.driver != "hardware"):
+        parser.error("adapter must be -1 or a hardware adapter index")
     reference_root = args.reference_root.resolve()
     output_root = args.output_root.resolve()
     # Outputs must never be placed inside the reference set or source project.
@@ -123,7 +127,7 @@ def main():
             record = {"relative": relative.as_posix(), "sourceStatus": "invalid", "error": str(error)}
         cases.append(record)
     output_root.mkdir(parents=True, exist_ok=True)
-    manifest = {"driver": args.driver, "textBackend": args.text_backend,
+    manifest = {"driver": args.driver, "adapter": args.adapter, "textBackend": args.text_backend, "dumpText": args.dump_text,
                 "results": str(output_root / "probe.jsonl"), "cases": []}
     for record in cases:
         if record["sourceStatus"] != "invalid":
@@ -136,7 +140,7 @@ def main():
         environment = dict(os.environ)
         environment.pop("PIPELINE_CENTER_BOUNDS", None)
         # Make the explicit Skia comparison independent of working directory.
-        if args.text_backend == "skia":
+        if args.text_backend in ("skia", "cocos"):
             environment["PREFAB_PREVIEW_SKIA_DLL"] = str(ROOT / "third_party/skia/libSkiaSharp.dll")
         try:
             completed = subprocess.run([str(args.probe.resolve()), str(output_root / "manifest.json")],

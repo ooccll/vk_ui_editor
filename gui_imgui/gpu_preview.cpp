@@ -56,7 +56,7 @@ Texture2D maskTexture : register(t1);
 SamplerState linearClamp : register(s0);
 struct V { float4 p : SV_POSITION; float2 uv : TEXCOORD0; };
 V vs(float2 p : POSITION, float2 uv : TEXCOORD0) {
-    V o; o.p = float4(p.x * viewport.z * 2 - 1, 1 - p.y * viewport.w * 2, 0, 1);
+    V o; o.p = float4(p.x * viewport.z * 2, -p.y * viewport.w * 2, 0, 1);
     o.uv = uv; return o;
 }
 float4 ps(V v) : SV_TARGET {
@@ -80,20 +80,20 @@ float4 ps(V v) : SV_TARGET {
         if (tiled.z > .5) uv.y = frac(uv.y);
         uv = lerp(sampleRect.xy, sampleRect.zw, uv);
     }
-    return source.Sample(linearClamp,clamp(uv,uvBounds.xy,uvBounds.zw)) * tint;
+    return source.SampleLevel(linearClamp,clamp(uv,uvBounds.xy,uvBounds.zw),0) * tint;
 }
 float4 maskPS(V v) : SV_TARGET {
+    // Constant coverage is used for clearing/copying a mask and for rasterized
+    // polygon geometry. No per-pixel trigonometry is needed for ellipse masks.
+    if (maskInfo.x > 2.5) {
+        float coverage = maskInfo.y > .5 ? 0 : 1;
+        if (maskInfo.w > .5) coverage = min(coverage,maskTexture.Load(int3(v.p.xy,0)).r);
+        return coverage.xxxx;
+    }
     float2 uv = float2(dot(float3(v.p.xy,1),inv0.xyz),dot(float3(v.p.xy,1),inv1.xyz));
     bool inside = all(uv >= 0) && all(uv < 1) && flags.z < .5;
-    if (maskInfo.x > .5 && maskInfo.x < 1.5) {
-        // Creator's ellipse is an inscribed polygon, including low-segment
-        // diamond/hexagon masks. Reflecting Y preserves its first vertex at +X.
-        float2 d = (uv-.5)*2;
-        float step = 6.28318530718 / flags.w;
-        float mid = (floor(atan2(d.y,d.x) / step) + .5) * step;
-        inside = inside && dot(d,float2(cos(mid),sin(mid))) <= cos(step*.5);
-    } else if (maskInfo.x > 1.5) {
-        inside = inside && flags.y < .5 && source.Sample(linearClamp,uv).a >= maskInfo.z;
+    if (maskInfo.x > 1.5) {
+        inside = inside && flags.y < .5 && source.SampleLevel(linearClamp,uv,0).a >= maskInfo.z;
     }
     float coverage = (maskInfo.y > .5 ? !inside : inside) ? 1 : 0;
     if (maskInfo.w > .5) coverage = min(coverage,maskTexture.Load(int3(v.p.xy,0)).r);
@@ -177,6 +177,7 @@ struct GpuPreview::PreparedFrame {
         size_t image=0,clip=size_t(-1),destination=0;
         int sourceBlend=770,destinationBlend=771;
         bool mask=false;
+        std::vector<Vertex> geometry;
     };
     const pr::AssetIndex* index=nullptr;
     std::vector<Resource> resources;
@@ -194,6 +195,7 @@ struct GpuPreview::Impl {
     ID3D11PixelShader* maskPS = nullptr;
     ID3D11InputLayout* layout = nullptr;
     ID3D11Buffer* vertices = nullptr;
+    size_t vertexCapacity = 6;
     ID3D11Buffer* constants = nullptr;
     ID3D11SamplerState* sampler = nullptr;
     ID3D11RasterizerState* raster = nullptr;
@@ -223,7 +225,7 @@ struct GpuPreview::Impl {
     Timer* activeTimer = nullptr;
     double gpuMs = 0;
     PreparedFrame* recording=nullptr;
-    size_t recordingResourceBytes=0,recordingBudget=size_t(-1);
+    size_t recordingResourceBytes=0,recordingGeometryBytes=0,recordingBudget=size_t(-1);
     bool recordingBudgetExceeded=false;
     std::shared_ptr<const PreparedFrame> prepared;
     std::vector<std::unique_ptr<Texture>> preparedOwned;
@@ -248,7 +250,7 @@ struct GpuPreview::Impl {
     }
     bool checkRecordingBudget(size_t additional=0) {
         if (!recording) return true;
-        const size_t bytes=sizeof(PreparedFrame)+recordingResourceBytes+
+        const size_t bytes=sizeof(PreparedFrame)+recordingResourceBytes+recordingGeometryBytes+
             recording->resources.capacity()*sizeof(PreparedFrame::Resource)+
             recording->commands.capacity()*sizeof(PreparedFrame::Command);
         if (bytes<=recordingBudget && additional<=recordingBudget-bytes) return true;
@@ -314,8 +316,8 @@ struct GpuPreview::Impl {
         if (!check(dev->CreateBuffer(&bd,nullptr,&vertices),"CreateVertexBuffer")) return false;
         bd.ByteWidth=sizeof(Parameters); bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         if (!check(dev->CreateBuffer(&bd,nullptr,&constants),"CreateConstantBuffer")) return false;
-        D3D11_SAMPLER_DESC sd{}; sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-        sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP; sd.MaxLOD=D3D11_FLOAT32_MAX;
+        D3D11_SAMPLER_DESC sd{}; sd.Filter=D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP; sd.MaxLOD=0;
         if (!check(dev->CreateSamplerState(&sd,&sampler),"CreateSamplerState")) return false;
         D3D11_RASTERIZER_DESC rd{}; rd.FillMode=D3D11_FILL_SOLID; rd.CullMode=D3D11_CULL_NONE; rd.DepthClipEnable=TRUE;
         if (!check(dev->CreateRasterizerState(&rd,&raster),"CreateRasterizerState")) return false;
@@ -384,7 +386,8 @@ struct GpuPreview::Impl {
         return put(key,image);
     }
     bool draw(const std::array<Vertex,4>& q,Texture* image,Texture* clip,Parameters p,
-              int src=770,int dst=771,Texture* destination=nullptr,bool maskPass=false) {
+              int src=770,int dst=771,Texture* destination=nullptr,bool maskPass=false,
+              const std::vector<Vertex>* geometry=nullptr) {
         if (!image || (!recording && !image->srv) || image->w<=0 || image->h<=0) return failure.empty();
         Texture* output=preparedTarget?preparedTarget:target.get();
         if (!destination) destination=output;
@@ -393,13 +396,29 @@ struct GpuPreview::Impl {
         p.flags[0]=clip?1.f:0.f;
         if (recording) {
             if (!maskPass && (!blendFactor(src) || !blendFactor(dst))) {failure="不支持的精灵混合因子";return false;}
+            if (geometry && !checkRecordingBudget(geometry->size()*sizeof(Vertex))) return false;
             recording->commands.push_back({q,p,image->recordedId,clip?clip->recordedId:size_t(-1),destination->recordedId,src,dst,maskPass});
+            if (geometry) {
+                recording->commands.back().geometry=*geometry;
+                recordingGeometryBytes+=recording->commands.back().geometry.capacity()*sizeof(Vertex);
+            }
             return checkRecordingBudget();
         }
-        const Vertex data[]={q[0],q[1],q[2],q[0],q[2],q[3]};
+        // Creator's quad is BL, BR, TL / BR, TR, TL. Matching its diagonal
+        // also matches the interpolation rounding at fractional coordinates.
+        const Vertex data[]={q[3],q[2],q[0],q[2],q[1],q[0]};
+        const size_t count=geometry?geometry->size():6;
+        if (count>vertexCapacity) {
+            D3D11_BUFFER_DESC desc{};desc.ByteWidth=UINT(count*sizeof(Vertex));
+            desc.Usage=D3D11_USAGE_DYNAMIC;desc.BindFlags=D3D11_BIND_VERTEX_BUFFER;desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            ID3D11Buffer* grown=nullptr;
+            if (!check(dev->CreateBuffer(&desc,nullptr,&grown),"Grow vertices")) return false;
+            release(vertices);vertices=grown;vertexCapacity=count;
+            UINT stride=sizeof(Vertex),offset=0;ctx->IASetVertexBuffers(0,1,&vertices,&stride,&offset);
+        }
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (!check(ctx->Map(vertices,0,D3D11_MAP_WRITE_DISCARD,0,&mapped),"Map vertices")) return false;
-        std::memcpy(mapped.pData,data,sizeof(data)); ctx->Unmap(vertices,0);
+        std::memcpy(mapped.pData,geometry?geometry->data():data,count*sizeof(Vertex)); ctx->Unmap(vertices,0);
         if (!check(ctx->Map(constants,0,D3D11_MAP_WRITE_DISCARD,0,&mapped),"Map constants")) return false;
         std::memcpy(mapped.pData,&p,sizeof(p)); ctx->Unmap(constants,0);
         ID3D11ShaderResourceView* unbind[2]={nullptr,nullptr}; ctx->PSSetShaderResources(0,2,unbind);
@@ -410,16 +429,21 @@ struct GpuPreview::Impl {
         ctx->PSSetShader(maskPass?maskPS:ps,nullptr,0);
         ID3D11ShaderResourceView* resources[]={image->srv,clip?clip->srv:white->srv};
         ctx->PSSetShaderResources(0,2,resources);
-        ctx->Draw(6,0); return true;
+        ctx->Draw(UINT(count),0); return true;
     }
     std::array<Vertex,4> quad(const Transform& m,double x,double y,double w,double h,
                              double u0=0,double v0=0,double u1=1,double v1=1) {
-        return {m.vertex(x,y,u0,v0),m.vertex(x+w,y,u1,v0),m.vertex(x+w,y+h,u1,v1),m.vertex(x,y+h,u0,v1)};
+        // Keep the camera origin out of the float vertex coordinates, like
+        // Creator's world vertices followed by its centered orthographic camera.
+        // Adding half the canvas before rounding loses subpixel precision.
+        Transform centered=m;centered.x-=target->w*.5;centered.y-=target->h*.5;
+        return {centered.vertex(x,y,u0,v0),centered.vertex(x+w,y,u1,v0),
+                centered.vertex(x+w,y+h,u1,v1),centered.vertex(x,y+h,u0,v1)};
     }
     bool visible(const std::array<Vertex,4>& q) {
         float l=q[0].x,r=l,t=q[0].y,b=t;
         for (auto& v:q) { l=std::min(l,v.x);r=std::max(r,v.x);t=std::min(t,v.y);b=std::max(b,v.y); }
-        return r>=0 && b>=0 && l<target->w && t<target->h;
+        return r>=-target->w*.5 && b>=-target->h*.5 && l<target->w*.5 && t<target->h*.5;
     }
     bool nodeSprite(pr::Node& n,Texture* clip,double opacity,const Transform& m) {
         auto* comp=n.sprite(); if (!comp || !options->sprites || n.width<=0 || n.height<=0) return true;
@@ -428,7 +452,37 @@ struct GpuPreview::Impl {
         if (uuid.empty() || !visible(quad(m,0,0,n.width,n.height))) return true;
         const int kind=integer(data,"_type",0);
         if (kind<0 || kind>3) { failure="不支持的 Sprite 类型"; return false; }
-        Texture* t=sprite(uuid,kind!=0 || jsonBool(data,"_isTrimmedMode",true));
+        Texture frameSize;
+        Texture* t=nullptr;
+        Texture* sample=nullptr;
+        const auto* frameInfo=assetIndex->resolveSpriteFrame(uuid);
+        bool atlasSampling=false;
+        if (kind<=1 && frameInfo && !frameInfo->rotated &&
+            (kind==1 || jsonBool(data,"_isTrimmedMode",true))) {
+            const auto key="atlas:"+(frameInfo->rawTextureUuid.empty()?frameInfo->plist:frameInfo->rawTextureUuid);
+            sample=find(key);
+            // Keep cropped-frame support for textures that still require the
+            // large-resource path. Normal atlases use the engine's actual UV
+            // precision, rather than renormalizing every frame to [0,1].
+            if (!sample) {
+                const auto* pixels=atlas->getTextureImage(pr::spriteTexturePath(*assetIndex,*frameInfo));
+                if (pixels && pixels->width<=16384 && pixels->height<=16384 && pixels->pixels.size()<=budget) {
+                    sample=put(key,*pixels);
+                    if(!sample)return false;
+                }
+            }
+            if (sample && frameInfo->width>0 && frameInfo->height>0 && frameInfo->trimX>=0 && frameInfo->trimY>=0 &&
+                frameInfo->trimX+frameInfo->width<=sample->w && frameInfo->trimY+frameInfo->height<=sample->h) {
+                frameSize.w=int(frameInfo->trimX+frameInfo->width)-int(frameInfo->trimX);
+                frameSize.h=int(frameInfo->trimY+frameInfo->height)-int(frameInfo->trimY);
+                t=&frameSize;
+                atlasSampling=true;
+            }
+        }
+        if (!t) {
+            t=sprite(uuid,kind!=0 || jsonBool(data,"_isTrimmedMode",true));
+            sample=t;
+        }
         if (!t) return failure.empty();
         const int src=integer(data,"_srcBlendFactor",770), dst=integer(data,"_dstBlendFactor",771);
         Parameters p; p.tint[0]=n.colorR/255.f; p.tint[1]=n.colorG/255.f; p.tint[2]=n.colorB/255.f; p.tint[3]=float(opacity/255);
@@ -446,7 +500,18 @@ struct GpuPreview::Impl {
             }
             // Flip local geometry to retain asymmetric nine-slice borders.
             auto q=quad(m,flipX?n.width-x:x,flipY?n.height-y:y,flipX?-w:w,flipY?-h:h,u0,v0,u1,v1);
-            return !visible(q) || draw(q,t,clip,p,src,dst);
+            Parameters parameters=p;
+            if (atlasSampling) {
+                for(auto& vertex:q) {
+                    vertex.u=float((frameInfo->trimX+double(vertex.u)*t->w)/sample->w);
+                    vertex.v=float((frameInfo->trimY+double(vertex.v)*t->h)/sample->h);
+                }
+                // The engine samples the complete atlas across slice boundaries;
+                // clamping each patch to half a texel changes stretched edges.
+                parameters.uvBounds[0]=parameters.uvBounds[1]=0;
+                parameters.uvBounds[2]=parameters.uvBounds[3]=1;
+            }
+            return !visible(q) || draw(q,sample,clip,parameters,src,dst);
         };
         if (kind==1) {
             auto* info=assetIndex->resolveSpriteFrame(uuid);
@@ -506,6 +571,7 @@ struct GpuPreview::Impl {
     bool text(pr::Node& n,Texture* clip,double opacity,const Transform& m) {
         if (!options->showText || (!n.label() && !n.richText())) return true;
         ordered_json signature=ordered_json::array({n.width,n.height,n.anchorX,n.anchorY,n.colorR,n.colorG,n.colorB,n.colorA,n.labelFontFile});
+        signature.push_back(options->textRasterBackend);
         for (auto& c:n.comps) if (c.type=="cc.Label" || c.type=="cc.RichText" || c.type=="cc.LabelOutline" || c.type=="cc.LabelShadow" || c.type=="cc.LabelExt") {
             auto data=c.json(); data.erase("node"); data.erase("_id"); signature.push_back(std::move(data));
         }
@@ -558,6 +624,30 @@ struct GpuPreview::Impl {
             if (!image) { image=white.get(); p.flags[1]=1; }
         }
         Transform screen{1,0,0,1,0,0};
+        if (p.mask[0]==1) {
+            // Render the same inscribed polygon as Creator. Initializing the
+            // outside coverage also handles inverted and degenerate masks.
+            Parameters outside=p;outside.mask[0]=3;
+            outside.mask[1]=p.mask[1]>.5f?0.f:1.f;
+            outside.mask[3]=p.mask[1]>.5f&&parent?1.f:0.f;
+            const auto full=quad(screen,0,0,target->w,target->h);
+            if (!draw(full,white.get(),outside.mask[3]>.5f?parent:nullptr,outside,1,0,result,true)) return nullptr;
+            if (p.flags[2]>.5f) return result;
+            const int segments=int(p.flags[3]);
+            Transform centered=m;centered.x-=target->w*.5;centered.y-=target->h*.5;
+            std::vector<Vertex> points;points.reserve(segments);
+            for (int i=0;i<segments;++i) {
+                const double angle=6.2831853071795864769*i/segments;
+                points.push_back(centered.vertex(n.width*(.5+.5*std::cos(angle)),n.height*(.5-.5*std::sin(angle)),0,0));
+            }
+            std::vector<Vertex> geometry;geometry.reserve(size_t(segments-2)*3);
+            for (int i=1;i+1<segments;++i) {
+                geometry.push_back(points[0]);geometry.push_back(points[i]);geometry.push_back(points[i+1]);
+            }
+            p.mask[0]=3;
+            if (!draw(full,white.get(),parent,p,1,0,result,true,&geometry)) return nullptr;
+            return result;
+        }
         if (!draw(quad(screen,0,0,target->w,target->h),image,parent,p,1,0,result,true)) return nullptr;
         return result;
     }
@@ -714,7 +804,8 @@ struct GpuPreview::Impl {
             const auto& command=prepared->commands[drawCursor++];
             ok=draw(command.quad,preparedTextures[command.image],
                 command.clip==size_t(-1)?nullptr:preparedTextures[command.clip],command.parameters,
-                command.sourceBlend,command.destinationBlend,preparedTextures[command.destination],command.mask);
+                command.sourceBlend,command.destinationBlend,preparedTextures[command.destination],command.mask,
+                command.geometry.empty()?nullptr:&command.geometry);
         } while (ok && !expired());
         if (activeTimer) {ctx->End(activeTimer->end);ctx->End(activeTimer->disjoint);activeTimer->pending=true;}
         unbind();preparedTarget=nullptr;
@@ -790,6 +881,7 @@ size_t GpuPreview::preparedBytes(const PreparedFrame& frame) {
     // Capacity, not just populated count, is charged to the prewarm budget.
     size_t bytes=sizeof(frame)+frame.resources.capacity()*sizeof(PreparedFrame::Resource)+
         frame.commands.capacity()*sizeof(PreparedFrame::Command);
+    for (const auto& command:frame.commands) bytes+=command.geometry.capacity()*sizeof(Vertex);
     for (const auto& resource:frame.resources) bytes+=resource.pixels.pixels.capacity()+resource.cacheKey.capacity();
     return bytes;
 }

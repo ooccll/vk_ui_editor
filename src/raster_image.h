@@ -154,6 +154,9 @@ Mask intersectMasks(const Mask& parent, const Mask& child);
 
 // raster_ops.node_mask 的节点几何参数
 struct MaskNode {
+    bool hasLinear = false;
+    double linA = 1.0, linB = 0.0, linC = 0.0, linD = 1.0;
+    int ellipseSegments = 0; // 0 keeps the legacy analytic ellipse.
     double worldScaleX = 1.0;
     double worldScaleY = 1.0;
     double worldRotationZ = 0.0;

@@ -81,7 +81,9 @@ ordered_json layerFacts(WorkspaceState& st,int id,const std::string& kind,bool k
     if(!image&&!n->label()&&!n->richText())return cache[kind]=missing("no_component");
     if(!st.preview.visualProbeIndex||!st.preview.visualProbeAtlas)return cache[kind]=missing("probe_unavailable");
     pr::RenderOptions options;options.canvasWidth=st.canvas.previewCanvasWidth;options.canvasHeight=st.canvas.previewCanvasHeight;
-    options.textRasterBackend="freetype";options.sprites=st.preview.sprites;options.showText=!st.preview.noText;
+    options.textRasterBackend=st.preview.previewRenderOptions.textRasterBackend;
+    options.textRaster=st.preview.previewTextRaster.get();
+    options.sprites=st.preview.sprites;options.showText=!st.preview.noText;
     options.probeGpuText=st.preview.gpuFrame;
     options.hiddenNodes=st.selection.hiddenNodes;options.forcedVisibleNodes=st.selection.forcedVisibleNodes;
     options.probeSelfImageOnly=image;options.probeSelfTextOnly=!image;options.probeGlyphOnly=kind=="textInk";

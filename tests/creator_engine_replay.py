@@ -17,6 +17,9 @@ def main():
     parser.add_argument("--creator", type=Path, default=Path("C:/ProgramData/cocos/editors/Creator/2.4.9/CocosCreator.exe"))
     parser.add_argument("--engine", type=Path, default=Path("G:/HD/sword3-products/tools/CocosCreator/engine"))
     parser.add_argument("--exporter", type=Path, default=Path("G:/HD/sword3-products/tools/CocosCreator/project/packages/prefab-png-exporter"))
+    parser.add_argument("--capture-text", action="store_true", help="Capture original Label canvases without changing rendering")
+    parser.add_argument("--capture-textures", action="store_true", help="Read original GPU texture storage for sampling diagnosis")
+    parser.add_argument("--capture-gpu-state", action="store_true", help="Record the original final draw's shader uniforms")
     args = parser.parse_args()
     base = args.restore_root.resolve()
     restored = json.loads((base / "restore.json").read_text(encoding="utf-8"))
@@ -59,6 +62,90 @@ def main():
             shutil.copytree(source, project / "assets" / name)
     shutil.copytree(args.exporter, project / "packages/prefab-png-exporter",
                     ignore=shutil.ignore_patterns(".prefab-png-exporter-paths.json", "tests"))
+    if args.capture_text or args.capture_textures or args.capture_gpu_state:
+        # Instrument only this disposable exporter copy, after snapshot capture
+        # and before camera render. No engine method or source exporter is patched.
+        scene_script = project / "packages/prefab-png-exporter/scene-script.js"
+        original = scene_script.read_text(encoding="utf-8")
+        marker = "            stage = 'render-camera';"
+        if original.count(marker) != 1:
+            parser.error("Unsupported exporter capture hook")
+        capture = r'''
+            if (args.textOutputDir && snapshot) {
+              Fs.mkdirSync(args.textOutputDir, {recursive:true});
+              const {encodeRgbaPng} = require('./png-encoder');
+              const records=[];
+              const visit=node=>{
+                const observed=snapshot.nodes.find(item=>item.uuid===node.uuid);
+                for(const comp of node.getComponents(cc.Label)) {
+                  const canvas=comp._assemblerData && comp._assemblerData.canvas;
+                  if(!canvas || !canvas.width || !canvas.height || !observed || observed.sourceId===null)continue;
+                  const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+                  const file=args.textOutputDir+'/'+observed.sourceId+'.png';
+                  Fs.writeFileSync(file,encodeRgbaPng(canvas.width,canvas.height,pixels));
+                  records.push({sourceId:observed.sourceId,path:observed.path,file});
+                }
+                for(const child of node.children)visit(child);
+              };
+              visit(context.root);
+              Fs.writeFileSync(args.textOutputDir+'/index.json',JSON.stringify(records,null,2));
+            }
+'''
+        capture += r'''
+            if (args.textureOutputDir && snapshot) {
+              Fs.mkdirSync(args.textureOutputDir,{recursive:true});
+              const {encodeRgbaPng}=require('./png-encoder');
+              const gl=cc.renderer.device._gl,seen=new Set(),records=[];
+              const captureTexture=texture=>{
+                if(!texture || seen.has(texture))return;
+                seen.add(texture);
+                const implementation=texture.getImpl();
+                const width=texture.width,height=texture.height;
+                if(!implementation || !implementation._glID || !width || !height)return;
+                const previous=gl.getParameter(gl.FRAMEBUFFER_BINDING);
+                const framebuffer=gl.createFramebuffer();
+                try {
+                  gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);
+                  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,implementation._glID,0);
+                  if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw new Error('Source texture cannot be attached for readback');
+                  const pixels=new Uint8Array(width*height*4);
+                  gl.readPixels(0,0,width,height,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+                  const name=String(texture._uuid||records.length).replace(/[^a-zA-Z0-9_-]/g,'_');
+                  const file=args.textureOutputDir+'/'+name+'.png';
+                  Fs.writeFileSync(file,encodeRgbaPng(width,height,pixels));
+                  records.push({uuid:texture._uuid,width,height,file,nativeUrl:texture.nativeUrl});
+                } finally {
+                  gl.bindFramebuffer(gl.FRAMEBUFFER,previous);gl.deleteFramebuffer(framebuffer);
+                }
+              };
+              const visit=node=>{
+                for(const comp of node.getComponents(cc.Sprite))if(comp.spriteFrame)captureTexture(comp.spriteFrame.getTexture());
+                for(const comp of node.getComponents(cc.Mask))if(comp.spriteFrame)captureTexture(comp.spriteFrame.getTexture());
+                for(const child of node.children)visit(child);
+              };
+              visit(context.root);
+              Fs.writeFileSync(args.textureOutputDir+'/index.json',JSON.stringify(records,null,2));
+            }
+'''
+        scene_script.write_text(original.replace(marker, capture + marker), encoding="utf-8")
+        if args.capture_gpu_state:
+            source = scene_script.read_text(encoding="utf-8")
+            marker = "            stage = 'read-pixels';"
+            if source.count(marker) != 1:
+                parser.error("Unsupported exporter GPU state hook")
+            capture = r'''
+            if(args.gpuStatePath) {
+              const gl=cc.renderer.device._gl,program=gl.getParameter(gl.CURRENT_PROGRAM),uniforms={};
+              if(program)for(let i=0;i<gl.getProgramParameter(program,gl.ACTIVE_UNIFORMS);++i) {
+                const info=gl.getActiveUniform(program,i),value=gl.getUniform(program,gl.getUniformLocation(program,info.name));
+                uniforms[info.name]=ArrayBuffer.isView(value)?Array.from(value):value;
+              }
+              const debug=gl.getExtension('WEBGL_debug_renderer_info');
+              Fs.writeFileSync(args.gpuStatePath,JSON.stringify({uniforms,viewport:Array.from(gl.getParameter(gl.VIEWPORT)),
+                renderer:debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER)},null,2));
+            }
+'''
+            scene_script.write_text(source.replace(marker, capture + marker), encoding="utf-8")
     controller = project / "packages/replay-controller"
     controller.mkdir()
     write_json(controller / "package.json", {"name": "replay-controller", "version": "1.0.0", "main": "main.js"})
@@ -70,6 +157,12 @@ def main():
                "rawPath": str(replay_root / "pixels.rgba"), "statePath": str(output_state),
                "outputPng": str(output_png), "result": str(replay_root / "result.json"),
                "width": state["width"], "height": state["height"]}
+    if args.capture_text:
+        request["textOutputDir"] = str(replay_root / "text")
+    if args.capture_textures:
+        request["textureOutputDir"] = str(replay_root / "textures")
+    if args.capture_gpu_state:
+        request["gpuStatePath"] = str(replay_root / "gpu-state.json")
     write_json(replay_root / "request.json", request)
     environment = dict(os.environ)
     environment.pop("ELECTRON_RUN_AS_NODE", None)

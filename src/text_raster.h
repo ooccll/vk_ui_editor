@@ -29,6 +29,9 @@ struct TextMask {
 class ITextRaster {
 public:
     virtual ~ITextRaster() = default;
+    // Engine-compatible canvases must retain their fractional placement and
+    // straight pixels until the GPU applies the node transform and blend.
+    virtual bool usesEngineCanvas() const { return false; }
 
     // text 为 UTF-8；anchor 为 Pillow 两字符锚点（"la"/"ls"/"lt" 等）。
     virtual bool renderMask(const std::string& fontPath, int faceIndex, double size,

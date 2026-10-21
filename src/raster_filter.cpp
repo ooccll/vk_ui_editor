@@ -135,6 +135,47 @@ Mask nodeMask(const MaskNode& node, const Viewport& viewport, int kind, bool inv
     const int height = viewport.imgH;
     Mask mask(width, height, static_cast<uint8_t>(inverted ? 255 : 0));
     const double scale = viewport.scale;
+    if (kind==1 && node.ellipseSegments>=3) {
+        const double angle=node.worldRotationZ*(kPiF/180.);
+        const double a=node.hasLinear?node.linA:std::cos(angle)*node.worldScaleX;
+        const double b=node.hasLinear?node.linB:std::sin(angle)*node.worldScaleX;
+        const double c=node.hasLinear?node.linC:-std::sin(angle)*node.worldScaleY;
+        const double d=node.hasLinear?node.linD:std::cos(angle)*node.worldScaleY;
+        if (node.width<=0 || node.height<=0 || std::abs(a*d-b*c)<1e-12) return mask;
+        struct Point { int64_t x,y; };
+        std::vector<Point> points;points.reserve(node.ellipseSegments);
+        for(int i=0;i<node.ellipseSegments;++i) {
+            const double theta=2*kPiF*i/node.ellipseSegments;
+            const double x=node.width*(.5-node.anchorX+.5*std::cos(theta));
+            const double y=node.height*(.5-node.anchorY+.5*std::sin(theta));
+            const float px=float(viewport.offsetX+(node.worldAnchorX+a*x+c*y)*scale);
+            const float py=float(height-viewport.offsetY-(node.worldAnchorY+b*x+d*y)*scale);
+            if(!std::isfinite(px)||!std::isfinite(py)||std::abs(double(px))>1e16||std::abs(double(py))>1e16)return mask;
+            points.push_back({int64_t(std::nearbyint(double(px)*256)),int64_t(std::nearbyint(double(py)*256))});
+        }
+        // D3D's 8-bit subpixel grid and top/left inclusion. A convex polygon's
+        // scanline is [left,right); integer rational ceil avoids rounding an
+        // exact diagonal boundary to the wrong side during bounds queries.
+        for(int y=0;y<height;++y) {
+            const int64_t row=int64_t(y)*256+128;
+            int first=width,last=0;bool found=false;
+            for(size_t i=0;i<points.size();++i) {
+                Point lo=points[i],hi=points[(i+1)%points.size()];
+                if(lo.y>hi.y)std::swap(lo,hi);
+                if(row<lo.y||row>=hi.y)continue;
+                using Wide=__int128;
+                const Wide dy=Wide(hi.y)-lo.y,dx=Wide(hi.x)-lo.x;
+                const Wide numerator=2*(Wide(lo.x)*dy+(Wide(row)-lo.y)*dx)-dy*256;
+                const Wide denominator=dy*512;
+                const Wide column=numerator>=0?(numerator+denominator-1)/denominator:numerator/denominator;
+                const int clipped=column<0?0:column>width?width:int(column);
+                first=std::min(first,clipped);last=std::max(last,clipped);found=true;
+            }
+            if(found&&last>first)std::fill(mask.pixels.begin()+size_t(y)*width+first,
+                mask.pixels.begin()+size_t(y)*width+last,uint8_t(inverted?0:255));
+        }
+        return mask;
+    }
     const double sx = node.worldScaleX * node.width * scale;
     const double sy = node.worldScaleY * node.height * scale;
     if (std::fabs(sx) < 1e-8 || std::fabs(sy) < 1e-8) return mask;

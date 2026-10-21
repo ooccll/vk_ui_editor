@@ -32,6 +32,7 @@ struct LoadTask {
     std::atomic<bool> cancelled{false};
     std::atomic<bool> foreground{false};
     bool gpu = true, memoryDeferred = false;
+    std::string textBackend = "cocos";
     int stage = 0;
     std::string path, root, inputIndexPath, expectedIdentity, error, fallback;
     std::weak_ptr<inspector::EditDocument> expectedDocument;
@@ -114,14 +115,14 @@ void prepareResources(LoadTask& task) {
     if (task.path.empty()) return;
     st.preview.visualProbeIndex = pr::AssetIndex::forPrefab(task.path);
     st.preview.visualProbeAtlas = std::make_unique<pr::AtlasCache>(*st.preview.visualProbeIndex);
-    st.preview.previewTextRaster = pr::createTextRaster("freetype", task.error);
+    st.preview.previewTextRaster = pr::createTextRaster(task.textBackend, task.error);
     if (!st.preview.previewTextRaster) return;
     auto& ro = st.preview.previewRenderOptions;
     ro.canvasWidth = st.canvas.previewCanvasWidth;
     ro.canvasHeight = st.canvas.previewCanvasHeight;
     ro.showBackground = st.preview.showBackground; ro.showText = !st.preview.noText;
     ro.sprites = st.preview.sprites; ro.lua = st.preview.injectLua; ro.dynamicOverlay = st.preview.dynamicOverlay;
-    ro.textRasterBackend = "freetype"; ro.textRaster = st.preview.previewTextRaster.get();
+    ro.textRasterBackend = task.textBackend; ro.textRaster = st.preview.previewTextRaster.get();
     ro.hiddenNodes = st.selection.hiddenNodes; ro.forcedVisibleNodes = st.selection.forcedVisibleNodes;
     // Prewarming never starts a native SFX process or advances an animation.
     ro.sfxExternalFrame = true;
@@ -339,6 +340,7 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     task->inputIndexPath = st.search.indexPath; task->directoryGeneration = st.search.directoryGeneration;
     task->searchGeneration = workspaceSearchCatalogGeneration();
     task->foreground = foreground; task->gpu = app.platform.gpuPreviewEnabled;
+    task->textBackend = app.platform.previewTextBackend;
     task->started = workspaceLoadClockMs();
     auto& copy = *task->prepared;
     copy.workspaceId = st.workspaceId; copy.prefabRoot = st.prefabRoot;

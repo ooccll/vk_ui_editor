@@ -1,7 +1,7 @@
 # gui_imgui/ — ImGui 前端（不用 Qt 的路线）
 
 Win32 + Direct3D 11 + [Dear ImGui](../../third_party/imgui/README.vendor.md) 的前端，
-验证「不用 Qt 也能做出深色工具界面，且与内核同工具链 → 单个 exe、零第三方 DLL」。
+验证「不用 Qt 也能做出深色工具界面，且与内核同工具链 → 单 EXE 分发，无需随附 DLL」。
 
 > 阶段 4 的整体进度、与原版差异与全部验证证据见 **`doc/STAGE4_gui_imgui.md`**；
 > 本文件只写构建/运行/选项等使用细节。
@@ -18,8 +18,11 @@ loadPrefabTree → preparePrefabLayout → AssetIndex::forPrefab → AtlasCache
 节点树 = collectSliceSkeleton（即 manifest 的骨架字段）
 ```
 
-因为与内核同为 zig c++（MSVC ABI），所以能单进程链接；文本后端用内核内已编译的 **freetype**，
-因此**不需要 libSkiaSharp.dll**。
+因为与内核同为 zig c++（MSVC ABI），所以能单进程链接。GUI 默认使用 **cocos** 文字后端，
+按原引擎 Canvas 的字形覆盖率绘制；所需 Skia 运行库内嵌在 EXE 中，首次使用时按 SHA-256
+身份释放到用户数据目录的 `runtime/skia`，加载前校验，不需要随 EXE 另外分发 DLL。
+`--preview-text-backend freetype|skia|cocos` 可显式切换文字后端用于对照；CPU/GPU 预览、
+分页后台准备和文字边界测量共用当前选择。CLI 默认文字后端不变。
 
 画布默认使用 GPU 渲染，静态编辑、拖动和动画共用此路径。图片与文字局部纹理跨帧缓存，
 GPU 执行缩放、变换、遮罩和混合；导出整图时才读取像素。`--preview-renderer cpu` 可使用原软件
@@ -942,10 +945,10 @@ build\vk_ui_editor_debug.exe --selftest "G:/.../Bag/PanelBag.prefab" --export-sl
 build\vk_ui_editor_debug.exe --selftest "G:/.../Bag/PanelBag.prefab" --export-node 1 --copy-node 1
 :: → 节点 PNG 导出 ... （文件数 21，模式 raw）；已复制节点，可粘贴到UI编辑器和节点树 ...
 
-:: Lua 动态：动态控件数 + 渲染逐字节对拍（GUI 用 freetype，故 CLI 也指定同后端）
+:: Lua 动态：显式使用旧 CPU/freetype 口径，与 CLI 逐字节对拍
 ::   注意 GUI「显示背景图」默认已开，CLI 侧要对齐就加 --background；
 ::   该 prefab 有无背景图同图，所以这里加不加 --background 的 md5 是一样的
-build\vk_ui_editor_debug.exe --selftest "G:/.../Achievement/PanelAchievementContent.prefab" --lua --dump-rgba gui.rgba
+build\vk_ui_editor_debug.exe --selftest "G:/.../Achievement/PanelAchievementContent.prefab" --preview-renderer cpu --preview-text-backend freetype --lua --dump-rgba gui.rgba
 :: → selftest ok=1 ... dynamic=13
 prefab_preview_c++.exe render "G:/.../Achievement/PanelAchievementContent.prefab" --lua --background --text-backend freetype --out cli.png --dump-rgba cli.rgba
 :: → 两个 .rgba 的 md5 相同（99c2d794…）

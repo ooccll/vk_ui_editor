@@ -56,6 +56,7 @@ struct ApplicationOptions {
     int devCopyNodeIdx = -1;
     int shotFrames = 3;
     bool gpuPreviewEnabled = true;
+    std::string previewTextBackend = "cocos";
 };
 
 // 保留 Windows 宽字符参数与 argc 的原有边界判定。

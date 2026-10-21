@@ -195,6 +195,7 @@ TransformNode transformNodeOf(const Node& node) {
 
 MaskNode maskNodeOf(const Node& node) {
     MaskNode out;
+    out.hasLinear=node.hasLinear;out.linA=node.linA;out.linB=node.linB;out.linC=node.linC;out.linD=node.linD;
     out.worldScaleX = node.worldScaleX;
     out.worldScaleY = node.worldScaleY;
     out.worldRotationZ = node.worldRotationZ;
@@ -738,7 +739,8 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             // 复用已存 layout 时参考实现只调 _resolve_truetype_font_path（**不走**系统字体族
             // 回退）：系统字体的 Label 在这里会落到 _get_font 的默认链（本机是 msyh），
             // 于是"布局按 fontFamily 量、字形按默认链画"。这一点与重算分支不同，必须照抄。
-            fontFile = acquireFont(resolveTruetypeFontPath(data, *context.index)).file;
+            fontFile = context.raster && context.raster->usesEngineCanvas()
+                ? node.labelFontFile : acquireFont(resolveTruetypeFontPath(data, *context.index)).file;
         }
         // 探测扩展画布但不重排：同步平移像素笔位和绘制偏移，文档位置保持不变。
         LabelLayout expanded;
@@ -1064,7 +1066,10 @@ bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip
                     false, 1.0, 1.0, spriteTexture);
             }
         }
-        const Mask own = nodeMask(maskNodeOf(node), context.viewport, kind, inverted, threshold,
+        auto maskGeometry=maskNodeOf(node);
+        if (kind==1 && context.raster && context.raster->usesEngineCanvas())
+            maskGeometry.ellipseSegments=std::clamp(intField(data,"_segments",64),3,10000);
+        const Mask own = nodeMask(maskGeometry, context.viewport, kind, inverted, threshold,
                                   hasSpriteTexture ? &spriteTexture : nullptr);
         clipStorage = effectiveClip == nullptr ? own : intersectMasks(*effectiveClip, own);
         effectiveClip = &*clipStorage;
@@ -1411,7 +1416,10 @@ bool probeNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
                 out.reason="missing_mask_resource";return false;
             }
         }
-        Mask own=nodeMask(maskNodeOf(*p),context.viewport,kind,inverted,threshold,kind==2?&texture:nullptr);
+        auto maskGeometry=maskNodeOf(*p);
+        if(kind==1&&(options.probeGpuText||(context.raster&&context.raster->usesEngineCanvas())))
+            maskGeometry.ellipseSegments=std::clamp(intField(data,"_segments",64),3,10000);
+        Mask own=nodeMask(maskGeometry,context.viewport,kind,inverted,threshold,kind==2?&texture:nullptr);
         effective=effective?intersectMasks(*effective,own):std::move(own);
         out.maskNodes.push_back(p->idx);
     }
@@ -1427,6 +1435,30 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
                      ITextRaster* raster, Image& out, double& left, double& top,
                      std::string& err, const RenderOptions* probeOptions) {
     if (raster == nullptr) { err = "文字栅格后端不可用"; return false; }
+    auto* label=source.label();
+    if (raster->usesEngineCanvas() && label && !source.richText() &&
+        (!probeOptions || !probeOptions->probeUnclippedText) &&
+        !endsWithLower(resolveFontRefPath(label->json(),index),".fnt")) {
+        const LabelLayout* layout=source.labelLayout.get();
+        LabelLayout fresh;std::string fontFile=source.labelFontFile;
+        if (!layout || layout->width!=source.width || layout->height!=source.height) {
+            TextRefresh refresh;
+            if (!labelLayoutForNode(&source,index,refresh,fresh,fontFile) || !fresh.measured) {
+                err="Label 局部布局无法计算: "+source.name;return false;
+            }
+            layout=&fresh;
+        }
+        LabelPaintInput input;input.font.file=fontFile;
+        input.color[0]=uint8_t(source.colorR);input.color[1]=uint8_t(source.colorG);
+        input.color[2]=uint8_t(source.colorB);input.color[3]=uint8_t(source.colorA);
+        if (probeOptions) {
+            input.glyphOnly=probeOptions->probeGlyphOnly;
+            input.transparentStroke=probeOptions->probeTransparentStroke;
+        }
+        left=layout->left;top=layout->top;
+        if (paintLabel(*layout,input,*raster,out,err)) return true;
+        return err.empty();
+    }
     Node node = source;
     // Capture straight glyph colors independently of the destination blend.
     // The GPU applies the original component's factors when drawing this layer.

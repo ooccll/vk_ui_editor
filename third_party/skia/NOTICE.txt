@@ -14,5 +14,6 @@ C API 声明：third_party/skia-capi/*.h
       仅用于声明结构体/枚举与函数原型；函数符号在运行时由
       LoadLibrary + GetProcAddress 解析。
 
-打包注意：发布时需将 libSkiaSharp.dll 放在可执行文件同目录
-（或 third_party/skia/、skia/ 子目录，或在 PREFAB_PREVIEW_SKIA_DLL 中指定路径）。
+打包注意：GUI 已将此运行库内嵌到 EXE，按内容哈希释放到用户缓存并校验，
+不需要额外随附 DLL。CLI 和独立测试程序仍可从可执行文件同目录、
+third_party/skia/、skia/ 子目录或 PREFAB_PREVIEW_SKIA_DLL 指定路径加载。

@@ -2,7 +2,7 @@
 # tools/build_gui_imgui.sh — 构建 ImGui(Win32+D3D11) 前端；内核源码**进程内**静态链入
 #
 # 与 build_mingw.sh 同理：源文件列表从 build.cmd 解析，避免漂移；工具链仍是 zig c++（MSVC ABI），
-# 与内核一致，故可单进程链接；文本后端用内核内的 freetype，不需要 libSkiaSharp.dll。
+# 与内核一致，故可单进程链接；FreeType 静态链接，Skia 运行库内嵌到 EXE，仍单文件分发。
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"

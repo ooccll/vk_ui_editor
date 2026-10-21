@@ -1,4 +1,6 @@
 #include "app_icon_resource.h"
+#include "../src/embedded_resources.h"
 
 IDI_APP_ICON ICON "gui_imgui/resources/app_icon.ico"
 IDC_NODE_GRAB CURSOR "gui_imgui/resources/node_grab.cur"
+PR_RESOURCE_SKIA_DLL RCDATA "third_party/skia/libSkiaSharp.dll"

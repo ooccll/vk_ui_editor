@@ -425,7 +425,7 @@ void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRender
     frame.ro.sprites = st.preview.sprites;
     frame.ro.lua = st.preview.injectLua;
     frame.ro.dynamicOverlay = st.preview.dynamicOverlay;
-    frame.ro.textRasterBackend = "freetype";           // 零外部依赖（skia 需 libSkiaSharp.dll）
+    frame.ro.textRasterBackend = app.platform.previewTextBackend;
     // 复用常驻文本后端（UI 线程独占）：省掉每次渲染重开 FreeType 库与字体句柄。
     if (!st.preview.previewTextRaster) {
         std::string rasterErr;

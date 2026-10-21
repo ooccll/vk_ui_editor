@@ -12,6 +12,7 @@ struct PlatformState {
     ID3D11RenderTargetView* renderTarget = nullptr;
     HWND window = nullptr;
     bool gpuPreviewEnabled = true, closeRequested = false, pendingWindowFit = false;
+    std::string previewTextBackend = "cocos";
     bool wasMinimized = false;
     ui::NodeDragCursor nodeDragCursor;
     bool imeComposing = false, imeEnterHeld = false;

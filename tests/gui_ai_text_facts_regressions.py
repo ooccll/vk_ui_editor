@@ -16,6 +16,7 @@ PROJECT=OUT/"project"
 PREFABS=PROJECT/"assets/Prefab"
 FONT="60000000-0000-4000-8000-000000000001"
 ATLAS="60000000-0000-4000-8000-000000000002"
+TEXT_BACKEND="freetype"
 
 
 def fixture():
@@ -59,7 +60,7 @@ def run(exe,name,data,renderer="gpu",compare_ink=True):
         command(10,"measure.get",{"a":{"id":1},"b":{"id":2}}),
         command(11,"export.screenshot",{"path":str(after)}),action(11,"preview-checkpoint")]
     script.write_text(json.dumps(actions,ensure_ascii=False),encoding="utf-8")
-    p=subprocess.run([str(exe),"--no-state","--no-auto-index","--preview-renderer",renderer,"--ui-scale","1","--prefab-root",str(PREFABS),"--open",str(source),"--inspect-node","1",
+    p=subprocess.run([str(exe),"--no-state","--no-auto-index","--preview-renderer",renderer,"--preview-text-backend",TEXT_BACKEND,"--ui-scale","1","--prefab-root",str(PREFABS),"--open",str(source),"--inspect-node","1",
         "--shot",str(OUT/(name+"_ui.png")),"--shot-frames","18","--edit-script",str(script),"--edit-report",str(report)],cwd=ROOT,capture_output=True,timeout=90)
     assert p.returncode==0,(name,p.stdout.decode("utf-8",errors="replace"),p.stderr.decode("utf-8",errors="replace"))
     r=json.loads(report.read_text(encoding="utf-8"));rs=values(r)
@@ -157,13 +158,27 @@ def overflow_cases(exe):
         print("METRICS",name,metric["layoutSize"],metric["layoutBoxSize"],metric["overflow"],flush=True)
 
 
+def mask_segment_cases(exe):
+    for segments,inverted in ((4,False),(6,False),(10,False),(64,False),(4,True)):
+        data=fixture()
+        data[3].update({"_N$string":"WWWW", "_fontSize":70, "_lineHeight":80,
+                        "_N$file":None,"_isSystemFontUsed":True,"_N$fontFamily":"Arial"})
+        data[2]["_components"].append(ref(4))
+        data.append({"__type__":"cc.Mask","node":ref(2),"_enabled":True,"_type":1,
+                     "_segments":segments,"_N$inverted":inverted})
+        run(exe,f"polygon_{segments}_{inverted}",data)
+
+
 def main():
+    global TEXT_BACKEND
     parser=argparse.ArgumentParser();parser.add_argument("--exe",type=Path,default=ROOT/"gui_imgui/build/vk_ui_editor_debug.exe")
-    parser.add_argument("--group",choices=("all","bitmap","alpha","overflow"),default="all")
-    args=parser.parse_args();setup()
+    parser.add_argument("--text-backend",choices=("freetype","skia","cocos"),default="freetype")
+    parser.add_argument("--group",choices=("all","bitmap","alpha","overflow","masks"),default="all")
+    args=parser.parse_args();TEXT_BACKEND=args.text_backend;setup()
     if args.group in ("all","bitmap"):bitmap_cases(args.exe)
     if args.group in ("all","alpha"):alpha_cases(args.exe)
     if args.group in ("all","overflow"):overflow_cases(args.exe)
+    if args.group in ("all","masks"):mask_segment_cases(args.exe)
     print("All requested text fact regressions passed.",flush=True)
 
 

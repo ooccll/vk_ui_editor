@@ -34,6 +34,9 @@ public:
 
     // atlas_reader.get_sprite_image：解析纹理路径、解码（带缓存）、按帧裁切并处理旋转
     bool getSpriteImage(const SpriteMeta& info, Image& out);
+    // Borrow the decoded source texture for GPU atlas sampling. Valid for the
+    // lifetime of this cache; callers must not mutate the returned pixels.
+    const Image* getTextureImage(const std::string& texturePath);
 
     // 预解码一批纹理（并行）。解码结果与按需解码完全一致，只是把「逐张串行解码」
     // 提前并摊到多核上；解码失败的条目不入缓存，仍会在绘制时按原逻辑重试并计缺失。

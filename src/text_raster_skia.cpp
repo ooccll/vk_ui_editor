@@ -10,6 +10,8 @@
 // Skia 以动态库形式在运行时加载（LoadLibrary + GetProcAddress），构建不引入链接期依赖；
 // 缺失或加载失败时工厂返回 nullptr，调用方可回退到 freetype 后端。
 #include "text_raster_skia.h"
+#include "sha256.h"
+#include "embedded_resources.h"
 
 #include <windows.h>
 
@@ -33,6 +35,7 @@ struct Api {
     void (*fontmgr_unref)(sk_fontmgr_t*) = nullptr;
     sk_font_t* (*font_new_with_values)(sk_typeface_t*, float, float, float) = nullptr;
     void (*font_set_subpixel)(sk_font_t*, bool) = nullptr;
+    void (*font_set_baseline_snap)(sk_font_t*, bool) = nullptr;
     void (*font_set_edging)(sk_font_t*, sk_font_edging_t) = nullptr;
     void (*font_set_hinting)(sk_font_t*, sk_font_hinting_t) = nullptr;
     void (*font_delete)(sk_font_t*) = nullptr;
@@ -51,6 +54,7 @@ struct Api {
                                             float, int, const sk_rect_t*,
                                             sk_textblob_builder_runbuffer_t*) = nullptr;
     sk_textblob_t* (*textblob_builder_make)(sk_textblob_builder_t*) = nullptr;
+    void (*textblob_unref)(sk_textblob_t*) = nullptr;
     void (*textblob_builder_delete)(sk_textblob_builder_t*) = nullptr;
     void (*canvas_draw_text_blob)(sk_canvas_t*, sk_textblob_t*, float, float,
                                   const sk_paint_t*) = nullptr;
@@ -91,6 +95,14 @@ sk_font_hinting_t hintingFromEnv() {
     return NORMAL_SK_FONT_HINTING;
 }
 
+bool fontFlagFromEnv(const char* name,bool fallback) {
+    char value[8];
+    const DWORD count=GetEnvironmentVariableA(name,value,sizeof(value));
+    if (count==1 && value[0]=='0') return false;
+    if (count==1 && value[0]=='1') return true;
+    return fallback;
+}
+
 std::string toUtf8(const std::wstring& wide) {
     if (wide.empty()) return std::string();
     const int size = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()),
@@ -101,11 +113,47 @@ std::string toUtf8(const std::wstring& wide) {
     return out;
 }
 
-std::vector<std::wstring> dllCandidates() {
+std::wstring embeddedRuntime(std::string& error) {
+    const HMODULE module=GetModuleHandleW(nullptr);
+    const HRSRC resource=FindResourceW(module,MAKEINTRESOURCEW(PR_RESOURCE_SKIA_DLL),MAKEINTRESOURCEW(10));
+    if (!resource) return {}; // CLI/test binaries can continue using an external runtime.
+    const HGLOBAL loaded=LoadResource(module,resource);
+    const DWORD size=SizeofResource(module,resource);
+    const auto* data=loaded?static_cast<const char*>(LockResource(loaded)):nullptr;
+    if (!data || !size) {error="无法读取内嵌文字运行库";return {};}
+    const std::string bytes(data,size);
+    const auto digest=sha256Hex(bytes);
+    const auto root=userDataDir();
+    if (root.empty()) {error="无法确定文字运行库缓存目录";return {};}
+    const auto directory=u8path(root)/"runtime"/"skia"/digest;
+    const auto target=directory/"libSkiaSharp.dll";
+    std::string actual,ignored;
+    if (fileSha256Hex(target,actual,ignored) && actual==digest) return target.wstring();
+    std::error_code ec;fs::create_directories(directory,ec);
+    if (ec) {error="无法创建文字运行库缓存目录: "+ec.message();return {};}
+    // writeFileBin already stages and atomically replaces its destination.
+    // Wrapping it in writeFileAtomic adds a second suffix and can exceed
+    // MAX_PATH even when the actual cache path fits in a deep user profile.
+    if (!writeFileBin(target,bytes,error)) {
+        // A concurrent instance may have published and loaded the same DLL.
+        // Accept only the exact embedded bytes, never a partially written file.
+        if (!fileSha256Hex(target,actual,ignored) || actual!=digest) return {};
+    }
+    if (!fileSha256Hex(target,actual,error) || actual!=digest) {
+        error="内嵌文字运行库校验失败";return {};
+    }
+    error.clear();return target.wstring();
+}
+
+std::vector<std::wstring> dllCandidates(std::string& embeddedError) {
     std::vector<std::wstring> out;
     wchar_t envBuf[32768];
     const DWORD envLen = GetEnvironmentVariableW(L"PREFAB_PREVIEW_SKIA_DLL", envBuf, 32768);
     if (envLen > 0 && envLen < 32768) out.emplace_back(envBuf);
+
+    const auto embedded=embeddedRuntime(embeddedError);
+    if (!embedded.empty()) out.push_back(embedded);
+    else if (!embeddedError.empty()) return out;
 
     wchar_t exeBuf[MAX_PATH];
     const DWORD n = GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
@@ -133,12 +181,13 @@ void resolve(HMODULE lib, const char* name, T& target, std::string& missing) {
 Api& api() {
     static Api instance = [] {
         Api a;
-        for (const std::wstring& path : dllCandidates()) {
+        std::string embeddedError;
+        for (const std::wstring& path : dllCandidates(embeddedError)) {
             a.lib = LoadLibraryW(path.c_str());
             if (a.lib != nullptr) break;
         }
         if (a.lib == nullptr) {
-            a.error = "无法加载 libSkiaSharp.dll（可用 PREFAB_PREVIEW_SKIA_DLL 指定路径）";
+            a.error = embeddedError.empty()?"无法加载 libSkiaSharp.dll（可用 PREFAB_PREVIEW_SKIA_DLL 指定路径）":embeddedError;
             return a;
         }
         std::string missing;
@@ -147,6 +196,7 @@ Api& api() {
         resolve(a.lib, "sk_fontmgr_unref", a.fontmgr_unref, missing);
         resolve(a.lib, "sk_font_new_with_values", a.font_new_with_values, missing);
         resolve(a.lib, "sk_font_set_subpixel", a.font_set_subpixel, missing);
+        resolve(a.lib, "sk_font_set_baseline_snap", a.font_set_baseline_snap, missing);
         resolve(a.lib, "sk_font_set_edging", a.font_set_edging, missing);
         resolve(a.lib, "sk_font_set_hinting", a.font_set_hinting, missing);
         resolve(a.lib, "sk_font_delete", a.font_delete, missing);
@@ -160,6 +210,7 @@ Api& api() {
         resolve(a.lib, "sk_textblob_builder_alloc_run_text", a.textblob_builder_alloc_run_text,
                 missing);
         resolve(a.lib, "sk_textblob_builder_make", a.textblob_builder_make, missing);
+        resolve(a.lib, "sk_textblob_unref", a.textblob_unref, missing);
         resolve(a.lib, "sk_textblob_builder_delete", a.textblob_builder_delete, missing);
         resolve(a.lib, "sk_canvas_draw_text_blob", a.canvas_draw_text_blob, missing);
         resolve(a.lib, "sk_paint_new", a.paint_new, missing);
@@ -181,7 +232,8 @@ Api& api() {
 
 class SkiaRaster : public ITextRaster {
 public:
-    SkiaRaster(Api* api, sk_fontmgr_t* mgr) : api_(api), mgr_(mgr) {}
+    SkiaRaster(Api* api, sk_fontmgr_t* mgr, bool engineCanvas) : api_(api), mgr_(mgr), engineCanvas_(engineCanvas) {}
+    bool usesEngineCanvas() const override { return engineCanvas_; }
     ~SkiaRaster() override {
         for (auto& entry : typefaces_) {
             if (entry.second != nullptr) api_->typeface_unref(entry.second);
@@ -208,10 +260,15 @@ public:
             err = "sk_font_new_with_values 失败";
             return false;
         }
-        api_->font_set_subpixel(font, true);
-        api_->font_set_edging(font, ANTIALIAS_SK_FONT_EDGING);
+        api_->font_set_subpixel(font, engineCanvas_ || fontFlagFromEnv("PREFAB_PREVIEW_SKIA_SUBPIXEL",true));
+        api_->font_set_baseline_snap(font, engineCanvas_ || fontFlagFromEnv("PREFAB_PREVIEW_SKIA_BASELINE_SNAP",true));
+        // On a transparent surface LCD edging selects DirectWrite's ClearType
+        // coverage reduced to A8, rather than its distinct grayscale rasterizer.
+        // This matches the captured Creator Canvas2D glyph masks on Windows.
+        api_->font_set_edging(font, (engineCanvas_ || fontFlagFromEnv("PREFAB_PREVIEW_SKIA_LCD",false))
+            ? SUBPIXEL_ANTIALIAS_SK_FONT_EDGING : ANTIALIAS_SK_FONT_EDGING);
         // hinting 可用环境变量覆盖，便于对引擎做 A/B（默认与 skia_worker.py 一致）
-        api_->font_set_hinting(font, hintingFromEnv());
+        api_->font_set_hinting(font, engineCanvas_ ? NORMAL_SK_FONT_HINTING : hintingFromEnv());
 
         const int count = api_->font_text_to_glyphs(font, text.data(), text.size(),
                                                     UTF8_SK_TEXT_ENCODING, nullptr, 0);
@@ -299,8 +356,8 @@ public:
             api_->canvas_draw_text_blob(canvas, blob, baselineX, baselineY, fill);
         }
         api_->paint_delete(fill);
-        if (blob != nullptr) api_->textblob_builder_delete(builder);
-        else api_->textblob_builder_delete(builder);
+        if (blob != nullptr) api_->textblob_unref(blob);
+        api_->textblob_builder_delete(builder);
         api_->surface_unref(surface);
         api_->font_delete(font);
 
@@ -309,7 +366,7 @@ public:
         out.offsetX = offsetX;
         out.offsetY = offsetY;
         out.pixels.resize(static_cast<size_t>(maskW) * maskH);
-        const double gamma = maskGammaFromEnv();
+        const double gamma = engineCanvas_ ? 1.0 : maskGammaFromEnv();
         for (size_t i = 0; i < out.pixels.size(); i++) {
             const uint8_t a = rgba[i * 4 + 3];
             if (gamma == 1.0 || a == 0 || a == 255) {
@@ -339,12 +396,13 @@ private:
 
     Api* api_;
     sk_fontmgr_t* mgr_ = nullptr;
+    bool engineCanvas_ = false;
     std::map<std::string, sk_typeface_t*> typefaces_;
 };
 
 }   // namespace
 
-std::unique_ptr<ITextRaster> createSkiaTextRaster(std::string& err) {
+std::unique_ptr<ITextRaster> createSkiaTextRaster(std::string& err, bool engineCanvas) {
     Api& a = api();
     if (!a.loaded) {
         err = a.error;
@@ -355,7 +413,7 @@ std::unique_ptr<ITextRaster> createSkiaTextRaster(std::string& err) {
         err = "sk_fontmgr_create_default 失败";
         return nullptr;
     }
-    return std::unique_ptr<ITextRaster>(new SkiaRaster(&a, mgr));
+    return std::unique_ptr<ITextRaster>(new SkiaRaster(&a, mgr, engineCanvas));
 }
 
 bool skiaTextRasterAvailable(std::string& reason) {
