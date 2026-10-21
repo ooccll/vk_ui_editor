@@ -665,6 +665,42 @@ void announceAiCompletion(Application& app) {
     aiCompletionMessage(app, "编辑已完成：");
 }
 
+static int aiPropertyNode(const inspector::EditDocument& document, int id) {
+    const auto& objects = document.doc.arr;
+    auto validNode = [&](int node) { return document.validObject(node) && isNode(objects[node]); };
+    if (validNode(id)) return id;
+    const int direct = nodeOfComponent(objects, id);
+    if (validNode(direct)) return direct;
+    if (inspector::objectType(objects[id]) == "cc.Prefab") {
+        const int root = refId(objects[id].value("data", ordered_json()));
+        return validNode(root) ? root : -1;
+    }
+
+    const bool internal = inspector::isValueObjectType(inspector::objectType(objects[id]));
+    std::set<int> seen;
+    auto contains = [&](auto&& self, const ordered_json& value) -> bool {
+        const int referenced = refId(value);
+        if (referenced == id) return true;
+        if (document.validObject(referenced) && inspector::isValueObjectType(inspector::objectType(objects[referenced])) &&
+            seen.insert(referenced).second && self(self, objects[referenced])) return true;
+        if (value.is_structured()) for (const auto& child : value) if (self(self, child)) return true;
+        return false;
+    };
+    for (int node = 0; node < static_cast<int>(objects.size()); ++node) if (validNode(node)) {
+        // PrefabInfo.root is the whole prefab root; _prefab identifies its actual node.
+        if (refId(objects[node].value("_prefab", ordered_json())) == id) return node;
+        for (int component : compIds(objects, node)) {
+            if (component == id) return node;
+            // Lua tables, constants and event handlers may be nested inside components.
+            if (internal && document.validObject(component)) {
+                seen.clear();
+                if (contains(contains, objects[component])) return node;
+            }
+        }
+    }
+    return -1;
+}
+
 static std::string aiToolNodeName(Application& app, const std::string& tool, const ordered_json& args, const ordered_json& result) {
     const bool tree = tool == "prefab_get_tree";
     const bool properties = tool == "prefab_get_properties";
@@ -702,7 +738,7 @@ static std::string aiToolNodeName(Application& app, const std::string& tool, con
         if (!document.validObject(id) || document.objectToken(id) != token) return {};
         if (!isNode(document.doc.arr[id])) {
             if (!properties) return {};
-            id = refId(document.doc.arr[id].value("node", ordered_json()));
+            id = aiPropertyNode(document, id);
         }
         if (document.validObject(id) && isNode(document.doc.arr[id])) return document.doc.arr[id].value("_name", "");
     } catch (const std::exception&) {
