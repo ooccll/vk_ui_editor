@@ -44,7 +44,7 @@ void prepareUiFrame(Application& app, WorkspaceState& st, bool& wantQuit) {
     st.panels.canvasFocused = st.panels.inspectorFocused = false;
     // 输入控件绘制前记录，避免本帧提交/失焦后同一个按键又触发导航。
     const auto& inputContext = *ImGui::GetCurrentContext();
-    st.panels.navigationTextInputBlocked = ImGui::GetIO().WantTextInput ||
+    st.panels.navigationTextInputBlocked = aiHistoryTextFocused(app, st) || ImGui::GetIO().WantTextInput ||
         (inputContext.ActiveId != 0 && inputContext.InputTextState.ID == inputContext.ActiveId);
     st.panels.treeVisiblePaths.clear();
     cancelInvalidNodeDrag(st);

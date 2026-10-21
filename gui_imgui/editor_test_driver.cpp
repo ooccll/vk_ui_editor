@@ -249,6 +249,8 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
     details["selected"] = st.selection.selectedNodeId; details["ai_busy"] = aiDocumentBusy(app, st);
     auto& conversation = aiConversation(app, st);
     details["currentConversation"] = conversation.key; details["draft"] = conversation.input; details["inputHeight"] = conversation.inputHeight;
+    details["aiTextSelection"] = aiHistorySelectedText(conversation);
+    details["aiTextFocused"] = aiHistoryTextFocused(app, st);
     details["aiHistoryScrollY"] = conversation.historyScrollY; details["aiHistoryScrollMaxY"] = conversation.historyScrollMaxY;
     details["modelMenuOpen"] = st.automation.testControls.count("ai-model-default") != 0;
     details["model"] = app.ai.preferences[app.ai.provider].model; details["effort"] = app.ai.preferences[app.ai.provider].effort;
@@ -509,6 +511,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
             static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
                 {"keypad-enter", ImGuiKey_KeypadEnter},
                 {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},
+                {"home", ImGuiKey_Home}, {"end", ImGuiKey_End},
                 {"backspace", ImGuiKey_Backspace}, {"tab", ImGuiKey_Tab}, {"t", ImGuiKey_T}, {"w", ImGuiKey_W},
                 {"h", ImGuiKey_H}, {"z", ImGuiKey_Z}, {"y", ImGuiKey_Y}, {"f2", ImGuiKey_F2},
                 {"del", ImGuiKey_Delete}, {"shift", ImGuiMod_Shift}};

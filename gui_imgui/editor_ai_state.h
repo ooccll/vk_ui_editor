@@ -1,5 +1,6 @@
 #pragma once
 #include "editor_common.h"
+#include "editor_ai_text.h"
 #include <set>
 
 namespace editor {
@@ -35,7 +36,7 @@ struct AiMessage {
     uint64_t id = 0;
     std::string role, text, turnId, displayed;
     std::vector<std::string> attachments;
-    std::vector<char> buffer;
+    AiTextLayout textLayout;
     std::vector<AiDocumentChanges> documents;
     bool canRestore = false;
     std::string restoreText;
@@ -54,6 +55,7 @@ struct AiConversation {
     // when a turn is frozen for the provider request.
     std::map<uint64_t, ID3D11ShaderResourceView*> attachmentTextures;
     std::vector<AiMessage> messages;
+    AiTextSelection textSelection;
     std::vector<std::string> skills;
     uint64_t nextMessage = 1;
     uint64_t nextAttachment = 1;

@@ -9,6 +9,7 @@
 #include "editor_tree_panel.h"
 #include "editor_shortcuts.h"
 #include "editor_layout.h"
+#include "editor_ai_text.h"
 
 namespace editor {
 void handleShortcuts(Application& app, WorkspaceState& st) {
@@ -46,7 +47,7 @@ void handleShortcuts(Application& app, WorkspaceState& st) {
     }
     // 文件导航只接受列表或搜索框的实际焦点；搜索输入时仅放行上下键。
     ImGuiContext& g = *ImGui::GetCurrentContext();
-    const bool textInputActive = io.WantTextInput ||
+    const bool textInputActive = aiHistoryTextFocused(app, st) || io.WantTextInput ||
         (g.ActiveId != 0 && g.InputTextState.ID == g.ActiveId);
     const bool searchFocused = st.search.searchInputId != 0 &&
         (g.ActiveId == st.search.searchInputId ||

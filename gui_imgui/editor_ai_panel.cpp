@@ -15,7 +15,6 @@ static bool aiTextField(const char* label, std::string& text);
 static float aiMenuButtonWidth(const char* label);
 static bool aiMenuButton(const std::string& label, const char* id, float width = 0);
 static std::string aiAllText(const AiConversation& conversation);
-static float aiMessageHeight(const std::string& text, float width, const ImVec2& padding);
 static void aiSelectableMessage(Application& app, WorkspaceState& st, AiMessage& message, AiConversation& conversation, bool addSpacing = true);
 static void aiDrawHumanInteraction(Application& app, WorkspaceState& st, AiConversation& conversation);
 static void aiScanSkills(Application& app);
@@ -297,43 +296,14 @@ static std::string aiAllText(const AiConversation& conversation) {
     return text;
 }
 
-static float aiMessageHeight(const std::string& text, float width, const ImVec2& padding) {
-    // InputTextMultiline reserves ScrollbarSize even without a scrollbar and
-    // starts the text at FramePadding.x. Match its wrap algorithm (including
-    // indentation and trailing blank lines), rather than CalcTextSize's wrapping.
-    const float wrapWidth = std::max(1.0f, std::floor(width) - padding.x - ImGui::GetStyle().ScrollbarSize);
-    const char* begin = text.c_str();
-    const char* end = begin + text.size();
-    int lines = 0;
-    for (const char* p = begin; p < end;) {
-        ++lines;
-        p = ImFontCalcWordWrapPositionEx(ImGui::GetFont(), ImGui::GetFontSize(), p, end, wrapWidth, ImDrawTextFlags_WrapKeepBlanks);
-        if (p < end && *p == '\n') ++p;
-    }
-    if (lines == 0 || (!text.empty() && text.back() == '\n')) ++lines;
-    return std::ceil(lines * ImGui::GetTextLineHeight() + padding.y * 2);
-}
-
 static void aiSelectableMessage(Application& app, WorkspaceState& st, AiMessage& message, AiConversation& conversation, bool addSpacing ) {
     // Streaming may emit separators without a response before a tool call.
     // Keep those chunks for subsequent deltas, but do not render an empty card.
     if (message.role == "AI" && message.text.find_first_not_of(" \t\r\n") == std::string::npos) return;
     ImGui::PushID(int(message.id));
     const bool human = message.role == "你";
-    const bool showRole = !human && message.role != "AI" && message.role != "操作";
-    if (showRole)
-        ImGui::TextColored(ImColor(message.role == "错误" ? IM_COL32(245, 120, 100, 255) : palette::kTextDim), "%s", message.role.c_str());
-    const auto id = ImGui::GetID("##message");
-    const bool selecting = ImGui::GetActiveID() == id;
-    // Freeze the displayed buffer while selecting. New deltas remain in text and
-    // become visible on blur, so an incoming chunk cannot move a user's selection.
-    if (message.buffer.empty() || (!selecting && message.displayed != message.text)) {
-        message.displayed = message.text;
-        message.buffer.assign(message.displayed.begin(), message.displayed.end()); message.buffer.push_back(0);
-    }
     const float width = ImGui::GetContentRegionAvail().x;
     const ImVec2 padding(2 * app.theme.scale, addSpacing ? 3 * app.theme.scale : 0);
-    const float height = aiMessageHeight(message.displayed, width, padding);
     if (human) {
         ImGui::PushStyleColor(ImGuiCol_FrameBg, palette::kAccent);
         ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, palette::kAccentHover);
@@ -344,22 +314,25 @@ static void aiSelectableMessage(Application& app, WorkspaceState& st, AiMessage&
     } else ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
     if (!addSpacing) ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, padding);
-    ImGui::InputTextMultiline("##message", message.buffer.data(), message.buffer.size(), ImVec2(width, height), ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
+    aiHistoryTextDraw(conversation, message, width);
     ImGui::PopStyleVar();
     if (!addSpacing) ImGui::PopStyleVar();
     if (human) { ImGui::PopStyleVar(2); ImGui::PopStyleColor(4); }
     else ImGui::PopStyleColor();
-    if (!message.attachments.empty()) {
-        ImGui::TextDisabled("附件：%s", [&] { std::string names; for (size_t i = 0; i < message.attachments.size(); ++i) { if (i) names += "、"; names += message.attachments[i]; } return names; }().c_str());
-    }
     recordUiControl(st, "ai-message:" + std::to_string(message.id));
-    if (ImGui::IsItemActive()) { conversation.follow = false; if (message.displayed != message.text) conversation.unread = true; }
     const auto rectMin = ImGui::GetItemRectMin(), rectMax = ImGui::GetItemRectMax();
-    if (ImGui::IsMouseHoveringRect(rectMin, rectMax) && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) ImGui::OpenPopup("message-menu");
+    if (ImGui::IsMouseHoveringRect(rectMin, rectMax) && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) ImGui::OpenPopup("message-menu");
     if (ImGui::BeginPopup("message-menu")) {
+        conversation.textSelection.contextMenu = true;
+        const auto selected = aiHistorySelectedText(conversation);
+        if (ImGui::MenuItem("复制选中文字", nullptr, false, !selected.empty())) ImGui::SetClipboardText(selected.c_str());
+        recordUiControl(st, "ai-copy-selection");
         if (ImGui::MenuItem("复制本条消息")) ImGui::SetClipboardText(message.text.c_str());
         if (ImGui::MenuItem("复制整段对话")) ImGui::SetClipboardText(aiAllText(conversation).c_str());
         ImGui::EndPopup();
+    }
+    if (!message.attachments.empty()) {
+        ImGui::TextDisabled("附件：%s", [&] { std::string names; for (size_t i = 0; i < message.attachments.size(); ++i) { if (i) names += "、"; names += message.attachments[i]; } return names; }().c_str());
     }
     if (message.canRestore) {
         const bool occupied = !conversation.input.empty() || !conversation.draftAttachments.empty();
@@ -643,6 +616,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const float bottomH = inputH + fixedBottomH;
     const float historyH = std::max(40 * app.theme.scale, ImGui::GetContentRegionAvail().y - bottomH);
     ImGui::BeginChild("##ai-history", ImVec2(0, historyH));
+    aiHistoryTextBegin(conversation, st.workspaceId);
     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::GetIO().MouseWheel > 0) conversation.follow = false;
     if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 2 * app.theme.scale && ImGui::GetIO().MouseWheel < 0) conversation.follow = true;
     if (conversation.messages.empty()) ImGui::TextWrapped("描述你的需求，AI 将读取上下文并按要求回答或修改当前预制。修改后由你保存。");
@@ -652,6 +626,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
         aiSelectableMessage(app, st, message, conversation, !operation);
         if (operation && (i + 1 == conversation.messages.size() || conversation.messages[i + 1].role != "操作")) ImGui::Spacing();
     }
+    aiHistoryTextEnd(conversation);
     aiDrawHumanInteraction(app, st, conversation);
     if (conversation.scroll) {
         if (conversation.follow) { ImGui::SetScrollHereY(1); conversation.unread = false; } else conversation.unread = true;
