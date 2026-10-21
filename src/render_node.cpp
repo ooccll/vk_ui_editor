@@ -465,7 +465,7 @@ void renderExternalImage(const Node& node, const Viewport& vp, Image& out,
         for (int k=0;k<4;++k)
             rgba[k]=(source.at(ix,iy)[k]*(1-fx)+source.at(jx,iy)[k]*fx)*(1-fy)
                    +(source.at(ix,jy)[k]*(1-fx)+source.at(jx,jy)[k]*fx)*fy;
-        const double alpha=rgba[3]/255.*opacity/255.*(mask ? mask->at(x,y)/255. : 1.);
+        const double alpha=rgba[3]/255.*std::floor(opacity)/255.*(mask ? mask->at(x,y)/255. : 1.);
         auto* pixel=out.at(x,y);
         const int tint[3]={node.colorR,node.colorG,node.colorB};
         for (int k=0;k<3;++k) pixel[k]=uint8_t(std::clamp(std::lround(rgba[k]*tint[k]/255.*alpha+pixel[k]*(1-alpha)),0l,255l));
@@ -474,7 +474,7 @@ void renderExternalImage(const Node& node, const Viewport& vp, Image& out,
 }
 
 void modulateProbeTextOpacity(Image& image,double opacity) {
-    const double factor=std::clamp(opacity,0.,255.)/255.;
+    const double factor=std::floor(std::clamp(opacity,0.,255.))/255.;
     if(factor==1)return;
     // GPU text textures already carry glyph/style/color alpha. Node and ancestor
     // opacity tint that texture after sampling; they must not replace color alpha.

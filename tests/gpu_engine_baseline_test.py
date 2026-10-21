@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from gpu_engine_baseline import compare_png, inspect_case, sha256, strict_pass, verify_engine_replay
+from gpu_engine_baseline import compare_png, inspect_case, sha256, strict_pass, verify_engine_replay, audit_unresolved_resources
 
 
 class StrictBaselineTest(unittest.TestCase):
@@ -57,6 +57,25 @@ class StrictBaselineTest(unittest.TestCase):
             proof["exporterSnapshotSha256"] = "new-exporter"
             (replay / "verification.json").write_text(json.dumps(proof))
             self.assertFalse(verify_engine_replay(replay, refs, record)["verified"])
+
+    def test_historical_null_bindings_are_audited_without_changing_inputs(self):
+        state = {"sourcePrefab": {"objects": [{"_spriteFrame": {"__uuid__": "absent"}},
+                                               {"_spriteFrame": {"__uuid__": "present"}}]},
+                 "nodes": [{"components": [{"sourceObjectIndex": 0, "spriteFrame": None},
+                                            {"sourceObjectIndex": 1, "spriteFrame": {"uuid": "present"}}]}]}
+        def diagnostic(uuid):
+            return {"code": "sprite-frame-unresolved", "details": {"uuid": uuid}}
+        before = json.dumps(state)
+        probe = {"status": "missing-resources", "missingSpriteFrames": 1, "diagnostics": [diagnostic("absent")]}
+        audit = audit_unresolved_resources(state, probe)
+        complete = {"probe": probe, "resourceAudit": audit, "gpu": {"exact": True},
+                    "engineReplay": {"exact": True, "verified": True}}
+        self.assertTrue(strict_pass([complete], 1))
+        self.assertEqual(json.dumps(state), before)
+        probe["diagnostics"].append(diagnostic("present"));probe["missingSpriteFrames"] = 2
+        complete["resourceAudit"] = audit_unresolved_resources(state, probe)
+        self.assertFalse(strict_pass([complete], 1))
+        self.assertEqual(complete["resourceAudit"]["unexpected"], ["present"])
 
     def test_historical_objects_survive_current_prefab_changes(self):
         with tempfile.TemporaryDirectory() as folder:

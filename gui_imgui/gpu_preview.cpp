@@ -647,7 +647,8 @@ struct GpuPreview::Impl {
         }
         if (!t) return failure.empty();
         const int src=integer(data,"_srcBlendFactor",770), dst=integer(data,"_dstBlendFactor",771);
-        Parameters p; p.tint[0]=n.colorR/255.f; p.tint[1]=n.colorG/255.f; p.tint[2]=n.colorB/255.f; p.tint[3]=float(opacity/255);
+        // Creator packs cascaded opacity into the vertex color's alpha byte.
+        Parameters p; p.tint[0]=n.colorR/255.f; p.tint[1]=n.colorG/255.f; p.tint[2]=n.colorB/255.f; p.tint[3]=float(std::floor(opacity)/255);
         // Creator stores SpriteExt flags for the game exporter; the component
         // has no rendering behavior. Node reflections are already in m.
         auto patch=[&](double x,double y,double w,double h,double u0,double v0,double u1,double v1) {
@@ -800,7 +801,7 @@ struct GpuPreview::Impl {
             t=put(key,image,l,top); if (!t) return false;
         }
         if ((!recording && !t->srv && t->parts.empty()) || t->w<=0 || t->h<=0) return true;
-        Parameters p; p.tint[3]=float(opacity/255);
+        Parameters p; p.tint[3]=float(std::floor(opacity)/255);
         auto q=quad(m,t->left,t->top,t->w,t->h);
         auto* comp=n.label()?n.label():n.richText();
         return !visible(q) || draw(q,t,clip,p,integer(comp->json(),"_srcBlendFactor",770),integer(comp->json(),"_dstBlendFactor",771));
@@ -890,7 +891,9 @@ struct GpuPreview::Impl {
     bool node(pr::Node& n,Texture* parent,double inherited,size_t level) {
         if (n.externalImage && !options->showReferenceImages) return true;
         if (options->hiddenNodes.count(n.idx) || (!n.active && !options->forcedVisibleNodes.count(n.idx))) return true;
-        const double opacity=inherited*std::clamp(n.opacity,0.,255.)/255.; if (opacity<=.5) return true;
+        const double nodeOpacity=std::clamp(n.opacity,0.,255.);
+        const double opacity=inherited*nodeOpacity; if (opacity<=.5) return true;
+        const double childOpacity=inherited*(nodeOpacity/255.);
         auto m=transform(n,options->scale,activeView.logicalHeight);
         m.a*=activeView.scaleX;m.b*=activeView.scaleX;m.c*=activeView.scaleY;m.d*=activeView.scaleY;
         m.x=(m.x-activeView.cameraX)*activeView.scaleX;m.y=(m.y-activeView.cameraY)*activeView.scaleY;
@@ -921,11 +924,11 @@ struct GpuPreview::Impl {
         }
         if (!nodeSprite(n,clip,opacity,m) || !text(n,clip,opacity,m)) return false;
         stats->drawnNodes++;
-        for (auto* child:n.children) if (!node(*child,clip,opacity,nextLevel)) return false;
+        for (auto* child:n.children) if (!node(*child,clip,childOpacity,nextLevel)) return false;
         if (options->lua) for (auto& dc:n.dynamicChildren) if (dc.node) {
             if (options->dynamicOverlay && !overlay(*dc.node,dc.conditional,false)) return false;
             // Dynamic roots intentionally do not inherit the host's mask (CPU semantics).
-            if (!node(*dc.node,nullptr,opacity,nextLevel)) return false;
+            if (!node(*dc.node,nullptr,childOpacity,nextLevel)) return false;
             if (options->dynamicOverlay && !overlay(*dc.node,dc.conditional,true)) return false;
         }
         return true;
@@ -1074,7 +1077,7 @@ struct GpuPreview::Impl {
         bindPipeline();
         startTimer();
         externalUsed.clear();
-        const bool ok=node(*root,nullptr,255,0);
+        const bool ok=node(*root,nullptr,1,0);
         for (auto it=externalTextures.begin();it!=externalTextures.end();) {
             if (!externalUsed.count(it->first)) it=externalTextures.erase(it); else ++it;
         }
@@ -1118,7 +1121,7 @@ std::shared_ptr<const GpuPreview::PreparedFrame> GpuPreview::prepare(
     recorder.assetIndex=&index;recorder.atlas=&atlas;recorder.options=&options;recorder.stats=&stats;
     recorder.target=recorder.makeTexture(recorder.activeView.width,recorder.activeView.height,nullptr,true);
     pr::Image pixel(1,1,255,255,255,255);recorder.white=recorder.makeTexture(1,1,&pixel);
-    if (!recorder.target || !recorder.white || !recorder.node(*root,nullptr,255,0)) {
+    if (!recorder.target || !recorder.white || !recorder.node(*root,nullptr,1,0)) {
         if (budgetExceeded) *budgetExceeded=recorder.recordingBudgetExceeded;
         error=recorder.failure.empty()?"GPU 画面准备失败":recorder.failure;return {};
     }

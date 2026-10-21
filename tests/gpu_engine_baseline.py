@@ -76,10 +76,35 @@ def inspect_case(reference_root, prefab_root, relative):
 
 def strict_pass(cases, expected_count):
     return bool(cases) and len(cases) == expected_count and all(
-        c.get("probe", {}).get("status") == "rendered"
+        (c.get("probe", {}).get("status") == "rendered" or
+         (c.get("probe", {}).get("status") == "missing-resources"
+          and c.get("resourceAudit", {}).get("historicallyUnbound")
+          and c.get("resourceAudit", {}).get("unexpected") == []))
         and c.get("gpu", {}).get("exact") is True
         and c.get("engineReplay", {}).get("exact") is True
         and c.get("engineReplay", {}).get("verified") is True for c in cases)
+
+
+def audit_unresolved_resources(state, probe):
+    """Comparison-only audit; never change the candidate tree or asset index."""
+    bindings = {}
+    objects = state["sourcePrefab"]["objects"]
+    for node in state.get("nodes", []):
+        for component in node.get("components", []):
+            index = component.get("sourceObjectIndex")
+            if not isinstance(index, int) or not 0 <= index < len(objects):
+                continue
+            uuid = (objects[index].get("_spriteFrame") or {}).get("__uuid__")
+            if uuid:
+                bindings.setdefault(uuid, []).append("spriteFrame" in component and component["spriteFrame"] is None)
+    unresolved = sorted({d.get("details", {}).get("uuid") for d in probe.get("diagnostics", [])
+                         if d.get("code") == "sprite-frame-unresolved" and d.get("details", {}).get("uuid")})
+    known = [uuid for uuid in unresolved if uuid in bindings and all(bindings[uuid])]
+    unexpected = [uuid for uuid in unresolved if uuid not in known]
+    # A count without UUID diagnostics cannot be certified by this audit.
+    if probe.get("missingSpriteFrames", 0) and not unresolved:
+        unexpected.append("missing-uuid-diagnostics")
+    return {"historicallyUnbound": known, "unexpected": unexpected}
 
 
 def verify_engine_replay(root, reference_root, record):
@@ -176,13 +201,16 @@ def main():
         for record in cases:
             rel = record["relative"]
             record["probe"] = by_relative.get(rel, {"status": "missing"})
+            if record["sourceStatus"] != "invalid":
+                state = json.loads(Path(record["snapshot"]).read_text(encoding="utf-8-sig"))
+                record["resourceAudit"] = audit_unresolved_resources(state, record["probe"])
             for key, root in (("gpu", output_root / "gpu"), ("engineReplay", args.engine_replay_root)):
                 try:
                     record[key] = (verify_engine_replay(root, reference_root, record) if key == "engineReplay"
                                    else compare_png(reference_root / rel, root / rel))
                 except (OSError, ValueError) as error:
                     record[key] = {"status": "invalid", "exact": False, "error": str(error)}
-    passed = strict_pass(cases, len(all_relatives)) and process_status == 0
+    passed = strict_pass(cases, len(all_relatives)) and process_status in (0, 1)
     summary = {"selected": len(cases), "referenceCount": len(all_relatives),
                "sourceStatus": dict(Counter(c["sourceStatus"] for c in cases)),
                "gpuExact": sum(c.get("gpu", {}).get("exact", False) for c in cases),

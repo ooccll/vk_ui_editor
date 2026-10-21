@@ -235,6 +235,15 @@ int main(int argc,char** argv) {
                     check(pixel[3]==(inside?255:0),"untrimmed atlas uses frame offset and original dimensions");
                     if(inside)check(pixel[0]==(12-y)*20&&pixel[1]==(x-3)*30,"untrimmed rotated atlas preserves texels");
                 }
+                pr::Node parent;parent.idx=-150;parent.opacity=200;parent.children.push_back(&sprite);
+                sprite.parent=&parent;sprite.opacity=200;
+                check(rotated.render(&parent,*index,atlas,small,stats,error),error);
+                check(rotated.readback(actual,error),error);
+                check(actual.at(5,5)[3]==156,"cascaded sprite opacity truncates to the engine vertex alpha byte");
+                parent.opacity=85;sprite.opacity=3;
+                check(rotated.render(&parent,*index,atlas,small,stats,error),error);
+                check(rotated.readback(actual,error),error);
+                check(actual.at(5,5)[3]==1,"opacity cascade retains the engine multiplication order");
             }
             {
                 auto pixels=std::make_shared<pr::Image>(20000,8);
