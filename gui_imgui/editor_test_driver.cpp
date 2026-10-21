@@ -244,7 +244,7 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
         if (!found) error = "change record not found";
     } else if (op == "ai-test-text") {
         if (!app.ai.active || !aiStopAfterEditing(app)) aiMessage(app, app.ai.active ? *app.ai.active : aiConversation(app, st), action.value("role", "AI"), action.value("text", ""), action.value("delta", false));
-    } else if (op != "ai-test-state") error = "unknown AI test action";
+    } else if (op != "ai-test-state" && op != "ai-wait") error = "unknown AI test action";
     details["ai"] = aiTestReport(app); details["document"] = st.editDocument->doc.arr; details["dirty"] = st.editDocument->dirty();
     details["selected"] = st.selection.selectedNodeId; details["ai_busy"] = aiDocumentBusy(app, st);
     auto& conversation = aiConversation(app, st);

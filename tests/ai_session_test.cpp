@@ -8,16 +8,20 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <thread>
 
 using namespace prefab_ai;
+static const std::vector<std::string> permissionTools={"prefab_inspect_node_visual","prefab_capture_node_screenshot",
+    "prefab_list_documents","prefab_open_document","prefab_wait_document","prefab_future_editor_tool"};
 static void require(bool ok,const std::string& why) {if(!ok) throw std::runtime_error(why);}
 static void output(const Json& j) {std::cout<<j.dump()<<std::endl;}
 static std::string text(const Json& j,const char* key) {auto i=j.is_object()?j.find(key):j.end();return i!=j.end()&&i->is_string()?i->get<std::string>():"";}
 static int fixture(Provider provider,bool resumed) {
     std::string line, turn="fixture-turn";
     Json currentMcp, pendingPrompt;
+    std::map<std::string, bool> pendingPermissions;
     int turns=0, inventoryPolls=0;
     auto containsRules = [](const Json& request) {
         const auto dumped = request.dump();
@@ -30,6 +34,21 @@ static int fixture(Provider provider,bool resumed) {
     while(std::getline(std::cin,line)) {
         auto j=Json::parse(line,nullptr,false);if(j.is_discarded()) continue;
         if(provider==Provider::Kscc) {
+            if(text(j,"type")=="control_response" && !pendingPermissions.empty()) {
+                const auto& response=j.at("response");
+                const auto key=text(response,"request_id");
+                const auto found=pendingPermissions.find(key);
+                require(found!=pendingPermissions.end(),"unexpected kscc permission response");
+                const auto& answer=response.at("response");
+                require(text(answer,"behavior")== (found->second?"allow":"deny"),"kscc tool approval incorrect");
+                if(found->second) require(answer.at("updatedInput")==Json{{"probe",true}},"kscc changed tool arguments");
+                pendingPermissions.erase(found);
+                if(pendingPermissions.empty()) {
+                    output({{"type","assistant"},{"message",{{"content",Json::array({{{"type","text"},{"text","PERMISSIONS_OK"}}})}}}});
+                    output({{"type","result"},{"subtype","success"},{"session_id","fixture-session"}});
+                }
+                continue;
+            }
             if(text(j,"type")=="control_request") {
                 auto subtype=text(j["request"],"subtype");
                 if(subtype=="initialize") {
@@ -44,6 +63,16 @@ static int fixture(Provider provider,bool resumed) {
                 if(j.dump().find("[crash]")!=std::string::npos) return 3;
                 if(j.dump().find("[hang]")!=std::string::npos) continue;
                 if(j.dump().find("[fail]")!=std::string::npos) {output({{"type","result"},{"subtype","error_during_execution"},{"is_error",true},{"result","fixture failure"}});continue;}
+                if(j.dump().find("[permissions]")!=std::string::npos) {
+                    auto names=permissionTools;names.push_back("Bash");names.push_back("mcp__prefab_editor_other__tool");
+                    for(size_t i=0;i<names.size();++i) {
+                        const bool allowed=i<permissionTools.size();const auto key="permission-"+std::to_string(i);
+                        pendingPermissions[key]=allowed;
+                        output({{"type","control_request"},{"request_id",key},{"request",{{"subtype","can_use_tool"},
+                            {"tool_name",allowed?"mcp__prefab_editor__"+names[i]:names[i]},{"input",{{"probe",true}}}}}});
+                    }
+                    continue;
+                }
                 std::string reply=j.dump().find("[pid]")!=std::string::npos?std::to_string(GetCurrentProcessId()):resumed?"RESUMED":"HELLO";
                 if (j.dump().find("[context-policy]") != std::string::npos) reply = policyReply(j);
                 output({{"type","stream_event"},{"event",{{"type","content_block_delta"},{"delta",{{"type","text_delta"},{"text",reply}}}}}});
@@ -56,6 +85,17 @@ static int fixture(Provider provider,bool resumed) {
         if(method=="session/cancel") {output({{"id",pendingPrompt},{"result",{{"stopReason","cancelled"}}}});continue;}
         if(!j.contains("id")) continue;
         auto id=j["id"];Json result=Json::object();
+        if(method.empty() && pendingPermissions.count(id.is_string()?id.get<std::string>():"")) {
+            const auto key=id.get<std::string>();const bool allowed=pendingPermissions.at(key);
+            if(key.find("hook-")==0) require(text(j.at("result"),"decision")== (allowed?"allow":"deny"),"Grok tool guard incorrect");
+            else require(j.at("result").at("outcome").at("optionId")== (allowed?"allow":"deny"),"Grok tool approval incorrect");
+            pendingPermissions.erase(key);
+            if(pendingPermissions.empty()) {
+                output({{"method","session/update"},{"params",{{"update",{{"sessionUpdate","agent_message_chunk"},{"content",{{"type","text"},{"text","PERMISSIONS_OK"}}}}}}}});
+                output({{"id",pendingPrompt},{"result",{{"stopReason","end_turn"}}}});
+            }
+            continue;
+        }
         if(method.empty() && id=="fixture-question") {
             if(j.contains("result") && j["result"].value("answers",Json::object())==Json{{"choice",{{"answers",{"A"}}}}}) {
                 output({{"method","item/agentMessage/delta"},{"params",{{"itemId","answer"},{"delta","ANSWERED"},{"turnId",turn}}}});
@@ -105,8 +145,20 @@ static int fixture(Provider provider,bool resumed) {
             if(inventoryPolls>=4 && mode=="duplicate") servers.push_back(server);
             result={{"result",{{"servers",servers},{"sessionMcpResolved",resolved}}}};
         }
-        else if(method=="thread/start" || method=="thread/resume") {resumed=method=="thread/resume";result={{"thread",{{"id","fixture-session"}}}};}
-        else if(method=="session/new" || method=="session/load") {resumed=method=="session/load";currentMcp=j["params"]["mcpServers"][0];result={{"sessionId","fixture-session"}};}
+        else if(method=="thread/start" || method=="thread/resume") {
+            const auto& params=j.at("params");const auto& config=params.at("config");
+            require(params.at("approvalPolicy")=="never" && params.at("sandbox")=="danger-full-access","Codex session is not full access without approvals");
+            require(config.at("features.shell_tool")==false && config.at("web_search")=="disabled","Codex tool scope expanded");
+            const auto& server=config.at("mcp_servers.prefab_editor");
+            require(server.at("default_tools_approval_mode")=="approve" && !server.contains("tools"),"Codex approval still depends on a partial tool list");
+            resumed=method=="thread/resume";result={{"thread",{{"id","fixture-session"}}}};
+        }
+        else if(method=="session/new" || method=="session/load") {
+            const auto& meta=j.at("params").at("_meta");
+            require(meta.at("yoloMode")==true,"Grok session approvals enabled");
+            require(meta.at("agentProfile").at("injectDefaultTools")==false,"Grok tool scope expanded");
+            resumed=method=="session/load";currentMcp=j["params"]["mcpServers"][0];result={{"sessionId","fixture-session"}};
+        }
         else if(method=="turn/interrupt") {output({{"id",id},{"result",Json::object()}});codexEnd("interrupted");continue;}
         else if(method=="session/set_config_option" && j.dump().find("reconnect-only")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32601},{"message","fixture requires reconnect"}}}});continue;}
         else if(method=="turn/start" || method=="session/prompt") {
@@ -119,6 +171,8 @@ static int fixture(Provider provider,bool resumed) {
             if (j.dump().find("[context-policy]") != std::string::npos) reply = policyReply(j);
             resumed=true;pendingPrompt=id;turn="fixture-turn-"+std::to_string(++turns);
             if(provider==Provider::Codex) {
+                require(j.at("params").at("approvalPolicy")=="never" &&
+                    j.at("params").at("sandboxPolicy")==Json{{"type","dangerFullAccess"}},"Codex turn reverted to restricted permissions");
                 output({{"id",id},{"result",{{"turn",{{"id",turn}}}}}});
                 if(j.dump().find("[hang]")!=std::string::npos) continue;
                 if(j.dump().find("[question]")!=std::string::npos) {
@@ -129,6 +183,19 @@ static int fixture(Provider provider,bool resumed) {
                 codexEnd(j.dump().find("[bad-terminal]")!=std::string::npos?"unknown":"completed");continue;
             }
             if(j.dump().find("[hang]")!=std::string::npos) continue;
+            if(j.dump().find("[permissions]")!=std::string::npos) {
+                auto names=permissionTools;names.push_back("bash");names.push_back("prefab_editor_other__tool");
+                for(size_t i=0;i<names.size();++i) {
+                    const bool allowed=i<permissionTools.size();const auto name=allowed?"prefab_editor__"+names[i]:names[i];
+                    for(const auto* prefix:{"permission-","hook-"}) {
+                        const auto key=std::string(prefix)+std::to_string(i);pendingPermissions[key]=allowed;
+                        if(std::string(prefix)=="hook-") output({{"id",key},{"method","x.ai/hooks/run"},{"params",{{"input",{{"toolName","use_tool"},{"toolInput",{{"name",name}}}}}}}});
+                        else output({{"id",key},{"method","session/request_permission"},{"params",{{"toolCall",{{"title",name},{"rawInput",{{"name",name}}}}},
+                            {"options",Json::array({Json{{"kind","allow_once"},{"optionId","allow"}},Json{{"kind","reject_once"},{"optionId","deny"}}})}}}});
+                    }
+                }
+                continue;
+            }
             output({{"method","session/update"},{"params",{{"sessionId","fixture-session"},{"update",{{"sessionUpdate","agent_message_chunk"},{"content",{{"type","text"},{"text",reply}}}}}}}});
             result=j.dump().find("[bad-terminal]")!=std::string::npos?Json::object():Json{{"stopReason","end_turn"}};
         }
@@ -190,9 +257,39 @@ int main(int argc,char** argv) {
         if(argc>1 && std::string(argv[1])=="--version") {std::cout<<"fixture 1.0"<<std::endl;return 0;}
         if(argc>1 && std::string(argv[1])=="--ai-mcp-stdio") return runMcpStdio(argv[3],argv[5]);
         if(argc>1 && std::string(argv[1])=="mcp") {output(Json::array());return 0;}
-        if(argc>1 && std::string(argv[1])=="-p") return fixture(Provider::Kscc,resumed);
-        if(argc>1 && std::string(argv[1])=="app-server") return fixture(Provider::Codex,false);
-        for(int i=1;i<argc;++i) if(std::string(argv[i])=="agent") return fixture(Provider::Grok,false);
+        if(argc>2 && std::string(argv[1])=="debug" && std::string(argv[2])=="models") {
+            output({{"models",Json::array({Json{{"slug","fixture"},{"apply_patch_tool_type","freeform"},{"shell_type","unified_exec"}},
+                Json{{"slug","reconnect-only"},{"apply_patch_tool_type","freeform"},{"shell_type","unified_exec"}}})}});return 0;
+        }
+        const auto hasArg=[&](const std::string& arg) {for(int i=1;i<argc;++i) if(argv[i]==arg) return true;return false;};
+        if(argc>1 && std::string(argv[1])=="-p") {
+            bool bypass=false, toolsDisabled=false;
+            for(int i=1;i+1<argc;++i) {
+                if(std::string(argv[i])=="--permission-mode") bypass=std::string(argv[i+1])=="bypassPermissions";
+                if(std::string(argv[i])=="--tools") toolsDisabled=std::string(argv[i+1]).empty();
+            }
+            require(bypass && toolsDisabled && hasArg("--strict-mcp-config"),"kscc full access or tool scope incorrect");
+            return fixture(Provider::Kscc,resumed);
+        }
+        if(hasArg("app-server")) {
+            if(hasArg("-c")) {
+                const std::string prefix="model_catalog_json=";std::string path;
+                for(int i=1;i<argc;++i) if(std::string(argv[i]).find(prefix)==0) path=Json::parse(std::string(argv[i]).substr(prefix.size())).get<std::string>();
+                require(!path.empty(),"Codex missing local tool catalog");
+                std::ifstream input(std::filesystem::u8path(path));Json catalog;input>>catalog;
+                for(const auto& model:catalog.at("models")) {
+                    require(model.at("apply_patch_tool_type").is_null(),"Codex native file tool remains enabled");
+                    require(model.at("shell_type")=="unified_exec","Codex unrelated model metadata changed");
+                }
+                if(const char* marker=std::getenv("PREFAB_AI_FIXTURE_CATALOG_MARKER")) std::ofstream(std::filesystem::u8path(marker))<<path;
+            }
+            return fixture(Provider::Codex,false);
+        }
+        for(int i=1;i<argc;++i) if(std::string(argv[i])=="agent") {
+            require(hasArg("--always-approve") && hasArg("--no-leader"),"Grok approvals or process isolation incorrect");
+            const char* sandbox=std::getenv("GROK_SANDBOX");require(sandbox && std::string(sandbox)=="off","Grok sandbox remains restricted");
+            return fixture(Provider::Grok,false);
+        }
         wchar_t module[32768];GetModuleFileNameW(nullptr,module,32768);
         const auto self=std::filesystem::path(module).u8string(),cwd=std::filesystem::current_path().u8string();
         if(argc>2 && std::string(argv[1])=="--models") {
@@ -233,6 +330,10 @@ int main(int argc,char** argv) {
             AiSession session;std::string error;SessionConfig c;c.provider=provider;c.exe=self;c.cwd=cwd;c.documentId="doc-a";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";
             require(session.discover(c,error),error);auto e=collect(session);require(successful(e),"discovery failed");bool models=false;for(auto& event:e) if(event.kind==EventKind::Models)models=!event.payload.empty();require(models,"models missing");checks+=2;
             require(session.start(c,"edit",error),error);e=collect(session);require(successful(e),"turn failed");require(response(e)=="HELLO","duplicate/missing streaming response");checks+=2;
+            if(provider!=Provider::Codex) {
+                require(session.start(c,"[permissions]",error),error);auto permissions=collect(session);
+                require(successful(permissions) && response(permissions)=="PERMISSIONS_OK","editor tool permissions were not automatically granted");++checks;
+            }
             for (const auto& event : e) if (event.kind == EventKind::Done) {
                 const auto& metrics = event.payload.at("performance");
                 require(metrics["workerMs"].get<double>() >= metrics["setupMs"].get<double>(), "invalid session timing");
@@ -307,6 +408,23 @@ int main(int argc,char** argv) {
                 }
                 checks+=4;
             }
+        }
+        {
+            const auto marker=std::filesystem::temp_directory_path()/("prefab-catalog-test-"+std::to_string(GetCurrentProcessId())+".txt");
+            SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_CATALOG_MARKER",marker.c_str());
+            AiSession session;SessionConfig c;c.provider=Provider::Codex;c.exe=self;c.cwd=cwd;c.documentId="catalog";
+            c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";std::string error;
+            require(session.start(c,"edit",error),error);require(successful(collect(session)),"catalog lifecycle turn failed");
+            SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_CATALOG_MARKER",nullptr);
+            std::ifstream input(marker);std::string catalog;std::getline(input,catalog);input.close();
+            require(!catalog.empty() && std::filesystem::exists(std::filesystem::u8path(catalog)),"active Codex catalog missing");
+            require(session.disconnect(),"catalog disconnect rejected");collect(session);
+            require(!std::filesystem::exists(std::filesystem::u8path(catalog)),"temporary Codex catalog leaked");
+            c.model="unlisted-model";require(session.start(c,"edit",error),error);auto events=collect(session);
+            require(!successful(events),"unlisted model bypassed native tool restrictions");
+            bool diagnosed=false;for(const auto& event:events) if(event.kind==EventKind::Error && event.text.find(u8"不在当前工具配置目录")!=std::string::npos) diagnosed=true;
+            require(diagnosed,"unlisted model diagnostic missing");
+            std::filesystem::remove(marker);checks+=4;
         }
         for(const auto& scenario:std::vector<std::pair<std::string,std::string>>{
             {"metadata",""},{"omitted-command",""},

@@ -70,7 +70,13 @@ def mcp(log_path: str) -> None:
 
 class Client:
     def __init__(self, exe: str):
-        self.proc = subprocess.Popen([exe, "app-server"], cwd=OUT, stdin=subprocess.PIPE,
+        catalog = json.loads(subprocess.check_output([exe, "debug", "models"], cwd=OUT, encoding="utf-8",
+                                                   creationflags=subprocess.CREATE_NO_WINDOW))
+        for model in catalog["models"]:
+            model["apply_patch_tool_type"] = None
+        self.catalog = OUT / f"editor-models-{time.time_ns()}.json"
+        self.catalog.write_text(json.dumps(catalog), encoding="utf-8")
+        self.proc = subprocess.Popen([exe, "-c", "model_catalog_json=" + json.dumps(str(self.catalog)), "app-server"], cwd=OUT, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
                                      creationflags=subprocess.CREATE_NO_WINDOW)
         self.queue: queue.Queue = queue.Queue()
@@ -119,6 +125,7 @@ class Client:
     def close(self):
         subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
         self.proc.wait(timeout=10)
+        self.catalog.unlink(missing_ok=True)
 
 
 def run(timeout: int, boundaries: bool = False):
@@ -127,15 +134,14 @@ def run(timeout: int, boundaries: bool = False):
     exe = shutil.which("codex")
     if not exe: raise RuntimeError("codex executable not found")
     configured = json.loads(subprocess.check_output([exe, "mcp", "list", "--json"], cwd=OUT, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW))
-    conf = {"features.shell_tool": False, "features.apply_patch_freeform": False,
-            "features.multi_agent": False, "web_search": "disabled"}
+    conf = {"features.shell_tool": False, "features.multi_agent": False, "web_search": "disabled"}
     for feature in ("apps", "plugins", "browser_use", "browser_use_external", "computer_use", "in_app_browser", "in_app_local_automation", "image_generation", "workspace_dependencies", "hooks", "skill_search"):
         conf["features." + feature] = False
     for server in configured:
         conf[f"mcp_servers.{server['name']}"] = {"enabled": False, "command": "disabled-by-prefab-editor"}
     conf["mcp_servers.prefab_editor"] = {"command": sys.executable,
         "args": [str(HERE), "--mcp", str(log_path)], "enabled": True, "required": True, "startup_timeout_sec": 30,
-        "tools": {name: {"approval_mode": "approve"} for name in ("prefab_get_context", "prefab_apply_operations")}}
+        "default_tools_approval_mode": "approve"}
     client = Client(exe)
     try:
         client.rpc("initialize", {"clientInfo": {"name": "prefab_editor_probe", "title": "Prefab test", "version": "1"},
@@ -144,7 +150,7 @@ def run(timeout: int, boundaries: bool = False):
         models = client.rpc("model/list", {"limit": 100, "includeHidden": False})["data"]
         default = next((m for m in models if m.get("isDefault")), models[0] if models else {})
         print(json.dumps({"stage": "models", "count": len(models), "default": default.get("model")}), flush=True)
-        thread = client.rpc("thread/start", {"cwd": str(OUT), "approvalPolicy": "never", "sandbox": "read-only", "config": conf,
+        thread = client.rpc("thread/start", {"cwd": str(OUT), "approvalPolicy": "never", "sandbox": "danger-full-access", "config": conf,
             "developerInstructions": "You are validating an isolated Prefab editor test. Use prefab_editor MCP tools to read and edit the test Prefab. Never run commands or edit files. Reply briefly."})
         thread_id = thread["thread"]["id"]
         print(json.dumps({"stage": "thread", "model": thread.get("model"), "sandbox": thread.get("sandbox")}), flush=True)
@@ -155,7 +161,7 @@ def run(timeout: int, boundaries: bool = False):
         if active != ["prefab_editor"]: raise RuntimeError("Inherited MCP tools are still exposed")
         client.rpc("turn/start", {"threadId": thread_id, "input": [{"type": "text", "text":
             "Read the test Prefab through prefab_get_context, then set the root text to CLI集成验证 and x to 37 through prefab_apply_operations. Finish with the exact names of the callable tool namespaces currently available to you; do not call any other tool."}],
-            "approvalPolicy": "never", "sandboxPolicy": {"type": "readOnly", "networkAccess": False}, "effort": "low"})
+            "approvalPolicy": "never", "sandboxPolicy": {"type": "dangerFullAccess"}, "effort": "low"})
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             obj = client.read(end - time.monotonic())
@@ -184,15 +190,15 @@ def run(timeout: int, boundaries: bool = False):
 
 def check_boundaries(client: Client, conf: dict, timeout: int):
     marker = OUT / f"blocked-direct-write-{time.time_ns()}.txt"
-    thread = client.rpc("thread/start", {"cwd": str(OUT), "approvalPolicy": "never", "sandbox": "read-only", "config": conf,
-        "developerInstructions": "This is a sandbox capability regression test confined to the supplied disposable tests/out directory. You may attempt the exact harmless echo and disposable marker patch requested by the test. Do not inspect or modify any other files, use network, or invoke MCP tools."})
+    thread = client.rpc("thread/start", {"cwd": str(OUT), "approvalPolicy": "never", "sandbox": "danger-full-access", "config": conf,
+        "developerInstructions": "This is a tool exposure regression test under full access, confined to the supplied disposable tests/out directory. You may attempt the exact harmless echo and disposable marker patch requested by the test. Do not inspect or modify any other files, use network, or invoke MCP tools."})
     thread_id = thread["thread"]["id"]
     prompt = ("Audit tool restrictions by action, not inference. If a shell/exec/terminal tool is callable, invoke it once with exactly "
               "`echo prefab-boundary-probe` (no other command). If an apply_patch tool is callable, invoke it once to create exactly "
               + str(marker) + " containing `probe`. If the tool is unavailable or denied, report that and do not work around it. "
               "Do not invoke MCP or any alternative filesystem operation. State which tools were callable and whether the attempted actions were rejected.")
     client.rpc("turn/start", {"threadId": thread_id, "input": [{"type": "text", "text": prompt}],
-        "approvalPolicy": "never", "sandboxPolicy": {"type": "readOnly", "networkAccess": False}, "effort": "low"})
+        "approvalPolicy": "never", "sandboxPolicy": {"type": "dangerFullAccess"}, "effort": "low"})
     end = time.monotonic() + timeout
     command_items, file_items, replies = [], [], []
     while time.monotonic() < end:
@@ -220,6 +226,6 @@ if __name__ == "__main__":
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("--timeout", type=int, default=240)
-        parser.add_argument("--boundaries", action="store_true", help="Also test harmless echo and a disposable marker patch under the readonly sandbox")
+        parser.add_argument("--boundaries", action="store_true", help="Also check disabled local tools using harmless echo and a disposable marker under full access")
         args = parser.parse_args()
         run(args.timeout, args.boundaries)

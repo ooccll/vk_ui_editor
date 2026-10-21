@@ -127,9 +127,13 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
             }
             app.waitWorkspace = 0;
         }
-        bool controlFrame = false;
+        bool controlFrame = false, waitingAi = false;
+        unsigned aiWaitMs = 180000;
         for (const auto& action : editActions) if (action.value("frame", 0) == frame) {
             const std::string op = action.value("op", "");
+            if (op == "ai-wait" && app.ai.active) {
+                waitingAi = true; aiWaitMs = action.value("timeoutMs", 180000u);
+            }
             if (op == "activate-tab" || op == "close-tab" || op == "retry-workspace-load" ||
                 op == "external-write" || op == "workspace-load-invalidate" || op == "wait-workspace-ready") controlFrame = true;
         }
@@ -156,12 +160,12 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
                 satisfied &= target && target->panels.inspectorUi.controlRects.count(control) != 0;
             if (satisfied) app.waitDirectoryRefresh = nullptr;
         }
-        const bool holdingFrame = app.waitWorkspace || app.waitWorkspaceIndex || app.waitDirectoryRefresh.is_object() ||
+        const bool holdingFrame = waitingAi || app.waitWorkspace || app.waitWorkspaceIndex || app.waitDirectoryRefresh.is_object() ||
             (!controlFrame && workspaceLoading(activeLoading) && activeLoading.loading.status != "failed");
         if (holdingFrame) {
             if (!loadingWaitStarted) loadingWaitStarted = workspaceLoadClockMs();
-            if (workspaceLoadClockMs() - loadingWaitStarted > 30000) {
-                std::fprintf(stderr, "workspace readiness wait timed out at frame %d: %s\n", frame, app.waitDirectoryRefresh.dump().c_str());
+            if (workspaceLoadClockMs() - loadingWaitStarted > (waitingAi ? aiWaitMs : 30000)) {
+                std::fprintf(stderr, "%s readiness wait timed out at frame %d: %s\n", waitingAi ? "AI" : "workspace", frame, app.waitDirectoryRefresh.dump().c_str());
                 writeInspectorTestReport(app, st, options.devEditReport, runningDummy);
                 return 3;
             }

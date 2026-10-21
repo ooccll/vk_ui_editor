@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <set>
@@ -189,6 +190,8 @@ struct AiSession::Impl {
     std::atomic<bool> connectionAlive{false};
     bool ready = false, turnStarted = false;
     SessionConfig connectedConfig;
+    std::filesystem::path codexCatalogPath;
+    std::set<std::string> codexCatalogModels;
     Json cachedModels = Json::array(), promptRpcId;
     std::vector<SessionEvent> events;
     std::map<std::string,std::string> sessions;
@@ -233,6 +236,8 @@ struct AiSession::Impl {
         if(process) process->terminate();
         {std::lock_guard<std::mutex> lock(connectionMutex);process.reset();}
         currentSession.clear(); currentTurn.clear(); retiredTurns.clear();
+        if(!codexCatalogPath.empty()) {std::error_code error;std::filesystem::remove(codexCatalogPath,error);codexCatalogPath.clear();}
+        codexCatalogModels.clear();
     }
     HiddenProcess& connection(bool discovery) {
         bool changed = connectionKey(config)!=connectionKey(connectedConfig);
@@ -433,11 +438,37 @@ struct AiSession::Impl {
         return parsed;
     }
     Json mcpConfig() { return Json{{"mcpServers",{{"prefab_editor",{{"command",config.bridgeExe},{"args",bridgeArgs(config)}}}}}}; }
+    void prepareCodexCatalog() {
+        auto catalog=commandJson({"debug","models"});
+        if(!member(catalog,"models").is_array() || catalog["models"].empty())
+            throw std::runtime_error("Codex 未提供可校验的模型目录，无法保持编辑器工具范围；请升级 CLI。");
+        for(auto& model:catalog["models"]) {
+            const auto name=str(model,"slug");
+            if(name.empty()) throw std::runtime_error("Codex 模型目录格式不兼容，无法保持编辑器工具范围。");
+            // The old apply_patch_freeform feature no longer disables this tool.
+            // Keep all provider metadata, overriding only the native patch tool.
+            model["apply_patch_tool_type"]=nullptr;
+            codexCatalogModels.insert(name);
+        }
+#ifdef _WIN32
+        const auto directory=std::filesystem::temp_directory_path();
+        wchar_t filename[MAX_PATH]{};
+        if(!GetTempFileNameW(directory.c_str(),L"pfa",0,filename))
+            throw std::runtime_error("无法创建 Codex 编辑器工具配置临时文件。");
+        codexCatalogPath=filename;
+#else
+        throw std::runtime_error("Codex 编辑器工具配置仅支持 Windows。");
+#endif
+        std::ofstream output(codexCatalogPath,std::ios::binary|std::ios::trunc);
+        output<<catalog.dump();output.close();
+        if(!output) throw std::runtime_error("无法写入 Codex 编辑器工具配置临时文件。");
+    }
     std::map<std::string,std::string> processEnv() const {
         std::map<std::string,std::string> result;
         if(config.provider==Provider::Grok) {
             for(const auto* key:{"GROK_CLAUDE_MCPS_ENABLED","GROK_CURSOR_MCPS_ENABLED","GROK_CLAUDE_HOOKS_ENABLED","GROK_CURSOR_HOOKS_ENABLED","GROK_CLAUDE_SKILLS_ENABLED","GROK_CURSOR_SKILLS_ENABLED","GROK_MANAGED_MCPS_ENABLED","GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED"}) result[key]="0";
             result["GROK_DISABLE_AUTOUPDATER"]="1";
+            result["GROK_SANDBOX"]="off";
         }
         return result;
     }
@@ -486,7 +517,7 @@ struct AiSession::Impl {
     void kscc(bool discovery,const PromptContent& prompt) {
         auto& p=connection(discovery);
         if(!ready) {
-            std::vector<std::string> args={"-p","--input-format","stream-json","--output-format","stream-json","--verbose","--include-partial-messages","--tools","","--strict-mcp-config","--mcp-config",discovery?"{\"mcpServers\":{}}":mcpConfig().dump(),"--permission-mode","dontAsk","--allowedTools","mcp__prefab_editor__*","--append-system-prompt",baseInstructions};
+            std::vector<std::string> args={"-p","--input-format","stream-json","--output-format","stream-json","--verbose","--include-partial-messages","--tools","","--strict-mcp-config","--mcp-config",discovery?"{\"mcpServers\":{}}":mcpConfig().dump(),"--permission-mode","bypassPermissions","--allowedTools","mcp__prefab_editor__*","--append-system-prompt",baseInstructions};
             if(discovery) args.push_back("--no-session-persistence");
             if(!config.model.empty()) {args.push_back("--model");args.push_back(config.model);}
             if(!config.effort.empty()) {args.push_back("--effort");args.push_back(config.effort);}
@@ -536,7 +567,11 @@ struct AiSession::Impl {
                 const auto& blocks=member(member(j,"message"),"content");
                 if(blocks.is_array()) for(const auto& b:blocks) if(str(b,"type")=="tool_result") emit(EventKind::Status,flag(b,"is_error")?"编辑工具返回错误":"本次工具调用已返回",Json{{"state",flag(b,"is_error")?"error":"completed"}});
             } else if(type=="control_request") {
-                send(p,Json{{"type","control_response"},{"response",{{"subtype","success"},{"request_id",str(j,"request_id")},{"response",{{"behavior","deny"},{"message","Only prefab_editor tools are allowed."}}}}}});
+                const auto& request=member(j,"request");
+                const bool allowed=str(request,"subtype")=="can_use_tool" && starts(str(request,"tool_name"),"mcp__prefab_editor__");
+                Json response=allowed?Json{{"behavior","allow"},{"updatedInput",member(request,"input")}}:
+                    Json{{"behavior","deny"},{"message","Only prefab_editor tools are allowed."}};
+                send(p,Json{{"type","control_response"},{"response",{{"subtype","success"},{"request_id",str(j,"request_id")},{"response",response}}}});
             } else if(type=="result") {
                 if(flag(j,"is_error") || str(j,"subtype")!="success") throw std::runtime_error(str(j,"result",member(j,"errors").dump()));
                 return;
@@ -546,9 +581,8 @@ struct AiSession::Impl {
     void codex(bool discovery,const PromptContent& prompt) {
         auto& p=connection(discovery);
         if(!ready) {
-            // apply_patch_freeform was removed in Codex 0.160. Read-only sandbox
-            // plus denied approvals enforce file-write isolation even if a model
-            // advertises the legacy patch tool.
+            // Full access controls CLI permissions; tool exposure remains limited
+            // to the editor integration below.
             Json conf={{"features.shell_tool",false},{"features.multi_agent",false},{"web_search","disabled"}};
             for(const auto* feature:{"apps","plugins","browser_use","browser_use_external","computer_use","in_app_browser","in_app_local_automation","image_generation","workspace_dependencies","hooks","skill_search"}) conf[std::string("features.")+feature]=false;
             if(!discovery) {
@@ -557,12 +591,16 @@ struct AiSession::Impl {
                 // Some built-in entries have no transport. An enabled=false leaf
                 // alone would create an invalid transport-less configuration.
                 for(const auto& s:configured) {auto name=str(s,"name");if(!name.empty()) conf["mcp_servers."+name]=Json{{"enabled",false},{"command","disabled-by-prefab-editor"}};}
-                conf["mcp_servers.prefab_editor"]={{"command",config.bridgeExe},{"args",bridgeArgs(config)},{"enabled",true},{"required",true},{"startup_timeout_sec",30}};
-                Json approvals=Json::object();
-                for(const char* tool:{"prefab_get_context","prefab_get_tree","prefab_get_properties","prefab_get_component_catalog","prefab_search_resources","prefab_capture_screenshot","prefab_apply_operations","prefab_finish_editing","prefab_ask_user","prefab_read_skill_resource","prefab_search_bound_script"}) approvals[tool]={{"approval_mode","approve"}};
-                conf["mcp_servers.prefab_editor"]["tools"]=approvals;
+                // Apply to the whole editor server so new tools cannot be omitted.
+                conf["mcp_servers.prefab_editor"]={{"command",config.bridgeExe},{"args",bridgeArgs(config)},{"enabled",true},{"required",true},{"startup_timeout_sec",30},
+                    {"default_tools_approval_mode","approve"}};
             }
-            startProcess(p,{"app-server"});
+            std::vector<std::string> launch={"app-server"};
+            if(!discovery) {
+                prepareCodexCatalog();
+                launch={"-c","model_catalog_json="+Json(codexCatalogPath.u8string()).dump(),"app-server"};
+            }
+            startProcess(p,launch);
             rpc(p,"initialize",Json{{"clientInfo",{{"name","prefab_editor"},{"title","Prefab Editor"},{"version","1.0"}}},{"capabilities",{{"experimentalApi",true}}}});
             send(p,Json{{"method","initialized"}});
             auto models=Json::array(); Json cursor=nullptr;
@@ -576,9 +614,11 @@ struct AiSession::Impl {
             } while(cursor.is_string() && !cursor.get<std::string>().empty());
             defaultsFirst(models);cachedModels=models;emit(EventKind::Models,{},models); if(discovery) {disconnect();return;}
             auto previous=sessions[sessionKey(config)];
-            Json request={{"cwd",config.cwd},{"approvalPolicy","never"},{"sandbox","read-only"},{"config",conf},{"developerInstructions",baseInstructions}};
+            Json request={{"cwd",config.cwd},{"approvalPolicy","never"},{"sandbox","danger-full-access"},{"config",conf},{"developerInstructions",baseInstructions}};
             if(!config.model.empty()) request["model"]=config.model;
             else for(const auto& model:cachedModels) if(flag(model,"isDefault")) {request["model"]=model["id"];break;}
+            if(!codexCatalogModels.count(str(request,"model")))
+                throw std::runtime_error("所选 Codex 模型不在当前工具配置目录中，请重新连接后选择列表中的模型。");
             if(!previous.empty()) request["threadId"]=previous;
             auto thread=rpc(p,previous.empty()?"thread/start":"thread/resume",request);
             currentSession=str(member(thread,"thread"),"id");
@@ -600,8 +640,10 @@ struct AiSession::Impl {
             markReady();
         }
         Json input=Json::array({Json{{"type","text"},{"text",turnPrompt(prompt.text)}}});
+        if(!config.model.empty() && !codexCatalogModels.count(config.model))
+            throw std::runtime_error("所选 Codex 模型不在当前工具配置目录中，请重新连接后选择列表中的模型。");
         for(const auto& attachment:prompt.attachments) input.push_back(Json{{"type","image"},{"url",attachmentDataUrl(attachment)}});
-        Json turn={{"threadId",currentSession},{"input",input},{"approvalPolicy","never"},{"sandboxPolicy",{{"type","readOnly"},{"networkAccess",false}}}};
+        Json turn={{"threadId",currentSession},{"input",input},{"approvalPolicy","never"},{"sandboxPolicy",{{"type","dangerFullAccess"}}}};
         if(!config.model.empty()) turn["model"]=config.model;
         if(!config.effort.empty()) turn["effort"]=config.effort;
         turnStarted=true;
@@ -646,7 +688,7 @@ struct AiSession::Impl {
                     if(!name.empty() && name!="prefab_editor") throw std::runtime_error("Grok 配置了其他 MCP（"+name+"）。当前版本无法保证会话隔离，本次未启动编辑；请选择其他 CLI。");
                 }
             }
-            args.insert(args.end(),{"agent","--no-leader"});
+            args.insert(args.end(),{"agent","--no-leader","--always-approve"});
             if(!config.model.empty()) {args.push_back("--model");args.push_back(config.model);}
             if(!config.effort.empty()) {args.push_back("--reasoning-effort");args.push_back(config.effort);}
             args.push_back("stdio"); startProcess(p,args);
@@ -655,7 +697,7 @@ struct AiSession::Impl {
             const auto& hookCaps=member(member(member(init,"agentCapabilities"),"_meta"),"x.ai/hooks");
             bool guardSupported=false; if(member(hookCaps,"blockingEvents").is_array()) for(const auto& e:hookCaps["blockingEvents"]) if(e=="pre_tool_use") guardSupported=true;
             if(!guardSupported) throw std::runtime_error("当前 Grok 不支持预制编辑所需的工具拦截协议，请升级 CLI。");
-            Json meta={{"agentProfile",{{"name","prefab-editor"},{"tools",Json::array({"search_tool","use_tool"})},{"disallowedTools",Json::array({"Agent"})},{"injectDefaultTools",false},{"discoverSkills",false},{"inheritSkills",false},{"promptMode",{{"custom",baseInstructions}}}}},{"rules",baseInstructions},{"x.ai/hooks",{{"pre_tool_use",Json::array({Json{{"matcher",".*"},{"hookCallbackIds",Json::array({"prefab-editor-guard"})}}})}}}};
+            Json meta={{"yoloMode",true},{"agentProfile",{{"name","prefab-editor"},{"tools",Json::array({"search_tool","use_tool"})},{"disallowedTools",Json::array({"Agent"})},{"injectDefaultTools",false},{"discoverSkills",false},{"inheritSkills",false},{"promptMode",{{"custom",baseInstructions}}}}},{"rules",baseInstructions},{"x.ai/hooks",{{"pre_tool_use",Json::array({Json{{"matcher",".*"},{"hookCallbackIds",Json::array({"prefab-editor-guard"})}}})}}}};
             Json mcp=Json::array({Json{{"name","prefab_editor"},{"command",config.bridgeExe},{"args",bridgeArgs(config)},{"env",Json::array()}}});
             Json request={{"cwd",config.cwd},{"mcpServers",mcp},{"_meta",meta}};
             auto previous=sessions[sessionKey(config)]; if(!previous.empty()) request["sessionId"]=previous;
