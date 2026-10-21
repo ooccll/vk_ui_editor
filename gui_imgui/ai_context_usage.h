@@ -52,7 +52,7 @@ struct ContextUsage {
         return s;
     }
     std::string tooltip() const {
-        const std::string title = "上下文占用：\n";
+        const std::string title = "上下文占用：";
         if (!used && !capacity) return title + "暂未提供";
         const auto percent = used && capacity ? compactNumber(double(*used) / double(*capacity) * 100) + "%" : "--";
         return title + percent + " · " + (used ? compactNumber(double(*used) / 1000) + "K" : "--") +

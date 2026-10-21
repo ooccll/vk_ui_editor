@@ -9,12 +9,9 @@ inline void drawAiContextUsage(Application& app, WorkspaceState& st, const AiCon
     ImGui::InvisibleButton("##ai-context-usage", ImVec2(size, size));
     recordUiControl(st, "ai-context-usage");
     auto* draw = ImGui::GetWindowDrawList();
-    // The normal border nearly disappears against the composer background.
-    const auto& background = ImGui::GetStyleColorVec4(ImGuiCol_ChildBg);
-    const auto& text = ImGui::GetStyleColorVec4(ImGuiCol_Text);
-    const ImVec4 track(background.x + (text.x - background.x) * .45f,
-        background.y + (text.y - background.y) * .45f,
-        background.z + (text.z - background.z) * .45f, 1);
+    // Match the model selector's button background, one shade darker.
+    const auto& button = ImGui::GetStyleColorVec4(ImGuiCol_Button);
+    const ImVec4 track(button.x * .9f, button.y * .9f, button.z * .9f, 1);
     draw->AddCircle(center, radius, ImGui::GetColorU32(track), 40, thickness);
     const auto& usage = conversation.contextUsage;
     if (usage.used && usage.capacity && *usage.used > 0) {
@@ -25,8 +22,8 @@ inline void drawAiContextUsage(Application& app, WorkspaceState& st, const AiCon
     }
     if (ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
-        const auto text = usage.tooltip();
-        ImGui::TextUnformatted(text.c_str());
+        const auto tooltip = usage.tooltip();
+        ImGui::TextUnformatted(tooltip.c_str());
         recordUiControl(st, "ai-context-usage-tooltip");
         ImGui::EndTooltip();
     }

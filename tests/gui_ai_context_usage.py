@@ -21,15 +21,17 @@ def usage(state):
     return state["ai"]["contextUsage"][state["currentConversation"]]
 
 
-def check_ring_contrast(path, rect):
+def check_ring_shade(path, controls):
     image = Image.open(path).convert("RGB")
-    left, top, right, bottom = map(round, rect)
+    left, top, right, bottom = map(round, controls["ai-context-usage"])
     def luminance(rgb):
         linear = [(v / 255 / 12.92 if v / 255 <= .04045 else ((v / 255 + .055) / 1.055) ** 2.4) for v in rgb]
         return sum(v * weight for v, weight in zip(linear, (.2126, .7152, .0722)))
     background = luminance(image.getpixel(((left + right) // 2, (top + bottom) // 2)))
     ring = max(luminance(image.getpixel((x, y))) for x in range(left, right) for y in range(top, bottom))
-    assert (ring + .05) / (background + .05) >= 3, (ring, background)
+    ml, mt, mr, _ = map(round, controls["ai-model"])
+    model = luminance(image.getpixel(((ml + mr) // 2, mt + 2)))
+    assert background < ring < model and ring >= model * .7, (background, ring, model)
 
 
 def main():
@@ -53,10 +55,10 @@ def main():
     unknown = run("unknown", [action(2, "ai-config"), action(6, "hover", target="ai-context-usage"),
                              action(10, "ai-test-state")])
     assert "ai-context-usage-tooltip" in unknown["controls"]
-    check_ring_contrast(OUT / "unknown.png", unknown["controls"]["ai-context-usage"])
+    check_ring_shade(OUT / "unknown.png", unknown["controls"])
     u = states(unknown)[0]
     assert usage(u)["used"] is None and usage(u)["capacity"] is None
-    assert u["contextUsageTooltip"] == "上下文占用：\n暂未提供"
+    assert u["contextUsageTooltip"] == "上下文占用：暂未提供"
 
     sample = {"used": 32000, "capacity": 128000, "model": "reported-model"}
     for provider, label in enumerate(("kscc", "Codex", "Grok")):
@@ -66,14 +68,14 @@ def main():
         assert "ai-context-usage-tooltip" in known["controls"]
         tip = states(known)[-1]["contextUsageTooltip"]
         assert usage(states(known)[-1])["model"] == "reported-model"
-        assert tip == "上下文占用：\n25% · 32K/128K"
+        assert tip == "上下文占用：25% · 32K/128K"
 
     partial = run("partial", [action(2, "ai-config"),
         action(4, "ai-test-usage", usage={"used": 32000, "model": "partial-model"}),
         action(6, "hover", target="ai-context-usage"), action(10, "ai-test-state")])
     assert "ai-context-usage-tooltip" in partial["controls"]
     tip = states(partial)[0]["contextUsageTooltip"]
-    assert tip == "上下文占用：\n-- · 32K/--"
+    assert tip == "上下文占用：-- · 32K/--"
 
     lifecycle = run("lifecycle", [action(2, "ai-config"), action(4, "ai-test-usage", usage=sample),
         action(6, "ai-test-begin"), action(8, "ai-test-state"),
