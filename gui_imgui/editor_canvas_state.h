@@ -94,7 +94,7 @@ struct CanvasState {
 };
 
 // ---------------- 命中测试 ----------------
-constexpr float kMinZoom = 0.05f;
+constexpr float kMinZoom = 0.0001f;
 
 constexpr float kMaxZoom = 20.0f;
 

@@ -8,6 +8,7 @@ namespace editor {
 static bool measureBoundsValid(const MeasureBounds& b);
 static bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index, pr::AtlasCache& atlas,
                              bool renderSprites, bool renderText, int canvasWidth, int canvasHeight, bool gpuText,
+                             const std::string& textBackend,pr::ITextRaster* textRaster,
                              MeasureBounds& out);
 static const MeasureBounds* lookupVisualBounds(WorkspaceState& st, int idx);
 static bool measurementTargetSelected(WorkspaceState& st, MeasureTarget& out);
@@ -36,13 +37,14 @@ static bool measureBoundsValid(const MeasureBounds& b) {
 
 static bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index, pr::AtlasCache& atlas,
                              bool renderSprites, bool renderText, int canvasWidth, int canvasHeight, bool gpuText,
+                             const std::string& textBackend,pr::ITextRaster* textRaster,
                              MeasureBounds& out) {
     const bool hasImage = bool(node.externalImage) || (renderSprites && node.sprite() != nullptr);
     const bool hasText = renderText && (node.label() != nullptr || node.richText() != nullptr);
     if (!hasImage && !hasText) return false;
 
     bool found = false;
-    int minX = 0, minY = 0, maxX = -1, maxY = -1;
+    double minX = 0, minY = 0, maxX = -1, maxY = -1;
     auto sample = [&](bool imageLayer) {
         pr::RenderOptions options;
         options.canvasWidth = canvasWidth;
@@ -51,20 +53,27 @@ static bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index,
         options.showBackground = false;
         options.showText = !imageLayer;
         options.sprites = imageLayer;
-        options.textRasterBackend = "freetype";
+        options.textRasterBackend = textBackend;options.textRaster=textRaster;
         options.probeGpuText = gpuText;
         options.probeSelfImageOnly = imageLayer;
         options.probeSelfTextOnly = !imageLayer;
         pr::Image layer;
         std::string err;
-        if (!pr::renderNodeLayer(node, index, atlas, options, layer, err)) return;
+        double offsetX=canvasWidth*.5,offsetY=canvasHeight*.5;
+        if(GpuPreview::needsViewport(options)) {
+            pr::NodeLayerProbe probe;
+            const bool ok=pr::probeNodeLayer(node,index,atlas,options,probe,err);
+            if(!ok&&probe.reason!="missing_mask_resource"&&probe.reason!="unsupported_mask")return;
+            layer=std::move(probe.before);offsetX=probe.offsetX;offsetY=probe.offsetY;
+        } else if (!pr::renderNodeLayer(node, index, atlas, options, layer, err)) return;
         int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
         if (!pr::alphaBounds(layer, 32, x0, y0, x1, y1)) return;
+        const double l=x0-offsetX,t=y0-offsetY,r=x1+1-offsetX,b=y1+1-offsetY;
         if (!found) {
-            minX = x0; minY = y0; maxX = x1; maxY = y1; found = true;
+            minX = l; minY = t; maxX = r; maxY = b; found = true;
         } else {
-            minX = std::min(minX, x0); minY = std::min(minY, y0);
-            maxX = std::max(maxX, x1); maxY = std::max(maxY, y1);
+            minX = std::min(minX, l); minY = std::min(minY, t);
+            maxX = std::max(maxX, r); maxY = std::max(maxY, b);
         }
     };
     if (hasImage) sample(true);
@@ -74,12 +83,8 @@ static bool collectNodeVisualBounds(pr::Node& node, const pr::AssetIndex& index,
     // renderNodeLayer 的采样画布在当前画布尺寸上各留一圈余量，整图居中放置。
     // 渲染器的 absLeft/absBottom 已经是画布文档坐标，因此这里只减去采样视口偏移，
     // 不再重复换算到以画布中心为原点的世界坐标。
-    const double sampleOffsetX = static_cast<double>(canvasWidth) * 0.5;
-    const double sampleOffsetY = static_cast<double>(canvasHeight) * 0.5;
-    out.l = static_cast<float>(static_cast<double>(minX) - sampleOffsetX);
-    out.r = static_cast<float>(static_cast<double>(maxX + 1) - sampleOffsetX);
-    out.t = static_cast<float>(static_cast<double>(minY) - sampleOffsetY);
-    out.b = static_cast<float>(static_cast<double>(maxY + 1) - sampleOffsetY);
+    out.l = static_cast<float>(minX);out.r = static_cast<float>(maxX);
+    out.t = static_cast<float>(minY);out.b = static_cast<float>(maxY);
     return measureBoundsValid(out);
 }
 
@@ -100,7 +105,8 @@ static const MeasureBounds* lookupVisualBounds(WorkspaceState& st, int idx) {
         if (node != nullptr && st.preview.visualProbeIndex && st.preview.visualProbeAtlas) {
             ok = collectNodeVisualBounds(*node, *st.preview.visualProbeIndex,
                                          *st.preview.visualProbeAtlas, st.preview.sprites, !st.preview.noText,
-                                         st.canvas.previewCanvasWidth, st.canvas.previewCanvasHeight, st.preview.gpuFrame, bounds);
+                                         st.canvas.previewCanvasWidth, st.canvas.previewCanvasHeight, st.preview.gpuFrame,
+                                         st.preview.previewRenderOptions.textRasterBackend,st.preview.previewTextRaster.get(),bounds);
         }
         it = st.preview.visualBounds.emplace(idx, bounds).first;
         if (!ok) return nullptr;   // 失败也留在缓存里，避免每帧重复探测

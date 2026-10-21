@@ -180,6 +180,10 @@ void preparePixels(LoadTask& task) {
             }
         }
         if (!task.packet) {
+            if(!cpuPreviewSizeSupported(p.previewRenderOptions)) {
+                task.error=task.fallback.empty()?"CPU 模式不支持此大画布，请使用 GPU 预览":"大画布 GPU 渲染失败: "+task.fallback;
+                return;
+            }
             stats = {};
             if (!pr::renderPreview(p.previewTree->root, *p.visualProbeIndex, *p.visualProbeAtlas,
                                   p.previewRenderOptions, p.lastImage, stats, task.error)) return;

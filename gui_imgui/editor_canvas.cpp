@@ -13,9 +13,14 @@
 #include "editor_canvas_gizmo.h"
 #include "editor_test_driver.h"
 #include "editor_search.h"
+#include "editor_log.h"
 
 namespace editor {
 namespace {
+float minimumCanvasZoom(const WorkspaceState& st) {
+    const double width=st.canvas.previewCanvasWidth,height=st.canvas.previewCanvasHeight;
+    return width>4096||height>4096||width*height>16.*1024*1024?kMinZoom:0.05f;
+}
 struct CanvasFrame {
     ImVec2 canvasPos, canvasSize;
     float rulerSize;
@@ -100,15 +105,16 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
         ImGui::BeginDisabled(!st.preview.hasImage);
         ImGui::SetNextItemWidth(std::max(1.0f, std::min(zoomSliderMaxWidth, width - zoomFixedWidth)));
         float percent = st.canvas.zoom * 100.0f;
-        if (ImGui::SliderFloat("##previewzoom", &percent, kMinZoom * 100.0f, kMaxZoom * 100.0f,
-                               "%.0f%%", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp |
+        const float minimum=minimumCanvasZoom(st);
+        if (ImGui::SliderFloat("##previewzoom", &percent, minimum * 100.0f, kMaxZoom * 100.0f,
+                               percent<1?"%.2f%%":"%.0f%%", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp |
                                    ImGuiSliderFlags_NoRoundToFormat)) {
-            requestedZoom = std::clamp(percent / 100.0f, kMinZoom, kMaxZoom);
+            requestedZoom = std::clamp(percent / 100.0f, minimum, kMaxZoom);
         }
         recordUiControl(st, "preview-zoom");
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("缩放预览图片（5%%–2000%%）；Ctrl+单击可输入百分比。\n"
-                              "在预览图上按住鼠标右键可以拖动图片");
+            ImGui::SetTooltip("缩放预览图片（%.2f%%–2000%%）；Ctrl+单击可输入百分比。\n"
+                              "在预览图上按住鼠标右键可以拖动图片",minimum*100);
         ImGui::SameLine();
         const bool resetClicked = ImGui::InvisibleButton("##preview-zoom-reset-icon",
                                                          ImVec2(resetZoomWidth, ImGui::GetFrameHeight()));
@@ -420,7 +426,7 @@ void updateCanvasZoom(WorkspaceState& st, CanvasFrame& frame, float requestedZoo
                                      viewSize.y / static_cast<float>(st.preview.imgH));
         const float k = fitOld > 1e-4f ? fitNew / fitOld : 0.0f;
         if (k > 0.1f && k < 10.0f) {
-            st.canvas.zoom = std::max(kMinZoom, std::min(kMaxZoom, st.canvas.zoom * k));
+            st.canvas.zoom = std::max(minimumCanvasZoom(st), std::min(kMaxZoom, st.canvas.zoom * k));
             st.canvas.pan.x *= k;   // 平移同步等比，内容才不会偏离原来的相对位置
             st.canvas.pan.y *= k;
         } else {
@@ -442,7 +448,7 @@ void updateCanvasZoom(WorkspaceState& st, CanvasFrame& frame, float requestedZoo
         // 注：开启标尺后视图区比 kPreviewCanvas* 小一个标尺厚度，适配缩放会略小于 1.00。
         const float s = std::min(viewSize.x / static_cast<float>(st.preview.imgW),
                                  viewSize.y / static_cast<float>(st.preview.imgH));
-        st.canvas.zoom = std::max(0.05f, std::min(4.0f, s * 0.98f));
+        st.canvas.zoom = std::max(minimumCanvasZoom(st), std::min(4.0f, s * 0.98f));
         st.canvas.pan = ImVec2(0, 0);
         st.canvas.fitPending = false;
     }
@@ -579,7 +585,7 @@ void updateCanvasSelection(WorkspaceState& st, CanvasFrame& frame) {
             // Ctrl+滚轮：以光标为锚缩放（与原版一致）
             const ImVec2 center(viewCenter.x + st.canvas.pan.x, viewCenter.y + st.canvas.pan.y);
             const float oldZoom = st.canvas.zoom;
-            st.canvas.zoom = std::max(kMinZoom, std::min(kMaxZoom, st.canvas.zoom * std::pow(1.15f, wheel)));
+            st.canvas.zoom = std::max(minimumCanvasZoom(st), std::min(kMaxZoom, st.canvas.zoom * std::pow(1.15f, wheel)));
             const float k = st.canvas.zoom / oldZoom;
             // 保持鼠标下的图像源坐标不变：C++ 用图像中心 + pan 表示视图，
             // 与 Python 的「由鼠标点反推新左上角」等价的更新是 (1 - k)。
@@ -963,9 +969,35 @@ void drawCanvasContent(Application& app, WorkspaceState& st, CanvasFrame& frame,
         const float h = st.preview.imgH * st.canvas.zoom;
         const ImVec2 p0(viewCenter.x + st.canvas.pan.x - w * 0.5f,
                         viewCenter.y + st.canvas.pan.y - h * 0.5f);
+        if(st.preview.gpuFrame&&st.preview.gpuPreview&&GpuPreview::needsViewport(st.preview.previewRenderOptions)&&
+           !st.preview.previewInvalidated&&st.preview.previewTree&&st.preview.visualProbeIndex&&st.preview.visualProbeAtlas) {
+            const double x=std::max(0.,std::floor(double(viewPos.x-p0.x)/st.canvas.zoom));
+            const double y=std::max(0.,std::floor(double(viewPos.y-p0.y)/st.canvas.zoom));
+            const double right=std::min(double(st.preview.imgW),std::ceil(double(viewMax.x-p0.x)/st.canvas.zoom));
+            const double bottom=std::min(double(st.preview.imgH),std::ceil(double(viewMax.y-p0.y)/st.canvas.zoom));
+            if(right>x&&bottom>y) {
+                GpuPreview::View wanted{x,y,right-x,bottom-y,std::min(1.,double(st.canvas.zoom))};
+                if(!(wanted==st.preview.gpuPreview->viewRect())) {
+                    pr::RenderStats stats;std::string error;
+                    if(st.preview.gpuPreview->render(st.preview.previewTree->root,*st.preview.visualProbeIndex,*st.preview.visualProbeAtlas,
+                        st.preview.previewRenderOptions,stats,error,&wanted)) {
+                        if(st.preview.srv)st.preview.srv->Release();if(st.preview.tex)st.preview.tex->Release();
+                        st.preview.tex=st.preview.gpuPreview->texture();st.preview.tex->AddRef();
+                        st.preview.srv=st.preview.gpuPreview->view();st.preview.srv->AddRef();
+                        st.preview.gpuViewError.clear();
+                    } else if(st.preview.gpuViewError!=error) {
+                        st.preview.gpuViewError=error;logLine(st,"[GPU] 可见区域绘制失败: "+error);
+                    }
+                }
+            }
+        }
         if (st.preview.gpuFrame) dl->AddCallback(previewPremultipliedBlend,st.preview.gpuPreview.get());
-        dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.preview.srv)), p0,
-                     ImVec2(p0.x + w, p0.y + h));
+        if(st.preview.gpuFrame&&st.preview.gpuPreview) {
+            const auto region=st.preview.gpuPreview->viewRect();
+            const ImVec2 from(p0.x+float(region.x*st.canvas.zoom),p0.y+float(region.y*st.canvas.zoom));
+            dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.preview.srv)),from,
+                ImVec2(from.x+float(region.width*st.canvas.zoom),from.y+float(region.height*st.canvas.zoom)));
+        } else dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.preview.srv)),p0,ImVec2(p0.x+w,p0.y+h));
         if (st.preview.gpuFrame) dl->AddCallback(ImDrawCallback_ResetRenderState,nullptr);
         // 树在画布之后处理输入，留住实际图像变换和裁剪区，供当帧补画悬停框。
         previewDrawList = dl;

@@ -147,6 +147,17 @@ def fixture():
     n=cell("invertedPolygon",6,3,None,w=100,h=100)
     comp(n,"cc.Mask",_type=1,_segments=4,**{"_N$inverted":True})
     child=node("polygonChild",parent=n);sprite(child,white)
+    widepixels=np.zeros((8,20000,4),dtype=np.uint8)
+    widepixels[:,:,0]=(np.arange(20000)//2048*20)[None,:]
+    widepixels[:,:,1]=(np.arange(8)*20)[:,None]
+    widepixels[:,:,2]=((np.arange(20000)&1)*255)[None,:];widepixels[:,:,3]=255
+    wide=texture("wide",widepixels)
+    n=node("wideSpriteSource",_active=False,w=20000,h=8);sprite(n,wide)
+    widepixels[:,:,:3]=255;widepixels[:,10000:,3]=0
+    wide_mask=texture("wide_mask",widepixels)
+    n=node("wideMaskSource",_active=False,w=20000,h=8);sprite(n,wide_mask)
+    periodic=texture("periodic",np.array([[[255,0,0,255],[0,255,0,255],[0,0,255,255]]],dtype=np.uint8))
+    n=node("periodicSpriteSource",_active=False,w=20000,h=8);sprite(n,periodic,_type=2)
     prefab=project/"Prefab"/"Gpu.prefab"
     write(prefab,data)
     return prefab,cells

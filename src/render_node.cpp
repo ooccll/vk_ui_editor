@@ -1299,6 +1299,11 @@ bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
     if(probe.probeGpuText&&probe.probeSelfTextOnly)probe.probeSemantic=true;
 
     const double scale = options.scale > 0.0 ? options.scale : 1.0;
+    const double requestedW=options.canvasWidth*(scale+1),requestedH=options.canvasHeight*(scale+1);
+    if(!std::isfinite(requestedW)||!std::isfinite(requestedH)||requestedW<1||requestedH<1||
+       requestedW>INT_MAX||requestedH>INT_MAX||requestedW*requestedH>64.*1024*1024) {
+        err="节点层画布超过 256 MiB 采样预算";return false;
+    }
     const int scaledW = static_cast<int>(options.canvasWidth * scale);
     const int scaledH = static_cast<int>(options.canvasHeight * scale);
     // 左右/上下各留半圈余量，避免自身图片略超画布时就被截断
@@ -1309,9 +1314,10 @@ bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
     context.index = &index;
     context.atlas = &atlas;
     context.options = probe;
-    std::unique_ptr<ITextRaster> ownedRaster = createTextRaster(probe.textRasterBackend, err);
-    if (ownedRaster == nullptr) return false;
-    context.raster = ownedRaster.get();
+    std::unique_ptr<ITextRaster> ownedRaster;
+    context.raster=options.textRaster;
+    if(!context.raster){ownedRaster=createTextRaster(probe.textRasterBackend,err);context.raster=ownedRaster.get();}
+    if(!context.raster)return false;
     context.stats = nullptr;
     context.clip = ClipRect{};   // 层采集是独立大画布视口，不参与增量裁剪
     context.viewport.imgW = layerW;

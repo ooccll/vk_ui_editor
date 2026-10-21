@@ -23,6 +23,22 @@ static std::map<std::string, std::future<ordered_json>> aiTestReplies;
 static std::map<std::string, ordered_json> aiCommandResults;
 static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_json& action, ordered_json& details, std::string& error);
 
+static bool testImageHashLimited(const WorkspaceState& st) {
+    return st.preview.imgW>0&&st.preview.imgH>0&&uint64_t(st.preview.imgW)*st.preview.imgH*4>256ull*1024*1024;
+}
+static std::string testImageHash(WorkspaceState& st) {
+    if(testImageHashLimited(st))return {};
+    ensurePreviewPixels(st);
+    return pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.preview.lastImage.pixels.data()),st.preview.lastImage.pixels.size()));
+}
+static ordered_json testGpuView(const WorkspaceState& st) {
+    if(!st.preview.gpuFrame||!st.preview.gpuPreview||!st.preview.gpuPreview->texture())return nullptr;
+    const auto view=st.preview.gpuPreview->viewRect();
+    D3D11_TEXTURE2D_DESC description{};st.preview.gpuPreview->texture()->GetDesc(&description);
+    return {{"rectangle",{view.x,view.y,view.width,view.height}},{"pixelScale",view.pixelScale},
+        {"textureSize",{description.Width,description.Height}}};
+}
+
 // 开发用：把一次鼠标事件注入 ImGui 输入队列（供 --hover/--click/--rclick 脚本化验证界面交互）
 // spec: "hover:x,y" / "click:x,y" / "rclick:x,y"（屏幕物理像素坐标）。
 // `phase`：0=只给位置、1=按下、2=抬起。调用处把位置给最后两帧、「按下」给倒数第二帧、「抬起」
@@ -419,13 +435,14 @@ static bool oracleLayer(Application& app,WorkspaceState& st,int id,const std::st
             chain.push_back(std::move(copy));
         }
         pr::RenderOptions options;options.canvasWidth=st.canvas.previewCanvasWidth;options.canvasHeight=st.canvas.previewCanvasHeight;
-        options.textRasterBackend="freetype";options.sprites=kind=="image"||kind=="visual";
+        options.textRasterBackend=st.preview.previewRenderOptions.textRasterBackend;
+        options.sprites=kind=="image"||kind=="visual";
         options.showText=kind!="image";options.probeGlyphOnly=kind=="textInk";
         options.hiddenNodes=st.selection.hiddenNodes;options.forcedVisibleNodes=st.selection.forcedVisibleNodes;
         pr::RenderStats stats;
         if(gpu) {
             if(kind=="textInk"){error="GPU oracle only supports full rendered layers";return false;}
-            auto raster=pr::createTextRaster("freetype",error);if(!raster)return false;
+            auto raster=pr::createTextRaster(options.textRasterBackend,error);if(!raster)return false;
             options.textRaster=raster.get();
             GpuPreview renderer(app.platform.device,app.platform.context);
             return renderer.render(chain.back().get(),*st.preview.visualProbeIndex,*st.preview.visualProbeAtlas,options,stats,error)&&renderer.readback(pixels,error,true);
@@ -577,14 +594,14 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         ImVec2(action.value("width", 0.0f), action.value("height", 0.0f)));
     else if (op == "wait") Sleep(std::min(action.value("ms", 0u), 5000u));
     else if (op == "tree-checkpoint") {
-        ensurePreviewPixels(st);
+        const auto imageHash=testImageHash(st);
         details["tree"] = nodeTreeTestState(app, st);
         details["document"] = st.editDocument->doc.arr;
         details["dirty"] = st.editDocument->dirty();
         details["revision"] = st.editDocument->revision;
         details["renderedRevision"] = st.preview.renderedRevision;
         details["textInputActive"] = ImGui::GetActiveID() != 0 && ImGui::GetActiveID() == GImGui->InputTextState.ID;
-        details["imageHash"] = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.preview.lastImage.pixels.data()), st.preview.lastImage.pixels.size()));
+        details["imageHash"] = imageHash;details["imageHashLimited"]=testImageHashLimited(st);
     }
     else if (op == "preview-save") {
         if (!ensurePreviewPixels(st)) error="preview readback failed";
@@ -630,12 +647,12 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         details["pixelMaskBytes"]=st.preview.pixelMasks.used;
         details["pixelMaskCount"]=st.preview.pixelMasks.entries.size();
         details["visualProbeCount"]=st.preview.visualProbeCount;
-        ensurePreviewPixels(st);
+        const auto imageHash=testImageHash(st);
         details["renderer"]=st.preview.gpuFrame?"gpu":"cpu";
         details["gpuFallback"]=st.preview.gpuFallbackReason;
         details["gpuCacheBytes"]=st.preview.gpuPreview?st.preview.gpuPreview->cacheBytes():0;
-        details["imageHash"] = pr::sha256Hex(std::string(
-            reinterpret_cast<const char*>(st.preview.lastImage.pixels.data()),st.preview.lastImage.pixels.size()));
+        details["imageHash"] = imageHash;details["imageHashLimited"]=testImageHashLimited(st);
+        details["gpuView"]=testGpuView(st);
         details["time"] = st.playback.sfxNodeTimes[st.playback.sfxSelectedId];
         details["animationTime"] = st.playback.animationNode >= 0 ? st.playback.animationNodeTimes[st.playback.animationNode] : 0.0f;
         details["animationPlaying"] = st.playback.animationPlaying;
@@ -733,8 +750,7 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
         for (const auto& kv : rects) controls[kv.first] = {kv.second.x, kv.second.y, kv.second.z, kv.second.w};
     };
     add(st.automation.testControls); if (st.panels.showInspector && !st.panels.nodePanelCollapsed) add(st.panels.inspectorUi.controlRects);
-    ensurePreviewPixels(st);
-    const auto hash = pr::sha256Hex(std::string(reinterpret_cast<const char*>(st.preview.lastImage.pixels.data()), st.preview.lastImage.pixels.size()));
+    const auto hash = testImageHash(st);
     ordered_json report = {{"document", st.editDocument->doc.arr}, {"dirty", st.editDocument->dirty()},
         {"canUndo", st.editDocument->canUndo()}, {"canRedo", st.editDocument->canRedo()}, {"drafts", st.panels.inspectorUi.hasDrafts()},
         {"inspector", st.panels.showInspector}, {"inspectorDocked", st.panels.inspectorDocked}, {"selected", st.selection.selectedNodeId}, {"current", st.currentAbs},
@@ -746,7 +762,8 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
         {"zoom", st.canvas.zoom}, {"pan", {st.canvas.pan.x, st.canvas.pan.y}},
         {"renderer",st.preview.gpuFrame?"gpu":"cpu"},{"gpuFallback",st.preview.gpuFallbackReason},
         {"gpuCacheBytes",st.preview.gpuPreview?st.preview.gpuPreview->cacheBytes():0},
-        {"imageHash", hash}, {"imageSize", {st.preview.imgW, st.preview.imgH}},
+        {"imageHash", hash}, {"imageHashLimited",testImageHashLimited(st)}, {"gpuView",testGpuView(st)},
+        {"imageSize", {st.preview.imgW, st.preview.imgH}},
         {"previewHoverDoc", {st.automation.lastHoverDocX, st.automation.lastHoverDocY}},
         {"previewHoverName", st.automation.lastHoverName}, {"previewState", buildPreviewStateJson(st)},
         {"measurement", buildMeasurementReport(st)},

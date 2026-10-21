@@ -40,7 +40,9 @@ def main():
         exe,
         "measurement_overlap",
         point=hover,
-        actions=alt_h(1) + [{"frame": 1, "op": "inspect", "id": 1}],
+        actions=alt_h(1) + [{"frame": 1, "op": "inspect", "id": 1},
+            {"frame": 3, "op": "bounds-pixel-oracle", "node": 1, "kind": "visual", "renderer": "gpu"},
+            {"frame": 3, "op": "bounds-pixel-oracle", "node": 8, "kind": "visual", "renderer": "gpu"}],
         frames=6,
     )
     measurement = report["measurement"]
@@ -58,7 +60,13 @@ def main():
 
     visual = measurement["visual"]
     assert len(visual) == 3, visual
-    assert any(math.isclose(item["px"], 4.0, abs_tol=0.05) for item in visual), visual
+    # Compare to independently rendered pixels of the active text backend;
+    # the former fixed 4px value described only the FreeType glyphs.
+    oracles = [e["bounds"] for e in report["events"] if e["op"] == "bounds-pixel-oracle"]
+    assert measurement["selectedVisual"] == oracles[0], (measurement, oracles)
+    assert measurement["hoveredVisual"] == oracles[1], (measurement, oracles)
+    top_gap = abs(oracles[1]["top"] - oracles[0]["top"])
+    assert any(math.isclose(item["px"], top_gap, abs_tol=0.05) for item in visual), visual
     assert sum(math.isclose(item["px"], 16.0, abs_tol=0.05) for item in visual) == 2, visual
 
     # 节点树悬停：在树里选中 Root，再悬停 Secondary 行，应给出与画布同口径的控件/视觉测距。

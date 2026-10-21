@@ -58,7 +58,7 @@ inline const ordered_json& editorCapabilities() {
         add("search.dynamic_open","search","打开动态 Widget","read","document",{{"index",integer}},{"index"});
         add("search.rebuild","search","后台重建索引","file","workspace");
         add("view.get","view","读取画布、显示、布局、选择和辅助线","read","workspace");
-        add("view.set","view","设置画布与界面偏好","view","workspace",{{"zoom",{{"type","number"},{"minimum",0.05},{"maximum",20}}},{"panX",number},{"panY",number},{"fit",boolean},
+        add("view.set","view","设置画布与界面偏好","view","workspace",{{"zoom",{{"type","number"},{"minimum",0.0001},{"maximum",20}}},{"panX",number},{"panY",number},{"fit",boolean},
             {"canvasWidth",{{"type","integer"},{"minimum",1},{"maximum",100000}}},{"canvasHeight",{{"type","integer"},{"minimum",1},{"maximum",100000}}},
             {"ruler",boolean},{"spacing",boolean},{"moveTool",boolean},{"wireframe",boolean},{"names",boolean},{"lua",boolean},{"text",boolean},{"background",boolean},{"sprites",boolean},{"cocosCanvas",boolean},{"centerContent",boolean},
             {"listVisible",boolean},{"nodeVisible",boolean},{"inspectorVisible",boolean},{"inspectorDocked",boolean},{"logVisible",boolean},{"directoryView",boolean},{"listWidth",number},{"nodeWidth",number},{"inspectorWidth",number},{"logHeight",number},

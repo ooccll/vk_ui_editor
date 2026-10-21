@@ -33,6 +33,7 @@ struct PreviewState {
     bool gpuFrame = false;
     bool previewPixelsStale = false;
     std::string gpuFallbackReason;
+    std::string gpuViewError;
     double previewCpuMs = 0;
     int imgW = 0, imgH = 0;
     ID3D11Texture2D* inspectorPreviewTex = nullptr;

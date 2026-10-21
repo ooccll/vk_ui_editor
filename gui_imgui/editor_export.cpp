@@ -9,6 +9,7 @@
 #include "editor_edit_actions.h"
 #include "editor_ai_controller.h"
 #include "editor_reference.h"
+#include <shlobj.h>
 
 namespace editor {
 
@@ -37,6 +38,29 @@ void savePng(Application& app, WorkspaceState& st) {
 }
 bool savePreviewPng(Application& app, WorkspaceState& st, const std::string& path, std::string& err) {
     if(!st.preview.hasImage){err="还没有可保存的渲染结果";return false;}
+    if(st.preview.gpuFrame&&GpuPreview::needsViewport(st.preview.previewRenderOptions)) {
+        if(!st.preview.gpuPreview||!st.preview.previewTree||!st.preview.visualProbeIndex||!st.preview.visualProbeAtlas) {
+            err="大画布文档快照不可用，请重新加载";return false;
+        }
+        auto options=st.preview.previewRenderOptions;
+        options.showReferenceImages=false;options.reuseTarget=false;options.clip={};
+        struct Progress {
+            HRESULT apartment=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+            IProgressDialog* dialog=nullptr;
+            ~Progress(){if(dialog){dialog->StopProgressDialog();dialog->Release();}if(SUCCEEDED(apartment))CoUninitialize();}
+        } progress;
+        if(SUCCEEDED(CoCreateInstance(CLSID_ProgressDialog,nullptr,CLSCTX_INPROC_SERVER,
+            IID_IProgressDialog,reinterpret_cast<void**>(&progress.dialog)))) {
+            progress.dialog->SetTitle(L"导出界面截图");
+            progress.dialog->SetLine(1,L"正在按原始尺寸分块导出 PNG…",FALSE,nullptr);
+            progress.dialog->StartProgressDialog(app.platform.window,nullptr,PROGDLG_AUTOTIME|PROGDLG_MODAL,nullptr);
+        }
+        return st.preview.gpuPreview->writePng(st.preview.previewTree->root,*st.preview.visualProbeIndex,*st.preview.visualProbeAtlas,
+            options,path,err,[&](int done,int total){
+                if(!progress.dialog)return true;
+                progress.dialog->SetProgress64(done,total);return !progress.dialog->HasUserCancelled();
+            });
+    }
     pr::Image exportImage;
     if (!st.reference.references.nodes.empty() && st.preview.previewTree && st.preview.visualProbeIndex && st.preview.visualProbeAtlas) {
         auto options = st.preview.previewRenderOptions;

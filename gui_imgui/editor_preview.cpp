@@ -48,11 +48,23 @@ void releaseTexture(WorkspaceState& st) {
 bool ensurePreviewPixels(WorkspaceState& st) {
     if (!st.preview.previewPixelsStale) return true;
     std::string error;
-    if (!st.preview.gpuPreview || !st.preview.gpuPreview->readback(st.preview.lastImage,error)) {
+    const bool large=GpuPreview::needsViewport(st.preview.previewRenderOptions);
+    const bool read=st.preview.gpuPreview && (large
+        ? st.preview.previewTree && st.preview.visualProbeIndex && st.preview.visualProbeAtlas &&
+          st.preview.gpuPreview->renderImage(st.preview.previewTree->root,*st.preview.visualProbeIndex,*st.preview.visualProbeAtlas,
+              st.preview.previewRenderOptions,st.preview.lastImage,error)
+        : st.preview.gpuPreview->readback(st.preview.lastImage,error));
+    if (!read) {
+        st.preview.lastImage={};
         logLine(st,"[GPU] 读取画面失败："+error); return false;
     }
     st.preview.previewPixelsStale=false;
     return true;
+}
+
+bool cpuPreviewSizeSupported(const pr::RenderOptions& options) {
+    const double width=options.canvasWidth*options.scale,height=options.canvasHeight*options.scale;
+    return std::isfinite(width)&&std::isfinite(height)&&width>0&&height>0&&width<=16384&&height<=16384&&width*height<=64.*1024*1024;
 }
 
 void previewPremultipliedBlend(const ImDrawList*, const ImDrawCmd* cmd) {
@@ -193,6 +205,7 @@ struct PreviewRenderFrame {
     bool animationOverridesReady = false;
     uint64_t inputRevision = 0;
     float keepZoom = 0;
+    bool keepFitPending = false;
     ImVec2 keepPan{};
     int keepSelectionId = -1;
     std::map<int, uint64_t> keepNodeSelection;
@@ -310,6 +323,7 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
     const auto& document = frame.animationOverridesReady ? frame.layoutDocument : frame.renderDocument;
     frame.inputRevision = frame.next->revision;
     frame.keepZoom = st.canvas.zoom;
+    frame.keepFitPending = st.canvas.fitPending;
     frame.keepPan = st.canvas.pan;
     frame.keepSelectionId = frame.sameDocument ? st.selection.selectedNodeId : -1;
     frame.keepNodeSelection = st.selection.selectedNodes;
@@ -639,7 +653,11 @@ bool renderPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFrame
         pr::ProfScope timer("gui.renderPreview(gpu)");
         if (!st.preview.gpuPreview) st.preview.gpuPreview = std::make_unique<GpuPreview>(app.platform.device,app.platform.context);
         std::string gpuError;
-        frame.gpuRendered = st.preview.gpuPreview->render(frame.tree->root,(*frame.indexRef),(*frame.atlas),frame.ro,frame.stats,gpuError);
+        const auto view=st.preview.gpuPreview->viewRect();
+        const bool keepView=GpuPreview::needsViewport(frame.ro)&&frame.sameDocument&&st.preview.gpuFrame&&
+            st.preview.imgW==frame.vp.imgW&&st.preview.imgH==frame.vp.imgH&&view.width>0&&view.height>0;
+        frame.gpuRendered = st.preview.gpuPreview->render(frame.tree->root,(*frame.indexRef),(*frame.atlas),frame.ro,frame.stats,gpuError,
+            keepView?&view:nullptr);
         if (frame.gpuRendered) {
             if (st.preview.tex != st.preview.gpuPreview->texture()) {
                 releaseTexture(st);
@@ -657,6 +675,11 @@ bool renderPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFrame
         }
     }
     if (!frame.gpuRendered) {
+        if(!cpuPreviewSizeSupported(frame.ro)) {
+            frame.err=app.platform.gpuPreviewEnabled?"大画布 GPU 渲染失败: "+st.preview.gpuFallbackReason:
+                "CPU 模式不支持此大画布，请使用 GPU 预览";
+            logLine(st,"[错误] "+frame.err);return false;
+        }
         pr::Image* target = frame.incremental ? &st.preview.lastImage : &frame.fresh;
         pr::ProfScope timer(frame.incremental ? "gui.renderPreview(incr)" : "gui.renderPreview");
         if (!pr::renderPreview(frame.tree->root,(*frame.indexRef),(*frame.atlas),frame.ro,*target,frame.stats,frame.err)) {
@@ -671,7 +694,7 @@ bool renderPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFrame
 }
 
 bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFrame& frame) {
-    if (frame.sameDocument) { st.canvas.zoom=frame.keepZoom;st.canvas.pan=frame.keepPan;st.canvas.fitPending=false; }
+    if (frame.sameDocument) { st.canvas.zoom=frame.keepZoom;st.canvas.pan=frame.keepPan;st.canvas.fitPending=frame.keepFitPending; }
     // SFX 提示去重写入日志（缺资源 / 含不可还原模块等）
     for (const std::string& w : st.playback.sfxWarnings) {
         if (st.playback.sfxLoggedWarnings.insert(w).second) logLine(st, "[特效] " + w);

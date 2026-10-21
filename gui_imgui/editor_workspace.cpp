@@ -352,7 +352,7 @@ static bool validCanvasSize(ImVec2 size) {
 }
 
 void restoreWorkspaceCanvas(WorkspaceState& st, const ordered_json& config) {
-    st.canvas.zoom = std::clamp(config.value("zoom", 1.0f), 0.01f, 100.0f);
+    st.canvas.zoom = std::clamp(config.value("zoom", 1.0f), kMinZoom, 100.0f);
     if (config.contains("pan") && config["pan"].is_array() && config["pan"].size() == 2)
         st.canvas.pan = ImVec2(config["pan"][0].get<float>(), config["pan"][1].get<float>());
     st.canvas.fitPending = false;
