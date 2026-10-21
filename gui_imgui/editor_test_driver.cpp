@@ -258,7 +258,7 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
     details["selected"] = st.selection.selectedNodeId; details["ai_busy"] = aiDocumentBusy(app, st);
     auto& conversation = aiConversation(app, st);
     details["currentConversation"] = conversation.key; details["draft"] = conversation.input; details["inputHeight"] = conversation.inputHeight;
-    details["contextUsageTooltip"] = conversation.contextUsage.tooltip(prefab_ai::providerName(static_cast<prefab_ai::Provider>(conversation.provider)));
+    details["contextUsageTooltip"] = conversation.contextUsage.tooltip();
     details["aiTextSelection"] = aiHistorySelectedText(conversation);
     details["aiTextFocused"] = aiHistoryTextFocused(app, st);
     details["aiHistoryScrollY"] = conversation.historyScrollY; details["aiHistoryScrollMaxY"] = conversation.historyScrollMaxY;

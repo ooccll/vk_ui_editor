@@ -56,7 +56,7 @@ def main():
     check_ring_contrast(OUT / "unknown.png", unknown["controls"]["ai-context-usage"])
     u = states(unknown)[0]
     assert usage(u)["used"] is None and usage(u)["capacity"] is None
-    assert "暂未提供上下文用量" in u["contextUsageTooltip"] and "0.0%" not in u["contextUsageTooltip"]
+    assert u["contextUsageTooltip"] == "上下文占用：\n暂未提供"
 
     sample = {"used": 32000, "capacity": 128000, "model": "reported-model"}
     for provider, label in enumerate(("kscc", "Codex", "Grok")):
@@ -65,17 +65,15 @@ def main():
             action(10, "ai-test-state"), action(12, "ai-config", model="pending-model"), action(16, "ai-test-state")])
         assert "ai-context-usage-tooltip" in known["controls"]
         tip = states(known)[-1]["contextUsageTooltip"]
-        assert label in tip and "reported-model" in tip and "pending-model" not in tip
-        assert "25.0%" in tip and "32,000 / 128,000 tokens" in tip
-        assert "96,000" not in tip and "\n剩余 " not in tip
-        assert "数据来源" not in tip and "上报" not in tip
+        assert usage(states(known)[-1])["model"] == "reported-model"
+        assert tip == "上下文占用：\n25% · 32K/128K"
 
     partial = run("partial", [action(2, "ai-config"),
         action(4, "ai-test-usage", usage={"used": 32000, "model": "partial-model"}),
         action(6, "hover", target="ai-context-usage"), action(10, "ai-test-state")])
     assert "ai-context-usage-tooltip" in partial["controls"]
     tip = states(partial)[0]["contextUsageTooltip"]
-    assert "32,000" in tip and "总容量暂未提供" in tip and "%" not in tip
+    assert tip == "上下文占用：\n-- · 32K/--"
 
     lifecycle = run("lifecycle", [action(2, "ai-config"), action(4, "ai-test-usage", usage=sample),
         action(6, "ai-test-begin"), action(8, "ai-test-state"),

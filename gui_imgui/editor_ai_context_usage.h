@@ -25,7 +25,7 @@ inline void drawAiContextUsage(Application& app, WorkspaceState& st, const AiCon
     }
     if (ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
-        const auto text = usage.tooltip(prefab_ai::providerName(static_cast<prefab_ai::Provider>(conversation.provider)));
+        const auto text = usage.tooltip();
         ImGui::TextUnformatted(text.c_str());
         recordUiControl(st, "ai-context-usage-tooltip");
         ImGui::EndTooltip();

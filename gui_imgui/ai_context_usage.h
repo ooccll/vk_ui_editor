@@ -44,24 +44,19 @@ struct ContextUsage {
         if (r.capacity && !*r.capacity) r.capacity.reset();
         r.model = text(j, "model"); r.reportedAtMs = count(j, "reportedAtMs").value_or(0); return r;
     }
-    static std::string tokens(int64_t n) {
-        auto s = std::to_string(n);
-        for (int i = int(s.size()) - 3; i > 0; i -= 3) s.insert(size_t(i), ",");
+    static std::string compactNumber(double n) {
+        std::ostringstream out;
+        out << std::fixed << std::setprecision(1) << n;
+        auto s = out.str();
+        if (s.size() >= 2 && s.compare(s.size() - 2, 2, ".0") == 0) s.resize(s.size() - 2);
         return s;
     }
-    std::string tooltip(const std::string& provider) const {
-        std::ostringstream out;
-        out << "上下文占用\n" << provider << " · " << (model.empty() ? "CLI 默认（型号暂未提供）" : model) << "\n";
-        if (used && capacity) {
-            const double percent = double(*used) / double(*capacity) * 100;
-            out << "已用 " << std::fixed << std::setprecision(1) << percent << "% · 剩余 " << std::max(0.0, 100 - percent) << "%\n";
-            out << tokens(*used) << " / " << tokens(*capacity) << " tokens";
-        } else {
-            out << (used ? "已用 " + tokens(*used) + " tokens" : "已用量暂未提供") << "\n";
-            out << (capacity ? "总容量 " + tokens(*capacity) + " tokens" : "总容量暂未提供");
-        }
-        if (!reportedAtMs) out << "\n暂未提供上下文用量";
-        return out.str();
+    std::string tooltip() const {
+        const std::string title = "上下文占用：\n";
+        if (!used && !capacity) return title + "暂未提供";
+        const auto percent = used && capacity ? compactNumber(double(*used) / double(*capacity) * 100) + "%" : "--";
+        return title + percent + " · " + (used ? compactNumber(double(*used) / 1000) + "K" : "--") +
+            "/" + (capacity ? compactNumber(double(*capacity) / 1000) + "K" : "--");
     }
 };
 
