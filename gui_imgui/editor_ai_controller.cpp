@@ -753,7 +753,13 @@ static void aiRecordTool(Application& app, const std::string& name, const ordere
     std::string label = aiToolLabel(name);
     if(name=="prefab_execute_command")for(const auto& entry:prefab_ai::editorCapabilities())if(entry["command"]==arguments.value("command","")){label=entry["title"].get<std::string>();break;}
     if (!node.empty()) {
-        if (name == "prefab_get_properties") label = "读取[" + node + "]与组件属性";
+        if (name == "prefab_get_properties") {
+            std::string type;
+            if (result.contains("object") && result["object"].is_object() &&
+                result["object"].contains("type") && result["object"]["type"].is_string()) type = result["object"]["type"].get<std::string>();
+            if (type.rfind("cc.", 0) == 0) type = type.substr(3);
+            label = "读取[" + node + "]的" + type + "属性";
+        }
         else if (name == "prefab_inspect_node_visual") label = "分析[" + node + "]颜色";
         else if (name == "prefab_capture_node_screenshot") label = "查看[" + node + "]截图";
         else if (name == "prefab_get_tree") label = "查看[" + node + "]节点树";
