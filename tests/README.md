@@ -758,6 +758,7 @@ python tests/gui_inspector_edit.py --widget-only
 python tests/gui_inspector_edit.py --panel-only
 python tests/gui_inspector_edit.py --wheel-only
 python tests/gui_label_font_presets.py
+python tests/gui_label_color_presets.py
 python tests/inspector_display_order.py
 python tests/gui_inspector_order.py
 python tests/layout_component_parity.py
@@ -780,6 +781,10 @@ GUI 脚本只修改 `tests/out/gui_inspector/` 内的隔离 prefab；通过实�
 Label 字号预设专项验证：`gui_label_font_presets.py` 覆盖五档字号与行高联动、取消、一步撤销/重做、
 重复选择不增加历史或清除重做、保存重载、无效草稿替换、字段别名、手动输入/滚轮，以及三档 DPI 的窄面板菜单布局。
 截图和报告位于 `tests/out/gui_label_font_presets/`。
+
+Label 节点颜色预设专项验证：`gui_label_color_presets.py` 覆盖全部 14 项的 RGBA、置灰恢复、Opacity 保留、
+实时预览、取消、一步撤销/重做、重复选择、保存重载、Label 组件范围和原颜色选择器。
+另检查三档 DPI 的窄面板布局及矮窗口中滚动选择最后一项；产物位于 `tests/out/gui_label_color_presets/`。
 
 属性顺序专项验证：`inspector_display_order.py` 用本机 Creator 自带加载器重新采集 40 个 Vue 面板定义，
 核对已提交的字段顺序及来源哈希；覆盖全部 71 种可添加组件和 Node，其中 35 种使用专用面板规则。

@@ -304,6 +304,7 @@ private:
     void drawValue(int id, const std::string& path, const Property& property,
                    const ordered_json& value, int depth = 0, int removeIndex = -1,
                    const std::string& arrayPath = "");
+    void drawLabelColorPresets(int id, const std::string& path, const ordered_json& value);
     void drawLuaVariableRow(int id, const std::string& path, const Property& property,
                             int variableId, int index, const std::string& arrayPath);
     void drawSpriteFrameReference(int id, const std::string& path, const Property& property,

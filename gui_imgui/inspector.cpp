@@ -1911,6 +1911,68 @@ void Inspector::drawLuaVariableRow(int id, const std::string& path, const Proper
     ImGui::PopID();
     ImGui::EndDisabled(); ImGui::PopStyleVar();
 }
+void Inspector::drawLabelColorPresets(int id, const std::string& path, const ordered_json& value) {
+    const auto& node = document_->doc.arr[id];
+    if (objectType(node) != "cc.Node" || propertyFor(node, path.substr(1)).name != "color") return;
+    const auto refs = node.value("_components", ordered_json::array());
+    if (!refs.is_array() || !std::any_of(refs.begin(), refs.end(), [&](const ordered_json& ref) {
+        const int component = refId(ref);
+        return document_->validObject(component) && objectType(document_->doc.arr[component]) == "cc.Label";
+    })) return;
+
+    const auto key = fieldId(id, path);
+    const float frame = ImGui::GetFrameHeight();
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - frame));
+    if (ImGui::Button("…##color-presets", ImVec2(frame, 0))) ImGui::OpenPopup("##color-presets-menu");
+    record(key + ":presets");
+    itemTooltip("选择文字颜色预设", scale_);
+    const auto maximum = ImGui::GetWindowViewport()->WorkSize;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0),
+        ImVec2(std::max(frame, maximum.x - 16 * scale_), std::max(frame, maximum.y - 16 * scale_)));
+    if (!ImGui::BeginPopup("##color-presets-menu", ImGuiWindowFlags_NoSavedSettings)) return;
+    static const struct { const char* name; unsigned rgb; int alpha; } presets[] = {
+        {"大标题、醒目文本", 0xFFFFFF, 255},
+        {"小标题、次级醒目文本、次级描述文本", 0xD7F6FF, 255},
+        {"描述文本", 0xAED6E0, 255},
+        {"置灰态", 0xD7F6FF, 153},
+        {"完成、增益、正向颜色", 0x95FF95, 255},
+        {"失败、减益、负面颜色", 0xFF8288, 255},
+        {"提醒、数值、标题、地点颜色", 0xFFEA88, 255},
+        {"条件、NPC颜色", 0x76FEFF, 255},
+        {"用于亮底的深色字体", 0x245460, 255},
+        {"品质灰色", 0xB6D4DC, 255},
+        {"品质绿色", 0x82FF82, 255},
+        {"品质蓝色", 0x73D6FF, 255},
+        {"品质紫色", 0xFFB0F3, 255},
+        {"品质橙色", 0xFFCF65, 255},
+    };
+    for (size_t i = 0; i < std::size(presets); ++i) {
+        const auto& preset = presets[i];
+        const int r = (preset.rgb >> 16) & 255, g = (preset.rgb >> 8) & 255, b = preset.rgb & 255;
+        char hex[16]; std::snprintf(hex, sizeof(hex), "  #%06X", preset.rgb);
+        const std::string caption = std::string(preset.name) + hex + (preset.alpha == 255 ? "" : "  A153");
+        const float swatch = ImGui::GetFontSize(), gap = ImGui::GetStyle().ItemInnerSpacing.x;
+        const auto pos = ImGui::GetCursorScreenPos();
+        const bool selected = value.value("r", 255) == r && value.value("g", 255) == g &&
+            value.value("b", 255) == b && value.value("a", 255) == preset.alpha;
+        const auto optionKey = key + ":preset:" + std::to_string(i);
+        if (ImGui::Selectable(("##preset-" + std::to_string(i)).c_str(), selected, ImGuiSelectableFlags_SpanAvailWidth,
+                              ImVec2(swatch + gap + ImGui::CalcTextSize(caption.c_str()).x, frame))) {
+            auto next = value;
+            next["r"] = r; next["g"] = g; next["b"] = b; next["a"] = preset.alpha;
+            queue(id, path, next);
+        }
+        record(optionKey); propertyLabels[optionKey] = caption;
+        auto* draw = ImGui::GetWindowDrawList();
+        const ImVec2 a(pos.x, pos.y + (frame - swatch) * .5f), z(a.x + swatch, a.y + swatch);
+        ImGui::RenderColorRectWithAlphaCheckerboard(draw, a, z, IM_COL32(r, g, b, preset.alpha), swatch * .5f, ImVec2(0, 0));
+        draw->AddRect(a, z, ImGui::GetColorU32(ImGuiCol_Border));
+        draw->AddText(ImVec2(z.x + gap, a.y), ImGui::GetColorU32(ImGuiCol_Text), caption.c_str());
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
 void Inspector::drawValue(int id, const std::string& path, const Property& p, const ordered_json& v, int depth,
                           int removeIndex, const std::string& arrayPath) {
     if (depth > 16) return;
@@ -2047,6 +2109,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             queue(id, path, next);
         }
         record(fieldId(id, path));
+        drawLabelColorPresets(id, path, v);
     } else if (v.is_array() || (p.array && v.is_null())) {
         ImGui::Text("%d", v.is_array() ? int(v.size()) : 0); ImGui::SameLine();
         if (ImGui::SmallButton("+")) actions_.push_back({id, path, nullptr, true, -1, p.type});
