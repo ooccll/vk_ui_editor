@@ -19,6 +19,7 @@
 #include "editor_persistence.h"
 #include "editor_measurement.h"
 #include "node_query.h"
+#include "node_visual_facts.h"
 #include "state_snapshot.h"
 #include "editor_platform.h"
 #include "atlas_jobs.h"
@@ -149,6 +150,8 @@ ordered_json queryNodes(Application& app,WorkspaceState& view,const ordered_json
     }
     prefab_ai::query::Environment environment{*view.editDocument,view.reference.references};
     environment.renderedRevision=view.preview.renderedRevision;environment.frameSerial=view.preview.frameSerial;
+    environment.bounds=[&](int id){return nodeBoundsFacts(view,id,p.value("bounds",ordered_json::object()));};
+    environment.textMetrics=[&](int id){return nodeTextMetrics(view,id);};
     environment.layoutSources=[&](int id)->ordered_json {
         if(!view.preview.previewTree)return {{"available",false},{"reason","node_not_in_preview"}};
         return prefab_ai::describeLayoutSources(view.preview.layoutSources,*view.editDocument,view.reference.references,
@@ -312,11 +315,37 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     } else if(command=="measure.get") {
         if(p.empty())result["measurement"]=buildMeasurementReport(view);
         else {
-            const auto ids=nodeIds(view,ordered_json::array({p.at("a"),p.at("b")}),true);
-            requireHost(ids[0]!=ids[1],"a、b 必须指定两个不同节点","invalid_arguments");
             requireHost(refreshPreviewForFacts(app,view),"最新测距预览渲染失败","measurement_unavailable");
-            result["measurement"]=buildMeasurementReport(view,ids[0],ids[1]);
-            requireHost(result["measurement"].value("active",false),"指定节点没有可用的测距几何边界","measurement_unavailable");
+            auto pair=[&](const ordered_json& params) {
+                const auto ids=nodeIds(view,ordered_json::array({params.at("a"),params.at("b")}),true);
+                requireHost(ids[0]!=ids[1],"a、b 必须指定两个不同节点","invalid_arguments");
+                for(const char* key:{"aBounds","bBounds"})if(params.contains(key)) {
+                    const auto& s=params[key];requireHost(s.value("kind","control")!="control"||s.value("clip","unclipped")!="clipped",
+                        "控件框只支持 unclipped 几何口径","invalid_arguments");
+                }
+                auto semantic=semanticMeasurement(view,ids[0],ids[1],params);
+                if(params.contains("aBounds")||params.contains("bBounds")||p.contains("pairs"))
+                    return ordered_json{{"active",true},{"source","explicit"},{"semantic",semantic}};
+                auto legacy=buildMeasurementReport(view,ids[0],ids[1]);
+                requireHost(legacy.value("active",false),"指定节点没有可用的测距几何边界","measurement_unavailable");
+                legacy["semantic"]=std::move(semantic);return legacy;
+            };
+            if(p.contains("pairs")) {
+                result["measurements"]=ordered_json::array();size_t index=0;
+                for(const auto& params:p["pairs"]) {
+                    ordered_json item;
+                    try{item={{"ok",true},{"measurement",pair(params)}};}
+                    catch(const HostError& e){item=fail(e.code,e.what());}
+                    catch(const std::exception& e){item=fail("invalid_arguments",e.what());}
+                    item["index"]=index++;result["measurements"].push_back(std::move(item));
+                }
+            } else result["measurement"]=pair(p);
+        }
+        result["frameSerial"]=view.preview.frameSerial;result["renderedRevision"]=view.preview.renderedRevision;
+        if(result.contains("measurement")) {
+            auto& m=result["measurement"];m["frameSerial"]=view.preview.frameSerial;m["revision"]=doc.revision;
+            for(const char* key:{"selected","hovered"})if(m.contains(key)&&!m[key].value("dynamic",false))
+                m[key]["token"]=nodeSelectionToken(view,m[key]["id"]);
         }
     }
     else if(command=="reference.create") {requireHost(createTempReferenceFromFile(view,objectId(view,p["parent"],true),p["path"]),view.logging.status);result["object"]={{"id",view.selection.selectedNodeId},{"token",nodeSelectionToken(view,view.selection.selectedNodeId)}};

@@ -32,13 +32,14 @@ bool isSinglePlainCanvas(const RichLayout& layout);
 bool renderTextFragment(const std::string& text, const RichStyle& style,
                         const FontTables* tables, const RichPaintFont& font, double lineHeight,
                         bool useCanvas, bool integerCanvas, ITextRaster& engine, Image& out,
-                        std::string& err);
+                        std::string& err, bool glyphOnly = false);
 
 struct RichPaintInput {
     RichPaintFont font;
     double textOpacity = 255.0;   // text_opacity
     double imageOpacity = 255.0;  // image_opacity
     bool nativeCanvas = false;    // native_canvas（渲染器按视口/世界缩放决定）
+    bool glyphOnly = false;
     RichPaintImageResolver imageResolver;
 };
 

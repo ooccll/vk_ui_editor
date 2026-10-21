@@ -415,7 +415,7 @@ bool renderBmFontText(Image& img, const std::string& text, const std::string& bm
 
     BmFontLayout layout;
     if (!measureBmFontText(*bm, text, options, layout)) return false;
-    const bool clip = options.overflow != 0;
+    const bool clip = options.overflow != 0 && !options.disablePixelClip;
     const int textHeightPx = static_cast<int>(std::nearbyint(layout.textHeight));
     const int baseY = options.verticalAlign == 0
         ? sy + 1

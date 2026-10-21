@@ -32,6 +32,7 @@ struct BmFontLayoutOptions {
     int verticalAlign = 0;
     int overflow = 0;       // cc.Label.Overflow: NONE/CLAMP/SHRINK/RESIZE_HEIGHT
     bool enableWrapText = false;
+    bool disablePixelClip = false; // 仅探测：不改变排版/SHRINK 结果
 };
 
 struct BmFontPlacement {

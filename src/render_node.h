@@ -56,6 +56,9 @@ struct RenderOptions {
     bool probeSelfImageOnly = false;       // 只图片层
     bool probeSelfTextOnly = false;        // 只文字层
     bool probeTransparentStroke = false;   // 文字层采集时描边像素透明（取"纯填充"边界）
+    bool probeGlyphOnly = false;           // 保留排版，仅去掉文字装饰和内嵌图片
+    bool probeUnclippedText = false;       // 保留断行/字号/落位，扩展采样画布
+    bool probeSemantic = false;            // 新事实查询遵守继承透明度
 
     // 增量重绘：active 时只写入该输出像素矩形内的像素，矩形外保持 out 的原值。
     // active=false（默认）为整幅渲染，行为与历史完全一致。
@@ -121,6 +124,18 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
 // 像素落位与整图渲染同一条路径（同一 viewport 口径）。
 bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
                      const RenderOptions& options, Image& out, std::string& err);
+
+// 同一文档像素网格上的自身层：before 在裁剪前，after 含文字、Mask、画布裁剪。
+// 不合成子节点或兄弟遮挡；输出左上角为 (-offsetX,-offsetY)。失败原因不应当作空边界。
+struct NodeLayerProbe {
+    Image before, after;
+    double offsetX = 0, offsetY = 0;
+    bool hidden = false, samplingLimited = false;
+    std::string reason;
+    std::vector<int> maskNodes;
+};
+bool probeNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
+                    const RenderOptions& options, NodeLayerProbe& out, std::string& err);
 
 // Untransformed, tightly cropped text for GPU preview caching. left/top are in
 // node-local coordinates measured from the top-left; pixels use straight alpha.

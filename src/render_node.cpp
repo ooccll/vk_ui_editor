@@ -713,8 +713,27 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             // 于是"布局按 fontFamily 量、字形按默认链画"。这一点与重算分支不同，必须照抄。
             fontFile = acquireFont(resolveTruetypeFontPath(data, *context.index)).file;
         }
+        // 探测扩展画布但不重排：同步平移像素笔位和绘制偏移，文档位置保持不变。
+        LabelLayout expanded;
+        if (context.options.probeUnclippedText) {
+            expanded = *layout;
+            double l = 0, t = 0, r = layout->canvasWidth, b = layout->canvasHeight;
+            const double pad = layout->fontSize * 2 + layout->outlineWidth * 2
+                + (layout->hasShadow ? std::abs(layout->shadow.dx) + std::abs(layout->shadow.dy) + layout->shadow.blur * 4 : 0) + 4;
+            for (size_t i = 0; i < layout->positions.size(); ++i) {
+                const auto& p = layout->positions[i];
+                l = std::min(l, p.first - pad); t = std::min(t, p.second - pad);
+                r = std::max(r, p.first + (i < layout->widths.size() ? layout->widths[i] : 0) + pad);
+                b = std::max(b, p.second + pad);
+            }
+            l = std::floor(l); t = std::floor(t); r = std::ceil(r); b = std::ceil(b);
+            expanded.canvasWidth = r-l; expanded.canvasHeight = b-t;
+            expanded.left += l; expanded.top += t;
+            for (auto& p : expanded.positions) { p.first -= l; p.second -= t; }
+            layout = &expanded;
+        }
         const int cacheMode = firstInt(data, "_N$cacheMode", "_cacheMode", 0);
-        const double opacity = cacheMode != 2 ? 255.0 : effectiveOpacity;   // reference_capture 恒为真
+        const double opacity = context.options.probeSemantic || cacheMode == 2 ? effectiveOpacity : 255.0;
         LabelPaintInput input;
         input.font.file = fontFile;
         input.color[0] = static_cast<uint8_t>(node.colorR);
@@ -723,6 +742,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
         input.color[3] = static_cast<uint8_t>(node.colorA);
         input.opacity = opacity;
         input.transparentStroke = context.options.probeTransparentStroke;
+        input.glyphOnly = context.options.probeGlyphOnly;
         Image surface;
         std::string paintError;
         if (paintLabel(*layout, input, (*context.raster), surface, paintError)) {
@@ -763,6 +783,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             bmOptions.horizontalAlign = firstInt(data, "_N$horizontalAlign", "_horizontalAlign", 0);
             bmOptions.verticalAlign = firstInt(data, "_N$verticalAlign", "_verticalAlign", 0);
             bmOptions.overflow = firstInt(data, "_N$overflow", "_overflow", 0);
+            bmOptions.disablePixelClip = context.options.probeUnclippedText;
             bmOptions.enableWrapText = truthy(firstNonNull(data, "_N$enableWrapText",
                                                             "_enableWrapText"));
             bmOptions.spacingX = firstNumber(data, "_spacingX", "_N$spacingX", 0.0);
@@ -809,9 +830,10 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             // 会让 loadFontTables 失败并整图报错）
             input.font.file =
                 acquireFont(resolveFontRefPath(richComp->json(), *context.index)).file;
-            input.textOpacity = 255.0;      // reference_capture 恒为真
+            input.textOpacity = context.options.probeSemantic ? effectiveOpacity : 255.0;
             input.imageOpacity = effectiveOpacity;
             input.nativeCanvas = nativeCanvas;
+            input.glyphOnly = context.options.probeGlyphOnly;
             const ordered_json& atlas = firstNonNull(richComp->json(), "_N$imageAtlas", "_imageAtlas");
             const std::string atlasUuid = atlas.is_object()
                 ? strOr(member(atlas, "__uuid__"), "") : "";
@@ -840,6 +862,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             std::string richError;
             if (!paintRichText(*layout, input, (*context.raster), painted, richError)) {
                 if (richError.rfind("图片片段无法解析", 0) == 0) {
+                    if(context.options.probeSemantic){err=richError;return false;}
                     // 参考实现在 layout 阶段就会跳过解析不到的图片片段，这里视为同一事实
                     painted = RichPaintResult();
                 } else {
@@ -872,13 +895,13 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
         if (labelComp != nullptr && !labelHandled) {
             const ordered_json& data = labelComp->json();
             const int overflow = firstInt(data, "_N$overflow", "_overflow", 0);
-            if (overflow == 1 || overflow == 2) {
+            if (!context.options.probeUnclippedText && (overflow == 1 || overflow == 2)) {
                 const Mask own = nodeMask(maskNodeOf(node), viewport, 0, false, 0.1, nullptr);
                 softClip = textClip == nullptr ? own : intersectMasks(*textClip, own);
                 textClip = &*softClip;
             }
             Comp* shadow = node.getEnabledComponent("cc.LabelShadow");
-            if (shadow != nullptr) {
+            if (shadow != nullptr && !context.options.probeGlyphOnly) {
                 const ordered_json& sd = shadow->json();
                 const ordered_json& offset = member(sd, "_offset");
                 const double offsetX = offset.is_object() ? numberOr(member(offset, "x"), 2.0) : 2.0;
@@ -1248,6 +1271,106 @@ bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
 
     out = Image(layerW, layerH, 0, 0, 0, 0);
     return renderNode(context, node, out, nullptr, 255.0, err);
+}
+
+bool probeNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
+                    const RenderOptions& options, NodeLayerProbe& out, std::string& err) {
+    out = NodeLayerProbe();
+    // Use a bounded local ROI on the document's integer pixel grid, including off-canvas content.
+    Viewport vp; vp.imgW = options.canvasWidth; vp.imgH = options.canvasHeight; vp.scale = 1;
+    int l=0,t=0,r=0,b=0;
+    nodeScreenBounds(node,vp,l,t,r,b);
+    double extent = 16;
+    if (node.labelLayout) {
+        const auto& a=*node.labelLayout;
+        extent += a.fontSize*3 + a.outlineWidth*2;
+        for(size_t i=0;i<a.positions.size();++i) extent=std::max(extent,
+            std::abs(a.positions[i].first)+(i<a.widths.size()?a.widths[i]:0)+std::abs(a.positions[i].second)+a.fontSize*3);
+        if(a.hasShadow)extent+=std::abs(a.shadow.dx)+std::abs(a.shadow.dy)+a.shadow.blur*4;
+    }
+    if(node.richLayout) for(const auto& line:node.richLayout->lines) for(const auto& f:line)
+        extent=std::max(extent,node.richLayout->width+node.richLayout->height+f.span.style.size*3
+            +std::abs(f.span.offsetX)+std::abs(f.span.offsetY)+f.span.imageHeight+f.span.imageWidth);
+    // BMFont overflow may extend beyond its content box; conservatively include advances.
+    if(auto* label=node.label()) {
+        const auto path=resolveFontRefPath(label->json(),index);
+        if(endsWithLower(path,".fnt")) {
+            const auto* font=loadBmFont(path);
+            if(!font||font->chars.empty()||font->pages.empty()){out.reason="missing_resource";return false;}
+            const auto text=firstString(label->json(),"_N$string","_string","");
+            double maxAdvance=font->fontSize;
+            for(const auto& ch:font->chars)maxAdvance=std::max(maxAdvance,double(std::abs(ch.second.xadvance)+ch.second.width+std::abs(ch.second.xoffset)));
+            extent=std::max(extent,(text.size()+2)*maxAdvance*std::max(1.,firstNumber(label->json(),"_fontSize","_N$fontSize",26.)/std::max(1,font->fontSize)));
+        }
+    }
+    extent*=std::max({1.,std::abs(node.linA)+std::abs(node.linC),std::abs(node.linB)+std::abs(node.linD),std::abs(node.worldScaleX),std::abs(node.worldScaleY)});
+    if(!std::isfinite(extent)||extent>32000){out.reason="sampling_limit";out.samplingLimited=true;return false;}
+    const int padding=int(std::ceil(extent));
+    const int64_t w=int64_t(r)-l+1+padding*2, h=int64_t(b)-t+1+padding*2;
+    if(w<=0||h<=0||w*h>16000000){out.reason="sampling_limit";out.samplingLimited=true;return false;}
+    l-=padding;t-=padding;
+    out.offsetX=-l;out.offsetY=-t;
+    RenderContext context;
+    context.index=&index;context.atlas=&atlas;context.options=options;
+    context.options.probeSemantic=true;context.options.probeUnclippedText=true;
+    context.options.showText=options.showText&&!options.probeSelfImageOnly;
+    context.options.showBackground=false;
+    context.viewport.imgW=int(w);context.viewport.imgH=int(h);context.viewport.scale=1;
+    context.viewport.offsetX=-l;context.viewport.offsetY=h-options.canvasHeight+t;
+    std::unique_ptr<ITextRaster> owned;
+    if(options.textRaster)context.raster=options.textRaster;
+    else {owned=createTextRaster(options.textRasterBackend,err);context.raster=owned.get();}
+    if(!context.raster){out.reason="probe_failed";return false;}
+    std::vector<Node*> ancestors;
+    for(auto* p=&node;p;p=p->parent)ancestors.push_back(p);
+    std::reverse(ancestors.begin(),ancestors.end());
+    double inherited=255.;
+    for(auto* p:ancestors){if(!nodeIsVisible(context,*p))out.hidden=true;if(p!=&node)inherited*=std::clamp(p->opacity,0.,255.)/255.;}
+    if(options.probeSelfImageOnly&&!options.sprites&&!node.externalImage){out.reason="layer_disabled";return false;}
+    if(options.probeSelfTextOnly&&!options.showText){out.reason="layer_disabled";return false;}
+    Node copy=node;copy.active=true;
+    context.options.hiddenNodes.clear();context.options.forcedVisibleNodes.insert(node.idx);
+    context.options.showReferenceImages=true;
+    RenderStats stats;context.stats=&stats;
+    out.before=Image(int(w),int(h));
+    if(!renderNodeContents(context,copy,out.before,nullptr,inherited,err)||!err.empty()||stats.missingSpriteFrames) {
+        out.reason=stats.missingSpriteFrames||err.rfind("图片片段无法解析",0)==0?"missing_resource":"probe_failed";return false;
+    }
+    int x0=0,y0=0,x1=0,y1=0;
+    if(alphaBounds(out.before,32,x0,y0,x1,y1)&&(x0==0||y0==0||x1==w-1||y1==h-1)) {
+        out.samplingLimited=true;out.reason="sampling_limit";return false;
+    }
+    out.after=Image(int(w),int(h));
+    if(out.hidden)return true;
+    // Render with the original text texture clipping. Mask application is performed afterwards
+    // so the sampling path stays identical with/without a mask (including fused Sprite sampling).
+    context.options.probeUnclippedText=false;
+    if(!renderNodeContents(context,copy,out.after,nullptr,inherited,err)||!err.empty()) {out.reason="probe_failed";return false;}
+    std::optional<Mask> effective;
+    for(auto* p:ancestors) if(auto* comp=p->getEnabledComponent("cc.Mask")) {
+        const auto& data=comp->json();const int kind=intField(data,"_type",0);
+        if(kind<0||kind>2){out.reason="unsupported_mask";return false;}
+        const bool inverted=truthy(firstNonNull(data,"_N$inverted","_inverted"));
+        const double threshold=numberOr(firstNonNull(data,"_N$alphaThreshold","_alphaThreshold"),.1);
+        Image texture;
+        if(kind==2) {
+            const auto& ref=member(data,"_spriteFrame");const auto uuid=ref.is_object()?strOr(member(ref,"__uuid__"),""):"";
+            if(!options.sprites||uuid.empty()||!context.resolveSprite(uuid,
+                std::max(1,int(std::nearbyint(std::abs(p->worldScaleX*p->width)))),
+                std::max(1,int(std::nearbyint(std::abs(p->worldScaleY*p->height)))),ordered_json(),false,1,1,texture)) {
+                out.reason="missing_mask_resource";return false;
+            }
+        }
+        Mask own=nodeMask(maskNodeOf(*p),context.viewport,kind,inverted,threshold,kind==2?&texture:nullptr);
+        effective=effective?intersectMasks(*effective,own):std::move(own);
+        out.maskNodes.push_back(p->idx);
+    }
+    for(int y=0;y<h;++y)for(int x=0;x<w;++x) {
+        auto* pixel=out.after.at(x,y);
+        if(x+l<0||y+t<0||x+l>=options.canvasWidth||y+t>=options.canvasHeight)pixel[3]=0;
+        else if(effective)pixel[3]=uint8_t((int(pixel[3])*effective->at(x,y)+127)/255);
+    }
+    return true;
 }
 
 bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,

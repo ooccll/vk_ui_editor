@@ -21,6 +21,7 @@ struct LabelPaintInput {
     // F08 采集用：描边保持几何与笔位不变，只把描边像素设为透明，用于取"纯填充"边界。
     // 无描边（outlineWidth == 0，描边色就是填充色）时不生效。默认 false，像素不变。
     bool transparentStroke = false;
+    bool glyphOnly = false;
 };
 
 // label_texture.paint_label：返回 false 表示参考实现返回 None（无行或宽高非正）。

@@ -121,6 +121,12 @@ AI 与菜单、快捷键共用现有编辑、搜索、预览、资源和导出�
 - 同一节点返回 `invalid_arguments`；过期 token 或非节点引用沿用 `stale_object`／`invalid_reference`；无有效几何或最新预览渲染失败返回 `measurement_unavailable`。
 - `parameters={}` 保持原有选中／悬停测距，无有效配对返回 `measurement.active=false`。读命令无需 `expectedRevision`。修改后重新测量必须使用新的 `requestId`，相同成功请求会重放原收据。
 
+## 语义边界与批量测距
+
+`node.query` 新增 `include=["bounds","textMetrics"]`；`measure.get` 新增每端独立的
+`aBounds/bBounds` 和最多 100 组的 `pairs` 批量调用。详细口径、字段及示例见
+[AI_BOUNDARIES.md](AI_BOUNDARIES.md)。原有无参数、双节点、线段和视觉回退行为保持兼容。
+
 ## 功能覆盖清单
 
 每组列出用户可调用的命令及对应行为。底层属性和资源类型继续以现有组件 schema、资源目录及实际环境为准。

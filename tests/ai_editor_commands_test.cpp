@@ -276,7 +276,7 @@ void measurementSchemaChecks() {
     const auto caps = commands.call("prefab_get_capabilities", {{"turnId", "measure"}, {"command", "measure.get"}});
     success(caps);
     const auto& schema = caps["commands"][0]["inputSchema"];
-    check(schema["properties"].contains("a") && schema["properties"].contains("b") && schema["oneOf"].size() == 2,
+    check(schema["properties"].contains("a") && schema["properties"].contains("b") && schema["oneOf"].size() == 3,
           "measurement discovery includes optional paired references");
     auto query = [&](const ordered_json& p) { return commands.call("prefab_execute_command", {
         {"turnId", "measure"}, {"documentId", d->identity()}, {"command", "measure.get"},
@@ -287,6 +287,13 @@ void measurementSchemaChecks() {
     auto temporary = pair; temporary["b"] = {{"id", -2}, {"token", (UINT64_C(1) << 52) + 2}};
     success(query(temporary));
     check(calls == 3, "read-only measurement permits implicit, explicit and reference-image schemas without expectedRevision");
+    auto custom=pair;custom["aBounds"]={{"kind","textInk"},{"clip","clipped"}};
+    success(query(custom));success(query({{"pairs",ordered_json::array({pair,custom})}}));
+    auto mixed=custom;mixed["pairs"]=ordered_json::array({pair});check(!query(mixed).value("ok",true),"single and batch are exclusive");
+    check(!query({{"pairs",ordered_json::array()}}).value("ok",true),"empty batch rejected");
+    custom["aBounds"]["kind"]="invented";check(!query(custom).value("ok",true),"unknown boundary rejected");
+
+
     for (const auto& p : ordered_json::array({
         ordered_json{{"a", pair["a"]}}, ordered_json{{"b", pair["b"]}},
         ordered_json{{"a", nullptr}, {"b", pair["b"]}},
@@ -296,7 +303,7 @@ void measurementSchemaChecks() {
         ordered_json{{"a", {{"id", 1}, {"token", 1}, {"path", "Root"}}}, {"b", pair["b"]}},
         ordered_json{{"a", pair["a"]}, {"b", pair["b"]}, {"basis", "layout"}}
     })) failure(query(p), "invalid_arguments");
-    check(calls == 3, "invalid measurement parameters never reach the host");
+    check(calls == 5, "invalid measurement parameters never reach the host");
 }
 void documentTargetChecks() {
     using namespace prefab_ai;

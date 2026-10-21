@@ -51,6 +51,18 @@ int main(){try {
     p=condition("property","exact",120);p["component"]="cc.Node";p["key"]="width";
     r=query({{"select",{{"all",{p}}}}});check(r["total"]==0,"declared node filters do not treat reference metadata as a cc.Node");
     r=query({{"include",{"layout"}},{"limit",1}});check(layouts==1&&r["nodes"][0]["layout"]["contentSize"]["width"]==120,"layout facts computed after pagination");
+    int boundsCalls=0,textCalls=0;
+    env.bounds=[&](int id){++boundsCalls;return ordered_json{{"target",id}};};
+    env.textMetrics=[&](int id){++textCalls;return ordered_json{{"target",id}};};
+    r=query({{"include",{"bounds","textMetrics"}},{"bounds",{{"kinds",{"textInk"}},{"clips",{"clipped"}}}},{"offset",2},{"limit",1}});
+    check(boundsCalls==1&&textCalls==1&&r["nodes"][0]["bounds"]["target"]==c,"pixel facts are computed only after pagination");
+    check(r["nodes"][0]["textMetrics"]["target"]==c&&r["evidence"]["geometry"].empty()&&r["evidence"]["properties"].empty(),"pixel and text facts do not substitute verification evidence");
+    r=query({{"include",{"text"}},{"limit",1}});check(boundsCalls==1&&textCalls==1,"declared text does not invoke pixel callbacks");
+    check(prefab_ai::query::parse({{"include",{"bounds"}}}).needsLayout&&prefab_ai::query::parse({{"include",{"textMetrics"}}}).needsLayout,"pixel facts require the current preview");
+    for(const auto& option:ordered_json::array({ordered_json{{"kinds",{"unknown"}}},ordered_json{{"clips",{"wrong"}}}})) {
+        bool rejected=false;try{query({{"include",{"bounds"}},{"bounds",option}});}catch(const std::exception&){rejected=true;}
+        check(rejected,"unknown probe modes rejected");
+    }
     p=condition("effectiveProperty","exact",120);p["key"]="contentSize.width";
     r=query({{"select",{{"all",{p}}}},{"limit",2}});check(r["total"]==5&&!r["nodes"][0].contains("layout"),"effective matching does not imply layout projection");
     scene.nodes[-2].name="新参考图";r=query({{"select",{{"all",{condition("name","exact","新参考图")}}}}});check(r["total"]==1,"reference changes invalidate index without document edits");

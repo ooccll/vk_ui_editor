@@ -1,6 +1,7 @@
 #include "editor_context.h"
 #include "editor_selection.h"
 #include "editor_measurement.h"
+#include "measurement_geometry.h"
 
 namespace editor {
 
@@ -377,6 +378,13 @@ static ordered_json measurementReport(const MeasureTarget& selected, const Measu
         || !measureBoundsSame(hoveredVisual, hovered.control);
     out["selectedVisual"] = measurementBoundsJson(selectedVisual);
     out["hoveredVisual"] = measurementBoundsJson(hoveredVisual);
+    out["coordinateSpace"]="document";out["unit"]="px";out["xDirection"]="right";out["yDirection"]="down";
+    out["controlMetrics"]=prefab_ai::measurementGeometry(out["selectedControl"],out["hoveredControl"]);
+    out["visualMetrics"]=prefab_ai::measurementGeometry(out["selectedVisual"],out["hoveredVisual"]);
+    out["visualStatus"]={{"a",{{"available",selected.hasVisual},{"fallbackUsed",!selected.hasVisual},{"actualKind",selected.hasVisual?"visual":"control"}}},
+                         {"b",{{"available",hovered.hasVisual},{"fallbackUsed",!hovered.hasVisual},{"actualKind",hovered.hasVisual?"visual":"control"}}}};
+    if(!selected.hasVisual)out["visualStatus"]["a"]["fallbackReason"]="visual_unavailable";
+    if(!hovered.hasVisual)out["visualStatus"]["b"]["fallbackReason"]="visual_unavailable";
     return out;
 }
 

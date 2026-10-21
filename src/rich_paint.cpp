@@ -36,7 +36,7 @@ bool isSinglePlainCanvas(const RichLayout& layout) {
 bool renderTextFragment(const std::string& text, const RichStyle& style,
                         const FontTables* tables, const RichPaintFont& font, double lineHeight,
                         bool useCanvas, bool integerCanvas, ITextRaster& engine, Image& out,
-                        std::string& err) {
+                        std::string& err, bool glyphOnly) {
     (void)useCanvas;   // 禁用 Skia 时两路都落到 Pillow 回退，不影响像素
     if (tables == nullptr) {
         err = "无可用字体表: " + font.file;
@@ -63,7 +63,7 @@ bool renderTextFragment(const std::string& text, const RichStyle& style,
     const double baseline = outline + (lineHeight - style.size) / 2.0 + style.size * 0.87;
     const int boldExtra = style.bold
         ? std::max(1, static_cast<int>(std::nearbyint(style.size / 32.0))) : 0;
-    const double stroke = outline + boldExtra;
+    const double stroke = (glyphOnly ? 0 : outline) + boldExtra;
 
     TextPaint paint;
     paint.fontPath = font.file;
@@ -73,7 +73,7 @@ bool renderTextFragment(const std::string& text, const RichStyle& style,
     paint.strokeWidth = std::ceil(stroke);
     for (int i = 0; i < 4; i++) {
         paint.fill[i] = fill[i];
-        paint.strokeFill[i] = outline != 0 ? outlineInk[i] : fill[i];
+        paint.strokeFill[i] = outline != 0 && !glyphOnly ? outlineInk[i] : fill[i];
     }
     // font_metrics.draw_text：逐簇 draw.text(anchor="ls")
     for (const TextCluster& placement : textPlacements(*tables, style.size, text)) {
@@ -83,7 +83,7 @@ bool renderTextFragment(const std::string& text, const RichStyle& style,
         }
     }
 
-    if (style.underline) {
+    if (style.underline && !glyphOnly) {
         const double y = baseline + std::max(1.0, style.size * 0.06);
         const int lineWidth = std::max(1, static_cast<int>(std::nearbyint(style.size / 12.0)));
         if (!drawLine(image, outline, y, width - outline, y, fill, lineWidth, err)) {
@@ -133,6 +133,7 @@ bool paintRichText(const RichLayout& layout, const RichPaintInput& input, ITextR
         for (const RichFragment& fragment : line) {
             const RichSpan& span = fragment.span;
             if (fragment.isImage) {
+                if (input.glyphOnly) { x += fragment.width; continue; }
                 // layout 阶段已按 span.imageHeight/lineHeight 定过高度，这里复原同一口径
                 const double h = span.imageHeight != 0.0 ? span.imageHeight : layout.lineHeight;
                 RichPaintImage source;
@@ -166,7 +167,7 @@ bool paintRichText(const RichLayout& layout, const RichPaintInput& input, ITextR
                 Image image;
                 if (!renderTextFragment(fragment.text, span.style, tables, input.font,
                                         layout.lineHeight, useCanvas, nativeCanvas, engine, image,
-                                        err)) {
+                                        err, input.glyphOnly)) {
                     return false;
                 }
                 if (input.textOpacity < 255.0) {

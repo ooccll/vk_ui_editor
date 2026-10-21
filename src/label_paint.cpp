@@ -51,7 +51,7 @@ bool paintLabel(const LabelLayout& layout, const LabelPaintInput& input, ITextRa
     // bold = max(1, round(font_size / 32)) if flags & 1 else 0（round 为平局取偶）
     const int bold = (layout.flags & 1) != 0
         ? std::max(1, static_cast<int>(std::nearbyint(layout.fontSize / 32.0))) : 0;
-    const double stroke = std::max(0.0, layout.outlineWidth) + bold;
+    const double stroke = (input.glyphOnly ? 0.0 : std::max(0.0, layout.outlineWidth)) + bold;
 
     Image glyphs(width, height, bleed[0], bleed[1], bleed[2], 0);
 
@@ -63,7 +63,7 @@ bool paintLabel(const LabelLayout& layout, const LabelPaintInput& input, ITextRa
     paint.strokeWidth = std::ceil(stroke);   // 回退路径用 math.ceil(stroke)
     for (int i = 0; i < 4; i++) {
         paint.fill[i] = fill[i];
-        paint.strokeFill[i] = strokeColor[i];
+        paint.strokeFill[i] = input.glyphOnly ? fill[i] : strokeColor[i];
     }
 
     const size_t lineCount = std::min({layout.lines.size(), layout.positions.size(),
@@ -97,7 +97,7 @@ bool paintLabel(const LabelLayout& layout, const LabelPaintInput& input, ITextRa
             }
         }
 
-        if ((layout.flags & 4) != 0 && advance > 0.0) {
+        if (!input.glyphOnly && (layout.flags & 4) != 0 && advance > 0.0) {
             const double underlineTop = baseline + layout.fontSize / 8.0;
             if (!drawFilledRect(*canvas, x, underlineTop, x + advance,
                                 underlineTop + layout.underlineHeight, fill, err)) {
@@ -113,7 +113,7 @@ bool paintLabel(const LabelLayout& layout, const LabelPaintInput& input, ITextRa
     }
 
     Image canvas(width, height, bleed[0], bleed[1], bleed[2], 1);
-    if (layout.hasShadow) {
+    if (layout.hasShadow && !input.glyphOnly) {
         Mask alpha = channelOf(glyphs, 3);
         alpha = gaussianBlurL(alpha, static_cast<float>(layout.shadow.blur / 2.0));
         const double shadowA[6] = {1.0, 0.0, -layout.shadow.dx, 0.0, 1.0, layout.shadow.dy};
@@ -126,7 +126,7 @@ bool paintLabel(const LabelLayout& layout, const LabelPaintInput& input, ITextRa
         canvas = alphaComposite(canvas, shadowImage);
     }
     canvas = alphaComposite(canvas, glyphs);
-    if (layout.hasShadow && layout.lines.size() > 1) {
+    if (layout.hasShadow && !input.glyphOnly && layout.lines.size() > 1) {
         canvas = alphaComposite(canvas, glyphs);
     }
 

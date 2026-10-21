@@ -1132,6 +1132,19 @@ tests\out\node_query_test.exe
 
 `ai_editor_commands_test.cpp` 覆盖能力 schema 和参数校验，`python tests/gui_measurement.py` 对照原有鼠标测距与显式 AI 测距结果。GUI 测试使用 `gui_imgui/build/vk_ui_editor_debug.exe`。
 
+## AI 像素边界与语义测距
+
+```powershell
+zig c++ -std=c++17 -O0 -w -I. -Isrc tests/measurement_geometry_test.cpp -o tests/out/measurement_geometry_test.exe
+tests/out/measurement_geometry_test.exe
+python tests/gui_ai_visual_facts.py
+```
+
+几何测试验证关系、符号、交换端点、包含和越界。GUI 专项覆盖各类 Mask 的真实像素、内部裁剪但边界不变、
+文字字形/效果、Label/富文本/BMFont、批量部分失败、显式回退、同帧修改和缓存。
+debug 专用 `bounds-pixel-oracle` 从节点及祖先遮罩独立整画布渲染，不调用边界探测实现，用来核对边界和像素数。
+同时比较查询前后预览像素、文档脏状态和撤销状态。输出位于 `tests/out/gui_ai_visual_facts/`。
+
 ## AI 布局控制与完成前验收
 
 `ai_layout_verification_test.cpp` 与 `ai_editor_commands_test.cpp` 使用相同链接命令构建（替换测试源码和输出名）。专项覆盖按轴识别父级 Layout/自身 Widget、字段别名、禁用与隐藏、组件查询、批内套壳与新对象、原子回滚、撤销/重做，以及跨文档、过期/无关证据、最新几何与图片、无变化操作和验收后完成。

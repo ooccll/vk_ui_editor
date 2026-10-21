@@ -89,6 +89,7 @@ Request parse(const ordered_json& p) {
     for(const auto& g:p.value("include",ordered_json::array())) {
         if(g=="layout")out.needsLayout=true;
         if(g=="layoutSources")out.needsLayout=out.needsSources=true;
+        if(g=="bounds"||g=="textMetrics")out.needsLayout=true;
     }
     return out;
 }
@@ -132,6 +133,8 @@ ordered_json run(const Request& req,const Environment& env,Cache& cache) {
         if(include.count("text")) {node["text"]=ordered_json::array();for(const auto& c:row["components"])if(c.contains("string"))node["text"].push_back({{"object",{{"id",c["id"]},{"token",c["token"]}}},{"type",c["type"]},{"value",c["string"]}});}
         if(include.count("positionControl"))node["positionControl"]=id<0?ordered_json():validation::positionControl(env.document,id);
         if(include.count("layoutSources"))node["layoutSources"]=env.layoutSources?env.layoutSources(id):ordered_json{{"available",false},{"reason","source_capture_unavailable"}};
+        if(include.count("bounds"))node["bounds"]=env.bounds?env.bounds(id):ordered_json{{"available",false},{"reason","probe_unavailable"}};
+        if(include.count("textMetrics"))node["textMetrics"]=env.textMetrics?env.textMetrics(id):ordered_json{{"available",false},{"reason","probe_unavailable"}};
         if(include.count("resource")) {
             node["resource"]=ordered_json::array();
             if(id<0)node["resource"].push_back({{"kind","referenceImage"},{"assetPath",raw["path"]},{"available",bool(env.references.nodes.at(id).image)}});

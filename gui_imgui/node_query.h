@@ -17,7 +17,10 @@ inline ordered_json schema() {
         {"value",{{"type",{"string","number","boolean","null"}}}},{"component",text},{"key",text}}, {"field","op"});
     auto conditions=ordered_json{{"type","array"},{"items",condition},{"maxItems",128}};
     return object({{"root",ref},{"select",object({{"all",conditions},{"any",conditions}})},
-        {"include",{{"type","array"},{"maxItems",6},{"items",{{"type","string"},{"enum",{"layout","components","text","resource","positionControl","layoutSources"}}}}}},
+        {"include",{{"type","array"},{"maxItems",8},{"items",{{"type","string"},{"enum",{"layout","components","text","resource","positionControl","layoutSources","bounds","textMetrics"}}}}}},
+        {"bounds",object({
+            {"kinds",{{"type","array"},{"minItems",1},{"maxItems",5},{"items",{{"type","string"},{"enum",{"control","image","textInk","textVisual","visual"}}}}}},
+            {"clips",{{"type","array"},{"minItems",1},{"maxItems",2},{"items",{{"type","string"},{"enum",{"unclipped","clipped"}}}}}}})},
         {"properties",{{"type","array"},{"maxItems",64},{"items",object({{"component",text},
             {"keys",{{"type","array"},{"minItems",1},{"maxItems",64},{"items",text}}}}, {"keys"})}}},
         {"offset",{{"type","integer"},{"minimum",0},{"maximum",2147483647}}},
@@ -42,6 +45,7 @@ struct Environment {
     std::function<ordered_json(int)> layout;
     std::function<ordered_json(const std::string&)> resource;
     std::function<ordered_json(int)> layoutSources;
+    std::function<ordered_json(int)> bounds, textMetrics;
     uint64_t renderedRevision = 0, frameSerial = 0;
 };
 ordered_json run(const Request& request, const Environment& environment, Cache& cache);

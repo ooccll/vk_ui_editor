@@ -47,6 +47,8 @@ struct PreviewState {
     // 而每帧只消费选中/悬停这两个节点，故打开 prefab 时不再全量预计算，改由
     // lookupVisualBounds 在真正要用时探测并缓存（含探测失败的空结果，避免反复重试）。
     std::map<int, MeasureBounds> visualBounds;
+    uint64_t factsFrame = UINT64_MAX;
+    std::map<int, ordered_json> boundFacts, textFacts;
     // 惰性探测所需的常驻上下文：它们必须比单次 renderPrefab 活得久，否则缓存里的
     // 结果无法在后续帧复用。previewTree 是 move-only 的解析树（Node 在堆上，
     // 树移动后 Node* 地址不变），byIdx 直接给出 idx → Node*。
