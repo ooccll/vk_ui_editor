@@ -269,9 +269,9 @@ static bool clipboardDibToImage(const void* raw, pr::Image& image) {
             else value = row[x * 4] | (static_cast<uint32_t>(row[x * 4 + 1]) << 8) |
                 (static_cast<uint32_t>(row[x * 4 + 2]) << 16) | (static_cast<uint32_t>(row[x * 4 + 3]) << 24);
             auto* pixel = image.at(x, y);
-            pixel[0] = clipboardMaskValue(value, blueMask);
+            pixel[0] = clipboardMaskValue(value, redMask);
             pixel[1] = clipboardMaskValue(value, greenMask);
-            pixel[2] = clipboardMaskValue(value, redMask);
+            pixel[2] = clipboardMaskValue(value, blueMask);
             pixel[3] = alphaMask ? clipboardMaskValue(value, alphaMask) : 255;
             if (bits == 32 && !alphaMask && pixel[3] == 0) pixel[3] = 255;
         }
