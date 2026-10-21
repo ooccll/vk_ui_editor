@@ -47,7 +47,9 @@ python tests/gpu_engine_baseline.py --engine-replay-root <原引擎重放目录>
 
 已完成：GPU 遮罩按 `_segments` 绘制内接多边形；带边框平铺以最多九个区域绘制，
 移除 16384 块限制。合成场景、实际画布显示及后台准备一致性测试通过。
-这些局部测试不等于全库像素验收；文字、深层遮罩、超大资源及全库零差异仍待完成。
+深层遮罩已改为单通道存储与 256 MiB 预算管理，40 层嵌套保持 GPU；
+同步/后台准备一致性与生命周期测试共 773 项通过，超预算在准备阶段明确拒绝。
+这些局部测试不等于全库像素验收；文字、超大资源及全库零差异仍待完成。
 
 2026-10-22 首轮硬件 GPU / FreeType / 历史预制对象 / 当前资源对比：2655 张均出图，
 443 张 RGBA 完全一致；2618 个用例未报告缺失精灵，37 个用例有缺失精灵，
@@ -60,3 +62,26 @@ python tests/gpu_engine_baseline.py --engine-replay-root <原引擎重放目录>
 当前 HomePage 图集元数据已没有该帧；SVN 在参考图生成时间的
 `client/mui/UIAtlas2/Chat/HomePage.plist.meta` 仍包含该 UUID 及对应帧区域。
 必须恢复该时点的图集图片和元数据，不能把缺帧当作 GPU 不支持。
+
+## 历史资源恢复与原引擎独立重放
+
+`restore_gpu_reference_assets.py` 从快照观测的纹理、字体 UUID 定位资源路径，
+把生成时间固定成 SVN 数字版本，只读取该版本的真实图片、字体、plist 和元数据。
+不会从快照的帧矩形伪造元数据；逐项校验历史帧 UUID，并记录文件哈希。
+当前工具每次恢复一个参考用例到全新的隔离目录，未解决的资源会使恢复失败。
+
+`creator_engine_replay.py` 校验恢复清单，在该隔离目录创建 Creator 工程，
+复制本机原 PNG 导出插件，通过隐藏的测试控制插件调用原引擎渲染。
+不打开当前工作工程、不覆盖旧参考集。重放必须同时满足原图 RGBA 零差异和
+引擎函数指纹一致；结果在 `engine-replay/verification.json`。
+
+```powershell
+python tests/restore_gpu_reference_assets_test.py
+python tests/restore_gpu_reference_assets.py --only Chat/Homepage/WidgetHomepageBadgeTog --output-root tests/out/gpu_historical_badge_verified
+python tests/creator_engine_replay.py --restore-root tests/out/gpu_historical_badge_verified
+```
+
+该例已实际验证：SVN `1957016` 恢复 14 个文件，无缺失；原 Creator 重放 RGBA 完全一致，
+全部引擎函数指纹一致。恢复后 GPU 已无缺失精灵，但 FreeType 仍有 2312 个差异像素，
+现有 Skia 后端仍有 2192 个差异像素；文字工作不能以“接入 Skia”作为完成标准。
+这仅证明一个用例的历史输入可复现，不代表全库已验证。
