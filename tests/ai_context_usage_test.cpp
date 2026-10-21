@@ -12,7 +12,8 @@ int main() {
         check(t.codex({{"tokenUsage", {{"last", {{"totalTokens", 32000}, {"cachedInputTokens", 20000}}}, {"total", {{"totalTokens", 999999}}}, {"modelContextWindow", 128000}}}}, "a"), "Codex usage");
         check(t.snapshot.used == 32000 && t.snapshot.capacity == 128000, "Codex last total, no double cache or cumulative total");
         auto tip = t.snapshot.tooltip("Codex");
-        check(tip.find("25.0%") != std::string::npos && tip.find("32,000 / 128,000") != std::string::npos && tip.find("96,000") != std::string::npos, "tooltip example");
+        check(tip.find("25.0%") != std::string::npos && tip.find("32,000 / 128,000") != std::string::npos, "tooltip example");
+        check(tip.find("\n剩余 ") == std::string::npos && tip.find("数据来源") == std::string::npos && tip.find("上报") == std::string::npos, "tooltip omits remaining token count and source");
         check(t.grok({{"used", 8000}, {"size", 128000}}, "a") && t.snapshot.used == 8000, "compaction can decrease");
         check(t.grok({{"used", 0}, {"size", 128000}}, "a") && t.snapshot.used == 0, "real zero");
         check(t.grok({{"used", 32000}}, "b") && !t.snapshot.capacity && t.snapshot.model == "b", "model switch drops old capacity");
@@ -43,7 +44,7 @@ int main() {
         auto restored = ContextUsage::fromJson(t.snapshot.json());
         check(restored.used == t.snapshot.used && restored.model == t.snapshot.model && restored.reportedAtMs > 0, "snapshot roundtrip");
         ContextUsage over; over.used = 200000; over.capacity = 128000;
-        check(over.tooltip("Grok").find("剩余 0 tokens") != std::string::npos, "overflow usage has no negative remainder");
+        check(over.tooltip("Grok").find("剩余 0.0%") != std::string::npos, "overflow usage has no negative remainder");
         std::cout << "PASS context usage parsing and presentation" << std::endl;
         return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL " << e.what() << std::endl; return 1; }

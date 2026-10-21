@@ -55,13 +55,12 @@ struct ContextUsage {
         if (used && capacity) {
             const double percent = double(*used) / double(*capacity) * 100;
             out << "已用 " << std::fixed << std::setprecision(1) << percent << "% · 剩余 " << std::max(0.0, 100 - percent) << "%\n";
-            out << tokens(*used) << " / " << tokens(*capacity) << " tokens\n剩余 " << tokens(*used < *capacity ? *capacity - *used : 0) << " tokens\n";
+            out << tokens(*used) << " / " << tokens(*capacity) << " tokens";
         } else {
             out << (used ? "已用 " + tokens(*used) + " tokens" : "已用量暂未提供") << "\n";
-            out << (capacity ? "总容量 " + tokens(*capacity) + " tokens" : "总容量暂未提供") << "\n";
+            out << (capacity ? "总容量 " + tokens(*capacity) + " tokens" : "总容量暂未提供");
         }
-        if (!reportedAtMs) out << "暂未提供上下文用量";
-        else out << "数据来源：最近一次 CLI 上报（" << std::max<int64_t>(0, (nowMs() - reportedAtMs) / 1000) << " 秒前）";
+        if (!reportedAtMs) out << "\n暂未提供上下文用量";
         return out.str();
     }
 };

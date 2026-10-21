@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+from PIL import Image
 
 import gui_ai_panel as panel
 import gui_workspace_tabs as tabs
@@ -18,6 +19,17 @@ def states(report):
 
 def usage(state):
     return state["ai"]["contextUsage"][state["currentConversation"]]
+
+
+def check_ring_contrast(path, rect):
+    image = Image.open(path).convert("RGB")
+    left, top, right, bottom = map(round, rect)
+    def luminance(rgb):
+        linear = [(v / 255 / 12.92 if v / 255 <= .04045 else ((v / 255 + .055) / 1.055) ** 2.4) for v in rgb]
+        return sum(v * weight for v, weight in zip(linear, (.2126, .7152, .0722)))
+    background = luminance(image.getpixel(((left + right) // 2, (top + bottom) // 2)))
+    ring = max(luminance(image.getpixel((x, y))) for x in range(left, right) for y in range(top, bottom))
+    assert (ring + .05) / (background + .05) >= 3, (ring, background)
 
 
 def main():
@@ -41,6 +53,7 @@ def main():
     unknown = run("unknown", [action(2, "ai-config"), action(6, "hover", target="ai-context-usage"),
                              action(10, "ai-test-state")])
     assert "ai-context-usage-tooltip" in unknown["controls"]
+    check_ring_contrast(OUT / "unknown.png", unknown["controls"]["ai-context-usage"])
     u = states(unknown)[0]
     assert usage(u)["used"] is None and usage(u)["capacity"] is None
     assert "暂未提供上下文用量" in u["contextUsageTooltip"] and "0.0%" not in u["contextUsageTooltip"]
@@ -53,8 +66,9 @@ def main():
         assert "ai-context-usage-tooltip" in known["controls"]
         tip = states(known)[-1]["contextUsageTooltip"]
         assert label in tip and "reported-model" in tip and "pending-model" not in tip
-        assert "25.0%" in tip and "32,000 / 128,000 tokens" in tip and "96,000" in tip
-        assert "最近一次 CLI 上报" in tip
+        assert "25.0%" in tip and "32,000 / 128,000 tokens" in tip
+        assert "96,000" not in tip and "\n剩余 " not in tip
+        assert "数据来源" not in tip and "上报" not in tip
 
     partial = run("partial", [action(2, "ai-config"),
         action(4, "ai-test-usage", usage={"used": 32000, "model": "partial-model"}),

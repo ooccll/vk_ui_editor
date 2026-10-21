@@ -9,7 +9,13 @@ inline void drawAiContextUsage(Application& app, WorkspaceState& st, const AiCon
     ImGui::InvisibleButton("##ai-context-usage", ImVec2(size, size));
     recordUiControl(st, "ai-context-usage");
     auto* draw = ImGui::GetWindowDrawList();
-    draw->AddCircle(center, radius, ImGui::GetColorU32(ImGuiCol_Border), 40, thickness);
+    // The normal border nearly disappears against the composer background.
+    const auto& background = ImGui::GetStyleColorVec4(ImGuiCol_ChildBg);
+    const auto& text = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    const ImVec4 track(background.x + (text.x - background.x) * .55f,
+        background.y + (text.y - background.y) * .55f,
+        background.z + (text.z - background.z) * .55f, 1);
+    draw->AddCircle(center, radius, ImGui::GetColorU32(track), 40, thickness);
     const auto& usage = conversation.contextUsage;
     if (usage.used && usage.capacity && *usage.used > 0) {
         const float fraction = float(std::clamp(double(*usage.used) / double(*usage.capacity), 0.0, 1.0));
