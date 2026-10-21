@@ -13,7 +13,8 @@ namespace prefab_ai {
 namespace {
 struct CommandError : std::runtime_error {
     std::string code;
-    CommandError(std::string code, std::string message) : std::runtime_error(message), code(std::move(code)) {}
+    ordered_json details;
+    CommandError(std::string code, std::string message, ordered_json details = ordered_json()) : std::runtime_error(message), code(std::move(code)), details(std::move(details)) {}
 };
 void require(bool condition, const std::string& code, const std::string& message) {
     if (!condition) throw CommandError(code, message);
@@ -346,7 +347,7 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
         objectSchema({{"requestId", text}, {"timeoutMs", {{"type", "integer"}, {"minimum", 0}, {"maximum", 30000}, {"default", 10000}}}}, {"requestId"}));
     add("prefab_get_context", "Read the bound in-memory prefab, revision and selected nodes. Pass documentId to inspect another open Prefab. Selection is context, not a hard edit boundary. Selected temporary reference-image nodes are returned with kind=referenceImage and negative ids. Never edit the prefab file directly; use apply_operations.", objectSchema({{"documentId", text}}));
     add("prefab_get_tree", "Read nodes, component IDs and stable tokens from the in-memory tree. Omit root for the prefab root; depth defaults to 8 (max 64). Temporary reference-image nodes (negative ids, kind=referenceImage, readOnly) are listed alongside document nodes; pass their id/token to read their properties or image.", objectSchema({{"documentId", text}, {"root", ref}, {"depth", {{"type", "integer"}, {"minimum", 0}, {"maximum", 64}}}}));
-    add("prefab_get_properties", "Read editable property paths, values, types and constraints. Include the object id and token from get_tree or the references returned by this tool. references lists valid objects referenced by property values, including Lua variables and tables. Query those objects to edit their exposed properties. Synthetic /@position, /@scale, /@rotation use {x,y,z}. For reference-image nodes it returns read-only metadata such as the source path and image size.", objectSchema({{"documentId", text}, {"object", ref}}, {"object"}));
+    add("prefab_get_properties", "Read editable property paths, values, types and constraints. Include the object id and token from get_tree or the references returned by this tool. references lists valid objects referenced by property values, including Lua variables and tables. Query those objects to edit their exposed properties. positionControl describes the owning node and per-axis Layout/Widget controllers, including when querying a Label or other component. Inspect it before answering position questions or editing. Synthetic /@position, /@scale, /@rotation use {x,y,z}. For reference-image nodes it returns read-only metadata such as the source path and image size.", objectSchema({{"documentId", text}, {"object", ref}}, {"object"}));
     add("prefab_get_component_catalog", "List component types that can be added, their categories and defaults.", objectSchema());
     add("prefab_search_resources", "Search project assets to obtain valid UUIDs or exact file paths. To open an unopened Prefab, this tool must be called first with type=cc.Prefab; pass the returned items[].path unchanged to prefab_open_document. If loading=true, wait and retry. Resource types use Cocos names, e.g. cc.Prefab and cc.SpriteFrame.", objectSchema({{"documentId", text}, {"query", text}, {"type", text}, {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}}}}, {"query"}));
     add("prefab_capture_screenshot", "Capture the latest rendered preview of the bound prefab as a standard MCP image content block. Use this early for visual questions about visible colors, buttons, labels, positions or layout; combine it with the tree and properties when identifying a node.", objectSchema({{"documentId", text}}));
@@ -368,11 +369,11 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
             {"maxMatches", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}, {"default", 50}}}}, {"query"}));
     add("prefab_ask_user", "Ask the user a question and wait for their answer. Provide optional concise choices.",
         objectSchema({{"question", text}, {"options", {{"type", "array"}, {"maxItems", 8}, {"items", text}}}}, {"question"}));
-    add("prefab_apply_operations", "Atomically edit the in-memory prefab; one call is one undo step. For property edits always use op=set_property with object, path and value from the schema. setProperty is a compatibility alias only; do not generate it or invent parameter names. Read context first and send its documentId/revision as expectedRevision, a unique requestId, and objects with id/token. Newly created nodes/components may define alias and later operations use {alias}. All operations succeed together or nothing changes. Reusing a successful requestId with identical arguments returns the original result without editing. Changes remain unsaved and appear in the GUI. Use small batches for visible progress. Set finishEditing=true on the LAST batch to release the editor immediately. Do not write a completion report. If post-edit checks are needed, do them before calling prefab_finish_editing.",
+    add("prefab_apply_operations", "Atomically edit the in-memory prefab; one call is one undo step. For property edits always use op=set_property with object, path and value from the schema. setProperty is a compatibility alias only; do not generate it or invent parameter names. Read context first and send its documentId/revision as expectedRevision, a unique requestId, and objects with id/token. Newly created nodes/components may define alias and later operations use {alias}. All operations succeed together or nothing changes. Reusing a successful requestId with identical arguments returns the original result without editing. Changes remain unsaved and appear in the GUI. Use small batches for visible progress. Every edit requires post-edit verification. Read verification.pending and inspect the affected properties/tree and current rendered geometry/images; compare them with the user request and correct errors. finishEditing=true commits edits but does not finish while verification is pending. Finish only after checks using prefab_finish_editing or prefab_finish_task. Do not write a completion report.",
         objectSchema({{"documentId", text}, {"expectedRevision", integer}, {"requestId", text}, {"finishEditing", {{"type", "boolean"}, {"default", false}}},
             {"operations", {{"type", "array"}, {"minItems", 1}, {"maxItems", 256}, {"items", {{"oneOf", alternatives}}}}}},
             {"documentId", "expectedRevision", "requestId", "operations"}));
-    add("prefab_finish_editing", "Finish an editing task after all edits and checks (also valid when the requested edit needs no changes). Releases the editor; no further document operations are allowed. If this turn made edits, the host stops generation and displays its local summary; do not generate a completion report. If no edits were made, complete your answer normally after this call. For questions or explanations, read the context and answer fully without calling this tool.",
+    add("prefab_finish_editing", "Finish an editing task after all edits and checks (also valid when the requested edit needs no changes). Returns verification_required while current target evidence is missing. Releases the editor; no further document operations are allowed. If this turn made edits, the host stops generation and displays its local summary; do not generate a completion report. If no edits were made, complete your answer normally after this call. For questions or explanations, read the context and answer fully without calling this tool.",
         objectSchema({{"documentId", text}, {"expectedRevision", integer}}, {"documentId", "expectedRevision"}));
     add("prefab_get_capabilities", "Discover ALL editor commands by category or exact command, including parameter schemas and preconditions. Prefer complete commands over rebuilding nodes/properties. node.copy_to copies complete subtrees across Prefabs. Query this before using execute_command. AI configuration is human-managed.",
         objectSchema({{"category",text},{"command",text}}));
@@ -388,6 +389,7 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
 void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes, std::string cwd) {
     extendedTask_ = taskFinished_ = false;
     changes_ = ordered_json::array();
+    verification_.clear();
     turnId_.clear(); permission_ = Permission::AutoEdit;
     selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
     if (finished_ || document_ != document || (document && boundDocumentId_ != document->identity())) {
@@ -448,6 +450,7 @@ void EditorCommands::configureTurn(std::string turnId, Permission permission, st
     turnId_ = std::move(turnId); permission_ = permission; selectedSkills_ = std::move(selectedSkills);
     extendedTask_ = taskFinished_ = false;
     changes_ = ordered_json::array();
+    verification_.clear();
     pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json(); receipts_.clear(); counts_.clear(); propertyTargets_.clear();
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json();
     finishedDocuments_.clear(); completionByDocument_.clear(); finishArgumentsByDocument_.clear();
@@ -462,6 +465,7 @@ ordered_json EditorCommands::approve(const ordered_json& args) {
 void EditorCommands::clear() {
     extendedTask_ = taskFinished_ = false;
     changes_ = ordered_json::array();
+    verification_.clear();
     turnId_.clear(); selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
     permission_ = Permission::AutoEdit;
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json();
@@ -499,7 +503,10 @@ ordered_json EditorCommands::finish(const ordered_json& args) {
     require(stringField(args, "documentId") == boundDocumentId_, "wrong_document", "目标文档不匹配");
     require(unsignedField(args, "expectedRevision") == document_->revision, "stale_revision", "文档已修改，请重新读取上下文");
     require(!document_->historyBusy(), "editor_busy", "正在编辑，请等待当前操作完成");
-    seal(); return completionByDocument_[boundDocumentId_];
+    if (verificationStatus(boundDocumentId_).value("required",false))
+        throw CommandError("verification_required","修改后尚未取得完整验收证据，请按 verification.pending 读取属性、结构、实际布局或截图后再完成",verificationStatus(boundDocumentId_));
+    seal(); completion_["verification"] = verificationStatus(boundDocumentId_); completionByDocument_[boundDocumentId_] = completion_;
+    return completionByDocument_[boundDocumentId_];
 }
 ordered_json EditorCommands::context() const {
     if (!document_ || !document_->hasDocument()) return {{"ok",true},{"documentId",nullptr},{"revision",0},{"cwd",cwd_},{"turnId",turnId_},{"mode","execute"},{"permission",permissionName(permission_)},{"selectedNodes",ordered_json::array()},{"hasDocument",false}};
@@ -509,6 +516,7 @@ ordered_json EditorCommands::context() const {
         {"root", reference(*document_, rootId(document_->doc.arr))}, {"selectedNodes", ordered_json::array()}};
     result["turnId"] = turnId_; result["mode"] = "execute"; result["permission"] = permissionName(permission_);
     result["boundScripts"] = boundScriptInfo(*document_, boundScripts(*document_));
+    result["verification"] = verificationStatus(boundDocumentId_);
     result["skills"] = ordered_json::array();
     for (const auto& skill : selectedSkills_) result["skills"].push_back({{"name", skill.name}, {"description", skill.description}, {"path", skill.path}});
     const auto references = referenceNodeList(referenceNodes, document_->identity());
@@ -518,8 +526,10 @@ ordered_json EditorCommands::context() const {
             const auto* node = findReferenceNode(references, id);
             if (node && tokenField(*node) == selectedTokens_[i]) result["selectedNodes"].push_back(referenceNodeSummary(*node));
         }
-        else if (document_->validObject(id) && document_->objectToken(id) == selectedTokens_[i])
-            result["selectedNodes"].push_back(objectSummary(*document_, id));
+        else if (document_->validObject(id) && document_->objectToken(id) == selectedTokens_[i]) {
+            auto node = objectSummary(*document_, id); node["positionControl"] = validation::positionControl(*document_, id);
+            result["selectedNodes"].push_back(std::move(node));
+        }
     }
     return result;
 }
@@ -533,7 +543,7 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
     const auto receipt = receipts_.find(requestId);
     if (receipt != receipts_.end()) {
         require(nlohmann::json(receipt->second.arguments) == nlohmann::json(args), "duplicate_request", "requestId 已用于不同请求，请使用新的 requestId");
-        auto result = receipt->second.result; result["replayed"] = true; result["currentRevision"] = document_->revision; return result;
+        auto result = receipt->second.result; result["replayed"] = true; result["currentRevision"] = document_->revision; result["verification"] = verificationStatus(boundDocumentId_); return result;
     }
     require(receipts_.size() < 4096, "session_limit", "本会话操作记录已满，请开始新会话");
     require(unsignedField(args, "expectedRevision") == document_->revision, "stale_revision", "文档已修改，请重新读取上下文");
@@ -554,6 +564,9 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
     std::string errorCode = "operation_failed";
     size_t operationIndex = 0;
     const auto beforeRevision = document_->revision;
+    const auto beforeSnapshot = document_->previewSnapshot();
+    std::map<std::pair<int,uint64_t>, ordered_json> positionWrites;
+    ordered_json failureDetails;
     ordered_json pendingChanges = ordered_json::array();
     const auto error = document_->applyAtomic([&](inspector::EditDocument& staged) -> std::string {
         for (const auto& op : args["operations"]) {
@@ -576,6 +589,8 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
                     if (kind == "set_property") {
                         // 属性的结构、枚举和类型校验统一由 EditDocument 执行；这里
                         // 只负责解析对象引用与协议字段，避免 AI 与 GUI 规则漂移。
+                        if (isNode(staged.doc.arr[id]) && property.key == "@position" && !positionWrites.count({id,staged.objectToken(id)}))
+                            positionWrites[{id,staged.objectToken(id)}] = validation::position(staged,id);
                         failure = staged.set(id, path, op.at("value"));
                     }
                     else if (kind == "set_resource") {
@@ -628,10 +643,20 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
             } catch (const CommandError& e) { errorCode = e.code; return e.what(); }
               catch (const std::exception& e) { errorCode = "invalid_arguments"; return std::string("操作参数无效：") + e.what(); }
         }
+        for (const auto& write : positionWrites) if (staged.validObject(write.first.first) && staged.objectToken(write.first.first)==write.first.second) {
+            const auto next = validation::position(staged,write.first.first);
+            const auto control = validation::positionControl(staged,write.first.first);
+            for (const char* axis : {"x","y"}) if (next[axis] != write.second[axis] && !control[axis]["directEditable"].get<bool>()) {
+                errorCode = "position_controlled"; failureDetails = control;
+                return std::string("节点 ") + nodePath(staged.doc.arr,write.first.first) + " 的 " + axis + " 由布局/挂靠控制，请修改 positionControl 中的参数，或保留布局项容器后调整内部节点";
+            }
+        }
         pendingChanges = batchChanges(*document_, staged);
         return {};
     });
-    if (!error.empty()) throw CommandError(errorCode, "第 " + std::to_string(operationIndex + 1) + " 项操作失败：" + error);
+    if (!error.empty()) throw CommandError(errorCode, "操作失败：" + error, failureDetails);
+    if (document_->revision != beforeRevision && !pendingChanges.empty())
+        verification_.changed(document_, *beforeSnapshot, pendingChanges);
     if (document_->revision != beforeRevision && !pendingChanges.empty())
         changes_.push_back({{"documentId", boundDocumentId_}, {"requestId", requestId}, {"changes", std::move(pendingChanges)}});
     if (document_->revision != beforeRevision) for (const auto& operation : results) if (operation.value("changed", false)) {
@@ -645,7 +670,7 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
         counts_["nodesAdded"] += operation.value("nodesAdded", uint64_t(0));
         counts_["nodesRemoved"] += operation.value("nodesRemoved", uint64_t(0));
     }
-    if (finishEditing) seal();
+    if (finishEditing && !verificationStatus(boundDocumentId_).value("required",false)) seal();
     auto result = context(); result["editingFinished"] = finishedDocuments_.count(boundDocumentId_) != 0; result["summary"] = summary(); result["requestId"] = requestId; result["changed"] = document_->revision != beforeRevision;
     result["results"] = std::move(results); result["aliases"] = ordered_json::object();
     for (const auto& alias : aliases) if (document_->validObject(alias.second)) result["aliases"][alias.first] = reference(*document_, alias.second);
@@ -670,7 +695,7 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
     const auto cached=receipts_.find(key);
     if(cached!=receipts_.end()) {
         require(nlohmann::json(cached->second.arguments)==nlohmann::json(args),"duplicate_request","requestId 已用于不同命令");
-        auto out=cached->second.result; out["replayed"]=true; return out;
+        auto out=cached->second.result; out["replayed"]=true; out["verification"]=verificationStatus(); return out;
     }
     require(receipts_.size()<4096,"session_limit","本轮操作过多，请开始新轮次");
     const auto effect=definition->value("effect","");
@@ -722,6 +747,7 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
             result["documentId"]=target->identity(); result["revision"]=target->revision;
             if(before->revision!=target->revision) {
                 auto differences=batchChanges(*before,*target);
+                verification_.changed(target,*before,differences);
                 changes_.push_back({{"requestId",request},{"documentId",target->identity()},{"beforeRevision",before->revision},{"revision",target->revision},{"changes",differences}});
                 for(const auto& row:differences) {
                     if(row["kind"]=="property")propertyTargets_.insert({row["token"].get<uint64_t>(),row.value("property","")});
@@ -731,6 +757,7 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
                 result["changed"]=true;
             }
         }
+        result["verification"]=verificationStatus(target ? target->identity() : "");
         if(!(result.contains("data")&&result["data"].is_object()&&result["data"].value("loading",false)))receipts_.emplace(key,Receipt{args,result});
     }
     return result;
@@ -779,6 +806,8 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
             require(!taskFinished_,"editing_finished","本轮任务已结束"); extendedTask_=true;
             if(tool!="prefab_finish_task")require(!stringField(args,"jobId").empty(),"invalid_arguments","jobId 不能为空");
             if(args.contains("timeoutMs"))require(args["timeoutMs"].is_number_integer()&&args["timeoutMs"].get<int64_t>()>=0&&args["timeoutMs"].get<int64_t>()<=30000,"invalid_arguments","timeoutMs 必须在 0 到 30000 之间");
+            if(tool=="prefab_finish_task" && verificationStatus().value("required",false))
+                throw CommandError("verification_required","修改后尚未完成验收，请读取 verification 中的待检查项后重试",verificationStatus());
             require(bool(taskCallback),"unavailable","任务服务未连接");
             auto result=taskCallback({{"tool",tool},{"arguments",args}});
             if(tool=="prefab_finish_task" && result.value("ok",false)) {
@@ -958,6 +987,7 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
             }
             const int id = resolve(*document_, objectRef);
             const auto& object = document_->doc.arr[id];
+            result["positionControl"] = validation::positionControl(*document_,id);
             result["object"] = objectSummary(*document_, id); result["properties"] = ordered_json::array();
             for (const char* key : {"_name", isNode(object) ? "_active" : "_enabled"})
                 result["properties"].push_back(propertyInfo(object, inspector::propertyFor(object, key)));
@@ -988,10 +1018,12 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
             require(!args.contains("includeImage") || args["includeImage"].is_boolean(), "invalid_arguments", "includeImage 必须为布尔值");
             require(bool(inspectNodeVisual), "unavailable", "节点视觉分析尚未连接"); result["data"] = inspectNodeVisual(args);
         } else throw CommandError("unknown_tool", "未知工具：" + tool);
+        verification_.observed(*document_,tool,args,result);
+        result["verification"] = verificationStatus(boundDocumentId_);
         return result;
     } catch (const CommandError& e) {
         return {{"ok", false}, {"documentId", document_ ? document_->identity() : ""}, {"revision", document_ ? document_->revision : 0},
-            {"error", {{"code", e.code}, {"message", e.what()}}}};
+            {"verification",verificationStatus()}, {"error", {{"code", e.code}, {"message", e.what()}, {"details",e.details}}}};
     } catch (const std::exception& e) {
         return {{"ok", false}, {"error", {{"code", "invalid_arguments"}, {"message", e.what()}}}};
     }

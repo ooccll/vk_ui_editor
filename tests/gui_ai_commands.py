@@ -61,6 +61,16 @@ def main():
 
     def run(name, actions, frames=75, saved=False):
         before, source = setup()
+        # Completion evidence uses real read/geometry/image tools, not test flags.
+        expanded, offset = [], 0
+        for original in actions:
+            item = dict(original, frame=original["frame"] + offset)
+            if item.get("tool") == "prefab_finish_task":
+                expanded.append(action(item["frame"], "ai-test-verify"))
+                item["frame"] += 1
+                offset += 1
+            expanded.append(item)
+        actions, frames = expanded, frames + offset
         report = tabs.run(args.exe, name, actions, root=PREFABS, source=WORKING,
                           reset=False, frames=frames)
         assert OTHER.read_bytes() == source, name + ": source file changed"

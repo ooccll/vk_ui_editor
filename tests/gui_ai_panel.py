@@ -98,6 +98,26 @@ def screenshot(result):
 
 
 def completion_checks(run):
+    raw_run = run
+
+    def run(name, actions=(), **kwargs):
+        # These legacy lifecycle cases finish only after actual production readback.
+        expanded, offset, edited = [], 0, False
+        for original in actions:
+            item = dict(original, frame=original["frame"] + offset)
+            tool = item.get("tool", "")
+            if tool == "prefab_finish_editing" and edited:
+                expanded.append(action(item["frame"], "ai-test-verify"))
+                item["frame"] += 1
+                offset += 1
+            expanded.append(item)
+            if tool == "prefab_apply_operations":
+                edited = True
+                if item.get("args", {}).get("finishEditing") and "failed_last_batch" not in name:
+                    expanded += [action(item["frame"] + 1, "ai-test-verify"), call(item["frame"] + 2, "finish_editing")]
+                    offset += 2
+        return raw_run(name, expanded, **kwargs)
+
     last = edit(5, "AI completed")
     last["args"]["finishEditing"] = True
     # Keep the simulated CLI alive after completion to exercise unlocked editing during cleanup.

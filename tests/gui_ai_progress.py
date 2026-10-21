@@ -95,7 +95,7 @@ def main():
         lambda r: expect(r["ai"]["progress"]["phase"] == "等待 AI 响应" and not r["ai"]["progress"]["hostActive"]), frames=90)
 
     finished_edit = panel.edit(6, "编辑完成"); finished_edit["args"]["finishEditing"] = True
-    run("finishing_does_not_relock_or_accept_late_status", seed + [finished_edit, action(8, "ai-test-state"),
+    run("finishing_does_not_relock_or_accept_late_status", seed + [finished_edit, action(7, "ai-test-verify"), call(8, "finish_editing"), action(9, "ai-test-state"),
         event(10, "connecting"), event(12, kind="text", text="迟到回复"), action(14, "ai-test-state"),
         action(16, "set", id=2, path="/_string", value="手工修改"), action(18, "ai-test-complete")],
         lambda r: expect(all(s["phase"] == "正在结束本轮" for s in states(r)) and r["document"][2]["_string"] == "手工修改"))

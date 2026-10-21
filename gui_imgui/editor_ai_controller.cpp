@@ -390,7 +390,9 @@ static std::string aiLocalSummary(Application& app) {
 
 static void aiCompletionMessage(Application& app, const std::string& prefix) {
     if (!app.ai.active) return;
-    aiMessage(app, *app.ai.active, "完成", prefix + aiLocalSummary(app) + "。");
+    const auto verification=app.ai.commands.verificationStatus();
+    const bool pending=verification.value("required",false);
+    aiMessage(app, *app.ai.active, "完成", (pending ? "已修改，未完成验收：" : prefix) + aiLocalSummary(app) + "。");
     auto& message = app.ai.active->messages.back();
     for (const auto& binding : app.ai.commands.documentBindings()) {
         if (!binding.second.document) continue;
@@ -407,6 +409,9 @@ static void aiCompletionMessage(Application& app, const std::string& prefix) {
         }
         message.text += "\n" + result.label + "：" + (count ? std::to_string(result.batches.size()) + " 批修改" : "本轮无修改") +
             (result.dirty ? "；结束时有未保存修改" : "；结束时无未保存修改");
+        const auto state=app.ai.commands.verificationStatus(binding.first);
+        if(count)message.text += state.value("required",false) ? "；未完成验收" : "；已读取最新验收依据";
+        for(const auto& entry:state["documents"])for(const auto& limit:entry["limitations"])message.text += "；"+limit.get<std::string>();
         message.documents.push_back(std::move(result));
     }
 }
@@ -896,6 +901,44 @@ static int aiResolveNode(const WorkspaceState& view, const ordered_json& value) 
     return id;
 }
 
+// Only host-rendered, revision-bound facts may satisfy an edit's evidence requirements.
+static ordered_json aiVisualEvidence(Application& app, WorkspaceState& view, int scope, bool image,
+                                    double left=0, double top=0, double right=0, double bottom=0) {
+    auto& doc=*view.editDocument;
+    ordered_json result={{"documentId",doc.identity()},{"revision",doc.revision},
+        {"renderedRevision",view.preview.renderedRevision},{"frameSerial",view.preview.frameSerial},
+        {"geometry",ordered_json::array()},{"imageNodes",ordered_json::array()},{"unrendered",ordered_json::array()},{"clipped",false}};
+    if(!view.preview.previewTree || view.preview.renderedRevision!=doc.revision || view.preview.previewInvalidated)return result;
+    std::set<int> candidates;
+    if(doc.validObject(scope))candidates.insert(scope);
+    const auto verification=app.ai.commands.verificationStatus(doc.identity());
+    for(const auto& state:verification["documents"])for(const auto& need:state["pending"]) {
+        const int id=need["object"].value("id",-1);
+        if(need["kind"]=="geometry"||need["kind"]=="image")candidates.insert(id);
+    }
+    for(int id:candidates) {
+        auto found=view.preview.previewTree->byIdx.find(id);
+        if(found==view.preview.previewTree->byIdx.end() || !doc.validObject(id))continue;
+        auto* node=found->second;
+        bool inside=scope==std::numeric_limits<int>::min();std::set<pr::Node*> seen;
+        for(auto* n=node;n && seen.insert(n).second;n=n->parent)if(n->idx==scope)inside=true;
+        if(!inside)continue;
+        result["geometry"].push_back({{"id",id},{"token",doc.objectToken(id)},
+            {"position",{{"x",node->posX},{"y",node->posY},{"z",node->posZ}}},
+            {"size",{{"width",node->width},{"height",node->height}}},
+            {"worldBounds",{{"left",node->absLeft},{"bottom",node->absBottom},{"width",node->absWidth},{"height",node->absHeight}}}});
+        const auto rect=view.preview.lastNodeRects.find(id);
+        if(rect==view.preview.lastNodeRects.end() || rect->second.x1<0 || rect->second.y1<0 || rect->second.x0>=view.preview.lastImage.width || rect->second.y0>=view.preview.lastImage.height) {
+            result["unrendered"].push_back({{"id",id},{"token",doc.objectToken(id)}});
+        } else if(image && std::max(0,rect->second.x0)>=left && std::max(0,rect->second.y0)>=top &&
+            std::min(view.preview.lastImage.width,rect->second.x1+1)<=right && std::min(view.preview.lastImage.height,rect->second.y1+1)<=bottom) {
+            result["imageNodes"].push_back({{"id",id},{"token",doc.objectToken(id)}});
+            if(rect->second.x0<0 || rect->second.y0<0 || rect->second.x1>=view.preview.lastImage.width || rect->second.y1>=view.preview.lastImage.height)result["clipped"]=true;
+        }
+    }
+    return result;
+}
+
 static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, int id, const ordered_json& args, bool includeImage) {
     const auto* refNode = tempReference(view, id);
     if (refNode && !refNode->visible) throw std::runtime_error("参考图节点当前不可见，无法截图");
@@ -906,7 +949,15 @@ static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, i
     { AiPhaseTimer phase{app, "readbackMs"};
         if (!ensurePreviewPixels(view)) throw std::runtime_error("无法取得预览图：GPU 画面读取失败"); }
     if (view.preview.lastImage.empty()) throw std::runtime_error("无法取得预览图：渲染结果为空");
-    const auto rectIt = view.preview.lastNodeRects.find(id); if (rectIt == view.preview.lastNodeRects.end()) throw std::runtime_error("节点没有可见的渲染区域");
+    const auto rectIt = view.preview.lastNodeRects.find(id);
+    if (rectIt == view.preview.lastNodeRects.end()) {
+        if(!refNode && !includeImage && !args.value("includeImage",true)) {
+            auto evidence=aiVisualEvidence(app,view,id,false);
+            if(!evidence["geometry"].empty())return {{"node",{{"id",id},{"path",nodePath(view.editDocument->doc.arr,id)}}},{"evidence",evidence},
+                {"visibility","noRenderedRegion"},{"note","此节点没有可截图区域，仅返回最新布局几何；未验证画面"}};
+        }
+        throw std::runtime_error("节点没有可见的渲染区域");
+    }
     const auto rect = rectIt->second; auto displayed = pr::cropImage(view.preview.lastImage, rect.x0, rect.y0, rect.x1 + 1, rect.y1 + 1);
     const double outputScale = std::clamp(args.value("scale", 1.0), 0.1, 4.0);
     if (std::abs(outputScale - 1.0) > 1e-9) displayed = pr::resizeBilinear(displayed, std::max(1, static_cast<int>(std::round(displayed.width * outputScale))), std::max(1, static_cast<int>(std::round(displayed.height * outputScale))));
@@ -922,6 +973,11 @@ static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, i
     ordered_json out = {{"node", std::move(nodeInfo)},
                         {"bounds", {{"x", rect.x0}, {"y", rect.y0}, {"width", displayed.width}, {"height", displayed.height}}},
                         {"displayColors", aiTimedColors(app, displayed, args.contains("sample") ? &args["sample"] : nullptr)}};
+    out["evidence"] = aiVisualEvidence(app,view,id,includeImage,
+        std::max(0,rect.x0),std::max(0,rect.y0),std::min(view.preview.lastImage.width,rect.x1+1),std::min(view.preview.lastImage.height,rect.y1+1));
+    for(const auto& g:out["evidence"]["geometry"])if(g["id"]==id) {
+        out["node"]["position"]=g["position"]; out["node"]["size"]=g["size"]; out["node"]["worldBounds"]=g["worldBounds"];
+    }
     if (includeImage) {
         const auto displayPayload = aiPrepareOverview(app, displayed);
         out["content"] = ordered_json::array({aiImageBlock(displayPayload.png)});
@@ -1291,6 +1347,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
             return {{"width", view->preview.lastImage.width}, {"height", view->preview.lastImage.height},
                     {"sentWidth", payload.image.width}, {"sentHeight", payload.image.height},
                     {"sentBytes", payload.png.size()}, {"resized", payload.resized},
+                    {"evidence",aiVisualEvidence(app,*view,std::numeric_limits<int>::min(),true,0,0,view->preview.lastImage.width,view->preview.lastImage.height)},
                     {"content", ordered_json::array({aiImageBlock(payload.png)})}};
         });
     };
@@ -1312,7 +1369,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     wchar_t module[32768]{}; const auto length = GetModuleFileNameW(nullptr, module, 32768); config.bridgeExe = fs::path(std::wstring(module, length)).u8string();
     config.pipeName = conversation.bridge->pipeName(); config.token = conversation.bridge->token();
     config.instructions = "本轮 turnId=" + app.ai.turnId + "。每次工具请求携带该 turnId，不能沿用旧轮次。模式=execute，权限=" + std::string(prefab_ai::permissionName(app.ai.activePermission)) + "。每次修改读取最新 revision 和对象 token；用唯一 requestId。";
-    config.instructions += "执行模式允许操作工具制作功能和界面；先按用户意图处理。使用 prefab_get_capabilities 查询完整命令参数，通过 prefab_execute_command 调用。跨预制复制必须使用 node.copy_to，禁止逐个重建节点、组件和属性。普通编辑只改内存；用户要求保存、生成或需要落盘的任务才调用保存/导出命令。依次完成编辑、检查、保存、导出，后台任务用 prefab_wait_job 等待；全部步骤成功后调用 prefab_finish_task，不要提前设置 finishEditing=true 或封口。仅问答时直接完整回答。没有预制文档也可查询、处理图集、搜索或新建。AI模型、连接、技能和会话设置仍由用户控制。不要直接写文件或运行命令。";
+    config.instructions += "执行模式允许操作工具制作功能和界面；先按用户意图处理。使用 prefab_get_capabilities 查询完整命令参数，通过 prefab_execute_command 调用。跨预制复制必须使用 node.copy_to，禁止逐个重建节点、组件和属性。普通编辑只改内存；用户要求保存、生成或需要落盘的任务才调用保存/导出命令。依次完成编辑、验收、保存、导出；每次修改后按 verification.pending 读回相关属性/结构，并检查最新实际布局或外观截图，对照用户需求修正，不能以写入成功代替验收。后台任务用 prefab_wait_job 等待；全部步骤成功且验收依据齐全后调用 prefab_finish_task，不要提前设置 finishEditing=true 或封口。仅问答时直接完整回答。没有预制文档也可查询、处理图集、搜索或新建。AI模型、连接、技能和会话设置仍由用户控制。不要直接写文件或运行命令。";
     config.instructions += "本轮需求已附最新上下文，直接使用，不必重复读取；修改工具结果自带最新 revision。单纯大小、坐标和属性问题读取节点树/属性，不请求图片；只问色值时使用 prefab_inspect_node_visual(includeImage=false)。打开未分页预制必须先调用 prefab_search_resources，type=cc.Prefab；若 loading=true 就等待后重试；只可把返回 items[].path 原样传给 prefab_open_document，禁止根据文件名猜测或拼接目录。视觉对照问题调用 prefab_capture_node_screenshot；参考图节点先调用 prefab_inspect_node_visual 获取总览，若返回 mode=overview 或需要确认小控件、文字和间距，则用原图像素坐标 region={x,y,width,height} 再调用该工具读取原尺寸局部图。位置和大小必须依据 node 的 x/y/width/height、原图尺寸和 bounds 等结构化字段判断，不能从缩小总览图估算；局部区域单边最多 2048 像素，过大时拆成多个区域。精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。Toggle 等运行时行为检查先读取 context.boundScripts，再用 prefab_search_bound_script 查询绑定脚本；没有脚本证据时只能标为待代码确认，不要把静态字段直接判错。需要用户补充时调用 prefab_ask_user。当前技能仅可使用预制工具、绑定脚本只读搜索和技能文本读取，不提供脚本执行、外部服务或插件执行能力。上一轮技能选择已失效，仅采用下列当前技能。\n";
     for (const auto& skill : skills) config.instructions += "\n当前技能：" + skill.name + "\n技能路径：" + skill.path + "\n" + skill.instructions + "\n";
     const std::string prompt = "当前上下文：\n" + app.ai.commands.call("prefab_get_context", ordered_json::object()).dump() + "\n用户要求：\n" + conversation.input;

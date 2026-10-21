@@ -63,6 +63,9 @@ int main(int argc, char** argv) {
         report["fixture"] = fixture.u8string();
         inspector::EditDocument initial;
         initial.createEmpty();
+        // This standalone harness has no GUI renderer. Verify a hidden template's
+        // configuration/structure here; rendered acceptance lives in GUI tests.
+        require(initial.set(1, "/_active", false).empty(), "Cannot hide the memory-test template");
         int label = -1;
         require(initial.addComponent(1, "cc.Label", &label).empty(), "Cannot create fixture Label");
         require(initial.set(label, "/_string", "Original").empty(), "Cannot initialize fixture Label");
@@ -95,11 +98,11 @@ int main(int argc, char** argv) {
             const std::string instructions = round == 1 ?
                 u8"第一轮：先调用 prefab_get_context、prefab_get_tree 和 prefab_get_properties 读取当前节点与属性。"
                 u8"将根节点的 cc.Label 文字准确设置为 AI_TEST_第一轮；根节点 /@position 设置为 {\"x\":37,\"y\":0,\"z\":0}；"
-                u8"在根节点下创建一个名为 AI_CHILD 的子节点。最后一批设置 finishEditing=true，三项都完成后结束编辑，不生成报告。" :
+                u8"在根节点下创建一个名为 AI_CHILD 的子节点。三项完成后按 verification.pending 读取最新属性与节点树，对照需求检查后调用 prefab_finish_editing，不生成报告。" :
                 u8"第二轮（接着上一轮同一文档）：重新调用 prefab_get_context 和 prefab_get_tree 取得最新 revision 和 token。"
                 u8"把根节点 cc.Label 的文字改为 AI_TEST_第二轮；把上一轮创建的 AI_CHILD 节点重命名为 AI_CHILD_DONE。"
-                u8"保持根节点 X=37，不要创建重复子节点。最后一批设置 finishEditing=true，两项完成后结束编辑，不生成报告。";
-            const auto prompt = std::string(u8"这是隔离测试Prefab。仅使用 prefab_editor MCP 工具编辑内存，不要使用命令行、文件或保存工具。") +
+                u8"保持根节点 X=37，不要创建重复子节点。两项完成后按 verification.pending 读取最新属性与节点树，检查后调用 prefab_finish_editing，不生成报告。";
+            const auto prompt = std::string(u8"这是隐藏的隔离测试Prefab，本测试只验证配置和结构，不请求截图。仅使用 prefab_editor MCP 工具编辑内存，不要使用命令行、文件或保存工具。") +
                 u8"写入必须调用 prefab_apply_operations，documentId/expectedRevision 来自最新上下文，每次用新 requestId。"
                 u8"对象引用必须为 {id,token}。set_property 使用 object/path/value，create_node 使用 parent/name。"
                 u8"Label文字路径为 /_string，节点名字路径为 /_name。根节点 id=1，Label组件 id=" + std::to_string(label) + ". " + instructions;

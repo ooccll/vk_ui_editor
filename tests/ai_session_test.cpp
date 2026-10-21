@@ -75,9 +75,13 @@ static int fixture(Provider provider,bool resumed) {
     };
     auto containsTurnInstructions = [](const Json& request) {
         const auto dumped = request.dump();
-        return dumped.find("ToggleObject") != std::string::npos && dumped.find("UIAtlas2/Public") != std::string::npos &&
+        const auto encodedRules=Json(std::string(kPrefabAiRules)).dump();
+        return dumped.find(encodedRules.substr(1,encodedRules.size()-2)) != std::string::npos &&
+            dumped.find("ToggleObject") != std::string::npos && dumped.find("UIAtlas2/Public") != std::string::npos &&
             dumped.find("op=set_property") != std::string::npos && dumped.find("object, path and value") != std::string::npos &&
-            dumped.find("Do not generate setProperty") != std::string::npos;
+            dumped.find("Do not generate setProperty") != std::string::npos &&
+            dumped.find("verification.pending") != std::string::npos && dumped.find("positionControl") != std::string::npos &&
+            dumped.find("node.copy_to") != std::string::npos && dumped.find("prefab_finish_task") != std::string::npos;
     };
     auto codexEnd=[&](const std::string& status) {output({{"method","turn/completed"},{"params",{{"turn",{{"id",turn},{"status",status}}}}}});};
     auto policyReply = [](const Json& request) {

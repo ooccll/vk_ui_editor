@@ -1080,3 +1080,12 @@ python tests/gui_inspector_panel.py
 快捷键回归覆盖画布主键盘/小键盘回车、属性页及画布 Backspace 返回、并排模式保留属性栏、
 收起后展开、空选择、返回后连续导航、输入框删除与重命名、无效草稿保留、焦点隔离、修饰键、弹窗、拖拽和长按不重复。
 夹具、截图和报告位于 `tests/out/gui_inspector_panel/`，不修改项目源预制。
+
+
+## AI 布局控制与完成前验收
+
+`ai_layout_verification_test.cpp` 与 `ai_editor_commands_test.cpp` 使用相同链接命令构建（替换测试源码和输出名）。专项覆盖按轴识别父级 Layout/自身 Widget、字段别名、禁用与隐藏、组件查询、批内套壳与新对象、原子回滚、撤销/重做，以及跨文档、过期/无关证据、最新几何与图片、无变化操作和验收后完成。
+
+`python tests/gui_ai_verification.py` 通过真实工具验证先读属性再看最新渲染、位置修改后的几何、Layout 间距重算、结构修改后的节点树及停止/提前结束时的未验收提示。`gui_ai_panel.py`、`gui_ai_commands.py`、`gui_ai_progress.py` 的完成场景均在封口前执行真实读取；测试动作 `ai-test-verify` 只编排生产工具，不直接写入验收状态。用 `gui_imgui/build/vk_ui_editor_debug.exe` 运行，报告和截图保存在 `tests/out/gui_ai_verification/`。
+
+独立的 `ai_editor_live_test.cpp` 不带 GUI 渲染器，使用隐藏模板检查真实模型的配置/结构验收和两轮编辑；可见画面的验收由上述 GUI 专项覆盖。

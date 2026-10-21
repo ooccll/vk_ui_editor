@@ -132,7 +132,9 @@ AI 轮次的首条需求已经带有当前 `prefab_get_context`，模型直接�
 
 属性修改统一使用 `{"op":"set_property","object":{"id":编号,"token":令牌},"path":"属性路径","value":属性值}`，`path` 使用属性工具返回的路径。三种 CLI 的每轮提示均要求使用规范名称；`setProperty` 仅兼容操作名，必须携带相同的 `object`、`path`、`value`，不推测其它参数名。兼容请求的结果统一返回 `set_property`，复用属性校验、原子提交、统计和撤销逻辑；审批及重复请求仍比对原始参数，同一 requestId 改写操作名也视为不同请求。其它未知操作继续报错。
 
-仅使用旧文档编辑协议的任务，最后一批 `prefab_apply_operations` 可设置 `finishEditing: true`，或检查后调用 `prefab_finish_editing`。使用新命令的连续任务则应完成所有检查、保存和后台任务后调用 `prefab_finish_task`，避免提前封口。封口后拒绝新文档操作，成功请求的重试仍可返回缓存结果。本地统计排除失败、重放和无变化操作，同一属性多次修改只计一项。
+所有预制编辑都必须在最后一次修改后验收。修改结果的 `verification.documents[].pending` 列出待检查的对象和 `properties / tree / geometry / image` 类型：分别使用属性读取、节点树、最新布局几何和渲染截图获取证据，并对照需求检查。`prefab_get_context` 选中节点及 `prefab_get_properties`（包括组件查询）的 `positionControl` 描述 X/Y 的 Layout/Widget 控制来源；直接写入受控轴会整批返回 `position_controlled`。视觉结果的 `data.evidence` 带有文档、revision、renderedRevision、布局后局部坐标/尺寸与世界边界，截图裁剪框不是节点 Position。失败、过期和无关读取不计入验收；再次修改会使旧证据失效。
+
+旧协议的 `finishEditing: true` 仍提交合法修改，但有待验收项时返回 `editingFinished=false`。`prefab_finish_editing` 和连续任务的 `prefab_finish_task` 都在证据不足时返回 `verification_required`；完成检查、要求的保存和后台任务后才能正常结束。隐藏/非渲染目标仅核验配置、结构及可用几何，摘要明确未验证的画面范围；渲染失败不能视作通过。工具保证证据的新鲜度和覆盖范围，符合需求仍由 AI 判断。停止、错误或模型提前结束时仍解锁、保留修改，摘要标记“未完成验收”。封口后拒绝新文档操作，成功请求的重试仍可返回缓存结果。本地统计排除失败、重放和无变化操作，同一属性多次修改只计一项。
 
 资源搜索复用属性面板的异步资源目录；视觉问题在读取上下文后优先调用节点截图工具，精确颜色问题调用节点视觉分析工具。节点视觉分析同时返回 SpriteFrame 原始贴图颜色和当前画面颜色；透明像素不计入平均色和主色，但单点采样保留 Alpha。所有截图按目标文档版本刷新并以标准 MCP 图片内容传给模型，渲染失败不会以旧图冒充最新结果。
 

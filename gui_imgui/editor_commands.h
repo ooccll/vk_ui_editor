@@ -2,6 +2,7 @@
 #include "prefab_edit.h"
 #include "ai_policy.h"
 #include "ai_skills.h"
+#include "ai_edit_validation.h"
 
 namespace prefab_ai {
 
@@ -56,6 +57,7 @@ public:
     bool workspaceTask() const { return extendedTask_; }
     bool hasEdits() const;
     ordered_json summary() const;
+    ordered_json verificationStatus(const std::string& documentId = "") const { return verification_.status(documentId); }
     // Host-only committed batch diffs; never sent to the model with tool responses.
     const ordered_json& changes() const { return changes_; }
     const ordered_json& completion() const { return completion_; }
@@ -83,6 +85,7 @@ private:
     std::map<std::string, uint64_t> counts_;
     std::set<std::pair<uint64_t, std::string>> propertyTargets_;
     ordered_json changes_ = ordered_json::array();
+    validation::Verification verification_;
     ordered_json finish(const ordered_json& args);
     void seal();
     ordered_json context() const;

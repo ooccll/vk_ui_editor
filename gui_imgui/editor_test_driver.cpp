@@ -246,7 +246,7 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
                 for (const char* key : {"object", "node", "parent", "target", "component"})
                     if (operation.contains(key) && operation[key].is_object() && operation[key].contains("id") && !operation[key].contains("token")) operation[key]["token"] = doc.objectToken(operation[key]["id"].get<int>());
         }
-        if ((tool == "prefab_capture_node_screenshot" || tool == "prefab_inspect_node_visual") && app.ai.commands.document() &&
+        if ((tool == "prefab_capture_node_screenshot" || tool == "prefab_inspect_node_visual" || tool == "prefab_get_properties") && app.ai.commands.document() &&
             arguments.contains("object") && arguments["object"].is_object() && arguments["object"].contains("id") && !arguments["object"].contains("token")) {
             const int id = arguments["object"].value("id", -1);
             if (app.ai.commands.document()->validObject(id)) arguments["object"]["token"] = app.ai.commands.document()->objectToken(id);
@@ -271,6 +271,25 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
                 announceAiCompletion(app);
             }
         }
+    } else if (op == "ai-test-verify") {
+        // Test orchestration only: all evidence still comes from production MCP tools.
+        const auto pending=app.ai.commands.verificationStatus();
+        details["checks"]=ordered_json::array();
+        for(const auto& document:pending["documents"])for(const auto& need:document["pending"]) {
+            auto query=ordered_json{{"turnId",app.ai.turnId},{"documentId",document["documentId"]}};
+            std::string tool;
+            const auto kind=need.value("kind","");
+            if(kind=="properties"){tool="prefab_get_properties";query["object"]=need["object"];}
+            else if(kind=="tree"){tool="prefab_get_tree";query["root"]=need["object"];query["depth"]=0;}
+            else if(kind=="geometry"){tool="prefab_inspect_node_visual";query["object"]=need["object"];query["includeImage"]=false;}
+            else {tool="prefab_capture_node_screenshot";query["object"]=need["object"];}
+            auto result=callAiTool(app,tool,query);
+            if(!result.value("ok",false)&&kind=="image") {query["includeImage"]=false;tool="prefab_inspect_node_visual";result=callAiTool(app,tool,query);}
+            details["checks"].push_back({{"tool",tool},{"ok",result.value("ok",false)}});
+            if(!result.value("ok",false))error=result.dump();
+        }
+        details["verification"]=app.ai.commands.verificationStatus();
+        if(details["verification"].value("required",false))error="verification still pending: "+details["verification"].dump();
     } else if (op == "ai-test-resource-delay") {
         const auto readyAt = GetTickCount64() + action.value("ms", 150u);
         const auto search = app.ai.commands.searchResources;

@@ -178,6 +178,7 @@ void policyChecks() {
     failure(commands.call("prefab_ask_user", {{"turnId", "next"}, {"question", "Choose"}, {"options", {42}}}), "invalid_arguments");
     success(commands.call("prefab_apply_operations", request("next")));
     ordered_json finish = {{"turnId", "next"}, {"documentId", d->identity()}, {"expectedRevision", d->revision}};
+    success(commands.call("prefab_get_properties", {{"turnId","next"},{"object",ref(*d,1)}}));
     success(commands.call("prefab_finish_editing", finish));
     success(commands.call("prefab_finish_editing", finish));
     failure(commands.call("prefab_get_tree", {{"turnId", "next"}}), "editing_finished");
@@ -500,7 +501,18 @@ int main() {
         check(completed.hasEdits(), "actual edits allow host completion");
         auto last = batch({set(r, "/_name", "final"), {{"op", "create_node"}, {"parent", r}, {"name", "child"}}}, true);
         const auto finished = completed.call("prefab_apply_operations", last); success(finished);
-        check(completed.editingFinished() && finished["editingFinished"] == true, "last batch releases editing");
+        check(!completed.editingFinished() && finished["editingFinished"] == false, "last batch waits for verification");
+        failure(completed.call("prefab_finish_editing", {{"documentId",completedDoc->identity()},{"expectedRevision",completedDoc->revision}}),"verification_required");
+        success(completed.call("prefab_get_tree",ordered_json::object()));
+        for(int id=0;id<int(completedDoc->doc.arr.size());++id)if(completedDoc->validObject(id))
+            success(completed.call("prefab_get_properties",{{"object",ref(*completedDoc,id)}}));
+        completed.inspectNodeVisual=[&](const ordered_json&) {
+            auto geometry=ordered_json::array();
+            for(int id=0;id<int(completedDoc->doc.arr.size());++id)if(completedDoc->validObject(id)&&isNode(completedDoc->doc.arr[id]))
+                geometry.push_back({{"id",id},{"token",completedDoc->objectToken(id)},{"position",{{"x",0},{"y",0}}},{"size",{{"width",0},{"height",0}}},{"worldBounds",{{"left",0},{"bottom",0},{"width",0},{"height",0}}}});
+            return ordered_json{{"evidence",{{"documentId",completedDoc->identity()},{"revision",completedDoc->revision},{"renderedRevision",completedDoc->revision},{"geometry",geometry}}}};
+        };
+        success(completed.call("prefab_inspect_node_visual",{{"object",r},{"includeImage",false}}));
         check(completed.summary()["propertiesChanged"] == 1 && completed.summary()["nodesAdded"] == 1, "local summary counts actual distinct properties and added nodes");
         check(completed.changes().size() == 2, "separate batches retain chronological details");
         bool foundCreated = false, foundLinked = false, foundBefore = false;
