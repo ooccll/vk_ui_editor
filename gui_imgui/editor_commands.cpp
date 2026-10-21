@@ -386,6 +386,7 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
 }
 
 void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes, std::string cwd) {
+    extendedTask_ = taskFinished_ = false;
     changes_ = ordered_json::array();
     turnId_.clear(); permission_ = Permission::AutoEdit;
     selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
@@ -451,7 +452,7 @@ ordered_json EditorCommands::approve(const ordered_json& args) {
     if (pendingApproval_.is_null() || nlohmann::json(pendingApproval_) != nlohmann::json(args))
         return {{"ok", false}, {"error", {{"code", "approval_mismatch"}, {"message", "审批请求已失效或与原请求不一致"}}}};
     pendingApproval_ = ordered_json(); approvedArguments_ = args;
-    auto result = call("prefab_apply_operations", args);
+    auto result = call(pendingCommand_ ? "prefab_execute_command" : "prefab_apply_operations", args);
     approvedArguments_ = ordered_json(); return result;
 }
 void EditorCommands::clear() {
@@ -538,6 +539,7 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
     require(args.dump().size() <= 1024 * 1024, "invalid_arguments", "单批操作不能超过 1 MB");
     require(permission_ != Permission::ReadOnly, "read_only", "当前只读权限禁止修改预制");
     if (permission_ == Permission::Confirm && (approvedArguments_.is_null() || nlohmann::json(approvedArguments_) != nlohmann::json(args))) {
+        pendingCommand_ = false;
         pendingApproval_ = args;
         return {{"ok", false}, {"documentId", boundDocumentId_}, {"revision", document_->revision}, {"turnId", turnId_},
             {"error", {{"code", "approval_required"}, {"message", "请确认本批预制修改"}}}, {"arguments", args}};
@@ -667,6 +669,9 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
     require(receipts_.size()<4096,"session_limit","本轮操作过多，请开始新轮次");
     const auto effect=definition->value("effect","");
     require(permission_!=Permission::ReadOnly || effect=="read","read_only","只读轮次禁止执行修改命令");
+    if(permission_==Permission::Confirm&&effect!="read"&&effect!="view"&&(approvedArguments_.is_null()||nlohmann::json(approvedArguments_)!=nlohmann::json(args))) {
+        pendingCommand_=true;pendingApproval_=args;return {{"ok",false},{"error",{{"code","approval_required"},{"message","请确认本批工具操作"}}},{"arguments",args}};
+    }
     std::shared_ptr<inspector::EditDocument> target;
     if((*definition)["scope"]=="document") {
         const auto id=stringField(args,"documentId"); const auto found=documentBindings_.find(id);
@@ -682,7 +687,9 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
         auto batch=args; batch.erase("command"); batch.erase("parameters"); batch.erase("workspaceId");
         batch["requestId"]="command-operation:"+request;
         batch["operations"]=command=="property.apply" ? p["operations"] : ordered_json::array({{{"op","create_node"},{"parent",p["parent"]},{"name",p.value("name","New Node")}}});
+        const auto approved=approvedArguments_;if(permission_==Permission::Confirm)approvedArguments_=batch;
         result=call("prefab_apply_operations",batch);
+        approvedArguments_=approved;
         if(result.value("ok",false))receipts_.emplace(key,Receipt{args,result});
         return result;
     } else if(command=="node.copy_to") {
@@ -718,7 +725,7 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
                 result["changed"]=true;
             }
         }
-        receipts_.emplace(key,Receipt{args,result});
+        if(!(result.contains("data")&&result["data"].is_object()&&result["data"].value("loading",false)))receipts_.emplace(key,Receipt{args,result});
     }
     return result;
 }
@@ -752,11 +759,13 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
                 if(args.contains("command") && item["command"]!=stringField(args,"command"))continue;
                 item["available"]=item.value("core",false)||bool(executeCommandCallback);
                 item["requiresDocument"]=item["scope"]=="document";
+                if(!args.contains("category")&&!args.contains("command"))item.erase("inputSchema");
                 list.push_back(std::move(item));
             }
             return {{"ok",true},{"turnId",turnId_},{"commands",list},{"saving","Only when requested; ordinary edits remain in memory"}};
         }
         if (tool == "prefab_wait_job" || tool == "prefab_cancel_job" || tool == "prefab_finish_task") {
+            if(taskFinished_&&tool=="prefab_finish_task")return completion_;
             require(!taskFinished_,"editing_finished","本轮任务已结束"); extendedTask_=true;
             require(bool(taskCallback),"unavailable","任务服务未连接");
             auto result=taskCallback({{"tool",tool},{"arguments",args}});

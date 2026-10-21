@@ -36,4 +36,5 @@ ordered_json callAiTool(Application& app, const std::string& name, const ordered
                        const std::shared_ptr<prefab_ai::BridgeRequest>& request = nullptr);
 bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate = false);
 void shutdownAi(Application& app);
+ordered_json aiCommandImage(Application& app, const pr::Image& image);
 }

@@ -5,6 +5,7 @@
 #include <set>
 
 namespace editor {
+struct CommandHostState;
 // 会话持有通信对象；文档编辑操作始终在 GUI 线程执行。
 struct AiPreference {
     std::string executable, model, effort, discoveredFor, discoveryError;
@@ -102,6 +103,8 @@ struct AiToolPerformance {
 };
 
 struct AiUiState {
+    std::shared_ptr<CommandHostState> commandHost;
+    int commandDepth = 0;
     int provider = 0;
     prefab_ai::Permission permission = prefab_ai::Permission::AutoEdit, activePermission = prefab_ai::Permission::AutoEdit;
     bool ctrlEnter = false;

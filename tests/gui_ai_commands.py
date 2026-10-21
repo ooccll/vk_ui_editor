@@ -1,0 +1,188 @@
+"""Exercise production AI commands through the GUI and isolated project files."""
+import argparse
+import json
+import os
+from pathlib import Path
+from PIL import Image
+import gui_workspace_tabs as tabs
+from gui_node_move import fixture
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "tests/out/gui_ai_commands"
+PROJECT = OUT / "中文命令工程"
+PREFABS = PROJECT / "assets/Prefab"
+WORKING = PREFABS / "Working.prefab"
+OTHER = PREFABS / "Other.prefab"
+
+
+def action(frame, op, **kw):
+    return dict(frame=frame, op=op, **kw)
+
+
+def tool(frame, name, record=None, **kw):
+    return action(frame, "ai-test-call", tool="prefab_" + name,
+                  **({"recordAs": record} if record else {}), **kw)
+
+
+def command(frame, name, parameters=None, **kw):
+    envelope = kw.pop("envelope", {})
+    return tool(frame, "execute_command", args=dict(command=name, parameters=parameters or {}, **envelope), **kw)
+
+
+def setup():
+    PREFABS.mkdir(parents=True, exist_ok=True)
+    for path in (WORKING, OTHER):
+        data = fixture()
+        if path == OTHER:
+            data[6]["_name"] = "SourceBranch"
+            data[6]["futureField"] = {"internal": {"__id__": 14}, "asset": {"__uuid__": "resource-preserved"}}
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    texture = PROJECT / "assets/Texture/input.png"
+    texture.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGBA", (16, 16), (40, 90, 180, 255)).save(texture)
+    texture.with_suffix(".png.meta").write_text(json.dumps({"uuid":"texture-file", "importer":"texture", "type":"sprite", "subMetas":{
+        "input":{"uuid":"20000000-0000-4000-8000-000000000000","rawTextureUuid":"texture-file","trimType":"auto","rawWidth":16,"rawHeight":16,"width":16,"height":16,"trimX":0,"trimY":0,"offsetX":0,"offsetY":0}
+    }}), encoding="utf-8")
+    (PROJECT / "UIAtlas2").mkdir(exist_ok=True)
+    return WORKING.read_bytes(), OTHER.read_bytes()
+
+
+def values(report):
+    return [e["result"] for e in report["events"] if e["op"] == "ai-test-call"]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
+    args = parser.parse_args()
+    tabs.OUT = OUT
+    os.environ["PREFAB_PREVIEW_NODE_CLIPBOARD_FILE"] = str(OUT / "clipboard.json")
+    os.environ["PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR"] = str(OUT / "bridge")
+
+    def run(name, actions, frames=75, saved=False):
+        before, source = setup()
+        report = tabs.run(args.exe, name, actions, root=PREFABS, source=WORKING,
+                          reset=False, frames=frames)
+        assert OTHER.read_bytes() == source, name + ": source file changed"
+        if not saved:
+            assert WORKING.read_bytes() == before, name + ": ordinary edit saved unexpectedly"
+        return report
+
+    start = [action(2, "new-tab", path=str(OTHER)), action(3, "wait-workspace-ready", tab=2),
+             action(5, "activate-tab", tab=1), action(6, "ai-prompt", text="复制完整节点，保存预制并导出截图和节点 PNG"),
+             action(7, "ai-test-begin"), tool(9, "get_capabilities", args={}), command(11, "workspace.list")]
+    png = PROJECT / "flow.png"
+    report = run("copy_edit_save_export", start + [
+        command(13, "clipboard.write", {"text": "human clipboard"}),
+        command(15, "node.copy_to", {"nodes": [{"id": 6}, {"id": 14}], "parent": {"id": 8}}, sourceTab=2),
+        command(17, "property.apply", {"operations": [{"op": "set_property", "object": {"id": 8}, "path": "/_name", "value": "ChangedTarget"}]}),
+        command(19, "component.copy", {"node": {"id": 6}, "component": {"id": 13}}),
+        command(21, "component.paste", {"node": {"id": 16}}),
+        command(23, "document.undo"), command(25, "document.redo"),
+        command(27, "view.set", {"zoom": 1.25, "ruler": False, "names": True, "inspectorDocked": True}),
+        command(29, "guides.set", {"horizontal": [40, 80], "vertical": [100], "visible": True}),
+        command(31, "node.select", {"nodes": [{"id": 6}, {"id": 8}]}),
+        command(33, "node.tree", {"all": True, "expanded": True}),
+        command(35, "node.visibility", {"nodes": [{"id": 16}], "visible": False}),
+        command(37, "measure.get"), command(39, "animation.list"), command(41, "log.read"),
+        command(43, "document.save"), command(45, "export.screenshot", {"path": str(png)}),
+        command(47, "export.node", {"node": {"id": 1}, "path": str(PROJECT / "node-png")}, record="export"),
+        action(49, "wait", ms=300), tool(52, "wait_job", args={"timeoutMs": 0}, jobFrom="export"),
+        tool(56, "finish_task", args={}), action(61, "ai-test-complete")], saved=True)
+    results = values(report)
+    assert all(r.get("ok") for r in results), [r for r in results if not r.get("ok")]
+    copied = next(r for r in results if r.get("command") == "node.copy_to")
+    assert len(copied["roots"]) == 1
+    root = copied["roots"][0]["id"]
+    doc = tabs.pages(report)[1]["document"]
+    nested = doc[root]["_children"][0]["__id__"]
+    assert doc[root]["futureField"]["internal"]["__id__"] == nested
+    assert doc[root]["futureField"]["asset"]["__uuid__"] == "resource-preserved"
+    assert report["clipboard"] == "human clipboard", "direct copy consumed user clipboard"
+    assert png.is_file() and Image.open(png).width > 0
+    assert list((PROJECT / "node-png").glob("*.png"))
+    assert not tabs.pages(report)[1]["dirty"] and not report["ai"]["busy"]
+
+    report = run("ordinary_edits_stay_unsaved", start[:3] + [action(6, "ai-test-begin"),
+        command(9, "workspace.list"), command(11, "node.copy_to", {"nodes": [{"id": 6}], "parent": {"id": 8}}, sourceTab=2),
+        command(14, "node.copy", {"nodes": [{"id": 6}]}), command(17, "node.clipboard"),
+        command(20, "node.paste", {"parent": {"id": 16}}), command(23, "node.duplicate", {"nodes": [{"id": 8}]}),
+        command(26, "node.step", {"nodes": [{"id": 16}], "step": -1}),
+        command(29, "node.move", {"nodes": [{"id": 16}], "target": {"id": 6}, "placement": "child"}),
+        command(32, "node.cut", {"nodes": [{"id": 14}]}), command(35, "node.paste", {"parent": {"id": 8}}),
+        command(38, "node.delete", {"nodes": [{"id": 16}]}), tool(42, "finish_task", args={}),
+        action(48, "ai-test-complete")], frames=58)
+    assert all(r.get("ok") for r in values(report)), values(report)
+    assert tabs.pages(report)[1]["dirty"]
+
+    created = PROJECT / "assets/Prefab/CreatedByAI.prefab"
+    created.unlink(missing_ok=True)
+    report = run("blank_workspace_new_save", [action(2, "new-tab"),
+        action(4, "ai-prompt", text="新建预制并保存"), action(5, "ai-test-begin"),
+        tool(7, "get_context", args={}), command(9, "application.info"),
+        command(11, "document.new", record="new"), tool(17, "wait_job", args={"timeoutMs": 0}, jobFrom="new", record="ready"),
+        command(20, "property.apply", {"operations": [{"op": "set_property", "object": {"id": 1}, "path": "/_name", "value": "CreatedByAI"}]}, documentFrom="ready"),
+        command(24, "document.save", {"path": str(created)}, documentFrom="ready"),
+        tool(28, "finish_task", args={}), action(33, "ai-test-complete")], frames=45)
+    assert all(r.get("ok") for r in values(report)), values(report)
+    assert values(report)[0]["hasDocument"] is False
+    assert json.loads(created.read_text(encoding="utf-8"))[1]["_name"] == "CreatedByAI"
+
+    outside = OUT / "outside.png"
+    outside.unlink(missing_ok=True)
+    report = run("path_scope_requires_user_answer", [action(3, "ai-test-begin"),
+        command(6, "export.screenshot", {"path": str(outside)}),
+        action(10, "ai-answer", text="取消"), action(14, "ai-test-end")], frames=24)
+    assert not outside.exists()
+    assert values(report)[0]["error"]["code"] == "user_input_required"
+
+    atlas = PROJECT / "UIAtlas2/AITest"
+    atlas.mkdir(exist_ok=True)
+    for file in atlas.glob("*.png"):
+        file.unlink()
+    report = run("atlas_file_commands", [action(3, "ai-prompt", text="管理图集，删除 renamed.png"),
+        action(4, "ai-test-begin"), command(7, "atlas.configure", {"path": str(atlas)}),
+        command(11, "atlas.list", {"path": str(PROJECT / "UIAtlas2")}),
+        command(15, "atlas.import", {"path": str(atlas), "inputs": [str(PROJECT / "assets/Texture/input.png")]}),
+        command(19, "atlas.rename", {"path": str(atlas / "input.png"), "name": "renamed.png"}),
+        command(23, "atlas.delete", {"path": str(atlas / "renamed.png")}),
+        command(27, "view.get"), tool(31, "finish_task", args={}), action(35, "ai-test-complete")], frames=45)
+    assert all(r.get("ok") for r in values(report)), values(report)
+    assert not (atlas / "renamed.png").exists()
+    saved_node = PREFABS / "NodeSaved.prefab"
+    saved_node.unlink(missing_ok=True)
+    report = run("references_assets_and_node_save", [action(3, "ai-prompt", text="创建参考图，设置九宫格边距，另存节点为预制"),
+        action(4, "ai-test-begin"), command(7, "reference.create", {"parent": {"id": 1}, "path": str(PROJECT / "assets/Texture/input.png")}),
+        command(10, "reference.update", {"object": {"id": -2}, "x": 20, "y": 30, "width": 42, "height": 36, "opacity": 0.5}),
+        command(13, "reference.move", {"object": {"id": -2}, "target": {"id": 8}, "placement": "child"}),
+        tool(16, "get_tree", args={}), command(19, "asset.nine_slice", {"uuid": "20000000-0000-4000-8000-000000000000"}),
+        command(22, "asset.nine_slice", {"uuid": "20000000-0000-4000-8000-000000000000", "left": 1, "right": 2, "top": 3, "bottom": 4}),
+        command(25, "asset.preview", {"uuid": "20000000-0000-4000-8000-000000000000"}),
+        command(28, "asset.search", {"query": "input", "type": "cc.SpriteFrame"}, envelope={"requestId": "asset-query"}),
+        action(30, "wait", ms=150),
+        command(33, "asset.search", {"query": "input", "type": "cc.SpriteFrame"}, envelope={"requestId": "asset-query"}),
+        command(36, "document.save_node", {"node": {"id": 6}, "path": str(saved_node)}),
+        command(39, "reference.remove", {"object": {"id": -2}}), tool(43, "finish_task", args={}),
+        action(48, "ai-test-complete")], frames=57)
+    assert all(r.get("ok") for r in values(report)), [r for r in values(report) if not r.get("ok")]
+    tree = next(r for r in values(report) if "nodes" in r)
+    reference = next(n for n in tree["nodes"] if n["id"] == -2)
+    assert reference["parent"] == 8 and reference["opacity"] == 0.5 and reference["width"] == 42
+    meta = json.loads((PROJECT / "assets/Texture/input.png.meta").read_text(encoding="utf-8"))["subMetas"]["input"]
+    assert [meta["borderLeft"], meta["borderRight"], meta["borderTop"], meta["borderBottom"]] == [1, 2, 3, 4]
+    assert saved_node.is_file() and json.loads(saved_node.read_text(encoding="utf-8"))[1]["_name"] == "Branch"
+    searches = [r for r in values(report) if r.get("command") == "asset.search"]
+    assert searches[-1]["data"]["items"] and not searches[-1]["data"].get("loading", False)
+
+    report = run("background_failure_is_reported", [action(3, "ai-prompt", text="导出节点图片"), action(4, "ai-test-begin"),
+        command(7, "export.node", {"node": {"id": 8}, "path": str(PROJECT / "empty-node")}, record="failed-export"),
+        action(10, "wait", ms=150), tool(13, "wait_job", args={}, jobFrom="failed-export"),
+        action(18, "ai-test-complete")], frames=28)
+    failed = values(report)[-1]
+    assert not failed["ok"] and failed["status"] == "failed" and failed["error"]["code"] == "job_failed"
+    assert not failed["result"]["ok"], "background failure was reported as success"
+    print("All production AI command GUI checks passed.", flush=True)
+
+
+if __name__ == "__main__":
+    main()

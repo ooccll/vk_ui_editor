@@ -7,6 +7,7 @@ bool isTempReference(const WorkspaceState& st, int id);
 uint64_t nodeSelectionToken(const WorkspaceState& st, int id);
 
 bool createTempReference(Application& app, WorkspaceState& st, int parentId);
+bool createTempReferenceFromFile(WorkspaceState& st, int parentId, const std::string& path);
 void removeTempReference(WorkspaceState& st, int id);
 void switchTempReferenceDocument(WorkspaceState& st, const std::string& path);
 bool canStepTempReference(const WorkspaceState& st, int id, int direction);

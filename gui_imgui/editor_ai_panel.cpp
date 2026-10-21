@@ -910,8 +910,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
         if (ImGui::Button("停止##stop", ImVec2(sendWidth, 0))) cancelAiTask(app);
         recordUiControl(st, "ai-stop"); ImGui::EndDisabled();
     } else {
-        ImGui::BeginDisabled(!st.editDocument->hasDocument() ||
-                             (conversation.input.find_first_not_of(" \r\n\t") == std::string::npos && conversation.draftAttachments.empty()));
+        ImGui::BeginDisabled(conversation.input.find_first_not_of(" \r\n\t") == std::string::npos && conversation.draftAttachments.empty());
         if (ImGui::Button("发送##send", ImVec2(sendWidth, 0)) || sendKey) startAi(app, st, false);
         recordUiControl(st, "ai-send"); ImGui::EndDisabled();
     }

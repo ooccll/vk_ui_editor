@@ -33,6 +33,10 @@ void savePng(Application& app, WorkspaceState& st) {
     name += ".png";
     const std::string path = outputDir() + "/" + name;
     std::string err;
+    if(savePreviewPng(app,st,path,err))logLine(st,"已保存 "+path);else logLine(st,"保存失败："+err);
+}
+bool savePreviewPng(Application& app, WorkspaceState& st, const std::string& path, std::string& err) {
+    if(!st.preview.hasImage){err="还没有可保存的渲染结果";return false;}
     pr::Image exportImage;
     if (!st.reference.references.nodes.empty() && st.preview.previewTree && st.preview.visualProbeIndex && st.preview.visualProbeAtlas) {
         auto options = st.preview.previewRenderOptions;
@@ -44,12 +48,11 @@ void savePng(Application& app, WorkspaceState& st) {
             ok = exporter.render(st.preview.previewTree->root, *st.preview.visualProbeIndex, *st.preview.visualProbeAtlas, options, stats, err) &&
                 exporter.readback(exportImage, err, true);
         } else ok = pr::renderPreview(st.preview.previewTree->root, *st.preview.visualProbeIndex, *st.preview.visualProbeAtlas, options, exportImage, stats, err);
-        if (!ok) { logLine(st, "保存失败：" + err); return; }
+        if (!ok) return false;
     } else if (st.preview.gpuFrame) {
-        if (!st.preview.gpuPreview->readback(exportImage,err,true)) { logLine(st,"保存失败："+err); return; }
+        if (!st.preview.gpuPreview->readback(exportImage,err,true)) return false;
     } else exportImage=st.preview.lastImage;
-    if (pr::writePngRgba(path, exportImage, err)) logLine(st, "已保存 " + path);
-    else logLine(st, "保存失败：" + err);
+    return pr::writePngRgba(path, exportImage, err);
 }
 
 // 切图导出目录（对应 gui.py：PNG_DIR/<prefab 基名>_png）

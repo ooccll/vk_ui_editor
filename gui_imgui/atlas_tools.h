@@ -20,4 +20,8 @@ ordered_json preferences();
 void loadPreferences(const ordered_json& data);
 bool testAction(const ordered_json& action, std::string& error, const std::string& projectRoot);
 ordered_json testState();
+// Production service; AI and UI share import/rename/recycle and directory validation.
+ordered_json executeEditorCommand(const std::string& command, const ordered_json& parameters, const std::string& projectRoot);
+bool editorBusy();
+void setExternalBusy(bool busy);
 }

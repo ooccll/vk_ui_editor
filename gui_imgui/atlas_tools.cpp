@@ -209,7 +209,8 @@ struct State {
     }
 };
 State& state() { static State s; return s; }
-bool busy() { return state().pending.valid(); }
+bool externallyBusy = false;
+bool busy() { return state().pending.valid() || externallyBusy; }
 void openExplorer(const std::string& path);
 void refreshSubdirs(State& s);
 bool atlasPathLess(const std::string& a, const std::string& b);
@@ -2252,6 +2253,50 @@ void loadPreferences(const ordered_json& data) {
     auto& s = state(); for (auto pair : {std::make_pair("source_directory", &s.sourceDir), std::make_pair("pack_directory", &s.packDir), std::make_pair("ktx_directory", &s.ktxDir)})
         if (data.contains(pair.first) && data[pair.first].is_string()) *pair.second = data[pair.first].get<std::string>();
 }
+bool editorBusy() {return busy();}
+void setExternalBusy(bool value) {externallyBusy=value;}
+ordered_json executeEditorCommand(const std::string& command, const ordered_json& p, const std::string& projectRoot) {
+    auto& s=state();
+    if(busy())return {{"ok",false},{"error",{{"code","resource_busy"},{"message","图集任务正在运行"}}}};
+    s.error.clear(); s.atlasRoot=norm(textPath(projectRoot)/L"UIAtlas2");
+    const auto path=p.value("path",s.atlasRoot);
+    if(command=="atlas.configure") {
+        open(p.value("pack",true),projectRoot);
+        if(s.request.pack && !path.empty())setSelectedDir(path);
+        s.gridView=p.value("grid",s.gridView);s.thumbnailSize=p.value("thumbnailSize",s.thumbnailSize);
+        if(p.contains("previewMode")){s.previewMode=p["previewMode"].get<int>();s.previewModeAutomatic=false;}
+    } else {
+        if(!insideAtlasRoot(norm(textPath(path)),s.atlasRoot))return {{"ok",false},{"error",{{"code","path_denied"},{"message","图集文件管理仅适用于 UIAtlas2 内的文件"}}}};
+        if(command=="atlas.create")createAtlasDirectory(path,p.at("name").get<std::string>());
+        else if(command=="atlas.rename") { if(norm(textPath(path))==s.atlasRoot)s.error="不能重命名图集根目录";else renamePath(path,p.at("name").get<std::string>()); }
+        else if(command=="atlas.delete")deletePath(norm(textPath(path)));
+        else if(command=="atlas.import") {
+            if(!fs::is_directory(textPath(path)))s.error="目标图集目录不存在";
+            else {
+                // Preflight the entire input batch so a collision cannot leave a
+                // half-import and a modal inaccessible to the calling model.
+                std::set<std::string> names;
+                for(const auto& raw:p.at("inputs")) {
+                    std::vector<fs::path> files;const auto src=textPath(raw.get<std::string>());
+                    if(fs::is_directory(src))for(const auto& e:fs::recursive_directory_iterator(src)) {if(e.is_regular_file()&&isPng(e.path()))files.push_back(e.path());}
+                    else if(fs::is_regular_file(src)&&isPng(src))files.push_back(src);
+                    else {s.error="导入对象不是 PNG 或目录："+pathText(src);break;}
+                    for(const auto& file:files) {
+                        const auto target=textPath(path)/file.filename();
+                        auto key=norm(target);for(auto& c:key)c=char(std::tolower((unsigned char)c));
+                        if(!names.insert(key).second){s.error="输入图片存在同名目标："+pathText(target);break;}
+                        if(fs::exists(target)&&!p.value("overwrite",false)&&norm(file)!=norm(target)){s.error="目标图片已存在："+pathText(target);break;}
+                    }
+                    if(!s.error.empty())break;
+                }
+                if(s.error.empty()){setSelectedDir(path);importPaths(p.at("inputs").get<std::vector<std::string>>(),p.value("overwrite",false));}
+            }
+        } else s.error="未知图集命令";
+    }
+    if(!s.error.empty())return {{"ok",false},{"error",{{"code","operation_failed"},{"message",s.error}}}};
+    return {{"ok",true},{"path",path},{"message",s.lastEdit}};
+}
+
 bool testAction(const ordered_json& action, std::string& error, const std::string& projectRoot) {
     auto& s = state(); const auto op = action.value("op", "");
     if (op == "atlas-layout-state") {

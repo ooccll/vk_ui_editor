@@ -121,6 +121,7 @@ public:
     bool takePickerSearchHistoryDirty();
     bool hasDrafts() const;
     ordered_json searchAssets(const std::string& prefabPath, const ordered_json& query);
+    ordered_json editNineSlice(const std::string& prefabPath, const ordered_json& parameters);
     bool conflictAt(const ImVec2& position) const;
     void forgetRemovedObjects(const std::set<int>& objects);
     ordered_json componentClipboardState() const;

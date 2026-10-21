@@ -578,7 +578,7 @@ void drawSaveErrorPopup(Application& app, WorkspaceState& st) {
     ImGui::EndPopup();
 }
 
-bool saveEditedPrefab(Application& app, WorkspaceState& st) {
+bool saveEditedPrefab(Application& app, WorkspaceState& st, const PrefabSaveChoice* destination) {
     if (workspaceLoading(st)) {
         reportSaveFailure(st, "保存失败：分页仍在加载，请稍候");
         return false;
@@ -598,7 +598,7 @@ bool saveEditedPrefab(Application& app, WorkspaceState& st) {
     const bool firstSave = st.editDocument->isUntitled();
     std::string error;
     if (firstSave) {
-        const auto choice = pickPrefabSaveDialog(app, app.platform.window, st);
+        const auto choice = destination ? *destination : pickPrefabSaveDialog(app, app.platform.window, st);
         error = choice.error;
         if (error.empty() && choice.path.empty()) return false;
         if (error.empty()) {

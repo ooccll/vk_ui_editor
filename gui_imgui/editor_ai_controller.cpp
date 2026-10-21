@@ -1,4 +1,6 @@
 #include "editor_context.h"
+#include "editor_command_host.h"
+#include "editor_capabilities.h"
 #include "editor_workspace.h"
 #include "editor_preview.h"
 #include "editor_selection.h"
@@ -120,6 +122,7 @@ bool aiStopAfterEditing(Application& app) {
 }
 
 bool aiDocumentBusy(Application& app, const WorkspaceState& st) {
+    if(app.ai.commandDepth>0)return false;
     if (!app.ai.active || aiReadOnlyTurn(app) || app.ai.commands.editingFinished()) return false;
     if (app.ai.target == st.editDocument) return true;
     return app.ai.commands.documentBindings().find(st.editDocument ? st.editDocument->identity() : "") != app.ai.commands.documentBindings().end();
@@ -287,6 +290,7 @@ static WorkspaceState* aiViewForArgs(Application& app, const ordered_json& args)
 
 static bool aiHasTargetView(Application& app) {
     if (!app.sessionReady) return false;
+    if(app.ai.commands.workspaceTask()&&commandHostActive(app)&&!app.session.workspaces.empty())return true;
     for (const auto& binding : app.ai.commands.documentBindings())
         if (binding.second.document && aiViewForDocument(app, binding.first)) return true;
     return app.ai.target && aiTargetView(app);
@@ -639,6 +643,7 @@ static void aiReply(const std::shared_ptr<prefab_ai::BridgeRequest>& request, or
 }
 
 void cancelAiTask(Application& app) {
+    stopCommandHost(app);
     if (!app.ai.active || app.ai.cancelling) return;
     app.ai.cancelling = true; app.ai.progress.stopping(aiProgressNow(app));
     aiReply(app.ai.approvalRequest, aiFailure("用户已停止任务")); app.ai.approvalRequest.reset(); app.ai.approval = {};
@@ -705,13 +710,14 @@ static void aiRecordTool(Application& app, const std::string& name, const ordere
     const bool ok = result.value("ok", false);
     const auto node = aiToolNodeName(app, name, arguments, result);
     std::string label = aiToolLabel(name);
+    if(name=="prefab_execute_command")for(const auto& entry:prefab_ai::editorCapabilities())if(entry["command"]==arguments.value("command","")){label=entry["title"].get<std::string>();break;}
     if (!node.empty()) {
         if (name == "prefab_get_properties") label = "读取[" + node + "]与组件属性";
         else if (name == "prefab_inspect_node_visual") label = "分析[" + node + "]颜色";
         else if (name == "prefab_capture_node_screenshot") label = "查看[" + node + "]截图";
         else if (name == "prefab_get_tree") label = "查看[" + node + "]节点树";
     }
-    std::string summary = label + (ok ? "：完成" : "：失败");
+    std::string summary = label + (ok ? (result.value("loading",false)?"：已启动，等待结果":"：完成") : "：失败");
     if (ok && name == "prefab_apply_operations" && arguments.contains("operations")) summary += "（" + std::to_string(arguments["operations"].size()) + " 项操作，可撤销）";
     if (!ok && result.contains("error")) summary += "\n" + result["error"].value("message", result["error"].dump());
     if (app.ai.active) aiMessage(app, *app.ai.active, "操作", summary);
@@ -719,7 +725,7 @@ static void aiRecordTool(Application& app, const std::string& name, const ordere
 
 static void aiAfterTool(Application& app, const std::string& name, const ordered_json& args, ordered_json result, const std::shared_ptr<prefab_ai::BridgeRequest>& request ) {
     app.ai.progress.endTool(aiToolLabel(name), result.value("ok", false), aiProgressNow(app));
-    if (name == "prefab_apply_operations" && result.value("ok", false)) aiRepairViews(app);
+    if ((name == "prefab_apply_operations" || name == "prefab_execute_command") && result.value("ok", false) && result.value("changed",false)) aiRepairViews(app);
     aiRecordTool(app, name, args, result);
     if (request && request->performanceIndex < app.ai.performance.rows.size()) {
         auto& row = app.ai.performance.rows[request->performanceIndex];
@@ -756,7 +762,7 @@ void aiAnswerQuestion(Application& app) {
     if (!app.ai.nativeQuestionId.empty()) replied = app.ai.active->session.replyQuestion(app.ai.nativeQuestionId, answers);
     else if (!app.ai.questionRequest || !app.ai.questionRequest->cancelled) aiReply(app.ai.questionRequest, aiToolResponse({{"ok", true}, {"answer", displayed}, {"turnId", app.ai.turnId}}));
     else replied = false;
-    if (replied) aiMessage(app, *app.ai.active, "你", displayed); else aiMessage(app, *app.ai.active, "错误", "问题已失效，回答未发送。");
+    if (replied) { commandHostAnswer(app,displayed); aiMessage(app, *app.ai.active, "你", displayed); } else aiMessage(app, *app.ai.active, "错误", "问题已失效，回答未发送。");
     app.ai.questionRequest.reset(); app.ai.nativeQuestionId.clear(); app.ai.question = {}; app.ai.answers.clear();
     app.ai.progress.humanWait(false, !app.ai.approval.empty(), aiProgressNow(app), replied ? "已收到回答" : "问题已失效");
 }
@@ -773,8 +779,8 @@ bool aiPauseTool(Application& app, const std::string& name, const ordered_json& 
     }
     if (code == "user_input_required") {
         ordered_json options = ordered_json::array();
-        for (const auto& option : args.value("options", ordered_json::array())) options.push_back({{"label", option}, {"description", ""}});
-        app.ai.question = {{"questions", ordered_json::array({{{"id", "answer"}, {"question", args.value("question", "")}, {"options", options}}})}};
+        for (const auto& option : result.value("options",args.value("options", ordered_json::array()))) options.push_back({{"label", option}, {"description", ""}});
+        app.ai.question = {{"questions", ordered_json::array({{{"id", "answer"}, {"question", result.value("question",args.value("question", ""))}, {"options", options}}})}};
         app.ai.answers.clear(); app.ai.nativeQuestionId.clear(); app.ai.questionRequest = request;
         app.ai.progress.humanWait(true, !app.ai.approval.empty(), aiProgressNow(app));
         if (request) request->waitingForUser = true;
@@ -976,6 +982,7 @@ static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, i
 }
 
 void pollAiTasks(Application& app) {
+    pollCommandHost(app);
     for (auto& pref : app.ai.preferences) if (pref.discovery) for (const auto& event : pref.discovery->drainEvents()) {
         if (event.kind == prefab_ai::EventKind::Models) aiUpdateModels(pref, event.payload);
         if (event.kind == prefab_ai::EventKind::Error) pref.discoveryError = event.text;
@@ -1026,7 +1033,7 @@ void pollAiTasks(Application& app) {
                 else {
                     auto result = callAiTool(app, name, args, request);
                     const bool resourcePending = result.contains("data") && result["data"].is_object() && result["data"].value("loading", false);
-                    const bool documentPending = name == "prefab_wait_document" && result.value("loading", false);
+                    const bool documentPending = (name == "prefab_wait_document" || name == "prefab_wait_job") && result.value("loading", false);
                     const uint64_t waitLimit = resourcePending ? 50000 : documentPending ? uint64_t(std::clamp(args.value("timeoutMs", 10000), 0, 30000)) : 0;
                     if ((resourcePending || documentPending) && GetTickCount64() - request->firstDispatchTick < waitLimit) {
                         app.ai.waiting = request; app.ai.nextToolPollAt = GetTickCount64() + 50;
@@ -1113,7 +1120,6 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     if (discover) { aiDiscover(app, st, true); return true; }
     if (app.ai.active) return false;
     auto& conversation = aiConversation(app, st);
-    if (!st.editDocument->hasDocument()) { aiMessage(app, conversation, "错误", "请先打开或新建 Prefab"); return false; }
     if (conversation.input.find_first_not_of(" \t\r\n") == std::string::npos && conversation.draftAttachments.empty()) return false;
     std::error_code ec; const auto cwd = fs::absolute(u8path(st.prefabRoot), ec);
     if (ec || !fs::is_directory(cwd, ec)) { aiMessage(app, conversation, "错误", "预制列表根目录不存在"); return false; }
@@ -1163,6 +1169,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     for (const auto& node : st.selection.selectedNodes) if (nodeSelectionToken(st, node.first) == node.second) selected.push_back(node.first);
     if (selected.empty() && st.selection.selectedNodeId != -1) selected.push_back(st.selection.selectedNodeId);
     app.ai.commands.bind(st.editDocument, selected, app.ai.cwd); app.ai.commands.configureTurn(app.ai.turnId, app.ai.activePermission, skills);
+    connectCommandHost(app,st,conversation.input);
     app.ai.commands.setDocumentCallbacks(
         [&app](const ordered_json&) -> ordered_json {
             ordered_json docs = ordered_json::array();
@@ -1181,8 +1188,8 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
             const auto rootPath = fs::absolute(u8path(root)).lexically_normal();
             const auto requested = (raw.is_absolute() ? raw : rootPath / raw).lexically_normal();
             std::error_code pathError;
-            if (requested.extension() != ".prefab" || !aiPathWithin(rootPath, requested))
-                return {{"ok", false}, {"error", {{"code", "path_denied"}, {"message", "只能打开当前预制根目录内的 .prefab"}}}};
+            if (requested.extension() != ".prefab" || !commandPathAllowed(app,requested.u8string()))
+                return {{"ok", false}, {"error", {{"code", "path_denied"}, {"message", "只能打开本轮项目或用户指定路径内的 .prefab"}}}};
             if (!app.ai.searchedPrefabPaths.count(workspacePathKey(requested.u8string())))
                 return {{"ok", false}, {"error", {{"code", "path_not_searched"},
                     {"message", "必须先调用 prefab_search_resources，并使用 type=cc.Prefab 返回的 items[].path 原样打开；不能根据文件名猜目录"}}}};
@@ -1301,7 +1308,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     wchar_t module[32768]{}; const auto length = GetModuleFileNameW(nullptr, module, 32768); config.bridgeExe = fs::path(std::wstring(module, length)).u8string();
     config.pipeName = conversation.bridge->pipeName(); config.token = conversation.bridge->token();
     config.instructions = "本轮 turnId=" + app.ai.turnId + "。每次工具请求携带该 turnId，不能沿用旧轮次。模式=execute，权限=" + std::string(prefab_ai::permissionName(app.ai.activePermission)) + "。每次修改读取最新 revision 和对象 token；用唯一 requestId。";
-    config.instructions += "执行模式允许编辑，但先按用户意图处理：提问、解释或查看信息时，读取上下文后完整回答，不要调用 finish_editing。只有用户要求修改时才用编辑器工具修改当前内存预制，不要直接写文件或运行命令。实际修改后的最后一批设置 finishEditing=true，或检查完成后调用 prefab_finish_editing；已有修改时不再生成完成报告，由编辑器显示本地摘要。如果本轮没有修改，则仍需完整回答问题或解释无需修改的原因，正常结束回复。";
+    config.instructions += "执行模式允许操作工具制作功能和界面；先按用户意图处理。使用 prefab_get_capabilities 查询完整命令参数，通过 prefab_execute_command 调用。跨预制复制必须使用 node.copy_to，禁止逐个重建节点、组件和属性。普通编辑只改内存；用户要求保存、生成或需要落盘的任务才调用保存/导出命令。依次完成编辑、检查、保存、导出，后台任务用 prefab_wait_job 等待；全部步骤成功后调用 prefab_finish_task，不要提前设置 finishEditing=true 或封口。仅问答时直接完整回答。没有预制文档也可查询、处理图集、搜索或新建。AI模型、连接、技能和会话设置仍由用户控制。不要直接写文件或运行命令。";
     config.instructions += "本轮需求已附最新上下文，直接使用，不必重复读取；修改工具结果自带最新 revision。单纯大小、坐标和属性问题读取节点树/属性，不请求图片；只问色值时使用 prefab_inspect_node_visual(includeImage=false)。打开未分页预制必须先调用 prefab_search_resources，type=cc.Prefab；若 loading=true 就等待后重试；只可把返回 items[].path 原样传给 prefab_open_document，禁止根据文件名猜测或拼接目录。视觉对照问题调用 prefab_capture_node_screenshot；参考图节点先调用 prefab_inspect_node_visual 获取总览，若返回 mode=overview 或需要确认小控件、文字和间距，则用原图像素坐标 region={x,y,width,height} 再调用该工具读取原尺寸局部图。位置和大小必须依据 node 的 x/y/width/height、原图尺寸和 bounds 等结构化字段判断，不能从缩小总览图估算；局部区域单边最多 2048 像素，过大时拆成多个区域。精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。Toggle 等运行时行为检查先读取 context.boundScripts，再用 prefab_search_bound_script 查询绑定脚本；没有脚本证据时只能标为待代码确认，不要把静态字段直接判错。需要用户补充时调用 prefab_ask_user。当前技能仅可使用预制工具、绑定脚本只读搜索和技能文本读取，不提供脚本执行、外部服务或插件执行能力。上一轮技能选择已失效，仅采用下列当前技能。\n";
     for (const auto& skill : skills) config.instructions += "\n当前技能：" + skill.name + "\n技能路径：" + skill.path + "\n" + skill.instructions + "\n";
     const std::string prompt = "当前上下文：\n" + app.ai.commands.call("prefab_get_context", ordered_json::object()).dump() + "\n用户要求：\n" + conversation.input;
@@ -1336,6 +1343,10 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     conversation.follow = true; conversation.scroll = true; app.ai.status = "正在处理…"; saveGuiState(app, st); return true;
 }
 
+ordered_json aiCommandImage(Application& app, const pr::Image& image) {
+    const auto payload=aiPrepareOverview(app,image);
+    return {{"width",image.width},{"height",image.height},{"sentWidth",payload.image.width},{"sentHeight",payload.image.height},{"resized",payload.resized},{"content",ordered_json::array({aiImageBlock(payload.png)})}};
+}
 void shutdownAi(Application& app) {
     cancelAiTask(app); aiReply(app.ai.waiting, aiFailure("工具已关闭")); app.ai.waiting.reset();
     for (auto& pref : app.ai.preferences) { if (pref.discovery) pref.discovery->cancel(); pref.discovery.reset(); }

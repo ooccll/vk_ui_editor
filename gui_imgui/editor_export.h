@@ -3,6 +3,7 @@
 namespace editor {
 std::string outputDir();
 void savePng(Application& app, WorkspaceState& st);
+bool savePreviewPng(Application& app, WorkspaceState& st, const std::string& path, std::string& error);
 
 std::string nodePngOutputDir();
 void exportNodePng(WorkspaceState& st, const std::vector<int>& path, const std::string& mode);

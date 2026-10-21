@@ -28,7 +28,7 @@ static std::filesystem::path workspacePrefabPath(const WorkspaceState& workspace
 // 未命名文档的上下文仅用于资源解析，不是保存路径，也不在磁盘创建文件。
 std::string documentContextPath(const WorkspaceState& st) {
     if (!st.currentAbs.empty()) return st.currentAbs;
-    if (!st.editDocument->isUntitled()) return {};
+    if (!st.editDocument->isUntitled()) return (u8path(st.prefabRoot)/"__workspace_context.prefab").u8string();
     return (u8path(st.prefabRoot) / ("__untitled_" + st.editDocument->identity() + ".prefab")).u8string();
 }
 

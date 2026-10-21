@@ -8,7 +8,7 @@
 namespace editor {
 
 static std::string pickReferenceImageFile(HWND owner, const std::string& initial);
-static bool createTempReferenceFromFile(WorkspaceState& st, int parentId, const std::string& path);
+bool createTempReferenceFromFile(WorkspaceState& st, int parentId, const std::string& path);
 static void rejectReferenceDrop(WorkspaceState& st, const char* reason);
 
 TempReferenceNode* tempReference(WorkspaceState& st, int id) {
@@ -67,7 +67,7 @@ static std::string pickReferenceImageFile(HWND owner, const std::string& initial
     return result;
 }
 
-static bool createTempReferenceFromFile(WorkspaceState& st, int parentId, const std::string& path) {
+bool createTempReferenceFromFile(WorkspaceState& st, int parentId, const std::string& path) {
     if ((!st.editDocument->validObject(parentId) || !isNode(st.editDocument->doc.arr[parentId])) &&
         !isTempReference(st, parentId)) {
         st.logging.status = "创建参考图失败：挂载的目标节点已失效"; logLine(st, st.logging.status); return false;

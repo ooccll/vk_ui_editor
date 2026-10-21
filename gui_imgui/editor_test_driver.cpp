@@ -12,12 +12,14 @@
 #include "editor_edit_actions.h"
 #include "editor_test_driver.h"
 #include "editor_ai_controller.h"
+#include "editor_capabilities.h"
 #include "editor_directory_refresh.h"
 
 namespace editor {
 
 static ordered_json aiTestReport(Application& app);
 static std::map<std::string, std::future<ordered_json>> aiTestReplies;
+static std::map<std::string, ordered_json> aiCommandResults;
 static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_json& action, ordered_json& details, std::string& error);
 
 // 开发用：把一次鼠标事件注入 ImGui 输入队列（供 --hover/--click/--rclick 脚本化验证界面交互）
@@ -206,6 +208,30 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
         if (action.contains("documentTab")) for (const auto& view : app.session.workspaces)
             if (view->workspaceId == action["documentTab"].get<uint64_t>()) arguments["documentId"] = view->editDocument->identity();
         if (!arguments.contains("turnId")) arguments["turnId"] = app.ai.turnId;
+        if(action.contains("jobFrom"))arguments["jobId"]=aiCommandResults.at(action["jobFrom"].get<std::string>()).at("jobId");
+        if(action.contains("documentFrom")) {
+            const auto& prior=aiCommandResults.at(action["documentFrom"].get<std::string>());
+            arguments["documentId"]=prior.contains("result")?prior["result"]["documentId"]:prior["documentId"];
+        }
+        if(tool=="prefab_execute_command") {
+            if(!arguments.contains("requestId"))arguments["requestId"]="gui-command-"+std::to_string(++app.testSerial);
+            bool documentCommand=false;for(const auto& spec:prefab_ai::editorCapabilities())if(spec["command"]==arguments.value("command",""))documentCommand=spec["scope"]=="document";
+            auto document=app.ai.commands.document();
+            if(arguments.contains("documentId")){const auto found=app.ai.commands.documentBindings().find(arguments["documentId"].get<std::string>());if(found!=app.ai.commands.documentBindings().end())document=found->second.document;}
+            if(documentCommand&&document){if(!arguments.contains("documentId"))arguments["documentId"]=document->identity();if(!arguments.contains("expectedRevision"))arguments["expectedRevision"]=document->revision;}
+            auto fill=[&](auto&& self,ordered_json& value,const inspector::EditDocument& doc)->void {
+                if(value.is_object()&&value.contains("id")&&!value.contains("token")){const int id=value["id"].get<int>();value["token"]=id<0?reference::Scene::temporaryToken(id):doc.objectToken(id);}
+                else if(value.is_structured())for(auto& child:value)self(self,child,doc);
+            };
+            if(arguments.contains("parameters")&&document) {
+                auto& p=arguments["parameters"];
+                if(action.contains("sourceTab"))for(const auto& view:app.session.workspaces)if(view->workspaceId==action["sourceTab"].get<uint64_t>()) {
+                    p["sourceDocumentId"]=view->editDocument->identity();if(!p.contains("sourceRevision"))p["sourceRevision"]=view->editDocument->revision;
+                    fill(fill,p["nodes"],*view->editDocument);
+                }
+                fill(fill,p,*document);
+            }
+        }
         if ((tool == "prefab_apply_operations" || tool == "prefab_finish_editing") && app.ai.commands.document()) {
             auto document = app.ai.commands.document();
             const auto found = app.ai.commands.documentBindings().find(arguments.value("documentId", document->identity()));
@@ -237,9 +263,10 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
         } else {
             const auto toolStart = std::chrono::steady_clock::now();
             auto result = callAiTool(app, tool, arguments); details["result"] = result;
+            if(action.contains("recordAs"))aiCommandResults[action["recordAs"].get<std::string>()]=result;
             details["toolMs"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - toolStart).count();
             if (!aiPauseTool(app, tool, arguments, result)) {
-                if (tool == "prefab_apply_operations" && result.value("ok", false)) aiRepairViews(app);
+                if ((tool == "prefab_apply_operations" || tool == "prefab_execute_command") && result.value("ok", false)&&result.value("changed",false)) aiRepairViews(app);
                 announceAiCompletion(app);
             }
         }

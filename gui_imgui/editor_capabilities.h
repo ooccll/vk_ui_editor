@@ -33,7 +33,7 @@ inline const ordered_json& editorCapabilities() {
         add("node.tree","nodes","搜索、展开或收起节点树","view","document",{{"query",text},{"nodes",refs},{"expanded",boolean},{"all",boolean}});
         add("component.copy","components","复制组件","clipboard","document",{{"node",ref},{"component",ref}},{"node","component"});
         add("component.paste","components","粘贴组件并处理引用","edit","document",{{"node",ref},{"entries",{{"type","array"},{"items",integer}}}},{"node"});
-        add("component.clipboard","components","读取或清空组件复制列表","clipboard","workspace",{{"clear",boolean}});
+        add("component.clipboard","components","读取、删除条目或清空组件复制列表","clipboard","workspace",{{"clear",boolean},{"remove",{{"type","array"},{"items",integer},{"maxItems",256}}}});
         add("component.remove","components","检查或删除组件及依赖组件","edit","document",{{"node",ref},{"component",ref},{"inspect",boolean}},{"node","component"});
         add("property.apply","components","批量修改属性、数组、资源引用和组件","edit","document",{{"operations",{{"type","array"},{"minItems",1},{"maxItems",256},{"items",{{"type","object"}}}}}},{"operations"},true);
         add("document.new","documents","新建空预制","edit","workspace");
@@ -61,7 +61,8 @@ inline const ordered_json& editorCapabilities() {
         add("guides.set","view","设置或清空辅助线","view","workspace",{{"horizontal",{{"type","array"},{"items",number},{"maxItems",1000}}},{"vertical",{{"type","array"},{"items",number},{"maxItems",1000}}},{"visible",boolean}});
         add("measure.get","view","读取选中节点及测距数据","read","document");
         add("reference.create","view","从文件创建参考图","view","document",{{"parent",ref},{"path",text}},{"parent","path"});
-        add("reference.update","view","调整参考图属性或层级","view","document",{{"object",ref},{"x",number},{"y",number},{"width",number},{"height",number},{"opacity",{{"type","number"},{"minimum",0},{"maximum",255}}},{"visible",boolean},{"step",{{"type","integer"},{"enum",{-1,1}}}}},{"object"});
+        add("reference.update","view","调整参考图属性或顺序","view","document",{{"object",ref},{"x",number},{"y",number},{"width",{{"type","number"},{"minimum",1},{"maximum",100000}}},{"height",{{"type","number"},{"minimum",1},{"maximum",100000}}},{"opacity",{{"type","number"},{"minimum",0},{"maximum",1}}},{"visible",boolean},{"step",{{"type","integer"},{"enum",{-1,1}}}}},{"object"});
+        add("reference.move","view","移动参考图到指定层级","view","document",{{"object",ref},{"target",ref},{"placement",choices({"before","after","child"})}},{"object","target","placement"});
         add("reference.remove","view","删除临时参考图","view","document",{{"object",ref}},{"object"});
         add("animation.list","playback","读取动画片段及播放状态","read","document");
         add("animation.control","playback","播放、停止或定位动画","view","document",{{"clip",text},{"action",choices({"play","stop","seek"})},{"time",{{"type","number"},{"minimum",0}}}},{"clip","action"});

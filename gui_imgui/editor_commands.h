@@ -53,6 +53,7 @@ public:
     ordered_json approve(const ordered_json& exactArguments);
     void clear();
     bool editingFinished() const { return extendedTask_ ? taskFinished_ : finished_; }
+    bool workspaceTask() const { return extendedTask_; }
     bool hasEdits() const;
     ordered_json summary() const;
     // Host-only committed batch diffs; never sent to the model with tool responses.
@@ -71,6 +72,7 @@ private:
     Permission permission_ = Permission::AutoEdit;
     std::vector<SkillEntry> selectedSkills_;
     ordered_json pendingApproval_, approvedArguments_;
+    bool pendingCommand_ = false;
     struct Receipt { ordered_json arguments, result; };
     std::map<std::string, Receipt> receipts_;
     std::set<std::string> finishedDocuments_;

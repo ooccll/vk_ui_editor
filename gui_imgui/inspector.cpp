@@ -850,6 +850,23 @@ bool Inspector::applyNineSliceEditor() {
     if (assetApplied) assetApplied();
     return true;
 }
+ordered_json Inspector::editNineSlice(const std::string& prefab, const ordered_json& parameters) {
+    // Use a separate inspector so an AI command never overwrites a human picker draft.
+    prefabPath_ = prefab;
+    picker_.pending = {{"__uuid__",parameters.at("uuid")}};
+    loadNineSliceEditor(parameters.at("uuid").get<std::string>());
+    if(!picker_.nineSliceAvailable) return {{"ok",false},{"error",{{"code","resource_unavailable"},{"message",picker_.nineSliceError.empty()?"该资源不支持九宫格编辑":picker_.nineSliceError}}}};
+    const auto index=pr::AssetIndex::forPrefab(prefab);
+    const auto* sprite=index->resolveSpriteFrame(parameters.at("uuid").get<std::string>());
+    auto left=parameters.value("left",picker_.nineSliceLeft), right=parameters.value("right",picker_.nineSliceRight);
+    auto top=parameters.value("top",picker_.nineSliceTop), bottom=parameters.value("bottom",picker_.nineSliceBottom);
+    if(!sprite||left+int64_t(right)>=sprite->width||top+int64_t(bottom)>=sprite->height)
+        return {{"ok",false},{"error",{{"code","invalid_arguments"},{"message","九宫格边距不能超过图片尺寸"}}}};
+    picker_.nineSliceLeft=left;picker_.nineSliceRight=right;picker_.nineSliceTop=top;picker_.nineSliceBottom=bottom;
+    updateNineSliceDirty(); const bool changed=picker_.nineSliceDirty;
+    if(changed&&!applyNineSliceEditor())return {{"ok",false},{"error",{{"code","write_failed"},{"message",picker_.nineSliceError}}}};
+    return {{"ok",true},{"changed",changed},{"path",picker_.nineSliceMetaPath},{"left",left},{"right",right},{"top",top},{"bottom",bottom}};
+}
 void Inspector::updateNineSliceDirty() {
     picker_.nineSliceDirty = picker_.nineSliceLeft != picker_.nineSliceAppliedLeft ||
         picker_.nineSliceRight != picker_.nineSliceAppliedRight || picker_.nineSliceTop != picker_.nineSliceAppliedTop ||
