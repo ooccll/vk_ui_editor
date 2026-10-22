@@ -20,12 +20,13 @@ def main():
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--timeout', type=int, default=600)
     parser.add_argument('--tag', default='default')
+    parser.add_argument('--exe', type=Path, default=ROOT / 'gui_imgui/build/vk_ui_editor_debug.exe')
     args = parser.parse_args()
     out = ROOT / 'tests/out/reference_review_live' / args.tag
     out.mkdir(parents=True, exist_ok=True)
     immutable = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in [args.source, args.golden, args.reference]}
     source_bytes = args.source.read_bytes()
-    exe = ROOT / 'gui_imgui/build/vk_ui_editor_debug.exe'
+    exe = args.exe.resolve()
 
     def stage(folder, data):
         assets = folder / 'project/assets'
@@ -69,7 +70,7 @@ def main():
                 '--open', str(source), '--inspect-node', '1', '--shot', str(folder / 'screen.png'),
                 '--shot-frames', '23', '--edit-script', str(script), '--edit-report', str(report)],
                 cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=args.timeout + 60)
-        assert process.returncode == 0 and report.exists(), ('process failed', folder)
+        assert process.returncode == 0 and report.exists(), ('process failed', process.returncode, folder / 'process.log')
         result = json.loads(report.read_text(encoding='utf-8'))
         assert source.read_bytes() == data, 'AI wrote the isolated source unexpectedly'
         errors = [(e['op'], e['error']) for e in result['events'] if e.get('error')]
