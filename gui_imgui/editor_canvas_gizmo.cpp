@@ -1,6 +1,7 @@
 #include "editor_context.h"
 #include "editor_workspace.h"
 #include "editor_preview.h"
+#include "editor_persistence.h"
 #include "editor_log.h"
 #include "editor_reference.h"
 #include "editor_ai_controller.h"
@@ -9,6 +10,15 @@
 namespace editor {
 
 static ImVec2 moveAnchorScreen(const WorkspaceState& st, const ImVec2& origin);
+
+void toggleMoveTool(Application& app, WorkspaceState& st) {
+    finishMoveDrag(st);
+    st.canvas.moveToolEnabled = !st.canvas.moveToolEnabled;
+    st.canvas.movePlacementReady = false;
+    st.canvas.moveVisible = false;
+    if (st.editDocument->hasDocument()) renderPrefab(app, st, st.currentAbs);
+    saveGuiState(app, st);
+}
 
 // 由 main.cpp 引入：移动手柄只属于预览画布，不进入导出图像。
 

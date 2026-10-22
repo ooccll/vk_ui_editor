@@ -8,6 +8,7 @@
 #include "editor_list_panel.h"
 #include "editor_tree_panel.h"
 #include "editor_shortcuts.h"
+#include "editor_canvas_gizmo.h"
 #include "editor_layout.h"
 #include "editor_ai_text.h"
 
@@ -65,6 +66,8 @@ void handleShortcuts(Application& app, WorkspaceState& st) {
     // InputTextState 兜底——它和 ImGui 内部的 IsItemActiveAsInputText() 同一口径，只对 InputText 为真，
     // 不影响普通控件的焦点。检视器里那些只读文本框（引用预览等）同样靠这条让位。
     if (textInputActive) return;
+    if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !io.KeySuper &&
+        ImGui::IsKeyPressed(ImGuiKey_W, false)) toggleMoveTool(app, st);
     if (io.KeyCtrl && !io.KeyAlt && !io.KeyShift) {
         if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) st.editing.historyRequested = -1;
         else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) st.editing.historyRequested = 1;

@@ -206,9 +206,9 @@ def main():
     reenabled = run(exe, "toggle_on", toggle() + toggle(16))
     assert reenabled["moveGizmo"]["enabled"] and reenabled["moveGizmo"]["visible"]
     assert not reenabled["dirty"] and not reenabled["canUndo"]
-    no_key = run(exe, "no_shortcut", toggle() + [{"frame": 16, "op": "key", "key": "w", "down": True},
+    shortcut = run(exe, "w_shortcut", toggle() + [{"frame": 16, "op": "key", "key": "w", "down": True},
                                       {"frame": 17, "op": "key", "key": "w", "down": False}])
-    assert not no_key["moveGizmo"]["enabled"]
+    assert shortcut["moveGizmo"]["enabled"] and shortcut["moveGizmo"]["visible"]
 
     root = run(exe, "root_base", inspect=1)
     root_moved = run(exe, "root_move", drag(root), inspect=1)

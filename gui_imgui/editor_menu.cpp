@@ -1,5 +1,6 @@
 #include "editor_context.h"
 #include "editor_menu.h"
+#include "editor_canvas_gizmo.h"
 #include "editor_platform.h"
 #include "editor_workspace.h"
 #include "editor_preview.h"
@@ -68,15 +69,7 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
         const bool viewMenuOpen = ImGui::BeginMenu("查看");
         recordUiControl(st, "menu-view");
         if (viewMenuOpen) {
-            drawGameFontMenu(app, st);
-            ImGui::Separator();
-            if (ImGui::MenuItem("移动变换工具", nullptr, &st.canvas.moveToolEnabled)) {
-                finishMoveDrag(st);
-                st.canvas.movePlacementReady = false;
-                st.canvas.moveVisible = false;
-                if (st.editDocument->hasDocument()) renderPrefab(app, st, st.currentAbs);
-                saveGuiState(app, st);
-            }
+            if (ImGui::MenuItem("移动变换工具", "W", st.canvas.moveToolEnabled)) toggleMoveTool(app, st);
             recordUiControl(st, "menu-move-tool");
             if (ImGui::MenuItem("标尺", nullptr, &st.canvas.showRuler)) saveGuiState(app, st);
             recordUiControl(st, "menu-show-ruler");
@@ -88,6 +81,8 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             recordUiControl(st, "menu-panel-separator");
             if (ImGui::MenuItem("日志", nullptr, st.panels.logVisible)) setLogVisible(app, st, !st.panels.logVisible);
             recordUiControl(st, "menu-log");
+            ImGui::Separator();
+            drawGameFontMenu(app, st);
             ImGui::EndMenu();
         }
         const bool exportMenuOpen = ImGui::BeginMenu("导出");
