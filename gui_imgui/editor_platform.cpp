@@ -661,6 +661,52 @@ std::vector<std::string> wideArgsUtf8() {
     return args;
 }
 
+namespace {
+constexpr UINT_PTR kSharedLaunchWarningTimerId = 0x534C;
+constexpr UINT kSharedLaunchWarningTimeoutMs = 10000;
+struct SharedLaunchWarningState {
+    HWND window = nullptr;
+    bool timerActive = false;
+};
+thread_local SharedLaunchWarningState sharedLaunchWarning;
+
+void CALLBACK sharedLaunchWarningTimeout(HWND window, UINT, UINT_PTR timerId, DWORD) {
+    if (window != sharedLaunchWarning.window || !sharedLaunchWarning.timerActive ||
+        timerId != kSharedLaunchWarningTimerId) return;
+    KillTimer(window, timerId);
+    sharedLaunchWarning.timerActive = false;
+    PostMessageW(window, WM_CLOSE, 0, 0);
+}
+
+LRESULT CALLBACK sharedLaunchWarningHook(int code, WPARAM wParam, LPARAM lParam) {
+    if (code == HCBT_ACTIVATE && sharedLaunchWarning.window == nullptr) {
+        // 只在提示框首次激活时计时，切换窗口后重新激活不会重置倒计时。
+        sharedLaunchWarning.window = reinterpret_cast<HWND>(wParam);
+        sharedLaunchWarning.timerActive =
+            SetTimer(sharedLaunchWarning.window, kSharedLaunchWarningTimerId,
+                     kSharedLaunchWarningTimeoutMs, sharedLaunchWarningTimeout) != 0;
+        if (!sharedLaunchWarning.timerActive) {
+            // 无法创建定时器时也不能留在阻塞提示框中。
+            PostMessageW(sharedLaunchWarning.window, WM_CLOSE, 0, 0);
+        }
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+void showSharedLaunchWarning() {
+    sharedLaunchWarning = {};
+    const HHOOK hook = SetWindowsHookExW(WH_CBT, sharedLaunchWarningHook, nullptr,
+                                       GetCurrentThreadId());
+    if (hook == nullptr) return;
+    MessageBoxW(nullptr, L"请勿在共享库中直接运行", L"提示", MB_OK | MB_ICONWARNING);
+    if (sharedLaunchWarning.timerActive) {
+        KillTimer(sharedLaunchWarning.window, kSharedLaunchWarningTimerId);
+    }
+    UnhookWindowsHookEx(hook);
+    sharedLaunchWarning = {};
+}
+}
+
 // 共享库中的发布目录只用于存放和分发工具，不允许直接从那里启动 GUI。
 // 使用宽路径读取当前模块，避免中文路径经过本地代码页后匹配失败。
 bool rejectSharedLibraryLaunch() {
@@ -688,8 +734,7 @@ bool rejectSharedLibraryLaunch() {
         if (CompareStringOrdinal(modulePath.data() + offset,
                                  static_cast<int>(markerLength), marker.data(),
                                  static_cast<int>(markerLength), TRUE) == CSTR_EQUAL) {
-            MessageBoxW(nullptr, L"请勿在共享库中直接运行", L"提示",
-                        MB_OK | MB_ICONWARNING);
+            showSharedLaunchWarning();
             return true;
         }
     }
