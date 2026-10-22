@@ -15,7 +15,6 @@ OUT = ROOT / 'tests/out/reference_review'
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    ai.reset_files()
     root = OUT / 'project/assets/Prefab'
     root.mkdir(parents=True, exist_ok=True)
     source = root / 'Review.prefab'
@@ -69,9 +68,9 @@ def main():
                            'check': c, 'verdict': verdict, 'deviation': {'x': dx, 'y': 0, 'spacing': None},
                            'basis': 'Deterministic fixture pixel comparison'} for c in checks])
 
-    def run(name, actions):
-        report = tabs.run(exe, name, [ai.action(3, 'drop-files', target='preview-view', paths=[str(reference_path)]),
-            ai.action(6, 'ai-test-begin')] + actions, root=root, source=source, reset=False,
+    def run(name, actions, before=()):
+        report = tabs.run(exe, name, [ai.action(3, 'drop-files', target='preview-view', paths=[str(reference_path)])]
+            + list(before) + [ai.action(6, 'ai-test-begin')] + actions, root=root, source=source, reset=False,
             frames=max(a['frame'] for a in actions) + 8)
         assert json.loads(source.read_text()) == data
         return ai.responses(report)
@@ -146,6 +145,15 @@ def main():
         capture(15, 'title', targets=[{'id': 4}], zoom=4), submit(17, 'title', 2)])
     assert not r[2]['ok'] and r[2]['missingTextDetails'][0]['object']['id'] == 4
     assert r[-1]['ok']
+    second_register = register(10)
+    second_register['args']['parameters']['reference']['id'] = -3
+    second_capture = capture(16, 'pattern')
+    second_capture['args']['parameters']['reviewId'] = 'review-2'
+    r = run('multiple_reference_identity', [register(9), second_register, capture(12, 'pattern'),
+        command(14, 'reference.update', object={'id': -3}, x=10), second_capture, submit(18, 'pattern', 1)],
+        before=[ai.action(4, 'drop-files', target='preview-view', paths=[str(reference_path)])])
+    assert r[4]['referenceMapping']['worldAnchor'][0] - r[2]['referenceMapping']['worldAnchor'][0] == 10
+    assert not r[-1]['ok']
     print('PASS reference review: pixels, coverage, judgements, stale state and every finish gate')
 
 
