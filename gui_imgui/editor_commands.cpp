@@ -679,6 +679,31 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
     return result;
 }
 
+ordered_json EditorCommands::prepareQueryResponse(const ordered_json& args,ordered_json result,bool observe) const {
+    const auto& p=args.at("parameters");
+    const auto id=stringField(args,"documentId"),request=stringField(args,"requestId");
+    result["command"]="node.query";result["commandRequestId"]=request;result["requestId"]=request;
+    const auto found=documentBindings_.find(id);
+    if(found!=documentBindings_.end()&&found->second.document) {
+        result["documentId"]=id;
+        if(!result.contains("revision"))result["revision"]=found->second.document->revision;
+        auto verification=verification_;
+        if(observe&&result.value("ok",false))verification.observed(*found->second.document,"node.query",p,result);
+        auto state=verification.status(id);state["referenceReview"]=referenceReviews_.status(referenceReviewStamp,id);
+        if(state["referenceReview"].value("required",false)){state["required"]=true;state["status"]="pending";}
+        result["verification"]=std::move(state);
+    }
+    if(!result.value("ok",false)&&result.contains("verification"))result["verification"]=query::compactVerification(result["verification"]);
+    auto out=query::formatResponse(result,p);
+    if(out["responseBytes"].get<size_t>()>query::responseBudget(p)) {
+        auto error=query::budgetError(p,result);
+        error["requestId"]=request;error["command"]="node.query";
+        error["verification"]=query::compactVerification(result.value("verification",ordered_json::object()));
+        out=query::formatResponse(std::move(error),p);
+    }
+    return out;
+}
+
 ordered_json EditorCommands::executeCommand(const ordered_json& args) {
     const auto command=stringField(args,"command");
     const ordered_json* definition=nullptr;
@@ -696,7 +721,9 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
     const auto cached=receipts_.find(key);
     if(cached!=receipts_.end()) {
         require(nlohmann::json(cached->second.arguments)==nlohmann::json(args),"duplicate_request","requestId 已用于不同命令");
-        auto out=cached->second.result; out["replayed"]=true; out["verification"]=verificationStatus(); return out;
+        auto out=cached->second.result; out["replayed"]=true;
+        if(command=="node.query")return prepareQueryResponse(args,std::move(out),false);
+        out["verification"]=verificationStatus(); return out;
     }
     require(receipts_.size()<4096,"session_limit","本轮操作过多，请开始新轮次");
     const auto effect=definition->value("effect","");
@@ -747,11 +774,18 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
         require(bool(executeCommandCallback),"unavailable","宿主命令服务未连接");
         result=executeCommandCallback(args);
     }
+    if(command=="node.query") {
+        auto response=prepareQueryResponse(args,result);
+        if(response.value("ok",false)) {
+            verification_.observed(*target,"node.query",p,result);
+            receipts_.emplace(key,Receipt{args,response});
+        }
+        return response;
+    }
     if(result.value("ok",false)) {
         result["command"]=command; result["commandRequestId"]=request;if(!result.contains("requestId"))result["requestId"]=request;
         if(target) {
             result["documentId"]=target->identity(); result["revision"]=target->revision;
-            if(command=="node.query")verification_.observed(*target,"node.query",p,result);
             if(before->revision!=target->revision) {
                 auto differences=batchChanges(*before,*target);
                 verification_.changed(target,*before,differences);
@@ -796,6 +830,7 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
             const auto receipt = receipts_.find(receiptKey);
             if (receipt != receipts_.end() && nlohmann::json(effective) == nlohmann::json(receipt->second.arguments)) {
                 auto result = receipt->second.result; result["replayed"] = true;
+                if(execute&&effective.value("command",std::string())=="node.query")return prepareQueryResponse(effective,std::move(result),false);
                 result["verification"] = verificationStatus(execute ? "" : pinned->second.documentId);
                 const auto current = documentBindings_.find(pinned->second.documentId);
                 if (apply && !finishedDocuments_.count(pinned->second.documentId) && current != documentBindings_.end() &&

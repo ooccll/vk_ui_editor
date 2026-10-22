@@ -3,6 +3,7 @@
 #include "query_request.h"
 #include "reference_scene.h"
 #include "spatial_query.h"
+#include "query_response.h"
 #include <functional>
 
 namespace prefab_ai::query {
@@ -24,6 +25,8 @@ inline ordered_json schema() {
             {"clips",{{"type","array"},{"minItems",1},{"maxItems",2},{"items",{{"type","string"},{"enum",{"unclipped","clipped"}}}}}}})},
         {"properties",{{"type","array"},{"maxItems",64},{"items",object({{"component",text},
             {"keys",{{"type","array"},{"minItems",1},{"maxItems",64},{"items",text}}}}, {"keys"})}}},
+        {"detail",{{"type","string"},{"enum",{"full","compact"}},{"default","full"}}},
+        {"maxResponseBytes",{{"type","integer"},{"minimum",4096},{"maximum",65536},{"default",16384}}},
         {"offset",{{"type","integer"},{"minimum",0},{"maximum",2147483647}}},
         {"limit",{{"type","integer"},{"minimum",1},{"maximum",200}}}});
 }
@@ -49,6 +52,9 @@ struct Environment {
     std::function<ordered_json(int)> bounds, textMetrics;
     spatial::ShapeReader spatialShape;
     uint64_t renderedRevision = 0, frameSerial = 0;
+    // Pure host callback: includes final command metadata and prospective
+    // verification without committing observations for a tentative page.
+    std::function<size_t(const ordered_json&)> measureResponse;
 };
 ordered_json run(const Request& request, const Environment& environment, Cache& cache);
 }

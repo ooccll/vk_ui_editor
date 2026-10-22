@@ -137,7 +137,8 @@ ordered_json viewState(const WorkspaceState& v) {
     result["query"]=v.search.executedQuery;result["structure"]=v.search.selStructure;result["function"]=v.search.selFunction;
     return result;
 }
-ordered_json queryNodes(Application& app,WorkspaceState& view,const ordered_json& p) {
+ordered_json queryNodes(Application& app,WorkspaceState& view,const ordered_json& args) {
+    const auto& p=args.at("parameters");
     prefab_ai::query::Request request;
     try{request=prefab_ai::query::parse(p);}catch(const std::exception& e){throw HostError("invalid_arguments",e.what());}
     if(p.contains("root"))nodeIds(view,ordered_json::array({p["root"]}),true);
@@ -149,6 +150,12 @@ ordered_json queryNodes(Application& app,WorkspaceState& view,const ordered_json
         cache.resources.clear();cache.generation=pr::AssetIndex::cacheGeneration();cache.resourceContext=context;
     }
     prefab_ai::query::Environment environment{*view.editDocument,view.reference.references};
+    environment.measureResponse=[&](const ordered_json& result){
+        // Do not use prepareQueryResponse's bounded error as a size estimate.
+        // The unbounded prospective envelope is needed to decide whether a row fits.
+        auto response=app.ai.commands.prepareQueryResponse(args,result);
+        return response.value("ok",false)?response["responseBytes"].get<size_t>():p.value("maxResponseBytes",size_t(16384))+1;
+    };
     environment.renderedRevision=view.preview.renderedRevision;environment.frameSerial=view.preview.frameSerial;
     environment.bounds=[&](int id){return nodeBoundsFacts(view,id,p.value("bounds",ordered_json::object()));};
     environment.textMetrics=[&](int id){return nodeTextMetrics(view,id);};
@@ -200,7 +207,7 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
             return question(app,args,"是否将以下对象移入回收站？\n"+p.at("path").get<std::string>());
     }
     if(p.value("overwrite",false)&&!confirmed&&!requested(state,{"覆盖","替换","overwrite","replace"}))return question(app,args,"是否允许本次操作覆盖已有文件？\n"+p.dump());
-    if(command=="node.query")return queryNodes(app,view,p);
+    if(command=="node.query")return queryNodes(app,view,args);
     if(command=="node.copy"||command=="node.cut") {
         const auto ids=nodeIds(view,p["nodes"]);std::vector<inspector::NodeSnapshot> copies;
         auto error=command=="node.cut"?doc.canRemoveNodes(ids):std::string();requireHost(error.empty(),error);

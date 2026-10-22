@@ -95,5 +95,13 @@ inline constexpr const char kPrefabAiRules[] = R"PREFAB0(
 参考图对齐任务必须在本轮首次修改前通过 reference.review.register 登记参考图、完整 scope 和视觉分组；普通坐标编辑不登记。不能只登记准备修改的节点而遗漏已经对齐的内容。通过 prefab_get_capabilities(category=reference) 查看参数。
 最后一次修改后，每组调用 reference.review.capture 取得同文档坐标、同尺度的干净界面图与参考图；每个可见 Label/RichText 必须使用 targets=[{id,token}]、zoom=4 取得紧凑细节图，整组大图不能代替文字复核，超限使用 rect 拆分，坐标仍为原文档像素。逐项检查位置、边缘、中心、间距，再以 evidenceIds 调用 reference.review.submit，填写 matched/deviation/unknown、deviation={x,y,spacing} 和 basis。未知数值用 null，不能假造零。目标零位置偏差，已知偏差继续修正并重新复核全部组；字体抗锯齿差异单独说明。连续三次无进展或无法确认时向用户说明阻碍，保留未完成状态。
 普通 evidenceCollected、全图截图或取得局部图本身都不能代替逐项判断。完成入口只核验登记范围、最新截图和 AI 判断齐备，不证明自动像素一致；停止或异常仍保留修改并标记参考图复核未完成。
+
+## 9. 批量查询的范围、精简与分页
+
+先定位再读取：首次 node.query 默认只查身份，确需文案/组件时再选择 text/components；找到目标后通过 root 或 select.id 限定范围，显式使用 detail=compact，按任务选择 include/properties。不要一开始读取全树 layout+positionControl，也不要先取大结果再用脚本裁剪。修改后只读取受影响属性、布局及联动子节点；完整世界矩阵、控制链排查再使用 full 或 layoutSources。
+
+full 是兼容默认；compact 不改变数值精度、控制单位和编辑约束。普通批量查询省略 maxResponseBytes，使用默认分页；禁止仅为多装节点或避免翻页而提高预算。只有 single_node 超限且已缩小到单节点必要字段时才提高预算。逐页消费，不把多页或多个大型工具返回合并打印。maxResponseBytes 默认16384、范围4096～65536，包含最终 MCP 文本封装；limit 仍是节点数上限。按 total/hasMore/nextOffset 翻页，不用节点数量猜测已读完。返回 revision/frameSerial 改变时从 offset=0 重新查询，使用新 requestId。单节点或固定元数据超限返回 query_response_too_large；缩小字段/范围或明确提高预算，不跳过超限节点。
+
+compact 的 evidence/verification 只返回覆盖数量和待检查摘要，详情调用 prefab_get_context；只把实际返回的节点和字段计入普通验收。精简和分页不替代参考图局部复核；整体对齐任务不能为了节省输出遗漏需求范围内的内容。
 )PREFAB0";
 }  // namespace prefab_ai

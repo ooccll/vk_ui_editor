@@ -227,6 +227,11 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
         if (!arguments.contains("turnId")) arguments["turnId"] = app.ai.turnId;
         if(action.contains("jobFrom"))arguments["jobId"]=aiCommandResults.at(action["jobFrom"].get<std::string>()).at("jobId");
         if(action.contains("requestFrom"))arguments["requestId"]=aiCommandResults.at(action["requestFrom"].get<std::string>()).at("requestId");
+        if(action.contains("offsetFrom")) {
+            const auto& previous=aiCommandResults.at(action["offsetFrom"].get<std::string>());
+            if(!previous.value("hasMore",false))throw std::runtime_error("no next query page");
+            arguments["parameters"]["offset"]=previous.at("nextOffset");
+        }
         if(action.contains("documentFrom")) {
             const auto& prior=aiCommandResults.at(action["documentFrom"].get<std::string>());
             arguments["documentId"]=prior.contains("result")?prior["result"]["documentId"]:prior["documentId"];
@@ -283,6 +288,18 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
         } else {
             const auto toolStart = std::chrono::steady_clock::now();
             auto result = callAiTool(app, tool, arguments); details["result"] = result;
+            if(action.value("allQueryPages",false)) {
+                if(tool!="prefab_execute_command"||arguments.value("command",std::string())!="node.query")throw std::runtime_error("allQueryPages requires node.query");
+                details["pages"]=ordered_json::array({result});auto last=result;size_t count=1;
+                while(last.value("ok",false)&&last.value("hasMore",false)&&count<512) {
+                    auto next=arguments;next["parameters"]["offset"]=last.at("nextOffset");
+                    next["requestId"]="gui-page-"+std::to_string(++app.testSerial);
+                    auto page=callAiTool(app,tool,next);
+                    if(page.value("ok",false)&&(page["revision"]!=result["revision"]||page.value("frameSerial",uint64_t(0))!=result.value("frameSerial",uint64_t(0))))throw std::runtime_error("query changed while paging");
+                    details["pages"].push_back(page);last=std::move(page);++count;
+                }
+                if(last.value("hasMore",false))throw std::runtime_error("query paging did not finish");
+            }
             if(action.contains("recordAs"))aiCommandResults[action["recordAs"].get<std::string>()]=result;
             details["toolMs"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - toolStart).count();
             if (!aiPauseTool(app, tool, arguments, result)) {

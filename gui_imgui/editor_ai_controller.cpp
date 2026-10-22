@@ -530,7 +530,7 @@ static ordered_json aiToolResponse(ordered_json result) {
         content = result["data"]["source"]["content"];
         result["data"]["source"].erase("content");
     }
-    aiStripEmbeddedImages(result);
+    if(result.value("command",std::string())!="node.query")aiStripEmbeddedImages(result);
     const bool ok = result.value("ok", false); content.push_back({{"type", "text"}, {"text", result.dump()}});
     return {{"content", content}, {"isError", !ok}};
 }
@@ -613,6 +613,13 @@ ordered_json callAiTool(Application& app, const std::string& name, const ordered
             if (value.is_structured()) for (const auto& child : value) self(self, child);
         };
         countImages(countImages, result);
+        if(name=="prefab_execute_command")row["command"]=args.value("command",std::string());
+        if(args.value("command",std::string())=="node.query") {
+            row["queryResponseBytes"]=result.value("responseBytes",size_t(0));
+            row["queryReturnedCount"]=result.value("returnedCount",size_t(0));
+            row["queryPageLimitedBy"]=result.value("pageLimitedBy",std::string());
+            row["queryDetail"]=args.value("parameters",ordered_json::object()).value("detail",std::string("full"));
+        }
         row["responseBytes"] = result.dump().size(); row["imageCount"] = images; row["imageBase64Bytes"] = imageBytes;
         if (!request && !loading) perf.lastToolReturnedAt = aiClockMs();
     }

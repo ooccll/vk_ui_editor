@@ -140,10 +140,22 @@ ordered_json run(const Request& req,const Environment& env,Cache& cache) {
         result["spatial"]=std::move(filtered.summary);result["complete"]=result["spatial"]["complete"];
         result["spatial"]["revision"]=env.document.revision;result["spatial"]["frameSerial"]=env.frameSerial;
     } else for(size_t i=0;i<candidates.size();++i)matches.push_back({i,0,ordered_json()});
-    for(const auto& match:matches) {
+    total=matches.size();
+    auto page=[&](const char* limited){
+        auto out=result;const size_t end=std::min(total,offset+out["nodes"].size());
+        out["total"]=total;out["hasMore"]=end<total;out["nextOffset"]=end<total?ordered_json(end):ordered_json();
+        out["returnedCount"]=out["nodes"].size();out["pageLimitedBy"]=limited;out["evidence"]=evidence;
+        return out;
+    };
+    auto bytes=[&](const ordered_json& out){return env.measureResponse?env.measureResponse(out):formatResponse(out,req.parameters)["responseBytes"].get<size_t>();};
+    if(bytes(page("none"))>responseBudget(req.parameters))return budgetError(req.parameters,result);
+    const char* limited="none";
+    for(size_t ordinal=offset;ordinal<matches.size();++ordinal) {
+        if(result["nodes"].size()>=limit){limited="limit";break;}
+        const auto& match=matches[ordinal];
+        const size_t propertyCount=evidence["properties"].size(),geometryCount=evidence["geometry"].size();
         const auto& row=*candidates[match.index];const int id=row["id"];ordered_json geometry;
         const auto referenceRaw=id<0?declared(env,id):ordered_json();const auto& raw=id<0?referenceRaw:env.document.doc.arr[id];
-        const size_t ordinal=total++;if(ordinal<offset||result["nodes"].size()>=limit)continue;
         ordered_json node;for(const char* key:{"id","token","name","path","parent","type","kind"})node[key]=row[key];node["matchReasons"]=matchReasons[id];
         if(!match.facts.is_null())node["spatial"]=match.facts;
         if(include.count("layout")) {
@@ -188,9 +200,20 @@ ordered_json run(const Request& req,const Environment& env,Cache& cache) {
                 }
             }
         }
-        result["nodes"].push_back(std::move(node));
+        if(compact(req.parameters))compactNode(node);
+        result["nodes"].push_back(node);
+        const char* provisional=ordinal+1==total?"none":result["nodes"].size()==limit?"limit":"maxResponseBytes";
+        if(bytes(page(provisional))>responseBudget(req.parameters)) {
+            result["nodes"].erase(result["nodes"].end()-1);
+            while(evidence["properties"].size()>propertyCount)evidence["properties"].erase(evidence["properties"].end()-1);
+            while(evidence["geometry"].size()>geometryCount)evidence["geometry"].erase(evidence["geometry"].end()-1);
+            if(result["nodes"].empty())return budgetError(req.parameters,result,node);
+            limited="maxResponseBytes";break;
+        }
     }
-    const size_t end=std::min(total,offset+result["nodes"].size());result["total"]=total;result["hasMore"]=end<total;
-    result["nextOffset"]=end<total?ordered_json(end):ordered_json();result["evidence"]=std::move(evidence);return result;
+    auto out=page(limited);
+    out["responseBytes"]=bytes(out);
+    // Full evidence stays internal until EditorCommands commits the returned page.
+    return out;
 }
 }

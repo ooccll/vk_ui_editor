@@ -70,6 +70,8 @@ public:
     const ordered_json& changes() const { return changes_; }
     const ordered_json& completion() const { return completion_; }
     ordered_json call(const std::string& tool, const ordered_json& args);
+    // Serialize a tentative node.query page with prospective (copy-only) evidence.
+    ordered_json prepareQueryResponse(const ordered_json& args, ordered_json result, bool observe = true) const;
     std::shared_ptr<inspector::EditDocument> document() const { return document_; }
 private:
     std::shared_ptr<inspector::EditDocument> document_;

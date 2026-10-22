@@ -116,10 +116,10 @@ def main():
     from gui_inspector_edit import node
     data = [{"__type__": "cc.Prefab", "data": ref(1)}, node("Root", children=range(2, 262))]
     data.extend(node("项" + str(i), parent=1) for i in range(2, 262))
-    _, rs = run("complete_paging_large_tree", [query(7), query(9, {"offset": 50, "limit": 200}),
-        query(11, {"offset": 250, "limit": 200})], data=data)
-    assert all(r["ok"] and r["total"] == 261 for r in rs), rs
-    assert [len(r["nodes"]) for r in rs] == [50, 200, 11]
+    report, _ = run("complete_paging_large_tree", [query(7, {"limit": 200}, allQueryPages=True)], data=data)
+    rs = next(e["pages"] for e in report["events"] if e.get("pages"))
+    assert all(r["ok"] and r["total"] == 261 and r["responseBytes"] <= 16384 for r in rs), rs
+    assert any(r["pageLimitedBy"] == "maxResponseBytes" for r in rs)
     assert [n["id"] for r in rs for n in r["nodes"]] == list(range(1, 262)) and not rs[-1]["hasMore"]
 
     # Preserve size of labels in this fixture so direct position and Layout checks stay simple.

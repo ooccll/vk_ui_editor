@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import datetime
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,8 +47,8 @@ def main():
         return dict(frame=frame, op=op, **kw)
 
     def query(frame):
-        return action(frame, 'ai-test-call', tool='prefab_execute_command', args={
-            'command': 'node.query', 'parameters': {'include': ['layout', 'components'], 'limit': 200}})
+        return action(frame, 'ai-test-call', allQueryPages=True, tool='prefab_execute_command', args={
+            'command': 'node.query', 'parameters': {'detail': 'compact', 'include': ['layout', 'components'], 'limit': 200}})
 
     def execute(folder, data, live):
         prefabs, source = stage(folder, data)
@@ -73,10 +74,27 @@ def main():
         assert source.read_bytes() == data, 'AI wrote the isolated source unexpectedly'
         errors = [(e['op'], e['error']) for e in result['events'] if e.get('error')]
         state = next((e for e in result['events'] if e['op'] == 'ai-test-state'), None)
-        geometry = next(e['result']['nodes'] for e in result['events'] if e['op'] == 'ai-test-call')
+        query_event = next(e for e in result['events'] if e['op'] == 'ai-test-call')
+        geometry = [n for page in query_event.get('pages', [query_event['result']]) for n in page.get('nodes', [])]
+        assert all(page.get('ok') for page in query_event.get('pages', [query_event['result']]))
         if state:
             (folder / 'result.prefab').write_text(json.dumps(state['document'], ensure_ascii=False, indent=2), encoding='utf-8')
-        return {'state': state, 'nodes': geometry, 'errors': errors}
+        audit = {'sessions': [], 'truncatedOutputs': 0}
+        if live:
+            def normalized(path):
+                return str(path).replace('\\', '/').replace('//', '/').rstrip('/').casefold()
+            logs = Path(os.environ['USERPROFILE']) / '.codex/sessions' / datetime.datetime.now().strftime('%Y/%m/%d')
+            for log in logs.glob('*.jsonl'):
+                with log.open(encoding='utf-8') as stream:
+                    meta = json.loads(next(stream)).get('payload', {})
+                    if normalized(meta.get('cwd', '')) != normalized(prefabs.resolve()):
+                        continue
+                    audit['sessions'].append(log.name)
+                    for line in stream:
+                        record = json.loads(line).get('payload', {})
+                        if record.get('type') == 'custom_tool_call_output':
+                            audit['truncatedOutputs'] += sum('Warning: truncated output' in item.get('text', '') for item in record.get('output', []) if isinstance(item, dict))
+        return {'state': state, 'nodes': geometry, 'errors': errors, 'audit': audit}
 
     runs = []
     for index in range(args.runs):
@@ -98,12 +116,20 @@ def main():
                 if abs(delta) > 1e-4:
                     mismatches.append({'id': node_id, 'name': gold['name'], 'field': key, 'delta': delta})
         state = run['state']
+        perf = state['ai']['performance']
+        query_tools = [t for t in perf.get('tools', []) if t.get('command') == 'node.query']
+        metrics = {'queryCalls': len(query_tools), 'queryResponseBytes': sum(t.get('queryResponseBytes', 0) for t in query_tools),
+                   'queryEditorMs': sum(t.get('editorMs', 0) for t in query_tools),
+                   'volumeLimitedPages': sum(t.get('queryPageLimitedBy') == 'maxResponseBytes' for t in query_tools),
+                   'queryFailures': sum(not t.get('ok') for t in query_tools),
+                   'compactQueries': sum(t.get('queryDetail') == 'compact' for t in query_tools),
+                   'totalMs': perf.get('session', {}).get('totalMs'), 'toolCalls': perf.get('toolCalls')}
         summary.append({'run': index + 1, 'errors': run['errors'], 'mismatches': mismatches,
-                        'reviewPassed': any('已完成局部复核，AI 判断符合' in m.get('text', '') for h in state['ai'].get('histories', {}).values() for m in h), 'busy': state['ai'].get('busy')})
+                        'reviewPassed': any('已完成局部复核，AI 判断符合' in m.get('text', '') for h in state['ai'].get('histories', {}).values() for m in h), 'busy': state['ai'].get('busy'), 'metrics': metrics, 'audit': run['audit']})
     assert all(hashlib.sha256(p.read_bytes()).hexdigest() == digest for p, digest in immutable.items())
     (out / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(summary, ensure_ascii=True), flush=True)
-    assert not any(r['errors'] or r['mismatches'] or not r['reviewPassed'] or r['busy'] for r in summary), 'Strict golden-position acceptance failed; see summary.json'
+    assert not any(r['errors'] or r['mismatches'] or not r['reviewPassed'] or r['busy'] or r['audit']['truncatedOutputs'] or not r['audit']['sessions'] for r in summary), 'Strict golden-position acceptance failed; see summary.json'
 
 
 if __name__ == '__main__':
