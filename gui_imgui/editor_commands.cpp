@@ -535,6 +535,11 @@ ordered_json EditorCommands::context() const {
     return result;
 }
 
+void EditorCommands::requireReferenceRegistration(const std::string& documentId) const {
+    if(referenceReviews_.registrationPending(documentId))throw CommandError("reference_registration_required",
+        "参考图任务仍待登记：先修正 reference.review.register 并取得 ok=true/reviewId，当前修改未执行",referenceReviews_.status(referenceReviewStamp,documentId));
+}
+
 ordered_json EditorCommands::apply(const ordered_json& args) {
     require(stringField(args, "documentId") == document_->identity(), "wrong_document", "目标文档不匹配");
     require(!args.contains("finishEditing") || args["finishEditing"].is_boolean(), "invalid_arguments", "finishEditing 必须为布尔值");
@@ -547,6 +552,7 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
         auto result = receipt->second.result; result["replayed"] = true; result["currentRevision"] = document_->revision; result["verification"] = verificationStatus(boundDocumentId_); return result;
     }
     require(receipts_.size() < 4096, "session_limit", "本会话操作记录已满，请开始新会话");
+    requireReferenceRegistration(document_->identity());
     require(unsignedField(args, "expectedRevision") == document_->revision, "stale_revision", "文档已修改，请重新读取上下文");
     require(!document_->historyBusy(), "editor_busy", "正在编辑，请等待当前操作完成");
     require(args.contains("operations") && args["operations"].is_array() && !args["operations"].empty() && args["operations"].size() <= 256,
@@ -653,6 +659,8 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
             }
         }
         pendingChanges = batchChanges(*document_, staged);
+        const auto missing=referenceReviews_.missingLayout(*beforeSnapshot,pendingChanges,referenceReviewStamp);
+        if(missing.value("required",false)){errorCode="reference_layout_required";failureDetails=missing;return "参考图位置调整前尚未读齐相关父子布局；本批修改未执行";}
         return {};
     });
     if (!error.empty()) throw CommandError(errorCode, "操作失败：" + error, failureDetails);
@@ -709,11 +717,18 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
     const ordered_json* definition=nullptr;
     for(const auto& item:editorCapabilities())if(item["command"]==command){definition=&item;break;}
     require(definition,"unknown_command","未知命令，请先查询能力清单："+command);
+    const auto registrationDocument=args.contains("documentId")&&args["documentId"].is_string()?args["documentId"].get<std::string>():std::string();
+    const bool registrationAttempt=command=="reference.review.register"&&documentBindings_.count(registrationDocument)&&
+        !receipts_.count("command:"+(args.contains("requestId")&&args["requestId"].is_string()?args["requestId"].get<std::string>():std::string()));
+    if(registrationAttempt)referenceReviews_.beginRegistration(registrationDocument);
     require(args.contains("parameters"),"invalid_arguments","缺少 parameters");
     auto commandSchema=(*definition)["inputSchema"];
     if(command=="property.apply")for(const auto& tool:editorToolSchemas(false))if(tool["name"]=="prefab_apply_operations")commandSchema["properties"]["operations"]=tool["inputSchema"]["properties"]["operations"];
     try { validateCommandValue(args["parameters"],commandSchema); }
-    catch(const std::exception& e){throw CommandError("invalid_arguments",e.what());}
+    catch(const std::exception& e){
+        if(registrationAttempt)referenceReviews_.registrationError(registrationDocument,{{"code","invalid_arguments"},{"message",e.what()}});
+        throw CommandError("invalid_arguments",e.what());
+    }
     const auto& p=args["parameters"];
     const auto request=stringField(args,"requestId");
     require(!request.empty()&&request.size()<=200&&args.dump().size()<=1024*1024,"invalid_arguments","requestId 或命令大小越界");
@@ -737,8 +752,17 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
         require(found!=documentBindings_.end()&&found->second.document&&found->second.document->hasDocument(),"unknown_document","目标文档未打开或未绑定");
         require(!finishedDocuments_.count(id),"editing_finished","目标文档已结束编辑");
         target=found->second.document;
+        if(effect=="edit"||effect=="file"||command=="node.cut")requireReferenceRegistration(id);
         if(effect!="read"&&effect!="view")require(unsignedField(args,"expectedRevision")==target->revision,"stale_revision","目标版本已变化，请读取上下文");
         require(!target->historyBusy(),"editor_busy","文档正在编辑");
+    }
+    if(target&&effect=="edit"&&command!="property.apply"&&command!="node.create"&&command!="document.undo"&&command!="document.redo") {
+        auto targets=ordered_json::array();
+        auto add=[&](const ordered_json& ref){const int id=resolve(*target,ref);const int owner=validation::owner(*target,id);if(owner>=0)targets.push_back({{"type","cc.Node"},{"property","/_trs"},{"nodeId",owner}});};
+        if(command!="node.copy_to"&&p.contains("nodes"))for(const auto& ref:p["nodes"])add(ref);
+        for(const char* key:{"node","parent","target"})if(p.contains(key))add(p[key]);
+        const auto missing=referenceReviews_.missingLayout(*target,targets,referenceReviewStamp);
+        if(missing.value("required",false))throw CommandError("reference_layout_required","修改前尚未读齐相关父子布局",missing);
     }
     auto before=target ? target->previewSnapshot() : nullptr;
     ordered_json result;
@@ -778,6 +802,7 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
         auto response=prepareQueryResponse(args,result);
         if(response.value("ok",false)) {
             verification_.observed(*target,"node.query",p,result);
+            referenceReviews_.observeLayout(*target,result,referenceReviewStamp);
             receipts_.emplace(key,Receipt{args,response});
         }
         return response;
@@ -819,6 +844,17 @@ ordered_json EditorCommands::call(const std::string& tool, const ordered_json& a
     else if (args.contains("requestId") && args["requestId"].is_string()) {
         receiptKey = (execute ? "command:" : "") + args["requestId"].get<std::string>();
         key = tool + ":" + args["requestId"].get<std::string>();
+    }
+    if(execute&&args.contains("command")&&args["command"]=="reference.review.register") {
+        const auto pinned=resolvedTargets_.find(key);const auto receipt=receipts_.find(receiptKey);
+        const bool replay=receipt!=receipts_.end()&&((pinned!=resolvedTargets_.end()&&nlohmann::json(pinned->second.arguments)==nlohmann::json(args))||nlohmann::json(receipt->second.arguments)==nlohmann::json(args));
+        if(!replay) {
+            std::string id;
+            if(args.contains("documentId")&&args["documentId"].is_string())id=args["documentId"].get<std::string>();
+            else if(pinned!=resolvedTargets_.end())id=pinned->second.documentId;
+            else if(documentBindings_.size()==1)id=documentBindings_.begin()->first;
+            if(documentBindings_.count(id)&&!finishedDocuments_.count(id))referenceReviews_.beginRegistration(id);
+        }
     }
     try {
         auto effective = args;
@@ -1155,6 +1191,7 @@ ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_jso
             require(bool(inspectNodeVisual), "unavailable", "节点视觉分析尚未连接"); result["data"] = inspectNodeVisual(args);
         } else throw CommandError("unknown_tool", "未知工具：" + tool);
         verification_.observed(*document_,tool,args,result);
+        referenceReviews_.observeLayout(*document_,result,referenceReviewStamp);
         result["verification"] = verificationStatus(boundDocumentId_);
         return result;
     } catch (const CommandError& e) {

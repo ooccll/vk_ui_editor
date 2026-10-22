@@ -10,14 +10,68 @@ class ReferenceReviews {
     struct Group { ordered_json spec, captures=ordered_json::array(), assessment; std::string stamp, lastUnresolved; int failures=0; };
     struct Review { std::string document; ordered_json registration; std::map<std::string,Group> groups; };
     std::map<std::string,Review> reviews_;
+    std::map<std::string,ordered_json> pendingRegistrations_;
+    struct LayoutReads { uint64_t revision=0;std::string stamp;std::map<int,uint64_t> nodes; };
+    std::map<std::string,LayoutReads> layoutReads_;
     unsigned serial_=0, evidence_=0;
     static void check(bool ok,const char* message) { if(!ok)throw std::runtime_error(message); }
 public:
     using Callback=std::function<ordered_json(const ordered_json&)>;
     using Stamp=std::function<std::string(const std::string&)>;
-    void clear(){reviews_.clear();serial_=evidence_=0;}
+    void clear(){reviews_.clear();pendingRegistrations_.clear();layoutReads_.clear();serial_=evidence_=0;}
+    void beginRegistration(const std::string& document){pendingRegistrations_[document]=ordered_json();}
+    bool registrationPending(const std::string& document)const{return pendingRegistrations_.count(document)!=0;}
+    void registrationError(const std::string& document,const ordered_json& error){pendingRegistrations_[document]=error;}
+    void observeLayout(const inspector::EditDocument& doc,const ordered_json& result,const Stamp& stamp) {
+        if(!stamp||!result.value("ok",false)||result.value("replayed",false))return;
+        const auto* payload=&result;
+        if(result.contains("data")&&result["data"].is_object())payload=&result["data"];
+        if(!payload->contains("evidence"))return;const auto& e=(*payload)["evidence"];
+        if(e.value("documentId",std::string())!=doc.identity()||e.value("revision",uint64_t(-1))!=doc.revision||
+           e.value("renderedRevision",uint64_t(-1))!=doc.revision)return;
+        const auto current=stamp(doc.identity());if(current.empty())return;
+        auto& reads=layoutReads_[doc.identity()];
+        if(reads.revision!=doc.revision||reads.stamp!=current){reads.nodes.clear();reads.revision=doc.revision;reads.stamp=current;}
+        for(const auto& g:e.value("geometry",ordered_json::array()))if(g.contains("position")&&g.contains("size")&&g.contains("worldBounds")) {
+            const int id=g.value("id",-1);const auto token=g.value("token",uint64_t(0));
+            if(doc.validObject(id)&&doc.objectToken(id)==token)reads.nodes[id]=token;
+        }
+    }
+    // Only affected reference groups require prereads. A partial unrelated query
+    // does not lock ordinary work; missing parent/child facts cannot be inferred.
+    ordered_json missingLayout(const inspector::EditDocument& doc,const ordered_json& changes,const Stamp& stamp)const {
+        std::set<int> changed;
+        for(const auto& row:changes) {
+            const auto type=row.value("type",std::string()),property=row.value("property",std::string());
+            if(type=="cc.Widget"||type=="cc.Layout"||type=="cc.Label"||type=="cc.RichText"||
+               (type=="cc.Node"&&(property=="/_trs"||property=="/_position"||property=="/_lpos"||property=="/_scale"||property=="/_rotation"||property=="/_quat"||property=="/_contentSize"||property=="/_anchorPoint"||property=="/_eulerAngles"||property=="/_skewX"||property=="/_skewY")))
+                changed.insert(row.value("nodeId",-1));
+        }
+        std::map<int,uint64_t> required;
+        for(const auto& pair:reviews_)if(pair.second.document==doc.identity())for(const auto& entry:pair.second.groups) {
+            const auto& spec=entry.second.spec;bool affected=false;
+            const auto chain=spec.value("layoutNodes",spec.value("members",ordered_json::array()));
+            for(const auto& n:chain)if(changed.count(n.value("id",-1)))affected=true;
+            if(affected)for(const auto& n:chain)required[n["id"].get<int>()]=n["token"].get<uint64_t>();
+        }
+        const auto found=layoutReads_.find(doc.identity());std::string current;if(stamp)current=stamp(doc.identity());
+        const bool fresh=found!=layoutReads_.end()&&!current.empty()&&found->second.revision==doc.revision&&found->second.stamp==current;
+        auto missing=ordered_json::array();size_t count=0;
+        for(const auto& n:required) {
+            if(fresh&&doc.validObject(n.first)&&doc.objectToken(n.first)==n.second&&found->second.nodes.count(n.first)&&found->second.nodes.at(n.first)==n.second)continue;
+            ++count;if(missing.size()<100)missing.push_back({{"id",n.first},{"token",n.second},
+                {"name",doc.validObject(n.first)?doc.doc.arr[n.first].value("_name",std::string()):std::string()},
+                {"reason",fresh?"layout_not_read":"layout_stale_or_not_read"}});
+        }
+        return {{"required",count!=0},{"revision",doc.revision},{"missingCount",count},{"missing",missing},
+            {"hint","先用 node.query detail=compact include=[layout] 读取 missing 的全部节点，或查询目标子树及祖先。按 hasMore/nextOffset 补页；也可分别查缺失节点。旧页、身份/属性读取、工具内部布局和截图像素不能替代父子布局事实。"}};
+    }
     ordered_json status(const Stamp& stamp,const std::string& document="")const {
-        auto rows=ordered_json::array();bool pending=false;
+        auto rows=ordered_json::array(),registrations=ordered_json::array();bool pending=false;
+        for(const auto& r:pendingRegistrations_)if(document.empty()||r.first==document) {
+            pending=true;registrations.push_back({{"documentId",r.first},{"status","pendingRegistration"},{"error",r.second},
+                {"hint","修正登记错误并取得 ok=true/reviewId 后才能修改；不要将登记和修改放在未经检查的连续调用中。"}});
+        }
         for(const auto& entry:reviews_) {
             const auto& r=entry.second;if(!document.empty()&&r.document!=document)continue;
             std::string current;try{if(stamp)current=stamp(r.document);}catch(...){ }
@@ -32,20 +86,22 @@ public:
                     {"assessment",g.assessment},{"consecutiveUnresolved",g.failures},{"needsUserInput",g.failures>=3}});
             }
         }
-        return {{"required",pending},{"groups",rows},{"note","局部图与覆盖由工具核验；是否符合由 AI 判断，不是自动像素一致证明。"}};
+        return {{"required",pending},{"pendingRegistrations",registrations},{"groups",rows},{"note","局部图与覆盖由工具核验；是否符合由 AI 判断，不是自动像素一致证明。"}};
     }
     ordered_json execute(const std::string& document,const std::string& command,const ordered_json& p,
                          const Callback& host,const Stamp& stamp) {
         check(bool(host)&&bool(stamp),"参考图复核宿主未连接");
         if(command=="reference.review.register") {
+            beginRegistration(document);
             auto registered=host({{"action","register"},{"documentId",document},{"parameters",p}});
-            if(!registered.value("ok",false))return registered;
+            if(!registered.value("ok",false)){registrationError(document,registered.value("error",ordered_json()));return registered;}
             Review review;review.document=document;review.registration=registered;
             for(const auto& group:registered.at("groups")) {
                 auto key=group.at("key").get<std::string>();check(!review.groups.count(key),"复核区域 key 重复");
                 review.groups[key].spec=group;
             }
             auto id="review-"+std::to_string(++serial_);reviews_[id]=std::move(review);
+            pendingRegistrations_.erase(document);
             registered["reviewId"]=id;return registered;
         }
         const auto id=p.at("reviewId").get<std::string>();auto it=reviews_.find(id);

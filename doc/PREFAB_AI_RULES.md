@@ -97,3 +97,5 @@
 full 是兼容默认；compact 不改变数值精度、控制单位和编辑约束。普通批量查询省略 maxResponseBytes，使用默认分页；禁止仅为多装节点或避免翻页而提高预算。只有 single_node 超限且已缩小到单节点必要字段时才提高预算。逐页消费，不把多页或多个大型工具返回合并打印。maxResponseBytes 默认16384、范围4096～65536，包含最终 MCP 文本封装；limit 仍是节点数上限。按 total/hasMore/nextOffset 翻页，不用节点数量猜测已读完。返回 revision/frameSerial 改变时从 offset=0 重新查询，使用新 requestId。单节点或固定元数据超限返回 query_response_too_large；缩小字段/范围或明确提高预算，不跳过超限节点。
 
 compact 的 evidence/verification 只返回覆盖数量和待检查摘要，详情调用 prefab_get_context；只把实际返回的节点和字段计入普通验收。精简和分页不替代参考图局部复核；整体对齐任务不能为了节省输出遗漏需求范围内的内容。
+
+参考图登记一旦尝试，失败也保留 pendingRegistration，成功前禁止修改。必须检查 ok=true 和 reviewId，不能在失败后接着编辑。错误 details.groups 给出分组、节点及不可复核原因；修正分组后重试。成功结果的 layoutNodes 列出该组可见内容至祖先的完整布局链，移动/缩放/尺寸/Widget/Layout/文字修改前用 node.query include=[layout] 读齐最新事实。分页只认可实际返回节点；可按 nextOffset 续页或分别查询缺失节点。reference_layout_required 表示本批未执行，按 missing 补读后重试；不得把父节点居中当成子标题已经居中。修改或预览变化后再次调整要重读。

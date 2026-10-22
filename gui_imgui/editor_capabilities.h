@@ -35,7 +35,7 @@ inline const ordered_json& editorCapabilities() {
         add("node.tree","nodes","搜索、展开或收起节点树","view","document",{{"query",text},{"nodes",refs},{"expanded",boolean},{"all",boolean}});
         const auto reviewChecks=choices({"position","edges","center","spacing"});
         const auto reviewGroup=commandObject({{"key",text},{"nodes",refs},{"checks",{{"type","array"},{"items",reviewChecks},{"minItems",1},{"maxItems",4}}}}, {"key","nodes","checks"});
-        add("reference.review.register","reference","修改前登记参考图、完整目标范围及逐区域检查项","read","document",
+        add("reference.review.register","reference","修改前登记参考图和复核分组；失败仍待登记并禁止修改，成功返回各组 layoutNodes","read","document",
             {{"reference",ref},{"scope",ref},{"groups",{{"type","array"},{"items",reviewGroup},{"minItems",1},{"maxItems",64}}}}, {"reference","scope","groups"});
         const auto rect=commandObject({{"left",integer},{"top",integer},{"width",{{"type","integer"},{"minimum",1},{"maximum",2048}}},{"height",{{"type","integer"},{"minimum",1},{"maximum",2048}}}}, {"left","top","width","height"});
         add("reference.review.capture","reference","取得同坐标同尺度界面与参考局部图；超限拆分，不缩小","read","document",

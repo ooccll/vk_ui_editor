@@ -27,7 +27,8 @@ inline ordered_json compactVerification(const ordered_json& source) {
     for(const auto& g:review.value("groups",ordered_json::array()))if(!g.value("complete",false))++groups;
     return {{"required",source.value("required",false)},{"status",source.value("status",std::string("notNeeded"))},
         {"pendingCount",pending},{"pendingCounts",counts},{"detailsOmitted",true},{"detailsTool","prefab_get_context"},
-        {"referenceReview",{{"required",review.value("required",false)},{"pendingGroupCount",groups}}}};
+        {"referenceReview",{{"required",review.value("required",false)},{"pendingGroupCount",groups},
+            {"pendingRegistrationCount",review.value("pendingRegistrations",ordered_json::array()).size()}}}};
 }
 inline void compactNode(ordered_json& node) {
     if(node.contains("layout")) {

@@ -75,10 +75,11 @@ def main():
 
     _, r = run('compact_does_not_bypass_reference', [command(6, 'reference.review.register', {
         'reference': {'id': -2}, 'scope': {'id': 2}, 'groups': [{'key': 'title', 'nodes': [{'id': 2}], 'checks': ['position']}]}),
+        query(7, {'detail':'compact','include':['layout']}, allQueryPages=True),
         command(8, 'property.apply', {'operations': [changes[0]]}), query(10, params, allQueryPages=True),
         tool(12, 'finish_editing', args={}), tool(14, 'finish_task', args={})],
         before=[action(2, 'drop-files', target='preview-view', paths=[str(reference)])])
-    assert r[2]['verification']['referenceReview']['required']
+    assert r[2]['ok'] and r[3]['verification']['referenceReview']['required']
     assert r[-2]['error']['code'] == r[-1]['error']['code'] == 'verification_required'
 
     _, r = run('fixed_metadata_budget', [command(6, 'reference.review.register', {

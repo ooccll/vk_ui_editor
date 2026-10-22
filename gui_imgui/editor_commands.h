@@ -99,6 +99,7 @@ private:
     ordered_json changes_ = ordered_json::array();
     validation::Verification verification_;
     ReferenceReviews referenceReviews_;
+    void requireReferenceRegistration(const std::string& documentId) const;
     ordered_json finish(const ordered_json& args);
     void seal();
     ordered_json context() const;

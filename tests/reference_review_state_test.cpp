@@ -15,7 +15,15 @@ int main() {
     auto run=[&](const std::string& doc,const std::string& action,const J& p){return reviews.execute(doc,"reference.review."+action,p,host,stamp);};
     auto expect=[](bool ok){if(!ok)throw std::runtime_error("reference review assertion failed");};
     auto rejected=[&](auto f){bool threw=false;try{f();}catch(const std::exception&){threw=true;}expect(threw);};
+    reviews.beginRegistration("a");
+    expect(reviews.registrationPending("a")&&!reviews.registrationPending("b"));
+    expect(reviews.status(stamp,"a")["required"]==true);
+    auto failed=[](const J&)->J{return {{"ok",false},{"error",{{"code","reference_review_incomplete"},{"message","empty group"}}}};};
+    reviews.execute("a","reference.review.register",J::object(),failed,stamp);
+    expect(reviews.registrationPending("a"));
+    expect(reviews.status(stamp,"a")["pendingRegistrations"][0]["error"]["code"]=="reference_review_incomplete");
     run("a","register",J::object());run("b","register",J::object());
+    expect(!reviews.registrationPending("a")&&!reviews.registrationPending("b"));
     auto p=J{{"reviewId","review-1"},{"group","text"}};
     rejected([&]{run("b","capture",p);});
     auto cap=run("a","capture",p);p["evidenceIds"]=J::array({cap["evidenceId"]});

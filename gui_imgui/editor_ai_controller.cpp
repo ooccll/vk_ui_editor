@@ -392,7 +392,7 @@ static void aiCompletionMessage(Application& app, const std::string& prefix) {
     if (!app.ai.active) return;
     const auto verification=app.ai.commands.verificationStatus();
     const bool pending=verification.value("required",false);
-    aiMessage(app, *app.ai.active, "完成", (pending ? "已修改，未完成验收：" : prefix) + aiLocalSummary(app) + "。");
+    aiMessage(app, *app.ai.active, "完成", (pending ? (app.ai.commands.hasEdits()?"已修改，未完成验收：":"任务未完成：") : prefix) + aiLocalSummary(app) + "。");
     auto& message = app.ai.active->messages.back();
     for (const auto& binding : app.ai.commands.documentBindings()) {
         if (!binding.second.document) continue;
@@ -410,7 +410,7 @@ static void aiCompletionMessage(Application& app, const std::string& prefix) {
         message.text += "\n" + result.label + "：" + (count ? std::to_string(result.batches.size()) + " 批修改" : "本轮无修改") +
             (result.dirty ? "；结束时有未保存修改" : "；结束时无未保存修改");
         const auto state=app.ai.commands.verificationStatus(binding.first);
-        if(!state["referenceReview"]["groups"].empty())message.text += state["referenceReview"].value("required",true)
+        if(!state["referenceReview"]["groups"].empty()||!state["referenceReview"]["pendingRegistrations"].empty())message.text += state["referenceReview"].value("required",true)
             ? "；参考图复核未完成" : "；已完成局部复核，AI 判断符合";
         if(count)message.text += state.value("required",false) ? "；未完成验收" : "；已读取最新验收依据";
         for(const auto& entry:state["documents"])for(const auto& limit:entry["limitations"])message.text += "；"+limit.get<std::string>();

@@ -35,3 +35,11 @@
 `verification.referenceReview` 独立于普通 `evidenceCollected`。文档 revision、预览帧、资源代次或参考图状态改变会使证据过期，第一版重新检查该文档全部组。旧请求重放不会产生新证据。普通属性、几何、全图截图无法清除参考复核要求。所有正常完成入口共用拦截；停止/异常保留修改和未完成提示。
 
 测试：`python tests/gui_reference_review.py`；真实模型隔离测试使用 `tests/gui_reference_review_live.py --help`。真实测试仅在评估阶段读取正确范例，模型输入保持原始对齐需求。
+
+## 登记失败和编辑前布局校验
+
+登记尝试即进入 pendingRegistration，校验失败不会清除。所有预制修改入口均拒绝待登记文档；普通未登记任务不受影响。完整状态通过 verification.referenceReview.pendingRegistrations 查看，compact 查询保留 pendingRegistrationCount。正常完成入口也不能绕过待登记状态。
+
+分组错误提供 error.details.groups：index/group/reason/nodes/hint。节点包含 object/name/path/reason，区分无视觉内容、隐藏、画布外、失效引用及越出 scope；missingVisibleNodes 提示遗漏的有效目标。修正空组、引用或检查项后用新 requestId 重试，取得 ok=true 和 reviewId 才能编辑。
+
+成功分组增加 layoutNodes，包含可见目标及到根的全部父子链。对该组进行位置/尺寸/变换、Layout/Widget/文字编辑前，必须读齐当前 revision 和预览状态的有效布局。只认可实际交付的节点；身份、属性、内部计算、旧收据都不能当作布局读取。失败返回 reference_layout_required，details.missing（最多100项）及 missingCount 指明需补读节点；可分批查询，不能跳过中间父节点。整批修改在提交前原子校验，失败不改变文档、revision 或撤销记录。

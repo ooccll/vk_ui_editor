@@ -69,11 +69,18 @@ def main():
                            'basis': 'Deterministic fixture pixel comparison'} for c in checks])
 
     def run(name, actions, before=()):
+        expanded=[]
+        for entry in actions:
+            if entry.get('tool')=='prefab_apply_operations':
+                read=ai.call(entry['frame'],'execute_command',command='node.query',parameters={'detail':'compact','include':['layout']},requestId='preread-'+str(entry['frame']))
+                read['allQueryPages']=True;expanded.append(read)
+            expanded.append(entry)
+        actions=expanded
         report = tabs.run(exe, name, [ai.action(3, 'drop-files', target='preview-view', paths=[str(reference_path)])]
             + list(before) + [ai.action(6, 'ai-test-begin')] + actions, root=root, source=source, reset=False,
             frames=max(a['frame'] for a in actions) + 8)
         assert json.loads(source.read_text()) == data
-        return ai.responses(report)
+        return [r for r in ai.responses(report) if not r.get('requestId','').startswith('preread-')]
 
     r = run('coverage_and_judgement', [register(9), ai.call(11, 'finish_task'), capture(13, 'pattern'),
         ai.call(15, 'finish_task'), submit(17, 'pattern', 1), ai.call(19, 'finish_task'),

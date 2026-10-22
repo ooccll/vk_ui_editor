@@ -51,39 +51,64 @@ static ordered_json aiReviewHost(Application& app,const ordered_json& args) {
     auto resolve=[&](const ordered_json& ref){return aiResolveNode(*v,ref);};
     const auto action=args.at("action").get<std::string>();
     if(action=="register") {
-        const auto& p=args.at("parameters");int reference=resolve(p.at("reference")),scope=resolve(p.at("scope"));
-        if(reference>=0||scope<0)return failure("reference 必须是临时参考图，scope 必须是预制节点");
-        const auto* ref=tempReference(*v,reference);if(!ref||!ref->image||ref->image->empty())return failure("参考图原图不可用");
+        const auto& p=args.at("parameters");
+        auto describe=[&](const ordered_json& object,const std::string& reason){
+            int id=object.value("id",-1);auto n=ordered_json{{"object",object},{"reason",reason}};
+            if(doc.validObject(id)){n["name"]=doc.doc.arr[id].value("_name",std::string());n["path"]=nodePath(doc.doc.arr,id);}
+            return n;
+        };
+        int reference=-1,scope=-1;
+        for(const char* field:{"reference","scope"}) {
+            try{const int id=resolve(p.at(field));if(std::string(field)=="reference")reference=id;else scope=id;}
+            catch(const std::exception& e){auto r=failure("登记引用失效，请重新读取节点引用");r["error"]["details"]={{"field",field},{"nodes",ordered_json::array({describe(p.at(field),e.what())})}};return r;}
+        }
+        if(reference>=0||scope<0){auto r=failure("reference 必须是临时参考图，scope 必须是预制节点");r["error"]["details"]={{"reference",p["reference"]},{"scope",p["scope"]}};return r;}
+        const auto* ref=tempReference(*v,reference);if(!ref||!ref->image||ref->image->empty()){auto r=failure("参考图原图不可用");r["error"]["details"]={{"field","reference"},{"object",p["reference"]}};return r;}
         std::set<int> all,assigned;auto excluded=ordered_json::array();
         for(const auto& e:tree.byIdx)if(e.first>=0&&aiReviewDescendant(e.second,scope)&&prefab_ai::validation::hasOwnVisual(doc,e.first)) {
             try{aiReviewRect(*v,e.first);all.insert(e.first);}catch(...){excluded.push_back({{"id",e.first},{"reason","outsideCanvasOrUnrendered"}});}
         }
-        if(all.empty())return failure("scope 内没有可见的复核目标");
-        auto groups=ordered_json::array();std::set<std::string> keys;
+        if(all.empty()){auto r=failure("scope 内没有可见的复核目标");r["error"]["details"]={{"field","scope"},{"nodes",ordered_json::array({describe(p["scope"],"no_visible_content")})}};return r;}
+        auto groups=ordered_json::array(),errors=ordered_json::array();std::set<std::string> keys;
+        size_t index=0;
         for(const auto& spec:p.at("groups")) {
-            const auto key=spec.at("key").get<std::string>();
-            if(key.empty()||!keys.insert(key).second)return failure("区域 key 必须非空且唯一");
-            std::set<std::string> checks;for(const auto& c:spec["checks"])checks.insert(c.get<std::string>());
-            if(checks.size()!=spec["checks"].size())return failure("检查项重复");
-            std::set<int> members;
-            for(const auto& root:spec.at("nodes")) {
-                int id=resolve(root);if(id<0||!tree.byIdx.count(id)||!aiReviewDescendant(tree.byIdx.at(id),scope))return failure("区域目标不在 scope 内");
-                for(int candidate:all)if(aiReviewDescendant(tree.byIdx.at(candidate),id))members.insert(candidate);
+            const auto key=spec.at("key").get<std::string>();auto nodes=ordered_json::array();std::set<int> members;bool invalid=false;
+            auto issue=[&](const char* reason,const char* hint){errors.push_back({{"index",index},{"group",key},{"reason",reason},{"nodes",nodes},{"hint",hint}});invalid=true;};
+            for(const auto& object:spec.at("nodes")) {
+                try {
+                    int id=resolve(object);
+                    if(id<0||!tree.byIdx.count(id)||!aiReviewDescendant(tree.byIdx.at(id),scope)){nodes.push_back(describe(object,"outside_scope"));invalid=true;continue;}
+                    size_t count=0;for(int candidate:all)if(aiReviewDescendant(tree.byIdx.at(candidate),id)){members.insert(candidate);++count;}
+                    const auto reason=count?"reviewable":!prefab_ai::validation::active(doc,id)?"inactive_in_hierarchy":
+                        !prefab_ai::validation::hasVisual(doc,id)?"no_visual_content":"outside_canvas_or_unrendered";
+                    nodes.push_back(describe(object,reason));
+                }catch(const std::exception& e){nodes.push_back(describe(object,"invalid_reference"));nodes.back()["message"]=e.what();invalid=true;}
             }
-            if(members.empty())return failure("区域没有可见目标，请明确不可复核范围");
-            if(checks.count("spacing")&&members.size()<2)return failure("间距检查必须包含关系两端");
-            auto g=spec;g["members"]=ordered_json::array();
+            if(invalid)issue("invalid_group_target","按节点原因修正引用或 scope，不要删除实际需要对齐的可见目标。");
+            if(key.empty()||!keys.insert(key).second)issue("invalid_group_key","区域 key 必须非空且唯一。");
+            std::set<std::string> checks;for(const auto& c:spec["checks"])checks.insert(c.get<std::string>());
+            if(checks.size()!=spec["checks"].size())issue("duplicate_checks","移除重复检查项。");
+            if(members.empty())issue("no_visible_targets","该组只有隐藏/无可见内容的节点；移除此空组或选择实际可见目标后重新登记。");
+            else if(checks.count("spacing")&&members.size()<2)issue("spacing_requires_pair","间距检查需要两个可见目标；补齐关系两端或去掉该组的 spacing 检查，不要遗漏已有可见目标。");
+            ++index;if(invalid)continue;
+            auto g=spec;g["members"]=ordered_json::array();std::set<int> layoutNodes;
             int l=INT_MAX,t=INT_MAX,r=0,b=0;
             for(int id:members) {
                 assigned.insert(id);g["members"].push_back({{"id",id},{"token",doc.objectToken(id)}});
+                std::set<int> seen;for(int n=id;doc.validObject(n)&&seen.insert(n).second;n=parentNodeId(doc.doc.arr,n))layoutNodes.insert(n);
                 auto rect=aiReviewRect(*v,id);l=std::min(l,rect["left"].get<int>());t=std::min(t,rect["top"].get<int>());
                 r=std::max(r,rect["left"].get<int>()+rect["width"].get<int>());b=std::max(b,rect["top"].get<int>()+rect["height"].get<int>());
             }
+            g["layoutNodes"]=ordered_json::array();for(int id:layoutNodes)g["layoutNodes"].push_back({{"id",id},{"token",doc.objectToken(id)}});
             g["initialRect"]={{"left",l},{"top",t},{"width",r-l},{"height",b-t}};groups.push_back(g);
         }
-        if(assigned!=all) {
-            auto result=failure("复核区域未覆盖 scope 中全部可见内容，请补齐区域而不是只登记待修改节点");
-            result["missing"]=ordered_json::array();for(int id:all)if(!assigned.count(id))result["missing"].push_back({{"id",id},{"token",doc.objectToken(id)},{"name",doc.doc.arr[id].value("_name","")}});return result;
+        auto missing=ordered_json::array();for(int id:all)if(!assigned.count(id))missing.push_back({{"id",id},{"token",doc.objectToken(id)},{"name",doc.doc.arr[id].value("_name","")}});
+        if(!errors.empty()||!missing.empty()) {
+            const std::string message=errors.empty()?"复核区域未覆盖 scope 中全部可见内容":"复核分组 ["+errors[0]["group"].get<std::string>()+"] 无效；修正 error.details.groups 后重试";
+            auto result=failure(message.c_str());result["missing"]=missing;
+            result["error"]["details"]={{"groups",errors},{"missingVisibleNodes",missing},{"registrationPending",true},
+                {"hint","本次没有登记成功，也不能修改预制。修正分组后用新 requestId 重试，确认 ok=true 和 reviewId 再读取 layoutNodes 并编辑。"}};
+            return result;
         }
         return {{"ok",true},{"reference",p["reference"]},{"scope",p["scope"]},{"groups",groups},{"excluded",excluded},{"tolerancePx",0}};
     }
