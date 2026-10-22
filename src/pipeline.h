@@ -4,6 +4,7 @@
 #include "diagnostics.h"
 #include "prefab_tree.h"
 #include "font_resolve.h"
+#include <set>
 
 namespace pr {
 
@@ -20,6 +21,9 @@ struct PipelineOptions {
     // Static-builtins exports isolate custom script components, including
     // ToggleObject. Interactive/game previews keep their existing behavior.
     bool runtimeVisibility = true;
+    // 仅布局期间覆盖预览显隐；不修改文档或布局结束后的 Node::active。
+    std::set<int> hiddenPreviewNodes;
+    std::set<int> forcedVisiblePreviewNodes;
     const PreviewPlacement* previewPlacement = nullptr;
     // 结构化诊断（字体无法解析/无法度量等），不进入对拍状态 JSON
     std::vector<Diagnostic>* diagnostics = nullptr;

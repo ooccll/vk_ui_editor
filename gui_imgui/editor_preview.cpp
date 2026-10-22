@@ -344,6 +344,8 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
     broadcastDocumentChanges(app);
     }
     frame.po = pr::PipelineOptions{};
+    frame.po.hiddenPreviewNodes = st.selection.hiddenNodes;
+    frame.po.forcedVisiblePreviewNodes = st.selection.forcedVisibleNodes;
     if (!resolveGameFont(app.gameFont, frame.abs, frame.po.previewFont, frame.err)) {
         app.gameFontError = frame.err;
         logLine(st, "[字体] " + frame.err);

@@ -283,6 +283,11 @@ python tests/ai_codex_probe.py --boundaries
 测试报告 `nodeTree` / `node_tree` 新增 `previewVisible`（含父级影响）、`hiddenPreviewNodes`、
 `forcedVisiblePreviewNodes`，不改变产品保存格式。
 
+`python tests/gui_layout_visibility.py` 验证强制显示参与 Layout、隐藏退出布局，以及节点树回转箭头还原按钮。
+覆盖四种 Layout、嵌套容器、尺寸与文本编辑、空容器、禁用组件、当前 Active、搜索期间完整还原、分页隔离及临时参考图保留。
+真实控件在三档 UI 缩放下验证位置与尺寸，同时核对文档、历史和恢复后的激活状态；
+`tree-checkpoint` 附带 `skeleton` 用于比较各阶段实际几何，截图和报告位于 `tests/out/gui_layout_visibility/`。
+
 ## gui_nine_slice.py — 图片选择器九宫格交互回归
 
 `python tests/gui_nine_slice.py` 使用隔离图片、元数据和预制，通过真实 ImGui 输入验证四边拖动、

@@ -541,6 +541,33 @@ static bool drawTreeExpansionButton(Application& app, bool expand, bool searchin
     return clicked;
 }
 
+static void drawResetPreviewVisibilityButton(Application& app, WorkspaceState& st) {
+    const float size = ImGui::GetFrameHeight();
+    const bool disabled = !st.editDocument->hasDocument() ||
+        (st.selection.hiddenNodes.empty() && st.selection.forcedVisibleNodes.empty());
+    ImGui::BeginDisabled(disabled);
+    if (ImGui::Button("##node-reset-visibility", ImVec2(size, size))) {
+        st.selection.hiddenNodes.clear();
+        st.selection.forcedVisibleNodes.clear();
+        st.preview.previewInvalidated = true;
+    }
+    recordUiControl(st, "node-reset-visibility");
+    const ImVec2 min = ImGui::GetItemRectMin();
+    const ImVec2 center(min.x + size * 0.5f, min.y + size * 0.5f);
+    const float radius = size * 0.27f;
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    auto* draw = ImGui::GetWindowDrawList();
+    // 开口圆弧与箭头使用矢量绘制，和相邻按钮一样随 UI 比例缩放。
+    draw->PathArcTo(center, radius, -IM_PI * 0.75f, IM_PI * 0.90f, 24);
+    draw->PathStroke(color, 0, 1.6f * app.theme.scale);
+    const ImVec2 tip(center.x - radius * 0.7071f, center.y - radius * 0.7071f);
+    draw->AddLine(tip, ImVec2(tip.x + size * 0.17f, tip.y), color, 1.6f * app.theme.scale);
+    draw->AddLine(tip, ImVec2(tip.x, tip.y + size * 0.17f), color, 1.6f * app.theme.scale);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("还原预览显隐为节点激活状态");
+    ImGui::EndDisabled();
+}
+
 void drawNodePanel(Application& app, WorkspaceState& st, float height, TreeHover& treeHover) {
     if (!st.panels.inspectorDocked && st.panels.showInspector) {
         drawLegacyInspectorPanel(app, st, height);
@@ -605,6 +632,8 @@ void drawNodePanel(Application& app, WorkspaceState& st, float height, TreeHover
     if (drawTreeExpansionButton(app, false, searching)) setAllNodeBranchesOpen(app, st, false);
     recordUiControl(st, "node-collapse-all");
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    drawResetPreviewVisibilityButton(app, st);
     if (!inspectorVisible && (st.editDocument->dirty() || st.panels.inspectorUi.hasDrafts())) {
         ImGui::SameLine();
         if (ImGui::Button("保存")) st.editing.saveRequested = true;

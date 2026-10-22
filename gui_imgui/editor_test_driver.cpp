@@ -613,6 +613,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     else if (op == "tree-checkpoint") {
         const auto imageHash=testImageHash(st);
         details["tree"] = nodeTreeTestState(app, st);
+        details["skeleton"] = st.preview.skeleton;
         details["document"] = st.editDocument->doc.arr;
         details["dirty"] = st.editDocument->dirty();
         details["revision"] = st.editDocument->revision;

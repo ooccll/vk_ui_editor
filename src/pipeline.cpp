@@ -11,6 +11,38 @@
 
 namespace pr {
 
+namespace {
+
+class ScopedPreviewLayoutVisibility {
+public:
+    ScopedPreviewLayoutVisibility(PrefabTree& tree, const PipelineOptions& options) {
+        if (options.hiddenPreviewNodes.empty() && options.forcedVisiblePreviewNodes.empty()) return;
+        // 在修改前完成分配，确保构造失败也不会留下部分覆盖。
+        original_.reserve(tree.byIdx.size());
+        for (const auto& entry : tree.byIdx) {
+            Node* node = entry.second;
+            if (!node) continue;
+            const bool hidden = options.hiddenPreviewNodes.count(entry.first) != 0;
+            const bool forced = options.forcedVisiblePreviewNodes.count(entry.first) != 0;
+            if (!hidden && !forced) continue;
+            original_.emplace_back(node, node->active);
+            node->active = !hidden;
+        }
+    }
+
+    ~ScopedPreviewLayoutVisibility() {
+        for (const auto& entry : original_) entry.first->active = entry.second;
+    }
+
+    ScopedPreviewLayoutVisibility(const ScopedPreviewLayoutVisibility&) = delete;
+    ScopedPreviewLayoutVisibility& operator=(const ScopedPreviewLayoutVisibility&) = delete;
+
+private:
+    std::vector<std::pair<Node*, bool>> original_;
+};
+
+} // namespace
+
 // core.prepare_sprite_sizes：TRIMMED/RAW 模式下用 SpriteFrame 尺寸覆盖节点尺寸
 void prepareSpriteSizesForTree(Node* root, const AssetIndex& index) {
     for (Node* child : root->children) prepareSpriteSizesForTree(child, index);
@@ -49,6 +81,7 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
     // 复现 cc.ToggleObject 的显隐语义（脚本运行时行为），必须在任何尺寸/布局计算
     // 之前，覆盖后的 active 才能参与 SpriteFrame 尺寸、Layout 子项过滤与渲染可见性。
     if (opt.runtimeVisibility) applyRuntimeVisibilityOverrides(tree);
+    const ScopedPreviewLayoutVisibility previewVisibility(tree, opt);
 
     const std::shared_ptr<const AssetIndex> indexRef = AssetIndex::forPrefab(prefabPath);
     const AssetIndex& index = *indexRef;
