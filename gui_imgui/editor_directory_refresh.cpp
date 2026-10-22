@@ -6,6 +6,7 @@
 #include "editor_log.h"
 #include "editor_preview.h"
 #include "directory_monitor.h"
+#include "atlas_jobs.h"
 
 namespace editor {
 namespace {
@@ -20,6 +21,9 @@ struct ResourceScan {
     std::atomic<bool> done{false};
     std::vector<std::string> roots;
     std::string fingerprint, error;
+    std::vector<std::string> atlasRoots;
+    atlas::MetaSyncState metaState;
+    atlas::MetaSyncBatch metaResult;
 };
 
 // File stats run in a worker, never on each UI frame. Sorting also coalesces
@@ -91,6 +95,9 @@ struct PrefabRefreshService {
     std::vector<std::string> resourceRoots;
     std::shared_ptr<ResourceScan> resourceScan;
     std::string resourceFingerprint, resourceError;
+    atlas::MetaSyncState metaState;
+    std::map<std::string, std::string> metaErrors;
+    uint64_t atlasMetaSyncs = 0;
     bool resourcesRequested = false;
     uint64_t resourceRetryAt = 0, resourceScans = 0, resourceRefreshes = 0;
     std::map<std::string, RootRefresh> roots;
@@ -115,7 +122,7 @@ void requestPrefabDirectoryRefresh(Application& app, const std::string& path) {
 
 static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
     const auto now = GetTickCount64();
-    std::set<std::string> contexts, roots;
+    std::set<std::string> contexts, roots, atlasRoots;
     for (const auto& view : app.session.workspaces) {
         if (view->prefabRoot.empty()) continue;
         const auto key = DirectoryMonitor::normalizeRoot(view->prefabRoot);
@@ -133,6 +140,8 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
             found = state.resourceContexts.emplace(key, std::move(watched)).first;
         }
         roots.insert(found->second.begin(), found->second.end());
+        // Only packed output roots. The source project/UIAtlas2 tree contains raw PNGs.
+        for (const size_t i : {size_t(1), size_t(2), size_t(4)}) atlasRoots.insert(found->second[i]);
     }
     for (auto it = state.resourceContexts.begin(); it != state.resourceContexts.end();)
         if (!contexts.count(it->first)) it = state.resourceContexts.erase(it); else ++it;
@@ -146,13 +155,24 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
     if (state.resourceScan && state.resourceScan->done.load()) {
         auto result = std::move(state.resourceScan);
         ++state.resourceScans;
+        state.metaState = std::move(result->metaState);
+        state.atlasMetaSyncs += result->metaResult.synced;
+        for (const auto& error : result->metaResult.errors) {
+            const auto old = state.metaErrors.find(error.first);
+            if ((old == state.metaErrors.end() || old->second != error.second) && !app.session.workspaces.empty())
+                logLine(*app.session.workspaces.front(), "[警告] 图集元数据同步失败，将自动重试：" + error.second);
+        }
+        state.metaErrors = std::move(result->metaResult.errors);
+        if (result->metaResult.synced && !app.session.workspaces.empty())
+            logLine(*app.session.workspaces.front(), "已自动同步 " + std::to_string(result->metaResult.synced) + " 个图集的 Creator 元数据");
         if (result->roots != state.resourceRoots) state.resourcesRequested = true;
         else if (!result->error.empty()) {
             if (state.resourceError != result->error && !app.session.workspaces.empty())
                 logLine(*app.session.workspaces.front(), "[警告] 资源自动检查失败，将自动重试：" + result->error);
             state.resourceError = result->error; state.resourceRetryAt = now + 5000;
         } else {
-            state.resourceError.clear(); state.resourceRetryAt = 0;
+            state.resourceError.clear();
+            state.resourceRetryAt = result->metaResult.retryMs ? now + result->metaResult.retryMs : 0;
             if (state.resourceFingerprint != result->fingerprint && !app.session.workspaces.empty()) {
                 state.resourceFingerprint = result->fingerprint;
                 ++state.resourceRefreshes;
@@ -167,8 +187,13 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
         state.resourcesRequested = false; state.resourceRetryAt = 0;
         auto result = state.resourceScan = std::make_shared<ResourceScan>();
         result->roots = state.resourceRoots;
+        result->atlasRoots.assign(atlasRoots.begin(), atlasRoots.end());
+        result->metaState = std::move(state.metaState);
         app.jobs.launch([result] {
-            try { result->fingerprint = resourceFingerprint(result->roots); }
+            try {
+                result->metaResult = atlas::syncCreatorMetas(result->atlasRoots, result->metaState);
+                result->fingerprint = resourceFingerprint(result->roots);
+            }
             catch (const std::exception& e) { result->error = e.what(); }
             result->done.store(true);
         });
@@ -367,6 +392,7 @@ ordered_json prefabDirectoryRefreshReport(Application& app) {
         result["scanMs"] = app.prefabRefresh->scanMs;
         result["resourceScans"] = app.prefabRefresh->resourceScans;
         result["resourceRefreshes"] = app.prefabRefresh->resourceRefreshes;
+        result["atlasMetaSyncs"] = app.prefabRefresh->atlasMetaSyncs;
         result["resourcesIdle"] = !app.prefabRefresh->resourceScan && !app.prefabRefresh->resourcesRequested &&
             !app.prefabRefresh->resourceRetryAt && !app.prefabRefresh->resourceFingerprint.empty();
     }

@@ -492,36 +492,50 @@ std::string uuidOr(ordered_json& object, const std::string& fallback) {
     if (!object.contains("uuid") || !object["uuid"].is_string() || object["uuid"].get<std::string>().empty()) object["uuid"] = fallback;
     return object["uuid"].get<std::string>();
 }
-void writeCreatorMetas(const Prepared& p, const fs::path& temp) {
-    const auto base = p.sourceDirectory.filename().u8string();
-    const auto pngPath = withExtension(p.outputBase, ".png");
-    const auto plistPath = withExtension(p.outputBase, ".plist");
-    const auto jsonPath = withExtension(p.outputBase, ".json");
-    const auto ktxPath = withExtension(p.outputBase, ".ktx");
-    const auto metaRoot = temp / "creator-meta";
-    fs::create_directories(metaRoot);
-    const auto oldTexture = readJsonObject(u8path(pathText(pngPath) + ".meta"));
-    auto texture = oldTexture;
-    const auto textureUuid = uuidOr(texture, stableUuid(pngPath, "texture"));
+struct CreatorMetas { ordered_json texture, plist; };
+void validateMetaUuid(const ordered_json& object, const std::string& field, const fs::path& path) {
+    if (object.contains(field) && (!object[field].is_string() || object[field].get<std::string>().empty()))
+        throw std::runtime_error("META 的 " + field + " 无效，保留原文件：" + pathText(path));
+}
+CreatorMetas mergeCreatorMetas(const fs::path& pngPath, const fs::path& plistPath,
+                              ordered_json texture, ordered_json plist) {
+    validateMetaUuid(texture, "uuid", pngPath);
+    validateMetaUuid(plist, "uuid", plistPath);
+    validateMetaUuid(plist, "rawTextureUuid", plistPath);
+    // A missing texture meta must not change the texture identity stored in the atlas.
+    const auto textureUuid = uuidOr(texture, plist.value("rawTextureUuid", std::string()).empty()
+        ? stableUuid(normalized(pngPath), "texture") : plist.at("rawTextureUuid").get<std::string>());
+    if (plist.contains("rawTextureUuid") && plist["rawTextureUuid"] != textureUuid)
+        throw std::runtime_error("图集与纹理 UUID 不一致，保留原文件：" + pathText(plistPath));
     const auto pixels = image(pngPath);
-    texture["ver"] = texture.value("ver", "2.3.7"); texture["importer"] = "texture"; texture["type"] = "raw";
+    texture["ver"] = texture.value("ver", "2.3.7"); texture["importer"] = "texture"; texture["type"] = texture.value("type", "raw");
     texture["width"] = pixels.width; texture["height"] = pixels.height; texture["subMetas"] = texture.value("subMetas", ordered_json::object());
-    write(metaRoot / u8path(base + ".png.meta"), texture.dump(2));
-
-    auto plist = readJsonObject(u8path(pathText(plistPath) + ".meta"));
-    const auto atlasUuid = uuidOr(plist, stableUuid(plistPath, "atlas"));
+    uuidOr(plist, stableUuid(normalized(plistPath), "atlas"));
     plist["ver"] = plist.value("ver", "1.2.6"); plist["importer"] = "asset"; plist["type"] = "Texture Packer";
     plist["rawTextureUuid"] = textureUuid; plist["size"] = {{"width", pixels.width}, {"height", pixels.height}};
     auto document = Plist(read(plistPath)).parse();
     const auto& frames = document.at("frames"); if (!frames.is_object()) throw std::runtime_error("图集 plist 缺少 frames：" + pathText(plistPath));
-    auto subMetas = plist.value("subMetas", ordered_json::object());
+    const auto oldSubMetas = plist.value("subMetas", ordered_json::object());
+    if (!oldSubMetas.is_object()) throw std::runtime_error("subMetas 必须是对象：" + pathText(plistPath));
+    auto subMetas = ordered_json::object();
+    const auto atlasSize = numbers(document.at("metadata").at("size").get<std::string>(), 2);
+    if (atlasSize[0] != pixels.width || atlasSize[1] != pixels.height)
+        throw std::runtime_error("PNG 与 PLIST 尺寸尚未一致：" + pathText(plistPath));
     for (auto it = frames.begin(); it != frames.end(); ++it) {
-        auto sub = subMetas.value(it.key(), ordered_json::object());
+        auto sub = oldSubMetas.value(it.key(), ordered_json::object());
+        if (!sub.is_object()) throw std::runtime_error("图素 META 必须是对象：" + it.key());
+        validateMetaUuid(sub, "uuid", plistPath);
         const auto rect = numbers(it.value().at("frame").get<std::string>(), 4);
         const auto offset = numbers(it.value().at("offset").get<std::string>(), 2);
         const auto size = numbers(it.value().at("sourceSize").get<std::string>(), 2);
+        const bool rotated = it.value().value("rotated", false);
+        if (rect[0] < 0 || rect[1] < 0 || rect[2] <= 0 || rect[3] <= 0 ||
+            size[0] <= 0 || size[1] <= 0 || rect[2] > size[0] || rect[3] > size[1] ||
+            int64_t(rect[0]) + (rotated ? rect[3] : rect[2]) > pixels.width ||
+            int64_t(rect[1]) + (rotated ? rect[2] : rect[3]) > pixels.height)
+            throw std::runtime_error("图素裁切区域无效：" + it.key());
         sub["ver"] = sub.value("ver", "1.0.6"); sub["importer"] = "sprite-frame";
-        sub["uuid"] = uuidOr(sub, stableUuid(plistPath, "sprite:" + it.key())); sub["rawTextureUuid"] = textureUuid;
+        sub["uuid"] = uuidOr(sub, stableUuid(normalized(plistPath), "sprite:" + it.key())); sub["rawTextureUuid"] = textureUuid;
         sub["trimType"] = sub.value("trimType", "auto"); sub["trimThreshold"] = sub.value("trimThreshold", 1);
         sub["rotated"] = it.value().value("rotated", false); sub["width"] = rect[2]; sub["height"] = rect[3];
         sub["rawWidth"] = size[0]; sub["rawHeight"] = size[1]; sub["trimX"] = rect[0]; sub["trimY"] = rect[1];
@@ -531,7 +545,20 @@ void writeCreatorMetas(const Prepared& p, const fs::path& temp) {
         subMetas[it.key()] = std::move(sub);
     }
     plist["subMetas"] = std::move(subMetas);
-    write(metaRoot / u8path(base + ".plist.meta"), plist.dump(2));
+    return {std::move(texture), std::move(plist)};
+}
+void writeCreatorMetas(const Prepared& p, const fs::path& temp) {
+    const auto base = p.sourceDirectory.filename().u8string();
+    const auto pngPath = withExtension(p.outputBase, ".png");
+    const auto plistPath = withExtension(p.outputBase, ".plist");
+    const auto jsonPath = withExtension(p.outputBase, ".json");
+    const auto ktxPath = withExtension(p.outputBase, ".ktx");
+    const auto metaRoot = temp / "creator-meta";
+    fs::create_directories(metaRoot);
+    auto merged = mergeCreatorMetas(pngPath, plistPath,
+        readJsonObject(u8path(pathText(pngPath) + ".meta")), readJsonObject(u8path(pathText(plistPath) + ".meta")));
+    write(metaRoot / u8path(base + ".png.meta"), merged.texture.dump(2));
+    write(metaRoot / u8path(base + ".plist.meta"), merged.plist.dump(2));
 
     auto jsonMeta = readJsonObject(u8path(pathText(jsonPath) + ".meta"));
     jsonMeta["ver"] = jsonMeta.value("ver", "1.0.2"); jsonMeta["uuid"] = uuidOr(jsonMeta, stableUuid(jsonPath, "json")); jsonMeta["importer"] = "json"; jsonMeta["subMetas"] = jsonMeta.value("subMetas", ordered_json::object());
@@ -579,6 +606,125 @@ void verifyIndex(const fs::path& index, const fs::path& json, const fs::path& ou
         if (path != relative + ".json" && path != relative + ".plist") throw std::runtime_error("游戏索引图素路径不匹配：" + name + " → " + path);
     }
 }
+}
+namespace {
+std::string metaSyncSignature(const std::vector<fs::path>& paths) {
+    std::string result;
+    for (const auto& path : paths) {
+        if (!fs::exists(path)) { result += "missing;"; continue; }
+        if (!fs::is_regular_file(path)) throw std::runtime_error("不是文件：" + pathText(path));
+        result += std::to_string(fs::file_size(path)) + ":" +
+            std::to_string(static_cast<int64_t>(fs::last_write_time(path).time_since_epoch().count())) + ";";
+    }
+    return result;
+}
+struct MetaSnapshot {
+    fs::path path;
+    bool exists;
+    std::string bytes;
+    explicit MetaSnapshot(const fs::path& p) : path(p), exists(fs::exists(p)), bytes(exists ? read(p) : "") {}
+    bool matches() const { return fs::exists(path) == exists && (!exists || read(path) == bytes); }
+    ordered_json object() const {
+        if (!exists) return ordered_json::object();
+        auto value = ordered_json::parse(bytes);
+        if (!value.is_object()) throw std::runtime_error("META 必须是对象：" + pathText(path));
+        return value;
+    }
+};
+#ifdef ATLAS_META_SYNC_TEST
+std::function<void()> beforeMetaPublish, afterFirstMetaPublish;
+#endif
+}
+MetaSyncResult syncCreatorMeta(const std::string& path, MetaSyncState& state) {
+    try {
+        const auto pngPath = normalized(u8path(path));
+        auto plistPath = pngPath; plistPath.replace_extension(".plist");
+        if (!fs::is_regular_file(pngPath) || !fs::is_regular_file(plistPath)) return {};
+        const std::vector<fs::path> paths{pngPath, plistPath,
+            u8path(pathText(pngPath) + ".meta"), u8path(pathText(plistPath) + ".meta")};
+        const auto signature = metaSyncSignature(paths);
+        auto& entry = state.entries[key(pngPath)];
+        const auto now = GetTickCount64();
+        if (entry.signature != signature) {
+            entry = {signature, now, false};
+            return {MetaSyncStatus::Deferred, {}, 500};
+        }
+        if (entry.complete) return {};
+        if (now - entry.observedAt < 500) return {MetaSyncStatus::Deferred, {}, 500 - (now - entry.observedAt)};
+        // Same canonical locks and ordering as the in-app packer, also across windows.
+        std::set<std::wstring> keys;
+        for (const auto& p : paths) keys.insert(key(p));
+        std::vector<std::unique_ptr<Lock>> locks;
+        for (const auto& k : keys) locks.push_back(std::make_unique<Lock>(fs::path(k)));
+        if (metaSyncSignature(paths) != signature) return {MetaSyncStatus::Deferred, {}, 500};
+        std::vector<MetaSnapshot> snapshots;
+        for (const auto& p : paths) snapshots.emplace_back(p);
+        const auto oldTexture = snapshots[2].object(), oldPlist = snapshots[3].object();
+        const auto merged = mergeCreatorMetas(pngPath, plistPath, oldTexture, oldPlist);
+        // Compare JSON objects irrespective of key order; don't rewrite healthy files.
+        const bool textureChanged = nlohmann::json(merged.texture) != nlohmann::json(oldTexture);
+        const bool plistChanged = nlohmann::json(merged.plist) != nlohmann::json(oldPlist);
+#ifdef ATLAS_META_SYNC_TEST
+        if (beforeMetaPublish) beforeMetaPublish();
+#endif
+        for (const auto& snapshot : snapshots)
+            if (!snapshot.matches()) return {MetaSyncStatus::Deferred, {}, 500};
+        if (!textureChanged && !plistChanged) { entry.complete = true; return {}; }
+        Temp temp;
+        write(temp.path / "texture.meta", merged.texture.dump(2));
+        write(temp.path / "atlas.meta", merged.plist.dump(2));
+        Transaction transaction(temp.path);
+        try {
+            const bool changes[] = {textureChanged, plistChanged};
+            const fs::path staged[] = {temp.path / "texture.meta", temp.path / "atlas.meta"};
+            for (size_t i = 0; i < 2; ++i) {
+                if (!changes[i]) continue;
+                if (!snapshots[0].matches() || !snapshots[1].matches() || !snapshots[i + 2].matches())
+                    throw std::runtime_error("同步期间文件再次变化，请等待下一次检查");
+                transaction.remember(paths[i + 2]);
+                replace(staged[i], paths[i + 2]);
+#ifdef ATLAS_META_SYNC_TEST
+                if (i == 0 && afterFirstMetaPublish) afterFirstMetaPublish();
+#endif
+            }
+        } catch (const std::exception& e) {
+            const auto rollback = transaction.rollback();
+            if (!rollback.empty()) temp.keep = true;
+            throw std::runtime_error(std::string(e.what()) + rollback);
+        }
+        entry = {metaSyncSignature(paths), GetTickCount64(), true};
+        return {MetaSyncStatus::Synced, {}, 0};
+    } catch (const std::exception& e) {
+        return {MetaSyncStatus::Failed, path + "：" + e.what(), 5000};
+    }
+}
+MetaSyncBatch syncCreatorMetas(const std::vector<std::string>& roots, MetaSyncState& state) {
+    MetaSyncBatch batch;
+    auto retry = [&](uint64_t ms) { if (ms && (!batch.retryMs || ms < batch.retryMs)) batch.retryMs = ms; };
+    std::set<std::wstring> visited, candidates;
+    std::vector<fs::path> pending;
+    for (const auto& root : roots) pending.push_back(u8path(root));
+    while (!pending.empty()) {
+        auto directory = pending.back(); pending.pop_back();
+        try {
+            if (!fs::exists(directory) || !visited.insert(key(directory)).second) continue;
+            for (const auto& item : fs::directory_iterator(directory)) {
+                if (item.is_directory()) { pending.push_back(item.path()); continue; }
+                auto ext = item.path().extension().wstring();
+                if (!ext.empty()) CharLowerBuffW(ext.data(), DWORD(ext.size()));
+                if (ext != L".plist" || !item.is_regular_file()) continue;
+                auto pngPath = item.path(); pngPath.replace_extension(".png");
+                if (!fs::is_regular_file(pngPath) || !candidates.insert(key(pngPath)).second) continue;
+                const auto result = syncCreatorMeta(pathText(pngPath), state);
+                if (result.status == MetaSyncStatus::Synced) ++batch.synced;
+                if (!result.error.empty()) batch.errors[pathText(pngPath)] = result.error;
+                retry(result.retryMs);
+            }
+        } catch (const std::exception& e) { batch.errors[pathText(directory)] = e.what(); retry(5000); }
+    }
+    for (auto it = state.entries.begin(); it != state.entries.end();)
+        if (!candidates.count(it->first)) it = state.entries.erase(it); else ++it;
+    return batch;
 }
 ordered_json configuration(bool pack, const std::string& preferred) {
     try {
@@ -690,6 +836,14 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
             }
         }
         const int total = int(textures.size()); result["remaining"] = total;
+        MetaSyncState syncState;
+        // Observe the entire batch before waiting once, rather than sleeping per atlas.
+        bool settling = false;
+        for (const auto& texture : textures) {
+            cancelled(cancel);
+            settling |= syncCreatorMeta(pathText(texture.second), syncState).status == MetaSyncStatus::Deferred;
+        }
+        if (settling) for (int i = 0; i < 10; ++i) { cancelled(cancel); Sleep(50); }
         Temp temp;
         int done = 0;
         for (const auto& texture : textures) {
@@ -698,6 +852,9 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
             auto output = texture.second; output.replace_extension(".json");
             if (progress) progress("刷新：" + pathText(texture.second), done, total);
             try {
+                const auto synced = syncCreatorMeta(pathText(texture.second), syncState);
+                if (synced.status == MetaSyncStatus::Deferred || synced.status == MetaSyncStatus::Failed)
+                    throw std::runtime_error(synced.error.empty() ? "图集文件仍在变化，请稍后刷新" : synced.error);
                 Lock lock(output);
                 const auto meta = ordered_json::parse(read(metaPath));
                 const auto& subMetas = meta.at("subMetas");

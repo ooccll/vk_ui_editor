@@ -1062,12 +1062,19 @@ python tests/gui_node_duplicate.py
 zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O1 -Wall -Wextra -Werror -Igui_imgui tests/directory_monitor_test.cpp gui_imgui/directory_monitor.cpp -o gui_imgui/build/directory_monitor_test.exe
 gui_imgui/build/directory_monitor_test.exe
 python tests/gui_resource_refresh.py
+python tests/gui_external_atlas_sync.py
+zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O1 -I. -Isrc -Ithird_party/stb -Ithird_party/nlohmann -Ithird_party/skia-capi -Ithird_party/freetype/include tests/atlas_meta_sync_test.cpp src/util.cpp src/raster_image.cpp src/sha256.cpp src/math_match.cpp -o gui_imgui/build/atlas_meta_sync_test.exe
+gui_imgui/build/atlas_meta_sync_test.exe
 ```
 
 监听单测同时覆盖原有 prefab 模式和资源模式，包括增删改名、大小写后缀、无关文件过滤、批量合并、缺失目录恢复和取消监听。
 GUI 通过外部文件操作触发真实监听，不调用手动刷新接口；条件等待持续绘制，覆盖 PNG 与元数据分批到达、选择器实时选用、删除恢复、
 目录联接目标中的图集元数据和像素替换、CPU/GPU 预览、已打开的后台分页、未保存编辑与缩放位置保留，以及打开中的九宫格元数据与草稿。
 夹具、截图和报告位于 `tests/out/gui_resource_refresh/`，每次使用独立子目录。
+
+外部打包专项 `gui_external_atlas_sync.py` 只写隔离工程，验证启动补同步、运行中 PLIST/PNG 更新、打开中的选择器、删除帧、后台分页、CPU/GPU 预览、未保存编辑、二次启动不重写及无通知循环。可传 `--cangyun <图集基路径>` 将真实图集复制到夹具验证，原图集不被该脚本改动。`wait-directory-refresh` 支持 `atlasMetaSyncs` 条件，等待指定同步次数及资源队列空闲，避免以固定帧数猜测导入完成。
+
+`atlas_meta_sync_test` 验证 500ms 稳定期、UUID/九宫格/自定义设置保留、旋转帧、缺失 META、帧删除与恢复、源文件和 META 并发修改、真实文件占用、图集互斥锁、第二份 META 发布失败回滚及批量失败隔离。故障注入仅编译进测试程序；所有自动同步测试同时确认游戏 JSON 和名称映射表未变。隔离结果位于 `tests/out/atlas_meta_sync/`、`tests/out/gui_external_atlas_sync/`。
 
 ## 移动变换工具
 

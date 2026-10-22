@@ -151,9 +151,10 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
             if (wait.contains("expectedCount")) satisfied &= paths.size() == wait["expectedCount"].get<size_t>();
             if (wait.value("idle", false)) satisfied &= prefabDirectoryRefreshIdle(app);
             if (wait.contains("failedScans")) satisfied &= prefabDirectoryRefreshReport(app)["failedScans"].get<uint64_t>() >= wait["failedScans"].get<uint64_t>();
-            if (wait.contains("resourceRefreshes")) {
+            if (wait.contains("resourceRefreshes") || wait.contains("atlasMetaSyncs")) {
                 const auto resources = prefabDirectoryRefreshReport(app);
-                satisfied &= resources.value("resourceRefreshes", uint64_t(0)) >= wait["resourceRefreshes"].get<uint64_t>() &&
+                satisfied &= resources.value("resourceRefreshes", uint64_t(0)) >= wait.value("resourceRefreshes", uint64_t(0)) &&
+                    resources.value("atlasMetaSyncs", uint64_t(0)) >= wait.value("atlasMetaSyncs", uint64_t(0)) &&
                     resources.value("resourcesIdle", false) && target && !target->preview.previewInvalidated;
             }
             for (const auto& control : wait.value("controls", std::vector<std::string>{}))
