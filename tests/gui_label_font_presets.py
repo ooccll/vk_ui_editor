@@ -1,4 +1,4 @@
-"""Exercise Label font presets through actual ImGui inputs on isolated prefabs."""
+"""Exercise Label and RichText font presets through actual ImGui inputs."""
 import argparse
 import copy
 import json
@@ -36,21 +36,29 @@ def pair(document, size, font="_fontSize", height="_lineHeight"):
     assert document[2][font] == size and document[2][height] == size, document[2]
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
-    args = parser.parse_args()
-    gui.OUT = ROOT / "tests/out/gui_label_font_presets"
+def text_component(kind, text):
+    if kind == "label":
+        return gui.label(1, text)
+    return {"__type__": "cc.RichText", "node": gui.ref(1), "_enabled": True,
+            "_N$string": text + "<size=18>固定字号</size><color=#FF0000>固定颜色</color>",
+            "_fontSize": 24, "_lineHeight": 28,
+            "_isSystemFontUsed": True, "_fontFamily": "Arial"}
+
+
+def exercise(exe, kind):
+    gui.OUT = ROOT / f"tests/out/gui_{kind}_font_presets"
     gui.PROJECT = gui.OUT / "project"
     gui.PREFABS = gui.PROJECT / "assets/Prefab"
     gui.PREFABS.mkdir(parents=True, exist_ok=True)
     data = [{"__type__": "cc.Prefab", "data": gui.ref(1)}, gui.node("Font presets", components=(2,)),
-            gui.label(1, "字号预设\n第二行")]
+            text_component(kind, "字号预设\n第二行")]
 
     def run(name, actions=(), source_data=None, **kwargs):
-        report, before, after = gui.run(args.exe, name, actions, data=data if source_data is None else source_data,
-                                       **kwargs)
+        source = data if source_data is None else source_data
+        report, before, after = gui.run(exe, name, actions, data=source, **kwargs)
         assert not report["error"] and not report["drafts"], (name, report["error"])
+        for field in ("_string", "_N$string"):
+            assert report["document"][2].get(field) == source[2].get(field)
         return report, before, after
 
     baseline, _, _ = run("baseline", SETUP)
@@ -136,14 +144,15 @@ def main():
     pair(aliased["document"], 26, "_N$fontSize", "_N$lineHeight")
     assert "_fontSize" not in aliased["document"][2] and "_lineHeight" not in aliased["document"][2]
 
-    rich = copy.deepcopy(data)
-    rich[2] = {"__type__": "cc.RichText", "node": gui.ref(1), "_enabled": True,
-               "_N$string": "RichText", "_N$fontSize": 24, "_N$lineHeight": 28,
-               "_isSystemFontUsed": True, "_fontFamily": "Arial"}
-    other, _, _ = run("richtext_unchanged", SETUP, source_data=rich)
-    assert not any(k.endswith(":presets") for k in other["controls"])
-    assert other["document"] == rich and not other["dirty"]
-    print("Label font presets passed; screenshots and reports:", gui.OUT)
+    print(kind, "font presets passed; screenshots and reports:", gui.OUT)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
+    args = parser.parse_args()
+    for kind in ("label", "richtext"):
+        exercise(args.exe, kind)
 
 
 if __name__ == "__main__":

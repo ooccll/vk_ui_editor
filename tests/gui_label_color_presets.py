@@ -1,4 +1,4 @@
-"""Exercise Label node color presets through actual ImGui controls."""
+"""Exercise Label and RichText node color presets through actual ImGui controls."""
 import argparse
 import copy
 import json
@@ -7,7 +7,7 @@ from pathlib import Path
 from PIL import Image
 
 import gui_inspector_edit as gui
-from gui_label_font_presets import key
+from gui_label_font_presets import key, text_component
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,21 +41,18 @@ def choose(frame, index):
     return gui.click(frame, BUTTON) + gui.click(frame + 4, COLOR + ":preset:" + str(index))
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
-    args = parser.parse_args()
-    gui.OUT = ROOT / "tests/out/gui_label_color_presets"
+def exercise(exe, kind):
+    gui.OUT = ROOT / f"tests/out/gui_{kind}_color_presets"
     gui.PROJECT = gui.OUT / "project"
     gui.PREFABS = gui.PROJECT / "assets/Prefab"
     gui.PREFABS.mkdir(parents=True, exist_ok=True)
     data = [{"__type__": "cc.Prefab", "data": gui.ref(1)}, gui.node("Color presets", components=(2,)),
-            gui.label(1, "文字颜色预设")]
+            text_component(kind, "文字颜色预设")]
     data[1]["_color"] = {"__type__": "cc.Color", "r": 110, "g": 130, "b": 150, "a": 200}
     data[1]["_opacity"] = 201
 
     def run(name, actions=(), source_data=None, **kwargs):
-        report, before, after = gui.run(args.exe, name, actions, data=data if source_data is None else source_data,
+        report, before, after = gui.run(exe, name, actions, data=data if source_data is None else source_data,
                                        **kwargs)
         assert not report["error"] and not report["drafts"], (name, report["error"])
         return report, before, after
@@ -132,18 +129,12 @@ def main():
 
     disabled = copy.deepcopy(data)
     disabled[2]["_enabled"] = False
-    hidden, _, _ = run("disabled_label", choose(6, 4), source_data=disabled)
+    hidden, _, _ = run("disabled_component", choose(6, 4), source_data=disabled)
     changed(hidden, 4, disabled)
-    for kind in ("plain", "richtext"):
-        other = copy.deepcopy(data)
-        if kind == "plain":
-            other = other[:2]
-            other[1]["_components"] = []
-        else:
-            other[2] = {"__type__": "cc.RichText", "node": gui.ref(1), "_enabled": True,
-                        "_N$string": "RichText", "_N$fontSize": 24, "_N$lineHeight": 28}
-        report, before, after = run(kind + "_no_presets", source_data=other)
-        assert BUTTON not in report["controls"] and report["document"] == other and before == after
+    other = copy.deepcopy(data[:2])
+    other[1]["_components"] = []
+    report, before, after = run("plain_no_presets", source_data=other)
+    assert BUTTON not in report["controls"] and report["document"] == other and before == after
     outlined = copy.deepcopy(data)
     outlined[1]["_components"].append(gui.ref(3))
     outlined.append({"__type__": "cc.LabelOutline", "node": gui.ref(1), "_enabled": True,
@@ -178,7 +169,15 @@ def main():
         gui.wheel(12, COLOR + ":preset:0", -20) + gui.click(18, COLOR + ":preset:13"), frames=28)
     changed(chosen, 13)
     assert before == after
-    print("Label node color presets passed; screenshots and reports:", gui.OUT)
+    print(kind, "node color presets passed; screenshots and reports:", gui.OUT)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
+    args = parser.parse_args()
+    for kind in ("label", "richtext"):
+        exercise(args.exe, kind)
 
 
 if __name__ == "__main__":

@@ -184,6 +184,9 @@ bool assetMatches(const std::string& expected, const std::string& actual) {
 bool fontType(const std::string& type) {
     return type == "cc.Font" || type == "cc.TTFFont" || type == "cc.BitmapFont";
 }
+bool textComponentType(const std::string& type) {
+    return type == "cc.Label" || type == "cc.RichText";
+}
 std::string fontSample(const ordered_json& object) {
     const auto value = object.value("_string", object.value("_N$string", ordered_json()));
     std::string text = value.is_string() ? value.get<std::string>() : "";
@@ -1280,10 +1283,10 @@ bool Inspector::flush(EditDocument& document) {
     forgetRemovedObjects(document.removedObjects);
     bool ok = true;
     for (const auto& a : actions_) {
-        if (a.labelFontPreset) {
+        if (a.textFontPreset) {
             const auto e = document.applyAtomic([&](EditDocument& next) -> std::string {
-                if (!next.validObject(a.id) || objectType(next.doc.arr[a.id]) != "cc.Label")
-                    return "字号预设的 Label 已失效";
+                if (!next.validObject(a.id) || !textComponentType(objectType(next.doc.arr[a.id])))
+                    return "字号预设的文字组件已失效";
                 for (const auto* name : {"fontSize", "lineHeight"}) {
                     const auto message = next.setProperty(a.id, propertyFor(next.doc.arr[a.id], name), a.value);
                     if (!message.empty()) return message;
@@ -1607,7 +1610,7 @@ void Inspector::drawScalarInput(Draft& d, const Property& p, const char* label, 
 void Inspector::drawScalar(int id, const std::string& path, const Property& p, const ordered_json& v, const char* label) {
     const std::string key = fieldId(id, path);
     ImGui::PushID(key.c_str());
-    const bool fontPresets = v.is_number() && p.name == "fontSize" && objectType(document_->doc.arr[id]) == "cc.Label";
+    const bool fontPresets = v.is_number() && p.name == "fontSize" && textComponentType(objectType(document_->doc.arr[id]));
     const float presetButtonWidth = ImGui::GetFrameHeight();
     ImGui::SetNextItemWidth(fontPresets
         ? std::max(1.0f, ImGui::GetContentRegionAvail().x - presetButtonWidth - ImGui::GetStyle().ItemSpacing.x)
@@ -1656,7 +1659,7 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
             d.buffer = scalarText(v); d.buffer.resize(d.buffer.size() + 128, '\0');
         }
         const auto type = objectType(document_->doc.arr[id]);
-        const bool liveText = (type == "cc.Label" || type == "cc.RichText") && p.name == "string" && v.is_string();
+        const bool liveText = textComponentType(type) && p.name == "string" && v.is_string();
         drawScalarInput(d, p, label, type != "cc.Widget", liveText);
     } else ImGui::TextDisabled("%s", scalarText(v).c_str());
     record(key);
@@ -1683,7 +1686,7 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
             for (const auto& preset : presets) {
                 if (ImGui::Selectable(preset.caption, v == preset.size && lineHeight == preset.size)) {
                     Action action{id, path, preset.size};
-                    action.labelFontPreset = true;
+                    action.textFontPreset = true;
                     actions_.push_back(std::move(action));
                 }
                 const auto optionKey = key + ":preset:" + std::to_string(preset.size);
@@ -1911,13 +1914,13 @@ void Inspector::drawLuaVariableRow(int id, const std::string& path, const Proper
     ImGui::PopID();
     ImGui::EndDisabled(); ImGui::PopStyleVar();
 }
-void Inspector::drawLabelColorPresets(int id, const std::string& path, const ordered_json& value) {
+void Inspector::drawTextColorPresets(int id, const std::string& path, const ordered_json& value) {
     const auto& node = document_->doc.arr[id];
     if (objectType(node) != "cc.Node" || propertyFor(node, path.substr(1)).name != "color") return;
     const auto refs = node.value("_components", ordered_json::array());
     if (!refs.is_array() || !std::any_of(refs.begin(), refs.end(), [&](const ordered_json& ref) {
         const int component = refId(ref);
-        return document_->validObject(component) && objectType(document_->doc.arr[component]) == "cc.Label";
+        return document_->validObject(component) && textComponentType(objectType(document_->doc.arr[component]));
     })) return;
 
     const auto key = fieldId(id, path);
@@ -2109,7 +2112,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             queue(id, path, next);
         }
         record(fieldId(id, path));
-        drawLabelColorPresets(id, path, v);
+        drawTextColorPresets(id, path, v);
     } else if (v.is_array() || (p.array && v.is_null())) {
         ImGui::Text("%d", v.is_array() ? int(v.size()) : 0); ImGui::SameLine();
         if (ImGui::SmallButton("+")) actions_.push_back({id, path, nullptr, true, -1, p.type});
