@@ -423,17 +423,16 @@ void revealInExplorer(const std::string& file) {
     const std::wstring parent = path.parent_path().wstring();
     if (!parent.empty()) ShellExecuteW(nullptr, L"open", parent.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
-// 图集帧的落盘位置：图集帧名形如 <根名>_<相对目录>_<图集名>_<切图文件名>，下划线在目录名和
+// 图集帧名形如 <根名>_<相对目录>_<图集名>_<切图文件名>，下划线在目录名和
 // 文件名里原样保留（如 Match_3、Btn_Cancel），所以只能按已知的图集来源路径拼出前缀、再取余下部分，
-// 不能反向下划线。未打包的切图放在与工程同级的 <根名> 目录下（图集根在工程外，经 junction 挂进 assets）。
-// 解析不出、或切图已被改名/删除时退回图集文件本身。
-std::string sourceSpriteFile(const std::string& projectRoot, const AssetChoice& choice) {
-    const size_t frame = choice.name.find('/');
-    if (frame == std::string::npos || projectRoot.empty()) return choice.path;
-    std::string source = choice.source;
+// 不能反向截取下划线。纯路径解析不依赖切图文件是否存在，也供缩略图显示名称使用。
+fs::path sourceSpriteRelativePath(const AssetChoice& choice) {
+    const size_t frame = choice.name.find_first_of("/\\");
+    if (frame == std::string::npos) return {};
+    std::string source = displayPath(choice.source);
     while (source.rfind("..\\", 0) == 0) source.erase(0, 3);
     const size_t first = source.find('\\');
-    if (first == std::string::npos) return choice.path;
+    if (first == std::string::npos) return {};
     const std::string root = source.substr(0, first), rest = source.substr(first + 1);
     const size_t last = rest.find_last_of('\\');
     const std::string dir = last == std::string::npos ? std::string() : rest.substr(0, last);
@@ -443,12 +442,19 @@ std::string sourceSpriteFile(const std::string& projectRoot, const AssetChoice& 
     if (!dir.empty()) prefix += "_";
     prefix += stem + "_";
     const std::string key = choice.name.substr(frame + 1);
-    if (key.rfind(prefix, 0) != 0) return choice.path;
-    fs::path folder = u8path(projectRoot) / u8path(root);
+    if (key.rfind(prefix, 0) != 0 || key.size() == prefix.size()) return {};
+    fs::path folder = u8path(root);
     if (!dir.empty()) folder /= u8path(dir);
     folder /= u8path(stem);
+    return folder / u8path(key.substr(prefix.size()));
+}
+// 未打包的切图在工程的 <根名> 目录下。缺失时沿用所在目录、图集文件的回退顺序。
+std::string sourceSpriteFile(const std::string& projectRoot, const AssetChoice& choice) {
+    const auto relative = sourceSpriteRelativePath(choice);
+    if (relative.empty() || projectRoot.empty()) return choice.path;
+    const fs::path file = u8path(projectRoot) / relative;
+    const auto folder = file.parent_path();
     std::error_code ec;
-    const fs::path file = folder / u8path(key.substr(prefix.size()));
     if (fs::exists(file, ec)) return file.u8string();
     if (fs::exists(folder, ec)) return folder.u8string();
     return choice.path;
@@ -1037,7 +1043,10 @@ void Inspector::selectPending(const ordered_json& value, const std::string& labe
     picker_.pending = value;
     picker_.pendingLabel = displayPath(label);
     std::snprintf(picker_.pendingText, sizeof(picker_.pendingText), "%s", picker_.pendingLabel.c_str());
-    if (changed) startPreview(value, picker_.pendingLabel);
+    if (changed) {
+        picker_.previewAuto = true;
+        startPreview(value, picker_.pendingLabel);
+    }
     if (catalog_ && catalog_->ready && value.is_object()) {
         for (const auto& c : catalog_->choices) if (value.value("__uuid__", "") == c.uuid) {
             if (picker_.property.type == "cc.SpriteFrame" && picker_.search[0] != '\0')
@@ -1758,6 +1767,7 @@ void Inspector::openReferencePicker(int id, const std::string& path, const Prope
     std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
     std::snprintf(picker_.pendingText, sizeof(picker_.pendingText), "%s", picker_.pendingLabel.c_str());
     picker_.atlasReady = false; picker_.atlasScrollSelection = false; picker_.previewMode = 0;
+    picker_.previewAuto = true;
     setReferenceLog(display);
     resetPickerSearch();
     picker_.genericAsset = value.is_object() && value.contains("__uuid__");
@@ -3447,9 +3457,11 @@ void Inspector::drawAtlasTree(const AtlasTreeNode& node) {
 }
 void Inspector::spritePicker() {
     if (picker_.requested) { ImGui::OpenPopup("选择引用 · SpriteFrame"); picker_.requested = false; }
-    const ImVec2 display = ImGui::GetIO().DisplaySize;
-    const ImVec2 maximum(std::max(300.0f, display.x - 24 * scale_), std::max(300.0f, display.y - 24 * scale_));
-    ImGui::SetNextWindowSize(ImVec2(std::min(1600 * scale_, maximum.x), std::min(700 * scale_, maximum.y)), ImGuiCond_Appearing);
+    const auto* viewport = ImGui::GetMainViewport();
+    const ImVec2 maximum(std::max(1.0f, viewport->WorkSize.x - 24 * scale_),
+                        std::max(1.0f, viewport->WorkSize.y - 24 * scale_));
+    ImGui::SetNextWindowPos(viewport->GetWorkCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(1600 * scale_, maximum.x), std::min(900 * scale_, maximum.y)), ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(680 * scale_, maximum.x), std::min(480 * scale_, maximum.y)), maximum);
     bool windowOpen = true;
     if (!ImGui::BeginPopupModal("选择引用 · SpriteFrame", &windowOpen, ImGuiWindowFlags_NoSavedSettings)) {
@@ -3641,9 +3653,14 @@ void Inspector::spritePicker() {
                         const ImVec2 textPos(pos.x + (picker_.grid ? padding : imageWidth + padding * 3),
                             picker_.grid ? imageEnd.y + padding : pos.y + padding);
                         const float textWidth = cellWidth - (textPos.x - pos.x) - padding;
-                        clippedText(draw, textPos, textWidth, u8path(c.name).filename().u8string(), ImGui::GetColorU32(ImGuiCol_Text));
+                        const std::string frameName = u8path(c.name).filename().u8string();
+                        const auto sourceSprite = sourceSpriteRelativePath(c);
+                        const std::string sliceName = sourceSprite.empty() ? frameName : sourceSprite.filename().u8string();
+                        propertyLabels["asset-slice-name:" + c.uuid] = sliceName;
+                        propertyLabels["asset-frame-name:" + c.uuid] = frameName;
+                        clippedText(draw, textPos, textWidth, sliceName, ImGui::GetColorU32(ImGuiCol_Text));
                         clippedText(draw, ImVec2(textPos.x, textPos.y + ImGui::GetTextLineHeightWithSpacing()), textWidth,
-                                    c.source, ImGui::GetColorU32(ImGuiCol_TextDisabled));
+                                    frameName, ImGui::GetColorU32(ImGuiCol_TextDisabled));
                         ImGui::PopID();
                     }
                 }
@@ -3665,7 +3682,7 @@ void Inspector::spritePicker() {
             ImGui::PushID(i);
             const bool active = picker_.previewMode == i;
             if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-            if (ImGui::Button(modes[i])) picker_.previewMode = i;
+            if (ImGui::Button(modes[i])) { picker_.previewMode = i; picker_.previewAuto = false; }
             record("reference-zoom:" + std::to_string(i));
             if (active) ImGui::PopStyleColor();
             ImGui::PopID();
@@ -3690,10 +3707,17 @@ void Inspector::spritePicker() {
             ? 5 * ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2 : 0;
         const float canvas = std::max(40 * scale_, std::min(ImGui::GetContentRegionAvail().x,
             ImGui::GetContentRegionAvail().y - frame - ImGui::GetTextLineHeightWithSpacing() * 3 - detailsHeight - nineSliceHeight));
-        ImGui::BeginChild("##reference-preview-canvas", ImVec2(0, canvas), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+        // 自动模式始终容纳整图，不让上一张大图的滚动条挤压本张图的适应判断。
+        ImGui::BeginChild("##reference-preview-canvas", ImVec2(0, canvas), ImGuiChildFlags_None,
+            picker_.previewAuto ? ImGuiWindowFlags_NoScrollbar : ImGuiWindowFlags_HorizontalScrollbar);
         const ImRect canvasClip = ImGui::GetCurrentWindow()->InnerClipRect;
         controlRects["reference-preview-viewport"] = ImVec4(canvasClip.Min.x, canvasClip.Min.y, canvasClip.Max.x, canvasClip.Max.y);
         const ImVec2 avail = ImGui::GetContentRegionAvail(), origin = ImGui::GetCursorScreenPos();
+        if (picker_.previewAuto) {
+            ImGui::SetScrollX(0); ImGui::SetScrollY(0);
+            if (preview.active && !preview.loading && preview.error.empty() && preview.width > 0 && preview.height > 0)
+                picker_.previewMode = preview.width <= avail.x && preview.height <= avail.y ? 1 : 0;
+        }
         checkerboard(ImGui::GetWindowDrawList(), origin, ImVec2(origin.x + avail.x, origin.y + avail.y), 10 * scale_);
         if (!preview.active) ImGui::TextDisabled("未选择图片");
         else if (preview.loading) ImGui::TextDisabled("正在读取预览...");

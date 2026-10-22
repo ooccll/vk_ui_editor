@@ -194,6 +194,7 @@ private:
         // 左列图集树当前滚动位置，供自动化测试断言打开时已定位到当前图集。
         float atlasTreeScrollY = 0;
         int previewMode = 0;
+        bool previewAuto = true; // 切换图片恢复自动；手动选择倍率后保留至下次切换。
         bool nineSliceEditing = false;
         bool nineSliceLoaded = false;
         bool nineSliceDirty = false;

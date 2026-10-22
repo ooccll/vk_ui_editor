@@ -271,7 +271,7 @@ def source_sprite_map(exe):
     对应切图在 <工程根>/<根名>/<相对目录>/<图集名>/ 下（图集经 junction 挂在 assets 里）。
     单独用一个干净的工程目录：本套件前面的场景会在共享工程里堆很多资源，影响资源扫描结果。"""
     saved = (ui.OUT, ui.PROJECT, ui.PREFABS)
-    ui.OUT = saved[0] / "isolated"
+    ui.OUT = saved[0] / "isolated_source_names"
     ui.PROJECT = ui.OUT / "project"
     ui.PREFABS = ui.PROJECT / "assets" / "Prefab"
     ui.PREFABS.mkdir(parents=True, exist_ok=True)
@@ -279,16 +279,17 @@ def source_sprite_map(exe):
     (ui.PROJECT / "settings" / "project.json").write_text("{}", encoding="utf-8")
     try:
         frame_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, "picker-source-sprite"))
-        atlas = ui.PROJECT / "assets" / "Probe" / "ProbeAtlas.png.meta"
+        atlas = ui.PROJECT / "assets" / "UIAtlas2" / "Public" / "PublicButton" / "PublicButton1.png.meta"
         atlas.parent.mkdir(parents=True, exist_ok=True)
         atlas.write_text(json.dumps({
             "uuid": str(uuid.uuid5(uuid.NAMESPACE_URL, "picker-source-atlas")), "importer": "texture",
-            "subMetas": {"Probe_ProbeAtlas_Digit_A.png": {"uuid": frame_uuid, "width": 16, "height": 16,
-                "trimX": 0, "trimY": 0, "rotated": False, "sprite": "Digit_A"}}}, ensure_ascii=False),
+            "subMetas": {"UIAtlas2_Public_PublicButton_PublicButton1_Btn_FuncTion.png": {"uuid": frame_uuid, "width": 16, "height": 16,
+                "trimX": 0, "trimY": 0, "rotated": False, "sprite": "Btn_FuncTion"}}}, ensure_ascii=False),
             encoding="utf-8")
-        sprite = ui.PROJECT / "Probe" / "ProbeAtlas" / "Digit_A.png"
+        sprite = ui.PROJECT / "UIAtlas2" / "Public" / "PublicButton" / "PublicButton1" / "Btn_FuncTion.png"
         sprite.parent.mkdir(parents=True, exist_ok=True)
         Image.new("RGBA", (16, 16), (10, 200, 90, 255)).save(sprite)
+        Image.new("RGBA", (16, 16), (10, 200, 90, 255)).save(atlas.with_suffix(""))
 
         data = ui.fixture()
         data[12]["_spriteFrame"] = {"__uuid__": frame_uuid}
@@ -300,14 +301,93 @@ def source_sprite_map(exe):
         reveal = result["picker"]["revealCurrent"]
         assert reveal == str(sprite), (reveal, str(sprite))
         assert "/" not in reveal, reveal
+        assert result["propertyLabels"]["asset-slice-name:" + frame_uuid] == "Btn_FuncTion.png"
+        assert result["propertyLabels"]["asset-frame-name:" + frame_uuid] == "UIAtlas2_Public_PublicButton_PublicButton1_Btn_FuncTion.png"
 
         # 切图被改名/删除时退回打开它所在的目录，而不是图集文件。
         sprite.unlink()
         result, before, after = ui.run(exe, "picker_source_sprite_gone", open_picker, frames=126, data=data)
         assert before == after and not result["dirty"]
         assert result["picker"]["revealCurrent"] == str(sprite.parent), result["picker"]["revealCurrent"]
+        assert result["propertyLabels"]["asset-slice-name:" + frame_uuid] == "Btn_FuncTion.png"
+        listed, before, after = ui.run(exe, "picker_source_sprite_list",
+            open_picker + ui.click(104, "reference-list"), frames=126, data=data)
+        assert before == after and not listed["dirty"]
+        assert listed["propertyLabels"]["asset-slice-name:" + frame_uuid] == "Btn_FuncTion.png"
+        assert listed["propertyLabels"]["asset-frame-name:" + frame_uuid] == "UIAtlas2_Public_PublicButton_PublicButton1_Btn_FuncTion.png"
     finally:
         ui.OUT, ui.PROJECT, ui.PREFABS = saved
+
+
+def automatic_zoom(exe, open_picker):
+    # Keep all zoom fixtures visible; the main catalog intentionally contains 90+ frames.
+    saved = (ui.OUT, ui.PROJECT, ui.PREFABS)
+    ui.OUT = saved[0] / "isolated_zoom"
+    ui.PROJECT = ui.OUT / "project"
+    ui.PREFABS = ui.PROJECT / "assets" / "Prefab"
+    ui.PREFABS.mkdir(parents=True, exist_ok=True)
+    (ui.PROJECT / "settings").mkdir(exist_ok=True)
+    (ui.PROJECT / "settings" / "project.json").write_text("{}", encoding="utf-8")
+    try:
+        for name in ("ZFestival.png", "ZFestival.png.meta"):
+            (ui.PROJECT / "assets" / name).write_bytes((saved[1] / "assets" / name).read_bytes())
+        automatic_zoom_cases(exe, open_picker)
+    finally:
+        ui.OUT, ui.PROJECT, ui.PREFABS = saved
+
+
+def automatic_zoom_cases(exe, open_picker):
+    ids = {}
+    def add_image(name, size):
+        ids[name] = str(uuid.uuid5(uuid.NAMESPACE_URL, "picker-auto-" + name))
+        texture_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, "picker-auto-texture-" + name))
+        source = ui.PROJECT / "assets" / ("Auto" + name + ".png")
+        Image.new("RGBA", size, (30, 180, 90, 255)).save(source)
+        source.with_suffix(".png.meta").write_text(json.dumps({"uuid": texture_uuid,
+            "importer": "texture", "subMetas": {name: {"uuid": ids[name],
+            "rawTextureUuid": texture_uuid, "width": size[0], "height": size[1],
+            "trimX": 0, "trimY": 0, "sprite": name, "rotated": False}}}), encoding="utf-8")
+    for name, size in [("Wide", (1024, 32)), ("Tall", (32, 1024)), ("Medium", (300, 300))]:
+        add_image(name, size)
+    all_frames = open_picker + ui.click(100, "atlas-choice:all")
+    for name in ("Wide", "Tall"):
+        result, before, after = ui.run(exe, "picker_auto_" + name,
+            all_frames + ui.click(104, "asset-choice:" + ids[name]), frames=140)
+        unchanged(result, before, after)
+        assert result["picker"]["previewMode"] == 0
+        rect, viewport = (result["controls"][key] for key in ("reference-preview", "reference-preview-viewport"))
+        assert viewport[0] - 1 <= rect[0] < rect[2] <= viewport[2] + 1
+        assert viewport[1] - 1 <= rect[1] < rect[3] <= viewport[3] + 1
+    # Exactly filling the preview remains 1x; one pixel too wide switches to fit.
+    exact = (int(viewport[2] - viewport[0]), int(viewport[3] - viewport[1]))
+    for name, size, mode in [("Exact", exact, 1), ("Over", (exact[0] + 1, exact[1]), 0)]:
+        add_image(name, size)
+        result, _, _ = ui.run(exe, "picker_auto_" + name,
+            all_frames + ui.click(104, "asset-choice:" + ids[name]), frames=140)
+        assert result["picker"]["previewMode"] == mode
+    manual = all_frames + ui.click(104, "asset-choice:" + ids["Wide"]) + ui.click(120, "reference-zoom:3")
+    result, _, _ = ui.run(exe, "picker_auto_manual", manual, frames=140)
+    assert result["picker"]["previewMode"] == 3
+    switched = manual + ui.click(128, "asset-choice:" + ui.INITIAL_SPRITE_UUID)
+    result, _, _ = ui.run(exe, "picker_auto_switch_small", switched, frames=152)
+    assert result["picker"]["previewMode"] == 1
+    rect = result["controls"]["reference-preview"]
+    assert rect[2] - rect[0] == rect[3] - rect[1] == 48
+    same = switched + ui.click(136, "reference-zoom:2") + ui.click(144, "asset-choice:" + ui.INITIAL_SPRITE_UUID)
+    result, _, _ = ui.run(exe, "picker_auto_same_selection", same, frames=164)
+    assert result["picker"]["previewMode"] == 2
+    result, _, _ = ui.run(exe, "picker_auto_reopen", manual + key(128, "escape") +
+        ui.click(136, "12:/_spriteFrame:choose"), frames=170)
+    assert result["picker"]["previewMode"] == 1
+    medium = all_frames + ui.click(104, "asset-choice:" + ids["Medium"])
+    resize = [{"frame": 122, "op": "window-size", "name": "选择引用 · SpriteFrame", "width": 680, "height": 480}]
+    small, _, _ = ui.run(exe, "picker_auto_resize_small", medium + resize, frames=150)
+    assert small["picker"]["previewMode"] == 0
+    large, _, _ = ui.run(exe, "picker_auto_resize_large", medium + resize + [
+        {"frame": 138, "op": "window-size", "name": "选择引用 · SpriteFrame", "width": 1600, "height": 900}], frames=170)
+    assert large["picker"]["previewMode"] == 1
+    fixed, _, _ = ui.run(exe, "picker_auto_resize_manual", medium + ui.click(116, "reference-zoom:2") + resize, frames=150)
+    assert fixed["picker"]["previewMode"] == 2
 
 
 def main():
@@ -336,7 +416,14 @@ def main():
         assert controls["reference-clear"][2] < controls["reference-close"][0]
         image = Image.open(ui.OUT / (name + ".png"))
         preview = controls["reference-preview"]
-        assert preview[2] - preview[0] > 48
+        assert result["picker"]["previewMode"] == 1
+        assert preview[2] - preview[0] == preview[3] - preview[1] == 48
+        window = controls["reference-window"]
+        assert abs(window[0] + window[2] - image.width) <= 2, window
+        assert abs(window[1] + window[3] - image.height) <= 2, window
+        assert abs(window[3] - window[1] - min(900 * scale, image.height - 24 * scale)) <= 1, window
+        assert result["propertyLabels"]["asset-slice-name:" + ui.SPRITE_UUID] == "Preview"
+        assert result["propertyLabels"]["asset-frame-name:" + ui.SPRITE_UUID] == "Preview"
         assert color_at(image, preview, 0.5, 0.2)[0] > 150
         corner = color_at(image, preview, 0.02, 0.02)
         assert max(corner) - min(corner) < 15, corner
@@ -555,6 +642,7 @@ def main():
     open_dir_menu(args.exe, choose)
     readonly_property(args.exe)
     source_sprite_map(args.exe)
+    automatic_zoom(args.exe, open_picker)
     print("All reference picker scenarios passed:", ui.OUT)
 
 
