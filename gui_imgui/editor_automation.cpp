@@ -172,7 +172,7 @@ int runSelftest(Application& app, SessionState& session, WorkspaceState& st, con
         if (options.devLaunchDyn < static_cast<int>(st.search.dynRows.size())) {
             const DynamicRow row = st.search.dynRows[options.devLaunchDyn];
             try {
-                openDynamicWidgetNewInstance(st, row);
+                openDynamicWidgetNewInstance(app, st, row);
                 std::printf("launch-dyn ok name=%s target=%s\n", row.name.c_str(),
                             (row.path.empty() ? row.luaPath : row.path).c_str());
             } catch (const std::exception& e) {

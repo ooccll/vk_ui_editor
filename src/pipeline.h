@@ -3,6 +3,7 @@
 #include "asset_index.h"
 #include "diagnostics.h"
 #include "prefab_tree.h"
+#include "font_resolve.h"
 
 namespace pr {
 
@@ -22,6 +23,7 @@ struct PipelineOptions {
     const PreviewPlacement* previewPlacement = nullptr;
     // 结构化诊断（字体无法解析/无法度量等），不进入对拍状态 JSON
     std::vector<Diagnostic>* diagnostics = nullptr;
+    PreviewFontOverride previewFont;
 };
 
 // 等价于 core.prepare_prefab_layout(root, canvas_w, canvas_h, cocos_canvas=True)

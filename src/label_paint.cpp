@@ -77,7 +77,7 @@ bool paintLabel(const LabelLayout& layout, const LabelPaintInput& input, ITextRa
     for (size_t i = 0; i < lineCount; i++) {
         const std::string& line = layout.lines[i];
         const double x = layout.positions[i].first;
-        const double baseline = layout.positions[i].second;
+        const double baseline = layout.positions[i].second - input.font.offsetY;
         const double advance = layout.widths[i];
         const bool italic = (layout.flags & 2) != 0;
 

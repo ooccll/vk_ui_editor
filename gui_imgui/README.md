@@ -24,6 +24,12 @@ EXE 不再内嵌、释放或默认加载 Skia DLL；单独复制 EXE 即可运�
 `--preview-text-backend native|freetype|skia|cocos` 可显式切换；`skia/cocos` 仅用于对照，
 需要外部 `libSkiaSharp.dll`（可用 `PREFAB_PREVIEW_SKIA_DLL` 指定）。
 CPU/GPU 预览、分页后台准备和文字边界测量共用当前选择。CLI 默认仍为 `freetype`。
+
+“查看 → 游戏界面字体”可在“按 Prefab 原字体”、方正北魏楷书简体、方正黑体、小米 Sans 之间切换，
+即时刷新所有分页并保存选择。默认从工程 `assets/Fonts/Base` 或客户端 `mui/Fonts/Base` 读取字体，
+也可选择字体目录；只覆盖界面字体 ID 0，独立字体、战斗字体和 BMFont 保留原样。
+切换影响预览与界面截图，不改写 prefab 或切图导出。详见 [游戏字体切换](../doc/GAME_FONT_PREVIEW.md)。
+
 `native` 是游戏文字效果的候选方案：暂时复用已有断行和布局，具体参数与真实客户端的效果一致性
 尚未验证，按用户要求留待后续手动验证。详见 [原生文字方案](../doc/NATIVE_TEXT_BACKEND.md)。
 

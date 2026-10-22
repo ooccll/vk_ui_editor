@@ -68,6 +68,8 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
         const bool viewMenuOpen = ImGui::BeginMenu("查看");
         recordUiControl(st, "menu-view");
         if (viewMenuOpen) {
+            drawGameFontMenu(app, st);
+            ImGui::Separator();
             if (ImGui::MenuItem("移动变换工具", nullptr, &st.canvas.moveToolEnabled)) {
                 finishMoveDrag(st);
                 st.canvas.movePlacementReady = false;

@@ -739,7 +739,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             // 复用已存 layout 时参考实现只调 _resolve_truetype_font_path（**不走**系统字体族
             // 回退）：系统字体的 Label 在这里会落到 _get_font 的默认链（本机是 msyh），
             // 于是"布局按 fontFamily 量、字形按默认链画"。这一点与重算分支不同，必须照抄。
-            fontFile = context.raster && context.raster->usesEngineCanvas()
+            fontFile = !node.previewFontFile.empty() ? node.previewFontFile : context.raster && context.raster->usesEngineCanvas()
                 ? node.labelFontFile : acquireFont(resolveTruetypeFontPath(data, *context.index)).file;
         }
         // 探测扩展画布但不重排：同步平移像素笔位和绘制偏移，文档位置保持不变。
@@ -766,7 +766,8 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
         const double opacity = !gpuProbe&&cacheMode==2 ? effectiveOpacity : 255.0;
         LabelPaintInput input;
         input.font.file = fontFile;
-        input.font.systemFontFamily = paintSystemFontFamily(data);
+        input.font.systemFontFamily = node.previewFontFile.empty() ? paintSystemFontFamily(data) : "";
+        input.font.offsetY = node.previewFontOffsetY;
         input.color[0] = static_cast<uint8_t>(node.colorR);
         input.color[1] = static_cast<uint8_t>(node.colorG);
         input.color[2] = static_cast<uint8_t>(node.colorB);
@@ -875,8 +876,9 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             // 解析不到文件时由 _get_font 落到默认字体链，所以必须过 acquireFont（直接用空路径
             // 会让 loadFontTables 失败并整图报错）
             input.font.file =
-                acquireFont(resolveFontRefPath(richComp->json(), *context.index)).file;
-            input.font.systemFontFamily = paintSystemFontFamily(richComp->json(),true);
+                acquireFont(node.previewFontFile.empty() ? resolveFontRefPath(richComp->json(), *context.index) : node.previewFontFile).file;
+            input.font.systemFontFamily = node.previewFontFile.empty() ? paintSystemFontFamily(richComp->json(),true) : "";
+            input.font.offsetY = node.previewFontOffsetY;
             input.textOpacity = 255.0;
             input.imageOpacity = context.options.probeSemantic&&context.options.probeGpuText ? 255.0 : effectiveOpacity;
             input.nativeCanvas = nativeCanvas;
@@ -1457,7 +1459,8 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
             layout=&fresh;
         }
         LabelPaintInput input;input.font.file=fontFile;
-        input.font.systemFontFamily=paintSystemFontFamily(label->json());
+        input.font.systemFontFamily=source.previewFontFile.empty()?paintSystemFontFamily(label->json()):"";
+        input.font.offsetY=source.previewFontOffsetY;
         input.color[0]=uint8_t(source.colorR);input.color[1]=uint8_t(source.colorG);
         input.color[2]=uint8_t(source.colorB);input.color[3]=uint8_t(source.colorA);
         if (probeOptions) {

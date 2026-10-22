@@ -79,6 +79,9 @@ struct Node {
     bool hasLabelLayout = false;
     std::shared_ptr<LabelLayout> labelLayout;
     std::string labelFontFile;   // acquireFont 实际落到的字体文件（绘制用）
+    // GUI game-font override, resolved before layout; never serialized.
+    std::string previewFontFile;
+    double previewFontOffsetY = 0;
     std::shared_ptr<RichLayout> richLayout;
 
     // 组件查找（对应 PrefabNode.get_component / get_enabled_component / get_components）

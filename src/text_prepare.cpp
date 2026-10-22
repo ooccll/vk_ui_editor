@@ -81,7 +81,8 @@ bool measureLabelSize(Node* node, const AssetIndex& index, TextRefresh& refresh,
         if (fontFileOut != nullptr) *fontFileOut = cached->second.second;
         return out.measured;
     }
-    const std::string fontFile = textComponentFontFile(label->json(), index, /*labelMode=*/true);
+    const std::string fontFile = node->previewFontFile.empty()
+        ? textComponentFontFile(label->json(), index, /*labelMode=*/true) : node->previewFontFile;
     const FontHandle& handle = acquireFont(fontFile);
     if (handle.tables == nullptr) {
         Diagnostic d("warning", "font-unavailable", "text-measure",
@@ -117,7 +118,8 @@ bool measureRichTextLayout(Node* node, const AssetIndex& index, TextRefresh& ref
         return true;
     }
     const ordered_json& data = rich->json();
-    const std::string fontFile = textComponentFontFile(data, index, /*labelMode=*/false);
+    const std::string fontFile = node->previewFontFile.empty()
+        ? textComponentFontFile(data, index, /*labelMode=*/false) : node->previewFontFile;
     const FontHandle& handle = acquireFont(fontFile);
     if (handle.tables == nullptr) {
         Diagnostic d("warning", "font-unavailable", "text-measure",

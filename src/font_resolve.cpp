@@ -1,6 +1,7 @@
 // font_resolve.cpp — 文本组件 → 字体文件 → 裸表（对应 renderer 的字体解析与 _get_font）
 #include "font_resolve.h"
 #include "json_util.h"
+#include "prefab_tree.h"
 
 #include <algorithm>
 #include <cctype>
@@ -87,6 +88,26 @@ std::string stripTags(const std::string& text) {
 }
 
 } // namespace
+
+void applyPreviewFontOverride(Node* root, const AssetIndex& index,
+                              const PreviewFontOverride& font) {
+    if (!root) return;
+    root->previewFontFile.clear();
+    root->previewFontOffsetY = 0;
+    auto* text = root->label() ? root->label() : root->richText();
+    auto* ext = root->getComponent("cc.LabelExt");
+    // CreatorReader.fbs defaults fontID to 0. -1 keeps a private font;
+    // 1 belongs to the client's independent battle-text setting.
+    const int id = ext ? intOr(member(ext->json(), "fontID"), 0) : 0;
+    if (text && id == 0 && !font.file.empty()) {
+        const auto original = toLower(resolveFontRefPath(text->json(), index));
+        if (pathExtension(original) != ".fnt") {
+            root->previewFontFile = font.file;
+            root->previewFontOffsetY = font.offsetY;
+        }
+    }
+    for (auto* child : root->children) applyPreviewFontOverride(child, index, font);
+}
 
 bool textUsesSystemFont(const ordered_json& data) {
     const ordered_json& v = firstNonNull(data, "_isSystemFontUsed", "_N$isSystemFontUsed");

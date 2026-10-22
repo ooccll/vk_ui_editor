@@ -1,6 +1,7 @@
 #pragma once
 // dynamic_widgets.h — Lua 动态子控件注入与元数据（对应 core._inject_dynamic_widgets 等）
 #include "prefab_tree.h"
+#include "font_resolve.h"
 
 #include <set>
 
@@ -10,6 +11,7 @@ struct InjectOptions {
     bool showConditional = true;
     // 与 Python log_fn 对应；为空表示不记录日志（不影响注入结果）
     std::function<void(const std::string&)> log;
+    PreviewFontOverride previewFont;
 };
 
 // 对应 core._inject_dynamic_widgets_recursive：自 prefab 根逐节点注入动态子控件。

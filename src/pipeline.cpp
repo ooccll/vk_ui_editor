@@ -52,6 +52,7 @@ void preparePrefabLayout(PrefabTree& tree, const std::string& prefabPath,
 
     const std::shared_ptr<const AssetIndex> indexRef = AssetIndex::forPrefab(prefabPath);
     const AssetIndex& index = *indexRef;
+    applyPreviewFontOverride(root, index, opt.previewFont);
     TextRefresh refresh;
     refresh.diagnostics = opt.diagnostics;
 

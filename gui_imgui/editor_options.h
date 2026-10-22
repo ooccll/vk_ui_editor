@@ -57,6 +57,7 @@ struct ApplicationOptions {
     int shotFrames = 3;
     bool gpuPreviewEnabled = true;
     std::string previewTextBackend = "native";
+    std::string gameFontStyle, gameFontDirectory;
 };
 
 // 保留 Windows 宽字符参数与 argc 的原有边界判定。

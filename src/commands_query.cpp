@@ -581,7 +581,7 @@ ordered_json buildTextFacts(pr::Node* node, const ordered_json& stateEntry,
             if (type == "cc.Label") {
                 const std::string measureFile = node != nullptr ? node->labelFontFile : "";
                 const std::string drawFile = pr::acquireFont(
-                    pr::resolveTruetypeFontPath(data, index)).file;
+                    node && !node->previewFontFile.empty() ? node->previewFontFile : pr::resolveTruetypeFontPath(data, index)).file;
                 font["measureFile"] = measureFile.empty() ? ordered_json()
                                                           : ordered_json(measureFile);
                 font["drawFile"] = drawFile.empty() ? ordered_json() : ordered_json(drawFile);
@@ -589,9 +589,13 @@ ordered_json buildTextFacts(pr::Node* node, const ordered_json& stateEntry,
                     && measureFile != drawFile;
             } else {
                 const std::string file = pr::acquireFont(
-                    pr::textComponentFontFile(data, index, /*labelMode=*/false)).file;
+                    node && !node->previewFontFile.empty() ? node->previewFontFile : pr::textComponentFontFile(data, index, /*labelMode=*/false)).file;
                 font["file"] = file.empty() ? ordered_json() : ordered_json(file);
             }
+        }
+        if (node && !node->previewFontFile.empty()) {
+            font["previewOverrideFile"] = node->previewFontFile;
+            font["previewOffsetY"] = node->previewFontOffsetY;
         }
         item["font"] = font;
 

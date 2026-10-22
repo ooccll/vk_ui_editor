@@ -60,7 +60,7 @@ bool renderTextFragment(const std::string& text, const RichStyle& style,
     // 画布底：一个 alpha 的填充色（避免纹理边缘渗色）
     Image image(width, height, fill[0], fill[1], fill[2], engine.usesNativeFontProfile()?0:1);
 
-    const double baseline = outline + (lineHeight - style.size) / 2.0 + style.size * 0.87;
+    const double baseline = outline + (lineHeight - style.size) / 2.0 + style.size * 0.87 - font.offsetY;
     const int boldExtra = style.bold
         ? std::max(1, static_cast<int>(std::nearbyint(style.size / 32.0))) : 0;
     const double stroke = (glyphOnly ? 0 : outline) + boldExtra;

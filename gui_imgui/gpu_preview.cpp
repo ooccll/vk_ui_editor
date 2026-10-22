@@ -794,6 +794,8 @@ struct GpuPreview::Impl {
         if (!options->showText || (!n.label() && !n.richText())) return true;
         ordered_json signature=ordered_json::array({n.width,n.height,n.anchorX,n.anchorY,n.colorR,n.colorG,n.colorB,n.colorA,n.labelFontFile});
         signature.push_back(options->textRasterBackend);
+        signature.push_back(n.previewFontFile);
+        signature.push_back(n.previewFontOffsetY);
         for (auto& c:n.comps) if (c.type=="cc.Label" || c.type=="cc.RichText" || c.type=="cc.LabelOutline" || c.type=="cc.LabelShadow" || c.type=="cc.LabelExt") {
             auto data=c.json(); data.erase("node"); data.erase("_id"); signature.push_back(std::move(data));
         }

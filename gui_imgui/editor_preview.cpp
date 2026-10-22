@@ -344,6 +344,11 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
     broadcastDocumentChanges(app);
     }
     frame.po = pr::PipelineOptions{};
+    if (!resolveGameFont(app.gameFont, frame.abs, frame.po.previewFont, frame.err)) {
+        app.gameFontError = frame.err;
+        logLine(st, "[字体] " + frame.err);
+        return false;
+    }
     frame.po.canvasW = static_cast<double>(st.canvas.previewCanvasWidth);
     frame.po.canvasH = static_cast<double>(st.canvas.previewCanvasHeight);
     frame.po.cocosCanvas = st.preview.cocosCanvas;             // 与 render 子命令同口径（本版默认 false，见 WorkspaceState 注释）
@@ -403,6 +408,7 @@ void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRender
     if (st.preview.injectLua) {
         pr::ProfScope _p("gui.injectLua");
         pr::InjectOptions inject;
+        inject.previewFont = frame.po.previewFont;
         inject.showConditional = true;
         pr::injectDynamicWidgetsRecursive(frame.tree->root, (*frame.tree), frame.abs, inject);
         buildDynamicRows(st, pr::collectDynamicWidgetRecords(frame.tree->root), frame.abs);

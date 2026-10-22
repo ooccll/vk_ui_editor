@@ -97,6 +97,7 @@ std::string analysisContextKey(const std::vector<LuaScriptCall>* callContexts) {
 
 struct InjectContext {
     ProjectPaths paths;
+    PreviewFontOverride previewFont;
     bool showConditional = true;
     const std::function<void(const std::string&)>* log = nullptr;
     PrefabTree* holder = nullptr;
@@ -174,6 +175,7 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
                 AssetIndex::forPrefab(prefabPath->u8string());
             const AssetIndex& index = *indexRef;
             TextRefresh refresh;
+            applyPreviewFontOverride(childTree->root, index, ctx.previewFont);
             prepareSpriteSizesForTree(childTree->root, index);
             prepareTextLayout(childTree->root, index, refresh);
             std::function<void(Node*)> textMeasure = [&](Node* node) {
@@ -239,6 +241,7 @@ void injectDynamicWidgetsRecursive(Node* root, PrefabTree& holder, const std::st
     if (root == nullptr) return;
     InjectContext ctx;
     ctx.paths = detectProjectPaths(prefabPath);
+    ctx.previewFont = opt.previewFont;
     ctx.showConditional = opt.showConditional;
     ctx.log = &opt.log;
     ctx.holder = &holder;

@@ -47,6 +47,13 @@ void loadGuiState(Application& app, WorkspaceState& st, bool preferencesOnly ) {
         return;   // 损坏的状态文件按「无状态」处理（同原版）
     }
     if (!doc.is_object()) return;
+    if (const auto& font = pr::member(doc, "game_font"); font.is_object()) {
+        const auto style = pr::strOr(pr::member(font, "style"), "prefab");
+        if (validGameFontStyle(style)) {
+            app.gameFont.style = style;
+            app.gameFont.directory = pr::strOr(pr::member(font, "directory"), "");
+        }
+    }
     if (doc.contains("atlas_tools")) atlas::loadPreferences(doc["atlas_tools"]);
     loadRecentModified(app, doc);
     loadAiPreferences(app, doc.value("ai", ordered_json::object()));
@@ -83,6 +90,7 @@ void loadGuiState(Application& app, WorkspaceState& st, bool preferencesOnly ) {
 void saveGuiState(Application& app, const WorkspaceState& st) {
     if (st.disableState) return;
     ordered_json doc = sessionStateJson(app, st);
+    doc["game_font"] = {{"style", app.gameFont.style}, {"directory", app.gameFont.directory}};
     doc["atlas_tools"] = atlas::preferences();
     doc["ai"] = aiPreferences(app);
     doc["reference_search_history"] = inspector::searchHistoryJson();

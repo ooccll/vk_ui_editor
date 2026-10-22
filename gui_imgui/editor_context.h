@@ -2,6 +2,7 @@
 #include "editor_types.h"
 #include <functional>
 #include "editor_workspace_load.h"
+#include "editor_game_font.h"
 
 namespace editor {
 struct PrefabRefreshService;
@@ -46,6 +47,9 @@ struct BackgroundJobs {
 struct Application {
     PlatformState platform;
     ThemeState theme;
+    GameFontSettings gameFont;
+    std::string gameFontError;
+    uint64_t gameFontGeneration = 0;
     std::string aboutVersionTime;
     SessionState session;
     bool sessionReady = false;

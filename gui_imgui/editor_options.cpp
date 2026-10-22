@@ -1,6 +1,7 @@
 #include "editor_common.h"
 #include "editor_options.h"
 #include "editor_platform.h"
+#include "editor_game_font.h"
 
 namespace editor {
 #ifndef EDITOR_ENABLE_GUI_TESTS
@@ -80,6 +81,13 @@ int parseApplicationOptions(int argc, const std::vector<std::string>& args, Appl
             }
             options.previewTextBackend=args[++i];
         }
+        else if (a == "--game-font") {
+            if (i+1>=argCount || !validGameFontStyle(args[i+1])) {
+                std::fprintf(stderr,"--game-font requires prefab, beiwei, heiti or misans\n"); return 2;
+            }
+            options.gameFontStyle=args[++i];
+        }
+        else if (a == "--game-font-directory" && i+1<argCount) options.gameFontDirectory=args[++i];
         else if (a == "--animation-play") options.devAnimationAutoPlay = true;
         else if (a == "--animation-benchmark" && i+1<argCount) { options.animationBenchmark=args[++i];options.devAnimationAutoPlay=true; }
         else if (a == "--sfx-backend") {

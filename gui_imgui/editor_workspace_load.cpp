@@ -33,6 +33,8 @@ struct LoadTask {
     std::atomic<bool> foreground{false};
     bool gpu = true, memoryDeferred = false;
     std::string textBackend = "native";
+    GameFontSettings gameFont;
+    uint64_t gameFontGeneration = 0;
     int stage = 0;
     std::string path, root, inputIndexPath, expectedIdentity, error, fallback;
     std::weak_ptr<inspector::EditDocument> expectedDocument;
@@ -84,6 +86,7 @@ void prepareLayout(LoadTask& task) {
     auto& tree = *st.preview.previewTree;
     if (!pr::parsePrefabTreeData(st.editDocument->doc.arr, tree, task.error)) return;
     pr::PipelineOptions options;
+    if (!resolveGameFont(task.gameFont, task.path, options.previewFont, task.error)) return;
     options.canvasW = st.canvas.previewCanvasWidth;
     options.canvasH = st.canvas.previewCanvasHeight;
     options.cocosCanvas = st.preview.cocosCanvas;
@@ -103,6 +106,7 @@ void prepareLayout(LoadTask& task) {
     st.canvas.movePlacementPath = task.path;
     if (st.preview.injectLua) {
         pr::InjectOptions inject; inject.showConditional = true;
+        inject.previewFont = options.previewFont;
         pr::injectDynamicWidgetsRecursive(tree.root, tree, task.path, inject);
         buildDynamicRows(st, pr::collectDynamicWidgetRecords(tree.root), task.path);
         buildDynamicGeometry(st, pr::collectDynamicWidgetGeometry(tree.root, st.selection.hiddenNodes,
@@ -345,6 +349,8 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     task->searchGeneration = workspaceSearchCatalogGeneration();
     task->foreground = foreground; task->gpu = app.platform.gpuPreviewEnabled;
     task->textBackend = app.platform.previewTextBackend;
+    task->gameFont = app.gameFont;
+    task->gameFontGeneration = app.gameFontGeneration;
     task->started = workspaceLoadClockMs();
     auto& copy = *task->prepared;
     copy.workspaceId = st.workspaceId; copy.prefabRoot = st.prefabRoot;
@@ -406,6 +412,7 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
 }
 
 static bool taskCurrent(Application& app, const WorkspaceState& st, const LoadTask& task) {
+    if (task.gameFontGeneration != app.gameFontGeneration) return false;
     if (st.loading.generation != task.generation || st.pendingRestore != task.path || st.prefabRoot != task.root ||
         st.search.directoryGeneration != task.directoryGeneration || st.search.indexPath != task.inputIndexPath ||
         workspaceSearchCatalogGeneration() != task.searchGeneration ||

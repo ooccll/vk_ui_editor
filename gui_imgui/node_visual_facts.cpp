@@ -147,6 +147,7 @@ ordered_json nodeTextMetrics(WorkspaceState& st,int id) {
             {"declaredFontSize",pr::numOr(pr::firstNonNull(d,"_fontSize","_N$fontSize"),26)},
             {"overflowMode",pr::intOr(pr::firstNonNull(d,"_N$overflow","_overflow"),0)}};
         m["object"]={{"id",c->sourceIndex},{"token",st.editDocument->objectToken(c->sourceIndex)}};
+        if(!n->previewFontFile.empty())m["previewFont"]={{"file",n->previewFontFile},{"offsetY",n->previewFontOffsetY}};
         double width=0,height=0;auto sizes=ordered_json::array();size_t lines=0;
         if(c->type=="cc.RichText"&&n->richLayout) {
             const auto& layout=*n->richLayout;lines=layout.lines.size();height=layout.height;

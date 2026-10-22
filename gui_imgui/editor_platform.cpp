@@ -518,7 +518,7 @@ static std::string exePathU8() {
 // 对应 gui.py._open_dynamic_widget_external：**新运行一个本工具实例**打开该动态控件。
 // 子实例带 --prefab-root 与 --no-state（原版靠「带初始 prefab 时禁用状态保存」达到同样目的，
 // 避免子窗口退出时覆盖父窗口的 gui_state.json），并用 --preview-state 继承当前预览选项。
-void openDynamicWidgetNewInstance(const WorkspaceState& st, const DynamicRow& row) {
+void openDynamicWidgetNewInstance(Application& app, const WorkspaceState& st, const DynamicRow& row) {
     const std::string target = row.path.empty() ? row.luaPath : row.path;
     std::error_code ec;
     if (target.empty()
@@ -534,6 +534,9 @@ void openDynamicWidgetNewInstance(const WorkspaceState& st, const DynamicRow& ro
                 quoteWindowsArg(u8path(st.prefabRoot).wstring());
     }
     args += L" " + quoteWindowsArg(L"--no-state");
+    args += L" --game-font " + quoteWindowsArg(u8path(app.gameFont.style).wstring());
+    if (!app.gameFont.directory.empty())
+        args += L" --game-font-directory " + quoteWindowsArg(u8path(app.gameFont.directory).wstring());
     const std::string stateJson = buildPreviewStateJson(st).dump(-1);
     args += L" " + quoteWindowsArg(L"--preview-state") + L" " +
             quoteWindowsArg(u8path(stateJson).wstring());

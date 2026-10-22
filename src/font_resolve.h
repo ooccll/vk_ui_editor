@@ -5,6 +5,15 @@
 
 namespace pr {
 
+struct Node;
+// Per-preview value, copied into background jobs; never changes prefab data.
+struct PreviewFontOverride {
+    std::string file;
+    double offsetY = 0;
+};
+void applyPreviewFontOverride(Node* root, const AssetIndex& index,
+                              const PreviewFontOverride& font);
+
 // _first_non_none(data, "_isSystemFontUsed", "_N$isSystemFontUsed", default=True) 的布尔值
 bool textUsesSystemFont(const ordered_json& data);
 std::string paintSystemFontFamily(const ordered_json& data, bool richText = false);

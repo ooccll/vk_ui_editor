@@ -66,6 +66,8 @@ WorkspaceState& initializeSession(Application& app, SessionState& session, const
         session.restoreState = ordered_json(); st.restoreWorkspace = ordered_json(); st.pendingRestore.clear();
     }
     updateWindowTitle(app, st);
+    if (!options.gameFontStyle.empty()) app.gameFont.style = options.gameFontStyle;
+    if (!options.gameFontDirectory.empty()) app.gameFont.directory = options.gameFontDirectory;
 
     return st;
 }
