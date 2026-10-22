@@ -80,6 +80,17 @@ def main():
         register(8),command(10,'node.query',{'detail':'compact','properties':[{'keys':['position']}]}),edit(12),
         query(14,[1,2,3,4]),command(16,'reference.update',{'object':{'id':-2},'x':1}),edit(18)])
     assert r[2]['error']['code']==r[-1]['error']['code']=='reference_layout_required'
+    report,r=run('pending_blocks_save_and_cut',[
+        register(8,True),command(10,'document.save',{}),command(12,'node.cut',{'nodes':[{'id':2}]}),
+        tool(14,'get_context',args={})])
+    assert r[1]['error']['code']==r[2]['error']['code']=='reference_registration_required'
+    assert r[3]['revision']==1 and report['document']==data and not report['dirty']
+    _,r=run('registration_receipt_does_not_clear_failed_intent',[
+        register(8,record='good'),register(10,requestFrom='good'),edit(12),
+        register(14,True,requestFrom='good'),edit(16),register(18),query(20,[1,2,3,4]),edit(22)])
+    assert r[1]['replayed'] and r[2]['error']['code']=='reference_layout_required'
+    assert r[3]['error']['code']=='duplicate_request' and r[4]['error']['code']=='reference_registration_required'
+    assert r[-1]['ok']
     print('PASS failed registration is sticky; mutation/finish blocked; exact groups; fresh complete parent-child prereads')
 
 
