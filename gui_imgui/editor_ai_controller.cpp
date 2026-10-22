@@ -410,6 +410,8 @@ static void aiCompletionMessage(Application& app, const std::string& prefix) {
         message.text += "\n" + result.label + "：" + (count ? std::to_string(result.batches.size()) + " 批修改" : "本轮无修改") +
             (result.dirty ? "；结束时有未保存修改" : "；结束时无未保存修改");
         const auto state=app.ai.commands.verificationStatus(binding.first);
+        if(!state["referenceReview"]["groups"].empty())message.text += state["referenceReview"].value("required",true)
+            ? "；参考图复核未完成" : "；已完成局部复核，AI 判断符合";
         if(count)message.text += state.value("required",false) ? "；未完成验收" : "；已读取最新验收依据";
         for(const auto& entry:state["documents"])for(const auto& limit:entry["limitations"])message.text += "；"+limit.get<std::string>();
         message.documents.push_back(std::move(result));
@@ -516,6 +518,9 @@ static ordered_json aiFailure(const std::string& message) {
 
 static ordered_json aiToolResponse(ordered_json result) {
     ordered_json content = ordered_json::array();
+    if(result.contains("content")&&result["content"].is_array()) {
+        content=result["content"];result.erase("content");
+    }
     if (result.contains("data") && result["data"].is_object() && result["data"].contains("content")) {
         content = result["data"]["content"]; result["data"].erase("content");
     }
@@ -1079,6 +1084,8 @@ static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, i
     return out;
 }
 
+#include "editor_reference_review.inl"
+
 void pollAiTasks(Application& app) {
     pollCommandHost(app);
     for (auto& pref : app.ai.preferences) if (pref.discovery) for (const auto& event : pref.discovery->drainEvents()) {
@@ -1375,6 +1382,8 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
         }
         return result;
     };
+    app.ai.commands.referenceReviewStamp = [&app](const std::string& document){return aiReviewStamp(app,document);};
+    app.ai.commands.referenceReview = [&app](const ordered_json& args){return aiReviewHost(app,args);};
     app.ai.commands.captureScreenshot = [&app](const ordered_json& args) -> ordered_json {
         auto* view = aiViewForArgs(app, args); if (!view) throw std::runtime_error("目标文档已关闭");
         return aiCachedVisual(app, *view, "screenshot", args, [&]() -> ordered_json {

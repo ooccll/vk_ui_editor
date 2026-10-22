@@ -388,7 +388,7 @@ void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std
     resolvedTargets_.clear();
     extendedTask_ = taskFinished_ = false;
     changes_ = ordered_json::array();
-    verification_.clear();
+    verification_.clear(); referenceReviews_.clear();
     turnId_.clear(); permission_ = Permission::AutoEdit;
     selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
     if (finished_ || document_ != document || (document && boundDocumentId_ != document->identity())) {
@@ -450,7 +450,7 @@ void EditorCommands::configureTurn(std::string turnId, Permission permission, st
     resolvedTargets_.clear();
     extendedTask_ = taskFinished_ = false;
     changes_ = ordered_json::array();
-    verification_.clear();
+    verification_.clear(); referenceReviews_.clear();
     pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json(); receipts_.clear(); counts_.clear(); propertyTargets_.clear();
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json();
     finishedDocuments_.clear(); completionByDocument_.clear(); finishArgumentsByDocument_.clear();
@@ -466,7 +466,7 @@ void EditorCommands::clear() {
     resolvedTargets_.clear();
     extendedTask_ = taskFinished_ = false;
     changes_ = ordered_json::array();
-    verification_.clear();
+    verification_.clear(); referenceReviews_.clear();
     turnId_.clear(); selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
     permission_ = Permission::AutoEdit;
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json();
@@ -724,6 +724,11 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
         approvedArguments_=approved;
         if(result.value("ok",false))receipts_.emplace(key,Receipt{args,result});
         return result;
+    } else if(command.rfind("reference.review.",0)==0) {
+        if(command=="reference.review.register")
+            for(const auto& change:changes_)require(change.value("documentId","")!=target->identity(),
+                "review_registration_late","参考图复核必须在本轮第一次修改前登记");
+        result=referenceReviews_.execute(target->identity(),command,p,referenceReview,referenceReviewStamp);
     } else if(command=="node.copy_to") {
         const auto src=documentBindings_.find(stringField(p,"sourceDocumentId"));
         require(src!=documentBindings_.end()&&src->second.document&&src->second.document->hasDocument(),"unknown_document","源文档尚未绑定");

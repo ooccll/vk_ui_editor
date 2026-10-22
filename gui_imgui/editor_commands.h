@@ -3,6 +3,7 @@
 #include "ai_policy.h"
 #include "ai_skills.h"
 #include "ai_edit_validation.h"
+#include "ai_reference_review.h"
 
 namespace prefab_ai {
 
@@ -37,6 +38,8 @@ public:
     std::function<ordered_json(const ordered_json&)> captureScreenshot;
     std::function<ordered_json(const ordered_json&)> captureNodeScreenshot;
     std::function<ordered_json(const ordered_json&)> inspectNodeVisual;
+    ReferenceReviews::Callback referenceReview;
+    ReferenceReviews::Stamp referenceReviewStamp;
     // 临时参考图节点不属于 EditDocument，由宿主按 documentId 提供只读摘要数组：
     // {id,token,parent,parentToken,name,path,imageWidth,imageHeight,x,y,width,height,opacity,visible}
     std::function<ordered_json(const std::string& documentId)> referenceNodes;
@@ -57,7 +60,12 @@ public:
     bool workspaceTask() const { return extendedTask_; }
     bool hasEdits() const;
     ordered_json summary() const;
-    ordered_json verificationStatus(const std::string& documentId = "") const { return verification_.status(documentId); }
+    ordered_json verificationStatus(const std::string& documentId = "") const {
+        auto result=verification_.status(documentId);
+        result["referenceReview"]=referenceReviews_.status(referenceReviewStamp,documentId);
+        if(result["referenceReview"].value("required",false)){result["required"]=true;result["status"]="pending";}
+        return result;
+    }
     // Host-only committed batch diffs; never sent to the model with tool responses.
     const ordered_json& changes() const { return changes_; }
     const ordered_json& completion() const { return completion_; }
@@ -88,6 +96,7 @@ private:
     std::set<std::pair<uint64_t, std::string>> propertyTargets_;
     ordered_json changes_ = ordered_json::array();
     validation::Verification verification_;
+    ReferenceReviews referenceReviews_;
     ordered_json finish(const ordered_json& args);
     void seal();
     ordered_json context() const;
