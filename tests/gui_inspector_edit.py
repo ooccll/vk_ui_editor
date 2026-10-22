@@ -527,15 +527,81 @@ def run_lua_tests(args):
     assert reloaded["document"] == saved_data and not reloaded["dirty"]
 
     selection = click(8, "10:/_node:choose") + click(12, "node-choice:6")
+    pending = case("node_pending", selection)
+    assert pending["document"] == data and not pending["dirty"]
     pending = case("node_cancel", selection + click(16, "reference-close"))
     assert pending["document"] == data and not pending["dirty"]
-    selected = case("node_select", selection + click(16, "reference-confirm"))
-    assert selected["document"][10]["_node"] == ref(6) and selected["dirty"]
-    dropped, before, after = run(args.exe, "lua_node_drop",
-        click(3, "back") + click(8, "inspector-toggle") + [{"frame": 12, "op": "inspect", "id": 1}] +
-        click(16, "1:section") + drag(24, 6, "10:/_node"), inspect=8, data=data, frames=42)
-    assert dropped["document"][10]["_node"] == ref(6) and dropped["document"][10]["type"] == 2
-    assert dropped["selected"] == 1 and dropped["dirty"] and before == after
+    binding = selection + click(16, "reference-confirm")
+    selected = case("node_select", binding)
+    expected = json.loads(json.dumps(data))
+    expected[10].update(_node=ref(6), name="Hidden")
+    assert selected["document"] == expected and selected["dirty"]
+    undone = case("node_select_undo", binding + [{"frame": 24, "op": "undo"}])
+    assert undone["document"] == data and not undone["dirty"] and not undone["canUndo"]
+    redone = case("node_select_redo", binding + [{"frame": 24, "op": "undo"}, {"frame": 28, "op": "redo"}])
+    assert redone["document"] == expected and redone["dirty"]
+    edited = case("node_name_edit", binding + text_edit(24, "10:/name", "CustomBinding"), frames=44)
+    edited_expected = json.loads(json.dumps(expected))
+    edited_expected[10]["name"] = "CustomBinding"
+    assert edited["document"] == edited_expected and edited["dirty"]
+    saved = case("node_select_save", binding + [{"frame": 24, "op": "save"}])
+    saved_data = json.loads((PREFABS / "Working.prefab").read_text(encoding="utf-8"))
+    assert saved["document"] == saved_data == expected and not saved["dirty"]
+    reloaded = case("node_select_reload", source_data=saved_data)
+    assert reloaded["document"] == expected and not reloaded["dirty"]
+
+    for name, node_id, old_name, node_name in [
+        ("empty_name", 6, "", "Hidden"),
+        ("chinese_name", 6, "Existing", "确认按钮_中文"),
+        ("same_node", 8, "Existing", "Secondary"),
+        ("empty_node_name", 6, "Existing", ""),
+    ]:
+        source_data = json.loads(json.dumps(data))
+        source_data[10]["name"] = old_name
+        source_data[node_id]["_name"] = node_name
+        actions = click(8, "10:/_node:choose") + click(12, f"node-choice:{node_id}") + click(16, "reference-confirm")
+        report = case(name, actions, source_data=source_data)
+        expected_data = json.loads(json.dumps(source_data))
+        expected_data[10].update(_node=ref(node_id), name=node_name)
+        assert report["document"] == expected_data and report["dirty"], name
+
+    clear = click(8, "10:/_node:choose") + click(12, "reference-clear")
+    cancelled = case("node_clear_cancel", clear + click(16, "reference-close"))
+    assert cancelled["document"] == data and not cancelled["dirty"]
+    cleared = case("node_clear", clear + click(16, "reference-confirm"))
+    cleared_expected = json.loads(json.dumps(data))
+    cleared_expected[10]["_node"] = None
+    assert cleared["document"] == cleared_expected and cleared["dirty"]
+
+    drop_setup = (click(3, "back") + click(8, "inspector-toggle") + [{"frame": 12, "op": "inspect", "id": 1}] +
+                  click(16, "1:section"))
+    for name, node_id, history in [
+        ("drop", 6, []),
+        ("drop_undo", 6, [{"frame": 38, "op": "undo"}]),
+        ("drop_redo", 6, [{"frame": 38, "op": "undo"}, {"frame": 42, "op": "redo"}]),
+        ("drop_same_node", 8, []),
+    ]:
+        dropped, before, after = run(args.exe, "lua_node_" + name,
+            drop_setup + drag(24, node_id, "10:/_node") + history, inspect=8, data=data, frames=54)
+        expected_data = json.loads(json.dumps(data))
+        if name != "drop_undo":
+            expected_data[10].update(_node=ref(node_id), name=data[node_id]["_name"])
+        assert dropped["document"] == expected_data, name
+        assert dropped["selected"] == 1 and dropped["dirty"] == (name != "drop_undo") and before == after
+        if name == "drop_undo":
+            assert not dropped["canUndo"]
+
+    nested_data = json.loads(json.dumps(data))
+    nested_data[4]["variables"] = []
+    nested_data[4]["variablesTable"] = [ref(13)]
+    nested_data.append({"__type__": "cc.LuaVariableTable", "tableName": "Nested", "luaVariableTable": [ref(10)]})
+    nested_actions = (click(8, "4:/variablesTable:expand") + click(14, "4:/variablesTable/0:expand") +
+                      click(20, "13:/luaVariableTable:expand") + click(26, "13:/luaVariableTable/0:expand") +
+                      click(32, "10:/_node:choose") + click(36, "node-choice:6") + click(40, "reference-confirm"))
+    nested = case("nested_node_select", nested_actions, source_data=nested_data, frames=54)
+    nested_expected = json.loads(json.dumps(nested_data))
+    nested_expected[10].update(_node=ref(6), name="Hidden")
+    assert nested["document"] == nested_expected and nested["dirty"]
 
     added = case("add", click(8, "4:/variables:add") + text_edit(14, "13:/name", "NewBinding"))
     assert added["document"][4]["variables"] == [ref(10), ref(13)]

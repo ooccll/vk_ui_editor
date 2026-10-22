@@ -1307,6 +1307,32 @@ bool Inspector::flush(EditDocument& document) {
             }
             continue;
         }
+        if (!a.resize && !a.value.is_null() && document.validObject(a.id) &&
+            objectType(document.doc.arr[a.id]) == "cc.LuaVariable" && a.path.size() > 1 &&
+            a.path.find('/', 1) == std::string::npos &&
+            propertyFor(document.doc.arr[a.id], a.path.substr(1)).name == "node") {
+            // 拖入和选择确认共用此入口；重复绑定同一节点也要重新填写名称。
+            const auto e = document.applyAtomic([&](EditDocument& next) -> std::string {
+                const auto message = next.set(a.id, a.path, a.value);
+                if (!message.empty()) return message;
+                const int node = refId(a.value);
+                if (!next.validObject(node) || !isNode(next.doc.arr[node])) return "Lua 绑定节点已失效";
+                return next.setProperty(a.id, propertyFor(next.doc.arr[a.id], "name"),
+                    next.doc.arr[node].value("_name", ""));
+            });
+            if (!e.empty()) { error = e; ok = false; }
+            else {
+                // 丢弃旧名称草稿，让下一帧显示新值，避免失焦或保存时覆盖回去。
+                for (auto it = drafts_.begin(); it != drafts_.end();) {
+                    const auto& d = it->second;
+                    if (d.id == a.id && propertyFor(document.doc.arr[a.id], d.path.substr(1)).name == "name") {
+                        if (error == d.error) error.clear();
+                        it = drafts_.erase(it);
+                    } else ++it;
+                }
+            }
+            continue;
+        }
         EditDocument::HistoryTransaction transaction(document);
         std::set<int> removedObjects;
         if (a.resize && a.removeIndex >= 0) {
