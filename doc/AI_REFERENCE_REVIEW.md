@@ -14,9 +14,11 @@
 
 ## 对照图
 
-`reference.review.capture` 参数为 `reviewId`、`group`，可选 `rect={left,top,width,height}`、整数 `zoom=1..4`。默认矩形包含登记时及当前的区域边界，并加 16px 上下文。大区域需要显式拆分，最终 submit 引用全部分块证据。
+`reference.review.capture` 参数为 `reviewId`、`group`，可选 `targets=[{id,token}]`（组内视觉节点）、`rect={left,top,width,height}`、整数 `zoom=1..4`。默认矩形包含登记时及当前的区域边界，并加 16px 上下文。大区域需要显式拆分，最终 submit 引用全部分块证据。
 
 返回 content 中两张标准 MCP PNG：干净界面、参考图。两图使用同一文档左上角坐标、同一范围和尺度；zoom 为最近邻显示放大，不改变 rect 单位。单边最多 2048px，每图最多 4MiB，超限不缩小。参考图忽略编辑辅助透明度和显隐，保留实际变换及源 alpha；界面图不绘制参考图。离屏目标独立于编辑器可见窗口。
+
+文字还必须取得每个 Label/RichText 的紧凑 4 倍局部图：使用 targets 指定该节点并设置 zoom=4，大区域分块。每张细节图的宽高不能超过目标范围加 64px；整组大图不替代文字细节复核。submit 返回 missingTextDetails 时，补拍指定节点并引用整组及细节的全部 evidenceIds。
 
 返回 evidenceId、revision、renderedRevision、frameSerial、rect、zoom、targets、referenceMapping。不要从截图边缘猜测节点 Position，也不能把图中透明空白当成通过证据。图片/文字图层关闭、资源缺失或渲染失败时必须处理阻碍。
 

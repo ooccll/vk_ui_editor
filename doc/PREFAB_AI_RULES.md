@@ -87,5 +87,5 @@
 ## 8. 参考图对齐的局部复核
 
 参考图对齐任务必须在本轮首次修改前通过 reference.review.register 登记参考图、完整 scope 和视觉分组；普通坐标编辑不登记。不能只登记准备修改的节点而遗漏已经对齐的内容。通过 prefab_get_capabilities(category=reference) 查看参数。
-最后一次修改后，每组调用 reference.review.capture 取得同文档坐标、同尺度的干净界面图与参考图；小文字使用 zoom=2 或4观察，超限使用 rect 拆分，坐标仍为原文档像素。逐项检查位置、边缘、中心、间距，再以 evidenceIds 调用 reference.review.submit，填写 matched/deviation/unknown、deviation={x,y,spacing} 和 basis。未知数值用 null，不能假造零。目标零位置偏差，已知偏差继续修正并重新复核全部组；字体抗锯齿差异单独说明。连续三次无进展或无法确认时向用户说明阻碍，保留未完成状态。
+最后一次修改后，每组调用 reference.review.capture 取得同文档坐标、同尺度的干净界面图与参考图；每个可见 Label/RichText 必须使用 targets=[{id,token}]、zoom=4 取得紧凑细节图，整组大图不能代替文字复核，超限使用 rect 拆分，坐标仍为原文档像素。逐项检查位置、边缘、中心、间距，再以 evidenceIds 调用 reference.review.submit，填写 matched/deviation/unknown、deviation={x,y,spacing} 和 basis。未知数值用 null，不能假造零。目标零位置偏差，已知偏差继续修正并重新复核全部组；字体抗锯齿差异单独说明。连续三次无进展或无法确认时向用户说明阻碍，保留未完成状态。
 普通 evidenceCollected、全图截图或取得局部图本身都不能代替逐项判断。完成入口只核验登记范围、最新截图和 AI 判断齐备，不证明自动像素一致；停止或异常仍保留修改并标记参考图复核未完成。

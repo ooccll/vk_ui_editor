@@ -99,11 +99,11 @@ def main():
                     mismatches.append({'id': node_id, 'name': gold['name'], 'field': key, 'delta': delta})
         state = run['state']
         summary.append({'run': index + 1, 'errors': run['errors'], 'mismatches': mismatches,
-                        'ai': {k: state['ai'].get(k) for k in ['busy', 'editingFinished', 'verification']}})
+                        'reviewPassed': any('已完成局部复核，AI 判断符合' in m.get('text', '') for h in state['ai'].get('histories', {}).values() for m in h), 'busy': state['ai'].get('busy')})
     assert all(hashlib.sha256(p.read_bytes()).hexdigest() == digest for p, digest in immutable.items())
     (out / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(summary, ensure_ascii=True), flush=True)
-    assert not any(r['errors'] or r['mismatches'] for r in summary), 'Strict golden-position acceptance failed; see summary.json'
+    assert not any(r['errors'] or r['mismatches'] or not r['reviewPassed'] or r['busy'] for r in summary), 'Strict golden-position acceptance failed; see summary.json'
 
 
 if __name__ == '__main__':

@@ -91,16 +91,33 @@ static ordered_json aiReviewHost(Application& app,const ordered_json& args) {
     const auto* stored=tempReference(*v,reference);
     if(!stored||!stored->image||stored->image->empty()||!tree.byIdx.count(reference))return failure("参考图已失效");
     const auto& group=args.at("group");auto targets=ordered_json::array();
-    for(const auto& ref:group.at("members")){int id=resolve(ref);targets.push_back({{"object",ref},{"rect",aiReviewRect(*v,id)}});}
+    for(const auto& ref:group.at("members")){
+        int id=resolve(ref);bool text=prefab_ai::validation::component(doc,id,"cc.Label")>=0||prefab_ai::validation::component(doc,id,"cc.RichText")>=0;
+        targets.push_back({{"object",ref},{"rect",aiReviewRect(*v,id)},{"textDetailRequired",text},{"minimumZoom",text?4:1}});
+    }
     if(action=="coverage") {
         for(const auto& target:targets)if(!aiReviewCovered(target["rect"],args["captures"]))return failure("局部图没有完整覆盖区域目标；补拍遗漏部分后提交全部 evidenceIds");
+        auto missing=ordered_json::array();
+        for(const auto& target:targets)if(target.value("textDetailRequired",false)) {
+            auto focused=ordered_json::array();const auto& bounds=target["rect"];
+            for(const auto& c:args["captures"])if(c.value("zoom",1)>=4&&
+                c["rect"]["width"].get<int>()<=bounds["width"].get<int>()+64&&
+                c["rect"]["height"].get<int>()<=bounds["height"].get<int>()+64)focused.push_back(c);
+            if(!aiReviewCovered(bounds,focused))missing.push_back(target);
+        }
+        if(!missing.empty()){auto r=failure("文字需4倍最近邻的紧凑局部图复核；使用 targets 指定下列节点，zoom=4，或拆分 rect。整组大图不能替代文字细节检查。");r["missingTextDetails"]=missing;return r;}
         return {{"ok",true}};
     }
-    const auto& p=args.at("parameters");ordered_json rect;
+    const auto& p=args.at("parameters");ordered_json rect;auto cropTargets=targets;
+    if(p.contains("targets")) {
+        cropTargets=ordered_json::array();
+        for(const auto& ref:p["targets"]){int id=resolve(ref);bool member=false;for(const auto& target:targets)if(target["object"]["id"]==id){cropTargets.push_back(target);member=true;break;}
+            if(!member)return failure("targets 只能选择已登记组内的视觉节点");}
+    }
     if(p.contains("rect"))rect=p["rect"];
     else {
-        auto initial=group["initialRect"];int l=initial["left"],t=initial["top"],r=l+initial["width"].get<int>(),b=t+initial["height"].get<int>();
-        for(const auto& target:targets){auto c=target["rect"];l=std::min(l,c["left"].get<int>());t=std::min(t,c["top"].get<int>());r=std::max(r,c["left"].get<int>()+c["width"].get<int>());b=std::max(b,c["top"].get<int>()+c["height"].get<int>());}
+        auto initial=p.contains("targets")?cropTargets.at(0).at("rect"):group["initialRect"];int l=initial["left"],t=initial["top"],r=l+initial["width"].get<int>(),b=t+initial["height"].get<int>();
+        for(const auto& target:cropTargets){auto c=target["rect"];l=std::min(l,c["left"].get<int>());t=std::min(t,c["top"].get<int>());r=std::max(r,c["left"].get<int>()+c["width"].get<int>());b=std::max(b,c["top"].get<int>()+c["height"].get<int>());}
         l=std::max(0,l-16);t=std::max(0,t-16);r=std::min(v->preview.previewRenderOptions.canvasWidth,r+16);b=std::min(v->preview.previewRenderOptions.canvasHeight,b+16);
         rect={{"left",l},{"top",t},{"width",r-l},{"height",b-t}};
     }

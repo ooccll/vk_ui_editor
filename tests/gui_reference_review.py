@@ -58,6 +58,8 @@ def main():
                                          {'key': 'title', 'nodes': [{'id': 4}], 'checks': ['position', 'center']}])
 
     def capture(frame, group, **kw):
+        if group == 'title':
+            kw.setdefault('zoom', 4)
         return command(frame, 'reference.review.capture', reviewId='review-1', group=group, **kw)
 
     def submit(frame, group, evidence, verdict='matched', dx=0):
@@ -76,7 +78,7 @@ def main():
 
     r = run('coverage_and_judgement', [register(9), ai.call(11, 'finish_task'), capture(13, 'pattern'),
         ai.call(15, 'finish_task'), submit(17, 'pattern', 1), ai.call(19, 'finish_task'),
-        capture(21, 'title', zoom=2), submit(23, 'title', 2, 'unknown', None), ai.call(25, 'capture_screenshot'),
+        capture(21, 'title', zoom=4), submit(23, 'title', 2, 'unknown', None), ai.call(25, 'capture_screenshot'),
         ai.call(27, 'finish_task'), submit(29, 'title', 2, 'matched', 2), submit(31, 'title', 2), ai.call(33, 'finish_task')])
     for i in (1, 3, 5, 9):
         assert r[i]['error']['code'] == 'verification_required', (i, r[i])
@@ -137,6 +139,13 @@ def main():
         ai.edit(15, 5, node=2, path='/@position/x'), ai.action(17, 'undo'), submit(19, 'pattern', 1),
         ai.action(21, 'redo'), submit(23, 'pattern', 1)])
     assert not r[-1]['ok'] and not r[-2]['ok']
+    r = run('resource_refresh_invalidates', [register(9), capture(11, 'pattern'), submit(13, 'pattern', 1),
+        ai.action(15, 'workspace-load-invalidate'), submit(18, 'pattern', 1)])
+    assert not r[-1]['ok']
+    r = run('text_requires_focused_image', [register(9), capture(11, 'title', zoom=1), submit(13, 'title', 1),
+        capture(15, 'title', targets=[{'id': 4}], zoom=4), submit(17, 'title', 2)])
+    assert not r[2]['ok'] and r[2]['missingTextDetails'][0]['object']['id'] == 4
+    assert r[-1]['ok']
     print('PASS reference review: pixels, coverage, judgements, stale state and every finish gate')
 
 

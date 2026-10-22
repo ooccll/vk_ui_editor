@@ -39,7 +39,7 @@ inline const ordered_json& editorCapabilities() {
             {{"reference",ref},{"scope",ref},{"groups",{{"type","array"},{"items",reviewGroup},{"minItems",1},{"maxItems",64}}}}, {"reference","scope","groups"});
         const auto rect=commandObject({{"left",integer},{"top",integer},{"width",{{"type","integer"},{"minimum",1},{"maximum",2048}}},{"height",{{"type","integer"},{"minimum",1},{"maximum",2048}}}}, {"left","top","width","height"});
         add("reference.review.capture","reference","取得同坐标同尺度界面与参考局部图；超限拆分，不缩小","read","document",
-            {{"reviewId",text},{"group",text},{"rect",rect},{"zoom",{{"type","integer"},{"minimum",1},{"maximum",4}}}}, {"reviewId","group"});
+            {{"reviewId",text},{"group",text},{"targets",refs},{"rect",rect},{"zoom",{{"type","integer"},{"minimum",1},{"maximum",4}}}}, {"reviewId","group"});
         const ordered_json delta={{"type",ordered_json::array({"number","null"})}};
         const auto deviation=commandObject({{"x",delta},{"y",delta},{"spacing",delta}}, {"x","y","spacing"});
         const auto assessment=commandObject({{"check",reviewChecks},{"verdict",choices({"matched","deviation","unknown"})},{"deviation",deviation},{"basis",text}}, {"check","verdict","deviation","basis"});

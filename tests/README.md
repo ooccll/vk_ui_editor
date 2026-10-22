@@ -1177,3 +1177,11 @@ GUI 覆盖生产空间接口、像素交集/越界独立渲染对照、分页、
 `python tests/gui_ai_verification.py` 通过真实工具验证先读属性再看最新渲染、位置修改后的几何、Layout 间距重算、结构修改后的节点树及停止/提前结束时的未验收提示。`gui_ai_panel.py`、`gui_ai_commands.py`、`gui_ai_progress.py` 的完成场景均在封口前执行真实读取；测试动作 `ai-test-verify` 只编排生产工具，不直接写入验收状态。用 `gui_imgui/build/vk_ui_editor_debug.exe` 运行，报告和截图保存在 `tests/out/gui_ai_verification/`。
 
 独立的 `ai_editor_live_test.cpp` 不带 GUI 渲染器，使用隐藏模板检查真实模型的配置/结构验收和两轮编辑；可见画面的验收由上述 GUI 专项覆盖。
+
+### 参考图局部复核
+
+`python tests/gui_reference_review.py` 验证生产命令的登记覆盖、局部像素坐标、MCP 图片传输、显隐/透明度隔离、平移缩放及父级变换、紧凑文字细节、旧证据/撤销重做/资源刷新失效和所有完成入口。测试只写 tests/out。
+
+`zig c++ -std=c++17 -O0 -I. -Isrc -Ithird_party/nlohmann tests/reference_review_state_test.cpp -o tests/out/reference_review_state_test.exe` 后运行该 exe，验证跨文档隔离、unknown/非零判断、连续未解决结果及轮次清理。
+
+真实模型回归：`python tests/gui_reference_review_live.py --project <Creator工程> --source <初始prefab> --golden <正确范例> --reference <参考PNG> --tag <独立输出名>`。默认 gpt-6.1-sol/low 独立执行三次，提示词保持“将界面的控件位置与参考图的对齐”。隔离副本只通过 junction 读取工程资源；正确范例仅在三轮模型结束后供评估器读取。检查可见 Sprite/Label/RichText 的最终世界边界与范例一致（浮点误差1e-4），同时要求宿主记录局部复核完成，不以“模型已结束”替代通过。
