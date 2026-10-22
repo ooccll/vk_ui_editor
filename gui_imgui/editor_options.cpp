@@ -75,8 +75,8 @@ int parseApplicationOptions(int argc, const std::vector<std::string>& args, Appl
             options.gpuPreviewEnabled=args[++i]=="gpu";
         }
         else if (a == "--preview-text-backend") {
-            if (i+1>=argCount || (args[i+1]!="freetype" && args[i+1]!="skia" && args[i+1]!="cocos")) {
-                std::fprintf(stderr,"--preview-text-backend requires freetype, skia or cocos\n");return 2;
+            if (i+1>=argCount || (args[i+1]!="native" && args[i+1]!="freetype" && args[i+1]!="skia" && args[i+1]!="cocos")) {
+                std::fprintf(stderr,"--preview-text-backend requires native, freetype, skia or cocos\n");return 2;
             }
             options.previewTextBackend=args[++i];
         }

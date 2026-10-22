@@ -649,6 +649,8 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         details["visualProbeCount"]=st.preview.visualProbeCount;
         const auto imageHash=testImageHash(st);
         details["renderer"]=st.preview.gpuFrame?"gpu":"cpu";
+        details["textBackend"]=st.preview.previewRenderOptions.textRasterBackend;
+        details["skiaLoaded"]=GetModuleHandleW(L"libSkiaSharp.dll")!=nullptr;
         details["gpuFallback"]=st.preview.gpuFallbackReason;
         details["gpuCacheBytes"]=st.preview.gpuPreview?st.preview.gpuPreview->cacheBytes():0;
         details["imageHash"] = imageHash;details["imageHashLimited"]=testImageHashLimited(st);

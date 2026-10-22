@@ -18,11 +18,14 @@ loadPrefabTree → preparePrefabLayout → AssetIndex::forPrefab → AtlasCache
 节点树 = collectSliceSkeleton（即 manifest 的骨架字段）
 ```
 
-因为与内核同为 zig c++（MSVC ABI），所以能单进程链接。GUI 默认使用 **cocos** 文字后端，
-按原引擎 Canvas 的字形覆盖率绘制；所需 Skia 运行库内嵌在 EXE 中，首次使用时按 SHA-256
-身份释放到用户数据目录的 `runtime/skia`，加载前校验，不需要随 EXE 另外分发 DLL。
-`--preview-text-backend freetype|skia|cocos` 可显式切换文字后端用于对照；CPU/GPU 预览、
-分页后台准备和文字边界测量共用当前选择。CLI 默认文字后端不变。
+GUI 与内核使用同一套 zig c++ 工具链，可以单进程链接。默认文字后端为 **native**：
+TTF 使用静态链接的 FreeType，系统字体使用 Windows GDI，BMFont 沿用位图字体路径。
+EXE 不再内嵌、释放或默认加载 Skia DLL；单独复制 EXE 即可运行默认预览。
+`--preview-text-backend native|freetype|skia|cocos` 可显式切换；`skia/cocos` 仅用于对照，
+需要外部 `libSkiaSharp.dll`（可用 `PREFAB_PREVIEW_SKIA_DLL` 指定）。
+CPU/GPU 预览、分页后台准备和文字边界测量共用当前选择。CLI 默认仍为 `freetype`。
+`native` 是游戏文字效果的候选方案：暂时复用已有断行和布局，具体参数与真实客户端的效果一致性
+尚未验证，按用户要求留待后续手动验证。详见 [原生文字方案](../doc/NATIVE_TEXT_BACKEND.md)。
 
 画布默认使用 GPU 渲染，静态编辑、拖动和动画共用此路径。图片与文字局部纹理跨帧缓存，
 GPU 执行缩放、变换、遮罩和混合；导出整图时才读取像素。`--preview-renderer cpu` 可使用原软件
@@ -838,7 +841,8 @@ GUI 现在默认**不勾**「根节点坐标生效」，所以对拍时要显式
 | 切图（唯一文件+复用引用+合成图） | `out/slice/<prefab>_png/` | 「导出」菜单 →「导出切图 PNG」 |
 
 切图导出在**后台线程**执行（界面不卡），完成后在发起分页的日志中记录「切图完成: 唯一 N / 复用 M」；
-文本后端固定用内核内已编译的 **freetype**（与预览一致，避免 `libSkiaSharp.dll` 依赖）。
+切图导出的文字后端仍固定使用内核内已编译的 **freetype**，与默认 `native` 预览可能存在字形差异；
+完整预览截图使用当前预览后端。两者都不需要随程序分发 `libSkiaSharp.dll`。
 节点 id 一律取骨架 `itemIndex`（= prefab `data` 数组下标），与内核 `node-export` / `clipboard` 同口径。
 
 > **线程安全**：后台线程会与渲染线程共享内核的进程内全局缓存

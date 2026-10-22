@@ -14,6 +14,7 @@ namespace pr {
 struct RichPaintFont {
     std::string file;
     int faceIndex = 0;
+    std::string systemFontFamily;
 };
 
 // 参考实现里 image_resolver 返回的图集帧像素（RGBA）

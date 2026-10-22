@@ -26,8 +26,8 @@ int main(int argc,char** argv) {
         reference.externalImage=std::make_shared<pr::Image>(1024,1024,30,180,240,128);
         tree.root->children.push_back(&reference);
         pr::RenderOptions options;
-        options.textRasterBackend="freetype";
-        auto raster=pr::createTextRaster("freetype",error);check(bool(raster),error);
+        options.textRasterBackend=argc>2?argv[2]:"freetype";
+        auto raster=pr::createTextRaster(options.textRasterBackend,error);check(bool(raster),error);
         options.textRaster=raster.get();
         // The CPU preparation runs without a D3D device or UI context.
         pr::RenderStats preparedStats;

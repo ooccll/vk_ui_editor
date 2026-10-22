@@ -96,6 +96,7 @@ int wmain(int argc, wchar_t** argv) {
                             auto& node=*entry;
                             if (!node.label() || !node.labelLayout) continue;
                             pr::LabelPaintInput input;input.font.file=node.labelFontFile;
+                            input.font.systemFontFamily=pr::paintSystemFontFamily(node.label()->json());
                             input.color[0]=uint8_t(node.colorR);input.color[1]=uint8_t(node.colorG);
                             input.color[2]=uint8_t(node.colorB);input.color[3]=uint8_t(node.colorA);
                             pr::Image canvas;

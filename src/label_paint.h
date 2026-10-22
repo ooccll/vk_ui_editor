@@ -12,6 +12,7 @@ namespace pr {
 struct LabelFont {
     std::string file;          // 空串表示无可用字体文件
     int faceIndex = 0;
+    std::string systemFontFamily;
 };
 
 struct LabelPaintInput {

@@ -10,8 +10,6 @@
 // Skia 以动态库形式在运行时加载（LoadLibrary + GetProcAddress），构建不引入链接期依赖；
 // 缺失或加载失败时工厂返回 nullptr，调用方可回退到 freetype 后端。
 #include "text_raster_skia.h"
-#include "sha256.h"
-#include "embedded_resources.h"
 
 #include <windows.h>
 
@@ -103,57 +101,11 @@ bool fontFlagFromEnv(const char* name,bool fallback) {
     return fallback;
 }
 
-std::string toUtf8(const std::wstring& wide) {
-    if (wide.empty()) return std::string();
-    const int size = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()),
-                                         nullptr, 0, nullptr, nullptr);
-    std::string out(static_cast<size_t>(size), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), out.data(), size,
-                        nullptr, nullptr);
-    return out;
-}
-
-std::wstring embeddedRuntime(std::string& error) {
-    const HMODULE module=GetModuleHandleW(nullptr);
-    const HRSRC resource=FindResourceW(module,MAKEINTRESOURCEW(PR_RESOURCE_SKIA_DLL),MAKEINTRESOURCEW(10));
-    if (!resource) return {}; // CLI/test binaries can continue using an external runtime.
-    const HGLOBAL loaded=LoadResource(module,resource);
-    const DWORD size=SizeofResource(module,resource);
-    const auto* data=loaded?static_cast<const char*>(LockResource(loaded)):nullptr;
-    if (!data || !size) {error="无法读取内嵌文字运行库";return {};}
-    const std::string bytes(data,size);
-    const auto digest=sha256Hex(bytes);
-    const auto root=userDataDir();
-    if (root.empty()) {error="无法确定文字运行库缓存目录";return {};}
-    const auto directory=u8path(root)/"runtime"/"skia"/digest;
-    const auto target=directory/"libSkiaSharp.dll";
-    std::string actual,ignored;
-    if (fileSha256Hex(target,actual,ignored) && actual==digest) return target.wstring();
-    std::error_code ec;fs::create_directories(directory,ec);
-    if (ec) {error="无法创建文字运行库缓存目录: "+ec.message();return {};}
-    // writeFileBin already stages and atomically replaces its destination.
-    // Wrapping it in writeFileAtomic adds a second suffix and can exceed
-    // MAX_PATH even when the actual cache path fits in a deep user profile.
-    if (!writeFileBin(target,bytes,error)) {
-        // A concurrent instance may have published and loaded the same DLL.
-        // Accept only the exact embedded bytes, never a partially written file.
-        if (!fileSha256Hex(target,actual,ignored) || actual!=digest) return {};
-    }
-    if (!fileSha256Hex(target,actual,error) || actual!=digest) {
-        error="内嵌文字运行库校验失败";return {};
-    }
-    error.clear();return target.wstring();
-}
-
-std::vector<std::wstring> dllCandidates(std::string& embeddedError) {
+std::vector<std::wstring> dllCandidates() {
     std::vector<std::wstring> out;
     wchar_t envBuf[32768];
     const DWORD envLen = GetEnvironmentVariableW(L"PREFAB_PREVIEW_SKIA_DLL", envBuf, 32768);
     if (envLen > 0 && envLen < 32768) out.emplace_back(envBuf);
-
-    const auto embedded=embeddedRuntime(embeddedError);
-    if (!embedded.empty()) out.push_back(embedded);
-    else if (!embeddedError.empty()) return out;
 
     wchar_t exeBuf[MAX_PATH];
     const DWORD n = GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
@@ -181,13 +133,12 @@ void resolve(HMODULE lib, const char* name, T& target, std::string& missing) {
 Api& api() {
     static Api instance = [] {
         Api a;
-        std::string embeddedError;
-        for (const std::wstring& path : dllCandidates(embeddedError)) {
+        for (const std::wstring& path : dllCandidates()) {
             a.lib = LoadLibraryW(path.c_str());
             if (a.lib != nullptr) break;
         }
         if (a.lib == nullptr) {
-            a.error = embeddedError.empty()?"无法加载 libSkiaSharp.dll（可用 PREFAB_PREVIEW_SKIA_DLL 指定路径）":embeddedError;
+            a.error = "无法加载外部 libSkiaSharp.dll（可用 PREFAB_PREVIEW_SKIA_DLL 指定路径）；独立运行请使用 native 或 freetype 后端";
             return a;
         }
         std::string missing;

@@ -58,7 +58,7 @@ bool renderTextFragment(const std::string& text, const RichStyle& style,
                                    static_cast<uint8_t>(style.outlineColorB),
                                    static_cast<uint8_t>(style.outlineColorA)};
     // 画布底：一个 alpha 的填充色（避免纹理边缘渗色）
-    Image image(width, height, fill[0], fill[1], fill[2], 1);
+    Image image(width, height, fill[0], fill[1], fill[2], engine.usesNativeFontProfile()?0:1);
 
     const double baseline = outline + (lineHeight - style.size) / 2.0 + style.size * 0.87;
     const int boldExtra = style.bold
@@ -67,6 +67,7 @@ bool renderTextFragment(const std::string& text, const RichStyle& style,
 
     TextPaint paint;
     paint.fontPath = font.file;
+    paint.systemFontFamily = font.systemFontFamily;
     paint.faceIndex = font.faceIndex;
     paint.size = style.size;
     paint.anchor = "ls";

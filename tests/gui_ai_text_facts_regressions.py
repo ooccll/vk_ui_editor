@@ -172,9 +172,11 @@ def mask_segment_cases(exe):
 def main():
     global TEXT_BACKEND
     parser=argparse.ArgumentParser();parser.add_argument("--exe",type=Path,default=ROOT/"gui_imgui/build/vk_ui_editor_debug.exe")
-    parser.add_argument("--text-backend",choices=("freetype","skia","cocos"),default="freetype")
+    parser.add_argument("--text-backend",choices=("freetype","native","skia","cocos"),default="freetype")
     parser.add_argument("--group",choices=("all","bitmap","alpha","overflow","masks"),default="all")
     args=parser.parse_args();TEXT_BACKEND=args.text_backend;setup()
+    if TEXT_BACKEND in ("skia","cocos"):
+        os.environ["PREFAB_PREVIEW_SKIA_DLL"]=str(ROOT/"third_party/skia/libSkiaSharp.dll")
     if args.group in ("all","bitmap"):bitmap_cases(args.exe)
     if args.group in ("all","alpha"):alpha_cases(args.exe)
     if args.group in ("all","overflow"):overflow_cases(args.exe)

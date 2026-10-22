@@ -32,7 +32,7 @@ struct LoadTask {
     std::atomic<bool> cancelled{false};
     std::atomic<bool> foreground{false};
     bool gpu = true, memoryDeferred = false;
-    std::string textBackend = "cocos";
+    std::string textBackend = "native";
     int stage = 0;
     std::string path, root, inputIndexPath, expectedIdentity, error, fallback;
     std::weak_ptr<inspector::EditDocument> expectedDocument;

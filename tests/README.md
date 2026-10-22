@@ -2,6 +2,11 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+原生文字候选后端：`tools/build_gpu_tests.ps1` 同时构建 `native_text_raster_test.exe`；
+`python tests/gui_native_text.py` 验证单独复制 EXE 后的系统字体/TTF/RichText 和无 Skia 依赖，
+替代原内嵌运行库提取测试。`python tests/gui_ai_text_facts_regressions.py --text-backend native`
+检查实际 GPU 输出与文字测量。真实游戏客户端对拍由用户明确暂缓，详见 `doc/NATIVE_TEXT_BACKEND.md`。
+
 ## 重开时恢复预览相对大小
 
 默认 GUI 构建后运行 `python tests/gui_preview_restore.py`，使用隔离工程与状态文件，

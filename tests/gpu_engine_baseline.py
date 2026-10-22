@@ -153,7 +153,7 @@ def main():
     parser.add_argument("--engine-replay-root", type=Path)
     parser.add_argument("--driver", choices=("hardware", "warp"), default="hardware")
     parser.add_argument("--adapter", type=int, default=-1, help="Explicit DXGI hardware adapter index; -1 uses the system default")
-    parser.add_argument("--text-backend", choices=("freetype", "skia", "cocos"), default="freetype")
+    parser.add_argument("--text-backend", choices=("freetype", "native", "skia", "cocos"), default="freetype")
     parser.add_argument("--audit-only", action="store_true")
     parser.add_argument("--dump-text", action="store_true", help="Dump candidate Label canvases for diagnosis")
     parser.add_argument("--only", action="append", default=[])

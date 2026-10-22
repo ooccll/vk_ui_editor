@@ -90,7 +90,20 @@ std::string stripTags(const std::string& text) {
 
 bool textUsesSystemFont(const ordered_json& data) {
     const ordered_json& v = firstNonNull(data, "_isSystemFontUsed", "_N$isSystemFontUsed");
+    if(v.is_null()&&strOr(member(data,"__type__"),"")=="cc.RichText") {
+        const auto& ref=firstNonNull(data,"_N$font","_font");
+        return !ref.is_object()||strOr(member(ref,"__uuid__"),"").empty();
+    }
     return v.is_null() ? true : truthy(v);
+}
+
+std::string paintSystemFontFamily(const ordered_json& data, bool richText) {
+    if(richText) {
+        const auto& ref=firstNonNull(data,"_N$font","_font");
+        if(ref.is_object()&&!strOr(member(ref,"__uuid__"),"").empty())return {};
+    } else if(!textUsesSystemFont(data))return {};
+    const auto family=trim(strOr(firstNonNull(data,"_N$fontFamily","_fontFamily"),""));
+    return family.empty()?"Arial":family;
 }
 
 std::string resolveFontRefPath(const ordered_json& data, const AssetIndex& index) {

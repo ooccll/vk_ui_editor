@@ -19,6 +19,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'GPU engine probe build failed.' }
     & zig c++ @common 'tests/gpu_prepared_test.cpp' '-o' (Join-Path $OutputDirectory 'gpu_prepared_test.exe')
     if ($LASTEXITCODE -ne 0) { throw 'GPU prepared test build failed.' }
+    & zig c++ @common 'tests/native_text_raster_test.cpp' '-o' (Join-Path $OutputDirectory 'native_text_raster_test.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'Native text raster test build failed.' }
 } finally {
     Pop-Location
 }

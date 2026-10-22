@@ -57,6 +57,7 @@ bool paintLabel(const LabelLayout& layout, const LabelPaintInput& input, ITextRa
 
     TextPaint paint;
     paint.fontPath = input.font.file;
+    paint.systemFontFamily = input.font.systemFontFamily;
     paint.faceIndex = input.font.faceIndex;
     paint.size = layout.fontSize;
     paint.anchor = "ls";
@@ -112,7 +113,7 @@ bool paintLabel(const LabelLayout& layout, const LabelPaintInput& input, ITextRa
         }
     }
 
-    Image canvas(width, height, bleed[0], bleed[1], bleed[2], 1);
+    Image canvas(width, height, bleed[0], bleed[1], bleed[2], engine.usesNativeFontProfile()?0:1);
     if (layout.hasShadow && !input.glyphOnly) {
         Mask alpha = channelOf(glyphs, 3);
         alpha = gaussianBlurL(alpha, static_cast<float>(layout.shadow.blur / 2.0));
@@ -126,7 +127,7 @@ bool paintLabel(const LabelLayout& layout, const LabelPaintInput& input, ITextRa
         canvas = alphaComposite(canvas, shadowImage);
     }
     canvas = alphaComposite(canvas, glyphs);
-    if (layout.hasShadow && !input.glyphOnly && layout.lines.size() > 1) {
+    if (!engine.usesNativeFontProfile() && layout.hasShadow && !input.glyphOnly && layout.lines.size() > 1) {
         canvas = alphaComposite(canvas, glyphs);
     }
 

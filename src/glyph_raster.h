@@ -26,7 +26,7 @@ namespace pr {
 // Pillow 同口径的文本栅格后端。
 class GlyphEngine : public ITextRaster {
 public:
-    GlyphEngine();
+    explicit GlyphEngine(bool nativeProfile = false);
     ~GlyphEngine() override;
     GlyphEngine(const GlyphEngine&) = delete;
     GlyphEngine& operator=(const GlyphEngine&) = delete;
@@ -46,6 +46,7 @@ private:
 // 一次文本绘制（对应 ImageDraw.text(xy, text, font, fill, anchor, stroke_width, stroke_fill)）
 struct TextPaint {
     std::string fontPath;
+    std::string systemFontFamily; // empty for explicit font assets
     int faceIndex = 0;
     double size = 0.0;
     std::string anchor = "la";

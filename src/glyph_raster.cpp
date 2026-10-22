@@ -63,6 +63,7 @@ bool anchorAllowed(const std::string& anchor) {
 
 struct GlyphEngine::Impl {
     FT_Library library = nullptr;
+    bool nativeProfile=false;
 
     struct FaceEntry {
         FT_Face face = nullptr;
@@ -71,7 +72,7 @@ struct GlyphEngine::Impl {
     };
     std::map<std::string, FaceEntry> faces;
 
-    Impl() { FT_Init_FreeType(&library); }
+    explicit Impl(bool native) : nativeProfile(native) { FT_Init_FreeType(&library); }
     ~Impl() {
         for (auto& kv : faces) {
             if (kv.second.face != nullptr) FT_Done_Face(kv.second.face);
@@ -106,7 +107,8 @@ struct GlyphEngine::Impl {
             req.height = width;
             req.horiResolution = 0;
             req.vertResolution = 0;
-            if (FT_Request_Size(face, &req)) {
+            const auto status=nativeProfile?FT_Set_Char_Size(face,width,width,0,0):FT_Request_Size(face,&req);
+            if (status) {
                 err = "设置字号失败";
                 return nullptr;
             }
@@ -116,13 +118,13 @@ struct GlyphEngine::Impl {
     }
 };
 
-GlyphEngine::GlyphEngine() : impl_(new Impl()) {}
+GlyphEngine::GlyphEngine(bool nativeProfile) : impl_(new Impl(nativeProfile)) {}
 GlyphEngine::~GlyphEngine() { delete impl_; }
 
 namespace {
 
 // text_layout_fallback：逐码点取字形下标与步进，kerning 累加到前一字形
-void layoutFallback(FT_Face face, const std::string& text, std::vector<GlyphInfo>& out) {
+void layoutFallback(FT_Face face, const std::string& text, std::vector<GlyphInfo>& out, int loadFlags) {
     out.clear();
     const bool kerning = FT_HAS_KERNING(face) != 0;
     FT_UInt lastIndex = 0;
@@ -131,7 +133,7 @@ void layoutFallback(FT_Face face, const std::string& text, std::vector<GlyphInfo
         const uint32_t cp = nextCodepoint(text, pos);
         GlyphInfo info;
         info.index = FT_Get_Char_Index(face, cp);
-        if (FT_Load_Glyph(face, info.index, FT_LOAD_DEFAULT)) continue;
+        if (FT_Load_Glyph(face, info.index, loadFlags)) continue;
         if (kerning && lastIndex != 0 && info.index != 0) {
             FT_Vector delta;
             if (FT_Get_Kerning(face, lastIndex, info.index, FT_KERNING_DEFAULT, &delta) == 0) {
@@ -218,9 +220,11 @@ bool GlyphEngine::renderMask(const std::string& fontPath, int faceIndex, double 
     if (text.empty()) return true;   // Pillow：count==0 → 空掩码
 
     std::vector<GlyphInfo> glyphs;
-    layoutFallback(face, text, glyphs);
-
     int loadFlags = strokeWidth != 0.0 ? FT_LOAD_NO_BITMAP : FT_LOAD_DEFAULT;
+    // Candidate parameters from the available Classic KG3D_TextFormat source.
+    // These are not certified as the HD Cocos client's exact parameters.
+    if(impl_->nativeProfile)loadFlags|=FT_LOAD_TARGET_LIGHT|FT_LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH;
+    layoutFallback(face, text, glyphs, impl_->nativeProfile?loadFlags:FT_LOAD_DEFAULT);
     int width = 0, height = 0, xOffset = 0, yOffset = 0;
     if (!boundingBoxAndAnchors(face, anchor, glyphs, loadFlags, width, height, xOffset,
                                yOffset)) {
@@ -413,9 +417,13 @@ bool drawText(Image& image, double x, double y, const std::string& text,
     const double startX = std::modf(x, &intPart);
     const double startY = std::modf(y, &intPart);
 
+    auto render=[&](double stroke,TextMask& mask) {
+        return paint.systemFontFamily.empty()
+            ?engine.renderMask(paint.fontPath,paint.faceIndex,paint.size,text,paint.anchor,stroke,true,startX,startY,mask,err)
+            :engine.renderSystemMask(paint.systemFontFamily,paint.fontPath,paint.faceIndex,paint.size,text,paint.anchor,stroke,true,startX,startY,mask,err);
+    };
     TextMask mask;
-    if (!engine.renderMask(paint.fontPath, paint.faceIndex, paint.size, text, paint.anchor,
-                           paint.strokeWidth, true, startX, startY, mask, err)) {
+    if (!render(paint.strokeWidth,mask)) {
         return false;
     }
     const bool hasStroke = paint.strokeWidth != 0.0;
@@ -425,11 +433,8 @@ bool drawText(Image& image, double x, double y, const std::string& text,
         // 描边那一遍（stroke_filled=True 的掩码）就是最终结果，再画一遍会让抗锯齿
         // 叠加，个别像素差 1。
         if (std::memcmp(paint.fill, paint.strokeFill, 4) == 0) return true;
-        TextPaint plain = paint;
-        plain.strokeWidth = 0.0;
         TextMask plainMask;
-        if (!engine.renderMask(plain.fontPath, plain.faceIndex, plain.size, text, plain.anchor,
-                               0.0, true, startX, startY, plainMask, err)) {
+        if (!render(0.0,plainMask)) {
             return false;
         }
         blendMask(image, baseX + plainMask.offsetX, baseY + plainMask.offsetY, plainMask,

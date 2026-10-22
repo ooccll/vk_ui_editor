@@ -46,5 +46,5 @@ echo "[2/2] kernel (MinGW g++) ..."
     -I. -Isrc -Ithird_party/stb -Ithird_party/nlohmann -Ithird_party/skia-capi \
     -Ithird_party/freetype/include \
     $(tr '\n' ' ' < "$LISTDIR/srcs.txt") "$OUT/libfreetype.a" \
-    -o "$OUT/prefab_preview_c++.exe"
+    -luser32 -lgdi32 -o "$OUT/prefab_preview_c++.exe"
 echo "[OK] $OUT/prefab_preview_c++.exe"

@@ -7,6 +7,7 @@ namespace pr {
 
 // _first_non_none(data, "_isSystemFontUsed", "_N$isSystemFontUsed", default=True) 的布尔值
 bool textUsesSystemFont(const ordered_json& data);
+std::string paintSystemFontFamily(const ordered_json& data, bool richText = false);
 
 // _resolve_font_path：字体引用 uuid → 存在的文件路径（不存在或引用缺失时为空）
 std::string resolveFontRefPath(const ordered_json& data, const AssetIndex& index);
