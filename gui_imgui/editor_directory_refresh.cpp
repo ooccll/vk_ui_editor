@@ -19,29 +19,34 @@ struct ScanResult {
 };
 struct ResourceScan {
     std::atomic<bool> done{false};
+    std::atomic<bool> cancel{false};
+    double cancelAt = 0, finishedAt = 0;
     std::vector<std::string> roots;
     std::string fingerprint, error;
-    std::vector<std::string> atlasRoots;
-    atlas::MetaSyncState metaState;
+    std::map<std::string, std::vector<std::string>> atlasRoots;
+    std::map<std::string, atlas::MetaSyncState> metaStates;
     atlas::MetaSyncBatch metaResult;
 };
 
 // File stats run in a worker, never on each UI frame. Sorting also coalesces
 // overlapping roots. Ignore unrelated files and empty-directory notifications.
-std::string resourceFingerprint(const std::vector<std::string>& roots) {
+std::string resourceFingerprint(const std::vector<std::string>& roots, const std::atomic<bool>& cancel) {
     std::map<std::string, std::pair<uintmax_t, int64_t>> files;
     for (const auto& root : roots) {
+        if (cancel.load()) return {};
         std::error_code ec;
         const auto path = u8path(root);
         if (!fs::exists(path, ec) && !ec) continue;
         if (ec) throw fs::filesystem_error("resource root", path, ec);
         for (const auto& entry : fs::recursive_directory_iterator(path)) {
+            if (cancel.load()) return {};
             if (!entry.is_regular_file() || !DirectoryMonitor::resourceName(entry.path().filename().wstring())) continue;
             files[entry.path().generic_u8string()] = {entry.file_size(), entry.last_write_time().time_since_epoch().count()};
         }
     }
     std::string bytes;
     for (const auto& file : files) {
+        if (cancel.load()) return {};
         bytes += file.first; bytes += '\0';
         bytes += std::to_string(file.second.first); bytes += ':';
         bytes += std::to_string(file.second.second); bytes += '\0';
@@ -92,10 +97,14 @@ struct PrefabRefreshService {
     DirectoryMonitor monitor;
     DirectoryMonitor resourceMonitor{DirectoryMonitor::Mode::Resources};
     std::map<std::string, std::vector<std::string>> resourceContexts;
+    std::map<std::string, std::string> resourceProjects;
     std::vector<std::string> resourceRoots;
     std::shared_ptr<ResourceScan> resourceScan;
     std::string resourceFingerprint, resourceError;
-    atlas::MetaSyncState metaState;
+    std::map<std::string, atlas::MetaSyncState> metaStates;
+    atlas::MetaSyncStats metaStats;
+    double metaMs = 0;
+    std::string cacheError;
     std::map<std::string, std::string> metaErrors;
     uint64_t atlasMetaSyncs = 0;
     bool resourcesRequested = false;
@@ -122,7 +131,8 @@ void requestPrefabDirectoryRefresh(Application& app, const std::string& path) {
 
 static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
     const auto now = GetTickCount64();
-    std::set<std::string> contexts, roots, atlasRoots;
+    std::set<std::string> contexts, roots;
+    std::map<std::string, std::set<std::string>> atlasRoots;
     for (const auto& view : app.session.workspaces) {
         if (view->prefabRoot.empty()) continue;
         const auto key = DirectoryMonitor::normalizeRoot(view->prefabRoot);
@@ -130,6 +140,7 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
         auto found = state.resourceContexts.find(key);
         if (found == state.resourceContexts.end()) {
             const auto paths = pr::detectProjectPaths((u8path(view->prefabRoot) / "__resource_context.prefab").u8string());
+            state.resourceProjects[key] = DirectoryMonitor::normalizeRoot(paths.projectRoot);
             const auto assets = u8path(paths.projectRoot) / "assets";
             std::vector<std::string> watched;
             // Explicitly attach junction entry points: a recursive assets handle
@@ -141,10 +152,10 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
         }
         roots.insert(found->second.begin(), found->second.end());
         // Only packed output roots. The source project/UIAtlas2 tree contains raw PNGs.
-        for (const size_t i : {size_t(1), size_t(2), size_t(4)}) atlasRoots.insert(found->second[i]);
+        for (const size_t i : {size_t(1), size_t(2), size_t(4)}) atlasRoots[state.resourceProjects.at(key)].insert(found->second[i]);
     }
     for (auto it = state.resourceContexts.begin(); it != state.resourceContexts.end();)
-        if (!contexts.count(it->first)) it = state.resourceContexts.erase(it); else ++it;
+        if (!contexts.count(it->first)) { state.resourceProjects.erase(it->first); it = state.resourceContexts.erase(it); } else ++it;
     std::vector<std::string> next(roots.begin(), roots.end());
     if (state.resourceRoots != next) {
         state.resourceRoots = std::move(next);
@@ -155,7 +166,14 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
     if (state.resourceScan && state.resourceScan->done.load()) {
         auto result = std::move(state.resourceScan);
         ++state.resourceScans;
-        state.metaState = std::move(result->metaState);
+        state.metaStates = std::move(result->metaStates);
+        state.metaStats.visited += result->metaResult.stats.visited;
+        state.metaStats.cacheHits += result->metaResult.stats.cacheHits;
+        state.metaStats.checked += result->metaResult.stats.checked;
+        state.metaMs += result->metaResult.elapsedMs;
+        if (!result->metaResult.cacheError.empty() && result->metaResult.cacheError != state.cacheError && !app.session.workspaces.empty())
+            logLine(*app.session.workspaces.front(), "[警告] " + result->metaResult.cacheError);
+        state.cacheError = result->metaResult.cacheError;
         state.atlasMetaSyncs += result->metaResult.synced;
         for (const auto& error : result->metaResult.errors) {
             const auto old = state.metaErrors.find(error.first);
@@ -187,14 +205,30 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
         state.resourcesRequested = false; state.resourceRetryAt = 0;
         auto result = state.resourceScan = std::make_shared<ResourceScan>();
         result->roots = state.resourceRoots;
-        result->atlasRoots.assign(atlasRoots.begin(), atlasRoots.end());
-        result->metaState = std::move(state.metaState);
+        for (const auto& project : atlasRoots)
+            result->atlasRoots[project.first] = {project.second.begin(), project.second.end()};
+        result->metaStates = std::move(state.metaStates);
         app.jobs.launch([result] {
             try {
-                result->metaResult = atlas::syncCreatorMetas(result->atlasRoots, result->metaState);
-                result->fingerprint = resourceFingerprint(result->roots);
+                const auto dataDirectory = userDataDir();
+                for (const auto& project : result->atlasRoots) {
+                    if (result->cancel.load()) break;
+                    atlas::MetaSyncOptions options;
+                    options.cancel = &result->cancel; options.projectRoot = project.first;
+                    if (!dataDirectory.empty()) options.cacheDirectory = dataDirectory + "/atlas_sync";
+                    const auto batch = atlas::syncCreatorMetas(project.second, result->metaStates[project.first], options);
+                    auto& total = result->metaResult;
+                    total.synced += batch.synced; total.cancelled |= batch.cancelled;
+                    total.stats.visited += batch.stats.visited; total.stats.cacheHits += batch.stats.cacheHits; total.stats.checked += batch.stats.checked;
+                    total.elapsedMs += batch.elapsedMs;
+                    total.errors.insert(batch.errors.begin(), batch.errors.end());
+                    if (!batch.cacheError.empty()) total.cacheError += batch.cacheError + "\n";
+                    if (batch.retryMs && (!total.retryMs || batch.retryMs < total.retryMs)) total.retryMs = batch.retryMs;
+                }
+                if (!result->cancel.load()) result->fingerprint = resourceFingerprint(result->roots, result->cancel);
             }
             catch (const std::exception& e) { result->error = e.what(); }
+            result->finishedAt = workspaceLoadClockMs();
             result->done.store(true);
         });
     }
@@ -374,7 +408,13 @@ void pollPrefabDirectoryRefresh(Application& app) {
     }
 }
 
-void shutdownPrefabDirectoryRefresh(Application& app) { app.prefabRefresh.reset(); }
+void cancelPrefabDirectoryRefresh(Application& app) {
+    if (app.prefabRefresh && app.prefabRefresh->resourceScan) {
+        auto& scan = *app.prefabRefresh->resourceScan;
+        scan.cancelAt = workspaceLoadClockMs(); scan.cancel.store(true);
+    }
+}
+void shutdownPrefabDirectoryRefresh(Application& app) { cancelPrefabDirectoryRefresh(app); app.prefabRefresh.reset(); }
 
 bool prefabDirectoryRefreshIdle(Application& app) {
     if (!app.prefabRefresh || app.prefabRefresh->roots.empty()) return false;
@@ -393,6 +433,17 @@ ordered_json prefabDirectoryRefreshReport(Application& app) {
         result["resourceScans"] = app.prefabRefresh->resourceScans;
         result["resourceRefreshes"] = app.prefabRefresh->resourceRefreshes;
         result["atlasMetaSyncs"] = app.prefabRefresh->atlasMetaSyncs;
+        auto stats = app.prefabRefresh->metaStats;
+        double elapsed = app.prefabRefresh->metaMs, cancelMs = 0;
+        const auto& scan = app.prefabRefresh->resourceScan;
+        if (scan && scan->done.load()) {
+            stats.visited += scan->metaResult.stats.visited; stats.cacheHits += scan->metaResult.stats.cacheHits;
+            stats.checked += scan->metaResult.stats.checked; elapsed += scan->metaResult.elapsedMs;
+            if (scan->cancelAt > 0) cancelMs = std::max(0.0, scan->finishedAt - scan->cancelAt);
+        }
+        result["atlasVisited"] = stats.visited; result["atlasCacheHits"] = stats.cacheHits;
+        result["atlasChecked"] = stats.checked; result["atlasCheckMs"] = elapsed;
+        result["resourceCancelMs"] = cancelMs;
         result["resourcesIdle"] = !app.prefabRefresh->resourceScan && !app.prefabRefresh->resourcesRequested &&
             !app.prefabRefresh->resourceRetryAt && !app.prefabRefresh->resourceFingerprint.empty();
     }

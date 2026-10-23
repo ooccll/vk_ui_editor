@@ -73,20 +73,43 @@ void runInteractiveLoop(Application& app, SessionState& session, WorkspaceState&
 }
 
 void shutdownSession(Application& app, WorkspaceState& st, const GuiWindow& window, bool saveState) {
+    const char* tracePath = std::getenv("PREFAB_PREVIEW_SHUTDOWN_TRACE");
+    ordered_json trace = ordered_json::object();
+    const auto started = workspaceLoadClockMs();
+    auto previous = started;
+    auto stage = [&](const char* name) {
+        const auto now = workspaceLoadClockMs();
+        if (tracePath && *tracePath) trace[name] = now - previous;
+        previous = now;
+    };
+    cancelPrefabDirectoryRefresh(app);
     shutdownAi(app);
-    shutdownPrefabDirectoryRefresh(app);
+    stage("aiMs");
     app.workspaceLoader.shutdown();
+    stage("workspaceLoaderMs");
     // 后台任务可能持有工作区或 GPU 资源，必须先等待任务退出。
     app.jobs.finish();
+    stage("backgroundJobsMs");
+    if (tracePath && *tracePath) trace["resources"] = prefabDirectoryRefreshReport(app);
+    shutdownPrefabDirectoryRefresh(app);
+    stage("directoryMonitorMs");
     atlas::shutdown([](atlas::Texture texture) {
         if (texture) reinterpret_cast<ID3D11ShaderResourceView*>(texture)->Release();
     });
+    stage("atlasToolsMs");
     if (saveState) saveGuiState(app, st);
+    stage("saveStateMs");
     for (auto& workspace : app.session.workspaces) releaseWorkspaceResources(app, *workspace);
     app.session.workspaces.clear();
     app.session.startup = nullptr;
     app.sessionReady = false;
+    stage("workspaceReleaseMs");
     shutdownGuiWindow(app, window);
+    stage("windowMs");
+    if (tracePath && *tracePath) {
+        trace["totalMs"] = workspaceLoadClockMs() - started;
+        std::string error; writeFileBin(u8path(tracePath), trace.dump(2), error);
+    }
 }
 }
 

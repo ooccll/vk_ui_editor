@@ -138,7 +138,108 @@ int main(int argc, char** argv) {
         const auto batch = atlas::syncCreatorMetas(roots, batchState);
         check(batch.synced == 1 && batch.errors.size() == 1, "batch deduplication/failure isolation");
         f.gameUnchanged(); broken.gameUnchanged(); healthy.gameUnchanged();
+        // Persistent cache: fresh process state must skip parsing unchanged atlases.
+        Fixture cached(root / "cached");
+        const std::vector<std::string> cachedRoots{cached.root.u8string()};
+        atlas::MetaSyncOptions options;
+        options.projectRoot = cached.root.u8string(); options.cacheDirectory = (root / "cache").u8string();
+        atlas::MetaSyncState first;
+        auto settleBatch = [&](atlas::MetaSyncState& state, const atlas::MetaSyncOptions& opt) {
+            auto result = atlas::syncCreatorMetas(cachedRoots, state, opt);
+            if (result.retryMs) { Sleep(510); result = atlas::syncCreatorMetas(cachedRoots, state, opt); }
+            return result;
+        };
+        auto cold = settleBatch(first, options);
+        check(cold.synced == 1 && cold.stats.checked == 1 && cold.cacheError.empty(), "cold cache check");
+        const auto cacheFile = u8path(first.cacheFile);
+        check(fs::is_regular_file(cacheFile), "cache not persisted");
+        atlas::MetaSyncState restarted;
+        auto warm = atlas::syncCreatorMetas(cachedRoots, restarted, options);
+        check(warm.stats.cacheHits == 1 && warm.stats.checked == 0 && !warm.retryMs, "restart did not use cache");
+        const auto cacheTime = fs::last_write_time(cacheFile);
+        atlas::syncCreatorMetas(cachedRoots, restarted, options);
+        check(fs::last_write_time(cacheFile) == cacheTime, "cache hit rewrote cache");
+        // Every member of the four-file signature must invalidate the record.
+        for (const auto& changed : {cached.png, cached.plist, cached.pm, cached.tm}) {
+            fs::last_write_time(changed, fs::last_write_time(changed) + std::chrono::seconds(2));
+            atlas::MetaSyncState next;
+            const auto observed = atlas::syncCreatorMetas(cachedRoots, next, options);
+            check(observed.stats.cacheHits == 0 && observed.retryMs, "changed signature accepted cached success");
+            Sleep(510);
+            check(atlas::syncCreatorMetas(cachedRoots, next, options).stats.checked == 1, "changed file not checked");
+        }
+        fs::remove(cached.tm);
+        atlas::MetaSyncState missing;
+        check(settleBatch(missing, options).synced == 1 && fs::exists(cached.tm), "missing META hidden by cache");
+        auto cacheDoc = atlas::readJsonObject(cacheFile);
+        cacheDoc["rules"] = 999; atlas::write(cacheFile, cacheDoc.dump());
+        atlas::MetaSyncState oldRules;
+        check(settleBatch(oldRules, options).stats.checked == 1, "rule version failed to invalidate cache");
+        atlas::write(cacheFile, "{broken");
+        atlas::MetaSyncState corrupt;
+        auto invalidCache = atlas::syncCreatorMetas(cachedRoots, corrupt, options);
+        check(!invalidCache.cacheError.empty() && invalidCache.stats.cacheHits == 0, "corrupt cache accepted");
+        Sleep(510); check(atlas::syncCreatorMetas(cachedRoots, corrupt, options).stats.checked == 1, "corrupt cache recovery");
+        // Two independent instances can atomically publish complete cache documents.
+        atlas::MetaSyncState writerA, writerB;
+        atlas::syncCreatorMetas(cachedRoots, writerA, options); atlas::syncCreatorMetas(cachedRoots, writerB, options);
+        writerA.cacheDirty = writerB.cacheDirty = true;
+        std::string errorA, errorB;
+        std::thread a([&] { atlas::saveMetaCache(writerA, options, errorA, true); });
+        std::thread b([&] { atlas::saveMetaCache(writerB, options, errorB, true); });
+        a.join(); b.join();
+        check(errorA.empty() && errorB.empty() && atlas::readJsonObject(cacheFile)["entries"].size() == 1, "concurrent cache publication");
+        auto denied = options; denied.cacheDirectory = (root / "not-a-directory").u8string();
+        atlas::write(u8path(denied.cacheDirectory), "block directory creation");
+        atlas::MetaSyncState unwritable;
+        auto deniedResult = settleBatch(unwritable, denied);
+        check(!deniedResult.cacheError.empty() && deniedResult.errors.empty() && deniedResult.stats.checked == 1, "cache failure affected synchronization");
+        std::atomic<bool> stop{true}; auto cancellable = options; cancellable.cancel = &stop;
+        const auto retained = restarted.entries.size();
+        auto stopped = atlas::syncCreatorMetas(cachedRoots, restarted, cancellable);
+        check(stopped.cancelled && stopped.stats.visited == 0 && restarted.entries.size() == retained, "cancelled enumeration pruned cache");
+        stop = false;
+        cached.layout(true);
+        const auto beforeCancel = atlas::read(cached.pm);
+        atlas::syncCreatorMeta(cached.png.u8string(), cached.state); Sleep(510);
+        atlas::beforeMetaPublish = [&] { stop = true; };
+        check(atlas::syncCreatorMeta(cached.png.u8string(), cached.state, cancellable).status == atlas::MetaSyncStatus::Cancelled &&
+            atlas::read(cached.pm) == beforeCancel, "pre-publication cancel wrote META");
+        atlas::beforeMetaPublish = {}; stop = false;
+        cached.pixels(48, 16); cached.layout(true, 48);
+        atlas::syncCreatorMeta(cached.png.u8string(), cached.state); Sleep(510);
+        atlas::afterFirstMetaPublish = [&] { stop = true; };
+        check(atlas::syncCreatorMeta(cached.png.u8string(), cached.state, cancellable).status == atlas::MetaSyncStatus::Synced,
+            "cancel interrupted pair publication");
+        check(atlas::readJsonObject(cached.tm)["width"] == 48 && cached.meta()["size"]["width"] == 48, "cancel left inconsistent pair");
+        atlas::afterFirstMetaPublish = {}; stop = false;
+        // Cancellation after one successful pair retains only completed entries for restart.
+        Fixture partialA(root / "partial" / "A"), partialB(root / "partial" / "B");
+        const std::vector<std::string> partialRoots{(root / "partial").u8string()};
+        auto partialOptions = cancellable; partialOptions.projectRoot = (root / "partial").u8string();
+        atlas::MetaSyncState partial;
+        atlas::syncCreatorMetas(partialRoots, partial, partialOptions); Sleep(510);
+        atlas::afterFirstMetaPublish = [&] { stop = true; };
+        auto interrupted = atlas::syncCreatorMetas(partialRoots, partial, partialOptions);
+        check(interrupted.cancelled && interrupted.synced == 1 && interrupted.stats.visited == 1, "cancel processed subsequent atlas");
+        check(atlas::readJsonObject(u8path(partial.cacheFile))["entries"].size() == 1, "partial progress not saved");
+        atlas::afterFirstMetaPublish = {}; stop = false;
+        atlas::MetaSyncState partialRestart;
+        auto resumed = atlas::syncCreatorMetas(partialRoots, partialRestart, partialOptions);
+        check(resumed.stats.cacheHits == 1 && resumed.retryMs, "restart did not resume partial work");
+        // PNG metadata inspection validates IHDR, without depending on the pixel stream.
+        int pngWidth = 0, pngHeight = 0; std::string pngError;
+        check(pr::pngDimensions(cached.png.u8string(), pngWidth, pngHeight, pngError) && pngWidth == 48 && pngHeight == 16, "PNG dimensions");
+        auto pngBytes = atlas::read(cached.png); pngBytes[20] ^= 1; atlas::write(cached.png, pngBytes);
+        check(!pr::pngDimensions(cached.png.u8string(), pngWidth, pngHeight, pngError), "corrupt IHDR accepted");
+        atlas::write(cached.png, pngBytes.substr(0, 20));
+        check(!pr::pngDimensions(cached.png.u8string(), pngWidth, pngHeight, pngError), "truncated IHDR accepted");
+        fs::remove(cached.png); fs::remove(cached.plist);
+        atlas::MetaSyncState deleted;
+        atlas::syncCreatorMetas(cachedRoots, deleted, options);
+        check(deleted.entries.empty() && atlas::readJsonObject(cacheFile)["entries"].empty(), "deleted atlas cache retained");
         std::cout << "PASS atlas_meta_sync: stability, identities, rotation, deletion, no-op, conflict, lock, rollback, batch isolation\n";
+        std::cout << "PASS persistent cache: restart, signatures, versions, corruption, atomic writers, cancellation, partial resume, PNG dimensions\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << "\n"; return 1; }
 }

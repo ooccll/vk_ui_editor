@@ -493,12 +493,17 @@ std::string uuidOr(ordered_json& object, const std::string& fallback) {
     return object["uuid"].get<std::string>();
 }
 struct CreatorMetas { ordered_json texture, plist; };
+struct MetaSyncCancelled {};
+void checkMetaCancellation(const std::atomic<bool>* cancel) {
+    if (cancel && cancel->load()) throw MetaSyncCancelled{};
+}
 void validateMetaUuid(const ordered_json& object, const std::string& field, const fs::path& path) {
     if (object.contains(field) && (!object[field].is_string() || object[field].get<std::string>().empty()))
         throw std::runtime_error("META 的 " + field + " 无效，保留原文件：" + pathText(path));
 }
 CreatorMetas mergeCreatorMetas(const fs::path& pngPath, const fs::path& plistPath,
-                              ordered_json texture, ordered_json plist) {
+                              ordered_json texture, ordered_json plist, const std::atomic<bool>* cancel = nullptr) {
+    checkMetaCancellation(cancel);
     validateMetaUuid(texture, "uuid", pngPath);
     validateMetaUuid(plist, "uuid", plistPath);
     validateMetaUuid(plist, "rawTextureUuid", plistPath);
@@ -507,7 +512,10 @@ CreatorMetas mergeCreatorMetas(const fs::path& pngPath, const fs::path& plistPat
         ? stableUuid(normalized(pngPath), "texture") : plist.at("rawTextureUuid").get<std::string>());
     if (plist.contains("rawTextureUuid") && plist["rawTextureUuid"] != textureUuid)
         throw std::runtime_error("图集与纹理 UUID 不一致，保留原文件：" + pathText(plistPath));
-    const auto pixels = image(pngPath);
+    struct { int width = 0, height = 0; } pixels;
+    std::string dimensionError;
+    if (!pr::pngDimensions(pathText(pngPath), pixels.width, pixels.height, dimensionError))
+        throw std::runtime_error("PNG尺寸读取失败：" + pathText(pngPath) + "\n" + dimensionError);
     texture["ver"] = texture.value("ver", "2.3.7"); texture["importer"] = "texture"; texture["type"] = texture.value("type", "raw");
     texture["width"] = pixels.width; texture["height"] = pixels.height; texture["subMetas"] = texture.value("subMetas", ordered_json::object());
     uuidOr(plist, stableUuid(normalized(plistPath), "atlas"));
@@ -522,6 +530,7 @@ CreatorMetas mergeCreatorMetas(const fs::path& pngPath, const fs::path& plistPat
     if (atlasSize[0] != pixels.width || atlasSize[1] != pixels.height)
         throw std::runtime_error("PNG 与 PLIST 尺寸尚未一致：" + pathText(plistPath));
     for (auto it = frames.begin(); it != frames.end(); ++it) {
+        checkMetaCancellation(cancel);
         auto sub = oldSubMetas.value(it.key(), ordered_json::object());
         if (!sub.is_object()) throw std::runtime_error("图素 META 必须是对象：" + it.key());
         validateMetaUuid(sub, "uuid", plistPath);
@@ -634,9 +643,67 @@ struct MetaSnapshot {
 #ifdef ATLAS_META_SYNC_TEST
 std::function<void()> beforeMetaPublish, afterFirstMetaPublish;
 #endif
-}
-MetaSyncResult syncCreatorMeta(const std::string& path, MetaSyncState& state) {
+
+constexpr int metaCacheVersion = 1, metaRulesVersion = 1;
+void loadMetaCache(MetaSyncState& state, const MetaSyncOptions& options, std::string& error) {
+    if (state.cacheLoaded || options.cacheDirectory.empty() || options.projectRoot.empty()) return;
+    state.cacheLoaded = true;
     try {
+        const auto project = pathText(fs::path(key(u8path(options.projectRoot))));
+        state.cacheFile = pathText(u8path(options.cacheDirectory) / (pr::sha256Hex(project) + ".json"));
+        if (!fs::exists(u8path(state.cacheFile))) return;
+        const auto doc = ordered_json::parse(read(u8path(state.cacheFile)));
+        if (doc.value("version", 0) != metaCacheVersion || doc.value("rules", 0) != metaRulesVersion ||
+            doc.value("project", "") != project || !doc.at("entries").is_object()) return;
+        std::map<std::wstring, MetaSyncState::Entry> loaded;
+        for (auto it = doc.at("entries").begin(); it != doc.at("entries").end(); ++it) {
+            if (!it.value().is_string() || it.value().get<std::string>().empty()) throw std::runtime_error("缓存条目无效");
+            // These paths were canonicalized on publication. Do not stat every path during load.
+            loaded.emplace(u8path(it.key()).wstring(), MetaSyncState::Entry{it.value().get<std::string>(), 0, true});
+        }
+        for (auto& item : loaded) state.entries.emplace(item.first, std::move(item.second));
+    } catch (const std::exception& e) { error = std::string("图集检查缓存读取失败，将重新检查：") + e.what(); }
+}
+void saveMetaCache(MetaSyncState& state, const MetaSyncOptions& options, std::string& error, bool force) {
+    if (!state.cacheDirty || state.cacheFile.empty()) return;
+    const auto now = GetTickCount64();
+    if (!force && state.completedSinceSave < 32 && now - state.lastSavedAt < 1000) return;
+    state.lastSavedAt = now; state.completedSinceSave = 0;
+    fs::path temporary;
+    try {
+        ordered_json entries = ordered_json::object();
+        for (const auto& item : state.entries) if (item.second.complete)
+            entries[pathText(fs::path(item.first))] = item.second.signature;
+        const auto project = pathText(fs::path(key(u8path(options.projectRoot))));
+        const ordered_json doc{{"version", metaCacheVersion}, {"rules", metaRulesVersion},
+            {"project", project}, {"entries", std::move(entries)}};
+        const auto target = u8path(state.cacheFile);
+        fs::create_directories(target.parent_path());
+        static std::atomic<uint64_t> serial{0};
+        temporary = u8path(state.cacheFile + "." + std::to_string(GetCurrentProcessId()) + "." +
+            std::to_string(GetTickCount64()) + "." + std::to_string(++serial) + ".tmp");
+        const auto bytes = doc.dump();
+        {
+            Handle output;
+            output.value = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            DWORD written = 0;
+            if (output.value == INVALID_HANDLE_VALUE || bytes.size() > MAXDWORD ||
+                !WriteFile(output.value, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) ||
+                written != bytes.size() || !FlushFileBuffers(output.value))
+                throw std::runtime_error("无法写入图集检查缓存");
+        }
+        if (!MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            throw std::runtime_error("无法替换缓存文件，Win32 " + std::to_string(GetLastError()));
+        state.cacheDirty = false;
+    } catch (const std::exception& e) {
+        std::error_code ec; if (!temporary.empty()) fs::remove(temporary, ec);
+        error = std::string("图集检查缓存保存失败：") + e.what();
+    }
+}
+}
+MetaSyncResult syncCreatorMeta(const std::string& path, MetaSyncState& state, const MetaSyncOptions& options) {
+    try {
+        checkMetaCancellation(options.cancel);
         const auto pngPath = normalized(u8path(path));
         auto plistPath = pngPath; plistPath.replace_extension(".plist");
         if (!fs::is_regular_file(pngPath) || !fs::is_regular_file(plistPath)) return {};
@@ -646,11 +713,14 @@ MetaSyncResult syncCreatorMeta(const std::string& path, MetaSyncState& state) {
         auto& entry = state.entries[key(pngPath)];
         const auto now = GetTickCount64();
         if (entry.signature != signature) {
+            if (entry.complete) state.cacheDirty = true;
             entry = {signature, now, false};
             return {MetaSyncStatus::Deferred, {}, 500};
         }
-        if (entry.complete) return {};
+        if (entry.complete) { if (options.stats) ++options.stats->cacheHits; return {}; }
         if (now - entry.observedAt < 500) return {MetaSyncStatus::Deferred, {}, 500 - (now - entry.observedAt)};
+        checkMetaCancellation(options.cancel);
+        if (options.stats) ++options.stats->checked;
         // Same canonical locks and ordering as the in-app packer, also across windows.
         std::set<std::wstring> keys;
         for (const auto& p : paths) keys.insert(key(p));
@@ -658,21 +728,27 @@ MetaSyncResult syncCreatorMeta(const std::string& path, MetaSyncState& state) {
         for (const auto& k : keys) locks.push_back(std::make_unique<Lock>(fs::path(k)));
         if (metaSyncSignature(paths) != signature) return {MetaSyncStatus::Deferred, {}, 500};
         std::vector<MetaSnapshot> snapshots;
-        for (const auto& p : paths) snapshots.emplace_back(p);
+        for (const auto& p : paths) { checkMetaCancellation(options.cancel); snapshots.emplace_back(p); }
         const auto oldTexture = snapshots[2].object(), oldPlist = snapshots[3].object();
-        const auto merged = mergeCreatorMetas(pngPath, plistPath, oldTexture, oldPlist);
+        const auto merged = mergeCreatorMetas(pngPath, plistPath, oldTexture, oldPlist, options.cancel);
         // Compare JSON objects irrespective of key order; don't rewrite healthy files.
         const bool textureChanged = nlohmann::json(merged.texture) != nlohmann::json(oldTexture);
         const bool plistChanged = nlohmann::json(merged.plist) != nlohmann::json(oldPlist);
 #ifdef ATLAS_META_SYNC_TEST
         if (beforeMetaPublish) beforeMetaPublish();
 #endif
-        for (const auto& snapshot : snapshots)
+        for (const auto& snapshot : snapshots) {
+            checkMetaCancellation(options.cancel);
             if (!snapshot.matches()) return {MetaSyncStatus::Deferred, {}, 500};
-        if (!textureChanged && !plistChanged) { entry.complete = true; return {}; }
+        }
+        if (!textureChanged && !plistChanged) {
+            entry.complete = true; state.cacheDirty = true; ++state.completedSinceSave; return {};
+        }
         Temp temp;
         write(temp.path / "texture.meta", merged.texture.dump(2));
         write(temp.path / "atlas.meta", merged.plist.dump(2));
+        checkMetaCancellation(options.cancel);
+        // Once a pair publication starts, finish or roll it back before honoring cancellation.
         Transaction transaction(temp.path);
         try {
             const bool changes[] = {textureChanged, plistChanged};
@@ -693,37 +769,57 @@ MetaSyncResult syncCreatorMeta(const std::string& path, MetaSyncState& state) {
             throw std::runtime_error(std::string(e.what()) + rollback);
         }
         entry = {metaSyncSignature(paths), GetTickCount64(), true};
+        state.cacheDirty = true; ++state.completedSinceSave;
         return {MetaSyncStatus::Synced, {}, 0};
+    } catch (const MetaSyncCancelled&) {
+        return {MetaSyncStatus::Cancelled, {}, 0};
     } catch (const std::exception& e) {
         return {MetaSyncStatus::Failed, path + "：" + e.what(), 5000};
     }
 }
-MetaSyncBatch syncCreatorMetas(const std::vector<std::string>& roots, MetaSyncState& state) {
+MetaSyncBatch syncCreatorMetas(const std::vector<std::string>& roots, MetaSyncState& state, const MetaSyncOptions& options) {
     MetaSyncBatch batch;
+    const auto started = std::chrono::steady_clock::now();
+    MetaSyncOptions execution = options; execution.stats = &batch.stats;
+    auto stopping = [&] { return options.cancel && options.cancel->load(); };
+    if (!stopping()) loadMetaCache(state, options, batch.cacheError);
     auto retry = [&](uint64_t ms) { if (ms && (!batch.retryMs || ms < batch.retryMs)) batch.retryMs = ms; };
     std::set<std::wstring> visited, candidates;
     std::vector<fs::path> pending;
     for (const auto& root : roots) pending.push_back(u8path(root));
-    while (!pending.empty()) {
+    bool enumerated = true;
+    while (!pending.empty() && !stopping()) {
         auto directory = pending.back(); pending.pop_back();
         try {
             if (!fs::exists(directory) || !visited.insert(key(directory)).second) continue;
             for (const auto& item : fs::directory_iterator(directory)) {
+                if (stopping()) break;
                 if (item.is_directory()) { pending.push_back(item.path()); continue; }
                 auto ext = item.path().extension().wstring();
                 if (!ext.empty()) CharLowerBuffW(ext.data(), DWORD(ext.size()));
                 if (ext != L".plist" || !item.is_regular_file()) continue;
                 auto pngPath = item.path(); pngPath.replace_extension(".png");
                 if (!fs::is_regular_file(pngPath) || !candidates.insert(key(pngPath)).second) continue;
-                const auto result = syncCreatorMeta(pathText(pngPath), state);
+                ++batch.stats.visited;
+                const auto result = syncCreatorMeta(pathText(pngPath), state, execution);
                 if (result.status == MetaSyncStatus::Synced) ++batch.synced;
+                if (result.status == MetaSyncStatus::Cancelled) { batch.cancelled = true; break; }
                 if (!result.error.empty()) batch.errors[pathText(pngPath)] = result.error;
                 retry(result.retryMs);
+                saveMetaCache(state, options, batch.cacheError, false);
             }
-        } catch (const std::exception& e) { batch.errors[pathText(directory)] = e.what(); retry(5000); }
+        } catch (const std::exception& e) { enumerated = false; batch.errors[pathText(directory)] = e.what(); retry(5000); }
     }
-    for (auto it = state.entries.begin(); it != state.entries.end();)
-        if (!candidates.count(it->first)) it = state.entries.erase(it); else ++it;
+    batch.cancelled = batch.cancelled || stopping();
+    if (enumerated && !batch.cancelled) {
+        for (auto it = state.entries.begin(); it != state.entries.end();) {
+            if (!candidates.count(it->first)) { state.cacheDirty = true; it = state.entries.erase(it); }
+            else ++it;
+        }
+    }
+    saveMetaCache(state, options, batch.cacheError, true);
+    batch.elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    if (options.stats) { options.stats->visited += batch.stats.visited; options.stats->cacheHits += batch.stats.cacheHits; options.stats->checked += batch.stats.checked; }
     return batch;
 }
 ordered_json configuration(bool pack, const std::string& preferred) {

@@ -114,6 +114,37 @@ Image::Image(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 Mask::Mask(int w, int h, uint8_t value)
     : width(w), height(h), pixels(static_cast<size_t>(std::max(0, w)) * std::max(0, h), value) {}
 
+bool pngDimensions(const std::string& path, int& width, int& height, std::string& err) {
+    width = height = 0;
+    FILE* file = openBinary(path);
+    if (!file) { err = "无法读取 PNG 头信息"; return false; }
+    unsigned char header[33]{};
+    const auto count = std::fread(header, 1, sizeof(header), file);
+    std::fclose(file);
+    auto be32 = [&](int offset) -> uint32_t {
+        return (uint32_t(header[offset]) << 24) | (uint32_t(header[offset + 1]) << 16) |
+            (uint32_t(header[offset + 2]) << 8) | header[offset + 3];
+    };
+    const unsigned char signature[] = {137,80,78,71,13,10,26,10};
+    if (count != sizeof(header) || std::memcmp(header, signature, 8) || be32(8) != 13 ||
+        std::memcmp(header + 12, "IHDR", 4)) { err = "PNG 头信息不完整或格式无效"; return false; }
+    uint32_t crc = 0xffffffffu;
+    for (int i = 12; i < 29; ++i) {
+        crc ^= header[i];
+        for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
+    }
+    const unsigned depth = header[24], color = header[25];
+    const bool validDepth = color == 0 ? (depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16) :
+        color == 3 ? (depth == 1 || depth == 2 || depth == 4 || depth == 8) :
+        (color == 2 || color == 4 || color == 6) && (depth == 8 || depth == 16);
+    if ((crc ^ 0xffffffffu) != be32(29) || !validDepth || header[26] || header[27] || header[28] > 1 ||
+        !be32(16) || !be32(20) || be32(16) > STBI_MAX_DIMENSIONS || be32(20) > STBI_MAX_DIMENSIONS) {
+        err = "PNG 尺寸或 IHDR 校验无效"; return false;
+    }
+    width = static_cast<int>(be32(16)); height = static_cast<int>(be32(20)); err.clear();
+    return true;
+}
+
 bool decodeImageBytes(const std::string& bytes, Image& out, std::string& err) {
     if (bytes.empty()) { err = "图片数据为空"; return false; }
     int w = 0, h = 0, channels = 0;

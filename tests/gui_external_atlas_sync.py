@@ -94,7 +94,9 @@ def startup(exe, folder):
     assert meta["subMetas"]["Original"]["uuid"] == SPRITE
     assert data["events"][-1]["atlasMetaSyncs"] == 1
     before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (meta_path, png.with_suffix(".png.meta"))}
-    run(exe, folder / "restart", project, [wait(1, 1), action(4, "directory-checkpoint")])
+    restarted = run(exe, folder / "restart", project, [wait(1, 1), action(4, "directory-checkpoint")])
+    restart_check = [e for e in restarted["events"] if e["op"] == "directory-checkpoint"][-1]
+    assert restart_check["atlasCacheHits"] >= 1 and restart_check["atlasChecked"] == 0, restart_check
     assert before == {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in before}
     assert game_json.read_bytes() == b"original game JSON" and index.read_bytes() == b"original game index"
 

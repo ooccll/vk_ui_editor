@@ -8,6 +8,7 @@ void requestPrefabDirectoryRefresh(Application& app, const std::string& path = {
 void prefabRefreshIndexUpdated(Application& app, const std::string& output);
 void prefabRefreshIndexFailed(Application& app, const std::string& output);
 void shutdownPrefabDirectoryRefresh(Application& app);
+void cancelPrefabDirectoryRefresh(Application& app);
 bool prefabDirectoryRefreshIdle(Application& app);
 ordered_json prefabDirectoryRefreshReport(Application& app);
 }

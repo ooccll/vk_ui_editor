@@ -14,7 +14,14 @@ using Progress = std::function<void(const std::string&, int, int)>;
 ordered_json inspect(const Request& request);
 ordered_json inventory(const Request& request);
 ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progress progress);
-enum class MetaSyncStatus { Unchanged, Synced, Deferred, Failed };
+enum class MetaSyncStatus { Unchanged, Synced, Deferred, Failed, Cancelled };
+struct MetaSyncStats { uint64_t visited = 0, cacheHits = 0, checked = 0; };
+struct MetaSyncOptions {
+    const std::atomic<bool>* cancel = nullptr;
+    MetaSyncStats* stats = nullptr;
+    // Empty disables disk caching (standalone maintenance/tests).
+    std::string cacheDirectory, projectRoot;
+};
 struct MetaSyncResult {
     MetaSyncStatus status = MetaSyncStatus::Unchanged;
     std::string error;
@@ -25,14 +32,21 @@ struct MetaSyncResult {
 struct MetaSyncState {
     struct Entry { std::string signature; uint64_t observedAt = 0; bool complete = false; };
     std::map<std::wstring, Entry> entries;
+    std::string cacheFile;
+    bool cacheLoaded = false, cacheDirty = false;
+    uint64_t lastSavedAt = 0, completedSinceSave = 0;
 };
-MetaSyncResult syncCreatorMeta(const std::string& pngPath, MetaSyncState& state);
+MetaSyncResult syncCreatorMeta(const std::string& pngPath, MetaSyncState& state, const MetaSyncOptions& options = {});
 struct MetaSyncBatch {
     int synced = 0;
     uint64_t retryMs = 0;
     std::map<std::string, std::string> errors;
+    MetaSyncStats stats;
+    bool cancelled = false;
+    double elapsedMs = 0;
+    std::string cacheError;
 };
-MetaSyncBatch syncCreatorMetas(const std::vector<std::string>& atlasRoots, MetaSyncState& state);
+MetaSyncBatch syncCreatorMetas(const std::vector<std::string>& atlasRoots, MetaSyncState& state, const MetaSyncOptions& options = {});
 // Synchronize packed atlas metadata first, then export frame JSON. Never repacks textures.
 ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>& cancel, Progress progress);
 ordered_json configuration(bool pack = true, const std::string& preferred = {});

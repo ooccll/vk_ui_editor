@@ -54,6 +54,10 @@ struct ClipRect {
 // 解码 PNG（stb_image），统一转 RGBA8888；失败返回 false
 bool decodePng(const std::string& path, Image& out, std::string& err);
 
+// Validate the PNG IHDR and read dimensions without decoding/allocating pixels.
+// This is metadata inspection, not validation of the compressed pixel stream.
+bool pngDimensions(const std::string& path, int& width, int& height, std::string& err);
+
 // 从内存解码 PNG/JPEG/TGA 等 stb 支持的图像格式，供剪贴板和网络附件使用。
 bool decodeImageBytes(const std::string& bytes, Image& out, std::string& err);
 

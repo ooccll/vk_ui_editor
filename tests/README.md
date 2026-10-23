@@ -1076,6 +1076,29 @@ GUI 通过外部文件操作触发真实监听，不调用手动刷新接口；�
 
 `atlas_meta_sync_test` 验证 500ms 稳定期、UUID/九宫格/自定义设置保留、旋转帧、缺失 META、帧删除与恢复、源文件和 META 并发修改、真实文件占用、图集互斥锁、第二份 META 发布失败回滚及批量失败隔离。故障注入仅编译进测试程序；所有自动同步测试同时确认游戏 JSON 和名称映射表未变。隔离结果位于 `tests/out/atlas_meta_sync/`、`tests/out/gui_external_atlas_sync/`。
 
+图集检查缓存保存于 `%LOCALAPPDATA%\PrefabPreview\atlas_sync\<规范化项目路径的 SHA256>.json`。
+缓存只记录成功条目的 PNG、PLIST、两份 META 的存在状态、大小及精确修改时间，不记录进程计时值；
+缓存格式或检查规则版本不匹配时重新检查。未变化的图集不再解析，META 同步获取尺寸时只读取 PNG 的 IHDR 并校验，
+完整像素数据仍由实际预览/打包时解码。缓存每完成 32 项或间隔 1 秒在后台保存，任务结束补存，使用唯一临时文件原子替换。
+缓存写入失败不阻止同步；多实例覆盖可能使部分条目下次重新检查，不允许跳过文件签名比对。
+
+专项单测另外覆盖磁盘缓存重启命中、四个文件各自失效、缺失 META、版本变化、损坏/不可写缓存、并发保存、
+取消前不写 META、写入中的成对提交、取消后的部分进度恢复、删除清理及 PNG 头校验。
+GUI 重启回归断言 `atlasCacheHits >= 1` 且 `atlasChecked == 0`；目录检查报告同时提供
+`atlasVisited`、`atlasCheckMs` 和 `resourceCancelMs`。
+
+真实退出基准使用交互启动流程和 `WM_CLOSE`，不使用截图测试模式。会复制会话设置，但仍执行正常资源同步，
+需要无副作用夹具时请传隔离工程的状态文件。默认每组测 5 次，交替运行基准版和新版，启动可响应后分别停留 0.3、8、20 秒。
+
+```powershell
+python tests/gui_shutdown_benchmark.py --state "$env:LOCALAPPDATA/PrefabPreview/gui_state.json" --baseline '<修改前exe路径>'
+```
+
+结果保存在 `tests/out/gui_shutdown/`。`measurements.json` 记录进程退出和窗口销毁耗时，`summary.json` 记录中位数和最大值。
+设置 `PREFAB_PREVIEW_SHUTDOWN_TRACE` 为输出文件路径可记录 AI、工作区加载、后台任务、目录监听、图集工具、
+状态保存、工作区释放、窗口销毁阶段的耗时与资源检查统计；此追踪截至窗口销毁，进程最终退出耗时由外部基准记录。
+关闭时先通知资源任务取消，再回收线程；已经开始的成对 META 发布必须完成或回滚，其他图集留到下次检查。
+
 ## 移动变换工具
 
 ```powershell
