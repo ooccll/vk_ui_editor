@@ -2,6 +2,16 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## BMFont NONE 溢出显示
+
+构建 debug GUI 后运行 `python tests/gui_bmfont_overflow.py`。测试使用独立的实心位图字形，
+按已知像素尺寸检查超高、超宽、负偏移、多行、九种对齐、缩放、旋转、反射和祖先 Mask，
+并验证其他 Overflow 模式仍裁剪、文字事实与实际 GPU 截图一致、查询不修改预制。
+其中字号 38、节点 `106.88×32` 的用例还与增加节点高度的对照图逐像素比较，
+确保 NONE 下扩展局部纹理不会移动文字。产物保存在 `tests/out/gui_bmfont_overflow/`。
+
+## 原生文字后端
+
 原生文字候选后端：`tools/build_gpu_tests.ps1` 同时构建 `native_text_raster_test.exe`；
 `python tests/gui_native_text.py` 验证单独复制 EXE 后的系统字体/TTF/RichText 和无 Skia 依赖，
 替代原内嵌运行库提取测试。`python tests/gui_ai_text_facts_regressions.py --text-backend native`

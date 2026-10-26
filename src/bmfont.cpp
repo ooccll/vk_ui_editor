@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <system_error>
@@ -403,19 +404,21 @@ bool measureBmFontText(const BmFont& font, const std::string& text,
     return bmMeasureAtScale(font, paragraphs, scale, options, layout);
 }
 
-bool renderBmFontText(Image& img, const std::string& text, const std::string& bmfontPath,
-                      int sx, int sy, int sw, int sh, const BmFontLayoutOptions& options,
-                      const uint8_t nodeColor[4], std::string& err) {
-    const BmFont* bm = loadBmFont(bmfontPath);
-    if (bm == nullptr) {
-        err = "无法读取位图字体: " + bmfontPath;
+bool layoutBmFontGlyphs(const BmFont& font, const std::string& text,
+                        int sx, int sy, int sw, int sh,
+                        const BmFontLayoutOptions& options,
+                        std::vector<BmFontDrawGlyph>& glyphs, std::string& err) {
+    glyphs.clear();
+    BmFontLayout layout;
+    if (!measureBmFontText(font, text, options, layout)) return false;
+    // Keep subsequent integer additions/subtractions safe, including caller padding.
+    const auto representable = [](double value) {
+        return std::isfinite(value) && std::abs(value) < std::numeric_limits<int>::max() / 4.0;
+    };
+    if (!representable(layout.textHeight)) {
+        err = "位图字体排版尺寸超限";
         return false;
     }
-    if (bm->chars.empty() || bm->pages.empty()) return false;
-
-    BmFontLayout layout;
-    if (!measureBmFontText(*bm, text, options, layout)) return false;
-    const bool clip = options.overflow != 0 && !options.disablePixelClip;
     const int textHeightPx = static_cast<int>(std::nearbyint(layout.textHeight));
     const int baseY = options.verticalAlign == 0
         ? sy + 1
@@ -423,32 +426,24 @@ bool renderBmFontText(Image& img, const std::string& text, const std::string& bm
             ? sy + sh - textHeightPx - 1
             : sy + pyFloorDiv(sh - textHeightPx, 2);
 
-    const int tr = nodeColor[0];
-    const int tg = nodeColor[1];
-    const int tb = nodeColor[2];
-    const int ta = nodeColor[3];
-
     for (const BmFontPlacement& placed : layout.placements) {
-        const BmFontChar* infoPtr = bmGlyph(*bm, placed.codepoint);
+        const BmFontChar* infoPtr = bmGlyph(font, placed.codepoint);
         if (infoPtr == nullptr) continue;
         const BmFontChar& info = *infoPtr;
-        auto page = bm->pages.find(info.page);
-        if (page == bm->pages.end()) continue;
+        if (font.pages.find(info.page) == font.pages.end()) continue;
         if (info.width <= 0 || info.height <= 0) continue;
-
-        Image glyph = cropImage(page->second, info.x, info.y, info.x + info.width,
-                                info.y + info.height);
+        const double lineWidth = placed.line < static_cast<int>(layout.lineWidths.size())
+            ? layout.lineWidths[placed.line] : 0.0;
+        if (!representable(lineWidth) || !representable(placed.x) || !representable(placed.y)
+            || !representable(info.width * layout.glyphScale)
+            || !representable(info.height * layout.glyphScale)) {
+            err = "位图字体排版尺寸超限";
+            return false;
+        }
         const int dw = std::max(1, static_cast<int>(std::nearbyint(
             info.width * layout.glyphScale)));
         const int dh = std::max(1, static_cast<int>(std::nearbyint(
             info.height * layout.glyphScale)));
-        if (glyph.width != dw || glyph.height != dh) {
-            glyph = resizeBilinearRgba(glyph, dw, dh);
-        }
-        glyph = tintFloat32(glyph, tr, tg, tb, static_cast<double>(ta));
-
-        const double lineWidth = placed.line < static_cast<int>(layout.lineWidths.size())
-            ? layout.lineWidths[placed.line] : 0.0;
         const int lineWidthPx = static_cast<int>(std::nearbyint(lineWidth));
         const int baseX = options.horizontalAlign == 1
             ? sx + pyFloorDiv(sw - lineWidthPx, 2)
@@ -458,6 +453,32 @@ bool renderBmFontText(Image& img, const std::string& text, const std::string& bm
         const int dx = static_cast<int>(std::nearbyint(static_cast<double>(baseX) + placed.x));
         const int dy = static_cast<int>(std::nearbyint(static_cast<double>(baseY)
                                                        + placed.y));
+        glyphs.push_back({infoPtr, dx, dy, dw, dh});
+    }
+    return true;
+}
+
+bool renderBmFontText(Image& img, const std::string& text, const std::string& bmfontPath,
+                      int sx, int sy, int sw, int sh, const BmFontLayoutOptions& options,
+                      const uint8_t nodeColor[4], std::string& err) {
+    const BmFont* bm = loadBmFont(bmfontPath);
+    if (bm == nullptr) {
+        err = "无法读取位图字体: " + bmfontPath;
+        return false;
+    }
+    std::vector<BmFontDrawGlyph> glyphs;
+    if (!layoutBmFontGlyphs(*bm, text, sx, sy, sw, sh, options, glyphs, err)) return false;
+    const bool clip = options.overflow != 0 && !options.disablePixelClip;
+    for (const auto& placed : glyphs) {
+        const auto& info = *placed.glyph;
+        Image glyph = cropImage(bm->pages.at(info.page), info.x, info.y,
+                                info.x + info.width, info.y + info.height);
+        if (glyph.width != placed.width || glyph.height != placed.height) {
+            glyph = resizeBilinearRgba(glyph, placed.width, placed.height);
+        }
+        glyph = tintFloat32(glyph, nodeColor[0], nodeColor[1], nodeColor[2],
+                           static_cast<double>(nodeColor[3]));
+        const int dx = placed.x, dy = placed.y;
         if (!clip) {
             alphaCompositeClipped(img, glyph, dx, dy);
         } else {

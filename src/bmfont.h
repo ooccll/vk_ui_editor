@@ -69,6 +69,18 @@ const BmFont* loadBmFont(const std::string& filePath);
 bool measureBmFontText(const BmFont& font, const std::string& text,
                        const BmFontLayoutOptions& options, BmFontLayout& layout);
 
+// Pixel rectangles before overflow clipping. Shared by painting and local texture
+// allocation so alignment, glyph offsets and ties-to-even rounding cannot drift.
+// Glyph pointers remain valid for the lifetime of font.
+struct BmFontDrawGlyph {
+    const BmFontChar* glyph = nullptr;
+    int x = 0, y = 0, width = 0, height = 0;
+};
+bool layoutBmFontGlyphs(const BmFont& font, const std::string& text,
+                        int sx, int sy, int sw, int sh,
+                        const BmFontLayoutOptions& options,
+                        std::vector<BmFontDrawGlyph>& glyphs, std::string& err);
+
 // renderer._render_bmfont_text：把 text 按位图字体画进 img，并按 Cocos Label 的
 // overflow / wrap / 对齐规则排版。返回 false 表示参考实现返回 False（未渲染）。
 bool renderBmFontText(Image& img, const std::string& text, const std::string& bmfontPath,

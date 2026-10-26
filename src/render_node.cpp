@@ -81,6 +81,21 @@ double firstNumber(const ordered_json& data, const char* primary, const char* se
     return value.is_number() ? value.get<double>() : fallback;
 }
 
+BmFontLayoutOptions bmFontOptions(const ordered_json& data, int sw, int sh, bool unclipped) {
+    BmFontLayoutOptions options;
+    options.fontSize = firstNumber(data, "_fontSize", "_N$fontSize", 26.0);
+    options.lineHeight = firstNumber(data, "_N$lineHeight", "_lineHeight", 0.0);
+    options.horizontalAlign = firstInt(data, "_N$horizontalAlign", "_horizontalAlign", 0);
+    options.verticalAlign = firstInt(data, "_N$verticalAlign", "_verticalAlign", 0);
+    options.overflow = firstInt(data, "_N$overflow", "_overflow", 0);
+    options.disablePixelClip = unclipped;
+    options.enableWrapText = truthy(firstNonNull(data, "_N$enableWrapText", "_enableWrapText"));
+    options.spacingX = firstNumber(data, "_spacingX", "_N$spacingX", 0.0);
+    options.boxWidth = sw;
+    options.boxHeight = sh;
+    return options;
+}
+
 // renderer._world_point_to_screen
 void worldPointToScreen(double worldX, double worldY, const Viewport& viewport, double& outX,
                         double& outY) {
@@ -810,18 +825,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
         const ordered_json& data = labelComp->json();
         const std::string text = firstString(data, "_N$string", "_string", "");
         if (!text.empty()) {
-            BmFontLayoutOptions bmOptions;
-            bmOptions.fontSize = firstNumber(data, "_fontSize", "_N$fontSize", 26.0);
-            bmOptions.lineHeight = firstNumber(data, "_N$lineHeight", "_lineHeight", 0.0);
-            bmOptions.horizontalAlign = firstInt(data, "_N$horizontalAlign", "_horizontalAlign", 0);
-            bmOptions.verticalAlign = firstInt(data, "_N$verticalAlign", "_verticalAlign", 0);
-            bmOptions.overflow = firstInt(data, "_N$overflow", "_overflow", 0);
-            bmOptions.disablePixelClip = context.options.probeUnclippedText;
-            bmOptions.enableWrapText = truthy(firstNonNull(data, "_N$enableWrapText",
-                                                            "_enableWrapText"));
-            bmOptions.spacingX = firstNumber(data, "_spacingX", "_N$spacingX", 0.0);
-            bmOptions.boxWidth = sw;
-            bmOptions.boxHeight = sh;
+            const auto bmOptions = bmFontOptions(data, sw, sh, context.options.probeUnclippedText);
             Comp* outlineComp = node.getComponent("cc.LabelOutline");
             double outlineWidth = 0.0;
             if (outlineComp != nullptr) {
@@ -1507,22 +1511,53 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
     context.viewport.imgW = context.viewport.imgH = 1;
     int x0, y0, x1, y1;
     nodeScreenBounds(node, context.viewport, x0, y0, x1, y1);
-    if (context.options.probeUnclippedText) {
-        // The local BMFont texture must retain overflow glyphs while preserving
-        // the exact wrapping, shrink size and pen positions of the clipped version.
-        if (auto* label=node.label()) {
-            const auto path=resolveFontRefPath(label->json(),index);
-            if (endsWithLower(path,".fnt")) {
-                const auto* font=loadBmFont(path);
-                if (!font||font->chars.empty()||font->pages.empty()){err="位图字体资源不可用";return false;}
-                double advance=font->fontSize;
-                for(const auto& ch:font->chars)advance=std::max(advance,double(std::abs(ch.second.xadvance)+ch.second.width+std::abs(ch.second.xoffset)));
-                const auto text=firstString(label->json(),"_N$string","_string","");
-                const double extent=(text.size()+2)*advance*std::max(1.,firstNumber(label->json(),"_fontSize","_N$fontSize",26.)/std::max(1,font->fontSize));
-                if(!std::isfinite(extent)||extent>32000){err="位图字体探测尺寸超限";return false;}
-                const int pad=int(std::ceil(extent));x0-=pad;y0-=pad;x1+=pad;y1+=pad;
+    if (label && (context.options.probeUnclippedText ||
+                  firstInt(label->json(), "_N$overflow", "_overflow", 0) == 0)) {
+        const auto path = resolveFontRefPath(label->json(), index);
+        if (endsWithLower(path, ".fnt")) {
+            const auto* font = loadBmFont(path);
+            if (!font || font->chars.empty() || font->pages.empty()) {
+                err = "位图字体资源不可用";
+                return false;
             }
+            // Measure in the original local capture's pixel grid. Expanding by even
+            // pixel counts preserves ties-to-even rounding of fractional pen positions.
+            Viewport original = context.viewport;
+            original.imgW = x1 - x0 + 1; original.imgH = y1 - y0 + 1;
+            original.offsetX = -x0; original.offsetY = y1;
+            int sx, sy, sw, sh;
+            toScreen(node, original, sx, sy, sw, sh);
+            const auto options = bmFontOptions(label->json(), sw, sh, context.options.probeUnclippedText);
+            std::vector<BmFontDrawGlyph> glyphs;
+            if (!layoutBmFontGlyphs(*font, firstString(label->json(), "_N$string", "_string", ""),
+                                   sx, sy, sw, sh, options, glyphs, err)) return false;
+            double l = 0, t = 0, r = original.imgW, b = original.imgH;
+            double padX = 2, padY = 2;
+            if (auto* shadow = node.getEnabledComponent("cc.LabelShadow");
+                shadow && !context.options.probeGlyphOnly) {
+                const auto& data = shadow->json();
+                const auto& offset = member(data, "_offset");
+                const double blur = std::ceil(std::max(0.0, numberOr(member(data, "_blur"), 2.0)) * 3) + 1;
+                padX += std::abs(numberOr(member(offset, "x"), 2.0)) + blur;
+                padY += std::abs(numberOr(member(offset, "y"), 2.0)) + blur;
+            }
+            for (const auto& glyph : glyphs) {
+                l = std::min(l, glyph.x - padX); t = std::min(t, glyph.y - padY);
+                r = std::max(r, glyph.x + glyph.width + padX);
+                b = std::max(b, glyph.y + glyph.height + padY);
+            }
+            if (!std::isfinite(l) || !std::isfinite(t) || !std::isfinite(r) || !std::isfinite(b)
+                || r - l > 16384 || b - t > 16384) {
+                err = "文字局部纹理尺寸超出 GPU 预览限制";
+                return false;
+            }
+            x0 -= int(std::ceil(-l / 2)) * 2;
+            y0 -= int(std::ceil(-t / 2)) * 2;
+            x1 += int(std::ceil((r - original.imgW) / 2)) * 2;
+            y1 += int(std::ceil((b - original.imgH) / 2)) * 2;
         }
+    }
+    if (context.options.probeUnclippedText) {
         if(node.richLayout) {
             const auto& layout=*node.richLayout;double extent=16;
             for(const auto& line:layout.lines)for(const auto& fragment:line) {
