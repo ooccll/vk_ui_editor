@@ -1,9 +1,9 @@
 # 预制关联文件 SVN 提交与更新
 
-菜单栏「SVN」提供「Update」以及「提交当前预制」「提交全部分页」。其中「Update」与 CocosCreator 的 SVN/Update 功能一致，悬停说明为：
+菜单栏「SVN」提供「Update」以及「提交当前预制」「提交全部分页」。其中「Update」与 CocosCreator 的 Update 功能一致，悬停说明为：
 
 ```text
-与 CocosCreator 的 SVN/Update 功能一致，更新以下目录：
+与 CocosCreator 的 Update 功能一致，更新以下目录：
 /tools/CocosCreator/project
 /tools/CocosCreator/engine
 /client/mui

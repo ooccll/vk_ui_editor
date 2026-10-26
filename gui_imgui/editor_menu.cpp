@@ -106,7 +106,7 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             if (ImGui::MenuItem("Update", nullptr, false, canUpdateSvn(app))) requestSvnUpdate(app, st);
             recordUiControl(st, "menu-svn-update");
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("与 CocosCreator 的 SVN/Update 功能一致，更新以下目录：\n"
+                ImGui::SetTooltip("与 CocosCreator 的 Update 功能一致，更新以下目录：\n"
                                   "/tools/CocosCreator/project\n"
                                   "/tools/CocosCreator/engine\n"
                                   "/client/mui\n"
