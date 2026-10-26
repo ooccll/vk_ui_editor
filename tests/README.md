@@ -1091,7 +1091,7 @@ GUI 通过外部文件操作触发真实监听，不调用手动刷新接口；�
 
 外部打包专项 `gui_external_atlas_sync.py` 只写隔离工程，验证启动补同步、运行中 PLIST/PNG 更新、打开中的选择器、删除帧、后台分页、CPU/GPU 预览、未保存编辑、二次启动不重写及无通知循环。可传 `--cangyun <图集基路径>` 将真实图集复制到夹具验证，原图集不被该脚本改动。`wait-directory-refresh` 支持 `atlasMetaSyncs` 条件，等待指定同步次数及资源队列空闲，避免以固定帧数猜测导入完成。
 
-`atlas_meta_sync_test` 验证 500ms 稳定期、UUID/九宫格/自定义设置保留、旋转帧、缺失 META、帧删除与恢复、源文件和 META 并发修改、真实文件占用、图集互斥锁、第二份 META 发布失败回滚及批量失败隔离。故障注入仅编译进测试程序；所有自动同步测试同时确认游戏 JSON 和名称映射表未变。隔离结果位于 `tests/out/atlas_meta_sync/`、`tests/out/gui_external_atlas_sync/`。
+`atlas_meta_sync_test` 验证 500ms 稳定期、UUID/九宫格/支持字段保留及未知字段移除、旋转帧、缺失 META、帧删除与重建、源文件和 META 并发修改、真实文件占用、图集互斥锁、第二份 META 发布失败回滚及批量失败隔离。故障注入仅编译进测试程序；所有自动同步测试同时确认游戏 JSON 和名称映射表未变。隔离结果位于 `tests/out/atlas_meta_sync/`、`tests/out/gui_external_atlas_sync/`。
 
 图集检查缓存保存于 `%LOCALAPPDATA%\PrefabPreview\atlas_sync\<规范化项目路径的 SHA256>.json`。
 缓存只记录成功条目的 PNG、PLIST、两份 META 的存在状态、大小及精确修改时间，不记录进程计时值；
@@ -1259,18 +1259,23 @@ python tests/gui_atlas_tools.py
 可以用 `--source` 指定另一张 PNG；原文件只读，测试文件保存在 `tests/out/gui_rightclick_ktx`，并检查运行前后右键注册内容一致。
 
 
-`gui_texture_meta.py` 覆盖 Texture 导入四文件、不同目录 UUID 独立、重复导入稳定、已有 UUID/九宫格/自定义字段保留、尺寸与裁剪更新、
-原位补齐缺失 META、坏 META 拒绝、META 单独存在时确认覆盖、最后一个 META 写入失败时恢复四文件或删除本次新建 META、取消回滚，
+`gui_texture_meta.py` 覆盖 Texture 导入四文件、不同目录 UUID 独立、重复导入稳定、已有 UUID/九宫格/支持字段保留、未知字段移除、尺寸与裁剪更新、
+原位补齐缺失 META、坏 META 备份重建、数值 UUID 拒绝、META 单独存在时确认覆盖、最后一个 META 写入失败时恢复四文件或删除本次新建 META、取消回滚，
 并通过生产 `asset.preview` 按新 SpriteFrame UUID 解析和解码图片。Texture 目标目录缺少 Creator folder META 时会自动补齐；
 新建、改名、删除目录时目录 META 同步创建、跟随和移除；改名后重建原目录必须获得不同的随机 UUID。
-Texture 与 UIAtlas2 多级目录补齐 META 时分别生成 UUID，已有目录的 UUID、自定义字段、文件内容和修改时间保持不变。
+Texture 与 UIAtlas2 多级目录补齐 META 时分别生成随机 UUID，已有目录的 UUID 和支持字段保留；符合 Creator 字段规则的 META 不重写。
 独立 Resource 转换仍不生成 META；一致性测试只要求 PNG/KTX 与右键相同，
 Texture 额外产生两个文件 META。
 
 `gui_atlas_pack_meta.py` 覆盖 UIAtlas2 打包的四份文件 META（PNG 默认导入参数、PLIST 纹理/帧/UUID 关系、JSON/KTX importer）、
-重复打包 UUID 与九宫格/自定义字段保留、由 PLIST META 重建 JSON `centerRect`、META 发布失败或坏 META 时整批回滚、
+重复打包 UUID 与九宫格保留、未知字段移除、由 PLIST META 重建 JSON `centerRect`、META 发布失败回滚及坏 META 重新导入、
 新输出目录 folder META，以及 Resource 不生成 META。右键兼容打包使用隔离的 `RightClickTools`（复制真实 `AtlasPacker.exe`，
 联接 TexturePacker/Astcenc），等待目录扫描完成后验证 8 个成品文件和目录 META，不写真实工程。
-真实 AtlasPacker 会自注册右键菜单：此测试要求运行前存在有效注册，并在 `finally` 中通过原安装器无参数恢复、核对原注册（可能出现系统授权窗口），防止测试目录留在日常工具配置中。
+真实 AtlasPacker 会自注册右键菜单：`atlas_registry.py` 在测试前保存 Atlas 菜单及 TexturePacker 文件关联值，临时切换到隔离工具，在 `finally` 中逐值恢复并验证。注册写入通过有界的提权 PowerShell 操作（可能出现系统授权窗口），不再启动会等待许可证窗口的安装器。
 普通与右键打包通过仅 debug 可用的阶段取消注入，验证 META 生成时取消能正常返回、恢复旧图集及索引，
 并在取消后继续操作界面和重新打包；元数据自动同步仍由 `atlas_meta_sync_test` 验证专用取消状态。
+
+
+## 真实 Creator 与正式客户端 META 对照
+
+详见 [META 一致性报告](../doc/CREATOR_META_PARITY.md)。`cocos_meta_parity.py` 运行真实 Creator 2.4.9 的冷/热数据库、重启和生命周期测试，`--verify` 对比 C++ 导入器并执行真实 Creator 回导。`gui_atlas_client_parity.py` 使用受 SVN 管理的正式切图在隔离工程打包，对比客户端产物和右键程序，实验目录 `UIAtlas2/1/2` 不作为基准。

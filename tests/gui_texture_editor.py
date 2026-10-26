@@ -284,6 +284,15 @@ def main():
     assert result["cancelled"] and result["completed"] == 0
     assert (stopping / big.name).read_bytes() == b"previous PNG" and (stopping / "大图.ktx").read_bytes() == b"previous KTX"
 
+    before_rename = json.loads((target / "红色.png.meta").read_text(encoding="utf-8"))
+    run("rename_texture_frame_key", opened(target) + [
+        action(10, "atlas-rename", path=str(target / "红色.png"), name="Renamed.png", confirm=True)])
+    after_rename = json.loads((target / "Renamed.png.meta").read_text(encoding="utf-8"))
+    assert set(after_rename["subMetas"]) == {"Renamed"}
+    assert after_rename["uuid"] == before_rename["uuid"]
+    assert after_rename["subMetas"]["Renamed"]["uuid"] == next(iter(before_rename["subMetas"].values()))["uuid"]
+    run("rename_texture_frame_back", opened(target) + [
+        action(10, "atlas-rename", path=str(target / "Renamed.png"), name="红色.png", confirm=True)])
     for suffix in [".png.meta", ".ktx.meta"]:
         (target / ("红色" + suffix)).write_text(json.dumps({"uuid": "keep-uuid"}), encoding="utf-8")
     renamed = run("rename_pair_and_meta", opened(target) + [action(10, "atlas-rename", path=str(target / "红色.png"), name="改名.png", confirm=True)])

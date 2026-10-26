@@ -979,6 +979,9 @@ bool recycleResource(const std::string& path) {
         SHFILEOPSTRUCTW op{}; op.wFunc = FO_DELETE; op.pFrom = names.c_str();
         op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
         if (SHFileOperationW(&op) != 0 || op.fAnyOperationsAborted) { s.error = "移入回收站失败：" + path; return false; }
+        std::vector<std::pair<std::string, std::string>> identities;
+        for (const auto& file : paths) if (file.extension() != L".meta") identities.emplace_back(pathText(file), std::string());
+        relocateCreatorIdentities(identities);
         return true;
     } catch (const std::exception& e) { s.error = e.what(); return false; }
 }
@@ -1018,6 +1021,32 @@ bool renamePath(const std::string& path, const std::string& name) {
         }
         if (ec) {
             std::string message = "重命名失败：" + ec.message();
+            while (done > 0) {
+                --done; fs::rename(moves[done].second, moves[done].first, ec);
+                if (ec) message += "；恢复失败：" + pathText(moves[done].second) + "：" + ec.message();
+            }
+            throw std::runtime_error(message);
+        }
+        try {
+            const auto textureMeta = textPath(pathText(target) + ".meta");
+            std::string oldTextureMeta, readError;
+            const bool renameFrame = insideAtlasRoot(path, s.textureRoot) && isPng(target) && fs::is_regular_file(textureMeta);
+            if (renameFrame && !readFileBin(textureMeta, oldTextureMeta, readError)) throw std::runtime_error(readError);
+            std::vector<std::pair<std::string, std::string>> identities;
+            for (const auto& move : moves) if (move.first.extension() != L".meta") identities.emplace_back(pathText(move.first), pathText(move.second));
+            try {
+                if (renameFrame) renameCreatorTextureFrame(pathText(target));
+                relocateCreatorIdentities(identities);
+            } catch (const std::exception& e) {
+                if (renameFrame) {
+                    std::string restoreError;
+                    if (!writeFileBin(textureMeta, oldTextureMeta, restoreError))
+                        throw std::runtime_error(std::string(e.what()) + "；META 恢复失败：" + restoreError);
+                }
+                throw;
+            }
+        } catch (const std::exception& e) {
+            std::string message = std::string("重命名元数据更新失败，恢复资源名称：") + e.what();
             while (done > 0) {
                 --done; fs::rename(moves[done].second, moves[done].first, ec);
                 if (ec) message += "；恢复失败：" + pathText(moves[done].second) + "：" + ec.message();

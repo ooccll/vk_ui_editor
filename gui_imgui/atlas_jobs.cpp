@@ -359,10 +359,10 @@ std::string process(const fs::path& executable, const std::vector<std::wstring>&
 }
 struct Lock {
     Handle handle; bool acquired = false;
-    explicit Lock(const fs::path& path) {
+    explicit Lock(const fs::path& path, DWORD waitMs = 0) {
         const auto name = u8path("Local\\PrefabAtlas-" + pr::sha256Hex(pathText(fs::path(key(path))))).wstring();
         handle.value = CreateMutexW(nullptr, FALSE, name.c_str());
-        const auto status = handle.value ? WaitForSingleObject(handle.value, 0) : WAIT_FAILED;
+        const auto status = handle.value ? WaitForSingleObject(handle.value, waitMs) : WAIT_FAILED;
         acquired = status == WAIT_OBJECT_0 || status == WAIT_ABANDONED;
         if (!acquired) throw std::runtime_error("另一工具窗口正在处理：" + pathText(path));
     }
@@ -501,19 +501,15 @@ void convertPlist(const fs::path& plist, const fs::path& json, const fs::path& f
     write(json, output.dump(4) + "\n");
 }
 pr::Image image(const fs::path& source);
-std::string stableUuid(const fs::path& path, const std::string& salt) {
-    auto hex = pr::sha256Hex(pathText(path) + "|" + salt);
-    hex[12] = '4'; hex[16] = (hex[16] == '8' || hex[16] == '9' || (hex[16] >= 'a' && hex[16] <= 'b')) ? hex[16] : '8';
-    return hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) + "-" + hex.substr(16, 4) + "-" + hex.substr(20, 12);
-}
+std::string newCreatorUuid();
 ordered_json readJsonObject(const fs::path& path) {
     if (!fs::exists(path)) return ordered_json::object();
     auto value = ordered_json::parse(read(path));
     if (!value.is_object()) throw std::runtime_error("META 必须是对象：" + pathText(path));
     return value;
 }
-std::string uuidOr(ordered_json& object, const std::string& fallback) {
-    if (!object.contains("uuid") || !object["uuid"].is_string() || object["uuid"].get<std::string>().empty()) object["uuid"] = fallback;
+std::string uuidOr(ordered_json& object) {
+    if (!object.contains("uuid") || !object["uuid"].is_string() || object["uuid"].get<std::string>().empty()) object["uuid"] = newCreatorUuid();
     return object["uuid"].get<std::string>();
 }
 struct CreatorMetas { ordered_json texture, plist; };
@@ -522,10 +518,6 @@ struct MetaSyncCancelled : std::runtime_error {
 };
 void checkMetaCancellation(const std::atomic<bool>* cancel) {
     if (cancel && cancel->load()) throw MetaSyncCancelled{};
-}
-void validateMetaUuid(const ordered_json& object, const std::string& field, const fs::path& path) {
-    if (object.contains(field) && (!object[field].is_string() || object[field].get<std::string>().empty()))
-        throw std::runtime_error("META 的 " + field + " 无效，保留原文件：" + pathText(path));
 }
 void writeMetaAtomically(const fs::path& path, const std::string& bytes) {
     fs::create_directories(path.parent_path());
@@ -540,15 +532,122 @@ void writeMetaAtomically(const fs::path& path, const std::string& bytes) {
         std::error_code ec; fs::remove(staged, ec); throw;
     }
 }
-std::string newFolderUuid() {
+std::string newCreatorUuid() {
     GUID identity{};
     const auto result = CoCreateGuid(&identity);
-    if (FAILED(result)) throw std::runtime_error("生成目录 UUID 失败（HRESULT " + std::to_string(result) + "）");
+    if (FAILED(result)) throw std::runtime_error("生成资源 UUID 失败（HRESULT " + std::to_string(result) + "）");
     wchar_t text[39]{};
-    if (StringFromGUID2(identity, text, 39) != 39) throw std::runtime_error("目录 UUID 格式转换失败");
+    if (StringFromGUID2(identity, text, 39) != 39) throw std::runtime_error("资源 UUID 格式转换失败");
     std::string uuid(text + 1, text + 37); // Drop braces; GUID text contains only ASCII.
     std::transform(uuid.begin(), uuid.end(), uuid.begin(), [](unsigned char c) { return char(std::tolower(c)); });
     return uuid;
+}
+struct IdentityScope { fs::path root, project, cache; };
+IdentityScope identityScope(const fs::path& asset) {
+    IdentityScope out; out.root = normalized(asset).parent_path();
+    for (auto p = out.root; p != p.parent_path(); p = p.parent_path()) {
+        if (p.filename() == L"assets" && fs::exists(p.parent_path() / "project.json")) {
+            out.root = p; out.project = p.parent_path(); break;
+        }
+        if (p.filename() == L"mui" && p.parent_path().filename() == L"client") {
+            out.root = p; out.project = p.parent_path().parent_path() / "tools/CocosCreator/project"; break;
+        }
+    }
+    out.cache = u8path(userDataDir()) / "atlas-identities" / (pr::sha256Hex(pathText(fs::path(key(out.root)))) + ".json");
+    return out;
+}
+ordered_json identityRecords(const IdentityScope& scope) {
+    if (!fs::exists(scope.cache)) return ordered_json::object();
+    return readJsonObject(scope.cache);
+}
+std::string knownCreatorUuid(const fs::path& asset) {
+    if (!fs::exists(asset)) return {};
+    const auto scope = identityScope(asset); Lock lock(scope.cache, 5000);
+    const auto records = identityRecords(scope);
+    const auto name = pathText(fs::path(key(asset)));
+    std::string cached;
+    int64_t observed = 0;
+    if (records.contains(name)) {
+        const auto& record = records.at(name);
+        if (record.is_null()) return {};
+        if (record.is_string()) cached = record.get<std::string>();
+        else if (record.is_object()) { cached = record.value("uuid", ""); observed = record.value("observed", int64_t(0)); }
+    }
+    for (const auto& removed : records.value("$removed", ordered_json::array())) {
+        const auto prefix = removed.get<std::string>();
+        if (name == prefix || (name.size() > prefix.size() && name.compare(0, prefix.size(), prefix) == 0 && name[prefix.size()] == '\\')) return cached;
+    }
+    // Read the real Creator database only. Never derive identity from rawTextureUuid.
+    const auto database = scope.project / "library/uuid-to-mtime.json";
+    if (scope.project.empty() || !fs::is_regular_file(database)) return cached;
+    const auto entries = readJsonObject(database);
+    auto relativeName = normalized(asset).lexically_relative(scope.root).generic_u8string();
+    std::transform(relativeName.begin(), relativeName.end(), relativeName.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    for (auto it = entries.begin(); it != entries.end(); ++it) {
+        if (!it.value().is_object() || !it.value().contains("relativePath") || !it.value()["relativePath"].is_string()) continue;
+        auto relative = it.value()["relativePath"].get<std::string>();
+        std::replace(relative.begin(), relative.end(), '\\', '/');
+        std::transform(relative.begin(), relative.end(), relative.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        if (relative == relativeName) return cached.empty() || it.value().value("meta", int64_t(0)) > observed ? it.key() : cached;
+    }
+    return cached;
+}
+void rememberCreatorUuid(const fs::path& asset, const std::string& uuid) {
+    const auto scope = identityScope(asset); Lock lock(scope.cache, 5000);
+    auto records = identityRecords(scope);
+    const auto name = pathText(fs::path(key(asset)));
+    if (records.contains(name) && records[name].is_object() && records[name].value("uuid", "") == uuid) return;
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    records[name] = {{"uuid", uuid}, {"observed", now}};
+    writeMetaAtomically(scope.cache, records.dump(2));
+}
+bool hasIdentity(const ordered_json& meta) {
+    return meta.is_object() && meta.contains("uuid") && meta["uuid"].is_string() && !meta["uuid"].get<std::string>().empty();
+}
+ordered_json importerFields(const ordered_json& old, std::initializer_list<const char*> fields) {
+    ordered_json out = ordered_json::object();
+    for (const auto* field : fields) if (old.contains(field)) out[field] = old[field];
+    return out;
+}
+ordered_json loadImporterMeta(const fs::path& asset, ordered_json meta) {
+    if (meta.is_object() && meta.contains("uuid") && !meta["uuid"].is_null() && !meta["uuid"].is_string())
+        throw std::runtime_error("META 的 UUID 类型无效，无法导入：" + pathText(asset));
+    if (!hasIdentity(meta)) {
+        const bool resetPlist = asset.extension() == L".plist" && meta.is_object() && !meta.empty();
+        meta = ordered_json::object();
+        const auto known = knownCreatorUuid(asset);
+        meta["uuid"] = known.empty() ? newCreatorUuid() : known;
+        if (resetPlist) meta["importer"] = "sprite-atlas";
+    }
+    rememberCreatorUuid(asset, meta.at("uuid").get<std::string>());
+    return meta;
+}
+ordered_json readImporterMeta(const fs::path& asset) {
+    const auto path = withExtension(asset, ".meta");
+    ordered_json meta = ordered_json::object();
+    if (fs::exists(path)) {
+        const auto bytes = read(path);
+        meta = ordered_json::parse(bytes, nullptr, false);
+        if (!hasIdentity(meta)) {
+            // Creator regenerates invalid META. Retain the original bytes outside assets.
+            const auto backup = u8path(userDataDir()) / "atlas-meta-backup" / (pr::sha256Hex(pathText(path) + bytes) + ".meta");
+            if (!fs::exists(backup)) writeMetaAtomically(backup, bytes);
+        }
+    }
+    return loadImporterMeta(asset, std::move(meta));
+}
+ordered_json textureFields(const ordered_json& meta) {
+    auto out = importerFields(meta, {"uuid", "ver", "importer", "type", "wrapMode", "filterMode", "premultiplyAlpha", "genMipmaps", "packable", "platformSettings", "width", "height", "subMetas"});
+    if (out.contains("platformSettings") && out["platformSettings"].is_object() && out["platformSettings"].contains("wechatgame")) {
+        out["platformSettings"]["minigame"] = out["platformSettings"]["wechatgame"];
+        out["platformSettings"].erase("wechatgame");
+    }
+    return out;
+}
+ordered_json frameFields(const ordered_json& meta, bool atlas) {
+    auto out = importerFields(meta, {"uuid", "ver", "importer", "rawTextureUuid", "trimType", "trimThreshold", "rotated", "offsetX", "offsetY", "trimX", "trimY", "width", "height", "rawWidth", "rawHeight", "borderTop", "borderBottom", "borderLeft", "borderRight", "subMetas"});
+    if (atlas && meta.contains("spriteType")) out["spriteType"] = meta["spriteType"];
+    return out;
 }
 // Creator imports every directory below a mounted assets root. The folder META carries
 // the directory identity and must stay with the directory when it is renamed.
@@ -559,11 +658,11 @@ bool ensureCreatorFolderMeta(const fs::path& folder, std::string& error) {
         Lock lock(metaPath);
         if (fs::exists(metaPath) && !fs::is_regular_file(metaPath))
             throw std::runtime_error("目录 META 不是文件：" + pathText(metaPath));
-        auto old = readJsonObject(metaPath);
-        validateMetaUuid(old, "uuid", metaPath);
-        auto meta = old;
-        const auto uuid = meta.contains("uuid") ? meta.at("uuid").get<std::string>() : newFolderUuid();
-        meta["ver"] = meta.value("ver", "1.1.3");
+        auto old = fs::exists(metaPath) ? ordered_json::parse(read(metaPath), nullptr, false) : ordered_json::object();
+        if (!old.is_object()) old = ordered_json::object();
+        auto meta = importerFields(readImporterMeta(folder), {"ver", "uuid", "importer", "isBundle", "bundleName", "priority", "compressionType", "optimizeHotUpdate", "inlineSpriteFrames", "isRemoteBundle", "subMetas"});
+        const auto uuid = meta.at("uuid").get<std::string>();
+        meta["ver"] = "1.1.3";
         meta["uuid"] = uuid;
         meta["importer"] = meta.value("importer", "folder");
         meta["isBundle"] = meta.value("isBundle", false);
@@ -579,83 +678,77 @@ bool ensureCreatorFolderMeta(const fs::path& folder, std::string& error) {
     } catch (const std::exception& e) { error = e.what(); return false; }
 }
 struct TextureMetas { ordered_json png, ktx; };
-TextureMetas makeTextureMetas(const fs::path& pngPath, const fs::path& ktxPath, int width, int height) {
+TextureMetas makeTextureMetas(const fs::path& pngPath, const fs::path& ktxPath, int width, int height, const fs::path& source = {}) {
     const auto pngMetaPath = withExtension(pngPath, ".meta"), ktxMetaPath = withExtension(ktxPath, ".meta");
-    auto texture = readJsonObject(pngMetaPath), ktx = readJsonObject(ktxMetaPath);
-    validateMetaUuid(texture, "uuid", pngMetaPath); validateMetaUuid(ktx, "uuid", ktxMetaPath);
+    auto texture = textureFields(readImporterMeta(pngPath));
+    auto ktx = importerFields(readImporterMeta(ktxPath), {"ver", "uuid", "importer", "subMetas"});
     auto subs = texture.value("subMetas", ordered_json::object());
-    if (!subs.is_object()) throw std::runtime_error("Texture META 的 subMetas 必须是对象：" + pathText(pngMetaPath));
+    if (!subs.is_object()) subs = ordered_json::object();
     const auto stem = pathText(pngPath.stem());
     // A previous file rename keeps the META's frame identity, even when the old
     // frame name still differs from the current PNG filename.
-    if (!subs.contains(stem) && subs.size() == 1) {
+    if (!subs.empty()) {
         const auto frame = subs.begin().value(); subs = ordered_json::object(); subs[stem] = frame;
     }
     if (!subs.empty() && !subs.contains(stem)) throw std::runtime_error("Texture META 包含多个图素且没有同名图素，保留原文件：" + pathText(pngMetaPath));
-    std::string linkedTexture;
     for (const auto& frame : subs) {
         if (!frame.is_object()) throw std::runtime_error("Texture META 的图素必须是对象：" + pathText(pngMetaPath));
-        validateMetaUuid(frame, "uuid", pngMetaPath); validateMetaUuid(frame, "rawTextureUuid", pngMetaPath);
-        const auto linked = frame.value("rawTextureUuid", std::string());
-        if (!linked.empty()) {
-            if (!linkedTexture.empty() && linkedTexture != linked) throw std::runtime_error("Texture META 的纹理 UUID 不一致");
-            linkedTexture = linked;
-        }
     }
-    const fs::path identity(key(pngPath));
-    const auto textureUuid = uuidOr(texture, linkedTexture.empty() ? stableUuid(identity, "texture") : linkedTexture);
-    if (!linkedTexture.empty() && linkedTexture != textureUuid) throw std::runtime_error("Texture META 的纹理 UUID 不一致，保留原文件：" + pathText(pngMetaPath));
-    const int oldWidth = texture.value("width", width), oldHeight = texture.value("height", height);
-    if (oldWidth <= 0 || oldHeight <= 0) throw std::runtime_error("Texture META 的尺寸无效");
-    texture["ver"] = texture.value("ver", "2.3.7"); texture["importer"] = "texture"; texture["type"] = "sprite";
+    const auto textureUuid = uuidOr(texture);
+    texture["ver"] = "2.3.7"; texture["importer"] = "texture"; texture["type"] = texture.value("type", "sprite");
     texture["wrapMode"] = texture.value("wrapMode", "clamp"); texture["filterMode"] = texture.value("filterMode", "bilinear");
     texture["premultiplyAlpha"] = texture.value("premultiplyAlpha", false); texture["genMipmaps"] = texture.value("genMipmaps", false);
     texture["packable"] = texture.value("packable", true);
     texture["platformSettings"] = texture.value("platformSettings", ordered_json::object());
     if (!texture["platformSettings"].is_object()) throw std::runtime_error("Texture META 的 platformSettings 必须是对象");
     texture["width"] = width; texture["height"] = height;
-    if (subs.empty()) subs[stem] = ordered_json::object();
+    if (texture["type"] != "sprite") subs = ordered_json::object();
+    else if (subs.empty()) subs[stem] = ordered_json::object();
     std::set<std::string> identities{textureUuid};
     for (auto it = subs.begin(); it != subs.end(); ++it) {
         auto& frame = it.value();
-        // Case-insensitive canonical path identity makes repeated imports stable
-        // without reusing UUIDs from the source image's META.
-        auto frameName = u8path(it.key()).wstring(); if (!frameName.empty()) CharLowerBuffW(frameName.data(), DWORD(frameName.size()));
-        const auto uuid = uuidOr(frame, stableUuid(identity, "sprite:" + pathText(fs::path(frameName))));
+        frame = frameFields(frame, false);
+        const auto uuid = uuidOr(frame);
         if (!identities.insert(uuid).second) throw std::runtime_error("Texture META 内存在重复 UUID");
-        frame["ver"] = frame.value("ver", "1.0.6"); frame["importer"] = "sprite-frame"; frame["rawTextureUuid"] = textureUuid;
+        frame["ver"] = "1.0.6"; frame["importer"] = "sprite-frame"; frame["rawTextureUuid"] = textureUuid;
         frame["trimType"] = frame.value("trimType", "custom"); frame["trimThreshold"] = frame.value("trimThreshold", 1);
-        const int rawWidth = frame.value("rawWidth", oldWidth), rawHeight = frame.value("rawHeight", oldHeight);
-        int w = frame.value("width", rawWidth), h = frame.value("height", rawHeight);
+        int w = frame.value("width", -1), h = frame.value("height", -1);
         int x = frame.value("trimX", 0), y = frame.value("trimY", 0);
         const bool rotated = frame.value("rotated", false);
-        double offsetX = frame.value("offsetX", 0.0), offsetY = frame.value("offsetY", 0.0);
-        if (rawWidth <= 0 || rawHeight <= 0 || w <= 0 || h <= 0 || x < 0 || y < 0 || !std::isfinite(offsetX) || !std::isfinite(offsetY))
-            throw std::runtime_error("Texture META 的图素尺寸或偏移无效");
-        if (!rotated && x == 0 && y == 0 && w == rawWidth && h == rawHeight) {
-            w = width; h = height;
+        const auto trim = frame["trimType"].get<std::string>();
+        if (trim == "none") { x = y = 0; w = width; h = height; }
+        else if (trim == "auto") {
+            const auto pixels = image(source.empty() ? pngPath : source);
+            const auto threshold = frame["trimThreshold"].get<int>();
+            int left = width, top = height, right = -1, bottom = -1;
+            for (int py = 0; py < height; ++py) for (int px = 0; px < width; ++px)
+                if (pixels.pixels[(size_t(py) * width + px) * 4 + 3] >= threshold) {
+                    left = std::min(left, px); top = std::min(top, py); right = std::max(right, px); bottom = std::max(bottom, py);
+                }
+            w = std::max(1, right - left + 1); h = std::max(1, bottom - top + 1);
+            x = std::clamp(left, 0, width - w); y = std::clamp(top, 0, height - h);
         } else {
-            if (x < 0 || y < 0 || w <= 0 || h <= 0 || int64_t(x) + (rotated ? h : w) > width || int64_t(y) + (rotated ? w : h) > height)
-                throw std::runtime_error("已有图素裁剪区域超出新PNG尺寸，保留原文件：" + pathText(pngMetaPath));
-            offsetX += (double(rawWidth) - width) / 2; offsetY += (double(height) - rawHeight) / 2;
+            x = std::clamp(x, 0, width - 1); y = std::clamp(y, 0, height - 1);
+            w = std::clamp(w == -1 ? width : w, 1, width - x);
+            h = std::clamp(h == -1 ? height : h, 1, height - y);
         }
+        const double offsetX = x + w / 2.0 - width / 2.0, offsetY = height / 2.0 - y - h / 2.0;
         frame["width"] = w; frame["height"] = h; frame["rawWidth"] = width; frame["rawHeight"] = height;
         frame["trimX"] = x; frame["trimY"] = y; frame["rotated"] = rotated; frame["offsetX"] = offsetX; frame["offsetY"] = offsetY;
         for (const auto* border : {"borderTop", "borderBottom", "borderLeft", "borderRight"}) {
             const auto value = frame.value(border, 0.0);
-            if (!std::isfinite(value) || value < 0) throw std::runtime_error("Texture META 的九宫格参数无效");
-            frame[border] = value;
+            if (!std::isfinite(value)) throw std::runtime_error("Texture META 的九宫格参数无效");
+            frame[border] = std::clamp(value, 0.0, double(border == std::string("borderLeft") || border == std::string("borderRight") ? w : h));
         }
-        if (frame["borderLeft"].get<double>() + frame["borderRight"].get<double>() > w ||
-            frame["borderTop"].get<double>() + frame["borderBottom"].get<double>() > h)
-            throw std::runtime_error("已有九宫格边距超出新图素尺寸，保留原文件：" + pathText(pngMetaPath));
+        frame["borderRight"] = std::min(frame["borderRight"].get<double>(), w - frame["borderLeft"].get<double>());
+        frame["borderBottom"] = std::min(frame["borderBottom"].get<double>(), h - frame["borderTop"].get<double>());
         frame["subMetas"] = frame.value("subMetas", ordered_json::object());
         if (!frame["subMetas"].is_object()) throw std::runtime_error("图素 META 的 subMetas 必须是对象");
     }
     texture["subMetas"] = std::move(subs);
-    const auto ktxUuid = uuidOr(ktx, stableUuid(fs::path(key(ktxPath)), "ktx"));
+    const auto ktxUuid = uuidOr(ktx);
     if (!identities.insert(ktxUuid).second) throw std::runtime_error("PNG 与 KTX META 存在重复 UUID");
-    ktx["ver"] = ktx.value("ver", "1.0.3"); ktx["importer"] = "asset";
+    ktx["ver"] = "1.0.3"; ktx["importer"] = "asset";
     ktx["subMetas"] = ktx.value("subMetas", ordered_json::object());
     if (!ktx["subMetas"].is_object()) throw std::runtime_error("KTX META 的 subMetas 必须是对象");
     return {std::move(texture), std::move(ktx)};
@@ -664,21 +757,16 @@ CreatorMetas mergeCreatorMetas(const fs::path& pngPath, const fs::path& plistPat
                               ordered_json texture, ordered_json plist, const std::atomic<bool>* cancel = nullptr,
                               const fs::path& identityPng = {}, const fs::path& identityPlist = {}) {
     checkMetaCancellation(cancel);
-    validateMetaUuid(texture, "uuid", pngPath);
-    validateMetaUuid(plist, "uuid", plistPath);
-    validateMetaUuid(plist, "rawTextureUuid", plistPath);
     const auto pngIdentity = identityPng.empty() ? pngPath : identityPng;
     const auto plistIdentity = identityPlist.empty() ? plistPath : identityPlist;
-    // A missing texture meta must not change the texture identity stored in the atlas.
-    const auto textureUuid = uuidOr(texture, plist.value("rawTextureUuid", std::string()).empty()
-        ? stableUuid(normalized(pngIdentity), "texture") : plist.at("rawTextureUuid").get<std::string>());
-    if (plist.contains("rawTextureUuid") && plist["rawTextureUuid"] != textureUuid)
-        throw std::runtime_error("图集与纹理 UUID 不一致，保留原文件：" + pathText(plistPath));
+    texture = textureFields(loadImporterMeta(pngIdentity, std::move(texture)));
+    plist = importerFields(loadImporterMeta(plistIdentity, std::move(plist)), {"ver", "uuid", "importer", "rawTextureUuid", "size", "type", "subMetas"});
+    const auto textureUuid = uuidOr(texture);
     struct { int width = 0, height = 0; } pixels;
     std::string dimensionError;
     if (!pr::pngDimensions(pathText(pngPath), pixels.width, pixels.height, dimensionError))
         throw std::runtime_error("PNG尺寸读取失败：" + pathText(pngPath) + "\n" + dimensionError);
-    texture["ver"] = texture.value("ver", "2.3.7"); texture["importer"] = "texture"; texture["type"] = texture.value("type", "raw");
+    texture["ver"] = "2.3.7"; texture["importer"] = "texture"; texture["type"] = "raw";
     // Creator fills these importer defaults on first import. Writing them together with
     // the atlas keeps a packed directory valid before Creator has seen the new PNG.
     texture["wrapMode"] = texture.value("wrapMode", "clamp"); texture["filterMode"] = texture.value("filterMode", "bilinear");
@@ -687,13 +775,13 @@ CreatorMetas mergeCreatorMetas(const fs::path& pngPath, const fs::path& plistPat
     texture["platformSettings"] = texture.value("platformSettings", ordered_json::object());
     if (!texture["platformSettings"].is_object()) throw std::runtime_error("Texture META 的 platformSettings 必须是对象：" + pathText(pngPath));
     texture["width"] = pixels.width; texture["height"] = pixels.height; texture["subMetas"] = texture.value("subMetas", ordered_json::object());
-    uuidOr(plist, stableUuid(normalized(plistIdentity), "atlas"));
-    plist["ver"] = plist.value("ver", "1.2.6"); plist["importer"] = "asset"; plist["type"] = "Texture Packer";
+    uuidOr(plist);
+    plist["ver"] = "1.2.6"; plist["importer"] = plist.value("importer", "asset"); plist["type"] = "Texture Packer";
     plist["rawTextureUuid"] = textureUuid; plist["size"] = {{"width", pixels.width}, {"height", pixels.height}};
     auto document = Plist(read(plistPath)).parse();
     const auto& frames = document.at("frames"); if (!frames.is_object()) throw std::runtime_error("图集 plist 缺少 frames：" + pathText(plistPath));
-    const auto oldSubMetas = plist.value("subMetas", ordered_json::object());
-    if (!oldSubMetas.is_object()) throw std::runtime_error("subMetas 必须是对象：" + pathText(plistPath));
+    auto oldSubMetas = plist.value("subMetas", ordered_json::object());
+    if (!oldSubMetas.is_object()) oldSubMetas = ordered_json::object();
     auto subMetas = ordered_json::object();
     const auto atlasSize = numbers(document.at("metadata").at("size").get<std::string>(), 2);
     if (atlasSize[0] != pixels.width || atlasSize[1] != pixels.height)
@@ -702,7 +790,7 @@ CreatorMetas mergeCreatorMetas(const fs::path& pngPath, const fs::path& plistPat
         checkMetaCancellation(cancel);
         auto sub = oldSubMetas.value(it.key(), ordered_json::object());
         if (!sub.is_object()) throw std::runtime_error("图素 META 必须是对象：" + it.key());
-        validateMetaUuid(sub, "uuid", plistPath);
+        sub = frameFields(sub, true);
         const auto rect = numbers(it.value().at("frame").get<std::string>(), 4);
         const auto offset = numbers(it.value().at("offset").get<std::string>(), 2);
         const auto size = numbers(it.value().at("sourceSize").get<std::string>(), 2);
@@ -712,8 +800,8 @@ CreatorMetas mergeCreatorMetas(const fs::path& pngPath, const fs::path& plistPat
             int64_t(rect[0]) + (rotated ? rect[3] : rect[2]) > pixels.width ||
             int64_t(rect[1]) + (rotated ? rect[2] : rect[3]) > pixels.height)
             throw std::runtime_error("图素裁切区域无效：" + it.key());
-        sub["ver"] = sub.value("ver", "1.0.6"); sub["importer"] = "sprite-frame";
-        sub["uuid"] = uuidOr(sub, stableUuid(normalized(plistIdentity), "sprite:" + it.key())); sub["rawTextureUuid"] = textureUuid;
+        sub["ver"] = "1.0.6"; sub["importer"] = "sprite-frame";
+        sub["uuid"] = uuidOr(sub); sub["rawTextureUuid"] = textureUuid;
         sub["trimType"] = sub.value("trimType", "auto"); sub["trimThreshold"] = sub.value("trimThreshold", 1);
         sub["rotated"] = it.value().value("rotated", false); sub["width"] = rect[2]; sub["height"] = rect[3];
         sub["rawWidth"] = size[0]; sub["rawHeight"] = size[1]; sub["trimX"] = rect[0]; sub["trimY"] = rect[1];
@@ -735,17 +823,17 @@ void writeCreatorMetas(const fs::path& outputBase, const fs::path& contentBase,
     const auto metaRoot = temp / "creator-meta";
     fs::create_directories(metaRoot);
     auto merged = mergeCreatorMetas(pngPath, plistPath,
-        readJsonObject(withExtension(outputBase, ".png.meta")),
-        readJsonObject(withExtension(outputBase, ".plist.meta")), cancel,
+        readImporterMeta(withExtension(outputBase, ".png")),
+        readImporterMeta(withExtension(outputBase, ".plist")), cancel,
         withExtension(outputBase, ".png"), withExtension(outputBase, ".plist"));
     write(metaRoot / u8path(base + ".png.meta"), merged.texture.dump(2));
     write(metaRoot / u8path(base + ".plist.meta"), merged.plist.dump(2));
 
-    auto jsonMeta = readJsonObject(withExtension(outputBase, ".json.meta"));
-    jsonMeta["ver"] = jsonMeta.value("ver", "1.0.2"); jsonMeta["uuid"] = uuidOr(jsonMeta, stableUuid(jsonPath, "json")); jsonMeta["importer"] = "json"; jsonMeta["subMetas"] = jsonMeta.value("subMetas", ordered_json::object());
+    auto jsonMeta = importerFields(readImporterMeta(jsonPath), {"uuid", "ver", "importer", "subMetas"});
+    jsonMeta["ver"] = "1.0.2"; jsonMeta["importer"] = "json"; jsonMeta["subMetas"] = jsonMeta.value("subMetas", ordered_json::object());
     write(metaRoot / u8path(base + ".json.meta"), jsonMeta.dump(2));
-    auto ktxMeta = readJsonObject(withExtension(outputBase, ".ktx.meta"));
-    ktxMeta["ver"] = ktxMeta.value("ver", "1.0.3"); ktxMeta["uuid"] = uuidOr(ktxMeta, stableUuid(ktxPath, "ktx")); ktxMeta["importer"] = "asset"; ktxMeta["subMetas"] = ktxMeta.value("subMetas", ordered_json::object());
+    auto ktxMeta = importerFields(readImporterMeta(ktxPath), {"uuid", "ver", "importer", "subMetas"});
+    ktxMeta["ver"] = "1.0.3"; ktxMeta["importer"] = "asset"; ktxMeta["subMetas"] = ktxMeta.value("subMetas", ordered_json::object());
     write(metaRoot / u8path(base + ".ktx.meta"), ktxMeta.dump(2));
 }
 uint32_t word(const std::string& data, size_t offset) {
@@ -826,8 +914,12 @@ struct MetaSnapshot {
     bool matches() const { return fs::exists(path) == exists && (!exists || read(path) == bytes); }
     ordered_json object() const {
         if (!exists) return ordered_json::object();
-        auto value = ordered_json::parse(bytes);
-        if (!value.is_object()) throw std::runtime_error("META 必须是对象：" + pathText(path));
+        auto value = ordered_json::parse(bytes, nullptr, false);
+        if (!hasIdentity(value)) {
+            const auto backup = u8path(userDataDir()) / "atlas-meta-backup" / (pr::sha256Hex(pathText(path) + bytes) + ".meta");
+            if (!fs::exists(backup)) writeMetaAtomically(backup, bytes);
+            return value.is_object() ? value : ordered_json::object();
+        }
         return value;
     }
 };
@@ -835,7 +927,7 @@ struct MetaSnapshot {
 std::function<void()> beforeMetaPublish, afterFirstMetaPublish;
 #endif
 
-constexpr int metaCacheVersion = 1, metaRulesVersion = 1;
+constexpr int metaCacheVersion = 1, metaRulesVersion = 2;
 void loadMetaCache(MetaSyncState& state, const MetaSyncOptions& options, std::string& error) {
     if (state.cacheLoaded || options.cacheDirectory.empty() || options.projectRoot.empty()) return;
     state.cacheLoaded = true;
@@ -869,6 +961,7 @@ void saveMetaCache(MetaSyncState& state, const MetaSyncOptions& options, std::st
         const ordered_json doc{{"version", metaCacheVersion}, {"rules", metaRulesVersion},
             {"project", project}, {"entries", std::move(entries)}};
         const auto target = u8path(state.cacheFile);
+        Lock cacheLock(target, 5000);
         fs::create_directories(target.parent_path());
         static std::atomic<uint64_t> serial{0};
         temporary = u8path(state.cacheFile + "." + std::to_string(GetCurrentProcessId()) + "." +
@@ -891,6 +984,37 @@ void saveMetaCache(MetaSyncState& state, const MetaSyncOptions& options, std::st
         error = std::string("图集检查缓存保存失败：") + e.what();
     }
 }
+}
+void renameCreatorTextureFrame(const std::string& png) {
+    const auto path = u8path(png), metaPath = withExtension(path, ".meta");
+    if (!fs::is_regular_file(metaPath)) return;
+    auto meta = readJsonObject(metaPath);
+    if (meta.value("type", "") != "sprite" || !meta.contains("subMetas") || !meta["subMetas"].is_object() || meta["subMetas"].empty()) return;
+    const auto name = pathText(path.stem());
+    if (meta["subMetas"].size() == 1 && meta["subMetas"].contains(name)) return;
+    const auto frame = meta["subMetas"].begin().value();
+    meta["subMetas"] = ordered_json::object(); meta["subMetas"][name] = frame;
+    writeMetaAtomically(metaPath, meta.dump(2));
+}
+void relocateCreatorIdentities(const std::vector<std::pair<std::string, std::string>>& moves) {
+    if (moves.empty()) return;
+    const auto scope = identityScope(u8path(moves.front().first)); Lock lock(scope.cache, 5000);
+    auto records = identityRecords(scope);
+    auto removed = records.value("$removed", ordered_json::array());
+    for (const auto& move : moves) {
+        if (key(identityScope(u8path(move.first)).cache) != key(scope.cache)) throw std::runtime_error("资源移动跨越身份数据库");
+        const auto from = pathText(fs::path(key(u8path(move.first))));
+        const auto to = move.second.empty() ? std::string() : pathText(fs::path(key(u8path(move.second))));
+        const auto previous = records;
+        for (auto it = previous.begin(); it != previous.end(); ++it) {
+            if (it.key() != from && !(it.key().size() > from.size() && it.key().compare(0, from.size(), from) == 0 && it.key()[from.size()] == '\\')) continue;
+            if (!to.empty() && (it.value().is_string() || it.value().is_object())) records[to + it.key().substr(from.size())] = it.value();
+            records[it.key()] = nullptr;
+        }
+        if (std::find(removed.begin(), removed.end(), ordered_json(from)) == removed.end()) removed.push_back(from);
+    }
+    records["$removed"] = std::move(removed);
+    writeMetaAtomically(scope.cache, records.dump(2));
 }
 bool ensureCreatorFolderMetas(const std::string& folder, const std::string& assetRoot, std::string& error) {
     try {
@@ -1354,7 +1478,7 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
                     const auto pixels = image(snapshot);
                     std::array<fs::path, 2> stagedMetas;
                     if (!p.textureMetaTargets.empty()) {
-                        const auto metas = makeTextureMetas(p.sourceTargets[i], p.targets[i], pixels.width, pixels.height);
+                        const auto metas = makeTextureMetas(p.sourceTargets[i], p.targets[i], pixels.width, pixels.height, snapshot);
                         stagedMetas = {temp.path / "texture.png.meta", temp.path / "texture.ktx.meta"};
                         write(stagedMetas[0], metas.png.dump(2)); write(stagedMetas[1], metas.ktx.dump(2));
                     }

@@ -1,16 +1,15 @@
 """Atlas pack META parity: four file META files, folder META, UUID and rollback."""
 import argparse
-from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import uuid
 import winreg
 
 from PIL import Image
 import gui_atlas_tools as atlas
+from atlas_registry import preserve as preserve_atlas_registration, select_fixture
 
 
 def atlas_registration():
@@ -20,31 +19,6 @@ def atlas_registration():
         with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, key) as handle:
             commands[key] = winreg.QueryValueEx(handle, "")[0]
     return commands
-
-
-@contextmanager
-def preserve_atlas_registration():
-    # The real packer self-registers even when called on an isolated fixture.
-    # Refuse to start without a valid installer that can restore the prior registration.
-    before = atlas_registration()
-    original = Path(next(iter(before.values())).split('"')[1])
-    assert original.is_file(), original
-    for key, command in before.items():
-        argument = "%V" if "Background" in key else "%1"
-        assert command == f'"{original}" "{argument}"', command
-    try:
-        yield
-    finally:
-        if atlas_registration() != before:
-            context = os.environ.copy()
-            context["PREFAB_TEST_RESTORE_ATLAS"] = str(original)
-            # No input argument: restore shell registration only, never pack live assets.
-            subprocess.run(["powershell.exe", "-NoProfile", "-Command",
-                "$p = Start-Process -FilePath $env:PREFAB_TEST_RESTORE_ATLAS -Verb RunAs -WindowStyle Hidden -PassThru; "
-                "if (-not $p.WaitForExit(60000)) { throw 'Atlas registration restore timed out' }"],
-                env=context, check=True, timeout=90, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        assert atlas_registration() == before, "failed to restore the original AtlasPacker registration"
-        print("PASS original AtlasPacker registration restored", flush=True)
 
 
 def folder_meta(folder):
@@ -153,7 +127,7 @@ def main():
     assert not (atlas.MUI / "UIAtlas2.meta").exists()
     original_ids = {key: json.loads(path.read_text(encoding="utf-8"))["uuid"] for key, path in file_metas(base).items()}
 
-    # Repacking must keep every identity and all custom/nine-slice fields.
+    # Repacking keeps identities/borders and removes fields unknown to Creator.
     png["customTextureField"] = {"keep": [1, 2]}
     png_path = file_metas(base)[".png.meta"]
     png_path.write_text(json.dumps(png, ensure_ascii=False), encoding="utf-8")
@@ -172,11 +146,11 @@ def main():
     assert {key: value["uuid"] for key, value in
             ((".png.meta", repeated_png), (".plist.meta", repeated_plist),
              (".json.meta", repeated_js), (".ktx.meta", repeated_ktx))} == original_ids
-    assert repeated_png["customTextureField"] == {"keep": [1, 2]}
-    assert repeated_plist["customAtlasField"] == "keep" and repeated_js["customJsonField"] == "keep" and repeated_ktx["customKtxField"] == "keep"
+    assert "customTextureField" not in repeated_png
+    assert "customAtlasField" not in repeated_plist and "customJsonField" not in repeated_js and "customKtxField" not in repeated_ktx
     frame = repeated_plist["subMetas"][frame_name]
     assert [frame[key] for key in ("borderLeft", "borderRight", "borderTop", "borderBottom")] == [2, 3, 1, 2]
-    assert frame["customFrame"] == "keep"
+    assert "customFrame" not in frame
     entries = json.loads(Path(str(base) + ".json").read_text(encoding="utf-8"))
     center = next(entry["centerRect"] for entry in entries if entry["name"] == frame_name)
     assert center == {"x": 2, "y": 1, "w": frame["width"] - 5, "h": frame["height"] - 3}, center
@@ -195,9 +169,9 @@ def main():
     assert atlas.digest(tracked) == before
     file_metas(base)[".plist.meta"].write_text("{broken", encoding="utf-8")
     before = atlas.digest(tracked)
-    failed = atlas.backend(exe, "broken_plist_meta_rollback", atlas.setup(2, output, name="图集"), overwrite=True)
-    assert not failed["result"]["ok"], failed
-    assert atlas.digest(tracked) == before
+    repaired = atlas.backend(exe, "broken_plist_meta_reimport", atlas.setup(2, output, name="图集"), overwrite=True)
+    assert repaired["result"]["ok"], repaired
+    assert json.loads(file_metas(base)[".plist.meta"].read_text(encoding="utf-8"))["uuid"] == original_ids[".plist.meta"]
 
     # A new output category has no folder META yet; packing creates it for Creator.
     category = atlas.MUI / "UIAtlas2/新类别/子类别"
@@ -227,6 +201,7 @@ def main():
     (right_tools / "SpriteNameToFile/SpriteNameToFile.ini").write_text(
         "../../../../../client/mui/Lua/Tab\n../../../../../client/mui/UIAtlas2\n../../../../../client/mui/Resource\n",
         encoding="utf-8")
+    select_fixture(right_tools)
     source_dir = atlas.PROJECT / "UIAtlas2/右键源/右键图集"
     source_dir.mkdir(parents=True)
     shutil.copyfile(atlas.SOURCE / "红色.png", source_dir / "红色.png")
