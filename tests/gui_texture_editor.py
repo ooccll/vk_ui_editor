@@ -96,6 +96,70 @@ def main():
         assert missing_atlas["atlas"]["textureSelected"]
     finally:
         atlas.PREFABS = original_prefabs
+
+    # More than a viewport of Texture rows before UIAtlas2 reproduces the first
+    # open's stale centering target. Include nested rows to catch defaults changing
+    # between visibility calculation and arrow drawing.
+    scroll_dirs = [root / f"ZScroll{i:02d}" for i in range(40)]
+    for directory in scroll_dirs:
+        (directory / "Child").mkdir(parents=True)
+    initial = run("first_open_stays_at_top", [action(2, "atlas-browser-hold")]
+        + click(3, "menu-atlas") + click(7, "menu-atlas-pack") + [
+            *[action(frame, "atlas-checkpoint", label=f"initial{frame}") for frame in range(9, 12)],
+            action(15, "atlas-browser-hold", hold=False),
+            action(35, "atlas-checkpoint", label="scanned"),
+        ])
+    for snapshot in [e for e in initial["events"] if e["op"] == "atlas-checkpoint"]:
+        assert_root_order(snapshot)
+        state = snapshot["atlas"]
+        assert abs(state["treeScrollY"]) < 1, state
+        assert state["selectionReveals"] == 0, state
+        assert state["selectedDir"] == str(atlas_root), state
+        assert {str(root), str(atlas_root)} <= set(state["expandedDirectories"]), state
+        assert str(scroll_dirs[0]) not in state["expandedDirectories"], state
+        assert "atlas-dir:Texture\\ZScroll00" in snapshot["controls"]
+        assert "atlas-dir:Texture\\ZScroll00\\Child" not in snapshot["controls"]
+        tree, top = snapshot["controls"]["atlas-directory-tree"], snapshot["controls"]["atlas-dir:Texture"]
+        assert tree[1] <= top[1] < top[3] <= tree[3], (tree, top)
+    assert not initial["atlas"]["browserLoading"]
+
+    target = scroll_dirs[-1] / "Child"
+    located = run("explicit_open_and_reopen_locate_directory", opened(target) + [
+        action(10, "atlas-checkpoint", label="explicit"),
+    ] + click(12, "atlas-close") + click(18, "menu-atlas") + click(22, "menu-atlas-pack") + [
+        action(35, "atlas-checkpoint", label="reopened"),
+    ])
+    for snapshot in [e for e in located["events"] if e["op"] == "atlas-checkpoint"]:
+        state = snapshot["atlas"]
+        assert state["selectedDir"] == str(target) and state["treeScrollY"] > 0, state
+        assert str(target.parent) in state["expandedDirectories"], state
+        tree = snapshot["controls"]["atlas-directory-tree"]
+        row = snapshot["controls"]["atlas-dir:Texture\\ZScroll39\\Child"]
+        assert tree[1] <= row[1] < row[3] <= tree[3], (tree, row)
+
+    other_project = texture_only_game / "tools/CocosCreator/project"
+    other_atlas = other_project / "UIAtlas2"
+    (other_atlas / "Atlas").mkdir(parents=True)
+    for index in range(40):
+        (texture_only_root / f"Directory{index:02d}").mkdir()
+    switched = run("first_open_after_project_switch", opened(target) + [
+        action(10, "atlas-checkpoint", label="before"),
+    ] + click(12, "atlas-close") + [
+        action(18, "new-tab", root=str(other_project / "assets/Prefab")),
+        action(22, "wait-workspace-ready"),
+    ] + click(30, "menu-atlas") + click(34, "menu-atlas-pack") + [
+        action(50, "atlas-checkpoint", label="switched"),
+    ], frames=55)
+    before, after = [e for e in switched["events"] if e["op"] == "atlas-checkpoint"]
+    assert before["atlas"]["treeScrollY"] > 0, before["atlas"]
+    assert after["atlas"]["selectedDir"] == str(other_atlas), after["atlas"]
+    assert abs(after["atlas"]["treeScrollY"]) < 1, after["atlas"]
+    assert after["atlas"]["selectionReveals"] == before["atlas"]["selectionReveals"]
+
+    for directory in scroll_dirs:
+        (directory / "Child").rmdir()
+        directory.rmdir()
+
     if args.navigation_only:
         print("All Texture ordering and navigation checks passed.", atlas.OUT, flush=True)
         return

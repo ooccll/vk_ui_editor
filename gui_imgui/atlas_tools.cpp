@@ -129,6 +129,7 @@ struct State {
     std::array<char, 256> treeSearch{};
     std::string treeSearchKey;
     std::unordered_map<std::string, bool> treeOpen;
+    bool treeShown = false;
     bool treeScrollTop = false;
     bool gridView = true;
     float thumbnailSize = 96.0f;
@@ -273,6 +274,7 @@ void configureBrowserRoots(State& s, const std::string& projectRoot) {
     if (s.projectRoot != root) {
         ++s.browserGeneration;
         s.atlasDirs.clear(); s.treeOpen.clear(); s.selectedDir.clear();
+        s.treeShown = false;
         s.pendingSelectedDir.clear(); s.reveal = {};
     }
     s.projectRoot = root;
@@ -1113,6 +1115,9 @@ void rebuildTreeRows(State& s) {
     std::unordered_map<std::string, int> indexes;
     indexes.reserve(s.atlasDirs.size());
     for (const auto& dir : s.atlasDirs) {
+        // Resolve defaults before computing visible rows. Drawing an arrow must
+        // not turn an implicitly expanded branch into a collapsed one next frame.
+        s.treeOpen.try_emplace(dir, dir == s.atlasRoot || dir == s.textureRoot);
         TreeRow row;
         row.path = dir;
         const auto root = normalizedBrowserRoot(s, dir);
@@ -1253,6 +1258,7 @@ void drawClippedText(ImDrawList* draw, ImVec2 pos, float width, const std::strin
 }
 bool drawAtlasTree(const Record& record) {
     auto& s = state(); bool changed = false;
+    s.treeShown = true;
     auto* treeWindow = ImGui::GetCurrentWindow();
     if ((ImGui::IsWindowHovered() && (ImGui::GetIO().MouseWheel != 0 || ImGui::GetIO().MouseWheelH != 0)) ||
         ImGui::GetActiveID() == ImGui::GetWindowScrollbarID(treeWindow, ImGuiAxis_Y))
@@ -1276,7 +1282,7 @@ bool drawAtlasTree(const Record& record) {
         const auto label = row.label;
         const bool hasChild = row.hasChild;
         if (hasChild) {
-            bool& open = s.treeOpen[dir]; if (isBrowserRoot(s, dir) && !s.treeOpen.count(dir)) open = true;
+            bool& open = s.treeOpen.at(dir);
             if (ImGui::ArrowButton("##toggle", open ? ImGuiDir_Down : ImGuiDir_Right)) {
                 open = !open; clearPendingFilteredReveal(s);
             }
@@ -1980,6 +1986,7 @@ void open(bool pack, const std::string& projectRoot = {}) {
         s.refreshing = false;
         if (s.request.pack != pack) { s.request = Request{}; s.request.pack = pack; s.preview = ordered_json::object(); s.result = ordered_json::object(); }
         if (!projectRoot.empty()) configureBrowserRoots(s, projectRoot);
+        const bool firstTreeOpen = pack && !s.treeShown;
         s.request.projectRoot = s.projectRoot;
         if (pack) {
             s.request.rightClick = true;
@@ -1996,6 +2003,13 @@ void open(bool pack, const std::string& projectRoot = {}) {
         s.request.output = s.config.value("output_directory", std::string());
         savedDirectory = s.request.output;
         if (pack && !s.selectedDir.empty()) refreshAtlasImages(); else refresh();
+        if (firstTreeOpen) {
+            // A normal first open starts at the top even though Texture precedes
+            // the default UIAtlas2 selection. Explicit selection can still reveal it.
+            clearPendingFilteredReveal(s);
+            s.ensureDirVisible = false;
+            s.treeScrollTop = true;
+        }
     }
     s.openRequested = true;
 }
