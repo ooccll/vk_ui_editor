@@ -145,14 +145,28 @@ def assert_left_aligned_grid(report, thumbnail_size=96, scale=1):
     rows = {}
     for rect in tiles:
         rows.setdefault(rect[1], []).append(rect)
-        assert abs((rect[2] - rect[0]) - (thumbnail_size + 18) * scale) <= 2, rect
+        assert (thumbnail_size + 18) * scale - 2 <= rect[2] - rect[0] < (thumbnail_size + 18) * scale * 2, rect
         assert pane[0] <= rect[0] < rect[2] <= pane[2], (rect, pane)
     left = min(rect[0] for rect in tiles)
     assert 0 <= left - pane[0] <= 20 * scale, (left, pane)
     for row in rows.values():
         row.sort(key=lambda rect: rect[0])
         assert abs(row[0][0] - left) <= 1, row
-    return list(rows.values())
+        assert all(abs((rect[2] - rect[0]) - (row[0][2] - row[0][0])) <= 1 for rect in row), row
+    return [rows[y] for y in sorted(rows)]
+
+
+def assert_grid_image_enlarged(report, screenshot, thumbnail_size, scale):
+    # Check rendered image pixels, so widening just the tile without the image fails.
+    rect = next(rect for name, rect in report["controls"].items() if name.startswith("atlas-thumbnail:"))
+    with Image.open(screenshot).convert("RGB") as shot:
+        y = round(rect[1] + (rect[2] - rect[0] - 18 * scale) / 2)
+        colored = [x for x in range(round(rect[0]), round(rect[2]))
+                   if shot.getpixel((x, y)) == (80, 120, 180)]
+    assert colored, rect
+    actual_side = colored[-1] - colored[0] + 1
+    assert actual_side > thumbnail_size * scale + 1, (actual_side, thumbnail_size, scale)
+    assert abs(actual_side - (rect[2] - rect[0] - 18 * scale)) <= 2, (actual_side, rect)
 
 
 def fixed_double_click(frame, rect):
@@ -450,7 +464,7 @@ def main():
     assert (ATLAS / "A" / "子目录" / "乙.png").is_file() is False
     assert (ATLAS / "A" / "子目录" / "单张.png").is_file()
 
-    # Sparse grids keep fixed-width tiles at the left, including folder tiles.
+    # Sparse grids keep the same column widths as full rows, including folder tiles.
     fixture()
     grid_dir = ATLAS / "GridLayout"
     (grid_dir / "Folder").mkdir(parents=True, exist_ok=True)
@@ -467,7 +481,10 @@ def main():
     single = run(exe, "thumbnail_grid_single", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "B")},
     ], frames=12, extra=("--ui-scale", "1"))
-    assert len(assert_left_aligned_grid(single)[0]) == 1
+    single_rows = assert_left_aligned_grid(single)
+    assert len(single_rows[0]) == 1
+    sparse_width = rows[0][0][2] - rows[0][0][0]
+    assert abs(single_rows[0][0][2] - single_rows[0][0][0] - sparse_width) <= 1
 
     # Resize and zoom with enough entries to wrap; the final row starts at the same left edge.
     for index in range(6):
@@ -480,8 +497,12 @@ def main():
         ], frames=16, extra=("--ui-scale", str(scale)))
         rows = assert_left_aligned_grid(wrapped, size, scale)
         assert len(rows) > 1 and len(rows[-1]) < len(rows[0]), rows
+        pane = wrapped["controls"]["atlas-editor-thumbnails"]
+        # Only normal padding and the vertical scrollbar remain beside a full row.
+        assert 0 <= pane[2] - rows[0][-1][2] <= 32 * scale, (rows[0], pane)
+        assert_grid_image_enlarged(wrapped, OUT / ("thumbnail_grid_" + name + ".png"), size, scale)
 
-    # Selection and preview stay synchronized with fixed-width tiles.
+    # Selection and preview stay synchronized with adaptive tiles.
     fixture()
     selected = run(exe, "thumbnail_grid_selected", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},

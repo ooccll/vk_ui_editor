@@ -1369,19 +1369,16 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         if (entryCount == 0) ImGui::TextDisabled("当前目录没有图片或子目录");
         if (s.gridView) {
             const float available = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-            const float cellWidth = std::min(available, (s.thumbnailSize + 18) * scale);
+            const float minimumCellWidth = (s.thumbnailSize + 18) * scale;
             const float columnGap = ImGui::GetStyle().CellPadding.x * 2;
-            const int maxColumns = std::max(1, int((available + columnGap) / (cellWidth + columnGap)));
-            const int columns = std::min(maxColumns, std::max(1, int(entryCount)));
+            // Reserve all columns that fit, even in sparse rows, then share the remaining width.
+            const int columns = std::max(1, int((available + columnGap) / (minimumCellWidth + columnGap)));
             if (ImGui::BeginTable("atlas-thumbnail-grid", columns,
-                                  ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoHostExtendX | ImGuiTableFlags_NoPadOuterX)) {
-                // Keep sparse rows anchored left instead of stretching their tiles across the pane.
-                for (int column = 0; column < columns; ++column)
-                    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, cellWidth);
+                                  ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
                 for (const auto& dir : s.atlasSubdirs) {
                     ImGui::TableNextColumn(); ImGui::PushID(dir.c_str());
                     const float cellWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-                    const float side = std::min(s.thumbnailSize * scale, cellWidth);
+                    const float side = std::max(1.0f, cellWidth - 18 * scale);
                     const float labelHeight = ImGui::GetTextLineHeightWithSpacing() + 8 * scale;
                     const float cellHeight = side + labelHeight;
                     const ImVec2 cellMin = ImGui::GetCursorScreenPos();
@@ -1417,7 +1414,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                 for (const auto& imagePath : s.atlasImages) {
                     ImGui::TableNextColumn(); ImGui::PushID(imagePath.c_str());
                     const float cellWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-                    const float side = std::min(s.thumbnailSize * scale, cellWidth);
+                    const float side = std::max(1.0f, cellWidth - 18 * scale);
                     const float labelHeight = ImGui::GetTextLineHeightWithSpacing() + 8 * scale;
                     const float cellHeight = side + labelHeight;
                     const ImVec2 cellMin = ImGui::GetCursorScreenPos();
