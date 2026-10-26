@@ -5,6 +5,7 @@
 #include "raster_image.h"
 #include "sha256.h"
 #include <windows.h>
+#include <objbase.h>
 #include <intrin.h>
 #include <algorithm>
 #include <array>
@@ -539,17 +540,29 @@ void writeMetaAtomically(const fs::path& path, const std::string& bytes) {
         std::error_code ec; fs::remove(staged, ec); throw;
     }
 }
+std::string newFolderUuid() {
+    GUID identity{};
+    const auto result = CoCreateGuid(&identity);
+    if (FAILED(result)) throw std::runtime_error("生成目录 UUID 失败（HRESULT " + std::to_string(result) + "）");
+    wchar_t text[39]{};
+    if (StringFromGUID2(identity, text, 39) != 39) throw std::runtime_error("目录 UUID 格式转换失败");
+    std::string uuid(text + 1, text + 37); // Drop braces; GUID text contains only ASCII.
+    std::transform(uuid.begin(), uuid.end(), uuid.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return uuid;
+}
 // Creator imports every directory below a mounted assets root. The folder META carries
 // the directory identity and must stay with the directory when it is renamed.
 bool ensureCreatorFolderMeta(const fs::path& folder, std::string& error) {
     try {
         const auto metaPath = withExtension(folder, ".meta");
+        // Two tool windows must not publish different identities for the same folder.
+        Lock lock(metaPath);
         if (fs::exists(metaPath) && !fs::is_regular_file(metaPath))
             throw std::runtime_error("目录 META 不是文件：" + pathText(metaPath));
         auto old = readJsonObject(metaPath);
         validateMetaUuid(old, "uuid", metaPath);
         auto meta = old;
-        const auto uuid = uuidOr(meta, stableUuid(normalized(folder), "folder"));
+        const auto uuid = meta.contains("uuid") ? meta.at("uuid").get<std::string>() : newFolderUuid();
         meta["ver"] = meta.value("ver", "1.1.3");
         meta["uuid"] = uuid;
         meta["importer"] = meta.value("importer", "folder");

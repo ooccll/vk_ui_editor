@@ -21,6 +21,8 @@ def assert_folder_meta(folder):
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     assert meta["ver"] == "1.1.3" and meta["importer"] == "folder"
     assert isinstance(meta["uuid"], str) and meta["uuid"]
+    identity = uuid.UUID(meta["uuid"])
+    assert identity.version == 4 and str(identity) == meta["uuid"], meta
     assert meta["subMetas"] == {} and meta["isBundle"] is False
     return meta
 
@@ -56,7 +58,7 @@ def main():
     atlas.SOURCE = atlas.OUT / "输入图片"
     atlas.PREFABS = atlas.PROJECT / "assets/Prefab"
     atlas.fixture()
-    first, second = atlas.MUI / "Texture/First", atlas.MUI / "Texture/Second"
+    first, second = atlas.MUI / "Texture/Parent/First", atlas.MUI / "Texture/Second"
     first.mkdir(parents=True)
     second.mkdir()
     source = atlas.SOURCE / "红色.png"
@@ -64,6 +66,7 @@ def main():
 
     def run(name, folder, inputs, overwrite=False, cancel=False):
         actions = [{"frame": 2, "op": "atlas-editor-open", "directory": str(folder)},
+                   {"frame": 4, "op": "atlas-browser-wait"},
                    {"frame": 10, "op": "atlas-add-files", "paths": [str(p) for p in inputs]}]
         if overwrite:
             actions += click(20, "texture-overwrite")
@@ -75,10 +78,17 @@ def main():
     created = run("four_files", first, [source])
     assert created["result"]["ok"] and len(created["result"]["outputs"]) == 4
     original_png, original_ktx, original_ids = assert_texture_meta(target, 13, 9)
-    assert_folder_meta(first)
+    folder_meta = assert_folder_meta(first)
+    assert assert_folder_meta(first.parent)["uuid"] != folder_meta["uuid"]
+    assert not (atlas.MUI / "Texture.meta").exists()
+    folder_meta["customFolderSetting"] = {"keep": [1, 2]}
+    folder_path = Path(str(first) + ".meta")
+    folder_path.write_text(json.dumps(folder_meta, ensure_ascii=False), encoding="utf-8")
+    folder_before = folder_path.read_bytes(), folder_path.stat().st_mtime_ns
     assert len(list(first.iterdir())) == 4
     repeated = run("repeat_keeps_uuids", first, [source], overwrite=True)
     assert repeated["result"]["ok"] and assert_texture_meta(target, 13, 9)[2] == original_ids
+    assert (folder_path.read_bytes(), folder_path.stat().st_mtime_ns) == folder_before
 
     source_meta = Path(str(source) + ".meta")
     source_meta.write_text(json.dumps(original_png), encoding="utf-8")

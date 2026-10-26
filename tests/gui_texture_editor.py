@@ -36,7 +36,7 @@ def main():
     red, green, blue = atlas.SOURCE / "红色.png", atlas.SOURCE / "绿色.png", atlas.SOURCE / "子目录/蓝色.png"
 
     def opened(path=folder):
-        return [action(2, "atlas-editor-open", directory=str(path))]
+        return [action(2, "atlas-editor-open", directory=str(path)), action(4, "atlas-browser-wait")]
 
     def run(name, actions, frames=40, **kw):
         return atlas.run(exe, name, sorted(actions, key=lambda x: x["frame"]), frames=frames, **kw)
@@ -60,6 +60,7 @@ def main():
         + click(3, "menu-atlas") + click(7, "menu-atlas-pack") + [
             action(10, "atlas-checkpoint", label="initial"),
             action(12, "atlas-browser-hold", hold=False),
+            action(14, "atlas-browser-wait"),
             action(35, "atlas-checkpoint", label="scanned"),
         ])
     for snapshot in [e for e in default["events"] if e["op"] == "atlas-checkpoint"]:
@@ -125,6 +126,7 @@ def main():
         + click(3, "menu-atlas") + click(7, "menu-atlas-pack") + [
             *[action(frame, "atlas-checkpoint", label=f"initial{frame}") for frame in range(9, 12)],
             action(15, "atlas-browser-hold", hold=False),
+            action(17, "atlas-browser-wait"),
             action(35, "atlas-checkpoint", label="scanned"),
         ])
     for snapshot in [e for e in initial["events"] if e["op"] == "atlas-checkpoint"]:
@@ -349,6 +351,11 @@ def main():
         action(10, "atlas-rename", path=str(meta_dir), name="MetaRenamed", confirm=True)])
     assert not renamed_dir["atlas"]["error"] and (root / "MetaRenamed").is_dir()
     assert not meta_dir.exists() and not Path(str(meta_dir) + ".meta").exists()
+    assert assert_folder_meta(root / "MetaRenamed")["uuid"] == original_folder_uuid
+    recreated = run("recreate_directory_after_rename", opened(root) + [
+        action(8, "atlas-new-directory", name="MetaDir")])
+    assert not recreated["atlas"]["error"], recreated["atlas"]
+    assert assert_folder_meta(meta_dir)["uuid"] != original_folder_uuid
     assert assert_folder_meta(root / "MetaRenamed")["uuid"] == original_folder_uuid
     run("delete_directory_with_meta", opened(root) + [
         action(10, "atlas-delete", path=str(root / "MetaRenamed"), confirm=True)])

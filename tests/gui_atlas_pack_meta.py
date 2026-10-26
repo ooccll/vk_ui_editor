@@ -20,7 +20,8 @@ def folder_meta(folder):
     assert meta["isBundle"] is False and meta["bundleName"] == "" and meta["priority"] == 1
     for name in ("compressionType", "optimizeHotUpdate", "inlineSpriteFrames", "isRemoteBundle", "subMetas"):
         assert meta[name] == {}, (name, meta[name])
-    uuid.UUID(meta["uuid"])
+    identity = uuid.UUID(meta["uuid"])
+    assert identity.version == 4 and str(identity) == meta["uuid"], meta
     return meta, meta_path
 
 
@@ -147,12 +148,12 @@ def main():
     assert atlas.digest(tracked) == before
 
     # A new output category has no folder META yet; packing creates it for Creator.
-    category = atlas.MUI / "UIAtlas2/新类别"
+    category = atlas.MUI / "UIAtlas2/新类别/子类别"
     category.mkdir(parents=True)
     nested = atlas.backend(exe, "new_category_folder_meta", atlas.setup(2, category, name="嵌套图集"))
     assert nested["result"]["ok"], nested
     assert_pack_metas(category / "嵌套图集", 39, 22)
-    folder_meta(category)
+    assert folder_meta(category)[0]["uuid"] != folder_meta(category.parent)[0]["uuid"]
 
     # Resource is runtime data, not a Creator assets root: no file or folder META.
     resource = atlas.MUI / "Resource"
