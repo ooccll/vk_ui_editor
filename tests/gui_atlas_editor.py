@@ -136,6 +136,25 @@ def state(report):
     return atlas
 
 
+def assert_left_aligned_grid(report, thumbnail_size=96, scale=1):
+    controls = report["controls"]
+    pane = controls["atlas-editor-thumbnails"]
+    tiles = [rect for name, rect in controls.items()
+             if name.startswith(("atlas-subdir:", "atlas-thumbnail:"))]
+    assert tiles, controls
+    rows = {}
+    for rect in tiles:
+        rows.setdefault(rect[1], []).append(rect)
+        assert abs((rect[2] - rect[0]) - (thumbnail_size + 18) * scale) <= 2, rect
+        assert pane[0] <= rect[0] < rect[2] <= pane[2], (rect, pane)
+    left = min(rect[0] for rect in tiles)
+    assert 0 <= left - pane[0] <= 20 * scale, (left, pane)
+    for row in rows.values():
+        row.sort(key=lambda rect: rect[0])
+        assert abs(row[0][0] - left) <= 1, row
+    return list(rows.values())
+
+
 def fixed_double_click(frame, rect):
     # Resolve once before clicking. Both presses and releases stay at the same
     # screen position, even if a broken first click moves the directory row.
@@ -431,20 +450,39 @@ def main():
     assert (ATLAS / "A" / "子目录" / "乙.png").is_file() is False
     assert (ATLAS / "A" / "子目录" / "单张.png").is_file()
 
-    # Grid cells stretch to the full thumbnail pane; clicking a cell exposes a
-    # persistent selected state and keeps the preview selection synchronized.
+    # Sparse grids keep fixed-width tiles at the left, including folder tiles.
     fixture()
-    grid = run(exe, "thumbnail_grid_fill", [
-        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
-        {"frame": 4, "op": "atlas-add-files", "paths": [str(EXTERNAL / "单张.png"), str(EXTERNAL / "拖放.png")]},
+    grid_dir = ATLAS / "GridLayout"
+    (grid_dir / "Folder").mkdir(parents=True, exist_ok=True)
+    for index in range(3):
+        image(grid_dir / f"image{index}.png", (80, 120, 180, 255))
+    grid = run(exe, "thumbnail_grid_left", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(grid_dir)},
         {"frame": 6, "op": "atlas-view", "grid": True, "thumbnailSize": 96},
-    ], frames=12)
+    ], frames=12, extra=("--ui-scale", "1"))
     thumbnails = grid["controls"]["atlas-editor-thumbnails"]
-    tile = grid["controls"]["atlas-thumbnail"]
-    # 子目录磁贴排在图片前面，少量条目共用一行；单元格仍会拉伸到明显大于 96px，
-    # 而不是固定成缩略图尺寸。
-    assert tile[2] > 96 + 20, (tile, thumbnails)
-    assert tile[2] <= thumbnails[2], (tile, thumbnails)
+    rows = assert_left_aligned_grid(grid)
+    assert len(rows) == 1 and len(rows[0]) == 4, rows
+    assert thumbnails[2] - rows[0][-1][2] > 20, (rows, thumbnails)
+    single = run(exe, "thumbnail_grid_single", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "B")},
+    ], frames=12, extra=("--ui-scale", "1"))
+    assert len(assert_left_aligned_grid(single)[0]) == 1
+
+    # Resize and zoom with enough entries to wrap; the final row starts at the same left edge.
+    for index in range(6):
+        image(grid_dir / f"grid{index}.png", (80, 120, 180, 255))
+    for name, width, size, scale in [("narrow", 980, 96, 1), ("large", 1600, 128, 1.5)]:
+        wrapped = run(exe, "thumbnail_grid_" + name, [
+            {"frame": 2, "op": "atlas-editor-open", "directory": str(grid_dir)},
+            {"frame": 6, "op": "atlas-view", "grid": True, "thumbnailSize": size},
+            {"frame": 10, "op": "window-size", "name": "打包图集", "width": width, "height": 900},
+        ], frames=16, extra=("--ui-scale", str(scale)))
+        rows = assert_left_aligned_grid(wrapped, size, scale)
+        assert len(rows) > 1 and len(rows[-1]) < len(rows[0]), rows
+
+    # Selection and preview stay synchronized with fixed-width tiles.
+    fixture()
     selected = run(exe, "thumbnail_grid_selected", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
         {"frame": 4, "op": "atlas-add-files", "paths": [str(EXTERNAL / "单张.png"), str(EXTERNAL / "拖放.png")]},

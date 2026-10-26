@@ -1368,12 +1368,16 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         const size_t entryCount = s.atlasSubdirs.size() + s.atlasImages.size();
         if (entryCount == 0) ImGui::TextDisabled("当前目录没有图片或子目录");
         if (s.gridView) {
-            const float available = ImGui::GetContentRegionAvail().x;
-            const float minimumCell = s.thumbnailSize * scale + 18 * scale;
-            const int maxColumns = std::max(1, int((available + 18 * scale) / minimumCell));
+            const float available = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+            const float cellWidth = std::min(available, (s.thumbnailSize + 18) * scale);
+            const float columnGap = ImGui::GetStyle().CellPadding.x * 2;
+            const int maxColumns = std::max(1, int((available + columnGap) / (cellWidth + columnGap)));
             const int columns = std::min(maxColumns, std::max(1, int(entryCount)));
             if (ImGui::BeginTable("atlas-thumbnail-grid", columns,
-                                  ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
+                                  ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoHostExtendX | ImGuiTableFlags_NoPadOuterX)) {
+                // Keep sparse rows anchored left instead of stretching their tiles across the pane.
+                for (int column = 0; column < columns; ++column)
+                    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, cellWidth);
                 for (const auto& dir : s.atlasSubdirs) {
                     ImGui::TableNextColumn(); ImGui::PushID(dir.c_str());
                     const float cellWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x);
