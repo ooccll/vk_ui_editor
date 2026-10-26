@@ -166,11 +166,11 @@ std::string pathKey(const fs::path& p) {
 }
 Candidates collect(const std::vector<fs::path>& prefabs, const Progress& progress, const Cancellation& cancel) {
     checkCancelled(cancel);
+    if (progress) progress("正在收集关联资源…");
     Collector c; c.cancel = cancel; std::set<std::string> seen;
     for (const auto& p : prefabs) if (seen.insert(pathKey(p)).second) {
         const auto path = fs::absolute(p).lexically_normal();
-        if (progress) progress("收集关联资源：" + path.u8string());
-        c.result.log.push_back("根预制：" + path.u8string()); c.prefab(path);
+        c.prefab(path);
     }
     for (const auto& [key, dir] : c.dirs) {
         checkCancelled(cancel);
@@ -184,8 +184,6 @@ Candidates collect(const std::vector<fs::path>& prefabs, const Progress& progres
         for (const auto& dir : c.result.directories) if (under(p, dir)) { covered = true; break; }
         if (!covered) c.result.files.push_back(p);
     }
-    for (const auto& p : c.result.files) c.result.log.push_back("候选文件：" + p.u8string());
-    for (const auto& p : c.result.directories) c.result.log.push_back("候选目录：" + p.u8string());
     checkCancelled(cancel); return c.result;
 }
 }

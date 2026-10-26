@@ -9,6 +9,14 @@
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <future>
+#include <mutex>
+#include <condition_variable>
+#include <deque>
+#include <optional>
+#ifdef SVN_COMMIT_TEST_METRICS
+#include "tests/svn_metrics.h"
+#endif
 
 namespace svn_commit {
 namespace {
@@ -34,25 +42,47 @@ struct Handle {
     HANDLE h = nullptr;
     ~Handle() { if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); }
 };
+struct Attributes {
+    std::vector<unsigned char> storage;
+    LPPROC_THREAD_ATTRIBUTE_LIST value = nullptr;
+    ~Attributes() { if (value) DeleteProcThreadAttributeList(value); }
+};
 struct ProcessResult { DWORD code = 0; std::string out, error; };
 ProcessResult run(const Tools& tools, const std::vector<std::string>& args, unsigned timeout = 180000) {
     checkCancelled(tools.cancel);
+    checkCancelled(tools.abort);
     const bool readOnly = !args.empty() && (args.front() == "info" || args.front() == "status");
     const auto& exe = tools.svn;
     timeout = std::max(1u, std::min(timeout, tools.timeoutMs));
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-    Handle outRead, outWrite, errRead, errWrite, process, thread;
+    Handle outRead, outWrite, errRead, errWrite, input, process, thread;
     if (!CreatePipe(&outRead.h, &outWrite.h, &sa, 0) || !CreatePipe(&errRead.h, &errWrite.h, &sa, 0))
         throw std::runtime_error("无法创建 SVN 输出管道");
     SetHandleInformation(outRead.h, HANDLE_FLAG_INHERIT, 0); SetHandleInformation(errRead.h, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOW si{}; si.cb = sizeof(si); si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = outWrite.h; si.hStdError = errWrite.h; si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    input.h = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+    if (input.h == INVALID_HANDLE_VALUE) throw std::runtime_error("无法创建 SVN 输入句柄");
+    // Concurrent children must not inherit one another's pipe write handles.
+    Attributes attributes; SIZE_T bytes = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes); attributes.storage.resize(bytes);
+    auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.storage.data());
+    if (!InitializeProcThreadAttributeList(list, 1, 0, &bytes)) throw std::runtime_error("无法初始化 SVN 进程属性");
+    attributes.value = list;
+    HANDLE handles[] = {outWrite.h, errWrite.h, input.h};
+    if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof(handles), nullptr, nullptr))
+        throw std::runtime_error("无法设置 SVN 进程句柄");
+    STARTUPINFOEXW si{}; si.StartupInfo.cb = sizeof(si); si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdOutput = outWrite.h; si.StartupInfo.hStdError = errWrite.h; si.StartupInfo.hStdInput = input.h;
+    si.lpAttributeList = list;
     std::wstring command = quote(exe.wstring());
     for (const auto& a : args) command += L" " + quote(wide(a));
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+        nullptr, nullptr, &si.StartupInfo, &pi))
         throw std::runtime_error("无法启动 SVN，Win32 错误：" + std::to_string(GetLastError()));
     process.h = pi.hProcess; thread.h = pi.hThread;
+#ifdef SVN_COMMIT_TEST_METRICS
+    svn_test::ProcessProbe probe(args);
+#endif
     CloseHandle(outWrite.h); outWrite.h = nullptr; CloseHandle(errWrite.h); errWrite.h = nullptr;
     ProcessResult result; auto start = GetTickCount64();
     auto drain = [](HANDLE pipe, std::string& text) {
@@ -63,7 +93,7 @@ ProcessResult run(const Tools& tools, const std::vector<std::string>& args, unsi
         return got != 0;
     };
     while (true) {
-        if (readOnly && tools.cancel && tools.cancel->load()) {
+        if (readOnly && ((tools.cancel && tools.cancel->load()) || (tools.abort && tools.abort->load()))) {
             TerminateProcess(process.h, 1); WaitForSingleObject(process.h, INFINITE);
             throw Cancelled();
         }
@@ -134,21 +164,17 @@ Xml parseXml(const std::string& body, const Cancellation& cancel = {}) {
 }
 std::string target(const fs::path& p) { return fs::absolute(p).u8string() + "@"; }
 struct Info { std::string repo, url; };
-Info info(const Tools& tools, fs::path p) {
-    const auto original = p;
-    while (!p.empty()) {
+std::optional<Info> exactInfo(const Tools& tools, const fs::path& p) {
         const auto r = run(tools, {"info", "--xml", "--non-interactive", target(p)}, 45000);
         if (!r.code) {
             const auto xml = parseXml(r.out, tools.cancel); const auto& entry = xml.child("entry");
             const auto& repo = entry.child("repository");
-            if (!repo.child("uuid").text.empty()) return {repo.child("uuid").text + "|" + repo.child("root").text,
+            if (!repo.child("uuid").text.empty()) return Info{repo.child("uuid").text + "|" + repo.child("root").text,
                 entry.child("url").text};
         } else if (r.error.find("W155010") == std::string::npos && r.error.find("E155007") == std::string::npos &&
                    r.error.find("W155007") == std::string::npos && r.error.find("E200009") == std::string::npos)
             throw std::runtime_error("SVN info 失败：" + p.u8string() + "；" + r.error);
-        auto parent = p.parent_path(); if (parent == p) break; p = parent;
-    }
-    throw std::runtime_error("路径不在 SVN 工作副本：" + original.u8string());
+    return std::nullopt;
 }
 struct Status { fs::path path; std::string item, props; };
 void entries(const Xml& xml, std::vector<Status>& out, const Cancellation& cancel) {
@@ -161,6 +187,8 @@ void entries(const Xml& xml, std::vector<Status>& out, const Cancellation& cance
 }
 std::vector<Status> status(const Tools& tools, const fs::path& p, bool recursive) {
     auto r = run(tools, {"status", "--xml", "--non-interactive", "--depth", recursive ? "infinity" : "empty", target(p)});
+    if (r.error.find("W155007") != std::string::npos || r.error.find("E155007") != std::string::npos)
+        throw std::runtime_error("路径不在 SVN 工作副本：" + p.u8string());
     if (r.code) throw std::runtime_error("SVN status 失败：" + p.u8string() + "；" + r.error);
     std::vector<Status> out; entries(parseXml(r.out, tools.cancel), out, tools.cancel);
     if (out.empty() && r.error.find("W155010") != std::string::npos) out.push_back({p, "unversioned", "none"});
@@ -171,6 +199,123 @@ bool changed(const Status& s) {
     static const std::set<std::string> items{"modified", "added", "replaced", "conflicted", "unversioned", "deleted", "missing"};
     return items.count(s.item) || s.props == "modified" || s.props == "conflicted";
 }
+// Exactly eight workers per preparation task; the same pool serves every read phase.
+class ReadPool {
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::deque<std::function<void()>> queue;
+    std::vector<std::thread> workers;
+    bool closing = false;
+public:
+    ReadPool() {
+        try {
+            for (int i = 0; i < 8; ++i) workers.emplace_back([this] {
+                while (true) {
+                    std::function<void()> work;
+                    { std::unique_lock<std::mutex> lock(mutex); wake.wait(lock, [&] { return closing || !queue.empty(); });
+                      if (closing && queue.empty()) return;
+                      work = std::move(queue.front()); queue.pop_front(); }
+                    work();
+                }
+            });
+        } catch (...) { close(); throw; }
+    }
+    void close() {
+        { std::lock_guard<std::mutex> lock(mutex); closing = true; } wake.notify_all();
+        for (auto& worker : workers) if (worker.joinable()) worker.join();
+    }
+    ~ReadPool() { close(); }
+    template<class F> void each(size_t count, const Tools& tools, F work) {
+        std::mutex errorMutex; std::exception_ptr firstError;
+        std::vector<std::future<void>> pending;
+        try {
+            for (size_t i = 0; i < count; ++i) {
+                auto task = std::make_shared<std::packaged_task<void()>>([&, i] {
+                    if (tools.abort->load()) return;
+                    try { checkCancelled(tools.cancel); work(i); }
+                    catch (...) {
+                        std::lock_guard<std::mutex> lock(errorMutex);
+                        if (!firstError) firstError = std::current_exception();
+                        tools.abort->store(true);
+                    }
+                });
+                pending.push_back(task->get_future());
+                { std::lock_guard<std::mutex> lock(mutex); queue.push_back([task] { (*task)(); }); }
+                wake.notify_one();
+            }
+        } catch (...) {
+            { std::lock_guard<std::mutex> lock(errorMutex); if (!firstError) firstError = std::current_exception(); }
+            tools.abort->store(true);
+        }
+        for (auto& f : pending) f.wait();
+        if (firstError) std::rethrow_exception(firstError);
+        checkCancelled(tools.cancel);
+    }
+};
+template<class T> class QueryCache {
+    std::mutex mutex;
+    std::map<std::string, std::shared_future<T>> values;
+public:
+    template<class F> T get(const std::string& key, F compute) {
+        std::shared_future<T> future;
+        std::shared_ptr<std::promise<T>> owner;
+        { std::lock_guard<std::mutex> lock(mutex);
+          auto found = values.find(key);
+          if (found != values.end()) future = found->second;
+          else { owner = std::make_shared<std::promise<T>>(); future = owner->get_future().share(); values.emplace(key, future); } }
+        if (owner) {
+            try { owner->set_value(compute()); } catch (...) { owner->set_exception(std::current_exception()); }
+        }
+        return future.get();
+    }
+    // Called only in the serial write phase, after all read jobs have joined.
+    void erase(const std::string& key) { std::lock_guard<std::mutex> lock(mutex); values.erase(key); }
+};
+struct Queries {
+    Tools tools;
+    ReadPool pool;
+    QueryCache<std::string> paths;
+    QueryCache<std::vector<Status>> statuses;
+    QueryCache<std::optional<Info>> infos;
+    explicit Queries(const Tools& input) : tools(input) { tools.abort = std::make_shared<std::atomic<bool>>(false); }
+    std::string key(const fs::path& p) {
+        return paths.get(fs::absolute(p).lexically_normal().generic_u8string(), [&] { return pathKey(p); });
+    }
+    std::vector<Status> state(const fs::path& p, bool recursive = false) {
+        checkCancelled(tools.cancel); checkCancelled(tools.abort);
+        return statuses.get(key(p) + (recursive ? "|recursive" : "|empty"), [&] { return status(tools, p, recursive); });
+    }
+    Info info(const fs::path& original) {
+        const auto originalKey = key(original);
+        for (auto p = fs::absolute(original); !p.empty();) {
+            checkCancelled(tools.cancel); checkCancelled(tools.abort);
+            const auto k = key(p);
+            const auto found = infos.get(k, [&] { return exactInfo(tools, p); });
+            if (found) return {found->repo, k == originalKey ? found->url : ""};
+            const auto parent = p.parent_path(); if (parent == p) break; p = parent;
+        }
+        throw std::runtime_error("路径不在 SVN 工作副本：" + original.u8string());
+    }
+    void added(const fs::path& path) {
+        for (auto p = fs::absolute(path); !p.empty();) {
+            const auto k = key(p); infos.erase(k); statuses.erase(k + "|empty"); statuses.erase(k + "|recursive");
+            const auto parent = p.parent_path(); if (parent == p) break; p = parent;
+        }
+    }
+};
+class CheckProgress {
+    Progress callback;
+    std::mutex mutex;
+    size_t done = 0, total;
+    ULONGLONG last = 0;
+    void report() { if (callback) callback("已检查 " + std::to_string(done) + " / " + std::to_string(total)); last = GetTickCount64(); }
+public:
+    CheckProgress(const Progress& cb, size_t n) : callback(cb), total(n) { report(); }
+    void completed() {
+        std::lock_guard<std::mutex> lock(mutex); ++done;
+        if (done == total || GetTickCount64() - last >= 100) report();
+    }
+};
 fs::path search(const wchar_t* name) {
     wchar_t buffer[32768]; auto n = SearchPathW(nullptr, name, nullptr, 32768, buffer, nullptr);
     return n && n < 32768 ? fs::path(buffer) : fs::path();
@@ -205,74 +350,91 @@ Tools findTools() {
 }
 std::vector<CommitGroup> prepare(const Tools& tools, const Candidates& candidates, std::vector<std::string>& log, const Progress& progress) {
     checkCancelled(tools.cancel);
-    std::map<std::string, Status> changes;
-    std::map<std::string, Info> infos;
-    auto inspect = [&](const fs::path& p, bool recursive) {
-        if (progress) progress("查询 SVN 状态：" + p.u8string());
-        info(tools, p); // Reject paths outside a working copy before doing any svn add.
-        for (const auto& s : status(tools, p, recursive)) if (changed(s)) {
-            checkCancelled(tools.cancel);
-            changes[pathKey(s.path)] = s;
-            if (s.item == "unversioned" && fs::is_directory(s.path)) {
-                for (fs::recursive_directory_iterator it(s.path), end; it != end; ++it) {
-                    checkCancelled(tools.cancel);
+    Queries q(tools);
+    std::map<std::string, std::pair<fs::path, bool>> unique;
+    for (const auto& p : candidates.files) unique.emplace(q.key(p), std::make_pair(fs::absolute(p), false));
+    for (const auto& p : candidates.directories) unique[q.key(p)] = {fs::absolute(p), true};
+    std::vector<std::pair<fs::path, bool>> targets;
+    for (const auto& [key, task] : unique) targets.push_back(task);
+    std::vector<std::vector<Status>> checked(targets.size());
+    CheckProgress counter(progress, targets.size());
+    q.pool.each(targets.size(), q.tools, [&](size_t i) {
+        const auto& [path, recursive] = targets[i];
+        for (const auto& state : q.state(path, recursive)) if (changed(state)) {
+            checkCancelled(q.tools.cancel); checkCancelled(q.tools.abort);
+            checked[i].push_back(state);
+            if (state.item == "unversioned" && fs::is_directory(state.path)) {
+                for (fs::recursive_directory_iterator it(state.path), end; it != end; ++it) {
+                    checkCancelled(q.tools.cancel); checkCancelled(q.tools.abort);
                     if (it->path().filename() == ".svn" || it->is_symlink()) { if (it->is_directory()) it.disable_recursion_pending(); continue; }
-                    changes[pathKey(it->path())] = {it->path(), "unversioned", "none"};
+                    checked[i].push_back({it->path(), "unversioned", "none"});
                 }
             }
         }
-    };
-    for (const auto& p : candidates.files) inspect(p, false);
-    for (const auto& p : candidates.directories) inspect(p, true);
-    // Resolve every working copy first, so an invalid later candidate cannot cause partial additions.
-    for (const auto& [key, s] : changes) infos[key] = info(tools, s.path);
-    std::map<std::string, CommitGroup> groups;
-    auto addTarget = [&](const fs::path& p, const std::string& repo) {
-        auto& group = groups[repo]; group.repository = repo;
-        if (std::none_of(group.paths.begin(), group.paths.end(), [&](const fs::path& q) { return pathKey(p) == pathKey(q); })) group.paths.push_back(p);
-    };
-    for (const auto& [key, s] : changes) {
-        checkCancelled(tools.cancel);
-        const auto& repo = infos.at(key).repo;
-        if (s.item == "unversioned") {
-            if (progress) progress("添加 SVN 文件及必要父目录：" + s.path.u8string());
-            auto r = run(tools, {"add", "--parents", "--depth", "empty", "--force", target(s.path)}, 45000);
-            if (r.code) throw std::runtime_error("SVN Add 失败：" + s.path.u8string() + "；" + r.error);
-            log.push_back("SVN Add：" + s.path.u8string());
-            for (auto parent = s.path.parent_path(); !parent.empty() && parent != parent.parent_path(); parent = parent.parent_path()) {
-                const auto state = status(tools, parent, false);
-                if (state.empty() || state.front().item != "added") break;
+        counter.completed();
+    });
+    std::map<std::string, Status> changes;
+    for (const auto& batch : checked) for (const auto& state : batch) changes[q.key(state.path)] = state;
+    std::vector<Status> changedPaths;
+    for (const auto& [key, state] : changes) changedPaths.push_back(state);
+    if (changedPaths.empty()) return {};
+    if (progress) progress("正在整理提交信息…");
+    std::vector<Info> repositories(changedPaths.size());
+    // Validate every changed path before performing any additions. Unchanged paths
+    // need no info call; status already rejects a non-working-copy warning.
+    q.pool.each(changedPaths.size(), q.tools, [&](size_t i) { repositories[i] = q.info(changedPaths[i].path); });
+    std::map<std::string, std::map<std::string, fs::path>> grouped;
+    auto addTarget = [&](const fs::path& p, const std::string& repo) { grouped[repo][q.key(p)] = p; };
+    bool addingReported = false;
+    for (size_t i = 0; i < changedPaths.size(); ++i) {
+        checkCancelled(q.tools.cancel);
+        const auto& state = changedPaths[i]; const auto& repo = repositories[i].repo;
+        if (state.item == "unversioned") {
+            if (!addingReported && progress) progress("正在添加未入库文件…");
+            addingReported = true;
+            auto r = run(q.tools, {"add", "--parents", "--depth", "empty", "--force", target(state.path)}, 45000);
+            if (r.code) throw std::runtime_error("SVN Add 失败：" + state.path.u8string() + "；" + r.error);
+            q.added(state.path);
+            for (auto parent = state.path.parent_path(); !parent.empty() && parent != parent.parent_path(); parent = parent.parent_path()) {
+                const auto parents = q.state(parent);
+                if (parents.empty() || parents.front().item != "added") break;
                 addTarget(parent, repo);
                 const auto meta = fs::path(parent.wstring() + L".meta");
                 if (fs::is_regular_file(meta)) {
-                    const auto metaState = status(tools, meta, false);
+                    const auto metaState = q.state(meta);
                     if (!metaState.empty() && changed(metaState.front())) {
                         if (metaState.front().item == "unversioned") {
-                            r = run(tools, {"add", "--depth", "empty", target(meta)}, 45000);
+                            r = run(q.tools, {"add", "--depth", "empty", target(meta)}, 45000);
                             if (r.code) throw std::runtime_error("SVN Add 元数据失败：" + meta.u8string() + "；" + r.error);
+                            q.added(meta);
                         }
                         addTarget(meta, repo);
                     }
                 }
             }
         }
-        addTarget(s.path, repo);
+        addTarget(state.path, repo);
     }
-    std::vector<CommitGroup> result;
-    for (auto& [repo, group] : groups) {
-        std::sort(group.paths.begin(), group.paths.end(), [](const fs::path& a, const fs::path& b) { return pathKey(a) < pathKey(b); });
-        for (const auto& p : group.paths) {
-            auto r = run(tools, {"info", "--show-item", "url", "--non-interactive", target(p)}, 45000);
-            std::string line = r.code ? "Svn_Add后才能显示URL:" + p.u8string() : r.out;
-            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
-            if (line.empty()) line = "Svn_Add后才能显示URL:" + p.u8string();
-            group.message += line + "\n";
-            log.push_back("待提交：" + p.u8string());
+    if (addingReported && progress) progress("正在整理提交信息…");
+    std::vector<fs::path> messagePaths;
+    for (const auto& [repo, paths] : grouped) for (const auto& [key, p] : paths) messagePaths.push_back(p);
+    std::vector<std::string> urls(messagePaths.size());
+    q.pool.each(messagePaths.size(), q.tools, [&](size_t i) {
+        auto info = q.info(messagePaths[i]); // Cached for unchanged metadata; refreshed after Add.
+        urls[i] = info.url.empty() ? "Svn_Add后才能显示URL:" + messagePaths[i].u8string() : info.url;
+    });
+    std::vector<CommitGroup> result; size_t url = 0;
+    for (const auto& [repo, paths] : grouped) {
+        CommitGroup group; group.repository = repo;
+        for (const auto& [key, path] : paths) {
+            group.paths.push_back(path); group.message += urls[url++] + "\n";
+            log.push_back("待提交：" + path.u8string());
         }
         result.push_back(std::move(group));
     }
     checkCancelled(tools.cancel); return result;
 }
+
 void launch(const Tools& tools, const std::vector<CommitGroup>& groups) {
     for (const auto& group : groups) {
         checkCancelled(tools.cancel);

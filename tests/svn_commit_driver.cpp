@@ -6,6 +6,9 @@
 #include <iostream>
 #include <future>
 #include <chrono>
+#ifdef SVN_COMMIT_TEST_METRICS
+#include "tests/svn_metrics.h"
+#endif
 using Json = nlohmann::ordered_json;
 using namespace svn_commit;
 std::string read(const fs::path& p) { std::ifstream f(p, std::ios::binary); return {std::istreambuf_iterator<char>(f), {}}; }
@@ -13,6 +16,23 @@ int main() {
     int argc; auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argc < 2) return 2;
     wchar_t mode[64];
+    if ((std::wstring(argv[1]) == L"info" || std::wstring(argv[1]) == L"status") &&
+        GetEnvironmentVariableW(L"SVN_TEST_PROCESS_MODE", mode, 64) &&
+        (std::wstring(mode) == L"parallel-slow" || std::wstring(mode) == L"parallel-fail")) {
+        wchar_t directory[32768]; GetEnvironmentVariableW(L"SVN_TEST_PROCESS_DIRECTORY", directory, 32768);
+        fs::path root(directory);
+        std::ofstream{root / (std::to_string(GetCurrentProcessId()) + ".pid")} << GetCurrentProcessId();
+        auto until = GetTickCount64() + 10000;
+        while (GetTickCount64() < until) {
+            int count = 0; for (const auto& f : fs::directory_iterator(root)) if (f.path().extension() == ".pid") ++count;
+            if (count >= 8) break; Sleep(5);
+        }
+        std::ofstream{root / "ready"} << "ready";
+        if (std::wstring(mode) == L"parallel-fail" && std::wstring(argv[argc - 1]).find(L"000-fail") != std::wstring::npos) {
+            std::cerr << "intentional-query-failure"; return 1;
+        }
+        Sleep(5000); std::cout << "<broken"; return 0;
+    }
     if ((std::wstring(argv[1]) == L"info" || std::wstring(argv[1]) == L"status" || std::wstring(argv[1]) == L"add") &&
         GetEnvironmentVariableW(L"SVN_TEST_PROCESS_MODE", mode, 64) && std::wstring(mode) == L"slow-add") {
         wchar_t real[32768], marker[32768];
@@ -31,7 +51,7 @@ int main() {
         if (adding) std::ofstream{fs::path(std::wstring(marker) + L".finished")} << code;
         LocalFree(argv); return int(code);
     }
-    if (std::wstring(argv[1]) == L"info" && GetEnvironmentVariableW(L"SVN_TEST_PROCESS_MODE", mode, 64)) {
+    if ((std::wstring(argv[1]) == L"info" || std::wstring(argv[1]) == L"status") && GetEnvironmentVariableW(L"SVN_TEST_PROCESS_MODE", mode, 64)) {
         if (std::wstring(mode) == L"cancel-read") {
             wchar_t marker[32768]; GetEnvironmentVariableW(L"SVN_TEST_PROCESS_MARKER", marker, 32768);
             std::ofstream{fs::path(marker)} << GetCurrentProcessId(); Sleep(5000);
@@ -66,7 +86,10 @@ int main() {
             }
             Sleep(input["cancel_after_ms"].get<unsigned>()); cancel->store(true);
         });
-        const auto progress = [cancel, input](const std::string& text) {
+        std::vector<std::pair<ULONGLONG, std::string>> progressEvents;
+        const auto progressStart = GetTickCount64();
+        const auto progress = [cancel, input, &progressEvents, progressStart](const std::string& text) {
+            progressEvents.emplace_back(GetTickCount64() - progressStart, text);
             const auto needle = input.value("cancel_progress", std::string());
             if (!needle.empty() && text.find(needle) != std::string::npos) cancel->store(true);
         };
@@ -96,8 +119,11 @@ int main() {
             // Allow cleanup threads to run in this short-lived test host.
             if (input.value("launch", false)) Sleep(1500);
         }
-        result["log"] = c.log; result["ok"] = true;
+        result["log"] = c.log; result["progress"] = progressEvents; result["ok"] = true;
     } catch (const Cancelled& e) { result["ok"] = false; result["cancelled"] = true; result["error"] = e.what(); }
       catch (const std::exception& e) { result["ok"] = false; result["error"] = e.what(); }
+#ifdef SVN_COMMIT_TEST_METRICS
+    result["metrics"] = svn_test::report();
+#endif
     LocalFree(argv); std::cout << result.dump() << std::endl;
 }

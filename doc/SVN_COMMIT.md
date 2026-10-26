@@ -22,14 +22,30 @@ SVN status/info 在本地工作副本执行，不主动访问远端提交。目�
 
 SVN 弹窗固定为 620 × 240 逻辑像素，随界面缩放；内容区域可滚动，底部按钮固定右对齐。运行时可点击「停止」，请求后显示禁用的「正在停止…」，结束后显示「关闭」。资源扫描和只读 SVN 查询可中止；已经开始的保存、ccreator 生成和 SVN Add 完成当前写入后停止，不回滚已完成操作。后台任务只返回候选结果，界面线程处理当帧停止按钮后才决定是否打开 TortoiseSVN。主动停止记录为「已停止」，不记为错误，也不关闭已经打开的 TortoiseSVN 窗口。
 
+查询阶段显示「已检查 X / Y」：Y 是按规范路径去重后的候选数量，目录递归检查算一项；完成一项后递增 X，最多每 100 毫秒更新一次，开始和结束立即更新。其他扫描阶段仅显示阶段名称。最终日志只保留待提交路径、结果摘要和异常，不输出根预制、候选路径及逐项添加日志。
+
+每次准备任务使用固定的 8 个工作线程，只读 SVN 查询最多同时执行 8 个；Add 串行执行。先查询状态，只为改动项查询仓库信息；`info --xml` 的 URL 同时用于提交说明。任务内缓存规范路径、状态和精确路径的 info，并让相同在途查询共享结果；祖先 info 只提供仓库归属，不冒充文件 URL。Add 后使文件和父目录相关缓存失效。用户停止或首个查询失败时回收所有在途只读进程；失败保留原始异常，与主动停止区分。
+
 ## 验证
 
 ```powershell
-zig c++ -target x86_64-windows-gnu -std=c++17 -O0 -I. tests/svn_commit_driver.cpp gui_imgui/svn_collect.cpp gui_imgui/svn_commit.cpp -lole32 -lshell32 -luser32 -o tests/out/svn_commit_driver.exe
+zig c++ -target x86_64-windows-gnu -std=c++17 -O2 -DSVN_COMMIT_TEST_METRICS -I. tests/svn_commit_driver.cpp gui_imgui/svn_collect.cpp gui_imgui/svn_commit.cpp -lole32 -lshell32 -luser32 -o tests/out/svn_commit_driver.exe
 python tests/svn_commit_test.py
+python tests/svn_query_performance.py
 bash tools/build_gui_imgui.sh debug
 python tests/gui_svn.py
 bash tools/build_gui_imgui.sh release
 ```
 
 测试使用本机临时 SVN 仓库，GUI 测试仅在 debug 构建中替代提交窗口启动，不向真实仓库提交。GUI 测试默认使用 G 盘原有 ccreator 导出插件，可通过 `PREFAB_PREVIEW_CCREATOR_TEST_EXPORTER` 指定其他副本。测试驱动采用无窗口子进程，以兼容旧版 Windows SVN 的中文参数处理。
+
+性能测试默认从 `97227c0` 构建优化前的独立驱动（仅输出到 `tests/out`），以相同 O2 编译选项、相同本地工作副本对比 100/1000 个候选、10% 修改项，各运行三次并输出中位数及实际 SVN 进程调用次数。结果写入 `tests/out/svn_query_performance.json`。进程统计仅存在于测试驱动，发布版不包含诊断采样。
+
+2026-10-26 本机实测（SVN 1.9.2，临时本地工作副本，仅查询准备阶段，不包含保存/生成和人工提交）：
+
+| 候选数 | 修改项 | 优化前中位数 | 优化后中位数 | SVN 调用次数 | 最大并发 |
+| --- | --- | --- | --- | --- | --- |
+| 100 | 10 | 9.324 秒 | 0.765 秒 | 220 → 110 | 8 |
+| 1000 | 100 | 86.679 秒 | 5.861 秒 | 2200 → 1100 | 8 |
+
+每轮均核对提交路径、仓库分组和 URL 完全一致。实际项目耗时仍受候选范围、工作副本存储及新增文件数量影响。

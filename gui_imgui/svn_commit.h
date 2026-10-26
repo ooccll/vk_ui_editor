@@ -24,7 +24,13 @@ struct CommitGroup {
     std::vector<fs::path> paths;
     std::string message;
 };
-struct Tools { fs::path svn, tortoise; unsigned timeoutMs = 180000; Cancellation cancel; };
+struct Tools {
+    fs::path svn, tortoise;
+    unsigned timeoutMs = 180000;
+    Cancellation cancel;
+    // Task-local failure signal. Kept separate from the user's Stop request.
+    Cancellation abort;
+};
 // These functions throw UTF-8 runtime_error messages. Collection never modifies files.
 Candidates collect(const std::vector<fs::path>& prefabs, const Progress& progress = {}, const Cancellation& cancel = {});
 Tools findTools();
