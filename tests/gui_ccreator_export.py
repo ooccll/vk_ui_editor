@@ -42,6 +42,35 @@ def main():
     menu = tabs.click(3, 'menu-file') + tabs.click(8, 'menu-save-ccreator') + finish()
     successful(run('menu_export', menu))
     successful(run('shortcut_export', tabs.key(5, 'ctrl+alt+s') + finish()))
+    conflict_uuid = '30000000-0000-4000-8000-000000000001'
+    conflict_files = [PROJECT / 'assets/Video' / name for name in ('GUI冲突甲.bk2', 'GUI冲突乙.bk2')]
+    try:
+        for p in conflict_files:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b'fixture')
+            Path(str(p) + '.meta').write_text(json.dumps({'uuid': conflict_uuid, 'importer': 'asset'}), encoding='utf-8')
+        unrelated = run('unrelated_conflict_logs_only', tabs.key(5, 'ctrl+alt+s') + finish())
+        successful(unrelated)
+        warnings = unrelated['ccreator']['result']['warnings']
+        assert any(conflict_uuid in w and all(str(p) in w for p in conflict_files) for w in warnings)
+        assert not unrelated['saveErrorPopup']
+        assert any(conflict_uuid in line for page in unrelated['workspaces'] for line in page['log'])
+
+        # A directly referenced font shares its UUID with another source.
+        font = PROJECT / 'assets/Fonts/字体.ttf'
+        font_uuid = json.loads(Path(str(font) + '.meta').read_text(encoding='utf-8'))['uuid']
+        Path(str(conflict_files[0]) + '.meta').write_text(json.dumps({'uuid': font_uuid, 'importer': 'asset'}), encoding='utf-8')
+        related_data = json.loads(json.dumps(BASE)); related_data[1]['_components'] = [{'__id__': len(related_data)}]
+        related_data.append({'__type__': 'cc.Label', 'node': {'__id__': 1}, '_N$string': '冲突字体',
+                             '_isSystemFontUsed': False, '_N$file': {'__uuid__': font_uuid}})
+        related = run('related_conflict_shows_failure', tabs.key(5, 'ctrl+alt+s') + finish(), data=related_data)
+        assert not related['dirty'] and related['saveErrorPopup'] and not related['ccreator']['result']['ok']
+        assert all(s in related['saveError'] for s in ('资源 UUID 重复', font_uuid, str(font), str(conflict_files[0])))
+        assert not TARGET.exists() and not JSON.exists()
+    finally:
+        for p in conflict_files:
+            p.unlink(missing_ok=True)
+            Path(str(p) + '.meta').unlink(missing_ok=True)
     ordinary = run('ordinary_save_only', [{'frame': 3, 'op': 'set', 'id': 1, 'path': '/_name', 'value': 'OnlySaved'}] + tabs.key(7, 'ctrl+s'))
     assert not ordinary['dirty'] and ordinary['ccreator']['starts'] == 0 and not TARGET.exists() and not JSON.exists()
     draft = run('active_input_export', text_edit(3, '1:/_name', '输入后生成', enter=False) + tabs.key(13, 'ctrl+alt+s') + finish())

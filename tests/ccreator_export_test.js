@@ -160,6 +160,81 @@ write(lock, {pid: process.pid});
 try {fails(() => result(f), '另一个工具窗口');} finally {fs.unlinkSync(lock);}
 write(lock, {pid: 2147483647});
 check(result(f).ok && !fs.existsSync(lock), 'stale worker lock recovers after terminated process');
+conflictRegression();
 console.log('ccreator export: ' + checks + ' checks passed');
+function conflictRegression() {
+  const c = setup('UUID 冲突工程'); resources(c); write(c.prefab, fixture()); result(c);
+  const assets = path.join(c.project, 'assets'), duplicate = path.join(assets, '冲突副本.asset');
+  const texture = path.join(assets, 'Fonts', '图片.png');
+  const font = path.join(assets, 'Fonts', '字体.ttf');
+  const nested = path.join(assets, 'Prefab', '嵌套.prefab'), nestedUuid = '20000000-0000-4000-8000-000000000001';
+  const videoUuid = '20000000-0000-4000-8000-000000000002';
+  const otherUuid = '20000000-0000-4000-8000-000000000003';
+  const created = [];
+  function asset(filename, meta, data = 'fixture') {
+    write(filename, data); write(filename + '.meta', meta); created.push(filename, filename + '.meta');
+  }
+  function duplicateOf(uuid, body) {
+    asset(duplicate, {uuid, importer: 'asset'});
+    try {body();} finally {fs.unlinkSync(duplicate); fs.unlinkSync(duplicate + '.meta');}
+  }
+  function blocked(label, uuid, sources, context = '') {
+    const files = [c.prefab, c.prefab + '.meta', c.json, c.binary,
+      path.join(c.project, 'temp', 'timeCreatorfiles'), ...sources.flatMap(p => [p, p + '.meta'])];
+    const before = files.map(p => [p, fs.readFileSync(p)]);
+    let error = '';
+    try {result(c);} catch (e) {error = e.message;}
+    check(error.includes('资源 UUID 重复') && error.includes(uuid) && sources.every(p => error.includes(p)) && error.includes(context), label + ': ' + error);
+    check(before.every(([p, bytes]) => fs.readFileSync(p).equals(bytes)), label + ' preserves prefab, metadata and previous outputs');
+  }
+  try {
+    const baselineJson = fs.readFileSync(c.json), baselineBinary = fs.readFileSync(c.binary);
+    const videos = ['GanFuYunZhou_M1.bk2', 'GanFuYunZhou_M1_SL.bk2', '第三个视频.bk2'].map(n => path.join(assets, 'Video', n));
+    for (const video of videos) asset(video, {uuid: videoUuid, importer: 'asset'});
+    asset(duplicate, {uuid: otherUuid, importer: 'asset', subMetas: {frame: {uuid: ids.sprite, importer: 'sprite-frame'}}});
+    const ok = result(c);
+    check(ok.ok && fs.readFileSync(c.json).equals(baselineJson) && fs.readFileSync(c.binary).equals(baselineBinary), 'unrelated main/sub UUID conflicts preserve JSON and binary parity');
+    check(ok.warnings.some(w => w.includes(videoUuid) && videos.every(p => w.includes(p))) &&
+      ok.warnings.some(w => w.includes(ids.sprite) && w.includes(texture) && w.includes(duplicate)), 'warnings include every unrelated conflicting source');
+    write(c.prefab, fixture([{__type__: 'cc.Sprite', _spriteFrame: {__uuid__: ids.sprite}}]));
+    blocked('referenced subresource conflict', ids.sprite, [texture, duplicate], '_spriteFrame');
+    fs.unlinkSync(duplicate); fs.unlinkSync(duplicate + '.meta');
+
+    write(c.prefab, fixture());
+    duplicateOf(read(c.prefab + '.meta').uuid, () => blocked('root prefab conflict', read(c.prefab + '.meta').uuid, [c.prefab, duplicate]));
+    write(c.prefab, fixture([{__type__: 'cc.Label', _N$string: 'font', _isSystemFontUsed: false, _N$file: {__uuid__: ids.font}}]));
+    result(c);
+    duplicateOf(ids.font, () => blocked('direct resource conflict', ids.font, [font, duplicate], '_N$file'));
+
+    write(c.prefab, fixture([{__type__: 'cc.Sprite', _spriteFrame: {__uuid__: ids.sprite}}]));
+    result(c);
+    duplicateOf(ids.texture, () => blocked('subresource parent conflict', ids.texture, [texture, duplicate], '_spriteFrame'));
+    write(c.prefab, fixture([{__type__: 'cc.Label', _N$string: 'font', _isSystemFontUsed: false, _N$file: {__uuid__: ids.bmfont}}]));
+    result(c);
+    duplicateOf(ids.texture, () => blocked('indirect bitmap font texture conflict', ids.texture, [texture, duplicate]));
+
+    asset(nested, {uuid: nestedUuid, importer: 'prefab'}, fixture([{__type__: 'cc.Label', _N$string: 'nested font', _isSystemFontUsed: false, _N$file: {__uuid__: ids.font}}]));
+    const parent = fixture(); parent[1]._children = [ref(3)];
+    const nestedNode = {...fixture()[1], _name: '嵌套实例', _parent: ref(1), _prefab: ref(4)};
+    delete nestedNode._components;
+    parent.push(nestedNode, {__type__: 'cc.PrefabInfo', root: ref(3), asset: {__uuid__: nestedUuid}, fileId: 'nested'});
+    write(c.prefab, parent); result(c);
+    check(fs.readFileSync(c.json, 'utf8').includes('nested font'), 'nested prefab fixture exports its dependencies');
+    duplicateOf(nestedUuid, () => blocked('nested prefab identity conflict', nestedUuid, [nested, duplicate]));
+    duplicateOf(ids.font, () => blocked('nested prefab dependency conflict', ids.font, [font, duplicate], nested));
+
+    write(c.prefab, fixture()); result(c);
+    const parser = path.join(c.plugin, 'core', 'parser', 'ConvertFireToJson.js'), parserSource = fs.readFileSync(parser);
+    // Simulate an original parser swallowing an AssetDB failure while still producing valid JSON.
+    write(parser, parserSource.toString('utf8') + '\nconst realParse = module.exports; module.exports = (...args) => {' +
+      'try { Editor.remote.assetdb.uuidToFspath(' + JSON.stringify(videoUuid) + '); } catch (_) {} return realParse(...args); };');
+    try {blocked('swallowed resource conflict', videoUuid, videos);} finally {fs.writeFileSync(parser, parserSource);}
+    const db = worker.createOfflineDb(c.project, '', defaults);
+    try {db.record(videoUuid);} catch (_) {}
+    check(worker.convert(c.project, c.prefab, defaults, '', db).warnings.some(w => w.includes(videoUuid)), 'shared database resets conflict usage for each conversion');
+  } finally {
+    for (const filename of created) if (fs.existsSync(filename)) fs.unlinkSync(filename);
+  }
+}
 function read(filename) {return JSON.parse(fs.readFileSync(filename, 'utf8'));}
 module.exports = {setup, fixture, resources, defaults, out};

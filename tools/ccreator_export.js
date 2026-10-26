@@ -39,7 +39,30 @@ function projectFor(prefab) {
 function createOfflineDb(project, resources, defaults) {
   const assets = path.join(project, 'assets'), records = new Map(), byPath = new Map(), locations = new Map();
   const virtualFiles = new Map(), normalized = new Map(), loadedSources = new Map();
+  const conflicts = new Map(), usedConflicts = new Map();
   const defaultMap = new Map(defaults.map(c => [c.type, c.defaults]));
+  function register(record) {
+    const previous = records.get(record.uuid);
+    if (previous && previous.source !== record.source) {
+      if (!conflicts.has(record.uuid)) conflicts.set(record.uuid, new Set([previous.source]));
+      conflicts.get(record.uuid).add(record.source);
+    } else records.set(record.uuid, record);
+  }
+  function conflictMessage(uuid) {
+    return '资源 UUID 重复：' + uuid + '，' + [...conflicts.get(uuid)].sort().join('，');
+  }
+  function checkConflict(uuid, locationUuid = uuid) {
+    if (!conflicts.has(uuid)) return;
+    const message = conflictMessage(uuid) + (locations.has(locationUuid) ? '；' + locations.get(locationUuid) : '');
+    usedConflicts.set(uuid, message);
+    throw Error(message);
+  }
+  function assertNoUsedConflicts() {
+    if (usedConflicts.size) throw Error([...usedConflicts.values()].join('\n'));
+  }
+  function conflictWarnings() {
+    return [...conflicts.keys()].sort().map(uuid => '已跳过与本次导出无关的冲突；' + conflictMessage(uuid));
+  }
   function index(dir, mount, visited = new Set()) {
     if (!fs.existsSync(dir)) return;
     const real = fs.realpathSync(dir).toLowerCase();
@@ -52,13 +75,9 @@ function createOfflineDb(project, resources, defaults) {
         const meta = readJson(filename), source = filename.slice(0, -5);
         if (!meta.uuid) continue;
         const record = {uuid: meta.uuid, source, mount, meta, imported: source};
-        const previous = records.get(meta.uuid);
-        if (previous && previous.source !== source) throw Error('资源 UUID 重复：' + meta.uuid + '，' + previous.source + '，' + source);
-        records.set(meta.uuid, record); byPath.set(path.resolve(source).toLowerCase(), record);
+        register(record); byPath.set(path.resolve(source).toLowerCase(), record);
         for (const [name, sub] of Object.entries(meta.subMetas || {})) if (sub.uuid) {
-          const previousSub = records.get(sub.uuid);
-          if (previousSub && previousSub.source !== source) throw Error('子资源 UUID 重复：' + sub.uuid);
-          records.set(sub.uuid, {uuid: sub.uuid, source, mount, meta: sub, parent: record, subName: name});
+          register({uuid: sub.uuid, source, mount, meta: sub, parent: record, subName: name});
         }
       }
     }
@@ -67,8 +86,10 @@ function createOfflineDb(project, resources, defaults) {
   index(path.join(project, 'temp', 'internal'), path.join(project, 'temp', 'internal'));
   index(assets, assets);
   function record(uuid) {
+    checkConflict(uuid);
     const r = records.get(uuid);
     if (!r || !fs.existsSync(r.source)) throw Error('无法解析资源 UUID：' + uuid + (locations.has(uuid) ? '；' + locations.get(uuid) : ''));
+    if (r.parent) checkConflict(r.parent.uuid, uuid);
     return r;
   }
   function sourceRecord(filename) {
@@ -84,7 +105,6 @@ function createOfflineDb(project, resources, defaults) {
   function importedFile(uuid) {
     const r = record(uuid);
     if (r.prepared) return r.imported;
-    r.prepared = true;
     let data;
     switch (r.meta.importer) {
       case 'sprite-frame':
@@ -120,9 +140,12 @@ function createOfflineDb(project, resources, defaults) {
       r.imported = path.join(project, '__prefab_preview_offline__', uuid + '.json');
       virtualFiles.set(r.imported, Buffer.from(JSON.stringify(data)));
     } else r.imported = r.source;
+    r.prepared = true;
     return r.imported;
   }
   function normalize(filename) {
+    // The root prefab is opened by path, so it may never pass through uuidToFspath.
+    if (byPath.has(path.resolve(filename).toLowerCase())) sourceRecord(filename);
     if (normalized.has(filename)) return normalized.get(filename);
     const raw = fs.readFileSync(filename), parsed = JSON.parse(raw.toString('utf8').replace(/^\uFEFF/, ''));
     loadedSources.set(filename, hash(raw));
@@ -153,7 +176,7 @@ function createOfflineDb(project, resources, defaults) {
       const owner = o.node && objects[o.node.__id__], node = owner ? owner._name : o._name;
       function refs(v, property) {
         if (!v || typeof v !== 'object') return;
-        if (v.__uuid__) locations.set(v.__uuid__, '节点 ' + (node || '') + '，组件 ' + o.__type__ + '，字段 ' + property + '，对象 ' + i);
+        if (v.__uuid__) locations.set(v.__uuid__, '预制 ' + filename + '，节点 ' + (node || '') + '，组件 ' + o.__type__ + '，字段 ' + property + '，对象 ' + i);
         for (const [key, child] of Object.entries(v)) refs(child, property ? property + '/' + key : key);
       }
       refs(o, '');
@@ -166,6 +189,7 @@ function createOfflineDb(project, resources, defaults) {
     mountInfoByUuid: uuid => ({path: record(uuid).mount}),
     _uuid2meta: new Proxy({}, {get: (_, uuid) => {const r = record(uuid); return {...r.meta, __subMetas__: r.meta.subMetas || {}};}})};
   return {assets, assetdb, record, importedFile, normalize, virtualFiles, loadedSources,
+    beginConversion: () => usedConflicts.clear(), assertNoUsedConflicts, conflictWarnings,
     uuidmap: new Proxy({}, {get: (_, uuid) => {const r = record(uuid); return [importedFile(uuid), r.meta];}})};
 }
 
@@ -173,6 +197,7 @@ function convert(project, prefab, defaults, resources, database) {
   const core = path.join(project, 'packages', 'creator-luacpp-support', 'core');
   const db = database || createOfflineDb(project, resources, defaults), output = new Map(), handles = new Map();
   let serial = 100;
+  db.beginConversion();
   // Normalize the root first so resource failures carry node/property locations.
   db.normalize(prefab);
   const safeFs = {
@@ -219,12 +244,17 @@ function convert(project, prefab, defaults, resources, database) {
     const fn = new vm.Script('(function(require,module,exports,__filename,__dirname){' + source + '\n})', {filename}).runInContext(context);
     fn(req, module, module.exports, filename, path.dirname(filename)); return module.exports;
   }
-  load(path.join(core, 'parser', 'ConvertFireToJson.js'))([prefab], 'creator', path.join(project, 'json'), db.uuidmap, 'offline');
+  try {
+    load(path.join(core, 'parser', 'ConvertFireToJson.js'))([prefab], 'creator', path.join(project, 'json'), db.uuidmap, 'offline');
+  } finally {
+    // Some original parsers catch resource errors and continue with incomplete output.
+    db.assertNoUsedConflicts();
+  }
   if (errors.length) throw Error(errors.join('\n'));
   if (output.size !== 1) throw Error('转换器没有生成唯一的预制 JSON');
   const json = [...output.values()][0], parsed = JSON.parse(json);
   if (!parsed.root || !parsed.root.object) throw Error('转换器生成的 JSON 缺少有效根节点');
-  return {json, warnings, loadedSources: db.loadedSources};
+  return {json, warnings: warnings.concat(db.conflictWarnings()), loadedSources: db.loadedSources};
 }
 
 function atomicWrite(filename, bytes) {
