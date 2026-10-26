@@ -22,8 +22,12 @@ void finish(Application& app, bool ok, const std::string& message) {
     if (!owner) owner = workspaceById(app, app.session.activeId);
     if (owner) {
         for (const auto& line : job.result.log) logLine(*owner, line);
-        owner->logging.status = message; logLine(*owner, ok ? message : "[错误] " + message);
+        owner->logging.status = message; logLine(*owner, ok || job.result.cancelled ? message : "[错误] " + message);
     }
+}
+void finishStopped(Application& app) {
+    app.svn.result.cancelled = true;
+    finish(app, false, "已停止");
 }
 }
 bool canRequestSvn(Application& app, WorkspaceState& st, bool all) {
@@ -38,20 +42,48 @@ void requestSvn(Application& app, WorkspaceState& st, bool all) {
     job.result = {}; job.workspaces.clear(); job.prefabs.clear(); job.saved.clear();
     job.cursor = 0; job.owner = st.workspaceId; job.saving = job.generating = false;
     job.active = job.visible = true;
+    job.cancel = std::make_shared<std::atomic<bool>>(false);
     if (all && app.sessionReady) {
         for (const auto& ws : app.session.workspaces) if (hasPrefab(*ws)) job.workspaces.push_back(ws->workspaceId);
     } else job.workspaces.push_back(st.workspaceId);
     progress(job, "正在准备预制分页…");
-    try { job.tools = svn_commit::findTools(); }
+    try { job.tools = svn_commit::findTools(); job.tools.cancel = job.cancel; }
     catch (const std::exception& e) { finish(app, false, e.what()); }
+}
+void stopSvn(Application& app) {
+    auto& job = app.svn;
+    if (job.active) job.cancel->store(true);
 }
 void pollSvn(Application& app) {
     auto& job = app.svn;
     if (!job.active) return;
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    if (!job.cancel->load() && (job.testPauseAt == "prepare" ||
+        (job.testPauseAt == "generating" && job.generating) ||
+        (job.testPauseAt == "result" && job.pending.valid()))) return;
+#endif
     try {
         if (job.pending.valid()) {
             if (job.pending.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
-            job.result = job.pending.get(); finish(app, job.result.ok, job.result.message); return;
+            job.result = job.pending.get();
+            if (job.cancel->load() || job.result.cancelled) { finishStopped(app); return; }
+            if (job.result.ok && !job.result.groups.empty()) {
+                // Launch only on the GUI thread after accepting/checking stop requests.
+                bool noLaunch = false;
+#ifdef EDITOR_ENABLE_GUI_TESTS
+                noLaunch = job.testNoLaunch;
+                ++job.testLaunchRequests;
+#endif
+                if (!noLaunch) svn_commit::launch(job.tools, job.result.groups);
+                job.result.message = "已准备 " + std::to_string(job.result.groups.size()) + " 个仓库的提交" +
+                    (noLaunch ? "（测试未启动窗口）" : "，请在 TortoiseSVN 中确认");
+            }
+            finish(app, job.result.ok, job.result.message); return;
+        }
+        if (job.cancel->load()) {
+            // A running exporter owns its output files: let its current write finish.
+            if (job.generating && ccreatorExportBusy(app)) return;
+            finishStopped(app); return;
         }
         if (!job.saving) {
             // Flush drafts in every view before deduplicating shared documents.
@@ -93,40 +125,49 @@ void pollSvn(Application& app) {
             job.generating = true; return;
         }
         const auto prefabs = job.prefabs; const auto tools = job.tools; auto state = job.progress;
-        bool noLaunch = false;
-#ifdef EDITOR_ENABLE_GUI_TESTS
-        noLaunch = job.testNoLaunch;
-#endif
-        job.pending = std::async(std::launch::async, [prefabs, tools, state, noLaunch] {
+        job.pending = std::async(std::launch::async, [prefabs, tools, state] {
             SvnResult result;
             try {
                 auto update = [state](const std::string& text) { std::lock_guard<std::mutex> lock(state->mutex); state->text = text; };
-                const auto candidates = svn_commit::collect(prefabs, update); result.log = candidates.log;
+                const auto candidates = svn_commit::collect(prefabs, update, tools.cancel); result.log = candidates.log;
                 result.groups = svn_commit::prepare(tools, candidates, result.log, update);
-                if (!result.groups.empty() && !noLaunch) svn_commit::launch(tools, result.groups);
-                result.ok = true; result.message = result.groups.empty() ? "没有需要提交的文件" :
-                    "已准备 " + std::to_string(result.groups.size()) + " 个仓库的提交" + (noLaunch ? "（测试未启动窗口）" : "，请在 TortoiseSVN 中确认");
+                result.ok = true; result.message = result.groups.empty() ? "没有需要提交的文件" : "提交准备完成";
+            } catch (const svn_commit::Cancelled&) {
+                result.cancelled = true; result.message = "已停止";
             } catch (const std::exception& e) { result.message = e.what(); }
             return result;
         });
-    } catch (const std::exception& e) { finish(app, false, e.what()); }
+    } catch (const svn_commit::Cancelled&) { finishStopped(app); }
+      catch (const std::exception& e) { finish(app, false, e.what()); }
 }
 void drawSvn(Application& app, WorkspaceState& st) {
     auto& job = app.svn;
     if (!job.visible) return;
     const char* title = "SVN 提交###svn-progress";
     if (!ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
-    ImGui::SetNextWindowSize(ImVec2(620 * app.theme.scale, 0), ImGuiCond_Appearing);
-    ui::centerNextModal(title);
-    if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
-    ui::updateModalCenterState(title);
+    ImGui::SetNextWindowSize(ImVec2(620 * app.theme.scale, 240 * app.theme.scale), ImGuiCond_Always);
+    ImGui::SetNextWindowPos(ui::modalCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar)) return;
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    const auto pos = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+    st.automation.testControls["svn-dialog"] = ImVec4(pos.x, pos.y, pos.x + size.x, pos.y + size.y);
+#endif
+    const bool stopping = job.active && job.cancel->load();
     std::string text;
     { std::lock_guard<std::mutex> lock(job.progress->mutex); text = job.active ? job.progress->text : job.result.message; }
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 580 * app.theme.scale); ImGui::TextUnformatted(text.c_str()); ImGui::PopTextWrapPos();
+    const float footer = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y * 2 + 1;
+    ImGui::BeginChild("##svn-message", ImVec2(0, std::max(1.0f, ImGui::GetContentRegionAvail().y - footer)));
+    if (job.active) ImGui::TextUnformatted(stopping ? "正在停止，等待当前操作结束…" : "正在准备提交，请稍候…");
+    ImGui::PushTextWrapPos(0); ImGui::TextUnformatted(text.c_str()); ImGui::PopTextWrapPos();
     recordUiControl(st, "svn-progress");
-    if (job.active) ImGui::TextUnformatted("正在准备提交，请稍候…");
-    else if (ImGui::Button("关闭###svn-close")) { job.visible = false; ImGui::CloseCurrentPopup(); }
-    if (!job.active) recordUiControl(st, "svn-close");
+    ImGui::EndChild();
+    ImGui::Separator();
+    const ui::DialogButton buttons[] = {{job.active ? (stopping ? "正在停止…" : "停止") : "关闭",
+        job.active ? "svn-stop" : "svn-close", nullptr, !stopping, 112 * app.theme.scale}};
+    if (ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons) == 0) {
+        if (job.active) stopSvn(app);
+        else { job.visible = false; ImGui::CloseCurrentPopup(); }
+    }
     ImGui::EndPopup();
 }
 }

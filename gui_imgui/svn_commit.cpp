@@ -36,6 +36,8 @@ struct Handle {
 };
 struct ProcessResult { DWORD code = 0; std::string out, error; };
 ProcessResult run(const Tools& tools, const std::vector<std::string>& args, unsigned timeout = 180000) {
+    checkCancelled(tools.cancel);
+    const bool readOnly = !args.empty() && (args.front() == "info" || args.front() == "status");
     const auto& exe = tools.svn;
     timeout = std::max(1u, std::min(timeout, tools.timeoutMs));
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -61,6 +63,10 @@ ProcessResult run(const Tools& tools, const std::vector<std::string>& args, unsi
         return got != 0;
     };
     while (true) {
+        if (readOnly && tools.cancel && tools.cancel->load()) {
+            TerminateProcess(process.h, 1); WaitForSingleObject(process.h, INFINITE);
+            throw Cancelled();
+        }
         bool read = drain(outRead.h, result.out); read = drain(errRead.h, result.error) || read;
         if (GetTickCount64() - start > timeout || result.out.size() + result.error.size() > 64 * 1024 * 1024) {
             TerminateProcess(process.h, 1); WaitForSingleObject(process.h, 5000);
@@ -91,7 +97,7 @@ struct Xml {
     std::string attr(const std::string& n) const { auto i = attrs.find(n); return i == attrs.end() ? "" : i->second; }
 };
 template<class T> struct ComPtr { T* p = nullptr; ~ComPtr() { if (p) p->Release(); } };
-Xml parseXml(const std::string& body) {
+Xml parseXml(const std::string& body, const Cancellation& cancel = {}) {
     // Use the system XML reader, including entity decoding and strict malformed-input checks.
     static HMODULE lib = LoadLibraryW(L"xmllite.dll");
     using Create = HRESULT (WINAPI*)(REFIID, void**, IMalloc*);
@@ -106,6 +112,7 @@ Xml parseXml(const std::string& body) {
     if (FAILED(reader.p->SetInput(stream.p))) throw std::runtime_error("SVN XML 输入无效");
     Xml root; std::vector<Xml*> stack{&root}; XmlNodeType type; HRESULT hr;
     while ((hr = reader.p->Read(&type)) == S_OK) {
+        checkCancelled(cancel);
         const wchar_t* text = nullptr; UINT length = 0;
         if (type == XmlNodeType_Element) {
             reader.p->GetLocalName(&text, &length);
@@ -132,7 +139,7 @@ Info info(const Tools& tools, fs::path p) {
     while (!p.empty()) {
         const auto r = run(tools, {"info", "--xml", "--non-interactive", target(p)}, 45000);
         if (!r.code) {
-            const auto xml = parseXml(r.out); const auto& entry = xml.child("entry");
+            const auto xml = parseXml(r.out, tools.cancel); const auto& entry = xml.child("entry");
             const auto& repo = entry.child("repository");
             if (!repo.child("uuid").text.empty()) return {repo.child("uuid").text + "|" + repo.child("root").text,
                 entry.child("url").text};
@@ -144,17 +151,18 @@ Info info(const Tools& tools, fs::path p) {
     throw std::runtime_error("路径不在 SVN 工作副本：" + original.u8string());
 }
 struct Status { fs::path path; std::string item, props; };
-void entries(const Xml& xml, std::vector<Status>& out) {
+void entries(const Xml& xml, std::vector<Status>& out, const Cancellation& cancel) {
+    checkCancelled(cancel);
     if (xml.name == "entry") {
         const auto& status = xml.child("wc-status");
         if (!status.name.empty()) out.push_back({fs::u8path(xml.attr("path")), status.attr("item"), status.attr("props")});
     }
-    for (const auto& c : xml.children) entries(c, out);
+    for (const auto& c : xml.children) entries(c, out, cancel);
 }
 std::vector<Status> status(const Tools& tools, const fs::path& p, bool recursive) {
     auto r = run(tools, {"status", "--xml", "--non-interactive", "--depth", recursive ? "infinity" : "empty", target(p)});
     if (r.code) throw std::runtime_error("SVN status 失败：" + p.u8string() + "；" + r.error);
-    std::vector<Status> out; entries(parseXml(r.out), out);
+    std::vector<Status> out; entries(parseXml(r.out, tools.cancel), out, tools.cancel);
     if (out.empty() && r.error.find("W155010") != std::string::npos) out.push_back({p, "unversioned", "none"});
     else if (!r.error.empty()) throw std::runtime_error("SVN status 警告：" + p.u8string() + "；" + r.error);
     return out;
@@ -196,15 +204,18 @@ Tools findTools() {
     return tools;
 }
 std::vector<CommitGroup> prepare(const Tools& tools, const Candidates& candidates, std::vector<std::string>& log, const Progress& progress) {
+    checkCancelled(tools.cancel);
     std::map<std::string, Status> changes;
     std::map<std::string, Info> infos;
     auto inspect = [&](const fs::path& p, bool recursive) {
         if (progress) progress("查询 SVN 状态：" + p.u8string());
         info(tools, p); // Reject paths outside a working copy before doing any svn add.
         for (const auto& s : status(tools, p, recursive)) if (changed(s)) {
+            checkCancelled(tools.cancel);
             changes[pathKey(s.path)] = s;
             if (s.item == "unversioned" && fs::is_directory(s.path)) {
                 for (fs::recursive_directory_iterator it(s.path), end; it != end; ++it) {
+                    checkCancelled(tools.cancel);
                     if (it->path().filename() == ".svn" || it->is_symlink()) { if (it->is_directory()) it.disable_recursion_pending(); continue; }
                     changes[pathKey(it->path())] = {it->path(), "unversioned", "none"};
                 }
@@ -221,6 +232,7 @@ std::vector<CommitGroup> prepare(const Tools& tools, const Candidates& candidate
         if (std::none_of(group.paths.begin(), group.paths.end(), [&](const fs::path& q) { return pathKey(p) == pathKey(q); })) group.paths.push_back(p);
     };
     for (const auto& [key, s] : changes) {
+        checkCancelled(tools.cancel);
         const auto& repo = infos.at(key).repo;
         if (s.item == "unversioned") {
             if (progress) progress("添加 SVN 文件及必要父目录：" + s.path.u8string());
@@ -259,10 +271,11 @@ std::vector<CommitGroup> prepare(const Tools& tools, const Candidates& candidate
         }
         result.push_back(std::move(group));
     }
-    return result;
+    checkCancelled(tools.cancel); return result;
 }
 void launch(const Tools& tools, const std::vector<CommitGroup>& groups) {
     for (const auto& group : groups) {
+        checkCancelled(tools.cancel);
         auto dir = tempDirectory();
         try {
             auto list = dir / "paths.txt", message = dir / "message.txt";

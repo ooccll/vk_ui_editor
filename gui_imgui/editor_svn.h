@@ -12,7 +12,7 @@ struct WorkspaceState;
 struct SvnProgress { std::mutex mutex; std::string text; };
 struct SvnResult {
     std::string message;
-    bool ok = false;
+    bool ok = false, cancelled = false;
     std::vector<std::string> log;
     std::vector<svn_commit::CommitGroup> groups;
 };
@@ -24,15 +24,19 @@ struct SvnState {
     std::vector<std::filesystem::path> prefabs;
     std::set<std::string> saved;
     svn_commit::Tools tools;
+    svn_commit::Cancellation cancel = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<SvnProgress> progress = std::make_shared<SvnProgress>();
     std::future<SvnResult> pending;
     SvnResult result;
 #ifdef EDITOR_ENABLE_GUI_TESTS
     bool testNoLaunch = false;
+    std::string testPauseAt;
+    int testLaunchRequests = 0;
 #endif
 };
 bool canRequestSvn(Application&, WorkspaceState&, bool all);
 void requestSvn(Application&, WorkspaceState&, bool all);
+void stopSvn(Application&);
 void pollSvn(Application&);
 void drawSvn(Application&, WorkspaceState&);
 }

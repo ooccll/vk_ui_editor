@@ -5,6 +5,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
+import ctypes
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ROOT / 'tests/out/svn_commit_driver.exe'
@@ -124,6 +126,34 @@ def main():
         os.environ.pop('SVN_TEST_PROCESS_MODE')
         launch_failed = run(files=[image], prepare=True, launch=True, tortoise=tmp / 'missing.exe')
         assert not launch_failed['ok'] and '无法启动 TortoiseSVN' in launch_failed['error']
+        scan_stopped = run(prefabs=[prefab], cancel_progress='收集关联资源')
+        assert scan_stopped.get('cancelled'), scan_stopped
+        marker = tmp / 'process.pid'
+        os.environ['SVN_TEST_PROCESS_MODE'] = 'cancel-read'
+        os.environ['SVN_TEST_PROCESS_MARKER'] = str(marker)
+        began = time.monotonic()
+        query_stopped = run(files=[image], prepare=True, svn=EXE, cancel_after_ms=20, cancel_marker=marker)
+        assert query_stopped.get('cancelled') and time.monotonic() - began < 3, query_stopped
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel.OpenProcess(0x1000, False, int(marker.read_text()))
+        if handle:
+            code = ctypes.c_ulong(); assert kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259
+            kernel.CloseHandle(handle)
+        marker.unlink()
+        os.environ['SVN_TEST_PROCESS_MODE'] = 'slow-add'
+        os.environ['SVN_TEST_REAL_SVN'] = SVN
+        writing = write(assets / 'pending.png')
+        add_stopped = run(files=[writing], prepare=True, svn=EXE, cancel_after_ms=20, cancel_marker=marker)
+        assert add_stopped.get('cancelled'), add_stopped
+        assert Path(str(marker) + '.finished').read_text() == '0'
+        os.environ.pop('SVN_TEST_PROCESS_MODE')
+        assert command(SVN, 'status', '--depth', 'empty', writing).startswith('A')
+        restarted = run(files=[writing], prepare=True)
+        assert restarted['ok'] and restarted['groups'], restarted
+        print('PASS scan cancellation, running query termination, in-flight Add completion and retry')
         print('PASS native collection, deduplication, no dynamic children, SVN states, scoped add, multi-repository and launch encoding')
         print('PASS missing executable, malformed XML, timeout and launch failure')
 

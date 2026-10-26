@@ -106,6 +106,52 @@ def main():
         for scale in (1.5, 2):
             r = run('menu_dpi_' + str(scale), tabs.click(6, 'menu-svn'), scale=scale)
             assert r['controls']['menu-svn-current'][3] <= r['controls']['menu-svn-all'][1]
+        tooltip = run('menu_tooltip', tabs.click(5, 'menu-svn') + [{'frame': 10, 'op': 'hover', 'target': 'menu-svn-current'}])
+        # Vary the content during the same open popup, then transition to its stopped result.
+        for scale in (1, 1.5, 2):
+            actions = [
+                {'frame': 2, 'op': 'svn-pause', 'stage': 'prepare'},
+                {'frame': 3, 'op': 'svn-submit'},
+                {'frame': 5, 'op': 'svn-progress-text', 'text': '查询 SVN 状态：短路径'},
+                {'frame': 8, 'op': 'svn-layout'},
+                {'frame': 10, 'op': 'svn-progress-text', 'text': '查询 SVN 状态：C:/' + '很长的中文路径/' * 70},
+                {'frame': 14, 'op': 'svn-layout'},
+                {'frame': 16, 'op': 'svn-progress-text', 'text': ('查询多个文件\n' * 30)},
+                {'frame': 20, 'op': 'svn-layout'},
+            ] + tabs.click(24, 'svn-stop') + [
+                {'frame': 28, 'op': 'wait-svn'}, {'frame': 30, 'op': 'svn-layout'},
+                {'frame': 32, 'op': 'svn-progress-text', 'result': True, 'text': '多行结果详情\n' * 30},
+                {'frame': 35, 'op': 'svn-layout'},
+            ]
+            r = run('fixed_dialog_' + str(scale), actions, scale=scale, frames=39)
+            assert r['svn']['cancelled'] and not r['svn']['active'] and r['svn']['launchRequests'] == 0
+            snapshots = [e for e in r['events'] if e['op'] == 'svn-layout']
+            assert len(snapshots) == 5
+            rect = snapshots[0]['svn-dialog']
+            assert abs(rect[2] - rect[0] - 620 * scale) <= 1 and abs(rect[3] - rect[1] - 240 * scale) <= 1, rect
+            button = snapshots[0]['svn-stop']
+            assert button[0] > (rect[0] + rect[2]) / 2 and button[3] <= rect[3]
+            for s in snapshots:
+                assert s['svn-dialog'] == rect, snapshots
+                assert s.get('svn-stop', s.get('svn-close')) == button, snapshots
+            assert not any('[错误] 已停止' in line for page in r['workspaces'] for line in page['log'])
+
+        for stage in ('generating', 'result'):
+            stopped = run('stop_' + stage, [
+                {'frame': 2, 'op': 'svn-pause', 'stage': stage}, {'frame': 3, 'op': 'svn-submit'},
+                {'frame': 8, 'op': 'wait-svn-stage', 'stage': stage},
+            ] + tabs.click(12, 'svn-stop') + [
+                {'frame': 13, 'op': 'svn-pause', 'stage': ''}, {'frame': 18, 'op': 'wait-svn'}])
+            assert stopped['svn']['cancelled'] and not stopped['svn']['active'] and stopped['svn']['launchRequests'] == 0, stopped['svn']
+            assert stopped['ccreator']['result']['ok'] and not stopped['ccreator']['busy'], stopped['ccreator']
+        restarted = run('stop_then_retry', [
+            {'frame': 2, 'op': 'svn-pause', 'stage': 'prepare'}, {'frame': 3, 'op': 'svn-submit'},
+        ] + tabs.click(7, 'svn-stop') + tabs.click(12, 'svn-close') + [
+            {'frame': 16, 'op': 'svn-pause', 'stage': ''}, {'frame': 17, 'op': 'svn-submit'},
+            {'frame': 23, 'op': 'wait-svn'},
+        ])
+        assert restarted['svn']['ok'] and not restarted['svn']['cancelled'] and restarted['svn']['launchRequests'] == 1, restarted['svn']
+        print('PASS fixed popup geometry/right-aligned buttons at 3 scales, stop during generation/ready result and retry')
         print('PASS SVN GUI menus, drafts, current/all pages, duplicates, blank/untitled, cancellation and failures')
 
 

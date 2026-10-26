@@ -708,6 +708,32 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     } else if (op == "save") { if (!saveEditedPrefab(app, st)) error = st.panels.inspectorUi.error; }
     else if (op == "svn-no-launch") app.svn.testNoLaunch = true;
     else if (op == "svn-submit") requestSvn(app, st, action.value("all", false));
+    else if (op == "svn-stop") stopSvn(app);
+    else if (op == "svn-pause") app.svn.testPauseAt = action.value("stage", "");
+    else if (op == "svn-progress-text") {
+        std::lock_guard<std::mutex> lock(app.svn.progress->mutex); app.svn.progress->text = action.value("text", "");
+        if (action.value("result", false)) app.svn.result.message = action.value("text", "");
+    }
+    else if (op == "svn-layout") {
+        for (const auto* name : {"svn-dialog", "svn-stop", "svn-close"}) {
+            const auto it = st.automation.testControls.find(name);
+            if (it != st.automation.testControls.end()) {
+                const auto& r = it->second; details[name] = {r.x, r.y, r.z, r.w};
+            }
+        }
+    }
+    else if (op == "wait-svn-stage") {
+        const auto stage = action.value("stage", "result");
+        const auto until = GetTickCount64() + 60000;
+        bool ready = false;
+        while (app.svn.active && GetTickCount64() < until) {
+            ready = stage == "generating" ? app.svn.generating : app.svn.pending.valid() &&
+                app.svn.pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready;
+            if (ready) break;
+            pollWorkspaceTasks(app); app.workspaceLoader.poll(app); pollSvn(app); Sleep(10);
+        }
+        if (!ready) error = "SVN test stage wait timed out";
+    }
     else if (op == "wait-svn") {
         const auto until = GetTickCount64() + 60000;
         while (app.svn.active && GetTickCount64() < until) {
@@ -798,7 +824,8 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
         {"inspector", st.panels.showInspector}, {"inspectorDocked", st.panels.inspectorDocked}, {"selected", st.selection.selectedNodeId}, {"current", st.currentAbs},
         {"error", st.panels.inspectorUi.error}, {"events", st.automation.testEvents}, {"controls", controls}, {"running", running},
         {"ccreator", {{"busy", ccreatorExportBusy(app)}, {"starts", ccreatorExportState(app).starts}, {"result", ccreatorExportState(app).lastResult}}},
-        {"svn", {{"active", app.svn.active}, {"ok", app.svn.result.ok}, {"message", app.svn.result.message},
+        {"svn", {{"active", app.svn.active}, {"ok", app.svn.result.ok}, {"cancelled", app.svn.result.cancelled}, {"message", app.svn.result.message},
+            {"launchRequests", app.svn.testLaunchRequests},
             {"prefabCount", app.svn.prefabs.size()}, {"groupCount", app.svn.result.groups.size()}, {"log", app.svn.result.log}}},
         {"atlas", atlas::testState()},
         {"status", st.logging.status}, {"log", st.logging.log}, {"unsavedPopup", st.editing.unsavedPopup},

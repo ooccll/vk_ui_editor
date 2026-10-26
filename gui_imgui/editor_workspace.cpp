@@ -864,8 +864,9 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
     pollWorkspaceTasks(app);
     if (app.svn.visible) {
         app.workspaceLoader.poll(app);
-        pollSvn(app);
         drawUi(app, activeWorkspace(app, fallback), running);
+        // Handle this frame's Stop click before consuming a ready result/launching TortoiseSVN.
+        pollSvn(app);
         return;
     }
     pollAiTasks(app);

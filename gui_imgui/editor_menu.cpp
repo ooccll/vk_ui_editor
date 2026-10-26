@@ -103,10 +103,12 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
         const bool svnMenuOpen = ImGui::BeginMenu("SVN");
         recordUiControl(st, "menu-svn");
         if (svnMenuOpen) {
-            if (ImGui::MenuItem("提交预制相关文件", nullptr, false, canRequestSvn(app, st, false))) requestSvn(app, st, false);
+            if (ImGui::MenuItem("提交当前预制", nullptr, false, canRequestSvn(app, st, false))) requestSvn(app, st, false);
             recordUiControl(st, "menu-svn-current");
-            if (ImGui::MenuItem("提交预制相关文件（所有分页）", nullptr, false, canRequestSvn(app, st, true))) requestSvn(app, st, true);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("保存并生成预制，收集关联文件后打开 SVN 提交窗口。");
+            if (ImGui::MenuItem("提交全部分页", nullptr, false, canRequestSvn(app, st, true))) requestSvn(app, st, true);
             recordUiControl(st, "menu-svn-all");
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("保存并生成预制，收集关联文件后打开 SVN 提交窗口。");
             ImGui::EndMenu();
         }
         atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
