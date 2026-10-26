@@ -38,6 +38,13 @@ std::wstring quote(const std::wstring& s) {
     }
     out.append(slashes * 2, L'\\'); return out + L'"';
 }
+// TortoiseProc parses its raw command line, not CommandLineToArgvW output.
+// Quote only the value after ':'; its parser does not unescape backslashes.
+std::wstring tortoisePathOption(const wchar_t* key, const std::wstring& value) {
+    if (value.find_first_of(L"\"\r\n") != std::wstring::npos)
+        throw std::runtime_error("TortoiseSVN 路径参数包含无效字符");
+    return std::wstring(L"/") + key + L":\"" + value + L"\"";
+}
 struct Handle {
     HANDLE h = nullptr;
     ~Handle() { if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); }
@@ -360,7 +367,7 @@ void launchUpdate(const Tools& tools, const std::vector<fs::path>& targets) {
         if (!joined.empty()) joined += L'*';
         joined += fs::absolute(p).wstring();
     }
-    std::wstring command = quote(tools.tortoise.wstring()) + L" /command:update " + quote(L"/path:" + joined);
+    std::wstring command = quote(tools.tortoise.wstring()) + L" /command:update " + tortoisePathOption(L"path", joined);
     STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
     if (!CreateProcessW(tools.tortoise.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
         throw std::runtime_error("无法启动 TortoiseSVN，Win32 错误：" + std::to_string(GetLastError()));
@@ -478,8 +485,8 @@ void launch(const Tools& tools, const std::vector<CommitGroup>& groups) {
             for (const auto& p : group.paths) paths += fs::absolute(p).wstring() + L"\n";
             std::string bytes(reinterpret_cast<const char*>(paths.data()), paths.size() * sizeof(wchar_t));
             write(list, bytes); write(message, group.message);
-            std::wstring command = quote(tools.tortoise.wstring()) + L" /command:commit " + quote(L"/pathfile:" + list.wstring()) +
-                L" /deletepathfile " + quote(L"/logmsgfile:" + message.wstring());
+            std::wstring command = quote(tools.tortoise.wstring()) + L" /command:commit " + tortoisePathOption(L"pathfile", list.wstring()) +
+                L" /deletepathfile " + tortoisePathOption(L"logmsgfile", message.wstring());
             STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
             if (!CreateProcessW(tools.tortoise.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
                 throw std::runtime_error("无法启动 TortoiseSVN，Win32 错误：" + std::to_string(GetLastError()));

@@ -14,7 +14,7 @@
 点击「Update」后，工具按当前预制目录推导游戏 SVN 工作副本根，将上述五个目录转换为绝对路径，用 `*` 连接后交给 TortoiseSVN：
 
 ```text
-TortoiseProc /command:update /path:<project>*<engine>*<client/mui>*<client/ui/Scheme>*<client/ui/Script/common>
+TortoiseProc /command:update /path:"<project>*<engine>*<client/mui>*<client/ui/Scheme>*<client/ui/Script/common>"
 ```
 
 该动作只依赖 `TortoiseProc.exe`，不需要 `svn.exe`；异步打开更新窗口后立即返回，不弹本工具进度框、不保存预制、不触发 ccreator、不执行提交。没有打开预制时也可使用；无法定位游戏根目录或找不到 TortoiseProc 时只在状态栏和日志报错。此入口不包含 Cocos 的 `Update All`。
@@ -37,6 +37,8 @@ TortoiseProc /command:update /path:<project>*<engine>*<client/mui>*<client/ui/Sc
 
 SVN status/info 在本地工作副本执行，不主动访问远端提交。目录递归检查删除、丢失及属性变更；新文件使用 `add --parents --depth empty`，不递归添加无关父目录内容。不同仓库分别打开窗口。路径清单使用 UTF-16LE 无 BOM，说明使用 UTF-8；临时目录在提交窗口退出后清理。
 
+TortoiseProc 使用自己的原始命令行解析规则，路径选项必须写成 `/pathfile:"路径"`、`/logmsgfile:"路径"` 和 `/path:"路径列表"`，不能把整个 `/参数名:值` 放进引号；否则可能把末尾引号读入文件名。路径值末尾的反斜杠也不按 Windows argv 规则翻倍。回归测试直接解析原始命令行，覆盖中文、空格、多路径、末尾目录分隔符及 WidgetEnemyPlayerCell.prefab 的报告路径。
+
 准备期间暂停编辑器交互；AI、图集写入或 ccreator 生成任务进行中时菜单不可用。无改动、缺少工具、非工作副本、XML 解析错误、超时、保存/生成/启动失败均有明确提示及日志。
 
 SVN 弹窗固定为 420 × 160 逻辑像素，随界面缩放；内容区域可滚动，底部按钮固定右对齐。运行时可点击「停止」，请求后显示禁用的「正在停止…」，结束后显示「关闭」。资源扫描和只读 SVN 查询可中止；已经开始的保存、ccreator 生成和 SVN Add 完成当前写入后停止，不回滚已完成操作。后台任务只返回候选结果，界面线程处理当帧停止按钮后才决定是否打开 TortoiseSVN。主动停止记录为「已停止」，不记为错误，也不关闭已经打开的 TortoiseSVN 窗口。
@@ -50,6 +52,7 @@ SVN 弹窗固定为 420 × 160 逻辑像素，随界面缩放；内容区域可�
 ```powershell
 zig c++ -target x86_64-windows-gnu -std=c++17 -O2 -DSVN_COMMIT_TEST_METRICS -I. tests/svn_commit_driver.cpp gui_imgui/svn_collect.cpp gui_imgui/svn_commit.cpp -lole32 -lshell32 -luser32 -o tests/out/svn_commit_driver.exe
 python tests/svn_commit_test.py
+python tests/svn_tortoise_real.py
 python tests/svn_query_performance.py
 bash tools/build_gui_imgui.sh debug
 python tests/gui_svn.py
@@ -57,6 +60,8 @@ bash tools/build_gui_imgui.sh release
 ```
 
 测试使用本机临时 SVN 仓库，GUI 测试仅在 debug 构建中替代提交窗口启动，不向真实仓库提交。GUI 测试默认使用 G 盘原有 ccreator 导出插件，可通过 `PREFAB_PREVIEW_CCREATOR_TEST_EXPORTER` 指定其他副本。测试驱动采用无窗口子进程，以兼容旧版 Windows SVN 的中文参数处理。
+
+`svn_tortoise_real.py` 需要本机 TortoiseSVN 和 Windows 桌面环境：通过原生启动代码打开临时工作副本的提交窗口，读取真实列表和说明控件确认内容，然后只发送取消操作；断言仓库版本未变化、修改仍未提交。Update 仅用替身进程检查原始参数，不更新用户工作副本。
 
 性能测试默认从 `97227c0` 构建优化前的独立驱动（仅输出到 `tests/out`），以相同 O2 编译选项、相同本地工作副本对比 100/1000 个候选、10% 修改项，各运行三次并输出中位数及实际 SVN 进程调用次数。结果写入 `tests/out/svn_query_performance.json`。进程统计仅存在于测试驱动，发布版不包含诊断采样。
 

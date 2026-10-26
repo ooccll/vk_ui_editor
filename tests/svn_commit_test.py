@@ -115,6 +115,23 @@ def main():
         assert captured['paths'].splitlines()[0] == str(new)
         assert not captured['paths'].startswith('\ufeff') and 'file:///' in captured['message']
         assert not Path(captured['directory']).exists()
+        assert ' /pathfile:"' in captured['raw'] and ' /logmsgfile:"' in captured['raw'], captured
+        assert '"/pathfile:' not in captured['raw'] and '"/logmsgfile:' not in captured['raw']
+        reported_prefab = r'G:\HD\sword3-products\tools\CocosCreator\project\assets\Prefab\MainCity\MainCityPvp\WidgetEnemyPlayerCell.prefab'
+        temp_lists = tmp / '中文 临时清单'; temp_lists.mkdir()
+        old_temp = {k: os.environ.get(k) for k in ('TMP', 'TEMP')}
+        try:
+            for k in old_temp: os.environ[k] = str(temp_lists)
+            quoted = run(commit_paths=[reported_prefab, str(new)], message='中文说明\n第二行')
+            assert quoted['ok'], quoted
+            captured = json.loads(launch_log.read_text(encoding='utf-8'))
+            assert captured['paths'].splitlines() == [reported_prefab, str(new)], captured
+            assert captured['message'] == '中文说明\n第二行'
+            assert '中文 临时清单' in captured['raw'] and not Path(captured['directory']).exists()
+        finally:
+            for k, v in old_temp.items():
+                if v is None: os.environ.pop(k, None)
+                else: os.environ[k] = v
         missing_tool = run(files=[image], prepare=True, svn=tmp / 'missing.exe')
         assert not missing_tool['ok'] and '无法启动 SVN' in missing_tool['error']
         os.environ['SVN_TEST_PROCESS_MODE'] = 'xml'
@@ -142,6 +159,19 @@ def main():
         captured_update = json.loads(launch_log.read_text(encoding='utf-8'))
         assert captured_update['command'] == 'update', captured_update
         assert [Path(p) for p in captured_update['paths']] == expected_update, captured_update
+        trailing = str(checkout / '中文 空格目录') + '\\'
+        update_quoted = run(update=True, game_root=checkout, launch_update=True, tortoise=EXE,
+                            update_paths=[trailing, reported_prefab, str(checkout) + '\\'])
+        assert update_quoted['ok'], update_quoted
+        captured_update = json.loads(launch_log.read_text(encoding='utf-8'))
+        assert captured_update['paths'] == [trailing, reported_prefab, str(checkout) + '\\'], captured_update
+        assert ' /path:"' in captured_update['raw'] and '"/path:' not in captured_update['raw']
+        # Prove the former argv-only test missed this: the old quoting must now fail equality.
+        old_raw = subprocess.list2cmdline([str(EXE)]) + ' /command:update ' + subprocess.list2cmdline(['/path:' + trailing])
+        p = subprocess.run(old_raw, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)
+        assert p.returncode == 0
+        old_capture = json.loads(launch_log.read_text(encoding='utf-8'))
+        assert old_capture['paths'] != [trailing], old_capture
         update_failed = run(update=True, game_root=checkout, launch_update=True, tortoise=tmp / 'missing.exe')
         assert not update_failed['ok'] and '无法启动 TortoiseSVN' in update_failed['error'], update_failed
         scan_stopped = run(prefabs=[prefab], cancel_progress='收集关联资源')

@@ -12,6 +12,18 @@
 using Json = nlohmann::ordered_json;
 using namespace svn_commit;
 std::string read(const fs::path& p) { std::ifstream f(p, std::ios::binary); return {std::istreambuf_iterator<char>(f), {}}; }
+// Model TortoiseProc's raw /key:"value" syntax. Do NOT use argv to extract
+// these values: argv hides the misplaced-quote regression this test guards.
+std::wstring rawTortoiseValue(const std::wstring& raw, const wchar_t* key) {
+    const auto token = std::wstring(L"/") + key + L":";
+    auto start = raw.find(token);
+    if (start == std::wstring::npos) return {};
+    start += token.size();
+    if (start < raw.size() && raw[start] == L'"') {
+        ++start; return raw.substr(start, raw.find(L'"', start) - start);
+    }
+    return raw.substr(start, raw.find(L' ', start) - start);
+}
 int main() {
     int argc; auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argc < 2) return 2;
@@ -61,10 +73,9 @@ int main() {
     }
     if (std::wstring(argv[1]) == L"/command:update") {
         Json out; out["command"] = "update"; out["paths"] = Json::array();
-        for (int i = 2; i < argc; ++i) {
-            std::wstring arg = argv[i];
-            if (arg.rfind(L"/path:", 0) != 0) continue;
-            const std::wstring joined = arg.substr(6);
+        out["raw"] = fs::path(GetCommandLineW()).u8string();
+        {
+            const std::wstring joined = rawTortoiseValue(GetCommandLineW(), L"path");
             size_t start = 0;
             while (start <= joined.size()) {
                 const auto pos = joined.find(L'*', start);
@@ -81,11 +92,9 @@ int main() {
     }
     if (std::wstring(argv[1]) == L"/command:commit") {
         Json out; fs::path list, message;
-        for (int i = 2; i < argc; ++i) {
-            std::wstring arg = argv[i];
-            if (arg.rfind(L"/pathfile:", 0) == 0) list = arg.substr(10);
-            if (arg.rfind(L"/logmsgfile:", 0) == 0) message = arg.substr(12);
-        }
+        out["raw"] = fs::path(GetCommandLineW()).u8string();
+        list = rawTortoiseValue(GetCommandLineW(), L"pathfile");
+        message = rawTortoiseValue(GetCommandLineW(), L"logmsgfile");
         const auto bytes = read(list);
         std::wstring decoded(bytes.size() / 2, 0); memcpy(decoded.data(), bytes.data(), bytes.size());
         out["paths"] = fs::path(decoded).u8string(); out["message"] = read(message);
@@ -126,7 +135,10 @@ int main() {
         for (const auto& p : c.directories) result["directories"].push_back(p.u8string());
         if (input.value("update", false)) {
             const auto gameRoot = fs::u8path(input.at("game_root").get<std::string>());
-            const auto targets = updateTargets(gameRoot);
+            auto targets = updateTargets(gameRoot);
+            if (input.contains("update_paths")) {
+                targets.clear(); for (const auto& p : input["update_paths"]) targets.push_back(fs::u8path(p.get<std::string>()));
+            }
             result["update_targets"] = Json::array();
             for (const auto& p : targets) result["update_targets"].push_back(p.u8string());
             if (input.value("launch_update", false)) {
@@ -134,6 +146,18 @@ int main() {
                 launchUpdate(tools, targets);
                 Sleep(1500);
             }
+        }
+        if (input.contains("commit_paths")) {
+            Tools tools; tools.tortoise = fs::u8path(input.value("tortoise", fs::path(argv[0]).u8string()));
+            CommitGroup group; group.message = input.value("message", "参数回归测试");
+            for (const auto& p : input["commit_paths"]) group.paths.push_back(fs::u8path(p.get<std::string>()));
+            launch(tools, {group});
+            if (input.contains("launch_wait_marker")) {
+                const auto marker = fs::u8path(input["launch_wait_marker"].get<std::string>());
+                const auto until = GetTickCount64() + 45000;
+                while (!fs::exists(marker) && GetTickCount64() < until) Sleep(20);
+                Sleep(300);
+            } else Sleep(1500);
         }
         if (input.value("prepare", false)) {
             Tools tools{fs::u8path(input.at("svn").get<std::string>()), fs::path(argv[0])};
