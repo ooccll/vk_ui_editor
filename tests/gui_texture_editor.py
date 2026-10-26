@@ -17,7 +17,9 @@ def action(frame, op, **values):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=atlas.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
-    exe = parser.parse_args().exe.resolve()
+    parser.add_argument("--navigation-only", action="store_true")
+    args = parser.parse_args()
+    exe = args.exe.resolve()
     atlas.OUT = atlas.ROOT / "tests/out/gui_texture_editor" / uuid.uuid4().hex[:8]
     atlas.GAME = atlas.OUT / "中文工程"
     atlas.TOOLS = atlas.GAME / "tools/CocosCreator/project/Tools"
@@ -41,6 +43,62 @@ def main():
     def imported(name, paths, destination=folder, extra=()):
         return run(name, opened(destination) + [action(10, "atlas-add-files", paths=[str(p) for p in paths]),
             *extra, action(28, "atlas-wait")])["atlas"]
+
+    atlas_root = atlas.PROJECT / "UIAtlas2"
+
+    def assert_root_order(snapshot):
+        directories = [Path(p) for p in snapshot["atlas"]["atlasDirs"]]
+        boundary = directories.index(atlas_root)
+        assert directories[0] == root and boundary > 0, directories
+        assert all(p.is_relative_to(root) for p in directories[:boundary]), directories
+        assert all(p.is_relative_to(atlas_root) for p in directories[boundary:]), directories
+        controls = snapshot["controls"]
+        assert controls["atlas-dir:Texture"][1] < controls["atlas-dir:."][1], controls
+
+    default = run("texture_first_default_atlas", [action(2, "atlas-browser-hold")]
+        + click(3, "menu-atlas") + click(7, "menu-atlas-pack") + [
+            action(10, "atlas-checkpoint", label="initial"),
+            action(12, "atlas-browser-hold", hold=False),
+            action(35, "atlas-checkpoint", label="scanned"),
+        ])
+    for snapshot in [e for e in default["events"] if e["op"] == "atlas-checkpoint"]:
+        assert_root_order(snapshot)
+        assert snapshot["atlas"]["selectedDir"] == str(atlas_root)
+        assert str(atlas_root) in snapshot["atlas"]["expandedDirectories"]
+    assert not default["atlas"]["browserLoading"]
+
+    reopened = run("reopen_keeps_texture_selection", opened(folder) + click(12, "atlas-close")
+        + click(18, "menu-atlas") + click(22, "menu-atlas-pack") + [
+            action(27, "atlas-checkpoint", label="reopened"),
+            action(30, "atlas-select-dir", path=str(atlas_root)),
+        ])
+    snapshot = next(e for e in reopened["events"] if e["op"] == "atlas-checkpoint")
+    assert_root_order(snapshot)
+    assert snapshot["atlas"]["selectedDir"] == str(folder)
+    assert reopened["atlas"]["selectedDir"] == str(atlas_root)
+
+    fallback = run("missing_selection_prefers_atlas", opened(folder) + [
+        action(10, "atlas-select-dir", path=str(root / "Missing")),
+    ])
+    assert fallback["atlas"]["selectedDir"] == str(atlas_root)
+    assert_root_order(fallback)
+
+    original_prefabs = atlas.PREFABS
+    texture_only_game = atlas.OUT / "TextureOnly"
+    atlas.PREFABS = texture_only_game / "tools/CocosCreator/project/assets/Prefab"
+    atlas.PREFABS.mkdir(parents=True)
+    texture_only_root = texture_only_game / "client/mui/Texture"
+    texture_only_root.mkdir(parents=True)
+    try:
+        missing_atlas = run("missing_atlas_falls_back_to_texture", click(3, "menu-atlas") + click(7, "menu-atlas-pack")
+            + [action(15, "atlas-select-dir", path=str(texture_only_root / "Missing"))])
+        assert missing_atlas["atlas"]["selectedDir"] == str(texture_only_root)
+        assert missing_atlas["atlas"]["textureSelected"]
+    finally:
+        atlas.PREFABS = original_prefabs
+    if args.navigation_only:
+        print("All Texture ordering and navigation checks passed.", atlas.OUT, flush=True)
+        return
 
     first = run("browse_without_conversion", opened())
     assert first["atlas"]["textureSelected"] and first["atlas"]["starts"] == 0

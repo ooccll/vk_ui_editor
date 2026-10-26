@@ -282,7 +282,7 @@ void configureBrowserRoots(State& s, const std::string& projectRoot) {
 bool browserPathLess(const std::string& a, const std::string& b, const std::string& atlasRoot) {
     // Entries and roots are already canonical. Avoid filesystem I/O inside sort.
     const bool atlasA = normalizedPathWithin(a, atlasRoot), atlasB = normalizedPathWithin(b, atlasRoot);
-    if (atlasA != atlasB) return atlasA;
+    if (atlasA != atlasB) return !atlasA; // Texture subtree precedes UIAtlas2; selection is independent.
     return atlasPathLess(a, b);
 }
 void appendBrowserDirectory(State& s, const fs::directory_entry& entry, const std::string& root) {
@@ -371,8 +371,11 @@ void startBrowserWorker(State& s) {
                 });
                 std::string selected = job.selectedDir;
                 if (selected.empty() || !fs::is_directory(textPath(selected), ec) ||
-                    (!insideAtlasRoot(selected, job.atlasRoot) && !insideAtlasRoot(selected, job.textureRoot)))
-                    selected = ready.dirs.empty() ? job.atlasRoot : ready.dirs.front();
+                    (!insideAtlasRoot(selected, job.atlasRoot) && !insideAtlasRoot(selected, job.textureRoot))) {
+                    selected = job.atlasRoot;
+                    if (!fs::is_directory(textPath(selected), ec) && fs::is_directory(textPath(job.textureRoot), ec))
+                        selected = job.textureRoot;
+                }
                 ready.selectedDir = selected = norm(textPath(selected));
                 for (const auto& entry : fs::directory_iterator(textPath(selected), ec))
                     if (!ec && entry.is_regular_file(ec) && isPng(entry.path())) ready.images.push_back(norm(entry.path()));
