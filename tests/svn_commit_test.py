@@ -126,6 +126,24 @@ def main():
         os.environ.pop('SVN_TEST_PROCESS_MODE')
         launch_failed = run(files=[image], prepare=True, launch=True, tortoise=tmp / 'missing.exe')
         assert not launch_failed['ok'] and '无法启动 TortoiseSVN' in launch_failed['error']
+        expected_update = [
+            checkout / 'tools/CocosCreator/project',
+            checkout / 'tools/CocosCreator/engine',
+            checkout / 'client/mui',
+            checkout / 'client/ui/Scheme',
+            checkout / 'client/ui/Script/common',
+        ]
+        update_targets = run(update=True, game_root=checkout)
+        assert update_targets['ok'], update_targets
+        assert [Path(p) for p in update_targets['update_targets']] == expected_update, update_targets
+        os.environ['SVN_TEST_LAUNCH_LOG'] = str(launch_log)
+        update_launched = run(update=True, game_root=checkout, launch_update=True, tortoise=EXE)
+        assert update_launched['ok'], update_launched
+        captured_update = json.loads(launch_log.read_text(encoding='utf-8'))
+        assert captured_update['command'] == 'update', captured_update
+        assert [Path(p) for p in captured_update['paths']] == expected_update, captured_update
+        update_failed = run(update=True, game_root=checkout, launch_update=True, tortoise=tmp / 'missing.exe')
+        assert not update_failed['ok'] and '无法启动 TortoiseSVN' in update_failed['error'], update_failed
         scan_stopped = run(prefabs=[prefab], cancel_progress='收集关联资源')
         assert scan_stopped.get('cancelled'), scan_stopped
         marker = tmp / 'process.pid'
@@ -156,6 +174,7 @@ def main():
         print('PASS scan cancellation, running query termination, in-flight Add completion and retry')
         print('PASS native collection, deduplication, no dynamic children, SVN states, scoped add, multi-repository and launch encoding')
         print('PASS missing executable, malformed XML, timeout and launch failure')
+        print('PASS update targets, Tortoise update command encoding and launch failure')
 
 
 if __name__ == '__main__':

@@ -30,6 +30,40 @@ void finishStopped(Application& app) {
     finish(app, false, "已停止");
 }
 }
+bool canUpdateSvn(Application& app) {
+    if (app.svn.active || app.ai.active || commandJobsPending(app) || atlas::editorBusy() || ccreatorExportBusy(app)) return false;
+    return true;
+}
+void requestSvnUpdate(Application& app, WorkspaceState& st) {
+    if (!canUpdateSvn(app)) return;
+    try {
+        const auto project = fs::absolute(fs::u8path(atlasProjectRoot(st)));
+        if (project.empty() || project.filename() != L"project" ||
+            project.parent_path().filename() != L"CocosCreator" ||
+            project.parent_path().parent_path().filename() != L"tools")
+            throw std::runtime_error("无法定位游戏工程根目录，请先打开预制目录");
+        const auto gameRoot = project.parent_path().parent_path().parent_path();
+        const auto targets = svn_commit::updateTargets(gameRoot);
+#ifdef EDITOR_ENABLE_GUI_TESTS
+        ++app.svn.testUpdateRequests;
+        app.svn.testUpdatePaths.clear();
+        for (const auto& target : targets) app.svn.testUpdatePaths.push_back(target.u8string());
+        if (app.svn.testNoLaunch) {
+            st.logging.status = "已打开 TortoiseSVN 更新窗口（测试未启动）";
+            logLine(st, st.logging.status);
+            return;
+        }
+#endif
+        svn_commit::Tools tools;
+        tools.tortoise = svn_commit::findTortoise();
+        svn_commit::launchUpdate(tools, targets);
+        st.logging.status = "已打开 TortoiseSVN 更新窗口";
+        logLine(st, st.logging.status);
+    } catch (const std::exception& e) {
+        st.logging.status = std::string("SVN 更新失败：") + e.what();
+        logLine(st, "[错误] " + st.logging.status);
+    }
+}
 bool canRequestSvn(Application& app, WorkspaceState& st, bool all) {
     if (app.svn.active || app.ai.active || commandJobsPending(app) || atlas::editorBusy() || ccreatorExportBusy(app)) return false;
     if (!all || !app.sessionReady) return hasPrefab(st);

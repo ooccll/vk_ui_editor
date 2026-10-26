@@ -103,6 +103,16 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
         const bool svnMenuOpen = ImGui::BeginMenu("SVN");
         recordUiControl(st, "menu-svn");
         if (svnMenuOpen) {
+            if (ImGui::MenuItem("Update", nullptr, false, canUpdateSvn(app))) requestSvnUpdate(app, st);
+            recordUiControl(st, "menu-svn-update");
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("与 CocosCreator 的 SVN/Update 功能一致，更新以下目录：\n"
+                                  "/tools/CocosCreator/project\n"
+                                  "/tools/CocosCreator/engine\n"
+                                  "/client/mui\n"
+                                  "/client/ui/Scheme\n"
+                                  "/client/ui/Script/common");
+            ImGui::Separator();
             if (ImGui::MenuItem("提交当前预制", nullptr, false, canRequestSvn(app, st, false))) requestSvn(app, st, false);
             recordUiControl(st, "menu-svn-current");
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("保存并生成预制，收集关联文件后打开 SVN 提交窗口。");

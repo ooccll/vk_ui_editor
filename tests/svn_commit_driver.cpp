@@ -59,6 +59,26 @@ int main() {
         if (std::wstring(mode) == L"timeout") Sleep(5000);
         std::cout << "<broken"; LocalFree(argv); return 0;
     }
+    if (std::wstring(argv[1]) == L"/command:update") {
+        Json out; out["command"] = "update"; out["paths"] = Json::array();
+        for (int i = 2; i < argc; ++i) {
+            std::wstring arg = argv[i];
+            if (arg.rfind(L"/path:", 0) != 0) continue;
+            const std::wstring joined = arg.substr(6);
+            size_t start = 0;
+            while (start <= joined.size()) {
+                const auto pos = joined.find(L'*', start);
+                const std::wstring part = joined.substr(start, pos == std::wstring::npos ? std::wstring::npos : pos - start);
+                if (!part.empty()) out["paths"].push_back(fs::path(part).u8string());
+                if (pos == std::wstring::npos) break;
+                start = pos + 1;
+            }
+        }
+        wchar_t log[32768] = L"";
+        GetEnvironmentVariableW(L"SVN_TEST_LAUNCH_LOG", log, 32768);
+        if (log[0]) { std::ofstream f{fs::path(log)}; f << out.dump(); }
+        LocalFree(argv); return 0;
+    }
     if (std::wstring(argv[1]) == L"/command:commit") {
         Json out; fs::path list, message;
         for (int i = 2; i < argc; ++i) {
@@ -104,6 +124,17 @@ int main() {
         result["files"] = Json::array(); result["directories"] = Json::array();
         for (const auto& p : c.files) result["files"].push_back(p.u8string());
         for (const auto& p : c.directories) result["directories"].push_back(p.u8string());
+        if (input.value("update", false)) {
+            const auto gameRoot = fs::u8path(input.at("game_root").get<std::string>());
+            const auto targets = updateTargets(gameRoot);
+            result["update_targets"] = Json::array();
+            for (const auto& p : targets) result["update_targets"].push_back(p.u8string());
+            if (input.value("launch_update", false)) {
+                Tools tools; tools.tortoise = fs::u8path(input.value("tortoise", std::string()));
+                launchUpdate(tools, targets);
+                Sleep(1500);
+            }
+        }
         if (input.value("prepare", false)) {
             Tools tools{fs::u8path(input.at("svn").get<std::string>()), fs::path(argv[0])};
             tools.timeoutMs = input.value("timeout_ms", 180000u);

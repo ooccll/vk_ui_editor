@@ -332,8 +332,42 @@ void write(const fs::path& p, const std::string& s) {
     if (!out) throw std::runtime_error("无法写入 SVN 清单：" + p.u8string());
 }
 }
+fs::path findTortoise() {
+    auto path = search(L"TortoiseProc.exe");
+    if (!path.empty()) return path;
+    for (const auto* env : {L"ProgramFiles", L"ProgramFiles(x86)"}) {
+        wchar_t buffer[32768]; auto n = GetEnvironmentVariableW(env, buffer, 32768);
+        if (!n || n >= 32768) continue;
+        auto candidate = fs::path(buffer) / "TortoiseSVN" / "bin" / "TortoiseProc.exe";
+        if (fs::is_regular_file(candidate)) return candidate;
+    }
+    return {};
+}
+std::vector<fs::path> updateTargets(const fs::path& gameRoot) {
+    const auto root = gameRoot.lexically_normal();
+    return {
+        root / L"tools" / L"CocosCreator" / L"project",
+        root / L"tools" / L"CocosCreator" / L"engine",
+        root / L"client" / L"mui",
+        root / L"client" / L"ui" / L"Scheme",
+        root / L"client" / L"ui" / L"Script" / L"common",
+    };
+}
+void launchUpdate(const Tools& tools, const std::vector<fs::path>& targets) {
+    if (tools.tortoise.empty()) throw std::runtime_error("未找到 TortoiseProc.exe，请安装 TortoiseSVN");
+    std::wstring joined;
+    for (const auto& p : targets) {
+        if (!joined.empty()) joined += L'*';
+        joined += fs::absolute(p).wstring();
+    }
+    std::wstring command = quote(tools.tortoise.wstring()) + L" /command:update " + quote(L"/path:" + joined);
+    STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(tools.tortoise.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+        throw std::runtime_error("无法启动 TortoiseSVN，Win32 错误：" + std::to_string(GetLastError()));
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+}
 Tools findTools() {
-    Tools tools{search(L"svn.exe"), search(L"TortoiseProc.exe")};
+    Tools tools{search(L"svn.exe"), findTortoise()};
     for (const auto* env : {L"ProgramFiles", L"ProgramFiles(x86)"}) {
         wchar_t buffer[32768]; auto n = GetEnvironmentVariableW(env, buffer, 32768);
         if (!n || n >= 32768) continue;
@@ -341,8 +375,6 @@ Tools findTools() {
             auto p = fs::path(buffer) / vendor / "bin" / "svn.exe";
             if (tools.svn.empty() && fs::is_regular_file(p)) tools.svn = p;
         }
-        auto p = fs::path(buffer) / "TortoiseSVN" / "bin" / "TortoiseProc.exe";
-        if (tools.tortoise.empty() && fs::is_regular_file(p)) tools.tortoise = p;
     }
     if (tools.svn.empty()) throw std::runtime_error("未找到 svn.exe，请安装 SVN 命令行工具");
     if (tools.tortoise.empty()) throw std::runtime_error("未找到 TortoiseProc.exe，请安装 TortoiseSVN");

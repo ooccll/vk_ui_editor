@@ -32,8 +32,12 @@ struct SvnState {
     bool testNoLaunch = false;
     std::string testPauseAt;
     int testLaunchRequests = 0;
+    int testUpdateRequests = 0;
+    std::vector<std::string> testUpdatePaths;
 #endif
 };
+bool canUpdateSvn(Application&);
+void requestSvnUpdate(Application&, WorkspaceState&);
 bool canRequestSvn(Application&, WorkspaceState&, bool all);
 void requestSvn(Application&, WorkspaceState&, bool all);
 void stopSvn(Application&);

@@ -707,6 +707,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         st.canvas.pan.x = action.value("x", st.canvas.pan.x); st.canvas.pan.y = action.value("y", st.canvas.pan.y);
     } else if (op == "save") { if (!saveEditedPrefab(app, st)) error = st.panels.inspectorUi.error; }
     else if (op == "svn-no-launch") app.svn.testNoLaunch = true;
+    else if (op == "svn-update") requestSvnUpdate(app, st);
     else if (op == "svn-submit") requestSvn(app, st, action.value("all", false));
     else if (op == "svn-stop") stopSvn(app);
     else if (op == "svn-pause") app.svn.testPauseAt = action.value("stage", "");
@@ -826,6 +827,7 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
         {"ccreator", {{"busy", ccreatorExportBusy(app)}, {"starts", ccreatorExportState(app).starts}, {"result", ccreatorExportState(app).lastResult}}},
         {"svn", {{"active", app.svn.active}, {"ok", app.svn.result.ok}, {"cancelled", app.svn.result.cancelled}, {"message", app.svn.result.message},
             {"launchRequests", app.svn.testLaunchRequests},
+            {"updateRequests", app.svn.testUpdateRequests}, {"updatePaths", app.svn.testUpdatePaths},
             {"prefabCount", app.svn.prefabs.size()}, {"groupCount", app.svn.result.groups.size()}, {"log", app.svn.result.log}}},
         {"atlas", atlas::testState()},
         {"status", st.logging.status}, {"log", st.logging.log}, {"unsavedPopup", st.editing.unsavedPopup},

@@ -1,6 +1,25 @@
-# 预制关联文件 SVN 提交
+# 预制关联文件 SVN 提交与更新
 
-菜单栏「SVN」提供「提交当前预制」和「提交全部分页」两个入口，悬停说明为「保存并生成预制，收集关联文件后打开 SVN 提交窗口。」所有分页跳过空白页，按完整路径去重，恢复尚未加载的分页，并先提交每个视图的属性草稿。
+菜单栏「SVN」提供「Update」以及「提交当前预制」「提交全部分页」。其中「Update」与 CocosCreator 的 SVN/Update 功能一致，悬停说明为：
+
+```text
+与 CocosCreator 的 SVN/Update 功能一致，更新以下目录：
+/tools/CocosCreator/project
+/tools/CocosCreator/engine
+/client/mui
+/client/ui/Scheme
+/client/ui/Script/common
+```
+
+点击「Update」后，工具按当前预制目录推导游戏 SVN 工作副本根，将上述五个目录转换为绝对路径，用 `*` 连接后交给 TortoiseSVN：
+
+```text
+TortoiseProc /command:update /path:<project>*<engine>*<client/mui>*<client/ui/Scheme>*<client/ui/Script/common>
+```
+
+该动作只依赖 `TortoiseProc.exe`，不需要 `svn.exe`；异步打开更新窗口后立即返回，不弹本工具进度框、不保存预制、不触发 ccreator、不执行提交。没有打开预制时也可使用；无法定位游戏根目录或找不到 TortoiseProc 时只在状态栏和日志报错。此入口不包含 Cocos 的 `Update All`。
+
+「提交当前预制」和「提交全部分页」的悬停说明为「保存并生成预制，收集关联文件后打开 SVN 提交窗口。」所有分页跳过空白页，按完整路径去重，恢复尚未加载的分页，并先提交每个视图的属性草稿。
 
 流程：保存预制 → 逐个生成 ccreator → 后台收集资源 → 查询 SVN 状态 → 按需 SVN Add → 打开 TortoiseSVN。未命名预制使用现有保存对话框，取消或任一步失败均停止后续流程，已完成的保存和 Add 保留。最终提交由用户在 TortoiseSVN 窗口确认。
 
@@ -14,7 +33,7 @@
 
 ## 运行依赖与边界
 
-需要本机 svn.exe、TortoiseProc.exe，以及原有 ccreator 生成依赖。查找 SVN 工具时使用 PATH 和 Program Files 常见安装目录，不依赖参考 Python 项目。
+提交需要本机 svn.exe、TortoiseProc.exe，以及原有 ccreator 生成依赖；Update 只需要 TortoiseProc.exe。查找 SVN 工具时使用 PATH 和 Program Files 常见安装目录，不依赖参考 Python 项目。
 
 SVN status/info 在本地工作副本执行，不主动访问远端提交。目录递归检查删除、丢失及属性变更；新文件使用 `add --parents --depth empty`，不递归添加无关父目录内容。不同仓库分别打开窗口。路径清单使用 UTF-16LE 无 BOM，说明使用 UTF-8；临时目录在提交窗口退出后清理。
 

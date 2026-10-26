@@ -35,7 +35,11 @@ def main():
         project = wc / 'tools/CocosCreator/project'
         prefabs = project / 'assets/Prefab'
         mui = wc / 'client/mui'
-        mui.mkdir(parents=True)
+        engine = wc / 'tools/CocosCreator/engine'
+        scheme = wc / 'client/ui/Scheme'
+        common = wc / 'client/ui/Script/common'
+        for directory in (mui, engine, scheme, common):
+            directory.mkdir(parents=True, exist_ok=True)
         plugin = project / 'packages/creator-luacpp-support'
         shutil.copytree(exporter / 'core/parser', plugin / 'core/parser')
         for name in ('CreatorReader.fbs', 'bin/flatc.exe'):
@@ -46,7 +50,7 @@ def main():
         write(project / 'settings/project.json', {'collision-matrix': [[True]]})
         a = write(prefabs / '甲/Same.prefab', fixture('甲'))
         b = write(prefabs / '乙/Same.prefab', fixture('乙'))
-        command(SVN, 'add', prefabs, project / 'settings', mui, '--parents')
+        command(SVN, 'add', prefabs, project / 'settings', mui, engine, scheme, common, '--parents')
         command(SVN, 'commit', wc, '-m', 'isolated GUI baseline')
 
         def run(name, actions=(), **kwargs):
@@ -59,8 +63,15 @@ def main():
                 {'frame': frame + 10, 'op': 'wait-svn'}]
 
         menu = run('menu_labels', tabs.click(6, 'menu-svn'))
-        assert {'menu-svn-current', 'menu-svn-all'} <= set(menu['controls'])
+        assert {'menu-svn-update', 'menu-svn-current', 'menu-svn-all'} <= set(menu['controls'])
         assert menu['controls']['menu-export'][0] < menu['controls']['menu-svn'][0] < menu['controls']['menu-run'][0]
+        assert menu['controls']['menu-svn-update'][3] <= menu['controls']['menu-svn-current'][1]
+        update = run('update_targets', tabs.click(6, 'menu-svn') + tabs.click(11, 'menu-svn-update'))
+        expected_update = [project, engine, mui, scheme, common]
+        assert update['svn']['updateRequests'] == 1, update['svn']
+        assert [Path(p) for p in update['svn']['updatePaths']] == expected_update, update['svn']
+        assert not update['svn']['active'] and update['ccreator']['starts'] == 0, update
+        assert '已打开 TortoiseSVN 更新窗口' in update['status'], update['status']
         current = run('current_saves_and_generates', [
             {'frame': 3, 'op': 'set', 'id': 1, 'path': '/_name', 'value': '提交前保存'}] + submit())
         assert current['svn']['ok'] and current['svn']['prefabCount'] == 1 and current['svn']['groupCount'] == 1, current['svn']
@@ -105,8 +116,10 @@ def main():
                 os.environ['PREFAB_PREVIEW_NODE'] = old
         for scale in (1.5, 2):
             r = run('menu_dpi_' + str(scale), tabs.click(6, 'menu-svn'), scale=scale)
+            assert r['controls']['menu-svn-update'][3] <= r['controls']['menu-svn-current'][1]
             assert r['controls']['menu-svn-current'][3] <= r['controls']['menu-svn-all'][1]
         tooltip = run('menu_tooltip', tabs.click(5, 'menu-svn') + [{'frame': 10, 'op': 'hover', 'target': 'menu-svn-current'}])
+        update_tooltip = run('update_tooltip', tabs.click(5, 'menu-svn') + [{'frame': 10, 'op': 'hover', 'target': 'menu-svn-update'}])
         # Vary the content during the same open popup, then transition to its stopped result.
         for scale in (1, 1.5, 2):
             actions = [

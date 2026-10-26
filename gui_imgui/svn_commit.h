@@ -34,10 +34,16 @@ struct Tools {
 // These functions throw UTF-8 runtime_error messages. Collection never modifies files.
 Candidates collect(const std::vector<fs::path>& prefabs, const Progress& progress = {}, const Cancellation& cancel = {});
 Tools findTools();
+// TortoiseProc-only lookup for actions that do not need svn.exe.
+fs::path findTortoise();
+// Five game-relative update directories, in the same order as Cocos SVN/Update.
+std::vector<fs::path> updateTargets(const fs::path& gameRoot);
 // May schedule selected unversioned files/parents for addition; never commits.
 std::vector<CommitGroup> prepare(const Tools&, const Candidates&, std::vector<std::string>& log,
                                  const Progress& progress = {});
 // The user completes or cancels the commit in TortoiseSVN.
 void launch(const Tools&, const std::vector<CommitGroup>&);
+// Opens the TortoiseSVN update dialog and returns immediately.
+void launchUpdate(const Tools&, const std::vector<fs::path>& targets);
 std::string pathKey(const fs::path&);
 }
