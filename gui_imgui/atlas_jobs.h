@@ -16,6 +16,9 @@ struct Request {
 };
 std::string textureRoot(const std::string& projectRoot);
 bool isTextureDirectory(const std::string& projectRoot, const std::string& path);
+// Create or repair Creator folder .meta files for folder and its missing ancestors
+// below assetRoot (Texture or client/mui/UIAtlas2). assetRoot itself is never touched.
+bool ensureCreatorFolderMetas(const std::string& folder, const std::string& assetRoot, std::string& error);
 Request textureImportRequest(const std::string& projectRoot, const std::string& output,
                              const std::vector<std::string>& inputs, bool overwrite = false);
 using Progress = std::function<void(const std::string&, int, int)>;

@@ -1249,6 +1249,7 @@ gui_imgui/build/atlas_ktx_wrapper_test.exe
 python tests/gui_rightclick_ktx.py
 python tests/gui_texture_meta.py
 python tests/gui_texture_editor.py
+python tests/gui_atlas_pack_meta.py
 python tests/gui_atlas_tools.py
 ```
 
@@ -1260,4 +1261,11 @@ python tests/gui_atlas_tools.py
 
 `gui_texture_meta.py` 覆盖 Texture 导入四文件、不同目录 UUID 独立、重复导入稳定、已有 UUID/九宫格/自定义字段保留、尺寸与裁剪更新、
 原位补齐缺失 META、坏 META 拒绝、META 单独存在时确认覆盖、最后一个 META 写入失败时恢复四文件或删除本次新建 META、取消回滚，
-并通过生产 `asset.preview` 按新 SpriteFrame UUID 解析和解码图片。独立 Resource 转换仍不生成 META；一致性测试只要求 PNG/KTX 与右键相同，Texture 额外产生两个 META。
+并通过生产 `asset.preview` 按新 SpriteFrame UUID 解析和解码图片。Texture 目标目录缺少 Creator folder META 时会自动补齐；
+新建、改名、删除目录时目录 META 同步创建、跟随和移除。独立 Resource 转换仍不生成 META；一致性测试只要求 PNG/KTX 与右键相同，
+Texture 额外产生两个文件 META。
+
+`gui_atlas_pack_meta.py` 覆盖 UIAtlas2 打包的四份文件 META（PNG 默认导入参数、PLIST 纹理/帧/UUID 关系、JSON/KTX importer）、
+重复打包 UUID 与九宫格/自定义字段保留、由 PLIST META 重建 JSON `centerRect`、META 发布失败或坏 META 时整批回滚、
+新输出目录 folder META，以及 Resource 不生成 META。右键兼容打包使用隔离的 `RightClickTools`（复制真实 `AtlasPacker.exe`，
+联接 TexturePacker/Astcenc），验证 8 个成品文件和目录 META，不写真实工程。

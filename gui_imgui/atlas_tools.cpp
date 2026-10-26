@@ -1086,6 +1086,15 @@ bool createAtlasDirectory(const std::string& parent, const std::string& name) {
         s.error = std::string(insideAtlasRoot(parent, s.textureRoot) ? "新建目录失败：" : "新建图集失败：") + (ec ? ec.message() : std::string("无法创建目录"));
         return false;
     }
+    if (insideAtlasRoot(pathText(target), s.textureRoot)) {
+        std::string metaError;
+        if (!ensureCreatorFolderMetas(pathText(target), s.textureRoot, metaError)) {
+            std::error_code removeError; fs::remove(target, removeError);
+            s.error = "新建目录元数据失败：" + metaError;
+            s.scanError = false;
+            return false;
+        }
+    }
     const std::string targetText = norm(target);
     s.error.clear();
     s.lastEdit = insideAtlasRoot(parent, s.textureRoot) ? "已新建目录" : "已新建图集";

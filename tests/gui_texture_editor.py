@@ -8,7 +8,7 @@ from PIL import Image
 import gui_atlas_tools as atlas
 from gui_workspace_tabs import click, right_click
 from gui_ai_commands import command, tool, values as command_results
-from gui_texture_meta import assert_texture_meta, resource_files
+from gui_texture_meta import assert_folder_meta, assert_texture_meta, resource_files
 
 
 def action(frame, op, **values):
@@ -199,6 +199,7 @@ def main():
     target = root / "New123"
     assert target.is_dir() and created["atlas"]["selectedDir"] == str(target)
     assert created["atlas"]["lastEdit"] == "已新建目录"
+    assert_folder_meta(target)
     invalid = run("invalid_directory_name", opened(root) + [action(8, "atlas-new-directory", name="../Invalid")])
     assert "名称" in invalid["atlas"]["error"] and not (atlas.MUI / "Invalid").exists()
     duplicate = run("duplicate_directory", opened(root) + [action(8, "atlas-new-directory", name="New123")])
@@ -207,6 +208,7 @@ def main():
                 + click(15, "atlas-new-directory") + click(20, "atlas-new-directory-name")
                 + [action(23, "text", value="UITest01")] + click(27, "atlas-new-directory-confirm"))
     assert (root / "UITest01").is_dir() and modal["atlas"]["selectedDir"] == str(root / "UITest01")
+    assert_folder_meta(root / "UITest01")
 
     converted = imported("automatic_multi_import", [red, green], target)
     assert converted["result"]["ok"] and converted["result"]["completed"] == 2 and converted["starts"] == 1
@@ -338,6 +340,19 @@ def main():
     assert "atlas-dir:Texture\\New123\\Nested" in searched["controls"]
     switched = run("texture_tree_click", opened(root) + click(12, "atlas-dir:Texture\\New123"))
     assert switched["atlas"]["selectedDir"] == str(target) and not switched["atlas"]["canStart"]
+
+    # Folder META follows a directory rename and is recycled with the directory.
+    meta_dir = root / "MetaDir"
+    run("create_directory_with_meta", opened(root) + [action(8, "atlas-new-directory", name="MetaDir")])
+    original_folder_uuid = assert_folder_meta(meta_dir)["uuid"]
+    renamed_dir = run("rename_directory_with_meta", opened(root) + [
+        action(10, "atlas-rename", path=str(meta_dir), name="MetaRenamed", confirm=True)])
+    assert not renamed_dir["atlas"]["error"] and (root / "MetaRenamed").is_dir()
+    assert not meta_dir.exists() and not Path(str(meta_dir) + ".meta").exists()
+    assert assert_folder_meta(root / "MetaRenamed")["uuid"] == original_folder_uuid
+    run("delete_directory_with_meta", opened(root) + [
+        action(10, "atlas-delete", path=str(root / "MetaRenamed"), confirm=True)])
+    assert not (root / "MetaRenamed").exists() and not (root / "MetaRenamed.meta").exists()
     print("All Texture editor checks passed.", atlas.OUT, flush=True)
 
 

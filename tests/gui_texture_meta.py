@@ -15,6 +15,16 @@ def resource_files(png):
     return [png, ktx, Path(str(png) + ".meta"), Path(str(ktx) + ".meta")]
 
 
+def assert_folder_meta(folder):
+    meta_path = Path(str(folder) + ".meta")
+    assert meta_path.is_file(), meta_path
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert meta["ver"] == "1.1.3" and meta["importer"] == "folder"
+    assert isinstance(meta["uuid"], str) and meta["uuid"]
+    assert meta["subMetas"] == {} and meta["isBundle"] is False
+    return meta
+
+
 def assert_texture_meta(png, width, height):
     files = resource_files(png)
     assert all(p.is_file() for p in files), files
@@ -65,6 +75,7 @@ def main():
     created = run("four_files", first, [source])
     assert created["result"]["ok"] and len(created["result"]["outputs"]) == 4
     original_png, original_ktx, original_ids = assert_texture_meta(target, 13, 9)
+    assert_folder_meta(first)
     assert len(list(first.iterdir())) == 4
     repeated = run("repeat_keeps_uuids", first, [source], overwrite=True)
     assert repeated["result"]["ok"] and assert_texture_meta(target, 13, 9)[2] == original_ids
@@ -74,6 +85,7 @@ def main():
     source_before = source_meta.read_bytes()
     copied = run("new_target_does_not_copy_source_uuid", second, [source])
     assert copied["result"]["ok"]
+    assert_folder_meta(second)
     assert not (assert_texture_meta(second / source.name, 13, 9)[2] & original_ids)
     assert source_meta.read_bytes() == source_before
 

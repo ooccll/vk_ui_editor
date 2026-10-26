@@ -250,7 +250,10 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 因此递归处理、`PackerParams.txt`、自动切图、`参考*.png` 排除、TexturePacker 参数、ASTC 参数和输出目录
 都以右键工具为准。随后调用同目录的 `PlistToJson.exe` 生成同名游戏 JSON，并更新
 `UISpriteNameToFileTab.lua`。工具会按 Creator 2.4 的图集格式生成或更新 PNG、PLIST、JSON、KTX 的
-兼容 `.meta`，已有 UUID 和未知字段会保留；META、JSON、索引和图集文件统一参与失败回滚。
+兼容 `.meta`（PNG 同时补齐 Cocos 默认导入参数），并在 `client/mui/UIAtlas2` 输出目录及新建子目录
+生成 `importer: folder` 的 `<目录名>.meta`。已有 UUID、九宫格和未知字段会保留；META、JSON、索引和
+图集文件统一参与失败回滚。普通打包入口（AI `atlas.pack`、自动化任务）也生成同样的四份文件 META 和
+目录 META；`client/mui/Resource` 不是 Creator 资源目录，仍不生成任何 META。
 右键源目录必须位于工具配置的 `UIAtlas` 根目录下，输出目录由源目录相对路径映射到 `client/mui`，
 不再手工输入图集名称或拼接任意 PNG。
 
@@ -311,6 +314,8 @@ Texture 目录右键使用「新建目录」，名称沿用英文字母、数字
 选中 Texture 或其子目录时不显示「打包图集」按钮。添加 PNG、选择目录或拖放后会立即后台转换 KTX，
 原 PNG、同名 KTX、`.png.meta` 和 `.ktx.meta` 四个文件一起保存在选中目录；目录导入递归收集 PNG 后平铺，批内同名目标会报错。
 PNG META 使用 Creator 纹理及 SpriteFrame 格式，新资源默认以整图创建图素；KTX META 使用 asset 格式。
+新建 Texture 目录或在既有子目录导入时，会为缺少 META 的目录及其上级目录生成 Creator `folder` META；
+目录改名时 META 跟随改名，删除时一并移入回收站。
 新 UUID 按规范化目标路径及资源类型稳定生成，不复制来源图片的 UUID。覆盖时保留目标已有 UUID、九宫格和自定义设置，更新尺寸信息；
 已有自定义裁剪区域会保留，超出新图片范围或 META 损坏时保留旧资源并报错。已经导入但缺少 META 的图片，重新添加到原目录并确认覆盖即可补齐。
 浏览已有图片不会触发转换或补齐整个目录。已有 PNG/KTX/META 在整批导入前统一确认覆盖；KTX 仍由右键程序生成。

@@ -272,6 +272,24 @@ def main():
         assert entry['originalSize'] == {'w': source.width, 'h': source.height}
         assert entry['offset'] == {'x': 0, 'y': 0} and not entry['rotated']
     ktx(base.with_suffix('.ktx'), sheet.width, sheet.height)
+    pack_metas = {ext: Path(str(base) + ext) for ext in ('.png.meta', '.plist.meta', '.json.meta', '.ktx.meta')}
+    assert all(path.is_file() for path in pack_metas.values()), pack_metas
+    png_meta = json.loads(pack_metas['.png.meta'].read_text(encoding='utf-8'))
+    plist_meta = json.loads(pack_metas['.plist.meta'].read_text(encoding='utf-8'))
+    json_meta = json.loads(pack_metas['.json.meta'].read_text(encoding='utf-8'))
+    ktx_meta = json.loads(pack_metas['.ktx.meta'].read_text(encoding='utf-8'))
+    assert png_meta['importer'] == 'texture' and png_meta['type'] == 'raw'
+    assert (png_meta['width'], png_meta['height']) == sheet.size
+    assert png_meta['wrapMode'] == 'clamp' and png_meta['filterMode'] == 'bilinear'
+    assert png_meta['platformSettings'] == {} and png_meta['subMetas'] == {}
+    assert plist_meta['rawTextureUuid'] == png_meta['uuid'] and plist_meta['size'] == {'width': sheet.width, 'height': sheet.height}
+    assert set(plist_meta['subMetas']) == {entry['name'] for entry in entries}
+    assert json_meta['importer'] == 'json' and ktx_meta['importer'] == 'asset'
+    assert len({png_meta['uuid'], plist_meta['uuid'], json_meta['uuid'], ktx_meta['uuid']}) == 4
+    folder_meta = Path(str(output) + '.meta')
+    assert folder_meta.is_file()
+    assert json.loads(folder_meta.read_text(encoding='utf-8'))['importer'] == 'folder'
+    assert not (MUI / 'UIAtlas2.meta').exists()
     index_path = MUI / 'Lua/Tab/UISpriteNameToFileTab.lua'
     index_text = index_path.read_text(encoding='utf-8')
     assert 'UIAtlas2/测试/新图集.' in index_text
@@ -377,6 +395,7 @@ def main():
     resource_pack = backend(exe, 'pack_resource_atlas', setup(2, MUI / 'Resource', name='资源图集'))
     assert resource_pack['result']['ok'], resource_pack
     assert (PROJECT / 'Resource/资源图集/红色.png').read_bytes() == (SOURCE / '红色.png').read_bytes()
+    assert not any((MUI / 'Resource').glob('资源图集.*.meta')) and not (MUI / 'Resource.meta').exists()
     escape = OUT / '越界目标'
     escape.mkdir(exist_ok=True)
     source_link = PROJECT / 'Resource/越界'
