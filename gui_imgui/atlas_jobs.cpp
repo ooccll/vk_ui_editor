@@ -519,6 +519,41 @@ struct MetaSyncCancelled : std::runtime_error {
 void checkMetaCancellation(const std::atomic<bool>* cancel) {
     if (cancel && cancel->load()) throw MetaSyncCancelled{};
 }
+ordered_json creatorMetaValue(const ordered_json& value) {
+    if (value.is_number_float()) {
+        const double number = value.get<double>();
+        if (std::isfinite(number) && std::floor(number) == number &&
+            number >= double(std::numeric_limits<int64_t>::min()) && number < double(std::numeric_limits<int64_t>::max()))
+            return static_cast<int64_t>(number); // JSON.stringify emits 0, not 0.0 or -0.0.
+    }
+    if (value.is_array()) {
+        auto out = ordered_json::array();
+        for (const auto& item : value) out.push_back(creatorMetaValue(item));
+        return out;
+    }
+    if (!value.is_object()) return value;
+    auto out = ordered_json::object();
+    const bool meta = value.contains("ver") && value.contains("uuid") && value.contains("importer") && value["importer"].is_string();
+    auto fields = [&](std::initializer_list<const char*> names) {
+        for (const auto* name : names) if (value.contains(name)) out[name] = creatorMetaValue(value[name]);
+    };
+    if (meta) {
+        // Creator serializes constructor properties in insertion order, then subMetas.
+        fields({"ver", "uuid", "importer"});
+        const auto importer = value["importer"].get<std::string>();
+        if (importer == "folder") fields({"isBundle", "bundleName", "priority", "compressionType", "optimizeHotUpdate", "inlineSpriteFrames", "isRemoteBundle"});
+        else if (importer == "texture") fields({"type", "wrapMode", "filterMode", "premultiplyAlpha", "genMipmaps", "packable", "width", "height", "platformSettings"});
+        else if (importer == "sprite-frame") fields({"rawTextureUuid", "trimType", "trimThreshold", "rotated", "offsetX", "offsetY", "trimX", "trimY", "width", "height", "rawWidth", "rawHeight", "borderTop", "borderBottom", "borderLeft", "borderRight", "vertices", "spriteType"});
+        else if (value.value("type", "") == "Texture Packer") fields({"rawTextureUuid", "size", "type"});
+    }
+    for (auto it = value.begin(); it != value.end(); ++it)
+        if (!out.contains(it.key()) && (!meta || it.key() != "subMetas")) out[it.key()] = creatorMetaValue(it.value());
+    if (meta) fields({"subMetas"});
+    return out;
+}
+std::string creatorMetaText(const ordered_json& meta) {
+    return creatorMetaValue(meta).dump(2); // UTF-8, LF, two spaces, no trailing newline/BOM.
+}
 void writeMetaAtomically(const fs::path& path, const std::string& bytes) {
     fs::create_directories(path.parent_path());
     static std::atomic<uint64_t> serial{0};
@@ -658,8 +693,6 @@ bool ensureCreatorFolderMeta(const fs::path& folder, std::string& error) {
         Lock lock(metaPath);
         if (fs::exists(metaPath) && !fs::is_regular_file(metaPath))
             throw std::runtime_error("目录 META 不是文件：" + pathText(metaPath));
-        auto old = fs::exists(metaPath) ? ordered_json::parse(read(metaPath), nullptr, false) : ordered_json::object();
-        if (!old.is_object()) old = ordered_json::object();
         auto meta = importerFields(readImporterMeta(folder), {"ver", "uuid", "importer", "isBundle", "bundleName", "priority", "compressionType", "optimizeHotUpdate", "inlineSpriteFrames", "isRemoteBundle", "subMetas"});
         const auto uuid = meta.at("uuid").get<std::string>();
         meta["ver"] = "1.1.3";
@@ -672,8 +705,9 @@ bool ensureCreatorFolderMeta(const fs::path& folder, std::string& error) {
             meta[field] = meta.value(field, ordered_json::object());
             if (!meta[field].is_object()) throw std::runtime_error("目录 META 的 " + std::string(field) + " 必须是对象：" + pathText(metaPath));
         }
-        if (nlohmann::json(old) == nlohmann::json(meta)) return true;
-        writeMetaAtomically(metaPath, meta.dump(2));
+        const auto bytes = creatorMetaText(meta);
+        if (fs::is_regular_file(metaPath) && read(metaPath) == bytes) return true;
+        writeMetaAtomically(metaPath, bytes);
         return true;
     } catch (const std::exception& e) { error = e.what(); return false; }
 }
@@ -826,15 +860,15 @@ void writeCreatorMetas(const fs::path& outputBase, const fs::path& contentBase,
         readImporterMeta(withExtension(outputBase, ".png")),
         readImporterMeta(withExtension(outputBase, ".plist")), cancel,
         withExtension(outputBase, ".png"), withExtension(outputBase, ".plist"));
-    write(metaRoot / u8path(base + ".png.meta"), merged.texture.dump(2));
-    write(metaRoot / u8path(base + ".plist.meta"), merged.plist.dump(2));
+    write(metaRoot / u8path(base + ".png.meta"), creatorMetaText(merged.texture));
+    write(metaRoot / u8path(base + ".plist.meta"), creatorMetaText(merged.plist));
 
     auto jsonMeta = importerFields(readImporterMeta(jsonPath), {"uuid", "ver", "importer", "subMetas"});
     jsonMeta["ver"] = "1.0.2"; jsonMeta["importer"] = "json"; jsonMeta["subMetas"] = jsonMeta.value("subMetas", ordered_json::object());
-    write(metaRoot / u8path(base + ".json.meta"), jsonMeta.dump(2));
+    write(metaRoot / u8path(base + ".json.meta"), creatorMetaText(jsonMeta));
     auto ktxMeta = importerFields(readImporterMeta(ktxPath), {"uuid", "ver", "importer", "subMetas"});
     ktxMeta["ver"] = "1.0.3"; ktxMeta["importer"] = "asset"; ktxMeta["subMetas"] = ktxMeta.value("subMetas", ordered_json::object());
-    write(metaRoot / u8path(base + ".ktx.meta"), ktxMeta.dump(2));
+    write(metaRoot / u8path(base + ".ktx.meta"), creatorMetaText(ktxMeta));
 }
 uint32_t word(const std::string& data, size_t offset) {
     if (offset + 4 > data.size()) throw std::runtime_error("KTX文件不完整"); uint32_t out = 0; for (int i = 0; i < 4; ++i) out |= uint32_t(static_cast<unsigned char>(data[offset + i])) << (i * 8); return out;
@@ -927,7 +961,7 @@ struct MetaSnapshot {
 std::function<void()> beforeMetaPublish, afterFirstMetaPublish;
 #endif
 
-constexpr int metaCacheVersion = 1, metaRulesVersion = 2;
+constexpr int metaCacheVersion = 1, metaRulesVersion = 3;
 void loadMetaCache(MetaSyncState& state, const MetaSyncOptions& options, std::string& error) {
     if (state.cacheLoaded || options.cacheDirectory.empty() || options.projectRoot.empty()) return;
     state.cacheLoaded = true;
@@ -994,7 +1028,7 @@ void renameCreatorTextureFrame(const std::string& png) {
     if (meta["subMetas"].size() == 1 && meta["subMetas"].contains(name)) return;
     const auto frame = meta["subMetas"].begin().value();
     meta["subMetas"] = ordered_json::object(); meta["subMetas"][name] = frame;
-    writeMetaAtomically(metaPath, meta.dump(2));
+    writeMetaAtomically(metaPath, creatorMetaText(meta));
 }
 void relocateCreatorIdentities(const std::vector<std::pair<std::string, std::string>>& moves) {
     if (moves.empty()) return;
@@ -1064,9 +1098,10 @@ MetaSyncResult syncCreatorMeta(const std::string& path, MetaSyncState& state, co
         for (const auto& p : paths) { checkMetaCancellation(options.cancel); snapshots.emplace_back(p); }
         const auto oldTexture = snapshots[2].object(), oldPlist = snapshots[3].object();
         const auto merged = mergeCreatorMetas(pngPath, plistPath, oldTexture, oldPlist, options.cancel);
-        // Compare JSON objects irrespective of key order; don't rewrite healthy files.
-        const bool textureChanged = nlohmann::json(merged.texture) != nlohmann::json(oldTexture);
-        const bool plistChanged = nlohmann::json(merged.plist) != nlohmann::json(oldPlist);
+        // Normalize legacy formatting once; already canonical Creator META stays untouched.
+        const auto textureBytes = creatorMetaText(merged.texture), plistBytes = creatorMetaText(merged.plist);
+        const bool textureChanged = textureBytes != snapshots[2].bytes;
+        const bool plistChanged = plistBytes != snapshots[3].bytes;
 #ifdef ATLAS_META_SYNC_TEST
         if (beforeMetaPublish) beforeMetaPublish();
 #endif
@@ -1078,8 +1113,8 @@ MetaSyncResult syncCreatorMeta(const std::string& path, MetaSyncState& state, co
             entry.complete = true; state.cacheDirty = true; ++state.completedSinceSave; return {};
         }
         Temp temp;
-        write(temp.path / "texture.meta", merged.texture.dump(2));
-        write(temp.path / "atlas.meta", merged.plist.dump(2));
+        write(temp.path / "texture.meta", textureBytes);
+        write(temp.path / "atlas.meta", plistBytes);
         checkMetaCancellation(options.cancel);
         // Once a pair publication starts, finish or roll it back before honoring cancellation.
         Transaction transaction(temp.path);
@@ -1480,7 +1515,7 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
                     if (!p.textureMetaTargets.empty()) {
                         const auto metas = makeTextureMetas(p.sourceTargets[i], p.targets[i], pixels.width, pixels.height, snapshot);
                         stagedMetas = {temp.path / "texture.png.meta", temp.path / "texture.ktx.meta"};
-                        write(stagedMetas[0], metas.png.dump(2)); write(stagedMetas[1], metas.ktx.dump(2));
+                        write(stagedMetas[0], creatorMetaText(metas.png)); write(stagedMetas[1], creatorMetaText(metas.ktx));
                     }
                     const auto encoded = encodeWithContextMenu(p.tools, snapshot, entry.source.filename(),
                         temp.path / ("convert-" + std::to_string(i)), cancel, pixels.width, pixels.height);

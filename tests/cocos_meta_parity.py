@@ -361,7 +361,8 @@ def verify_tool(out):
             else:
                 write(directory / file, value)
     run_driver(out, requests, 'import')
-    differences, generated = [], {}
+    run_driver(out, [{'kind': 'folder', 'base': str(project / 'assets' / c['name']), 'root': str(project / 'assets')} for c in cases], 'folders')
+    differences, generated, generated_bytes = [], {}, {}
     for case in cases:
         name = case['name']
         expected = oracle['snapshots']['startup' if name.startswith('cold/') else name]
@@ -380,14 +381,22 @@ def verify_tool(out):
             if 'rawTextureUuid' in actual:
                 assert actual['rawTextureUuid'] == png['uuid'], relative
             generated[relative] = actual
+            generated_bytes[relative] = (project / 'assets' / relative).read_bytes()
     write(out / 'tool-differences.json', differences)
+    for path in (project / 'assets').rglob('*.meta'):
+        if Path(str(path)[:-5]).is_dir():
+            relative = path.relative_to(project / 'assets').as_posix()
+            generated[relative] = read(path)
+            generated_bytes[relative] = path.read_bytes()
     write(project / 'oracle-actions.json', [])
     reimported = run_creator(project, 'tool-roundtrip')['snapshots']['startup']
     changed = {p: {'before': v, 'after': reimported.get(p)} for p, v in generated.items() if reimported.get(p) != v}
     write(out / 'tool-roundtrip-differences.json', changed)
+    text_changed = [p for p, before in generated_bytes.items() if (project / 'assets' / p).read_bytes() != before]
+    write(out / 'tool-roundtrip-text-differences.json', text_changed)
     write(out / 'tool-project.json', str(project))
-    print('DIFFERENCES', len(differences), 'ROUNDTRIP', len(changed), flush=True)
-    assert not differences and not changed, (out / 'tool-differences.json', out / 'tool-roundtrip-differences.json')
+    print('DIFFERENCES', len(differences), 'ROUNDTRIP', len(changed), 'TEXT', len(text_changed), 'FILES', len(generated_bytes), flush=True)
+    assert not differences and not changed and not text_changed, (out / 'tool-differences.json', out / 'tool-roundtrip-differences.json', text_changed)
     # Real Creator library recovery, independent of the tool's own warm database.
     reference = out / ('database-reference-' + uuid.uuid4().hex[:6])
     create_project(reference)

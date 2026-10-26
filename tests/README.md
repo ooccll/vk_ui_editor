@@ -1279,3 +1279,4 @@ Texture 额外产生两个文件 META。
 ## 真实 Creator 与正式客户端 META 对照
 
 详见 [META 一致性报告](../doc/CREATOR_META_PARITY.md)。`cocos_meta_parity.py` 运行真实 Creator 2.4.9 的冷/热数据库、重启和生命周期测试，`--verify` 对比 C++ 导入器并执行真实 Creator 回导。`gui_atlas_client_parity.py` 使用受 SVN 管理的正式切图在隔离工程打包，对比客户端产物和右键程序，实验目录 `UIAtlas2/1/2` 不作为基准。
+`--verify` 同时验证目录及资源 META 回导后的逐字节一致；正式图集测试对 PNG、PLIST、KTX、JSON 及四份 META 全部断言字节相同。`atlas_meta_sync_test` 验证仅有格式差异时规范化一次，后续同步不会产生重写循环。

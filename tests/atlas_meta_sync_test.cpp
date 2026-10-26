@@ -81,6 +81,10 @@ int main(int argc, char** argv) {
         f.state.entries.clear();
         check(f.settle().status == atlas::MetaSyncStatus::Unchanged, "restart rewrote healthy meta");
         check(atlas::read(f.pm) == oldBytes && fs::last_write_time(f.pm) == oldTime, "no-op touched meta");
+        atlas::write(f.pm, f.meta().dump());
+        check(f.settle().status == atlas::MetaSyncStatus::Synced && atlas::read(f.pm) == oldBytes,
+              "format-only change did not restore Creator serialization");
+        check(f.settle().status == atlas::MetaSyncStatus::Unchanged, "canonical formatting caused a rewrite loop");
         f.layout(false);
         check(f.settle().status == atlas::MetaSyncStatus::Synced && f.meta()["subMetas"].size() == 1, "deleted frame retained");
         f.layout(true);

@@ -40,19 +40,21 @@
 引用冲突、损坏 JSON、数组形式 subMetas、全部 META 缺失、不支持的自定义字段以及图集自身 META 缺失。
 工具与真实 Creator 的字段语义和身份保留/重建结果一致，差异计数为 0。
 
-工具产物再次交给真实 Creator 导入，字段语义和身份变化计数为 0。这里按 JSON 对象比较，忽略字段排列顺序、缩进及
-`0`/`0.0` 的文本差异；新生成身份只要求合法 UUID v4、正确的保留/更新行为及引用关系，不要求两次随机数相等。
+工具产物再次交给真实 Creator 导入，字段语义和身份变化计数为 0。序列化进一步对齐 Creator 的构造字段顺序：
+`ver`、`uuid`、`importer` 在前，导入器字段居中，`subMetas` 在末尾；使用 UTF-8 无 BOM、LF、两空格缩进、无末尾换行，
+整数值输出 `0` 而不是 `0.0`，非整数保留小数。包含目录 META 的 202 份文件在真实 Creator 回导后逐字节不变。
+新生成身份只要求合法 UUID v4、正确的保留/更新行为及引用关系，不要求两次随机数相等。
 另行验证了 Creator 数据库身份恢复，以及改名、原位置重建、目录移动、删除图素后再添加的行为。
 
 两套正式图集重新打包后，PNG、PLIST、KTX、JSON 与客户端原文件逐字节相同；PNG、PLIST、KTX 也与实际右键程序
-重新打包结果逐字节相同。四份 META 的字段值、UUID 和九宫格与客户端原文件相同，文本字段顺序不同。
+重新打包结果逐字节相同。两套样本的四份 META（共 8 份）在保留原 UUID 的重打包中也与客户端原文件逐字节相同。
 
 本次证据：
 
 - `tests/out/cocos_meta_parity/matrix03/identity-matrix.json`：真实 Creator 操作快照。
 - 同目录 `restart.json`、`lifecycle.json`、`numeric-uuid.json`：重启、生命周期和非法身份结果。
-- 同目录 `tool-differences.json`、`tool-roundtrip-differences.json`：均为空。
-- `tests/out/gui_atlas_client_parity/ee3e8fa8/comparison.json`：正式客户端及右键程序对照。
+- 同目录 `tool-differences.json`、`tool-roundtrip-differences.json`、`tool-roundtrip-text-differences.json`：均为空。
+- `tests/out/gui_atlas_client_parity/dbd3900d/comparison.json`：正式客户端及右键程序对照，所有产物（包括 META）字节比较通过。
 
 以上结论限定于当前安装的 Creator/定制引擎和已列出的场景，不代表任意版本、任意损坏数据都已验证。
 工具保留发布事务、取消回滚和原文件备份；这些运行保障不要求复现 Creator 的界面或进程异常。

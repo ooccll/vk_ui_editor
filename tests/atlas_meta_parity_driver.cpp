@@ -9,7 +9,10 @@ int main(int argc, char** argv) {
         for (const auto& request : requests) {
             try {
                 const auto base = u8path(request.at("base").get<std::string>());
-                if (request.at("kind") == "atlas") {
+                if (request.at("kind") == "folder") {
+                    std::string error;
+                    if (!atlas::ensureCreatorFolderMetas(base.u8string(), request.at("root").get<std::string>(), error)) throw std::runtime_error(error);
+                } else if (request.at("kind") == "atlas") {
                     atlas::Temp temp;
                     atlas::writeCreatorMetas(base, base, temp.path);
                     for (const auto& entry : fs::directory_iterator(temp.path / "creator-meta"))
@@ -19,8 +22,8 @@ int main(int argc, char** argv) {
                     int width = 0, height = 0; std::string error;
                     if (!pr::pngDimensions(png.u8string(), width, height, error)) throw std::runtime_error(error);
                     const auto metas = atlas::makeTextureMetas(png, ktx, width, height);
-                    atlas::write(atlas::withExtension(png, ".meta"), metas.png.dump(2));
-                    atlas::write(atlas::withExtension(ktx, ".meta"), metas.ktx.dump(2));
+                    atlas::write(atlas::withExtension(png, ".meta"), atlas::creatorMetaText(metas.png));
+                    atlas::write(atlas::withExtension(ktx, ".meta"), atlas::creatorMetaText(metas.ktx));
                 }
                 results.push_back({{"base", base.u8string()}, {"ok", true}});
             } catch (const std::exception& e) { results.push_back({{"base", request.at("base")}, {"ok", false}, {"error", e.what()}}); }

@@ -70,6 +70,7 @@ def main():
                     a, b = json.loads(old.read_text(encoding='utf-8')), json.loads(new.read_text(encoding='utf-8'))
                     entry['meta'][ext] = a == b
                     assert a == b, (name, ext, a, b)
+                    assert entry['client'][ext], (name, ext, 'META text differs from Creator/client')
             env = {**os.environ, 'PREFAB_RIGHTCLICK_TEST_EXE': str(right_tools / 'TexUnpacker/AtlasPacker.exe'),
                    'PREFAB_RIGHTCLICK_TEST_INPUT': str(target)}
             subprocess.run([str(atlas.ROOT / 'gui_imgui/build/atlas_tool_install_test.exe'), '--convert'],
