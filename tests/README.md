@@ -953,6 +953,13 @@ python tests/gui_node_move.py
 并覆盖三档 DPI；逐次确认未保存操作不会修改源文件。截图和报告位于 `tests/out/gui_node_move/`。
 测试报告增加 `nodeTree`（分页为 `node_tree`）及 `node-row:<id>` 整行矩形，`tree-checkpoint` 可记录拖拽中的状态。
 
+## gui_node_rename.py — 节点树 F2 光标与选字
+
+运行 `python tests/gui_node_rename.py`，使用实际 ImGui 键鼠输入验证 F2 全选、方向键与 Home/End 移动、
+Shift 选字、鼠标定位后继续键盘编辑、双击及拖选，覆盖中文名称和带子节点的树行。
+同时检查 Enter/Esc/失焦提交、空名称、撤销重做与保存、退出编辑后的树导航；拖选期间不得产生节点拖拽。
+截图和报告位于 `tests/out/gui_node_rename/`，可用 `--case mouse_middle` 等单独运行场景。
+
 ## gui_node_search.py — 节点树名称搜索
 
 运行 `python tests/gui_node_search.py`，使用实际 ImGui 输入验证中文与英文大小写匹配、仅命中节点的平铺结果、

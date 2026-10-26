@@ -71,6 +71,7 @@ bool beginNodeRename(Application& app, WorkspaceState& st) {
     st.panels.renameBuffer = st.panels.renameOriginal;
     st.panels.renameBuffer.push_back('\0');
     st.panels.renameFocusPending = true;
+    st.selection.pendingSelectionClick = -1;
     return true;
 }
 
@@ -266,9 +267,17 @@ static void drawNode(Application& app, WorkspaceState& st, const ordered_json& e
     const bool savedOpen = st.panels.treeNodeOpen.count(token) && st.panels.treeNodeOpen[token];
     ImGui::SetNextItemOpen(!searching && (forceOpen || savedOpen), ImGuiCond_Always);
     const bool renaming = nodeRenameTargetValid(st) && st.panels.renameNodeId == idx && st.panels.renameNodeToken == token;
-    if (renaming) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0, 0, 0, 0));
+    if (renaming) {
+        flags |= ImGuiTreeNodeFlags_AllowOverlap;
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0, 0, 0, 0));
+        // 树行只是输入框的背景，不能先抢走点击和焦点；保留原有布局与展开状态。
+        ImGui::PushItemFlag(ImGuiItemFlags_Disabled, true);
+    }
     const bool open = ImGui::TreeNodeEx("node", flags, "%s", renaming ? " " : name.c_str());
-    if (renaming) ImGui::PopStyleColor();
+    if (renaming) {
+        ImGui::PopItemFlag();
+        ImGui::PopStyleColor();
+    }
     if (!leaf) st.panels.treeNodeOpen[token] = open;
     const bool treeNodeHovered = ImGui::IsItemHovered();
     if (treeNodeHovered && isTempReference(st, idx))
@@ -335,14 +344,14 @@ static void drawNode(Application& app, WorkspaceState& st, const ordered_json& e
         st.panels.expandTreePending = false;
         st.panels.expandTreePath.clear();
     }
-    if (treeNodeClicked && !treeNodeToggled && ImGui::GetIO().MousePos.x >= nameStart) {
+    if (!renaming && treeNodeClicked && !treeNodeToggled && ImGui::GetIO().MousePos.x >= nameStart) {
         const auto& io = ImGui::GetIO();
         st.selection.pendingSelectionClick = idx; st.selection.pendingSelectionToken = token;
         st.selection.pendingSelectionCtrl = io.KeyCtrl; st.selection.pendingSelectionShift = io.KeyShift;
         st.selection.pendingSelectionDouble = !io.KeyCtrl && !io.KeyShift && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
             io.MousePos.x <= nodeEnd.x;
     }
-    if (st.selection.pendingSelectionClick == idx && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+    if (!renaming && st.selection.pendingSelectionClick == idx && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         const bool select = !ImGui::GetDragDropPayload() && !st.panels.nodeDragCancelledUntilRelease &&
             token == st.selection.pendingSelectionToken && treeNodeHovered && !treeNodeToggled &&
             ImGui::GetIO().MousePos.x >= nameStart;
@@ -352,12 +361,13 @@ static void drawNode(Application& app, WorkspaceState& st, const ordered_json& e
             if (st.selection.pendingSelectionDouble) st.panels.inspectorOpenRequested = true;
         }
     }
-    if (treeNodeRightClicked) {
+    if (!renaming && treeNodeRightClicked) {
         if (st.selection.selectedNodes.count(idx)) selectPrimaryNode(st, idx);
         else selectByPath(st, path, false);
         st.editing.ctxRequest = path;
     }
-    drawNodeDragDrop(app, st, idx, name, nodeStart, nodeEnd, nodeId);
+    // InputText 已覆盖 LastItemData，不能把它当成树节点的拖拽源（包括本帧刚提交/取消时）。
+    if (!renaming) drawNodeDragDrop(app, st, idx, name, nodeStart, nodeEnd, nodeId);
     if (open && !leaf) {
         for (int i = 0; i < static_cast<int>(children.size()); i++) {
             path.push_back(i);
