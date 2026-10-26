@@ -199,9 +199,12 @@ def main():
     assert len({Path(item).parent.resolve() for item in preview['targets']}) == 1
 
     selected_file = run(exe, 'pack_open_existing_file', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') + [
-        {'frame': 10, 'op': 'atlas-select-image', 'path': str(SOURCE / '红色.png')},
+        {'frame': 10, 'op': 'atlas-select-dir', 'path': str(PROJECT / 'UIAtlas2/测试')},
+        # Select a real item in this directory; an unrelated external PNG is
+        # correctly cleared when an asynchronous directory scan finishes.
+        {'frame': 14, 'op': 'atlas-select-image', 'path': str(PROJECT / 'UIAtlas2/测试/绿色.png')},
     ] + click(20, 'atlas-open-active-path'), frames=24)
-    assert Path(selected_file['atlas']['lastExplorerPath']).resolve() == (SOURCE / '红色.png').resolve()
+    assert Path(selected_file['atlas']['lastExplorerPath']).resolve() == (PROJECT / 'UIAtlas2/测试/绿色.png').resolve()
     # Source actions live in the right half of the thumbnail pane, the detail panel
     # stays near five rows, and the footer no longer leaves a band under the buttons.
     thumbnails = path_layout['controls']['atlas-editor-thumbnails']

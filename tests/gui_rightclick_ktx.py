@@ -11,6 +11,7 @@ import winreg
 
 from PIL import Image
 import gui_atlas_tools as atlas
+from gui_texture_meta import assert_texture_meta
 
 
 def registry_snapshot():
@@ -79,14 +80,18 @@ def main():
         expected = digest(reference / name)
         assert digest(texture / name) == digest(resource / name) == expected, name
         assert digest(texture / png.name) == digest(png)
+        with Image.open(png) as image:
+            assert_texture_meta(texture / png.name, *image.size)
         assert digest(atlas.PROJECT / "Resource/一致性" / png.name) == digest(png)
         hashes.append({"file": name, "sha256": expected, "bytes": (reference / name).stat().st_size})
-    assert sorted(p.name for p in texture.iterdir()) == sorted(p.name for p in reference.iterdir())
+    expected_names = {p.name for p in reference.iterdir()}
+    expected_names |= {p.name + ".meta" for p in reference.iterdir()}
+    assert {p.name for p in texture.iterdir()} == expected_names
     assert sorted(p.name for p in resource.iterdir()) == sorted(p.with_suffix(".ktx").name for p in inputs)
     assert digest(args.source) == source_hash
     assert registry_snapshot() == before, "right-click registration changed"
     (atlas.OUT / "parity.json").write_text(json.dumps(hashes, ensure_ascii=False, indent=2), encoding="utf-8")
-    print("PASS exact right-click file/header/SHA-256 parity, original PNG and registry unchanged", hashes, flush=True)
+    print("PASS exact right-click KTX SHA-256 parity, Texture META present, original PNG and registry unchanged", hashes, flush=True)
 
 
 if __name__ == "__main__":

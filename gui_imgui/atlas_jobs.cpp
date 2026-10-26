@@ -127,6 +127,7 @@ struct Prepared {
     fs::path output, outputBase, sourceDirectory;
     std::vector<Entry> entries;
     std::vector<fs::path> targets, sourceTargets, writes;
+    std::vector<std::array<fs::path, 2>> textureMetaTargets;
 };
 fs::path allowedRoot(const Tools& t, const fs::path& output, bool pack) {
     for (const auto& root : t.allowed)
@@ -246,10 +247,17 @@ Prepared prepare(const Request& request) {
         const auto sourceTarget = normalized(p.sourceDirectory / entry.relative);
         if (!inside(sourceTarget, p.sourceDirectory)) throw std::runtime_error("切图路径超出保存目录");
         p.sourceTargets.push_back(sourceTarget);
+        if (textureImport) {
+            const std::array<fs::path, 2> metas = {normalized(withExtension(sourceTarget, ".meta")), normalized(withExtension(p.targets.back(), ".meta"))};
+            for (const auto& meta : metas)
+                if (!inside(meta, p.output)) throw std::runtime_error("META路径超出Texture保存目录");
+            p.textureMetaTargets.push_back(metas);
+        }
     }
     p.writes = p.targets;
     for (size_t i = 0; i < p.entries.size(); ++i)
         if (key(p.entries[i].source) != key(p.sourceTargets[i])) p.writes.push_back(p.sourceTargets[i]);
+    for (const auto& metas : p.textureMetaTargets) p.writes.insert(p.writes.end(), metas.begin(), metas.end());
     std::set<std::wstring> destinations, inputs;
     for (const auto& entry : p.entries) inputs.insert(key(entry.source));
     for (const auto& target : p.writes) {
@@ -271,6 +279,8 @@ ordered_json summary(const Prepared& p) {
     }
     for (const auto& target : p.targets) result["targets"].push_back(pathText(target));
     for (const auto& target : p.sourceTargets) result["targets"].push_back(pathText(target));
+    for (const auto& metas : p.textureMetaTargets)
+        for (const auto& target : metas) result["targets"].push_back(pathText(target));
     for (const auto& target : p.writes) if (fs::exists(target)) result["existing"].push_back(pathText(target));
     for (const auto& target : p.writes)result["writes"].push_back(pathText(target));
     return result;
@@ -499,6 +509,88 @@ void checkMetaCancellation(const std::atomic<bool>* cancel) {
 void validateMetaUuid(const ordered_json& object, const std::string& field, const fs::path& path) {
     if (object.contains(field) && (!object[field].is_string() || object[field].get<std::string>().empty()))
         throw std::runtime_error("META 的 " + field + " 无效，保留原文件：" + pathText(path));
+}
+struct TextureMetas { ordered_json png, ktx; };
+TextureMetas makeTextureMetas(const fs::path& pngPath, const fs::path& ktxPath, int width, int height) {
+    const auto pngMetaPath = withExtension(pngPath, ".meta"), ktxMetaPath = withExtension(ktxPath, ".meta");
+    auto texture = readJsonObject(pngMetaPath), ktx = readJsonObject(ktxMetaPath);
+    validateMetaUuid(texture, "uuid", pngMetaPath); validateMetaUuid(ktx, "uuid", ktxMetaPath);
+    auto subs = texture.value("subMetas", ordered_json::object());
+    if (!subs.is_object()) throw std::runtime_error("Texture META 的 subMetas 必须是对象：" + pathText(pngMetaPath));
+    const auto stem = pathText(pngPath.stem());
+    // A previous file rename keeps the META's frame identity, even when the old
+    // frame name still differs from the current PNG filename.
+    if (!subs.contains(stem) && subs.size() == 1) {
+        const auto frame = subs.begin().value(); subs = ordered_json::object(); subs[stem] = frame;
+    }
+    if (!subs.empty() && !subs.contains(stem)) throw std::runtime_error("Texture META 包含多个图素且没有同名图素，保留原文件：" + pathText(pngMetaPath));
+    std::string linkedTexture;
+    for (const auto& frame : subs) {
+        if (!frame.is_object()) throw std::runtime_error("Texture META 的图素必须是对象：" + pathText(pngMetaPath));
+        validateMetaUuid(frame, "uuid", pngMetaPath); validateMetaUuid(frame, "rawTextureUuid", pngMetaPath);
+        const auto linked = frame.value("rawTextureUuid", std::string());
+        if (!linked.empty()) {
+            if (!linkedTexture.empty() && linkedTexture != linked) throw std::runtime_error("Texture META 的纹理 UUID 不一致");
+            linkedTexture = linked;
+        }
+    }
+    const fs::path identity(key(pngPath));
+    const auto textureUuid = uuidOr(texture, linkedTexture.empty() ? stableUuid(identity, "texture") : linkedTexture);
+    if (!linkedTexture.empty() && linkedTexture != textureUuid) throw std::runtime_error("Texture META 的纹理 UUID 不一致，保留原文件：" + pathText(pngMetaPath));
+    const int oldWidth = texture.value("width", width), oldHeight = texture.value("height", height);
+    if (oldWidth <= 0 || oldHeight <= 0) throw std::runtime_error("Texture META 的尺寸无效");
+    texture["ver"] = texture.value("ver", "2.3.7"); texture["importer"] = "texture"; texture["type"] = "sprite";
+    texture["wrapMode"] = texture.value("wrapMode", "clamp"); texture["filterMode"] = texture.value("filterMode", "bilinear");
+    texture["premultiplyAlpha"] = texture.value("premultiplyAlpha", false); texture["genMipmaps"] = texture.value("genMipmaps", false);
+    texture["packable"] = texture.value("packable", true);
+    texture["platformSettings"] = texture.value("platformSettings", ordered_json::object());
+    if (!texture["platformSettings"].is_object()) throw std::runtime_error("Texture META 的 platformSettings 必须是对象");
+    texture["width"] = width; texture["height"] = height;
+    if (subs.empty()) subs[stem] = ordered_json::object();
+    std::set<std::string> identities{textureUuid};
+    for (auto it = subs.begin(); it != subs.end(); ++it) {
+        auto& frame = it.value();
+        // Case-insensitive canonical path identity makes repeated imports stable
+        // without reusing UUIDs from the source image's META.
+        auto frameName = u8path(it.key()).wstring(); if (!frameName.empty()) CharLowerBuffW(frameName.data(), DWORD(frameName.size()));
+        const auto uuid = uuidOr(frame, stableUuid(identity, "sprite:" + pathText(fs::path(frameName))));
+        if (!identities.insert(uuid).second) throw std::runtime_error("Texture META 内存在重复 UUID");
+        frame["ver"] = frame.value("ver", "1.0.6"); frame["importer"] = "sprite-frame"; frame["rawTextureUuid"] = textureUuid;
+        frame["trimType"] = frame.value("trimType", "custom"); frame["trimThreshold"] = frame.value("trimThreshold", 1);
+        const int rawWidth = frame.value("rawWidth", oldWidth), rawHeight = frame.value("rawHeight", oldHeight);
+        int w = frame.value("width", rawWidth), h = frame.value("height", rawHeight);
+        int x = frame.value("trimX", 0), y = frame.value("trimY", 0);
+        const bool rotated = frame.value("rotated", false);
+        double offsetX = frame.value("offsetX", 0.0), offsetY = frame.value("offsetY", 0.0);
+        if (rawWidth <= 0 || rawHeight <= 0 || w <= 0 || h <= 0 || x < 0 || y < 0 || !std::isfinite(offsetX) || !std::isfinite(offsetY))
+            throw std::runtime_error("Texture META 的图素尺寸或偏移无效");
+        if (!rotated && x == 0 && y == 0 && w == rawWidth && h == rawHeight) {
+            w = width; h = height;
+        } else {
+            if (x < 0 || y < 0 || w <= 0 || h <= 0 || int64_t(x) + (rotated ? h : w) > width || int64_t(y) + (rotated ? w : h) > height)
+                throw std::runtime_error("已有图素裁剪区域超出新PNG尺寸，保留原文件：" + pathText(pngMetaPath));
+            offsetX += (double(rawWidth) - width) / 2; offsetY += (double(height) - rawHeight) / 2;
+        }
+        frame["width"] = w; frame["height"] = h; frame["rawWidth"] = width; frame["rawHeight"] = height;
+        frame["trimX"] = x; frame["trimY"] = y; frame["rotated"] = rotated; frame["offsetX"] = offsetX; frame["offsetY"] = offsetY;
+        for (const auto* border : {"borderTop", "borderBottom", "borderLeft", "borderRight"}) {
+            const auto value = frame.value(border, 0.0);
+            if (!std::isfinite(value) || value < 0) throw std::runtime_error("Texture META 的九宫格参数无效");
+            frame[border] = value;
+        }
+        if (frame["borderLeft"].get<double>() + frame["borderRight"].get<double>() > w ||
+            frame["borderTop"].get<double>() + frame["borderBottom"].get<double>() > h)
+            throw std::runtime_error("已有九宫格边距超出新图素尺寸，保留原文件：" + pathText(pngMetaPath));
+        frame["subMetas"] = frame.value("subMetas", ordered_json::object());
+        if (!frame["subMetas"].is_object()) throw std::runtime_error("图素 META 的 subMetas 必须是对象");
+    }
+    texture["subMetas"] = std::move(subs);
+    const auto ktxUuid = uuidOr(ktx, stableUuid(fs::path(key(ktxPath)), "ktx"));
+    if (!identities.insert(ktxUuid).second) throw std::runtime_error("PNG 与 KTX META 存在重复 UUID");
+    ktx["ver"] = ktx.value("ver", "1.0.3"); ktx["importer"] = "asset";
+    ktx["subMetas"] = ktx.value("subMetas", ordered_json::object());
+    if (!ktx["subMetas"].is_object()) throw std::runtime_error("KTX META 的 subMetas 必须是对象");
+    return {std::move(texture), std::move(ktx)};
 }
 CreatorMetas mergeCreatorMetas(const fs::path& pngPath, const fs::path& plistPath,
                               ordered_json texture, ordered_json plist, const std::atomic<bool>* cancel = nullptr) {
@@ -1028,6 +1120,8 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
         std::set<std::wstring> targetLocks;
         for (const auto& target : p.targets) targetLocks.insert(key(target));
         for (const auto& target : p.sourceTargets) targetLocks.insert(key(target));
+        for (const auto& metas : p.textureMetaTargets)
+            for (const auto& target : metas) targetLocks.insert(key(target));
         for (const auto& target : targetLocks) locks.push_back(std::make_unique<Lock>(fs::path(target)));
         for (const auto& target : p.writes) if (!request.overwrite && fs::exists(target)) throw std::runtime_error("目标文件已存在，请确认覆盖：" + pathText(target));
         if (p.rightClick || !request.pack) {
@@ -1120,6 +1214,12 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
                     const auto snapshot = temp.path / "source.png";
                     fs::copy_file(entry.source, snapshot, fs::copy_options::overwrite_existing);
                     const auto pixels = image(snapshot);
+                    std::array<fs::path, 2> stagedMetas;
+                    if (!p.textureMetaTargets.empty()) {
+                        const auto metas = makeTextureMetas(p.sourceTargets[i], p.targets[i], pixels.width, pixels.height);
+                        stagedMetas = {temp.path / "texture.png.meta", temp.path / "texture.ktx.meta"};
+                        write(stagedMetas[0], metas.png.dump(2)); write(stagedMetas[1], metas.ktx.dump(2));
+                    }
                     const auto encoded = encodeWithContextMenu(p.tools, snapshot, entry.source.filename(),
                         temp.path / ("convert-" + std::to_string(i)), cancel, pixels.width, pixels.height);
                     cancelled(cancel);
@@ -1128,18 +1228,25 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
                         transaction.remember(p.targets[i]);
                         const bool copySource = key(entry.source) != key(p.sourceTargets[i]);
                         if (copySource) transaction.remember(p.sourceTargets[i]);
+                        if (!p.textureMetaTargets.empty())
+                            for (const auto& target : p.textureMetaTargets[i]) transaction.remember(target);
                         replace(encoded, p.targets[i]);
                         cancelled(cancel);
                         if (copySource) replace(snapshot, p.sourceTargets[i]);
                         cancelled(cancel);
+                        if (!p.textureMetaTargets.empty()) for (size_t meta = 0; meta < stagedMetas.size(); ++meta) {
+                            replace(stagedMetas[meta], p.textureMetaTargets[i][meta]); cancelled(cancel);
+                        }
                     } catch (const std::exception& e) {
                         const auto restoreError = transaction.rollback(); temp.keep = temp.keep || !restoreError.empty();
                         throw std::runtime_error(std::string(e.what()) + restoreError +
                             (restoreError.empty() ? "" : "\n恢复备份保留在：" + pathText(transaction.backupRoot)));
                     }
-                    // Completed pairs no longer need backups; large batches must not retain all old PNGs.
+                    // A completed image and its metadata no longer need backups.
                     std::error_code cleanupError; fs::remove_all(transaction.backupRoot, cleanupError);
                     result["outputs"].push_back(pathText(p.targets[i]));
+                    if (!p.textureMetaTargets.empty())
+                        for (const auto& target : p.textureMetaTargets[i]) result["outputs"].push_back(pathText(target));
                     result["outputs"].push_back(pathText(p.sourceTargets[i])); result["completed"] = result["completed"].get<int>() + 1;
                 } catch (const std::exception& e) {
                     if (cancel.load()) throw;

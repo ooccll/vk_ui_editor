@@ -436,7 +436,7 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         const auto request=atlas::textureImportRequest(atlasProjectRoot(view),p.at("path"),p.at("inputs").get<std::vector<std::string>>(),p.value("overwrite",false));
         const auto preview=atlas::inspect(request);
         if(!preview.value("ok",false))return fail("preflight_failed",preview.value("error","Texture 导入预检失败"));
-        if(!request.overwrite&&!preview["existing"].empty())return fail("overwrite_required","目标 PNG 或 KTX 已存在，请确认覆盖后设置 overwrite=true");
+        if(!request.overwrite&&!preview["existing"].empty())return fail("overwrite_required","目标 PNG、KTX 或 META 已存在，请确认覆盖后设置 overwrite=true");
         for(const auto& target:preview["writes"])guardPath(app,target.get<std::string>());
         auto job=newJob(app,"atlas",view.workspaceId);job->cancellable=true;
         atlas::setExternalBusy(true);

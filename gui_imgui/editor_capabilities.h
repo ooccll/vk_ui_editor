@@ -105,7 +105,7 @@ inline const ordered_json& editorCapabilities() {
         add("atlas.inspect","atlas","预检打包或转换的输入、输出和已有文件","read","workspace",{{"pack",boolean},{"inputs",strings},{"output",text},{"name",text},{"recursive",boolean}},{"inputs","output"});
         add("atlas.configure","atlas","打开或关闭图集/KTX面板并配置显示","view","workspace",{{"open",boolean},{"pack",boolean},{"path",text},{"grid",boolean},{"thumbnailSize",{{"type","number"},{"minimum",32},{"maximum",512}}},{"previewMode",{{"type","integer"},{"minimum",0},{"maximum",3}}}});
         add("atlas.create","atlas","在 UIAtlas2 新建图集或在 Texture 新建目录","file","workspace",{{"path",text},{"name",text}},{"path","name"});
-        add("atlas.import","atlas","导入 PNG 或目录；Texture 目标自动转换 KTX，返回后台任务，须查询任务结果确认完成","file","workspace",{{"path",text},{"inputs",strings},{"overwrite",boolean}},{"path","inputs"});
+        add("atlas.import","atlas","导入 PNG 或目录；Texture 目标自动转换 KTX 并补齐 PNG/KTX META，保留已有 UUID，返回后台任务，须查询任务结果确认完成","file","workspace",{{"path",text},{"inputs",strings},{"overwrite",boolean}},{"path","inputs"});
         add("atlas.rename","atlas","重命名图片或资源目录；Texture 同步重命名 KTX 和已有 META","file","workspace",{{"path",text},{"name",text}},{"path","name"});
         add("atlas.delete","atlas","将图片或资源目录移入回收站；Texture 包含关联 KTX 和已有 META","file","workspace",{{"path",text}},{"path"});
         for(auto id:{"pack","ktx"})add((std::string("atlas.")+id).c_str(),"atlas",id,"file","workspace",{{"inputs",strings},{"output",text},{"name",text},{"recursive",boolean},{"overwrite",boolean}},{"inputs","output"});

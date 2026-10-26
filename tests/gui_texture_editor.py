@@ -8,6 +8,7 @@ from PIL import Image
 import gui_atlas_tools as atlas
 from gui_workspace_tabs import click, right_click
 from gui_ai_commands import command, tool, values as command_results
+from gui_texture_meta import assert_texture_meta, resource_files
 
 
 def action(frame, op, **values):
@@ -212,9 +213,10 @@ def main():
     for source, size in [(red, (13, 9)), (green, (16, 16))]:
         assert (target / source.name).read_bytes() == source.read_bytes()
         atlas.ktx(target / (source.stem + ".ktx"), *size)
+        assert_texture_meta(target / source.name, *size)
     assert not (atlas.PROJECT / "Texture").exists()
-    assert not list(target.glob("*.plist")) and not list(target.glob("*.meta"))
-    rollback_before = atlas.digest([target / "绿色.png", target / "绿色.ktx"])
+    assert not list(target.glob("*.plist")) and len(list(target.glob("*.meta"))) == 4
+    rollback_before = atlas.digest(resource_files(target / "绿色.png"))
     with atlas.deny_replace(target / "绿色.png"):
         failed = run("png_publish_failure_rolls_back_ktx", opened(target) + [action(10, "atlas-add-files", paths=[str(green)])]
                      + click(20, "texture-overwrite") + [action(28, "atlas-wait")])["atlas"]["result"]

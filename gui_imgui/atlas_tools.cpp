@@ -908,7 +908,7 @@ bool startTextureImport(const Request& request, bool allowConfirmation) {
     if (!s.textureImportPreview.value("ok", false)) { s.error = s.textureImportPreview.value("error", "无法导入图片"); return false; }
     if (!request.overwrite && !s.textureImportPreview["existing"].empty()) {
         if (allowConfirmation) { s.pendingTextureImport = request; s.textureOverwriteRequested = true; }
-        else s.error = "目标 PNG 或 KTX 已存在，请确认覆盖后设置 overwrite=true";
+        else s.error = "目标 PNG、KTX 或 META 已存在，请确认覆盖后设置 overwrite=true";
         return false;
     }
     s.pendingTextureImport = {};
@@ -2241,9 +2241,9 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::BeginChild("atlas-output-paths", ImVec2(0, outputPathPanelHeight(s)),
                           ImGuiChildFlags_Borders, ImGuiWindowFlags_AlwaysVerticalScrollbar);
         if (textureSelected(s)) {
-            drawPathTitle("PNG / KTX 保存目录", "atlas-output-path-title", "atlas-open-output-directory", s.selectedDir, record);
+            drawPathTitle("PNG / KTX / META 保存目录", "atlas-output-path-title", "atlas-open-output-directory", s.selectedDir, record);
             drawReadOnlyPath(s, "##atlas-texture-output", s.selectedDir, record);
-            ImGui::TextWrapped("添加 PNG 后自动转换为同名 KTX，原 PNG 保存在同一目录。支持取消任务。");
+            ImGui::TextWrapped("添加 PNG 后自动转换 KTX，并补齐 PNG、KTX 的 META，四个文件保存在同一目录。支持取消任务。");
         } else if (s.request.pack && s.atlasBrowserLoading && !s.preview.value("ok", false)) {
             ImGui::TextDisabled("正在加载图集信息…");
         } else if (s.preview.value("ok", false)) {
@@ -2341,7 +2341,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     ui::centerNextModal("确认覆盖 Texture 图片");
     if (ImGui::BeginPopupModal("确认覆盖 Texture 图片", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
         ui::updateModalCenterState("确认覆盖 Texture 图片");
-        ImGui::TextUnformatted("以下 PNG 或 KTX 已存在，是否覆盖并转换整批图片？");
+        ImGui::TextUnformatted("以下 PNG、KTX 或 META 已存在，是否覆盖并转换整批图片？");
         ImGui::BeginChild("texture-overwrite-list", ImVec2(0, 120 * scale), ImGuiChildFlags_Borders);
         for (const auto& path : s.textureImportPreview.value("existing", ordered_json::array())) ImGui::TextWrapped("%s", path.get<std::string>().c_str());
         ImGui::EndChild();

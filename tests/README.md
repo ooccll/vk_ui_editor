@@ -1247,6 +1247,7 @@ gui_imgui/build/atlas_tool_install_test.exe
 zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O1 -I. -Isrc -Ithird_party/stb -Ithird_party/nlohmann -Ithird_party/skia-capi -Ithird_party/freetype/include tests/atlas_ktx_wrapper_test.cpp src/util.cpp src/raster_image.cpp src/sha256.cpp src/math_match.cpp -lshell32 -lole32 -ladvapi32 -o gui_imgui/build/atlas_ktx_wrapper_test.exe
 gui_imgui/build/atlas_ktx_wrapper_test.exe
 python tests/gui_rightclick_ktx.py
+python tests/gui_texture_meta.py
 python tests/gui_texture_editor.py
 python tests/gui_atlas_tools.py
 ```
@@ -1255,3 +1256,8 @@ python tests/gui_atlas_tools.py
 控制台测试覆盖结束按键和取消整个子进程树；包装程序测试覆盖退出码为零却没有输出、截断 KTX、尺寸错误及线性/sRGB 格式。
 一致性测试用真实右键 `PNGToKTX.exe`，比较 `Img18Congratulation.png` 和透明中文 PNG 在右键、Texture 导入、独立转换三个入口的完整 KTX SHA-256。
 可以用 `--source` 指定另一张 PNG；原文件只读，测试文件保存在 `tests/out/gui_rightclick_ktx`，并检查运行前后右键注册内容一致。
+
+
+`gui_texture_meta.py` 覆盖 Texture 导入四文件、不同目录 UUID 独立、重复导入稳定、已有 UUID/九宫格/自定义字段保留、尺寸与裁剪更新、
+原位补齐缺失 META、坏 META 拒绝、META 单独存在时确认覆盖、最后一个 META 写入失败时恢复四文件或删除本次新建 META、取消回滚，
+并通过生产 `asset.preview` 按新 SpriteFrame UUID 解析和解码图片。独立 Resource 转换仍不生成 META；一致性测试只要求 PNG/KTX 与右键相同，Texture 额外产生两个 META。
