@@ -151,6 +151,7 @@ struct State {
     int texturesReleased = 0, textureReleaseViolations = 0, releasedDrawnTextures = 0;
     int retiredDrawnThisFrame = 0;
     std::string lastExplorerPath;
+    std::string testCancelAtStage;
 #endif
     // Diagnostics for the automated tests: how many times the editor really
     // reloaded the selected directory, and how many times it asked the tree to
@@ -895,10 +896,19 @@ void launchRequest(const Request& request, int count) {
     s.cancel = std::make_shared<std::atomic<bool>>(false); auto cancel = s.cancel;
     { std::lock_guard<std::mutex> lock(s.mutex); s.stage = "准备处理"; s.done = 0; s.total = count; }
     s.result = {}; s.error.clear(); s.notified = true; ++s.starts;
-    s.pending = std::async(std::launch::async, [request, cancel] {
-        return run(request, *cancel, [](const std::string& stage, int done, int total) {
-            auto& s = state(); std::lock_guard<std::mutex> lock(s.mutex); s.stage = stage; s.done = done; s.total = total;
-        });
+    Progress progress = [](const std::string& stage, int done, int total) {
+        auto& s = state(); std::lock_guard<std::mutex> lock(s.mutex); s.stage = stage; s.done = done; s.total = total;
+    };
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    const auto cancelAtStage = s.testCancelAtStage;
+    s.testCancelAtStage.clear();
+    progress = [publish = progress, cancel, cancelAtStage](const std::string& stage, int done, int total) {
+        publish(stage, done, total);
+        if (!cancelAtStage.empty() && stage == cancelAtStage) cancel->store(true);
+    };
+#endif
+    s.pending = std::async(std::launch::async, [request, cancel, progress] {
+        return run(request, *cancel, progress);
     });
 }
 bool startTextureImport(const Request& request, bool allowConfirmation) {
@@ -2586,6 +2596,19 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
     } else if (op == "atlas-refresh-editor") {
         s.lastEdit = "已刷新";
     } else if (op == "atlas-start") start(action.value("overwrite", false));
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    else if (op == "atlas-cancel-at-stage") s.testCancelAtStage = action.at("stage").get<std::string>();
+    else if (op == "atlas-browser-wait") {
+        const auto deadline = GetTickCount64() + 30000;
+        do {
+            pollBrowser(s);
+            if (!s.atlasBrowserLoading) break;
+            Sleep(10);
+        } while (GetTickCount64() < deadline);
+        if (s.atlasBrowserLoading || !s.atlasBrowserReady)
+            error = "atlas browser readiness wait failed: " + s.error;
+    }
+#endif
     else if (op == "atlas-cancel") { if (s.cancel) s.cancel->store(true); }
     else if (op == "atlas-wait") {
         if (s.pending.valid() && s.pending.wait_for(std::chrono::seconds(60)) != std::future_status::ready) error = "atlas task wait timed out";

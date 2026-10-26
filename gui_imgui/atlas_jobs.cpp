@@ -516,7 +516,9 @@ std::string uuidOr(ordered_json& object, const std::string& fallback) {
     return object["uuid"].get<std::string>();
 }
 struct CreatorMetas { ordered_json texture, plist; };
-struct MetaSyncCancelled {};
+struct MetaSyncCancelled : std::runtime_error {
+    MetaSyncCancelled() : std::runtime_error("任务已取消") {}
+};
 void checkMetaCancellation(const std::atomic<bool>* cancel) {
     if (cancel && cancel->load()) throw MetaSyncCancelled{};
 }

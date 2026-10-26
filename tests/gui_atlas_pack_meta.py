@@ -57,6 +57,27 @@ def assert_pack_metas(base, width, height):
     return png, plist, js, ktx
 
 
+def cancel_pack(exe, name, setup, stage, env=None, browser=False):
+    actions = [setup]
+    if browser:
+        actions.append({"frame": 4, "op": "atlas-browser-wait"})
+    actions += [
+        {"frame": 6, "op": "atlas-cancel-at-stage", "stage": stage},
+        {"frame": 10, "op": "atlas-start", "overwrite": True},
+        {"frame": 16, "op": "atlas-wait"},
+        {"frame": 18, "op": "atlas-checkpoint", "label": "cancelled"},
+        # Exercise another UI action after future.get() has delivered cancellation.
+        atlas.setup(20, atlas.MUI / "Resource", name="StillResponsive"),
+    ]
+    report = atlas.run(exe, name, actions, frames=26, env=env)
+    state = next(event["atlas"] for event in report["events"] if event.get("label") == "cancelled")
+    assert state["starts"] == 1 and not state["busy"], state
+    result = state["result"]
+    assert not result["ok"] and result["cancelled"] and result["error"] == "任务已取消", result
+    assert result["completed"] == 0 and result["outputs"] == [], result
+    assert report["atlas"]["name"] == "StillResponsive", report["atlas"]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=atlas.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
@@ -113,6 +134,8 @@ def main():
     tracked = [base.with_suffix(ext) for ext in (".png", ".plist", ".json", ".ktx")] + list(file_metas(base).values()) + [
         atlas.MUI / "Lua/Tab/UISpriteNameToFileTab.lua", folder[1]]
     before = atlas.digest(tracked)
+    cancel_pack(exe, "normal_meta_cancel", atlas.setup(2, output, name="图集"), "生成 Creator META")
+    assert atlas.digest(tracked) == before
     with atlas.deny_replace(file_metas(base)[".ktx.meta"]):
         failed = atlas.backend(exe, "meta_publish_failure_rollback", atlas.setup(2, output, name="图集"), overwrite=True)
         assert not failed["result"]["ok"] and "无法发布" in failed["result"]["error"], failed
@@ -157,6 +180,7 @@ def main():
     shutil.copyfile(atlas.SOURCE / "绿色.png", source_dir / "绿色.png")
     report = atlas.run(exe, "rightclick_pack_meta", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(source_dir)},
+        {"frame": 4, "op": "atlas-browser-wait"},
         {"frame": 10, "op": "atlas-start"},
         {"frame": 16, "op": "atlas-wait"},
     ], frames=22, env={"PREFAB_PREVIEW_ATLAS_TOOLS": str(right_tools)})
@@ -169,6 +193,25 @@ def main():
     expected = {right_base.with_suffix(ext).name for ext in (".png", ".plist", ".json", ".ktx")}
     expected |= {Path(str(right_base) + ext).name for ext in (".png.meta", ".plist.meta", ".json.meta", ".ktx.meta")}
     assert {path.name for path in right_base.parent.iterdir() if path.is_file()} >= expected
+
+    # The external packer has overwritten the old atlas and index by this stage.
+    # Changed input proves cancellation must restore actual bytes, not just report it.
+    right_files = [right_base.with_suffix(ext) for ext in (".png", ".plist", ".json", ".ktx")]
+    right_files += list(file_metas(right_base).values()) + [atlas.MUI / "Lua/Tab/UISpriteNameToFileTab.lua"]
+    before = atlas.digest(right_files)
+    Image.new("RGBA", (29, 17), (80, 30, 200, 170)).save(source_dir / "红色.png")
+    cancel_pack(exe, "rightclick_meta_cancel_rollback",
+                {"frame": 2, "op": "atlas-editor-open", "directory": str(source_dir)},
+                "生成图集 JSON", env={"PREFAB_PREVIEW_ATLAS_TOOLS": str(right_tools)}, browser=True)
+    assert atlas.digest(right_files) == before
+    resumed = atlas.run(exe, "rightclick_after_cancel", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(source_dir)},
+        {"frame": 4, "op": "atlas-browser-wait"},
+        {"frame": 10, "op": "atlas-start", "overwrite": True},
+        {"frame": 16, "op": "atlas-wait"},
+    ], frames=22, env={"PREFAB_PREVIEW_ATLAS_TOOLS": str(right_tools)})
+    assert resumed["atlas"]["result"]["ok"], resumed["atlas"]
+    assert atlas.digest(right_files)[str(right_base.with_suffix(".png"))] != before[str(right_base.with_suffix(".png"))]
 
     print("All atlas pack META checks passed.", atlas.OUT, flush=True)
 

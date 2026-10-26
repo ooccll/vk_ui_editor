@@ -1268,4 +1268,6 @@ Texture 额外产生两个文件 META。
 `gui_atlas_pack_meta.py` 覆盖 UIAtlas2 打包的四份文件 META（PNG 默认导入参数、PLIST 纹理/帧/UUID 关系、JSON/KTX importer）、
 重复打包 UUID 与九宫格/自定义字段保留、由 PLIST META 重建 JSON `centerRect`、META 发布失败或坏 META 时整批回滚、
 新输出目录 folder META，以及 Resource 不生成 META。右键兼容打包使用隔离的 `RightClickTools`（复制真实 `AtlasPacker.exe`，
-联接 TexturePacker/Astcenc），验证 8 个成品文件和目录 META，不写真实工程。
+联接 TexturePacker/Astcenc），等待目录扫描完成后验证 8 个成品文件和目录 META，不写真实工程。
+普通与右键打包通过仅 debug 可用的阶段取消注入，验证 META 生成时取消能正常返回、恢复旧图集及索引，
+并在取消后继续操作界面和重新打包；元数据自动同步仍由 `atlas_meta_sync_test` 验证专用取消状态。
