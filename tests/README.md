@@ -1070,7 +1070,7 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O1 -Wall -Wextra -
 gui_imgui/build/directory_monitor_test.exe
 python tests/gui_resource_refresh.py
 python tests/gui_external_atlas_sync.py
-zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O1 -I. -Isrc -Ithird_party/stb -Ithird_party/nlohmann -Ithird_party/skia-capi -Ithird_party/freetype/include tests/atlas_meta_sync_test.cpp src/util.cpp src/raster_image.cpp src/sha256.cpp src/math_match.cpp -o gui_imgui/build/atlas_meta_sync_test.exe
+zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O1 -I. -Isrc -Ithird_party/stb -Ithird_party/nlohmann -Ithird_party/skia-capi -Ithird_party/freetype/include tests/atlas_meta_sync_test.cpp src/util.cpp src/raster_image.cpp src/sha256.cpp src/math_match.cpp -lole32 -o gui_imgui/build/atlas_meta_sync_test.exe
 gui_imgui/build/atlas_meta_sync_test.exe
 ```
 
@@ -1227,3 +1227,21 @@ GUI 覆盖生产空间接口、像素交集/越界独立渲染对照、分页、
 `zig c++ -std=c++17 -O0 -I. -Isrc -Ithird_party/nlohmann tests/reference_review_state_test.cpp -o tests/out/reference_review_state_test.exe` 后运行该 exe，验证跨文档隔离、unknown/非零判断、连续未解决结果及轮次清理。
 
 真实模型回归：`python tests/gui_reference_review_live.py --project <Creator工程> --source <初始prefab> --golden <正确范例> --reference <参考PNG> --tag <独立输出名>`。默认 gpt-6.1-sol/low 独立执行三次，提示词保持“将界面的控件位置与参考图的对齐”。隔离副本只通过 junction 读取工程资源；正确范例仅在三轮模型结束后供评估器读取。检查可见 Sprite/Label/RichText 的最终世界边界与范例一致（浮点误差1e-4），同时要求宿主记录局部复核完成，不以“模型已结束”替代通过。
+
+
+## 右键转换一致性与按需安装
+
+```powershell
+zig c++ -std=c++17 -O1 -I. tests/atlas_tool_install_test.cpp -lshell32 -lole32 -ladvapi32 -o gui_imgui/build/atlas_tool_install_test.exe
+gui_imgui/build/atlas_tool_install_test.exe
+zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O1 -I. -Isrc -Ithird_party/stb -Ithird_party/nlohmann -Ithird_party/skia-capi -Ithird_party/freetype/include tests/atlas_ktx_wrapper_test.cpp src/util.cpp src/raster_image.cpp src/sha256.cpp src/math_match.cpp -lshell32 -lole32 -ladvapi32 -o gui_imgui/build/atlas_ktx_wrapper_test.exe
+gui_imgui/build/atlas_ktx_wrapper_test.exe
+python tests/gui_rightclick_ktx.py
+python tests/gui_texture_editor.py
+python tests/gui_atlas_tools.py
+```
+
+安装测试使用内存注册服务和模拟安装器，覆盖已安装、未安装、失效或不完整注册、显式工具目录、授权取消、验证失败及缺失文件；不修改本机注册表。
+控制台测试覆盖结束按键和取消整个子进程树；包装程序测试覆盖退出码为零却没有输出、截断 KTX、尺寸错误及线性/sRGB 格式。
+一致性测试用真实右键 `PNGToKTX.exe`，比较 `Img18Congratulation.png` 和透明中文 PNG 在右键、Texture 导入、独立转换三个入口的完整 KTX SHA-256。
+可以用 `--source` 指定另一张 PNG；原文件只读，测试文件保存在 `tests/out/gui_rightclick_ktx`，并检查运行前后右键注册内容一致。

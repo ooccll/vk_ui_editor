@@ -1,4 +1,6 @@
 #include "atlas_jobs.h"
+#include "atlas_tool_install.h"
+#include "atlas_console_process.h"
 #include "asset_index.h"
 #include "raster_image.h"
 #include "sha256.h"
@@ -63,30 +65,17 @@ struct RightClickRoot {
 };
 struct Tools {
     fs::path root, atlasPacker, packer, encoder, indexDir, indexExe, indexOutput, mui;
+    rightclick::Tool invocation;
     std::vector<RightClickRoot> rightClickRoots;
     std::vector<fs::path> allowed;
 };
-Tools tools() {
+Tools tools(const std::string& currentProject = {}, bool pack = true) {
     Tools t;
     const auto override = environment(L"PREFAB_PREVIEW_ATLAS_TOOLS");
-    if (!override.empty()) t.root = normalized(fs::path(override));
-    else {
-        HKEY registry = nullptr;
-        if (RegOpenKeyExW(HKEY_CLASSES_ROOT, L"Directory\\shell\\Jx3KMUIGenAtlas\\command", 0,
-            KEY_QUERY_VALUE, &registry) != ERROR_SUCCESS) throw std::runtime_error("未找到图集工具右键配置；可设置 PREFAB_PREVIEW_ATLAS_TOOLS 指向工程 Tools 目录");
-        wchar_t command[32768]{}; DWORD length = sizeof(command), type = 0;
-        const auto result = RegQueryValueExW(registry, nullptr, nullptr, &type, reinterpret_cast<BYTE*>(command), &length);
-        RegCloseKey(registry);
-        if (result != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) throw std::runtime_error("无法读取图集工具右键配置");
-        std::wstring cmd(command);
-        if (type == REG_EXPAND_SZ) { wchar_t expanded[32768]; if (!ExpandEnvironmentStringsW(cmd.c_str(), expanded, 32768)) throw std::runtime_error("无法展开图集工具路径"); cmd = expanded; }
-        const auto end = cmd.size() && cmd.front() == L'"' ? cmd.find(L'"', 1) : cmd.find(L' ');
-        const auto executable = cmd.substr(cmd.size() && cmd.front() == L'"' ? 1 : 0,
-            end == std::wstring::npos ? std::wstring::npos : end - (cmd.front() == L'"' ? 1 : 0));
-        t.atlasPacker = normalized(fs::path(executable));
-        t.root = normalized(fs::path(executable).parent_path().parent_path());
-    }
-    if (t.atlasPacker.empty()) t.atlasPacker = t.root / "TexUnpacker/AtlasPacker.exe";
+    t.invocation = rightclick::discover(pack ? rightclick::Kind::Atlas : rightclick::Kind::Ktx,
+        currentProject.empty() ? fs::path() : u8path(currentProject), fs::path(override));
+    t.root = t.invocation.toolsRoot;
+    t.atlasPacker = pack ? t.invocation.executable : normalized(t.root / "TexUnpacker/AtlasPacker.exe");
     const auto projectRoot = t.root.parent_path();
     const auto legacyRoot = projectRoot.parent_path() / "UIAtlas";
     const auto projectAtlas = projectRoot / "UIAtlas";
@@ -193,7 +182,7 @@ std::vector<Entry> collect(const Request& request) {
     return entries;
 }
 Prepared prepare(const Request& request) {
-    Prepared p; p.tools = tools();
+    Prepared p; p.tools = tools(request.projectRoot.empty() ? request.textureProject : request.projectRoot, request.pack);
     if (!request.textureProject.empty() && (request.pack || request.rightClick))
         throw std::runtime_error("Texture 导入不能执行图集打包");
     p.rightClick = request.pack && request.rightClick;
@@ -249,7 +238,7 @@ Prepared prepare(const Request& request) {
         p.sourceDirectory = normalized(p.sourceDirectory / u8path(request.name));
     }
     if (!inside(p.sourceDirectory, sourceRoot)) throw std::runtime_error("切图保存目录超出Creator资源范围");
-    requireFile(p.tools.encoder);
+    requireFile(request.pack ? p.tools.encoder : p.tools.invocation.executable);
     p.entries = collect(request);
     for (auto& entry : p.entries) {
         auto relative = entry.relative; if (!request.pack) relative.replace_extension(".ktx");
@@ -276,6 +265,10 @@ ordered_json summary(const Prepared& p) {
     ordered_json result{{"ok", true}, {"count", p.entries.size()}, {"files", ordered_json::array()}, {"targets", ordered_json::array()}, {"existing", ordered_json::array()}, {"writes",ordered_json::array()}};
     for (const auto& entry : p.entries) result["files"].push_back(pathText(entry.source));
     result["source_directory"] = pathText(p.sourceDirectory);
+    if (!p.tools.invocation.executable.empty()) {
+        result["tool"] = pathText(p.tools.invocation.executable);
+        result["installation_required"] = !p.tools.invocation.installed;
+    }
     for (const auto& target : p.targets) result["targets"].push_back(pathText(target));
     for (const auto& target : p.sourceTargets) result["targets"].push_back(pathText(target));
     for (const auto& target : p.writes) if (fs::exists(target)) result["existing"].push_back(pathText(target));
@@ -588,10 +581,15 @@ uint32_t word(const std::string& data, size_t offset) {
 void validateKtx(const fs::path& path, int width, int height) {
     const auto data = read(path); const std::string magic("\xabKTX 11\xbb\r\n\x1a\n", 12);
     if (data.size() < 68 || data.compare(0, 12, magic) != 0 || word(data, 12) != 0x04030201 || word(data, 16) != 0 ||
-        word(data, 28) != 0x93b4 || word(data, 36) != uint32_t(width) || word(data, 40) != uint32_t(height) ||
+        word(data, 36) != uint32_t(width) || word(data, 40) != uint32_t(height) ||
         word(data, 44) != 0 || word(data, 48) != 0 || word(data, 52) != 1 || word(data, 56) != 1)
-        throw std::runtime_error("编码器没有生成有效的ASTC 6x6 KTX：" + pathText(path));
-    const size_t payload = (size_t(width) + 5) / 6 * ((size_t(height) + 5) / 6) * 16;
+        throw std::runtime_error("转换工具没有生成有效的ASTC KTX：" + pathText(path));
+    const auto format = word(data, 28);
+    const uint32_t index = format >= 0x93d0 && format <= 0x93dd ? format - 0x93d0 : format - 0x93b0;
+    static const std::pair<size_t, size_t> blocks[] = {{4,4},{5,4},{5,5},{6,5},{6,6},{8,5},{8,6},{8,8},{10,5},{10,6},{10,8},{10,10},{12,10},{12,12}};
+    if (index >= std::size(blocks)) throw std::runtime_error("转换工具输出的KTX不是支持的ASTC格式");
+    const auto [bw, bh] = blocks[index];
+    const size_t payload = ((size_t(width) + bw - 1) / bw) * ((size_t(height) + bh - 1) / bh) * 16;
     const size_t start = 64 + word(data, 60);
     if (word(data, start) != payload || start + 4 + payload > data.size()) throw std::runtime_error("KTX压缩数据不完整");
 }
@@ -602,6 +600,20 @@ void encode(const Tools& t, const fs::path& input, const fs::path& output, const
     process(t.encoder, {L"-cl", L"input.png", L"output.ktx", L"6x6", L"-exhaustive"}, temp, cancel, 0);
     validateKtx(temp / "output.ktx", width, height);
     fs::copy_file(temp / "output.ktx", output, fs::copy_options::overwrite_existing);
+}
+fs::path encodeWithContextMenu(const Tools& t, const fs::path& source, const fs::path& filename,
+    const fs::path& directory, const std::atomic<bool>& cancel, int width, int height) {
+    fs::create_directory(directory);
+    const auto input = directory / filename;
+    auto output = input; output.replace_extension(".ktx");
+    fs::copy_file(source, input);
+    std::error_code ec; fs::remove(output, ec);
+    const auto& executable = t.invocation.executable;
+    rightclick::consoleProcess(executable, quote(executable.wstring()) + L" " + quote(input.wstring()), executable.parent_path(), cancel);
+    cancelled(cancel);
+    if (!fs::is_regular_file(output)) throw std::runtime_error("右键 PNG转KTX 未生成新文件，内部编码可能失败：" + pathText(filename));
+    validateKtx(output, width, height);
+    return output;
 }
 pr::Image image(const fs::path& source) {
     pr::Image out; std::string error; if (!pr::decodePng(pathText(source), out, error)) throw std::runtime_error("PNG读取失败：" + pathText(source) + "\n" + error); return out;
@@ -844,12 +856,12 @@ Request textureImportRequest(const std::string& projectRoot, const std::string& 
     request.recursive = false; request.inputs.clear();
     // Match the atlas browser's directory import: recursively collect, then flatten.
     for (const auto& entry : entries) request.inputs.push_back(pathText(entry.source));
-    request.output = output; request.textureProject = projectRoot; request.overwrite = overwrite;
+    request.output = output; request.projectRoot = request.textureProject = projectRoot; request.overwrite = overwrite;
     return request;
 }
-ordered_json configuration(bool pack, const std::string& preferred) {
+ordered_json configuration(bool pack, const std::string& preferred, const std::string& projectRoot) {
     try {
-        const auto t = tools(); ordered_json roots = ordered_json::array(); fs::path output;
+        const auto t = tools(projectRoot, pack); ordered_json roots = ordered_json::array(); fs::path output;
         for (const auto& root : t.allowed) if (pack || root.filename() == "Resource") {
             roots.push_back(pathText(root));
             if (output.empty() || (pack && root.filename() == "UIAtlas2")) output = root;
@@ -858,7 +870,8 @@ ordered_json configuration(bool pack, const std::string& preferred) {
             const auto previous = normalized(u8path(preferred));
             if (fs::is_directory(previous) && !allowedRoot(t, previous, pack).empty()) output = u8path(preferred);
         }
-        return {{"ok", true}, {"tools", pathText(t.root)}, {"allowed_roots", roots}, {"output_directory", pathText(output)}, {"index_output",pathText(t.indexOutput)}};
+        return {{"ok", true}, {"tools", pathText(t.root)}, {"allowed_roots", roots}, {"output_directory", pathText(output)}, {"index_output",pathText(t.indexOutput)},
+            {"tool", pathText(t.invocation.executable)}, {"tool_available", fs::is_regular_file(t.invocation.executable)}, {"installation_required", !t.invocation.installed}};
     }
     catch (const std::exception& e) { return {{"ok", false}, {"error", e.what()}}; }
 }
@@ -1017,6 +1030,10 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
         for (const auto& target : p.sourceTargets) targetLocks.insert(key(target));
         for (const auto& target : targetLocks) locks.push_back(std::make_unique<Lock>(fs::path(target)));
         for (const auto& target : p.writes) if (!request.overwrite && fs::exists(target)) throw std::runtime_error("目标文件已存在，请确认覆盖：" + pathText(target));
+        if (p.rightClick || !request.pack) {
+            rightclick::ensureInstalled(p.tools.invocation, cancel, [&](const std::string& stage) { update(stage, 0); });
+            result["tool"] = pathText(p.tools.invocation.executable);
+        }
         Temp temp;
         if (p.rightClick) {
             update("执行右键图集打包", 0);
@@ -1103,14 +1120,15 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
                     const auto snapshot = temp.path / "source.png";
                     fs::copy_file(entry.source, snapshot, fs::copy_options::overwrite_existing);
                     const auto pixels = image(snapshot);
-                    encode(p.tools, snapshot, temp.path / "encoded.ktx", temp.path, cancel, pixels.width, pixels.height);
+                    const auto encoded = encodeWithContextMenu(p.tools, snapshot, entry.source.filename(),
+                        temp.path / ("convert-" + std::to_string(i)), cancel, pixels.width, pixels.height);
                     cancelled(cancel);
                     Transaction transaction(temp.path / ("item-" + std::to_string(i)));
                     try {
                         transaction.remember(p.targets[i]);
                         const bool copySource = key(entry.source) != key(p.sourceTargets[i]);
                         if (copySource) transaction.remember(p.sourceTargets[i]);
-                        replace(temp.path / "encoded.ktx", p.targets[i]);
+                        replace(encoded, p.targets[i]);
                         cancelled(cancel);
                         if (copySource) replace(snapshot, p.sourceTargets[i]);
                         cancelled(cancel);

@@ -257,14 +257,18 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 “PNG转KTX”选择图片或目录、选择游戏 `Resource` 或其子目录后，点击“确认生成”才开始批量转换。
 默认保存目录为游戏 `Resource`，原PNG同步保存到 `tools/CocosCreator/project/Resource` 下的对应位置。
 输出沿用原图片名；递归处理时保留相对各输入目录的层级，单独选择的图片放在输出目录根层。
-编码参数固定为线性ASTC 6×6、`exhaustive`，保留原转换质量。任务显示阶段与文件进度并支持取消；
+转换直接调用当前右键菜单的 `PNGToKTX.exe`，编码器及参数由该程序决定（当前为线性 ASTC 6×6、`exhaustive`）。任务显示阶段与文件进度并支持取消；
 每张PNG及其KTX成对发布，失败和取消恢复该张的旧文件，保留此前已完成的新输出。
 
-工具从 Windows 已有右键菜单定位工程 `Tools` 目录；也可设置 `PREFAB_PREVIEW_ATLAS_TOOLS` 指定该目录。
+工具分别检查图集打包、PNG转KTX的 Windows 右键菜单及其程序路径；也可设置 `PREFAB_PREVIEW_ATLAS_TOOLS` 指定工程 `Tools` 目录。
+右键注册缺失、不完整或路径失效时，从当前 Creator 工程的 `Tools/TexUnpacker` 查找 `AtlasPacker.exe` 或 `PNGToKTX.exe`。
+浏览目录、读取配置和预检不执行安装；实际启动任务时才以管理员权限无参数启动对应安装程序，等待系统授权和安装窗口结束。
+安装成功以重新读取右键注册项及验证目标 EXE 为准，不以安装程序退出码为准；安装文件缺失、授权取消或注册失败会停止任务。
+取消安装期间的任务会阻止后续资源处理；已经打开的系统安装窗口需结束后任务才退出。成功安装后自动继续原任务。
 右键兼容打包使用其 `TexUnpacker/AtlasPacker.exe`、`TexUnpacker/PlistToJson.exe`、
-`SpriteNameToFile/SpriteNameToFile.exe` 和 `SpriteNameToFile.ini`；PNG 转 KTX 仍使用
-`TexturePacker/bin/TexturePacker.exe`、`Astcenc/astcenc-*.exe`，无需额外 Python 或 Node 依赖。
-按CPU能力选择现有AVX2或SSE2编码器，PNG和KTX经临时目录处理以支持中文路径。
+`SpriteNameToFile/SpriteNameToFile.exe` 和 `SpriteNameToFile.ini`；Texture 自动转换及独立 PNG转KTX 入口共用 `PNGToKTX.exe`，不另选编码器。
+转换在隔离临时目录保留原文件名，通过不可见的 Windows 伪控制台处理右键程序的结束按键等待（需要 Windows 10 1809 或更新版本）。
+程序正常退出后仍会检查新 KTX 的结构、尺寸及压缩数据完整性，防止内部编码失败被误报为成功。无需额外 Python 或 Node 依赖。
 
 界面在同一个滚动框中显示原PNG保存目录和成品保存路径，成品路径直接展开显示。两处同名输出在开始前统一确认覆盖；输入去重，图素或目标KTX重名会明确报错。
 图集先暂存并验证，再发布成品、切图并更新索引，失败会恢复旧图集、切图和索引；如恢复失败，日志给出保留备份的位置。
@@ -311,7 +315,9 @@ Texture 目录右键使用「新建目录」，名称沿用英文字母、数字
 Texture 图片改名、移入回收站会同步处理同名 KTX 及已有 `.png.meta`、`.ktx.meta`，不生成新的 META。
 AI 的 `atlas.configure/create/import/rename/delete` 同样支持 Texture；`atlas.import` 返回后台任务，
 须通过任务查询确认转换完成，启动成功不代表文件已生成。独立「PNG转KTX」入口仍使用原有 Resource 流程。
-Texture 专项回归：`python tests/gui_texture_editor.py`，使用隔离工程及真实 ASTC 编码器。
+Texture 专项回归：`python tests/gui_texture_editor.py`，使用隔离工程及真实右键转换程序。
+一致性回归：`python tests/gui_rightclick_ktx.py`，比较右键程序与两个入口的完整 KTX 哈希，确认原 PNG 和本机右键注册不变。
+安装、授权取消及失效注册测试使用 `tests/atlas_tool_install_test.cpp` 的模拟注册服务，不改动真实注册表；该测试也提供一致性回归所用的隐藏控制台运行器。
 目录切换在下一帧绘制前提交；搜索双击按实际目标路径定位，并在后续帧确认目标可见及扫描完成后结束定位。
 新搜索、手动滚动/折叠或关闭弹窗会取消旧定位。图集纹理延迟到下一帧释放，避免仍待提交的绘制命令引用已释放的纹理。
 回归包含固定坐标双击、首次/再次搜索独立检查、扫描延迟与窗口缩放，以及同帧绘制后重命名的纹理释放断言；诊断记录保存在 `tests/out/gui_atlas_editor`。

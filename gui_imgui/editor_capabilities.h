@@ -101,7 +101,7 @@ inline const ordered_json& editorCapabilities() {
         add("export.slices","export","后台导出全部切图 PNG","file","document",{{"path",text}},{"path"});
         add("export.ccreator","export","保存并后台生成 Ccreator","file","document",{{"path",text},{"overwrite",boolean}});
         add("atlas.list","atlas","分页浏览图集目录与 PNG 文件","read","workspace",{{"path",text},{"recursive",boolean},{"offset",{{"type","integer"},{"minimum",0}}},{"limit",{{"type","integer"},{"minimum",1},{"maximum",2000}}}});
-        add("atlas.configuration","atlas","读取打包和转换的工具及可用输出目录","read","workspace",{{"pack",boolean}});
+        add("atlas.configuration","atlas","只读查询工具路径、可用输出目录及 installation_required/tool_available 安装状态；实际任务才按需安装","read","workspace",{{"pack",boolean}});
         add("atlas.inspect","atlas","预检打包或转换的输入、输出和已有文件","read","workspace",{{"pack",boolean},{"inputs",strings},{"output",text},{"name",text},{"recursive",boolean}},{"inputs","output"});
         add("atlas.configure","atlas","打开或关闭图集/KTX面板并配置显示","view","workspace",{{"open",boolean},{"pack",boolean},{"path",text},{"grid",boolean},{"thumbnailSize",{{"type","number"},{"minimum",32},{"maximum",512}}},{"previewMode",{{"type","integer"},{"minimum",0},{"maximum",3}}}});
         add("atlas.create","atlas","在 UIAtlas2 新建图集或在 Texture 新建目录","file","workspace",{{"path",text},{"name",text}},{"path","name"});

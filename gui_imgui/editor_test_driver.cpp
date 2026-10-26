@@ -288,6 +288,15 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
         } else {
             const auto toolStart = std::chrono::steady_clock::now();
             auto result = callAiTool(app, tool, arguments); details["result"] = result;
+            if (action.value("waitForJob", false)) {
+                if (tool != "prefab_wait_job") throw std::runtime_error("waitForJob requires prefab_wait_job");
+                const auto deadline = GetTickCount64() + action.value("timeoutMs", 10000u);
+                while (result.value("loading", false) && GetTickCount64() < deadline) {
+                    Sleep(20); result = callAiTool(app, tool, arguments);
+                }
+                if (result.value("loading", false)) throw std::runtime_error("background job wait timed out");
+                details["result"] = result;
+            }
             if(action.value("allQueryPages",false)) {
                 if(tool!="prefab_execute_command"||arguments.value("command",std::string())!="node.query")throw std::runtime_error("allQueryPages requires node.query");
                 details["pages"]=ordered_json::array({result});auto last=result;size_t count=1;

@@ -6,7 +6,7 @@
 //       -Ithird_party/stb -Ithird_party/nlohmann -Ithird_party/skia-capi \
 //       -Ithird_party/freetype/include tests/atlas_meta_json_test.cpp \
 //       src/util.cpp src/raster_image.cpp src/sha256.cpp src/math_match.cpp \
-//       -o gui_imgui/build/atlas_meta_json_test.exe
+//       -lole32 -o gui_imgui/build/atlas_meta_json_test.exe
 //   gui_imgui/build/atlas_meta_json_test.exe
 #include "gui_imgui/atlas_jobs.cpp"
 #include <fstream>

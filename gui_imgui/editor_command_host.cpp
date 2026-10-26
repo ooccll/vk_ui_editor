@@ -417,13 +417,13 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         const auto offset=p.value("offset",size_t(0)),limit=p.value("limit",size_t(2000));
         for(size_t i=offset;i<entries.size()&&i-offset<limit;++i)result["items"].push_back({{"path",entries[i].path().u8string()},{"directory",entries[i].is_directory()}});
         result["offset"]=offset;result["total"]=entries.size();result["hasMore"]=offset<entries.size()&&entries.size()-offset>limit;
-    } else if(command=="atlas.configuration") {result=atlas::configuration(p.value("pack",true));
+    } else if(command=="atlas.configuration") {result=atlas::configuration(p.value("pack",true),{},atlasProjectRoot(view));
     } else if(command=="atlas.inspect") {
-        atlas::Request request;request.pack=p.value("pack",true);request.inputs=p["inputs"].get<std::vector<std::string>>();request.output=p["output"];request.name=p.value("name","");request.recursive=p.value("recursive",false);result=atlas::inspect(request);
+        atlas::Request request;request.projectRoot=atlasProjectRoot(view);request.pack=p.value("pack",true);request.inputs=p["inputs"].get<std::vector<std::string>>();request.output=p["output"];request.name=p.value("name","");request.recursive=p.value("recursive",false);result=atlas::inspect(request);
     } else if(command=="atlas.pack"||command=="atlas.ktx"||command=="atlas.refresh") {
         requireHost(!atlas::editorBusy(),"已有图集任务正在运行","resource_busy");
         const auto project=atlasProjectRoot(view);guardPath(app,project);
-        atlas::Request request;request.pack=command!="atlas.ktx";request.inputs=p.value("inputs",std::vector<std::string>{});request.output=p.value("output","");request.name=p.value("name","");request.recursive=p.value("recursive",false);request.overwrite=p.value("overwrite",false);
+        atlas::Request request;request.projectRoot=project;request.pack=command!="atlas.ktx";request.inputs=p.value("inputs",std::vector<std::string>{});request.output=p.value("output","");request.name=p.value("name","");request.recursive=p.value("recursive",false);request.overwrite=p.value("overwrite",false);
         if(command!="atlas.refresh") {
             const auto preview=atlas::inspect(request);if(!preview.value("ok",false))return fail("preflight_failed",preview.value("error","图集任务预检失败"));
             for(const auto& target:preview.value("writes",ordered_json::array()))guardPath(app,target.get<std::string>());
@@ -470,7 +470,7 @@ void connectCommandHost(Application& app,WorkspaceState& view,const std::string&
     const auto project=u8path(atlasProjectRoot(view));for(const auto& child:{"UIAtlas","UIAtlas2","Texture","Resource","assets"})try{const auto path=project/child;if(fs::is_directory(path))grantPath(state,path.u8string(),true);}catch(...){}
     try{const auto path=atlas::textureRoot(atlasProjectRoot(view));if(!path.empty()&&fs::is_directory(u8path(path)))grantPath(state,path,true);}catch(...){}
     for(const bool pack:{true,false})try {
-        const auto config=atlas::configuration(pack);if(config.value("ok",false)){
+        const auto config=atlas::configuration(pack,{},atlasProjectRoot(view));if(config.value("ok",false)){
             for(const auto& root:config["allowed_roots"])grantPath(state,root.get<std::string>(),true);
             if(config.contains("index_output"))grantPath(state,config["index_output"].get<std::string>(),false);
         }

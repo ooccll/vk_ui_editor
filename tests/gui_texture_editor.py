@@ -236,7 +236,7 @@ def main():
     host = run("host_import_background_job", [action(3, "ai-prompt", text="创建目录并导入 Texture 图片"),
         action(4, "ai-test-begin"), command(7, "atlas.create", {"path": str(root), "name": "AIImport"}),
         command(11, "atlas.import", {"path": str(ai_target), "inputs": [str(ai_source)]}, record="texture"),
-        action(14, "wait", ms=500), tool(18, "wait_job", args={"timeoutMs": 10000}, jobFrom="texture"),
+        tool(18, "wait_job", args={"timeoutMs": 10000}, jobFrom="texture", waitForJob=True),
         action(24, "ai-test-end")])
     results = command_results(host)
     assert all(r.get("ok") for r in results), results

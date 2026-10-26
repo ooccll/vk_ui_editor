@@ -8,6 +8,8 @@ struct Request {
     bool pack = true, recursive = false, overwrite = false, rightClick = false;
     std::vector<std::string> inputs;
     std::string output, name;
+    // Current Creator project, supplied by the UI/command host for installer discovery.
+    std::string projectRoot;
     // Nonempty only for automatic Texture imports. Derive the allowed root from
     // this project, and publish the original PNG beside its KTX.
     std::string textureProject;
@@ -56,5 +58,5 @@ struct MetaSyncBatch {
 MetaSyncBatch syncCreatorMetas(const std::vector<std::string>& atlasRoots, MetaSyncState& state, const MetaSyncOptions& options = {});
 // Synchronize packed atlas metadata first, then export frame JSON. Never repacks textures.
 ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>& cancel, Progress progress);
-ordered_json configuration(bool pack = true, const std::string& preferred = {});
+ordered_json configuration(bool pack = true, const std::string& preferred = {}, const std::string& projectRoot = {});
 }

@@ -276,6 +276,7 @@ void configureBrowserRoots(State& s, const std::string& projectRoot) {
         s.pendingSelectedDir.clear(); s.reveal = {};
     }
     s.projectRoot = root;
+    s.request.projectRoot = root;
     s.atlasRoot = norm(textPath(root) / L"UIAtlas2");
     s.textureRoot = textureRoot(root);
 }
@@ -1978,6 +1979,8 @@ void open(bool pack, const std::string& projectRoot = {}) {
         if (s.refreshing) s.result = {};
         s.refreshing = false;
         if (s.request.pack != pack) { s.request = Request{}; s.request.pack = pack; s.preview = ordered_json::object(); s.result = ordered_json::object(); }
+        if (!projectRoot.empty()) configureBrowserRoots(s, projectRoot);
+        s.request.projectRoot = s.projectRoot;
         if (pack) {
             s.request.rightClick = true;
             if (!projectRoot.empty()) {
@@ -1989,7 +1992,7 @@ void open(bool pack, const std::string& projectRoot = {}) {
             }
         }
         auto& savedDirectory = pack ? s.packDir : s.ktxDir;
-        s.config = configuration(pack, savedDirectory);
+        s.config = configuration(pack, savedDirectory, s.request.projectRoot);
         s.request.output = s.config.value("output_directory", std::string());
         savedDirectory = s.request.output;
         if (pack && !s.selectedDir.empty()) refreshAtlasImages(); else refresh();
@@ -2043,7 +2046,7 @@ void menu(const Record& record, const std::string& projectRoot) {
     if (expanded) {
         if (ImGui::MenuItem("图集-查看与打包", nullptr, false, !busy() || (!s.refreshing && s.request.pack))) open(true, projectRoot);
         record("menu-atlas-pack");
-        if (ImGui::MenuItem("PNG转KTX", nullptr, false, !busy() || (!s.refreshing && !s.request.pack))) open(false);
+        if (ImGui::MenuItem("PNG转KTX", nullptr, false, !busy() || (!s.refreshing && !s.request.pack))) open(false, projectRoot);
         record("menu-atlas-ktx");
         // Refreshing every atlas is the rarest action, so it stays last.
         if (ImGui::MenuItem("刷新所有 Atlas", nullptr, false, !busy() && s.notified)) startRefresh(projectRoot);
@@ -2284,9 +2287,10 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + tipWidth);
             std::string tip = s.request.pack ?
                 "按右键菜单完整流程生成 PNG、plist、JSON、KTX 和 META；请选择右键图集源目录。" :
-                "保存范围：游戏Resource及其子目录。输出沿用原图片名称；包含子目录时保留目录层级。ASTC 6×6，沿用原转换质量。";
+                "保存范围：游戏Resource及其子目录。输出沿用原图片名称；包含子目录时保留目录层级。转换结果与右键 PNG转KTX 一致。";
             if (s.config.value("ok", false))
                 for (const auto& root : s.config["allowed_roots"]) tip += "\n" + root.get<std::string>();
+            if (s.config.value("installation_required", false)) tip += "\n开始任务时将安装缺失的右键工具，可能需要系统授权。";
             tip += "\n待处理图片：" + std::to_string(count) + " 张";
             ImGui::TextUnformatted(tip.c_str()); record("atlas-start-tooltip");
             ImGui::PopTextWrapPos();
@@ -2515,11 +2519,11 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
     else if (op == "atlas-setup") {
         if (busy()) { error = "atlas task is busy"; return true; }
         s.refreshing = false;
-        s.request = {}; s.request.pack = action.value("pack", true); s.request.inputs = action.value("inputs", std::vector<std::string>());
+        s.request = {}; s.request.projectRoot = projectRoot; s.request.pack = action.value("pack", true); s.request.inputs = action.value("inputs", std::vector<std::string>());
         s.request.output = action.value("output", ""); s.request.recursive = action.value("recursive", false);
         s.request.rightClick = action.value("rightClick", false);
         std::snprintf(s.name.data(), s.name.size(), "%s", action.value("name", "").c_str());
-        s.config = configuration(s.request.pack); s.result = {}; refresh();
+        s.config = configuration(s.request.pack, {}, projectRoot); s.result = {}; refresh();
     } else if (op == "atlas-command") {
         s.result = executeEditorCommand(action.at("command").get<std::string>(), action.value("parameters", ordered_json::object()), projectRoot);
     } else if (op == "atlas-browser-hold") {
