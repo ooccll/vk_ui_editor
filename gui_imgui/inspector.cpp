@@ -1889,11 +1889,6 @@ void Inspector::drawNodeReference(int id, const std::string& path, const Propert
         }
         ImGui::EndDragDropTarget();
     }
-    if (!ImGui::GetDragDropPayload()) {
-        const auto tip = display + (canReveal ? "\n单击定位到节点树" : "") + "\n可选中文本并复制；拖入节点设置引用";
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) propertyLabels[key + ":tooltip"] = tip;
-        itemTooltip(tip, scale_);
-    }
     ImGui::SameLine();
     ImGui::BeginDisabled(p.readOnly);
     if (ImGui::Button("选择")) openReferencePicker(id, path, p, value, display);

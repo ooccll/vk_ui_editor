@@ -614,7 +614,7 @@ gui_imgui\build\vk_ui_editor.exe --no-auto-index
 - **绑定节点定位**：单击属性中的节点引用（含 Lua 绑定变量）可展开节点树祖先并滚动到目标，整行亮起后在约 1 秒内淡出；
   组件引用定位到其所属节点。当前选择、多选状态和属性内容保持不变，不修改 prefab，也不改变画布缩放和平移。
   定位会清除节点树搜索；属性独占面板时自动切换为并排显示。仍支持选中文本复制、拖入节点绑定和「选择」按钮，
-  拖动选文与拖放不触发定位；空引用和失效引用不可定位。专项验证：`python tests/gui_node_reference_reveal.py`。
+  悬停节点引用不弹出 TIP；拖动选文与拖放不触发定位；空引用和失效引用不可定位。专项验证：`python tests/gui_node_reference_reveal.py`。
 - **SpriteFrame 属性引用**：节点属性中的 SpriteFrame 引用显示为只读、可选中复制的文件名（隐藏目录并去除末尾
   `.png`，例如 `UIAtlas2_Public_PublicButton_PublicButton1_btn_return_main`），右侧保留「选择」按钮用于打开资源选择器。
   资源只能通过选择器更换，选择器内部继续显示完整路径和资源信息以区分同名帧。

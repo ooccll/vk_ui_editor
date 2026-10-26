@@ -81,13 +81,13 @@ def main():
         assert state["dragCursor"] == mode and state["dragCursorApplied"], state
         assert state["grabCursorLoaded"] and state["dragCursorSize"] == round(32 * scale), state
 
-    def tooltip(name, source_data, expected, full_path, field=TARGET, owner=1, scale=1, scroll=None):
+    def reference_hover(name, source_data, expected, field=TARGET, owner=1, scale=1, scroll=None):
         layout = run(name + "_layout", source_data=source_data, owner=owner, scale=scale)
         report = run(name, [{"frame": 24, "op": "hover", "target": field}], source_data=source_data,
                      owner=owner, scale=scale, scroll=field_scroll(layout, field) if scroll is None else scroll)
         assert report["propertyLabels"][field + ":value"] == expected, report["propertyLabels"]
-        assert report["propertyLabels"][field + ":tooltip"].split("\n")[0] == full_path
-        assert "property-tooltip" in report["controls"]
+        assert field + ":tooltip" not in report["propertyLabels"]
+        assert "property-tooltip" not in report["controls"]
         assert report["document"] == source_data and not report["dirty"]
         return report
 
@@ -111,7 +111,7 @@ def main():
         assert dropped["nodeTree"]["dragCursor"] == "default"
         assert dropped["propertyLabels"][TARGET + ":value"] == "Source"
         cursor_checkpoint(dropped, scale=scale)
-        tooltip(f"node_tip_{scale}", data, "Secondary", "Root\\Secondary", scale=scale)
+        reference_hover(f"node_hover_{scale}", data, "Secondary", scale=scale)
 
     layout = run("layout")
     target_scroll, component_scroll = field_scroll(layout, TARGET), field_scroll(layout, COMPONENT)
@@ -124,21 +124,21 @@ def main():
     if not args.skip_system_clipboard:
         assert long_copy["clipboard"] == long_name[8]["_name"]
     assert not long_copy["dirty"]
-    tooltip("long_node_tip", long_name, long_name[8]["_name"], "Root\\" + long_name[8]["_name"])
+    reference_hover("long_node_hover", long_name, long_name[8]["_name"])
     for name in ("关闭按钮", "A/B\\C", ""):
         named = copy.deepcopy(data)
         named[8]["_name"] = name
-        tooltip("name_" + str(len(name)), named, name, "Root\\" + name.replace("/", "\\"))
+        reference_hover("name_" + str(len(name)), named, name)
     nested = copy.deepcopy(data)
     nested[1]["_children"] = [ui.ref(6)]
     nested[6]["_children"] = [ui.ref(8)]
     nested[8]["_parent"] = ui.ref(6)
     nested[6]["_name"] = nested[8]["_name"] = "同名"
-    tooltip("same_name_tip", nested, "同名", "Root\\同名\\同名")
+    reference_hover("same_name_hover", nested, "同名")
     for name, reference, display in (("none", None, "None"), ("missing", ui.ref(9999), '{"__id__":9999}')):
         unresolved = copy.deepcopy(data)
         unresolved[13]["_N$target"] = reference
-        tooltip(name + "_tip", unresolved, display, display)
+        reference_hover(name + "_hover", unresolved, display)
     multi = [{"frame": 22, "op": "key", "key": "ctrl", "down": True}] + hover_click(24, "node:6") + [
         {"frame": 27, "op": "key", "key": "ctrl", "down": False},
         {"frame": 29, "op": "key", "key": "shift", "down": True}] + hover_click(31, "node:1") + [
@@ -167,8 +167,7 @@ def main():
     unique = run("component_unique", drag(24, 8, COMPONENT), scroll=component_scroll)
     stable(unique)
     assert unique["document"][14]["_N$barSprite"] == ui.ref(17)
-    tooltip("component_tip", unique["document"], "cc.Sprite (Root\\Secondary)",
-            "cc.Sprite (Root\\Secondary)", field=COMPONENT)
+    reference_hover("component_hover", unique["document"], "cc.Sprite (Root\\Secondary)", field=COMPONENT)
     multiple = drag(24, 6, COMPONENT)
     pending = run("component_candidates", multiple, scroll=component_scroll)
     stable(pending)
@@ -222,10 +221,9 @@ def main():
         if not valid:
             assert "Widget Target" in report["error"] and not report["dirty"]
     widget[3]["_target"] = ui.ref(6)
-    tooltip("widget_target_tip", widget, "Hidden", "Root\\Hidden", field="3:/_target", owner=8)
+    reference_hover("widget_target_hover", widget, "Hidden", field="3:/_target", owner=8)
     widget[3]["_target"] = ui.ref(8)
-    tooltip("widget_invalid_tip", widget, '无法解析的引用：{"__id__":8}',
-            '无法解析的引用：{"__id__":8}', field="3:/_target", owner=8)
+    reference_hover("widget_invalid_hover", widget, '无法解析的引用：{"__id__":8}', field="3:/_target", owner=8)
 
     # Inspect state between press and release, and cancel a held click with Escape.
     press = [{"frame": 23, "op": "hover", "target": "node:6"},
