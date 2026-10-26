@@ -13,6 +13,7 @@ void updateNodeDragCursor(Application& app, const WorkspaceState& st);
 bool nodePassesSearch(const WorkspaceState& st, const ordered_json& entry);
 
 void refreshNodeSearch(WorkspaceState& st);
+void prepareNodeReferenceReveal(Application& app, WorkspaceState& st);
 
 void drawNodePanel(Application& app, WorkspaceState& st, float height, TreeHover& treeHover);
 }

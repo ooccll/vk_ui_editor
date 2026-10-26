@@ -95,6 +95,9 @@ public:
     std::function<void()> assetApplied;
     // 主窗口校验工作区、文档、对象身份与拖动批次。
     std::function<bool(const NodeDragPayload&)> nodeDragValid;
+    // 仅请求宿主定位，不改变 Inspector 当前节点或引用值。
+    std::function<void(EditDocument&, int, uint64_t)> revealNodeReference;
+    void restoreNodeReferenceFocus() { restoreReferenceFocus_ = !referenceFocusKey_.empty(); }
     PssPicker& pssPicker() { return pssPicker_; }
     void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
               ComponentClipboard& clipboard);
@@ -129,6 +132,15 @@ public:
     std::map<std::string, ImVec4> controlRects;
     std::map<std::string, std::string> propertyLabels;
 private:
+    struct ReferenceClick {
+        ImGuiID item = 0;
+        EditDocument* document = nullptr;
+        int node = -1;
+        uint64_t token = 0;
+        double pressedAt = -1;
+    } referenceClick_;
+    std::string referenceFocusKey_;
+    bool restoreReferenceFocus_ = false;
     struct ReferenceDropChoice {
         NodeDragPayload source;
         int owner = -1, pending = -1;

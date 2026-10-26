@@ -436,6 +436,9 @@ ordered_json nodeTreeTestState(Application& app, const WorkspaceState& st) {
     return {{"previewVisible", previewVisible}, {"hiddenPreviewNodes", st.selection.hiddenNodes}, {"forcedVisiblePreviewNodes", st.selection.forcedVisibleNodes},
         {"query", st.panels.nodeSearchBuf}, {"visibleNodes", visibleNodes}, {"open", open}, {"selected", st.selection.selectedNodeId}, {"selectedNodes", selectedNodes}, {"anchor", st.selection.selectionAnchor}, {"scroll", {st.automation.treeScrollX, st.panels.treeScrollY}},
         {"focused", st.panels.treeFocused}, {"ensureVisibleFrames", st.panels.ensureTreeSelectionVisibleFrames}, {"dragActive", payload && payload->IsDataType(kNodeDragType)},
+        {"referenceReveal", {{"node", st.panels.referenceReveal.node},
+            {"pending", st.panels.referenceReveal.node >= 0 && st.panels.referenceReveal.flashStarted < 0},
+            {"flashStarted", st.panels.referenceReveal.flashStarted}, {"alpha", st.panels.referenceReveal.flashAlpha}}},
         {"dragCursor", app.platform.nodeDragCursor.mode()}, {"dragCursorSize", app.platform.nodeDragCursor.size()},
         {"grabCursorLoaded", app.platform.nodeDragCursor.grabLoaded()}, {"dragCursorApplied", app.platform.nodeDragCursor.nativeApplied()}};
 }

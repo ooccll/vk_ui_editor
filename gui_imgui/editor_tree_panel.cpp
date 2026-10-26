@@ -224,6 +224,58 @@ void refreshNodeSearch(WorkspaceState& st) {
     if (st.panels.nodeSearchBuf[0]) collectNodeSearchMatches(st, st.preview.skeleton, pr::asciiLower(st.panels.nodeSearchBuf));
 }
 
+void prepareNodeReferenceReveal(Application& app, WorkspaceState& st) {
+    auto& p = st.panels;
+    auto& reveal = p.referenceReveal;
+    if (reveal.node < 0) return;
+    if (reveal.document.lock() != st.editDocument || !st.editDocument->validObject(reveal.node) ||
+        st.editDocument->objectToken(reveal.node) != reveal.token || !isNode(st.editDocument->doc.arr[reveal.node]) ||
+        (reveal.flashStarted >= 0 && ImGui::GetTime() - reveal.flashStarted >= 1.0)) {
+        reveal = {}; return;
+    }
+    if (reveal.flashStarted >= 0) return;
+    // 每帧重新解析路径，重建骨架或移动节点后仍按对象身份定位。
+    reveal.path = {0};
+    if (!findPathByItemIndex(st.preview.skeleton, reveal.path, reveal.node)) {
+        reveal = {}; return;
+    }
+    if (!reveal.requested) return;
+    reveal.requested = false;
+    if (p.nodePanelCollapsed || !p.inspectorDocked) {
+        st.canvas.preserveViewOnResize = true;
+        p.inspectorUi.restoreNodeReferenceFocus();
+    }
+    setNodePanelVisible(app, st, true);
+    setInspectorDocked(app, st, true);
+    p.nodeSearchBuf[0] = '\0';
+    refreshNodeSearch(st);
+    p.treeVisiblePaths.clear();
+    // 新的引用定位优先于旧选择留下的滚动请求，但不修改选择本身。
+    p.expandTreePending = p.revealTreeSelection = p.scrollTreeSelection = false;
+    p.expandTreePath.clear(); p.ensureTreeSelectionVisibleFrames = 0;
+}
+
+static void drawNodeReferenceReveal(WorkspaceState& st, int node, const ImVec2& start, const ImVec2& end, float nameStart) {
+    auto& reveal = st.panels.referenceReveal;
+    if (reveal.node != node) return;
+    auto* window = ImGui::GetCurrentWindow();
+    const auto& viewport = window->InnerRect;
+    if (reveal.flashStarted < 0) {
+        const bool vertical = start.y >= viewport.Min.y && end.y <= viewport.Max.y;
+        // 横向滚动也要露出名字的开头，避免深层节点只有空白行进入视口。
+        const bool horizontal = nameStart >= viewport.Min.x && nameStart < viewport.Max.x - 20;
+        if (!vertical) ImGui::SetScrollFromPosY((start.y + end.y) * 0.5f - window->Pos.y, 0.5f);
+        if (!horizontal) ImGui::SetScrollFromPosX(nameStart - window->Pos.x - ImGui::GetTreeNodeToLabelSpacing(), 0.0f);
+        if (!vertical || !horizontal) return;
+        reveal.flashStarted = ImGui::GetTime();
+    }
+    reveal.flashAlpha = float(std::max(0.0, 1.0 - (ImGui::GetTime() - reveal.flashStarted)));
+    // 独立的提示层保留原有选中底色；不借用 TreeNode 的 Selected 标志。
+    const ImVec2 min(viewport.Min.x, start.y), max(viewport.Max.x, end.y);
+    window->DrawList->AddRectFilled(min, max, ImGui::GetColorU32(ImVec4(1.0f, 0.72f, 0.20f, 0.30f * reveal.flashAlpha)), 3.0f);
+    window->DrawList->AddRect(min, max, ImGui::GetColorU32(ImVec4(1.0f, 0.72f, 0.20f, reveal.flashAlpha)), 3.0f);
+}
+
 static void drawNode(Application& app, WorkspaceState& st, const ordered_json& entry, std::vector<int>& path, bool parentVisible,
               std::vector<int>& toggleRequest, TreeHover& treeHover) {
     if (!nodePassesSearch(st, entry)) return;
@@ -241,9 +293,12 @@ static void drawNode(Application& app, WorkspaceState& st, const ordered_json& e
     // 行 ID 不再跟随兄弟位置；展开状态另按对象身份保存，跨父级时也能恢复。
     const uint64_t token = nodeSelectionToken(st, idx);
 
-    const bool forceOpen = st.panels.expandTreePending && !leaf &&
+    const auto& reveal = st.panels.referenceReveal;
+    const bool referenceAncestor = reveal.node >= 0 && reveal.flashStarted < 0 &&
+        path.size() < reveal.path.size() && isPrefixPath(path, reveal.path);
+    const bool forceOpen = !leaf && (referenceAncestor || (st.panels.expandTreePending &&
                            path.size() < st.panels.expandTreePath.size() &&
-                           isPrefixPath(path, st.panels.expandTreePath);
+                           isPrefixPath(path, st.panels.expandTreePath)));
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_OpenOnArrow;
     if (leaf) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
     const bool isSelectedRow = st.selection.selectedNodes.count(idx) != 0;
@@ -302,6 +357,7 @@ static void drawNode(Application& app, WorkspaceState& st, const ordered_json& e
     const ImGuiID nodeId = ImGui::GetItemID();
     st.automation.testControls["node-row:" + std::to_string(idx)] = ImVec4(nodeStart.x, nodeStart.y, nodeEnd.x, nodeEnd.y);
     const float nameStart = nodeStart.x + ImGui::GetTreeNodeToLabelSpacing();
+    drawNodeReferenceReveal(st, idx, nodeStart, nodeEnd, nameStart);
     st.automation.testControls["node:" + std::to_string(idx)] = ImVec4(nameStart, nodeStart.y,
         nameStart + ImGui::CalcTextSize(name.c_str()).x, ImGui::GetItemRectMax().y);
     st.automation.testControls["node-arrow:" + std::to_string(idx)] = ImVec4(nodeStart.x, nodeStart.y,

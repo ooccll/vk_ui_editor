@@ -509,6 +509,8 @@ void Inspector::reset() {
     finishTextEdit();
     referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; wheelSlider_ = false;
     referenceDropChoice_ = ReferenceDropChoice{};
+    referenceClick_ = {};
+    referenceFocusKey_.clear(); restoreReferenceFocus_ = false;
     pssPicker_.close();
     clearPreview();
     requestThumbnails({});
@@ -1822,9 +1824,39 @@ void Inspector::drawNodeReference(int id, const std::string& path, const Propert
     propertyLabels[key + ":value"] = text;
     text.push_back('\0');
     pushEditableTextColor(p.readOnly);
+    if (restoreReferenceFocus_ && referenceFocusKey_ == key) {
+        ImGui::SetKeyboardFocusHere();
+        restoreReferenceFocus_ = false;
+    }
     ImGui::InputText("##node-reference-value", text.data(), text.size(), ImGuiInputTextFlags_ReadOnly);
     ImGui::PopStyleColor();
     record(key);
+    int targetNode = -1;
+    if (validReference && document_->validObject(referenced)) {
+        if (isNode(document_->doc.arr[referenced])) targetNode = referenced;
+        else if (isComponent(document_->doc.arr[referenced])) targetNode = nodeOfComponent(document_->doc.arr, referenced);
+    }
+    const bool canReveal = revealNodeReference && document_->validObject(targetNode) && isNode(document_->doc.arr[targetNode]);
+    const auto& io = ImGui::GetIO();
+    const ImGuiID referenceItem = ImGui::GetItemID();
+    if (ImGui::IsItemClicked()) {
+        referenceClick_ = {};
+        if (canReveal && !io.KeyCtrl && !io.KeyShift && ImGui::GetMouseClickedCount(0) == 1)
+            referenceClick_ = {referenceItem, document_, targetNode, document_->objectToken(targetNode), io.MouseClickedTime[0]};
+    }
+    if (referenceClick_.item == referenceItem && ImGui::IsMouseReleased(0)) {
+        const auto click = referenceClick_;
+        referenceClick_ = {};
+        // InputText 的拖动选文和节点拖放都不应被解释为定位点击。
+        const bool textSelected = GImGui->InputTextState.ID == referenceItem && GImGui->InputTextState.HasSelection();
+        if (canReveal && ImGui::IsItemActive() && ImGui::IsItemHovered() && !textSelected && !ImGui::GetDragDropPayload() &&
+            !io.KeyCtrl && !io.KeyShift && io.MouseDragMaxDistanceSqr[0] < io.MouseDragThreshold * io.MouseDragThreshold &&
+            click.pressedAt == io.MouseClickedTime[0] && click.document == document_ &&
+            click.node == targetNode && click.token == document_->objectToken(targetNode)) {
+            referenceFocusKey_ = key;
+            revealNodeReference(*document_, targetNode, click.token);
+        }
+    }
     if (ImGui::BeginDragDropTarget()) {
         const auto* payload = ImGui::GetDragDropPayload();
         if (payload && payload->IsDataType(kNodeDragType) && payload->DataSize == sizeof(NodeDragPayload)) {
@@ -1858,7 +1890,7 @@ void Inspector::drawNodeReference(int id, const std::string& path, const Propert
         ImGui::EndDragDropTarget();
     }
     if (!ImGui::GetDragDropPayload()) {
-        const auto tip = display + "\n可选中文本并复制；拖入节点设置引用";
+        const auto tip = display + (canReveal ? "\n单击定位到节点树" : "") + "\n可选中文本并复制；拖入节点设置引用";
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) propertyLabels[key + ":tooltip"] = tip;
         itemTooltip(tip, scale_);
     }

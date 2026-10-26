@@ -82,6 +82,7 @@ struct UiLayout {
 };
 
 UiLayout beginWorkspaceColumns(Application& app, WorkspaceState& st) {
+    prepareNodeReferenceReveal(app, st);
     // 菜单栏下左右分屏：左列 =「搜索/索引 + 目录列表 + 预览图 + 日志」一个整体块，
     // 右列展开时为节点树和可选的并排属性栏；收起的一侧不再留窄条（展开按钮移进预览工具条行），
     // 左列于是在该侧一直铺到窗口边缘。

@@ -181,6 +181,13 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     st.panels.inspectorUi.nodeDragValid = [&app, &st](const NodeDragPayload& source) {
         return !isTempReference(st, source.node) && !aiDocumentBusy(app, st) && !st.canvas.moveDrag && validNodeDrag(st, source);
     };
+    st.panels.inspectorUi.revealNodeReference = [&st](inspector::EditDocument& document, int node, uint64_t token) {
+        if (&document != st.editDocument.get() || !token || document.objectToken(node) != token) return;
+        auto& reveal = st.panels.referenceReveal;
+        reveal = {};
+        reveal.document = st.editDocument;
+        reveal.node = node; reveal.token = token; reveal.requested = true;
+    };
     ImGui::BeginDisabled(bool(st.canvas.moveDrag) || aiDocumentBusy(app, st));
     st.panels.inspectorUi.draw(*st.editDocument, st.selection.selectedNodeId, documentContextPath(st), app.theme.scale, app.session.componentClipboard);
     ImGui::EndDisabled();

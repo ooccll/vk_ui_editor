@@ -57,6 +57,7 @@ struct CanvasState {
     float zoom = 1.0f;
     ImVec2 pan{0.0f, 0.0f};
     bool fitPending = false;
+    bool preserveViewOnResize = false; // 引用定位自动并排时保持当前缩放和平移。
     ImVec2 lastCanvasSize{0.0f, 0.0f};   // 上一帧画布尺寸；变化时按比例缩放预览
 
     // 画布标尺与辅助线。坐标以当前图片左上角为原点，单位为图片像素；

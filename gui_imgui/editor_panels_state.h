@@ -20,6 +20,15 @@ struct PanelState {
     float inspectorScrollY = 0;
     std::weak_ptr<inspector::EditDocument> treeStateDocument;
     std::map<uint64_t, bool> treeNodeOpen;
+    struct ReferenceReveal {
+        std::weak_ptr<inspector::EditDocument> document;
+        int node = -1;
+        uint64_t token = 0;
+        bool requested = false;
+        std::vector<int> path;
+        double flashStarted = -1;
+        float flashAlpha = 0;
+    } referenceReveal;
     char nodeSearchBuf[512] = {};
     std::set<int> nodeSearchVisible; // 仅名称命中的节点，保持骨架原始路径。
     ImGuiID nodeSearchInputId = 0;

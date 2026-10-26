@@ -417,7 +417,7 @@ void updateCanvasZoom(WorkspaceState& st, CanvasFrame& frame, float requestedZoo
     // 尺寸算比例（最小化前后窗口一样大时比例≈1，预览保持原样）。
     const bool zoomableCanvas =
         viewSize.x > kMinCanvasSideForZoom && viewSize.y > kMinCanvasSideForZoom;
-    if (st.preview.hasImage && zoomableCanvas && st.canvas.lastCanvasSize.x > kMinCanvasSideForZoom &&
+    if (!st.canvas.preserveViewOnResize && st.preview.hasImage && zoomableCanvas && st.canvas.lastCanvasSize.x > kMinCanvasSideForZoom &&
         st.canvas.lastCanvasSize.y > kMinCanvasSideForZoom &&
         (st.canvas.lastCanvasSize.x != viewSize.x || st.canvas.lastCanvasSize.y != viewSize.y)) {
         const float fitOld = std::min(st.canvas.lastCanvasSize.x / static_cast<float>(st.preview.imgW),
@@ -433,7 +433,10 @@ void updateCanvasZoom(WorkspaceState& st, CanvasFrame& frame, float requestedZoo
             st.canvas.fitPending = true;   // 尺寸剧变（跨屏/DPI 等）→ 按新尺寸重新适配
         }
     }
-    if (zoomableCanvas) st.canvas.lastCanvasSize = viewSize;
+    if (zoomableCanvas) {
+        st.canvas.lastCanvasSize = viewSize;
+        st.canvas.preserveViewOnResize = false;
+    }
     if (requestedZoom > 0.0f && st.preview.hasImage) {
         // 画布中心下的图像源坐标保持不变：平移随缩放倍率同步变化。
         const float k = requestedZoom / st.canvas.zoom;
