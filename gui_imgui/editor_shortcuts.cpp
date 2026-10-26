@@ -11,12 +11,16 @@
 #include "editor_canvas_gizmo.h"
 #include "editor_layout.h"
 #include "editor_ai_text.h"
+#include "editor_platform.h"
 
 namespace editor {
 void handleShortcuts(Application& app, WorkspaceState& st) {
     if (st.canvas.moveDrag) return;
     ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) return;
+    // F5 不产生文字，输入框获得焦点时也可启动游戏；长按不重复触发。
+    if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !io.KeySuper &&
+        ImGui::IsKeyPressed(ImGuiKey_F5, false)) runGame(st);
     // 文件操作在文字输入时同样有效；保存会先提交当前属性草稿。
     if (io.KeyCtrl && !io.KeyAlt && !io.KeyShift) {
         if (ImGui::IsKeyPressed(ImGuiKey_N, false)) requestWorkspace(app, "new-prefab", st.workspaceId);

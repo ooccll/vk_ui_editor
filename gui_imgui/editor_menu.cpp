@@ -101,6 +101,13 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             ImGui::EndMenu();
         }
         atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
+        const bool runMenuOpen = ImGui::BeginMenu("运行");
+        recordUiControl(st, "menu-run");
+        if (runMenuOpen) {
+            if (ImGui::MenuItem("运行游戏", "F5")) runGame(st);
+            recordUiControl(st, "menu-run-game");
+            ImGui::EndMenu();
+        }
         const bool helpMenuOpen = ImGui::BeginMenu("帮助");
         recordUiControl(st, "menu-help");
         if (helpMenuOpen) {

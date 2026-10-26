@@ -11,6 +11,7 @@ std::string exeDir();
 // 当前运行 exe 的最后修改时间，按本地时间格式化到分钟；读取失败返回空字符串。
 std::string exeModifiedTime();
 void openDirNative(const std::string& dir);
+void runGame(WorkspaceState& st);
 void openPrefabDirectory(WorkspaceState& st, const std::filesystem::path& source);
 std::string pickFolderDialog(HWND owner, const std::string& initial);
 std::vector<std::string> pickAiAttachmentFiles(HWND owner, const std::string& initial = {});

@@ -105,6 +105,7 @@ void injectShotKey(const std::string& spec, bool down ) {
     else if (spec == "ctrl+minus") key = ImGuiKey_Minus;
     else if (spec == "ctrl+0") key = ImGuiKey_0;
     else if (spec == "f2") key = ImGuiKey_F2;
+    else if (spec == "f5") key = ImGuiKey_F5;
     else if (spec == "down" || spec == "ctrl+down") key = ImGuiKey_DownArrow;
     else if (spec == "up" || spec == "ctrl+up") key = ImGuiKey_UpArrow;
     else if (spec == "del") key = ImGuiKey_Delete;
@@ -736,7 +737,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
                 {"up", ImGuiKey_UpArrow}, {"down", ImGuiKey_DownArrow}, {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow},
                 {"home", ImGuiKey_Home}, {"end", ImGuiKey_End},
                 {"backspace", ImGuiKey_Backspace}, {"tab", ImGuiKey_Tab}, {"t", ImGuiKey_T}, {"w", ImGuiKey_W},
-                {"h", ImGuiKey_H}, {"z", ImGuiKey_Z}, {"y", ImGuiKey_Y}, {"f2", ImGuiKey_F2},
+                {"h", ImGuiKey_H}, {"z", ImGuiKey_Z}, {"y", ImGuiKey_Y}, {"f2", ImGuiKey_F2}, {"f5", ImGuiKey_F5},
                 {"del", ImGuiKey_Delete}, {"shift", ImGuiMod_Shift}};
             const auto it = keys.find(key);
             if (it == keys.end()) error = "unknown test key: " + key;

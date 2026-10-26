@@ -8,6 +8,7 @@
 #include "editor_export.h"
 #include "editor_persistence.h"
 #include "editor_directory_refresh.h"
+#include "editor_workspace.h"
 
 namespace editor {
 
@@ -105,6 +106,45 @@ std::string exeDir() {
 void openDirNative(const std::string& dir) {
     const std::wstring w = u8path(dir).wstring();
     ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+void runGame(WorkspaceState& st) {
+    std::string executablePath;
+    try {
+        const auto project = atlasProjectRoot(st);
+        if (project.empty() || st.prefabRoot.empty()) {
+            st.logging.status = "运行游戏失败：未找到当前项目目录";
+        } else {
+            const auto executable = (pr::clientMuiForProject(u8path(project)).parent_path() /
+                "bin64_m" / "JX3ClientX3DX64.exe").lexically_normal().make_preferred();
+            executablePath = executable.u8string();
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(executable, ec)) {
+                st.logging.status = "运行游戏失败：文件不存在或无法访问：" + executablePath;
+                if (ec) st.logging.status += "（错误码 " + std::to_string(ec.value()) + "）";
+            } else {
+                const auto directory = executable.parent_path().wstring();
+                std::wstring command = L"\"" + executable.wstring() + L"\"";
+                STARTUPINFOW startup{};
+                startup.cb = sizeof(startup);
+                startup.dwFlags = STARTF_USESHOWWINDOW;
+                startup.wShowWindow = SW_SHOWNORMAL;
+                PROCESS_INFORMATION process{};
+                if (CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0,
+                                   nullptr, directory.c_str(), &startup, &process)) {
+                    CloseHandle(process.hThread);
+                    CloseHandle(process.hProcess);
+                    st.logging.status = "已启动游戏：" + executablePath;
+                } else {
+                    const DWORD error = GetLastError();
+                    st.logging.status = "运行游戏失败（错误码 " + std::to_string(error) + "）：" + executablePath;
+                }
+            }
+        }
+    } catch (const std::exception& e) {
+        st.logging.status = "运行游戏失败：" + executablePath + "；" + e.what();
+    }
+    logLine(st, st.logging.status);
 }
 
 void openPrefabDirectory(WorkspaceState& st, const std::filesystem::path& source) {
