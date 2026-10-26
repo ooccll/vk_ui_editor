@@ -100,6 +100,15 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             recordUiControl(st, "menu-output-directory");
             ImGui::EndMenu();
         }
+        const bool svnMenuOpen = ImGui::BeginMenu("SVN");
+        recordUiControl(st, "menu-svn");
+        if (svnMenuOpen) {
+            if (ImGui::MenuItem("提交预制相关文件", nullptr, false, canRequestSvn(app, st, false))) requestSvn(app, st, false);
+            recordUiControl(st, "menu-svn-current");
+            if (ImGui::MenuItem("提交预制相关文件（所有分页）", nullptr, false, canRequestSvn(app, st, true))) requestSvn(app, st, true);
+            recordUiControl(st, "menu-svn-all");
+            ImGui::EndMenu();
+        }
         atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
         const bool runMenuOpen = ImGui::BeginMenu("运行");
         recordUiControl(st, "menu-run");

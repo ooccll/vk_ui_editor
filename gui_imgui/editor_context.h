@@ -3,6 +3,7 @@
 #include <functional>
 #include "editor_workspace_load.h"
 #include "editor_game_font.h"
+#include "editor_svn.h"
 
 namespace editor {
 struct PrefabRefreshService;
@@ -45,6 +46,7 @@ struct BackgroundJobs {
 };
 // One owner per GUI process. Modules receive it explicitly; no service locator.
 struct Application {
+    SvnState svn;
     PlatformState platform;
     ThemeState theme;
     GameFontSettings gameFont;

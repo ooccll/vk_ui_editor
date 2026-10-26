@@ -706,6 +706,15 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         st.canvas.zoom = action.value("zoom", st.canvas.zoom);
         st.canvas.pan.x = action.value("x", st.canvas.pan.x); st.canvas.pan.y = action.value("y", st.canvas.pan.y);
     } else if (op == "save") { if (!saveEditedPrefab(app, st)) error = st.panels.inspectorUi.error; }
+    else if (op == "svn-no-launch") app.svn.testNoLaunch = true;
+    else if (op == "svn-submit") requestSvn(app, st, action.value("all", false));
+    else if (op == "wait-svn") {
+        const auto until = GetTickCount64() + 60000;
+        while (app.svn.active && GetTickCount64() < until) {
+            pollWorkspaceTasks(app); app.workspaceLoader.poll(app); pollSvn(app); Sleep(10);
+        }
+        if (app.svn.active) error = "SVN test wait timed out";
+    }
     else if (op == "save-ccreator") saveAndGenerateCcreator(app, st);
     else if (op == "wait-ccreator") {
         auto& job = ccreatorExportState(app);
@@ -789,6 +798,8 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
         {"inspector", st.panels.showInspector}, {"inspectorDocked", st.panels.inspectorDocked}, {"selected", st.selection.selectedNodeId}, {"current", st.currentAbs},
         {"error", st.panels.inspectorUi.error}, {"events", st.automation.testEvents}, {"controls", controls}, {"running", running},
         {"ccreator", {{"busy", ccreatorExportBusy(app)}, {"starts", ccreatorExportState(app).starts}, {"result", ccreatorExportState(app).lastResult}}},
+        {"svn", {{"active", app.svn.active}, {"ok", app.svn.result.ok}, {"message", app.svn.result.message},
+            {"prefabCount", app.svn.prefabs.size()}, {"groupCount", app.svn.result.groups.size()}, {"log", app.svn.result.log}}},
         {"atlas", atlas::testState()},
         {"status", st.logging.status}, {"log", st.logging.log}, {"unsavedPopup", st.editing.unsavedPopup},
         {"saveErrorPopup", st.editing.saveErrorPopup}, {"saveError", st.editing.saveError},

@@ -860,9 +860,15 @@ void drawWorkspaceTabs(Application& app, WorkspaceState& st) {
 
 void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
     initializeWorkspaces(app, fallback);
-    pollAiTasks(app);
     auto& session = app.session;
     pollWorkspaceTasks(app);
+    if (app.svn.visible) {
+        app.workspaceLoader.poll(app);
+        pollSvn(app);
+        drawUi(app, activeWorkspace(app, fallback), running);
+        return;
+    }
+    pollAiTasks(app);
     if (session.approvedCloseId) { closeWorkspace(app, session.approvedCloseId); session.approvedCloseId = 0; }
     if (!session.pendingOrder.empty()) {
         auto rank = [&](uint64_t id) { return std::find(session.pendingOrder.begin(), session.pendingOrder.end(), id) - session.pendingOrder.begin(); };

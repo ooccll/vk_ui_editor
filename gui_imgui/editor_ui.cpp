@@ -160,6 +160,12 @@ void applyUiActions(Application& app, WorkspaceState& st) {
 } // namespace
 
 void drawUi(Application& app, WorkspaceState& st, bool& wantQuit) {
+    // Keep the event loop and background loads alive, but do not dispatch editing
+    // controls/shortcuts while the saved documents are being collected.
+    if (app.svn.visible) {
+        st.automation.testControls.clear();
+        beginMainWindow(); drawSvn(app, st); ImGui::End(); return;
+    }
     if (workspaceLoading(st)) {
         processDocumentAction(app, st, wantQuit);
         st.automation.testControls.clear();
@@ -178,6 +184,7 @@ void drawUi(Application& app, WorkspaceState& st, bool& wantQuit) {
     prepareUiFrame(app, st, wantQuit);
     beginMainWindow();
     drawMainMenu(app, st);
+    if (app.svn.visible) { drawSvn(app, st); ImGui::End(); return; }
     drawWorkspaceTabs(app, st);
     ImGui::PushID(static_cast<int>(st.workspaceId));
     const auto layout = beginWorkspaceColumns(app, st);
