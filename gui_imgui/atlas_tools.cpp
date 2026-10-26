@@ -1117,7 +1117,7 @@ void rebuildTreeRows(State& s) {
     for (const auto& dir : s.atlasDirs) {
         // Resolve defaults before computing visible rows. Drawing an arrow must
         // not turn an implicitly expanded branch into a collapsed one next frame.
-        s.treeOpen.try_emplace(dir, dir == s.atlasRoot || dir == s.textureRoot);
+        s.treeOpen.try_emplace(dir, dir == s.atlasRoot);
         TreeRow row;
         row.path = dir;
         const auto root = normalizedBrowserRoot(s, dir);

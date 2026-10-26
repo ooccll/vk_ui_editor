@@ -65,7 +65,18 @@ def main():
         assert_root_order(snapshot)
         assert snapshot["atlas"]["selectedDir"] == str(atlas_root)
         assert str(atlas_root) in snapshot["atlas"]["expandedDirectories"]
+        assert str(root) not in snapshot["atlas"]["expandedDirectories"]
+        assert "atlas-dir:Texture\\Existing" not in snapshot["controls"]
+        assert "atlas-dir:测试" in snapshot["controls"]
     assert not default["atlas"]["browserLoading"]
+
+    expanded = run("reopen_keeps_manual_texture_expansion",
+        click(3, "menu-atlas") + click(7, "menu-atlas-pack")
+        + click(12, "atlas-tree-toggle:Texture") + click(18, "atlas-close")
+        + click(24, "menu-atlas") + click(28, "menu-atlas-pack"))
+    assert expanded["atlas"]["selectedDir"] == str(atlas_root)
+    assert str(root) in expanded["atlas"]["expandedDirectories"]
+    assert "atlas-dir:Texture\\Existing" in expanded["controls"]
 
     reopened = run("reopen_keeps_texture_selection", opened(folder) + click(12, "atlas-close")
         + click(18, "menu-atlas") + click(22, "menu-atlas-pack") + [
@@ -89,9 +100,15 @@ def main():
     atlas.PREFABS.mkdir(parents=True)
     texture_only_root = texture_only_game / "client/mui/Texture"
     texture_only_root.mkdir(parents=True)
+    (texture_only_root / "Existing").mkdir()
     try:
         missing_atlas = run("missing_atlas_falls_back_to_texture", click(3, "menu-atlas") + click(7, "menu-atlas-pack")
-            + [action(15, "atlas-select-dir", path=str(texture_only_root / "Missing"))])
+            + [action(10, "atlas-checkpoint", label="initial"),
+               action(15, "atlas-select-dir", path=str(texture_only_root / "Missing"))])
+        snapshot = next(e for e in missing_atlas["events"] if e["op"] == "atlas-checkpoint")
+        assert snapshot["atlas"]["selectedDir"] == str(texture_only_root)
+        assert str(texture_only_root) in snapshot["atlas"]["expandedDirectories"]
+        assert "atlas-dir:Texture\\Existing" in snapshot["controls"]
         assert missing_atlas["atlas"]["selectedDir"] == str(texture_only_root)
         assert missing_atlas["atlas"]["textureSelected"]
     finally:
@@ -115,10 +132,11 @@ def main():
         assert abs(state["treeScrollY"]) < 1, state
         assert state["selectionReveals"] == 0, state
         assert state["selectedDir"] == str(atlas_root), state
-        assert {str(root), str(atlas_root)} <= set(state["expandedDirectories"]), state
+        assert str(atlas_root) in state["expandedDirectories"], state
+        assert str(root) not in state["expandedDirectories"], state
         assert str(scroll_dirs[0]) not in state["expandedDirectories"], state
-        assert "atlas-dir:Texture\\ZScroll00" in snapshot["controls"]
-        assert "atlas-dir:Texture\\ZScroll00\\Child" not in snapshot["controls"]
+        assert not any(key.startswith("atlas-dir:Texture\\") for key in snapshot["controls"])
+        assert "atlas-dir:测试" in snapshot["controls"]
         tree, top = snapshot["controls"]["atlas-directory-tree"], snapshot["controls"]["atlas-dir:Texture"]
         assert tree[1] <= top[1] < top[3] <= tree[3], (tree, top)
     assert not initial["atlas"]["browserLoading"]
@@ -153,6 +171,10 @@ def main():
     before, after = [e for e in switched["events"] if e["op"] == "atlas-checkpoint"]
     assert before["atlas"]["treeScrollY"] > 0, before["atlas"]
     assert after["atlas"]["selectedDir"] == str(other_atlas), after["atlas"]
+    assert str(other_atlas) in after["atlas"]["expandedDirectories"]
+    assert str(texture_only_root) not in after["atlas"]["expandedDirectories"]
+    assert not any(key.startswith("atlas-dir:Texture\\") for key in after["controls"])
+    assert "atlas-dir:Atlas" in after["controls"]
     assert abs(after["atlas"]["treeScrollY"]) < 1, after["atlas"]
     assert after["atlas"]["selectionReveals"] == before["atlas"]["selectionReveals"]
 
