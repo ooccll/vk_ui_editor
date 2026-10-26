@@ -431,6 +431,17 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         auto job=newJob(app,"atlas",view.workspaceId);job->cancellable=true;
         atlas::setExternalBusy(true);
         launchJob(app,job,[job,request,project,command]{auto progress=[job](const std::string& stage,int done,int total){std::lock_guard<std::mutex> lock(job->mutex);job->stage=stage;job->current=done;job->total=total;};return command=="atlas.refresh"?atlas::refreshAll(project,job->cancel,progress):atlas::run(request,job->cancel,progress);});return jobStarted(job);
+    } else if(command=="atlas.import" && atlas::isTextureDirectory(atlasProjectRoot(view),p.value("path",""))) {
+        requireHost(!atlas::editorBusy(),"已有资源任务正在运行","resource_busy");
+        const auto request=atlas::textureImportRequest(atlasProjectRoot(view),p.at("path"),p.at("inputs").get<std::vector<std::string>>(),p.value("overwrite",false));
+        const auto preview=atlas::inspect(request);
+        if(!preview.value("ok",false))return fail("preflight_failed",preview.value("error","Texture 导入预检失败"));
+        if(!request.overwrite&&!preview["existing"].empty())return fail("overwrite_required","目标 PNG 或 KTX 已存在，请确认覆盖后设置 overwrite=true");
+        for(const auto& target:preview["writes"])guardPath(app,target.get<std::string>());
+        auto job=newJob(app,"atlas",view.workspaceId);job->cancellable=true;
+        atlas::setExternalBusy(true);
+        launchJob(app,job,[job,request]{return atlas::run(request,job->cancel,[job](const std::string& stage,int done,int total){std::lock_guard<std::mutex> lock(job->mutex);job->stage=stage;job->current=done;job->total=total;});});
+        return jobStarted(job);
     } else if(command.rfind("atlas.",0)==0) {result=atlas::executeEditorCommand(command,p,atlasProjectRoot(view));if(result.value("ok",false)&&command!="atlas.configure")invalidateResourcePreviews(app,view,true);}
     else return fail("unknown_command","宿主未实现命令："+command);
     return result;
@@ -457,6 +468,7 @@ void connectCommandHost(Application& app,WorkspaceState& view,const std::string&
     for(auto it=state.jobs.begin();it!=state.jobs.end();)if(it->second->done)it=state.jobs.erase(it);else ++it;
     for(const auto& path:{app.ai.cwd,atlasProjectRoot(view),outputDir(),nodePngOutputDir()})try{grantPath(state,path,true);}catch(...){}
     const auto project=u8path(atlasProjectRoot(view));for(const auto& child:{"UIAtlas","UIAtlas2","Texture","Resource","assets"})try{const auto path=project/child;if(fs::is_directory(path))grantPath(state,path.u8string(),true);}catch(...){}
+    try{const auto path=atlas::textureRoot(atlasProjectRoot(view));if(!path.empty()&&fs::is_directory(u8path(path)))grantPath(state,path,true);}catch(...){}
     for(const bool pack:{true,false})try {
         const auto config=atlas::configuration(pack);if(config.value("ok",false)){
             for(const auto& root:config["allowed_roots"])grantPath(state,root.get<std::string>(),true);

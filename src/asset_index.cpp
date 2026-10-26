@@ -269,10 +269,9 @@ ProjectPaths detectProjectPaths(const std::string& prefabPath) {
 
     paths.projectRoot = projectRoot;
     const fs::path project = u8path(projectRoot);
-    const fs::path toolsRoot = project.parent_path().parent_path();
-    const fs::path repoRoot = toolsRoot.parent_path();
-    paths.clientMui = pathUtf8(repoRoot / "client" / "mui");
-    paths.atlasRoot = pathUtf8(repoRoot / "client" / "mui" / "UIAtlas2");
+    const fs::path clientMui = clientMuiForProject(project);
+    paths.clientMui = pathUtf8(clientMui);
+    paths.atlasRoot = pathUtf8(clientMui / "UIAtlas2");
     paths.prefabRoot = pathUtf8(project / "assets" / "Prefab");
     return paths;
 }

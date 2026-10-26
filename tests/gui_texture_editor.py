@@ -1,0 +1,199 @@
+"""Texture browser/import regression using isolated files and the real ASTC encoder."""
+import argparse
+import json
+from pathlib import Path
+import uuid
+
+from PIL import Image
+import gui_atlas_tools as atlas
+from gui_workspace_tabs import click, right_click
+from gui_ai_commands import command, tool, values as command_results
+
+
+def action(frame, op, **values):
+    return {"frame": frame, "op": op, **values}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", type=Path, default=atlas.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
+    exe = parser.parse_args().exe.resolve()
+    atlas.OUT = atlas.ROOT / "tests/out/gui_texture_editor" / uuid.uuid4().hex[:8]
+    atlas.GAME = atlas.OUT / "中文工程"
+    atlas.TOOLS = atlas.GAME / "tools/CocosCreator/project/Tools"
+    atlas.PROJECT = atlas.TOOLS.parent
+    atlas.MUI = atlas.GAME / "client/mui"
+    atlas.SOURCE = atlas.OUT / "输入图片"
+    atlas.PREFABS = atlas.PROJECT / "assets/Prefab"
+    atlas.fixture()
+    root = atlas.MUI / "Texture"
+    folder = root / "Existing"
+    folder.mkdir(parents=True)
+    Image.new("RGBA", (19, 11), (150, 80, 220, 180)).save(folder / "已有.png")
+    red, green, blue = atlas.SOURCE / "红色.png", atlas.SOURCE / "绿色.png", atlas.SOURCE / "子目录/蓝色.png"
+
+    def opened(path=folder):
+        return [action(2, "atlas-editor-open", directory=str(path))]
+
+    def run(name, actions, frames=40, **kw):
+        return atlas.run(exe, name, sorted(actions, key=lambda x: x["frame"]), frames=frames, **kw)
+
+    def imported(name, paths, destination=folder, extra=()):
+        return run(name, opened(destination) + [action(10, "atlas-add-files", paths=[str(p) for p in paths]),
+            *extra, action(28, "atlas-wait")])["atlas"]
+
+    first = run("browse_without_conversion", opened())
+    assert first["atlas"]["textureSelected"] and first["atlas"]["starts"] == 0
+    assert {str(root), str(atlas.PROJECT / "UIAtlas2")} <= set(first["atlas"]["atlasDirs"])
+    assert "atlas-start" not in first["controls"] and not first["atlas"]["canStart"]
+    assert not (folder / "已有.ktx").exists()
+    selected = run("preview_existing_png", opened() + [action(10, "atlas-select-image", path=str(folder / "已有.png"))])
+    assert selected["atlas"]["previewWidth"] == 19 and selected["atlas"]["previewHeight"] == 11
+
+    created = run("create_texture_directory", opened(root) + [action(8, "atlas-new-directory", name="New123")])
+    target = root / "New123"
+    assert target.is_dir() and created["atlas"]["selectedDir"] == str(target)
+    assert created["atlas"]["lastEdit"] == "已新建目录"
+    invalid = run("invalid_directory_name", opened(root) + [action(8, "atlas-new-directory", name="../Invalid")])
+    assert "名称" in invalid["atlas"]["error"] and not (atlas.MUI / "Invalid").exists()
+    duplicate = run("duplicate_directory", opened(root) + [action(8, "atlas-new-directory", name="New123")])
+    assert "已存在" in duplicate["atlas"]["error"]
+    modal = run("create_directory_context_menu", opened(root) + right_click(10, "atlas-dir:Texture")
+                + click(15, "atlas-new-directory") + click(20, "atlas-new-directory-name")
+                + [action(23, "text", value="UITest01")] + click(27, "atlas-new-directory-confirm"))
+    assert (root / "UITest01").is_dir() and modal["atlas"]["selectedDir"] == str(root / "UITest01")
+
+    converted = imported("automatic_multi_import", [red, green], target)
+    assert converted["result"]["ok"] and converted["result"]["completed"] == 2 and converted["starts"] == 1
+    for source, size in [(red, (13, 9)), (green, (16, 16))]:
+        assert (target / source.name).read_bytes() == source.read_bytes()
+        atlas.ktx(target / (source.stem + ".ktx"), *size)
+    assert not (atlas.PROJECT / "Texture").exists()
+    assert not list(target.glob("*.plist")) and not list(target.glob("*.meta"))
+    rollback_before = atlas.digest([target / "绿色.png", target / "绿色.ktx"])
+    with atlas.deny_replace(target / "绿色.png"):
+        failed = run("png_publish_failure_rolls_back_ktx", opened(target) + [action(10, "atlas-add-files", paths=[str(green)])]
+                     + click(20, "texture-overwrite") + [action(28, "atlas-wait")])["atlas"]["result"]
+        assert failed["failed"] == 1 and not failed["ok"]
+    assert atlas.digest([Path(p) for p in rollback_before]) == rollback_before
+
+    missing_tools = atlas.OUT / "MissingEncoder"
+    missing_tools.mkdir()
+    failed = run("missing_encoder_preserves_files", opened(target) + [action(10, "atlas-add-files", paths=[str(red)])],
+                 env={"PREFAB_PREVIEW_ATLAS_TOOLS": str(missing_tools)})["atlas"]
+    assert failed["starts"] == 0 and "缺少工具文件" in failed["error"]
+    assert atlas.digest([Path(p) for p in rollback_before]) == rollback_before
+
+    directory = root / "Directory"
+    directory.mkdir()
+    by_dir = run("directory_picker_auto_import", opened(directory) + [
+        action(8, "atlas-choice", paths=[str(atlas.SOURCE / "子目录")]),
+    ] + click(10, "atlas-add-files") + click(15, "atlas-add-directory-choice") + [action(28, "atlas-wait")])
+    assert by_dir["atlas"]["result"]["ok"]
+    atlas.ktx(directory / "蓝色.ktx", 7, 11)
+    dropped = root / "Dropped"
+    dropped.mkdir()
+    drop = run("drop_auto_import", opened(dropped) + [action(10, "drop-files", target="atlas-editor-thumbnails", paths=[str(red)]), action(28, "atlas-wait")])
+    assert drop["atlas"]["result"]["ok"]
+    atlas.ktx(dropped / "红色.ktx", 13, 9)
+
+    before = atlas.digest([target / "红色.png", target / "红色.ktx"])
+    pending = run("whole_batch_overwrite_preview", opened(target) + [action(10, "atlas-add-files", paths=[str(red), str(blue)])])
+    assert "texture-overwrite" in pending["controls"] and pending["atlas"]["starts"] == 0
+    assert not (target / "蓝色.ktx").exists() and atlas.digest([target / "红色.png", target / "红色.ktx"]) == before
+    cancelled = run("cancel_overwrite", opened(target) + [action(10, "atlas-add-files", paths=[str(red), str(blue)])] + click(20, "texture-overwrite-cancel"))
+    assert cancelled["atlas"]["starts"] == 0 and not (target / "蓝色.png").exists()
+    accepted = run("confirm_whole_batch", opened(target) + [action(10, "atlas-add-files", paths=[str(red), str(blue)])] + click(20, "texture-overwrite") + [action(28, "atlas-wait")])
+    assert accepted["atlas"]["result"]["completed"] == 2
+    atlas.ktx(target / "蓝色.ktx", 7, 11)
+
+    other = atlas.SOURCE / "重复"
+    other.mkdir()
+    Image.new("RGBA", (5, 5), "white").save(other / red.name)
+    conflict = imported("flatten_name_conflict", [red, other / red.name], folder)
+    assert conflict["starts"] == 0 and "冲突" in conflict["error"]
+    assert not (folder / red.name).exists()
+
+    bad = atlas.SOURCE / "坏图.png"
+    bad.write_bytes(b"invalid PNG")
+    partial = root / "Partial"
+    partial.mkdir()
+    (partial / bad.name).write_bytes(b"old PNG")
+    (partial / "坏图.ktx").write_bytes(b"old KTX")
+    result = run("bad_image_preserves_previous_pair", opened(partial) + [action(10, "atlas-add-files", paths=[str(red), str(bad)])] + click(20, "texture-overwrite") + [action(28, "atlas-wait")])["atlas"]["result"]
+    assert result["completed"] == 1 and result["failed"] == 1
+    assert (partial / bad.name).read_bytes() == b"old PNG" and (partial / "坏图.ktx").read_bytes() == b"old KTX"
+
+    big = atlas.SOURCE / "大图.png"
+    Image.new("RGBA", (1024, 1024), (30, 40, 70, 123)).save(big)
+    stopping = root / "Cancel"
+    stopping.mkdir()
+    (stopping / big.name).write_bytes(b"previous PNG")
+    (stopping / "大图.ktx").write_bytes(b"previous KTX")
+    result = run("cancel_running_conversion", opened(stopping) + [action(10, "atlas-add-files", paths=[str(big)])] + click(20, "texture-overwrite") + [action(23, "atlas-cancel"), action(28, "atlas-wait")])["atlas"]["result"]
+    assert result["cancelled"] and result["completed"] == 0
+    assert (stopping / big.name).read_bytes() == b"previous PNG" and (stopping / "大图.ktx").read_bytes() == b"previous KTX"
+
+    for suffix in [".png.meta", ".ktx.meta"]:
+        (target / ("红色" + suffix)).write_text(json.dumps({"uuid": "keep-uuid"}), encoding="utf-8")
+    renamed = run("rename_pair_and_meta", opened(target) + [action(10, "atlas-rename", path=str(target / "红色.png"), name="改名.png", confirm=True)])
+    assert not renamed["atlas"]["error"]
+    for suffix in [".png", ".ktx", ".png.meta", ".ktx.meta"]:
+        assert (target / ("改名" + suffix)).is_file() and not (target / ("红色" + suffix)).exists()
+    assert json.loads((target / "改名.png.meta").read_text()) == {"uuid": "keep-uuid"}
+    (target / "占用.ktx").write_bytes(b"orphan")
+    rejected = run("rename_sidecar_collision", opened(target) + [action(10, "atlas-rename", path=str(target / "改名.png"), name="占用.png", confirm=True)])
+    assert "已存在" in rejected["atlas"]["error"] and (target / "改名.png").exists()
+    run("delete_pair_and_meta", opened(target) + [action(10, "atlas-delete", path=str(target / "改名.png"))] + click(20, "atlas-delete-confirm"))
+    for suffix in [".png", ".ktx", ".png.meta", ".ktx.meta"]:
+        assert not (target / ("改名" + suffix)).exists()
+
+    for name, op, path, values in [
+        ("protect_texture_root", "atlas-delete", root, {}),
+        ("protect_atlas_root", "atlas-rename", atlas.PROJECT / "UIAtlas2", {"name": "Moved"}),
+        ("reject_outside_delete", "atlas-delete", red, {}),
+        ("reject_outside_create", "atlas-new-directory", atlas.MUI, {"name": "Outside"}),
+    ]:
+        result = run(name, opened(root) + [action(10, op, path=str(path), confirm=True, **values)])
+        assert result["atlas"]["error"] and root.is_dir() and red.is_file()
+    escaped = atlas.OUT / "Escaped"
+    escaped.mkdir()
+    atlas.junction(root / "Escape", escaped)
+    denied = run("reject_texture_junction_escape", opened(root) + [
+        action(10, "atlas-new-directory", path=str(root / "Escape"), name="Denied"),
+    ])
+    assert denied["atlas"]["error"] and not (escaped / "Denied").exists()
+
+    cmd = run("command_import_reports_running", opened(folder) + [
+        action(10, "atlas-command", command="atlas.import", parameters={"path": str(folder), "inputs": [str(green)]}),
+        action(11, "atlas-checkpoint", label="started"), action(28, "atlas-wait"),
+    ])
+    started = next(e for e in cmd["events"] if e["op"] == "atlas-checkpoint")
+    assert started["atlas"]["result"].get("status") == "running" or cmd["atlas"]["result"].get("completed") == 1
+    assert cmd["atlas"]["result"]["ok"]
+    ai_source = atlas.PROJECT / "assets/Texture/command.png"
+    ai_source.parent.mkdir(parents=True)
+    ai_source.write_bytes(green.read_bytes())
+    ai_target = root / "AIImport"
+    host = run("host_import_background_job", [action(3, "ai-prompt", text="创建目录并导入 Texture 图片"),
+        action(4, "ai-test-begin"), command(7, "atlas.create", {"path": str(root), "name": "AIImport"}),
+        command(11, "atlas.import", {"path": str(ai_target), "inputs": [str(ai_source)]}, record="texture"),
+        action(14, "wait", ms=500), tool(18, "wait_job", args={"timeoutMs": 10000}, jobFrom="texture"),
+        action(24, "ai-test-end")])
+    results = command_results(host)
+    assert all(r.get("ok") for r in results), results
+    assert results[1]["status"] == "running" and results[1]["jobId"]
+    assert results[2]["status"] == "succeeded" and results[2]["result"]["completed"] == 1
+    atlas.ktx(ai_target / "command.ktx", 16, 16)
+    back = run("switch_back_to_atlas", opened(folder) + [action(10, "atlas-select-dir", path=str(atlas.PROJECT / "UIAtlas2/测试"))])
+    assert not back["atlas"]["textureSelected"] and "atlas-start" in back["controls"]
+    (target / "Nested").mkdir()
+    searched = run("texture_search_and_navigation", opened(root) + [action(10, "atlas-tree-search", query="New123")])
+    assert "atlas-dir:Texture\\New123\\Nested" in searched["controls"]
+    switched = run("texture_tree_click", opened(root) + click(12, "atlas-dir:Texture\\New123"))
+    assert switched["atlas"]["selectedDir"] == str(target) and not switched["atlas"]["canStart"]
+    print("All Texture editor checks passed.", atlas.OUT, flush=True)
+
+
+if __name__ == "__main__":
+    main()

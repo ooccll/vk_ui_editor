@@ -8,7 +8,14 @@ struct Request {
     bool pack = true, recursive = false, overwrite = false, rightClick = false;
     std::vector<std::string> inputs;
     std::string output, name;
+    // Nonempty only for automatic Texture imports. Derive the allowed root from
+    // this project, and publish the original PNG beside its KTX.
+    std::string textureProject;
 };
+std::string textureRoot(const std::string& projectRoot);
+bool isTextureDirectory(const std::string& projectRoot, const std::string& path);
+Request textureImportRequest(const std::string& projectRoot, const std::string& output,
+                             const std::vector<std::string>& inputs, bool overwrite = false);
 using Progress = std::function<void(const std::string&, int, int)>;
 // Inspection only enumerates inputs and destinations; it never creates output files.
 ordered_json inspect(const Request& request);

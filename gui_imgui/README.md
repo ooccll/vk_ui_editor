@@ -299,6 +299,16 @@ Enter 提交、Esc 取消、点击其他区域（包括别的缩略图、目录�
 同名文件逐项确认覆盖。删除源图片或目录前需要确认，资源会移入 Windows 回收站。编辑完成后仍使用右键兼容的
 `AtlasPacker.exe` 流程，继续生成 META、JSON、KTX 并更新游戏索引。该弹窗不提供九宫格编辑，也不会修改九宫格元数据。
 目录树的单击/双击语义与清过滤后的滚动位置由 `python tests/gui_atlas_editor.py` 覆盖。
+弹窗左侧同时显示当前工程的 `client/mui/Texture`，与 `UIAtlas2` 并列浏览、搜索和预览。
+Texture 目录右键使用「新建目录」，名称沿用英文字母、数字限制；两个资源根目录均不可改名或删除。
+选中 Texture 或其子目录时不显示「打包图集」按钮。添加 PNG、选择目录或拖放后会立即后台转换 KTX，
+原 PNG 与同名 KTX 一起保存在选中目录；目录导入递归收集 PNG 后平铺，批内同名目标会报错。
+浏览已有图片不会触发转换。已有 PNG/KTX 在整批导入前统一确认覆盖；转换沿用 ASTC 6×6、exhaustive，
+显示进度并可取消，每张 PNG/KTX 成对提交，失败或取消恢复该张旧文件，保留此前成功输出。
+Texture 图片改名、移入回收站会同步处理同名 KTX 及已有 `.png.meta`、`.ktx.meta`，不生成新的 META。
+AI 的 `atlas.configure/create/import/rename/delete` 同样支持 Texture；`atlas.import` 返回后台任务，
+须通过任务查询确认转换完成，启动成功不代表文件已生成。独立「PNG转KTX」入口仍使用原有 Resource 流程。
+Texture 专项回归：`python tests/gui_texture_editor.py`，使用隔离工程及真实 ASTC 编码器。
 目录切换在下一帧绘制前提交；搜索双击按实际目标路径定位，并在后续帧确认目标可见及扫描完成后结束定位。
 新搜索、手动滚动/折叠或关闭弹窗会取消旧定位。图集纹理延迟到下一帧释放，避免仍待提交的绘制命令引用已释放的纹理。
 回归包含固定坐标双击、首次/再次搜索独立检查、扫描延迟与窗口缩放，以及同帧绘制后重命名的纹理释放断言；诊断记录保存在 `tests/out/gui_atlas_editor`。

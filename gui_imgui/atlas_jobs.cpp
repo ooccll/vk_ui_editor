@@ -1,4 +1,5 @@
 #include "atlas_jobs.h"
+#include "asset_index.h"
 #include "raster_image.h"
 #include "sha256.h"
 #include <windows.h>
@@ -193,6 +194,8 @@ std::vector<Entry> collect(const Request& request) {
 }
 Prepared prepare(const Request& request) {
     Prepared p; p.tools = tools();
+    if (!request.textureProject.empty() && (request.pack || request.rightClick))
+        throw std::runtime_error("Texture 导入不能执行图集打包");
     p.rightClick = request.pack && request.rightClick;
     if (p.rightClick) {
         if (request.inputs.size() != 1) throw std::runtime_error("右键兼容打包必须选择一个图集源目录");
@@ -227,12 +230,15 @@ Prepared prepare(const Request& request) {
     if (request.output.empty()) throw std::runtime_error("请选择保存目录");
     p.output = normalized(u8path(request.output));
     if (!fs::is_directory(p.output)) throw std::runtime_error("保存目录不存在：" + pathText(p.output));
-    const auto gameRoot = allowedRoot(p.tools, p.output, request.pack);
+    const bool textureImport = !request.textureProject.empty();
+    if (textureImport && (request.pack || request.rightClick || !isTextureDirectory(request.textureProject, pathText(p.output))))
+        throw std::runtime_error("Texture 导入只能保存到当前工程 client/mui/Texture 或其子目录");
+    const auto gameRoot = textureImport ? u8path(textureRoot(request.textureProject)) : allowedRoot(p.tools, p.output, request.pack);
     if (gameRoot.empty()) throw std::runtime_error(request.pack ?
         "图集只能保存到游戏 UIAtlas2、Resource 或其子目录" : "PNG转KTX只能保存到游戏 Resource 或其子目录");
     const auto project = p.tools.root.parent_path();
-    const auto sourceRoot = normalized(project / gameRoot.filename());
-    if (!inside(sourceRoot, project) || inside(sourceRoot, p.tools.mui))
+    const auto sourceRoot = textureImport ? normalized(gameRoot) : normalized(project / gameRoot.filename());
+    if (!textureImport && (!inside(sourceRoot, project) || inside(sourceRoot, p.tools.mui)))
         throw std::runtime_error("切图根目录超出Creator工程范围");
     p.sourceDirectory = normalized(sourceRoot / p.output.lexically_relative(gameRoot));
     if (request.pack) {
@@ -821,6 +827,25 @@ MetaSyncBatch syncCreatorMetas(const std::vector<std::string>& roots, MetaSyncSt
     batch.elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
     if (options.stats) { options.stats->visited += batch.stats.visited; options.stats->cacheHits += batch.stats.cacheHits; options.stats->checked += batch.stats.checked; }
     return batch;
+}
+std::string textureRoot(const std::string& projectRoot) {
+    if (projectRoot.empty()) return {};
+    return pathText(normalized(pr::clientMuiForProject(normalized(u8path(projectRoot))) / "Texture"));
+}
+bool isTextureDirectory(const std::string& projectRoot, const std::string& path) {
+    if (projectRoot.empty() || path.empty()) return false;
+    return inside(u8path(path), u8path(textureRoot(projectRoot)));
+}
+Request textureImportRequest(const std::string& projectRoot, const std::string& output,
+                             const std::vector<std::string>& inputs, bool overwrite) {
+    if (!isTextureDirectory(projectRoot, output)) throw std::runtime_error("目标目录不在当前工程 Texture 根目录内");
+    Request request; request.pack = false; request.recursive = true; request.inputs = inputs;
+    const auto entries = collect(request);
+    request.recursive = false; request.inputs.clear();
+    // Match the atlas browser's directory import: recursively collect, then flatten.
+    for (const auto& entry : entries) request.inputs.push_back(pathText(entry.source));
+    request.output = output; request.textureProject = projectRoot; request.overwrite = overwrite;
+    return request;
 }
 ordered_json configuration(bool pack, const std::string& preferred) {
     try {

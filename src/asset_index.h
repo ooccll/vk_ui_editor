@@ -12,6 +12,11 @@
 
 namespace pr {
 
+// Shared layout rule for an already located tools/CocosCreator/<project> root.
+inline fs::path clientMuiForProject(const fs::path& project) {
+    return project.parent_path().parent_path().parent_path() / "client" / "mui";
+}
+
 struct ProjectPaths {
     std::string projectRoot;
     std::string prefabRoot;
