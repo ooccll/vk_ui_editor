@@ -2281,7 +2281,8 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
                 drawReadOnlyPath(s, id.c_str(), target.get<std::string>(), record, true);
             }
         } else if (s.request.pack) {
-            ImGui::TextDisabled("当前目录没有可处理的 PNG 图片");
+            const bool hasImages = s.inputFiles.is_object() && s.inputFiles.value("ok", false) && s.inputFiles.value("count", 0) > 0;
+            ImGui::TextDisabled("%s", hasImages ? "无法准备打包，请查看下方错误信息" : "当前目录没有可处理的 PNG 图片");
         }
         ImGui::EndChild(); record("atlas-output-paths");
     }

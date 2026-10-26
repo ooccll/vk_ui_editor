@@ -106,11 +106,13 @@ inline Tool discover(Kind kind, const fs::path& projectRoot, const fs::path& ove
     Tool tool; tool.kind = kind;
     const auto registered = registeredExecutable(kind, services);
     if (!overrideRoot.empty()) tool.toolsRoot = fs::weakly_canonical(fs::absolute(overrideRoot));
-    else if (!registered.empty()) tool.toolsRoot = registered.parent_path().parent_path();
     else if (!projectRoot.empty()) tool.toolsRoot = fs::weakly_canonical(fs::absolute(projectRoot) / L"Tools");
+    else if (!registered.empty()) tool.toolsRoot = registered.parent_path().parent_path();
     else throw std::runtime_error("未找到右键工具配置或当前工程；请打开工程，或设置 PREFAB_PREVIEW_ATLAS_TOOLS 指向工程 Tools 目录");
     tool.executable = fs::weakly_canonical(tool.toolsRoot / L"TexUnpacker" / fileName(kind));
-    if (overrideRoot.empty() && !registered.empty()) tool.executable = registered;
+    // AtlasPacker resolves source/output roots relative to its own Tools directory.
+    // A valid shell registration belonging to another project must not select it.
+    if (overrideRoot.empty() && projectRoot.empty() && !registered.empty()) tool.executable = registered;
     tool.installed = samePath(tool.executable, registered);
     if (tool.installed) tool.executable = registered;
     return tool;

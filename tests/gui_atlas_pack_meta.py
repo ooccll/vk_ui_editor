@@ -1,13 +1,50 @@
 """Atlas pack META parity: four file META files, folder META, UUID and rollback."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import uuid
+import winreg
 
 from PIL import Image
 import gui_atlas_tools as atlas
+
+
+def atlas_registration():
+    commands = {}
+    for prefix in (r"Directory\shell", r"Directory\Background\shell", r"SystemFileAssociations\.png\shell"):
+        key = prefix + r"\Jx3KMUIGenAtlas\command"
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, key) as handle:
+            commands[key] = winreg.QueryValueEx(handle, "")[0]
+    return commands
+
+
+@contextmanager
+def preserve_atlas_registration():
+    # The real packer self-registers even when called on an isolated fixture.
+    # Refuse to start without a valid installer that can restore the prior registration.
+    before = atlas_registration()
+    original = Path(next(iter(before.values())).split('"')[1])
+    assert original.is_file(), original
+    for key, command in before.items():
+        argument = "%V" if "Background" in key else "%1"
+        assert command == f'"{original}" "{argument}"', command
+    try:
+        yield
+    finally:
+        if atlas_registration() != before:
+            context = os.environ.copy()
+            context["PREFAB_TEST_RESTORE_ATLAS"] = str(original)
+            # No input argument: restore shell registration only, never pack live assets.
+            subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                "$p = Start-Process -FilePath $env:PREFAB_TEST_RESTORE_ATLAS -Verb RunAs -WindowStyle Hidden -PassThru; "
+                "if (-not $p.WaitForExit(60000)) { throw 'Atlas registration restore timed out' }"],
+                env=context, check=True, timeout=90, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        assert atlas_registration() == before, "failed to restore the original AtlasPacker registration"
+        print("PASS original AtlasPacker registration restored", flush=True)
 
 
 def folder_meta(folder):
@@ -91,6 +128,21 @@ def main():
     atlas.SOURCE = atlas.OUT / "输入图片"
     atlas.PREFABS = atlas.PROJECT / "assets/Prefab"
     atlas.fixture()
+
+    # A different (valid) shell registration must not disable this project's 1/2 atlas.
+    source_preview = atlas.PROJECT / "UIAtlas2/1/2"
+    source_preview.mkdir(parents=True)
+    for source in (atlas.SOURCE / "红色.png", atlas.SOURCE / "绿色.png", atlas.SOURCE / "子目录/蓝色.png"):
+        shutil.copyfile(source, source_preview / source.name)
+    registration_before = atlas_registration()
+    preview = atlas.run(exe, "current_project_over_registered_project", [
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(source_preview)},
+        {"frame": 4, "op": "atlas-browser-wait"},
+    ], frames=12, env={"PREFAB_PREVIEW_ATLAS_TOOLS": ""})["atlas"]
+    assert preview["canStart"] and preview["starts"] == 0 and preview["inventory"]["count"] == 3, preview
+    assert preview["preview"]["ok"], preview
+    assert Path(preview["preview"]["targets"][0]) == atlas.MUI / "UIAtlas2/1/2.png", preview
+    assert atlas_registration() == registration_before, "read-only preview changed shell registration"
 
     output = atlas.MUI / "UIAtlas2/测试"
     packed = atlas.backend(exe, "normal_pack_meta", atlas.setup(2, output, name="图集"))
@@ -218,4 +270,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with preserve_atlas_registration():
+        main()

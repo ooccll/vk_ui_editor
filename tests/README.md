@@ -1253,7 +1253,7 @@ python tests/gui_atlas_pack_meta.py
 python tests/gui_atlas_tools.py
 ```
 
-安装测试使用内存注册服务和模拟安装器，覆盖已安装、未安装、失效或不完整注册、显式工具目录、授权取消、验证失败及缺失文件；不修改本机注册表。
+安装测试使用内存注册服务和模拟安装器，覆盖已安装、未安装、失效或不完整注册、显式工具目录、跨工程注册隔离、授权取消、验证失败及缺失文件；不修改本机注册表。
 控制台测试覆盖结束按键和取消整个子进程树；包装程序测试覆盖退出码为零却没有输出、截断 KTX、尺寸错误及线性/sRGB 格式。
 一致性测试用真实右键 `PNGToKTX.exe`，比较 `Img18Congratulation.png` 和透明中文 PNG 在右键、Texture 导入、独立转换三个入口的完整 KTX SHA-256。
 可以用 `--source` 指定另一张 PNG；原文件只读，测试文件保存在 `tests/out/gui_rightclick_ktx`，并检查运行前后右键注册内容一致。
@@ -1271,5 +1271,6 @@ Texture 额外产生两个文件 META。
 重复打包 UUID 与九宫格/自定义字段保留、由 PLIST META 重建 JSON `centerRect`、META 发布失败或坏 META 时整批回滚、
 新输出目录 folder META，以及 Resource 不生成 META。右键兼容打包使用隔离的 `RightClickTools`（复制真实 `AtlasPacker.exe`，
 联接 TexturePacker/Astcenc），等待目录扫描完成后验证 8 个成品文件和目录 META，不写真实工程。
+真实 AtlasPacker 会自注册右键菜单：此测试要求运行前存在有效注册，并在 `finally` 中通过原安装器无参数恢复、核对原注册（可能出现系统授权窗口），防止测试目录留在日常工具配置中。
 普通与右键打包通过仅 debug 可用的阶段取消注入，验证 META 生成时取消能正常返回、恢复旧图集及索引，
 并在取消后继续操作界面和重新打包；元数据自动同步仍由 `atlas_meta_sync_test` 验证专用取消状态。

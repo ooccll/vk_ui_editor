@@ -53,6 +53,18 @@ int main(int argc, char** argv) {
             const auto overridden = discover(kind, project, overrideRoot, services);
             check(!overridden.installed && samePath(overridden.executable, overrideExe) && installs == 1,
                   "explicit tools directory ignored or installed during discovery");
+            registerTool(overrideExe);
+            const auto foreignRegistry = registry;
+            tool = discover(kind, project, {}, services);
+            check(samePath(tool.executable, exe) && samePath(tool.toolsRoot, tools) && !tool.installed,
+                  "another project's shell registration hijacked the current project's tools");
+            check(registry == foreignRegistry && installs == 1, "project discovery modified shell registration");
+            check(samePath(discover(kind, {}, {}, services).executable, overrideExe), "no-project registry fallback lost");
+            const auto missingProject = root / "missing-project";
+            const auto missingTool = discover(kind, missingProject, {}, services);
+            check(missingTool.toolsRoot == fs::weakly_canonical(missingProject / "Tools") && !missingTool.installed,
+                  "missing project tools silently fell back to another project");
+            registerTool(exe);
             const auto savedCommand = registry[registrationKeys(kind)[0]];
             registry[registrationKeys(kind)[0]] += L" --unexpected";
             check(!discover(kind, project, {}, services).installed, "malformed registration accepted");

@@ -260,11 +260,12 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 “PNG转KTX”选择图片或目录、选择游戏 `Resource` 或其子目录后，点击“确认生成”才开始批量转换。
 默认保存目录为游戏 `Resource`，原PNG同步保存到 `tools/CocosCreator/project/Resource` 下的对应位置。
 输出沿用原图片名；递归处理时保留相对各输入目录的层级，单独选择的图片放在输出目录根层。
-转换直接调用当前右键菜单的 `PNGToKTX.exe`，编码器及参数由该程序决定（当前为线性 ASTC 6×6、`exhaustive`）。任务显示阶段与文件进度并支持取消；
+转换直接调用所选工程工具目录的 `PNGToKTX.exe`，编码器及参数由该程序决定（当前为线性 ASTC 6×6、`exhaustive`）。任务显示阶段与文件进度并支持取消；
 每张PNG及其KTX成对发布，失败和取消恢复该张的旧文件，保留此前已完成的新输出。
 
 工具分别检查图集打包、PNG转KTX的 Windows 右键菜单及其程序路径；也可设置 `PREFAB_PREVIEW_ATLAS_TOOLS` 指定工程 `Tools` 目录。
-右键注册缺失、不完整或路径失效时，从当前 Creator 工程的 `Tools/TexUnpacker` 查找 `AtlasPacker.exe` 或 `PNGToKTX.exe`。
+工具路径按显式 `PREFAB_PREVIEW_ATLAS_TOOLS`、当前 Creator 工程的 `Tools`、未打开工程时的右键注册顺序选择。
+当前工程已确定时，其他工程的有效右键注册也不会覆盖当前工程；工具缺失时明确报错。
 浏览目录、读取配置和预检不执行安装；实际启动任务时才以管理员权限无参数启动对应安装程序，等待系统授权和安装窗口结束。
 安装成功以重新读取右键注册项及验证目标 EXE 为准，不以安装程序退出码为准；安装文件缺失、授权取消或注册失败会停止任务。
 取消安装期间的任务会阻止后续资源处理；已经打开的系统安装窗口需结束后任务才退出。成功安装后自动继续原任务。
