@@ -128,7 +128,7 @@ def main():
             snapshots = [e for e in r['events'] if e['op'] == 'svn-layout']
             assert len(snapshots) == 5
             rect = snapshots[0]['svn-dialog']
-            assert abs(rect[2] - rect[0] - 620 * scale) <= 1 and abs(rect[3] - rect[1] - 240 * scale) <= 1, rect
+            assert abs(rect[2] - rect[0] - 420 * scale) <= 1 and abs(rect[3] - rect[1] - 160 * scale) <= 1, rect
             button = snapshots[0]['svn-stop']
             assert button[0] > (rect[0] + rect[2]) / 2 and button[3] <= rect[3]
             for s in snapshots:

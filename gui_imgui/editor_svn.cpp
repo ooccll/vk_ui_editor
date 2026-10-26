@@ -145,7 +145,7 @@ void drawSvn(Application& app, WorkspaceState& st) {
     if (!job.visible) return;
     const char* title = "SVN 提交###svn-progress";
     if (!ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
-    ImGui::SetNextWindowSize(ImVec2(620 * app.theme.scale, 240 * app.theme.scale), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(420 * app.theme.scale, 160 * app.theme.scale), ImGuiCond_Always);
     ImGui::SetNextWindowPos(ui::modalCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar)) return;
 #ifdef EDITOR_ENABLE_GUI_TESTS
