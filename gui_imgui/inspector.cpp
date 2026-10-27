@@ -86,9 +86,11 @@ float luaVariableNameOffset(size_t count, float scale) {
     return ImGui::CalcTextSize("-").x + 2 * ImGui::GetStyle().FramePadding.x +
         ImGui::CalcTextSize(lastIndex.c_str()).x + 6 * scale;
 }
+bool luaTableMemberList(const std::string& ownerType, const std::string& path) {
+    return ownerType == "cc.LuaVariableTable" && path == "/luaVariableTable";
+}
 bool luaVariableList(const std::string& ownerType, const std::string& path) {
-    return (ownerType == "cc.LuaBind" && path == "/variables") ||
-        (ownerType == "cc.LuaVariableTable" && path == "/luaVariableTable");
+    return (ownerType == "cc.LuaBind" && path == "/variables") || luaTableMemberList(ownerType, path);
 }
 void fitPropertyComboOptions(float textWidth) {
     const auto& style = ImGui::GetStyle();
@@ -1952,10 +1954,11 @@ void Inspector::drawReferenceDropChoice() {
 }
 void Inspector::drawLuaBindingHeaders(int id, const std::string& path, size_t count,
                                       const char* nameCaption, const char* valueCaption, bool group) {
+    const float indent = luaTableMemberList(objectType(document_->doc.arr[id]), path) ? ImGui::GetStyle().IndentSpacing : 0;
     ImGui::TableNextRow();
     for (int column = 0; column < 2; ++column) {
         ImGui::TableSetColumnIndex(column);
-        if (column == 0) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + luaVariableNameOffset(count, scale_) +
+        if (column == 0) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent + luaVariableNameOffset(count, scale_) +
             (group ? ImGui::GetTreeNodeToLabelSpacing() : 0));
         const auto caption = inspectorLabel(column == 0 ? nameCaption : valueCaption, language_);
         ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(caption.c_str());
@@ -1974,6 +1977,8 @@ void Inspector::drawLuaBindingRow(int id, const std::string& path, const Propert
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3 * scale_, ImGui::GetStyle().ItemSpacing.y));
     ImGui::BeginDisabled(p.readOnly);
     ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    if (luaTableMemberList(objectType(document_->doc.arr[id]), arrayPath))
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetStyle().IndentSpacing);
     const float nameX = ImGui::GetCursorPosX() + luaVariableNameOffset(count, scale_) +
         (group ? ImGui::GetTreeNodeToLabelSpacing() : 0);
     ImGui::AlignTextToFramePadding();
@@ -2113,7 +2118,8 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     }
     const bool fallbackTips = objectType(document_->doc.arr[id]) != "cc.Widget";
     ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
-    if (depth) ImGui::Indent(depth * 8.0f * scale_);
+    const float indent = luaTableMemberList(ownerType, arrayPath) ? ImGui::GetStyle().IndentSpacing : depth * 8.0f * scale_;
+    if (indent) ImGui::Indent(indent);
     if (removeIndex >= 0) {
         ImGui::BeginDisabled(p.readOnly);
         if (ImGui::SmallButton("-")) actions_.push_back({id, arrayPath, nullptr, true, removeIndex, p.type});
@@ -2150,7 +2156,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     record(fieldId(id, path) + ":label");
     propertyLabels[fieldId(id, path) + ":label"] = label;
     itemTooltip(p.tooltip.empty() ? (fallbackTips ? originalLabel : "") : p.tooltip, scale_);
-    if (depth) ImGui::Unindent(depth * 8.0f * scale_);
+    if (indent) ImGui::Unindent(indent);
     ImGui::TableSetColumnIndex(1);
     const bool spriteFrameReference = reference && p.type == "cc.SpriteFrame";
     ImGui::BeginDisabled(p.readOnly && !nodeReference && !spriteFrameReference);

@@ -81,6 +81,9 @@ def main():
                 prefix = f"4:/variablesTable/{index}"
                 row(report, [prefix + ":remove", prefix + ":label", f"{obj}:/tableName",
                              f"{obj}:/luaVariableTable:add"], scale)
+                controls = report["controls"]
+                assert controls[f"{obj}:/luaVariableTable/0:remove"][0] >= controls[prefix + ":remove"][0] + 16 * scale
+                assert controls[prefix + ":remove"][0] == controls["4:/constVariables/0:remove"][0]
             assert "14:/type" not in report["controls"] and "16:/type" not in report["controls"]
 
     collapsed = run("collapse_group", click(10, "4:/variablesTable/0:expand"))
