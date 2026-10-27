@@ -190,6 +190,11 @@ void PssPicker::tick() {
 }
 bool PssPicker::receive(const pr::SfxFrameResult& result,const std::shared_ptr<pr::SfxPreview>& service) {
     auto& p=*impl_;
+    if (p.open && service == p.service && (result.sourceChanged || result.workerStopped)) {
+        ++p.generation; p.error = result.error; p.status = "预览已停止";
+        p.playing = p.inFlight = p.preparePending = p.prepared = p.renderPending = false;
+        p.clearImage(); return true;
+    }
     if(!p.open || service!=p.service || result.request.target!=p.target || result.request.workspace!=p.workspace ||
         result.request.node!=p.node || result.request.generation!=p.generation || result.request.pssPath!=p.pending)return false;
     if(result.request.operation=="cancel")return true;

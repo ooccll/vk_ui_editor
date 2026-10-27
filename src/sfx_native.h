@@ -9,7 +9,8 @@ public:
     NativeSfxRenderer();
     ~NativeSfxRenderer();
     bool render(const SfxFrameRequest&, Image&, std::vector<std::string>&, std::string&,
-                const std::function<bool()>& cancelled = {});
+                const std::function<bool()>& cancelled = {},
+                const std::function<bool(bool)>& cacheProgress = {});
     nlohmann::json timings() const;
 private:
     struct Impl;

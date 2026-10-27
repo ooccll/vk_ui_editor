@@ -93,7 +93,7 @@ build/sfx_preview_test.exe
 python tests/gui_sfx_isolation.py
 
 # 可选集成验证，要求本机已验证版本的 G:/HD/sword3-products/client：
-zig c++ -std=c++17 -O2 -I. -Isrc tests/sfx_native_worker_test.cpp src/sfx_preview.cpp src/sfx_native.cpp src/win_process.cpp -luser32 -o build/sfx_native_worker_test.exe
+zig c++ -std=c++17 -O2 -I. -Isrc tests/sfx_native_worker_test.cpp src/sfx_preview.cpp src/sfx_native.cpp src/sfx_cache.cpp src/win_process.cpp -luser32 -o build/sfx_native_worker_test.exe
 build/sfx_native_worker_test.exe
 python tests/gui_sfx_native.py
 python tests/gui_sfx_startup.py
@@ -119,3 +119,58 @@ GUI 原生回归从早期播放时间拖到固定时间并暂停，验证实际�
 GUI 中文特效回归的播放请求约 19–25ms，连续重播和停止后播放均只有一次引擎启动。
 这些是本机样本，不是所有资源的性能承诺。自动化报告的 `sfxTimings`、`sfxEngines`、`firstFrameMs`
 分别记录请求阶段、会话进程数和首次 UI 帧时间，可用于复测。
+
+
+## 客户端文件占用与 DLL 副本（2026-10-27）
+
+特效工作进程从 `%LOCALAPPDATA%/vk_ui_editor/cache/sfx/<客户端路径 SHA-256>/<版本 SHA-256>/bin64/`
+加载 DLL。版本身份由依赖相对路径及内容 SHA-256 组成，`manifest.json` 保存依赖来源、大小、时间和哈希。
+仅复制两个入口 DLL 的递归普通/延迟导入及原生预热、播放实测的动态依赖，不复制整个客户端。
+当前本机客户端共 91 个 DLL、171,580,296 字节（约 164 MiB）；随客户端版本变化。
+
+准备发生在后台工作进程中，使用单独的 120 秒缓存预算，原有引擎响应预算仍为 15 秒。
+每次准备校验源文件和已有副本；源文件在准备中变化则失败。暂存完整且校验成功后才发布版本。
+源文件读取允许共享读、写、删除；复制失败、缺失依赖、损坏且仍被占用的缓存均报错，不回退原 DLL。
+同一客户端缓存准备通过互斥锁串行化；租约保护活动版本，最多保留最新两个完整版本及正在使用的版本。
+缓存清理校验路径归属、版本目录和重解析点；清理失败仅记录诊断，不触及客户端目录。
+
+DLL 搜索目录仅包含缓存依赖目录和 Windows 系统目录。引擎初始化、资源加载和出帧时检查模块路径；
+若仍加载客户端原 DLL，停止工作进程并报告该文件。引擎 DLL 与租约均保留至工作进程退出。
+Python 文件和引擎工作日志沿用私有工作目录；引擎资源根仍指向客户端。
+
+服务线程空闲时每两秒检查依赖大小/修改时间，每次发请求前也检查。发现变化或缺失会停止旧进程，
+清除同一客户端各工作区和 PSS 弹窗的粒子画面，保留“客户端引擎已更新，更新完成后点击播放重载”提示。
+只有明确播放/重试才重新准备版本，不自动恢复播放。若更新程序保留文件大小和修改时间，运行中轮询
+不能识别这类内容变化；重新启动工作进程时仍会重新计算内容哈希。
+
+字体的 native/FreeType/可选 Skia 文件加载改为内存数据，读取完成即关闭原字体，缓存对象继续使用原字节。
+本轮不实现字体热更新；系统 GDI 字体和 BMFont 路由保持原行为。
+
+验证入口：
+
+```powershell
+powershell.exe -NoProfile -File tools/build_sfx_tests.ps1
+# 需要已构建的 debug GUI 和本机高清客户端；只改动生成的测试客户端 DLL 副本：
+powershell.exe -NoProfile -File tools/build_sfx_tests.ps1 -Native
+python tests/gui_sfx_native.py
+python tests/gui_sfx_startup.py
+python tests/gui_sfx_isolation.py
+python tests/gui_pss_picker.py
+# 可选 Skia 的字体源文件释放验证：
+$env:PREFAB_PREVIEW_SKIA_DLL = (Resolve-Path third_party/skia/libSkiaSharp.dll).Path
+gui_imgui/build/native_text_raster_test.exe --skia
+```
+
+`gui_sfx_cache_update.py` 在系统临时目录 `VkUiSfxUpdate` 中生成带标记的测试客户端，DLL 为独立副本，
+资源目录通过 junction 引用已安装客户端；只替换测试副本的 DLL。测试包含空闲更新、原文件重命名/删除、
+新版本重载、GUI 清除画面和提示保留，并验证重播恢复。
+
+DLL 和字体解除占用不等于整个客户端不存在其他文件占用。原生引擎仍可能持有模型、资源包或自己的日志文件；
+本机预览采集中曾观察到客户端模型文件及 `logs/LastShader.report` 的打开句柄，需要按具体资源另行核对共享方式。
+
+
+本轮最终审计：受测进程中 77 个已加载客户端 DLL 全部来自缓存，原客户端 DLL 模块数为 0。
+`python tests/sfx_handle_audit.py`（需要 psutil）生成模块和打开文件清单，以及只请求句柄、不执行写入/删除的共享访问探测。
+本机 `A021.mdl` 与 `LastShader.report` 的探测允许写入，但删除请求返回共享冲突；这些资源仍不在本次解除占用范围内。
+原 DLL 的写入冲突另外定位到正在运行的 `JX3ClientX64.exe`，受测工具退出后冲突仍存在；验证没有结束游戏进程。
+测试客户端的 DLL 则已实际通过运行中重命名、替换和删除，并完成原生及 GUI 重载回归。

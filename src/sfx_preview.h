@@ -24,7 +24,7 @@ struct SfxFrameRequest {
     bool perspective = false, loop = true;
 };
 
-enum class SfxPreviewState { idle, starting, preparing, rendering, ready, failed };
+enum class SfxPreviewState { idle, starting, caching, preparing, rendering, ready, failed };
 const char* sfxPreviewStateName(SfxPreviewState state);
 nlohmann::json sfxRequestJson(const SfxFrameRequest& request);
 bool parseSfxRequest(const nlohmann::json& json, SfxFrameRequest& request, std::string& error);
@@ -36,6 +36,8 @@ struct SfxFrameResult {
     double duration = 1.0;
     std::vector<double> referenceBounds;
     std::string error;
+    bool sourceChanged = false; // Session-wide invalidation, independent of node/target identity.
+    bool workerStopped = false;
     std::vector<std::string> warnings;
     double elapsedMs = 0;
     nlohmann::json timings = nlohmann::json::object();

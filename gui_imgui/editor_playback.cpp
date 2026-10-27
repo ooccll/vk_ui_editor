@@ -231,6 +231,23 @@ void tickSfxPlayback(Application& app, WorkspaceState& startup, bool fixedStep) 
             if (entry.service->engineReady()) app.session.lastSfxRoot = pair.first;
             pr::SfxFrameResult result;
             if (!entry.service->poll(result)) continue;
+            if (result.workerStopped || result.sourceChanged) {
+                entry.error = result.error;
+                for (auto& owner : app.session.workspaces) {
+                    auto& view = *owner;
+                    view.panels.inspectorUi.pssPicker().receive(result, entry.service);
+                    if (view.playback.sfxService != entry.service) continue;
+                    ++view.playback.sfxGeneration;
+                    view.playback.sfxPlaying = view.playback.sfxRequested = false;
+                    view.playback.sfxWasRequested = view.playback.sfxRetry = false;
+                    view.playback.sfxPrepared = view.playback.sfxPreparePending = false;
+                    view.playback.sfxFrame = pr::Image();
+                    view.playback.sfxRequestKey.clear();
+                    view.playback.sfxBackendError = result.error;
+                    view.preview.previewInvalidated = true;
+                }
+                continue;
+            }
             auto timing = ordered_json::parse(result.timings.dump());
             timing["operation"] = result.request.operation; timing["elapsedMs"] = result.elapsedMs;
             timing["workspace"] = result.request.workspace; timing["generation"] = result.request.generation; timing["target"] = result.request.target;
@@ -268,7 +285,7 @@ void tickSfxPlayback(Application& app, WorkspaceState& startup, bool fixedStep) 
         }
         // Only the active tab may enqueue speculative preparation.
         auto& selected = activeWorkspace(app, st);
-        if (selected.playback.sfxPreparePending && !selected.playback.sfxRequested && selected.playback.sfxService && GetTickCount64() >= selected.playback.sfxPrepareAt) {
+        if (!selected.panels.inspectorUi.pssPicker().isOpen() && selected.playback.sfxPreparePending && !selected.playback.sfxRequested && selected.playback.sfxService && GetTickCount64() >= selected.playback.sfxPrepareAt) {
             selected.playback.sfxPreparePending = false;
             if (selected.playback.sfxService->state() != pr::SfxPreviewState::failed) {
                 auto request = selected.playback.sfxCandidate; request.operation = "prepare";

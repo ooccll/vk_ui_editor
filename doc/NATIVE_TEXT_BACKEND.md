@@ -50,3 +50,13 @@ python tests/gui_ai_text_facts_regressions.py --text-backend native
 本轮本地验证：FreeType/GDI 路由与资源生命周期 2866 项、`native` 的 GPU 准备/即时绘制一致性约 2.34 万项、
 独立 EXE 的系统字体/显式 TTF/RichText、文字事实四组回归、普通 GPU 预览及编辑撤销均通过。
 发布版大小为 7,979,520 字节（约 7.98 MB / 7.61 MiB），之前内嵌 Skia 的版本为 21,383,680 字节。
+
+
+## 字体源文件释放（2026-10-27）
+
+FreeType/native 的显式字体统一使用 `FT_New_Memory_Face`，字体字节与 Face 同生命周期，销毁时先释放 Face。
+可选 Skia 使用 `sk_data_new_with_copy` / `sk_fontmgr_create_from_data`，不再通过文件路径创建 Typeface。
+读取后即关闭原文件，不生成字体磁盘副本，也不改变字号、字库索引或栅格化参数。
+
+`native_text_raster_test.exe` 覆盖中文路径的字体读取、Face 存活期间源文件重命名/替换/删除，
+以及随后使用新字号和新字形继续绘制。传入 `--skia` 额外验证外部 Skia 后端（需设置 DLL 路径）。

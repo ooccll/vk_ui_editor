@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <stdexcept>
 #include <thread>
+#include <fstream>
+#include <filesystem>
 
 namespace pr {
 Image::Image(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
@@ -18,11 +20,21 @@ Image::Image(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 double estimateSfxDuration(const std::string&, const std::string&) { return 3.0; }
 std::vector<double> sfxReferenceBounds(const std::string&, const std::string&) { return {-10,-20,30,40}; }
 // Test-only native renderer double: fault injection never enters production code.
-struct NativeSfxRenderer::Impl { int prepared = 0, cancelled = 0; };
+struct NativeSfxRenderer::Impl { int prepared = 0, cancelled = 0; nlohmann::json sources=nlohmann::json::array(); };
 NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
 NativeSfxRenderer::~NativeSfxRenderer() = default;
-nlohmann::json NativeSfxRenderer::timings() const { return {{"prepared", impl_->prepared}, {"cancelled", impl_->cancelled}}; }
-bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>&, std::string& error, const std::function<bool()>& cancelled) {
+nlohmann::json NativeSfxRenderer::timings() const { return {{"prepared", impl_->prepared}, {"cancelled", impl_->cancelled}, {"sourceFiles",impl_->sources}}; }
+bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>&, std::string& error, const std::function<bool()>& cancelled, const std::function<bool(bool)>& cacheProgress) {
+    if (r.pssPath == "cache-slow") {
+        cacheProgress(true); Sleep(400); cacheProgress(false);
+    }
+    if (r.pssPath == "watch-source" && impl_->sources.empty()) {
+        const auto path=std::filesystem::u8path(r.clientRoot)/"watch.dll";
+        WIN32_FILE_ATTRIBUTE_DATA a{};
+        if(!GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&a)){error="missing source";return false;}
+        impl_->sources.push_back({{"path",path.u8string()},{"size",(uint64_t(a.nFileSizeHigh)<<32)|a.nFileSizeLow},
+            {"time",(uint64_t(a.ftLastWriteTime.dwHighDateTime)<<32)|a.ftLastWriteTime.dwLowDateTime}});
+    }
     if (r.clientRoot.find("missing-prefab-client") != std::string::npos) {
         error = "missing test client"; return false;
     }
@@ -138,6 +150,33 @@ int main(int argc, char** argv) {
         removedBackend.request(r); result = wait(removedBackend);
         check(!result.error.empty() && removedBackend.launches() == 0, "removed backend must not launch");
         r.backend = "client"; r.clientRoot = "client";
+        {
+            pr::SfxPreview caching(100);
+            r.pssPath="cache-slow";caching.request(r);result=wait(caching);
+            check(result.error.empty()&&!result.image.empty(),"cache preparation consumed engine response timeout");
+        }
+        {
+            const auto root=std::filesystem::absolute("tests/out/sfx_watcher")/std::to_string(GetCurrentProcessId());
+            std::filesystem::create_directories(root);
+            const auto source=root/"watch.dll";
+            {std::ofstream file(source);file<<"old";}
+            r.clientRoot=root.u8string();r.pssPath="watch-source";
+            pr::SfxPreview watching;watching.request(r);result=wait(watching);
+            check(result.error.empty(),"watcher initialization");
+            // Idle update must publish an invalidation without another render request.
+            {std::ofstream file(source);file<<"new content";}
+            result=wait(watching);
+            check(result.sourceChanged && result.workerStopped && result.image.empty() && !watching.engineReady(),"idle update did not stop worker");
+            watching.request(r);result=wait(watching);
+            check(result.sourceChanged && watching.launches()==1,"update implicitly restarted the worker");
+            watching.retry(r);result=wait(watching);
+            check(result.error.empty() && !result.sourceChanged && watching.launches()==2,"explicit update reload failed");
+            std::filesystem::remove(source);
+            watching.request(r);result=wait(watching);
+            check(result.sourceChanged && result.workerStopped,"missing source accepted before rendering");
+            watching.stop();std::filesystem::remove(root);
+        }
+        r.clientRoot="client";r.pssPath="test";
         pr::Image exported; std::vector<std::string> warnings; std::string exportError;
         check(pr::renderClientSfxFrame(r, exported, warnings, exportError) && !exported.empty(), "native export entry");
         std::puts("PASS lazy startup, frame transfer, reuse, errors, crash, restart, timeout, cancel, missing DLL, validation");

@@ -1,4 +1,5 @@
 #include "sfx_native.h"
+#include "sfx_cache.h"
 #include "sfx_render.h"
 #include "win_process.h"
 #include <algorithm>
@@ -67,6 +68,8 @@ void preparePython(const std::filesystem::path& root) {
 
 struct NativeSfxRenderer::Impl {
     std::function<bool()> cancelled;
+    std::function<bool(bool)> cacheProgress;
+    SfxDllCache cache;
     void checkCancelled() { if (cancelled && cancelled()) throw Cancelled{}; }
     nlohmann::json metrics = nlohmann::json::object();
     HMODULE dll = nullptr;
@@ -89,7 +92,6 @@ struct NativeSfxRenderer::Impl {
     uint64_t workspace = 0, generation = 0, target = 0;
     int node = -1;
     HWND outputHwnd = nullptr;
-    std::filesystem::file_time_type dllStamp, adapterStamp;
     using Step = HRESULT (*)(void*);
     Step frame = nullptr, tick = nullptr, windowFrame = nullptr, begin = nullptr, end = nullptr;
     HRESULT (*now)(void*, UINT) = nullptr;
@@ -109,20 +111,27 @@ struct NativeSfxRenderer::Impl {
         const auto started = GetTickCount64();
         root = r.clientRoot; width = r.width; height = r.height;
         const auto base = std::filesystem::u8path(root);
-        const auto bin = base / "bin64";
-        if (!std::filesystem::is_regular_file(bin / "KG3DEngineDX11EX64.dll"))
-            throw std::runtime_error("客户端特效引擎 DLL 不存在: " + root + "/bin64/KG3DEngineDX11EX64.dll");
-        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        if (cacheProgress) cacheProgress(true);
+        try { cache.prepare(base, [&] { return cacheProgress && cacheProgress(true); }); }
+        catch (...) { if (cacheProgress) cacheProgress(false); throw; }
+        metrics["cachePrepareMs"] = GetTickCount64() - started;
+        if (cacheProgress) cacheProgress(false);
+        const auto bin = cache.bin();
+        // Only our version directory and Windows system directories participate in DLL lookup.
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_USER_DIRS | LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!AddDllDirectory(bin.c_str())) throw std::runtime_error("设置客户端 DLL 搜索目录失败");
+        std::set<std::filesystem::path> dependencyDirs;
+        for (const auto& source : cache.sources()) dependencyDirs.insert((bin / std::filesystem::u8path(source.at("relative").get<std::string>())).parent_path());
+        for (const auto& dir : dependencyDirs) if (dir != bin && !AddDllDirectory(dir.c_str()))
+            throw std::runtime_error("设置特效依赖目录失败: " + dir.u8string());
         dll = LoadLibraryExW((bin / "KG3DEngineDX11EX64.dll").c_str(), nullptr,
-            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_USER_DIRS | LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!dll) throw std::runtime_error("加载客户端引擎及依赖失败，Windows 错误 " + std::to_string(GetLastError()));
+        cache.pinUntilProcessExit();
         HMODULE adapterDll = LoadLibraryExW((bin / "KG3DEngineAdapterX64.dll").c_str(), nullptr,
-            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_USER_DIRS | LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!adapterDll) throw std::runtime_error("加载客户端适配层失败，Windows 错误 " + std::to_string(GetLastError()));
-        dllStamp = std::filesystem::last_write_time(bin / "KG3DEngineDX11EX64.dll");
-        adapterStamp = std::filesystem::last_write_time(bin / "KG3DEngineAdapterX64.dll");
-        metrics["dllMs"] = GetTickCount64() - started;
+        metrics["dllMs"] = GetTickCount64() - started - metrics["cachePrepareMs"].get<uint64_t>();
         const auto pythonStart = GetTickCount64();
         preparePython(base);
         metrics["pythonMs"] = GetTickCount64() - pythonStart;
@@ -176,6 +185,7 @@ struct NativeSfxRenderer::Impl {
         // Verified HD profile: 3 IUnknown slots, then DrawScreen3DSFX at method 20.
         draw = reinterpret_cast<decltype(draw)>((*reinterpret_cast<void***>(scene))[23]);
         check(api<HRESULT (*)(void*, BOOL)>(dll, "?SetEngineTimerUpdateState@KG3D_Engine@@UEAAJH@Z")(engine, FALSE), "切换原生计时失败");
+        metrics["cachedModules"] = cache.auditModules(base);
     }
     void reset(const SfxFrameRequest& r) {
         actorBase = nullptr;
@@ -202,6 +212,7 @@ struct NativeSfxRenderer::Impl {
         RECT rect{0, 0, width, height}; check(screen->SetRect(&rect), "设置特效裁剪失败");
         pss = r.pssPath;
         transform(r);
+        metrics["cachedModules"] = cache.auditModules(std::filesystem::u8path(root));
     }
     void transform(const SfxFrameRequest& r) {
         const double angle = r.rotation * 3.14159265358979323846 / 180.0;
@@ -281,10 +292,6 @@ struct NativeSfxRenderer::Impl {
         if (r.operation == "cancel") return; // no drawing or simulation while idle
         if (!engine) initialize(r);
         if (root != r.clientRoot) throw std::runtime_error("客户端目录已变更，需要另一个引擎会话");
-        const auto bin = std::filesystem::u8path(root) / "bin64";
-        if (std::filesystem::last_write_time(bin / "KG3DEngineDX11EX64.dll") != dllStamp ||
-            std::filesystem::last_write_time(bin / "KG3DEngineAdapterX64.dll") != adapterStamp)
-            throw std::runtime_error("客户端引擎文件已更新，请点击播放重新初始化");
         if (r.operation == "warmup") return;
         checkCancelled();
         resize(r);
@@ -310,16 +317,26 @@ struct NativeSfxRenderer::Impl {
             }
         }
         dc->Unmap(staging, 0);
+        cache.auditModules(std::filesystem::u8path(root));
     }
 };
 NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
 NativeSfxRenderer::~NativeSfxRenderer() = default;
-nlohmann::json NativeSfxRenderer::timings() const { return impl_->metrics; }
-bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>& warnings, std::string& error, const std::function<bool()>& cancelled) {
+nlohmann::json NativeSfxRenderer::timings() const {
+    auto result = impl_->metrics;
+    if (!impl_->cache.bin().empty()) {
+        result["cacheBin"] = impl_->cache.bin().u8string();
+        if (result.contains("cachePrepareMs")) result["sourceFiles"] = impl_->cache.sources();
+    }
+    result["fatal"] = impl_->failed;
+    return result;
+}
+bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>& warnings, std::string& error, const std::function<bool()>& cancelled, const std::function<bool(bool)>& cacheProgress) {
     try {
         if (impl_->failed) throw std::runtime_error("原生后端初始化或渲染已失败，请重试以启动新进程");
         if (r.perspective) throw std::runtime_error("当前原生屏幕特效仅验证了正交投影，尚不支持透视模式");
         impl_->cancelled = cancelled;
+        impl_->cacheProgress = cacheProgress;
         impl_->metrics = nlohmann::json::object();
         impl_->render(r, image);
         warnings.push_back("客户端原生屏幕特效；尚未传入界面背景与深度，背景扭曲和软粒子效果未验证");
@@ -334,7 +351,7 @@ struct NativeSfxRenderer::Impl {};
 NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
 NativeSfxRenderer::~NativeSfxRenderer() = default;
 nlohmann::json NativeSfxRenderer::timings() const { return nlohmann::json::object(); }
-bool NativeSfxRenderer::render(const SfxFrameRequest&, Image&, std::vector<std::string>&, std::string& error, const std::function<bool()>&) {
+bool NativeSfxRenderer::render(const SfxFrameRequest&, Image&, std::vector<std::string>&, std::string& error, const std::function<bool()>&, const std::function<bool(bool)>&) {
     error = "客户端原生特效仅支持 Windows"; return false;
 }
 }

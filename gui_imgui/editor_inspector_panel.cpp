@@ -151,7 +151,7 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     sfxState.requested = &st.playback.sfxRequested;
     sfxState.retry = &st.playback.sfxRetry;
     sfxState.status = !st.playback.sfxService ? "未启动" :
-        (st.playback.sfxService->state() == pr::SfxPreviewState::starting ? "引擎准备中" :
+        ((st.playback.sfxService->state() == pr::SfxPreviewState::starting || st.playback.sfxService->state() == pr::SfxPreviewState::caching) ? "引擎准备中" :
          st.playback.sfxService->state() == pr::SfxPreviewState::preparing ? "素材准备中" :
          st.playback.sfxService->state() == pr::SfxPreviewState::rendering ? "渲染中" :
          st.playback.sfxService->state() == pr::SfxPreviewState::failed ? "特效后端不可用" : st.playback.sfxPrepared ? "素材就绪" : "引擎就绪");
