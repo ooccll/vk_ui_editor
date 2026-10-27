@@ -16,6 +16,8 @@ BASE_URL = 'https://github.com/' + PUBLIC_REPO
 LEGACY_COMMIT = '8c469569f7a22e74c31c6828a65a16872d397187'
 VERSION_FILE = 'gui_imgui/app_version.h'
 MAX_ASSET = 256 * 1024 * 1024
+MAX_NOTES = 128 * 1024
+MAX_MANIFEST = 1024 * 1024
 
 
 def run(*args, cwd=ROOT):
@@ -55,23 +57,118 @@ def change_notes(baseline, head='HEAD', cwd=ROOT):
     return '\n'.join(lines)
 
 
-def make_manifest(version, source, exe, notes):
+def normalize_history(history, version, notes):
+    latest = version_tuple(version)
+    if not isinstance(history, list):
+        raise ValueError('历史更新说明必须为数组')
+    if not isinstance(notes, str) or not notes.strip():
+        raise ValueError('更新说明为空或格式无效')
+    entries = {}
+    for item in history:
+        if not isinstance(item, dict) or not isinstance(item.get('version'), str) or not isinstance(item.get('notes'), str):
+            raise ValueError('历史更新说明格式无效')
+        number = version_tuple(item['version'])
+        if not (1, 0, 1) <= number < latest or not item['notes'].strip():
+            raise ValueError('历史版本超出范围或说明为空')
+        if item['version'] in entries and entries[item['version']] != item['notes']:
+            raise ValueError('同一历史版本存在冲突说明：' + item['version'])
+        entries[item['version']] = item['notes']
+    result = [dict(version=v, notes=entries[v]) for v in sorted(entries, key=version_tuple, reverse=True)]
+    combined = '\n\n'.join('v' + item['version'] + '\n' + item['notes'] for item in [dict(version=version, notes=notes)] + result)
+    if len(combined.encode('utf-8')) > MAX_NOTES:
+        raise ValueError('累计更新说明超过 128 KiB，不能截断发布')
+    return result
+
+
+def manifest_text(manifest):
+    text = json.dumps(manifest, ensure_ascii=False, indent=2)
+    if len(text.encode('utf-8')) > MAX_MANIFEST:
+        raise ValueError('更新清单超过 1 MiB，不能发布')
+    return text
+
+
+def manifest_metadata(version, source, size, sha256, notes, history):
     version_tuple(version)
     if not re.fullmatch('[0-9a-f]{40}', source):
         raise ValueError('源码提交无效')
-    if not 0 < exe.stat().st_size <= MAX_ASSET or len(notes.encode('utf-8')) > 128 * 1024:
-        raise ValueError('发布文件或更新说明超出客户端限制')
-    return dict(schemaVersion=1, version=version, sourceCommit=source,
-                size=exe.stat().st_size, sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
+    if not 0 < size <= MAX_ASSET or not re.fullmatch('[0-9a-f]{64}', sha256):
+        raise ValueError('发布文件大小或校验信息无效')
+    result = dict(schemaVersion=1, version=version, sourceCommit=source,
+                size=size, sha256=sha256, history=normalize_history(history, version, notes),
                 notes=notes, downloadUrl=f'{BASE_URL}/releases/download/v{version}/vk_ui_editor.exe',
                 releaseUrl=f'{BASE_URL}/releases/tag/v{version}')
+    manifest_text(result)
+    return result
+
+
+def make_manifest(version, source, exe, notes, history=None):
+    return manifest_metadata(version, source, exe.stat().st_size,
+                             hashlib.sha256(exe.read_bytes()).hexdigest(), notes, [] if history is None else history)
+
+
+def validate_history_manifest(manifest, tag):
+    if not isinstance(tag, str) or not tag.startswith('v'):
+        raise ValueError('历史版本标签无效')
+    version_tuple(tag[1:])
+    if (not isinstance(manifest, dict) or type(manifest.get('schemaVersion')) is not int or
+            manifest['schemaVersion'] != 1 or manifest.get('version') != tag[1:]):
+        raise ValueError('历史更新清单与版本不匹配：' + tag)
+    notes = manifest.get('notes')
+    if not isinstance(notes, str) or not notes.strip() or len(notes.encode('utf-8')) > MAX_NOTES:
+        raise ValueError('历史更新说明无效：' + tag)
+    return manifest
+
+
+def read_public_manifest(tag, work):
+    # Each release has its own directory; never overwrite an existing asset.
+    if not isinstance(tag, str) or not tag.startswith('v'):
+        raise ValueError('历史版本标签无效')
+    version_tuple(tag[1:])
+    directory = work / 'history' / tag
+    directory.mkdir(parents=True)
+    run('gh', 'release', 'download', tag, '--repo', PUBLIC_REPO,
+        '--pattern', 'update.json', '--dir', directory)
+    path = directory / 'update.json'
+    if path.stat().st_size > MAX_MANIFEST:
+        raise ValueError('历史更新清单超过 1 MiB：' + tag)
+    return validate_history_manifest(json.loads(path.read_text(encoding='utf-8')), tag)
+
+
+def collect_history(previous, releases, load_manifest):
+    if previous is None:
+        return [] # v1.0.0 had no automatic updater or manifest.
+    latest_tag = 'v' + previous['version']
+    validate_history_manifest(previous, latest_tag)
+    if 'history' in previous:
+        history = normalize_history(previous['history'], previous['version'], previous['notes'])
+    else:
+        history = []
+        seen = set()
+        latest_number = version_tuple(previous['version'])
+        for release in releases:
+            if release.get('draft') or release.get('prerelease'):
+                continue
+            tag = release.get('tag_name', '')
+            if not tag.startswith('v'):
+                continue
+            try:
+                number = version_tuple(tag[1:])
+            except ValueError:
+                continue
+            if not (1, 0, 1) <= number < latest_number or tag in seen:
+                continue
+            seen.add(tag)
+            manifest = validate_history_manifest(load_manifest(tag), tag)
+            history.append(dict(version=manifest['version'], notes=manifest['notes']))
+        history = normalize_history(history, previous['version'], previous['notes'])
+    return [dict(version=previous['version'], notes=previous['notes'])] + history
 
 
 def resolve_notes(automatic, notes_file=None):
     notes = notes_file.read_text(encoding='utf-8-sig').strip() if notes_file else automatic
     if not notes:
         raise ValueError('指定的更新说明为空')
-    if len(notes.encode('utf-8')) > 128 * 1024:
+    if len(notes.encode('utf-8')) > MAX_NOTES:
         raise ValueError('更新说明超过 128 KiB')
     return notes
 
@@ -103,19 +200,18 @@ def main():
     existing_tags = run('gh', 'api', '--paginate', f'repos/{PUBLIC_REPO}/git/matching-refs/tags/v', '--jq', '.[].ref')
     if 'refs/tags/' + tag in existing_tags.splitlines():
         raise RuntimeError('版本标签已经存在，禁止覆盖')
-    releases = run('gh', 'api', '--paginate', f'repos/{PUBLIC_REPO}/releases', '--jq', '.[].tag_name')
-    if tag in releases.splitlines():
+    catalog = run('gh', 'api', '--paginate', f'repos/{PUBLIC_REPO}/releases', '--jq',
+                  '.[] | {tag_name, draft, prerelease}')
+    releases = [json.loads(line) for line in catalog.splitlines() if line.strip()]
+    if any(release['tag_name'] == tag for release in releases):
         raise RuntimeError('版本或草稿已存在，请先检查已有草稿，不会覆盖')
     run('git', 'push', '--dry-run', 'origin', branch)
     work = Path(tempfile.mkdtemp(prefix='vk-editor-publish-'))
     print('发布产物目录：', work, flush=True)
     asset_names = [asset['name'] for asset in latest['assets']]
+    previous = None
     if 'update.json' in asset_names:
-        run('gh', 'release', 'download', latest['tag_name'], '--repo', PUBLIC_REPO,
-            '--pattern', 'update.json', '--dir', work)
-        previous = json.loads((work / 'update.json').read_text(encoding='utf-8'))
-        if previous.get('schemaVersion') != 1 or previous.get('version') != latest['tag_name'][1:]:
-            raise RuntimeError('上次发布的版本信息不匹配')
+        previous = read_public_manifest(latest['tag_name'], work)
         baseline = previous['sourceCommit']
     elif latest['tag_name'] == 'v1.0.0':
         baseline = LEGACY_COMMIT
@@ -124,6 +220,10 @@ def main():
     source_head = run('git', 'rev-parse', 'HEAD')
     notes = change_notes(baseline, source_head)
     notes = resolve_notes(notes, args.notes_file)
+    history = collect_history(previous, releases, lambda tag: read_public_manifest(tag, work))
+    # Preflight every note and the complete serialized payload before changing
+    # the version header or building. Final hashes/commit IDs have fixed lengths.
+    manifest_metadata(version, source_head, MAX_ASSET, '0' * 64, notes, history)
     header = ROOT / VERSION_FILE
     original = header.read_bytes()
     parts = version_tuple(version)
@@ -162,8 +262,8 @@ def main():
     import shutil
     asset = work / 'vk_ui_editor.exe'
     shutil.copyfile(exe, asset)
-    manifest = make_manifest(version, source, asset, notes)
-    (work / 'update.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
+    manifest = make_manifest(version, source, asset, notes, history)
+    (work / 'update.json').write_text(manifest_text(manifest),encoding='utf-8')
     (work / 'SHA256SUMS.txt').write_text(manifest['sha256']+'  vk_ui_editor.exe\n',encoding='ascii')
     notes_path = work / 'release-notes.md'
     notes_path.write_text(notes+'\n\n下载 vk_ui_editor.exe 到本机运行。支持菜单内检查和安装更新。\n',encoding='utf-8')

@@ -133,6 +133,43 @@ def cleanup_cases(work, old, env, run, kernel):
     assert not owned.exists() and not receipt.exists()
 
 
+def notes_cases(run, exe):
+    release=manifest(exe,'2.1.0')
+    release['notes']='- 最新变更\n  保留缩进\n中文说明'
+    entries=[dict(version=v,notes='- '+v+' 的变更\n第二行') for v in ('1.0.4','2.0.0','1.0.10','1.0.9','1.1.0','1.0.3')]
+    release['history']=entries
+    result=run('notes',value=release,current='1.0.3')
+    selected=[dict(version='2.1.0',notes=release['notes'])]+sorted(entries[:-1],key=lambda e:tuple(map(int,e['version'].split('.'))),reverse=True)
+    expected='\n\n'.join('v'+e['version']+'\n'+e['notes'] for e in selected)
+    assert result['hasHistory'] and result['text']==expected
+    assert result['manifest']['notes']==release['notes'] and result['manifest']['schemaVersion']==1
+    assert run('notes',value=result['manifest'],current='1.0.3')['text']==expected
+    adjacent=run('notes',value=release,current='2.0.0')
+    assert adjacent['text']=='v2.1.0\n'+release['notes']
+    numeric=run('notes',value=release,current='1.0.9')['text']
+    assert 'v1.0.10\n' in numeric and 'v1.0.9\n' not in numeric
+    for current in ('2.1.0','3.0.0'):assert run('notes',value=release,current=current)['text']==''
+    legacy={k:v for k,v in release.items() if k!='history'}
+    fallback=run('notes',value=legacy,current='1.0.3')
+    assert not fallback['hasHistory'] and '历史更新说明不可用' in fallback['text']
+    assert fallback['text'].endswith('v2.1.0\n'+release['notes'])
+    assert run('notes',value={**legacy,'history':[]},current='1.0.3')['text']=='v2.1.0\n'+release['notes']
+    invalid=[None,{},[None],[dict(version='1.0.9')],[dict(version='1.0.9',notes=5)],
+             [dict(version='1.0.0',notes='old')],[dict(version='1.00.9',notes='bad')],
+             [dict(version='2.1.0',notes='same')],[dict(version='3.0.0',notes='future')],
+             entries+[entries[0]],[dict(version='1.0.9',notes=' ')],
+             [dict(version='1.0.9',notes='中'*(128*1024//3))]]
+    for history in invalid:
+        bad=run('notes',value={**legacy,'history':history},current='1.0.3')
+        assert not bad['hasHistory'] and bad['text']==fallback['text']
+        assert bad['manifest']['downloadUrl']==release['downloadUrl'] and bad['manifest']['sha256']==release['sha256']
+    boundary={**legacy,'notes':'N','history':[dict(version='1.0.9',notes='x'*(128*1024-len('v2.1.0\nN\n\nv1.0.9\n')))]}
+    limit=run('notes',value=boundary,current='1.0.3')
+    assert limit['hasHistory'] and len(limit['text'].encode('utf-8'))==128*1024
+    boundary['history'][0]['notes']+='x'
+    assert not run('notes',value=boundary,current='1.0.3')['hasHistory']
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--release', type=Path, required=True)
@@ -173,6 +210,8 @@ def main():
                       ('releaseUrl',BASE+'/releases/tag/v3.0.0'),('notes','a'*(128*1024+1))]:
         run('manifest',value={**release,key:value},ok=False)
     checks.append('strict manifest, official fixed download and size limits')
+    notes_cases(run,new)
+    checks.append('cumulative notes, exact version ranges, numeric order, legacy fallback, malformed history and size limits')
     run('validate',path=str(new),release=release)
     for key,value in [('sha256','0'*64),('size',release['size']+1)]:
         run('validate',path=str(new),release={**release,key:value},ok=False)
@@ -208,12 +247,14 @@ def main():
     kernel.CreateFileW.restype=wintypes.HANDLE
     kernel.CloseHandle.argtypes=[wintypes.HANDLE]
 
-    def install(name,candidate,locked=False,read_only=False,expect_success=True,failure='',startup_ready=True):
+    def install(name,candidate,locked=False,read_only=False,expect_success=True,failure='',startup_ready=True,history=None):
         directory=work/name/'中文 路径';directory.mkdir(parents=True)
         target=directory/'工具.exe';shutil.copyfile(old,target)
         if read_only: target.chmod(0o444)
         config=directory/'config.json'
-        config.write_text(json.dumps(dict(candidate=str(candidate),release=manifest(candidate),startupReady=startup_ready)),encoding='utf-8')
+        release=manifest(candidate)
+        if history is not None:release['history']=history
+        config.write_text(json.dumps(dict(candidate=str(candidate),release=release,startupReady=startup_ready)),encoding='utf-8')
         result_path=Path(run('result-path',path=str(target))['path'])
         history=[directory/f'.vk-previous-4000000000-{n}.exe' for n in (1,2)]
         for path in history:shutil.copyfile(old,path)
@@ -277,6 +318,7 @@ def main():
             if handle:kernel.CloseHandle(handle)
             if read_only:target.chmod(0o666)
     install('success',new)
+    install('success-with-history',new,history=[dict(version='1.0.1',notes='- 保留历史说明的更新任务')])
     install('deferred-startup',new,startup_ready=False)
     checks.append('actual helper replacement, cleanup after startup, historical backups, Unicode paths, arguments and working directory')
     install('locked',new,locked=True,expect_success=False)

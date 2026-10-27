@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 #include <json.hpp>
 
 namespace editor::update {
@@ -15,16 +16,23 @@ using Json = nlohmann::json;
 inline constexpr char repository[] = "https://github.com/ooccll/vk-ui-editor-releases";
 inline constexpr char manifestUrl[] = "https://github.com/ooccll/vk-ui-editor-releases/releases/latest/download/update.json";
 inline constexpr unsigned long long intervalMs = 10 * 60 * 1000;
+inline constexpr size_t maxNotesBytes = 128 * 1024;
 struct Version {
     std::array<unsigned, 3> parts{};
     static Version parse(const std::string& text);
     bool operator<(const Version& rhs) const { return parts < rhs.parts; }
 };
+struct ReleaseNotes {
+    std::string version, notes;
+};
 struct Release {
     std::string version, sourceCommit, sha256, notes, downloadUrl;
+    // Missing or invalid optional history never prevents installing a release.
+    std::optional<std::vector<ReleaseNotes>> history;
     uint64_t size = 0;
     Json json() const;
     static Release parse(const Json& value);
+    std::string notesSince(const std::string& currentVersion) const;
 };
 std::string fileHash(const fs::path& path);
 std::string fileVersion(const fs::path& path);

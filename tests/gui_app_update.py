@@ -1,5 +1,6 @@
 """Update menu/notes/progress and unsaved exit with the real ImGui input driver."""
 from pathlib import Path
+import re
 import gui_workspace_tabs as tabs
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -51,6 +52,42 @@ def main():
     extra_tests()
     about_layout_tests()
     about_update_tests()
+    cumulative_notes_tests()
+
+
+def cumulative_notes_tests():
+    current=re.search(r'VK_EDITOR_VERSION "([^"]+)"',(ROOT/'gui_imgui/app_version.h').read_text()).group(1)
+    major,minor,patch=map(int,current.split('.'))
+    latest=f'{major+1}.0.0'
+    older=f'{major}.{minor}.{patch+1}'
+    newer=f'{major}.{minor}.{patch+2}'
+    entries=[dict(version=older,notes='\n'.join(f'- 较早版本改进 {n}：保留中文说明和换行。' for n in range(12))),
+             dict(version=current,notes='已安装的内容不应出现'),
+             dict(version=newer,notes='\n'.join(f'- 较新版本改进 {n}：兼容旧版更新和人工说明。' for n in range(12)))]
+    release={**RELEASE,'version':latest,'notes':'- 最新版本改进\n- 汇总尚未升级的版本说明','history':entries,
+             'downloadUrl':BASE+f'/releases/download/v{latest}/vk_ui_editor.exe','releaseUrl':BASE+f'/releases/tag/v{latest}'}
+    expected='\n\n'.join('v'+e['version']+'\n'+e['notes'] for e in
+                        [dict(version=latest,notes=release['notes']),entries[2],entries[0]])
+    opening=tabs.click(6,'menu-update')+[dict(frame=12,op='hover',target='update-notes')]
+    for scale in (1,1.5,2):
+        actions=[dict(frame=2,op='update-state',release=release)]+opening
+        base=tabs.run(EXE,f'cumulative_notes_{scale}',actions,scale=scale,frames=42)
+        assert base['update']['displayNotes']==expected
+        content=base['controls']['update-notes-content'];pane=base['controls']['update-notes-scroll']
+        assert content[3]-content[1] > pane[3]-pane[1]
+        assert pane[0]<=content[0] and content[2]<=pane[2]
+        scrolled=tabs.run(EXE,f'cumulative_notes_scroll_{scale}',actions+
+                         [dict(frame=30,op='hover',target='update-notes-scroll'),dict(frame=32,op='wheel',ticks=-6)],scale=scale,frames=54)
+        assert scrolled['update']['displayNotes']==expected
+        assert scrolled['controls']['update-notes-content'][1] < content[1]-1
+    for name,history in (('missing',None),('invalid',[dict(version=latest,notes='重复目标版本')])):
+        value={k:v for k,v in release.items() if k!='history'}
+        if history is not None:value['history']=history
+        fallback=tabs.run(EXE,'cumulative_notes_'+name,[dict(frame=2,op='update-state',release=value)]+opening,frames=42)
+        assert fallback['update']['available'] and 'update-notes-content' in fallback['controls']
+        assert fallback['update']['displayNotes'].startswith('历史更新说明不可用')
+        assert fallback['update']['displayNotes'].endswith(release['notes'])
+    print('PASS cumulative note groups, installed-version exclusion, scrolling at 3 scales and legacy fallback')
 
 
 def about_layout_tests():

@@ -68,6 +68,12 @@ int wmain(int argc, wchar_t** argv) {
         const auto op = input.at("op").get<std::string>();
         if (op == "compare") output["less"] = Version::parse(input.at("a")) < Version::parse(input.at("b"));
         else if (op == "manifest") output = Release::parse(input.at("value")).json();
+        else if (op == "notes") {
+            const auto release = Release::parse(input.at("value"));
+            output["text"] = release.notesSince(input.at("current"));
+            output["hasHistory"] = release.history.has_value();
+            output["manifest"] = release.json();
+        }
         else if (op == "validate") {
             auto path = fs::u8path(input.at("path").get<std::string>());
             validateFile(path,Release::parse(input.at("release"))); output["version"] = fileVersion(path);

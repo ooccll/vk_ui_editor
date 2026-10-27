@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <set>
 #include <cwctype>
 #include <stdexcept>
 
@@ -175,15 +176,53 @@ Release Release::parse(const Json& j) {
     r.notes = j.at("notes").get<std::string>();
     r.size = j.at("size").get<uint64_t>(); r.downloadUrl = j.at("downloadUrl").get<std::string>();
     require(hex(r.sha256, 64) && hex(r.sourceCommit, 40), "无效的更新校验信息");
-    require(r.size > 0 && r.size <= 256ull * 1024 * 1024 && r.notes.size() <= 128 * 1024, "更新信息超出大小限制");
+    require(r.size > 0 && r.size <= 256ull * 1024 * 1024 && r.notes.size() <= maxNotesBytes, "更新信息超出大小限制");
     require(r.downloadUrl == std::string(repository) + "/releases/download/v" + r.version + "/vk_ui_editor.exe", "更新地址不属于指定正式版本");
     require(j.at("releaseUrl") == std::string(repository) + "/releases/tag/v" + r.version, "版本页面地址无效");
+    if (j.contains("history")) {
+        try {
+            const auto& history = j.at("history");
+            require(history.is_array(), "历史说明必须为数组");
+            std::vector<ReleaseNotes> entries;
+            std::set<std::string> versions;
+            const auto latest = Version::parse(r.version), first = Version::parse("1.0.1");
+            size_t total = 2 + r.version.size() + r.notes.size(); // v<version>\n<notes>
+            require(total <= maxNotesBytes, "累计更新说明超过限制");
+            for (const auto& item : history) {
+                ReleaseNotes entry{item.at("version").get<std::string>(), item.at("notes").get<std::string>()};
+                const auto version = Version::parse(entry.version);
+                require(!(version < first) && version < latest && versions.insert(entry.version).second, "历史版本无效或重复");
+                require(entry.notes.find_first_not_of(" \t\r\n") != std::string::npos, "历史说明为空");
+                total += 4 + entry.version.size() + entry.notes.size();
+                require(total <= maxNotesBytes, "累计更新说明超过限制");
+                entries.push_back(std::move(entry));
+            }
+            std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+                return Version::parse(b.version) < Version::parse(a.version);
+            });
+            r.history = std::move(entries);
+        } catch (const std::exception&) { r.history.reset(); }
+    }
     return r;
 }
 Json Release::json() const {
-    return {{"schemaVersion",1},{"version",version},{"sourceCommit",sourceCommit},{"size",size},
+    Json result = {{"schemaVersion",1},{"version",version},{"sourceCommit",sourceCommit},{"size",size},
         {"sha256",sha256},{"notes",notes},{"downloadUrl",downloadUrl},
         {"releaseUrl",std::string(repository)+"/releases/tag/v"+version}};
+    if (history) {
+        result["history"] = Json::array();
+        for (const auto& entry : *history) result["history"].push_back({{"version",entry.version},{"notes",entry.notes}});
+    }
+    return result;
+}
+std::string Release::notesSince(const std::string& currentVersion) const {
+    const auto current = Version::parse(currentVersion);
+    if (!(current < Version::parse(version))) return {};
+    std::string text = "v" + version + "\n" + notes;
+    if (!history) return "历史更新说明不可用，以下仅显示最新版本说明。\n\n" + text;
+    for (const auto& entry : *history)
+        if (current < Version::parse(entry.version)) text += "\n\nv" + entry.version + "\n" + entry.notes;
+    return text;
 }
 fs::path executablePath() {
     std::wstring buffer(32768, 0); DWORD size = GetModuleFileNameW(nullptr, buffer.data(), DWORD(buffer.size()));

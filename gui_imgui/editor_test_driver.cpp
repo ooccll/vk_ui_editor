@@ -15,6 +15,7 @@
 #include "editor_capabilities.h"
 #include "editor_directory_refresh.h"
 #include "editor_layout.h"
+#include "app_version.h"
 
 namespace editor {
 
@@ -887,6 +888,7 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
     report["update"] = {{"available",app.updater.available.has_value()},{"busy",app.updater.busy},
         {"downloading",app.updater.downloading},{"installPending",app.updater.installPending},
         {"checkSucceeded",app.updater.lastCheckSucceeded},{"downloadStarts",app.updater.downloadStarts},
+        {"displayNotes",app.updater.available ? app.updater.available->notesSince(VK_EDITOR_VERSION) : std::string()},
         {"exitRequested",app.session.exitRequested},{"status",app.updater.status}};
     report["inspectorLanguage"] = inspector::inspectorLanguageCode(app.session.inspectorLanguage);
     report["nodeTree"] = nodeTreeTestState(app, st);

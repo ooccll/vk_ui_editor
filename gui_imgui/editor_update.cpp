@@ -40,9 +40,10 @@ void drawUpdateMenu(Application& app, WorkspaceState& st) {
         const float height = std::max(70.0f,std::min(300.0f*app.theme.scale,ImGui::GetIO().DisplaySize.y-150.0f));
         ImGui::BeginChild("update-notes-content",ImVec2(contentWidth,height));
         ImGui::PushTextWrapPos(0);
-        ImGui::TextUnformatted(u.available->notes.c_str());
+        const auto displayNotes = u.available->notesSince(VK_EDITOR_VERSION);
+        ImGui::TextUnformatted(displayNotes.c_str());
         recordUiControl(st,"update-notes-content");
-        ImGui::PopTextWrapPos(); ImGui::EndChild(); ImGui::EndMenu();
+        ImGui::PopTextWrapPos(); ImGui::EndChild(); recordUiControl(st,"update-notes-scroll"); ImGui::EndMenu();
     }
     const bool availableStatus = u.available && u.status == "可更新至 " + u.available->version;
     if (!u.status.empty() && !availableStatus) {
