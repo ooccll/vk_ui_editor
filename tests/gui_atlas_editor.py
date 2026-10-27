@@ -106,15 +106,16 @@ def modified_click_combo(frame, target, modifiers):
     ]
 
 
-def run(exe: Path, name: str, actions, frames=36, extra=()):
+def run(exe: Path, name: str, actions, frames=36, extra=(), project=None):
+    project = project or PROJECT
     OUT.mkdir(parents=True, exist_ok=True)
     script = OUT / (name + "_script.json")
     report = OUT / (name + ".json")
     script.write_text(json.dumps(actions, ensure_ascii=False), encoding="utf-8")
     env = os.environ.copy()
     # Opening the browser only needs the project root; the packer is not started here.
-    env["PREFAB_PREVIEW_ATLAS_TOOLS"] = str(PROJECT / "Tools")
-    args = [str(exe), "--prefab-root", str(PREFABS), "--no-auto-index", "--no-state",
+    env["PREFAB_PREVIEW_ATLAS_TOOLS"] = str(project / "Tools")
+    args = [str(exe), "--prefab-root", str(project / "assets" / "Prefab"), "--no-auto-index", "--no-state",
             "--shot", str(OUT / (name + ".png")), "--shot-frames", str(frames),
             "--edit-script", str(script), "--edit-report", str(report)] + list(extra)
     process = subprocess.run(args, cwd=ROOT, env=env, stdout=subprocess.PIPE,
@@ -406,6 +407,59 @@ def thumbnail_selection_regression(exe):
     opened_atlas = next(e for e in opened["events"] if e.get("label") == "opened")["atlas"]
     assert Path(opened_atlas["selectedDir"]).resolve() == folder.resolve(), opened_atlas
     assert {Path(path).name for path in opened_atlas["atlasImages"]} == {"嵌套.png"}, opened_atlas
+
+
+def thumbnail_navigation_regression(exe):
+    # Enter a visible folder tile whose tree row is below a long open sibling.
+    # Also cover filtered/collapsed trees, both resource roots and both views.
+    game = OUT / "ThumbnailNavigationProject"
+    project = game / "tools" / "CocosCreator" / "project"
+    (project / "assets" / "Prefab").mkdir(parents=True, exist_ok=True)
+    for root_name, root, key_prefix in (
+        ("atlas", project / "UIAtlas2", ""), ("texture", game / "client" / "mui" / "Texture", "Texture\\"),
+    ):
+        parent = root / "ThumbnailNav"
+        target = parent / "ZTarget"
+        (target / "Child").mkdir(parents=True, exist_ok=True)
+        image(target / "inside.png", (40, 120, 220, 255))
+        for index in range(45):
+            (parent / "ABefore" / f"D{index:02d}").mkdir(parents=True, exist_ok=True)
+        parent_key = key_prefix + "ThumbnailNav"
+        target_key = "atlas-dir:" + parent_key + "\\ZTarget"
+        for grid in (True, False):
+            for filtered in (False, True):
+                actions = [
+                    {"frame": 2, "op": "atlas-editor-open", "directory": str(parent)},
+                    {"frame": 4, "op": "atlas-view", "grid": grid},
+                ] + click(30, "atlas-dir:" + parent_key) + click(36, "atlas-tree-toggle:" + parent_key + "\\ABefore") + [
+                    {"frame": 45, "op": "atlas-checkpoint", "label": "before"},
+                    {"frame": 47, "op": "atlas-browser-hold", "hold": True},
+                ]
+                if filtered:
+                    actions += click(48, "atlas-tree-toggle:" + parent_key) + [
+                        {"frame": 51, "op": "atlas-tree-search", "query": "no-matching-directory"},
+                    ]
+                actions += double_click(56, "atlas-subdir:" + str(target)) + [
+                    {"frame": 66, "op": "atlas-checkpoint", "label": "pending"},
+                    {"frame": 70, "op": "atlas-browser-hold", "hold": False},
+                ]
+                report = run(exe, f"thumbnail_navigation_{root_name}_{grid}_{filtered}", actions, frames=90, project=project)
+                points = {e["label"]: e for e in report["events"] if e["op"] == "atlas-checkpoint"}
+                before = points["before"]
+                assert not before["atlas"]["browserLoading"]
+                assert before["controls"][target_key][1] >= before["controls"]["atlas-directory-tree"][3]
+                assert points["pending"]["atlas"]["pendingRevealDir"] == str(target)
+                atlas = report["atlas"]
+                assert atlas["selectedDir"] == str(target) and atlas["treeSearch"] == "", atlas
+                assert all(str(path) in atlas["expandedDirectories"] for path in (root, parent, target)), atlas
+                assert "atlas-dir:" + parent_key + "\\ZTarget\\Child" in report["controls"]
+                row, tree = report["controls"][target_key], report["controls"]["atlas-directory-tree"]
+                assert tree[1] <= row[1] and row[3] <= tree[3], (tree, row)
+                assert atlas["treeScrollY"] > 0 and atlas["edgeReveals"] >= 1, atlas
+                assert not atlas["pendingRevealDir"] and not atlas["pendingSelectedDir"], atlas
+                assert atlas["directoryLoads"] == before["atlas"]["directoryLoads"] + 1, atlas
+                assert {Path(path).name for path in atlas["atlasImages"]} == {"inside.png"}
+                assert atlas["textureReleaseViolations"] == 0, atlas
 
 
 def main():
@@ -964,6 +1018,7 @@ def main():
     assert lazy["atlas"]["thumbnailQueued"] < 80, lazy["atlas"]
     thumbnail_selection_regression(exe)
     navigation_regression(exe)
+    thumbnail_navigation_regression(exe)
     print("All atlas editor checks passed.", flush=True)
 
 

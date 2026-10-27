@@ -84,6 +84,7 @@ struct State {
     std::vector<std::string> textureCopyExisting;
     bool textureCopyRequested = false;
     std::string pendingSelectedDir;
+    bool pendingSelectedDirReveal = false;
     std::string selectedImage;
     std::unordered_set<std::string> selectedImages;
     std::string selectionAnchor;
@@ -279,7 +280,7 @@ void configureBrowserRoots(State& s, const std::string& projectRoot) {
         ++s.browserGeneration;
         s.atlasDirs.clear(); s.treeOpen.clear(); s.selectedDir.clear();
         s.treeShown = false;
-        s.pendingSelectedDir.clear(); s.reveal = {};
+        s.pendingSelectedDir.clear(); s.pendingSelectedDirReveal = false; s.reveal = {};
     }
     s.projectRoot = root;
     s.request.projectRoot = root;
@@ -876,6 +877,10 @@ void clearTreeSearchKeepSelection(State& s, bool scrollTop = true, bool reveal =
     if (scrollTop) s.treeScrollTop = true;
     expandSelectedPath(s, reveal);
 }
+void queueSelectedDir(State& s, const std::string& dir, bool reveal = false) {
+    s.pendingSelectedDir = dir;
+    s.pendingSelectedDirReveal = reveal;
+}
 bool recyclePath(const std::string& path) {
     std::wstring w = textPath(path).wstring(); w.push_back(L'\0');
     SHFILEOPSTRUCTW op{}; op.wFunc = FO_DELETE; op.pFrom = w.c_str(); op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
@@ -1406,14 +1411,14 @@ bool drawAtlasTree(const Record& record) {
                 // its textures, clears the selected image and rescans the directory),
                 // and no click may move the tree: reveal only stays for callers that
                 // locate a directory on purpose.
-                if (dir != s.selectedDir) s.pendingSelectedDir = dir;
+                if (dir != s.selectedDir) queueSelectedDir(s, dir);
                 // Selecting a directory also opens its children; the arrow still owns collapsing.
                 if (hasChild) s.treeOpen[dir] = true;
             }
             if (doubleClicked && s.treeSearch[0]) {
                 // Capture a path and viewport offset, never a reference into treeRows.
                 clearPendingFilteredReveal(s);
-                s.pendingSelectedDir = dir;
+                queueSelectedDir(s, dir);
                 s.treeSearch[0] = '\0'; s.treeSearchKey.clear();
                 s.treeScrollTop = false; s.ensureDirVisible = false;
                 expandPath(s, dir, false);
@@ -1479,7 +1484,7 @@ bool drawAtlasTree(const Record& record) {
             // Select it exactly like a left click (no scroll, expand children) so
             // the menu target and the middle pane always show the same directory.
             clearPendingFilteredReveal(s);
-            if (dir != s.selectedDir) s.pendingSelectedDir = dir;
+            if (dir != s.selectedDir) queueSelectedDir(s, dir);
             if (hasChild) s.treeOpen[dir] = true;
         }
         if (indent > 0.0f) ImGui::Unindent(indent);
@@ -1663,7 +1668,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     record(("atlas-subdir:" + dir).c_str());
                     if (selected) record("atlas-subdir-selected");
                     if (itemClicked) { clearThumbnailSelection(s); s.selectedSubdir = dir; }
-                    if (doubleClicked) s.pendingSelectedDir = dir;
+                    if (doubleClicked) queueSelectedDir(s, dir, /*reveal=*/true);
                     ImGui::PopID();
                 }
                 for (const auto& imagePath : s.atlasImages) {
@@ -1743,7 +1748,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                 record(("atlas-subdir:" + dir).c_str());
                 if (selected) record("atlas-subdir-selected");
                 if (itemClicked) { clearThumbnailSelection(s); s.selectedSubdir = dir; }
-                if (doubleClicked) s.pendingSelectedDir = dir;
+                if (doubleClicked) queueSelectedDir(s, dir, /*reveal=*/true);
                 ImGui::PopID();
             }
             for (const auto& imagePath : s.atlasImages) {
@@ -2181,10 +2186,21 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     // use the previous selection. New generation rejects stale worker results.
     if (!s.pendingSelectedDir.empty()) {
         const std::string selectedDir = std::move(s.pendingSelectedDir);
+        const bool reveal = s.pendingSelectedDirReveal;
         s.pendingSelectedDir.clear();
+        s.pendingSelectedDirReveal = false;
         if (selectedDir != s.selectedDir) {
             setSelectedDir(selectedDir, /*reveal=*/false);
             save();
+        }
+        if (reveal) {
+            // Folder navigation must reveal the destination even when the tree
+            // is filtered or collapsed. Keep locating it until the scan settles.
+            clearTreeSearchKeepSelection(s, /*scrollTop=*/false, /*reveal=*/false);
+            s.treeScrollTop = false;
+            s.treeOpen[s.selectedDir] = true;
+            s.reveal.path = s.selectedDir;
+            s.reveal.requestedFrame = ImGui::GetFrameCount();
         }
     }
     poll(); pollBrowser(s); drainTextureUploads(s);
