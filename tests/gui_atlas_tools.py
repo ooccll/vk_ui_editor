@@ -86,6 +86,12 @@ def setup(frame, output, inputs=None, pack=True, name='图集', ktx=True, recurs
             'ktx': ktx, 'recursive': recursive}
 
 
+def open_ktx_dialog(frame=7):
+    # The standalone dialog remains available through the API, without a menu entry.
+    return [{'frame': frame, 'op': 'atlas-command', 'command': 'atlas.configure',
+             'parameters': {'pack': False}}]
+
+
 def backend(exe, name, request, overwrite=False):
     return run(exe, name, [request, {'frame': 4, 'op': 'atlas-start', 'overwrite': overwrite},
                           {'frame': 7, 'op': 'atlas-wait'}], frames=12)['atlas']
@@ -157,7 +163,8 @@ def main():
             path.unlink()
 
     menu = run(exe, 'menu_items', click(3, 'menu-atlas'), frames=12)
-    assert {'menu-atlas-pack', 'menu-atlas-ktx'} <= menu['controls'].keys()
+    assert {'menu-atlas-pack', 'menu-atlas-refresh'} <= menu['controls'].keys()
+    assert 'menu-atlas-ktx' not in menu['controls']
     opened = run(exe, 'pack_dialog', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack'), frames=14)
     assert opened['atlas']['open'] and opened['atlas']['pack'] and opened['atlas']['ktx']
     assert 'atlas-with-ktx' not in opened['controls']
@@ -408,7 +415,7 @@ def main():
     for invalid in [OUT, output, PROJECT / 'Resource']:
         rejected = backend(exe, 'reject_ktx_' + invalid.name, setup(2, invalid, pack=False))
         assert rejected['starts'] == 0 and '只能保存' in rejected['preview']['error'], rejected
-    ktx_dialog = run(exe, 'ktx_default_directory', click(3, 'menu-atlas') + click(7, 'menu-atlas-ktx'), frames=14)
+    ktx_dialog = run(exe, 'ktx_default_directory', open_ktx_dialog(), frames=14)
     assert Path(ktx_dialog['atlas']['output']) == MUI / 'Resource'
 
     overlap = PROJECT / 'Resource/嵌套输入'
@@ -468,7 +475,7 @@ def main():
     fresh = MUI / 'Resource/界面保存目录'
     fresh.mkdir(exist_ok=True)
     (fresh / '绿色.ktx').unlink(missing_ok=True)
-    ui_actions = click(3, 'menu-atlas') + click(7, 'menu-atlas-ktx') + [
+    ui_actions = open_ktx_dialog() + [
         {'frame': 10, 'op': 'atlas-choice', 'paths': [str(SOURCE / '绿色.png')]},
     ] + click(12, 'atlas-add-files') + [
         {'frame': 16, 'op': 'atlas-choice', 'paths': [str(fresh)]},
@@ -492,13 +499,13 @@ def main():
     session = OUT / 'session.json'
     run(exe, 'save_output_preference', ui_actions + [{'frame': 23, 'op': 'save-session'}], frames=28, state=session)
     assert json.loads(session.read_text(encoding='utf-8'))['atlas_tools']['ktx_directory'] == str(fresh)
-    restored = run(exe, 'restore_output_preference', click(3, 'menu-atlas') + click(7, 'menu-atlas-ktx'), frames=14, state=session)
+    restored = run(exe, 'restore_output_preference', open_ktx_dialog(), frames=14, state=session)
     assert restored['atlas']['output'] == str(fresh)
     data = json.loads(session.read_text(encoding='utf-8'))
     data['atlas_tools']['ktx_directory'] = str(output)
     data['atlas_tools']['pack_directory'] = str(OUT)
     session.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
-    reset = run(exe, 'invalid_ktx_preference_uses_resource', click(3, 'menu-atlas') + click(7, 'menu-atlas-ktx'), frames=14, state=session)
+    reset = run(exe, 'invalid_ktx_preference_uses_resource', open_ktx_dialog(), frames=14, state=session)
     assert Path(reset['atlas']['output']) == MUI / 'Resource'
     reset = run(exe, 'invalid_pack_preference_uses_uiatlas2', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack'), frames=14, state=session)
     assert Path(reset['atlas']['output']) == MUI / 'UIAtlas2'

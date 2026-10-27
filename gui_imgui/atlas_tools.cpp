@@ -2172,8 +2172,6 @@ void menu(const Record& record, const std::string& projectRoot) {
     if (expanded) {
         if (ImGui::MenuItem("图集-查看与打包", nullptr, false, !busy() || (!s.refreshing && s.request.pack))) open(true, projectRoot);
         record("menu-atlas-pack");
-        if (ImGui::MenuItem("PNG转KTX", nullptr, false, !busy() || (!s.refreshing && !s.request.pack))) open(false, projectRoot);
-        record("menu-atlas-ktx");
         // Refreshing every atlas is the rarest action, so it stays last.
         if (ImGui::MenuItem("刷新所有 Atlas", nullptr, false, !busy() && s.notified)) startRefresh(projectRoot);
         record("menu-atlas-refresh");

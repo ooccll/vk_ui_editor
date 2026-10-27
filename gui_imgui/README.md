@@ -266,7 +266,8 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 “刷新所有 Atlas”仍用于按元数据重新生成游戏 JSON；没有 Atlas 时仍刷新本工具缓存。自动同步仅更新 META 和工具预览，不生成游戏 JSON、KTX 或图片名称映射表；需要游戏 JSON 时使用“刷新所有 Atlas”，游戏映射表沿用现有生成流程。打包图集和PNG转KTX有成功输出后同样自动刷新预览。
 专项验证：`python tests/gui_atlas_refresh.py`。
 
-“图集-查看与打包”和“PNG转KTX”各有独立弹窗，无需打开预制即可使用。添加PNG图片支持多选；
+“图集”菜单提供“图集-查看与打包”和“刷新所有 Atlas”。“图集-查看与打包”无需打开预制即可使用，
+在其中选择 Texture 目录后可使用“转KTX”。添加PNG图片支持多选；
 选择图片或保存目录不会自动生成文件。悬停“打包图集”或“确认生成”按钮可查看输出说明、
 保存范围及实际目录、待处理图片数量；按钮置灰时也显示TIP，数量随添加、移除和清空实时更新。
 正文不再单独显示这些说明、数量及“查看待处理图片”折叠列表。
@@ -282,7 +283,8 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 右键源目录必须位于工具配置的 `UIAtlas` 根目录下，输出目录由源目录相对路径映射到 `client/mui`，
 不再手工输入图集名称或拼接任意 PNG。
 
-“PNG转KTX”选择图片或目录、选择游戏 `Resource` 或其子目录后，点击“确认生成”才开始批量转换。
+兼容的独立“PNG转KTX”窗口可通过 `atlas.configure`（`pack=false`）打开，图集菜单不再提供此入口。
+该窗口选择图片或目录、选择游戏 `Resource` 或其子目录后，点击“确认生成”才开始批量转换。
 默认保存目录为游戏 `Resource`，原PNG同步保存到 `tools/CocosCreator/project/Resource` 下的对应位置。
 输出沿用原图片名；递归处理时保留相对各输入目录的层级，单独选择的图片放在输出目录根层。
 转换直接调用所选工程工具目录的 `PNGToKTX.exe`，编码器及参数由该程序决定（当前为线性 ASTC 6×6、`exhaustive`）。任务显示阶段与文件进度并支持取消；
@@ -295,7 +297,7 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 安装成功以重新读取右键注册项及验证目标 EXE 为准，不以安装程序退出码为准；安装文件缺失、授权取消或注册失败会停止任务。
 取消安装期间的任务会阻止后续资源处理；已经打开的系统安装窗口需结束后任务才退出。成功安装后自动继续原任务。
 右键兼容打包使用其 `TexUnpacker/AtlasPacker.exe`、`TexUnpacker/PlistToJson.exe`、
-`SpriteNameToFile/SpriteNameToFile.exe` 和 `SpriteNameToFile.ini`；Texture「转KTX」及独立 PNG转KTX 入口共用 `PNGToKTX.exe`，不另选编码器。
+`SpriteNameToFile/SpriteNameToFile.exe` 和 `SpriteNameToFile.ini`；Texture「转KTX」及兼容的独立转换流程共用 `PNGToKTX.exe`，不另选编码器。
 转换在隔离临时目录保留原文件名，通过不可见的 Windows 伪控制台处理右键程序的结束按键等待（需要 Windows 10 1809 或更新版本）。
 程序正常退出后仍会检查新 KTX 的结构、尺寸及压缩数据完整性，防止内部编码失败被误报为成功。无需额外 Python 或 Node 依赖。
 
@@ -354,7 +356,7 @@ META 缺失、JSON 损坏、UUID 缺失或为空时按 Creator 2.4.9 实测行�
 任务显示进度并可取消，转换产物按图片成组提交，失败或取消恢复该组旧产物，保留此前成功输出及添加阶段已经复制的 PNG。
 Texture 图片改名、移入回收站会同步处理同名 KTX 及已有 `.png.meta`、`.ktx.meta`。
 AI 的 `atlas.configure/create/import/rename/delete` 同样支持 Texture；`atlas.import` 保持直接转换的行为，原 PNG 和转换产物仍按四文件事务提交，返回后台任务，
-须通过任务查询确认转换完成，启动成功不代表文件已生成。独立「PNG转KTX」入口仍使用原有 Resource 流程。
+须通过任务查询确认转换完成，启动成功不代表文件已生成。API 保留的独立「PNG转KTX」窗口仍使用原有 Resource 流程。
 Texture 专项回归：`python tests/gui_texture_editor.py`，使用隔离工程及真实右键转换程序。
 META 专项回归：`python tests/gui_texture_meta.py`，验证四文件、UUID、资源索引、覆盖保留设置、缺失补齐及失败回滚。
 一致性回归：`python tests/gui_rightclick_ktx.py`，比较右键程序与两个入口的完整 KTX 哈希，确认原 PNG 和本机右键注册不变。
