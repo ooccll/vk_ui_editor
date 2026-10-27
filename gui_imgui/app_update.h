@@ -41,6 +41,9 @@ std::string fetchText(const std::string& url, std::atomic<bool>& cancel);
 // an inherited process handle, never on a PID which could have been reused.
 bool launchHelper(const fs::path& staged, const Release& release, std::string& error);
 int applyJob(const fs::path& jobPath, HANDLE parent);
+#ifdef EDITOR_UPDATE_TESTS
+extern std::function<void(const char*, const fs::path&, const fs::path&)> installTestHook;
+#endif
 
 struct Service {
     bool enabled = false, busy = false, downloading = false, installPending = false;
@@ -60,6 +63,12 @@ struct Service {
     void stop();
     void abandonInstall();
     void readResult();
+    // Call only after an interactive frame has been successfully presented.
+    void finishStartup();
+    bool startupCleanupDone = false;
+    std::string startupResultMessage;
+    uint64_t nextStartupCleanup = 0;
+    unsigned startupCleanupAttempts = 0;
     bool shouldCheck(uint64_t now) const { return enabled && !busy && !installPending && now >= nextCheck; }
 #ifdef EDITOR_ENABLE_GUI_TESTS
     bool simulated = false;

@@ -65,6 +65,79 @@ fs::path installDir(const fs::path& target) {
     Hash hash; hash.add((const char*)normalized.data(), normalized.size() * sizeof(wchar_t));
     return fs::path(buffer) / L"PrefabPreview" / L"updates" / hash.finish();
 }
+struct UpdateLock {
+    Handle handle;
+    bool owned = false;
+    bool acquire(const fs::path& target) {
+        handle.h = CreateMutexW(nullptr, FALSE, (L"Local\\VKEditorUpdate-" + installDir(target).filename().wstring()).c_str());
+        const DWORD result = handle.h ? WaitForSingleObject(handle.h, 0) : WAIT_FAILED;
+        return owned = result == WAIT_OBJECT_0 || result == WAIT_ABANDONED;
+    }
+    ~UpdateLock() { if (owned) ReleaseMutex(handle.h); }
+};
+fs::path cleanupPath(const fs::path& target) { return installDir(target) / L"backup-cleanup.json"; }
+void requestCleanup(const fs::path& target) {
+    writeJson(cleanupPath(target), {{"target", target.u8string()}});
+}
+std::optional<DWORD> backupOwner(const fs::path& path) {
+    const auto name = path.filename().wstring();
+    const std::wstring prefix = L".vk-previous-";
+    if (name.rfind(prefix, 0) != 0 || path.extension() != L".exe") return {};
+    const auto suffix = name.substr(prefix.size(), name.size() - prefix.size() - 4);
+    const auto dash = suffix.find(L'-');
+    if (dash == std::wstring::npos || !dash || dash + 1 == suffix.size() ||
+        suffix.substr(0, dash).find_first_not_of(L"0123456789") != std::wstring::npos ||
+        suffix.substr(dash + 1).find_first_not_of(L"0123456789") != std::wstring::npos) return {};
+    try {
+        const auto pid = std::stoull(suffix.substr(0, dash));
+        if (pid && pid <= MAXDWORD) return DWORD(pid);
+    } catch (...) {}
+    return {};
+}
+bool processMayBeRunning(DWORD pid) {
+    Handle process{OpenProcess(SYNCHRONIZE, FALSE, pid)};
+    if (!process.h) return GetLastError() != ERROR_INVALID_PARAMETER;
+    return WaitForSingleObject(process.h, 0) != WAIT_OBJECT_0;
+}
+struct CleanupResult {
+    bool runningProcess = false;
+    std::vector<std::string> errors;
+};
+// Caller owns the installation lock. A completed rollback may delete its own
+// exact backup even though the helper PID in that filename is still alive.
+CleanupResult cleanBackups(const fs::path& target, const fs::path& completedBackup = {}) {
+    CleanupResult result;
+    auto failed = [&](const fs::path& path, const std::string& reason) {
+        result.errors.push_back(path.u8string() + "：" + reason);
+    };
+    try {
+        fileVersion(target);
+        for (const auto& entry : fs::directory_iterator(target.parent_path())) {
+            const auto path = entry.path();
+            const auto owner = backupOwner(path);
+            if (!owner || path == target) continue;
+            const DWORD attributes = GetFileAttributesW(path.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES) { failed(path, winError("无法读取备份属性")); continue; }
+            if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+            Handle file{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
+            if (file.h == INVALID_HANDLE_VALUE) { failed(path, winError("无法读取备份")); continue; }
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (!GetFileInformationByHandle(file.h, &info)) { failed(path, winError("无法识别备份文件")); continue; }
+            if (info.nNumberOfLinks != 1) continue;
+            try { fileVersion(path); } catch (...) { continue; } // Unrelated files are never deleted.
+            if (path != completedBackup && processMayBeRunning(*owner)) {
+                result.runningProcess = true; failed(path, "对应进程仍在运行，暂不清理"); continue;
+            }
+            if (!DeleteFileW(path.c_str())) failed(path, winError("无法删除旧版本备份"));
+        }
+    } catch (const std::exception& e) { failed(target.parent_path(), e.what()); }
+    try {
+        if (result.errors.empty()) fs::remove(cleanupPath(target));
+        else writeJson(cleanupPath(target), {{"target", target.u8string()}, {"errors", result.errors}});
+    } catch (const std::exception& e) { failed(cleanupPath(target), e.what()); }
+    return result;
+}
 fs::path newStage() {
     auto root = installDir(executablePath());
     fs::create_directories(root);
@@ -242,11 +315,14 @@ bool launchHelper(const fs::path& staged, const Release& release, std::string& e
     } catch (const std::exception& e) { error = e.what(); return false; }
 }
 
+#ifdef EDITOR_UPDATE_TESTS
+std::function<void(const char*, const fs::path&, const fs::path&)> installTestHook;
+#endif
 int applyJob(const fs::path& jobPath, HANDLE parentHandle) {
     Handle parent{parentHandle};
     fs::path target, backup, candidate, result;
     std::wstring args; fs::path cwd;
-    Handle mutex;
+    UpdateLock mutex;
     bool replaced = false, safeToRestart = false;
     try {
         const auto job = readJson(jobPath);
@@ -256,10 +332,11 @@ int applyJob(const fs::path& jobPath, HANDLE parentHandle) {
         const auto root = installDir(target);
         require(fs::absolute(jobPath).lexically_normal().parent_path().parent_path() == root &&
                 jobPath.filename() == L"job.json", "更新任务路径无效");
+        require(mutex.acquire(target), "另一个更新任务正在安装");
         result = resultPath(target);
-        mutex.h = CreateMutexW(nullptr,FALSE,(L"Local\\VKEditorUpdate-"+root.filename().wstring()).c_str());
-        const DWORD acquired = mutex.h ? WaitForSingleObject(mutex.h,0) : WAIT_FAILED;
-        require(acquired == WAIT_OBJECT_0 || acquired == WAIT_ABANDONED, "另一个更新任务正在安装");
+        // An older successful cleanup request must not authorize deletion if
+        // this installation subsequently needs manual recovery.
+        fs::remove(cleanupPath(target));
         auto release = Release::parse(job.at("release"));
         auto staged = jobPath.parent_path() / L"download.exe";
         validateFile(staged, release);
@@ -283,15 +360,42 @@ int applyJob(const fs::path& jobPath, HANDLE parentHandle) {
         return 0;
     } catch (const std::exception& e) {
         std::string error = e.what();
-        if (replaced && !MoveFileExW(backup.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-            error += "；恢复旧版失败，备份保留在：" + backup.u8string();
-        // ReplaceFile can leave a backup even when it reports an error.
         std::error_code ec;
-        if (!target.empty() && !fs::exists(target,ec) && !backup.empty() && fs::exists(backup,ec))
-            if (!MoveFileExW(backup.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH)) error += "；恢复备份失败";
+        const bool needsRestore = replaced || (!target.empty() && !fs::exists(target,ec) && !backup.empty() && fs::exists(backup,ec));
+        bool restored = false;
+        if (needsRestore) {
+#ifdef EDITOR_UPDATE_TESTS
+            if (installTestHook) installTestHook("before-rollback", target, backup);
+#endif
+            // Retain the backup until the restored executable can be started.
+            // Moving it directly would lose the recovery copy on restart failure.
+            restored = CopyFileW(backup.c_str(), candidate.c_str(), FALSE) &&
+                MoveFileExW(candidate.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+            if (!restored) error += "；恢复旧版失败，备份保留在：" + backup.u8string();
+        }
         if (!candidate.empty()) fs::remove(candidate,ec);
-        try { if (!result.empty()) writeJson(result,{{"ok",false},{"message",error}}); } catch (...) {}
-        if (safeToRestart && !target.empty()) start(target,args,cwd);
+        Json report = {{"ok", false}, {"message", error}, {"rollbackSucceeded", false}, {"backup", backup.u8string()}};
+        try { if (!result.empty()) writeJson(result, report); } catch (...) {}
+        bool restarted = false;
+        if (safeToRestart && !target.empty() && (!needsRestore || restored)) {
+#ifdef EDITOR_UPDATE_TESTS
+            if (installTestHook) installTestHook("before-restart", target, backup);
+#endif
+            restarted = start(target, args, cwd);
+            if (!restarted) error += "；旧版程序重新启动失败，已保留恢复文件";
+        }
+        report["rollbackSucceeded"] = restored && restarted;
+        report["message"] = error;
+        if (restored && restarted) {
+            // Cleanup failures must never enter the rollback path again.
+            try {
+                requestCleanup(target);
+                const auto cleanup = cleanBackups(target, backup);
+                report["cleanupComplete"] = cleanup.errors.empty();
+                if (!cleanup.errors.empty()) report["cleanupErrors"] = cleanup.errors;
+            } catch (const std::exception& cleanupError) { report["cleanupErrors"] = Json::array({cleanupError.what()}); }
+        }
+        try { if (!result.empty()) writeJson(result, report); } catch (...) {}
         return 1;
     }
 }
@@ -374,8 +478,44 @@ void Service::readResult() {
     try {
         auto path = resultPath(executablePath()); if (!fs::exists(path)) return;
         auto result = readJson(path); status = result.at("message").get<std::string>();
+        startupResultMessage = status;
         logMessage = status; errorVisible = !result.at("ok").get<bool>();
-        fs::remove(path);
+        // Leave the receipt for finishStartup(), which reads it again under the
+        // helper's lock after the first frame, including any final rollback state.
     } catch (const std::exception& e) { logMessage = std::string("读取更新结果失败：") + e.what(); }
+}
+void Service::finishStartup() {
+    if (!enabled || startupCleanupDone || GetTickCount64() < nextStartupCleanup) return;
+    nextStartupCleanup = GetTickCount64() + 1000;
+    try {
+        const auto target = executablePath(), receipt = resultPath(target), pending = cleanupPath(target);
+        UpdateLock lock;
+        if (!lock.acquire(target)) return;
+        if (fs::exists(receipt)) {
+            const auto result = readJson(receipt);
+            const auto message = result.at("message").get<std::string>();
+            if (message != startupResultMessage) {
+                startupResultMessage = status = message; logMessage = status;
+                errorVisible = !result.at("ok").get<bool>();
+            }
+            if (result.at("ok").get<bool>() || result.value("rollbackSucceeded", false)) {
+                if (!result.value("cleanupComplete", false)) requestCleanup(target);
+            } else fs::remove(pending);
+            fs::remove(receipt);
+        }
+        startupCleanupDone = true;
+        if (!fs::exists(pending)) return;
+        const auto recordedTarget = fs::u8path(readJson(pending).at("target").get<std::string>());
+        require(recordedTarget.is_absolute() && installDir(recordedTarget) == installDir(target), "备份清理记录与当前安装不匹配");
+        const auto cleanup = cleanBackups(target);
+        if (!cleanup.errors.empty()) {
+            logMessage = "旧版本备份暂未清理，将在下次启动重试：";
+            for (const auto& error : cleanup.errors) logMessage += "\n" + error;
+            if (cleanup.runningProcess && ++startupCleanupAttempts < 5) startupCleanupDone = false;
+        }
+    } catch (const std::exception& e) {
+        startupCleanupDone = true;
+        logMessage = std::string("清理旧版本备份失败，将在下次启动重试：") + e.what();
+    }
 }
 }

@@ -6,8 +6,25 @@
 using namespace editor::update;
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc == 5 && std::wstring(argv[1]) == L"--apply-update")
-        return applyJob(argv[2],reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::stoull(argv[4]))));
+    if (argc == 5 && std::wstring(argv[1]) == L"--apply-update") {
+        HANDLE blocked = INVALID_HANDLE_VALUE;
+#ifdef EDITOR_UPDATE_TESTS
+        installTestHook = [&](const char* stage, const fs::path& target, const fs::path&) {
+            const auto mode = std::getenv("VK_UPDATE_TEST_FAILURE");
+            if (!mode) return;
+            if (std::string(mode) == "restore" && std::string(stage) == "before-rollback")
+                blocked = CreateFileW(target.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (std::string(mode) == "restart" && std::string(stage) == "before-restart")
+                blocked = CreateFileW(target.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        };
+#endif
+        const int code = applyJob(argv[2],reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::stoull(argv[4]))));
+        if (blocked != INVALID_HANDLE_VALUE) CloseHandle(blocked);
+        wchar_t report[32768];
+        if (GetEnvironmentVariableW(L"VK_UPDATE_TEST_REPORT", report, 32768))
+            std::ofstream(fs::path(report)) << Json({{"code",code}}).dump();
+        return code;
+    }
     try {
         if (argc >= 3 && std::wstring(argv[1]) == L"install") {
             fs::path configPath(argv[2]); Json config; std::ifstream(configPath) >> config;
@@ -21,7 +38,22 @@ int wmain(int argc, wchar_t** argv) {
               Json args = Json::array(); for (int i=1;i<argc;++i) args.push_back(fs::path(argv[i]).u8string());
               out << Json({{"args",args},{"cwd",fs::current_path().u8string()}}).dump() << '\n'; }
             auto attempted = configPath; attempted += L".attempted";
-            if (fs::exists(attempted)) return 0;
+            if (fs::exists(attempted)) {
+#ifdef UPDATE_TEST_NEW
+                Service service; service.enabled = true; service.readResult();
+                Json startup; std::ifstream(resultPath(executablePath())) >> startup["receipt"];
+                startup["backupBeforeStartup"] = fs::exists(fs::u8path(startup["receipt"].at("backup").get<std::string>()));
+                if (config.value("startupReady", true)) {
+                    const auto deadline = GetTickCount64() + 7000;
+                    do { service.finishStartup(); if (!service.startupCleanupDone) Sleep(50); }
+                    while (!service.startupCleanupDone && GetTickCount64() < deadline);
+                }
+                startup["log"] = service.logMessage;
+                auto startupPath = configPath; startupPath += L".startup";
+                std::ofstream(startupPath) << startup.dump();
+#endif
+                return 0;
+            }
             std::ofstream(attempted) << "1";
             auto stage = resultPath(executablePath()).parent_path() / L"stage-test";
             fs::create_directories(stage);
@@ -41,6 +73,14 @@ int wmain(int argc, wchar_t** argv) {
             validateFile(path,Release::parse(input.at("release"))); output["version"] = fileVersion(path);
         } else if (op == "hash") output["hash"] = fileHash(fs::u8path(input.at("path").get<std::string>()));
         else if (op == "result-path") output["path"] = resultPath(fs::u8path(input.at("path").get<std::string>())).u8string();
+        else if (op == "startup") {
+            Service service; service.enabled = true; service.readResult();
+            output["statusBeforeStartup"] = service.status;
+            if (input.contains("statusAfterRead")) service.status = input.at("statusAfterRead").get<std::string>();
+            if (input.value("ready", true)) service.finishStartup();
+            output["status"] = service.status; output["log"] = service.logMessage;
+            output["startupCleanupDone"] = service.startupCleanupDone;
+        }
         else if (op == "schedule") {
             Service service; service.enabled = true; service.nextCheck = 100;
             output["before"] = service.shouldCheck(99); output["due"] = service.shouldCheck(100);

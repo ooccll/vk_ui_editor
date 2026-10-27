@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 
@@ -20,6 +21,116 @@ def manifest(path, version='2.0.0'):
                 sha256=hashlib.sha256(path.read_bytes()).hexdigest(), notes='修复问题\n支持更新',
                 downloadUrl=f'{BASE}/releases/download/v{version}/vk_ui_editor.exe',
                 releaseUrl=f'{BASE}/releases/tag/v{version}')
+
+
+def cleanup_cases(work, old, env, run, kernel):
+    def fixture(name, target_name='工具.exe'):
+        directory=work/name/'中文 清理目录';directory.mkdir(parents=True)
+        target=directory/target_name;shutil.copyfile(old,target)
+        receipt=Path(run('result-path',path=str(target))['path'])
+        receipt.parent.mkdir(parents=True,exist_ok=True)
+        pending=receipt.parent/'backup-cleanup.json'
+        return directory,target,receipt,pending
+
+    def startup(target,ready=True,**fields):
+        p=subprocess.run([str(target)],input=json.dumps(dict(op='startup',ready=ready,**fields)),encoding='utf-8',
+                         capture_output=True,env=env,timeout=15)
+        assert p.returncode==0,(p.stdout,p.stderr)
+        return json.loads(p.stdout)
+
+    def success(receipt):
+        # Legacy helpers only supplied ok/message/backup; the backup field is
+        # deliberately outside this install and must never drive deletion.
+        receipt.write_text(json.dumps(dict(ok=True,message='已更新至 2.0.0',backup=str(old))),encoding='utf-8')
+
+    directory,target,receipt,pending=fixture('cleanup-scope')
+    owned=directory/'.vk-previous-4000000000-1.exe';shutil.copyfile(old,owned)
+    keep=[]
+    for name in ('.vk-previous-wrong-1.exe','.vk-previous-4000000000-2.exe.bak','.vk-previous-4000000000--3.exe',
+                 '.vk-update-4000000000-4.exe'):
+        path=directory/name;shutil.copyfile(old,path);keep.append(path)
+    foreign=directory/'.vk-previous-4000000000-5.exe';shutil.copyfile(sys.executable,foreign);keep.append(foreign)
+    invalid=directory/'.vk-previous-4000000000-6.exe';invalid.write_text('not an executable');keep.append(invalid)
+    hardlink=directory/'.vk-previous-4000000000-7.exe';os.link(target,hardlink);keep.append(hardlink)
+    subdir=directory/'.vk-previous-4000000000-8.exe';subdir.mkdir();keep.append(subdir)
+    nested=subdir/'.vk-previous-4000000000-9.exe';shutil.copyfile(old,nested);keep.append(nested)
+    symbolic=directory/'.vk-previous-4000000000-10.exe'
+    try:
+        symbolic.symlink_to(old);keep.append(symbolic)
+    except OSError as error:
+        print('SKIP symbolic-link fixture:',error,flush=True)
+    before={path:path.read_bytes() for path in keep if path.is_file()}
+    startup(target)
+    assert owned.exists(), 'No update receipt must not initiate cleanup'
+    success(receipt)
+    startup(target,ready=False)
+    assert owned.exists() and receipt.exists(), 'Reading a result is not a successful first frame'
+    result=startup(target,statusAfterRead='正在检查更新…')
+    assert result['status']=='正在检查更新…'
+    assert not owned.exists() and not receipt.exists() and not pending.exists()
+    assert all(path.exists() for path in keep)
+    assert all(path.read_bytes()==data for path,data in before.items()) and old.exists()
+    startup(target) # Repeated cleanup is a no-op.
+
+    directory,target,receipt,pending=fixture('cleanup-current-exe','.vk-previous-4000000000-20.exe')
+    other=directory/'.vk-previous-4000000000-21.exe';shutil.copyfile(old,other)
+    success(receipt);startup(target)
+    assert target.exists() and not other.exists()
+
+    directory,target,receipt,pending=fixture('cleanup-retry')
+    locked=directory/'.vk-previous-4000000000-30.exe';shutil.copyfile(old,locked)
+    readonly=directory/'.vk-previous-4000000000-31.exe';shutil.copyfile(old,readonly);readonly.chmod(0o444)
+    handle=kernel.CreateFileW(str(locked),0x80000000,1,None,3,0,None)
+    assert handle not in (None,ctypes.c_void_p(-1).value)
+    try:
+        success(receipt);result=startup(target)
+        assert locked.exists() and readonly.exists() and pending.exists()
+        assert '下次启动重试' in result['log'] and result['status']=='已更新至 2.0.0'
+        assert len(json.loads(pending.read_text(encoding='utf-8'))['errors'])==2
+    finally:
+        kernel.CloseHandle(handle);readonly.chmod(0o666)
+    # Windows paths remain the same installation even if launched with another case.
+    data=json.loads(pending.read_text(encoding='utf-8'));data['target']=str(target).swapcase()
+    pending.write_text(json.dumps(data),encoding='utf-8')
+    startup(target)
+    assert not locked.exists() and not readonly.exists() and not pending.exists()
+
+    directory,target,receipt,pending=fixture('cleanup-live-process')
+    sleeper=subprocess.Popen([sys.executable,'-c','import time; time.sleep(20)'],creationflags=subprocess.CREATE_NO_WINDOW)
+    active=directory/f'.vk-previous-{sleeper.pid}-40.exe';shutil.copyfile(old,active)
+    try:
+        success(receipt);startup(target)
+        assert active.exists() and pending.exists()
+    finally:
+        sleeper.terminate();sleeper.wait(timeout=5)
+    startup(target)
+    assert not active.exists() and not pending.exists()
+
+    directory,target,receipt,pending=fixture('cleanup-install-lock')
+    owned=directory/'.vk-previous-4000000000-50.exe';shutil.copyfile(old,owned);success(receipt)
+    kernel.CreateMutexW.argtypes=[ctypes.c_void_p,wintypes.BOOL,wintypes.LPCWSTR]
+    kernel.CreateMutexW.restype=wintypes.HANDLE
+    kernel.ReleaseMutex.argtypes=[wintypes.HANDLE]
+    mutex=kernel.CreateMutexW(None,True,'Local\\VKEditorUpdate-'+receipt.parent.name)
+    assert mutex
+    try:
+        result=startup(target)
+        assert not result['startupCleanupDone'] and owned.exists() and receipt.exists()
+    finally:
+        kernel.ReleaseMutex(mutex);kernel.CloseHandle(mutex)
+    startup(target)
+    assert not owned.exists() and not receipt.exists()
+
+    directory,target,receipt,pending=fixture('cleanup-failed-recovery')
+    owned=directory/'.vk-previous-4000000000-60.exe';shutil.copyfile(old,owned)
+    pending.write_text(json.dumps(dict(target=str(target))),encoding='utf-8')
+    receipt.write_text(json.dumps(dict(ok=False,rollbackSucceeded=False,message='恢复失败')),encoding='utf-8')
+    startup(target)
+    assert owned.exists() and not pending.exists()
+    # A confirmed rollback receipt authorizes retries just like a successful update.
+    receipt.write_text(json.dumps(dict(ok=False,rollbackSucceeded=True,message='更新失败，已恢复旧版')),encoding='utf-8')
+    startup(target)
+    assert not owned.exists() and not receipt.exists()
 
 
 def main():
@@ -37,7 +148,7 @@ def main():
     subprocess.run(['zig','rc','-Fo',str(res),str(resource)],cwd=ROOT,check=True)
     old, new = work/'old.exe', work/'new.exe'
     command = ['zig','c++','-target','x86_64-windows-gnu','-mcpu=baseline','-std=c++17','-O0',
-               '-municode','-Igui_imgui','-Ithird_party/nlohmann','tests/update_driver.cpp',
+               '-municode','-DEDITOR_UPDATE_TESTS','-Igui_imgui','-Ithird_party/nlohmann','tests/update_driver.cpp',
                'gui_imgui/app_update.cpp',str(res),'-lwinhttp','-lbcrypt','-lversion','-lshell32']
     subprocess.run(command+['-o',str(old)],cwd=ROOT,check=True,timeout=180)
     subprocess.run(command+['-DUPDATE_TEST_NEW','-o',str(new)],cwd=ROOT,check=True,timeout=180)
@@ -94,13 +205,17 @@ def main():
     kernel.CreateFileW.restype=wintypes.HANDLE
     kernel.CloseHandle.argtypes=[wintypes.HANDLE]
 
-    def install(name,candidate,locked=False,read_only=False,expect_success=True):
+    def install(name,candidate,locked=False,read_only=False,expect_success=True,failure='',startup_ready=True):
         directory=work/name/'中文 路径';directory.mkdir(parents=True)
         target=directory/'工具.exe';shutil.copyfile(old,target)
         if read_only: target.chmod(0o444)
         config=directory/'config.json'
-        config.write_text(json.dumps(dict(candidate=str(candidate),release=manifest(candidate))),encoding='utf-8')
+        config.write_text(json.dumps(dict(candidate=str(candidate),release=manifest(candidate),startupReady=startup_ready)),encoding='utf-8')
         result_path=Path(run('result-path',path=str(target))['path'])
+        history=[directory/f'.vk-previous-4000000000-{n}.exe' for n in (1,2)]
+        for path in history:shutil.copyfile(old,path)
+        helper_done=directory/'helper-done.json'
+        install_env=dict(env,VK_UPDATE_TEST_FAILURE=failure,VK_UPDATE_TEST_REPORT=str(helper_done))
         handle=None
         if locked:
             handle=kernel.CreateFileW(str(target),0x80000000,1|4,None,3,0,None)
@@ -108,30 +223,59 @@ def main():
         try:
             before=hashlib.sha256(target.read_bytes()).hexdigest()
             p=subprocess.run([str(target),'install',str(config),'带空格 参数','quote"value','C:\trailing\\'],
-                             cwd=directory,env=env,capture_output=True,timeout=15)
+                             cwd=directory,env=install_env,capture_output=True,timeout=15)
             assert p.returncode==0,(p.returncode,p.stderr)
             deadline=time.monotonic()+20
             marker=Path(str(config)+'.started')
+            startup_path=Path(str(config)+'.startup')
+            expected_starts=1 if failure else 2
             while time.monotonic()<deadline:
-                if result_path.exists() and len(marker.read_text(encoding='utf-8').splitlines())>=2:break
+                if (helper_done.exists() and (startup_path.exists() if expect_success else result_path.exists()) and
+                        len(marker.read_text(encoding='utf-8').splitlines())>=expected_starts):break
                 time.sleep(.05)
-            result=json.loads(result_path.read_text(encoding='utf-8'))
+            assert helper_done.exists(),name
+            startup=json.loads(startup_path.read_text(encoding='utf-8')) if expect_success else None
+            result=startup['receipt'] if startup else json.loads(result_path.read_text(encoding='utf-8'))
             lines=marker.read_text(encoding='utf-8').splitlines()
-            assert len(lines)==2,lines
-            assert json.loads(lines[0][4:]) == json.loads(lines[1][4:]),lines
+            assert len(lines)==expected_starts,lines
+            if expected_starts==2:assert json.loads(lines[0][4:]) == json.loads(lines[1][4:]),lines
             if not expect_success:
-                assert not result['ok'] and lines[1].startswith('old '),result
-                assert hashlib.sha256(target.read_bytes()).hexdigest()==before
+                assert not result['ok'],result
+                if failure:
+                    assert not result['rollbackSucceeded'],result
+                    assert Path(result['backup']).read_bytes()==old.read_bytes()
+                    assert all(path.exists() for path in history)
+                    assert not (result_path.parent/'backup-cleanup.json').exists()
+                    assert hashlib.sha256(target.read_bytes()).hexdigest()==(hashlib.sha256(candidate.read_bytes()).hexdigest() if failure=='restore' else before)
+                else:
+                    assert lines[1].startswith('old '),result
+                    assert hashlib.sha256(target.read_bytes()).hexdigest()==before
+                    assert result['rollbackSucceeded'] == (not locked and not read_only),result
+                    if result['rollbackSucceeded']:
+                        assert not Path(result['backup']).exists()
+                        assert not any(path.exists() for path in history)
+                    else:assert all(path.exists() for path in history)
             else:
                 assert result['ok'] and lines[1].startswith('new '),(result,lines)
                 assert target.read_bytes()==candidate.read_bytes()
-                assert Path(result['backup']).read_bytes()==old.read_bytes()
+                assert startup['backupBeforeStartup']
+                if startup_ready:
+                    assert not Path(result['backup']).exists()
+                    assert not any(path.exists() for path in history)
+                    assert not (result_path.parent/'backup-cleanup.json').exists()
+                else:
+                    assert Path(result['backup']).read_bytes()==old.read_bytes()
+                    assert all(path.exists() for path in history)
+                    p=subprocess.run([str(target)],input=json.dumps(dict(op='startup')),encoding='utf-8',capture_output=True,env=env,timeout=10)
+                    assert p.returncode==0,p.stdout
+                    assert not Path(result['backup']).exists() and not any(path.exists() for path in history)
             return result
         finally:
             if handle:kernel.CloseHandle(handle)
             if read_only:target.chmod(0o666)
     install('success',new)
-    checks.append('actual helper replacement, backup, Unicode paths, arguments and working directory')
+    install('deferred-startup',new,startup_ready=False)
+    checks.append('actual helper replacement, cleanup after startup, historical backups, Unicode paths, arguments and working directory')
     install('locked',new,locked=True,expect_success=False)
     checks.append('other instance lock preserves old executable and restarts old version')
     # Keep a valid resource section but use an unsupported machine type. Windows
@@ -142,10 +286,14 @@ def main():
     unsupported.write_bytes(data)
     run('validate',path=str(unsupported),release=manifest(unsupported))
     install('rollback',unsupported,expect_success=False)
-    checks.append('new executable launch failure restores and restarts backup')
+    install('rollback-failed',unsupported,expect_success=False,failure='restore')
+    install('restart-failed',unsupported,expect_success=False,failure='restart')
+    checks.append('rollback cleanup without old-app support; failed recovery or restart preserves backups')
     # Read-only is detected by the helper before ReplaceFile, with no damage.
     install('readonly',new,read_only=True,expect_success=False)
     checks.append('read-only installation preserves old executable')
+    cleanup_cases(work,old,env,run,kernel)
+    checks.append('cleanup scope, legacy receipts, deferred startup, links, locks, permissions, live PIDs, retries and failed recovery')
     (work/'report.json').write_text(json.dumps(checks,indent=2),encoding='utf-8')
     for check in checks: print('PASS',check)
     print('Report:',work/'report.json')

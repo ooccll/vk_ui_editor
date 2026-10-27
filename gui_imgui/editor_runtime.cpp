@@ -40,7 +40,8 @@ void drawInteractiveFrame(Application& app, SessionState& session, WorkspaceStat
     app.platform.context->OMSetRenderTargets(1, &app.platform.renderTarget, nullptr);
     app.platform.context->ClearRenderTargetView(app.platform.renderTarget, clear);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-    app.platform.swapChain->Present(1, 0);
+    const HRESULT presented = app.platform.swapChain->Present(1, 0);
+    if (presented == S_OK) app.updater.finishStartup();
     app.workspaceFrameTimings.push_back(workspaceLoadClockMs() - frameStart);
     if (app.workspaceFrameTimings.size() > 512) app.workspaceFrameTimings.erase(app.workspaceFrameTimings.begin());
     if (!session.sfxBackgroundStarted) {
