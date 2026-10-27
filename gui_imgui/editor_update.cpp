@@ -12,10 +12,6 @@ void drawUpdateMenu(Application& app, WorkspaceState& st) {
     std::string label = "更新";
     if (u.downloading) label += " " + std::to_string(percent) + "%";
     label += "###menu-update";
-    const auto pos = ImGui::GetCursorScreenPos();
-    const auto width = ImGui::CalcTextSize(label.c_str(),nullptr,true).x + ImGui::GetStyle().ItemSpacing.x * 2;
-    ImGui::GetWindowDrawList()->AddRectFilled(pos,ImVec2(pos.x+width,pos.y+ImGui::GetFrameHeight()),
-        IM_COL32(225,180,75,35),3*app.theme.scale);
     ImGui::PushStyleColor(ImGuiCol_Text,ImVec4(1.0f,0.78f,0.30f,1.0f));
     bool open = ImGui::BeginMenu(label.c_str());
     recordUiControl(st,"menu-update");
@@ -48,7 +44,8 @@ void drawUpdateMenu(Application& app, WorkspaceState& st) {
         recordUiControl(st,"update-notes-content");
         ImGui::PopTextWrapPos(); ImGui::EndChild(); ImGui::EndMenu();
     }
-    if (!u.status.empty()) {
+    const bool availableStatus = u.available && u.status == "可更新至 " + u.available->version;
+    if (!u.status.empty() && !availableStatus) {
         ImGui::Separator(); ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+contentWidth);
         ImGui::TextUnformatted(u.status.c_str()); ImGui::PopTextWrapPos();
     }
