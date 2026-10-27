@@ -713,8 +713,14 @@ void unsavedDocumentPopup(Application& app, WorkspaceState& st) {
         {"取消", "confirm-cancel"},
     };
     const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons);
-    if (clicked == 0 && saveEditedPrefab(app, st)) {
-        st.editing.unsavedPopup = false; st.editing.actionApproved = true; ImGui::CloseCurrentPopup();
+    if (clicked == 0) {
+        if (saveEditedPrefab(app, st)) {
+            st.editing.unsavedPopup = false; st.editing.actionApproved = true; ImGui::CloseCurrentPopup();
+        } else if (app.updateExitRequested) {
+            app.updater.abandonInstall(); app.updateExitRequested = false;
+            app.session.exitRequested = false;
+            st.editing.pendingClose = st.pendingTabClose = false;
+        }
     }
     if (clicked == 1) {
         discardWorkspaceChanges(app, st);
@@ -724,6 +730,9 @@ void unsavedDocumentPopup(Application& app, WorkspaceState& st) {
         st.search.ensureResultVisibleFrames = 0;
         st.pendingTabClose = false;
         if (app.sessionReady) app.session.exitRequested = false;
+        if (app.updateExitRequested) {
+            app.updater.abandonInstall(); app.updateExitRequested = false;
+        }
         st.editing.pendingAction = st.editing.unsavedPopup = st.editing.actionApproved = false; ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();

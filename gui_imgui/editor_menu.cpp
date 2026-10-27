@@ -9,12 +9,13 @@
 #include "editor_ai_controller.h"
 #include "editor_layout.h"
 #include "editor_test_driver.h"
+#include "editor_update.h"
+#include "app_version.h"
 
 namespace editor {
 static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested) {
     const char* title = "关于###about-dialog";
     if (requested) {
-        app.aboutVersionTime = exeModifiedTime();
         ImGui::OpenPopup(title);
     }
     ImGui::SetNextWindowSize(ImVec2(360.0f * app.theme.scale, 0.0f), ImGuiCond_Appearing);
@@ -25,8 +26,13 @@ static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested)
     ui::updateModalCenterState(title);
     ImGui::TextUnformatted("反馈问题可找张育铭");
     recordUiControl(st, "about-feedback");
-    ImGui::Text("当前版本：%s", app.aboutVersionTime.empty() ? "无法读取" : app.aboutVersionTime.c_str());
+    ImGui::Text("当前版本：%s", VK_EDITOR_VERSION);
     recordUiControl(st, "about-version");
+    ImGui::BeginDisabled(!app.updater.enabled || app.updater.busy || app.updater.installPending);
+    if (ImGui::Button("检查更新")) app.updater.check(true);
+    recordUiControl(st, "about-check-update");
+    ImGui::EndDisabled();
+    if (!app.updater.status.empty()) ImGui::TextWrapped("%s", app.updater.status.c_str());
     ImGui::Spacing();
     ImGui::Separator();
     const ui::DialogButton buttons[] = {{"关闭", "about-close", ui::kPrimaryButton}};
@@ -136,6 +142,7 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             recordUiControl(st, "menu-about");
             ImGui::EndMenu();
         }
+        drawUpdateMenu(app, st);
         ImGui::EndMenuBar();
     }
     drawAboutPopup(app, st, openAboutRequested);

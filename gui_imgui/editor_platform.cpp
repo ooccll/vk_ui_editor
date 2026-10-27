@@ -15,10 +15,6 @@ namespace editor {
 static void createRenderTarget(Application& app);
 static std::wstring quoteWindowsArg(const std::wstring& arg);
 static std::wstring modulePathW();
-static bool sameFilePath(const std::filesystem::path& left, const std::filesystem::path& right);
-static bool stageUpdateExe(const std::filesystem::path& source, std::filesystem::path& staged);
-static std::wstring powershellSingleQuote(const std::wstring& value);
-static bool launchUpdateHelper(const std::filesystem::path& current, const std::filesystem::path& staged);
 static std::string exePathU8();
 
 bool aiImeComposing(Application& app) { return app.platform.imeComposing; }
@@ -454,98 +450,6 @@ std::string exeModifiedTime() {
                   static_cast<unsigned>(local.wDay), static_cast<unsigned>(local.wHour),
                   static_cast<unsigned>(local.wMinute));
     return formatted;
-}
-
-static bool sameFilePath(const std::filesystem::path& left, const std::filesystem::path& right) {
-    std::error_code ec;
-    if (std::filesystem::equivalent(left, right, ec) && !ec) return true;
-    ec.clear();
-    const auto leftAbs = std::filesystem::absolute(left, ec).lexically_normal();
-    if (ec) return false;
-    ec.clear();
-    const auto rightAbs = std::filesystem::absolute(right, ec).lexically_normal();
-    if (ec) return false;
-    return _wcsicmp(leftAbs.c_str(), rightAbs.c_str()) == 0;
-}
-
-static bool stageUpdateExe(const std::filesystem::path& source, std::filesystem::path& staged) {
-    wchar_t tempBuffer[MAX_PATH]{};
-    const DWORD length = GetTempPathW(_countof(tempBuffer), tempBuffer);
-    if (length == 0 || length >= _countof(tempBuffer)) return false;
-    const std::filesystem::path updateDir =
-        std::filesystem::path(tempBuffer) / L"vk_ui_editor_update";
-    std::error_code ec;
-    std::filesystem::create_directories(updateDir, ec);
-    if (ec) return false;
-    staged = updateDir / (L"vk_ui_editor-" + std::to_wstring(GetCurrentProcessId()) +
-                          L"-" + std::to_wstring(GetTickCount64()) + L".exe");
-    if (!CopyFileW(source.c_str(), staged.c_str(), FALSE)) {
-        staged.clear();
-        return false;
-    }
-    return true;
-}
-
-static std::wstring powershellSingleQuote(const std::wstring& value) {
-    std::wstring quoted = L"'";
-    for (const wchar_t c : value) {
-        quoted.push_back(c);
-        if (c == L'\'') quoted.push_back(L'\'');
-    }
-    quoted.push_back(L'\'');
-    return quoted;
-}
-
-static bool launchUpdateHelper(const std::filesystem::path& current, const std::filesystem::path& staged) {
-    const std::wstring script =
-        L"$ErrorActionPreference='SilentlyContinue'; "
-        L"$pidToWait=" + std::to_wstring(GetCurrentProcessId()) + L"; "
-        L"$target=" + powershellSingleQuote(current.wstring()) + L"; "
-        L"$source=" + powershellSingleQuote(staged.wstring()) + L"; "
-        L"$workdir=" + powershellSingleQuote(current.parent_path().wstring()) + L"; "
-        L"try { Wait-Process -Id $pidToWait -Timeout 30 -ErrorAction SilentlyContinue } catch {}; "
-        L"$copied=$false; "
-        L"for ($i=0; $i -lt 20; $i++) { "
-        L"try { Copy-Item -LiteralPath $source -Destination $target -Force -ErrorAction Stop; "
-        L"$copied=$true; break } catch { Start-Sleep -Milliseconds 500 } }; "
-        L"if ($copied) { try { Start-Process -FilePath $target -WorkingDirectory $workdir } catch {} }; "
-        L"try { Remove-Item -LiteralPath $source -Force } catch {}";
-    std::wstring command = quoteWindowsArg(L"powershell.exe") +
-        L" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command " +
-        quoteWindowsArg(script);
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESHOWWINDOW;
-    startup.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION process{};
-    std::vector<wchar_t> mutableCommand(command.begin(), command.end());
-    mutableCommand.push_back(L'\0');
-    const BOOL created = CreateProcessW(nullptr, mutableCommand.data(), nullptr, nullptr, FALSE,
-                                        CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
-    if (!created) return false;
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-    return true;
-}
-
-bool restartForAvailableUpdate() {
-    const std::wstring currentText = modulePathW();
-    if (currentText.empty()) return false;
-    const std::filesystem::path current(currentText);
-    const std::filesystem::path source(kUpdateSourceExe);
-    if (sameFilePath(current, source)) return false;
-    std::error_code ec;
-    const auto sourceTime = std::filesystem::last_write_time(source, ec);
-    if (ec) return false;
-    ec.clear();
-    const auto currentTime = std::filesystem::last_write_time(current, ec);
-    if (ec || sourceTime <= currentTime) return false;
-    std::filesystem::path staged;
-    if (!stageUpdateExe(source, staged)) return false;
-    if (launchUpdateHelper(current, staged)) return true;
-    std::error_code removeEc;
-    std::filesystem::remove(staged, removeEc);
-    return false;
 }
 
 static std::string exePathU8() {

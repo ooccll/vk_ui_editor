@@ -1,3 +1,4 @@
+#include "app_version.h"
 #include "editor_context.h"
 #include "editor_command_host.h"
 #include "editor_capabilities.h"
@@ -380,7 +381,7 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         const auto tail=p.value("tail",size_t(64000));const auto& text=view.logging.logText;
         if(command=="log.copy")ImGui::SetClipboardText(text.c_str());else result["text"]=text.substr(text.size()>tail?text.size()-tail:0);
     } else if(command=="clipboard.write")ImGui::SetClipboardText(p.at("text").get<std::string>().c_str());
-    else if(command=="application.info") {result["version"]=exeModifiedTime();result["executableDirectory"]=exeDir();result["project"]=atlasProjectRoot(view);result["uiScale"]=app.theme.scale;result["pathGrants"]=ordered_json::array();for(const auto& grant:state.grants)result["pathGrants"].push_back({{"path",grant.path.u8string()},{"recursive",grant.recursive}});
+    else if(command=="application.info") {result["version"]=VK_EDITOR_VERSION;result["executableModifiedTime"]=exeModifiedTime();result["executableDirectory"]=exeDir();result["project"]=atlasProjectRoot(view);result["uiScale"]=app.theme.scale;result["pathGrants"]=ordered_json::array();for(const auto& grant:state.grants)result["pathGrants"].push_back({{"path",grant.path.u8string()},{"recursive",grant.recursive}});
     } else if(command=="application.reveal")openPrefabDirectory(view,u8path(p.at("path").get<std::string>()));
     else if(command=="application.close") {if(!confirmed&&!requested(state,{"关闭工具","退出工具","关闭程序","退出程序"}))return question(app,args,"是否在本次任务结束后关闭工具？未保存内容仍需处理。");state.closeRequested=true;}
     else if(command=="asset.search") {

@@ -4,6 +4,7 @@
 #include "editor_workspace_load.h"
 #include "editor_game_font.h"
 #include "editor_svn.h"
+#include "app_update.h"
 
 namespace editor {
 struct PrefabRefreshService;
@@ -46,13 +47,14 @@ struct BackgroundJobs {
 };
 // One owner per GUI process. Modules receive it explicitly; no service locator.
 struct Application {
+    update::Service updater;
+    bool updateExitRequested = false;
     SvnState svn;
     PlatformState platform;
     ThemeState theme;
     GameFontSettings gameFont;
     std::string gameFontError;
     uint64_t gameFontGeneration = 0;
-    std::string aboutVersionTime;
     SessionState session;
     bool sessionReady = false;
     AiUiState ai;

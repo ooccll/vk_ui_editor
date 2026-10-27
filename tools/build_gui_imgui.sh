@@ -16,7 +16,7 @@ case "$MODE" in
     release)
         EXE="$OUT/vk_ui_editor.exe"
         FT_LIB="$OUT/libfreetype.a"
-        CXX_FLAGS=(-O2 -ffunction-sections -fdata-sections)
+        CXX_FLAGS=(-O2 -ffunction-sections -fdata-sections -DEDITOR_RELEASE_UPDATES)
         LINK_FLAGS=(-Wl,--gc-sections -Wl,--strip-all)
         FT_FLAGS=(-OReleaseFast -DNDEBUG)
         TEST_SOURCES=()
@@ -84,6 +84,8 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 "${CXX_FLAGS[@]}" -
     -I. -Isrc -Ithird_party/nlohmann -Ithird_party/stb -Ithird_party/skia-capi \
     -Ithird_party/freetype/include -I"$IG" -I"$IG/backends" \
     gui_imgui/main.cpp \
+    gui_imgui/app_update.cpp \
+    gui_imgui/editor_update.cpp \
     gui_imgui/editor_ai_controller.cpp \
     gui_imgui/editor_ai_panel.cpp \
     gui_imgui/editor_ai_text.cpp \
@@ -134,7 +136,7 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 "${CXX_FLAGS[@]}" -
     "$IG/backends/imgui_impl_win32.cpp" "$IG/backends/imgui_impl_dx11.cpp" \
     $(tr '\n' ' ' < "$OUT/lists/kernel.txt") \
     "$FT_LIB" "$OUT/app_icon.res" \
-    -L"$MINGWLIB" -ld3dcompiler -ld3d11 -ldxgi -ldwmapi -limm32 -lole32 -luuid -luser32 -lgdi32 -lshell32 -ladvapi32 \
+    -L"$MINGWLIB" -ld3dcompiler -ld3d11 -ldxgi -ldwmapi -limm32 -lole32 -luuid -luser32 -lgdi32 -lshell32 -ladvapi32 -lwinhttp -lbcrypt -lversion \
     "${LINK_FLAGS[@]}" \
     -Wl,--subsystem,windows \
     -o "$EXE"

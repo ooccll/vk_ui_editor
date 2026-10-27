@@ -13,6 +13,7 @@
 #include "editor_persistence.h"
 #include "editor_directory_refresh.h"
 #include "network_launch_guard.h"
+#include "editor_log.h"
 
 namespace editor {
 namespace {
@@ -60,6 +61,19 @@ void runInteractiveLoop(Application& app, SessionState& session, WorkspaceState&
         }
         if (!running) break;
 
+        app.updater.tick(GetTickCount64());
+        if (!app.updater.logMessage.empty()) {
+            logLine(activeWorkspace(app, st), app.updater.logMessage);
+            app.updater.logMessage.clear();
+        }
+        if (app.updater.installPending && !app.updateExitRequested) {
+            app.updateExitRequested = true;
+            session.exitRequested = true;
+        }
+        if (app.updateExitRequested && !session.exitRequested) {
+            app.updater.abandonInstall(); app.updateExitRequested = false;
+        }
+
         // 最小化时没有可画的内容，而 Present 也不再按刷新率节流——整帧循环会空转
         // （实测约 2 万帧/秒，白烧 CPU 并刷屏布局探针）。这里只轮询消息、不跑帧。
         if (IsIconic(hwnd)) {
@@ -70,10 +84,22 @@ void runInteractiveLoop(Application& app, SessionState& session, WorkspaceState&
         }
 
         drawInteractiveFrame(app, session, st, running, guiStartedAt);
+        if (!running && app.updateExitRequested && app.updater.installPending) {
+            std::string error;
+            if (!update::launchHelper(app.updater.staged, *app.updater.available, error)) {
+                app.updater.abandonInstall();
+                app.updater.status = "更新安装失败：" + error;
+                app.updater.errorVisible = true;
+                logLine(activeWorkspace(app, st), app.updater.status);
+                app.updateExitRequested = session.exitRequested = false;
+                running = true;
+            }
+        }
     }
 }
 
 void shutdownSession(Application& app, WorkspaceState& st, const GuiWindow& window, bool saveState) {
+    app.updater.stop();
     const char* tracePath = std::getenv("PREFAB_PREVIEW_SHUTDOWN_TRACE");
     ordered_json trace = ordered_json::object();
     const auto started = workspaceLoadClockMs();
@@ -125,7 +151,6 @@ int runApplication(int argc, char** argv) {
     if (const int result = parseApplicationOptions(argc, args, options)) return result;
     app.platform.gpuPreviewEnabled = options.gpuPreviewEnabled;
     app.platform.previewTextBackend = options.previewTextBackend;
-    if (options.selftestPrefab.empty() && options.shotPath.empty() && restartForAvailableUpdate()) return 0;
 
     GuiWindow window;
     if (!initializeGuiWindow(app, options, window)) {
@@ -140,6 +165,10 @@ int runApplication(int argc, char** argv) {
     else if (!options.selftestPrefab.empty()) result = runSelftest(app, session, st, options);
     else if (!options.shotPath.empty()) result = runScreenshot(app, session, st, window.hwnd, guiStartedAt, options);
     else {
+#ifdef EDITOR_RELEASE_UPDATES
+        app.updater.enabled = true;
+        app.updater.readResult();
+#endif
         prepareInteractiveWorkspace(app, st, options);
         ShowWindow(window.hwnd, SW_SHOWDEFAULT);
         UpdateWindow(window.hwnd);

@@ -23,8 +23,6 @@ PrefabSaveChoice pickPrefabSaveDialog(Application& app, HWND owner, const Worksp
                                       const std::wstring& title = L"保存预制文件");
 void openOutputDir();
 
-bool restartForAvailableUpdate();
-
 void openDynamicWidgetNewInstance(Application& app, const WorkspaceState& st, const DynamicRow& row);
 void updateWindowTitle(Application& app, const WorkspaceState& st);
 LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

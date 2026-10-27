@@ -14,6 +14,11 @@
 
 namespace editor {
 std::optional<int> runProcessMode(const std::vector<std::string>& args) {
+    if (args.size() == 5 && args[1] == "--apply-update" && args[3] == "--parent-handle") {
+        try { return update::applyJob(std::filesystem::u8path(args[2]),
+            reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::stoull(args[4])))); }
+        catch (...) { return 2; }
+    }
     if (args.size() >= 2 && args[1] == "--ai-mcp-stdio") {
         std::string pipe, token;
         for (size_t i = 2; i + 1 < args.size(); ++i) {

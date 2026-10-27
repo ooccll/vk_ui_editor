@@ -2,6 +2,15 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## GitHub 自动更新与发布
+
+`python tests/app_update.py --release gui_imgui/build/vk_ui_editor.exe` 验证版本、清单、
+大小/哈希/内嵌版本、定时检查与取消，并使用隔离 exe 测试真实替换、参数保留、占用、
+只读目标和启动失败时恢复旧版。`python tests/publish_release.py` 使用临时 Git 仓库验证
+更新说明范围、版本提交排除及连续发布去重。构建 debug 后执行 `python tests/gui_app_update.py`
+验证金色菜单、运行中出现更新、三个 DPI 的说明子菜单、下载取消/重试及未保存文档处理。
+发布操作与清单约定见 `doc/GITHUB_RELEASES.md`。
+
 ## 网络启动保护
 
 运行 `python tests/network_launch_guard.py --release gui_imgui/build/vk_ui_editor.exe`。
