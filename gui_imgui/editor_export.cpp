@@ -79,10 +79,10 @@ bool savePreviewPng(Application& app, WorkspaceState& st, const std::string& pat
     return pr::writePngRgba(path, exportImage, err);
 }
 
-// 切图导出目录（对应 gui.py：PNG_DIR/<prefab 基名>_png）
+// 切图导出目录：out/<prefab 基名>_png
 
 static std::string sliceOutputDir(const WorkspaceState& st) {
-    return outputDir() + "/slice/" + (st.currentName.empty() ? "prefab" : st.currentName) + "_png";
+    return outputDir() + "/" + (st.currentName.empty() ? "prefab" : st.currentName) + "_png";
 }
 
 // 节点 PNG 导出目录（对应 gui.py：PNG_DIR/<prefab 基名>_node_png）

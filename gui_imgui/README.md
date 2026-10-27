@@ -893,7 +893,7 @@ GUI 现在默认**不勾**「根节点坐标生效」，所以对拍时要显式
 |---|---|---|
 | 整图 PNG | `out/` | 「导出」菜单 →「导出界面截图」 |
 | 节点精灵 PNG | `out/node_png/` | 右键菜单「导出png」「导出png（9宫图拉伸后）」 |
-| 切图（唯一文件+复用引用+合成图） | `out/slice/<prefab>_png/` | 「导出」菜单 →「导出全部切图」 |
+| 切图（唯一文件+复用引用+合成图） | `out/<prefab>_png/` | 「导出」菜单 →「导出全部切图」 |
 
 切图导出在**后台线程**执行（界面不卡），完成后在发起分页的日志中记录「切图完成: 唯一 N / 复用 M」；
 切图导出的文字后端仍固定使用内核内已编译的 **freetype**，与默认 `native` 预览可能存在字形差异；
@@ -919,7 +919,7 @@ GUI 现在默认**不勾**「根节点坐标生效」，所以对拍时要显式
 > 因此 `--search 背包`、`--struct-kw 左侧`、含中文的 `--open` 路径都能直接传
 > （此前 `main(int,char**)` 的 argv 由 CRT 按 ANSI 代码页转换，中文会乱码，`@文件` 是为绕开它）。
 | `--find-similar` | 以当前 prefab 为模板执行一次相似度搜索（配合 `--selftest`/`--open` 使用） |
-| `--export-slices` | 自检时同步触发一次切图导出并等到完成（验证 `out/slice/` 产物，可与 CLI `export` 对拍） |
+| `--export-slices` | 自检时同步触发一次切图导出并等到完成（验证 `out/<prefab>_png/` 产物，可与 CLI `export` 对拍） |
 | `--export-node <idx>` | 自检时按 `itemIndex` 定位节点并导出节点 PNG（raw） |
 | `--copy-node <idx>` | 自检时按 `itemIndex` 定位节点并执行「复制节点到 Cocos 桥接」 |
 | `--lua` | 启动即勾选「Lua 动态」（注入动态子控件；`--selftest` 输出会带 `dynamic=<N>`） |
