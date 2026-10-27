@@ -89,6 +89,7 @@ int wmain(int argc, wchar_t** argv) {
             service.installPending = false;
             service.busy = true; service.done = true; service.outcome.release = Release::parse(input.at("release"));
             service.tick(500); output["available"] = bool(service.available);
+            output["checkSucceeded"] = service.lastCheckSucceeded;
             output["next"] = service.nextCheck; output["dueAgain"] = service.shouldCheck(500+intervalMs);
             service.enabled = false; output["disabled"] = service.shouldCheck(10000000);
             Service cancelled; cancelled.busy = cancelled.downloading = true;
@@ -96,6 +97,9 @@ int wmain(int argc, wchar_t** argv) {
             cancelled.tick(1); output["cancelRace"] = !cancelled.installPending && !cancelled.busy;
             Service failed; failed.busy = failed.done = true; failed.outcome.error = "offline";
             failed.tick(1); output["silentFailure"] = !failed.available && !failed.errorVisible && !failed.logMessage.empty();
+            Service cached; cached.available = Release::parse(input.at("release")); cached.lastCheckSucceeded = true;
+            cached.busy = cached.done = true; cached.outcome.error = "offline";
+            cached.tick(1); output["failedCheckWithCachedRelease"] = cached.available.has_value() && !cached.lastCheckSucceeded;
         } else if (op == "fetch") {
             std::atomic<bool> cancel{input.value("cancel",false)};
             output["body"] = fetchText(input.at("url"),cancel);

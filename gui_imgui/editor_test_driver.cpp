@@ -490,7 +490,10 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         u.busy = u.downloading = false; u.errorVisible = false; u.status.clear();
         if (action.contains("release")) u.available = update::Release::parse(action.at("release"));
         else u.available.reset();
-        u.downloading = u.busy = action.value("downloading",false);
+        u.downloading = action.value("downloading",false);
+        u.busy = action.value("busy",u.downloading);
+        u.lastCheckSucceeded = action.value("checkSucceeded",false);
+        u.installPending = action.value("installPending",false);
         u.received = action.value("received",uint64_t(0));
         u.errorVisible = action.value("error",false);
         u.status = action.value("status","");
@@ -883,6 +886,7 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
         {"treeRevealPending", st.panels.expandTreePending}, {"treeScrollPending", false}};
     report["update"] = {{"available",app.updater.available.has_value()},{"busy",app.updater.busy},
         {"downloading",app.updater.downloading},{"installPending",app.updater.installPending},
+        {"checkSucceeded",app.updater.lastCheckSucceeded},{"downloadStarts",app.updater.downloadStarts},
         {"exitRequested",app.session.exitRequested},{"status",app.updater.status}};
     report["inspectorLanguage"] = inspector::inspectorLanguageCode(app.session.inspectorLanguage);
     report["nodeTree"] = nodeTreeTestState(app, st);

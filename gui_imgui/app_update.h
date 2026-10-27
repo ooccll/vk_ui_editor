@@ -48,6 +48,7 @@ extern std::function<void(const char*, const fs::path&, const fs::path&)> instal
 struct Service {
     bool enabled = false, busy = false, downloading = false, installPending = false;
     bool errorVisible = false;
+    bool lastCheckSucceeded = false;
     std::string status, logMessage;
     std::optional<Release> available;
     fs::path staged;
@@ -72,6 +73,7 @@ struct Service {
     bool shouldCheck(uint64_t now) const { return enabled && !busy && !installPending && now >= nextCheck; }
 #ifdef EDITOR_ENABLE_GUI_TESTS
     bool simulated = false;
+    unsigned downloadStarts = 0;
 #endif
 };
 }

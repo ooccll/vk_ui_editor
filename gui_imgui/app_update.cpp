@@ -404,8 +404,9 @@ Service::~Service() { stop(); }
 void Service::stop() { cancel = true; if (worker.joinable()) worker.join(); }
 void Service::check(bool manual) {
     if (!enabled || busy || installPending) return;
+    lastCheckSucceeded = false;
 #ifdef EDITOR_ENABLE_GUI_TESTS
-    if (simulated) { status = available ? "可更新至 " + available->version : "当前已是最新版本"; return; }
+    if (simulated) { lastCheckSucceeded = true; status = available ? "可更新至 " + available->version : "当前已是最新版本"; return; }
 #endif
     if (worker.joinable()) worker.join();
     busy = true; downloading = false; done = false; cancel = false; outcome = {};
@@ -420,6 +421,7 @@ void Service::check(bool manual) {
 void Service::download() {
     if (!enabled || busy || !available || installPending) return;
 #ifdef EDITOR_ENABLE_GUI_TESTS
+    ++downloadStarts;
     if (simulated) { downloading = busy = true; status = "正在下载更新…"; return; }
 #endif
     if (worker.joinable()) worker.join();
@@ -448,6 +450,7 @@ void Service::tick(uint64_t now) {
     if (busy && done.load()) {
         if (worker.joinable()) worker.join();
         bool wasDownload = downloading; busy = downloading = false; done = false;
+        if (!wasDownload) lastCheckSucceeded = outcome.error.empty() && !outcome.cancelled && outcome.release.has_value();
         if (wasDownload && cancel.load() && outcome.error.empty()) {
             std::error_code ec;
             if (!outcome.file.empty()) { fs::remove(outcome.file,ec); fs::remove(outcome.file.parent_path(),ec); }

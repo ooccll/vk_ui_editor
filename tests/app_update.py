@@ -191,8 +191,11 @@ def main():
     schedule=run('schedule',release=manifest(new,'.'.join(map(str,current))))
     assert schedule['due'] and schedule['dueAgain'] and schedule['available']
     assert schedule['cancelRace'] and schedule['silentFailure']
+    assert schedule['checkSucceeded'] and schedule['failedCheckWithCachedRelease']
     assert not any(schedule[k] for k in ('before','overlap','duringInstall','disabled'))
     assert schedule['next']==600500
+    equal=run('schedule',release=manifest(new,local_version))
+    assert equal['checkSucceeded'] and not equal['available']
     checks.append('controllable clock, repeated checks, install exclusion and disabled builds')
     run('fetch',url='http://127.0.0.1/update.json',ok=False)
     started=time.monotonic()

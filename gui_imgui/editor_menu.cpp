@@ -31,13 +31,27 @@ static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested)
     ImGui::Text("当前版本：%s", VK_EDITOR_VERSION);
     recordUiControl(st, "about-version");
     ImGui::SameLine();
-    ImGui::BeginDisabled(!app.updater.enabled || app.updater.busy || app.updater.installPending);
-    if (ImGui::Button("检查更新")) {
-        app.aboutUpdateChecked = true;
-        app.updater.check(true);
+    const bool offerUpdate = app.aboutUpdateChecked && app.updater.lastCheckSucceeded && app.updater.available.has_value();
+    const float actionWidth = ImGui::CalcTextSize("检查更新").x + ImGui::GetStyle().FramePadding.x * 2;
+    bool updateStarted = false;
+    if (offerUpdate) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ui::kPrimaryButton[0]);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::kPrimaryButton[1]);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ui::kPrimaryButton[2]);
     }
-    recordUiControl(st, "about-check-update");
+    ImGui::BeginDisabled(!app.updater.enabled || app.updater.busy || app.updater.installPending);
+    if (ImGui::Button(offerUpdate ? "更新###about-update-action" : "检查更新###about-update-action", ImVec2(actionWidth, 0))) {
+        if (offerUpdate) {
+            app.updater.download();
+            updateStarted = app.updater.downloading;
+        } else {
+            app.aboutUpdateChecked = true;
+            app.updater.check(true);
+        }
+    }
+    recordUiControl(st, offerUpdate ? "about-install-update" : "about-check-update");
     ImGui::EndDisabled();
+    if (offerUpdate) ImGui::PopStyleColor(3);
     ImGui::Spacing();
     ImGui::Separator();
     recordUiControl(st, "about-separator");
@@ -62,7 +76,7 @@ static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested)
         ImGui::EndTable();
         recordUiControl(st, "about-footer");
     }
-    if (closeClicked || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    if (updateStarted || closeClicked || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 

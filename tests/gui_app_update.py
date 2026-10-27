@@ -40,6 +40,7 @@ def main():
     about=tabs.run(EXE,'about',[dict(frame=2,op='update-state')]+tabs.click(6,'menu-help')+
                    tabs.click(12,'menu-about')+tabs.click(19,'about-check-update'),frames=32)
     assert about['update']['status']=='当前已是最新版本'
+    assert 'about-check-update' in about['controls'] and 'about-install-update' not in about['controls']
     dirty=[dict(frame=2,op='set',id=2,path='/_string',value='未保存的更新测试'),state(frame=5,ready=True)]
     cancel=tabs.run(EXE,'unsaved_cancel',dirty+tabs.click(14,'confirm-cancel'),frames=30)
     assert cancel['dirty'] and not cancel['update']['installPending'] and not cancel['update']['exitRequested']
@@ -49,6 +50,7 @@ def main():
     print('PASS update menus, delayed arrival, notes at 3 scales, cancel/retry, about and unsaved choices')
     extra_tests()
     about_layout_tests()
+    about_update_tests()
 
 
 def about_layout_tests():
@@ -57,8 +59,10 @@ def about_layout_tests():
 
     def layout(report, show_status):
         c=report['controls']
-        feedback,version,check,separator,footer,close=(c['about-'+key] for key in
-            ('feedback','version','check-update','separator','footer','close'))
+        feedback,version,separator,footer,close=(c['about-'+key] for key in
+            ('feedback','version','separator','footer','close'))
+        check=c.get('about-install-update',c.get('about-check-update'))
+        assert check is not None
         assert feedback[3] <= version[1] and version[2] < check[0]
         assert abs((version[1]+version[3])-(check[1]+check[3])) <= 2
         assert max(version[3],check[3]) <= separator[1] <= close[1]
@@ -72,31 +76,73 @@ def about_layout_tests():
 
     for scale in (1,1.5,2):
         automatic='可更新至 2.0.0'
-        hidden=tabs.run(EXE,f'about_hidden_{scale}',[state(status=automatic)]+opening,scale=scale)
+        hidden=tabs.run(EXE,f'about_hidden_{scale}',[state(status=automatic,checkSucceeded=True)]+opening,scale=scale)
         base_width,button_width,base_height=layout(hidden,False)
         assert hidden['update']['status']==automatic
+        assert 'about-install-update' not in hidden['controls']
         available=tabs.run(EXE,f'about_available_{scale}',[state()]+checked,scale=scale,frames=32)
         layout(available,True)
         assert available['update']['status']==automatic
+        assert available['update']['checkSucceeded']
+        assert 'about-check-update' not in available['controls']
+        old_button,new_button=hidden['controls']['about-check-update'],available['controls']['about-install-update']
+        assert all(abs((new_button[i+2]-new_button[i])-(old_button[i+2]-old_button[i]))<=1 for i in (0,1))
         long_error='更新失败：无法连接更新服务器，请检查网络连接后重试。详细信息：'+('网络请求超时，连接暂时不可用。'*6)
         failed=tabs.run(EXE,f'about_long_error_{scale}',[state()]+checked+
                         [state(frame=24,error=True,status=long_error)],scale=scale,frames=34)
         width,close_width,height=layout(failed,True)
         assert abs(width-base_width)<=2 and abs(close_width-button_width)<=2
         assert height > base_height*2 and failed['update']['status']==long_error
+        assert failed['update']['available'] and not failed['update']['checkSucceeded']
+        assert 'about-install-update' not in failed['controls']
 
     checking=tabs.run(EXE,'about_checking',[state()]+checked+
-                      [state(frame=24,status='正在检查更新…')],frames=32)
+                      [state(frame=24,busy=True,status='正在检查更新…')]+tabs.click(28,'about-check-update'),frames=36)
     layout(checking,True)
+    assert checking['update']['busy'] and not checking['update']['checkSucceeded']
+    assert 'about-install-update' not in checking['controls']
     for name,closing in (('button',tabs.click(27,'about-close')),('escape',tabs.key(27,'escape'))):
         reopened=tabs.run(EXE,'about_reopen_'+name,[state()]+checked+closing+
                          tabs.click(34,'menu-help')+tabs.click(40,'menu-about'),frames=50)
         layout(reopened,False)
         assert reopened['update']['status']=='可更新至 2.0.0'
+        assert 'about-check-update' in reopened['controls'] and 'about-install-update' not in reopened['controls']
     disabled=tabs.run(EXE,'about_busy_check_disabled',[state(downloading=True,status='正在下载更新…')]+checked,frames=32)
     layout(disabled,False)
     assert disabled['update']['downloading'] and disabled['update']['status']=='正在下载更新…'
     print('PASS about layout at 3 scales, manual status visibility, long messages, reopen and disabled check')
+
+
+def about_update_tests():
+    checked=tabs.click(6,'menu-help')+tabs.click(12,'menu-about')+tabs.click(19,'about-check-update')
+    install=checked+tabs.click(26,'about-install-update')
+    started=tabs.run(EXE,'about_start_update',[state()]+install,frames=34)
+    assert started['update']['downloading'] and started['update']['downloadStarts']==1
+    assert not any(key.startswith('about-') for key in started['controls'])
+    assert 'menu-update' in started['controls']
+    cancelled=tabs.run(EXE,'about_update_cancel_from_menu',[state()]+install+
+                       tabs.click(34,'menu-update')+tabs.click(40,'update-cancel'),frames=48)
+    assert not cancelled['update']['downloading'] and cancelled['update']['downloadStarts']==1
+    assert cancelled['update']['status']=='下载已取消'
+    reopened=tabs.run(EXE,'about_reopen_during_download',[state()]+install+
+                      tabs.click(34,'menu-help')+tabs.click(40,'menu-about')+tabs.click(46,'about-check-update'),frames=54)
+    assert reopened['update']['downloading'] and reopened['update']['downloadStarts']==1
+    assert 'about-check-update' in reopened['controls'] and 'about-install-update' not in reopened['controls']
+    for name,flags in (('busy',dict(downloading=True)),('pending',dict(installPending=True))):
+        disabled=tabs.run(EXE,'about_update_disabled_'+name,[state()]+checked+
+                         [state(frame=24,checkSucceeded=True,**flags)]+tabs.click(28,'about-install-update'),frames=36)
+        assert disabled['update']['downloadStarts']==0 and 'about-install-update' in disabled['controls']
+        assert 'about-close' in disabled['controls']
+    for choice in ('cancel','save','discard'):
+        report=tabs.run(EXE,'about_update_unsaved_'+choice,[
+            dict(frame=2,op='set',id=2,path='/_string',value='关于弹窗更新前未保存'),state(frame=3)]+install+
+            [state(frame=32,ready=True)]+tabs.click(40,'confirm-'+choice),frames=48)
+        assert report['update']['downloadStarts']==1
+        if choice=='cancel':
+            assert report['dirty'] and not report['update']['installPending'] and not report['update']['exitRequested']
+        else:
+            assert not report['dirty'] and report['update']['installPending']
+    print('PASS about update starts once, closes popup, uses menu cancellation and existing unsaved choices')
 
 
 def extra_tests():
