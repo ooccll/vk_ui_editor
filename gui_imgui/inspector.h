@@ -320,6 +320,7 @@ private:
     void drawTextColorPresets(int id, const std::string& path, const ordered_json& value);
     void drawLuaBindingHeaders(int id, const std::string& path, size_t count,
                                const char* nameCaption, const char* valueCaption, bool group = false);
+    void drawLuaBindingFooter(int id, const std::string& path, const Property& property, size_t count);
     void drawLuaBindingRow(int id, const std::string& path, const Property& property,
                           int bindingId, int index, const std::string& arrayPath);
     void drawSpriteFrameReference(int id, const std::string& path, const Property& property,

@@ -504,6 +504,7 @@ def run_lua_tests(args):
                          click(16, "4:/fadeOutClips:expand"))
     collapsed = case("collapsed", collapsed_actions)
     assert not any(k in collapsed["controls"] for k in ("10:/name", "4:/fadeInClips/0", "4:/fadeOutClips/0"))
+    assert "4:/variables:add" not in collapsed["controls"] and "4:/variables:count" not in collapsed["controls"]
     assert collapsed["document"] == data and not collapsed["dirty"]
     reopened = case("reopened", collapsed_actions + click(20, "4:/variables:expand"))
     assert_row(reopened)
