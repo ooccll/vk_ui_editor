@@ -94,6 +94,7 @@ struct State {
     std::string dirRenamePath;
     std::array<char, 512> dirRenameName{};
     bool inlineRenameActive = false, inlineRenameFocusPending = false;
+    bool inlineRenameDirectory = false;
     bool inlineRenameCommitPending = false;
     // True when the pending commit came from losing focus (clicking another
     // thumbnail or the canvas) instead of Enter. A blur always ends the edit.
@@ -570,6 +571,9 @@ void refreshSubdirs(State& s) {
     if (!s.selectedSubdir.empty() &&
         std::find(s.atlasSubdirs.begin(), s.atlasSubdirs.end(), s.selectedSubdir) == s.atlasSubdirs.end())
         s.selectedSubdir.clear();
+    if (s.inlineRenameActive && s.inlineRenameDirectory &&
+        std::find(s.atlasSubdirs.begin(), s.atlasSubdirs.end(), s.inlineRenamePath) == s.atlasSubdirs.end())
+        clearInlineRename(s);
 }
 void refreshAtlasImages();
 bool renamePath(const std::string& path, const std::string& name);
@@ -583,6 +587,7 @@ void clearDirRename(State& s) {
 }
 void clearInlineRename(State& s) {
     s.inlineRenameActive = false;
+    s.inlineRenameDirectory = false;
     s.inlineRenameFocusPending = false;
     s.inlineRenameCommitPending = false;
     s.inlineRenameCommitOnBlur = false;
@@ -633,11 +638,13 @@ bool commitDirRename(State& s) {
     return true;
 }
 bool beginInlineRename(State& s, const std::string& path) {
-    if (path.empty() || !s.selectedImages.count(path)) return false;
-    const auto stem = pathText(textPath(path).stem());
+    const bool directory = s.selectedSubdir == path;
+    if (path.empty() || isBrowserRoot(s, path) || (!directory && !s.selectedImages.count(path))) return false;
+    const auto stem = pathText(directory ? textPath(path).filename() : textPath(path).stem());
     if (stem.empty()) return false;
     clearDirRename(s);
     s.inlineRenamePath = path;
+    s.inlineRenameDirectory = directory;
     std::snprintf(s.inlineRenameName.data(), s.inlineRenameName.size(), "%s", stem.c_str());
     s.inlineRenameActive = true;
     s.inlineRenameFocusPending = true;
@@ -661,17 +668,19 @@ bool commitInlineRename(State& s) {
     };
     const std::string stem = s.inlineRenameName.data();
     if (stem.empty()) { s.error = "名称无效"; return fail(); }
-    const auto extension = pathText(textPath(s.inlineRenamePath).extension());
+    const bool directory = s.inlineRenameDirectory;
+    const std::string path = s.inlineRenamePath;
+    const auto extension = pathText(textPath(path).extension());
     // Keeping the current name (or only changing its case) is not an error: a blur
     // used to report "目标名称已存在" and re-focus the field, so clicking another
     // thumbnail could never leave the edit state.
-    if (sameNameIgnoringCase(stem, pathText(textPath(s.inlineRenamePath).stem()))) {
+    if (sameNameIgnoringCase(stem, pathText(directory ? textPath(path).filename() : textPath(path).stem()))) {
         clearInlineRename(s);
         return true;
     }
-    if (!renamePath(s.inlineRenamePath, stem + (extension.empty() ? ".png" : extension))) return fail();
+    if (!renamePath(path, directory ? stem : stem + (extension.empty() ? ".png" : extension))) return fail();
     clearInlineRename(s);
-    refreshAtlasImages();
+    if (!directory) refreshAtlasImages();
     return true;
 }
 bool drawInlineRenameInput(State& s, const std::string& path, const ImVec2& pos, float width,
@@ -700,7 +709,7 @@ bool drawInlineRenameInput(State& s, const std::string& path, const ImVec2& pos,
 }
 void repairThumbnailSelection(State& s) {
     const std::unordered_set<std::string> listed(s.atlasImages.begin(), s.atlasImages.end());
-    if (s.inlineRenameActive && !listed.count(s.inlineRenamePath)) clearInlineRename(s);
+    if (s.inlineRenameActive && !s.inlineRenameDirectory && !listed.count(s.inlineRenamePath)) clearInlineRename(s);
     for (auto it = s.selectedImages.begin(); it != s.selectedImages.end(); ) {
         if (listed.count(*it)) ++it;
         else it = s.selectedImages.erase(it);
@@ -1102,7 +1111,9 @@ bool renamePath(const std::string& path, const std::string& name) {
     if (s.selectionAnchor == path) s.selectionAnchor = pathText(target);
     s.lastEdit = "已重命名"; s.error.clear();
     if (path == s.selectedDir) s.selectedDir = pathText(target);
+    const bool selectedSubdir = s.selectedSubdir == path;
     if (!s.atlasRoot.empty()) scanAtlasBrowser({});
+    if (selectedSubdir) s.selectedSubdir = pathText(target);
     return true;
 }
 void deletePath(const std::string& path) {
@@ -1111,6 +1122,7 @@ void deletePath(const std::string& path) {
     s.selectedImages.erase(path);
     if (s.selectedImage == path) s.selectedImage.clear();
     if (s.selectionAnchor == path) s.selectionAnchor.clear();
+    if (s.selectedSubdir == path) s.selectedSubdir.clear();
     if (path == s.selectedDir) s.selectedDir = pathText(textPath(path).parent_path());
     s.lastEdit = "已移入回收站"; s.error.clear();
     if (!s.atlasRoot.empty()) scanAtlasBrowser({});
@@ -1546,6 +1558,17 @@ void drawThumbnailMenu(const std::string& imagePath) {
     if (ImGui::MenuItem("重命名", "F2")) openRename(imagePath);
     ImGui::EndPopup();
 }
+// Return an action for the caller to apply after the thumbnail traversal.
+int drawFolderThumbnailMenu(const Record& record) {
+    int action = 0;
+    if (!ImGui::BeginPopupContextItem("##atlas-subdir-menu")) return action;
+    if (ImGui::MenuItem("删除", "Del")) action = 1;
+    record("atlas-subdir-delete-menu");
+    if (ImGui::MenuItem("重命名", "F2")) action = 2;
+    record("atlas-subdir-rename-menu");
+    ImGui::EndPopup();
+    return action;
+}
 void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& changed, float footerY) {
     auto& s = state();
     const std::string activePath = s.selectedImage.empty() ? s.selectedDir : s.selectedImage;
@@ -1626,6 +1649,9 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         }
         ImGui::EndGroup(); ImGui::Separator();
         const size_t entryCount = s.atlasSubdirs.size() + s.atlasImages.size();
+        std::string clickedPath, renameDirectory, deleteDirectory;
+        bool clickedDirectory = false, enterDirectory = false;
+        const bool ctrlClick = ImGui::GetIO().KeyCtrl, shiftClick = ImGui::GetIO().KeyShift;
         if (entryCount == 0) ImGui::TextDisabled("当前目录没有图片或子目录");
         if (s.gridView) {
             const float available = std::max(1.0f, ImGui::GetContentRegionAvail().x);
@@ -1665,13 +1691,24 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     const float labelX = labelWidth > labelAvail
                         ? cellMin.x + 4 * scale
                         : cellMin.x + (cellWidth - labelWidth) * 0.5f;
-                    drawClippedText(draw, ImVec2(labelX, cellMin.y + side + 4 * scale), labelAvail,
-                                    label, ImGui::GetColorU32(ImGuiCol_Text));
                     record("atlas-subdir");
                     record(("atlas-subdir:" + dir).c_str());
                     if (selected) record("atlas-subdir-selected");
-                    if (itemClicked) { clearThumbnailSelection(s); s.selectedSubdir = dir; }
-                    if (doubleClicked) queueSelectedDir(s, dir, /*reveal=*/true);
+                    if (itemClicked || doubleClicked || (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right))) {
+                        clickedPath = dir; clickedDirectory = true; enterDirectory = doubleClicked;
+                    }
+                    const int menuAction = drawFolderThumbnailMenu(record);
+                    if (menuAction == 1) deleteDirectory = dir;
+                    if (menuAction == 2) renameDirectory = dir;
+                    const bool inlineEditing = drawInlineRenameInput(s, dir,
+                        ImVec2(cellMin.x + 4 * scale, cellMin.y + side + 2 * scale), labelAvail, record);
+                    if (inlineEditing) {
+                        ImGui::SetCursorScreenPos(ImVec2(cellMin.x, cellMax.y));
+                        ImGui::Dummy(ImVec2(0, 0));
+                    }
+                    if (!inlineEditing)
+                        drawClippedText(draw, ImVec2(labelX, cellMin.y + side + 4 * scale), labelAvail,
+                                        label, ImGui::GetColorU32(ImGuiCol_Text));
                     ImGui::PopID();
                 }
                 for (const auto& imagePath : s.atlasImages) {
@@ -1709,8 +1746,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     if (primary)
                         draw->AddRect(cellMin, cellMax, ImGui::GetColorU32(ImGuiCol_ButtonActive), 2 * scale, 0, 2 * scale);
                     if (itemClicked) {
-                        const auto& io = ImGui::GetIO();
-                        selectThumbnail(s, imagePath, io.KeyCtrl, io.KeyShift);
+                        clickedPath = imagePath; clickedDirectory = false;
                     }
                     record("atlas-thumbnail");
                     record(("atlas-thumbnail:" + imagePath).c_str());
@@ -1743,15 +1779,26 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                                 ImGui::GetColorU32(ImGuiCol_TextDisabled));
                 const float textX = rowMin.x + iconSide + 8 * scale;
                 const float textWidth = std::max(1.0f, rowWidth - iconSide - 12 * scale);
-                drawClippedText(draw, ImVec2(textX, rowMin.y + 4 * scale), textWidth,
-                                pathText(textPath(dir).filename()), ImGui::GetColorU32(ImGuiCol_Text));
                 drawClippedText(draw, ImVec2(textX, rowMin.y + 4 * scale + ImGui::GetTextLineHeightWithSpacing()),
                                 textWidth, dir, ImGui::GetColorU32(ImGuiCol_TextDisabled));
                 record("atlas-subdir");
                 record(("atlas-subdir:" + dir).c_str());
                 if (selected) record("atlas-subdir-selected");
-                if (itemClicked) { clearThumbnailSelection(s); s.selectedSubdir = dir; }
-                if (doubleClicked) queueSelectedDir(s, dir, /*reveal=*/true);
+                if (itemClicked || doubleClicked || (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right))) {
+                    clickedPath = dir; clickedDirectory = true; enterDirectory = doubleClicked;
+                }
+                const int menuAction = drawFolderThumbnailMenu(record);
+                if (menuAction == 1) deleteDirectory = dir;
+                if (menuAction == 2) renameDirectory = dir;
+                const bool inlineEditing = drawInlineRenameInput(s, dir,
+                    ImVec2(textX, rowMin.y + 2 * scale), textWidth, record);
+                if (inlineEditing) {
+                    ImGui::SetCursorScreenPos(ImVec2(rowMin.x, rowMax.y));
+                    ImGui::Dummy(ImVec2(0, 0));
+                }
+                if (!inlineEditing)
+                    drawClippedText(draw, ImVec2(textX, rowMin.y + 4 * scale), textWidth,
+                                    pathText(textPath(dir).filename()), ImGui::GetColorU32(ImGuiCol_Text));
                 ImGui::PopID();
             }
             for (const auto& imagePath : s.atlasImages) {
@@ -1785,8 +1832,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                 if (primary)
                     draw->AddRect(rowMin, rowMax, ImGui::GetColorU32(ImGuiCol_ButtonActive), 2 * scale, 0, 2 * scale);
                 if (itemClicked) {
-                    const auto& io = ImGui::GetIO();
-                    selectThumbnail(s, imagePath, io.KeyCtrl, io.KeyShift);
+                    clickedPath = imagePath; clickedDirectory = false;
                 }
                 if (selected) record("atlas-thumbnail-selected");
                 if (selected && s.selectedImages.size() > 1) record("atlas-thumbnail-multi-selected");
@@ -1794,20 +1840,38 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                 ImGui::PopID(); record("atlas-thumbnail"); record(("atlas-thumbnail:" + imagePath).c_str());
             }
         }
+        // Apply blur before selection changes, and never rename while iterating entries.
+        if (s.inlineRenameActive && !clickedPath.empty() && clickedPath != s.inlineRenamePath) {
+            s.inlineRenameCommitPending = true;
+            s.inlineRenameCommitOnBlur = true;
+        }
         if (s.inlineRenameCommitPending) {
             s.inlineRenameCommitPending = false;
             commitInlineRename(s);
         }
+        if (!clickedPath.empty()) {
+            if (clickedDirectory) {
+                if (!s.inlineRenameActive || s.inlineRenamePath != clickedPath) {
+                    clearThumbnailSelection(s);
+                    s.selectedSubdir = clickedPath;
+                }
+                if (enterDirectory && !s.inlineRenameActive) queueSelectedDir(s, clickedPath, /*reveal=*/true);
+            } else selectThumbnail(s, clickedPath, ctrlClick, shiftClick);
+        }
+        if (!renameDirectory.empty()) beginInlineRename(s, renameDirectory);
+        if (!deleteDirectory.empty()) openDelete(deleteDirectory);
         thumbnailPaneHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
         ImGui::EndChild(); record("atlas-editor-thumbnails");
         const auto& thumbnailIo = ImGui::GetIO();
         const bool thumbnailShortcutReady = thumbnailPaneHovered && !thumbnailIo.WantTextInput &&
             !ImGui::IsAnyItemActive() && !thumbnailIo.KeyCtrl && !thumbnailIo.KeyShift &&
             !thumbnailIo.KeyAlt && !thumbnailIo.KeySuper;
-        if (thumbnailShortcutReady && ImGui::IsKeyPressed(ImGuiKey_Delete, false))
-            openDeleteSelection(selectedThumbnailPaths(s));
-        if (thumbnailShortcutReady && ImGui::IsKeyPressed(ImGuiKey_F2, false) && !s.selectedImage.empty())
-            beginInlineRename(s, s.selectedImage);
+        if (thumbnailShortcutReady && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+            if (!s.selectedSubdir.empty()) openDelete(s.selectedSubdir);
+            else openDeleteSelection(selectedThumbnailPaths(s));
+        }
+        if (thumbnailShortcutReady && ImGui::IsKeyPressed(ImGuiKey_F2, false))
+            beginInlineRename(s, s.selectedSubdir.empty() ? s.selectedImage : s.selectedSubdir);
         const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax(); s.dropBounds = {min.x, min.y, max.x, max.y};
         ImGui::TableSetColumnIndex(2);
         ImGui::BeginChild("atlas-preview", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
@@ -2762,6 +2826,7 @@ ordered_json testState() {
         {"atlasSubdirs", s.atlasSubdirs}, {"selectedSubdir", s.selectedSubdir},
         {"selectedImage", s.selectedImage}, {"selectedImages", selectedThumbnailPaths(s)}, {"selectionAnchor", s.selectionAnchor},
         {"inlineRenameActive", s.inlineRenameActive}, {"inlineRenamePath", s.inlineRenamePath},
+        {"inlineRenameDirectory", s.inlineRenameDirectory},
         {"inlineRenameName", s.inlineRenameName.data()},
         {"dirRenameActive", s.dirRenameActive}, {"dirRenamePath", s.dirRenamePath},
         {"dirRenameName", s.dirRenameName.data()},

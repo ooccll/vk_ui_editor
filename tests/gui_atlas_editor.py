@@ -391,6 +391,7 @@ def thumbnail_selection_regression(exe):
     folder = ATLAS / "A" / "子目录"
     clicked = run(exe, "thumbnail_subdir_single_click", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 4, "op": "atlas-browser-wait"},
     ] + click(10, "atlas-subdir:" + str(folder)) + [
         {"frame": 26, "op": "atlas-checkpoint", "label": "clicked"},
     ], frames=30)
@@ -401,6 +402,7 @@ def thumbnail_selection_regression(exe):
 
     opened = run(exe, "thumbnail_subdir_double_click", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 4, "op": "atlas-browser-wait"},
     ] + double_click(10, "atlas-subdir:" + str(folder)) + [
         {"frame": 44, "op": "atlas-checkpoint", "label": "opened"},
     ], frames=48)
@@ -462,10 +464,145 @@ def thumbnail_navigation_regression(exe):
                 assert atlas["textureReleaseViolations"] == 0, atlas
 
 
+
+def folder_thumbnail_menu_regression(exe):
+    import uuid
+    from gui_workspace_tabs import right_click
+    from gui_texture_meta import assert_folder_meta
+
+    game = OUT / ("FolderMenuProject_" + uuid.uuid4().hex[:8])
+    project = game / "tools/CocosCreator/project"
+    (project / "assets/Prefab").mkdir(parents=True)
+    (project / "UIAtlas2").mkdir()
+
+    def checkpoint(frame, label):
+        return {"frame": frame, "op": "atlas-checkpoint", "label": label}
+
+    def point(report, label):
+        return next(e for e in report["events"] if e.get("label") == label)
+
+    def prepare(name, texture, grid):
+        root = game / "client/mui/Texture" if texture else project / "UIAtlas2"
+        parent = root / name
+        folder = parent / "Folder.v1"
+        folder.mkdir(parents=True)
+        (parent / "Other").mkdir()
+        image(folder / "inside.png", (40, 100, 180, 255))
+        image(parent / "image.png", (180, 40, 100, 255))
+        meta = Path(str(folder) + ".meta")
+        if texture:
+            meta.write_text(json.dumps(dict(ver="1.1.3", uuid=str(uuid.uuid4()), importer="folder",
+                                           isBundle=False, subMetas={})), encoding="utf-8")
+        opening = [
+            {"frame": 2, "op": "atlas-editor-open", "directory": str(parent)},
+            {"frame": 4, "op": "atlas-browser-wait"},
+            {"frame": 6, "op": "atlas-view", "grid": grid},
+        ]
+        return parent, folder, opening
+
+    for texture in (False, True):
+        for grid in (True, False):
+            suffix = f"{texture}_{grid}"
+            scale = 1.5 if texture else 1
+            parent, folder, opening = prepare("Rename" + suffix, texture, grid)
+            old_meta = assert_folder_meta(folder) if texture else None
+            target = parent / "新名.v2"
+            actions = opening + click(10, "atlas-thumbnail:" + str(parent / "image.png")) + \
+                right_click(16, "atlas-subdir:" + str(folder)) + [checkpoint(20, "menu")] + \
+                click(24, "atlas-subdir-rename-menu") + [checkpoint(28, "editing")] + \
+                replace_active_text(32, target.name) + press(38, "enter") + \
+                [{"frame": 46, "op": "atlas-browser-wait"}]
+            report = run(exe, "folder_menu_rename_" + suffix, actions, frames=54,
+                         extra=("--ui-scale", str(scale)), project=project)
+            menu = point(report, "menu")
+            assert {"atlas-subdir-delete-menu", "atlas-subdir-rename-menu"} <= menu["controls"].keys()
+            assert menu["atlas"]["selectedSubdir"] == str(folder)
+            assert menu["atlas"]["selectedDir"] == str(parent) and not menu["atlas"]["selectedImages"]
+            editing = point(report, "editing")
+            assert editing["atlas"]["inlineRenameDirectory"] and editing["atlas"]["inlineRenameName"] == folder.name
+            field, tile = editing["controls"]["atlas-inline-rename"], editing["controls"]["atlas-subdir:" + str(folder)]
+            assert tile[0] <= field[0] < field[2] <= tile[2] and tile[1] <= field[1] < field[3] <= tile[3]
+            assert target.is_dir() and (target / "inside.png").is_file() and not folder.exists()
+            assert report["atlas"]["selectedDir"] == str(parent) and report["atlas"]["selectedSubdir"] == str(target)
+            assert str(target) in report["atlas"]["atlasSubdirs"] and str(target) in report["atlas"]["atlasDirs"]
+            assert not report["atlas"]["inlineRenameActive"]
+            if texture:
+                assert assert_folder_meta(target)["uuid"] == old_meta["uuid"]
+                assert not Path(str(folder) + ".meta").exists()
+
+            parent, folder, opening = prepare("Delete" + suffix, texture, grid)
+            cancelling = opening + right_click(12, "atlas-subdir:" + str(folder)) + \
+                click(18, "atlas-subdir-delete-menu") + click(24, "atlas-delete-cancel")
+            cancelled = run(exe, "folder_delete_cancel_" + suffix, cancelling, frames=32, project=project)
+            assert (folder / "inside.png").exists() and cancelled["atlas"]["selectedSubdir"] == str(folder)
+            actions = opening + click(12, "atlas-subdir:" + str(folder)) + press(18, "del") if grid else \
+                opening + right_click(12, "atlas-subdir:" + str(folder)) + click(18, "atlas-subdir-delete-menu")
+            deleted = run(exe, "folder_delete_confirm_" + suffix, actions + click(24, "atlas-delete-confirm") +
+                          [{"frame": 32, "op": "atlas-browser-wait"}], frames=42, project=project)
+            assert not folder.exists() and (parent / "Other").exists() and (parent / "image.png").is_file()
+            assert deleted["atlas"]["selectedDir"] == str(parent) and not deleted["atlas"]["selectedSubdir"]
+            assert str(folder) not in deleted["atlas"]["atlasSubdirs"] and str(folder) not in deleted["atlas"]["atlasDirs"]
+            if texture:
+                assert not Path(str(folder) + ".meta").exists()
+
+    for grid in (True, False):
+        for mode, new_name in (("escape", "Cancelled"), ("unchanged", "Folder.v1"),
+                               ("case", "folder.v1"), ("invalid", "bad/name"), ("duplicate", "Other"),
+                               ("blur_folder", "Renamed.v3"), ("blur_image", "Renamed.v3")):
+            parent, folder, opening = prepare(f"Edge_{grid}_{mode}", False, grid)
+            actions = opening + click(12, "atlas-subdir:" + str(folder)) + press(18, "f2") + \
+                replace_active_text(24, new_name)
+            if mode == "escape":
+                actions += press(32, "escape")
+            elif mode.startswith("blur"):
+                selected = "atlas-subdir:" + str(parent / "Other") if mode == "blur_folder" else "atlas-thumbnail:" + str(parent / "image.png")
+                actions += click(34, selected)
+            else:
+                actions += press(32, "enter")
+                if mode in ("invalid", "duplicate"):
+                    actions += [checkpoint(38, "rejected")] + click(44, "atlas-subdir:" + str(parent / "Other"))
+            actions += [{"frame": 52, "op": "atlas-browser-wait"}]
+            report = run(exe, f"folder_rename_{grid}_{mode}", actions, frames=60, project=project)
+            assert not report["atlas"]["inlineRenameActive"], report["atlas"]
+            if mode.startswith("blur"):
+                assert not folder.exists() and (parent / new_name / "inside.png").is_file()
+                if mode == "blur_folder":
+                    assert report["atlas"]["selectedSubdir"] == str(parent / "Other")
+                else:
+                    assert report["atlas"]["selectedImage"] == str(parent / "image.png")
+            else:
+                assert folder.is_dir()
+            if mode in ("invalid", "duplicate"):
+                rejected = point(report, "rejected")["atlas"]
+                assert rejected["inlineRenameActive"] and rejected["error"]
+                assert report["atlas"]["error"] and report["atlas"]["selectedSubdir"] == str(parent / "Other")
+
+    for mode in ("switch", "close", "disappear", "refresh"):
+        parent, folder, opening = prepare("Lifecycle_" + mode, False, True)
+        actions = opening + click(12, "atlas-subdir:" + str(folder)) + press(18, "f2")
+        if mode == "switch":
+            actions += [{"frame": 26, "op": "atlas-select-dir", "path": str(parent / "Other")}]
+        elif mode == "close":
+            actions += click(26, "atlas-close")
+        elif mode == "disappear":
+            actions += [{"frame": 26, "op": "atlas-delete", "path": str(folder), "confirm": True},
+                        {"frame": 30, "op": "atlas-browser-wait"}]
+        else:
+            actions += [{"frame": 26, "op": "atlas-refresh-editor"}, {"frame": 30, "op": "atlas-browser-wait"}]
+        report = run(exe, "folder_rename_" + mode, actions, frames=40, project=project)
+        assert report["atlas"]["inlineRenameActive"] == (mode == "refresh"), report["atlas"]
+    print("PASS folder thumbnail menus, rename, recycle, metadata and lifecycle", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor_debug.exe")
-    exe = parser.parse_args().exe.resolve()
+    parser.add_argument("--folder-menu-only", action="store_true")
+    args = parser.parse_args()
+    exe = args.exe.resolve()
+    if args.folder_menu_only:
+        folder_thumbnail_menu_regression(exe)
+        return
     fixture()
     actions = [
         {"frame": 2, "op": "atlas-editor-open"},
@@ -1019,6 +1156,7 @@ def main():
     thumbnail_selection_regression(exe)
     navigation_regression(exe)
     thumbnail_navigation_regression(exe)
+    folder_thumbnail_menu_regression(exe)
     print("All atlas editor checks passed.", flush=True)
 
 
