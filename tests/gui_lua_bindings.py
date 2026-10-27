@@ -78,13 +78,27 @@ def main():
                 (13, "luaVariableTable", 14, "_node"), (15, "luaVariableTable", 16, "_node"),
                 (4, "constVariables", 17, "value")):
                 prefix = f"{owner}:/{path}"
-                keys = [prefix + "/0:remove", prefix + "/0:label", f"{obj}:/name", f"{obj}:/{value}"]
+                member = path == "luaVariableTable"
+                keys = [prefix + "/0:remove", prefix + "/0:label"]
+                if not member:
+                    keys.append(f"{obj}:/name")
+                keys.append(f"{obj}:/{value}")
                 if value == "_node":
                     keys.append(f"{obj}:/_node:choose")
                 row(report, keys, scale)
                 assert prefix + "/0:expand" not in report["controls"]
-                for suffix, field in ((":name-header", "name"),
-                                      (":node-header" if value == "_node" else ":value-header", value)):
+                headers = [(":node-header" if value == "_node" else ":value-header", value)]
+                if member:
+                    assert f"{obj}:/name" not in report["controls"]
+                    assert prefix + ":name-header" not in report["controls"]
+                    node_box = report["controls"][f"{obj}:/_node"]
+                    ordinary = report["controls"]["10:/_node"]
+                    assert node_box[0] < ordinary[0] and node_box[2] - node_box[0] > ordinary[2] - ordinary[0]
+                    assert abs(report["controls"][f"{obj}:/_node:choose"][2] -
+                               report["controls"]["10:/_node:choose"][2]) <= scale
+                else:
+                    headers.append((":name-header", "name"))
+                for suffix, field in headers:
                     a, b = (report["controls"][k] for k in (prefix + suffix, f"{obj}:/{field}"))
                     assert abs(a[0] - b[0]) <= scale and a[3] <= b[1]
             for index, obj in ((0, 13), (1, 15)):
@@ -127,13 +141,13 @@ def main():
 
     collapsed = run("collapse_group", click(10, "4:/variablesTable/0:expand"))
     clean(collapsed)
-    assert "14:/name" not in collapsed["controls"] and "16:/name" in collapsed["controls"]
+    assert "14:/_node" not in collapsed["controls"] and "16:/_node" in collapsed["controls"]
     assert "13:/tableName" in collapsed["controls"]
     assert "13:/luaVariableTable:add" not in collapsed["controls"] and "13:/luaVariableTable:count" not in collapsed["controls"]
     footer(collapsed, "15:/luaVariableTable", 1, "16:/_node", "4:/variablesTable:count")
     reopened = run("reopen_group", click(10, "4:/variablesTable/0:expand") + click(16, "4:/variablesTable/0:expand"))
     clean(reopened)
-    assert "14:/name" in reopened["controls"]
+    assert "14:/_node" in reopened["controls"]
     collapsed_lists = run("collapse_lists", click(10, "4:/variablesTable:expand") + click(16, "4:/constVariables:expand"))
     clean(collapsed_lists)
     assert "13:/tableName" not in collapsed_lists["controls"] and "17:/name" not in collapsed_lists["controls"]
@@ -146,7 +160,7 @@ def main():
     expected = copy.deepcopy(data)
     expected[13]["tableName"] = "新数组"
     expected[17].update(name="常量", value="007.5")
-    assert edited["document"] == expected and edited["dirty"] and "14:/name" in edited["controls"]
+    assert edited["document"] == expected and edited["dirty"] and "14:/_node" in edited["controls"]
     clean(run("edit_undo", edits + [{"frame": f, "op": "undo"} for f in (44, 48, 52)], frames=60))
     redone = run("edit_redo", edits + [{"frame": 44, "op": "undo"}, {"frame": 48, "op": "redo"}])
     assert redone["document"] == expected
@@ -160,9 +174,16 @@ def main():
     choose += click(22, "reference-confirm")
     selected = run("choose_member", choose)
     expected = copy.deepcopy(data)
-    expected[14].update(_node=ui.ref(6), name="Hidden")
+    expected[14]["_node"] = ui.ref(6)
     assert selected["document"] == expected
     clean(run("choose_undo", choose + [{"frame": 30, "op": "undo"}]))
+    redone = run("choose_redo", choose + [{"frame": 30, "op": "undo"}, {"frame": 34, "op": "redo"}])
+    assert redone["document"] == expected
+    same = click(10, "14:/_node:choose") + click(16, "node-choice:8") + click(22, "reference-confirm")
+    clean(run("choose_same_member", same))
+    for scale in (1.5, 2):
+        narrow = run(f"choose_member_narrow_{scale}", choose, scale=scale, width=200)
+        assert narrow["document"] == expected
     dropped = run("drop_member", drag(24, 6, "14:/_node"), docked=True)
     assert dropped["document"] == expected and dropped["selected"] == 1
     clean(run("drop_undo", drag(24, 6, "14:/_node") + [{"frame": 38, "op": "undo"}], docked=True))
@@ -170,6 +191,48 @@ def main():
     clean(revealed)
     state = next(e["tree"] for e in revealed["events"] if e["op"] == "tree-checkpoint")
     assert state["referenceReveal"]["node"] == 8 and state["referenceReveal"]["alpha"] > 0 and state["selected"] == 1
+
+    fresh = copy.deepcopy(data)
+    fresh[14].update(_node=None, name="")
+    first_expected = copy.deepcopy(fresh)
+    first_expected[14].update(_node=ui.ref(6), name="Hidden")
+    first = run("first_member_choose", choose, source=fresh)
+    assert first["document"] == first_expected
+    clean(run("first_member_choose_undo", choose + [{"frame": 30, "op": "undo"}], source=fresh), fresh)
+    first = run("first_member_choose_redo", choose + [{"frame": 30, "op": "undo"}, {"frame": 34, "op": "redo"}], source=fresh)
+    assert first["document"] == first_expected
+    first = run("first_member_drop", drag(24, 6, "14:/_node"), source=fresh, docked=True)
+    assert first["document"] == first_expected
+    clean(run("first_member_drop_undo", drag(24, 6, "14:/_node") + [{"frame": 38, "op": "undo"}],
+              source=fresh, docked=True), fresh)
+    rebound = choose + click(30, "14:/_node:choose") + click(36, "node-choice:8") + click(42, "reference-confirm")
+    rebound_expected = copy.deepcopy(first_expected)
+    rebound_expected[14]["_node"] = ui.ref(8)
+    rebound_report = run("first_member_rebind_save", rebound + [{"frame": 48, "op": "save"}], source=fresh, frames=56)
+    stored = json.loads((ui.PREFABS / "Working.prefab").read_text(encoding="utf-8"))
+    assert rebound_report["document"] == stored == rebound_expected and not rebound_report["dirty"]
+    clean(run("first_member_reload", source=stored), stored)
+
+    legacy_empty = copy.deepcopy(data)
+    legacy_empty[14]["name"] = ""
+    clean(run("legacy_empty_save", [{"frame": 10, "op": "save"}], source=legacy_empty), legacy_empty)
+    legacy_expected = copy.deepcopy(legacy_empty)
+    legacy_expected[14]["_node"] = ui.ref(6)
+    legacy = run("legacy_empty_rebind", choose, source=legacy_empty)
+    assert legacy["document"] == legacy_expected and legacy["document"][14]["name"] == ""
+
+    clear = click(10, "14:/_node:choose") + click(16, "reference-clear") + click(22, "reference-confirm")
+    cleared_expected = copy.deepcopy(data)
+    cleared_expected[14]["_node"] = None
+    cleared = run("clear_member", clear)
+    assert cleared["document"] == cleared_expected
+    clean(run("clear_member_undo", clear + [{"frame": 30, "op": "undo"}]))
+    rebind_after_clear = clear + click(30, "14:/_node:choose") + click(36, "node-choice:6") + click(42, "reference-confirm")
+    assert run("rebind_cleared_member", rebind_after_clear)["document"] == expected
+    ordinary = choose + click(30, "10:/_node:choose") + click(36, "node-choice:6") + click(42, "reference-confirm")
+    ordinary_expected = copy.deepcopy(expected)
+    ordinary_expected[10].update(_node=ui.ref(6), name="Hidden")
+    assert run("member_then_variable", ordinary)["document"] == ordinary_expected
 
     for name, add, remove, owner, path, type_name in (
         ("member", "13:/luaVariableTable:add", "13:/luaVariableTable/1:remove", 13, "luaVariableTable", "cc.LuaVariable"),
@@ -183,16 +246,16 @@ def main():
         clean(run("add_remove_" + name, click(10, add) + click(18, remove)), undoable=True)
         clean(run("add_undo_" + name, click(10, add) + [{"frame": 18, "op": "undo"}]))
 
-    # Removing the first group must not transfer its draft or collapse state to the second.
-    remove = ui.text_edit(10, "14:/name", "Draft", enter=False) + click(20, "4:/variablesTable/0:remove")
+    # Removing the first group must not transfer its name draft or collapse state to the second.
+    remove = ui.text_edit(10, "13:/tableName", "Draft", enter=False) + click(20, "4:/variablesTable/0:remove")
     removed = run("delete_edited_group", remove + [{"frame": 28, "op": "save"}])
     assert removed["document"][4]["variablesTable"] == [ui.ref(15)]
-    assert removed["document"][16] == data[16] and "14:/name" not in removed["controls"]
-    assert "16:/name" in removed["controls"] and not removed["dirty"]
+    assert removed["document"][16] == data[16] and "14:/_node" not in removed["controls"]
+    assert "16:/_node" in removed["controls"] and not removed["dirty"]
     clean(run("delete_group_undo", click(10, "4:/variablesTable/0:remove") + [{"frame": 18, "op": "undo"}]))
     shifted = run("delete_collapsed_group", click(10, "4:/variablesTable/0:expand") +
                   click(18, "4:/variablesTable/0:remove"))
-    assert "16:/name" in shifted["controls"] and "14:/name" not in shifted["controls"]
+    assert "16:/_node" in shifted["controls"] and "14:/_node" not in shifted["controls"]
     constant_deleted = run("delete_constant", click(10, "4:/constVariables/0:remove"))
     assert constant_deleted["document"][4]["constVariables"] == []
 
@@ -207,7 +270,7 @@ def main():
     populated = run("empty_create", click(10, "4:/variablesTable:add") + click(18, "18:/luaVariableTable:add") +
                     click(26, "4:/constVariables:add"), source=empty)
     assert populated["document"][18]["luaVariableTable"] == [ui.ref(19)]
-    assert "19:/name" in populated["controls"] and "20:/value" in populated["controls"]
+    assert "19:/_node" in populated["controls"] and "19:/name" not in populated["controls"] and "20:/value" in populated["controls"]
 
     nullable = copy.deepcopy(data)
     nullable[4].update(variables=None, constVariables=None)

@@ -599,7 +599,7 @@ def run_lua_tests(args):
     nested_actions = (click(8, "10:/_node:choose") + click(12, "node-choice:6") + click(16, "reference-confirm"))
     nested = case("nested_node_select", nested_actions, source_data=nested_data, frames=54)
     nested_expected = json.loads(json.dumps(nested_data))
-    nested_expected[10].update(_node=ref(6), name="Hidden")
+    nested_expected[10]["_node"] = ref(6)
     assert nested["document"] == nested_expected and nested["dirty"]
 
     added = case("add", click(8, "4:/variables:add") + text_edit(14, "13:/name", "NewBinding"))

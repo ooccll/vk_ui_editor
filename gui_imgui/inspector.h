@@ -149,6 +149,7 @@ private:
         Property property;
         std::vector<std::pair<int, uint64_t>> candidates;
         bool requested = false;
+        bool luaArrayMember = false;
     } referenceDropChoice_;
     InspectorLanguage language_ = InspectorLanguage::English;
     PssPicker pssPicker_;
@@ -178,10 +179,12 @@ private:
         int removeIndex = -1;
         std::string elementType;
         bool textFontPreset = false;
+        bool luaArrayMember = false;
     };
     struct Picker {
         bool requested = false;
         bool open = false;
+        bool luaArrayMember = false;
         int id = -1;
         std::string path;
         Property property;
@@ -331,12 +334,13 @@ private:
     bool commitDraft(Draft& draft);
     void adjustWithWheel(Draft& draft, const Property& property);
     double numericWheelTicks(bool inPicker = false, bool slider = false);
-    void queue(int id, const std::string& path, const ordered_json& value);
+    void queue(int id, const std::string& path, const ordered_json& value, bool luaArrayMember = false);
     void referencePicker();
     void openReferencePicker(int id, const std::string& path, const Property& property,
-                             const ordered_json& value, const std::string& display);
+                             const ordered_json& value, const std::string& display, bool luaArrayMember = false);
     void drawNodeReference(int id, const std::string& path, const Property& property,
-                           const ordered_json& value, const std::string& display, bool validReference = true);
+                           const ordered_json& value, const std::string& display, bool validReference = true,
+                           float availableWidth = 0, bool luaArrayMember = false);
     std::vector<int> nodeReferenceCandidates(int id, const Property& property, int node, std::string& reason) const;
     void drawReferenceDropChoice();
     void spritePicker();

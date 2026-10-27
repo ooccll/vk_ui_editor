@@ -1078,7 +1078,7 @@ void Inspector::setReferenceLog(const std::string& text) {
 }
 std::string Inspector::referenceLog() const { return picker_.logText.c_str(); }
 void Inspector::closePicker(bool commit) {
-    if (commit) queue(picker_.id, picker_.path, picker_.pending);
+    if (commit) queue(picker_.id, picker_.path, picker_.pending, picker_.luaArrayMember);
     recordPickerSearchTerm();
     clearPreview();
     resetNineSliceEditor();
@@ -1124,8 +1124,9 @@ bool Inspector::conflictAt(const ImVec2& position) const {
     }
     return false;
 }
-void Inspector::queue(int id, const std::string& path, const ordered_json& value) {
+void Inspector::queue(int id, const std::string& path, const ordered_json& value, bool luaArrayMember) {
     actions_.push_back({id, path, value});
+    actions_.back().luaArrayMember = luaArrayMember;
 }
 void Inspector::record(const std::string& key) {
     const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
@@ -1328,17 +1329,22 @@ bool Inspector::flush(EditDocument& document) {
             objectType(document.doc.arr[a.id]) == "cc.LuaVariable" && a.path.size() > 1 &&
             a.path.find('/', 1) == std::string::npos &&
             propertyFor(document.doc.arr[a.id], a.path.substr(1)).name == "node") {
-            // 拖入和选择确认共用此入口；重复绑定同一节点也要重新填写名称。
+            // 数组成员仅在首次绑定时初始化名称；普通变量每次绑定都自动命名。
+            const auto& binding = document.doc.arr[a.id];
+            const bool updateName = !a.luaArrayMember ||
+                (propertyValue(binding, propertyFor(binding, "node")).is_null() &&
+                 propertyValue(binding, propertyFor(binding, "name")) == "");
             const auto e = document.applyAtomic([&](EditDocument& next) -> std::string {
                 const auto message = next.set(a.id, a.path, a.value);
                 if (!message.empty()) return message;
                 const int node = refId(a.value);
                 if (!next.validObject(node) || !isNode(next.doc.arr[node])) return "Lua 绑定节点已失效";
+                if (!updateName) return {};
                 return next.setProperty(a.id, propertyFor(next.doc.arr[a.id], "name"),
                     next.doc.arr[node].value("_name", ""));
             });
             if (!e.empty()) { error = e; ok = false; }
-            else {
+            else if (updateName) {
                 // 丢弃旧名称草稿，让下一帧显示新值，避免失焦或保存时覆盖回去。
                 for (auto it = drafts_.begin(); it != drafts_.end();) {
                     const auto& d = it->second;
@@ -1768,9 +1774,10 @@ void Inspector::drawSpriteFrameReference(int id, const std::string& path, const 
     record(key + ":choose");
 }
 void Inspector::openReferencePicker(int id, const std::string& path, const Property& p,
-                                    const ordered_json& value, const std::string& display) {
+                                    const ordered_json& value, const std::string& display, bool luaArrayMember) {
     picker_.requested = true; picker_.open = true; picker_.id = id; picker_.path = path;
     picker_.property = p; picker_.value = value; picker_.pending = value;
+    picker_.luaArrayMember = luaArrayMember;
     picker_.currentLabel = picker_.pendingLabel = displayPath(display);
     std::snprintf(picker_.currentText, sizeof(picker_.currentText), "%s", picker_.currentLabel.c_str());
     std::snprintf(picker_.pendingText, sizeof(picker_.pendingText), "%s", picker_.pendingLabel.c_str());
@@ -1818,10 +1825,12 @@ std::vector<int> Inspector::nodeReferenceCandidates(int id, const Property& p, i
     return candidates;
 }
 void Inspector::drawNodeReference(int id, const std::string& path, const Property& p,
-                                  const ordered_json& value, const std::string& display, bool validReference) {
+                                  const ordered_json& value, const std::string& display, bool validReference,
+                                  float availableWidth, bool luaArrayMember) {
     const auto key = fieldId(id, path);
     const float buttonWidth = ImGui::CalcTextSize("选择").x + 2 * ImGui::GetStyle().FramePadding.x;
-    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - ImGui::GetStyle().ItemSpacing.x));
+    const float width = availableWidth > 0 ? availableWidth : ImGui::GetContentRegionAvail().x;
+    ImGui::SetNextItemWidth(std::max(1.0f, width - buttonWidth - ImGui::GetStyle().ItemSpacing.x));
     std::string text = display;
     const int referenced = refId(value);
     // display 保留完整路径及非法引用诊断；仅正常的直接节点引用缩短名称。
@@ -1881,12 +1890,13 @@ void Inspector::drawNodeReference(int id, const std::string& path, const Propert
                 if (accepted->IsDelivery()) {
                     if (commitAll(*document_)) {
                         error.clear();
-                        if (candidates.size() == 1) queue(id, path, mkRef(candidates.front()));
+                        if (candidates.size() == 1) queue(id, path, mkRef(candidates.front()), luaArrayMember);
                         else {
                             referenceDropChoice_ = ReferenceDropChoice{};
                             auto& choice = referenceDropChoice_;
                             choice.source = source; choice.owner = id; choice.ownerToken = document_->objectToken(id);
                             choice.path = path; choice.property = p; choice.requested = true;
+                            choice.luaArrayMember = luaArrayMember;
                             for (int candidate : candidates) choice.candidates.emplace_back(candidate, document_->objectToken(candidate));
                         }
                     }
@@ -1897,7 +1907,7 @@ void Inspector::drawNodeReference(int id, const std::string& path, const Propert
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(p.readOnly);
-    if (ImGui::Button("选择")) openReferencePicker(id, path, p, value, display);
+    if (ImGui::Button("选择")) openReferencePicker(id, path, p, value, display, luaArrayMember);
     record(key + ":choose");
     ImGui::EndDisabled();
 }
@@ -1947,7 +1957,7 @@ void Inspector::drawReferenceDropChoice() {
     const bool cancel = clicked == 1 || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     if (choice.pending >= 0 && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) confirm = true;
     if (cancel || confirm) {
-        if (confirm && !cancel) queue(choice.owner, choice.path, mkRef(choice.pending));
+        if (confirm && !cancel) queue(choice.owner, choice.path, mkRef(choice.pending), choice.luaArrayMember);
         choice = ReferenceDropChoice{}; ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
@@ -1956,6 +1966,17 @@ void Inspector::drawLuaBindingHeaders(int id, const std::string& path, size_t co
                                       const char* nameCaption, const char* valueCaption, bool group) {
     const float indent = luaTableMemberList(objectType(document_->doc.arr[id]), path) ? ImGui::GetStyle().IndentSpacing : 0;
     ImGui::TableNextRow();
+    if (luaTableMemberList(objectType(document_->doc.arr[id]), path)) {
+        ImGui::TableSetColumnIndex(0);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent + luaVariableNameOffset(count, scale_));
+        const auto caption = inspectorLabel("Node", language_);
+        ImGui::TablePushBackgroundChannel();
+        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(caption.c_str());
+        const auto key = fieldId(id, path) + ":node-header";
+        record(key); propertyLabels[key] = caption;
+        ImGui::TablePopBackgroundChannel();
+        return;
+    }
     for (int column = 0; column < (valueCaption ? 2 : 1); ++column) {
         ImGui::TableSetColumnIndex(column);
         if (column == 0) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent + luaVariableNameOffset(count, scale_) +
@@ -1990,11 +2011,12 @@ void Inspector::drawLuaBindingRow(int id, const std::string& path, const Propert
     const auto type = objectType(binding);
     const bool group = type == "cc.LuaVariableTable";
     const bool constant = type == "cc.LuaConstVariable";
+    const bool member = luaTableMemberList(objectType(document_->doc.arr[id]), arrayPath);
     const auto count = document_->doc.arr[id].at(ordered_json::json_pointer(arrayPath)).size();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3 * scale_, ImGui::GetStyle().ItemSpacing.y));
     ImGui::BeginDisabled(p.readOnly);
     ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
-    if (luaTableMemberList(objectType(document_->doc.arr[id]), arrayPath))
+    if (member)
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetStyle().IndentSpacing);
     const float nameX = ImGui::GetCursorPosX() + luaVariableNameOffset(count, scale_) +
         (group ? ImGui::GetTreeNodeToLabelSpacing() : 0);
@@ -2017,20 +2039,22 @@ void Inspector::drawLuaBindingRow(int id, const std::string& path, const Propert
             ImGuiTreeNodeFlags_AllowOverlap | ImGuiTreeNodeFlags_FramePadding, "");
         record(fieldId(id, path) + ":expand");
     }
-    const auto nameProperty = propertyFor(binding, group ? "tableName" : "name");
-    const auto namePath = "/" + token(storageKey(binding, nameProperty));
-    ImGui::SameLine(); ImGui::SetCursorPosX(nameX);
-    ImGui::BeginDisabled(nameProperty.readOnly);
-    drawScalar(bindingId, namePath, nameProperty, propertyValue(binding, nameProperty));
-    ImGui::EndDisabled();
-    ImGui::TableSetColumnIndex(1);
+    if (!member) {
+        const auto nameProperty = propertyFor(binding, group ? "tableName" : "name");
+        const auto namePath = "/" + token(storageKey(binding, nameProperty));
+        ImGui::SameLine(); ImGui::SetCursorPosX(nameX);
+        ImGui::BeginDisabled(nameProperty.readOnly);
+        drawScalar(bindingId, namePath, nameProperty, propertyValue(binding, nameProperty));
+        ImGui::EndDisabled();
+        ImGui::TableSetColumnIndex(1);
+    }
     if (group) {
         const auto membersProperty = propertyFor(binding, "luaVariableTable");
         const auto membersPath = "/" + token(storageKey(binding, membersProperty));
         const auto members = propertyValue(binding, membersProperty);
         ImGui::BeginDisabled(membersProperty.readOnly);
         if (open && members.is_array()) {
-            drawLuaBindingHeaders(bindingId, membersPath, members.size(), "Name", "Node");
+            drawLuaBindingHeaders(bindingId, membersPath, members.size(), nullptr, "Node");
             for (size_t i = 0; i < members.size(); ++i) {
                 Property element = membersProperty; element.array = false;
                 element.label = "[" + std::to_string(i) + "]"; element.tooltip.clear();
@@ -2048,9 +2072,18 @@ void Inspector::drawLuaBindingRow(int id, const std::string& path, const Propert
         const auto nodeProperty = propertyFor(binding, "node");
         const auto nodePath = "/" + token(storageKey(binding, nodeProperty));
         const auto nodeValue = propertyValue(binding, nodeProperty);
+        float availableWidth = 0;
+        if (member) {
+            ImGui::SameLine(); ImGui::SetCursorPosX(nameX);
+            const auto* table = ImGui::GetCurrentTable();
+            availableWidth = table->Columns[table->RightMostEnabledColumn].WorkMaxX - ImGui::GetCursorScreenPos().x;
+            ImGui::TablePushBackgroundChannel();
+        }
         ImGui::PushID(fieldId(bindingId, nodePath).c_str());
-        drawNodeReference(bindingId, nodePath, nodeProperty, nodeValue, displayPath(referenceName(nodeValue)));
+        drawNodeReference(bindingId, nodePath, nodeProperty, nodeValue, displayPath(referenceName(nodeValue)),
+            true, availableWidth, member);
         ImGui::PopID();
+        if (member) ImGui::TablePopBackgroundChannel();
     }
     ImGui::EndDisabled(); ImGui::PopStyleVar();
 }
