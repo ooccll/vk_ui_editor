@@ -31,37 +31,27 @@ static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested)
     ImGui::Text("当前版本：%s", VK_EDITOR_VERSION);
     recordUiControl(st, "about-version");
     ImGui::SameLine();
-    const bool offerUpdate = app.aboutUpdateChecked && app.updater.lastCheckSucceeded && app.updater.available.has_value();
     const float actionWidth = ImGui::CalcTextSize("检查更新").x + ImGui::GetStyle().FramePadding.x * 2;
     bool updateStarted = false;
-    if (offerUpdate) {
-        ImGui::PushStyleColor(ImGuiCol_Button, ui::kPrimaryButton[0]);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::kPrimaryButton[1]);
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ui::kPrimaryButton[2]);
-    }
     ImGui::BeginDisabled(!app.updater.enabled || app.updater.busy || app.updater.installPending);
-    if (ImGui::Button(offerUpdate ? "更新###about-update-action" : "检查更新###about-update-action", ImVec2(actionWidth, 0))) {
-        if (offerUpdate) {
-            app.updater.download();
-            updateStarted = app.updater.downloading;
-        } else {
-            app.aboutUpdateChecked = true;
-            app.updater.check(true);
-        }
+    if (ImGui::Button("检查更新###about-update-action", ImVec2(actionWidth, 0))) {
+        app.aboutUpdateChecked = true;
+        app.updater.check(true);
     }
-    recordUiControl(st, offerUpdate ? "about-install-update" : "about-check-update");
+    recordUiControl(st, "about-check-update");
     ImGui::EndDisabled();
-    if (offerUpdate) ImGui::PopStyleColor(3);
     ImGui::Spacing();
     ImGui::Separator();
     recordUiControl(st, "about-separator");
     bool closeClicked = false;
+    const bool offerUpdate = app.aboutUpdateChecked && app.updater.lastCheckSucceeded && app.updater.available.has_value();
     const float closeWidth = ui::dialogButtonTextWidth("关闭") + ImGui::GetStyle().FramePadding.x * 2;
+    const float buttonsWidth = offerUpdate ? closeWidth * 2 + ImGui::GetStyle().ItemSpacing.x : closeWidth;
     const float footerWidth = std::max(1.0f, 360.0f * app.theme.scale - ImGui::GetStyle().WindowPadding.x * 2);
     if (ImGui::BeginTable("##about-footer", 2, ImGuiTableFlags_SizingStretchProp |
                           ImGuiTableFlags_NoSavedSettings | ImGuiTableFlags_NoPadOuterX, ImVec2(footerWidth, 0))) {
         ImGui::TableSetupColumn("status", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-        ImGui::TableSetupColumn("close", ImGuiTableColumnFlags_WidthFixed, closeWidth);
+        ImGui::TableSetupColumn("actions", ImGuiTableColumnFlags_WidthFixed, buttonsWidth);
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
         if (app.aboutUpdateChecked && !app.updater.status.empty()) {
@@ -70,8 +60,17 @@ static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested)
             recordUiControl(st, "about-status");
         }
         ImGui::TableSetColumnIndex(1);
-        const ui::DialogButton buttons[] = {{"关闭", "about-close", ui::kPrimaryButton, true, closeWidth}};
-        closeClicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons) == 0;
+        const ui::DialogButton buttons[] = {
+            {"更新", "about-install-update", ui::kPrimaryButton,
+             app.updater.enabled && !app.updater.busy && !app.updater.installPending, closeWidth},
+            {"关闭", "about-close", ui::kPrimaryButton, true, closeWidth}};
+        const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); },
+                                             buttons + (offerUpdate ? 0 : 1), offerUpdate ? 2 : 1);
+        if (offerUpdate && clicked == 0) {
+            app.updater.download();
+            updateStarted = app.updater.downloading;
+        }
+        closeClicked = clicked == (offerUpdate ? 1 : 0);
         ImGui::SetItemDefaultFocus();
         ImGui::EndTable();
         recordUiControl(st, "about-footer");

@@ -98,16 +98,23 @@ def about_layout_tests():
         c=report['controls']
         feedback,version,separator,footer,close=(c['about-'+key] for key in
             ('feedback','version','separator','footer','close'))
-        check=c.get('about-install-update',c.get('about-check-update'))
-        assert check is not None
+        check=c['about-check-update']
         assert feedback[3] <= version[1] and version[2] < check[0]
         assert abs((version[1]+version[3])-(check[1]+check[3])) <= 2
         assert max(version[3],check[3]) <= separator[1] <= close[1]
         assert abs(close[2]-footer[2]) <= 2 and close[3] <= footer[3]
+        first_button=close
+        if 'about-install-update' in c:
+            install=c['about-install-update']
+            assert footer[0] <= install[0] and install[2] < close[0]
+            assert abs(install[1]-close[1]) <= 1 and abs(install[3]-close[3]) <= 1
+            assert abs((install[2]-install[0])-(close[2]-close[0])) <= 1
+            assert separator[1] <= install[1]
+            first_button=install
         assert ('about-status' in c) == show_status
         if show_status:
             status=c['about-status']
-            assert footer[0] <= status[0] and status[2] < close[0]
+            assert footer[0] <= status[0] and status[2] < first_button[0]
             assert close[1] <= status[1] < close[3] and status[3] <= footer[3]
         return footer[2]-footer[0],close[2]-close[0],footer[3]-footer[1]
 
@@ -121,8 +128,8 @@ def about_layout_tests():
         layout(available,True)
         assert available['update']['status']==automatic
         assert available['update']['checkSucceeded']
-        assert 'about-check-update' not in available['controls']
-        old_button,new_button=hidden['controls']['about-check-update'],available['controls']['about-install-update']
+        assert 'about-install-update' in available['controls']
+        old_button,new_button=hidden['controls']['about-check-update'],available['controls']['about-check-update']
         assert all(abs((new_button[i+2]-new_button[i])-(old_button[i+2]-old_button[i]))<=1 for i in (0,1))
         long_error='更新失败：无法连接更新服务器，请检查网络连接后重试。详细信息：'+('网络请求超时，连接暂时不可用。'*6)
         failed=tabs.run(EXE,f'about_long_error_{scale}',[state()]+checked+
@@ -152,6 +159,9 @@ def about_layout_tests():
 
 def about_update_tests():
     checked=tabs.click(6,'menu-help')+tabs.click(12,'menu-about')+tabs.click(19,'about-check-update')
+    rechecked=tabs.run(EXE,'about_check_again',[state()]+checked+tabs.click(26,'about-check-update'),frames=34)
+    assert rechecked['update']['checkSucceeded'] and rechecked['update']['downloadStarts']==0
+    assert 'about-check-update' in rechecked['controls'] and 'about-install-update' in rechecked['controls']
     install=checked+tabs.click(26,'about-install-update')
     started=tabs.run(EXE,'about_start_update',[state()]+install,frames=34)
     assert started['update']['downloading'] and started['update']['downloadStarts']==1
