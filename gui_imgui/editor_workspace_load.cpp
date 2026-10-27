@@ -37,6 +37,7 @@ struct LoadTask {
     uint64_t gameFontGeneration = 0;
     int stage = 0;
     std::string path, root, inputIndexPath, expectedIdentity, error, fallback;
+    pr::RenderStats renderStats;
     std::weak_ptr<inspector::EditDocument> expectedDocument;
     std::shared_ptr<SnapshotLease> snapshotLease;
     std::shared_ptr<std::atomic<size_t>> snapshotRetained;
@@ -160,7 +161,8 @@ void prepareResources(LoadTask& task) {
 
 void preparePixels(LoadTask& task) {
     auto& st = *task.prepared;
-    pr::RenderStats stats;
+    auto& stats = task.renderStats;
+    stats = {};
     auto& p = st.preview;
     if (!task.path.empty()) {
         if (task.gpu) {
@@ -516,6 +518,8 @@ static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& tas
         {"phase", "gpu-upload-render"}, {"ms", task.gpuMs}, {"bytes", task.bytes}});
     while (app.workspaceLoadTimings.size() > 512) app.workspaceLoadTimings.erase(app.workspaceLoadTimings.begin());
     logLine(st, "分页加载完成：" + st.currentName);
+    if (!task.path.empty()) updatePreviewLog(st, task.renderStats,
+        static_cast<uint64_t>(std::max(0.0, workspaceLoadClockMs() - task.started)));
 }
 
 void WorkspaceLoader::poll(Application& app) {

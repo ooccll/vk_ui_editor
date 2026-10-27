@@ -1303,6 +1303,14 @@ Texture 额外产生两个文件 META。
 并在取消后继续操作界面和重新打包；元数据自动同步仍由 `atlas_meta_sync_test` 验证专用取消状态。
 
 
+## 预览日志降噪
+
+运行 `python tests/gui_preview_logging.py`（默认使用 debug GUI）。测试通过真实打开、属性编辑和动画控制，
+分别验证 GPU/CPU 的打开摘要、重新打开和切换、正常重绘静默、缺失数量及 UUID 集合变化、恢复仅提示一次、
+脏区外缺失不误报恢复、纯动画静默且不消耗告警基准，以及后台分页加载的摘要和去重。
+隔离工程和报告写入 `tests/out/gui_preview_logging/`，测试不保存对预制的编辑。
+日志复制回归使用 `python tests/gui_log_copy.py`。
+
 ## 真实 Creator 与正式客户端 META 对照
 
 详见 [META 一致性报告](../doc/CREATOR_META_PARITY.md)。`cocos_meta_parity.py` 运行真实 Creator 2.4.9 的冷/热数据库、重启和生命周期测试，`--verify` 对比 C++ 导入器并执行真实 Creator 回导。`gui_atlas_client_parity.py` 使用受 SVN 管理的正式切图在隔离工程打包，对比客户端产物和右键程序，实验目录 `UIAtlas2/1/2` 不作为基准。

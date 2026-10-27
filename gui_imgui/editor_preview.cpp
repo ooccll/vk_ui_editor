@@ -606,6 +606,8 @@ void calculatePreviewDirtyRegion(Application& app, WorkspaceState& st, PreviewRe
     frame.incremental = false;
     frame.dirty = NodeScreenRect{};
     if (!app.platform.gpuPreviewEnabled && !st.preview.gpuFrame && allowIncremental && !forceFullPreview() && frame.sameDocument && st.preview.hasImage && !st.preview.lastImage.empty() &&
+        // 缺失尚未恢复时检查整幅，避免脏区外缺失被裁掉后误报恢复。
+        !st.preview.openSummaryPending && st.preview.loggedMissingSpriteFrames == 0 &&
         !frame.next->dirtyAll && !st.preview.injectLua && st.reference.references.nodes.empty() &&
         std::none_of(st.preview.lastNodeRects.begin(), st.preview.lastNodeRects.end(), [](const auto& entry) { return entry.first < -1; }) &&  // Lua 动态子树几何随宿主联动，脏区难以界定，整图重绘
         st.preview.lastImage.width == frame.vp.imgW && st.preview.lastImage.height == frame.vp.imgH &&
@@ -781,13 +783,7 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
         st.currentRel = frame.untitled || rec ? std::string() : rel.u8string();
     }
 
-    // 状态/日志行带上本次打开的 prefab **绝对路径**：日志里同名 prefab（不同目录）才分得清。
-    // 路径可能很长（中文路径 UTF-8 一字 3 字节），故用 std::string 拼而不用固定 buf。
-    char buf[256];
-    std::snprintf(buf, sizeof(buf), "渲染 %dx%d，%llu ms，缺失精灵帧 %d：", st.preview.imgW, st.preview.imgH,
-                  static_cast<unsigned long long>(GetTickCount64() - frame.t0), frame.stats.missingSpriteFrames);
-    st.logging.status = std::string(buf) + (frame.untitled ? st.currentName : frame.abs);
-    if (!frame.animationOnlyFrame) logLine(st, st.logging.status);
+    updatePreviewLog(st, frame.stats, GetTickCount64() - frame.t0, frame.animationOnlyFrame);
     st.preview.previewCpuMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-frame.cpuStart).count();
     return true;
 }

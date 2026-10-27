@@ -674,6 +674,7 @@ void processDocumentAction(Application& app, WorkspaceState& st, bool& running) 
                     selectResult(app, st, i); st.editing.deferOpen = defer;
                     return;
                 }
+                st.preview.openSummaryPending = true;
                 renderPrefab(app, st, path);
             }
         }

@@ -1153,6 +1153,7 @@ void selectResult(Application& app, WorkspaceState& st, int i) {
             st.selection.hiddenNodes.clear(); st.selection.forcedVisibleNodes.clear();
         }
     }
+    st.preview.openSummaryPending = true;
     if (!renderPrefab(app, st, row.path)) { st.search.ensureResultVisibleFrames = 0; return; }
     st.search.selResult = i;
     st.search.selDirectory.clear();

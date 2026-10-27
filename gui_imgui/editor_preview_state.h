@@ -16,6 +16,11 @@ struct NodeScreenRect {
 };
 
 struct PreviewState {
+    // 仅明确打开操作重新请求摘要；普通重绘共享缺失告警基准。
+    bool openSummaryPending = true;
+    std::string loggedDocumentId;
+    int loggedMissingSpriteFrames = 0;
+    std::set<std::string> loggedMissingSpriteUuids;
     bool previewInvalidated = false;
     uint64_t renderedRevision = 0;
     // Changes for every published frame, including animations and preview options.
