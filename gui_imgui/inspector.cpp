@@ -2709,6 +2709,17 @@ void Inspector::drawProperties(int id, int depth) {
             drawValue(id, "/" + token(key), p, propertyValue(o, p), depth + 1);
             continue;
         }
+        if (objectType(o) == "cc.LuaBind" && (p.name == "variablesTable" || p.name == "constVariables")) {
+            ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+            const auto* table = ImGui::GetCurrentTable();
+            const float y = ImGui::GetCursorScreenPos().y + 4 * scale_;
+            const float thickness = std::max(1.0f, ImGui::GetStyle().SeparatorSize);
+            ImGui::TablePushBackgroundChannel();
+            ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(table->WorkRect.Min.x, y),
+                ImVec2(table->WorkRect.Max.x, y + thickness), ImGui::GetColorU32(ImGuiCol_Separator));
+            ImGui::TablePopBackgroundChannel();
+            ImGui::Dummy(ImVec2(0, 8 * scale_ + thickness));
+        }
         drawValue(id, "/" + token(key), p, propertyValue(o, p), depth);
     }
 }
