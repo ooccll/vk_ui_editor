@@ -7,6 +7,7 @@
 #include "editor_theme.h"
 #include "editor_persistence.h"
 #include "editor_edit_actions.h"
+#include "editor_export.h"
 #include "editor_test_driver.h"
 #include "editor_layout.h"
 #include "editor_ai_controller.h"
@@ -210,8 +211,10 @@ void drawInspectorHeader(Application& app, WorkspaceState& st) {
     if (available >= ImGui::CalcTextSize("节点属性").x + gap + actionsWidth)
         ImGui::SameLine(startX + available - actionsWidth);
     if (hasEdits) {
+        ImGui::BeginDisabled(ccreatorExportBusy(app));
         if (ImGui::Button("保存")) st.editing.saveRequested = true;
         recordUiControl(st, "save");
+        ImGui::EndDisabled();
         ImGui::SameLine();
     }
     auto languageButton = [&](const char* caption, const char* key, inspector::InspectorLanguage language) {
@@ -275,8 +278,10 @@ void drawLegacyInspectorPanel(Application& app, WorkspaceState& st, float height
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("返回节点树（Backspace，或在节点属性面板内单击鼠标右键；输入框编辑时优先删除文字）");
     };
     auto drawSave = [&] {
+        ImGui::BeginDisabled(ccreatorExportBusy(app));
         if (ImGui::Button("保存")) st.editing.saveRequested = true;
         recordUiControl(st, "save");
+        ImGui::EndDisabled();
     };
     if (st.panels.showInspector && !wrapActions) {
         drawBack();

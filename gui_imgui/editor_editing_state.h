@@ -20,7 +20,6 @@ struct EditingState {
     bool unsavedPopup = false;
     bool saveErrorPopup = false;
     bool saveRequested = false;
-    bool ccreatorRequested = false;
     int historyRequested = 0;  // -1 撤销，+1 重做；在当前帧属性提交后执行。
     NodeMoveRequest nodeMoveRequest;
     // 列表落点只记录请求；属性提交后再保存，避免绘制列表时弹框/切换分页。

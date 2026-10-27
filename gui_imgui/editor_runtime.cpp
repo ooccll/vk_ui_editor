@@ -14,6 +14,7 @@
 #include "editor_directory_refresh.h"
 #include "network_launch_guard.h"
 #include "editor_log.h"
+#include "editor_export.h"
 
 namespace editor {
 namespace {
@@ -117,6 +118,9 @@ void shutdownSession(Application& app, WorkspaceState& st, const GuiWindow& wind
     stage("workspaceLoaderMs");
     // 后台任务可能持有工作区或 GPU 资源，必须先等待任务退出。
     app.jobs.finish();
+    // finish 只等待 future；必须在工作区释放前收取结果并写入生成记录。
+    if (auto* owner = workspaceById(app, ccreatorExportState(app).ownerId)) pollCcreatorExport(app, *owner);
+    else pollCcreatorExport(app, st);
     stage("backgroundJobsMs");
     if (tracePath && *tracePath) trace["resources"] = prefabDirectoryRefreshReport(app);
     shutdownPrefabDirectoryRefresh(app);

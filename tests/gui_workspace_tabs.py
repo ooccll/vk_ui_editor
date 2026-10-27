@@ -220,7 +220,8 @@ def main():
                     {"frame": 4, "op": "new-tab", "path": str(OTHER)},
                     {"frame": 6, "op": "set", "id": 2, "path": "/_string", "value": "Second"},
                     {"frame": 8, "op": "close"}]
-    exited = run(exe, "exit_saves_all", exit_actions + click(11, "confirm-save") + click(16, "confirm-save"))
+    exited = run(exe, "exit_saves_all", exit_actions + click(11, "confirm-save") +
+                 [{"frame": 14, "op": "wait-ccreator"}] + click(18, "confirm-save"))
     assert not exited["running"] and all(not page["dirty"] for page in pages(exited).values())
     assert json.loads(WORKING.read_text(encoding="utf-8"))[2]["_string"] == "First"
     assert json.loads(OTHER.read_text(encoding="utf-8"))[2]["_string"] == "Second"

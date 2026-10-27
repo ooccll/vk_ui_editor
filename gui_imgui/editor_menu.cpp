@@ -78,10 +78,8 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             ImGui::Separator();
             if (ImGui::MenuItem("新建预制文件", "Ctrl+N")) requestWorkspace(app, "new-prefab", st.workspaceId);
             recordUiControl(st, "menu-new-prefab");
-            if (ImGui::MenuItem("保存", "Ctrl+S", false, st.editDocument->hasDocument() && !aiDocumentBusy(app, st))) st.editing.saveRequested = true;
+            if (ImGui::MenuItem("保存", "Ctrl+S", false, st.editDocument->hasDocument() && !aiDocumentBusy(app, st) && !ccreatorExportBusy(app))) st.editing.saveRequested = true;
             recordUiControl(st, "menu-save-prefab");
-            if (ImGui::MenuItem("保存并生成ccreator", "Ctrl+Alt+S", false, st.editDocument->hasDocument() && !ccreatorExportBusy(app))) st.editing.ccreatorRequested = true;
-            recordUiControl(st, "menu-save-ccreator");
             ImGui::Separator();
             drawRecentModifiedMenu(app, st);
             ImGui::EndMenu();

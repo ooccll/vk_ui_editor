@@ -183,6 +183,18 @@ void pollCcreatorExport(Application& app, WorkspaceState& st) {
     auto& job = ccreatorExportState(app);
     if (!job.pending.valid() || job.pending.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
     job.lastResult = job.pending.get();
+    // 退出时也收取结果；日志面板销毁后仍可查看最后一次界面保存的生成结果。
+    const auto dataRoot = userDataDir();
+    std::error_code recordEc;
+    if (!dataRoot.empty()) fs::create_directories(u8path(dataRoot) / "ccreator", recordEc);
+    std::string recordError;
+    const ordered_json record{{"prefab", job.prefab}, {"result", job.lastResult}};
+    if (recordEc) recordError = recordEc.message();
+    if (dataRoot.empty() || recordEc || !writeFileBin(u8path(dataRoot) / "ccreator" / "last-gui-result.json", record.dump(2), recordError)) {
+        const auto message = "无法记录 ccreator 生成结果：" + (dataRoot.empty() ? std::string("工具缓存目录不可用") : recordError);
+        logLine(st, message);
+        std::fprintf(stderr, "%s\n", message.c_str());
+    }
     if (job.lastResult.value("ok", false)) {
         st.logging.status = "已生成 ccreator：" + job.lastResult.value("binary_path", std::string());
         logLine(st, "配套 JSON：" + job.lastResult.value("json_path", std::string()));
@@ -294,17 +306,18 @@ void performNodeSaveDrop(Application& app, WorkspaceState& st) {
     saveNodePrefab(app, st, source.node, directory);
 }
 
-void saveAndGenerateCcreator(Application& app, WorkspaceState& st) {
+bool saveAndGenerateCcreator(Application& app, WorkspaceState& st) {
     if (ccreatorExportBusy(app)) {
         reportSaveFailure(st, "保存并生成 ccreator 失败：已有生成任务正在进行");
-        return;
+        return false;
     }
-    if (!saveEditedPrefab(app, st)) return;
+    if (!saveEditedPrefab(app, st)) return false;
     auto& job = ccreatorExportState(app);
     job.ownerId = st.workspaceId; job.prefab = st.currentAbs; job.lastResult = ordered_json(); ++job.starts;
     const auto prefab = job.prefab, sourceHash = pr::sha256Hex(st.editDocument->sourceBytes);
     st.logging.status = "预制已保存，正在生成 ccreator：" + prefab;
     logLine(st, st.logging.status);
     job.pending = std::async(std::launch::async, [prefab, sourceHash] { return ccreator::generate(prefab, sourceHash); });
+    return true;
 }
 }

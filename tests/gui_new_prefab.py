@@ -86,9 +86,13 @@ def main():
     assert json.loads(target.read_text(encoding="utf-8"))[1]["_name"] == "保存根节点"
     assert not tabs.pages(saved)[2]["untitled"] and tabs.pages(saved)[2]["document_name"] == target.stem
 
+    # This minimal project has no Creator exporter. Finish the first generation and
+    # acknowledge its expected failure before exercising a second save.
     later = run("save_twice_and_share", tabs.key(3, "ctrl+n") + [choose(7, target)] + tabs.key(8, "ctrl+s") + [
-        {"frame": 12, "op": "set", "id": 1, "path": "/_name", "value": "再次保存"}] + tabs.key(14, "ctrl+s") + [
-        {"frame": 18, "op": "new-tab", "path": str(target)}])
+        {"frame": 11, "op": "wait-ccreator"}] + tabs.click(14, "save-error-ok") + [
+        {"frame": 18, "op": "set", "id": 1, "path": "/_name", "value": "再次保存"}] + tabs.key(20, "ctrl+s") + [
+        {"frame": 23, "op": "wait-ccreator"}] + tabs.click(26, "save-error-ok") + [
+        {"frame": 30, "op": "new-tab", "path": str(target)}])
     assert not later["dirty"] and json.loads(target.read_text(encoding="utf-8"))[1]["_name"] == "再次保存"
     assert all(page["document"][1]["_name"] == "再次保存" for page in later["workspaces"][1:])
 
@@ -116,8 +120,9 @@ def main():
     source_before_lock = tabs.WORKING.read_bytes()
     with deny_replace(tabs.WORKING):
         locked_regular = run("locked_regular_save", tabs.key(3, "ctrl+s") +
-                             [{"frame": 5, "op": "set", "id": 2, "path": "/_string", "value": "占用时修改"}] +
-                             tabs.key(10, "ctrl+s"), reset=False)
+                             [{"frame": 5, "op": "wait-ccreator"}] + tabs.click(8, "save-error-ok") +
+                             [{"frame": 12, "op": "set", "id": 2, "path": "/_string", "value": "占用时修改"}] +
+                             tabs.key(16, "ctrl+s"), reset=False)
     assert locked_regular["saveErrorPopup"] and "目标文件正被其他程序占用" in locked_regular["saveError"]
     assert "save-error-ok" in locked_regular["controls"]
     assert tabs.pages(locked_regular)[1]["dirty"] and tabs.WORKING.read_bytes() == source_before_lock

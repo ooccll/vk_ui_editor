@@ -708,13 +708,13 @@ void unsavedDocumentPopup(Application& app, WorkspaceState& st) {
     if (!st.panels.inspectorUi.error.empty()) ImGui::TextWrapped("%s", st.panels.inspectorUi.error.c_str());
     ImGui::Separator();
     const ui::DialogButton buttons[] = {
-        {"保存", "confirm-save", ui::kPrimaryButton},
+        {"保存", "confirm-save", ui::kPrimaryButton, !ccreatorExportBusy(app)},
         {"放弃", "confirm-discard"},
         {"取消", "confirm-cancel"},
     };
     const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons);
     if (clicked == 0) {
-        if (saveEditedPrefab(app, st)) {
+        if (saveAndGenerateCcreator(app, st)) {
             st.editing.unsavedPopup = false; st.editing.actionApproved = true; ImGui::CloseCurrentPopup();
         } else if (app.updateExitRequested) {
             app.updater.abandonInstall(); app.updateExitRequested = false;

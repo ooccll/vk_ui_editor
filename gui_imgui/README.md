@@ -218,11 +218,12 @@ AI 统一按执行模式运行：可读取上下文、回答问题、追问用�
 “新对话”保留旧聊天历史，可切回并继续草稿；聊天历史和会话 ID 仅保留到本次工具退出。运行中调整配置于下一轮生效，“停止”保留已完成修改。模型、输入键及技能目录偏好按现有状态文件保存。
 接口、会话与验证说明见 [AI_cli_editor.md](../doc/AI_cli_editor.md)。
 
-## 保存并生成 ccreator
+## 保存（自动生成 ccreator）
 
-“文件 → 保存并生成ccreator”（`Ctrl+Alt+S`）先提交属性草稿并保存当前预制，再在后台调用
-工程 `creator-luacpp-support` 的原转换器、`CreatorReader.fbs` 与原 `flatc.exe`。普通保存和
-`Ctrl+S` 仍只保存预制。没有修改的文件也可以重新生成；首次保存先选择 `.prefab` 路径。
+“文件 → 保存”（`Ctrl+S`）、属性／节点面板的“保存”及关闭／切换文件提示中的“保存”，先提交属性草稿并保存当前预制，再在后台调用
+工程 `creator-luacpp-support` 的原转换器、`CreatorReader.fbs` 与原 `flatc.exe`。
+菜单只保留一个“保存”，`Ctrl+Alt+S` 是同一操作的兼容快捷键。没有修改的文件也可以重新生成；首次保存先选择 `.prefab` 路径。
+AI／脚本的 `document.save` 和“另存节点”保持只保存预制；`export.ccreator` 保持显式生成行为。
 
 运行需要本机 Node.js，可通过 `PREFAB_PREVIEW_NODE` 指定 `node.exe`。转换适配脚本和组件缺省值
 编入 exe，发布时无需额外携带 JS 文件。默认从本机 Creator 2.4.9 安装目录读取内置资源的 `.meta`，
@@ -240,7 +241,10 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 新预制缺少 `.meta` 时生成资源身份。成功后更新 `temp/timeCreatorfiles`，避免 Creator 重复编译。
 
 任务期间不能重复发起，同一工程在多个工具窗口之间也使用独占任务锁，异常退出后的失效锁自动恢复。
-切页和关闭分页不改变导出归属。发布前复核源文件，转换、编译或发布失败时
+关闭／切换提示中的保存成功并启动生成后，即继续原操作；生成失败不撤销关闭或切换。
+切页和关闭分页不改变导出归属。应用退出会等待已启动任务结束，但生成失败不阻止退出。
+最后一次界面生成结果写入用户缓存目录的 `ccreator/last-gui-result.json`（通常为 `%LOCALAPPDATA%/PrefabPreview/ccreator/last-gui-result.json`）。
+发布前复核源文件，转换、编译或发布失败时
 保留已保存的预制和旧输出，并在日志显示“预制已保存，ccreator 生成失败”及节点、UUID 或编译错误。
 无效属性草稿或预制保存失败会阻止生成。Node 整个任务限时 60 秒，单次 flatc 限时 30 秒。
 

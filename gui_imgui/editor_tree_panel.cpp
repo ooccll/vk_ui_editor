@@ -6,6 +6,7 @@
 #include "editor_theme.h"
 #include "editor_persistence.h"
 #include "editor_edit_actions.h"
+#include "editor_export.h"
 #include "editor_tree_panel.h"
 #include "editor_test_driver.h"
 #include "editor_search_panel.h"
@@ -702,8 +703,10 @@ void drawNodePanel(Application& app, WorkspaceState& st, float height, TreeHover
     drawResetPreviewVisibilityButton(app, st);
     if (!inspectorVisible && (st.editDocument->dirty() || st.panels.inspectorUi.hasDrafts())) {
         ImGui::SameLine();
+        ImGui::BeginDisabled(ccreatorExportBusy(app));
         if (ImGui::Button("保存")) st.editing.saveRequested = true;
         recordUiControl(st, "save");
+        ImGui::EndDisabled();
     }
     ImGui::Separator();
     drawNodeTreeContents(app, st, treeHover);

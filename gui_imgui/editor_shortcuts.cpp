@@ -24,10 +24,11 @@ void handleShortcuts(Application& app, WorkspaceState& st) {
     // 文件操作在文字输入时同样有效；保存会先提交当前属性草稿。
     if (io.KeyCtrl && !io.KeyAlt && !io.KeyShift) {
         if (ImGui::IsKeyPressed(ImGuiKey_N, false)) requestWorkspace(app, "new-prefab", st.workspaceId);
-        if (ImGui::IsKeyPressed(ImGuiKey_S, false) && st.editDocument->hasDocument()) st.editing.saveRequested = true;
     }
-    if (io.KeyCtrl && io.KeyAlt && !io.KeyShift && !io.KeySuper &&
-        ImGui::IsKeyPressed(ImGuiKey_S, false) && st.editDocument->hasDocument() && !ccreatorExportBusy(app)) st.editing.ccreatorRequested = true;
+    // Ctrl+Alt+S 保留为兼容别名，与 Ctrl+S 共用保存并生成入口。
+    if (io.KeyCtrl && !io.KeyShift && !io.KeySuper &&
+        ImGui::IsKeyPressed(ImGuiKey_S, false) && st.editDocument->hasDocument() &&
+        !ccreatorExportBusy(app)) st.editing.saveRequested = true;
     // 界面整体缩放（字号 + 控件尺寸一起变）：Ctrl+`+` 放大 / Ctrl+`-` 缩小 / Ctrl+`0` 复位。
     // 需要 Ctrl，不会与打字冲突，故放在下面「输入框获得焦点就让位」之前——
     // 字太小想放大时，往往正是刚点过输入框的时候。

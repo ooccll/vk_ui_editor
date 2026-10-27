@@ -100,6 +100,7 @@ def main():
         action(49, "wait", ms=300), tool(52, "wait_job", args={"timeoutMs": 0}, jobFrom="export"),
         tool(56, "finish_task", args={}), action(61, "ai-test-complete")], saved=True)
     results = values(report)
+    assert report["ccreator"]["starts"] == 0, "document.save must remain a pure save for command clients"
     assert all(r.get("ok") for r in results), [r for r in results if not r.get("ok")]
     copied = next(r for r in results if r.get("command") == "node.copy_to")
     assert len(copied["roots"]) == 1
