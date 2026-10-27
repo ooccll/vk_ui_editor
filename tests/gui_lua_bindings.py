@@ -59,12 +59,12 @@ def main():
 
     def footer(report, prefix, count, previous, following=None, scale=1):
         controls = report["controls"]
-        row(report, [prefix + ":count", prefix + ":add"], scale)
+        row(report, [prefix + ":add", prefix + ":count"], scale)
         count_box, add_box = (controls[prefix + suffix] for suffix in (":count", ":add"))
         assert controls[previous][3] <= count_box[1], (prefix, controls[previous], count_box)
         if following:
             assert max(count_box[3], add_box[3]) <= controls[following][1], (prefix, following)
-        assert abs(count_box[0] - controls["10:/_node"][0]) <= scale
+        assert abs(add_box[0] - controls[prefix + "/0:remove"][0]) <= scale
         assert report["propertyLabels"][prefix + ":count"] == str(count)
 
     for scale in (1, 1.5, 2):
@@ -103,6 +103,27 @@ def main():
                 ("4:/constVariables", 1, "17:/value", "4:/animNode:label"),
             ):
                 footer(report, prefix, count, previous, following, scale)
+
+            empty_source = copy.deepcopy(data)
+            empty_source[4].update(variables=[], variablesTable=[], constVariables=[])
+            empty_report = run(f"empty_layout_{width}_{scale}", source=empty_source, scale=scale, width=width)
+            clean(empty_report, empty_source)
+            for path in ("variables", "variablesTable", "constVariables"):
+                prefix = f"4:/{path}"
+                row(empty_report, [prefix + ":add", prefix + ":count"], scale)
+                assert abs(empty_report["controls"][prefix + ":add"][0] -
+                           report["controls"][prefix + "/0:remove"][0]) <= scale
+                assert empty_report["propertyLabels"][prefix + ":count"] == "0"
+
+            empty_source = copy.deepcopy(data)
+            empty_source[13]["luaVariableTable"] = []
+            empty_report = run(f"empty_members_{width}_{scale}", source=empty_source, scale=scale, width=width)
+            clean(empty_report, empty_source)
+            prefix = "13:/luaVariableTable"
+            row(empty_report, [prefix + ":add", prefix + ":count"], scale)
+            assert abs(empty_report["controls"][prefix + ":add"][0] -
+                       report["controls"][prefix + "/0:remove"][0]) <= scale
+            assert empty_report["propertyLabels"][prefix + ":count"] == "0"
 
     collapsed = run("collapse_group", click(10, "4:/variablesTable/0:expand"))
     clean(collapsed)

@@ -1968,17 +1968,20 @@ void Inspector::drawLuaBindingHeaders(int id, const std::string& path, size_t co
     }
 }
 void Inspector::drawLuaBindingFooter(int id, const std::string& path, const Property& p, size_t count) {
-    ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1);
+    ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    if (luaTableMemberList(objectType(document_->doc.arr[id]), path))
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetStyle().IndentSpacing);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3 * scale_, ImGui::GetStyle().ItemSpacing.y));
     ImGui::BeginDisabled(p.readOnly);
+    ImGui::AlignTextToFramePadding();
+    if (ImGui::SmallButton("+")) actions_.push_back({id, path, nullptr, true, -1, p.type});
+    itemTooltip("添加数组元素", scale_);
+    record(fieldId(id, path) + ":add");
+    ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
     ImGui::Text("%d", int(count));
     record(fieldId(id, path) + ":count");
     propertyLabels[fieldId(id, path) + ":count"] = std::to_string(count);
-    ImGui::SameLine();
-    if (ImGui::SmallButton("+")) actions_.push_back({id, path, nullptr, true, -1, p.type});
-    itemTooltip("添加数组元素", scale_);
-    record(fieldId(id, path) + ":add");
     ImGui::EndDisabled(); ImGui::PopStyleVar();
 }
 void Inspector::drawLuaBindingRow(int id, const std::string& path, const Property& p,
