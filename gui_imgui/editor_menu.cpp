@@ -16,6 +16,7 @@ namespace editor {
 static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested) {
     const char* title = "关于###about-dialog";
     if (requested) {
+        app.aboutUpdateChecked = false;
         ImGui::OpenPopup(title);
     }
     ImGui::SetNextWindowSize(ImVec2(360.0f * app.theme.scale, 0.0f), ImGuiCond_Appearing);
@@ -26,19 +27,42 @@ static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested)
     ui::updateModalCenterState(title);
     ImGui::TextUnformatted("反馈问题可找张育铭");
     recordUiControl(st, "about-feedback");
+    ImGui::AlignTextToFramePadding();
     ImGui::Text("当前版本：%s", VK_EDITOR_VERSION);
     recordUiControl(st, "about-version");
+    ImGui::SameLine();
     ImGui::BeginDisabled(!app.updater.enabled || app.updater.busy || app.updater.installPending);
-    if (ImGui::Button("检查更新")) app.updater.check(true);
+    if (ImGui::Button("检查更新")) {
+        app.aboutUpdateChecked = true;
+        app.updater.check(true);
+    }
     recordUiControl(st, "about-check-update");
     ImGui::EndDisabled();
-    if (!app.updater.status.empty()) ImGui::TextWrapped("%s", app.updater.status.c_str());
     ImGui::Spacing();
     ImGui::Separator();
-    const ui::DialogButton buttons[] = {{"关闭", "about-close", ui::kPrimaryButton}};
-    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons);
-    ImGui::SetItemDefaultFocus();
-    if (clicked == 0 || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    recordUiControl(st, "about-separator");
+    bool closeClicked = false;
+    const float closeWidth = ui::dialogButtonTextWidth("关闭") + ImGui::GetStyle().FramePadding.x * 2;
+    const float footerWidth = std::max(1.0f, 360.0f * app.theme.scale - ImGui::GetStyle().WindowPadding.x * 2);
+    if (ImGui::BeginTable("##about-footer", 2, ImGuiTableFlags_SizingStretchProp |
+                          ImGuiTableFlags_NoSavedSettings | ImGuiTableFlags_NoPadOuterX, ImVec2(footerWidth, 0))) {
+        ImGui::TableSetupColumn("status", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("close", ImGuiTableColumnFlags_WidthFixed, closeWidth);
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        if (app.aboutUpdateChecked && !app.updater.status.empty()) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextWrapped("%s", app.updater.status.c_str());
+            recordUiControl(st, "about-status");
+        }
+        ImGui::TableSetColumnIndex(1);
+        const ui::DialogButton buttons[] = {{"关闭", "about-close", ui::kPrimaryButton, true, closeWidth}};
+        closeClicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons) == 0;
+        ImGui::SetItemDefaultFocus();
+        ImGui::EndTable();
+        recordUiControl(st, "about-footer");
+    }
+    if (closeClicked || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 

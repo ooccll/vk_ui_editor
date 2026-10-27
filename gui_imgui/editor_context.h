@@ -49,6 +49,7 @@ struct BackgroundJobs {
 struct Application {
     update::Service updater;
     bool updateExitRequested = false;
+    bool aboutUpdateChecked = false;
     SvnState svn;
     PlatformState platform;
     ThemeState theme;

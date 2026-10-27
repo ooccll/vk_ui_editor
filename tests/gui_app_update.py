@@ -48,6 +48,55 @@ def main():
         assert not closed['dirty'] and closed['update']['installPending'],closed['update']
     print('PASS update menus, delayed arrival, notes at 3 scales, cancel/retry, about and unsaved choices')
     extra_tests()
+    about_layout_tests()
+
+
+def about_layout_tests():
+    opening=tabs.click(6,'menu-help')+tabs.click(12,'menu-about')
+    checked=opening+tabs.click(19,'about-check-update')
+
+    def layout(report, show_status):
+        c=report['controls']
+        feedback,version,check,separator,footer,close=(c['about-'+key] for key in
+            ('feedback','version','check-update','separator','footer','close'))
+        assert feedback[3] <= version[1] and version[2] < check[0]
+        assert abs((version[1]+version[3])-(check[1]+check[3])) <= 2
+        assert max(version[3],check[3]) <= separator[1] <= close[1]
+        assert abs(close[2]-footer[2]) <= 2 and close[3] <= footer[3]
+        assert ('about-status' in c) == show_status
+        if show_status:
+            status=c['about-status']
+            assert footer[0] <= status[0] and status[2] < close[0]
+            assert close[1] <= status[1] < close[3] and status[3] <= footer[3]
+        return footer[2]-footer[0],close[2]-close[0],footer[3]-footer[1]
+
+    for scale in (1,1.5,2):
+        automatic='可更新至 2.0.0'
+        hidden=tabs.run(EXE,f'about_hidden_{scale}',[state(status=automatic)]+opening,scale=scale)
+        base_width,button_width,base_height=layout(hidden,False)
+        assert hidden['update']['status']==automatic
+        available=tabs.run(EXE,f'about_available_{scale}',[state()]+checked,scale=scale,frames=32)
+        layout(available,True)
+        assert available['update']['status']==automatic
+        long_error='更新失败：无法连接更新服务器，请检查网络连接后重试。详细信息：'+('网络请求超时，连接暂时不可用。'*6)
+        failed=tabs.run(EXE,f'about_long_error_{scale}',[state()]+checked+
+                        [state(frame=24,error=True,status=long_error)],scale=scale,frames=34)
+        width,close_width,height=layout(failed,True)
+        assert abs(width-base_width)<=2 and abs(close_width-button_width)<=2
+        assert height > base_height*2 and failed['update']['status']==long_error
+
+    checking=tabs.run(EXE,'about_checking',[state()]+checked+
+                      [state(frame=24,status='正在检查更新…')],frames=32)
+    layout(checking,True)
+    for name,closing in (('button',tabs.click(27,'about-close')),('escape',tabs.key(27,'escape'))):
+        reopened=tabs.run(EXE,'about_reopen_'+name,[state()]+checked+closing+
+                         tabs.click(34,'menu-help')+tabs.click(40,'menu-about'),frames=50)
+        layout(reopened,False)
+        assert reopened['update']['status']=='可更新至 2.0.0'
+    disabled=tabs.run(EXE,'about_busy_check_disabled',[state(downloading=True,status='正在下载更新…')]+checked,frames=32)
+    layout(disabled,False)
+    assert disabled['update']['downloading'] and disabled['update']['status']=='正在下载更新…'
+    print('PASS about layout at 3 scales, manual status visibility, long messages, reopen and disabled check')
 
 
 def extra_tests():
