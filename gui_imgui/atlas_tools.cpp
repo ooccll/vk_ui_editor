@@ -1865,8 +1865,9 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         ImGui::BeginChild("atlas-preview", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
         ensurePreviewTexture(s, s.selectedImage);
         const ImVec2 panelAvail = ImGui::GetContentRegionAvail();
+        const float previewInfoHeight = ImGui::GetTextLineHeightWithSpacing();
         const ImVec2 estimatedCanvasSize(panelAvail.x,
-            std::max(80.0f, panelAvail.y - ImGui::GetFrameHeightWithSpacing() - 70 * scale));
+            std::max(80.0f, panelAvail.y - ImGui::GetFrameHeightWithSpacing() - previewInfoHeight));
         updateAutomaticPreviewMode(s, estimatedCanvasSize);
         ImGui::TextUnformatted("预览"); record("atlas-preview-title");
         const char* modes[] = {"适应", "1×", "2×", "4×"};
@@ -1880,7 +1881,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
             if (active) ImGui::PopStyleColor();
         }
         const ImVec2 avail = ImGui::GetContentRegionAvail();
-        ImGui::BeginChild("atlas-preview-canvas", ImVec2(0, std::max(80.0f, avail.y - 70 * scale)), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("atlas-preview-canvas", ImVec2(0, std::max(80.0f, avail.y - previewInfoHeight)), ImGuiChildFlags_Borders);
         const ImVec2 pmin = ImGui::GetCursorScreenPos(), pmax(pmin.x + ImGui::GetContentRegionAvail().x, pmin.y + ImGui::GetContentRegionAvail().y);
         drawCheckerboard(ImGui::GetWindowDrawList(), pmin, pmax, 10 * scale);
         if (s.previewTexture && s.previewWidth > 0 && s.previewHeight > 0) {
@@ -1894,7 +1895,6 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
             ImGui::TextDisabled("未选择图片");
         }
         ImGui::EndChild(); record("atlas-preview");
-        drawReadOnlyPath(s, "##atlas-preview-path", s.selectedImage, record, true);
         if (s.previewWidth > 0) ImGui::TextDisabled("%d × %d px", s.previewWidth, s.previewHeight);
         ImGui::EndChild();
         ImGui::EndTable();
