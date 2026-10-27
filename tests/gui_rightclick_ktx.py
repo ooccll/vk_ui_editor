@@ -68,7 +68,9 @@ def main():
     report = atlas.run(args.exe, "texture_rightclick_parity", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(texture)},
         {"frame": 10, "op": "atlas-add-files", "paths": [str(p) for p in inputs]},
-        {"frame": 12, "op": "atlas-wait"},
+        {"frame": 12, "op": "atlas-browser-wait"},
+        {"frame": 14, "op": "atlas-start"},
+        {"frame": 16, "op": "atlas-wait"},
     ], frames=24)
     assert report["atlas"]["result"]["ok"], report["atlas"]
     converted = atlas.backend(args.exe, "resource_rightclick_parity", atlas.setup(2, resource, inputs, pack=False))

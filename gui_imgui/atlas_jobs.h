@@ -10,7 +10,7 @@ struct Request {
     std::string output, name;
     // Current Creator project, supplied by the UI/command host for installer discovery.
     std::string projectRoot;
-    // Nonempty only for automatic Texture imports. Derive the allowed root from
+    // Nonempty only for Texture conversion/import jobs. Derive the allowed root from
     // this project, and publish the original PNG beside its KTX.
     std::string textureProject;
 };

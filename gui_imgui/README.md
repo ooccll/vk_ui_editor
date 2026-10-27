@@ -270,7 +270,7 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 安装成功以重新读取右键注册项及验证目标 EXE 为准，不以安装程序退出码为准；安装文件缺失、授权取消或注册失败会停止任务。
 取消安装期间的任务会阻止后续资源处理；已经打开的系统安装窗口需结束后任务才退出。成功安装后自动继续原任务。
 右键兼容打包使用其 `TexUnpacker/AtlasPacker.exe`、`TexUnpacker/PlistToJson.exe`、
-`SpriteNameToFile/SpriteNameToFile.exe` 和 `SpriteNameToFile.ini`；Texture 自动转换及独立 PNG转KTX 入口共用 `PNGToKTX.exe`，不另选编码器。
+`SpriteNameToFile/SpriteNameToFile.exe` 和 `SpriteNameToFile.ini`；Texture「转KTX」及独立 PNG转KTX 入口共用 `PNGToKTX.exe`，不另选编码器。
 转换在隔离临时目录保留原文件名，通过不可见的 Windows 伪控制台处理右键程序的结束按键等待（需要 Windows 10 1809 或更新版本）。
 程序正常退出后仍会检查新 KTX 的结构、尺寸及压缩数据完整性，防止内部编码失败被误报为成功。无需额外 Python 或 Node 依赖。
 
@@ -312,19 +312,22 @@ Enter 提交、Esc 取消、点击其他区域（包括别的缩略图、目录�
 目录树的单击/双击语义与清过滤后的滚动位置由 `python tests/gui_atlas_editor.py` 覆盖。
 弹窗左侧同时显示当前工程的 `client/mui/Texture`，与 `UIAtlas2` 并列浏览、搜索和预览。
 Texture 目录右键使用「新建目录」，名称沿用英文字母、数字限制；两个资源根目录均不可改名或删除。
-选中 Texture 或其子目录时不显示「打包图集」按钮。添加 PNG、选择目录或拖放后会立即后台转换 KTX，
-原 PNG、同名 KTX、`.png.meta` 和 `.ktx.meta` 四个文件一起保存在选中目录；目录导入递归收集 PNG 后平铺，批内同名目标会报错。
+选中 Texture 或其子目录时显示「转KTX」按钮。添加 PNG、选择目录或拖放只复制 PNG 并刷新预览，不自动转换；
+目录导入递归收集 PNG 后平铺，批内同名目标在复制前报错，已有目标 PNG 需确认覆盖整批添加，源与目标为同一文件时跳过复制。
+点击「转KTX」时重新扫描当前目录直属的全部 PNG，包括通过资源管理器手动复制的图片，不递归处理子目录。
+即使预览缓存为空也可点击；实际没有 PNG 时显示提示。已有 KTX 也会重新转换，覆盖已有 KTX 或 META 前统一确认，源 PNG 本身不触发覆盖提示。
+转换后原 PNG、同名 KTX、`.png.meta` 和 `.ktx.meta` 四个文件一起保存在选中目录。
 PNG META 使用 Creator 纹理及 SpriteFrame 格式，新资源默认以整图创建图素；KTX META 使用 asset 格式。
-新建 Texture 目录或在既有子目录导入时，会为缺少 META 的目录及其上级目录生成 Creator `folder` META；
+新建 Texture 目录或执行转换时，会为缺少 META 的目录及其上级目录生成 Creator `folder` META；
 新目录使用随机 UUID，目录改名时 META 跟随改名并保留 UUID，原位置重建目录会获得不同 UUID；删除时 META 一并移入回收站。
 目录、PNG、KTX、PLIST、JSON 和 SpriteFrame 的新身份统一使用随机 UUID v4，不复制来源图片的 UUID。覆盖时保留目标已有 UUID、九宫格及 Creator 支持的设置，更新尺寸信息；Creator 不认识的扩展字段在导入时移除。
 META 文本按 Creator 字段顺序输出，使用两空格缩进、LF、UTF-8 无 BOM、无末尾换行，整数值不带 `.0`。旧格式在导入或同步时规范化一次，已经符合格式的 META 不会重复改写；游戏图集 JSON 继续沿用原有制表符缩进。
 META 缺失、JSON 损坏、UUID 缺失或为空时按 Creator 2.4.9 实测行为重新导入：优先从资源身份数据库恢复顶层 UUID，否则生成新 UUID；不会从 `rawTextureUuid` 反向恢复纹理身份。旧图素记录缺失时生成新图素 UUID，并统一更新纹理引用。无法解析的旧 META 会备份到用户缓存目录的 `atlas-meta-backup`。
-身份数据库保存在用户缓存目录的 `atlas-identities`，并可只读使用当前工程 `library/uuid-to-mtime.json`；资源改名、删除时同步更新身份记录。裁剪按 Creator 的 `custom/auto/none` 规则处理：自定义区域和九宫格越界时夹到新图尺寸内，自动裁剪根据本次输入 PNG 的透明度计算边界；UUID 类型错误则保留旧资源并报错。已经导入但缺少 META 的图片，重新添加到原目录并确认覆盖即可补齐。真实 Creator 对照方法和验证边界见 [META 一致性报告](../doc/CREATOR_META_PARITY.md)。
-浏览已有图片不会触发转换或补齐整个目录。已有 PNG/KTX/META 在整批导入前统一确认覆盖；KTX 仍由右键程序生成。
-任务显示进度并可取消，每张图片的四个文件作为一组提交，失败或取消恢复该组旧文件，保留此前成功输出。
+身份数据库保存在用户缓存目录的 `atlas-identities`，并可只读使用当前工程 `library/uuid-to-mtime.json`；资源改名、删除时同步更新身份记录。裁剪按 Creator 的 `custom/auto/none` 规则处理：自定义区域和九宫格越界时夹到新图尺寸内，自动裁剪根据本次输入 PNG 的透明度计算边界；UUID 类型错误则保留旧资源并报错。已经导入但缺少 META 的 Texture 图片，在对应目录点击「转KTX」并确认覆盖即可补齐。真实 Creator 对照方法和验证边界见 [META 一致性报告](../doc/CREATOR_META_PARITY.md)。
+浏览已有图片不会触发转换或补齐整个目录。KTX 仍由右键程序生成。
+任务显示进度并可取消，转换产物按图片成组提交，失败或取消恢复该组旧产物，保留此前成功输出及添加阶段已经复制的 PNG。
 Texture 图片改名、移入回收站会同步处理同名 KTX 及已有 `.png.meta`、`.ktx.meta`。
-AI 的 `atlas.configure/create/import/rename/delete` 同样支持 Texture；`atlas.import` 返回后台任务，
+AI 的 `atlas.configure/create/import/rename/delete` 同样支持 Texture；`atlas.import` 保持直接转换的行为，原 PNG 和转换产物仍按四文件事务提交，返回后台任务，
 须通过任务查询确认转换完成，启动成功不代表文件已生成。独立「PNG转KTX」入口仍使用原有 Resource 流程。
 Texture 专项回归：`python tests/gui_texture_editor.py`，使用隔离工程及真实右键转换程序。
 META 专项回归：`python tests/gui_texture_meta.py`，验证四文件、UUID、资源索引、覆盖保留设置、缺失补齐及失败回滚。

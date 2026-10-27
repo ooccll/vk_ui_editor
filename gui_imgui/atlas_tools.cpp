@@ -80,6 +80,9 @@ struct State {
     Request pendingTextureImport;
     ordered_json textureImportPreview;
     bool textureOverwriteRequested = false, textureTask = false;
+    Request pendingTextureCopy;
+    std::vector<std::string> textureCopyExisting;
+    bool textureCopyRequested = false;
     std::string pendingSelectedDir;
     std::string selectedImage;
     std::unordered_set<std::string> selectedImages;
@@ -926,11 +929,46 @@ bool startTextureImport(const Request& request, bool allowConfirmation) {
     launchRequest(request, s.textureImportPreview.value("count", 0));
     return true;
 }
+void addTextureImages(const Request& request) {
+    auto& s = state();
+    try {
+        if (!isTextureDirectory(request.textureProject, request.output))
+            throw std::runtime_error("目标目录不在当前工程 Texture 根目录内");
+        // Inventory validates the entire flattened batch without requiring an encoder.
+        const auto files = inventory(request);
+        if (!files.value("ok", false)) throw std::runtime_error(files.value("error", "无法添加图片"));
+        std::vector<std::pair<std::string, std::string>> copies;
+        std::vector<std::string> existing;
+        for (const auto& item : files["files"]) {
+            const auto source = textPath(item.get<std::string>());
+            const auto target = textPath(request.output) / source.filename();
+            if (!normalizedPathWithin(norm(target), textureRoot(request.textureProject)))
+                throw std::runtime_error("目标图片超出 Texture 根目录：" + pathText(target));
+            if (fs::exists(target)) {
+                if (!fs::is_regular_file(target)) throw std::runtime_error("目标不是文件：" + pathText(target));
+                if (fs::equivalent(source, target)) continue;
+                existing.push_back(pathText(target));
+            }
+            copies.emplace_back(pathText(source), pathText(target));
+        }
+        s.error.clear();
+        if (!request.overwrite && !existing.empty()) {
+            s.pendingTextureCopy = request;
+            s.textureCopyExisting = std::move(existing);
+            s.textureCopyRequested = true;
+            return;
+        }
+        for (const auto& [source, target] : copies)
+            if (!copyPng(source, target, request.overwrite)) throw std::runtime_error("复制图片失败：" + target);
+        s.lastEdit = "已添加图片，请点击转KTX";
+    } catch (const std::exception& e) { s.error = e.what(); }
+    refreshAtlasImages();
+}
 void importPaths(const std::vector<std::string>& paths, bool overwrite = false) {
     auto& s = state(); if (s.selectedDir.empty()) { s.error = "请先选择目标图集目录"; return; }
     if (busy()) { s.error = "已有资源任务正在运行"; return; }
     if (textureSelected(s)) {
-        try { startTextureImport(textureImportRequest(s.projectRoot, s.selectedDir, paths, overwrite), true); }
+        try { addTextureImages(textureImportRequest(s.projectRoot, s.selectedDir, paths, overwrite)); }
         catch (const std::exception& e) { s.error = e.what(); }
         return;
     }
@@ -2063,7 +2101,24 @@ void open(bool pack, const std::string& projectRoot = {}) {
 }
 void start(bool overwrite) {
     auto& s = state(); if (busy()) return;
-    if (textureSelected(s)) { s.error = "Texture 图片在添加后自动转换，无需打包"; return; }
+    if (textureSelected(s)) {
+        if (s.atlasBrowserLoading) { s.error = "正在加载图片信息，请稍候"; return; }
+        // Always read the directory again: Explorer may have added/replaced PNGs
+        // since the browser snapshot, including into a previously empty folder.
+        Request source; source.pack = false; source.inputs = {s.selectedDir};
+        const auto files = inventory(source);
+        refreshAtlasImages();
+        if (!files.value("ok", false)) {
+            s.error = files.value("error", "无法读取图片目录");
+            if (s.error == "没有找到待处理的PNG图片") s.error = "当前目录没有可处理的 PNG 图片";
+            return;
+        }
+        try {
+            startTextureImport(textureImportRequest(s.projectRoot, s.selectedDir,
+                files["files"].get<std::vector<std::string>>(), overwrite), true);
+        } catch (const std::exception& e) { s.error = e.what(); }
+        return;
+    }
     if (s.request.pack && isBrowserRoot(s, s.selectedDir)) {
         s.error = "请选择 UIAtlas2 下的图集源目录";
         return;
@@ -2291,7 +2346,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         if (textureSelected(s)) {
             drawPathTitle("PNG / KTX / META 保存目录", "atlas-output-path-title", "atlas-open-output-directory", s.selectedDir, record);
             drawReadOnlyPath(s, "##atlas-texture-output", s.selectedDir, record);
-            ImGui::TextWrapped("添加 PNG 后自动转换 KTX，并补齐 PNG、KTX 的 META，四个文件保存在同一目录。支持取消任务。");
+            ImGui::TextWrapped("添加图片后点击“转KTX”，转换当前目录全部 PNG（包括手动复制的图片，不含子目录），并生成 KTX 和 META。已有产物确认后重新转换，支持取消任务。");
         } else if (s.request.pack && s.atlasBrowserLoading && !s.preview.value("ok", false)) {
             ImGui::TextDisabled("正在加载图集信息…");
         } else if (s.preview.value("ok", false)) {
@@ -2334,11 +2389,11 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         }
         if (s.result.is_object() && s.result.contains("completed")) ImGui::Text("上次结果：完成 %d，失败 %d，未处理 %d", s.result.value("completed", 0), s.result.value("failed", 0), s.result.value("remaining", 0));
     }
-    const bool hideStart = textureSelected(s);
+    const bool textureMode = textureSelected(s);
     const ui::DialogButton buttons[] = {
-        {s.request.pack ? "打包图集" : "确认生成", "atlas-start", ui::kPrimaryButton,
-            !busy() && !s.atlasBrowserLoading && count > 0 && s.preview.value("ok", false) &&
-            (!s.request.pack || s.selectedDir != s.atlasRoot)},
+        {textureMode ? "转KTX" : s.request.pack ? "打包图集" : "确认生成", "atlas-start", ui::kPrimaryButton,
+            !busy() && !s.atlasBrowserLoading && (textureMode || (count > 0 && s.preview.value("ok", false) &&
+            (!s.request.pack || s.selectedDir != s.atlasRoot)))},
         {busy() ? "取消任务" : "关闭", "atlas-close", nullptr, true}
     };
     const auto clicked = ui::dialogButtons([&](const char* key) {
@@ -2348,20 +2403,21 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             const float tipWidth = std::min(480 * scale,
                 std::max(1.0f, viewport->WorkSize.x - 2 * ImGui::GetStyle().WindowPadding.x - 16 * scale));
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + tipWidth);
-            std::string tip = s.request.pack ?
+            std::string tip = textureMode ?
+                "重新扫描当前目录的全部 PNG 并转换 KTX，包括手动复制的图片，不含子目录。已有 KTX 也会重新转换，覆盖前需确认。PNG、KTX 和 META 保存在当前目录。" : s.request.pack ?
                 "按右键菜单完整流程生成 PNG、plist、JSON、KTX 和 META；请选择右键图集源目录。" :
                 "保存范围：游戏Resource及其子目录。输出沿用原图片名称；包含子目录时保留目录层级。转换结果与右键 PNG转KTX 一致。";
-            if (s.config.value("ok", false))
+            if (!textureMode && s.config.is_object() && s.config.value("ok", false))
                 for (const auto& root : s.config["allowed_roots"]) tip += "\n" + root.get<std::string>();
-            if (s.config.value("installation_required", false)) tip += "\n开始任务时将安装缺失的右键工具，可能需要系统授权。";
-            tip += "\n待处理图片：" + std::to_string(count) + " 张";
+            if (!textureMode && s.config.is_object() && s.config.value("installation_required", false)) tip += "\n开始任务时将安装缺失的右键工具，可能需要系统授权。";
+            tip += textureMode ? "\n实际处理数量以点击时扫描结果为准。" : "\n待处理图片：" + std::to_string(count) + " 张";
             ImGui::TextUnformatted(tip.c_str()); record("atlas-start-tooltip");
             ImGui::PopTextWrapPos();
             ImGui::EndTooltip();
         }
-    }, buttons + (hideStart ? 1 : 0), hideStart ? 1 : 2);
-    if (!hideStart && clicked == 0) start(false);
-    if (clicked == (hideStart ? 0 : 1)) {
+    }, buttons);
+    if (clicked == 0) start(false);
+    if (clicked == 1) {
         if (busy()) s.cancel->store(true);
         else {
             s.open = false;
@@ -2390,7 +2446,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     ui::centerNextModal("确认覆盖 Texture 图片");
     if (ImGui::BeginPopupModal("确认覆盖 Texture 图片", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
         ui::updateModalCenterState("确认覆盖 Texture 图片");
-        ImGui::TextUnformatted("以下 PNG、KTX 或 META 已存在，是否覆盖并转换整批图片？");
+        ImGui::TextUnformatted("以下 KTX 或 META 已存在，是否覆盖并转换当前目录图片？");
         ImGui::BeginChild("texture-overwrite-list", ImVec2(0, 120 * scale), ImGuiChildFlags_Borders);
         for (const auto& path : s.textureImportPreview.value("existing", ordered_json::array())) ImGui::TextWrapped("%s", path.get<std::string>().c_str());
         ImGui::EndChild();
@@ -2401,6 +2457,25 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             startTextureImport(request, false); ImGui::CloseCurrentPopup();
         }
         if (choice == 1) { s.pendingTextureImport = {}; s.textureImportPreview = {}; ImGui::CloseCurrentPopup(); }
+        ImGui::EndPopup();
+    }
+    if (s.textureCopyRequested) { s.textureCopyRequested = false; ImGui::OpenPopup("确认覆盖 Texture 源图片"); }
+    ImGui::SetNextWindowSize(ImVec2(confirmationWidth, 0), ImGuiCond_Always);
+    ui::centerNextModal("确认覆盖 Texture 源图片");
+    if (ImGui::BeginPopupModal("确认覆盖 Texture 源图片", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ui::updateModalCenterState("确认覆盖 Texture 源图片");
+        ImGui::TextUnformatted("以下 PNG 已存在，是否覆盖并添加整批图片？添加后需点击“转KTX”更新转换产物。");
+        ImGui::BeginChild("texture-copy-list", ImVec2(0, 120 * scale), ImGuiChildFlags_Borders);
+        for (const auto& path : s.textureCopyExisting) ImGui::TextWrapped("%s", path.c_str());
+        ImGui::EndChild();
+        const ui::DialogButton confirm[] = {{"覆盖并添加", "texture-copy-overwrite", ui::kDangerButton}, {"取消", "texture-copy-cancel"}};
+        const int choice = ui::dialogButtons(record, confirm);
+        if (choice == 0 || choice == 1) {
+            auto request = s.pendingTextureCopy;
+            s.pendingTextureCopy = {}; s.textureCopyExisting.clear();
+            if (choice == 0) { request.overwrite = true; addTextureImages(request); }
+            ImGui::CloseCurrentPopup();
+        }
         ImGui::EndPopup();
     }
     const char* createTitle = insideAtlasRoot(s.newDirectoryParent, s.textureRoot) ? "新建目录" : "新建图集";
@@ -2690,9 +2765,11 @@ ordered_json testState() {
         {"dirMenuOpenFrames", s.dirMenuOpenFrames},
         {"browserLoading", s.atlasBrowserLoading}, {"thumbnailLoaded", s.textures.size()},
         {"thumbnailPending", thumbnailPending}, {"thumbnailQueued", thumbnailQueued},
-        {"expandedDirectories", expanded}, {"canStart", !textureSelected(s) && !busy() && !s.atlasBrowserLoading && count > 0 && s.preview.is_object() && s.preview.value("ok", false) &&
-            (!s.request.pack || s.selectedDir != s.atlasRoot)},
-        {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.newDirectoryRequested || s.overwriteSourceRequested || s.textureOverwriteRequested || !s.pendingTextureImport.textureProject.empty()},
+        {"expandedDirectories", expanded}, {"canStart", !busy() && !s.atlasBrowserLoading && (textureSelected(s) ||
+            (count > 0 && s.preview.is_object() && s.preview.value("ok", false) && (!s.request.pack || s.selectedDir != s.atlasRoot)))},
+        {"pendingConfirmation", s.deleteRequested || s.renameRequested || s.newDirectoryRequested || s.overwriteSourceRequested ||
+            s.textureOverwriteRequested || !s.pendingTextureImport.textureProject.empty() || s.textureCopyRequested || !s.pendingTextureCopy.textureProject.empty()},
+        {"textureOverwriteExisting", s.textureImportPreview.is_object() ? s.textureImportPreview.value("existing", ordered_json::array()) : ordered_json::array()},
         {"lastEdit", s.lastEdit}, {"error", s.error},
         {"dialogBounds", {s.dialogMin.x, s.dialogMin.y, s.dialogMax.x, s.dialogMax.y}},
         {"layoutSamples", s.layoutSamples},

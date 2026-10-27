@@ -192,7 +192,7 @@ def main():
     first = run("browse_without_conversion", opened())
     assert first["atlas"]["textureSelected"] and first["atlas"]["starts"] == 0
     assert {str(root), str(atlas.PROJECT / "UIAtlas2")} <= set(first["atlas"]["atlasDirs"])
-    assert "atlas-start" not in first["controls"] and not first["atlas"]["canStart"]
+    assert "atlas-start" in first["controls"] and first["atlas"]["canStart"]
     assert not (folder / "已有.ktx").exists()
     selected = run("preview_existing_png", opened() + [action(10, "atlas-select-image", path=str(folder / "已有.png"))])
     assert selected["atlas"]["previewWidth"] == 19 and selected["atlas"]["previewHeight"] == 11
@@ -212,7 +212,12 @@ def main():
     assert (root / "UITest01").is_dir() and modal["atlas"]["selectedDir"] == str(root / "UITest01")
     assert_folder_meta(root / "UITest01")
 
-    converted = imported("automatic_multi_import", [red, green], target)
+    added = imported("multi_add_without_conversion", [red, green], target)
+    assert added["starts"] == 0 and added["canStart"] and not added["pendingConfirmation"]
+    assert set(added["atlasImages"]) == {str(target / red.name), str(target / green.name)}
+    assert not list(target.glob("*.ktx")) and not list(target.glob("*.meta"))
+    converted = run("manual_multi_conversion", opened(target) + click(12, "atlas-start")
+                    + [action(28, "atlas-wait")])["atlas"]
     assert converted["result"]["ok"] and converted["result"]["completed"] == 2 and converted["starts"] == 1
     for source, size in [(red, (13, 9)), (green, (16, 16))]:
         assert (target / source.name).read_bytes() == source.read_bytes()
@@ -221,40 +226,63 @@ def main():
     assert not (atlas.PROJECT / "Texture").exists()
     assert not list(target.glob("*.plist")) and len(list(target.glob("*.meta"))) == 4
     rollback_before = atlas.digest(resource_files(target / "绿色.png"))
-    with atlas.deny_replace(target / "绿色.png"):
-        failed = run("png_publish_failure_rolls_back_ktx", opened(target) + [action(10, "atlas-add-files", paths=[str(green)])]
+    with atlas.deny_replace(target / "绿色.ktx.meta"):
+        failed = run("meta_publish_failure_rolls_back_ktx", opened(target) + click(12, "atlas-start")
                      + click(20, "texture-overwrite") + [action(28, "atlas-wait")])["atlas"]["result"]
         assert failed["failed"] == 1 and not failed["ok"]
     assert atlas.digest([Path(p) for p in rollback_before]) == rollback_before
 
     missing_tools = atlas.OUT / "MissingEncoder"
     missing_tools.mkdir()
-    failed = run("missing_encoder_preserves_files", opened(target) + [action(10, "atlas-add-files", paths=[str(red)])],
+    without_encoder = root / "WithoutEncoder"
+    without_encoder.mkdir()
+    added = run("adding_does_not_require_encoder", opened(without_encoder)
+                + [action(10, "atlas-add-files", paths=[str(red)])],
+                env={"PREFAB_PREVIEW_ATLAS_TOOLS": str(missing_tools)})["atlas"]
+    assert added["starts"] == 0 and not added["error"] and (without_encoder / red.name).is_file()
+    failed = run("missing_encoder_preserves_files", opened(without_encoder) + click(12, "atlas-start"),
                  env={"PREFAB_PREVIEW_ATLAS_TOOLS": str(missing_tools)})["atlas"]
     assert failed["starts"] == 0 and "缺少工具文件" in failed["error"]
+    assert (without_encoder / red.name).read_bytes() == red.read_bytes() and not list(without_encoder.glob("*.ktx"))
     assert atlas.digest([Path(p) for p in rollback_before]) == rollback_before
 
     directory = root / "Directory"
     directory.mkdir()
-    by_dir = run("directory_picker_auto_import", opened(directory) + [
+    by_dir = run("directory_picker_only_copies", opened(directory) + [
         action(8, "atlas-choice", paths=[str(atlas.SOURCE / "子目录")]),
     ] + click(10, "atlas-add-files") + click(15, "atlas-add-directory-choice") + [action(28, "atlas-wait")])
+    assert by_dir["atlas"]["starts"] == 0 and (directory / blue.name).read_bytes() == blue.read_bytes()
+    assert not (directory / "蓝色.ktx").exists()
+    by_dir = run("directory_manual_conversion", opened(directory) + click(12, "atlas-start") + [action(28, "atlas-wait")])
     assert by_dir["atlas"]["result"]["ok"]
     atlas.ktx(directory / "蓝色.ktx", 7, 11)
     dropped = root / "Dropped"
     dropped.mkdir()
-    drop = run("drop_auto_import", opened(dropped) + [action(10, "drop-files", target="atlas-editor-thumbnails", paths=[str(red)]), action(28, "atlas-wait")])
+    drop = run("drop_only_copies", opened(dropped) + [action(10, "drop-files", target="atlas-editor-thumbnails", paths=[str(red)]), action(28, "atlas-wait")])
+    assert drop["atlas"]["starts"] == 0 and (dropped / red.name).read_bytes() == red.read_bytes()
+    assert not (dropped / "红色.ktx").exists()
+    drop = run("drop_manual_conversion", opened(dropped) + click(12, "atlas-start") + [action(28, "atlas-wait")])
     assert drop["atlas"]["result"]["ok"]
     atlas.ktx(dropped / "红色.ktx", 13, 9)
 
     before = atlas.digest([target / "红色.png", target / "红色.ktx"])
     pending = run("whole_batch_overwrite_preview", opened(target) + [action(10, "atlas-add-files", paths=[str(red), str(blue)])])
-    assert "texture-overwrite" in pending["controls"] and pending["atlas"]["starts"] == 0
+    assert "texture-copy-overwrite" in pending["controls"] and pending["atlas"]["starts"] == 0
     assert not (target / "蓝色.ktx").exists() and atlas.digest([target / "红色.png", target / "红色.ktx"]) == before
-    cancelled = run("cancel_overwrite", opened(target) + [action(10, "atlas-add-files", paths=[str(red), str(blue)])] + click(20, "texture-overwrite-cancel"))
+    cancelled = run("cancel_copy_overwrite", opened(target) + [action(10, "atlas-add-files", paths=[str(red), str(blue)])] + click(20, "texture-copy-cancel"))
     assert cancelled["atlas"]["starts"] == 0 and not (target / "蓝色.png").exists()
-    accepted = run("confirm_whole_batch", opened(target) + [action(10, "atlas-add-files", paths=[str(red), str(blue)])] + click(20, "texture-overwrite") + [action(28, "atlas-wait")])
-    assert accepted["atlas"]["result"]["completed"] == 2
+    accepted = run("confirm_whole_copy_batch", opened(target) + [action(10, "atlas-add-files", paths=[str(red), str(blue)])] + click(20, "texture-copy-overwrite"))
+    assert accepted["atlas"]["starts"] == 0 and (target / blue.name).read_bytes() == blue.read_bytes()
+    assert not (target / "蓝色.ktx").exists()
+    pending = run("conversion_overwrite_preview", opened(target) + click(12, "atlas-start"))
+    assert "texture-overwrite" in pending["controls"] and pending["atlas"]["starts"] == 0
+    assert pending["atlas"]["textureOverwriteExisting"]
+    assert all(not p.lower().endswith(".png") for p in pending["atlas"]["textureOverwriteExisting"])
+    cancelled = run("cancel_conversion_keeps_added_png", opened(target) + click(12, "atlas-start") + click(20, "texture-overwrite-cancel"))
+    assert cancelled["atlas"]["starts"] == 0 and (target / blue.name).is_file() and not (target / "蓝色.ktx").exists()
+    accepted = run("confirm_whole_directory_conversion", opened(target) + click(12, "atlas-start")
+                   + click(20, "texture-overwrite") + [action(28, "atlas-wait")])
+    assert accepted["atlas"]["result"]["completed"] == 3
     atlas.ktx(target / "蓝色.ktx", 7, 11)
 
     other = atlas.SOURCE / "重复"
@@ -264,15 +292,55 @@ def main():
     assert conflict["starts"] == 0 and "冲突" in conflict["error"]
     assert not (folder / red.name).exists()
 
+    same = run("add_source_already_in_destination", opened(target)
+               + [action(10, "atlas-add-files", paths=[str(target / red.name)])])
+    assert same["atlas"]["starts"] == 0 and not same["atlas"]["pendingConfirmation"] and not same["atlas"]["error"]
+
+    # Existing files and external copies must work without any atlas-add-files action.
+    manual = root / "Manual"
+    (manual / "Child").mkdir(parents=True)
+    (manual / red.name).write_bytes(red.read_bytes())
+    (manual / "Child" / blue.name).write_bytes(blue.read_bytes())
+    preexisting = run("convert_manual_copy_before_open", opened(manual) + click(12, "atlas-start") + [action(28, "atlas-wait")])
+    assert preexisting["atlas"]["result"]["completed"] == 1
+    atlas.ktx(manual / "红色.ktx", 13, 9)
+    assert not (manual / "Child/蓝色.ktx").exists()
+    # Replacing the PNG must regenerate an already existing KTX.
+    old_ktx = (manual / "红色.ktx").read_bytes()
+    replaced = run("reconvert_existing_ktx_after_external_replace", opened(manual) + [
+        action(10, "external-copy", source=str(green), path=str(manual / red.name)),
+    ] + click(12, "atlas-start") + click(20, "texture-overwrite") + [action(28, "atlas-wait")])
+    assert replaced["atlas"]["result"]["completed"] == 1 and (manual / "红色.ktx").read_bytes() != old_ktx
+    atlas.ktx(manual / "红色.ktx", 16, 16)
+
+    empty = root / "Empty"
+    empty.mkdir()
+    no_images = run("empty_directory_start", opened(empty) + click(12, "atlas-start"))
+    assert no_images["atlas"]["starts"] == 0 and no_images["atlas"]["error"] == "当前目录没有可处理的 PNG 图片"
+    external = run("external_copy_after_empty_snapshot", opened(empty) + [
+        action(10, "atlas-checkpoint", label="empty"),
+        action(12, "external-copy", source=str(green), path=str(empty / green.name)),
+    ] + click(18, "atlas-start") + [action(28, "atlas-wait")])
+    snapshot = next(e for e in external["events"] if e["op"] == "atlas-checkpoint")
+    assert snapshot["atlas"]["inventory"]["count"] == 0 and snapshot["atlas"]["canStart"]
+    assert external["atlas"]["result"]["completed"] == 1
+    atlas.ktx(empty / "绿色.ktx", 16, 16)
+    switched_start = run("convert_current_directory_after_switch", opened(manual) + [
+        action(10, "atlas-select-dir", path=str(directory)), action(12, "atlas-browser-wait"),
+    ] + click(16, "atlas-start") + click(22, "texture-overwrite") + [action(28, "atlas-wait")])
+    assert switched_start["atlas"]["result"]["completed"] == 1
+    assert Path(switched_start["atlas"]["result"]["output_directory"]) == directory
+
     bad = atlas.SOURCE / "坏图.png"
     bad.write_bytes(b"invalid PNG")
     partial = root / "Partial"
     partial.mkdir()
     (partial / bad.name).write_bytes(b"old PNG")
     (partial / "坏图.ktx").write_bytes(b"old KTX")
-    result = run("bad_image_preserves_previous_pair", opened(partial) + [action(10, "atlas-add-files", paths=[str(red), str(bad)])] + click(20, "texture-overwrite") + [action(28, "atlas-wait")])["atlas"]["result"]
+    run("copy_bad_image_without_conversion", opened(partial) + [action(10, "atlas-add-files", paths=[str(red), str(bad)])] + click(20, "texture-copy-overwrite"))
+    result = run("bad_image_keeps_added_png_and_old_ktx", opened(partial) + click(12, "atlas-start") + click(20, "texture-overwrite") + [action(28, "atlas-wait")])["atlas"]["result"]
     assert result["completed"] == 1 and result["failed"] == 1
-    assert (partial / bad.name).read_bytes() == b"old PNG" and (partial / "坏图.ktx").read_bytes() == b"old KTX"
+    assert (partial / bad.name).read_bytes() == bad.read_bytes() and (partial / "坏图.ktx").read_bytes() == b"old KTX"
 
     big = atlas.SOURCE / "大图.png"
     Image.new("RGBA", (1024, 1024), (30, 40, 70, 123)).save(big)
@@ -280,9 +348,10 @@ def main():
     stopping.mkdir()
     (stopping / big.name).write_bytes(b"previous PNG")
     (stopping / "大图.ktx").write_bytes(b"previous KTX")
-    result = run("cancel_running_conversion", opened(stopping) + [action(10, "atlas-add-files", paths=[str(big)])] + click(20, "texture-overwrite") + [action(23, "atlas-cancel"), action(28, "atlas-wait")])["atlas"]["result"]
+    run("add_before_cancellation", opened(stopping) + [action(10, "atlas-add-files", paths=[str(big)])] + click(20, "texture-copy-overwrite"))
+    result = run("cancel_running_conversion", opened(stopping) + click(12, "atlas-start") + click(20, "texture-overwrite") + [action(23, "atlas-cancel"), action(28, "atlas-wait")])["atlas"]["result"]
     assert result["cancelled"] and result["completed"] == 0
-    assert (stopping / big.name).read_bytes() == b"previous PNG" and (stopping / "大图.ktx").read_bytes() == b"previous KTX"
+    assert (stopping / big.name).read_bytes() == big.read_bytes() and (stopping / "大图.ktx").read_bytes() == b"previous KTX"
 
     before_rename = json.loads((target / "红色.png.meta").read_text(encoding="utf-8"))
     run("rename_texture_frame_key", opened(target) + [
@@ -350,7 +419,7 @@ def main():
     searched = run("texture_search_and_navigation", opened(root) + [action(10, "atlas-tree-search", query="New123")])
     assert "atlas-dir:Texture\\New123\\Nested" in searched["controls"]
     switched = run("texture_tree_click", opened(root) + click(12, "atlas-dir:Texture\\New123"))
-    assert switched["atlas"]["selectedDir"] == str(target) and not switched["atlas"]["canStart"]
+    assert switched["atlas"]["selectedDir"] == str(target) and switched["atlas"]["canStart"]
 
     # Folder META follows a directory rename and is recycled with the directory.
     meta_dir = root / "MetaDir"

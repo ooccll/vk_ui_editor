@@ -7,7 +7,6 @@ import uuid
 from PIL import Image
 import gui_atlas_tools as atlas
 from gui_ai_commands import command, values
-from gui_workspace_tabs import click
 
 
 def resource_files(png):
@@ -68,9 +67,10 @@ def main():
     def run(name, folder, inputs, overwrite=False, cancel=False):
         actions = [{"frame": 2, "op": "atlas-editor-open", "directory": str(folder)},
                    {"frame": 4, "op": "atlas-browser-wait"},
-                   {"frame": 10, "op": "atlas-add-files", "paths": [str(p) for p in inputs]}]
-        if overwrite:
-            actions += click(20, "texture-overwrite")
+                   # Keep the transactional four-file import contract covered through
+                   # the AI command; UI copying/conversion is tested separately.
+                   {"frame": 10, "op": "atlas-command", "command": "atlas.import", "parameters": {
+                       "path": str(folder), "inputs": [str(p) for p in inputs], "overwrite": overwrite}}]
         if cancel:
             actions.append({"frame": 23, "op": "atlas-cancel"})
         actions.append({"frame": 28, "op": "atlas-wait"})

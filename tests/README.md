@@ -1259,7 +1259,11 @@ python tests/gui_atlas_tools.py
 可以用 `--source` 指定另一张 PNG；原文件只读，测试文件保存在 `tests/out/gui_rightclick_ktx`，并检查运行前后右键注册内容一致。
 
 
-`gui_texture_meta.py` 覆盖 Texture 导入四文件、不同目录 UUID 独立、重复导入稳定、已有 UUID/九宫格/支持字段保留、未知字段移除、尺寸与裁剪更新、
+`gui_texture_editor.py` 覆盖 Texture 添加、目录导入、拖放仅复制 PNG，点击「转KTX」才处理当前目录直属图片；
+覆盖弹窗打开前后手动复制 PNG、空目录缓存、已有 KTX 重转、源与目标相同、批内冲突、源 PNG 与转换产物分别确认覆盖，
+以及缺少编码器不影响添加、转换失败或取消保留已添加 PNG、产物回滚、目录切换和 AI 导入后台任务。
+
+`gui_texture_meta.py` 通过 AI `atlas.import` 覆盖 Texture 导入四文件、不同目录 UUID 独立、重复导入稳定、已有 UUID/九宫格/支持字段保留、未知字段移除、尺寸与裁剪更新、
 原位补齐缺失 META、坏 META 备份重建、数值 UUID 拒绝、META 单独存在时确认覆盖、最后一个 META 写入失败时恢复四文件或删除本次新建 META、取消回滚，
 并通过生产 `asset.preview` 按新 SpriteFrame UUID 解析和解码图片。Texture 目标目录缺少 Creator folder META 时会自动补齐；
 新建、改名、删除目录时目录 META 同步创建、跟随和移除；改名后重建原目录必须获得不同的随机 UUID。
