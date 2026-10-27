@@ -1653,8 +1653,11 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     draw->AddRectFilled(cellMin, cellMax,
                         ImGui::GetColorU32(selected ? ImGuiCol_Header : hovered ? ImGuiCol_HeaderHovered : ImGuiCol_ChildBg),
                         2 * scale);
-                    const ImVec2 iconMin(cellMin.x + (cellWidth - side) * 0.5f, cellMin.y + side * 0.12f);
-                    const ImVec2 iconMax(iconMin.x + side, iconMin.y + side * 0.76f);
+                    const float iconWidth = side * 0.8f;
+                    const float iconHeight = iconWidth * 0.76f;
+                    const ImVec2 iconMin(cellMin.x + (cellWidth - iconWidth) * 0.5f,
+                                         cellMin.y + (side - iconHeight) * 0.5f);
+                    const ImVec2 iconMax(iconMin.x + iconWidth, iconMin.y + iconHeight);
                     drawFolderGlyph(draw, iconMin, iconMax, ImGui::GetColorU32(ImGuiCol_TextDisabled));
                     const auto label = pathText(textPath(dir).filename());
                     const float labelWidth = ImGui::CalcTextSize(label.c_str()).x;
