@@ -226,6 +226,20 @@ static DirectoryResultNode buildDirectoryResultTree(const WorkspaceState& st) {
             begin = slash + 1;
         }
     }
+    // 目录模式按文件名前缀分组，避免搜索分数让 Widget 排在 Panel 前面。
+    const auto filePriority = [&](int index) {
+        const std::string name = pr::asciiLower(st.search.results[index].fileName);
+        if (name.rfind("panel", 0) == 0) return 0;
+        if (name.rfind("widget", 0) == 0) return 1;
+        return 2;
+    };
+    const auto sortFiles = [&](auto&& self, DirectoryResultNode& node) -> void {
+        std::stable_sort(node.files.begin(), node.files.end(), [&](int a, int b) {
+            return filePriority(a) < filePriority(b);
+        });
+        for (auto& entry : node.directories) self(self, entry.second);
+    };
+    sortFiles(sortFiles, root);
     return root;
 }
 
