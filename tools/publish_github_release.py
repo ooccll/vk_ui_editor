@@ -20,7 +20,8 @@ MAX_ASSET = 256 * 1024 * 1024
 
 def run(*args, cwd=ROOT):
     result = subprocess.run(list(map(str, args)), cwd=cwd, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, encoding='utf-8', errors='replace')
+                            stderr=subprocess.PIPE, encoding='utf-8', errors='replace',
+                            env=dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1'))
     if result.returncode:
         raise RuntimeError(f'{args[0]} 执行失败：{result.stderr.strip() or result.stdout.strip()}')
     return result.stdout.strip()
@@ -190,6 +191,10 @@ def main():
 
 
 if __name__ == '__main__':
+    # PowerShell pipes otherwise select the legacy GBK locale for Python output.
+    # Child Python tests also use UTF-8 so their Chinese paths survive capture.
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
     try:
         main()
     except Exception as error:
