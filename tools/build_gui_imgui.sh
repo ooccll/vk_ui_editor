@@ -113,6 +113,7 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 "${CXX_FLAGS[@]}" -
     gui_imgui/editor_overlay.cpp \
     gui_imgui/editor_persistence.cpp \
     gui_imgui/editor_platform.cpp \
+    gui_imgui/network_launch_guard.cpp \
     gui_imgui/editor_playback.cpp \
     gui_imgui/editor_preview.cpp \
     gui_imgui/editor_reference.cpp \

@@ -2,6 +2,18 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## 网络启动保护
+
+运行 `python tests/network_launch_guard.py --release gui_imgui/build/vk_ui_editor.exe`。
+脚本用 Zig 编译隔离测试程序，覆盖 UNC／扩展路径、中文长路径、本地旧目录名、失败时退出、
+实际路径返回 UNC、独立提示的自动／手动关闭、句柄不继承及提示显示期间覆盖原 EXE。
+还验证本地 release 在网络工作目录和网络项目参数下可通过启动保护。
+
+真实网络验证只使用 `tests/out/network_launch_guard/` 下的副本和现有的 localhost 管理共享，
+不创建服务器共享、不接触生产分发目录。可用时创建临时映射盘并在 finally 中断开，
+尝试创建网络符号链接；没有对应权限的真实场景会在报告中明确标为 skipped。
+报告位于每次独立输出目录中的 `report.json`。生产 EXE 没有测试绕过参数。
+
 ## BMFont NONE 溢出显示
 
 构建 debug GUI 后运行 `python tests/gui_bmfont_overflow.py`。测试使用独立的实心位图字形，

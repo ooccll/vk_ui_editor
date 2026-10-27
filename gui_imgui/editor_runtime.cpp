@@ -12,6 +12,7 @@
 #include "editor_window_runtime.h"
 #include "editor_persistence.h"
 #include "editor_directory_refresh.h"
+#include "network_launch_guard.h"
 
 namespace editor {
 namespace {
@@ -114,9 +115,9 @@ void shutdownSession(Application& app, WorkspaceState& st, const GuiWindow& wind
 }
 
 int runApplication(int argc, char** argv) {
+    if (const int result = checkNetworkLaunch()) return result;
     Application app;
     (void)argv;
-    if (rejectSharedLibraryLaunch()) return 0;
     const std::vector<std::string> args = wideArgsUtf8();
     if (const auto result = runProcessMode(args)) return *result;
     const ULONGLONG guiStartedAt = GetTickCount64();

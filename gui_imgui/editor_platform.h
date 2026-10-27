@@ -29,5 +29,4 @@ void openDynamicWidgetNewInstance(Application& app, const WorkspaceState& st, co
 void updateWindowTitle(Application& app, const WorkspaceState& st);
 LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 std::vector<std::string> wideArgsUtf8();
-bool rejectSharedLibraryLaunch();
 }
