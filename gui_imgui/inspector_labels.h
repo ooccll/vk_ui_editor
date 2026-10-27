@@ -105,6 +105,7 @@ inline std::string inspectorLabel(const std::string& original, InspectorLanguage
         {"connectedanchor", "连接锚点"},
         {"connectedbody", "连接刚体"},
         {"constvariables", "绑定常量"},
+        {"count", "数量"},
         {"content", "内容节点"},
         {"correctionfactor", "修正系数"},
         {"cullingmask", "剔除掩码"},

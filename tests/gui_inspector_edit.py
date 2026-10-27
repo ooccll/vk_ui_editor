@@ -595,9 +595,7 @@ def run_lua_tests(args):
     nested_data[4]["variables"] = []
     nested_data[4]["variablesTable"] = [ref(13)]
     nested_data.append({"__type__": "cc.LuaVariableTable", "tableName": "Nested", "luaVariableTable": [ref(10)]})
-    nested_actions = (click(8, "4:/variablesTable:expand") + click(14, "4:/variablesTable/0:expand") +
-                      click(20, "13:/luaVariableTable:expand") + click(26, "13:/luaVariableTable/0:expand") +
-                      click(32, "10:/_node:choose") + click(36, "node-choice:6") + click(40, "reference-confirm"))
+    nested_actions = (click(8, "10:/_node:choose") + click(12, "node-choice:6") + click(16, "reference-confirm"))
     nested = case("nested_node_select", nested_actions, source_data=nested_data, frames=54)
     nested_expected = json.loads(json.dumps(nested_data))
     nested_expected[10].update(_node=ref(6), name="Hidden")

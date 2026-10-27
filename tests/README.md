@@ -800,6 +800,8 @@ python tests/gui_inspector_edit.py
 python tests/gui_inspector_edit.py --widget-only
 python tests/gui_inspector_edit.py --panel-only
 python tests/gui_inspector_edit.py --wheel-only
+python tests/gui_inspector_edit.py --lua-only
+python tests/gui_lua_bindings.py
 python tests/gui_label_font_presets.py
 python tests/gui_label_color_presets.py
 python tests/inspector_display_order.py
@@ -853,6 +855,11 @@ Widget 单位、输入校验、边界与整数溢出、细分滚轮累积、面�
 
 模型测试覆盖别名、位置与旋转、Widget 位标志、只读结构、数组对象 ID、保存/恢复、
 外部修改冲突、写入失败、未知字段和后台快照；测试输出位于 `tests/out/inspector_model/`。
+
+Lua 绑定专项验证：`gui_inspector_edit.py --lua-only` 回归原有绑定变量交互；
+`gui_lua_bindings.py` 覆盖绑定数组和常量的默认展开、行内编辑、分组独立折叠、增删、
+成员选择/拖入/定位、自动命名、撤销/重做、保存重载及异常引用删除。
+布局检查覆盖 1/1.5/2 倍缩放和窄面板，截图及报告位于 `tests/out/gui_lua_bindings/`。
 
 Widget 专用面板还覆盖四方向图示、居中互斥、负数/百分比及单位保留、无效输入、原值恢复、祖先 Target 和 Align Mode
 下拉框、保存后重载及未知字段。三档 DPI 和窄面板的截图检查方向布局、输入框及图示边界；模型测试校验边距和单位一次提交。
