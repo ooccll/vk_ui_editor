@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <limits>
 
 namespace pr {
 
@@ -86,15 +87,14 @@ struct GlyphEngine::Impl {
         auto it = faces.find(key);
         if (it == faces.end()) {
             FaceEntry entry;
-            if (FT_New_Face(library, path.c_str(), index, &entry.face)) {
-                // FreeType's narrow file API cannot open every Unicode Windows path.
-                entry.bytes = std::make_unique<std::string>();
-                if (!readFileBin(u8path(path), *entry.bytes, err) ||
-                    FT_New_Memory_Face(library, reinterpret_cast<const FT_Byte*>(entry.bytes->data()),
-                                       static_cast<FT_Long>(entry.bytes->size()), index, &entry.face)) {
-                    err = "无法打开字体: " + path;
-                    return nullptr;
-                }
+            // Keep bytes, never a file stream: client updates must be able to replace the font.
+            entry.bytes = std::make_unique<std::string>();
+            if (!readFileBin(u8path(path), *entry.bytes, err)) return nullptr;
+            if (entry.bytes->size() > size_t(std::numeric_limits<FT_Long>::max()) ||
+                FT_New_Memory_Face(library, reinterpret_cast<const FT_Byte*>(entry.bytes->data()),
+                                   static_cast<FT_Long>(entry.bytes->size()), index, &entry.face)) {
+                err = "无法打开字体: " + path;
+                return nullptr;
             }
             it = faces.emplace(key, std::move(entry)).first;
         }

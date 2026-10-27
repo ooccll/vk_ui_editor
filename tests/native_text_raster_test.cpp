@@ -6,8 +6,10 @@
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
+#include <filesystem>
+#include <fstream>
 
-int main() {
+int main(int argc, char**) {
     int checks=0;
     auto check=[&](bool ok,const char* message){++checks;if(!ok)throw std::runtime_error(message);};
     try {
@@ -43,6 +45,29 @@ int main() {
         }
         GdiFlush();
         check(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<=before+2,"native font and bitmap handles are released");
+        const auto directory = std::filesystem::path("tests/out/font_file_release") / std::to_string(GetCurrentProcessId());
+        std::filesystem::create_directories(directory);
+        for (const std::string backend : {"native", "freetype", "cocos"}) {
+            if (backend == "cocos" && argc < 2) continue; // Explicit optional Skia integration.
+            const auto path = directory / std::filesystem::u8path(backend + "-测试字体.ttf");
+            std::filesystem::copy_file("C:/Windows/Fonts/arial.ttf", path, std::filesystem::copy_options::overwrite_existing);
+            std::string error;
+            auto raster = pr::createTextRaster(backend, error);
+            check(bool(raster), error.c_str());
+            pr::TextMask first, later;
+            check(raster->renderMask(path.u8string(),0,24,"Agj汉字","ls",0,true,0,0,first,error),error.c_str());
+            // An updater can replace and remove the source while the face is alive.
+            const auto renamed = path.wstring() + L".old";
+            std::filesystem::rename(path, renamed);
+            { std::ofstream replacement(path, std::ios::binary); replacement << "updated file"; }
+            std::filesystem::remove(path);
+            std::filesystem::remove(renamed);
+            check(raster->renderMask(path.u8string(),0,24,"Agj汉字","ls",0,true,0,0,later,error),error.c_str());
+            check(first.pixels == later.pixels && first.width == later.width && first.offsetY == later.offsetY,
+                  "source font replacement changed an existing face");
+            check(raster->renderMask(path.u8string(),0,31,"New glyphs XYZ","ls",1,true,0,0,later,error),error.c_str());
+        }
+        std::filesystem::remove(directory);
         std::printf("PASS native FreeType/GDI routing, masks, limits and lifetime: %d checks\n",checks);
         return 0;
     } catch(const std::exception& error) {std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}

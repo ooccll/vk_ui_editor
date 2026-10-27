@@ -10,6 +10,7 @@
 // Skia 以动态库形式在运行时加载（LoadLibrary + GetProcAddress），构建不引入链接期依赖；
 // 缺失或加载失败时工厂返回 nullptr，调用方可回退到 freetype 后端。
 #include "text_raster_skia.h"
+#include "prefab_cli.h"
 
 #include <windows.h>
 
@@ -29,7 +30,9 @@ namespace {
 struct Api {
     HMODULE lib = nullptr;
     sk_fontmgr_t* (*fontmgr_create_default)() = nullptr;
-    sk_typeface_t* (*fontmgr_create_from_file)(sk_fontmgr_t*, const char*, int) = nullptr;
+    sk_typeface_t* (*fontmgr_create_from_data)(sk_fontmgr_t*, sk_data_t*, int) = nullptr;
+    sk_data_t* (*data_new_with_copy)(const void*, size_t) = nullptr;
+    void (*data_unref)(const sk_data_t*) = nullptr;
     void (*fontmgr_unref)(sk_fontmgr_t*) = nullptr;
     sk_font_t* (*font_new_with_values)(sk_typeface_t*, float, float, float) = nullptr;
     void (*font_set_subpixel)(sk_font_t*, bool) = nullptr;
@@ -143,7 +146,9 @@ Api& api() {
         }
         std::string missing;
         resolve(a.lib, "sk_fontmgr_create_default", a.fontmgr_create_default, missing);
-        resolve(a.lib, "sk_fontmgr_create_from_file", a.fontmgr_create_from_file, missing);
+        resolve(a.lib, "sk_fontmgr_create_from_data", a.fontmgr_create_from_data, missing);
+        resolve(a.lib, "sk_data_new_with_copy", a.data_new_with_copy, missing);
+        resolve(a.lib, "sk_data_unref", a.data_unref, missing);
         resolve(a.lib, "sk_fontmgr_unref", a.fontmgr_unref, missing);
         resolve(a.lib, "sk_font_new_with_values", a.font_new_with_values, missing);
         resolve(a.lib, "sk_font_set_subpixel", a.font_set_subpixel, missing);
@@ -335,8 +340,13 @@ private:
         const std::string key = fontPath + "#" + std::to_string(faceIndex);
         auto it = typefaces_.find(key);
         if (it != typefaces_.end()) return it->second;
-        sk_typeface_t* typeface =
-            api_->fontmgr_create_from_file(mgr_, fontPath.c_str(), faceIndex);
+        std::string bytes;
+        if (!readFileBin(u8path(fontPath), bytes, err)) return nullptr;
+        sk_data_t* data = api_->data_new_with_copy(bytes.data(), bytes.size());
+        if (!data) { err = "Skia 字体内存分配失败: " + fontPath; return nullptr; }
+        // Skia retains its data reference in the typeface/stream after this call.
+        sk_typeface_t* typeface = api_->fontmgr_create_from_data(mgr_, data, faceIndex);
+        api_->data_unref(data);
         if (typeface == nullptr) {
             err = "Skia 无法加载字体文件: " + fontPath;
             return nullptr;
