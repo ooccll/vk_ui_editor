@@ -93,7 +93,7 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             const auto& exportState = sliceExportState(app);
             const bool canExportSlices = st.editDocument->hasDocument() &&
                 !exportState.running.load() && !exportState.done.load();
-            if (ImGui::MenuItem("导出切图 PNG", nullptr, false, canExportSlices)) startSliceExport(app, st);
+            if (ImGui::MenuItem("导出全部切图", nullptr, false, canExportSlices)) startSliceExport(app, st);
             recordUiControl(st, "menu-export-slices");
             ImGui::Separator();
             if (ImGui::MenuItem("打开输出目录")) openOutputDir();
