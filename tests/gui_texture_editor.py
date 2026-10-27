@@ -248,9 +248,9 @@ def main():
 
     directory = root / "Directory"
     directory.mkdir()
-    by_dir = run("directory_picker_only_copies", opened(directory) + [
-        action(8, "atlas-choice", paths=[str(atlas.SOURCE / "子目录")]),
-    ] + click(10, "atlas-add-files") + click(15, "atlas-add-directory-choice") + [action(28, "atlas-wait")])
+    by_dir = run("directory_drop_only_copies", opened(directory) + [
+        action(10, "drop-files", target="atlas-editor-thumbnails", paths=[str(atlas.SOURCE / "子目录")]),
+        action(28, "atlas-wait")])
     assert by_dir["atlas"]["starts"] == 0 and (directory / blue.name).read_bytes() == blue.read_bytes()
     assert not (directory / "蓝色.ktx").exists()
     by_dir = run("directory_manual_conversion", opened(directory) + click(12, "atlas-start") + [action(28, "atlas-wait")])

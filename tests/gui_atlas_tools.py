@@ -152,6 +152,41 @@ def assert_title_button(data, title, button):
     assert button_rect[2] <= data['controls']['atlas-output-paths'][2], (button_rect, data['controls']['atlas-output-paths'])
 
 
+def direct_file_picker_regression(exe):
+    for texture in (False, True):
+        target = (MUI / 'Texture' if texture else PROJECT / 'UIAtlas2') / '直接选择PNG'
+        target.mkdir(parents=True, exist_ok=True)
+        sources = [SOURCE / '红色.png', SOURCE / '绿色.png']
+        destinations = [target / source.name for source in sources]
+        for path in destinations:
+            path.unlink(missing_ok=True)
+        opening = [{'frame': 2, 'op': 'atlas-editor-open', 'directory': str(target)},
+                   {'frame': 4, 'op': 'atlas-browser-wait'}]
+
+        def choose(paths):
+            return opening + [{'frame': 8, 'op': 'atlas-choice', 'paths': [str(p) for p in paths]}] + click(10, 'atlas-add-files')
+
+        added = run(exe, f'direct_png_multiselect_{texture}', choose(sources), frames=24, scale=1.5 if texture else 1)
+        assert all(destination.read_bytes() == source.read_bytes() for source, destination in zip(sources, destinations))
+        assert added['atlas']['starts'] == 0 and not list(target.glob('*.ktx'))
+        assert 'atlas-add-files' in added['controls']
+        assert not {'atlas-add-file-choice', 'atlas-add-directory-choice', 'atlas-add-directory-help'} & added['controls'].keys()
+        before = digest(destinations)
+        cancelled = run(exe, f'direct_png_cancel_{texture}', choose([]), frames=24)
+        assert digest(destinations) == before and cancelled['atlas']['starts'] == 0
+        assert not cancelled['atlas']['error']
+
+        Image.new('RGBA', (13, 9), (10, 20, 30, 255)).save(destinations[0])
+        previous = destinations[0].read_bytes()
+        confirm_key = 'texture-copy-overwrite' if texture else 'atlas-copy-overwrite'
+        cancel_key = 'texture-copy-cancel' if texture else 'atlas-copy-skip'
+        skipped = run(exe, f'direct_png_overwrite_cancel_{texture}', choose(sources[:1]) + click(18, cancel_key), frames=26)
+        assert destinations[0].read_bytes() == previous and skipped['atlas']['starts'] == 0
+        overwritten = run(exe, f'direct_png_overwrite_accept_{texture}', choose(sources[:1]) + click(18, confirm_key), frames=26)
+        assert destinations[0].read_bytes() == sources[0].read_bytes()
+        assert overwritten['atlas']['starts'] == 0 and not list(target.glob('*.ktx'))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', type=Path, default=ROOT / 'gui_imgui/build/vk_ui_editor_debug.exe')
@@ -222,22 +257,23 @@ def main():
     assert not any('paste' in name.lower() for name in path_layout['controls'])
     assert 'atlas-add-directory' not in path_layout['controls']
 
-    add_menu = run(exe, 'pack_add_image_menu', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') +
-                   click(10, 'atlas-add-files'), frames=14)
-    assert {'atlas-add-files', 'atlas-add-file-choice', 'atlas-add-directory-choice',
-            'atlas-add-directory-help'} <= add_menu['controls'].keys()
-    assert 'atlas-add-directory' not in add_menu['controls']
+    direct_file_picker_regression(exe)
 
-    # The directory choice keeps the existing recursive import behavior.
+    # Directory drops retain recursive import without a directory picker menu.
     recursive_target = PROJECT / 'UIAtlas2' / '递归导入'
     recursive_target.mkdir(parents=True, exist_ok=True)
-    recursive_import = run(exe, 'pack_add_directory_from_menu', click(3, 'menu-atlas') +
+    recursive_source = OUT / '目录拖放源'
+    (recursive_source / '子目录').mkdir(parents=True, exist_ok=True)
+    for name in ('红色.png', '绿色.png', '子目录/蓝色.png'):
+        shutil.copyfile(SOURCE / name, recursive_source / name)
+    recursive_import = run(exe, 'pack_add_directory_from_drop', click(3, 'menu-atlas') +
                            click(7, 'menu-atlas-pack') + [
                                {'frame': 10, 'op': 'atlas-select-dir',
                                 'path': str(recursive_target)},
-                           ] + click(12, 'atlas-add-files') + [
-                               {'frame': 14, 'op': 'atlas-choice', 'paths': [str(SOURCE)]},
-                           ] + click(16, 'atlas-add-directory-choice'), frames=22)
+                               {'frame': 12, 'op': 'atlas-browser-wait'},
+                               {'frame': 14, 'op': 'drop-files', 'target': 'atlas-editor-thumbnails',
+                                'paths': [str(recursive_source)]},
+                           ], frames=22)
     imported = {path.name for path in recursive_target.glob('*.png')}
     assert {'红色.png', '绿色.png', '蓝色.png'} <= imported
     output_paths = path_layout['controls']['atlas-output-paths']

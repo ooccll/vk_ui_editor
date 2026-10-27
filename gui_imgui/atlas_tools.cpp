@@ -1625,28 +1625,14 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
                 std::max(0.0f, ImGui::GetContentRegionAvail().x - addWidth));
         }
-        if (ImGui::Button(addLabel)) ImGui::OpenPopup("##atlas-add-image-menu");
-        record("atlas-add-files");
-        if (ImGui::BeginPopup("##atlas-add-image-menu", ImGuiWindowFlags_NoSavedSettings)) {
-            if (ImGui::MenuItem("选择PNG文件")) {
-                const auto paths = picker(owner, s.selectedDir, false);
-                if (!paths.empty()) importPaths(paths);
+        if (ImGui::Button(addLabel)) {
+            const auto paths = picker(owner, s.selectedDir, false);
+            if (!paths.empty()) {
+                importPaths(paths);
                 changed = true;
-                ImGui::CloseCurrentPopup();
             }
-            record("atlas-add-file-choice");
-            if (ImGui::MenuItem("选择目录")) {
-                const auto paths = picker(owner, s.selectedDir, true);
-                if (!paths.empty()) importPaths(paths);
-                changed = true;
-                ImGui::CloseCurrentPopup();
-            }
-            record("atlas-add-directory-choice");
-            ImGui::SameLine();
-            ImGui::TextDisabled("会把子目录的PNG也一起添加进来");
-            record("atlas-add-directory-help");
-            ImGui::EndPopup();
         }
+        record("atlas-add-files");
         ImGui::EndGroup(); ImGui::Separator();
         const size_t entryCount = s.atlasSubdirs.size() + s.atlasImages.size();
         std::string clickedPath, renameDirectory, deleteDirectory;
@@ -2654,7 +2640,14 @@ bool handleDropFiles(HDROP drop, POINT point) {
     auto& s = state(); if (!s.request.pack || s.selectedDir.empty() || busy()) return false;
     (void)point;
     const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0); std::vector<std::string> paths;
-    for (UINT i = 0; i < count; ++i) { const UINT length = DragQueryFileW(drop, i, nullptr, 0); std::wstring value(length + 1, L'\0'); DragQueryFileW(drop, i, value.data(), length + 1); paths.push_back(pathText(fs::path(value))); }
+    for (UINT i = 0; i < count; ++i) {
+        const UINT length = DragQueryFileW(drop, i, nullptr, 0);
+        std::wstring value(length + 1, L'\0');
+        DragQueryFileW(drop, i, value.data(), length + 1);
+        // Exclude the terminator before appending children during directory traversal.
+        value.resize(length);
+        paths.push_back(pathText(fs::path(value)));
+    }
     if (paths.empty()) return false; importPaths(paths); return true;
 }
 ordered_json preferences() { auto& s = state(); return {{"source_directory", s.sourceDir}, {"pack_directory", s.packDir}, {"ktx_directory", s.ktxDir}}; }
