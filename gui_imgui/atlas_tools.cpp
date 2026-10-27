@@ -1326,15 +1326,22 @@ void updateAutomaticPreviewMode(State& s, ImVec2 canvasSize) {
     s.previewMode = s.previewWidth <= canvasSize.x && s.previewHeight <= canvasSize.y ? 1 : 0;
 }
 void drawCheckerboard(ImDrawList* draw, ImVec2 min, ImVec2 max, float cell) {
-    const ImU32 a = IM_COL32(58, 58, 64, 255), b = IM_COL32(42, 42, 48, 255);
+    const ImU32 a = IM_COL32(65, 65, 70, 255), b = IM_COL32(49, 49, 53, 255);
     draw->AddRectFilled(min, max, b);
     for (float y = min.y; y < max.y; y += cell) for (float x = min.x; x < max.x; x += cell) {
         const int ix = int((x - min.x) / cell), iy = int((y - min.y) / cell);
         if ((ix + iy) % 2 == 0) draw->AddRectFilled(ImVec2(x, y), ImVec2(std::min(x + cell, max.x), std::min(y + cell, max.y)), a);
     }
 }
-void drawThumbnailImage(State& s, const std::string& path, ImVec2 min, ImVec2 max) {
-    drawCheckerboard(ImGui::GetWindowDrawList(), min, max, 8.0f);
+// Match the SpriteFrame reference picker without changing thumbnail sizing.
+void drawThumbnailCard(ImDrawList* draw, ImVec2 min, ImVec2 max, bool hovered, bool selected, float scale) {
+    draw->AddRectFilled(min, max,
+        hovered ? IM_COL32(43, 44, 50, 255) : IM_COL32(29, 29, 33, 255), 2 * scale);
+    draw->AddRect(min, max, IM_COL32(63, 63, 69, 255), 2 * scale);
+    if (selected) draw->AddRect(min, max, IM_COL32(76, 142, 240, 255), 2 * scale, 0, 2 * scale);
+}
+void drawThumbnailImage(State& s, const std::string& path, ImVec2 min, ImVec2 max, float scale) {
+    drawCheckerboard(ImGui::GetWindowDrawList(), min, max, 8 * scale);
     auto it = s.textures.find(path); if (it == s.textures.end() || !it->second) return;
     const auto sizeIt = s.textureSizes.find(path); if (sizeIt == s.textureSizes.end()) return;
     const float factor = std::min((max.x - min.x) / sizeIt->second.first, (max.y - min.y) / sizeIt->second.second);
@@ -1358,6 +1365,20 @@ void drawClippedText(ImDrawList* draw, ImVec2 pos, float width, const std::strin
     draw->PushClipRect(pos, ImVec2(pos.x + width, pos.y + ImGui::GetTextLineHeight()), true);
     draw->AddText(pos, color, text.c_str());
     draw->PopClipRect();
+}
+void drawThumbnailLabel(ImDrawList* draw, ImVec2 pos, float width, const std::string& text) {
+    if (width <= 0) return;
+    std::string label = text;
+    if (ImGui::CalcTextSize(label.c_str()).x > width) {
+        const float dots = ImGui::CalcTextSize("...").x;
+        while (!label.empty() && ImGui::CalcTextSize(label.c_str()).x + dots > width) {
+            size_t at = label.size() - 1;
+            while (at > 0 && (static_cast<unsigned char>(label[at]) & 0xc0) == 0x80) --at;
+            label.resize(at);
+        }
+        label += "...";
+    }
+    drawClippedText(draw, pos, width, label, ImGui::GetColorU32(ImGuiCol_Text));
 }
 bool drawAtlasTree(const Record& record) {
     auto& s = state(); bool changed = false;
@@ -1662,9 +1683,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     const bool doubleClicked = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
                     const bool selected = s.selectedSubdir == dir;
                     auto* draw = ImGui::GetWindowDrawList();
-                    draw->AddRectFilled(cellMin, cellMax,
-                        ImGui::GetColorU32(selected ? ImGuiCol_Header : hovered ? ImGuiCol_HeaderHovered : ImGuiCol_ChildBg),
-                        2 * scale);
+                    drawThumbnailCard(draw, cellMin, cellMax, hovered, selected, scale);
                     const float iconWidth = side * 0.8f;
                     const float iconHeight = iconWidth * 0.76f;
                     const ImVec2 iconMin(cellMin.x + (cellWidth - iconWidth) * 0.5f,
@@ -1710,27 +1729,18 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     const bool hovered = ImGui::IsItemHovered();
                     const bool itemClicked = ImGui::IsItemClicked();
                     const bool selected = s.selectedImages.count(imagePath) > 0;
-                    const bool primary = s.selectedImage == imagePath;
                     auto* draw = ImGui::GetWindowDrawList();
-                    draw->AddRectFilled(cellMin, cellMax,
-                        ImGui::GetColorU32(selected ? ImGuiCol_Header : hovered ? ImGuiCol_HeaderHovered : ImGuiCol_ChildBg),
-                        2 * scale);
-                    const ImVec2 imageMin(cellMin.x + (cellWidth - side) * 0.5f, cellMin.y);
+                    drawThumbnailCard(draw, cellMin, cellMax, hovered, selected, scale);
+                    const ImVec2 imageMin(cellMin.x + (cellWidth - side) * 0.5f, cellMin.y + 4 * scale);
                     const ImVec2 imageMax(imageMin.x + side, imageMin.y + side);
-                    drawThumbnailImage(s, imagePath, imageMin, imageMax);
+                    drawThumbnailImage(s, imagePath, imageMin, imageMax, scale);
                     const auto label = pathText(textPath(imagePath).filename());
-                    const float labelWidth = ImGui::CalcTextSize(label.c_str()).x;
                     const float labelAvail = std::max(1.0f, cellWidth - 8 * scale);
-                    const float labelX = labelWidth > labelAvail
-                        ? cellMin.x + 4 * scale
-                        : cellMin.x + (cellWidth - labelWidth) * 0.5f;
                     const bool inlineEditing = drawInlineRenameInput(s, imagePath,
                         ImVec2(cellMin.x + 4 * scale, imageMax.y + 2 * scale), labelAvail, record);
                     if (!inlineEditing)
-                        drawClippedText(draw, ImVec2(labelX, imageMax.y + 4 * scale),
-                                        labelAvail, label, ImGui::GetColorU32(ImGuiCol_Text));
-                    if (primary)
-                        draw->AddRect(cellMin, cellMax, ImGui::GetColorU32(ImGuiCol_ButtonActive), 2 * scale, 0, 2 * scale);
+                        drawThumbnailLabel(draw, ImVec2(cellMin.x + 4 * scale, imageMax.y + 4 * scale),
+                                           labelAvail, label);
                     if (itemClicked) {
                         clickedPath = imagePath; clickedDirectory = false;
                     }
@@ -1756,9 +1766,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                 const bool doubleClicked = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
                 const bool selected = s.selectedSubdir == dir;
                 auto* draw = ImGui::GetWindowDrawList();
-                draw->AddRectFilled(rowMin, rowMax,
-                    ImGui::GetColorU32(selected ? ImGuiCol_Header : hovered ? ImGuiCol_HeaderHovered : ImGuiCol_ChildBg),
-                    2 * scale);
+                drawThumbnailCard(draw, rowMin, rowMax, hovered, selected, scale);
                 const float iconSide = std::min(48 * scale, rowHeight);
                 drawFolderGlyph(draw, ImVec2(rowMin.x + iconSide * 0.16f, rowMin.y + iconSide * 0.16f),
                                 ImVec2(rowMin.x + iconSide * 0.84f, rowMin.y + iconSide * 0.84f),
@@ -1790,7 +1798,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
             for (const auto& imagePath : s.atlasImages) {
                 ImGui::PushID(imagePath.c_str());
                 const float rowWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-                const float rowHeight = std::max(48 * scale, ImGui::GetTextLineHeightWithSpacing() * 2 + 8 * scale);
+                const float rowHeight = std::max(56 * scale, ImGui::GetFrameHeight() + 8 * scale);
                 const ImVec2 rowMin = ImGui::GetCursorScreenPos();
                 ImGui::InvisibleButton("##thumb", ImVec2(rowWidth, rowHeight));
                 const ImVec2 rowMax = ImGui::GetItemRectMax();
@@ -1798,25 +1806,19 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                 const bool hovered = ImGui::IsItemHovered();
                 const bool itemClicked = ImGui::IsItemClicked();
                 const bool selected = s.selectedImages.count(imagePath) > 0;
-                const bool primary = s.selectedImage == imagePath;
                 auto* draw = ImGui::GetWindowDrawList();
-                draw->AddRectFilled(rowMin, rowMax,
-                    ImGui::GetColorU32(selected ? ImGuiCol_Header : hovered ? ImGuiCol_HeaderHovered : ImGuiCol_ChildBg),
-                    2 * scale);
-                const float imageSide = std::min(48 * scale, rowHeight);
-                drawThumbnailImage(s, imagePath, rowMin, ImVec2(rowMin.x + imageSide, rowMin.y + imageSide));
-                const float textX = rowMin.x + imageSide + 8 * scale;
-                const float textWidth = std::max(1.0f, rowWidth - imageSide - 12 * scale);
+                drawThumbnailCard(draw, rowMin, rowMax, hovered, selected, scale);
+                const float imageSide = 48 * scale;
+                const ImVec2 imageMin(rowMin.x + 4 * scale, rowMin.y + (rowHeight - imageSide) * 0.5f);
+                drawThumbnailImage(s, imagePath, imageMin, ImVec2(imageMin.x + imageSide, imageMin.y + imageSide), scale);
+                const float textX = imageMin.x + imageSide + 8 * scale;
+                const float textWidth = std::max(1.0f, rowMax.x - textX - 4 * scale);
                 const auto label = pathText(textPath(imagePath).filename());
                 const bool inlineEditing = drawInlineRenameInput(s, imagePath,
-                    ImVec2(textX, rowMin.y + 2 * scale), textWidth, record);
+                    ImVec2(textX, rowMin.y + (rowHeight - ImGui::GetFrameHeight()) * 0.5f), textWidth, record);
                 if (!inlineEditing)
-                    drawClippedText(draw, ImVec2(textX, rowMin.y + 4 * scale), textWidth,
-                                    label, ImGui::GetColorU32(ImGuiCol_Text));
-                drawClippedText(draw, ImVec2(textX, rowMin.y + 4 * scale + ImGui::GetTextLineHeightWithSpacing()),
-                                textWidth, imagePath, ImGui::GetColorU32(ImGuiCol_TextDisabled));
-                if (primary)
-                    draw->AddRect(rowMin, rowMax, ImGui::GetColorU32(ImGuiCol_ButtonActive), 2 * scale, 0, 2 * scale);
+                    drawThumbnailLabel(draw, ImVec2(textX, rowMin.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f),
+                                       textWidth, label);
                 if (itemClicked) {
                     clickedPath = imagePath; clickedDirectory = false;
                 }

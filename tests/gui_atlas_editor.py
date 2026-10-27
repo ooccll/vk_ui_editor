@@ -633,10 +633,14 @@ def main():
     assert {Path(path).resolve() for path in editor["atlasDirs"]} >= {
         (ATLAS / "A").resolve(), (ATLAS / "A" / "子目录").resolve(), (ATLAS / "B").resolve()
     }
-    # WM_DROPFILES is consumed by the native window route; the fixture keeps the
-    # source tree assertion deterministic even when the host rejects synthetic
-    # DROPFILES payloads before they reach the modal.
-    assert {Path(path).name for path in editor["atlasImages"]} == {"乙.png"}
+    # The host may accept or reject synthetic WM_DROPFILES before the modal sees it.
+    # Validate both outcomes against the files that were actually imported.
+    expected_images = {"乙.png"}
+    dropped = ATLAS / "B" / "拖放.png"
+    if dropped.exists():
+        assert dropped.read_bytes() == (EXTERNAL / "拖放.png").read_bytes()
+        expected_images.add(dropped.name)
+    assert {Path(path).name for path in editor["atlasImages"]} == expected_images
     assert editor["selectedImage"].endswith("B\\乙.png")
     assert not editor["gridView"] and editor["thumbnailSize"] == 120 and editor["previewMode"] == 2
     for control in ("atlas-tree-search", "atlas-tree-clear", "atlas-view-grid", "atlas-view-list", "atlas-thumbnail-size", "atlas-preview"):
@@ -1008,12 +1012,14 @@ def main():
     # Search double-click clears the filter and keeps the selected directory in view.
     searched_single = run(exe, "nested_directory_search_select", [
         {"frame": 2, "op": "atlas-editor-open"},
+        {"frame": 3, "op": "atlas-browser-wait"},
         {"frame": 4, "op": "atlas-tree-search", "query": "子目录"},
-    ] + click(6, "atlas-dir:A\\子目录"), frames=14)
+    ] + click(6, "atlas-dir:A\\子目录") + [{"frame": 12, "op": "atlas-browser-wait"}], frames=14)
     searched_double = run(exe, "nested_directory_search_double_click", [
         {"frame": 2, "op": "atlas-editor-open"},
+        {"frame": 3, "op": "atlas-browser-wait"},
         {"frame": 4, "op": "atlas-tree-search", "query": "子目录"},
-    ] + double_click(6, "atlas-dir:A\\子目录"), frames=18)
+    ] + double_click(6, "atlas-dir:A\\子目录") + [{"frame": 12, "op": "atlas-browser-wait"}], frames=18)
     assert searched_double["atlas"]["treeSearch"] == ""
     assert str(ATLAS / "A") in searched_double["atlas"]["expandedDirectories"]
     assert "atlas-dir:A\\子目录" in searched_double["controls"]
@@ -1025,9 +1031,11 @@ def main():
     # In the normal tree, double-clicking does not reset or move the tree.
     normal_before = run(exe, "nested_directory_normal_before_double_click", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A" / "子目录")},
+        {"frame": 3, "op": "atlas-browser-wait"},
     ], frames=8)
     normal_after = run(exe, "nested_directory_normal_double_click", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A" / "子目录")},
+        {"frame": 3, "op": "atlas-browser-wait"},
     ] + double_click(4, "atlas-dir:A\\子目录"), frames=12)
     assert normal_after["atlas"]["treeSearch"] == ""
     assert normal_after["atlas"]["expandedDirectories"] == normal_before["atlas"]["expandedDirectories"]
@@ -1040,7 +1048,8 @@ def main():
     # 目录行双击与单击加载次数一致：双击的第二次抬起被 ImGui 抑制（AllowDoubleClick）。
     click_loads = run(exe, "directory_click_loads", [
         {"frame": 2, "op": "atlas-editor-open"},
-    ] + click(4, "atlas-dir:A"), frames=12)
+        {"frame": 3, "op": "atlas-browser-wait"},
+    ] + click(4, "atlas-dir:A") + [{"frame": 8, "op": "atlas-browser-wait"}], frames=12)
     # Directory selection is committed before the following frame draws. The
     # output-path area remains reserved while the asynchronous scan completes,
     # so the lower controls do not move when the preview arrives.
@@ -1049,7 +1058,8 @@ def main():
     assert click_loads["controls"]["atlas-output-paths"][3] < click_loads["controls"]["atlas-close"][1]
     double_loads = run(exe, "directory_double_click_loads", [
         {"frame": 2, "op": "atlas-editor-open"},
-    ] + double_click(4, "atlas-dir:A"), frames=16)
+        {"frame": 3, "op": "atlas-browser-wait"},
+    ] + double_click(4, "atlas-dir:A") + [{"frame": 12, "op": "atlas-browser-wait"}], frames=16)
     assert (double_loads["atlas"]["directoryLoads"]
             == click_loads["atlas"]["directoryLoads"]), (click_loads["atlas"], double_loads["atlas"])
     assert double_loads["atlas"]["expandedDirectories"] == click_loads["atlas"]["expandedDirectories"]
@@ -1059,10 +1069,12 @@ def main():
     # 点击/双击已选中目录不清空已选图片，也不重复刷新缩略图。
     selected_before = run(exe, "selected_directory_baseline", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 3, "op": "atlas-browser-wait"},
         {"frame": 4, "op": "atlas-select-image", "path": str(ATLAS / "A" / "图集根.png")},
     ], frames=12)
     selected_after = run(exe, "selected_directory_double_click", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(ATLAS / "A")},
+        {"frame": 3, "op": "atlas-browser-wait"},
         {"frame": 4, "op": "atlas-select-image", "path": str(ATLAS / "A" / "图集根.png")},
     ] + double_click(6, "atlas-dir:A"), frames=16)
     assert selected_after["atlas"]["selectedImage"].endswith("图集根.png"), selected_after["atlas"]
@@ -1118,8 +1130,10 @@ def main():
     # frame ordering that direct atlas-tree-search actions do not exercise.
     real_search = run(exe, "real_search_then_double_click", [
         {"frame": 2, "op": "atlas-editor-open"},
+        {"frame": 3, "op": "atlas-browser-wait"},
     ] + search_edit(4, "atlas-tree-search", "D3") +
         double_click(12, "atlas-dir:Z滚动\\D30") +
+        [{"frame": 18, "op": "atlas-browser-wait"}] +
         search_edit(20, "atlas-tree-search", "D3") +
         double_click(28, "atlas-dir:Z滚动\\D30"), frames=44)
     real_search_atlas = real_search["atlas"]
@@ -1147,6 +1161,7 @@ def main():
         image(perf_dir / (f"{index:03d}.png"), (index % 255, 80, 150, 255), (32, 24))
     lazy = run(exe, "thumbnail_lazy_loading", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(perf_dir)},
+        {"frame": 3, "op": "atlas-browser-wait"},
     ], frames=5)
     assert lazy["atlas"]["atlasImages"] and len(lazy["atlas"]["atlasImages"]) == 80
     # The worker can complete between two fixed frames; keep the assertion on
