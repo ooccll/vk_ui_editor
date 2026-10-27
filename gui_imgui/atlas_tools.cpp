@@ -1846,9 +1846,10 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
     if (ImGui::BeginPopup("##atlas-dir-menu")) {
         ++s.dirMenuOpenFrames;
         const std::string dir = s.contextMenuDir;
-        if (ImGui::MenuItem("打开目录")) openExplorer(dir);
-        if (ImGui::MenuItem(insideAtlasRoot(dir, s.textureRoot) ? "新建目录" : "新建图集")) openNewDirectory(dir);
+        if (ImGui::MenuItem("新建目录")) openNewDirectory(dir);
         record("atlas-new-directory");
+        ImGui::Separator();
+        if (ImGui::MenuItem("打开目录")) openExplorer(dir);
         // Windows-style inline rename; the atlas root itself stays fixed.
         if (ImGui::MenuItem("改名", "F2", false, !dir.empty() && !isBrowserRoot(s, dir))) beginDirRename(s, dir);
         record("atlas-dir-rename-menu");
