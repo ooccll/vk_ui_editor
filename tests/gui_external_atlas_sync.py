@@ -1,6 +1,5 @@
 """External PLIST/PNG writes import Creator metadata through the real GUI watcher."""
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import plistlib
@@ -20,20 +19,15 @@ def layout(path, added=False):
     path.write_bytes(plistlib.dumps({"frames": frames, "metadata": {"size": "{64,32}"}}))
 
 
-def stable_id(plist, name):
-    raw = list(hashlib.sha256((str(plist.resolve()) + "|sprite:" + name).encode()).hexdigest())
-    raw[12] = "4"
-    if raw[16] not in "89ab":
-        raw[16] = "8"
-    raw = "".join(raw)
-    return f"{raw[:8]}-{raw[8:12]}-{raw[12:16]}-{raw[16:20]}-{raw[20:32]}"
-
-
 def fixture(folder):
     project, png, meta_path, meta = setup(folder, linked=True)
     meta["uuid"] = "40000000-0000-4000-8000-000000000001"
     meta["subMetas"]["Original"]["borderLeft"] = 3
     meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    # An existing texture identity belongs in PNG META. Creator does not infer
+    # a missing PNG identity from a stale rawTextureUuid in the atlas META.
+    png.with_suffix('.png.meta').write_text(json.dumps({
+        'uuid': TEXTURE, 'importer': 'texture', 'type': 'raw', 'subMetas': {}}), encoding='utf-8')
     layout(png.with_suffix(".plist"))
     game_json = png.with_suffix(".json")
     game_json.write_bytes(b"original game JSON")
@@ -49,14 +43,14 @@ def external_repack(exe, folder, renderer):
     layout(removed_plist)
     original_png = folder / "original.png"
     shutil.copyfile(png, original_png)
-    new_uuid = stable_id(png.with_suffix(".plist"), "New")
     actions = [wait(1, 1), action(2, "new-tab", path=str(project / "assets/Prefab/Two.prefab")),
                action(3, "wait-workspace-ready", tab=2), action(6, "inspect", id=1),
                action(8, "set", id=1, path="/_name", value="未保存"), action(10, "tree-checkpoint"),
                *click(12, "2:/_spriteFrame:choose"), wait(15, 1, "asset-choice:" + SPRITE),
                action(16, "external-copy", source=str(new_plist), path=str(png.with_suffix(".plist"))),
                action(17, "external-copy", source=str(original_png), path=str(png)),
-               wait(18, 2, "asset-choice:" + new_uuid), action(21, "tree-checkpoint"),
+               action(18, "wait-directory-refresh", resourceRefreshes=2, atlasMetaSyncs=2, spriteNames=["New"]),
+               action(20, "layout-checkpoint"), action(21, "tree-checkpoint"),
                *click(23, "reference-close"),
                action(27, "activate-tab", tab=1), action(30, "tree-checkpoint"),
                action(31, "activate-tab", tab=2),
@@ -67,6 +61,10 @@ def external_repack(exe, folder, renderer):
                action(42, "directory-checkpoint")]
     data = run(exe, folder, project, actions, renderer)
     before, added, other, removed = checkpoints(data)
+    picker = next(e['propertyLabels'] for e in data['events'] if e['op'] == 'layout-checkpoint')
+    new_ids = [key.removeprefix('asset-frame-name:') for key, value in picker.items()
+               if key.startswith('asset-frame-name:') and value == 'New']
+    assert len(new_ids) == 1 and uuid.UUID(new_ids[0]).version == 4, new_ids
     assert before["imageHash"] != added["imageHash"] == other["imageHash"]
     assert removed["imageHash"] == before["imageHash"]
     assert before["document"] == added["document"] == removed["document"]
@@ -85,13 +83,15 @@ def external_repack(exe, folder, renderer):
 def startup(exe, folder):
     project, png, meta_path, old_meta, game_json, index = fixture(folder)
     layout(png.with_suffix(".plist"), added=True)
-    new_uuid = stable_id(png.with_suffix(".plist"), "New")
     data = run(exe, folder, project, [wait(1, 1), action(3, "inspect", id=1),
-        *click(5, "2:/_spriteFrame:choose"), wait(8, 1, "asset-choice:" + new_uuid),
+        *click(5, "2:/_spriteFrame:choose"),
+        action(8, "wait-directory-refresh", resourceRefreshes=1, atlasMetaSyncs=1, spriteNames=["New"]),
         action(11, "directory-checkpoint")])
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     assert len(meta["subMetas"]) == 2 and meta["subMetas"]["Original"]["trimX"] == 32
     assert meta["subMetas"]["Original"]["uuid"] == SPRITE
+    assert uuid.UUID(meta['subMetas']['New']['uuid']).version == 4
+    assert 'asset-choice:' + meta['subMetas']['New']['uuid'] in data['controls']
     assert data["events"][-1]["atlasMetaSyncs"] == 1
     before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (meta_path, png.with_suffix(".png.meta"))}
     restarted = run(exe, folder / "restart", project, [wait(1, 1), action(4, "directory-checkpoint")])

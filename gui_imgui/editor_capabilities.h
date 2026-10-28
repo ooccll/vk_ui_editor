@@ -109,7 +109,7 @@ inline const ordered_json& editorCapabilities() {
         add("atlas.rename","atlas","重命名图片或资源目录；Texture 同步重命名 KTX 和已有 META","file","workspace",{{"path",text},{"name",text}},{"path","name"});
         add("atlas.delete","atlas","将图片或资源目录移入回收站；Texture 包含关联 KTX 和已有 META","file","workspace",{{"path",text}},{"path"});
         for(auto id:{"pack","ktx"})add((std::string("atlas.")+id).c_str(),"atlas",id,"file","workspace",{{"inputs",strings},{"output",text},{"name",text},{"recursive",boolean},{"overwrite",boolean}},{"inputs","output"});
-        add("atlas.refresh","atlas","后台刷新全部 Atlas 元数据","file","workspace");
+        add("atlas.refresh","atlas","后台同步 Atlas META、导出游戏 JSON 并生成图片名称映射表","file","workspace");
         return out;
     }();
     return definitions;

@@ -428,6 +428,10 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         if(command!="atlas.refresh") {
             const auto preview=atlas::inspect(request);if(!preview.value("ok",false))return fail("preflight_failed",preview.value("error","图集任务预检失败"));
             for(const auto& target:preview.value("writes",ordered_json::array()))guardPath(app,target.get<std::string>());
+        } else {
+            const auto config=atlas::configuration(true,{},project);
+            if(!config.value("ok",false))return fail("preflight_failed",config.value("error","图集工具配置无效"));
+            if(!config.value("index_output",std::string()).empty())guardPath(app,config["index_output"].get<std::string>());
         }
         auto job=newJob(app,"atlas",view.workspaceId);job->cancellable=true;
         atlas::setExternalBusy(true);

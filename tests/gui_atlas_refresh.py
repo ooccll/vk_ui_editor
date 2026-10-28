@@ -2,11 +2,12 @@
 import argparse
 import copy
 import json
+import shutil
 from pathlib import Path
 import subprocess
 
 from PIL import Image
-from gui_atlas_tools import deny_replace, junction
+from gui_atlas_tools import deny_replace, junction, REAL_TOOLS
 from gui_inspector_edit import node, ref
 from gui_workspace_tabs import click
 
@@ -20,6 +21,14 @@ def write(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
 
 
+def index_fixture(project):
+    tools = project / 'Tools/SpriteNameToFile'
+    tools.mkdir(parents=True, exist_ok=True)
+    (project / '游戏映射表').mkdir(exist_ok=True)
+    shutil.copyfile(REAL_TOOLS / 'SpriteNameToFile/SpriteNameToFile.exe', tools / 'SpriteNameToFile.exe')
+    (tools / 'SpriteNameToFile.ini').write_text('../../游戏映射表\n../../assets/UIAtlas\n../../assets/UIAtlas2\n', encoding='utf-8')
+
+
 def fixture(name):
     project = OUT / name / '中文项目'
     prefabs = project / 'assets/Prefab'
@@ -27,6 +36,7 @@ def fixture(name):
     atlas = project / '游戏图集/子目录'
     atlas.mkdir(parents=True, exist_ok=True)
     prefabs.mkdir(parents=True, exist_ok=True)
+    index_fixture(project)
     junction(project / 'assets/UIAtlas2', atlas.parent)
     png = atlas / '图集.PNG'
     Image.new('RGBA', (64, 32), (220, 20, 40, 255)).save(png)
@@ -127,7 +137,7 @@ def main():
     for kind in ['缺失', '损坏']:
         bad = png.parent / (kind + '.png')
         Image.new('RGBA', (1, 1)).save(bad)
-        write(bad.with_suffix('.json'), [kind])
+        write(bad.with_suffix('.json'), [{'name': kind}])
         if kind == '损坏':
             bad.with_suffix('.plist.meta').write_text('{', encoding='utf-8')
     untouched = {p: p.read_bytes() for p in [png, png.with_suffix('.plist.meta'), legacy.with_suffix('.plist.meta')]}
@@ -138,7 +148,8 @@ def main():
     for path, before in untouched.items():
         assert path.read_bytes() == before
     for kind in ['缺失', '损坏']:
-        assert json.loads((png.parent / (kind + '.json')).read_text(encoding='utf-8')) == [kind]
+        assert json.loads((png.parent / (kind + '.json')).read_text(encoding='utf-8')) == [{'name': kind}]
+    assert data['atlas']['result']['index_status'] == 'succeeded'
     frame = json.loads(png.with_suffix('.json').read_text(encoding='utf-8'))[0]
     assert frame == {'name': '帧.png', 'texturePath': 'UIAtlas2/子目录/图集.png',
                      'rect': {'x': 0, 'y': 0, 'w': 64, 'h': 32}, 'offset': {'x': 0, 'y': 0},
@@ -157,11 +168,11 @@ def main():
     run(exe, 'decimal_center_rect', project, [{'frame': 2, 'op': 'atlas-refresh'}, {'frame': 4, 'op': 'atlas-wait'}])
     frame = json.loads(legacy.with_suffix('.json').read_text(encoding='utf-8'))[0]
     assert frame['centerRect'] == {'x': 0, 'y': 0, 'w': 57, 'h': 31.5}
-    write(png.with_suffix('.json'), ['locked'])
+    write(png.with_suffix('.json'), [{'name': 'locked'}])
     with deny_replace(png.with_suffix('.json')):
         data = run(exe, 'locked_json', project, [{'frame': 2, 'op': 'atlas-refresh'}, {'frame': 4, 'op': 'atlas-wait'}])
     assert data['atlas']['result']['failed'] == 3 and data['atlas']['result']['completed'] == 1
-    assert json.loads(png.with_suffix('.json').read_text(encoding='utf-8')) == ['locked']
+    assert json.loads(png.with_suffix('.json').read_text(encoding='utf-8')) == [{'name': 'locked'}]
     assert not list(png.parent.glob('.prefab-atlas-*.tmp'))
     data = run(exe, 'refresh_then_pack_dialog', project, [
         {'frame': 2, 'op': 'atlas-refresh'}, {'frame': 3, 'op': 'atlas-wait'}] +
@@ -210,9 +221,27 @@ def main():
     # A separate empty project remains within the fixture; no deletion through junctions.
     empty = project / '空工程'
     write(empty / 'assets/Prefab/One.prefab', [{'__type__': 'cc.Prefab', 'data': ref(1)}, node('Root')])
+    index_fixture(empty)
     data = run(exe, 'empty_refresh', empty, [{'frame': 2, 'op': 'atlas-refresh'}, {'frame': 3, 'op': 'atlas-wait'}])
     assert data['atlas']['result']['ok'] and data['atlas']['result']['completed'] == 0
+    assert data['atlas']['result']['index_status'] == 'succeeded'
     assert any('资源预览已请求更新' in line for page in data['workspaces'] for line in page['log'])
+    # Exercise the production AI host, without starting an external model.
+    project, png, _ = fixture('AI刷新')
+    run(exe, 'ai_baseline', project, [{'frame': 2, 'op': 'atlas-refresh'}, {'frame': 4, 'op': 'atlas-wait'}])
+    index = project / '游戏映射表/UISpriteNameToFileTab.lua'
+    expected = {p: p.read_bytes() for p in (png.with_suffix('.json'), png.with_suffix('.json.meta'), index)}
+    data = run(exe, 'ai_refresh', project, [
+        {'frame': 2, 'op': 'ai-prompt', 'text': '刷新全部 Atlas，更新游戏 JSON 和映射表'},
+        {'frame': 3, 'op': 'ai-test-begin'},
+        {'frame': 5, 'op': 'ai-test-call', 'tool': 'prefab_execute_command', 'recordAs': 'refresh',
+         'args': {'command': 'atlas.refresh', 'parameters': {}}},
+        {'frame': 7, 'op': 'ai-test-call', 'tool': 'prefab_wait_job', 'jobFrom': 'refresh',
+         'waitForJob': True, 'timeoutMs': 30000, 'args': {}},
+        {'frame': 10, 'op': 'ai-test-end'}], frames=14)
+    completed = [e['result'] for e in data['events'] if e['op'] == 'ai-test-call'][-1]
+    assert completed['ok'] and completed['result']['index_status'] == 'succeeded', completed
+    assert all(p.read_bytes() == content for p, content in expected.items())
     layout_checks(exe)
     print('All Atlas refresh scenarios passed.', flush=True)
 

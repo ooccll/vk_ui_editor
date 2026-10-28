@@ -2367,10 +2367,13 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             if (!running && s.result.is_object()) {
                 ImGui::TextWrapped("完成 %d，失败 %d，未处理 %d", s.result.value("completed", 0), s.result.value("failed", 0), s.result.value("remaining", 0));
                 if (s.result.value("cancelled", false)) ImGui::TextUnformatted("任务已取消");
+                const auto indexStatus = s.result.value("index_status", "skipped");
+                ImGui::TextWrapped("游戏映射表：%s", indexStatus == "succeeded" ? "已更新" : indexStatus == "failed" ? "生成失败，已尝试恢复原文件" : "未执行");
+                if (s.result.contains("error")) ImGui::TextWrapped("%s", s.result["error"].get<std::string>().c_str());
                 if (!s.error.empty()) ImGui::TextWrapped("%s", s.error.c_str());
                 for (const auto& error : s.result.value("errors", ordered_json::array())) ImGui::TextWrapped("%s", error.get<std::string>().c_str());
             }
-            ImGui::TextWrapped("读取 UIAtlas、UIAtlas2 中现有的元数据，更新图集 JSON 和资源预览。图集重新打包后，请先确保 .plist.meta 已更新。");
+            ImGui::TextWrapped("同步 UIAtlas、UIAtlas2 的 Creator META，导出图集 JSON，再生成游戏映射表并更新预览。单个图集失败保留旧 JSON，其他图集继续处理。");
             ImGui::EndChild(); layoutRecord("atlas-refresh-details");
         }
         ImGui::SetCursorPosY(footerY);

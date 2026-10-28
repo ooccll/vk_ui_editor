@@ -159,6 +159,14 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
             }
             for (const auto& control : wait.value("controls", std::vector<std::string>{}))
                 satisfied &= target && target->panels.inspectorUi.controlRects.count(control) != 0;
+            // Newly imported frames have random UUIDs. Wait for their displayed
+            // names rather than inventing an identity before the importer runs.
+            for (const auto& name : wait.value("spriteNames", std::vector<std::string>{})) {
+                bool found = false;
+                if (target) for (const auto& label : target->panels.inspectorUi.propertyLabels)
+                    if (label.first.rfind("asset-frame-name:", 0) == 0 && label.second == name) { found = true; break; }
+                satisfied &= found;
+            }
             if (satisfied) app.waitDirectoryRefresh = nullptr;
         }
         const bool holdingFrame = waitingAi || app.waitWorkspace || app.waitWorkspaceIndex || app.waitDirectoryRefresh.is_object() ||

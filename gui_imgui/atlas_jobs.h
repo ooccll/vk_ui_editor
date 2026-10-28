@@ -62,7 +62,9 @@ struct MetaSyncBatch {
     std::string cacheError;
 };
 MetaSyncBatch syncCreatorMetas(const std::vector<std::string>& atlasRoots, MetaSyncState& state, const MetaSyncOptions& options = {});
-// Synchronize packed atlas metadata first, then export frame JSON. Never repacks textures.
+// Synchronize Creator META, publish JSON + META, then run the project's original
+// sprite-name indexer. index_status is succeeded/failed/skipped; counts are atlases only.
+// Partial atlas failures preserve old JSON and still regenerate the game index.
 ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>& cancel, Progress progress);
 ordered_json configuration(bool pack = true, const std::string& preferred = {}, const std::string& projectRoot = {});
 }

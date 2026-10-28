@@ -21,6 +21,7 @@
 #include <limits>
 
 namespace atlas {
+std::vector<std::string> javascriptKeys(const ordered_json& object);
 namespace {
 struct Handle {
     HANDLE value = nullptr;
@@ -546,8 +547,8 @@ ordered_json creatorMetaValue(const ordered_json& value) {
         else if (importer == "sprite-frame") fields({"rawTextureUuid", "trimType", "trimThreshold", "rotated", "offsetX", "offsetY", "trimX", "trimY", "width", "height", "rawWidth", "rawHeight", "borderTop", "borderBottom", "borderLeft", "borderRight", "vertices", "spriteType"});
         else if (value.value("type", "") == "Texture Packer") fields({"rawTextureUuid", "size", "type"});
     }
-    for (auto it = value.begin(); it != value.end(); ++it)
-        if (!out.contains(it.key()) && (!meta || it.key() != "subMetas")) out[it.key()] = creatorMetaValue(it.value());
+    for (const auto& name : javascriptKeys(value))
+        if (!out.contains(name) && (!meta || name != "subMetas")) out[name] = creatorMetaValue(value.at(name));
     if (meta) fields({"subMetas"});
     return out;
 }
@@ -1237,41 +1238,125 @@ ordered_json javascriptNumber(const ordered_json& value) {
     const auto number = value.get<double>();
     if (std::isfinite(number) && std::floor(number) == number &&
         number >= static_cast<double>(std::numeric_limits<int64_t>::min()) &&
-        number <= static_cast<double>(std::numeric_limits<int64_t>::max()))
+        number < static_cast<double>(std::numeric_limits<int64_t>::max()))
         return static_cast<int64_t>(number);
     return number;
 }
 // The atlas meta is the only place nine-slice borders live (the packed plist has
 // none), so frame JSON must be rebuilt from it instead of from the plist.
 ordered_json metaFrame(const std::string& name, const ordered_json& sub) {
-    auto number = [&](const char* field) -> ordered_json {
+    if (!sub.is_object()) throw std::runtime_error(name + " 的 META 必须是对象");
+    auto copy = [&](ordered_json& target, const char* to, const char* from) {
+        if (sub.contains(from)) target[to] = sub.at(from).is_number() ? javascriptNumber(sub.at(from)) : sub.at(from);
+    };
+    auto numeric = [&](const char* field) -> double {
+        if (!sub.contains(field)) return std::numeric_limits<double>::quiet_NaN();
         const auto& value = sub.at(field);
-        if (!value.is_number()) throw std::runtime_error(name + " 的 " + field + " 必须是数值");
-        return value;
+        if (value.is_null()) return 0;
+        if (value.is_number()) return value.get<double>();
+        if (value.is_boolean()) return value.get<bool>() ? 1 : 0;
+        if (value.is_string()) {
+            const auto text = value.get<std::string>();
+            const auto first = text.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos) return 0;
+            try { size_t consumed; const auto n = std::stod(text, &consumed);
+                if (text.find_first_not_of(" \t\r\n", consumed) == std::string::npos) return n;
+            } catch (...) {}
+        }
+        return std::numeric_limits<double>::quiet_NaN();
     };
     ordered_json frame{{"name", name}};
     if (sub.contains("texture_path")) {
-        auto path = sub.at("texture_path").get<std::string>();
-        std::replace(path.begin(), path.end(), '\\', '/'); frame["texturePath"] = path;
+        frame["texturePath"] = sub.at("texture_path");
     }
-    frame["rect"] = {{"x", number("trimX")}, {"y", number("trimY")}, {"w", number("width")}, {"h", number("height")}};
-    frame["offset"] = {{"x", number("offsetX")}, {"y", number("offsetY")}};
-    frame["rotated"] = sub.at("rotated").get<bool>();
-    frame["originalSize"] = {{"w", number("rawWidth")}, {"h", number("rawHeight")}};
-    const auto left = sub.value("borderLeft", ordered_json(0));
-    const auto right = sub.value("borderRight", ordered_json(0));
-    const auto top = sub.value("borderTop", ordered_json(0));
-    const auto bottom = sub.value("borderBottom", ordered_json(0));
+    frame["rect"] = ordered_json::object();
+    copy(frame["rect"], "x", "trimX"); copy(frame["rect"], "y", "trimY");
+    copy(frame["rect"], "w", "width"); copy(frame["rect"], "h", "height");
+    frame["offset"] = ordered_json::object();
+    copy(frame["offset"], "x", "offsetX"); copy(frame["offset"], "y", "offsetY");
+    copy(frame, "rotated", "rotated");
+    frame["originalSize"] = ordered_json::object();
+    copy(frame["originalSize"], "w", "rawWidth"); copy(frame["originalSize"], "h", "rawHeight");
     // Keep the current Cocos Creator plugin behavior, including its borderRgith typo.
     // In JavaScript, a missing borderRgith is undefined and undefined != 0 is true.
-    const bool cocosBorderTypoCondition = !sub.contains("borderRgith") || sub.at("borderRgith") != 0;
-    if (left != 0 || bottom != 0 || top != 0 || cocosBorderTypoCondition) {
-        const auto width = number("width").get<double>() - right.get<double>() - left.get<double>();
-        const auto height = number("height").get<double>() - bottom.get<double>() - top.get<double>();
-        frame["centerRect"] = {{"x", javascriptNumber(left)}, {"y", javascriptNumber(top)},
-            {"w", javascriptNumber(width)}, {"h", javascriptNumber(height)}};
+    auto nonzero = [&](const char* field) { return !sub.contains(field) || sub.at(field).is_null() || numeric(field) != 0; };
+    if (nonzero("borderLeft") || nonzero("borderBottom") || nonzero("borderTop") || nonzero("borderRgith")) {
+        const auto width = numeric("width") - numeric("borderRight") - numeric("borderLeft");
+        const auto height = numeric("height") - numeric("borderBottom") - numeric("borderTop");
+        frame["centerRect"] = ordered_json::object();
+        copy(frame["centerRect"], "x", "borderLeft"); copy(frame["centerRect"], "y", "borderTop");
+        frame["centerRect"]["w"] = javascriptNumber(width);
+        frame["centerRect"]["h"] = javascriptNumber(height);
     }
     return frame;
+}
+// Object.keys visits array-index names first, even when they occur later in JSON.
+std::vector<std::string> javascriptKeys(const ordered_json& object) {
+    std::vector<std::pair<uint32_t, std::string>> indices;
+    std::vector<std::string> names;
+    for (auto it = object.begin(); it != object.end(); ++it) {
+        const auto& name = it.key(); uint64_t index = 0;
+        bool numeric = !name.empty() && name.size() <= 10 && (name.size() == 1 || name[0] != '0');
+        for (const auto c : name) {
+            if (c < '0' || c > '9') { numeric = false; break; }
+            if (numeric) index = index * 10 + c - '0';
+        }
+        if (numeric && index < UINT32_MAX) indices.emplace_back(uint32_t(index), name);
+        else names.push_back(name);
+    }
+    std::sort(indices.begin(), indices.end());
+    std::vector<std::string> result;
+    for (const auto& item : indices) result.push_back(item.second);
+    result.insert(result.end(), names.begin(), names.end());
+    return result;
+}
+std::string frameJsonText(const ordered_json& frames, bool tabs = true) {
+    auto text = tabs ? creatorMetaValue(frames).dump(1, '\t') : creatorMetaValue(frames).dump(4);
+    // JSON.stringify uses decimal notation in [1e-6, 1e21), and unpadded
+    // exponents elsewhere. Normalize numeric tokens without touching strings.
+    std::string compatible;
+    for (size_t i = 0; i < text.size();) {
+        if (text[i] == '"') {
+            const auto start = i++;
+            while (i < text.size()) {
+                if (text[i] == '\\') { i += 2; continue; }
+                if (text[i++] == '"') break;
+            }
+            compatible.append(text, start, i - start);
+        } else if (text[i] == '-' || (text[i] >= '0' && text[i] <= '9')) {
+            const auto start = i++;
+            while (i < text.size() && std::string("0123456789.eE+-").find(text[i]) != std::string::npos) ++i;
+            auto token = text.substr(start, i - start);
+            const bool negative = token[0] == '-'; if (negative) token.erase(0, 1);
+            const auto e = token.find_first_of("eE");
+            int exponent = e == std::string::npos ? 0 : std::stoi(token.substr(e + 1));
+            auto digits = token.substr(0, e); const auto dot = digits.find('.');
+            int decimal = int(dot == std::string::npos ? digits.size() : dot) + exponent;
+            if (dot != std::string::npos) digits.erase(dot, 1);
+            while (digits.size() > 1 && digits[0] == '0') { digits.erase(0, 1); --decimal; }
+            while (digits.size() > 1 && digits.back() == '0') digits.pop_back();
+            if (digits == "0") compatible += '0';
+            else {
+                if (negative) compatible += '-';
+                if (decimal > 0 && decimal <= 21) {
+                    compatible += digits.substr(0, decimal);
+                    if (int(digits.size()) < decimal) compatible.append(decimal - digits.size(), '0');
+                    else if (int(digits.size()) > decimal) compatible += "." + digits.substr(decimal);
+                } else if (decimal <= 0 && decimal > -6) compatible += "0." + std::string(-decimal, '0') + digits;
+                else {
+                    compatible += digits[0];
+                    if (digits.size() > 1) compatible += "." + digits.substr(1);
+                    compatible += "e" + std::string(decimal > 0 ? "+" : "") + std::to_string(decimal - 1);
+                }
+            }
+        } else compatible += text[i++];
+    }
+    text = std::move(compatible);
+    // The original plugin replaces escaped backslashes throughout the serialized
+    // document, including frame names, not just texturePath.
+    size_t pos = 0;
+    while ((pos = text.find("\\\\", pos)) != std::string::npos) text.replace(pos++, 2, "/");
+    return text;
 }
 // Rebuild the frame JSON from the atlas meta after repacking. An unchanged atlas
 // must stay byte-identical, so keep the existing indentation (the repository
@@ -1281,13 +1366,13 @@ void convertMetaToJson(const fs::path& meta, const fs::path& json, const fs::pat
     const auto& subMetas = document.at("subMetas");
     if (!subMetas.is_object()) throw std::runtime_error("subMetas 必须是对象：" + pathText(meta));
     ordered_json frames = ordered_json::array();
-    for (auto it = subMetas.begin(); it != subMetas.end(); ++it) frames.push_back(metaFrame(it.key(), it.value()));
+    for (const auto& name : javascriptKeys(subMetas)) frames.push_back(metaFrame(name, subMetas.at(name)));
     bool tabs = true; std::string previous, error;
     if (readFileBin(previousJson.empty() ? json : previousJson, previous, error)) {
         const auto newline = previous.find('\n');
         tabs = newline == std::string::npos || (newline + 1 < previous.size() && previous[newline + 1] == '\t');
     }
-    write(json, tabs ? frames.dump(1, '\t') : frames.dump(4));
+    write(json, frameJsonText(frames, tabs));
 }
 namespace {
 fs::path creatorAssetRootFor(const Prepared& p, const fs::path& folder) {
@@ -1307,14 +1392,38 @@ bool automaticMeta(const Prepared& p, const fs::path& target) {
 }
 }
 
+#ifdef ATLAS_REFRESH_TEST
+int refreshIndexTimeoutMs = 120000;
+#else
+constexpr int refreshIndexTimeoutMs = 120000;
+#endif
 ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>& cancel, Progress progress) {
     ordered_json result{{"ok", false}, {"completed", 0}, {"failed", 0}, {"remaining", 0},
-        {"outputs", ordered_json::array()}, {"errors", ordered_json::array()}, {"project", projectRoot}};
+        {"outputs", ordered_json::array()}, {"errors", ordered_json::array()}, {"project", projectRoot}, {"index_status", "skipped"}};
     try {
         if (projectRoot.empty() || !fs::is_directory(u8path(projectRoot) / "assets"))
             throw std::runtime_error("无法确定当前工作区的 Cocos 项目目录");
+        cancelled(cancel);
+        const auto tool = tools(projectRoot);
+        requireFile(tool.indexExe);
+        requireFile(tool.indexDir / "SpriteNameToFile.ini");
+        if (tool.indexOutput.empty() || !fs::is_directory(tool.indexOutput.parent_path()))
+            throw std::runtime_error("图集映射表配置缺少有效的输出目录");
+        if (fs::exists(tool.indexOutput) && !fs::is_regular_file(tool.indexOutput))
+            throw std::runtime_error("图集映射表输出不是文件：" + pathText(tool.indexOutput));
+        // Same lock as packing: hold it over JSON publication and index generation.
+        Lock indexLock(tool.indexOutput);
+        // Check write access without truncating the old map or creating an output.
+        const auto probe = fs::exists(tool.indexOutput) ? tool.indexOutput : tool.indexOutput.parent_path();
+        Handle writable;
+        writable.value = CreateFileW(probe.c_str(), fs::is_directory(probe) ? FILE_ADD_FILE : GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            fs::is_directory(probe) ? FILE_FLAG_BACKUP_SEMANTICS : FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (writable.value == INVALID_HANDLE_VALUE) throw std::runtime_error("映射表输出不可写：" + pathText(probe));
+        CloseHandle(writable.value); writable.value = nullptr;
         if (progress) progress("扫描 Atlas", 0, 0);
         std::map<std::wstring, fs::path> textures;
+        std::set<fs::path> folders;
         for (const auto* directory : {"UIAtlas", "UIAtlas2"}) {
             const auto root = u8path(projectRoot) / "assets" / directory;
             if (!fs::exists(root)) continue;
@@ -1325,6 +1434,7 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
                 cancelled(cancel);
                 const auto current = pending.back(); pending.pop_back();
                 if (!visited.insert(key(current)).second) continue;
+                folders.insert(current);
                 for (const auto& entry : fs::directory_iterator(current)) {
                     cancelled(cancel);
                     if (entry.is_directory()) pending.push_back(entry.path());
@@ -1337,12 +1447,21 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
             }
         }
         const int total = int(textures.size()); result["remaining"] = total;
+        std::vector<std::pair<fs::path, std::string>> folderErrors;
+        for (const auto& folder : folders) {
+            cancelled(cancel); std::string error;
+            if (!ensureCreatorFolderMeta(folder, error)) {
+                folderErrors.emplace_back(folder, error);
+                result["errors"].push_back(pathText(folder) + "：" + error);
+            }
+        }
         MetaSyncState syncState;
+        MetaSyncOptions syncOptions; syncOptions.cancel = &cancel;
         // Observe the entire batch before waiting once, rather than sleeping per atlas.
         bool settling = false;
         for (const auto& texture : textures) {
             cancelled(cancel);
-            settling |= syncCreatorMeta(pathText(texture.second), syncState).status == MetaSyncStatus::Deferred;
+            settling |= syncCreatorMeta(pathText(texture.second), syncState, syncOptions).status == MetaSyncStatus::Deferred;
         }
         if (settling) for (int i = 0; i < 10; ++i) { cancelled(cancel); Sleep(50); }
         Temp temp;
@@ -1351,23 +1470,55 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
             cancelled(cancel);
             auto metaPath = texture.second; metaPath.replace_extension(".plist.meta");
             auto output = texture.second; output.replace_extension(".json");
-            if (progress) progress("刷新：" + pathText(texture.second), done, total);
+            if (progress) progress("同步 META：" + pathText(texture.second), done, total);
             try {
-                const auto synced = syncCreatorMeta(pathText(texture.second), syncState);
+                for (const auto& failure : folderErrors)
+                    if (inside(texture.second, failure.first)) throw std::runtime_error(failure.second);
+                const auto synced = syncCreatorMeta(pathText(texture.second), syncState, syncOptions);
+                cancelled(cancel);
                 if (synced.status == MetaSyncStatus::Deferred || synced.status == MetaSyncStatus::Failed)
                     throw std::runtime_error(synced.error.empty() ? "图集文件仍在变化，请稍后刷新" : synced.error);
                 Lock lock(output);
+                const auto jsonMetaPath = withExtension(output, ".meta");
+                Lock metaLock(jsonMetaPath);
                 const auto meta = ordered_json::parse(read(metaPath));
                 const auto& subMetas = meta.at("subMetas");
                 if (!subMetas.is_object()) throw std::runtime_error("subMetas 必须是对象");
                 ordered_json frames = ordered_json::array();
-                for (auto it = subMetas.begin(); it != subMetas.end(); ++it) {
+                for (const auto& name : javascriptKeys(subMetas)) {
                     cancelled(cancel);
-                    frames.push_back(metaFrame(it.key(), it.value()));
+                    frames.push_back(metaFrame(name, subMetas.at(name)));
                 }
-                write(temp.path / "refresh.json", frames.dump(1, '\t'));
+                auto assetMeta = [&](const fs::path& asset, const char* version, const char* importer) {
+                    auto value = importerFields(readImporterMeta(asset), {"uuid", "ver", "importer", "subMetas"});
+                    value["ver"] = version; value["importer"] = importer;
+                    value["subMetas"] = value.value("subMetas", ordered_json::object());
+                    if (!value["subMetas"].is_object()) throw std::runtime_error("META 的 subMetas 必须是对象：" + pathText(asset));
+                    return creatorMetaText(value);
+                };
+                auto ktx = texture.second; ktx.replace_extension(".ktx");
+                if (fs::is_regular_file(ktx)) {
+                    const auto path = withExtension(ktx, ".meta"); Lock ktxLock(path);
+                    const auto bytes = assetMeta(ktx, "1.0.3", "asset");
+                    if (!fs::exists(path) || read(path) != bytes) writeMetaAtomically(path, bytes);
+                }
+                if (progress) progress("导出 JSON：" + pathText(output), done, total);
+                write(temp.path / "refresh.json", frameJsonText(frames));
+                const auto jsonMeta = assetMeta(output, "1.0.2", "json");
+                write(temp.path / "refresh.json.meta", jsonMeta);
                 cancelled(cancel);
-                replace(temp.path / "refresh.json", output);
+                Transaction transaction(temp.path / ("refresh-" + std::to_string(done)));
+                try {
+                    transaction.remember(output); transaction.remember(jsonMetaPath);
+                    replace(temp.path / "refresh.json", output);
+                    if (!fs::exists(jsonMetaPath) || read(jsonMetaPath) != jsonMeta)
+                        replace(temp.path / "refresh.json.meta", jsonMetaPath);
+                } catch (const std::exception& e) {
+                    const auto rollback = transaction.rollback();
+                    if (!rollback.empty()) temp.keep = true;
+                    throw std::runtime_error(std::string(e.what()) + rollback +
+                        (rollback.empty() ? "" : "\n恢复备份保留在：" + pathText(transaction.backupRoot)));
+                }
                 result["outputs"].push_back(pathText(output));
                 result["completed"] = result["completed"].get<int>() + 1;
             } catch (const std::exception& e) {
@@ -1377,8 +1528,28 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
             }
             result["remaining"] = total - ++done;
         }
-        result["ok"] = result["failed"] == 0;
-        if (progress) progress(total ? "Atlas 刷新结束" : "未找到 Atlas，已请求刷新资源预览", done, total);
+        cancelled(cancel);
+        if (progress) progress("生成游戏映射表", done, total);
+        Transaction indexTransaction(temp.path / "index");
+        result["index_status"] = "failed";
+        try {
+            indexTransaction.remember(tool.indexOutput);
+            result["tool_output"] = process(tool.indexExe, {}, tool.indexDir, cancel, refreshIndexTimeoutMs);
+            cancelled(cancel);
+            requireFile(tool.indexOutput);
+            const auto indexText = read(tool.indexOutput);
+            if (indexText.find("tbFileList") == std::string::npos || indexText.find("tbSpriteNameToFileMap") == std::string::npos)
+                throw std::runtime_error("图集映射程序没有生成有效的映射表");
+            result["index"] = pathText(tool.indexOutput);
+            result["index_status"] = "succeeded";
+        } catch (const std::exception& e) {
+            const auto rollback = indexTransaction.rollback();
+            if (!rollback.empty()) temp.keep = true;
+            throw std::runtime_error("生成游戏映射表失败：" + std::string(e.what()) + rollback +
+                (rollback.empty() ? "" : "\n恢复备份保留在：" + pathText(indexTransaction.backupRoot)));
+        }
+        result["ok"] = result["failed"] == 0 && folderErrors.empty();
+        if (progress) progress(result["ok"] == true ? "Atlas 与游戏映射表刷新完成" : "映射表已更新，部分图集刷新失败", done, total);
     } catch (const std::exception& e) {
         result["cancelled"] = cancel.load(); result["error"] = e.what();
     }

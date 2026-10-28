@@ -59,6 +59,18 @@
 以上结论限定于当前安装的 Creator/定制引擎和已列出的场景，不代表任意版本、任意损坏数据都已验证。
 工具保留发布事务、取消回滚和原文件备份；这些运行保障不要求复现 Creator 的界面或进程异常。
 
+## 刷新所有 Atlas 的完整产物（2026-10-28）
+
+刷新入口现在在 META 同步及 JSON 导出后，调用当前工程原 `SpriteNameToFile.exe` 生成映射表；补齐 JSON、已有 KTX 及目录 META。GUI 菜单与 AI `atlas.refresh` 共用该入口，运行时不启动 Creator。
+
+`tests/atlas_refresh_parity.py --creator` 在隔离工程执行真实 Creator 导入，并调用项目原始 `API.js` 的 `RefreshAltas`、`RefreshAtlasAsset`、`SpriteNameToFile`。测试等待两次 AssetDB 查询回调完成后才生成映射，不复现原菜单的异步竞态。
+
+正式样本 `RevivePanel` 与 `Achievement/Achievement` 覆盖保留已有 META、缺少 JSON META、JSON/META 全部缺失三种输入状态。JSON 和 Lua 映射表逐字节一致；已有顶层和图素 UUID 保留，新增 UUID 按对应关系替换后 META 字节一致。独立工具输出再次交给 Creator 导入，所有图集及目录 META 和 JSON 逐字节不变。原 JS 导出的额外用例覆盖缺失值、null、整数/小数、科学记数法、数字帧名顺序、全局反斜杠替换及 `borderRgith` 兼容条件。
+
+证据：`tests/out/atlas_refresh_parity/09494fe8/creator-comparison.json`，同目录包含实际 Creator 输出、每次独立刷新结果和进度。原始样本与插件、映射程序哈希在测试前后保持不变。
+
+运行保障有意与原插件不同：等待 JSON 结束再生成映射；JSON 与其 META 成对恢复；单图集失败继续处理并生成映射；映射程序失败、超时或取消恢复旧映射表。成功图集保留，整体状态和映射状态分别报告。此对照仍限定于上述版本及已测场景。
+
 ## 复现
 
 ```powershell

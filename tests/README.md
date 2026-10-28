@@ -1324,3 +1324,17 @@ Texture 额外产生两个文件 META。
 
 详见 [META 一致性报告](../doc/CREATOR_META_PARITY.md)。`cocos_meta_parity.py` 运行真实 Creator 2.4.9 的冷/热数据库、重启和生命周期测试，`--verify` 对比 C++ 导入器并执行真实 Creator 回导。`gui_atlas_client_parity.py` 使用受 SVN 管理的正式切图在隔离工程打包，对比客户端产物和右键程序，实验目录 `UIAtlas2/1/2` 不作为基准。
 `--verify` 同时验证目录及资源 META 回导后的逐字节一致；正式图集测试对 PNG、PLIST、KTX、JSON 及四份 META 全部断言字节相同。`atlas_meta_sync_test` 验证仅有格式差异时规范化一次，后续同步不会产生重写循环。
+
+## 刷新全部 Atlas 与 Cocos 产物对照
+
+```powershell
+zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O1 -I. -Isrc -Ithird_party/stb -Ithird_party/nlohmann -Ithird_party/skia-capi -Ithird_party/freetype/include tests/atlas_refresh_driver.cpp src/util.cpp src/raster_image.cpp src/sha256.cpp src/math_match.cpp -lshell32 -lole32 -ladvapi32 -o gui_imgui/build/atlas_refresh_driver.exe
+python tests/atlas_refresh_parity.py --creator
+python tests/gui_atlas_refresh.py
+python tests/gui_external_atlas_sync.py
+```
+
+`atlas_refresh_parity.py` 默认验证原映射程序、重复刷新、帧删除与重建、旧 META、缺失字段、数字帧名顺序、目录与文件占用、JSON/META 成对恢复、部分失败仍生成映射、空工程、映射程序失败/超时/取消及跨进程互斥；`--creator` 增加真实 Creator 2.4.9 对照。
+正式样本 `RevivePanel` 与 `Achievement/Achievement` 复制到独立工程，两端分别运行完整刷新。Cocos 侧使用原始 `API.js` 的实际查询、导出及映射函数，只由测试等待异步查询完成后再启动映射。覆盖现有 META 和 JSON/META 全部缺失的首次生成；JSON/Lua 逐字节比较，已有 UUID 强制保留，新增 UUID 按身份对应替换后比较 META 字节。工具产物再次导入 Creator 必须逐字节不变。另用原 JS 导出函数对照缺失值、null、小数、科学记数法、反斜杠及九宫格兼容行为。
+结果写入 `tests/out/atlas_refresh_parity/<运行编号>/`，原始项目文件只读并核对哈希。测试进程故障注入仅编译进专用 driver，不进入发布版。
+`gui_atlas_refresh.py` 同时验证菜单与 AI `atlas.refresh` 入口产物一致、映射状态、多分页预览、未保存编辑和缩放布局。热刷新测试按实际新增帧名等待选择器，不预计算随机 UUID；其 `spriteNames` 等待条件只用于 debug GUI。

@@ -671,6 +671,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         else pr::writePngRgba(action.value("path",""),st.preview.lastImage,error);
     }
     else if (op == "layout-checkpoint") {
+        details["propertyLabels"] = st.panels.inspectorUi.propertyLabels;
         details["referenceWidth"] = st.panels.layoutReferenceW;
         details["widths"] = {st.panels.listLayoutW, st.panels.canvasLayoutW, st.panels.nodeLayoutW, st.panels.inspectorLayoutW};
         details["ratios"] = {st.panels.leftRatio, st.panels.rightRatio, st.panels.inspectorRatio};

@@ -147,7 +147,7 @@ AI 与菜单、快捷键共用现有编辑、搜索、预览、资源和导出�
 - **日志与程序界面**：`log.read`、`log.copy`、`clipboard.write`、`application.info`、`application.reveal`、`application.close`。覆盖日志读取/复制、名称/路径等文字复制、版本/环境/路径范围读取、资源管理器定位和关闭工具。退出在任务结果送达后执行，仍保留未保存内容处理。
 - **资源查询、预览与九宫格**：`asset.search`、`asset.preview`、`asset.nine_slice`。覆盖资源 UUID/路径/类型搜索、SpriteFrame 原图、字体文字试样/字号/背景、九宫格边距读取和应用。九宫格复用现有元数据写入与冲突校验；AI 使用独立编辑实例，避免覆盖用户选择器的草稿。
 - **导出与生成**：`export.screenshot`、`export.node`、`export.slices`、`export.ccreator`。覆盖界面 PNG、节点原图/九宫格拉伸图、全预制切图、保存并生成 Ccreator。截图与界面导出共用实现并排除临时参考图；长任务读取发送时的快照。
-- **图集与 KTX**：`atlas.list`、`atlas.configuration`、`atlas.inspect`、`atlas.configure`、`atlas.create`、`atlas.import`、`atlas.rename`、`atlas.delete`、`atlas.pack`、`atlas.ktx`、`atlas.refresh`。覆盖浏览、工具/输出目录查询、输入与目标预检、图集/KTX 面板打开关闭和显示设置、新建图集、导入 PNG/目录、改名、移入回收站、后台打包、PNG 转 KTX、刷新全部 Atlas。执行复用原工具链、命名规则、输出校验与回滚；AI 与界面写任务互斥。
+- **图集与 KTX**：`atlas.list`、`atlas.configuration`、`atlas.inspect`、`atlas.configure`、`atlas.create`、`atlas.import`、`atlas.rename`、`atlas.delete`、`atlas.pack`、`atlas.ktx`、`atlas.refresh`。覆盖浏览、工具/输出目录查询、输入与目标预检、图集/KTX 面板打开关闭和显示设置、新建图集、导入 PNG/目录、改名、移入回收站、后台打包、PNG 转 KTX、刷新全部 Atlas。`atlas.refresh` 同步 Creator META、成对发布游戏 JSON 与 META，再调用原程序生成游戏映射表，无需运行 Cocos。图集部分失败仍生成映射表，整体 `ok=false`；`completed/failed/remaining` 只统计图集，`index_status` 单独返回 `succeeded/failed/skipped`，仅生成成功时返回 `index` 路径。映射失败或取消会恢复旧映射表，已完成的图集保留。执行复用原工具链、命名规则、输出校验与回滚；AI 与界面写任务互斥。
 
 ## 文件与任务边界
 
