@@ -14,6 +14,7 @@
 #include "editor_ai_panel.h"
 #include "editor_ai_controller.h"
 #include "editor_reference.h"
+#include "editor_file_actions.h"
 
 namespace editor {
 
@@ -196,6 +197,18 @@ static void drawRowTip(Application& app, const ImVec2& listTopRight, const std::
 
 static DirectoryResultNode buildDirectoryResultTree(const WorkspaceState& st) {
     DirectoryResultNode root;
+    if (st.search.resultMode == "directory") for (const auto& absolute : st.search.directories) {
+        const auto rel = u8path(absolute).lexically_relative(u8path(st.prefabRoot));
+        if (rel.empty() || *rel.begin() == "..") continue;
+        auto* node = &root;
+        for (const auto& component : rel) {
+            const auto part = component.u8string();
+            auto& child = node->directories[part];
+            child.name = part; child.path = node->path.empty() ? part : node->path + "/" + part;
+            child.absoluteDirectory = (u8path(st.prefabRoot) / u8path(child.path)).u8string();
+            node = &child;
+        }
+    }
     for (int i = 0; i < static_cast<int>(st.search.results.size()); i++) {
         const ResultRow& row = st.search.results[i];
         const std::string rel = resultRelativePath(row);
@@ -289,6 +302,7 @@ static void focusListTypingTarget(WorkspaceState& st, const ListTypingTarget& ta
         st.search.selResult = target.resultIndex;
         st.search.keyboardSelectionAnchor = target.resultIndex;
         st.search.selDirectory.clear();
+        st.search.selectedDirectoryAbs.clear();
         st.search.scrollDirectoryTarget.clear();
         st.search.scrollResults = true;
         return;
@@ -297,6 +311,14 @@ static void focusListTypingTarget(WorkspaceState& st, const ListTypingTarget& ta
     st.search.selResult = -1;
     st.search.keyboardSelectionAnchor = -1;
     st.search.selDirectory = target.directoryPath;
+    const auto tree = buildDirectoryResultTree(st);
+    const DirectoryResultNode* node = &tree;
+    for (const auto& part : u8path(target.directoryPath)) {
+        auto it = node->directories.find(part.u8string());
+        if (it == node->directories.end()) { node = nullptr; break; }
+        node = &it->second;
+    }
+    st.search.selectedDirectoryAbs = node ? node->absoluteDirectory : std::string();
     st.search.scrollDirectoryTarget = target.directoryPath;
     st.search.scrollResults = false;
 }
@@ -308,7 +330,7 @@ void handleListTyping(WorkspaceState& st) {
     const bool arrowPressed = ImGui::IsKeyPressed(ImGuiKey_UpArrow, false) ||
                               ImGui::IsKeyPressed(ImGuiKey_DownArrow, false);
     if (listFocusLost) st.search.keyboardSelectionAnchor = -1;
-    if (listFocusLost || io.WantTextInput ||
+    if (listFocusLost || !st.search.fileAction.kind.empty() || io.WantTextInput ||
         ImGui::IsAnyItemActive() || io.KeyCtrl || io.KeyAlt || io.KeySuper ||
         ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
         arrowPressed ||
@@ -466,12 +488,16 @@ static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int in
     textPos.x += ImGui::GetTreeNodeToLabelSpacing();
     const float rowHeight = ImGui::GetTextLineHeight();
     if (ImGui::Selectable("##tree-row", sel,
-                          ImGuiSelectableFlags_SpanAllColumns, ImVec2(0, rowHeight))) {
+                          ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap, ImVec2(0, rowHeight))) {
         st.search.listFocusTarget = 1;
         if (ImGui::GetIO().KeyCtrl) requestWorkspace(app, "new", st.workspaceId, r.path);
-        else { st.canvas.fitPending = true; selectResult(app, st, index); }
+        else if (st.search.fileAction.kind != "rename") { st.search.selDirectory.clear(); st.search.selectedDirectoryAbs.clear(); st.canvas.fitPending = true; selectResult(app, st, index); }
     }
     recordUiControl(st, "result:" + r.fileName);
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        st.search.selResult = index; st.search.selDirectory.clear(); st.search.selectedDirectoryAbs.clear();
+        st.search.listFocusTarget = st.panels.focusPanel = 1;
+    }
     if (index == st.search.currentPrefabResultIndex && ImGui::IsItemVisible())
         st.search.currentPrefabVisible = true;
     nodePrefabRowDropTarget(app, st, u8path(r.path).parent_path().u8string());
@@ -490,10 +516,11 @@ static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int in
     const float right = std::min(rowMax.x, dl->GetClipRectMax().x);
     const ImVec2 nameSize = ImGui::CalcTextSize(r.fileName.c_str());
     dl->PushClipRect(textPos, ImVec2(right, textPos.y + rowHeight), true);
-    dl->AddText(textPos, ImGui::GetColorU32(ImGuiCol_Text), r.fileName.c_str());
+    const bool renaming = st.search.fileAction.kind == "rename" && st.search.fileAction.path == r.path;
+    if (!renaming) dl->AddText(textPos, ImGui::GetColorU32(ImGuiCol_Text), r.fileName.c_str());
     st.automation.testControls["result-text:" + r.fileName] =
         ImVec4(textPos.x, textPos.y, std::min(right, textPos.x + nameSize.x), textPos.y + rowHeight);
-    if (!r.desc.empty()) {
+    if (!renaming && !r.desc.empty()) {
         const ImVec2 descPos(textPos.x + nameSize.x + ImGui::GetStyle().ItemSpacing.x, textPos.y);
         dl->AddText(descPos, palette::kTextDim, r.desc.c_str());
         if (descPos.x < right)
@@ -520,9 +547,10 @@ static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int in
         recordUiControl(st, "result-menu-copy-path");
         if (ImGui::MenuItem("打开预制所在目录")) openPrefabDirectory(st, u8path(r.path));
         recordUiControl(st, "result-menu-open-directory");
+        drawListFileMenu(st, r.path, false, true);
         ImGui::EndPopup();
     }
-    if (ImGui::IsItemHovered() && !ImGui::GetDragDropPayload()) {
+    if (!renaming && ImGui::IsItemHovered() && !ImGui::GetDragDropPayload()) {
         std::string tip = r.relPath;
         if (!r.desc.empty()) {
             if (!tip.empty()) tip += "\n";
@@ -538,6 +566,7 @@ static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int in
         if (st.search.scrollResultsToTop && index == 0) ImGui::SetScrollY(0.0f);
         if (st.search.scrollResults && index == st.search.selResult) ImGui::SetScrollHereY(0.5f);
     }
+    drawListFileRename(st, r.path, textPos, right - textPos.x);
     ImGui::PopID();
 }
 
@@ -547,19 +576,23 @@ static void drawDirectoryResultNode(Application& app, WorkspaceState& st, const 
         const DirectoryResultNode& child = entry.second;
         const bool expanded = st.search.expandedDirectories.count(child.path) != 0;
         const bool selected = child.path == st.search.selDirectory;
+        const bool renaming = st.search.fileAction.kind == "rename" && st.search.fileAction.path == child.absoluteDirectory;
         ImGui::PushID(child.path.c_str());
         ImGui::SetNextItemOpen(expanded, ImGuiCond_Always);
         const ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth |
+                                         ImGuiTreeNodeFlags_AllowOverlap |
                                          ImGuiTreeNodeFlags_OpenOnArrow |
                                          ImGuiTreeNodeFlags_OpenOnDoubleClick |
                                          (selected ? ImGuiTreeNodeFlags_Selected : 0);
         const bool open = ImGui::TreeNodeEx("##directory", flags,
-                                            "%s", child.name.c_str());
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                                            "%s", renaming ? "" : child.name.c_str());
+        if (!renaming && ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
             st.search.ensureResultVisibleFrames = 0;
             if (expanded) st.search.expandedDirectories.erase(child.path);
             else st.search.expandedDirectories.insert(child.path);
-            st.search.selDirectory.clear();
+            st.search.selDirectory = child.path;
+            st.search.selectedDirectoryAbs = child.absoluteDirectory;
+            st.search.selResult = -1;
             st.search.scrollDirectoryTarget.clear();
             st.search.keyboardSelectionAnchor = -1;
             st.search.listFocusTarget = 1;
@@ -567,6 +600,15 @@ static void drawDirectoryResultNode(Application& app, WorkspaceState& st, const 
         recordUiControl(st, "result-dir:" + child.path);
         const ImVec2 dirMin = ImGui::GetItemRectMin();
         const ImVec2 dirMax = ImGui::GetItemRectMax();
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+            st.search.selDirectory = child.path; st.search.selectedDirectoryAbs = child.absoluteDirectory;
+            st.search.selResult = st.search.keyboardSelectionAnchor = -1;
+            st.search.listFocusTarget = st.panels.focusPanel = 1;
+        }
+        if (ImGui::BeginPopupContextItem("##directory-ctx")) {
+            drawListFileMenu(st, child.absoluteDirectory, true, false);
+            ImGui::EndPopup();
+        }
         nodePrefabRowDropTarget(app, st, child.absoluteDirectory, child.path);
         if (st.search.scrollDirectoryTarget == child.path) {
             ImGui::SetScrollHereY(0.5f);
@@ -579,6 +621,7 @@ static void drawDirectoryResultNode(Application& app, WorkspaceState& st, const 
         const float labelX = dirMin.x + ImGui::GetTreeNodeToLabelSpacing();
         st.automation.testControls["result-dir-text:" + child.path] = ImVec4(labelX, dirMin.y,
             std::min(dirMax.x, labelX + ImGui::CalcTextSize(child.name.c_str()).x), dirMax.y);
+        drawListFileRename(st, child.absoluteDirectory, ImVec2(labelX, dirMin.y), dirMax.x - labelX);
         if (open) {
             drawDirectoryResultNode(app, st, child, rowTip, rowTipY, showRowTip, reveal);
             ImGui::TreePop();
@@ -615,6 +658,11 @@ static void drawDirectoryResults(Application& app, WorkspaceState& st, float res
     }
     const DirectoryResultNode root = buildDirectoryResultTree(st);
     drawDirectoryResultNode(app, st, root, rowTip, rowTipY, showRowTip, reveal);
+    if (ImGui::BeginPopupContextWindow("##directory-empty-ctx", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
+        if (ImGui::MenuItem("新建文件夹")) requestListFileAction(st, "create", st.prefabRoot);
+        recordUiControl(st, "result-menu-new-folder");
+        ImGui::EndPopup();
+    }
     auto* window = ImGui::GetCurrentWindow();
     if (!st.search.nodeDropRowHovered)
         nodePrefabDropTarget(app, st, window->InnerRect, ImGui::GetID("##node-prefab-root-drop"), st.prefabRoot);
@@ -801,9 +849,13 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
                                   ImVec2(0, 0))) {
                 st.search.listFocusTarget = 1;
                 if (ImGui::GetIO().KeyCtrl) requestWorkspace(app, "new", st.workspaceId, r.path);
-                else { st.canvas.fitPending = true; selectResult(app, st, i); }
+                else if (st.search.fileAction.kind != "rename") { st.search.selDirectory.clear(); st.search.selectedDirectoryAbs.clear(); st.canvas.fitPending = true; selectResult(app, st, i); }
             }
             recordUiControl(st, "result:" + r.fileName);
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+                st.search.selResult = i; st.search.selDirectory.clear(); st.search.selectedDirectoryAbs.clear();
+                st.search.listFocusTarget = st.panels.focusPanel = 1;
+            }
             if (i == st.search.currentPrefabResultIndex && ImGui::IsItemVisible())
                 st.search.currentPrefabVisible = true;
             ensureResultRowVisible(st, i);
@@ -824,11 +876,12 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
                 }
                 if (ImGui::MenuItem("打开预制所在目录")) openPrefabDirectory(st, u8path(r.path));
                 recordUiControl(st, "result-menu-open-directory");
+                drawListFileMenu(st, r.path, false, true);
                 ImGui::EndPopup();
             }
             // 悬停提示：完整相对路径 + 换行 + 描述（列表里只显示文件名，目录名靠这里看）。
             // 这里只收集文本和当前文件行顶部 Y，提示框横向落点固定在列表右侧（见 drawRowTip）。
-            if (ImGui::IsItemHovered()) {
+            if (ImGui::IsItemHovered() && !(st.search.fileAction.kind == "rename" && st.search.fileAction.path == r.path)) {
                 std::string tip = r.relPath;
                 if (!r.desc.empty()) {
                     if (!tip.empty()) tip += "\n";
@@ -851,7 +904,11 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
             ImGui::TableSetColumnIndex(1);
             ImGui::TextUnformatted(r.desc.c_str());
             ImGui::TableSetColumnIndex(0);
-            ImGui::TextUnformatted(r.fileName.c_str());
+            if (st.search.fileAction.kind == "rename" && st.search.fileAction.path == r.path) {
+                const auto position = ImGui::GetCursorScreenPos();
+                ImGui::Dummy(ImVec2(0, ImGui::GetTextLineHeight()));
+                drawListFileRename(st, r.path, position, ImGui::GetContentRegionAvail().x);
+            } else ImGui::TextUnformatted(r.fileName.c_str());
             ImGui::PopID();
         }
         st.search.resultsScrollY = ImGui::GetScrollY();

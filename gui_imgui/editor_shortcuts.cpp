@@ -12,6 +12,7 @@
 #include "editor_layout.h"
 #include "editor_ai_text.h"
 #include "editor_platform.h"
+#include "editor_file_actions.h"
 
 namespace editor {
 void handleShortcuts(Application& app, WorkspaceState& st) {
@@ -71,6 +72,13 @@ void handleShortcuts(Application& app, WorkspaceState& st) {
     // InputTextState 兜底——它和 ImGui 内部的 IsItemActiveAsInputText() 同一口径，只对 InputText 为真，
     // 不影响普通控件的焦点。检视器里那些只读文本框（引用预览等）同样靠这条让位。
     if (textInputActive) return;
+    if (resultFocused && !st.panels.listPanelCollapsed && !st.panels.treeFocused &&
+        st.search.fileAction.kind.empty() && !ImGui::IsAnyItemActive() && !ImGui::GetDragDropPayload() &&
+        !ImGui::IsMouseDragging(ImGuiMouseButton_Left) && !ImGui::IsMouseDragging(ImGuiMouseButton_Right) &&
+        !ImGui::IsMouseDragging(ImGuiMouseButton_Middle) && !io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !io.KeySuper) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) { requestSelectedListFileAction(st, "delete"); return; }
+        if (ImGui::IsKeyPressed(ImGuiKey_F2, false)) { requestSelectedListFileAction(st, "rename"); return; }
+    }
     if (!io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !io.KeySuper &&
         ImGui::IsKeyPressed(ImGuiKey_W, false)) toggleMoveTool(app, st);
     if (io.KeyCtrl && !io.KeyAlt && !io.KeyShift) {

@@ -19,6 +19,7 @@ struct SearchCatalogEntry {
     std::shared_ptr<const ordered_json> index;
     std::shared_ptr<const DescriptionMap> descriptions;
     std::shared_ptr<const std::vector<ResultRow>> directory;
+    std::vector<std::string> directories;
     uint64_t directoryVersion = 0;
     size_t bytes = 0;
 };
@@ -604,10 +605,11 @@ void buildDescByRel(WorkspaceState& st) {
 }
 
 bool scanDirectoryRows(const std::string& rootPath, std::vector<ResultRow>& rows,
-                       std::string& error, std::string* fingerprint) {
+                       std::string& error, std::string* fingerprint, std::vector<std::string>* directories) {
     error.clear();
     std::vector<ResultRow> scanned;
     std::vector<std::string> metadata;
+    std::vector<std::string> scannedDirectories;
     try {
         std::error_code ec;
         const auto root = u8path(rootPath);
@@ -626,6 +628,13 @@ bool scanDirectoryRows(const std::string& rootPath, std::vector<ResultRow>& rows
         for (; it != end; it.increment(ec)) {
             if (ec) return fail(root);
             const auto path = it->path();
+            const bool directory = it->is_directory(ec);
+            if (ec) return fail(path);
+            if (directory) {
+                scannedDirectories.push_back(path.u8string());
+                if (fingerprint) metadata.push_back("directory:" + path.generic_u8string());
+                continue;
+            }
             const bool regular = it->is_regular_file(ec);
             if (ec) return fail(path);
             if (!regular || pr::asciiLower(path.extension().u8string()) != ".prefab") continue;
@@ -663,6 +672,7 @@ bool scanDirectoryRows(const std::string& rootPath, std::vector<ResultRow>& rows
             signature = pr::sha256Hex(signature);
         }
         rows = std::move(scanned);
+        if (directories) *directories = std::move(scannedDirectories);
         if (fingerprint) *fingerprint = std::move(signature);
         return true;
     } catch (const std::filesystem::filesystem_error& exception) {
@@ -676,7 +686,7 @@ bool scanDirectoryRows(const std::string& rootPath, std::vector<ResultRow>& rows
 
 static bool prepareDirectoryResults(WorkspaceState& st, std::string& error) {
     std::vector<ResultRow> rows;
-    if (!scanDirectoryRows(st.prefabRoot, rows, error)) {
+    if (!scanDirectoryRows(st.prefabRoot, rows, error, nullptr, &st.search.directories)) {
         st.search.resultInfo = error;
         logLine(st, "[错误] " + error);
         return false;
@@ -1010,6 +1020,7 @@ bool prepareWorkspaceSearch(WorkspaceState& staging, const ordered_json& config,
         SearchCatalogEntry cached;
         if (findSearchCatalog(key, cached)) {
             staging.search.sharedDirectoryRows = cached.directory;
+            staging.search.directories = cached.directories;
             staging.search.sharedDescByRel = cached.descriptions;
             staging.search.descKeyRoot = cached.descriptionRoot;
             staging.search.descByRelBuilt = true;
@@ -1029,8 +1040,10 @@ bool prepareWorkspaceSearch(WorkspaceState& staging, const ordered_json& config,
             entry.key = key; entry.root = workspacePathKey(staging.prefabRoot);
             entry.directoryVersion = directoryVersion;
             entry.directory = rows; entry.descriptions = staging.search.sharedDescByRel;
+            entry.directories = staging.search.directories;
             entry.descriptionRoot = staging.search.descKeyRoot;
             entry.bytes = directoryMemory(*rows) + (entry.descriptions ? descriptionMemory(*entry.descriptions) : 0);
+            for (const auto& directory : entry.directories) entry.bytes += sizeof(std::string) + directory.capacity();
             storeSearchCatalog(std::move(entry));
         }
         return true;

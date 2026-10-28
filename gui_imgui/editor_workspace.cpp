@@ -885,6 +885,7 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
             if (!source) continue;
             auto& old = activeWorkspace(app, fallback);
             if (request.kind == "activate") activateWorkspace(app, old, request.id);
+            else if (request.kind == "close-deleted") closeWorkspace(app, request.id);
             else if (request.kind == "close-background") {
                 if (request.id == session.activeId) continue;
                 auto found = std::find_if(session.workspaces.begin(), session.workspaces.end(),

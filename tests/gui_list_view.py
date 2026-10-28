@@ -353,7 +353,7 @@ def navigation_tests(exe):
                   expected, expanded)
 
     check("hidden_current", "A/WidgetA.prefab", enter + hover_click(7, "result-dir:A") + key(12, "down"),
-          "A/OtherA.prefab", {"A"})
+          "A/Sub/Deep/PanelNested.prefab", {"A", "A/Sub", "A/Sub/Deep"})
     for direction, expected, expanded in (("down", order[0], {"A", "A/Sub", "A/Sub/Deep"}),
                                            ("up", order[-1], set())):
         check("no_selection_" + direction, None, enter + hover_click(7, "search-query") + key(12, direction),

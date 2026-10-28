@@ -14,6 +14,7 @@
 #include "editor_ai_controller.h"
 #include "editor_capabilities.h"
 #include "editor_directory_refresh.h"
+#include "editor_file_actions.h"
 #include "editor_layout.h"
 #include "app_version.h"
 
@@ -507,6 +508,20 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         app.waitDirectoryRefresh["tab"] = action.value("tab", st.workspaceId);
     }
     else if (op == "directory-checkpoint") details = prefabDirectoryRefreshReport(app);
+    else if (op == "list-file-action") {
+        requestListFileAction(st, action.at("kind").get<std::string>(), action.at("path").get<std::string>());
+        if (action.contains("name")) std::snprintf(st.search.fileAction.name.data(), st.search.fileAction.name.size(), "%s", action.at("name").get<std::string>().c_str());
+        st.search.fileAction.submit = action.value("submit", false);
+    }
+    else if (op == "list-file-checkpoint") {
+        details = {{"kind", st.search.fileAction.kind}, {"path", st.search.fileAction.path},
+            {"error", st.search.fileAction.error}, {"directories", st.search.directories},
+            {"selectedDirectory", st.search.selectedDirectoryAbs}, {"current", st.currentAbs},
+            {"documentPath", st.editDocument->doc.path.u8string()}, {"dirty", st.editDocument->dirty()},
+            {"controls", ordered_json::object()}};
+        for (const auto& control : st.automation.testControls) details["controls"][control.first] =
+            {control.second.x, control.second.y, control.second.z, control.second.w};
+    }
     else if (op == "directory-resume") SendMessageW(app.platform.window, WM_ACTIVATEAPP, TRUE, 0);
     else if (op == "external-rename" || op == "external-remove") {
         std::error_code ec;
@@ -838,6 +853,9 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
     add(st.automation.testControls); if (st.panels.showInspector && !st.panels.nodePanelCollapsed) add(st.panels.inspectorUi.controlRects);
     const auto hash = testImageHash(st);
     ordered_json report = {{"document", st.editDocument->doc.arr}, {"dirty", st.editDocument->dirty()},
+        {"listFiles", {{"kind", st.search.fileAction.kind}, {"error", st.search.fileAction.error},
+            {"directories", st.search.directories}, {"selectedDirectory", st.search.selectedDirectoryAbs},
+            {"documentPath", st.editDocument->doc.path.u8string()}}},
         {"canUndo", st.editDocument->canUndo()}, {"canRedo", st.editDocument->canRedo()}, {"drafts", st.panels.inspectorUi.hasDrafts()},
         {"inspector", st.panels.showInspector}, {"inspectorDocked", st.panels.inspectorDocked}, {"selected", st.selection.selectedNodeId}, {"current", st.currentAbs},
         {"error", st.panels.inspectorUi.error}, {"events", st.automation.testEvents}, {"controls", controls}, {"running", running},

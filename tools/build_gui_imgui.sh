@@ -105,6 +105,7 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 "${CXX_FLAGS[@]}" -
     gui_imgui/editor_inspector_panel.cpp \
     gui_imgui/editor_layout.cpp \
     gui_imgui/editor_list_panel.cpp \
+    gui_imgui/editor_file_actions.cpp \
     gui_imgui/editor_log.cpp \
     gui_imgui/editor_log_panel.cpp \
     gui_imgui/editor_measurement.cpp \

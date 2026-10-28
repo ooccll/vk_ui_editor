@@ -127,12 +127,12 @@ def main():
     opened = tree + hover_click(9, "result-dir:AGroup")
     for name, actions, expected, directories, folder in (
         ("hidden_prefab_ignored", tree + text(8, "HiddenPrefab"), "AlphaOne", set(), ""),
-        ("hidden_subtree_ignored", opened + text(12, "HiddenNested"), "AlphaOne", {"AGroup"}, ""),
+        ("hidden_subtree_ignored", opened + text(12, "HiddenNested"), None, {"AGroup"}, "AGroup"),
         ("visible_prefab", opened + text(12, "VisibleBeta"), "VisibleBeta", {"AGroup"}, ""),
         ("visible_subdirectory", opened + text(12, "Sub"), None, {"AGroup"}, "AGroup/Sub"),
         ("directory_stays_collapsed", tree + text(8, "HiddenGroup"), None, set(), "HiddenGroup"),
         ("expanded_nested_prefab", opened + hover_click(13, "result-dir:AGroup/Sub") + text(16, "HiddenNested"), "HiddenNested", {"AGroup", "AGroup/Sub"}, ""),
-        ("collapsed_again_ignored", opened + hover_click(13, "result-dir:AGroup/Sub") + hover_click(18, "result-dir:AGroup/Sub") + text(21, "HiddenNested"), "AlphaOne", {"AGroup"}, ""),
+        ("collapsed_again_ignored", opened + hover_click(13, "result-dir:AGroup/Sub") + hover_click(18, "result-dir:AGroup/Sub") + text(21, "HiddenNested"), None, {"AGroup"}, "AGroup/Sub"),
         ("view_switch_resets", focus + text(6, "z") + hover_click(10, "list-view-directory") + text(13, "AGroup"), None, set(), "AGroup"),
     ):
         report = run(args.exe, name, actions)

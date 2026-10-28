@@ -19,7 +19,7 @@ bool requestPrefabReveal(WorkspaceState& st, const std::string& path);
 bool revealPendingPrefab(WorkspaceState& st);
 // Disk-only scan; leaves rows untouched on failure. Safe for a background worker.
 bool scanDirectoryRows(const std::string& root, std::vector<ResultRow>& rows, std::string& error,
-                       std::string* fingerprint = nullptr);
+                       std::string* fingerprint = nullptr, std::vector<std::string>* directories = nullptr);
 // Reconcile list state by path without loading or changing the current document.
 void applyRefreshedRows(WorkspaceState& st, std::vector<ResultRow> rows, std::string mode, std::string info);
 bool prepareAutoSearch(WorkspaceState& staging, std::string& error);

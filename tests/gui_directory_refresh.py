@@ -172,7 +172,9 @@ def batch_and_view_state(runner):
     report = runner.run("batch", root, source, actions)
     before, after = checkpoints(report)
     a, b = pages(before)[1], pages(after)[1]
-    assert selected(a) == selected(b) == source.resolve()
+    # Clicking a folder now selects that folder without replacing the open document.
+    assert selected(a) is None and selected(b) is None
+    assert a["directorySelection"] == b["directorySelection"] == "A"
     assert a["expandedDirectories"] == b["expandedDirectories"]
     assert "A" in b["expandedDirectories"] and "B" in b["expandedDirectories"]
     assert abs(a["listScroll"] - b["listScroll"]) < 1 and a["listScroll"] > 0

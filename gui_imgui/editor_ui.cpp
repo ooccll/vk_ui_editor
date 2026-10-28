@@ -1,5 +1,6 @@
 #include "editor_ai_panel.h"
 #include "editor_context.h"
+#include "editor_file_actions.h"
 #include "editor_ui.h"
 #include "editor_canvas.h"
 #include "editor_menu.h"
@@ -139,6 +140,7 @@ void applyUiActions(Application& app, WorkspaceState& st) {
     drawNodePastePopup(app, st);
     handleListTyping(st);
     handleShortcuts(app, st);   // 焦点面板与当前帧编辑已更新，菜单和快捷键共用历史入口。
+    processListFileActions(app, st);
     if (st.panels.inspectorOpenRequested) {
         st.panels.inspectorOpenRequested = false;
         // 替换树窗口时把它的键盘焦点交给属性页；从画布打开则保留画布焦点。

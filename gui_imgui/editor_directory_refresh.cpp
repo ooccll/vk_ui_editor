@@ -14,6 +14,7 @@ struct ScanResult {
     std::atomic<bool> done{false};
     bool ok = false;
     std::vector<ResultRow> rows;
+    std::vector<std::string> directories;
     std::string fingerprint, error;
     double elapsed = 0;
 };
@@ -57,6 +58,7 @@ struct RootRefresh {
     std::string path, fingerprint, error;
     std::shared_ptr<ScanResult> scan;
     std::vector<ResultRow> rows;
+    std::vector<std::string> directories;
     uint64_t revision = 0, retryAt = 0, indexRetryAt = 0;
     unsigned indexRetries = 0;
     bool requested = false;
@@ -119,6 +121,19 @@ struct PrefabRefreshService {
 static PrefabRefreshService& service(Application& app) {
     if (!app.prefabRefresh) app.prefabRefresh = std::make_shared<PrefabRefreshService>();
     return *app.prefabRefresh;
+}
+
+void invalidatePrefabFileOperations(Application& app) {
+    auto& state = service(app);
+    // Workers own their snapshots. Dropping them prevents old results from
+    // publishing after an editor-initiated rename/create/delete.
+    state.views.clear();
+    for (auto& entry : state.roots) {
+        entry.second.scan.reset();
+        entry.second.revision = 0;
+        entry.second.requested = true;
+    }
+    invalidateWorkspaceSearchCatalog();
 }
 
 void requestPrefabDirectoryRefresh(Application& app, const std::string& path) {
@@ -294,6 +309,7 @@ void pollPrefabDirectoryRefresh(Application& app) {
                 if (!root.revision || root.fingerprint != result->fingerprint) {
                     root.fingerprint = result->fingerprint;
                     root.rows = std::move(result->rows);
+                    root.directories = std::move(result->directories);
                     root.revision = ++state.serial;
                     root.indexRetries = 0; root.indexRetryAt = now;
                     invalidateDirectoryCatalog(root.path);
@@ -325,7 +341,7 @@ void pollPrefabDirectoryRefresh(Application& app) {
             auto result = root.scan = std::make_shared<ScanResult>();
             app.jobs.launch([result, path = root.path] {
                 const auto started = GetTickCount64();
-                try { result->ok = scanDirectoryRows(path, result->rows, result->error, &result->fingerprint); }
+                try { result->ok = scanDirectoryRows(path, result->rows, result->error, &result->fingerprint, &result->directories); }
                 catch (const std::exception& e) { result->error = e.what(); }
                 result->elapsed = static_cast<double>(GetTickCount64() - started);
                 result->done.store(true);
@@ -348,6 +364,7 @@ void pollPrefabDirectoryRefresh(Application& app) {
         }
         if (root.revision && applied.revision != root.revision) {
             applied.revision = root.revision;
+            st.search.directories = root.directories;
             if (st.search.resultMode == "directory") {
                 // Preserve known descriptions without resolving thousands of paths
                 // on the UI thread. Fresh index descriptions are prepared below.
@@ -452,6 +469,7 @@ ordered_json prefabDirectoryRefreshReport(Application& app) {
         for (const auto& row : view->search.results) paths.push_back(row.path);
         result["workspaces"].push_back({{"id", view->workspaceId}, {"results", paths},
             {"listSelection", view->search.selResult}, {"listScroll", view->search.resultsScrollY},
+            {"directorySelection", view->search.selDirectory},
             {"expandedDirectories", view->search.expandedDirectories}, {"query", view->search.searchBuf},
             {"executedQuery", view->search.executedQuery}, {"current", view->currentAbs}, {"dirty", view->editDocument->dirty()}});
     }

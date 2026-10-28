@@ -1,5 +1,6 @@
 #pragma once
 #include "editor_common.h"
+#include <array>
 
 namespace editor {
 
@@ -31,6 +32,16 @@ struct DynamicRow {
 };
 
 struct SearchState {
+    // Files and directories are separate: flat/search result counts remain prefab-only.
+    std::vector<std::string> directories;
+    std::string selectedDirectoryAbs;
+    struct FileAction {
+        std::string kind, path, error;
+        std::array<char, 1024> name{};
+        bool focus = false, submit = false, open = false, confirmed = false;
+        int startedFrame = -1, drawnFrame = -1;
+        std::set<uint64_t> approvedDiscard;
+    } fileAction;
     uint64_t directoryGeneration = 0;
     bool indexExplicit = false;
     bool autoIndex = true;
