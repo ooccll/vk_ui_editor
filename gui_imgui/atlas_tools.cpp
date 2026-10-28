@@ -160,6 +160,7 @@ struct State {
     int texturesReleased = 0, textureReleaseViolations = 0, releasedDrawnTextures = 0;
     int retiredDrawnThisFrame = 0;
     std::string lastExplorerPath;
+    bool lastExplorerSelect = false;
     std::string testCancelAtStage;
 #endif
     // Diagnostics for the automated tests: how many times the editor really
@@ -227,7 +228,7 @@ struct State {
 State& state() { static State s; return s; }
 bool externallyBusy = false;
 bool busy() { return state().pending.valid() || externallyBusy; }
-void openExplorer(const std::string& path);
+void openExplorer(const std::string& path, bool selectInParent = false);
 void refreshSubdirs(State& s);
 bool atlasPathLess(const std::string& a, const std::string& b);
 void clearDirRename(State& s);
@@ -1600,13 +1601,16 @@ void drawThumbnailMenu(const std::string& imagePath, const Record& record) {
     ImGui::EndPopup();
 }
 // Return an action for the caller to apply after the thumbnail traversal.
-int drawFolderThumbnailMenu(const Record& record) {
+int drawFolderThumbnailMenu(const std::string& dir, const Record& record) {
     int action = 0;
     if (!ImGui::BeginPopupContextItem("##atlas-subdir-menu")) return action;
     if (ImGui::MenuItem("删除", "Del")) action = 1;
     record("atlas-subdir-delete-menu");
     if (ImGui::MenuItem("重命名", "F2")) action = 2;
     record("atlas-subdir-rename-menu");
+    ImGui::Separator();
+    if (ImGui::MenuItem("打开所在目录")) openExplorer(dir, true);
+    record("atlas-subdir-open-directory-menu");
     ImGui::EndPopup();
     return action;
 }
@@ -1725,7 +1729,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     if (itemClicked || doubleClicked || (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right))) {
                         clickedPath = dir; clickedDirectory = true; enterDirectory = doubleClicked;
                     }
-                    const int menuAction = drawFolderThumbnailMenu(record);
+                    const int menuAction = drawFolderThumbnailMenu(dir, record);
                     if (menuAction == 1) deleteDirectory = dir;
                     if (menuAction == 2) renameDirectory = dir;
                     const bool inlineEditing = drawInlineRenameInput(s, dir,
@@ -1804,7 +1808,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                 if (itemClicked || doubleClicked || (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right))) {
                     clickedPath = dir; clickedDirectory = true; enterDirectory = doubleClicked;
                 }
-                const int menuAction = drawFolderThumbnailMenu(record);
+                const int menuAction = drawFolderThumbnailMenu(dir, record);
                 if (menuAction == 1) deleteDirectory = dir;
                 if (menuAction == 2) renameDirectory = dir;
                 const bool inlineEditing = drawInlineRenameInput(s, dir,
@@ -1933,6 +1937,8 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         record("atlas-new-directory");
         ImGui::Separator();
         if (ImGui::MenuItem("打开目录")) openExplorer(dir);
+        if (ImGui::MenuItem("打开所在目录")) openExplorer(dir, true);
+        record("atlas-dir-open-directory-menu");
         // Windows-style inline rename; the atlas root itself stays fixed.
         if (ImGui::MenuItem("改名", "F2", false, !dir.empty() && !isBrowserRoot(s, dir))) beginDirRename(s, dir);
         record("atlas-dir-rename-menu");
@@ -1953,34 +1959,36 @@ void drawPathTitle(const char* label, const char* titleId, const char* buttonId,
     record(buttonId);
     if (open && !path.empty()) openExplorer(path);
 }
-void openExplorer(const std::string& path) {
+void openExplorer(const std::string& path, bool selectInParent) {
     const fs::path p = u8path(path);
     if (p.empty()) return;
     auto openDirectory = [](const fs::path& directory) {
 #ifdef EDITOR_ENABLE_GUI_TESTS
         state().lastExplorerPath = pathText(directory);
+        state().lastExplorerSelect = false;
 #else
         // Open the folder itself. explorer.exe "<path>" treats a trailing backslash
         // as an escaped quote and opens nothing, so pass the folder path directly.
         ShellExecuteW(nullptr, L"open", directory.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 #endif
     };
-    auto selectFile = [](const fs::path& file) {
+    auto selectItem = [](const fs::path& item) {
 #ifdef EDITOR_ENABLE_GUI_TESTS
-        state().lastExplorerPath = pathText(file);
+        state().lastExplorerPath = pathText(item);
+        state().lastExplorerSelect = true;
 #else
-        const auto args = L"/select,\"" + file.wstring() + L"\"";
+        const auto args = L"/select,\"" + item.wstring() + L"\"";
         ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
 #endif
     };
     std::error_code ec;
-    if (fs::is_directory(p, ec)) {
+    if (fs::is_directory(p, ec) && !selectInParent) {
         openDirectory(p);
         return;
     }
     ec.clear();
     if (fs::exists(p, ec)) {
-        selectFile(p);
+        selectItem(p);
         return;
     }
     // The output directory may not exist until the atlas is generated. Walk up
@@ -2903,6 +2911,7 @@ ordered_json testState() {
         {"retiredDrawnThisFrame", s.retiredDrawnThisFrame},
         {"textureReleaseViolations", s.textureReleaseViolations},
         {"lastExplorerPath", s.lastExplorerPath},
+        {"lastExplorerSelect", s.lastExplorerSelect},
 #endif
         {"directoryLoads", s.directoryLoads}, {"treeResets", s.treeResets}, {"selectionReveals", s.selectionReveals},
         {"edgeReveals", s.edgeReveals},

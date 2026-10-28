@@ -496,6 +496,7 @@ def thumbnail_open_directory_regression(exe):
                          click(32, "atlas-image-open-directory-menu"), frames=38, project=project)
             atlas = report["atlas"]
             assert Path(atlas["lastExplorerPath"]).resolve() == paths[2].resolve(), atlas
+            assert atlas["lastExplorerSelect"], atlas
             assert atlas["selectedImages"] == selected and atlas["open"], atlas
             assert all(path.is_file() for path in paths)
 
@@ -545,6 +546,29 @@ def folder_thumbnail_menu_regression(exe):
         for grid in (True, False):
             suffix = f"{texture}_{grid}"
             scale = 1.5 if texture else 1
+            parent, folder, opening = prepare("Reveal 中文 " + suffix, texture, grid)
+            revealed = run(exe, "folder_menu_open_directory_" + suffix, opening +
+                           click(10, "atlas-thumbnail:" + str(parent / "image.png")) +
+                           right_click(16, "atlas-subdir:" + str(folder)) +
+                           click(24, "atlas-subdir-open-directory-menu"), frames=32, project=project)
+            atlas = revealed["atlas"]
+            assert Path(atlas["lastExplorerPath"]).resolve() == folder.resolve(), atlas
+            assert atlas["lastExplorerSelect"] and atlas["open"], atlas
+            assert atlas["selectedDir"] == str(parent) and atlas["selectedSubdir"] == str(folder), atlas
+            assert not atlas["selectedImages"] and (folder / "inside.png").is_file(), atlas
+
+            tree_target = "atlas-dir:" + ("Texture\\" if texture else "") + parent.name
+            tree = run(exe, "folder_tree_open_directory_" + suffix, opening +
+                       right_click(12, tree_target) +
+                       click(20, "atlas-dir-open-directory-menu"), frames=28, project=project)
+            assert Path(tree["atlas"]["lastExplorerPath"]).resolve() == parent.resolve()
+            assert tree["atlas"]["lastExplorerSelect"] and tree["atlas"]["open"]
+
+            header = run(exe, "folder_header_open_directory_" + suffix, opening +
+                         click(12, "atlas-open-active-path"), frames=20, project=project)
+            assert Path(header["atlas"]["lastExplorerPath"]).resolve() == parent.resolve()
+            assert not header["atlas"]["lastExplorerSelect"]
+
             parent, folder, opening = prepare("Rename" + suffix, texture, grid)
             old_meta = assert_folder_meta(folder) if texture else None
             target = parent / "新名.v2"
