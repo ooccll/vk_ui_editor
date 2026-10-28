@@ -2,6 +2,7 @@
 #include "prefab_cli.h"
 #include <atomic>
 #include <functional>
+#include <memory>
 
 namespace atlas {
 struct Request {
@@ -28,6 +29,11 @@ using Progress = std::function<void(const std::string&, int, int)>;
 // Inspection only enumerates inputs and destinations; it never creates output files.
 ordered_json inspect(const Request& request);
 ordered_json inventory(const Request& request);
+// Read-only, nonrecursive Texture preflight; SVN is authoritative when available.
+ordered_json textureChanges(const std::string& projectRoot, const std::string& directory,
+                            const std::shared_ptr<std::atomic<bool>>& cancel);
+bool textureConversionMatches(const std::string& projectRoot, const std::string& pngPath,
+                              const std::atomic<bool>& cancel);
 ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progress progress);
 enum class MetaSyncStatus { Unchanged, Synced, Deferred, Failed, Cancelled };
 struct MetaSyncStats { uint64_t visited = 0, cacheHits = 0, checked = 0; };

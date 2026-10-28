@@ -7,6 +7,10 @@ int main(int argc, char** argv) {
     // This test EXE doubles as a deliberately faulty converter, receiving a PNG.
     if (argc == 2) {
         const fs::path input(argv[1]); const auto name = input.stem().string();
+        int pngCount = 0;
+        for (const auto& file : fs::directory_iterator(input.parent_path()))
+            if (file.path().extension() == ".png") ++pngCount;
+        if (pngCount != 1) return 17; // The original directory must never reach the wrapper.
         if (name == "missing") return 0;
         if (name == "failure") return 9;
         std::string data("\xabKTX 11\xbb\r\n\x1a\n", 12);
@@ -20,6 +24,8 @@ int main(int argc, char** argv) {
         const auto root = fs::absolute("tests/out/atlas_ktx_wrapper") / std::to_string(GetTickCount64());
         fs::create_directories(root);
         const auto source = root / "original.png"; atlas::write(source, "original PNG bytes");
+        atlas::write(root / "unrelated.png", "unrelated PNG bytes");
+        atlas::write(root / "unrelated.ktx", "old KTX bytes");
         wchar_t exe[32768]{}; GetModuleFileNameW(nullptr, exe, 32768);
         atlas::Tools tools; tools.invocation.executable = exe;
         std::atomic<bool> cancel{false};
@@ -33,6 +39,8 @@ int main(int argc, char** argv) {
             check(failed == expected, name);
         }
         check(atlas::read(source) == "original PNG bytes", "original modified");
+        check(atlas::read(root / "unrelated.png") == "unrelated PNG bytes" &&
+              atlas::read(root / "unrelated.ktx") == "old KTX bytes", "unrelated files modified");
         std::cout << "PASS wrapper false-success, exit failure, truncated KTX, dimensions, linear/sRGB validation\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

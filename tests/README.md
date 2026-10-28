@@ -1273,6 +1273,16 @@ GUI 覆盖生产空间接口、像素交集/越界独立渲染对照、分页、
 
 ## 右键转换一致性与按需安装
 
+Texture 增量筛选的隔离 SVN / 转换记录验证（只在测试仓库提交）：
+
+```powershell
+zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 -O1 -I. -Isrc -Ithird_party/stb -Ithird_party/nlohmann -Ithird_party/skia-capi -Ithird_party/freetype/include tests/texture_changes_driver.cpp gui_imgui/texture_changes.cpp gui_imgui/svn_commit.cpp gui_imgui/svn_collect.cpp src/util.cpp src/raster_image.cpp src/sha256.cpp src/math_match.cpp -lshell32 -lole32 -ladvapi32 -o gui_imgui/build/texture_changes_driver.exe
+python tests/texture_changes_test.py
+python tests/gui_texture_incremental.py
+```
+
+覆盖本地 SVN 干净、新增、未版本化、忽略、修改、产物缺失、冲突、阻塞、计划删除、不递归和取消；以及 SVN 优先于转换记录、无 SVN 时跨进程内容指纹、同时间戳修改和损坏记录。
+
 ```powershell
 zig c++ -std=c++17 -O1 -I. tests/atlas_tool_install_test.cpp -lshell32 -lole32 -ladvapi32 -o gui_imgui/build/atlas_tool_install_test.exe
 gui_imgui/build/atlas_tool_install_test.exe

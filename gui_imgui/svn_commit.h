@@ -34,6 +34,14 @@ struct Tools {
 // These functions throw UTF-8 runtime_error messages. Collection never modifies files.
 Candidates collect(const std::vector<fs::path>& prefabs, const Progress& progress = {}, const Cancellation& cancel = {});
 Tools findTools();
+// Read-only local status. Does not require TortoiseProc or contact the server.
+fs::path findSvn();
+struct FileStatus {
+    fs::path path;
+    std::string item, props;
+    bool treeConflict = false;
+};
+std::vector<FileStatus> directoryStatus(const Tools&, const fs::path& directory);
 // TortoiseProc-only lookup for actions that do not need svn.exe.
 fs::path findTortoise();
 // Five game-relative update directories, in the same order as Cocos SVN/Update.

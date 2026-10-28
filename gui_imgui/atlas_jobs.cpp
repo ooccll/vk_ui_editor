@@ -1199,6 +1199,40 @@ bool isTextureDirectory(const std::string& projectRoot, const std::string& path)
     if (projectRoot.empty() || path.empty()) return false;
     return inside(u8path(path), u8path(textureRoot(projectRoot)));
 }
+namespace {
+std::array<fs::path, 4> textureFiles(const fs::path& pngPath) {
+    auto ktx = pngPath; ktx.replace_extension(".ktx");
+    return {pngPath, ktx, withExtension(pngPath, ".meta"), withExtension(ktx, ".meta")};
+}
+fs::path textureRecordPath(const std::string& project, const fs::path& pngPath) {
+    const auto root = userDataDir();
+    if (root.empty()) throw std::runtime_error("无法取得工具缓存目录");
+    return u8path(root) / "texture-conversions" /
+        pr::sha256Hex(pathText(fs::path(key(u8path(project))))) /
+        (pr::sha256Hex(pathText(fs::path(key(pngPath)))) + ".json");
+}
+ordered_json textureHashes(const std::array<fs::path, 4>& files, const std::atomic<bool>& cancel) {
+    ordered_json hashes = ordered_json::array();
+    for (const auto& file : files) {
+        cancelled(cancel);
+        if (!fs::is_regular_file(file)) return nullptr;
+        hashes.push_back(pr::sha256Hex(read(file)));
+    }
+    cancelled(cancel);
+    return hashes;
+}
+bool recordedTextureMatches(const std::string& project, const fs::path& pngPath, const std::atomic<bool>& cancel) {
+    try {
+        const auto record = ordered_json::parse(read(textureRecordPath(project, pngPath)));
+        if (record.value("version", 0) != 1 || !record.contains("hashes") ||
+            !record["hashes"].is_array() || record["hashes"].size() != 4) return false;
+        return record["hashes"] == textureHashes(textureFiles(pngPath), cancel);
+    } catch (...) { cancelled(cancel); return false; }
+}
+}
+bool textureConversionMatches(const std::string& projectRoot, const std::string& pngPath, const std::atomic<bool>& cancel) {
+    return recordedTextureMatches(projectRoot, u8path(pngPath), cancel);
+}
 Request textureImportRequest(const std::string& projectRoot, const std::string& output,
                              const std::vector<std::string>& inputs, bool overwrite) {
     if (!isTextureDirectory(projectRoot, output)) throw std::runtime_error("目标目录不在当前工程 Texture 根目录内");
@@ -1691,6 +1725,15 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
                     const auto encoded = encodeWithContextMenu(p.tools, snapshot, entry.source.filename(),
                         temp.path / ("convert-" + std::to_string(i)), cancel, pixels.width, pixels.height);
                     cancelled(cancel);
+                    // Freeze the source during publication; never overwrite an edit made while encoding.
+                    Handle sourceGuard;
+                    sourceGuard.value = CreateFileW(entry.source.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (sourceGuard.value == INVALID_HANDLE_VALUE || read(entry.source) != read(snapshot))
+                        throw std::runtime_error("源 PNG 在转换期间已变化或正在写入，请重试：" + pathText(entry.source));
+                    ordered_json hashes;
+                    if (!p.textureMetaTargets.empty())
+                        hashes = textureHashes({snapshot, encoded, stagedMetas[0], stagedMetas[1]}, cancel);
                     Transaction transaction(temp.path / ("item-" + std::to_string(i)));
                     try {
                         transaction.remember(p.targets[i]);
@@ -1712,6 +1755,15 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
                     }
                     // A completed image and its metadata no longer need backups.
                     std::error_code cleanupError; fs::remove_all(transaction.backupRoot, cleanupError);
+                    if (!p.textureMetaTargets.empty()) try {
+                        const auto recordPath = textureRecordPath(request.textureProject, p.sourceTargets[i]);
+                        Lock recordLock(recordPath, 5000);
+                        const auto stagedRecord = temp.path / "conversion-record.json";
+                        write(stagedRecord, ordered_json{{"version", 1}, {"hashes", hashes}}.dump());
+                        replace(stagedRecord, recordPath);
+                    } catch (const std::exception& e) {
+                        result["warnings"].push_back(std::string("转换成功，但保存转换记录失败，下次可能重复转换：") + e.what());
+                    }
                     result["outputs"].push_back(pathText(p.targets[i]));
                     if (!p.textureMetaTargets.empty())
                         for (const auto& target : p.textureMetaTargets[i]) result["outputs"].push_back(pathText(target));

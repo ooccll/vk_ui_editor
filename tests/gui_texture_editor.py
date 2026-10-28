@@ -39,6 +39,11 @@ def main():
         return [action(2, "atlas-editor-open", directory=str(path)), action(4, "atlas-browser-wait")]
 
     def run(name, actions, frames=40, **kw):
+        # SVN preflight is asynchronous; settle it before interacting with confirmation.
+        actions = list(actions)
+        for event in list(actions):
+            if event.get("op") == "release" and event.get("target") == "atlas-start":
+                actions.append(action(event["frame"] + 2, "atlas-wait"))
         return atlas.run(exe, name, sorted(actions, key=lambda x: x["frame"]), frames=frames, **kw)
 
     def imported(name, paths, destination=folder, extra=()):
@@ -225,12 +230,20 @@ def main():
         assert_texture_meta(target / source.name, *size)
     assert not (atlas.PROJECT / "Texture").exists()
     assert not list(target.glob("*.plist")) and len(list(target.glob("*.meta"))) == 4
+    unchanged = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in target.iterdir() if p.is_file()}
+    skipped = run("fallback_skips_success_across_restart", opened(target) + click(12, "atlas-start"))["atlas"]
+    assert skipped["starts"] == 0 and skipped["result"]["completed"] == 0
+    assert skipped["textureSelection"]["mode"] == "records" and skipped["textureSelection"]["skipped"] == 2
+    assert unchanged == {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in unchanged}
+    Image.new("RGB", (16, 16), (50, 80, 90)).save(target / "绿色.png")
     rollback_before = atlas.digest(resource_files(target / "绿色.png"))
     with atlas.deny_replace(target / "绿色.ktx.meta"):
         failed = run("meta_publish_failure_rolls_back_ktx", opened(target) + click(12, "atlas-start")
                      + click(20, "texture-overwrite") + [action(28, "atlas-wait")])["atlas"]["result"]
         assert failed["failed"] == 1 and not failed["ok"]
     assert atlas.digest([Path(p) for p in rollback_before]) == rollback_before
+    (target / green.name).write_bytes(green.read_bytes())
+    rollback_before = atlas.digest(resource_files(target / "绿色.png"))
 
     missing_tools = atlas.OUT / "MissingEncoder"
     missing_tools.mkdir()
@@ -265,6 +278,7 @@ def main():
     assert drop["atlas"]["result"]["ok"]
     atlas.ktx(dropped / "红色.ktx", 13, 9)
 
+    Image.new("RGBA", (13, 9), (25, 75, 200, 160)).save(red)
     before = atlas.digest([target / "红色.png", target / "红色.ktx"])
     pending = run("whole_batch_overwrite_preview", opened(target) + [action(10, "atlas-add-files", paths=[str(red), str(blue)])])
     assert "texture-copy-overwrite" in pending["controls"] and pending["atlas"]["starts"] == 0
@@ -280,9 +294,10 @@ def main():
     assert all(not p.lower().endswith(".png") for p in pending["atlas"]["textureOverwriteExisting"])
     cancelled = run("cancel_conversion_keeps_added_png", opened(target) + click(12, "atlas-start") + click(20, "texture-overwrite-cancel"))
     assert cancelled["atlas"]["starts"] == 0 and (target / blue.name).is_file() and not (target / "蓝色.ktx").exists()
-    accepted = run("confirm_whole_directory_conversion", opened(target) + click(12, "atlas-start")
+    accepted = run("confirm_changed_images_conversion", opened(target) + click(12, "atlas-start")
                    + click(20, "texture-overwrite") + [action(28, "atlas-wait")])
-    assert accepted["atlas"]["result"]["completed"] == 3
+    assert accepted["atlas"]["result"]["completed"] == 2
+    assert accepted["atlas"]["textureSelection"]["skipped"] == 1
     atlas.ktx(target / "蓝色.ktx", 7, 11)
 
     other = atlas.SOURCE / "重复"
@@ -316,7 +331,7 @@ def main():
     empty = root / "Empty"
     empty.mkdir()
     no_images = run("empty_directory_start", opened(empty) + click(12, "atlas-start"))
-    assert no_images["atlas"]["starts"] == 0 and no_images["atlas"]["error"] == "当前目录没有可处理的 PNG 图片"
+    assert no_images["atlas"]["starts"] == 0 and "当前目录没有需要转换的图片" in no_images["atlas"]["textureNotice"]
     external = run("external_copy_after_empty_snapshot", opened(empty) + [
         action(10, "atlas-checkpoint", label="empty"),
         action(12, "external-copy", source=str(green), path=str(empty / green.name)),
@@ -327,9 +342,9 @@ def main():
     atlas.ktx(empty / "绿色.ktx", 16, 16)
     switched_start = run("convert_current_directory_after_switch", opened(manual) + [
         action(10, "atlas-select-dir", path=str(directory)), action(12, "atlas-browser-wait"),
-    ] + click(16, "atlas-start") + click(22, "texture-overwrite") + [action(28, "atlas-wait")])
-    assert switched_start["atlas"]["result"]["completed"] == 1
-    assert Path(switched_start["atlas"]["result"]["output_directory"]) == directory
+    ] + click(16, "atlas-start") + [action(28, "atlas-wait")])
+    assert switched_start["atlas"]["result"]["completed"] == 0
+    assert switched_start["atlas"]["textureSelection"]["skipped"] == 1
 
     bad = atlas.SOURCE / "坏图.png"
     bad.write_bytes(b"invalid PNG")
@@ -352,6 +367,18 @@ def main():
     result = run("cancel_running_conversion", opened(stopping) + click(12, "atlas-start") + click(20, "texture-overwrite") + [action(23, "atlas-cancel"), action(28, "atlas-wait")])["atlas"]["result"]
     assert result["cancelled"] and result["completed"] == 0
     assert (stopping / big.name).read_bytes() == big.read_bytes() and (stopping / "大图.ktx").read_bytes() == b"previous KTX"
+
+    raced = run("source_change_during_encoding_keeps_old_products", opened(stopping) + click(12, "atlas-start")
+                + click(20, "texture-overwrite") + [
+                    action(24, "external-copy", source=str(green), path=str(stopping / big.name)),
+                    action(28, "atlas-wait"),
+                ])["atlas"]["result"]
+    assert raced["completed"] == 0 and raced["failed"] == 1 and "源 PNG" in raced["errors"][0], raced
+    assert (stopping / big.name).read_bytes() == green.read_bytes()
+    assert (stopping / "大图.ktx").read_bytes() == b"previous KTX" and not list(stopping.glob("*.meta"))
+    retry = run("source_change_retry_succeeds", opened(stopping) + click(12, "atlas-start")
+                + click(20, "texture-overwrite") + [action(28, "atlas-wait")])["atlas"]["result"]
+    assert retry["ok"] and retry["completed"] == 1
 
     before_rename = json.loads((target / "红色.png.meta").read_text(encoding="utf-8"))
     run("rename_texture_frame_key", opened(target) + [

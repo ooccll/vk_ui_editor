@@ -80,6 +80,10 @@ struct State {
     Request pendingTextureImport;
     ordered_json textureImportPreview;
     bool textureOverwriteRequested = false, textureTask = false;
+    bool textureScanning = false;
+    Request textureScanRequest;
+    ordered_json textureSelection;
+    std::string textureNotice;
     Request pendingTextureCopy;
     std::vector<std::string> textureCopyExisting;
     bool textureCopyRequested = false;
@@ -1549,6 +1553,19 @@ float wrappedTextHeight(const std::string& text, float width) {
 std::string footerMessage(State& s) {
     if (busy()) { std::lock_guard<std::mutex> lock(s.mutex); return s.stage; }
     if (!s.error.empty()) return s.error;
+    if (textureSelected(s)) {
+        if (!s.textureSelection.is_object() || s.textureScanRequest.output != s.selectedDir) return {};
+        std::string message;
+        if (s.textureSelection.value("ok", false) && s.textureSelection["files"].empty() && s.textureSelection["errors"].empty())
+            message = "当前目录没有需要转换的图片";
+        else if (!s.textureSelection.value("errors", ordered_json::array()).empty())
+            message = "部分资源存在 SVN 异常，已跳过；详情见保存目录说明。";
+        if (s.textureSelection.value("mode", "") == "records") {
+            if (!message.empty()) message += "\n";
+            message += "SVN 不可用，已采用本地转换记录；详情见保存目录说明。";
+        }
+        return message;
+    }
     if (!s.preview.value("ok", false)) {
         const auto previewError = s.preview.value("error", std::string());
         if (previewError != "请输入有效的图集名称，不要包含路径或文件扩展名" &&
@@ -2001,7 +2018,44 @@ void pathLine(const char* id, const std::string& text, const Record& record) {
 void poll() {
     auto& s = state();
     if (s.pending.valid() && s.pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
-        s.result = s.pending.get(); s.notified = false;
+        auto result = s.pending.get();
+        if (!s.textureScanning && s.textureTask)
+            for (const auto& warning : result.value("warnings", ordered_json::array()))
+                s.textureNotice += warning.get<std::string>() + "\n";
+        if (s.textureScanning) {
+            s.textureScanning = false;
+            s.textureSelection = result;
+            s.textureNotice.clear();
+            for (const auto& warning : result.value("warnings", ordered_json::array()))
+                s.textureNotice += warning.get<std::string>() + "\n";
+            for (const auto& error : result.value("errors", ordered_json::array()))
+                s.textureNotice += error.get<std::string>() + "\n";
+            if (s.cancel->load()) { result["ok"] = false; result["cancelled"] = true; result["error"] = "已取消变更检查"; }
+            if (result.value("ok", false) && !result["files"].empty()) {
+                try {
+                    auto request = textureImportRequest(s.textureScanRequest.textureProject, s.textureScanRequest.output,
+                        result["files"].get<std::vector<std::string>>(), s.textureScanRequest.overwrite);
+                    startTextureImport(request, true);
+                } catch (const std::exception& e) { s.error = e.what(); }
+                return;
+            }
+            if (result.value("ok", false)) {
+                result["completed"] = 0; result["remaining"] = 0;
+                result["failed"] = result["errors"].size();
+                result["ok"] = result["errors"].empty();
+                s.textureNotice += result["errors"].empty() ? "当前目录没有需要转换的图片" : "部分资源存在 SVN 异常，未启动转换";
+            }
+        } else if (s.textureTask && s.textureSelection.is_object()) {
+            result["selection"] = s.textureSelection;
+            for (const auto& warning : s.textureSelection.value("warnings", ordered_json::array())) result["warnings"].push_back(warning);
+            for (const auto& error : s.textureSelection.value("errors", ordered_json::array())) {
+                result["errors"].push_back(error);
+                result["failed"] = result.value("failed", 0) + 1;
+                result["ok"] = false;
+                result["error"] = "部分资源因 SVN 冲突、阻塞或计划删除已跳过";
+            }
+        }
+        s.result = std::move(result); s.notified = false;
         s.error = s.result.value("error", std::string());
         if (s.textureTask && s.result.value("completed", 0) > 0) {
             releaseTextures(s);
@@ -2167,20 +2221,20 @@ void start(bool overwrite) {
     auto& s = state(); if (busy()) return;
     if (textureSelected(s)) {
         if (s.atlasBrowserLoading) { s.error = "正在加载图片信息，请稍候"; return; }
-        // Always read the directory again: Explorer may have added/replaced PNGs
-        // since the browser snapshot, including into a previously empty folder.
-        Request source; source.pack = false; source.inputs = {s.selectedDir};
-        const auto files = inventory(source);
+        s.textureScanRequest = {};
+        s.textureScanRequest.textureProject = s.projectRoot;
+        s.textureScanRequest.output = s.selectedDir;
+        s.textureScanRequest.overwrite = overwrite;
+        s.textureSelection = {}; s.textureNotice.clear(); s.error.clear(); s.result = {};
+        s.textureTask = s.textureScanning = s.notified = true;
+        s.cancel = std::make_shared<std::atomic<bool>>(false);
+        const auto cancel = s.cancel;
+        const auto request = s.textureScanRequest;
+        { std::lock_guard<std::mutex> lock(s.mutex); s.stage = "检查当前目录的 SVN 变更"; s.done = s.total = 0; }
+        s.pending = std::async(std::launch::async, [request, cancel] {
+            return textureChanges(request.textureProject, request.output, cancel);
+        });
         refreshAtlasImages();
-        if (!files.value("ok", false)) {
-            s.error = files.value("error", "无法读取图片目录");
-            if (s.error == "没有找到待处理的PNG图片") s.error = "当前目录没有可处理的 PNG 图片";
-            return;
-        }
-        try {
-            startTextureImport(textureImportRequest(s.projectRoot, s.selectedDir,
-                files["files"].get<std::vector<std::string>>(), overwrite), true);
-        } catch (const std::exception& e) { s.error = e.what(); }
         return;
     }
     if (s.request.pack && isBrowserRoot(s, s.selectedDir)) {
@@ -2267,6 +2321,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             "：完成 " + std::to_string(s.result.value("completed", 0)) + "，失败 " + std::to_string(s.result.value("failed", 0)) + "，未处理 " + std::to_string(s.result.value("remaining", 0)));
         if (s.result.contains("error")) log(s.result["error"].get<std::string>());
         for (const auto& error : s.result.value("errors", ordered_json::array())) log(error.get<std::string>());
+        for (const auto& warning : s.result.value("warnings", ordered_json::array())) log(warning.get<std::string>());
         for (const auto& path : s.result.value("outputs", ordered_json::array())) log("已保存：" + path.get<std::string>());
         if (s.result.contains("index")) log("已更新游戏索引：" + s.result["index"].get<std::string>());
         if (s.refreshing || s.result.value("completed", 0) > 0) {
@@ -2422,7 +2477,8 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         if (textureSelected(s)) {
             drawPathTitle("PNG / KTX / META 保存目录", "atlas-output-path-title", "atlas-open-output-directory", s.selectedDir, record);
             drawReadOnlyPath(s, "##atlas-texture-output", s.selectedDir, record);
-            ImGui::TextWrapped("添加图片后点击“转KTX”，转换当前目录全部 PNG（包括手动复制的图片，不含子目录），并生成 KTX 和 META。已有产物确认后重新转换，支持取消任务。");
+            ImGui::TextWrapped("点击“转KTX”，按本地 SVN 状态仅转换当前目录有变更或缺少产物的图片（含外部修改，不含子目录）。SVN 不可用时采用转换记录。已有产物确认后覆盖，支持取消任务。");
+            if (!s.textureNotice.empty()) ImGui::TextWrapped("%s", s.textureNotice.c_str());
         } else if (s.request.pack && s.atlasBrowserLoading && !s.preview.value("ok", false)) {
             ImGui::TextDisabled("正在加载图集信息…");
         } else if (s.preview.value("ok", false)) {
@@ -2457,12 +2513,8 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         const auto label = std::to_string(done) + " / " + std::to_string(total);
         ImGui::ProgressBar(total ? float(done) / total : 0, ImVec2(-1, 0), label.c_str()); record("atlas-progress");
     } else {
-        if (!s.error.empty()) ImGui::TextWrapped("%s", s.error.c_str());
-        else if (!textureSelected(s) && !s.preview.value("ok", false)) {
-            const auto previewError = s.preview.value("error", std::string());
-            if (previewError != "请输入有效的图集名称，不要包含路径或文件扩展名" &&
-                previewError != "没有找到待处理的PNG图片") ImGui::TextWrapped("%s", previewError.c_str());
-        }
+        const auto message = footerMessage(s);
+        if (!message.empty()) { ImGui::TextWrapped("%s", message.c_str()); record("atlas-footer-message"); }
         if (s.result.is_object() && s.result.contains("completed")) ImGui::Text("上次结果：完成 %d，失败 %d，未处理 %d", s.result.value("completed", 0), s.result.value("failed", 0), s.result.value("remaining", 0));
     }
     const bool textureMode = textureSelected(s);
@@ -2480,7 +2532,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
                 std::max(1.0f, viewport->WorkSize.x - 2 * ImGui::GetStyle().WindowPadding.x - 16 * scale));
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + tipWidth);
             std::string tip = textureMode ?
-                "重新扫描当前目录的全部 PNG 并转换 KTX，包括手动复制的图片，不含子目录。已有 KTX 也会重新转换，覆盖前需确认。PNG、KTX 和 META 保存在当前目录。" : s.request.pack ?
+                "检查当前目录 PNG、KTX 和两份 META 的本地 SVN 状态，仅转换有变更或缺少产物的图片，不含子目录。未提交的变更再次点击仍会转换。SVN 不可用时按本地转换记录判断，无记录则转换。覆盖前需确认。" : s.request.pack ?
                 "按右键菜单完整流程生成 PNG、plist、JSON、KTX 和 META；请选择右键图集源目录。" :
                 "保存范围：游戏Resource及其子目录。输出沿用原图片名称；包含子目录时保留目录层级。转换结果与右键 PNG转KTX 一致。";
             if (!textureMode && s.config.is_object() && s.config.value("ok", false))
@@ -2522,7 +2574,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     ui::centerNextModal("确认覆盖 Texture 图片");
     if (ImGui::BeginPopupModal("确认覆盖 Texture 图片", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
         ui::updateModalCenterState("确认覆盖 Texture 图片");
-        ImGui::TextUnformatted("以下 KTX 或 META 已存在，是否覆盖并转换当前目录图片？");
+        ImGui::TextUnformatted("以下待转换图片的 KTX 或 META 已存在，是否覆盖并转换？");
         ImGui::BeginChild("texture-overwrite-list", ImVec2(0, 120 * scale), ImGuiChildFlags_Borders);
         for (const auto& path : s.textureImportPreview.value("existing", ordered_json::array())) ImGui::TextWrapped("%s", path.get<std::string>().c_str());
         ImGui::EndChild();
@@ -2688,6 +2740,7 @@ ordered_json executeEditorCommand(const std::string& command, const ordered_json
         else if(command=="atlas.rename") { if(isBrowserRoot(s,path))s.error="不能重命名资源根目录";else renamePath(path,p.at("name").get<std::string>()); }
         else if(command=="atlas.delete")deletePath(norm(textPath(path)));
         else if(command=="atlas.import" && insideAtlasRoot(path,s.textureRoot)) {
+            s.textureSelection = {}; s.textureNotice.clear();
             try {
                 const auto request=textureImportRequest(projectRoot,path,p.at("inputs").get<std::vector<std::string>>(),p.value("overwrite",false));
                 if(startTextureImport(request,false))return {{"ok",true},{"status","running"},{"path",path},{"message","Texture 转换已启动，尚未完成"}};
@@ -2799,8 +2852,11 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
 #endif
     else if (op == "atlas-cancel") { if (s.cancel) s.cancel->store(true); }
     else if (op == "atlas-wait") {
-        if (s.pending.valid() && s.pending.wait_for(std::chrono::seconds(60)) != std::future_status::ready) error = "atlas task wait timed out";
-        else poll();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (s.pending.valid()) {
+            if (s.pending.wait_until(deadline) != std::future_status::ready) { error = "atlas task wait timed out"; break; }
+            poll(); // Preflight may launch conversion, or stop at overwrite confirmation.
+        }
     } else return false;
     return true;
 }
@@ -2823,6 +2879,7 @@ ordered_json testState() {
         {"editorRoot", s.atlasRoot}, {"directories", s.atlasDirs}, {"selectedDirectory", s.selectedDir},
         {"thumbnails", s.atlasImages}, {"atlasRoot", s.atlasRoot}, {"atlasDirs", s.atlasDirs},
         {"textureRoot", s.textureRoot}, {"textureSelected", textureSelected(s)}, {"textureTask", s.textureTask},
+        {"textureScanning", s.textureScanning}, {"textureSelection", s.textureSelection}, {"textureNotice", s.textureNotice},
         {"selectedDir", s.selectedDir}, {"atlasImages", s.atlasImages},
         {"atlasSubdirs", s.atlasSubdirs}, {"selectedSubdir", s.selectedSubdir},
         {"selectedImage", s.selectedImage}, {"selectedImages", selectedThumbnailPaths(s)}, {"selectionAnchor", s.selectionAnchor},

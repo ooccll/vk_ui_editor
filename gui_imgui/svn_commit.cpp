@@ -183,12 +183,12 @@ std::optional<Info> exactInfo(const Tools& tools, const fs::path& p) {
             throw std::runtime_error("SVN info 失败：" + p.u8string() + "；" + r.error);
     return std::nullopt;
 }
-struct Status { fs::path path; std::string item, props; };
+using Status = FileStatus;
 void entries(const Xml& xml, std::vector<Status>& out, const Cancellation& cancel) {
     checkCancelled(cancel);
     if (xml.name == "entry") {
         const auto& status = xml.child("wc-status");
-        if (!status.name.empty()) out.push_back({fs::u8path(xml.attr("path")), status.attr("item"), status.attr("props")});
+        if (!status.name.empty()) out.push_back({fs::u8path(xml.attr("path")), status.attr("item"), status.attr("props"), status.attr("tree-conflicted") == "true"});
     }
     for (const auto& c : xml.children) entries(c, out, cancel);
 }
@@ -373,8 +373,8 @@ void launchUpdate(const Tools& tools, const std::vector<fs::path>& targets) {
         throw std::runtime_error("无法启动 TortoiseSVN，Win32 错误：" + std::to_string(GetLastError()));
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
 }
-Tools findTools() {
-    Tools tools{search(L"svn.exe"), findTortoise()};
+fs::path findSvn() {
+    Tools tools; tools.svn = search(L"svn.exe");
     for (const auto* env : {L"ProgramFiles", L"ProgramFiles(x86)"}) {
         wchar_t buffer[32768]; auto n = GetEnvironmentVariableW(env, buffer, 32768);
         if (!n || n >= 32768) continue;
@@ -384,6 +384,22 @@ Tools findTools() {
         }
     }
     if (tools.svn.empty()) throw std::runtime_error("未找到 svn.exe，请安装 SVN 命令行工具");
+    return tools.svn;
+}
+std::vector<FileStatus> directoryStatus(const Tools& tools, const fs::path& directory) {
+    const auto r = run(tools, {"status", "--xml", "--verbose", "--no-ignore", "--ignore-externals",
+        "--non-interactive", "--depth", "files", target(directory)});
+    if (r.code || !r.error.empty()) throw std::runtime_error("SVN status 失败：" + directory.u8string() + "；" + r.error);
+    std::vector<FileStatus> out;
+    entries(parseXml(r.out, tools.cancel), out, tools.cancel);
+    const auto root = pathKey(directory);
+    const auto found = std::find_if(out.begin(), out.end(), [&](const FileStatus& s) { return pathKey(s.path) == root; });
+    if (found == out.end() || found->item == "unversioned" || found->item == "ignored")
+        throw std::runtime_error("目录未纳入 SVN：" + directory.u8string());
+    return out;
+}
+Tools findTools() {
+    Tools tools; tools.svn = findSvn(); tools.tortoise = findTortoise();
     if (tools.tortoise.empty()) throw std::runtime_error("未找到 TortoiseProc.exe，请安装 TortoiseSVN");
     return tools;
 }
