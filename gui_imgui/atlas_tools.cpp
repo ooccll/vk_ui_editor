@@ -1624,7 +1624,10 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         s.treeScrollY = ImGui::GetScrollY();
         ImGui::EndChild(); record("atlas-directory-tree");
         ImGui::TableSetColumnIndex(1);
-        ImGui::BeginChild("atlas-editor-thumbnails", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
+        // Keep the width stable: adaptive square tiles otherwise make the scrollbar
+        // appear and disappear every frame when the content nearly fits vertically.
+        ImGui::BeginChild("atlas-editor-thumbnails", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders,
+                          ImGuiWindowFlags_AlwaysVerticalScrollbar);
         bool thumbnailPaneHovered = false;
         ImGui::BeginGroup();
         if (ui::viewButton("##atlas-grid-view", s.gridView, true)) s.gridView = true; record("atlas-view-grid");

@@ -594,12 +594,85 @@ def folder_thumbnail_menu_regression(exe):
     print("PASS folder thumbnail menus, rename, recycle, metadata and lifecycle", flush=True)
 
 
+def thumbnail_layout_stability_regression(exe):
+    project = OUT / "ThumbnailLayoutProject" / "tools" / "CocosCreator" / "project"
+    (project / "assets" / "Prefab").mkdir(parents=True, exist_ok=True)
+    folders = {}
+    for count in (0, 1, 17, 48):
+        folder = project / "UIAtlas2" / f"Images{count}"
+        folder.mkdir(parents=True, exist_ok=True)
+        for index in range(count):
+            image(folder / f"image{index:02d}.png", (80, 120, 180, 255))
+        folders[count] = folder
+
+    # At 150% scale, seventeen tiles straddle the scrollbar threshold at these
+    # dialog heights. Automatic scrollbars used to alternate tile widths every frame.
+    cases = [
+        ("critical_1380", 17, True, 96, 1980, 1380),
+        ("critical_1388", 17, True, 96, 1980, 1388),
+        ("empty", 0, True, 96, 1980, 1380),
+        ("single", 1, True, 96, 1980, 1380),
+        ("overflow", 48, True, 96, 1980, 1380),
+        ("list", 48, False, 96, 1980, 1380),
+        ("larger_tiles", 17, True, 128, 1980, 1380),
+        ("resized", 17, True, 96, 1600, 1100),
+    ]
+    actions = [
+        {"frame": 1, "op": "viewport-size", "width": 3840, "height": 2054},
+        {"frame": 2, "op": "atlas-editor-open", "directory": str(folders[17])},
+        {"frame": 3, "op": "atlas-browser-wait"},
+    ]
+    for index, (label, count, grid, size, width, height) in enumerate(cases):
+        start = 10 + index * 96
+        actions += [
+            {"frame": start, "op": "atlas-select-dir", "path": str(folders[count])},
+            {"frame": start, "op": "atlas-view", "grid": grid, "thumbnailSize": size},
+            {"frame": start, "op": "window-size", "name": "打包图集", "width": width, "height": height},
+            {"frame": start + 1, "op": "atlas-browser-wait"},
+        ]
+        actions += [{"frame": frame, "op": "atlas-checkpoint", "label": label}
+                    for frame in range(start + 30, start + 90)]
+    report = run(exe, "thumbnail_layout_stability", actions, frames=start + 92,
+                 extra=("--ui-scale", "1.5"), project=project)
+    toolbar = ("atlas-view-grid", "atlas-view-list", "atlas-thumbnail-minus",
+               "atlas-thumbnail-size", "atlas-thumbnail-plus", "atlas-add-files")
+    for label, count, grid, size, width, height in cases:
+        samples = [event for event in report["events"]
+                   if event["op"] == "atlas-checkpoint" and event["label"] == label]
+        assert len(samples) == 60, (label, len(samples))
+        assert all(b["frame"] == a["frame"] + 1 for a, b in zip(samples, samples[1:])), label
+        baseline = None
+        for sample in samples:
+            atlas, controls = sample["atlas"], sample["controls"]
+            assert not atlas["browserLoading"] and len(atlas["atlasImages"]) == count, (label, atlas)
+            assert atlas["gridView"] == grid and atlas["thumbnailSize"] == size, (label, atlas)
+            bounds = atlas["dialogBounds"]
+            assert bounds[2] - bounds[0] == width and bounds[3] - bounds[1] == height, (label, bounds)
+            tiles = {name: rect for name, rect in controls.items() if name.startswith("atlas-thumbnail:")}
+            assert len(tiles) == count, (label, tiles)
+            first_y = min((rect[1] for rect in tiles.values()), default=0)
+            columns = sum(rect[1] == first_y for rect in tiles.values())
+            layout = {"tiles": tiles, "columns": columns,
+                      "pane": controls["atlas-editor-thumbnails"],
+                      "toolbar": {name: controls[name] for name in toolbar}}
+            if baseline is None:
+                baseline = layout
+            assert layout == baseline, (label, sample["frame"], "thumbnail layout changed between frames")
+        if label == "overflow":
+            assert max(rect[3] for rect in baseline["tiles"].values()) > baseline["pane"][3], baseline
+        print("PASS thumbnail layout stable for 60 consecutive frames:", label, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor_debug.exe")
     parser.add_argument("--folder-menu-only", action="store_true")
+    parser.add_argument("--thumbnail-layout-only", action="store_true")
     args = parser.parse_args()
     exe = args.exe.resolve()
+    if args.thumbnail_layout_only:
+        thumbnail_layout_stability_regression(exe)
+        return
     if args.folder_menu_only:
         folder_thumbnail_menu_regression(exe)
         return
@@ -1172,6 +1245,7 @@ def main():
     navigation_regression(exe)
     thumbnail_navigation_regression(exe)
     folder_thumbnail_menu_regression(exe)
+    thumbnail_layout_stability_regression(exe)
     print("All atlas editor checks passed.", flush=True)
 
 
