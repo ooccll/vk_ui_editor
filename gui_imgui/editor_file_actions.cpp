@@ -11,6 +11,7 @@
 #include "editor_log.h"
 #include "editor_test_driver.h"
 #include <shobjidl.h>
+#include <sherrors.h>
 
 namespace editor {
 namespace {
@@ -51,12 +52,55 @@ std::vector<fs::path> pairedPaths(const fs::path& path) {
     return paths;
 }
 
+std::string recycleError(const char* stage, const fs::path& path, HRESULT hr) {
+    wchar_t message[2048]{};
+    DWORD count = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+        nullptr, static_cast<DWORD>(hr), 0, message, static_cast<DWORD>(std::size(message)), nullptr);
+    if (!count) {
+        DWORD systemCode = HRESULT_FACILITY(hr) == FACILITY_WIN32 ? HRESULT_CODE(hr) : 0;
+        // Shell copy-engine HRESULTs are absent from the system message table.
+        // Preserve the original HRESULT while explaining known Win32 causes.
+        switch (hr) {
+        case COPYENGINE_E_SHARING_VIOLATION_SRC: case COPYENGINE_E_SHARING_VIOLATION_DEST:
+            systemCode = ERROR_SHARING_VIOLATION; break;
+        case COPYENGINE_E_ACCESS_DENIED_SRC: case COPYENGINE_E_ACCESS_DENIED_DEST:
+            systemCode = ERROR_ACCESS_DENIED; break;
+        case COPYENGINE_E_PATH_NOT_FOUND_SRC: case COPYENGINE_E_PATH_NOT_FOUND_DEST:
+            systemCode = ERROR_PATH_NOT_FOUND; break;
+        }
+        if (systemCode) count = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+            nullptr, systemCode, 0, message, static_cast<DWORD>(std::size(message)), nullptr);
+    }
+    while (count && (message[count - 1] == L'\r' || message[count - 1] == L'\n' || message[count - 1] == L' ')) --count;
+    std::string explanation = "系统未提供错误说明";
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, message, static_cast<int>(count), nullptr, 0, nullptr, nullptr);
+    if (bytes > 0) {
+        explanation.resize(bytes);
+        WideCharToMultiByte(CP_UTF8, 0, message, static_cast<int>(count), explanation.data(), bytes, nullptr, nullptr);
+    }
+    char code[11];
+    std::snprintf(code, sizeof(code), "0x%08lX", static_cast<unsigned long>(hr));
+    return std::string(stage) + "：" + path.u8string() + "\n错误码 " + code + "：" + explanation;
+}
+
 // Never permit the shell's permanent-delete fallback. A callback without the
 // recycle flag cancels the entire operation, including oversized/remote items.
 class RecycleSink final : public IFileOperationProgressSink {
     LONG refs = 1;
 public:
     HRESULT outcome = S_OK;
+    fs::path failedPath;
+    HRESULT rememberFailure(HRESULT hr, IShellItem* item = nullptr) {
+        if (FAILED(hr) && SUCCEEDED(outcome)) {
+            outcome = hr;
+            PWSTR name = nullptr;
+            if (item && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &name))) {
+                failedPath = name;
+                CoTaskMemFree(name);
+            }
+        }
+        return hr;
+    }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
@@ -66,18 +110,18 @@ public:
     ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs); }
     ULONG STDMETHODCALLTYPE Release() override { const auto n = InterlockedDecrement(&refs); if (!n) delete this; return n; }
     HRESULT STDMETHODCALLTYPE StartOperations() override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE FinishOperations(HRESULT hr) override { if (FAILED(hr)) outcome = hr; return S_OK; }
+    HRESULT STDMETHODCALLTYPE FinishOperations(HRESULT hr) override { rememberFailure(hr); return S_OK; }
     HRESULT STDMETHODCALLTYPE PreRenameItem(DWORD, IShellItem*, LPCWSTR) override { return E_ABORT; }
     HRESULT STDMETHODCALLTYPE PostRenameItem(DWORD, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE PreMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return E_ABORT; }
     HRESULT STDMETHODCALLTYPE PostMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE PreCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return E_ABORT; }
     HRESULT STDMETHODCALLTYPE PostCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE PreDeleteItem(DWORD flags, IShellItem*) override {
-        if (!(flags & TSF_DELETE_RECYCLE_IF_POSSIBLE)) return outcome = E_ABORT;
+    HRESULT STDMETHODCALLTYPE PreDeleteItem(DWORD flags, IShellItem* item) override {
+        if (!(flags & TSF_DELETE_RECYCLE_IF_POSSIBLE)) return rememberFailure(E_ABORT, item);
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE PostDeleteItem(DWORD, IShellItem*, HRESULT hr, IShellItem*) override { if (FAILED(hr)) outcome = hr; return S_OK; }
+    HRESULT STDMETHODCALLTYPE PostDeleteItem(DWORD, IShellItem* item, HRESULT hr, IShellItem*) override { rememberFailure(hr, item); return S_OK; }
     HRESULT STDMETHODCALLTYPE PreNewItem(DWORD, IShellItem*, LPCWSTR) override { return E_ABORT; }
     HRESULT STDMETHODCALLTYPE PostNewItem(DWORD, IShellItem*, LPCWSTR, LPCWSTR, DWORD, HRESULT, IShellItem*) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE UpdateProgress(UINT, UINT) override { return S_OK; }
@@ -86,27 +130,54 @@ public:
     HRESULT STDMETHODCALLTYPE ResumeTimer() override { return S_OK; }
 };
 void recycle(HWND window, const std::vector<fs::path>& paths) {
+    if (paths.empty()) return;
+    std::vector<fs::path> nativePaths;
+    nativePaths.reserve(paths.size());
+    for (const auto& path : paths) {
+        // std::filesystem accepts '/', but Shell parsing rejects it with
+        // E_INVALIDARG. Normalize only this boundary, including .meta sidecars.
+        std::error_code ec;
+        auto native = fs::absolute(path, ec);
+        if (ec) throw std::runtime_error(recycleError("解析目标路径失败", path, HRESULT_FROM_WIN32(ec.value())));
+        native = native.lexically_normal();
+        native.make_preferred();
+        nativePaths.push_back(std::move(native));
+    }
+    auto failedPath = nativePaths.front();
+    const char* stage = "初始化回收操作失败";
     const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) throw std::runtime_error(recycleError(stage, failedPath, init));
     IFileOperation* operation = nullptr;
     auto* sink = new RecycleSink;
     HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&operation));
     if (SUCCEEDED(hr)) hr = operation->SetOwnerWindow(window);
     // FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE; numeric flags also work with older SDK headers.
     if (SUCCEEDED(hr)) hr = operation->SetOperationFlags(FOF_NOERRORUI | FOF_SILENT | FOF_NOCONFIRMATION | 0x00080000 | 0x00100000);
-    for (const auto& path : paths) {
+    for (const auto& path : nativePaths) {
         if (FAILED(hr)) break;
+        failedPath = path;
         IShellItem* item = nullptr;
+        stage = "解析目标路径失败";
         hr = SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item));
-        if (SUCCEEDED(hr)) { hr = operation->DeleteItem(item, sink); item->Release(); }
+        if (SUCCEEDED(hr)) { stage = "准备回收失败"; hr = operation->DeleteItem(item, sink); item->Release(); }
     }
-    if (SUCCEEDED(hr)) hr = operation->PerformOperations();
+    if (SUCCEEDED(hr)) { stage = "执行回收失败"; failedPath = nativePaths.front(); hr = operation->PerformOperations(); }
     BOOL aborted = FALSE;
-    if (operation) { operation->GetAnyOperationsAborted(&aborted); operation->Release(); }
-    if (FAILED(sink->outcome)) hr = sink->outcome;
+    if (operation) {
+        const HRESULT status = operation->GetAnyOperationsAborted(&aborted);
+        if (SUCCEEDED(hr) && FAILED(status)) { stage = "查询回收结果失败"; hr = status; }
+        operation->Release();
+    }
+    if (FAILED(sink->outcome)) {
+        hr = sink->outcome; stage = "执行回收失败";
+        if (!sink->failedPath.empty()) failedPath = sink->failedPath;
+    }
     sink->Release();
     if (SUCCEEDED(init)) CoUninitialize();
-    if (FAILED(hr) || aborted) throw std::runtime_error("移入回收站失败或该位置不支持回收；错误码 " + std::to_string(static_cast<unsigned long>(hr)));
-    for (const auto& path : paths) if (fs::exists(path)) throw std::runtime_error("未完成回收：" + path.u8string());
+    if (aborted && SUCCEEDED(hr)) hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    if (FAILED(hr)) throw std::runtime_error(recycleError(stage, failedPath, hr));
+    for (const auto& path : nativePaths) if (fs::exists(path))
+        throw std::runtime_error(recycleError("未完成回收", path, HRESULT_FROM_WIN32(ERROR_GEN_FAILURE)));
 }
 
 bool ready(Application& app, WorkspaceState& st) {

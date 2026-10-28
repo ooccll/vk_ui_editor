@@ -174,7 +174,9 @@ def main():
     run("rename_locked_meta_rollback", lambda a, root, s: a.add("list-file-action", kind="rename", path=str(s), name="Rollback", submit=True),
         lambda r, root, s, b: (assert_unchanged(s, b), assert_no_path(root / "Rollback.prefab"), assert_error(r)), locked="meta")
     run("delete_locked_failure", delete_setup,
-        lambda r, root, s, b: (assert_unchanged(s, b), assert_error(r)), locked="file")
+        lambda r, root, s, b: (assert_unchanged(s, b), assert_recycle_error(r, s)), locked="file")
+    run("delete_locked_meta_failure", delete_setup,
+        lambda r, root, s, b: assert_recycle_error(r, Path(str(s) + ".meta")), locked="meta")
     run("root_protected", lambda a, root, s: a.add("list-file-action", kind="rename", path=str(root), name="Wrong", submit=True),
         lambda r, root, s, b: (assert_unchanged(s, b), assert_root_error(r)))
 
@@ -221,6 +223,15 @@ def assert_no_path(path):
 
 def assert_error(report):
     assert report["listFiles"]["error"], report["listFiles"]
+
+
+def assert_recycle_error(report, path):
+    assert path.exists(), path
+    error = report["listFiles"]["error"]
+    assert "执行回收失败" in error and str(path) in error, error
+    import re
+    assert re.search(r"错误码 0x[0-9A-F]{8}：\S+", error), error
+    assert "系统未提供错误说明" not in error, error
 
 
 def assert_dirty(report):
