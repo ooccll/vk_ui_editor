@@ -29,7 +29,8 @@ TortoiseProc /command:update /path:"<project>*<engine>*<client/mui>*<client/ui/S
 - 收集预制、元数据、客户端 ccreator 镜像、UUID 引用的图片/预制/动画及动画内部资源、图集配套文件和工程图集源目录。
 - 读取绑定 Lua 的资源字面量，扩展 UISystemMenuTab、UINameCardTab；不递归 PREFAB_ID/AddPrefab 动态子预制。
 - 固定附带 UISpriteNameToFileTab、PREFAB_ID、VIEW_ID、UIPrefabTab、UIViewTab 对应 Lua/Excel 文件及整个 mui/Resource 目录。
-- UUID 映射读取 library/uuid-to-mtime.json，兼容 relativePath 对象和数组格式；缺失或损坏时报错，未收录 UUID（例如内置资源）记入日志。
+- UUID 优先从 assets 下实际资源的 META 和递归 subMetas 解析；子图片定位到所属图集后收集配套文件和源目录，动画引用使用同一索引。每个工程每次任务只扫描一次，支持目录联接，按实际路径去重并避免循环，扫描可取消。
+- library/uuid-to-mtime.json 仅作兼容补充，支持 relativePath 对象和数组格式；缺少缓存不阻止 META 资源收集，损坏时记录具体路径。META 读取失败也记录路径；无法解析的 UUID 按引用文件去重提示，不推断其为内置资源。实际引用的 UUID 若对应多个不同资源，则报错列出来源和候选路径；无关资源的冲突不阻止本次收集。
 
 ## 运行依赖与边界
 

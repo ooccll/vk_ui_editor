@@ -52,10 +52,14 @@ void refs(const Json& j, std::set<std::string>& uuids, std::set<std::string>& sc
 }
 struct Collector {
     Cancellation cancel;
+    Progress progress;
     Candidates result;
     std::map<std::string, fs::path> files, dirs;
+    struct MetaResource { fs::path relative; std::string key; };
+    using MetaIndex = std::map<std::string, std::vector<MetaResource>>;
+    std::map<std::string, MetaIndex> metaIndexes;
     std::map<std::string, Json> maps;
-    std::set<std::string> seenAnims, seenLua;
+    std::set<std::string> seenAnims, seenLua, unresolved;
     fs::path project, mui;
     void file(const fs::path& p, bool meta = false) {
         checkCancelled(cancel);
@@ -100,30 +104,105 @@ struct Collector {
         if (name.rfind("uiatlas2/", 0) == 0) file(mui / rel, true);
         atlas(rel);
         if (ext == ".anim" && fs::is_regular_file(p) && seenAnims.insert(pathKey(p)).second) {
-            std::set<std::string> ids, scripts; refs(json(p, cancel), ids, scripts, cancel); resolve(ids);
+            std::set<std::string> ids, scripts; refs(json(p, cancel), ids, scripts, cancel); resolve(ids, p);
         }
     }
-    void resolve(const std::set<std::string>& ids) {
-        if (ids.empty()) return;
+    void indexMeta(const Json& meta, const MetaResource& resource, MetaIndex& index) {
+        checkCancelled(cancel);
+        if (!meta.is_object()) return;
+        const auto uuid = meta.find("uuid");
+        if (uuid != meta.end() && uuid->is_string() && !uuid->get_ref<const std::string&>().empty()) {
+            auto& resources = index[uuid->get<std::string>()];
+            if (std::none_of(resources.begin(), resources.end(), [&](const MetaResource& r) { return r.key == resource.key; }))
+                resources.push_back(resource);
+        }
+        const auto children = meta.find("subMetas");
+        if (children != meta.end() && children->is_object())
+            for (const auto& child : *children) indexMeta(child, resource, index);
+    }
+    const MetaIndex& metaIndex() {
+        const auto key = pathKey(project);
+        auto existing = metaIndexes.find(key);
+        if (existing != metaIndexes.end()) return existing->second;
+        if (progress) progress("正在扫描资源 META…");
+        MetaIndex index;
+        const auto root = project / "assets";
+        std::set<std::string> visited, seenMetas;
+        std::vector<fs::path> pending{root};
+        while (!pending.empty()) {
+            checkCancelled(cancel);
+            const auto dir = pending.back(); pending.pop_back();
+            if (!visited.insert(pathKey(dir)).second) continue;
+            // Traverse junctions explicitly, retaining assets-relative spelling for
+            // atlas companion/source discovery while deduplicating physical paths.
+            std::vector<fs::path> entries;
+            for (const auto& entry : fs::directory_iterator(dir)) {
+                checkCancelled(cancel); entries.push_back(entry.path());
+            }
+            std::sort(entries.begin(), entries.end());
+            std::vector<fs::path> subdirs;
+            for (const auto& path : entries) {
+                checkCancelled(cancel);
+                if (fs::is_directory(path)) { subdirs.push_back(path); continue; }
+                if (lower(path.extension().u8string()) != ".meta" || !fs::is_regular_file(path) ||
+                    !seenMetas.insert(pathKey(path)).second) continue;
+                auto resource = path; resource.replace_extension();
+                if (!fs::is_regular_file(resource)) continue;
+                Json meta;
+                try {
+                    meta = json(path, cancel);
+                    if (!meta.is_object()) throw std::runtime_error("META 必须是对象：" + path.u8string());
+                } catch (const Cancelled&) { throw; }
+                  catch (const std::exception& e) { result.log.push_back("META 索引读取失败：" + std::string(e.what())); continue; }
+                indexMeta(meta, {resource.lexically_relative(root), pathKey(resource)}, index);
+            }
+            pending.insert(pending.end(), subdirs.rbegin(), subdirs.rend());
+        }
+        return metaIndexes.emplace(key, std::move(index)).first->second;
+    }
+    const Json& libraryMap() {
         const auto key = pathKey(project);
         if (!maps.count(key)) {
+            auto& map = maps[key]; map = Json::object();
             const auto p = project / "library" / "uuid-to-mtime.json";
-            if (!fs::is_regular_file(p)) throw std::runtime_error("无法收集 UUID 资源，缺少映射：" + p.u8string());
-            maps[key] = json(p, cancel);
-            if (!maps[key].is_object()) throw std::runtime_error("UUID 映射格式无效：" + p.u8string());
+            if (fs::is_regular_file(p)) {
+                try {
+                    auto value = json(p, cancel);
+                    if (!value.is_object()) throw std::runtime_error("UUID 映射格式无效：" + p.u8string());
+                    map = std::move(value);
+                } catch (const Cancelled&) { throw; }
+                  catch (const std::exception& e) { result.log.push_back("无法读取兼容 UUID 映射：" + std::string(e.what())); }
+            }
         }
-        const auto& map = maps.at(key);
+        return maps.at(key);
+    }
+    void resolve(const std::set<std::string>& ids, const fs::path& source) {
+        if (ids.empty()) return;
+        const auto& index = metaIndex();
         for (const auto& id : ids) {
             checkCancelled(cancel);
-            auto it = map.find(id);
-            if (it == map.end()) {
-                result.log.push_back("UUID 未收录（可能为内置资源）：" + id); continue;
+            const auto found = index.find(id);
+            if (found != index.end()) {
+                if (found->second.size() > 1) {
+                    std::string message = "UUID 对应多个资源：" + id + "；引用文件：" + source.u8string();
+                    for (const auto& resource : found->second) message += "；" + (project / "assets" / resource.relative).u8string();
+                    throw std::runtime_error(message);
+                }
+                asset(found->second.front().relative); continue;
             }
+            const auto& map = libraryMap();
+            const auto it = map.find(id);
             std::string rel;
-            if (it->is_object() && it->contains("relativePath") && (*it)["relativePath"].is_string()) rel = (*it)["relativePath"].get<std::string>();
-            else if (it->is_array() && it->size() >= 2 && (*it)[1].is_string()) rel = (*it)[1].get<std::string>();
-            else throw std::runtime_error("UUID 映射条目格式无效：" + id);
-            if (!rel.empty()) asset(relativePath(rel));
+            if (it != map.end()) {
+                if (it->is_object() && it->contains("relativePath") && (*it)["relativePath"].is_string()) rel = (*it)["relativePath"].get<std::string>();
+                else if (it->is_array() && it->size() >= 2 && (*it)[1].is_string()) rel = (*it)[1].get<std::string>();
+                else throw std::runtime_error("UUID 映射条目格式无效：" + id);
+            }
+            if (!rel.empty() && fs::is_regular_file(project / "assets" / relativePath(rel))) {
+                asset(relativePath(rel)); continue;
+            }
+            if (unresolved.insert(pathKey(source) + "\n" + id).second)
+                result.log.push_back("UUID 无法解析：" + id + "；引用文件：" + source.u8string());
         }
     }
     void lua(const fs::path& p) {
@@ -150,7 +229,7 @@ struct Collector {
         auto mirror = mui / p.lexically_relative(project / "assets"); mirror += L".ccreator";
         file(mirror);
         if (!fs::is_regular_file(mirror)) throw std::runtime_error("缺少预制镜像：" + mirror.u8string());
-        std::set<std::string> ids, scripts; refs(json(p, cancel), ids, scripts, cancel); resolve(ids);
+        std::set<std::string> ids, scripts; refs(json(p, cancel), ids, scripts, cancel); resolve(ids, p);
         for (const auto& s : scripts) if (lower(fs::u8path(s).extension().u8string()) == ".lua") lua(mui / relativePath(s));
         for (const auto* rel : {"Lua/Tab/UISpriteNameToFileTab.lua", "Lua/Def/PREFAB_ID.lua", "Lua/Def/VIEW_ID.lua",
                                "Lua/Tab/UIPrefabTab.lua", "Lua/Tab/UIViewTab.lua", "Tab/UIViewTab.xls", "Tab/UIPrefabTab.xls"})
@@ -167,7 +246,7 @@ std::string pathKey(const fs::path& p) {
 Candidates collect(const std::vector<fs::path>& prefabs, const Progress& progress, const Cancellation& cancel) {
     checkCancelled(cancel);
     if (progress) progress("正在收集关联资源…");
-    Collector c; c.cancel = cancel; std::set<std::string> seen;
+    Collector c; c.cancel = cancel; c.progress = progress; std::set<std::string> seen;
     for (const auto& p : prefabs) if (seen.insert(pathKey(p)).second) {
         const auto path = fs::absolute(p).lexically_normal();
         c.prefab(path);

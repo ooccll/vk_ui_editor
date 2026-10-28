@@ -27,6 +27,107 @@ def write(path, text='fixture'):
     return path
 
 
+def check_meta_collection(run, tmp):
+    project = tmp / 'META 工程/tools/CocosCreator/project'
+    assets = project / 'assets'
+    mui = project.parents[2] / 'client/mui'
+    prefab = write(assets / 'Prefab/Test.prefab', [
+        {'__uuid__': uid} for uid in ('frame', 'frame', 'nested-frame', 'texture-frame', 'anim',
+                                     'legacy-object', 'legacy-array', 'missing', 'missing', 'stale')])
+    write(mui / 'Prefab/Test.prefab.ccreator')
+    atlas = write(mui / 'UIAtlas2/Panel.plist')
+    atlas_meta = write(Path(str(atlas) + '.meta'), {'uuid': 'atlas', 'subMetas': {
+        'sprite.png': {'uuid': 'frame', 'subMetas': {'nested': {'uuid': 'nested-frame'}}}}})
+    companions = {atlas, atlas_meta}
+    for ext in ('.png', '.json', '.ktx'):
+        resource = write(atlas.with_suffix(ext))
+        companions.update((resource, write(Path(str(resource) + '.meta'), {'uuid': 'panel' + ext})))
+    source = write(project / 'UIAtlas2/Panel/source.png')
+    texture = write(assets / 'Texture/独立.png')
+    texture_meta = write(Path(str(texture) + '.meta'), {'uuid': 'texture', 'subMetas': {
+        'sprite': {'uuid': 'texture-frame'}}})
+    anim = write(assets / 'Animation/Test.anim', [{'__uuid__': uid} for uid in ('frame', 'anim', 'missing-anim')])
+    write(Path(str(anim) + '.meta'), {'uuid': 'anim'})
+    old_object = write(assets / 'Legacy/object.png')
+    old_array = write(assets / 'Legacy/array.png')
+    unrelated = write(assets / 'Unrelated/no.png')
+    write(Path(str(unrelated) + '.meta'), {'uuid': 'unrelated'})
+    mapping = write(project / 'library/uuid-to-mtime.json', {
+        'frame': {'relativePath': 'Unrelated/no.png'},  # Actual META takes precedence.
+        'legacy-object': {'relativePath': 'assets/Legacy/object.png'},
+        'legacy-array': [0, 'Legacy/array.png'], 'stale': [0, 'Legacy/deleted.png']})
+    index = write(mui / 'Lua/Tab/UISpriteNameToFileTab.lua', 'unchanged game mapping')
+    bad_asset = write(assets / 'Unrelated/bad.png')
+    bad_meta = write(Path(str(bad_asset) + '.meta'), '{broken')
+    clashes = [write(assets / ('Unrelated/' + name + '.png')) for name in ('duplicate-a', 'duplicate-b')]
+    for path in clashes:
+        write(Path(str(path) + '.meta'), {'uuid': 'conflict'})
+
+    # Mount the real game atlas directory, alias it, and include a directory cycle.
+    # Remove junctions explicitly before TemporaryDirectory cleanup.
+    junctions = []
+    try:
+        for link, target in ((assets / 'UIAtlas2', mui / 'UIAtlas2'),
+                             (assets / 'ZZAtlasAlias', mui / 'UIAtlas2'),
+                             (mui / 'UIAtlas2/loop', assets)):
+            command('cmd', '/c', 'mklink', '/J', link, target)
+            junctions.append(link)
+        before = {path: path.read_bytes() for path in (prefab, atlas_meta, mapping, index)}
+        result = run(prefabs=[prefab, prefab])
+        assert result['ok'], result
+        files = {Path(path).resolve() for path in result['files']}
+        assert companions | {texture, texture_meta, anim, old_object, old_array} <= files, result
+        assert source.parent in set(map(Path, result['directories']))
+        assert unrelated not in files and not (set(clashes) & files)
+        assert len(files) == len(result['files'])
+        missing = [line for line in result['log'] if line.startswith('UUID 无法解析：')]
+        assert len(missing) == 3 and all('引用文件：' in line for line in missing), missing
+        assert any('missing-anim；' in line and str(anim) in line for line in missing), missing
+        assert any('missing；' in line and str(prefab) in line for line in missing), missing
+        assert sum(str(bad_meta) in line for line in result['log']) == 1
+        assert sum(text == '正在扫描资源 META…' for _, text in result['progress']) == 1
+        assert all(path.read_bytes() == data for path, data in before.items())
+
+        stopped = run(prefabs=[prefab], cancel_progress='扫描资源 META')
+        assert stopped.get('cancelled'), stopped
+        conflict_prefab = write(assets / 'Prefab/Conflict.prefab', [{'__uuid__': 'conflict'}])
+        write(mui / 'Prefab/Conflict.prefab.ccreator')
+        conflict = run(prefabs=[conflict_prefab])
+        assert not conflict['ok'] and 'UUID 对应多个资源：conflict' in conflict['error'], conflict
+        assert all(str(path) in conflict['error'] for path in [conflict_prefab, *clashes]), conflict
+
+        mapping.unlink()
+        without_library = run(prefabs=[prefab])
+        assert without_library['ok'], without_library
+        assert companions | {texture, anim} <= {Path(path).resolve() for path in without_library['files']}
+        assert sum(line.startswith('UUID 无法解析：') for line in without_library['log']) == 5
+        write(mapping, '{broken')
+        damaged_library = run(prefabs=[prefab])
+        assert damaged_library['ok'], damaged_library
+        assert sum('无法读取兼容 UUID 映射' in line for line in damaged_library['log']) == 1
+
+        # Fresh task observes changed metadata; it must not reuse a process/global index.
+        write(atlas_meta, {'uuid': 'atlas', 'subMetas': {'new.png': {'uuid': 'new-frame'}}})
+        write(prefab, [{'__uuid__': 'new-frame'}, {'__uuid__': 'atlas'}, {'__uuid__': 'texture'}])
+        fresh = run(prefabs=[prefab])
+        assert fresh['ok'] and not any('UUID 无法解析' in line for line in fresh['log']), fresh
+        assert companions | {texture} <= {Path(path).resolve() for path in fresh['files']}
+
+        # A second project can legitimately use the same UUID for a different asset.
+        other_project = tmp / '第二工程/tools/CocosCreator/project'
+        other_prefab = write(other_project / 'assets/Prefab/Test.prefab', [{'__uuid__': 'new-frame'}])
+        other_image = write(other_project / 'assets/Texture/Other.png')
+        write(Path(str(other_image) + '.meta'), {'uuid': 'new-frame'})
+        write(other_project.parents[2] / 'client/mui/Prefab/Test.prefab.ccreator')
+        mixed = run(prefabs=[prefab, other_prefab])
+        assert mixed['ok'] and other_image in set(map(Path, mixed['files'])), mixed
+        assert sum(text == '正在扫描资源 META…' for _, text in mixed['progress']) == 2
+    finally:
+        for link in reversed(junctions):
+            link.rmdir()
+    print('PASS META priority, atlas companions, texture/animation references, junctions, cycles, diagnostics, cancellation and project isolation')
+
+
 def main():
     base = ROOT / 'tests/out'
     base.mkdir(parents=True, exist_ok=True)
@@ -45,6 +146,7 @@ def main():
             command(SVN, 'checkout', repo.as_uri(), checkout)
             return checkout
 
+        check_meta_collection(run, tmp)
         checkout = wc('工作 副本')
         project = checkout / 'tools/CocosCreator/project'
         assets = project / 'assets'
@@ -105,7 +207,8 @@ def main():
         assert mixed['ok'] and len(mixed['groups']) == 2, mixed
         mapping.unlink()
         badmap = run(prefabs=[prefab])
-        assert not badmap['ok'] and '缺少映射' in badmap['error'], badmap
+        assert badmap['ok'] and any('UUID 无法解析：anim；' in line for line in badmap['log']), badmap
+        assert image in set(map(Path, badmap['files'])), badmap
         # Verify the actual CreateProcess argument boundary and UTF-16 no-BOM path file.
         launch_log = tmp / 'launch.json'
         os.environ['SVN_TEST_LAUNCH_LOG'] = str(launch_log)
