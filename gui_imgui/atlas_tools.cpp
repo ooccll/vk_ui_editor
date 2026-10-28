@@ -1590,10 +1590,13 @@ float atlasFooterHeight(State& s, float width) {
 }
 // Thumbnail context menu. Del/F2 mirror the shortcuts of the thumbnail pane, so
 // the right-click menu advertises them instead of the folder shortcut.
-void drawThumbnailMenu(const std::string& imagePath) {
+void drawThumbnailMenu(const std::string& imagePath, const Record& record) {
     if (!ImGui::BeginPopupContextItem("##atlas-image-menu")) return;
     if (ImGui::MenuItem("删除", "Del")) openDelete(imagePath);
     if (ImGui::MenuItem("重命名", "F2")) openRename(imagePath);
+    ImGui::Separator();
+    if (ImGui::MenuItem("打开所在目录")) openExplorer(imagePath);
+    record("atlas-image-open-directory-menu");
     ImGui::EndPopup();
 }
 // Return an action for the caller to apply after the thumbnail traversal.
@@ -1768,7 +1771,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                     record(("atlas-thumbnail:" + imagePath).c_str());
                     if (selected) record("atlas-thumbnail-selected");
                     if (selected && s.selectedImages.size() > 1) record("atlas-thumbnail-multi-selected");
-                    drawThumbnailMenu(imagePath);
+                    drawThumbnailMenu(imagePath, record);
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
@@ -1844,7 +1847,7 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
                 }
                 if (selected) record("atlas-thumbnail-selected");
                 if (selected && s.selectedImages.size() > 1) record("atlas-thumbnail-multi-selected");
-                drawThumbnailMenu(imagePath);
+                drawThumbnailMenu(imagePath, record);
                 ImGui::PopID(); record("atlas-thumbnail"); record(("atlas-thumbnail:" + imagePath).c_str());
             }
         }

@@ -465,6 +465,47 @@ def thumbnail_navigation_regression(exe):
 
 
 
+def thumbnail_open_directory_regression(exe):
+    import uuid
+    from gui_workspace_tabs import right_click
+
+    project = OUT / ("ImageMenuProject_" + uuid.uuid4().hex[:8]) / "tools/CocosCreator/project"
+    (project / "assets/Prefab").mkdir(parents=True)
+    directory = project / "UIAtlas2/中文 目录"
+    paths = [directory / name for name in ("a 已选.png", "b 多选.png", "c 右键目标.png")]
+    for index, path in enumerate(paths):
+        image(path, (40 + index * 50, 80, 150, 255))
+
+    for grid in (True, False):
+        opening = [
+            {"frame": 2, "op": "atlas-editor-open", "directory": str(directory)},
+            {"frame": 4, "op": "atlas-browser-wait"},
+            {"frame": 6, "op": "atlas-view", "grid": grid},
+        ]
+        for selection in ("none", "other", "multi"):
+            actions = list(opening)
+            selected = []
+            if selection != "none":
+                actions += click(12, "atlas-thumbnail:" + str(paths[0]))
+                selected.append(str(paths[0]))
+            if selection == "multi":
+                actions += modified_click(18, "atlas-thumbnail:" + str(paths[1]), "ctrl")
+                selected.append(str(paths[1]))
+            report = run(exe, f"thumbnail_open_directory_{grid}_{selection}", actions +
+                         right_click(26, "atlas-thumbnail:" + str(paths[2])) +
+                         click(32, "atlas-image-open-directory-menu"), frames=38, project=project)
+            atlas = report["atlas"]
+            assert Path(atlas["lastExplorerPath"]).resolve() == paths[2].resolve(), atlas
+            assert atlas["selectedImages"] == selected and atlas["open"], atlas
+            assert all(path.is_file() for path in paths)
+
+        # The existing header action still follows the selected image.
+        header = run(exe, f"thumbnail_header_open_directory_{grid}", opening +
+                     click(12, "atlas-thumbnail:" + str(paths[0])) +
+                     click(18, "atlas-open-active-path"), frames=24, project=project)
+        assert Path(header["atlas"]["lastExplorerPath"]).resolve() == paths[0].resolve()
+
+
 def folder_thumbnail_menu_regression(exe):
     import uuid
     from gui_workspace_tabs import right_click
@@ -668,8 +709,12 @@ def main():
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui" / "build" / "vk_ui_editor_debug.exe")
     parser.add_argument("--folder-menu-only", action="store_true")
     parser.add_argument("--thumbnail-layout-only", action="store_true")
+    parser.add_argument("--thumbnail-open-directory-only", action="store_true")
     args = parser.parse_args()
     exe = args.exe.resolve()
+    if args.thumbnail_open_directory_only:
+        thumbnail_open_directory_regression(exe)
+        return
     if args.thumbnail_layout_only:
         thumbnail_layout_stability_regression(exe)
         return
@@ -1242,6 +1287,7 @@ def main():
     assert lazy["atlas"]["thumbnailLoaded"] <= 6, lazy["atlas"]
     assert lazy["atlas"]["thumbnailQueued"] < 80, lazy["atlas"]
     thumbnail_selection_regression(exe)
+    thumbnail_open_directory_regression(exe)
     navigation_regression(exe)
     thumbnail_navigation_regression(exe)
     folder_thumbnail_menu_regression(exe)
