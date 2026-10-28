@@ -101,8 +101,8 @@ def main():
     args = parser.parse_args()
     paths = setup()
 
-    def run(name, actions=(), scale=1, source_data=None):
-        return ui.run(args.exe, name, OPEN + list(actions), scale=scale, frames=240, data=data() if source_data is None else source_data)
+    def run(name, actions=(), scale=1, source_data=None, frames=240):
+        return ui.run(args.exe, name, OPEN + list(actions), scale=scale, frames=frames, data=data() if source_data is None else source_data)
 
     current, before, after = run("font_current")
     unchanged(current, before, after)
@@ -169,7 +169,9 @@ def main():
     assert cleared["picker"]["search"] == "" and cleared["picker"]["pending"] == {"__uuid__": resource_id("DigitA.fnt")}
     for target, expected in [("reference-copy-path", str(paths["DigitB.fnt"]).replace("/", "\\")),
                              ("reference-copy-uuid", resource_id("DigitB.fnt"))]:
-        copied, before, after = run("font_" + target, choose("DigitB.fnt") + ui.click(100, "reference-details") + ui.click(120, target))
+        # The success tip lasts two seconds; capture shortly after the click,
+        # rather than 120 more frames later (which can outlive it at 60 Hz).
+        copied, before, after = run("font_" + target, choose("DigitB.fnt") + ui.click(100, "reference-details") + ui.click(120, target), frames=132)
         unchanged(copied, before, after)
         assert copied["clipboard"] == expected
         assert copied["picker"]["copyTip"] == "已成功复制：" + expected

@@ -1955,7 +1955,6 @@ void Inspector::drawReferenceDropChoice() {
     const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
     confirm = confirm || clicked == 0;
     const bool cancel = clicked == 1 || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-    if (choice.pending >= 0 && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) confirm = true;
     if (cancel || confirm) {
         if (confirm && !cancel) queue(choice.owner, choice.path, mkRef(choice.pending), choice.luaArrayMember);
         choice = ReferenceDropChoice{}; ImGui::CloseCurrentPopup();
@@ -2955,7 +2954,8 @@ void Inspector::pickerFooter(bool confirm, bool cancel) {
         {"确定", "reference-confirm", ui::kPrimaryButton},
         {"取消", "reference-close"},
     };
-    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons,
+        {0, picker_.nineSliceInputConsumed ? ui::DialogEnterPolicy::Disabled : ui::DialogEnterPolicy::RespectInput});
     confirm = confirm || clicked == 0;
     cancel = cancel || clicked == 1;
     if (cancel || confirm) { closePicker(confirm && !cancel); ImGui::CloseCurrentPopup(); }
@@ -3175,11 +3175,10 @@ void Inspector::fontPicker() {
         }
     }
     // 搜索框里按回车只刷新结果；只有搜索框没在编辑时，回车才落到「确定」上。
-    if (searchActive && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+    if (searchActive && !picker_.nineSliceInputConsumed && ui::consumeModalInputEnter()) {
         picker_.scrollTop = true;
         picker_.scrollSelection = false;
-    } else if (!ImGui::IsAnyItemActive() && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
-               (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
+    }
     pickerFooter(confirm, cancel);
     ImGui::EndPopup();
 }
@@ -3451,9 +3450,9 @@ void Inspector::legacyReferencePicker() {
         confirm = confirm || clicked == 0;
         cancel = cancel || clicked == 1;
         // 搜索框里按回车只刷新结果；只有搜索框没在编辑时，回车才落到「确定」上。
-        if (searchActive && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+        if (searchActive && ui::consumeModalInputEnter()) {
             picker_.scrollTop = true; picker_.scrollSelection = false;
-        } else if (!ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) confirm = true;
+        }
         if (cancel || confirm) { closePicker(confirm && !cancel); ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
         return;
@@ -3552,7 +3551,7 @@ void Inspector::legacyReferencePicker() {
     };
     const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
     // 搜索框里按回车只刷新结果，不选中也不关闭弹窗。
-    if (searchActive && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+    if (searchActive && ui::consumeModalInputEnter()) {
         picker_.scrollTop = true; picker_.scrollSelection = false;
     }
     if (clicked == 1) { closePicker(false); ImGui::CloseCurrentPopup(); }
@@ -3908,11 +3907,10 @@ void Inspector::spritePicker() {
             picker_.scrollSelection = true;
         }
     }
-    if (searchActive && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+    if (searchActive && !picker_.nineSliceInputConsumed && ui::consumeModalInputEnter()) {
         picker_.scrollTop = true;
         picker_.scrollSelection = false;
-    } else if (!ImGui::IsAnyItemActive() && !picker_.nineSliceInputConsumed && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
-               (selectedIndex >= 0 || picker_.pending.is_null())) confirm = true;
+    }
     pickerFooter(confirm, cancel);
     ImGui::EndPopup();
 }

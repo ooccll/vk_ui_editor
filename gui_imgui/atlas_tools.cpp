@@ -2569,7 +2569,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             {"新建", "atlas-new-directory-confirm", ui::kPrimaryButton},
             {"取消", "atlas-new-directory-cancel"}
         };
-        const int choice = ui::dialogButtons(record, buttons);
+        const int choice = ui::dialogButtons(record, buttons, {0, ui::DialogEnterPolicy::ConfirmSingleLine});
         if (choice == 0) {
             if (createAtlasDirectory(s.newDirectoryParent, s.newDirectoryName.data())) {
                 changed = true;
@@ -2618,7 +2618,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::InputText("新名称", s.renameName.data(), s.renameName.size());
         record("atlas-rename-name");
         const ui::DialogButton buttons[] = {{"确定", "atlas-rename-confirm", ui::kPrimaryButton}, {"取消", "atlas-rename-cancel"}};
-        const int choice = ui::dialogButtons(record, buttons);
+        const int choice = ui::dialogButtons(record, buttons, {0, ui::DialogEnterPolicy::ConfirmSingleLine});
         if (choice == 0) { renamePath(s.renamePath, s.renameName.data()); refreshAtlasImages(); changed = true; ImGui::CloseCurrentPopup(); }
         if (choice == 1) { s.renamePath.clear(); ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();

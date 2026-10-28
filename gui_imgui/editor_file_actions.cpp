@@ -408,7 +408,7 @@ void processListFileActions(Application& app, WorkspaceState& st) {
     ImGui::TextWrapped("%s", a.path.c_str());
     if (a.kind == "create") {
         if (a.focus) { ImGui::SetKeyboardFocusHere(); a.focus = false; }
-        if (ImGui::InputText("名称", a.name.data(), a.name.size(), ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue)) a.submit = true;
+        ImGui::InputText("名称", a.name.data(), a.name.size(), ImGuiInputTextFlags_AutoSelectAll);
         recordUiControl(st, "result-new-folder-name");
     } else {
         std::error_code ec;
@@ -431,7 +431,8 @@ void processListFileActions(Application& app, WorkspaceState& st) {
         if (choice == 2 || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { a = {}; ImGui::CloseCurrentPopup(); }
     } else {
         const ui::DialogButton buttons[] = {{"确定", "result-file-confirm", ui::kPrimaryButton}, {"取消", "result-file-cancel"}};
-        const int choice = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons);
+        const int choice = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons,
+            {0, a.kind == "create" ? ui::DialogEnterPolicy::ConfirmSingleLine : ui::DialogEnterPolicy::RespectInput});
         if (choice == 1 || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { a = {}; ImGui::CloseCurrentPopup(); }
         else if (choice == 0 || a.submit || a.confirmed) {
             a.submit = false;

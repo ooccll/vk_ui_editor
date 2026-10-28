@@ -1,6 +1,7 @@
 #pragma once
 
 #include "imgui.h"
+#include "imgui_internal.h"
 #include <algorithm>
 #include <cstddef>
 #include <unordered_map>
@@ -81,6 +82,76 @@ struct DialogButton {
     float width = 0.0f;
 };
 
+enum class DialogEnterPolicy { RespectInput, ConfirmSingleLine, Disabled };
+struct DialogOptions {
+    int primaryIndex = 0; // -1: no default action (e.g. a running task's Stop button).
+    DialogEnterPolicy enter = DialogEnterPolicy::RespectInput;
+};
+
+struct ModalEnterFrame {
+    ImGuiContext* context = nullptr;
+    int frame = -1, openedFrame = -1;
+    ImGuiID popup = 0, active = 0;
+    bool pressed = false, consumed = false, textInput = false, multiline = false;
+};
+inline ModalEnterFrame& modalEnterFrame() {
+    static ModalEnterFrame state;
+    return state;
+}
+
+// Called once after NewFrame, before any dialog/input is drawn. In particular,
+// InputText may release its ActiveId on Enter; that must not turn a search or
+// multiline edit into a dialog confirmation later in the same frame.
+inline void beginModalEnterFrame(bool imeBlocked) {
+    auto& g = *ImGui::GetCurrentContext();
+    auto& state = modalEnterFrame();
+    state = {};
+    state.context = &g; state.frame = g.FrameCount;
+    state.active = g.ActiveId;
+    state.textInput = g.ActiveId != 0 && g.InputTextState.ID == g.ActiveId;
+    state.multiline = state.textInput && (g.InputTextState.Flags & ImGuiInputTextFlags_Multiline);
+    const auto& io = ImGui::GetIO();
+    state.pressed = !imeBlocked && !io.AppFocusLost && !io.KeyCtrl && !io.KeyShift && !io.KeyAlt && !io.KeySuper &&
+        (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
+    if (!g.OpenPopupStack.empty()) {
+        const auto& popup = g.OpenPopupStack.back();
+        if (popup.Window && (popup.Window->Flags & ImGuiWindowFlags_Modal)) {
+            state.popup = popup.PopupId; state.openedFrame = popup.OpenFrameCount;
+        }
+    }
+}
+
+inline bool modalEnterAvailable() {
+    auto& g = *ImGui::GetCurrentContext();
+    const auto& state = modalEnterFrame();
+    if (state.context != &g || state.frame != g.FrameCount || !state.pressed || state.consumed ||
+        !state.popup || g.OpenPopupStack.empty()) return false;
+    const auto& popup = g.OpenPopupStack.back();
+    return popup.PopupId == state.popup && popup.OpenFrameCount == state.openedFrame &&
+        popup.OpenFrameCount < g.FrameCount && popup.Window && !popup.Window->Appearing &&
+        popup.Window == ImGui::GetCurrentWindow()->RootWindow;
+}
+
+// Search fields retain their own Enter action while sharing the IME, popup,
+// keypad and single-consumption guards with dialog buttons.
+inline void consumeModalEnterEvent() {
+    auto& state = modalEnterFrame();
+    state.consumed = true;
+    if (state.pressed && state.popup) {
+        // Closing a dialog restores focus immediately. Also claim the keys so
+        // ordinary editor shortcuts cannot see this press (or its repeat).
+        for (auto key : {ImGuiKey_Enter, ImGuiKey_KeypadEnter})
+            if (ImGui::GetKeyData(key)->Down)
+                ImGui::SetKeyOwner(key, state.popup, ImGuiInputFlags_LockUntilRelease);
+    }
+}
+
+inline bool consumeModalInputEnter() {
+    if (!modalEnterAvailable()) return false;
+    consumeModalEnterEvent();
+    return true;
+}
+
 // Compact grid/list toggle used by resource pickers and image browsers. Draw the
 // glyph with primitives instead of relying on a font symbol that may be missing
 // from the active CJK font.
@@ -119,7 +190,20 @@ inline float dialogButtonTextWidth(const char* label) {
 // 把按钮组整组右对齐绘制（主按钮在左、取消在右），返回被点击按钮下标，未点击返回 -1。
 // 每个按钮绘制后立即记录其矩形，保持既有控件 ID 与位置记录不变。
 template <class Record>
-int dialogButtons(Record&& record, const DialogButton* buttons, int count) {
+int dialogButtons(Record&& record, const DialogButton* buttons, int count, DialogOptions options = {}) {
+    if (count <= 0) return -1;
+    auto& state = modalEnterFrame();
+    const auto& g = *ImGui::GetCurrentContext();
+    auto allowsInput = [&](ImGuiID active, bool text, bool multiline) {
+        return active == 0 || (options.enter == DialogEnterPolicy::ConfirmSingleLine && text && !multiline);
+    };
+    const bool currentText = g.ActiveId != 0 && g.InputTextState.ID == g.ActiveId;
+    const bool inputAllowsEnter = allowsInput(state.active, state.textInput, state.multiline) &&
+        allowsInput(g.ActiveId, currentText, currentText && (g.InputTextState.Flags & ImGuiInputTextFlags_Multiline));
+    const bool enter = options.enter != DialogEnterPolicy::Disabled && options.primaryIndex >= 0 &&
+        options.primaryIndex < count && buttons[options.primaryIndex].enabled &&
+        !(ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled) &&
+        inputAllowsEnter && modalEnterAvailable();
     const ImGuiStyle& style = ImGui::GetStyle();
     auto buttonWidth = [&](const DialogButton& button) {
         return button.width > 0.0f ? button.width
@@ -144,12 +228,17 @@ int dialogButtons(Record&& record, const DialogButton* buttons, int count) {
         if (button.color) ImGui::PopStyleColor(3);
         if (button.key) record(button.key);
     }
-    return clicked;
+    if (clicked >= 0 || enter) {
+        // A clicked button can open another dialog, even in this same frame.
+        if (state.frame == ImGui::GetFrameCount()) consumeModalEnterEvent();
+        return clicked >= 0 ? clicked : options.primaryIndex;
+    }
+    return -1;
 }
 
 template <std::size_t N, class Record>
-inline int dialogButtons(Record&& record, const DialogButton (&buttons)[N]) {
-    return dialogButtons(static_cast<Record&&>(record), buttons, static_cast<int>(N));
+inline int dialogButtons(Record&& record, const DialogButton (&buttons)[N], DialogOptions options = {}) {
+    return dialogButtons(static_cast<Record&&>(record), buttons, static_cast<int>(N), options);
 }
 
 } // namespace ui

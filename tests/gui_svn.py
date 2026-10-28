@@ -131,6 +131,9 @@ def main():
                 {'frame': 14, 'op': 'svn-layout'},
                 {'frame': 16, 'op': 'svn-progress-text', 'text': ('查询多个文件\n' * 30)},
                 {'frame': 20, 'op': 'svn-layout'},
+                # Enter must not activate the only Stop button while running.
+                {'frame': 21, 'op': 'key', 'key': 'enter', 'down': True},
+                {'frame': 22, 'op': 'key', 'key': 'enter', 'down': False},
             ] + tabs.click(24, 'svn-stop') + [
                 {'frame': 28, 'op': 'wait-svn'}, {'frame': 30, 'op': 'svn-layout'},
                 {'frame': 32, 'op': 'svn-progress-text', 'result': True, 'text': '多行结果详情\n' * 30},

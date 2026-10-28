@@ -859,6 +859,7 @@ void drawWorkspaceTabs(Application& app, WorkspaceState& st) {
 }
 
 void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
+    ui::beginModalEnterFrame(aiImeEnterBlocked(app));
     initializeWorkspaces(app, fallback);
     auto& session = app.session;
     pollWorkspaceTasks(app);
