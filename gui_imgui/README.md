@@ -254,7 +254,9 @@ Creator 的 `library`。XML 形式的字体和 TiledMap 通过 Windows PowerShel
 
 ## 刷新所有 Atlas、图集打包与PNG转KTX
 
-“图集 → 刷新所有 Atlas”扫描当前工作区项目的 `assets/UIAtlas` 和 `assets/UIAtlas2`（支持目录联接），
+“图集 → 刷新所有 Atlas”先打开窗口，点击“开始刷新”后才执行任务；执行时按钮变为“取消刷新”。
+完成、失败或取消后保留结果，按钮恢复“开始刷新”，可在同一窗口再次执行；空闲时可通过右上角或 Esc 关闭窗口，执行时 Esc 请求取消。
+任务扫描当前工作区项目的 `assets/UIAtlas` 和 `assets/UIAtlas2`（支持目录联接），
 先按已打包的 PNG、PLIST 同步 Creator 元数据，再按 `.plist.meta` 中的帧信息重新生成同名游戏 JSON，并维护 JSON、已有 KTX 和图集目录的 META。最后调用当前工程原有 `Tools/SpriteNameToFile/SpriteNameToFile.exe` 生成游戏映射表，同时刷新资源选择器和所有已打开分页的预览缓存。
 当前分页自动重绘，其他分页切回时读取最新资源；未保存的编辑、选择和撤销记录保留。
 显示处理进度、成功/失败数量及失败路径，支持取消；单个图集失败保留其旧 JSON 并继续处理其他图集。

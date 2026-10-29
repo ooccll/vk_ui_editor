@@ -164,6 +164,7 @@ struct State {
     std::string lastExplorerPath;
     bool lastExplorerSelect = false;
     std::string testCancelAtStage;
+    std::shared_ptr<std::atomic<bool>> testRefreshHold = std::make_shared<std::atomic<bool>>(false);
     ordered_json progressHistory = ordered_json::array();
 #endif
     // Diagnostics for the automated tests: how many times the editor really
@@ -231,6 +232,8 @@ struct State {
 State& state() { static State s; return s; }
 bool externallyBusy = false;
 bool busy() { return state().pending.valid() || externallyBusy; }
+bool refreshRunning(const State& s) { return s.refreshing && (s.pending.valid() || (s.layoutTest && s.layoutRunning)); }
+const char* refreshActionLabel(const State& s) { return refreshRunning(s) ? "取消刷新" : "开始刷新"; }
 void openExplorer(const std::string& path, bool selectInParent = false);
 void refreshSubdirs(State& s);
 bool atlasPathLess(const std::string& a, const std::string& b);
@@ -2396,17 +2399,32 @@ void start(bool overwrite) {
     auto request = s.request; request.overwrite = overwrite;
     launchRequest(request, s.preview.value("count", 0));
 }
-void startRefresh(const std::string& projectRoot) {
+void openRefresh(const std::string& projectRoot) {
     auto& s = state();
     // A completed task must notify the UI before another job can replace its result.
     if (busy() || !s.notified) return;
+    s.openRequested = !s.refreshing || !s.open;
     s.textureTask = false;
     s.refreshing = true; s.refreshProject = projectRoot;
-    s.openRequested = true; s.result = {}; s.error.clear(); s.notified = true;
+    s.result = ordered_json::object(); s.error.clear(); s.notified = true;
+    s.layoutTest = s.layoutRunning = false;
+    s.cancel.reset();
+    { std::lock_guard<std::mutex> lock(s.mutex); s.stage = "等待开始刷新"; s.done = s.total = 0; }
+}
+void startRefresh(const std::string& projectRoot) {
+    auto& s = state();
+    if (busy() || !s.notified) return;
+    openRefresh(projectRoot);
     s.cancel = std::make_shared<std::atomic<bool>>(false); const auto cancel = s.cancel;
     { std::lock_guard<std::mutex> lock(s.mutex); s.stage = "扫描 Atlas"; s.done = s.total = 0; }
     ++s.starts;
     s.pending = std::async(std::launch::async, [projectRoot, cancel] {
+#ifdef EDITOR_ENABLE_GUI_TESTS
+        // Keep a real refresh alive across input frames so cancellation tests
+        // do not depend on project size or machine speed. Shutdown cancels it.
+        const auto hold = state().testRefreshHold;
+        while (hold->load() && !cancel->load()) Sleep(5);
+#endif
         return refreshAll(projectRoot, *cancel, [](const std::string& stage, int done, int total) {
             auto& s = state(); std::lock_guard<std::mutex> lock(s.mutex);
             s.stage = stage; s.done = done; s.total = total;
@@ -2428,7 +2446,7 @@ void menu(const Record& record, const std::string& projectRoot) {
         if (ImGui::MenuItem("图集-查看与打包", nullptr, false, !busy() || (!s.refreshing && s.request.pack))) open(true, projectRoot);
         record("menu-atlas-pack");
         // Refreshing every atlas is the rarest action, so it stays last.
-        if (ImGui::MenuItem("刷新所有 Atlas", nullptr, false, !busy() && s.notified)) startRefresh(projectRoot);
+        if (ImGui::MenuItem("刷新所有 Atlas", nullptr, false, !busy() && s.notified)) openRefresh(projectRoot);
         record("menu-atlas-refresh");
         ImGui::EndMenu();
     }
@@ -2508,7 +2526,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     }
     bool openValue = s.open;
     const ImGuiID modalId = ImGui::GetCurrentWindow()->GetID(title);
-    const bool running = busy() || (s.layoutTest && s.layoutRunning);
+    const bool running = s.refreshing ? refreshRunning(s) : busy() || (s.layoutTest && s.layoutRunning);
     const auto flags = ImGuiWindowFlags_NoSavedSettings | (s.refreshing
         ? ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
         : (s.request.pack ? ImGuiWindowFlags_None : ImGuiWindowFlags_AlwaysAutoResize));
@@ -2571,7 +2589,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         const float detailsHeight = footerY - ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y;
         if (detailsHeight > 0) {
             ImGui::BeginChild("atlas-refresh-details", ImVec2(0, detailsHeight), ImGuiChildFlags_Borders);
-            if (!running && s.result.is_object()) {
+            if (!running && s.result.is_object() && !s.result.empty()) {
                 ImGui::TextWrapped("完成 %d，失败 %d，未处理 %d", s.result.value("completed", 0), s.result.value("failed", 0), s.result.value("remaining", 0));
                 if (s.result.value("cancelled", false)) ImGui::TextUnformatted("任务已取消");
                 const auto indexStatus = s.result.value("index_status", "skipped");
@@ -2585,21 +2603,26 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         }
         ImGui::SetCursorPosY(footerY);
         const ui::DialogButton buttons[] = {
-            {running ? "取消任务" : "关闭", "atlas-close", nullptr, true,
+            {refreshActionLabel(s), "atlas-refresh-action", nullptr, running || (!busy() && s.notified),
              std::min(120 * scale, ImGui::GetContentRegionAvail().x)}
         };
         if (ui::dialogButtons(layoutRecord, buttons,
-                              {running ? -1 : 0, ui::DialogEnterPolicy::RespectInput, 0}) == 0) {
-            if (running) { if (s.cancel) s.cancel->store(true); } else {
-                s.open = false;
-                s.contextMenuRequested = false;
-                s.contextMenuDir.clear();
-                ImGui::CloseCurrentPopup();
-            }
+                              {running ? -1 : 0, ui::DialogEnterPolicy::RespectInput, running ? 0 : -1}) == 0) {
+            if (running) { if (s.pending.valid() && s.cancel) s.cancel->store(true); }
+            else startRefresh(s.refreshProject);
+        }
+        // Escape closes an idle refresh dialog, even when another resource job
+        // disables Start. It must never be routed to the Start action.
+        if (!running && ui::consumeModalEscape()) {
+            s.open = false;
+            s.contextMenuRequested = false;
+            s.contextMenuDir.clear();
+            ImGui::CloseCurrentPopup();
         }
         if (s.layoutTest) {
             sample["window"] = {windowPos.x, windowPos.y, windowPos.x + windowSize.x, windowPos.y + windowSize.y};
-            sample["stage"] = stage; sample["running"] = running; s.layoutSamples.push_back(std::move(sample));
+            sample["stage"] = stage; sample["running"] = running;
+            sample["actionLabel"] = buttons[0].label; s.layoutSamples.push_back(std::move(sample));
         }
         if (compact) ImGui::PopStyleVar(2);
         ImGui::EndPopup(); return;
@@ -3012,6 +3035,8 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
         s.lastEdit = "已刷新";
     } else if (op == "atlas-start") start(action.value("overwrite", false));
 #ifdef EDITOR_ENABLE_GUI_TESTS
+    else if (op == "atlas-refresh-hold") s.testRefreshHold->store(action.value("hold", true));
+    else if (op == "atlas-external-busy") externallyBusy = action.value("busy", true);
     else if (op == "atlas-cancel-at-stage") s.testCancelAtStage = action.at("stage").get<std::string>();
     else if (op == "atlas-browser-wait") {
         const auto deadline = GetTickCount64() + 30000;
@@ -3050,6 +3075,9 @@ ordered_json testState() {
     return {{"busy", busy()}, {"open", s.open}, {"pack", s.request.pack}, {"starts", s.starts}, {"inputs", s.request.inputs},
         {"output", s.request.output}, {"name", s.name.data()}, {"recursive", s.request.recursive}, {"ktx", true},
         {"refreshing", s.refreshing}, {"project", s.refreshProject},
+        {"refreshRunning", refreshRunning(s)}, {"refreshActionLabel", refreshActionLabel(s)},
+        {"refreshActionEnabled", refreshRunning(s) || (!busy() && s.notified)},
+        {"cancelRequested", s.cancel && s.cancel->load()},
         {"editorRoot", s.atlasRoot}, {"directories", s.atlasDirs}, {"selectedDirectory", s.selectedDir},
         {"thumbnails", s.atlasImages}, {"atlasRoot", s.atlasRoot}, {"atlasDirs", s.atlasDirs},
         {"textureRoot", s.textureRoot}, {"textureSelected", textureSelected(s)}, {"textureTask", s.textureTask},
