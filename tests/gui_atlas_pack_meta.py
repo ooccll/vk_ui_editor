@@ -86,6 +86,7 @@ def cancel_pack(exe, name, setup, stage, env=None, browser=False):
     assert state["starts"] == 1 and not state["busy"], state
     result = state["result"]
     assert not result["ok"] and result["cancelled"] and result["error"] == "任务已取消", result
+    atlas.assert_pack_progress(state, complete=False)
     assert result["completed"] == 0 and result["outputs"] == [], result
     assert report["atlas"]["name"] == "StillResponsive", report["atlas"]
 
@@ -121,6 +122,7 @@ def main():
     output = atlas.MUI / "UIAtlas2/测试"
     packed = atlas.backend(exe, "normal_pack_meta", atlas.setup(2, output, name="图集"))
     assert packed["result"]["ok"], packed
+    atlas.assert_pack_progress(packed)
     base = output / "图集"
     png, plist, js, ktx = assert_pack_metas(base, 39, 22)
     folder = folder_meta(output)
@@ -142,6 +144,7 @@ def main():
     file_metas(base)[".ktx.meta"].write_text(json.dumps(ktx, ensure_ascii=False), encoding="utf-8")
     repeated = atlas.backend(exe, "repack_preserves_meta", atlas.setup(2, output, name="图集"), overwrite=True)
     assert repeated["result"]["ok"], repeated
+    atlas.assert_pack_progress(repeated)
     repeated_png, repeated_plist, repeated_js, repeated_ktx = assert_pack_metas(base, 39, 22)
     assert {key: value["uuid"] for key, value in
             ((".png.meta", repeated_png), (".plist.meta", repeated_plist),
@@ -162,6 +165,8 @@ def main():
         atlas.MUI / "Lua/Tab/UISpriteNameToFileTab.lua", folder[1]]
     before = atlas.digest(tracked)
     cancel_pack(exe, "normal_meta_cancel", atlas.setup(2, output, name="图集"), "生成 Creator META")
+    assert atlas.digest(tracked) == before
+    cancel_pack(exe, "normal_validation_cancel", atlas.setup(2, output, name="图集"), "校验图集映射")
     assert atlas.digest(tracked) == before
     with atlas.deny_replace(file_metas(base)[".ktx.meta"]):
         failed = atlas.backend(exe, "meta_publish_failure_rollback", atlas.setup(2, output, name="图集"), overwrite=True)
@@ -214,6 +219,8 @@ def main():
     ], frames=22, env={"PREFAB_PREVIEW_ATLAS_TOOLS": str(right_tools)})
     right = report["atlas"]
     assert right["result"]["ok"], right["result"]
+    atlas.assert_pack_progress(right)
+    assert right['result']['completed'] == 2, right['result']
     right_base = atlas.MUI / "UIAtlas2/右键源/右键图集"
     with Image.open(right_base.with_suffix(".png")) as image:
         assert_pack_metas(right_base, *image.size)
@@ -232,6 +239,10 @@ def main():
                 {"frame": 2, "op": "atlas-editor-open", "directory": str(source_dir)},
                 "生成图集 JSON", env={"PREFAB_PREVIEW_ATLAS_TOOLS": str(right_tools)}, browser=True)
     assert atlas.digest(right_files) == before
+    cancel_pack(exe, "rightclick_validation_cancel_rollback",
+                {"frame": 2, "op": "atlas-editor-open", "directory": str(source_dir)},
+                "校验图集映射", env={"PREFAB_PREVIEW_ATLAS_TOOLS": str(right_tools)}, browser=True)
+    assert atlas.digest(right_files) == before
     resumed = atlas.run(exe, "rightclick_after_cancel", [
         {"frame": 2, "op": "atlas-editor-open", "directory": str(source_dir)},
         {"frame": 4, "op": "atlas-browser-wait"},
@@ -239,6 +250,7 @@ def main():
         {"frame": 16, "op": "atlas-wait"},
     ], frames=22, env={"PREFAB_PREVIEW_ATLAS_TOOLS": str(right_tools)})
     assert resumed["atlas"]["result"]["ok"], resumed["atlas"]
+    atlas.assert_pack_progress(resumed['atlas'])
     assert atlas.digest(right_files)[str(right_base.with_suffix(".png"))] != before[str(right_base.with_suffix(".png"))]
 
     print("All atlas pack META checks passed.", atlas.OUT, flush=True)

@@ -25,6 +25,8 @@ void relocateCreatorIdentities(const std::vector<std::pair<std::string, std::str
 void renameCreatorTextureFrame(const std::string& png);
 Request textureImportRequest(const std::string& projectRoot, const std::string& output,
                              const std::vector<std::string>& inputs, bool overwrite = false);
+// Packing reports completed workflow stages; conversion/refresh report item counts.
+inline constexpr int kPackProgressStages = 6;
 using Progress = std::function<void(const std::string&, int, int)>;
 // Inspection only enumerates inputs and destinations; it never creates output files.
 ordered_json inspect(const Request& request);

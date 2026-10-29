@@ -97,6 +97,19 @@ def backend(exe, name, request, overwrite=False):
                           {'frame': 7, 'op': 'atlas-wait'}], frames=12)['atlas']
 
 
+def assert_pack_progress(state, complete=True):
+    history = state['progressHistory']
+    assert history and all(item['total'] == 6 for item in history), history
+    done = [item['done'] for item in history]
+    assert done[0] == 0 and done == sorted(done), history
+    assert all(0 <= value <= 6 for value in done), history
+    if complete:
+        assert state['result']['ok'] and set(done) == set(range(7)), history
+        assert done[-1] == 6 and history[-2]['stage'] == '校验图集映射', history
+    else:
+        assert not state['result']['ok'] and done[-1] < 6, history
+
+
 def ktx(path, width, height):
     data = path.read_bytes()
     assert data[:12] == b'\xabKTX 11\xbb\r\n\x1a\n'
@@ -302,6 +315,8 @@ def main():
 
     packed = backend(exe, 'pack_real_tools', setup(2, output, name='新图集'))
     assert packed['result']['ok'], packed['result']
+    assert_pack_progress(packed)
+    assert packed['result']['completed'] == 2, packed['result']
     base = output / '新图集'
     sheet = Image.open(base.with_suffix('.png')).convert('RGBA')
     plist = plistlib.loads(base.with_suffix('.plist').read_bytes())
@@ -361,6 +376,7 @@ def main():
     malformed.write_text('{broken', encoding='utf-8')
     failed = backend(exe, 'index_failure_rollback', setup(2, output, name='新图集'), overwrite=True)
     assert not failed['result']['ok'] and '退出码' in failed['result']['error'], failed
+    assert_pack_progress(failed, complete=False)
     assert digest([Path(p) for p in old]) == old
     malformed.unlink()
 

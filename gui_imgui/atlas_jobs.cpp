@@ -1594,7 +1594,10 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
     try {
         auto p = prepare(request); result["remaining"] = p.entries.size(); result["output_directory"] = pathText(p.output);
         result["source_directory"] = pathText(p.sourceDirectory);
-        auto update = [&](const std::string& stage, int done) { if (progress) progress(stage, done, int(p.entries.size())); };
+        auto update = [&](const std::string& stage, int done) {
+            if (progress) progress(stage, done, request.pack ? kPackProgressStages : int(p.entries.size()));
+        };
+        if (request.pack) update("准备处理", 0);
         std::vector<std::unique_ptr<Lock>> locks;
         if (request.pack) locks.push_back(std::make_unique<Lock>(p.tools.indexOutput));
         std::set<std::wstring> targetLocks;
@@ -1609,14 +1612,14 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
         }
         Temp temp;
         if (p.rightClick) {
-            update("执行右键图集打包", 0);
+            update("执行右键图集打包", 1);
             Transaction transaction(temp.path);
             try {
                 for (const auto& target : p.writes) transaction.remember(target);
                 transaction.remember(p.tools.indexOutput);
                 process(p.tools.atlasPacker, {p.sourceDirectory.wstring()}, p.tools.atlasPacker.parent_path(), cancel, 600000);
                 cancelled(cancel);
-                update("生成图集 JSON", 0);
+                update("生成图集 JSON", 2);
                 const auto base = p.outputBase.filename().u8string();
                 for (const auto* ext : {".png", ".plist", ".ktx"})
                     if (!fs::is_regular_file(withExtension(p.outputBase, ext))) throw std::runtime_error("右键图集流程缺少输出：" + pathText(withExtension(p.outputBase, ext)));
@@ -1627,14 +1630,19 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
                 // the frame JSON is rebuilt from it to keep repacks identical.
                 writeCreatorMetas(p.outputBase, p.outputBase, temp.path, &cancel);
                 convertMetaToJson(temp.path / "creator-meta" / u8path(base + ".plist.meta"), withExtension(p.outputBase, ".json"));
+                update("生成图集映射表", 3);
                 process(p.tools.indexExe, {}, p.tools.indexDir, cancel);
                 if (!fs::is_regular_file(withExtension(p.outputBase, ".json"))) throw std::runtime_error("右键图集流程缺少输出：" + pathText(withExtension(p.outputBase, ".json")));
-                update("生成 Creator META", 0);
+                update("生成 Creator META", 4);
                 for (const auto* ext : {".png.meta", ".plist.meta", ".json.meta", ".ktx.meta"}) {
+                    cancelled(cancel);
                     const auto source = temp.path / "creator-meta" / u8path(base + ext);
                     replace(source, withExtension(p.outputBase, ext));
                 }
+                update("校验图集映射", 5);
+                cancelled(cancel);
                 verifyIndex(p.tools.indexOutput, withExtension(p.outputBase, ".json"), p.outputBase, p.tools.mui);
+                cancelled(cancel);
             } catch (const std::exception& e) {
                 const auto restoreError = transaction.rollback(); temp.keep = !restoreError.empty();
                 throw std::runtime_error(std::string(e.what()) + restoreError + (temp.keep ? "\n恢复备份保留在：" + pathText(temp.path / "backup") : ""));
@@ -1642,7 +1650,7 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
             result["completed"] = p.entries.size(); result["remaining"] = 0;
             for (const auto& target : p.targets) result["outputs"].push_back(pathText(target));
             result["index"] = pathText(p.tools.indexOutput); result["ok"] = true;
-            update("右键图集流程完成", int(p.entries.size()));
+            update("右键图集流程完成", kPackProgressStages);
             return result;
         }
         if (request.pack) {
@@ -1660,6 +1668,7 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
                 for (size_t i = 3; i < pixels.pixels.size(); i += 4) if (pixels.pixels[i] < 255) { opaque = false; break; }
             }
             const int extrude = p.entries.size() == 1 || samePot ? 0 : 1;
+            update("打包图集图片", 1);
             const auto packOutput = process(p.tools.packer, {L"--format", L"cocos2d", L"--texture-format", L"png", L"--max-size", L"2048",
                 L"--size-constraints", L"NPOT", L"--disable-rotation", L"--shape-padding", L"2", L"--border-padding", L"2", L"--padding", L"0",
                 L"--inner-padding", L"0", L"--trim-mode", L"None", L"--opt", opaque ? L"RGB888" : L"RGBA8888", L"--extrude", std::to_wstring(extrude),
@@ -1668,9 +1677,9 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
             const auto atlasImage = image(temp.path / "atlas.png");
             if (atlasImage.width > 2048 || atlasImage.height > 2048) throw std::runtime_error("图集超过2048尺寸限制");
             convertPlist(temp.path / "atlas.plist", temp.path / "atlas.json", p.targets.front(), p.tools.mui, p.entries.size());
-            update("生成图集KTX", 0); encode(p.tools, temp.path / "atlas.png", temp.path / "atlas.ktx", temp.path, cancel, atlasImage.width, atlasImage.height);
+            update("生成图集KTX", 2); encode(p.tools, temp.path / "atlas.png", temp.path / "atlas.ktx", temp.path, cancel, atlasImage.width, atlasImage.height);
+            update(p.atlasMetaTargets.empty() ? "整理图集 JSON" : "生成 Creator META", 3);
             if (!p.atlasMetaTargets.empty()) {
-                update("生成 Creator META", 0);
                 writeCreatorMetas(p.outputBase, temp.path / "atlas", temp.path, &cancel);
                 const auto metaBase = p.outputBase.filename().u8string();
                 // Rebuild the frame JSON from the merged PLIST META so nine-slice borders
@@ -1680,7 +1689,7 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
             }
             cancelled(cancel); Transaction transaction(temp.path);
             try {
-                update("保存图集、切图并更新游戏索引", 0);
+                update("保存图集、切图并更新游戏索引", 4);
                 for (const auto& target : p.writes) transaction.remember(target);
                 transaction.remember(p.tools.indexOutput);
                 for (const auto& target : p.targets) { cancelled(cancel); replace(temp.path / ("atlas" + pathText(target.extension())), target); }
@@ -1696,8 +1705,11 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
                         replace(temp.path / "creator-meta" / u8path(metaBase + ext), withExtension(p.outputBase, ext));
                     }
                 }
+                update("生成图集映射表", 4);
                 process(p.tools.indexExe, {}, p.tools.indexDir, cancel);
                 auto base = p.targets.front(); base.replace_extension();
+                update("校验图集映射", 5);
+                cancelled(cancel);
                 verifyIndex(p.tools.indexOutput, temp.path / "atlas.json", base, p.tools.mui); cancelled(cancel);
             } catch (const std::exception& e) {
                 const auto restoreError = transaction.rollback(); temp.keep = !restoreError.empty();
@@ -1707,7 +1719,7 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
             for (const auto& target : p.targets) result["outputs"].push_back(pathText(target));
             for (const auto& target : p.atlasMetaTargets) result["outputs"].push_back(pathText(target));
             for (const auto& target : p.sourceTargets) result["outputs"].push_back(pathText(target));
-            result["index"] = pathText(p.tools.indexOutput); result["ok"] = true; update("图集打包完成", int(p.entries.size()));
+            result["index"] = pathText(p.tools.indexOutput); result["ok"] = true; update("图集打包完成", kPackProgressStages);
         } else {
             if (!p.textureMetaTargets.empty()) ensureAssetFolderMetas(p, p.output);
             for (size_t i = 0; i < p.entries.size(); ++i) {
