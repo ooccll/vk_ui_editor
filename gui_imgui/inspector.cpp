@@ -3608,10 +3608,15 @@ void Inspector::drawAtlasTree(const AtlasTreeNode& node) {
 void Inspector::spritePicker() {
     if (picker_.requested) { ImGui::OpenPopup("选择引用 · SpriteFrame"); picker_.requested = false; }
     const auto* viewport = ImGui::GetMainViewport();
-    const ImVec2 maximum(std::max(1.0f, viewport->WorkSize.x - 24 * scale_),
-                        std::max(1.0f, viewport->WorkSize.y - 24 * scale_));
-    ImGui::SetNextWindowPos(viewport->GetWorkCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(1600 * scale_, maximum.x), std::min(900 * scale_, maximum.y)), ImGuiCond_Appearing);
+    const ImVec2 maximum(std::max(1.0f, viewport->WorkSize.x - 64 * scale_),
+                        std::max(1.0f, viewport->WorkSize.y - 64 * scale_));
+    const bool viewportResized = picker_.spriteDialogWorkSize.x != viewport->WorkSize.x ||
+                                 picker_.spriteDialogWorkSize.y != viewport->WorkSize.y;
+    picker_.spriteDialogWorkSize = viewport->WorkSize;
+    // Follow the host on open/resize; retain manual placement between resizes.
+    const ImGuiCond cond = viewportResized ? ImGuiCond_Always : ImGuiCond_Appearing;
+    ImGui::SetNextWindowPos(viewport->GetWorkCenter(), cond, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(maximum, cond);
     ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(680 * scale_, maximum.x), std::min(480 * scale_, maximum.y)), maximum);
     bool windowOpen = true;
     if (!ImGui::BeginPopupModal("选择引用 · SpriteFrame", &windowOpen, ImGuiWindowFlags_NoSavedSettings)) {

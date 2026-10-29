@@ -545,6 +545,19 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     else if (op == "workspace-auto-index") st.search.autoIndex = action.value("enabled", true);
     else if (op == "wait-workspace-index") app.waitWorkspaceIndex = true;
     else if (aiTestAction(app, st, action, details, error)) {}
+    else if (op == "reference-checkpoint") {
+        details["picker"] = st.panels.inspectorUi.pickerState();
+        details["label"] = action.value("label", "");
+        const auto* viewport = ImGui::GetMainViewport();
+        details["workBounds"] = {viewport->WorkPos.x, viewport->WorkPos.y,
+            viewport->WorkPos.x + viewport->WorkSize.x, viewport->WorkPos.y + viewport->WorkSize.y};
+        details["maximized"] = IsZoomed(app.platform.window) != FALSE;
+        details["controls"] = ordered_json::object();
+        for (const auto& entry : st.panels.inspectorUi.controlRects) {
+            const auto& r = entry.second;
+            details["controls"][entry.first] = {r.x, r.y, r.z, r.w};
+        }
+    }
     else if (op == "atlas-checkpoint") {
         details["atlas"] = atlas::testState();
         const auto* viewport = ImGui::GetMainViewport();

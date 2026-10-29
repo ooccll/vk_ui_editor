@@ -161,17 +161,18 @@ def copy_names(exe, open_picker, choose, unknown_data):
         assert "copy-success-tip" in result["controls"]
 
     # 用真实经过时间验证：移开鼠标仍显示、到期消失、连续复制重新计时。
-    for milliseconds, visible in [(1500, True), (2100, False)]:
+    # Leave headroom for rendering the larger dialog before the two-second expiry.
+    for milliseconds, visible in [(1000, True), (2100, False)]:
         result, before, after = ui.run(exe, f"picker_copy_tip_{milliseconds}", choose +
             ui.click(104, "reference-copy-current-name") + [{"frame": 108, "op": "wait", "ms": milliseconds}] +
-            hover("reference-search", 110, 132), frames=134)
+            hover("reference-search", 110, 112), frames=114)
         unchanged(result, before, after)
         assert result["clipboard"] == "Initial" and result["picker"]["open"]
         assert result["picker"]["copyTip"] == ("已成功复制：Initial" if visible else "")
         assert ("copy-success-tip" in result["controls"]) == visible
     refreshed, before, after = ui.run(exe, "picker_copy_tip_refresh", choose +
-        ui.click(104, "reference-copy-current-name") + [{"frame": 108, "op": "wait", "ms": 1500}] +
-        ui.click(112, "reference-copy-pending-name") + [{"frame": 116, "op": "wait", "ms": 1500}], frames=134)
+        ui.click(104, "reference-copy-current-name") + [{"frame": 108, "op": "wait", "ms": 1000}] +
+        ui.click(112, "reference-copy-pending-name") + [{"frame": 116, "op": "wait", "ms": 1000}], frames=122)
     unchanged(refreshed, before, after)
     assert refreshed["clipboard"] == "Preview" and refreshed["picker"]["copyTip"] == "已成功复制：Preview"
     assert "copy-success-tip" in refreshed["controls"]
@@ -347,7 +348,8 @@ def automatic_zoom_cases(exe, open_picker):
             "importer": "texture", "subMetas": {name: {"uuid": ids[name],
             "rawTextureUuid": texture_uuid, "width": size[0], "height": size[1],
             "trimX": 0, "trimY": 0, "sprite": name, "rotated": False}}}), encoding="utf-8")
-    for name, size in [("Wide", (1024, 32)), ("Tall", (32, 1024)), ("Medium", (300, 300))]:
+    # These must exceed the preview even when the dialog fills a large monitor.
+    for name, size in [("Wide", (8192, 32)), ("Tall", (32, 8192)), ("Medium", (300, 300))]:
         add_image(name, size)
     all_frames = open_picker + ui.click(100, "atlas-choice:all")
     for name in ("Wide", "Tall"):
@@ -390,13 +392,61 @@ def automatic_zoom_cases(exe, open_picker):
     assert fixed["picker"]["previewMode"] == 2
 
 
+def window_follow(exe, choose):
+    title = "选择引用 · SpriteFrame"
+    def checkpoint(frame, label):
+        return {"frame": frame, "op": "reference-checkpoint", "label": label}
+    for scale in (1, 1.5, 2):
+        actions = [{"frame": 1, "op": "viewport-size", "width": 1800 * scale, "height": 1000 * scale}] + choose + [
+            checkpoint(106, "opened"),
+            {"frame": 108, "op": "window-size", "name": title, "width": 1000 * scale, "height": 700 * scale},
+            {"frame": 109, "op": "window-position", "name": title, "x": 80 * scale, "y": 60 * scale},
+            checkpoint(114, "manual"), checkpoint(118, "manual_preserved"),
+            {"frame": 120, "op": "viewport-size", "width": 1900 * scale, "height": 1100 * scale},
+            checkpoint(128, "grown"),
+            {"frame": 130, "op": "viewport-size", "width": 1200 * scale, "height": 800 * scale},
+            checkpoint(138, "shrunk"),
+            {"frame": 140, "op": "maximize-window"}, checkpoint(152, "maximized"),
+            {"frame": 154, "op": "restore-window"}, checkpoint(166, "restored"),
+        ]
+        actions += ui.click(168, "reference-close") + [{"frame": 172, "op": "scroll", "y": 9000}]
+        actions += ui.click(176, "12:/_spriteFrame:choose")
+        actions += [checkpoint(186, "reopened")]
+        result, before, after = ui.run(exe, f"picker_window_follow_{scale}", actions, scale=scale, frames=190)
+        unchanged(result, before, after)
+        samples = {e["label"]: e for e in result["events"] if e["op"] == "reference-checkpoint"}
+        for label, sample in samples.items():
+            controls = sample["controls"]
+            bounds = controls["reference-window"]
+            if label.startswith("manual"):
+                expected = [80 * scale, 60 * scale, 1080 * scale, 760 * scale]
+            else:
+                work, margin = sample["workBounds"], 32 * scale
+                expected = [work[0] + margin, work[1] + margin, work[2] - margin, work[3] - margin]
+            assert all(abs(a - b) <= 1 for a, b in zip(bounds, expected)), (scale, label, bounds, expected)
+            for key in ("reference-current", "reference-pending", "reference-search", "reference-choices",
+                        "reference-clear", "reference-confirm", "reference-close"):
+                rect = controls[key]
+                assert bounds[0] <= rect[0] < rect[2] <= bounds[2], (label, key, rect, bounds)
+                assert bounds[1] <= rect[1] < rect[3] <= bounds[3], (label, key, rect, bounds)
+            assert sample["picker"]["current"] == {"__uuid__": ui.INITIAL_SPRITE_UUID}
+            expected_pending = ui.INITIAL_SPRITE_UUID if label == "reopened" else ui.SPRITE_UUID
+            assert sample["picker"]["pending"] == {"__uuid__": expected_pending}
+        assert samples["maximized"]["maximized"] and not samples["restored"]["maximized"]
+        assert samples["shrunk"]["workBounds"] == samples["restored"]["workBounds"]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
+    parser.add_argument("--window-only", action="store_true")
     args = parser.parse_args()
     source, rotated_uuid, broken_uuid, nested_uuid = setup()
     open_picker = [{"frame": 2, "op": "scroll", "y": 9000}] + ui.click(4, "12:/_spriteFrame:choose")
     choose = open_picker + ui.click(100, "asset-choice:" + ui.SPRITE_UUID)
+    window_follow(args.exe, choose)
+    if args.window_only:
+        return
     # 打开窗口默认定位当前引用所在图集：ZFestival.png 只有 Initial / Preview 两帧。
     current_atlas = relative_source(source)
     for scale in [1, 1.5, 2]:
@@ -421,7 +471,8 @@ def main():
         window = controls["reference-window"]
         assert abs(window[0] + window[2] - image.width) <= 2, window
         assert abs(window[1] + window[3] - image.height) <= 2, window
-        assert abs(window[3] - window[1] - min(900 * scale, image.height - 24 * scale)) <= 1, window
+        expected = [32 * scale, 32 * scale, image.width - 32 * scale, image.height - 32 * scale]
+        assert all(abs(a - b) <= 1 for a, b in zip(window, expected)), (window, expected)
         assert result["propertyLabels"]["asset-slice-name:" + ui.SPRITE_UUID] == "Preview"
         assert result["propertyLabels"]["asset-frame-name:" + ui.SPRITE_UUID] == "Preview"
         assert color_at(image, preview, 0.5, 0.2)[0] > 150

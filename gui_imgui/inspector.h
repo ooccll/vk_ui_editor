@@ -184,6 +184,7 @@ private:
     struct Picker {
         bool requested = false;
         bool open = false;
+        ImVec2 spriteDialogWorkSize{};
         bool luaArrayMember = false;
         int id = -1;
         std::string path;
