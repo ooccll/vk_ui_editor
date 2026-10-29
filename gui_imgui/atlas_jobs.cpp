@@ -1612,7 +1612,7 @@ ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progre
         }
         Temp temp;
         if (p.rightClick) {
-            update("执行右键图集打包", 1);
+            update("图集打包中", 1);
             Transaction transaction(temp.path);
             try {
                 for (const auto& target : p.writes) transaction.remember(target);
