@@ -75,6 +75,7 @@ struct State {
     bool notified = true, refreshing = false;
     std::string refreshProject;
     std::string sourceDir, packDir, ktxDir, stage, error;
+    std::string footerTooltipText;
     std::string projectRoot, atlasRoot, selectedDir, deletePath, renamePath, newDirectoryParent, pendingCopySource, pendingCopyTarget;
     std::string textureRoot;
     Request pendingTextureImport;
@@ -1541,11 +1542,16 @@ bool drawAtlasTree(const Record& record) {
     if (s.atlasDirs.size() == 1) ImGui::TextDisabled("暂无图集子目录");
     return changed;
 }
-// Keep the output-path detail panel at roughly five text rows.
+// Reclaim the former two message lines and progress/result row for output paths.
+float reclaimedFooterHeight() {
+    return 2 * ImGui::GetTextLineHeight() + ImGui::GetFrameHeight() +
+        2 * ImGui::GetStyle().ItemSpacing.y;
+}
 float outputPathPanelHeight(const State& s) {
     if (!s.request.pack && !s.preview.value("ok", false)) return 0.0f;
     const auto& style = ImGui::GetStyle();
-    return style.WindowPadding.y * 2 + ImGui::GetTextLineHeight() * 5.0f;
+    return style.WindowPadding.y * 2 + ImGui::GetTextLineHeight() * 5.0f +
+        (s.request.pack ? reclaimedFooterHeight() : 0.0f);
 }
 float wrappedTextHeight(const std::string& text, float width) {
     if (text.empty()) return 0.0f;
@@ -1594,23 +1600,99 @@ FooterPresentation footerPresentation(State& s, bool running) {
     }
     return footer;
 }
-// The browser must not resize when scanning, progress or results appear. Keep
-// two message lines and one progress/result row even while they are empty.
+// Browser footers always occupy one row, regardless of task state.
 float atlasFooterHeight(bool pack, const FooterPresentation& footer, float width) {
     const auto& style = ImGui::GetStyle();
     float reserve = style.SeparatorSize + style.ItemSpacing.y;
-    if (pack) {
-        reserve += 2 * ImGui::GetTextLineHeight() + style.ItemSpacing.y;
-        reserve += ImGui::GetFrameHeight() + style.ItemSpacing.y;
-    } else if (footer.running) {
+    if (!pack && footer.running) {
         reserve += std::max(ImGui::GetTextLineHeight(), wrappedTextHeight(footer.message, width)) + style.ItemSpacing.y;
         reserve += ImGui::GetFrameHeight() + style.ItemSpacing.y;
-    } else {
+    } else if (!pack) {
         if (!footer.message.empty()) reserve += wrappedTextHeight(footer.message, width) + style.ItemSpacing.y;
         if (!footer.result.empty()) reserve += ImGui::GetTextLineHeightWithSpacing();
     }
     reserve += ImGui::GetFrameHeight();
     return reserve + style.WindowPadding.y;
+}
+void drawCompactAtlasStatus(const FooterPresentation& footer, float width, float scale, const Record& record) {
+    auto& s = state();
+    const auto& style = ImGui::GetStyle();
+    const float height = ImGui::GetFrameHeight();
+    std::string details = footer.result;
+    if (!footer.message.empty()) {
+        if (!details.empty()) details += "\n";
+        details += footer.message;
+    }
+    std::string line = details;
+    std::replace(line.begin(), line.end(), '\n', ' ');
+    std::replace(line.begin(), line.end(), '\r', ' ');
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::BeginChild("atlas-footer-message-area", ImVec2(width, height), ImGuiChildFlags_None,
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
+    if (footer.running) {
+        const auto label = std::to_string(footer.done) + " / " + std::to_string(footer.total);
+        ImGui::ProgressBar(footer.total ? float(footer.done) / footer.total : 0,
+            ImVec2(std::min(160 * scale, width * 0.35f), height), label.c_str());
+        record("atlas-progress");
+        ImGui::SameLine();
+        details = label + (details.empty() ? "" : "\n" + details);
+    }
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const float textWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    const ImVec2 textSize = ImGui::CalcTextSize(line.c_str());
+    const bool truncated = textSize.x > textWidth;
+    ImGui::Dummy(ImVec2(textWidth, height));
+    if (!footer.message.empty()) record("atlas-footer-message");
+    if (!footer.result.empty()) record("atlas-footer-result");
+    const ImVec2 textPos(pos.x, pos.y + style.FramePadding.y);
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), textPos,
+        ImVec2(pos.x + textWidth, textPos.y + textSize.y), pos.x + textWidth,
+        line.c_str(), nullptr, &textSize);
+    ImGui::EndChild(); record("atlas-footer-message-area");
+    ImGui::PopStyleVar();
+    const ImVec2 statusMin = ImGui::GetItemRectMin();
+    const bool hovered = ImGui::IsItemHovered();
+    bool tooltipShown = false;
+    float tooltipScrollY = 0, tooltipScrollMaxY = 0;
+    if (hovered && !details.empty()) {
+        const auto* viewport = ImGui::GetMainViewport();
+        const float margin = 16 * scale;
+        const float tipWidth = std::min(640 * scale, std::max(1.0f,
+            viewport->WorkSize.x - margin * 2 - style.WindowPadding.x * 2 - style.ScrollbarSize));
+        const float maxHeight = viewport->WorkSize.y * 0.6f;
+        const bool scrollable = wrappedTextHeight(details, tipWidth) + style.WindowPadding.y * 2 > maxHeight;
+        if (scrollable) {
+            const float windowWidth = tipWidth + style.WindowPadding.x * 2 + style.ScrollbarSize;
+            ImGui::SetNextWindowSize(ImVec2(windowWidth, maxHeight));
+            ImGui::SetNextWindowPos(ImVec2(
+                std::clamp(statusMin.x, viewport->WorkPos.x + margin,
+                    viewport->WorkPos.x + viewport->WorkSize.x - margin - windowWidth),
+                std::max(viewport->WorkPos.y + margin, statusMin.y - maxHeight - style.ItemSpacing.y)));
+        }
+        if (ImGui::BeginTooltip()) {
+            if (s.footerTooltipText != details) ImGui::SetScrollY(0);
+            s.footerTooltipText = details;
+            if (scrollable) {
+                ImGui::TextDisabled("悬停状态栏时滚动鼠标滚轮查看全文");
+                // Tooltips do not accept mouse input. Forward wheel input from
+                // the hovered status row so even very long errors stay readable.
+                if (ImGui::GetIO().MouseWheel != 0)
+                    ImGui::SetScrollY(ImGui::GetScrollY() - ImGui::GetIO().MouseWheel * ImGui::GetTextLineHeight() * 3);
+            }
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + tipWidth);
+            ImGui::TextUnformatted(details.c_str()); record("atlas-footer-tooltip");
+            ImGui::PopTextWrapPos();
+            tooltipScrollY = ImGui::GetScrollY(); tooltipScrollMaxY = ImGui::GetScrollMaxY();
+            ImGui::EndTooltip();
+            tooltipShown = true;
+        }
+    }
+    if (s.layoutTest) s.layoutSamples.push_back({{"message", footer.message}, {"truncated", truncated},
+        {"tooltipText", tooltipShown ? details : ""}, {"frameHeight", height},
+        {"tooltipScrollY", tooltipScrollY}, {"tooltipScrollMaxY", tooltipScrollMaxY},
+        {"reclaimedHeight", reclaimedFooterHeight()}, {"basePathHeight",
+            style.WindowPadding.y * 2 + ImGui::GetTextLineHeight() * 5.0f}});
+    ImGui::SameLine();
 }
 // Thumbnail context menu. Del/F2 mirror the shortcuts of the thumbnail pane, so
 // the right-click menu advertises them instead of the folder shortcut.
@@ -2508,7 +2590,11 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::SameLine(); ImGui::TextWrapped("%s", s.request.output.empty() ? "尚未选择" : s.request.output.c_str());
     }
     if (s.request.pack || s.preview.value("ok", false)) {
-        ImGui::BeginChild("atlas-output-paths", ImVec2(0, outputPathPanelHeight(s)),
+        // At high DPI in a short window, the browser can hit its minimum height.
+        // Keep paths scrollable within the remaining space, above the fixed footer.
+        const float pathHeight = s.request.pack ? std::max(1.0f, std::min(outputPathPanelHeight(s),
+            footerY - ImGui::GetCursorPosY())) : outputPathPanelHeight(s);
+        ImGui::BeginChild("atlas-output-paths", ImVec2(0, pathHeight),
                           ImGuiChildFlags_Borders, ImGuiWindowFlags_AlwaysVerticalScrollbar);
         if (textureSelected(s)) {
             drawPathTitle("PNG / KTX / META 保存目录", "atlas-output-path-title", "atlas-open-output-directory", s.selectedDir, record);
@@ -2543,23 +2629,16 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     if (s.request.pack) ImGui::SetCursorPosY(footerY);
     const int count = s.inputFiles.is_object() && s.inputFiles.value("ok", false) ? s.inputFiles.value("count", 0) : 0;
     ImGui::Separator();
-    if (s.request.pack) {
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-        ImGui::BeginChild("atlas-footer-message-area", ImVec2(0, 2 * ImGui::GetTextLineHeight()),
-                          ImGuiChildFlags_None, ImGuiWindowFlags_AlwaysVerticalScrollbar | ImGuiWindowFlags_NoBackground);
-        if (!footer.message.empty()) { ImGui::TextWrapped("%s", footer.message.c_str()); record("atlas-footer-message"); }
-        if (s.layoutTest) s.layoutSamples.push_back({{"message", footer.message},
-            {"scrollY", ImGui::GetScrollY()}, {"scrollMaxY", ImGui::GetScrollMaxY()}});
-        ImGui::EndChild(); record("atlas-footer-message-area");
-        ImGui::PopStyleVar();
-    } else if (!footer.message.empty()) {
-        ImGui::TextWrapped("%s", footer.message.c_str()); record("atlas-footer-message");
-    }
-    if (footer.running) {
-        const auto label = std::to_string(footer.done) + " / " + std::to_string(footer.total);
-        ImGui::ProgressBar(footer.total ? float(footer.done) / footer.total : 0, ImVec2(-1, ImGui::GetFrameHeight()), label.c_str()); record("atlas-progress");
-    } else if (!footer.result.empty()) {
-        ImGui::TextUnformatted(footer.result.c_str()); record("atlas-footer-result");
+    if (!s.request.pack) {
+        if (!footer.message.empty()) {
+            ImGui::TextWrapped("%s", footer.message.c_str()); record("atlas-footer-message");
+        }
+        if (footer.running) {
+            const auto label = std::to_string(footer.done) + " / " + std::to_string(footer.total);
+            ImGui::ProgressBar(footer.total ? float(footer.done) / footer.total : 0, ImVec2(-1, ImGui::GetFrameHeight()), label.c_str()); record("atlas-progress");
+        } else if (!footer.result.empty()) {
+            ImGui::TextUnformatted(footer.result.c_str()); record("atlas-footer-result");
+        }
     }
     if (s.request.pack)
         ImGui::SetCursorPosY(footerY + footerHeight - ImGui::GetFrameHeight() - ImGui::GetStyle().WindowPadding.y);
@@ -2570,6 +2649,14 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             (!s.request.pack || s.selectedDir != s.atlasRoot)))},
         {running ? "取消任务" : "关闭", "atlas-close", nullptr, true}
     };
+    if (s.request.pack) {
+        const auto& style = ImGui::GetStyle();
+        float buttonWidth = style.ItemSpacing.x;
+        for (const auto& button : buttons)
+            buttonWidth += ui::dialogButtonTextWidth(button.label) + style.FramePadding.x * 2;
+        const float statusWidth = ImGui::GetContentRegionAvail().x - buttonWidth - style.ItemSpacing.x;
+        drawCompactAtlasStatus(footer, std::max(1.0f, statusWidth), scale, record);
+    }
     const auto clicked = ui::dialogButtons([&](const char* key) {
         record(key); // Record the button before the tooltip changes the current item.
         if (std::string(key) != "atlas-start" || !ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) return;

@@ -1,5 +1,6 @@
-"""Keep atlas browser geometry stable across task states and real empty scans."""
+"""Keep atlas status/progress beside the buttons and reclaim its rows for paths."""
 import argparse
+from itertools import product
 from pathlib import Path
 
 import gui_atlas_editor as editor
@@ -11,7 +12,7 @@ FIXED_CONTROLS = (
 )
 
 
-def assert_stable(data, label="footer"):
+def assert_stable(data, label="footer", constrained=False):
     samples = [e for e in data["events"]
                if e["op"] == "atlas-checkpoint" and e["label"] == label]
     assert len(samples) >= 2, label
@@ -28,13 +29,28 @@ def assert_stable(data, label="footer"):
             left, top, right, bottom = controls[key]
             assert bounds[0] <= left < right <= bounds[2], (key, bounds, controls[key])
             assert bounds[1] <= top < bottom <= bounds[3], (key, bounds, controls[key])
-        assert controls["atlas-output-paths"][3] <= controls["atlas-footer-message-area"][1]
-        assert controls["atlas-footer-message-area"][3] < controls["atlas-start"][1]
-        for key in ("atlas-progress", "atlas-footer-result"):
+        row = controls["atlas-footer-message-area"]
+        start = controls["atlas-start"]
+        close = controls["atlas-close"]
+        assert controls["atlas-output-paths"][3] < row[1]
+        assert row[1] == start[1] == close[1]
+        assert row[3] == start[3] == close[3]
+        assert row[2] < start[0] and start[2] < close[0]
+        for key in ("atlas-progress", "atlas-footer-result", "atlas-footer-message"):
             if key in controls:
-                assert controls["atlas-footer-message-area"][3] <= controls[key][1]
-                assert controls[key][3] <= controls["atlas-start"][1], (key, controls[key])
-        assert bounds[3] - controls["atlas-start"][3] < 30
+                rect = controls[key]
+                assert row[0] <= rect[0] < rect[2] <= row[2], (key, rect, row)
+                assert rect[1] == row[1] and rect[3] == row[3], (key, rect, row)
+        assert 0 < bounds[3] - start[3] < start[3] - start[1]
+    for sample in data["atlas"]["layoutSamples"]:
+        paths = baseline["atlas-output-paths"]
+        path_height = paths[3] - paths[1]
+        desired = sample["basePathHeight"] + sample["reclaimedHeight"]
+        if constrained:
+            assert sample["basePathHeight"] < path_height <= desired
+        else:
+            assert abs(path_height - desired) <= 1
+        assert baseline["atlas-start"][3] - baseline["atlas-start"][1] == sample["frameHeight"]
 
 
 def main():
@@ -47,7 +63,10 @@ def main():
     (project / "UIAtlas2").mkdir(exist_ok=True)
     folder = game / "client/mui/Texture/Empty"
     folder.mkdir(parents=True, exist_ok=True)
-    long_message = "处理图片：" + "很长的中文目录/" * 80 + "图片.png"
+    atlas_folder = project / "UIAtlas2" / "Pack"
+    atlas_folder.mkdir(exist_ok=True)
+    editor.image(atlas_folder / "图片.png", (40, 100, 180, 255))
+    long_message = "处理图片：\n" + "很长的中文目录/" * 80 + "图片.png"
     states = [
         {"running": False},
         {"stage": "检查当前目录的 SVN 变更"},
@@ -58,11 +77,11 @@ def main():
         {"running": False, "result": {"cancelled": True, "completed": 1, "remaining": 2, "error": "任务已取消"}},
         {"running": False},
     ]
-    for scale in (1, 1.5):
-        for size in ((1600, 1200), (1000, 760)):
+    for mode, directory in (("texture", folder), ("pack", atlas_folder)):
+        for scale, size in product((1, 1.5, 2), ((1600, 1200), (1000, 760))):
             actions = [
                 {"frame": 1, "op": "viewport-size", "width": size[0], "height": size[1]},
-                {"frame": 2, "op": "atlas-editor-open", "directory": str(folder)},
+                {"frame": 2, "op": "atlas-editor-open", "directory": str(directory)},
                 {"frame": 3, "op": "atlas-browser-wait"},
             ]
             for index, state in enumerate(states):
@@ -70,16 +89,22 @@ def main():
             actions += [
                 {"frame": 38, "op": "hover", "target": "atlas-footer-message-area"},
                 {"frame": 40, "op": "wheel", "ticks": -3},
+                {"frame": 74, "op": "hover", "target": "atlas-footer-message-area"},
             ]
             actions += [{"frame": frame, "op": "atlas-checkpoint", "label": "footer"}
                         for frame in range(10, 108)]
-            data = editor.run(exe, f"footer_states_{scale}_{size[0]}",
+            data = editor.run(exe, f"footer_states_{mode}_{scale}_{size[0]}",
                               sorted(actions, key=lambda a: a["frame"]), frames=110,
                               extra=("--ui-scale", str(scale)), project=project)
-            assert_stable(data)
+            assert_stable(data, constrained=scale == 2 and size[0] == 1000)
             long_samples = [s for s in data["atlas"]["layoutSamples"] if s["message"] == long_message]
-            assert any(s["scrollMaxY"] > 0 for s in long_samples), long_samples
-            assert any(s["scrollY"] > 0 for s in long_samples), long_samples
+            assert long_samples and all(s["truncated"] for s in long_samples), long_samples
+            assert any(s["tooltipText"] == "1 / 3\n" + long_message for s in long_samples), long_samples
+            assert any(s["tooltipText"].endswith(long_message) and
+                       "失败 1" in s["tooltipText"] for s in long_samples), long_samples
+            if scale == 2 and size[0] == 1000:
+                assert any(s["tooltipScrollMaxY"] > 0 and s["tooltipScrollY"] > 0
+                           for s in long_samples), long_samples
 
     # Actual button presses exercise clearing the old result, asynchronous SVN
     # checks, no-op completion, and another press after that result is displayed.
@@ -98,7 +123,7 @@ def main():
     assert data["atlas"]["result"]["completed"] == 0, data["atlas"]
     assert data["atlas"]["starts"] == 0, data["atlas"]
     assert "当前目录没有需要转换的图片" in data["atlas"]["textureNotice"]
-    print("PASS footer geometry, long-message scrolling and repeated empty conversions", flush=True)
+    print("PASS single-row footer, expanded paths, full tooltips and repeated empty conversions", flush=True)
 
 
 if __name__ == "__main__":

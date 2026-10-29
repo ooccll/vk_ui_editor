@@ -248,7 +248,7 @@ def main():
     ] + click(20, 'atlas-open-active-path'), frames=24)
     assert Path(selected_file['atlas']['lastExplorerPath']).resolve() == (PROJECT / 'UIAtlas2/测试/绿色.png').resolve()
     # Source actions live in the right half of the thumbnail pane, the detail panel
-    # stays near five rows, and the footer no longer leaves a band under the buttons.
+    # receives the reclaimed status rows, and the footer shares the button row.
     thumbnails = path_layout['controls']['atlas-editor-thumbnails']
     rect = path_layout['controls']['atlas-add-files']
     assert thumbnails[0] <= rect[0] and rect[2] <= thumbnails[2], ('atlas-add-files', rect, thumbnails)
@@ -277,7 +277,7 @@ def main():
     imported = {path.name for path in recursive_target.glob('*.png')}
     assert {'红色.png', '绿色.png', '蓝色.png'} <= imported
     output_paths = path_layout['controls']['atlas-output-paths']
-    assert 90 < output_paths[3] - output_paths[1] < 135, output_paths
+    assert 160 < output_paths[3] - output_paths[1] < 205, output_paths
     dialog = path_layout['atlas']['dialogBounds']
     assert dialog[3] - path_layout['controls']['atlas-start'][3] < 30, (dialog, path_layout['controls']['atlas-start'])
     # Centering follows the main window size instead of staying at the first position.
