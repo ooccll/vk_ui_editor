@@ -768,6 +768,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     } else if (op == "save") { if (!saveEditedPrefab(app, st)) error = st.panels.inspectorUi.error; }
     else if (op == "svn-no-launch") app.svn.testNoLaunch = true;
     else if (op == "svn-update") requestSvnUpdate(app, st);
+    else if (op == "svn-commit") requestSvnCommit(app, st);
     else if (op == "svn-submit") requestSvn(app, st, action.value("all", false));
     else if (op == "svn-stop") stopSvn(app);
     else if (op == "svn-pause") app.svn.testPauseAt = action.value("stage", "");
@@ -891,6 +892,8 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
         {"svn", {{"active", app.svn.active}, {"ok", app.svn.result.ok}, {"cancelled", app.svn.result.cancelled}, {"message", app.svn.result.message},
             {"launchRequests", app.svn.testLaunchRequests},
             {"updateRequests", app.svn.testUpdateRequests}, {"updatePaths", app.svn.testUpdatePaths},
+            {"commitRequests", app.svn.testCommitRequests}, {"commitPaths", app.svn.testCommitPaths},
+            {"commitTooltip", app.svn.testCommitTooltip}, {"directoryActionsEnabled", canRequestDirectorySvn(app)},
             {"prefabCount", app.svn.prefabs.size()}, {"groupCount", app.svn.result.groups.size()}, {"log", app.svn.result.log}}},
         {"atlas", atlas::testState()},
         {"status", st.logging.status}, {"log", st.logging.log}, {"unsavedPopup", st.editing.unsavedPopup},

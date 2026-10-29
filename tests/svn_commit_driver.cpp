@@ -71,9 +71,14 @@ int main() {
         if (std::wstring(mode) == L"timeout") Sleep(5000);
         std::cout << "<broken"; LocalFree(argv); return 0;
     }
-    if (std::wstring(argv[1]) == L"/command:update") {
-        Json out; out["command"] = "update"; out["paths"] = Json::array();
+    if (std::wstring(argv[1]) == L"/command:update" ||
+        (std::wstring(argv[1]) == L"/command:commit" &&
+         std::wstring(GetCommandLineW()).find(L"/pathfile:") == std::wstring::npos)) {
+        Json out; out["command"] = std::wstring(argv[1]) == L"/command:commit" ? "commit" : "update";
+        out["paths"] = Json::array();
         out["raw"] = fs::path(GetCommandLineW()).u8string();
+        out["message"] = fs::path(rawTortoiseValue(GetCommandLineW(), L"logmsg")).u8string();
+        out["closeonend"] = fs::path(rawTortoiseValue(GetCommandLineW(), L"closeonend")).u8string();
         {
             const std::wstring joined = rawTortoiseValue(GetCommandLineW(), L"path");
             size_t start = 0;
@@ -144,6 +149,21 @@ int main() {
             if (input.value("launch_update", false)) {
                 Tools tools; tools.tortoise = fs::u8path(input.value("tortoise", std::string()));
                 launchUpdate(tools, targets);
+                Sleep(1500);
+            }
+        }
+        if (input.value("directory_commit", false)) {
+            const auto gameRoot = fs::u8path(input.at("game_root").get<std::string>());
+            auto targets = commitTargets(gameRoot);
+            if (input.contains("directory_commit_paths")) {
+                targets.clear();
+                for (const auto& p : input["directory_commit_paths"]) targets.push_back(fs::u8path(p.get<std::string>()));
+            }
+            result["commit_targets"] = Json::array();
+            for (const auto& p : targets) result["commit_targets"].push_back(p.u8string());
+            if (input.value("launch_directory_commit", false)) {
+                Tools tools; tools.tortoise = fs::u8path(input.value("tortoise", std::string()));
+                launchDirectoryCommit(tools, targets);
                 Sleep(1500);
             }
         }

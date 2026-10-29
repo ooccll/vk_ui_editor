@@ -277,6 +277,34 @@ def main():
         assert old_capture['paths'] != [trailing], old_capture
         update_failed = run(update=True, game_root=checkout, launch_update=True, tortoise=tmp / 'missing.exe')
         assert not update_failed['ok'] and '无法启动 TortoiseSVN' in update_failed['error'], update_failed
+        expected_commit = [
+            project / 'assets', project / 'UIAtlas', project / 'UIAtlas2',
+            project / 'packages', project / 'Tools',
+            checkout / 'tools/CocosCreator/engine/cocos2d',
+            checkout / 'tools/CocosCreator/engine/editor',
+            checkout / 'tools/CocosCreator/engine/modules.json',
+            checkout / 'client/mui', checkout / 'client/ui/Script/common', checkout / 'client/ui/Scheme',
+        ]
+        commit_targets = run(directory_commit=True, game_root=checkout / 'unused/..')
+        assert commit_targets['ok'], commit_targets
+        assert [Path(p) for p in commit_targets['commit_targets']] == expected_commit, commit_targets
+        commit_launched = run(directory_commit=True, game_root=checkout, launch_directory_commit=True, tortoise=EXE)
+        assert commit_launched['ok'], commit_launched
+        captured_commit = json.loads(launch_log.read_text(encoding='utf-8'))
+        assert captured_commit['command'] == 'commit', captured_commit
+        assert [Path(p) for p in captured_commit['paths']] == expected_commit, captured_commit
+        assert captured_commit['message'] == '' and captured_commit['closeonend'] == '0', captured_commit
+        assert ' /logmsg:"" /closeonend:0' in captured_commit['raw'], captured_commit
+        assert '/pathfile:' not in captured_commit['raw'] and '/logmsgfile:' not in captured_commit['raw']
+        commit_quoted = run(directory_commit=True, game_root=checkout, launch_directory_commit=True, tortoise=EXE,
+                            directory_commit_paths=[trailing, reported_prefab, str(checkout) + '\\'])
+        assert commit_quoted['ok'], commit_quoted
+        captured_commit = json.loads(launch_log.read_text(encoding='utf-8'))
+        assert captured_commit['paths'] == [trailing, reported_prefab, str(checkout) + '\\'], captured_commit
+        assert ' /path:"' in captured_commit['raw'] and '"/path:' not in captured_commit['raw'], captured_commit
+        for tortoise, error in [(tmp / 'missing.exe', '无法启动 TortoiseSVN'), ('', '未找到 TortoiseProc.exe')]:
+            failed = run(directory_commit=True, game_root=checkout, launch_directory_commit=True, tortoise=tortoise)
+            assert not failed['ok'] and error in failed['error'], failed
         scan_stopped = run(prefabs=[prefab], cancel_progress='收集关联资源')
         assert scan_stopped.get('cancelled'), scan_stopped
         marker = tmp / 'process.pid'
@@ -308,6 +336,7 @@ def main():
         print('PASS native collection, deduplication, no dynamic children, SVN states, scoped add, multi-repository and launch encoding')
         print('PASS missing executable, malformed XML, timeout and launch failure')
         print('PASS update targets, Tortoise update command encoding and launch failure')
+        print('PASS Cocos Commit targets/order, empty message, command quoting and launch failures')
 
 
 if __name__ == '__main__':

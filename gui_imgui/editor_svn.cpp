@@ -30,12 +30,13 @@ void finishStopped(Application& app) {
     finish(app, false, "已停止");
 }
 }
-bool canUpdateSvn(Application& app) {
+bool canRequestDirectorySvn(Application& app) {
     if (app.svn.active || app.ai.active || commandJobsPending(app) || atlas::editorBusy() || ccreatorExportBusy(app)) return false;
     return true;
 }
-void requestSvnUpdate(Application& app, WorkspaceState& st) {
-    if (!canUpdateSvn(app)) return;
+static void requestDirectorySvn(Application& app, WorkspaceState& st, bool commit) {
+    if (!canRequestDirectorySvn(app)) return;
+    const std::string action = commit ? "提交" : "更新";
     try {
         const auto project = fs::absolute(fs::u8path(atlasProjectRoot(st)));
         if (project.empty() || project.filename() != L"project" ||
@@ -43,29 +44,34 @@ void requestSvnUpdate(Application& app, WorkspaceState& st) {
             project.parent_path().parent_path().filename() != L"tools")
             throw std::runtime_error("无法定位游戏工程根目录，请先打开预制目录");
         const auto gameRoot = project.parent_path().parent_path().parent_path();
-        const auto targets = svn_commit::updateTargets(gameRoot);
+        const auto targets = commit ? svn_commit::commitTargets(gameRoot) : svn_commit::updateTargets(gameRoot);
 #ifdef EDITOR_ENABLE_GUI_TESTS
-        ++app.svn.testUpdateRequests;
-        app.svn.testUpdatePaths.clear();
-        for (const auto& target : targets) app.svn.testUpdatePaths.push_back(target.u8string());
+        auto& requests = commit ? app.svn.testCommitRequests : app.svn.testUpdateRequests;
+        auto& paths = commit ? app.svn.testCommitPaths : app.svn.testUpdatePaths;
+        ++requests;
+        paths.clear();
+        for (const auto& target : targets) paths.push_back(target.u8string());
         if (app.svn.testNoLaunch) {
-            st.logging.status = "已打开 TortoiseSVN 更新窗口（测试未启动）";
+            st.logging.status = "已打开 TortoiseSVN " + action + "窗口（测试未启动）";
             logLine(st, st.logging.status);
             return;
         }
 #endif
         svn_commit::Tools tools;
         tools.tortoise = svn_commit::findTortoise();
-        svn_commit::launchUpdate(tools, targets);
-        st.logging.status = "已打开 TortoiseSVN 更新窗口";
+        if (commit) svn_commit::launchDirectoryCommit(tools, targets);
+        else svn_commit::launchUpdate(tools, targets);
+        st.logging.status = "已打开 TortoiseSVN " + action + "窗口";
         logLine(st, st.logging.status);
     } catch (const std::exception& e) {
-        st.logging.status = std::string("SVN 更新失败：") + e.what();
+        st.logging.status = "SVN " + action + "失败：" + e.what();
         logLine(st, "[错误] " + st.logging.status);
     }
 }
+void requestSvnUpdate(Application& app, WorkspaceState& st) { requestDirectorySvn(app, st, false); }
+void requestSvnCommit(Application& app, WorkspaceState& st) { requestDirectorySvn(app, st, true); }
 bool canRequestSvn(Application& app, WorkspaceState& st, bool all) {
-    if (app.svn.active || app.ai.active || commandJobsPending(app) || atlas::editorBusy() || ccreatorExportBusy(app)) return false;
+    if (!canRequestDirectorySvn(app)) return false;
     if (!all || !app.sessionReady) return hasPrefab(st);
     for (const auto& ws : app.session.workspaces) if (hasPrefab(*ws)) return true;
     return false;

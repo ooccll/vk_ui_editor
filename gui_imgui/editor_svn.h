@@ -34,10 +34,14 @@ struct SvnState {
     int testLaunchRequests = 0;
     int testUpdateRequests = 0;
     std::vector<std::string> testUpdatePaths;
+    int testCommitRequests = 0;
+    std::vector<std::string> testCommitPaths;
+    std::string testCommitTooltip;
 #endif
 };
-bool canUpdateSvn(Application&);
+bool canRequestDirectorySvn(Application&);
 void requestSvnUpdate(Application&, WorkspaceState&);
+void requestSvnCommit(Application&, WorkspaceState&);
 bool canRequestSvn(Application&, WorkspaceState&, bool all);
 void requestSvn(Application&, WorkspaceState&, bool all);
 void stopSvn(Application&);

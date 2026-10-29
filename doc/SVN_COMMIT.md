@@ -1,6 +1,6 @@
 # 预制关联文件 SVN 提交与更新
 
-菜单栏「SVN」提供「Update」以及「提交当前预制」「提交全部分页」。其中「Update」与 CocosCreator 的 Update 功能一致，悬停说明为：
+菜单栏「SVN」依次提供「Update」「Commit」以及「提交当前预制」「提交全部分页」。其中「Update」与 CocosCreator 的 Update 功能一致，悬停说明为：
 
 ```text
 与 CocosCreator 的 Update 功能一致，更新以下目录：
@@ -19,6 +19,31 @@ TortoiseProc /command:update /path:"<project>*<engine>*<client/mui>*<client/ui/S
 
 该动作只依赖 `TortoiseProc.exe`，不需要 `svn.exe`；异步打开更新窗口后立即返回，不弹本工具进度框、不保存预制、不触发 ccreator、不执行提交。没有打开预制时也可使用；无法定位游戏根目录或找不到 TortoiseProc 时只在状态栏和日志报错。此入口不包含 Cocos 的 `Update All`。
 
+「Commit」与本机 CocosCreator 插件 `creator-luacpp-support/bin/svn-commit.bat` 的功能一致，悬停说明为：
+
+```text
+与 CocosCreator 的 Commit 功能一致，提交以下目录及文件：
+/tools/CocosCreator/project/assets
+/tools/CocosCreator/project/UIAtlas
+/tools/CocosCreator/project/UIAtlas2
+/tools/CocosCreator/project/packages
+/tools/CocosCreator/project/Tools
+/tools/CocosCreator/engine/cocos2d
+/tools/CocosCreator/engine/editor
+/tools/CocosCreator/engine/modules.json
+/client/mui
+/client/ui/Script/common
+/client/ui/Scheme
+```
+
+范围为 10 个目录及 `modules.json` 文件，按上述顺序解析为游戏根目录下的绝对路径，以 `*` 连接后直接异步打开 TortoiseSVN：
+
+```text
+TortoiseProc /command:commit /path:"<路径列表>" /logmsg:"" /closeonend:0
+```
+
+提交说明默认为空，文件选择和最终提交由用户在 TortoiseSVN 中确认。该入口与 Update 共用工程根目录解析和忙碌限制，只需要 `TortoiseProc.exe`；已定位工程时无需打开具体预制。它不保存预制、不触发 ccreator、不收集预制关联资源、不执行 SVN Add，也不显示本工具进度框。未保存的预制改动保留在编辑器中；定位或启动失败只在状态栏和日志报错。两个入口禁用时仍可悬停查看范围。
+
 「提交当前预制」和「提交全部分页」的悬停说明为「保存并生成预制，收集关联文件后打开 SVN 提交窗口。」所有分页跳过空白页，按完整路径去重，恢复尚未加载的分页，并先提交每个视图的属性草稿。
 
 流程：保存预制 → 逐个生成 ccreator → 后台收集资源 → 查询 SVN 状态 → 按需 SVN Add → 打开 TortoiseSVN。未命名预制使用现有保存对话框，取消或任一步失败均停止后续流程，已完成的保存和 Add 保留。最终提交由用户在 TortoiseSVN 窗口确认。
@@ -34,7 +59,7 @@ TortoiseProc /command:update /path:"<project>*<engine>*<client/mui>*<client/ui/S
 
 ## 运行依赖与边界
 
-提交需要本机 svn.exe、TortoiseProc.exe，以及原有 ccreator 生成依赖；Update 只需要 TortoiseProc.exe。查找 SVN 工具时使用 PATH 和 Program Files 常见安装目录，不依赖参考 Python 项目。
+预制提交需要本机 svn.exe、TortoiseProc.exe，以及原有 ccreator 生成依赖；Update 和 Commit 只需要 TortoiseProc.exe。查找 SVN 工具时使用 PATH 和 Program Files 常见安装目录，不依赖参考 Python 项目。
 
 SVN status/info 在本地工作副本执行，不主动访问远端提交。目录递归检查删除、丢失及属性变更；新文件使用 `add --parents --depth empty`，不递归添加无关父目录内容。不同仓库分别打开窗口。路径清单使用 UTF-16LE 无 BOM，说明使用 UTF-8；临时目录在提交窗口退出后清理。
 
@@ -62,7 +87,7 @@ bash tools/build_gui_imgui.sh release
 
 测试使用本机临时 SVN 仓库，GUI 测试仅在 debug 构建中替代提交窗口启动，不向真实仓库提交。GUI 测试默认使用 G 盘原有 ccreator 导出插件，可通过 `PREFAB_PREVIEW_CCREATOR_TEST_EXPORTER` 指定其他副本。测试驱动采用无窗口子进程，以兼容旧版 Windows SVN 的中文参数处理。
 
-`svn_tortoise_real.py` 需要本机 TortoiseSVN 和 Windows 桌面环境：通过原生启动代码打开临时工作副本的提交窗口，读取真实列表和说明控件确认内容，然后只发送取消操作；断言仓库版本未变化、修改仍未提交。Update 仅用替身进程检查原始参数，不更新用户工作副本。
+`svn_tortoise_real.py` 需要本机 TortoiseSVN 和 Windows 桌面环境：通过原生启动代码打开临时工作副本的提交窗口，读取真实列表和说明控件确认内容，然后只发送取消操作；断言仓库版本未变化、修改仍未提交。Update 和目录 Commit 用替身进程检查原始参数、目标顺序、空提交说明和启动失败，不操作用户工作副本。GUI 回归覆盖 Commit 保留未保存预制、空白分页、无效工程路径、忙碌禁用及三种缩放下的完整 TIP。
 
 性能测试默认从 `97227c0` 构建优化前的独立驱动（仅输出到 `tests/out`），以相同 O2 编译选项、相同本地工作副本对比 100/1000 个候选、10% 修改项，各运行三次并输出中位数及实际 SVN 进程调用次数。结果写入 `tests/out/svn_query_performance.json`。进程统计仅存在于测试驱动，发布版不包含诊断采样。
 

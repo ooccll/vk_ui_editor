@@ -46,6 +46,8 @@ std::vector<FileStatus> directoryStatus(const Tools&, const fs::path& directory)
 fs::path findTortoise();
 // Five game-relative update directories, in the same order as Cocos SVN/Update.
 std::vector<fs::path> updateTargets(const fs::path& gameRoot);
+// Ten directories and modules.json, in the same order as Cocos SVN/Commit.
+std::vector<fs::path> commitTargets(const fs::path& gameRoot);
 // May schedule selected unversioned files/parents for addition; never commits.
 std::vector<CommitGroup> prepare(const Tools&, const Candidates&, std::vector<std::string>& log,
                                  const Progress& progress = {});
@@ -53,5 +55,7 @@ std::vector<CommitGroup> prepare(const Tools&, const Candidates&, std::vector<st
 void launch(const Tools&, const std::vector<CommitGroup>&);
 // Opens the TortoiseSVN update dialog and returns immediately.
 void launchUpdate(const Tools&, const std::vector<fs::path>& targets);
+// Opens Cocos-style Commit with an empty message; no collection or SVN Add.
+void launchDirectoryCommit(const Tools&, const std::vector<fs::path>& targets);
 std::string pathKey(const fs::path&);
 }

@@ -145,7 +145,7 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
         const bool svnMenuOpen = ImGui::BeginMenu("SVN");
         recordUiControl(st, "menu-svn");
         if (svnMenuOpen) {
-            if (ImGui::MenuItem("Update", nullptr, false, canUpdateSvn(app))) requestSvnUpdate(app, st);
+            if (ImGui::MenuItem("Update", nullptr, false, canRequestDirectorySvn(app))) requestSvnUpdate(app, st);
             recordUiControl(st, "menu-svn-update");
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("与 CocosCreator 的 Update 功能一致，更新以下目录：\n"
@@ -154,6 +154,29 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
                                   "/client/mui\n"
                                   "/client/ui/Scheme\n"
                                   "/client/ui/Script/common");
+            if (ImGui::MenuItem("Commit", nullptr, false, canRequestDirectorySvn(app))) requestSvnCommit(app, st);
+            recordUiControl(st, "menu-svn-commit");
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                const char* tip = "与 CocosCreator 的 Commit 功能一致，提交以下目录及文件：\n"
+                                  "/tools/CocosCreator/project/assets\n"
+                                  "/tools/CocosCreator/project/UIAtlas\n"
+                                  "/tools/CocosCreator/project/UIAtlas2\n"
+                                  "/tools/CocosCreator/project/packages\n"
+                                  "/tools/CocosCreator/project/Tools\n"
+                                  "/tools/CocosCreator/engine/cocos2d\n"
+                                  "/tools/CocosCreator/engine/editor\n"
+                                  "/tools/CocosCreator/engine/modules.json\n"
+                                  "/client/mui\n"
+                                  "/client/ui/Script/common\n"
+                                  "/client/ui/Scheme";
+                ImGui::BeginTooltip();
+                ImGui::TextUnformatted(tip);
+                recordUiControl(st, "menu-svn-commit-tooltip");
+                ImGui::EndTooltip();
+#ifdef EDITOR_ENABLE_GUI_TESTS
+                app.svn.testCommitTooltip = tip;
+#endif
+            }
             ImGui::Separator();
             if (ImGui::MenuItem("提交当前预制", nullptr, false, canRequestSvn(app, st, false))) requestSvn(app, st, false);
             recordUiControl(st, "menu-svn-current");

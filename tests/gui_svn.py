@@ -63,15 +63,41 @@ def main():
                 {'frame': frame + 10, 'op': 'wait-svn'}]
 
         menu = run('menu_labels', tabs.click(6, 'menu-svn'))
-        assert {'menu-svn-update', 'menu-svn-current', 'menu-svn-all'} <= set(menu['controls'])
+        assert {'menu-svn-update', 'menu-svn-commit', 'menu-svn-current', 'menu-svn-all'} <= set(menu['controls'])
         assert menu['controls']['menu-export'][0] < menu['controls']['menu-svn'][0] < menu['controls']['menu-run'][0]
-        assert menu['controls']['menu-svn-update'][3] <= menu['controls']['menu-svn-current'][1]
+        assert menu['controls']['menu-svn-update'][3] <= menu['controls']['menu-svn-commit'][1]
+        assert menu['controls']['menu-svn-commit'][3] <= menu['controls']['menu-svn-current'][1]
         update = run('update_targets', tabs.click(6, 'menu-svn') + tabs.click(11, 'menu-svn-update'))
         expected_update = [project, engine, mui, scheme, common]
         assert update['svn']['updateRequests'] == 1, update['svn']
         assert [Path(p) for p in update['svn']['updatePaths']] == expected_update, update['svn']
         assert not update['svn']['active'] and update['ccreator']['starts'] == 0, update
         assert '已打开 TortoiseSVN 更新窗口' in update['status'], update['status']
+        expected_commit = [project / name for name in ('assets', 'UIAtlas', 'UIAtlas2', 'packages', 'Tools')] + [
+            engine / 'cocos2d', engine / 'editor', engine / 'modules.json', mui, common, scheme]
+        commit = run('commit_keeps_unsaved_prefab', [
+            {'frame': 3, 'op': 'set', 'id': 1, 'path': '/_name', 'value': '尚未保存'}] +
+            tabs.click(6, 'menu-svn') + tabs.click(11, 'menu-svn-commit'))
+        assert commit['svn']['commitRequests'] == 1 and commit['svn']['updateRequests'] == 0, commit['svn']
+        assert [Path(p) for p in commit['svn']['commitPaths']] == expected_commit, commit['svn']
+        assert commit['dirty'] and commit['ccreator']['starts'] == 0 and not commit['svn']['active'], commit
+        assert commit['document'][1]['_name'] == '尚未保存', commit['document']
+        assert json.loads(a.read_text(encoding='utf-8'))[1]['_name'] == '甲'
+        assert not (mui / 'Prefab/甲/Same.prefab.ccreator').exists()
+        assert '已打开 TortoiseSVN 提交窗口' in commit['status'], commit['status']
+        assert commit['svn']['groupCount'] == 0 and commit['svn']['launchRequests'] == 0, commit['svn']
+        blank_commit = run('commit_without_open_prefab', [{'frame': 3, 'op': 'new-tab'}] +
+                           tabs.click(6, 'menu-svn') + tabs.click(11, 'menu-svn-commit'))
+        assert blank_commit['svn']['commitRequests'] == 1 and blank_commit['ccreator']['starts'] == 0, blank_commit
+        assert [Path(p) for p in blank_commit['svn']['commitPaths']] == expected_commit, blank_commit['svn']
+        assert not blank_commit['current']
+        bad_root = tmp / 'unrelated/assets/Prefab'
+        bad_prefab = write(bad_root / 'Test.prefab', fixture('无法定位'))
+        invalid_root = tabs.run(exe, 'commit_invalid_root', [
+            {'frame': 1, 'op': 'svn-no-launch'}] + tabs.click(6, 'menu-svn') + tabs.click(11, 'menu-svn-commit'),
+            root=bad_root, source=bad_prefab, reset=False, frames=30)
+        assert invalid_root['svn']['commitRequests'] == 0 and '无法定位游戏工程根目录' in invalid_root['status'], invalid_root
+        assert any('[错误] SVN 提交失败' in line for line in invalid_root['log']), invalid_root['log']
         current = run('current_saves_and_generates', [
             {'frame': 3, 'op': 'set', 'id': 1, 'path': '/_name', 'value': '提交前保存'}] + submit())
         assert current['svn']['ok'] and current['svn']['prefabCount'] == 1 and current['svn']['groupCount'] == 1, current['svn']
@@ -114,10 +140,24 @@ def main():
                 os.environ.pop('PREFAB_PREVIEW_NODE', None)
             else:
                 os.environ['PREFAB_PREVIEW_NODE'] = old
-        for scale in (1.5, 2):
+        expected_tip = '与 CocosCreator 的 Commit 功能一致，提交以下目录及文件：\n' + '\n'.join(
+            '/' + p.relative_to(wc).as_posix() for p in expected_commit)
+        for scale in (1, 1.5, 2):
             r = run('menu_dpi_' + str(scale), tabs.click(6, 'menu-svn'), scale=scale)
-            assert r['controls']['menu-svn-update'][3] <= r['controls']['menu-svn-current'][1]
+            assert r['controls']['menu-svn-update'][3] <= r['controls']['menu-svn-commit'][1]
+            assert r['controls']['menu-svn-commit'][3] <= r['controls']['menu-svn-current'][1]
             assert r['controls']['menu-svn-current'][3] <= r['controls']['menu-svn-all'][1]
+            tip = run('commit_tooltip_' + str(scale), tabs.click(5, 'menu-svn') + [
+                {'frame': 10, 'op': 'hover', 'target': 'menu-svn-commit'}], scale=scale)
+            assert tip['svn']['commitTooltip'] == expected_tip, tip['svn']
+            assert 'menu-svn-commit-tooltip' in tip['controls'], tip['controls']
+            assert tip['svn']['directoryActionsEnabled']
+        busy = run('commit_disabled_during_ai', [
+            {'frame': 2, 'op': 'ai-config', 'visible': False}, {'frame': 3, 'op': 'ai-test-begin'}] +
+            tabs.click(6, 'menu-svn') + tabs.click(11, 'menu-svn-commit') + [
+            {'frame': 17, 'op': 'svn-commit'}])
+        assert not busy['svn']['directoryActionsEnabled'] and busy['svn']['commitRequests'] == 0, busy['svn']
+        assert busy['svn']['commitTooltip'] == expected_tip and 'menu-svn-commit-tooltip' in busy['controls'], busy
         tooltip = run('menu_tooltip', tabs.click(5, 'menu-svn') + [{'frame': 10, 'op': 'hover', 'target': 'menu-svn-current'}])
         update_tooltip = run('update_tooltip', tabs.click(5, 'menu-svn') + [{'frame': 10, 'op': 'hover', 'target': 'menu-svn-update'}])
         # Vary the content during the same open popup, then transition to its stopped result.

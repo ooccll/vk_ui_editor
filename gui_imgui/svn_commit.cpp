@@ -360,18 +360,44 @@ std::vector<fs::path> updateTargets(const fs::path& gameRoot) {
         root / L"client" / L"ui" / L"Script" / L"common",
     };
 }
-void launchUpdate(const Tools& tools, const std::vector<fs::path>& targets) {
+std::vector<fs::path> commitTargets(const fs::path& gameRoot) {
+    const auto root = gameRoot.lexically_normal();
+    const auto project = root / L"tools" / L"CocosCreator" / L"project";
+    const auto engine = root / L"tools" / L"CocosCreator" / L"engine";
+    return {
+        project / L"assets",
+        project / L"UIAtlas",
+        project / L"UIAtlas2",
+        project / L"packages",
+        project / L"Tools",
+        engine / L"cocos2d",
+        engine / L"editor",
+        engine / L"modules.json",
+        root / L"client" / L"mui",
+        root / L"client" / L"ui" / L"Script" / L"common",
+        root / L"client" / L"ui" / L"Scheme",
+    };
+}
+static void launchDirectoryAction(const Tools& tools, const std::vector<fs::path>& targets, bool commit) {
     if (tools.tortoise.empty()) throw std::runtime_error("未找到 TortoiseProc.exe，请安装 TortoiseSVN");
     std::wstring joined;
     for (const auto& p : targets) {
         if (!joined.empty()) joined += L'*';
         joined += fs::absolute(p).wstring();
     }
-    std::wstring command = quote(tools.tortoise.wstring()) + L" /command:update " + tortoisePathOption(L"path", joined);
+    std::wstring command = quote(tools.tortoise.wstring()) +
+        (commit ? L" /command:commit " : L" /command:update ") + tortoisePathOption(L"path", joined);
+    if (commit) command += L" /logmsg:\"\" /closeonend:0";
     STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
     if (!CreateProcessW(tools.tortoise.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
         throw std::runtime_error("无法启动 TortoiseSVN，Win32 错误：" + std::to_string(GetLastError()));
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+}
+void launchUpdate(const Tools& tools, const std::vector<fs::path>& targets) {
+    launchDirectoryAction(tools, targets, false);
+}
+void launchDirectoryCommit(const Tools& tools, const std::vector<fs::path>& targets) {
+    launchDirectoryAction(tools, targets, true);
 }
 fs::path findSvn() {
     Tools tools; tools.svn = search(L"svn.exe");
