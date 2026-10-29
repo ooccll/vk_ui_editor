@@ -199,7 +199,7 @@ void drawSvn(Application& app, WorkspaceState& st) {
     const ui::DialogButton buttons[] = {{job.active ? (stopping ? "正在停止…" : "停止") : "关闭",
         job.active ? "svn-stop" : "svn-close", nullptr, !stopping, 112 * app.theme.scale}};
     if (ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons,
-                         ui::DialogOptions{job.active ? -1 : 0}) == 0) {
+                         ui::DialogOptions{job.active ? -1 : 0, ui::DialogEnterPolicy::RespectInput, job.active ? -1 : 0}) == 0) {
         if (job.active) stopSvn(app);
         else { job.visible = false; ImGui::CloseCurrentPopup(); }
     }

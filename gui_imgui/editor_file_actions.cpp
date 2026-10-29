@@ -425,15 +425,15 @@ void processListFileActions(Application& app, WorkspaceState& st) {
     if (dirty) {
         ImGui::Separator(); ImGui::TextWrapped("未保存修改：%s", documentContextPath(*dirty).c_str());
         const ui::DialogButton buttons[] = {{"保存", "result-delete-save", ui::kPrimaryButton}, {"放弃", "result-delete-discard"}, {"取消", "result-file-cancel"}};
-        const int choice = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons);
+        const int choice = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 2});
         if (choice == 0) { if (!saveEditedPrefab(app, *dirty)) a.error = dirty->editing.saveError; }
         if (choice == 1) a.approvedDiscard.insert(dirty->workspaceId); // Discard only after successful recycling.
-        if (choice == 2 || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { a = {}; ImGui::CloseCurrentPopup(); }
+        if (choice == 2) { a = {}; ImGui::CloseCurrentPopup(); }
     } else {
         const ui::DialogButton buttons[] = {{"确定", "result-file-confirm", ui::kPrimaryButton}, {"取消", "result-file-cancel"}};
         const int choice = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons,
-            {0, a.kind == "create" ? ui::DialogEnterPolicy::ConfirmSingleLine : ui::DialogEnterPolicy::RespectInput});
-        if (choice == 1 || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { a = {}; ImGui::CloseCurrentPopup(); }
+            {0, a.kind == "create" ? ui::DialogEnterPolicy::ConfirmSingleLine : ui::DialogEnterPolicy::RespectInput, 1});
+        if (choice == 1) { a = {}; ImGui::CloseCurrentPopup(); }
         else if (choice == 0 || a.submit || a.confirmed) {
             a.submit = false;
             if (a.kind == "delete" && !a.confirmed) a.confirmed = true;

@@ -2693,7 +2693,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             ImGui::PopTextWrapPos();
             ImGui::EndTooltip();
         }
-    }, buttons);
+    }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});
     if (clicked == 0) start(false);
     if (clicked == 1) {
         if (busy()) s.cancel->store(true);
@@ -2714,7 +2714,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::BeginChild("atlas-overwrite-list", ImVec2(600 * scale, 120 * scale), ImGuiChildFlags_Borders);
         for (const auto& path : s.preview.value("existing", ordered_json::array())) ImGui::TextWrapped("%s", path.get<std::string>().c_str()); ImGui::EndChild();
         const ui::DialogButton confirm[] = {{"覆盖并生成", "atlas-overwrite", ui::kDangerButton}, {"取消", "atlas-overwrite-cancel"}};
-        const int choice = ui::dialogButtons(record, confirm);
+        const int choice = ui::dialogButtons(record, confirm, {0, ui::DialogEnterPolicy::RespectInput, 1});
         if (choice == 0) { start(true); ImGui::CloseCurrentPopup(); }
         if (choice == 1) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
@@ -2729,7 +2729,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         for (const auto& path : s.textureImportPreview.value("existing", ordered_json::array())) ImGui::TextWrapped("%s", path.get<std::string>().c_str());
         ImGui::EndChild();
         const ui::DialogButton confirm[] = {{"覆盖并转换", "texture-overwrite", ui::kDangerButton}, {"取消", "texture-overwrite-cancel"}};
-        const int choice = ui::dialogButtons(record, confirm);
+        const int choice = ui::dialogButtons(record, confirm, {0, ui::DialogEnterPolicy::RespectInput, 1});
         if (choice == 0) {
             auto request = s.pendingTextureImport; request.overwrite = true;
             startTextureImport(request, false); ImGui::CloseCurrentPopup();
@@ -2747,7 +2747,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         for (const auto& path : s.textureCopyExisting) ImGui::TextWrapped("%s", path.c_str());
         ImGui::EndChild();
         const ui::DialogButton confirm[] = {{"覆盖并添加", "texture-copy-overwrite", ui::kDangerButton}, {"取消", "texture-copy-cancel"}};
-        const int choice = ui::dialogButtons(record, confirm);
+        const int choice = ui::dialogButtons(record, confirm, {0, ui::DialogEnterPolicy::RespectInput, 1});
         if (choice == 0 || choice == 1) {
             auto request = s.pendingTextureCopy;
             s.pendingTextureCopy = {}; s.textureCopyExisting.clear();
@@ -2771,7 +2771,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             {"新建", "atlas-new-directory-confirm", ui::kPrimaryButton},
             {"取消", "atlas-new-directory-cancel"}
         };
-        const int choice = ui::dialogButtons(record, buttons, {0, ui::DialogEnterPolicy::ConfirmSingleLine});
+        const int choice = ui::dialogButtons(record, buttons, {0, ui::DialogEnterPolicy::ConfirmSingleLine, 1});
         if (choice == 0) {
             if (createAtlasDirectory(s.newDirectoryParent, s.newDirectoryName.data())) {
                 changed = true;
@@ -2802,7 +2802,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             ImGui::EndChild();
         }
         const ui::DialogButton buttons[] = {{"移入回收站", "atlas-delete-confirm", ui::kDangerButton}, {"取消", "atlas-delete-cancel"}};
-        const int choice = ui::dialogButtons(record, buttons);
+        const int choice = ui::dialogButtons(record, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});
         if (choice == 0) {
             if (s.deletePaths.empty()) deletePath(s.deletePath);
             else deleteSelectedPaths(s.deletePaths);
@@ -2820,7 +2820,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::InputText("新名称", s.renameName.data(), s.renameName.size());
         record("atlas-rename-name");
         const ui::DialogButton buttons[] = {{"确定", "atlas-rename-confirm", ui::kPrimaryButton}, {"取消", "atlas-rename-cancel"}};
-        const int choice = ui::dialogButtons(record, buttons, {0, ui::DialogEnterPolicy::ConfirmSingleLine});
+        const int choice = ui::dialogButtons(record, buttons, {0, ui::DialogEnterPolicy::ConfirmSingleLine, 1});
         if (choice == 0) { renamePath(s.renamePath, s.renameName.data()); refreshAtlasImages(); changed = true; ImGui::CloseCurrentPopup(); }
         if (choice == 1) { s.renamePath.clear(); ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
@@ -2832,7 +2832,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ui::updateModalCenterState("确认覆盖源图片");
         ImGui::TextWrapped("目标图片已存在，是否覆盖？\n%s", s.pendingCopyTarget.c_str());
         const ui::DialogButton buttons[] = {{"覆盖", "atlas-copy-overwrite", ui::kDangerButton}, {"跳过", "atlas-copy-skip"}};
-        const int choice = ui::dialogButtons(record, buttons);
+        const int choice = ui::dialogButtons(record, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});
         if (choice == 0) {
             importPaths({s.pendingCopySource}, true);
             s.pendingCopySource.clear(); s.pendingCopyTarget.clear();

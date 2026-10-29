@@ -86,7 +86,66 @@ enum class DialogEnterPolicy { RespectInput, ConfirmSingleLine, Disabled };
 struct DialogOptions {
     int primaryIndex = 0; // -1: no default action (e.g. a running task's Stop button).
     DialogEnterPolicy enter = DialogEnterPolicy::RespectInput;
+    int escapeIndex = -1; // Explicit cancel/close action; never infer from button labels.
 };
+
+// Snapshot before NewFrame: ImGui navigation may close a child menu during
+// NewFrame. That same Escape must never be reassigned to its parent dialog.
+struct ModalEscapeFrame {
+    ImGuiContext* context = nullptr;
+    int frame = -1, openedFrame = -1;
+    ImGuiID popup = 0;
+    bool modal = false, pressed = false, consumed = false;
+};
+inline ModalEscapeFrame& modalEscapeFrame() {
+    static ModalEscapeFrame state;
+    return state;
+}
+inline void prepareModalEscapeFrame() {
+    auto& g = *ImGui::GetCurrentContext();
+    auto& state = modalEscapeFrame();
+    state = {};
+    state.context = &g; state.frame = g.FrameCount + 1;
+    if (!g.OpenPopupStack.empty()) {
+        const auto& popup = g.OpenPopupStack.back();
+        state.popup = popup.PopupId; state.openedFrame = popup.OpenFrameCount;
+        state.modal = popup.Window && (popup.Window->Flags & ImGuiWindowFlags_Modal);
+    }
+}
+inline void beginModalEscapeFrame(bool imeBlocked) {
+    auto& g = *ImGui::GetCurrentContext();
+    auto& state = modalEscapeFrame();
+    if (state.context != &g || state.frame != g.FrameCount || !state.popup) return;
+    const auto& io = ImGui::GetIO();
+    // InputText owns Escape while editing. Read the physical press, then reserve
+    // it before drawing inputs so cancellation cannot revert or leak elsewhere.
+    state.pressed = !imeBlocked && !io.AppFocusLost && !io.KeyCtrl && !io.KeyShift && !io.KeyAlt && !io.KeySuper &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, ImGuiInputFlags_None, ImGuiKeyOwner_Any);
+    if (state.pressed && (state.modal || g.OpenPopupStack.empty() || g.OpenPopupStack.back().PopupId != state.popup))
+        ImGui::SetKeyOwner(ImGuiKey_Escape, state.popup, ImGuiInputFlags_LockUntilRelease);
+}
+inline bool modalEscapeAvailable() {
+    const auto& g = *ImGui::GetCurrentContext();
+    const auto& state = modalEscapeFrame();
+    if (state.context != &g || state.frame != g.FrameCount || !state.pressed || state.consumed ||
+        !state.popup || g.OpenPopupStack.empty() || (g.CurrentItemFlags & ImGuiItemFlags_Disabled)) return false;
+    const auto& popup = g.OpenPopupStack.back();
+    return popup.PopupId == state.popup && popup.OpenFrameCount == state.openedFrame &&
+        popup.OpenFrameCount < g.FrameCount && popup.Window && !popup.Window->Appearing &&
+        popup.Window == ImGui::GetCurrentWindow()->RootWindow;
+}
+inline void consumeModalEscapeEvent() {
+    auto& state = modalEscapeFrame();
+    state.consumed = true;
+    if (state.pressed && state.popup)
+        ImGui::SetKeyOwner(ImGuiKey_Escape, state.popup, ImGuiInputFlags_LockUntilRelease);
+}
+// For image previews without a footer button, use the same routing and cleanup.
+inline bool consumeModalEscape() {
+    if (!modalEscapeAvailable()) return false;
+    consumeModalEscapeEvent();
+    return true;
+}
 
 struct ModalEnterFrame {
     ImGuiContext* context = nullptr;
@@ -103,6 +162,7 @@ inline ModalEnterFrame& modalEnterFrame() {
 // InputText may release its ActiveId on Enter; that must not turn a search or
 // multiline edit into a dialog confirmation later in the same frame.
 inline void beginModalEnterFrame(bool imeBlocked) {
+    beginModalEscapeFrame(imeBlocked);
     auto& g = *ImGui::GetCurrentContext();
     auto& state = modalEnterFrame();
     state = {};
@@ -204,6 +264,8 @@ int dialogButtons(Record&& record, const DialogButton* buttons, int count, Dialo
         options.primaryIndex < count && buttons[options.primaryIndex].enabled &&
         !(ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled) &&
         inputAllowsEnter && modalEnterAvailable();
+    const bool escape = options.escapeIndex >= 0 && options.escapeIndex < count &&
+        buttons[options.escapeIndex].enabled && modalEscapeAvailable();
     const ImGuiStyle& style = ImGui::GetStyle();
     auto buttonWidth = [&](const DialogButton& button) {
         return button.width > 0.0f ? button.width
@@ -228,10 +290,11 @@ int dialogButtons(Record&& record, const DialogButton* buttons, int count, Dialo
         if (button.color) ImGui::PopStyleColor(3);
         if (button.key) record(button.key);
     }
-    if (clicked >= 0 || enter) {
+    if (clicked >= 0 || escape || enter) {
         // A clicked button can open another dialog, even in this same frame.
         if (state.frame == ImGui::GetFrameCount()) consumeModalEnterEvent();
-        return clicked >= 0 ? clicked : options.primaryIndex;
+        if (modalEscapeFrame().frame == ImGui::GetFrameCount()) consumeModalEscapeEvent();
+        return clicked >= 0 ? clicked : escape ? options.escapeIndex : options.primaryIndex;
     }
     return -1;
 }

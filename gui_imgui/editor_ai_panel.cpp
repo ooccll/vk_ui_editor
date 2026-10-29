@@ -335,7 +335,7 @@ void drawAiAttachmentPreview(Application& app, WorkspaceState& st) {
     recordUiControl(st, "ai-image-close");
     if (image) ImGui::Text("%d × %d · %.0f%%", image->width, image->height, ai.attachmentPreviewZoom * 100);
     if (!ai.attachmentPreviewConversation->attachmentNotice.empty()) ImGui::TextWrapped("%s", ai.attachmentPreviewConversation->attachmentNotice.c_str());
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) open = false;
+    if (ui::consumeModalEscape()) open = false;
     if (open && !ai.attachmentPreviewLoaded) {
         ai.attachmentPreviewError.clear();
         if (image) ai.attachmentPreviewSrv = aiUploadAttachmentTexture(app, image->data, ai.attachmentPreviewWidth, ai.attachmentPreviewHeight, ai.attachmentPreviewError);

@@ -268,7 +268,7 @@ void drawNodePastePopup(Application& app, WorkspaceState& st) {
     const ui::DialogButton buttons[] = {
         {"粘贴所选", "node-paste-confirm", ui::kPrimaryButton, targetValid && st.editing.nodeClipboardError.empty() && !st.editing.nodePasteSelection.empty()},
         {"取消", "node-paste-cancel"}};
-    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons);
+    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});
     if (clicked == 0) {
         const auto selection = st.editing.nodePasteSelection;
         refresh();
@@ -278,7 +278,7 @@ void drawNodePastePopup(Application& app, WorkspaceState& st) {
             if (selected.size() != selection.size()) st.editing.nodePasteError = "所选历史已被其他窗口清除，请重新选择";
             else if (pasteNodeSnapshots(app, st, st.editing.nodePasteParent, selected)) ImGui::CloseCurrentPopup();
         }
-    } else if (clicked == 1 || !open || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    } else if (clicked == 1 || !open) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
@@ -569,7 +569,7 @@ void drawSaveErrorPopup(Application& app, WorkspaceState& st) {
     ImGui::TextWrapped("%s", st.editing.saveError.c_str());
     ImGui::Separator();
     const ui::DialogButton buttons[] = {{"确定", "save-error-ok", ui::kPrimaryButton}};
-    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons);
+    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 0});
     if (clicked == 0) {
         st.editing.saveError.clear();
         st.editing.saveErrorPopup = false;
@@ -713,7 +713,7 @@ void unsavedDocumentPopup(Application& app, WorkspaceState& st) {
         {"放弃", "confirm-discard"},
         {"取消", "confirm-cancel"},
     };
-    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons);
+    const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 2});
     if (clicked == 0) {
         if (saveAndGenerateCcreator(app, st)) {
             st.editing.unsavedPopup = false; st.editing.actionApproved = true; ImGui::CloseCurrentPopup();

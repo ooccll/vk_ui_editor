@@ -260,6 +260,7 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
         for (const auto& action : editActions) if (!holdingFrame && action.value("frame", 0) == frame) applyInspectorTestAction(app, st, action);
         auto& wheelWorkspace = activeWorkspace(app, st);
         wheelWorkspace.panels.inspectorUi.prepareWheel(wheelWorkspace.panels.showInspector && !wheelWorkspace.panels.nodePanelCollapsed && !aiDocumentBusy(app, wheelWorkspace));
+        ui::prepareModalEscapeFrame();
         ImGui::NewFrame();
         drawSessionUi(app, st, runningDummy);
         ImGui::Render();

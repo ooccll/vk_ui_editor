@@ -1952,9 +1952,9 @@ void Inspector::drawReferenceDropChoice() {
         {"确定", "reference-drop-confirm", ui::kPrimaryButton, choice.pending >= 0},
         {"取消", "reference-drop-cancel"},
     };
-    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});
     confirm = confirm || clicked == 0;
-    const bool cancel = clicked == 1 || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    const bool cancel = clicked == 1;
     if (cancel || confirm) {
         if (confirm && !cancel) queue(choice.owner, choice.path, mkRef(choice.pending), choice.luaArrayMember);
         choice = ReferenceDropChoice{}; ImGui::CloseCurrentPopup();
@@ -2955,7 +2955,7 @@ void Inspector::pickerFooter(bool confirm, bool cancel) {
         {"取消", "reference-close"},
     };
     const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons,
-        {0, picker_.nineSliceInputConsumed ? ui::DialogEnterPolicy::Disabled : ui::DialogEnterPolicy::RespectInput});
+        {0, picker_.nineSliceInputConsumed ? ui::DialogEnterPolicy::Disabled : ui::DialogEnterPolicy::RespectInput, 1});
     confirm = confirm || clicked == 0;
     cancel = cancel || clicked == 1;
     if (cancel || confirm) { closePicker(confirm && !cancel); ImGui::CloseCurrentPopup(); }
@@ -2976,7 +2976,7 @@ void Inspector::fontPicker() {
     ensureFontNames();
     pickerLabels();
     const bool searchActive = pickerSearch("搜索字体名称、路径或 UUID");
-    bool confirm = false, cancel = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    bool confirm = false, cancel = false;
     const float gap = ImGui::GetStyle().ItemSpacing.x, frame = ImGui::GetFrameHeight();
     const float bodyHeight = std::max(1.0f, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() - 10 * scale_);
     std::vector<const AssetChoice*> matches;
@@ -3299,7 +3299,7 @@ void Inspector::legacyReferencePicker() {
             return false;
         };
         bool confirm = false;
-        bool cancel = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+        bool cancel = false;
         int matched = 0;
         const float frame = ImGui::GetFrameHeight();
         // 底部只有两行引用信息和一行按钮，同时计入表格内边距与分隔线高度。
@@ -3446,7 +3446,7 @@ void Inspector::legacyReferencePicker() {
             {"确定", "reference-confirm", ui::kPrimaryButton},
             {"取消", "reference-close"},
         };
-        const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+        const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});
         confirm = confirm || clicked == 0;
         cancel = cancel || clicked == 1;
         // 搜索框里按回车只刷新结果；只有搜索框没在编辑时，回车才落到「确定」上。
@@ -3549,7 +3549,7 @@ void Inspector::legacyReferencePicker() {
         {"确定", "reference-confirm", ui::kPrimaryButton},
         {"取消", "reference-close"},
     };
-    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});
     // 搜索框里按回车只刷新结果，不选中也不关闭弹窗。
     if (searchActive && ui::consumeModalInputEnter()) {
         picker_.scrollTop = true; picker_.scrollSelection = false;
@@ -3630,7 +3630,7 @@ void Inspector::spritePicker() {
     if (!picker_.nineSliceLoaded && picker_.pending.is_object())
         loadNineSliceEditor(picker_.pending.value("__uuid__", ""));
     ensureCatalog();
-    bool confirm = false, cancel = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    bool confirm = false, cancel = false;
     pickerLabels();
     const float gap = ImGui::GetStyle().ItemSpacing.x, frame = ImGui::GetFrameHeight();
     const bool searchActive = pickerSearch("搜索名称、路径或 UUID");
@@ -4064,7 +4064,7 @@ void Inspector::drawPasteComponents(int nodeId) {
         {"粘贴所选", "component-paste-confirm", ui::kPrimaryButton, !pasteSelection_.empty()},
         {"取消", "component-paste-cancel"},
     };
-    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});
     const bool confirm = clicked == 0;
     const bool cancel = clicked == 1;
     if (confirm && commitAll(*document_)) {
@@ -4086,7 +4086,7 @@ void Inspector::drawPasteComponents(int nodeId) {
     }
     if (!error.empty()) ImGui::TextWrapped("%s", error.c_str());
     if (!componentMessage_.empty()) ImGui::TextWrapped("%s", componentMessage_.c_str());
-    if (cancel || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    if (cancel) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 void Inspector::drawRemoveComponent(int nodeId) {
@@ -4120,7 +4120,7 @@ void Inspector::drawRemoveComponent(int nodeId) {
         {"删除", "component-delete-confirm", ui::kDangerButton},
         {"取消", "component-delete-cancel"},
     };
-    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});
     const bool confirm = clicked == 0;
     const bool cancel = clicked == 1;
     if (confirm && commitAll(*document_)) {
@@ -4133,7 +4133,7 @@ void Inspector::drawRemoveComponent(int nodeId) {
         }
     }
     if (!error.empty()) ImGui::TextWrapped("%s", error.c_str());
-    if (cancel || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    if (cancel) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale, ComponentClipboard& clipboard) {

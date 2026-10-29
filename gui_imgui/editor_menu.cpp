@@ -65,7 +65,8 @@ static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested)
              app.updater.enabled && !app.updater.busy && !app.updater.installPending, closeWidth},
             {"关闭", "about-close", ui::kPrimaryButton, true, closeWidth}};
         const int clicked = ui::dialogButtons([&](const char* key) { recordUiControl(st, key); },
-                                             buttons + (offerUpdate ? 0 : 1), offerUpdate ? 2 : 1);
+                                             buttons + (offerUpdate ? 0 : 1), offerUpdate ? 2 : 1,
+                                             {0, ui::DialogEnterPolicy::RespectInput, offerUpdate ? 1 : 0});
         if (offerUpdate && clicked == 0) {
             app.updater.download();
             updateStarted = app.updater.downloading;
@@ -75,7 +76,7 @@ static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested)
         ImGui::EndTable();
         recordUiControl(st, "about-footer");
     }
-    if (updateStarted || closeClicked || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    if (updateStarted || closeClicked) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 

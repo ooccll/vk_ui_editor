@@ -337,9 +337,9 @@ void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
         {"确定", "confirm", ui::kPrimaryButton, validFile(p.root,p.pending)},
         {"取消", "cancel"},
     };
-    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons);
+    const int clicked = ui::dialogButtons([&](const char* key) { record(key); }, buttons, {0, ui::DialogEnterPolicy::RespectInput, 1});
     if (clicked == 0) p.confirm();
-    if (clicked == 1 || ImGui::IsKeyPressed(ImGuiKey_Escape) || !visible) p.close();
+    if (clicked == 1 || !visible) p.close();
     if(!p.open){ImGui::CloseCurrentPopup();p.closedPopup=false;}
     ImGui::EndPopup();
 }

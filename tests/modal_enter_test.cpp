@@ -19,7 +19,7 @@ struct Harness {
     ~Harness() { ImGui::DestroyContext(); }
     void key(ImGuiKey key, bool down) { ImGui::GetIO().AddKeyEvent(key, down); }
     void frame(const std::function<void()>& draw, bool ime = false) {
-        ImGui::NewFrame(); ui::beginModalEnterFrame(ime);
+        ui::prepareModalEscapeFrame(); ImGui::NewFrame(); ui::beginModalEnterFrame(ime);
         ImGui::Begin("Host"); draw(); ImGui::End(); ImGui::EndFrame();
     }
     int buttons(ui::DialogOptions options = {}, bool enabled = true) {
@@ -155,5 +155,89 @@ int main() {
         test = true; h.key(ImGuiKey_Enter, true); h.frame(input, mode == 4);
         if (mode == 2) check(std::string(h.text).find('\n') != std::string::npos, "multiline Enter inserts newline");
     }
+    const ui::DialogOptions escape{0, ui::DialogEnterPolicy::RespectInput, 1};
+    {
+        Harness h; h.open(); h.key(ImGuiKey_Escape, true);
+        h.frame([&] {
+            check(h.modal(escape) == 1, "Escape returns cancel button index");
+            check(h.modal(escape) == -1, "Escape consumed only once");
+            check(!ImGui::IsKeyPressed(ImGuiKey_Escape, false), "Escape cannot leak to editor");
+        });
+        for (int i = 0; i < 20; ++i) h.frame([&] { check(h.modal(escape) == -1, "held Escape ignored"); });
+    }
+    for (int mode = 0; mode < 4; ++mode) {
+        Harness h; h.open(); h.key(ImGuiKey_Escape, true);
+        h.frame([&] {
+            if (ImGui::BeginPopupModal("Dialog")) {
+                const ui::DialogButton items[] = {{"Stop", nullptr}, {"Cancel", nullptr, nullptr, mode != 1}};
+                if (mode == 2) ImGui::BeginDisabled();
+                check(ui::dialogButtons([](const char*) {}, items, mode == 0 ? ui::DialogOptions{} : escape) == -1,
+                    "unmapped, disabled or IME Escape ignored");
+                if (mode == 2) ImGui::EndDisabled();
+                ImGui::EndPopup();
+            }
+        }, mode >= 3);
+    }
+    for (int index : {0, 2}) {
+        Harness h; h.open(); h.key(ImGuiKey_Escape, true);
+        h.frame([&] {
+            if (ImGui::BeginPopupModal("Dialog")) {
+                const ui::DialogButton items[] = {{"Close"}, {"Discard"}, {"Cancel"}};
+                check(ui::dialogButtons([](const char*) {}, items,
+                    {0, ui::DialogEnterPolicy::RespectInput, index}) == index, "explicit close/cancel index");
+                ImGui::EndPopup();
+            }
+        });
+    }
+    {
+        Harness h; h.open(); h.key(ImGuiKey_Escape, true);
+        h.frame([&] { check(h.modal(escape) == -1, "IME consumes initial Escape"); }, true);
+        for (int i = 0; i < 20; ++i) h.frame([&] { check(h.modal(escape) == -1, "IME hold cannot cancel later"); });
+        h.key(ImGuiKey_Escape, false); h.frame([&] { h.modal(escape); });
+        h.key(ImGuiKey_Escape, true); h.frame([&] { check(h.modal(escape) == 1, "new Escape after IME cancels"); });
+    }
+    for (bool multiline : {false, true}) {
+        Harness h; bool focus = true, pressed = false;
+        auto draw = [&] {
+            if (ImGui::BeginPopupModal("Dialog")) {
+                if (focus) { ImGui::SetKeyboardFocusHere(); focus = false; }
+                if (multiline) ImGui::InputTextMultiline("Text", h.text, sizeof(h.text));
+                else ImGui::InputText("Text", h.text, sizeof(h.text));
+                check(h.buttons(escape) == (pressed ? 1 : -1), "Escape cancels with text input focused");
+                ImGui::EndPopup();
+            }
+        };
+        h.frame([&] { ImGui::OpenPopup("Dialog"); draw(); }); h.frame(draw); h.frame(draw);
+        check(ImGui::GetCurrentContext()->ActiveId != 0, "Escape input focus established");
+        pressed = true; h.key(ImGuiKey_Escape, true); h.frame(draw);
+    }
+    for (bool modalChild : {false, true}) {
+        Harness h; ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        h.open(); bool openChild = true, pressed = false;
+        auto draw = [&] {
+            if (ImGui::BeginPopupModal("Dialog")) {
+                check(h.buttons(escape) == -1, "child Escape never closes parent");
+                if (openChild) { ImGui::OpenPopup("Child"); openChild = false; }
+                bool visible = modalChild ? ImGui::BeginPopupModal("Child") : ImGui::BeginPopup("Child");
+                if (visible) {
+                    int result = h.buttons(escape);
+                    check(result == (pressed ? 1 : -1), "top child handles Escape");
+                    if (result == 1) ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
+                ImGui::EndPopup();
+            }
+        };
+        h.frame(draw); h.frame(draw); pressed = true; h.key(ImGuiKey_Escape, true); h.frame(draw);
+        check(ImGui::GetCurrentContext()->OpenPopupStack.Size == 1, "only child closed");
+        for (int i = 0; i < 20; ++i) h.frame([&] { check(h.modal(escape) == -1, "hold cannot close parent"); });
+        h.key(ImGuiKey_Escape, false); h.frame([&] { h.modal(escape); });
+        h.key(ImGuiKey_Escape, true); h.frame([&] { check(h.modal(escape) == 1, "new press reaches parent"); });
+    }
+    {
+        Harness h; h.key(ImGuiKey_Escape, true);
+        h.frame([&] { ImGui::OpenPopup("Dialog"); check(h.modal(escape) == -1, "opening Escape ignored"); });
+    }
+    std::puts("PASS modal Escape mapping, focus, nesting, hold, disabled actions and IME");
     std::puts("PASS modal Enter routing, keypad, disabled defaults, hold, nesting, IME and text input policies");
 }

@@ -33,6 +33,7 @@ void drawInteractiveFrame(Application& app, SessionState& session, WorkspaceStat
     auto& wheelWorkspace = activeWorkspace(app, st);
     wheelWorkspace.panels.inspectorUi.prepareWheel(wheelWorkspace.panels.showInspector &&
         !wheelWorkspace.panels.nodePanelCollapsed && !aiDocumentBusy(app, wheelWorkspace));
+    ui::prepareModalEscapeFrame();
     ImGui::NewFrame();
     drawSessionUi(app, st, running);
     ImGui::Render();
