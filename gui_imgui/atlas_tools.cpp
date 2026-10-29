@@ -2449,7 +2449,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     if (s.openRequested) { s.openRequested = false; s.open = true; ImGui::OpenPopup(title); }
     const auto* viewport = ImGui::GetMainViewport();
     const float maxWidth = std::max(1.0f, viewport->WorkSize.x - 32 * scale);
-    const float width = std::min(1320 * scale, maxWidth);
+    const float width = s.request.pack ? maxWidth : std::min(1320 * scale, maxWidth);
     const bool viewportResized = s.dialogWorkSize.x != viewport->WorkSize.x ||
                                  s.dialogWorkSize.y != viewport->WorkSize.y;
     s.dialogWorkSize = viewport->WorkSize;
@@ -2462,13 +2462,18 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + (viewport->WorkSize.x - size.x) * 0.5f,
                                      viewport->WorkPos.y + (viewport->WorkSize.y - size.y) * 0.5f), ImGuiCond_Always);
     } else {
-        const float height = std::min(880 * scale, viewport->WorkSize.y - 32 * scale);
+        const float maxHeight = std::max(1.0f, viewport->WorkSize.y - 32 * scale);
+        const float height = s.request.pack ? maxHeight : std::min(880 * scale, maxHeight);
         const ImVec2 size(width, height);
+        // Fill the available workspace on open/host resize, while preserving
+        // manual dialog resizing and movement between host size changes.
         const ImGuiCond cond = viewportResized ? ImGuiCond_Always : ImGuiCond_Appearing;
         ImGui::SetNextWindowSize(size, cond);
-        ImGui::SetNextWindowPos(viewport->GetCenter(), cond, ImVec2(0.5f, 0.5f));
+        const ImVec2 center = s.request.pack ? ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
+            viewport->WorkPos.y + viewport->WorkSize.y * 0.5f) : viewport->GetCenter();
+        ImGui::SetNextWindowPos(center, cond, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(960 * scale, width), std::min(680 * scale, height)),
-            ImVec2(maxWidth, viewport->WorkSize.y - 32 * scale));
+            ImVec2(maxWidth, maxHeight));
     }
     bool openValue = s.open;
     const ImGuiID modalId = ImGui::GetCurrentWindow()->GetID(title);

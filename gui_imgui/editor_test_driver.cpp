@@ -547,6 +547,10 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     else if (aiTestAction(app, st, action, details, error)) {}
     else if (op == "atlas-checkpoint") {
         details["atlas"] = atlas::testState();
+        const auto* viewport = ImGui::GetMainViewport();
+        details["workBounds"] = {viewport->WorkPos.x, viewport->WorkPos.y,
+            viewport->WorkPos.x + viewport->WorkSize.x, viewport->WorkPos.y + viewport->WorkSize.y};
+        details["maximized"] = IsZoomed(app.platform.window) != FALSE;
         details["frame"] = ImGui::GetFrameCount();
         details["label"] = action.value("label", "");
         details["controls"] = ordered_json::object();
@@ -652,8 +656,18 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         ShowWindow(app.platform.window, SW_SHOWMINNOACTIVE);
         if (!IsIconic(app.platform.window)) error = "window did not minimize";
     }
+    else if (op == "maximize-window") {
+        ShowWindow(app.platform.window, SW_MAXIMIZE);
+        if (!IsZoomed(app.platform.window)) error = "window did not maximize";
+    }
+    else if (op == "restore-window") {
+        ShowWindow(app.platform.window, SW_RESTORE);
+        if (IsZoomed(app.platform.window) || IsIconic(app.platform.window)) error = "window did not restore";
+    }
     else if (op == "window-size") ImGui::SetWindowSize(action.value("name", "").c_str(),
         ImVec2(action.value("width", 0.0f), action.value("height", 0.0f)));
+    else if (op == "window-position") ImGui::SetWindowPos(action.value("name", "").c_str(),
+        ImVec2(action.value("x", 0.0f), action.value("y", 0.0f)));
     else if (op == "wait") Sleep(std::min(action.value("ms", 0u), 5000u));
     else if (op == "tree-checkpoint") {
         const auto imageHash=testImageHash(st);

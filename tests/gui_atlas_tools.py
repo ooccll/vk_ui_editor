@@ -207,9 +207,12 @@ def main():
     assert Path(opened['atlas']['output']) == MUI / 'UIAtlas2'
     assert opened['atlas']['starts'] == 0
     resized = run(exe, 'pack_dialog_resized', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') + [
+        {'frame': 9, 'op': 'window-size', 'name': '打包图集', 'width': 980, 'height': 720},
         {'frame': 10, 'op': 'window-size', 'name': '打包图集', 'width': 1600, 'height': 900},
     ], frames=16)
-    assert resized['controls']['atlas-preview'][2] > opened['controls']['atlas-preview'][2] + 100
+    bounds = resized['atlas']['dialogBounds']
+    assert abs(bounds[2] - bounds[0] - 1600) <= 1, bounds
+    assert abs(bounds[3] - bounds[1] - 900) <= 1, bounds
     assert resized['controls']['atlas-close'][1] > resized['controls']['atlas-directory-tree'][3]
     narrow = run(exe, 'pack_dialog_narrow', click(3, 'menu-atlas') + click(7, 'menu-atlas-pack') + [
         {'frame': 10, 'op': 'window-size', 'name': '打包图集', 'width': 980, 'height': 720},
