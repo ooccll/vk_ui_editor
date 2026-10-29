@@ -1552,7 +1552,6 @@ float wrappedTextHeight(const std::string& text, float width) {
     return ImGui::CalcTextSize(text.c_str(), nullptr, false, std::max(1.0f, width)).y;
 }
 std::string footerMessage(State& s) {
-    if (busy()) { std::lock_guard<std::mutex> lock(s.mutex); return s.stage; }
     if (!s.error.empty()) return s.error;
     if (textureSelected(s)) {
         if (!s.textureSelection.is_object() || s.textureScanRequest.output != s.selectedDir) return {};
@@ -1574,17 +1573,41 @@ std::string footerMessage(State& s) {
     }
     return {};
 }
-// Reserve only what the footer actually draws so no empty band is left under the buttons.
-float atlasFooterHeight(State& s, float width) {
+struct FooterPresentation {
+    bool running = false;
+    std::string message;
+    std::string result;
+    int done = 0, total = 0;
+};
+FooterPresentation footerPresentation(State& s, bool running) {
+    FooterPresentation footer;
+    footer.running = running;
+    if (running) {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        footer.message = s.stage; footer.done = s.done; footer.total = s.total;
+    } else {
+        footer.message = footerMessage(s);
+        if (s.result.is_object() && s.result.contains("completed"))
+            footer.result = "上次结果：完成 " + std::to_string(s.result.value("completed", 0)) +
+                "，失败 " + std::to_string(s.result.value("failed", 0)) +
+                "，未处理 " + std::to_string(s.result.value("remaining", 0));
+    }
+    return footer;
+}
+// The browser must not resize when scanning, progress or results appear. Keep
+// two message lines and one progress/result row even while they are empty.
+float atlasFooterHeight(bool pack, const FooterPresentation& footer, float width) {
     const auto& style = ImGui::GetStyle();
     float reserve = style.SeparatorSize + style.ItemSpacing.y;
-    const std::string message = footerMessage(s);
-    if (busy()) {
-        reserve += std::max(ImGui::GetTextLineHeight(), wrappedTextHeight(message, width)) + style.ItemSpacing.y;
+    if (pack) {
+        reserve += 2 * ImGui::GetTextLineHeight() + style.ItemSpacing.y;
+        reserve += ImGui::GetFrameHeight() + style.ItemSpacing.y;
+    } else if (footer.running) {
+        reserve += std::max(ImGui::GetTextLineHeight(), wrappedTextHeight(footer.message, width)) + style.ItemSpacing.y;
         reserve += ImGui::GetFrameHeight() + style.ItemSpacing.y;
     } else {
-        if (!message.empty()) reserve += wrappedTextHeight(message, width) + style.ItemSpacing.y;
-        if (s.result.is_object() && s.result.contains("completed")) reserve += ImGui::GetTextLineHeightWithSpacing();
+        if (!footer.message.empty()) reserve += wrappedTextHeight(footer.message, width) + style.ItemSpacing.y;
+        if (!footer.result.empty()) reserve += ImGui::GetTextLineHeightWithSpacing();
     }
     reserve += ImGui::GetFrameHeight();
     return reserve + style.WindowPadding.y;
@@ -2459,9 +2482,11 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         if (compact) ImGui::PopStyleVar(2);
         ImGui::EndPopup(); return;
     }
-    ImGui::BeginDisabled(busy());
+    const auto footer = footerPresentation(s, running);
+    ImGui::BeginDisabled(running);
     const float contentWidth = ImGui::GetContentRegionAvail().x;
-    const float footerY = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y - atlasFooterHeight(s, contentWidth);
+    const float footerHeight = atlasFooterHeight(s.request.pack, footer, contentWidth);
+    const float footerY = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y - footerHeight;
     if (s.request.pack) {
         drawAtlasEditor(owner, scale, record, changed, footerY);
     } else {
@@ -2518,22 +2543,32 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     if (s.request.pack) ImGui::SetCursorPosY(footerY);
     const int count = s.inputFiles.is_object() && s.inputFiles.value("ok", false) ? s.inputFiles.value("count", 0) : 0;
     ImGui::Separator();
-    if (busy()) {
-        std::string stage; int done, total; { std::lock_guard<std::mutex> lock(s.mutex); stage = s.stage; done = s.done; total = s.total; }
-        ImGui::TextWrapped("%s", stage.c_str());
-        const auto label = std::to_string(done) + " / " + std::to_string(total);
-        ImGui::ProgressBar(total ? float(done) / total : 0, ImVec2(-1, 0), label.c_str()); record("atlas-progress");
-    } else {
-        const auto message = footerMessage(s);
-        if (!message.empty()) { ImGui::TextWrapped("%s", message.c_str()); record("atlas-footer-message"); }
-        if (s.result.is_object() && s.result.contains("completed")) ImGui::Text("上次结果：完成 %d，失败 %d，未处理 %d", s.result.value("completed", 0), s.result.value("failed", 0), s.result.value("remaining", 0));
+    if (s.request.pack) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::BeginChild("atlas-footer-message-area", ImVec2(0, 2 * ImGui::GetTextLineHeight()),
+                          ImGuiChildFlags_None, ImGuiWindowFlags_AlwaysVerticalScrollbar | ImGuiWindowFlags_NoBackground);
+        if (!footer.message.empty()) { ImGui::TextWrapped("%s", footer.message.c_str()); record("atlas-footer-message"); }
+        if (s.layoutTest) s.layoutSamples.push_back({{"message", footer.message},
+            {"scrollY", ImGui::GetScrollY()}, {"scrollMaxY", ImGui::GetScrollMaxY()}});
+        ImGui::EndChild(); record("atlas-footer-message-area");
+        ImGui::PopStyleVar();
+    } else if (!footer.message.empty()) {
+        ImGui::TextWrapped("%s", footer.message.c_str()); record("atlas-footer-message");
     }
+    if (footer.running) {
+        const auto label = std::to_string(footer.done) + " / " + std::to_string(footer.total);
+        ImGui::ProgressBar(footer.total ? float(footer.done) / footer.total : 0, ImVec2(-1, ImGui::GetFrameHeight()), label.c_str()); record("atlas-progress");
+    } else if (!footer.result.empty()) {
+        ImGui::TextUnformatted(footer.result.c_str()); record("atlas-footer-result");
+    }
+    if (s.request.pack)
+        ImGui::SetCursorPosY(footerY + footerHeight - ImGui::GetFrameHeight() - ImGui::GetStyle().WindowPadding.y);
     const bool textureMode = textureSelected(s);
     const ui::DialogButton buttons[] = {
         {textureMode ? "转KTX" : s.request.pack ? "打包图集" : "确认生成", "atlas-start", ui::kPrimaryButton,
-            !busy() && !s.atlasBrowserLoading && (textureMode || (count > 0 && s.preview.value("ok", false) &&
+            !running && !s.atlasBrowserLoading && (textureMode || (count > 0 && s.preview.value("ok", false) &&
             (!s.request.pack || s.selectedDir != s.atlasRoot)))},
-        {busy() ? "取消任务" : "关闭", "atlas-close", nullptr, true}
+        {running ? "取消任务" : "关闭", "atlas-close", nullptr, true}
     };
     const auto clicked = ui::dialogButtons([&](const char* key) {
         record(key); // Record the button before the tooltip changes the current item.
@@ -2786,11 +2821,12 @@ ordered_json executeEditorCommand(const std::string& command, const ordered_json
 
 bool testAction(const ordered_json& action, std::string& error, const std::string& projectRoot) {
     auto& s = state(); const auto op = action.value("op", "");
-    if (op == "atlas-layout-state") {
+    if (op == "atlas-layout-state" || op == "atlas-editor-layout-state") {
         // --edit-script only: deterministic presentation states, never start a writer.
         if (busy()) { error = "atlas task is busy"; return true; }
-        if (!s.layoutTest) { s.openRequested = true; s.layoutSamples = ordered_json::array(); }
-        s.layoutTest = s.refreshing = s.notified = true; s.layoutRunning = action.value("running", true);
+        if (!s.layoutTest) { s.openRequested = op == "atlas-layout-state" || !s.open; s.layoutSamples = ordered_json::array(); }
+        s.layoutTest = s.notified = true; s.refreshing = op == "atlas-layout-state";
+        s.layoutRunning = action.value("running", true);
         s.refreshProject = projectRoot; s.stage = action.value("stage", "扫描 Atlas");
         s.done = action.value("done", 0); s.total = action.value("total", 0);
         s.result = action.value("result", ordered_json::object()); s.error = s.result.value("error", std::string());

@@ -9,6 +9,7 @@ import gui_atlas_tools as atlas
 from gui_workspace_tabs import click, right_click
 from gui_ai_commands import command, tool, values as command_results
 from gui_texture_meta import assert_folder_meta, assert_texture_meta, resource_files
+from gui_atlas_footer import assert_stable
 
 
 def action(frame, op, **values):
@@ -44,7 +45,14 @@ def main():
         for event in list(actions):
             if event.get("op") == "release" and event.get("target") == "atlas-start":
                 actions.append(action(event["frame"] + 2, "atlas-wait"))
-        return atlas.run(exe, name, sorted(actions, key=lambda x: x["frame"]), frames=frames, **kw)
+        starts = [e["frame"] for e in actions if e.get("op") == "click" and e.get("target") == "atlas-start"]
+        if starts:
+            actions += [action(frame, "atlas-checkpoint", label="footer")
+                        for frame in range(min(starts) - 2, frames)]
+        data = atlas.run(exe, name, sorted(actions, key=lambda x: x["frame"]), frames=frames, **kw)
+        if starts:
+            assert_stable(data)
+        return data
 
     def imported(name, paths, destination=folder, extra=()):
         return run(name, opened(destination) + [action(10, "atlas-add-files", paths=[str(p) for p in paths]),
