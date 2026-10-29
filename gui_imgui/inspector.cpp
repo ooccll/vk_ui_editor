@@ -3787,12 +3787,14 @@ void Inspector::spritePicker() {
                         const float imageWidth = picker_.grid ? std::min(thumb, cellWidth - padding * 2) : pictureHeight;
                         const ImVec2 imagePos(pos.x + (picker_.grid ? (cellWidth - imageWidth) * 0.5f : padding), pos.y + padding);
                         const ImVec2 imageEnd(imagePos.x + imageWidth, imagePos.y + pictureHeight);
+                        controlRects["asset-thumbnail-area:" + c.uuid] = ImVec4(imagePos.x, imagePos.y, imageEnd.x, imageEnd.y);
                         checkerboard(draw, imagePos, imageEnd, 8 * scale_);
                         const auto info = thumbnailInfo(c.uuid);
                         if (info.texture && info.width > 0 && info.height > 0) {
-                            const float fit = std::min(imageWidth / info.width, pictureHeight / info.height);
+                            const float fit = std::min({1.0f, imageWidth / info.width, pictureHeight / info.height});
                             const ImVec2 size(info.width * fit, info.height * fit);
-                            const ImVec2 p(imagePos.x + (imageWidth - size.x) * 0.5f, imagePos.y + (pictureHeight - size.y) * 0.5f);
+                            ImVec2 p(imagePos.x + (imageWidth - size.x) * 0.5f, imagePos.y + (pictureHeight - size.y) * 0.5f);
+                            if (fit == 1.0f) { p.x = std::round(p.x); p.y = std::round(p.y); }
                             draw->AddImage(info.texture, p, ImVec2(p.x + size.x, p.y + size.y));
                             controlRects["asset-thumbnail:" + c.uuid] = ImVec4(p.x, p.y, p.x + size.x, p.y + size.y);
                         } else clippedText(draw, ImVec2(imagePos.x + padding, imagePos.y + padding), imageWidth - padding * 2,

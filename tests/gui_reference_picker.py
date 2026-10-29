@@ -479,6 +479,8 @@ def main():
         corner = color_at(image, preview, 0.02, 0.02)
         assert max(corner) - min(corner) < 15, corner
         assert "asset-thumbnail:" + ui.SPRITE_UUID in controls
+        thumbnail = controls["asset-thumbnail:" + ui.SPRITE_UUID]
+        assert thumbnail[2] - thumbnail[0] == thumbnail[3] - thumbnail[1] == 48
 
         minimum, before, after = ui.run(args.exe, f"picker_copy_minimum_{scale}", choose +
             [{"frame": 108, "op": "window-size", "name": "选择引用 · SpriteFrame", "width": 680 * scale, "height": 480 * scale}] +

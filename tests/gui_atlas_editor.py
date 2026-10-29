@@ -157,17 +157,16 @@ def assert_left_aligned_grid(report, thumbnail_size=96, scale=1):
     return [rows[y] for y in sorted(rows)]
 
 
-def assert_grid_image_enlarged(report, screenshot, thumbnail_size, scale):
-    # Check rendered image pixels, so widening just the tile without the image fails.
+def assert_grid_image_native(report, screenshot, scale):
+    # The 13x9 fixture stays at 1x even when its tile grows with the window/DPI.
     rect = next(rect for name, rect in report["controls"].items() if name.startswith("atlas-thumbnail:"))
     with Image.open(screenshot).convert("RGB") as shot:
-        y = round(rect[1] + (rect[2] - rect[0] - 18 * scale) / 2)
+        y = round(rect[1] + 4 * scale + (rect[2] - rect[0] - 18 * scale) / 2)
         colored = [x for x in range(round(rect[0]), round(rect[2]))
                    if shot.getpixel((x, y)) == (80, 120, 180)]
     assert colored, rect
     actual_side = colored[-1] - colored[0] + 1
-    assert actual_side > thumbnail_size * scale + 1, (actual_side, thumbnail_size, scale)
-    assert abs(actual_side - (rect[2] - rect[0] - 18 * scale)) <= 2, (actual_side, rect)
+    assert actual_side == 13, (actual_side, scale)
 
 
 def fixed_double_click(frame, rect):
@@ -837,7 +836,7 @@ def main():
         pane = wrapped["controls"]["atlas-editor-thumbnails"]
         # Only normal padding and the vertical scrollbar remain beside a full row.
         assert 0 <= pane[2] - rows[0][-1][2] <= 32 * scale, (rows[0], pane)
-        assert_grid_image_enlarged(wrapped, OUT / ("thumbnail_grid_" + name + ".png"), size, scale)
+        assert_grid_image_native(wrapped, OUT / ("thumbnail_grid_" + name + ".png"), scale)
 
     # Selection and preview stay synchronized with adaptive tiles.
     fixture()

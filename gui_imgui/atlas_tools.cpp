@@ -336,9 +336,10 @@ void startThumbnailWorker(State& s) {
                     ready.image = std::move(decoded);
                 } else {
                     const float side = 88.0f;
-                    const float factor = std::min(side / decoded.width, side / decoded.height);
-                    ready.image = pr::resizeBilinear(decoded, std::max(1, int(decoded.width * factor)),
-                                                      std::max(1, int(decoded.height * factor)));
+                    const float factor = std::min({1.0f, side / decoded.width, side / decoded.height});
+                    ready.image = factor == 1.0f ? std::move(decoded) :
+                        pr::resizeBilinear(decoded, std::max(1, int(decoded.width * factor)),
+                                                  std::max(1, int(decoded.height * factor)));
                 }
             }
             {
@@ -1350,9 +1351,11 @@ void drawThumbnailImage(State& s, const std::string& path, ImVec2 min, ImVec2 ma
     drawCheckerboard(ImGui::GetWindowDrawList(), min, max, 8 * scale);
     auto it = s.textures.find(path); if (it == s.textures.end() || !it->second) return;
     const auto sizeIt = s.textureSizes.find(path); if (sizeIt == s.textureSizes.end()) return;
-    const float factor = std::min((max.x - min.x) / sizeIt->second.first, (max.y - min.y) / sizeIt->second.second);
+    const float factor = std::min({1.0f, (max.x - min.x) / sizeIt->second.first, (max.y - min.y) / sizeIt->second.second});
     const ImVec2 size(sizeIt->second.first * factor, sizeIt->second.second * factor);
-    const ImVec2 origin(min.x + (max.x - min.x - size.x) * .5f, min.y + (max.y - min.y - size.y) * .5f);
+    ImVec2 origin(min.x + (max.x - min.x - size.x) * .5f, min.y + (max.y - min.y - size.y) * .5f);
+    // Keep native-size pixels on pixel boundaries instead of blurring at half pixels.
+    if (factor == 1.0f) { origin.x = std::round(origin.x); origin.y = std::round(origin.y); }
     ImGui::GetWindowDrawList()->AddImage(drawTextureId(s, it->second), origin, ImVec2(origin.x + size.x, origin.y + size.y));
 }
 // Folder tile for the subdirectory entries listed above the PNG thumbnails.
