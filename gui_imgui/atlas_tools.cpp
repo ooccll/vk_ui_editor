@@ -143,6 +143,7 @@ struct State {
     bool treeScrollTop = false;
     bool gridView = true;
     float thumbnailSize = 96.0f;
+    float thumbnailScrollY = 0, thumbnailScrollMaxY = 0, thumbnailPaneScrollY = 0;
     int previewMode = 0;
     bool previewModeAutomatic = true;
     float treeScrollY = 0.0f;
@@ -1756,10 +1757,9 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         s.treeScrollY = ImGui::GetScrollY();
         ImGui::EndChild(); record("atlas-directory-tree");
         ImGui::TableSetColumnIndex(1);
-        // Keep the width stable: adaptive square tiles otherwise make the scrollbar
-        // appear and disappear every frame when the content nearly fits vertically.
+        // Keep the toolbar outside the scrolling image area.
         ImGui::BeginChild("atlas-editor-thumbnails", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders,
-                          ImGuiWindowFlags_AlwaysVerticalScrollbar);
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         bool thumbnailPaneHovered = false;
         ImGui::BeginGroup();
         if (ui::viewButton("##atlas-grid-view", s.gridView, true)) s.gridView = true; record("atlas-view-grid");
@@ -1789,7 +1789,12 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
             }
         }
         record("atlas-add-files");
-        ImGui::EndGroup(); ImGui::Separator();
+        ImGui::EndGroup(); record("atlas-thumbnail-toolbar"); ImGui::Separator();
+        // Reserve the scrollbar even for short lists so adaptive tiles stay stable.
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::BeginChild("atlas-thumbnail-content", ImVec2(0, std::max(1.0f, ImGui::GetContentRegionAvail().y)),
+                          ImGuiChildFlags_None, ImGuiWindowFlags_AlwaysVerticalScrollbar);
+        ImGui::PopStyleVar();
         const size_t entryCount = s.atlasSubdirs.size() + s.atlasImages.size();
         std::string clickedPath, renameDirectory, deleteDirectory;
         bool clickedDirectory = false, enterDirectory = false;
@@ -1983,7 +1988,10 @@ void drawAtlasEditor(HWND owner, float scale, const Record& record, bool& change
         }
         if (!renameDirectory.empty()) beginInlineRename(s, renameDirectory);
         if (!deleteDirectory.empty()) openDelete(deleteDirectory);
+        s.thumbnailScrollY = ImGui::GetScrollY(); s.thumbnailScrollMaxY = ImGui::GetScrollMaxY();
+        ImGui::EndChild(); record("atlas-thumbnail-content");
         thumbnailPaneHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
+        s.thumbnailPaneScrollY = ImGui::GetScrollY();
         ImGui::EndChild(); record("atlas-editor-thumbnails");
         const auto& thumbnailIo = ImGui::GetIO();
         const bool thumbnailShortcutReady = thumbnailPaneHovered && !thumbnailIo.WantTextInput &&
@@ -3034,6 +3042,8 @@ ordered_json testState() {
         {"pendingSelectedDir", s.pendingSelectedDir}, {"treeSearch", s.treeSearch.data()}, {"gridView", s.gridView},
         {"newDirectoryParent", s.newDirectoryParent}, {"newDirectoryName", s.newDirectoryName.data()},
         {"thumbnailSize", s.thumbnailSize}, {"previewMode", s.previewMode},
+        {"thumbnailScrollY", s.thumbnailScrollY}, {"thumbnailScrollMaxY", s.thumbnailScrollMaxY},
+        {"thumbnailPaneScrollY", s.thumbnailPaneScrollY},
         {"previewModeAutomatic", s.previewModeAutomatic}, {"previewWidth", s.previewWidth}, {"previewHeight", s.previewHeight},
         {"treeScrollY", s.treeScrollY}, {"treeScrollTop", s.treeScrollTop},
         {"pendingRevealDir", s.reveal.path}, {"revealAppliedFrame", s.reveal.appliedFrame},
