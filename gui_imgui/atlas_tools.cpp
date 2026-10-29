@@ -2603,7 +2603,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         }
         ImGui::SetCursorPosY(footerY);
         const ui::DialogButton buttons[] = {
-            {refreshActionLabel(s), "atlas-refresh-action", nullptr, running || (!busy() && s.notified),
+            {refreshActionLabel(s), "atlas-refresh-action", running ? nullptr : ui::kPrimaryButton, running || (!busy() && s.notified),
              std::min(120 * scale, ImGui::GetContentRegionAvail().x)}
         };
         if (ui::dialogButtons(layoutRecord, buttons,
