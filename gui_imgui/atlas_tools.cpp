@@ -2565,7 +2565,12 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
             ImGui::EndChild(); layoutRecord("atlas-refresh-details");
         }
         ImGui::SetCursorPosY(footerY);
-        if (ImGui::Button(running ? "取消任务" : "关闭", ImVec2(std::min(120 * scale, ImGui::GetContentRegionAvail().x), ImGui::GetFrameHeight()))) {
+        const ui::DialogButton buttons[] = {
+            {running ? "取消任务" : "关闭", "atlas-close", nullptr, true,
+             std::min(120 * scale, ImGui::GetContentRegionAvail().x)}
+        };
+        if (ui::dialogButtons(layoutRecord, buttons,
+                              {running ? -1 : 0, ui::DialogEnterPolicy::RespectInput, 0}) == 0) {
             if (running) { if (s.cancel) s.cancel->store(true); } else {
                 s.open = false;
                 s.contextMenuRequested = false;
@@ -2573,7 +2578,6 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
                 ImGui::CloseCurrentPopup();
             }
         }
-        layoutRecord("atlas-close");
         if (s.layoutTest) {
             sample["window"] = {windowPos.x, windowPos.y, windowPos.x + windowSize.x, windowPos.y + windowSize.y};
             sample["stage"] = stage; sample["running"] = running; s.layoutSamples.push_back(std::move(sample));

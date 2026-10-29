@@ -120,6 +120,26 @@ def layout_checks(exe):
                     a, b, c, d = sample[key]
                     assert x0 <= a < c <= x1 and y0 <= b < d <= y1, (name, key, sample)
                 assert sample['atlas-progress'][3] <= sample['atlas-close'][1], (name, sample)
+                assert abs(sample['atlas-close'][2] - sample['atlas-refresh-path'][2]) < 1, (name, sample)
+
+
+def escape_checks(exe):
+    project, _, _ = fixture('ESC关闭')
+    for running in (True, False):
+        actions = [{'frame': 4, 'op': 'atlas-layout-state', 'running': running,
+                    'stage': '刷新进度', 'done': 5, 'total': 10},
+                   {'frame': 8, 'op': 'key', 'key': 'escape', 'down': True},
+                   {'frame': 10, 'op': 'key', 'key': 'escape', 'down': False}]
+        data = run(exe, 'escape_running' if running else 'escape_finished', project, actions, frames=14)
+        # Running Escape requests cancellation; the result remains available.
+        assert data['atlas']['open'] == running, data['atlas']
+        assert ('atlas-close' in data['controls']) == running
+    data = run(exe, 'escape_real_refresh_finished', project,
+               [{'frame': 2, 'op': 'atlas-refresh'}, {'frame': 4, 'op': 'atlas-wait'},
+                {'frame': 8, 'op': 'key', 'key': 'escape', 'down': True},
+                {'frame': 10, 'op': 'key', 'key': 'escape', 'down': False}], frames=14)
+    assert not data['atlas']['open'] and 'atlas-close' not in data['controls']
+    assert data['atlas']['result']['ok'], data['atlas']
 
 
 def main():
@@ -243,6 +263,7 @@ def main():
     assert completed['ok'] and completed['result']['index_status'] == 'succeeded', completed
     assert all(p.read_bytes() == content for p, content in expected.items())
     layout_checks(exe)
+    escape_checks(exe)
     print('All Atlas refresh scenarios passed.', flush=True)
 
 
