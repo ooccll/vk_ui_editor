@@ -75,7 +75,7 @@ def main():
                     expected = [80 * scale, 60 * scale, 1180 * scale, 860 * scale]
                 else:
                     work = sample["workBounds"]
-                    margin = 16 * scale
+                    margin = 32 * scale
                     expected = [work[0] + margin, work[1] + margin, work[2] - margin, work[3] - margin]
                 assert all(abs(a - b) <= 1 for a, b in zip(bounds, expected)), (mode, scale, label, bounds, expected)
             assert samples["maximized"]["maximized"] and not samples["restored"]["maximized"]

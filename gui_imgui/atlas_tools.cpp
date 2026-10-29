@@ -2448,7 +2448,8 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     const char* title = s.refreshing ? "刷新所有 Atlas" : s.request.pack ? "打包图集" : "PNG转KTX";
     if (s.openRequested) { s.openRequested = false; s.open = true; ImGui::OpenPopup(title); }
     const auto* viewport = ImGui::GetMainViewport();
-    const float maxWidth = std::max(1.0f, viewport->WorkSize.x - 32 * scale);
+    const float dialogMargin = (s.request.pack ? 32.0f : 16.0f) * scale;
+    const float maxWidth = std::max(1.0f, viewport->WorkSize.x - 2 * dialogMargin);
     const float width = s.request.pack ? maxWidth : std::min(1320 * scale, maxWidth);
     const bool viewportResized = s.dialogWorkSize.x != viewport->WorkSize.x ||
                                  s.dialogWorkSize.y != viewport->WorkSize.y;
@@ -2462,7 +2463,7 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
         ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + (viewport->WorkSize.x - size.x) * 0.5f,
                                      viewport->WorkPos.y + (viewport->WorkSize.y - size.y) * 0.5f), ImGuiCond_Always);
     } else {
-        const float maxHeight = std::max(1.0f, viewport->WorkSize.y - 32 * scale);
+        const float maxHeight = std::max(1.0f, viewport->WorkSize.y - 2 * dialogMargin);
         const float height = s.request.pack ? maxHeight : std::min(880 * scale, maxHeight);
         const ImVec2 size(width, height);
         // Fill the available workspace on open/host resize, while preserving

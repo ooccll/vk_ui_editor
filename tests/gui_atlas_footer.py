@@ -47,7 +47,10 @@ def assert_stable(data, label="footer", constrained=False):
         path_height = paths[3] - paths[1]
         desired = sample["basePathHeight"] + sample["reclaimedHeight"]
         if constrained:
-            assert sample["basePathHeight"] < path_height <= desired
+            # A larger outer margin can leave less than the original path height.
+            # The scrollable panel must still fill the space above the footer.
+            assert 0 < path_height < desired
+            assert 0 < baseline["atlas-footer-message-area"][1] - paths[3] < sample["frameHeight"]
         else:
             assert abs(path_height - desired) <= 1
         assert baseline["atlas-start"][3] - baseline["atlas-start"][1] == sample["frameHeight"]
