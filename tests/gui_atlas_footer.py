@@ -110,18 +110,13 @@ def main():
             active = [s for s in long_samples if s['progressLabel']]
             if mode == 'pack':
                 assert all(abs(s['progressFraction'] - 1 / 6) < 1e-6 for s in active), active
-                offsets = [s['highlightOffset'] for s in active]
-                assert min(offsets) >= 1 / 6 - 1e-6 and max(offsets) < 2 / 6, offsets
-                assert max(offsets) - min(offsets) > 1e-4, offsets
-            else:
-                assert all(s['highlightOffset'] == -1 for s in active), active
             assert any(s["tooltipText"].endswith(long_message) and
                        "失败 1" in s["tooltipText"] for s in long_samples), long_samples
             if scale == 2 and size[0] == 1000:
                 assert any(s["tooltipScrollMaxY"] > 0 and s["tooltipScrollY"] > 0
                            for s in long_samples), long_samples
 
-    # Every phase advances once; terminal states stop the animation and a new
+    # Every phase advances once; terminal states hide the progress bar and a new
     # task starts at phase one even after success, failure or cancellation.
     progress_states = [dict(stage=f'阶段测试{done}', done=done, total=6) for done in range(6)] + [
         {'running': False, 'result': {'ok': True, 'completed': 15}},
@@ -142,17 +137,14 @@ def main():
         phase = [s for s in samples if s['message'] == f'阶段测试{done}']
         assert phase and all(s['progressLabel'] == f'阶段 {done + 1}/6' for s in phase), phase
         assert all(abs(s['progressFraction'] - done / 6) < 1e-6 for s in phase), phase
-        offsets = [s['highlightOffset'] for s in phase]
-        assert min(offsets) >= done / 6 - 1e-6 and max(offsets) < (done + 1) / 6, offsets
-        assert max(offsets) - min(offsets) > 1e-4, offsets
         fractions.append(phase[0]['progressFraction'])
     assert fractions == sorted(fractions) and fractions[-1] < 1, fractions
     inactive = [s for s in samples if not s['progressLabel']]
-    assert inactive and all(s['highlightOffset'] == -1 for s in inactive), inactive
+    assert inactive and all(s['progressFraction'] == 0 for s in inactive), inactive
     for message in ('成功后重试', '失败后重试', '取消后重试'):
         restarted = [s for s in samples if s['message'] == message]
         assert restarted and all(s['progressLabel'] == '阶段 1/6' and s['progressFraction'] == 0
-                                 and s['highlightOffset'] >= 0 for s in restarted), restarted
+                                 for s in restarted), restarted
 
     # Actual button presses exercise clearing the old result, asynchronous SVN
     # checks, no-op completion, and another press after that result is displayed.

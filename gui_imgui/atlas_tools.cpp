@@ -1647,34 +1647,14 @@ void drawCompactAtlasStatus(const FooterPresentation& footer, float width, float
     ImGui::BeginChild("atlas-footer-message-area", ImVec2(width, height), ImGuiChildFlags_None,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
     std::string progressLabel;
-    float progressFraction = 0, highlightOffset = -1;
+    float progressFraction = 0;
     if (footer.running) {
         progressFraction = footer.total > 0 ? std::clamp(float(footer.done) / footer.total, 0.0f, 1.0f) : 0;
         progressLabel = footer.phased
             ? "阶段 " + std::to_string(std::clamp(footer.done + 1, 1, footer.total)) + "/" + std::to_string(footer.total)
             : std::to_string(footer.done) + " / " + std::to_string(footer.total);
         ImGui::ProgressBar(progressFraction,
-            ImVec2(std::min(160 * scale, width * 0.35f), height), footer.phased ? "" : progressLabel.c_str());
-        if (footer.phased) {
-            const ImVec2 barMin = ImGui::GetItemRectMin(), barMax = ImGui::GetItemRectMax();
-            if (footer.done < footer.total) {
-                // Only animate the current stage. The solid portion reflects
-                // completed stages, never an estimate of elapsed work/time.
-                const float innerWidth = std::max(0.0f, barMax.x - barMin.x - 2);
-                const float start = barMin.x + 1 + innerWidth * progressFraction;
-                const float end = barMin.x + 1 + innerWidth * std::min(1.0f, progressFraction + 1.0f / footer.total);
-                const float band = (end - start) * 0.4f;
-                const float travel = float(0.5 - 0.5 * std::cos(ImGui::GetTime() * 5.0));
-                const float left = start + (end - start - band) * travel;
-                highlightOffset = innerWidth > 0 ? (left - barMin.x - 1) / innerWidth : 0;
-                auto* draw = ImGui::GetWindowDrawList();
-                draw->PushClipRect(barMin, barMax, true);
-                draw->AddRectFilled(ImVec2(left, barMin.y + 1), ImVec2(left + band, barMax.y - 1),
-                    ImGui::GetColorU32(ImGuiCol_PlotHistogram, 0.75f), style.FrameRounding);
-                draw->PopClipRect();
-            }
-            ImGui::RenderTextClipped(barMin, barMax, progressLabel.c_str(), nullptr, nullptr, ImVec2(0.5f, 0.5f));
-        }
+            ImVec2(std::min(160 * scale, width * 0.35f), height), progressLabel.c_str());
         record("atlas-progress");
         ImGui::SameLine();
         details = progressLabel + (details.empty() ? "" : "\n" + details);
@@ -1730,7 +1710,7 @@ void drawCompactAtlasStatus(const FooterPresentation& footer, float width, float
         }
     }
     if (s.layoutTest) s.layoutSamples.push_back({{"message", footer.message}, {"truncated", truncated},
-        {"progressLabel", progressLabel}, {"progressFraction", progressFraction}, {"highlightOffset", highlightOffset},
+        {"progressLabel", progressLabel}, {"progressFraction", progressFraction},
         {"tooltipText", tooltipShown ? details : ""}, {"frameHeight", height},
         {"tooltipScrollY", tooltipScrollY}, {"tooltipScrollMaxY", tooltipScrollMaxY},
         {"reclaimedHeight", reclaimedFooterHeight()}, {"basePathHeight",
