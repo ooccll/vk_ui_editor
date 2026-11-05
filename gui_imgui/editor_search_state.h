@@ -146,11 +146,25 @@ struct FilterRule {
 
 using FilterRuleTable = std::map<std::string, FilterRule>;
 
+struct DirectoryNameLess {
+    bool operator()(const std::string& a, const std::string& b) const {
+        if (a == b) return false;
+        const auto wideA = std::filesystem::u8path(a).wstring();
+        const auto wideB = std::filesystem::u8path(b).wstring();
+        const int order = CompareStringOrdinal(wideA.c_str(), static_cast<int>(wideA.size()),
+                                               wideB.c_str(), static_cast<int>(wideB.size()), TRUE);
+        if (order == CSTR_LESS_THAN) return true;
+        if (order == CSTR_GREATER_THAN) return false;
+        // Keep differently cased keys distinct while displaying them together.
+        return a < b;
+    }
+};
+
 struct DirectoryResultNode {
     std::string name;
     std::string path;
     std::string absoluteDirectory; // 从结果绝对路径反推，不能假定 rel_path 相对当前列表根
-    std::map<std::string, DirectoryResultNode> directories;
+    std::map<std::string, DirectoryResultNode, DirectoryNameLess> directories;
     std::vector<int> files;
 };
 
