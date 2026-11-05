@@ -198,6 +198,110 @@ def main():
         (directory / "Child").rmdir()
         directory.rmdir()
 
+    # Keep the no-image fallback checks above independent of the populated atlas
+    # cases. Texture contains PNGs and sorts first, while the first atlas is
+    # nested behind empty directories and itself has both a PNG and a child.
+    default_game = atlas.OUT / "DefaultAtlas"
+    default_project = default_game / "tools/CocosCreator/project"
+    default_root = default_project / "UIAtlas2"
+    default_texture = default_game / "client/mui/Texture"
+    first_atlas = default_root / "BCategory/Nested/First"
+    later_atlas = default_root / "CAtlas"
+    first_image, later_image = first_atlas / "first.PNG", later_atlas / "later.png"
+    for directory in (default_project / "assets/Prefab", default_root / "AEmpty",
+                      default_root / "BCategory/AEmpty", first_atlas / "Child", later_atlas,
+                      default_texture / "Existing"):
+        directory.mkdir(parents=True)
+    (default_root / "AEmpty/readme.txt").write_text("No atlas images here.", encoding="utf-8")
+    for path in (first_image, first_atlas / "Child/child.png", later_image,
+                 default_texture / "Existing/texture.png"):
+        Image.new("RGBA", (13, 9), (180, 90, 40, 255)).save(path)
+
+    def assert_selected_images(snapshot, directory, images):
+        state = snapshot["atlas"]
+        assert state["selectedDir"] == str(directory), state
+        assert set(state["atlasImages"]) == {str(path) for path in images}, state
+        assert state["inputs"] == [str(directory)], state
+        assert state["starts"] == 0 and not state["browserLoading"], state
+        for path in images:
+            assert "atlas-thumbnail:" + str(path) in snapshot["controls"], snapshot["controls"]
+
+    original_prefabs = atlas.PREFABS
+    atlas.PREFABS = default_project / "assets/Prefab"
+    try:
+        populated = run("default_atlas_selects_first_png_and_reopens_selection",
+            [action(2, "atlas-browser-hold")] + click(3, "menu-atlas") + click(7, "menu-atlas-pack") + [
+                action(10, "atlas-checkpoint", label="initial"),
+                action(12, "atlas-browser-hold", hold=False),
+                action(14, "atlas-browser-wait"),
+                action(18, "atlas-checkpoint", label="default"),
+                action(20, "atlas-select-dir", path=str(later_atlas)),
+                action(22, "atlas-browser-wait"),
+            ] + click(28, "atlas-close") + click(36, "menu-atlas") + click(40, "menu-atlas-pack") + [
+                action(44, "atlas-browser-wait"),
+                action(48, "atlas-checkpoint", label="reopened"),
+            ], frames=52)
+        initial, selected, reopened = [event for event in populated["events"] if event["op"] == "atlas-checkpoint"]
+        assert initial["atlas"]["browserLoading"], initial["atlas"]
+        assert_selected_images(selected, first_atlas, [first_image])
+        directories = [Path(path) for path in selected["atlas"]["atlasDirs"]]
+        boundary = directories.index(default_root)
+        assert directories[0] == default_texture and boundary > 0, directories
+        assert all(path.is_relative_to(default_texture) for path in directories[:boundary]), directories
+        assert all(path.is_relative_to(default_root) for path in directories[boundary:]), directories
+        assert set(selected["atlas"]["expandedDirectories"]) == {
+            str(default_root), str(first_atlas.parent), str(first_atlas.parent.parent)}, selected["atlas"]
+        assert abs(selected["atlas"]["treeScrollY"]) < 1, selected["atlas"]
+        assert selected["atlas"]["selectionReveals"] == 0, selected["atlas"]
+        assert_selected_images(reopened, later_atlas, [later_image])
+
+        explicit_root = run("explicit_atlas_root_is_not_replaced_by_default", opened(default_root))
+        assert explicit_root["atlas"]["selectedDir"] == str(default_root), explicit_root["atlas"]
+        assert not explicit_root["atlas"]["atlasImages"], explicit_root["atlas"]
+
+        manual = run("manual_selection_during_default_scan_wins",
+            [action(2, "atlas-browser-hold")] + click(3, "menu-atlas") + click(7, "menu-atlas-pack") + [
+                action(10, "atlas-checkpoint", label="pending-default"),
+                action(11, "atlas-select-dir", path=str(later_atlas)),
+                action(14, "atlas-browser-hold", hold=False),
+                action(16, "atlas-browser-wait"),
+                action(20, "atlas-checkpoint", label="manual"),
+                action(32, "atlas-checkpoint", label="settled"),
+            ])
+        snapshots = [event for event in manual["events"] if event["op"] == "atlas-checkpoint"]
+        assert snapshots[0]["atlas"]["browserLoading"], snapshots[0]["atlas"]
+        for snapshot in snapshots[1:]:
+            assert_selected_images(snapshot, later_atlas, [later_image])
+
+        switched_game = atlas.OUT / "DefaultAtlasSwitched"
+        switched_project = switched_game / "tools/CocosCreator/project"
+        switched_root = switched_project / "UIAtlas2"
+        switched_atlas = switched_root / "Category/First"
+        switched_image = switched_atlas / "switched.png"
+        for directory in (switched_project / "assets/Prefab", switched_root / "AEmpty", switched_atlas):
+            directory.mkdir(parents=True)
+        Image.new("RGBA", (11, 7), (50, 160, 210, 255)).save(switched_image)
+        switched = run("project_switch_selects_its_first_png_atlas",
+            click(3, "menu-atlas") + click(7, "menu-atlas-pack") + [
+                action(10, "atlas-browser-wait"),
+                action(12, "atlas-checkpoint", label="original"),
+            ] + click(15, "atlas-close") + [
+                action(20, "new-tab", root=str(switched_project / "assets/Prefab")),
+                action(24, "wait-workspace-ready"),
+            ] + click(30, "menu-atlas") + click(34, "menu-atlas-pack") + [
+                action(38, "atlas-browser-wait"),
+                action(42, "atlas-checkpoint", label="switched"),
+            ], frames=46)
+        before, after = [event for event in switched["events"] if event["op"] == "atlas-checkpoint"]
+        assert_selected_images(before, first_atlas, [first_image])
+        assert_selected_images(after, switched_atlas, [switched_image])
+        assert set(after["atlas"]["expandedDirectories"]) == {
+            str(switched_root), str(switched_atlas.parent)}, after["atlas"]
+        assert abs(after["atlas"]["treeScrollY"]) < 1, after["atlas"]
+        assert after["atlas"]["selectionReveals"] == before["atlas"]["selectionReveals"], after["atlas"]
+    finally:
+        atlas.PREFABS = original_prefabs
+
     if args.navigation_only:
         print("All Texture ordering and navigation checks passed.", atlas.OUT, flush=True)
         return

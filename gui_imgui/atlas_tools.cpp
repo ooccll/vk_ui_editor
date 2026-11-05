@@ -41,6 +41,7 @@ struct ThumbnailReady {
 };
 struct BrowserJob {
     uint64_t generation = 0;
+    bool selectFirstAtlas = false;
     std::string projectRoot;
     std::string atlasRoot;
     std::string textureRoot;
@@ -90,6 +91,7 @@ struct State {
     bool textureCopyRequested = false;
     std::string pendingSelectedDir;
     bool pendingSelectedDirReveal = false;
+    bool selectFirstAtlas = false;
     std::string selectedImage;
     std::unordered_set<std::string> selectedImages;
     std::string selectionAnchor;
@@ -292,6 +294,7 @@ void configureBrowserRoots(State& s, const std::string& projectRoot) {
         ++s.browserGeneration;
         s.atlasDirs.clear(); s.treeOpen.clear(); s.selectedDir.clear();
         s.treeShown = false;
+        s.selectFirstAtlas = false;
         s.pendingSelectedDir.clear(); s.pendingSelectedDirReveal = false; s.reveal = {};
     }
     s.projectRoot = root;
@@ -373,6 +376,7 @@ void startBrowserWorker(State& s) {
             ready.selectedDir = job.selectedDir;
             try {
                 std::error_code ec;
+                std::unordered_set<std::string> atlasImageDirs;
                 for (const auto& rootText : {job.atlasRoot, job.textureRoot}) {
                     if (rootText.empty()) continue;
                     const fs::path root = textPath(rootText);
@@ -385,12 +389,25 @@ void startBrowserWorker(State& s) {
                         if ((attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) ||
                             !normalizedPathWithin(norm(it->path()), rootText)) { it.disable_recursion_pending(); continue; }
                         if (it->is_directory(ec)) ready.dirs.push_back(norm(it->path()));
+                        else if (job.selectFirstAtlas && rootText == job.atlasRoot &&
+                                 it->is_regular_file(ec) && isPng(it->path()))
+                            atlasImageDirs.insert(norm(it->path().parent_path()));
                     }
                 }
                 std::sort(ready.dirs.begin(), ready.dirs.end(), [&](const auto& a, const auto& b) {
                     return browserPathLess(a, b, job.atlasRoot);
                 });
                 std::string selected = job.selectedDir;
+                if (job.selectFirstAtlas) {
+                    // Use the tree's order, excluding Texture, the root itself,
+                    // and category/empty directories that have no direct PNGs.
+                    for (const auto& dir : ready.dirs) {
+                        if (dir != job.atlasRoot && atlasImageDirs.count(dir)) {
+                            selected = dir;
+                            break;
+                        }
+                    }
+                }
                 if (selected.empty() || !fs::is_directory(textPath(selected), ec) ||
                     (!insideAtlasRoot(selected, job.atlasRoot) && !insideAtlasRoot(selected, job.textureRoot))) {
                     selected = job.atlasRoot;
@@ -836,6 +853,7 @@ void scheduleBrowserScan(State& s, const std::string& projectRoot, const std::st
     }
     BrowserJob job;
     job.generation = ++s.browserGeneration;
+    job.selectFirstAtlas = s.selectFirstAtlas;
     job.projectRoot = projectRoot;
     job.atlasRoot = s.atlasRoot;
     job.textureRoot = s.textureRoot;
@@ -864,6 +882,7 @@ void scanAtlasBrowser(const std::string& projectRoot) {
 void setSelectedDir(const std::string& dir, bool reveal = true) {
     auto& s = state();
     if (browserRoot(s, dir).empty()) { s.error = "目录不在 UIAtlas2 或 Texture 根目录内"; return; }
+    s.selectFirstAtlas = false;
     if (norm(textPath(dir)) != s.reveal.path) clearPendingFilteredReveal(s);
     clearInlineRename(s);
     clearThumbnailSelection(s); s.selectedDir = norm(textPath(dir)); s.request.inputs = {s.selectedDir};
@@ -2232,14 +2251,18 @@ void pollBrowser(State& s) {
         s.atlasRoot = result.atlasRoot;
         s.selectedDir = result.selectedDir;
         s.sourceDir = s.selectedDir;
+        s.request.inputs = {s.selectedDir};
         s.atlasDirs = std::move(result.dirs);
         s.atlasImages = std::move(result.images);
         repairThumbnailSelection(s);
         refreshSubdirs(s);
         s.atlasBrowserReady = result.metadataReady;
+        if (s.selectFirstAtlas && result.metadataReady) {
+            s.selectFirstAtlas = false;
+            expandSelectedPath(s, false);
+        }
         if (result.metadataReady && result.inputFiles.is_null() && result.preview.is_null()) continue;
         s.atlasBrowserLoading = false;
-        s.request.inputs = {s.selectedDir};
         s.inputFiles = std::move(result.inputFiles);
         s.preview = std::move(result.preview);
         s.atlasBrowserReady = true;
@@ -2343,6 +2366,7 @@ void open(bool pack, const std::string& projectRoot = {}) {
         s.request.projectRoot = s.projectRoot;
         if (pack) {
             s.request.rightClick = true;
+            if (s.selectedDir.empty()) s.selectFirstAtlas = true;
             if (!projectRoot.empty()) {
                 s.atlasRoot = norm(textPath(projectRoot) / L"UIAtlas2");
                 scanAtlasBrowser(projectRoot);
@@ -2357,8 +2381,8 @@ void open(bool pack, const std::string& projectRoot = {}) {
         savedDirectory = s.request.output;
         if (pack && !s.selectedDir.empty()) refreshAtlasImages(); else refresh();
         if (firstTreeOpen) {
-            // A normal first open starts at the top even though Texture precedes
-            // the default UIAtlas2 selection. Explicit selection can still reveal it.
+            // A normal first open starts at the top; the selected atlas's ancestors
+            // are expanded when its scan arrives. Explicit selection can still reveal it.
             clearPendingFilteredReveal(s);
             s.ensureDirVisible = false;
             s.treeScrollTop = true;
