@@ -11,6 +11,9 @@ using Texture = void*;
 using TextureUpload = std::function<Texture(const pr::Image&)>;
 using TextureRelease = std::function<void(Texture)>;
 void menu(const Record& record, const std::string& projectRoot);
+// Queue an idempotent background browser scan for the active project. This
+// never opens the dialog or starts a conversion job; draw() consumes results.
+void preloadBrowser(const std::string& projectRoot);
 void draw(HWND owner, float scale, const Record& record, const Log& log, const std::function<void()>& save,
           const std::function<void()>& resourcesChanged, const TextureUpload& upload = {},
           const TextureRelease& release = {});

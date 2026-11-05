@@ -69,7 +69,7 @@ def main():
         controls = snapshot["controls"]
         assert controls["atlas-dir:Texture"][1] < controls["atlas-dir:."][1], controls
 
-    default = run("texture_first_default_atlas", [action(2, "atlas-browser-hold")]
+    default = run("texture_first_default_atlas", [action(0, "atlas-browser-hold")]
         + click(3, "menu-atlas") + click(7, "menu-atlas-pack") + [
             action(10, "atlas-checkpoint", label="initial"),
             action(12, "atlas-browser-hold", hold=False),
@@ -77,6 +77,9 @@ def main():
             action(35, "atlas-checkpoint", label="scanned"),
         ])
     for snapshot in [e for e in default["events"] if e["op"] == "atlas-checkpoint"]:
+        if snapshot["atlas"]["browserLoading"]:
+            assert not snapshot["atlas"]["atlasImages"], snapshot["atlas"]
+            continue
         assert_root_order(snapshot)
         assert snapshot["atlas"]["selectedDir"] == str(atlas_root)
         assert str(atlas_root) in snapshot["atlas"]["expandedDirectories"]
@@ -135,7 +138,7 @@ def main():
     scroll_dirs = [root / f"ZScroll{i:02d}" for i in range(40)]
     for directory in scroll_dirs:
         (directory / "Child").mkdir(parents=True)
-    initial = run("first_open_stays_at_top", [action(2, "atlas-browser-hold")]
+    initial = run("first_open_stays_at_top", [action(0, "atlas-browser-hold")]
         + click(3, "menu-atlas") + click(7, "menu-atlas-pack") + [
             *[action(frame, "atlas-checkpoint", label=f"initial{frame}") for frame in range(9, 12)],
             action(15, "atlas-browser-hold", hold=False),
@@ -143,6 +146,9 @@ def main():
             action(35, "atlas-checkpoint", label="scanned"),
         ])
     for snapshot in [e for e in initial["events"] if e["op"] == "atlas-checkpoint"]:
+        if snapshot["atlas"]["browserLoading"]:
+            assert abs(snapshot["atlas"]["treeScrollY"]) < 1, snapshot["atlas"]
+            continue
         assert_root_order(snapshot)
         state = snapshot["atlas"]
         assert abs(state["treeScrollY"]) < 1, state
@@ -217,20 +223,38 @@ def main():
                  default_texture / "Existing/texture.png"):
         Image.new("RGBA", (13, 9), (180, 90, 40, 255)).save(path)
 
-    def assert_selected_images(snapshot, directory, images):
+    def assert_selected_images(snapshot, directory, images, visible=True):
         state = snapshot["atlas"]
         assert state["selectedDir"] == str(directory), state
         assert set(state["atlasImages"]) == {str(path) for path in images}, state
         assert state["inputs"] == [str(directory)], state
         assert state["starts"] == 0 and not state["browserLoading"], state
-        for path in images:
-            assert "atlas-thumbnail:" + str(path) in snapshot["controls"], snapshot["controls"]
+        if visible:
+            for path in images:
+                assert "atlas-thumbnail:" + str(path) in snapshot["controls"], snapshot["controls"]
 
     original_prefabs = atlas.PREFABS
     atlas.PREFABS = default_project / "assets/Prefab"
     try:
+        warmed = run("startup_preloads_closed_atlas_and_menu_reuses_result", [
+            action(2, "atlas-browser-wait", contains=[str(first_image)], minScans=1),
+            action(4, "atlas-checkpoint", label="preloaded"),
+        ] + click(8, "menu-atlas") + click(12, "menu-atlas-pack") + [
+            action(16, "atlas-checkpoint", label="opened"),
+        ], frames=20)
+        cached, opened_cache = [event for event in warmed["events"] if event["op"] == "atlas-checkpoint"]
+        assert not cached["atlas"]["open"], cached["atlas"]
+        assert_selected_images(cached, first_atlas, [first_image], visible=False)
+        assert cached["atlas"]["inventory"]["ok"] and cached["atlas"]["inventory"]["count"] == 1, cached["atlas"]
+        assert "ok" in cached["atlas"]["preview"], cached["atlas"]
+        assert opened_cache["atlas"]["open"], opened_cache["atlas"]
+        assert_selected_images(opened_cache, first_atlas, [first_image])
+        for field in ("browserScansQueued", "browserGeneration", "directoryLoads", "inventory", "preview"):
+            assert opened_cache["atlas"][field] == cached["atlas"][field], (field, cached["atlas"], opened_cache["atlas"])
+
         populated = run("default_atlas_selects_first_png_and_reopens_selection",
-            [action(2, "atlas-browser-hold")] + click(3, "menu-atlas") + click(7, "menu-atlas-pack") + [
+            [action(0, "atlas-browser-hold"), action(2, "atlas-checkpoint", label="preloading")]
+            + click(3, "menu-atlas") + click(7, "menu-atlas-pack") + [
                 action(10, "atlas-checkpoint", label="initial"),
                 action(12, "atlas-browser-hold", hold=False),
                 action(14, "atlas-browser-wait"),
@@ -241,7 +265,11 @@ def main():
                 action(44, "atlas-browser-wait"),
                 action(48, "atlas-checkpoint", label="reopened"),
             ], frames=52)
-        initial, selected, reopened = [event for event in populated["events"] if event["op"] == "atlas-checkpoint"]
+        pending, initial, selected, reopened = [event for event in populated["events"] if event["op"] == "atlas-checkpoint"]
+        assert not pending["atlas"]["open"] and pending["atlas"]["browserLoading"], pending["atlas"]
+        assert pending["atlas"]["browserScansQueued"] > 0, pending["atlas"]
+        for field in ("browserScansQueued", "browserGeneration"):
+            assert initial["atlas"][field] == pending["atlas"][field], (field, pending["atlas"], initial["atlas"])
         assert initial["atlas"]["browserLoading"], initial["atlas"]
         assert_selected_images(selected, first_atlas, [first_image])
         directories = [Path(path) for path in selected["atlas"]["atlasDirs"]]
@@ -260,7 +288,7 @@ def main():
         assert not explicit_root["atlas"]["atlasImages"], explicit_root["atlas"]
 
         manual = run("manual_selection_during_default_scan_wins",
-            [action(2, "atlas-browser-hold")] + click(3, "menu-atlas") + click(7, "menu-atlas-pack") + [
+            [action(0, "atlas-browser-hold")] + click(3, "menu-atlas") + click(7, "menu-atlas-pack") + [
                 action(10, "atlas-checkpoint", label="pending-default"),
                 action(11, "atlas-select-dir", path=str(later_atlas)),
                 action(14, "atlas-browser-hold", hold=False),
@@ -272,6 +300,38 @@ def main():
         assert snapshots[0]["atlas"]["browserLoading"], snapshots[0]["atlas"]
         for snapshot in snapshots[1:]:
             assert_selected_images(snapshot, later_atlas, [later_image])
+
+        added_image = first_atlas / "external-added.png"
+        external = run("closed_atlas_preload_tracks_external_png_add_and_remove", [
+            action(2, "atlas-browser-wait", contains=[str(first_image)], minScans=1),
+        ] + click(5, "menu-atlas") + click(9, "menu-atlas-pack") + [
+            action(12, "atlas-checkpoint", label="original"),
+        ] + click(15, "atlas-close") + [
+            action(18, "external-copy", source=str(later_image), path=str(added_image)),
+            action(20, "atlas-browser-wait", contains=[str(first_image), str(added_image)]),
+            action(24, "atlas-checkpoint", label="added-closed"),
+        ] + click(27, "menu-atlas") + click(31, "menu-atlas-pack") + [
+            action(34, "atlas-checkpoint", label="added-opened"),
+        ] + click(37, "atlas-close") + [
+            action(40, "external-remove", path=str(added_image)),
+            action(42, "atlas-browser-wait", contains=[str(first_image)], excludes=[str(added_image)]),
+            action(46, "atlas-checkpoint", label="removed-closed"),
+        ] + click(49, "menu-atlas") + click(53, "menu-atlas-pack") + [
+            action(56, "atlas-checkpoint", label="removed-opened"),
+        ], frames=60)
+        original, added_closed, added_opened, removed_closed, removed_opened = [
+            event for event in external["events"] if event["op"] == "atlas-checkpoint"]
+        for closed, opened_again, images in ((added_closed, added_opened, [first_image, added_image]),
+                                            (removed_closed, removed_opened, [first_image])):
+            assert not closed["atlas"]["open"] and opened_again["atlas"]["open"], (closed["atlas"], opened_again["atlas"])
+            assert_selected_images(closed, first_atlas, images, visible=False)
+            assert_selected_images(opened_again, first_atlas, images)
+            assert opened_again["atlas"]["browserScansQueued"] == closed["atlas"]["browserScansQueued"], (
+                closed["atlas"], opened_again["atlas"])
+            assert closed["atlas"]["inventory"]["count"] == len(images), closed["atlas"]
+        assert original["atlas"]["browserScansQueued"] < added_closed["atlas"]["browserScansQueued"], external["atlas"]
+        assert added_closed["atlas"]["browserScansQueued"] < removed_closed["atlas"]["browserScansQueued"], external["atlas"]
+        assert not added_image.exists()
 
         switched_game = atlas.OUT / "DefaultAtlasSwitched"
         switched_project = switched_game / "tools/CocosCreator/project"
@@ -299,6 +359,26 @@ def main():
             str(switched_root), str(switched_atlas.parent)}, after["atlas"]
         assert abs(after["atlas"]["treeScrollY"]) < 1, after["atlas"]
         assert after["atlas"]["selectionReveals"] == before["atlas"]["selectionReveals"], after["atlas"]
+
+        # Two projects can resolve to the same atlas source tree. Its existing
+        # watcher is retained and must not be awaited as a newly attached root.
+        shared_project = atlas.OUT / "SharedAtlasProject/tools/CocosCreator/project"
+        (shared_project / "assets/Prefab").mkdir(parents=True)
+        atlas.junction(shared_project / "UIAtlas2", default_root)
+        shared = run("project_switch_reuses_shared_atlas_watcher", [
+            action(2, "atlas-browser-wait", contains=[str(first_image)]),
+            action(6, "new-tab", root=str(shared_project / "assets/Prefab")),
+            action(10, "wait-workspace-ready"),
+            action(14, "atlas-browser-wait", contains=[str(first_image)]),
+            action(18, "atlas-checkpoint", label="shared-preloaded"),
+        ] + click(22, "menu-atlas") + click(26, "menu-atlas-pack") + [
+            action(30, "atlas-checkpoint", label="shared-opened"),
+        ], frames=34)
+        shared_cached, shared_opened = [event for event in shared["events"] if event["op"] == "atlas-checkpoint"]
+        assert not shared_cached["atlas"]["open"] and shared_opened["atlas"]["open"]
+        assert_selected_images(shared_cached, first_atlas, [first_image], visible=False)
+        assert_selected_images(shared_opened, first_atlas, [first_image])
+        assert shared_cached["atlas"]["browserScansQueued"] == shared_opened["atlas"]["browserScansQueued"]
     finally:
         atlas.PREFABS = original_prefabs
 

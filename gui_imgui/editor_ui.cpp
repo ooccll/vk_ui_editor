@@ -183,6 +183,9 @@ void drawUi(Application& app, WorkspaceState& st, bool& wantQuit) {
     CanvasOverlayState overlay;
     TreeHover treeHover;
     prepareUiFrame(app, st, wantQuit);
+    // Warm the atlas browser after the workspace is ready so opening the dialog
+    // can reuse its directory tree, image list, and preflight result.
+    atlas::preloadBrowser(atlasProjectRoot(st));
     beginMainWindow();
     drawMainMenu(app, st);
     if (app.svn.visible) { drawSvn(app, st); ImGui::End(); return; }

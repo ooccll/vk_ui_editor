@@ -1,5 +1,6 @@
 #include "atlas_tools.h"
 #include "atlas_jobs.h"
+#include "directory_monitor.h"
 #include "imgui.h"
 #include "imgui_internal.h" // ScrollToItem + ImGuiScrollFlags_KeepVisibleEdgeY
 #include "ui_widgets.h"
@@ -92,6 +93,13 @@ struct State {
     std::string pendingSelectedDir;
     bool pendingSelectedDirReveal = false;
     bool selectFirstAtlas = false;
+    bool browserPreloadRequested = false;
+    bool browserCacheReady = false;
+    bool browserPreloadActive = false;
+    bool browserDirty = false;
+    bool browserSuspended = false;
+    uint64_t browserScansQueued = 0;
+    std::string browserCacheProject;
     std::string selectedImage;
     std::unordered_set<std::string> selectedImages;
     std::string selectionAnchor;
@@ -112,7 +120,8 @@ struct State {
     std::array<char, 1024> name{};
     std::array<char, 1024> renameName{};
     std::array<char, 1024> newDirectoryName{};
-    ordered_json preview, inputFiles, result, config;
+    ordered_json preview = ordered_json::object(), inputFiles = ordered_json::object();
+    ordered_json result = ordered_json::object(), config = ordered_json::object();
     std::vector<std::string> atlasDirs;
     std::vector<std::string> atlasImages;
     // Direct subdirectories of selectedDir, listed as folder tiles above the images
@@ -209,6 +218,11 @@ struct State {
     std::thread browserWorker;
     bool browserStop = false;
     uint64_t browserGeneration = 0;
+    std::unique_ptr<DirectoryMonitor> browserMonitor;
+    std::unordered_set<std::string> browserMonitorRoots;
+    std::unordered_set<std::string> browserMonitorInitialRoots;
+    std::string browserContextInput, browserMonitorProject;
+    std::atomic<uint64_t> browserLatestGeneration{0};
     std::shared_ptr<std::atomic<bool>> cancel;
     std::future<ordered_json> pending;
     std::deque<std::vector<std::string>> choices;
@@ -281,7 +295,7 @@ std::string normalizedBrowserRoot(const State& s, const std::string& path) {
 std::string browserRoot(const State& s, const std::string& path) {
     return path.empty() ? std::string() : normalizedBrowserRoot(s, norm(textPath(path)));
 }
-bool textureSelected(const State& s) { return s.request.pack && normalizedPathWithin(s.selectedDir, s.textureRoot); }
+bool textureSelected(const State& s) { return s.request.pack && s.request.rightClick && normalizedPathWithin(s.selectedDir, s.textureRoot); }
 bool isBrowserRoot(const State& s, const std::string& path) {
     if (path.empty()) return false;
     const auto normalized = norm(textPath(path));
@@ -292,12 +306,25 @@ void configureBrowserRoots(State& s, const std::string& projectRoot) {
     const auto root = norm(textPath(projectRoot));
     if (s.projectRoot != root) {
         ++s.browserGeneration;
+        s.browserLatestGeneration.store(s.browserGeneration);
         s.atlasDirs.clear(); s.treeOpen.clear(); s.selectedDir.clear();
         s.treeShown = false;
         s.selectFirstAtlas = false;
+        s.browserPreloadRequested = false;
+        s.browserCacheReady = false;
+        s.browserPreloadActive = false;
+        s.browserDirty = false;
+        s.browserCacheProject.clear();
+        if (s.scanError) s.error.clear();
+        s.scanError = false;
+        s.atlasBrowserLoading = s.atlasBrowserReady = false;
+        s.atlasImages.clear(); s.atlasSubdirs.clear();
+        s.selectedImage.clear(); s.selectedImages.clear(); s.selectionAnchor.clear();
+        s.preview = s.inputFiles = ordered_json::object();
         s.pendingSelectedDir.clear(); s.pendingSelectedDirReveal = false; s.reveal = {};
     }
     s.projectRoot = root;
+    s.browserContextInput = projectRoot;
     s.request.projectRoot = root;
     s.atlasRoot = norm(textPath(root) / L"UIAtlas2");
     s.textureRoot = textureRoot(root);
@@ -371,6 +398,8 @@ void startBrowserWorker(State& s) {
                 s.browserJobs.pop_front();
             }
             BrowserReady ready;
+            const auto cancelled = [&] { return s.browserLatestGeneration.load() != job.generation; };
+            if (cancelled()) continue;
             ready.generation = job.generation;
             ready.atlasRoot = job.atlasRoot;
             ready.selectedDir = job.selectedDir;
@@ -384,6 +413,7 @@ void startBrowserWorker(State& s) {
                     ready.dirs.push_back(norm(root));
                     for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
                          it != end; it.increment(ec)) {
+                        if (cancelled()) break;
                         if (ec) { ec.clear(); continue; }
                         const auto attributes = GetFileAttributesW(it->path().c_str());
                         if ((attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) ||
@@ -394,6 +424,7 @@ void startBrowserWorker(State& s) {
                             atlasImageDirs.insert(norm(it->path().parent_path()));
                     }
                 }
+                if (cancelled()) continue;
                 std::sort(ready.dirs.begin(), ready.dirs.end(), [&](const auto& a, const auto& b) {
                     return browserPathLess(a, b, job.atlasRoot);
                 });
@@ -425,6 +456,7 @@ void startBrowserWorker(State& s) {
                     s.browserReady.push_back(ready);
                 }
                 Request request = job.request;
+                if (cancelled()) continue;
                 request.inputs = {selected};
                 request.output = selected;
                 if (insideAtlasRoot(selected, job.textureRoot)) {
@@ -461,7 +493,8 @@ void queuePreview(State& s, const std::string& path) {
     s.thumbnailJobs.push_back({s.thumbnailGeneration, ++s.previewRequest, path, true});
     s.thumbnailCondition.notify_one();
 }
-void scheduleBrowserScan(State& s, const std::string& projectRoot, const std::string& selectedDir);
+void scheduleBrowserScan(State& s, const std::string& projectRoot, const std::string& selectedDir,
+                         bool reveal = true, bool backgroundOnly = false);
 // ImDrawCmd holds a raw SRV: EndPopup is NOT a render submission boundary.
 void retireTexture(State& s, Texture texture) {
     if (!texture) return;
@@ -833,11 +866,15 @@ void sortAtlasDirs(State& s) {
     });
     s.atlasDirs.erase(std::unique(s.atlasDirs.begin(), s.atlasDirs.end()), s.atlasDirs.end());
 }
-void scheduleBrowserScan(State& s, const std::string& projectRoot, const std::string& selectedDir, bool reveal = true) {
+void scheduleBrowserScan(State& s, const std::string& projectRoot, const std::string& selectedDir,
+                         bool reveal, bool backgroundOnly) {
     startBrowserWorker(s);
-    const std::string selected = selectedDir.empty() ? (s.selectedDir.empty() ? s.atlasRoot : s.selectedDir) : norm(textPath(selectedDir));
+    const std::string selected = selectedDir.empty() ? (s.selectedDir.empty() ? s.atlasRoot : s.selectedDir) :
+        backgroundOnly ? selectedDir : norm(textPath(selectedDir));
     s.atlasBrowserLoading = true;
-    if (s.atlasDirs.empty()) {
+    s.browserCacheReady = false;
+    s.browserDirty = false;
+    if (!backgroundOnly && s.atlasDirs.empty()) {
         s.atlasBrowserReady = false;
         s.treeRows.clear();
         s.visibleTreeRows.clear();
@@ -846,19 +883,26 @@ void scheduleBrowserScan(State& s, const std::string& projectRoot, const std::st
         s.preview = ordered_json::object();
         releaseTextures(s);
         primeBrowserSnapshot(s, selected.empty() ? s.atlasRoot : selected, reveal);
-    } else {
+    } else if (!backgroundOnly) {
         // Keep the populated tree. A shallow snapshot would hide open branches until the full scan returns.
         loadDirectoryImages(s, selected.empty() ? s.atlasRoot : selected);
         retainListedThumbnails(s);
     }
     BrowserJob job;
     job.generation = ++s.browserGeneration;
+    s.browserLatestGeneration.store(job.generation);
     job.selectFirstAtlas = s.selectFirstAtlas;
+    ++s.browserScansQueued;
     job.projectRoot = projectRoot;
     job.atlasRoot = s.atlasRoot;
     job.textureRoot = s.textureRoot;
-    job.selectedDir = selectedDir.empty() ? s.selectedDir : norm(textPath(selectedDir));
+    job.selectedDir = selected;
     job.request = s.request;
+    if (backgroundOnly) {
+        job.request = {};
+        job.request.pack = job.request.rightClick = true;
+        job.request.projectRoot = s.projectRoot;
+    }
     {
         std::lock_guard<std::mutex> lock(s.browserMutex);
         s.browserJobs.clear();
@@ -869,6 +913,10 @@ void scheduleBrowserScan(State& s, const std::string& projectRoot, const std::st
 }
 void scanAtlasBrowser(const std::string& projectRoot) {
     auto& s = state();
+    s.browserCacheReady = false;
+    s.browserDirty = false;
+    s.browserPreloadActive = false;
+    s.browserPreloadRequested = false;
     if (!projectRoot.empty()) {
         configureBrowserRoots(s, projectRoot);
     }
@@ -877,18 +925,65 @@ void scanAtlasBrowser(const std::string& projectRoot) {
         s.selectedDir = fs::is_directory(textPath(s.atlasRoot), ec) ? s.atlasRoot : s.textureRoot;
     }
     expandSelectedPath(s);
-    scheduleBrowserScan(s, projectRoot, s.selectedDir, true);
+    scheduleBrowserScan(s, projectRoot, s.selectedDir, true, false);
+}
+void preloadBrowserImpl(const std::string& projectRoot) {
+    auto& s = state();
+    if (projectRoot.empty() || busy() || s.refreshing || s.layoutTest || s.browserSuspended) return;
+    if (s.browserContextInput != projectRoot) {
+        configureBrowserRoots(s, projectRoot);
+        releaseTextures(s);
+    }
+    if (!s.browserMonitor) s.browserMonitor = std::make_unique<DirectoryMonitor>(DirectoryMonitor::Mode::Resources);
+    if (s.browserMonitorProject != s.projectRoot) {
+        const std::vector<std::string> roots = {s.atlasRoot, s.textureRoot};
+        std::unordered_set<std::string> nextRoots, waiting;
+        for (const auto& root : roots) if (!root.empty())
+            nextRoots.insert(DirectoryMonitor::normalizeRoot(root));
+        for (const auto& root : nextRoots)
+            if (!s.browserMonitorRoots.count(root) || s.browserMonitorInitialRoots.count(root)) waiting.insert(root);
+        s.browserMonitorRoots = std::move(nextRoots);
+        s.browserMonitorInitialRoots = std::move(waiting);
+        s.browserMonitor->setRoots(roots);
+        s.browserMonitorProject = s.projectRoot;
+        s.browserPreloadRequested = true;
+    }
+    for (const auto& root : s.browserMonitor->poll()) {
+        // Each newly attached root first requests its initial inventory. Wait for
+        // those notifications before scanning so changes during startup are covered.
+        if (!s.browserMonitorInitialRoots.erase(root)) s.browserDirty = true;
+    }
+    if (s.atlasBrowserLoading && !s.browserPreloadRequested) return;
+    if (!s.browserMonitorInitialRoots.empty()) {
+        if (!s.browserCacheReady) s.atlasBrowserLoading = true;
+        return;
+    }
+    if (s.browserPreloadActive) return;
+    if (s.browserCacheReady && !s.browserDirty && s.browserCacheProject == s.projectRoot) return;
+    if (s.scanError && !s.browserDirty) return; // Opening the dialog retries a failed scan.
+    if (s.selectedDir.empty()) {
+        s.selectFirstAtlas = true;
+        s.selectedDir = s.atlasRoot;
+    }
+    if (s.browserDirty) releaseTextures(s);
+    s.browserPreloadRequested = false;
+    s.browserPreloadActive = true;
+    scheduleBrowserScan(s, s.projectRoot, s.selectedDir, false, true);
 }
 void setSelectedDir(const std::string& dir, bool reveal = true) {
     auto& s = state();
     if (browserRoot(s, dir).empty()) { s.error = "目录不在 UIAtlas2 或 Texture 根目录内"; return; }
     s.selectFirstAtlas = false;
+    s.browserPreloadRequested = false;
+    s.browserPreloadActive = false;
+    s.browserCacheReady = false;
+    s.browserDirty = false;
     if (norm(textPath(dir)) != s.reveal.path) clearPendingFilteredReveal(s);
     clearInlineRename(s);
     clearThumbnailSelection(s); s.selectedDir = norm(textPath(dir)); s.request.inputs = {s.selectedDir};
     s.sourceDir = s.selectedDir;
     expandSelectedPath(s, reveal);
-    scheduleBrowserScan(s, {}, s.selectedDir, reveal);
+    scheduleBrowserScan(s, {}, s.selectedDir, reveal, false);
 }
 // `reveal` asks the tree to scroll the selected directory into view. Clicks pass
 // false so clicking a row never moves the tree; programmatic selection keeps the
@@ -2243,6 +2338,12 @@ void pollBrowser(State& s) {
         if (!result.error.empty()) {
             s.atlasBrowserLoading = false;
             s.atlasBrowserReady = false;
+            if (s.browserPreloadActive) {
+                s.browserPreloadActive = false;
+                s.browserPreloadRequested = false;
+                s.browserCacheReady = false;
+                s.browserDirty = false;
+            }
             s.error = result.error;
             s.scanError = true;
             clearPendingFilteredReveal(s);
@@ -2255,6 +2356,7 @@ void pollBrowser(State& s) {
         s.atlasDirs = std::move(result.dirs);
         s.atlasImages = std::move(result.images);
         repairThumbnailSelection(s);
+        retainListedThumbnails(s);
         refreshSubdirs(s);
         s.atlasBrowserReady = result.metadataReady;
         if (s.selectFirstAtlas && result.metadataReady) {
@@ -2266,6 +2368,10 @@ void pollBrowser(State& s) {
         s.inputFiles = std::move(result.inputFiles);
         s.preview = std::move(result.preview);
         s.atlasBrowserReady = true;
+        s.browserPreloadActive = false;
+        s.browserPreloadRequested = false;
+        s.browserCacheReady = true;
+        s.browserCacheProject = s.projectRoot;
         if (s.scanError) { s.error.clear(); s.scanError = false; }
         ++s.directoryLoads;
     }
@@ -2353,6 +2459,13 @@ std::vector<std::string> picker(HWND owner, const std::string& initial, bool fol
 void refresh() {
     auto& s = state(); s.request.name = s.name.data(); s.inputFiles = inventory(s.request); s.preview = inspect(s.request); s.error.clear();
 }
+void suspendBrowser(State& s) {
+    s.browserSuspended = true;
+    s.browserLatestGeneration.store(++s.browserGeneration);
+    s.browserPreloadRequested = s.browserPreloadActive = false;
+    s.atlasBrowserLoading = false;
+    s.browserCacheReady = false;
+}
 void open(bool pack, const std::string& projectRoot = {}) {
     auto& s = state();
     if (busy() && s.refreshing) return;
@@ -2360,26 +2473,25 @@ void open(bool pack, const std::string& projectRoot = {}) {
     if (!busy()) {
         if (s.refreshing) s.result = {};
         s.refreshing = false;
-        if (s.request.pack != pack) { s.request = Request{}; s.request.pack = pack; s.preview = ordered_json::object(); s.result = ordered_json::object(); }
+        if (s.request.pack != pack) { suspendBrowser(s); s.request = Request{}; s.request.pack = pack; s.preview = ordered_json::object(); s.result = ordered_json::object(); }
+        if (!pack) suspendBrowser(s);
+        else s.browserSuspended = false;
         if (!projectRoot.empty()) configureBrowserRoots(s, projectRoot);
         const bool firstTreeOpen = pack && !s.treeShown;
         s.request.projectRoot = s.projectRoot;
         if (pack) {
             s.request.rightClick = true;
-            if (s.selectedDir.empty()) s.selectFirstAtlas = true;
-            if (!projectRoot.empty()) {
-                s.atlasRoot = norm(textPath(projectRoot) / L"UIAtlas2");
-                scanAtlasBrowser(projectRoot);
-                if (s.selectedDir.empty() || s.selectedDir == s.atlasRoot) s.selectedDir = s.atlasRoot;
-                s.request.inputs = {s.selectedDir}; s.request.output = s.selectedDir; s.sourceDir = s.selectedDir;
-                refreshAtlasImages();
+            if (s.scanError) {
+                s.scanError = false; s.error.clear(); s.browserDirty = true;
             }
+            preloadBrowserImpl(projectRoot.empty() ? s.projectRoot : projectRoot);
+            if (!s.selectedDir.empty()) s.request.inputs = {s.selectedDir};
         }
         auto& savedDirectory = pack ? s.packDir : s.ktxDir;
         s.config = configuration(pack, savedDirectory, s.request.projectRoot);
         s.request.output = s.config.value("output_directory", std::string());
         savedDirectory = s.request.output;
-        if (pack && !s.selectedDir.empty()) refreshAtlasImages(); else refresh();
+        if (!pack) refresh();
         if (firstTreeOpen) {
             // A normal first open starts at the top; the selected atlas's ancestors
             // are expanded when its scan arrives. Explicit selection can still reveal it.
@@ -2410,7 +2522,7 @@ void start(bool overwrite) {
         refreshAtlasImages();
         return;
     }
-    if (s.request.pack && isBrowserRoot(s, s.selectedDir)) {
+    if (s.request.pack && s.request.rightClick && isBrowserRoot(s, s.selectedDir)) {
         s.error = "请选择 UIAtlas2 下的图集源目录";
         return;
     }
@@ -2464,6 +2576,7 @@ void add(const std::vector<std::string>& paths) {
     refresh();
 }
 }
+void preloadBrowser(const std::string& projectRoot) { preloadBrowserImpl(projectRoot); }
 void menu(const Record& record, const std::string& projectRoot) {
     auto& s = state(); const bool expanded = ImGui::BeginMenu("图集"); record("menu-atlas");
     if (expanded) {
@@ -2915,7 +3028,22 @@ void draw(HWND owner, float scale, const Record& record, const Log& log, const s
     if (!s.open) { clearInlineRename(s); clearPendingFilteredReveal(s); s.pendingSelectedDir.clear(); }
 
 }
-void shutdown(const TextureRelease& release) { auto& s = state(); if (release) s.release = release; releaseTextures(s); drainRetiredTextures(s, true); if (s.cancel) s.cancel->store(true); if (s.pending.valid()) { s.pending.wait(); poll(); } }
+void shutdown(const TextureRelease& release) {
+    auto& s = state();
+    if (release) s.release = release;
+    if (s.cancel) s.cancel->store(true);
+    if (s.pending.valid()) { s.pending.wait(); poll(); }
+    s.browserMonitor.reset();
+    s.browserLatestGeneration.store(++s.browserGeneration);
+    {
+        std::lock_guard<std::mutex> lock(s.browserMutex);
+        s.browserStop = true;
+        s.browserJobs.clear();
+    }
+    s.browserCondition.notify_all();
+    if (s.browserWorker.joinable()) s.browserWorker.join();
+    releaseTextures(s); drainRetiredTextures(s, true);
+}
 bool handleDropFiles(HDROP drop, POINT point) {
     auto& s = state(); if (!s.request.pack || s.selectedDir.empty() || busy()) return false;
     (void)point;
@@ -3013,6 +3141,7 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
     else if (op == "atlas-choice") s.choices.push_back(action.value("paths", std::vector<std::string>()));
     else if (op == "atlas-setup") {
         if (busy()) { error = "atlas task is busy"; return true; }
+        suspendBrowser(s);
         s.refreshing = false;
         s.request = {}; s.request.projectRoot = projectRoot; s.request.pack = action.value("pack", true); s.request.inputs = action.value("inputs", std::vector<std::string>());
         s.request.output = action.value("output", ""); s.request.recursive = action.value("recursive", false);
@@ -3025,6 +3154,7 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
         s.browserHold = action.value("hold", true);
     } else if (op == "atlas-editor-open") {
         if (busy()) { error = "atlas task is busy"; return true; }
+        s.browserSuspended = false;
         s.request = {}; s.request.pack = true; s.request.rightClick = true; s.atlasRoot = norm(textPath(projectRoot) / L"UIAtlas2");
         scanAtlasBrowser(projectRoot); setSelectedDir(action.value("directory", s.atlasRoot)); s.open = true; s.openRequested = true; s.lastEdit.clear();
     } else if (op == "atlas-select-dir") {
@@ -3063,13 +3193,24 @@ bool testAction(const ordered_json& action, std::string& error, const std::strin
     else if (op == "atlas-external-busy") externallyBusy = action.value("busy", true);
     else if (op == "atlas-cancel-at-stage") s.testCancelAtStage = action.at("stage").get<std::string>();
     else if (op == "atlas-browser-wait") {
+        const auto contains = action.value("contains", std::vector<std::string>());
+        const auto excludes = action.value("excludes", std::vector<std::string>());
+        const uint64_t minScans = action.value("minScans", uint64_t(0));
         const auto deadline = GetTickCount64() + 30000;
+        bool hasAll = false, hasNone = false;
         do {
+            preloadBrowser(projectRoot);
             pollBrowser(s);
-            if (!s.atlasBrowserLoading) break;
+            hasAll = std::all_of(contains.begin(), contains.end(), [&](const auto& path) {
+                return std::find(s.atlasImages.begin(), s.atlasImages.end(), norm(textPath(path))) != s.atlasImages.end();
+            });
+            hasNone = std::none_of(excludes.begin(), excludes.end(), [&](const auto& path) {
+                return std::find(s.atlasImages.begin(), s.atlasImages.end(), norm(textPath(path))) != s.atlasImages.end();
+            });
+            if (!s.atlasBrowserLoading && hasAll && hasNone && s.browserScansQueued >= minScans) break;
             Sleep(10);
         } while (GetTickCount64() < deadline);
-        if (s.atlasBrowserLoading || !s.atlasBrowserReady)
+        if (s.atlasBrowserLoading || !s.atlasBrowserReady || !hasAll || !hasNone || s.browserScansQueued < minScans)
             error = "atlas browser readiness wait failed: " + s.error;
     }
 #endif
@@ -3134,7 +3275,10 @@ ordered_json testState() {
         {"directoryLoads", s.directoryLoads}, {"treeResets", s.treeResets}, {"selectionReveals", s.selectionReveals},
         {"edgeReveals", s.edgeReveals},
         {"dirMenuOpenFrames", s.dirMenuOpenFrames},
-        {"browserLoading", s.atlasBrowserLoading}, {"thumbnailLoaded", s.textures.size()},
+        {"browserLoading", s.atlasBrowserLoading}, {"browserPreloadRequested", s.browserPreloadRequested},
+        {"browserPreloadActive", s.browserPreloadActive}, {"browserCacheReady", s.browserCacheReady},
+        {"browserDirty", s.browserDirty}, {"browserScansQueued", s.browserScansQueued},
+        {"browserGeneration", s.browserGeneration}, {"thumbnailLoaded", s.textures.size()},
         {"thumbnailPending", thumbnailPending}, {"thumbnailQueued", thumbnailQueued},
         {"expandedDirectories", expanded}, {"canStart", !busy() && !s.atlasBrowserLoading && (textureSelected(s) ||
             (count > 0 && s.preview.is_object() && s.preview.value("ok", false) && (!s.request.pack || s.selectedDir != s.atlasRoot)))},
