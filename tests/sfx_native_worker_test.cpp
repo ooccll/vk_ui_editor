@@ -7,6 +7,8 @@
 #include <thread>
 #include <filesystem>
 #include <fstream>
+#include <algorithm>
+#include <cmath>
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "../third_party/stb/stb_image_write.h"
 namespace pr {
@@ -27,6 +29,63 @@ static pr::SfxFrameResult request(pr::SfxPreview& preview, const pr::SfxFrameReq
     throw std::runtime_error("no native response");
 }
 static void check(bool ok, const char* message) {if (!ok) throw std::runtime_error(message);}
+struct PixelBounds {
+    int left, top, right = -1, bottom = -1;
+    int width() const { return right - left + 1; }
+    int height() const { return bottom - top + 1; }
+};
+static PixelBounds visibleBounds(const pr::Image& image) {
+    PixelBounds box{image.width, image.height};
+    for (int y = 0; y < image.height; ++y) for (int x = 0; x < image.width; ++x) {
+        const auto* p = image.pixels.data() + (size_t(y) * image.width + x) * 4;
+        if (std::max({p[0], p[1], p[2]}) < 8) continue;
+        box.left = std::min(box.left, x); box.right = std::max(box.right, x);
+        box.top = std::min(box.top, y); box.bottom = std::max(box.bottom, y);
+    }
+    check(box.right >= box.left && box.bottom >= box.top, "scaled medal frame is blank");
+    return box;
+}
+static void checkMedalScale(pr::SfxPreview& preview, pr::SfxFrameRequest r) {
+    r.pssPath = "data/source/other/HD特效/其他/Pss/UI_圆盘旋转_hd.pss";
+    // This PSS uses the default billboard size rule. Checking only one axis
+    // misses its X/Z averaging and the resulting ellipse when Z stays at 1.
+    for (double time : {0.5, 2.0, 8.33}) {
+        r.time = time;
+        PixelBounds baseline{};
+        for (int scale : {1, 2, 3}) {
+            r.scaleX = r.scaleY = scale; ++r.generation;
+            const auto frame = request(preview, r);
+            check(frame.error.empty(), "scaled medal rendering failed");
+            const auto box = visibleBounds(frame.image);
+            std::printf("medal t=%.2f scale=%d bounds=%d,%d,%d,%d\n", time, scale,
+                box.left, box.top, box.right, box.bottom);
+            check(std::abs(box.width() - box.height()) <= 4, "uniform scale turned medal into an ellipse");
+            check(std::abs((box.left + box.right) * 0.5 - r.anchorX) <= 2 &&
+                  std::abs((box.top + box.bottom) * 0.5 - (r.height - r.anchorY)) <= 2,
+                  "scaled medal moved away from its anchor");
+            if (scale == 1) { baseline = box; check(box.width() > 50, "medal footprint too small"); }
+            check(std::abs(box.width() - baseline.width() * scale) <= 8 &&
+                  std::abs(box.height() - baseline.height() * scale) <= 8,
+                  "medal scale does not match both requested axes");
+            if (time == 2.0 && scale == 2)
+                stbi_write_png("build/native-medal-scale2.png", r.width, r.height, 4,
+                    frame.image.pixels.data(), r.width * 4);
+        }
+        // At this early sample the rotating layers are nearly axis-aligned.
+        // Later their different rotations expand the union's bounding box,
+        // so it no longer measures the requested horizontal/vertical sizes.
+        if (time != 0.5) continue;
+        r.scaleX = 2; r.scaleY = 1; ++r.generation;
+        const auto wide = request(preview, r);
+        check(wide.error.empty(), "nonuniform medal rendering failed");
+        const auto box = visibleBounds(wide.image);
+        std::printf("medal t=%.2f scale=2,1 bounds=%d,%d,%d,%d\n", time,
+            box.left, box.top, box.right, box.bottom);
+        check(std::abs(box.width() - baseline.width() * 2) <= 6 &&
+              std::abs(box.height() - baseline.height()) <= 4,
+              "nonuniform medal scale does not match requested axes");
+    }
+}
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--sfx-worker") return pr::runSfxPreviewWorker(argv[2]);
     try {
@@ -80,6 +139,8 @@ int main(int argc, char** argv) {
         auto resized = request(preview,r);
         if (!resized.error.empty()) std::printf("resize error: %s\n", resized.error.c_str());
         check(resized.error.empty() && resized.image.width == 512 && preview.launches() == 1, "resize discarded engine");
+        checkMedalScale(preview, r);
+        check(preview.launches() == 1, "scale checks restarted the worker");
         r.opacity = 0;
         for (int i=0;i<3;++i) {
             r.time += 0.02;

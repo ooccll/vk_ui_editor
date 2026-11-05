@@ -217,8 +217,11 @@ struct NativeSfxRenderer::Impl {
     void transform(const SfxFrameRequest& r) {
         const double angle = r.rotation * 3.14159265358979323846 / 180.0;
         const float c = float(std::cos(angle)), s = float(std::sin(angle));
+        // Default native billboards average X/Z for horizontal particle size.
+        // Map UI X to both axes so equal UI scales preserve circles. r.z below
+        // is the depth position, independent of this depth-axis scale.
         float m[16] = {float(r.scaleX)*c,float(r.scaleX)*s,0,0,
-            -float(r.scaleY)*s,float(r.scaleY)*c,0,0, 0,0,1,0,
+            -float(r.scaleY)*s,float(r.scaleY)*c,0,0, 0,0,float(r.scaleX),0,
             float(r.anchorX-width*0.5),float(r.anchorY-height*0.5),float(r.z),1};
         check(screen->SetTransform(m), "设置原生特效变换失败");
         // HD DrawScreen3DSFX copies ScreenSfx's matrix to the actor only in movie-editor mode.
