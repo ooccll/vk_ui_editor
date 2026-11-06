@@ -5,6 +5,7 @@ namespace editor {
 
 struct AutomationState {
     std::deque<std::string> referenceFileChoices; // Scripted file dialog results for GUI tests.
+    std::deque<std::vector<std::string>> aiFileChoices;
     std::map<std::string, ImVec4> testControls;
     std::vector<ordered_json> testEvents;
     float inspectorScrollRequest = -1;

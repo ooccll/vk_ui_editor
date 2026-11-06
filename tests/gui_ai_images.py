@@ -195,7 +195,11 @@ def main():
             expect(all(bounds[0] <= a[0] < a[2] <= bounds[2] for a in cards))
             expect(cards[2][1] > cards[0][1], "cards should wrap")
         run("wrapped_cards_" + str(scale), [action(1, "list-panel", width=240)] + seed([tiny, tall, large]), layout_check, scale=scale)
-        run("actual_pixels_" + str(scale), seed([tiny]) + hover_click(14, "ai-history-image:1:1") + hover_click(20, "ai-image-actual"),
+        # At 200% the completion message scrolls the image outside the history
+        # viewport. Reveal it before clicking; recorded offscreen rectangles
+        # otherwise hit the conversation selector above the history.
+        run("actual_pixels_" + str(scale), seed([tiny]) + [action(12, "hover", target="ai-history"), action(13, "wheel", ticks=100)] +
+            hover_click(16, "ai-history-image:1:1") + hover_click(22, "ai-image-actual"),
             lambda r: expect(r["ai"]["imagePreview"]["zoom"] == 1 and r["ai"]["attachmentPreviewSize"] == [8, 8]), scale=scale)
 
     run("capture_preview_image_then_send", [action(2, "ai-config")] + hover_click(5, "ai-plus") +

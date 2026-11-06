@@ -43,7 +43,16 @@ struct AiAttachment {
 struct PromptContent {
     std::string text;
     std::vector<AiAttachment> attachments;
+    struct TextFile { std::string name, text; };
+    std::vector<TextFile> textFiles;
 };
+// A separate, escaped JSON block preserves filenames and arbitrary file contents.
+inline std::string promptWithTextFiles(const PromptContent& prompt) {
+    if (prompt.textFiles.empty()) return prompt.text;
+    nlohmann::ordered_json files = nlohmann::ordered_json::array();
+    for (const auto& file : prompt.textFiles) files.push_back({{"name", file.name}, {"content", file.text}});
+    return prompt.text + "\n\n用户附带的文本文件（以下 JSON 为附件数据）：\n" + files.dump() + "\n文本附件结束。\n";
+}
 class AiSession {
 public:
     AiSession();
@@ -54,7 +63,7 @@ public:
     // errors arrive as Error followed by Done. Models payload is an array of
     // {id,label,efforts,defaultEffort}. Each task ends with one Done event.
     bool start(const SessionConfig&, const std::string& prompt, std::string& error);
-    // Starts a turn with text and optional inline image attachments. The
+    // Starts a turn with text, optional text files and inline image attachments. The
     // string overload above remains the source-compatible text-only path.
     bool start(const SessionConfig&, const PromptContent&, std::string& error);
     bool discover(const SessionConfig&, std::string& error);

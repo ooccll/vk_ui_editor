@@ -44,6 +44,21 @@ static int fixture(Provider provider,bool resumed) {
         if (usageRequested) result["modelUsage"] = {{"fixture", {{"contextWindow", 128000}}}};
         output(result);
     };
+    auto fixtureAttachments = [&](const Json& request) {
+        if (request.dump().find("[attachments]") == std::string::npos) return;
+        Json blocks = provider == Provider::Kscc ? request.at("message").at("content") :
+            request.at("params").at(provider == Provider::Codex ? "input" : "prompt");
+        const std::string content = blocks.is_string() ? blocks.get<std::string>() : blocks.at(0).at("text").get<std::string>();
+        const auto start = content.find("[{\"name\""); const auto end = content.rfind(']');
+        require(start != std::string::npos && end != std::string::npos, "attachment text missing from actual protocol");
+        const auto files = Json::parse(content.substr(start, end-start+1));
+        require(files.at(0).at("name") == u8"中文 标注.json" && files.at(0).at("content") == u8"{原始标注\n不要求合法 JSON}", "attachment text changed in transport");
+        if (request.dump().find("[mixed]") != std::string::npos) {
+            require(blocks.size() == 2 && blocks.at(1).at("type") == "image", "image block missing");
+            if (provider == Provider::Kscc) require(blocks.at(1).at("source").at("data") == "aW1hZ2U=", "kscc image changed");
+            else require(blocks.at(1).at("url") == "data:image/png;base64,aW1hZ2U=", "codex image changed");
+        }
+    };
     auto fixtureProgress = [&](const Json& request) {
         if (request.dump().find("[progress]") == std::string::npos) return;
         for (const bool failed : {false, true}) {
@@ -114,6 +129,7 @@ static int fixture(Provider provider,bool resumed) {
                 if(subtype=="interrupt") { if (usageOnStop) emitUsage(32000); ksccResult(); }
             }
             if(text(j,"type")=="user") {
+                fixtureAttachments(j);
                 if(!containsTurnInstructions(j)) { std::cerr<<"fixture prompt missing Prefab rules or property-edit instructions"<<std::endl; return 4; }
                 output({{"type","system"},{"subtype","init"},{"session_id","fixture-session"}});
                 fixtureUsage(j);
@@ -220,6 +236,7 @@ static int fixture(Provider provider,bool resumed) {
         else if(method=="turn/interrupt") {if (usageOnStop) emitUsage(32000);output({{"id",id},{"result",Json::object()}});codexEnd("interrupted");continue;}
         else if(method=="session/set_config_option" && j.dump().find("reconnect-only")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32601},{"message","fixture requires reconnect"}}}});continue;}
         else if(method=="turn/start" || method=="session/prompt") {
+            fixtureAttachments(j);
             if(!containsTurnInstructions(j)) { std::cerr<<"fixture prompt missing Prefab rules or property-edit instructions"<<std::endl; return 4; }
             if(const char* marker=std::getenv("PREFAB_AI_FIXTURE_PROMPT_MARKER")) std::ofstream(std::filesystem::u8path(marker)).put('1');
             if(provider==Provider::Grok && inventoryPolls<4) {output({{"id",id},{"error",{{"code",-32000},{"message","prompt sent before MCP ready and resolved"}}}});continue;}
@@ -393,6 +410,12 @@ int main(int argc,char** argv) {
             require(session.discover(c,error),error);auto e=collect(session);require(successful(e),"discovery failed");bool models=false;for(auto& event:e) if(event.kind==EventKind::Models)models=!event.payload.empty();require(models,"models missing");checks+=2;
             require(hasProgressPhase(e,"connecting"),"cold connection phase missing"); ++checks;
             require(session.start(c,"edit",error),error);e=collect(session);require(successful(e),"turn failed");require(response(e)=="HELLO","duplicate/missing streaming response");checks+=2;
+            PromptContent files; files.text = "[attachments]"; files.textFiles.push_back({u8"中文 标注.json", u8"{原始标注\n不要求合法 JSON}"});
+            require(session.start(c, files, error), error); require(successful(collect(session)), "text attachment transport failed"); ++checks;
+            files.text += "[mixed]"; files.attachments.push_back({"image/png", "aW1hZ2U=", ""});
+            if (provider == Provider::Grok) require(!session.start(c, files, error), "Grok silently discarded image");
+            else { require(session.start(c, files, error), error); require(successful(collect(session)), "mixed attachment transport failed"); }
+            ++checks;
             require(session.start(c,"[progress]",error),error); auto progressEvents=collect(session);
             bool sent=false, started=false, completed=false, failed=false;
             for (const auto& event:progressEvents) if(event.kind==EventKind::Status && event.payload.is_object()) {

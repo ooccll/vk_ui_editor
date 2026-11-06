@@ -28,6 +28,7 @@ struct AiAttachment {
     std::string name, path, mime = "application/octet-stream";
     // Nonempty path means a file draft: re-read it when freezing the send.
     std::shared_ptr<const AiImageData> image;
+    std::shared_ptr<const std::string> text; // UTF-8 immutable snapshot; non-null also represents an empty text file.
 };
 struct AiThumbnailTexture {
     std::weak_ptr<const AiImageData> image;
@@ -131,6 +132,8 @@ struct AiUiState {
     std::map<std::string, std::string> progressLoads;
 #ifdef EDITOR_ENABLE_GUI_TESTS
     double progressTestOffsetMs = 0;
+    std::string lastTestPrompt;
+    size_t lastTestImageCount = 0;
 #endif
     ULONGLONG nextToolPollAt = 0;
     int activeProvider = 0;
@@ -148,6 +151,7 @@ struct AiUiState {
     uint64_t thumbnailUploads = 0;
     AiConversation* attachmentPreviewConversation = nullptr;
     std::shared_ptr<const AiImageData> attachmentPreviewImage;
+    std::shared_ptr<const std::string> attachmentPreviewText;
     std::string attachmentPreviewName, attachmentPreviewError;
     uint64_t attachmentPreviewWorkspace = 0;
     bool attachmentPreviewRequested = false, attachmentPreviewFit = true;

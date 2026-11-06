@@ -1437,22 +1437,27 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     const std::string prompt = "当前上下文：\n" + app.ai.commands.call("prefab_get_context", ordered_json::object()).dump() + "\n用户要求：\n" + conversation.input;
     prefab_ai::PromptContent content; content.text = prompt;
     conversation.submittedAttachments = conversation.draftAttachments;
-    size_t totalAttachmentBytes = 0;
     for (auto& attachment : conversation.submittedAttachments) {
         std::string attachmentError;
         if (!freezeAiAttachment(attachment, attachmentError)) {
             aiMessage(app, conversation, "错误", attachmentError); conversation.submittedAttachments.clear(); return false;
         }
-        const auto& bytes = attachment.image->data;
-        totalAttachmentBytes += bytes.size();
-        if (totalAttachmentBytes > 20 * 1024 * 1024) {
-            aiMessage(app, conversation, "错误", "图片附件总大小超过 20 MiB，请移除部分附件后重试。"); conversation.submittedAttachments.clear(); return false;
+        if (attachment.text) {
+            content.textFiles.push_back({attachment.name, *attachment.text}); continue;
         }
+        const auto& bytes = attachment.image->data;
         prefab_ai::AiAttachment image;
         image.mimeType = attachment.image->mime;
         image.data = aiBase64Bytes(std::string(bytes.begin(), bytes.end()));
         content.attachments.push_back(std::move(image));
     }
+    if (!validateAiAttachments(conversation.submittedAttachments, error)) {
+        aiMessage(app, conversation, "错误", error); conversation.submittedAttachments.clear(); return false;
+    }
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    app.ai.lastTestPrompt = prefab_ai::promptWithTextFiles(content);
+    app.ai.lastTestImageCount = content.attachments.size();
+#endif
     app.ai.active = &conversation;
     if (!simulate && !conversation.session.start(config, content, error)) { aiMessage(app, conversation, "错误", error); app.ai.active = nullptr; app.ai.target.reset(); app.ai.commands.clear(); return false; }
     app.ai.latestConnection[app.ai.provider] = conversation.key;

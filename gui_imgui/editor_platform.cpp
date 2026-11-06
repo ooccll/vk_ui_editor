@@ -1,3 +1,4 @@
+#include "ai_attachment_files.h"
 #include "editor_context.h"
 #include "editor_platform.h"
 #include "atlas_tools.h"
@@ -227,10 +228,12 @@ std::vector<std::string> pickAiAttachmentFiles(HWND owner, const std::string& in
         if (SUCCEEDED(dlg->GetOptions(&opts)))
             dlg->SetOptions(opts | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
         const COMDLG_FILTERSPEC filters[] = {
-            {L"图片文件", L"*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tga;*.dds"},
+            {L"图片文件", prefab_ai::attachmentImageFilter},
+            {L"文本文件", prefab_ai::attachmentTextFilter},
             {L"所有文件", L"*.*"}
         };
-        dlg->SetFileTypes(2, filters);
+        dlg->SetFileTypes(UINT(std::size(filters)), filters);
+        dlg->SetFileTypeIndex(UINT(std::size(filters)));
         if (!initial.empty()) {
             auto startPath = u8path(initial); startPath.make_preferred();
             IShellItem* start = nullptr;

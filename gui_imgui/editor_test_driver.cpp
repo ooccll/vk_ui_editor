@@ -138,7 +138,8 @@ static ordered_json aiTestReport(Application& app) {
         if (image) images[image->identity] = image->data.size();
         return ordered_json{{"id", attachment.id}, {"name", attachment.name}, {"path", attachment.path},
             {"width", image ? image->width : 0}, {"height", image ? image->height : 0},
-            {"thumbnail", image && !image->thumbnailData.empty()}, {"bytes", image ? image->data.size() : 0},
+            {"thumbnail", image && !image->thumbnailData.empty()}, {"bytes", attachment.text ? attachment.text->size() : (image ? image->data.size() : 0)},
+            {"kind", attachment.text ? "text" : "image"}, {"text", attachment.text ? *attachment.text : ""},
             {"imageId", image ? image->identity : 0}, {"hash", image ? pr::sha256Hex(std::string(image->data.begin(), image->data.end())) : ""}};
     };
     for (const auto& entry : app.ai.conversations) {
@@ -178,7 +179,7 @@ static ordered_json aiTestReport(Application& app) {
         {"pan", {app.ai.attachmentPreviewPan.x, app.ai.attachmentPreviewPan.y}}, {"area", {app.ai.attachmentPreviewArea.x, app.ai.attachmentPreviewArea.y}},
         {"imageId", app.ai.attachmentPreviewImage ? app.ai.attachmentPreviewImage->identity : 0}, {"error", app.ai.attachmentPreviewError},
         {"retiredTextures", app.ai.retiredAttachmentTextures.size()}}},
-        {"busy", app.ai.active != nullptr}, {"cwd", app.ai.cwd}, {"target", app.ai.targetName}, {"provider", app.ai.provider}, {"histories", histories}, {"drafts", drafts}, {"attachments", attachments}, {"attachmentPreviewOpen", app.ai.attachmentPreviewConversation != nullptr}, {"attachmentPreviewLoaded", app.ai.attachmentPreviewLoaded && app.ai.attachmentPreviewSrv != nullptr}, {"attachmentPreviewSize", {app.ai.attachmentPreviewWidth, app.ai.attachmentPreviewHeight}}, {"connections", connections},
+        {"sentPrompt", app.ai.lastTestPrompt}, {"sentImageCount", app.ai.lastTestImageCount}, {"busy", app.ai.active != nullptr}, {"cwd", app.ai.cwd}, {"target", app.ai.targetName}, {"provider", app.ai.provider}, {"histories", histories}, {"drafts", drafts}, {"attachments", attachments}, {"attachmentPreviewOpen", app.ai.attachmentPreviewConversation != nullptr}, {"attachmentPreviewLoaded", app.ai.attachmentPreviewLoaded && app.ai.attachmentPreviewSrv != nullptr}, {"attachmentPreviewSize", {app.ai.attachmentPreviewWidth, app.ai.attachmentPreviewHeight}}, {"connections", connections},
         {"contextUsage", contextUsage}, {"permission", int(app.ai.permission)}, {"activePermission", int(app.ai.activePermission)}, {"turnId", app.ai.turnId},
         {"approval", app.ai.approval}, {"question", app.ai.question}, {"skillDirectories", app.ai.skillDirectories}, {"imeComposing", aiImeComposing(app)}, {"imeEnterBlocked", aiImeEnterBlocked(app)},
         {"editingFinished", app.ai.commands.editingFinished()}, {"summary", app.ai.commands.summary()},
@@ -202,9 +203,10 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
         if (action.contains("skillDirectories")) { app.ai.skillDirectories = action["skillDirectories"].get<std::vector<std::string>>(); app.ai.skillsDirty = true; }
         if (action.contains("skills")) aiConversation(app, st).skills = action["skills"].get<std::vector<std::string>>();
         st.panels.aiPanelSelected = action.value("visible", true);
-    } else if (op == "ai-prompt") aiSetDraft(aiConversation(app, st), action.value("text", ""));
+    } else if (op == "ai-file-choice") st.automation.aiFileChoices.push_back(action.at("paths").get<std::vector<std::string>>());
+    else if (op == "ai-prompt") aiSetDraft(aiConversation(app, st), action.value("text", ""));
     else if (op == "ai-start" || op == "ai-test-begin") {
-        if (op == "ai-test-begin" && aiConversation(app, st).input.empty()) aiConversation(app, st).input = "测试编辑会话";
+        if (op == "ai-test-begin" && aiConversation(app, st).input.empty() && aiConversation(app, st).draftAttachments.empty()) aiConversation(app, st).input = "测试编辑会话";
         details["started"] = startAi(app, st, action.value("discover", false), op == "ai-test-begin");
     } else if (op == "ai-stop" || op == "ai-test-end") { cancelAiTask(app); pollAiTasks(app); }
     else if (op == "ai-test-complete") { app.ai.simulatedDone = true; app.ai.simulatedSuccess = action.value("success", true); pollAiTasks(app); }

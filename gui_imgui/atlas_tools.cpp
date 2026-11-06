@@ -3045,7 +3045,7 @@ void shutdown(const TextureRelease& release) {
     releaseTextures(s); drainRetiredTextures(s, true);
 }
 bool handleDropFiles(HDROP drop, POINT point) {
-    auto& s = state(); if (!s.request.pack || s.selectedDir.empty() || busy()) return false;
+    auto& s = state(); if (!s.open || !s.request.pack || s.selectedDir.empty() || busy()) return false;
     (void)point;
     const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0); std::vector<std::string> paths;
     for (UINT i = 0; i < count; ++i) {

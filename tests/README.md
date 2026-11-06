@@ -2,6 +2,19 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## AI 文件附件
+
+`python tests/gui_ai_files.py` 使用真实 Win32 文件剪贴板、路径粘贴和拖放消息，以及 ImGui 文件选择入口（只替换原生选择对话框返回值），验证图片与文本混合发送、全文预览、快照复用、编码、预算、失败恢复和会话隔离。若 Downloads 中存在用户报告的 `feedback.png` 与配套中文 JSON，则复制到 `tests/out/gui_ai_files` 验证，源文件只读。`--case` 可筛选场景。发送内容通过 debug 观测点核对，CLI 回复模拟；实际三通道的协议消息由 `ai_session_test.cpp` 检查。
+
+```powershell
+zig c++ -std=c++17 -O0 -Igui_imgui -Ithird_party/nlohmann tests/ai_attachment_files_test.cpp -o tests/out/ai_attachment_files_test.exe
+tests/out/ai_attachment_files_test.exe
+python tests/gui_ai_files.py
+python tests/gui_ai_images.py
+```
+
+解析单测覆盖中文／空格／引号／多路径、普通文字、UTF-8／UTF-16／GB18030、二进制拒绝、有界文件读取和正文无损编码。图片专项继续验证原尺寸预览、截图粘贴、历史复用及纹理生命周期。
+
 ## GitHub 自动更新与发布
 
 `python tests/app_update.py --release gui_imgui/build/vk_ui_editor.exe` 验证版本、清单、

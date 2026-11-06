@@ -574,9 +574,9 @@ struct AiSession::Impl {
         turnStarted=true;
         auto previous=currentSession;
         Json content;
-        if(prompt.attachments.empty()) content=turnPrompt(prompt.text);
+        if(prompt.attachments.empty()) content=turnPrompt(promptWithTextFiles(prompt));
         else {
-            content=Json::array({Json{{"type","text"},{"text",turnPrompt(prompt.text)}}});
+            content=Json::array({Json{{"type","text"},{"text",turnPrompt(promptWithTextFiles(prompt))}}});
             for(const auto& attachment:prompt.attachments) {
                 std::string mime,data; splitDataUrl(attachmentDataUrl(attachment),mime,data);
                 content.push_back(Json{{"type","image"},{"source",{{"type","base64"},{"media_type",mime},{"data",data}}}});
@@ -682,7 +682,7 @@ struct AiSession::Impl {
             if(!ownTools) throw std::runtime_error("Codex 未加载预制编辑工具，请检查 CLI 或编辑器连接。");
             markReady();
         }
-        Json input=Json::array({Json{{"type","text"},{"text",turnPrompt(prompt.text)}}});
+        Json input=Json::array({Json{{"type","text"},{"text",turnPrompt(promptWithTextFiles(prompt))}}});
         if(!config.model.empty() && !codexCatalogModels.count(config.model))
             throw std::runtime_error("所选 Codex 模型不在当前工具配置目录中，请重新连接后选择列表中的模型。");
         for(const auto& attachment:prompt.attachments) input.push_back(Json{{"type","image"},{"url",attachmentDataUrl(attachment)}});
@@ -777,7 +777,7 @@ struct AiSession::Impl {
         if(!config.model.empty()) usageModel=config.model;
         emit(EventKind::Status,"正在思考…",Json{{"phase","waiting_ai"}});
         measurePrompt();
-        auto result=rpc(p,"session/prompt",Json{{"sessionId",currentSession},{"prompt",Json::array({Json{{"type","text"},{"text",turnPrompt(prompt.text)}}})}},1800);
+        auto result=rpc(p,"session/prompt",Json{{"sessionId",currentSession},{"prompt",Json::array({Json{{"type","text"},{"text",turnPrompt(promptWithTextFiles(prompt))}}})}},1800);
         auto reason=str(result,"stopReason");
         if(reason=="cancelled") throw std::runtime_error("__cancelled__");
         if(reason!="end_turn") throw std::runtime_error("Grok 请求未完成（停止原因："+(reason.empty()?"协议中缺少 stopReason":reason)+"）");
@@ -799,7 +799,7 @@ struct AiSession::Impl {
         }
         std::error_code ec;
         if(c.cwd.empty() || !std::filesystem::is_directory(std::filesystem::u8path(c.cwd),ec)) {active=false;error="当前预制列表根目录不存在。";return false;}
-        if(!discovery && (prompt.text.empty() && prompt.attachments.empty() || c.documentId.empty() || !exists(c.bridgeExe) || c.pipeName.empty() || c.token.empty())) {active=false;error="请先打开预制、输入需求并启动编辑器连接。";return false;}
+        if(!discovery && (prompt.text.empty() && prompt.attachments.empty() && prompt.textFiles.empty() || c.documentId.empty() || !exists(c.bridgeExe) || c.pipeName.empty() || c.token.empty())) {active=false;error="请先打开预制、输入需求并启动编辑器连接。";return false;}
         if(!discovery && c.provider==Provider::Grok && !prompt.attachments.empty()) {active=false;error="Grok 当前会话协议不支持图片附件，请改用 Codex 或移除图片后重试。";return false;}
         if(!currentTurn.empty()) retiredTurns.insert(currentTurn);
         if(c.turnId.empty()) c.turnId="turn-"+std::to_string(++turnSerial);
@@ -810,7 +810,7 @@ struct AiSession::Impl {
         worker=std::thread([this,discovery,prompt=std::move(prompt)] {
             bool ok=true;
             workerAt = Clock::now(); promptMeasured = false;
-            phases = Json::array(); performance = {{"connectionReused", ready}, {"promptTextBytes", prompt.text.size()},
+            phases = Json::array(); performance = {{"connectionReused", ready}, {"promptTextBytes", promptWithTextFiles(prompt).size()},
                 {"initialContextProvided", config.initialContextProvided}, {"attachmentCount", prompt.attachments.size()}};
             emit(EventKind::Status,discovery?"正在读取可用模型…":connectionAlive?"正在发送…":"正在连接 "+std::string(providerName(config.provider))+"…",Json{{"phase",discovery?"discovering":connectionAlive?"sending":"connecting"}});
             try {version();switch(config.provider) {case Provider::Kscc:kscc(discovery,prompt);break;case Provider::Codex:codex(discovery,prompt);break;case Provider::Grok:grok(discovery,prompt);break;}}
