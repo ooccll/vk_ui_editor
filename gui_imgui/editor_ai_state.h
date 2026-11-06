@@ -143,8 +143,8 @@ struct AiUiState {
     uint64_t targetWorkspace = 0;
     bool cancelling = false, simulated = false, simulatedDone = false, simulatedSuccess = true;
     bool cliDone = false, cliSuccess = false;
-    std::shared_ptr<prefab_ai::BridgeRequest> waiting, finishingReply, approvalRequest, questionRequest;
-    bool completionAnnounced = false, finishStopSent = false;
+    std::shared_ptr<prefab_ai::BridgeRequest> waiting, approvalRequest, questionRequest;
+    bool completionAnnounced = false;
     // ImGui 客户区坐标；窗口过程用它把 WM_DROPFILES 路由到聊天附件。
     ImVec4 composerBounds{};
     uint64_t composerWorkspace = 0;
@@ -165,7 +165,6 @@ struct AiUiState {
     int attachmentPreviewWidth = 0, attachmentPreviewHeight = 0;
     bool attachmentPreviewLoaded = false;
     int pasteConsumedFrame = -1;
-    ULONGLONG finishAt = 0;
     ordered_json approval, question;
     std::map<std::string, std::string> answers;
     std::string nativeQuestionId;

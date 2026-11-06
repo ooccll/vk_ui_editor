@@ -269,6 +269,14 @@ def skill_checks(run):
     latest=states(r)[-1]
     assert not latest["ai"]["busy"], latest
     assert any(text == "/title " for text in latest["ai"]["drafts"].values()), latest
+    r=run("native_completion_tab",[action(2,"ai-config",completions=entries),action(4,"ai-prompt",text="/ti")]+hover_click(6,"ai-input")+tabs.key(10,"end")+tabs.key(14,"tab")+[action(18,"ai-test-state")])
+    assert "/title " in states(r)[-1]["ai"]["drafts"].values()
+    r=run("native_completion_escape",[action(2,"ai-config",completions=entries),action(4,"ai-prompt",text="/ti")]+hover_click(6,"ai-input")+tabs.key(10,"end")+tabs.key(14,"escape")+[action(18,"ai-test-state")])
+    assert not states(r)[-1]["completionOpen"] and "/ti" in states(r)[-1]["ai"]["drafts"].values()
+    dollar=[{"id":"native-a","name":"title","description":"原生技能","trigger":"$","path":"C:/skills/a/SKILL.md"}]
+    r=run("native_completion_mouse",[action(2,"ai-config",provider=1,completions=dollar),action(4,"ai-prompt",text="$ti")]+hover_click(6,"ai-input")+tabs.key(10,"end")+hover_click(14,"ai-completion:native-a")+[action(18,"ai-test-state")])
+    assert "$title " in states(r)[-1]["ai"]["drafts"].values()
+    assert not states(r)[-1]["ai"]["busy"]
 
 
 def main():

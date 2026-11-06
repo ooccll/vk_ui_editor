@@ -397,7 +397,7 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
             conversation.contextUsage = prefab_ai::ContextUsage::fromJson(usage);
         }
     } else if (op == "ai-test-text") {
-        if (!app.ai.active || !aiStopAfterEditing(app)) aiMessage(app, app.ai.active ? *app.ai.active : aiConversation(app, st), action.value("role", "AI"), action.value("text", ""), action.value("delta", false));
+        aiMessage(app, app.ai.active ? *app.ai.active : aiConversation(app, st), action.value("role", "AI"), action.value("text", ""), action.value("delta", false));
     } else if (op != "ai-test-state" && op != "ai-wait") error = "unknown AI test action";
     details["ai"] = aiTestReport(app); details["document"] = st.editDocument->doc.arr; details["dirty"] = st.editDocument->dirty();
     details["selected"] = st.selection.selectedNodeId; details["ai_busy"] = aiDocumentBusy(app, st);
@@ -510,6 +510,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
     else if (op == "wait-directory-refresh") {
         app.waitDirectoryRefresh = action;
         app.waitDirectoryRefresh["tab"] = action.value("tab", st.workspaceId);
+        if(action.contains("additionalExternalChecks")) app.waitDirectoryRefresh["externalChecks"]=prefabDirectoryRefreshReport(app).value("externalChecks",uint64_t(0))+action["additionalExternalChecks"].get<uint64_t>();
     }
     else if (op == "directory-checkpoint") details = prefabDirectoryRefreshReport(app);
     else if (op == "list-file-action") {
@@ -595,6 +596,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         else requestWorkspace(app, "new", st.workspaceId, st.search.dynRows[index].path);
     }
     else if (op == "save-session") saveGuiState(app, st);
+    else if (op == "external-write-text") writeFileBin(u8path(action.value("path", st.currentAbs)), action.at("text").get<std::string>(), error);
     else if (op == "external-write")
         writeFileBin(u8path(action.value("path", st.currentAbs)), action.at("document").dump(2), error);
     else if (op == "external-copy") {

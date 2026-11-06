@@ -2,7 +2,7 @@
 #include "editor_types.h"
 namespace editor {
 
-bool aiStopAfterEditing(Application& app);
+bool aiEditingCompleted(Application& app);
 double aiProgressNow(Application& app);
 void aiObserveProgressEvent(Application& app, const prefab_ai::SessionEvent& event);
 bool aiDocumentBusy(Application& app, const WorkspaceState& st);

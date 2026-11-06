@@ -518,6 +518,7 @@ static bool aiCompletionKeys(Application& app,AiConversation& conversation) {
     const auto owner=ImGui::GetID("ai-completion-keys");
     bool consumed=false;
     for(const auto key:{ImGuiKey_UpArrow,ImGuiKey_DownArrow,ImGuiKey_Enter,ImGuiKey_KeypadEnter,ImGuiKey_Tab,ImGuiKey_Escape}) {
+        if(conversation.completionItems.empty() && key!=ImGuiKey_Escape) continue;
         if(ImGui::IsKeyPressed(key,false)) {
             consumed=true;
             if(key==ImGuiKey_Escape) {
@@ -536,7 +537,7 @@ static bool aiCompletionKeys(Application& app,AiConversation& conversation) {
     return consumed;
 }
 
-static void aiDrawCompletions(Application& app,WorkspaceState& st,AiConversation& conversation,ImVec2 inputMin,float width) {
+static void aiDrawCompletions(Application& app,WorkspaceState& st,AiConversation& conversation,ImVec2 inputMin,float width,bool inputActive) {
     if(!conversation.completionOpen || aiImeComposing(app)) return;
     auto& pref=app.ai.preferences[app.ai.provider];
     if(pref.completionsLoaded && GetTickCount64()-pref.completionUpdatedAt>30000) aiDiscover(app,st,true);
@@ -563,6 +564,7 @@ static void aiDrawCompletions(Application& app,WorkspaceState& st,AiConversation
             ImGui::PopID();
         }
         recordUiControl(st,"ai-completions");
+        if(ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && !inputActive) conversation.completionOpen=false;
     }
     ImGui::End(); ImGui::PopID();
 }
@@ -993,7 +995,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     aiDrawModelMenu(app, st, reopenModelMenu ? &conversation.modelMenuPosition : nullptr);
     ImGui::EndChild(); ImGui::PopStyleColor(); ImGui::PopStyleVar();
     recordUiControl(st, "ai-composer");
-    if(inputActive || conversation.completionApply) aiDrawCompletions(app,st,conversation,completionAnchor,completionWidth);
+    aiDrawCompletions(app,st,conversation,completionAnchor,completionWidth,inputActive);
     ImGui::PopID();
 }
 }

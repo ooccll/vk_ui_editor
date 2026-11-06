@@ -127,9 +127,15 @@ static int fixture(Provider provider,bool resumed) {
                 if(subtype=="interrupt") { if (usageOnStop) emitUsage(32000); ksccResult(); }
             }
             if(text(j,"type")=="user") {
+                if(text(j.at("message"),"content")=="/clear") {
+                    output({{"type","system"},{"subtype","init"},{"session_id","fixture-session"}});
+                    output({{"type","system"},{"subtype","init"},{"session_id","fixture-reset"}});
+                    output({{"type","assistant"},{"session_id","fixture-reset"},{"message",{{"content",Json::array({Json{{"type","text"},{"text","CLEARED"}}})}}}});
+                    output({{"type","result"},{"subtype","success"},{"session_id","fixture-reset"}});continue;
+                }
                 fixtureAttachments(j);
-                if(j.dump().find("[native-command]")!=std::string::npos) require(text(j.at("message"),"content").rfind("/fixture-skill",0)==0,"native slash command was prefixed");
-                if(!containsTurnInstructions(j)) { std::cerr<<"fixture prompt missing Prefab rules or property-edit instructions"<<std::endl; return 4; }
+                if(j.dump().find("[native-command]")!=std::string::npos) require(text(j.at("message"),"content")=="/fixture-skill [native-command]","native slash command was prefixed");
+                if(j.dump().find("[native-command]")==std::string::npos && !containsTurnInstructions(j)) { std::cerr<<"fixture prompt missing Prefab rules or property-edit instructions"<<std::endl; return 4; }
                 output({{"type","system"},{"subtype","init"},{"session_id","fixture-session"}});
                 fixtureUsage(j);
                 if (usageOnStop) continue;
@@ -240,13 +246,13 @@ static int fixture(Provider provider,bool resumed) {
         else if(method=="session/set_config_option" && j.dump().find("reconnect-only")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32601},{"message","fixture requires reconnect"}}}});continue;}
         else if(method=="turn/start" || method=="session/prompt") {
             fixtureAttachments(j);
-            if(j.dump().find("[native-command]")!=std::string::npos) require(text(j.at("params").at("prompt").at(0),"text").rfind("/fixture-skill",0)==0,"ACP slash command was prefixed");
+            if(j.dump().find("[native-command]")!=std::string::npos) require(text(j.at("params").at("prompt").at(0),"text")=="/fixture-skill [native-command]","ACP slash command was prefixed");
             if(j.dump().find("[skill-reference]")!=std::string::npos) {
                 bool found=false;
                 for(const auto& item:j.at("params").at("input")) if(text(item,"type")=="skill" && text(item,"name")=="fixture-skill" && text(item,"path")=="C:/fixture/SKILL.md") found=true;
                 require(found,"native skill reference missing");
             }
-            if(!containsTurnInstructions(j)) { std::cerr<<"fixture prompt missing Prefab rules or property-edit instructions"<<std::endl; return 4; }
+            if(j.dump().find("[native-command]")==std::string::npos && !containsTurnInstructions(j)) { std::cerr<<"fixture prompt missing Prefab rules or property-edit instructions"<<std::endl; return 4; }
             if(const char* marker=std::getenv("PREFAB_AI_FIXTURE_PROMPT_MARKER")) std::ofstream(std::filesystem::u8path(marker)).put('1');
             if(provider==Provider::Grok && inventoryPolls<4) {output({{"id",id},{"error",{{"code",-32000},{"message","prompt sent before MCP ready and resolved"}}}});continue;}
             if(j.dump().find("[crash]")!=std::string::npos) return 3;
@@ -531,6 +537,11 @@ int main(int argc,char** argv) {
                 }
                 checks+=4;
             }
+        }
+        {
+            AiSession session;SessionConfig c;c.provider=Provider::Kscc;c.exe=self;c.cwd=cwd;c.documentId="reset-test";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";std::string error;
+            require(session.start(c,"/clear",error),error);const auto events=collect(session);
+            require(successful(events) && response(events)=="CLEARED","explicit native reset rejected new session identity");++checks;
         }
         for(const auto& scenario:std::vector<std::pair<std::string,std::string>>{
             {"metadata",""},{"omitted-command",""},

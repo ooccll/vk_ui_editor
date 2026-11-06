@@ -140,7 +140,13 @@ struct PrefabRefreshService {
 static std::string stableNodeId(const inspector::EditDocument& doc,int id) {
     if(!doc.validObject(id) || !isNode(doc.doc.arr[id])) return {};
     const auto& node=doc.doc.arr[id];
-    return node.contains("_id") && node["_id"].is_string()?node["_id"].get<std::string>():std::string();
+    if(node.contains("_id") && node["_id"].is_string() && !node["_id"].get<std::string>().empty()) return "id:"+node["_id"].get<std::string>();
+    const int info=refId(node.value("_prefab",ordered_json()));
+    if(doc.validObject(info)) {
+        const auto& value=doc.doc.arr[info];
+        if(value.contains("fileId") && value["fileId"].is_string() && !value["fileId"].get<std::string>().empty()) return "prefab:"+value["fileId"].get<std::string>();
+    }
+    return {};
 }
 
 static void pollExternalDocuments(Application& app,PrefabRefreshService& state,uint64_t now) {

@@ -1413,6 +1413,8 @@ bool Inspector::commitAll(EditDocument& document) {
 }
 void Inspector::externalReloaded() {
     finishTextEdit(); actions_.clear();
+    if(picker_.open || picker_.requested) closePicker(false);
+    pssPicker_.close();
     std::string retained;
     for(auto& entry:drafts_) {
         auto& draft=entry.second;

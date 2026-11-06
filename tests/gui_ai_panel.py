@@ -125,14 +125,14 @@ def completion_checks(run):
         action(7, "ai-test-state"), action(9, "undo"), action(11, "ai-test-state"),
         action(13, "redo"), call(15, "apply_operations", operations=[{
             "op": "set_property", "object": {"id": 2}, "path": "/_string", "value": "late overwrite"}]),
-        action(17, "ai-test-text", text="UNWANTED_COMPLETION_REPORT"), action(19, "ai-test-state")])
+        action(17, "ai-test-text", text="EXTERNAL_WORK_COMPLETED"), action(19, "ai-test-state")])
     states = [e for e in unlocked["events"] if e["op"] == "ai-test-state"]
     assert states[0]["ai"]["busy"] and states[0]["ai"]["editingFinished"] and not states[0]["ai_busy"]
     assert states[1]["document"] == fixture() and not states[1]["dirty"]
     assert unlocked["document"][2]["_string"] == "AI completed"
     assert responses(unlocked)[-1]["error"]["code"] == "editing_finished"
     messages = [m for items in unlocked["ai"]["histories"].values() for m in items]
-    assert not any("UNWANTED_COMPLETION_REPORT" in m["text"] for m in messages)
+    assert any("EXTERNAL_WORK_COMPLETED" in m["text"] for m in messages)
     assert sum(m["role"] == "完成" for m in messages) == 1
     assert unlocked["ai"]["summary"]["propertiesChanged"] == 1
 

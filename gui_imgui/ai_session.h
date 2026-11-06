@@ -67,8 +67,8 @@ public:
     bool start(const SessionConfig&, const PromptContent&, std::string& error);
     bool discover(const SessionConfig&, std::string& error);
     void cancel();
-    // Call after the editor has sealed the turn and delivered its final tool result.
-    // Stops further generation; Done reports success, distinct from user cancellation.
+    // Explicit successful stop for specialized callers. Normal editor completion
+    // does not call this: external work and the final response may continue.
     void finishEditing();
     bool busy() const;
     bool connected() const;

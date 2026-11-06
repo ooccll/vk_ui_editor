@@ -117,7 +117,7 @@ static bool aiReadOnlyTurn(Application& app) {
     return app.ai.activePermission == prefab_ai::Permission::ReadOnly;
 }
 
-bool aiStopAfterEditing(Application& app) {
+bool aiEditingCompleted(Application& app) {
     return !aiReadOnlyTurn(app) && app.ai.commands.editingFinished() && app.ai.commands.hasEdits();
 }
 
@@ -669,9 +669,9 @@ void cancelAiTask(Application& app) {
 }
 
 void announceAiCompletion(Application& app) {
-    if (!app.ai.active || !aiStopAfterEditing(app) || app.ai.completionAnnounced) return;
+    if (!app.ai.active || !aiEditingCompleted(app) || app.ai.completionAnnounced) return;
     app.ai.progress.finishing(aiProgressNow(app));
-    app.ai.completionAnnounced = true; app.ai.finishAt = GetTickCount64();
+    app.ai.completionAnnounced = true;
     aiCompletionMessage(app, "编辑已完成：");
 }
 
@@ -797,7 +797,7 @@ static void aiAfterTool(Application& app, const std::string& name, const ordered
     }
     aiReply(request, std::move(response));
     app.ai.performance.lastToolReturnedAt = aiClockMs();
-    if (aiStopAfterEditing(app) && !app.ai.completionAnnounced) { announceAiCompletion(app); app.ai.finishingReply = request; }
+    if (aiEditingCompleted(app) && !app.ai.completionAnnounced) announceAiCompletion(app);
 }
 
 ordered_json aiApprove(Application& app, bool allow) {
@@ -867,11 +867,15 @@ static void aiUpdateCompletions(AiPreference& pref,const ordered_json& payload) 
 }
 
 void aiDiscover(Application& app, WorkspaceState& st, bool force ) {
-    auto& pref = app.ai.preferences[app.ai.provider]; if (pref.discovery && pref.discovery->busy()) return;
+    auto& pref = app.ai.preferences[app.ai.provider];
     prefab_ai::SessionConfig config; config.provider = static_cast<prefab_ai::Provider>(app.ai.provider);
     config.exe = pref.executable.empty() ? prefab_ai::findProviderExecutable(config.provider) : pref.executable;
     std::error_code ec; config.cwd = fs::absolute(u8path(st.prefabRoot), ec).u8string();
     const auto key = config.exe + "|" + config.cwd;
+    if(pref.discovery && pref.discovery->busy()) {
+        if(key!=pref.discoveredFor) {pref.discovery->cancel();pref.discoveredFor.clear();pref.completions.clear();pref.completionsLoaded=false;pref.completionError.clear();}
+        return;
+    }
     if (!force && (std::getenv("PREFAB_AI_DISABLE_DISCOVERY") || key == pref.discoveredFor)) return;
     pref.discoveredFor = key; pref.discoveryError.clear(); pref.completions.clear(); pref.completionError.clear(); pref.completionsLoaded=false;
     if (!pref.discovery) pref.discovery = std::make_unique<prefab_ai::AiSession>();
@@ -1121,7 +1125,7 @@ void pollAiTasks(Application& app) {
     if (!app.ai.active) return;
     aiCollectDeliveries(app);
     app.ai.active->session.setWaitingForUser(!app.ai.approval.empty() || !app.ai.question.empty());
-    if (aiStopAfterEditing(app)) {
+    if (aiEditingCompleted(app)) {
         announceAiCompletion(app);
 
     }
@@ -1229,7 +1233,7 @@ void pollAiTasks(Application& app) {
             if (it->turnId == app.ai.turnId && it->role == "完成") { it->text += "\n" + elapsedText; appendedTime = true; break; }
         if (!appendedTime) aiMessage(app, *app.ai.active, "状态", elapsedText);
         aiReply(app.ai.waiting, aiFailure("任务已结束")); aiReply(app.ai.approvalRequest, aiFailure("任务已结束")); aiReply(app.ai.questionRequest, aiFailure("任务已结束"));
-        app.ai.waiting.reset(); app.ai.approvalRequest.reset(); app.ai.questionRequest.reset(); app.ai.finishingReply.reset();
+        app.ai.waiting.reset(); app.ai.approvalRequest.reset(); app.ai.questionRequest.reset();
         app.ai.approval = {}; app.ai.question = {}; app.ai.answers.clear(); app.ai.nativeQuestionId.clear();
         cleanupAiWorkspaces(app, app.ai.turnId);
         app.ai.commands.clear(); app.ai.target.reset(); app.ai.active = nullptr; app.ai.cancelling = false; app.ai.simulatedDone = false; app.ai.status.clear();
@@ -1279,7 +1283,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     app.ai.activeProvider = app.ai.provider; app.ai.activePermission = app.ai.permission;
     app.ai.cancelling = false; app.ai.simulated = simulate; app.ai.simulatedDone = false; app.ai.simulatedSuccess = true;
     app.ai.cliDone=app.ai.cliSuccess=false;
-    app.ai.completionAnnounced = app.ai.finishStopSent = false; app.ai.finishAt = 0; app.ai.finishingReply.reset();
+    app.ai.completionAnnounced = false;
     app.ai.commands.referenceNodes = [&app](const std::string& documentId) -> ordered_json {
         // 与节点工具使用同一视图，避免多分页显示同一文档时拿到另一份参考图池。
         WorkspaceState* view = aiTargetView(app);

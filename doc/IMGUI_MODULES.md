@@ -21,7 +21,7 @@
 | 预览与播放 | `editor_preview`、`editor_playback`；复用 `gpu_preview` |
 | 画布、参考图、辅助工具 | `editor_canvas`、`editor_overlay`、`editor_canvas_gizmo`、`editor_measurement`、`editor_reference` |
 | 界面协调、菜单、日志 | `editor_ui`、`editor_menu`、`editor_log_panel`、`editor_log` |
-| AI 会话与界面 | `editor_ai_controller`、`editor_ai_panel`；复用 `ai_session`、`ai_transport`、`ai_skills` |
+| AI 会话与界面 | `editor_ai_controller`、`editor_ai_panel`；复用 `ai_session`、`ai_transport`、`ai_completion` |
 | 导出调度 | `editor_export`；复用 `ccreator_export`、`atlas_jobs` |
 | 自动化入口与动作 | `editor_automation`、`editor_screenshot`、`editor_test_driver` |
 

@@ -528,7 +528,7 @@ void pollCommandHost(Application& app) {
             }
         }
     }
-    if(state.closeRequested&&(!app.ai.active||app.ai.finishStopSent)){state.closeRequested=false;app.platform.closeRequested=true;}
+    if(state.closeRequested&&!app.ai.active){state.closeRequested=false;app.platform.closeRequested=true;}
 }
 void stopCommandHost(Application& app) {if(app.ai.commandHost){app.ai.commandHost->closeRequested=false;for(const auto& entry:app.ai.commandHost->jobs)if(entry.second->turn==app.ai.turnId&&entry.second->cancellable&&!entry.second->done)entry.second->cancel=true;}}
 void commandHostAnswer(Application& app,const std::string& answer) {

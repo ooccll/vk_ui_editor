@@ -94,7 +94,7 @@ const char* baseInstructions =
     "Use prefab_apply_operations for small meaningful batches so the user sees progress live. "
     "When judging runtime behavior such as Toggle grouping, inspect bound Lua scripts with prefab_search_bound_script before calling a static field invalid. "
     "A tool error means no success: inspect the current context and correct the operation. "
-    "The host supplies the mode, turn identity and permissions anew in each user turn. "
+    "The host supplies current context for ordinary turns. After a native slash command or skill invocation, call prefab_get_context before editing to obtain the fresh turn identity, revision and selection. "
     "Follow the current turn's instructions instead of modes or skills from previous turns. ";
 Json modelJson(const std::string& id,const std::string& label,Json efforts=Json::array(),const std::string& effort={},bool isDefault=false) {
     return Json{{"id",id},{"label",label},{"efforts",efforts},{"defaultEffort",effort},{"isDefault",isDefault}};
@@ -267,6 +267,10 @@ struct AiSession::Impl {
         emit(EventKind::Connection,"已连接",Json{{"state","connected"}});
     }
     std::string turnPrompt(const std::string& prompt) const {
+        const auto first=prompt.find_first_not_of(" \t\r\n");
+        // Slash commands parse their entire remainder as arguments. Keep them
+        // untouched; static rules are attached to the session, fresh context is MCP.
+        if(config.provider!=Provider::Codex && first!=std::string::npos && prompt[first]=='/') return prompt;
         std::string mode =
             "Editing is allowed this turn, but follow the user's intent. For questions, explanations or inspections, read context and answer fully. For requested editor work discover prefab_get_capabilities and prefer complete prefab_execute_command operations, including node.copy_to for copying subtrees. Keep the task open through checks, requested saving and exports. Every actual edit requires checking verification.pending: read the affected properties/tree and latest rendered geometry or screenshots, compare them with the user request and fix discrepancies. Neither finishEditing=true nor a finish tool bypasses pending verification. Wait for background results, then call prefab_finish_task after ALL requested steps. Do not end early with finishEditing=true or prefab_finish_editing when further steps remain. Ordinary edits stay in memory unless saving is requested. After editor edits the host shows a local summary; continue any remaining external work and give the user a final response. If no edits were made, answer fully or explain why no changes were needed and finish your response normally.\n";
         mode += "Property edits must use op=set_property with object, path and value as defined by prefab_apply_operations. Do not generate setProperty; it is a compatibility alias only. Do not invent operation names or parameter fields.\n";
@@ -564,6 +568,10 @@ struct AiSession::Impl {
         }
         turnStarted=true;
         auto previous=currentSession;
+        const auto commandStart=prompt.text.find_first_not_of(" \t\r\n");
+        const auto commandEnd=prompt.text.find_first_of(" \t\r\n",commandStart==std::string::npos?0:commandStart);
+        const auto command=commandStart==std::string::npos?std::string():prompt.text.substr(commandStart,commandEnd-commandStart);
+        bool allowSessionReset=command=="/clear" || command=="/reset" || command=="/new";
         Json content;
         if(prompt.attachments.empty()) content=turnPrompt(promptWithTextFiles(prompt));
         else {
@@ -580,10 +588,11 @@ struct AiSession::Impl {
         for(;;) {
             auto j=read(p,deadline); const auto type=str(j,"type");
             auto id=str(j,"session_id"); if(!id.empty()) {
-                if(!currentSession.empty() && id!=currentSession) {
+                if(!currentSession.empty() && id!=currentSession && !allowSessionReset) {
                     if(type=="system" && str(j,"subtype")=="init") throw std::runtime_error("kscc 未恢复原会话，本轮已停止。请显式新建对话后再试。");
                     continue; // Delayed updates from another session are unrelated.
                 }
+                if(!currentSession.empty() && id!=currentSession) allowSessionReset=false;
                 currentSession=id;sessions[sessionKey(config)]=id;
             }
             if(type=="system" && str(j,"subtype")=="init") commandCompletions(member(j,"slash_commands"));
