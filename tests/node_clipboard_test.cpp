@@ -15,7 +15,7 @@ ordered_json fixture() {
     auto root = nodeTemplate("Root", -1, 5);
     root["_parent"] = nullptr; root["_children"] = ordered_json::array({mkRef(6), mkRef(8)});
     auto child = nodeTemplate("Child", 1, 7);
-    child["_components"] = ordered_json::array({mkRef(2), mkRef(3), mkRef(4)});
+    child["_components"] = ordered_json::array({mkRef(2), mkRef(3), mkRef(4), mkRef(10)});
     child["_trs"]["array"][0] = 17; child["_id"] = "old-node";
     std::string error;
     auto label = componentTemplate("cc.Label", 6, error);
@@ -45,11 +45,54 @@ void graph(const EditDocument& d) {
 std::string read(const fs::path& path) {
     std::string data, error; check(readFileBin(path, data, error), error); return data;
 }
+int checkLuaOwners(const ordered_json& objects, int root) {
+    int count = 0;
+    for (int node : collectSubtree(objects, root)) if (isNode(objects[node])) {
+        for (int component : compIds(objects, node)) if (objects[component].value("__type__", "") == "cc.LuaVariable") {
+            check(objects[component].at("_node") == mkRef(node), "attached LuaVariable points to its node");
+            check(!objects[component].contains("node"), "LuaVariable serialization preserved");
+            ++count;
+        }
+    }
+    return count;
+}
+void checkPrefabCopy(const fs::path& path, const std::string& name) {
+    // Exercise a real prefab through a disposable copy; never save over the source asset.
+    const auto original = read(path);
+    const auto copyPath = output / "real-prefab.prefab";
+    std::string error;
+    check(writeFileBin(copyPath, original, error), error);
+    EditDocument source; check(source.load(copyPath).empty(), "load real prefab copy");
+    int selected = -1;
+    for (int id = 0; id < int(source.doc.arr.size()); ++id)
+        if (isNode(source.doc.arr[id]) && source.doc.arr[id].value("_name", "") == name) {
+            check(selected < 0, "real prefab node name is unique"); selected = id;
+        }
+    check(selected >= 0, "find real prefab node");
+    const int expected = checkLuaOwners(source.doc.arr, selected);
+    check(expected > 0, "real prefab contains attached LuaVariables");
+    const auto snapshot = copy(source, selected);
+    check(checkLuaOwners(snapshot.objects, 0) == expected && !source.dirty(), "real prefab copied without changes");
+    auto destination = document("real-destination.prefab");
+    const auto pasted = destination.pasteNodes(1, {snapshot});
+    check(pasted.error.empty() && pasted.roots.size() == 1, "paste real prefab subtree");
+    graph(destination);
+    check(checkLuaOwners(destination.doc.arr, pasted.roots[0]) == expected, "real prefab pasted Lua owners");
+    check(destination.save().empty(), "save real prefab paste");
+    EditDocument loaded; check(loaded.load(destination.doc.path).empty(), "reload real prefab paste");
+    check(loaded.doc.arr == destination.doc.arr && checkLuaOwners(loaded.doc.arr, pasted.roots[0]) == expected,
+        "real prefab Lua owners survive reload");
+    check(read(path) == original && read(copyPath) == original, "source prefab files unchanged");
+    std::printf("real prefab copy: %d LuaVariables, %d checks passed\n", expected, checks);
+}
 }
 int main(int argc, char** argv) {
     try {
         fs::create_directories(output);
         SetEnvironmentVariableW(L"PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR", fs::absolute(output / "bridge").c_str());
+        if (argc == 4 && std::string(argv[1]) == "--prefab") {
+            checkPrefabCopy(u8path(argv[2]), argv[3]); return 0;
+        }
         if (argc == 4 && std::string(argv[1]) == "--worker") {
             NodeClipboard clipboard; clipboard.setPath(argv[2]);
             auto d = document(std::string("worker-") + argv[3] + ".prefab");
@@ -59,6 +102,25 @@ int main(int argc, char** argv) {
         fs::remove(u8path(pr::bridgePayloadPath()));
         auto source = document("source.prefab"), destination = document("destination.prefab");
         auto child = copy(source, 6), root = copy(source, 1);
+        check(checkLuaOwners(child.objects, 0) == 1, "copy attached LuaVariable");
+        const int copiedVariable = refId(child.objects[0]["_components"][3]);
+        auto bothFields = child;
+        bothFields.objects[copiedVariable]["node"] = mkRef(0);
+        bothFields.objects[copiedVariable]["_node"] = mkRef(copiedVariable);
+        check(validateNodeSnapshot(bothFields).empty(), "node field takes precedence over _node");
+        bothFields.objects[copiedVariable]["node"] = mkRef(copiedVariable);
+        bothFields.objects[copiedVariable]["_node"] = mkRef(0);
+        check(!validateNodeSnapshot(bothFields).empty(), "_node cannot hide incorrect node field");
+        bothFields.objects[copiedVariable]["node"] = nullptr;
+        check(!validateNodeSnapshot(bothFields).empty(), "_node cannot hide null node field");
+        const int rootChild = refId(root.objects[0]["_children"][0]);
+        const int rootVariable = refId(root.objects[rootChild]["_components"][3]);
+        auto wrongOwner = root;
+        wrongOwner.objects[rootVariable]["_node"] = mkRef(0);
+        check(!validateNodeSnapshot(wrongOwner).empty(), "LuaVariable referencing another node rejected");
+        auto missingOwner = child;
+        missingOwner.objects[copiedVariable].erase("_node");
+        check(!validateNodeSnapshot(missingOwner).empty(), "missing LuaVariable owner rejected");
         const int copiedLabel = refId(child.objects[0]["_components"][0]);
         check(!source.dirty() && child.objects[0]["_name"] == "Child", "copy does not change source");
         check(source.set(2, "/_string", "Edited").empty(), "edit source");
@@ -78,6 +140,11 @@ int main(int argc, char** argv) {
         check(info["root"] == mkRef(1) && info["asset"] == mkRef(0) && info["fileId"] != "child", "new target prefab metadata");
         const int variable = refId(destination.doc.arr[components[2]]["variables"][0]);
         check(variable != 10 && destination.doc.arr[variable]["_node"] == mkRef(first) && destination.doc.arr[variable]["external"].is_null(), "Lua data cloned");
+        check(components[3] == variable && checkLuaOwners(destination.doc.arr, first) == 1,
+            "attached and LuaBind references share the same cloned LuaVariable");
+        const auto beforeInvalidOwner = destination.doc.arr;
+        check(!destination.pasteNodes(1, {child, wrongOwner}).error.empty() && destination.doc.arr == beforeInvalidOwner,
+            "invalid LuaVariable owner rejects entire paste batch");
         auto again = destination.pasteNodes(1, {child});
         check(again.error.empty() && again.roots[0] != first, "repeat paste independent"); graph(destination);
         check(destination.doc.arr[refId(destination.doc.arr[again.roots[0]]["_prefab"])]["fileId"] != info["fileId"], "unique file IDs");
@@ -89,6 +156,7 @@ int main(int argc, char** argv) {
         check(!validateNodeSnapshot(cycle).empty(), "cycle rejected");
         check(destination.save().empty(), "save pasted prefab");
         EditDocument loaded; check(loaded.load(destination.doc.path).empty() && loaded.doc.arr == destination.doc.arr, "reload saved paste");
+        check(checkLuaOwners(loaded.doc.arr, first) == 1, "attached LuaVariable survives save and reload");
         check(destination.pasteNodes(1, {root}).error.empty(), "root repeat paste"); destination.discard();
         check(destination.doc.arr == loaded.doc.arr && !destination.dirty(), "discard paste");
         auto self = source.pasteNodes(6, {root}); check(self.error.empty(), "copy ancestor into descendant remains acyclic"); graph(source);

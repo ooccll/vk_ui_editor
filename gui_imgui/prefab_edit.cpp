@@ -558,7 +558,7 @@ std::string validateNodeSnapshot(const NodeSnapshot& snapshot) {
     for (int id = 0; id < int(objects.size()); ++id) {
         if (isNode(objects[id]) && !reachable.count(id)) return "复制数据包含子树外节点";
         if (isNode(objects[id])) for (int component : compIds(objects, id))
-            if (refId(objects[component].value("node", ordered_json())) != id)
+            if (nodeOfComponent(objects, component) != id)
                 return "复制的组件不属于对应节点";
     }
     return {};
