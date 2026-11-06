@@ -11,6 +11,10 @@ struct AiPreference {
     std::string executable, model, effort, discoveredFor, discoveryError;
     std::vector<prefab_ai::Model> models;
     std::unique_ptr<prefab_ai::AiSession> discovery;
+    std::vector<prefab_ai::Completion> completions;
+    std::string completionError;
+    bool completionsLoaded = false;
+    ULONGLONG completionUpdatedAt = 0;
 };
 
 // Immutable encoded image shared by drafts, submitted messages and recovery.
@@ -67,7 +71,11 @@ struct AiConversation {
     std::string attachmentNotice;
     std::vector<AiMessage> messages;
     AiTextSelection textSelection;
-    std::vector<std::string> skills;
+    prefab_ai::CompletionToken completionToken;
+    std::vector<prefab_ai::Completion> completionItems, selectedSkillReferences;
+    std::string completionDismissed;
+    int completionIndex = 0;
+    bool completionOpen = false, completionApply = false;
     prefab_ai::ContextUsage contextUsage;
     uint64_t nextMessage = 1;
     uint64_t nextAttachment = 1;
@@ -115,11 +123,6 @@ struct AiUiState {
     std::map<std::string, std::string> selectedConversations;
     std::string latestConnection[3];
     uint64_t nextConversation = 1, nextTurn = 1;
-    std::vector<std::string> skillDirectories;
-    prefab_ai::SkillCatalog catalog;
-    std::vector<prefab_ai::SkillEntry> skills;
-    bool skillsDirty = true;
-    std::string skillSearch, directoryInput;
     prefab_ai::EditorCommands commands;
     AiConversation* active = nullptr;
     std::shared_ptr<inspector::EditDocument> target;

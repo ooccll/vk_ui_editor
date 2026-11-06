@@ -183,6 +183,15 @@ class Verification {
     std::map<std::string,State> states_;
 public:
     void clear(){states_.clear();}
+    void externalChanged(const std::shared_ptr<inspector::EditDocument>& doc) {
+        auto& state=states_[doc->identity()]; state={}; state.document=doc; state.revision=doc->revision;
+        const int root=rootId(doc->doc.arr);
+        state.needs.push_back({"tree",root,doc->objectToken(root),false});
+        for(int id=0;id<int(doc->doc.arr.size());++id) if(isNode(doc->doc.arr[id]) && active(*doc,id)) {
+            state.needs.push_back({"geometry",id,doc->objectToken(id),false});
+            if(hasOwnVisual(*doc,id)) state.needs.push_back({"image",id,doc->objectToken(id),false});
+        }
+    }
     void changed(const std::shared_ptr<inspector::EditDocument>& doc,const inspector::EditDocument& before,const ordered_json& changes) {
         if(changes.empty())return;
         auto& s=states_[doc->identity()];s.document=doc;s.revision=doc->revision;s.limitations.clear();

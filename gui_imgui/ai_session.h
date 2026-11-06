@@ -1,6 +1,7 @@
 #pragma once
 #include "json.hpp"
 #include "ai_context_usage.h"
+#include "ai_completion.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -20,12 +21,9 @@ struct SessionConfig {
     std::string exe, cwd, documentId, model, effort;
     std::string bridgeExe, pipeName, token;
     std::string turnId, instructions;
-    // Clients fetch tools/list once per connection, so a change of the exposed tool set
-    // must rebuild the connection instead of only changing the next turn's command list.
-    bool exposeSkillResource = false;
     bool initialContextProvided = false;
 };
-enum class EventKind { Text, Status, Error, Models, Done, Question, Connection, Usage };
+enum class EventKind { Text, Status, Error, Models, Done, Question, Connection, Usage, Completions };
 struct SessionEvent {
     EventKind kind = EventKind::Status;
     std::string text;
@@ -45,6 +43,7 @@ struct PromptContent {
     std::vector<AiAttachment> attachments;
     struct TextFile { std::string name, text; };
     std::vector<TextFile> textFiles;
+    std::vector<Completion> skills; // Explicit native Codex skill references, not injected text.
 };
 // A separate, escaped JSON block preserves filenames and arbitrary file contents.
 inline std::string promptWithTextFiles(const PromptContent& prompt) {

@@ -262,32 +262,19 @@ def pending_interaction_scroll_checks(run):
 
 
 def skill_checks(run):
-    directory = OUT / "中文技能目录"
-    skill = directory / "标题调整/SKILL.md"
-    skill.parent.mkdir(parents=True, exist_ok=True)
-    skill.write_text("---\nname: 标题调整\ndescription: 检查标题文字和字号\n---\n请依据规则检查标题。\n", encoding="utf-8")
-    (skill.parent / "rules.txt").write_text("标题字号使用 28。", encoding="utf-8")
-    seed = [action(2, "ai-config", skillDirectories=[str(directory)])] + hover_click(5, "ai-plus")
-    probe = run("skill_picker_lists_chinese_skill", seed)
-    candidates = [key for key in probe["controls"] if key.startswith("ai-skill:") and "标题调整" in key]
-    assert len(candidates) == 1, candidates
-    chosen_path = candidates[0].removeprefix("ai-skill:")
-    selected = run("skill_picker_select_and_use", seed + hover_click(10, candidates[0]) + tabs.key(14, "escape") + [
-        action(17, "ai-test-state"), action(19, "ai-test-begin"), call(22, "get_context"),
-        call(25, "read_skill_resource", skillPath=chosen_path, path="rules.txt"),
-        call(28, "read_skill_resource", skillPath=chosen_path, path="../outside.txt"),
-        action(31, "ai-config", skills=[]), call(34, "get_context")])
-    assert chosen_path in states(selected)[0]["skills"]
-    results = panel.responses(selected)
-    assert results[0]["skills"][0]["name"] == "标题调整"
-    assert results[1]["ok"] and results[1]["text"] == "标题字号使用 28。"
-    assert not results[2]["ok"]
-    assert results[3]["skills"] == results[0]["skills"], "Changing next-turn skills affected the active turn"
+    entries = [{"id": "/title", "name": "title", "description": "标题调整", "trigger": "/"}]
+    r = run("native_completion_selection", [action(2,"ai-config",completions=entries),
+        action(4,"ai-prompt",text="/ti")] + hover_click(6,"ai-input") +
+        tabs.key(10,"end") + tabs.key(14,"enter") + [action(18,"ai-test-state")])
+    latest=states(r)[-1]
+    assert not latest["ai"]["busy"], latest
+    assert any(text == "/title " for text in latest["ai"]["drafts"].values()), latest
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
+    parser.add_argument("--case", default="")
     args = parser.parse_args()
     os.environ["PREFAB_AI_DISABLE_DISCOVERY"] = "1"
     os.environ["PREFAB_PREVIEW_NODE_CLIPBOARD_FILE"] = str(OUT / "node_clipboard.json")
@@ -304,15 +291,10 @@ def main():
         assert json.loads(panel.WORKING.read_text(encoding="utf-8")) == panel.fixture(), name
         return result
 
-    keyboard_checks(run)
-    model_menu_checks(run)
-    copy_checks(run)
-    draft_and_execute_checks(run)
-    asynchronous_failure_checks(run)
-    layout_checks(run)
-    history_question_checks(run)
-    pending_interaction_scroll_checks(run)
-    skill_checks(run)
+    for check in (keyboard_checks, model_menu_checks, copy_checks, draft_and_execute_checks,
+                  asynchronous_failure_checks, layout_checks, history_question_checks,
+                  pending_interaction_scroll_checks, skill_checks):
+        if not args.case or args.case in check.__name__: check(run)
     print("All AI conversation experience checks passed.", flush=True)
 
 

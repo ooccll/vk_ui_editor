@@ -181,7 +181,7 @@ static ordered_json aiTestReport(Application& app) {
         {"retiredTextures", app.ai.retiredAttachmentTextures.size()}}},
         {"sentPrompt", app.ai.lastTestPrompt}, {"sentImageCount", app.ai.lastTestImageCount}, {"busy", app.ai.active != nullptr}, {"cwd", app.ai.cwd}, {"target", app.ai.targetName}, {"provider", app.ai.provider}, {"histories", histories}, {"drafts", drafts}, {"attachments", attachments}, {"attachmentPreviewOpen", app.ai.attachmentPreviewConversation != nullptr}, {"attachmentPreviewLoaded", app.ai.attachmentPreviewLoaded && app.ai.attachmentPreviewSrv != nullptr}, {"attachmentPreviewSize", {app.ai.attachmentPreviewWidth, app.ai.attachmentPreviewHeight}}, {"connections", connections},
         {"contextUsage", contextUsage}, {"permission", int(app.ai.permission)}, {"activePermission", int(app.ai.activePermission)}, {"turnId", app.ai.turnId},
-        {"approval", app.ai.approval}, {"question", app.ai.question}, {"skillDirectories", app.ai.skillDirectories}, {"imeComposing", aiImeComposing(app)}, {"imeEnterBlocked", aiImeEnterBlocked(app)},
+        {"approval", app.ai.approval}, {"question", app.ai.question}, {"imeComposing", aiImeComposing(app)}, {"imeEnterBlocked", aiImeEnterBlocked(app)},
         {"editingFinished", app.ai.commands.editingFinished()}, {"summary", app.ai.commands.summary()},
         {"performance", {{"session", app.ai.performance.session}, {"tools", app.ai.performance.rows}, {"localPhases", app.ai.performance.localPhases},
             {"toolCalls", app.ai.performance.calls}, {"cacheHits", app.ai.performance.cacheHits},
@@ -200,8 +200,10 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
         if (action.contains("models")) aiUpdateModels(pref, action["models"]);
         app.ai.permission = static_cast<prefab_ai::Permission>(std::clamp(action.value("permission", int(app.ai.permission)), 0, 2));
         app.ai.ctrlEnter = action.value("ctrlEnter", app.ai.ctrlEnter);
-        if (action.contains("skillDirectories")) { app.ai.skillDirectories = action["skillDirectories"].get<std::vector<std::string>>(); app.ai.skillsDirty = true; }
-        if (action.contains("skills")) aiConversation(app, st).skills = action["skills"].get<std::vector<std::string>>();
+        if (action.contains("completions")) {
+            pref.completions.clear(); pref.completionsLoaded=true;pref.completionUpdatedAt=GetTickCount64();
+            for(const auto& item:action["completions"]) pref.completions.push_back({item.value("id",""),item.value("name",""),item.value("description",""),item.value("trigger","/"),item.value("path","")});
+        }
         st.panels.aiPanelSelected = action.value("visible", true);
     } else if (op == "ai-file-choice") st.automation.aiFileChoices.push_back(action.at("paths").get<std::vector<std::string>>());
     else if (op == "ai-prompt") aiSetDraft(aiConversation(app, st), action.value("text", ""));
@@ -409,7 +411,7 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
     details["aiBackToLatestVisible"] = st.automation.testControls.count("ai-back-to-latest") != 0;
     details["modelMenuOpen"] = st.automation.testControls.count("ai-model-default") != 0;
     details["model"] = app.ai.preferences[app.ai.provider].model; details["effort"] = app.ai.preferences[app.ai.provider].effort;
-    details["permission"] = int(app.ai.permission); details["skills"] = conversation.skills;
+    details["permission"] = int(app.ai.permission); details["completionOpen"]=conversation.completionOpen;
     return true;
 }
 

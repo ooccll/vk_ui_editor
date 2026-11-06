@@ -7,6 +7,11 @@
 #include "editor_preview.h"
 #include "directory_monitor.h"
 #include "atlas_jobs.h"
+#include "editor_selection.h"
+#include "editor_canvas.h"
+#include "editor_ai_controller.h"
+#include <thread>
+#include <chrono>
 
 namespace editor {
 namespace {
@@ -80,6 +85,18 @@ struct ViewRefresh {
     uint64_t directoryGeneration = 0, loadGeneration = 0, revision = 0, indexVersion = 0, retryAt = 0;
     std::shared_ptr<SearchRefresh> search;
 };
+struct ExternalRead {
+    std::atomic<bool> done{false};
+    std::string path, baseline, bytes, error;
+    PrefabDoc parsed;
+    bool changed = false;
+};
+struct ExternalDocument {
+    std::weak_ptr<inspector::EditDocument> document;
+    std::shared_ptr<ExternalRead> read;
+    std::string error;
+    uint64_t nextCheck = 0;
+};
 void decorateRows(const WorkspaceState& st, std::vector<ResultRow>& rows) {
     const auto& descriptions = searchDescriptions(st);
     for (auto& row : rows) {
@@ -113,10 +130,102 @@ struct PrefabRefreshService {
     uint64_t resourceRetryAt = 0, resourceScans = 0, resourceRefreshes = 0;
     std::map<std::string, RootRefresh> roots;
     std::map<uint64_t, ViewRefresh> views;
+    std::map<std::string, ExternalDocument> externalDocuments;
+    uint64_t externalReloads = 0, externalChecks = 0;
     std::map<std::string, uint64_t> indexes;
     uint64_t serial = 0, scans = 0, failedScans = 0;
     double scanMs = 0;
 };
+
+static std::string stableNodeId(const inspector::EditDocument& doc,int id) {
+    if(!doc.validObject(id) || !isNode(doc.doc.arr[id])) return {};
+    const auto& node=doc.doc.arr[id];
+    return node.contains("_id") && node["_id"].is_string()?node["_id"].get<std::string>():std::string();
+}
+
+static void pollExternalDocuments(Application& app,PrefabRefreshService& state,uint64_t now) {
+    std::map<std::string,std::shared_ptr<inspector::EditDocument>> live;
+    for(const auto& view:app.session.workspaces) {
+        auto doc=view->editDocument;
+        if(doc && doc->hasDocument() && !doc->isUntitled()) live[workspacePathKey(doc->doc.path.u8string())]=doc;
+    }
+    for(auto it=state.externalDocuments.begin();it!=state.externalDocuments.end();)
+        if(!live.count(it->first)) it=state.externalDocuments.erase(it); else ++it;
+    for(const auto& entry:live) {
+        auto doc=entry.second;
+        auto& tracked=state.externalDocuments[entry.first];
+        if(tracked.document.lock()!=doc) {tracked={};tracked.document=doc;}
+        if(tracked.read && tracked.read->done.load()) {
+            auto read=tracked.read;
+            if(doc->historyBusy()) continue;
+            ++state.externalChecks;
+            tracked.read.reset(); tracked.nextCheck=now+1500;
+            // A save or a newer accepted version supersedes this background read.
+            if(read->baseline!=doc->sourceBytes) {tracked.nextCheck=0;continue;}
+            if(!read->error.empty()) {
+                if(tracked.error!=read->error) for(const auto& view:app.session.workspaces) if(view->editDocument==doc) {
+                    view->logging.status="外部预制暂未加载："+read->error;
+                    logLine(*view,view->logging.status);
+                }
+                tracked.error=read->error;
+            } else if(read->changed) {
+                std::vector<std::pair<WorkspaceState*,std::string>> selections;
+                for(const auto& view:app.session.workspaces) if(view->editDocument==doc) {
+                    finishMoveDrag(*view);
+                    view->panels.inspectorUi.commitAll(*doc);
+                    selections.push_back({view.get(),stableNodeId(*doc,view->selection.selectedNodeId)});
+                }
+                const auto error=doc->applyExternalSnapshot(std::move(read->parsed),std::move(read->bytes));
+                if(!error.empty()) {tracked.error=error;tracked.nextCheck=0;continue;}
+                tracked.error.clear(); ++state.externalReloads;
+                for(const auto& selection:selections) {
+                    auto& view=*selection.first;
+                    int selected=-1;
+                    if(!selection.second.empty()) for(int id=0;id<int(doc->doc.arr.size());++id)
+                        if(stableNodeId(*doc,id)==selection.second) {if(selected>=0){selected=-1;break;}selected=id;}
+                    singleNodeSelection(view,selected);
+                    view.selection.selHit=-1; view.selection.selPath.clear(); view.selection.treeHoverPath.clear();
+                    view.selection.hoverCands.clear(); view.selection.hiddenNodes.clear(); view.selection.forcedVisibleNodes.clear();
+                    view.editing.nodeMoveRequest={}; view.editing.ctxPath.clear(); view.editing.ctxRequest.clear();
+                    view.playback.sfxPlaying=false; view.playback.sfxNodeTimes.clear();
+                    view.panels.inspectorUi.externalReloaded();
+                    view.preview.previewInvalidated=true;
+                    ++view.loading.generation; // Old prepared previews cannot overwrite this version.
+                    view.logging.status="已自动加载外部预制修改，可撤销恢复加载前内容";
+                    logLine(view,view.logging.status);
+                }
+                app.ai.performance.visuals.clear();
+                if(app.ai.active && app.ai.commands.documentBindings().count(doc->identity()))
+                    app.ai.commands.externalDocumentChanged(doc->identity());
+                broadcastDocumentChanges(app);
+            } else tracked.error.clear();
+        }
+        if(!tracked.read && now>=tracked.nextCheck) {
+            auto read=tracked.read=std::make_shared<ExternalRead>();
+            read->path=doc->doc.path.u8string(); read->baseline=doc->sourceBytes;
+            app.jobs.launch([read] {
+                try {
+                    std::string first;
+                    if(!readFileBin(u8path(read->path),first,read->error)) {read->done=true;return;}
+                    if(first!=read->baseline) {
+                        // Atomic-renames and multi-write saves may report several events.
+                        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                        if(!readFileBin(u8path(read->path),read->bytes,read->error)) {read->done=true;return;}
+                        if(first!=read->bytes) read->error="文件仍在写入，将自动重试";
+                        else {
+                            read->error=read->parsed.loadBytes(read->bytes,u8path(read->path));
+                            if(read->error.empty()) {
+                                pr::PrefabTree tree;
+                                if(pr::parsePrefabTreeData(read->parsed.arr,tree,read->error)) read->changed=true;
+                            }
+                        }
+                    }
+                } catch(const std::exception& e) {read->error=e.what();}
+                read->done.store(true);
+            });
+        }
+    }
+}
 
 static PrefabRefreshService& service(Application& app) {
     if (!app.prefabRefresh) app.prefabRefresh = std::make_shared<PrefabRefreshService>();
@@ -291,7 +400,9 @@ void pollPrefabDirectoryRefresh(Application& app) {
     for (const auto& key : state.monitor.poll()) {
         auto found = state.roots.find(key);
         if (found != state.roots.end()) found->second.requested = true;
+        for(auto& document:state.externalDocuments) if(containsPath(key,document.first)) document.second.nextCheck=0;
     }
+    pollExternalDocuments(app,state,now);
 
     for (auto& entry : state.roots) {
         auto& root = entry.second;
@@ -447,6 +558,10 @@ ordered_json prefabDirectoryRefreshReport(Application& app) {
     if (app.prefabRefresh) {
         result["scans"] = app.prefabRefresh->scans; result["failedScans"] = app.prefabRefresh->failedScans;
         result["scanMs"] = app.prefabRefresh->scanMs;
+        result["externalReloads"] = app.prefabRefresh->externalReloads;
+        result["externalChecks"] = app.prefabRefresh->externalChecks;
+        result["externalErrors"] = ordered_json::object();
+        for(const auto& entry:app.prefabRefresh->externalDocuments) if(!entry.second.error.empty()) result["externalErrors"][entry.first]=entry.second.error;
         result["resourceScans"] = app.prefabRefresh->resourceScans;
         result["resourceRefreshes"] = app.prefabRefresh->resourceRefreshes;
         result["atlasMetaSyncs"] = app.prefabRefresh->atlasMetaSyncs;
@@ -471,7 +586,7 @@ ordered_json prefabDirectoryRefreshReport(Application& app) {
             {"listSelection", view->search.selResult}, {"listScroll", view->search.resultsScrollY},
             {"directorySelection", view->search.selDirectory},
             {"expandedDirectories", view->search.expandedDirectories}, {"query", view->search.searchBuf},
-            {"executedQuery", view->search.executedQuery}, {"current", view->currentAbs}, {"dirty", view->editDocument->dirty()}});
+            {"executedQuery", view->search.executedQuery}, {"current", view->currentAbs}, {"dirty", view->editDocument->dirty()}, {"document",view->editDocument->doc.arr},{"canUndo",view->editDocument->canUndo()},{"canRedo",view->editDocument->canRedo()}});
     }
     return result;
 }

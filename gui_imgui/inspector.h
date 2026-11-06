@@ -107,6 +107,7 @@ public:
     // Call before ImGui::NewFrame(), which processes default window scrolling.
     void prepareWheel(bool enabled);
     bool commitAll(EditDocument& document);
+    void externalReloaded();
     bool flush(EditDocument& document);
     void reset();
     void invalidateAssets(bool resumePicker = false);
@@ -163,6 +164,7 @@ private:
         ordered_json original;
         ordered_json storedOriginal;
         bool conflicted = false;
+        bool externalConflict = false;
         int id = -1;
         std::string path;
         bool touched = false;

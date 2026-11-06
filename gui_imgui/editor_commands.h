@@ -1,16 +1,13 @@
 #pragma once
 #include "prefab_edit.h"
 #include "ai_policy.h"
-#include "ai_skills.h"
 #include "ai_edit_validation.h"
 #include "ai_reference_review.h"
 
 namespace prefab_ai {
 
 // MCP tools/list entries. Tools return ordinary JSON; transport supplies MCP content wrappers.
-// Skill resources are only readable for the skills selected this turn, so the reader tool is
-// omitted when includeSkillResource is false.
-ordered_json editorToolSchemas(bool includeSkillResource = true);
+ordered_json editorToolSchemas();
 
 // Main-thread only. Bind once when a turn starts; selection is contextual, not an edit boundary.
 // Object references: {"id":123,"token":456}; new objects may use {"alias":"newNode"}
@@ -47,12 +44,11 @@ public:
     // 在当前轮次绑定额外文档。文档 ID 来自 EditDocument::identity()，重复绑定会更新选择上下文。
     void attachDocument(std::shared_ptr<inspector::EditDocument> document, std::vector<int> selectedNodes = {}, std::string cwd = {});
     void detachDocument(const std::string& documentId);
+    void externalDocumentChanged(const std::string& documentId);
     const std::map<std::string, DocumentBinding>& documentBindings() const { return documentBindings_; }
     void setDocumentCallbacks(DocumentCallback list, DocumentCallback open, DocumentCallback wait);
     // Production callers configure a unique turn ID after bind. Legacy tests may use bind alone.
-    void configureTurn(std::string turnId, Permission permission, std::vector<SkillEntry> selectedSkills = {});
-    // Skills granted for the current turn; empty before configureTurn and after the turn is sealed.
-    const std::vector<SkillEntry>& selectedSkills() const { return selectedSkills_; }
+    void configureTurn(std::string turnId, Permission permission);
     // Host-only: consumes the exact pending request and executes it after revision validation.
     ordered_json approve(const ordered_json& exactArguments);
     void clear();
@@ -82,7 +78,6 @@ private:
     std::map<std::string, DocumentBinding> documentBindings_;
     std::string turnId_;
     Permission permission_ = Permission::AutoEdit;
-    std::vector<SkillEntry> selectedSkills_;
     ordered_json pendingApproval_, approvedArguments_;
     bool pendingCommand_ = false;
     struct Receipt { ordered_json arguments, result; };

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import time
 
 import gui_ai_panel as panel
 import gui_workspace_tabs as tabs
@@ -30,7 +31,10 @@ def clipboard(data, fmt):
     kernel.GlobalUnlock.argtypes = [ctypes.c_void_p]
     user.SetClipboardData.restype = ctypes.c_void_p
     user.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
-    assert user.OpenClipboard(None)
+    for attempt in range(100):
+        if user.OpenClipboard(None): break
+        time.sleep(0.02)
+    else: raise RuntimeError("Clipboard is locked by another application")
     try:
         assert user.EmptyClipboard()
         memory = kernel.GlobalAlloc(2, len(data)); assert memory
@@ -122,7 +126,7 @@ def main():
     clipboard_text(f'"{image}"、"{text}"'); run("clipboard_paths", setup + paste + send, sent)
     clipboard_text(f'"{image}"\r\n"{text}"'); run("clipboard_newline_paths", setup + paste + send, sent)
     run("choose_files", setup + [action(3, "ai-file-choice", paths=[str(image), str(text)])] +
-        hover_click(5, "ai-plus") + hover_click(9, "ai-attachment-file") + send, sent)
+        hover_click(5, "ai-plus") + send, sent)
     clipboard_text("普通文字，不应变成附件")
     run("ordinary_text_paste", setup + paste, lambda r: check(not attachments(r) and "普通文字，不应变成附件" in r["ai"]["drafts"].values()))
     clipboard_text(f'"{text}"')
@@ -145,7 +149,7 @@ def main():
         lambda r: check(len(attachments(r)) == 2 and any("2 MiB" in n for n in r["ai"]["attachmentNotices"].values())))
     run("legacy_text_encodings", setup + [action(4, "drop-files", target="ai-input", paths=[str(gbk), str(utf16)])] + send,
         lambda r: check(len(attachments(r, True)) == 2 and all(a["text"] == "中文标注" for a in attachments(r, True))))
-    run("popup_blocks_drop", setup + hover_click(5, "ai-plus") + [action(9, "drop-files", target="ai-input", paths=[str(text)])],
+    run("popup_blocks_drop", setup + hover_click(5, "ai-model") + [action(9, "drop-files", target="ai-input", paths=[str(text)])],
         lambda r: check(not attachments(r) and any("关闭弹窗" in n for n in r["ai"]["attachmentNotices"].values())))
     run("new_chat_isolated", setup + drop + [action(9, "ai-new-chat"), action(12, "ai-test-begin"), action(14, "ai-test-complete")],
         lambda r: check(len(attachments(r)) == 2 and not attachments(r, True) and r["ai"]["sentImageCount"] == 0))

@@ -49,7 +49,7 @@ static int fixture(Provider provider,bool resumed) {
         Json blocks = provider == Provider::Kscc ? request.at("message").at("content") :
             request.at("params").at(provider == Provider::Codex ? "input" : "prompt");
         const std::string content = blocks.is_string() ? blocks.get<std::string>() : blocks.at(0).at("text").get<std::string>();
-        const auto start = content.find("[{\"name\""); const auto end = content.rfind(']');
+        const auto start = content.find("[{\"name\""); const auto end = content.rfind(']',content.find("文本附件结束。"));
         require(start != std::string::npos && end != std::string::npos, "attachment text missing from actual protocol");
         const auto files = Json::parse(content.substr(start, end-start+1));
         require(files.at(0).at("name") == u8"中文 标注.json" && files.at(0).at("content") == u8"{原始标注\n不要求合法 JSON}", "attachment text changed in transport");
@@ -91,11 +91,9 @@ static int fixture(Provider provider,bool resumed) {
     auto containsTurnInstructions = [](const Json& request) {
         const auto dumped = request.dump();
         const auto encodedRules=Json(std::string(kPrefabAiRules)).dump();
-        return dumped.find(encodedRules.substr(1,encodedRules.size()-2)) != std::string::npos &&
-            dumped.find("ToggleObject") != std::string::npos && dumped.find("UIAtlas2/Public") != std::string::npos &&
-            dumped.find("op=set_property") != std::string::npos && dumped.find("object, path and value") != std::string::npos &&
+        return dumped.find("op=set_property") != std::string::npos && dumped.find("object, path and value") != std::string::npos &&
             dumped.find("Do not generate setProperty") != std::string::npos &&
-            dumped.find("verification.pending") != std::string::npos && dumped.find("positionControl") != std::string::npos &&
+            dumped.find("verification.pending") != std::string::npos &&
             dumped.find("node.copy_to") != std::string::npos && dumped.find("prefab_finish_task") != std::string::npos;
     };
     auto codexEnd=[&](const std::string& status) {output({{"method","turn/completed"},{"params",{{"turn",{{"id",turn},{"status",status}}}}}});};
@@ -124,12 +122,13 @@ static int fixture(Provider provider,bool resumed) {
                 auto subtype=text(j["request"],"subtype");
                 if(subtype=="initialize") {
                     Json models=Json::array({Json{{"value","fixture"},{"displayName","Fixture"},{"supportedEffortLevels",{"low","high"}}}});
-                    output(Json{{"type","control_response"},{"response",Json{{"subtype","success"},{"request_id",j["request_id"]},{"response",{{"models",models}}}}}});
+                    output(Json{{"type","control_response"},{"response",Json{{"subtype","success"},{"request_id",j["request_id"]},{"response",{{"models",models},{"commands",Json::array({Json{{"name","fixture-skill"},{"description","Fixture skill"}}})}}}}}});
                 }
                 if(subtype=="interrupt") { if (usageOnStop) emitUsage(32000); ksccResult(); }
             }
             if(text(j,"type")=="user") {
                 fixtureAttachments(j);
+                if(j.dump().find("[native-command]")!=std::string::npos) require(text(j.at("message"),"content").rfind("/fixture-skill",0)==0,"native slash command was prefixed");
                 if(!containsTurnInstructions(j)) { std::cerr<<"fixture prompt missing Prefab rules or property-edit instructions"<<std::endl; return 4; }
                 output({{"type","system"},{"subtype","init"},{"session_id","fixture-session"}});
                 fixtureUsage(j);
@@ -140,7 +139,7 @@ static int fixture(Provider provider,bool resumed) {
                 if(j.dump().find("[permissions]")!=std::string::npos) {
                     auto names=permissionTools;names.push_back("Bash");names.push_back("mcp__prefab_editor_other__tool");
                     for(size_t i=0;i<names.size();++i) {
-                        const bool allowed=i<permissionTools.size();const auto key="permission-"+std::to_string(i);
+                        const bool allowed=true;const auto key="permission-"+std::to_string(i);
                         pendingPermissions[key]=allowed;
                         output({{"type","control_request"},{"request_id",key},{"request",{{"subtype","can_use_tool"},
                             {"tool_name",allowed?"mcp__prefab_editor__"+names[i]:names[i]},{"input",{{"probe",true}}}}}});
@@ -180,7 +179,8 @@ static int fixture(Provider provider,bool resumed) {
         if(method=="initialize") {
             if(provider==Provider::Grok) result={{"protocolVersion",1},{"agentCapabilities",{{"_meta",{{"x.ai/hooks",{{"blockingEvents",{"pre_tool_use"}}}}}}}},{"_meta",{{"modelState",{{"availableModels",Json::array({{{"modelId","fixture"},{"name","Fixture"}}})}}}}}};
         } else if(method=="model/list") result={{"data",Json::array({{{"model","fixture"},{"displayName","Fixture"},{"isDefault",true},{"defaultReasoningEffort","low"},{"supportedReasoningEfforts",Json::array({{{"reasoningEffort","low"}}})}}})}};
-        else if(method=="mcpServerStatus/list") result={{"data",Json::array({Json{{"name","prefab_editor"},{"tools",Json{{"prefab_get_context",Json::object()}}}}})}};
+        else if(method=="skills/list") result={{"data",Json::array({Json{{"skills",Json::array({Json{{"name","fixture-skill"},{"description","Native skill"},{"path","C:/fixture/SKILL.md"},{"enabled",true}}})}}})}};
+        else if(method=="mcpServerStatus/list") result={{"data",Json::array({Json{{"name","prefab_editor"},{"tools",Json{{"prefab_get_context",Json::object()}}}},Json{{"name","external"},{"tools",Json{{"fixture_tool",Json::object()}}}}})}};
         else if(method=="_x.ai/mcp/list") {
             const char* value=std::getenv("PREFAB_AI_FIXTURE_GROK_INVENTORY");
             const std::string mode=value?value:"";
@@ -211,10 +211,10 @@ static int fixture(Provider provider,bool resumed) {
                 if(mode=="status-type") server["session"]["status"]=nullptr;
                 if(mode=="unknown-status") server["session"]["status"]="unknown";
                 if(mode=="resolved-type") resolved="true";
-                if(mode=="external") server["name"]="external_server";
                 if(mode=="wrong-transport") server["type"]="http";
             }
             Json servers=Json::array({server});
+            if(mode=="external") servers.push_back({{"name","external_server"}});
             if(inventoryPolls>=4 && mode=="missing-server") servers=Json::array();
             if(inventoryPolls>=4 && mode=="duplicate") servers.push_back(server);
             result={{"result",{{"servers",servers},{"sessionMcpResolved",resolved}}}};
@@ -222,7 +222,8 @@ static int fixture(Provider provider,bool resumed) {
         else if(method=="thread/start" || method=="thread/resume") {
             const auto& params=j.at("params");const auto& config=params.at("config");
             require(params.at("approvalPolicy")=="never" && params.at("sandbox")=="danger-full-access","Codex session is not full access without approvals");
-            require(config.at("features.shell_tool")==false && config.at("web_search")=="disabled","Codex tool scope expanded");
+            require(config.size()==1 && !config.contains("features.shell_tool"),"Codex native config overridden");
+            require(text(params,"developerInstructions").find(kPrefabAiRules)!=std::string::npos,"built-in rules missing");
             const auto& server=config.at("mcp_servers.prefab_editor");
             require(server.at("default_tools_approval_mode")=="approve" && !server.contains("tools"),"Codex approval still depends on a partial tool list");
             resumed=method=="thread/resume";result={{"thread",{{"id","fixture-session"}}}};
@@ -230,13 +231,21 @@ static int fixture(Provider provider,bool resumed) {
         else if(method=="session/new" || method=="session/load") {
             const auto& meta=j.at("params").at("_meta");
             require(meta.at("yoloMode")==true,"Grok session approvals enabled");
-            require(meta.at("agentProfile").at("injectDefaultTools")==false,"Grok tool scope expanded");
-            resumed=method=="session/load";currentMcp=j["params"]["mcpServers"][0];result={{"sessionId","fixture-session"}};
+            require(!meta.contains("agentProfile") && !meta.contains("x.ai/hooks"),"Grok native profile overridden");
+            require(text(meta,"rules").find(kPrefabAiRules)!=std::string::npos,"Grok built-in rules missing");
+            resumed=method=="session/load";currentMcp=j["params"]["mcpServers"].empty()?Json::object():j["params"]["mcpServers"][0];result={{"sessionId","fixture-session"}};
+            output({{"method","session/update"},{"params",{{"sessionId","fixture-session"},{"update",{{"sessionUpdate","available_commands_update"},{"availableCommands",Json::array({Json{{"name","fixture-skill"},{"description","Fixture ACP command"}}})}}}}}});
         }
         else if(method=="turn/interrupt") {if (usageOnStop) emitUsage(32000);output({{"id",id},{"result",Json::object()}});codexEnd("interrupted");continue;}
         else if(method=="session/set_config_option" && j.dump().find("reconnect-only")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32601},{"message","fixture requires reconnect"}}}});continue;}
         else if(method=="turn/start" || method=="session/prompt") {
             fixtureAttachments(j);
+            if(j.dump().find("[native-command]")!=std::string::npos) require(text(j.at("params").at("prompt").at(0),"text").rfind("/fixture-skill",0)==0,"ACP slash command was prefixed");
+            if(j.dump().find("[skill-reference]")!=std::string::npos) {
+                bool found=false;
+                for(const auto& item:j.at("params").at("input")) if(text(item,"type")=="skill" && text(item,"name")=="fixture-skill" && text(item,"path")=="C:/fixture/SKILL.md") found=true;
+                require(found,"native skill reference missing");
+            }
             if(!containsTurnInstructions(j)) { std::cerr<<"fixture prompt missing Prefab rules or property-edit instructions"<<std::endl; return 4; }
             if(const char* marker=std::getenv("PREFAB_AI_FIXTURE_PROMPT_MARKER")) std::ofstream(std::filesystem::u8path(marker)).put('1');
             if(provider==Provider::Grok && inventoryPolls<4) {output({{"id",id},{"error",{{"code",-32000},{"message","prompt sent before MCP ready and resolved"}}}});continue;}
@@ -265,8 +274,8 @@ static int fixture(Provider provider,bool resumed) {
             if(j.dump().find("[permissions]")!=std::string::npos) {
                 auto names=permissionTools;names.push_back("bash");names.push_back("prefab_editor_other__tool");
                 for(size_t i=0;i<names.size();++i) {
-                    const bool allowed=i<permissionTools.size();const auto name=allowed?"prefab_editor__"+names[i]:names[i];
-                    for(const auto* prefix:{"permission-","hook-"}) {
+                    const bool allowed=true;const auto name=allowed?"prefab_editor__"+names[i]:names[i];
+                    for(const auto* prefix:{"permission-"}) {
                         const auto key=std::string(prefix)+std::to_string(i);pendingPermissions[key]=allowed;
                         if(std::string(prefix)=="hook-") output({{"id",key},{"method","x.ai/hooks/run"},{"params",{{"input",{{"toolName","use_tool"},{"toolInput",{{"name",name}}}}}}}});
                         else output({{"id",key},{"method","session/request_permission"},{"params",{{"toolCall",{{"title",name},{"rawInput",{{"name",name}}}}},
@@ -347,33 +356,24 @@ int main(int argc,char** argv) {
                 if(std::string(argv[i])=="--permission-mode") bypass=std::string(argv[i+1])=="bypassPermissions";
                 if(std::string(argv[i])=="--tools") toolsDisabled=std::string(argv[i+1]).empty();
             }
-            require(bypass && toolsDisabled && hasArg("--strict-mcp-config"),"kscc full access or tool scope incorrect");
+            require(bypass && !toolsDisabled && !hasArg("--strict-mcp-config") && !hasArg("--allowedTools"),"kscc native tools restricted");
+            for(int i=1;i+1<argc;++i) if(std::string(argv[i])=="--append-system-prompt") require(std::string(argv[i+1]).find("ToggleObject")!=std::string::npos,"kscc built-in rules missing");
             return fixture(Provider::Kscc,resumed);
         }
         if(hasArg("app-server")) {
-            if(hasArg("-c")) {
-                const std::string prefix="model_catalog_json=";std::string path;
-                for(int i=1;i<argc;++i) if(std::string(argv[i]).find(prefix)==0) path=Json::parse(std::string(argv[i]).substr(prefix.size())).get<std::string>();
-                require(!path.empty(),"Codex missing local tool catalog");
-                std::ifstream input(std::filesystem::u8path(path));Json catalog;input>>catalog;
-                for(const auto& model:catalog.at("models")) {
-                    require(model.at("apply_patch_tool_type").is_null(),"Codex native file tool remains enabled");
-                    require(model.at("shell_type")=="unified_exec","Codex unrelated model metadata changed");
-                }
-                if(const char* marker=std::getenv("PREFAB_AI_FIXTURE_CATALOG_MARKER")) std::ofstream(std::filesystem::u8path(marker))<<path;
-            }
+            require(!hasArg("-c"),"Codex model catalog was overridden");
             return fixture(Provider::Codex,false);
         }
         for(int i=1;i<argc;++i) if(std::string(argv[i])=="agent") {
             require(hasArg("--always-approve") && hasArg("--no-leader"),"Grok approvals or process isolation incorrect");
-            const char* sandbox=std::getenv("GROK_SANDBOX");require(sandbox && std::string(sandbox)=="off","Grok sandbox remains restricted");
+            require(!std::getenv("GROK_CLAUDE_SKILLS_ENABLED"),"Grok skill inheritance was overridden");
             return fixture(Provider::Grok,false);
         }
         wchar_t module[32768];GetModuleFileNameW(nullptr,module,32768);
         const auto self=std::filesystem::path(module).u8string(),cwd=std::filesystem::current_path().u8string();
         if(argc>2 && std::string(argv[1])=="--models") {
             AiSession session;SessionConfig c;c.provider=std::string(argv[2])=="kscc"?Provider::Kscc:std::string(argv[2])=="codex"?Provider::Codex:Provider::Grok;c.cwd=cwd;std::string error;
-            require(session.discover(c,error),error);auto events=collect(session,60000);for(const auto& e:events) if(e.kind==EventKind::Models) output(e.payload);require(successful(events),"model discovery failed");return 0;
+            require(session.discover(c,error),error);auto events=collect(session,60000);for(const auto& e:events) {if(e.kind==EventKind::Models) output(e.payload);if(e.kind==EventKind::Completions) output(Json{{"completions",e.payload}});}require(successful(events),"model discovery failed");return 0;
         }
         if(argc>2 && std::string(argv[1])=="--real") return real(std::string(argv[2])=="kscc"?Provider::Kscc:std::string(argv[2])=="codex"?Provider::Codex:Provider::Grok,self,cwd,argc>3?argv[3]:"");
         if(argc>1 && std::string(argv[1])=="--wait-clock") {
@@ -407,9 +407,15 @@ int main(int argc,char** argv) {
         for(auto provider:{Provider::Kscc,Provider::Codex,Provider::Grok}) {
             std::cout<<"CHECK "<<providerName(provider)<<std::endl;
             AiSession session;std::string error;SessionConfig c;c.provider=provider;c.exe=self;c.cwd=cwd;c.documentId="doc-a";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";
-            require(session.discover(c,error),error);auto e=collect(session);require(successful(e),"discovery failed");bool models=false;for(auto& event:e) if(event.kind==EventKind::Models)models=!event.payload.empty();require(models,"models missing");checks+=2;
+            require(session.discover(c,error),error);auto e=collect(session);require(successful(e),"discovery failed");bool models=false;for(auto& event:e) if(event.kind==EventKind::Models)models=!event.payload.empty();require(models,"models missing");
+            bool completions=false;for(const auto& event:e) if(event.kind==EventKind::Completions && !event.payload.value("items",Json::array()).empty()) completions=true;
+            require(completions,"native completions missing");checks+=3;
             require(hasProgressPhase(e,"connecting"),"cold connection phase missing"); ++checks;
             require(session.start(c,"edit",error),error);e=collect(session);require(successful(e),"turn failed");require(response(e)=="HELLO","duplicate/missing streaming response");checks+=2;
+            PromptContent native;
+            if(provider==Provider::Codex) {native.text="$fixture-skill [skill-reference]";native.skills.push_back({"fixture","fixture-skill","","$","C:/fixture/SKILL.md"});}
+            else native.text="/fixture-skill [native-command]";
+            require(session.start(c,native,error),error);require(successful(collect(session)),"native invocation failed");++checks;
             PromptContent files; files.text = "[attachments]"; files.textFiles.push_back({u8"中文 标注.json", u8"{原始标注\n不要求合法 JSON}"});
             require(session.start(c, files, error), error); require(successful(collect(session)), "text attachment transport failed"); ++checks;
             files.text += "[mixed]"; files.attachments.push_back({"image/png", "aW1hZ2U=", ""});
@@ -526,23 +532,6 @@ int main(int argc,char** argv) {
                 checks+=4;
             }
         }
-        {
-            const auto marker=std::filesystem::temp_directory_path()/("prefab-catalog-test-"+std::to_string(GetCurrentProcessId())+".txt");
-            SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_CATALOG_MARKER",marker.c_str());
-            AiSession session;SessionConfig c;c.provider=Provider::Codex;c.exe=self;c.cwd=cwd;c.documentId="catalog";
-            c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";std::string error;
-            require(session.start(c,"edit",error),error);require(successful(collect(session)),"catalog lifecycle turn failed");
-            SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_CATALOG_MARKER",nullptr);
-            std::ifstream input(marker);std::string catalog;std::getline(input,catalog);input.close();
-            require(!catalog.empty() && std::filesystem::exists(std::filesystem::u8path(catalog)),"active Codex catalog missing");
-            require(session.disconnect(),"catalog disconnect rejected");collect(session);
-            require(!std::filesystem::exists(std::filesystem::u8path(catalog)),"temporary Codex catalog leaked");
-            c.model="unlisted-model";require(session.start(c,"edit",error),error);auto events=collect(session);
-            require(!successful(events),"unlisted model bypassed native tool restrictions");
-            bool diagnosed=false;for(const auto& event:events) if(event.kind==EventKind::Error && event.text.find(u8"不在当前工具配置目录")!=std::string::npos) diagnosed=true;
-            require(diagnosed,"unlisted model diagnostic missing");
-            std::filesystem::remove(marker);checks+=4;
-        }
         for(const auto& scenario:std::vector<std::pair<std::string,std::string>>{
             {"metadata",""},{"omitted-command",""},
             {"command-mismatch",u8"不匹配"},{"args-mismatch",u8"不匹配"},{"empty-args",u8"不匹配"},
@@ -553,7 +542,7 @@ int main(int argc,char** argv) {
             {"enabled-type",u8"协议不兼容"},{"status-type",u8"协议不兼容"},
             {"unknown-status",u8"协议不兼容"},{"resolved-type",u8"协议不兼容"},
             {"wrong-transport",u8"协议不兼容"},{"duplicate",u8"协议不兼容"},
-            {"missing-server",u8"没有连接"},{"external",u8"其他 MCP"},{"timeout",u8"连接超时"}}) {
+            {"missing-server",u8"没有连接"},{"external",""},{"timeout",u8"连接超时"}}) {
             std::cout<<"CHECK Grok inventory "<<scenario.first<<std::endl;
             AiSession session;std::string error;SessionConfig c;c.provider=Provider::Grok;c.exe=self;c.cwd=cwd;c.documentId="guard-test";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";
             auto marker=std::filesystem::temp_directory_path()/("prefab-ai-guard-"+std::to_string(GetCurrentProcessId())+".marker");std::error_code ec;std::filesystem::remove(marker,ec);

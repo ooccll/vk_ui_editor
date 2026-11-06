@@ -19,9 +19,6 @@ static bool aiMenuButton(const std::string& label, const char* id, float width =
 static std::string aiAllText(const AiConversation& conversation);
 static void aiSelectableMessage(Application& app, WorkspaceState& st, AiMessage& message, AiConversation& conversation, bool addSpacing = true);
 static void aiDrawHumanInteraction(Application& app, WorkspaceState& st, AiConversation& conversation);
-static void aiScanSkills(Application& app);
-static std::string aiSkillName(Application& app, const std::string& path);
-static void aiDrawSkillMenu(Application& app, WorkspaceState& st, AiConversation& conversation);
 static void aiDrawModelMenu(Application& app, WorkspaceState& st, const ImVec2* restorePosition);
 static void aiReleaseAttachmentPreview(Application& app);
 
@@ -469,6 +466,33 @@ static int aiComposerInputCallback(ImGuiInputTextCallbackData* data) {
         conversation.inputHistoryPosition = -1;
         return 0;
     }
+    if(conversation.completionApply && !conversation.completionItems.empty() && conversation.completionToken) {
+        const auto entry=conversation.completionItems[conversation.completionIndex];
+        const auto token=conversation.completionToken;
+        data->DeleteChars(token.begin,token.end-token.begin);
+        const auto insertion=entry.trigger+entry.name+" ";
+        data->InsertChars(token.begin,insertion.c_str());
+        data->CursorPos=data->SelectionStart=data->SelectionEnd=token.begin+int(insertion.size());
+        if(entry.trigger=="$") {
+            auto& refs=conversation.selectedSkillReferences;
+            refs.erase(std::remove_if(refs.begin(),refs.end(),[&](const auto& ref){return ref.name==entry.name;}),refs.end());
+            refs.push_back(entry);
+        }
+        conversation.completionOpen=false; conversation.completionApply=false;
+        conversation.inputHistoryPosition=-1;
+        return 0;
+    }
+    if(!aiImeComposing(context.app)) {
+        const std::string text(data->Buf,data->BufTextLen);
+        const auto token=prefab_ai::completionToken(text,data->CursorPos);
+        const auto signature=text+"|"+std::to_string(data->CursorPos);
+        if(token.query!=conversation.completionToken.query || token.begin!=conversation.completionToken.begin) conversation.completionIndex=0;
+        conversation.completionToken=token;
+        conversation.completionItems=prefab_ai::filterCompletions(context.app.ai.preferences[context.app.ai.provider].completions,token);
+        conversation.completionIndex=std::clamp(conversation.completionIndex,0,std::max(0,int(conversation.completionItems.size())-1));
+        conversation.completionOpen=bool(token) && signature!=conversation.completionDismissed;
+        if(conversation.completionOpen) return 0;
+    } else conversation.completionOpen=false;
     const auto& io = ImGui::GetIO();
     if (aiImeComposing(context.app) || io.KeyCtrl || io.KeyShift || io.KeyAlt || io.KeySuper) return 0;
     const int direction = ImGui::IsKeyPressed(ImGuiKey_UpArrow) ? -1 : ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? 1 : 0;
@@ -487,6 +511,60 @@ static int aiComposerInputCallback(ImGuiInputTextCallbackData* data) {
     data->CursorPos = data->SelectionStart = data->SelectionEnd = data->BufTextLen;
     conversation.inputHistoryPosition = position < int(history.size()) ? position : -1;
     return 0;
+}
+
+static bool aiCompletionKeys(Application& app,AiConversation& conversation) {
+    if(!conversation.completionOpen || aiImeComposing(app)) return false;
+    const auto owner=ImGui::GetID("ai-completion-keys");
+    bool consumed=false;
+    for(const auto key:{ImGuiKey_UpArrow,ImGuiKey_DownArrow,ImGuiKey_Enter,ImGuiKey_KeypadEnter,ImGuiKey_Tab,ImGuiKey_Escape}) {
+        if(ImGui::IsKeyPressed(key,false)) {
+            consumed=true;
+            if(key==ImGuiKey_Escape) {
+                auto* state=ImGui::GetInputTextState(conversation.inputId);
+                const int cursor=state?state->GetCursorPos():conversation.completionToken.end;
+                conversation.completionDismissed=conversation.input+"|"+std::to_string(cursor);
+                conversation.completionOpen=false;
+            } else if(!conversation.completionItems.empty()) {
+                if(key==ImGuiKey_UpArrow) conversation.completionIndex=(conversation.completionIndex+int(conversation.completionItems.size())-1)%conversation.completionItems.size();
+                else if(key==ImGuiKey_DownArrow) conversation.completionIndex=(conversation.completionIndex+1)%conversation.completionItems.size();
+                else conversation.completionApply=true;
+            }
+        }
+        ImGui::SetKeyOwner(key,owner,ImGuiInputFlags_LockThisFrame);
+    }
+    return consumed;
+}
+
+static void aiDrawCompletions(Application& app,WorkspaceState& st,AiConversation& conversation,ImVec2 inputMin,float width) {
+    if(!conversation.completionOpen || aiImeComposing(app)) return;
+    auto& pref=app.ai.preferences[app.ai.provider];
+    if(pref.completionsLoaded && GetTickCount64()-pref.completionUpdatedAt>30000) aiDiscover(app,st,true);
+    const float height=std::min(240.0f*app.theme.scale,ImGui::GetTextLineHeightWithSpacing()*(std::min<size_t>(6,conversation.completionItems.size())*2+2));
+    const auto* viewport=ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(inputMin.x,std::max(viewport->WorkPos.y,inputMin.y-height)));
+    ImGui::SetNextWindowSize(ImVec2(width,height));
+    ImGui::PushID(&conversation);
+    if(ImGui::Begin("命令与技能###ai-native-completions",nullptr,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoNav)) {
+        if(conversation.completionItems.empty()) {
+            const auto message=!pref.completionError.empty()?pref.completionError:!pref.discoveryError.empty()?pref.discoveryError:!pref.completionsLoaded?"正在读取当前 CLI 的命令与技能…":"当前通道没有匹配的可调用命令或技能";
+            ImGui::TextWrapped("%s",message.c_str());
+        }
+        for(size_t i=0;i<conversation.completionItems.size();++i) {
+            const auto& item=conversation.completionItems[i];
+            ImGui::PushID(item.id.c_str());
+            if(ImGui::Selectable((item.trigger+item.name).c_str(),int(i)==conversation.completionIndex)) {
+                conversation.completionIndex=int(i); conversation.completionApply=true; conversation.focusInput=true;
+            }
+            recordUiControl(st,"ai-completion:"+item.id);
+            if(int(i)==conversation.completionIndex && (ImGui::IsKeyPressed(ImGuiKey_UpArrow)||ImGui::IsKeyPressed(ImGuiKey_DownArrow))) ImGui::SetScrollHereY();
+            if(ImGui::IsItemHovered() && !item.path.empty()) ImGui::SetTooltip("%s",item.path.c_str());
+            if(!item.description.empty()) ImGui::TextDisabled("%s",item.description.c_str());
+            ImGui::PopID();
+        }
+        recordUiControl(st,"ai-completions");
+    }
+    ImGui::End(); ImGui::PopID();
 }
 
 static bool aiTextField(const char* label, std::string& text) {
@@ -666,89 +744,6 @@ static void aiDrawHumanInteraction(Application& app, WorkspaceState& st, AiConve
     }
 }
 
-static void aiScanSkills(Application& app) {
-    if (!app.ai.skillsDirty) return;
-    app.ai.skills = app.ai.catalog.scan(app.ai.skillDirectories); app.ai.skillsDirty = false;
-}
-
-static std::string aiSkillName(Application& app, const std::string& path) {
-    for (const auto& entry : app.ai.skills) if (entry.path == path) return entry.name;
-    return u8path(path).parent_path().filename().u8string();
-}
-
-static void aiDrawSkillMenu(Application& app, WorkspaceState& st, AiConversation& conversation) {
-    if (!ImGui::BeginPopup("ai-plus-menu")) return;
-    ImGui::TextUnformatted("添加附件");
-    if (ImGui::Button("选择文件…")) {
-#ifdef EDITOR_ENABLE_GUI_TESTS
-        if (!st.automation.aiFileChoices.empty()) {
-            aiAppendFiles(conversation, st.automation.aiFileChoices.front()); st.automation.aiFileChoices.pop_front();
-        } else
-#endif
-        aiAppendFiles(conversation, pickAiAttachmentFiles(app.platform.window, app.ai.cwd));
-        ImGui::CloseCurrentPopup();
-    }
-    recordUiControl(st, "ai-attachment-file");
-    ImGui::SameLine();
-    if (ImGui::Button("当前预览截图")) {
-        const bool stale = st.editDocument && (st.preview.renderedRevision != st.editDocument->revision || st.preview.previewInvalidated);
-        if (stale && !renderPrefab(app, st, st.currentAbs, true)) aiMessage(app, conversation, "状态", "当前预览渲染失败，无法生成截图");
-        else if (!ensurePreviewPixels(st) || !st.preview.hasImage || st.preview.lastImage.empty()) aiMessage(app, conversation, "状态", "当前预览尚未生成截图");
-        else if (!aiAppendImageAttachment(conversation, st.preview.lastImage, "当前预览.png")) aiMessage(app, conversation, "状态", "当前预览截图编码失败");
-        ImGui::CloseCurrentPopup();
-    }
-    recordUiControl(st, "ai-attachment-preview");
-    ImGui::Separator();
-    aiScanSkills(app);
-    ImGui::TextUnformatted("选择 SKILL"); ImGui::SetNextItemWidth(280 * app.theme.scale);
-    aiTextField("##skill-search", app.ai.skillSearch); recordUiControl(st, "ai-skill-search");
-    ImGui::BeginChild("skill-list", ImVec2(300 * app.theme.scale, 180 * app.theme.scale));
-    for (const auto& skill : app.ai.skills) {
-        if (!app.ai.skillSearch.empty() && (skill.name + skill.description + skill.path).find(app.ai.skillSearch) == std::string::npos) continue;
-        auto selected = std::find(conversation.skills.begin(), conversation.skills.end(), skill.path);
-        ImGui::PushID(skill.path.c_str());
-        if (ImGui::Selectable(skill.name.c_str(), selected != conversation.skills.end(), ImGuiSelectableFlags_DontClosePopups)) {
-            if (selected == conversation.skills.end()) conversation.skills.push_back(skill.path); else conversation.skills.erase(selected);
-        }
-        recordUiControl(st, "ai-skill:" + skill.path);
-        if (ImGui::IsItemHovered()) { ImGui::BeginTooltip(); ImGui::PushTextWrapPos(380 * app.theme.scale); ImGui::TextUnformatted(skill.description.c_str()); ImGui::TextDisabled("%s", skill.path.c_str()); ImGui::PopTextWrapPos(); ImGui::EndTooltip(); }
-        ImGui::PopID();
-    }
-    if (app.ai.skills.empty()) ImGui::TextWrapped("尚无技能，请在下方添加技能目录。");
-    ImGui::EndChild();
-    ImGui::TextWrapped("技能可使用预制工具与文本资料；脚本、外部服务和插件执行暂不可用。");
-    if (ImGui::TreeNode("管理技能目录")) {
-        for (size_t i = 0; i < app.ai.skillDirectories.size(); ++i) {
-            ImGui::PushID(int(i)); ImGui::TextWrapped("%s", app.ai.skillDirectories[i].c_str());
-            if (ImGui::SmallButton("移除目录")) { app.ai.skillDirectories.erase(app.ai.skillDirectories.begin() + i); app.ai.skillsDirty = true; saveGuiState(app, st); ImGui::PopID(); break; }
-            ImGui::PopID();
-        }
-        ImGui::SetNextItemWidth(280 * app.theme.scale); aiTextField("##skill-directory", app.ai.directoryInput);
-        if (ImGui::Button("浏览目录")) { auto path = pickFolderDialog(app.platform.window, app.ai.directoryInput); if (!path.empty()) app.ai.directoryInput = path; }
-        ImGui::SameLine(); ImGui::BeginDisabled(app.ai.directoryInput.empty());
-        if (ImGui::Button("添加")) {
-            if (std::find(app.ai.skillDirectories.begin(), app.ai.skillDirectories.end(), app.ai.directoryInput) == app.ai.skillDirectories.end()) app.ai.skillDirectories.push_back(app.ai.directoryInput);
-            app.ai.directoryInput.clear(); app.ai.skillsDirty = true; saveGuiState(app, st);
-        }
-        ImGui::EndDisabled();
-        if (ImGui::Button("刷新技能")) app.ai.skillsDirty = true;
-        for (const auto& error : app.ai.catalog.errors()) ImGui::TextWrapped("%s", error.c_str());
-        ImGui::TreePop();
-    }
-    ImGui::Separator();
-    if (ImGui::TreeNode("连接与输入设置")) {
-        auto& pref = app.ai.preferences[app.ai.provider];
-        ImGui::TextUnformatted("CLI 路径（留空自动查找）"); ImGui::SetNextItemWidth(280 * app.theme.scale);
-        if (aiTextField("##ai-executable", pref.executable)) { pref.discoveredFor.clear(); saveGuiState(app, st); }
-        recordUiControl(st, "ai-executable");
-        if (ImGui::Checkbox("Ctrl+Enter 发送，Enter 换行", &app.ai.ctrlEnter)) saveGuiState(app, st);
-        recordUiControl(st, "ai-ctrl-enter"); ImGui::TreePop();
-    }
-    if (ImGui::MenuItem("复制整段对话", nullptr, false, !conversation.messages.empty())) ImGui::SetClipboardText(aiAllText(conversation).c_str());
-    recordUiControl(st, "ai-copy-all");
-    ImGui::EndPopup();
-}
-
 static void aiDrawModelMenu(Application& app, WorkspaceState& st, const ImVec2* restorePosition) {
     if (restorePosition) ImGui::SetNextWindowPos(*restorePosition);
     if (!ImGui::BeginPopup("ai-model-menu")) return;
@@ -845,7 +840,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const float usageWidth = ImGui::GetFrameHeight();
     const float toolbarMinWidth = plusWidth + modelMinWidth + usageWidth + sendWidth + style.ItemSpacing.x * 3;
     const bool narrow = available - style.WindowPadding.x * 2 < toolbarMinWidth;
-    const float selectedHeight = conversation.skills.empty() ? 0 : line;
+    const float selectedHeight = 0;
     const float attachmentHeight = conversation.draftAttachments.empty() ? 0 : 104.0f * app.theme.scale;
     const float panelBottom = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y;
     const float composerChromeH = (narrow ? line * 2 : line) + selectedHeight + attachmentHeight + 18 * app.theme.scale;
@@ -926,15 +921,6 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const bool reopenModelMenu = conversation.reopenModelMenu && ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     conversation.reopenModelMenu = false;
     if (reopenModelMenu) ImGui::OpenPopup("ai-model-menu");
-    if (!conversation.skills.empty()) {
-        ImGui::BeginChild("selected-skills", ImVec2(0, line), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
-        for (size_t i = 0; i < conversation.skills.size(); ++i) {
-            if (i) ImGui::SameLine(); ImGui::PushID(int(i));
-            if (ImGui::SmallButton((aiSkillName(app, conversation.skills[i]) + " ×").c_str())) { conversation.skills.erase(conversation.skills.begin() + i); ImGui::PopID(); break; }
-            ImGui::PopID();
-        }
-        ImGui::EndChild();
-    }
     aiDrawAttachmentRow(app, st, conversation);
     if (conversation.focusInput && !app.ai.attachmentPreviewConversation && !ImGui::IsPopupOpen("ai-model-menu")) { ImGui::SetKeyboardFocusHere(); conversation.focusInput = false; }
     const auto inputId = ImGui::GetID("##ai-input");
@@ -946,6 +932,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
         ImGui::SetKeyOwner(ImGuiKey_Enter, ImGui::GetID("ime-enter-guard"), ImGuiInputFlags_LockThisFrame);
         ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, ImGui::GetID("ime-enter-guard"), ImGuiInputFlags_LockThisFrame);
     }
+    const bool completionKey = wasActive && aiCompletionKeys(app, conversation);
     ImGuiInputTextFlags flags = ImGuiInputTextFlags_WordWrap | ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_CallbackEdit | ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_EnterReturnsTrue;
     if (!app.ai.ctrlEnter && !busy) flags |= ImGuiInputTextFlags_CtrlEnterForNewLine;
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
@@ -954,6 +941,8 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     auto& platformIo = ImGui::GetPlatformIO();
     const auto clipboardReader = platformIo.Platform_GetClipboardTextFn;
     if (app.ai.pasteConsumedFrame == ImGui::GetFrameCount()) platformIo.Platform_GetClipboardTextFn = [](ImGuiContext*) -> const char* { return nullptr; };
+    const ImVec2 completionAnchor=ImGui::GetCursorScreenPos();
+    const float completionWidth=ImGui::GetContentRegionAvail().x;
     const bool validated = ImGui::InputTextMultiline("##ai-input", conversation.input.data(), conversation.input.capacity() + 1, ImVec2(-1, inputH), flags, aiComposerInputCallback, &inputContext);
     platformIo.Platform_GetClipboardTextFn = clipboardReader;
     ImGui::PopStyleColor(); recordUiControl(st, "ai-input");
@@ -964,9 +953,16 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const bool inputActive = wasActive || ImGui::IsItemActive();
     const bool enter = ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
     const auto& io = ImGui::GetIO();
-    const bool sendKey = !busy && !imeBlocked && inputActive && validated && enter && !io.KeyShift && !io.KeyAlt && !io.KeySuper && (app.ai.ctrlEnter ? io.KeyCtrl : !io.KeyCtrl);
+    const bool sendKey = !completionKey && !busy && !imeBlocked && inputActive && validated && enter && !io.KeyShift && !io.KeyAlt && !io.KeySuper && (app.ai.ctrlEnter ? io.KeyCtrl : !io.KeyCtrl);
     if (validated) conversation.focusInput = true;
-    if (ImGui::Button("＋")) ImGui::OpenPopup("ai-plus-menu");
+    if (ImGui::Button("＋")) {
+#ifdef EDITOR_ENABLE_GUI_TESTS
+        if (!st.automation.aiFileChoices.empty()) {
+            aiAppendFiles(conversation, st.automation.aiFileChoices.front()); st.automation.aiFileChoices.pop_front();
+        } else
+#endif
+        aiAppendFiles(conversation, pickAiAttachmentFiles(app.platform.window, st.prefabRoot));
+    }
     recordUiControl(st, "ai-plus");
     if (!narrow) ImGui::SameLine();
     auto& pref = app.ai.preferences[app.ai.provider];
@@ -994,9 +990,10 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
         recordUiControl(st, "ai-send"); ImGui::EndDisabled();
     }
     ImGui::PopStyleColor(4);
-    aiDrawSkillMenu(app, st, conversation); aiDrawModelMenu(app, st, reopenModelMenu ? &conversation.modelMenuPosition : nullptr);
+    aiDrawModelMenu(app, st, reopenModelMenu ? &conversation.modelMenuPosition : nullptr);
     ImGui::EndChild(); ImGui::PopStyleColor(); ImGui::PopStyleVar();
     recordUiControl(st, "ai-composer");
+    if(inputActive || conversation.completionApply) aiDrawCompletions(app,st,conversation,completionAnchor,completionWidth);
     ImGui::PopID();
 }
 }

@@ -111,6 +111,8 @@ public:
     bool dirtyAll = true;
 
     std::string load(const fs::path& path);
+    // Adopt a validated disk version as one undo step. Disk baseline is NOT undoable.
+    std::string applyExternalSnapshot(PrefabDoc next, std::string bytes);
     void createEmpty();
     bool hasDocument() const { return validObject(rootId(doc.arr)) && isNode(doc.arr[rootId(doc.arr)]); }
     bool isUntitled() const { return untitled_; }

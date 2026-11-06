@@ -144,6 +144,12 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
             const auto& wait = app.waitDirectoryRefresh;
             auto* target = workspaceById(app, wait.value("tab", uint64_t(0)));
             bool satisfied = target && target->workspaceReady;
+            if(wait.contains("document")) satisfied &= target && target->editDocument->doc.arr==wait["document"] && target->preview.renderedRevision==target->editDocument->revision;
+            if(wait.contains("externalReloads") || wait.contains("externalChecks") || wait.contains("externalError")) {
+                const auto report=prefabDirectoryRefreshReport(app);
+                satisfied &= report.value("externalReloads",uint64_t(0))>=wait.value("externalReloads",uint64_t(0)) && report.value("externalChecks",uint64_t(0))>=wait.value("externalChecks",uint64_t(0));
+                if(wait.contains("externalError")) satisfied &= (!report.value("externalErrors",ordered_json::object()).empty())==wait["externalError"].get<bool>();
+            }
             std::set<std::string> paths;
             if (target) for (const auto& row : target->search.results) paths.insert(workspacePathKey(row.path));
             for (const auto& path : wait.value("contains", std::vector<std::string>{})) satisfied &= paths.count(workspacePathKey(path)) != 0;

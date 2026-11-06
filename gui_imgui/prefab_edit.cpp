@@ -1368,6 +1368,22 @@ std::string EditDocument::save() {
     saved = doc.arr; sourceBytes = bytes; modified = false;
     return "";
 }
+std::string EditDocument::applyExternalSnapshot(PrefabDoc next, std::string bytes) {
+    if (isUntitled() || componentPathKey(next.path) != componentPathKey(doc.path)) return "外部版本与当前文档不匹配";
+    if (historyBusy()) return "等待当前编辑事务完成";
+    if (bytes == sourceBytes) return {};
+    if (!next.arr.is_array() || rootId(next.arr) < 0 || rootId(next.arr) >= int(next.arr.size()) || !isNode(next.arr[rootId(next.arr)]))
+        return "外部预制缺少有效根节点";
+    // Keep the document instance/callbacks and all previous undo entries. A new
+    // external version branches history just like an ordinary committed edit.
+    HistoryTransaction transaction(*this);
+    doc = std::move(next);
+    saved = doc.arr; sourceBytes = std::move(bytes); modified = false;
+    activeChanges.clear(); removedObjects.clear();
+    refreshObjectTokens(true); ++revision;
+    dirtyNodeIds.clear(); dirtyAll = true;
+    return {};
+}
 std::string EditDocument::saveAs(const fs::path& path, bool overwrite) {
     lastHistoryMergeGroup_ = 0;
     if (!isUntitled()) return "只有未命名预制需要首次选择保存位置";

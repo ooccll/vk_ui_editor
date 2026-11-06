@@ -258,10 +258,8 @@ gui_imgui/build/reference_scene_test.exe
 
 ```cmd
 if not exist tests\out mkdir tests\out
-zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/ai_editor_commands_test.cpp gui_imgui/editor_commands.cpp gui_imgui/ai_skills.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o tests/out/ai_editor_commands_test.exe
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/ai_editor_commands_test.cpp gui_imgui/editor_commands.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o tests/out/ai_editor_commands_test.exe
 tests\out\ai_editor_commands_test.exe
-zig c++ -std=c++17 -O0 -w -Igui_imgui tests/ai_skills_test.cpp gui_imgui/ai_skills.cpp -o tests/out/ai_skills_test.exe
-tests\out\ai_skills_test.exe
 zig c++ -std=c++17 -O0 -w -I. -Igui_imgui tests/ai_transport_test.cpp gui_imgui/ai_transport.cpp -luser32 -lshell32 -ladvapi32 -o tests/out/ai_transport_test.exe
 tests\out\ai_transport_test.exe
 zig c++ -std=c++17 -O0 -w -I. -Igui_imgui -Ithird_party/nlohmann tests/ai_session_test.cpp gui_imgui/ai_session.cpp gui_imgui/ai_transport.cpp -luser32 -lshell32 -ladvapi32 -o tests/out/ai_session_test.exe
@@ -277,7 +275,7 @@ python tests/gui_ai_progress.py
 python tests/gui_ai_performance.py
 ```
 
-编辑命令测试除原子修改、对象 token、版本检查、去重、撤销/重做之外，还覆盖只读权限禁止修改、精确请求审批、过期审批和 turnId、追问参数、技能封口和下一轮撤权。链接 `editor_commands.cpp` 的测试需要同时链接 `ai_skills.cpp`。
+编辑命令测试除原子修改、对象 token、版本检查、去重、撤销/重做之外，还覆盖只读权限禁止修改、精确请求审批、过期审批和 turnId、追问参数和轮次隔离。
 
 `gui_ai_performance.py` 验证相同画面的图片缓存、文档 revision 和预览重绘失效、参考图原尺寸像素及精确色值、无图片的颜色查询、本地搜索/分页等待、重复打开去重和取消。`tests/out/gui_ai_performance/performance.json` 保存冷/热工具耗时，仅比较本地工具，不包含真实模型请求。`ai_session_test.cpp` 还验证预注入上下文提示及 CLI 冷/热连接的耗时字段。
 
@@ -311,7 +309,7 @@ Grok 夹具复现 1.0.46 的空 `command`、省略 `args` 和异步 MCP 就绪�
 可选的真实模型验收会实际调用本机已登录 CLI，单独执行，不属于默认离线回归：
 
 ```cmd
-zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui -Ithird_party/nlohmann tests/ai_editor_live_test.cpp gui_imgui/ai_session.cpp gui_imgui/ai_transport.cpp gui_imgui/editor_commands.cpp gui_imgui/ai_skills.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -ladvapi32 -o tests/out/ai_editor_live_test.exe
+zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui -Ithird_party/nlohmann tests/ai_editor_live_test.cpp gui_imgui/ai_session.cpp gui_imgui/ai_transport.cpp gui_imgui/editor_commands.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -ladvapi32 -o tests/out/ai_editor_live_test.exe
 tests\out\ai_editor_live_test.exe --provider kscc
 python tests/ai_codex_probe.py --boundaries
 ```
@@ -1361,3 +1359,9 @@ python tests/gui_external_atlas_sync.py
 正式样本 `RevivePanel` 与 `Achievement/Achievement` 复制到独立工程，两端分别运行完整刷新。Cocos 侧使用原始 `API.js` 的实际查询、导出及映射函数，只由测试等待异步查询完成后再启动映射。覆盖现有 META 和 JSON/META 全部缺失的首次生成；JSON/Lua 逐字节比较，已有 UUID 强制保留，新增 UUID 按身份对应替换后比较 META 字节。工具产物再次导入 Creator 必须逐字节不变。另用原 JS 导出函数对照缺失值、null、小数、科学记数法、反斜杠及九宫格兼容行为。
 结果写入 `tests/out/atlas_refresh_parity/<运行编号>/`，原始项目文件只读并核对哈希。测试进程故障注入仅编译进专用 driver，不进入发布版。
 `gui_atlas_refresh.py` 同时验证菜单与 AI `atlas.refresh` 入口产物一致、映射状态、多分页预览、未保存编辑和缩放布局。热刷新测试按实际新增帧名等待选择器，不预计算随机 UUID；其 `spriteNames` 等待条件只用于 debug GUI。
+
+## 原生 AI 能力与外部重载
+
+`ai_session_test.cpp` 验证原生工具开放、三通道候选列表、权限、外部 MCP 共存及连接恢复；`ai_native_tools_test.cpp` 按编辑命令测试的链接方式构建，验证补全解析、外部快照、连续撤销重做、保存基准和旧 MCP 请求拒绝。
+
+构建 debug 后运行 `python tests/gui_external_reload.py`，使用真实外部文件写入和条件等待验证共享分页更新、未保存修改恢复、重复通知及无效文件恢复；`python tests/gui_ai_experience.py --case skill` 检查补全选择不发送。文件附件测试的“选择文件”入口已改为直接点击“＋”。

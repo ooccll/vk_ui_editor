@@ -202,9 +202,7 @@ def main():
             hover_click(16, "ai-history-image:1:1") + hover_click(22, "ai-image-actual"),
             lambda r: expect(r["ai"]["imagePreview"]["zoom"] == 1 and r["ai"]["attachmentPreviewSize"] == [8, 8]), scale=scale)
 
-    run("capture_preview_image_then_send", [action(2, "ai-config")] + hover_click(5, "ai-plus") +
-        hover_click(9, "ai-attachment-preview") + [action(13, "ai-test-begin"), action(15, "ai-test-complete")] +
-        hover_click(19, "ai-history-image:1:1"), lambda r: expect(sent_images(r)[0]["name"] == "当前预览.png" and r["ai"]["attachmentPreviewLoaded"]))
+
     run("clipboard_image_then_send", [action(2, "ai-config")] + hover_click(5, "ai-input") +
         [action(8, "key", key="ctrl", down=True)] + tabs.key(9, "v") + [action(11, "key", key="ctrl", down=False),
         action(14, "ai-test-begin"), action(16, "ai-test-complete")] + hover_click(20, "ai-history-image:1:1"),

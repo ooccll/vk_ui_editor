@@ -1191,6 +1191,7 @@ void Inspector::finishTextEdit() {
 }
 bool Inspector::commitDraft(Draft& d) {
     if (!d.touched) return true;
+    if (d.externalConflict) return false;
     if (liveTextDraft_ && liveTextDraft_ != &d) finishTextEdit();
     if (d.applyTemporary) {
         ordered_json value;
@@ -1409,6 +1410,18 @@ bool Inspector::commitAll(EditDocument& document) {
     for (auto& kv : drafts_) if (!commitDraft(kv.second)) { error = kv.second.error; ok = false; }
     if (ok) error.clear();
     return ok;
+}
+void Inspector::externalReloaded() {
+    finishTextEdit(); actions_.clear();
+    std::string retained;
+    for(auto& entry:drafts_) {
+        auto& draft=entry.second;
+        if(!draft.touched) {draft.id=-1;continue;}
+        draft.conflicted=draft.externalConflict=true;
+        draft.error="预制已外部重载，此输入草稿已保留，请恢复当前值后重新输入";
+        retained += entry.first+" = "+std::string(draft.buffer.c_str())+"\n";
+    }
+    if(!retained.empty()) error="外部重载前未提交的输入草稿：\n"+retained;
 }
 ordered_json Inspector::searchAssets(const std::string& prefabPath, const ordered_json& query) {
     prefabPath_ = prefabPath;
@@ -1703,7 +1716,7 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
         auto& d = drafts_[key];
         if (d.id < 0 || (!d.touched && liveTextDraft_ != &d && d.original != v)) {
             d.id = id; d.path = path; d.original = v; d.error.clear();
-            d.storedOriginal = document_->value(id, path); d.conflicted = false;
+            d.storedOriginal = document_->value(id, path); d.conflicted = d.externalConflict = false;
             d.integer = p.integer;
             d.buffer = scalarText(v); d.buffer.resize(d.buffer.size() + 128, '\0');
         }
@@ -1714,7 +1727,7 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
     record(key);
     if (!clippedCaption.empty()) itemTooltip(clippedCaption, scale_);
     if (drafts_.count(key) && drafts_[key].conflicted && ImGui::BeginPopupContextItem("##draft_conflict")) {
-        if (ImGui::MenuItem("恢复当前值")) { drafts_[key].id = -1; drafts_[key].touched = false; drafts_[key].conflicted = false; error.clear(); }
+        if (ImGui::MenuItem("恢复当前值")) { drafts_[key].id = -1; drafts_[key].touched = false; drafts_[key].conflicted = drafts_[key].externalConflict = false; error.clear(); }
         record("draft-restore:" + key);
         ImGui::EndPopup();
     }
@@ -2379,7 +2392,7 @@ void Inspector::drawWidgetOffset(int id, const std::string& name, float width) {
     auto& d = drafts_[key];
     if (d.id < 0 || (!d.touched && (d.original != value || d.originalAbsolute != absolute))) {
         d.id = id; d.path = path; d.widgetOffset = name; d.original = value; d.originalAbsolute = absolute;
-        d.storedOriginal = document_->value(id, path); d.conflicted = false;
+        d.storedOriginal = document_->value(id, path); d.conflicted = d.externalConflict = false;
         d.error.clear();
         char buffer[384];
         const double raw = value.is_number() ? value.get<double>() : 0;
@@ -2402,7 +2415,7 @@ void Inspector::drawWidgetOffset(int id, const std::string& name, float width) {
         else error.clear();
     }
     if (d.conflicted && ImGui::BeginPopupContextItem("##offset_conflict")) {
-        if (ImGui::MenuItem("恢复当前值")) { d.id = -1; d.touched = false; d.conflicted = false; error.clear(); }
+        if (ImGui::MenuItem("恢复当前值")) { d.id = -1; d.touched = false; d.conflicted = d.externalConflict = false; error.clear(); }
         record("draft-restore:" + key);
         ImGui::EndPopup();
     }

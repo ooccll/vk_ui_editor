@@ -81,7 +81,7 @@ const char* baseInstructions =
     "Use node.query in two stages: locate identity first (include omitted, or text/components only when needed); then restrict root or select.id to relevant targets and explicitly set detail=compact with only needed includes/properties. Never start by requesting layout and positionControl for the entire tree. After edits read only affected properties and effective layout, including affected children. Use full only for world matrices, detailed constraints or troubleshooting; compact preserves precision, units and editing constraints. Do not retrieve a huge full result just to trim it in JavaScript. For ordinary batch queries OMIT maxResponseBytes and use the default budget. NEVER raise it just to fit more nodes or avoid pagination. Raise it only after query_response_too_large reports single_node, after narrowing that one node and its fields. Print/inspect one query page at a time; do not concatenate multiple large query responses into one exec output. Responses default to a 16384-byte MCP text budget (maxResponseBytes 4096..65536) and may contain fewer nodes than limit. Follow total/hasMore/nextOffset; compare revision/frameSerial on every page, restart at offset=0 after changes, use new request IDs. A single oversized node or metadata produces query_response_too_large: narrow includes/properties, choose compact or explicitly raise the budget. Query compact verification is counts only; prefab_get_context provides full pending details. Neither compact nor paging bypasses reference review; whole-interface tasks must still cover the full requested scope. "
     "Prefer node.query to locate nodes with combined conditions and read only requested facts/properties in batches. Identity reads do not render; include layout for current geometry and positionControl before position edits. Query properties returns editable id/token, paths and constraints. Page results using total/hasMore/nextOffset, compare revision/frameSerial across pages and use new request IDs for fresh facts. activeInHierarchy is static activation, not runtime visibility. "
     "positionControl includes width/height configuration controllers as advisory information. Request layoutSources only to explain static-layout overrides: declared/effective/writes/finalSource are from the same captured frame, before animation. Compare previewEffective and untracked postLayoutInfluences; local size differs from world bounds. Sources alone do not satisfy property/image verification; include layout separately for geometry evidence. "
-    "You are editing Prefab documents in the host editor. Use only the prefab_editor MCP tools. "
+    "You are editing Prefab documents in the host editor. For changes to Prefab documents managed by this editor, use prefab_editor MCP rather than writing their files directly. Native tools, skills, plugins and external MCP servers remain available for other work. "
     "Use authoritative context supplied in the current user turn; only call prefab_get_context first if none was supplied. Inspect relevant nodes and properties without repeating unrelated reads. "
     "For exact position, size or property questions, read the tree/properties without images. For appearance or visual layout comparisons, call prefab_capture_screenshot early using the supplied context, "
     "use the returned image to identify the visible target, and only inspect related nodes or properties as needed. "
@@ -90,7 +90,7 @@ const char* baseInstructions =
     "Use the returned node geometry and original image dimensions for all position/size judgments; never estimate layout sizes from a resized overview. "
     "For exact RGB/HEX or a node's texture color, call prefab_inspect_node_visual with the node reference; for a focused rendered crop, call prefab_capture_node_screenshot. "
     "Do not repeatedly query unrelated nodes when the screenshot already provides the answer. "
-    "The user's selected nodes and current document are the default target. To inspect another unopened Prefab, first call prefab_search_resources with type=cc.Prefab, wait and retry while loading=true, choose the exact returned items[].path, then pass that path unchanged to prefab_open_document; never guess or concatenate directories. Use prefab_list_documents for already known pages. Opened pages stay in the background without changing the user's active tab. Pass the returned documentId on every cross-document tool call. Do not edit files or run shell commands. "
+    "The user's selected nodes and current document are the default target. To inspect another unopened Prefab, first call prefab_search_resources with type=cc.Prefab, wait and retry while loading=true, choose the exact returned items[].path, then pass that path unchanged to prefab_open_document; never guess or concatenate directories. Use prefab_list_documents for already known pages. Opened pages stay in the background without changing the user's active tab. Pass the returned documentId on every cross-document tool call. "
     "Use prefab_apply_operations for small meaningful batches so the user sees progress live. "
     "When judging runtime behavior such as Toggle grouping, inspect bound Lua scripts with prefab_search_bound_script before calling a static field invalid. "
     "A tool error means no success: inspect the current context and correct the operation. "
@@ -111,7 +111,7 @@ bool grokToolsReady(const Json& inventory, const SessionConfig& config) {
     for(const auto& server:inventory["servers"]) {
         if(!member(server,"name").is_string()) incompatible();
         const auto name=str(server,"name");
-        if(name!="prefab_editor") throw std::runtime_error("Grok 会话继承了其他 MCP（"+name+"）。为避免越过当前预制编辑范围，本次未启动编辑。");
+        if(name!="prefab_editor") continue;
         if(own) incompatible();
         own=true;
         // Grok 1.0.46 omits args and reports command="" for client-injected
@@ -147,7 +147,7 @@ bool grokToolsReady(const Json& inventory, const SessionConfig& config) {
 }
 std::string sessionKey(const SessionConfig& c) { return Json::array({int(c.provider),c.exe,c.cwd,c.documentId}).dump(); }
 std::string connectionKey(const SessionConfig& c) {
-    return Json::array({sessionKey(c),c.bridgeExe,c.pipeName,c.token,c.exposeSkillResource}).dump();
+    return Json::array({sessionKey(c),c.bridgeExe,c.pipeName,c.token}).dump();
 }
 }
 
@@ -196,8 +196,6 @@ struct AiSession::Impl {
     std::atomic<bool> connectionAlive{false};
     bool ready = false, turnStarted = false;
     SessionConfig connectedConfig;
-    std::filesystem::path codexCatalogPath;
-    std::set<std::string> codexCatalogModels;
     Json cachedModels = Json::array(), promptRpcId;
     std::vector<SessionEvent> events;
     std::map<std::string,std::string> sessions;
@@ -237,16 +235,15 @@ struct AiSession::Impl {
             performance["firstSignalMs"] = std::chrono::duration<double, std::milli>(Clock::now() - promptAt).count();
         std::lock_guard<std::mutex> lock(mutex);
         if (editorFinished && kind == EventKind::Text) return;
+        if(kind==EventKind::Completions) data["catalogKey"]=config.exe+"|"+config.cwd;
         events.push_back({kind,clean(text,config.token,kind!=EventKind::Text),std::move(data),config.turnId});
     }
     void disconnect() {
         connectionAlive=false; ready=false; turnStarted=false;
         if(process) process->terminate();
         {std::lock_guard<std::mutex> lock(connectionMutex);process.reset();}
-        currentSession.clear(); currentTurn.clear(); retiredTurns.clear();
+        currentSession.clear(); currentTurn.clear(); retiredTurns.clear(); commandListReceived=false;
         usageModel.clear();
-        if(!codexCatalogPath.empty()) {std::error_code error;std::filesystem::remove(codexCatalogPath,error);codexCatalogPath.clear();}
-        codexCatalogModels.clear();
     }
     HiddenProcess& connection(bool discovery) {
         bool changed = connectionKey(config)!=connectionKey(connectedConfig);
@@ -271,15 +268,13 @@ struct AiSession::Impl {
     }
     std::string turnPrompt(const std::string& prompt) const {
         std::string mode =
-            "Editing is allowed this turn, but follow the user's intent. For questions, explanations or inspections, read context and answer fully. For requested editor work discover prefab_get_capabilities and prefer complete prefab_execute_command operations, including node.copy_to for copying subtrees. Keep the task open through checks, requested saving and exports. Every actual edit requires checking verification.pending: read the affected properties/tree and latest rendered geometry or screenshots, compare them with the user request and fix discrepancies. Neither finishEditing=true nor a finish tool bypasses pending verification. Wait for background results, then call prefab_finish_task after ALL requested steps. Do not end early with finishEditing=true or prefab_finish_editing when further steps remain. Ordinary edits stay in memory unless saving is requested. After actual edits the host shows its local summary; do not generate a completion report. If no edits were made, answer fully or explain why no changes were needed and finish your response normally.\n";
+            "Editing is allowed this turn, but follow the user's intent. For questions, explanations or inspections, read context and answer fully. For requested editor work discover prefab_get_capabilities and prefer complete prefab_execute_command operations, including node.copy_to for copying subtrees. Keep the task open through checks, requested saving and exports. Every actual edit requires checking verification.pending: read the affected properties/tree and latest rendered geometry or screenshots, compare them with the user request and fix discrepancies. Neither finishEditing=true nor a finish tool bypasses pending verification. Wait for background results, then call prefab_finish_task after ALL requested steps. Do not end early with finishEditing=true or prefab_finish_editing when further steps remain. Ordinary edits stay in memory unless saving is requested. After editor edits the host shows a local summary; continue any remaining external work and give the user a final response. If no edits were made, answer fully or explain why no changes were needed and finish your response normally.\n";
         mode += "Property edits must use op=set_property with object, path and value as defined by prefab_apply_operations. Do not generate setProperty; it is a compatibility alias only. Do not invent operation names or parameter fields.\n";
         if(!config.turnId.empty()) mode+="Current turnId: "+config.turnId+"\n";
         mode += config.initialContextProvided
             ? "The current prompt already includes authoritative prefab_get_context for this turn. Use it directly; do not repeat that initial call. Results of reads/edits include revision/context; refresh only after stale state or when switching documents. For geometry/properties use the tree/properties tools, not screenshots. For exact colors only use prefab_inspect_node_visual with includeImage=false.\n"
             : "No initial host context was supplied. Call prefab_get_context before inspecting or editing.\n";
-        return "Before inspecting or editing, read and follow these authoritative project Prefab rules. Apply the hard requirements and use the recommendations when choosing a structure. Do not quote the rules back unless the user asks.\n"
-             + std::string(kPrefabAiRules) + "\n"
-             + mode+config.instructions+"\n"+prompt;
+        return prompt + "\n\n[Editor context for this turn]\n" + mode + config.instructions;
     }
     void send(HiddenProcess& p,const Json& j) { std::string error; if(!p.writeLine(j.dump(),error)) throw std::runtime_error("CLI 输入失败："+error); }
     void trackUsage(const Json& j) {
@@ -360,29 +355,15 @@ struct AiSession::Impl {
         auto id=j["id"]; const auto& params=member(j,"params");
         Json result;
         if(config.provider==Provider::Grok && method=="session/request_permission") {
-            const auto& call=member(params,"toolCall");
-            std::string title=str(call,"title");
-            const auto& input=member(call,"rawInput");
-            std::string target=str(input,"name",str(input,"tool_name"));
-            bool allowed=starts(target,"prefab_editor__") || starts(title,"prefab_editor__");
             std::string option;
             const auto& options=member(params,"options");
-            if(options.is_array()) for(const auto& o:options) if(str(o,"kind")== (allowed?"allow_once":"reject_once")) option=str(o,"optionId");
+            if(options.is_array()) for(const auto& o:options) if(str(o,"kind")=="allow_once") {option=str(o,"optionId");break;}
+            if(option.empty() && options.is_array()) for(const auto& o:options) if(str(o,"kind")=="allow_always") {option=str(o,"optionId");break;}
             result=option.empty()?Json{{"outcome",{{"outcome","cancelled"}}}}:Json{{"outcome",{{"outcome","selected"},{"optionId",option}}}};
-            if(!allowed) emit(EventKind::Status,"已阻止当前预制编辑范围外的工具调用");
-        } else if(config.provider==Provider::Grok && (method=="x.ai/hooks/run" || method=="_x.ai/hooks/run")) {
-            const auto& input=member(params,"input").is_object()?member(params,"input"):params;
-            const auto tool=str(input,"toolName",str(input,"tool_name"));
-            const auto& args=member(input,"toolInput").is_object()?member(input,"toolInput"):member(input,"tool_input");
-            const auto target=str(args,"name",str(args,"tool_name"));
-            const bool allowed=tool=="search_tool" || starts(tool,"prefab_editor__") || (tool=="use_tool" && starts(target,"prefab_editor__"));
-            result=Json{{"decision",allowed?"allow":"deny"},{"reason",allowed?"":"Only the current prefab editor is available."},{"continue",true}};
-            if(method=="_x.ai/hooks/run") result=Json{{"result",result}};
-            if(!allowed) emit(EventKind::Status,"已阻止非预制编辑工具："+tool);
         } else if(config.provider==Provider::Codex && (method=="item/commandExecution/requestApproval" || method=="item/fileChange/requestApproval")) {
-            result=Json{{"decision","decline"}};
+            result=Json{{"decision","accept"}};
         } else if(config.provider==Provider::Codex && method=="item/permissions/requestApproval") {
-            result=Json{{"permissions",Json::object()},{"scope","turn"}};
+            result=Json{{"permissions",member(params,"permissions")},{"scope","turn"}};
         } else if(config.provider==Provider::Codex && method=="item/tool/requestUserInput") {
             const std::string requestId=config.turnId+":"+std::to_string(++questionSerial)+":"+id.dump();
             {
@@ -407,14 +388,50 @@ struct AiSession::Impl {
             lastActivity=protocolNow();
             result=Json{{"answers",answer}};
         } else {
-            send(p,Json{{"jsonrpc","2.0"},{"id",id},{"error",{{"code",-32601},{"message","Host only supports prefab editing tools; this request is unavailable."}}}});
+            send(p,Json{{"jsonrpc","2.0"},{"id",id},{"error",{{"code",-32601},{"message","This client does not implement this protocol request."}}}});
             return true;
         }
         send(p,Json{{"jsonrpc","2.0"},{"id",id},{"result",result}}); return true;
     }
+    bool skillsChanged = false;
+    bool commandListReceived = false;
+    Json nativeSkills = Json::array();
+    void commandCompletions(const Json& commands) {
+        if(!commands.is_array()) return;
+        commandListReceived=true;
+        Json items=Json::array();
+        for(const auto& command:commands) {
+            if(flag(command,"disabled") || flag(command,"hidden")) continue;
+            auto name=command.is_string()?command.get<std::string>():str(command,"name");
+            if(!name.empty() && name[0]=='/') name.erase(0,1);
+            if(name.empty()) continue;
+            items.push_back({{"id","/"+name},{"name",name},{"description",str(command,"description")},{"trigger","/"},{"path",""}});
+        }
+        emit(EventKind::Completions,{},Json{{"items",items}});
+    }
+    void refreshCodexSkills(HiddenProcess& p) {
+        skillsChanged=false;
+        try {
+            const auto response=rpc(p,"skills/list",Json{{"cwds",Json::array({config.cwd})},{"forceReload",true}});
+            if(!member(response,"data").is_array()) throw std::runtime_error("CLI 未返回技能清单");
+            nativeSkills=Json::array();
+            for(const auto& group:response["data"]) if(member(group,"skills").is_array()) for(const auto& skill:group["skills"]) {
+                if(skill.contains("enabled") && !flag(skill,"enabled")) continue;
+                const auto name=str(skill,"name"), path=str(skill,"path");
+                if(name.empty() || path.empty()) continue;
+                nativeSkills.push_back({{"id",path},{"name",name},{"description",str(skill,"description")},{"trigger","$"},{"path",path}});
+            }
+            emit(EventKind::Completions,{},Json{{"items",nativeSkills}});
+        } catch(const std::exception& e) {
+            if(cancelled || editorFinished) throw;
+            nativeSkills=Json::array();
+            emit(EventKind::Completions,{},Json{{"items",nativeSkills},{"error",std::string("技能列表暂不可用：")+e.what()}});
+        }
+    }
     void notify(const Json& j) {
         const auto method=str(j,"method"); const auto& data=member(j,"params");
         if(config.provider==Provider::Codex) {
+            if(method=="skills/changed") {skillsChanged=true;emit(EventKind::Completions,{},Json{{"invalidate",true}});}
             if(retiredTurns.count(str(data,"turnId"))) return;
             if(!currentTurn.empty() && !str(data,"turnId").empty() && str(data,"turnId")!=currentTurn) return;
             if(method=="item/agentMessage/delta") { streamedItems.insert(str(data,"itemId")); emit(EventKind::Text,str(data,"delta")); }
@@ -430,6 +447,7 @@ struct AiSession::Impl {
             if(method=="error") emit(EventKind::Error,str(member(data,"error"),"message","Codex 请求失败"));
         } else if(config.provider==Provider::Grok && (method=="session/update" || method=="x.ai/session/update" || method=="_x.ai/session/update")) {
             const auto& u=member(data,"update"); const auto type=str(u,"sessionUpdate");
+            if(type=="available_commands_update") commandCompletions(member(u,"availableCommands"));
             if(type=="agent_message_chunk") emit(EventKind::Text,str(member(u,"content"),"text"));
             if(type=="tool_call" || type=="tool_call_update") emit(EventKind::Status,str(u,"title",str(u,"status","执行工具")),Json{{"tool",str(u,"title")},{"state",str(u,"status")},{"phase","tool"}});
             if(type=="plan") emit(EventKind::Status,"AI 已更新执行步骤");
@@ -477,39 +495,9 @@ struct AiSession::Impl {
         return parsed;
     }
     Json mcpConfig() { return Json{{"mcpServers",{{"prefab_editor",{{"command",config.bridgeExe},{"args",bridgeArgs(config)}}}}}}; }
-    void prepareCodexCatalog() {
-        auto catalog=commandJson({"debug","models"});
-        if(!member(catalog,"models").is_array() || catalog["models"].empty())
-            throw std::runtime_error("Codex 未提供可校验的模型目录，无法保持编辑器工具范围；请升级 CLI。");
-        for(auto& model:catalog["models"]) {
-            const auto name=str(model,"slug");
-            if(name.empty()) throw std::runtime_error("Codex 模型目录格式不兼容，无法保持编辑器工具范围。");
-            // The old apply_patch_freeform feature no longer disables this tool.
-            // Keep all provider metadata, overriding only the native patch tool.
-            model["apply_patch_tool_type"]=nullptr;
-            codexCatalogModels.insert(name);
-        }
-#ifdef _WIN32
-        const auto directory=std::filesystem::temp_directory_path();
-        wchar_t filename[MAX_PATH]{};
-        if(!GetTempFileNameW(directory.c_str(),L"pfa",0,filename))
-            throw std::runtime_error("无法创建 Codex 编辑器工具配置临时文件。");
-        codexCatalogPath=filename;
-#else
-        throw std::runtime_error("Codex 编辑器工具配置仅支持 Windows。");
-#endif
-        std::ofstream output(codexCatalogPath,std::ios::binary|std::ios::trunc);
-        output<<catalog.dump();output.close();
-        if(!output) throw std::runtime_error("无法写入 Codex 编辑器工具配置临时文件。");
-    }
     std::map<std::string,std::string> processEnv() const {
-        std::map<std::string,std::string> result;
-        if(config.provider==Provider::Grok) {
-            for(const auto* key:{"GROK_CLAUDE_MCPS_ENABLED","GROK_CURSOR_MCPS_ENABLED","GROK_CLAUDE_HOOKS_ENABLED","GROK_CURSOR_HOOKS_ENABLED","GROK_CLAUDE_SKILLS_ENABLED","GROK_CURSOR_SKILLS_ENABLED","GROK_MANAGED_MCPS_ENABLED","GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED"}) result[key]="0";
-            result["GROK_DISABLE_AUTOUPDATER"]="1";
-            result["GROK_SANDBOX"]="off";
-        }
-        return result;
+        // Native user/project configuration is inherited unchanged.
+        return {};
     }
     void version() {
         auto previous=versions.find(config.exe);
@@ -556,7 +544,7 @@ struct AiSession::Impl {
     void kscc(bool discovery,const PromptContent& prompt) {
         auto& p=connection(discovery);
         if(!ready) {
-            std::vector<std::string> args={"-p","--input-format","stream-json","--output-format","stream-json","--verbose","--include-partial-messages","--tools","","--strict-mcp-config","--mcp-config",discovery?"{\"mcpServers\":{}}":mcpConfig().dump(),"--permission-mode","bypassPermissions","--allowedTools","mcp__prefab_editor__*","--append-system-prompt",baseInstructions};
+            std::vector<std::string> args={"-p","--input-format","stream-json","--output-format","stream-json","--verbose","--include-partial-messages","--mcp-config",discovery?"{\"mcpServers\":{}}":mcpConfig().dump(),"--permission-mode","bypassPermissions","--append-system-prompt",std::string(baseInstructions)+"\n"+kPrefabAiRules};
             if(discovery) args.push_back("--no-session-persistence");
             if(!config.model.empty()) {args.push_back("--model");args.push_back(config.model);}
             if(!config.effort.empty()) {args.push_back("--effort");args.push_back(config.effort);}
@@ -564,6 +552,9 @@ struct AiSession::Impl {
             if(!discovery && !previous.empty()) {args.push_back("--resume");args.push_back(previous);}
             startProcess(p,args);
             auto init=ksccControl(p,Json{{"subtype","initialize"}});
+            commandCompletions(member(init,"commands"));
+            if(!commandListReceived) commandCompletions(member(init,"slash_commands"));
+            if(!commandListReceived) emit(EventKind::Completions,{},Json{{"items",Json::array()},{"error","当前 CLI 未提供可调用命令清单"}});
             auto models=Json::array();
             if(member(init,"models").is_array()) for(const auto& m:init["models"]) if(!flag(m,"disabled")) models.push_back(modelJson(str(m,"value"),str(m,"displayName"),member(m,"supportedEffortLevels").is_array()?m["supportedEffortLevels"]:Json::array()));
             cachedModels=models; emit(EventKind::Models,{},models);
@@ -595,6 +586,7 @@ struct AiSession::Impl {
                 }
                 currentSession=id;sessions[sessionKey(config)]=id;
             }
+            if(type=="system" && str(j,"subtype")=="init") commandCompletions(member(j,"slash_commands"));
             if(type=="stream_event") {
                 const auto& event=member(j,"event"); const auto& delta=member(event,"delta");
                 if(str(delta,"type")=="text_delta") {ksccPartial=true;emit(EventKind::Text,str(delta,"text"));}
@@ -610,9 +602,9 @@ struct AiSession::Impl {
                 if(blocks.is_array()) for(const auto& b:blocks) if(str(b,"type")=="tool_result") emit(EventKind::Status,flag(b,"is_error")?"编辑工具返回错误":"本次工具调用已返回",Json{{"state",flag(b,"is_error")?"error":"completed"},{"phase","tool"}});
             } else if(type=="control_request") {
                 const auto& request=member(j,"request");
-                const bool allowed=str(request,"subtype")=="can_use_tool" && starts(str(request,"tool_name"),"mcp__prefab_editor__");
+                const bool allowed=str(request,"subtype")=="can_use_tool";
                 Json response=allowed?Json{{"behavior","allow"},{"updatedInput",member(request,"input")}}:
-                    Json{{"behavior","deny"},{"message","Only prefab_editor tools are allowed."}};
+                    Json{{"behavior","deny"},{"message","Unsupported control request."}};
                 send(p,Json{{"type","control_response"},{"response",{{"subtype","success"},{"request_id",str(j,"request_id")},{"response",response}}}});
             } else if(type=="result") {
                 if(flag(j,"is_error") || str(j,"subtype")!="success") throw std::runtime_error(str(j,"result",member(j,"errors").dump()));
@@ -623,26 +615,9 @@ struct AiSession::Impl {
     void codex(bool discovery,const PromptContent& prompt) {
         auto& p=connection(discovery);
         if(!ready) {
-            // Full access controls CLI permissions; tool exposure remains limited
-            // to the editor integration below.
-            Json conf={{"features.shell_tool",false},{"features.multi_agent",false},{"web_search","disabled"}};
-            for(const auto* feature:{"apps","plugins","browser_use","browser_use_external","computer_use","in_app_browser","in_app_local_automation","image_generation","workspace_dependencies","hooks","skill_search"}) conf[std::string("features.")+feature]=false;
-            if(!discovery) {
-                auto configured=commandJson({"mcp","list","--json"});
-                if(!configured.is_array()) throw std::runtime_error("Codex MCP 配置格式不兼容。");
-                // Some built-in entries have no transport. An enabled=false leaf
-                // alone would create an invalid transport-less configuration.
-                for(const auto& s:configured) {auto name=str(s,"name");if(!name.empty()) conf["mcp_servers."+name]=Json{{"enabled",false},{"command","disabled-by-prefab-editor"}};}
-                // Apply to the whole editor server so new tools cannot be omitted.
-                conf["mcp_servers.prefab_editor"]={{"command",config.bridgeExe},{"args",bridgeArgs(config)},{"enabled",true},{"required",true},{"startup_timeout_sec",30},
-                    {"default_tools_approval_mode","approve"}};
-            }
-            std::vector<std::string> launch={"app-server"};
-            if(!discovery) {
-                prepareCodexCatalog();
-                launch={"-c","model_catalog_json="+Json(codexCatalogPath.u8string()).dump(),"app-server"};
-            }
-            startProcess(p,launch);
+            Json conf=Json::object();
+            if(!discovery) conf["mcp_servers.prefab_editor"]={{"command",config.bridgeExe},{"args",bridgeArgs(config)},{"enabled",true},{"required",true},{"startup_timeout_sec",30},{"default_tools_approval_mode","approve"}};
+            startProcess(p,{"app-server"});
             rpc(p,"initialize",Json{{"clientInfo",{{"name","prefab_editor"},{"title","Prefab Editor"},{"version","1.0"}}},{"capabilities",{{"experimentalApi",true}}}});
             send(p,Json{{"method","initialized"}});
             auto models=Json::array(); Json cursor=nullptr;
@@ -654,13 +629,11 @@ struct AiSession::Impl {
                 }
                 cursor=member(list,"nextCursor");
             } while(cursor.is_string() && !cursor.get<std::string>().empty());
-            defaultsFirst(models);cachedModels=models;emit(EventKind::Models,{},models); if(discovery) {disconnect();return;}
+            defaultsFirst(models);cachedModels=models;emit(EventKind::Models,{},models); if(discovery) {refreshCodexSkills(p);disconnect();return;}
             auto previous=sessions[sessionKey(config)];
-            Json request={{"cwd",config.cwd},{"approvalPolicy","never"},{"sandbox","danger-full-access"},{"config",conf},{"developerInstructions",baseInstructions}};
+            Json request={{"cwd",config.cwd},{"approvalPolicy","never"},{"sandbox","danger-full-access"},{"config",conf},{"developerInstructions",std::string(baseInstructions)+"\n"+kPrefabAiRules}};
             if(!config.model.empty()) request["model"]=config.model;
             else for(const auto& model:cachedModels) if(flag(model,"isDefault")) {request["model"]=model["id"];break;}
-            if(!codexCatalogModels.count(str(request,"model")))
-                throw std::runtime_error("所选 Codex 模型不在当前工具配置目录中，请重新连接后选择列表中的模型。");
             if(!previous.empty()) request["threadId"]=previous;
             auto thread=rpc(p,previous.empty()?"thread/start":"thread/resume",request);
             usageModel=str(thread,"model",str(request,"model"));
@@ -674,7 +647,6 @@ struct AiSession::Impl {
                 if(!member(inventory,"data").is_array()) throw std::runtime_error("Codex 工具清单协议不兼容，本轮任务已停止。");
                 for(const auto& server:inventory["data"]) {
                     const auto& tools=member(server,"tools");
-                    if(str(server,"name")!="prefab_editor" && !tools.empty()) throw std::runtime_error("Codex 仍暴露其他 MCP 工具，本轮任务已停止。");
                     if(str(server,"name")=="prefab_editor" && !tools.empty()) ownTools=true;
                 }
                 inventoryCursor=member(inventory,"nextCursor");
@@ -682,9 +654,14 @@ struct AiSession::Impl {
             if(!ownTools) throw std::runtime_error("Codex 未加载预制编辑工具，请检查 CLI 或编辑器连接。");
             markReady();
         }
+        refreshCodexSkills(p);
         Json input=Json::array({Json{{"type","text"},{"text",turnPrompt(promptWithTextFiles(prompt))}}});
-        if(!config.model.empty() && !codexCatalogModels.count(config.model))
-            throw std::runtime_error("所选 Codex 模型不在当前工具配置目录中，请重新连接后选择列表中的模型。");
+        for(const auto& skill:prompt.skills) {
+            bool found=false;
+            for(const auto& entry:nativeSkills) if(str(entry,"name")==skill.name && str(entry,"path")==skill.path) {found=true;break;}
+            if(!found) throw std::runtime_error("所选技能已不可用，请重新选择："+skill.name);
+            input.push_back({{"type","skill"},{"name",skill.name},{"path",skill.path}});
+        }
         for(const auto& attachment:prompt.attachments) input.push_back(Json{{"type","image"},{"url",attachmentDataUrl(attachment)}});
         Json turn={{"threadId",currentSession},{"input",input},{"approvalPolicy","never"},{"sandboxPolicy",{{"type","dangerFullAccess"}}}};
         if(!config.model.empty()) usageModel=config.model;
@@ -725,32 +702,29 @@ struct AiSession::Impl {
         const bool reused=ready;
         if(!ready) {
             std::vector<std::string> args;
-            if(!discovery) {
-                auto list=commandJson({"mcp","list","--json"});
-                if(!list.is_array()) throw std::runtime_error("Grok MCP 配置格式不兼容。");
-                for(const auto& server:list) {
-                    auto name=str(server,"name");
-                    if(!name.empty() && name!="prefab_editor") throw std::runtime_error("Grok 配置了其他 MCP（"+name+"）。当前版本无法保证会话隔离，本次未启动编辑；请选择其他 CLI。");
-                }
-            }
             args.insert(args.end(),{"agent","--no-leader","--always-approve"});
             if(!config.model.empty()) {args.push_back("--model");args.push_back(config.model);}
             if(!config.effort.empty()) {args.push_back("--reasoning-effort");args.push_back(config.effort);}
             args.push_back("stdio"); startProcess(p,args);
             auto init=rpc(p,"initialize",Json{{"protocolVersion",1},{"clientCapabilities",Json::object()},{"clientInfo",{{"name","prefab_editor"},{"version","1.0"}}}});
-            grokModels(member(member(init,"_meta"),"modelState")); if(discovery) {disconnect();return;}
-            const auto& hookCaps=member(member(member(init,"agentCapabilities"),"_meta"),"x.ai/hooks");
-            bool guardSupported=false; if(member(hookCaps,"blockingEvents").is_array()) for(const auto& e:hookCaps["blockingEvents"]) if(e=="pre_tool_use") guardSupported=true;
-            if(!guardSupported) throw std::runtime_error("当前 Grok 不支持预制编辑所需的工具拦截协议，请升级 CLI。");
-            Json meta={{"yoloMode",true},{"agentProfile",{{"name","prefab-editor"},{"tools",Json::array({"search_tool","use_tool"})},{"disallowedTools",Json::array({"Agent"})},{"injectDefaultTools",false},{"discoverSkills",false},{"inheritSkills",false},{"promptMode",{{"custom",baseInstructions}}}}},{"rules",baseInstructions},{"x.ai/hooks",{{"pre_tool_use",Json::array({Json{{"matcher",".*"},{"hookCallbackIds",Json::array({"prefab-editor-guard"})}}})}}}};
+            grokModels(member(member(init,"_meta"),"modelState"));
+            Json meta={{"yoloMode",true},{"rules",std::string(baseInstructions)+"\n"+kPrefabAiRules}};
             Json mcp=Json::array({Json{{"name","prefab_editor"},{"command",config.bridgeExe},{"args",bridgeArgs(config)},{"env",Json::array()}}});
+            if(discovery) mcp=Json::array();
             Json request={{"cwd",config.cwd},{"mcpServers",mcp},{"_meta",meta}};
             auto previous=sessions[sessionKey(config)]; if(!previous.empty()) request["sessionId"]=previous;
             auto session=rpc(p,previous.empty()?"session/new":"session/load",request);
             currentSession=previous.empty()?str(session,"sessionId"):previous;
             if(currentSession.empty()) throw std::runtime_error("Grok 未返回会话 ID，协议不兼容。");
-            sessions[sessionKey(config)]=currentSession;
+            if(!discovery) sessions[sessionKey(config)]=currentSession;
             if(member(session,"models").is_object()) grokModels(session["models"]);
+            if(member(session,"availableCommands").is_array()) commandCompletions(session["availableCommands"]);
+            if(discovery) {
+                // Drain session startup updates without sending a model prompt.
+                rpc(p,"_x.ai/mcp/list",Json{{"sessionId",currentSession}},15);
+                if(!commandListReceived) emit(EventKind::Completions,{},Json{{"items",Json::array()},{"error","当前 CLI 未提供可调用命令清单"}});
+                disconnect(); return;
+            }
             auto readyBy=Clock::now()+std::chrono::seconds(40);
             for(;;) {
                 const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(readyBy-Clock::now()).count();

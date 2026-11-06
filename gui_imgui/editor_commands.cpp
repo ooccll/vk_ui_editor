@@ -302,7 +302,7 @@ ordered_json searchBoundScripts(const inspector::EditDocument& document, const s
 }
 }
 
-ordered_json editorToolSchemas(bool includeSkillResource) {
+ordered_json editorToolSchemas() {
     const ordered_json text = {{"type", "string"}}, integer = {{"type", "integer"}, {"minimum", 0}};
     const auto ref = objectSchema({{"id", integer}, {"token", integer}}, {"id", "token"});
     const ordered_json mutationRef = {{"oneOf", {ref, objectSchema({{"alias", text}}, {"alias"})}}};
@@ -360,8 +360,7 @@ ordered_json editorToolSchemas(bool includeSkillResource) {
     add("prefab_inspect_node_visual", "Inspect one node's rendered and source visual data. Returns deterministic RGB/HEX samples, geometry and source metadata. The returned image is an original-size image when it fits the transport budget, otherwise a bounded overview. For reference-image nodes, pass region={x,y,width,height} in original image pixels to read a native-resolution detail crop; keep each side at most 2048 pixels and request smaller regions when needed. Use structured geometry for layout and the image for visual details.",
         objectSchema({{"documentId", text}, {"object", ref}, {"sample", sample}, {"region", region},
             {"includeImage", {{"type", "boolean"}, {"default", true}, {"description", "Set false for exact colors/metadata only; omit PNG encoding and transfer. Use true for reference image/region visual details."}}}}, {"object"}));
-    if (includeSkillResource) add("prefab_read_skill_resource", "Read a UTF-8 text resource within a skill selected for this turn. Copy skillPath from context.skills (either its path or the skill directory is accepted); path must be relative to that skill directory. This tool never executes scripts.",
-        objectSchema({{"skillPath", text}, {"path", text}}, {"skillPath", "path"}));
+
     add("prefab_search_bound_script", "Search literal text in Lua scripts bound by the current Prefab. Omit scriptPath to search all bound scripts. This is read-only and never executes code; use it to verify runtime behavior before reporting static component fields as errors.",
         objectSchema({{"documentId", text}, {"scriptPath", text}, {"query", text}, {"contextLines", {{"type", "integer"}, {"minimum", 0}, {"maximum", 4}, {"default", 2}}},
             {"maxMatches", {{"type", "integer"}, {"minimum", 1}, {"maximum", 100}, {"default", 50}}}}, {"query"}));
@@ -390,7 +389,7 @@ void EditorCommands::bind(std::shared_ptr<inspector::EditDocument> document, std
     changes_ = ordered_json::array();
     verification_.clear(); referenceReviews_.clear();
     turnId_.clear(); permission_ = Permission::AutoEdit;
-    selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
+    pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
     if (finished_ || document_ != document || (document && boundDocumentId_ != document->identity())) {
         receipts_.clear(); counts_.clear(); propertyTargets_.clear();
     }
@@ -438,15 +437,26 @@ void EditorCommands::detachDocument(const std::string& documentId) {
     }
     documentBindings_.erase(documentId);
 }
+void EditorCommands::externalDocumentChanged(const std::string& id) {
+    auto found=documentBindings_.find(id);
+    if(found==documentBindings_.end() || !found->second.document) return;
+    found->second.selectedNodes.clear(); found->second.selectedTokens.clear();
+    if(id==boundDocumentId_) {selectedNodes_.clear();selectedTokens_.clear();}
+    verification_.externalChanged(found->second.document);
+    referenceReviews_.externalChanged(id);
+    finishedDocuments_.erase(id); completionByDocument_.erase(id); finishArgumentsByDocument_.erase(id);
+    finished_=taskFinished_=false; completion_=ordered_json(); finishArguments_=ordered_json();
+    receipts_.clear(); resolvedTargets_.clear(); pendingApproval_=ordered_json(); approvedArguments_=ordered_json();
+}
 
 void EditorCommands::setDocumentCallbacks(DocumentCallback list, DocumentCallback open, DocumentCallback wait) {
     listDocumentsCallback = std::move(list);
     openDocumentCallback = std::move(open);
     waitDocumentCallback = std::move(wait);
 }
-void EditorCommands::configureTurn(std::string turnId, Permission permission, std::vector<SkillEntry> selectedSkills) {
+void EditorCommands::configureTurn(std::string turnId, Permission permission) {
     if (turnId.empty()) throw std::invalid_argument("生产 AI 轮次标识不能为空");
-    turnId_ = std::move(turnId); permission_ = permission; selectedSkills_ = std::move(selectedSkills);
+    turnId_ = std::move(turnId); permission_ = permission;
     resolvedTargets_.clear();
     extendedTask_ = taskFinished_ = false;
     changes_ = ordered_json::array();
@@ -467,7 +477,7 @@ void EditorCommands::clear() {
     extendedTask_ = taskFinished_ = false;
     changes_ = ordered_json::array();
     verification_.clear(); referenceReviews_.clear();
-    turnId_.clear(); selectedSkills_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
+    turnId_.clear(); pendingApproval_ = ordered_json(); approvedArguments_ = ordered_json();
     permission_ = Permission::AutoEdit;
     finished_ = false; completion_ = ordered_json(); finishArguments_ = ordered_json();
     finishedDocuments_.clear(); completionByDocument_.clear(); finishArgumentsByDocument_.clear(); counts_.clear(); propertyTargets_.clear();
@@ -498,7 +508,6 @@ void EditorCommands::seal() {
     finishArgumentsByDocument_[boundDocumentId_] = finishArguments_;
     finished_ = !documentBindings_.empty() && std::all_of(documentBindings_.begin(), documentBindings_.end(),
         [&](const auto& item) { return finishedDocuments_.count(item.first) != 0; });
-    if (finished_) selectedSkills_.clear();
 }
 ordered_json EditorCommands::finish(const ordered_json& args) {
     require(stringField(args, "documentId") == boundDocumentId_, "wrong_document", "目标文档不匹配");
@@ -518,8 +527,6 @@ ordered_json EditorCommands::context() const {
     result["turnId"] = turnId_; result["mode"] = "execute"; result["permission"] = permissionName(permission_);
     result["boundScripts"] = boundScriptInfo(*document_, boundScripts(*document_));
     result["verification"] = verificationStatus(boundDocumentId_);
-    result["skills"] = ordered_json::array();
-    for (const auto& skill : selectedSkills_) result["skills"].push_back({{"name", skill.name}, {"description", skill.description}, {"path", skill.path}});
     const auto references = referenceNodeList(referenceNodes, document_->identity());
     for (size_t i = 0; i < selectedNodes_.size(); ++i) {
         const int id = selectedNodes_[i];
@@ -723,7 +730,7 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
     if(registrationAttempt)referenceReviews_.beginRegistration(registrationDocument);
     require(args.contains("parameters"),"invalid_arguments","缺少 parameters");
     auto commandSchema=(*definition)["inputSchema"];
-    if(command=="property.apply")for(const auto& tool:editorToolSchemas(false))if(tool["name"]=="prefab_apply_operations")commandSchema["properties"]["operations"]=tool["inputSchema"]["properties"]["operations"];
+    if(command=="property.apply")for(const auto& tool:editorToolSchemas())if(tool["name"]=="prefab_apply_operations")commandSchema["properties"]["operations"]=tool["inputSchema"]["properties"]["operations"];
     try { validateCommandValue(args["parameters"],commandSchema); }
     catch(const std::exception& e){
         if(registrationAttempt)referenceReviews_.registrationError(registrationDocument,{{"code","invalid_arguments"},{"message",e.what()}});
@@ -967,7 +974,7 @@ ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_jso
                 if(item["requiresDocument"].get<bool>()&&!std::any_of(documentBindings_.begin(),documentBindings_.end(),[](const auto& entry){return entry.second.document&&entry.second.document->hasDocument();})) {
                     item["available"]=false;item["unavailableReason"]="需要先打开或新建目标预制";
                 }
-                if(item["command"]=="property.apply")for(const auto& tool:editorToolSchemas(false))if(tool["name"]=="prefab_apply_operations")item["inputSchema"]["properties"]["operations"]=tool["inputSchema"]["properties"]["operations"];
+                if(item["command"]=="property.apply")for(const auto& tool:editorToolSchemas())if(tool["name"]=="prefab_apply_operations")item["inputSchema"]["properties"]["operations"]=tool["inputSchema"]["properties"]["operations"];
                 if(!args.contains("category")&&!args.contains("command"))item.erase("inputSchema");
                 list.push_back(std::move(item));
             }
@@ -983,7 +990,7 @@ ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_jso
             require(bool(taskCallback),"unavailable","任务服务未连接");
             auto result=taskCallback({{"tool",tool},{"arguments",args}});
             if(tool=="prefab_finish_task" && result.value("ok",false)) {
-                taskFinished_=finished_=true; selectedSkills_.clear();
+                taskFinished_=finished_=true;
                 completion_={{"ok",true},{"editingFinished",true},{"turnId",turnId_},{"summary",summary()}};
             }
             return result;
@@ -1063,16 +1070,6 @@ ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_jso
         require(args.is_object(), "invalid_arguments", "参数必须为 JSON 对象");
         auto result = context();
         if (tool == "prefab_get_context") return result;
-        if (tool == "prefab_read_skill_resource") {
-            require(!selectedSkills_.empty(), "skill_not_selected", "本轮未选择技能资料，无法读取技能文件；请先在对话中选择技能。");
-            std::string text, error;
-            if (!SkillCatalog::readResource(selectedSkills_, stringField(args, "skillPath"), stringField(args, "path"), text, error)) {
-                std::string available;
-                for (const auto& skill : selectedSkills_) available += (available.empty() ? "" : "；") + skill.path;
-                throw CommandError("skill_resource_denied", error + "。本轮可用 skillPath：" + available);
-            }
-            result["text"] = std::move(text); return result;
-        }
         if (tool == "prefab_search_bound_script") return searchBoundScripts(*document_, cwd_, args);
         if (tool == "prefab_ask_user") {
             const auto question = stringField(args, "question");

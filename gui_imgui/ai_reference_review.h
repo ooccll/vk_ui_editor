@@ -19,6 +19,14 @@ public:
     using Callback=std::function<ordered_json(const ordered_json&)>;
     using Stamp=std::function<std::string(const std::string&)>;
     void clear(){reviews_.clear();pendingRegistrations_.clear();layoutReads_.clear();serial_=evidence_=0;}
+    void externalChanged(const std::string& document) {
+        bool hadReview=false;
+        for(auto it=reviews_.begin();it!=reviews_.end();) {
+            if(it->second.document==document) {hadReview=true;it=reviews_.erase(it);} else ++it;
+        }
+        layoutReads_.erase(document);
+        if(hadReview) pendingRegistrations_[document]={{"message","预制已外部重载，请重新登记参考图复核"}};
+    }
     void beginRegistration(const std::string& document){pendingRegistrations_[document]=ordered_json();}
     bool registrationPending(const std::string& document)const{return pendingRegistrations_.count(document)!=0;}
     void registrationError(const std::string& document,const ordered_json& error){pendingRegistrations_[document]=error;}
