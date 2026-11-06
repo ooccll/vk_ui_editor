@@ -259,10 +259,24 @@ def main():
     assert pages(searched)[2]["search"] == "Original" and Path(pages(searched)[2]["current"]) == WORKING
 
     search_state = OUT / "search_session.json"
-    run(exe, "save_search", search_actions + [{"frame": 12, "op": "save-session"}], index=index, state=search_state)
+    saved_search = run(exe, "save_search", search_actions + [{"frame": 12, "op": "save-session"}], index=index, state=search_state)
+    assert pages(saved_search)[1]["search"] == "Other" and pages(saved_search)[2]["search"] == "Original"
+    assert [Path(path) for path in pages(saved_search)[1]["results"]] == [OTHER]
+    for page in json.loads(search_state.read_text(encoding="utf-8"))["workspaces"]:
+        assert page["result_mode"] == "directory"
+        assert not any(page.get(key) for key in ("search", "executed_query", "structure", "function", "similar_source"))
     restored_search = run(exe, "restore_search", state=search_state, restore=True, reset=False)
-    assert pages(restored_search)[1]["search"] == "Other" and Path(restored_search["current"]) == OTHER
-    assert [Path(path) for path in pages(restored_search)[1]["results"]] == [OTHER]
+    assert pages(restored_search)[1]["search"] == "" and Path(restored_search["current"]) == OTHER
+    assert {Path(path) for path in pages(restored_search)[1]["results"]} == {WORKING, OTHER}
+
+    filter_state = OUT / "filter_session.json"
+    filtered = run(exe, "save_keeps_live_filter", [
+        {"frame": 2, "op": "search", "query": ""}, {"frame": 4, "op": "save-session"}],
+        index=index, state=filter_state, extra=["--struct-kw", "滚动区"])
+    assert pages(filtered)[1]["structure"] == "滚动区" and pages(filtered)[1]["result_mode"] == "query"
+    assert not pages(filtered)[1]["results"]
+    stored_filter = json.loads(filter_state.read_text(encoding="utf-8"))["workspaces"][0]
+    assert not stored_filter.get("structure") and stored_filter["result_mode"] == "directory"
 
     task_actions = [{"frame": 2, "op": "rebuild-index"}, {"frame": 3, "op": "export-slices"},
                     {"frame": 4, "op": "new-tab"}, {"frame": 6, "op": "directory", "path": str(OTHER_ROOT)},

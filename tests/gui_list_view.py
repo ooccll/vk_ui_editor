@@ -300,9 +300,10 @@ def initialization_tests(exe):
     config["workspaces"][0].update(result_mode="query", search="One", executed_query="One")
     filtered_state = OUT / "filtered_reveal_session.json"
     filtered_state.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
-    filtered = run(exe, "current_outside_filtered_results", state=filtered_state, restore=True)
+    filtered = run(exe, "restore_clears_filter_and_reveals_current", state=filtered_state, restore=True)
     assert Path(filtered["current"]).resolve() == target.resolve()
-    assert not filtered["expandedDirectories"] and filtered["listSelection"] == -1 and filtered["listScroll"][0] == 0
+    assert filtered["expandedDirectories"] == ["ZZ"] and filtered["listSelection"] >= 0
+    assert is_visible(filtered, "result:Item050") and not filtered["directoryRevealPending"]
 
     config["workspaces"][0].update(result_mode="directory", search="", executed_query="", current=str(PREFABS / "Missing.prefab"))
     missing_state = OUT / "missing_reveal_session.json"

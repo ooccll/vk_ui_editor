@@ -250,18 +250,53 @@ def functional_tests(runner, assets):
                              capture_output=True, timeout=60)
     (OUT / "build_index.log").write_bytes(process.stdout + process.stderr)
     assert process.returncode == 0, str(OUT / "build_index.log")
-    search_state = copy.deepcopy(state)
-    for page in search_state["workspaces"]:
-        page.update(index_path=str(index), index_explicit=True)
-    search_state["workspaces"][1].update(result_mode="query", search="LoadingNeedle_768195",
-                                          executed_query="LoadingNeedle_768195")
-    searched = runner.run("restore_query_without_directory_scan", search_state, [ready(1, 2), activate(2, 2)])
-    assert pages(searched)[2]["result_mode"] == "query"
-    assert [Path(value) for value in pages(searched)[2]["results"]] == [second]
-    search_state["workspaces"][1].update(result_mode="similar", search="", executed_query="", similar_source=str(first))
-    similar = runner.run("similar_source_without_rendering", search_state, [ready(1, 2), activate(2, 2)])
-    assert pages(similar)[2]["result_mode"] == "similar" and Path(similar["current"]) == second
-    assert pages(similar)[2]["similar_source"] == str(first)
+    # Old sessions must show all prefabs even when a tree was displaying filtered
+    # results. Include a newly copied file absent from the saved search index.
+    copied = root / "dx/PanelGooseDuckIdentityPop.prefab"
+    write(copied, json.loads(first.read_text(encoding="utf-8")))
+    search_keys = ("search", "executed_query", "structure", "function", "similar_source")
+    old_searches = [
+        dict(result_mode="query", structure="滚动区"),
+        dict(result_mode="query", search="Unsubmitted draft", executed_query="LoadingNeedle_768195"),
+        dict(result_mode="sprite", search="image_000", executed_query="image_000"),
+        dict(result_mode="similar", similar_source=str(first)),
+        dict(result_mode="query", function="按钮"),
+    ]
+    search_state = state_for(root, [first, second, first, second, first])
+    for i, page in enumerate(search_state["workspaces"]):
+        page.update(index_path=str(index), index_explicit=True, **old_searches[i])
+        page.update(list_view="directory" if i % 2 == 0 else "flat")
+    searched = runner.run("restart_discards_all_search_modes", search_state,
+                          [ready(i, i) for i in range(1, 6)] + [activate(7, 2), activate(9, 1)])
+    assert searched["activeWorkspace"] == 1 and Path(searched["current"]) == first
+    assert [page["id"] for page in searched["workspaces"]] == [1, 2, 3, 4, 5]
+    expected_paths = set(root.rglob("*.prefab"))
+    for before, after in zip(search_state["workspaces"], searched["workspaces"]):
+        assert after["ready"] and after["result_mode"] == "directory"
+        assert not any(after.get(key) for key in search_keys)
+        assert {Path(path) for path in after["results"]} == expected_paths
+        assert after["current"] == before["current"] and after["list_view"] == before["list_view"]
+
+    # An unavailable background document keeps its pending restore record. Saving
+    # before it can load must not persist that record's obsolete search state.
+    pending = OUT / "pending_project/assets/Prefab/Pending.prefab"
+    pending.unlink(missing_ok=True)
+    pending_state = state_for(root, [first, pending])
+    pending_state["workspaces"][1].update(old_searches[0], prefab_root=str(pending.parent), list_view="directory")
+    saved_pending = runner.run("save_unloaded_search_page", pending_state,
+                               [{"frame": 1, "op": "save-session"}], frames=2)
+    assert not pages(saved_pending)[2]["ready"]
+    on_disk = json.loads((OUT / "save_unloaded_search_page/state.json").read_text(encoding="utf-8"))
+    assert on_disk["workspaces"][1]["current"] == str(pending)
+    for page in on_disk["workspaces"]:
+        assert page["result_mode"] == "directory" and not any(page.get(key) for key in search_keys)
+    write(pending, json.loads(first.read_text(encoding="utf-8")))
+    restarted = runner.run("restart_previously_unloaded_page", on_disk, [ready(1, 2), activate(2, 2)])
+    assert pages(restarted)[2]["ready"] and Path(restarted["current"]) == pending
+    assert pages(restarted)[2]["list_view"] == "directory"
+    assert {Path(path) for path in pages(restarted)[2]["results"]} == {pending}
+    assert not any(pages(restarted)[2].get(key) for key in search_keys)
+    copied.unlink()
 
     # A fresh project key prevents a pre-existing user cache from making this a
     # no-op. The index is scheduled by publishing the new page, never by the test.

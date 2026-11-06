@@ -24,6 +24,19 @@ std::string guiStatePath(const WorkspaceState& st) {
 
 static std::string legacyGuiStatePath() { return exeDir() + "/gui_state.json"; }
 
+// Search is transient within a running session. Normalize only the disk-state
+// copy so saving never clears live tabs, including tabs still being loaded.
+static void clearPersistedSearch(ordered_json& doc) {
+    auto workspaces = doc.find("workspaces");
+    if (workspaces == doc.end() || !workspaces->is_array()) return;
+    for (auto& workspace : *workspaces) {
+        if (!workspace.is_object()) continue;
+        for (const auto* key : {"search", "executed_query", "structure", "function", "similar_source"})
+            workspace.erase(key);
+        workspace["result_mode"] = "directory";
+    }
+}
+
 void loadGuiState(Application& app, WorkspaceState& st, bool preferencesOnly ) {
     if (st.disableState) return;
     std::string path = guiStatePath(st);
@@ -62,6 +75,7 @@ void loadGuiState(Application& app, WorkspaceState& st, bool preferencesOnly ) {
     if (app.sessionReady) app.session.inspectorLanguage = pr::strOr(pr::member(doc, "inspector_language"), "en") == "zh"
         ? inspector::InspectorLanguage::Chinese : inspector::InspectorLanguage::English;
     if (preferencesOnly) return;
+    clearPersistedSearch(doc); // Also discard filters saved by older versions.
     if (app.sessionReady) app.session.lastSfxRoot = pr::strOr(pr::member(doc, "sfx_client_root"), "");
     if (app.sessionReady && pr::member(doc, "version") == 2 && doc.contains("workspaces") && doc["workspaces"].is_array()) {
         app.session.restoreState = doc;
@@ -90,6 +104,7 @@ void loadGuiState(Application& app, WorkspaceState& st, bool preferencesOnly ) {
 void saveGuiState(Application& app, const WorkspaceState& st) {
     if (st.disableState) return;
     ordered_json doc = sessionStateJson(app, st);
+    clearPersistedSearch(doc);
     doc["game_font"] = {{"style", app.gameFont.style}, {"directory", app.gameFont.directory}};
     doc["atlas_tools"] = atlas::preferences();
     doc["ai"] = aiPreferences(app);
