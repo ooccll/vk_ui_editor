@@ -56,11 +56,12 @@ def main():
     changed = run("changed", True, playback + [{"frame": 24, "op": "inspect", "id": 3}])
     assert not changed["sfx"]["hasFrame"] and changed["sfx"]["engineReady"], changed["sfx"]
     assert changed["imageHash"] == idle["imageHash"]
-    warm = [{"frame": 4, "op": "wait", "ms": 3500}, {"frame": 8, "op": "wait", "ms": 2000}]
+    # Each isolated worker may compile updated client shaders into its private
+    # output directory before preparing the selected PSS.
+    warm = [{"frame": 4, "op": "wait", "ms": 5000}, {"frame": 8, "op": "wait", "ms": 3500}]
     prepared = run("prepared", False, warm)
     assert prepared["sfx"]["engineReady"] and prepared["sfx"]["prepared"] and not prepared["sfx"]["hasFrame"], prepared["sfx"]
-    ordinary = run("ordinary", False, [{"frame": 2,"op":"inspect","id":3},
-        {"frame": 4,"op":"wait","ms":5000}])
+    ordinary = run("ordinary", False, [{"frame": 2,"op":"inspect","id":3}] + warm)
     assert ordinary["sfxEngines"][0]["ready"] and ordinary["imageHash"] == idle["imageHash"], ordinary["sfxEngines"]
     # The discarded preparation may leave only a cancel response in the timing history.
     assert ordinary["firstFrameMs"] > 0 and ordinary["sfxEngines"][0]["launches"] == 1

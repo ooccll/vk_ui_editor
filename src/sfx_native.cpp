@@ -135,6 +135,12 @@ struct NativeSfxRenderer::Impl {
         const auto pythonStart = GetTickCount64();
         preparePython(base);
         metrics["pythonMs"] = GetTickCount64() - pythonStart;
+        // Updated client shaders may be recompiled during Init. ShaderSet writes
+        // their FXO files relative to cwd via fopen_s, not the client resource
+        // root, and fails initialization if the output directory is missing.
+        // Keep these generated files inside the worker's private directory.
+        std::filesystem::create_directories(std::filesystem::current_path() /
+            "data/material/Shader_DX11_HD/Base/FXO/ShaderMap");
         const auto initStart = GetTickCount64();
         Adapter* adapter = nullptr;
         check(api<HRESULT (*)(Adapter**)>(adapterDll, "Get3DEngineInterface")(&adapter), "取得客户端适配接口失败");
