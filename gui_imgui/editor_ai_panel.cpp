@@ -198,78 +198,125 @@ static void aiOpenImage(Application& app, WorkspaceState& st, AiConversation& co
     app.ai.attachmentPreviewRequested = true; app.ai.attachmentPreviewFit = true; app.ai.attachmentPreviewPan = {};
 }
 
-static void aiDrawImageCard(Application& app, WorkspaceState& st, AiConversation& conversation, const AiAttachment& item,
+static float aiAttachmentWidth(const AiAttachment& item, float available, float scale) {
+    // Icon, horizontal padding, and a separate action hit target.
+    return std::min(std::max(1.0f, available), std::clamp(ImGui::CalcTextSize(item.name.c_str()).x + 64 * scale, 96 * scale, 240 * scale));
+}
+
+static float aiAttachmentRowHeight(const AiConversation& conversation, float available, float scale) {
+    if (conversation.draftAttachments.empty()) return 0;
+    float total = 0;
+    for (const auto& item : conversation.draftAttachments) {
+        if (total > 0) total += 6 * scale;
+        total += aiAttachmentWidth(item, available, scale);
+    }
+    return 28 * scale + (total > available ? ImGui::GetStyle().ScrollbarSize : 0);
+}
+
+static void aiDrawAttachmentChip(Application& app, WorkspaceState& st, AiConversation& conversation, const AiAttachment& item,
                             float width, bool history, uint64_t messageId, bool& remove) {
     const auto image = item.image;
-    const float s = app.theme.scale, height = (history ? 78 : 66) * s;
+    const float s = app.theme.scale, height = 28 * s;
+    const float actionWidth = std::min(24 * s, width * .4f), bodyWidth = width - actionWidth;
     const auto origin = ImGui::GetCursorScreenPos();
     ImGui::PushID(static_cast<int>(item.id)); ImGui::BeginGroup();
     const bool visible = ImGui::IsRectVisible(ImVec2(width, height));
     const auto texture = visible ? aiThumbnail(app, image) : nullptr;
-    if (!history) ImGui::SetNextItemAllowOverlap();
-    const bool clicked = ImGui::InvisibleButton("image", ImVec2(width, height));
+    const bool clicked = ImGui::InvisibleButton("image", ImVec2(bodyWidth, height));
     const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
     const std::string control = history ? "ai-history-image:" + std::to_string(messageId) + ":" + std::to_string(item.id) : "ai-attachment:" + std::to_string(item.id);
     recordUiControl(st, control);
+    const bool hovered = ImGui::IsItemHovered();
     if (visible) {
-        auto* draw = ImGui::GetWindowDrawList(); draw->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_FrameBg), 4 * s);
-        if (texture && image) {
-            const float fit = std::min(width / image->width, height / image->height);
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(min, ImVec2(min.x + width, max.y), ImGui::GetColorU32(ImGuiCol_FrameBg), 4 * s);
+        if (hovered) draw->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_FrameBgHovered), 4 * s, ImDrawFlags_RoundCornersLeft);
+        draw->PushClipRect(min, max, true);
+        const ImVec2 icon(min.x + 6 * s, min.y + 5 * s);
+        if (texture && image && image->width > 0 && image->height > 0) {
+            const float fit = std::min(18 * s / image->width, 18 * s / image->height);
             const ImVec2 size(image->width * fit, image->height * fit);
-            const ImVec2 p(min.x + (width - size.x) * .5f, min.y + (height - size.y) * .5f);
+            const ImVec2 p(icon.x + (18 * s - size.x) * .5f, icon.y + (18 * s - size.y) * .5f);
             draw->AddImage(reinterpret_cast<ImTextureID>(texture), p, ImVec2(p.x + size.x, p.y + size.y));
         } else {
-            const std::string label = item.text ? u8path(item.name).extension().u8string() + "\n" + std::to_string(item.text->size()) + " B\n点击查看" : "点击查看图片";
-            draw->AddText(ImVec2(min.x + 4 * s, min.y + 4 * s), ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
+            const auto color = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+            draw->AddRect(ImVec2(icon.x + 3 * s, icon.y + s), ImVec2(icon.x + 15 * s, icon.y + 17 * s), color, 2 * s, 0, s);
+            draw->AddLine(ImVec2(icon.x + 6 * s, icon.y + 7 * s), ImVec2(icon.x + 12 * s, icon.y + 7 * s), color, s);
+            draw->AddLine(ImVec2(icon.x + 6 * s, icon.y + 11 * s), ImVec2(icon.x + 12 * s, icon.y + 11 * s), color, s);
         }
+        const ImVec2 namePos(min.x + 30 * s, min.y + (height - ImGui::GetTextLineHeight()) * .5f);
+        if (max.x - 4 * s > namePos.x)
+            ImGui::RenderTextEllipsis(draw, namePos, ImVec2(max.x - 4 * s, max.y), max.x - 4 * s, item.name.c_str(), nullptr, nullptr);
+        draw->PopClipRect();
     }
-    if (!history) {
-        ImGui::SetCursorScreenPos(ImVec2(max.x - 20 * s, min.y + 2 * s));
-        remove = ImGui::SmallButton("×"); recordUiControl(st, "ai-attachment-remove:" + std::to_string(item.id));
-        remove = remove || (ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
-            ImGui::IsMouseHoveringRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()) &&
-            ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem));
+    if (hovered) {
+        ImGui::BeginTooltip();
+        ImGui::TextUnformatted(item.name.c_str());
+        if (image && image->width > 0) ImGui::TextDisabled("%d × %d · %zu B", image->width, image->height, image->data.size());
+        else ImGui::TextDisabled("%s · %zu B", item.mime.c_str(), item.text ? item.text->size() : (image ? image->data.size() : 0));
+        ImGui::EndTooltip();
     }
-    if (clicked && !remove) aiOpenImage(app, st, conversation, item);
-    ImGui::SetCursorScreenPos(ImVec2(origin.x, max.y + 2 * s));
-    const auto namePos = ImGui::GetCursorScreenPos(); ImGui::Dummy(ImVec2(width, ImGui::GetTextLineHeight()));
-    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), namePos, ImVec2(namePos.x + width, namePos.y + ImGui::GetTextLineHeight()), namePos.x + width, item.name.c_str(), nullptr, nullptr);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s · %zu B", item.name.c_str(), item.mime.c_str(), item.text ? item.text->size() : (image ? image->data.size() : 0));
-    if (history) {
-        if (item.text) ImGui::TextDisabled("%zu B", item.text->size());
-        else if (image && image->width > 0) ImGui::TextDisabled("%d × %d", image->width, image->height);
-        else ImGui::TextDisabled("尺寸不可用");
-        if (ImGui::SmallButton("加入草稿")) reuseAiAttachment(conversation, item);
-        recordUiControl(st, "ai-history-reuse:" + std::to_string(messageId) + ":" + std::to_string(item.id));
-    }
-    if (visible && image) {
-        const auto found = app.ai.thumbnailTextures.find(image->identity);
+    if (ImGui::BeginPopupContextItem("attachment-menu")) {
+        if (ImGui::MenuItem("查看附件")) aiOpenImage(app, st, conversation, item);
+        if (history && ImGui::MenuItem("加入草稿")) reuseAiAttachment(conversation, item);
+        const auto found = image ? app.ai.thumbnailTextures.find(image->identity) : app.ai.thumbnailTextures.end();
         if (found != app.ai.thumbnailTextures.end() && !found->second.error.empty()) {
             ImGui::TextWrapped("%s", found->second.error.c_str());
-            if (ImGui::SmallButton("重试缩略图")) app.ai.thumbnailTextures.erase(found);
+            if (ImGui::MenuItem("重试缩略图")) app.ai.thumbnailTextures.erase(found);
         }
+        ImGui::EndPopup();
+    }
+    if (clicked) aiOpenImage(app, st, conversation, item);
+    ImGui::SameLine(0, 0);
+    const bool action = ImGui::InvisibleButton("action", ImVec2(actionWidth, height));
+    recordUiControl(st, history ? "ai-history-reuse:" + std::to_string(messageId) + ":" + std::to_string(item.id)
+                               : "ai-attachment-remove:" + std::to_string(item.id));
+    if (action) { if (history) reuseAiAttachment(conversation, item); else remove = true; }
+    const bool actionHovered = ImGui::IsItemHovered();
+    if (actionHovered) ImGui::SetTooltip("%s", history ? "加入草稿" : "移除附件");
+    if (visible) {
+        auto* draw = ImGui::GetWindowDrawList();
+        if (actionHovered) draw->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::GetColorU32(ImGuiCol_FrameBgHovered), 4 * s, ImDrawFlags_RoundCornersRight);
+        const ImVec2 center(origin.x + width - actionWidth * .5f, origin.y + height * .5f);
+        const auto color = ImGui::GetColorU32(actionHovered ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+        const float r = std::min(4 * s, actionWidth * .25f);
+        if (history) {
+            draw->AddLine(ImVec2(center.x - r, center.y), ImVec2(center.x + r, center.y), color, s);
+            draw->AddLine(ImVec2(center.x, center.y - r), ImVec2(center.x, center.y + r), color, s);
+        } else {
+            draw->AddLine(ImVec2(center.x - r, center.y - r), ImVec2(center.x + r, center.y + r), color, s);
+            draw->AddLine(ImVec2(center.x - r, center.y + r), ImVec2(center.x + r, center.y - r), color, s);
+        }
+        draw->AddRect(origin, ImVec2(origin.x + width, origin.y + height), ImGui::GetColorU32(ImGuiCol_Border), 4 * s, 0, s);
     }
     ImGui::EndGroup(); ImGui::PopID();
 }
 
 static void aiDrawAttachmentRow(Application& app, WorkspaceState& st, AiConversation& conversation) {
     if (conversation.draftAttachments.empty()) return;
-    ImGui::BeginChild("ai-attachments", ImVec2(0, 104 * app.theme.scale), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float height = aiAttachmentRowHeight(conversation, available, app.theme.scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::BeginChild("ai-attachments", ImVec2(0, height), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
     for (size_t i = 0; i < conversation.draftAttachments.size(); ++i) {
-        if (i) ImGui::SameLine(0, 8 * app.theme.scale);
-        bool remove = false; aiDrawImageCard(app, st, conversation, conversation.draftAttachments[i], 112 * app.theme.scale, false, 0, remove);
+        if (i) ImGui::SameLine(0, 6 * app.theme.scale);
+        const float width = aiAttachmentWidth(conversation.draftAttachments[i], available, app.theme.scale);
+        bool remove = false; aiDrawAttachmentChip(app, st, conversation, conversation.draftAttachments[i], width, false, 0, remove);
         if (remove) { conversation.draftAttachments.erase(conversation.draftAttachments.begin() + i); conversation.attachmentNotice.clear(); break; }
     }
     ImGui::EndChild(); recordUiControl(st, "ai-attachments");
+    ImGui::PopStyleVar();
 }
 
 static void aiDrawHistoryImages(Application& app, WorkspaceState& st, AiConversation& conversation, const AiMessage& message) {
-    const float available = ImGui::GetContentRegionAvail().x, gap = ImGui::GetStyle().ItemSpacing.x;
-    const float width = std::min(112 * app.theme.scale, std::max(1.0f, available));
-    const int columns = std::max(1, int((available + gap) / (width + gap)));
+    const float available = ImGui::GetContentRegionAvail().x, gap = 6 * app.theme.scale;
+    float used = 0;
     for (size_t i = 0; i < message.attachments.size(); ++i) {
-        if (i % columns) ImGui::SameLine(0, gap);
-        bool ignored = false; aiDrawImageCard(app, st, conversation, message.attachments[i], width, true, message.id, ignored);
+        const float width = aiAttachmentWidth(message.attachments[i], available, app.theme.scale);
+        if (i && used + gap + width <= available) { ImGui::SameLine(0, gap); used += gap; }
+        else used = 0;
+        bool ignored = false; aiDrawAttachmentChip(app, st, conversation, message.attachments[i], width, true, message.id, ignored);
+        used += width;
     }
 }
 
@@ -863,7 +910,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const float toolbarMinWidth = plusWidth + modelMinWidth + usageWidth + sendWidth + style.ItemSpacing.x * 3;
     const bool narrow = available - style.WindowPadding.x * 2 < toolbarMinWidth;
     const float selectedHeight = 0;
-    const float attachmentHeight = conversation.draftAttachments.empty() ? 0 : 104.0f * app.theme.scale;
+    const float attachmentHeight = aiAttachmentRowHeight(conversation, available - style.WindowPadding.x * 2, app.theme.scale);
     const float panelBottom = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y;
     const float composerChromeH = (narrow ? line * 2 : line) + selectedHeight + attachmentHeight + 18 * app.theme.scale;
     // Reserve only the composer, context and history-navigation rows. Anchor the

@@ -71,6 +71,7 @@ def main():
     parser.add_argument("--keep-going", action="store_true")
     args = parser.parse_args()
     os.environ["PREFAB_AI_DISABLE_DISCOVERY"] = "1"
+    os.environ["PREFAB_TEST_DISABLE_SFX_WARMUP"] = "1"
     os.environ["PREFAB_PREVIEW_NODE_CLIPBOARD_FILE"] = str(OUT / "node_clipboard.json")
     os.environ["PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR"] = str(OUT / "node_bridge")
     panel.OUT = tabs.OUT = OUT
@@ -107,6 +108,7 @@ def main():
         try:
             report = tabs.run(args.exe, name, actions, frames=frames, scale=scale, root=panel.PREFABS, source=panel.WORKING)
             assert json.loads(panel.WORKING.read_text(encoding="utf-8")) == panel.fixture()
+            assert not report["sfxEngines"], "Attachment tests must not launch the native client engine"
             verify(report); count += 1
         except AssertionError:
             if not args.keep_going:
@@ -192,9 +194,19 @@ def main():
         def layout_check(r):
             controls = r["controls"]; bounds = controls["ai-history"]
             cards = [controls[f"ai-history-image:1:{i}"] for i in (1, 2, 3)]
-            expect(all(bounds[0] <= a[0] < a[2] <= bounds[2] for a in cards))
-            expect(cards[2][1] > cards[0][1], "cards should wrap")
-        run("wrapped_cards_" + str(scale), [action(1, "list-panel", width=240)] + seed([tiny, tall, large]), layout_check, scale=scale)
+            reuse = [controls[f"ai-history-reuse:1:{i}"] for i in (1, 2, 3)]
+            expect(all(bounds[0] <= a[0] < a[2] <= b[0] < b[2] <= bounds[2] for a, b in zip(cards, reuse)))
+            expect(all(abs(a[3] - a[1] - 28 * scale) <= 1 and a[1] == b[1] for a, b in zip(cards, reuse)))
+            expect(cards[2][1] > cards[0][1], "chips should wrap")
+        run("wrapped_chips_" + str(scale), [action(1, "list-panel", width=240)] + seed([tiny, tall, large]), layout_check, scale=scale)
+        def scrolled_draft(r):
+            c = r["controls"]; row, last = c["ai-attachments"], c["ai-attachment-remove:16"]
+            expect(row[0] <= last[0] < last[2] <= row[2], "last attachment must be reachable")
+            expect(row[3] - row[1] <= 42 * scale and row[3] <= c["ai-input"][1])
+        scroll = [action(12, "hover", target="ai-attachments"), action(13, "wheel", horizontal=-1000)]
+        run("compact_draft_scroll_" + str(scale), seed(paths)[:2] + scroll, scrolled_draft, scale=scale)
+        run("compact_draft_remove_last_" + str(scale), seed(paths)[:2] + scroll + hover_click(18, "ai-attachment-remove:16"),
+            lambda r: expect(len(drafts(r)) == 15 and not r["ai"]["attachmentPreviewOpen"]), scale=scale)
         # At 200% the completion message scrolls the image outside the history
         # viewport. Reveal it before clicking; recorded offscreen rectangles
         # otherwise hit the conversation selector above the history.
@@ -210,11 +222,13 @@ def main():
     run("copy_message_keeps_attachment_names", seed() + hover_click(14, "ai-message:1", button=1) +
         hover_click(18, "ai-copy-message:1"), lambda r: expect("根据参考图修改" in r["clipboard"] and source.name in r["clipboard"]))
 
-    cache_seed = [action(1, "ai-test-thumbnail-budget", bytes=65536)] + seed(paths)
+    # Compact chips fit all 16 images in the default viewport. Use the narrow,
+    # scaled layout so scrolling still exercises eviction and texture re-upload.
+    cache_seed = [action(1, "ai-test-thumbnail-budget", bytes=65536), action(1, "list-panel", width=240)] + seed(paths)
     run("thumbnail_cache_stays_bounded", cache_seed + [action(14, "hover", target="ai-history"), action(15, "wheel", ticks=100),
         action(19, "ai-test-state"), action(23, "wheel", ticks=-100), action(27, "ai-test-state")],
         lambda r: expect(all(s["ai"]["imageStorage"]["textureBytes"] <= 65536 for s in states(r)) and
-            r["ai"]["imageStorage"]["uploads"] > 2))
+            r["ai"]["imageStorage"]["uploads"] > 2), scale=2)
     assert not failures, failures
     print(f"All {count} AI image history checks passed.", flush=True)
 

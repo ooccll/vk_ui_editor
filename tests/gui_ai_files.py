@@ -66,6 +66,7 @@ def main():
     parser.add_argument("--case", default="")
     args = parser.parse_args()
     os.environ["PREFAB_AI_DISABLE_DISCOVERY"] = "1"
+    os.environ["PREFAB_TEST_DISABLE_SFX_WARMUP"] = "1"
     os.environ["PREFAB_PREVIEW_NODE_CLIPBOARD_FILE"] = str(OUT / "node_clipboard.json")
     os.environ["PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR"] = str(OUT / "node_bridge")
     panel.OUT = tabs.OUT = OUT
@@ -103,6 +104,7 @@ def main():
         r = tabs.run(args.exe, name, actions, frames=max(44, max(a["frame"] for a in actions)+8),
                      scale=scale, root=panel.PREFABS, source=panel.WORKING)
         verify(r)
+        assert not r["sfxEngines"], "Attachment tests must not launch the native client engine"
         assert json.loads(panel.WORKING.read_text(encoding="utf-8")) == panel.fixture()
         count += 1
 
@@ -120,6 +122,31 @@ def main():
     setup = [action(2, "ai-config")]
     drop = [action(4, "drop-files", target="ai-input", paths=[str(image), str(text)])]
     send = [action(14, "ai-test-begin"), action(16, "ai-test-complete")]
+    for scale in (1, 1.5, 2):
+        def compact_draft(r):
+            c = r["controls"]; row, entry = c["ai-attachments"], c["ai-input"]
+            first, second = c["ai-attachment:1"], c["ai-attachment:2"]
+            assert first[1] == second[1] and abs(first[3] - first[1] - 28 * scale) <= 1
+            assert row[3] - row[1] <= 42 * scale and row[3] <= entry[1]
+            assert first[2] <= c["ai-attachment-remove:1"][0]
+            assert c["ai-attachment-remove:2"][2] - second[0] <= 240 * scale + 1
+            assert not r["ai"]["attachmentPreviewOpen"]
+        run(f"compact_mixed_draft_{scale}", setup + drop, compact_draft, scale)
+        def compact_history(r):
+            c = r["controls"]; bounds = c["ai-history"]
+            for i in (1, 2):
+                chip, reuse = c[f"ai-history-image:1:{i}"], c[f"ai-history-reuse:1:{i}"]
+                assert abs(chip[3] - chip[1] - 28 * scale) <= 1
+                assert bounds[0] <= chip[0] < chip[2] <= reuse[0] < reuse[2] <= bounds[2]
+                assert chip[1] == reuse[1] and chip[3] == reuse[3]
+            assert "ai-attachments" not in c
+        run(f"compact_mixed_history_{scale}", setup + drop + send, compact_history, scale)
+        def wide_draft(r):
+            compact_draft(r)
+            c = r["controls"]; row = c["ai-attachments"]
+            assert abs(row[3] - row[1] - 28 * scale) <= 1
+            assert c["ai-attachment-remove:2"][2] <= row[2]
+        run(f"compact_wide_draft_{scale}", [action(1, "list-panel", width=600 * scale)] + setup + drop, wide_draft, scale)
     paste = hover_click(5, "ai-input") + [action(8, "key", key="ctrl", down=True)] + tabs.key(9, "v") + [action(11, "key", key="ctrl", down=False)]
     for scale in (1, 1.5, 2): run(f"drop_mixed_{scale}", setup + drop + send, sent, scale)
     if not args.case or args.case in "clipboard_files":
@@ -158,8 +185,9 @@ def main():
         lambda r: check(len(attachments(r)) == 2 and not attachments(r, True) and r["ai"]["sentImageCount"] == 0))
     run("async_failure_restores_files", setup + drop + send[:1] + [action(16, "ai-test-complete", success=False)],
         lambda r: check(len(attachments(r)) == 2 and attachments(r)[1]["text"] == contents and not attachments(r)[1]["path"]))
-    run("text_remove", setup + drop + hover_click(9, "ai-attachment-remove:2"),
-        lambda r: check(len(attachments(r)) == 1 and attachments(r)[0]["kind"] == "image"))
+    run("text_remove", setup + drop + [action(6, "hover", target="ai-attachments"), action(7, "wheel", horizontal=-100)] +
+        hover_click(11, "ai-attachment-remove:2"),
+        lambda r: check(len(attachments(r)) == 1 and attachments(r)[0]["kind"] == "image" and not r["ai"]["attachmentPreviewOpen"]))
     run("text_preview_reuse", setup + drop + send + hover_click(20, "ai-history-image:1:2") +
         hover_click(25, "ai-text-reuse") + hover_click(30, "ai-text-close"),
         lambda r: check(len(attachments(r)) == 1 and attachments(r)[0]["text"] == contents and not r["ai"]["attachmentPreviewOpen"]))

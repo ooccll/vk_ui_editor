@@ -13,10 +13,14 @@
 #include "editor_theme.h"
 #include "editor_ui.h"
 #include "editor_options.h"
+#include <cstdlib>
 
 namespace editor {
 int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, HWND hwnd, ULONGLONG guiStartedAt, const ApplicationOptions& options) {
     bool runningDummy = true;
+    // Non-SFX regression suites must not initialize the locally installed client
+    // engine (whose adapter may open a native error dialog on initialization).
+    const bool skipSfxWarmup = std::getenv("PREFAB_TEST_DISABLE_SFX_WARMUP") != nullptr;
 
     // 自出帧：跑若干帧后把后备缓冲读回并写成 PNG（不依赖外部截屏）
     refreshList(st);
@@ -286,10 +290,9 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
                 {"time",st.playback.animationNodeTimes[st.playback.animationNode]}});
             benchmarkLastPresent=now;
         }
-        if (!session.sfxBackgroundStarted) {
-            session.firstFrameMs = GetTickCount64() - guiStartedAt;
+        if (!session.firstFrameMs) session.firstFrameMs = GetTickCount64() - guiStartedAt;
+        if (!session.sfxBackgroundStarted && !skipSfxWarmup)
             startBackgroundSfx(app, activeWorkspace(app, st));
-        }
         app.workspaceLoader.presented(app);
         if (!holdingFrame) ++frame;
         else Sleep(1); // Keep rendering/polling; script time alone is paused.
