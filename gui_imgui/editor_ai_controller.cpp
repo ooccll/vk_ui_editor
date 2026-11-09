@@ -947,6 +947,16 @@ static uint64_t aiTokenValue(const ordered_json& value) {
     return 0;
 }
 
+std::vector<int> aiSelectedNodes(const WorkspaceState& st) {
+    std::vector<int> selected;
+    if (!st.editDocument || !st.editDocument->hasDocument()) return selected;
+    for (const auto& node : st.selection.selectedNodes)
+        if (node.second && nodeSelectionToken(st, node.first) == node.second) selected.push_back(node.first);
+    if (selected.empty() && st.selection.selectedNodeId != -1 && nodeSelectionToken(st, st.selection.selectedNodeId))
+        selected.push_back(st.selection.selectedNodeId);
+    return selected;
+}
+
 static ordered_json aiReferenceNodes(const WorkspaceState& view) {
     ordered_json list = ordered_json::array();
     for (const auto& pair : view.reference.references.nodes) {
@@ -1318,9 +1328,7 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
             view = aiViewForDocument(app, documentId);
         return view ? aiReferenceNodes(*view) : ordered_json::array();
     };
-    std::vector<int> selected;
-    for (const auto& node : st.selection.selectedNodes) if (nodeSelectionToken(st, node.first) == node.second) selected.push_back(node.first);
-    if (selected.empty() && st.selection.selectedNodeId != -1) selected.push_back(st.selection.selectedNodeId);
+    const auto selected = aiSelectedNodes(st);
     app.ai.commands.bind(st.editDocument, selected, app.ai.cwd); app.ai.commands.configureTurn(app.ai.turnId, app.ai.activePermission);
     connectCommandHost(app,st,conversation.input);
     app.ai.commands.setDocumentCallbacks(
@@ -1459,19 +1467,35 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     auto& pref = app.ai.preferences[app.ai.provider]; prefab_ai::SessionConfig config;
     config.provider = static_cast<prefab_ai::Provider>(app.ai.provider); config.exe = pref.executable.empty() ? prefab_ai::findProviderExecutable(config.provider) : pref.executable;
     config.cwd = app.ai.cwd; config.documentId = st.editDocument->identity(); config.model = pref.model; config.effort = pref.effort; config.turnId = app.ai.turnId;
-    config.initialContextProvided = true;
+    // Freeze only the user's enabled automatic context for this turn. Tool
+    // bindings retain the full selection so explicit reads remain available.
+    ordered_json initialContext;
+    if (st.editDocument->hasDocument() && (conversation.includePrefabContext ||
+        (conversation.includeSelectionContext && !selected.empty()))) {
+        initialContext = app.ai.commands.call("prefab_get_context", ordered_json::object());
+        if (!conversation.includePrefabContext) {
+            ordered_json nodesOnly = ordered_json::object();
+            for (const char* key : {"ok", "documentId", "revision", "turnId", "selectedNodes"})
+                if (initialContext.contains(key)) nodesOnly[key] = initialContext[key];
+            initialContext = std::move(nodesOnly);
+        } else if (!conversation.includeSelectionContext) initialContext.erase("selectedNodes");
+    }
+    config.initialContextProvided = !initialContext.is_null();
     config.mode = conversation.mode;
     wchar_t module[32768]{}; const auto length = GetModuleFileNameW(nullptr, module, 32768); config.bridgeExe = fs::path(std::wstring(module, length)).u8string();
     config.pipeName = conversation.bridge->pipeName(); config.token = conversation.bridge->token();
     config.instructions = "本轮 turnId=" + app.ai.turnId + "。每次工具请求携带该 turnId，不能沿用旧轮次。模式="+std::string(prefab_ai::modeName(config.mode))+"，权限=" + std::string(prefab_ai::permissionName(app.ai.activePermission)) + "。每次修改读取最新 revision 和对象 token；用唯一 requestId。";
     if(config.mode==prefab_ai::InteractionMode::Plan) config.instructions += "计划模式只允许查询、分析、澄清和输出计划，禁止修改预制、保存、导出或执行实现步骤。保持计划模式，只有用户显式切回执行后才能实施。";
     else config.instructions += "执行模式允许操作工具制作功能和界面；先按用户意图处理。使用 prefab_get_capabilities 查询完整命令参数，通过 prefab_execute_command 调用。跨预制复制必须使用 node.copy_to，禁止逐个重建节点、组件和属性。普通编辑只改内存；用户要求保存、生成或需要落盘的任务才调用保存/导出命令。依次完成编辑、验收、保存、导出；每次修改后按 verification.pending 读回相关属性/结构，并检查最新实际布局或外观截图，对照用户需求修正，不能以写入成功代替验收。后台任务用 prefab_wait_job 等待；全部步骤成功且验收依据齐全后调用 prefab_finish_task，不要提前设置 finishEditing=true 或封口。仅问答时直接完整回答。没有预制文档也可查询、处理图集、搜索或新建。AI模型、连接、技能和会话设置仍由用户控制。编辑本工具管理的预制时使用预制MCP，不直接写预制文件。其他任务可以使用原生工具、外部MCP、脚本和技能。";
-    config.instructions += "本轮需求已附最新上下文，直接使用，不必重复读取；修改工具结果自带最新 revision。单纯大小、坐标和属性问题读取节点树/属性，不请求图片；只问色值时使用 prefab_inspect_node_visual(includeImage=false)。打开未分页预制必须先调用 prefab_search_resources，type=cc.Prefab；若 loading=true 就等待后重试；只可把返回 items[].path 原样传给 prefab_open_document，禁止根据文件名猜测或拼接目录。视觉对照问题调用 prefab_capture_node_screenshot；参考图节点先调用 prefab_inspect_node_visual 获取总览，若返回 mode=overview 或需要确认小控件、文字和间距，则用原图像素坐标 region={x,y,width,height} 再调用该工具读取原尺寸局部图。位置和大小必须依据 node 的 x/y/width/height、原图尺寸和 bounds 等结构化字段判断，不能从缩小总览图估算；局部区域单边最多 2048 像素，过大时拆成多个区域。精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。Toggle 等运行时行为检查先读取 context.boundScripts，再用 prefab_search_bound_script 查询绑定脚本；没有脚本证据时只能标为待代码确认，不要把静态字段直接判错。需要用户补充时调用 prefab_ask_user。技能由当前CLI原生加载。外部文件更新会使旧revision和对象token失效，此时重新读取上下文。\n";
+    config.instructions += "本轮仅自动附加用户启用的上下文，直接使用已提供的信息，其他信息仅按任务需要读取；修改工具结果自带最新 revision。单纯大小、坐标和属性问题读取节点树/属性，不请求图片；只问色值时使用 prefab_inspect_node_visual(includeImage=false)。打开未分页预制必须先调用 prefab_search_resources，type=cc.Prefab；若 loading=true 就等待后重试；只可把返回 items[].path 原样传给 prefab_open_document，禁止根据文件名猜测或拼接目录。视觉对照问题调用 prefab_capture_node_screenshot；参考图节点先调用 prefab_inspect_node_visual 获取总览，若返回 mode=overview 或需要确认小控件、文字和间距，则用原图像素坐标 region={x,y,width,height} 再调用该工具读取原尺寸局部图。位置和大小必须依据 node 的 x/y/width/height、原图尺寸和 bounds 等结构化字段判断，不能从缩小总览图估算；局部区域单边最多 2048 像素，过大时拆成多个区域。精确 RGB/HEX 或贴图颜色调用 prefab_inspect_node_visual，不要凭截图目测色值。Toggle 等运行时行为检查先读取 context.boundScripts，再用 prefab_search_bound_script 查询绑定脚本；没有脚本证据时只能标为待代码确认，不要把静态字段直接判错。需要用户补充时调用 prefab_ask_user。技能由当前CLI原生加载。外部文件更新会使旧revision和对象token失效，此时重新读取上下文。\n";
     config.instructions += "定位节点和批量读取常用事实优先查询 node.query 能力：组合 select.all/any、root 子树范围，include 只选择所需的 layout/components/text/resource/positionControl；指定属性用 properties=[{component?:组件类型,keys:[属性键或别名]}]，返回对象 id/token、真实编辑路径和值。身份/声明查询不刷新预览，位置尺寸问题选择 layout，修改位置前选择 positionControl。按 total/hasMore/nextOffset 翻页并核对 revision/frameSerial；修改后读取必须换 requestId。activeInHierarchy 只表示静态层级激活，不等于运行时可见。";
     config.instructions += "位置和尺寸控制摘要 positionControl 已含 x/y/width/height，尺寸项只解释配置控制，不增加修改拦截。需要解释尺寸或坐标为何被覆盖时，通过 node.query 的 include=[layoutSources] 按需读取当前帧静态计算链；正常属性定位不请求轨迹。declared 为声明/默认值，effective 为动画前静态结果，writes/finalSource 显示实际写入，changed=false 的最后写入也可拥有最终来源。对照 previewEffective 和 postLayoutInfluences，不把未追踪的动画、Lua 或未建模组件影响当成静态布局。世界包围盒不同于局部尺寸。来源报告不替代属性或截图验收，需要最新几何证据时同时 include layout。";
     config.instructions += "边界与文字排版问题优先 node.query include=[bounds,textMetrics]，bounds.kinds 按需选择 control/image/textInk/textVisual/visual，bounds.clips 选择 unclipped/clipped。textInk 是保留原笔位的纯字形，textVisual 包含描边阴影下划线及富文本图片；clipped 应用文字自身裁剪、祖先与自身 Mask、文档画布，不含其他节点遮挡。测距用 measure.get 的 aBounds/bBounds 分别指定 kind/clip/fallback，或 pairs 批量最多100组；读取 semantic.available 再用 metrics 的具名间距、重叠、中心边缘偏差和内边距。默认指定口径不回退，未知不可解释为0；实际回退读取 fallbackUsed/fallbackReason。文字字号为局部排版单位，富文本可返回多个实际字号。比较 revision/frameSerial，修改后换 requestId；这些事实不替代属性或截图验收。";
     config.instructions += "区域定位用 node.query.spatial：reference 指定 rect={left,top,width,height} 或 node={id,token} 及独立 bounds；candidateBounds 指定候选 kind/clip，默认 control/unclipped。至少提供 relations=[inside/contains/intersects/outside] 或 metrics=[{field,min?,max?,absolute?}]；关系 OR、指标 AND，并与 root/select 合并筛选。mode=pixels 需显式选择候选像素 kind，可识别透明空洞；距离、对齐仍为 AABB，direction 为候选减参照。邻近用 distance 阈值，orderBy=distance 可按距离分页，参照默认排除。检查 complete、unavailableCount/reasons，不能把未知当作通过。像素候选默认预算200、最多1000，超限缩小 root/select，不要用调小 limit 代替缩小扫描范围。空间事实不替代属性/截图验收。";
-    config.instructions += "\n当前上下文：\n" + app.ai.commands.call("prefab_get_context", ordered_json::object()).dump();
+    config.instructions += "\n自动附加设置：当前预制=" + std::string(conversation.includePrefabContext ? "开启" : "关闭") +
+        "，选中节点=" + (conversation.includeSelectionContext ? "开启" : "关闭") +
+        "。仅附加用户启用的上下文，未附加不代表没有预制或没有选择；仅在用户任务需要时主动调用工具获取，勿为补齐自动附件而无条件读取。\n";
+    if (!initialContext.is_null()) config.instructions += "\n当前自动附加上下文：\n" + initialContext.dump();
     conversation.submittedAttachments = conversation.draftAttachments;
     for (auto& attachment : conversation.submittedAttachments) {
         std::string attachmentError;
@@ -1492,6 +1516,8 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     }
 #ifdef EDITOR_ENABLE_GUI_TESTS
     app.ai.lastTestPrompt = prefab_ai::promptWithTextFiles(content);
+    app.ai.lastTestInstructions = config.instructions;
+    app.ai.lastTestInitialContext = initialContext;
     app.ai.lastTestImageCount = content.attachments.size();
 #endif
     app.ai.active = &conversation;

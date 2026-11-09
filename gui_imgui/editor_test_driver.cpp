@@ -133,6 +133,7 @@ static ordered_json aiTestReport(Application& app) {
     ordered_json contextUsage = ordered_json::object();
     ordered_json histories = ordered_json::object(), drafts = ordered_json::object(), connections = ordered_json::object();
     ordered_json attachments = ordered_json::object(), notices = ordered_json::object();
+    ordered_json autoContext = ordered_json::object();
     std::map<uint64_t, size_t> images;
     auto describe = [&](const AiAttachment& attachment) {
         const auto image = attachment.image;
@@ -148,6 +149,7 @@ static ordered_json aiTestReport(Application& app) {
         histories[entry.first] = ordered_json::array(); drafts[entry.first] = entry.second->input; connections[entry.first] = entry.second->session.connected();
         attachments[entry.first] = ordered_json::array();
         notices[entry.first] = entry.second->attachmentNotice;
+        autoContext[entry.first] = {{"prefab", entry.second->includePrefabContext}, {"selection", entry.second->includeSelectionContext}};
         for (const auto& item : entry.second->draftAttachments) attachments[entry.first].push_back(describe(item));
         for (const auto& item : entry.second->submittedAttachments) describe(item);
         for (const auto& item : entry.second->messages) {
@@ -180,6 +182,7 @@ static ordered_json aiTestReport(Application& app) {
         {"pan", {app.ai.attachmentPreviewPan.x, app.ai.attachmentPreviewPan.y}}, {"area", {app.ai.attachmentPreviewArea.x, app.ai.attachmentPreviewArea.y}},
         {"imageId", app.ai.attachmentPreviewImage ? app.ai.attachmentPreviewImage->identity : 0}, {"error", app.ai.attachmentPreviewError},
         {"retiredTextures", app.ai.retiredAttachmentTextures.size()}}},
+        {"autoContext", autoContext}, {"sentInitialContext", app.ai.lastTestInitialContext}, {"sentInstructions", app.ai.lastTestInstructions},
         {"sentPrompt", app.ai.lastTestPrompt}, {"sentImageCount", app.ai.lastTestImageCount}, {"busy", app.ai.active != nullptr}, {"cwd", app.ai.cwd}, {"target", app.ai.targetName}, {"provider", app.ai.provider}, {"histories", histories}, {"drafts", drafts}, {"attachments", attachments}, {"attachmentPreviewOpen", app.ai.attachmentPreviewConversation != nullptr}, {"attachmentPreviewLoaded", app.ai.attachmentPreviewLoaded && app.ai.attachmentPreviewSrv != nullptr}, {"attachmentPreviewSize", {app.ai.attachmentPreviewWidth, app.ai.attachmentPreviewHeight}}, {"connections", connections},
         {"contextUsage", contextUsage}, {"permission", int(app.ai.permission)}, {"activePermission", int(app.ai.activePermission)}, {"turnId", app.ai.turnId},
         {"approval", app.ai.approval}, {"question", app.ai.question}, {"imeComposing", aiImeComposing(app)}, {"imeEnterBlocked", aiImeEnterBlocked(app)},
@@ -399,7 +402,8 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
         }
     } else if (op == "ai-test-text") {
         aiMessage(app, app.ai.active ? *app.ai.active : aiConversation(app, st), action.value("role", "AI"), action.value("text", ""), action.value("delta", false));
-    } else if (op != "ai-test-state" && op != "ai-wait") error = "unknown AI test action";
+    } else if (op == "ai-test-clear-selection") clearSelection(st);
+    else if (op != "ai-test-state" && op != "ai-wait") error = "unknown AI test action";
     details["ai"] = aiTestReport(app); details["document"] = st.editDocument->doc.arr; details["dirty"] = st.editDocument->dirty();
     details["selected"] = st.selection.selectedNodeId; details["ai_busy"] = aiDocumentBusy(app, st);
     auto& conversation = aiConversation(app, st);

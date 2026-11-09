@@ -15,6 +15,7 @@ std::string aiLocateChange(Application& app, const AiDocumentChanges& document, 
 std::string aiConversationBase(Application& app, const WorkspaceState& st);
 AiConversation& aiNewConversation(Application& app, const WorkspaceState& st);
 AiConversation& aiConversation(Application& app, const WorkspaceState& st);
+std::vector<int> aiSelectedNodes(const WorkspaceState& st);
 void aiRunLocalCommand(Application& app, WorkspaceState& st, AiConversation& conversation, const std::string& name);
 ordered_json aiPreferences(Application& app);
 void loadAiPreferences(Application& app, const ordered_json& value);

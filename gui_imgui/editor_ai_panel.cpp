@@ -7,6 +7,7 @@
 #include "editor_ai_panel.h"
 #include "editor_preview.h"
 #include "editor_ai_context_usage.h"
+#include "editor_reference.h"
 #include <fstream>
 #include "ai_attachment_files.h"
 
@@ -198,14 +199,55 @@ static void aiOpenImage(Application& app, WorkspaceState& st, AiConversation& co
     app.ai.attachmentPreviewRequested = true; app.ai.attachmentPreviewFit = true; app.ai.attachmentPreviewPan = {};
 }
 
-static float aiAttachmentWidth(const AiAttachment& item, float available, float scale) {
-    // Icon, horizontal padding, and a separate action hit target.
-    return std::min(std::max(1.0f, available), std::clamp(ImGui::CalcTextSize(item.name.c_str()).x + 64 * scale, 96 * scale, 240 * scale));
+struct AiContextChip {
+    AiAttachment label;
+    std::string control, tooltip, count;
+    bool* included = nullptr;
+};
+
+static std::vector<AiContextChip> aiComposerContext(WorkspaceState& st, AiConversation& conversation) {
+    std::vector<AiContextChip> chips;
+    if (!st.editDocument || !st.editDocument->hasDocument()) return chips;
+    AiContextChip prefab;
+    prefab.label.name = st.currentAbs.empty() ? st.currentName : u8path(st.currentAbs).filename().u8string();
+    if (prefab.label.name.empty()) prefab.label.name = "未命名预制";
+    prefab.control = "ai-context-prefab"; prefab.included = &conversation.includePrefabContext;
+    prefab.tooltip = "当前预制：" + (st.currentAbs.empty() ? prefab.label.name : st.currentAbs) + "\n工作目录：" + st.prefabRoot;
+    chips.push_back(std::move(prefab));
+    const auto selected = aiSelectedNodes(st);
+    if (!selected.empty()) {
+        auto name = [&](int id) {
+            if (const auto* reference = tempReference(st, id)) return reference->name;
+            return st.editDocument->doc.arr.at(id).value("_name", std::string("节点 ") + std::to_string(id));
+        };
+        AiContextChip nodes;
+        const int primary = std::find(selected.begin(), selected.end(), st.selection.selectedNodeId) != selected.end()
+            ? st.selection.selectedNodeId : selected.front();
+        nodes.label.name = name(primary);
+        nodes.control = "ai-context-selection"; nodes.included = &conversation.includeSelectionContext;
+        if (selected.size() > 1) nodes.count = "×" + std::to_string(selected.size());
+        nodes.tooltip = "选中节点（" + std::to_string(selected.size()) + "）：";
+        for (int id : selected) nodes.tooltip += "\n" + name(id) + " (#" + std::to_string(id) + ")";
+        chips.push_back(std::move(nodes));
+    }
+    return chips;
 }
 
-static float aiAttachmentRowHeight(const AiConversation& conversation, float available, float scale) {
-    if (conversation.draftAttachments.empty()) return 0;
+static float aiAttachmentWidth(const AiAttachment& item, float available, float scale, const std::string& count = {}) {
+    const float nameWidth = ImGui::CalcTextSize(item.name.c_str()).x;
+    const float countWidth = count.empty() ? 0 : ImGui::CalcTextSize(count.c_str()).x + 4 * scale;
+    const float textWidth = std::min(nameWidth + countWidth, ImGui::CalcTextSize("附件名称示").x);
+    // 18px icon, padding, and a separate 24px action hit target.
+    return std::min(std::max(1.0f, available), std::max(80 * scale, textWidth + 58 * scale));
+}
+
+static float aiAttachmentRowHeight(const AiConversation& conversation, const std::vector<AiContextChip>& context, float available, float scale) {
+    if (conversation.draftAttachments.empty() && context.empty()) return 0;
     float total = 0;
+    for (const auto& chip : context) {
+        if (total > 0) total += 6 * scale;
+        total += aiAttachmentWidth(chip.label, available, scale, chip.count);
+    }
     for (const auto& item : conversation.draftAttachments) {
         if (total > 0) total += 6 * scale;
         total += aiAttachmentWidth(item, available, scale);
@@ -214,17 +256,18 @@ static float aiAttachmentRowHeight(const AiConversation& conversation, float ava
 }
 
 static void aiDrawAttachmentChip(Application& app, WorkspaceState& st, AiConversation& conversation, const AiAttachment& item,
-                            float width, bool history, uint64_t messageId, bool& remove) {
+                            float width, bool history, uint64_t messageId, bool& remove, const AiContextChip* context = nullptr) {
     const auto image = item.image;
     const float s = app.theme.scale, height = 28 * s;
     const float actionWidth = std::min(24 * s, width * .4f), bodyWidth = width - actionWidth;
     const auto origin = ImGui::GetCursorScreenPos();
+    if (context) ImGui::PushID(context->control.c_str());
     ImGui::PushID(static_cast<int>(item.id)); ImGui::BeginGroup();
     const bool visible = ImGui::IsRectVisible(ImVec2(width, height));
     const auto texture = visible ? aiThumbnail(app, image) : nullptr;
     const bool clicked = ImGui::InvisibleButton("image", ImVec2(bodyWidth, height));
     const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-    const std::string control = history ? "ai-history-image:" + std::to_string(messageId) + ":" + std::to_string(item.id) : "ai-attachment:" + std::to_string(item.id);
+    const std::string control = context ? context->control : history ? "ai-history-image:" + std::to_string(messageId) + ":" + std::to_string(item.id) : "ai-attachment:" + std::to_string(item.id);
     recordUiControl(st, control);
     const bool hovered = ImGui::IsItemHovered();
     if (visible) {
@@ -245,18 +288,28 @@ static void aiDrawAttachmentChip(Application& app, WorkspaceState& st, AiConvers
             draw->AddLine(ImVec2(icon.x + 6 * s, icon.y + 11 * s), ImVec2(icon.x + 12 * s, icon.y + 11 * s), color, s);
         }
         const ImVec2 namePos(min.x + 30 * s, min.y + (height - ImGui::GetTextLineHeight()) * .5f);
-        if (max.x - 4 * s > namePos.x)
-            ImGui::RenderTextEllipsis(draw, namePos, ImVec2(max.x - 4 * s, max.y), max.x - 4 * s, item.name.c_str(), nullptr, nullptr);
+        const float countWidth = context && !context->count.empty() ? ImGui::CalcTextSize(context->count.c_str()).x + 4 * s : 0;
+        const float nameEnd = max.x - 4 * s - countWidth;
+        if (context && !*context->included) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        if (nameEnd > namePos.x)
+            ImGui::RenderTextEllipsis(draw, namePos, ImVec2(nameEnd, max.y), nameEnd, item.name.c_str(), nullptr, nullptr);
+        if (countWidth > 0) draw->AddText(ImVec2(nameEnd + 4 * s, namePos.y), ImGui::GetColorU32(ImGuiCol_Text), context->count.c_str());
+        if (context && !*context->included) ImGui::PopStyleColor();
         draw->PopClipRect();
     }
     if (hovered) {
         ImGui::BeginTooltip();
-        ImGui::TextUnformatted(item.name.c_str());
-        if (image && image->width > 0) ImGui::TextDisabled("%d × %d · %zu B", image->width, image->height, image->data.size());
-        else ImGui::TextDisabled("%s · %zu B", item.mime.c_str(), item.text ? item.text->size() : (image ? image->data.size() : 0));
+        if (context) {
+            ImGui::TextUnformatted(context->tooltip.c_str());
+            ImGui::TextDisabled("%s", *context->included ? "自动附加已开启" : "自动附加已关闭");
+        } else {
+            ImGui::TextUnformatted(item.name.c_str());
+            if (image && image->width > 0) ImGui::TextDisabled("%d × %d · %zu B", image->width, image->height, image->data.size());
+            else ImGui::TextDisabled("%s · %zu B", item.mime.c_str(), item.text ? item.text->size() : (image ? image->data.size() : 0));
+        }
         ImGui::EndTooltip();
     }
-    if (ImGui::BeginPopupContextItem("attachment-menu")) {
+    if (!context && ImGui::BeginPopupContextItem("attachment-menu")) {
         if (ImGui::MenuItem("查看附件")) aiOpenImage(app, st, conversation, item);
         if (history && ImGui::MenuItem("加入草稿")) reuseAiAttachment(conversation, item);
         const auto found = image ? app.ai.thumbnailTextures.find(image->identity) : app.ai.thumbnailTextures.end();
@@ -266,21 +319,29 @@ static void aiDrawAttachmentChip(Application& app, WorkspaceState& st, AiConvers
         }
         ImGui::EndPopup();
     }
-    if (clicked) aiOpenImage(app, st, conversation, item);
+    if (clicked && !context) aiOpenImage(app, st, conversation, item);
     ImGui::SameLine(0, 0);
     const bool action = ImGui::InvisibleButton("action", ImVec2(actionWidth, height));
-    recordUiControl(st, history ? "ai-history-reuse:" + std::to_string(messageId) + ":" + std::to_string(item.id)
+    recordUiControl(st, context ? context->control + "-toggle" : history ? "ai-history-reuse:" + std::to_string(messageId) + ":" + std::to_string(item.id)
                                : "ai-attachment-remove:" + std::to_string(item.id));
-    if (action) { if (history) reuseAiAttachment(conversation, item); else remove = true; }
+    if (action) { if (context) *context->included = !*context->included; else if (history) reuseAiAttachment(conversation, item); else remove = true; }
     const bool actionHovered = ImGui::IsItemHovered();
-    if (actionHovered) ImGui::SetTooltip("%s", history ? "加入草稿" : "移除附件");
+    if (actionHovered) ImGui::SetTooltip("%s", context ? (*context->included ? "点击停止自动附加（后续消息生效）" : "点击恢复自动附加（后续消息生效）") : history ? "加入草稿" : "移除附件");
     if (visible) {
         auto* draw = ImGui::GetWindowDrawList();
         if (actionHovered) draw->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::GetColorU32(palette::kButtonHover), 4 * s, ImDrawFlags_RoundCornersRight);
         const ImVec2 center(origin.x + width - actionWidth * .5f, origin.y + height * .5f);
-        const auto color = ImGui::GetColorU32(actionHovered ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+        const auto color = ImGui::GetColorU32(actionHovered || (context && *context->included) ? ImGuiCol_Text : ImGuiCol_TextDisabled);
         const float r = std::min(4 * s, actionWidth * .25f);
-        if (history) {
+        if (context) {
+            const float rx = r * 1.6f, ry = r;
+            draw->AddBezierCubic(ImVec2(center.x - rx, center.y), ImVec2(center.x - r * .5f, center.y - ry * 1.6f),
+                ImVec2(center.x + r * .5f, center.y - ry * 1.6f), ImVec2(center.x + rx, center.y), color, s);
+            draw->AddBezierCubic(ImVec2(center.x - rx, center.y), ImVec2(center.x - r * .5f, center.y + ry * 1.6f),
+                ImVec2(center.x + r * .5f, center.y + ry * 1.6f), ImVec2(center.x + rx, center.y), color, s);
+            if (*context->included) draw->AddCircleFilled(center, r * .45f, color);
+            else draw->AddLine(ImVec2(center.x - rx, center.y + ry * 1.4f), ImVec2(center.x + rx, center.y - ry * 1.4f), color, 1.4f * s);
+        } else if (history) {
             draw->AddLine(ImVec2(center.x - r, center.y), ImVec2(center.x + r, center.y), color, s);
             draw->AddLine(ImVec2(center.x, center.y - r), ImVec2(center.x, center.y + r), color, s);
         } else {
@@ -290,16 +351,23 @@ static void aiDrawAttachmentChip(Application& app, WorkspaceState& st, AiConvers
         draw->AddRect(origin, ImVec2(origin.x + width, origin.y + height), ImGui::GetColorU32(ImGuiCol_Border), 4 * s, 0, s);
     }
     ImGui::EndGroup(); ImGui::PopID();
+    if (context) ImGui::PopID();
 }
 
-static void aiDrawAttachmentRow(Application& app, WorkspaceState& st, AiConversation& conversation) {
-    if (conversation.draftAttachments.empty()) return;
+static void aiDrawAttachmentRow(Application& app, WorkspaceState& st, AiConversation& conversation, const std::vector<AiContextChip>& context) {
+    if (conversation.draftAttachments.empty() && context.empty()) return;
     const float available = ImGui::GetContentRegionAvail().x;
-    const float height = aiAttachmentRowHeight(conversation, available, app.theme.scale);
+    const float height = aiAttachmentRowHeight(conversation, context, available, app.theme.scale);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::BeginChild("ai-attachments", ImVec2(0, height), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
-    for (size_t i = 0; i < conversation.draftAttachments.size(); ++i) {
+    for (size_t i = 0; i < context.size(); ++i) {
         if (i) ImGui::SameLine(0, 6 * app.theme.scale);
+        const auto& chip = context[i];
+        bool ignored = false;
+        aiDrawAttachmentChip(app, st, conversation, chip.label, aiAttachmentWidth(chip.label, available, app.theme.scale, chip.count), false, 0, ignored, &chip);
+    }
+    for (size_t i = 0; i < conversation.draftAttachments.size(); ++i) {
+        if (i || !context.empty()) ImGui::SameLine(0, 6 * app.theme.scale);
         const float width = aiAttachmentWidth(conversation.draftAttachments[i], available, app.theme.scale);
         bool remove = false; aiDrawAttachmentChip(app, st, conversation, conversation.draftAttachments[i], width, false, 0, remove);
         if (remove) { conversation.draftAttachments.erase(conversation.draftAttachments.begin() + i); conversation.attachmentNotice.clear(); break; }
@@ -909,14 +977,14 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const float usageWidth = ImGui::GetFrameHeight();
     const float toolbarMinWidth = plusWidth + modelMinWidth + usageWidth + sendWidth + style.ItemSpacing.x * 3;
     const bool narrow = available - style.WindowPadding.x * 2 < toolbarMinWidth;
-    const float selectedHeight = 0;
-    const float attachmentHeight = aiAttachmentRowHeight(conversation, available - style.WindowPadding.x * 2, app.theme.scale);
+    const auto contextChips = aiComposerContext(st, conversation);
+    const float attachmentHeight = aiAttachmentRowHeight(conversation, contextChips, available - style.WindowPadding.x * 2, app.theme.scale);
     const float panelBottom = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y;
-    const float composerChromeH = (narrow ? line * 2 : line) + selectedHeight + attachmentHeight + 18 * app.theme.scale;
-    // Reserve only the composer, context and history-navigation rows. Anchor the
+    const float composerChromeH = (narrow ? line * 2 : line) + attachmentHeight + (attachmentHeight > 0 ? style.ItemSpacing.y : 0) + 18 * app.theme.scale;
+    // Reserve only the composer and history-navigation rows. Anchor the
     // composer to the content bottom instead of leaving a padded footer beneath it.
     const float noticeHeight = conversation.attachmentNotice.empty() ? 0 : ImGui::GetTextLineHeightWithSpacing() * 2;
-    const float fixedBottomH = composerChromeH + 2 * ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y + noticeHeight;
+    const float fixedBottomH = composerChromeH + ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y + noticeHeight;
     const float inputH = std::min(desiredInputH, std::max(line, ImGui::GetContentRegionAvail().y - fixedBottomH - 40 * app.theme.scale));
     conversation.inputHeight = inputH;
     const float composerH = inputH + composerChromeH;
@@ -968,10 +1036,6 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
         recordUiControl(st, "ai-back-to-latest");
     } else ImGui::Dummy(ImVec2(0, ImGui::GetTextLineHeight()));
     recordUiControl(st, "ai-latest-navigation");
-    const std::string target = st.currentName.empty() ? "请先打开或新建 Prefab" : st.currentName;
-    std::string context = target + " · " + (st.selection.selectedNodeId >= 0 ? "已选 " + std::to_string(std::max<size_t>(1, st.selection.selectedNodes.size())) + " 个节点" : "整个预制");
-    ImGui::TextUnformatted(context.c_str());
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("目标：%s\n工作目录：%s", target.c_str(), st.prefabRoot.c_str());
     if (!conversation.attachmentNotice.empty()) {
         ImGui::BeginChild("attachment-notices", ImVec2(0, noticeHeight));
         ImGui::TextUnformatted(conversation.attachmentNotice.c_str());
@@ -991,7 +1055,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     conversation.reopenModelMenu = false;
     if (reopenModelMenu) ImGui::OpenPopup("ai-model-menu");
     if (conversation.openModelMenu) {ImGui::OpenPopup("ai-model-menu");conversation.openModelMenu=false;}
-    aiDrawAttachmentRow(app, st, conversation);
+    aiDrawAttachmentRow(app, st, conversation, contextChips);
     if (conversation.focusInput && !app.ai.attachmentPreviewConversation && !ImGui::IsPopupOpen("ai-model-menu")) { ImGui::SetKeyboardFocusHere(); conversation.focusInput = false; }
     const auto inputId = ImGui::GetID("##ai-input");
     conversation.inputId = inputId;

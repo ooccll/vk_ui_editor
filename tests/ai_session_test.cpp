@@ -99,7 +99,11 @@ static int fixture(Provider provider,bool resumed,bool plan=false) {
     };
     auto codexEnd=[&](const std::string& status) {output({{"method","turn/completed"},{"params",{{"turn",{{"id",turn},{"status",status}}}}}});};
     auto policyReply = [](const Json& request) {
-        return request.dump().find("already includes authoritative prefab_get_context") != std::string::npos ? "CONTEXT_PROVIDED" : "CONTEXT_REQUIRED";
+        const auto prompt = request.dump();
+        if (prompt.find("Call prefab_get_context before inspecting or editing.") != std::string::npos ||
+            prompt.find("For questions, explanations or inspections, read context") != std::string::npos) return "FORCED_CONTEXT_READ";
+        if (prompt.find("includes the user's enabled automatic context") != std::string::npos) return "CONTEXT_PROVIDED";
+        return prompt.find("Fetch context only when the user's task requires it") != std::string::npos ? "CONTEXT_OMITTED" : "MISSING_CONTEXT_POLICY";
     };
     while(std::getline(std::cin,line)) {
         auto j=Json::parse(line,nullptr,false);if(j.is_discarded()) continue;
@@ -522,7 +526,7 @@ int main(int argc,char** argv) {
             for (bool provided : {true, false}) {
                 c.initialContextProvided = provided;
                 require(session.start(c,"[context-policy]",error),error); e=collect(session);
-                require(successful(e) && response(e) == (provided ? "CONTEXT_PROVIDED" : "CONTEXT_REQUIRED"), "initial context policy incorrect");
+                require(successful(e) && response(e) == (provided ? "CONTEXT_PROVIDED" : "CONTEXT_OMITTED"), "initial context policy incorrect");
                 for (const auto& event : e) if (event.kind == EventKind::Done)
                     require(event.payload["performance"]["connectionReused"] == true, "warm turn unexpectedly restarted CLI");
             }

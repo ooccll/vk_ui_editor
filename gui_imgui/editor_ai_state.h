@@ -68,6 +68,7 @@ struct AiConversation {
     std::string base, key, title = "新对话", input, connection, submitted;
     // 输入框中的草稿附件与已提交到最近一轮的附件分开保存，便于失败后恢复。
     std::vector<AiAttachment> draftAttachments, submittedAttachments;
+    bool includePrefabContext = true, includeSelectionContext = true;
     std::string attachmentNotice;
     std::vector<AiMessage> messages;
     AiTextSelection textSelection;
@@ -140,6 +141,8 @@ struct AiUiState {
 #ifdef EDITOR_ENABLE_GUI_TESTS
     double progressTestOffsetMs = 0;
     std::string lastTestPrompt;
+    std::string lastTestInstructions;
+    ordered_json lastTestInitialContext;
     size_t lastTestImageCount = 0;
 #endif
     ULONGLONG nextToolPollAt = 0;

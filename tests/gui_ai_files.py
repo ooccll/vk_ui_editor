@@ -129,7 +129,7 @@ def main():
             assert first[1] == second[1] and abs(first[3] - first[1] - 28 * scale) <= 1
             assert row[3] - row[1] <= 42 * scale and row[3] <= entry[1]
             assert first[2] <= c["ai-attachment-remove:1"][0]
-            assert c["ai-attachment-remove:2"][2] - second[0] <= 240 * scale + 1
+            assert c["ai-attachment-remove:2"][2] - second[0] <= 160 * scale + 1
             assert not r["ai"]["attachmentPreviewOpen"]
         run(f"compact_mixed_draft_{scale}", setup + drop, compact_draft, scale)
         def compact_history(r):
@@ -139,14 +139,14 @@ def main():
                 assert abs(chip[3] - chip[1] - 28 * scale) <= 1
                 assert bounds[0] <= chip[0] < chip[2] <= reuse[0] < reuse[2] <= bounds[2]
                 assert chip[1] == reuse[1] and chip[3] == reuse[3]
-            assert "ai-attachments" not in c
+            assert not any(k.startswith("ai-attachment:") for k in c)
         run(f"compact_mixed_history_{scale}", setup + drop + send, compact_history, scale)
         def wide_draft(r):
             compact_draft(r)
             c = r["controls"]; row = c["ai-attachments"]
             assert abs(row[3] - row[1] - 28 * scale) <= 1
             assert c["ai-attachment-remove:2"][2] <= row[2]
-        run(f"compact_wide_draft_{scale}", [action(1, "list-panel", width=600 * scale)] + setup + drop, wide_draft, scale)
+        run(f"compact_wide_draft_{scale}", [action(1, "list-panel", width=800 * scale)] + setup + drop, wide_draft, scale)
     paste = hover_click(5, "ai-input") + [action(8, "key", key="ctrl", down=True)] + tabs.key(9, "v") + [action(11, "key", key="ctrl", down=False)]
     for scale in (1, 1.5, 2): run(f"drop_mixed_{scale}", setup + drop + send, sent, scale)
     if not args.case or args.case in "clipboard_files":

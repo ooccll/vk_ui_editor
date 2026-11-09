@@ -141,8 +141,10 @@ def main():
         action(14, "drop-files", target="ai-input", paths=[str(tiny)])] + hover_click(18, "ai-history-reuse:1:1") +
         hover_click(23, "ai-history-reuse:1:1"), reuse_check)
     run("preview_reuse_keeps_image_after_removing_draft", seed() + hover_click(14, "ai-history-image:1:1") +
-        hover_click(18, "ai-image-reuse") + hover_click(22, "ai-image-close") + [action(24, "ai-test-state")] + hover_click(26, "ai-attachment-remove:2") + [action(28, "ai-test-state")] +
-        hover_click(30, "ai-history-image:1:1"), lambda r: expect(not drafts(r) and r["ai"]["attachmentPreviewLoaded"]))
+        hover_click(18, "ai-image-reuse") + hover_click(22, "ai-image-close") +
+        [action(24, "hover", target="ai-attachments"), action(25, "wheel", horizontal=-100)] +
+        hover_click(28, "ai-attachment-remove:2") + [action(30, "ai-test-state")] +
+        hover_click(34, "ai-history-image:1:1"), lambda r: expect(not drafts(r) and r["ai"]["attachmentPreviewLoaded"]))
 
     cycles = seed()
     for i in range(3):
