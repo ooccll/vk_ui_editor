@@ -229,8 +229,8 @@ static void aiDrawAttachmentChip(Application& app, WorkspaceState& st, AiConvers
     const bool hovered = ImGui::IsItemHovered();
     if (visible) {
         auto* draw = ImGui::GetWindowDrawList();
-        draw->AddRectFilled(min, ImVec2(min.x + width, max.y), ImGui::GetColorU32(ImGuiCol_FrameBg), 4 * s);
-        if (hovered) draw->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_FrameBgHovered), 4 * s, ImDrawFlags_RoundCornersLeft);
+        draw->AddRectFilled(min, ImVec2(min.x + width, max.y), ImGui::GetColorU32(palette::kButton), 4 * s);
+        if (hovered) draw->AddRectFilled(min, max, ImGui::GetColorU32(palette::kButtonHover), 4 * s, ImDrawFlags_RoundCornersLeft);
         draw->PushClipRect(min, max, true);
         const ImVec2 icon(min.x + 6 * s, min.y + 5 * s);
         if (texture && image && image->width > 0 && image->height > 0) {
@@ -276,7 +276,7 @@ static void aiDrawAttachmentChip(Application& app, WorkspaceState& st, AiConvers
     if (actionHovered) ImGui::SetTooltip("%s", history ? "加入草稿" : "移除附件");
     if (visible) {
         auto* draw = ImGui::GetWindowDrawList();
-        if (actionHovered) draw->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::GetColorU32(ImGuiCol_FrameBgHovered), 4 * s, ImDrawFlags_RoundCornersRight);
+        if (actionHovered) draw->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::GetColorU32(palette::kButtonHover), 4 * s, ImDrawFlags_RoundCornersRight);
         const ImVec2 center(origin.x + width - actionWidth * .5f, origin.y + height * .5f);
         const auto color = ImGui::GetColorU32(actionHovered ? ImGuiCol_Text : ImGuiCol_TextDisabled);
         const float r = std::min(4 * s, actionWidth * .25f);
