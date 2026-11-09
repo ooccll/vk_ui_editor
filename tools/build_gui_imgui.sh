@@ -80,6 +80,7 @@ zig rc -I gui_imgui -Fo "$OUT/app_icon.res" gui_imgui/app_icon.rc
 
 echo "[3/3] compiling ImGui + kernel + app (zig c++) ..."
 zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 "${CXX_FLAGS[@]}" -w -ffp-contract=off \
+    -DIMGUI_USE_WCHAR32 \
     -DIMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS \
     -I. -Isrc -Ithird_party/nlohmann -Ithird_party/stb -Ithird_party/skia-capi \
     -Ithird_party/freetype/include -I"$IG" -I"$IG/backends" \

@@ -111,6 +111,33 @@ def model_menu_checks(run):
     assert states(reopened)[-1]["modelMenuOpen"]
 
 
+def model_emoji_checks(run):
+    label = "GPT-6.1 Terra \U0001fa990.5x"
+    probe = "\U0001fa99模型GPT"
+    models = [
+        {"id": "gpt-6.1-sol", "label": "GPT-6.1-Sol"},
+        {"id": "gpt-6.1-terra", "label": label,
+         "efforts": ["low", "high"], "defaultEffort": "low"},
+        {"id": "gpt-6-astra", "label": "GPT-6-Astra"},
+    ]
+    for scale in (1, 1.5, 2):
+        steps = [action(2, "ai-config", provider=1, models=models, model="", effort="")]
+        steps += hover_click(7, "ai-model")
+        steps += hover_click(12, "ai-model-option:gpt-6.1-terra")
+        steps += [action(16, "ai-test-state", fontProbe=probe)]
+        steps += hover_click(20, "ai-effort-option:high")
+        steps += [action(24, "ai-test-state")]
+        report = run("model_emoji_" + str(scale), steps, scale=scale, frames=30)
+        selected, changed = states(report)
+        assert selected["modelMenuOpen"] and changed["modelMenuOpen"]
+        assert selected["model"] == changed["model"] == "gpt-6.1-terra"
+        assert selected["effort"] == "low" and changed["effort"] == "high"
+        glyphs = selected["fontGlyphs"]
+        assert [glyph["codepoint"] for glyph in glyphs] == list(map(ord, probe)), glyphs
+        assert all(glyph["present"] and glyph["visible"] for glyph in glyphs), glyphs
+        assert all("ai-model-option:" + model["id"] in report["controls"] for model in models)
+
+
 def copy_checks(run):
     text = "可以选择复制的中文回答\n第二行：字号 28，位置 (10, 20)。"
     seed = [action(2, "ai-config"), action(4, "ai-test-text", text=text)]
@@ -299,7 +326,7 @@ def main():
         assert json.loads(panel.WORKING.read_text(encoding="utf-8")) == panel.fixture(), name
         return result
 
-    for check in (keyboard_checks, model_menu_checks, copy_checks, draft_and_execute_checks,
+    for check in (keyboard_checks, model_menu_checks, model_emoji_checks, copy_checks, draft_and_execute_checks,
                   asynchronous_failure_checks, layout_checks, history_question_checks,
                   pending_interaction_scroll_checks, skill_checks):
         if not args.case or args.case in check.__name__: check(run)

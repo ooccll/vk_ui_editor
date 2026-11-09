@@ -49,15 +49,25 @@ void loadCjkFont() {
                                 "C:/Windows/Fonts/simsun.ttc"};
     ImFontConfig cfg;
     cfg.FontNo = 0;
+    ImFont* baseFont = nullptr;
     for (const char* path : candidates) {
         if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) continue;
-        if (io.Fonts->AddFontFromFileTTF(path, kBaseFontPx, &cfg,
-                                         io.Fonts->GetGlyphRangesChineseSimplifiedCommon()) != nullptr) {
-            return;
-        }
+        baseFont = io.Fonts->AddFontFromFileTTF(path, kBaseFontPx, &cfg,
+                                              io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+        if (baseFont) break;
     }
-    io.Fonts->AddFontDefault();
-    ImGui::GetStyle().FontSizeBase = kBaseFontPx;   // 兜底字体（13px）也要按同一基准
+    if (!baseFont) {
+        baseFont = io.Fonts->AddFontDefault();
+        ImGui::GetStyle().FontSizeBase = kBaseFontPx;   // 兜底字体（13px）也要按同一基准
+    }
+    // 主字体优先；Emoji 仅补充缺失字形，沿用当前单色渲染器和按需字形加载。
+    const char* emojiPath = "C:/Windows/Fonts/seguiemj.ttf";
+    if (baseFont && GetFileAttributesA(emojiPath) != INVALID_FILE_ATTRIBUTES) {
+        ImFontConfig emojiCfg;
+        emojiCfg.MergeMode = true;
+        emojiCfg.DstFont = baseFont;
+        io.Fonts->AddFontFromFileTTF(emojiPath, kBaseFontPx, &emojiCfg);
+    }
 }
 
 static void applyStyle() {

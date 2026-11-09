@@ -17,6 +17,7 @@
 #include "editor_file_actions.h"
 #include "editor_layout.h"
 #include "app_version.h"
+#include "imgui_internal.h"
 
 namespace editor {
 
@@ -412,6 +413,24 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
     details["modelMenuOpen"] = st.automation.testControls.count("ai-model-default") != 0;
     details["model"] = app.ai.preferences[app.ai.provider].model; details["effort"] = app.ai.preferences[app.ai.provider].effort;
     details["permission"] = int(app.ai.permission); details["completionOpen"]=conversation.completionOpen;
+    if (op == "ai-test-state" && action.contains("fontProbe")) {
+        const auto text = action.at("fontProbe").get<std::string>();
+        // 脚本在 NewFrame 前运行，此时没有当前窗口字体；按界面实际字号查询主字体。
+        const auto& style = ImGui::GetStyle();
+        auto* baked = ImGui::GetIO().Fonts->Fonts[0]->GetFontBaked(
+            style.FontSizeBase * style.FontScaleMain * style.FontScaleDpi);
+        auto glyphs = ordered_json::array();
+        for (const char* p = text.c_str(); *p;) {
+            unsigned int codepoint = 0;
+            const int bytes = ImTextCharFromUtf8(&codepoint, p, nullptr);
+            if (bytes <= 0) break;
+            p += bytes;
+            const auto* glyph = baked->FindGlyphNoFallback(static_cast<ImWchar>(codepoint));
+            glyphs.push_back({{"codepoint", codepoint}, {"present", glyph != nullptr},
+                              {"visible", glyph && glyph->Visible}});
+        }
+        details["fontGlyphs"] = std::move(glyphs);
+    }
     return true;
 }
 
