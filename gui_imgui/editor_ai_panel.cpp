@@ -592,7 +592,32 @@ struct AiComposerInput {
     Application& app;
     AiConversation& conversation;
     int completionCursor = -1, selectionStart = 0, selectionEnd = 0;
+    bool restoreAfterModel = false;
 };
+
+static void aiTrackCommandCaret(AiCommandCaret& caret, const ImGuiInputTextCallbackData* data) {
+    if (!caret || caret.waitForModel) return;
+    const std::string text(data->Buf, data->BufTextLen);
+    const auto token = prefab_ai::completionToken(text, data->CursorPos);
+    // Only command-query edits belong to this interaction. Editing/moving into
+    // the body invalidates the saved caret rather than restoring a stale offset.
+    if (!token || token.trigger != "/" || token.begin != caret.tokenBegin ||
+        data->SelectionStart > token.end || data->SelectionEnd > token.end ||
+        text.compare(0, token.begin, caret.text, 0, caret.tokenBegin) != 0 ||
+        text.substr(token.end) != caret.text.substr(caret.tokenEnd)) {
+        caret = {}; return;
+    }
+    if (text != caret.text) {
+        caret.replace(caret.tokenBegin, caret.tokenEnd, token.end - token.begin);
+        caret.text = text; caret.tokenEnd = token.end;
+    }
+}
+
+static void aiRestoreCommandCaret(ImGuiInputTextCallbackData* data, const AiCommandCaret& caret) {
+    data->CursorPos = std::clamp(caret.cursor, 0, data->BufTextLen);
+    data->SelectionStart = std::clamp(caret.selectionStart, 0, data->BufTextLen);
+    data->SelectionEnd = std::clamp(caret.selectionEnd, 0, data->BufTextLen);
+}
 
 static int aiComposerInputCallback(ImGuiInputTextCallbackData* data) {
     auto& context = *static_cast<AiComposerInput*>(data->UserData);
@@ -603,6 +628,7 @@ static int aiComposerInputCallback(ImGuiInputTextCallbackData* data) {
     }
     if (data->EventFlag == ImGuiInputTextFlags_CallbackEdit) {
         conversation.inputHistoryPosition = -1;
+        if (!conversation.requestSlashCommand) aiTrackCommandCaret(conversation.commandCaret, data);
         return 0;
     }
     if (context.completionCursor >= 0) {
@@ -614,22 +640,35 @@ static int aiComposerInputCallback(ImGuiInputTextCallbackData* data) {
         data->SelectionEnd = context.selectionEnd;
         context.completionCursor = -1;
     }
+    if (context.restoreAfterModel && conversation.commandCaret) {
+        if (conversation.commandCaret.text == std::string(data->Buf, data->BufTextLen))
+            aiRestoreCommandCaret(data, conversation.commandCaret);
+        conversation.commandCaret = {};
+    }
     if (conversation.requestSlashCommand && !aiImeComposing(context.app)) {
         // Update the active ImGui buffer as well as the draft, preserving its text.
         int begin = 0;
         while (begin < data->BufTextLen && prefab_ai::completionSpace(data->Buf[begin])) ++begin;
         if (begin == data->BufTextLen || data->Buf[begin] != '/') {
-            data->InsertChars(0, data->BufTextLen == 0 ? "/" : "/ ");
+            const char* prefix = data->BufTextLen == 0 ? "/" : "/ ";
+            if (conversation.commandCaret) conversation.commandCaret.replace(0, 0, int(strlen(prefix)));
+            data->InsertChars(0, prefix);
             begin = 0;
         }
         data->CursorPos = data->SelectionStart = data->SelectionEnd = begin + 1;
+        if (conversation.commandCaret) {
+            auto& caret = conversation.commandCaret;
+            caret.text.assign(data->Buf, data->BufTextLen);
+            const auto token = prefab_ai::completionToken(caret.text, data->CursorPos);
+            caret.tokenBegin = token.begin; caret.tokenEnd = token.end;
+        }
         conversation.requestSlashCommand = false;
         conversation.completionApply = conversation.completionExecute = false;
         conversation.completionDismissed.clear();
         conversation.completionIndex = 0;
         conversation.completionScroll = true;
         conversation.inputHistoryPosition = -1;
-    }
+    } else if (!conversation.completionApply) aiTrackCommandCaret(conversation.commandCaret, data);
     if(conversation.completionApply && !conversation.completionItems.empty() && conversation.completionToken) {
         const auto entry=conversation.completionItems[conversation.completionIndex];
         const auto token=conversation.completionToken;
@@ -646,6 +685,15 @@ static int aiComposerInputCallback(ImGuiInputTextCallbackData* data) {
         const auto insertion=execute?std::string():entry.isSkill()?(token.trigger=="$"?"$":"/skill:")+entry.name+" ":entry.trigger+entry.name+" ";
         data->InsertChars(token.begin,insertion.c_str());
         data->CursorPos=data->SelectionStart=data->SelectionEnd=token.begin+int(insertion.size());
+        if (conversation.commandCaret) {
+            auto& caret = conversation.commandCaret;
+            caret.replace(token.begin, removeEnd, int(insertion.size()));
+            if (!(execute && entry.name == "new")) aiRestoreCommandCaret(data, caret);
+            if (execute && entry.name == "model") {
+                caret.text.assign(data->Buf, data->BufTextLen); caret.waitForModel = true;
+            } else caret = {};
+        }
+        conversation.completionDismissed = std::string(data->Buf, data->BufTextLen) + "|" + std::to_string(data->CursorPos);
         if(execute) conversation.pendingLocalCommand=entry.name;
         if(entry.isSkill()) {
             auto& refs=conversation.selectedSkillReferences;
@@ -710,6 +758,7 @@ static bool aiCompletionKeys(Application& app,AiConversation& conversation,AiCom
                 const int cursor=state?state->GetCursorPos():conversation.completionToken.end;
                 conversation.completionDismissed=conversation.input+"|"+std::to_string(cursor);
                 conversation.completionOpen=false;
+                conversation.commandCaret = {};
             } else if(!conversation.completionItems.empty()) {
                 if(key==ImGuiKey_UpArrow) conversation.completionIndex=(conversation.completionIndex+int(conversation.completionItems.size())-1)%conversation.completionItems.size();
                 else if(key==ImGuiKey_DownArrow) conversation.completionIndex=(conversation.completionIndex+1)%conversation.completionItems.size();
@@ -722,7 +771,7 @@ static bool aiCompletionKeys(Application& app,AiConversation& conversation,AiCom
     return consumed;
 }
 
-static void aiDrawCompletions(Application& app,WorkspaceState& st,AiConversation& conversation,ImVec2 inputMin,float width,bool inputActive) {
+static void aiDrawCompletions(Application& app,WorkspaceState& st,AiConversation& conversation,ImVec2 inputMin,float width,bool inputFocused,bool slashHovered) {
     if(!conversation.completionOpen || aiImeComposing(app)) return;
     auto& pref=app.ai.preferences[app.ai.provider];
     if(pref.completionsLoaded && GetTickCount64()-pref.completionUpdatedAt>30000) aiDiscover(app,st,true);
@@ -762,7 +811,9 @@ static void aiDrawCompletions(Application& app,WorkspaceState& st,AiConversation
         const auto windowPos=ImGui::GetWindowPos(),windowSize=ImGui::GetWindowSize();
         st.automation.testControls["ai-completions"]=ImVec4(windowPos.x,windowPos.y,windowPos.x+windowSize.x,windowPos.y+windowSize.y);
 #endif
-        if(ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && !inputActive) conversation.completionOpen=false;
+        if(ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && !inputFocused && !slashHovered) {
+            conversation.completionOpen=false; conversation.commandCaret = {};
+        }
     }
     ImGui::End(); ImGui::PopID();
 }
@@ -1046,6 +1097,10 @@ static void aiDrawModelMenu(Application& app, WorkspaceState& st, const ImVec2* 
 void drawAiPanel(Application& app, WorkspaceState& st) {
     aiDiscover(app, st);
     auto& conversation = aiConversation(app, st);
+    if (conversation.commandCaret) {
+        if (conversation.commandCaret.frame != ImGui::GetFrameCount() - 1) conversation.commandCaret = {};
+        else conversation.commandCaret.frame = ImGui::GetFrameCount();
+    }
     ImGui::PushID(conversation.key.c_str());
     const bool busy = app.ai.active != nullptr;
     const float line = ImGui::GetFrameHeightWithSpacing(), available = ImGui::GetContentRegionAvail().x;
@@ -1166,6 +1221,8 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     if (reopenModelMenu) ImGui::OpenPopup("ai-model-menu");
     if (conversation.openModelMenu) {ImGui::OpenPopup("ai-model-menu");conversation.openModelMenu=false;}
     aiDrawAttachmentRow(app, st, conversation);
+    const bool restoreAfterModel = conversation.commandCaret.waitForModel && !ImGui::IsPopupOpen("ai-model-menu");
+    if (restoreAfterModel) conversation.focusInput = true;
     if (conversation.focusInput && !app.ai.attachmentPreviewConversation && !ImGui::IsPopupOpen("ai-model-menu")) { ImGui::SetKeyboardFocusHere(); conversation.focusInput = false; }
     const auto inputId = ImGui::GetID("##ai-input");
     conversation.inputId = inputId;
@@ -1177,6 +1234,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
         ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, ImGui::GetID("ime-enter-guard"), ImGuiInputFlags_LockThisFrame);
     }
     AiComposerInput inputContext{app, conversation};
+    inputContext.restoreAfterModel = restoreAfterModel;
     const bool completionKey = wasActive && aiCompletionKeys(app, conversation, inputContext);
     ImGuiInputTextFlags flags = ImGuiInputTextFlags_WordWrap | ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_CallbackEdit | ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_EnterReturnsTrue;
     if (!app.ai.ctrlEnter && !busy) flags |= ImGuiInputTextFlags_CtrlEnterForNewLine;
@@ -1211,9 +1269,19 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("点击选择文件作为附件");
     ImGui::SameLine();
     if (aiSlashButton(slashWidth)) {
+        if (!conversation.commandCaret) {
+            auto& caret = conversation.commandCaret;
+            caret.text = conversation.input; caret.frame = ImGui::GetFrameCount();
+            caret.cursor = caret.selectionStart = caret.selectionEnd = int(caret.text.size());
+            if (auto* state = ImGui::GetInputTextState(conversation.inputId)) {
+                caret.cursor = state->GetCursorPos();
+                caret.selectionStart = state->GetSelectionStart(); caret.selectionEnd = state->GetSelectionEnd();
+            }
+        }
         conversation.requestSlashCommand = true;
         conversation.focusInput = true;
     }
+    const bool slashHovered = ImGui::IsItemHovered();
     recordUiControl(st, "ai-slash");
     if (!narrow) ImGui::SameLine();
     auto& pref = app.ai.preferences[app.ai.provider];
@@ -1245,7 +1313,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     aiDrawModelMenu(app, st, reopenModelMenu ? &conversation.modelMenuPosition : nullptr);
     ImGui::EndChild(); ImGui::PopStyleColor(); ImGui::PopStyleVar();
     recordUiControl(st, "ai-composer");
-    aiDrawCompletions(app,st,conversation,completionAnchor,completionWidth,inputActive);
+    aiDrawCompletions(app,st,conversation,completionAnchor,completionWidth,ImGui::GetActiveID() == inputId,slashHovered);
     ImGui::PopID();
     if(!conversation.pendingLocalCommand.empty()) {
         const auto command=std::move(conversation.pendingLocalCommand); conversation.pendingLocalCommand.clear();

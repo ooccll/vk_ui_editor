@@ -441,6 +441,143 @@ def command_draft_navigation_checks(run):
     assert all(state["draft"] == "/ " + original for state in states(result))
 
 
+def command_caret_checks(run, lifecycle=False):
+    original, marker = "甲乙\n丙丁戊", "【续】"
+    entries = [
+        {"id": "caret-command", "name": "zztest", "trigger": "/"},
+        {"id": "caret-skill", "name": "xxskill", "trigger": "$", "kind": "skill", "path": "C:/test/SKILL.md"}]
+
+    def position(frame, offset):
+        steps = [action(frame, "key", key="ctrl", down=True)] + tabs.key(frame + 1, "home")
+        steps += [action(frame + 3, "key", key="ctrl", down=False)]
+        frame += 5
+        for _ in range(offset):
+            steps += tabs.key(frame, "right")
+            frame += 3
+        return steps, frame + 2
+
+    def seed(offset, selected=0, text=original):
+        steps = [action(2, "ai-config", completions=entries), action(4, "ai-prompt", text=text)]
+        steps += hover_click(7, "ai-input")
+        moves, frame = position(11, offset)
+        steps += moves
+        if selected:
+            steps += [action(frame, "key", key="shift", down=True)]
+            for _ in range(selected):
+                frame += 3
+                steps += tabs.key(frame, "right")
+            frame += 3
+            steps += [action(frame, "key", key="shift", down=False)]
+            frame += 3
+        return steps, frame
+
+    def choose(steps, frame, command, method="mouse", repeat=False):
+        steps += hover_click(frame, "ai-slash")
+        query, target, prefix = {
+            "plan": ("pl", "local:plan", ""), "execute": ("ex", "local:execute", ""),
+            "native": ("zz", "caret-command", "/zztest  "),
+            "skill": ("xx", "caret-skill", "/skill:xxskill  "),
+            "model": ("mo", "local:model", ""), "new": ("ne", "local:new", "")}[command]
+        steps += [action(frame + 4, "text", value=query)]
+        frame += 8
+        if repeat:
+            steps += hover_click(frame, "ai-slash")
+            frame += 5
+        steps += hover_click(frame, "ai-completion:" + target) if method == "mouse" else tabs.key(frame, method)
+        return frame + 5, prefix
+
+    def verify(name, steps, frame, expected):
+        steps += [action(frame, "text", value=marker), action(frame + 4, "ai-test-state")]
+        result = run(name, steps, frames=frame + 8)
+        assert states(result)[-1]["draft"] == expected, states(result)[-1]["draft"]
+        assert not result["ai"]["busy"] and not any(m["role"] == "你" for m in messages(result))
+        return result
+
+    if not lifecycle:
+        cases = (("plan", "mouse", 0), ("plan", "enter", 4), ("execute", "enter", len(original)),
+                 ("native", "mouse", 4), ("native", "tab", 0), ("native", "enter", len(original)),
+                 ("skill", "tab", 4), ("skill", "mouse", len(original)), ("skill", "enter", 0))
+        for command, method, offset in cases:
+            steps, frame = seed(offset)
+            frame, prefix = choose(steps, frame, command, method, repeat=command == "native" and method == "mouse")
+            verify(f"caret_restore_{command}_{method}_{offset}", steps, frame,
+                   prefix + original[:offset] + marker + original[offset:])
+
+        for command, method in (("plan", "mouse"), ("native", "tab"), ("skill", "enter")):
+            steps, frame = seed(1, selected=3)
+            frame, prefix = choose(steps, frame, command, method)
+            verify(f"caret_selection_{command}", steps, frame, prefix + original[:1] + marker + original[4:])
+        return
+
+    for close in ("confirm", "escape"):
+        steps, frame = seed(4)
+        frame, _ = choose(steps, frame, "model")
+        frame += 3  # The local command opens its popup after input focus returns.
+        steps += hover_click(frame, "ai-model-confirm") if close == "confirm" else tabs.key(frame, "escape")
+        verify("caret_model_" + close, steps, frame + 5, original[:4] + marker + original[4:])
+
+    steps, frame = seed(len(original))
+    frame, _ = choose(steps, frame, "new")
+    verify("caret_new_chat_isolated", steps, frame + 3, marker)
+
+    # Cancellation, body navigation and an external draft replacement must drop
+    # the saved end-of-body caret. A later typed completion uses its normal end.
+    for cancel in ("escape", "outside", "body", "replace"):
+        steps, frame = seed(len(original))
+        steps += hover_click(frame, "ai-slash")
+        frame += 5
+        if cancel == "escape":
+            steps += tabs.key(frame, "escape")
+            frame += 4
+        elif cancel == "outside":
+            steps += hover_click(frame, "ai-history") + [action(frame + 4, "ai-test-state")]
+            steps += hover_click(frame + 7, "ai-input")
+            frame += 11
+        elif cancel == "body":
+            steps += [action(frame, "key", key="ctrl", down=True)] + tabs.key(frame + 1, "end")
+            steps += [action(frame + 3, "key", key="ctrl", down=False)]
+            frame += 6
+        else:
+            steps += [action(frame, "ai-prompt", text="/ " + original)]
+            frame += 4
+        moves, frame = position(frame, 1)
+        steps += moves + [action(frame, "text", value="zz")]
+        steps += tabs.key(frame + 4, "tab")
+        result = verify("caret_invalidated_" + cancel, steps, frame + 8, "/zztest " + marker + " " + original)
+        if cancel == "outside":
+            assert not states(result)[0]["completionOpen"]
+
+    # Reusing an existing command maps an original caret inside that token to
+    # the replacement's end instead of leaving it inside a UTF-8 character.
+    steps, frame = seed(3, text="/zztest " + original)
+    steps += hover_click(frame, "ai-slash") + hover_click(frame + 5, "ai-completion:caret-command")
+    verify("caret_inside_replaced_command", steps, frame + 10, "/zztest " + marker + " " + original)
+
+
+def command_caret_lifecycle_checks(run):
+    command_caret_checks(run, lifecycle=True)
+
+
+def command_caret_session_checks(run):
+    original = "原对话正文"
+    config = [action(2, "ai-config", completions=[{"id": "caret-command", "name": "zztest", "trigger": "/"}]),
+              action(4, "ai-prompt", text=original), action(6, "ai-test-state")]
+    probe = run("caret_session_probe", config, frames=10)
+    old_key = states(probe)[0]["currentConversation"]
+    steps = config + hover_click(9, "ai-slash") + [action(14, "ai-new-chat"),
+        action(17, "ai-prompt", text="独立草稿"), action(21, "text", value="续"), action(25, "ai-test-state"),
+        action(29, "ai-select-chat", key=old_key)] + hover_click(33, "ai-input")
+    steps += [action(37, "key", key="ctrl", down=True)] + tabs.key(38, "home")
+    steps += [action(40, "key", key="ctrl", down=False)] + tabs.key(43, "right")
+    steps += [action(47, "text", value="zz")] + tabs.key(51, "tab")
+    steps += [action(55, "text", value="续"), action(59, "ai-test-state")]
+    result = run("caret_session_switch_invalidates", steps, frames=63)
+    before, other, returned = states(result)
+    assert other["draft"] == "独立草稿续" and other["currentConversation"] != before["currentConversation"]
+    assert returned["draft"] == "/zztest 续 " + original, returned["draft"]
+    assert not result["ai"]["busy"]
+
+
 def slash_checks(run):
     entries = [{"id": f"command-{i}", "name": f"cmd{i:02}", "description": "native command", "trigger": "/"} for i in range(20)]
     entries += [{"id": f"skill-{i}", "name": f"skill{i:02}", "description": "needle 中文技能",
@@ -529,7 +666,8 @@ def main():
 
     for check in (keyboard_checks, model_menu_checks, model_emoji_checks, copy_checks, draft_and_execute_checks,
                   asynchronous_failure_checks, layout_checks, history_question_checks,
-                  pending_interaction_scroll_checks, skill_checks, composer_command_checks, command_draft_navigation_checks, slash_checks):
+                  pending_interaction_scroll_checks, skill_checks, composer_command_checks, command_draft_navigation_checks,
+                  command_caret_checks, command_caret_lifecycle_checks, command_caret_session_checks, slash_checks):
         if not args.case or args.case in check.__name__: check(run)
     print("All AI conversation experience checks passed.", flush=True)
 

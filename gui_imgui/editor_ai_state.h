@@ -60,6 +60,21 @@ struct AiMessage {
     std::vector<AiAttachment> restoreAttachments;
 };
 
+// One command-button interaction; positions are UTF-8 byte offsets in text.
+struct AiCommandCaret {
+    int cursor = -1, selectionStart = 0, selectionEnd = 0;
+    int tokenBegin = -1, tokenEnd = -1, frame = -1;
+    std::string text;
+    bool waitForModel = false;
+    explicit operator bool() const { return cursor >= 0; }
+    void replace(int begin, int end, int inserted) {
+        const auto map = [=](int position) {
+            return position < begin ? position : position >= end ? position + inserted - (end - begin) : begin + inserted;
+        };
+        cursor = map(cursor); selectionStart = map(selectionStart); selectionEnd = map(selectionEnd);
+    }
+};
+
 struct AiConversation {
     // Destroy the session/MCP children before the bridge.
     std::unique_ptr<prefab_ai::EditorBridge> bridge;
@@ -78,6 +93,7 @@ struct AiConversation {
     int completionIndex = 0;
     bool completionOpen = false, completionApply = false;
     bool requestSlashCommand = false;
+    AiCommandCaret commandCaret;
     bool completionExecute = false, completionScroll = false, openModelMenu = false;
     float completionScrollY = 0, completionScrollMaxY = 0;
     std::string pendingLocalCommand;

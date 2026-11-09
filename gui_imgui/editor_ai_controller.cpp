@@ -147,6 +147,7 @@ static void aiRevealPendingInteraction(AiConversation& conversation) {
 }
 
 void aiSetDraft(AiConversation& conversation, std::string text) {
+    conversation.commandCaret = {};
     conversation.inputHistoryPosition = -1;
     conversation.input = std::move(text);
     if (conversation.inputId) if (auto* state = ImGui::GetInputTextState(conversation.inputId)) state->ReloadUserBufAndMoveToEnd();
