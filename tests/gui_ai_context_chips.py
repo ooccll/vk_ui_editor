@@ -125,6 +125,7 @@ def main():
 
     def no_document(r):
         assert "ai-context-selection" not in r["controls"] and "ai-context-prefab" not in r["controls"]
+        assert "ai-auto-context" not in r["controls"]
         assert r["ai"]["sentInitialContext"] is None
     run("no_document", setup + [action(5, "new-tab"), action(9, "ai-config"), action(13, "ai-test-begin")], no_document)
 
@@ -136,12 +137,13 @@ def main():
 
     for scale in (1, 1.5, 2):
         def layout(r):
-            c = r["controls"]; row = c["ai-attachments"]
+            c = r["controls"]; row = c["ai-auto-context"]
             prefab, node = c["ai-context-prefab"], c["ai-context-selection"]
             assert prefab[1] == node[1] and abs(prefab[3] - prefab[1] - 28 * scale) <= 1
             assert prefab[2] <= c["ai-context-prefab-toggle"][0] < node[0]
             assert c["ai-context-selection-toggle"][2] <= row[2]
-            assert row[3] <= c["ai-input"][1] and c["ai-send"][3] <= c["ai-composer"][3]
+            assert row[3] < c["ai-composer"][1] <= c["ai-input"][1]
+            assert c["ai-send"][3] <= c["ai-composer"][3] and "ai-attachments" not in c
             assert c["ai-context-prefab-toggle"][2] - prefab[0] <= 160 * scale
         run(f"layout_{scale}", [action(1, "list-panel", width=500 * scale), action(2, "ai-config")] +
             toggle(5, "selection") + [action(10, "hover", target="ai-context-prefab-toggle")], layout, scale)

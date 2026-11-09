@@ -241,13 +241,19 @@ static float aiAttachmentWidth(const AiAttachment& item, float available, float 
     return std::min(std::max(1.0f, available), std::max(80 * scale, textWidth + 58 * scale));
 }
 
-static float aiAttachmentRowHeight(const AiConversation& conversation, const std::vector<AiContextChip>& context, float available, float scale) {
-    if (conversation.draftAttachments.empty() && context.empty()) return 0;
+static float aiContextRowHeight(const std::vector<AiContextChip>& context, float available, float scale) {
+    if (context.empty()) return 0;
     float total = 0;
     for (const auto& chip : context) {
         if (total > 0) total += 6 * scale;
         total += aiAttachmentWidth(chip.label, available, scale, chip.count);
     }
+    return 28 * scale + (total > available ? ImGui::GetStyle().ScrollbarSize : 0);
+}
+
+static float aiAttachmentRowHeight(const AiConversation& conversation, float available, float scale) {
+    if (conversation.draftAttachments.empty()) return 0;
+    float total = 0;
     for (const auto& item : conversation.draftAttachments) {
         if (total > 0) total += 6 * scale;
         total += aiAttachmentWidth(item, available, scale);
@@ -354,20 +360,30 @@ static void aiDrawAttachmentChip(Application& app, WorkspaceState& st, AiConvers
     if (context) ImGui::PopID();
 }
 
-static void aiDrawAttachmentRow(Application& app, WorkspaceState& st, AiConversation& conversation, const std::vector<AiContextChip>& context) {
-    if (conversation.draftAttachments.empty() && context.empty()) return;
+static void aiDrawContextRow(Application& app, WorkspaceState& st, AiConversation& conversation, const std::vector<AiContextChip>& context) {
+    if (context.empty()) return;
     const float available = ImGui::GetContentRegionAvail().x;
-    const float height = aiAttachmentRowHeight(conversation, context, available, app.theme.scale);
+    const float height = aiContextRowHeight(context, available, app.theme.scale);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::BeginChild("ai-attachments", ImVec2(0, height), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::BeginChild("ai-auto-context", ImVec2(0, height), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
     for (size_t i = 0; i < context.size(); ++i) {
         if (i) ImGui::SameLine(0, 6 * app.theme.scale);
         const auto& chip = context[i];
         bool ignored = false;
         aiDrawAttachmentChip(app, st, conversation, chip.label, aiAttachmentWidth(chip.label, available, app.theme.scale, chip.count), false, 0, ignored, &chip);
     }
+    ImGui::EndChild(); recordUiControl(st, "ai-auto-context");
+    ImGui::PopStyleVar();
+}
+
+static void aiDrawAttachmentRow(Application& app, WorkspaceState& st, AiConversation& conversation) {
+    if (conversation.draftAttachments.empty()) return;
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float height = aiAttachmentRowHeight(conversation, available, app.theme.scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::BeginChild("ai-attachments", ImVec2(0, height), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
     for (size_t i = 0; i < conversation.draftAttachments.size(); ++i) {
-        if (i || !context.empty()) ImGui::SameLine(0, 6 * app.theme.scale);
+        if (i) ImGui::SameLine(0, 6 * app.theme.scale);
         const float width = aiAttachmentWidth(conversation.draftAttachments[i], available, app.theme.scale);
         bool remove = false; aiDrawAttachmentChip(app, st, conversation, conversation.draftAttachments[i], width, false, 0, remove);
         if (remove) { conversation.draftAttachments.erase(conversation.draftAttachments.begin() + i); conversation.attachmentNotice.clear(); break; }
@@ -978,13 +994,15 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const float toolbarMinWidth = plusWidth + modelMinWidth + usageWidth + sendWidth + style.ItemSpacing.x * 3;
     const bool narrow = available - style.WindowPadding.x * 2 < toolbarMinWidth;
     const auto contextChips = aiComposerContext(st, conversation);
-    const float attachmentHeight = aiAttachmentRowHeight(conversation, contextChips, available - style.WindowPadding.x * 2, app.theme.scale);
+    const float contextHeight = aiContextRowHeight(contextChips, available, app.theme.scale);
+    const float contextBlockH = contextHeight > 0 ? contextHeight + style.ItemSpacing.y : 0;
+    const float attachmentHeight = aiAttachmentRowHeight(conversation, available - style.WindowPadding.x * 2, app.theme.scale);
     const float panelBottom = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y;
     const float composerChromeH = (narrow ? line * 2 : line) + attachmentHeight + (attachmentHeight > 0 ? style.ItemSpacing.y : 0) + 18 * app.theme.scale;
-    // Reserve only the composer and history-navigation rows. Anchor the
+    // Reserve the context tags above the composer and the history-navigation row. Anchor the
     // composer to the content bottom instead of leaving a padded footer beneath it.
     const float noticeHeight = conversation.attachmentNotice.empty() ? 0 : ImGui::GetTextLineHeightWithSpacing() * 2;
-    const float fixedBottomH = composerChromeH + ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y + noticeHeight;
+    const float fixedBottomH = composerChromeH + contextBlockH + ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y + noticeHeight;
     const float inputH = std::min(desiredInputH, std::max(line, ImGui::GetContentRegionAvail().y - fixedBottomH - 40 * app.theme.scale));
     conversation.inputHeight = inputH;
     const float composerH = inputH + composerChromeH;
@@ -1042,6 +1060,8 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", conversation.attachmentNotice.c_str());
         ImGui::EndChild();
     }
+    ImGui::SetCursorPosY(panelBottom - composerH - contextBlockH);
+    aiDrawContextRow(app, st, conversation, contextChips);
     ImGui::SetCursorPosY(panelBottom - composerH);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10 * app.theme.scale);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImColor(palette::kFieldBg).Value);
@@ -1055,7 +1075,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     conversation.reopenModelMenu = false;
     if (reopenModelMenu) ImGui::OpenPopup("ai-model-menu");
     if (conversation.openModelMenu) {ImGui::OpenPopup("ai-model-menu");conversation.openModelMenu=false;}
-    aiDrawAttachmentRow(app, st, conversation, contextChips);
+    aiDrawAttachmentRow(app, st, conversation);
     if (conversation.focusInput && !app.ai.attachmentPreviewConversation && !ImGui::IsPopupOpen("ai-model-menu")) { ImGui::SetKeyboardFocusHere(); conversation.focusInput = false; }
     const auto inputId = ImGui::GetID("##ai-input");
     conversation.inputId = inputId;

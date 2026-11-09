@@ -126,6 +126,8 @@ def main():
         def compact_draft(r):
             c = r["controls"]; row, entry = c["ai-attachments"], c["ai-input"]
             first, second = c["ai-attachment:1"], c["ai-attachment:2"]
+            assert c["ai-auto-context"][3] < c["ai-composer"][1] < row[1]
+            assert c["ai-context-prefab"][1] >= c["ai-auto-context"][1]
             assert first[1] == second[1] and abs(first[3] - first[1] - 28 * scale) <= 1
             assert row[3] - row[1] <= 42 * scale and row[3] <= entry[1]
             assert first[2] <= c["ai-attachment-remove:1"][0]
@@ -140,6 +142,7 @@ def main():
                 assert bounds[0] <= chip[0] < chip[2] <= reuse[0] < reuse[2] <= bounds[2]
                 assert chip[1] == reuse[1] and chip[3] == reuse[3]
             assert not any(k.startswith("ai-attachment:") for k in c)
+            assert "ai-attachments" not in c and c["ai-auto-context"][3] < c["ai-composer"][1]
         run(f"compact_mixed_history_{scale}", setup + drop + send, compact_history, scale)
         def wide_draft(r):
             compact_draft(r)
