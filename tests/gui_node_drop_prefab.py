@@ -150,7 +150,7 @@ def feedback_cases(runner):
             saved = root / "目标/Branch.prefab"
             report = runner.run(name, root, setup + [feedback_checkpoint(18, "before")] +
                                 drag("result-dir:目标", frame=20) + [feedback_checkpoint(34, "after"),
-                                action(52, "wait", ms=1400), feedback_checkpoint(56, "expired")],
+                                action(52, "wait", ms=2000), feedback_checkpoint(56, "expired")],
                                 saved=saved, scale=scale)
             snapshots = feedback_snapshots(report)
             before, after = snapshots["before"], snapshots["after"]
@@ -247,7 +247,7 @@ def feedback_cases(runner):
     report = runner.run("feedback_refresh", root, drag("result-dir:目标") + [feedback_checkpoint(30, "first"),
                         action(32, "external-copy", source=str(root / "Working.prefab"), path=str(other)),
                         action(33, "wait-directory-refresh", tab=1, contains=[str(other)]),
-                        feedback_checkpoint(36, "refreshed"), action(50, "wait", ms=1400),
+                        feedback_checkpoint(36, "refreshed"), action(50, "wait", ms=2000),
                         feedback_checkpoint(54, "expired")], saved=saved)
     snapshots = feedback_snapshots(report)
     assert_feedback_visible(snapshots["first"], saved)

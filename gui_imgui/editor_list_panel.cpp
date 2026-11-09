@@ -430,6 +430,9 @@ static void ensureResultRowVisible(WorkspaceState& st, int index) {
     if (st.search.ensureResultVisibleFrames == 0) st.search.scrollResults = false;
 }
 
+static constexpr double kPrefabDropFlashPeriod = 0.6;
+static constexpr double kPrefabDropFlashDuration = 3 * kPrefabDropFlashPeriod;
+
 static void drawPrefabDropFlash(WorkspaceState& st, const ResultRow& row) {
     auto& flash = st.search.prefabDropFlash;
     if (flash.path.empty() || row.path != flash.rowPath) return;
@@ -443,8 +446,8 @@ static void drawPrefabDropFlash(WorkspaceState& st, const ResultRow& row) {
         flash.started = ImGui::GetTime();
     }
     const double elapsed = ImGui::GetTime() - flash.started;
-    // Two gentle pulses, with a transparent beginning/end so text stays readable.
-    const float wave = float(std::sin(elapsed * (2.0 * 3.141592653589793 / 1.2)));
+    // Three gentle pulses, with a transparent beginning/end so text stays readable.
+    const float wave = float(std::sin(elapsed * (3.141592653589793 / kPrefabDropFlashPeriod)));
     flash.alpha = 0.30f * wave * wave;
     window->DrawList->AddRectFilled(ImVec2(clip.Min.x, min.y), ImVec2(clip.Max.x, max.y),
         ImGui::GetColorU32(ImVec4(1.0f, 0.72f, 0.20f, flash.alpha)), 3.0f);
@@ -845,7 +848,7 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
         std::max(kResultsMinBaseH * app.theme.scale, ImGui::GetContentRegionAvail().y - dynPanelH);
     // Expire even if the row is collapsed, offscreen, or no longer in the results.
     auto& flash = st.search.prefabDropFlash;
-    if (!flash.path.empty() && ((flash.started >= 0 && ImGui::GetTime() - flash.started >= 1.2) ||
+    if (!flash.path.empty() && ((flash.started >= 0 && ImGui::GetTime() - flash.started >= kPrefabDropFlashDuration) ||
         std::none_of(st.search.results.begin(), st.search.results.end(), [&](const ResultRow& row) {
             return row.path == flash.rowPath;
         }))) flash = {};
