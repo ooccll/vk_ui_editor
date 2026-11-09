@@ -754,7 +754,7 @@ static float aiMenuButtonWidth(const char* label) {
 static bool aiAttachmentButton(float width) {
     const bool pressed = ImGui::Button("##ai-attach-file", ImVec2(width, 0));
     const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-    const float size = ImGui::GetFontSize() * 1.15f, unit = size / 24.0f;
+    const float size = ImGui::GetFontSize() * 0.95f, unit = size / 24.0f;
     const ImVec2 origin((min.x + max.x - size) * 0.5f, (min.y + max.y - size) * 0.5f);
     const auto point = [&](float x, float y) { return ImVec2(origin.x + x * unit, origin.y + y * unit); };
     const ImU32 color = ImGui::GetColorU32(ImGui::IsItemHovered() || ImGui::IsItemActive() ? ImGuiCol_Text : ImGuiCol_TextDisabled);
@@ -775,6 +775,20 @@ static bool aiAttachmentButton(float width) {
     draw->PathStroke(color, 0, 2.0f * unit);
     draw->AddCircleFilled(point(21.44f, 11.05f), unit, color);
     draw->AddCircleFilled(point(15.07f, 6.1f), unit, color);
+    return pressed;
+}
+
+static bool aiSlashButton(float width) {
+    const bool pressed = ImGui::Button("##ai-slash", ImVec2(width, 0));
+    const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+    auto* baked = ImGui::GetFontBaked();
+    if (const auto* glyph = baked->FindGlyph('/')) {
+        // Center the visible slash instead of the font's advance and line box.
+        const float scale = ImGui::GetFontSize() / baked->Size;
+        const ImVec2 pos(std::round((min.x + max.x - (glyph->X0 + glyph->X1) * scale) * 0.5f),
+                         std::round((min.y + max.y - (glyph->Y0 + glyph->Y1) * scale) * 0.5f));
+        ImGui::GetWindowDrawList()->AddText(pos, ImGui::GetColorU32(ImGuiCol_Text), "/");
+    }
     return pressed;
 }
 
@@ -1172,7 +1186,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     recordUiControl(st, "ai-plus");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("点击选择文件作为附件");
     ImGui::SameLine();
-    if (ImGui::Button("/##ai-slash", ImVec2(slashWidth, 0))) {
+    if (aiSlashButton(slashWidth)) {
         conversation.requestSlashCommand = true;
         conversation.focusInput = true;
     }
