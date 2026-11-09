@@ -162,6 +162,28 @@ def main():
         hover_click(5, "ai-plus") + send, sent)
     if not args.case or args.case in "ordinary_text_paste": clipboard_text("普通文字，不应变成附件")
     run("ordinary_text_paste", setup + paste, lambda r: check(not attachments(r) and "普通文字，不应变成附件" in r["ai"]["drafts"].values()))
+    directory_with_extension = folder / "目录.txt"
+    directory_with_extension.mkdir(exist_ok=True)
+    unc_directory = r"\\10.11.8.239\剑网3ui共享库\共享软件\剑网三界面辅助工具\skills\prefab-editor-cli"
+    for name, value in [
+        ("unc_directory", unc_directory),
+        ("quoted_unc_directory", f'"{unc_directory}"'),
+        ("local_directory", str(folder.resolve())),
+        ("directory_with_extension", str(directory_with_extension.resolve())),
+        ("missing_file", str((folder / "不存在.txt").resolve())),
+        ("unsupported_file", str(unsupported.resolve())),
+        ("mixed_file_and_directory", f'"{text.resolve()}"\r\n"{folder.resolve()}"'),
+    ]:
+        name = "clipboard_text_" + name
+        if args.case and args.case not in name:
+            continue
+        clipboard_text(value)
+        # ImGui normalizes CRLF to LF; preserve all other clipboard characters.
+        expected = value.replace("\r\n", "\n")
+        def preserved_text(r):
+            assert not attachments(r) and expected in r["ai"]["drafts"].values(), r["ai"]["drafts"]
+            assert not any(r["ai"]["attachmentNotices"].values())
+        run(name, setup + paste, preserved_text)
     if not args.case or args.case in "paths_not_inserted_as_text": clipboard_text(f'"{text}"')
     run("paths_not_inserted_as_text", setup + paste, lambda r: check(len(attachments(r)) == 1 and all(not v for v in r["ai"]["drafts"].values())))
     run("text_preview", setup + drop + send + hover_click(20, "ai-history-image:1:2"),

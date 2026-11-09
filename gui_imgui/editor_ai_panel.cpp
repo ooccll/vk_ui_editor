@@ -453,6 +453,13 @@ bool aiHandlePaste(Application& app) {
     if (!fileClipboard) {
         const auto* text = ImGui::GetClipboardText();
         if (text) paths = prefab_ai::parseAttachmentPaths(text);
+        // Text paths become attachments only when the entire list identifies
+        // supported files. Leave directories and other references as text.
+        for (const auto& path : paths) {
+            if (prefab_ai::fileAttachmentMime(path).empty()) return false;
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(std::filesystem::u8path(path), ec)) return false;
+        }
     }
     if (fileClipboard || !paths.empty()) aiAppendFiles(conversation, paths);
     else {
