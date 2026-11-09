@@ -751,6 +751,33 @@ static float aiMenuButtonWidth(const char* label) {
     return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetFontSize();
 }
 
+static bool aiAttachmentButton(float width) {
+    const bool pressed = ImGui::Button("##ai-attach-file", ImVec2(width, 0));
+    const auto min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+    const float size = ImGui::GetFontSize() * 1.15f, unit = size / 24.0f;
+    const ImVec2 origin((min.x + max.x - size) * 0.5f, (min.y + max.y - size) * 0.5f);
+    const auto point = [&](float x, float y) { return ImVec2(origin.x + x * unit, origin.y + y * unit); };
+    const ImU32 color = ImGui::GetColorU32(ImGui::IsItemHovered() || ImGui::IsItemActive() ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+    auto* draw = ImGui::GetWindowDrawList();
+    // An open, rounded paperclip outline stays crisp at every UI scale without
+    // relying on an emoji font or embedding the reference image's background.
+    draw->PathLineTo(point(21.44f, 11.05f));
+    draw->PathLineTo(point(12.25f, 20.24f));
+    draw->PathBezierCubicCurveTo(point(9.91f, 22.58f), point(6.11f, 22.58f), point(3.76f, 20.24f));
+    draw->PathBezierCubicCurveTo(point(1.42f, 17.9f), point(1.42f, 14.1f), point(3.76f, 11.75f));
+    draw->PathLineTo(point(12.95f, 2.56f));
+    draw->PathBezierCubicCurveTo(point(14.51f, 1.0f), point(17.05f, 1.0f), point(18.61f, 2.56f));
+    draw->PathBezierCubicCurveTo(point(20.17f, 4.12f), point(20.17f, 6.66f), point(18.61f, 8.22f));
+    draw->PathLineTo(point(9.42f, 17.41f));
+    draw->PathBezierCubicCurveTo(point(8.64f, 18.19f), point(7.37f, 18.19f), point(6.59f, 17.41f));
+    draw->PathBezierCubicCurveTo(point(5.81f, 16.63f), point(5.81f, 15.36f), point(6.59f, 14.58f));
+    draw->PathLineTo(point(15.07f, 6.1f));
+    draw->PathStroke(color, 0, 2.0f * unit);
+    draw->AddCircleFilled(point(21.44f, 11.05f), unit, color);
+    draw->AddCircleFilled(point(15.07f, 6.1f), unit, color);
+    return pressed;
+}
+
 static bool aiMenuButton(const std::string& label, const char* id, float width ) {
     const float arrow = ImGui::GetFontSize();
     if (width <= 0) width = aiMenuButtonWidth(label.c_str());
@@ -1013,10 +1040,10 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const auto& style = ImGui::GetStyle();
     const float sendWidth = std::max(ImGui::CalcTextSize("发送").x, ImGui::CalcTextSize("停止").x) + style.FramePadding.x * 2;
     const float modelMinWidth = aiMenuButtonWidth("模型");
-    const float plusWidth = ImGui::CalcTextSize("＋").x + style.FramePadding.x * 2;
-    const float slashWidth = plusWidth;
+    const float attachmentButtonWidth = ImGui::GetFontSize() + style.FramePadding.x * 2;
+    const float slashWidth = attachmentButtonWidth;
     const float usageWidth = ImGui::GetFrameHeight();
-    const float toolbarMinWidth = plusWidth + slashWidth + modelMinWidth + usageWidth + sendWidth + style.ItemSpacing.x * 4;
+    const float toolbarMinWidth = attachmentButtonWidth + slashWidth + modelMinWidth + usageWidth + sendWidth + style.ItemSpacing.x * 4;
     const bool narrow = available - style.WindowPadding.x * 2 < toolbarMinWidth;
     const auto contextChips = aiComposerContext(st, conversation);
     const float contextHeight = aiContextRowHeight(contextChips, available, app.theme.scale);
@@ -1134,7 +1161,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const auto& io = ImGui::GetIO();
     const bool sendKey = !completionKey && !busy && !imeBlocked && inputActive && validated && enter && !io.KeyShift && !io.KeyAlt && !io.KeySuper && (app.ai.ctrlEnter ? io.KeyCtrl : !io.KeyCtrl);
     if (validated) conversation.focusInput = true;
-    if (ImGui::Button("＋")) {
+    if (aiAttachmentButton(attachmentButtonWidth)) {
 #ifdef EDITOR_ENABLE_GUI_TESTS
         if (!st.automation.aiFileChoices.empty()) {
             aiAppendFiles(conversation, st.automation.aiFileChoices.front()); st.automation.aiFileChoices.pop_front();
