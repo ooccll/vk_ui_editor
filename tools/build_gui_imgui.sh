@@ -59,6 +59,8 @@ io.open(out + "/kernel.txt", "w", encoding="utf-8", newline=nl).write(nl.join(to
 print("[list] kernel cpp=%d (excl. main.cpp)" % len(toks))
 ft = sorted({t.replace("%FT%" + bs, "third_party/freetype/").replace(bs, "/")
              for t in s.split() if t.startswith("%FT%" + bs) and t.endswith(".c")})
+# ImGui FreeType 加载器需要合成粗体/斜体入口；内核原有列表不含此模块。
+ft = sorted(set(ft) | {"third_party/freetype/src/base/ftsynth.c"})
 io.open(out + "/freetype.txt", "w", encoding="utf-8", newline=nl).write(nl.join(ft) + nl)
 print("[list] freetype c=%d" % len(ft))
 worker = io.open("tools/ccreator_export.js", encoding="utf-8").read()
@@ -135,6 +137,7 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 "${CXX_FLAGS[@]}" -
     gui_imgui/gpu_preview.cpp gui_imgui/ai_session.cpp gui_imgui/ai_transport.cpp gui_imgui/editor_commands.cpp gui_imgui/prefab_edit.cpp gui_imgui/node_clipboard.cpp gui_imgui/move_gizmo.cpp gui_imgui/inspector.cpp gui_imgui/font_preview.cpp gui_imgui/pss_picker.cpp gui_imgui/ccreator_export.cpp gui_imgui/atlas_jobs.cpp gui_imgui/texture_changes.cpp gui_imgui/atlas_tools.cpp \
     "${TEST_SOURCES[@]}" \
     "$IG/imgui.cpp" "$IG/imgui_draw.cpp" "$IG/imgui_tables.cpp" "$IG/imgui_widgets.cpp" \
+    "$IG/misc/freetype/imgui_freetype.cpp" \
     "$IG/backends/imgui_impl_win32.cpp" "$IG/backends/imgui_impl_dx11.cpp" \
     $(tr '\n' ' ' < "$OUT/lists/kernel.txt") \
     "$FT_LIB" "$OUT/app_icon.res" \

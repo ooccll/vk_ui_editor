@@ -427,7 +427,7 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
             p += bytes;
             const auto* glyph = baked->FindGlyphNoFallback(static_cast<ImWchar>(codepoint));
             glyphs.push_back({{"codepoint", codepoint}, {"present", glyph != nullptr},
-                              {"visible", glyph && glyph->Visible}});
+                              {"visible", glyph && glyph->Visible}, {"colored", glyph && glyph->Colored}});
         }
         details["fontGlyphs"] = std::move(glyphs);
     }

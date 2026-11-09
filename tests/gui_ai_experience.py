@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+from PIL import Image
 
 import gui_ai_panel as panel
 import gui_workspace_tabs as tabs
@@ -120,9 +121,24 @@ def model_emoji_checks(run):
          "efforts": ["low", "high"], "defaultEffort": "low"},
         {"id": "gpt-6-astra", "label": "GPT-6-Astra"},
     ]
+
+    def check_color(name, report):
+        # 检查真实截图中的金色像素，避免只有字形标记正确却被文字/选中颜色染色。
+        rect = report["controls"]["ai-model-option:gpt-6.1-terra"]
+        with Image.open(OUT / (name + ".png")) as image:
+            row = image.convert("RGB").crop(tuple(round(value) for value in rect))
+            gold = sum(r > 150 and r > g + 20 and g > b + 30 for r, g, b in row.getdata())
+        assert gold >= 10, (name, "missing gold coin pixels", gold)
+
     for scale in (1, 1.5, 2):
         steps = [action(2, "ai-config", provider=1, models=models, model="", effort="")]
         steps += hover_click(7, "ai-model")
+        for state, target in (("unselected", "ai-model-default"), ("hovered", "ai-model-option:gpt-6.1-terra")):
+            name = f"model_emoji_{scale}_{state}"
+            report = run(name, steps + [action(12, "hover", target=target), action(16, "ai-test-state")],
+                         scale=scale, frames=22)
+            assert states(report)[0]["model"] == ""
+            check_color(name, report)
         steps += hover_click(12, "ai-model-option:gpt-6.1-terra")
         steps += [action(16, "ai-test-state", fontProbe=probe)]
         steps += hover_click(20, "ai-effort-option:high")
@@ -135,7 +151,9 @@ def model_emoji_checks(run):
         glyphs = selected["fontGlyphs"]
         assert [glyph["codepoint"] for glyph in glyphs] == list(map(ord, probe)), glyphs
         assert all(glyph["present"] and glyph["visible"] for glyph in glyphs), glyphs
+        assert glyphs[0]["colored"] and not any(glyph["colored"] for glyph in glyphs[1:]), glyphs
         assert all("ai-model-option:" + model["id"] in report["controls"] for model in models)
+        check_color("model_emoji_" + str(scale), report)
 
 
 def copy_checks(run):

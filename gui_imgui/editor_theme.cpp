@@ -1,6 +1,8 @@
 #include "editor_context.h"
 #include "editor_log.h"
 #include "editor_theme.h"
+#include "imgui_internal.h"
+#include "misc/freetype/imgui_freetype.h"
 
 namespace editor {
 
@@ -45,10 +47,13 @@ bool horizontalSplitterBar(const char* id, float* size, float minSize, float max
 // （1.92 起字形按最终尺寸按需重光栅，所以这里给的是「96 DPI / 缩放 1.0」下的基准）。
 void loadCjkFont() {
     ImGuiIO& io = ImGui::GetIO();
+    // FreeType 的库生命周期由图集管理；普通文字仍显式使用原来的 stb 加载器。
+    io.Fonts->SetFontLoader(ImGuiFreeType::GetFontLoader());
     const char* candidates[] = {"C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf",
                                 "C:/Windows/Fonts/simsun.ttc"};
     ImFontConfig cfg;
     cfg.FontNo = 0;
+    cfg.FontLoader = ImFontAtlasGetFontLoaderForStbTruetype();
     ImFont* baseFont = nullptr;
     for (const char* path : candidates) {
         if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) continue;
@@ -57,16 +62,21 @@ void loadCjkFont() {
         if (baseFont) break;
     }
     if (!baseFont) {
-        baseFont = io.Fonts->AddFontDefault();
+        ImFontConfig fallbackCfg;
+        fallbackCfg.FontLoader = cfg.FontLoader;
+        fallbackCfg.PixelSnapH = true; // 保持 AddFontDefault() 的默认设置。
+        baseFont = io.Fonts->AddFontDefault(&fallbackCfg);
         ImGui::GetStyle().FontSizeBase = kBaseFontPx;   // 兜底字体（13px）也要按同一基准
     }
-    // 主字体优先；Emoji 仅补充缺失字形，沿用当前单色渲染器和按需字形加载。
+    // 主字体优先；Emoji 按需加载系统字体的彩色图层，保留其自身颜色。
     const char* emojiPath = "C:/Windows/Fonts/seguiemj.ttf";
     if (baseFont && GetFileAttributesA(emojiPath) != INVALID_FILE_ATTRIBUTES) {
         ImFontConfig emojiCfg;
         emojiCfg.MergeMode = true;
         emojiCfg.DstFont = baseFont;
-        io.Fonts->AddFontFromFileTTF(emojiPath, kBaseFontPx, &emojiCfg);
+        emojiCfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LoadColor;
+        // 继承主字体字号，也兼容默认回退字体的隐式参考字号。
+        io.Fonts->AddFontFromFileTTF(emojiPath, 0.0f, &emojiCfg);
     }
 }
 
