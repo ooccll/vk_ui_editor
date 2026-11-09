@@ -604,6 +604,22 @@ static int aiComposerInputCallback(ImGuiInputTextCallbackData* data) {
         conversation.inputHistoryPosition = -1;
         return 0;
     }
+    if (conversation.requestSlashCommand && !aiImeComposing(context.app)) {
+        // Update the active ImGui buffer as well as the draft, preserving its text.
+        int begin = 0;
+        while (begin < data->BufTextLen && prefab_ai::completionSpace(data->Buf[begin])) ++begin;
+        if (begin == data->BufTextLen || data->Buf[begin] != '/') {
+            data->InsertChars(0, data->BufTextLen == 0 ? "/" : "/ ");
+            begin = 0;
+        }
+        data->CursorPos = data->SelectionStart = data->SelectionEnd = begin + 1;
+        conversation.requestSlashCommand = false;
+        conversation.completionApply = conversation.completionExecute = false;
+        conversation.completionDismissed.clear();
+        conversation.completionIndex = 0;
+        conversation.completionScroll = true;
+        conversation.inputHistoryPosition = -1;
+    }
     if(conversation.completionApply && !conversation.completionItems.empty() && conversation.completionToken) {
         const auto entry=conversation.completionItems[conversation.completionIndex];
         const auto token=conversation.completionToken;
@@ -998,8 +1014,9 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const float sendWidth = std::max(ImGui::CalcTextSize("发送").x, ImGui::CalcTextSize("停止").x) + style.FramePadding.x * 2;
     const float modelMinWidth = aiMenuButtonWidth("模型");
     const float plusWidth = ImGui::CalcTextSize("＋").x + style.FramePadding.x * 2;
+    const float slashWidth = plusWidth;
     const float usageWidth = ImGui::GetFrameHeight();
-    const float toolbarMinWidth = plusWidth + modelMinWidth + usageWidth + sendWidth + style.ItemSpacing.x * 3;
+    const float toolbarMinWidth = plusWidth + slashWidth + modelMinWidth + usageWidth + sendWidth + style.ItemSpacing.x * 4;
     const bool narrow = available - style.WindowPadding.x * 2 < toolbarMinWidth;
     const auto contextChips = aiComposerContext(st, conversation);
     const float contextHeight = aiContextRowHeight(contextChips, available, app.theme.scale);
@@ -1103,8 +1120,8 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     auto& platformIo = ImGui::GetPlatformIO();
     const auto clipboardReader = platformIo.Platform_GetClipboardTextFn;
     if (app.ai.pasteConsumedFrame == ImGui::GetFrameCount()) platformIo.Platform_GetClipboardTextFn = [](ImGuiContext*) -> const char* { return nullptr; };
-    const ImVec2 completionAnchor=ImGui::GetCursorScreenPos();
-    const float completionWidth=ImGui::GetContentRegionAvail().x;
+    const ImVec2 completionAnchor(composerMin.x, ImGui::GetCursorScreenPos().y);
+    const float completionWidth = composerMax.x - composerMin.x;
     const bool validated = ImGui::InputTextMultiline("##ai-input", conversation.input.data(), conversation.input.capacity() + 1, ImVec2(-1, inputH), flags, aiComposerInputCallback, &inputContext);
     platformIo.Platform_GetClipboardTextFn = clipboardReader;
     ImGui::PopStyleColor(); recordUiControl(st, "ai-input");
@@ -1126,6 +1143,13 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
         aiAppendFiles(conversation, pickAiAttachmentFiles(app.platform.window, st.prefabRoot));
     }
     recordUiControl(st, "ai-plus");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("点击选择文件作为附件");
+    ImGui::SameLine();
+    if (ImGui::Button("/##ai-slash", ImVec2(slashWidth, 0))) {
+        conversation.requestSlashCommand = true;
+        conversation.focusInput = true;
+    }
+    recordUiControl(st, "ai-slash");
     if (!narrow) ImGui::SameLine();
     auto& pref = app.ai.preferences[app.ai.provider];
     std::string model = pref.model.empty() ? std::string(prefab_ai::providerName(static_cast<prefab_ai::Provider>(app.ai.provider))) + " · 默认" : pref.model;

@@ -77,6 +77,7 @@ struct AiConversation {
     std::string completionDismissed;
     int completionIndex = 0;
     bool completionOpen = false, completionApply = false;
+    bool requestSlashCommand = false;
     bool completionExecute = false, completionScroll = false, openModelMenu = false;
     float completionScrollY = 0, completionScrollMaxY = 0;
     std::string pendingLocalCommand;

@@ -246,7 +246,7 @@ def layout_checks(run):
                     action(3, "list-panel", width=width), action(5, "ai-prompt", text=long_text)])
         docked(sized)
         panel_rect = sized["controls"]["list-panel"]
-        for name in ("ai-input", "ai-send", "ai-model", "ai-plus", "ai-composer"):
+        for name in ("ai-input", "ai-send", "ai-model", "ai-plus", "ai-slash", "ai-composer"):
             rect = sized["controls"][name]
             assert panel_rect[0] <= rect[0] < rect[2] <= panel_rect[2] + 1, (width, name, rect)
             assert panel_rect[1] <= rect[1] < rect[3] <= panel_rect[3] + 1, (width, name, rect)
@@ -322,6 +322,68 @@ def skill_checks(run):
     r=run("native_completion_mouse",[action(2,"ai-config",provider=1,completions=dollar),action(4,"ai-prompt",text="$ti")]+hover_click(6,"ai-input")+tabs.key(10,"end")+hover_click(14,"ai-completion:native-a")+[action(18,"ai-test-state")])
     assert "$title " in states(r)[-1]["ai"]["drafts"].values()
     assert not states(r)[-1]["ai"]["busy"]
+
+
+def composer_command_checks(run):
+    config = [action(2, "ai-config", completions=[
+        {"id": "test-command", "name": "zztest", "description": "测试命令", "trigger": "/"}])]
+    for index, (original, expected) in enumerate((
+            ("", "/"), ("中文草稿\n第二行", "/ 中文草稿\n第二行"),
+            (" \n\t", "/  \n\t"), ("/plan 草稿", "/plan 草稿"),
+            (" \n/zztest 草稿", " \n/zztest 草稿"))):
+        steps = config + [action(4, "ai-prompt", text=original)]
+        steps += hover_click(7, "ai-slash") + [action(11, "ai-test-state")]
+        steps += hover_click(14, "ai-slash") + [action(18, "ai-test-state")]
+        steps += tabs.key(21, "escape") + [action(25, "ai-test-state")]
+        steps += hover_click(28, "ai-slash") + [action(32, "ai-test-state")]
+        result = run("composer_command_draft_" + str(index), steps, frames=36)
+        first, repeated, closed, reopened = states(result)
+        assert all(state["draft"] == expected and not state["ai"]["busy"] for state in states(result))
+        assert first["completionOpen"] and repeated["completionOpen"] and reopened["completionOpen"]
+        assert not closed["completionOpen"] and not messages(result)
+        assert any(item["id"] == "test-command" for item in reopened["completionItems"])
+
+    # Typing immediately after clicking proves focus/caret placement; choose the
+    # filtered command through each existing selection path without submitting.
+    for method in ("enter", "tab", "mouse"):
+        steps = config + [action(4, "ai-prompt", text="中文\n草稿")]
+        steps += hover_click(7, "ai-slash") + [action(11, "text", value="zz")]
+        steps += [action(15, "ai-test-state")]
+        steps += hover_click(18, "ai-completion:test-command") if method == "mouse" else tabs.key(18, method)
+        steps += [action(23, "ai-test-state")]
+        result = run("composer_command_select_" + method, steps, frames=27)
+        filtered, selected = states(result)
+        assert filtered["draft"] == "/zz 中文\n草稿" and len(filtered["completionItems"]) == 1
+        assert selected["draft"] == "/zztest  中文\n草稿" and not selected["ai"]["busy"]
+        assert not messages(result)
+
+    for scale in (1, 1.5, 2):
+        for width in (200, 560):
+            steps = config + [action(3, "list-panel", width=width * scale)]
+            steps += hover_click(7, "ai-slash")
+            if width == 200:
+                # The list panel normally clamps to a width that fits one row.
+                # Shrink the viewport with the popup open to exercise wrapping
+                # and live popup alignment under constrained workspace widths.
+                steps += [action(11, "viewport-size", width=int(700 * scale), height=int(640 * scale))]
+            steps += [action(16, "ai-test-state")]
+            result = run(f"composer_command_width_{width}_{scale}", steps, scale=scale, frames=22)
+            controls = result["controls"]
+            composer, popup = controls["ai-composer"], controls["ai-completions"]
+            assert abs(composer[0] - popup[0]) <= 1 and abs(composer[2] - popup[2]) <= 1, (composer, popup)
+            plus, slash = controls["ai-plus"], controls["ai-slash"]
+            assert plus[1] == slash[1] and plus[2] < slash[0]
+            assert abs((plus[2] - plus[0]) - (slash[2] - slash[0])) <= 1
+            for name in ("ai-plus", "ai-slash", "ai-model", "ai-context-usage", "ai-send"):
+                rect = controls[name]
+                assert composer[0] <= rect[0] < rect[2] <= composer[2] + 1, (name, rect, composer)
+                assert composer[1] <= rect[1] < rect[3] <= composer[3] + 1, (name, rect, composer)
+            if width == 200:
+                assert controls["ai-model"][1] > slash[1]
+            else:
+                assert controls["ai-model"][1] == slash[1]
+
+    run("composer_attachment_tooltip", config + [action(7, "hover", target="ai-plus")], frames=24)
 
 
 def slash_checks(run):
@@ -412,7 +474,7 @@ def main():
 
     for check in (keyboard_checks, model_menu_checks, model_emoji_checks, copy_checks, draft_and_execute_checks,
                   asynchronous_failure_checks, layout_checks, history_question_checks,
-                  pending_interaction_scroll_checks, skill_checks, slash_checks):
+                  pending_interaction_scroll_checks, skill_checks, composer_command_checks, slash_checks):
         if not args.case or args.case in check.__name__: check(run)
     print("All AI conversation experience checks passed.", flush=True)
 
