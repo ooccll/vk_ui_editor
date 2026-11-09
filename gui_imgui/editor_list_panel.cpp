@@ -665,6 +665,8 @@ static void drawDirectoryResults(Application& app, WorkspaceState& st, float res
         ImGui::SetNextWindowScroll(ImVec2(0, 0));
     else if (st.search.directoryRevealFrames == 0 && (st.search.restoreResultsScroll || st.search.scrollResultsToTop))
         ImGui::SetNextWindowScroll(ImVec2(0, st.search.scrollResultsToTop ? 0.0f : st.search.resultsScrollY));
+    if (st.search.restoreResultsContent)
+        ImGui::SetNextWindowContentSize(ImVec2(0, st.search.resultsContentHeight));
     if (!ImGui::BeginChild("##results-tree", ImVec2(0, resultsH), ImGuiChildFlags_None)) {
         ImGui::EndChild();
         recordUiControl(st, "results-tree");
@@ -719,6 +721,8 @@ static void drawDirectoryResults(Application& app, WorkspaceState& st, float res
         if (st.search.directoryRevealFrames == 0) st.search.prefabRevealScrollPath.clear();
     }
     st.search.resultsScrollY = ImGui::GetScrollY();
+    st.search.resultsContentHeight = ImGui::GetCurrentWindow()->ContentSize.y;
+    st.search.restoreResultsContent = false;
     st.search.restoreResultsScroll = false;
     st.search.scrollResults = st.search.scrollResultsToTop = false;
     ImGui::EndChild();
@@ -859,6 +863,8 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
         // 表格的滚动子窗口在隐藏后重新出现时显式恢复；搜索回顶部优先于旧位置。
         if (st.search.restoreResultsScroll || st.search.scrollResultsToTop)
             ImGui::SetNextWindowScroll(ImVec2(0, st.search.scrollResultsToTop ? 0.0f : st.search.resultsScrollY));
+        if (st.search.restoreResultsContent)
+            ImGui::SetNextWindowContentSize(ImVec2(0, st.search.resultsContentHeight));
         if (ImGui::BeginTable("##results", 2,
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInner |
                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
@@ -948,6 +954,8 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
             ImGui::PopID();
         }
         st.search.resultsScrollY = ImGui::GetScrollY();
+        st.search.resultsContentHeight = ImGui::GetCurrentWindow()->ContentSize.y;
+        st.search.restoreResultsContent = false;
         st.search.scrollResults = st.search.scrollResultsToTop = false;
         ImGui::EndTable();
         recordUiControl(st, "results-table");

@@ -23,7 +23,7 @@ static std::string recentAbsolutePath(const std::string& path);
 static void openRecentModified(Application& app, WorkspaceState& st, const RecentModifiedPrefab& entry);
 static ordered_json workspaceStateJson(Application& app, const WorkspaceState& st);
 static void activateWorkspace(Application& app, WorkspaceState& old, uint64_t id);
-static void closeWorkspace(Application& app, uint64_t id);
+static void closeWorkspace(Application& app, uint64_t id, bool deleted = false);
 static std::filesystem::path workspacePrefabPath(const WorkspaceState& workspace);
 
 // 未命名文档的上下文仅用于资源解析，不是保存路径，也不在磁盘创建文件。
@@ -666,7 +666,26 @@ static void activateWorkspace(Application& app, WorkspaceState& old, uint64_t id
     updateWindowTitle(app, *next);
 }
 
-static void closeWorkspace(Application& app, uint64_t id) {
+static void preserveDeletedListViewport(SearchState& target, const SearchState& source) {
+    target.directoryView = source.directoryView;
+    target.directoryExpansionInitialized = source.directoryExpansionInitialized;
+    target.expandedDirectories = source.expandedDirectories;
+    target.resultsScrollY = source.resultsScrollY;
+    target.restoreResultsScroll = true;
+    target.resultsContentHeight = source.resultsContentHeight;
+    target.restoreResultsContent = true;
+    // Deleting a file must not replay a pending reveal/selection scroll.
+    target.directoryRevealFrames = target.ensureResultVisibleFrames = 0;
+    target.ensureResultVisibleIndex = -1;
+    target.scrollResults = target.scrollResultsToTop = false;
+    target.scrollDirectoryTarget.clear();
+    target.pendingPrefabRevealPath.clear();
+    target.pendingPrefabSelectionPath.clear();
+    target.prefabRevealScrollPath.clear();
+    target.pendingPrefabDropFeedback = false;
+}
+
+static void closeWorkspace(Application& app, uint64_t id, bool deleted) {
     auto& session = app.session;
     auto found = std::find_if(session.workspaces.begin(), session.workspaces.end(), [id](const auto& ws) { return ws->workspaceId == id; });
     if (found == session.workspaces.end()) return;
@@ -674,6 +693,8 @@ static void closeWorkspace(Application& app, uint64_t id) {
     auto removed = std::move(*found);
     releaseWorkspaceResources(app, *removed);
     session.workspaces.erase(found);
+    const bool keepActiveList = deleted && session.activeId == id;
+    const bool replaceLast = session.workspaces.empty();
     if (session.workspaces.empty()) {
         auto blank = std::make_unique<WorkspaceState>();
         blank->workspaceId = session.nextId++;
@@ -684,16 +705,38 @@ static void closeWorkspace(Application& app, uint64_t id) {
         inheritPanelWidths(blank->panels, removed->panels);
         blank->panels.logHeightBase = removed->panels.logHeightBase;
         blank->search.directoryView = removed->search.directoryView;
+        if (deleted) {
+            // The document is gone, but the already-refreshed browser is still
+            // valid. Avoid a new load that briefly empties and resets the tree.
+            blank->search = std::move(removed->search);
+            blank->search.fileAction = {};
+            blank->search.dynRows.clear(); blank->search.dynTitle.clear();
+            blank->search.selDyn = blank->search.dynCtxRequest = blank->search.dynCtxIndex = -1;
+            blank->search.dynamicScrollY = 0;
+            preserveDeletedListViewport(blank->search, blank->search);
+            blank->workspaceReady = true;
+            blank->loading.status = "ready";
+        }
         session.workspaces.push_back(std::move(blank));
     }
     if (session.activeId == id) session.activeId = session.workspaces[std::min(position, session.workspaces.size() - 1)]->workspaceId;
+    auto& active = *workspaceById(app, session.activeId);
+    // A different project/search keeps its own view. Within the same listing,
+    // closing the deleted tab should not move the browser to another viewport.
+    if (keepActiveList && !replaceLast && active.workspaceReady &&
+        samePrefabPath(active.prefabRoot, removed->prefabRoot) &&
+        active.search.resultMode == removed->search.resultMode &&
+        active.search.executedQuery == removed->search.executedQuery &&
+        active.search.similarSource == removed->search.similarSource &&
+        active.search.selStructure == removed->search.selStructure &&
+        active.search.selFunction == removed->search.selFunction)
+        preserveDeletedListViewport(active.search, removed->search);
     if (removed.get() == session.startup) {
         removed->editDocument = std::make_shared<inspector::EditDocument>();
         removed->preview.lastImage = pr::Image(); removed->preview.skeleton = ordered_json(); removed->search.results.clear(); removed->selection.hits.clear();
         session.retiredInitial = std::move(removed);
     }
     session.selectPendingId = session.activeId;
-    auto& active = *workspaceById(app, session.activeId);
     prepareWorkspace(app, active); updateWindowTitle(app, active); saveGuiState(app, active);
 }
 
@@ -888,7 +931,7 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
             if (!source) continue;
             auto& old = activeWorkspace(app, fallback);
             if (request.kind == "activate") activateWorkspace(app, old, request.id);
-            else if (request.kind == "close-deleted") closeWorkspace(app, request.id);
+            else if (request.kind == "close-deleted") closeWorkspace(app, request.id, true);
             else if (request.kind == "close-background") {
                 if (request.id == session.activeId) continue;
                 auto found = std::find_if(session.workspaces.begin(), session.workspaces.end(),

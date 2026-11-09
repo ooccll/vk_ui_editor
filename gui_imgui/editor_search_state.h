@@ -116,6 +116,8 @@ struct SearchState {
     int ensureResultVisibleIndex = -1; // 延迟打开完成前，不消费旧选中行的滚动请求
     bool scrollResultsToTop = false;   // 搜索/相似搜索结束后把结果列表滚回顶部
     bool restoreResultsScroll = false;
+    bool restoreResultsContent = false; // 删除关闭分页时，首帧沿用列表高度，避免滚动范围暂时变成零
+    float resultsContentHeight = 0.0f;
     bool restoreDynamicScroll = false;
     float resultsScrollY = 0.0f;
     float dynamicScrollY = 0.0f;
