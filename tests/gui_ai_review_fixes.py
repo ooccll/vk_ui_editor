@@ -64,6 +64,29 @@ def main():
         assert json.loads(panel.WORKING.read_text(encoding="utf-8")) == panel.fixture(), name
         return result
 
+    # Bound documents and pre-existing dirty state do not imply AI changes.
+    no_edit_turn = [action(2, "ai-config"), action(4, "ai-test-begin")]
+    for name, before, during, end in [
+        ("no_changes", [], [], [action(8, "ai-test-complete")]),
+        ("finish_without_changes", [], [], [call(8, "finish_editing"), action(10, "ai-test-complete")]),
+        ("stop_without_changes", [], [], [action(8, "ai-test-end")]),
+        ("prior_dirty_without_ai_changes", [action(1, "set", id=1, path="/_name", value="手工未保存")], [], [action(8, "ai-test-complete")]),
+        ("no_op_without_changes", [], [panel.edit(6, "Original")], [action(8, "ai-test-complete")]),
+    ]:
+        result = run(name, before + no_edit_turn + during + end)
+        assert not any(key.startswith("ai-changes:") for key in result["controls"]), name
+        assert documents(result) and all(not doc["batches"] for doc in documents(result)), name
+        assert documents(result)[0]["dirty"] == bool(before), name
+        assert any("本轮未产生修改" in m["text"] for m in messages(result)), name
+
+    history = run("changed_history_then_no_changes", no_edit_turn + [panel.edit(6, "历史修改"),
+        action(8, "ai-test-complete"), action(12, "ai-test-begin"), action(16, "ai-test-complete")])
+    completed = [m for m in messages(history) if m["role"] == "完成"]
+    assert len(completed) == 2
+    assert "ai-changes:" + str(completed[0]["id"]) in history["controls"]
+    assert "ai-changes:" + str(completed[1]["id"]) not in history["controls"]
+    assert completed[0]["documents"][0]["batches"] and not completed[1]["documents"][0]["batches"]
+
     old_image = panel.PREFABS.parent / "Texture/AI 测试资源.png"
     new_image = OUT / "AI 大参考图.png"
     seed = [action(2, "ai-config"), action(5, "drop-files", target="ai-input", paths=[str(old_image)]),

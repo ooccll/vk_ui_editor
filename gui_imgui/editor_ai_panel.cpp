@@ -809,7 +809,8 @@ static void aiSelectableMessage(Application& app, WorkspaceState& st, AiMessage&
         ImGui::EndDisabled();
         if (occupied) ImGui::TextDisabled("先清空草稿和附件即可恢复");
     }
-    if (!message.documents.empty()) {
+    if (std::any_of(message.documents.begin(), message.documents.end(),
+        [](const AiDocumentChanges& document) { return !document.batches.empty(); })) {
         const bool opened = ImGui::TreeNode("查看改动");
         recordUiControl(st, "ai-changes:" + std::to_string(message.id));
         if (opened) {
