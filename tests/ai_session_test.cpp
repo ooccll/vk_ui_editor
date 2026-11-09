@@ -22,7 +22,7 @@ static bool hasProgressPhase(const std::vector<SessionEvent>& events, const std:
     for (const auto& event : events) if (event.payload.is_object() && event.payload.value("phase", "") == phase) return true;
     return false;
 }
-static int fixture(Provider provider,bool resumed) {
+static int fixture(Provider provider,bool resumed,bool plan=false) {
     std::string line, turn="fixture-turn";
     Json currentMcp, pendingPrompt;
     std::map<std::string, bool> pendingPermissions;
@@ -90,6 +90,7 @@ static int fixture(Provider provider,bool resumed) {
     };
     auto containsTurnInstructions = [](const Json& request) {
         const auto dumped = request.dump();
+        if(dumped.find("Plan mode:")!=std::string::npos) return dumped.find("Editing is allowed this turn")==std::string::npos;
         const auto encodedRules=Json(std::string(kPrefabAiRules)).dump();
         return dumped.find("op=set_property") != std::string::npos && dumped.find("object, path and value") != std::string::npos &&
             dumped.find("Do not generate setProperty") != std::string::npos &&
@@ -124,6 +125,10 @@ static int fixture(Provider provider,bool resumed) {
                     Json models=Json::array({Json{{"value","fixture"},{"displayName","Fixture"},{"supportedEffortLevels",{"low","high"}}}});
                     output(Json{{"type","control_response"},{"response",Json{{"subtype","success"},{"request_id",j["request_id"]},{"response",{{"models",models},{"commands",Json::array({Json{{"name","fixture-skill"},{"description","Fixture skill"}}})}}}}}});
                 }
+                if(subtype=="set_permission_mode") {
+                    plan=text(j["request"],"mode")=="plan";
+                    output({{"type","control_response"},{"response",{{"subtype","success"},{"request_id",j["request_id"]},{"response",Json::object()}}}});
+                }
                 if(subtype=="interrupt") { if (usageOnStop) emitUsage(32000); ksccResult(); }
             }
             if(text(j,"type")=="user") {
@@ -133,6 +138,7 @@ static int fixture(Provider provider,bool resumed) {
                     output({{"type","assistant"},{"session_id","fixture-reset"},{"message",{{"content",Json::array({Json{{"type","text"},{"text","CLEARED"}}})}}}});
                     output({{"type","result"},{"subtype","success"},{"session_id","fixture-reset"}});continue;
                 }
+                if(j.dump().find("[mode-check]")!=std::string::npos) require((j.dump().find("Plan mode:")!=std::string::npos)==plan,"kscc native mode and prompt disagree");
                 fixtureAttachments(j);
                 if(j.dump().find("[native-command]")!=std::string::npos) require(text(j.at("message"),"content")=="/fixture-skill [native-command]","native slash command was prefixed");
                 if(j.dump().find("[native-command]")==std::string::npos && !containsTurnInstructions(j)) { std::cerr<<"fixture prompt missing Prefab rules or property-edit instructions"<<std::endl; return 4; }
@@ -143,16 +149,17 @@ static int fixture(Provider provider,bool resumed) {
                 if(j.dump().find("[hang]")!=std::string::npos) continue;
                 if(j.dump().find("[fail]")!=std::string::npos) {output({{"type","result"},{"subtype","error_during_execution"},{"is_error",true},{"result","fixture failure"}});continue;}
                 if(j.dump().find("[permissions]")!=std::string::npos) {
-                    auto names=permissionTools;names.push_back("Bash");names.push_back("mcp__prefab_editor_other__tool");
+                    auto names=permissionTools;names.push_back("Bash");names.push_back("mcp__prefab_editor_other__tool");names.push_back("ExitPlanMode");
                     for(size_t i=0;i<names.size();++i) {
-                        const bool allowed=true;const auto key="permission-"+std::to_string(i);
+                        const bool allowed=!plan || i<permissionTools.size();const auto key="permission-"+std::to_string(i);
                         pendingPermissions[key]=allowed;
                         output({{"type","control_request"},{"request_id",key},{"request",{{"subtype","can_use_tool"},
-                            {"tool_name",allowed?"mcp__prefab_editor__"+names[i]:names[i]},{"input",{{"probe",true}}}}}});
+                            {"tool_name",i<permissionTools.size()?"mcp__prefab_editor__"+names[i]:names[i]},{"input",{{"probe",true}}}}}});
                     }
                     continue;
                 }
                 std::string reply=j.dump().find("[pid]")!=std::string::npos?std::to_string(GetCurrentProcessId()):resumed?"RESUMED":"HELLO";
+                if(j.dump().find("[mode-check]")!=std::string::npos) reply=plan?"PLAN":"EXECUTE";
                 if (j.dump().find("[context-policy]") != std::string::npos) reply = policyReply(j);
                 output({{"type","stream_event"},{"event",{{"type","content_block_delta"},{"delta",{{"type","text_delta"},{"text",reply}}}}}});
                 output({{"type","assistant"},{"message",{{"content",Json::array({{{"type","text"},{"text",reply}}})}}}});
@@ -164,10 +171,15 @@ static int fixture(Provider provider,bool resumed) {
         if(method=="session/cancel") {if (usageOnStop) emitUsage(32000);output({{"id",pendingPrompt},{"result",{{"stopReason","cancelled"}}}});continue;}
         if(!j.contains("id")) continue;
         auto id=j["id"];Json result=Json::object();
+        if(provider==Provider::Codex && method.empty() && id=="plan-approval") {
+            require(text(j.at("result"),"decision")=="decline","plan approved a native edit");
+            output({{"method","item/agentMessage/delta"},{"params",{{"itemId","permission"},{"turnId",turn},{"delta","PERMISSIONS_OK"}}}});
+            codexEnd("completed");continue;
+        }
         if(method.empty() && pendingPermissions.count(id.is_string()?id.get<std::string>():"")) {
             const auto key=id.get<std::string>();const bool allowed=pendingPermissions.at(key);
             if(key.find("hook-")==0) require(text(j.at("result"),"decision")== (allowed?"allow":"deny"),"Grok tool guard incorrect");
-            else require(j.at("result").at("outcome").at("optionId")== (allowed?"allow":"deny"),"Grok tool approval incorrect");
+            else require(allowed ? j.at("result").at("outcome").value("optionId","")=="allow" : j.at("result").at("outcome").value("outcome","")=="cancelled","Grok tool approval incorrect");
             pendingPermissions.erase(key);
             if(pendingPermissions.empty()) {
                 output({{"method","session/update"},{"params",{{"update",{{"sessionUpdate","agent_message_chunk"},{"content",{{"type","text"},{"text","PERMISSIONS_OK"}}}}}}}});
@@ -236,15 +248,22 @@ static int fixture(Provider provider,bool resumed) {
         }
         else if(method=="session/new" || method=="session/load") {
             const auto& meta=j.at("params").at("_meta");
-            require(meta.at("yoloMode")==true,"Grok session approvals enabled");
+            require(meta.at("yoloMode")==!plan,"Grok initial mode approvals incorrect");
             require(!meta.contains("agentProfile") && !meta.contains("x.ai/hooks"),"Grok native profile overridden");
             require(text(meta,"rules").find(kPrefabAiRules)!=std::string::npos,"Grok built-in rules missing");
             resumed=method=="session/load";currentMcp=j["params"]["mcpServers"].empty()?Json::object():j["params"]["mcpServers"][0];result={{"sessionId","fixture-session"}};
             output({{"method","session/update"},{"params",{{"sessionId","fixture-session"},{"update",{{"sessionUpdate","available_commands_update"},{"availableCommands",Json::array({Json{{"name","fixture-skill"},{"description","Fixture ACP command"}}})}}}}}});
         }
+        else if(method=="session/set_mode") {
+            plan=text(j["params"],"modeId")=="plan";
+            if(std::getenv("PREFAB_AI_FIXTURE_MODE_UNSUPPORTED")) {output({{"id",id},{"error",{{"code",-32601},{"message","mode unavailable"}}}});continue;}
+            output({{"method","session/update"},{"params",{{"sessionId","fixture-session"},{"update",{{"sessionUpdate","current_mode_update"},{"currentModeId",plan?"plan":"default"}}}}}});
+        }
         else if(method=="turn/interrupt") {if (usageOnStop) emitUsage(32000);output({{"id",id},{"result",Json::object()}});codexEnd("interrupted");continue;}
         else if(method=="session/set_config_option" && j.dump().find("reconnect-only")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32601},{"message","fixture requires reconnect"}}}});continue;}
         else if(method=="turn/start" || method=="session/prompt") {
+            if(provider==Provider::Codex) plan=text(j["params"]["collaborationMode"],"mode")=="plan";
+            if(j.dump().find("[mode-check]")!=std::string::npos) require((j.dump().find("Plan mode:")!=std::string::npos)==plan,"native mode and prompt disagree");
             fixtureAttachments(j);
             if(j.dump().find("[native-command]")!=std::string::npos) require(text(j.at("params").at("prompt").at(0),"text")=="/fixture-skill [native-command]","ACP slash command was prefixed");
             if(j.dump().find("[skill-reference]")!=std::string::npos) {
@@ -258,12 +277,16 @@ static int fixture(Provider provider,bool resumed) {
             if(j.dump().find("[crash]")!=std::string::npos) return 3;
             if(j.dump().find("[fail]")!=std::string::npos) {output({{"id",id},{"error",{{"code",-32000},{"message","fixture failure"}}}});continue;}
             std::string reply=j.dump().find("[pid]")!=std::string::npos?std::to_string(GetCurrentProcessId()):resumed?"RESUMED":"HELLO";
+            if(j.dump().find("[mode-check]")!=std::string::npos) reply=plan?"PLAN":"EXECUTE";
             if (j.dump().find("[context-policy]") != std::string::npos) reply = policyReply(j);
             resumed=true;pendingPrompt=id;turn="fixture-turn-"+std::to_string(++turns);
             if(provider==Provider::Codex) {
                 require(j.at("params").at("approvalPolicy")=="never" &&
-                    j.at("params").at("sandboxPolicy")==Json{{"type","dangerFullAccess"}},"Codex turn reverted to restricted permissions");
+                    j.at("params").at("sandboxPolicy")==Json{{"type",plan?"readOnly":"dangerFullAccess"}},"Codex turn reverted to restricted permissions");
                 output({{"id",id},{"result",{{"turn",{{"id",turn}}}}}});
+                if(plan && j.dump().find("[permissions]")!=std::string::npos) {
+                    output({{"id","plan-approval"},{"method","item/fileChange/requestApproval"},{"params",Json::object()}});continue;
+                }
                 fixtureUsage(j);
                 if (usageOnStop) continue;
                 if(j.dump().find("[hang]")!=std::string::npos) continue;
@@ -280,11 +303,11 @@ static int fixture(Provider provider,bool resumed) {
             if(j.dump().find("[permissions]")!=std::string::npos) {
                 auto names=permissionTools;names.push_back("bash");names.push_back("prefab_editor_other__tool");
                 for(size_t i=0;i<names.size();++i) {
-                    const bool allowed=true;const auto name=allowed?"prefab_editor__"+names[i]:names[i];
+                    const bool allowed=!plan || i<permissionTools.size();const auto name=i<permissionTools.size()?"prefab_editor__"+names[i]:names[i];
                     for(const auto* prefix:{"permission-"}) {
                         const auto key=std::string(prefix)+std::to_string(i);pendingPermissions[key]=allowed;
                         if(std::string(prefix)=="hook-") output({{"id",key},{"method","x.ai/hooks/run"},{"params",{{"input",{{"toolName","use_tool"},{"toolInput",{{"name",name}}}}}}}});
-                        else output({{"id",key},{"method","session/request_permission"},{"params",{{"toolCall",{{"title",name},{"rawInput",{{"name",name}}}}},
+                        else output({{"id",key},{"method","session/request_permission"},{"params",{{"toolCall",{{"title",name},{"kind",i<permissionTools.size()?"read":"execute"},{"rawInput",{{"name",name}}}}},
                             {"options",Json::array({Json{{"kind","allow_once"},{"optionId","allow"}},Json{{"kind","reject_once"},{"optionId","deny"}}})}}}});
                     }
                 }
@@ -357,23 +380,24 @@ int main(int argc,char** argv) {
         }
         const auto hasArg=[&](const std::string& arg) {for(int i=1;i<argc;++i) if(argv[i]==arg) return true;return false;};
         if(argc>1 && std::string(argv[1])=="-p") {
-            bool bypass=false, toolsDisabled=false;
+            bool bypass=false, toolsDisabled=false,plan=false;
             for(int i=1;i+1<argc;++i) {
                 if(std::string(argv[i])=="--permission-mode") bypass=std::string(argv[i+1])=="bypassPermissions";
+                if(std::string(argv[i])=="--permission-mode") plan=std::string(argv[i+1])=="plan";
                 if(std::string(argv[i])=="--tools") toolsDisabled=std::string(argv[i+1]).empty();
             }
-            require(bypass && !toolsDisabled && !hasArg("--strict-mcp-config") && !hasArg("--allowedTools"),"kscc native tools restricted");
+            require((bypass || plan) && !toolsDisabled && !hasArg("--strict-mcp-config") && !hasArg("--allowedTools"),"kscc native tools restricted");
             for(int i=1;i+1<argc;++i) if(std::string(argv[i])=="--append-system-prompt") require(std::string(argv[i+1]).find("ToggleObject")!=std::string::npos,"kscc built-in rules missing");
-            return fixture(Provider::Kscc,resumed);
+            return fixture(Provider::Kscc,resumed,plan);
         }
         if(hasArg("app-server")) {
             require(!hasArg("-c"),"Codex model catalog was overridden");
             return fixture(Provider::Codex,false);
         }
         for(int i=1;i<argc;++i) if(std::string(argv[i])=="agent") {
-            require(hasArg("--always-approve") && hasArg("--no-leader"),"Grok approvals or process isolation incorrect");
+            require(hasArg("--no-leader"),"Grok approvals or process isolation incorrect");
             require(!std::getenv("GROK_CLAUDE_SKILLS_ENABLED"),"Grok skill inheritance was overridden");
-            return fixture(Provider::Grok,false);
+            return fixture(Provider::Grok,false,!hasArg("--always-approve"));
         }
         wchar_t module[32768];GetModuleFileNameW(nullptr,module,32768);
         const auto self=std::filesystem::path(module).u8string(),cwd=std::filesystem::current_path().u8string();
@@ -392,8 +416,36 @@ int main(int argc,char** argv) {
             auto at=GetTickCount64();session.cancel();collect(session);require(GetTickCount64()-at<3000,"approval cancellation unresponsive");
             std::cout<<"PASS 125 second approval watchdog pause and cancellation"<<std::endl;return 0;
         }
-        if(argc>1) return 2;
+        if(argc>1 && std::string(argv[1])!="--mode-tests") return 2;
         int checks=0;
+        for(auto provider:{Provider::Kscc,Provider::Codex,Provider::Grok}) {
+            std::cout<<"CHECK persistent mode "<<providerName(provider)<<std::endl;
+            AiSession session;SessionConfig c;c.provider=provider;c.exe=self;c.cwd=cwd;c.documentId="modes";c.bridgeExe=self;c.pipeName="fixture";c.token="fixture-token";
+            std::string error;
+            for(auto mode:{InteractionMode::Plan,InteractionMode::Plan,InteractionMode::Execute,InteractionMode::Plan}) {
+                c.mode=mode;require(session.start(c,"[mode-check]",error),error);auto events=collect(session);
+                require(successful(events) && response(events)==(mode==InteractionMode::Plan?"PLAN":"EXECUTE"),"persistent native mode failed");++checks;
+            }
+            require(session.disconnect(),"mode disconnect failed");collect(session);
+            require(session.start(c,"[mode-check]",error),error);auto events=collect(session);
+            require(successful(events) && response(events)=="PLAN","plan lost on resume");++checks;
+            require(session.start(c,"[permissions]",error),error);events=collect(session);
+            require(successful(events) && response(events)=="PERMISSIONS_OK","plan permission guard failed");++checks;
+            require(session.disconnect(),"mode change reconnect failed");collect(session);c.mode=InteractionMode::Execute;
+            require(session.start(c,"[mode-check]",error),error);events=collect(session);
+            require(successful(events) && response(events)=="EXECUTE","execution mode lost after plan reconnect");++checks;
+            if(provider==Provider::Grok) {
+                require(session.disconnect(),"failure probe disconnect");collect(session);
+                SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_MODE_UNSUPPORTED",L"1");
+                c.mode=InteractionMode::Plan;
+                require(session.start(c,"[mode-check]",error),error);events=collect(session);
+                SetEnvironmentVariableW(L"PREFAB_AI_FIXTURE_MODE_UNSUPPORTED",nullptr);
+                require(!successful(events) && response(events).empty(),"unsupported plan silently executed");++checks;
+            }
+
+        }
+
+        if(argc>1 && std::string(argv[1])=="--mode-tests") {std::cout<<"PASS "<<checks<<" mode protocol checks\n";return 0;}
         {
             // An intercepted download or a wrong-platform install must be reported
             // with the offending path instead of surfacing as Windows error 193.

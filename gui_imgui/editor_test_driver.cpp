@@ -203,7 +203,7 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
         app.ai.ctrlEnter = action.value("ctrlEnter", app.ai.ctrlEnter);
         if (action.contains("completions")) {
             pref.completions.clear(); pref.completionsLoaded=true;pref.completionUpdatedAt=GetTickCount64();
-            for(const auto& item:action["completions"]) pref.completions.push_back({item.value("id",""),item.value("name",""),item.value("description",""),item.value("trigger","/"),item.value("path","")});
+            for(const auto& item:action["completions"]) pref.completions.push_back(prefab_ai::completionFromJson(item));
         }
         st.panels.aiPanelSelected = action.value("visible", true);
     } else if (op == "ai-file-choice") st.automation.aiFileChoices.push_back(action.at("paths").get<std::vector<std::string>>());
@@ -410,6 +410,12 @@ static bool aiTestAction(Application& app, WorkspaceState& st, const ordered_jso
     details["aiHistoryScrollY"] = conversation.historyScrollY; details["aiHistoryScrollMaxY"] = conversation.historyScrollMaxY;
     details["aiHistoryFollow"] = conversation.follow; details["aiHistoryDeferredText"] = conversation.deferredText;
     details["aiBackToLatestVisible"] = st.automation.testControls.count("ai-back-to-latest") != 0;
+    details["mode"] = prefab_ai::modeName(conversation.mode);
+    details["completionIndex"] = conversation.completionIndex;
+    details["completionScrollY"] = conversation.completionScrollY;
+    details["completionScrollMaxY"] = conversation.completionScrollMaxY;
+    details["completionItems"] = ordered_json::array();
+    for(const auto& item:conversation.completionItems) details["completionItems"].push_back({{"id",item.id},{"name",item.name},{"skill",item.isSkill()},{"local",item.kind==prefab_ai::CompletionKind::Local}});
     details["modelMenuOpen"] = st.automation.testControls.count("ai-model-default") != 0;
     details["model"] = app.ai.preferences[app.ai.provider].model; details["effort"] = app.ai.preferences[app.ai.provider].effort;
     details["permission"] = int(app.ai.permission); details["completionOpen"]=conversation.completionOpen;

@@ -22,6 +22,7 @@ struct SessionConfig {
     std::string bridgeExe, pipeName, token;
     std::string turnId, instructions;
     bool initialContextProvided = false;
+    InteractionMode mode = InteractionMode::Execute;
 };
 enum class EventKind { Text, Status, Error, Models, Done, Question, Connection, Usage, Completions };
 struct SessionEvent {

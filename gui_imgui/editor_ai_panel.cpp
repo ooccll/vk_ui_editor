@@ -470,15 +470,17 @@ static int aiComposerInputCallback(ImGuiInputTextCallbackData* data) {
         const auto entry=conversation.completionItems[conversation.completionIndex];
         const auto token=conversation.completionToken;
         data->DeleteChars(token.begin,token.end-token.begin);
-        const auto insertion=entry.trigger+entry.name+" ";
+        const bool execute=entry.kind==prefab_ai::CompletionKind::Local && conversation.completionExecute;
+        const auto insertion=execute?std::string():entry.isSkill()?(token.trigger=="$"?"$":"/skill:")+entry.name+" ":entry.trigger+entry.name+" ";
         data->InsertChars(token.begin,insertion.c_str());
         data->CursorPos=data->SelectionStart=data->SelectionEnd=token.begin+int(insertion.size());
-        if(entry.trigger=="$") {
+        if(execute) conversation.pendingLocalCommand=entry.name;
+        if(entry.isSkill()) {
             auto& refs=conversation.selectedSkillReferences;
             refs.erase(std::remove_if(refs.begin(),refs.end(),[&](const auto& ref){return ref.name==entry.name;}),refs.end());
             refs.push_back(entry);
         }
-        conversation.completionOpen=false; conversation.completionApply=false;
+        conversation.completionOpen=false; conversation.completionApply=false; conversation.completionExecute=false;
         conversation.inputHistoryPosition=-1;
         return 0;
     }
@@ -486,9 +488,13 @@ static int aiComposerInputCallback(ImGuiInputTextCallbackData* data) {
         const std::string text(data->Buf,data->BufTextLen);
         const auto token=prefab_ai::completionToken(text,data->CursorPos);
         const auto signature=text+"|"+std::to_string(data->CursorPos);
-        if(token.query!=conversation.completionToken.query || token.begin!=conversation.completionToken.begin) conversation.completionIndex=0;
+        auto items=prefab_ai::filterCompletions(prefab_ai::completionCatalog(context.app.ai.preferences[context.app.ai.provider].completions),token);
+        if(token.query!=conversation.completionToken.query || token.trigger!=conversation.completionToken.trigger || token.begin!=conversation.completionToken.begin ||
+           items!=conversation.completionItems || (!conversation.completionOpen && bool(token) && signature!=conversation.completionDismissed)) {
+            conversation.completionIndex=0; conversation.completionScroll=true;
+        }
         conversation.completionToken=token;
-        conversation.completionItems=prefab_ai::filterCompletions(context.app.ai.preferences[context.app.ai.provider].completions,token);
+        conversation.completionItems=std::move(items);
         conversation.completionIndex=std::clamp(conversation.completionIndex,0,std::max(0,int(conversation.completionItems.size())-1));
         conversation.completionOpen=bool(token) && signature!=conversation.completionDismissed;
         if(conversation.completionOpen) return 0;
@@ -529,7 +535,8 @@ static bool aiCompletionKeys(Application& app,AiConversation& conversation) {
             } else if(!conversation.completionItems.empty()) {
                 if(key==ImGuiKey_UpArrow) conversation.completionIndex=(conversation.completionIndex+int(conversation.completionItems.size())-1)%conversation.completionItems.size();
                 else if(key==ImGuiKey_DownArrow) conversation.completionIndex=(conversation.completionIndex+1)%conversation.completionItems.size();
-                else conversation.completionApply=true;
+                else {conversation.completionApply=true;conversation.completionExecute=key!=ImGuiKey_Tab;}
+                if(key==ImGuiKey_UpArrow || key==ImGuiKey_DownArrow) conversation.completionScroll=true;
             }
         }
         ImGui::SetKeyOwner(key,owner,ImGuiInputFlags_LockThisFrame);
@@ -554,16 +561,29 @@ static void aiDrawCompletions(Application& app,WorkspaceState& st,AiConversation
         for(size_t i=0;i<conversation.completionItems.size();++i) {
             const auto& item=conversation.completionItems[i];
             ImGui::PushID(item.id.c_str());
-            if(ImGui::Selectable((item.trigger+item.name).c_str(),int(i)==conversation.completionIndex)) {
-                conversation.completionIndex=int(i); conversation.completionApply=true; conversation.focusInput=true;
+            const auto row=ImGui::GetCursorScreenPos();
+            const auto label=item.isSkill()?"/skill:"+item.name:item.trigger+item.name;
+            if(ImGui::Selectable(("##"+item.id).c_str(),int(i)==conversation.completionIndex,0,ImVec2(0,ImGui::GetTextLineHeight()))) {
+                conversation.completionIndex=int(i); conversation.completionApply=true; conversation.completionExecute=true; conversation.focusInput=true;
             }
             recordUiControl(st,"ai-completion:"+item.id);
-            if(int(i)==conversation.completionIndex && (ImGui::IsKeyPressed(ImGuiKey_UpArrow)||ImGui::IsKeyPressed(ImGuiKey_DownArrow))) ImGui::SetScrollHereY();
+            auto* draw=ImGui::GetWindowDrawList();
+            if(item.isSkill()) {
+                draw->AddText(row,ImGui::GetColorU32(ImGuiCol_TextDisabled),"/skill:");
+                draw->AddText(ImVec2(row.x+ImGui::CalcTextSize("/skill:").x,row.y),ImGui::GetColorU32(ImGuiCol_Text),item.name.c_str());
+            } else draw->AddText(row,ImGui::GetColorU32(ImGuiCol_Text),label.c_str());
+            if(int(i)==conversation.completionIndex && conversation.completionScroll) ImGui::SetScrollHereY(i==0?0.0f:0.5f);
             if(ImGui::IsItemHovered() && !item.path.empty()) ImGui::SetTooltip("%s",item.path.c_str());
             if(!item.description.empty()) ImGui::TextDisabled("%s",item.description.c_str());
             ImGui::PopID();
         }
+        conversation.completionScroll=false;
+        conversation.completionScrollY=ImGui::GetScrollY(); conversation.completionScrollMaxY=ImGui::GetScrollMaxY();
         recordUiControl(st,"ai-completions");
+#ifdef EDITOR_ENABLE_GUI_TESTS
+        const auto windowPos=ImGui::GetWindowPos(),windowSize=ImGui::GetWindowSize();
+        st.automation.testControls["ai-completions"]=ImVec4(windowPos.x,windowPos.y,windowPos.x+windowSize.x,windowPos.y+windowSize.y);
+#endif
         if(ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && !inputActive) conversation.completionOpen=false;
     }
     ImGui::End(); ImGui::PopID();
@@ -923,6 +943,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     const bool reopenModelMenu = conversation.reopenModelMenu && ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     conversation.reopenModelMenu = false;
     if (reopenModelMenu) ImGui::OpenPopup("ai-model-menu");
+    if (conversation.openModelMenu) {ImGui::OpenPopup("ai-model-menu");conversation.openModelMenu=false;}
     aiDrawAttachmentRow(app, st, conversation);
     if (conversation.focusInput && !app.ai.attachmentPreviewConversation && !ImGui::IsPopupOpen("ai-model-menu")) { ImGui::SetKeyboardFocusHere(); conversation.focusInput = false; }
     const auto inputId = ImGui::GetID("##ai-input");
@@ -970,6 +991,7 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     auto& pref = app.ai.preferences[app.ai.provider];
     std::string model = pref.model.empty() ? std::string(prefab_ai::providerName(static_cast<prefab_ai::Provider>(app.ai.provider))) + " · 默认" : pref.model;
     if (!pref.effort.empty()) model += " · " + pref.effort;
+    model = std::string(conversation.mode==prefab_ai::InteractionMode::Plan?"计划 · ":"执行 · ")+model;
     const float modelWidth = std::max(modelMinWidth, ImGui::GetContentRegionAvail().x - usageWidth - sendWidth - style.ItemSpacing.x * 2);
     if (aiMenuButton(model, "model", modelWidth)) ImGui::OpenPopup("ai-model-menu");
     recordUiControl(st, "ai-model"); recordUiControl(st, "ai-provider");
@@ -997,5 +1019,9 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     recordUiControl(st, "ai-composer");
     aiDrawCompletions(app,st,conversation,completionAnchor,completionWidth,inputActive);
     ImGui::PopID();
+    if(!conversation.pendingLocalCommand.empty()) {
+        const auto command=std::move(conversation.pendingLocalCommand); conversation.pendingLocalCommand.clear();
+        aiRunLocalCommand(app,st,conversation,command);
+    }
 }
 }

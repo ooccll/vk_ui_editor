@@ -76,6 +76,10 @@ struct AiConversation {
     std::string completionDismissed;
     int completionIndex = 0;
     bool completionOpen = false, completionApply = false;
+    bool completionExecute = false, completionScroll = false, openModelMenu = false;
+    float completionScrollY = 0, completionScrollMaxY = 0;
+    std::string pendingLocalCommand;
+    prefab_ai::InteractionMode mode = prefab_ai::InteractionMode::Execute;
     prefab_ai::ContextUsage contextUsage;
     uint64_t nextMessage = 1;
     uint64_t nextAttachment = 1;

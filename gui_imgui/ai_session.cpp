@@ -271,7 +271,8 @@ struct AiSession::Impl {
         // Slash commands parse their entire remainder as arguments. Keep them
         // untouched; static rules are attached to the session, fresh context is MCP.
         if(config.provider!=Provider::Codex && first!=std::string::npos && prompt[first]=='/') return prompt;
-        std::string mode =
+        std::string mode = config.mode==InteractionMode::Plan ?
+            "Plan mode: inspect, ask clarifying questions and propose a plan. Do not implement, edit project files or Prefabs, save, export, or leave plan mode. Only an explicit host mode change permits implementation.\n" :
             "Editing is allowed this turn, but follow the user's intent. For questions, explanations or inspections, read context and answer fully. For requested editor work discover prefab_get_capabilities and prefer complete prefab_execute_command operations, including node.copy_to for copying subtrees. Keep the task open through checks, requested saving and exports. Every actual edit requires checking verification.pending: read the affected properties/tree and latest rendered geometry or screenshots, compare them with the user request and fix discrepancies. Neither finishEditing=true nor a finish tool bypasses pending verification. Wait for background results, then call prefab_finish_task after ALL requested steps. Do not end early with finishEditing=true or prefab_finish_editing when further steps remain. Ordinary edits stay in memory unless saving is requested. After editor edits the host shows a local summary; continue any remaining external work and give the user a final response. If no edits were made, answer fully or explain why no changes were needed and finish your response normally.\n";
         mode += "Property edits must use op=set_property with object, path and value as defined by prefab_apply_operations. Do not generate setProperty; it is a compatibility alias only. Do not invent operation names or parameter fields.\n";
         if(!config.turnId.empty()) mode+="Current turnId: "+config.turnId+"\n";
@@ -363,11 +364,13 @@ struct AiSession::Impl {
             const auto& options=member(params,"options");
             if(options.is_array()) for(const auto& o:options) if(str(o,"kind")=="allow_once") {option=str(o,"optionId");break;}
             if(option.empty() && options.is_array()) for(const auto& o:options) if(str(o,"kind")=="allow_always") {option=str(o,"optionId");break;}
+            const auto kind=str(member(params,"toolCall"),"kind");
+            if(config.mode==InteractionMode::Plan && kind!="read" && kind!="search" && kind!="fetch" && kind!="think") option.clear();
             result=option.empty()?Json{{"outcome",{{"outcome","cancelled"}}}}:Json{{"outcome",{{"outcome","selected"},{"optionId",option}}}};
         } else if(config.provider==Provider::Codex && (method=="item/commandExecution/requestApproval" || method=="item/fileChange/requestApproval")) {
-            result=Json{{"decision","accept"}};
+            result=Json{{"decision",config.mode==InteractionMode::Plan?"decline":"accept"}};
         } else if(config.provider==Provider::Codex && method=="item/permissions/requestApproval") {
-            result=Json{{"permissions",member(params,"permissions")},{"scope","turn"}};
+            result=Json{{"permissions",config.mode==InteractionMode::Plan?Json::object():member(params,"permissions")},{"scope","turn"}};
         } else if(config.provider==Provider::Codex && method=="item/tool/requestUserInput") {
             const std::string requestId=config.turnId+":"+std::to_string(++questionSerial)+":"+id.dump();
             {
@@ -400,6 +403,54 @@ struct AiSession::Impl {
     bool skillsChanged = false;
     bool commandListReceived = false;
     Json nativeSkills = Json::array();
+    Json skillSources = Json::array();
+    std::string grokCurrentMode, grokExecutionMode = "default";
+    std::map<std::string,InteractionMode> grokSessionModes;
+    std::map<std::string,std::string> grokExecutionModes;
+    Json grokModes;
+    void loadSkillSources() {
+        skillSources=Json::array();
+        if(config.provider==Provider::Grok) {
+            HiddenProcess inspect; std::string error, output;
+            if(!inspect.start(config.exe,{"inspect","--json"},config.cwd,{},error)) return;
+            const auto deadline=Clock::now()+std::chrono::seconds(10);
+            while(!cancelled && Clock::now()<deadline) {
+                std::string line;const auto status=inspect.readLine(line,100);
+                if(status==ReadResult::Line) {output+=line;output+='\n';if(output.size()>8*1024*1024) break;}
+                if(status==ReadResult::Closed) break;
+            }
+            inspect.terminate();
+            const auto data=Json::parse(output,nullptr,false);
+            if(member(data,"skills").is_array()) for(const auto& skill:data["skills"]) {
+                if(skill.contains("userInvocable") && !flag(skill,"userInvocable")) continue;
+                const auto name=str(skill,"name"),path=str(member(skill,"source"),"path");
+                if(name.empty()) continue;
+                auto invocation=str(skill,"invocableAs","/"+name);if(!starts(invocation,"/")) invocation="/"+invocation;
+                skillSources.push_back({{"id",path.empty()?invocation:path},{"name",name},{"path",path},{"kind","skill"},{"trigger","/"},
+                    {"description",str(skill,"description")},{"invocation",invocation}});
+            }
+            return;
+        }
+        // Only read skill metadata in provider skill roots; CLI's callable catalog
+        // remains authoritative. Never inject a skill body or scan the project tree.
+        namespace fs=std::filesystem;std::vector<fs::path> bases={fs::u8path(env(L"USERPROFILE"))};
+        for(auto dir=fs::u8path(config.cwd);!dir.empty();) {bases.push_back(dir);auto parent=dir.parent_path();if(parent==dir)break;dir=parent;}
+        std::set<std::string> seen;
+        for(const auto& base:bases) for(const auto* folder:{".agents/skills",".claude/skills",".kscc/skills"}) {
+            std::error_code ec;const auto root=base/fs::u8path(folder);
+            for(fs::recursive_directory_iterator it(root,fs::directory_options::skip_permission_denied,ec),end;!ec && it!=end;it.increment(ec)) {
+                if(it.depth()>5) {it.disable_recursion_pending();continue;}
+                if(it->path().filename()!=L"SKILL.md" || !it->is_regular_file(ec)) continue;
+                const auto path=it->path().u8string();if(!seen.insert(path).second)continue;
+                std::ifstream file(it->path());std::string line,name=it->path().parent_path().filename().u8string();
+                if(std::getline(file,line) && (line=="---" || line=="---\r")) for(int n=0;n<128 && std::getline(file,line);++n) {
+                    if(line=="---" || line=="---\r")break;
+                    if(starts(line,"name:")) {name=line.substr(5);const auto first=name.find_first_not_of(" \t\"'");const auto last=name.find_last_not_of(" \t\r\"'");if(first!=std::string::npos)name=name.substr(first,last-first+1);}
+                }
+                skillSources.push_back({{"name",name},{"path",path}});
+            }
+        }
+    }
     void commandCompletions(const Json& commands) {
         if(!commands.is_array()) return;
         commandListReceived=true;
@@ -409,8 +460,29 @@ struct AiSession::Impl {
             auto name=command.is_string()?command.get<std::string>():str(command,"name");
             if(!name.empty() && name[0]=='/') name.erase(0,1);
             if(name.empty()) continue;
-            items.push_back({{"id","/"+name},{"name",name},{"description",str(command,"description")},{"trigger","/"},{"path",""}});
+            const auto description=str(command,"description");
+            auto path=str(command,"path",str(member(command,"source"),"path"));
+            bool skill=str(command,"kind")=="skill" || str(command,"type")=="skill" || !path.empty();
+            auto invocation=str(command,"invocation","/"+name);
+            for(const auto& source:skillSources) if(str(source,"name")==name || str(source,"invocation")=="/"+name) {
+                skill=true;path=str(source,"path");invocation=str(source,"invocation",invocation);break;
+            }
+            // These suffixes are origin metadata emitted by kscc's command serializer.
+            if(config.provider==Provider::Kscc) for(const auto* suffix:{" (user)"," (project)"," (plugin)"}) {
+                const auto size=std::char_traits<char>::length(suffix);
+                if(description.size()>=size && description.compare(description.size()-size,size,suffix)==0)skill=true;
+            }
+            Json aliases=member(command,"aliases").is_array()?command["aliases"]:Json::array();
+            if(skill) for(const auto& alias:aliases) if(alias.is_string() && alias.get<std::string>().find(':')!=std::string::npos) {invocation="/"+alias.get<std::string>();break;}
+            items.push_back({{"id",path.empty()?invocation:path},{"name",name},{"description",description},{"trigger","/"},{"path",path},
+                {"kind",skill?"skill":"command"},{"invocation",invocation},{"aliases",aliases}});
         }
+        if(config.provider==Provider::Grok) for(const auto& skill:skillSources) {
+            bool found=false;for(const auto& item:items) if(str(item,"kind")=="skill" && str(item,"invocation")==str(skill,"invocation")) found=true;
+            if(!found) items.push_back(skill);
+        }
+        std::map<std::string,int> ids;
+        for(auto& item:items) {const auto id=str(item,"id");auto& count=ids[id];if(count++) item["id"]=id+"#"+std::to_string(count);}
         emit(EventKind::Completions,{},Json{{"items",items}});
     }
     void refreshCodexSkills(HiddenProcess& p) {
@@ -423,7 +495,7 @@ struct AiSession::Impl {
                 if(skill.contains("enabled") && !flag(skill,"enabled")) continue;
                 const auto name=str(skill,"name"), path=str(skill,"path");
                 if(name.empty() || path.empty()) continue;
-                nativeSkills.push_back({{"id",path},{"name",name},{"description",str(skill,"description")},{"trigger","$"},{"path",path}});
+                nativeSkills.push_back({{"id",path},{"name",name},{"description",str(skill,"description")},{"trigger","$"},{"path",path},{"kind","skill"},{"invocation","$"+name}});
             }
             emit(EventKind::Completions,{},Json{{"items",nativeSkills}});
         } catch(const std::exception& e) {
@@ -455,6 +527,10 @@ struct AiSession::Impl {
             if(type=="agent_message_chunk") emit(EventKind::Text,str(member(u,"content"),"text"));
             if(type=="tool_call" || type=="tool_call_update") emit(EventKind::Status,str(u,"title",str(u,"status","执行工具")),Json{{"tool",str(u,"title")},{"state",str(u,"status")},{"phase","tool"}});
             if(type=="plan") emit(EventKind::Status,"AI 已更新执行步骤");
+        }
+        if(config.provider==Provider::Grok && method=="session/update") {
+            const auto& update=member(data,"update");
+            if(str(update,"sessionUpdate")=="current_mode_update") grokCurrentMode=str(update,"currentModeId");
         }
     }
     Json rpc(HiddenProcess& p,const std::string& method,const Json& params,int timeoutSeconds=90) {
@@ -548,7 +624,8 @@ struct AiSession::Impl {
     void kscc(bool discovery,const PromptContent& prompt) {
         auto& p=connection(discovery);
         if(!ready) {
-            std::vector<std::string> args={"-p","--input-format","stream-json","--output-format","stream-json","--verbose","--include-partial-messages","--mcp-config",discovery?"{\"mcpServers\":{}}":mcpConfig().dump(),"--permission-mode","bypassPermissions","--append-system-prompt",std::string(baseInstructions)+"\n"+kPrefabAiRules};
+            loadSkillSources();
+            std::vector<std::string> args={"-p","--input-format","stream-json","--output-format","stream-json","--verbose","--include-partial-messages","--mcp-config",discovery?"{\"mcpServers\":{}}":mcpConfig().dump(),"--permission-mode",config.mode==InteractionMode::Plan?"plan":"bypassPermissions","--allow-dangerously-skip-permissions","--append-system-prompt",std::string(baseInstructions)+"\n"+kPrefabAiRules};
             if(discovery) args.push_back("--no-session-persistence");
             if(!config.model.empty()) {args.push_back("--model");args.push_back(config.model);}
             if(!config.effort.empty()) {args.push_back("--effort");args.push_back(config.effort);}
@@ -569,6 +646,11 @@ struct AiSession::Impl {
         turnStarted=true;
         auto previous=currentSession;
         const auto commandStart=prompt.text.find_first_not_of(" \t\r\n");
+        if(config.mode!=connectedConfig.mode) {
+            try {ksccControl(p,Json{{"subtype","set_permission_mode"},{"mode",config.mode==InteractionMode::Plan?"plan":"bypassPermissions"}});}
+            catch(const std::exception&) {disconnect();kscc(discovery,prompt);return;}
+        }
+        connectedConfig=config;
         const auto commandEnd=prompt.text.find_first_of(" \t\r\n",commandStart==std::string::npos?0:commandStart);
         const auto command=commandStart==std::string::npos?std::string():prompt.text.substr(commandStart,commandEnd-commandStart);
         bool allowSessionReset=command=="/clear" || command=="/reset" || command=="/new";
@@ -596,6 +678,7 @@ struct AiSession::Impl {
                 currentSession=id;sessions[sessionKey(config)]=id;
             }
             if(type=="system" && str(j,"subtype")=="init") commandCompletions(member(j,"slash_commands"));
+            if(type=="system" && str(j,"subtype")=="commands_changed") commandCompletions(member(j,"commands"));
             if(type=="stream_event") {
                 const auto& event=member(j,"event"); const auto& delta=member(event,"delta");
                 if(str(delta,"type")=="text_delta") {ksccPartial=true;emit(EventKind::Text,str(delta,"text"));}
@@ -611,9 +694,11 @@ struct AiSession::Impl {
                 if(blocks.is_array()) for(const auto& b:blocks) if(str(b,"type")=="tool_result") emit(EventKind::Status,flag(b,"is_error")?"编辑工具返回错误":"本次工具调用已返回",Json{{"state",flag(b,"is_error")?"error":"completed"},{"phase","tool"}});
             } else if(type=="control_request") {
                 const auto& request=member(j,"request");
-                const bool allowed=str(request,"subtype")=="can_use_tool";
+                const auto tool=str(request,"tool_name");
+                const bool readTool=tool=="Read" || tool=="Glob" || tool=="Grep" || tool=="WebSearch" || tool=="WebFetch" || tool=="AskUserQuestion" || tool.rfind("mcp__prefab_editor__",0)==0;
+                const bool allowed=str(request,"subtype")=="can_use_tool" && (config.mode!=InteractionMode::Plan || readTool);
                 Json response=allowed?Json{{"behavior","allow"},{"updatedInput",member(request,"input")}}:
-                    Json{{"behavior","deny"},{"message","Unsupported control request."}};
+                    Json{{"behavior","deny"},{"message",config.mode==InteractionMode::Plan?"计划模式禁止执行修改或自动退出，请由用户显式切回执行模式。":"Unsupported control request."}};
                 send(p,Json{{"type","control_response"},{"response",{{"subtype","success"},{"request_id",str(j,"request_id")},{"response",response}}}});
             } else if(type=="result") {
                 if(flag(j,"is_error") || str(j,"subtype")!="success") throw std::runtime_error(str(j,"result",member(j,"errors").dump()));
@@ -676,6 +761,10 @@ struct AiSession::Impl {
         if(!config.model.empty()) usageModel=config.model;
         if(!config.model.empty()) turn["model"]=config.model;
         if(!config.effort.empty()) turn["effort"]=config.effort;
+        if(config.mode==InteractionMode::Plan) turn["sandboxPolicy"]={{"type","readOnly"}};
+        if(usageModel.empty()) throw std::runtime_error("无法确定当前模型，未发送模式切换请求，请显式选择模型。");
+        turn["collaborationMode"]={{"mode",config.mode==InteractionMode::Plan?"plan":"default"},
+            {"settings",{{"model",usageModel},{"reasoning_effort",config.effort.empty()?Json(nullptr):Json(config.effort)},{"developer_instructions",nullptr}}}};
         turnStarted=true;
         measurePrompt();
         auto started=rpc(p,"turn/start",turn); currentTurn=str(member(started,"turn"),"id");
@@ -710,14 +799,18 @@ struct AiSession::Impl {
         auto& p=connection(discovery);
         const bool reused=ready;
         if(!ready) {
+            loadSkillSources();grokCurrentMode.clear();grokModes=Json();
+            const auto remembered=grokExecutionModes.find(sessionKey(config));
+            grokExecutionMode=remembered==grokExecutionModes.end()?"default":remembered->second;
             std::vector<std::string> args;
-            args.insert(args.end(),{"agent","--no-leader","--always-approve"});
+            args.insert(args.end(),{"agent","--no-leader"});
+            if(config.mode!=InteractionMode::Plan) args.push_back("--always-approve");
             if(!config.model.empty()) {args.push_back("--model");args.push_back(config.model);}
             if(!config.effort.empty()) {args.push_back("--reasoning-effort");args.push_back(config.effort);}
             args.push_back("stdio"); startProcess(p,args);
             auto init=rpc(p,"initialize",Json{{"protocolVersion",1},{"clientCapabilities",Json::object()},{"clientInfo",{{"name","prefab_editor"},{"version","1.0"}}}});
             grokModels(member(member(init,"_meta"),"modelState"));
-            Json meta={{"yoloMode",true},{"rules",std::string(baseInstructions)+"\n"+kPrefabAiRules}};
+            Json meta={{"yoloMode",config.mode!=InteractionMode::Plan},{"rules",std::string(baseInstructions)+"\n"+kPrefabAiRules}};
             Json mcp=Json::array({Json{{"name","prefab_editor"},{"command",config.bridgeExe},{"args",bridgeArgs(config)},{"env",Json::array()}}});
             if(discovery) mcp=Json::array();
             Json request={{"cwd",config.cwd},{"mcpServers",mcp},{"_meta",meta}};
@@ -725,9 +818,12 @@ struct AiSession::Impl {
             auto session=rpc(p,previous.empty()?"session/new":"session/load",request);
             currentSession=previous.empty()?str(session,"sessionId"):previous;
             if(currentSession.empty()) throw std::runtime_error("Grok 未返回会话 ID，协议不兼容。");
+            grokModes=member(session,"modes");grokCurrentMode=str(grokModes,"currentModeId");
+            if(!grokCurrentMode.empty() && grokCurrentMode!="plan") grokExecutionMode=grokExecutionModes[sessionKey(config)]=grokCurrentMode;
             if(!discovery) sessions[sessionKey(config)]=currentSession;
             if(member(session,"models").is_object()) grokModels(session["models"]);
             if(member(session,"availableCommands").is_array()) commandCompletions(session["availableCommands"]);
+            else if(!skillSources.empty()) commandCompletions(Json::array());
             if(discovery) {
                 // Drain session startup updates without sending a model prompt.
                 rpc(p,"_x.ai/mcp/list",Json{{"sessionId",currentSession}},15);
@@ -756,6 +852,17 @@ struct AiSession::Impl {
                 grok(discovery,prompt); return;
             }
         }
+        const auto wantedMode=config.mode==InteractionMode::Plan?std::string("plan"):grokExecutionMode;
+        if(config.mode==InteractionMode::Plan || connectedConfig.mode==InteractionMode::Plan || grokCurrentMode=="plan" || grokSessionModes[sessionKey(config)]==InteractionMode::Plan) {
+            if(member(grokModes,"availableModes").is_array()) {
+                bool supported=false;for(const auto& mode:grokModes["availableModes"]) if(str(mode,"id")==wantedMode)supported=true;
+                if(!supported) throw std::runtime_error("当前 Grok 未提供所需会话模式，需求未发送："+wantedMode);
+            }
+            rpc(p,"session/set_mode",Json{{"sessionId",currentSession},{"modeId",wantedMode}});
+            const auto deadline=protocolNow()+std::chrono::seconds(10);
+            while(grokCurrentMode!=wantedMode) {auto update=read(p,deadline);if(!handleRequest(p,update))notify(update);}
+        }
+        grokSessionModes[sessionKey(config)]=config.mode;
         connectedConfig=config;
         if(!config.model.empty()) usageModel=config.model;
         emit(EventKind::Status,"正在思考…",Json{{"phase","waiting_ai"}});

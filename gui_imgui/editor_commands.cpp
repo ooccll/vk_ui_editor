@@ -519,12 +519,12 @@ ordered_json EditorCommands::finish(const ordered_json& args) {
     return completionByDocument_[boundDocumentId_];
 }
 ordered_json EditorCommands::context() const {
-    if (!document_ || !document_->hasDocument()) return {{"ok",true},{"documentId",nullptr},{"revision",0},{"cwd",cwd_},{"turnId",turnId_},{"mode","execute"},{"permission",permissionName(permission_)},{"selectedNodes",ordered_json::array()},{"hasDocument",false}};
+    if (!document_ || !document_->hasDocument()) return {{"ok",true},{"documentId",nullptr},{"revision",0},{"cwd",cwd_},{"turnId",turnId_},{"mode",permission_==Permission::ReadOnly?"plan":"execute"},{"permission",permissionName(permission_)},{"selectedNodes",ordered_json::array()},{"hasDocument",false}};
     ordered_json result = {{"ok", true}, {"documentId", document_->identity()}, {"revision", document_->revision},
         {"path", document_->isUntitled() ? "" : document_->doc.path.u8string()}, {"cwd", cwd_},
         {"untitled", document_->isUntitled()}, {"modified", document_->dirty()},
         {"root", reference(*document_, rootId(document_->doc.arr))}, {"selectedNodes", ordered_json::array()}};
-    result["turnId"] = turnId_; result["mode"] = "execute"; result["permission"] = permissionName(permission_);
+    result["turnId"] = turnId_; result["mode"] = permission_==Permission::ReadOnly?"plan":"execute"; result["permission"] = permissionName(permission_);
     result["boundScripts"] = boundScriptInfo(*document_, boundScripts(*document_));
     result["verification"] = verificationStatus(boundDocumentId_);
     const auto references = referenceNodeList(referenceNodes, document_->identity());

@@ -1367,3 +1367,11 @@ python tests/gui_external_atlas_sync.py
 构建 debug 后运行 `python tests/gui_external_reload.py`，使用真实外部文件写入和条件等待验证共享分页更新、未保存修改恢复、重复通知及无效文件恢复；`python tests/gui_ai_experience.py --case skill` 检查补全选择不发送。文件附件测试的“选择文件”入口已改为直接点击“＋”。
 
 实际模型集成：按 `ai_session_test.cpp` 的链接命令将测试源替换为 `ai_native_live_test.cpp`，输出 `tests/out/ai_native_live_test.exe`，再执行 `python tests/ai_native_live.py`。该测试实际调用 Codex 模型，在隔离工作区执行原生 Skill 脚本并读取外部 MCP 的随机标记；临时 CLI home 复用本机认证与配置，测试退出时删除，不修改全局配置。
+
+
+### `/` 补全、Skill 分组与持续计划模式
+
+- `zig c++ -std=c++17 -O0 -w -Igui_imgui -Ithird_party/nlohmann tests/ai_slash_test.cpp -o tests/out/ai_slash_test.exe`，运行输出 exe，检查分组、筛选、别名、同名来源及原生调用转换。
+- `python tests/gui_ai_experience.py --case slash`：长列表手动滚动后筛选、无匹配与恢复、三通道本地命令、计划轮次只读保护和新对话默认模式。`--case skill` 保留旧补全交互回归。
+- 按上文编译 `ai_session_test.exe`，`--mode-tests` 单独运行持续多轮、恢复连接、原生权限拒绝和不支持模式的协议检查。无参数运行完整协议回归。
+- 真实模型测试需显式运行：按 `ai_session_test.cpp` 的链接命令将测试源替换为 `ai_slash_live_test.cpp`，输出 `tests/out/ai_slash_live_test.exe`；然后 `python tests/ai_slash_live.py [--provider kscc|codex|grok]`。每个通道在隔离目录发送三轮 Skill 标记请求，验证计划→执行→计划。Grok 临时 home 仅复制现有配置以使用当前认证，退出时清理，不修改全局信任或配置。

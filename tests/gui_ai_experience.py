@@ -324,6 +324,72 @@ def skill_checks(run):
     assert not states(r)[-1]["ai"]["busy"]
 
 
+def slash_checks(run):
+    entries = [{"id": f"command-{i}", "name": f"cmd{i:02}", "description": "native command", "trigger": "/"} for i in range(20)]
+    entries += [{"id": f"skill-{i}", "name": f"skill{i:02}", "description": "needle 中文技能",
+                 "trigger": "$", "kind": "skill", "path": f"C:/skills/{i}/SKILL.md"} for i in range(60)]
+    seed = [action(2,"ai-config",provider=1,completions=entries),action(4,"ai-prompt",text="/")]
+    opened = seed + hover_click(6,"ai-input") + tabs.key(10,"end")
+    steps = opened + [action(13,"ai-test-state")] + wheel(16,"ai-completions",-60)
+    steps += [action(21,"ai-test-state"),action(25,"ai-test-state")]
+    steps += hover_click(28,"ai-input") + tabs.key(31,"end") + [action(34,"text",value="needle"),action(40,"ai-test-state")]
+    result=run("slash_scroll_then_filter",steps,frames=44)
+    initial,scrolled,held,filtered=states(result)
+    items=initial["completionItems"]
+    assert all(item["local"] for item in items[:4]) and all(item["skill"] for item in items[24:])
+    assert scrolled["completionScrollY"]>100 and abs(scrolled["completionScrollY"]-held["completionScrollY"])<2
+    assert filtered["completionIndex"]==0 and filtered["completionScrollY"]<2, filtered
+    assert len(filtered["completionItems"])==60 and all(item["skill"] for item in filtered["completionItems"])
+    steps += tabs.key(46,"ctrl+a") + [action(49,"text",value="/skill:skill59"),action(55,"ai-test-state")]
+    steps += tabs.key(58,"ctrl+a") + [action(61,"text",value="/no-match-at-all"),action(67,"ai-test-state")]
+    steps += tabs.key(70,"ctrl+a") + [action(73,"text",value="/"),action(79,"ai-test-state")]
+    result=run("slash_filter_single_empty_reset",steps,frames=83)
+    one,empty,reset=states(result)[-3:]
+    assert [item["id"] for item in one["completionItems"]]==["skill-59"] and one["completionScrollY"]<2
+    assert empty["completionItems"]==[] and reset["completionScrollY"]<2 and len(reset["completionItems"])==84
+    navigation=opened
+    for frame in range(14,51,3): navigation+=tabs.key(frame,"down")
+    navigation += [action(56,"ai-test-state"),action(59,"ai-config",completions=entries[20:]),action(64,"ai-test-state")]
+    navigation += tabs.key(67,"escape")+[action(71,"ai-test-state"),action(74,"text",value="s"),action(80,"ai-test-state")]
+    result=run("slash_keyboard_refresh_reopen",navigation,frames=84)
+    down,refreshed,closed,reopened=states(result)
+    assert down["completionIndex"]>6 and down["completionScrollY"]>0
+    assert refreshed["completionIndex"]==0 and refreshed["completionScrollY"]<2
+    assert not closed["completionOpen"] and reopened["completionOpen"] and reopened["completionScrollY"]<2
+    result=run("slash_skill_reference",[action(2,"ai-config",provider=1,completions=entries),action(4,"ai-prompt",text="/skill:skill59")]+
+        hover_click(6,"ai-input")+tabs.key(10,"end")+tabs.key(14,"enter")+[action(19,"ai-test-state"),
+        action(22,"text",value="inspect"),action(26,"ai-test-begin"),action(30,"ai-test-state"),action(34,"ai-test-end")],frames=38)
+    selected,sent=states(result)
+    assert selected["draft"]=="/skill:skill59 " and sent["ai"]["sentPrompt"].startswith("$skill59 inspect")
+    result=run("slash_plan_failure_draft",[action(2,"ai-config",exe=str(OUT/"missing.exe")),action(4,"ai-prompt",text="/plan preserve this"),
+        action(6,"ai-start"),action(12,"ai-test-state")],frames=16)
+    assert states(result)[0]["mode"]=="plan" and states(result)[0]["draft"]=="preserve this"
+    for provider in range(3):
+        setup=[action(2,"ai-config",provider=provider,completions=entries),action(4,"ai-prompt",text="/pl")]
+        steps=setup+hover_click(6,"ai-input")+tabs.key(10,"end")+tabs.key(14,"enter")+[action(19,"ai-test-state")]
+        steps += [action(22,"ai-prompt",text="/execute")]+hover_click(24,"ai-input")+tabs.key(28,"end")+tabs.key(32,"tab")+[action(37,"ai-test-state")]
+        steps += [action(40,"ai-start"),action(44,"ai-test-state"),action(47,"ai-prompt",text="/model"),action(50,"ai-start"),action(55,"ai-test-state")]
+        result=run(f"slash_local_commands_{provider}",steps,frames=59)
+        plan,tabbed,execute,model=states(result)
+        assert plan["mode"]==tabbed["mode"]=="plan" and not plan["ai"]["busy"]
+        assert tabbed["draft"]=="/execute " and execute["mode"]=="execute"
+        assert model["modelMenuOpen"] and not model["ai"]["busy"]
+    result=run("slash_plan_turn_guard",[
+        action(2,"ai-config"),action(4,"ai-prompt",text="/plan inspect"),action(6,"ai-test-begin"),action(10,"ai-test-state"),
+        edit(13,"must not change"),action(17,"ai-prompt",text="/execute"),action(20,"ai-start"),action(24,"ai-test-state"),edit(27,"still forbidden"),
+        action(30,"ai-test-end"),action(33,"ai-prompt",text="execute next"),action(36,"ai-test-begin"),action(40,"ai-test-state"),edit(43,"allowed"),action(47,"ai-test-end")],frames=51)
+    before,switched,next_turn=states(result)
+    assert before["mode"]=="plan" and before["ai"]["activePermission"]==0
+    assert switched["mode"]=="execute" and switched["ai"]["activePermission"]==0
+    assert next_turn["ai"]["activePermission"]==2
+    replies=panel.responses(result)
+    assert not replies[0]["ok"] and not replies[1]["ok"] and replies[2]["ok"], replies
+    result=run("slash_new_conversation_mode",[action(2,"ai-config"),action(4,"ai-prompt",text="/plan"),action(6,"ai-start"),
+        action(10,"ai-test-state"),action(13,"ai-prompt",text="/new"),action(15,"ai-start"),action(19,"ai-test-state")],frames=23)
+    old,new=states(result)
+    assert old["currentConversation"]!=new["currentConversation"] and old["mode"]=="plan" and new["mode"]=="execute"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
@@ -346,7 +412,7 @@ def main():
 
     for check in (keyboard_checks, model_menu_checks, model_emoji_checks, copy_checks, draft_and_execute_checks,
                   asynchronous_failure_checks, layout_checks, history_question_checks,
-                  pending_interaction_scroll_checks, skill_checks):
+                  pending_interaction_scroll_checks, skill_checks, slash_checks):
         if not args.case or args.case in check.__name__: check(run)
     print("All AI conversation experience checks passed.", flush=True)
 
