@@ -66,6 +66,13 @@ struct SearchState {
     std::string pendingPrefabRevealPath;
     std::string pendingPrefabSelectionPath;
     std::string prefabRevealScrollPath;
+    bool pendingPrefabDropFeedback = false;
+    struct PrefabDropFlash {
+        std::string path; // 规范化绝对路径；刷新和排序不会改变目标
+        std::string rowPath; // 当前结果快照中的路径，绘制时避免逐行访问文件系统
+        double started = -1;
+        float alpha = 0;
+    } prefabDropFlash;
     std::string nodeDropDirectory; // 当前帧有效落点，供节点拖拽提示使用
     ImGuiID nodeDropHoverId = 0;
     double nodeDropHoverStarted = 0;

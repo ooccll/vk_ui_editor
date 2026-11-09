@@ -290,7 +290,7 @@ static void saveNodePrefab(Application& app, WorkspaceState& st, int nodeId, con
     requestPrefabDirectoryRefresh(app, savedPath);
     st.logging.status = "已另存节点 prefab：" + savedPath;
     logLine(st, st.logging.status);
-    if (requestPrefabReveal(st, savedPath)) refreshList(st);
+    if (requestPrefabReveal(st, savedPath, !directory.empty())) refreshList(st);
 }
 
 void saveNodeAsPrefab(Application& app, WorkspaceState& st, const std::vector<int>& nodePath) {

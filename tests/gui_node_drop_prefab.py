@@ -102,11 +102,180 @@ class Runner:
         return result
 
 
+def feedback_checkpoint(frame, label):
+    return action(frame, "list-feedback-checkpoint", label=label)
+
+
+def feedback_snapshots(report):
+    return {e["label"]: e for e in report["events"] if e["op"] == "list-feedback-checkpoint"}
+
+
+def path_key(path):
+    return path.resolve().as_posix().lower()
+
+
+def assert_feedback_visible(snapshot, path):
+    flash = snapshot["flash"]
+    assert flash["path"] == path_key(path) and flash["started"] >= 0, flash
+    assert 0 <= flash["alpha"] <= .30 and snapshot["ensureVisibleFrames"] == 0, snapshot
+    row = snapshot["controls"]["result-path:" + path_key(path)]
+    viewport = snapshot["controls"]["results-viewport"]
+    assert viewport[1] <= row[1] < row[3] <= viewport[3], (row, viewport)
+
+
+def feedback_cases(runner):
+    root = runner.project("feedback_visual")
+    saved = root / "目标/Branch.prefab"
+    report = runner.run("feedback_visual", root, drag("result-dir:目标") + [action(30, "wait", ms=250),
+                        hover(32, "preview-view"), feedback_checkpoint(35, "visible")], frames=36)
+    assert saved.exists()
+    assert_feedback_visible(feedback_snapshots(report)["visible"], saved)
+    assert report["prefabDropFlash"]["alpha"] > .01
+
+    # Keep the drop directory well away from either list boundary, with enough
+    # trailing rows that opening it never clamps the previous scroll position.
+    for scale in (1, 1.5, 2):
+        for expanded in (False, True):
+            name = f"feedback_visible_{scale}_{expanded}"
+            root = runner.project(name)
+            for i in range(30):
+                (root / f"A{i:02}").mkdir()
+                (root / f"终点{i:02}").mkdir()
+            baseline = runner.run(name + "_layout", root, [], scale=scale, frames=17)
+            controls = baseline["controls"]
+            position = baseline["listScroll"][0] + controls["result-dir:目标"][1] - controls["results-viewport"][1] - 90 * scale
+            setup = [action(12, "list-scroll", results=position)]
+            if expanded:
+                setup += hover_click(15, "result-dir:目标")
+            saved = root / "目标/Branch.prefab"
+            report = runner.run(name, root, setup + [feedback_checkpoint(18, "before")] +
+                                drag("result-dir:目标", frame=20) + [feedback_checkpoint(34, "after"),
+                                action(52, "wait", ms=1400), feedback_checkpoint(56, "expired")],
+                                saved=saved, scale=scale)
+            snapshots = feedback_snapshots(report)
+            before, after = snapshots["before"], snapshots["after"]
+            assert before["nodeSelection"] == after["nodeSelection"] and before["current"] == after["current"]
+            assert before["scroll"] > 0 and before["scroll"] == after["scroll"], (before["scroll"], after["scroll"])
+            assert before["controls"]["result-dir:目标"] == after["controls"]["result-dir:目标"]
+            assert "目标" in after["expandedDirectories"]
+            assert_feedback_visible(after, saved)
+            assert not snapshots["expired"]["flash"]["path"]
+
+        # Sorting places the new file after many children. The directory header
+        # is initially visible but the file requires a bottom-edge reveal.
+        name = f"feedback_below_{scale}"
+        data = fixture()
+        data[6]["_name"] = "ZZZ_New"
+        root = runner.project(name, data, fillers=80)
+        saved = root / "目标/ZZZ_New.prefab"
+        report = runner.run(name, root, [feedback_checkpoint(17, "before")] + drag("result-dir:目标") +
+                            [feedback_checkpoint(34, "after")], saved=saved, scale=scale)
+        before, after = (feedback_snapshots(report)[key] for key in ("before", "after"))
+        assert_feedback_visible(after, saved)
+        row = after["controls"]["result-path:" + path_key(saved)]
+        viewport = after["controls"]["results-viewport"]
+        assert after["scroll"] > before["scroll"]
+        assert 0 <= viewport[3] - row[3] <= 16 * scale, (row, viewport)
+
+        name = f"feedback_above_{scale}"
+        root = runner.project(name, fillers=80)
+        opened = hover_click(13, "result-dir:目标")
+        baseline = runner.run(name + "_layout", root, opened, scale=scale, frames=19)
+        controls = baseline["controls"]
+        position = baseline["listScroll"][0] + controls["result:Item070"][1] - controls["results-viewport"][1] - 90 * scale
+        saved = root / "目标/Branch.prefab"
+        report = runner.run(name, root, opened + [action(16, "list-scroll", results=position),
+                            feedback_checkpoint(19, "before")] + drag("result:Item070", frame=21) +
+                            [feedback_checkpoint(35, "after")], saved=saved, scale=scale)
+        before, after = (feedback_snapshots(report)[key] for key in ("before", "after"))
+        assert_feedback_visible(after, saved)
+        row = after["controls"]["result-path:" + path_key(saved)]
+        viewport = after["controls"]["results-viewport"]
+        assert after["scroll"] < before["scroll"]
+        assert 0 <= row[1] - viewport[1] <= 16 * scale, (row, viewport)
+
+        for edge in ("top", "bottom"):
+            name = f"feedback_partial_{edge}_{scale}"
+            root = runner.project(name, fillers=10)
+            for i in range(60):
+                (root / f"A{i:02}").mkdir()
+                (root / f"终点{i:02}").mkdir()
+            saved = root / "目标/Branch.prefab"
+            write(saved, fixture())
+            # Put the directory on screen before clicking to expand it.
+            baseline = runner.run(name + "_layout", root, [], scale=scale, frames=17)
+            controls = baseline["controls"]
+            directory_scroll = baseline["listScroll"][0] + controls["result-dir:目标"][1] - controls["results-viewport"][1] - 90 * scale
+            opened = [action(12, "list-scroll", results=directory_scroll)] + hover_click(15, "result-dir:目标")
+            baseline = runner.run(name + "_opened", root, opened, scale=scale, frames=19)
+            controls = baseline["controls"]
+            row = controls["result:Branch"]
+            viewport = controls["results-viewport"]
+            position = baseline["listScroll"][0] + (row[1] + row[3]) / 2 - viewport[1 if edge == "top" else 3]
+            target = "result:Item001" if edge == "top" else "result-dir:目标"
+            report = runner.run(name, root, opened + [action(17, "list-scroll", results=position),
+                                action(18, "save-dialog", path=str(saved), overwrite=True),
+                                feedback_checkpoint(20, "before")] + drag(target, frame=22) +
+                                [feedback_checkpoint(36, "after")], saved=saved, scale=scale)
+            before, after = (feedback_snapshots(report)[key] for key in ("before", "after"))
+            row = before["controls"]["result:Branch"]
+            boundary = before["controls"]["results-viewport"][1 if edge == "top" else 3]
+            assert row[1] < boundary < row[3], (row, boundary)
+            assert_feedback_visible(after, saved)
+            assert 0 < abs(after["scroll"] - before["scroll"]) <= row[3] - row[1] + 16 * scale
+
+    root = runner.project("feedback_empty")
+    (root / "空目录").mkdir()
+    saved = root / "空目录/Branch.prefab"
+    report = runner.run("feedback_empty", root, drag("result-dir:空目录") + [feedback_checkpoint(34, "after")], saved=saved)
+    assert "空目录" in report["expandedDirectories"]
+    assert_feedback_visible(feedback_snapshots(report)["after"], saved)
+
+    root = runner.project("feedback_latest")
+    write(root / "同名/Branch.prefab", fixture())
+    saved = root / "目标/Branch.prefab"
+    report = runner.run("feedback_latest", root, drag("result-dir:目标") + [feedback_checkpoint(32, "first")] +
+                        drag("result-dir:目标", frame=35, node=16) + [feedback_checkpoint(49, "second")], saved=saved)
+    snapshots = feedback_snapshots(report)
+    assert_feedback_visible(snapshots["first"], saved)
+    assert_feedback_visible(snapshots["second"], root / "目标/Last.prefab")
+    assert snapshots["second"]["flash"]["started"] > snapshots["first"]["flash"]["started"]
+
+    root = runner.project("feedback_refresh")
+    saved = root / "目标/Branch.prefab"
+    other = root / "AAA.prefab"
+    report = runner.run("feedback_refresh", root, drag("result-dir:目标") + [feedback_checkpoint(30, "first"),
+                        action(32, "external-copy", source=str(root / "Working.prefab"), path=str(other)),
+                        action(33, "wait-directory-refresh", tab=1, contains=[str(other)]),
+                        feedback_checkpoint(36, "refreshed"), action(50, "wait", ms=1400),
+                        feedback_checkpoint(54, "expired")], saved=saved)
+    snapshots = feedback_snapshots(report)
+    assert_feedback_visible(snapshots["first"], saved)
+    # Background refresh may take longer than the effect. It must never restart it.
+    assert snapshots["refreshed"]["flash"]["started"] in (-1, snapshots["first"]["flash"]["started"])
+    assert not snapshots["expired"]["flash"]["path"]
+
+    root = runner.project("feedback_deleted")
+    saved = root / "目标/Branch.prefab"
+    report = runner.run("feedback_deleted", root, drag("result-dir:目标") + [feedback_checkpoint(30, "first"),
+                        action(32, "external-remove", path=str(saved)),
+                        action(33, "wait-directory-refresh", tab=1, excludes=[str(saved)]),
+                        feedback_checkpoint(36, "removed")])
+    snapshots = feedback_snapshots(report)
+    assert_feedback_visible(snapshots["first"], saved)
+    assert not snapshots["removed"]["flash"]["path"]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
+    parser.add_argument("--feedback-only", action="store_true")
     args = parser.parse_args()
     runner = Runner(args.exe)
+    feedback_cases(runner)
+    if args.feedback_only:
+        print(f"All {len(runner.names)} drop feedback GUI checks passed. {runner.out}")
+        return
 
     for name, target, relative, setup, y in (
         ("directory", "result-dir:目标", "目标", [], .5),
@@ -157,6 +326,8 @@ def main():
             assert report["saveErrorPopup"] and "已在工具中打开" in report["saveError"]
         if mode == "cancel":
             assert len(report["workspaces"]) == 1 and not report["saveErrorPopup"]
+        if mode in ("cancel", "opened", "locked"):
+            assert not report["prefabDropFlash"]["path"]
 
     for name, extra, flat in (
         ("escape", key(21, "escape"), False),

@@ -430,6 +430,26 @@ static void ensureResultRowVisible(WorkspaceState& st, int index) {
     if (st.search.ensureResultVisibleFrames == 0) st.search.scrollResults = false;
 }
 
+static void drawPrefabDropFlash(WorkspaceState& st, const ResultRow& row) {
+    auto& flash = st.search.prefabDropFlash;
+    if (flash.path.empty() || row.path != flash.rowPath) return;
+    auto* window = ImGui::GetCurrentWindow();
+    const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+    const auto& clip = window->InnerClipRect;
+    if (flash.started < 0) {
+        // ScrollToRect is applied on the next frame. Start only once the full
+        // row is visible and the two-frame layout/scroll adjustment has ended.
+        if (st.search.ensureResultVisibleFrames > 0 || min.y < clip.Min.y || max.y > clip.Max.y) return;
+        flash.started = ImGui::GetTime();
+    }
+    const double elapsed = ImGui::GetTime() - flash.started;
+    // Two gentle pulses, with a transparent beginning/end so text stays readable.
+    const float wave = float(std::sin(elapsed * (2.0 * 3.141592653589793 / 1.2)));
+    flash.alpha = 0.30f * wave * wave;
+    window->DrawList->AddRectFilled(ImVec2(clip.Min.x, min.y), ImVec2(clip.Max.x, max.y),
+        ImGui::GetColorU32(ImVec4(1.0f, 0.72f, 0.20f, flash.alpha)), 3.0f);
+}
+
 // 目标范围覆盖整行（含缩进），并裁到可视区。无效行同样占据落点，不能穿透为根目录。
 static void nodePrefabDropTarget(Application& app, WorkspaceState& st, ImRect rect, ImGuiID id,
                                  const std::string& directory, const std::string& expandPath = {}) {
@@ -494,6 +514,9 @@ static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int in
         else if (st.search.fileAction.kind != "rename") { st.search.selDirectory.clear(); st.search.selectedDirectoryAbs.clear(); st.canvas.fitPending = true; selectResult(app, st, index); }
     }
     recordUiControl(st, "result:" + r.fileName);
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    recordUiControl(st, "result-path:" + workspacePathKey(r.path));
+#endif
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
         st.search.selResult = index; st.search.selDirectory.clear(); st.search.selectedDirectoryAbs.clear();
         st.search.listFocusTarget = st.panels.focusPanel = 1;
@@ -502,6 +525,7 @@ static void drawDirectoryResultLeaf(Application& app, WorkspaceState& st, int in
         st.search.currentPrefabVisible = true;
     nodePrefabRowDropTarget(app, st, u8path(r.path).parent_path().u8string());
     ensureResultRowVisible(st, index);
+    drawPrefabDropFlash(st, r);
     const bool revealTarget = !st.search.prefabRevealScrollPath.empty() &&
         workspacePathKey(r.path) == st.search.prefabRevealScrollPath;
     if (revealTarget || (st.search.prefabRevealScrollPath.empty() && index == st.search.selResult)) {
@@ -644,6 +668,8 @@ static void drawDirectoryResults(Application& app, WorkspaceState& st, float res
         return;
     }
     if (ImGui::IsWindowFocused()) { st.search.resultListFocused = true; st.search.listFocusTarget = 1; st.panels.focusPanel = 1; }
+    const auto& viewport = ImGui::GetCurrentWindow()->InnerClipRect;
+    st.automation.testControls["results-viewport"] = ImVec4(viewport.Min.x, viewport.Min.y, viewport.Max.x, viewport.Max.y);
     DirectoryRevealTarget reveal;
     const int revealIndex = [&] {
         if (!st.search.prefabRevealScrollPath.empty())
@@ -817,6 +843,12 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
     const float dynPanelH = st.search.dynRows.empty() ? 0.0f : kDynPanelBaseH * app.theme.scale;
     const float resultsH =
         std::max(kResultsMinBaseH * app.theme.scale, ImGui::GetContentRegionAvail().y - dynPanelH);
+    // Expire even if the row is collapsed, offscreen, or no longer in the results.
+    auto& flash = st.search.prefabDropFlash;
+    if (!flash.path.empty() && ((flash.started >= 0 && ImGui::GetTime() - flash.started >= 1.2) ||
+        std::none_of(st.search.results.begin(), st.search.results.end(), [&](const ResultRow& row) {
+            return row.path == flash.rowPath;
+        }))) flash = {};
     if (st.search.directoryView) {
         drawDirectoryResults(app, st, resultsH, rowTip, rowTipY, showRowTip);
     } else {
@@ -859,6 +891,7 @@ void drawListPanel(Application& app, WorkspaceState& st, float height) {
             if (i == st.search.currentPrefabResultIndex && ImGui::IsItemVisible())
                 st.search.currentPrefabVisible = true;
             ensureResultRowVisible(st, i);
+            drawPrefabDropFlash(st, r);
             if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Middle))
                 requestWorkspace(app, "new", st.workspaceId, r.path);
             // 右键菜单始终使用点击行的预制路径。

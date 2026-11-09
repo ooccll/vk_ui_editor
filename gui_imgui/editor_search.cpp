@@ -449,16 +449,19 @@ static void clearPrefabRevealRequest(WorkspaceState& st) {
     st.search.pendingPrefabRevealPath.clear();
     st.search.pendingPrefabSelectionPath.clear();
     st.search.prefabRevealScrollPath.clear();
+    st.search.pendingPrefabDropFeedback = false;
+    st.search.prefabDropFlash = {};
 }
 
-bool requestPrefabReveal(WorkspaceState& st, const std::string& path) {
+bool requestPrefabReveal(WorkspaceState& st, const std::string& path, bool dropFeedback) {
+    clearPrefabRevealRequest(st);
     if (!pathIsInRoot(st.prefabRoot, path)) {
-        clearPrefabRevealRequest(st);
         st.logging.status = "已另存节点 prefab：" + path;
         logLine(st, "另存节点 prefab 不在当前预制列表根目录下，未切换列表：" + path);
         return false;
     }
     st.search.pendingPrefabRevealPath = workspacePathKey(path);
+    st.search.pendingPrefabDropFeedback = dropFeedback;
     st.search.pendingPrefabSelectionPath = st.currentAbs.empty() ? std::string() : workspacePathKey(st.currentAbs);
     // Keep the text in the input box for reference, but remove the effective
     // query so the newly written file can be found by the complete directory scan.
@@ -474,6 +477,10 @@ bool requestPrefabReveal(WorkspaceState& st, const std::string& path) {
     st.search.selDirectory.clear();
     st.search.scrollDirectoryTarget.clear();
     st.search.scrollResultsToTop = false;
+    if (dropFeedback) {
+        st.search.directoryRevealFrames = 0;
+        st.search.scrollResults = false;
+    }
     return true;
 }
 
@@ -494,7 +501,17 @@ bool revealPendingPrefab(WorkspaceState& st) {
         st.search.selDirectory.clear();
         st.search.scrollDirectoryTarget.clear();
         st.search.scrollResults = true;
-        if (st.search.directoryView) {
+        if (st.search.pendingPrefabDropFeedback) {
+            if (st.search.directoryView) addResultAncestors(st, st.search.results[i]);
+            // A drop keeps the viewport stable unless the saved row is outside it.
+            // Do not let directory reveal or the source selection recenter the list.
+            st.search.directoryRevealFrames = 0;
+            st.search.prefabRevealScrollPath.clear();
+            st.search.scrollResults = st.search.scrollResultsToTop = false;
+            st.search.ensureResultVisibleIndex = i;
+            st.search.ensureResultVisibleFrames = 2;
+            st.search.prefabDropFlash = {st.search.pendingPrefabRevealPath, st.search.results[i].path};
+        } else if (st.search.directoryView) {
             addResultAncestors(st, st.search.results[i]);
             st.search.prefabRevealScrollPath = st.search.pendingPrefabRevealPath;
             st.search.directoryRevealFrames = 2;
@@ -504,6 +521,7 @@ bool revealPendingPrefab(WorkspaceState& st) {
         }
         st.search.pendingPrefabRevealPath.clear();
         st.search.pendingPrefabSelectionPath.clear();
+        st.search.pendingPrefabDropFeedback = false;
         return true;
     }
     return false;
@@ -750,6 +768,14 @@ void applyRefreshedRows(WorkspaceState& st, std::vector<ResultRow> rows, std::st
     st.search.resultInfo = std::move(info);
     st.search.restoreResultsScroll = true;
     revealPendingPrefab(st);
+    auto& flash = st.search.prefabDropFlash;
+    if (!flash.path.empty()) {
+        const auto found = std::find_if(st.search.results.begin(), st.search.results.end(), [&](const ResultRow& row) {
+            return row.path == flash.rowPath || pathKey(row) == flash.path;
+        });
+        if (found == st.search.results.end()) flash = {};
+        else flash.rowPath = found->path;
+    }
 }
 
 // ---------------- 搜索索引 ----------------

@@ -547,6 +547,17 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         if (action.contains("name")) std::snprintf(st.search.fileAction.name.data(), st.search.fileAction.name.size(), "%s", action.at("name").get<std::string>().c_str());
         st.search.fileAction.submit = action.value("submit", false);
     }
+    else if (op == "list-feedback-checkpoint") {
+        const auto& flash = st.search.prefabDropFlash;
+        details = {{"label", action.value("label", "")}, {"scroll", st.search.resultsScrollY},
+            {"flash", {{"path", flash.path}, {"started", flash.started}, {"alpha", flash.alpha}}},
+            {"ensureVisibleFrames", st.search.ensureResultVisibleFrames},
+            {"expandedDirectories", st.search.expandedDirectories}, {"current", st.currentAbs},
+            {"selected", st.search.selResult}, {"nodeSelection", st.selection.selectedNodeId},
+            {"controls", ordered_json::object()}};
+        for (const auto& control : st.automation.testControls) details["controls"][control.first] =
+            {control.second.x, control.second.y, control.second.z, control.second.w};
+    }
     else if (op == "list-file-checkpoint") {
         details = {{"kind", st.search.fileAction.kind}, {"path", st.search.fileAction.path},
             {"error", st.search.fileAction.error}, {"directories", st.search.directories},
@@ -957,6 +968,8 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
         {"dynamicSelection", st.search.selDyn},
         {"listScrollPending", st.search.scrollResults}, {"listTopPending", st.search.scrollResultsToTop},
         {"listEnsureVisiblePending", st.search.ensureResultVisibleFrames},
+        {"prefabDropFlash", {{"path", st.search.prefabDropFlash.path},
+            {"started", st.search.prefabDropFlash.started}, {"alpha", st.search.prefabDropFlash.alpha}}},
         {"canvasSize", {st.canvas.lastCanvasSize.x, st.canvas.lastCanvasSize.y}}, {"inspectorScroll", st.panels.inspectorScrollY},
         {"drafts", st.panels.inspectorUi.hasDrafts()}, {"focusPanel", st.panels.focusPanel},
         {"showRuler", st.canvas.showRuler}, {"guidesVisible", st.canvas.guides->visible},

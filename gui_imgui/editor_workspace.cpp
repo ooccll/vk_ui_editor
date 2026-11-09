@@ -69,6 +69,8 @@ void openDirPicked(Application& app, WorkspaceState& st) {
     st.search.pendingPrefabRevealPath.clear();
     st.search.pendingPrefabSelectionPath.clear();
     st.search.prefabRevealScrollPath.clear();
+    st.search.pendingPrefabDropFeedback = false;
+    st.search.prefabDropFlash = {};
     ++st.search.directoryGeneration;
     if (!st.search.indexExplicit) st.search.indexPath.clear();
     configureWorkspaceIndex(st);
