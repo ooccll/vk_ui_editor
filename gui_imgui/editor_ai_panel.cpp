@@ -308,6 +308,7 @@ static void aiDrawAttachmentChip(Application& app, WorkspaceState& st, AiConvers
         if (context) {
             ImGui::TextUnformatted(context->tooltip.c_str());
             ImGui::TextDisabled("%s", *context->included ? "自动附加已开启" : "自动附加已关闭");
+            ImGui::TextUnformatted(*context->included ? "点击停止自动附加（后续消息生效）" : "点击恢复自动附加（后续消息生效）");
         } else {
             ImGui::TextUnformatted(item.name.c_str());
             if (image && image->width > 0) ImGui::TextDisabled("%d × %d · %zu B", image->width, image->height, image->data.size());
@@ -330,7 +331,7 @@ static void aiDrawAttachmentChip(Application& app, WorkspaceState& st, AiConvers
     const bool action = ImGui::InvisibleButton("action", ImVec2(actionWidth, height));
     recordUiControl(st, context ? context->control + "-toggle" : history ? "ai-history-reuse:" + std::to_string(messageId) + ":" + std::to_string(item.id)
                                : "ai-attachment-remove:" + std::to_string(item.id));
-    if (action) { if (context) *context->included = !*context->included; else if (history) reuseAiAttachment(conversation, item); else remove = true; }
+    if (action || (context && clicked)) { if (context) *context->included = !*context->included; else if (history) reuseAiAttachment(conversation, item); else remove = true; }
     const bool actionHovered = ImGui::IsItemHovered();
     if (actionHovered) ImGui::SetTooltip("%s", context ? (*context->included ? "点击停止自动附加（后续消息生效）" : "点击恢复自动附加（后续消息生效）") : history ? "加入草稿" : "移除附件");
     if (visible) {
