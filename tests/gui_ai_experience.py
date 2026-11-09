@@ -386,6 +386,61 @@ def composer_command_checks(run):
     run("composer_attachment_tooltip", config + [action(7, "hover", target="ai-plus")], frames=24)
 
 
+def command_draft_navigation_checks(run):
+    original = "已有中文需求\n第二行继续保留"
+    config = [action(2, "ai-config")]
+    steps = config + [action(4, "ai-prompt", text=original)]
+    steps += hover_click(7, "ai-slash") + hover_click(12, "ai-completion:local:plan")
+    steps += [action(17, "ai-test-state")]
+    steps += hover_click(20, "ai-slash") + hover_click(25, "ai-completion:local:execute")
+    steps += [action(30, "ai-test-state")]
+    result = run("command_mouse_modes_keep_draft", steps, frames=34)
+    planned, executed = states(result)
+    assert planned["mode"] == "plan" and executed["mode"] == "execute"
+    assert planned["draft"] == executed["draft"] == original
+    assert not result["ai"]["busy"] and not any(m["role"] == "你" for m in messages(result))
+
+    for command in ("plan", "execute"):
+        single_line = "保留原本的中文说明"
+        steps = config + [action(4, "ai-prompt", text=single_line)] + hover_click(7, "ai-input")
+        steps += tabs.key(11, "home") + [action(14, "text", value="/")]
+        steps += hover_click(19, "ai-completion:local:" + command) + [action(24, "ai-test-state")]
+        result = run("command_typed_slash_preserves_" + command, steps, frames=28)
+        selected = states(result)[0]
+        assert selected["mode"] == command and selected["draft"] == single_line, selected["draft"]
+        assert not result["ai"]["busy"] and not any(m["role"] == "你" for m in messages(result))
+
+    steps = config + [action(4, "ai-prompt", text=original)] + hover_click(7, "ai-slash")
+    steps += tabs.key(12, "down") + [action(16, "ai-test-state")]
+    steps += tabs.key(19, "up") + [action(23, "ai-test-state")]
+    steps += tabs.key(26, "enter") + [action(30, "ai-test-state")]
+    steps += hover_click(33, "ai-slash") + tabs.key(38, "down") + tabs.key(42, "enter")
+    steps += [action(46, "ai-test-state")]
+    result = run("command_arrows_keep_multiline_caret", steps, frames=50)
+    down, up, selected, executed = states(result)
+    assert down["completionOpen"] and down["completionIndex"] == 1
+    assert up["completionOpen"] and up["completionIndex"] == 0
+    assert down["draft"] == up["draft"] == "/ " + original
+    assert selected["mode"] == "plan" and selected["draft"] == original
+    assert executed["mode"] == "execute" and executed["draft"] == original
+    assert not result["ai"]["busy"] and not any(m["role"] == "你" for m in messages(result))
+
+    entries = [{"id": f"command-{i}", "name": f"cmd{i:02}", "trigger": "/"} for i in range(40)]
+    steps = [action(2, "ai-config", completions=entries), action(4, "ai-prompt", text="/ " + original)]
+    steps += hover_click(7, "ai-slash") + tabs.key(12, "up") + [action(16, "ai-test-state")]
+    steps += tabs.key(19, "down") + [action(23, "ai-test-state")]
+    steps += [action(26, "key", key="down", down=True), action(55, "key", key="down", down=False),
+              action(59, "ai-test-state")]
+    steps += tabs.key(62, "escape") + [action(66, "ai-test-state")]
+    result = run("command_arrows_wrap_repeat_and_escape", steps, frames=70)
+    last, first, repeated, closed = states(result)
+    assert last["completionIndex"] == 43 and last["completionScrollY"] > 0
+    assert first["completionIndex"] == 0 and first["completionScrollY"] < 2
+    assert repeated["completionOpen"] and repeated["completionIndex"] > 1
+    assert not closed["completionOpen"]
+    assert all(state["draft"] == "/ " + original for state in states(result))
+
+
 def slash_checks(run):
     entries = [{"id": f"command-{i}", "name": f"cmd{i:02}", "description": "native command", "trigger": "/"} for i in range(20)]
     entries += [{"id": f"skill-{i}", "name": f"skill{i:02}", "description": "needle 中文技能",
@@ -474,7 +529,7 @@ def main():
 
     for check in (keyboard_checks, model_menu_checks, model_emoji_checks, copy_checks, draft_and_execute_checks,
                   asynchronous_failure_checks, layout_checks, history_question_checks,
-                  pending_interaction_scroll_checks, skill_checks, composer_command_checks, slash_checks):
+                  pending_interaction_scroll_checks, skill_checks, composer_command_checks, command_draft_navigation_checks, slash_checks):
         if not args.case or args.case in check.__name__: check(run)
     print("All AI conversation experience checks passed.", flush=True)
 

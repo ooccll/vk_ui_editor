@@ -591,6 +591,7 @@ static int aiResizeText(ImGuiInputTextCallbackData* data) {
 struct AiComposerInput {
     Application& app;
     AiConversation& conversation;
+    int completionCursor = -1, selectionStart = 0, selectionEnd = 0;
 };
 
 static int aiComposerInputCallback(ImGuiInputTextCallbackData* data) {
@@ -603,6 +604,15 @@ static int aiComposerInputCallback(ImGuiInputTextCallbackData* data) {
     if (data->EventFlag == ImGuiInputTextFlags_CallbackEdit) {
         conversation.inputHistoryPosition = -1;
         return 0;
+    }
+    if (context.completionCursor >= 0) {
+        // Multiline InputText reclaims the arrow keys after our menu handles
+        // them. Restore the caret before filtering so navigation cannot move
+        // into the draft or close the command menu.
+        data->CursorPos = context.completionCursor;
+        data->SelectionStart = context.selectionStart;
+        data->SelectionEnd = context.selectionEnd;
+        context.completionCursor = -1;
     }
     if (conversation.requestSlashCommand && !aiImeComposing(context.app)) {
         // Update the active ImGui buffer as well as the draft, preserving its text.
@@ -623,8 +633,16 @@ static int aiComposerInputCallback(ImGuiInputTextCallbackData* data) {
     if(conversation.completionApply && !conversation.completionItems.empty() && conversation.completionToken) {
         const auto entry=conversation.completionItems[conversation.completionIndex];
         const auto token=conversation.completionToken;
-        data->DeleteChars(token.begin,token.end-token.begin);
         const bool execute=entry.kind==prefab_ai::CompletionKind::Local && conversation.completionExecute;
+        int removeEnd = token.end;
+        if (execute) {
+            const std::string word(data->Buf + token.begin + 1, data->Buf + token.end);
+            // A slash typed immediately before existing prose must not turn
+            // the text to the right of the caret into disposable command text.
+            if (!prefab_ai::localCommand(word)) removeEnd = token.begin + 1 + int(token.query.size());
+            if (removeEnd < data->BufTextLen && data->Buf[removeEnd] == ' ') ++removeEnd;
+        }
+        data->DeleteChars(token.begin,removeEnd-token.begin);
         const auto insertion=execute?std::string():entry.isSkill()?(token.trigger=="$"?"$":"/skill:")+entry.name+" ":entry.trigger+entry.name+" ";
         data->InsertChars(token.begin,insertion.c_str());
         data->CursorPos=data->SelectionStart=data->SelectionEnd=token.begin+int(insertion.size());
@@ -673,14 +691,20 @@ static int aiComposerInputCallback(ImGuiInputTextCallbackData* data) {
     return 0;
 }
 
-static bool aiCompletionKeys(Application& app,AiConversation& conversation) {
+static bool aiCompletionKeys(Application& app,AiConversation& conversation,AiComposerInput& input) {
     if(!conversation.completionOpen || aiImeComposing(app)) return false;
     const auto owner=ImGui::GetID("ai-completion-keys");
     bool consumed=false;
     for(const auto key:{ImGuiKey_UpArrow,ImGuiKey_DownArrow,ImGuiKey_Enter,ImGuiKey_KeypadEnter,ImGuiKey_Tab,ImGuiKey_Escape}) {
         if(conversation.completionItems.empty() && key!=ImGuiKey_Escape) continue;
-        if(ImGui::IsKeyPressed(key,false)) {
+        const bool arrow = key == ImGuiKey_UpArrow || key == ImGuiKey_DownArrow;
+        if(ImGui::IsKeyPressed(key,arrow)) {
             consumed=true;
+            if (arrow) if (auto* state = ImGui::GetInputTextState(conversation.inputId)) {
+                input.completionCursor = state->GetCursorPos();
+                input.selectionStart = state->GetSelectionStart();
+                input.selectionEnd = state->GetSelectionEnd();
+            }
             if(key==ImGuiKey_Escape) {
                 auto* state=ImGui::GetInputTextState(conversation.inputId);
                 const int cursor=state?state->GetCursorPos():conversation.completionToken.end;
@@ -1152,11 +1176,11 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
         ImGui::SetKeyOwner(ImGuiKey_Enter, ImGui::GetID("ime-enter-guard"), ImGuiInputFlags_LockThisFrame);
         ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, ImGui::GetID("ime-enter-guard"), ImGuiInputFlags_LockThisFrame);
     }
-    const bool completionKey = wasActive && aiCompletionKeys(app, conversation);
+    AiComposerInput inputContext{app, conversation};
+    const bool completionKey = wasActive && aiCompletionKeys(app, conversation, inputContext);
     ImGuiInputTextFlags flags = ImGuiInputTextFlags_WordWrap | ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_CallbackEdit | ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_EnterReturnsTrue;
     if (!app.ai.ctrlEnter && !busy) flags |= ImGuiInputTextFlags_CtrlEnterForNewLine;
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
-    AiComposerInput inputContext{app, conversation};
     // Suppress only this input's native text paste after consuming file/image data.
     auto& platformIo = ImGui::GetPlatformIO();
     const auto clipboardReader = platformIo.Platform_GetClipboardTextFn;
