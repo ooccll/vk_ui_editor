@@ -369,7 +369,7 @@ nlohmann::json NativeSfxRenderer::timings() const {
     result["fatal"] = impl_->failed;
     return result;
 }
-bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>& warnings, std::string& error, const std::function<bool()>& cancelled, const std::function<bool(SfxPreviewState)>& progress) {
+bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>&, std::string& error, const std::function<bool()>& cancelled, const std::function<bool(SfxPreviewState)>& progress) {
     try {
         if (impl_->failed) throw std::runtime_error("原生后端初始化或渲染已失败，请重试以启动新进程");
         if (r.perspective) throw std::runtime_error("当前原生屏幕特效仅验证了正交投影，尚不支持透视模式");
@@ -377,7 +377,6 @@ bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vect
         impl_->progress = progress;
         impl_->metrics = nlohmann::json::object();
         impl_->render(r, image);
-        warnings.push_back("客户端原生屏幕特效；尚未传入界面背景与深度，背景扭曲和软粒子效果未验证");
         return true;
     } catch (const Cancelled&) { image = Image(); error = "特效请求已取消"; return false; }
     catch (const std::exception& e) { impl_->failed = true; image = Image(); error = e.what(); return false; }
