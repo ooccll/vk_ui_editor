@@ -76,6 +76,18 @@ bool parseSfxRequest(const nlohmann::json& j, SfxFrameRequest& r, std::string& e
 }
 
 namespace {
+std::string sfxPathKey(std::string path) {
+    std::replace(path.begin(), path.end(), '\\', '/');
+    auto normalized = std::filesystem::u8path(path).lexically_normal();
+#ifdef _WIN32
+    auto wide = normalized.wstring();
+    if (!wide.empty()) CharLowerBuffW(wide.data(), static_cast<DWORD>(wide.size()));
+    return std::filesystem::path(wide).generic_u8string();
+#else
+    return normalized.generic_u8string();
+#endif
+}
+
 bool activePhase(SfxPreviewState phase) {
     return phase >= SfxPreviewState::starting && phase <= SfxPreviewState::rendering;
 }
@@ -260,6 +272,9 @@ struct SfxPreview::Impl {
     std::thread thread;
     bool quitting = false, restarting = false, pending = false, completed = false;
     bool warmupPending = false;
+    std::vector<SfxFrameRequest> preloadQueue;
+    std::atomic<bool> preloading{false}, preloadPreempted{false};
+    std::chrono::steady_clock::time_point lastForeground = std::chrono::steady_clock::now();
     SfxFrameRequest warmupRequest;
     std::atomic<bool> engineReady{false};
     uint64_t serial = 0;
@@ -338,20 +353,35 @@ struct SfxPreview::Impl {
         while (true) {
             SfxFrameRequest request;
             uint64_t current;
-            bool idleCheck = false;
+            bool idleCheck = false, background = false, backgroundInterrupted = false;
 #ifdef _WIN32
             LONG requestTicket = 0;
 #endif
             {
                 std::unique_lock<std::mutex> lock(mutex);
-                wake.wait_for(lock, std::chrono::seconds(2), [&] { return quitting || restarting || pending || warmupPending; });
+                const auto preloadReady = [&] {
+                    return engineReady && !preloadQueue.empty() &&
+                        std::chrono::steady_clock::now() - lastForeground >= std::chrono::milliseconds(750);
+                };
+                auto waitMs = std::chrono::milliseconds(2000);
+                if (engineReady && !preloadQueue.empty()) waitMs = std::max(std::chrono::milliseconds(0),
+                    std::chrono::duration_cast<std::chrono::milliseconds>(lastForeground + std::chrono::milliseconds(750) -
+                                                                        std::chrono::steady_clock::now()));
+                // A new candidate list must wake us even before its quiet-period deadline,
+                // so the next iteration can recompute that deadline instead of sleeping 2 s.
+                if (!quitting && !restarting && !pending && !warmupPending && !preloadReady())
+                    wake.wait_for(lock, waitMs);
                 if (quitting || restarting) break;
-                idleCheck = !pending && !warmupPending;
+                idleCheck = !pending && !warmupPending && !preloadReady();
                 if (warmupPending) {
                     // Engine initialization is session-owned, not part of the replaceable node queue.
                     // A quick selection change/stop must not erase startup warmup before dispatch.
                     request = warmupRequest; current = serial; warmupPending = false;
                     if (next.operation == "warmup") pending = false;
+                } else if (!pending && preloadReady()) {
+                    request = preloadQueue.front(); preloadQueue.erase(preloadQueue.begin());
+                    current = serial; background = true;
+                    preloading = true; preloadPreempted = false;
                 } else {
                     request = next; current = serial; pending = false;
                 }
@@ -391,8 +421,7 @@ struct SfxPreview::Impl {
                     output.error = "特效请求超过通信容量";
                 } else {
                     std::memcpy(frame.json, json.data(), json.size());
-                    phaseElapsedMs = 0;
-                    state = initialPhase;
+                    if (!background) { phaseElapsedMs = 0; state = initialPhase; }
                     PhaseClock clock;
                     readPhaseClock(frame, clock); // Snapshot before the worker can start publishing.
                     SetEvent(channel.request.value);
@@ -402,17 +431,26 @@ struct SfxPreview::Impl {
                     auto phase = initialPhase;
                     std::array<uint64_t, 4> elapsed{};
                     const auto overallStart = GetTickCount64();
+                    uint64_t preemptAt = 0;
                     DWORD wait;
                     for (;;) {
                         wait = WaitForMultipleObjects(3, events, FALSE, 50);
                         if (wait != WAIT_TIMEOUT) break;
+                        if (background) {
+                            const auto now = GetTickCount64();
+                            if (preloadPreempted && !preemptAt) preemptAt = now;
+                            // A synchronous engine resource call may ignore cancellation. Bound optional
+                            // work and recycle its worker instead of delaying the user's new selection.
+                            if ((preemptAt && now - preemptAt >= 150) || now - overallStart >= 2000) {
+                                backgroundInterrupted = true; break;
+                            }
+                        }
                         readPhaseClock(frame, clock);
                         const auto now = GetTickCount64();
                         phase = clock.phase;
                         elapsed = clock.elapsed;
                         elapsed[phaseIndex(phase)] += now - clock.started;
-                        phaseElapsedMs = elapsed[phaseIndex(phase)];
-                        state = phase;
+                        if (!background) { phaseElapsedMs = elapsed[phaseIndex(phase)]; state = phase; }
                         bool timedOut = false;
                         for (auto p : {SfxPreviewState::starting, SfxPreviewState::caching,
                                        SfxPreviewState::preparing, SfxPreviewState::rendering}) {
@@ -426,6 +464,8 @@ struct SfxPreview::Impl {
                     if (wait == WAIT_OBJECT_0 + 1) {
                         DWORD exit = 0; GetExitCodeProcess(process.value, &exit);
                         output.error = "特效工作进程异常退出: " + std::to_string(exit);
+                    } else if (backgroundInterrupted) {
+                        output.error = "后台素材准备已让位于前台请求";
                     } else if (wait == WAIT_TIMEOUT) {
                         output.error = std::string(phaseLabel(phase)) + "超时（已等待 " +
                             std::to_string((elapsed[phaseIndex(phase)] + 999) / 1000) + " 秒，上限 " +
@@ -470,7 +510,7 @@ struct SfxPreview::Impl {
                     if (!output.error.empty() && wait != WAIT_OBJECT_0 + 2) {
                         TerminateJobObject(job.value, 1);
                         WaitForSingleObject(process.value, 1000); workerStopped = true;
-                        if (wait == WAIT_TIMEOUT) saveTimeoutDiagnostic(output, workerDirectory, GetProcessId(process.value));
+                        if (wait == WAIT_TIMEOUT && !backgroundInterrupted) saveTimeoutDiagnostic(output, workerDirectory, GetProcessId(process.value));
                         startupError = output.error;
                         failureTimings = output.timings;
                     }
@@ -490,6 +530,18 @@ struct SfxPreview::Impl {
 #endif
             {
                 std::lock_guard<std::mutex> lock(mutex);
+                if (background) {
+                    preloading = false;
+                    // Speculation must never replace the selected frame, timings, warnings or error.
+                    // Only a genuine client update remains a session-wide failure.
+                    if (!output.sourceChanged) {
+                        if (backgroundInterrupted || output.workerStopped ||
+                            (!output.error.empty() && output.error != "特效请求已取消")) {
+                            preloadQueue.clear(); engineReady = false; restarting = true;
+                        }
+                        continue;
+                    }
+                } else lastForeground = std::chrono::steady_clock::now();
                 if (!restarting && request.operation != "cancel") {
                     if (output.error.empty() || output.error == "特效请求已取消") engineReady = true;
                     else engineReady = false;
@@ -521,6 +573,7 @@ struct SfxPreview::Impl {
                 std::filesystem::remove_all(target, ec);
         }
         std::lock_guard<std::mutex> lock(channelMutex);
+        preloading = false;
         stopEvent = nullptr; cancelTicket = nullptr;
 #endif
     }
@@ -546,6 +599,15 @@ void SfxPreview::request(const SfxFrameRequest& request) {
         impl_->result.error = error; impl_->completed = true;
         impl_->state = SfxPreviewState::failed;
         return;
+    }
+    impl_->lastForeground = std::chrono::steady_clock::now();
+    impl_->preloadQueue.clear();
+    if (impl_->preloading) {
+        impl_->preloadPreempted = true;
+#ifdef _WIN32
+        std::lock_guard<std::mutex> channelLock(impl_->channelMutex);
+        if (impl_->cancelTicket) InterlockedIncrement(impl_->cancelTicket);
+#endif
     }
     std::error_code pathError;
     const auto root = std::filesystem::absolute(std::filesystem::u8path(validated.clientRoot), pathError);
@@ -576,6 +638,35 @@ void SfxPreview::request(const SfxFrameRequest& request) {
                 impl_->restarting = false; impl_->engineReady = false;
             }
         });
+    }
+    impl_->wake.notify_one();
+}
+void SfxPreview::preload(const std::vector<SfxFrameRequest>& candidates) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->preloadQueue.clear();
+    if (impl_->preloading) {
+        impl_->preloadPreempted = true;
+#ifdef _WIN32
+        std::lock_guard<std::mutex> channelLock(impl_->channelMutex);
+        if (impl_->cancelTicket) InterlockedIncrement(impl_->cancelTicket);
+#endif
+    }
+    if (!impl_->thread.joinable() || impl_->quitting || impl_->restarting || impl_->state == SfxPreviewState::failed) return;
+    for (auto candidate : candidates) {
+        candidate.operation = "prepare";
+        SfxFrameRequest validated; std::string error;
+        if (!parseSfxRequest(sfxRequestJson(candidate), validated, error) || validated.perspective) continue;
+        std::error_code ec;
+        const auto root = std::filesystem::absolute(std::filesystem::u8path(validated.clientRoot), ec);
+        if (ec) continue;
+        validated.clientRoot = root.u8string();
+        if (sfxPathKey(validated.clientRoot) != sfxPathKey(impl_->next.clientRoot) ||
+            sfxPathKey(validated.pssPath) == sfxPathKey(impl_->next.pssPath)) continue;
+        if (std::any_of(impl_->preloadQueue.begin(), impl_->preloadQueue.end(), [&](const auto& queued) {
+            return sfxPathKey(queued.pssPath) == sfxPathKey(validated.pssPath);
+        })) continue;
+        impl_->preloadQueue.push_back(std::move(validated));
+        if (impl_->preloadQueue.size() == 2) break;
     }
     impl_->wake.notify_one();
 }
@@ -612,6 +703,7 @@ void SfxPreview::stop() {
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->quitting = true; impl_->pending = false; impl_->warmupPending = false; ++impl_->serial; impl_->completed = false;
+        impl_->preloadQueue.clear();
     }
 #ifdef _WIN32
     {

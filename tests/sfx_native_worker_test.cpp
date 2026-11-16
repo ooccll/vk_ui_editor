@@ -15,7 +15,9 @@ namespace pr {
 Image::Image(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) : width(w), height(h), pixels(size_t(w)*h*4) {
     for (size_t i=0; i<pixels.size(); i+=4) {pixels[i]=r;pixels[i+1]=g;pixels[i+2]=b;pixels[i+3]=a;}
 }
-double estimateSfxDuration(const std::string&, const std::string& pss) {return pss.find("delayed") != std::string::npos ? 5 : 1;}
+double estimateSfxDuration(const std::string&, const std::string& pss) {
+    return pss.find("delayed") != std::string::npos ? 5 : pss.find("UIxinFaSelect") != std::string::npos ? 3.1 : 1;
+}
 std::vector<double> sfxReferenceBounds(const std::string&, const std::string&) {return {};}
 }
 static pr::SfxFrameResult request(pr::SfxPreview& preview, const pr::SfxFrameRequest& r) {
@@ -29,6 +31,47 @@ static pr::SfxFrameResult request(pr::SfxPreview& preview, const pr::SfxFrameReq
     throw std::runtime_error("no native response");
 }
 static void check(bool ok, const char* message) {if (!ok) throw std::runtime_error(message);}
+static int prepareBenchmark() {
+    pr::SfxPreview preview;
+    pr::SfxFrameRequest r;
+    r.clientRoot = "G:/HD/sword3-products/client";
+    r.width = 1600; r.height = 900; r.anchorX = 800; r.anchorY = 450;
+    r.workspace = 1; r.node = 1; r.generation = 1;
+    r.operation = "warmup";
+    auto warmed = request(preview, r);
+    check(warmed.error.empty(), warmed.error.c_str());
+    nlohmann::json report = {{"engineMs", warmed.elapsedMs}, {"assets", nlohmann::json::array()}};
+    for (const char* pss : {"data/public/TagEditor/Default.pss",
+             "data/source/other/HD特效/UI_M/Pss/Skill/SkillNew/UIxinFaSelect.pss"}) {
+        r.pssPath = pss; ++r.generation; r.time = 0; r.operation = "prepare";
+        auto prepared = request(preview, r);
+        check(prepared.error.empty(), prepared.error.c_str());
+        check(prepared.timings.at("prepareSampleBudgetMs") == 750 &&
+              prepared.timings.at("preparedThroughSeconds").get<double>() <= 1.000001,
+              "first preview returned to full-duration rehearsal");
+        r.operation = "render"; r.time = .5;
+        auto first = request(preview, r);
+        check(first.error.empty(), first.error.c_str());
+        size_t lit = 0;
+        for (size_t i = 0; i < first.image.pixels.size(); i += 4)
+            lit += std::max({first.image.pixels[i], first.image.pixels[i+1], first.image.pixels[i+2]}) > 8;
+        std::printf("sample %s prepare=%.1fms first=%.1fms lit=%zu visible=%s through=%.3fs\n", pss,
+            prepared.elapsedMs, first.elapsedMs, lit, prepared.timings.value("prepareSampleVisible", false) ? "yes" : "no",
+            prepared.timings.value("preparedThroughSeconds", 0.0));
+        check(lit > 32, "benchmark first playback frame is blank");
+        ++r.generation; r.time = .5;
+        auto replay = request(preview, r);
+        check(replay.error.empty() && !replay.timings.contains("prepareMs"), "benchmark replay repeated preparation");
+        report["assets"].push_back({{"pss", pss}, {"prepareMs", prepared.elapsedMs},
+            {"nativePrepare", prepared.timings.value("prepareMs", 0)}, {"firstFrameMs", first.elapsedMs},
+            {"replayMs", replay.elapsedMs}, {"litPixels", lit}, {"timings", prepared.timings}});
+        std::printf("prepare %.1f ms, first %.1f ms, replay %.1f ms, lit=%zu: %s\n",
+            prepared.elapsedMs, first.elapsedMs, replay.elapsedMs, lit, pss);
+    }
+    std::ofstream out("build/sfx_prepare_benchmark.json"); out << report.dump(2);
+    std::puts("PASS native preparation benchmark and visible playback");
+    return 0;
+}
 struct PixelBounds {
     int left, top, right = -1, bottom = -1;
     int width() const { return right - left + 1; }
@@ -89,6 +132,7 @@ static void checkMedalScale(pr::SfxPreview& preview, pr::SfxFrameRequest r) {
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--sfx-worker") return pr::runSfxPreviewWorker(argv[2]);
     try {
+        if (argc == 2 && std::string(argv[1]) == "--prepare-benchmark") return prepareBenchmark();
         pr::SfxPreview preview;
         pr::SfxFrameRequest r;
         r.clientRoot = "G:/HD/sword3-products/client"; r.pssPath = "data/public/TagEditor/Default.pss";
@@ -174,6 +218,9 @@ int main(int argc, char** argv) {
         r.operation="prepare";r.pssPath=delayedPath;r.time=0; ++r.generation;
         auto delayPrepared=request(preview,r);
         check(delayPrepared.error.empty(),"delayed preparation failed");
+        check(!delayPrepared.timings.at("prepareSampleVisible").get<bool>() &&
+              delayPrepared.timings.at("preparedThroughSeconds").get<double>() <= 1.000001,
+              "delayed effect should not need to emit before preparation returns");
         r.operation="render"; r.time=2.96; auto delayFrame=request(preview,r);
         check(delayFrame.error.empty(),"delayed rendering failed");
         size_t delayedLit=0;

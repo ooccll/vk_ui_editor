@@ -3,6 +3,56 @@
 #include "editor_playback.h"
 
 namespace editor {
+namespace {
+void preloadVisibleSfx(Application& app, WorkspaceState& st) {
+    if (!app.session.sfxBackgroundStarted || !st.workspaceReady || !st.editDocument) return;
+    std::string context = std::to_string(st.workspaceId) + ":" + st.currentAbs + ":" +
+        st.playback.sfxRoot + ":" + app.session.explicitSfxRoot + ":" +
+        std::to_string(st.editDocument->revision) + ":" + std::to_string(st.selection.selectedNodeId) +
+        (st.panels.inspectorUi.pssPicker().isOpen() ? ":picker" : ":canvas");
+    for (int id : st.selection.hiddenNodes) context += ":h" + std::to_string(id);
+    for (int id : st.selection.forcedVisibleNodes) context += ":v" + std::to_string(id);
+    if (context != app.session.sfxPreloadContext) {
+        for (auto& entry : app.session.sfxEngines) entry.second.service->preload({});
+        app.session.sfxPreloadContext = std::move(context); app.session.sfxPreloadQueued = false;
+    }
+    if (app.session.sfxPreloadQueued || st.panels.inspectorUi.pssPicker().isOpen() ||
+        st.playback.sfxPlaying || st.playback.sfxRequested || st.playback.sfxPreparePending ||
+        !st.preview.previewTree || !st.preview.previewTree->root) return;
+    const auto root = resolveSfxRoot(app, st);
+    const auto found = app.session.sfxEngines.find(root);
+    if (found == app.session.sfxEngines.end() || !found->second.service->engineReady() ||
+        found->second.service->state() != pr::SfxPreviewState::ready) return;
+    std::vector<pr::SfxFrameRequest> candidates;
+    std::set<std::string> paths;
+    std::function<void(pr::Node*, double)> visit = [&](pr::Node* node, double opacity) {
+        if (!node || candidates.size() == 2 || st.selection.hiddenNodes.count(node->idx) ||
+            (!node->active && !st.selection.forcedVisibleNodes.count(node->idx))) return;
+        opacity *= std::clamp(node->opacity / 255.0, 0.0, 1.0);
+        if (opacity <= .002) return;
+        auto* component = node->getEnabledComponent("cc.SFX");
+        // Only nearby, actually visible candidates; never force a hidden subtree or scan assets.
+        if (component && node->idx != st.selection.selectedNodeId &&
+            node->worldAnchorX >= -256 && node->worldAnchorX <= st.preview.imgW + 256 &&
+            node->worldAnchorY >= -256 && node->worldAnchorY <= st.preview.imgH + 256) {
+            const auto& data = component->json();
+            const auto path = pr::strOr(pr::member(data, "pssPath"), "");
+            if (!path.empty() && !pr::truthy(pr::member(data, "isPerspective")) && paths.insert(path).second) {
+                pr::SfxFrameRequest request;
+                request.operation = "prepare"; request.clientRoot = root; request.pssPath = path;
+                request.workspace = st.workspaceId; request.node = node->idx;
+                request.width = request.height = 512; request.anchorX = request.anchorY = 256;
+                candidates.push_back(std::move(request));
+            }
+        }
+        for (auto* child : node->children) visit(child, opacity);
+    };
+    visit(st.preview.previewTree->root, 1.0);
+    found->second.service->preload(candidates);
+    app.session.sfxPreloadQueued = true;
+}
+}
+
 std::string normalizeSfxRoot(const std::string& root) {
     std::error_code ec;
     auto path = std::filesystem::weakly_canonical(u8path(root), ec);
@@ -293,6 +343,7 @@ void tickSfxPlayback(Application& app, WorkspaceState& startup, bool fixedStep) 
             }
         }
     }
+    preloadVisibleSfx(app, activeWorkspace(app, st));
     st.panels.inspectorUi.pssPicker().tick();
     const bool playing = !st.panels.inspectorUi.pssPicker().isOpen() && st.playback.sfxPlaying && st.playback.sfxSelectedId >= 0 && st.editDocument->hasDocument()
         && st.playback.sfxEnabled && !st.playback.sfxRoot.empty();

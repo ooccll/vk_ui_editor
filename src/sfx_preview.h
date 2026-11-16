@@ -59,6 +59,9 @@ public:
     SfxPreview(const SfxPreview&) = delete;
     SfxPreview& operator=(const SfxPreview&) = delete;
     void request(const SfxFrameRequest& request);
+    // Replace at most two optional candidates. Never starts an engine or publishes a frame.
+    // Runs only after foreground inactivity; any foreground request preempts it.
+    void preload(const std::vector<SfxFrameRequest>& candidates);
     void cancel(uint64_t workspace, uint64_t generation, uint64_t target = 0);
     // Explicit failure recovery; process shutdown/recreation happens on the service thread.
     void retry(const SfxFrameRequest& request);

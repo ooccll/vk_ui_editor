@@ -88,6 +88,7 @@ struct NativeSfxRenderer::Impl {
     UINT epoch = 0;
     double time = 0;
     bool failed = false;
+    bool sampledActor = false;
     std::set<std::string> prepared;
     uint64_t workspace = 0, generation = 0, target = 0;
     int node = -1;
@@ -193,6 +194,7 @@ struct NativeSfxRenderer::Impl {
         metrics["cachedModules"] = cache.auditModules(base);
     }
     void reset(const SfxFrameRequest& r) {
+        sampledActor = false;
         actorBase = nullptr;
         if (screen) { screen->Release(); screen = nullptr; }
         epoch = GetTickCount(); time = 0;
@@ -276,24 +278,49 @@ struct NativeSfxRenderer::Impl {
         width = r.width; height = r.height;
         if (screen) { RECT rect{0,0,width,height}; check(screen->SetRect(&rect), "调整裁剪失败"); }
     }
+    bool visibleSample() {
+        checkCancelled();
+        dc->CopyResource(staging, back);
+        D3D11_MAPPED_SUBRESOURCE map{};
+        check(dc->Map(staging, 0, D3D11_MAP_READ, 0, &map), "读回特效准备采样失败");
+        bool visible = false;
+        // Additive particles can have zero alpha; their RGB still represents visible light.
+        for (int y = 0; y < height && !visible; ++y) {
+            const auto row = static_cast<const uint8_t*>(map.pData) + size_t(y) * map.RowPitch;
+            for (int x = 0; x < width; ++x) {
+                const auto pixel = row + x * 4;
+                if (std::max({pixel[0], pixel[1], pixel[2]}) > 1) { visible = true; break; }
+            }
+        }
+        dc->Unmap(staging, 0);
+        return visible;
+    }
     void prepare(const SfxFrameRequest& r) {
         const auto key = assetKey(r);
         if (prepared.count(key)) return;
         const auto started = GetTickCount64();
         reset(r);
-        // Exercise real particles before waiting: texture uploads may start only after emission.
-        // This hidden warmup is discarded; official playback always starts with a fresh actor.
-        const double sample = std::min(30.0, std::max({1.0, r.time, estimateSfxDuration(r.clientRoot, r.pssPath)}));
-        // Warmup may sample coarsely because this actor is discarded, not used for playback.
-        // Bound speculative work even for effects with long delayed emitters.
-        while (time + 1e-6 < sample && GetTickCount64() - started < 1500) {
-            step(std::min(1.0 / 30.0, sample - time)); Sleep(1);
+        // Exercise emissions to trigger deferred texture uploads, but do not hold the first
+        // preview behind a full-duration rehearsal and a fixed 500 ms settling delay.
+        // Visible light is only an early-exit hint, never proof that every dependency is ready.
+        // Delayed, off-screen and transparent effects leave this bounded rehearsal normally;
+        // their remaining resources are processed by the engine during real playback.
+        constexpr uint64_t sampleBudgetMs = 750;
+        constexpr double sampleSeconds = 1.0;
+        bool visible = false;
+        int steps = 0;
+        sampledActor = true;
+        while (GetTickCount64() - started < sampleBudgetMs) {
+            step(std::max(0.0, std::min(1.0 / 30.0, sampleSeconds - time)));
+            if (++steps % 2 == 0 && visibleSample()) { visible = true; break; }
+            Sleep(1);
         }
         metrics["preparedThroughSeconds"] = time;
-        const auto start = GetTickCount64();
-        do { Sleep(5); step(0); } while (GetTickCount64() - start < 500);
+        metrics["prepareSampleVisible"] = visible;
+        metrics["prepareSampleBudgetMs"] = sampleBudgetMs;
         prepared.insert(key);
-        reset(r);
+        // Rebuild only when a real frame is requested. A background preparation often gets
+        // superseded, so creating another actor here wastes work without showing any pixels.
         metrics["prepareMs"] = GetTickCount64() - started;
     }
     void render(const SfxFrameRequest& r, Image& image) {
@@ -308,7 +335,7 @@ struct NativeSfxRenderer::Impl {
         prepare(r);
         if (r.operation == "prepare") return;
         if (progress) progress(SfxPreviewState::rendering);
-        if (!screen || pss != r.pssPath || r.time + 1e-6 < time || workspace != r.workspace ||
+        if (sampledActor || !screen || pss != r.pssPath || r.time + 1e-6 < time || workspace != r.workspace ||
             generation != r.generation || node != r.node || target != r.target) reset(r);
         transform(r);
         while (time + 1e-6 < r.time) step(std::min(1.0 / 60.0, r.time - time));

@@ -20,10 +20,10 @@ Image::Image(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 double estimateSfxDuration(const std::string&, const std::string&) { return 3.0; }
 std::vector<double> sfxReferenceBounds(const std::string&, const std::string&) { return {-10,-20,30,40}; }
 // Test-only native renderer double: fault injection never enters production code.
-struct NativeSfxRenderer::Impl { bool initialized = false; int prepared = 0, cancelled = 0; nlohmann::json sources=nlohmann::json::array(); };
+struct NativeSfxRenderer::Impl { bool initialized = false; int prepared = 0, cancelled = 0; nlohmann::json sources=nlohmann::json::array(), assets=nlohmann::json::array(); };
 NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
 NativeSfxRenderer::~NativeSfxRenderer() = default;
-nlohmann::json NativeSfxRenderer::timings() const { return {{"prepared", impl_->prepared}, {"cancelled", impl_->cancelled}, {"sourceFiles",impl_->sources}}; }
+nlohmann::json NativeSfxRenderer::timings() const { return {{"prepared", impl_->prepared}, {"cancelled", impl_->cancelled}, {"sourceFiles",impl_->sources}, {"preparedAssets",impl_->assets}}; }
 bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>&, std::string& error, const std::function<bool()>& cancelled, const std::function<bool(SfxPreviewState)>& progress) {
     if (r.operation == "cancel") return true;
     if (!impl_->initialized) {
@@ -57,6 +57,10 @@ bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vect
     if (r.operation == "warmup") return true;
     progress(SfxPreviewState::preparing);
     if (r.pssPath == "prepare-hang") Sleep(INFINITE);
+    if (r.pssPath == "cooperative-preload" && r.operation == "prepare") {
+        while (!cancelled()) Sleep(5);
+        ++impl_->cancelled; error = "特效请求已取消"; return false;
+    }
     if (r.pssPath == "phase-edge") Sleep(375);
     if (r.pssPath == "prepare-slow" || r.pssPath == "pipeline-slow" || r.pssPath == "prepared-render-hang") Sleep(600);
     if (r.pssPath == "crash") ExitProcess(73);
@@ -68,6 +72,7 @@ bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vect
         }
         ++impl_->prepared;
     }
+    if (r.operation == "prepare") impl_->assets.push_back(r.pssPath);
     if (r.operation != "render") return true;
     progress(SfxPreviewState::rendering);
     if (r.pssPath == "hang" || r.pssPath == "render-hang" || r.pssPath == "prepared-render-hang") Sleep(INFINITE);
@@ -107,6 +112,62 @@ static void checkTimeout(const pr::SfxFrameResult& result, const char* phase, in
           "phase timed out before its budget expired");
     check(result.elapsedMs < 4000, "phase reports extended the deadline indefinitely");
 }
+static void preloadTests() {
+    pr::SfxFrameRequest request;
+    request.clientRoot = "client"; request.pssPath = "selected";
+    request.width = request.height = 16;
+    auto candidate = request; candidate.pssPath = "background-a";
+    auto second = candidate; second.pssPath = "background-b";
+    auto third = candidate; third.pssPath = "background-c";
+    auto alias = candidate; alias.pssPath = ".\\BACKGROUND-A";
+    {
+        pr::SfxPreview service;
+        service.preload({candidate}); Sleep(50);
+        check(service.launches() == 0, "preload must not cold-start an engine");
+        service.request(request); check(wait(service).error.empty(), "foreground startup");
+        service.preload({candidate, alias, second, third});
+        Sleep(1100);
+        pr::SfxFrameResult ignored;
+        check(!service.poll(ignored) && service.state() == pr::SfxPreviewState::ready,
+              "optional preparation leaked a result or changed visible status");
+        service.request(request); const auto result = wait(service);
+        check(result.error.empty() && result.timings["preparedAssets"] == nlohmann::json({"background-a", "background-b"}),
+              "preload did not deduplicate and limit candidates to two");
+        check(service.launches() == 1, "successful preload discarded the session engine");
+    }
+    {
+        pr::SfxPreview service;
+        service.request(request); wait(service);
+        service.preload({candidate}); Sleep(200);
+        service.request(request); auto result = wait(service);
+        check(result.timings["preparedAssets"].empty(), "preload ran during recent foreground activity");
+        service.preload({candidate}); service.preload({second}); Sleep(1100);
+        service.request(request); result = wait(service);
+        check(result.timings["preparedAssets"] == nlohmann::json({"background-b"}),
+              "obsolete preload candidates were retained");
+    }
+    {
+        pr::SfxPreview service;
+        service.request(request); wait(service);
+        candidate.pssPath = "cooperative-preload"; service.preload({candidate}); Sleep(1000);
+        service.request(request); const auto result = wait(service);
+        check(result.error.empty() && result.timings["cancelled"] == 1 && service.launches() == 1,
+              "cooperative preload cancellation unnecessarily restarted the engine");
+    }
+    for (const char* asset : {"prepare-hang", "error", "crash"}) {
+        pr::SfxPreview service;
+        service.request(request); wait(service);
+        candidate.pssPath = asset; service.preload({candidate}); Sleep(1000);
+        pr::SfxFrameResult ignored;
+        check(!service.poll(ignored), "optional preload failure replaced a foreground result");
+        const auto started = GetTickCount64();
+        service.request(request); const auto result = wait(service);
+        check(result.error.empty() && !result.image.empty(), "foreground did not recover after optional preload failure");
+        check(GetTickCount64() - started < 2000, "hung preload blocked a new foreground selection");
+        check(service.launches() == 2, "broken preload worker was not replaced exactly once");
+    }
+}
+
 static void phaseTimeoutTests() {
     const pr::SfxPreviewTimeouts defaults;
     check(defaults.startupMs == 120000 && defaults.cacheMs == 120000 &&
@@ -298,6 +359,7 @@ int main(int argc, char** argv) {
             check(result.error.empty()&&!result.image.empty(),"cache preparation consumed engine response timeout");
         }
         phaseTimeoutTests();
+        preloadTests();
         {
             const auto root=std::filesystem::absolute("tests/out/sfx_watcher")/std::to_string(GetCurrentProcessId());
             std::filesystem::create_directories(root);

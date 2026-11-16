@@ -1,5 +1,6 @@
 #include "pss_picker.h"
 #include "ui_widgets.h"
+#include "sfx_thumbnail_cache.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -20,6 +21,9 @@ std::string folded(std::string value) {
     return value;
 }
 std::string storedPath(std::string value) { std::replace(value.begin(),value.end(),'/','\\'); return value; }
+std::map<std::string,std::vector<std::string>>& recentEffects() {
+    static std::map<std::string,std::vector<std::string>> recent; return recent;
+}
 const std::string basePath = "data/source/other/HD特效";
 bool within(const fs::path& path, const fs::path& root) {
     auto p = folded(path.generic_u8string()), r = folded(root.generic_u8string());
@@ -101,6 +105,8 @@ struct PssPicker::Impl {
     bool open=false, popupRequested=false, closedPopup=false, choiceReady=false;
     bool preparePending=false, prepared=false, playing=false, inFlight=false, renderPending=false, imageChanged=false;
     bool catalogLocated=false, scrollSelection=false;
+    bool cachedPreview=false, liveFrame=false, thumbnailQueued=false, thumbnailConsumed=false, preloadsQueued=false;
+    std::shared_ptr<SfxThumbnailCache::Lookup> thumbnail;
     uint64_t target=0,generation=0,workspace=0;
     int node=-1;
     std::string root,current,pending,choice,filter,error,status;
@@ -115,16 +121,48 @@ struct PssPicker::Impl {
     double time=0,duration=1,scale=1,fitScale=1,prepareAt=0,lastTick=0;
     double centreX=0,centreY=0;
 
-    void clearImage() {image=pr::Image();texture=0;imageChanged=true;}
+    void clearImage() {image=pr::Image();texture=0;imageChanged=true;cachedPreview=false;liveFrame=false;}
+    void compositeImage() {
+        // ImGui expects straight alpha. Native (and cached) pixels are premultiplied/additive.
+        for(size_t i=0;i<image.pixels.size();i+=4) {
+            const int alpha=image.pixels[i+3];const int background[3]={28,29,34};
+            for(int c=0;c<3;++c)image.pixels[i+c]=uint8_t(std::min(255,int(image.pixels[i+c])+(background[c]*(255-alpha)+127)/255));
+            image.pixels[i+3]=255;
+        }
+        imageChanged=true;
+    }
+    void preloadRecent() {
+        if(!service)return;
+        std::vector<pr::SfxFrameRequest> candidates;
+        auto found=recentEffects().find(folded(root));
+        if(found!=recentEffects().end())for(const auto& path:found->second) {
+            if(folded(path)==folded(pending) || folded(path)==folded(current))continue;
+            auto r=request("prepare");r.pssPath=path;r.time=0;
+            r.scaleX=r.scaleY=1;r.anchorX=r.anchorY=256;
+            candidates.push_back(std::move(r));if(candidates.size()==2)break;
+        }
+        service->preload(candidates);
+    }
+    void remember() {
+        auto& roots=recentEffects();const auto key=folded(root);
+        if(!roots.count(key) && roots.size()>=8)roots.erase(roots.begin());
+        auto& recent=roots[key];
+        recent.erase(std::remove_if(recent.begin(),recent.end(),[&](const auto& path){return folded(path)==folded(pending);}),recent.end());
+        recent.insert(recent.begin(),pending);if(recent.size()>8)recent.resize(8);
+        preloadRecent();
+    }
     void cancel() {
         if(service)service->cancel(workspace,++generation,target);
-        inFlight=false;
+        inFlight=false;preloadsQueued=false;
     }
     void select(const std::string& path) {
         if(folded(path)==folded(pending))return;
+        if(thumbnail)thumbnail->cancelled=true;
         cancel();pending=path;error.clear();bounds.clear();time=0;duration=1;
         scale=fitScale=1;centreX=centreY=0;prepared=false;playing=false;renderPending=false;
         preparePending=!path.empty();prepareAt=seconds()+.15;status="等待准备";clearImage();
+        thumbnailQueued=thumbnailConsumed=false;
+        thumbnail=path.empty()?nullptr:sfxThumbnailCache().load(root,path);
     }
     void fit() {
         centreX=centreY=0;fitScale=1;
@@ -144,9 +182,9 @@ struct PssPicker::Impl {
     void send(const char* operation,bool retry=false) {
         if(!service)return;
         auto r=request(operation);if(retry)service->retry(r);else service->request(r);
-        inFlight=true;status=r.operation=="prepare"?"素材准备中…":"渲染中…";
+        inFlight=true;preloadsQueued=false;status=r.operation=="prepare"?"素材准备中…":"渲染中…";
     }
-    void close() {if(!open)return;cancel();open=false;closedPopup=true;playing=preparePending=renderPending=false;clearImage();}
+    void close() {if(!open)return;if(thumbnail)thumbnail->cancelled=true;cancel();if(service)service->preload({});open=false;closedPopup=true;playing=preparePending=renderPending=false;clearImage();}
     void confirm() {
         if(!validFile(root,pending)) {error="文件不存在或不在特效目录内，请刷新后重新选择";return;}
         choice=folded(current)==folded(pending)?current:storedPath(pending);choiceReady=true;close();
@@ -160,12 +198,25 @@ void PssPicker::open(const std::string& root,const std::string& current,uint64_t
     static std::atomic<uint64_t> next{0};p.target=++next;p.workspace=workspace;p.node=node;p.root=root;
     p.current=current;p.service=std::move(service);p.catalog=catalogFor(root,false);p.open=p.popupRequested=true;
     p.lastTick=seconds();
+    // The current path is already known. Do not hide its cached/live preview behind
+    // an unrelated recursive scan of tens of thousands of catalog entries.
+    if(validFile(root,current))p.select(current);
+    p.preloadRecent();
 }
 void PssPicker::close(){impl_->close();}
 bool PssPicker::isOpen()const{return impl_->open;}
 void PssPicker::tick() {
     auto& p=*impl_;if(!p.open)return;
     const double now=seconds();const double delta=std::min(.1,now-p.lastTick);p.lastTick=now;
+    if(p.thumbnail && p.thumbnail->ready.load()) {
+        if(p.cachedPreview && !sfxThumbnailCache().valid(p.thumbnail))p.clearImage();
+        if(!p.thumbnailConsumed) {
+            p.thumbnailConsumed=true;
+            if(!p.liveFrame && p.error.empty() && p.thumbnail->hit && sfxThumbnailCache().valid(p.thumbnail)) {
+                p.image=std::move(p.thumbnail->image);p.compositeImage();p.cachedPreview=true;
+            }
+        }
+    }
     if(p.inFlight && p.service && p.error.empty()) p.status=p.service->statusText();
     if(p.catalog->ready && !p.catalogLocated) {
         p.catalogLocated=true;
@@ -173,6 +224,9 @@ void PssPicker::tick() {
             p.filter=fs::u8path(file.path.substr(basePath.size()+1)).parent_path().generic_u8string();
             p.select(file.path);p.scrollSelection=true;break;
         }
+    }
+    if(p.catalog->ready && p.pending.empty() && !p.inFlight && !p.preloadsQueued) {
+        p.preloadRecent();p.preloadsQueued=true;
     }
     if(p.preparePending && now>=p.prepareAt && !p.inFlight) {
         p.preparePending=false;
@@ -187,6 +241,7 @@ void PssPicker::tick() {
             p.renderPending=true;
         }
         if(p.renderPending && !p.inFlight) {p.renderPending=false;p.send("render");}
+        else if(!p.playing && !p.inFlight && !p.preloadsQueued) {p.preloadRecent();p.preloadsQueued=true;}
     }
 }
 bool PssPicker::receive(const pr::SfxFrameResult& result,const std::shared_ptr<pr::SfxPreview>& service) {
@@ -203,17 +258,13 @@ bool PssPicker::receive(const pr::SfxFrameResult& result,const std::shared_ptr<p
     if(!p.error.empty()){p.playing=false;p.status="预览失败";return true;}
     p.duration=std::clamp(result.duration,.1,3600.0);
     if(result.request.operation=="prepare") {
-        p.bounds=result.referenceBounds;p.fit();p.prepared=p.playing=p.renderPending=true;p.time=0;
+        p.bounds=result.referenceBounds;p.fit();p.prepared=p.playing=p.renderPending=true;p.time=0;p.remember();
     } else {
+        if(!p.thumbnailQueued && result.request.time>=.15 && std::abs(result.request.scaleX-p.fitScale)<1e-8 &&
+            std::abs(result.request.scaleY-p.fitScale)<1e-8)
+            p.thumbnailQueued=sfxThumbnailCache().store(p.thumbnail,result.image);
         p.image=result.image;
-        // Native pixels use premultiplied RGB (including additive particles). Composite onto
-        // the popup's opaque dark background before ImGui's standard alpha blending.
-        for(size_t i=0;i<p.image.pixels.size();i+=4) {
-            const int alpha=p.image.pixels[i+3];const int background[3]={28,29,34};
-            for(int c=0;c<3;++c)p.image.pixels[i+c]=uint8_t(std::min(255,int(p.image.pixels[i+c])+(background[c]*(255-alpha)+127)/255));
-            p.image.pixels[i+3]=255;
-        }
-        p.imageChanged=true;
+        p.compositeImage();p.cachedPreview=false;p.liveFrame=true;
     }
     p.status="就绪";return true;
 }
@@ -225,7 +276,12 @@ nlohmann::json PssPicker::state()const {
     return {{"open",p.open},{"current",p.current},{"pending",p.pending},{"filter",p.filter},{"search",p.search},
         {"ready",p.catalog && p.catalog->ready.load()},{"count",p.catalog && p.catalog->ready?p.catalog->files.size():0},
         {"filtered",p.filtered.size()},{"target",p.target},{"generation",p.generation},{"playing",p.playing},
-        {"prepared",p.prepared},{"hasFrame",p.texture!=0},{"time",p.time},{"scale",p.scale},{"error",p.error},{"status",p.status},
+        {"prepared",p.prepared},{"hasFrame",p.texture!=0 && p.liveFrame},{"hasPreviewImage",p.texture!=0},
+        {"time",p.time},{"scale",p.scale},{"error",p.error},{"status",p.status},
+        {"cachedPreview",p.cachedPreview},{"liveFrame",p.liveFrame},
+        {"thumbnailReady",p.thumbnail && p.thumbnail->ready.load()},
+        {"thumbnailHit",p.thumbnail && p.thumbnail->ready.load() && p.thumbnail->hit},
+        {"thumbnailStored",p.thumbnail && p.thumbnail->stored.load()},
         {"catalogError",p.catalog && p.catalog->ready?p.catalog->error:""},{"canConfirm",p.open && validFile(p.root,p.pending)}};
 }
 
@@ -322,6 +378,7 @@ void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
         } else {
             ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
             ImGui::TextWrapped("%s",p.pending.empty()?"请选择特效":p.status.c_str());
+            if(p.cachedPreview)ImGui::TextWrapped("缓存预览：上次画面，正在更新…");
             ImGui::PopStyleColor();
         }
         const auto area=ImGui::GetContentRegionAvail();const float side=std::max(1.f,std::min(area.x,area.y));

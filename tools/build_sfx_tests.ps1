@@ -9,6 +9,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cache test build failed' }
     & build/sfx_cache_test.exe
     if ($LASTEXITCODE -ne 0) { throw 'Cache tests failed' }
+    & zig c++ @common tests/sfx_thumbnail_cache_test.cpp src/pss_file.cpp -o build/sfx_thumbnail_cache_test.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Thumbnail cache test build failed' }
+    & build/sfx_thumbnail_cache_test.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Thumbnail cache tests failed' }
     & zig c++ @common tests/sfx_preview_test.cpp src/sfx_preview.cpp src/win_process.cpp -o build/sfx_preview_test.exe
     if ($LASTEXITCODE -ne 0) { throw 'Worker test build failed' }
     & build/sfx_preview_test.exe

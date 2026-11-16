@@ -21,6 +21,8 @@ struct SessionState {
     std::string lastSfxRoot, explicitSfxRoot;
     ULONGLONG firstFrameMs = 0;
     bool sfxBackgroundStarted = false;
+    std::string sfxPreloadContext;
+    bool sfxPreloadQueued = false;
     ordered_json sfxTimings = ordered_json::array();
     inspector::ComponentClipboard componentClipboard;
     inspector::NodeClipboard nodeClipboard;
