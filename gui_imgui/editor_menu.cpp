@@ -13,6 +13,58 @@
 #include "app_version.h"
 
 namespace editor {
+static void drawUpdateHistoryPopup(Application& app, WorkspaceState& st, bool requested) {
+    const char* title = "更新历史###update-history-dialog";
+    auto& updater = app.updater;
+    if (requested) {
+        ImGui::OpenPopup(title);
+        if (!updater.latest) updater.check(true);
+    }
+    const auto display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowSize(ImVec2(std::min(640.0f * app.theme.scale, display.x - 40.0f),
+                                  std::min(500.0f * app.theme.scale, display.y - 40.0f)));
+    ui::centerNextModal(title);
+    bool open = true;
+    if (!ImGui::BeginPopupModal(title, &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoResize)) return;
+    ui::updateModalCenterState(title);
+    const bool appearing = ImGui::IsWindowAppearing();
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("当前版本：%s", VK_EDITOR_VERSION);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!updater.enabled || updater.busy || updater.installPending);
+    if (ImGui::Button("刷新###history-refresh")) updater.check(true);
+    recordUiControl(st, "history-refresh");
+    ImGui::EndDisabled();
+    ImGui::Separator();
+    const float footerHeight = ImGui::GetFrameHeightWithSpacing();
+    ImGui::BeginChild("history-scroll", ImVec2(0, -footerHeight));
+    if (appearing) ImGui::SetScrollY(0);
+    ImGui::PushTextWrapPos(0);
+    if (updater.busy && !updater.downloading) {
+        ImGui::TextUnformatted("正在加载更新历史…");
+        recordUiControl(st, "history-loading");
+    } else if (!updater.lastCheckSucceeded && !updater.status.empty() && !updater.downloading && !updater.installPending) {
+        ImGui::TextUnformatted(updater.status.c_str());
+        if (updater.latest) ImGui::TextUnformatted("以下为上次成功获取的更新记录。");
+        recordUiControl(st, "history-status");
+    }
+    if (updater.latest) {
+        const auto notes = updater.latest->allNotes();
+        ImGui::TextUnformatted(notes.c_str());
+        recordUiControl(st, "history-content");
+    } else if (!updater.busy) {
+        ImGui::TextUnformatted(updater.enabled ? "暂无更新记录，请点击“刷新”重试。" : "此构建未启用在线更新，请使用发布版查看更新历史。");
+        recordUiControl(st, "history-empty");
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::EndChild();
+    recordUiControl(st, "history-scroll");
+    const ui::DialogButton buttons[] = {{"关闭", "history-close", ui::kPrimaryButton}};
+    if (ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons,
+                          {0, ui::DialogEnterPolicy::RespectInput, 0}) == 0) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested) {
     const char* title = "关于###about-dialog";
     if (requested) {
@@ -40,6 +92,9 @@ static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested)
     }
     recordUiControl(st, "about-check-update");
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    const bool historyRequested = ImGui::Button("更新历史###about-history");
+    recordUiControl(st, "about-history");
     ImGui::Spacing();
     ImGui::Separator();
     recordUiControl(st, "about-separator");
@@ -77,6 +132,7 @@ static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested)
         recordUiControl(st, "about-footer");
     }
     if (updateStarted || closeClicked) ImGui::CloseCurrentPopup();
+    else drawUpdateHistoryPopup(app, st, historyRequested);
     ImGui::EndPopup();
 }
 

@@ -224,6 +224,12 @@ std::string Release::notesSince(const std::string& currentVersion) const {
         if (current < Version::parse(entry.version)) text += "\n\nv" + entry.version + "\n" + entry.notes;
     return text;
 }
+std::string Release::allNotes() const {
+    std::string text = "v" + version + "\n" + notes;
+    if (!history) return "历史更新说明不可用，以下仅显示最新版本说明。\n\n" + text;
+    for (const auto& entry : *history) text += "\n\nv" + entry.version + "\n" + entry.notes;
+    return text;
+}
 fs::path executablePath() {
     std::wstring buffer(32768, 0); DWORD size = GetModuleFileNameW(nullptr, buffer.data(), DWORD(buffer.size()));
     require(size && size < buffer.size(), "无法定位程序文件"); buffer.resize(size); return fs::path(buffer);
@@ -504,6 +510,7 @@ void Service::tick(uint64_t now) {
         } else if (wasDownload) {
             staged = outcome.file; installPending = true; status = "下载已校验，正在准备退出更新…";
         } else if (outcome.release) {
+            latest = outcome.release;
             if (Version::parse(VK_EDITOR_VERSION) < Version::parse(outcome.release->version)) {
                 available = outcome.release; if (!errorVisible) status = "可更新至 " + available->version;
             } else { available.reset(); if (!errorVisible) status = "当前已是最新版本"; }

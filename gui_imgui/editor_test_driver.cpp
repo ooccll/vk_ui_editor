@@ -525,6 +525,9 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         u.busy = u.downloading = false; u.errorVisible = false; u.status.clear();
         if (action.contains("release")) u.available = update::Release::parse(action.at("release"));
         else u.available.reset();
+        if (action.contains("latest")) u.latest = update::Release::parse(action.at("latest"));
+        else u.latest = u.available;
+        u.enabled = action.value("enabled", true);
         u.downloading = action.value("downloading",false);
         u.busy = action.value("busy",u.downloading);
         u.lastCheckSucceeded = action.value("checkSucceeded",false);
@@ -986,6 +989,7 @@ void writeInspectorTestReport(Application& app, const WorkspaceState& fallback, 
         {"downloading",app.updater.downloading},{"installPending",app.updater.installPending},
         {"checkSucceeded",app.updater.lastCheckSucceeded},{"downloadStarts",app.updater.downloadStarts},
         {"displayNotes",app.updater.available ? app.updater.available->notesSince(VK_EDITOR_VERSION) : std::string()},
+        {"historyNotes",app.updater.latest ? app.updater.latest->allNotes() : std::string()},
         {"exitRequested",app.session.exitRequested},{"status",app.updater.status}};
     report["inspectorLanguage"] = inspector::inspectorLanguageCode(app.session.inspectorLanguage);
     report["nodeTree"] = nodeTreeTestState(app, st);

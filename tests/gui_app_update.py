@@ -53,6 +53,60 @@ def main():
     about_layout_tests()
     about_update_tests()
     cumulative_notes_tests()
+    history_tests()
+
+
+def history_tests():
+    current=re.search(r'VK_EDITOR_VERSION "([^"]+)"',(ROOT/'gui_imgui/app_version.h').read_text()).group(1)
+    release={**RELEASE,'version':current,'notes':'- 当前版本说明','history':[
+        dict(version='1.0.1',notes='- 最早版本说明'),
+        dict(version='1.0.2',notes='\n'.join(f'- 历史改进 {n}：保留中文说明并支持滚动查看。' for n in range(60)))],
+        'downloadUrl':BASE+f'/releases/download/v{current}/vk_ui_editor.exe','releaseUrl':BASE+f'/releases/tag/v{current}'}
+    expected='\n\n'.join('v'+entry['version']+'\n'+entry['notes'] for entry in
+                        [release,release['history'][1],release['history'][0]])
+    opening=tabs.click(6,'menu-help')+tabs.click(12,'menu-about')+tabs.click(19,'about-history')
+    setup=[dict(frame=2,op='update-state',latest=release,checkSucceeded=True)]
+    for scale in (1,1.5,2):
+        actions=setup+opening
+        base=tabs.run(EXE,f'history_current_{scale}',actions,scale=scale,frames=36)
+        assert not base['update']['available'] and base['update']['historyNotes']==expected
+        assert 'menu-update' not in base['controls'] and 'about-install-update' not in base['controls']
+        content,pane,close=(base['controls'][key] for key in ('history-content','history-scroll','history-close'))
+        assert content[3]-content[1] > pane[3]-pane[1]
+        assert pane[0] <= content[0] and content[2] <= pane[2]
+        assert pane[3] <= close[1]
+        scrolled=tabs.run(EXE,f'history_scroll_{scale}',actions+[
+            dict(frame=28,op='hover',target='history-scroll'),dict(frame=30,op='wheel',ticks=-8)],scale=scale,frames=44)
+        assert scrolled['controls']['history-content'][1] < content[1]-1
+    for name,closing in (('button',tabs.click(28,'history-close')),('escape',tabs.key(28,'escape'))):
+        closed=tabs.run(EXE,'history_close_'+name,setup+opening+closing,frames=38)
+        assert 'history-content' not in closed['controls'] and 'about-history' in closed['controls']
+        reopened=tabs.run(EXE,'history_reopen_'+name,setup+opening+closing+tabs.click(40,'about-history'),frames=50)
+        assert 'history-content' in reopened['controls'] and reopened['update']['historyNotes']==expected
+    failed_state=dict(frame=26,op='update-state',latest=release,status='更新失败：网络不可用',checkSucceeded=False)
+    failed=tabs.run(EXE,'history_refresh_failed',setup+opening+[failed_state],frames=38)
+    assert 'history-status' in failed['controls'] and failed['update']['historyNotes']==expected
+    retried=tabs.run(EXE,'history_refresh_retry',setup+opening+[failed_state]+tabs.click(32,'history-refresh'),frames=44)
+    assert retried['update']['checkSucceeded'] and retried['update']['downloadStarts']==0
+    assert 'history-status' not in retried['controls'] and retried['update']['historyNotes']==expected
+    empty=tabs.run(EXE,'history_empty_failed',[dict(frame=2,op='update-state')]+opening+[
+        dict(frame=26,op='update-state',status='更新失败：网络不可用')],frames=38)
+    assert 'history-status' in empty['controls'] and 'history-empty' in empty['controls']
+    loading=tabs.run(EXE,'history_loading',[dict(frame=2,op='update-state',busy=True)]+opening,frames=36)
+    assert 'history-loading' in loading['controls'] and 'history-empty' not in loading['controls']
+    disabled=tabs.run(EXE,'history_disabled',[dict(frame=2,op='update-state',enabled=False)]+opening,frames=36)
+    assert 'history-empty' in disabled['controls'] and not disabled['update']['checkSucceeded']
+    for name,history in (('missing',None),('invalid',[dict(version=current,notes='重复当前版本')])):
+        value={k:v for k,v in release.items() if k!='history'}
+        if history is not None:value['history']=history
+        fallback=tabs.run(EXE,'history_'+name,[dict(frame=2,op='update-state',latest=value,checkSucceeded=True)]+opening,frames=36)
+        assert fallback['update']['historyNotes'].startswith('历史更新说明不可用')
+        assert fallback['update']['historyNotes'].endswith(release['notes'])
+    narrow=tabs.run(EXE,'history_narrow',setup+[dict(frame=3,op='viewport-size',width=800,height=600)]+opening,scale=2,frames=40)
+    for key in ('history-scroll','history-close','history-refresh'):
+        left,top,right,bottom=narrow['controls'][key]
+        assert 0 <= left < right <= 800 and 0 <= top < bottom <= 600
+    print('PASS complete history on current version, scrolling at 3 scales, close/reopen, retry, loading and fallback')
 
 
 def cumulative_notes_tests():
@@ -99,6 +153,9 @@ def about_layout_tests():
         feedback,version,separator,footer,close=(c['about-'+key] for key in
             ('feedback','version','separator','footer','close'))
         check=c['about-check-update']
+        history=c['about-history']
+        assert check[2] < history[0] and history[2] <= footer[2]
+        assert abs(check[1]-history[1]) <= 1 and abs(check[3]-history[3]) <= 1
         assert feedback[3] <= version[1] and version[2] < check[0]
         assert abs((version[1]+version[3])-(check[1]+check[3])) <= 2
         assert max(version[3],check[3]) <= separator[1] <= close[1]

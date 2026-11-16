@@ -142,18 +142,27 @@ def notes_cases(run, exe):
     selected=[dict(version='2.1.0',notes=release['notes'])]+sorted(entries[:-1],key=lambda e:tuple(map(int,e['version'].split('.'))),reverse=True)
     expected='\n\n'.join('v'+e['version']+'\n'+e['notes'] for e in selected)
     assert result['hasHistory'] and result['text']==expected
+    all_expected='\n\n'.join('v'+e['version']+'\n'+e['notes'] for e in
+                            [dict(version='2.1.0',notes=release['notes'])]+
+                            sorted(entries,key=lambda e:tuple(map(int,e['version'].split('.'))),reverse=True))
+    assert result['allText']==all_expected
     assert result['manifest']['notes']==release['notes'] and result['manifest']['schemaVersion']==1
     assert run('notes',value=result['manifest'],current='1.0.3')['text']==expected
     adjacent=run('notes',value=release,current='2.0.0')
     assert adjacent['text']=='v2.1.0\n'+release['notes']
+    assert adjacent['allText']==all_expected # Includes installed and older versions.
     numeric=run('notes',value=release,current='1.0.9')['text']
     assert 'v1.0.10\n' in numeric and 'v1.0.9\n' not in numeric
-    for current in ('2.1.0','3.0.0'):assert run('notes',value=release,current=current)['text']==''
+    for current in ('2.1.0','3.0.0'):
+        installed=run('notes',value=release,current=current)
+        assert installed['text']=='' and installed['allText']==all_expected
     legacy={k:v for k,v in release.items() if k!='history'}
     fallback=run('notes',value=legacy,current='1.0.3')
     assert not fallback['hasHistory'] and '历史更新说明不可用' in fallback['text']
     assert fallback['text'].endswith('v2.1.0\n'+release['notes'])
-    assert run('notes',value={**legacy,'history':[]},current='1.0.3')['text']=='v2.1.0\n'+release['notes']
+    assert fallback['allText']==fallback['text']
+    empty=run('notes',value={**legacy,'history':[]},current='1.0.3')
+    assert empty['allText']==empty['text']=='v2.1.0\n'+release['notes']
     invalid=[None,{},[None],[dict(version='1.0.9')],[dict(version='1.0.9',notes=5)],
              [dict(version='1.0.0',notes='old')],[dict(version='1.00.9',notes='bad')],
              [dict(version='2.1.0',notes='same')],[dict(version='3.0.0',notes='future')],
@@ -162,6 +171,7 @@ def notes_cases(run, exe):
     for history in invalid:
         bad=run('notes',value={**legacy,'history':history},current='1.0.3')
         assert not bad['hasHistory'] and bad['text']==fallback['text']
+        assert bad['allText']==fallback['allText']
         assert bad['manifest']['downloadUrl']==release['downloadUrl'] and bad['manifest']['sha256']==release['sha256']
     boundary={**legacy,'notes':'N','history':[dict(version='1.0.9',notes='x'*(128*1024-len('v2.1.0\nN\n\nv1.0.9\n')))]}
     limit=run('notes',value=boundary,current='1.0.3')
@@ -211,7 +221,7 @@ def main():
         run('manifest',value={**release,key:value},ok=False)
     checks.append('strict manifest, official fixed download and size limits')
     notes_cases(run,new)
-    checks.append('cumulative notes, exact version ranges, numeric order, legacy fallback, malformed history and size limits')
+    checks.append('cumulative and full history notes, installed versions, numeric order, legacy fallback, malformed history and size limits')
     run('validate',path=str(new),release=release)
     for key,value in [('sha256','0'*64),('size',release['size']+1)]:
         run('validate',path=str(new),release={**release,key:value},ok=False)
@@ -233,9 +243,14 @@ def main():
     assert schedule['checkSucceeded'] and schedule['failedCheckWithCachedRelease']
     assert not any(schedule[k] for k in ('before','overlap','duringInstall','disabled'))
     assert schedule['next']==600500
-    equal=run('schedule',release=manifest(new,local_version))
-    assert equal['checkSucceeded'] and not equal['available']
-    checks.append('controllable clock, repeated checks, install exclusion and disabled builds')
+    for version,available in (('.'.join(map(str,current)),True),(local_version,False),('0.0.0',False)):
+        value=manifest(new,version)
+        retained=run('schedule',release=value)
+        assert retained['checkSucceeded'] and retained['available']==available
+        assert retained['latest']==value
+        assert retained['checkFailed'] and retained['latestAfterFailure']==value
+        assert retained['availableAfterFailure']==available
+    checks.append('controllable clock, repeated checks, install exclusion, disabled builds and retained history after equal/older checks or failure')
     run('fetch',url='http://127.0.0.1/update.json',ok=False)
     started=time.monotonic()
     run('fetch',url='https://192.0.2.1/update.json',cancel=True,ok=False)

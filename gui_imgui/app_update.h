@@ -33,6 +33,7 @@ struct Release {
     Json json() const;
     static Release parse(const Json& value);
     std::string notesSince(const std::string& currentVersion) const;
+    std::string allNotes() const;
 };
 std::string fileHash(const fs::path& path);
 std::string fileVersion(const fs::path& path);
@@ -59,6 +60,8 @@ struct Service {
     bool lastCheckSucceeded = false;
     std::string status, logMessage;
     std::optional<Release> available;
+    // Keep release history even when there is no newer version to install.
+    std::optional<Release> latest;
     fs::path staged;
     uint64_t nextCheck = 0;
     std::atomic<uint64_t> received{0};

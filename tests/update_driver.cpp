@@ -71,6 +71,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (op == "notes") {
             const auto release = Release::parse(input.at("value"));
             output["text"] = release.notesSince(input.at("current"));
+            output["allText"] = release.allNotes();
             output["hasHistory"] = release.history.has_value();
             output["manifest"] = release.json();
         }
@@ -95,9 +96,15 @@ int wmain(int argc, wchar_t** argv) {
             service.installPending = false;
             service.busy = true; service.done = true; service.outcome.release = Release::parse(input.at("release"));
             service.tick(500); output["available"] = bool(service.available);
+            output["latest"] = service.latest ? service.latest->json() : Json();
             output["checkSucceeded"] = service.lastCheckSucceeded;
             output["next"] = service.nextCheck; output["dueAgain"] = service.shouldCheck(500+intervalMs);
             service.enabled = false; output["disabled"] = service.shouldCheck(10000000);
+            service.busy = service.done = true; service.outcome = {}; service.outcome.error = "offline";
+            service.tick(501);
+            output["latestAfterFailure"] = service.latest ? service.latest->json() : Json();
+            output["availableAfterFailure"] = bool(service.available);
+            output["checkFailed"] = !service.lastCheckSucceeded;
             Service cancelled; cancelled.busy = cancelled.downloading = true;
             cancelled.done = cancelled.cancel = true;
             cancelled.tick(1); output["cancelRace"] = !cancelled.installPending && !cancelled.busy;
