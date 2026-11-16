@@ -10,7 +10,7 @@ public:
     ~NativeSfxRenderer();
     bool render(const SfxFrameRequest&, Image&, std::vector<std::string>&, std::string&,
                 const std::function<bool()>& cancelled = {},
-                const std::function<bool(bool)>& cacheProgress = {});
+                const std::function<bool(SfxPreviewState)>& progress = {});
     nlohmann::json timings() const;
 private:
     struct Impl;

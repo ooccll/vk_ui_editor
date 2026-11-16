@@ -68,7 +68,7 @@ void preparePython(const std::filesystem::path& root) {
 
 struct NativeSfxRenderer::Impl {
     std::function<bool()> cancelled;
-    std::function<bool(bool)> cacheProgress;
+    std::function<bool(SfxPreviewState)> progress;
     SfxDllCache cache;
     void checkCancelled() { if (cancelled && cancelled()) throw Cancelled{}; }
     nlohmann::json metrics = nlohmann::json::object();
@@ -111,11 +111,10 @@ struct NativeSfxRenderer::Impl {
         const auto started = GetTickCount64();
         root = r.clientRoot; width = r.width; height = r.height;
         const auto base = std::filesystem::u8path(root);
-        if (cacheProgress) cacheProgress(true);
-        try { cache.prepare(base, [&] { return cacheProgress && cacheProgress(true); }); }
-        catch (...) { if (cacheProgress) cacheProgress(false); throw; }
+        if (progress) progress(SfxPreviewState::caching);
+        cache.prepare(base, [&] { return progress && progress(SfxPreviewState::caching); });
         metrics["cachePrepareMs"] = GetTickCount64() - started;
-        if (cacheProgress) cacheProgress(false);
+        if (progress) progress(SfxPreviewState::starting);
         const auto bin = cache.bin();
         // Only our version directory and Windows system directories participate in DLL lookup.
         SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_USER_DIRS | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -299,13 +298,16 @@ struct NativeSfxRenderer::Impl {
     }
     void render(const SfxFrameRequest& r, Image& image) {
         if (r.operation == "cancel") return; // no drawing or simulation while idle
+        if (!engine && progress) progress(SfxPreviewState::starting);
         if (!engine) initialize(r);
         if (root != r.clientRoot) throw std::runtime_error("客户端目录已变更，需要另一个引擎会话");
         if (r.operation == "warmup") return;
         checkCancelled();
+        if (progress) progress(SfxPreviewState::preparing);
         resize(r);
         prepare(r);
         if (r.operation == "prepare") return;
+        if (progress) progress(SfxPreviewState::rendering);
         if (!screen || pss != r.pssPath || r.time + 1e-6 < time || workspace != r.workspace ||
             generation != r.generation || node != r.node || target != r.target) reset(r);
         transform(r);
@@ -340,12 +342,12 @@ nlohmann::json NativeSfxRenderer::timings() const {
     result["fatal"] = impl_->failed;
     return result;
 }
-bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>& warnings, std::string& error, const std::function<bool()>& cancelled, const std::function<bool(bool)>& cacheProgress) {
+bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>& warnings, std::string& error, const std::function<bool()>& cancelled, const std::function<bool(SfxPreviewState)>& progress) {
     try {
         if (impl_->failed) throw std::runtime_error("原生后端初始化或渲染已失败，请重试以启动新进程");
         if (r.perspective) throw std::runtime_error("当前原生屏幕特效仅验证了正交投影，尚不支持透视模式");
         impl_->cancelled = cancelled;
-        impl_->cacheProgress = cacheProgress;
+        impl_->progress = progress;
         impl_->metrics = nlohmann::json::object();
         impl_->render(r, image);
         warnings.push_back("客户端原生屏幕特效；尚未传入界面背景与深度，背景扭曲和软粒子效果未验证");
@@ -360,7 +362,7 @@ struct NativeSfxRenderer::Impl {};
 NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
 NativeSfxRenderer::~NativeSfxRenderer() = default;
 nlohmann::json NativeSfxRenderer::timings() const { return nlohmann::json::object(); }
-bool NativeSfxRenderer::render(const SfxFrameRequest&, Image&, std::vector<std::string>&, std::string& error, const std::function<bool()>&, const std::function<bool(bool)>&) {
+bool NativeSfxRenderer::render(const SfxFrameRequest&, Image&, std::vector<std::string>&, std::string& error, const std::function<bool()>&, const std::function<bool(SfxPreviewState)>&) {
     error = "客户端原生特效仅支持 Windows"; return false;
 }
 }

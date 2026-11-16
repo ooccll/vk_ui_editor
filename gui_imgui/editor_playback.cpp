@@ -231,6 +231,11 @@ void tickSfxPlayback(Application& app, WorkspaceState& startup, bool fixedStep) 
             if (entry.service->engineReady()) app.session.lastSfxRoot = pair.first;
             pr::SfxFrameResult result;
             if (!entry.service->poll(result)) continue;
+            auto timing = ordered_json::parse(result.timings.dump());
+            timing["operation"] = result.request.operation; timing["elapsedMs"] = result.elapsedMs;
+            timing["workspace"] = result.request.workspace; timing["generation"] = result.request.generation; timing["target"] = result.request.target;
+            app.session.sfxTimings.push_back(timing);
+            if (app.session.sfxTimings.size() > 128) app.session.sfxTimings.erase(app.session.sfxTimings.begin());
             if (result.workerStopped || result.sourceChanged) {
                 entry.error = result.error;
                 for (auto& owner : app.session.workspaces) {
@@ -248,11 +253,6 @@ void tickSfxPlayback(Application& app, WorkspaceState& startup, bool fixedStep) 
                 }
                 continue;
             }
-            auto timing = ordered_json::parse(result.timings.dump());
-            timing["operation"] = result.request.operation; timing["elapsedMs"] = result.elapsedMs;
-            timing["workspace"] = result.request.workspace; timing["generation"] = result.request.generation; timing["target"] = result.request.target;
-            app.session.sfxTimings.push_back(timing);
-            if (app.session.sfxTimings.size() > 128) app.session.sfxTimings.erase(app.session.sfxTimings.begin());
             if (result.request.operation == "warmup") {
                 entry.error = result.error; entry.warmupMs = result.elapsedMs;
             }

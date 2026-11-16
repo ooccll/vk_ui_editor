@@ -29,6 +29,13 @@ const char* sfxPreviewStateName(SfxPreviewState state);
 nlohmann::json sfxRequestJson(const SfxFrameRequest& request);
 bool parseSfxRequest(const nlohmann::json& json, SfxFrameRequest& request, std::string& error);
 
+struct SfxPreviewTimeouts {
+    int startupMs = 120000;
+    int cacheMs = 120000;
+    int prepareMs = 60000;
+    int renderMs = 15000;
+};
+
 struct SfxFrameResult {
     uint64_t serial = 0;
     SfxFrameRequest request;
@@ -47,6 +54,7 @@ struct SfxFrameResult {
 class SfxPreview {
 public:
     explicit SfxPreview(int timeoutMs = 15000);
+    explicit SfxPreview(SfxPreviewTimeouts timeouts);
     ~SfxPreview();
     SfxPreview(const SfxPreview&) = delete;
     SfxPreview& operator=(const SfxPreview&) = delete;
@@ -57,6 +65,7 @@ public:
     bool poll(SfxFrameResult& result);
     void stop();
     SfxPreviewState state() const;
+    std::string statusText() const;
     uint64_t launches() const;
     bool engineReady() const;
 private:

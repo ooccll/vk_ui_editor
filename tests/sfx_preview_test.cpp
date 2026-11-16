@@ -20,13 +20,29 @@ Image::Image(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 double estimateSfxDuration(const std::string&, const std::string&) { return 3.0; }
 std::vector<double> sfxReferenceBounds(const std::string&, const std::string&) { return {-10,-20,30,40}; }
 // Test-only native renderer double: fault injection never enters production code.
-struct NativeSfxRenderer::Impl { int prepared = 0, cancelled = 0; nlohmann::json sources=nlohmann::json::array(); };
+struct NativeSfxRenderer::Impl { bool initialized = false; int prepared = 0, cancelled = 0; nlohmann::json sources=nlohmann::json::array(); };
 NativeSfxRenderer::NativeSfxRenderer() : impl_(new Impl) {}
 NativeSfxRenderer::~NativeSfxRenderer() = default;
 nlohmann::json NativeSfxRenderer::timings() const { return {{"prepared", impl_->prepared}, {"cancelled", impl_->cancelled}, {"sourceFiles",impl_->sources}}; }
-bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>&, std::string& error, const std::function<bool()>& cancelled, const std::function<bool(bool)>& cacheProgress) {
-    if (r.pssPath == "cache-slow") {
-        cacheProgress(true); Sleep(400); cacheProgress(false);
+bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vector<std::string>&, std::string& error, const std::function<bool()>& cancelled, const std::function<bool(SfxPreviewState)>& progress) {
+    if (r.operation == "cancel") return true;
+    if (!impl_->initialized) {
+        progress(SfxPreviewState::starting);
+        if (r.pssPath == "startup-hang") Sleep(INFINITE);
+        if (r.pssPath == "startup-repeat" || r.pssPath == "startup-alternate") {
+            for (;;) {
+                progress(SfxPreviewState::starting); Sleep(120);
+                if (r.pssPath == "startup-alternate") {
+                    progress(SfxPreviewState::caching); Sleep(120);
+                }
+            }
+        }
+        if (r.pssPath == "startup-slow" || r.pssPath == "pipeline-slow") Sleep(600);
+        progress(SfxPreviewState::caching);
+        if (r.pssPath == "cache-hang") Sleep(INFINITE);
+        if (r.pssPath == "cache-slow" || r.pssPath == "pipeline-slow") Sleep(600);
+        progress(SfxPreviewState::starting);
+        impl_->initialized = true;
     }
     if (r.pssPath == "watch-source" && impl_->sources.empty()) {
         const auto path=std::filesystem::u8path(r.clientRoot)/"watch.dll";
@@ -38,8 +54,12 @@ bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vect
     if (r.clientRoot.find("missing-prefab-client") != std::string::npos) {
         error = "missing test client"; return false;
     }
+    if (r.operation == "warmup") return true;
+    progress(SfxPreviewState::preparing);
+    if (r.pssPath == "prepare-hang") Sleep(INFINITE);
+    if (r.pssPath == "phase-edge") Sleep(375);
+    if (r.pssPath == "prepare-slow" || r.pssPath == "pipeline-slow" || r.pssPath == "prepared-render-hang") Sleep(600);
     if (r.pssPath == "crash") ExitProcess(73);
-    if (r.pssPath == "hang") Sleep(INFINITE);
     if (r.pssPath == "error") { error = "test render error"; return false; }
     if (r.operation == "prepare" && r.pssPath == "preparing") {
         for (int i = 0; i < 100; ++i) {
@@ -49,7 +69,10 @@ bool NativeSfxRenderer::render(const SfxFrameRequest& r, Image& image, std::vect
         ++impl_->prepared;
     }
     if (r.operation != "render") return true;
+    progress(SfxPreviewState::rendering);
+    if (r.pssPath == "hang" || r.pssPath == "render-hang" || r.pssPath == "prepared-render-hang") Sleep(INFINITE);
     if (r.pssPath == "slow") Sleep(150);
+    if (r.pssPath == "phase-edge") Sleep(150);
     image = Image(r.width, r.height, 20, 180, 240, 255);
     return true;
 }
@@ -65,6 +88,125 @@ static pr::SfxFrameResult wait(pr::SfxPreview& service) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     throw std::runtime_error("worker test timed out");
+}
+static void waitState(pr::SfxPreview& service, pr::SfxPreviewState expected) {
+    const auto deadline = GetTickCount64() + 2000;
+    while (GetTickCount64() < deadline) {
+        if (service.state() == expected) return;
+        Sleep(10);
+    }
+    throw std::runtime_error("worker did not report the expected phase");
+}
+static void checkTimeout(const pr::SfxFrameResult& result, const char* phase, int budget) {
+    check(!result.error.empty() && result.error.find("超时") != std::string::npos,
+          "phase timeout did not produce a timeout error");
+    check(result.workerStopped && result.image.empty(), "timed-out worker retained pixels or stayed alive");
+    check(result.timings.at("timeoutPhase") == phase, "timeout attributed to the wrong phase");
+    check(result.timings.at("phaseTimeoutMs") == budget, "wrong phase timeout budget");
+    check(result.timings.at("phaseElapsedMs").get<uint64_t>() >= uint64_t(budget),
+          "phase timed out before its budget expired");
+    check(result.elapsedMs < 4000, "phase reports extended the deadline indefinitely");
+}
+static void phaseTimeoutTests() {
+    const pr::SfxPreviewTimeouts defaults;
+    check(defaults.startupMs == 120000 && defaults.cacheMs == 120000 &&
+          defaults.prepareMs == 60000 && defaults.renderMs == 15000,
+          "production phase budgets changed");
+    pr::SfxPreviewTimeouts budgets;
+    budgets.startupMs = 1400; budgets.cacheMs = 1400;
+    budgets.prepareMs = 1400; budgets.renderMs = 300;
+    pr::SfxFrameRequest r;
+    r.clientRoot = "client"; r.width = 16; r.height = 12;
+    // A direct render or prepare may cold-start the engine too. Its operation
+    // name must not make the slow initialization consume the frame budget.
+    for (const char* operation : {"warmup", "prepare", "render"}) {
+        pr::SfxPreview service(budgets);
+        r.operation = operation; r.pssPath = "startup-slow";
+        service.request(r);
+        waitState(service, pr::SfxPreviewState::starting);
+        check(service.statusText().find("初始化") != std::string::npos,
+              "startup UI status does not identify initialization");
+        auto result = wait(service);
+        check(result.error.empty() && service.engineReady(), "slow cold start used the frame timeout");
+        check((r.operation == "render") != result.image.empty(), "cold-start operation returned wrong pixels");
+    }
+    for (const char* operation : {"prepare", "render"}) {
+        pr::SfxPreview service(budgets);
+        r.operation = operation; r.pssPath = "prepare-slow"; service.request(r);
+        waitState(service, pr::SfxPreviewState::preparing);
+        const auto result = wait(service);
+        check(result.error.empty(), "asset preparation used the frame timeout");
+    }
+    {
+        pr::SfxPreview service(budgets);
+        r.operation = "render"; r.pssPath = "pipeline-slow"; service.request(r);
+        const auto result = wait(service);
+        check(result.error.empty() && !result.image.empty() && result.elapsedMs > 1500,
+              "sequential startup/cache/preparation shared one phase deadline");
+    }
+    struct HungPhase { const char* asset; const char* phase; int pr::SfxPreviewTimeouts::* budget; };
+    for (const auto& hung : {
+            HungPhase{"startup-hang", "starting", &pr::SfxPreviewTimeouts::startupMs},
+            HungPhase{"cache-hang", "caching", &pr::SfxPreviewTimeouts::cacheMs},
+            HungPhase{"prepare-hang", "preparing", &pr::SfxPreviewTimeouts::prepareMs},
+            HungPhase{"render-hang", "rendering", &pr::SfxPreviewTimeouts::renderMs}}) {
+        auto limits = budgets; limits.*(hung.budget) = 400;
+        pr::SfxPreview service(limits);
+        r.operation = "render"; r.pssPath = hung.asset; service.request(r);
+        const auto result = wait(service);
+        checkTimeout(result, hung.phase, 400);
+        const auto diagnostic = std::filesystem::u8path(result.timings.at("diagnosticLog").get<std::string>());
+        check(std::filesystem::is_regular_file(diagnostic), "timeout diagnostic file missing");
+        service.stop();
+        check(std::filesystem::is_regular_file(diagnostic), "stop removed the timeout diagnostic");
+        std::ifstream input(diagnostic); nlohmann::json saved; input >> saved;
+        check(saved.dump().find(hung.asset) != std::string::npos &&
+              saved.dump().find(hung.phase) != std::string::npos,
+              "timeout diagnostic omitted request or failed phase");
+        r.pssPath = "test"; service.retry(r);
+        const auto recovered = wait(service);
+        check(recovered.error.empty() && !recovered.image.empty() && service.launches() == 2,
+              "explicit retry did not recover after a phase timeout");
+    }
+    {
+        pr::SfxPreview service(budgets);
+        r.operation = "render"; r.pssPath = "prepared-render-hang"; service.request(r);
+        const auto result = wait(service);
+        checkTimeout(result, "rendering", budgets.renderMs);
+        check(result.elapsedMs >= 800, "render timeout consumed prior preparation time");
+    }
+    for (const char* asset : {"startup-repeat", "startup-alternate"}) {
+        auto limits = budgets; limits.startupMs = 400;
+        pr::SfxPreview service(limits);
+        r.operation = "render"; r.pssPath = asset; service.request(r);
+        checkTimeout(wait(service), "starting", limits.startupMs);
+    }
+    {
+        auto limits = budgets; limits.prepareMs = 400;
+        pr::SfxPreview service(limits);
+        r.operation = "render"; r.pssPath = "phase-edge"; service.request(r);
+        check(wait(service).error.empty(), "completed phase was charged for the next polling interval");
+    }
+    {
+        auto limits = budgets; limits.prepareMs = 400;
+        pr::SfxPreview service(limits);
+        r.operation = "render"; r.pssPath = "prepare-hang"; service.request(r);
+        waitState(service, pr::SfxPreviewState::preparing);
+        r.pssPath = "queued-after-hang"; ++r.generation; service.request(r);
+        Sleep(700); // Let the queued request run before consuming the failed result.
+        const auto result = wait(service);
+        checkTimeout(result, "preparing", limits.prepareMs);
+        check(result.timings.contains("diagnosticLog"), "queued request erased timeout diagnostics");
+    }
+    for (const auto& hung : {
+            std::pair<const char*, pr::SfxPreviewState>{"cache-hang", pr::SfxPreviewState::caching},
+            {"prepare-hang", pr::SfxPreviewState::preparing}}) {
+        pr::SfxPreview service;
+        r.operation = "render"; r.pssPath = hung.first; service.request(r);
+        waitState(service, hung.second);
+        const auto before = GetTickCount64(); service.stop();
+        check(GetTickCount64() - before < 2000, "long phase budget delayed shutdown");
+    }
 }
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--sfx-worker") return pr::runSfxPreviewWorker(argv[2]);
@@ -155,6 +297,7 @@ int main(int argc, char** argv) {
             r.pssPath="cache-slow";caching.request(r);result=wait(caching);
             check(result.error.empty()&&!result.image.empty(),"cache preparation consumed engine response timeout");
         }
+        phaseTimeoutTests();
         {
             const auto root=std::filesystem::absolute("tests/out/sfx_watcher")/std::to_string(GetCurrentProcessId());
             std::filesystem::create_directories(root);
@@ -179,7 +322,7 @@ int main(int argc, char** argv) {
         r.clientRoot="client";r.pssPath="test";
         pr::Image exported; std::vector<std::string> warnings; std::string exportError;
         check(pr::renderClientSfxFrame(r, exported, warnings, exportError) && !exported.empty(), "native export entry");
-        std::puts("PASS lazy startup, frame transfer, reuse, errors, crash, restart, timeout, cancel, missing DLL, validation");
+        std::puts("PASS lazy startup, frame transfer, reuse, errors, crash, restart, phase budgets, timeout diagnostics, cancel, missing DLL, validation");
         return 0;
     } catch (const std::exception& e) { std::fprintf(stderr, "FAIL %s\n", e.what()); return 1; }
 }

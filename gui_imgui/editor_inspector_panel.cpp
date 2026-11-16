@@ -151,11 +151,9 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     sfxState.warnings = &st.playback.sfxWarnings;
     sfxState.requested = &st.playback.sfxRequested;
     sfxState.retry = &st.playback.sfxRetry;
-    sfxState.status = !st.playback.sfxService ? "未启动" :
-        ((st.playback.sfxService->state() == pr::SfxPreviewState::starting || st.playback.sfxService->state() == pr::SfxPreviewState::caching) ? "引擎准备中" :
-         st.playback.sfxService->state() == pr::SfxPreviewState::preparing ? "素材准备中" :
-         st.playback.sfxService->state() == pr::SfxPreviewState::rendering ? "渲染中" :
-         st.playback.sfxService->state() == pr::SfxPreviewState::failed ? "特效后端不可用" : st.playback.sfxPrepared ? "素材就绪" : "引擎就绪");
+    sfxState.status = !st.playback.sfxService ? "未启动" : st.playback.sfxService->statusText();
+    if (st.playback.sfxService && st.playback.sfxService->state() == pr::SfxPreviewState::ready)
+        sfxState.status = st.playback.sfxPrepared ? "素材就绪" : "引擎就绪";
     if (sfxState.selectedIsSfx) {
         sfxState.playing = &st.playback.sfxPlaying;
         sfxState.time = &st.playback.sfxNodeTimes[st.playback.sfxSelectedId];

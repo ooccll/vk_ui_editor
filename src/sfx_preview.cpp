@@ -3,12 +3,14 @@
 #include "sfx_render.h"
 #include "sfx_native.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #ifdef _WIN32
@@ -74,6 +76,35 @@ bool parseSfxRequest(const nlohmann::json& j, SfxFrameRequest& r, std::string& e
 }
 
 namespace {
+bool activePhase(SfxPreviewState phase) {
+    return phase >= SfxPreviewState::starting && phase <= SfxPreviewState::rendering;
+}
+
+const char* phaseLabel(SfxPreviewState phase) {
+    switch (phase) {
+        case SfxPreviewState::starting: return "引擎初始化";
+        case SfxPreviewState::caching: return "DLL 缓存准备";
+        case SfxPreviewState::preparing: return "特效素材准备";
+        case SfxPreviewState::rendering: return "特效出帧";
+        case SfxPreviewState::ready: return "就绪";
+        case SfxPreviewState::failed: return "失败";
+        default: return "未启动";
+    }
+}
+
+int phaseTimeout(const SfxPreviewTimeouts& timeouts, SfxPreviewState phase) {
+    switch (phase) {
+        case SfxPreviewState::starting: return timeouts.startupMs;
+        case SfxPreviewState::caching: return timeouts.cacheMs;
+        case SfxPreviewState::preparing: return timeouts.prepareMs;
+        default: return timeouts.renderMs;
+    }
+}
+
+int totalTimeout(const SfxPreviewTimeouts& timeouts) {
+    return timeouts.startupMs + timeouts.cacheMs + timeouts.prepareMs + timeouts.renderMs;
+}
+
 #ifdef _WIN32
 constexpr uint32_t kMagic = 0x50584653, kVersion = 2;
 constexpr size_t kJsonCapacity = 256 * 1024, kPixelsCapacity = 64 * 1024 * 1024;
@@ -82,10 +113,56 @@ struct SharedFrame {
     uint64_t serial;
     volatile LONG cancelTicket;
     LONG requestTicket;
-    volatile LONG caching;
+    volatile LONG phase;
+    volatile LONG phaseSequence;
+    alignas(8) volatile LONG64 phaseStarted;
+    volatile LONG64 phaseElapsed[4];
     char json[kJsonCapacity];
     uint8_t pixels[kPixelsCapacity];
 };
+
+struct PhaseClock {
+    SfxPreviewState phase = SfxPreviewState::starting;
+    uint64_t started = 0;
+    std::array<uint64_t, 4> elapsed{};
+};
+
+size_t phaseIndex(SfxPreviewState phase) {
+    return static_cast<size_t>(phase) - static_cast<size_t>(SfxPreviewState::starting);
+}
+
+void beginPhaseClock(SharedFrame& frame, SfxPreviewState phase) {
+    InterlockedExchange(&frame.phaseSequence, 0);
+    InterlockedExchange(&frame.phase, static_cast<LONG>(phase));
+    InterlockedExchange64(&frame.phaseStarted, GetTickCount64());
+    for (auto& value : frame.phaseElapsed) InterlockedExchange64(&value, 0);
+}
+
+void reportPhase(SharedFrame& frame, SfxPreviewState phase) {
+    if (!activePhase(phase)) return;
+    const auto previous = static_cast<SfxPreviewState>(InterlockedCompareExchange(&frame.phase, 0, 0));
+    if (previous == phase) return; // Repeated progress never extends the deadline.
+    InterlockedIncrement(&frame.phaseSequence);
+    const auto now = GetTickCount64();
+    const auto started = InterlockedExchange64(&frame.phaseStarted, now);
+    InterlockedExchangeAdd64(&frame.phaseElapsed[phaseIndex(previous)], now - started);
+    InterlockedExchange(&frame.phase, static_cast<LONG>(phase));
+    InterlockedIncrement(&frame.phaseSequence);
+}
+
+// A bounded seqlock read: a worker stuck halfway through publishing must not stall the host.
+bool readPhaseClock(SharedFrame& frame, PhaseClock& clock) {
+    const LONG sequence = InterlockedCompareExchange(&frame.phaseSequence, 0, 0);
+    if (sequence & 1) return false;
+    PhaseClock snapshot;
+    snapshot.phase = static_cast<SfxPreviewState>(InterlockedCompareExchange(&frame.phase, 0, 0));
+    snapshot.started = InterlockedCompareExchange64(&frame.phaseStarted, 0, 0);
+    for (size_t i = 0; i < snapshot.elapsed.size(); ++i)
+        snapshot.elapsed[i] = InterlockedCompareExchange64(&frame.phaseElapsed[i], 0, 0);
+    if (!activePhase(snapshot.phase) || sequence != InterlockedCompareExchange(&frame.phaseSequence, 0, 0)) return false;
+    clock = snapshot;
+    return true;
+}
 
 struct Handle {
     HANDLE value = nullptr;
@@ -115,6 +192,37 @@ struct Channel {
 
 std::string windowsError(DWORD code) {
     return "Windows 错误 " + std::to_string(code);
+}
+
+// Keep failure evidence outside the disposable worker directory, including after retry/exit.
+void saveTimeoutDiagnostic(SfxFrameResult& result, const std::wstring& workerDirectory,
+                           DWORD workerPid) {
+    try {
+        wchar_t local[32768];
+        const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, 32768);
+        if (!length || length >= 32768) throw std::runtime_error("无法取得 LOCALAPPDATA");
+        const auto directory = std::filesystem::path(local) / "vk_ui_editor/logs/sfx";
+        std::filesystem::create_directories(directory);
+        const auto path = directory / (std::filesystem::path(workerDirectory).filename().wstring() +
+            L"-" + std::to_wstring(result.serial) + L".json");
+        SYSTEMTIME utc{}; GetSystemTime(&utc);
+        char stamp[32]; std::snprintf(stamp, sizeof(stamp), "%04u-%02u-%02uT%02u:%02u:%02uZ",
+            utc.wYear, utc.wMonth, utc.wDay, utc.wHour, utc.wMinute, utc.wSecond);
+        auto diagnostic = result.timings;
+        diagnostic["timestampUtc"] = stamp;
+        diagnostic["request"] = sfxRequestJson(result.request);
+        diagnostic["error"] = result.error;
+        diagnostic["workerPid"] = workerPid;
+        diagnostic["workerDirectory"] = std::filesystem::path(workerDirectory).u8string();
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        file << diagnostic.dump(2) << '\n'; file.close();
+        if (!file) throw std::runtime_error("写入诊断文件失败");
+        result.timings["diagnosticLog"] = path.u8string();
+        result.error += "；诊断日志：" + path.u8string();
+    } catch (const std::exception& e) {
+        result.timings["diagnosticError"] = e.what();
+        result.error += "；诊断日志保存失败：" + std::string(e.what());
+    }
 }
 
 bool sourcesChanged(const nlohmann::json& files) {
@@ -159,7 +267,8 @@ struct SfxPreview::Impl {
     SfxFrameResult result;
     std::atomic<SfxPreviewState> state{SfxPreviewState::idle};
     std::atomic<uint64_t> launches{0};
-    int timeoutMs = 15000;
+    SfxPreviewTimeouts timeouts;
+    std::atomic<uint64_t> phaseElapsedMs{0};
 #ifdef _WIN32
     std::mutex channelMutex;
     HANDLE stopEvent = nullptr;
@@ -176,6 +285,7 @@ struct SfxPreview::Impl {
         std::wstring workerDirectory;
         bool workerDirectoryCreated = false;
         std::string startupError;
+        nlohmann::json failureTimings = nlohmann::json::object();
         nlohmann::json watchedSources = nlohmann::json::array();
         bool changed = false, workerStopped = false;
         if (!channel.open(name, true)) startupError = "创建特效通信通道失败: " + windowsError(GetLastError());
@@ -264,43 +374,71 @@ struct SfxPreview::Impl {
 #endif
             const auto started = std::chrono::steady_clock::now();
             SfxFrameResult output; output.serial = current; output.request = request; output.error = startupError;
+#ifdef _WIN32
+            if (!startupError.empty()) output.timings = failureTimings;
+#endif
             if (output.error.empty()) {
 #ifdef _WIN32
                 const std::string json = sfxRequestJson(request).dump();
                 SharedFrame& frame = *channel.frame;
                 frame.magic = kMagic; frame.version = kVersion; frame.serial = current;
                 frame.requestTicket = requestTicket;
-                InterlockedExchange(&frame.caching, 0);
+                const auto initialPhase = !engineReady ? SfxPreviewState::starting :
+                    request.operation == "prepare" ? SfxPreviewState::preparing : SfxPreviewState::rendering;
+                beginPhaseClock(frame, initialPhase);
                 frame.jsonBytes = static_cast<uint32_t>(json.size()); frame.pixelBytes = 0;
                 if (json.size() > kJsonCapacity) {
                     output.error = "特效请求超过通信容量";
                 } else {
                     std::memcpy(frame.json, json.data(), json.size());
-                    state = request.operation == "warmup" ? SfxPreviewState::starting :
-                        request.operation == "prepare" ? SfxPreviewState::preparing : SfxPreviewState::rendering;
+                    phaseElapsedMs = 0;
+                    state = initialPhase;
+                    PhaseClock clock;
+                    readPhaseClock(frame, clock); // Snapshot before the worker can start publishing.
                     SetEvent(channel.request.value);
                     HANDLE events[] = {channel.shutdown.value, process.value, channel.response.value};
-                    // Cache preparation gets its own budget, independent of engine response time.
-                    bool caching = false;
-                    auto phaseStart = GetTickCount64();
-                    const auto overallStart = phaseStart;
+                    // Budgets belong to actual worker phases, even for a cold render request.
+                    // Accumulate time per phase: repeated progress or phase re-entry cannot renew it.
+                    auto phase = initialPhase;
+                    std::array<uint64_t, 4> elapsed{};
+                    const auto overallStart = GetTickCount64();
                     DWORD wait;
                     for (;;) {
                         wait = WaitForMultipleObjects(3, events, FALSE, 50);
                         if (wait != WAIT_TIMEOUT) break;
-                        const bool phase = InterlockedCompareExchange(&frame.caching, 0, 0) != 0;
-                        if (phase != caching) { caching = phase; phaseStart = GetTickCount64(); }
-                        state = caching ? SfxPreviewState::caching : request.operation == "warmup" ? SfxPreviewState::starting :
-                            request.operation == "prepare" ? SfxPreviewState::preparing : SfxPreviewState::rendering;
-                        if (GetTickCount64()-phaseStart >= (caching ? 120000u : unsigned(timeoutMs)) ||
-                            GetTickCount64()-overallStart >= 120000u+unsigned(timeoutMs)) break;
+                        readPhaseClock(frame, clock);
+                        const auto now = GetTickCount64();
+                        phase = clock.phase;
+                        elapsed = clock.elapsed;
+                        elapsed[phaseIndex(phase)] += now - clock.started;
+                        phaseElapsedMs = elapsed[phaseIndex(phase)];
+                        state = phase;
+                        bool timedOut = false;
+                        for (auto p : {SfxPreviewState::starting, SfxPreviewState::caching,
+                                       SfxPreviewState::preparing, SfxPreviewState::rendering}) {
+                            if (elapsed[phaseIndex(p)] >= unsigned(phaseTimeout(timeouts, p))) {
+                                phase = p; timedOut = true; break;
+                            }
+                        }
+                        if (timedOut || now - overallStart >= unsigned(totalTimeout(timeouts))) break;
                     }
                     if (wait == WAIT_OBJECT_0) break;
                     if (wait == WAIT_OBJECT_0 + 1) {
                         DWORD exit = 0; GetExitCodeProcess(process.value, &exit);
                         output.error = "特效工作进程异常退出: " + std::to_string(exit);
                     } else if (wait == WAIT_TIMEOUT) {
-                        output.error = "特效后端响应超时，已停止工作进程";
+                        output.error = std::string(phaseLabel(phase)) + "超时（已等待 " +
+                            std::to_string((elapsed[phaseIndex(phase)] + 999) / 1000) + " 秒，上限 " +
+                            std::to_string((phaseTimeout(timeouts, phase) + 999) / 1000) + " 秒），已停止工作进程";
+                        output.timings = {{"timeoutPhase", sfxPreviewStateName(phase)},
+                            {"phaseElapsedMs", elapsed[phaseIndex(phase)]},
+                            {"phaseTimeoutMs", phaseTimeout(timeouts, phase)},
+                            {"requestElapsedMs", GetTickCount64() - overallStart}};
+                        for (auto p : {SfxPreviewState::starting, SfxPreviewState::caching,
+                                       SfxPreviewState::preparing, SfxPreviewState::rendering}) {
+                            output.timings["phaseElapsed"][sfxPreviewStateName(p)] = elapsed[phaseIndex(p)];
+                            output.timings["phaseBudgets"][sfxPreviewStateName(p)] = phaseTimeout(timeouts, p);
+                        }
                     } else if (wait != WAIT_OBJECT_0 + 2) {
                         output.error = "等待特效结果失败: " + windowsError(GetLastError());
                     } else {
@@ -332,12 +470,15 @@ struct SfxPreview::Impl {
                     if (!output.error.empty() && wait != WAIT_OBJECT_0 + 2) {
                         TerminateJobObject(job.value, 1);
                         WaitForSingleObject(process.value, 1000); workerStopped = true;
+                        if (wait == WAIT_TIMEOUT) saveTimeoutDiagnostic(output, workerDirectory, GetProcessId(process.value));
                         startupError = output.error;
+                        failureTimings = output.timings;
                     }
                     if (output.timings.value("fatal", false)) {
                         TerminateJobObject(job.value, 1);
                         WaitForSingleObject(process.value, 1000); workerStopped = true;
                         startupError = output.error;
+                        failureTimings = output.timings;
                     }
                 }
 #endif
@@ -385,8 +526,13 @@ struct SfxPreview::Impl {
     }
 };
 
-SfxPreview::SfxPreview(int timeoutMs) : impl_(new Impl) {
-    impl_->timeoutMs = std::max(100, std::min(60000, timeoutMs));
+SfxPreview::SfxPreview(int timeoutMs) : SfxPreview(SfxPreviewTimeouts{120000, 120000, 60000, timeoutMs}) {}
+SfxPreview::SfxPreview(SfxPreviewTimeouts timeouts) : impl_(new Impl) {
+    timeouts.startupMs = std::clamp(timeouts.startupMs, 100, 120000);
+    timeouts.cacheMs = std::clamp(timeouts.cacheMs, 100, 120000);
+    timeouts.prepareMs = std::clamp(timeouts.prepareMs, 100, 60000);
+    timeouts.renderMs = std::clamp(timeouts.renderMs, 100, 60000);
+    impl_->timeouts = timeouts;
 }
 SfxPreview::~SfxPreview() { stop(); }
 void SfxPreview::request(const SfxFrameRequest& request) {
@@ -479,6 +625,13 @@ void SfxPreview::stop() {
     impl_->state = SfxPreviewState::idle;
 }
 SfxPreviewState SfxPreview::state() const { return impl_->state.load(); }
+std::string SfxPreview::statusText() const {
+    const auto phase = impl_->state.load();
+    std::string text = phaseLabel(phase);
+    if (activePhase(phase)) text += "（已等待 " + std::to_string(impl_->phaseElapsedMs.load() / 1000) +
+        " 秒，最多 " + std::to_string((phaseTimeout(impl_->timeouts, phase) + 999) / 1000) + " 秒）";
+    return text;
+}
 uint64_t SfxPreview::launches() const { return impl_->launches.load(); }
 
 bool renderClientSfxFrame(const SfxFrameRequest& request, Image& image,
@@ -490,7 +643,8 @@ bool renderClientSfxFrame(const SfxFrameRequest& request, Image& image,
     if (!service || key != identity) { service = std::make_unique<SfxPreview>(); identity = key; }
     service->request(request);
     SfxFrameResult result;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(150);
+    const auto deadline = std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(totalTimeout(SfxPreviewTimeouts{}) + 5000);
     while (!service->poll(result)) {
         if (std::chrono::steady_clock::now() >= deadline) {
             service.reset(); image = Image(); error = "客户端特效导出等待超时"; return false;
@@ -530,8 +684,8 @@ int runSfxPreviewWorker(const std::string& name) {
                 native->render(request, image, warnings, error, [&] {
                     return WaitForSingleObject(channel.shutdown.value, 0) == WAIT_OBJECT_0 ||
                         InterlockedCompareExchange(&frame.cancelTicket, 0, 0) != ticket;
-                }, [&](bool caching) {
-                    InterlockedExchange(&frame.caching, caching ? 1 : 0);
+                }, [&](SfxPreviewState phase) {
+                    reportPhase(frame, phase);
                     return WaitForSingleObject(channel.shutdown.value, 0) == WAIT_OBJECT_0;
                 });
                 timings = native->timings();
