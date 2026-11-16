@@ -2474,12 +2474,6 @@ void Inspector::drawSfx(int id) {
         record(std::to_string(id) + ":sfx-time");
         itemTooltip("点击或拖动暂停，拖至起点停止", scale_);
     }
-    if (active && sfx_.rootReady && !sfx_.status.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGui::TextWrapped("%s", sfx_.status.c_str());
-        ImGui::PopStyleColor();
-        record(std::to_string(id) + ":sfx-status");
-    }
     ImGui::Separator();
     if (ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthStretch, 0.43f);
