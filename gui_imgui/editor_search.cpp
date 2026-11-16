@@ -410,12 +410,13 @@ bool requestCurrentPrefabReveal(WorkspaceState& st) {
     st.search.restoreResultsScroll = false;
     st.search.ensureResultVisibleIndex = -1;
     st.search.ensureResultVisibleFrames = 0;
+    st.search.selResult = index;
+    st.search.keyboardSelectionAnchor = -1;
     st.search.selDirectory.clear();
+    st.search.selectedDirectoryAbs.clear();
     st.search.scrollDirectoryTarget.clear();
     if (st.search.directoryView) {
-        const int previousSelection = st.search.selResult;
         initializeDirectoryExpansion(st);
-        st.search.selResult = previousSelection;
         addResultAncestors(st, st.search.results[index]);
         st.search.prefabRevealScrollPath = workspacePathKey(st.search.results[index].path);
         st.search.directoryRevealFrames = 2;
@@ -729,7 +730,10 @@ static bool prepareDirectoryResults(WorkspaceState& st, std::string& error) {
 
 void refreshList(WorkspaceState& st) {
     std::string error;
-    prepareDirectoryResults(st, error);
+    if (!prepareDirectoryResults(st, error)) return;
+    // Result indices change when leaving search; match the open document again.
+    st.search.selResult = currentPrefabResult(st);
+    st.search.selectedDirectoryAbs.clear();
     revealPendingPrefab(st);
 }
 

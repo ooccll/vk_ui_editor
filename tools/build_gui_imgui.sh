@@ -8,7 +8,6 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 OUT=gui_imgui/build
 IG=third_party/imgui
-MINGWLIB=/c/Qt/Tools/mingw1310_64/x86_64-w64-mingw32/lib   # 仅借 d3dcompiler 导入库
 mkdir -p "$OUT" "$OUT/lists"
 
 MODE="${1:-release}"
@@ -141,7 +140,7 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 "${CXX_FLAGS[@]}" -
     "$IG/backends/imgui_impl_win32.cpp" "$IG/backends/imgui_impl_dx11.cpp" \
     $(tr '\n' ' ' < "$OUT/lists/kernel.txt") \
     "$FT_LIB" "$OUT/app_icon.res" \
-    -L"$MINGWLIB" -ld3dcompiler -ld3d11 -ldxgi -ldwmapi -limm32 -lole32 -luuid -luser32 -lgdi32 -lshell32 -ladvapi32 -lwinhttp -lbcrypt -lversion \
+    -ld3dcompiler_47 -ld3d11 -ldxgi -ldwmapi -limm32 -lole32 -luuid -luser32 -lgdi32 -lshell32 -ladvapi32 -lwinhttp -lbcrypt -lversion \
     "${LINK_FLAGS[@]}" \
     -Wl,--subsystem,windows \
     -o "$EXE"
