@@ -127,6 +127,8 @@ static void preparePendingSfx(Application& app, WorkspaceState& selected) {
 void startBackgroundSfx(Application& app, WorkspaceState& selected) {
     app.session.sfxBackgroundStarted = true;
     sessionSfxEngine(app, resolveSfxRoot(app, selected));
+    // 隐藏窗口期间发布的分页尚未绑定特效服务，首帧后立即接上并预热。
+    bindPreparedPlayback(app, selected);
     preparePendingSfx(app, selected);
     selected.preview.previewInvalidated = true;
 }

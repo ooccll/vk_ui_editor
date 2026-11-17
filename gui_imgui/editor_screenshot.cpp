@@ -26,6 +26,9 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
     // 自出帧：跑若干帧后把后备缓冲读回并写成 PNG（不依赖外部截屏）
     if (options.startupShot) {
         prepareInteractiveWorkspace(app, st, options);
+        const auto& prepared = activeWorkspace(app, st);
+        std::printf("startup-before-show ready=%d loading=%d visible=%d\n",
+            prepared.workspaceReady, workspaceLoading(prepared), IsWindowVisible(hwnd) != FALSE);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         UpdateWindow(hwnd);
     } else {

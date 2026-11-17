@@ -272,6 +272,12 @@ struct WorkspaceLoader::Impl {
     std::shared_ptr<std::atomic<size_t>> snapshotRetained = std::make_shared<std::atomic<size_t>>(0);
     std::map<std::pair<std::string, uint64_t>, std::weak_ptr<SnapshotLease>> snapshots;
 
+    void start() {
+        if (started) return;
+        started = true;
+        worker = std::thread([this] { run(); });
+    }
+
     void run() {
         for (;;) {
             std::shared_ptr<LoadTask> task;
@@ -358,7 +364,7 @@ void WorkspaceLoader::cancel(uint64_t id) {
 
 void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foreground) {
     if (foreground) prioritize(st.workspaceId);
-    // 可以在首帧前排队，但 worker 仍只在 presented() 后启动。
+    // 启动任务先排队，再由隐藏窗口阶段的 finishStartup() 启动 worker。
     if (st.workspaceReady) return;
     if (st.loading.requested && st.loading.status != "failed") {
         if (foreground) {
@@ -618,11 +624,20 @@ void WorkspaceLoader::poll(Application& app) {
     p.retained.fetch_sub(task->bytes); p.uploading.erase(it); p.wake.notify_one();
 }
 
+void WorkspaceLoader::finishStartup(Application& app, WorkspaceState& st) {
+    if (!workspaceLoading(st)) return;
+    impl_->start();
+    // poll 在主线程完成 GPU 上传；不提前调 presented，避免启动其他分页预热。
+    // 失败同样结束等待，让已有错误界面能够显示。
+    while (workspaceLoading(st) && st.loading.status != "failed") {
+        poll(app);
+        if (workspaceLoading(st) && st.loading.status != "failed") Sleep(1);
+    }
+}
+
 void WorkspaceLoader::presented(Application& app) {
     auto& p = *impl_;
-    if (!p.started) {
-        p.started = true; p.worker = std::thread([&p] { p.run(); });
-    }
+    p.start();
     bool busy = false;
     {
         std::lock_guard<std::mutex> lock(p.mutex);

@@ -1,7 +1,7 @@
 """Exercise the interactive startup path, including its first presented frame.
 
-No fixed timing threshold: even a warm machine must present an unloaded shell
-before the loader starts. Fixtures, state and clipboard are isolated.
+No fixed timing threshold: the active workspace must finish loading while the
+window is hidden. Fixtures, state and clipboard are isolated.
 """
 import copy
 import os
@@ -24,9 +24,10 @@ def main():
                             extra=(("--startup-shot",) if startup else ()) + tuple(extra))
         if startup:
             log = (loading.OUT / name / "process.log").read_text(encoding="utf-8", errors="replace")
-            assert "startup-first-frame ready=0 loading=1 worker=0 renders=0 rows=0" in log, log
+            assert "startup-before-show ready=1 loading=0 visible=0" in log, log
+            assert "startup-first-frame ready=1 loading=0 worker=1" in log, log
             active = loading.pages(report)[report["activeWorkspace"]]
-            assert active["ready"] and active["synchronousRenders"] == 0, active
+            assert active["ready"], active
             phases = [row["phase"] for row in report["workspaceLoads"]
                       if row["workspace"] == report["activeWorkspace"]]
             assert phases.count("directory-search") == 1, phases
@@ -41,7 +42,7 @@ def main():
     for field in ("zoom", "pan", "document"):
         assert before[field] == after[field], (field, before[field], after[field])
 
-    # Save while still queued, as when the window is immediately closed.
+    # Saving on the first visible frame must retain the restored/explicit path.
     early_save = [{"frame": 0, "op": "wait-workspace-ready", "tab": 1},
                   {"frame": 0, "op": "save-session"}]
     run("legacy", {"prefab_root": str(root), "last_prefab": str(first)}, actions=early_save)
@@ -77,7 +78,7 @@ def main():
     opened = run("open_after_deleted", missing,
                  actions=[{"frame": 2, "op": "new-tab", "path": str(first)}, loading.ready(3)])
     assert Path(opened["current"]) == first
-    print("PASS first frame precedes loading; restored pixels/state, legacy/CLI, early save and missing paths")
+    print("PASS loading finishes before showing; restored pixels/state, legacy/CLI, first-frame save and missing paths")
 
 
 if __name__ == "__main__":

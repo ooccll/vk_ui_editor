@@ -70,10 +70,11 @@ WorkspaceState& initializeSession(Application& app, SessionState& session, const
 }
 
 void prepareInteractiveWorkspace(Application& app, WorkspaceState& st, const ApplicationOptions& options) {
-    // 这里只恢复分页配置并排队；目录扫描、资源索引和预览都由首帧后的加载器完成。
+    // 复用加载器完成一次目录扫描及预览恢复，当前分页就绪后再显示窗口。
     // 索引重建由加载完成后的 pendingWorkspaceIndexes 启动，避免抢占冷启动 I/O。
     if (!options.autoOpen.empty()) st.pendingRestore = options.autoOpen;
     initializeWorkspaces(app, st, /*deferLoading=*/true);
+    app.workspaceLoader.finishStartup(app, activeWorkspace(app, st));
 }
 
 }
