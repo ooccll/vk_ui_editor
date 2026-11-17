@@ -21,7 +21,7 @@ def main():
              "workspaces": [{"id": 7, "prefab_root": str(OUT), "current": str(source),
                              "selected": 1, "inspector": True}]}
 
-    def run(name, actions, frames):
+    def run(name, actions, frames, startup=False):
         state_file = OUT / (name + "_state.json")
         state_file.write_text(json.dumps(state), encoding="utf-8")
         script = OUT / (name + "_script.json")
@@ -30,7 +30,7 @@ def main():
         result = subprocess.run([str(ROOT / "gui_imgui/build/vk_ui_editor_debug.exe"),
             "--state-file", str(state_file), "--no-auto-index", "--ui-scale", "1",
             "--shot", str(OUT / (name + ".png")), "--shot-frames", str(frames),
-            "--edit-script", str(script), "--edit-report", str(report)],
+            "--edit-script", str(script), "--edit-report", str(report)] + (["--startup-shot"] if startup else []),
             cwd=ROOT, capture_output=True, timeout=25)
         assert result.returncode == 0, result.stderr
         doc = json.loads(report.read_text(encoding="utf-8"))
@@ -44,6 +44,10 @@ def main():
     warmed = run("restored", [{"frame": 1, "op": "wait", "ms": 5000},
         {"frame": 1, "op": "wait", "ms": 1500}], 4)
     assert warmed["sfx"]["prepared"] and not warmed["sfx"]["requested"] and not warmed["sfx"]["hasFrame"], warmed["sfx"]
+    async_warmed = run("async_restored", [{"frame": 0, "op": "workspace-load-invalidate"},
+        {"frame": 1, "op": "wait", "ms": 5000},
+        {"frame": 1, "op": "wait", "ms": 1500}], 4, startup=True)
+    assert async_warmed["sfx"]["prepared"] and not async_warmed["sfx"]["requested"], async_warmed["sfx"]
     played = run("play_during_startup", [{"frame": 1, "op": "wait", "ms": 500}] +
         ui.click(2, "2:sfx-play") + [{"frame": 4, "op": "wait", "ms": 5000},
         {"frame": 4, "op": "wait", "ms": 2000},

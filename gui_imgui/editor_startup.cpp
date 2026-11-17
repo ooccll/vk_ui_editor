@@ -4,9 +4,6 @@
 #include "editor_workspace.h"
 #include "editor_persistence.h"
 #include "editor_search.h"
-#include "editor_index_jobs.h"
-#include "editor_preview.h"
-#include "editor_log.h"
 #include "editor_options.h"
 
 namespace editor {
@@ -73,34 +70,10 @@ WorkspaceState& initializeSession(Application& app, SessionState& session, const
 }
 
 void prepareInteractiveWorkspace(Application& app, WorkspaceState& st, const ApplicationOptions& options) {
-
-    refreshList(st);
-    // 启动即后台重建索引（增量：内容未变时不回写）。只走交互式路径——测试/出图用的
-    // --selftest / --shot 在上面已 return，不会被牵连。目录为空或无效时跳过，
-    // 免得首次无状态启动报一条无谓的重建失败。
-    {
-        std::error_code rootEc;
-        if (!options.devNoAutoIndex && !st.prefabRoot.empty() &&
-            std::filesystem::is_directory(u8path(st.prefabRoot), rootEc)) {
-            startRebuildIndex(app, st);
-        }
-    }
-    if (!options.autoOpen.empty()) {
-        // 自动选中（若在列表内）并渲染，便于直接看效果
-        renderPrefab(app, st, options.autoOpen);
-        st.search.selResult = currentPrefabResult(st);
-    } else if (!st.pendingRestore.empty()) {
-        // 恢复上次打开的 prefab（对应原版从 gui_state.json 读回输入路径并预览）
-        const std::filesystem::path restorePath(u8path(st.pendingRestore).wstring());
-        std::error_code rec;
-        if (!std::filesystem::is_regular_file(restorePath, rec)) {
-            logLine(st, "上次打开的 prefab 已不存在，跳过恢复：" + st.pendingRestore);
-        } else {
-            renderPrefab(app, st, st.pendingRestore);
-            st.search.selResult = currentPrefabResult(st);
-        }
-    }
-    initializeWorkspaces(app, st);
+    // 这里只恢复分页配置并排队；目录扫描、资源索引和预览都由首帧后的加载器完成。
+    // 索引重建由加载完成后的 pendingWorkspaceIndexes 启动，避免抢占冷启动 I/O。
+    if (!options.autoOpen.empty()) st.pendingRestore = options.autoOpen;
+    initializeWorkspaces(app, st, /*deferLoading=*/true);
 }
 
 }

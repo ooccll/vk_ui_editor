@@ -378,7 +378,9 @@ static ordered_json workspaceStateJson(Application& app, const WorkspaceState& s
         return result;
     }
     ordered_json result = {{"id", st.workspaceId}, {"prefab_root", st.prefabRoot}, {"index_path", st.search.indexPath},
-        {"index_explicit", st.search.indexExplicit}, {"current", st.currentAbs}, {"search", std::string(st.search.searchBuf)},
+        {"index_explicit", st.search.indexExplicit},
+        {"current", !st.workspaceReady && !st.pendingRestore.empty() ? st.pendingRestore : st.currentAbs},
+        {"search", std::string(st.search.searchBuf)},
         {"executed_query", st.search.executedQuery}, {"structure", st.search.selStructure}, {"function", st.search.selFunction},
         {"result_mode", st.search.resultMode}, {"similar_source", st.search.similarSource}, {"preview", buildPreviewStateJson(st)},
         {"center_content", st.preview.centerContentByBounds}, {"zoom", st.canvas.zoom}, {"pan", {st.canvas.pan.x, st.canvas.pan.y}},
@@ -521,7 +523,7 @@ void applyWorkspaceConfig(Application& app, WorkspaceState& st, const ordered_js
 
 void prepareWorkspace(Application& app, WorkspaceState& st) {
     if (st.workspaceReady) return;
-    if (app.workspaceLoader.started() && !st.editDocument->isUntitled()) {
+    if ((app.workspaceLoader.started() || st.loading.requested) && !st.editDocument->isUntitled()) {
         app.workspaceLoader.request(app, st, st.workspaceId == app.session.activeId);
         return;
     }
@@ -561,7 +563,7 @@ void prepareWorkspace(Application& app, WorkspaceState& st) {
     if (st.search.autoIndex) startRebuildIndex(app, st);
 }
 
-void initializeWorkspaces(Application& app, WorkspaceState& st) {
+void initializeWorkspaces(Application& app, WorkspaceState& st, bool deferLoading) {
     if (!app.sessionReady || app.session.initialized) return;
     auto& session = app.session;
     session.initialized = true;
@@ -593,6 +595,8 @@ void initializeWorkspaces(Application& app, WorkspaceState& st) {
             else session.workspaces.push_back(std::make_unique<WorkspaceState>());
         }
         session.activeId = workspaceById(app, wanted) ? wanted : session.workspaces.front()->workspaceId;
+    } else if (deferLoading) {
+        session.activeId = st.workspaceId;
     } else {
         const auto previousIndex = st.search.indexPath;
         configureWorkspaceIndex(st);
@@ -605,7 +609,8 @@ void initializeWorkspaces(Application& app, WorkspaceState& st) {
         session.activeId = st.workspaceId;
     }
     session.selectPendingId = session.activeId;
-    prepareWorkspace(app, activeWorkspace(app, st));
+    if (deferLoading) app.workspaceLoader.request(app, activeWorkspace(app, st), true);
+    else prepareWorkspace(app, activeWorkspace(app, st));
     for (const auto& workspace : session.workspaces) if (!workspace->workspaceReady && !workspace->pendingRestore.empty()) {
         const auto document = session.documents.find(workspacePathKey(workspace->pendingRestore));
         if (document != session.documents.end()) if (auto shared = document->second.lock()) workspace->editDocument = std::move(shared);

@@ -13,6 +13,7 @@
 #include "editor_theme.h"
 #include "editor_ui.h"
 #include "editor_options.h"
+#include "editor_startup.h"
 #include <cstdlib>
 
 namespace editor {
@@ -23,32 +24,38 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
     const bool skipSfxWarmup = std::getenv("PREFAB_TEST_DISABLE_SFX_WARMUP") != nullptr;
 
     // 自出帧：跑若干帧后把后备缓冲读回并写成 PNG（不依赖外部截屏）
-    refreshList(st);
-    // 探针：目录列表的前几行（含描述），供 headless 校验描述列是否取到
-    if (options.shotSearch.empty() && st.search.resultMode == "directory") {
-        std::printf("list mode=%s count=%d descKeyRoot=%s\n", st.search.resultMode.c_str(),
-                    static_cast<int>(st.search.results.size()), st.search.descKeyRoot.c_str());
-        for (int i = 0; i < static_cast<int>(st.search.results.size()) && i < 3; i++) {
-            std::printf("  [%d] %s | %s\n", i, st.search.results[i].relPath.c_str(),
-                        st.search.results[i].desc.c_str());
+    if (options.startupShot) {
+        prepareInteractiveWorkspace(app, st, options);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        UpdateWindow(hwnd);
+    } else {
+        refreshList(st);
+        // 探针：目录列表的前几行（含描述），供 headless 校验描述列是否取到
+        if (options.shotSearch.empty() && st.search.resultMode == "directory") {
+            std::printf("list mode=%s count=%d descKeyRoot=%s\n", st.search.resultMode.c_str(),
+                        static_cast<int>(st.search.results.size()), st.search.descKeyRoot.c_str());
+            for (int i = 0; i < static_cast<int>(st.search.results.size()) && i < 3; i++) {
+                std::printf("  [%d] %s | %s\n", i, st.search.results[i].relPath.c_str(),
+                            st.search.results[i].desc.c_str());
+            }
         }
-    }
-    if (!options.shotSearch.empty()) {
-        std::snprintf(st.search.searchBuf, sizeof(st.search.searchBuf), "%s", options.shotSearch.c_str());
-        runSearch(app, st);   // 收尾已含「回到顶部 + 选中第一条」
-    } else if (!st.pendingRestore.empty()) {
-        // 状态恢复：上次打开的 prefab（对应原版从 gui_state.json 读回路径并预览）
-        renderPrefab(app, st, st.pendingRestore);
-    } else if (!options.autoOpen.empty()) {
-        renderPrefab(app, st, options.autoOpen);
-        st.search.selResult = currentPrefabResult(st);
-        // 出图用：自动选中文档中心的命中节点，便于展示高亮
-        // （--hover/--click 注入鼠标时不预选，否则「悬停项==选中项」会按原版规则不画虚线框）
-        std::vector<int> cands;
-        int preferred = -1;
-        collectHitsAt(st, 800.0f, 450.0f, cands, preferred);
-        if (preferred >= 0 && options.devMouse.empty()) {
-            selectHit(st, preferred);
+        if (!options.shotSearch.empty()) {
+            std::snprintf(st.search.searchBuf, sizeof(st.search.searchBuf), "%s", options.shotSearch.c_str());
+            runSearch(app, st);   // 收尾已含「回到顶部 + 选中第一条」
+        } else if (!st.pendingRestore.empty()) {
+            // 状态恢复：上次打开的 prefab（对应原版从 gui_state.json 读回路径并预览）
+            renderPrefab(app, st, st.pendingRestore);
+        } else if (!options.autoOpen.empty()) {
+            renderPrefab(app, st, options.autoOpen);
+            st.search.selResult = currentPrefabResult(st);
+            // 出图用：自动选中文档中心的命中节点，便于展示高亮
+            // （--hover/--click 注入鼠标时不预选，否则「悬停项==选中项」会按原版规则不画虚线框）
+            std::vector<int> cands;
+            int preferred = -1;
+            collectHitsAt(st, 800.0f, 450.0f, cands, preferred);
+            if (preferred >= 0 && options.devMouse.empty()) {
+                selectHit(st, preferred);
+            }
         }
     }
     if (options.findSimilar && !st.currentAbs.empty()) {
@@ -122,6 +129,7 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
         UpdateWindow(hwnd);
     }
     double loadingWaitStarted = 0;
+    bool startupFrameRecorded = false;
     for (int frame = 0; frame < options.shotFrames;) {
         const double renderFrameStarted = workspaceLoadClockMs();
         auto* waitTarget = app.waitWorkspace ? workspaceById(app, app.waitWorkspace) : nullptr;
@@ -293,6 +301,13 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
         if (!session.firstFrameMs) session.firstFrameMs = GetTickCount64() - guiStartedAt;
         if (!session.sfxBackgroundStarted && !skipSfxWarmup)
             startBackgroundSfx(app, activeWorkspace(app, st));
+        if (options.startupShot && !startupFrameRecorded) {
+            startupFrameRecorded = true;
+            const auto& first = activeWorkspace(app, st);
+            std::printf("startup-first-frame ready=%d loading=%d worker=%d renders=%llu rows=%zu\n",
+                first.workspaceReady, workspaceLoading(first), app.workspaceLoader.started(),
+                static_cast<unsigned long long>(first.loading.synchronousRenders), first.search.results.size());
+        }
         app.workspaceLoader.presented(app);
         if (!holdingFrame) ++frame;
         else Sleep(1); // Keep rendering/polling; script time alone is paused.

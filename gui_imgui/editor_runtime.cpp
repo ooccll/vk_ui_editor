@@ -46,11 +46,11 @@ void drawInteractiveFrame(Application& app, SessionState& session, WorkspaceStat
     if (presented == S_OK) app.updater.finishStartup();
     app.workspaceFrameTimings.push_back(workspaceLoadClockMs() - frameStart);
     if (app.workspaceFrameTimings.size() > 512) app.workspaceFrameTimings.erase(app.workspaceFrameTimings.begin());
-    if (!session.sfxBackgroundStarted) {
+    if (presented == S_OK && !session.sfxBackgroundStarted) {
         session.firstFrameMs = GetTickCount64() - guiStartedAt;
         startBackgroundSfx(app, activeWorkspace(app, st));
     }
-    app.workspaceLoader.presented(app);
+    if (presented == S_OK) app.workspaceLoader.presented(app);
 }
 
 void runInteractiveLoop(Application& app, SessionState& session, WorkspaceState& st, HWND hwnd, ULONGLONG guiStartedAt) {

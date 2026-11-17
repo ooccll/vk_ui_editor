@@ -2,6 +2,17 @@
 
 本目录只放开发期脚本，不进入产品构建。
 
+## 首帧后恢复工作区
+
+构建 debug 后运行 `python tests/gui_startup_loading.py`。使用 `--startup-shot` 复用
+交互启动的排队入口，验证首次呈现时工作区尚未加载、后台线程尚未启动、没有同步
+预览或目录结果；随后对比同步路径的预览像素、选中节点和视图状态。覆盖旧版状态、
+显式打开文件、加载中保存会话、空目录、不可用目录、已删除或损坏的恢复文件。
+状态、剪贴板及工程资源均使用 `tests/out/gui_startup_loading` 内的隔离副本，
+不使用固定毫秒阈值，也不清空操作系统缓存。分页切换回归使用 `python tests/gui_workspace_loading.py`。
+本机已配置游戏客户端时，`python tests/gui_sfx_startup.py` 同时验证同步与异步恢复后
+的特效立即预热，以及启动期间播放复用同一个引擎。
+
 ## AI 文件附件
 
 `python tests/gui_ai_files.py` 使用真实 Win32 文件剪贴板、路径粘贴和拖放消息，以及 ImGui 文件选择入口（只替换原生选择对话框返回值），验证图片与文本混合发送、全文预览、快照复用、编码、预算、失败恢复和会话隔离。若 Downloads 中存在用户报告的 `feedback.png` 与配套中文 JSON，则复制到 `tests/out/gui_ai_files` 验证，源文件只读。`--case` 可筛选场景。发送内容通过 debug 观测点核对，CLI 回复模拟；实际三通道的协议消息由 `ai_session_test.cpp` 检查。

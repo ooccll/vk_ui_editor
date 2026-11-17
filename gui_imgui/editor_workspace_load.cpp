@@ -32,6 +32,8 @@ struct LoadTask {
     std::atomic<bool> cancelled{false};
     std::atomic<bool> foreground{false};
     bool gpu = true, memoryDeferred = false;
+    bool startup = false, skipDocument = false, directoryUnavailable = false;
+    std::string startupWarning;
     std::string textBackend = "native";
     GameFontSettings gameFont;
     uint64_t gameFontGeneration = 0;
@@ -59,9 +61,24 @@ struct LoadTask {
     ~LoadTask() { if (cpuView) cpuView->Release(); if (cpuTexture) cpuTexture->Release(); }
 };
 
+void skipStartupDocument(LoadTask& task) {
+    task.skipDocument = true;
+    if (!task.startupWarning.empty()) task.startupWarning += "\n";
+    task.startupWarning += "无法恢复上次打开的 prefab：" + task.path + "；" + task.error;
+    task.error.clear();
+}
+
 void prepareDocument(LoadTask& task) {
     auto& st = *task.prepared;
     if (task.path.empty()) return;
+    if (task.startup && !task.snapshot) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(u8path(task.path), ec)) {
+            task.skipDocument = true;
+            task.startupWarning = "上次打开的 prefab 不可用，跳过恢复：" + task.path;
+            return;
+        }
+    }
     if (task.snapshot) st.editDocument = task.snapshot;
     else {
         std::error_code ec;
@@ -82,7 +99,7 @@ void prepareDocument(LoadTask& task) {
 
 void prepareLayout(LoadTask& task) {
     auto& st = *task.prepared;
-    if (task.path.empty()) return;
+    if (task.path.empty() || task.skipDocument) return;
     st.preview.previewTree = std::make_unique<pr::PrefabTree>();
     auto& tree = *st.preview.previewTree;
     if (!pr::parsePrefabTreeData(st.editDocument->doc.arr, tree, task.error)) return;
@@ -117,7 +134,7 @@ void prepareLayout(LoadTask& task) {
 
 void prepareResources(LoadTask& task) {
     auto& st = *task.prepared;
-    if (task.path.empty()) return;
+    if (task.path.empty() || task.skipDocument) return;
     st.preview.visualProbeIndex = pr::AssetIndex::forPrefab(task.path);
     st.preview.visualProbeAtlas = std::make_unique<pr::AtlasCache>(*st.preview.visualProbeIndex);
     st.preview.previewTextRaster = pr::createTextRaster(task.textBackend, task.error);
@@ -164,7 +181,7 @@ void preparePixels(LoadTask& task) {
     auto& stats = task.renderStats;
     stats = {};
     auto& p = st.preview;
-    if (!task.path.empty()) {
+    if (!task.path.empty() && !task.skipDocument) {
         if (task.gpu) {
             bool budgetExceeded = false;
             const size_t snapshotBytes = task.snapshotRetained ? task.snapshotRetained->load() : 0;
@@ -284,12 +301,23 @@ struct WorkspaceLoader::Impl {
                     switch (task->stage) {
                     case 0: prepareDocument(*task); break;
                     case 1: phase = "directory-search";
-                        prepareWorkspaceSearch(*task->prepared, task->prepared->restoreWorkspace, task->error); break;
+                        if (!prepareWorkspaceSearch(*task->prepared, task->prepared->restoreWorkspace, task->error) && task->startup) {
+                            // 首次安装的默认目录可能不存在，仍让用户进入界面选择目录。
+                            task->directoryUnavailable = true;
+                            if (!task->startupWarning.empty()) task->startupWarning += "\n";
+                            task->startupWarning += task->error;
+                            task->error.clear();
+                        }
+                        break;
                     case 2: phase = "layout"; prepareLayout(*task); break;
                     case 3: phase = "resources"; prepareResources(*task); break;
                     case 4: phase = "decode-raster"; preparePixels(*task); break;
                     }
                 } catch (const std::exception& e) { task->error = e.what(); }
+                // 启动恢复失败不能把整个工具锁在重试页；目录阶段仍继续执行。
+                // 读入期间发生的文件修改保留原有的失效重试逻辑。
+                if (task->startup && task->stage != 1 && !task->error.empty() && !task->changedDuringRead)
+                    skipStartupDocument(*task);
                 task->timings.push_back({{"phase", phase}, {"ms", workspaceLoadClockMs() - before}});
                 ++task->stage;
             }
@@ -330,7 +358,8 @@ void WorkspaceLoader::cancel(uint64_t id) {
 
 void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foreground) {
     if (foreground) prioritize(st.workspaceId);
-    if (st.workspaceReady || !impl_->started) return;
+    // 可以在首帧前排队，但 worker 仍只在 presented() 后启动。
+    if (st.workspaceReady) return;
     if (st.loading.requested && st.loading.status != "failed") {
         if (foreground) {
             st.loading.speculative = false;
@@ -343,6 +372,8 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     }
     cancel(st.workspaceId);
     auto task = std::make_shared<LoadTask>();
+    st.loading.startupRestore = st.loading.startupRestore || !impl_->started;
+    task->startup = st.loading.startupRestore;
     task->snapshotRetained = impl_->snapshotRetained;
     task->id = st.workspaceId; task->generation = ++st.loading.generation;
     task->resourceGeneration = pr::AssetIndex::cacheGeneration();
@@ -446,7 +477,7 @@ void WorkspaceLoader::prioritize(uint64_t id) {
 
 static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& task) {
     auto& source = *task.prepared;
-    if (!task.path.empty()) {
+    if (!task.path.empty() && !task.skipDocument) {
         auto& reference = app.session.documents[workspacePathKey(task.path)];
         auto document = reference.lock();
         if (!document) {
@@ -507,9 +538,10 @@ static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& tas
     if (st.search.directoryView) initializeDirectoryExpansion(st);
     st.pendingRestore.clear(); st.restoreWorkspace = ordered_json(); st.workspaceReady = true;
     st.loading.status = "ready"; st.loading.error.clear();
-    bindPreparedPlayback(app, st);
+    bindPreparedPlayback(app, st, /*prepareImmediately=*/task.startup);
+    st.loading.startupRestore = false;
     if (st.preview.visualProbeIndex) warmFontNamesInBackground(app, st.preview.visualProbeIndex);
-    if (st.search.autoIndex && !app.initializedIndexRoots.count(workspacePathKey(st.prefabRoot)))
+    if (st.search.autoIndex && !task.directoryUnavailable && !app.initializedIndexRoots.count(workspacePathKey(st.prefabRoot)))
         app.pendingWorkspaceIndexes.push_back(st.workspaceId);
     st.panels.restoreTreeScroll = st.panels.restoreInspectorScroll = true;
     for (const auto& t : task.timings) app.workspaceLoadTimings.push_back({{"workspace", task.id}, {"generation", task.generation},
@@ -518,7 +550,8 @@ static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& tas
         {"phase", "gpu-upload-render"}, {"ms", task.gpuMs}, {"bytes", task.bytes}});
     while (app.workspaceLoadTimings.size() > 512) app.workspaceLoadTimings.erase(app.workspaceLoadTimings.begin());
     logLine(st, "分页加载完成：" + st.currentName);
-    if (!task.path.empty()) updatePreviewLog(st, task.renderStats,
+    if (!task.startupWarning.empty()) logLine(st, task.startupWarning);
+    if (!task.path.empty() && !task.skipDocument) updatePreviewLog(st, task.renderStats,
         static_cast<uint64_t>(std::max(0.0, workspaceLoadClockMs() - task.started)));
 }
 
@@ -542,7 +575,7 @@ void WorkspaceLoader::poll(Application& app) {
         p.wake.notify_one(); return;
     }
     const auto start = workspaceLoadClockMs();
-    bool done = !task->error.empty() || task->path.empty();
+    bool done = !task->error.empty() || task->path.empty() || task->skipDocument;
     st->loading.status = "uploading";
     if (!done && task->packet) {
         bool gpuFailed = false;
@@ -577,6 +610,7 @@ void WorkspaceLoader::poll(Application& app) {
     } else if (!done) done = uploadCpu(app, *task, start + 4.0);
     task->gpuMs += workspaceLoadClockMs() - start;
     if (!done) return;
+    if (task->startup && !task->error.empty()) skipStartupDocument(*task);
     if (!task->error.empty()) {
         st->loading.status = "failed"; st->loading.error = task->error;
         logLine(*st, "分页加载失败：" + task->error);

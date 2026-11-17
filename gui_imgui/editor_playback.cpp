@@ -112,9 +112,7 @@ bool selectedSfxReferenceRect(const WorkspaceState& st, ImVec4& rect) {
     return true;
 }
 
-void startBackgroundSfx(Application& app, WorkspaceState& selected) {
-    app.session.sfxBackgroundStarted = true;
-    sessionSfxEngine(app, resolveSfxRoot(app, selected));
+static void preparePendingSfx(Application& app, WorkspaceState& selected) {
     // Restored selection is already stable. Queue its assets immediately after first present,
     // even if no subsequent input/redraw occurs (or the window is minimized).
     if (!selected.panels.inspectorUi.pssPicker().isOpen() && selected.playback.sfxPreparePending && !selected.playback.sfxRequested && selected.playback.sfxSelectedId >= 0 &&
@@ -124,6 +122,12 @@ void startBackgroundSfx(Application& app, WorkspaceState& selected) {
         selected.playback.sfxService->request(request);
         selected.playback.sfxPreparePending = false;
     }
+}
+
+void startBackgroundSfx(Application& app, WorkspaceState& selected) {
+    app.session.sfxBackgroundStarted = true;
+    sessionSfxEngine(app, resolveSfxRoot(app, selected));
+    preparePendingSfx(app, selected);
     selected.preview.previewInvalidated = true;
 }
 
@@ -161,7 +165,7 @@ void prepareStaticPlaybackMetadata(WorkspaceState& st, const std::string& prefab
     request.workspace = st.workspaceId; request.node = selectedNode;
 }
 
-void bindPreparedPlayback(Application& app, WorkspaceState& st) {
+void bindPreparedPlayback(Application& app, WorkspaceState& st, bool prepareImmediately) {
     auto& playback = st.playback;
     if (!st.workspaceReady || st.workspaceId != app.session.activeId || !app.session.sfxBackgroundStarted ||
         playback.sfxService || !playback.sfxEnabled || playback.sfxCandidate.pssPath.empty() ||
@@ -177,6 +181,7 @@ void bindPreparedPlayback(Application& app, WorkspaceState& st) {
     ++playback.sfxGeneration; request.generation = playback.sfxGeneration;
     playback.sfxService = sessionSfxEngine(app, request.clientRoot);
     playback.sfxPreparePending = true; playback.sfxPrepareAt = GetTickCount64() + 150;
+    if (prepareImmediately) preparePendingSfx(app, st);
 }
 
 std::vector<std::string> animationClipRefs(const ordered_json& prefab, int nodeId) {

@@ -9,6 +9,7 @@ struct ApplicationOptions {
     std::string rootOverride;
     std::string autoOpen;
     std::string shotPath;
+    bool startupShot = false; // 测试：复用交互启动排队路径，并记录首帧状态。
     std::string shotSearch;
     std::string indexOverride;
     std::vector<int> preHidden;

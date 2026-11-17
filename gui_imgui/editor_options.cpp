@@ -16,7 +16,7 @@ static bool isGuiTestOption(const std::string& option) {
         "--probe-dump", "--hover", "--click", "--rclick", "--hover-batch", "--hover-move",
         "--shift-wheel", "--ctrl-wheel", "--dump-rgba", "--key", "--focus", "--struct-kw",
         "--func-kw", "--export-node", "--copy-node", "--shot", "--shot-frames", "--hide",
-        "--launch-dyn"
+        "--launch-dyn", "--startup-shot"
     };
     for (const char* candidate : kTestOptions) if (option == candidate) return true;
     return false;
@@ -50,6 +50,7 @@ int parseApplicationOptions(int argc, const std::vector<std::string>& args, Appl
         if (a == "--selftest" && i + 1 < argc) options.selftestPrefab = args[++i];
         else if (a == "--selftest-out" && i + 1 < argc) options.selftestOut = args[++i];
         else if (a == "--print-state") options.devPrintState = true;
+        else if (a == "--startup-shot") options.startupShot = true;
         else if (a == "--inspect-node" && i + 1 < argCount) options.devInspectNode = std::atoi(args[++i].c_str());
         else if (a == "--edit-script" && i + 1 < argCount) options.devEditScript = args[++i];
         else if (a == "--edit-report" && i + 1 < argCount) options.devEditReport = args[++i];
@@ -132,6 +133,10 @@ int parseApplicationOptions(int argc, const std::vector<std::string>& args, Appl
     options.devStructKw = resolveOptionText(options.devStructKw);
     options.devFuncKw = resolveOptionText(options.devFuncKw);
 
+    if (options.startupShot && options.shotPath.empty()) {
+        std::fprintf(stderr, "--startup-shot requires --shot\n");
+        return 2;
+    }
     if (!options.animationBenchmark.empty() && (options.shotPath.empty() || options.devInspectNode < 0)) {
         std::fprintf(stderr,"--animation-benchmark requires --shot and --inspect-node\n");
         return 2;
