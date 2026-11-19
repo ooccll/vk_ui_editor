@@ -633,7 +633,13 @@ static void drawDirectoryResultNode(Application& app, WorkspaceState& st, const 
             st.search.listFocusTarget = st.panels.focusPanel = 1;
         }
         if (ImGui::BeginPopupContextItem("##directory-ctx")) {
-            drawListFileMenu(st, child.absoluteDirectory, true, false);
+            if (ImGui::MenuItem("打开所在目录", nullptr, false, !child.absoluteDirectory.empty())) {
+                const bool opened = openDirNative(child.absoluteDirectory);
+                st.logging.status = (opened ? "已打开目录：" : "打开目录失败：") + child.absoluteDirectory;
+                logLine(st, st.logging.status);
+            }
+            recordUiControl(st, "result-menu-open-directory");
+            drawListFileMenu(st, child.absoluteDirectory, true, true);
             ImGui::EndPopup();
         }
         nodePrefabRowDropTarget(app, st, child.absoluteDirectory, child.path);

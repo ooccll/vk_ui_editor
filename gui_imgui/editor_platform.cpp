@@ -100,9 +100,13 @@ std::string exeDir() {
     return std::filesystem::path(std::wstring(buf, n)).parent_path().u8string();
 }
 
-void openDirNative(const std::string& dir) {
-    const std::wstring w = u8path(dir).wstring();
-    ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+bool openDirNative(const std::string& dir) {
+    auto path = u8path(dir);
+    path.make_preferred();
+    std::error_code ec;
+    if (!std::filesystem::is_directory(path, ec)) return false;
+    const auto result = ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(result) > 32;
 }
 
 void runGame(WorkspaceState& st) {
