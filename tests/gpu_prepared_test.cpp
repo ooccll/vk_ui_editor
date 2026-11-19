@@ -126,6 +126,33 @@ int main(int argc,char** argv) {
                       "streamed PNG preserves RGBA and original document dimensions");
             }
             {
+                auto small=options;small.canvasWidth=small.canvasHeight=16;small.showBackground=true;
+                pr::Node mask;mask.width=mask.height=8;
+                ordered_json maskData={{"_enabled",true},{"_type",0}};
+                pr::Comp maskComponent;maskComponent.type="cc.Mask";maskComponent.data=&maskData;
+                maskComponent.owner=&mask;mask.comps.push_back(maskComponent);
+                pr::Node content;content.parent=&mask;content.width=content.height=16;
+                content.externalImage=std::make_shared<pr::Image>(1,1,220,40,10,255);
+                mask.children.push_back(&content);
+                GpuPreview display(device,context);
+                for(double scale:{1.,.5}) for(int center:{-4,20}) {
+                    mask.worldAnchorX=content.worldAnchorX=center;
+                    mask.worldAnchorY=content.worldAnchorY=16-center;
+                    GpuPreview::View view{-12,-12,40,40,scale,true};
+                    check(display.render(&mask,*index,atlas,small,stats,error,&view),error);
+                    pr::Image pixels;check(display.readback(pixels,error),error);
+                    auto pixel=[&](int x,int y){return pixels.at(int((x+12)*scale),int((y+12)*scale));};
+                    check(pixel(center,center)[0]==220 && pixel(center,center)[3]==255,"content outside the logical canvas");
+                    check(pixel(center+5,center)[3]==0,"component mask still clips the oversized child");
+                    check(pixel(8,8)[0]==30 && pixel(8,8)[3]==255 && pixel(-10,8)[3]==0,"background covers only the canvas");
+                    auto packet=GpuPreview::prepare(&mask,*index,atlas,small,stats,error,size_t(-1),nullptr,&view);
+                    check(bool(packet),error);check(display.beginPrepared(packet,error),error);
+                    while(display.preparedPending())check(display.stepPrepared(error,4)!=GpuPreview::PrepareStep::Failed,error);
+                    pr::Image replay;check(display.readback(replay,error),error);
+                    check(replay.pixels==pixels.pixels,"prepared off-canvas display matches immediate render");
+                }
+            }
+            {
                 pr::Node background; background.idx=-100;background.width=20000;background.height=128;
                 background.worldAnchorX=10000;background.worldAnchorY=64;
                 background.externalImage=std::make_shared<pr::Image>(2,2,40,80,120,255);

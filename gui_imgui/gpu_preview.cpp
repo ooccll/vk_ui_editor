@@ -194,6 +194,9 @@ struct ViewTransform {
     GpuPreview::View view;
     int logicalWidth=0,logicalHeight=0,width=0,height=0,projectionWidth=0,projectionHeight=0;
     double scaleX=1,scaleY=1,cameraX=0,cameraY=0,originX=0,originY=0;
+    bool insideCanvas() const {
+        return view.x>=0 && view.y>=0 && view.x+view.width<=logicalWidth && view.y+view.height<=logicalHeight;
+    }
 };
 bool configureView(const pr::RenderOptions& options,const GpuPreview::View* request,
                    ViewTransform& result,std::string& error) {
@@ -205,9 +208,10 @@ bool configureView(const pr::RenderOptions& options,const GpuPreview::View* requ
     result.view=request?*request:GpuPreview::View{0,0,double(result.logicalWidth),double(result.logicalHeight),
         GpuPreview::needsViewport(options)?std::min(1.,2048./std::max(result.logicalWidth,result.logicalHeight)):1.};
     auto& view=result.view;
-    if(!std::isfinite(view.x)||!std::isfinite(view.y)||!std::isfinite(view.width)||!std::isfinite(view.height)||
-       !std::isfinite(view.pixelScale)||view.x<0||view.y<0||view.width<=0||view.height<=0||
-       view.x+view.width>result.logicalWidth||view.y+view.height>result.logicalHeight||view.pixelScale<=0||view.pixelScale>1) {
+    const double right=view.x+view.width,bottom=view.y+view.height;
+    if(!std::isfinite(view.x)||!std::isfinite(view.y)||!std::isfinite(right)||!std::isfinite(bottom)||
+       right<=view.x||bottom<=view.y||!std::isfinite(view.pixelScale)||view.pixelScale<=0||view.pixelScale>1||
+       (!view.allowOutsideCanvas&&!result.insideCanvas())) {
         error="无效的 GPU 可见区域";return false;
     }
     const double physicalWidth=std::ceil(view.width*view.pixelScale),physicalHeight=std::ceil(view.height*view.pixelScale);
@@ -216,7 +220,7 @@ bool configureView(const pr::RenderOptions& options,const GpuPreview::View* requ
     }
     result.width=std::max(1,int(physicalWidth));result.height=std::max(1,int(physicalHeight));
     result.scaleX=result.width/view.width;result.scaleY=result.height/view.height;
-    if(result.scaleX==1&&result.scaleY==1) {
+    if(result.scaleX==1&&result.scaleY==1&&result.insideCanvas()) {
         // Keep one projection across export tiles where possible. Integer
         // viewport offsets retain the original document's pixel grid.
         result.projectionWidth=std::min(result.logicalWidth,8192);
@@ -226,6 +230,8 @@ bool configureView(const pr::RenderOptions& options,const GpuPreview::View* requ
         if(view.x+view.width>result.cameraX+result.projectionWidth)result.cameraX=view.x;
         if(view.y+view.height>result.cameraY+result.projectionHeight)result.cameraY=view.y;
     } else {
+        // A display view may cross the document edges, including at 1:1. Its
+        // entire target must fit in the projection or D3D clips the geometry.
         result.projectionWidth=result.width;result.projectionHeight=result.height;
         result.cameraX=view.x;result.cameraY=view.y;
     }
@@ -607,6 +613,25 @@ struct GpuPreview::Impl {
         const double x=activeView.originX-activeView.projectionWidth*.5;
         const double y=activeView.originY-activeView.projectionHeight*.5;
         return r>=x&&b>=y&&l<x+activeView.width&&t<y+activeView.height;
+    }
+    bool drawBackground() {
+        const std::array<float,4> color={30/255.f,30/255.f,35/255.f,1};
+        const bool coversView=options->showBackground && activeView.insideCanvas();
+        const std::array<float,4> clear=coversView ? color : std::array<float,4>{};
+        if (recording) std::copy(clear.begin(),clear.end(),recording->background);
+        else ctx->ClearRenderTargetView(target->rtv,clear.data());
+        if (!options->showBackground || coversView) return true;
+
+        const auto& view=activeView.view;
+        const double left=std::max(0.,view.x), top=std::max(0.,view.y);
+        const double right=std::min(double(activeView.logicalWidth),view.x+view.width);
+        const double bottom=std::min(double(activeView.logicalHeight),view.y+view.height);
+        if (right<=left || bottom<=top) return true;
+        Transform rect{activeView.scaleX,0,0,activeView.scaleY,
+            (left-activeView.cameraX)*activeView.scaleX,(top-activeView.cameraY)*activeView.scaleY};
+        Parameters parameters;
+        std::copy(color.begin(),color.end(),parameters.tint);
+        return draw(quad(rect,0,0,right-left,bottom-top),white.get(),nullptr,parameters,1,0);
     }
     bool nodeSprite(pr::Node& n,Texture* clip,double opacity,const Transform& m) {
         auto* comp=n.sprite(); if (!comp || !options->sprites || n.width<=0 || n.height<=0) return true;
@@ -1080,12 +1105,10 @@ struct GpuPreview::Impl {
         // Rendering happens before ImGui's backend, which restores its own state.
         // Unbind all preview resources before binding the texture as a target.
         ID3D11ShaderResourceView* empty[2]={};ctx->PSSetShaderResources(0,2,empty);
-        const float bg[4]={o.showBackground?30/255.f:0,o.showBackground?30/255.f:0,o.showBackground?35/255.f:0,o.showBackground?1.f:0};
-        ctx->ClearRenderTargetView(target->rtv,bg);
         bindPipeline();
         startTimer();
         externalUsed.clear();
-        const bool ok=node(*root,nullptr,1,0);
+        const bool ok=drawBackground() && node(*root,nullptr,1,0);
         for (auto it=externalTextures.begin();it!=externalTextures.end();) {
             if (!externalUsed.count(it->first)) it=externalTextures.erase(it); else ++it;
         }
@@ -1129,15 +1152,11 @@ std::shared_ptr<const GpuPreview::PreparedFrame> GpuPreview::prepare(
     recorder.assetIndex=&index;recorder.atlas=&atlas;recorder.options=&options;recorder.stats=&stats;
     recorder.target=recorder.makeTexture(recorder.activeView.width,recorder.activeView.height,nullptr,true);
     pr::Image pixel(1,1,255,255,255,255);recorder.white=recorder.makeTexture(1,1,&pixel);
-    if (!recorder.target || !recorder.white || !recorder.node(*root,nullptr,1,0)) {
+    if (!recorder.target || !recorder.white || !recorder.drawBackground() || !recorder.node(*root,nullptr,1,0)) {
         if (budgetExceeded) *budgetExceeded=recorder.recordingBudgetExceeded;
         error=recorder.failure.empty()?"GPU 画面准备失败":recorder.failure;return {};
     }
     result->target=recorder.target->recordedId;
-    if (options.showBackground) {
-        result->background[0]=result->background[1]=30/255.f;
-        result->background[2]=35/255.f;result->background[3]=1;
-    }
     return result;
 }
 size_t GpuPreview::preparedBytes(const PreparedFrame& frame) {

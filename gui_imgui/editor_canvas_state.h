@@ -89,6 +89,7 @@ struct CanvasState {
     float guideDragPosition = 0.0f;
     int guideHoverAxis = 0;             // 悬停中的线：1=水平线，2=垂直线，0=无
     int guideHoverIndex = -1;
+    bool clipToCanvas = false;
     // 线框/名称：本版为**画布叠加**（近似），不进入渲染图、不影响保存/导出（见 README 差异段）
     bool showWireframe = false; // chk_wireframe
     bool showNames = false;     // chk_names

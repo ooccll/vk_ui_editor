@@ -10,8 +10,12 @@ class GpuPreview {
 public:
     struct View {
         double x=0,y=0,width=0,height=0,pixelScale=1;
+        // Editor display views can extend beyond the logical canvas in any direction.
+        // Export tiles and document pixel queries use the bounded default.
+        bool allowOutsideCanvas=false;
         bool operator==(const View& other) const {
-            return x==other.x&&y==other.y&&width==other.width&&height==other.height&&pixelScale==other.pixelScale;
+            return x==other.x&&y==other.y&&width==other.width&&height==other.height&&
+                pixelScale==other.pixelScale&&allowOutsideCanvas==other.allowOutsideCanvas;
         }
     };
     static bool needsViewport(const pr::RenderOptions& options);

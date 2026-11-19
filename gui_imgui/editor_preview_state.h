@@ -29,6 +29,7 @@ struct PreviewState {
     // 增量重绘基准：上一次成功渲染时各节点的屏幕包围盒（Node::idx → 闭区间像素盒）。
     // 节点几何变化（含 Widget/同级联动位移）通过它与本次布局结果逐一比对得到脏区。
     std::map<int, NodeScreenRect> lastNodeRects;
+    NodeScreenRect contentBounds; // 含参考图、文字外扩与 Lua 注入节点的文档像素范围
 
     // 当前渲染结果
     bool hasImage = false;
@@ -36,6 +37,7 @@ struct PreviewState {
     ID3D11ShaderResourceView* srv = nullptr;
     std::unique_ptr<GpuPreview> gpuPreview;
     bool gpuFrame = false;
+    GpuPreview::View cpuView; // 空表示纹理为整张设计画布，lastImage 始终保留整图
     bool previewPixelsStale = false;
     std::string gpuFallbackReason;
     std::string gpuViewError;

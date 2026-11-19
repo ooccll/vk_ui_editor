@@ -10,12 +10,9 @@
 
 namespace editor {
 
-static void uploadImage(Application& app, WorkspaceState& st, const pr::Image& image, const NodeScreenRect* dirty = nullptr);
 static bool forceFullPreview();
 static NodeScreenRect subtreeScreenBounds(const pr::Node& node, const pr::Viewport& vp);
 static bool subtreeHasInvertedMask(pr::Node& node);
-static void collectNodeRects(const pr::Node& node, const pr::Viewport& vp,
-                      const std::map<int, pr::Node*>& byIdx, std::map<int, NodeScreenRect>& out);
 
 void invalidateResourcePreviews(Application& app, WorkspaceState& fallback, bool keepActivePicker) {
     pr::AssetIndex::invalidateAll();
@@ -42,14 +39,14 @@ void releaseTexture(WorkspaceState& st) {
     if (st.preview.tex) { st.preview.tex->Release(); st.preview.tex = nullptr; }
     st.preview.hasImage = false;
     st.preview.gpuFrame = false;
+    st.preview.cpuView = {};
     st.preview.previewPixelsStale = false;
 }
 
 bool ensurePreviewPixels(WorkspaceState& st) {
     if (!st.preview.previewPixelsStale) return true;
     std::string error;
-    const bool large=GpuPreview::needsViewport(st.preview.previewRenderOptions);
-    const bool read=st.preview.gpuPreview && (large
+    const bool read=st.preview.gpuPreview && (!displaysFullCanvas(st.preview)
         ? st.preview.previewTree && st.preview.visualProbeIndex && st.preview.visualProbeAtlas &&
           st.preview.gpuPreview->renderImage(st.preview.previewTree->root,*st.preview.visualProbeIndex,*st.preview.visualProbeAtlas,
               st.preview.previewRenderOptions,st.preview.lastImage,error)
@@ -72,16 +69,18 @@ void previewPremultipliedBlend(const ImDrawList*, const ImDrawCmd* cmd) {
     renderer->bindPresentationBlend();
 }
 
-static void uploadImage(Application& app, WorkspaceState& st, const pr::Image& image, const NodeScreenRect* dirty) {
-    if (image.empty()) { releaseTexture(st); return; }
+static bool uploadImage(Application& app, WorkspaceState& st, const pr::Image& image, const NodeScreenRect* dirty = nullptr) {
+    if (image.empty()) return false;
+    D3D11_TEXTURE2D_DESC existing{};
+    if (st.preview.tex && !st.preview.gpuFrame) st.preview.tex->GetDesc(&existing);
+    const bool sameSize = existing.Width == image.width && existing.Height == image.height;
     // 增量：尺寸未变且已有纹理时，只把脏区写回 GPU，避免重建整张纹理并整幅上传。
-    if (dirty != nullptr && st.preview.tex != nullptr && st.preview.hasImage &&
-        st.preview.imgW == image.width && st.preview.imgH == image.height) {
+    if (dirty && sameSize && st.preview.cpuView.width == 0) {
         const int x0 = std::max(0, std::min(dirty->x0, image.width));
         const int x1 = std::max(0, std::min(dirty->x1, image.width));
         const int y0 = std::max(0, std::min(dirty->y0, image.height));
         const int y1 = std::max(0, std::min(dirty->y1, image.height));
-        if (x1 <= x0 || y1 <= y0) return;
+        if (x1 <= x0 || y1 <= y0) return true;
         D3D11_BOX box{};
         box.left = static_cast<UINT>(x0);
         box.top = static_cast<UINT>(y0);
@@ -92,18 +91,15 @@ static void uploadImage(Application& app, WorkspaceState& st, const pr::Image& i
         const uint8_t* src = image.pixels.data() +
                              (static_cast<size_t>(y0) * image.width + x0) * 4;
         app.platform.context->UpdateSubresource(st.preview.tex, 0, &box, src, static_cast<UINT>(image.width) * 4, 0);
-        st.canvas.fitPending = false;   // 尺寸未变，无需重新适配视图
-        return;
+        return true;
     }
     // 尺寸未变且已有纹理时，沿用旧纹理整幅覆盖，避免重复 CreateTexture2D/创建 SRV
     // （同一会话内连续打开不同文件通常尺寸不变，几乎总能命中）。
-    if (st.preview.tex != nullptr && st.preview.hasImage && st.preview.imgW == image.width && st.preview.imgH == image.height) {
+    if (sameSize) {
         app.platform.context->UpdateSubresource(st.preview.tex, 0, nullptr, image.pixels.data(),
                                  static_cast<UINT>(image.width) * 4, 0);
-        st.canvas.fitPending = true;   // 与全量路径一致：新文档仍需按尺寸适配视图
-        return;
+        return true;
     }
-    releaseTexture(st);
     D3D11_TEXTURE2D_DESC td{};
     td.Width = static_cast<UINT>(image.width);
     td.Height = static_cast<UINT>(image.height);
@@ -116,19 +112,73 @@ static void uploadImage(Application& app, WorkspaceState& st, const pr::Image& i
     D3D11_SUBRESOURCE_DATA sd{};
     sd.pSysMem = image.pixels.data();
     sd.SysMemPitch = static_cast<UINT>(image.width) * 4;
-    if (FAILED(app.platform.device->CreateTexture2D(&td, &sd, &st.preview.tex))) return;
+    ID3D11Texture2D* texture = nullptr;
+    if (FAILED(app.platform.device->CreateTexture2D(&td, &sd, &texture))) return false;
     D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
     sv.Format = td.Format;
     sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     sv.Texture2D.MipLevels = 1;
-    if (FAILED(app.platform.device->CreateShaderResourceView(st.preview.tex, &sv, &st.preview.srv))) {
-        releaseTexture(st);
-        return;
+    ID3D11ShaderResourceView* srv = nullptr;
+    if (FAILED(app.platform.device->CreateShaderResourceView(texture, &sv, &srv))) {
+        texture->Release();
+        return false;
     }
-    st.preview.imgW = image.width;
-    st.preview.imgH = image.height;
-    st.preview.hasImage = true;
-    st.canvas.fitPending = true;
+    if (st.preview.tex) st.preview.tex->Release();
+    if (st.preview.srv) st.preview.srv->Release();
+    st.preview.tex = texture;
+    st.preview.srv = srv;
+    return true;
+}
+
+GpuPreview::View displayedPreviewRect(const PreviewState& p) {
+    if (p.gpuFrame) return p.gpuPreview->viewRect();
+    if (p.cpuView.width > 0) return p.cpuView;
+    return {0, 0, double(p.imgW), double(p.imgH), 1};
+}
+
+static bool isFullCanvas(const PreviewState& p, const GpuPreview::View& view) {
+    return view.x == 0 && view.y == 0 && view.width == p.imgW && view.height == p.imgH && view.pixelScale == 1;
+}
+
+bool displaysFullCanvas(const PreviewState& p) {
+    return isFullCanvas(p, displayedPreviewRect(p));
+}
+
+bool setPreviewView(Application& app, WorkspaceState& st, const GpuPreview::View& view, std::string& error) {
+    auto& p = st.preview;
+    if (view == displayedPreviewRect(p)) return true;
+    pr::RenderStats stats;
+    if (p.gpuFrame) {
+        if (!p.gpuPreview->render(p.previewTree->root, *p.visualProbeIndex, *p.visualProbeAtlas,
+                                  p.previewRenderOptions, stats, error, &view)) return false;
+        if (p.tex != p.gpuPreview->texture()) {
+            p.tex->Release();
+            p.srv->Release();
+            p.tex = p.gpuPreview->texture();
+            p.srv = p.gpuPreview->view();
+            p.tex->AddRef();
+            p.srv->AddRef();
+        }
+        return true;
+    }
+    const bool full = isFullCanvas(p, view);
+    pr::Image pixels;
+    if (!full) {
+        pr::Viewport vp;
+        vp.imgW = int(std::round(view.width * view.pixelScale));
+        vp.imgH = int(std::round(view.height * view.pixelScale));
+        vp.scale = p.previewRenderOptions.scale * view.pixelScale;
+        vp.offsetX = -view.x * view.pixelScale;
+        vp.offsetY = vp.imgH + (view.y - p.imgH) * view.pixelScale;
+        if (!pr::renderPreview(p.previewTree->root, *p.visualProbeIndex, *p.visualProbeAtlas,
+                               p.previewRenderOptions, pixels, stats, error, &vp)) return false;
+    }
+    if (!uploadImage(app, st, full ? p.lastImage : pixels)) {
+        error = "预览纹理上传失败";
+        return false;
+    }
+    p.cpuView = full ? GpuPreview::View{} : view;
+    return true;
 }
 
 // 诊断开关（不改默认行为）：置 PREFAB_FORCE_FULL_PREVIEW=1 时属性编辑也走全量重绘，
@@ -173,15 +223,22 @@ static bool subtreeHasInvertedMask(pr::Node& node) {
 // 收集主树每个节点的屏幕包围盒（Node::idx → 盒），供下一帧做几何 diff。
 // 只记录 byIdx 中确有同一指针的节点，避免与注入子树（另一个 PrefabTree）的 idx 撞号。
 
-static void collectNodeRects(const pr::Node& node, const pr::Viewport& vp,
-                      const std::map<int, pr::Node*>& byIdx, std::map<int, NodeScreenRect>& out) {
-    const auto it = byIdx.find(node.idx);
-    if (it != byIdx.end() && it->second == &node) {
-        NodeScreenRect r;
-        pr::nodeScreenBounds(node, vp, r.x0, r.y0, r.x1, r.y1);
-        out[node.idx] = r;
+void collectPreviewRects(const pr::Node& node, const pr::Viewport& vp, const std::map<int, pr::Node*>& byIdx,
+                         std::map<int, NodeScreenRect>& nodes, NodeScreenRect& bounds, bool dynamicRoot) {
+    NodeScreenRect r;
+    pr::nodeScreenBounds(node, vp, r.x0, r.y0, r.x1, r.y1);
+    // 空容器参与选取和几何差异检测，但其尺寸无需扩展渲染纹理。动态根自身可绘制填充/边框。
+    if (dynamicRoot || node.externalImage || std::any_of(node.comps.begin(), node.comps.end(), [](const pr::Comp& c) {
+            return c.type == "cc.Sprite" || c.type == "cc.Label" || c.type == "cc.RichText" || c.type == "cc.SFX";
+        })) {
+        bounds.x0 = std::min(bounds.x0, r.x0); bounds.x1 = std::max(bounds.x1, r.x1);
+        bounds.y0 = std::min(bounds.y0, r.y0); bounds.y1 = std::max(bounds.y1, r.y1);
     }
-    for (const pr::Node* child : node.children) collectNodeRects(*child, vp, byIdx, out);
+    const auto it = byIdx.find(node.idx);
+    if (it != byIdx.end() && it->second == &node) nodes[node.idx] = r;
+    for (const auto* child : node.children) collectPreviewRects(*child, vp, byIdx, nodes, bounds);
+    for (const auto& child : node.dynamicChildren)
+        if (child.node) collectPreviewRects(*child.node, vp, byIdx, nodes, bounds, true);
 }
 
 namespace {
@@ -600,7 +657,8 @@ void preparePreviewSfxFrame(Application& app, WorkspaceState& st, PreviewRenderF
 
 void calculatePreviewDirtyRegion(Application& app, WorkspaceState& st, PreviewRenderFrame& frame, bool allowIncremental) {
     frame.nodeRects = std::map<int, NodeScreenRect>{};
-    collectNodeRects(*frame.tree->root, frame.vp, frame.tree->byIdx, frame.nodeRects);
+    st.preview.contentBounds = {};
+    collectPreviewRects(*frame.tree->root, frame.vp, frame.tree->byIdx, frame.nodeRects, st.preview.contentBounds);
 
     // 增量重绘判定：仅属性编辑（allowIncremental）且各项前提成立时走局部重绘。
     frame.incremental = false;
@@ -664,8 +722,9 @@ bool renderPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFrame
         if (!st.preview.gpuPreview) st.preview.gpuPreview = std::make_unique<GpuPreview>(app.platform.device,app.platform.context);
         std::string gpuError;
         const auto view=st.preview.gpuPreview->viewRect();
-        const bool keepView=GpuPreview::needsViewport(frame.ro)&&frame.sameDocument&&st.preview.gpuFrame&&
-            st.preview.imgW==frame.vp.imgW&&st.preview.imgH==frame.vp.imgH&&view.width>0&&view.height>0;
+        const bool keepView=frame.sameDocument&&st.preview.gpuFrame&&
+            st.preview.imgW==frame.vp.imgW&&st.preview.imgH==frame.vp.imgH&&view.width>0&&view.height>0&&
+            (GpuPreview::needsViewport(frame.ro) || !isFullCanvas(st.preview, view));
         frame.gpuRendered = st.preview.gpuPreview->render(frame.tree->root,(*frame.indexRef),(*frame.atlas),frame.ro,frame.stats,gpuError,
             keepView?&view:nullptr);
         if (frame.gpuRendered) {
@@ -697,7 +756,12 @@ bool renderPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFrame
             logLine(st,"[错误] 渲染失败："+frame.err); return false;
         }
         if (st.preview.gpuFrame) releaseTexture(st);
-        uploadImage(app, st,*target,frame.incremental?&frame.dirty:nullptr);
+        if (!uploadImage(app, st, *target, frame.incremental ? &frame.dirty : nullptr)) {
+            frame.err = "预览纹理上传失败"; logLine(st, frame.err); return false;
+        }
+        st.preview.cpuView = {};
+        st.preview.imgW = target->width; st.preview.imgH = target->height;
+        st.preview.hasImage = true; st.canvas.fitPending = !frame.sameDocument;
         st.preview.gpuFrame=false; st.preview.previewPixelsStale=false;
     }
     return true;

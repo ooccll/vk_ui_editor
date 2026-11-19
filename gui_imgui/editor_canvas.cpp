@@ -170,8 +170,11 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
             if (st.editDocument->hasDocument()) renderPrefab(app, st, st.currentAbs);
         }
         recordUiControl(st, "preview-lua-widgets");
+        if (drawCheckbox("超出画布裁剪", &st.canvas.clipToCanvas)) saveGuiState(app, st);
+        recordUiControl(st, "display-clip-to-canvas");
         // 线框/名称是画布叠加（不重渲染，勾选即时生效）
         drawCheckbox("显示线框", &st.canvas.showWireframe);
+        recordUiControl(st, "preview-wireframe");
         drawCheckbox("显示节点名", &st.canvas.showNames);
         const bool pickModeChanged = drawCheckbox("优先选可见渲染节点", &st.selection.preferVisibleRenderable);
         recordUiControl(st, "preview-prefer-visible-renderable");
@@ -213,8 +216,8 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
     }
     recordUiControl(st, "preview-display-options");
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 显示线框 / 显示节点名 / 优先选可见渲染节点 /\n"
-                          "显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 / 内容包围盒居中");
+        ImGui::SetTooltip("预览显示开关：Lua 动态Widget / 超出画布裁剪 / 显示线框 / 显示节点名 /\n"
+                          "优先选可见渲染节点 / 显示文字 / 显示背景图 / 渲染精灵 / 根节点坐标生效 / 内容包围盒居中");
     ImGui::SameLine();
     auto drawCanvasSizeControl = [&]() {
     if (customCanvasSize) {
@@ -477,7 +480,10 @@ void updateCanvasGuides(Application& app, WorkspaceState& st, CanvasFrame& frame
     auto& imgOrg = frame.imgOrg;
     auto& moveInteraction = frame.moveInteraction;
     auto& guideInteraction = frame.guideInteraction;
-    moveInteraction = updateMoveGizmo(app, st, imgOrg, viewPos, viewMax, hovered);
+    const ImVec2 canvasEnd(imgOrg.x + st.preview.imgW * st.canvas.zoom, imgOrg.y + st.preview.imgH * st.canvas.zoom);
+    moveInteraction = updateMoveGizmo(app, st, imgOrg,
+        st.canvas.clipToCanvas ? ImMax(viewPos, imgOrg) : viewPos,
+        st.canvas.clipToCanvas ? ImMin(viewMax, canvasEnd) : viewMax, hovered);
     guideInteraction = moveInteraction;
     if (st.canvas.showRuler && !moveInteraction) {
         // 辅助线命中检测：基准为图像原点 imgOrg（与标尺刻度、图像绘制一致）。
@@ -602,8 +608,9 @@ void updateCanvasSelection(WorkspaceState& st, CanvasFrame& frame) {
         // 命中动态控件时清空节点悬停候选）
         const float dx = (mouse.x - imgOrg.x) / st.canvas.zoom;
         const float dy = (mouse.y - imgOrg.y) / st.canvas.zoom;
+        const bool pickVisible = !st.canvas.clipToCanvas || (dx >= 0 && dy >= 0 && dx < st.preview.imgW && dy < st.preview.imgH);
         st.canvas.dynHoverCands.clear();
-        for (int i = static_cast<int>(st.canvas.dynGeom.size()) - 1; i >= 0; i--) {
+        for (int i = static_cast<int>(st.canvas.dynGeom.size()) - 1; pickVisible && i >= 0; i--) {
             const DynGeom& g = st.canvas.dynGeom[i];
             if (g.r <= g.l || g.b <= g.t) continue;
             if (dx < g.l || dx > g.r || dy < g.t || dy > g.b) continue;
@@ -623,7 +630,7 @@ void updateCanvasSelection(WorkspaceState& st, CanvasFrame& frame) {
         if (!dynHovered) {
             std::vector<int> cands;
             int preferred = -1;
-            collectHitsAt(st, dx, dy, cands, preferred);
+            if (pickVisible) collectHitsAt(st, dx, dy, cands, preferred);
             // 候选列表变化才把悬停索引重置到「默认项」（原版语义）
             bool changed = (cands.size() != st.selection.hoverCands.size());
             for (size_t k = 0; !changed && k < cands.size(); k++) {
@@ -727,6 +734,7 @@ void drawCanvasOverlays(Application& app, WorkspaceState& st, CanvasFrame& frame
     auto& moveInteraction = frame.moveInteraction;
     auto& previewSelectionPath = overlay.previewSelectionPath;
     // 线框/名称叠加（近似；不影响渲染图与导出），画在高亮框之下
+    if (st.canvas.clipToCanvas) dl->PushClipRect(overlay.previewClipMin, overlay.previewClipMax, true);
 
     if (st.canvas.showWireframe || st.canvas.showNames || st.preview.injectLua) {
         OverlayStats overlayStats;
@@ -814,6 +822,7 @@ void drawCanvasOverlays(Application& app, WorkspaceState& st, CanvasFrame& frame
     }
     // 选中节点与当前悬停节点之间的控件/视觉测距，叠加在高亮框之上。
     if (!moveInteraction) drawMeasurementOverlay(app, st, dl, imgOrg, st.canvas.zoom);
+    if (st.canvas.clipToCanvas) dl->PopClipRect();
     if (st.canvas.guides->visible) {
         const ImU32 guideColor = IM_COL32(0x38, 0xb8, 0xff, 0xff);
         const ImU32 guideHoverColor = IM_COL32(0x7f, 0xe0, 0xff, 0xff);
@@ -866,7 +875,9 @@ void drawCanvasOverlays(Application& app, WorkspaceState& st, CanvasFrame& frame
             hoverLabel(badge);
         }
     }
+    if (st.canvas.clipToCanvas) dl->PushClipRect(overlay.previewClipMin, overlay.previewClipMax, true);
     drawMoveGizmo(app, st, dl, imgOrg);
+    if (st.canvas.clipToCanvas) dl->PopClipRect();
 }
 
 void drawCanvasRulers(Application& app, WorkspaceState& st, CanvasFrame& frame, ImDrawList* dl) {
@@ -950,6 +961,36 @@ void drawCanvasRulers(Application& app, WorkspaceState& st, CanvasFrame& frame, 
     }
 }
 
+GpuPreview::View visiblePreviewRegion(const WorkspaceState& st, const CanvasFrame& frame, ImVec2 origin) {
+    const auto& p = st.preview;
+    const double zoom = st.canvas.zoom;
+    const GpuPreview::View full{0, 0, double(p.imgW), double(p.imgH), 1};
+    const bool large = p.gpuFrame && GpuPreview::needsViewport(p.previewRenderOptions);
+    if (st.canvas.clipToCanvas && !large) return full;
+
+    const auto& bounds = p.contentBounds;
+    const double left = st.canvas.clipToCanvas ? 0 : std::min(0, bounds.x0);
+    const double top = st.canvas.clipToCanvas ? 0 : std::min(0, bounds.y0);
+    const double right = st.canvas.clipToCanvas ? p.imgW : std::max(double(p.imgW), double(bounds.x1) + 1);
+    const double bottom = st.canvas.clipToCanvas ? p.imgH : std::max(double(p.imgH), double(bounds.y1) + 1);
+    const double x = std::max(left, std::floor((frame.viewPos.x - origin.x) / zoom));
+    const double y = std::max(top, std::floor((frame.viewPos.y - origin.y) / zoom));
+    const double endX = std::min(right, std::ceil((frame.viewMax.x - origin.x) / zoom));
+    const double endY = std::min(bottom, std::ceil((frame.viewMax.y - origin.y) / zoom));
+    if (endX <= x || endY <= y) return {};
+    const bool outside = x < 0 || y < 0 || endX > p.imgW || endY > p.imgH;
+    if (!outside && !large) return full;
+
+    GpuPreview::View view{x, y, endX - x, endY - y, 1, outside};
+    // 普通预览沿用文档原始像素精度。远处节点或大画布只按屏幕需要的分辨率取样。
+    if (large || view.width > 4096 || view.height > 4096) view.pixelScale = std::min(1., zoom);
+    if (!p.gpuFrame && view.pixelScale < 1) {
+        view.width = std::ceil(view.width * view.pixelScale) / view.pixelScale;
+        view.height = std::ceil(view.height * view.pixelScale) / view.pixelScale;
+    }
+    return view;
+}
+
 void drawCanvasContent(Application& app, WorkspaceState& st, CanvasFrame& frame, CanvasOverlayState& overlay) {
     auto& canvasPos = frame.canvasPos;
     auto& canvasSize = frame.canvasSize;
@@ -972,42 +1013,33 @@ void drawCanvasContent(Application& app, WorkspaceState& st, CanvasFrame& frame,
         const float h = st.preview.imgH * st.canvas.zoom;
         const ImVec2 p0(viewCenter.x + st.canvas.pan.x - w * 0.5f,
                         viewCenter.y + st.canvas.pan.y - h * 0.5f);
-        if(st.preview.gpuFrame&&st.preview.gpuPreview&&GpuPreview::needsViewport(st.preview.previewRenderOptions)&&
-           !st.preview.previewInvalidated&&st.preview.previewTree&&st.preview.visualProbeIndex&&st.preview.visualProbeAtlas) {
-            const double x=std::max(0.,std::floor(double(viewPos.x-p0.x)/st.canvas.zoom));
-            const double y=std::max(0.,std::floor(double(viewPos.y-p0.y)/st.canvas.zoom));
-            const double right=std::min(double(st.preview.imgW),std::ceil(double(viewMax.x-p0.x)/st.canvas.zoom));
-            const double bottom=std::min(double(st.preview.imgH),std::ceil(double(viewMax.y-p0.y)/st.canvas.zoom));
-            if(right>x&&bottom>y) {
-                GpuPreview::View wanted{x,y,right-x,bottom-y,std::min(1.,double(st.canvas.zoom))};
-                if(!(wanted==st.preview.gpuPreview->viewRect())) {
-                    pr::RenderStats stats;std::string error;
-                    if(st.preview.gpuPreview->render(st.preview.previewTree->root,*st.preview.visualProbeIndex,*st.preview.visualProbeAtlas,
-                        st.preview.previewRenderOptions,stats,error,&wanted)) {
-                        if(st.preview.srv)st.preview.srv->Release();if(st.preview.tex)st.preview.tex->Release();
-                        st.preview.tex=st.preview.gpuPreview->texture();st.preview.tex->AddRef();
-                        st.preview.srv=st.preview.gpuPreview->view();st.preview.srv->AddRef();
-                        st.preview.gpuViewError.clear();
-                    } else if(st.preview.gpuViewError!=error) {
-                        st.preview.gpuViewError=error;logLine(st,"[GPU] 可见区域绘制失败: "+error);
-                    }
-                }
+        const auto wanted = visiblePreviewRegion(st, frame, p0);
+        if (wanted.width > 0 && !st.preview.previewInvalidated && st.preview.previewTree &&
+            st.preview.visualProbeIndex && st.preview.visualProbeAtlas) {
+            std::string error;
+            if (setPreviewView(app, st, wanted, error)) st.preview.gpuViewError.clear();
+            else if (error != st.preview.gpuViewError) {
+                st.preview.gpuViewError = error;
+                logLine(st, "可见区域绘制失败：" + error);
             }
         }
-        if (st.preview.gpuFrame) dl->AddCallback(previewPremultipliedBlend,st.preview.gpuPreview.get());
-        if(st.preview.gpuFrame&&st.preview.gpuPreview) {
-            const auto region=st.preview.gpuPreview->viewRect();
-            const ImVec2 from(p0.x+float(region.x*st.canvas.zoom),p0.y+float(region.y*st.canvas.zoom));
-            dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.preview.srv)),from,
-                ImVec2(from.x+float(region.width*st.canvas.zoom),from.y+float(region.height*st.canvas.zoom)));
-        } else dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.preview.srv)),p0,ImVec2(p0.x+w,p0.y+h));
-        if (st.preview.gpuFrame) dl->AddCallback(ImDrawCallback_ResetRenderState,nullptr);
+        if (st.canvas.clipToCanvas) dl->PushClipRect(p0, ImVec2(p0.x + w, p0.y + h), true);
+        if (wanted.width > 0) {
+            const auto region = displayedPreviewRect(st.preview);
+            const ImVec2 from(p0.x + float(region.x * st.canvas.zoom), p0.y + float(region.y * st.canvas.zoom));
+            const ImVec2 to(from.x + float(region.width * st.canvas.zoom), from.y + float(region.height * st.canvas.zoom));
+            if (st.preview.gpuFrame) dl->AddCallback(previewPremultipliedBlend, st.preview.gpuPreview.get());
+            dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.preview.srv)), from, to);
+            if (st.preview.gpuFrame) dl->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
+        }
         // 树在画布之后处理输入，留住实际图像变换和裁剪区，供当帧补画悬停框。
         previewDrawList = dl;
         previewOrigin = p0;
         previewZoom = st.canvas.zoom;
         previewClipMin = dl->GetClipRectMin();
         previewClipMax = dl->GetClipRectMax();
+        if (st.canvas.clipToCanvas) dl->PopClipRect();
+        frame.imgOrg = p0;
         reportCanvasHoverBatch(st, frame);
         drawCanvasOverlays(app, st, frame, dl, overlay);
         dl->PopClipRect();

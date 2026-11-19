@@ -6,6 +6,7 @@
 #include "editor_log.h"
 #include "editor_selection.h"
 #include "editor_export.h"
+#include "editor_preview.h"
 #include "editor_edit_actions.h"
 #include "editor_ai_controller.h"
 #include "editor_reference.h"
@@ -38,10 +39,13 @@ void savePng(Application& app, WorkspaceState& st) {
 }
 bool savePreviewPng(Application& app, WorkspaceState& st, const std::string& path, std::string& err) {
     if(!st.preview.hasImage){err="还没有可保存的渲染结果";return false;}
-    if(st.preview.gpuFrame&&GpuPreview::needsViewport(st.preview.previewRenderOptions)) {
-        if(!st.preview.gpuPreview||!st.preview.previewTree||!st.preview.visualProbeIndex||!st.preview.visualProbeAtlas) {
-            err="大画布文档快照不可用，请重新加载";return false;
-        }
+    const bool tiled = st.preview.gpuFrame && GpuPreview::needsViewport(st.preview.previewRenderOptions);
+    const bool redraw = !st.reference.references.nodes.empty() || (st.preview.gpuFrame && !displaysFullCanvas(st.preview));
+    if ((tiled || redraw) && (!st.preview.previewTree || !st.preview.previewTree->root ||
+        !st.preview.visualProbeIndex || !st.preview.visualProbeAtlas || st.preview.previewInvalidated)) {
+        err = "文档预览正在刷新，请稍后再导出"; return false;
+    }
+    if (tiled) {
         auto options=st.preview.previewRenderOptions;
         options.showReferenceImages=false;options.reuseTarget=false;options.clip={};
         struct Progress {
@@ -62,7 +66,7 @@ bool savePreviewPng(Application& app, WorkspaceState& st, const std::string& pat
             });
     }
     pr::Image exportImage;
-    if (!st.reference.references.nodes.empty() && st.preview.previewTree && st.preview.visualProbeIndex && st.preview.visualProbeAtlas) {
+    if (redraw) {
         auto options = st.preview.previewRenderOptions;
         options.showReferenceImages = false; options.reuseTarget = false; options.clip = {};
         pr::RenderStats stats;
@@ -74,7 +78,7 @@ bool savePreviewPng(Application& app, WorkspaceState& st, const std::string& pat
         } else ok = pr::renderPreview(st.preview.previewTree->root, *st.preview.visualProbeIndex, *st.preview.visualProbeAtlas, options, exportImage, stats, err);
         if (!ok) return false;
     } else if (st.preview.gpuFrame) {
-        if (!st.preview.gpuPreview->readback(exportImage,err,true)) return false;
+        if (!st.preview.gpuPreview->readback(exportImage, err, true)) return false;
     } else exportImage=st.preview.lastImage;
     return pr::writePngRgba(path, exportImage, err);
 }

@@ -1,10 +1,5 @@
 #pragma once
 // render_node.h — 节点遍历与主渲染流程（对应 renderer.render_preview + _render_node）
-//
-// 只实现 PNG 导出用的那条路：`cocos_canvas=True` 的视口
-// （`{img_w, img_h, scale, 0, 0}`）、无 wireframe/名字标签/动态控件。
-// 其余视口分支（按内容自适应缩放）与动态控件都属于 GUI 预览，未移植；
-// 调用方若请求这些能力会收到明确报错，不做静默近似。
 #include "asset_index.h"
 #include "diagnostics.h"
 #include "raster_image.h"
@@ -116,9 +111,10 @@ struct RenderStats {
 
 // renderer.render_preview 的像素结果。失败（字体缺失、遮罩图缺失、ucrtbase 不可用等）
 // 返回 false 并把原因写进 err。
+// outputView 指定已布局场景的输出尺寸与投影；默认输出整个设计画布。
 bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
                    const RenderOptions& options, Image& out, RenderStats& stats,
-                   std::string& err);
+                   std::string& err, const Viewport* outputView = nullptr);
 
 // F07/F08：只把该节点自身的某一层（图片层或文字层）画到足够大的画布上（不含子节点、
 // 不施加 Mask、不做视口裁剪），供像素边界与透明留白采集使用。层由 options 的 probe* 决定。

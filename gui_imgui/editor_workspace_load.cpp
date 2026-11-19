@@ -157,17 +157,8 @@ void prepareResources(LoadTask& task) {
     pr::Viewport viewport;
     viewport.imgW = st.canvas.previewCanvasWidth;
     viewport.imgH = st.canvas.previewCanvasHeight;
-    const auto& byId = st.preview.previewTree->byIdx;
-    std::function<void(const pr::Node&)> collectRects = [&](const pr::Node& node) {
-        const auto found = byId.find(node.idx);
-        if (found != byId.end() && found->second == &node) {
-            NodeScreenRect rect;
-            pr::nodeScreenBounds(node, viewport, rect.x0, rect.y0, rect.x1, rect.y1);
-            st.preview.lastNodeRects[node.idx] = rect;
-        }
-        for (const auto* child : node.children) collectRects(*child);
-    };
-    collectRects(*st.preview.previewTree->root);
+    collectPreviewRects(*st.preview.previewTree->root, viewport, st.preview.previewTree->byIdx,
+                        st.preview.lastNodeRects, st.preview.contentBounds);
     int selected = st.restoreWorkspace.is_object() ? st.restoreWorkspace.value("selected", -1) : -1;
     std::vector<int> selectedPath{0};
     if (selected < 0 || !findPathByItemIndex(st.preview.skeleton, selectedPath, selected)) selected = -1;

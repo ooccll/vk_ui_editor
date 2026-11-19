@@ -346,6 +346,7 @@ struct RenderContext {
     const AssetIndex* index = nullptr;
     AtlasCache* atlas = nullptr;
     Viewport viewport;
+    bool projectExternalSfx = false;
     RenderOptions options;
     RenderStats* stats = nullptr;
     // 文本后端：可能是本函数临时新建（局部 unique_ptr 持有），也可能是调用方传入并
@@ -425,8 +426,22 @@ bool renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
     const std::string pssRel = strOr(member(data, "pssPath"), "");
     if (pssRel.empty()) return true;
     if (context.options.sfxExternalFrame) {
-        if (context.options.sfxFrame != nullptr && !context.options.sfxFrame->empty())
-            composite(img, *context.options.sfxFrame, 0, 0, 1, 771, nullptr, &context.clip);
+        const Image* frame = context.options.sfxFrame;
+        if (!frame || frame->empty()) return true;
+        int x = 0, y = 0;
+        Image projected;
+        if (context.projectExternalSfx) {
+            // 工作进程帧覆盖设计画布，左上角对应世界坐标 (0, canvasHeight)。
+            TransformNode topLeft;
+            topLeft.anchorX = 0.0;
+            topLeft.anchorY = 1.0;
+            topLeft.worldAnchorY = context.options.canvasHeight;
+            if (!transformSurface(*frame, topLeft, context.viewport, 0, 0, true,
+                                  context.options.canvasWidth, context.options.canvasHeight,
+                                  false, projected, x, y)) return true;
+            frame = &projected;
+        }
+        composite(img, *frame, x, y, 1, 771, nullptr, &context.clip);
         return true;
     }
     const Viewport& vp = context.viewport;
@@ -1163,7 +1178,7 @@ std::vector<std::string> collectSpriteTexturePaths(Node* root, const AssetIndex&
 
 bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
                    const RenderOptions& options, Image& out, RenderStats& stats,
-                   std::string& err) {
+                   std::string& err, const Viewport* outputView) {
     if (root == nullptr) {
         err = "根节点为空";
         return false;
@@ -1173,31 +1188,43 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
             + "）：三角函数与参考实现无法逐位一致，拒绝出图";
         return false;
     }
-    // cocos_canvas=True 的视口：img 尺寸 × scale，零偏移
-    const int imageW = static_cast<int>(options.canvasWidth * options.scale);
-    const int imageH = static_cast<int>(options.canvasHeight * options.scale);
-    const uint8_t bgR = options.showBackground ? 30 : 0;
-    const uint8_t bgG = options.showBackground ? 30 : 0;
-    const uint8_t bgB = options.showBackground ? 35 : 0;
-    const uint8_t bgA = options.showBackground ? 255 : 0;
+    const Viewport viewport = outputView ? *outputView : Viewport{options.scale, 0, 0,
+        static_cast<int>(options.canvasWidth * options.scale),
+        static_cast<int>(options.canvasHeight * options.scale)};
+    if (outputView && (viewport.imgW < 1 || viewport.imgH < 1 || viewport.imgW > 16384 ||
+        viewport.imgH > 16384 || int64_t(viewport.imgW) * viewport.imgH > 64 * 1024 * 1024 ||
+        !std::isfinite(viewport.scale) || viewport.scale <= 0 ||
+        !std::isfinite(viewport.offsetX) || !std::isfinite(viewport.offsetY))) {
+        err = "CPU 预览视区的尺寸或投影无效";
+        return false;
+    }
+    const int imageW = viewport.imgW, imageH = viewport.imgH;
     const bool reuse = options.reuseTarget && options.clip.active && !out.empty() &&
                        out.width == imageW && out.height == imageH;
-    if (reuse) {
-        // 增量重绘：保留上一帧整图，只把裁剪区重置为背景，随后按裁剪区重放整棵渲染树。
-        // 矩形外像素依赖的节点都不会写入该区之外，故原值即正确结果。
-        const ClipRect& r = options.clip;
-        const int y0 = std::max(0, r.y0), y1 = std::min(imageH, r.y1);
-        const int x0 = std::max(0, r.x0), x1 = std::min(imageW, r.x1);
-        for (int y = y0; y < y1; y++) {
+    const ClipRect reset = reuse ? options.clip : ClipRect{true, 0, 0, imageW, imageH};
+    auto fillRect = [&](int l, int t, int r, int b, bool background) {
+        const int x0 = std::max({0, reset.x0, l}), x1 = std::min({imageW, reset.x1, r});
+        const int y0 = std::max({0, reset.y0, t}), y1 = std::min({imageH, reset.y1, b});
+        if (x1 <= x0) return;
+        const uint8_t color[4] = {30, 30, 35, 255};
+        for (int y = y0; y < y1; ++y) {
             uint8_t* row = out.at(x0, y);
-            for (int x = x0; x < x1; x++) {
-                row[0] = bgR; row[1] = bgG; row[2] = bgB; row[3] = bgA;
-                row += 4;
-            }
+            if (background) {
+                for (int x = x0; x < x1; ++x, row += 4) std::memcpy(row, color, sizeof(color));
+            } else std::memset(row, 0, size_t(x1 - x0) * 4);
         }
-    } else {
-        out = options.showBackground ? Image(imageW, imageH, 30, 30, 35, 255)
-                                     : Image(imageW, imageH, 0, 0, 0, 0);
+    };
+    const bool solid = options.showBackground && !outputView;
+    if (reuse) fillRect(0, 0, imageW, imageH, solid);
+    else out = solid ? Image(imageW, imageH, 30, 30, 35, 255) : Image(imageW, imageH);
+    if (outputView && options.showBackground) {
+        // 像素中心落在设计画布内时才显示背景，画布外留给越界节点。
+        auto edge = [](double p, int limit) {
+            return static_cast<int>(std::clamp(std::ceil(p - .5), 0., double(limit)));
+        };
+        const double left = viewport.offsetX, bottom = imageH - viewport.offsetY;
+        fillRect(edge(left, imageW), edge(bottom - options.canvasHeight * viewport.scale, imageH),
+                 edge(left + options.canvasWidth * viewport.scale, imageW), edge(bottom, imageH), true);
     }
 
     if (options.sprites) {
@@ -1223,11 +1250,8 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
     context.raster = raster;
     context.stats = &stats;
     context.clip = options.clip;
-    context.viewport.imgW = imageW;
-    context.viewport.imgH = imageH;
-    context.viewport.scale = options.scale;
-    context.viewport.offsetX = 0.0;
-    context.viewport.offsetY = 0.0;
+    context.viewport = viewport;
+    context.projectExternalSfx = outputView != nullptr;
     // 增量重绘：先把每个节点的子树保守包围盒算好，脏区外的子树在 renderNode 里整棵跳过，
     // 省掉与之无关的逐节点准备（精灵九宫格/缩放/着色、文本栅格、遮罩构建）与像素工作。
     if (options.clip.active) {
