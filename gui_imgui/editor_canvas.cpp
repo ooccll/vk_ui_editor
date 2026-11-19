@@ -1043,6 +1043,11 @@ void drawCanvasContent(Application& app, WorkspaceState& st, CanvasFrame& frame,
         reportCanvasHoverBatch(st, frame);
         drawCanvasOverlays(app, st, frame, dl, overlay);
         dl->PopClipRect();
+        // Cocos 风格的画布边界：越界内容保持可见时，用紫色线框标出设计画布的实际范围。
+        // 线框放在内容和叠加层之上，避免越界节点把边界线盖住。
+        const ImU32 canvasBorder = IM_COL32(134, 12, 141, 255);
+        dl->AddRect(p0, ImVec2(p0.x + w, p0.y + h), canvasBorder, 0.0f, 0,
+                    std::max(1.0f, app.theme.scale));
     }
     drawCanvasRulers(app, st, frame, dl);
     dl->PopClipRect();
