@@ -695,10 +695,7 @@ void processDocumentAction(Application& app, WorkspaceState& st, bool& running) 
     }
     // 属性编辑触发的重绘允许走增量（脏矩形局部重绘）；其余入口（打开文件、切选项、
     // 可见性切换等）仍走全量，避免选项/可见集变化时误用增量基准。
-    if (running && st.editDocument->hasDocument() && (st.editDocument->revision != st.preview.renderedRevision || st.preview.previewInvalidated)) {
-        pr::AssetIndex::PreviewScope assets(app.startupAssets.index);
-        renderPrefab(app, st, st.currentAbs, true);
-    }
+    if (running && st.editDocument->hasDocument()) refreshCurrentPreview(app, st);
 }
 
 void unsavedDocumentPopup(Application& app, WorkspaceState& st) {

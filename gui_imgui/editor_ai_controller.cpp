@@ -635,6 +635,10 @@ ordered_json callAiTool(Application& app, const std::string& name, const ordered
 
 static ordered_json aiCachedVisual(Application& app, WorkspaceState& view, const std::string& tool,
                                     const ordered_json& args, const std::function<ordered_json()>& render) {
+    {
+        AiPhaseTimer phase{app, "renderMs"};
+        if (!refreshCurrentPreview(app, view)) throw std::runtime_error("最新预览渲染失败");
+    }
     auto& perf = app.ai.performance;
     auto parameters = args; parameters.erase("turnId"); parameters.erase("documentId");
     const auto key = std::to_string(view.workspaceId) + ":" + tool + ":" + parameters.dump();
@@ -1026,10 +1030,6 @@ static ordered_json aiVisualEvidence(Application& app, WorkspaceState& view, int
 static ordered_json aiNodeVisualResult(Application& app, WorkspaceState& view, int id, const ordered_json& args, bool includeImage) {
     const auto* refNode = tempReference(view, id);
     if (refNode && !refNode->visible) throw std::runtime_error("参考图节点当前不可见，无法截图");
-    if (!view.preview.previewTree || view.preview.renderedRevision != view.editDocument->revision || view.preview.previewInvalidated) {
-        AiPhaseTimer phase{app, "renderMs"};
-        if (!renderPrefab(app, view, view.currentAbs, true)) throw std::runtime_error("最新预览渲染失败");
-    }
     { AiPhaseTimer phase{app, "readbackMs"};
         if (!ensurePreviewPixels(view)) throw std::runtime_error("无法取得预览图：GPU 画面读取失败"); }
     if (view.preview.lastImage.empty()) throw std::runtime_error("无法取得预览图：渲染结果为空");
@@ -1440,10 +1440,6 @@ bool startAi(Application& app, WorkspaceState& st, bool discover, bool simulate 
     app.ai.commands.captureScreenshot = [&app](const ordered_json& args) -> ordered_json {
         auto* view = aiViewForArgs(app, args); if (!view) throw std::runtime_error("目标文档已关闭");
         return aiCachedVisual(app, *view, "screenshot", args, [&]() -> ordered_json {
-            if (view->preview.renderedRevision != view->editDocument->revision || view->preview.previewInvalidated) {
-                AiPhaseTimer phase{app, "renderMs"};
-                if (!renderPrefab(app, *view, view->currentAbs, true)) throw std::runtime_error("最新修改渲染失败，不能返回旧截图");
-            }
             { AiPhaseTimer phase{app, "readbackMs"};
                 if (!ensurePreviewPixels(*view)) throw std::runtime_error("无法取得预览图：GPU 画面读取失败"); }
             if (view->preview.lastImage.empty()) throw std::runtime_error("无法取得预览图：渲染结果为空");

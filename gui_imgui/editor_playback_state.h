@@ -17,14 +17,16 @@ struct PlaybackState {
 
     // ---------------- SFX 独立进程预览 ----------------
     // 选中带 cc.SFX 的节点时自动开启预览（每个节点各自的时间轴）；默认不播放、停在 t=0。
-    bool sfxEnabled = false;                    // 每帧由「选中节点是否带 SFX」推导
+    bool sfxEnabled = false;                    // 准备预览树时按选中节点的 SFX 组件推导
     std::map<int, float> sfxNodeTimes;          // 各 SFX 节点的时间（缺省 0）
-    int sfxSelectedId = -1;                     // 当前选中且带 SFX 的节点 idx（renderPrefab 每帧更新）
+    int sfxSelectedId = -1;                     // 当前选中且带 SFX 的节点 idx
     int sfxLastSelected = -1;                   // 用于感知「选中节点变化」
     bool sfxPlaying = false;                    // 是否正在播放
     bool sfxLoop = true;                        // 当前 cc.SFX.loop
     bool sfxRequested = false;
     bool sfxRetry = false;
+    bool sfxRequestDirty = false;               // 播放时钟或时间轴需要提交新的采样时间
+    bool sfxPixelsDirty = false;                // 回图或播放状态变化，需要用现有预览树重绘
     int sfxOwnerNode = -1;
     std::string sfxOwnerDocument;
     uint64_t sfxGeneration = 0;

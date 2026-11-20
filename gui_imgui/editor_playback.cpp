@@ -1,4 +1,5 @@
 #include "editor_context.h"
+#include "editor_log.h"
 #include "editor_workspace.h"
 #include "editor_playback.h"
 
@@ -83,10 +84,49 @@ std::shared_ptr<pr::SfxPreview> sessionSfxEngine(Application& app, const std::st
 }
 
 void invalidateSfxPreview(WorkspaceState& st, bool cancelWork ) {
+    if (st.playback.sfxWasRequested || !st.playback.sfxFrame.empty()) st.playback.sfxPixelsDirty = true;
     ++st.playback.sfxGeneration;
     if (cancelWork && st.playback.sfxService) st.playback.sfxService->cancel(st.workspaceId, st.playback.sfxGeneration);
     st.playback.sfxFrame = pr::Image(); st.playback.sfxPrepared = false; st.playback.sfxPreparePending = false;
     st.playback.sfxRequestKey.clear();
+}
+
+void updateSfxPlaybackRequest(WorkspaceState& st) {
+    auto& playback = st.playback;
+    playback.sfxRequestDirty = false;
+    const bool restart = playback.sfxRetry;
+    const bool stopping = playback.sfxWasRequested && !playback.sfxRequested;
+    if (stopping || restart) {
+        // 重播复用正在准备的素材，但新一轮不再接收旧画面。
+        invalidateSfxPreview(st, !restart);
+        playback.sfxBackendError.clear();
+        playback.sfxBackendWarnings.clear();
+        playback.sfxWarnings.clear();
+        playback.sfxRetry = false;
+    }
+    if (playback.sfxRequested != playback.sfxWasRequested) playback.sfxPixelsDirty = true;
+    playback.sfxWasRequested = playback.sfxRequested;
+    auto& request = playback.sfxCandidate;
+    request.generation = playback.sfxGeneration; // 选中后预热与后续回图使用同一代。
+    if (!playback.sfxRequested || playback.sfxSelectedId < 0 || request.node != playback.sfxSelectedId ||
+        playback.sfxRoot.empty() || !playback.sfxService || !playback.sfxBackendError.empty() ||
+        st.panels.inspectorUi.pssPicker().isOpen()) return;
+    request.time = playback.sfxNodeTimes[playback.sfxSelectedId];
+    const std::string key = pr::sfxRequestJson(request).dump();
+    if (key == playback.sfxRequestKey) return;
+    if (restart && playback.sfxService->state() == pr::SfxPreviewState::failed) playback.sfxService->retry(request);
+    else playback.sfxService->request(request);
+    playback.sfxPreparePending = false;
+    playback.sfxRequestKey = key;
+}
+
+static void publishSfxBackendWarnings(WorkspaceState& st) {
+    auto& playback = st.playback;
+    playback.sfxWarnings = playback.sfxBackendWarnings;
+    if (!playback.sfxBackendError.empty()) playback.sfxWarnings.push_back(playback.sfxBackendError);
+    for (const auto& warning : playback.sfxWarnings) {
+        if (playback.sfxLoggedWarnings.insert(warning).second) logLine(st, "[特效] " + warning);
+    }
 }
 
 bool selectedSfxReferenceRect(const WorkspaceState& st, ImVec4& rect) {
@@ -306,7 +346,8 @@ void tickSfxPlayback(Application& app, WorkspaceState& startup, bool fixedStep) 
                     view.playback.sfxFrame = pr::Image();
                     view.playback.sfxRequestKey.clear();
                     view.playback.sfxBackendError = result.error;
-                    view.preview.previewInvalidated = true;
+                    view.playback.sfxPixelsDirty = true;
+                    publishSfxBackendWarnings(view);
                 }
                 continue;
             }
@@ -325,6 +366,7 @@ void tickSfxPlayback(Application& app, WorkspaceState& startup, bool fixedStep) 
                 target.playback.sfxLastRequestMs = result.elapsedMs;
                 target.playback.sfxBackendError = result.error;
                 target.playback.sfxBackendWarnings = std::move(result.warnings);
+                publishSfxBackendWarnings(target);
                 target.playback.sfxReferenceBounds = result.referenceBounds;
                 target.playback.sfxBoundsNode = result.request.node;
                 target.playback.sfxBoundsDocument = target.currentAbs;
@@ -337,7 +379,7 @@ void tickSfxPlayback(Application& app, WorkspaceState& startup, bool fixedStep) 
                 // Preparation only updates metadata and the canvas reference outline.
                 // Pixels change only when a requested render result arrives.
                 if (result.request.operation == "render" && target.playback.sfxRequested)
-                    target.preview.previewInvalidated = true;
+                    target.playback.sfxPixelsDirty = true;
             }
         }
         // Only the active tab may enqueue speculative preparation.
@@ -378,7 +420,7 @@ void tickSfxPlayback(Application& app, WorkspaceState& startup, bool fixedStep) 
                     st.playback.sfxPlaying = false;   // 播完停住
                 }
             }
-            st.preview.previewInvalidated = true;
+            st.playback.sfxRequestDirty = true;
         }
     }
     app.session.sfxLastTick = now;

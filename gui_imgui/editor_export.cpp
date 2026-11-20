@@ -38,6 +38,7 @@ void savePng(Application& app, WorkspaceState& st) {
     if(savePreviewPng(app,st,path,err))logLine(st,"已保存 "+path);else logLine(st,"保存失败："+err);
 }
 bool savePreviewPng(Application& app, WorkspaceState& st, const std::string& path, std::string& err) {
+    if (st.editDocument->hasDocument() && !refreshCurrentPreview(app,st)) { err="最新预览渲染失败"; return false; }
     if(!st.preview.hasImage){err="还没有可保存的渲染结果";return false;}
     const bool tiled = st.preview.gpuFrame && GpuPreview::needsViewport(st.preview.previewRenderOptions);
     const bool redraw = !st.reference.references.nodes.empty() || (st.preview.gpuFrame && !displaysFullCanvas(st.preview));

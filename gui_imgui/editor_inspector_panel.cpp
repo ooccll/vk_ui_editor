@@ -157,7 +157,7 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     if (sfxState.selectedIsSfx) {
         sfxState.playing = &st.playback.sfxPlaying;
         sfxState.time = &st.playback.sfxNodeTimes[st.playback.sfxSelectedId];
-        sfxState.invalidated = &st.preview.previewInvalidated;
+        sfxState.invalidated = &st.playback.sfxRequestDirty;
     }
     st.panels.inspectorUi.setSfxState(sfxState);
     std::vector<inspector::AnimationClipRow> animationRows;

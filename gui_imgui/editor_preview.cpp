@@ -146,9 +146,8 @@ bool displaysFullCanvas(const PreviewState& p) {
     return isFullCanvas(p, displayedPreviewRect(p));
 }
 
-bool setPreviewView(Application& app, WorkspaceState& st, const GpuPreview::View& view, std::string& error) {
+static bool drawPreviewView(Application& app, WorkspaceState& st, const GpuPreview::View& view, std::string& error) {
     auto& p = st.preview;
-    if (view == displayedPreviewRect(p)) return true;
     pr::RenderStats stats;
     if (p.gpuFrame) {
         if (!p.gpuPreview->render(p.previewTree->root, *p.visualProbeIndex, *p.visualProbeAtlas,
@@ -181,6 +180,10 @@ bool setPreviewView(Application& app, WorkspaceState& st, const GpuPreview::View
     }
     p.cpuView = full ? GpuPreview::View{} : view;
     return true;
+}
+
+bool setPreviewView(Application& app, WorkspaceState& st, const GpuPreview::View& view, std::string& error) {
+    return view == displayedPreviewRect(st.preview) || drawPreviewView(app, st, view, error);
 }
 
 // 诊断开关（不改默认行为）：置 PREFAB_FORCE_FULL_PREVIEW=1 时属性编辑也走全量重绘，
@@ -692,7 +695,26 @@ void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRender
     }
     frame.ro.textRaster = st.preview.previewTextRaster.get();
     frame.ro.hiddenNodes = st.selection.hiddenNodes;
-    frame.ro.forcedVisibleNodes = st.selection.forcedVisibleNodes;
+}
+
+void configureSfxRenderOptions(WorkspaceState& st, pr::RenderOptions& options, int selectedId) {
+    auto& playback = st.playback;
+    options.sfxEnabled = playback.sfxEnabled && !playback.sfxRoot.empty() && (playback.sfxRequested || playback.sfxDevForceAll);
+    options.sfxRoot = playback.sfxRoot;
+    options.sfxNodeId = selectedId;
+    options.sfxAllNodes = playback.sfxDevForceAll;
+    options.sfxExternalFrame = !options.sfxAllNodes;
+    options.sfxFrame = options.sfxExternalFrame && options.sfxEnabled ? &playback.sfxFrame : nullptr;
+    options.sfxWarnings = &playback.sfxWarnings;
+    const auto time = playback.sfxNodeTimes.find(selectedId);
+    options.sfxTime = time == playback.sfxNodeTimes.end() ? 0 : time->second;
+    if (playback.sfxDevForceAll) options.sfxTime = playback.sfxDevTime;
+    options.forcedVisibleNodes = st.selection.forcedVisibleNodes;
+    // 特效节点多为 active=false，播放时临时显示，停止后恢复用户的显隐状态。
+    if (options.sfxEnabled) {
+        if (options.sfxAllNodes) options.forcedVisibleNodes.insert(playback.sfxForcedNodes.begin(), playback.sfxForcedNodes.end());
+        else if (selectedId >= 0) options.forcedVisibleNodes.insert(selectedId);
+    }
 }
 
 void preparePreviewSfx(Application& app, WorkspaceState& st, PreviewRenderFrame& frame) {
@@ -709,7 +731,7 @@ void preparePreviewSfx(Application& app, WorkspaceState& st, PreviewRenderFrame&
     st.playback.sfxSelectedId = st.playback.sfxDevForceAll ? -1 : frame.sfxSelId;
     if (st.playback.sfxOwnerDocument != frame.abs || st.playback.sfxOwnerNode != frame.sfxSelId) {
         invalidateSfxPreview(st);
-        st.playback.sfxRequested = false; st.playback.sfxRetry = false;
+        st.playback.sfxRequested = false; st.playback.sfxWasRequested = false; st.playback.sfxRetry = false;
         st.playback.sfxRequestKey.clear(); st.playback.sfxBackendError.clear(); st.playback.sfxBackendWarnings.clear();
         st.playback.sfxIdentityKey.clear();
         st.playback.sfxPlaying = false;
@@ -728,30 +750,11 @@ void preparePreviewSfx(Application& app, WorkspaceState& st, PreviewRenderFrame&
             st.playback.sfxLoggedWarnings.clear();
         }
     }
-    frame.ro.sfxEnabled = st.playback.sfxEnabled && !st.playback.sfxRoot.empty() && (st.playback.sfxRequested || st.playback.sfxDevForceAll);
-    frame.ro.sfxRoot = st.playback.sfxRoot;
-    frame.ro.sfxAllNodes = st.playback.sfxDevForceAll;
-    frame.ro.sfxNodeId = frame.sfxSelId;
-    if (st.playback.sfxDevForceAll) {
-        frame.ro.sfxTime = static_cast<double>(st.playback.sfxDevTime);
-    } else if (frame.sfxSelId >= 0) {
-        const auto tit = st.playback.sfxNodeTimes.find(frame.sfxSelId);
-        frame.ro.sfxTime = static_cast<double>(tit == st.playback.sfxNodeTimes.end() ? 0.0f : tit->second);
-    }
     st.playback.sfxWarnings.clear();
-    frame.ro.sfxWarnings = &st.playback.sfxWarnings;
-    // 特效节点多为 active=false、运行时才激活：预览时强制显示
-    if (frame.ro.sfxEnabled) {
-        if (st.playback.sfxDevForceAll) {
-            if (st.playback.sfxForcedAbs != frame.abs) {
-                st.playback.sfxForcedAbs = frame.abs;
-                st.playback.sfxForcedNodes.clear();
-                pr::collectSfxNodeIds(frame.tree->root, st.playback.sfxForcedNodes);
-            }
-            for (int id : st.playback.sfxForcedNodes) frame.ro.forcedVisibleNodes.insert(id);
-        } else if (frame.sfxSelId >= 0) {
-            frame.ro.forcedVisibleNodes.insert(frame.sfxSelId);
-        }
+    if (st.playback.sfxDevForceAll && !st.playback.sfxRoot.empty() && st.playback.sfxForcedAbs != frame.abs) {
+        st.playback.sfxForcedAbs = frame.abs;
+        st.playback.sfxForcedNodes.clear();
+        pr::collectSfxNodeIds(frame.tree->root, st.playback.sfxForcedNodes);
     }
     // 当前选中特效的时长（供 inspector 的播放/滑块使用）
     if (!st.playback.sfxDevForceAll && frame.sfxSelId >= 0 && !st.playback.sfxRoot.empty()) {
@@ -775,19 +778,13 @@ void preparePreviewSfxFrame(Application& app, WorkspaceState& st, PreviewRenderF
     frame.vp.offsetX = 0.0;
     frame.vp.offsetY = 0.0;
     if (!st.playback.sfxDevForceAll) {
-        frame.ro.sfxExternalFrame = true;
-        if (!st.playback.sfxRequested && st.playback.sfxWasRequested) {
-            invalidateSfxPreview(st);
-            st.playback.sfxBackendError.clear(); st.playback.sfxBackendWarnings.clear();
-        }
-        st.playback.sfxWasRequested = st.playback.sfxRequested;
         if (frame.sfxSelId >= 0 && !st.playback.sfxRoot.empty()) {
             pr::Node* node = frame.tree->byIdx.at(frame.sfxSelId);
             const auto& data = node->getEnabledComponent("cc.SFX")->json();
             pr::SfxFrameRequest request;
             request.clientRoot = st.playback.sfxRoot;
             request.pssPath = pr::strOr(pr::member(data, "pssPath"), "");
-            request.width = frame.vp.imgW; request.height = frame.vp.imgH; request.time = frame.ro.sfxTime;
+            request.width = frame.vp.imgW; request.height = frame.vp.imgH;
             request.anchorX = node->worldAnchorX; request.anchorY = node->worldAnchorY;
             request.scaleX = node->worldScaleX; request.scaleY = node->worldScaleY;
             request.rotation = node->worldRotationZ;
@@ -810,26 +807,13 @@ void preparePreviewSfxFrame(Application& app, WorkspaceState& st, PreviewRenderF
                 st.playback.sfxPreparePending = true; st.playback.sfxPrepareAt = GetTickCount64() + 150;
             }
             if (app.session.sfxBackgroundStarted) st.playback.sfxService = sessionSfxEngine(app, request.clientRoot);
-            const bool restart = st.playback.sfxRetry;
-            if (restart) {
-                // New playback generation discards old pixels, but does not abort preparation
-                // of this same asset. The worker can finish it before rendering time zero.
-                invalidateSfxPreview(st, false);
-                st.playback.sfxBackendError.clear(); st.playback.sfxBackendWarnings.clear(); st.playback.sfxRetry = false;
-            }
-            request.generation = st.playback.sfxGeneration;
-            st.playback.sfxCandidate = request;
-            const std::string key = pr::sfxRequestJson(request).dump();
-            if (!st.panels.inspectorUi.pssPicker().isOpen() && st.playback.sfxRequested && st.playback.sfxService && st.playback.sfxBackendError.empty() && key != st.playback.sfxRequestKey) {
-                if (restart && st.playback.sfxService->state() == pr::SfxPreviewState::failed) st.playback.sfxService->retry(request);
-                else st.playback.sfxService->request(request);
-                st.playback.sfxPreparePending = false; st.playback.sfxRequestKey = key;
-            }
-            frame.ro.sfxFrame = st.playback.sfxRequested ? &st.playback.sfxFrame : nullptr;
+            st.playback.sfxCandidate = std::move(request);
         }
+        updateSfxPlaybackRequest(st);
         st.playback.sfxWarnings = st.playback.sfxBackendWarnings;
         if (!st.playback.sfxBackendError.empty()) st.playback.sfxWarnings.push_back(st.playback.sfxBackendError);
     }
+    configureSfxRenderOptions(st, frame.ro, frame.sfxSelId);
     st.reference.references.inject((*frame.tree), *frame.next);
     if (!st.reference.references.nodes.empty()) st.reference.references.owner = frame.next;
     st.preview.previewRenderOptions = frame.ro;
@@ -1020,6 +1004,7 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
         st.preview.layoutSources=std::move(frame.layoutSources);
     }
     st.preview.previewInvalidated = false;
+    st.playback.sfxPixelsDirty = false;
     st.currentAbs = frame.untitled ? std::string() : frame.abs;
     if (!frame.untitled) st.currentName = std::filesystem::path(u8path(frame.abs)).stem().u8string();
     {
@@ -1035,11 +1020,46 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
 
 } // namespace
 
+static bool refreshPreparedPreview(Application& app, WorkspaceState& st) {
+    auto& preview = st.preview;
+    if (preview.previewInvalidated || st.editDocument->revision != preview.renderedRevision ||
+        !preview.hasImage || !preview.previewTree || !preview.previewTree->root) return false;
+    if (st.playback.sfxRequestDirty) updateSfxPlaybackRequest(st);
+    if (!st.playback.sfxPixelsDirty) return true;
+    if (st.playback.sfxDevForceAll || !preview.visualProbeIndex || !preview.visualProbeAtlas) return false;
+    pr::ProfScope timer("gui.redrawSfxPixels");
+    const auto started = std::chrono::steady_clock::now();
+    configureSfxRenderOptions(st, preview.previewRenderOptions, st.playback.sfxSelectedId);
+    const auto view = displayedPreviewRect(preview);
+    std::string error;
+    if (!preview.gpuFrame) {
+        // CPU 模式的缩放视口和整图导出共用同一棵树，lastImage 始终保留完整设计画布。
+        pr::RenderStats stats;
+        if (!pr::renderPreview(preview.previewTree->root, *preview.visualProbeIndex, *preview.visualProbeAtlas,
+                               preview.previewRenderOptions, preview.lastImage, stats, error)) return false;
+    }
+    if (!drawPreviewView(app, st, view, error)) return false;
+    preview.previewPixelsStale = preview.gpuFrame;
+    // 这一帧只换了像素，已采集的布局声明和来源仍适用。
+    if (preview.layoutSources.captured && preview.layoutSources.frameSerial == preview.frameSerial)
+        ++preview.layoutSources.frameSerial;
+    ++preview.frameSerial;
+    preview.previewCpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    st.playback.sfxPixelsDirty = false;
+    return true;
+}
+
+bool refreshCurrentPreview(Application& app, WorkspaceState& st) {
+    if (refreshPreparedPreview(app, st)) return true;
+    pr::AssetIndex::PreviewScope assets(app.startupAssets.index);
+    return renderPrefab(app, st, st.currentAbs, true);
+}
+
 bool refreshPreviewForFacts(Application& app, WorkspaceState& st, bool requireLayoutSources) {
     const auto& sources=st.preview.layoutSources;
     const bool traced=sources.captured&&sources.documentId==st.editDocument->identity()&&sources.revision==st.editDocument->revision&&
         sources.frameSerial==st.preview.frameSerial&&sources.resourceGeneration==pr::AssetIndex::cacheGeneration();
-    if(st.preview.previewTree&&!st.preview.previewInvalidated&&st.preview.renderedRevision==st.editDocument->revision&&(!requireLayoutSources||traced))return true;
+    if ((!requireLayoutSources || traced) && refreshPreparedPreview(app, st)) return true;
     std::vector<int> hovered;int primary=-1;
     for(int i=0;i<int(st.selection.hoverCands.size());++i) {
         const int hit=st.selection.hoverCands[i];if(hit<0||hit>=int(st.selection.hits.size()))continue;

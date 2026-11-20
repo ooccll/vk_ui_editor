@@ -376,7 +376,18 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         if(action=="stop")stopAnimationClip(view,p["clip"]);else {playAnimationClip(view,p["clip"]);if(action=="seek"){view.playback.animationPlaying=false;view.playback.animationNodeTimes[view.playback.animationNode]=p.value("time",0.f);view.preview.previewInvalidated=true;}}
     } else if(command=="sfx.control") {
         const int id=objectId(view,p["node"]);bool found=false;for(int cid:compIds(doc.doc.arr,id))found|=doc.doc.arr[cid].value("__type__","")=="cc.SFX";requireHost(found,"节点没有 SFX 组件");singleNodeSelection(view,id);
-        const auto action=p["action"].get<std::string>();view.playback.sfxPlaying=action=="play";view.playback.sfxRequested=true;view.playback.sfxRetry=action=="retry";if(action=="seek")view.playback.sfxNodeTimes[id]=p.value("time",0.f);view.preview.previewInvalidated=true;
+        if (view.playback.sfxSelectedId != id) {
+            view.preview.previewInvalidated = true;
+            requireHost(refreshCurrentPreview(app, view), "无法准备选中的特效");
+            view.playback.sfxLastSelected = id;
+        }
+        const auto action = p["action"].get<std::string>();
+        view.playback.sfxPlaying = action == "play";
+        view.playback.sfxRequested = action != "stop";
+        view.playback.sfxRetry = action == "retry";
+        if (action == "stop") view.playback.sfxNodeTimes[id] = 0;
+        if (action == "seek") view.playback.sfxNodeTimes[id] = p.value("time", 0.f);
+        view.playback.sfxRequestDirty = true;
     } else if(command=="log.read"||command=="log.copy") {
         const auto tail=p.value("tail",size_t(64000));const auto& text=view.logging.logText;
         if(command=="log.copy")ImGui::SetClipboardText(text.c_str());else result["text"]=text.substr(text.size()>tail?text.size()-tail:0);
@@ -401,7 +412,6 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
             result["data"]=aiCommandImage(app,image);
         }
     } else if(command=="export.screenshot") {
-        if(view.preview.previewInvalidated||view.preview.renderedRevision!=doc.revision)requireHost(renderPrefab(app,view,view.currentAbs,true),"画面渲染失败");
         std::string error;requireHost(savePreviewPng(app,view,p["path"],error),error);result["path"]=p["path"];
     } else if(command=="export.node"||command=="export.slices") {
         pr::SliceExportOptions options;options.prefabPath=documentContextPath(view);options.document=doc.snapshot();options.outputDir=p.at("path").get<std::string>();options.textRasterBackend="freetype";

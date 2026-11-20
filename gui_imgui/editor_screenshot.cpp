@@ -211,6 +211,7 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
         if (options.devSfxAutoPlay && !devSfxAutoPlayStarted && st.playback.sfxSelectedId >= 0) {
             st.playback.sfxPlaying = true;
             st.playback.sfxRequested = true;
+            st.playback.sfxRequestDirty = true;
             st.playback.sfxNodeTimes[st.playback.sfxSelectedId] = 0.0f;
             devSfxAutoPlayStarted = true;
         }

@@ -14,6 +14,8 @@ std::optional<NodeScreenRect> fitContentBounds(const PreviewState& preview, bool
 GpuPreview::View displayedPreviewRect(const PreviewState& preview);
 bool displaysFullCanvas(const PreviewState& preview);
 bool setPreviewView(Application& app, WorkspaceState& st, const GpuPreview::View& view, std::string& error);
+// 提交待处理的播放时间，并确保画布和导出像素都对应最新的预览状态。
+bool refreshCurrentPreview(Application& app, WorkspaceState& st);
 void previewPremultipliedBlend(const ImDrawList*, const ImDrawCmd* cmd);
 
 bool renderPrefab(Application& app, WorkspaceState& st, const std::string& requestedPath, bool allowIncremental = false, bool collectLayoutSources = false);
