@@ -18,6 +18,7 @@ from gui_inspector_edit import (
     node,
     ref,
 )
+from gui_workspace_tabs import key
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -267,6 +268,15 @@ def main():
     check_default_zoom(reset)
     assert reset["imageHash"] == baseline["imageHash"]
 
+    shortcut = run(args.exe, "default_zoom_shortcut", actions=view + click(5, "preview-view") + key(9, "shift+1"))
+    check_default_zoom(shortcut)
+    assert (shortcut["zoom"], shortcut["pan"]) == (reset["zoom"], reset["pan"])
+
+    typing = run(args.exe, "default_zoom_search_input", actions=view + click(5, "search-query") +
+                 key(9, "shift+1") + [{"frame": 9, "op": "text", "value": "!"}])
+    assert typing["workspaces"][0]["search"] == "!"
+    assert (typing["zoom"], typing["pan"]) == (positioned["zoom"], positioned["pan"])
+
     # Ctrl+滚轮修改视图后，Ctrl+单击滑条读取的百分比应是新的值。
     wheel_input = [{"frame": 3, "op": "key", "key": "ctrl", "down": True}] + click(5, "preview-zoom")
     wheel_input += [{"frame": 7, "op": "key", "key": "ctrl", "down": False},
@@ -302,7 +312,7 @@ def main():
 
     empty = run(args.exe, "empty", source=None)
     disabled = run(args.exe, "empty_disabled", source=None,
-                   actions=click(4, "preview-zoom", 0.99) + click(8, "preview-zoom-reset"))
+                   actions=click(4, "preview-zoom", 0.99) + click(8, "preview-zoom-reset") + key(12, "shift+1"))
     assert not disabled["current"] and disabled["zoom"] == empty["zoom"] and disabled["pan"] == empty["pan"]
 
     for scale in [1.5, 2]:

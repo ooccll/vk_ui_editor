@@ -128,6 +128,11 @@ CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st) {
             ImGui::SetTooltip("缩放预览图片（%.2f%%–2000%%）；Ctrl+单击可输入百分比。\n"
                               "在预览图上按住鼠标右键可以拖动图片",minimum*100);
         ImGui::SameLine();
+        if (!st.panels.navigationTextInputBlocked && st.panels.renameNodeId < 0 &&
+            !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) &&
+            !ImGui::GetDragDropPayload() && !st.canvas.moveDrag && st.canvas.guideDragAxis == 0) {
+            ImGui::SetNextItemShortcut(ImGuiMod_Shift | ImGuiKey_1, ImGuiInputFlags_RouteGlobal);
+        }
         const bool resetClicked = ImGui::InvisibleButton("##preview-zoom-reset-icon",
                                                          ImVec2(resetZoomWidth, ImGui::GetFrameHeight()));
         const ImVec2 resetMin = ImGui::GetItemRectMin();
@@ -169,7 +174,7 @@ CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st) {
             resetIconColor);
         recordUiControl(st, "preview-zoom-reset");
         request.fitContent = resetClicked;
-        if (resetHovered) ImGui::SetTooltip("默认缩放：将当前可见内容完整显示在预览区域中央");
+        if (resetHovered) ImGui::SetTooltip("默认缩放（Shift+1）：将当前可见内容完整显示在预览区域中央");
         ImGui::EndDisabled();
     };
     ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - toolbarGroupWidth));

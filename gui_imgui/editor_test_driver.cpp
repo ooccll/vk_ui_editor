@@ -107,6 +107,7 @@ void injectShotKey(const std::string& spec, bool down ) {
     else if (spec == "ctrl+plus") key = ImGuiKey_Equal;   // 主键盘 `=`/`+` 键（Ctrl+Shift+`=` 也是它）
     else if (spec == "ctrl+minus") key = ImGuiKey_Minus;
     else if (spec == "ctrl+0") key = ImGuiKey_0;
+    else if (spec == "shift+1") key = ImGuiKey_1;
     else if (spec == "f2") key = ImGuiKey_F2;
     else if (spec == "f5") key = ImGuiKey_F5;
     else if (spec == "down" || spec == "ctrl+down") key = ImGuiKey_DownArrow;
@@ -121,6 +122,7 @@ void injectShotKey(const std::string& spec, bool down ) {
         io.AddKeyEvent(ImGuiMod_Alt, down);
         io.AddKeyEvent(ImGuiKey_LeftAlt, down);
     }
+    if (spec == "shift+1") injectShotShift(down);
     io.AddKeyEvent(key, down);
 }
 
@@ -875,6 +877,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         else if (key == "super") ImGui::GetIO().AddKeyEvent(ImGuiMod_Super, down);
         else if (key == "c") ImGui::GetIO().AddKeyEvent(ImGuiKey_C, down);
         else if (key == "v") ImGui::GetIO().AddKeyEvent(ImGuiKey_V, down);
+        else if (key == "shift+1") injectShotKey(key, down);
         else if (key == "ctrl+n" || key == "ctrl+s" || key == "ctrl+alt+s" || key == "ctrl+c" || key == "ctrl+x" || key == "ctrl+v" || key == "ctrl+d" || key == "ctrl+z" || key == "ctrl+y" || key == "ctrl+up" || key == "ctrl+down" || key == "ctrl+plus" || key == "ctrl+minus" || key == "ctrl+0") injectShotKey(key, down);
         else {
             static const std::map<std::string, ImGuiKey> keys = {{"escape", ImGuiKey_Escape}, {"enter", ImGuiKey_Enter},
