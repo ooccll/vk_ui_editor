@@ -375,11 +375,6 @@ void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
         if(!p.error.empty()) {
             ImGui::TextWrapped("%s",p.error.c_str());
             if(ImGui::Button("重试")){p.error.clear();p.prepared=false;p.time=0;p.send("prepare",true);}record("retry");
-        } else {
-            ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-            ImGui::TextWrapped("%s",p.pending.empty()?"请选择特效":p.status.c_str());
-            if(p.cachedPreview)ImGui::TextWrapped("缓存预览：上次画面，正在更新…");
-            ImGui::PopStyleColor();
         }
         const auto area=ImGui::GetContentRegionAvail();const float side=std::max(1.f,std::min(area.x,area.y));
         const auto pos=ImGui::GetCursorScreenPos();const ImVec2 top(pos.x+(area.x-side)*.5f,pos.y+(area.y-side)*.5f);
