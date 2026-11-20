@@ -63,17 +63,22 @@ def verify_overflow_fit(exe, backend):
                       reset=False, source=source, root=facts.PREFABS,
                       extra=("--preview-renderer", backend, "--preview-text-backend", "native"))
     assert report["renderer"] == backend and all(v["ok"] for v in values(report))
-    w, h = report["canvasSize"]
     zoom = report["zoom"]
     ink_w, ink_h = 704 + 48, 60 + 20
-    assert math.isclose(zoom, min(4, min(w / ink_w, h / ink_h) * .98), rel_tol=.002), (name, zoom)
     with Image.open(tabs.OUT / (name + ".png")) as shot:
         view = shot.crop(tuple(round(v) for v in report["controls"]["preview-view"]))
         box = view.convert("L").point(lambda value: 255 if value >= 250 else 0).getbbox()
     assert box, name
     l, t, r, b = box
     assert abs(r - l - ink_w * zoom) < 3 and abs(b - t - ink_h * zoom) < 3, (name, box, zoom)
-    assert abs(l + r - view.width) <= 3 and abs(t + b - view.height) <= 3, (name, box, view.size)
+    # Only the right edge overflows. The left canvas edge and the rightmost shadow pixel
+    # must sit at the two margins; the vertical center stays at the canvas center.
+    canvas_w = report["imageSize"][0]
+    canvas_left = view.width / 2 + report["pan"][0] - canvas_w * zoom / 2
+    margin = view.width * .01
+    assert math.isclose(canvas_left, margin, abs_tol=1), (name, canvas_left, margin)
+    assert math.isclose(view.width - r, margin, abs_tol=2), (name, r, view.width, margin)
+    assert abs(report["pan"][1]) < 1, (name, report["pan"])
 
 
 def main():

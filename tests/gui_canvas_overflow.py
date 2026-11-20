@@ -16,6 +16,7 @@ OUT = ROOT / "tests/out/gui_canvas_overflow"
 PROJECT = OUT / "project"
 SOURCE = PROJECT / "assets/Prefab/Overflow.prefab"
 SPARSE = SOURCE.with_name("Sparse.prefab")
+EMPTY = SOURCE.with_name("Empty.prefab")
 WIDTH, HEIGHT = 240, 140
 RED, GREEN = (207, 42, 71), (30, 178, 85)
 
@@ -60,6 +61,7 @@ def prepare():
         block["_contentSize"].update(width=w, height=h)
         sparse.extend((block, sprite(index, frame)))
     write(SPARSE, sparse)
+    write(EMPTY, [{"__type__": "cc.Prefab", "data": ref(1)}, node("EmptyRoot")])
 
 
 def check(exe, backend, toggles):
@@ -114,7 +116,7 @@ def check(exe, backend, toggles):
     return empty
 
 
-def check_fit(exe, backend, case, source, canvas, clipped, visible_bounds):
+def check_fit(exe, backend, case, source, canvas, clipped, expected_bounds):
     name = f"{backend}_fit_{case}"
     actions = [action(2, "viewport-size", width=1200, height=820),
                action(3, "ai-prompt", text="设置预览"), action(4, "ai-test-begin"),
@@ -130,7 +132,7 @@ def check_fit(exe, backend, case, source, canvas, clipped, visible_bounds):
     assert all(v["ok"] for v in values(report)) and not report["dirty"], name
     assert report["renderer"] == backend and report["previewState"]["clip_to_canvas"] is clipped, name
     view_w, view_h = report["canvasSize"]
-    left, top, right, bottom = visible_bounds   # document coordinates relative to design canvas center
+    left, top, right, bottom = expected_bounds   # document coordinates relative to design canvas center
     expected_zoom = min(4, min(view_w / (right - left), view_h / (bottom - top)) * .98)
     assert math.isclose(report["zoom"], expected_zoom, rel_tol=.004), (name, report["zoom"], expected_zoom)
     center_offset = ((left + right) / 2, (top + bottom) / 2)
@@ -149,12 +151,15 @@ def main():
     for backend in ("gpu", "cpu"):
         margins = [check(args.exe, backend, toggles) for toggles in range(3)]
         assert margins[0] == margins[1] == margins[2], "canvas background leaked into the margin"
-        # Masked green contributes only its visible corner. With 320-wide clipping, only red is visible.
+        # Masked green contributes only its visible corner.
         check_fit(args.exe, backend, "overflow", SOURCE, (WIDTH, HEIGHT), False, (-145, -95, 187, 127))
-        check_fit(args.exe, backend, "clipped", SOURCE, (320, HEIGHT), True, (-145, -70, 145, 70))
+        # On a 320x300 canvas only the right edge overflows. Clipping removes that extension.
+        check_fit(args.exe, backend, "right_only", SOURCE, (320, 300), False, (-160, -150, 187, 150))
+        check_fit(args.exe, backend, "clipped", SOURCE, (320, 300), True, (-160, -150, 160, 150))
         # A 4K block and a small block are visible. A more distant transparent sprite adds no extent.
         check_fit(args.exe, backend, "sparse", SPARSE, (1600, 900), False, (-16_256, -1200, 25_920, 960))
-        check_fit(args.exe, backend, "empty", SPARSE, (1600, 900), True, (-800, -450, 800, 450))
+        check_fit(args.exe, backend, "empty_clipped", SPARSE, (1600, 900), True, (-800, -450, 800, 450))
+        check_fit(args.exe, backend, "empty", EMPTY, (320, 300), False, (-160, -150, 160, 150))
     print("PASS four-sided overflow, masked off-canvas node, fit and centering, clipping and fixed-size export")
 
 

@@ -212,9 +212,10 @@ def main():
     )
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    # Transparent texture padding shifts the visible center even though the node is centered.
-    texture = Image.new("RGBA", (900, 360))
-    texture.paste((30, 180, 240, 255), (180, 20, 840, 300))
+    # The only visible content is a 200×100 icon in the upper-left corner of the design canvas.
+    texture = Image.new("RGBA", (1600, 900))
+    icon_color = (30, 180, 240, 255)
+    texture.paste(icon_color, (48, 32, 248, 132))
     root = node("ZoomSprite", components=(2,))
     root["_contentSize"].update(width=texture.width, height=texture.height)
     prepare_fixture([{"__type__": "cc.Prefab", "data": ref(1)}, root,
@@ -223,10 +224,10 @@ def main():
 
     def check_default_zoom(report):
         view_width, view_height = report["canvasSize"]
-        fitted = min(4, min(view_width / 660, view_height / 280) * .98)
+        width, height = report["imageSize"]
+        fitted = min(4, min(view_width / width, view_height / height) * .98)
         assert math.isclose(report["zoom"], fitted, rel_tol=.002), (report["zoom"], fitted)
-        for offset, expected in zip(report["pan"], (-60, 20)):
-            assert abs(offset / report["zoom"] - expected) < 1, (report["pan"], expected)
+        assert report["pan"] == [0, 0], report["pan"]
 
     baseline = run(args.exe, "baseline", frames=6)
     check_layout(baseline, scale=1)
@@ -267,6 +268,11 @@ def main():
     reset = run(args.exe, "default_zoom", actions=view + drag + click(9, "preview-zoom-reset"))
     check_default_zoom(reset)
     assert reset["imageHash"] == baseline["imageHash"]
+    cx, cy = canvas_center(reset)
+    icon_x = round(cx + (148 - texture.width / 2) * reset["zoom"])
+    icon_y = round(cy + (82 - texture.height / 2) * reset["zoom"])
+    with Image.open(OUT / "default_zoom.png") as shot:
+        assert shot.getpixel((icon_x, icon_y))[:3] == icon_color[:3]
 
     shortcut = run(args.exe, "default_zoom_shortcut", actions=view + click(5, "preview-view") + key(9, "shift+1"))
     check_default_zoom(shortcut)
@@ -298,7 +304,7 @@ def main():
     assert switched["pan"] == dragged["pan"]
     state = OUT / "session.json"
     state.unlink(missing_ok=True)
-    # The wide view fits by content height, the tall view fits by content width.
+    # The wide view fits by canvas height, the tall view fits by canvas width.
     saved = run(args.exe, "tab_reset_save", actions=tab_actions + click(17, "preview-zoom-reset") +
                 [{"frame": 20, "op": "viewport-size", "width": 2050, "height": 480},
                  {"frame": 24, "op": "save-session"}], state=state, frames=28)
@@ -308,7 +314,8 @@ def main():
     restored = run(args.exe, "session_zoom_restore", state=state, restore=True,
                    actions=[{"frame": 12, "op": "viewport-size", "width": 1200, "height": 900}])
     check_default_zoom(restored)
-    assert saved["canvasSize"][0] / saved["canvasSize"][1] > 660 / 280 > restored["canvasSize"][0] / restored["canvasSize"][1]
+    canvas_aspect = texture.width / texture.height
+    assert saved["canvasSize"][0] / saved["canvasSize"][1] > canvas_aspect > restored["canvasSize"][0] / restored["canvasSize"][1]
 
     empty = run(args.exe, "empty", source=None)
     disabled = run(args.exe, "empty_disabled", source=None,

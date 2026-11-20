@@ -174,7 +174,7 @@ CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st) {
             resetIconColor);
         recordUiControl(st, "preview-zoom-reset");
         request.fitContent = resetClicked;
-        if (resetHovered) ImGui::SetTooltip("默认缩放（Shift+1）：将当前可见内容完整显示在预览区域中央");
+        if (resetHovered) ImGui::SetTooltip("默认缩放（Shift+1）\n完整显示画布和可见的越界内容，按整体范围居中");
         ImGui::EndDisabled();
     };
     ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - toolbarGroupWidth));
@@ -467,15 +467,14 @@ void updateCanvasZoom(WorkspaceState& st, CanvasFrame& frame, CanvasZoomRequest 
         st.canvas.fitPending = false;
     }
     if ((request.fitContent || st.canvas.fitPending) && st.preview.hasImage && zoomableCanvas) {
-        // 打开文档等自动适配沿用设计画布；点击默认缩放时使用当前显示选项下的内容。
-        NodeScreenRect bounds{0, 0, st.preview.imgW - 1, st.preview.imgH - 1};
-        if (request.fitContent) bounds = fitContentBounds(st.preview, st.canvas.clipToCanvas).value_or(bounds);
+        const bool includeOverflow = request.fitContent && !st.canvas.clipToCanvas;
+        const NodeScreenRect bounds = previewFitBounds(st.preview, includeOverflow);
         const double width = double(bounds.x1) - bounds.x0 + 1;
         const double height = double(bounds.y1) - bounds.y0 + 1;
         st.canvas.contentFitAspect = request.fitContent ? float(width / height) : 0.0f;
         const float fit = float(std::min(viewSize.x / width, viewSize.y / height) * 0.98);
         st.canvas.zoom = std::clamp(fit, request.fitContent ? kMinZoom : minimumCanvasZoom(st), 4.0f);
-        // pan 表示设计画布中心的屏幕偏移。让内容中心落到视区中心，包括位于负坐标的内容。
+        // pan 表示设计画布中心的屏幕偏移。让整个取景范围的中心落到视区中心。
         st.canvas.pan = ImVec2(float((st.preview.imgW * 0.5 - bounds.x0 - width * 0.5) * st.canvas.zoom),
                                float((st.preview.imgH * 0.5 - bounds.y0 - height * 0.5) * st.canvas.zoom));
         st.canvas.fitPending = false;

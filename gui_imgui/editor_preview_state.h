@@ -17,8 +17,7 @@ struct NodeScreenRect {
 
 struct PreviewFitBounds {
     uint64_t frameSerial = UINT64_MAX;
-    std::optional<NodeScreenRect> all, insideCanvas;
-    bool sampledAll = false, sampledInsideCanvas = false;
+    NodeScreenRect bounds;
 };
 
 struct PreviewState {

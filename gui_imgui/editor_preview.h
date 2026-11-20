@@ -9,8 +9,8 @@ bool cpuPreviewSizeSupported(const pr::RenderOptions& options);
 void collectPreviewRects(const pr::Node& node, const pr::Viewport& vp, const std::map<int, pr::Node*>& byIdx,
                          const pr::AssetIndex& index, std::map<int, NodeScreenRect>& nodes,
                          NodeScreenRect& bounds, bool dynamicRoot = false);
-// 当前已发布画面的可绘制内容范围（文档像素闭区间）。没有可见内容时返回空。
-std::optional<NodeScreenRect> fitContentBounds(const PreviewState& preview, bool clipToCanvas);
+// 默认取景至少覆盖设计画布，可按可见的越界内容向外扩展（文档像素闭区间）。
+NodeScreenRect previewFitBounds(const PreviewState& preview, bool includeOverflow);
 GpuPreview::View displayedPreviewRect(const PreviewState& preview);
 bool displaysFullCanvas(const PreviewState& preview);
 bool setPreviewView(Application& app, WorkspaceState& st, const GpuPreview::View& view, std::string& error);

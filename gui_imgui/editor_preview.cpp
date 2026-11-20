@@ -264,13 +264,10 @@ struct FitBoundsCollector {
     const pr::Viewport& viewport;
     const NodeScreenRect canvas;
     static constexpr NodeScreenRect unbounded{INT_MIN, INT_MIN, INT_MAX, INT_MAX};
-    const NodeScreenRect fitClip;
     std::optional<NodeScreenRect> bounds;
     std::vector<NodeScreenRect> items;
 
-    void include(NodeScreenRect r) {
-        // 分别裁剪每个绘制项，避免画布两侧的越界节点合并后在画布中凭空出现交集。
-        r = intersectRect(r, fitClip);
+    void include(const NodeScreenRect& r) {
         if (r.x0 > r.x1 || r.y0 > r.y1) return;
         includeRect(bounds, r);
         items.push_back(r);
@@ -400,28 +397,27 @@ void tightenToVisiblePixels(FitBoundsCollector& scene) {
 
 } // namespace
 
-std::optional<NodeScreenRect> fitContentBounds(const PreviewState& preview, bool clipToCanvas) {
+NodeScreenRect previewFitBounds(const PreviewState& preview, bool includeOverflow) {
+    const NodeScreenRect canvas{0, 0, preview.imgW - 1, preview.imgH - 1};
+    if (!includeOverflow || !preview.previewTree || !preview.previewTree->root) return canvas;
+
     auto& cached = preview.fitBounds;
-    if (cached.frameSerial != preview.frameSerial) {
-        cached = {};
-        cached.frameSerial = preview.frameSerial;
-    }
-    auto& bounds = clipToCanvas ? cached.insideCanvas : cached.all;
-    auto& sampled = clipToCanvas ? cached.sampledInsideCanvas : cached.sampledAll;
-    if (!sampled && preview.previewTree && preview.previewTree->root) {
-        sampled = true;
-        const pr::Viewport vp{preview.previewRenderOptions.scale, 0, 0, preview.imgW, preview.imgH};
-        const NodeScreenRect canvas{0, 0, preview.imgW - 1, preview.imgH - 1};
-        FitBoundsCollector scene{preview, vp, canvas, clipToCanvas ? canvas : FitBoundsCollector::unbounded};
-        scene.visit(*preview.previewTree->root, FitBoundsCollector::unbounded, 255.);
+    if (cached.frameSerial == preview.frameSerial) return cached.bounds;
+
+    const pr::Viewport vp{preview.previewRenderOptions.scale, 0, 0, preview.imgW, preview.imgH};
+    FitBoundsCollector scene{preview, vp, canvas};
+    scene.visit(*preview.previewTree->root, FitBoundsCollector::unbounded, 255.);
+    // 只有几何范围超出画布时，才需要测量透明边缘以确定实际越界的像素。
+    if (scene.bounds && intersectRect(*scene.bounds, canvas) != *scene.bounds) {
         try {
             tightenToVisiblePixels(scene);
         } catch (const std::bad_alloc&) {
             // 保留几何结果，适配操作仍可完成。
         }
-        bounds = scene.bounds;
     }
-    return bounds;
+    includeRect(scene.bounds, canvas);
+    cached = {preview.frameSerial, *scene.bounds};
+    return cached.bounds;
 }
 
 namespace {
