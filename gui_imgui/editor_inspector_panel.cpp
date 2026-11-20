@@ -188,7 +188,8 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
         reveal.node = node; reveal.token = token; reveal.requested = true;
     };
     ImGui::BeginDisabled(bool(st.canvas.moveDrag) || aiDocumentBusy(app, st));
-    st.panels.inspectorUi.draw(*st.editDocument, st.selection.selectedNodeId, documentContextPath(st), app.theme.scale, app.session.componentClipboard);
+    st.panels.inspectorUi.draw(*st.editDocument, st.selection.selectedNodeId, documentContextPath(st), app.theme.scale,
+        app.session.componentClipboard, st.preview.visualProbeIndex);
     ImGui::EndDisabled();
     st.panels.inspectorScrollY = ImGui::GetScrollY();
     ImGui::EndChild();

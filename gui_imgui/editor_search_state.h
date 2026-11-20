@@ -54,6 +54,14 @@ struct SearchState {
 
     // 结果列表（左栏主体）
     std::vector<ResultRow> results;
+    // 行号与排序后的结果快照绑定。路径索引只做词法规范化，构建时无需访问每个文件。
+    std::unordered_map<std::string, int> resultByPath;
+    std::string locatedPrefabPath;
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    size_t resultPathIndexBuilds = 0, resultIdentityScans = 0;
+#endif
+    void replaceResults(std::vector<ResultRow> rows);
+    void rebuildResultPaths();
     int selResult = -1;
     int keyboardSelectionAnchor = -1; // 最近一次按名称定位到的结果；下一次方向键从此处开始
     std::string resultMode;      // directory / query / sprite / similar

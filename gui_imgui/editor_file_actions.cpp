@@ -229,6 +229,7 @@ void renamed(Application& app, const std::string& oldPath, const std::string& ne
             row.relPath = u8path(row.path).lexically_relative(relativeRoot).generic_u8string();
             row.name = row.fileName = u8path(row.path).stem().u8string(); row.relShow = row.relPath;
         }
+        v.search.rebuildResultPaths();
         for (auto& path : v.search.directories) path = remap(path, oldPath, newPath);
         std::set<std::string> expanded;
         for (const auto& rel : v.search.expandedDirectories) {

@@ -5,6 +5,7 @@
 #include "editor_log.h"
 #include "editor_selection.h"
 #include "editor_search.h"
+#include "directory_monitor.h"
 #include <list>
 #include <mutex>
 
@@ -392,11 +393,50 @@ std::string resultRelativePath(const ResultRow& row) {
     return rel;
 }
 
-int currentPrefabResult(const WorkspaceState& st) {
-    if (st.currentAbs.empty()) return -1;
-    for (int i = 0; i < static_cast<int>(st.search.results.size()); ++i)
-        if (samePrefabPath(st.search.results[i].path, st.currentAbs)) return i;
+void SearchState::replaceResults(std::vector<ResultRow> rows) {
+    results = std::move(rows);
+    rebuildResultPaths();
+}
+
+void SearchState::rebuildResultPaths() {
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    ++resultPathIndexBuilds;
+#endif
+    locatedPrefabPath.clear();
+    currentPrefabResultIndex = -1;
+    resultByPath.clear();
+    resultByPath.reserve(results.size());
+    for (int i = 0; i < static_cast<int>(results.size()); ++i) {
+        auto key = DirectoryMonitor::normalizeRoot(results[i].path);
+        if (key.empty()) continue;
+        auto inserted = resultByPath.emplace(std::move(key), i);
+        // Case-sensitive directories can contain distinct files that fold to the same key.
+        if (!inserted.second) inserted.first->second = -1;
+    }
+}
+
+static int findPrefabResult(SearchState& search, const std::string& path) {
+    if (path.empty() || search.results.empty()) return -1;
+    const auto hit = search.resultByPath.find(DirectoryMonitor::normalizeRoot(path));
+    if (hit != search.resultByPath.end() && hit->second >= 0 &&
+        samePrefabPath(search.results[hit->second].path, path)) return hit->second;
+    // A hard link or a junction may name the same file with an unrelated lexical path.
+    // Preserve the original identity lookup for these cases, once per document and result snapshot.
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    ++search.resultIdentityScans;
+#endif
+    for (int i = 0; i < static_cast<int>(search.results.size()); ++i)
+        if (samePrefabPath(search.results[i].path, path)) return i;
     return -1;
+}
+
+int currentPrefabResult(WorkspaceState& st) {
+    auto& search = st.search;
+    if (search.locatedPrefabPath != st.currentAbs) {
+        search.currentPrefabResultIndex = findPrefabResult(search, st.currentAbs);
+        search.locatedPrefabPath = st.currentAbs;
+    }
+    return search.currentPrefabResultIndex;
 }
 
 static void addResultAncestors(WorkspaceState& st, const ResultRow& row);
@@ -716,7 +756,7 @@ static bool prepareDirectoryResults(WorkspaceState& st, std::string& error) {
         if (found != searchDescriptions(st).end()) row.desc = found->second;
     }
     st.search.ensureResultVisibleFrames = 0;
-    st.search.results = std::move(rows);
+    st.search.replaceResults(std::move(rows));
     st.search.selResult = -1;
     st.search.keyboardSelectionAnchor = -1;
     st.search.selDirectory.clear();
@@ -756,7 +796,7 @@ void applyRefreshedRows(WorkspaceState& st, std::vector<ResultRow> rows, std::st
     const auto selected = keyAt(st.search.selResult);
     const auto anchor = keyAt(st.search.keyboardSelectionAnchor);
     const auto visible = keyAt(st.search.ensureResultVisibleIndex);
-    st.search.results = std::move(rows);
+    st.search.replaceResults(std::move(rows));
     st.search.sharedDirectoryRows.reset();
     st.search.selResult = st.search.keyboardSelectionAnchor = st.search.ensureResultVisibleIndex = -1;
     if (!selected.empty() || !anchor.empty() || !visible.empty())
@@ -883,7 +923,7 @@ static bool prepareQueryResults(WorkspaceState& st) {
         // limit=0：不限条数，命中多少显示多少
         hits = pr::searchPrefabs(searchIndex(st), query, 0);
     }
-    st.search.results.clear();
+    std::vector<ResultRow> rows;
     st.search.selResult = -1;
     st.search.keyboardSelectionAnchor = -1;
     st.search.selDirectory.clear();
@@ -893,14 +933,19 @@ static bool prepareQueryResults(WorkspaceState& st) {
     std::vector<FilterRule> rules;
     if (st.search.resultMode == "query") {
         rules = selectedKeywordFilters(st, ruleErr);
-        if (!ruleErr.empty()) { logLine(st, "[错误] " + ruleErr); return false; }
+        if (!ruleErr.empty()) {
+            st.search.replaceResults({});
+            logLine(st, "[错误] " + ruleErr);
+            return false;
+        }
     }
     int filteredOut = 0;
     for (const ordered_json& item : hits) {
         if (!itemMatchesKeywordFilters(item, rules)) { filteredOut++; continue; }
-        st.search.results.push_back(makeResultRow(item));
+        rows.push_back(makeResultRow(item));
     }
-    sortResultsForDisplay(st.search.results);
+    sortResultsForDisplay(rows);
+    st.search.replaceResults(std::move(rows));
     char buf[320];
     const int shownCount = static_cast<int>(st.search.results.size());
     const unsigned long long elapsedMs = static_cast<unsigned long long>(GetTickCount64() - t0);
@@ -954,20 +999,25 @@ static bool prepareSimilarResults(WorkspaceState& st, const std::string& source,
     // limit=0：不限条数，命中多少显示多少
     const std::vector<ordered_json> hits = pr::findSimilarPrefabs(searchIndex(st), target, 0);
     st.search.resultMode = "similar";
-    st.search.results.clear();
+    std::vector<ResultRow> rows;
     st.search.selResult = -1;
     st.search.keyboardSelectionAnchor = -1;
     st.search.selDirectory.clear();
     st.search.scrollDirectoryTarget.clear();
     std::string ruleErr;
     const std::vector<FilterRule> rules = selectedKeywordFilters(st, ruleErr);
-    if (!ruleErr.empty()) { logLine(st, "[错误] " + ruleErr); return false; }
+    if (!ruleErr.empty()) {
+        st.search.replaceResults({});
+        logLine(st, "[错误] " + ruleErr);
+        return false;
+    }
     int filteredOut = 0;
     for (const ordered_json& item : hits) {
         if (!itemMatchesKeywordFilters(item, rules)) { filteredOut++; continue; }   // 相似模式同样套用过滤
-        st.search.results.push_back(makeResultRow(item));
+        rows.push_back(makeResultRow(item));
     }
-    sortResultsForDisplay(st.search.results);
+    sortResultsForDisplay(rows);
+    st.search.replaceResults(std::move(rows));
     const auto sourceName = u8path(source).stem().u8string();
     char buf[320];
     const int shownCount = static_cast<int>(st.search.results.size());
@@ -1054,7 +1104,7 @@ bool prepareWorkspaceSearch(WorkspaceState& staging, const ordered_json& config,
             staging.search.sharedDescByRel = cached.descriptions;
             staging.search.descKeyRoot = cached.descriptionRoot;
             staging.search.descByRelBuilt = true;
-            staging.search.results = *cached.directory;
+            staging.search.replaceResults(*cached.directory);
             staging.search.resultMode = "directory";
             staging.search.selResult = staging.search.keyboardSelectionAnchor = -1;
             staging.search.selDirectory.clear(); staging.search.scrollDirectoryTarget.clear();
@@ -1063,9 +1113,8 @@ bool prepareWorkspaceSearch(WorkspaceState& staging, const ordered_json& config,
             logLine(staging, staging.search.resultInfo);
         } else {
             if (!prepareDirectoryResults(staging, error)) return false;
-            auto rows = std::make_shared<const std::vector<ResultRow>>(std::move(staging.search.results));
+            auto rows = std::make_shared<const std::vector<ResultRow>>(staging.search.results);
             staging.search.sharedDirectoryRows = rows;
-            staging.search.results = *rows;
             SearchCatalogEntry entry;
             entry.key = key; entry.root = workspacePathKey(staging.prefabRoot);
             entry.directoryVersion = directoryVersion;

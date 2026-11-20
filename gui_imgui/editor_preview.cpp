@@ -14,24 +14,26 @@ static bool forceFullPreview();
 static NodeScreenRect subtreeScreenBounds(const pr::Node& node, const pr::Viewport& vp);
 static bool subtreeHasInvertedMask(pr::Node& node);
 
+void invalidateViewResourcePreview(WorkspaceState& view, bool keepPicker) {
+    if (!keepPicker) view.panels.inspectorUi.invalidateAssets(true);
+    view.preview.previewTextRaster.reset();
+    view.preview.visualProbeAtlas.reset();
+    view.preview.visualProbeIndex.reset();
+    if (view.preview.gpuPreview) view.preview.gpuPreview->invalidate();
+    // A changed texture has no document dirty nodes to drive incremental rendering.
+    view.preview.lastImage = pr::Image();
+    view.preview.lastNodeRects.clear();
+    view.preview.previewInvalidated = true;
+}
+
 void invalidateResourcePreviews(Application& app, WorkspaceState& fallback, bool keepActivePicker) {
+    app.startupAssets = {};
     pr::AssetIndex::invalidateAll();
     invalidateWorkspaceSearchCatalog();
-    auto invalidate = [&](WorkspaceState& view) {
-        if (!keepActivePicker || &view != &fallback) view.panels.inspectorUi.invalidateAssets(true);
-        view.preview.previewTextRaster.reset();
-        view.preview.visualProbeAtlas.reset();
-        view.preview.visualProbeIndex.reset();
-        if (view.preview.gpuPreview) view.preview.gpuPreview->invalidate();
-        // External resource updates have no document dirty nodes. Discard the incremental
-        // baseline so unchanged geometry cannot leave pixels from the previous texture.
-        view.preview.lastImage = pr::Image();
-        view.preview.lastNodeRects.clear();
-        view.preview.previewInvalidated = true;
-    };
     if (app.sessionReady && !app.session.workspaces.empty()) {
-        for (auto& view : app.session.workspaces) invalidate(*view);
-    } else invalidate(fallback);
+        for (auto& view : app.session.workspaces)
+            invalidateViewResourcePreview(*view, keepActivePicker && view.get() == &fallback);
+    } else invalidateViewResourcePreview(fallback, keepActivePicker);
 }
 
 void releaseTexture(WorkspaceState& st) {
@@ -487,7 +489,7 @@ void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRender
 
     frame.indexRef = pr::AssetIndex::forPrefab(frame.abs);
 
-    warmFontNamesInBackground(app, frame.indexRef);   // 索引就绪即开始后台补全字体名（每个工程一次）
+    if (frame.indexRef != app.startupAssets.index) warmFontNamesInBackground(app, frame.indexRef);
     // 图集缓存常驻：既让测距的惰性探测能在后续帧复用已解码贴图，也让改属性后的重渲染
     // 不必重新解码全部贴图。AtlasCache 持有 index 的引用，故索引变化时必须重建。
     if (st.preview.visualProbeIndex.get() != frame.indexRef.get() || !st.preview.visualProbeAtlas) {

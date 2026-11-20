@@ -9,7 +9,6 @@
 #include "editor_preview.h"
 #include "editor_log.h"
 #include "editor_reference.h"
-#include "editor_index_jobs.h"
 #include "editor_export.h"
 #include "editor_persistence.h"
 #include "editor_edit_actions.h"
@@ -124,7 +123,6 @@ void reportWorkspaceLayout(Application& app, const WorkspaceState& st, const UiL
 }
 
 void pollUiTasks(Application& app, WorkspaceState& st) {
-    pollRebuild(app, st);
     {
         // 后台字体名预热完成情况（线程只累加计数，日志由界面线程写）
         const int warmedFonts = (*app.jobs.fontWarmQueried).exchange(0);

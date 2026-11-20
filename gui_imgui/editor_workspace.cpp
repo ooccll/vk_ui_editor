@@ -602,8 +602,7 @@ void initializeWorkspaces(Application& app, WorkspaceState& st, bool deferLoadin
         configureWorkspaceIndex(st);
         if (st.search.indexPath != previousIndex) {
             refreshList(st);
-            for (int i = 0; i < int(st.search.results.size()); ++i)
-                if (samePrefabPath(st.search.results[i].path, st.currentAbs)) { st.search.selResult = i; break; }
+            st.search.selResult = currentPrefabResult(st);
         }
         st.workspaceReady = true;
         session.activeId = st.workspaceId;
@@ -738,7 +737,7 @@ static void closeWorkspace(Application& app, uint64_t id, bool deleted) {
         preserveDeletedListViewport(active.search, removed->search);
     if (removed.get() == session.startup) {
         removed->editDocument = std::make_shared<inspector::EditDocument>();
-        removed->preview.lastImage = pr::Image(); removed->preview.skeleton = ordered_json(); removed->search.results.clear(); removed->selection.hits.clear();
+        removed->preview.lastImage = pr::Image(); removed->preview.skeleton = ordered_json(); removed->search.replaceResults({}); removed->selection.hits.clear();
         session.retiredInitial = std::move(removed);
     }
     session.selectPendingId = session.activeId;
@@ -750,7 +749,10 @@ void pollWorkspaceTasks(Application& app) {
     if (!app.pendingWorkspaceIndexes.empty()) {
         const auto id = app.pendingWorkspaceIndexes.front(); app.pendingWorkspaceIndexes.pop_front();
         if (auto* view = workspaceById(app, id)) if (view->workspaceReady && view->search.autoIndex &&
-            !app.initializedIndexRoots.count(workspacePathKey(view->prefabRoot))) startRebuildIndex(app, *view);
+            !app.initializedIndexRoots.count(workspacePathKey(view->prefabRoot))) {
+            // Automatic PBIX updates refresh the list; the resource monitor validates preview assets.
+            startRebuildIndex(app, *view, /*listRefresh=*/true);
+        }
     }
     auto& ccreator = ccreatorExportState(app);
     if (ccreator.pending.valid()) {

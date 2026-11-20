@@ -9,6 +9,7 @@ struct WorkspaceLoadingState {
     std::string status = "idle", error;
     bool requested = false, speculative = false;
     bool startupRestore = false; // 资源变化导致重新排队时也保留启动恢复语义。
+    bool retryWithCheckedAssets = false;
     double requestedAt = 0, switchRequestedAt = 0;
     bool feedbackRecorded = false, visibleRecorded = false;
 };

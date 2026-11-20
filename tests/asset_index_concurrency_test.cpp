@@ -65,6 +65,91 @@ void invalidateWithoutWaiting() {
     waitReady(done, "invalidate must not wait for a blocked build or cache write");
     done.get();
 }
+
+void testStartupPreview(const fs::path& root) {
+    const auto path = fixture(root, "project-preview");
+    const auto meta = u8path(path).parent_path().parent_path() / "font.ttf.meta";
+    using Index = pr::AssetIndex;
+    bool needsValidation = true;
+    require(!Index::validateStartupPreview(path, true) && !Index::peekReadyForPrefab(path),
+            "initial inventory does not build an unopened project");
+    const auto seeded = Index::forStartupPreview(path, needsValidation);
+    require(!needsValidation && seeded == Index::peekReadyForPrefab(path), "missing preview uses strict load");
+    Index::invalidateAll();
+    int strictLoads = 0;
+    setHook([&](const char* stage, const std::string& key) {
+        if (keyHas(key, "project-preview") && std::string(stage) == "build-start") ++strictLoads;
+    });
+    const auto preview = Index::forStartupPreview(path, needsValidation);
+    require(needsValidation && strictLoads == 0 && preview != seeded, "disk preview bypasses signature scan");
+    require(!Index::peekReadyForPrefab(path), "unchecked disk preview is private");
+    {
+        Index::PreviewScope scope(preview);
+        require(Index::forPrefab(path) == preview && strictLoads == 0, "nested preview uses given snapshot");
+        const auto checked = std::async(std::launch::async, [&] { return Index::validateStartupPreview(path); }).get();
+        require(checked == preview && strictLoads == 1, "other thread validates and reuses unchanged snapshot");
+    }
+    require(Index::forStartupPreview(path, needsValidation) == preview && !needsValidation,
+            "already verified project needs no second validation");
+    setHook();
+
+    // A change while the app was closed must be corrected without mutating a preview still in use.
+    Index::invalidateAll();
+    write(meta, R"({"uuid":"offline-preview-font"})");
+    const auto stale = Index::forStartupPreview(path, needsValidation);
+    require(needsValidation && !stale->resolvePath("old-font").empty(), "old cache available before checking sources");
+    const auto otherPrefab = (u8path(path).parent_path() / "other.prefab").u8string();
+    const auto checked = Index::forPrefab(otherPrefab);
+    require(checked != stale && !checked->resolvePath("offline-preview-font").empty() &&
+            checked->resolvePath("old-font").empty(), "strict load replaces stale snapshot");
+    require(stale->resolvePath("offline-preview-font").empty(), "existing preview stays immutable");
+    // Initial meta synchronization can run after an unrelated consumer has validated this project.
+    write(meta, R"({"uuid":"after-initial-meta-sync"})");
+    const auto corrected = Index::validateStartupPreview(path, true);
+    require(corrected != checked && !corrected->resolvePath("after-initial-meta-sync").empty(),
+            "post-sync validation corrects earlier strict load");
+    require(Index::peekReadyForPrefab(otherPrefab) == corrected && Index::forPrefab(otherPrefab) == corrected,
+            "all known prefab paths follow the corrected project request");
+    require(Index::validateStartupPreview(path) == corrected, "already checked current sources reuse their snapshot");
+    {
+        Index::PreviewScope scope(stale);
+        const auto other = fixture(root, "project-outside-preview");
+        const auto context = (u8path(other).parent_path() / "__resource_context.prefab").u8string();
+        require(!Index::validateStartupPreview(context, true), "leave unopened secondary project's index lazy");
+        const auto original = Index::forPrefab(other);
+        require(original != stale, "preview scope applies only to its project");
+        auto lowerContext = context;
+        for (char& c : lowerContext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        require(Index::validateStartupPreview(lowerContext, true) == original,
+                "monitor path casing must not invalidate an unchanged project");
+        write(u8path(other).parent_path().parent_path() / "font.ttf.meta", R"({"uuid":"secondary-project-font"})");
+        const auto updated = Index::validateStartupPreview(context, true);
+        require(updated && updated != original && !updated->resolvePath("secondary-project-font").empty() &&
+                Index::peekReadyForPrefab(other) == updated && Index::peekReadyForPrefab(path) == corrected,
+                "meta sync in a prewarmed secondary project corrects only that project's published index");
+        Index::invalidateAll();
+        require(!Index::forPrefab(path)->resolvePath("after-initial-meta-sync").empty(),
+                "manual invalidation wins over an obsolete preview scope");
+    }
+
+    fs::path cache;
+    std::string bytes, error;
+    for (const auto& entry : fs::directory_iterator(u8path(userDataDir()))) {
+        if (entry.path().extension() != ".bin") continue;
+        if (readFileBin(entry.path(), bytes, error) && bytes.find("after-initial-meta-sync") != std::string::npos) {
+            cache = entry.path();
+            break;
+        }
+    }
+    require(!cache.empty(), "locate rebuilt preview cache");
+    for (const auto corrupt : {bytes.substr(0, bytes.size() - 1), std::string("AIXC unsupported format")}) {
+        write(cache, corrupt);
+        Index::invalidateAll();
+        const auto recovered = Index::forStartupPreview(path, needsValidation);
+        require(!needsValidation && !recovered->resolvePath("after-initial-meta-sync").empty(),
+                "damaged or unsupported preview cache falls back to strict build");
+    }
+}
 }
 
 namespace pr {
@@ -204,6 +289,7 @@ int main() {
     setHook();
     require(!pr::AssetIndex::forPrefab(e)->resolvePath("old-font").empty(), "failed request can retry");
     require(!original->resolvePath("old-font").empty(), "held snapshots survive all invalidations");
-    std::puts("asset_index_concurrency: 4 scenarios passed");
+    testStartupPreview(root);
+    std::puts("asset_index_concurrency: concurrency and startup preview scenarios passed");
     return 0;
 }

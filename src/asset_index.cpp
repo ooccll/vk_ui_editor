@@ -465,10 +465,10 @@ void AssetIndex::saveCache(const std::string& cachePath, uint64_t signature) con
         putStr(out, e.sprite.rawTextureUuid);
     }
     std::string err;
-    writeFileBin(u8path(cachePath), out, err);   // 失败只是下次重建，不打扰调用方
+    writeFileBin(u8path(cachePath), out, err);   // 原子替换，其他进程只能读到完整的快照。
 }
 
-bool AssetIndex::loadCache(const std::string& cachePath, uint64_t signature) {
+bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expectedSignature) {
     std::string raw, err;
     if (!readFileBin(u8path(cachePath), raw, err)) {
         if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: read %s (%s)\n", cachePath.c_str(), err.c_str());
@@ -485,9 +485,9 @@ bool AssetIndex::loadCache(const std::string& cachePath, uint64_t signature) {
         if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: fmt=%u\n", fmt);
         return false;
     }
-    if (sig != signature) {
+    if (expectedSignature && sig != *expectedSignature) {
         if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: sig %llu != %llu\n",
-                                        (unsigned long long)sig, (unsigned long long)signature);
+                                        (unsigned long long)sig, (unsigned long long)*expectedSignature);
         return false;
     }
     const uint32_t count = r.u32();
@@ -499,7 +499,9 @@ bool AssetIndex::loadCache(const std::string& cachePath, uint64_t signature) {
     for (uint32_t i = 0; i < count; i++) {
         Entry e;
         std::string uuid = r.str();
-        e.isSprite = r.u8() != 0;
+        const auto type = r.u8();
+        if (type > 1) return false;
+        e.isSprite = type == 1;
         e.path = r.str();
         if (e.isSprite) {
             e.sprite.plist = r.str();
@@ -518,7 +520,9 @@ bool AssetIndex::loadCache(const std::string& cachePath, uint64_t signature) {
             e.sprite.borderBottom = nums[9];
             e.sprite.borderLeft = nums[10];
             e.sprite.borderRight = nums[11];
-            e.sprite.rotated = r.u8() != 0;
+            const auto rotated = r.u8();
+            if (rotated > 1) return false;
+            e.sprite.rotated = rotated == 1;
             e.sprite.rawTextureUuid = r.str();
         }
         if (!r.ok || uuid.empty()) {
@@ -526,13 +530,14 @@ bool AssetIndex::loadCache(const std::string& cachePath, uint64_t signature) {
                                             i, (int)r.ok, (int)uuid.empty(), r.off, r.n);
             return false;
         }
-        loaded[uuid] = std::move(e);
+        if (!loaded.emplace(std::move(uuid), std::move(e)).second) return false;
     }
     if (!r.atEnd()) {
         if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: tail off=%zu/%zu\n", r.off, r.n);
         return false;
     }
     entries_ = std::move(loaded);
+    sourceSignature_ = sig;
     return true;
 }
 
@@ -547,13 +552,15 @@ struct AssetIndexRequest {
 struct AssetIndexDiskGate {
     std::mutex mutex;
     bool usable = true;
+    std::weak_ptr<const AssetIndex> preview;
 };
 
 struct AssetIndexStore {
     std::mutex mutex;
     std::atomic<uint64_t> generation{0};
     std::map<std::string, std::shared_ptr<AssetIndexRequest>> live;
-    std::map<std::string, std::weak_ptr<AssetIndexRequest>> paths;
+    // 同一个工程的所有 prefab 路径都指向当前 live 请求；校正索引也同步更新其别名。
+    std::map<std::string, std::string> paths;
     // 跨代保留同项目的磁盘闸门。仅缓存读写互斥，索引扫描/构建互不等待。
     std::map<std::string, std::shared_ptr<AssetIndexDiskGate>> diskGates;
 };
@@ -583,14 +590,35 @@ std::string assetRequestPath(const std::string& prefabPath) {
     return toLower(withSlashes(u8path(prefabPath).lexically_normal().u8string()));
 }
 
+static std::string projectIndexKey(const ProjectPaths& paths) {
+    return toLower(withSlashes(paths.projectRoot)) + "|" + toLower(withSlashes(paths.atlasRoot));
+}
+
+// 只有显式创建预览作用域的线程才会看到这一快照。后台验证与普通 CLI 总是走严格读取。
+static thread_local std::shared_ptr<const AssetIndex> previewOverride;
+
+AssetIndex::PreviewScope::PreviewScope(const std::shared_ptr<const AssetIndex>& snapshot)
+    : previous_(std::move(previewOverride)) {
+    previewOverride = snapshot;
+}
+
+AssetIndex::PreviewScope::~PreviewScope() { previewOverride = std::move(previous_); }
+
+// 调用方已持有 store.mutex。
+static std::shared_ptr<AssetIndexDiskGate> projectDiskGate(AssetIndexStore& store, const std::string& key) {
+    auto& gate = store.diskGates[key];
+    if (!gate) gate = std::make_shared<AssetIndexDiskGate>();
+    return gate;
+}
+
 std::shared_ptr<const AssetIndex> AssetIndex::peekReadyForPrefab(const std::string& prefabPath) {
     AssetIndexStore& store = assetIndexStore();
     const std::string path = assetRequestPath(prefabPath);
     const std::lock_guard<std::mutex> lock(store.mutex);
     const auto it = store.paths.find(path);
     if (it == store.paths.end()) return {};
-    const auto request = it->second.lock();
-    return request ? request->ready : nullptr;
+    const auto request = store.live.find(it->second);
+    return request == store.live.end() ? nullptr : request->second->ready;
 }
 
 #ifdef PREFAB_ASSET_INDEX_TESTING
@@ -600,12 +628,87 @@ void assetIndexTestHook(const char* stage, const std::string& key);
 #define ASSET_INDEX_TEST_HOOK(stage) ((void)0)
 #endif
 
+std::shared_ptr<const AssetIndex> AssetIndex::forStartupPreview(const std::string& prefabPath,
+                                                                bool& needsValidation) {
+    needsValidation = false;
+    auto& store = assetIndexStore();
+    const auto paths = detectProjectPaths(prefabPath);
+    const auto key = projectIndexKey(paths);
+    const auto requestPath = assetRequestPath(prefabPath);
+    std::shared_ptr<AssetIndexDiskGate> gate;
+    uint64_t generation;
+    {
+        const std::lock_guard<std::mutex> lock(store.mutex);
+        generation = store.generation.load();
+        store.paths[requestPath] = key;
+        const auto it = store.live.find(key);
+        if (it != store.live.end() && it->second->ready) return it->second->ready;
+        gate = projectDiskGate(store, key);
+    }
+    const auto cachePath = assetCachePath(key);
+    if (!cachePath.empty()) {
+        const std::lock_guard<std::mutex> lock(gate->mutex);
+        if (gate->usable && generation == store.generation.load()) {
+            auto snapshot = gate->preview.lock();
+            if (!snapshot || snapshot->generation_ != generation) {
+                auto index = std::make_shared<AssetIndex>();
+                index->paths_ = paths;
+                index->generation_ = generation;
+                ProfScope profile("AssetIndex.startupCache");
+                if (index->loadCache(cachePath, nullptr)) {
+                    snapshot = index;
+                    gate->preview = snapshot;
+                } else snapshot.reset();
+            }
+            if (snapshot && generation == store.generation.load()) {
+                needsValidation = true;
+                return snapshot;
+            }
+        }
+    }
+    // 缺少可用快照时沿用正常的并发索引加载，保证第一次安装也能得到完整首屏。
+    PreviewScope strict(nullptr);
+    return forPrefab(prefabPath);
+}
+
+std::shared_ptr<const AssetIndex> AssetIndex::validateStartupPreview(const std::string& prefabPath,
+                                                                    bool onlyIfRequested) {
+    PreviewScope strict(nullptr);
+    auto& store = assetIndexStore();
+    const auto paths = detectProjectPaths(prefabPath);
+    const auto key = projectIndexKey(paths);
+    const auto requestPath = assetRequestPath(prefabPath);
+    std::shared_ptr<AssetIndexRequest> previous;
+    {
+        const std::lock_guard<std::mutex> lock(store.mutex);
+        const auto it = store.live.find(key);
+        if (it != store.live.end()) previous = it->second;
+        if (onlyIfRequested && !previous) return {};
+        store.paths[requestPath] = key;
+    }
+    // 普通启动尚无严格请求，直接由 forPrefab 做唯一一次签名遍历。若有抢先的请求，
+    // 它可能在首轮素材同步之前就取过签名；核对当前源文件再决定是否保留它。
+    if (previous) {
+        const auto checked = previous->result.get();
+        // The monitor normalizes Windows path casing. Hash the same spelling
+        // used to build this index so that an alternate path is not a change.
+        const auto sig = computeAssetSourceSignature(checked->paths());
+        const std::lock_guard<std::mutex> lock(store.mutex);
+        const auto it = store.live.find(key);
+        if (it != store.live.end() && it->second == previous) {
+            if (checked->sourceSignature_ == sig) return checked;
+            store.live.erase(it);
+        }
+    }
+    return forPrefab(prefabPath);
+}
+
 std::shared_ptr<const AssetIndex> AssetIndex::forPrefab(const std::string& prefabPath) {
     AssetIndexStore& store = assetIndexStore();
     // 路径探测可能访问文件系统，必须在全局锁外。
     const ProjectPaths paths = detectProjectPaths(prefabPath);
-    const std::string key = toLower(withSlashes(paths.projectRoot)) + "|"
-                          + toLower(withSlashes(paths.atlasRoot));
+    const std::string key = projectIndexKey(paths);
+    const bool scopedPreview = previewOverride && projectIndexKey(previewOverride->paths_) == key;
     const std::string requestPath = assetRequestPath(prefabPath);
     std::shared_ptr<AssetIndexRequest> request;
     std::shared_ptr<AssetIndexDiskGate> diskGate;
@@ -614,16 +717,15 @@ std::shared_ptr<const AssetIndex> AssetIndex::forPrefab(const std::string& prefa
     {
         const std::lock_guard<std::mutex> lock(store.mutex);
         generation = store.generation.load();
+        store.paths[requestPath] = key;
+        if (scopedPreview && previewOverride->generation_ == generation) return previewOverride;
         auto& slot = store.live[key];
         if (!slot) {
             slot = std::make_shared<AssetIndexRequest>();
             owner = true;
         }
         request = slot;
-        store.paths[requestPath] = request;
-        auto& gate = store.diskGates[key];
-        if (!gate) gate = std::make_shared<AssetIndexDiskGate>();
-        diskGate = gate;
+        diskGate = projectDiskGate(store, key);
     }
     if (!owner) {
         ASSET_INDEX_TEST_HOOK("joined");
@@ -633,6 +735,8 @@ std::shared_ptr<const AssetIndex> AssetIndex::forPrefab(const std::string& prefa
         ASSET_INDEX_TEST_HOOK("build-start");
         auto index = std::make_shared<AssetIndex>();
         index->paths_ = paths;
+        index->generation_ = generation;
+        std::shared_ptr<const AssetIndex> result = index;
         const std::string cachePath = assetCachePath(key);
         if (cachePath.empty()) {
             index->build(paths);
@@ -642,16 +746,25 @@ std::shared_ptr<const AssetIndex> AssetIndex::forPrefab(const std::string& prefa
             {
                 const std::lock_guard<std::mutex> diskLock(diskGate->mutex);
                 ProfScope _p("AssetIndex.loadCache");
-                loaded = diskGate->usable && index->loadCache(cachePath, sig);
+                const auto preview = diskGate->preview.lock();
+                if (diskGate->usable && preview && preview->generation_ == generation && preview->sourceSignature_ == sig) {
+                    result = preview;
+                    loaded = true;
+                } else if (diskGate->usable && index->loadCache(cachePath, &sig)) {
+                    loaded = true;
+                    if (store.generation.load() == generation) diskGate->preview = index;
+                }
             }
             if (!loaded) {
                 index->build(paths);
+                index->sourceSignature_ = sig;
                 ASSET_INDEX_TEST_HOOK("before-save");
                 const std::lock_guard<std::mutex> diskLock(diskGate->mutex);
                 if (store.generation.load() == generation) {
                     ProfScope _p("AssetIndex.saveCache");
                     index->saveCache(cachePath, sig);
                     diskGate->usable = true;
+                    diskGate->preview = index;
                     ASSET_INDEX_TEST_HOOK("after-save");
                     // invalidateAll 不等待磁盘写入；跨代写入在释放闸门前删除，
                     // 后续请求不可能读到已失效任务刚写出的缓存。
@@ -665,10 +778,10 @@ std::shared_ptr<const AssetIndex> AssetIndex::forPrefab(const std::string& prefa
         }
         {
             const std::lock_guard<std::mutex> lock(store.mutex);
-            if (store.generation.load() == generation) request->ready = index;
+            if (store.generation.load() == generation) request->ready = result;
         }
-        request->promise.set_value(index);
-        return index;
+        request->promise.set_value(result);
+        return result;
     } catch (...) {
         request->promise.set_exception(std::current_exception());
         {

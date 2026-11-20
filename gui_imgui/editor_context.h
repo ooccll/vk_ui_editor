@@ -61,6 +61,14 @@ struct Application {
     AiUiState ai;
     BackgroundJobs jobs;
     std::shared_ptr<PrefabRefreshService> prefabRefresh;
+    // The restored preview may use last session's index until the first
+    // background resource inventory has checked the current project.
+    struct StartupAssets {
+        std::shared_ptr<const pr::AssetIndex> index;
+        std::string prefab;
+        uint64_t workspace = 0, generation = 0;
+        bool presented = false;
+    } startupAssets;
     ordered_json waitDirectoryRefresh;
     WorkspaceLoader workspaceLoader;
     ordered_json workspaceLoadTimings = ordered_json::array();

@@ -1544,7 +1544,8 @@ std::string Inspector::referenceName(const ordered_json& v) const {
             std::lock_guard<std::mutex> lock(catalog_->mutex);
             for (const auto& c : catalog_->choices) if (c.uuid == uuid) return displayPath(c.name);
         }
-        const auto index = pr::AssetIndex::forPrefab(prefabPath_);
+        auto index = displayIndex_.lock();
+        if (!index) index = pr::AssetIndex::forPrefab(prefabPath_);
         if (const auto* frame = index->resolveSpriteFrame(uuid)) return displayPath(frame->sprite);
         const auto file = index->resolvePath(uuid);
         if (!file.empty()) return u8path(file).filename().u8string();
@@ -4151,7 +4152,9 @@ void Inspector::drawRemoveComponent(int nodeId) {
     if (cancel) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
-void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale, ComponentClipboard& clipboard) {
+void Inspector::draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
+                     ComponentClipboard& clipboard, const std::shared_ptr<const pr::AssetIndex>& displayIndex) {
+    displayIndex_ = displayIndex;
     if (document_ != &document || drawnNode_ != nodeId) finishTextEdit();
     if (!referenceIdentity_.empty()) {
         referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; error.clear();

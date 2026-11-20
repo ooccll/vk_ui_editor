@@ -6,7 +6,7 @@ std::string composeSearchQuery(const WorkspaceState& st);
 
 std::string toSlashPath(std::string s);
 std::string resultRelativePath(const ResultRow& row);
-int currentPrefabResult(const WorkspaceState& st);
+int currentPrefabResult(WorkspaceState& st);
 
 void initializeDirectoryExpansion(WorkspaceState& st);
 

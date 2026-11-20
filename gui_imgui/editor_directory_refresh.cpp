@@ -32,6 +32,11 @@ struct ResourceScan {
     std::map<std::string, std::vector<std::string>> atlasRoots;
     std::map<std::string, atlas::MetaSyncState> metaStates;
     atlas::MetaSyncBatch metaResult;
+    Application::StartupAssets startup;
+    std::shared_ptr<const pr::AssetIndex> verifiedIndex;
+    bool otherProjectCheckFailed = false;
+    double validationMs = 0;
+    std::string validationError;
 };
 
 // File stats run in a worker, never on each UI frame. Sorting also coalesces
@@ -295,6 +300,9 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
     if (!state.resourceMonitor.poll().empty()) state.resourcesRequested = true;
     if (state.resourceScan && state.resourceScan->done.load()) {
         auto result = std::move(state.resourceScan);
+        const bool checkingStartup = result->startup.index && result->startup.index == app.startupAssets.index &&
+            result->startup.generation == pr::AssetIndex::cacheGeneration();
+        const bool firstInventory = state.resourceFingerprint.empty();
         ++state.resourceScans;
         state.metaStates = std::move(result->metaStates);
         state.metaStats.visited += result->metaResult.stats.visited;
@@ -323,18 +331,46 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
             state.resourceRetryAt = result->metaResult.retryMs ? now + result->metaResult.retryMs : 0;
             if (state.resourceFingerprint != result->fingerprint && !app.session.workspaces.empty()) {
                 state.resourceFingerprint = result->fingerprint;
-                ++state.resourceRefreshes;
-                invalidateResourcePreviews(app, *app.session.workspaces.front());
-                for (const auto& view : app.session.workspaces)
-                    logLine(*view, "检测到资源目录更新：资源索引与选择器缓存已刷新，预览将自动重绘");
+                // The startup worker checks its project's actual disk signature after
+                // meta synchronization. An initial watcher inventory alone is not a change.
+                if (!checkingStartup || !firstInventory || result->otherProjectCheckFailed) {
+                    ++state.resourceRefreshes;
+                    invalidateResourcePreviews(app, *app.session.workspaces.front());
+                    for (const auto& view : app.session.workspaces)
+                        logLine(*view, "检测到资源目录更新：资源索引与选择器缓存已刷新，预览将自动重绘");
+                }
+            }
+        }
+        if (checkingStartup && app.startupAssets.index) {
+            if (result->verifiedIndex) {
+                const bool changed = result->verifiedIndex != result->startup.index;
+                for (const auto& view : app.session.workspaces) {
+                    const auto& used = view->preview.visualProbeIndex;
+                    if (!used) continue;
+                    const auto current = pr::AssetIndex::peekReadyForPrefab(documentContextPath(*view));
+                    if ((changed && used == result->startup.index) || (current && current != used))
+                        invalidateViewResourcePreview(*view);
+                }
+                if (changed && firstInventory) ++state.resourceRefreshes;
+                warmFontNamesInBackground(app, result->verifiedIndex);
+                app.workspaceLoadTimings.push_back({{"workspace", result->startup.workspace}, {"phase", "asset-cache-validated"},
+                    {"ms", result->validationMs}, {"changed", changed}});
+                app.startupAssets = {};
+            } else {
+                if (auto* view = workspaceById(app, result->startup.workspace))
+                    logLine(*view, "[警告] 启动资源索引校验失败，将自动重试：" + result->validationError);
+                state.resourceRetryAt = now + 5000;
             }
         }
     }
-    if (!state.resourceScan && !state.resourceRoots.empty() &&
-        (state.resourcesRequested || (state.resourceRetryAt && now >= state.resourceRetryAt))) {
+    if (app.startupAssets.index && !app.startupAssets.presented) return;
+    const bool pendingStartup = app.startupAssets.index && !state.resourceRetryAt;
+    if (!state.resourceScan && (!state.resourceRoots.empty() || app.startupAssets.index) &&
+        (pendingStartup || state.resourcesRequested || (state.resourceRetryAt && now >= state.resourceRetryAt))) {
         state.resourcesRequested = false; state.resourceRetryAt = 0;
         auto result = state.resourceScan = std::make_shared<ResourceScan>();
         result->roots = state.resourceRoots;
+        result->startup = app.startupAssets;
         for (const auto& project : atlasRoots)
             result->atlasRoots[project.first] = {project.second.begin(), project.second.end()};
         result->metaStates = std::move(state.metaStates);
@@ -358,6 +394,23 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
                 if (!result->cancel.load()) result->fingerprint = resourceFingerprint(result->roots, result->cancel);
             }
             catch (const std::exception& e) { result->error = e.what(); }
+            // Inventory failures on unrelated watch roots must not strand the displayed
+            // snapshot. Validation also covers the interval while watchers were attached.
+            if (result->startup.index && !result->cancel.load()) {
+                const auto before = workspaceLoadClockMs();
+                try { result->verifiedIndex = pr::AssetIndex::validateStartupPreview(result->startup.prefab); }
+                catch (const std::exception& e) { result->validationError = e.what(); }
+                const auto initialProject = DirectoryMonitor::normalizeRoot(result->startup.index->paths().projectRoot);
+                for (const auto& project : result->atlasRoots) {
+                    if (project.first == initialProject || result->cancel.load()) continue;
+                    // Another tab may already have built its index while this inventory
+                    // synchronized .meta files. Leave unopened projects lazy.
+                    const auto path = u8path(project.first) / "assets" / "Prefab" / "__resource_context.prefab";
+                    try { pr::AssetIndex::validateStartupPreview(path.u8string(), true); }
+                    catch (const std::exception&) { result->otherProjectCheckFailed = true; }
+                }
+                result->validationMs = workspaceLoadClockMs() - before;
+            }
             result->finishedAt = workspaceLoadClockMs();
             result->done.store(true);
         });

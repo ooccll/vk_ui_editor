@@ -11,9 +11,42 @@ import json
 import gui_workspace_loading as loading
 
 
+def check_offline_asset_change(run, state, textures, original_hash):
+    # Keep both PNGs intact but exchange the SpriteFrame UUIDs while the GUI
+    # is closed. An old index and a corrected index now produce different pixels.
+    metas = [textures / f"image_{i:03d}.png.meta" for i in (17, 18)]
+    left, right = [meta.read_bytes() for meta in metas]
+    checkpoint = {"frame": 0, "op": "preview-checkpoint"}
+    wait = {"frame": 1, "op": "wait-directory-refresh", "resourceRefreshes": 0}
+    try:
+        metas[0].write_bytes(right)
+        metas[1].write_bytes(left)
+        rename = {"frame": 1, "op": "set", "id": 1, "path": "/_name", "value": "UnsavedRootName"}
+        corrected = run("offline_asset_change", state, actions=[checkpoint, rename, wait])
+        published = next(event for event in corrected["events"] if event["op"] == "preview-checkpoint")
+        assert published["imageHash"] == original_hash, "first preview did not reuse the saved index"
+        assert any(row["phase"] == "asset-cache-validated" and row["changed"]
+                   for row in corrected["workspaceLoads"])
+        current = loading.pages(corrected)[1]
+        assert current["image_hash"] != original_hash, "offline asset change never reached the visible preview"
+        assert current["dirty"] and current["canUndo"] and current["document"][1]["_name"] == "UnsavedRootName"
+        assert corrected["selected"] == 2
+        assert Path(current["results"][current["list_selection"]]) == Path(current["current"])
+
+        reopened = run("corrected_cache_after_restart", state, actions=[checkpoint, wait])
+        persisted = next(event for event in reopened["events"] if event["op"] == "preview-checkpoint")
+        assert persisted["imageHash"] == current["image_hash"] == loading.pages(reopened)[1]["image_hash"]
+        assert any(row["phase"] == "asset-cache-validated" and not row["changed"]
+                   for row in reopened["workspaceLoads"])
+    finally:
+        metas[0].write_bytes(left)
+        metas[1].write_bytes(right)
+
+
 def main():
     os.environ["PREFAB_TEST_DISABLE_SFX_WARMUP"] = "1"
     loading.OUT = loading.ROOT / "tests/out/gui_startup_loading"
+    os.environ["LOCALAPPDATA"] = str(loading.OUT / "userdata")
     root, first, second, large, empty = loading.make_fixtures()
     runner = loading.Runner(loading.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     state = loading.state_for(root, [large, second])
@@ -35,12 +68,17 @@ def main():
 
     # The same restored preview must match the existing synchronous path.
     baseline = run("baseline", state, startup=False)
-    restored = run("restored", state)
+    restored = run("restored", state, actions=[
+        {"frame": 1, "op": "wait-directory-refresh", "resourceRefreshes": 0}])
     before, after = loading.pages(baseline)[1], loading.pages(restored)[1]
     assert before["image_hash"] == after["image_hash"]
     assert restored["selected"] == 2 and Path(restored["current"]) == large
     for field in ("zoom", "pan", "document"):
         assert before[field] == after[field], (field, before[field], after[field])
+    assert any(row["phase"] == "asset-cache-validated" and not row["changed"]
+               for row in restored["workspaceLoads"])
+    assert after["synchronousRenders"] == 0, "unchanged asset index triggered another render"
+    check_offline_asset_change(run, state, root.parent / "Textures", after["image_hash"])
 
     # Saving on the first visible frame must retain the restored/explicit path.
     early_save = [{"frame": 0, "op": "wait-workspace-ready", "tab": 1},
@@ -54,6 +92,20 @@ def main():
 
     directory = run("directory_only", {}, ("--prefab-root", str(root)))
     assert not directory["current"]
+    assert restored["resultPathIndexBuilds"] > 0 and restored["resultIdentityScans"] == 0
+    # Opening a hard link outside the listed root must still locate the in-root file.
+    alias = root.parent / "LinkedFirst.prefab"
+    alias.unlink(missing_ok=True)
+    os.link(first, alias)
+    try:
+        linked = run("hard_link_current", loading.state_for(root, [alias]))
+        selected = linked["listSelection"]
+        assert Path(linked["current"]) == alias and selected >= 0
+        assert Path(loading.pages(linked)[1]["results"][selected]) == first
+        assert 1 <= linked["resultIdentityScans"] <= linked["resultPathIndexBuilds"]
+    finally:
+        alias.unlink()
+
     blank = run("empty_directory", {}, ("--prefab-root", str(empty)))
     assert not blank["current"]
     invalid = run("unavailable_directory", {}, ("--prefab-root", str(loading.OUT / "does_not_exist")))

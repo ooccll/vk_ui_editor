@@ -33,6 +33,7 @@ struct LoadTask {
     std::atomic<bool> foreground{false};
     bool gpu = true, memoryDeferred = false;
     bool startup = false, skipDocument = false, directoryUnavailable = false;
+    bool validateStartupIndex = false, retryWithCheckedAssets = false;
     std::string startupWarning;
     std::string textBackend = "native";
     GameFontSettings gameFont;
@@ -105,6 +106,15 @@ void prepareLayout(LoadTask& task) {
     if (!pr::parsePrefabTreeData(st.editDocument->doc.arr, tree, task.error)) return;
     pr::PipelineOptions options;
     if (!resolveGameFont(task.gameFont, task.path, options.previewFont, task.error)) return;
+    if (task.retryWithCheckedAssets) {
+        st.preview.visualProbeIndex = pr::AssetIndex::validateStartupPreview(task.path);
+    } else if (task.startup) {
+        const double before = workspaceLoadClockMs();
+        st.preview.visualProbeIndex = pr::AssetIndex::forStartupPreview(task.path, task.validateStartupIndex);
+        if (task.validateStartupIndex)
+            task.timings.push_back({{"phase", "asset-cache-preview"}, {"ms", workspaceLoadClockMs() - before}});
+    } else st.preview.visualProbeIndex = pr::AssetIndex::forPrefab(task.path);
+    pr::AssetIndex::PreviewScope previewAssets(st.preview.visualProbeIndex);
     options.canvasW = st.canvas.previewCanvasWidth;
     options.canvasH = st.canvas.previewCanvasHeight;
     options.cocosCanvas = st.preview.cocosCanvas;
@@ -135,7 +145,6 @@ void prepareLayout(LoadTask& task) {
 void prepareResources(LoadTask& task) {
     auto& st = *task.prepared;
     if (task.path.empty() || task.skipDocument) return;
-    st.preview.visualProbeIndex = pr::AssetIndex::forPrefab(task.path);
     st.preview.visualProbeAtlas = std::make_unique<pr::AtlasCache>(*st.preview.visualProbeIndex);
     st.preview.previewTextRaster = pr::createTextRaster(task.textBackend, task.error);
     if (!st.preview.previewTextRaster) return;
@@ -211,6 +220,9 @@ void preparePixels(LoadTask& task) {
     task.bytes += task.packet ? GpuPreview::preparedBytes(*task.packet) : p.lastImage.pixels.capacity();
     if (p.visualProbeAtlas) task.bytes += p.visualProbeAtlas->cacheBytes();
     task.bytes += st.editDocument->sourceBytes.capacity() + st.search.results.capacity() * sizeof(ResultRow);
+    task.bytes += st.search.resultByPath.bucket_count() * sizeof(void*);
+    for (const auto& entry : st.search.resultByPath)
+        task.bytes += sizeof(entry) + entry.first.capacity() + 2 * sizeof(void*);
     if (!task.snapshotLease) task.bytes += 2 * st.editDocument->previewSnapshotBytes();
     for (const auto& row : st.search.results)
         task.bytes += row.name.capacity() + row.scoreText.capacity() + row.relPath.capacity() +
@@ -371,6 +383,7 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     auto task = std::make_shared<LoadTask>();
     st.loading.startupRestore = st.loading.startupRestore || !impl_->started;
     task->startup = st.loading.startupRestore;
+    task->retryWithCheckedAssets = task->startup && st.loading.retryWithCheckedAssets;
     task->snapshotRetained = impl_->snapshotRetained;
     task->id = st.workspaceId; task->generation = ++st.loading.generation;
     task->resourceGeneration = pr::AssetIndex::cacheGeneration();
@@ -447,6 +460,10 @@ static bool taskCurrent(Application& app, const WorkspaceState& st, const LoadTa
         st.search.directoryGeneration != task.directoryGeneration || st.search.indexPath != task.inputIndexPath ||
         workspaceSearchCatalogGeneration() != task.searchGeneration ||
         task.resourceGeneration != pr::AssetIndex::cacheGeneration()) return false;
+    if (!task.startup && task.prepared->preview.visualProbeIndex) {
+        const auto latest = pr::AssetIndex::peekReadyForPrefab(task.path);
+        if (latest && latest != task.prepared->preview.visualProbeIndex) return false;
+    }
     auto found = app.session.documents.find(workspacePathKey(task.path));
     auto live = found == app.session.documents.end() ? nullptr : found->second.lock();
     if (auto expected = task.expectedDocument.lock())
@@ -537,7 +554,10 @@ static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& tas
     st.loading.status = "ready"; st.loading.error.clear();
     bindPreparedPlayback(app, st, /*prepareImmediately=*/task.startup);
     st.loading.startupRestore = false;
-    if (st.preview.visualProbeIndex) warmFontNamesInBackground(app, st.preview.visualProbeIndex);
+    st.loading.retryWithCheckedAssets = false;
+    if (task.validateStartupIndex && !task.skipDocument) {
+        app.startupAssets = {st.preview.visualProbeIndex, task.path, task.id, task.resourceGeneration};
+    } else if (st.preview.visualProbeIndex) warmFontNamesInBackground(app, st.preview.visualProbeIndex);
     if (st.search.autoIndex && !task.directoryUnavailable && !app.initializedIndexRoots.count(workspacePathKey(st.prefabRoot)))
         app.pendingWorkspaceIndexes.push_back(st.workspaceId);
     st.panels.restoreTreeScroll = st.panels.restoreInspectorScroll = true;
@@ -607,6 +627,18 @@ void WorkspaceLoader::poll(Application& app) {
     } else if (!done) done = uploadCpu(app, *task, start + 4.0);
     task->gpuMs += workspaceLoadClockMs() - start;
     if (!done) return;
+    if (task->validateStartupIndex && (task->skipDocument || !task->error.empty())) {
+        // The snapshot may point to an atlas that no longer decodes. Release every
+        // staging/GPU allocation via the normal task lifetime and retry the saved
+        // document once with checked assets before treating it as unrestorable.
+        p.retained.fetch_sub(task->bytes); p.uploading.erase(it);
+        st->loading.requested = false;
+        st->loading.retryWithCheckedAssets = true;
+        logLine(*st, "缓存资源未能生成预览，正在校验资源索引后重试");
+        request(app, *st, st->workspaceId == app.session.activeId);
+        p.wake.notify_one();
+        return;
+    }
     if (task->startup && !task->error.empty()) skipStartupDocument(*task);
     if (!task->error.empty()) {
         st->loading.status = "failed"; st->loading.error = task->error;
@@ -628,6 +660,7 @@ void WorkspaceLoader::finishStartup(Application& app, WorkspaceState& st) {
 
 void WorkspaceLoader::presented(Application& app) {
     auto& p = *impl_;
+    app.startupAssets.presented = true;
     p.start();
     bool busy = false;
     {

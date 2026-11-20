@@ -13,6 +13,8 @@
 #include <mutex>
 #include <thread>
 
+namespace pr { class AssetIndex; }
+
 namespace inspector {
 
 // SFX 预览面板的外部状态（由 main 注入，避免 inspector 依赖 AppState）。
@@ -100,7 +102,7 @@ public:
     void restoreNodeReferenceFocus() { restoreReferenceFocus_ = !referenceFocusKey_.empty(); }
     PssPicker& pssPicker() { return pssPicker_; }
     void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
-              ComponentClipboard& clipboard);
+              ComponentClipboard& clipboard, const std::shared_ptr<const pr::AssetIndex>& displayIndex = {});
     // Temporary values use the same input/wheel controls without an EditDocument write.
     void drawReferenceProperties(const std::string& identity, const ordered_json& values, float scale,
         const std::function<std::string(const std::string&, double)>& apply);
@@ -133,6 +135,7 @@ public:
     std::map<std::string, ImVec4> controlRects;
     std::map<std::string, std::string> propertyLabels;
 private:
+    std::weak_ptr<const pr::AssetIndex> displayIndex_;
     struct ReferenceClick {
         ImGuiID item = 0;
         EditDocument* document = nullptr;

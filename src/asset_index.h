@@ -53,6 +53,25 @@ public:
     // 手上这份也仍然有效——不需要「淘汰后不释放」那种会持续占内存的兜底。
     static std::shared_ptr<const AssetIndex> forPrefab(const std::string& prefabPath);
 
+    // 首屏可先读取完整的 AIXC 快照。needsValidation 为 true 时，首帧后再在
+    // 后台调用 validateStartupPreview：签名未变会返回同一份快照，变化则得到重建后的索引。
+    static std::shared_ptr<const AssetIndex> forStartupPreview(const std::string& prefabPath,
+                                                               bool& needsValidation);
+    // 在首轮素材同步之后检查。即使其他调用在同步前已校验过，也会重新核对这份签名。
+    static std::shared_ptr<const AssetIndex> validateStartupPreview(const std::string& prefabPath,
+                                                                   bool onlyIfRequested = false);
+
+    // 让一次预览内的布局、动态控件等嵌套调用共用快照。仅作用于当前线程、同一项目和代次。
+    class PreviewScope {
+    public:
+        explicit PreviewScope(const std::shared_ptr<const AssetIndex>& snapshot);
+        ~PreviewScope();
+        PreviewScope(const PreviewScope&) = delete;
+        PreviewScope& operator=(const PreviewScope&) = delete;
+    private:
+        std::shared_ptr<const AssetIndex> previous_;
+    };
+
     // 只查询本进程已请求路径的就绪结果：不探测目录、不启动构建、不等待在途任务。
     // GUI 可轮询；首次加载由调用方管理的后台线程调用 forPrefab。
     static std::shared_ptr<const AssetIndex> peekReadyForPrefab(const std::string& prefabPath);
@@ -90,7 +109,7 @@ private:
     // 磁盘缓存（AIXC）：把 entries_ 落盘/读回。签名由索引消费的源文件集合决定，
     // 不符即视为未命中（调用方重建）。读写失败都只影响速度，不影响正确性。
     // 落点为 userDataDir()（%LOCALAPPDATA%\PrefabPreview），取得空串时不落盘。
-    bool loadCache(const std::string& cachePath, uint64_t signature);
+    bool loadCache(const std::string& cachePath, const uint64_t* expectedSignature);
     void saveCache(const std::string& cachePath, uint64_t signature) const;
     void scanDir(const std::string& root, const std::string& suffix,
                  std::vector<std::string>& out) const;
@@ -99,6 +118,8 @@ private:
     void cacheSpriteSubMetas(const ordered_json& subMetas, const std::string& resourcePath);
 
     ProjectPaths paths_;
+    uint64_t generation_ = 0;
+    uint64_t sourceSignature_ = 0;
     std::map<std::string, Entry> entries_;
 };
 
