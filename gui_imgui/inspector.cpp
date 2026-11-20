@@ -3438,15 +3438,17 @@ void Inspector::legacyReferencePicker() {
             ImGui::TextWrapped("%s", selectedInfo.name.c_str());
             ImGui::TextUnformatted("类型");
             ImGui::TextWrapped("%s", selectedInfo.type.c_str());
+            ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted("所属路径");
+            ImGui::SameLine();
+            copyButton("##reference-copy-path", "复制路径", selectedInfo.copy.c_str());
+            record("reference-copy-path");
             std::string selectedPath = selectedInfo.path;
             selectedPath.push_back('\0');
             ImGui::InputTextMultiline("##reference-selected-path", selectedPath.data(), selectedPath.size(),
-                ImVec2(-1, ImGui::GetTextLineHeight() * 3 + ImGui::GetStyle().FramePadding.y * 2),
+                ImVec2(-1, std::max(frame, ImGui::GetContentRegionAvail().y)),
                 ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
             record("reference-selected-path");
-            copyButton("##reference-copy-path", "复制路径", selectedInfo.copy.c_str());
-            record("reference-copy-path");
             ImGui::EndChild();
             ImGui::EndTable();
         }
