@@ -99,9 +99,9 @@ bool alphaBounds(const Image& img, int threshold, int& x0, int& y0, int& x1, int
 // 节点在输出像素空间的**保守**包围盒，闭区间 [x0,x1]×[y0,y1]（可能是退化/负坐标）。
 // 以节点自身的轴对齐包围盒（absLeft/absBottom/absWidth/absHeight，已含旋转）经视口换算为
 // 基准，再把文本画布相对节点尺寸的溢出、描边与阴影外扩一并计入，恒为"真实绘制范围的上界"。
-// 供增量重绘计算脏区：宁可偏大也不能偏小。不包含子节点。
+// 传入资源索引时，同时考虑位图字体 NONE 模式的实际字形溢出。不包含子节点。
 void nodeScreenBounds(const Node& node, const Viewport& viewport, int& x0, int& y0, int& x1,
-                      int& y1);
+                      int& y1, const AssetIndex* index = nullptr);
 
 struct RenderStats {
     int drawnNodes = 0;

@@ -11,7 +11,7 @@
 namespace editor {
 
 static bool forceFullPreview();
-static NodeScreenRect subtreeScreenBounds(const pr::Node& node, const pr::Viewport& vp);
+static NodeScreenRect subtreeScreenBounds(const pr::Node& node, const pr::Viewport& vp, const pr::AssetIndex& index);
 static bool subtreeHasInvertedMask(pr::Node& node);
 
 void invalidateViewResourcePreview(WorkspaceState& view, bool keepPicker) {
@@ -197,11 +197,11 @@ static bool forceFullPreview() {
 // ---------------- 增量重绘：脏区计算 ----------------
 // 节点子树（含自身）屏幕包围盒的并集
 
-static NodeScreenRect subtreeScreenBounds(const pr::Node& node, const pr::Viewport& vp) {
+static NodeScreenRect subtreeScreenBounds(const pr::Node& node, const pr::Viewport& vp, const pr::AssetIndex& index) {
     NodeScreenRect r;
-    pr::nodeScreenBounds(node, vp, r.x0, r.y0, r.x1, r.y1);
+    pr::nodeScreenBounds(node, vp, r.x0, r.y0, r.x1, r.y1, &index);
     for (const pr::Node* child : node.children) {
-        const NodeScreenRect c = subtreeScreenBounds(*child, vp);
+        const NodeScreenRect c = subtreeScreenBounds(*child, vp, index);
         r.x0 = std::min(r.x0, c.x0); r.y0 = std::min(r.y0, c.y0);
         r.x1 = std::max(r.x1, c.x1); r.y1 = std::max(r.y1, c.y1);
     }
@@ -226,9 +226,10 @@ static bool subtreeHasInvertedMask(pr::Node& node) {
 // 只记录 byIdx 中确有同一指针的节点，避免与注入子树（另一个 PrefabTree）的 idx 撞号。
 
 void collectPreviewRects(const pr::Node& node, const pr::Viewport& vp, const std::map<int, pr::Node*>& byIdx,
-                         std::map<int, NodeScreenRect>& nodes, NodeScreenRect& bounds, bool dynamicRoot) {
+                         const pr::AssetIndex& index, std::map<int, NodeScreenRect>& nodes,
+                         NodeScreenRect& bounds, bool dynamicRoot) {
     NodeScreenRect r;
-    pr::nodeScreenBounds(node, vp, r.x0, r.y0, r.x1, r.y1);
+    pr::nodeScreenBounds(node, vp, r.x0, r.y0, r.x1, r.y1, &index);
     // 空容器参与选取和几何差异检测，但其尺寸无需扩展渲染纹理。动态根自身可绘制填充/边框。
     if (dynamicRoot || node.externalImage || std::any_of(node.comps.begin(), node.comps.end(), [](const pr::Comp& c) {
             return c.type == "cc.Sprite" || c.type == "cc.Label" || c.type == "cc.RichText" || c.type == "cc.SFX";
@@ -238,9 +239,186 @@ void collectPreviewRects(const pr::Node& node, const pr::Viewport& vp, const std
     }
     const auto it = byIdx.find(node.idx);
     if (it != byIdx.end() && it->second == &node) nodes[node.idx] = r;
-    for (const auto* child : node.children) collectPreviewRects(*child, vp, byIdx, nodes, bounds);
+    for (const auto* child : node.children) collectPreviewRects(*child, vp, byIdx, index, nodes, bounds);
     for (const auto& child : node.dynamicChildren)
-        if (child.node) collectPreviewRects(*child.node, vp, byIdx, nodes, bounds, true);
+        if (child.node) collectPreviewRects(*child.node, vp, byIdx, index, nodes, bounds, true);
+}
+
+namespace {
+
+NodeScreenRect intersectRect(const NodeScreenRect& a, const NodeScreenRect& b) {
+    return {std::max(a.x0, b.x0), std::max(a.y0, b.y0), std::min(a.x1, b.x1), std::min(a.y1, b.y1)};
+}
+
+void includeRect(std::optional<NodeScreenRect>& bounds, const NodeScreenRect& r) {
+    if (!bounds) { bounds = r; return; }
+    bounds->x0 = std::min(bounds->x0, r.x0); bounds->y0 = std::min(bounds->y0, r.y0);
+    bounds->x1 = std::max(bounds->x1, r.x1); bounds->y1 = std::max(bounds->y1, r.y1);
+}
+
+struct FitBoundsCollector {
+    const PreviewState& preview;
+    const pr::Viewport& viewport;
+    const NodeScreenRect canvas;
+    static constexpr NodeScreenRect unbounded{INT_MIN, INT_MIN, INT_MAX, INT_MAX};
+    const NodeScreenRect fitClip;
+    std::optional<NodeScreenRect> bounds;
+    std::vector<NodeScreenRect> items;
+
+    void include(NodeScreenRect r) {
+        // 分别裁剪每个绘制项，避免画布两侧的越界节点合并后在画布中凭空出现交集。
+        r = intersectRect(r, fitClip);
+        if (r.x0 > r.x1 || r.y0 > r.y1) return;
+        includeRect(bounds, r);
+        items.push_back(r);
+    }
+
+    NodeScreenRect geometry(const pr::Node& node) const {
+        const double l = node.absLeft * viewport.scale;
+        const double t = viewport.imgH - (node.absBottom + node.absHeight) * viewport.scale;
+        return {int(std::floor(l)), int(std::floor(t)),
+                int(std::ceil(l + node.absWidth * viewport.scale)) - 1,
+                int(std::ceil(t + node.absHeight * viewport.scale)) - 1};
+    }
+
+    void visit(pr::Node& node, NodeScreenRect clip, double inheritedOpacity) {
+        const auto& options = preview.previewRenderOptions;
+        if ((node.externalImage && !options.showReferenceImages) || options.hiddenNodes.count(node.idx) ||
+            (!node.active && !options.forcedVisibleNodes.count(node.idx))) return;
+        const double opacity = inheritedOpacity * (std::clamp(node.opacity, 0., 255.) / 255.);
+        if (opacity <= .5) return;
+        const auto box = geometry(node);
+        if (const auto* mask = node.getEnabledComponent("cc.Mask")) {
+            if (!pr::truthy(pr::firstNonNull(mask->json(), "_N$inverted", "_inverted")))
+                clip = intersectRect(clip, box);
+        }
+        bool image = node.externalImage && !node.externalImage->empty();
+        if (const auto* sprite = options.sprites ? node.sprite() : nullptr) {
+            const auto& data = sprite->json();
+            const auto uuid = pr::strOr(pr::member(pr::member(data, "_spriteFrame"), "__uuid__"), "");
+            const bool emptyFill = pr::intOr(pr::member(data, "_type"), 0) == 3 &&
+                pr::numOr(pr::member(data, "_fillRange"), 1.) == 0.;
+            image |= !emptyFill && preview.visualProbeIndex && preview.visualProbeIndex->resolveSpriteFrame(uuid);
+        }
+        if (image && node.width > 0 && node.height > 0) include(intersectRect(box, clip));
+        if (options.showText) {
+            auto hasText = [](const pr::Comp* component) {
+                return component && pr::truthy(pr::firstNonNull(component->json(), "_N$string", "_string"));
+            };
+            if (hasText(node.label()) || hasText(node.richText())) {
+                NodeScreenRect text;
+                pr::nodeScreenBounds(node, viewport, text.x0, text.y0, text.x1, text.y1,
+                                     preview.visualProbeIndex.get());
+                include(intersectRect(text, clip));
+            }
+        }
+        // SFX 输出为文档画布空间的独立帧，粒子可越过节点几何与遮罩。
+        if (options.sfxEnabled && !options.sfxRoot.empty() && (options.sfxAllNodes || options.sfxNodeId == node.idx) &&
+            (!options.sfxExternalFrame || (options.sfxFrame && !options.sfxFrame->empty()))) {
+            const auto* sfx = node.getEnabledComponent("cc.SFX");
+            if (sfx && pr::truthy(pr::member(sfx->json(), "pssPath"))) include(canvas);
+        }
+        for (auto* child : node.children) visit(*child, clip, opacity);
+        if (options.lua) for (const auto& child : node.dynamicChildren) {
+            if (!child.node) continue;
+            // 动态根及其调试边框在渲染时脱离宿主遮罩。
+            if (options.dynamicOverlay) include(geometry(*child.node));
+            visit(*child.node, unbounded, opacity);
+        }
+    }
+};
+
+std::vector<NodeScreenRect> fitSampleRegions(const FitBoundsCollector& scene) {
+    const auto& bounds = *scene.bounds;
+    const int64_t width = int64_t(bounds.x1) - bounds.x0 + 1;
+    const int64_t height = int64_t(bounds.y1) - bounds.y0 + 1;
+    if (width <= 8192 && height <= 8192 && width * height <= 4 * 1024 * 1024) return {bounds};
+
+    // 跳过绘制项之间的大片空白，每个块只测量该块内有内容的矩形。
+    constexpr int side = 2048;
+    constexpr size_t maxRegions = 64;
+    const auto tile = [](int pixel) { return int(std::floor(double(pixel) / side)); };
+    std::map<std::pair<int, int>, std::optional<NodeScreenRect>> occupied;
+    for (const auto& item : scene.items) {
+        for (int y = tile(item.y0); y <= tile(item.y1); ++y) {
+            for (int x = tile(item.x0); x <= tile(item.x1); ++x) {
+                const NodeScreenRect cell{x * side, y * side, x * side + (side - 1), y * side + (side - 1)};
+                includeRect(occupied[{x, y}], intersectRect(cell, item));
+                if (occupied.size() > maxRegions) return {};
+            }
+        }
+    }
+    std::vector<NodeScreenRect> regions;
+    int64_t pixels = 0;
+    for (const auto& entry : occupied) {
+        const auto& r = *entry.second;
+        pixels += int64_t(r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1);
+        if (pixels > 16 * 1024 * 1024) return {};
+        regions.push_back(r);
+    }
+    return regions;
+}
+
+void tightenToVisiblePixels(FitBoundsCollector& scene) {
+    const auto& preview = scene.preview;
+    if (!scene.bounds || !preview.visualProbeIndex || !preview.visualProbeAtlas) return;
+    auto options = preview.previewRenderOptions;
+    if (options.sfxEnabled && !options.sfxExternalFrame) return;
+    const auto regions = fitSampleRegions(scene);
+    // 超过总预算时沿用几何范围，避免降采样漏掉远处细线或小图。
+    if (regions.empty()) return;
+    options.showBackground = false;
+    options.sfxWarnings = nullptr;
+    auto gpu = preview.gpuFrame ? preview.gpuPreview->createOffscreenRenderer() : nullptr;
+    auto* root = preview.previewTree->root;
+    std::optional<NodeScreenRect> visible;
+    for (const auto& r : regions) {
+        const int width = r.x1 - r.x0 + 1, height = r.y1 - r.y0 + 1;
+        const double x = r.x0, y = r.y0;
+        pr::Image image;
+        pr::RenderStats stats;
+        std::string error;
+        if (gpu) {
+            const GpuPreview::View region{x, y, double(width), double(height), 1, true};
+            if (!gpu->render(root, *preview.visualProbeIndex, *preview.visualProbeAtlas, options, stats, error, &region) ||
+                !gpu->readback(image, error)) return;
+        } else {
+            const pr::Viewport vp{options.scale, -x, height + y - preview.imgH, width, height};
+            options.clip = {true, 0, 0, width, height};
+            if (!pr::renderPreview(root, *preview.visualProbeIndex, *preview.visualProbeAtlas, options,
+                                   image, stats, error, &vp) || !error.empty()) return;
+        }
+        NodeScreenRect pixels;
+        if (pr::alphaBounds(image, 1, pixels.x0, pixels.y0, pixels.x1, pixels.y1))
+            includeRect(visible, {r.x0 + pixels.x0, r.y0 + pixels.y0, r.x0 + pixels.x1, r.y0 + pixels.y1});
+    }
+    scene.bounds = visible;
+}
+
+} // namespace
+
+std::optional<NodeScreenRect> fitContentBounds(const PreviewState& preview, bool clipToCanvas) {
+    auto& cached = preview.fitBounds;
+    if (cached.frameSerial != preview.frameSerial) {
+        cached = {};
+        cached.frameSerial = preview.frameSerial;
+    }
+    auto& bounds = clipToCanvas ? cached.insideCanvas : cached.all;
+    auto& sampled = clipToCanvas ? cached.sampledInsideCanvas : cached.sampledAll;
+    if (!sampled && preview.previewTree && preview.previewTree->root) {
+        sampled = true;
+        const pr::Viewport vp{preview.previewRenderOptions.scale, 0, 0, preview.imgW, preview.imgH};
+        const NodeScreenRect canvas{0, 0, preview.imgW - 1, preview.imgH - 1};
+        FitBoundsCollector scene{preview, vp, canvas, clipToCanvas ? canvas : FitBoundsCollector::unbounded};
+        scene.visit(*preview.previewTree->root, FitBoundsCollector::unbounded, 255.);
+        try {
+            tightenToVisiblePixels(scene);
+        } catch (const std::bad_alloc&) {
+            // 保留几何结果，适配操作仍可完成。
+        }
+        bounds = scene.bounds;
+    }
+    return bounds;
 }
 
 namespace {
@@ -660,7 +838,8 @@ void preparePreviewSfxFrame(Application& app, WorkspaceState& st, PreviewRenderF
 void calculatePreviewDirtyRegion(Application& app, WorkspaceState& st, PreviewRenderFrame& frame, bool allowIncremental) {
     frame.nodeRects = std::map<int, NodeScreenRect>{};
     st.preview.contentBounds = {};
-    collectPreviewRects(*frame.tree->root, frame.vp, frame.tree->byIdx, frame.nodeRects, st.preview.contentBounds);
+    collectPreviewRects(*frame.tree->root, frame.vp, frame.tree->byIdx, *frame.indexRef,
+                        frame.nodeRects, st.preview.contentBounds);
 
     // 增量重绘判定：仅属性编辑（allowIncremental）且各项前提成立时走局部重绘。
     frame.incremental = false;
@@ -683,7 +862,7 @@ void calculatePreviewDirtyRegion(Application& app, WorkspaceState& st, PreviewRe
         // 内容脏节点（文档记录）：取其子树包围盒（含几何未变但内容/颜色的改动）
         for (int id : frame.next->dirtyNodeIds) {
             const auto it = frame.tree->byIdx.find(id);
-            if (it != frame.tree->byIdx.end()) expand(subtreeScreenBounds(*it->second, frame.vp));
+            if (it != frame.tree->byIdx.end()) expand(subtreeScreenBounds(*it->second, frame.vp, *frame.indexRef));
         }
         // 几何 diff：包围盒发生变化（含新增节点）的，取旧盒 ∪ 新盒；
         // 页面整体居中平移（centerContentByBounds）会让所有节点同时移动，这里会被全部覆盖到。

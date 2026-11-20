@@ -96,6 +96,15 @@ BmFontLayoutOptions bmFontOptions(const ordered_json& data, int sw, int sh, bool
     return options;
 }
 
+std::pair<double, double> bmFontGlyphPadding(const Comp* shadow) {
+    if (!shadow) return {2, 2};
+    const auto& data = shadow->json();
+    const auto& offset = member(data, "_offset");
+    const double blur = std::ceil(std::max(0.0, numberOr(member(data, "_blur"), 2.0)) * 3) + 1;
+    return {2 + std::abs(numberOr(member(offset, "x"), 2.0)) + blur,
+            2 + std::abs(numberOr(member(offset, "y"), 2.0)) + blur};
+}
+
 // renderer._world_point_to_screen
 void worldPointToScreen(double worldX, double worldY, const Viewport& viewport, double& outX,
                         double& outY) {
@@ -339,7 +348,7 @@ bool cullBoxMissesClip(const CullBox& b, const ClipRect& clip);
 
 // 后序计算子树保守包围盒并写入 out（含 dynamicChildren；后者是 Lua 注入的独立子树，
 // 用 Node* 作键以避免与主树 idx 撞号）。
-CullBox computeCullBoxes(Node& node, const Viewport& vp,
+CullBox computeCullBoxes(Node& node, const Viewport& vp, const AssetIndex& index,
                          std::unordered_map<const Node*, CullBox>& out);
 
 struct RenderContext {
@@ -1114,19 +1123,19 @@ bool cullBoxMissesClip(const CullBox& b, const ClipRect& clip) {
     return b.x1 + 2 < clip.x0 || b.x0 - 2 >= clip.x1 || b.y1 + 2 < clip.y0 || b.y0 - 2 >= clip.y1;
 }
 
-CullBox computeCullBoxes(Node& node, const Viewport& vp,
+CullBox computeCullBoxes(Node& node, const Viewport& vp, const AssetIndex& index,
                          std::unordered_map<const Node*, CullBox>& out) {
     CullBox box;
-    nodeScreenBounds(node, vp, box.x0, box.y0, box.x1, box.y1);
+    nodeScreenBounds(node, vp, box.x0, box.y0, box.x1, box.y1, &index);
     box.unbounded = nodeHasInvertedMask(node);
     auto merge = [&](const CullBox& c) {
         box.x0 = std::min(box.x0, c.x0); box.y0 = std::min(box.y0, c.y0);
         box.x1 = std::max(box.x1, c.x1); box.y1 = std::max(box.y1, c.y1);
         box.unbounded = box.unbounded || c.unbounded;
     };
-    for (Node* child : node.children) merge(computeCullBoxes(*child, vp, out));
+    for (Node* child : node.children) merge(computeCullBoxes(*child, vp, index, out));
     for (DynamicChild& dc : node.dynamicChildren)
-        if (dc.node != nullptr) merge(computeCullBoxes(*dc.node, vp, out));
+        if (dc.node != nullptr) merge(computeCullBoxes(*dc.node, vp, index, out));
     out[&node] = box;
     return box;
 }
@@ -1256,7 +1265,7 @@ bool renderPreview(Node* root, const AssetIndex& index, AtlasCache& atlas,
     // 省掉与之无关的逐节点准备（精灵九宫格/缩放/着色、文本栅格、遮罩构建）与像素工作。
     if (options.clip.active) {
         ProfScope _p("render.cullBoxes");
-        computeCullBoxes(*root, context.viewport, context.cull);
+        computeCullBoxes(*root, context.viewport, index, context.cull);
     }
 
     const bool rendered = renderNode(context, *root, out, nullptr, 255.0, err);
@@ -1288,7 +1297,7 @@ bool alphaBounds(const Image& img, int threshold, int& x0, int& y0, int& x1, int
 }
 
 void nodeScreenBounds(const Node& node, const Viewport& viewport, int& x0, int& y0, int& x1,
-                      int& y1) {
+                      int& y1, const AssetIndex* index) {
     int sx = 0, sy = 0, sw = 0, sh = 0;
     toScreen(node, viewport, sx, sy, sw, sh);
     double left = sx, top = sy, right = sx + sw, bottom = sy + sh;
@@ -1315,6 +1324,52 @@ void nodeScreenBounds(const Node& node, const Viewport& viewport, int& x0, int& 
     y0 = static_cast<int>(std::floor(top - growY - 2.0));
     x1 = static_cast<int>(std::ceil(right + growX + 2.0));
     y1 = static_cast<int>(std::ceil(bottom + growY + 2.0));
+    if (!index) return;
+    const auto enabled = [&](const char* type) -> const Comp* {
+        for (const auto& component : node.comps)
+            if (component.type == type && (!component.owner || component.owner == &node))
+                return component.enabled() ? &component : nullptr;
+        return nullptr;
+    };
+    const auto* label = enabled("cc.Label");
+    if (!label || firstInt(label->json(), "_N$overflow", "_overflow", 0) != 0) return;
+    const auto path = resolveFontRefPath(label->json(), *index);
+    if (!endsWithLower(path, ".fnt")) return;
+    const auto* font = loadBmFont(path);
+    if (!font) return;
+
+    // NONE 模式不按框宽换行。同一组字形相对对齐点的偏移可用于两种绘制路径。
+    const auto options = bmFontOptions(label->json(), 0, 0, false);
+    std::vector<BmFontDrawGlyph> glyphs;
+    std::string error;
+    if (!layoutBmFontGlyphs(*font, firstString(label->json(), "_N$string", "_string", ""),
+                            0, 0, 0, 0, options, glyphs, error) || glyphs.empty()) return;
+    int l = glyphs.front().x, r = l, t = glyphs.front().y, b = t;
+    for (const auto& glyph : glyphs) {
+        l = std::min(l, glyph.x); r = std::max(r, glyph.x + glyph.width);
+        t = std::min(t, glyph.y); b = std::max(b, glyph.y + glyph.height);
+    }
+    const double alignX = options.horizontalAlign == 1 ? .5 : options.horizontalAlign == 2 ? 1. : 0.;
+    const double alignY = options.verticalAlign == 0 ? 0. : options.verticalAlign == 2 ? 1. : .5;
+    // CPU 在屏幕矩形中直接绘字。GPU 先绘局部纹理，再施加节点的旋转、缩放及斜切。
+    // 扩两像素包含局部和屏幕两个网格各自的取整。
+    const auto include = [&](double x, double y) {
+        x0 = std::min(x0, int(std::floor(x))); x1 = std::max(x1, int(std::ceil(x)));
+        y0 = std::min(y0, int(std::floor(y))); y1 = std::max(y1, int(std::ceil(y)));
+    };
+    const auto [padX, padY] = bmFontGlyphPadding(enabled("cc.LabelShadow"));
+    for (double dx : {l - padX, r + padX}) {
+        for (double dy : {t - padY, b + padY}) {
+            include(sx + alignX * sw + dx, sy + alignY * sh + dy);
+            const double localX = (alignX - node.anchorX) * node.width + dx;
+            const double localY = (1. - alignY - node.anchorY) * node.height - dy;
+            double gx, gy;
+            worldPointToScreen(node.worldAnchorX + node.linA * localX + node.linC * localY,
+                               node.worldAnchorY + node.linB * localX + node.linD * localY,
+                               viewport, gx, gy);
+            include(gx, gy);
+        }
+    }
 }
 
 bool renderNodeLayer(Node& node, const AssetIndex& index, AtlasCache& atlas,
@@ -1556,15 +1611,8 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
             if (!layoutBmFontGlyphs(*font, firstString(label->json(), "_N$string", "_string", ""),
                                    sx, sy, sw, sh, options, glyphs, err)) return false;
             double l = 0, t = 0, r = original.imgW, b = original.imgH;
-            double padX = 2, padY = 2;
-            if (auto* shadow = node.getEnabledComponent("cc.LabelShadow");
-                shadow && !context.options.probeGlyphOnly) {
-                const auto& data = shadow->json();
-                const auto& offset = member(data, "_offset");
-                const double blur = std::ceil(std::max(0.0, numberOr(member(data, "_blur"), 2.0)) * 3) + 1;
-                padX += std::abs(numberOr(member(offset, "x"), 2.0)) + blur;
-                padY += std::abs(numberOr(member(offset, "y"), 2.0)) + blur;
-            }
+            const auto [padX, padY] = bmFontGlyphPadding(
+                context.options.probeGlyphOnly ? nullptr : node.getEnabledComponent("cc.LabelShadow"));
             for (const auto& glyph : glyphs) {
                 l = std::min(l, glyph.x - padX); t = std::min(t, glyph.y - padY);
                 r = std::max(r, glyph.x + glyph.width + padX);

@@ -377,6 +377,9 @@ void restoreWorkspaceCanvas(WorkspaceState& st, const ordered_json& config) {
     if (config.contains("pan") && config["pan"].is_array() && config["pan"].size() == 2)
         st.canvas.pan = ImVec2(config["pan"][0].get<float>(), config["pan"][1].get<float>());
     st.canvas.fitPending = false;
+    const auto& aspect = pr::member(config, "content_fit_aspect");
+    const float savedAspect = aspect.is_number() ? aspect.get<float>() : 0.0f;
+    st.canvas.contentFitAspect = std::isfinite(savedAspect) && savedAspect > 0.0f ? savedAspect : 0.0f;
     st.canvas.lastCanvasSize = ImVec2(0, 0);
     // 图片就绪后才恢复旧尺寸，首次绘制复用窗口缩放逻辑。后台未显示的分页
     // 也保留这个基准，直到首次切入；旧配置或损坏的可选字段仍按原百分比恢复。
@@ -422,6 +425,7 @@ static ordered_json workspaceStateJson(Application& app, const WorkspaceState& s
         if (std::isfinite(entry.second) && entry.second > 0.0f && entry.second < 1.0f) result[entry.first] = entry.second;
     if (st.preview.hasImage && validCanvasSize(st.canvas.lastCanvasSize))
         result["canvas_size"] = {st.canvas.lastCanvasSize.x, st.canvas.lastCanvasSize.y};
+    if (st.canvas.contentFitAspect > 0.0f) result["content_fit_aspect"] = st.canvas.contentFitAspect;
     return result;
 }
 

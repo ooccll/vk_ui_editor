@@ -18,9 +18,21 @@
 namespace editor {
 namespace {
 float minimumCanvasZoom(const WorkspaceState& st) {
-    const double width=st.canvas.previewCanvasWidth,height=st.canvas.previewCanvasHeight;
-    return width>4096||height>4096||width*height>16.*1024*1024?kMinZoom:0.05f;
+    double width = st.canvas.previewCanvasWidth, height = st.canvas.previewCanvasHeight;
+    if (!st.canvas.clipToCanvas && st.preview.hasImage) {
+        const auto& r = st.preview.contentBounds;
+        width = std::max(width, double(r.x1) - r.x0 + 1);
+        height = std::max(height, double(r.y1) - r.y0 + 1);
+    }
+    const bool largeCanvas = width > 4096 || height > 4096 || width * height > 16.0 * 1024 * 1024;
+    // 越界内容即使在普通画布上也可能需要小于 5% 的适配比例。
+    return largeCanvas || st.canvas.zoom < 0.05f ? kMinZoom : 0.05f;
 }
+struct CanvasZoomRequest {
+    float zoom = 0.0f;
+    bool fitContent = false;
+};
+
 struct CanvasFrame {
     ImVec2 canvasPos, canvasSize;
     float rulerSize;
@@ -32,7 +44,7 @@ struct CanvasFrame {
     bool moveInteraction = false, guideInteraction = false;
 };
 
-float drawCanvasToolbar(Application& app, WorkspaceState& st) {
+CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st) {
     // 预览选项（对应原版 chk_*；任一改变即重渲染，与原版勾选框即时生效一致）
     // 全部收进「显示选项」下拉；缩放控件与它组成右对齐的一行，导出操作集中在菜单栏。
     auto drawCheckbox = [&](const char* label, bool* value) {
@@ -100,7 +112,7 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
         ImGui::SameLine();
     }
     // 缩放请求等画布尺寸更新后再应用，避免工具条换行时被尺寸适配再次乘上比例。
-    float requestedZoom = 0.0f;
+    CanvasZoomRequest request;
     auto drawZoomControls = [&](float width) {
         ImGui::BeginDisabled(!st.preview.hasImage);
         ImGui::SetNextItemWidth(std::max(1.0f, std::min(zoomSliderMaxWidth, width - zoomFixedWidth)));
@@ -109,7 +121,7 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
         if (ImGui::SliderFloat("##previewzoom", &percent, minimum * 100.0f, kMaxZoom * 100.0f,
                                percent<1?"%.2f%%":"%.0f%%", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp |
                                    ImGuiSliderFlags_NoRoundToFormat)) {
-            requestedZoom = std::clamp(percent / 100.0f, minimum, kMaxZoom);
+            request.zoom = std::clamp(percent / 100.0f, minimum, kMaxZoom);
         }
         recordUiControl(st, "preview-zoom");
         if (ImGui::IsItemHovered())
@@ -156,8 +168,8 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
                    arrowBase.y - arrowNormal.y * 3.0f * app.theme.scale),
             resetIconColor);
         recordUiControl(st, "preview-zoom-reset");
-        if (resetClicked) st.canvas.fitPending = true;
-        if (resetHovered) ImGui::SetTooltip("默认缩放：适配当前预览区域并居中，清除平移");
+        request.fitContent = resetClicked;
+        if (resetHovered) ImGui::SetTooltip("默认缩放：将当前可见内容完整显示在预览区域中央");
         ImGui::EndDisabled();
     };
     ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - toolbarGroupWidth));
@@ -360,7 +372,7 @@ float drawCanvasToolbar(Application& app, WorkspaceState& st) {
         recordUiControl(st, "node-panel");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("展开节点面板");
     }
-    return requestedZoom;
+    return request;
 }
 
 CanvasFrame prepareCanvasFrame(Application& app, WorkspaceState& st, ImVec2 canvasPos, ImVec2 canvasSize) {
@@ -406,7 +418,7 @@ CanvasFrame prepareCanvasFrame(Application& app, WorkspaceState& st, ImVec2 canv
             hovered, mouse, inTopRuler, inLeftRuler, inRulerCorner};
 }
 
-void updateCanvasZoom(WorkspaceState& st, CanvasFrame& frame, float requestedZoom) {
+void updateCanvasZoom(WorkspaceState& st, CanvasFrame& frame, CanvasZoomRequest request) {
     auto& canvasPos = frame.canvasPos;
     auto& canvasSize = frame.canvasSize;
     auto& viewSize = frame.viewSize;
@@ -423,16 +435,17 @@ void updateCanvasZoom(WorkspaceState& st, CanvasFrame& frame, float requestedZoo
     if (!st.canvas.preserveViewOnResize && st.preview.hasImage && zoomableCanvas && st.canvas.lastCanvasSize.x > kMinCanvasSideForZoom &&
         st.canvas.lastCanvasSize.y > kMinCanvasSideForZoom &&
         (st.canvas.lastCanvasSize.x != viewSize.x || st.canvas.lastCanvasSize.y != viewSize.y)) {
-        const float fitOld = std::min(st.canvas.lastCanvasSize.x / static_cast<float>(st.preview.imgW),
-                                     st.canvas.lastCanvasSize.y / static_cast<float>(st.preview.imgH));
-        const float fitNew = std::min(viewSize.x / static_cast<float>(st.preview.imgW),
-                                     viewSize.y / static_cast<float>(st.preview.imgH));
-        const float k = fitOld > 1e-4f ? fitNew / fitOld : 0.0f;
+        const float aspect = st.canvas.contentFitAspect > 0.0f ? st.canvas.contentFitAspect
+            : float(st.preview.imgW) / st.preview.imgH;
+        const auto fitHeight = [aspect](ImVec2 size) { return std::min(size.x / aspect, size.y); };
+        const float k = fitHeight(viewSize) / fitHeight(st.canvas.lastCanvasSize);
         if (k > 0.1f && k < 10.0f) {
-            st.canvas.zoom = std::max(minimumCanvasZoom(st), std::min(kMaxZoom, st.canvas.zoom * k));
-            st.canvas.pan.x *= k;   // 平移同步等比，内容才不会偏离原来的相对位置
-            st.canvas.pan.y *= k;
+            const float zoom = std::clamp(st.canvas.zoom * k, minimumCanvasZoom(st), kMaxZoom);
+            st.canvas.pan.x *= zoom / st.canvas.zoom;
+            st.canvas.pan.y *= zoom / st.canvas.zoom;
+            st.canvas.zoom = zoom;
         } else {
+            if (!st.canvas.fitPending && st.canvas.contentFitAspect > 0.0f) request.fitContent = true;
             st.canvas.fitPending = true;   // 尺寸剧变（跨屏/DPI 等）→ 按新尺寸重新适配
         }
     }
@@ -440,22 +453,26 @@ void updateCanvasZoom(WorkspaceState& st, CanvasFrame& frame, float requestedZoo
         st.canvas.lastCanvasSize = viewSize;
         st.canvas.preserveViewOnResize = false;
     }
-    if (requestedZoom > 0.0f && st.preview.hasImage) {
+    if (request.zoom > 0.0f && st.preview.hasImage) {
         // 画布中心下的图像源坐标保持不变：平移随缩放倍率同步变化。
-        const float k = requestedZoom / st.canvas.zoom;
+        const float k = request.zoom / st.canvas.zoom;
         st.canvas.pan.x *= k;
         st.canvas.pan.y *= k;
-        st.canvas.zoom = requestedZoom;
+        st.canvas.zoom = request.zoom;
         st.canvas.fitPending = false;
     }
-    if (st.canvas.fitPending && st.preview.hasImage && zoomableCanvas) {
-        // 适配视图区：min(视图区/图)×0.98，四周留 2% 余量。配合 kPreviewCanvasW/H=1600/0.98 与
-        // 900/0.98，视图区比渲染画布大 2%，两者相乘正好 1.00——预览按原始像素显示且不贴边。
-        // 注：开启标尺后视图区比 kPreviewCanvas* 小一个标尺厚度，适配缩放会略小于 1.00。
-        const float s = std::min(viewSize.x / static_cast<float>(st.preview.imgW),
-                                 viewSize.y / static_cast<float>(st.preview.imgH));
-        st.canvas.zoom = std::max(minimumCanvasZoom(st), std::min(4.0f, s * 0.98f));
-        st.canvas.pan = ImVec2(0, 0);
+    if ((request.fitContent || st.canvas.fitPending) && st.preview.hasImage && zoomableCanvas) {
+        // 打开文档等自动适配沿用设计画布；点击默认缩放时使用当前显示选项下的内容。
+        NodeScreenRect bounds{0, 0, st.preview.imgW - 1, st.preview.imgH - 1};
+        if (request.fitContent) bounds = fitContentBounds(st.preview, st.canvas.clipToCanvas).value_or(bounds);
+        const double width = double(bounds.x1) - bounds.x0 + 1;
+        const double height = double(bounds.y1) - bounds.y0 + 1;
+        st.canvas.contentFitAspect = request.fitContent ? float(width / height) : 0.0f;
+        const float fit = float(std::min(viewSize.x / width, viewSize.y / height) * 0.98);
+        st.canvas.zoom = std::clamp(fit, request.fitContent ? kMinZoom : minimumCanvasZoom(st), 4.0f);
+        // pan 表示设计画布中心的屏幕偏移。让内容中心落到视区中心，包括位于负坐标的内容。
+        st.canvas.pan = ImVec2(float((st.preview.imgW * 0.5 - bounds.x0 - width * 0.5) * st.canvas.zoom),
+                               float((st.preview.imgH * 0.5 - bounds.y0 - height * 0.5) * st.canvas.zoom));
         st.canvas.fitPending = false;
     }
     if (std::getenv("LAYOUT_PROBE") != nullptr) {
@@ -1065,7 +1082,7 @@ void drawCanvasPanel(Application& app, WorkspaceState& st, float availH, bool fl
     if (flushX) ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, style.WindowPadding.y));
     ImGui::BeginChild("##canvascol", ImVec2(0.0f, availH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    const float requestedZoom = drawCanvasToolbar(app, st);
+    const auto zoomRequest = drawCanvasToolbar(app, st);
     if (flushX) ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, style.WindowPadding.y));
     ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -1082,7 +1099,7 @@ void drawCanvasPanel(Application& app, WorkspaceState& st, float availH, bool fl
     const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
     if (canvasSize.x > 1.0f && canvasSize.y > 1.0f) {
         auto frame = prepareCanvasFrame(app, st, canvasPos, canvasSize);
-        updateCanvasZoom(st, frame, requestedZoom);
+        updateCanvasZoom(st, frame, zoomRequest);
         updateCanvasGuides(app, st, frame);
         updateCanvasSelection(st, frame);
         drawCanvasContent(app, st, frame, overlay);

@@ -1210,6 +1210,10 @@ bool GpuPreview::readbackRegion(int x,int y,int width,int height,pr::Image& imag
     return true;
 }
 
+std::unique_ptr<GpuPreview> GpuPreview::createOffscreenRenderer() const {
+    return std::make_unique<GpuPreview>(impl_->dev, impl_->ctx);
+}
+
 bool GpuPreview::renderImage(pr::Node* root,const pr::AssetIndex& index,pr::AtlasCache& atlas,
                              const pr::RenderOptions& options,pr::Image& image,std::string& error,bool straightAlpha) {
     ViewTransform view;

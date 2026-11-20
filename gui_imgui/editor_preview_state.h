@@ -15,6 +15,12 @@ struct NodeScreenRect {
     bool operator!=(const NodeScreenRect& o) const { return !(*this == o); }
 };
 
+struct PreviewFitBounds {
+    uint64_t frameSerial = UINT64_MAX;
+    std::optional<NodeScreenRect> all, insideCanvas;
+    bool sampledAll = false, sampledInsideCanvas = false;
+};
+
 struct PreviewState {
     // 仅明确打开操作重新请求摘要；普通重绘共享缺失告警基准。
     bool openSummaryPending = true;
@@ -30,6 +36,7 @@ struct PreviewState {
     // 节点几何变化（含 Widget/同级联动位移）通过它与本次布局结果逐一比对得到脏区。
     std::map<int, NodeScreenRect> lastNodeRects;
     NodeScreenRect contentBounds; // 含参考图、文字外扩与 Lua 注入节点的文档像素范围
+    mutable PreviewFitBounds fitBounds;
 
     // 当前渲染结果
     bool hasImage = false;

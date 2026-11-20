@@ -15,6 +15,8 @@ from gui_inspector_edit import (
     SPRITE_UUID,
     TEXTURE_UUID,
     fixture,
+    node,
+    ref,
 )
 
 
@@ -25,16 +27,19 @@ PREFABS = PROJECT / "assets" / "Prefab"
 WORKING = PREFABS / "Working.prefab"
 
 
-def prepare_fixture():
+def prepare_fixture(document=None, texture=None):
     PREFABS.mkdir(parents=True, exist_ok=True)
     (PROJECT / "settings").mkdir(parents=True, exist_ok=True)
     (PROJECT / "settings" / "project.json").write_text(
         json.dumps({"group-list": ["default", "UI"]}), encoding="utf-8"
     )
-    WORKING.write_text(json.dumps(fixture(), ensure_ascii=False, indent=2), encoding="utf-8")
+    WORKING.write_text(json.dumps(fixture() if document is None else document, ensure_ascii=False, indent=2),
+                       encoding="utf-8")
 
     asset = PROJECT / "assets" / "PreviewSprite.png"
-    Image.new("RGBA", (48, 32), (30, 180, 240, 255)).save(asset)
+    if texture is None:
+        texture = Image.new("RGBA", (48, 32), (30, 180, 240, 255))
+    texture.save(asset)
     asset.with_suffix(".png.meta").write_text(
         json.dumps(
             {
@@ -44,10 +49,10 @@ def prepare_fixture():
                     "PreviewSprite": {
                         "uuid": SPRITE_UUID,
                         "rawTextureUuid": TEXTURE_UUID,
-                        "width": 48,
-                        "height": 32,
-                        "rawWidth": 48,
-                        "rawHeight": 32,
+                        "width": texture.width,
+                        "height": texture.height,
+                        "rawWidth": texture.width,
+                        "rawHeight": texture.height,
                         "trimX": 0,
                         "trimY": 0,
                         "offsetX": 0,
@@ -58,10 +63,10 @@ def prepare_fixture():
                     "InitialSprite": {
                         "uuid": INITIAL_SPRITE_UUID,
                         "rawTextureUuid": TEXTURE_UUID,
-                        "width": 48,
-                        "height": 32,
-                        "rawWidth": 48,
-                        "rawHeight": 32,
+                        "width": texture.width,
+                        "height": texture.height,
+                        "rawWidth": texture.width,
+                        "rawHeight": texture.height,
                         "trimX": 0,
                         "trimY": 0,
                         "offsetX": 0,
@@ -206,7 +211,21 @@ def main():
     )
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    prepare_fixture()
+    # Transparent texture padding shifts the visible center even though the node is centered.
+    texture = Image.new("RGBA", (900, 360))
+    texture.paste((30, 180, 240, 255), (180, 20, 840, 300))
+    root = node("ZoomSprite", components=(2,))
+    root["_contentSize"].update(width=texture.width, height=texture.height)
+    prepare_fixture([{"__type__": "cc.Prefab", "data": ref(1)}, root,
+                     {"__type__": "cc.Sprite", "node": ref(1), "_enabled": True, "_sizeMode": 0,
+                      "_spriteFrame": {"__uuid__": SPRITE_UUID}}], texture)
+
+    def check_default_zoom(report):
+        view_width, view_height = report["canvasSize"]
+        fitted = min(4, min(view_width / 660, view_height / 280) * .98)
+        assert math.isclose(report["zoom"], fitted, rel_tol=.002), (report["zoom"], fitted)
+        for offset, expected in zip(report["pan"], (-60, 20)):
+            assert abs(offset / report["zoom"] - expected) < 1, (report["pan"], expected)
 
     baseline = run(args.exe, "baseline", frames=6)
     check_layout(baseline, scale=1)
@@ -245,7 +264,7 @@ def main():
     assert max(abs(a - b) for a, b in zip(image_source_at(positioned, canvas_center(positioned)),
                                         image_source_at(dragged, canvas_center(dragged)))) < 1e-3
     reset = run(args.exe, "default_zoom", actions=view + drag + click(9, "preview-zoom-reset"))
-    assert reset["pan"] == [0, 0] and math.isclose(reset["zoom"], baseline["zoom"], abs_tol=1e-5)
+    check_default_zoom(reset)
     assert reset["imageHash"] == baseline["imageHash"]
 
     # Ctrl+滚轮修改视图后，Ctrl+单击滑条读取的百分比应是新的值。
@@ -269,12 +288,17 @@ def main():
     assert switched["pan"] == dragged["pan"]
     state = OUT / "session.json"
     state.unlink(missing_ok=True)
+    # The wide view fits by content height, the tall view fits by content width.
     saved = run(args.exe, "tab_reset_save", actions=tab_actions + click(17, "preview-zoom-reset") +
-                [{"frame": 20, "op": "save-session"}], state=state)
+                [{"frame": 20, "op": "viewport-size", "width": 2050, "height": 480},
+                 {"frame": 24, "op": "save-session"}], state=state, frames=28)
+    check_default_zoom(saved)
     other = next(page for page in saved["workspaces"] if page["id"] == 2)
     assert other["zoom"] == 0.5 and other["pan"] == [-5, 8]
-    restored = run(args.exe, "session_zoom_restore", state=state, restore=True)
-    assert math.isclose(restored["zoom"], saved["zoom"], abs_tol=1e-5) and restored["pan"] == [0, 0]
+    restored = run(args.exe, "session_zoom_restore", state=state, restore=True,
+                   actions=[{"frame": 12, "op": "viewport-size", "width": 1200, "height": 900}])
+    check_default_zoom(restored)
+    assert saved["canvasSize"][0] / saved["canvasSize"][1] > 660 / 280 > restored["canvasSize"][0] / restored["canvasSize"][1]
 
     empty = run(args.exe, "empty", source=None)
     disabled = run(args.exe, "empty_disabled", source=None,
@@ -286,12 +310,7 @@ def main():
         check_layout(result, scale=scale)
         reset = run(args.exe, f"default_zoom_{scale}", scale=scale,
                     actions=view + click(4, "preview-zoom-reset"))
-        # New workspaces start at 100%; Reset fits the image to the available
-        # view, which can be smaller on high-DPI displays (both renderers).
-        view_width, view_height = reset["canvasSize"]
-        image_width, image_height = reset["imageSize"]
-        fitted = min(view_width / image_width, view_height / image_height) * .98
-        assert reset["pan"] == [0, 0] and math.isclose(reset["zoom"], fitted, abs_tol=1e-5)
+        check_default_zoom(reset)
     narrow_actions = [{"frame": 2, "op": "list-panel", "width": 700},
                       {"frame": 3, "op": "panel", "width": 900}]
     narrow = run(args.exe, "layout_narrow", actions=narrow_actions)

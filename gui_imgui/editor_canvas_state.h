@@ -57,6 +57,7 @@ struct CanvasState {
     float zoom = 1.0f;
     ImVec2 pan{0.0f, 0.0f};
     bool fitPending = false;
+    float contentFitAspect = 0.0f; // 手动适配的画面宽高比，供调整视区大小时保持取景；0 表示设计画布。
     bool preserveViewOnResize = false; // 引用定位自动并排时保持当前缩放和平移。
     ImVec2 lastCanvasSize{0.0f, 0.0f};   // 上一帧画布尺寸；变化时按比例缩放预览
 

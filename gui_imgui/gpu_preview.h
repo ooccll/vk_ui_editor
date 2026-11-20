@@ -47,6 +47,8 @@ public:
     // PNG export requests straight alpha; presentation uses ONE/INV_SRC_ALPHA.
     bool readback(pr::Image& image, std::string& error, bool straightAlpha = false);
     bool readbackRegion(int x,int y,int width,int height,pr::Image& image,std::string& error,bool straightAlpha=false);
+    // Independent render target and caches on the same device, for off-screen document regions.
+    std::unique_ptr<GpuPreview> createOffscreenRenderer() const;
     // Full-resolution document pixels, independent of the current display view.
     // Bounded to 256 MiB; larger exports use the streaming PNG path.
     bool renderImage(pr::Node* root, const pr::AssetIndex& index, pr::AtlasCache& atlas,

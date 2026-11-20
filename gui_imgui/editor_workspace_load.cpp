@@ -167,7 +167,7 @@ void prepareResources(LoadTask& task) {
     viewport.imgW = st.canvas.previewCanvasWidth;
     viewport.imgH = st.canvas.previewCanvasHeight;
     collectPreviewRects(*st.preview.previewTree->root, viewport, st.preview.previewTree->byIdx,
-                        st.preview.lastNodeRects, st.preview.contentBounds);
+                        *st.preview.visualProbeIndex, st.preview.lastNodeRects, st.preview.contentBounds);
     int selected = st.restoreWorkspace.is_object() ? st.restoreWorkspace.value("selected", -1) : -1;
     std::vector<int> selectedPath{0};
     if (selected < 0 || !findPathByItemIndex(st.preview.skeleton, selectedPath, selected)) selected = -1;
