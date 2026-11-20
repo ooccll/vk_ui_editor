@@ -49,8 +49,7 @@ int cmdResolve(const Args& a) {
         return 2;
     }
 
-    pr::PrefabIdResolver& resolver = pr::globalPrefabIdResolver();
-    resolver.load(u8path(clientMui));
+    const pr::PrefabIdResolver resolver(u8path(clientMui));
 
     ordered_json out = ordered_json::object();
     out["ok"] = true;

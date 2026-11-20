@@ -16,9 +16,7 @@ struct PrefabIdInfo {
 
 class PrefabIdResolver {
 public:
-    // 幂等：与 Python 模块级 _loaded 一致，重复调用只在首次生效
-    void load(const fs::path& clientMuiRoot);
-    bool loaded() const { return loaded_; }
+    explicit PrefabIdResolver(const fs::path& clientMuiRoot);
 
     const std::map<std::string, int>& nameToId() const { return nameToId_; }
     const std::map<int, PrefabIdInfo>& idToInfo() const { return idToInfo_; }
@@ -27,12 +25,8 @@ public:
     std::optional<fs::path> resolvePrefabName(const std::string& name, const fs::path& prefabRoot) const;
 
 private:
-    bool loaded_ = false;
-    std::map<std::string, int> nameToId_;
-    std::map<int, PrefabIdInfo> idToInfo_;
+    const std::map<std::string, int>& nameToId_;
+    const std::map<int, PrefabIdInfo>& idToInfo_;
 };
-
-// 进程内共享实例（对应 Python 模块级状态）
-PrefabIdResolver& globalPrefabIdResolver();
 
 } // namespace pr

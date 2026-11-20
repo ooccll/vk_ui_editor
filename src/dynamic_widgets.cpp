@@ -101,6 +101,7 @@ struct InjectContext {
     bool showConditional = true;
     const std::function<void(const std::string&)>* log = nullptr;
     PrefabTree* holder = nullptr;
+    std::optional<PrefabIdResolver> resolver;
     std::set<std::tuple<const Node*, std::string, std::string>> visited;
 
     void report(const std::string& message) const {
@@ -127,17 +128,15 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
     if (scriptPath.empty()) return;
 
     const fs::path luaPath = resolveLuaPath(scriptPath, u8path(ctx.paths.clientMui));
-    std::error_code ec;
-    if (!fs::exists(luaPath, ec)) {
-        ctx.report("  [lua] Script not found: " + luaPath.u8string());
+    const LuaAnalysis* cached = cachedLuaFileAnalysis(luaPath, callContexts);
+    if (!cached) {
+        std::error_code ec;
+        const char* message = fs::exists(luaPath, ec) ? "  [lua] Cannot read script: " : "  [lua] Script not found: ";
+        ctx.report(message + luaPath.u8string());
         return;
     }
-
-    const auto analysisKey = std::make_tuple(static_cast<const Node*>(scope), luaPath.u8string(),
-                                             analysisContextKey(callContexts));
-    if (!ctx.visited.insert(analysisKey).second) return;
-
-    const LuaAnalysis analysis = analyzeLuaFileDetailed(luaPath, callContexts);
+    if (!ctx.visited.emplace(scope, luaPath.u8string(), analysisContextKey(callContexts)).second) return;
+    const LuaAnalysis& analysis = *cached;
     if (analysis.widgets.empty() && analysis.childCalls.empty()) return;
 
     if (!analysis.widgets.empty()) {
@@ -152,8 +151,8 @@ void injectOne(Node* scope, InjectContext& ctx, const std::vector<LuaScriptCall>
             ctx.report("    - " + dw.prefabName + tag + " -> skipped");
             continue;
         }
-        const auto prefabPath = globalPrefabIdResolver().resolvePrefabName(dw.prefabName,
-                                                                          u8path(ctx.paths.prefabRoot));
+        if (!ctx.resolver) ctx.resolver.emplace(u8path(ctx.paths.clientMui));
+        const auto prefabPath = ctx.resolver->resolvePrefabName(dw.prefabName, u8path(ctx.paths.prefabRoot));
         if (!prefabPath) {
             ctx.report("    - " + dw.prefabName + tag + " -> [prefab not found]");
             continue;
@@ -245,7 +244,6 @@ void injectDynamicWidgetsRecursive(Node* root, PrefabTree& holder, const std::st
     ctx.showConditional = opt.showConditional;
     ctx.log = &opt.log;
     ctx.holder = &holder;
-    globalPrefabIdResolver().load(u8path(ctx.paths.clientMui));
     injectRecursive(root, ctx);
 }
 

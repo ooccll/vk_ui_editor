@@ -11,8 +11,11 @@
 #include "lua_analyzer.h"
 
 #include "font_tables.h"
+#include "lua_file_cache.h"
+#include "prof.h"
 
-#include <fstream>
+#include <mutex>
+#include <optional>
 #include <regex>
 #include <set>
 #include <tuple>
@@ -48,31 +51,6 @@ std::string pyStrip(const std::string& s) {
 std::string stripComment(const std::string& line) {
     const size_t p = line.find("--");
     return p == std::string::npos ? line : line.substr(0, p);
-}
-
-std::string decodeUtf8Replace(const std::string& raw) {
-    std::string out;
-    out.reserve(raw.size());
-    size_t i = 0;
-    const size_t n = raw.size();
-    while (i < n) {
-        const unsigned char c = static_cast<unsigned char>(raw[i]);
-        if (c < 0x80) { out.push_back(raw[i]); i++; continue; }
-        int extra = 0;
-        if ((c & 0xE0) == 0xC0) extra = 1;
-        else if ((c & 0xF0) == 0xE0) extra = 2;
-        else if ((c & 0xF8) == 0xF0) extra = 3;
-        bool ok = extra > 0 && i + static_cast<size_t>(extra) < n;
-        if (ok) {
-            for (int k = 1; k <= extra; k++) {
-                if ((static_cast<unsigned char>(raw[i + k]) & 0xC0) != 0x80) { ok = false; break; }
-            }
-        }
-        if (!ok) { out += "\xEF\xBF\xBD"; i++; continue; }
-        out.append(raw, i, static_cast<size_t>(extra) + 1);
-        i += static_cast<size_t>(extra) + 1;
-    }
-    return out;
 }
 
 std::vector<std::smatch> findAll(const std::regex& re, const std::string& s) {
@@ -237,9 +215,12 @@ std::map<std::string, std::string> scanTableBodies(const std::string& content) {
     return result;
 }
 
-std::pair<std::map<std::string, std::map<std::string, std::string>>,
-          std::map<std::string, std::vector<std::string>>>
-parseTableMaps(const std::string& content) {
+struct TableMaps {
+    std::map<std::string, std::map<std::string, std::string>> entries;
+    std::map<std::string, std::vector<std::string>> arrays;
+};
+
+TableMaps parseTableMaps(const std::string& content) {
     std::map<std::string, std::map<std::string, std::string>> tableMaps;
     std::map<std::string, std::vector<std::string>> tableArrayMaps;
     for (const auto& kv : scanTableBodies(content)) {
@@ -253,7 +234,7 @@ parseTableMaps(const std::string& content) {
             if (!values.empty()) tableArrayMaps[kv.first] = std::move(values);
         }
     }
-    return {tableMaps, tableArrayMaps};
+    return {std::move(tableMaps), std::move(tableArrayMaps)};
 }
 
 // ------------------------------------------------------------------ 方法解析
@@ -273,7 +254,7 @@ struct MethodTable {
 MethodTable parseMethods(const std::vector<std::string>& lines) {
     std::vector<std::tuple<int, std::string, std::vector<std::string>>> starts;
     for (size_t i = 0; i < lines.size(); i++) {
-        const std::string code = stripComment(lines[i]);
+        const std::string& code = lines[i];
         if (!hasLiteral(code, "function")) continue;
         std::smatch m;
         if (!matchAtStart(kMethodDef, code, m)) continue;
@@ -317,7 +298,7 @@ bool isConditionalBlock(const std::vector<std::string>& lines, int lineNumber) {
     int depth = 0;
     const int start = std::max(1, lineNumber - 5);
     for (int i = lineNumber - 1; i >= start; i--) {
-        const std::string stripped = pyStrip(stripComment(lines[static_cast<size_t>(i) - 1]));
+        const std::string stripped = pyStrip(lines[static_cast<size_t>(i) - 1]);
         if (stripped.empty()) continue;
         if (stripped.rfind("function ", 0) == 0) return false;
         std::smatch m;
@@ -462,7 +443,7 @@ void propagateSelfMethodParams(const std::vector<std::string>& lines, const Meth
             const VarMap& emptyFields = emptyVarMap();
             const std::map<std::string, std::map<std::string, std::string>> emptyTables;
             for (int ln = method.startLine; ln <= method.endLine; ln++) {
-                const std::string codeLine = stripComment(lines[static_cast<size_t>(ln) - 1]);
+                const std::string& codeLine = lines[static_cast<size_t>(ln) - 1];
                 if (!hasLiteral(codeLine, "self")) continue;
                 for (const std::smatch& call : findAll(kSelfMethodCall, codeLine)) {
                     const std::string targetName = call[1].str();
@@ -521,34 +502,37 @@ std::string callKey(const LuaScriptCall& call, int lineNumber) {
     return key;
 }
 
-} // namespace
-
-LuaAnalysis analyzeLuaFileDetailed(const fs::path& luaPath,
-                                   const std::vector<LuaScriptCall>* callContexts) {
-    LuaAnalysis result;
-    std::error_code ec;
-    if (!fs::exists(luaPath, ec)) return result;
-
-    std::ifstream in(luaPath, std::ios::binary);
-    if (!in) return result;
-    std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const std::string content = decodeUtf8Replace(raw);
-
-    // Python：content.split("\n") —— 保留 \r
+struct ParsedLuaScript {
     std::vector<std::string> lines;
-    {
-        size_t start = 0;
-        while (true) {
-            const size_t p = content.find('\n', start);
-            if (p == std::string::npos) { lines.push_back(content.substr(start)); break; }
-            lines.push_back(content.substr(start, p - start));
-            start = p + 1;
-        }
-    }
+    TableMaps tables;
+    MethodTable methods;
+};
 
-    const auto [tableMaps, tableArrayMaps] = parseTableMaps(content);
-    const MethodTable methods = parseMethods(lines);
-    MethodParamMap methodParams = seedContextParams(methods, callContexts);
+void profileLuaCacheEvent(const char* event, const fs::path& path) {
+    if (profEnabled()) std::fprintf(stderr, "[lua-cache] %s %s\n", event, path.u8string().c_str());
+}
+
+ParsedLuaScript parseLuaScript(const std::string& content) {
+    ParsedLuaScript script;
+    // 保留原始行号与 CRLF；方法和语句分析都使用去掉单行注释的行。
+    size_t start = 0;
+    while (true) {
+        const auto end = content.find('\n', start);
+        script.lines.push_back(stripComment(content.substr(start, end - start)));
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    script.tables = parseTableMaps(content);
+    script.methods = parseMethods(script.lines);
+    return script;
+}
+
+LuaAnalysis analyzeLuaScript(const ParsedLuaScript& script, MethodParamMap methodParams) {
+    LuaAnalysis result;
+    const auto& lines = script.lines;
+    const auto& methods = script.methods;
+    const auto& tableMaps = script.tables.entries;
+    const auto& tableArrayMaps = script.tables.arrays;
     propagateSelfMethodParams(lines, methods, methodParams);
 
     VarMap varCandidates;
@@ -571,8 +555,7 @@ LuaAnalysis analyzeLuaFileDetailed(const fs::path& luaPath,
 
     for (size_t lineIndex = 0; lineIndex < lines.size(); lineIndex++) {
         const int lineNumber = static_cast<int>(lineIndex) + 1;
-        const std::string& rawLine = lines[lineIndex];
-        const std::string codeLine = stripComment(rawLine);
+        const std::string& codeLine = lines[lineIndex];
         if (pyStrip(codeLine).empty()) continue;
 
         const std::string activeMethod = methodForLine(methods, lineNumber);
@@ -735,7 +718,7 @@ LuaAnalysis analyzeLuaFileDetailed(const fs::path& luaPath,
             }
             size_t idx = lineIndex + 1;
             while (depth > 0 && idx < lines.size()) {
-                const std::string nextLine = stripComment(lines[idx]);
+                const std::string& nextLine = lines[idx];
                 blockLines.push_back(nextLine);
                 for (char ch : nextLine) {
                     if (ch == '(' || ch == '{' || ch == '[') depth++;
@@ -807,14 +790,61 @@ LuaAnalysis analyzeLuaFileDetailed(const fs::path& luaPath,
     return result;
 }
 
+struct CachedLuaAnalysis {
+    std::once_flag ready;
+    LuaAnalysis result;
+};
+
+struct CachedLuaScript {
+    std::mutex mutex;
+    std::optional<ParsedLuaScript> parsed;
+    // 以真正参与参数传播的初始参数表为键，保留候选 prefab 的先后次序。
+    std::map<MethodParamMap, CachedLuaAnalysis> analyses;
+};
+
+} // namespace
+
+const LuaAnalysis* cachedLuaFileAnalysis(const fs::path& luaPath,
+                                         const std::vector<LuaScriptCall>* callContexts) {
+    static LuaFileCache<CachedLuaScript> files;
+    auto* slot = files.entryFor(luaPath);
+    if (!slot) return nullptr;
+    auto& file = slot->second;
+    std::unique_lock<std::mutex> lock(file.mutex);
+    if (!file.parsed) {
+        const auto* content = cachedLuaSource(slot->first);
+        if (!content) return nullptr;
+        file.parsed = parseLuaScript(*content);
+        profileLuaCacheEvent("parse", slot->first);
+    }
+    const ParsedLuaScript& script = *file.parsed;
+    auto entry = file.analyses.try_emplace(seedContextParams(script.methods, callContexts)).first;
+    const auto& params = entry->first;
+    auto& analysis = entry->second;
+    lock.unlock();
+    // 文件已准备好后，不同上下文可并发分析；同一上下文只发布一次。
+    std::call_once(analysis.ready, [&] {
+        analysis.result = analyzeLuaScript(script, params);
+        profileLuaCacheEvent("analyze", slot->first);
+    });
+    return &analysis.result;
+}
+
+LuaAnalysis analyzeLuaFileDetailed(const fs::path& luaPath,
+                                   const std::vector<LuaScriptCall>* callContexts) {
+    const auto* analysis = cachedLuaFileAnalysis(luaPath, callContexts);
+    return analysis ? *analysis : LuaAnalysis{};
+}
+
 std::vector<DynamicWidget> analyzeLuaFile(const fs::path& luaPath) {
-    return analyzeLuaFileDetailed(luaPath).widgets;
+    const auto* analysis = cachedLuaFileAnalysis(luaPath);
+    return analysis ? analysis->widgets : std::vector<DynamicWidget>{};
 }
 
 fs::path resolveLuaPath(const std::string& scriptPath, const fs::path& clientMuiRoot) {
     std::string rel = scriptPath;
     for (char& c : rel) if (c == '/') c = static_cast<char>(fs::path::preferred_separator);
-    return clientMuiRoot / fs::path(rel);
+    return clientMuiRoot / fs::u8path(rel);
 }
 
 } // namespace pr

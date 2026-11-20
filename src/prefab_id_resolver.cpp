@@ -9,9 +9,11 @@
 //     （原文带 re.DOTALL，但模式中无 `.`，故 DOTALL 无影响）。这里手写等价扫描器。
 //   * 文件按 utf-8 + errors="replace" 读取（无效字节替换为 U+FFFD）。
 #include "prefab_id_resolver.h"
+#include "lua_file_cache.h"
+#include "prof.h"
 
 #include <cstdlib>
-#include <fstream>
+#include <mutex>
 
 namespace pr {
 namespace {
@@ -26,40 +28,6 @@ bool isDigitByte(char c) { return c >= '0' && c <= '9'; }
 // Python 正则 \s 的常见子集（空白字符）
 bool isSpaceByte(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
-}
-
-// utf-8 + errors="replace"：无效字节序列替换为 U+FFFD
-std::string decodeUtf8Replace(const std::string& raw) {
-    std::string out;
-    out.reserve(raw.size());
-    size_t i = 0;
-    const size_t n = raw.size();
-    while (i < n) {
-        unsigned char c = static_cast<unsigned char>(raw[i]);
-        if (c < 0x80) { out.push_back(raw[i]); i++; continue; }
-        int extra = 0;
-        if ((c & 0xE0) == 0xC0) extra = 1;
-        else if ((c & 0xF0) == 0xE0) extra = 2;
-        else if ((c & 0xF8) == 0xF0) extra = 3;
-        bool ok = extra > 0 && i + static_cast<size_t>(extra) < n;
-        if (ok) {
-            for (int k = 1; k <= extra; k++) {
-                if ((static_cast<unsigned char>(raw[i + k]) & 0xC0) != 0x80) { ok = false; break; }
-            }
-        }
-        if (!ok) { out += "\xEF\xBF\xBD"; i++; continue; }
-        out.append(raw, i, static_cast<size_t>(extra) + 1);
-        i += static_cast<size_t>(extra) + 1;
-    }
-    return out;
-}
-
-std::string readTextReplace(const fs::path& path, bool& ok) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) { ok = false; return ""; }
-    std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    ok = true;
-    return decodeUtf8Replace(raw);
 }
 
 // (\w+)\s*=\s*(\d+)
@@ -231,28 +199,35 @@ bool walkFindFile(const fs::path& dir, const std::string& targetFilename, fs::pa
     return false;
 }
 
+// 一个工程可能只装有其中一张表。成功的表保持只读，缺失的表下次仍可加载。
+template<class Table>
+const Table& cachedLuaTable(const fs::path& path, void (*parse)(const std::string&, Table&)) {
+    struct Entry {
+        std::mutex mutex;
+        std::optional<Table> table;
+    };
+    static LuaFileCache<Entry> files;
+    static const Table empty;
+    auto* slot = files.entryFor(path);
+    if (!slot) return empty;
+    auto& entry = slot->second;
+    std::lock_guard<std::mutex> lock(entry.mutex);
+    if (!entry.table) {
+        const auto* content = cachedLuaSource(slot->first);
+        if (!content) return empty;
+        Table parsed;
+        parse(*content, parsed);
+        entry.table.emplace(std::move(parsed));
+        if (profEnabled()) std::fprintf(stderr, "[lua-cache] map-parse %s\n", slot->first.u8string().c_str());
+    }
+    return *entry.table;
+}
+
 } // namespace
 
-void PrefabIdResolver::load(const fs::path& clientMuiRoot) {
-    if (loaded_) return;
-
-    const fs::path prefabIdPath = clientMuiRoot / "Lua" / "Def" / "PREFAB_ID.lua";
-    std::error_code ec;
-    if (fs::exists(prefabIdPath, ec)) {
-        bool ok = false;
-        const std::string content = readTextReplace(prefabIdPath, ok);
-        if (ok) parsePrefabId(content, nameToId_);
-    }
-
-    const fs::path tabPath = clientMuiRoot / "Lua" / "Tab" / "UIPrefabTab.lua";
-    if (fs::exists(tabPath, ec)) {
-        bool ok = false;
-        const std::string content = readTextReplace(tabPath, ok);
-        if (ok) parsePrefabTab(content, idToInfo_);
-    }
-
-    loaded_ = true;
-}
+PrefabIdResolver::PrefabIdResolver(const fs::path& clientMuiRoot)
+    : nameToId_(cachedLuaTable(clientMuiRoot / "Lua" / "Def" / "PREFAB_ID.lua", parsePrefabId)),
+      idToInfo_(cachedLuaTable(clientMuiRoot / "Lua" / "Tab" / "UIPrefabTab.lua", parsePrefabTab)) {}
 
 std::optional<fs::path> PrefabIdResolver::resolvePrefabName(const std::string& name,
                                                            const fs::path& prefabRoot) const {
@@ -274,11 +249,6 @@ std::optional<fs::path> PrefabIdResolver::resolvePrefabName(const std::string& n
     fs::path found;
     if (walkFindFile(prefabRoot, base + ".prefab", found)) return found;
     return std::nullopt;
-}
-
-PrefabIdResolver& globalPrefabIdResolver() {
-    static PrefabIdResolver resolver;
-    return resolver;
 }
 
 } // namespace pr
