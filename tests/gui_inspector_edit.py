@@ -325,10 +325,14 @@ def main():
         click(6, "4:/animNode:choose") + click(10, "node-choice:8"), frames=24)
     assert node_pending["picker"]["open"] and not node_pending["dirty"] and before == after
     assert node_pending["document"][4]["animNode"] is None
-    assert "reference-choices" in node_pending["controls"]
-    assert "reference-selected-path" in node_pending["controls"]
-    assert "reference-current" in node_pending["controls"] and "reference-pending" in node_pending["controls"]
-    assert "reference-preview" not in node_pending["controls"] and "reference-log" not in node_pending["controls"]
+    controls = node_pending["controls"]
+    assert "reference-current" not in controls and "reference-pending" not in controls
+    assert "reference-preview" not in controls and "reference-log" not in controls
+    tree_bottom = controls["reference-choices"][3]
+    clear = controls["reference-clear"]
+    button_height = clear[3] - clear[1]
+    assert 0 <= clear[1] - tree_bottom < button_height
+    assert 0 <= tree_bottom - controls["reference-selected-path"][3] < button_height
     node_copied, before, after = run(args.exe, "node_reference_copy_tip", [{"frame": 2, "op": "scroll", "y": 1400}] +
         click(6, "4:/animNode:choose") + click(10, "node-choice:8") + click(14, "reference-copy-path"), frames=28)
     assert before == after and not node_copied["dirty"] and node_copied["picker"]["open"]

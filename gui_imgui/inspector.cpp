@@ -3299,8 +3299,6 @@ void Inspector::legacyReferencePicker() {
             for (int child : childIds(document_->doc.arr, id)) if (self(self, child)) return true;
             return false;
         };
-        auto currentInfo = describe(picker_.value);
-        auto pendingInfo = describe(picker_.pending);
         const int pendingId = refId(picker_.pending);
         const int root = rootId(document_->doc.arr);
         auto pendingUnder = [&](int node) {
@@ -3318,11 +3316,10 @@ void Inspector::legacyReferencePicker() {
         bool cancel = false;
         int matched = 0;
         const float frame = ImGui::GetFrameHeight();
-        // 底部只有两行引用信息和一行按钮，同时计入表格内边距与分隔线高度。
-        const float statusHeight = ImGui::GetTextLineHeightWithSpacing() * 2 + frame +
-            ImGui::GetStyle().ItemSpacing.y * 2 + ImGui::GetStyle().CellPadding.y * 2 +
-            std::max(1.0f, ImGui::GetStyle().SeparatorSize);
-        const float bodyHeight = std::max(160.0f * scale_, ImGui::GetContentRegionAvail().y - statusHeight);
+        const auto& style = ImGui::GetStyle();
+        const float footerHeight = frame + style.ItemSpacing.y * 2 + style.CellPadding.y * 2 +
+            std::max(1.0f, style.SeparatorSize);
+        const float bodyHeight = std::max(160.0f * scale_, ImGui::GetContentRegionAvail().y - footerHeight);
         if (ImGui::BeginTable("##reference-tree-body", 2,
                               ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable)) {
             ImGui::TableSetupColumn("##reference-tree", ImGuiTableColumnFlags_WidthStretch, 0.64f);
@@ -3433,7 +3430,7 @@ void Inspector::legacyReferencePicker() {
             ImGui::BeginChild("##reference-selected", ImVec2(0, bodyHeight), ImGuiChildFlags_Borders);
             ImGui::TextUnformatted("选中项");
             ImGui::Separator();
-            const auto& selectedInfo = pendingInfo;
+            const auto selectedInfo = describe(picker_.pending);
             ImGui::TextUnformatted("名称");
             ImGui::TextWrapped("%s", selectedInfo.name.c_str());
             ImGui::TextUnformatted("类型");
@@ -3453,10 +3450,6 @@ void Inspector::legacyReferencePicker() {
             ImGui::EndTable();
         }
         ImGui::Separator();
-        ImGui::Text("当前引用：%s  ·  %s", currentInfo.name.c_str(), currentInfo.path.c_str());
-        record("reference-current");
-        ImGui::Text("待选引用：%s  ·  %s", pendingInfo.name.c_str(), pendingInfo.path.c_str());
-        record("reference-pending");
         if (ImGui::Button("清除引用")) { selectPending(nullptr, "None"); setReferenceLog("None"); }
         record("reference-clear");
         ImGui::SameLine();
