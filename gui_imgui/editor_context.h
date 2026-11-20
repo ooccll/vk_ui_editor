@@ -77,8 +77,6 @@ struct Application {
     uint64_t waitWorkspace = 0;
     bool waitWorkspaceIndex = false;
     double waitWorkspaceStarted = 0;
-    std::set<std::string> initializedIndexRoots;
-    std::deque<uint64_t> pendingWorkspaceIndexes;
     ReferenceDropSurface referenceDropSurface;
     std::deque<PendingReferenceDrop> referenceDrops;
     std::deque<PrefabSaveChoice> testPrefabSaveChoices;

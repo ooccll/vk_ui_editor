@@ -24,6 +24,7 @@ bool hasOtherDocumentViews(Application& app, const WorkspaceState& st);
 void broadcastDocumentChanges(Application& app);
 void discardWorkspaceChanges(Application& app, WorkspaceState& st);
 void configureWorkspaceIndex(WorkspaceState& st);
+void selectWorkspaceIndexOutput(WorkspaceState& st);
 
 ordered_json sessionStateJson(Application& app, const WorkspaceState& fallback);
 void applyWorkspaceConfig(Application& app, WorkspaceState& st, const ordered_json& config);

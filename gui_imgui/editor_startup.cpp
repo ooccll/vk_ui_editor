@@ -21,7 +21,8 @@ WorkspaceState& initializeSession(Application& app, SessionState& session, const
     const char* indexEnvironment = std::getenv("PREFAB_SEARCH_INDEX");
     st.search.indexExplicit = !options.indexOverride.empty() || (indexEnvironment && *indexEnvironment);
     if (st.search.indexExplicit) session.cliIndexPath = st.search.indexPath;
-    st.search.autoIndex = !options.devNoAutoIndex && options.selftestPrefab.empty() && options.shotPath.empty();
+    st.search.autoIndex = !options.devNoAutoIndex && options.selftestPrefab.empty() &&
+        (options.shotPath.empty() || options.startupShot);
     st.statePath = options.statePathOverride;
     // 预览状态（跨实例传递）作为基准，显式开关再覆盖
     if (!options.devPreviewState.empty()) {
@@ -71,7 +72,7 @@ WorkspaceState& initializeSession(Application& app, SessionState& session, const
 
 void prepareInteractiveWorkspace(Application& app, WorkspaceState& st, const ApplicationOptions& options) {
     // 复用加载器完成一次目录扫描及预览恢复，当前分页就绪后再显示窗口。
-    // 索引重建由加载完成后的 pendingWorkspaceIndexes 启动，避免抢占冷启动 I/O。
+    // 搜索索引由目录监听器在首次盘点后统一检查。
     if (!options.autoOpen.empty()) st.pendingRestore = options.autoOpen;
     initializeWorkspaces(app, st, /*deferLoading=*/true);
     app.workspaceLoader.finishStartup(app, activeWorkspace(app, st));

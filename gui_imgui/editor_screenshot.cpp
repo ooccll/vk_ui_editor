@@ -153,8 +153,7 @@ int runScreenshot(Application& app, SessionState& session, WorkspaceState& st, H
                 op == "external-write" || op == "workspace-load-invalidate" || op == "wait-workspace-ready") controlFrame = true;
         }
         const auto& activeLoading = activeWorkspace(app, st);
-        if (app.waitWorkspaceIndex && !rebuildState(app).running.load() && !rebuildState(app).done.load() &&
-            app.pendingWorkspaceIndexes.empty() && app.jobs.indexRequests.empty()) app.waitWorkspaceIndex = false;
+        if (app.waitWorkspaceIndex && workspaceIndexIdle(app, activeLoading)) app.waitWorkspaceIndex = false;
         if (app.waitDirectoryRefresh.is_object()) {
             const auto& wait = app.waitDirectoryRefresh;
             auto* target = workspaceById(app, wait.value("tab", uint64_t(0)));

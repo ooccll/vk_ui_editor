@@ -83,7 +83,10 @@ void openDirPicked(Application& app, WorkspaceState& st) {
     st.search.descByRel.clear();
     refreshList(st);          // 扫描新目录 → 目录列表
     invalidateResourcePreviews(app, st);
-    startRebuildIndex(app, st);    // 后台重建索引（完成后 pollRebuild 自动重载）
+    if (st.search.autoIndex) {
+        selectWorkspaceIndexOutput(st);
+        forgetPrefabIndexCheck(app, st.prefabRoot, st.search.indexPath);
+    } else startRebuildIndex(app, st);  // 手动选目录仍可在关闭自动检查时生成索引。
     saveGuiState(app, st);
 }
 
@@ -321,12 +324,28 @@ void discardWorkspaceChanges(Application& app, WorkspaceState& st) {
     } else st.panels.inspectorUi.reset();
 }
 
-void configureWorkspaceIndex(WorkspaceState& st) {
-    if (st.search.indexExplicit) return;
+static std::string defaultIndexOutput(const WorkspaceState& st) {
     const auto cacheDirectory = userDataDir() + "/indexes";
-    const auto cached = cacheDirectory + "/" + pr::sha256Hex(workspacePathKey(st.prefabRoot)) + ".pbi";
     std::error_code ec;
     std::filesystem::create_directories(u8path(cacheDirectory), ec);
+    return cacheDirectory + "/" + pr::sha256Hex(workspacePathKey(st.prefabRoot)) + ".pbi";
+}
+
+void selectWorkspaceIndexOutput(WorkspaceState& st) {
+    auto output = st.search.indexExplicit ? st.search.indexPath : defaultIndexOutput(st);
+    if (output.empty()) output = resolveIndexPath("");
+    if (pr::asciiLower(u8path(output).extension().u8string()) == ".json")
+        output = u8path(output).replace_extension(".pbi").u8string();
+    if (st.search.indexPath == output) return;
+    st.search.indexPath = std::move(output);
+    st.search.indexLoaded = st.search.descByRelBuilt = false;
+    st.search.descByRel.clear();
+}
+
+void configureWorkspaceIndex(WorkspaceState& st) {
+    if (st.search.indexExplicit) return;
+    const auto cached = defaultIndexOutput(st);
+    std::error_code ec;
     const auto previous = st.search.indexPath;
     auto changePath = [&] {
         st.search.indexPath = cached;
@@ -560,7 +579,6 @@ void prepareWorkspace(Application& app, WorkspaceState& st) {
     st.search.directoryRevealFrames = 0;
     st.search.expandedDirectories.clear();
     if (st.search.directoryView) initializeDirectoryExpansion(st);
-    if (st.search.autoIndex) startRebuildIndex(app, st);
 }
 
 void initializeWorkspaces(Application& app, WorkspaceState& st, bool deferLoading) {
@@ -746,14 +764,6 @@ static void closeWorkspace(Application& app, uint64_t id, bool deleted) {
 
 void pollWorkspaceTasks(Application& app) {
     app.jobs.reap();
-    if (!app.pendingWorkspaceIndexes.empty()) {
-        const auto id = app.pendingWorkspaceIndexes.front(); app.pendingWorkspaceIndexes.pop_front();
-        if (auto* view = workspaceById(app, id)) if (view->workspaceReady && view->search.autoIndex &&
-            !app.initializedIndexRoots.count(workspacePathKey(view->prefabRoot))) {
-            // Automatic PBIX updates refresh the list; the resource monitor validates preview assets.
-            startRebuildIndex(app, *view, /*listRefresh=*/true);
-        }
-    }
     auto& ccreator = ccreatorExportState(app);
     if (ccreator.pending.valid()) {
         auto* owner = workspaceById(app, ccreator.ownerId);
@@ -766,7 +776,8 @@ void pollWorkspaceTasks(Application& app) {
         if (owner && owner->search.directoryGeneration == rb.generation) pollRebuild(app, *owner);
         else rb.done.store(false);
         if (rb.ok.load() && rb.reloaded.load()) prefabRefreshIndexUpdated(app, rb.output);
-        if (rb.listRefresh && (!rb.ok.load() || rb.incomplete.load())) prefabRefreshIndexFailed(app, rb.output);
+        if (rb.directoryRevision && (!rb.ok.load() || rb.incomplete.load()))
+            prefabRefreshIndexFailed(app, rb.root, rb.output, rb.directoryRevision);
         if (rb.ok.load() && rb.reloaded.load()) for (const auto& workspace : app.session.workspaces) {
             if (workspace.get() == owner || workspacePathKey(workspace->search.indexPath) != workspacePathKey(rb.output)) continue;
             workspace->search.indexLoaded = workspace->search.descByRelBuilt = false; workspace->search.descByRel.clear();
@@ -779,7 +790,7 @@ void pollWorkspaceTasks(Application& app) {
     if (!rb.running.load() && !rb.done.load()) while (!app.jobs.indexRequests.empty()) {
         auto request = app.jobs.indexRequests.front(); app.jobs.indexRequests.pop_front();
         auto* owner = workspaceById(app, request.ownerId);
-        if (request.listRefresh && (!owner || owner->search.directoryGeneration != request.generation)) {
+        if (request.directoryRevision && (!owner || owner->search.directoryGeneration != request.generation)) {
             owner = nullptr;
             for (const auto& candidate : app.session.workspaces) {
                 if (candidate->workspaceReady && candidate->search.autoIndex &&
@@ -789,8 +800,11 @@ void pollWorkspaceTasks(Application& app) {
                 }
             }
         }
-        if (!owner || owner->search.directoryGeneration != request.generation) continue;
-        startRebuildIndex(app, *owner, request.listRefresh); break;
+        if (!owner || owner->search.directoryGeneration != request.generation) {
+            if (request.directoryRevision) forgetPrefabIndexCheck(app, request.root, request.output);
+            continue;
+        }
+        startRebuildIndex(app, *owner, request.listRefresh, request.directoryRevision); break;
     }
     auto& exportState = sliceExportState(app);
     if (exportState.done.load()) {

@@ -11,6 +11,50 @@ import json
 import gui_workspace_loading as loading
 
 
+def check_startup_search_index(run):
+    root = loading.OUT / "search_project/assets/Prefab"
+    original = root / "Original.prefab"
+    arrival = root / "ArrivedAtStartup.prefab"
+    later = root / "ArrivedAfterStartup.prefab"
+    index = loading.OUT / "startup_search.pbi"
+    loading.write(original, loading.fixture())
+    for path in (index, arrival, later):
+        path.unlink(missing_ok=True)
+    state = loading.state_for(root, [original])
+    state["workspaces"][0].update(index_path=str(index), index_explicit=True)
+    idle = {"frame": 1, "op": "wait-directory-refresh", "idle": True}
+
+    def indexed(name, actions, checks):
+        report = run(name, state, actions=actions, auto_index=True)
+        page = loading.pages(report)[1]
+        starts = [s for s in page["log"] if s.startswith(("开始检查搜索索引（后台）", "开始重建索引（后台）"))]
+        assert len(starts) == checks, (name, page["log"])
+        assert all(Path(s.split("→", 1)[1].strip()) == index for s in starts)
+        assert Path(page["index_path"]) == index and index.is_file()
+        return page
+
+    indexed("startup_index_missing", [idle], 1)
+    initial = (loading.sha(index), index.stat().st_mtime_ns)
+    unchanged = indexed("startup_index_unchanged", [idle], 1)
+    assert any("1 个 prefab 均未变化" in line for line in unchanged["log"])
+    assert (loading.sha(index), index.stat().st_mtime_ns) == initial
+
+    # Frame zero runs after the saved page is prepared, before the watcher takes
+    # its first inventory. The later write occurs only after that check settles.
+    doc = loading.fixture()
+    needle = "StartupIndexArrival_257032"
+    doc[2]["_string"] = doc[2]["_N$string"] = needle
+    changed = indexed("startup_index_real_changes", [
+        {"frame": 0, "op": "external-write", "path": str(arrival), "document": doc},
+        {**idle, "contains": [str(arrival)]},
+        {"frame": 2, "op": "external-write", "path": str(later), "document": doc},
+        {**idle, "frame": 3, "contains": [str(later)]},
+        {"frame": 4, "op": "search", "query": needle},
+        {**idle, "frame": 5, "expectedCount": 2, "contains": [str(arrival), str(later)]},
+    ], 2)
+    assert {Path(path) for path in changed["results"]} == {arrival, later}
+
+
 def check_offline_asset_change(run, state, textures, original_hash):
     # Keep both PNGs intact but exchange the SpriteFrame UUIDs while the GUI
     # is closed. An old index and a corrected index now produce different pixels.
@@ -52,9 +96,9 @@ def main():
     state = loading.state_for(root, [large, second])
     state["workspaces"][0].update(selected=2, inspector=True, zoom=0.8, pan=[12, 34])
 
-    def run(name, saved, extra=(), actions=(), startup=True):
+    def run(name, saved, extra=(), actions=(), startup=True, auto_index=False):
         report = runner.run(name, saved, actions, frames=10,
-                            extra=(("--startup-shot",) if startup else ()) + tuple(extra))
+                            extra=(("--startup-shot",) if startup else ()) + tuple(extra), auto_index=auto_index)
         if startup:
             log = (loading.OUT / name / "process.log").read_text(encoding="utf-8", errors="replace")
             assert "startup-before-show ready=1 loading=0 visible=0" in log, log
@@ -65,6 +109,8 @@ def main():
                       if row["workspace"] == report["activeWorkspace"]]
             assert phases.count("directory-search") == 1, phases
         return report
+
+    check_startup_search_index(run)
 
     # The same restored preview must match the existing synchronous path.
     baseline = run("baseline", state, startup=False)

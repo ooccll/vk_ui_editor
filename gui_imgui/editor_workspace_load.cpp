@@ -32,7 +32,7 @@ struct LoadTask {
     std::atomic<bool> cancelled{false};
     std::atomic<bool> foreground{false};
     bool gpu = true, memoryDeferred = false;
-    bool startup = false, skipDocument = false, directoryUnavailable = false;
+    bool startup = false, skipDocument = false;
     bool validateStartupIndex = false, retryWithCheckedAssets = false;
     std::string startupWarning;
     std::string textBackend = "native";
@@ -312,7 +312,6 @@ struct WorkspaceLoader::Impl {
                     case 1: phase = "directory-search";
                         if (!prepareWorkspaceSearch(*task->prepared, task->prepared->restoreWorkspace, task->error) && task->startup) {
                             // 首次安装的默认目录可能不存在，仍让用户进入界面选择目录。
-                            task->directoryUnavailable = true;
                             if (!task->startupWarning.empty()) task->startupWarning += "\n";
                             task->startupWarning += task->error;
                             task->error.clear();
@@ -558,8 +557,6 @@ static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& tas
     if (task.validateStartupIndex && !task.skipDocument) {
         app.startupAssets = {st.preview.visualProbeIndex, task.path, task.id, task.resourceGeneration};
     } else if (st.preview.visualProbeIndex) warmFontNamesInBackground(app, st.preview.visualProbeIndex);
-    if (st.search.autoIndex && !task.directoryUnavailable && !app.initializedIndexRoots.count(workspacePathKey(st.prefabRoot)))
-        app.pendingWorkspaceIndexes.push_back(st.workspaceId);
     st.panels.restoreTreeScroll = st.panels.restoreInspectorScroll = true;
     for (const auto& t : task.timings) app.workspaceLoadTimings.push_back({{"workspace", task.id}, {"generation", task.generation},
         {"phase", t["phase"]}, {"ms", t["ms"]}});

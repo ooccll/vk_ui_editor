@@ -654,7 +654,6 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         configureWorkspaceIndex(st); st.search.indexLoaded = st.search.descByRelBuilt = false; st.search.descByRel.clear();
         st.search.expandedDirectories.clear(); st.search.directoryExpansionInitialized = false;
         st.search.searchBuf[0] = '\0'; st.search.selStructure.clear(); st.search.selFunction.clear(); refreshList(st);
-        if (st.search.autoIndex) startRebuildIndex(app, st);
     }
     else if (op == "undo" || op == "redo") st.editing.historyRequested = op == "undo" ? -1 : 1;
     else if (op == "set") error = st.editDocument->set(action.value("id", -1), action.value("path", ""), action.at("value"));

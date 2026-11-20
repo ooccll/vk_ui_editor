@@ -98,17 +98,19 @@ class Runner:
         self.binary_sha256 = sha(self.exe)
         self.results = []
 
-    def run(self, name, state, actions=(), frames=18, extra=(), expected_code=0):
+    def run(self, name, state, actions=(), frames=18, extra=(), expected_code=0, *, auto_index=False):
         folder = OUT / name
         folder.mkdir(parents=True, exist_ok=True)
         write(folder / "state.json", copy.deepcopy(state))
         write(folder / "actions.json", list(actions))
         report_file = folder / "report.json"
         report_file.unlink(missing_ok=True)
-        command = [str(self.exe), "--no-auto-index", "--ui-scale", "1", "--state-file", str(folder / "state.json"),
+        command = [str(self.exe), "--ui-scale", "1", "--state-file", str(folder / "state.json"),
                    "--node-clipboard-file", str(folder / "node_clipboard.json"), "--shot", str(folder / "screen.png"),
                    "--shot-frames", str(frames), "--edit-script", str(folder / "actions.json"),
                    "--edit-report", str(report_file), *extra]
+        if not auto_index:
+            command.append("--no-auto-index")
         start = time.perf_counter()
         process = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=100)
         elapsed = (time.perf_counter() - start) * 1000
@@ -299,7 +301,7 @@ def functional_tests(runner, assets):
     copied.unlink()
 
     # A fresh project key prevents a pre-existing user cache from making this a
-    # no-op. The index is scheduled by publishing the new page, never by the test.
+    # no-op. The new page and directory watcher schedule the index automatically.
     auto_root = OUT / "auto_index_project" / uuid.uuid4().hex / "assets/Prefab"
     auto_source = auto_root / "Automatic.prefab"
     write(auto_source, json.loads(first.read_text(encoding="utf-8")))

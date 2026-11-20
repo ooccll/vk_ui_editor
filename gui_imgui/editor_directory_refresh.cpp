@@ -64,13 +64,17 @@ std::string resourceFingerprint(const std::vector<std::string>& roots, const std
     }
     return pr::sha256Hex(bytes);
 }
+struct IndexCheck {
+    unsigned retries = 0;
+    uint64_t retryAt = 0;
+};
 struct RootRefresh {
     std::string path, fingerprint, error;
     std::shared_ptr<ScanResult> scan;
     std::vector<ResultRow> rows;
     std::vector<std::string> directories;
-    uint64_t revision = 0, retryAt = 0, indexRetryAt = 0;
-    unsigned indexRetries = 0;
+    uint64_t revision = 0, retryAt = 0;
+    std::map<std::string, IndexCheck> indexChecks; // Outputs scheduled for this directory revision.
     bool requested = false;
 };
 std::string searchIdentity(const WorkspaceState& st) {
@@ -87,6 +91,7 @@ struct SearchRefresh {
 };
 struct ViewRefresh {
     std::string root;
+    std::string indexPath, outputKey;
     uint64_t directoryGeneration = 0, loadGeneration = 0, revision = 0, indexVersion = 0, retryAt = 0;
     std::shared_ptr<SearchRefresh> search;
 };
@@ -422,16 +427,22 @@ void prefabRefreshIndexUpdated(Application& app, const std::string& output) {
     state.indexes[DirectoryMonitor::normalizeRoot(output)] = ++state.serial;
 }
 
-void prefabRefreshIndexFailed(Application& app, const std::string& output) {
-    auto& state = service(app);
-    for (const auto& view : app.session.workspaces) {
-        if (DirectoryMonitor::normalizeRoot(view->search.indexPath) != DirectoryMonitor::normalizeRoot(output)) continue;
-        auto found = state.roots.find(DirectoryMonitor::normalizeRoot(view->prefabRoot));
-        if (found != state.roots.end() && !found->second.indexRetryAt && found->second.indexRetries < 3) {
-            ++found->second.indexRetries;
-            found->second.indexRetryAt = GetTickCount64() + 5000;
-        }
+void prefabRefreshIndexFailed(Application& app, const std::string& rootPath, const std::string& output, uint64_t directoryRevision) {
+    auto& roots = service(app).roots;
+    const auto root = roots.find(DirectoryMonitor::normalizeRoot(rootPath));
+    if (root == roots.end() || root->second.revision != directoryRevision) return;
+    const auto it = root->second.indexChecks.find(DirectoryMonitor::normalizeRoot(output));
+    if (it != root->second.indexChecks.end() && !it->second.retryAt && it->second.retries < 3) {
+        ++it->second.retries;
+        it->second.retryAt = GetTickCount64() + 5000;
     }
+}
+
+void forgetPrefabIndexCheck(Application& app, const std::string& rootPath, const std::string& output) {
+    if (!app.prefabRefresh) return;
+    auto& roots = app.prefabRefresh->roots;
+    const auto root = roots.find(DirectoryMonitor::normalizeRoot(rootPath));
+    if (root != roots.end()) root->second.indexChecks.erase(DirectoryMonitor::normalizeRoot(output));
 }
 
 void pollPrefabDirectoryRefresh(Application& app) {
@@ -481,30 +492,10 @@ void pollPrefabDirectoryRefresh(Application& app) {
                     root.rows = std::move(result->rows);
                     root.directories = std::move(result->directories);
                     root.revision = ++state.serial;
-                    root.indexRetries = 0; root.indexRetryAt = now;
+                    root.indexChecks.clear();
                     invalidateDirectoryCatalog(root.path);
                 }
             }
-        }
-        if (root.indexRetryAt && now >= root.indexRetryAt) {
-            bool hasReadyView = false;
-            std::set<std::string> outputs;
-            for (const auto& view : app.session.workspaces) {
-                if (DirectoryMonitor::normalizeRoot(view->prefabRoot) != entry.first ||
-                    !view->search.autoIndex || !view->workspaceReady) continue;
-                hasReadyView = true;
-                configureWorkspaceIndex(*view);
-                if (!outputs.insert(DirectoryMonitor::normalizeRoot(view->search.indexPath)).second) continue;
-                auto& rebuild = rebuildState(app);
-                if (rebuild.running.load() || rebuild.done.load()) {
-                    const auto queued = std::find_if(app.jobs.indexRequests.begin(), app.jobs.indexRequests.end(),
-                        [&](const auto& request) { return DirectoryMonitor::normalizeRoot(request.output) == DirectoryMonitor::normalizeRoot(view->search.indexPath); });
-                    if (queued == app.jobs.indexRequests.end()) app.jobs.indexRequests.push_back(
-                        {view->workspaceId, view->search.directoryGeneration, view->prefabRoot, view->search.indexPath, true});
-                } else startRebuildIndex(app, *view, true);
-            }
-            // Disabled or still-loading views need no per-frame index work.
-            root.indexRetryAt = hasReadyView ? 0 : now + 5000;
         }
         if (!root.scan && (root.requested || (root.retryAt && now >= root.retryAt))) {
             root.requested = false; root.retryAt = 0;
@@ -531,6 +522,19 @@ void pollPrefabDirectoryRefresh(Application& app) {
             applied.loadGeneration != st.loading.generation) {
             applied = ViewRefresh{}; applied.root = key; applied.directoryGeneration = st.search.directoryGeneration;
             applied.loadGeneration = st.loading.generation;
+        }
+        if (root.revision && st.search.autoIndex) {
+            if (applied.outputKey.empty() || applied.indexPath != st.search.indexPath) {
+                selectWorkspaceIndexOutput(st);
+                applied.indexPath = st.search.indexPath;
+                applied.outputKey = DirectoryMonitor::normalizeRoot(applied.indexPath);
+            }
+            auto [entry, first] = root.indexChecks.try_emplace(applied.outputKey);
+            auto& check = entry->second;
+            if (first || (check.retryAt && now >= check.retryAt)) {
+                check.retryAt = 0;
+                startRebuildIndex(app, st, /*listRefresh=*/true, root.revision);
+            }
         }
         if (root.revision && applied.revision != root.revision) {
             applied.revision = root.revision;
@@ -603,13 +607,25 @@ void cancelPrefabDirectoryRefresh(Application& app) {
 }
 void shutdownPrefabDirectoryRefresh(Application& app) { cancelPrefabDirectoryRefresh(app); app.prefabRefresh.reset(); }
 
+bool workspaceIndexIdle(Application& app, const WorkspaceState& st) {
+    if (rebuildState(app).running.load() || rebuildState(app).done.load() || !app.jobs.indexRequests.empty()) return false;
+    if (!st.search.autoIndex) return true;
+    if (!app.prefabRefresh) return false;
+    const auto& state = *app.prefabRefresh;
+    const auto root = state.roots.find(DirectoryMonitor::normalizeRoot(st.prefabRoot));
+    const auto view = state.views.find(st.workspaceId);
+    if (root == state.roots.end() || root->second.scan || root->second.requested || view == state.views.end()) return false;
+    const auto check = root->second.indexChecks.find(view->second.outputKey);
+    return check != root->second.indexChecks.end() && !check->second.retryAt;
+}
+
 bool prefabDirectoryRefreshIdle(Application& app) {
     if (!app.prefabRefresh || app.prefabRefresh->roots.empty()) return false;
     for (const auto& entry : app.prefabRefresh->roots)
         if (!entry.second.revision || entry.second.scan || entry.second.requested) return false;
     for (const auto& entry : app.prefabRefresh->views) if (entry.second.search) return false;
     return !rebuildState(app).running.load() && !rebuildState(app).done.load() &&
-        app.jobs.indexRequests.empty() && app.pendingWorkspaceIndexes.empty();
+        app.jobs.indexRequests.empty();
 }
 
 ordered_json prefabDirectoryRefreshReport(Application& app) {

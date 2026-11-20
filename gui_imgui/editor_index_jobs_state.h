@@ -7,7 +7,8 @@ namespace editor {
 struct RebuildState {
     uint64_t ownerId = 0, generation = 0;
     std::string root, output;
-    bool listRefresh = false;
+    uint64_t directoryRevision = 0; // Watcher snapshot covered by this job, if any.
+    bool listRefresh = false; // Manual rebuilds also refresh the preview.
     std::atomic<bool> running{false};
     std::atomic<bool> done{false};
     std::atomic<bool> ok{false};
@@ -17,5 +18,10 @@ struct RebuildState {
     std::string msg;
 };
 
-struct IndexRequest { uint64_t ownerId, generation; std::string root, output; bool listRefresh = false; };
+struct IndexRequest {
+    uint64_t ownerId, generation;
+    std::string root, output;
+    bool listRefresh;
+    uint64_t directoryRevision;
+};
 }

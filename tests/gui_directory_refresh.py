@@ -91,7 +91,7 @@ class Runner:
         return root, root / "Middle.prefab"
 
     def run(self, name, root, source, actions, *, state=None, auto_index=False,
-            index=None, frames=None):
+            index=None, frames=None, startup=False):
         folder = self.folder / name
         folder.mkdir(parents=True, exist_ok=True)
         actions = sorted(actions, key=lambda row: row["frame"])
@@ -108,6 +108,8 @@ class Runner:
             command += ["--state-file", str(folder / "state.json")]
         if not auto_index:
             command.append("--no-auto-index")
+        if startup:
+            command.append("--startup-shot")
         if index:
             command += ["--index", str(index)]
         start = time.perf_counter()
@@ -259,6 +261,31 @@ def missing_index_is_built(runner):
     assert index.exists() and paths(pages(report)[1]) == {source.resolve()}
 
 
+def explicit_index_outputs(runner):
+    root, source = runner.project("explicit_outputs")
+    legacy = root.parents[2] / "shared.json"
+    shared = legacy.with_suffix(".pbi")
+    separate = legacy.with_name("separate.pbi")
+    build_index(root, legacy)
+    state = {"version": 2, "active_workspace": 1, "workspaces": [
+        {"id": i, "prefab_root": str(root), "current": str(source),
+         "index_path": str(index), "index_explicit": True}
+        for i, index in enumerate((legacy, shared, separate), 1)]}
+    actions = [wait(1, [source], idle=True), action(2, "wait-workspace-ready", tab=2),
+               action(3, "wait-workspace-ready", tab=3), wait(4, [source], tab=3, idle=True)]
+    report = runner.run("explicit_outputs", root, source, actions, state=state, auto_index=True, startup=True)
+    # All three tabs share one directory revision. Two spellings resolve to the
+    # same writable PBIX, while the third tab needs its own output.
+    started = [Path(line.split("→ ", 1)[1]) for page in report["workspaces"] for line in page["log"]
+               if line.startswith(("开始检查搜索索引（后台）", "开始重建索引（后台）"))]
+    assert sorted(started) == sorted((shared, separate)), started
+    by_id = pages(report)
+    assert [Path(by_id[i]["index_path"]) for i in (1, 2, 3)] == [shared, shared, separate]
+    for index in (shared, separate):
+        with index.open("rb") as stream:
+            assert stream.read(4) == b"PBIX", index
+
+
 def switching_roots_and_resume(runner):
     root, source = runner.project("switch_root")
     other, other_source = runner.project("other_root")
@@ -305,8 +332,8 @@ def main():
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     runner = Runner(parser.parse_args().exe)
     for scenario in (crud_and_shared_pages, batch_and_view_state, open_context_menu_keeps_target, save_flows,
-                     search_and_draft, disabled_index, missing_index_is_built, switching_roots_and_resume,
-                     unavailable_root_recovers):
+                     search_and_draft, disabled_index, missing_index_is_built, explicit_index_outputs,
+                     switching_roots_and_resume, unavailable_root_recovers):
         scenario(runner)
     print("All directory refresh GUI checks passed:", runner.folder, flush=True)
 

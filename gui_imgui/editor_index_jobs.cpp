@@ -4,37 +4,35 @@
 #include "editor_log.h"
 #include "editor_search.h"
 #include "editor_index_jobs.h"
+#include "directory_monitor.h"
 
 namespace editor {
 RebuildState& rebuildState(Application& app) {
     return *app.jobs.rebuild;
 }
 
-void startRebuildIndex(Application& app, WorkspaceState& st, bool listRefresh) {
-    app.initializedIndexRoots.insert(workspacePathKey(st.prefabRoot));
+void startRebuildIndex(Application& app, WorkspaceState& st, bool listRefresh, uint64_t directoryRevision) {
     RebuildState& rb = rebuildState(app);
-    configureWorkspaceIndex(st);
-    if (rb.running.load() || rb.done.load()) {
-        if (rb.root == st.prefabRoot && rb.output == st.search.indexPath) return;
-        for (const auto& request : app.jobs.indexRequests)
-            if (request.root == st.prefabRoot && request.output == st.search.indexPath) return;
-        app.jobs.indexRequests.push_back({st.workspaceId, st.search.directoryGeneration, st.prefabRoot, st.search.indexPath, listRefresh});
-        logLine(st, "索引重建已排队"); return;
-    }
-    std::string out = st.search.indexPath.empty() ? resolveIndexPath("") : st.search.indexPath;
-    if (!st.search.indexExplicit) out = userDataDir() + "/indexes/" + pr::sha256Hex(workspacePathKey(st.prefabRoot)) + ".pbi";
+    selectWorkspaceIndexOutput(st);
+    const auto out = st.search.indexPath;
     if (out.empty()) { logLine(st, "[错误] 无法确定索引输出路径（可用 --index 指定）"); return; }
-    // 重建默认写 PBIX（C++ 原生紧凑格式）；若当前指向的是旧的 schema v9 JSON，
-    // 换成同目录同名的 .pbi，避免把 33MB 的美化 JSON 再写一遍。
-    {
-        std::string ext = u8path(out).extension().u8string();
-        for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (ext == ".json") out = out.substr(0, out.size() - 5) + ".pbi";
+    if (rb.running.load() || rb.done.load()) {
+        const auto rootKey = DirectoryMonitor::normalizeRoot(st.prefabRoot);
+        const auto outputKey = DirectoryMonitor::normalizeRoot(out);
+        // A new directory revision can arrive after the running job took its snapshot.
+        if ((!directoryRevision || rb.directoryRevision == directoryRevision) &&
+            DirectoryMonitor::normalizeRoot(rb.root) == rootKey && DirectoryMonitor::normalizeRoot(rb.output) == outputKey) return;
+        for (auto& request : app.jobs.indexRequests) {
+            if (DirectoryMonitor::normalizeRoot(request.root) != rootKey || DirectoryMonitor::normalizeRoot(request.output) != outputKey) continue;
+            // One queued run can satisfy both a manual rebuild and the latest watcher snapshot.
+            if (directoryRevision) request.directoryRevision = directoryRevision;
+            request.listRefresh = request.listRefresh && listRefresh;
+            return;
+        }
+        app.jobs.indexRequests.push_back({st.workspaceId, st.search.directoryGeneration, st.prefabRoot, out, listRefresh, directoryRevision});
+        if (!listRefresh) logLine(st, "索引重建已排队");
+        return;
     }
-    if (st.search.indexPath != out) {
-        st.search.indexLoaded = st.search.descByRelBuilt = false; st.search.descByRel.clear();
-    }
-    st.search.indexPath = out;
     std::string root = st.prefabRoot;
     if (st.search.indexExplicit) {
         pr::BinaryIndex binary;
@@ -43,6 +41,7 @@ void startRebuildIndex(Application& app, WorkspaceState& st, bool listRefresh) {
         else if (ensureIndex(st)) root = searchIndex(st).value("prefab_root", root);
     }
     rb.ownerId = st.workspaceId; rb.generation = st.search.directoryGeneration;
+    rb.directoryRevision = directoryRevision;
     rb.listRefresh = listRefresh;
     rb.root = st.prefabRoot; rb.output = out;
     {
@@ -52,7 +51,7 @@ void startRebuildIndex(Application& app, WorkspaceState& st, bool listRefresh) {
     rb.ok.store(false);
     rb.done.store(false);
     rb.running.store(true);
-    logLine(st, "开始重建索引（后台）→ " + out);
+    logLine(st, (listRefresh ? "开始检查搜索索引（后台）→ " : "开始重建索引（后台）→ ") + out);
     app.jobs.launch([state = app.jobs.rebuild, root, out]() {
         ordered_json built;
         std::string err;
