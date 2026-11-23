@@ -407,6 +407,45 @@ void blendMask(Image& image, int x, int y, const TextMask& mask, const uint8_t i
     }
 }
 
+namespace {
+
+void blendGlyphMask(Image& image, int x, int y, double startY, const TextMask& mask,
+                    double italicShear, const uint8_t ink[4]) {
+    if (mask.empty()) return;
+    if (italicShear == 0.0) {
+        blendMask(image, x + mask.offsetX, y + mask.offsetY, mask, ink);
+        return;
+    }
+    // Transform just this mask. A whole-canvas transform per upright character is
+    // quadratic for a long column, and would shear other baselines together.
+    const double baseline = startY - mask.offsetY;
+    const double firstShift = italicShear * (baseline - 0.5);
+    const double lastShift = italicShear * (baseline - mask.height + 0.5);
+    const int leftShift = static_cast<int>(std::floor(std::min(firstShift, lastShift)));
+    const int rightShift = static_cast<int>(std::ceil(std::max(firstShift, lastShift)));
+    TextMask sheared;
+    sheared.width = mask.width + rightShift - leftShift;
+    sheared.height = mask.height;
+    sheared.pixels.resize(static_cast<size_t>(sheared.width) * sheared.height);
+    for (int row = 0; row < mask.height; ++row) {
+        const double translation = italicShear * (baseline - row - 0.5) - leftShift;
+        const int offset = static_cast<int>(std::floor(translation));
+        const double fraction = translation - offset;
+        const auto* src = mask.pixels.data() + static_cast<size_t>(row) * mask.width;
+        auto* dst = sheared.pixels.data() + static_cast<size_t>(row) * sheared.width + offset;
+        double previous = 0;
+        for (int col = 0; col < mask.width; ++col) {
+            dst[col] = static_cast<uint8_t>(std::lround(src[col] * (1.0 - fraction) + previous * fraction));
+            previous = src[col];
+        }
+        if (offset + mask.width < sheared.width)
+            dst[mask.width] = static_cast<uint8_t>(std::lround(previous * fraction));
+    }
+    blendMask(image, x + mask.offsetX + leftShift, y + mask.offsetY, sheared, ink);
+}
+
+} // namespace
+
 bool drawText(Image& image, double x, double y, const std::string& text,
               const TextPaint& paint, ITextRaster& engine, std::string& err) {
     if (text.empty()) return true;
@@ -428,7 +467,7 @@ bool drawText(Image& image, double x, double y, const std::string& text,
     }
     const bool hasStroke = paint.strokeWidth != 0.0;
     if (hasStroke) {
-        blendMask(image, baseX + mask.offsetX, baseY + mask.offsetY, mask, paint.strokeFill);
+        blendGlyphMask(image, baseX, baseY, startY, mask, paint.italicShear, paint.strokeFill);
         // ImageDraw.text 只在 ink != stroke_ink 时才补画一次正常文本；两者同色时
         // 描边那一遍（stroke_filled=True 的掩码）就是最终结果，再画一遍会让抗锯齿
         // 叠加，个别像素差 1。
@@ -437,11 +476,10 @@ bool drawText(Image& image, double x, double y, const std::string& text,
         if (!render(0.0,plainMask)) {
             return false;
         }
-        blendMask(image, baseX + plainMask.offsetX, baseY + plainMask.offsetY, plainMask,
-                  paint.fill);
+        blendGlyphMask(image, baseX, baseY, startY, plainMask, paint.italicShear, paint.fill);
         return true;
     }
-    blendMask(image, baseX + mask.offsetX, baseY + mask.offsetY, mask, paint.fill);
+    blendGlyphMask(image, baseX, baseY, startY, mask, paint.italicShear, paint.fill);
     return true;
 }
 

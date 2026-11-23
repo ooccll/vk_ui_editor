@@ -7,6 +7,7 @@
 #include "font_resolve.h"
 #include "text_label.h"
 #include "text_rich.h"
+#include "vertical_label_layout.h"
 
 namespace editor {
 namespace {
@@ -158,23 +159,37 @@ ordered_json nodeTextMetrics(WorkspaceState& st,int id) {
             std::set<double> unique;for(const auto& line:layout.lines)for(const auto& f:line)if(!f.isImage)unique.insert(f.span.style.size);
             for(double s:unique)sizes.push_back(s);m["available"]=true;
         } else if(c->type=="cc.Label") {
+            m["overflowMode"] = pr::effectiveLabelOverflow(d);
             const auto path=pr::resolveFontRefPath(d,*st.preview.visualProbeIndex);
             if(path.size()>=4&&path.substr(path.size()-4)==".fnt") {
                 pr::BmFontLayoutOptions o;o.fontSize=m["declaredFontSize"];o.boxWidth=n->width;o.boxHeight=n->height;
                 o.lineHeight=pr::numOr(pr::firstNonNull(d,"_N$lineHeight","_lineHeight"),0);o.overflow=m["overflowMode"];
                 o.enableWrapText=pr::truthy(pr::firstNonNull(d,"_N$enableWrapText","_enableWrapText"));
                 o.spacingX=pr::numOr(pr::firstNonNull(d,"_spacingX","_N$spacingX"),0);
+                pr::applyVerticalBmFontOptions(d,o);
                 pr::BmFontLayout layout;const auto* font=pr::loadBmFont(path);
                 if(font&&pr::measureBmFontText(*font,pr::strOr(pr::firstNonNull(d,"_N$string","_string"),""),o,layout)) {
-                    lines=layout.lineWidths.size();for(double w:layout.lineWidths)width=std::max(width,w);height=layout.textHeight;
+                    lines=layout.lineWidths.size();width=layout.textWidth;height=layout.textHeight;
+                    if(o.vertical)m["layoutBoxSize"]={{"width",layout.contentWidth},{"height",layout.contentHeight}};
                     sizes.push_back(layout.glyphScale*font->fontSize);m["available"]=true;
                 }
             } else {
                 pr::LabelLayout layout;std::string font;pr::TextRefresh refresh;
                 if(n->labelLayout&&n->labelLayout->width==n->width&&n->labelLayout->height==n->height)layout=*n->labelLayout;
                 else pr::labelLayoutForNode(n,*st.preview.visualProbeIndex,refresh,layout,font);
-                if(layout.measured) {lines=layout.lines.size();for(double w:layout.widths)width=std::max(width,w);
-                    height=lines?(lines-1)*layout.lineStep+layout.fontSize:0;sizes.push_back(layout.fontSize);m["available"]=true;}
+                if (layout.measured) {
+                    if (layout.vertical) {
+                        lines = layout.verticalColumns.size();
+                        width = layout.verticalContentWidth;
+                        height = layout.verticalContentHeight;
+                    } else {
+                        lines = layout.lines.size();
+                        for (double w : layout.widths) width = std::max(width, w);
+                        height = lines ? (lines - 1) * layout.lineStep + layout.fontSize : 0;
+                    }
+                    sizes.push_back(layout.fontSize);
+                    m["available"] = true;
+                }
             }
         }
         if(m["available"]==true) {

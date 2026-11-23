@@ -4,8 +4,10 @@
 // 只支持文本格式的 BMFont（`info` / `common` / `page` / `char` / `kerning` 行）。
 // 二进制格式不做静默降级：解析不到就会返回没有 chars 的空表。
 #include "raster_image.h"
+#include "vertical_label_layout.h"
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,10 +32,13 @@ struct BmFontLayoutOptions {
     double boxHeight = 0.0;
     int horizontalAlign = 0;
     int verticalAlign = 0;
-    int overflow = 0;       // cc.Label.Overflow: NONE/CLAMP/SHRINK/RESIZE_HEIGHT
+    int overflow = 0;       // cc.Label.Overflow
     bool enableWrapText = false;
     bool disablePixelClip = false; // 仅探测：不改变排版/SHRINK 结果
+    std::optional<VerticalLabelOptions> vertical;
 };
+
+void applyVerticalBmFontOptions(const ordered_json& data, BmFontLayoutOptions& options);
 
 struct BmFontPlacement {
     uint32_t codepoint = 0;
@@ -45,9 +50,11 @@ struct BmFontPlacement {
 struct BmFontLayout {
     double glyphScale = 1.0;
     double lineHeight = 0.0;
+    double contentWidth = 0.0;
     double contentHeight = 0.0;
+    double textWidth = 0.0;
     double textHeight = 0.0;
-    std::vector<double> lineWidths;
+    std::vector<double> lineWidths; // 水平行或竖排列各自的宽度
     std::vector<BmFontPlacement> placements;
 };
 
@@ -65,7 +72,7 @@ struct BmFont {
 const BmFont* loadBmFont(const std::string& filePath);
 
 // 复刻 Cocos BMFont assembler 的测量与断行。返回 false 表示字体不可用或没有可绘制字形。
-// layout.contentHeight 是 RESIZE_HEIGHT 模式下应写回节点的高度。
+// 只有自动调整的轴需要用 layout.contentWidth / contentHeight 更新节点。
 bool measureBmFontText(const BmFont& font, const std::string& text,
                        const BmFontLayoutOptions& options, BmFontLayout& layout);
 

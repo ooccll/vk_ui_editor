@@ -81,6 +81,39 @@ def verify_overflow_fit(exe, backend):
     assert abs(report["pan"][1]) < 1, (name, report["pan"])
 
 
+def verify_vertical(exe):
+    # 'x' is an 8x10 upright bitmap in a 32px em cell. Missing characters
+    # occupy cells too; spacing and newlines independently move later glyphs.
+    for backend in ("cpu", "gpu"):
+        for direction in (0, 1):
+            data = fixture("x\r\n?x")
+            data[3].update(_writingMode=1, _columnDirection=direction,
+                           _verticalColumnSpacing=8, _verticalCharacterSpacing=4)
+            data[3]["_N$verticalAlign"] = 0
+            result, alpha = facts.run(exe, f"bm_vertical_{backend}_{direction}", data, renderer=backend)
+            metric = result["textMetrics"]["components"][0]
+            assert metric["lineCount"] == 2 and metric["nodeSize"] == {"width": 72, "height": 68}
+            pixels = alpha.point(lambda v: 255 if v >= 32 else 0)
+            ink = pixels.crop(pixels.getbbox())
+            assert ink.size == (48, 46)
+            # The first glyph is top-right in RTL and top-left in LTR.
+            first, second = (40, 0) if direction == 0 else (0, 40)
+            assert ink.getpixel((first, 0)) and ink.getpixel((second, 36))
+            assert not ink.getpixel((second, 0)) and not ink.getpixel((first, 36))
+    for name, mode, box, count, size, node_size, ink_size in [
+        ("resize", 5, (11, 64), 2, 32, (64, 64), (40, 42)),
+        ("shrink", 2, (32, 48), 1, 16, (32, 48), (4, 37)),
+    ]:
+        data = fixture("xxx", box=box)
+        data[3].update(_writingMode=1, _enableWrapText=False)
+        data[3]["_N$overflow"] = mode
+        result, alpha = facts.run(exe, f"bm_vertical_{name}", data)
+        metric = result["textMetrics"]["components"][0]
+        assert metric["lineCount"] == count and metric["actualFontSize"] == size
+        assert metric["nodeSize"] == dict(zip(("width", "height"), node_size))
+        assert extent(alpha) == ink_size
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=facts.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
@@ -96,14 +129,16 @@ def main():
     (fonts / "Test.fnt").write_text(
         'info face="Overflow" size=32\n'
         'common lineHeight=32 base=26 scaleW=128 scaleH=256 pages=1 packed=0\n'
-        'page id=0 file="Test.png"\nchars count=3\n'
+        'page id=0 file="Test.png"\nchars count=4\n'
         'char id=65 x=0 y=0 width=44 height=60 xoffset=0 yoffset=0 xadvance=44 page=0 chnl=15\n'
         'char id=66 x=44 y=0 width=60 height=80 xoffset=-20 yoffset=-30 xadvance=20 page=0 chnl=15\n'
-        'char id=67 x=104 y=0 width=8 height=180 xoffset=0 yoffset=-90 xadvance=8 page=0 chnl=15\n',
+        'char id=67 x=104 y=0 width=8 height=180 xoffset=0 yoffset=-90 xadvance=8 page=0 chnl=15\n'
+        'char id=120 x=112 y=0 width=8 height=10 xoffset=0 yoffset=0 xadvance=8 page=0 chnl=15\n',
         encoding="utf-8",
     )
     for backend in ("cpu", "gpu"):
         verify_overflow_fit(args.exe, backend)
+    verify_vertical(args.exe)
 
     # Each alignment must retain exactly one opaque 44 x 60 glyph.
     for horizontal in range(3):

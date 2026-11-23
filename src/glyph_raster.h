@@ -53,6 +53,7 @@ struct TextPaint {
     double strokeWidth = 0.0;      // ImageDraw 的 stroke_width
     uint8_t fill[4] = {255, 255, 255, 255};
     uint8_t strokeFill[4] = {0, 0, 0, 255};
+    double italicShear = 0.0;     // Horizontal shear around the baseline, applied to the glyph mask.
 };
 
 // 把文本画到 RGBA 图像上（xy 为浮点坐标；内部按 Pillow 的取整与 start 处理）。

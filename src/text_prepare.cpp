@@ -6,6 +6,7 @@
 #include "layout_trace.h"
 #include "text_label.h"
 #include "text_rich.h"
+#include "vertical_label_layout.h"
 
 #include <algorithm>
 #include <cctype>
@@ -23,12 +24,6 @@ std::string toLower(std::string s) {
 bool endsWith(const std::string& s, const std::string& suffix) {
     return s.size() >= suffix.size()
         && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
-}
-
-// renderer._first_non_none(data, "_N$overflow", "_overflow", default=0) 的整数值
-int overflowOf(const ordered_json& data) {
-    const ordered_json& v = firstNonNull(data, "_N$overflow", "_overflow");
-    return v.is_null() ? 0 : static_cast<int>(numOr(v, 0.0));
 }
 
 // renderer._first_non_none(data, "_N$string", "_string", default="") or ""
@@ -204,17 +199,25 @@ bool refreshBmFontSize(Node* node, const AssetIndex& index, TextRefresh& refresh
     options.boxHeight = node->height;
     options.horizontalAlign = intOr(firstNonNull(data, "_N$horizontalAlign", "_horizontalAlign"), 0);
     options.verticalAlign = intOr(firstNonNull(data, "_N$verticalAlign", "_verticalAlign"), 0);
-    options.overflow = overflowOf(data);
+    options.overflow = effectiveLabelOverflow(data);
     options.enableWrapText = truthy(firstNonNull(data, "_N$enableWrapText", "_enableWrapText"));
-    if (options.overflow != 3) return false;
+    applyVerticalBmFontOptions(data, options);
+    const bool autoWidth = options.vertical && (options.overflow == 0 || options.overflow == 5);
+    const bool autoHeight = options.vertical ? options.overflow == 0 : options.overflow == 3;
+    if (!autoWidth && !autoHeight) return false;
 
     BmFontLayout layout;
     if (!measureBmFontText(*font, stringOf(data), options, layout)) return false;
-    const double newHeight = std::max(0.0, layout.contentHeight);
-    const bool changed = std::fabs(node->height - newHeight) > 1e-9;
-    traceLayoutWrite(node->idx, "height", "bmfont-measure", "cc.Label", label->sourceIndex,
-                     "_N$overflow", node->height, newHeight);
-    node->height = newHeight;
+    bool changed = false;
+    const auto refreshAxis = [&](const char* axis, double& current, double measured) {
+        const double nextValue = std::max(0.0, measured);
+        changed |= std::fabs(current - nextValue) > 1e-9;
+        traceLayoutWrite(node->idx, axis, "bmfont-measure", "cc.Label", label->sourceIndex,
+                         "_N$overflow", current, nextValue);
+        current = nextValue;
+    };
+    if (autoWidth) refreshAxis("width", node->width, layout.contentWidth);
+    if (autoHeight) refreshAxis("height", node->height, layout.contentHeight);
     return changed;
 }
 
@@ -258,7 +261,7 @@ void prepareTextLayout(Node* root, const AssetIndex& index, TextRefresh& refresh
     if (label == nullptr) return;
 
     const std::string text = stringOf(label->json());
-    const int overflow = overflowOf(label->json());
+    const int overflow = effectiveLabelOverflow(label->json());
     if (text.empty() && (overflow == 1 || overflow == 2)) return;
     if (endsWith(toLower(resolveFontRefPath(label->json(), index)), ".fnt")) {
         refreshBmFontSize(root, index, refresh);
@@ -294,15 +297,16 @@ bool refreshAutoLabelSizes(Node* root, const AssetIndex& index, TextRefresh& ref
     }
     Comp* label = root->label();
     if (label == nullptr) return changed;
-    const int overflow = overflowOf(label->json());
-    if (overflow != 0 && overflow != 3) {
+    const int overflow = effectiveLabelOverflow(label->json());
+    if (overflow != 0 && overflow != 3 && overflow != 5) {
         return changed;
     }
     if (endsWith(toLower(resolveFontRefPath(label->json(), index)), ".fnt")) {
         return refreshBmFontSize(root, index, refresh) || changed;
     }
     LabelLayout layout;
-    if (!measureLabelSize(root, index, refresh, layout)) return changed;
+    std::string fontFile;
+    if (!measureLabelSize(root, index, refresh, layout, &fontFile)) return changed;
     if (root->width != layout.width || root->height != layout.height) changed = true;
     traceLayoutWrite(root->idx, "width", "auto-label", "cc.Label", label->sourceIndex,
                      "_N$overflow", root->width, layout.width);
@@ -311,6 +315,11 @@ bool refreshAutoLabelSizes(Node* root, const AssetIndex& index, TextRefresh& ref
     root->hasLabelLayout = true;
     root->width = layout.width;
     root->height = layout.height;
+    if (!root->labelLayout || root->labelLayout->width != root->width ||
+        root->labelLayout->height != root->height) {
+        root->labelFontFile = std::move(fontFile);
+        root->labelLayout = std::make_shared<LabelLayout>(std::move(layout));
+    }
     return changed;
 }
 

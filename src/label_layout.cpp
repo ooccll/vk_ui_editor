@@ -59,12 +59,12 @@ LabelLayout measureLabel(const ordered_json& labelData, const ordered_json& outl
                          double nodeWidth, double nodeHeight, const FontTables* tables) {
     LabelLayout out;
     const ordered_json& stringValue = labelValue(labelData, "string", ordered_json(""));
-    const std::string text = normalizeNewlines(strOr(stringValue, ""));
+    const std::string rawText = strOr(stringValue, "");
 
     const double requestedSize = std::max(1.0, labelNumber(labelData, "fontSize", 26.0));
     double requestedHeight = labelNumber(labelData, "lineHeight", requestedSize);
     if (requestedHeight == 0.0) requestedHeight = requestedSize;
-    const int overflow = static_cast<int>(labelNumber(labelData, "overflow", 0.0));
+    const int overflow = effectiveLabelOverflow(labelData);
     const bool wrap = overflow == 3
         || ((overflow == 1 || overflow == 2)
             && truthy(labelValue(labelData, "enableWrapText", ordered_json(false))));
@@ -104,6 +104,62 @@ LabelLayout measureLabel(const ordered_json& labelData, const ordered_json& outl
     const double boxHeight = std::max(0.0, nodeHeight);
     if (tables == nullptr) return out;   // measured = false
 
+    out.paddingLeft = left;
+    out.paddingTop = top;
+    out.paddingRight = right;
+    out.paddingBottom = bottom;
+    out.flags = flags;
+    out.outlineWidth = outlineWidth;
+    for (int i = 0; i < 4; ++i) out.outlineColor[i] = outlineColor[i];
+    out.hasShadow = hasShadow;
+    out.shadow = shadow;
+    // The engine stores the underline width in pixels; zero selects fontSize / 8.
+    const double underline = numOr(member(labelData, "_underlineHeight"), 0.0);
+    out.underlineHeight = underline == 0.0 ? requestedSize / 8.0 : underline;
+    out.measured = true;
+
+    if (verticalLabelEnabled(labelData)) {
+        const auto codepoints = utf8ToCodepoints(rawText);
+        std::vector<VerticalLabelGlyph> glyphs;
+        std::vector<std::string> textByCodepoint;
+        glyphs.reserve(codepoints.size());
+        textByCodepoint.reserve(codepoints.size());
+        const FontMeasure measure{tables, requestedSize};
+        for (const uint32_t cp : codepoints) {
+            auto character = codepointsToUtf8({cp});
+            const double width = cp == '\n' || cp == '\r' ? 0 : measure(character);
+            glyphs.push_back({cp, width});
+            textByCodepoint.push_back(std::move(character));
+        }
+        auto layout = layoutVerticalLabel(glyphs, readVerticalLabelOptions(labelData, boxWidth, boxHeight, requestedSize));
+        out.vertical = true;
+        out.clipVerticalContent = overflow != 0;
+        out.verticalColumns = std::move(layout.columns);
+        out.verticalContentWidth = layout.desiredWidth;
+        out.verticalContentHeight = layout.desiredHeight;
+        out.fontSize = requestedSize * layout.scale;
+        out.lineStep = out.fontSize;
+        out.underlineHeight *= layout.scale;
+        out.width = layout.width;
+        out.height = layout.height;
+        out.canvasWidth = std::max(1.0, std::ceil(out.width + left + right));
+        out.canvasHeight = std::max(1.0, std::ceil(out.height + top + bottom));
+        out.left = -left;
+        out.top = -top;
+        for (size_t i = 0; i < glyphs.size(); ++i) {
+            const auto& cell = layout.letters[i];
+            if (!cell.valid) continue;
+            const double advance = glyphs[i].width * layout.scale;
+            // Canvas textAlign=center places the left pen half an advance from the cell center.
+            out.positions.emplace_back(left + cell.x + (cell.width - advance) / 2.0,
+                                       top + cell.y + out.fontSize * 0.87);
+            out.lines.push_back(std::move(textByCodepoint[i]));
+            out.widths.push_back(advance);
+        }
+        return out;
+    }
+
+    const std::string text = normalizeNewlines(rawText);
     auto linesAt = [&](double size, std::vector<std::string>& lines,
                        std::vector<double>& widths, long& step) {
         const FontMeasure measure{tables, size};
@@ -202,23 +258,8 @@ LabelLayout measureLabel(const ordered_json& labelData, const ordered_json& outl
     out.height = outHeight;
     out.canvasWidth = canvasWidth;
     out.canvasHeight = canvasHeight;
-    out.paddingLeft = left;
-    out.paddingTop = top;
-    out.paddingRight = right;
-    out.paddingBottom = bottom;
     out.left = -extraX;
     out.top = outHeight + extraY - pixelH;
-    out.flags = flags;
-    out.outlineWidth = outlineWidth;
-    for (int i = 0; i < 4; i++) out.outlineColor[i] = outlineColor[i];
-    out.hasShadow = hasShadow;
-    out.shadow = shadow;
-    // 注意：参考实现这里是 data.get("_underlineHeight", 0)，不走 _N$ 前缀查找
-    const ordered_json& underlineValue = member(labelData, "_underlineHeight");
-    double underline = underlineValue.is_null() ? 0.0 : numOr(underlineValue, 0.0);
-    if (underline == 0.0) underline = requestedSize / 8.0;
-    out.underlineHeight = underline;
-    out.measured = true;
     return out;
 }
 

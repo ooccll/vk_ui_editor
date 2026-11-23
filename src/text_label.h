@@ -1,6 +1,7 @@
 #pragma once
 // text_label.h — Label 断行与尺寸测量（对应 label_wrap.py + label_texture.measure_label）
 #include "font_resolve.h"
+#include "vertical_label_layout.h"
 
 namespace pr {
 
@@ -48,6 +49,12 @@ struct LabelLayout {
     bool hasShadow = false;
     LabelShadow shadow;
     double underlineHeight = 0.0;
+    // Vertical layouts use one draw run per code point. Columns use content-box coordinates.
+    bool vertical = false;
+    bool clipVerticalContent = false;
+    std::vector<VerticalLabelColumn> verticalColumns;
+    double verticalContentWidth = 0.0;
+    double verticalContentHeight = 0.0;
     bool measured = false;     // false 表示无可用字体表
 };
 

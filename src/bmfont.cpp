@@ -15,6 +15,13 @@
 
 namespace pr {
 
+void applyVerticalBmFontOptions(const ordered_json& data, BmFontLayoutOptions& options) {
+    if (!verticalLabelEnabled(data)) return;
+    options.fontSize = numOr(firstNonNull(data, "_fontSize", "_N$fontSize", "fontSize"), 24.0);
+    options.vertical = readVerticalLabelOptions(data, options.boxWidth, options.boxHeight, options.fontSize);
+    options.overflow = options.vertical->overflow;
+}
+
 namespace {
 
 // 对应 os.path.dirname
@@ -339,6 +346,7 @@ bool bmMeasureAtScale(const BmFont& font, const std::vector<std::vector<uint32_t
 
     layout.glyphScale = scale;
     layout.lineHeight = effectiveLineHeight;
+    layout.contentWidth = options.boxWidth;
     layout.textHeight = effectiveLineHeight * static_cast<double>(lines.size());
     layout.contentHeight = options.overflow == 3 ? layout.textHeight
                                                   : options.boxHeight;
@@ -346,6 +354,7 @@ bool bmMeasureAtScale(const BmFont& font, const std::vector<std::vector<uint32_t
     for (const auto& line : lines) layout.lineWidths.push_back(
         legacySingleLine ? bmLegacyLineWidth(font, line, scale, options.spacingX)
                          : bmLineWidth(font, line, scale, effectiveSpacing));
+    layout.textWidth = *std::max_element(layout.lineWidths.begin(), layout.lineWidths.end());
     for (size_t lineIndex = 0; lineIndex < lines.size(); lineIndex++) {
         double pen = 0.0;
         uint32_t previous = 0;
@@ -366,6 +375,42 @@ bool bmMeasureAtScale(const BmFont& font, const std::vector<std::vector<uint32_t
     return true;
 }
 
+void measureVerticalBmFont(const BmFont& font, const std::string& text, double nativeSize,
+                           double requested, VerticalLabelOptions options, BmFontLayout& layout) {
+    const double baseScale = requested / nativeSize;
+    options.fontSize = requested;
+    const auto codepoints = utf8ToCodepoints(text);
+    std::vector<VerticalLabelGlyph> glyphs;
+    glyphs.reserve(codepoints.size());
+    for (const auto cp : codepoints) {
+        const auto glyph = font.chars.find(static_cast<int>(cp));
+        const double width = glyph == font.chars.end() ? requested
+            : std::max(0, glyph->second.xadvance) * baseScale;
+        glyphs.push_back({cp, width});
+    }
+    const auto vertical = layoutVerticalLabel(glyphs, options);
+    layout = {};
+    layout.glyphScale = baseScale * vertical.scale;
+    layout.contentWidth = vertical.width;
+    layout.contentHeight = vertical.height;
+    layout.textWidth = vertical.desiredWidth;
+    layout.textHeight = vertical.desiredHeight;
+    for (const auto& column : vertical.columns) layout.lineWidths.push_back(column.width);
+    if (layout.glyphScale <= 0) return;
+    for (size_t i = 0; i < codepoints.size(); ++i) {
+        const auto& cell = vertical.letters[i];
+        if (!cell.valid) continue;
+        const auto glyph = font.chars.find(static_cast<int>(codepoints[i]));
+        // Creator keeps the cell for a missing character but draws no fallback glyph.
+        if (glyph == font.chars.end()) continue;
+        const auto& info = glyph->second;
+        const double x = cell.x + (cell.width - info.xadvance * layout.glyphScale) * .5
+                       + info.xoffset * layout.glyphScale;
+        const double y = cell.y + info.yoffset * layout.glyphScale;
+        layout.placements.push_back({codepoints[i], x, y, static_cast<int>(cell.column)});
+    }
+}
+
 } // namespace
 
 bool measureBmFontText(const BmFont& font, const std::string& text,
@@ -373,6 +418,10 @@ bool measureBmFontText(const BmFont& font, const std::string& text,
     if (font.chars.empty() || font.pages.empty()) return false;
     double nativeFontSize = static_cast<double>(font.fontSize);
     if (nativeFontSize <= 0.0) nativeFontSize = font.lineHeight > 0 ? font.lineHeight : 32.0;
+    if (options.vertical) {
+        measureVerticalBmFont(font, text, nativeFontSize, options.fontSize, *options.vertical, layout);
+        return true;
+    }
     double requested = options.fontSize > 0.0 ? options.fontSize : nativeFontSize;
     requested = std::max(0.05, requested);
 
@@ -420,11 +469,10 @@ bool layoutBmFontGlyphs(const BmFont& font, const std::string& text,
         return false;
     }
     const int textHeightPx = static_cast<int>(std::nearbyint(layout.textHeight));
-    const int baseY = options.verticalAlign == 0
-        ? sy + 1
-        : options.verticalAlign == 2
-            ? sy + sh - textHeightPx - 1
-            : sy + pyFloorDiv(sh - textHeightPx, 2);
+    const int baseY = options.vertical ? sy
+        : options.verticalAlign == 0 ? sy + 1
+        : options.verticalAlign == 2 ? sy + sh - textHeightPx - 1
+        : sy + pyFloorDiv(sh - textHeightPx, 2);
 
     for (const BmFontPlacement& placed : layout.placements) {
         const BmFontChar* infoPtr = bmGlyph(font, placed.codepoint);
@@ -445,11 +493,12 @@ bool layoutBmFontGlyphs(const BmFont& font, const std::string& text,
         const int dh = std::max(1, static_cast<int>(std::nearbyint(
             info.height * layout.glyphScale)));
         const int lineWidthPx = static_cast<int>(std::nearbyint(lineWidth));
-        const int baseX = options.horizontalAlign == 1
-            ? sx + pyFloorDiv(sw - lineWidthPx, 2)
-            : options.horizontalAlign == 2
-                ? sx + sw - lineWidthPx - 2
-                : sx + 2;
+        const int baseX = options.vertical ? sx
+            : options.horizontalAlign == 1
+                ? sx + pyFloorDiv(sw - lineWidthPx, 2)
+                : options.horizontalAlign == 2
+                    ? sx + sw - lineWidthPx - 2
+                    : sx + 2;
         const int dx = static_cast<int>(std::nearbyint(static_cast<double>(baseX) + placed.x));
         const int dy = static_cast<int>(std::nearbyint(static_cast<double>(baseY)
                                                        + placed.y));

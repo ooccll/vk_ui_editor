@@ -81,18 +81,19 @@ double firstNumber(const ordered_json& data, const char* primary, const char* se
     return value.is_number() ? value.get<double>() : fallback;
 }
 
-BmFontLayoutOptions bmFontOptions(const ordered_json& data, int sw, int sh, bool unclipped) {
+BmFontLayoutOptions bmFontOptions(const ordered_json& data, double width, double height, bool unclipped) {
     BmFontLayoutOptions options;
     options.fontSize = firstNumber(data, "_fontSize", "_N$fontSize", 26.0);
     options.lineHeight = firstNumber(data, "_N$lineHeight", "_lineHeight", 0.0);
     options.horizontalAlign = firstInt(data, "_N$horizontalAlign", "_horizontalAlign", 0);
     options.verticalAlign = firstInt(data, "_N$verticalAlign", "_verticalAlign", 0);
-    options.overflow = firstInt(data, "_N$overflow", "_overflow", 0);
+    options.overflow = effectiveLabelOverflow(data);
     options.disablePixelClip = unclipped;
     options.enableWrapText = truthy(firstNonNull(data, "_N$enableWrapText", "_enableWrapText"));
     options.spacingX = firstNumber(data, "_spacingX", "_N$spacingX", 0.0);
-    options.boxWidth = sw;
-    options.boxHeight = sh;
+    options.boxWidth = width;
+    options.boxHeight = height;
+    applyVerticalBmFontOptions(data, options);
     return options;
 }
 
@@ -356,6 +357,7 @@ struct RenderContext {
     AtlasCache* atlas = nullptr;
     Viewport viewport;
     bool projectExternalSfx = false;
+    bool localTextRaster = false;
     RenderOptions options;
     RenderStats* stats = nullptr;
     // 文本后端：可能是本函数临时新建（局部 unique_ptr 持有），也可能是调用方传入并
@@ -737,9 +739,12 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
     const std::string labelFontPath =
         labelComp != nullptr ? resolveFontRefPath(labelComp->json(), *context.index) : "";
     const bool bmFontLabel = endsWithLower(labelFontPath, ".fnt");
-    if (context.options.probeSemantic && context.options.probeGpuText && context.options.showText && labelComp && bmFontLabel) {
-        // BMFont's legacy CPU path rasterizes directly into a screen rectangle.
-        // Probe the local texture used by GPU preview instead, then transform it once.
+    const bool verticalBmFont = bmFontLabel && verticalLabelEnabled(labelComp->json());
+    if (context.options.showText && bmFontLabel &&
+        ((context.options.probeSemantic && context.options.probeGpuText) ||
+         (verticalBmFont && !context.localTextRaster))) {
+        // Both preview backends lay out vertical text in node coordinates before transforming it.
+        // Horizontal CPU rendering keeps the legacy direct-to-screen path.
         Node local = node;
         local.comps.erase(std::remove_if(local.comps.begin(),local.comps.end(),
             [](const Comp& c){return c.type=="cc.RichText";}),local.comps.end());
@@ -798,6 +803,11 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
             expanded.canvasWidth = r-l; expanded.canvasHeight = b-t;
             expanded.left += l; expanded.top += t;
             for (auto& p : expanded.positions) { p.first -= l; p.second -= t; }
+            if (expanded.vertical) {
+                expanded.paddingLeft -= l;
+                expanded.paddingTop -= t;
+                expanded.clipVerticalContent = false;
+            }
             layout = &expanded;
         }
         const int cacheMode = firstInt(data, "_N$cacheMode", "_cacheMode", 0);
@@ -845,11 +855,14 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
     }
 
     // .fnt：renderer._render_bmfont_text（直接画在文本层上）
-    if (context.options.showText && labelComp != nullptr && !labelHandled && sw > 5 && sh > 5) {
+    if (context.options.showText && labelComp != nullptr && !labelHandled &&
+        ((verticalBmFont && sw > 0 && sh > 0) || (sw > 5 && sh > 5))) {
         const ordered_json& data = labelComp->json();
         const std::string text = firstString(data, "_N$string", "_string", "");
         if (!text.empty()) {
-            const auto bmOptions = bmFontOptions(data, sw, sh, context.options.probeUnclippedText);
+            const auto bmOptions = bmFontOptions(data, verticalBmFont ? node.width : sw,
+                                                 verticalBmFont ? node.height : sh,
+                                                 context.options.probeUnclippedText);
             Comp* outlineComp = node.getComponent("cc.LabelOutline");
             double outlineWidth = 0.0;
             if (outlineComp != nullptr) {
@@ -974,7 +987,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
         std::optional<Mask> softClip;
         if (labelComp != nullptr && !labelHandled) {
             const ordered_json& data = labelComp->json();
-            const int overflow = firstInt(data, "_N$overflow", "_overflow", 0);
+            const int overflow = effectiveLabelOverflow(data);
             if (!context.options.probeUnclippedText && (overflow == 1 || overflow == 2)) {
                 const Mask own = nodeMask(maskNodeOf(node), viewport, 0, false, 0.1, nullptr);
                 softClip = textClip == nullptr ? own : intersectMasks(*textClip, own);
@@ -1332,13 +1345,13 @@ void nodeScreenBounds(const Node& node, const Viewport& viewport, int& x0, int& 
         return nullptr;
     };
     const auto* label = enabled("cc.Label");
-    if (!label || firstInt(label->json(), "_N$overflow", "_overflow", 0) != 0) return;
+    if (!label || effectiveLabelOverflow(label->json()) != 0) return;
     const auto path = resolveFontRefPath(label->json(), *index);
     if (!endsWithLower(path, ".fnt")) return;
     const auto* font = loadBmFont(path);
     if (!font) return;
 
-    // NONE 模式不按框宽换行。同一组字形相对对齐点的偏移可用于两种绘制路径。
+    // 横排坐标相对于对齐点，竖排坐标已相对于节点左上角。
     const auto options = bmFontOptions(label->json(), 0, 0, false);
     std::vector<BmFontDrawGlyph> glyphs;
     std::string error;
@@ -1349,8 +1362,8 @@ void nodeScreenBounds(const Node& node, const Viewport& viewport, int& x0, int& 
         l = std::min(l, glyph.x); r = std::max(r, glyph.x + glyph.width);
         t = std::min(t, glyph.y); b = std::max(b, glyph.y + glyph.height);
     }
-    const double alignX = options.horizontalAlign == 1 ? .5 : options.horizontalAlign == 2 ? 1. : 0.;
-    const double alignY = options.verticalAlign == 0 ? 0. : options.verticalAlign == 2 ? 1. : .5;
+    const double alignX = options.vertical ? 0. : options.horizontalAlign == 1 ? .5 : options.horizontalAlign == 2 ? 1. : 0.;
+    const double alignY = options.vertical || options.verticalAlign == 0 ? 0. : options.verticalAlign == 2 ? 1. : .5;
     // CPU 在屏幕矩形中直接绘字。GPU 先绘局部纹理，再施加节点的旋转、缩放及斜切。
     // 扩两像素包含局部和屏幕两个网格各自的取整。
     const auto include = [&](double x, double y) {
@@ -1360,7 +1373,7 @@ void nodeScreenBounds(const Node& node, const Viewport& viewport, int& x0, int& 
     const auto [padX, padY] = bmFontGlyphPadding(enabled("cc.LabelShadow"));
     for (double dx : {l - padX, r + padX}) {
         for (double dy : {t - padY, b + padY}) {
-            include(sx + alignX * sw + dx, sy + alignY * sh + dy);
+            if (!options.vertical) include(sx + alignX * sw + dx, sy + alignY * sh + dy);
             const double localX = (alignX - node.anchorX) * node.width + dx;
             const double localY = (1. - alignY - node.anchorY) * node.height - dy;
             double gx, gy;
@@ -1581,6 +1594,7 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
     RenderContext context;
     context.index = &index; context.atlas = &atlas; context.raster = raster;
     context.options.probeSelfTextOnly = true;
+    context.localTextRaster = true;
     context.options.sprites = false;
     if (probeOptions) {
         context.options.probeUnclippedText=probeOptions->probeUnclippedText;
@@ -1591,7 +1605,7 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
     int x0, y0, x1, y1;
     nodeScreenBounds(node, context.viewport, x0, y0, x1, y1);
     if (label && (context.options.probeUnclippedText ||
-                  firstInt(label->json(), "_N$overflow", "_overflow", 0) == 0)) {
+                  effectiveLabelOverflow(label->json()) == 0)) {
         const auto path = resolveFontRefPath(label->json(), index);
         if (endsWithLower(path, ".fnt")) {
             const auto* font = loadBmFont(path);
@@ -1606,7 +1620,9 @@ bool renderLocalText(Node& source, const AssetIndex& index, AtlasCache& atlas,
             original.offsetX = -x0; original.offsetY = y1;
             int sx, sy, sw, sh;
             toScreen(node, original, sx, sy, sw, sh);
-            const auto options = bmFontOptions(label->json(), sw, sh, context.options.probeUnclippedText);
+            const bool vertical = verticalLabelEnabled(label->json());
+            const auto options = bmFontOptions(label->json(), vertical ? node.width : sw,
+                                               vertical ? node.height : sh, context.options.probeUnclippedText);
             std::vector<BmFontDrawGlyph> glyphs;
             if (!layoutBmFontGlyphs(*font, firstString(label->json(), "_N$string", "_string", ""),
                                    sx, sy, sw, sh, options, glyphs, err)) return false;
