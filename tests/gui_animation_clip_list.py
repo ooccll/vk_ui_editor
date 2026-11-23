@@ -1,4 +1,4 @@
-"""GUI regression for AnimationClip list playback in Animation and SkeletonAnimation."""
+"""GUI regression for Animation and SkeletonAnimation clip list layout, editing and playback."""
 
 import argparse
 import json
@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from animation_clip_preview import fixture, write
+from gui_list_view import hover_click
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "tests" / "out" / "gui_animation_clip_list"
@@ -30,6 +31,18 @@ def run_case(exe: Path, name: str, prefab: Path, actions, frames: int):
 
 def checkpoints(payload):
     return [event for event in payload["events"] if event.get("op") == "preview-checkpoint"]
+
+
+def assert_footer(report, component, count):
+    prefix = f"{component}:/_clips"
+    controls = report["controls"]
+    add, number = controls[prefix + ":add"], controls[prefix + ":count"]
+    previous = controls[f"{prefix}/{count - 1}:label" if count else prefix + ":label"]
+    following = controls[f"{component}:/playOnLoad:label"]
+    assert previous[3] <= min(add[1], number[1]) and max(add[3], number[3]) <= following[1]
+    assert add[2] <= number[0] and max(add[1], number[1]) < min(add[3], number[3])
+    assert add[0] < controls[prefix + ":label"][0]
+    assert report["propertyLabels"][prefix + ":count"] == str(count)
 
 
 def main():
@@ -78,11 +91,30 @@ def main():
     assert "4:/_clips:expand" in controls and "5:/_clips:expand" in controls
     assert "4:/_clips/0:animation-clip-play" in controls
     assert "5:/_clips/1:animation-clip-play" in controls
+    assert_footer(initial, 4, 2)
+    assert_footer(initial, 5, 2)
     initial_point = checkpoints(initial)[0]
     assert [row["name"] for row in initial_point["animationRows"]] == [
         "Move", "Jump", "SkeletonIdle", "SkeletonRun"
     ]
     before = prefab.read_bytes()
+
+    collapse_node = hover_click(4, "2:section")
+    remove_both = collapse_node + hover_click(10, "4:/_clips/1:remove") + hover_click(16, "4:/_clips/0:remove")
+    empty = run_case(args.exe.resolve(), "empty", prefab, remove_both, 22)
+    assert empty["document"][4]["_clips"] == []
+    assert_footer(empty, 4, 0)
+
+    added = run_case(args.exe.resolve(), "add_first", prefab, remove_both + hover_click(22, "4:/_clips:add"), 28)
+    assert added["document"][4]["_clips"] == [None]
+    assert_footer(added, 4, 1)
+
+    collapsed = run_case(args.exe.resolve(), "collapsed", prefab,
+                         collapse_node + hover_click(10, "4:/_clips:expand"), 16)
+    assert "4:/_clips:expand" in collapsed["controls"]
+    assert all(key not in collapsed["controls"] for key in ("4:/_clips:add", "4:/_clips:count", "4:/_clips/0:label"))
+    assert_footer(collapsed, 5, 2)
+    assert prefab.read_bytes() == before
 
     play = run_case(args.exe.resolve(), "play_switch_stop", prefab, [
         {"frame": 2, "op": "click", "target": "4:/_clips/0:animation-clip-play"},
@@ -113,7 +145,7 @@ def main():
     point = checkpoints(once)[0]
     assert not point["animationPlaying"] and point["animationRef"] == second_uuid
     assert prefab.read_bytes() == before
-    print("PASS Animation/SkeletonAnimation clip list expansion, switching, stop and one-shot playback")
+    print("PASS Animation/SkeletonAnimation clip list footer, editing, expansion, switching, stop and one-shot playback")
 
 
 if __name__ == "__main__":
