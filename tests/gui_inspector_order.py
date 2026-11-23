@@ -58,11 +58,39 @@ def main():
              actions=gui.click(2, '1:section'))
     case('sprite_filled', 'cc.Sprite', ['_spriteFrame', '_type', '_fillType', '_fillCenter', '_fillStart',
          '_fillRange', '_sizeMode', '_isTrimmedMode', '_srcBlendFactor', '_dstBlendFactor', '_materials'], {'_type': 3})
-    case('button_color', 'cc.Button', ['_N$target', '_N$interactable', '_N$enableAutoGrayEffect', '_normalMaterial',
-         '_grayMaterial', '_N$transition', '_N$normalColor', '_N$pressedColor', '_N$hoverColor', '_N$disabledColor',
-         'duration', 'clickEvents'], {'_N$transition': 1})
+    auto_gray = '_N$enableAutoGrayEffect'
+    material_keys = ['_normalMaterial', '_grayMaterial']
+    materials = {'_normalMaterial': {'__uuid__': '40000000-0000-4000-8000-000000000001'},
+                 '_grayMaterial': {'__uuid__': '40000000-0000-4000-8000-000000000002'}}
+    button = case('button_none', 'cc.Button', ['_N$target', '_N$interactable', auto_gray, '_N$transition',
+                  'clickEvents'], materials)
+    assert_hidden(button, 2, material_keys)
+    # Toggle the actual checkbox and check that both stored material references survive.
+    data = button['document']
+    actions = gui.click(2, '1:section') + gui.click(5, f'2:/{auto_gray}')
+    enabled, before, after = gui.run(args.exe, 'button_enable_gray', data=data, actions=actions, frames=12)
+    expected = copy.deepcopy(data)
+    expected[2][auto_gray] = True
+    assert enabled['document'] == expected and enabled['dirty'] and enabled['canUndo'] and before == after
+    assert_order(enabled, 2, [auto_gray, *material_keys, '_N$transition'])
+
+    case('button_color', 'cc.Button', ['_N$target', '_N$interactable', auto_gray, *material_keys,
+         '_N$transition', '_N$normalColor', '_N$pressedColor', '_N$hoverColor', '_N$disabledColor',
+         'duration', 'clickEvents'], {'_N$transition': 1, auto_gray: True})
     case('button_scale', 'cc.Button', ['_N$target', '_N$interactable', '_N$transition', 'duration', 'zoomScale',
          'clickEvents'], {'_N$transition': 3})
+    sprite_gray = {**materials, auto_gray: True, '_N$transition': 2}
+    case('button_sprite_without_disabled', 'cc.Button', [auto_gray, *material_keys, '_N$transition',
+         '_N$disabledSprite'], sprite_gray)
+    sprite_with_disabled = {**sprite_gray, '_N$disabledSprite': {'__uuid__': gui.SPRITE_UUID}}
+    assigned = case('button_sprite_with_disabled', 'cc.Button', ['_N$transition', '_N$disabledSprite'],
+                    sprite_with_disabled)
+    assert_hidden(assigned, 2, [auto_gray, *material_keys])
+    case('toggle_sprite_gray_on', 'cc.Toggle', [auto_gray, *material_keys, '_N$transition', '_N$disabledSprite'],
+         sprite_with_disabled)
+    toggle_off = case('toggle_sprite_gray_off', 'cc.Toggle', [auto_gray, '_N$transition', '_N$disabledSprite'],
+                      {**sprite_with_disabled, auto_gray: False})
+    assert_hidden(toggle_off, 2, material_keys)
     layout_values = {
         '_N$cellSize': {'__type__': 'cc.Size', 'width': 77, 'height': 55},
         '_N$startAxis': 1, '_N$paddingLeft': 11, '_N$paddingRight': 12,

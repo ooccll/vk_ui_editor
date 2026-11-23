@@ -6,6 +6,7 @@
 #include "font_names.h"
 #include "font_tables.h"
 #include "html_parser.h"
+#include "json_util.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -2725,6 +2726,21 @@ void Inspector::drawSkew(int id, int depth) {
 void Inspector::drawProperties(int id, int depth) {
     if (!document_->validObject(id)) return;
     const auto& o = document_->doc.arr[id];
+    const auto type = objectType(o);
+    const bool isButton = isAssignable(type, "cc.Button");
+    ordered_json transition;
+    bool showAutoGrayEffect = true;
+    bool showGrayMaterials = false;
+    if (isButton) {
+        transition = propertyValue(o, propertyFor(o, "transition"));
+        // Creator's Button hides auto gray when a disabled sprite takes precedence.
+        // Toggle has its own Inspector and always offers the checkbox.
+        if (transition == 2 && !isAssignable(type, "cc.Toggle")) {
+            const auto disabledSprite = propertyValue(o, propertyFor(o, "disabledSprite"));
+            showAutoGrayEffect = !pr::truthy(pr::member(disabledSprite, "__uuid__"));
+        }
+        showGrayMaterials = showAutoGrayEffect && propertyValue(o, propertyFor(o, "enableAutoGrayEffect")) == true;
+    }
     bool layoutPaddingHeader = false;
     for (auto p : properties(o)) {
         if (!layoutPropertyVisible(o, p)) continue;
@@ -2737,8 +2753,9 @@ void Inspector::drawProperties(int id, int depth) {
         if (p.name == "columnDirection" || p.name == "verticalCharacterSpacing" || p.name == "verticalColumnSpacing")
             if (o.value("_writingMode", 0) != 1) continue;
         if (objectType(o) == "cc.Sprite" && p.name.rfind("fill", 0) == 0 && o.value("_type", 0) != 3) continue;
-        if (isAssignable(objectType(o), "cc.Button")) {
-            const auto transition = propertyValue(o, propertyFor(o, "transition"));
+        if (isButton) {
+            if (p.name == "enableAutoGrayEffect" && !showAutoGrayEffect) continue;
+            if ((p.name == "normalMaterial" || p.name == "grayMaterial") && !showGrayMaterials) continue;
             if (p.name.find("Color") != std::string::npos && transition != 1) continue;
             if (p.name.find("Sprite") != std::string::npos && transition != 2) continue;
             if (p.name == "zoomScale" && transition != 3) continue;
