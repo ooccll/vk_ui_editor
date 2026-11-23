@@ -2211,15 +2211,11 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     const bool expandable = inlineReference || isArray ||
         (v.is_object() && !vector && !color && !reference);
     const bool animationComponent = ownerType == "cc.Animation" || ownerType == "cc.SkeletonAnimation";
-    const bool animationClipList = animationComponent && path == "/_clips";
-    const bool openByDefault = animationClipList || luaBindingList(ownerType, path) ||
-        luaTableMemberList(ownerType, path) || (ownerType == "cc.LuaBind" &&
-        (path == "/fadeInClips" || path == "/fadeOutClips"));
     const bool animationClipRow = animationComponent && animation_.clips != nullptr &&
         path.rfind("/_clips/", 0) == 0 && reference;
     bool open = false;
     if (expandable) {
-        if (openByDefault) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+        if (isArray) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
         const auto pos = ImGui::GetCursorScreenPos();
         open = ImGui::TreeNodeEx("##expand", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen, "");
         record(fieldId(id, path) + ":expand");

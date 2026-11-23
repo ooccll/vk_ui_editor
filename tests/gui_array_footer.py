@@ -37,20 +37,23 @@ def main():
 
     events = "2:/clickEvents"
     button = {"__type__": "cc.Button", "clickEvents": None}
-    closed = run("button_collapsed", button)
-    assert events + ":expand" in closed["controls"]
-    assert all(events + suffix not in closed["controls"] for suffix in (":add", ":count"))
-    expand = click(9, events + ":expand")
-    empty = run("button_null_array", button, expand)
+    empty = run("button_null_array", button)
     assert_footer(empty, events, 0, events + ":label")
     assert empty["document"][2]["clickEvents"] is None and not empty["dirty"]
 
-    add_event = expand + click(15, events + ":add") + click(21, events + "/0:expand")
-    edited = run("button_edit_event", button, add_event + ui.text_edit(27, events + "/0/handler", "onTap"))
+    collapse = click(9, events + ":expand")
+    closed = run("button_collapsed", button, collapse)
+    assert events + ":expand" in closed["controls"]
+    assert all(events + suffix not in closed["controls"] for suffix in (":add", ":count"))
+    assert not closed["dirty"]
+
+    reopen = collapse + click(15, events + ":expand")
+    add_event = click(21, events + ":add") + click(27, events + "/0:expand")
+    edited = run("button_edit_event", button, reopen + add_event + ui.text_edit(33, events + "/0/handler", "onTap"))
     assert edited["document"][2]["clickEvents"][0]["handler"] == "onTap"
     assert_footer(edited, events, 1, events + "/0/customEventData")
     assert empty["controls"][events + ":add"][0] == edited["controls"][events + "/0:remove"][0]
-    removed = run("button_remove_event", button, add_event + click(27, events + "/0:remove"))
+    removed = run("button_remove_event", button, add_event + click(33, events + "/0:remove"))
     assert removed["document"][2]["clickEvents"] == []
     assert_footer(removed, events, 0, events + ":label")
 
@@ -61,8 +64,7 @@ def main():
                                                  encoding="utf-8")
     materials = "2:/_materials"
     sprite = {"__type__": "cc.Sprite", "_materials": [None]}
-    expand = click(9, materials + ":expand")
-    assign = (expand + click(15, materials + ":add") + click(21, materials + "/1") +
+    assign = (click(15, materials + ":add") + click(21, materials + "/1") +
               click(60, "asset-choice:" + material_uuid) + click(66, "reference-confirm"))
     assigned = run("sprite_assign_material", sprite, assign)
     assert assigned["document"][2]["_materials"] == [None, {"__uuid__": material_uuid}]
@@ -71,14 +73,13 @@ def main():
     custom = {"__type__": "cc.Button", "customValues": [[3, 4]]}
     outer = "2:/customValues"
     inner = outer + "/0"
-    show_nested = click(9, outer + ":expand") + click(15, inner + ":expand")
     for scale in (1, 1.25, 1.5, 2):
-        nested = run(f"nested_{scale}", custom, show_nested, scale)
+        nested = run(f"nested_{scale}", custom, scale=scale)
         assert_footer(nested, inner, 2, inner + "/1")
         assert_footer(nested, outer, 1, inner + ":count")
         assert nested["controls"][outer + ":add"][0] < nested["controls"][inner + ":add"][0]
         assert not nested["dirty"]
-    print("PASS Button events, Sprite materials and nested array footers")
+    print("PASS default-open array footers, manual collapse and reopen, and array editing")
 
 
 if __name__ == "__main__":
