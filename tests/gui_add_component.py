@@ -112,6 +112,39 @@ def main():
     dragon, _, _ = run("dragonbones", choose("dragonBones.ArmatureDisplay"))
     assert dragon["document"][3]["_N$dragonAsset"] is None
 
+    settings = ui.PROJECT / "settings" / "project.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"design-resolution-width": 1280, "design-resolution-height": 720,
+                                    "fit-width": True, "fit-height": False}), encoding="utf-8")
+    canvas, _, saved = run("canvas_project_defaults", choose("cc.Canvas") + ui.click(23, "save"))
+    components = json.loads(saved)
+    assert [c["__type__"] for c in components[3:]] == ["cc.Canvas", "cc.Widget"]
+    assert components[3]["_designResolution"] == {"__type__": "cc.Size", "width": 1280, "height": 720}
+    assert components[3]["_fitWidth"] and not components[3]["_fitHeight"] and components[4]["_alignFlags"] == 45
+    assert "3:section" in canvas["controls"] and not canvas["dirty"]
+
+    other_project = ui.OUT / "other_canvas_project"
+    other_assets = other_project / "assets"
+    other_assets.mkdir(parents=True, exist_ok=True)
+    (other_project / "settings").mkdir(exist_ok=True)
+    (other_project / "settings/project.json").write_text('{"design-resolution-width":800,"design-resolution-height":600}',
+                                                         encoding="utf-8")
+    switched, _, _ = run("untitled_canvas_in_new_directory", key(3, "ctrl+n") + [
+        {"frame": 8, "op": "directory", "path": str(other_assets)},
+        {"frame": 11, "op": "inspect", "id": 1}] + choose("cc.Canvas", 16), frames=38)
+    new_canvas = next(c for c in switched["document"] if c["__type__"] == "cc.Canvas")
+    assert new_canvas["_designResolution"] == {"__type__": "cc.Size", "width": 800, "height": 600}
+
+    _, _, saved = run("new_persistent_uuid", choose("cc.PersistentUUID") + ui.click(23, "save"))
+    saved_data = json.loads(saved)
+    saved_id = saved_data[3]["PersistentUUID"]
+    assert len(saved_id) == 22
+    reopened, _, _ = run("reopen_persistent_uuid", [], data=saved_data)
+    assert reopened["document"][3]["PersistentUUID"] == saved_id and not reopened["dirty"]
+    for type_name in ("cc.LayoutExt", "cc.ToggleObject"):
+        extended, _, _ = run("only_" + type_name, choose(type_name))
+        assert [c["__type__"] for c in extended["document"][3:]] == [type_name]
+
     duplicate = fixture()
     duplicate[1]["_components"] = [ui.ref(3)]
     duplicate.append({"__type__": "cc.Widget", "node": ui.ref(1), "_enabled": True, "_alignFlags": 0})

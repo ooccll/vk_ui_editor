@@ -113,9 +113,10 @@ public:
     std::string load(const fs::path& path);
     // Adopt a validated disk version as one undo step. Disk baseline is NOT undoable.
     std::string applyExternalSnapshot(PrefabDoc next, std::string bytes);
-    void createEmpty();
+    void createEmpty(const fs::path& prefabDirectory = {});
     bool hasDocument() const { return validObject(rootId(doc.arr)) && isNode(doc.arr[rootId(doc.arr)]); }
     bool isUntitled() const { return untitled_; }
+    void setUntitledPrefabDirectory(const fs::path& dir) { untitledPrefabDirectory_ = dir; }
     const std::string& identity() const { return identity_; }
     std::string save();
     std::string saveAs(const fs::path& path, bool overwrite = false);
@@ -197,12 +198,14 @@ private:
     EditDocument stageNodes() const;
     NodeMoveResult commitNodeBatch(ordered_json next, const std::set<int>& removed = {}, bool reparented = false);
     std::string identity_;
+    fs::path untitledPrefabDirectory_;
     bool untitled_ = false;
     NodePasteResult pasteNodeSnapshotsAt(int parentId, const std::vector<NodeSnapshot>& snapshots, int afterNodeId);
     struct HistoryState {
         ordered_json objects;
         std::vector<uint64_t> tokens;
-        std::set<int> pendingMaterialPreloads;
+        std::set<int> pendingComponentPreloads;
+        int primaryCanvas = -1;
     };
     static constexpr size_t kHistoryLimit = 100;
     std::deque<HistoryState> undoHistory_, redoHistory_;
@@ -215,7 +218,9 @@ private:
     bool restoreHistory(std::deque<HistoryState>& from, std::deque<HistoryState>& to);
     std::vector<uint64_t> objectTokens_;
     // Only instances which have never reached an active node need Creator's __preload.
-    std::set<int> pendingMaterialPreloads_;
+    std::set<int> pendingComponentPreloads_;
+    int primaryCanvas_ = -1;
+    void claimPrimaryCanvas(const std::vector<int>& candidates, bool fitNode);
     void refreshObjectTokens(bool reset = false, bool instantiate = false);
     void updateDirty(bool hierarchyActivated = false);
     // 把「被修改对象 id」折算成拥有它的节点 id 记入 dirtyNodeIds；无法定位则置 dirtyAll。

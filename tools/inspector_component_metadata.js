@@ -134,7 +134,10 @@ function build(units, classes, helpers) {
       return localized;
     }).join('/');
     if (editor.disallowMultiple) record.disallowMultiple = true;
-    if (editorNodes.requireComponent) record.requireComponent = resolveType(editorNodes.requireComponent, u);
+    const dependency = editorNodes.requireComponent;
+    // Creator evaluates global references when registering each cc.Class.
+    if (dependency && name(dependency) !== supplements.unregisteredDependencyGlobals?.[type])
+      record.requireComponent = resolveType(dependency, u);
     for (const [key, decl] of Object.entries(props(c.properties, u))) {
       const a = props(decl);
       if (a.get || a.set || value(a.serializable, u.vars) === false || decl?.type === 'FunctionExpression') continue;

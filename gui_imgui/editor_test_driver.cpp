@@ -651,7 +651,7 @@ void applyInspectorTestAction(Application& app, WorkspaceState& fallback, const 
         if (ec) error = ec.message();
     }
     else if (op == "directory") {
-        st.prefabRoot = action.value("path", st.prefabRoot); ++st.search.directoryGeneration;
+        setWorkspacePrefabRoot(st, action.value("path", st.prefabRoot)); ++st.search.directoryGeneration;
         if (!st.search.indexExplicit) st.search.indexPath.clear();
         configureWorkspaceIndex(st); st.search.indexLoaded = st.search.descByRelBuilt = false; st.search.descByRel.clear();
         st.search.expandedDirectories.clear(); st.search.directoryExpansionInitialized = false;

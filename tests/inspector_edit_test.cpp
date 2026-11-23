@@ -89,6 +89,88 @@ ordered_json fixture() {
             {"scriptPath", "original.lua"}, {"variables", ordered_json::array()}, {"constVariables", ordered_json::array()},
             {"variablesTable", ordered_json::array()}}, prefabInfoTemplate(1, "root-info"), child, prefabInfoTemplate(1, "child-info")});
 }
+void canvasCreationChecks(const fs::path& folder) {
+    const auto project = folder / "canvas-project";
+    const auto assets = project / "assets" / "Views";
+    fs::create_directories(assets);
+    fs::create_directories(project / "settings");
+    std::string error;
+    check(writeFileBin(project / "settings" / "project.json",
+        R"({"design-resolution-width":1280,"design-resolution-height":720,"fit-width":true,"fit-height":false})",
+        error), "write Canvas project profile");
+    EditDocument d;
+    d.createEmpty(assets);
+    const auto before = d.doc.arr;
+    int canvas = -1;
+    check(d.applyAtomic([&](EditDocument& staged) { return staged.addComponent(1, "cc.Canvas", &canvas); }).empty(),
+          "create Canvas in an untitled project's atomic edit");
+    const auto ids = compIds(d.doc.arr, 1);
+    check(ids.size() == 2 && ids.front() == canvas && inspector::objectType(d.doc.arr[ids.back()]) == "cc.Widget",
+          "Canvas precedes its new Widget and retains its own ID");
+    const ordered_json size = {{"__type__", "cc.Size"}, {"width", 1280}, {"height", 720}};
+    const auto& comp = d.doc.arr[canvas];
+    check(comp["_designResolution"] == size && comp["_fitWidth"] == true && comp["_fitHeight"] == false,
+          "Canvas uses this workspace's project preferences");
+    const auto& widget = d.doc.arr[ids.back()];
+    check(widget["_alignFlags"] == 45 && widget["_originalWidth"] == 1280 && widget["_originalHeight"] == 720,
+          "Widget stretches on both axes and remembers the original active Canvas dimensions");
+    const auto& root = d.doc.arr[1];
+    check(root["_contentSize"] == size && root["_trs"]["array"][0] == 640 && root["_trs"]["array"][1] == 360,
+          "the primary Canvas sizes and centers its node");
+    const auto after = d.doc.arr;
+    check(d.undo() && d.doc.arr == before && d.redo() && d.doc.arr == after, "undo and redo Canvas initialization atomically");
+    auto file = assets / "Canvas.prefab";
+    check(d.saveAs(file, true).empty() && d.load(file).empty() && d.doc.arr == after, "Canvas preferences and Widget survive reload");
+
+    auto existing = before;
+    existing[1]["_active"] = false;
+    existing[1]["_contentSize"]["width"] = 222; existing[1]["_contentSize"]["height"] = 132;
+    existing[1]["_trs"]["array"][2] = 3;
+    auto oldWidget = componentTemplate("cc.Widget", 1, error);
+    oldWidget["_alignFlags"] = 18; oldWidget["_left"] = 3; oldWidget["_top"] = 17;
+    oldWidget["_enabled"] = false; oldWidget["_isAbsLeft"] = false; oldWidget["alignMode"] = 0;
+    oldWidget["_horizontalCenter"] = 8; oldWidget["_verticalCenter"] = 9;
+    const int widgetId = int(existing.size());
+    existing[1]["_components"].push_back(mkRef(widgetId));
+    existing.push_back(oldWidget);
+    check(writeFileBin(file, dumpPrefab(existing), error) && d.load(file).empty() &&
+          d.addComponent(1, "cc.Canvas", &canvas).empty(), "add inactive Canvas to a saved prefab with an existing Widget");
+    auto expectedWidget = oldWidget;
+    expectedWidget["_alignFlags"] = 45; expectedWidget["_originalWidth"] = 222; expectedWidget["_originalHeight"] = 132;
+    expectedWidget["_top"] = 0; expectedWidget["_left"] = 0;
+    check(compIds(d.doc.arr, 1) == std::vector<int>({widgetId, canvas}) && d.doc.arr[widgetId] == expectedWidget,
+          "reuse original Widget, preserving its other options");
+    check(d.doc.arr[canvas]["_designResolution"] == size && d.doc.arr[1]["_contentSize"] == existing[1]["_contentSize"] &&
+          d.doc.arr[1]["_trs"] == existing[1]["_trs"], "inactive Canvas takes preferences before changing node geometry");
+    check(d.set(1, "/_active", true).empty() && d.doc.arr[1]["_contentSize"] == size &&
+          d.doc.arr[1]["_trs"]["array"][2] == 3, "first activation resizes Canvas and preserves Z position");
+    existing[widgetId]["__type__"] = "cc.StudioWidget";
+    check(writeFileBin(file, dumpPrefab(existing), error) && d.load(file).empty() &&
+          d.addComponent(1, "cc.Canvas", &canvas).empty() && compIds(d.doc.arr, 1).size() == 2 &&
+          d.doc.arr[widgetId]["__type__"] == "cc.StudioWidget" && d.doc.arr[widgetId]["_alignFlags"] == 45,
+          "Canvas recognizes an existing Widget subclass");
+
+    d.createEmpty(assets);
+    const int branch = d.createNode(1).nodeId;
+    const int first = d.createNode(branch).nodeId, second = d.createNode(branch).nodeId;
+    const int outside = d.createNode(1).nodeId;
+    int firstCanvas = -1;
+    check(d.set(branch, "/_active", false).empty() && d.addComponent(second, "cc.Canvas").empty() &&
+          d.addComponent(first, "cc.Canvas", &firstCanvas).empty() && d.set(branch, "/_active", true).empty() &&
+          d.doc.arr[first]["_contentSize"] == size && d.doc.arr[second]["_contentSize"]["width"] == 0,
+          "simultaneous canvas preloads pick the first child in hierarchy order");
+    check(d.set(branch, "/_active", false).empty() && d.addComponent(outside, "cc.Canvas").empty() &&
+          d.doc.arr[outside]["_contentSize"]["width"] == 0, "a hidden primary still owns the Canvas singleton");
+    check(d.removeComponent(first, firstCanvas).error.empty() && d.undo(), "undo destruction restores the primary Canvas");
+    const int last = d.createNode(1).nodeId;
+    check(d.addComponent(last, "cc.Canvas").empty() && d.doc.arr[last]["_contentSize"]["width"] == 0,
+          "restored primary wins over newly added canvases");
+    check(d.removeComponent(first, firstCanvas).error.empty(), "remove primary while secondary canvases remain");
+    const int next = d.createNode(1).nodeId;
+    check(d.addComponent(next, "cc.Canvas").empty() && d.doc.arr[next]["_contentSize"] == size,
+          "after primary destruction the next first preload claims the singleton");
+}
+
 void validationChecks(const fs::path& path) {
     EditDocument d;
     check(d.load(path).empty(), "load validation fixture");
@@ -253,6 +335,37 @@ void labelSerializationChecks(const fs::path& folder) {
           "new Label Chinese text survives save and reload with Creator serialization key");
 }
 
+void colliderCreationChecks(const fs::path& folder) {
+    auto data = fixture();
+    data[6]["_contentSize"] = {{"__type__", "cc.Size"}, {"width", 160}, {"height", 80}};
+    data[6]["_anchorPoint"] = {{"__type__", "cc.Vec2"}, {"x", 0.25}, {"y", 0.75}};
+    const auto path = folder / "collider_defaults.prefab";
+    std::string error;
+    EditDocument doc;
+    check(writeFileBin(path, dumpPrefab(data), error) && doc.load(path).empty(), "load collider fixture");
+    int added;
+    for (const char* type : {"cc.BoxCollider", "cc.PhysicsBoxCollider"}) {
+        check(doc.addComponent(6, type, &added).empty() && doc.value(added, "/_size") == data[6]["_contentSize"] &&
+              doc.value(added, "/_offset/x") == 40 && doc.value(added, "/_offset/y") == -20, type);
+        doc.discard();
+    }
+    for (const char* type : {"cc.CircleCollider", "cc.PhysicsCircleCollider"}) {
+        check(doc.addComponent(6, type, &added).empty() && doc.value(added, "/_radius") == 160 &&
+              doc.value(added, "/_offset/x") == 0 && doc.value(added, "/_offset/y") == 0, type);
+        doc.discard();
+    }
+    auto point = [](double x, double y) { return ordered_json{{"__type__", "cc.Vec2"}, {"x", x}, {"y", y}}; };
+    const auto corners = ordered_json::array({point(-40,-60), point(-40,20), point(120,20), point(120,-60)});
+    check(doc.addComponent(6, "cc.PhysicsChainCollider", &added).empty() && doc.value(added, "/points") == corners,
+          "chain collider fits rectangular node bounds at the stored anchor");
+    doc.discard();
+    const auto square = ordered_json::array({point(-50,-50), point(50,-50), point(50,50), point(-50,50)});
+    for (const char* type : {"cc.PolygonCollider", "cc.PhysicsPolygonCollider"})
+        check(doc.addComponent(6, type, &added).empty() && doc.value(added, "/points") == square, type);
+    check(doc.addComponent(1, "cc.PhysicsChainCollider", &added).empty() && doc.value(added, "/points") == square,
+          "zero-size nodes use Creator's square chain fallback");
+}
+
 void materialInitializationChecks(const fs::path& folder) {
     // First material slots from Creator 2.4.9's Add Component command on active nodes.
     const char* sprite = "eca5d2f2-8ef6-41c2-bbe6-f9c79d09c432";
@@ -333,13 +446,48 @@ void materialInitializationChecks(const fs::path& folder) {
           "a net-zero batch retains the first activation of the same renderer");
 }
 }
+static void persistentUuidChecks() {
+    EditDocument d;
+    d.createEmpty();
+    const int root = rootId(d.doc.arr);
+    int first = -1, second = -1;
+    check(d.addComponent(root, "cc.PersistentUUID", &first).empty() && d.addComponent(root, "cc.PersistentUUID", &second).empty(),
+          "add two persistent UUID components");
+    const auto id = d.value(first, "/PersistentUUID").get<std::string>();
+    check(id.size() == 22 && id.substr(0, 2).find_first_not_of("0123456789abcdef") == std::string::npos &&
+          d.value(second, "/PersistentUUID") != id, "each enabled instance gets its own compressed Creator UUID");
+    const auto secondId = d.value(second, "/PersistentUUID");
+    check(d.undo() && d.redo() && d.value(second, "/PersistentUUID") == secondId, "redo keeps the original generated UUID");
+    check(d.set(first, "/PersistentUUID", "").empty() && d.set(second, "/_enabled", false).empty() &&
+          d.set(second, "/_enabled", true).empty() && d.value(first, "/PersistentUUID") == "",
+          "enabling an unrelated component preserves an explicitly cleared UUID");
+    const auto branch = d.createNode(root);
+    check(branch.error.empty() && d.set(branch.nodeId, "/_active", false).empty(), "prepare inactive branch");
+    const auto child = d.createNode(branch.nodeId);
+    int deferred = -1;
+    check(child.error.empty() && d.addComponent(child.nodeId, "cc.PersistentUUID", &deferred).empty() &&
+          d.value(deferred, "/PersistentUUID") == "", "inactive ancestor defers the persistent UUID");
+    check(d.set(deferred, "/_enabled", false).empty() &&
+          d.moveNode(child.nodeId, root, inspector::NodeMovePlacement::AsChild).changed &&
+          d.value(deferred, "/PersistentUUID") == "", "a disabled component waits after its node becomes active");
+    check(d.set(deferred, "/_enabled", true).empty() && d.value(deferred, "/PersistentUUID").get<std::string>().size() == 22,
+          "enabling the component initializes its UUID");
+    check(d.set(deferred, "/PersistentUUID", "existing").empty() && d.set(root, "/_active", false).empty() &&
+          d.set(root, "/_active", true).empty() && d.value(deferred, "/PersistentUUID") == "existing" &&
+          d.value(first, "/PersistentUUID").get<std::string>().size() == 22,
+          "branch activation regenerates empty identifiers and preserves existing identifiers");
+}
+
 int main() {
     try {
+        persistentUuidChecks();
         displayOrderChecks();
         const fs::path folder = u8path("tests/out/inspector_model");
         fs::create_directories(folder);
+        canvasCreationChecks(folder);
         labelSerializationChecks(folder);
         materialInitializationChecks(folder);
+        colliderCreationChecks(folder);
         const fs::path path = folder / u8path("编辑测试.prefab");
         const auto original = fixture();
         std::string source = dumpPrefab(original), error;
@@ -512,6 +660,20 @@ int main() {
         const auto spriteIds = compIds(addition.doc.arr, 6);
         check(spriteIds.size() == 2 && inspector::objectType(addition.doc.arr[spriteIds[0]]) == "cc.SpriteExt", "custom dependency");
         check(addition.doc.arr[spriteIds[1]]["_srcBlendFactor"] == 770, "serialized mixin defaults");
+        const std::pair<const char*, const char*> optionalPeers[] = {
+            {"cc.LayoutExt", "cc.Layout"}, {"cc.ToggleObject", "cc.Toggle"},
+        };
+        for (const auto& [extension, peer] : optionalPeers) {
+            addition.discard();
+            int extId = -1, peerId = -1;
+            check(addition.addComponent(6, extension, &extId).empty() && compIds(addition.doc.arr, 6) == std::vector<int>{extId},
+                  "adding the extension on its own creates just the requested component");
+            addition.discard();
+            check(addition.addComponent(6, peer, &peerId).empty() && addition.addComponent(6, extension, &extId).empty() &&
+                  compIds(addition.doc.arr, 6) == std::vector<int>{peerId, extId}, "explicit companion survives adding extension");
+            check(addition.removeComponent(6, peerId).error.empty() && compIds(addition.doc.arr, 6) == std::vector<int>{extId},
+                  "removing the optional companion preserves the extension");
+        }
         addition.discard();
         check(addition.addComponent(6, "cc.DistanceJoint").empty(), "inherited Joint dependency");
         check(inspector::objectType(addition.doc.arr[compIds(addition.doc.arr, 6)[0]]) == "cc.RigidBody", "Joint auto adds RigidBody");

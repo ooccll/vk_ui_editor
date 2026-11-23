@@ -1,5 +1,6 @@
 #include "prefab_edit.h"
 #include "component_materials.h"
+#include "collider_creation.h"
 #include "inspector_schema_data.h"
 #include "inspector_order_data.h"
 #include "cocos_clipboard.h"
@@ -23,6 +24,33 @@ bool nodeActiveInHierarchy(const ordered_json& objects, int nodeId) {
         nodeId = parentNodeId(objects, nodeId);
     }
     return false;
+}
+
+bool enablePersistentUuid(ordered_json& component) {
+    if (objectType(component) != "cc.PersistentUUID" || component.value("_enabled", ordered_json(true)) == false)
+        return false;
+    const auto key = storageKey(component, propertyFor(component, "PersistentUUID"));
+    auto& value = component[key];
+    if (!value.is_null() && value != "") return false;
+    value = genCreatorUuid();
+    return true;
+}
+
+// Called only for a branch that has just become active in the document hierarchy.
+bool enableBranchComponents(ordered_json& objects, int root) {
+    bool changed = false;
+    std::vector<int> nodes{root};
+    std::set<int> visited;
+    while (!nodes.empty()) {
+        const int node = nodes.back();
+        nodes.pop_back();
+        if (!visited.insert(node).second || node < 0 || node >= int(objects.size()) || !isNode(objects[node]) ||
+            objects[node].value("_active", ordered_json(true)) == false) continue;
+        for (int id : compIds(objects, node))
+            if (enablePersistentUuid(objects[id])) changed = true;
+        for (int child : childIds(objects, node)) nodes.push_back(child);
+    }
+    return changed;
 }
 
 void preloadMaterial(ordered_json& component, const char* uuid) {
@@ -317,6 +345,61 @@ std::string prepareComponents(const EditDocument& document, int nodeId, const st
     };
     return append(requested);
 }
+
+void readCanvasPreferences(ordered_json& canvas, const fs::path& prefabDirectory) {
+    if (prefabDirectory.empty()) return;
+    std::error_code ec;
+    auto dir = fs::absolute(prefabDirectory, ec).lexically_normal();
+    while (!ec && !dir.empty()) {
+        const auto settings = dir / "settings" / "project.json";
+        if (fs::is_regular_file(settings, ec)) {
+            std::string bytes, error;
+            if (!readFileBin(settings, bytes, error)) return;
+            const auto profile = ordered_json::parse(bytes, nullptr, false);
+            if (!profile.is_object()) return;
+            for (const char* dimension : {"width", "height"}) {
+                const auto value = profile.find(std::string("design-resolution-") + dimension);
+                if (value != profile.end() && value->is_number() && *value > 0)
+                    canvas["_designResolution"][dimension] = *value;
+            }
+            for (const auto& [key, field] : {std::pair{"fit-width", "_fitWidth"}, std::pair{"fit-height", "_fitHeight"}}) {
+                const auto value = profile.find(key);
+                if (value != profile.end() && value->is_boolean()) canvas[field] = *value;
+            }
+            return;
+        }
+        // Stop at this project's boundary, even if its settings were never saved.
+        if (fs::is_regular_file(dir / "project.json", ec) || dir == dir.root_path()) return;
+        ec.clear();
+        dir = dir.parent_path();
+    }
+}
+
+void fitCanvasNode(ordered_json& objects, int componentId) {
+    const auto& canvas = objects[componentId];
+    const int nodeId = nodeOfComponent(objects, componentId);
+    const auto size = propertyValue(canvas, propertyFor(canvas, "designResolution"));
+    if (!size.is_object() || !size.contains("width") || !size["width"].is_number() ||
+        !size.contains("height") || !size["height"].is_number()) return;
+    auto& node = objects[nodeId];
+    node["_contentSize"] = size;
+    if (!node.contains("_trs")) node["_trs"] = nodeTemplate("", -1, -1)["_trs"];
+    auto& trs = node["_trs"];
+    if (trs.is_object() && trs.contains("array") && trs["array"].is_array() && trs["array"].size() >= 2) {
+        trs["array"][0] = size["width"].get<double>() * 0.5;
+        trs["array"][1] = size["height"].get<double>() * 0.5;
+    }
+}
+
+void resetCanvasWidget(ordered_json& widget, const ordered_json& node) {
+    constexpr int verticalEdges = 1 | 4, horizontalEdges = 8 | 32, centers = 2 | 16;
+    const int flags = widget.value("_alignFlags", 0);
+    const auto size = node.value("_contentSize", ordered_json::object());
+    if ((flags & horizontalEdges) != horizontalEdges) widget["_originalWidth"] = size.value("width", 0.0);
+    if ((flags & verticalEdges) != verticalEdges) widget["_originalHeight"] = size.value("height", 0.0);
+    widget["_alignFlags"] = (flags & ~centers) | verticalEdges | horizontalEdges;
+    for (const char* offset : {"_top", "_bottom", "_left", "_right"}) widget[offset] = 0;
+}
 } // namespace
 std::string EditDocument::canAddComponent(int nodeId, const std::string& type) const {
     std::vector<ordered_json> added;
@@ -328,15 +411,35 @@ std::string EditDocument::addComponent(int nodeId, const std::string& type, int*
     std::vector<ordered_json> added;
     const auto error = prepareComponents(*this, nodeId, type, added);
     if (!error.empty()) return error;
+    const int requestedId = int(doc.arr.size() + added.size() - 1);
+    int widgetId = -1;
+    if (type == "cc.Canvas") {
+        readCanvasPreferences(added.back(), isUntitled() ? untitledPrefabDirectory_ : doc.path.parent_path() / ".");
+        for (int id : compIds(doc.arr, nodeId)) {
+            if (isAssignable(objectType(doc.arr[id]), "cc.Widget")) { widgetId = id; break; }
+        }
+        if (widgetId < 0) {
+            widgetId = requestedId + 1;
+            const auto widgetError = prepareComponents(*this, nodeId, "cc.Widget", added);
+            if (!widgetError.empty()) return widgetError;
+        }
+    }
     // Work on a copy: dependencies and their owner references become visible together.
     auto next = doc.arr;
     if (!next[nodeId].contains("_components")) next[nodeId]["_components"] = ordered_json::array();
+    const auto assetContext = isUntitled() && !untitledPrefabDirectory_.empty()
+        ? untitledPrefabDirectory_ / "Untitled.prefab" : doc.path;
     for (auto& object : added) {
+        initializeCollider(doc.arr, nodeId, object, assetContext);
         const int id = int(next.size());
         next[nodeId]["_components"].push_back(mkRef(id)); next.push_back(std::move(object));
     }
+    if (type == "cc.Canvas") {
+        if (primaryCanvas_ < 0 && nodeActiveInHierarchy(next, nodeId)) fitCanvasNode(next, requestedId);
+        resetCanvasWidget(next[widgetId], next[nodeId]);
+    }
     doc.arr = std::move(next);
-    if (addedId) *addedId = int(doc.arr.size()) - 1;
+    if (addedId) *addedId = requestedId;
     dirtyAll = true;
     updateDirty();
     return "";
@@ -529,26 +632,56 @@ ComponentPasteResult prepareComponentPaste(const EditDocument& document, int nod
 uint64_t EditDocument::objectToken(int id) const {
     return validObject(id) && id < int(objectTokens_.size()) ? objectTokens_[id] : 0;
 }
+void EditDocument::claimPrimaryCanvas(const std::vector<int>& candidates, bool fitNode) {
+    if (primaryCanvas_ >= 0 || candidates.empty()) return;
+    if (candidates.size() == 1) primaryCanvas_ = candidates.front();
+    else {
+        // Creator preloads children in hierarchy order, which can differ from serialized object IDs.
+        std::set<int> eligible(candidates.begin(), candidates.end());
+        std::vector<int> stack{rootId(doc.arr)};
+        std::vector<bool> visited(doc.arr.size(), false);
+        while (!stack.empty() && primaryCanvas_ < 0) {
+            const int node = stack.back(); stack.pop_back();
+            if (!validObject(node) || visited[node]) continue;
+            visited[node] = true;
+            for (int id : compIds(doc.arr, node))
+                if (eligible.count(id)) { primaryCanvas_ = id; break; }
+            const auto children = childIds(doc.arr, node);
+            stack.insert(stack.end(), children.rbegin(), children.rend());
+        }
+    }
+    if (fitNode && primaryCanvas_ >= 0) fitCanvasNode(doc.arr, primaryCanvas_);
+}
 void EditDocument::refreshObjectTokens(bool reset, bool instantiate) {
     static std::atomic<uint64_t> serial{1};
     if (reset) {
         objectTokens_.clear();
-        pendingMaterialPreloads_.clear();
+        pendingComponentPreloads_.clear();
     }
+    // A deactivated primary keeps the singleton until its component is destroyed.
+    if (reset || !validObject(primaryCanvas_) || objectType(doc.arr[primaryCanvas_]) != "cc.Canvas")
+        primaryCanvas_ = -1;
+    std::vector<int> canvases;
     objectTokens_.resize(doc.arr.size(), 0);
-    pendingMaterialPreloads_.erase(pendingMaterialPreloads_.lower_bound(int(doc.arr.size())), pendingMaterialPreloads_.end());
+    pendingComponentPreloads_.erase(pendingComponentPreloads_.lower_bound(int(doc.arr.size())), pendingComponentPreloads_.end());
     for (int id = 0; id < int(doc.arr.size()); ++id) {
         if (!validObject(id)) {
-            if (objectTokens_[id]) pendingMaterialPreloads_.erase(id);
+            if (objectTokens_[id]) pendingComponentPreloads_.erase(id);
             objectTokens_[id] = 0;
         } else if (!objectTokens_[id]) {
             objectTokens_[id] = serial.fetch_add(1);
-            if (const auto* material = defaultMaterialUuid(objectType(doc.arr[id]))) {
-                if (!nodeActiveInHierarchy(doc.arr, nodeOfComponent(doc.arr, id))) pendingMaterialPreloads_.insert(id);
+            const auto type = objectType(doc.arr[id]);
+            const auto* material = defaultMaterialUuid(type);
+            if (material || type == "cc.Canvas") {
+                if (!nodeActiveInHierarchy(doc.arr, nodeOfComponent(doc.arr, id))) pendingComponentPreloads_.insert(id);
+                else if (!material) canvases.push_back(id);
                 else if (instantiate) preloadMaterial(doc.arr[id], material);
+            } else if (instantiate && type == "cc.PersistentUUID" && nodeActiveInHierarchy(doc.arr, nodeOfComponent(doc.arr, id))) {
+                enablePersistentUuid(doc.arr[id]);
             }
         }
     }
+    claimPrimaryCanvas(canvases, instantiate);
 }
 std::string EditDocument::copyComponent(int nodeId, int componentId, ComponentSnapshot& snapshot) const {
     const auto components = compIds(doc.arr, nodeId);
@@ -888,6 +1021,8 @@ NodeMoveResult EditDocument::moveNode(int nodeId, int targetId, NodeMovePlacemen
         newChildren.insert(position, std::move(reference));
         if (oldParent != newParent) next[nodeId]["_parent"] = mkRef(newParent);
         if (!validateNodeGraph(next, result.error) || next == doc.arr) return result;
+        if (!nodeActiveInHierarchy(doc.arr, nodeId) && nodeActiveInHierarchy(next, nodeId))
+            enableBranchComponents(next, nodeId);
         HistoryTransaction transaction(*this);
         doc.arr = std::move(next); dirtyAll = true; updateDirty(oldParent != newParent);
         result.changed = true;
@@ -928,8 +1063,10 @@ EditDocument EditDocument::stageNodes() const {
     EditDocument next;
     next.doc = doc; next.saved = saved;
     next.identity_ = identity_; next.untitled_ = untitled_;
+    next.untitledPrefabDirectory_ = untitledPrefabDirectory_;
     next.objectTokens_ = objectTokens_;
-    next.pendingMaterialPreloads_ = pendingMaterialPreloads_;
+    next.pendingComponentPreloads_ = pendingComponentPreloads_;
+    next.primaryCanvas_ = primaryCanvas_;
     // 临时文档只用于构造候选结果，不创建每个节点的历史快照或发出编辑通知。
     next.historyDepth_ = 1;
     return next;
@@ -945,14 +1082,16 @@ std::string EditDocument::applyAtomic(const std::function<std::string(EditDocume
         if (!validateNodeGraph(next.doc.arr, error)) return error;
     } catch (const std::exception& e) { return std::string("批量编辑无效：") + e.what(); }
     if (next.doc.arr == doc.arr) {
-        // A batch can preload a renderer and then restore its original serialized values.
+        // A batch can preload a component and then restore its original serialized values.
         // Only consume the preload for instances that survived the batch.
-        for (auto it = pendingMaterialPreloads_.begin(); it != pendingMaterialPreloads_.end();) {
+        for (auto it = pendingComponentPreloads_.begin(); it != pendingComponentPreloads_.end();) {
             const int id = *it;
-            if (objectToken(id) == next.objectToken(id) && !next.pendingMaterialPreloads_.count(id))
-                it = pendingMaterialPreloads_.erase(it);
+            if (objectToken(id) == next.objectToken(id) && !next.pendingComponentPreloads_.count(id))
+                it = pendingComponentPreloads_.erase(it);
             else ++it;
         }
+        if (next.primaryCanvas_ < 0 || objectToken(next.primaryCanvas_) == next.objectToken(next.primaryCanvas_))
+            primaryCanvas_ = next.primaryCanvas_;
         return {};
     }
     HistoryTransaction transaction(*this);
@@ -965,7 +1104,8 @@ std::string EditDocument::applyAtomic(const std::function<std::string(EditDocume
     }
     doc.arr = std::move(next.doc.arr);
     objectTokens_ = std::move(next.objectTokens_);
-    pendingMaterialPreloads_ = std::move(next.pendingMaterialPreloads_);
+    pendingComponentPreloads_ = std::move(next.pendingComponentPreloads_);
+    primaryCanvas_ = next.primaryCanvas_;
     refreshObjectTokens();
     modified = doc.arr != saved;
     dirtyNodeIds.clear(); dirtyAll = true; ++revision;
@@ -1063,6 +1203,8 @@ NodeMoveResult EditDocument::moveNodes(const std::vector<int>& ids, int target, 
     for (int id : roots) {
         children.insert(children.begin() + position++, mkRef(id));
         next[id]["_parent"] = mkRef(parent);
+        if (!nodeActiveInHierarchy(doc.arr, id) && nodeActiveInHierarchy(next, id))
+            enableBranchComponents(next, id);
     }
     return commitNodeBatch(std::move(next), {}, true);
 }
@@ -1289,7 +1431,7 @@ void EditDocument::beginHistoryTransaction(uint64_t mergeGroup) {
         historyMergeGroup_ = mergeGroup;
         if (!mergeGroup) lastHistoryMergeGroup_ = 0;
         refreshObjectTokens();
-        historyBefore_ = {doc.arr, objectTokens_, pendingMaterialPreloads_};
+        historyBefore_ = {doc.arr, objectTokens_, pendingComponentPreloads_, primaryCanvas_};
     }
     ++historyDepth_;
 }
@@ -1318,10 +1460,11 @@ bool EditDocument::restoreHistory(std::deque<HistoryState>& from, std::deque<His
     lastHistoryMergeGroup_ = 0;
     if (historyDepth_ || from.empty()) return false;
     auto target = std::move(from.back()); from.pop_back();
-    to.push_back({std::move(doc.arr), std::move(objectTokens_), std::move(pendingMaterialPreloads_)});
+    to.push_back({std::move(doc.arr), std::move(objectTokens_), std::move(pendingComponentPreloads_), primaryCanvas_});
     const auto& previous = to.back().objects;
     doc.arr = std::move(target.objects); objectTokens_ = std::move(target.tokens);
-    pendingMaterialPreloads_ = std::move(target.pendingMaterialPreloads);
+    pendingComponentPreloads_ = std::move(target.pendingComponentPreloads);
+    primaryCanvas_ = target.primaryCanvas;
     for (int id = 0; id < int(previous.size()); ++id) {
         if (previous[id].is_object() && !validObject(id)) removedObjects.insert(id);
         if (isNode(previous[id]) && validObject(id) && isNode(doc.arr[id]) &&
@@ -1359,14 +1502,17 @@ void EditDocument::updateDirty(bool hierarchyActivated) {
     }
     refreshObjectTokens(false, true);
     if (hierarchyActivated) {
-        for (auto it = pendingMaterialPreloads_.begin(); it != pendingMaterialPreloads_.end();) {
+        std::vector<int> canvases;
+        for (auto it = pendingComponentPreloads_.begin(); it != pendingComponentPreloads_.end();) {
             const int id = *it;
             if (nodeActiveInHierarchy(doc.arr, nodeOfComponent(doc.arr, id))) {
-                preloadMaterial(doc.arr[id], defaultMaterialUuid(objectType(doc.arr[id])));
+                if (const auto* material = defaultMaterialUuid(objectType(doc.arr[id]))) preloadMaterial(doc.arr[id], material);
+                else canvases.push_back(id);
                 markDirtyId(id);
-                it = pendingMaterialPreloads_.erase(it);
+                it = pendingComponentPreloads_.erase(it);
             } else ++it;
         }
+        claimPrimaryCanvas(canvases, true);
     }
     modified = doc.arr != saved;
     ++revision;
@@ -1382,7 +1528,8 @@ void EditDocument::markDirtyId(int id) {
     dirtyAll = true;
 }
 bool EditDocument::validObject(int id) const { return id >= 0 && id < int(doc.arr.size()) && doc.arr[id].is_object(); }
-void EditDocument::createEmpty() {
+void EditDocument::createEmpty(const fs::path& prefabDirectory) {
+    untitledPrefabDirectory_ = prefabDirectory;
     auto root = nodeTemplate("NewPrefab", -1, 2);
     root["_parent"] = nullptr;
     doc = PrefabDoc{};
@@ -1593,6 +1740,12 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         if (id < int(saved.size()) && property.name == "font" && v.is_null() && !saved[id].contains("_isSystemFontUsed")) o.erase("_isSystemFontUsed");
     }
     markDirtyId(id);
+    if (k == "_active" && v == true && isNode(o) && nodeActiveInHierarchy(doc.arr, id)) {
+        if (enableBranchComponents(doc.arr, id)) dirtyAll = true;
+    } else if (k == "_enabled" && v == true && objectType(o) == "cc.PersistentUUID" &&
+               nodeActiveInHierarchy(doc.arr, nodeOfComponent(doc.arr, id))) {
+        enablePersistentUuid(o);
+    }
     updateDirty(k == "_active" && v == true);
     return "";
 }

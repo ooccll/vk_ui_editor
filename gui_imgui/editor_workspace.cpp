@@ -60,12 +60,17 @@ bool samePrefabPath(const std::string& a, const std::string& b) {
     return std::filesystem::equivalent(u8path(a), u8path(b), ec) && !ec;
 }
 
+void setWorkspacePrefabRoot(WorkspaceState& st, const std::string& dir) {
+    st.prefabRoot = dir;
+    if (st.editDocument && st.editDocument->isUntitled()) st.editDocument->setUntitledPrefabDirectory(u8path(dir));
+}
+
 // 「打开目录」：弹系统文件夹选择框，选中目录后载入其 prefab 到目录列表并重建索引。
 // 取消（返回空串）时什么都不做。
 void openDirPicked(Application& app, WorkspaceState& st) {
     const std::string dir = pickFolderDialog(app.platform.window, st.prefabRoot);
     if (dir.empty()) return;
-    st.prefabRoot = dir;
+    setWorkspacePrefabRoot(st, dir);
     st.search.pendingPrefabRevealPath.clear();
     st.search.pendingPrefabSelectionPath.clear();
     st.search.prefabRevealScrollPath.clear();
@@ -494,7 +499,7 @@ void applyWorkspaceConfig(Application& app, WorkspaceState& st, const ordered_js
     if (config.contains("list_view") && config["list_view"] != "flat" && config["list_view"] != "directory") invalid();
     if (config.contains("ai_panel_selected") && config["ai_panel_selected"].is_boolean()) st.panels.aiPanelSelected = config["ai_panel_selected"].get<bool>();
     st.workspaceId = config.value("id", st.workspaceId);
-    st.prefabRoot = config.value("prefab_root", st.prefabRoot);
+    setWorkspacePrefabRoot(st, config.value("prefab_root", st.prefabRoot));
     st.search.indexPath = config.value("index_path", st.search.indexPath);
     st.search.indexExplicit = config.value("index_explicit", st.search.indexExplicit);
     if (app.sessionReady && !app.session.cliIndexPath.empty()) { st.search.indexPath = app.session.cliIndexPath; st.search.indexExplicit = true; }
@@ -991,7 +996,7 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
                 applyPreviewState(*workspace, buildPreviewStateJson(*source));
                 workspace->pendingRestore = request.path;
                 if (request.kind == "new-prefab") {
-                    workspace->editDocument->createEmpty();
+                    workspace->editDocument->createEmpty(u8path(workspace->prefabRoot));
                     workspace->editDocument->onEdited = [&app](const inspector::EditDocument& document) { recordRecentlyModified(app, document); };
                     workspace->currentName = "未命名 " + std::to_string(session.nextUntitled++);
                 }

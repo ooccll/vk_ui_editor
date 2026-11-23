@@ -7,6 +7,7 @@ std::string atlasProjectRoot(const WorkspaceState& st);
 void finishMoveDrag(WorkspaceState& st);
 bool samePrefabPath(const std::string& a, const std::string& b);
 void openDirPicked(Application& app, WorkspaceState& st);
+void setWorkspacePrefabRoot(WorkspaceState& st, const std::string& dir);
 std::string workspacePathKey(const std::string& path);
 void finishGuideDrag(Application& app, WorkspaceState& st, bool persist = true);
 void bindPrefabGuides(Application& app, WorkspaceState& st, const std::string& path);

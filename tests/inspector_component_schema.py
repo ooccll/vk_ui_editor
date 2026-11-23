@@ -106,6 +106,9 @@ properties: {unresolved: {default: createRuntimeValue()}}});
     shipped_types = {c["type"] for c in shipped_catalog}
     assert len(shipped_types) == 71 and {"cc.Light", "cc.ButtonExt", "cc.Mask", "cc.Camera", "sp.Skeleton", "dragonBones.ArmatureDisplay"} <= shipped_types
     assert not {"cc.Component", "cc.RenderComponent", "cc.Material", "cc.LuaVariable"} & shipped_types
+    for ext in ("cc.LayoutExt", "cc.ToggleObject"):
+        assert "requireComponent" not in shipped_classes[ext], ext
+    assert shipped_classes["cc.Sprite"]["requireComponent"] == "cc.SpriteExt"
     assert all(not f.get('type', '').startswith('.') for c in shipped_classes.values() for f in c['fields'])
     blend = next(f for f in shipped_classes['cc.Sprite']['fields'] if f['name'] == 'srcBlendFactor')
     assert blend['enum']['SRC_ALPHA'] == 770

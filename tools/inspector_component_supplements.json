@@ -18,5 +18,7 @@
     }
   },
   "omit": {"cc.LabelExt": ["writingMode", "columnDirection", "verticalCharacterSpacing", "verticalColumnSpacing", "verticalOverflow"]},
+  "_dependencyNote": "CCLayout imports CCLayoutExt before assigning cc.Layout. The components index loads CCToggleObject before CCToggle.",
+  "unregisteredDependencyGlobals": {"cc.LayoutExt": "cc.Layout", "cc.ToggleObject": "cc.Toggle"},
   "classes": {}
 }

@@ -287,7 +287,8 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         std::set<uint64_t> ids;for(const auto& id:p["ids"])requireHost(workspaceById(app,id.get<uint64_t>())&&ids.insert(id.get<uint64_t>()).second,"分页序号无效或重复");
         requireHost(ids.size()==app.session.workspaces.size(),"必须提供全部分页顺序");app.session.pendingOrder=p["ids"].get<std::vector<uint64_t>>();app.session.forceTabOrder=true;
     } else if(command=="workspace.directory") {
-        requireHost(fs::is_directory(u8path(p["path"].get<std::string>())),"目录不存在");view.prefabRoot=p["path"].get<std::string>();++view.search.directoryGeneration;
+        requireHost(fs::is_directory(u8path(p["path"].get<std::string>())),"目录不存在");
+        setWorkspacePrefabRoot(view, p["path"].get<std::string>()); ++view.search.directoryGeneration;
         view.search.indexPath.clear();view.search.indexExplicit=false;view.search.indexLoaded=false;configureWorkspaceIndex(view);refreshList(view);saveGuiState(app,view);
     } else if(command=="search.query"||command=="search.similar") {
         if(command=="search.query"){std::snprintf(view.search.searchBuf,sizeof(view.search.searchBuf),"%s",p.at("query").get<std::string>().c_str());view.search.selStructure=p.value("structure","");view.search.selFunction=p.value("function","");}

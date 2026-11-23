@@ -7,6 +7,7 @@
 #include <random>
 #include <system_error>
 #include <atomic>
+#include <array>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -264,25 +265,44 @@ bool writeFileAtomic(const fs::path& path, const std::string& data, std::string&
     return false;
 }
 
-// 16 随机字节 → base64（去 padding）= 22 字符，与 Creator fileId 格式一致
-std::string genFileId() {
-    static std::mt19937_64 rng(std::random_device{}());
-    unsigned char bytes[16];
-    for (int i = 0; i < 16; i += 8) {
-        uint64_t v = rng();
-        memcpy(bytes + i, &v, 8);
+static std::array<unsigned char, 16> randomIdBytes() {
+    static thread_local std::random_device rng;
+    std::uniform_int_distribution<uint32_t> word;
+    std::array<unsigned char, 16> bytes;
+    for (size_t i = 0; i < bytes.size(); i += sizeof(uint32_t)) {
+        const uint32_t v = word(rng);
+        memcpy(bytes.data() + i, &v, sizeof(v));
     }
-    static const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    return bytes;
+}
+
+static constexpr char base64Digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static void appendBase64Triple(std::string& out, const unsigned char* bytes) {
+    const unsigned n = (unsigned(bytes[0]) << 16) | (unsigned(bytes[1]) << 8) | bytes[2];
+    for (int shift : {18, 12, 6, 0}) out += base64Digits[(n >> shift) & 63];
+}
+
+std::string genFileId() {
+    const auto bytes = randomIdBytes();
     std::string out;
     out.reserve(22);
-    for (int i = 0; i < 15; i += 3) {
-        uint32_t n = ((uint32_t)bytes[i] << 16) | ((uint32_t)bytes[i + 1] << 8) | bytes[i + 2];
-        out += T[(n >> 18) & 63]; out += T[(n >> 12) & 63];
-        out += T[(n >> 6) & 63];  out += T[n & 63];
-    }
-    // 最后一个字节 → 2 字符
-    uint32_t n = (uint32_t)bytes[15] << 16;
-    out += T[(n >> 18) & 63]; out += T[(n >> 12) & 63];
+    for (int i = 0; i < 15; i += 3) appendBase64Triple(out, bytes.data() + i);
+    out += base64Digits[bytes[15] >> 2];
+    out += base64Digits[(bytes[15] & 3) << 4];
+    return out;
+}
+
+// Editor.Utils.UuidUtils.uuid(): retain two hex digits, then encode the remaining 15 bytes.
+std::string genCreatorUuid() {
+    auto bytes = randomIdBytes();
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    constexpr char hex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(22);
+    out += hex[bytes[0] >> 4];
+    out += hex[bytes[0] & 15];
+    for (int i = 1; i < 16; i += 3) appendBase64Triple(out, bytes.data() + i);
     return out;
 }
 
