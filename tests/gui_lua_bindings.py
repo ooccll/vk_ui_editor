@@ -307,7 +307,8 @@ def main():
     invalid[4]["constVariables"] = [ui.ref(9998)]
     report = run("invalid_references", source=invalid)
     clean(report, invalid)
-    assert "13:/luaVariableTable/0:remove" in report["controls"] and "4:/constVariables/0:remove" in report["controls"]
+    for prefix in ("13:/luaVariableTable", "4:/constVariables"):
+        assert report["controls"][prefix + ":add"][0] == report["controls"][prefix + "/0:remove"][0]
     fixed = run("remove_invalid", click(10, "13:/luaVariableTable/0:remove") +
                 click(18, "4:/constVariables/0:remove"), source=invalid)
     assert fixed["document"][13]["luaVariableTable"] == [] and fixed["document"][4]["constVariables"] == []

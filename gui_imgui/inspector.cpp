@@ -91,8 +91,12 @@ float luaVariableNameOffset(size_t count, float scale) {
 bool luaTableMemberList(const std::string& ownerType, const std::string& path) {
     return ownerType == "cc.LuaVariableTable" && path == "/luaVariableTable";
 }
+bool luaBindingList(const std::string& ownerType, const std::string& path) {
+    return ownerType == "cc.LuaBind" && (path == "/variables" || path == "/variablesTable" || path == "/constVariables");
+}
 float propertyRowIndent(const std::string& ownerType, const std::string& arrayPath, int depth, float scale) {
-    return luaTableMemberList(ownerType, arrayPath) ? ImGui::GetStyle().IndentSpacing : depth * 8.0f * scale;
+    if (luaTableMemberList(ownerType, arrayPath)) return ImGui::GetStyle().IndentSpacing;
+    return luaBindingList(ownerType, arrayPath) ? 0.0f : depth * 8.0f * scale;
 }
 bool luaVariableList(const std::string& ownerType, const std::string& path) {
     return (ownerType == "cc.LuaBind" && path == "/variables") || luaTableMemberList(ownerType, path);
@@ -2203,20 +2207,19 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     const bool reference = !inlineReference && (ref >= 0 || (v.is_object() && v.contains("__uuid__")) ||
         (!p.array && v.is_null() && p.type != "String" && p.type != "Number" && p.type != "Boolean"));
     const bool nodeReference = reference && !isAssetType(p.type) && !(v.is_object() && v.contains("__uuid__"));
-    const bool expandable = inlineReference || v.is_array() || (p.array && v.is_null()) ||
+    const bool isArray = v.is_array() || (p.array && v.is_null());
+    const bool expandable = inlineReference || isArray ||
         (v.is_object() && !vector && !color && !reference);
     const bool animationComponent = ownerType == "cc.Animation" || ownerType == "cc.SkeletonAnimation";
     const bool animationClipList = animationComponent && path == "/_clips";
-    const bool luaBindingArray = luaVariableList(ownerType, path) || (ownerType == "cc.LuaBind" &&
-        (path == "/variablesTable" || path == "/constVariables"));
-    const bool useArrayFooter = animationClipList || luaBindingArray;
-    const bool luaBindList = luaBindingArray || (ownerType == "cc.LuaBind" &&
+    const bool openByDefault = animationClipList || luaBindingList(ownerType, path) ||
+        luaTableMemberList(ownerType, path) || (ownerType == "cc.LuaBind" &&
         (path == "/fadeInClips" || path == "/fadeOutClips"));
     const bool animationClipRow = animationComponent && animation_.clips != nullptr &&
         path.rfind("/_clips/", 0) == 0 && reference;
     bool open = false;
     if (expandable) {
-        if (animationClipList || luaBindList) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+        if (openByDefault) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
         const auto pos = ImGui::GetCursorScreenPos();
         open = ImGui::TreeNodeEx("##expand", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen, "");
         record(fieldId(id, path) + ":expand");
@@ -2313,18 +2316,12 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         }
         record(fieldId(id, path));
         drawTextColorPresets(id, path, v);
-    } else if (v.is_array() || (p.array && v.is_null())) {
-        if (!useArrayFooter) {
-            ImGui::Text("%d", v.is_array() ? int(v.size()) : 0); ImGui::SameLine();
-            if (ImGui::SmallButton("+")) actions_.push_back({id, path, nullptr, true, -1, p.type});
-            if (fallbackTips && ImGui::IsItemHovered()) ImGui::SetTooltip("添加数组元素");
-            record(fieldId(id, path) + ":add");
-        }
     } else if (inlineReference) {
         const auto& o = document_->doc.arr[ref];
         ImGui::TextDisabled("%s", o.value("name", o.value("tableName", objectType(o))).c_str());
-    } else if (expandable) ImGui::TextDisabled("%s", type.c_str());
-    else if (objectType(document_->doc.arr[id]) == "cc.SFX" && path == "/pssPath") {
+    } else if (expandable) {
+        if (!isArray) ImGui::TextDisabled("%s", type.c_str());
+    } else if (objectType(document_->doc.arr[id]) == "cc.SFX" && path == "/pssPath") {
         const float buttonWidth = ImGui::CalcTextSize("选择").x + 2 * ImGui::GetStyle().FramePadding.x;
         const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonWidth - ImGui::GetStyle().ItemSpacing.x);
         ImGui::BeginChild("##pss-input", ImVec2(width,ImGui::GetFrameHeight()), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
@@ -2380,8 +2377,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
                 drawValue(id, path + "/" + token(it.key()), sub, it.value(), depth + 1);
             }
         }
-        if (useArrayFooter && (v.is_array() || (p.array && v.is_null())))
-            drawArrayFooter(id, path, p, v.is_array() ? v.size() : 0, animationClipList ? depth + 1 : 0);
+        if (isArray) drawArrayFooter(id, path, p, v.size(), depth + 1);
         ImGui::EndDisabled();
     }
     ImGui::PopID();
