@@ -46,7 +46,11 @@ def main():
     orders = embedded(order, 'ORDER')
     catalog = embedded(schema, 'COMPS')
     review = json.loads(audit.read_text(encoding='utf-8'))
-    assert len(catalog) == 71 and set(orders) == {c['type'] for c in catalog} | {'cc.Node'}
+    non_addable = {'cc.MissingScript', 'cc.StudioWidget', 'cc.TiledLayer'}
+    assert len(catalog) == 71 and set(orders) == {c['type'] for c in catalog} | non_addable | {'cc.Node'}
+    assert orders['cc.MissingScript'] == ['__scriptAsset']
+    assert orders['cc.StudioWidget'] == orders['cc.Widget']
+    assert orders['cc.TiledLayer'] == ['materials']
     assert set(review) == set(orders)
     for type_, entry in review.items():
         assert entry['order'] == orders[type_]
@@ -81,6 +85,9 @@ cc.Class({name: 'cc.OrderChild', extends: cc.OrderBase, editor: {menu: 'Test/Chi
 cc.Class({name: 'cc.OrderOverride', extends: cc.OrderBase,
   editor: {menu: 'Test/Override', inspector: 'packages://inspector/inspectors/comps/richtext.js'},
   properties: {extra: 5}});
+cc.Class({name: 'cc.OrderExisting', extends: cc.OrderChild});
+cc.Class({name: 'cc.OrderUnavailable', extends: cc.OrderChild,
+  editor: {inspector: 'unpack://engine-dev/unsupported.js'}});
 throw new Error('Engine source must never execute');
 """, encoding='utf-8')
     run(['node', ROOT / 'tools/generate_inspector_schema.js', engine, '--output', OUT / 'fixture_schema.h',
@@ -90,11 +97,13 @@ throw new Error('Engine source must never execute');
     assert fixture_orders['cc.OrderGeneric'] == ['mixed', '_first', 'second']
     assert fixture_orders['cc.OrderChild'] == fixture_orders['cc.OrderBase']
     assert fixture_audit['cc.OrderChild']['owner'] == 'cc.OrderBase'
+    assert fixture_orders['cc.OrderExisting'] == fixture_orders['cc.OrderBase']
+    assert 'cc.OrderUnavailable' not in fixture_orders
     assert fixture_audit['cc.OrderOverride']['owner'] == 'cc.OrderOverride'
     assert fixture_orders['cc.OrderOverride'].index('useSystemFont') < fixture_orders['cc.OrderOverride'].index('cacheMode')
     assert fixture_orders['cc.OrderBase'].index('useSystemFont') > fixture_orders['cc.OrderBase'].index('cacheMode')
     custom_count = sum(v['mode'] == 'inspector' for v in review.values())
-    print(f'PASS Creator display order: 71 components + Node, {custom_count} custom Inspectors, live template hashes, '
+    print(f'PASS Creator display order: 74 components + Node, {custom_count} custom Inspectors, live template hashes, '
           'generic/private/mixin order, inheritance, overrides, determinism and unchanged serialization metadata')
 
 

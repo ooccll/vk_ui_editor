@@ -1,4 +1,4 @@
-"""Check how Camera, VideoPlayer and ButtonExt rows follow Creator 2.4.9."""
+"""Check which component rows Creator 2.4.9 displays."""
 import argparse
 import copy
 import json
@@ -85,7 +85,35 @@ def main():
     label_bound = copy.deepcopy(button)
     label_bound[2]['labelTransTarget'] = gui.ref(1)
     check('button_ext_label_bound', button, colors, sprites, [bind_sprite, bind_label, unbind_sprite], label_bound)
-    print('PASS Creator Camera, VideoPlayer and ButtonExt field visibility and retention')
+
+    scroll_bars = {'_N$horizontalScrollBar': None, '_N$verticalScrollBar': None}
+    scroll = fixture('cc.ScrollView', **scroll_bars, inertia=False, elastic=False)
+    check('scrollview_generic', scroll,
+          ['bounceDuration', 'showScrollBar', 'barMarginFromBoundary', 'barMarginForLength', 'scrollEvents'],
+          ['brake', *scroll_bars])
+    page = fixture('cc.PageView', **scroll_bars, inertia=False, elastic=False)
+    check('pageview_custom', page, ['brake', 'bounceDuration', 'pageEvents', 'cancelInnerEvents'],
+          ['horizontal', 'vertical', 'showScrollBar', 'barMarginFromBoundary', 'barMarginForLength',
+           'scrollEvents', 'bounceWhenNeeded', 'whiteSwallowTouches', *scroll_bars])
+    check('scrollbar_generic', fixture('cc.Scrollbar', enableAutoHide=False),
+          ['_N$handle', 'enableAutoHide', 'autoHideTime'], ['_scrollView', '_touching', '_opacity'])
+    check('page_indicator_generic', fixture('cc.PageViewIndicator'),
+          ['spriteFrame', 'direction', 'cellSize', 'spacing'], ['_layout', '_pageView', '_indicators'])
+
+    check('toggle_custom', fixture('cc.Toggle'), ['_N$isChecked', 'checkMark', 'checkEvents'], ['clickEvents'])
+    check('toggle_object_generic', fixture('cc.ToggleObject'), ['activateList', 'deactivateList'], ['_toggle'])
+    editbox = fixture('cc.EditBox', **{'_N$fontSize': 29, '_N$backgroundImage': None})
+    check('editbox_custom', editbox, ['_string', '_N$textLabel', '_N$placeholderLabel', '_N$background'],
+          ['backgroundImage', '_N$backgroundImage', 'fontSize', '_N$fontSize', 'lineHeight', 'fontColor',
+           'placeholderFontSize', 'placeholderFontColor', '_N$stayOnTop'])
+
+    for type_ in ('cc.Animation', 'cc.SkeletonAnimation'):
+        animation = fixture(type_, _currentClip=None, _writableClips=[])
+        check(type_.removeprefix('cc.') + '_generic', animation,
+              ['_defaultClip', '_clips', 'playOnLoad', 'playOnLoadDelay', 'playOnLoadDelayRandomMin',
+               'playOnLoadDelayRandomMax', 'playOnVisible', 'playOnVisibleDelay', 'playOnVisibleDelayRandomMin',
+               'playOnVisibleDelayRandomMax'], ['_currentClip', '_writableClips'])
+    print('PASS Creator component field visibility and value retention')
 
 
 if __name__ == '__main__':

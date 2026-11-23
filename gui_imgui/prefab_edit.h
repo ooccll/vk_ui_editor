@@ -20,10 +20,12 @@ struct Property {
 };
 
 std::string objectType(const ordered_json& object);
-std::vector<Property> properties(const ordered_json& object);
+enum class PropertyList { All, Inspector };
+std::vector<Property> properties(const ordered_json& object, PropertyList list = PropertyList::All);
 std::string storageKey(const ordered_json& object, const Property& property);
 ordered_json propertyValue(const ordered_json& object, const Property& property);
 Property propertyFor(const ordered_json& object, const std::string& key);
+ordered_json labelOverflowForWritingMode(const ordered_json& label, const ordered_json& overflow);
 bool isInternalField(const std::string& key);
 bool isValueObjectType(const std::string& type);
 bool isAssetType(const std::string& type);

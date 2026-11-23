@@ -124,7 +124,7 @@ void collectProperties(const std::string& type, std::vector<Property>& out, std:
         if (it == out.end()) out.push_back(std::move(p)); else *it = std::move(p);
     }
 }
-void sortDisplayProperties(std::string type, std::vector<Property>& properties) {
+void applyDisplayOrder(const std::string& objectType, std::vector<Property>& properties, PropertyList list) {
     static const auto orders = [] {
         std::map<std::string, std::map<std::string, size_t>> result;
         const auto data = ordered_json::parse(kInspectorDisplayOrderJson);
@@ -136,6 +136,7 @@ void sortDisplayProperties(std::string type, std::vector<Property>& properties) 
         return result;
     }();
     std::set<std::string> visited;
+    std::string type = objectType;
     while (!type.empty() && visited.insert(type).second) {
         const auto it = orders.find(type);
         if (it != orders.end()) {
@@ -150,8 +151,11 @@ void sortDisplayProperties(std::string type, std::vector<Property>& properties) 
                 }
                 return found == ranks.end() ? ranks.size() : found->second;
             };
-            // Only the temporary display list moves. Unknown/extension fields
-            // retain their relative order after the Creator-visible fields.
+            // An exact Creator panel is authoritative, including a panel with no fields.
+            // An ancestor's order alone cannot describe a project's unknown subclass.
+            if (list == PropertyList::Inspector && type == objectType)
+                properties.erase(std::remove_if(properties.begin(), properties.end(),
+                    [&](const Property& p) { return rank(p) == ranks.size(); }), properties.end());
             std::stable_sort(properties.begin(), properties.end(), [&](const Property& a, const Property& b) {
                 return rank(a) < rank(b);
             });
@@ -1338,7 +1342,7 @@ ordered_json propertyValue(const ordered_json& o, const Property& p) {
     if (o.contains(key)) return o[key];
     return p.fallback;
 }
-std::vector<Property> properties(const ordered_json& o) {
+std::vector<Property> properties(const ordered_json& o, PropertyList list) {
     std::vector<Property> out;
     const std::string t = objectType(o);
     if (t == "cc.Node") {
@@ -1403,7 +1407,7 @@ std::vector<Property> properties(const ordered_json& o) {
         applyExtraTooltip(t, p);
         out.push_back(std::move(p));
     }
-    sortDisplayProperties(t, out);
+    applyDisplayOrder(t, out, list);
     return out;
 }
 Property propertyFor(const ordered_json& o, const std::string& key) {
@@ -1421,6 +1425,13 @@ Property propertyFor(const ordered_json& o, const std::string& key) {
     p.readOnly = isInternalField(key) && key != "_name" && key != "_enabled";
     applyExtraTooltip(objectType(o), p);
     return p;
+}
+ordered_json labelOverflowForWritingMode(const ordered_json& label, const ordered_json& overflow) {
+    if (overflow != 3 && overflow != 5) return overflow;
+    const auto direction = propertyValue(label, propertyFor(label, "writingMode"));
+    if (direction == 1 && overflow == 3) return 5; // VERTICAL: RESIZE_HEIGHT -> RESIZE_WIDTH.
+    if (direction == 0 && overflow == 5) return 3; // HORIZONTAL: RESIZE_WIDTH -> RESIZE_HEIGHT.
+    return overflow;
 }
 EditDocument::HistoryTransaction::HistoryTransaction(EditDocument& document, uint64_t mergeGroup) : document_(document) {
     document_.beginHistoryTransaction(mergeGroup);
@@ -1627,7 +1638,7 @@ ordered_json EditDocument::value(int id, const std::string& pointer) const {
     if (!validObject(id)) return nullptr;
     try { return doc.arr[id].at(ordered_json::json_pointer(pointer)); } catch (...) { return nullptr; }
 }
-std::string EditDocument::setProperty(int id, const Property& p, const ordered_json& v) {
+std::string EditDocument::setProperty(int id, const Property& p, const ordered_json& value) {
     HistoryTransaction transaction(*this);
     if (!validObject(id)) return "属性对象不存在";
     auto property = p;
@@ -1637,8 +1648,13 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         const auto resolved = propertyFor(doc.arr[id], p.key);
         if (!resolved.key.empty()) property = resolved;
     }
-    const auto validation = validatePropertyValue(doc.arr[id], property, v);
+    const auto validation = validatePropertyValue(doc.arr[id], property, value);
     if (!validation.empty()) return validation;
+    auto& o = doc.arr[id];
+    const bool label = objectType(o) == "cc.Label";
+    const bool labelOverflow = label && property.name == "overflow";
+    const auto normalizedOverflow = labelOverflow ? labelOverflowForWritingMode(o, value) : ordered_json{};
+    const auto& v = labelOverflow ? normalizedOverflow : value;
     // Lua variable arrays store references to separate serialized objects.  Validate
     // those references here, where the complete document is available; the generic
     // value validator intentionally has no document-wide context.
@@ -1651,9 +1667,8 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
                 return "数组元素引用类型无效";
         }
     }
-    const auto before = propertyValue(doc.arr[id], property);
-    auto& o = doc.arr[id];
-    const bool labelString = objectType(o) == "cc.Label" && property.name == "string";
+    const auto before = propertyValue(o, property);
+    const bool labelString = label && property.name == "string";
     const bool completeLabelString = labelString &&
         (!o.contains("_string") || o["_string"] != v || !o.contains("_N$string") || o["_N$string"] != v);
     if (before == v && !completeLabelString) return "";
@@ -1724,13 +1739,16 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         for (const auto& alias : property.aliases) if (o.contains(alias)) o[alias] = v;
         if ((objectType(o) == "cc.Label" || objectType(o) == "cc.RichText") && property.name == "font")
             o["_isSystemFontUsed"] = v.is_null();
-        if (property.name == "writingMode") {
-            auto overflow = propertyFor(o, "overflow");
-            auto ov = propertyValue(o, overflow);
-            if (ov.is_number_integer() && ((v == 1 && ov == 3) || (v == 0 && ov == 5))) {
-                const auto replacement = v == 1 ? 5 : 3;
+        if (label && property.name == "writingMode") {
+            const auto overflow = propertyFor(o, "overflow");
+            const auto previous = propertyValue(o, overflow);
+            const auto replacement = labelOverflowForWritingMode(o, previous);
+            if (replacement != previous) {
                 o[storageKey(o, overflow)] = replacement;
-                if (o.contains("_N$overflow")) o["_N$overflow"] = replacement;
+                for (const auto* key : {"_N$overflow", "_overflow", "overflow"}) {
+                    const auto alias = o.find(key);
+                    if (alias != o.end() && alias->is_number()) *alias = replacement;
+                }
             }
         }
         if (labelString) {

@@ -10,6 +10,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <thread>
 
@@ -175,6 +176,7 @@ private:
         bool integer = false;
         std::string widgetOffset;
         bool originalAbsolute = true;
+        double clampMinimum = -std::numeric_limits<double>::infinity();
         std::string error;
     };
     struct Action {
@@ -319,6 +321,7 @@ private:
     void drawPasteComponents(int nodeId);
     void drawRemoveComponent(int nodeId);
     void drawProperties(int id, int depth = 0);
+    void drawLabelExtWritingProperties(int id, int depth);
     bool labelUsesBitmapFont(const ordered_json& label, const std::vector<Property>& fields);
     void drawSkew(int id, int depth);
     void drawWidget(int id);
@@ -327,7 +330,7 @@ private:
     void drawWidgetOffset(int id, const std::string& name, float width);
     void drawValue(int id, const std::string& path, const Property& property,
                    const ordered_json& value, int depth = 0, int removeIndex = -1,
-                   const std::string& arrayPath = "");
+                   const std::string& arrayPath = "", const std::string& controlKey = "");
     void drawTextColorPresets(int id, const std::string& path, const ordered_json& value);
     void drawLuaBindingHeaders(int id, const std::string& path, size_t count,
                                const char* nameCaption, const char* valueCaption, bool group = false);
@@ -337,7 +340,7 @@ private:
     void drawSpriteFrameReference(int id, const std::string& path, const Property& property,
                                   const ordered_json& value);
     void drawScalar(int id, const std::string& path, const Property& property,
-                    const ordered_json& value, const char* label = "##value");
+                    const ordered_json& value, const char* label = "##value", const std::string& controlKey = "");
     void drawScalarInput(Draft& draft, const Property& property, const char* label, bool showError, bool liveText = false);
     bool commitDraft(Draft& draft);
     void adjustWithWheel(Draft& draft, const Property& property);

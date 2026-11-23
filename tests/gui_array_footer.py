@@ -70,7 +70,7 @@ def main():
     assert assigned["document"][2]["_materials"] == [None, {"__uuid__": material_uuid}]
     assert_footer(assigned, materials, 2, materials + "/1")
 
-    custom = {"__type__": "cc.Button", "customValues": [[3, 4]]}
+    custom = {"__type__": "CustomArrayComponent", "customValues": [[3, 4]]}
     outer = "2:/customValues"
     inner = outer + "/0"
     for scale in (1, 1.25, 1.5, 2):

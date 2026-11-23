@@ -20,7 +20,7 @@ function build(units, classes, components, helpers) {
       const parts = node.arguments.map(n => value(n, unit.vars)).filter(v => typeof v === 'string');
       if (parts[0]?.startsWith('packages/')) return 'project://' + parts.join('/');
     }
-    throw new Error('Unresolved Inspector path in ' + unit.file);
+    return '';
   }
   for (const unit of units) walk(unit.ast, node => {
     if (node.type !== 'CallExpression' || name(node.callee) !== 'cc.Class') return;
@@ -54,15 +54,25 @@ function build(units, classes, components, helpers) {
     }
     return out;
   }
-  function inspector(type) {
+  function inspector(type, requireTemplate) {
     const seen = new Set();
     while (type && !seen.has(type)) {
       seen.add(type);
       const record = records[type];
-      if (record?.inspector) return {owner: type, uri: inspectorUri(record.inspector, record.unit)};
+      if (record?.inspector) {
+        const uri = inspectorUri(record.inspector, record.unit);
+        if (!uri && requireTemplate) throw new Error('Unresolved Inspector path in ' + record.unit.file);
+        return {owner: type, uri};
+      }
       type = classes[type]?.parent;
     }
     return null;
+  }
+  function isComponent(type, seen = new Set()) {
+    if (type === 'cc.Component') return true;
+    if (!classes[type] || seen.has(type)) return false;
+    seen.add(type);
+    return isComponent(classes[type].parent, seen);
   }
   function templateFields(uri, type) {
     const source = baseline.inspectors[uri];
@@ -75,14 +85,19 @@ function build(units, classes, components, helpers) {
     return view.fields;
   }
   const orders = {}, audit = {};
-  for (const {type} of components) {
+  const addable = new Set(components.map(({type}) => type));
+  for (const type of new Set([...addable, ...Object.keys(records)])) {
+    if (!addable.has(type) && !isComponent(type)) continue;
+    const custom = inspector(type, addable.has(type));
+    // Creator also inspects components that it can only generate or load from
+    // existing data. Keep fallback editing when their template is unavailable.
+    if (!addable.has(type) && !Object.hasOwn(baseline.inspectors, custom?.uri)) continue;
     const available = inheritedFields(type);
     // A private backing key must map to its existing public property, never
     // create another row. Underscored fallback fields keep their actual names.
     const canonical = key => available.find(f => f.name === key)?.name ||
       available.find(f => f.key === key || f.key === '_' + key || f.key === '_N$' + key || f.aliases?.includes(key))?.name || key;
     const generic = declarations(type).filter(p => p.visible).map(p => canonical(p.name));
-    const custom = inspector(type);
     const order = custom ? templateFields(custom.uri, type).flatMap(p => p === '$properties' ? generic : [canonical(p)]) : generic;
     orders[type] = [...new Set(order)];
     audit[type] = {mode: custom ? 'inspector' : 'declaration',

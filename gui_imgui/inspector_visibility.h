@@ -21,7 +21,7 @@ inline bool particleCustomEnabled(const ordered_json& custom) {
     return custom.is_structured() || pr::truthy(custom);
 }
 
-// Creator 2.4.9 Inspector visibility affects only the list of rows for this frame.
+// Creator 2.4.9 Inspector visibility and editability apply to the current frame.
 inline void filterInspectorFields(std::vector<Property>& fields, const ordered_json& object,
                                   const ordered_json& objects, const std::string& type, bool bitmapFont) {
     const auto value = [&](const char* name) { return inspectorFieldValue(object, fields, name); };
@@ -33,7 +33,7 @@ inline void filterInspectorFields(std::vector<Property>& fields, const ordered_j
     if (type == "cc.Label" || type == "cc.RichText") {
         if (!pr::textUsesSystemFont(object)) hide({"fontFamily"});
         if (type == "cc.RichText") return;
-        const auto overflow = value("overflow");
+        const auto overflow = labelOverflowForWritingMode(object, value("overflow"));
         if (overflow != 2) hide({"actualFontSize"}); // SHRINK
         if (overflow == 0 || overflow == 3) hide({"enableWrapText"}); // NONE, RESIZE_HEIGHT
         if (bitmapFont) {
@@ -45,7 +45,12 @@ inline void filterInspectorFields(std::vector<Property>& fields, const ordered_j
     } else if (type == "cc.Sprite") {
         const auto spriteType = value("type");
         if (spriteType != 0) hide({"trim"}); // SIMPLE
-        if (spriteType != 3) hide({"fillType", "fillCenter", "fillStart", "fillRange"}); // FILLED
+        if (spriteType != 3) { // FILLED
+            hide({"fillType", "fillCenter", "fillStart", "fillRange"});
+        } else if (value("fillType") != 2) { // RADIAL
+            for (auto& field : fields)
+                if (field.name == "fillCenter") field.readOnly = true;
+        }
     } else if (type == "cc.Mask") {
         const auto maskType = value("type");
         if (maskType != 1) hide({"segements"}); // Creator spells the ELLIPSE field this way.

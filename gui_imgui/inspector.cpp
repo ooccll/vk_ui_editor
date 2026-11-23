@@ -22,6 +22,7 @@
 #include <cstring>
 #include <limits>
 #include <set>
+#include <string_view>
 #include <thread>
 
 namespace inspector {
@@ -48,6 +49,12 @@ std::string token(const std::string& s) {
     return out;
 }
 std::string fieldId(int id, const std::string& path) { return std::to_string(id) + ":" + path; }
+bool isLabelExtWritingProperty(std::string_view name) {
+    if (name.rfind("_N$", 0) == 0) name.remove_prefix(3);
+    else if (!name.empty() && name.front() == '_') name.remove_prefix(1);
+    return name == "writingMode" || name == "columnDirection" || name == "verticalCharacterSpacing" ||
+           name == "verticalColumnSpacing" || name == "verticalOverflow";
+}
 int layoutPropertyInt(const ordered_json& object, const char* name, int fallback) {
     const auto value = propertyValue(object, propertyFor(object, name));
     return value.is_number() ? value.get<int>() : fallback;
@@ -64,11 +71,12 @@ bool layoutPropertyVisible(const ordered_json& object, const Property& property)
     if (name == "startAxis") {
         return type == 3;
     }
+    const bool showPadding = type != 0 || resize == 1; // NONE only shows padding when resizing the container.
     if (name == "paddingLeft" || name == "paddingRight") {
-        return type == 0 || type == 1 || type == 3;
+        return showPadding && type != 2;
     }
     if (name == "paddingTop" || name == "paddingBottom") {
-        return type == 0 || type == 2 || type == 3;
+        return showPadding && type != 1;
     }
     if (name == "spacingX") {
         return type == 1 || type == 3;
@@ -202,6 +210,9 @@ bool fontType(const std::string& type) {
 }
 bool textComponentType(const std::string& type) {
     return type == "cc.Label" || type == "cc.RichText";
+}
+bool isLabelString(const std::string& type, const Property& property) {
+    return type == "cc.Label" && property.name == "string";
 }
 std::string fontSample(const ordered_json& object) {
     const auto value = object.value("_string", object.value("_N$string", ordered_json()));
@@ -1235,11 +1246,17 @@ bool Inspector::commitDraft(Draft& d) {
         d.error = parseNumber(text, d.integer, d.original.is_number_unsigned(), value);
         if (!d.error.empty()) return false;
     } else value = text;
+    const bool clamped = value.is_number() && value.get<double>() < d.clampMinimum;
+    if (clamped) value = d.clampMinimum;
     d.error.clear();
     const auto e = liveTextDraft_ == &d
         ? document_->setTextDuringEdit(d.id, d.path, value.get<std::string>(), liveTextSession_)
         : document_->set(d.id, d.path, value);
     if (!e.empty()) { d.error = e; return false; }
+    if (clamped) {
+        d.buffer = scalarText(value);
+        d.buffer.resize(d.buffer.size() + 128, '\0');
+    }
     d.original = value; d.storedOriginal = document_->value(d.id, d.path); d.touched = false; d.conflicted = false;
     return true;
 }
@@ -1683,10 +1700,13 @@ void Inspector::drawScalarInput(Draft& d, const Property& p, const char* label, 
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", d.error.c_str());
     }
 }
-void Inspector::drawScalar(int id, const std::string& path, const Property& p, const ordered_json& v, const char* label) {
-    const std::string key = fieldId(id, path);
+void Inspector::drawScalar(int id, const std::string& path, const Property& p, const ordered_json& v,
+                           const char* label, const std::string& controlKey) {
+    const auto type = objectType(document_->doc.arr[id]);
+    const bool labelString = isLabelString(type, p);
+    const std::string key = controlKey.empty() ? fieldId(id, labelString ? "/_string" : path) : controlKey;
     ImGui::PushID(key.c_str());
-    const bool fontPresets = v.is_number() && p.name == "fontSize" && textComponentType(objectType(document_->doc.arr[id]));
+    const bool fontPresets = v.is_number() && p.name == "fontSize" && textComponentType(type);
     const float presetButtonWidth = ImGui::GetFrameHeight();
     ImGui::SetNextItemWidth(fontPresets
         ? std::max(1.0f, ImGui::GetContentRegionAvail().x - presetButtonWidth - ImGui::GetStyle().ItemSpacing.x)
@@ -1728,21 +1748,32 @@ void Inspector::drawScalar(int id, const std::string& path, const Property& p, c
         ImGui::PopStyleColor();
     } else if (v.is_number() || v.is_string()) {
         auto& d = drafts_[key];
-        if (d.id < 0 || (!d.touched && liveTextDraft_ != &d && d.original != v)) {
+        const bool idle = !d.touched && liveTextDraft_ != &d;
+        const bool storageChanged = d.path != path;
+        if (d.id != id || (storageChanged && !labelString) || (idle && (storageChanged || d.original != v))) {
             d.id = id; d.path = path; d.original = v; d.error.clear();
             d.storedOriginal = document_->value(id, path); d.conflicted = d.externalConflict = false;
-            d.integer = p.integer;
+            d.touched = false; d.integer = p.integer;
+            d.clampMinimum = controlKey.empty() ? -std::numeric_limits<double>::infinity() : p.min;
             d.buffer = scalarText(v); d.buffer.resize(d.buffer.size() + 128, '\0');
+        } else if (labelString && storageChanged) {
+            // The first edit can add _string while _N$string's input is active.
+            // Keep the buffer, conflict snapshot and live undo group for the same string.
+            d.path = path;
         }
-        const auto type = objectType(document_->doc.arr[id]);
         const bool liveText = textComponentType(type) && p.name == "string" && v.is_string();
         drawScalarInput(d, p, label, type != "cc.Widget", liveText);
     } else ImGui::TextDisabled("%s", scalarText(v).c_str());
     record(key);
+    if (labelString) {
+        record(fieldId(id, path));
+        record(fieldId(id, "/_N$string"));
+    }
     if (!clippedCaption.empty()) itemTooltip(clippedCaption, scale_);
     if (drafts_.count(key) && drafts_[key].conflicted && ImGui::BeginPopupContextItem("##draft_conflict")) {
         if (ImGui::MenuItem("恢复当前值")) { drafts_[key].id = -1; drafts_[key].touched = false; drafts_[key].conflicted = drafts_[key].externalConflict = false; error.clear(); }
         record("draft-restore:" + key);
+        if (labelString) record("draft-restore:" + fieldId(id, "/_N$string"));
         ImGui::EndPopup();
     }
     if (fontPresets) {
@@ -2176,11 +2207,13 @@ void Inspector::drawTextColorPresets(int id, const std::string& path, const orde
     ImGui::EndPopup();
 }
 void Inspector::drawValue(int id, const std::string& path, const Property& p, const ordered_json& v, int depth,
-                          int removeIndex, const std::string& arrayPath) {
+                          int removeIndex, const std::string& arrayPath, const std::string& controlKey) {
     if (depth > 16) return;
-    ImGui::PushID(fieldId(id, path).c_str());
-    const int ref = refId(v);
     const auto ownerType = objectType(document_->doc.arr[id]);
+    const bool labelString = isLabelString(ownerType, p);
+    const std::string key = controlKey.empty() ? fieldId(id, labelString ? "/_string" : path) : controlKey;
+    ImGui::PushID(key.c_str());
+    const int ref = refId(v);
     const auto bindingType = document_->validObject(ref) ? objectType(document_->doc.arr[ref]) : "";
     if (removeIndex >= 0 && ((luaVariableList(ownerType, arrayPath) && bindingType == "cc.LuaVariable") ||
         (ownerType == "cc.LuaBind" && ((arrayPath == "/variablesTable" && bindingType == "cc.LuaVariableTable") ||
@@ -2223,8 +2256,17 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         ImGui::SetCursorScreenPos(ImVec2(pos.x + ImGui::GetTreeNodeToLabelSpacing(), pos.y));
         ImGui::TextWrapped("%s", label.c_str());
     } else ImGui::TextWrapped("%s", label.c_str());
-    record(fieldId(id, path) + ":label");
-    propertyLabels[fieldId(id, path) + ":label"] = label;
+    const auto labelKey = key + ":label";
+    record(labelKey);
+    propertyLabels[labelKey] = label;
+    if (labelString) {
+        for (const auto& alias : {path, std::string("/_N$string")}) {
+            const auto aliasKey = fieldId(id, alias) + ":label";
+            if (aliasKey == labelKey) continue;
+            record(aliasKey);
+            propertyLabels[aliasKey] = label;
+        }
+    }
     itemTooltip(p.tooltip.empty() ? (fallbackTips ? originalLabel : "") : p.tooltip, scale_);
     if (indent) ImGui::Unindent(indent);
     ImGui::TableSetColumnIndex(1);
@@ -2339,7 +2381,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
                 sfx_.workspace,pssNode_,sfx_.service);
         }
         record(fieldId(id,path)+":choose");
-    } else drawScalar(id, path, p, v);
+    } else drawScalar(id, path, p, v, "##value", controlKey);
     ImGui::EndDisabled();
     if (open) {
         ImGui::BeginDisabled(p.readOnly);
@@ -2666,19 +2708,6 @@ void Inspector::drawWidget(int id) {
         drawScalar(id, "/" + token(storageKey(o, mode)), mode, propertyValue(o, mode));
         ImGui::EndTable();
     }
-    static const std::set<std::string> handled = {"target", "alignMode", "isAlignTop", "isAlignBottom", "isAlignLeft", "isAlignRight",
-        "isAlignHorizontalCenter", "isAlignVerticalCenter", "top", "bottom", "left", "right", "horizontalCenter", "verticalCenter",
-        "isAbsoluteTop", "isAbsoluteBottom", "isAbsoluteLeft", "isAbsoluteRight", "isAbsoluteHorizontalCenter", "isAbsoluteVerticalCenter"};
-    bool extraTable = false;
-    for (const auto& p : properties(o)) {
-        if (handled.count(p.name)) continue;
-        if (!extraTable) {
-            extraTable = ImGui::BeginTable("##widget-extra", 2, ImGuiTableFlags_SizingStretchProp);
-            if (!extraTable) break;
-        }
-        drawValue(id, "/" + token(storageKey(o, p)), p, propertyValue(o, p));
-    }
-    if (extraTable) ImGui::EndTable();
     controlRects[std::to_string(id) + ":widget-panel"] = ImVec4(origin.x, origin.y, origin.x + width, ImGui::GetCursorScreenPos().y);
 }
 
@@ -2743,11 +2772,51 @@ bool Inspector::labelUsesBitmapFont(const ordered_json& label, const std::vector
     return pr::numOr(pr::member(label, "_bmFontOriginalSize"), 0) > 0;
 }
 
+void Inspector::drawLabelExtWritingProperties(int id, int depth) {
+    const auto& objects = document_->doc.arr;
+    const auto siblings = compIds(objects, nodeOfComponent(objects, id));
+    const auto match = std::find_if(siblings.begin(), siblings.end(), [&](int component) {
+        return isAssignable(objectType(objects[component]), "cc.Label");
+    });
+    const bool hasLabel = match != siblings.end();
+    const int target = hasLabel ? *match : id;
+    static const ordered_json defaultLabel = {{"__type__", "cc.Label"}};
+    const auto& label = hasLabel ? objects[target] : defaultLabel;
+    const auto draw = [&](Property property, const char* proxy) {
+        property.readOnly = property.readOnly || !hasLabel;
+        auto displayed = propertyValue(label, property);
+        if (property.name == "overflow") displayed = labelOverflowForWritingMode(label, displayed);
+        // The row belongs to LabelExt, while the draft and undo item use Label's storage key.
+        drawValue(target, "/" + token(storageKey(label, property)), property, displayed,
+                  depth, -1, "", fieldId(id, std::string("/") + proxy));
+    };
+
+    auto writingMode = propertyFor(label, "writingMode");
+    writingMode.tooltip = "设置同节点 Label 的排版方向；竖排文字从上往下，字形保持正立";
+    draw(writingMode, "writingMode");
+    if (propertyValue(label, writingMode) != 1) return;
+
+    draw(propertyFor(label, "columnDirection"), "columnDirection");
+    auto characterSpacing = propertyFor(label, "verticalCharacterSpacing");
+    characterSpacing.min = 0;
+    characterSpacing.tooltip = "同列字符之间的额外间距（像素）";
+    draw(characterSpacing, "verticalCharacterSpacing");
+    auto columnSpacing = propertyFor(label, "verticalColumnSpacing");
+    columnSpacing.min = 0;
+    columnSpacing.tooltip = "相邻列之间的额外间距（像素）";
+    draw(columnSpacing, "verticalColumnSpacing");
+    auto overflow = propertyFor(label, "overflow");
+    overflow.label = "竖排尺寸模式";
+    overflow.tooltip = "RESIZE_WIDTH：固定高度、自动扩宽；CLAMP：宽高均可手动调整。换列使用 Label 的 Enable Wrap Text";
+    overflow.enums.erase("RESIZE_HEIGHT");
+    draw(overflow, "verticalOverflow");
+}
+
 void Inspector::drawProperties(int id, int depth) {
     if (!document_->validObject(id)) return;
     const auto& o = document_->doc.arr[id];
     const auto type = objectType(o);
-    auto fields = properties(o);
+    auto fields = properties(o, PropertyList::Inspector);
     const bool bitmapFont = type == "cc.Label" && labelUsesBitmapFont(o, fields);
     filterInspectorFields(fields, o, document_->doc.arr, type, bitmapFont);
     const bool isButton = isAssignable(type, "cc.Button");
@@ -2764,8 +2833,10 @@ void Inspector::drawProperties(int id, int depth) {
         }
         showGrayMaterials = showAutoGrayEffect && propertyValue(o, propertyFor(o, "enableAutoGrayEffect")) == true;
     }
+    if (type == "cc.LabelExt") drawLabelExtWritingProperties(id, depth);
     bool layoutPaddingHeader = false;
     for (auto& p : fields) {
+        if (type == "cc.LabelExt" && isLabelExtWritingProperty(p.name)) continue;
         if (!layoutPropertyVisible(o, p)) continue;
         if (type == "cc.Node") {
             if (p.name == "skewX") { drawSkew(id, depth); continue; }
@@ -2773,8 +2844,6 @@ void Inspector::drawProperties(int id, int depth) {
         }
         if (type == "cc.Node" && p.name == "groupIndex" && groups_.is_object()) p.enums = groups_;
         const auto key = storageKey(o, p);
-        if (p.name == "columnDirection" || p.name == "verticalCharacterSpacing" || p.name == "verticalColumnSpacing")
-            if (o.value("_writingMode", 0) != 1) continue;
         if (isButton) {
             if (p.name == "enableAutoGrayEffect" && !showAutoGrayEffect) continue;
             if ((p.name == "normalMaterial" || p.name == "grayMaterial") && !showGrayMaterials) continue;
@@ -2812,6 +2881,7 @@ void Inspector::drawProperties(int id, int depth) {
             ImGui::Dummy(ImVec2(0, 8 * scale_ + thickness));
         }
         auto displayed = propertyValue(o, p);
+        if (type == "cc.Label" && p.name == "overflow") displayed = labelOverflowForWritingMode(o, displayed);
         if (type == "cc.ParticleSystem" && p.name == "custom") displayed = particleCustomEnabled(displayed);
         drawValue(id, "/" + token(key), p, displayed, depth);
     }

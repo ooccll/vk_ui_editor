@@ -1012,10 +1012,10 @@ GUI 现在默认**不勾**「根节点坐标生效」，所以对拍时要显式
 
 属性元数据更新（仅开发时需要，正常运行无需 Node 或 Creator）：
 
-节点及全部 71 种可添加组件的属性顺序按本机 Creator 2.4.9 对齐：普通面板采用继承及声明顺序，
-专用面板采用安装版 Inspector 模板的实际绑定顺序，工程 Lua Inspector 也包含在内。
-“排版方向”等面板外的扩展属性以及未知字段保留，按原有相对顺序直接排在对应组件末尾。
-只调整显示列表，不改变组件顺序、显隐条件、字段映射或预制 JSON 的存储顺序。
+属性面板依据本机 Creator 2.4.9 的设置显示节点、71 种可添加组件，以及已有预制中的 TiledLayer、StudioWidget 和 MissingScript。
+普通面板采用继承的可见属性及声明顺序，专用面板采用安装版 Inspector 和工程 Lua Inspector 实际绑定的字段及顺序。
+“排版方向”位于工程的 LabelExt，竖排时可调整列方向、字间距、列间距和尺寸模式，修改写入同节点的 Label。
+保存预制时保留面板未展示的存储字段和旧数据。缺少面板定义的自定义组件仍按 JSON 字段编辑。
 节点 Anchor 位于 Size 前面，Skew 的 X/Y 仍合并为一行；Widget 沿用已有的对齐示意图布局。
 
 ```cmd
@@ -1028,7 +1028,7 @@ node tools/generate_inspector_schema.js <定制引擎目录> [Creator工程目�
 同时提取组件分类、继承、依赖、重复限制及完整序列化默认值，支持 ES module、导入别名、mixins、
 默认值工厂和装饰器声明。明确为 `undefined` 或不可序列化的字段不进入模板。
 定制声明补充位于 `tools/inspector_component_supplements.json`；菜单继承、分类翻译或默认值无法解析时
-生成失败并列出问题，避免漏掉可添加组件或输出不完整模板。补充的私有字段只在实际存储时显示，保留旧文件面板布局。
+生成失败并列出问题，避免漏掉可添加组件或输出不完整模板。序列化元数据包含旧文件可能使用的私有字段。
 省略 `--creator-resources` 时仅提取引擎内的说明；无法解析的国际化键给出开发期警告并省略，不在界面显示原始键。
 `--output <header>` 可将生成结果写到指定路径，供隔离验证。无法静态解析的属性声明由类型化字段编辑器补充。
 
@@ -1048,12 +1048,12 @@ node tools/generate_inspector_schema.js '<定制引擎目录>' '<Creator工程�
 采集器使用 Creator 自带加载器读取已安装的编译模板，只注册 Vue 定义和构造工程 Inspector 模板，
 不挂载面板、不调用编辑处理函数、不打开或写入工程；只保存字段顺序及来源哈希，不复制模板源码。
 普通元数据生成仍只静态解析引擎源码。顺序生成同时识别私有可见字段、mixins、专用面板继承及覆盖；
-缺少模板基准或遇到无法解析的 Inspector 路径时直接报错，避免静默退回错误顺序。
+可添加组件缺少模板基准或遇到无法解析的 Inspector 路径时，生成器会报告错误。
 定制引擎的 ScrollView 已注释专用 Inspector，按其当前通用面板排序。
 `python tests/inspector_display_order.py` 可核对安装版模板、全部组件覆盖、生成结果及序列化元数据不变性；
 `python tests/gui_inspector_order.py` 检查实际控件纵向位置、条件属性、三档 DPI 和文件未被修改。
 
-Layout 属性随 Type 动态显示：NONE 显示四边 Padding，HORIZONTAL 仅显示左右 Padding、Spacing X 和
+Layout 的 Type 为 NONE 且 Resize Mode 为 CONTAINER 时显示四边 Padding。HORIZONTAL 仅显示左右 Padding、Spacing X 和
 Horizontal Direction，VERTICAL 仅显示上下 Padding、Spacing Y 和 Vertical Direction；GRID 显示双轴选项及
 Start Axis，只有 Resize Mode 为 CHILDREN 时显示 Cell Size。Padding 使用分组标题和缩进方向标签。
 切换 Type 或 Resize Mode 会保留隐藏字段的原值，支持撤销/重做；AI/CLI 继续读写完整属性。

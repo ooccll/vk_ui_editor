@@ -831,6 +831,7 @@ python tests/gui_label_font_presets.py
 python tests/gui_label_color_presets.py
 python tests/inspector_display_order.py
 python tests/gui_inspector_order.py
+python tests/gui_inspector_label_ext.py
 python tests/layout_component_parity.py
 zig c++ -std=c++17 -O0 -w -I. -Isrc -Igui_imgui tests/inspector_edit_test.cpp gui_imgui/prefab_edit.cpp src/prefab_model.cpp src/util.cpp src/prefab_tree.cpp src/cocos_clipboard.cpp -luser32 -lshell32 -o gui_imgui/build/inspector_edit_test.exe
 gui_imgui\build\inspector_edit_test.exe
@@ -857,12 +858,13 @@ Label / RichText 节点颜色预设专项验证：`gui_label_color_presets.py` �
 另检查三档 DPI 的窄面板布局及矮窗口中滚动选择最后一项；产物位于 `tests/out/gui_{label,richtext}_color_presets/`。
 
 属性顺序专项验证：`inspector_display_order.py` 用本机 Creator 自带加载器重新采集 40 个 Vue 面板定义，
-核对已提交的字段顺序及来源哈希；覆盖全部 71 种可添加组件和 Node，其中 35 种使用专用面板规则。
+核对已提交的字段顺序及来源哈希，覆盖 71 种可添加组件、3 种仅从已有预制读取的组件和 Node，其中 38 项使用专用面板规则。
 另验证通用面板的继承、mixins、私有可见字段、专用面板继承/覆盖和生成稳定性，确保序列化元数据逐字节不变。
 可用 `--creator`、`--engine`、`--project` 指定本机路径。采集只读取安装目录及工程模板，不执行编辑操作。
 `gui_inspector_order.py` 在 `tests/out/inspector_order/gui/` 创建隔离预制，核对 Node、Label、Sprite、
 Button、Layout、LuaBind、ScrollView、Widget 的实际控件位置；覆盖横排/竖排、按钮变色/缩放、填充精灵、
-扩展和未知字段的末尾顺序，以及 1/1.5/2 倍 DPI。只读场景检查无未保存状态、无撤销记录且源文件字节不变。
+已知面板隐藏的扩展及未知字段，以及 1/1.5/2 倍 DPI。只读场景检查无未保存状态、无撤销记录且源文件字节不变。
+`gui_inspector_label_ext.py` 验证排版设置跟随同节点 Label 的值，覆盖编辑、保存、撤销和缺少 Label 的情况。
 Layout 覆盖四种 Type × 三种 Resize Mode 的精确显隐、Padding 分组、实际下拉切换、隐藏值保留及撤销/重做。
 `layout_component_parity.py` 通过 CLI 状态管线核对四种布局、GRID 换行与双轴方向、三种 Resize Mode、
 缩放和非活动子节点；特别检查带 `_layoutSize` 缓存的 GRID + CONTAINER 仍会重算交叉轴尺寸。

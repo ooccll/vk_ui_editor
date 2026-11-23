@@ -258,8 +258,13 @@ def main():
     assert modified["document"][2]["_string"] == "中文修改内容", modified["document"][2]
     assert modified["document"][2]["_N$string"] == "中文修改内容" and modified["dirty"] and before == after
     assert modified["imageHash"] != baseline["imageHash"] and "save" in modified["controls"]
-    saved, before, after = run(args.exe, "text_saved", edit + click(14, "save"))
+    saved_data = fixture()
+    legacy = {"_writingMode": 1, "_verticalCharacterSpacing": 7.5, "_clampSize": 42,
+              "_batchAsBitmap": True, "unknownData": {"keep": [1, 2]}}
+    saved_data[2].update(legacy)
+    saved, before, after = run(args.exe, "text_saved", edit + click(14, "save"), data=saved_data)
     assert not saved["dirty"] and before != after and json.loads(after)[2]["_N$string"] == "中文修改内容"
+    assert all(json.loads(after)[2][key] == val for key, val in legacy.items())
     restored, before, after = run(args.exe, "restore_value", edit + text_edit(13, "2:/_string", "Original", False) + click(20, "1:/_opacity"), frames=28)
     assert not restored["dirty"] and "save" not in restored["controls"] and before == after
     renamed, _, after = run(args.exe, "rename_saved", text_edit(2, "1:/_name", "改名节点") + click(12, "save"))
@@ -290,10 +295,15 @@ def main():
     assert valid_again["document"][1]["_opacity"] == 128 and not valid_again["error"]
     fractional, _, _ = run(args.exe, "fractional_size", text_edit(2, "1:/_contentSize/width", "123.5"))
     assert fractional["document"][1]["_contentSize"]["width"] == 123.5 and not fractional["error"]
-    implicit, before, after = run(args.exe, "restore_implicit_default", click(2, "2:/_writingMode") +
-        click(4, "2:/_writingMode:option:VERTICAL") + click(9, "2:/_writingMode") +
-        click(11, "2:/_writingMode:option:HORIZONTAL"))
-    assert not implicit["dirty"] and "_writingMode" not in implicit["document"][2] and before == after
+    implicit_data = fixture()
+    del implicit_data[2]["_N$horizontalAlign"]
+    align = "2:/_N$horizontalAlign"
+    select_right = click(2, align) + click(6, align + ":option:RIGHT")
+    changed, before, after = run(args.exe, "set_implicit_alignment", select_right, data=implicit_data)
+    assert changed["dirty"] and changed["document"][2]["_N$horizontalAlign"] == 2 and before == after
+    implicit, before, after = run(args.exe, "restore_implicit_default", select_right +
+        click(12, align) + click(16, align + ":option:LEFT"), data=implicit_data)
+    assert not implicit["dirty"] and "_N$horizontalAlign" not in implicit["document"][2] and before == after
     hidden, before, after = run(args.exe, "hidden_node", text_edit(2, "6:/_name", "HiddenEdited"), inspect=6)
     assert hidden["selected"] == 6 and hidden["document"][6]["_name"] == "HiddenEdited" and before == after
 
@@ -348,39 +358,37 @@ def main():
     node_ref, _, _ = run(args.exe, "node_reference", [{"frame": 2, "op": "scroll", "y": 1400}] +
         click(6, "4:/animNode:choose") + click(10, "node-choice:8") + click(14, "reference-confirm"), frames=28)
     assert node_ref["document"][4]["animNode"] == ref(8)
-    font_ref, _, _ = run(args.exe, "font_reference", [{"frame": 2, "op": "scroll", "y": 650}] +
-        click(6, "2:/_N$file") + click(100, "asset-choice:" + font_uuid) + click(104, "reference-confirm"), frames=112)
+    font_data = fixture()
+    font_data[1]["_components"] = [ref(2)]
+    font_ref, _, _ = run(args.exe, "font_reference", click(2, "1:section") + click(6, "2:/_N$file") +
+        text_edit(70, "reference-search", font_uuid, enter=False) + click(100, "asset-choice:" + font_uuid) +
+        click(104, "reference-confirm"), frames=112, data=font_data)
     assert font_ref["document"][2]["_N$file"] == {"__uuid__": font_uuid}
     assert not font_ref["document"][2]["_isSystemFontUsed"]
 
-    sprite_field = [{"frame": 2, "op": "scroll", "y": 3000}]
-    sprite_copy, before, after = run(args.exe, "sprite_frame_input_copy",
-        sprite_field + copy_text(60, "12:/_spriteFrame"), frames=100)
+    sprite_data = fixture()
+    sprite_data[1]["_components"] = [ref(12)]
+    sprite_field = "12:/_spriteFrame"
+
+    def sprite_case(name, actions, scale=1, frames=120):
+        return run(args.exe, name, click(2, "1:section") + actions, scale=scale, frames=frames, data=sprite_data)
+
+    sprite_copy, before, after = sprite_case("sprite_frame_input_copy", copy_text(60, sprite_field), frames=100)
     assert before == after and not sprite_copy["dirty"]
-    assert sprite_copy["clipboard"] == "PreviewSprite\\InitialSprite"
-    assert "12:/_spriteFrame" in sprite_copy["controls"]
-    assert "12:/_spriteFrame:choose" in sprite_copy["controls"]
-    assert sprite_copy["controls"]["12:/_spriteFrame"][2] < sprite_copy["controls"]["12:/_spriteFrame:choose"][0]
+    assert sprite_copy["clipboard"] == sprite_copy["propertyLabels"][sprite_field + ":value"] == "InitialSprite"
+    assert sprite_copy["controls"][sprite_field][2] < sprite_copy["controls"][sprite_field + ":choose"][0]
 
-    sprite_direct, _, _ = run(args.exe, "sprite_frame_input_edit",
-        sprite_field + text_edit(60, "12:/_spriteFrame", "PreviewSprite/PreviewSprite"), frames=100)
-    assert sprite_direct["document"][12]["_spriteFrame"] == {"__uuid__": SPRITE_UUID}
-    assert sprite_direct["dirty"]
+    for name, actions in [
+        ("edit", text_edit(60, sprite_field, "PreviewSprite/PreviewSprite")),
+        ("clear", clear_text(60, sprite_field)),
+    ]:
+        result, before, after = sprite_case("sprite_frame_readonly_" + name, actions, frames=100)
+        assert result["document"] == sprite_data and not result["dirty"] and not result["error"] and before == after
 
-    sprite_invalid, before, after = run(args.exe, "sprite_frame_input_invalid",
-        sprite_field + text_edit(60, "12:/_spriteFrame", "Missing/Frame"), frames=100)
-    assert sprite_invalid["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID}
-    assert not sprite_invalid["dirty"] and before == after
-    assert "找不到 SpriteFrame" in sprite_invalid["error"]
-
-    sprite_cleared, _, _ = run(args.exe, "sprite_frame_input_clear",
-        sprite_field + clear_text(60, "12:/_spriteFrame"), frames=100)
-    assert sprite_cleared["document"][12]["_spriteFrame"] is None
-    assert sprite_cleared["dirty"]
-
-    sprite_open = [{"frame": 2, "op": "scroll", "y": 3000}] + click(4, "12:/_spriteFrame:choose") + click(100, "asset-choice:" + SPRITE_UUID)
+    sprite_picker = click(6, sprite_field + ":choose")
+    sprite_open = sprite_picker + click(100, "asset-choice:" + SPRITE_UUID)
     pending_actions = sprite_open + click(102, "reference-details") + copy_text(106, "reference-pending")
-    pending, before, after = run(args.exe, "sprite_pending", pending_actions, inspect=1, frames=120)
+    pending, before, after = sprite_case("sprite_pending", pending_actions)
     assert pending["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID} and not pending["dirty"] and before == after
     assert pending["pickerPreview"]["active"] and pending["pickerPreview"]["width"] == 48
     assert "reference-preview" in pending["controls"]
@@ -395,7 +403,7 @@ def main():
     assert pending["referenceLog"] == expected_log
     for scale in [1, 1.5, 2]:
         log_actions = sprite_open + click(102, "reference-details") + click(108, "reference-copy")
-        log, before, after = run(args.exe, f"sprite_hover_log_{scale}", log_actions, scale=scale, frames=120)
+        log, before, after = sprite_case(f"sprite_hover_log_{scale}", log_actions, scale=scale)
         assert log["referenceLog"] == expected_log and log["clipboard"] == expected_log
         assert log["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID}
         assert not log["dirty"] and before == after
@@ -406,13 +414,14 @@ def main():
         assert controls["reference-confirm"][2] < controls["reference-close"][0]
         assert controls["reference-close"][1] == controls["reference-confirm"][1]
         assert controls["reference-log"][3] <= controls["reference-close"][1]
-    confirmed, before, after = run(args.exe, "sprite_pending_confirm", sprite_open + click(104, "reference-confirm"), inspect=1, frames=120)
+    confirmed, before, after = sprite_case("sprite_pending_confirm", sprite_open + click(104, "reference-confirm"))
     assert confirmed["document"][12]["_spriteFrame"] == {"__uuid__": SPRITE_UUID} and confirmed["dirty"]
-    closed, before, after = run(args.exe, "sprite_pending_close", sprite_open + click(104, "reference-close"), inspect=1, frames=120)
+    closed, before, after = sprite_case("sprite_pending_close", sprite_open + click(104, "reference-close"))
     assert closed["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID} and not closed["dirty"] and before == after
-    cleared, before, after = run(args.exe, "sprite_pending_clear", [{"frame": 2, "op": "scroll", "y": 3000}] + click(4, "12:/_spriteFrame:choose") + click(100, "reference-clear"), inspect=1, frames=120)
+    sprite_clear = sprite_picker + click(100, "reference-clear")
+    cleared, before, after = sprite_case("sprite_pending_clear", sprite_clear)
     assert cleared["document"][12]["_spriteFrame"] == {"__uuid__": INITIAL_SPRITE_UUID} and not cleared["dirty"]
-    cleared_confirmed, _, _ = run(args.exe, "sprite_clear_confirmed", [{"frame": 2, "op": "scroll", "y": 3000}] + click(4, "12:/_spriteFrame:choose") + click(100, "reference-clear") + click(104, "reference-confirm"), inspect=1, frames=120)
+    cleared_confirmed, _, _ = sprite_case("sprite_clear_confirmed", sprite_clear + click(104, "reference-confirm"))
     assert cleared_confirmed["document"][12]["_spriteFrame"] is None and cleared_confirmed["dirty"]
 
     arrays, before, after = run(args.exe, "lua_array", [{"frame": 2, "op": "scroll", "y": 2000}] +
@@ -713,10 +722,12 @@ def run_wheel_tests(args):
         ("int_overflow", -9223372036854775808, -1, -9223372036854775808, True),
         ("negative", 0, -1, -1, False),
     ]:
-        data = fixture(); data[1]["_components"] = []; data[1]["customNumber"] = current
+        data = fixture(); data[1]["_components"] = [ref(13)]
+        data.append({"__type__": "CustomCounter", "node": ref(1), "_enabled": True, "customNumber": current})
+        target = "13:/customNumber"
         integer, _, _ = run(args.exe, "wheel_" + name,
-            click(2, "1:/customNumber") + wheel(5, "1:/customNumber", ticks), data=data)
-        assert integer["document"][1]["customNumber"] == expected and bool(integer["error"]) == overflow
+            click(2, "1:section") + click(5, target) + wheel(8, target, ticks), data=data)
+        assert integer["document"][13]["customNumber"] == expected and bool(integer["error"]) == overflow
 
     for name, type_name, key, start, ticks, fast, expected in [
         ("progress", "cc.ProgressBar", "_N$progress", 0.5, 1, False, 0.6),
@@ -735,13 +746,15 @@ def run_wheel_tests(args):
         result, _, _ = run(args.exe, "wheel_" + name, actions + wheel(8, target, ticks), data=data)
         assert result["document"][13][key] == expected and not result["error"], result
 
-    data = fixture(); data[1]["_components"] = [ref(13)]
-    data.append({"__type__": "cc.Sprite", "node": ref(1), "_enabled": True, "_type": 3,
-                 "_fillCenter": {"__type__": "cc.Vec2", "x": 0.5, "y": 0.5}})
-    target = "13:/_fillCenter/x"
-    centered, _, _ = run(args.exe, "wheel_fill_center", [{"frame": 2, "op": "scroll", "y": 300}] +
-        click(5, target) + wheel(8, target, 1), data=data)
-    assert centered["document"][13]["_fillCenter"]["x"] == 0.6 and not centered["error"]
+    for fill_type, mode, expected in [(0, "horizontal", 0.5), (1, "vertical", 0.5), (2, "radial", 0.6)]:
+        data = fixture(); data[1]["_components"] = [ref(13)]
+        data.append({"__type__": "cc.Sprite", "node": ref(1), "_enabled": True, "_type": 3, "_fillType": fill_type,
+                     "_fillCenter": {"__type__": "cc.Vec2", "x": 0.5, "y": 0.5}})
+        target = "13:/_fillCenter/x"
+        centered, _, _ = run(args.exe, "wheel_fill_center_" + mode, [{"frame": 2, "op": "scroll", "y": 300}] +
+            click(5, target) + wheel(8, target, 1), data=data)
+        assert "13:/_fillCenter:label" in centered["controls"] and target in centered["controls"], mode
+        assert centered["document"][13]["_fillCenter"]["x"] == expected and not centered["error"], mode
 
     for name, text, ticks, fast, expected, absolute in [
         ("pixels", "-2.5px", 1, False, -1.5, True),
@@ -963,7 +976,7 @@ def run_widget_tests(args):
     extra_data = widget_fixture()
     extra_data[3]["customNote"] = "kept"
     extra, before, after = run(args.exe, "widget_unknown_field", widget_scroll, inspect=8, data=extra_data)
-    assert "3:/customNote" in extra["controls"] and before == after
+    assert "3:/customNote" not in extra["controls"] and extra["document"][3]["customNote"] == "kept" and before == after
     invalid_target_data = widget_fixture()
     invalid_target_data[3]["_target"] = ref(999)
     unresolved, before, after = run(args.exe, "widget_invalid_target", widget_scroll,

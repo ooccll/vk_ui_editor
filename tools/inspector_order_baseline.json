@@ -605,7 +605,7 @@
       }
     },
     "project://packages/creator-luacpp-support/inspector/CCLuaRedpoint-inspector.js": {
-      "sha256": "0918eddda5e7a4f9106f977a933783c890eadba453c072d14d29c639ee0b49c8",
+      "sha256": "7a245a4d0a481f944ec38d7d631738435c027a7bc94f273fccacfedd03760542",
       "views": {
         "redPoint-inspector": {
           "fields": [

@@ -46,16 +46,26 @@ def main():
     label_order = ['_string', '_N$horizontalAlign', '_N$verticalAlign', '_fontSize', '_lineHeight',
                    '_N$overflow', '_N$file', '_N$fontFamily', '@enableBold', '@enableItalic',
                    '@enableUnderline', '_N$cacheMode', '_isSystemFontUsed',
-                   '_srcBlendFactor', '_dstBlendFactor', '_materials', '_writingMode']
-    label = case('label_horizontal', 'cc.Label', label_order + ['unknownZ', 'unknownA'],
-                 {'_string': '文字属性顺序', 'unknownZ': 7, 'unknownA': 9})
-    assert_hidden(label, 2, ['_columnDirection', '_spacingX', '_enableWrapText', '_underlineHeight', '_actualFontSize'])
+                   '_srcBlendFactor', '_dstBlendFactor', '_materials']
+    stored = {'_columnDirection': 1, '_verticalCharacterSpacing': 7, '_verticalColumnSpacing': 9,
+              '_clampSize': 21, '_batchAsBitmap': True, 'unknownValue': 'keep'}
+    excluded = ['_writingMode', *stored]
+    label = case('label_horizontal', 'cc.Label', label_order, {'_writingMode': 0, **stored})
+    assert_hidden(label, 2, excluded + ['_spacingX', '_enableWrapText', '_underlineHeight', '_actualFontSize'])
     assert_order(label, 1, ['@position', '@rotation', '@scale', '_anchorPoint', '_contentSize', '_color', '_opacity'])
     for scale in [1, 1.5, 2]:
-        case(f'label_vertical_{scale}', 'cc.Label', label_order + ['_columnDirection', '_verticalCharacterSpacing',
-             '_verticalColumnSpacing', 'unknownZ', 'unknownA'],
-             {'_string': '文字属性顺序', '_writingMode': 1, 'unknownZ': 7, 'unknownA': 9}, scale=scale,
-             actions=gui.click(2, '1:section'))
+        vertical = case(f'label_vertical_{scale}', 'cc.Label', label_order, {'_writingMode': 1, **stored},
+                        scale=scale, actions=gui.click(2, '1:section'))
+        assert_hidden(vertical, 2, excluded)
+    for type_, visible, hidden in [
+        ('cc.Mask', ['_type', '_N$inverted'], ['_materials']),
+        ('cc.Camera', ['_depth'], ['_targetTexture']),
+        ('cc.ParticleSystem', ['_custom'], ['_materials']),
+        ('cc.Toggle', ['checkEvents'], ['clickEvents']),
+        ('cc.BlockInputEvents', [], ['legacySetting']),
+    ]:
+        panel = case('panel_fields_' + type_, type_, visible, {key: catalog[type_].get(key, 1) for key in hidden})
+        assert_hidden(panel, 2, hidden)
     shrink_label = case('label_shrink', 'cc.Label', ['_actualFontSize', '_fontSize', '_N$overflow', '_enableWrapText',
                         '_N$fontFamily', '@enableUnderline', '_underlineHeight'],
                         {'_N$overflow': 2, '_actualFontSize': 32, '_styleFlags': 4})
@@ -147,7 +157,7 @@ def main():
     def layout_expected(kind, resize):
         # Explicit Cocos mode matrix; reject extra controls as well as missing ones.
         indices = {
-            0: [0, 1, 4, 5, 6, 7, 12],
+            0: [0, 1] + (list(range(4, 8)) if resize == 1 else []) + [12],
             1: [0, 1, 4, 5, 8, 11, 12],
             2: [0, 1, 6, 7, 9, 10, 12],
             3: [0, 1] + ([2] if resize == 2 else []) + list(range(3, 13)),
@@ -159,7 +169,10 @@ def main():
         assert_order(report, 2, expected)
         assert_hidden(report, 2, set(layout_keys) - set(expected))
         padding = [key for key in expected if 'padding' in key]
-        assert report['controls']['2:layout-padding'][1] < report['controls'][f'2:/{padding[0]}:label'][1]
+        if padding:
+            assert report['controls']['2:layout-padding'][1] < report['controls'][f'2:/{padding[0]}:label'][1]
+        else:
+            assert '2:layout-padding' not in report['controls']
         for key in padding:
             assert report['propertyLabels'][f'2:/{key}:label'] == key.removeprefix('_N$padding')
 
