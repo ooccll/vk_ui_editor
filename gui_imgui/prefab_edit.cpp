@@ -1,4 +1,5 @@
 #include "prefab_edit.h"
+#include "component_materials.h"
 #include "inspector_schema_data.h"
 #include "inspector_order_data.h"
 #include "cocos_clipboard.h"
@@ -13,6 +14,34 @@
 
 namespace inspector {
 namespace {
+bool nodeActiveInHierarchy(const ordered_json& objects, int nodeId) {
+    const int root = rootId(objects);
+    for (size_t count = 0; count < objects.size() && nodeId >= 0 && nodeId < int(objects.size()); ++count) {
+        const auto& node = objects[nodeId];
+        if (!isNode(node) || node.value("_active", ordered_json(true)) == false) return false;
+        if (nodeId == root) return true;
+        nodeId = parentNodeId(objects, nodeId);
+    }
+    return false;
+}
+
+void preloadMaterial(ordered_json& component, const char* uuid) {
+    // Respect stored aliases and all later slots when initializing an empty first slot.
+    bool found = false;
+    for (const char* key : {"_materials", "_N$materials", "materials"}) {
+        auto it = component.find(key);
+        if (it == component.end()) continue;
+        if (!it->is_null() && (!it->is_array() || (!it->empty() && !(*it)[0].is_null()))) return;
+        found = true;
+    }
+    const ordered_json material = {{"__uuid__", uuid}};
+    if (!found) component["_materials"] = ordered_json::array({material});
+    else for (const char* key : {"_materials", "_N$materials", "materials"}) {
+        auto it = component.find(key);
+        if (it != component.end()) (*it)[0] = material;
+    }
+}
+
 bool needsLabelStringAlias(const ordered_json& object) {
     return object.is_object() && object.value("__type__", "") == "cc.Label" &&
         !object.contains("_N$string") && object.contains("_string") && object["_string"].is_string();
@@ -500,13 +529,25 @@ ComponentPasteResult prepareComponentPaste(const EditDocument& document, int nod
 uint64_t EditDocument::objectToken(int id) const {
     return validObject(id) && id < int(objectTokens_.size()) ? objectTokens_[id] : 0;
 }
-void EditDocument::refreshObjectTokens(bool reset) {
+void EditDocument::refreshObjectTokens(bool reset, bool instantiate) {
     static std::atomic<uint64_t> serial{1};
-    if (reset) objectTokens_.clear();
+    if (reset) {
+        objectTokens_.clear();
+        pendingMaterialPreloads_.clear();
+    }
     objectTokens_.resize(doc.arr.size(), 0);
+    pendingMaterialPreloads_.erase(pendingMaterialPreloads_.lower_bound(int(doc.arr.size())), pendingMaterialPreloads_.end());
     for (int id = 0; id < int(doc.arr.size()); ++id) {
-        if (!validObject(id)) objectTokens_[id] = 0;
-        else if (!objectTokens_[id]) objectTokens_[id] = serial.fetch_add(1);
+        if (!validObject(id)) {
+            if (objectTokens_[id]) pendingMaterialPreloads_.erase(id);
+            objectTokens_[id] = 0;
+        } else if (!objectTokens_[id]) {
+            objectTokens_[id] = serial.fetch_add(1);
+            if (const auto* material = defaultMaterialUuid(objectType(doc.arr[id]))) {
+                if (!nodeActiveInHierarchy(doc.arr, nodeOfComponent(doc.arr, id))) pendingMaterialPreloads_.insert(id);
+                else if (instantiate) preloadMaterial(doc.arr[id], material);
+            }
+        }
     }
 }
 std::string EditDocument::copyComponent(int nodeId, int componentId, ComponentSnapshot& snapshot) const {
@@ -848,7 +889,7 @@ NodeMoveResult EditDocument::moveNode(int nodeId, int targetId, NodeMovePlacemen
         if (oldParent != newParent) next[nodeId]["_parent"] = mkRef(newParent);
         if (!validateNodeGraph(next, result.error) || next == doc.arr) return result;
         HistoryTransaction transaction(*this);
-        doc.arr = std::move(next); dirtyAll = true; updateDirty();
+        doc.arr = std::move(next); dirtyAll = true; updateDirty(oldParent != newParent);
         result.changed = true;
     } catch (const std::exception& e) { result.error = e.what(); }
     return result;
@@ -888,6 +929,7 @@ EditDocument EditDocument::stageNodes() const {
     next.doc = doc; next.saved = saved;
     next.identity_ = identity_; next.untitled_ = untitled_;
     next.objectTokens_ = objectTokens_;
+    next.pendingMaterialPreloads_ = pendingMaterialPreloads_;
     // 临时文档只用于构造候选结果，不创建每个节点的历史快照或发出编辑通知。
     next.historyDepth_ = 1;
     return next;
@@ -902,7 +944,17 @@ std::string EditDocument::applyAtomic(const std::function<std::string(EditDocume
         if (!error.empty()) return error;
         if (!validateNodeGraph(next.doc.arr, error)) return error;
     } catch (const std::exception& e) { return std::string("批量编辑无效：") + e.what(); }
-    if (next.doc.arr == doc.arr) return {};
+    if (next.doc.arr == doc.arr) {
+        // A batch can preload a renderer and then restore its original serialized values.
+        // Only consume the preload for instances that survived the batch.
+        for (auto it = pendingMaterialPreloads_.begin(); it != pendingMaterialPreloads_.end();) {
+            const int id = *it;
+            if (objectToken(id) == next.objectToken(id) && !next.pendingMaterialPreloads_.count(id))
+                it = pendingMaterialPreloads_.erase(it);
+            else ++it;
+        }
+        return {};
+    }
     HistoryTransaction transaction(*this);
     // 通知所有共享视图清除已删除对象，并更新 active 的预览覆盖状态。
     for (int id = 0; id < int(doc.arr.size()); ++id) {
@@ -913,18 +965,19 @@ std::string EditDocument::applyAtomic(const std::function<std::string(EditDocume
     }
     doc.arr = std::move(next.doc.arr);
     objectTokens_ = std::move(next.objectTokens_);
+    pendingMaterialPreloads_ = std::move(next.pendingMaterialPreloads_);
     refreshObjectTokens();
     modified = doc.arr != saved;
     dirtyNodeIds.clear(); dirtyAll = true; ++revision;
     return {};
 }
-NodeMoveResult EditDocument::commitNodeBatch(ordered_json next, const std::set<int>& removed) {
+NodeMoveResult EditDocument::commitNodeBatch(ordered_json next, const std::set<int>& removed, bool reparented) {
     NodeMoveResult result;
     if (!validateNodeGraph(next, result.error) || next == doc.arr) return result;
     HistoryTransaction transaction(*this);
     doc.arr = std::move(next);
     removedObjects.insert(removed.begin(), removed.end());
-    dirtyAll = true; updateDirty(); result.changed = true;
+    dirtyAll = true; updateDirty(reparented); result.changed = true;
     return result;
 }
 std::string EditDocument::canRemoveNodes(const std::vector<int>& ids) const {
@@ -1011,7 +1064,7 @@ NodeMoveResult EditDocument::moveNodes(const std::vector<int>& ids, int target, 
         children.insert(children.begin() + position++, mkRef(id));
         next[id]["_parent"] = mkRef(parent);
     }
-    return commitNodeBatch(std::move(next));
+    return commitNodeBatch(std::move(next), {}, true);
 }
 bool EditDocument::canStepNodes(const std::vector<int>& ids, int step) const {
     if (step != -1 && step != 1) return false;
@@ -1236,7 +1289,7 @@ void EditDocument::beginHistoryTransaction(uint64_t mergeGroup) {
         historyMergeGroup_ = mergeGroup;
         if (!mergeGroup) lastHistoryMergeGroup_ = 0;
         refreshObjectTokens();
-        historyBefore_ = {doc.arr, objectTokens_};
+        historyBefore_ = {doc.arr, objectTokens_, pendingMaterialPreloads_};
     }
     ++historyDepth_;
 }
@@ -1265,9 +1318,10 @@ bool EditDocument::restoreHistory(std::deque<HistoryState>& from, std::deque<His
     lastHistoryMergeGroup_ = 0;
     if (historyDepth_ || from.empty()) return false;
     auto target = std::move(from.back()); from.pop_back();
-    to.push_back({std::move(doc.arr), std::move(objectTokens_)});
+    to.push_back({std::move(doc.arr), std::move(objectTokens_), std::move(pendingMaterialPreloads_)});
     const auto& previous = to.back().objects;
     doc.arr = std::move(target.objects); objectTokens_ = std::move(target.tokens);
+    pendingMaterialPreloads_ = std::move(target.pendingMaterialPreloads);
     for (int id = 0; id < int(previous.size()); ++id) {
         if (previous[id].is_object() && !validObject(id)) removedObjects.insert(id);
         if (isNode(previous[id]) && validObject(id) && isNode(doc.arr[id]) &&
@@ -1285,7 +1339,7 @@ bool EditDocument::restoreHistory(std::deque<HistoryState>& from, std::deque<His
 }
 bool EditDocument::undo() { return restoreHistory(undoHistory_, redoHistory_); }
 bool EditDocument::redo() { return restoreHistory(redoHistory_, undoHistory_); }
-void EditDocument::updateDirty() {
+void EditDocument::updateDirty(bool hierarchyActivated) {
     // New tables may reference new variables after unlinking; trace from existing records.
     if (doc.arr.size() > saved.size()) {
         std::vector<bool> live(doc.arr.size(), false);
@@ -1303,8 +1357,18 @@ void EditDocument::updateDirty() {
         }
         while (doc.arr.size() > saved.size() && !live[doc.arr.size() - 1]) doc.arr.erase(doc.arr.end() - 1);
     }
+    refreshObjectTokens(false, true);
+    if (hierarchyActivated) {
+        for (auto it = pendingMaterialPreloads_.begin(); it != pendingMaterialPreloads_.end();) {
+            const int id = *it;
+            if (nodeActiveInHierarchy(doc.arr, nodeOfComponent(doc.arr, id))) {
+                preloadMaterial(doc.arr[id], defaultMaterialUuid(objectType(doc.arr[id])));
+                markDirtyId(id);
+                it = pendingMaterialPreloads_.erase(it);
+            } else ++it;
+        }
+    }
     modified = doc.arr != saved;
-    refreshObjectTokens();
     ++revision;
 }
 void EditDocument::markDirtyId(int id) {
@@ -1529,7 +1593,7 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         if (id < int(saved.size()) && property.name == "font" && v.is_null() && !saved[id].contains("_isSystemFontUsed")) o.erase("_isSystemFontUsed");
     }
     markDirtyId(id);
-    updateDirty();
+    updateDirty(k == "_active" && v == true);
     return "";
 }
 std::string EditDocument::setTextDuringEdit(int id, const std::string& pointer, const std::string& value, uint64_t& session) {

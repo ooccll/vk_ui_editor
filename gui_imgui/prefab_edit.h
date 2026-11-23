@@ -195,13 +195,14 @@ public:
     void markDirtyAll() { dirtyAll = true; }
 private:
     EditDocument stageNodes() const;
-    NodeMoveResult commitNodeBatch(ordered_json next, const std::set<int>& removed = {});
+    NodeMoveResult commitNodeBatch(ordered_json next, const std::set<int>& removed = {}, bool reparented = false);
     std::string identity_;
     bool untitled_ = false;
     NodePasteResult pasteNodeSnapshotsAt(int parentId, const std::vector<NodeSnapshot>& snapshots, int afterNodeId);
     struct HistoryState {
         ordered_json objects;
         std::vector<uint64_t> tokens;
+        std::set<int> pendingMaterialPreloads;
     };
     static constexpr size_t kHistoryLimit = 100;
     std::deque<HistoryState> undoHistory_, redoHistory_;
@@ -213,8 +214,10 @@ private:
     void clearHistory();
     bool restoreHistory(std::deque<HistoryState>& from, std::deque<HistoryState>& to);
     std::vector<uint64_t> objectTokens_;
-    void refreshObjectTokens(bool reset = false);
-    void updateDirty();
+    // Only instances which have never reached an active node need Creator's __preload.
+    std::set<int> pendingMaterialPreloads_;
+    void refreshObjectTokens(bool reset = false, bool instantiate = false);
+    void updateDirty(bool hierarchyActivated = false);
     // 把「被修改对象 id」折算成拥有它的节点 id 记入 dirtyNodeIds；无法定位则置 dirtyAll。
     void markDirtyId(int id);
 };

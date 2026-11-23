@@ -69,6 +69,8 @@ def main():
     outline, before, after = run("outline_dependency", choose("cc.LabelOutline"))
     assert [o["__type__"] for o in outline["document"][3:]] == ["cc.Label", "cc.LabelOutline"]
     assert outline["document"][1]["_components"] == [ui.ref(3), ui.ref(4)]
+    sprite_material = [{"__uuid__": "eca5d2f2-8ef6-41c2-bbe6-f9c79d09c432"}]
+    assert outline["document"][3]["_materials"] == sprite_material
     assert outline["dirty"] and before == after and outline["selected"] == 1 and "component-search" not in outline["controls"]
     assert "4:/_width" in outline["controls"] and outline["inspectorScroll"] > 0
     edited, before, after = run("outline_saved", choose("cc.LabelOutline") +
@@ -77,14 +79,18 @@ def main():
 
     label, before, after = run("label_created", choose("cc.Label"))
     assert label["document"][3]["_string"] == label["document"][3]["_N$string"] and before == after
+    assert label["document"][3]["_materials"] == sprite_material
+    assert label["propertyLabels"]["3:/_materials/0:value"] == "builtin-2d-sprite"
     label_saved, before, after = run("label_chinese_saved", choose("cc.Label") +
                                     ui.text_edit(22, "3:/_string", "火锅可以食用了", False) +
                                     ui.click(32, "save"), frames=42)
     saved_label = json.loads(after)
     assert saved_label[3]["_string"] == saved_label[3]["_N$string"] == "火锅可以食用了"
+    assert saved_label[3]["_materials"] == sprite_material
     assert not label_saved["dirty"] and before != after
     label_reloaded, before, after = run("label_chinese_reloaded", data=saved_label)
     assert label_reloaded["document"][3]["_N$string"] == "火锅可以食用了" and before == after
+    assert label_reloaded["document"][3]["_materials"] == sprite_material
 
     legacy = fixture()
     legacy[1]["_components"] = [ui.ref(3)]

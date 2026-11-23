@@ -1,4 +1,5 @@
 #include "inspector.h"
+#include "component_materials.h"
 #include "inspector_visibility.h"
 #include "ui_widgets.h"
 #include "imgui_internal.h"
@@ -1550,6 +1551,7 @@ std::string Inspector::referenceName(const ordered_json& v) const {
     }
     if (v.is_object() && v.contains("__uuid__") && v["__uuid__"].is_string()) {
         const auto uuid = v["__uuid__"].get<std::string>();
+        if (const char* name = builtinMaterialName(uuid)) return name;
         if (catalog_ && catalog_->ready) {
             std::lock_guard<std::mutex> lock(catalog_->mutex);
             for (const auto& c : catalog_->choices) if (c.uuid == uuid) return displayPath(c.name);
@@ -1559,7 +1561,6 @@ std::string Inspector::referenceName(const ordered_json& v) const {
         if (const auto* frame = index->resolveSpriteFrame(uuid)) return displayPath(frame->sprite);
         const auto file = index->resolvePath(uuid);
         if (!file.empty()) return u8path(file).filename().u8string();
-        if (uuid == "eca5d2f2-8ef6-41c2-bbe6-f9c79d09c432") return "builtin-sprite-material";
         return uuid;
     }
     return v.dump();
@@ -2261,6 +2262,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
         }
         if (fallbackTips && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", display.c_str());
         record(fieldId(id, path));
+        propertyLabels[fieldId(id, path) + ":value"] = display;
         if (hasAnimationButton) {
             ImGui::SameLine();
             const bool canPlay = animationRow->available &&

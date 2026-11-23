@@ -252,6 +252,86 @@ void labelSerializationChecks(const fs::path& folder) {
           reloaded.doc.arr[added]["_string"] == "新建中文文本" && reloaded.doc.arr[added]["_N$string"] == "新建中文文本",
           "new Label Chinese text survives save and reload with Creator serialization key");
 }
+
+void materialInitializationChecks(const fs::path& folder) {
+    // First material slots from Creator 2.4.9's Add Component command on active nodes.
+    const char* sprite = "eca5d2f2-8ef6-41c2-bbe6-f9c79d09c432";
+    const char* unlit = "2a296057-247c-4a1c-bbeb-0548b6c98650";
+    const std::pair<const char*, const char*> defaults[] = {
+        {"cc.Label", sprite}, {"cc.Sprite", sprite}, {"cc.Mask", sprite}, {"cc.MotionStreak", sprite},
+        {"cc.ParticleSystem", sprite}, {"dragonBones.ArmatureDisplay", sprite},
+        {"cc.Graphics", "a153945d-2511-4c14-be7b-05d242f47d57"},
+        {"sp.Skeleton", "7afd064b-113f-480e-b793-8817d19f63c3"},
+        {"cc.MeshRenderer", unlit}, {"cc.SkinnedMeshRenderer", unlit},
+    };
+    auto original = fixture();
+    original[6]["_active"] = true;
+    original[2]["_materials"] = ordered_json::array(); // Existing active Label with no materials.
+    const auto path = folder / "component_materials.prefab";
+    std::string error;
+    check(writeFileBin(path, dumpPrefab(original), error), "write render component fixture");
+    EditDocument d;
+    check(d.load(path).empty() && d.doc.arr == original, "opening a prefab preserves existing material slots");
+    for (const auto& [type, uuid] : defaults) {
+        const auto expected = ordered_json::array({ordered_json{{"__uuid__", uuid}}});
+        int id = -1;
+        d.discard();
+        check(d.addComponent(6, type, &id).empty() && d.doc.arr[id].at("_materials") == expected, type);
+        check(d.doc.arr[2] == original[2], "adding a sibling renderer preserves unrelated material slots");
+
+        d.discard();
+        check(d.set(1, "/_active", false).empty() && d.addComponent(6, type, &id).empty(), type);
+        check(d.doc.arr[id].at("_materials") == ordered_json::array(), "an inactive ancestor defers material creation");
+        check(d.set(1, "/_active", true).empty() && d.doc.arr[id].at("_materials") == expected, type);
+    }
+
+    d.discard();
+    int id = -1;
+    const ordered_json custom{{"__uuid__", "99000000-0000-4000-8000-000000000001"}};
+    const ordered_json tail{{"__uuid__", "99000000-0000-4000-8000-000000000002"}};
+    const auto deferred = ordered_json::array({nullptr, tail});
+    const auto filled = ordered_json::array({ordered_json{{"__uuid__", sprite}}, tail});
+    check(d.set(1, "/_active", false).empty() && d.addComponent(6, "cc.Label", &id).empty() &&
+          d.set(id, "/_enabled", false).empty() && d.set(id, "/_materials", deferred).empty(),
+          "prepare a disabled renderer with an empty first slot and a custom second slot");
+    check(d.save().empty() && d.load(path).empty() && d.doc.arr[id].at("_materials") == deferred,
+          "saving and reopening an inactive branch preserves the uninitialized slot");
+    const auto before = d.doc.arr;
+    check(d.set(1, "/_active", true).empty() && d.doc.arr[id].at("_materials") == filled,
+          "node preload fills only slot zero even for a disabled renderer");
+    const auto after = d.doc.arr;
+    check(d.undo() && d.doc.arr == before && d.redo() && d.doc.arr == after,
+          "undo and redo activation with material initialization as one edit");
+    const auto assigned = ordered_json::array({custom, tail});
+    check(d.set(1, "/_active", false).empty() && d.set(id, "/_materials", assigned).empty() &&
+          d.set(1, "/_active", true).empty() && d.doc.arr[id].at("_materials") == assigned,
+          "activation preserves an explicitly assigned first material and all remaining slots");
+    check(d.set(id, "/_materials", ordered_json::array()).empty() && d.set(1, "/_active", false).empty() &&
+          d.set(1, "/_active", true).empty() && d.doc.arr[id].at("_materials").empty(),
+          "reactivation preserves slots cleared after the first preload");
+    check(d.set(6, "/_active", false).empty(), "disable branch for reparenting");
+    const auto child = d.createNode(6);
+    check(child.error.empty() && d.addComponent(child.nodeId, "cc.Label", &id).empty() &&
+          d.doc.arr[id].at("_materials").empty(), "a new child under a disabled parent defers preload");
+    check(d.moveNodes({child.nodeId}, 1, inspector::NodeMovePlacement::AsChild).changed &&
+          d.doc.arr[id].at("_materials")[0].at("__uuid__") == sprite, "moving a branch activates its renderers");
+    check(d.undo() && d.doc.arr[id].at("_materials").empty() &&
+          d.applyAtomic([&](EditDocument& staged) {
+              return staged.moveNode(child.nodeId, 1, inspector::NodeMovePlacement::AsChild).error;
+          }).empty() && d.doc.arr[id].at("_materials")[0].at("__uuid__") == sprite,
+          "undo restores the pending preload for a subsequent atomic move");
+    check(d.undo(), "restore the inactive branch before an atomic activation cycle");
+    const auto inactive = d.doc.arr;
+    const auto revision = d.revision;
+    check(d.applyAtomic([&](EditDocument& staged) {
+        auto error = staged.set(6, "/_active", true);
+        if (error.empty()) error = staged.set(id, "/_materials", ordered_json::array());
+        if (error.empty()) error = staged.set(6, "/_active", false);
+        return error;
+    }).empty() && d.doc.arr == inactive && d.revision == revision, "a net-zero activation cycle does not dirty the prefab");
+    check(d.set(6, "/_active", true).empty() && d.doc.arr[id].at("_materials").empty(),
+          "a net-zero batch retains the first activation of the same renderer");
+}
 }
 int main() {
     try {
@@ -259,6 +339,7 @@ int main() {
         const fs::path folder = u8path("tests/out/inspector_model");
         fs::create_directories(folder);
         labelSerializationChecks(folder);
+        materialInitializationChecks(folder);
         const fs::path path = folder / u8path("编辑测试.prefab");
         const auto original = fixture();
         std::string source = dumpPrefab(original), error;
