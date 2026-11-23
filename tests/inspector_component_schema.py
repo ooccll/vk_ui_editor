@@ -109,6 +109,10 @@ properties: {unresolved: {default: createRuntimeValue()}}});
     assert all(not f.get('type', '').startswith('.') for c in shipped_classes.values() for f in c['fields'])
     blend = next(f for f in shipped_classes['cc.Sprite']['fields'] if f['name'] == 'srcBlendFactor')
     assert blend['enum']['SRC_ALPHA'] == 770
+    button_defaults = next(c["defaults"] for c in shipped_catalog if c["type"] == "cc.Button")
+    button_fields = {f["key"]: f for f in shipped_classes["cc.Button"]["fields"]}
+    for key, expected in {"duration": 0.1, "zoomScale": 0.9}.items():
+        assert button_defaults[key] == button_fields[key]["default"] == expected, key
     particle_defaults = next(c["defaults"] for c in shipped_catalog if c["type"] == "cc.ParticleSystem")
     particle_fields = {f["key"]: f for f in shipped_classes["cc.ParticleSystem"]["fields"]}
     for key, rgba in {"_startColor": (255, 255, 255, 255), "_endColor": (255, 255, 255, 0),
