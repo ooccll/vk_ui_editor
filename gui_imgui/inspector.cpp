@@ -89,6 +89,9 @@ float luaVariableNameOffset(size_t count, float scale) {
 bool luaTableMemberList(const std::string& ownerType, const std::string& path) {
     return ownerType == "cc.LuaVariableTable" && path == "/luaVariableTable";
 }
+float propertyRowIndent(const std::string& ownerType, const std::string& arrayPath, int depth, float scale) {
+    return luaTableMemberList(ownerType, arrayPath) ? ImGui::GetStyle().IndentSpacing : depth * 8.0f * scale;
+}
 bool luaVariableList(const std::string& ownerType, const std::string& path) {
     return (ownerType == "cc.LuaBind" && path == "/variables") || luaTableMemberList(ownerType, path);
 }
@@ -2003,10 +2006,10 @@ void Inspector::drawLuaBindingHeaders(int id, const std::string& path, size_t co
         record(key); propertyLabels[key] = caption;
     }
 }
-void Inspector::drawArrayFooter(int id, const std::string& path, const Property& p, size_t count) {
+void Inspector::drawArrayFooter(int id, const std::string& path, const Property& p, size_t count, int depth) {
     ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
-    if (luaTableMemberList(objectType(document_->doc.arr[id]), path))
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetStyle().IndentSpacing);
+    const float indent = propertyRowIndent(objectType(document_->doc.arr[id]), path, depth, scale_);
+    if (indent) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3 * scale_, ImGui::GetStyle().ItemSpacing.y));
     ImGui::BeginDisabled(p.readOnly);
     ImGui::AlignTextToFramePadding();
@@ -2179,7 +2182,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
     }
     const bool fallbackTips = objectType(document_->doc.arr[id]) != "cc.Widget";
     ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
-    const float indent = luaTableMemberList(ownerType, arrayPath) ? ImGui::GetStyle().IndentSpacing : depth * 8.0f * scale_;
+    const float indent = propertyRowIndent(ownerType, arrayPath, depth, scale_);
     if (indent) ImGui::Indent(indent);
     if (removeIndex >= 0) {
         ImGui::BeginDisabled(p.readOnly);
@@ -2375,7 +2378,7 @@ void Inspector::drawValue(int id, const std::string& path, const Property& p, co
             }
         }
         if (useArrayFooter && (v.is_array() || (p.array && v.is_null())))
-            drawArrayFooter(id, path, p, v.is_array() ? v.size() : 0);
+            drawArrayFooter(id, path, p, v.is_array() ? v.size() : 0, animationClipList ? depth + 1 : 0);
         ImGui::EndDisabled();
     }
     ImGui::PopID();

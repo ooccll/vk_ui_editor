@@ -42,6 +42,8 @@ def assert_footer(report, component, count):
     assert previous[3] <= min(add[1], number[1]) and max(add[3], number[3]) <= following[1]
     assert add[2] <= number[0] and max(add[1], number[1]) < min(add[3], number[3])
     assert add[0] < controls[prefix + ":label"][0]
+    for index in range(count):
+        assert add[0] == controls[f"{prefix}/{index}:remove"][0]
     assert report["propertyLabels"][prefix + ":count"] == str(count)
 
 
@@ -104,6 +106,7 @@ def main():
     empty = run_case(args.exe.resolve(), "empty", prefab, remove_both, 22)
     assert empty["document"][4]["_clips"] == []
     assert_footer(empty, 4, 0)
+    assert empty["controls"]["4:/_clips:add"][0] == controls["4:/_clips/0:remove"][0]
 
     added = run_case(args.exe.resolve(), "add_first", prefab, remove_both + hover_click(22, "4:/_clips:add"), 28)
     assert added["document"][4]["_clips"] == [None]

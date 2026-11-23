@@ -329,7 +329,7 @@ private:
     void drawTextColorPresets(int id, const std::string& path, const ordered_json& value);
     void drawLuaBindingHeaders(int id, const std::string& path, size_t count,
                                const char* nameCaption, const char* valueCaption, bool group = false);
-    void drawArrayFooter(int id, const std::string& path, const Property& property, size_t count);
+    void drawArrayFooter(int id, const std::string& path, const Property& property, size_t count, int depth = 0);
     void drawLuaBindingRow(int id, const std::string& path, const Property& property,
                           int bindingId, int index, const std::string& arrayPath);
     void drawSpriteFrameReference(int id, const std::string& path, const Property& property,
