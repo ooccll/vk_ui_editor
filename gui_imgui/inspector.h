@@ -70,6 +70,7 @@ struct AssetCatalog {
     std::atomic<bool> ready{false};
     std::atomic<bool> canceled{false};
     std::vector<AssetChoice> choices;
+    std::map<std::string, bool> bitmapFontByUuid;
     std::map<std::string, std::string> fontFamilies;
     std::string error;
 };
@@ -318,6 +319,7 @@ private:
     void drawPasteComponents(int nodeId);
     void drawRemoveComponent(int nodeId);
     void drawProperties(int id, int depth = 0);
+    bool labelUsesBitmapFont(const ordered_json& label, const std::vector<Property>& fields);
     void drawSkew(int id, int depth);
     void drawWidget(int id);
     void drawSfx(int id);

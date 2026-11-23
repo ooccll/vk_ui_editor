@@ -26,8 +26,7 @@ module.exports = Dependency;
 import Base from './base';
 const Mode = require('./enum').Mode;
 cc.ShapeMixin = cc.Class({properties: {_size: cc.size(12, 8), _color: cc.Color.WHITE}});
-const Sample = cc.Class({name: 'cc.Sample', extends: Base, mixins: [cc.ShapeMixin],
-editor: CC_EDITOR && {menu: 'UI/Sample', requireComponent: require('./dependency')}, properties: {
+const sampleProperties = {
 mode: {default: Mode.ON, type: Mode, notify() {}},
 _hidden: {default: 8, serializable: false}, _old: undefined,
 _title: {default: '旧字段文字', formerlySerializedAs: '_N$title'},
@@ -35,7 +34,9 @@ title: {get() {return this._title;}, set(v) {this._title = v;}},
 _ignored: {default: 'runtime', formerlySerializedAs: '_N$ignored', serializable: false},
 _amount: 4, amount: {get() {if(this._runtime) return this._runtime.get(); return this._amount;}, set(v){this._amount=v;}},
 data: {default: () => [cc.v2(1, 2), cc.v2(3, 4)]}
-}});
+};
+const Sample = cc.Class({name: 'cc.Sample', extends: Base, mixins: [cc.ShapeMixin],
+editor: CC_EDITOR && {menu: 'UI/Sample', requireComponent: require('./dependency')}, properties: sampleProperties});
 throw new Error('Must not execute engine source');
 """,
         "decorated.js": """
@@ -108,6 +109,12 @@ properties: {unresolved: {default: createRuntimeValue()}}});
     assert all(not f.get('type', '').startswith('.') for c in shipped_classes.values() for f in c['fields'])
     blend = next(f for f in shipped_classes['cc.Sprite']['fields'] if f['name'] == 'srcBlendFactor')
     assert blend['enum']['SRC_ALPHA'] == 770
+    particle_defaults = next(c["defaults"] for c in shipped_catalog if c["type"] == "cc.ParticleSystem")
+    particle_fields = {f["key"]: f for f in shipped_classes["cc.ParticleSystem"]["fields"]}
+    for key, rgba in {"_startColor": (255, 255, 255, 255), "_endColor": (255, 255, 255, 0),
+                      "_startColorVar": (0, 0, 0, 0), "_endColorVar": (0, 0, 0, 0)}.items():
+        expected = {"__type__": "cc.Color", **dict(zip("rgba", rgba))}
+        assert particle_defaults[key] == particle_fields[key]["default"] == expected
     label_defaults = next(c["defaults"] for c in shipped_catalog if c["type"] == "cc.Label")
     assert label_defaults["_string"] == label_defaults["_N$string"] == ""
     label_fields = [f for f in shipped_classes["cc.Label"]["fields"] if f["key"] in ("_string", "_N$string")]

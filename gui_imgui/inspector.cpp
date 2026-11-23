@@ -1,4 +1,5 @@
 #include "inspector.h"
+#include "inspector_visibility.h"
 #include "ui_widgets.h"
 #include "imgui_internal.h"
 #include "asset_index.h"
@@ -174,7 +175,7 @@ std::string assetType(const ordered_json& meta, const fs::path& file) {
     if (it != types.end()) return it->second;
     const auto ext = lower(file.extension().u8string());
     if (ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".otc") return "cc.TTFFont";
-    if (ext == ".fnt") return "cc.BitmapFont";
+    if (ext == ".fnt" || ext == ".labelatlas") return "cc.BitmapFont";
     if (ext == ".mtl" || ext == ".material") return "cc.Material";
     if (ext == ".anim") return "cc.AnimationClip";
     if (ext == ".prefab") return "cc.Prefab";
@@ -1501,6 +1502,7 @@ void Inspector::ensureCatalog() {
             return a.name != b.name ? a.name < b.name : a.path < b.path;
         });
         for (auto& c : choices) {
+            if (fontType(c.type)) catalog->bitmapFontByUuid.emplace(c.uuid, c.type == "cc.BitmapFont");
             c.source = displayPath(u8path(c.path).lexically_relative(u8path(paths.projectRoot) / "assets").u8string());
             c.searchText = lower(displayPath(c.name + " " + c.path + " " + c.uuid));
         }
@@ -2723,10 +2725,37 @@ void Inspector::drawSkew(int id, int depth) {
     ImGui::PopStyleColor(); ImGui::PopID();
 }
 
+bool Inspector::labelUsesBitmapFont(const ordered_json& label, const std::vector<Property>& fields) {
+    if (pr::textUsesSystemFont(label)) return false;
+    const auto font = inspectorFieldValue(label, fields, "font");
+    const int id = refId(font);
+    if (document_->validObject(id))
+        return isAssignable(objectType(document_->doc.arr[id]), "cc.BitmapFont");
+    const auto uuid = pr::strOr(pr::member(font, "__uuid__"), "");
+    if (!uuid.empty()) {
+        auto index = displayIndex_.lock();
+        if (!index) index = pr::AssetIndex::peekReadyForPrefab(prefabPath_);
+        if (index) {
+            const auto path = index->resolvePath(uuid);
+            if (!path.empty()) return assetType(nullptr, u8path(path)) == "cc.BitmapFont";
+        }
+        // LabelAtlas may be a subasset, so its importer in the catalog identifies it.
+        if (!catalog_) ensureCatalog();
+        if (catalog_->ready) {
+            const auto found = catalog_->bitmapFontByUuid.find(uuid);
+            if (found != catalog_->bitmapFontByUuid.end()) return found->second;
+        }
+    }
+    return pr::numOr(pr::member(label, "_bmFontOriginalSize"), 0) > 0;
+}
+
 void Inspector::drawProperties(int id, int depth) {
     if (!document_->validObject(id)) return;
     const auto& o = document_->doc.arr[id];
     const auto type = objectType(o);
+    auto fields = properties(o);
+    const bool bitmapFont = type == "cc.Label" && labelUsesBitmapFont(o, fields);
+    filterInspectorFields(fields, o, document_->doc.arr, type, bitmapFont);
     const bool isButton = isAssignable(type, "cc.Button");
     ordered_json transition;
     bool showAutoGrayEffect = true;
@@ -2742,17 +2771,16 @@ void Inspector::drawProperties(int id, int depth) {
         showGrayMaterials = showAutoGrayEffect && propertyValue(o, propertyFor(o, "enableAutoGrayEffect")) == true;
     }
     bool layoutPaddingHeader = false;
-    for (auto p : properties(o)) {
+    for (auto& p : fields) {
         if (!layoutPropertyVisible(o, p)) continue;
-        if (objectType(o) == "cc.Node") {
+        if (type == "cc.Node") {
             if (p.name == "skewX") { drawSkew(id, depth); continue; }
             if (p.name == "skewY" || p.name == "is3DNode") continue;
         }
-        if (objectType(o) == "cc.Node" && p.name == "groupIndex" && groups_.is_object()) p.enums = groups_;
+        if (type == "cc.Node" && p.name == "groupIndex" && groups_.is_object()) p.enums = groups_;
         const auto key = storageKey(o, p);
         if (p.name == "columnDirection" || p.name == "verticalCharacterSpacing" || p.name == "verticalColumnSpacing")
             if (o.value("_writingMode", 0) != 1) continue;
-        if (objectType(o) == "cc.Sprite" && p.name.rfind("fill", 0) == 0 && o.value("_type", 0) != 3) continue;
         if (isButton) {
             if (p.name == "enableAutoGrayEffect" && !showAutoGrayEffect) continue;
             if ((p.name == "normalMaterial" || p.name == "grayMaterial") && !showGrayMaterials) continue;
@@ -2762,7 +2790,7 @@ void Inspector::drawProperties(int id, int depth) {
             if (p.name == "duration" && transition != 1 && transition != 3) continue;
         }
         if (p.readOnly && propertyValue(o, p).is_null()) continue;
-        if (objectType(o) == "cc.Layout" && p.name.rfind("padding", 0) == 0 &&
+        if (type == "cc.Layout" && p.name.rfind("padding", 0) == 0 &&
             (p.name == "paddingLeft" || p.name == "paddingRight" ||
              p.name == "paddingTop" || p.name == "paddingBottom")) {
             if (!layoutPaddingHeader) {
@@ -2778,7 +2806,7 @@ void Inspector::drawProperties(int id, int depth) {
             drawValue(id, "/" + token(key), p, propertyValue(o, p), depth + 1);
             continue;
         }
-        if (objectType(o) == "cc.LuaBind" && (p.name == "variablesTable" || p.name == "constVariables")) {
+        if (type == "cc.LuaBind" && (p.name == "variablesTable" || p.name == "constVariables")) {
             ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
             const auto* table = ImGui::GetCurrentTable();
             const float y = ImGui::GetCursorScreenPos().y + 4 * scale_;
@@ -2789,7 +2817,9 @@ void Inspector::drawProperties(int id, int depth) {
             ImGui::TablePopBackgroundChannel();
             ImGui::Dummy(ImVec2(0, 8 * scale_ + thickness));
         }
-        drawValue(id, "/" + token(key), p, propertyValue(o, p), depth);
+        auto displayed = propertyValue(o, p);
+        if (type == "cc.ParticleSystem" && p.name == "custom") displayed = particleCustomEnabled(displayed);
+        drawValue(id, "/" + token(key), p, displayed, depth);
     }
 }
 void Inspector::referencePicker() {

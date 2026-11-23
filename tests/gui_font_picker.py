@@ -73,7 +73,7 @@ def data():
     return result
 
 
-OPEN = [{"frame": 2, "op": "scroll", "y": 650}] + ui.click(6, "2:/_N$file")
+OPEN = [{"frame": 2, "op": "scroll", "y": 400}] + ui.click(6, "2:/_N$file")
 
 
 def choose(name, start=40):
@@ -183,6 +183,9 @@ def main():
     unchanged(escaped, before, after)
     confirmed, before, after = run("font_confirm", choose("DigitB.fnt") + ui.click(100, "reference-confirm"))
     assert before == after and confirmed["dirty"] and confirmed["document"][2]["_N$file"] == {"__uuid__": resource_id("DigitB.fnt")}
+    vector_font, before, after = run("font_switch_to_vector", choose("A/Same.ttf") + ui.click(100, "reference-confirm"))
+    assert before == after and vector_font["document"][2]["_N$file"] == {"__uuid__": resource_id("A/Same.ttf")}
+    assert "2:/@enableBold:label" in vector_font["controls"] and "2:/_spacingX:label" not in vector_font["controls"]
     doubled, _, _ = run("font_double", ui.text_edit(40, "reference-search", resource_id("DigitB.fnt"), enter=False) +
         ui.click(54, "asset-choice:" + resource_id("DigitB.fnt")) + ui.click(56, "asset-choice:" + resource_id("DigitB.fnt")))
     assert doubled["dirty"] and not doubled["picker"]["open"]

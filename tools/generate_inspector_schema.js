@@ -15,6 +15,7 @@ for (let i = 2; i < process.argv.length; ++i) {
 const [engine, project] = positional;
 if (!engine) throw new Error('Usage: node tools/generate_inspector_schema.js <engine> [project] [--creator-resources <resources>] [--output <header>] [--order-output <header>] [--order-audit <json>]');
 const env = {
+  'cc.Vec2.ZERO': {__type__: 'cc.Vec2', x: 0, y: 0},
   'cc.Color.WHITE': {__type__: 'cc.Color', r: 255, g: 255, b: 255, a: 255},
   'cc.Color.BLACK': {__type__: 'cc.Color', r: 0, g: 0, b: 0, a: 255},
   'cc.Color.TRANSPARENT': {__type__: 'cc.Color', r: 0, g: 0, b: 0, a: 0},
@@ -42,7 +43,15 @@ function walk(n, fn) {
     else if (v && typeof v === 'object') walk(v, fn);
   }
 }
-function props(n) {
+function props(n, unit) {
+  // ParticleSystem declares its cc.Class property table as a module-level object.
+  if (n?.type === 'Identifier' && unit) {
+    for (const statement of unit.ast.body) {
+      if (statement.type !== 'VariableDeclaration') continue;
+      const decl = statement.declarations.find(d => d.id.name === n.name);
+      if (decl) return props(decl.init);
+    }
+  }
   if (n?.type === 'LogicalExpression') return props(n.right);
   const out = {};
   if (n?.type === 'ObjectExpression')
@@ -196,7 +205,7 @@ for (const u of units) walk(u.ast, n => {
   if (n.type !== 'CallExpression' || name(n.callee) !== 'cc.Class') return;
   const c = props(n.arguments[0]), t = resolveType.className(n, u);
   if (!t || typeof t !== 'string') return;
-  const raw = props(c.properties), fields = [], used = new Set();
+  const raw = props(c.properties, u), fields = [], used = new Set();
   for (const [field, decl] of Object.entries(raw)) addTip(t, field, value(props(decl).tooltip, u.vars));
   for (const [publicName, decl] of Object.entries(raw)) {
     if (publicName.startsWith('_')) continue;

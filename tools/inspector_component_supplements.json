@@ -9,6 +9,14 @@
     "cc.BlendFunc": {"_srcBlendFactor": 770, "_dstBlendFactor": 771},
     "cc.RigidBody": {"_type": 2}
   },
+  "constructorDefaults": {
+    "cc.ParticleSystem": {
+      "_startColor": {"__type__": "cc.Color", "r": 255, "g": 255, "b": 255, "a": 255},
+      "_startColorVar": {"__type__": "cc.Color", "r": 0, "g": 0, "b": 0, "a": 0},
+      "_endColor": {"__type__": "cc.Color", "r": 255, "g": 255, "b": 255, "a": 0},
+      "_endColorVar": {"__type__": "cc.Color", "r": 0, "g": 0, "b": 0, "a": 0}
+    }
+  },
   "omit": {"cc.LabelExt": ["writingMode", "columnDirection", "verticalCharacterSpacing", "verticalColumnSpacing", "verticalOverflow"]},
   "classes": {}
 }

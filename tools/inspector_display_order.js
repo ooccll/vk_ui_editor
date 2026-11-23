@@ -27,7 +27,7 @@ function build(units, classes, components, helpers) {
     const c = props(node.arguments[0]), type = resolveType.className(node, unit);
     if (!type) return;
     const editor = props(c.editor);
-    const raw = Object.entries(props(c.properties)).map(([key, decl]) => {
+    const raw = Object.entries(props(c.properties, unit)).map(([key, decl]) => {
       const attrs = props(decl), visible = value(attrs.visible, unit.vars);
       return {name: key, visible: visible !== false && (!key.startsWith('_') || !!attrs.visible)};
     });

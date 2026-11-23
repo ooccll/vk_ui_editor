@@ -135,7 +135,7 @@ function build(units, classes, helpers) {
     }).join('/');
     if (editor.disallowMultiple) record.disallowMultiple = true;
     if (editorNodes.requireComponent) record.requireComponent = resolveType(editorNodes.requireComponent, u);
-    for (const [key, decl] of Object.entries(props(c.properties))) {
+    for (const [key, decl] of Object.entries(props(c.properties, u))) {
       const a = props(decl);
       if (a.get || a.set || value(a.serializable, u.vars) === false || decl?.type === 'FunctionExpression') continue;
       if (name(a.default || decl) === 'undefined' || supplements.omit?.[type]?.includes(key)) continue;
@@ -187,6 +187,13 @@ function build(units, classes, helpers) {
     for (const field of record.fields) if (!['_styleFlags', '_alignFlags'].includes(field.key) &&
       !classes[type].fields.some(p => p.key === field.key || p.aliases?.includes(field.key)))
       classes[type].fields.push({...field, storedOnly: true});
+    // Some cc.Class fields are declared null and initialized by the engine constructor.
+    const initialized = supplements.constructorDefaults?.[type];
+    if (initialized) {
+      Object.assign(record.defaults, initialized);
+      for (const field of classes[type].fields)
+        if (Object.hasOwn(initialized, field.key)) field.default = initialized[field.key];
+    }
     if (record.disallowMultiple) classes[type].disallowMultiple = true;
     if (record.requireComponent) classes[type].requireComponent = record.requireComponent;
   }

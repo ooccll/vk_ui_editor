@@ -32,32 +32,73 @@ def main():
     text = (ROOT / 'gui_imgui/inspector_schema_data.h').read_text(encoding='utf-8')
     catalog = {c['type']: c['defaults'] for c in json.loads(re.search(r'R"COMPS\((.*)\)COMPS"', text).group(1))}
 
-    def case(name, type_, expected, updates=None, scale=1, actions=()):
+    def case(name, type_, expected, updates=None, scale=1, actions=(), frames=10):
         comp = copy.deepcopy(catalog[type_])
         comp.update({'__type__': type_, 'node': gui.ref(1)})
         comp.update(updates or {})
         data = [{'__type__': 'cc.Prefab', 'data': gui.ref(1)}, gui.node('Order', components=(2,)), comp]
-        result, before, after = gui.run(args.exe, name, actions=actions, data=data, frames=10, scale=scale)
+        result, before, after = gui.run(args.exe, name, actions=actions, data=data, frames=frames, scale=scale)
         assert not result['dirty'] and not result['canUndo'] and before == after
         assert result['document'] == data
         assert_order(result, 2, expected)
         return result
 
-    label_order = ['_string', '_N$horizontalAlign', '_N$verticalAlign', '_fontSize', '_lineHeight', '_spacingX',
-                   '_N$overflow', '_enableWrapText', '_N$file', '_N$fontFamily', '@enableBold', '@enableItalic',
-                   '@enableUnderline', '_underlineHeight', '_N$cacheMode', '_isSystemFontUsed',
+    label_order = ['_string', '_N$horizontalAlign', '_N$verticalAlign', '_fontSize', '_lineHeight',
+                   '_N$overflow', '_N$file', '_N$fontFamily', '@enableBold', '@enableItalic',
+                   '@enableUnderline', '_N$cacheMode', '_isSystemFontUsed',
                    '_srcBlendFactor', '_dstBlendFactor', '_materials', '_writingMode']
     label = case('label_horizontal', 'cc.Label', label_order + ['unknownZ', 'unknownA'],
                  {'_string': '文字属性顺序', 'unknownZ': 7, 'unknownA': 9})
-    assert '2:/_columnDirection:label' not in label['controls']
+    assert_hidden(label, 2, ['_columnDirection', '_spacingX', '_enableWrapText', '_underlineHeight', '_actualFontSize'])
     assert_order(label, 1, ['@position', '@rotation', '@scale', '_anchorPoint', '_contentSize', '_color', '_opacity'])
     for scale in [1, 1.5, 2]:
         case(f'label_vertical_{scale}', 'cc.Label', label_order + ['_columnDirection', '_verticalCharacterSpacing',
              '_verticalColumnSpacing', 'unknownZ', 'unknownA'],
              {'_string': '文字属性顺序', '_writingMode': 1, 'unknownZ': 7, 'unknownA': 9}, scale=scale,
              actions=gui.click(2, '1:section'))
-    case('sprite_filled', 'cc.Sprite', ['_spriteFrame', '_type', '_fillType', '_fillCenter', '_fillStart',
-         '_fillRange', '_sizeMode', '_isTrimmedMode', '_srcBlendFactor', '_dstBlendFactor', '_materials'], {'_type': 3})
+    shrink_label = case('label_shrink', 'cc.Label', ['_actualFontSize', '_fontSize', '_N$overflow', '_enableWrapText',
+                        '_N$fontFamily', '@enableUnderline', '_underlineHeight'],
+                        {'_N$overflow': 2, '_actualFontSize': 32, '_styleFlags': 4})
+    assert_hidden(shrink_label, 2, ['_spacingX'])
+    resize_label = case('label_resize_height', 'cc.Label', ['_fontSize', '_N$overflow', '@enableUnderline'],
+                        {'_N$overflow': 3, '_actualFontSize': 32, '_underlineHeight': 5})
+    assert_hidden(resize_label, 2, ['_actualFontSize', '_enableWrapText', '_underlineHeight'])
+    fonts = gui.PROJECT / 'assets/Fonts'
+    fonts.mkdir(parents=True, exist_ok=True)
+    for filename, importer, uuid, content in [
+        ('InspectorFont.fnt', 'bitmap-font', '50000000-0000-4000-8000-000000000001', 'info face="Test" size=24\n'),
+        ('InspectorFont.labelatlas', 'label-atlas', '50000000-0000-4000-8000-000000000002',
+         '{"itemWidth": 12, "itemHeight": 24}'),
+    ]:
+        (fonts / filename).write_text(content, encoding='utf-8')
+        (fonts / (filename + '.meta')).write_text(json.dumps({'importer': importer, 'uuid': uuid}), encoding='utf-8')
+        bitmap = case(f'label_{importer}', 'cc.Label', ['_lineHeight', '_spacingX', '_N$overflow',
+                      '_enableWrapText', '_N$file', '_isSystemFontUsed'],
+                      {'_N$overflow': 1, '_N$file': {'__uuid__': uuid}, '_isSystemFontUsed': False,
+                       '_styleFlags': 4, '_underlineHeight': 5}, frames=40)
+        assert_hidden(bitmap, 2, ['_N$fontFamily', '@enableBold', '@enableItalic', '@enableUnderline',
+                                  '_underlineHeight', '_N$cacheMode'])
+    bitmap = case('label_legacy_bitmap', 'cc.Label', ['_fontSize', '_bmFontOriginalSize', '_lineHeight', '_spacingX'],
+                  {'_isSystemFontUsed': False, '_bmFontOriginalSize': 24, '_styleFlags': 4})
+    assert_hidden(bitmap, 2, ['@enableUnderline', '_underlineHeight', '_N$cacheMode'])
+    case('richtext_system_font', 'cc.RichText', ['_N$font', '_fontFamily', '_isSystemFontUsed'])
+    richtext = case('richtext_custom_font', 'cc.RichText', ['_N$font', '_isSystemFontUsed'],
+                    {'_isSystemFontUsed': False, '_fontFamily': 'Arial'})
+    assert_hidden(richtext, 2, ['_fontFamily'])
+
+    fill_keys = ['_fillType', '_fillCenter', '_fillStart', '_fillRange']
+    filled = case('sprite_filled', 'cc.Sprite', ['_spriteFrame', '_type', *fill_keys,
+                  '_sizeMode', '_srcBlendFactor', '_dstBlendFactor', '_materials'], {'_type': 3})
+    assert_hidden(filled, 2, ['_isTrimmedMode'])
+    simple = case('sprite_simple', 'cc.Sprite', ['_spriteFrame', '_type', '_sizeMode', '_isTrimmedMode'])
+    assert_hidden(simple, 2, fill_keys)
+    mask_base = ['_type', '_N$inverted']
+    stencil = ['_N$alphaThreshold', '_spriteFrame']
+    mask_values = {'_segments': 37, '_N$alphaThreshold': 0.5, '_spriteFrame': {'__uuid__': gui.SPRITE_UUID}}
+    for mode, expected, hidden in [(0, [], ['_segments', *stencil]), (1, ['_segments'], stencil),
+                                   (2, stencil, ['_segments'])]:
+        mask = case(f'mask_type_{mode}', 'cc.Mask', mask_base + expected, {**mask_values, '_type': mode})
+        assert_hidden(mask, 2, hidden)
     auto_gray = '_N$enableAutoGrayEffect'
     material_keys = ['_normalMaterial', '_grayMaterial']
     materials = {'_normalMaterial': {'__uuid__': '40000000-0000-4000-8000-000000000001'},
