@@ -119,7 +119,7 @@ void prepareLayout(LoadTask& task) {
     options.canvasH = st.canvas.previewCanvasHeight;
     options.cocosCanvas = st.preview.cocosCanvas;
     options.centerContentByBounds = st.preview.centerContentByBounds;
-    if (st.canvas.moveToolEnabled && st.canvas.movePlacementReady) options.previewPlacement = &st.canvas.movePlacement;
+    if (st.canvas.movePlacementReady) options.previewPlacement = &st.canvas.movePlacement;
     pr::preparePrefabLayout(tree, task.path, options);
     if (st.canvas.moveToolEnabled && !st.canvas.movePlacementReady) {
         const double x = tree.root->worldAnchorX, y = tree.root->worldAnchorY;
@@ -410,7 +410,8 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     applyPreviewState(copy, buildPreviewStateJson(st));
     copy.preview.centerContentByBounds = st.preview.centerContentByBounds;
     copy.canvas.moveToolEnabled = st.canvas.moveToolEnabled;
-    copy.canvas.movePlacementReady = st.canvas.movePlacementReady; copy.canvas.movePlacement = st.canvas.movePlacement;
+    copy.canvas.movePlacementReady = st.canvas.movePlacementReady && samePrefabPath(task->path, st.canvas.movePlacementPath);
+    if (copy.canvas.movePlacementReady) copy.canvas.movePlacement = st.canvas.movePlacement;
     copy.selection.hiddenNodes = st.selection.hiddenNodes;
     copy.selection.forcedVisibleNodes = st.selection.forcedVisibleNodes;
     auto shared = app.session.documents.find(workspacePathKey(task->path));

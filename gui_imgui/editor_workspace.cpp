@@ -422,7 +422,7 @@ static ordered_json workspaceStateJson(Application& app, const WorkspaceState& s
         {"hidden", st.selection.hiddenNodes}, {"forced_visible", st.selection.forcedVisibleNodes},
         {"show_ruler", st.canvas.showRuler}, {"guides_visible", st.canvas.guides->visible},
         {"show_spacing", st.canvas.showSpacing}, {"move_tool", st.canvas.moveToolEnabled},
-        {"move_placement", st.canvas.moveToolEnabled && st.canvas.movePlacementReady
+        {"move_placement", st.canvas.movePlacementReady
             ? ordered_json::array({st.canvas.movePlacement.x, st.canvas.movePlacement.y}) : ordered_json()},
         {"horizontal_guides", st.canvas.guides->horizontal}, {"vertical_guides", st.canvas.guides->vertical}};
     for (const auto& entry : {std::make_pair("left_ratio", st.panels.leftRatio),
@@ -514,7 +514,7 @@ void applyWorkspaceConfig(Application& app, WorkspaceState& st, const ordered_js
     st.canvas.showRuler = config.value("show_ruler", st.canvas.showRuler);
     st.canvas.showSpacing = config.value("show_spacing", st.canvas.showSpacing);
     st.canvas.moveToolEnabled = config.value("move_tool", st.canvas.moveToolEnabled);
-    st.canvas.movePlacementReady = st.canvas.moveToolEnabled && !st.pendingRestore.empty() &&
+    st.canvas.movePlacementReady = !st.pendingRestore.empty() &&
         config.contains("move_placement") && config["move_placement"].is_array();
     if (st.canvas.movePlacementReady) {
         st.canvas.movePlacement.x = config["move_placement"][0].get<double>();

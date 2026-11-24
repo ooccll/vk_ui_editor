@@ -12,11 +12,12 @@ struct MovePlan {
     pr::Linear parent;
     ordered_json trs, margins = ordered_json::object();
     double baseX = 0, baseY = 0, targetScaleX = 1, targetScaleY = 1;
-    double targetWidth = 1600, targetHeight = 900;
+    double targetWidth = 0, targetHeight = 0;
+    bool snapToLocalPixels = true;
     std::array<bool, 6> absolute{{true, true, true, true, true, true}};
 
     std::string prepare(const inspector::EditDocument& document, pr::Node& node,
-                        const pr::PreviewPlacement& placement);
+                        const pr::PreviewPlacement& placement, double canvasWidth, double canvasHeight);
     std::string apply(inspector::EditDocument& document, double worldX, double worldY) const;
     std::string prepareReference(const pr::Node& node, double x, double y);
     std::string position(double worldX, double worldY, double& x, double& y) const;

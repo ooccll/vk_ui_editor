@@ -1767,14 +1767,17 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
     updateDirty(k == "_active" && v == true);
     return "";
 }
+uint64_t EditDocument::newHistoryGroup() {
+    static std::atomic<uint64_t> serial{1};
+    return serial.fetch_add(1);
+}
 std::string EditDocument::setTextDuringEdit(int id, const std::string& pointer, const std::string& value, uint64_t& session) {
     if (!validObject(id)) return "属性对象不存在";
     const auto type = objectType(doc.arr[id]);
     if ((type != "cc.Label" && type != "cc.RichText") || pointer.empty() ||
         pointer.find('/', 1) != std::string::npos || propertyFor(doc.arr[id], pointer.substr(1)).name != "string")
         return "需要 Label 或 RichText 的文字属性";
-    static std::atomic<uint64_t> serial{1};
-    if (!session) session = serial.fetch_add(1);
+    if (!session) session = newHistoryGroup();
     HistoryTransaction transaction(*this, session);
     return set(id, pointer, value);
 }

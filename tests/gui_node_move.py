@@ -1,6 +1,8 @@
-"""Node ordering/reparenting through actual ImGui menus, keyboard and held mouse inputs."""
+"""Node ordering, reparenting and positioning through actual ImGui inputs."""
 import argparse
+from copy import deepcopy
 import json
+import math
 import os
 from pathlib import Path
 
@@ -23,6 +25,22 @@ def fixture():
 
 def hover(frame, target, y=0.5, x=0.5):
     return {"frame": frame, "op": "hover", "target": target, "x": x, "y": y}
+
+
+def key_state(frame, name, down):
+    return {"frame": frame, "op": "key", "key": name, "down": down}
+
+
+def checkpoint(frame):
+    return {"frame": frame, "op": "move-checkpoint"}
+
+
+def position(report, node=8):
+    return report["document"][node]["_trs"]["array"][:2]
+
+
+def position_checkpoints(report):
+    return [position(event) for event in report["events"] if event["op"] == "move-checkpoint"]
 
 
 def drag(frame, node, target, y=0.5):
@@ -81,6 +99,23 @@ def main():
         # Middle-click gives the preview focus without changing the selected node.
         return hover_click(frame, "preview-view", button=2)
 
+    def click_last_node(frame, button=0):
+        # Click the lower half of the label, clear of the selected node's X handle.
+        return [dict(action, y=0.512) for action in hover_click(frame, "preview-view", button=button)]
+
+    def assert_translation(report, node, dx, dy, data=original):
+        expected = deepcopy(data)
+        transform = expected[node]["_trs"]["array"]
+        transform[0] += dx
+        transform[1] += dy
+        assert report["document"] == expected, (node, position(report, node), transform[:2])
+
+    def assert_canvas_translation(report, node, dx, dy, data=original):
+        assert_translation(report, node, dx, dy, data)
+        assert report["selected"] == node and report["dirty"] and report["canUndo"]
+        assert report["focusPanel"] == 2 and not report["nodeTree"]["focused"]
+        assert report["current"] == baseline["current"] and report["listSelection"] == baseline["listSelection"]
+
     for mode in ("tree", "inspector", "collapsed", "docked"):
         setup = hover_click(8, "node-panel-toggle") if mode == "collapsed" else []
         if mode == "docked":
@@ -95,7 +130,7 @@ def main():
             undone = run(f"canvas_{mode}_undo_{direction}", actions + key(23, "ctrl+z"), tree=mode != "inspector")
             assert undone["document"] == original and not undone["dirty"] and undone["canRedo"]
             assert undone["selected"] == 8 and undone["focusPanel"] == 2
-    clicked_move = run("canvas_left_click_move", hover_click(8, "preview-view") + key(13, "ctrl+up"))
+    clicked_move = run("canvas_left_click_move", click_last_node(8) + key(13, "ctrl+up"))
     assert clicked_move["document"] == down["document"] and clicked_move["selected"] == 16
     assert clicked_move["dirty"] and clicked_move["canUndo"] and clicked_move["focusPanel"] == 2
 
@@ -123,7 +158,7 @@ def main():
         assert report["current"] == baseline["current"] and report["listSelection"] == baseline["listSelection"], name
         return report
 
-    for direction, selected in (("up", 6), ("down", 16)):
+    for direction, selected, dy in (("up", 6, 1), ("down", 16, -1)):
         chosen = selection("select_" + direction, hover_click(8, "node:8") + key(13, direction), selected)
         assert chosen["nodeTree"]["open"] == baseline["nodeTree"]["open"] and not chosen["inspector"]
         assert chosen["nodeTree"]["scroll"] == baseline["nodeTree"]["scroll"]
@@ -131,22 +166,18 @@ def main():
             setup = hover_click(8, "node-panel-toggle") if mode == "collapsed" else []
             if mode == "docked":
                 setup = hover_click(8, "inspector-toggle")
-            chosen = run(f"canvas_{mode}_select_{direction}", setup + canvas_focus(13) + key(18, direction),
+            nudged = run(f"canvas_{mode}_nudge_{direction}", setup + canvas_focus(13) + key(18, direction),
                          tree=mode != "inspector")
-            assert chosen["selected"] == selected and chosen["document"] == original
-            assert not chosen["dirty"] and not chosen["canUndo"]
-            assert chosen["focusPanel"] == 2 and not chosen["nodeTree"]["focused"]
-            assert chosen["current"] == baseline["current"] and chosen["listSelection"] == baseline["listSelection"]
+            assert_canvas_translation(nudged, 8, 0, dy)
             if mode != "inspector":
-                assert chosen["nodeTree"]["open"] == baseline["nodeTree"]["open"]
-            assert chosen["nodePanelCollapsed"] == (mode == "collapsed")
+                assert nudged["nodeTree"]["open"] == baseline["nodeTree"]["open"]
+            assert nudged["nodePanelCollapsed"] == (mode == "collapsed")
     for node, direction in ((1, "up"), (16, "down")):
-        for shortcut in (direction, "ctrl+" + direction):
-            chosen = selection(f"canvas_boundary_{node}_{shortcut}", hover_click(8, f"node:{node}") +
-                               canvas_focus(13) + key(18, shortcut), node)
-            assert chosen["focusPanel"] == 2
-    chosen = selection("canvas_left_click_select", hover_click(8, "preview-view") + key(13, "up"), 8)
-    assert chosen["focusPanel"] == 2 and not chosen["nodeTree"]["focused"]
+        chosen = selection(f"canvas_order_boundary_{node}_{direction}", hover_click(8, f"node:{node}") +
+                           canvas_focus(13) + key(18, "ctrl+" + direction), node)
+        assert chosen["focusPanel"] == 2
+    clicked = run("canvas_left_click_nudge", click_last_node(8) + key(13, "up"))
+    assert_canvas_translation(clicked, 16, 0, 1)
     selection("select_parent", hover_click(8, "node:6") + key(13, "up"), 1)
     selection("select_root_boundary", hover_click(8, "node:1") + key(13, "up"), 1)
     selection("select_last_boundary", hover_click(8, "node:16") + key(13, "down"), 16)
@@ -162,16 +193,69 @@ def main():
     selection("select_expanded_child", expanded + hover_click(13, "node:6") + key(18, "down"), 14)
     selection("select_expanded_previous", expanded + hover_click(13, "node:8") + key(18, "up"), 14)
     selection("select_after_subtree", expanded + hover_click(13, "node:14") + key(18, "down"), 8)
-    chosen = selection("canvas_select_expanded_child", expanded + hover_click(13, "node:6") +
-                       canvas_focus(18) + key(23, "down"), 14)
-    assert chosen["focusPanel"] == 2 and chosen["nodeTree"]["open"]["6"]
-    chosen = selection("canvas_collapsed_select_expanded_child", expanded + hover_click(13, "node:6") +
-                       hover_click(18, "node-panel-toggle") + canvas_focus(23) + key(28, "down"), 14)
-    assert chosen["focusPanel"] == 2 and chosen["nodePanelCollapsed"] and chosen["nodeTree"]["open"]["6"]
+    for collapsed in (False, True):
+        setup = hover_click(18, "node-panel-toggle") if collapsed else []
+        nudged = run(f"canvas_nudge_expanded_branch_{collapsed}", expanded + hover_click(13, "node:6") +
+                     setup + canvas_focus(23) + key(28, "down"))
+        assert_canvas_translation(nudged, 6, 0, -1)
+        assert nudged["nodePanelCollapsed"] == collapsed and nudged["nodeTree"]["open"]["6"]
     for direction, selected in (("up", 1), ("down", 8)):
         hidden_selection = expanded + hover_click(13, "node:14") + hover_click(18, "node-arrow:6")
         chosen = selection("select_hidden_" + direction, hidden_selection + key(23, direction), selected)
         assert not chosen["nodeTree"]["open"]["6"]
+
+    fractional = fixture()
+    fractional[8]["_trs"]["array"][:3] = [50.25, -20.75, 7]
+    for zoom in (0.6, 2.0):
+        actions = key(8, "w") + canvas_focus(12) + [{"frame": 15, "op": "view", "zoom": zoom}]
+        expected = []
+        x, y = fractional[8]["_trs"]["array"][:2]
+        for index, (direction, dx, dy) in enumerate((("left", -1, 0), ("up", 0, 1),
+                                                       ("right", 1, 0), ("down", 0, -1)) * 2):
+            frame = 18 + index * 3
+            if index == 4:
+                actions.append(key_state(frame - 1, "shift", True))
+            actions += key(frame, direction) + [checkpoint(frame + 2)]
+            step = 10 if index >= 4 else 1
+            x += dx * step
+            y += dy * step
+            expected.append([x, y])
+        actions.append(key_state(42, "shift", False))
+        moved = run(f"arrow_steps_zoom_{zoom}", actions, data=fractional)
+        assert not moved["moveGizmo"]["enabled"] and math.isclose(moved["zoom"], zoom, rel_tol=1e-6)
+        assert position_checkpoints(moved) == expected and moved["selected"] == 8
+        assert moved["document"] == fractional
+
+    transformed = deepcopy(fractional)
+    transformed[1]["_trs"]["array"][7:9] = [2, 4]
+    moved = run("arrow_scaled_parent", canvas_focus(12) + key(17, "right") + key(20, "up"), data=transformed)
+    assert_canvas_translation(moved, 8, 0.5, 0.25, transformed)
+
+    # Delays are observed by the Win32 backend on the following frame. Capture
+    # each modifier phase and allow another repeat interval after key release.
+    held = canvas_focus(12) + [key_state(16, "right", True), checkpoint(17),
+        {"frame": 17, "op": "wait", "ms": 500}, checkpoint(19), key_state(19, "shift", True),
+        {"frame": 20, "op": "wait", "ms": 240}, checkpoint(22), key_state(22, "shift", False),
+        {"frame": 23, "op": "wait", "ms": 65}, checkpoint(25),
+        {"frame": 25, "op": "wait", "ms": 110}, checkpoint(27), key_state(27, "right", False),
+        {"frame": 28, "op": "wait", "ms": 300}, checkpoint(30)]
+    repeated = run("arrow_hold_shift_release", held + key(32, "ctrl+z") + [checkpoint(35)] + key(37, "ctrl+y"))
+    initial, plain, shifted, fine, released_shift, released, undone_hold = position_checkpoints(repeated)
+    assert initial == [1, 0] and plain[0] > initial[0]
+    assert shifted[0] >= plain[0] + 10 and (shifted[0] - plain[0]) % 10 == 0
+    assert shifted[0] < fine[0] < released_shift[0] and released == released_shift
+    assert any((point[0] - shifted[0]) % 10 for point in (fine, released_shift))
+    assert undone_hold == original[8]["_trs"]["array"][:2]
+    assert_canvas_translation(repeated, 8, released[0], 0)
+
+    nudge = canvas_focus(12) + key(17, "right")
+    undone = run("arrow_undo", nudge + key(22, "ctrl+z"))
+    assert undone["document"] == original and not undone["dirty"] and undone["canRedo"]
+    saved = run("arrow_redo_save", nudge + key(22, "ctrl+z") + key(27, "ctrl+y") +
+                ui.copy_text(32, "8:/@position/x") + [{"frame": 42, "op": "save"}], tree=False)
+    assert_translation(saved, 8, 1, 0)
+    assert float(saved["clipboard"]) == 1 and not saved["dirty"]
+    assert json.loads(source.read_text(encoding="utf-8")) == saved["document"]
 
     for enter in ("enter", "keypad-enter"):
         opened = selection("open_" + enter, hover_click(8, "node:8") + key(13, "up") + key(18, enter), 6)
@@ -182,13 +266,13 @@ def main():
         assert "node:6" in docked["controls"]
     popup_enter = selection("popup_enter", context(8, 8) + key(13, "enter") + key(18, "escape"), 8)
     assert not popup_enter["inspector"]
-    for shortcut in ("up", "down", "ctrl+up", "ctrl+down", "enter", "keypad-enter"):
+    for shortcut in ("up", "down", "left", "right", "ctrl+up", "ctrl+down", "enter", "keypad-enter"):
         text_input = run("input_blocks_" + shortcut.replace("+", "_"),
             ui.click(8, "8:/_opacity") + key(13, shortcut), tree=False)
         assert text_input["document"] == original and not text_input["dirty"] and text_input["selected"] == 8
     for shortcut in ("up", "down", "ctrl+up", "ctrl+down"):
         chosen = selection("canvas_popup_blocks_" + shortcut, canvas_focus(8) +
-                           hover_click(13, "preview-view", button=1) + key(18, shortcut) + key(23, "escape"), 16)
+                           click_last_node(13, button=1) + key(18, shortcut) + key(23, "escape"), 16)
         assert chosen["focusPanel"] == 2
         dragging = canvas_focus(8) + [{"frame": 13, "op": "click", "target": "preview-view", "button": 2}] + [
             hover(frame, "preview-view", x=0.6) for frame in (14, 15)] + key(18, shortcut) + [
@@ -266,8 +350,8 @@ def main():
         {"frame": 12, "op": "wait", "ms": 650}, hover(12, "node-row:6"), hover(13, "node-row:6"),
         hover(14, "node-row:6"), {"frame": 15, "op": "tree-checkpoint"},
         {"frame": 17, "op": "release", "target": "node-row:6"}])
-    checkpoint = next(event for event in auto_open["events"] if event["op"] == "tree-checkpoint")
-    assert checkpoint["tree"]["dragActive"] and checkpoint["tree"]["open"]["6"]
+    tree_checkpoint = next(event for event in auto_open["events"] if event["op"] == "tree-checkpoint")
+    assert tree_checkpoint["tree"]["dragActive"] and tree_checkpoint["tree"]["open"]["6"]
     children(auto_open, 6, [14, 8])
     long_tree = fixture()
     for i in range(60):

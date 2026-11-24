@@ -132,6 +132,7 @@ public:
     // callback 不得保留临时文档引用。失败或无改动不增加 revision、不清除 redo。
     std::string applyAtomic(const std::function<std::string(EditDocument&)>& edit);
     bool historyBusy() const { return historyDepth_ != 0; }
+    static uint64_t newHistoryGroup();
     // 嵌套事务只记录最外层的前后状态，让关联字段和批量操作作为一步撤销。
     class HistoryTransaction {
     public:

@@ -121,7 +121,11 @@ void handleShortcuts(Application& app, WorkspaceState& st) {
         !ImGui::IsMouseDragging(ImGuiMouseButton_Left) &&
         !ImGui::IsMouseDragging(ImGuiMouseButton_Middle) &&
         !ImGui::IsMouseDragging(ImGuiMouseButton_Right);
-    if (((st.panels.treeFocused && !st.panels.treeKeyboardBlocked) || canvasNavigationReady) &&
+    if (canvasNavigationReady && st.selection.selectedNodeId != -1 && st.selection.selectedNodes.size() <= 1 &&
+        !io.KeyCtrl && !io.KeyAlt && !io.KeySuper &&
+        st.panels.renameNodeId < 0 && !ImGui::GetDragDropPayload()) {
+        handleCanvasMoveKeys(app, st);
+    } else if (((st.panels.treeFocused && !st.panels.treeKeyboardBlocked) || canvasNavigationReady) &&
         st.panels.renameNodeId < 0 && !io.KeyAlt && (!io.KeyShift || st.panels.treeFocused) && !io.KeySuper && !ImGui::GetDragDropPayload()) {
         const ImGuiID owner = st.panels.canvasFocused ? st.panels.canvasKeyOwner : st.panels.treeKeyOwner;
         int step = 0;

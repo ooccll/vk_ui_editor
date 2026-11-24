@@ -29,6 +29,81 @@ static ImVec2 moveAnchorScreen(const WorkspaceState& st, const ImVec2& origin) {
                   origin.y + float(st.preview.imgH - node->worldAnchorY) * st.canvas.zoom);
 }
 
+static std::string prepareMove(WorkspaceState& st, gizmo::MovePlan& plan, int nodeId) {
+    if (!st.preview.previewTree) return "预览尚未就绪";
+    const auto found = st.preview.previewTree->byIdx.find(nodeId);
+    if (found == st.preview.previewTree->byIdx.end()) return "移动目标已失效";
+    auto& node = *found->second;
+    if (const auto* temp = tempReference(st, nodeId))
+        return plan.prepareReference(node, temp->x, temp->y);
+    return plan.prepare(*st.editDocument, node, st.canvas.movePlacement,
+                        st.canvas.previewCanvasWidth, st.canvas.previewCanvasHeight);
+}
+
+static std::string applyMove(WorkspaceState& st, const gizmo::MovePlan& plan, bool reference, double dx, double dy) {
+    if (!reference) return plan.apply(*st.editDocument, dx, dy);
+    auto* node = tempReference(st, plan.nodeId);
+    if (!node) return "移动目标已失效";
+    double x, y;
+    const auto error = plan.position(dx, dy, x, y);
+    if (error.empty() && (node->x != x || node->y != y)) {
+        node->x = float(x); node->y = float(y); st.preview.previewInvalidated = true;
+    }
+    return error;
+}
+
+static std::string nudgeNode(Application& app, WorkspaceState& st, int dx, int dy, uint64_t historyGroup) {
+    const int id = st.selection.selectedNodeId;
+    if (!st.panels.inspectorUi.commitAll(*st.editDocument)) return st.panels.inspectorUi.error;
+    // 手柄隐藏时也要固定当前取景，否则自动居中可能抵消节点的位移。
+    if (!st.canvas.movePlacementReady || st.preview.previewInvalidated || st.preview.renderedRevision != st.editDocument->revision) {
+        if (!renderPrefab(app, st, st.currentAbs, true, false, true)) return "预览刷新失败";
+    }
+    gizmo::MovePlan plan;
+    const auto error = prepareMove(st, plan, id);
+    if (!error.empty()) return error;
+    // 一步是一个画布像素。父节点缩放或旋转后，局部 Position 可能需要小数。
+    plan.snapToLocalPixels = false;
+    if (isTempReference(st, id)) return applyMove(st, plan, true, dx, dy);
+    inspector::EditDocument::HistoryTransaction transaction(*st.editDocument, historyGroup);
+    return applyMove(st, plan, false, dx, dy);
+}
+
+void handleCanvasMoveKeys(Application& app, WorkspaceState& st) {
+    if (!st.preview.hasImage || aiDocumentBusy(app, st)) return;
+    const int id = st.selection.selectedNodeId;
+    if (isTempReference(st, id) && !previewNodeVisible(st, id)) return;
+
+    auto& move = st.canvas.keyboardMove;
+    const int frame = ImGui::GetFrameCount();
+    const uint64_t token = nodeSelectionToken(st, id);
+    // 只重复在当前节点、画布焦点下开始的按键。切页、改选或转入输入框会中断连续移动。
+    const auto previousKeys = move.frame == frame - 1 && move.nodeToken == token ? move.heldKeys : 0u;
+    move.frame = frame;
+    move.nodeToken = token;
+    move.heldKeys = 0;
+    const ImGuiID owner = st.panels.canvasKeyOwner;
+    const ImGuiIO& io = ImGui::GetIO();
+    const auto presses = [&](ImGuiKey key, unsigned mask) {
+        if (!ImGui::IsKeyDown(key, owner)) return 0;
+        if (!(previousKeys & mask) && !ImGui::IsKeyPressed(key, ImGuiInputFlags_None, owner)) return 0;
+        move.heldKeys |= mask;
+        return ImGui::GetKeyPressedAmount(key, io.KeyRepeatDelay, io.KeyRepeatRate);
+    };
+    const int dx = presses(ImGuiKey_RightArrow, 1) - presses(ImGuiKey_LeftArrow, 2);
+    const int dy = presses(ImGuiKey_UpArrow, 4) - presses(ImGuiKey_DownArrow, 8);
+    if (move.heldKeys && !(previousKeys & move.heldKeys))
+        move.historyGroup = inspector::EditDocument::newHistoryGroup();
+    if (!dx && !dy) return;
+    const int step = io.KeyShift ? 10 : 1;
+    const auto error = nudgeNode(app, st, dx * step, dy * step, move.historyGroup);
+    if (!error.empty()) {
+        move.heldKeys = 0;
+        st.logging.status = "移动失败：" + error;
+        logLine(st, st.logging.status);
+    }
+}
+
 bool updateMoveGizmo(Application& app, WorkspaceState& st, const ImVec2& origin, const ImVec2& clipMin,
                      const ImVec2& clipMax, bool hovered) {
     st.canvas.moveVisible = false; st.canvas.moveHover = 0;
@@ -44,11 +119,7 @@ bool updateMoveGizmo(Application& app, WorkspaceState& st, const ImVec2& origin,
     }
     st.canvas.moveVisible = true;
     gizmo::MovePlan plan;
-    auto prepare = [&]() {
-        const auto* temp = tempReference(st, st.selection.selectedNodeId);
-        auto* node = st.preview.previewTree->byIdx.at(st.selection.selectedNodeId);
-        return temp ? plan.prepareReference(*node, temp->x, temp->y) : plan.prepare(*st.editDocument, *node, st.canvas.movePlacement);
-    };
+    auto prepare = [&]() { return prepareMove(st, plan, st.selection.selectedNodeId); };
     st.canvas.moveError = prepare();
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const float x = (mouse.x - st.canvas.moveAnchor.x) / app.theme.scale;
@@ -99,18 +170,7 @@ bool updateMoveGizmo(Application& app, WorkspaceState& st, const ImVec2& origin,
         double dy = -(mouse.y - drag.startMouse.y) / drag.zoom;
         if (drag.handle == 1) dy = 0;
         if (drag.handle == 2) dx = 0;
-        std::string error;
-        if (drag.reference) {
-            auto* node = tempReference(st, drag.plan.nodeId);
-            double x = 0, y = 0;
-            if (!node) error = "移动目标已失效";
-            else {
-                error = drag.plan.position(dx, dy, x, y);
-                if (error.empty() && (node->x != x || node->y != y)) {
-                    node->x = float(x); node->y = float(y); st.preview.previewInvalidated = true;
-                }
-            }
-        } else error = drag.plan.apply(*drag.document, dx, dy);
+        const auto error = applyMove(st, drag.plan, drag.reference, dx, dy);
         if (!error.empty()) {
             st.canvas.moveError = error; st.logging.status = "移动失败：" + error; logLine(st, st.logging.status);
             finishMoveDrag(st);

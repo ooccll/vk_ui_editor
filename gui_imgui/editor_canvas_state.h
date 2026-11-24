@@ -81,6 +81,11 @@ struct CanvasState {
         int handle = 0; // 1=X，2=Y，3=XY
     };
     std::unique_ptr<MoveDrag> moveDrag;
+    struct KeyboardMove {
+        int frame = -1;
+        unsigned heldKeys = 0;
+        uint64_t nodeToken = 0, historyGroup = 0;
+    } keyboardMove;
     ImVec2 moveAnchor{};
     bool moveVisible = false;
     int moveHover = 0;

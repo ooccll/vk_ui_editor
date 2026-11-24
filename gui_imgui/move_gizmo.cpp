@@ -11,7 +11,7 @@ const double kSigns[] = {1, -1, 1, 1, -1, 1};
 }
 
 std::string MovePlan::prepare(const inspector::EditDocument& document, pr::Node& node,
-                              const pr::PreviewPlacement& placement) {
+                              const pr::PreviewPlacement& placement, double canvasWidth, double canvasHeight) {
     *this = MovePlan{};
     nodeId = node.idx;
     if (!document.validObject(nodeId) || inspector::objectType(document.doc.arr[nodeId]) != "cc.Node")
@@ -42,6 +42,8 @@ std::string MovePlan::prepare(const inspector::EditDocument& document, pr::Node&
     if (!document.validObject(widgetId) || inspector::objectType(document.doc.arr[widgetId]) != "cc.Widget")
         return "Widget 不属于当前预制";
     widgetToken = document.objectToken(widgetId);
+    targetWidth = canvasWidth;
+    targetHeight = canvasHeight;
     const auto& data = document.doc.arr[widgetId];
     flags = pr::intOr(pr::member(data, "_alignFlags"), 0);
     if (flags & 56) baseX = node.posX - (node.parent ? 0 : placement.x);
@@ -83,8 +85,9 @@ std::string MovePlan::position(double worldX, double worldY, double& x, double& 
     const double det = parent.a * parent.d - parent.b * parent.c;
     if (!std::isfinite(det) || std::fabs(det) < 1e-12) return "父节点变换不可逆，无法移动";
     if (std::fabs(worldX) < 1e-9 && std::fabs(worldY) < 1e-9) { x = baseX; y = baseY; return {}; }
-    x = std::round(baseX + (parent.d * worldX - parent.c * worldY) / det);
-    y = std::round(baseY + (parent.a * worldY - parent.b * worldX) / det);
+    x = baseX + (parent.d * worldX - parent.c * worldY) / det;
+    y = baseY + (parent.a * worldY - parent.b * worldX) / det;
+    if (snapToLocalPixels) { x = std::round(x); y = std::round(y); }
     return {};
 }
 std::string MovePlan::apply(inspector::EditDocument& document, double worldX, double worldY) const {
@@ -93,7 +96,7 @@ std::string MovePlan::apply(inspector::EditDocument& document, double worldX, do
     if (!std::isfinite(worldX) || !std::isfinite(worldY)) return "移动距离必须是有限数";
     if (std::fabs(worldX) < 1e-9 && std::fabs(worldY) < 1e-9)
         return document.setPositionMove(nodeId, trs, widgetId, this->margins);
-    // 在局部坐标中吸附最终位置；Widget 使用同一实际位移，避免布局把取整结果覆盖。
+    // Widget 边距使用实际局部位移，使重新布局后的位置与变换一致。
     double x, y;
     const auto failure = position(worldX, worldY, x, y);
     if (!failure.empty()) return failure;

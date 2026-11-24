@@ -305,9 +305,12 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     } else if(command=="view.get")result["state"]=viewState(view);
     else if(command=="view.set") {
         auto& c=view.canvas;auto& v=view.preview;auto& panels=view.panels;
+        const bool moveTool = p.value("moveTool", c.moveToolEnabled);
+        if (moveTool != c.moveToolEnabled || (!moveTool && (p.contains("cocosCanvas") || p.contains("centerContent"))))
+            c.movePlacementReady = false;
         c.zoom=p.value("zoom",c.zoom);c.pan.x=p.value("panX",c.pan.x);c.pan.y=p.value("panY",c.pan.y);c.fitPending=p.value("fit",c.fitPending);
         c.previewCanvasWidth=p.value("canvasWidth",c.previewCanvasWidth);c.previewCanvasHeight=p.value("canvasHeight",c.previewCanvasHeight);c.previewCanvasWidthDraft=c.previewCanvasWidth;c.previewCanvasHeightDraft=c.previewCanvasHeight;
-        c.showRuler=p.value("ruler",c.showRuler);c.showSpacing=p.value("spacing",c.showSpacing);c.moveToolEnabled=p.value("moveTool",c.moveToolEnabled);c.showWireframe=p.value("wireframe",c.showWireframe);c.showNames=p.value("names",c.showNames);
+        c.showRuler=p.value("ruler",c.showRuler);c.showSpacing=p.value("spacing",c.showSpacing);c.moveToolEnabled=moveTool;c.showWireframe=p.value("wireframe",c.showWireframe);c.showNames=p.value("names",c.showNames);
         v.injectLua=p.value("lua",v.injectLua);v.dynamicOverlay=v.injectLua;v.noText=!p.value("text",!v.noText);v.showBackground=p.value("background",v.showBackground);v.sprites=p.value("sprites",v.sprites);v.cocosCanvas=p.value("cocosCanvas",v.cocosCanvas);v.centerContentByBounds=p.value("centerContent",v.centerContentByBounds);
         if(p.contains("listVisible"))setListPanelVisible(app,view,p["listVisible"]);if(p.contains("nodeVisible"))setNodePanelVisible(app,view,p["nodeVisible"]);
         if(p.contains("inspectorVisible"))setInspectorVisible(app,view,p["inspectorVisible"]);if(p.contains("inspectorDocked"))setInspectorDocked(app,view,p["inspectorDocked"]);if(p.contains("logVisible"))setLogVisible(app,view,p["logVisible"]);

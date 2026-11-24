@@ -464,14 +464,15 @@ struct PreviewRenderFrame {
     bool gpuRendered = false;
 };
 
-bool preparePreviewDocument(Application& app, WorkspaceState& st, PreviewRenderFrame& frame, const std::string& requestedPath) {
+bool preparePreviewDocument(Application& app, WorkspaceState& st, PreviewRenderFrame& frame, const std::string& requestedPath, bool pinMovePlacement) {
     frame.untitled = requestedPath.empty() && st.editDocument->isUntitled();
     if (requestedPath.empty() && !frame.untitled) return false;
     frame.abs = frame.untitled ? documentContextPath(st) : requestedPath;
     switchTempReferenceDocument(st, frame.abs);
     const bool keepMovePlacement = frame.untitled || samePrefabPath(frame.abs, st.currentAbs);
     const bool sameMoveDocument = samePrefabPath(frame.abs, st.canvas.movePlacementPath);
-    frame.captureMovePlacement = st.canvas.moveToolEnabled && (!sameMoveDocument || !st.canvas.movePlacementReady);
+    frame.captureMovePlacement = (st.canvas.moveToolEnabled || pinMovePlacement) &&
+        (!sameMoveDocument || !st.canvas.movePlacementReady);
     frame.keepMoveAnchor = frame.captureMovePlacement && keepMovePlacement && st.preview.previewTree && st.preview.previewTree->root;
     frame.moveRootX = frame.keepMoveAnchor ? st.preview.previewTree->root->worldAnchorX : 0;
     frame.moveRootY = frame.keepMoveAnchor ? st.preview.previewTree->root->worldAnchorY : 0;
@@ -622,7 +623,7 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
             st.canvas.movePlacementReady = true;
             st.canvas.movePlacementPath = frame.abs;
         } else {
-            if (st.canvas.moveToolEnabled) frame.po.previewPlacement = &st.canvas.movePlacement;
+            if (st.canvas.movePlacementReady) frame.po.previewPlacement = &st.canvas.movePlacement;
             finalLayout();
         }
     }
@@ -1070,13 +1071,13 @@ bool refreshPreviewForFacts(Application& app, WorkspaceState& st, bool requireLa
     return true;
 }
 
-bool renderPrefab(Application& app, WorkspaceState& st, const std::string& requestedPath, bool allowIncremental, bool collectLayoutSources ) {
+bool renderPrefab(Application& app, WorkspaceState& st, const std::string& requestedPath, bool allowIncremental, bool collectLayoutSources, bool pinMovePlacement) {
     ++st.loading.synchronousRenders;
     // 采集可主动刷新本来有效的帧；失败时不能把半成品树继续当作旧帧几何。
     st.preview.previewInvalidated=true;
     PreviewRenderFrame frame;
     frame.collectLayoutSources=collectLayoutSources;
-    if (!preparePreviewDocument(app, st, frame, requestedPath)) return false;
+    if (!preparePreviewDocument(app, st, frame, requestedPath, pinMovePlacement)) return false;
     preparePreviewAnimation(st, frame);
     if (!preparePreviewLayout(app, st, frame)) return false;
     preparePreviewResources(app, st, frame);

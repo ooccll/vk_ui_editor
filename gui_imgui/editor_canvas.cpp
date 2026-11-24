@@ -53,8 +53,10 @@ CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st) {
         ImGui::PopStyleColor();
         return changed;
     };
-    auto optCheckbox = [&](const char* label, bool* value) {
-        if (drawCheckbox(label, value) && st.editDocument->hasDocument()) renderPrefab(app, st, st.currentAbs);
+    auto optCheckbox = [&](const char* label, bool* value, bool resetPlacement = false) {
+        if (!drawCheckbox(label, value)) return;
+        if (resetPlacement) st.canvas.movePlacementReady = false;
+        if (st.editDocument->hasDocument()) renderPrefab(app, st, st.currentAbs);
     };
     // 预览文字固定为「显示选项」；宽度按字号算（文字 + 箭头 + 内边距），否则会退回 ImGui 默认的整宽
     const float displayOptsWidth = ImGui::CalcTextSize("显示选项").x + ImGui::GetFrameHeight() * 1.6f;
@@ -215,14 +217,14 @@ CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st) {
             ImGui::BeginDisabled();
             drawCheckbox("根节点坐标生效", &effectiveRootPosition);
             ImGui::EndDisabled();
-        } else optCheckbox("根节点坐标生效", &st.preview.cocosCanvas);
+        } else optCheckbox("根节点坐标生效", &st.preview.cocosCanvas, true);
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("勾选：采用 prefab 里根节点自身的 x/y（Cocos / CLI render 口径）。\n"
                               "不勾选：根节点坐标视为 (0,0)，内容摆到画布正中。\n"
                               "要与 Cocos 里的位置完全一致，还需取消下方的「内容包围盒居中」。\n"
                               "移动变换工具开启期间，根节点坐标自动生效。\n");
         ImGui::BeginDisabled(st.canvas.moveToolEnabled);
-        optCheckbox("内容包围盒居中", &st.preview.centerContentByBounds);   // 预览专用，见 PipelineOptions::centerContentByBounds
+        optCheckbox("内容包围盒居中", &st.preview.centerContentByBounds, true);
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("把整棵树的内容包围盒摆到画布正中（预览专用）。\n"
@@ -1096,8 +1098,8 @@ void drawCanvasPanel(Application& app, WorkspaceState& st, float availH, bool fl
     st.panels.canvasKeyOwner = ImGui::GetCurrentWindow()->ID;
     if (st.panels.canvasFocused && !st.panels.navigationTextInputBlocked && st.panels.renameNodeId < 0 &&
         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && !ImGui::GetDragDropPayload()) {
-        ImGui::SetKeyOwner(ImGuiKey_UpArrow, st.panels.canvasKeyOwner, ImGuiInputFlags_LockThisFrame);
-        ImGui::SetKeyOwner(ImGuiKey_DownArrow, st.panels.canvasKeyOwner, ImGuiInputFlags_LockThisFrame);
+        for (ImGuiKey key : {ImGuiKey_LeftArrow, ImGuiKey_RightArrow, ImGuiKey_UpArrow, ImGuiKey_DownArrow})
+            ImGui::SetKeyOwner(key, st.panels.canvasKeyOwner, ImGuiInputFlags_LockThisFrame);
     }
     const ImVec2 canvasPos = ImGui::GetCursorScreenPos();
     const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
