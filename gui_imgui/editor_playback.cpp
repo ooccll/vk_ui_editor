@@ -136,14 +136,15 @@ bool selectedSfxReferenceRect(const WorkspaceState& st, ImVec4& rect) {
     const auto it = st.preview.previewTree->byIdx.find(st.selection.selectedNodeId);
     if (it == st.preview.previewTree->byIdx.end() || !it->second->getEnabledComponent("cc.SFX")) return false;
     const auto& node = *it->second;
+    const auto [originX, originY] = pr::sfxWorldOrigin(node);
     const double angle = node.worldRotationZ * 3.14159265358979323846 / 180.0;
     const double c = std::cos(angle), s = std::sin(angle);
     double left = INFINITY, top = INFINITY, right = -INFINITY, bottom = -INFINITY;
     for (int i = 0; i < 4; ++i) {
         const double x = st.playback.sfxReferenceBounds[(i & 1) ? 2 : 0] * node.worldScaleX;
         const double y = st.playback.sfxReferenceBounds[(i & 2) ? 3 : 1] * node.worldScaleY;
-        const double px = node.worldAnchorX + x*c - y*s;
-        const double py = st.preview.imgH - (node.worldAnchorY + x*s + y*c);
+        const double px = originX + x*c - y*s;
+        const double py = st.preview.imgH - (originY + x*s + y*c);
         left = std::min(left, px); right = std::max(right, px);
         top = std::min(top, py); bottom = std::max(bottom, py);
     }
@@ -197,7 +198,7 @@ void prepareStaticPlaybackMetadata(WorkspaceState& st, const std::string& prefab
     auto& request = playback.sfxCandidate;
     request.pssPath = pr::strOr(pr::member(data, "pssPath"), "");
     request.width = st.preview.imgW; request.height = st.preview.imgH;
-    request.anchorX = node->worldAnchorX; request.anchorY = node->worldAnchorY;
+    std::tie(request.anchorX, request.anchorY) = pr::sfxWorldOrigin(*node);
     request.scaleX = node->worldScaleX; request.scaleY = node->worldScaleY;
     request.rotation = node->worldRotationZ; request.opacity = node->opacity;
     for (pr::Node* parent = node->parent; parent; parent = parent->parent) request.opacity *= parent->opacity / 255.0;

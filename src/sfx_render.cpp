@@ -1,7 +1,7 @@
-// Native-preview metadata only: root discovery and an estimated timeline length.
 #include "sfx_render.h"
 #include "pss_file.h"
 #include "asset_index.h"
+#include "layout_world.h"
 #include <algorithm>
 #include <filesystem>
 #include <map>
@@ -51,6 +51,22 @@ double sfxDurationSeconds(const PssFile& pss) {
 }
 
 } // namespace
+
+std::pair<double, double> sfxWorldOrigin(const Node& node) {
+    const Linear local = localLinear(node.eulerZ, node.scaleX, node.scaleY, node.skewX, node.skewY);
+    const double x0 = -node.anchorX * node.width;
+    const double x1 = x0 + node.width;
+    const double y0 = -node.anchorY * node.height;
+    const double y1 = y0 + node.height;
+    // getBoundingBox() takes the extrema after the node-to-parent transform.
+    // A rotated parent then carries that corner into world space.
+    const double left = std::min(local.a*x0, local.a*x1) + std::min(local.c*y0, local.c*y1);
+    const double top = std::max(local.b*x0, local.b*x1) + std::max(local.d*y0, local.d*y1);
+    const Node* parent = node.parent;
+    if (!parent) return {node.worldAnchorX + left, node.worldAnchorY + top};
+    return {node.worldAnchorX + parent->linA*left + parent->linC*top,
+            node.worldAnchorY + parent->linB*left + parent->linD*top};
+}
 
 static Metadata sfxMetadata(const std::string& root, const std::string& pssPath) {
     std::string rel = pssPath;

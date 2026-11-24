@@ -459,8 +459,9 @@ bool renderNodeSfx(RenderContext& context, Node& node, Image& img, double effect
     SfxFrameRequest request;
     request.clientRoot = context.options.sfxRoot; request.pssPath = pssRel;
     request.width = img.width; request.height = img.height; request.time = context.options.sfxTime;
-    request.anchorX = vp.offsetX + node.worldAnchorX * vp.scale;
-    request.anchorY = vp.offsetY + node.worldAnchorY * vp.scale;
+    const auto [originX, originY] = sfxWorldOrigin(node);
+    request.anchorX = vp.offsetX + originX * vp.scale;
+    request.anchorY = vp.offsetY + originY * vp.scale;
     request.scaleX = vp.scale * node.worldScaleX; request.scaleY = vp.scale * node.worldScaleY;
     request.rotation = node.worldRotationZ; request.opacity = effectiveOpacity;
     request.red = node.colorR; request.green = node.colorG; request.blue = node.colorB;

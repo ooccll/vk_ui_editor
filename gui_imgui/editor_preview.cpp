@@ -782,7 +782,7 @@ void preparePreviewSfxFrame(Application& app, WorkspaceState& st, PreviewRenderF
             request.clientRoot = st.playback.sfxRoot;
             request.pssPath = pr::strOr(pr::member(data, "pssPath"), "");
             request.width = frame.vp.imgW; request.height = frame.vp.imgH;
-            request.anchorX = node->worldAnchorX; request.anchorY = node->worldAnchorY;
+            std::tie(request.anchorX, request.anchorY) = pr::sfxWorldOrigin(*node);
             request.scaleX = node->worldScaleX; request.scaleY = node->worldScaleY;
             request.rotation = node->worldRotationZ;
             request.opacity = node->opacity;

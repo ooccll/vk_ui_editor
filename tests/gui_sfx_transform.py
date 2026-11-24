@@ -17,6 +17,7 @@ def main():
             {"__type__": "cc.SFX", "node": ui.ref(3), "_enabled": True, "loop": True,
              "pssPath": "data/source/other/新特效/其他/Pss/UI_长歌门蓝条01.pss", "z": 0.5}]
     data[1]["_contentSize"].update(width=1600, height=900)
+    data[3]["_contentSize"].update(width=0, height=0)
     source = OUT / "Transform.prefab"
     source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     original = source.read_bytes()
@@ -52,21 +53,32 @@ def main():
         box = mask.getbbox()
         assert box, name
         print(name, box)
-        return box
+        return box, state
 
     def edit(node, prop, x, y, z):
         return {"frame": 16, "op": "set", "id": node, "path": "/@" + prop,
                 "value": {"x": x, "y": y, "z": z}}
 
-    base = run("baseline", [])
-    moved = run("moved", [edit(3, "position", 200, 100, 0)])
+    base, baseline = run("baseline", [])
+    sized, resized = run("sized", [
+        {"frame": 16, "op": "set", "id": 3, "path": "/_contentSize/width", "value": 220},
+        {"frame": 16, "op": "set", "id": 3, "path": "/_contentSize/height", "value": 50},
+    ])
+    assert abs(baseline["zoom"] - resized["zoom"]) < 0.001
+    # Check the exact two-axis displacement in canvas space. Independent particle
+    # simulations vary at the edges, so check their large horizontal shift separately.
+    for before, after, shift in zip(baseline["sfxReferenceRect"], resized["sfxReferenceRect"], (-110, -25, -110, -25)):
+        assert abs(after - before - shift) < .02, (before, after, shift)
+    pixel_shift_x = (sized[0] + sized[2] - base[0] - base[2]) / 2
+    assert abs(pixel_shift_x + 110 * baseline["zoom"]) < 35, (base, sized)
+    moved, _ = run("moved", [edit(3, "position", 200, 100, 0)])
     assert 150 < moved[0] - base[0] < 250 and -150 < moved[1] - base[1] < -50, (base, moved)
-    scaled = run("scaled", [edit(3, "scale", 2, 2, 1)])
+    scaled, _ = run("scaled", [edit(3, "scale", 2, 2, 1)])
     ratio = (scaled[2] - scaled[0]) / (base[2] - base[0])
     assert 1.7 < ratio < 2.3, (base, scaled)
-    parent = run("parent", [edit(2, "position", 200, 100, 0), edit(2, "scale", 2, 2, 1)])
+    parent, _ = run("parent", [edit(2, "position", 200, 100, 0), edit(2, "scale", 2, 2, 1)])
     assert 150 < parent[0] - scaled[0] < 250 and -150 < parent[1] - scaled[1] < -50, (scaled, parent)
-    print("PASS native position, 2x scale, inherited parent transforms, paused refresh and process reuse")
+    print("PASS native position, size-dependent origin, 2x scale, parent transforms, paused refresh and process reuse")
 
 
 if __name__ == "__main__":

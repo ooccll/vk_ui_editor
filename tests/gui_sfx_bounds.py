@@ -1,4 +1,4 @@
-"""A zero-size, inactive SFX has a resource reference box without displaying particle pixels."""
+"""Check inactive SFX reference bounds and their alignment with the particle origin."""
 import json
 import struct
 import subprocess
@@ -13,10 +13,11 @@ CLIENT = Path("G:/HD/sword3-products/client")
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     source = OUT / "Bounds.prefab"
-    data = [{"__type__": "cc.Prefab", "data": ui.ref(1)}, ui.node("Canvas", children=(2,)),
-            ui.node("Effect", parent=1, components=(3,), active=False),
+    data = [{"__type__": "cc.Prefab", "data": ui.ref(1)}, ui.node("Canvas", children=(4,)),
+            ui.node("Effect", parent=4, components=(3,), active=False),
             {"__type__": "cc.SFX", "node": ui.ref(2), "_enabled": True,
-             "pssPath": "data/public/TagEditor/Default.pss", "loop": True}]
+             "pssPath": "data/public/TagEditor/Default.pss", "loop": True},
+            ui.node("Parent", parent=1, children=(2,))]
     data[1]["_contentSize"].update(width=1600, height=900)
     data[2]["_contentSize"].update(width=0, height=0)
     source.write_text(json.dumps(data), encoding="utf-8")
@@ -58,9 +59,25 @@ def main():
         {"frame":15,"op":"wait","ms":400}])
     expected = [900-3*max_y, 400+2*min_x, 900-3*min_y, 400+2*max_x]
     assert all(abs(a-b)<.02 for a,b in zip(edited["sfxReferenceRect"], expected)), edited["sfxReferenceRect"]
+    rotated = run("parent_space_origin", [
+        {"frame": 11, "op": "set", "id": 2, "path": "/_contentSize/width", "value": 220},
+        {"frame": 11, "op": "set", "id": 2, "path": "/_contentSize/height", "value": 50},
+        {"frame": 11, "op": "set", "id": 2, "path": "/_anchorPoint/x", "value": .25},
+        {"frame": 11, "op": "set", "id": 2, "path": "/_anchorPoint/y", "value": .8},
+        {"frame": 11, "op": "set", "id": 2, "path": "/@rotation", "value": {"x": 0, "y": 0, "z": 90}},
+        {"frame": 11, "op": "set", "id": 4, "path": "/@position", "value": {"x": 100, "y": 50, "z": 0}},
+        {"frame": 11, "op": "set", "id": 4, "path": "/@scale", "value": {"x": 2, "y": 2, "z": 1}},
+        {"frame": 11, "op": "set", "id": 4, "path": "/@rotation", "value": {"x": 0, "y": 0, "z": 90}},
+        {"frame": 15, "op": "wait", "ms": 400},
+    ])
+    # The rotated effect has a parent-space upper-left at (-10, 165).
+    # The parent's 2x scale and 90-degree rotation put that point at (570, 480)
+    # in world coordinates, distinct from the upper-left of the world bounds.
+    expected = [570-2*max_x, 420+2*min_y, 570-2*min_x, 420+2*max_y]
+    assert all(abs(a-b)<.02 for a,b in zip(rotated["sfxReferenceRect"], expected)), rotated["sfxReferenceRect"]
     changed = run("other_node", [{"frame":12,"op":"inspect","id":1}])
     assert changed["sfxReferenceRect"] is None, "stale bounds after selection change"
-    print("PASS zero-size inactive SFX bounds before playback, stopped persistence, transform, selection change, overlay-only")
+    print("PASS inactive SFX bounds, zero-size and parent-space origins, stopped persistence, selection change, overlay-only")
 
 
 if __name__ == "__main__":
