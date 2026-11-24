@@ -58,10 +58,16 @@ def main():
         duplicate = run("duplicate_search", open_catalog + ui.text_edit(11,"pss:search","同名",enter=False),client=str(client))
         assert duplicate["pssPicker"]["count"]==3 and duplicate["pssPicker"]["filtered"]==2
         assert duplicate["pssPicker"]["pending"]=="" and not duplicate["dirty"]
+        assert "pss:loading" not in duplicate["controls"] and "pss:time" not in duplicate["controls"]
         selected = open_catalog + ui.click(11,"pss:dir:A") + ui.click(15,"pss:row:0") + [
+            {"frame":17,"op":"reference-checkpoint"},
             {"frame":19,"op":"wait","ms":300},{"frame":23,"op":"wait","ms":500}]
         failed = run("failed_preview",selected,client=str(client))
+        loading = next(event["controls"] for event in failed["events"] if event["op"] == "reference-checkpoint")
+        assert "pss:play" in loading and "pss:loading" in loading and "pss:time" not in loading
         assert failed["pssPicker"]["error"] and failed["pssPicker"]["canConfirm"] and failed["pssPicker"]["filtered"]==1
+        assert "pss:retry" in failed["controls"]
+        assert "pss:loading" not in failed["controls"] and "pss:time" not in failed["controls"]
         accepted = run("accept_failed_preview",selected+ui.click(27,"pss:confirm"),client=str(client))
         assert accepted["document"][2]["pssPath"]=="data\\source\\other\\HD特效\\A\\同名.pss" and accepted["dirty"]
         retry = run("retry_failed_preview",selected+ui.click(27,"pss:retry")+[{"frame":31,"op":"wait","ms":500}],client=str(client),launches=2)
@@ -102,9 +108,9 @@ def main():
         rapid = run("rapid_candidates",opened+ui.click(18,"pss:file:"+CANDIDATE)+ui.click(21,"pss:file:"+CURRENT)+
             [{"frame":24,"op":"wait","ms":300}, {"frame":28,"op":"wait","ms":2500},
              {"frame":32,"op":"wait","ms":300}])
-        assert rapid["pssPicker"]["pending"]==CURRENT and rapid["pssPicker"]["hasFrame"] and not rapid["dirty"]
+        assert Path(rapid["pssPicker"]["pending"]) == Path(CURRENT) and rapid["pssPicker"]["hasFrame"] and not rapid["dirty"]
         refreshed = run("refresh",opened+ui.click(19,"pss:refresh")+[{"frame":23,"op":"wait","ms":3500}])
-        assert refreshed["pssPicker"]["count"]>30000 and refreshed["pssPicker"]["pending"]==CURRENT
+        assert refreshed["pssPicker"]["count"]>30000 and Path(refreshed["pssPicker"]["pending"]) == Path(CURRENT)
         accepted = run("double_click",opened+ui.click(18,"pss:file:"+CANDIDATE)+ui.click(20,"pss:file:"+CANDIDATE))
         assert not accepted["pssPicker"]["open"] and accepted["document"][2]["pssPath"]==CANDIDATE.replace("/","\\")
         escaped = run("escape",opened+[{"frame":20,"op":"key","key":"escape","down":True},
@@ -116,13 +122,15 @@ def main():
     opened = ui.click(3, "2:/pssPath:choose") + [
         {"frame":7,"op":"wait","ms":5000}, {"frame":10,"op":"wait","ms":300},
         {"frame":14,"op":"wait","ms":2500}, {"frame":18,"op":"wait","ms":300}]
-    seek = [{"frame":22,"op":"click","target":"pss:time","x":.4},
+    seek = [{"frame":20,"op":"wait-directory-refresh","controls":["pss:time"]},
+            {"frame":22,"op":"click","target":"pss:time","x":.4},
             {"frame":23,"op":"release","target":"pss:time","x":.4},
             {"frame":26,"op":"wait","ms":500}, {"frame":29,"op":"hover","target":"pss:fit"}]
     preview = run("preview", opened + seek)
     p = preview["pssPicker"]
     assert p["open"] and p["count"] > 30000 and p["hasFrame"] and p["prepared"] and not p["playing"], p
-    assert p["pending"] == CURRENT and not preview["dirty"] and not preview["sfx"]["hasFrame"]
+    assert Path(p["pending"]) == Path(CURRENT) and not preview["dirty"] and not preview["sfx"]["hasFrame"]
+    assert "pss:time" in preview["controls"] and "pss:loading" not in preview["controls"]
     # Verify that the image area contains actual effect pixels, not merely a ready flag.
     box = preview["controls"]["pss:image"]
     shot = Image.open(OUT / "preview.png").convert("RGB")

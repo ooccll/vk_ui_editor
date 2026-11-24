@@ -83,12 +83,18 @@ std::shared_ptr<pr::SfxPreview> sessionSfxEngine(Application& app, const std::st
     return entry.service;
 }
 
-void invalidateSfxPreview(WorkspaceState& st, bool cancelWork ) {
+static void resetSfxFrame(WorkspaceState& st, bool cancelWork) {
     if (st.playback.sfxWasRequested || !st.playback.sfxFrame.empty()) st.playback.sfxPixelsDirty = true;
     ++st.playback.sfxGeneration;
     if (cancelWork && st.playback.sfxService) st.playback.sfxService->cancel(st.workspaceId, st.playback.sfxGeneration);
-    st.playback.sfxFrame = pr::Image(); st.playback.sfxPrepared = false; st.playback.sfxPreparePending = false;
+    st.playback.sfxFrame = pr::Image();
     st.playback.sfxRequestKey.clear();
+}
+
+void invalidateSfxPreview(WorkspaceState& st) {
+    resetSfxFrame(st, true);
+    st.playback.sfxPrepared = false;
+    st.playback.sfxPreparePending = false;
 }
 
 void updateSfxPlaybackRequest(WorkspaceState& st) {
@@ -97,8 +103,9 @@ void updateSfxPlaybackRequest(WorkspaceState& st) {
     const bool restart = playback.sfxRetry;
     const bool stopping = playback.sfxWasRequested && !playback.sfxRequested;
     if (stopping || restart) {
-        // 重播复用正在准备的素材，但新一轮不再接收旧画面。
-        invalidateSfxPreview(st, !restart);
+        // 归零和重播改变采样帧，同一素材仍然就绪。
+        resetSfxFrame(st, !restart);
+        playback.sfxPreparePending = stopping && !playback.sfxPrepared;
         playback.sfxBackendError.clear();
         playback.sfxBackendWarnings.clear();
         playback.sfxWarnings.clear();
@@ -153,16 +160,38 @@ bool selectedSfxReferenceRect(const WorkspaceState& st, ImVec4& rect) {
     return true;
 }
 
+static void requestSfxPreparation(WorkspaceState& st, bool retry) {
+    auto& playback = st.playback;
+    auto request = playback.sfxCandidate;
+    request.operation = "prepare";
+    request.generation = playback.sfxGeneration;
+    playback.sfxPreparePending = false;
+    if (retry && playback.sfxService->state() == pr::SfxPreviewState::failed)
+        playback.sfxService->retry(request);
+    else
+        playback.sfxService->request(request);
+}
+
+void retrySfxPreparation(WorkspaceState& st) {
+    auto& playback = st.playback;
+    if (!playback.sfxService || playback.sfxCandidate.pssPath.empty() ||
+        playback.sfxCandidate.node != st.selection.selectedNodeId) return;
+    resetSfxFrame(st, false);
+    playback.sfxPlaying = playback.sfxRequested = playback.sfxWasRequested = playback.sfxRetry = false;
+    playback.sfxPrepared = false;
+    playback.sfxBackendError.clear();
+    playback.sfxBackendWarnings.clear();
+    playback.sfxWarnings.clear();
+    requestSfxPreparation(st, true);
+}
+
 static void preparePendingSfx(Application& app, WorkspaceState& selected) {
-    // Restored selection is already stable. Queue its assets immediately after first present,
-    // even if no subsequent input/redraw occurs (or the window is minimized).
-    if (!selected.panels.inspectorUi.pssPicker().isOpen() && selected.playback.sfxPreparePending && !selected.playback.sfxRequested && selected.playback.sfxSelectedId >= 0 &&
-        selected.playback.sfxCandidate.node == selected.playback.sfxSelectedId && !selected.playback.sfxCandidate.pssPath.empty()) {
-        selected.playback.sfxService = sessionSfxEngine(app, selected.playback.sfxCandidate.clientRoot);
-        auto request = selected.playback.sfxCandidate; request.operation = "prepare";
-        selected.playback.sfxService->request(request);
-        selected.playback.sfxPreparePending = false;
-    }
+    auto& playback = selected.playback;
+    if (selected.panels.inspectorUi.pssPicker().isOpen() || !playback.sfxPreparePending ||
+        playback.sfxRequested || playback.sfxSelectedId < 0 || playback.sfxCandidate.node != playback.sfxSelectedId ||
+        playback.sfxCandidate.pssPath.empty() || playback.sfxCandidate.clientRoot.empty()) return;
+    playback.sfxService = sessionSfxEngine(app, playback.sfxCandidate.clientRoot);
+    requestSfxPreparation(selected, false);
 }
 
 void startBackgroundSfx(Application& app, WorkspaceState& selected) {
@@ -385,13 +414,8 @@ void tickSfxPlayback(Application& app, WorkspaceState& startup, bool fixedStep) 
         }
         // Only the active tab may enqueue speculative preparation.
         auto& selected = activeWorkspace(app, st);
-        if (!selected.panels.inspectorUi.pssPicker().isOpen() && selected.playback.sfxPreparePending && !selected.playback.sfxRequested && selected.playback.sfxService && GetTickCount64() >= selected.playback.sfxPrepareAt) {
-            selected.playback.sfxPreparePending = false;
-            if (selected.playback.sfxService->state() != pr::SfxPreviewState::failed) {
-                auto request = selected.playback.sfxCandidate; request.operation = "prepare";
-                selected.playback.sfxService->request(request);
-            }
-        }
+        if (selected.playback.sfxPreparePending && GetTickCount64() >= selected.playback.sfxPrepareAt)
+            preparePendingSfx(app, selected);
     }
     preloadVisibleSfx(app, activeWorkspace(app, st));
     st.panels.inspectorUi.pssPicker().tick();

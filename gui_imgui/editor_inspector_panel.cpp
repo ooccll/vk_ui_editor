@@ -136,7 +136,12 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     sfxState.workspace = st.workspaceId;
     if(app.session.sfxBackgroundStarted) sfxState.service = sessionSfxEngine(app, sfxState.clientRoot);
     sfxState.pickerOpened = [&st] {
-        st.playback.sfxPlaying = false; st.playback.sfxPreparePending = false;
+        st.playback.sfxPlaying = false;
+        // Closing the picker without changing the path must resume an interrupted prepare.
+        st.playback.sfxPreparePending = !st.playback.sfxPrepared && st.playback.sfxBackendError.empty() &&
+            !st.playback.sfxCandidate.pssPath.empty();
+        if (st.playback.sfxPreparePending)
+            st.playback.sfxRequested = st.playback.sfxWasRequested = false;
         if(st.playback.sfxService) st.playback.sfxService->cancel(st.workspaceId,++st.playback.sfxGeneration);
     };
     sfxState.pickerApplied = [&st] {
@@ -147,6 +152,9 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     sfxState.selectedIsSfx = st.playback.sfxSelectedId >= 0;
     sfxState.nodeId = st.playback.sfxSelectedId;
     sfxState.rootReady = !st.playback.sfxRoot.empty();
+    sfxState.prepared = st.playback.sfxPrepared;
+    sfxState.failed = !st.playback.sfxBackendError.empty();
+    sfxState.retryPreparation = [&st] { retrySfxPreparation(st); };
     sfxState.duration = std::max(0.1f, st.playback.sfxDuration);
     sfxState.warnings = &st.playback.sfxWarnings;
     sfxState.requested = &st.playback.sfxRequested;

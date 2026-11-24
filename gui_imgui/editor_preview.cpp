@@ -715,7 +715,7 @@ void configureSfxRenderOptions(WorkspaceState& st, pr::RenderOptions& options, i
 }
 
 void preparePreviewSfx(Application& app, WorkspaceState& st, PreviewRenderFrame& frame) {
-    // 选中 cc.SFX 仅展示控制；播放或拖动时间轴后才启动后端。--sfx 保留开发导出入口。
+    // 选中 cc.SFX 时预热当前资源。--sfx 保留开发导出入口。
     frame.sfxSelId = -1;
     {
         const auto sit = frame.tree->byIdx.find(st.selection.selectedNodeId);
@@ -801,7 +801,8 @@ void preparePreviewSfxFrame(Application& app, WorkspaceState& st, PreviewRenderF
                 invalidateSfxPreview(st);
                 st.playback.sfxBackendError.clear(); st.playback.sfxBackendWarnings.clear();
                 st.playback.sfxIdentityKey = identityKey;
-                st.playback.sfxPreparePending = true; st.playback.sfxPrepareAt = GetTickCount64() + 150;
+                st.playback.sfxPreparePending = !request.pssPath.empty();
+                st.playback.sfxPrepareAt = GetTickCount64() + 150;
             }
             if (app.session.sfxBackgroundStarted) st.playback.sfxService = sessionSfxEngine(app, request.clientRoot);
             st.playback.sfxCandidate = std::move(request);

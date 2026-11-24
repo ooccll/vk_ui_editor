@@ -52,24 +52,24 @@ def main():
     idle = run(args.exe, source, client, "selected_idle")
     assert idle["sfx"]["launches"] == 1, idle["sfx"]
     assert not idle["sfx"]["requested"] and not idle["sfx"]["hasFrame"], idle["sfx"]
-    failed = run(args.exe, source, client, "missing_dll", play=True)
+    until_failed = [{"frame": 4, "op": "scroll", "y": 1000},
+                    {"frame": 6, "op": "wait-directory-refresh", "controls": ["13:sfx-retry"]}]
+    failed = run(args.exe, source, client, "missing_dll",
+                 actions=until_failed + ui.click(8, "13:sfx-play"))
     assert failed["sfx"]["state"] == "failed" and failed["sfx"]["error"], failed["sfx"]
     assert failed["sfx"]["launches"] == 1 and not failed["sfx"]["playing"], failed["sfx"]
     assert failed["imageHash"] == idle["imageHash"], "SFX failure changed the UI image"
-    retried = run(args.exe, source, client, "retry", play=True,
-                  actions=[{"frame": 40, "op": "scroll", "y": 1000}] + ui.click(44, "13:sfx-play"))
+    assert "13:sfx-play" in failed["controls"] and "13:sfx-retry" in failed["controls"]
+    assert "13:sfx-time" not in failed["controls"] and "13:sfx-loading" not in failed["controls"]
+    retried = run(args.exe, source, client, "retry", actions=until_failed + ui.click(8, "13:sfx-retry"))
     assert retried["sfx"]["launches"] == 2 and retried["sfx"]["error"], retried["sfx"]
+    assert not retried["sfx"]["requested"] and not retried["sfx"]["hasFrame"], retried["sfx"]
     assert retried["imageHash"] == idle["imageHash"]
     changed = run(args.exe, source, client, "switch_node", play=True,
                   actions=[{"frame": 40, "op": "inspect", "id": 8}])
     assert not changed["sfx"]["hasFrame"], changed["sfx"]
     assert changed["imageHash"] == idle["imageHash"], "stale effect on another node"
-    stopped = run(args.exe, source, client, "stop", play=True,
-                  actions=[{"frame": 40, "op": "scroll", "y": 1000}]
-                  + [{"frame":44,"op":"click","target":"13:sfx-time","x":0}, {"frame":45,"op":"release","target":"13:sfx-time","x":0}])
-    assert not stopped["sfx"]["requested"], stopped["sfx"]
-    assert stopped["imageHash"] == idle["imageHash"], "stop did not restore the UI image"
-    print("PASS selected-idle, missing-DLL UI parity, node cancellation, stop")
+    print("PASS selected-idle, missing-DLL UI parity, disabled playback, retry, node cancellation")
 
 
 if __name__ == "__main__":

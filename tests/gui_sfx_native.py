@@ -58,7 +58,7 @@ def main():
 
     idle = run("idle")
     assert idle["sfx"]["backend"] == "client" and idle["sfx"]["launches"] == 1, idle["sfx"]
-    playback = [{"frame": 8, "op": "wait", "ms": 5000},
+    playback = [{"frame": 8, "op": "wait-directory-refresh", "controls": ["2:sfx-time"]},
         {"frame": 12, "op": "click", "target": "2:sfx-time", "x": 0.32},
         {"frame": 13, "op": "release", "target": "2:sfx-time", "x": 0.32},
         { "frame": 18, "op": "wait", "ms": 2500}]
@@ -74,10 +74,11 @@ def main():
     assert changed["imageHash"] == idle["imageHash"]
     # Each isolated worker may compile updated client shaders into its private
     # output directory before preparing the selected PSS.
-    warm = [{"frame": 4, "op": "wait", "ms": 5000}, {"frame": 8, "op": "wait", "ms": 3500}]
+    warm = [{"frame": 4, "op": "wait-directory-refresh", "controls": ["2:sfx-time"]}]
     prepared = run("prepared", False, warm)
     assert prepared["sfx"]["engineReady"] and prepared["sfx"]["prepared"] and not prepared["sfx"]["hasFrame"], prepared["sfx"]
-    ordinary = run("ordinary", False, [{"frame": 2,"op":"inspect","id":3}] + warm)
+    ordinary = run("ordinary", False, [{"frame": 2,"op":"inspect","id":3},
+                                       {"frame": 4,"op":"wait","ms":5000}, {"frame": 8,"op":"wait","ms":3500}])
     assert ordinary["sfxEngines"][0]["ready"] and ordinary["imageHash"] == idle["imageHash"], ordinary["sfxEngines"]
     # The discarded preparation may leave only a cancel response in the timing history.
     assert ordinary["firstFrameMs"] > 0 and ordinary["sfxEngines"][0]["launches"] == 1

@@ -74,8 +74,12 @@ def gui_update(client, replay):
                {"frame": 10, "op": "preview-save", "path": str(marker)},
                {"frame": 11, "op": "wait", "ms": 3500}]
     if replay:
-        actions += ui.click(15, "2:sfx-play") + [{"frame": 18, "op": "wait", "ms": 5000},
-                                               {"frame": 22, "op": "wait", "ms": 4000}]
+        actions += [{"frame": 12, "op": "wait-directory-refresh", "controls": ["2:sfx-retry"]}]
+        actions += ui.click(15, "2:sfx-retry") + [
+            {"frame": 18, "op": "wait-directory-refresh", "controls": ["2:sfx-time"]},
+            {"frame": 19, "op": "preview-checkpoint"},
+        ]
+        actions += ui.click(20, "2:sfx-play") + [{"frame": 23, "op": "wait", "ms": 1400}]
     script = OUT / f"{name}-script.json"
     script.write_text(json.dumps(actions), encoding="utf-8")
     report = OUT / f"{name}-report.json"
@@ -110,6 +114,8 @@ def gui_update(client, replay):
         state = result["sfx"]
         if replay:
             assert state["launches"] == 2 and state["hasFrame"] and state["engineReady"] and not state["error"], state
+            prepared = next(event for event in result["events"] if event["op"] == "preview-checkpoint")
+            assert not prepared["hasFrame"], "retry should prepare without playing"
         else:
             assert state["launches"] == 1 and not state["hasFrame"] and not state["playing"] and not state["engineReady"], state
             assert "客户端引擎已更新" in state["error"], state

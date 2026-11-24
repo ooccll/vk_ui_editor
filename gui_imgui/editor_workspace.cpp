@@ -688,6 +688,7 @@ static void activateWorkspace(Application& app, WorkspaceState& old, uint64_t id
     invalidateSfxPreview(old);
     old.playback.sfxRequested = false; old.playback.sfxWasRequested = false;
     old.playback.sfxIdentityKey.clear();
+    if (old.playback.sfxSelectedId >= 0) old.preview.previewInvalidated = true;
     old.panels.inspectorUi.commitAll(*old.editDocument);
     if (GImGui->InputTextState.ID == GImGui->ActiveId) ImGui::ClearActiveID();
     app.session.activeId = id; app.session.selectPendingId = id;

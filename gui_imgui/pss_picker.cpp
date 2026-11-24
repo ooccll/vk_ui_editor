@@ -362,15 +362,28 @@ void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
         }
         ImGui::EndChild();ImGui::TableSetColumnIndex(2);
         ImGui::BeginChild("##pss-preview",ImVec2(0,bodyHeight),ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollWithMouse);
-        ImGui::BeginDisabled(!p.prepared || !p.error.empty());
+        const bool previewReady = p.prepared && p.error.empty();
+        ImGui::BeginDisabled(!previewReady);
         if(ImGui::Button("播放")){p.cancel();p.time=0;p.playing=p.renderPending=true;}record("play");
-        ImGui::SameLine();ImGui::SetNextItemWidth(-1);
-        float t=float(p.time);const bool changed=ImGui::SliderFloat("##pss-time",&t,0,float(p.duration),"t=%.2fs");
-        if(changed || ImGui::IsItemActivated()) {
-            p.cancel();p.time=t;p.playing=false;p.renderPending=t>0;
-            if(t==0)p.clearImage();
-        }record("time");ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (previewReady) {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(-1);
+            float t = float(p.time);
+            const bool changed = ImGui::SliderFloat("##pss-time", &t, 0, float(p.duration), "t=%.2fs");
+            if (changed || ImGui::IsItemActivated()) {
+                p.cancel();p.time=t;p.playing=false;p.renderPending=t>0;
+                if(t==0)p.clearImage();
+            }
+            record("time");
+        } else if (p.error.empty() && !p.pending.empty() && (p.preparePending || p.inFlight)) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("资源加载中……");
+            record("loading");
+        }
+        ImGui::BeginDisabled(!previewReady);
         if(ImGui::Button("适配")){p.fit();p.cancel();p.renderPending=p.prepared;}record("fit");
+        ImGui::EndDisabled();
         ImGui::SameLine();ImGui::TextDisabled("%.0f%%",p.scale*100);
         if(!p.error.empty()) {
             ImGui::TextWrapped("%s",p.error.c_str());
@@ -381,7 +394,7 @@ void PssPicker::draw(float uiScale,std::map<std::string,ImVec4>& controls) {
         ImGui::SetCursorScreenPos(top);ImGui::InvisibleButton("##pss-image",ImVec2(side,side));record("image");
         auto dl=ImGui::GetWindowDrawList();dl->AddRectFilled(top,ImVec2(top.x+side,top.y+side),IM_COL32(28,29,34,255));
         if(p.texture)dl->AddImage(p.texture,top,ImVec2(top.x+side,top.y+side));
-        if(ImGui::IsItemHovered() && ImGui::GetIO().MouseWheel!=0 && p.prepared) {
+        if(ImGui::IsItemHovered() && ImGui::GetIO().MouseWheel!=0 && previewReady) {
             p.scale=std::clamp(p.scale*std::pow(1.2,ImGui::GetIO().MouseWheel),.001,1000.0);
             p.cancel();p.renderPending=true;
         }

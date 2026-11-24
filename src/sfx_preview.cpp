@@ -393,7 +393,7 @@ struct SfxPreview::Impl {
             bool newChange = false;
             if (!changed && !watchedSources.empty() && sourcesChanged(watchedSources)) {
                 changed = newChange = true;
-                startupError = "客户端引擎已更新，更新完成后点击播放重载";
+                startupError = "客户端引擎已更新，更新完成后点击重试";
                 TerminateJobObject(job.value, 1);
                 WaitForSingleObject(process.value, 1000);
                 workerStopped = true; engineReady = false;

@@ -23,9 +23,14 @@ def main():
     source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     original = source.read_bytes()
     actions = [{"frame": n, "op": "wait", "ms": 5000} for n in (4, 8, 12)] + [
-        {"frame": 20, "op": "inspect", "id": 2}, {"frame": 24, "op": "wait", "ms": 2000},
-        {"frame": 30, "op": "inspect", "id": 4}, {"frame": 34, "op": "wait", "ms": 300},
-        {"frame": 38, "op": "wait", "ms": 2000}, {"frame": 42, "op": "wait", "ms": 500}]
+        {"frame": 20, "op": "inspect", "id": 2},
+        {"frame": 22, "op": "wait-directory-refresh", "controls": ["3:sfx-time"]},
+        {"frame": 29, "op": "reference-checkpoint", "label": "first_ready"},
+        {"frame": 30, "op": "inspect", "id": 4},
+        {"frame": 31, "op": "reference-checkpoint", "label": "second_loading"},
+        {"frame": 34, "op": "wait-directory-refresh", "controls": ["5:sfx-time"]},
+        {"frame": 38, "op": "reference-checkpoint", "label": "second_ready"},
+    ]
     script = OUT / "script.json"; script.write_text(json.dumps(actions), encoding="utf-8")
     report = OUT / "report.json"
     process = subprocess.run([str(ROOT / "gui_imgui/build/vk_ui_editor_debug.exe"),
@@ -37,6 +42,10 @@ def main():
     assert process.returncode == 0, process.stderr.decode("utf-8", errors="replace")
     state = json.loads(report.read_text(encoding="utf-8"))
     assert not [event for event in state["events"] if event["error"]], state["events"]
+    first, loading, ready = [event["controls"] for event in state["events"] if event["op"] == "reference-checkpoint"]
+    assert "3:sfx-time" in first
+    assert "5:sfx-loading" in loading and "3:sfx-time" not in loading and "5:sfx-time" not in loading
+    assert "5:sfx-time" in ready and "5:sfx-loading" not in ready
     prepared = [row for row in state["sfxTimings"] if row["operation"] == "prepare"]
     assert len(prepared) == 2, prepared
     assert "prepareMs" not in prepared[0], "visible candidate was not prepared while idle"

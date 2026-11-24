@@ -48,16 +48,23 @@ def main():
         {"frame": 1, "op": "wait", "ms": 5000},
         {"frame": 1, "op": "wait", "ms": 1500}], 4, startup=True)
     assert async_warmed["sfx"]["prepared"] and not async_warmed["sfx"]["requested"], async_warmed["sfx"]
-    played = run("play_during_startup", [{"frame": 1, "op": "wait", "ms": 500}] +
-        ui.click(2, "2:sfx-play") + [{"frame": 4, "op": "wait", "ms": 5000},
-        {"frame": 4, "op": "wait", "ms": 2000},
-        {"frame": 8, "op": "wait", "ms": 300}], 12)
+    actions = [{"frame": 1, "op": "reference-checkpoint", "label": "loading"}] + ui.click(1, "2:sfx-play") + [
+        {"frame": 3, "op": "wait-directory-refresh", "controls": ["2:sfx-time"]},
+        {"frame": 4, "op": "reference-checkpoint", "label": "ready"},
+    ]
+    played = run("play_after_startup", actions + ui.click(5, "2:sfx-play") + [
+        {"frame": 8, "op": "wait", "ms": 1200},
+    ], 14)
+    loading, ready = [e["controls"] for e in played["events"] if e["op"] == "reference-checkpoint"]
+    assert "2:sfx-play" in loading and "2:sfx-loading" in loading and "2:sfx-time" not in loading
+    assert "2:sfx-play" in ready and "2:sfx-time" in ready and "2:sfx-loading" not in ready
     assert played["sfx"]["hasFrame"] and not played["sfx"]["error"], played["sfx"]
-    frames = [t for t in played["sfxTimings"] if t["operation"] == "render"]
-    # If play arrives during engine startup, the latest render may own the not-yet-started
-    # asset preparation; it must still reuse the session engine rather than initialize again.
-    assert frames and all("engineInitMs" not in t for t in frames), frames
-    print("PASS restored SFX prepares without another UI tick; play during startup reuses one engine")
+    operations = [t["operation"] for t in played["sfxTimings"]]
+    assert operations.index("prepare") < operations.index("render"), played["sfxTimings"]
+    ready_only = run("ignore_play_during_startup", actions, 9)
+    assert ready_only["sfx"]["prepared"] and not ready_only["sfx"]["requested"] and not ready_only["sfx"]["hasFrame"], ready_only["sfx"]
+    assert not any(t["operation"] == "render" for t in ready_only["sfxTimings"])
+    print("PASS restored SFX preloads; loading controls ignore clicks; ready controls play using one engine")
     print("restored timings:", warmed["sfxTimings"])
     print("play timings:", played["sfxTimings"])
 

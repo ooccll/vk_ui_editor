@@ -2487,7 +2487,10 @@ void Inspector::drawSfx(int id) {
     ImGui::TextUnformatted("特效预览");
     record(std::to_string(id) + ":sfx-panel");
     itemTooltip(previewTip, scale_);
-    const bool controllable = active && sfx_.rootReady && sfx_.playing != nullptr && sfx_.time != nullptr;
+    const auto& path = pr::member(document_->doc.arr[id], "pssPath");
+    const bool hasResource = path.is_string() && !path.get_ref<const std::string&>().empty();
+    const bool available = active && sfx_.rootReady && hasResource;
+    const bool controllable = available && sfx_.prepared && !sfx_.failed;
     ImGui::SameLine();
     ImGui::BeginDisabled(!controllable);
     {
@@ -2517,6 +2520,20 @@ void Inspector::drawSfx(int id) {
         }
         record(std::to_string(id) + ":sfx-time");
         itemTooltip("点击或拖动暂停，拖至起点停止", scale_);
+    } else if (available && sfx_.failed) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("资源加载失败");
+        itemTooltip(previewTip, scale_);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("重试")) sfx_.retryPreparation();
+        record(std::to_string(id) + ":sfx-retry");
+    } else if (available) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("资源加载中……");
+        record(std::to_string(id) + ":sfx-loading");
+    } else if (active && !hasResource) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("请选择特效资源");
     }
     ImGui::Separator();
     if (ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {

@@ -4,7 +4,8 @@ namespace editor {
 std::string normalizeSfxRoot(const std::string& root);
 std::string resolveSfxRoot(Application& app, const WorkspaceState& st);
 std::shared_ptr<pr::SfxPreview> sessionSfxEngine(Application& app, const std::string& root);
-void invalidateSfxPreview(WorkspaceState& st, bool cancelWork = true);
+void invalidateSfxPreview(WorkspaceState& st);
+void retrySfxPreparation(WorkspaceState& st);
 void updateSfxPlaybackRequest(WorkspaceState& st);
 bool selectedSfxReferenceRect(const WorkspaceState& st, ImVec4& rect);
 void startBackgroundSfx(Application& app, WorkspaceState& selected);
