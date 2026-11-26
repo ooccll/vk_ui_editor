@@ -1232,6 +1232,18 @@ void selectResult(Application& app, WorkspaceState& st, int i) {
         st.editing.pendingAction = true; st.editing.actionApproved = false;
         return;
     }
+    if (st.hdProject) {
+        if (st.loading.previewPath.empty() && !st.preview.previewInvalidated &&
+            samePrefabPath(row.path, st.currentAbs)) {
+            selectLoadedResult(st, i);
+        } else {
+            st.search.selResult = i;
+            st.search.selDirectory.clear();
+            st.search.scrollDirectoryTarget.clear();
+            app.workspaceLoader.requestPreview(app, st, row.path);
+        }
+        return;
+    }
     bool anyDrafts = st.panels.inspectorUi.hasDrafts();
     if (app.sessionReady) for (const auto& workspace : app.session.workspaces)
         if (workspace->editDocument == st.editDocument) anyDrafts |= workspace->panels.inspectorUi.hasDrafts();
@@ -1252,7 +1264,13 @@ void selectResult(Application& app, WorkspaceState& st, int i) {
     }
     st.preview.openSummaryPending = true;
     if (!renderPrefab(app, st, row.path)) { st.search.ensureResultVisibleFrames = 0; return; }
+    selectLoadedResult(st, i);
+}
+
+void selectLoadedResult(WorkspaceState& st, int i) {
     st.search.selResult = i;
+    if (i < 0 || i >= static_cast<int>(st.search.results.size())) return;
+    const auto& row = st.search.results[i];
     st.search.selDirectory.clear();
     st.search.scrollDirectoryTarget.clear();
     expandResultAncestors(st, row);

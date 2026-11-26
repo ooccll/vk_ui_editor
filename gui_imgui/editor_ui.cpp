@@ -39,6 +39,10 @@ static void releaseAtlasTexture(atlas::Texture texture) {
 namespace {
 void prepareUiFrame(Application& app, WorkspaceState& st, bool& wantQuit) {
     processDocumentAction(app, st, wantQuit);
+    if (st.hdProject && (!st.loading.previewPath.empty() ||
+        (st.editDocument->hasDocument() && !st.preview.visualProbeIndex))) {
+        app.referenceDropSurface = {};
+    }
     processReferenceDrops(app, st);
     if (st.panels.renameNodeId >= 0 && !nodeRenameTargetValid(st)) cancelNodeRename(st);
     st.panels.treeFocused = false;
@@ -183,7 +187,7 @@ void drawUi(Application& app, WorkspaceState& st, bool& wantQuit) {
     prepareUiFrame(app, st, wantQuit);
     // Warm the atlas browser after the workspace is ready so opening the dialog
     // can reuse its directory tree, image list, and preflight result.
-    atlas::preloadBrowser(atlasProjectRoot(st));
+    if (!st.hdProject) atlas::preloadBrowser(atlasProjectRoot(st));
     beginMainWindow();
     drawMainMenu(app, st);
     if (app.svn.visible) { drawSvn(app, st); ImGui::End(); return; }

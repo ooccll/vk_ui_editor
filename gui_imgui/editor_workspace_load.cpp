@@ -31,8 +31,10 @@ struct LoadTask {
     uint64_t id = 0, generation = 0, resourceGeneration = 0, revision = 0, directoryGeneration = 0, searchGeneration = 0;
     std::atomic<bool> cancelled{false};
     std::atomic<bool> foreground{false};
+    std::atomic<WorkspaceLoadPhase> phase{WorkspaceLoadPhase::Queued};
     bool gpu = true, memoryDeferred = false;
     bool startup = false, skipDocument = false;
+    bool previewOnly = false, sameDocument = false;
     bool validateStartupIndex = false, retryWithCheckedAssets = false;
     std::string startupWarning;
     std::string textBackend = "native";
@@ -109,6 +111,19 @@ void prepareLayout(LoadTask& task) {
     options.runtimeVisibility = !st.hdProject;
     if (st.hdProject) options.diagnostics = &task.layoutDiagnostics;
     if (!resolveGameFont(task.gameFont, task.path, options.previewFont, task.error)) return;
+    task.phase = WorkspaceLoadPhase::AssetIndex;
+#ifdef EDITOR_ENABLE_GUI_TESTS
+    if (task.previewOnly) {
+        if (const char* marker = std::getenv("PREFAB_TEST_WORKSPACE_ASSET_WAIT_FILE"); marker && *marker) {
+            for (unsigned i = 0; i < 3000 && !task.cancelled.load(); ++i) {
+                std::error_code ec;
+                if (!fs::is_regular_file(u8path(marker), ec)) break;
+                Sleep(10);
+            }
+        }
+        if (task.cancelled.load()) return;
+    }
+#endif
     if (task.retryWithCheckedAssets) {
         st.preview.visualProbeIndex = pr::AssetIndex::validateStartupPreview(task.path);
     } else if (task.startup) {
@@ -117,6 +132,7 @@ void prepareLayout(LoadTask& task) {
         if (task.validateStartupIndex)
             task.timings.push_back({{"phase", "asset-cache-preview"}, {"ms", workspaceLoadClockMs() - before}});
     } else st.preview.visualProbeIndex = pr::AssetIndex::forPrefab(task.path);
+    task.phase = WorkspaceLoadPhase::Layout;
     pr::AssetIndex::PreviewScope previewAssets(st.preview.visualProbeIndex);
     options.canvasW = st.canvas.previewCanvasWidth;
     options.canvasH = st.canvas.previewCanvasHeight;
@@ -313,8 +329,9 @@ struct WorkspaceLoader::Impl {
                 const char* phase = "document";
                 try {
                     switch (task->stage) {
-                    case 0: prepareDocument(*task); break;
+                    case 0: task->phase = WorkspaceLoadPhase::Document; prepareDocument(*task); break;
                     case 1: phase = "directory-search";
+                        task->phase = WorkspaceLoadPhase::Directory;
                         if (!prepareWorkspaceSearch(*task->prepared, task->prepared->restoreWorkspace, task->error) && task->startup) {
                             // 首次安装的默认目录可能不存在，仍让用户进入界面选择目录。
                             if (!task->startupWarning.empty()) task->startupWarning += "\n";
@@ -322,9 +339,9 @@ struct WorkspaceLoader::Impl {
                             task->error.clear();
                         }
                         break;
-                    case 2: phase = "layout"; prepareLayout(*task); break;
-                    case 3: phase = "resources"; prepareResources(*task); break;
-                    case 4: phase = "decode-raster"; preparePixels(*task); break;
+                    case 2: phase = "layout"; task->phase = WorkspaceLoadPhase::Layout; prepareLayout(*task); break;
+                    case 3: phase = "resources"; task->phase = WorkspaceLoadPhase::Resources; prepareResources(*task); break;
+                    case 4: phase = "decode-raster"; task->phase = WorkspaceLoadPhase::Pixels; preparePixels(*task); break;
                     }
                 } catch (const std::exception& e) { task->error = e.what(); }
                 // 启动恢复失败不能把整个工具锁在重试页；目录阶段仍继续执行。
@@ -333,6 +350,7 @@ struct WorkspaceLoader::Impl {
                     skipStartupDocument(*task);
                 task->timings.push_back({{"phase", phase}, {"ms", workspaceLoadClockMs() - before}});
                 ++task->stage;
+                if (task->previewOnly && task->stage == 1) ++task->stage;
             }
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -369,10 +387,19 @@ void WorkspaceLoader::cancel(uint64_t id) {
     p.wake.notify_one();
 }
 
+void WorkspaceLoader::requestPreview(Application& app, WorkspaceState& st, const std::string& path) {
+    if (path.empty() || (st.loading.requested && st.loading.previewPath == path)) return;
+    st.loading.previewPath = path;
+    st.loading.requested = false;
+    impl_->start();
+    request(app, st, st.workspaceId == app.session.activeId);
+}
+
 void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foreground) {
     if (foreground) prioritize(st.workspaceId);
     // 启动任务先排队，再由隐藏窗口阶段的 finishStartup() 启动 worker。
-    if (st.workspaceReady) return;
+    const bool previewOnly = !st.loading.previewPath.empty();
+    if (st.workspaceReady && !previewOnly) return;
     if (st.loading.requested && st.loading.status != "failed") {
         if (foreground) {
             st.loading.speculative = false;
@@ -385,13 +412,16 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     }
     cancel(st.workspaceId);
     auto task = std::make_shared<LoadTask>();
-    st.loading.startupRestore = st.loading.startupRestore || !impl_->started;
+    st.loading.startupRestore = !previewOnly && (st.loading.startupRestore || !impl_->started);
     task->startup = st.loading.startupRestore;
     task->retryWithCheckedAssets = task->startup && st.loading.retryWithCheckedAssets;
     task->snapshotRetained = impl_->snapshotRetained;
     task->id = st.workspaceId; task->generation = ++st.loading.generation;
     task->resourceGeneration = pr::AssetIndex::cacheGeneration();
-    task->path = st.pendingRestore; task->root = st.prefabRoot;
+    task->previewOnly = previewOnly;
+    task->path = previewOnly ? st.loading.previewPath : st.pendingRestore;
+    task->root = st.prefabRoot;
+    task->sameDocument = previewOnly && samePrefabPath(task->path, st.currentAbs);
     task->inputIndexPath = st.search.indexPath; task->directoryGeneration = st.search.directoryGeneration;
     task->searchGeneration = workspaceSearchCatalogGeneration();
     task->foreground = foreground; task->gpu = app.platform.gpuPreviewEnabled;
@@ -417,12 +447,14 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     copy.canvas.moveToolEnabled = !st.hdProject && st.canvas.moveToolEnabled;
     copy.canvas.movePlacementReady = !st.hdProject && st.canvas.movePlacementReady && samePrefabPath(task->path, st.canvas.movePlacementPath);
     if (copy.canvas.movePlacementReady) copy.canvas.movePlacement = st.canvas.movePlacement;
-    copy.selection.hiddenNodes = st.selection.hiddenNodes;
-    copy.selection.forcedVisibleNodes = st.selection.forcedVisibleNodes;
+    if (!previewOnly || task->sameDocument) {
+        copy.selection.hiddenNodes = st.selection.hiddenNodes;
+        copy.selection.forcedVisibleNodes = st.selection.forcedVisibleNodes;
+    }
     auto shared = app.session.documents.find(workspacePathKey(task->path));
     auto document = shared == app.session.documents.end() ? nullptr : shared->second.lock();
     if (document && document->hasDocument()) {
-        st.editDocument = document;
+        if (!previewOnly) st.editDocument = document;
         task->expectedDocument = document; task->revision = document->revision; task->expectedIdentity = document->identity();
         auto& cached = impl_->snapshots[{document->identity(), document->revision}];
         task->snapshotLease = cached.lock();
@@ -450,6 +482,7 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
             if (it->second.expired()) it = impl_->snapshots.erase(it); else ++it;
     }
     st.loading.requested = true; st.loading.speculative = !foreground;
+    st.loading.phase = WorkspaceLoadPhase::Queued;
     st.loading.resourceGeneration = task->resourceGeneration;
     st.loading.status = "queued"; st.loading.error.clear(); st.loading.requestedAt = task->started;
     {
@@ -461,10 +494,24 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
 
 static bool taskCurrent(Application& app, const WorkspaceState& st, const LoadTask& task) {
     if (task.gameFontGeneration != app.gameFontGeneration) return false;
-    if (st.loading.generation != task.generation || st.pendingRestore != task.path || st.prefabRoot != task.root ||
-        st.search.directoryGeneration != task.directoryGeneration || st.search.indexPath != task.inputIndexPath ||
-        workspaceSearchCatalogGeneration() != task.searchGeneration ||
+    const auto& path = task.previewOnly ? st.loading.previewPath : st.pendingRestore;
+    if (st.loading.generation != task.generation || path != task.path || st.prefabRoot != task.root ||
         task.resourceGeneration != pr::AssetIndex::cacheGeneration()) return false;
+    if (!task.previewOnly && (st.search.directoryGeneration != task.directoryGeneration ||
+        st.search.indexPath != task.inputIndexPath || workspaceSearchCatalogGeneration() != task.searchGeneration))
+        return false;
+    if (task.previewOnly) {
+        const auto& prepared = *task.prepared;
+        if (st.canvas.previewCanvasWidth != prepared.canvas.previewCanvasWidth ||
+            st.canvas.previewCanvasHeight != prepared.canvas.previewCanvasHeight ||
+            st.preview.sprites != prepared.preview.sprites ||
+            st.preview.noText != prepared.preview.noText ||
+            st.preview.showBackground != prepared.preview.showBackground ||
+            st.preview.cocosCanvas != prepared.preview.cocosCanvas ||
+            st.preview.centerContentByBounds != prepared.preview.centerContentByBounds) return false;
+        if (task.sameDocument && (st.selection.hiddenNodes != prepared.selection.hiddenNodes ||
+            st.selection.forcedVisibleNodes != prepared.selection.forcedVisibleNodes)) return false;
+    }
     if (!task.startup && task.prepared->preview.visualProbeIndex) {
         const auto latest = pr::AssetIndex::peekReadyForPrefab(task.path);
         if (latest && latest != task.prepared->preview.visualProbeIndex) return false;
@@ -505,6 +552,17 @@ static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& tas
             document->onEdited = [&app](const inspector::EditDocument& d) { recordRecentlyModified(app, d); };
             reference = document;
         }
+        if (task.previewOnly && !task.sameDocument) {
+            finishGuideDrag(app, st);
+            clearSelection(st);
+            singleNodeSelection(st, -1);
+            if (ImGui::GetActiveID() == st.panels.nodeSearchInputId) ImGui::ClearActiveID();
+            st.panels.nodeSearchBuf[0] = '\0';
+            st.panels.nodeSearchVisible.clear();
+            st.panels.inspectorUi.reset();
+            if (!st.panels.inspectorDocked) st.panels.showInspector = false;
+            st.automation.treeScrollX = st.panels.treeScrollY = 0;
+        }
         st.editDocument = document;
         releaseTexture(st);
         bindPrefabGuides(app, st, task.path);
@@ -539,23 +597,39 @@ static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& tas
         st.canvas.movePlacementReady = source.canvas.movePlacementReady; st.canvas.movePlacementPath = task.path;
         st.canvas.dynGeom = std::move(source.canvas.dynGeom);
     }
-    st.search = std::move(source.search);
-    st.search.selResult = currentPrefabResult(st);
-    const auto config = st.restoreWorkspace;
-    if (config.is_object()) {
-        restoreWorkspaceCanvas(st, config);
-        const int selected = config.value("selected", -1);
-        std::vector<int> path{0};
-        if (selected >= 0 && findPathByItemIndex(st.preview.skeleton, path, selected)) selectByPath(st, path, true, false);
-        st.panels.showInspector = st.panels.inspectorDocked ||
-            (config.value("inspector", false) && st.editDocument->validObject(st.selection.selectedNodeId));
+    if (task.previewOnly) {
+        if (task.sameDocument) {
+            const int selected = st.selection.selectedNodeId;
+            std::vector<int> path{0};
+            if (selected != -1 && (findPathByItemIndex(st.preview.skeleton, path, selected) ||
+                isTempReference(st, selected)))
+                selectPrimaryNode(st, selected, false);
+            else clearSelection(st);
+        } else {
+            st.canvas.fitPending = true;
+            selectLoadedResult(st, currentPrefabResult(st));
+        }
+        st.loading.previewPath.clear();
+        st.loading.requested = false;
+    } else {
+        st.search = std::move(source.search);
+        st.search.selResult = currentPrefabResult(st);
+        const auto config = st.restoreWorkspace;
+        if (config.is_object()) {
+            restoreWorkspaceCanvas(st, config);
+            const int selected = config.value("selected", -1);
+            std::vector<int> path{0};
+            if (selected >= 0 && findPathByItemIndex(st.preview.skeleton, path, selected)) selectByPath(st, path, true, false);
+            st.panels.showInspector = st.panels.inspectorDocked ||
+                (config.value("inspector", false) && st.editDocument->validObject(st.selection.selectedNodeId));
+        }
+        st.search.directoryRevealFrames = 0;
+        st.search.expandedDirectories.clear();
+        st.canvas.fitPending = !config.is_object();
+        st.search.directoryExpansionInitialized = false;
+        if (st.search.directoryView) initializeDirectoryExpansion(st);
+        st.pendingRestore.clear(); st.restoreWorkspace = ordered_json(); st.workspaceReady = true;
     }
-    st.search.directoryRevealFrames = 0;
-    st.search.expandedDirectories.clear();
-    st.canvas.fitPending = !config.is_object();
-    st.search.directoryExpansionInitialized = false;
-    if (st.search.directoryView) initializeDirectoryExpansion(st);
-    st.pendingRestore.clear(); st.restoreWorkspace = ordered_json(); st.workspaceReady = true;
     st.loading.status = "ready"; st.loading.error.clear();
     bindPreparedPlayback(app, st, /*prepareImmediately=*/task.startup);
     st.loading.startupRestore = false;
@@ -569,7 +643,7 @@ static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& tas
     app.workspaceLoadTimings.push_back({{"workspace", task.id}, {"generation", task.generation},
         {"phase", "gpu-upload-render"}, {"ms", task.gpuMs}, {"bytes", task.bytes}});
     while (app.workspaceLoadTimings.size() > 512) app.workspaceLoadTimings.erase(app.workspaceLoadTimings.begin());
-    logLine(st, "分页加载完成：" + st.currentName);
+    if (!task.previewOnly) logLine(st, "分页加载完成：" + st.currentName);
     if (!task.startupWarning.empty()) logLine(st, task.startupWarning);
     if (!task.path.empty() && !task.skipDocument) updatePreviewLog(st, task.renderStats,
         static_cast<uint64_t>(std::max(0.0, workspaceLoadClockMs() - task.started)), false, task.layoutDiagnostics);
@@ -581,8 +655,15 @@ void WorkspaceLoader::poll(Application& app) {
     {
         std::lock_guard<std::mutex> lock(p.mutex);
         while (!p.complete.empty()) { p.uploading.push_back(std::move(p.complete.front())); p.complete.pop_front(); }
-        for (const auto& t : p.queue) if (auto* st = workspaceById(app, t->id)) st->loading.status = t->memoryDeferred ? "deferred" : "queued";
-        if (p.running) if (auto* st = workspaceById(app, p.running->id)) st->loading.status = "preparing";
+        for (const auto& t : p.queue) if (auto* st = workspaceById(app, t->id)) {
+            st->loading.status = t->memoryDeferred ? "deferred" : "queued";
+            st->loading.phase = t->phase.load();
+        }
+        if (p.running) if (auto* st = workspaceById(app, p.running->id);
+            st && st->loading.generation == p.running->generation) {
+            st->loading.status = "preparing";
+            st->loading.phase = p.running->phase.load();
+        }
     }
     if (p.uploading.empty()) return;
     auto it = std::find_if(p.uploading.begin(), p.uploading.end(), [&](const auto& t) { return t->id == app.session.activeId; });
@@ -591,12 +672,16 @@ void WorkspaceLoader::poll(Application& app) {
     auto* st = workspaceById(app, task->id);
     if (!st || task->cancelled.load() || !taskCurrent(app, *st, *task)) {
         p.retained.fetch_sub(task->bytes); p.uploading.erase(it);
-        if (st) { st->loading.requested = false; request(app, *st, st->workspaceId == app.session.activeId); }
+        if (st && st->loading.generation == task->generation) {
+            st->loading.requested = false;
+            request(app, *st, st->workspaceId == app.session.activeId);
+        }
         p.wake.notify_one(); return;
     }
     const auto start = workspaceLoadClockMs();
     bool done = !task->error.empty() || task->path.empty() || task->skipDocument;
     st->loading.status = "uploading";
+    st->loading.phase = WorkspaceLoadPhase::Uploading;
     if (!done && task->packet) {
         bool gpuFailed = false;
         if (!task->gpuStarted) {
@@ -645,7 +730,12 @@ void WorkspaceLoader::poll(Application& app) {
     if (task->startup && !task->error.empty()) skipStartupDocument(*task);
     if (!task->error.empty()) {
         st->loading.status = "failed"; st->loading.error = task->error;
-        logLine(*st, "分页加载失败：" + task->error);
+        if (task->previewOnly) {
+            st->loading.previewPath.clear();
+            st->loading.requested = false;
+            st->search.selResult = currentPrefabResult(*st);
+            logLine(*st, "预制加载失败：" + task->path + "；" + task->error);
+        } else logLine(*st, "分页加载失败：" + task->error);
     } else publishWorkspace(app, *st, *task);
     p.retained.fetch_sub(task->bytes); p.uploading.erase(it); p.wake.notify_one();
 }
@@ -653,6 +743,7 @@ void WorkspaceLoader::poll(Application& app) {
 void WorkspaceLoader::finishStartup(Application& app, WorkspaceState& st) {
     if (!workspaceLoading(st)) return;
     impl_->start();
+    if (st.hdProject && !st.pendingRestore.empty()) return;
     // poll 在主线程完成 GPU 上传；不提前调 presented，避免启动其他分页预热。
     // 失败同样结束等待，让已有错误界面能够显示。
     while (workspaceLoading(st) && st.loading.status != "failed") {
@@ -718,8 +809,11 @@ void WorkspaceLoader::shutdown() {
 
 void drawWorkspaceLoading(Application& app, WorkspaceState& st) {
     ImGui::Spacing();
-    ImGui::TextUnformatted(st.loading.status == "failed" ? "分页加载失败" : "正在加载…");
-    ImGui::TextWrapped("%s", st.pendingRestore.empty() ? st.prefabRoot.c_str() : st.pendingRestore.c_str());
+    if (st.loading.status != "failed") drawPreviewLoadProgress(st);
+    else {
+        ImGui::TextUnformatted("分页加载失败");
+        ImGui::TextWrapped("%s", st.pendingRestore.empty() ? st.prefabRoot.c_str() : st.pendingRestore.c_str());
+    }
     recordUiControl(st, "workspace-loading");
     if (!st.loading.error.empty()) {
         ImGui::TextWrapped("%s", st.loading.error.c_str());

@@ -12,6 +12,7 @@ from PIL import Image
 from gui_atlas_tools import junction
 from gui_external_atlas_sync import layout
 from gui_inspector_edit import label, node, ref
+from gui_list_view import hover_click
 from gui_resource_refresh import ROOT, SPRITE, TEXTURE, action, wait, write
 from gui_workspace_loading import activate, pages, ready
 
@@ -23,10 +24,10 @@ HD_COLOR = (0, 0, 255, 255)
 UPDATED_COLOR = (0, 255, 0, 255)
 
 
-def document(project, missing_font=False):
-    path = project / "assets/Prefab/Shared.prefab"
+def document(project, missing_font=False, name="Shared"):
+    path = project / "assets/Prefab" / (name + ".prefab")
     components = (2, 3) if missing_font else (2,)
-    data = [{"__type__": "cc.Prefab", "data": ref(1)}, node("Shared", components=components),
+    data = [{"__type__": "cc.Prefab", "data": ref(1)}, node(name, components=components),
             {"__type__": "cc.Sprite", "node": ref(1), "_enabled": True,
              "_spriteFrame": {"__uuid__": SPRITE}, "_type": 0, "_sizeMode": 0,
              "_isTrimmedMode": True}]
@@ -80,7 +81,7 @@ def hd_project(folder):
     return container, prefab, png, (prefab, plist, plist_meta, png_meta)
 
 
-def run(exe, folder, options, actions, state=None):
+def run(exe, folder, options, actions, state=None, *, extra_env=None):
     folder.mkdir(parents=True, exist_ok=True)
     script, report = folder / "actions.json", folder / "report.json"
     write(script, actions)
@@ -90,7 +91,7 @@ def run(exe, folder, options, actions, state=None):
                "--edit-script", str(script), "--edit-report", str(report), *options]
     command += ["--state-file", str(state)] if state else ["--no-state"]
     env = {**os.environ, "PREFAB_TEST_DISABLE_SFX_WARMUP": "1",
-           "PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR": str(folder / "bridge")}
+           "PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR": str(folder / "bridge"), **(extra_env or {})}
     process = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, timeout=100)
     log = folder / "process.log"
     log.write_bytes(process.stdout + process.stderr)
@@ -194,6 +195,55 @@ def mixed_session(exe, folder):
     print("PASS mixed project tabs, scene cache isolation, legacy save and session restore")
 
 
+def index_wait_in_open_tab(exe, folder):
+    container, first, _, _ = hd_project(folder / "HD")
+    final = document(container / "project_hd", name="Second")
+    expected_document = json.loads(final.read_text(encoding="utf-8"))
+    gate = folder / "asset-index.gate"
+    gate.touch()
+    # Hold a cold index on the worker until both clicks have been handled by the UI.
+    # A slow/fast machine therefore observes the same two pending requests.
+    try:
+        report = run(exe, folder / "click", ["--prefab-root", str(container), "--startup-shot"], [
+            ready(1), action(2, "wait-directory-refresh", contains=[str(first), str(final)],
+                             expectedCount=2, idle=True),
+            *hover_click(5, "result:Shared"),
+            action(8, "list-feedback-checkpoint", label="first-pending"),
+            *hover_click(10, "result:Second"),
+            action(13, "list-feedback-checkpoint", label="second-pending"),
+            action(14, "external-remove", path=str(gate)),
+            action(15, "wait-directory-refresh", document=expected_document),
+            action(17, "list-feedback-checkpoint", label="ready"),
+        ], extra_env={"PREFAB_TEST_WORKSPACE_ASSET_WAIT_FILE": str(gate.relative_to(ROOT))})
+    finally:
+        gate.unlink(missing_ok=True)
+    assert_events(report)
+    checkpoints = {event["label"]: event for event in report["events"]
+                   if event["op"] == "list-feedback-checkpoint"}
+    for name in ("first-pending", "second-pending"):
+        pending = checkpoints[name]
+        assert not pending["current"], pending
+        controls = pending["controls"]
+        assert "result:Shared" in controls and "result:Second" in controls, pending
+        assert "prefab-load-progress" in controls, pending
+        left, top, right, bottom = controls["prefab-load-progress"]
+        assert right > left and bottom > top, pending
+    first_row = checkpoints["first-pending"]["selected"]
+    second_row = checkpoints["second-pending"]["selected"]
+    assert first_row >= 0 and second_row >= 0 and first_row != second_row, checkpoints
+    shown = checkpoints["ready"]
+    assert Path(shown["current"]) == final and "prefab-load-progress" not in shown["controls"], shown
+    assert report["activeWorkspace"] == 1 and len(pages(report)) == 1
+    page = pages(report)[1]
+    assert_open(page, final)
+    assert {Path(path) for path in page["results"]} == {first, final}, page
+    assert page["document"] == expected_document and page["synchronousRenders"] == 0, page
+    phases = {load["phase"] for load in report["workspaceLoads"]
+              if load["workspace"] == 1 and load["generation"] == page["loadGeneration"]}
+    assert {"document", "layout", "gpu-upload-render"}.issubset(phases), report["workspaceLoads"]
+    print("PASS cold HD progress, responsive list, and latest same-tab selection")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
@@ -202,6 +252,7 @@ def main():
     print("Reports:", out, flush=True)
     open_and_refresh(args.exe.resolve(), out / "open")
     mixed_session(args.exe.resolve(), out / "session")
+    index_wait_in_open_tab(args.exe.resolve(), out / "progress")
 
 
 if __name__ == "__main__":

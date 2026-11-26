@@ -88,6 +88,11 @@ static void syncInspectorPreview(Application& app, WorkspaceState& st) {
 }
 
 void drawInspectorContents(Application& app, WorkspaceState& st) {
+    if (st.hdProject && (!st.loading.previewPath.empty() ||
+        (st.editDocument->hasDocument() && !st.preview.visualProbeIndex))) {
+        ImGui::TextDisabled("预览就绪后显示节点属性");
+        return;
+    }
     syncInspectorPreview(app, st);
     if (st.panels.restoreInspectorScroll) {
         ImGui::SetNextWindowScroll(ImVec2(0, st.panels.inspectorScrollY));

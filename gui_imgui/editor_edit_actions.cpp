@@ -681,20 +681,23 @@ void processDocumentAction(Application& app, WorkspaceState& st, bool& running) 
                     selectResult(app, st, i); st.editing.deferOpen = defer;
                     return;
                 }
-                st.preview.openSummaryPending = true;
-                renderPrefab(app, st, path);
+                if (st.hdProject) app.workspaceLoader.requestPreview(app, st, path);
+                else {
+                    st.preview.openSummaryPending = true;
+                    renderPrefab(app, st, path);
+                }
             }
         }
     }
     // Loading views still process close/unsaved transactions above. Their shared
     // document may already have a revision, but no preview has been published.
-    if (workspaceLoading(st)) return;
+    if (workspaceLoading(st) || !st.loading.previewPath.empty()) return;
     // 选中节点变化 → SFX 预览的「选中特效节点」判定变化，需重渲染以显示/隐藏该特效
-    if (running && st.editDocument->hasDocument() && st.selection.selectedNodeId != st.playback.sfxLastSelected) {
+    if (!st.hdProject && running && st.editDocument->hasDocument() && st.selection.selectedNodeId != st.playback.sfxLastSelected) {
         st.playback.sfxLastSelected = st.selection.selectedNodeId;
         st.preview.previewInvalidated = true;
     }
-    if (running && st.editDocument->hasDocument() && st.selection.selectedNodeId != st.playback.animationNode) {
+    if (!st.hdProject && running && st.editDocument->hasDocument() && st.selection.selectedNodeId != st.playback.animationNode) {
         st.playback.animationPlaying = false;
         st.playback.animationRef.clear();
         st.playback.animationEnabled = false;
@@ -702,7 +705,12 @@ void processDocumentAction(Application& app, WorkspaceState& st, bool& running) 
     }
     // 属性编辑触发的重绘允许走增量（脏矩形局部重绘）；其余入口（打开文件、切选项、
     // 可见性切换等）仍走全量，避免选项/可见集变化时误用增量基准。
-    if (running && st.editDocument->hasDocument()) refreshCurrentPreview(app, st);
+    if (running && st.editDocument->hasDocument()) {
+        if (st.hdProject && st.preview.previewInvalidated && !st.preview.visualProbeIndex) {
+            if (st.loading.status != "failed" || st.loading.resourceGeneration != pr::AssetIndex::cacheGeneration())
+                app.workspaceLoader.requestPreview(app, st, st.currentAbs);
+        } else refreshCurrentPreview(app, st);
+    }
 }
 
 void unsavedDocumentPopup(Application& app, WorkspaceState& st) {

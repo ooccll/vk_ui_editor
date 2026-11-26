@@ -1,6 +1,7 @@
 #include "editor_context.h"
 #include "editor_canvas.h"
 #include "editor_workspace.h"
+#include "editor_workspace_load.h"
 #include "editor_preview.h"
 #include "editor_playback.h"
 #include "editor_selection.h"
@@ -44,7 +45,7 @@ struct CanvasFrame {
     bool moveInteraction = false, guideInteraction = false;
 };
 
-CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st) {
+CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st, bool previewControlsDisabled) {
     // 预览选项（对应原版 chk_*；任一改变即重渲染，与原版勾选框即时生效一致）
     // 全部收进「显示选项」下拉；缩放控件与它组成右对齐的一行，导出操作集中在菜单栏。
     auto drawCheckbox = [&](const char* label, bool* value) {
@@ -179,6 +180,8 @@ CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st) {
         if (resetHovered) ImGui::SetTooltip("默认缩放（Shift+1）\n完整显示画布和可见的越界内容，按整体范围居中");
         ImGui::EndDisabled();
     };
+    // 预览设置会同步重绘。加载期间仍可展开文件列表和节点栏。
+    ImGui::BeginDisabled(previewControlsDisabled);
     ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - toolbarGroupWidth));
     ImGui::SetNextItemWidth(displayOptsWidth);
     if (ImGui::BeginCombo("##displayopts", "显示选项")) {
@@ -339,7 +342,7 @@ CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st) {
             st.canvas.previewCanvasHeightDraft <= kMaxPreviewCanvasDimension;
         if (!canApply) {
             st.canvas.previewCanvasSizeError = "宽高必须是 1 到 100000 之间的整数";
-        } else if (canvasSizeEdited) {
+        } else if (canvasSizeEdited && !previewControlsDisabled) {
             st.canvas.previewCanvasSizeError.clear();
             if (st.canvas.previewCanvasWidth != st.canvas.previewCanvasWidthDraft ||
                 st.canvas.previewCanvasHeight != st.canvas.previewCanvasHeightDraft) {
@@ -368,6 +371,7 @@ CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st) {
     if (wrapZoomControls) ImGui::SetCursorPosX(std::max(toolbarLeft + leftReserve, toolbarRight - rightReserve - zoomControlsWidth));
     else ImGui::SameLine();
     drawZoomControls(zoomControlsWidth);
+    ImGui::EndDisabled();
     // 右收起：展开按钮放在缩放控件右侧、钉在工具条行最右（收起态下也用它代表整个节点面板，供测试读取）
     if (rightExpand) {
         ImGui::SameLine();
@@ -1078,6 +1082,34 @@ void drawCanvasContent(Application& app, WorkspaceState& st, CanvasFrame& frame,
 
 } // namespace
 
+void drawPreviewLoadProgress(WorkspaceState& st) {
+    const char* phase = "预览已排队…";
+    switch (st.loading.phase) {
+    case WorkspaceLoadPhase::Queued: break;
+    case WorkspaceLoadPhase::Document: phase = "正在读取预制…"; break;
+    case WorkspaceLoadPhase::Directory: phase = "正在读取预制目录…"; break;
+    case WorkspaceLoadPhase::AssetIndex: phase = "正在准备资源索引…"; break;
+    case WorkspaceLoadPhase::Layout: phase = "正在计算预制布局…"; break;
+    case WorkspaceLoadPhase::Resources: phase = "正在准备预览资源…"; break;
+    case WorkspaceLoadPhase::Pixels: phase = "正在绘制预览…"; break;
+    case WorkspaceLoadPhase::Uploading: phase = "正在显示预览…"; break;
+    }
+    const float availableWidth = ImGui::GetContentRegionAvail().x;
+    if (availableWidth <= 0.0f) return;
+    const float width = std::min(availableWidth, ImGui::GetFontSize() * 22.0f);
+    const float inset = (availableWidth - width) * 0.5f;
+    if (inset > 0.0f) ImGui::Indent(inset);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    ImGui::TextUnformatted(phase);
+    const auto& path = st.loading.previewPath.empty() ? st.pendingRestore : st.loading.previewPath;
+    if (!path.empty()) ImGui::TextWrapped("%s", u8path(path).filename().u8string().c_str());
+    ImGui::PopTextWrapPos();
+    // 索引等待没有可用的总工作量，负数让 ImGui 绘制不定进度动画。
+    ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime() + 0.01), ImVec2(width, 0.0f));
+    recordUiControl(st, "prefab-load-progress");
+    if (inset > 0.0f) ImGui::Unindent(inset);
+}
+
 void drawCanvasPanel(Application& app, WorkspaceState& st, float availH, bool flushX, CanvasOverlayState& overlay) {
     const auto& style = ImGui::GetStyle();
     // 中：画布 + 工具条（宽度 0 = 吃满左列剩余宽度；节点树及属性栏已在左列宽度里扣除）
@@ -1088,41 +1120,52 @@ void drawCanvasPanel(Application& app, WorkspaceState& st, float availH, bool fl
     if (flushX) ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, style.WindowPadding.y));
     ImGui::BeginChild("##canvascol", ImVec2(0.0f, availH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    const auto zoomRequest = drawCanvasToolbar(app, st);
+    const bool previewPending = !st.loading.previewPath.empty();
+    const auto zoomRequest = drawCanvasToolbar(app, st, previewPending ||
+        (st.hdProject && st.editDocument->hasDocument() && !st.preview.visualProbeIndex));
     if (flushX) ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, style.WindowPadding.y));
     ImGui::BeginChild("##canvas", ImVec2(0, 0), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    if (st.panels.focusCanvasPending) { ImGui::SetWindowFocus(); st.panels.focusCanvasPending = false; }
-    st.panels.canvasFocused = ImGui::IsWindowFocused();
-    if (st.panels.canvasFocused) st.panels.focusPanel = 2;
-    st.panels.canvasKeyOwner = ImGui::GetCurrentWindow()->ID;
-    if (st.panels.canvasFocused && !st.panels.navigationTextInputBlocked && st.panels.renameNodeId < 0 &&
-        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && !ImGui::GetDragDropPayload()) {
-        for (ImGuiKey key : {ImGuiKey_LeftArrow, ImGuiKey_RightArrow, ImGuiKey_UpArrow, ImGuiKey_DownArrow})
-            ImGui::SetKeyOwner(key, st.panels.canvasKeyOwner, ImGuiInputFlags_LockThisFrame);
-    }
-    const ImVec2 canvasPos = ImGui::GetCursorScreenPos();
-    const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
-    if (canvasSize.x > 1.0f && canvasSize.y > 1.0f) {
-        auto frame = prepareCanvasFrame(app, st, canvasPos, canvasSize);
-        updateCanvasZoom(st, frame, zoomRequest);
-        updateCanvasGuides(app, st, frame);
-        updateCanvasSelection(st, frame);
-        drawCanvasContent(app, st, frame, overlay);
-    }
-    if (ImGui::BeginPopup("##ruler_ctx")) {
-        const bool hasGuides = !st.canvas.guides->horizontal.empty() || !st.canvas.guides->vertical.empty();
-        if (ImGui::MenuItem("清除所有辅助线", nullptr, false, hasGuides)) {
-            st.canvas.guides->horizontal.clear();
-            st.canvas.guides->vertical.clear();
-            finishGuideDrag(app, st, false);
-            saveGuiState(app, st);
+    if (previewPending) {
+        st.panels.canvasFocused = false;
+        app.referenceDropSurface = {};
+        const float centerInset = std::max(0.0f,
+            (ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeightWithSpacing() * 3.0f) * 0.5f);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + centerInset);
+        drawPreviewLoadProgress(st);
+    } else {
+        if (st.panels.focusCanvasPending) { ImGui::SetWindowFocus(); st.panels.focusCanvasPending = false; }
+        st.panels.canvasFocused = ImGui::IsWindowFocused();
+        if (st.panels.canvasFocused) st.panels.focusPanel = 2;
+        st.panels.canvasKeyOwner = ImGui::GetCurrentWindow()->ID;
+        if (st.panels.canvasFocused && !st.panels.navigationTextInputBlocked && st.panels.renameNodeId < 0 &&
+            !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && !ImGui::GetDragDropPayload()) {
+            for (ImGuiKey key : {ImGuiKey_LeftArrow, ImGuiKey_RightArrow, ImGuiKey_UpArrow, ImGuiKey_DownArrow})
+                ImGui::SetKeyOwner(key, st.panels.canvasKeyOwner, ImGuiInputFlags_LockThisFrame);
         }
-        recordUiControl(st, "guide-clear");
-        ImGui::EndPopup();
+        const ImVec2 canvasPos = ImGui::GetCursorScreenPos();
+        const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
+        if (canvasSize.x > 1.0f && canvasSize.y > 1.0f) {
+            auto frame = prepareCanvasFrame(app, st, canvasPos, canvasSize);
+            updateCanvasZoom(st, frame, zoomRequest);
+            updateCanvasGuides(app, st, frame);
+            updateCanvasSelection(st, frame);
+            drawCanvasContent(app, st, frame, overlay);
+        }
+        if (ImGui::BeginPopup("##ruler_ctx")) {
+            const bool hasGuides = !st.canvas.guides->horizontal.empty() || !st.canvas.guides->vertical.empty();
+            if (ImGui::MenuItem("清除所有辅助线", nullptr, false, hasGuides)) {
+                st.canvas.guides->horizontal.clear();
+                st.canvas.guides->vertical.clear();
+                finishGuideDrag(app, st, false);
+                saveGuiState(app, st);
+            }
+            recordUiControl(st, "guide-clear");
+            ImGui::EndPopup();
+        }
+        nodeContextMenu(app, st);      // 画布右键菜单（与节点树同一份）
+        dynamicContextMenu(app, st);   // 画布右键命中动态控件时的菜单
     }
-    nodeContextMenu(app, st);      // 画布右键菜单（与节点树同一份）
-    dynamicContextMenu(app, st);   // 画布右键命中动态控件时的菜单
     ImGui::EndChild();   // ##canvas
     if (flushX) ImGui::PopStyleVar();
     ImGui::EndChild();   // ##canvascol
