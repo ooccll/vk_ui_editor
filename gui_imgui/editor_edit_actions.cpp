@@ -322,7 +322,7 @@ bool validNodeDrag(const WorkspaceState& st, const NodeDragPayload& source) {
     if (source.workspace != st.workspaceId || source.document != st.editDocument.get() || !source.token) return false;
     if (isTempReference(st, source.node)) {
         if (nodeSelectionToken(st, source.node) != source.token) return false;
-    } else if (!st.editDocument->validObject(source.node) ||
+    } else if (st.editDocument->isReadOnly() || !st.editDocument->validObject(source.node) ||
                st.editDocument->objectToken(source.node) != source.token ||
                !isNode(st.editDocument->doc.arr[source.node])) return false;
     if (source.batch) {
@@ -432,10 +432,11 @@ void nodeContextMenu(Application& app, WorkspaceState& st) {
     ImGui::Separator();
     const bool temp = isTempReference(st, itemIndex);
     const bool valid = temp || (st.editDocument->validObject(itemIndex) && isNode(st.editDocument->doc.arr[itemIndex]));
+    const bool editable = valid && !st.editDocument->isReadOnly();
     if (!temp) {
-        if (ImGui::MenuItem("创建节点", nullptr, false, valid)) createChildNode(app, st, itemIndex);
+        if (ImGui::MenuItem("创建节点", nullptr, false, editable)) createChildNode(app, st, itemIndex);
         recordUiControl(st, "node-create");
-        if (ImGui::MenuItem("另存节点为prefab", nullptr, false, valid)) saveNodeAsPrefab(app, st, st.editing.ctxPath);
+        if (ImGui::MenuItem("另存节点为prefab", nullptr, false, editable)) saveNodeAsPrefab(app, st, st.editing.ctxPath);
         recordUiControl(st, "node-save-prefab");
     }
     if (ImGui::MenuItem("创建参考图节点", nullptr, false, valid)) createTempReference(app, st, itemIndex);
@@ -468,12 +469,12 @@ void nodeContextMenu(Application& app, WorkspaceState& st) {
     recordUiControl(st, "node-duplicate");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", duplicationError.empty() ? "在当前节点后创建同层级副本，保留原选中项" : duplicationError.c_str());
-    if (ImGui::MenuItem("粘贴", "Ctrl+V", false, valid && st.editing.nodeClipboardError.empty() && !app.session.nodeClipboard.latestBatch().empty()))
+    if (ImGui::MenuItem("粘贴", "Ctrl+V", false, editable && st.editing.nodeClipboardError.empty() && !app.session.nodeClipboard.latestBatch().empty()))
         pasteLatestNode(app, st, itemIndex);
     recordUiControl(st, "node-paste");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !st.editing.nodeClipboardError.empty())
         ImGui::SetTooltip("%s", st.editing.nodeClipboardError.c_str());
-    if (ImGui::MenuItem("粘贴更多", nullptr, false, valid)) requestPasteMore(st, itemIndex);
+    if (ImGui::MenuItem("粘贴更多", nullptr, false, editable)) requestPasteMore(st, itemIndex);
     recordUiControl(st, "node-paste-more");
     if (ImGui::MenuItem("删除", "Del", false, deletionError.empty())) deleteSelectedNode(app, st, itemIndex);
     recordUiControl(st, "node-delete");
@@ -502,7 +503,7 @@ void nodeContextMenu(Application& app, WorkspaceState& st) {
 }
 
 bool performHistoryAction(Application& app, WorkspaceState& st, bool redo) {
-    if (aiDocumentBusy(app, st)) { return false; }
+    if (st.editDocument->isReadOnly() || aiDocumentBusy(app, st)) { return false; }
     finishMoveDrag(st);
     if (!st.editDocument->hasDocument()) return false;
     if (!st.panels.inspectorUi.commitAll(*st.editDocument)) {
@@ -579,6 +580,12 @@ void drawSaveErrorPopup(Application& app, WorkspaceState& st) {
 }
 
 bool saveEditedPrefab(Application& app, WorkspaceState& st, const PrefabSaveChoice* destination) {
+    if (st.editDocument->isReadOnly() ||
+        (destination && inspector::isReadOnlyProjectDestination(u8path(destination->path)))) {
+        st.panels.inspectorUi.error = inspector::kReadOnlyProjectError;
+        reportSaveFailure(st, inspector::kReadOnlyProjectError);
+        return false;
+    }
     if (workspaceLoading(st)) {
         reportSaveFailure(st, "保存失败：分页仍在加载，请稍候");
         return false;

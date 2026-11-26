@@ -16,7 +16,7 @@ WorkspaceState& initializeSession(Application& app, SessionState& session, const
     // 面板宽度按缩放给出（与字体/控件同一视觉比例）
     st.panels.leftW = 300.0f * app.theme.scale;
     st.panels.rightW = 300.0f * app.theme.scale;
-    if (!options.rootOverride.empty()) st.prefabRoot = options.rootOverride;
+    if (!options.rootOverride.empty()) setWorkspacePrefabRoot(st, options.rootOverride);
     st.search.indexPath = resolveIndexPath(options.indexOverride);
     const char* indexEnvironment = std::getenv("PREFAB_SEARCH_INDEX");
     st.search.indexExplicit = !options.indexOverride.empty() || (indexEnvironment && *indexEnvironment);
@@ -63,6 +63,7 @@ WorkspaceState& initializeSession(Application& app, SessionState& session, const
     if (!options.autoOpen.empty() || !options.rootOverride.empty()) {
         session.restoreState = ordered_json(); st.restoreWorkspace = ordered_json(); st.pendingRestore.clear();
     }
+    resolveWorkspaceOpenRoot(st, options.autoOpen.empty() ? st.pendingRestore : options.autoOpen);
     updateWindowTitle(app, st);
     if (!options.gameFontStyle.empty()) app.gameFont.style = options.gameFontStyle;
     if (!options.gameFontDirectory.empty()) app.gameFont.directory = options.gameFontDirectory;

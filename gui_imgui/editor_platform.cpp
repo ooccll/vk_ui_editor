@@ -110,6 +110,7 @@ bool openDirNative(const std::string& dir) {
 }
 
 void runGame(WorkspaceState& st) {
+    if (st.hdProject) return;
     std::string executablePath;
     try {
         const auto project = atlasProjectRoot(st);

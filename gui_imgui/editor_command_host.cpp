@@ -102,6 +102,9 @@ ordered_json rootRefs(WorkspaceState& view,const std::vector<int>& roots) {
 void guardPath(Application& app,const std::string& raw) {
     requireHost(!raw.empty()&&commandPathAllowed(app,raw),"路径未在本轮授权范围内："+raw+"。请向用户确认此路径，不能通过命令参数自行授权。","path_denied");
 }
+void guardWritablePath(const std::string& path) {
+    requireHost(!inspector::isReadOnlyProjectDestination(u8path(path)), inspector::kReadOnlyProjectError, "read_only");
+}
 ordered_json question(Application& app,const ordered_json& args,const std::string& text,ordered_json options=ordered_json::array({"允许本次操作","取消"})) {
     app.ai.commandHost->pending=args;
     return {{"ok",false},{"error",{{"code","user_input_required"},{"message",text}}},{"question",text},{"options",options}};
@@ -111,6 +114,13 @@ std::shared_ptr<HostJob> newJob(Application& app,const std::string& kind,uint64_
     job->id=state.turn+":job:"+std::to_string(state.nextJob++);job->turn=state.turn;job->kind=kind;job->workspace=workspace;state.jobs[job->id]=job;return job;
 }
 ordered_json jobStarted(const std::shared_ptr<HostJob>& job) {return {{"ok",true},{"jobId",job->id},{"status","running"},{"loading",true},{"cancellable",job->cancellable}};}
+ordered_json openWorkspaceJob(Application& app, WorkspaceState& source, const std::string& kind,
+                              const std::string& root, bool activate) {
+    uint64_t id = app.session.nextId;
+    for (const auto& queued : app.session.requests) if (queued.kind == "new" || queued.kind == "new-prefab") ++id;
+    requestWorkspace(app, kind, source.workspaceId, "", root, activate, true, app.ai.turnId);
+    return jobStarted(newJob(app, "workspace", id));
+}
 void launchJob(Application& app,const std::shared_ptr<HostJob>& job,std::function<ordered_json()> work) {
     app.jobs.launch([job,work=std::move(work)] {
         ordered_json result;try{result=work();}catch(const std::exception& e){result=fail("job_failed",e.what());}
@@ -201,6 +211,14 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     if(p.contains("inputs"))for(const auto& path:p["inputs"])guardPath(app,path);
     const bool confirmed=state.confirmed.count(fingerprint(args));
     const bool saveCommand=command=="document.save"||command=="document.save_node"||command=="export.ccreator";
+    if(saveCommand) guardWritablePath(p.value("path", ""));
+    const bool atlasWrite=command=="atlas.create"||command=="atlas.import"||command=="atlas.rename"||
+        command=="atlas.delete"||command=="atlas.pack"||command=="atlas.ktx"||command=="atlas.refresh";
+    if(atlasWrite) {
+        guardWritablePath(atlasProjectRoot(view));
+        guardWritablePath(p.value("path", ""));
+        guardWritablePath(p.value("output", ""));
+    }
     if(saveCommand&&!confirmed&&!requested(state,{"保存","另存","生成","save","generate"}))return question(app,args,"本次任务尚未要求保存。是否执行 "+command+"？");
     if(command=="atlas.delete"&&!confirmed) {
         const auto name=u8path(p.at("path").get<std::string>()).filename().u8string();
@@ -270,9 +288,8 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     } else if(command=="workspace.list") {result=app.ai.commands.call("prefab_list_documents",{{"turnId",app.ai.turnId}});result["recentModified"]=recentModifiedJson(app);
         for(const auto& v:app.session.workspaces)if(v->workspaceReady&&v->editDocument->hasDocument()&&commandPathAllowed(app,documentContextPath(*v)))app.ai.commands.attachDocument(v->editDocument,{},v->prefabRoot);
     } else if(command=="document.new"||command=="workspace.new") {
-        uint64_t id=app.session.nextId;for(const auto& queued:app.session.requests)if(queued.kind=="new"||queued.kind=="new-prefab")++id;
-        requestWorkspace(app,command=="document.new"?"new-prefab":"new",view.workspaceId,"",view.prefabRoot,false,true,app.ai.turnId);
-        auto job=newJob(app,"workspace",id);return jobStarted(job);
+        if(command=="document.new") guardWritablePath(view.prefabRoot);
+        return openWorkspaceJob(app, view, command=="document.new"?"new-prefab":"new", view.prefabRoot, false);
     } else if(command=="workspace.activate") {requireHost(workspaceById(app,p["id"].get<uint64_t>()),"分页不存在");requestWorkspace(app,"activate",p["id"].get<uint64_t>());
     } else if(command=="workspace.close") {
         auto* target=workspaceById(app,p["id"].get<uint64_t>());requireHost(target,"分页不存在");
@@ -287,8 +304,10 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         std::set<uint64_t> ids;for(const auto& id:p["ids"])requireHost(workspaceById(app,id.get<uint64_t>())&&ids.insert(id.get<uint64_t>()).second,"分页序号无效或重复");
         requireHost(ids.size()==app.session.workspaces.size(),"必须提供全部分页顺序");app.session.pendingOrder=p["ids"].get<std::vector<uint64_t>>();app.session.forceTabOrder=true;
     } else if(command=="workspace.directory") {
-        requireHost(fs::is_directory(u8path(p["path"].get<std::string>())),"目录不存在");
-        setWorkspacePrefabRoot(view, p["path"].get<std::string>()); ++view.search.directoryGeneration;
+        const auto root=pr::resolvePrefabDirectory(p.at("path").get<std::string>());
+        requireHost(fs::is_directory(u8path(root)),"目录不存在");
+        if(!otherProjectPrefabRoot(view,root).empty()) return openWorkspaceJob(app, view, "new", root, true);
+        setWorkspacePrefabRoot(view, root); ++view.search.directoryGeneration;
         view.search.indexPath.clear();view.search.indexExplicit=false;view.search.indexLoaded=false;configureWorkspaceIndex(view);refreshList(view);saveGuiState(app,view);
     } else if(command=="search.query"||command=="search.similar") {
         if(command=="search.query"){std::snprintf(view.search.searchBuf,sizeof(view.search.searchBuf),"%s",p.at("query").get<std::string>().c_str());view.search.selStructure=p.value("structure","");view.search.selFunction=p.value("function","");}
@@ -301,11 +320,12 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     } else if(command=="search.dynamic_open") {
         const auto index=p.at("index").get<size_t>();requireHost(index<view.search.dynRows.size(),"动态 Widget 编号无效");const auto path=view.search.dynRows[index].path;guardPath(app,path);app.ai.searchedPrefabPaths.insert(workspacePathKey(path));return app.ai.commands.call("prefab_open_document",{{"turnId",app.ai.turnId},{"path",path}});
     } else if(command=="search.rebuild") {
+        guardWritablePath(view.search.indexPath);
         requireHost(!app.jobs.rebuild->running,"索引正在重建");startRebuildIndex(app,view);auto job=newJob(app,"index",view.workspaceId);return jobStarted(job);
     } else if(command=="view.get")result["state"]=viewState(view);
     else if(command=="view.set") {
         auto& c=view.canvas;auto& v=view.preview;auto& panels=view.panels;
-        const bool moveTool = p.value("moveTool", c.moveToolEnabled);
+        const bool moveTool = !view.hdProject && !doc.isReadOnly() && p.value("moveTool", c.moveToolEnabled);
         if (moveTool != c.moveToolEnabled || (!moveTool && (p.contains("cocosCanvas") || p.contains("centerContent"))))
             c.movePlacementReady = false;
         c.zoom=p.value("zoom",c.zoom);c.pan.x=p.value("panX",c.pan.x);c.pan.y=p.value("panY",c.pan.y);c.fitPending=p.value("fit",c.fitPending);
@@ -407,6 +427,10 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         requireHost(!uuid.empty()||(command=="asset.preview"&&!p.value("path","").empty()),"请提供资源 uuid 或图片 path","invalid_arguments");
         if(command=="asset.nine_slice") {
             const auto* sprite=index->resolveSpriteFrame(uuid);requireHost(sprite,"图片资源不存在");guardPath(app,sprite->plist+".meta");
+            if(p.contains("left")||p.contains("right")||p.contains("top")||p.contains("bottom")) {
+                guardWritablePath(prefab);
+                guardWritablePath(sprite->plist+".meta");
+            }
             inspector::Inspector editor;result=editor.editNineSlice(prefab,p);if(result.value("changed",false))invalidateResourcePreviews(app,view,true);
         } else {
             pr::Image image;std::string error;
@@ -416,8 +440,10 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
             result["data"]=aiCommandImage(app,image);
         }
     } else if(command=="export.screenshot") {
+        guardWritablePath(p.at("path").get<std::string>());
         std::string error;requireHost(savePreviewPng(app,view,p["path"],error),error);result["path"]=p["path"];
     } else if(command=="export.node"||command=="export.slices") {
+        guardWritablePath(p.at("path").get<std::string>());
         pr::SliceExportOptions options;options.prefabPath=documentContextPath(view);options.document=doc.snapshot();options.outputDir=p.at("path").get<std::string>();options.textRasterBackend="freetype";
         const int node=command=="export.node"?objectId(view,p["node"]):-1;const auto mode=p.value("mode","raw");auto job=newJob(app,"export",view.workspaceId);
         launchJob(app,job,[options,node,mode]{return node<0?pr::exportPrefabSlices(options):pr::exportPrefabNodeSlices(options,std::to_string(node),mode);});return jobStarted(job);
@@ -441,11 +467,17 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         atlas::Request request;request.projectRoot=project;request.pack=command!="atlas.ktx";request.inputs=p.value("inputs",std::vector<std::string>{});request.output=p.value("output","");request.name=p.value("name","");request.recursive=p.value("recursive",false);request.overwrite=p.value("overwrite",false);
         if(command!="atlas.refresh") {
             const auto preview=atlas::inspect(request);if(!preview.value("ok",false))return fail("preflight_failed",preview.value("error","图集任务预检失败"));
-            for(const auto& target:preview.value("writes",ordered_json::array()))guardPath(app,target.get<std::string>());
+            for(const auto& target:preview.value("writes",ordered_json::array())) {
+                guardPath(app,target.get<std::string>());
+                guardWritablePath(target.get<std::string>());
+            }
         } else {
             const auto config=atlas::configuration(true,{},project);
             if(!config.value("ok",false))return fail("preflight_failed",config.value("error","图集工具配置无效"));
-            if(!config.value("index_output",std::string()).empty())guardPath(app,config["index_output"].get<std::string>());
+            if(!config.value("index_output",std::string()).empty()) {
+                guardPath(app,config["index_output"].get<std::string>());
+                guardWritablePath(config["index_output"].get<std::string>());
+            }
         }
         auto job=newJob(app,"atlas",view.workspaceId);job->cancellable=true;
         atlas::setExternalBusy(true);
@@ -456,7 +488,10 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         const auto preview=atlas::inspect(request);
         if(!preview.value("ok",false))return fail("preflight_failed",preview.value("error","Texture 导入预检失败"));
         if(!request.overwrite&&!preview["existing"].empty())return fail("overwrite_required","目标 PNG、KTX 或 META 已存在，请确认覆盖后设置 overwrite=true");
-        for(const auto& target:preview["writes"])guardPath(app,target.get<std::string>());
+        for(const auto& target:preview["writes"]) {
+            guardPath(app,target.get<std::string>());
+            guardWritablePath(target.get<std::string>());
+        }
         auto job=newJob(app,"atlas",view.workspaceId);job->cancellable=true;
         atlas::setExternalBusy(true);
         launchJob(app,job,[job,request]{return atlas::run(request,job->cancel,[job](const std::string& stage,int done,int total){std::lock_guard<std::mutex> lock(job->mutex);job->stage=stage;job->current=done;job->total=total;});});

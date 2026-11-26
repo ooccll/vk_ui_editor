@@ -22,10 +22,21 @@ struct ProjectPaths {
     std::string prefabRoot;
     std::string clientMui;
     std::string atlasRoot;
+    std::string assetsRoot;
+    std::string textureRoot;
+    std::string fontRoot;
+    std::string productUiRoot;
+    bool isHd = false;
 };
 
-// 由 prefab 文件位置推断项目路径（与 core.detect_paths 同规则）
-ProjectPaths detectProjectPaths(const std::string& prefabPath);
+// Resolved project paths for a prefab, asset path, project directory or Creator container.
+ProjectPaths detectProjectPaths(const std::string& path);
+// A selected project/container opens its Prefab directory. Other list roots retain their scope.
+std::string resolvePrefabDirectory(const std::string& directory);
+// Existing physical roots, with explicit HD resource links resolved and duplicates removed.
+std::vector<fs::path> projectAssetRoots(const ProjectPaths& paths);
+void visitHdAssetFiles(const ProjectPaths& paths,
+                       const std::function<void(const fs::path& root, const fs::path& file)>& visit);
 
 struct SpriteMeta {
     std::string plist;   // 图集 .plist / 贴图 .png 路径

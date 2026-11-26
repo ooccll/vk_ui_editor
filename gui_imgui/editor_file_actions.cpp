@@ -134,6 +134,7 @@ void recycle(HWND window, const std::vector<fs::path>& paths) {
     std::vector<fs::path> nativePaths;
     nativePaths.reserve(paths.size());
     for (const auto& path : paths) {
+        if (inspector::isReadOnlyProjectDestination(path)) throw std::runtime_error(inspector::kReadOnlyProjectError);
         // std::filesystem accepts '/', but Shell parsing rejects it with
         // E_INVALIDARG. Normalize only this boundary, including .meta sidecars.
         std::error_code ec;
@@ -182,6 +183,10 @@ void recycle(HWND window, const std::vector<fs::path>& paths) {
 
 bool ready(Application& app, WorkspaceState& st) {
     auto& a = st.search.fileAction;
+    if (inspector::isReadOnlyProjectDestination(u8path(a.path))) {
+        a.error = inspector::kReadOnlyProjectError;
+        return false;
+    }
     if (ccreatorExportBusy(app)) { a.error = "正在生成资源，请稍后重试"; return false; }
     for (const auto& view : app.session.workspaces) {
         const bool affected = within(a.path, documentContextPath(*view));
@@ -252,11 +257,16 @@ void renamed(Application& app, const std::string& oldPath, const std::string& ne
 void renamePair(const fs::path& source, const fs::path& target) {
     if (source == target) return;
     const bool caseOnly = samePrefabPath(source.u8string(), target.u8string());
-    for (const auto& path : {target, u8path(target.u8string() + ".meta")})
+    for (const auto& path : {target, u8path(target.u8string() + ".meta")}) {
+        if (inspector::isReadOnlyProjectDestination(path)) throw std::runtime_error(inspector::kReadOnlyProjectError);
         if (fs::exists(path) && !caseOnly) throw std::runtime_error("目标名称已存在：" + path.u8string());
+    }
+    const auto sources = pairedPaths(source);
+    for (const auto& path : sources)
+        if (inspector::isReadOnlyProjectDestination(path)) throw std::runtime_error(inspector::kReadOnlyProjectError);
     std::vector<std::pair<fs::path, fs::path>> completed;
     try {
-        for (const auto& file : pairedPaths(source)) {
+        for (const auto& file : sources) {
             const auto destination = file == source ? target : u8path(target.u8string() + ".meta");
             if (caseOnly) {
                 auto temporary = file; temporary += L".rename-" + std::to_wstring(GetTickCount64());
@@ -305,6 +315,7 @@ void perform(Application& app, WorkspaceState& st) {
             const auto source = u8path(a.path);
             if (a.kind == "create") {
                 const auto target = source / u8path(name);
+                if (inspector::isReadOnlyProjectDestination(target)) throw std::runtime_error(inspector::kReadOnlyProjectError);
                 if (fs::exists(u8path(target.u8string() + ".meta")) || !fs::create_directory(target))
                     throw std::runtime_error("目标名称已存在");
                 st.search.resultMode = "directory"; st.search.executedQuery.clear(); st.search.similarSource.clear();
@@ -339,6 +350,11 @@ void perform(Application& app, WorkspaceState& st) {
 
 void requestListFileAction(WorkspaceState& st, const std::string& kind, const std::string& path) {
     auto& a = st.search.fileAction; a = {};
+    if (inspector::isReadOnlyProjectDestination(u8path(path))) {
+        st.logging.status = inspector::kReadOnlyProjectError;
+        logLine(st, st.logging.status);
+        return;
+    }
     a.kind = kind; a.path = path; a.focus = true; a.open = kind != "rename";
     a.startedFrame = ImGui::GetFrameCount();
     std::string name;
@@ -360,14 +376,15 @@ void requestSelectedListFileAction(WorkspaceState& st, const std::string& kind) 
         requestListFileAction(st, kind, st.search.results[st.search.selResult].path);
 }
 void drawListFileMenu(WorkspaceState& st, const std::string& path, bool directory, bool separator) {
+    const bool writable = !inspector::isReadOnlyProjectDestination(u8path(path));
     if (separator) { ImGui::Separator(); recordUiControl(st, "result-menu-file-separator"); }
     if (st.search.directoryView) {
-        if (ImGui::MenuItem("新建文件夹")) requestListFileAction(st, "create", directory ? path : u8path(path).parent_path().u8string());
+        if (ImGui::MenuItem("新建文件夹", nullptr, false, writable)) requestListFileAction(st, "create", directory ? path : u8path(path).parent_path().u8string());
         recordUiControl(st, "result-menu-new-folder");
     }
-    if (ImGui::MenuItem("删除", "Delete")) requestListFileAction(st, "delete", path);
+    if (ImGui::MenuItem("删除", "Delete", false, writable)) requestListFileAction(st, "delete", path);
     recordUiControl(st, "result-menu-delete");
-    if (ImGui::MenuItem("改名", "F2")) requestListFileAction(st, "rename", path);
+    if (ImGui::MenuItem("改名", "F2", false, writable)) requestListFileAction(st, "rename", path);
     recordUiControl(st, "result-menu-rename");
 }
 bool drawListFileRename(WorkspaceState& st, const std::string& path, ImVec2 position, float width) {

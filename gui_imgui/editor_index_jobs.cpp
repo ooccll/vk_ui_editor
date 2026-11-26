@@ -16,6 +16,10 @@ void startRebuildIndex(Application& app, WorkspaceState& st, bool listRefresh, u
     selectWorkspaceIndexOutput(st);
     const auto out = st.search.indexPath;
     if (out.empty()) { logLine(st, "[错误] 无法确定索引输出路径（可用 --index 指定）"); return; }
+    if (inspector::isReadOnlyProjectDestination(u8path(out))) {
+        logLine(st, inspector::kReadOnlyProjectError);
+        return;
+    }
     if (rb.running.load() || rb.done.load()) {
         const auto rootKey = DirectoryMonitor::normalizeRoot(st.prefabRoot);
         const auto outputKey = DirectoryMonitor::normalizeRoot(out);

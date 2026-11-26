@@ -38,6 +38,10 @@ void savePng(Application& app, WorkspaceState& st) {
     if(savePreviewPng(app,st,path,err))logLine(st,"已保存 "+path);else logLine(st,"保存失败："+err);
 }
 bool savePreviewPng(Application& app, WorkspaceState& st, const std::string& path, std::string& err) {
+    if (inspector::isReadOnlyProjectDestination(u8path(path))) {
+        err = inspector::kReadOnlyProjectError;
+        return false;
+    }
     if (st.editDocument->hasDocument() && !refreshCurrentPreview(app,st)) { err="最新预览渲染失败"; return false; }
     if(!st.preview.hasImage){err="还没有可保存的渲染结果";return false;}
     const bool tiled = st.preview.gpuFrame && GpuPreview::needsViewport(st.preview.previewRenderOptions);
@@ -229,6 +233,10 @@ static std::string prefabFileNameFromNode(const std::string& name) {
 }
 
 static void saveNodePrefab(Application& app, WorkspaceState& st, int nodeId, const std::string& directory = {}) {
+    if (st.editDocument->isReadOnly() || inspector::isReadOnlyProjectDestination(u8path(directory))) {
+        reportSaveFailure(st, inspector::kReadOnlyProjectError);
+        return;
+    }
     if (aiDocumentBusy(app, st)) {
         reportSaveFailure(st, "另存节点失败：AI 正在编辑，请先停止任务再保存");
         return;

@@ -26,6 +26,7 @@ struct WorkspaceState {
     std::string aiTurnId;
     ordered_json restoreWorkspace;
     std::string prefabRoot = kDefaultPrefabRoot;
+    bool hdProject = false;
 
     // 已落盘 prefab 的绝对路径；未命名文档保持为空，资源解析另用 documentContextPath。
     std::string currentAbs;

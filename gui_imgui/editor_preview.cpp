@@ -451,6 +451,7 @@ struct PreviewRenderFrame {
     uint64_t keepPendingToken = 0;
     int keepTreeVisibleFrames = 0;
     pr::PipelineOptions po;
+    std::vector<pr::Diagnostic> layoutDiagnostics;
     std::shared_ptr<const pr::AssetIndex> indexRef;
     pr::AtlasCache* atlas = nullptr;
     pr::RenderOptions ro;
@@ -581,6 +582,8 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
     broadcastDocumentChanges(app);
     }
     frame.po = pr::PipelineOptions{};
+    frame.po.runtimeVisibility = !st.hdProject;
+    if (st.hdProject) frame.po.diagnostics = &frame.layoutDiagnostics;
     frame.po.hiddenPreviewNodes = st.selection.hiddenNodes;
     frame.po.forcedVisiblePreviewNodes = st.selection.forcedVisibleNodes;
     if (!resolveGameFont(app.gameFont, frame.abs, frame.po.previewFont, frame.err)) {
@@ -644,7 +647,7 @@ bool preparePreviewLayout(Application& app, WorkspaceState& st, PreviewRenderFra
 void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRenderFrame& frame) {
     // Lua 动态：注入动态子控件后再渲染，并收集列表记录（对应 gui.py 的 no_lua=False 路径；
     // 与 CLI `render --lua` / `dynamic` 同一调用顺序：布局 → 注入 → 渲染）
-    if (st.preview.injectLua) {
+    if (!st.hdProject && st.preview.injectLua) {
         pr::ProfScope _p("gui.injectLua");
         pr::InjectOptions inject;
         inject.previewFont = frame.po.previewFont;
@@ -682,8 +685,8 @@ void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRender
     frame.ro.showBackground = st.preview.showBackground;
     frame.ro.showText = !st.preview.noText;
     frame.ro.sprites = st.preview.sprites;
-    frame.ro.lua = st.preview.injectLua;
-    frame.ro.dynamicOverlay = st.preview.dynamicOverlay;
+    frame.ro.lua = !st.hdProject && st.preview.injectLua;
+    frame.ro.dynamicOverlay = !st.hdProject && st.preview.dynamicOverlay;
     frame.ro.textRasterBackend = app.platform.previewTextBackend;
     // 复用常驻文本后端（UI 线程独占）：省掉每次渲染重开 FreeType 库与字体句柄。
     if (!st.preview.previewTextRaster) {
@@ -692,6 +695,11 @@ void preparePreviewResources(Application& app, WorkspaceState& st, PreviewRender
     }
     frame.ro.textRaster = st.preview.previewTextRaster.get();
     frame.ro.hiddenNodes = st.selection.hiddenNodes;
+    frame.ro.forcedVisibleNodes = st.selection.forcedVisibleNodes;
+    frame.vp = pr::Viewport{};
+    frame.vp.imgW = static_cast<int>(frame.ro.canvasWidth * frame.ro.scale);
+    frame.vp.imgH = static_cast<int>(frame.ro.canvasHeight * frame.ro.scale);
+    frame.vp.scale = frame.ro.scale;
 }
 
 void configureSfxRenderOptions(WorkspaceState& st, pr::RenderOptions& options, int selectedId) {
@@ -767,13 +775,6 @@ void preparePreviewSfx(Application& app, WorkspaceState& st, PreviewRenderFrame&
 }
 
 void preparePreviewSfxFrame(Application& app, WorkspaceState& st, PreviewRenderFrame& frame) {
-    // 本次布局后各节点的屏幕包围盒
-    frame.vp = pr::Viewport{};
-    frame.vp.imgW = static_cast<int>(frame.ro.canvasWidth * frame.ro.scale);
-    frame.vp.imgH = static_cast<int>(frame.ro.canvasHeight * frame.ro.scale);
-    frame.vp.scale = frame.ro.scale;
-    frame.vp.offsetX = 0.0;
-    frame.vp.offsetY = 0.0;
     if (!st.playback.sfxDevForceAll) {
         if (frame.sfxSelId >= 0 && !st.playback.sfxRoot.empty()) {
             pr::Node* node = frame.tree->byIdx.at(frame.sfxSelId);
@@ -812,9 +813,6 @@ void preparePreviewSfxFrame(Application& app, WorkspaceState& st, PreviewRenderF
         if (!st.playback.sfxBackendError.empty()) st.playback.sfxWarnings.push_back(st.playback.sfxBackendError);
     }
     configureSfxRenderOptions(st, frame.ro, frame.sfxSelId);
-    st.reference.references.inject((*frame.tree), *frame.next);
-    if (!st.reference.references.nodes.empty()) st.reference.references.owner = frame.next;
-    st.preview.previewRenderOptions = frame.ro;
 }
 
 void calculatePreviewDirtyRegion(Application& app, WorkspaceState& st, PreviewRenderFrame& frame, bool allowIncremental) {
@@ -1011,7 +1009,7 @@ bool publishPreviewFrame(Application& app, WorkspaceState& st, PreviewRenderFram
         st.currentRel = frame.untitled || rec ? std::string() : rel.u8string();
     }
 
-    updatePreviewLog(st, frame.stats, GetTickCount64() - frame.t0, frame.animationOnlyFrame);
+    updatePreviewLog(st, frame.stats, GetTickCount64() - frame.t0, frame.animationOnlyFrame, frame.layoutDiagnostics);
     st.preview.previewCpuMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-frame.cpuStart).count();
     return true;
 }
@@ -1079,11 +1077,16 @@ bool renderPrefab(Application& app, WorkspaceState& st, const std::string& reque
     PreviewRenderFrame frame;
     frame.collectLayoutSources=collectLayoutSources;
     if (!preparePreviewDocument(app, st, frame, requestedPath, pinMovePlacement)) return false;
-    preparePreviewAnimation(st, frame);
+    if (!st.hdProject) preparePreviewAnimation(st, frame);
     if (!preparePreviewLayout(app, st, frame)) return false;
     preparePreviewResources(app, st, frame);
-    preparePreviewSfx(app, st, frame);
-    preparePreviewSfxFrame(app, st, frame);
+    if (!st.hdProject) {
+        preparePreviewSfx(app, st, frame);
+        preparePreviewSfxFrame(app, st, frame);
+    }
+    st.reference.references.inject(*frame.tree, *frame.next);
+    if (!st.reference.references.nodes.empty()) st.reference.references.owner = frame.next;
+    st.preview.previewRenderOptions = frame.ro;
     calculatePreviewDirtyRegion(app, st, frame, allowIncremental);
     if (!renderPreviewFrame(app, st, frame)) return false;
     return publishPreviewFrame(app, st, frame);

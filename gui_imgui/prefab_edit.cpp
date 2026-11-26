@@ -406,12 +406,14 @@ void resetCanvasWidget(ordered_json& widget, const ordered_json& node) {
 }
 } // namespace
 std::string EditDocument::canAddComponent(int nodeId, const std::string& type) const {
+    if (isReadOnly()) return kReadOnlyProjectError;
     std::vector<ordered_json> added;
     return prepareComponents(*this, nodeId, type, added);
 }
 std::string EditDocument::addComponent(int nodeId, const std::string& type, int* addedId) {
-    HistoryTransaction transaction(*this);
     if (addedId) *addedId = -1;
+    if (isReadOnly()) return kReadOnlyProjectError;
+    HistoryTransaction transaction(*this);
     std::vector<ordered_json> added;
     const auto error = prepareComponents(*this, nodeId, type, added);
     if (!error.empty()) return error;
@@ -761,6 +763,7 @@ std::string EditDocument::copyNode(int nodeId, NodeSnapshot& snapshot) const {
     } catch (const std::exception& e) { return e.what(); }
 }
 std::string EditDocument::saveNodeAsPrefab(int nodeId, const fs::path& path, bool overwrite) const {
+    if (isReadOnly() || isReadOnlyProjectDestination(path)) return kReadOnlyProjectError;
     if (!validObject(nodeId) || !isNode(doc.arr[nodeId])) return "请选择有效节点";
     if (path.empty()) return "保存路径为空";
     std::string graphError;
@@ -841,6 +844,7 @@ NodePasteResult EditDocument::pasteNodes(int parentId, const std::vector<NodeSna
     return pasteNodeSnapshotsAt(parentId, snapshots, -1);
 }
 std::string EditDocument::canDuplicateNode(int nodeId) const {
+    if (isReadOnly()) return kReadOnlyProjectError;
     if (!validObject(nodeId) || !isNode(doc.arr[nodeId])) return "请选择有效节点";
     if (nodeId == rootId(doc.arr)) return "不能为预制的根节点创建同层级副本";
     try {
@@ -864,6 +868,7 @@ NodePasteResult EditDocument::duplicateNode(int nodeId) {
     return pasteNodeSnapshotsAt(parentNodeId(doc.arr, nodeId), {snapshot}, nodeId);
 }
 NodePasteResult EditDocument::pasteNodeSnapshotsAt(int parentId, const std::vector<NodeSnapshot>& snapshots, int afterNodeId) {
+    if (isReadOnly()) return {kReadOnlyProjectError, {}};
     HistoryTransaction transaction(*this);
     NodePasteResult result;
     if (!validObject(parentId) || !isNode(doc.arr[parentId])) { result.error = "请选择有效的粘贴父节点"; return result; }
@@ -934,6 +939,7 @@ NodePasteResult EditDocument::pasteNodeSnapshotsAt(int parentId, const std::vect
     return result;
 }
 std::string EditDocument::canRemoveNode(int nodeId) const {
+    if (isReadOnly()) return kReadOnlyProjectError;
     if (!validObject(nodeId) || !isNode(doc.arr[nodeId])) return "请选择有效节点";
     if (nodeId == rootId(doc.arr)) return "不能删除预制的根节点";
     const int parent = parentNodeId(doc.arr, nodeId);
@@ -982,6 +988,7 @@ NodeRemoval EditDocument::removeNode(int nodeId) {
     return result;
 }
 std::string EditDocument::canMoveNode(int nodeId, int targetId, NodeMovePlacement placement) const {
+    if (isReadOnly()) return kReadOnlyProjectError;
     if (!validObject(nodeId) || !isNode(doc.arr[nodeId]) ||
         !validObject(targetId) || !isNode(doc.arr[targetId])) return "请选择有效节点";
     const int root = rootId(doc.arr);
@@ -1068,6 +1075,7 @@ EditDocument EditDocument::stageNodes() const {
     next.doc = doc; next.saved = saved;
     next.identity_ = identity_; next.untitled_ = untitled_;
     next.untitledPrefabDirectory_ = untitledPrefabDirectory_;
+    next.readOnly_ = readOnly_;
     next.objectTokens_ = objectTokens_;
     next.pendingComponentPreloads_ = pendingComponentPreloads_;
     next.primaryCanvas_ = primaryCanvas_;
@@ -1076,6 +1084,7 @@ EditDocument EditDocument::stageNodes() const {
     return next;
 }
 std::string EditDocument::applyAtomic(const std::function<std::string(EditDocument&)>& edit) {
+    if (isReadOnly()) return kReadOnlyProjectError;
     if (historyDepth_) return "正在编辑，请等待当前操作完成";
     auto next = stageNodes();
     next.revision = revision;
@@ -1248,10 +1257,12 @@ NodeMoveResult EditDocument::stepNodes(const std::vector<int>& ids, int step) {
     return commitNodeBatch(std::move(next));
 }
 ComponentPasteResult EditDocument::inspectPasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries) const {
+    if (isReadOnly()) return {kReadOnlyProjectError, {}, {}};
     ordered_json next;
     return prepareComponentPaste(*this, nodeId, entries, next);
 }
 ComponentPasteResult EditDocument::pasteComponents(int nodeId, const std::vector<ComponentSnapshot>& entries) {
+    if (isReadOnly()) return {kReadOnlyProjectError, {}, {}};
     HistoryTransaction transaction(*this);
     ordered_json next;
     auto result = prepareComponentPaste(*this, nodeId, entries, next);
@@ -1291,6 +1302,7 @@ ComponentRemoval EditDocument::inspectRemoveComponent(int nodeId, int componentI
     return result;
 }
 ComponentRemoval EditDocument::removeComponent(int nodeId, int componentId) {
+    if (isReadOnly()) return {kReadOnlyProjectError, {}, {}};
     HistoryTransaction transaction(*this);
     auto result = inspectRemoveComponent(nodeId, componentId);
     if (!result.error.empty()) return result;
@@ -1468,6 +1480,7 @@ void EditDocument::clearHistory() {
     undoHistory_.clear(); redoHistory_.clear(); historyBefore_ = {};
 }
 bool EditDocument::restoreHistory(std::deque<HistoryState>& from, std::deque<HistoryState>& to) {
+    if (isReadOnly()) return false;
     lastHistoryMergeGroup_ = 0;
     if (historyDepth_ || from.empty()) return false;
     auto target = std::move(from.back()); from.pop_back();
@@ -1539,8 +1552,11 @@ void EditDocument::markDirtyId(int id) {
     dirtyAll = true;
 }
 bool EditDocument::validObject(int id) const { return id >= 0 && id < int(doc.arr.size()) && doc.arr[id].is_object(); }
+void EditDocument::setUntitledPrefabDirectory(const fs::path& dir) {
+    untitledPrefabDirectory_ = dir;
+    if (isUntitled()) readOnly_ = isReadOnlyProjectDestination(dir);
+}
 void EditDocument::createEmpty(const fs::path& prefabDirectory) {
-    untitledPrefabDirectory_ = prefabDirectory;
     auto root = nodeTemplate("NewPrefab", -1, 2);
     root["_parent"] = nullptr;
     doc = PrefabDoc{};
@@ -1551,6 +1567,7 @@ void EditDocument::createEmpty(const fs::path& prefabDirectory) {
     std::replace(identity_.begin(), identity_.end(), '/', '_');
     std::replace(identity_.begin(), identity_.end(), '+', '-');
     untitled_ = true;
+    setUntitledPrefabDirectory(prefabDirectory);
     saved = doc.arr; sourceBytes.clear(); modified = false;
     activeChanges.clear(); removedObjects.clear(); dirtyNodeIds.clear();
     refreshObjectTokens(true); ++revision; clearHistory(); dirtyAll = true;
@@ -1566,12 +1583,14 @@ std::string EditDocument::load(const fs::path& p) {
     doc = std::move(next); saved = doc.arr; sourceBytes = std::move(bytes); modified = false;
     identity_ = componentPathKey(p);
     untitled_ = false;
+    readOnly_ = isReadOnlyProjectDestination(doc.path);
     activeChanges.clear(); removedObjects.clear(); refreshObjectTokens(true); ++revision;
     clearHistory();
     dirtyAll = true;
     return "";
 }
 std::string EditDocument::save() {
+    if (isReadOnly() || isReadOnlyProjectDestination(doc.path)) return kReadOnlyProjectError;
     lastHistoryMergeGroup_ = 0;
     if (isUntitled()) return "未命名预制需要先选择保存位置";
     if (!modified && std::none_of(doc.arr.begin(), doc.arr.end(), needsLabelStringAlias)) return "";
@@ -1607,6 +1626,7 @@ std::string EditDocument::applyExternalSnapshot(PrefabDoc next, std::string byte
     return {};
 }
 std::string EditDocument::saveAs(const fs::path& path, bool overwrite) {
+    if (isReadOnly() || isReadOnlyProjectDestination(path)) return kReadOnlyProjectError;
     lastHistoryMergeGroup_ = 0;
     if (!isUntitled()) return "只有未命名预制需要首次选择保存位置";
     if (path.empty()) return "保存路径为空";
@@ -1629,7 +1649,7 @@ std::string EditDocument::saveAs(const fs::path& path, bool overwrite) {
     return {};
 }
 void EditDocument::discard() {
-    if (isUntitled()) { doc = PrefabDoc{}; saved = ordered_json(); sourceBytes.clear(); identity_.clear(); untitled_ = false; }
+    if (isUntitled()) { doc = PrefabDoc{}; saved = ordered_json(); sourceBytes.clear(); identity_.clear(); untitled_ = false; readOnly_ = false; }
     doc.arr = saved; modified = false; activeChanges.clear(); removedObjects.clear(); refreshObjectTokens(true); ++revision;
     clearHistory();
     dirtyAll = true;
@@ -1639,6 +1659,7 @@ ordered_json EditDocument::value(int id, const std::string& pointer) const {
     try { return doc.arr[id].at(ordered_json::json_pointer(pointer)); } catch (...) { return nullptr; }
 }
 std::string EditDocument::setProperty(int id, const Property& p, const ordered_json& value) {
+    if (isReadOnly()) return kReadOnlyProjectError;
     HistoryTransaction transaction(*this);
     if (!validObject(id)) return "属性对象不存在";
     auto property = p;
@@ -1772,6 +1793,7 @@ uint64_t EditDocument::newHistoryGroup() {
     return serial.fetch_add(1);
 }
 std::string EditDocument::setTextDuringEdit(int id, const std::string& pointer, const std::string& value, uint64_t& session) {
+    if (isReadOnly()) return kReadOnlyProjectError;
     if (!validObject(id)) return "属性对象不存在";
     const auto type = objectType(doc.arr[id]);
     if ((type != "cc.Label" && type != "cc.RichText") || pointer.empty() ||
@@ -1782,6 +1804,7 @@ std::string EditDocument::setTextDuringEdit(int id, const std::string& pointer, 
     return set(id, pointer, value);
 }
 std::string EditDocument::set(int id, const std::string& pointer, const ordered_json& v) {
+    if (isReadOnly()) return kReadOnlyProjectError;
     if (!validObject(id)) return "属性对象不存在";
     if (!finite(v)) return "数值必须是有限数";
     try {
@@ -1806,6 +1829,7 @@ std::string EditDocument::set(int id, const std::string& pointer, const ordered_
 }
 std::string EditDocument::setPositionMove(int nodeId, const ordered_json& trs, int widgetId,
                                          const ordered_json& margins) {
+    if (isReadOnly()) return kReadOnlyProjectError;
     if (!validObject(nodeId) || !isNode(doc.arr[nodeId])) return "移动目标节点已失效";
     if (!trs.is_object() || !trs.contains("array") || !trs["array"].is_array() || trs["array"].size() < 10)
         return "节点变换数据无效";
@@ -1839,6 +1863,7 @@ std::string EditDocument::setPositionMove(int nodeId, const ordered_json& trs, i
     return "";
 }
 std::string EditDocument::setWidgetOffset(int id, const std::string& name, const std::string& text) {
+    if (isReadOnly()) return kReadOnlyProjectError;
     HistoryTransaction transaction(*this);
     static const std::map<std::string, std::string> units = {{"top", "isAbsoluteTop"}, {"bottom", "isAbsoluteBottom"},
         {"left", "isAbsoluteLeft"}, {"right", "isAbsoluteRight"},
@@ -1891,6 +1916,7 @@ std::string EditDocument::setWidgetOffset(int id, const std::string& name, const
     return "";
 }
 std::string EditDocument::resizeArray(int id, const std::string& pointer, int removeIndex, const std::string& type) {
+    if (isReadOnly()) return kReadOnlyProjectError;
     HistoryTransaction transaction(*this);
     if (!validObject(id)) return "属性对象不存在";
     const auto original = doc.arr;
@@ -1936,6 +1962,7 @@ std::shared_ptr<EditDocument> EditDocument::previewSnapshot() const {
     result->revision = revision;
     result->identity_ = identity_;
     result->untitled_ = untitled_;
+    result->readOnly_ = readOnly_;
     result->modified = modified;
     result->objectTokens_ = objectTokens_;
     return result;

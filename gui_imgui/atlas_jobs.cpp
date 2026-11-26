@@ -2,6 +2,7 @@
 #include "atlas_tool_install.h"
 #include "atlas_console_process.h"
 #include "asset_index.h"
+#include "prefab_edit.h"
 #include "raster_image.h"
 #include "sha256.h"
 #include <windows.h>
@@ -30,6 +31,9 @@ struct Handle {
     Handle(const Handle&) = delete;
 };
 std::string pathText(const fs::path& p) { return p.u8string(); }
+void requireWritable(const fs::path& path) {
+    if (inspector::isReadOnlyProjectDestination(path)) throw std::runtime_error(inspector::kReadOnlyProjectError);
+}
 fs::path withExtension(const fs::path& base, const std::string& extension) { return u8path(pathText(base) + extension); }
 std::string read(const fs::path& p) {
     std::string data, error;
@@ -1053,6 +1057,7 @@ void relocateCreatorIdentities(const std::vector<std::pair<std::string, std::str
 }
 bool ensureCreatorFolderMetas(const std::string& folder, const std::string& assetRoot, std::string& error) {
     try {
+        requireWritable(u8path(folder));
         if (folder.empty() || assetRoot.empty()) throw std::runtime_error("目录或 Creator 资源根路径为空");
         const auto root = normalized(u8path(assetRoot));
         const auto target = normalized(u8path(folder));
@@ -1113,6 +1118,9 @@ MetaSyncResult syncCreatorMeta(const std::string& path, MetaSyncState& state, co
         if (!textureChanged && !plistChanged) {
             entry.complete = true; state.cacheDirty = true; ++state.completedSinceSave; return {};
         }
+        requireWritable(u8path(options.projectRoot));
+        if (textureChanged) requireWritable(paths[2]);
+        if (plistChanged) requireWritable(paths[3]);
         Temp temp;
         write(temp.path / "texture.meta", textureBytes);
         write(temp.path / "atlas.meta", plistBytes);
@@ -1155,7 +1163,8 @@ MetaSyncBatch syncCreatorMetas(const std::vector<std::string>& roots, MetaSyncSt
     auto retry = [&](uint64_t ms) { if (ms && (!batch.retryMs || ms < batch.retryMs)) batch.retryMs = ms; };
     std::set<std::wstring> visited, candidates;
     std::vector<fs::path> pending;
-    for (const auto& root : roots) pending.push_back(u8path(root));
+    if (!inspector::isReadOnlyProjectDestination(u8path(options.projectRoot)))
+        for (const auto& root : roots) if (!inspector::isReadOnlyProjectDestination(u8path(root))) pending.push_back(u8path(root));
     bool enumerated = true;
     while (!pending.empty() && !stopping()) {
         auto directory = pending.back(); pending.pop_back();
@@ -1435,10 +1444,12 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
     ordered_json result{{"ok", false}, {"completed", 0}, {"failed", 0}, {"remaining", 0},
         {"outputs", ordered_json::array()}, {"errors", ordered_json::array()}, {"project", projectRoot}, {"index_status", "skipped"}};
     try {
+        requireWritable(u8path(projectRoot));
         if (projectRoot.empty() || !fs::is_directory(u8path(projectRoot) / "assets"))
             throw std::runtime_error("无法确定当前工作区的 Cocos 项目目录");
         cancelled(cancel);
         const auto tool = tools(projectRoot);
+        requireWritable(tool.indexOutput);
         requireFile(tool.indexExe);
         requireFile(tool.indexDir / "SpriteNameToFile.ini");
         if (tool.indexOutput.empty() || !fs::is_directory(tool.indexOutput.parent_path()))
@@ -1467,6 +1478,7 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
             while (!pending.empty()) {
                 cancelled(cancel);
                 const auto current = pending.back(); pending.pop_back();
+                requireWritable(current);
                 if (!visited.insert(key(current)).second) continue;
                 folders.insert(current);
                 for (const auto& entry : fs::directory_iterator(current)) {
@@ -1592,7 +1604,12 @@ ordered_json refreshAll(const std::string& projectRoot, const std::atomic<bool>&
 ordered_json run(const Request& request, const std::atomic<bool>& cancel, Progress progress) {
     ordered_json result{{"ok", false}, {"completed", 0}, {"failed", 0}, {"remaining", 0}, {"outputs", ordered_json::array()}, {"errors", ordered_json::array()}};
     try {
+        requireWritable(u8path(request.projectRoot));
+        requireWritable(u8path(request.textureProject));
+        requireWritable(u8path(request.output));
         auto p = prepare(request); result["remaining"] = p.entries.size(); result["output_directory"] = pathText(p.output);
+        if (request.pack) requireWritable(p.tools.indexOutput);
+        for (const auto& target : p.writes) requireWritable(target);
         result["source_directory"] = pathText(p.sourceDirectory);
         auto update = [&](const std::string& stage, int done) {
             if (progress) progress(stage, done, request.pack ? kPackProgressStages : int(p.entries.size()));

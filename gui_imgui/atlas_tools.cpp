@@ -1,6 +1,7 @@
 #include "atlas_tools.h"
 #include "atlas_jobs.h"
 #include "directory_monitor.h"
+#include "prefab_edit.h"
 #include "imgui.h"
 #include "imgui_internal.h" // ScrollToItem + ImGuiScrollFlags_KeepVisibleEdgeY
 #include "ui_widgets.h"
@@ -1023,6 +1024,7 @@ bool recyclePath(const std::string& path) {
 }
 bool copyPng(const std::string& source, const std::string& target, bool overwrite) {
     std::error_code ec; const fs::path dst = textPath(target), tmp = dst.parent_path() / (L"." + dst.filename().wstring() + L".tmp");
+    if (inspector::isReadOnlyProjectDestination(dst) || inspector::isReadOnlyProjectDestination(tmp)) return false;
     fs::copy_file(textPath(source), tmp, overwrite ? fs::copy_options::overwrite_existing : fs::copy_options::none, ec);
     if (ec) return false;
     fs::rename(tmp, dst, ec); if (ec) { fs::remove(tmp); return false; } return true;
@@ -1081,6 +1083,7 @@ bool startTextureImport(const Request& request, bool allowConfirmation) {
 void addTextureImages(const Request& request) {
     auto& s = state();
     try {
+        if (inspector::isReadOnlyProjectDestination(textPath(request.output))) throw std::runtime_error(inspector::kReadOnlyProjectError);
         if (!isTextureDirectory(request.textureProject, request.output))
             throw std::runtime_error("目标目录不在当前工程 Texture 根目录内");
         // Inventory validates the entire flattened batch without requiring an encoder.
@@ -1115,6 +1118,7 @@ void addTextureImages(const Request& request) {
 }
 void importPaths(const std::vector<std::string>& paths, bool overwrite = false) {
     auto& s = state(); if (s.selectedDir.empty()) { s.error = "请先选择目标图集目录"; return; }
+    if (inspector::isReadOnlyProjectDestination(textPath(s.selectedDir))) { s.error = inspector::kReadOnlyProjectError; return; }
     if (busy()) { s.error = "已有资源任务正在运行"; return; }
     if (textureSelected(s)) {
         try { addTextureImages(textureImportRequest(s.projectRoot, s.selectedDir, paths, overwrite)); }
@@ -1161,7 +1165,10 @@ bool recycleResource(const std::string& path) {
     try {
         const auto paths = resourceFiles(s, textPath(path));
         std::wstring names;
-        for (const auto& file : paths) { names += file.wstring(); names.push_back(L'\0'); }
+        for (const auto& file : paths) {
+            if (inspector::isReadOnlyProjectDestination(file)) throw std::runtime_error(inspector::kReadOnlyProjectError);
+            names += file.wstring(); names.push_back(L'\0');
+        }
         names.push_back(L'\0');
         SHFILEOPSTRUCTW op{}; op.wFunc = FO_DELETE; op.pFrom = names.c_str();
         op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
@@ -1179,6 +1186,8 @@ bool renamePath(const std::string& path, const std::string& name) {
     if (fs::exists(target, ec)) { s.error = "目标名称已存在：" + pathText(target); return false; }
     std::vector<std::pair<fs::path, fs::path>> moves;
     try {
+        if (inspector::isReadOnlyProjectDestination(source) || inspector::isReadOnlyProjectDestination(target))
+            throw std::runtime_error(inspector::kReadOnlyProjectError);
         if (insideAtlasRoot(path, s.textureRoot) && isPng(source) && !isPng(target)) throw std::runtime_error("图片必须保留 PNG 扩展名");
         const auto files = resourceFiles(s, source);
         for (const auto& file : files) {
@@ -1193,6 +1202,8 @@ bool renamePath(const std::string& path, const std::string& name) {
             }
             if (browserRoot(s, pathText(destination)) != browserRoot(s, path) || fs::exists(destination))
                 throw std::runtime_error("目标已存在或超出资源目录：" + pathText(destination));
+            if (inspector::isReadOnlyProjectDestination(file) || inspector::isReadOnlyProjectDestination(destination))
+                throw std::runtime_error(inspector::kReadOnlyProjectError);
             moves.emplace_back(file, destination);
         }
         // Also reject orphaned destination sidecars even when the source has none.
@@ -1306,6 +1317,7 @@ bool createAtlasDirectory(const std::string& parent, const std::string& name) {
         return false;
     }
     const fs::path target = parentPath / textPath(name);
+    if (inspector::isReadOnlyProjectDestination(target)) { s.error = inspector::kReadOnlyProjectError; return false; }
     std::error_code ec;
     if (fs::exists(target, ec)) {
         s.error = "目标名称已存在：" + pathText(target);

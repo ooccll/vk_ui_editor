@@ -129,6 +129,76 @@ fs::path u8path(const std::string& s) {
 #endif
 }
 
+namespace pr {
+namespace {
+
+ordered_json readProjectSettings(const fs::path& path) {
+    std::string bytes, error;
+    if (!readFileBin(path, bytes, error)) return {};
+    return ordered_json::parse(bytes, nullptr, false);
+}
+
+bool isHdProfile(const fs::path& project) {
+    const auto profile = readProjectSettings(project / "project.json");
+    return profile.is_object() && profile.contains("version") && profile["version"] == "2.4.9"
+        && profile.contains("ui_solution") && profile["ui_solution"] == "hd";
+}
+
+fs::path canonicalOrNormal(const fs::path& path) {
+    std::error_code ec;
+    const auto canonical = fs::weakly_canonical(path, ec);
+    return ec ? path.lexically_normal() : canonical;
+}
+
+fs::path hdOwner(const fs::path& path) {
+    for (auto current = path; !current.empty() && current != current.root_path(); current = current.parent_path()) {
+        if (isHdProfile(current)) return current;
+        // Assets linked out of the Creator project can also be addressed by their product path.
+        const auto product = current.parent_path().parent_path();
+#ifdef _WIN32
+        const bool isProductUi = _wcsicmp(current.filename().c_str(), L"ui") == 0
+            && _wcsicmp(current.parent_path().filename().c_str(), L"JX3Native") == 0;
+#else
+        const bool isProductUi = current.filename() == "ui" && current.parent_path().filename() == "JX3Native";
+#endif
+        if (isProductUi) {
+            const auto project = product / "Tools" / "CocosCreator" / "project_hd";
+            if (isHdProfile(project)) {
+                const auto configured = hdProductUiRoot(project.u8string());
+                std::error_code ec;
+                if (!configured.empty() && fs::equivalent(current, u8path(configured), ec)) return project;
+            }
+        }
+    }
+    return {};
+}
+
+} // namespace
+
+std::string hdProjectRoot(const std::string& path) {
+    if (path.empty()) return {};
+    std::error_code ec;
+    const auto absolute = fs::absolute(u8path(path), ec).lexically_normal();
+    if (ec) return {};
+    auto owner = hdOwner(absolute);
+    if (owner.empty()) {
+        const auto canonical = canonicalOrNormal(absolute);
+        if (canonical != absolute) owner = hdOwner(canonical);
+    }
+    return owner.empty() ? std::string() : canonicalOrNormal(owner).u8string();
+}
+
+std::string hdProductUiRoot(const std::string& projectRoot) {
+    if (projectRoot.empty()) return {};
+    const auto project = u8path(projectRoot);
+    const auto settings = readProjectSettings(project / "settings" / "creator-luacpp-support.json");
+    if (!settings.is_object() || !settings.contains("path") || !settings["path"].is_string()) return {};
+    const auto configured = u8path(settings["path"].get<std::string>());
+    return configured.empty() ? std::string() : canonicalOrNormal(project / configured).u8string();
+}
+
+} // namespace pr
+
 bool readFileBin(const fs::path& p, std::string& out, std::string& err) {
     constexpr uintmax_t kMaxInputBytes = 256u * 1024u * 1024u;
     std::error_code ec;

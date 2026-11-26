@@ -93,7 +93,7 @@ void loadGuiState(Application& app, WorkspaceState& st, bool preferencesOnly ) {
     }
     const std::string root = pr::strOr(pr::member(doc, "prefab_root"), "");
     if (!root.empty()) {
-        st.prefabRoot = root;
+        setWorkspacePrefabRoot(st, root);
     }
     const std::string last = pr::strOr(pr::member(doc, "last_prefab"), "");
     if (!last.empty()) st.pendingRestore = last;
@@ -103,6 +103,8 @@ void loadGuiState(Application& app, WorkspaceState& st, bool preferencesOnly ) {
 
 void saveGuiState(Application& app, const WorkspaceState& st) {
     if (st.disableState) return;
+    const auto path = u8path(guiStatePath(st));
+    if (inspector::isReadOnlyProjectDestination(path)) return;
     ordered_json doc = sessionStateJson(app, st);
     clearPersistedSearch(doc);
     doc["game_font"] = {{"style", app.gameFont.style}, {"directory", app.gameFont.directory}};
@@ -111,7 +113,7 @@ void saveGuiState(Application& app, const WorkspaceState& st) {
     doc["reference_search_history"] = inspector::searchHistoryJson();
     if (app.sessionReady) doc["sfx_client_root"] = app.session.lastSfxRoot;
     std::string err;
-    writeFileBin(u8path(guiStatePath(st)), doc.dump(2), err);   // 失败不打断界面（同原版）
+    writeFileBin(path, doc.dump(2), err);   // 失败不打断界面（同原版）
 }
 
 // ---------------- 预览状态（跨实例传递）+ 新开实例打开动态控件 ----------------

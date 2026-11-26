@@ -61,8 +61,35 @@ bool samePrefabPath(const std::string& a, const std::string& b) {
 }
 
 void setWorkspacePrefabRoot(WorkspaceState& st, const std::string& dir) {
-    st.prefabRoot = dir;
-    if (st.editDocument && st.editDocument->isUntitled()) st.editDocument->setUntitledPrefabDirectory(u8path(dir));
+    st.prefabRoot = pr::resolvePrefabDirectory(dir);
+    st.hdProject = !st.prefabRoot.empty() && pr::detectProjectPaths(st.prefabRoot).isHd;
+    if (st.hdProject) {
+        std::error_code ec;
+        const auto resolved = fs::weakly_canonical(u8path(st.prefabRoot), ec);
+        if (!ec) st.prefabRoot = resolved.u8string();
+        st.canvas.moveToolEnabled = false;
+        st.canvas.movePlacementReady = false;
+    }
+    if (st.editDocument && st.editDocument->isUntitled()) st.editDocument->setUntitledPrefabDirectory(u8path(st.prefabRoot));
+}
+
+std::string otherProjectPrefabRoot(const WorkspaceState& st, const std::string& prefabPath) {
+    if (prefabPath.empty()) return {};
+    const auto target = pr::detectProjectPaths(prefabPath);
+    if (!target.isHd && !st.hdProject) return {};
+    if (target.isHd == st.hdProject &&
+        workspacePathKey(target.projectRoot) == workspacePathKey(pr::detectProjectPaths(st.prefabRoot).projectRoot)) return {};
+    std::error_code ec;
+    if (target.prefabRoot.empty() || !fs::is_directory(u8path(target.prefabRoot), ec)) return {};
+    return target.prefabRoot;
+}
+
+void resolveWorkspaceOpenRoot(WorkspaceState& st, const std::string& prefabPath) {
+    const auto root = otherProjectPrefabRoot(st, prefabPath);
+    if (root.empty()) return;
+    setWorkspacePrefabRoot(st, root);
+    st.search.indexPath.clear();
+    st.search.indexExplicit = false;
 }
 
 // 「打开目录」：弹系统文件夹选择框，选中目录后载入其 prefab 到目录列表并重建索引。
@@ -70,7 +97,12 @@ void setWorkspacePrefabRoot(WorkspaceState& st, const std::string& dir) {
 void openDirPicked(Application& app, WorkspaceState& st) {
     const std::string dir = pickFolderDialog(app.platform.window, st.prefabRoot);
     if (dir.empty()) return;
-    setWorkspacePrefabRoot(st, dir);
+    const auto root = pr::resolvePrefabDirectory(dir);
+    if (!otherProjectPrefabRoot(st, root).empty()) {
+        requestWorkspace(app, "new", st.workspaceId, "", root);
+        return;
+    }
+    setWorkspacePrefabRoot(st, root);
     st.search.pendingPrefabRevealPath.clear();
     st.search.pendingPrefabSelectionPath.clear();
     st.search.prefabRevealScrollPath.clear();
@@ -337,6 +369,8 @@ static std::string defaultIndexOutput(const WorkspaceState& st) {
 }
 
 void selectWorkspaceIndexOutput(WorkspaceState& st) {
+    if (st.hdProject || (!st.search.indexPath.empty() &&
+        inspector::isReadOnlyProjectDestination(u8path(st.search.indexPath)))) st.search.indexExplicit = false;
     auto output = st.search.indexExplicit ? st.search.indexPath : defaultIndexOutput(st);
     if (output.empty()) output = resolveIndexPath("");
     if (pr::asciiLower(u8path(output).extension().u8string()) == ".json")
@@ -348,6 +382,7 @@ void selectWorkspaceIndexOutput(WorkspaceState& st) {
 }
 
 void configureWorkspaceIndex(WorkspaceState& st) {
+    if (st.hdProject) st.search.indexExplicit = false;
     if (st.search.indexExplicit) return;
     const auto cached = defaultIndexOutput(st);
     std::error_code ec;
@@ -504,6 +539,7 @@ void applyWorkspaceConfig(Application& app, WorkspaceState& st, const ordered_js
     st.search.indexExplicit = config.value("index_explicit", st.search.indexExplicit);
     if (app.sessionReady && !app.session.cliIndexPath.empty()) { st.search.indexPath = app.session.cliIndexPath; st.search.indexExplicit = true; }
     st.pendingRestore = config.value("current", "");
+    resolveWorkspaceOpenRoot(st, st.pendingRestore);
     std::snprintf(st.search.searchBuf, sizeof(st.search.searchBuf), "%s", config.value("search", "").c_str());
     st.search.executedQuery = config.value("executed_query", std::string(st.search.searchBuf));
     st.search.selStructure = config.value("structure", ""); st.search.selFunction = config.value("function", "");
@@ -513,8 +549,8 @@ void applyWorkspaceConfig(Application& app, WorkspaceState& st, const ordered_js
     if (config.contains("preview")) applyPreviewState(st, config["preview"]);
     st.canvas.showRuler = config.value("show_ruler", st.canvas.showRuler);
     st.canvas.showSpacing = config.value("show_spacing", st.canvas.showSpacing);
-    st.canvas.moveToolEnabled = config.value("move_tool", st.canvas.moveToolEnabled);
-    st.canvas.movePlacementReady = !st.pendingRestore.empty() &&
+    st.canvas.moveToolEnabled = !st.hdProject && config.value("move_tool", st.canvas.moveToolEnabled);
+    st.canvas.movePlacementReady = !st.hdProject && !st.pendingRestore.empty() &&
         config.contains("move_placement") && config["move_placement"].is_array();
     if (st.canvas.movePlacementReady) {
         st.canvas.movePlacement.x = config["move_placement"][0].get<double>();
@@ -730,7 +766,7 @@ static void closeWorkspace(Application& app, uint64_t id, bool deleted) {
     if (session.workspaces.empty()) {
         auto blank = std::make_unique<WorkspaceState>();
         blank->workspaceId = session.nextId++;
-        blank->prefabRoot = removed->prefabRoot; blank->search.indexPath = removed->search.indexPath;
+        setWorkspacePrefabRoot(*blank, removed->prefabRoot); blank->search.indexPath = removed->search.indexPath;
         blank->search.indexExplicit = removed->search.indexExplicit; blank->statePath = removed->statePath;
         blank->disableState = removed->disableState; blank->search.autoIndex = removed->search.autoIndex;
         applyPreviewState(*blank, buildPreviewStateJson(*removed));
@@ -846,6 +882,7 @@ void drawWorkspaceTabs(Application& app, WorkspaceState& st) {
         if (title.empty() && !workspace->pendingRestore.empty()) title = u8path(workspace->pendingRestore).stem().u8string();
         if (title.empty()) title = u8path(workspace->prefabRoot).filename().u8string();
         if (title.empty()) title = "新分页";
+        if (workspace->hdProject) title += " · HD 只读";
         if (workspace->aiOwned) title = "AI · " + title;
         title += "###workspace" + std::to_string(workspace->workspaceId);
         const ImGuiID tabId = ImGui::GetID(title.c_str());
@@ -977,15 +1014,19 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
                 }
             }
             else if (request.kind == "new" || request.kind == "new-prefab") {
+                if (request.kind == "new-prefab" && source->hdProject) {
+                    logLine(*source, inspector::kReadOnlyProjectError);
+                    continue;
+                }
                 if (request.activate) old.panels.inspectorUi.commitAll(*old.editDocument);
                 auto workspace = std::make_unique<WorkspaceState>();
                 workspace->workspaceId = session.nextId++;
                 workspace->aiOwned = request.aiOwned; workspace->aiTurnId = request.aiTurnId;
-                workspace->prefabRoot = source->prefabRoot; workspace->search.indexPath = source->search.indexPath;
+                setWorkspacePrefabRoot(*workspace, source->prefabRoot); workspace->search.indexPath = source->search.indexPath;
                 workspace->search.indexExplicit = source->search.indexExplicit; workspace->statePath = source->statePath;
                 if (!request.root.empty()) {
-                    workspace->prefabRoot = request.root;
-                    if (workspacePathKey(request.root) != workspacePathKey(source->prefabRoot)) {
+                    setWorkspacePrefabRoot(*workspace, request.root);
+                    if (workspacePathKey(workspace->prefabRoot) != workspacePathKey(source->prefabRoot)) {
                         workspace->search.indexPath.clear(); workspace->search.indexExplicit = false;
                     }
                 }
@@ -996,6 +1037,7 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
                 workspace->search.directoryView = source->search.directoryView;
                 applyPreviewState(*workspace, buildPreviewStateJson(*source));
                 workspace->pendingRestore = request.path;
+                resolveWorkspaceOpenRoot(*workspace, request.path);
                 if (request.kind == "new-prefab") {
                     workspace->editDocument->createEmpty(u8path(workspace->prefabRoot));
                     workspace->editDocument->onEdited = [&app](const inspector::EditDocument& document) { recordRecentlyModified(app, document); };

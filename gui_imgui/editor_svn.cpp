@@ -11,7 +11,9 @@
 namespace editor {
 namespace {
 bool hasPrefab(const WorkspaceState& st) {
-    return st.editDocument->hasDocument() || !st.currentAbs.empty() || !st.pendingRestore.empty();
+    if (st.editDocument->hasDocument()) return !st.editDocument->isReadOnly();
+    const auto& path = st.currentAbs.empty() ? st.pendingRestore : st.currentAbs;
+    return !path.empty() && !inspector::isReadOnlyProjectDestination(fs::u8path(path));
 }
 void progress(SvnState& job, std::string message) {
     std::lock_guard<std::mutex> lock(job.progress->mutex); job.progress->text = std::move(message);
@@ -39,6 +41,7 @@ static void requestDirectorySvn(Application& app, WorkspaceState& st, bool commi
     const std::string action = commit ? "提交" : "更新";
     try {
         const auto project = fs::absolute(fs::u8path(atlasProjectRoot(st)));
+        if (inspector::isReadOnlyProjectDestination(project)) throw std::runtime_error(inspector::kReadOnlyProjectError);
         if (project.empty() || project.filename() != L"project" ||
             project.parent_path().filename() != L"CocosCreator" ||
             project.parent_path().parent_path().filename() != L"tools")

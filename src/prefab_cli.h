@@ -44,6 +44,12 @@ std::string userDataDir();
 bool underRoot(const fs::path& p, const std::string& root);
 fs::path resolvePrefabPath(const std::string& raw);
 
+namespace pr {
+// Finds the HD Creator project owning a path, including a destination that does not yet exist.
+std::string hdProjectRoot(const std::string& path);
+std::string hdProductUiRoot(const std::string& projectRoot);
+}
+
 // ---------------- Prefab 文档模型 ----------------
 struct PrefabDoc {
     fs::path path;

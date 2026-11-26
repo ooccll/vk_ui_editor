@@ -196,6 +196,7 @@ static void preparePendingSfx(Application& app, WorkspaceState& selected) {
 
 void startBackgroundSfx(Application& app, WorkspaceState& selected) {
     app.session.sfxBackgroundStarted = true;
+    if (selected.hdProject) return;
     sessionSfxEngine(app, resolveSfxRoot(app, selected));
     // 隐藏窗口期间发布的分页尚未绑定特效服务，首帧后立即接上并预热。
     bindPreparedPlayback(app, selected);
@@ -204,6 +205,7 @@ void startBackgroundSfx(Application& app, WorkspaceState& selected) {
 }
 
 void prepareStaticPlaybackMetadata(WorkspaceState& st, const std::string& prefabPath, int selectedNode) {
+    if (st.hdProject) return;
     auto& playback = st.playback;
     playback.animationNode = selectedNode;
     const auto refs = animationClipRefs(st.editDocument->doc.arr, selectedNode);
@@ -317,6 +319,7 @@ AnimationClipEntry* findAnimationClip(WorkspaceState& st, const std::string& ref
 }
 
 void playAnimationClip(WorkspaceState& st, const std::string& ref) {
+    if (st.hdProject) return;
     AnimationClipEntry* entry = findAnimationClip(st, ref);
     if (entry == nullptr || !entry->available) return;
     st.playback.animationRef = ref;

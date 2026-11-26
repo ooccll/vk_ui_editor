@@ -27,9 +27,9 @@ bool validGameFontStyle(const std::string& style) { return choice(style) != null
 bool resolveGameFont(const GameFontSettings& settings, const std::string& prefabPath,
                      pr::PreviewFontOverride& font, std::string& error) {
     font = {}; error.clear();
+    if (settings.style == "prefab" || !pr::hdProjectRoot(prefabPath).empty()) return true;
     const auto* selected = choice(settings.style);
     if (!selected) { error = "未知的游戏界面字体：" + settings.style; return false; }
-    if (settings.style == "prefab") return true;
     std::vector<fs::path> directories;
     if (!settings.directory.empty()) directories.push_back(u8path(settings.directory));
     else {
@@ -87,6 +87,10 @@ bool setGameFont(Application& app, WorkspaceState& st, const GameFontSettings& s
 }
 
 void drawGameFontMenu(Application& app, WorkspaceState& st) {
+    if (st.hdProject) {
+        ImGui::TextDisabled("HD 预览使用预制内字体");
+        return;
+    }
     const bool open = ImGui::BeginMenu("游戏界面字体");
     recordUiControl(st, "menu-game-font");
     if (!open) return;

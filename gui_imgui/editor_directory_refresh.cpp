@@ -28,6 +28,8 @@ struct ResourceScan {
     std::atomic<bool> cancel{false};
     double cancelAt = 0, finishedAt = 0;
     std::vector<std::string> roots;
+    std::set<std::string> legacyRoots, projects;
+    std::vector<pr::ProjectPaths> hdProjects;
     std::string fingerprint, error;
     std::map<std::string, std::vector<std::string>> atlasRoots;
     std::map<std::string, atlas::MetaSyncState> metaStates;
@@ -41,23 +43,34 @@ struct ResourceScan {
 
 // File stats run in a worker, never on each UI frame. Sorting also coalesces
 // overlapping roots. Ignore unrelated files and empty-directory notifications.
-std::string resourceFingerprint(const std::vector<std::string>& roots, const std::atomic<bool>& cancel) {
+std::string resourceFingerprint(const ResourceScan& scan) {
     std::map<std::string, std::pair<uintmax_t, int64_t>> files;
-    for (const auto& root : roots) {
-        if (cancel.load()) return {};
+    const auto addResource = [&](const fs::path& path) {
+        if (scan.cancel.load() || !DirectoryMonitor::resourceName(path.filename().wstring())) return;
+        std::error_code ec;
+        const auto size = fs::file_size(path, ec);
+        if (ec) return;
+        const auto time = fs::last_write_time(path, ec);
+        if (!ec) files[path.generic_u8string()] = {size, time.time_since_epoch().count()};
+    };
+    for (const auto& root : scan.legacyRoots) {
+        if (scan.cancel.load()) return {};
         std::error_code ec;
         const auto path = u8path(root);
         if (!fs::exists(path, ec) && !ec) continue;
         if (ec) throw fs::filesystem_error("resource root", path, ec);
         for (const auto& entry : fs::recursive_directory_iterator(path)) {
-            if (cancel.load()) return {};
-            if (!entry.is_regular_file() || !DirectoryMonitor::resourceName(entry.path().filename().wstring())) continue;
-            files[entry.path().generic_u8string()] = {entry.file_size(), entry.last_write_time().time_since_epoch().count()};
+            if (scan.cancel.load()) return {};
+            if (entry.is_regular_file()) addResource(entry.path());
         }
+    }
+    for (const auto& paths : scan.hdProjects) {
+        if (scan.cancel.load()) return {};
+        pr::visitHdAssetFiles(paths, [&](const fs::path&, const fs::path& file) { addResource(file); });
     }
     std::string bytes;
     for (const auto& file : files) {
-        if (cancel.load()) return {};
+        if (scan.cancel.load()) return {};
         bytes += file.first; bytes += '\0';
         bytes += std::to_string(file.second.first); bytes += ':';
         bytes += std::to_string(file.second.second); bytes += '\0';
@@ -122,11 +135,16 @@ bool containsPath(const std::string& root, const std::string& path) {
 }
 }
 
+struct ResourceContext {
+    pr::ProjectPaths paths;
+    std::vector<std::string> watched, atlasRoots, missing;
+    uint64_t refreshAt = 0;
+};
+
 struct PrefabRefreshService {
     DirectoryMonitor monitor;
     DirectoryMonitor resourceMonitor{DirectoryMonitor::Mode::Resources};
-    std::map<std::string, std::vector<std::string>> resourceContexts;
-    std::map<std::string, std::string> resourceProjects;
+    std::map<std::string, ResourceContext> resourceContexts;
     std::vector<std::string> resourceRoots;
     std::shared_ptr<ResourceScan> resourceScan;
     std::string resourceFingerprint, resourceError;
@@ -271,31 +289,56 @@ void requestPrefabDirectoryRefresh(Application& app, const std::string& path) {
 
 static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
     const auto now = GetTickCount64();
-    std::set<std::string> contexts, roots;
+    std::set<std::string> contexts, roots, legacyRoots, projects;
     std::map<std::string, std::set<std::string>> atlasRoots;
+    std::map<std::string, pr::ProjectPaths> hdProjects;
     for (const auto& view : app.session.workspaces) {
         if (view->prefabRoot.empty()) continue;
         const auto key = DirectoryMonitor::normalizeRoot(view->prefabRoot);
         contexts.insert(key);
         auto found = state.resourceContexts.find(key);
-        if (found == state.resourceContexts.end()) {
-            const auto paths = pr::detectProjectPaths((u8path(view->prefabRoot) / "__resource_context.prefab").u8string());
-            state.resourceProjects[key] = DirectoryMonitor::normalizeRoot(paths.projectRoot);
-            const auto assets = u8path(paths.projectRoot) / "assets";
-            std::vector<std::string> watched;
-            // Explicitly attach junction entry points: a recursive assets handle
-            // does not report changes made directly in their external targets.
-            for (const auto& path : {assets, assets / "UIAtlas", assets / "UIAtlas2", assets / "Texture",
-                                    u8path(paths.atlasRoot), u8path(paths.atlasRoot).parent_path() / "Texture"})
-                watched.push_back(DirectoryMonitor::normalizeRoot(path.u8string()));
-            found = state.resourceContexts.emplace(key, std::move(watched)).first;
+        if (found == state.resourceContexts.end() || (found->second.refreshAt && now >= found->second.refreshAt)) {
+            ResourceContext context;
+            context.paths = pr::detectProjectPaths((u8path(view->prefabRoot) / "__resource_context.prefab").u8string());
+            const auto& paths = context.paths;
+            const auto assets = u8path(paths.assetsRoot);
+            if (paths.isHd) {
+                // An external target may disappear or move while the prefab list stays open.
+                context.refreshAt = now + 5000;
+                for (const auto& path : pr::projectAssetRoots(paths))
+                    context.watched.push_back(DirectoryMonitor::normalizeRoot(path.u8string()));
+                for (const auto& path : {paths.atlasRoot, paths.textureRoot, paths.fontRoot}) {
+                    std::error_code ec;
+                    if (!path.empty() && fs::is_directory(u8path(path), ec)) continue;
+                    context.missing.push_back(path);
+                }
+                if (!context.missing.empty() &&
+                    (found == state.resourceContexts.end() || context.missing != found->second.missing)) {
+                    for (const auto& path : context.missing)
+                        logLine(*view, "[资源] HD 目录不可用：" + path);
+                }
+            } else {
+                // A recursive assets handle doesn't see changes in an external junction target.
+                for (const auto& path : {assets, assets / "UIAtlas", assets / "UIAtlas2", assets / "Texture",
+                                        u8path(paths.atlasRoot), u8path(paths.textureRoot)})
+                    context.watched.push_back(DirectoryMonitor::normalizeRoot(path.u8string()));
+                for (const auto& path : {assets / "UIAtlas", assets / "UIAtlas2", u8path(paths.atlasRoot)})
+                    context.atlasRoots.push_back(DirectoryMonitor::normalizeRoot(path.u8string()));
+            }
+            found = state.resourceContexts.insert_or_assign(key, std::move(context)).first;
         }
-        roots.insert(found->second.begin(), found->second.end());
-        // Only packed output roots. The source project/UIAtlas2 tree contains raw PNGs.
-        for (const size_t i : {size_t(1), size_t(2), size_t(4)}) atlasRoots[state.resourceProjects.at(key)].insert(found->second[i]);
+        const auto& context = found->second;
+        const auto project = DirectoryMonitor::normalizeRoot(context.paths.projectRoot);
+        projects.insert(project);
+        roots.insert(context.watched.begin(), context.watched.end());
+        if (context.paths.isHd) hdProjects.try_emplace(project, context.paths);
+        else {
+            legacyRoots.insert(context.watched.begin(), context.watched.end());
+            atlasRoots[project].insert(context.atlasRoots.begin(), context.atlasRoots.end());
+        }
     }
     for (auto it = state.resourceContexts.begin(); it != state.resourceContexts.end();)
-        if (!contexts.count(it->first)) { state.resourceProjects.erase(it->first); it = state.resourceContexts.erase(it); } else ++it;
+        if (!contexts.count(it->first)) it = state.resourceContexts.erase(it); else ++it;
     std::vector<std::string> next(roots.begin(), roots.end());
     if (state.resourceRoots != next) {
         state.resourceRoots = std::move(next);
@@ -376,6 +419,9 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
         auto result = state.resourceScan = std::make_shared<ResourceScan>();
         result->roots = state.resourceRoots;
         result->startup = app.startupAssets;
+        result->legacyRoots = std::move(legacyRoots);
+        result->projects = std::move(projects);
+        for (auto& project : hdProjects) result->hdProjects.push_back(std::move(project.second));
         for (const auto& project : atlasRoots)
             result->atlasRoots[project.first] = {project.second.begin(), project.second.end()};
         result->metaStates = std::move(state.metaStates);
@@ -396,7 +442,7 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
                     if (!batch.cacheError.empty()) total.cacheError += batch.cacheError + "\n";
                     if (batch.retryMs && (!total.retryMs || batch.retryMs < total.retryMs)) total.retryMs = batch.retryMs;
                 }
-                if (!result->cancel.load()) result->fingerprint = resourceFingerprint(result->roots, result->cancel);
+                if (!result->cancel.load()) result->fingerprint = resourceFingerprint(*result);
             }
             catch (const std::exception& e) { result->error = e.what(); }
             // Inventory failures on unrelated watch roots must not strand the displayed
@@ -406,11 +452,11 @@ static void pollResourceRefresh(Application& app, PrefabRefreshService& state) {
                 try { result->verifiedIndex = pr::AssetIndex::validateStartupPreview(result->startup.prefab); }
                 catch (const std::exception& e) { result->validationError = e.what(); }
                 const auto initialProject = DirectoryMonitor::normalizeRoot(result->startup.index->paths().projectRoot);
-                for (const auto& project : result->atlasRoots) {
-                    if (project.first == initialProject || result->cancel.load()) continue;
+                for (const auto& project : result->projects) {
+                    if (project == initialProject || result->cancel.load()) continue;
                     // Another tab may already have built its index while this inventory
                     // synchronized .meta files. Leave unopened projects lazy.
-                    const auto path = u8path(project.first) / "assets" / "Prefab" / "__resource_context.prefab";
+                    const auto path = u8path(project) / "assets" / "Prefab" / "__resource_context.prefab";
                     try { pr::AssetIndex::validateStartupPreview(path.u8string(), true); }
                     catch (const std::exception&) { result->otherProjectCheckFailed = true; }
                 }

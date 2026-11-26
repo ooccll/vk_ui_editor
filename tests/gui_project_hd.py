@@ -1,0 +1,208 @@
+"""Open isolated legacy and HD projects through the real GUI and resource watcher."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import uuid
+
+from PIL import Image
+
+from gui_atlas_tools import junction
+from gui_external_atlas_sync import layout
+from gui_inspector_edit import label, node, ref
+from gui_resource_refresh import ROOT, SPRITE, TEXTURE, action, wait, write
+from gui_workspace_loading import activate, pages, ready
+
+
+PROJECT = {"engine": "cocos-creator-js", "version": "2.4.9", "name": "Shared Name",
+           "id": "40000000-0000-4000-8000-000000000001"}
+LEGACY_COLOR = (255, 0, 0, 255)
+HD_COLOR = (0, 0, 255, 255)
+UPDATED_COLOR = (0, 255, 0, 255)
+
+
+def document(project, missing_font=False):
+    path = project / "assets/Prefab/Shared.prefab"
+    components = (2, 3) if missing_font else (2,)
+    data = [{"__type__": "cc.Prefab", "data": ref(1)}, node("Shared", components=components),
+            {"__type__": "cc.Sprite", "node": ref(1), "_enabled": True,
+             "_spriteFrame": {"__uuid__": SPRITE}, "_type": 0, "_sizeMode": 0,
+             "_isTrimmedMode": True}]
+    if missing_font:
+        data.append({**label(1, "HD"), "_isSystemFontUsed": False,
+                     "_N$file": {"__uuid__": "60000000-0000-4000-8000-000000000001"}})
+    write(path, data)
+    return path
+
+
+def sprite_frame():
+    return {"uuid": SPRITE, "rawTextureUuid": TEXTURE, "importer": "sprite-frame",
+            "trimX": 0, "trimY": 0, "width": 32, "height": 32,
+            "rawWidth": 32, "rawHeight": 32, "rotated": False}
+
+
+def legacy_project(folder):
+    project = folder / "tools/CocosCreator/project"
+    write(project / "project.json", PROJECT)
+    prefab = document(project)
+    texture = folder / "client/mui/Texture/Shared.png"
+    write(texture.with_suffix(".png.meta"), {"uuid": TEXTURE, "importer": "texture", "type": "sprite",
+                                           "subMetas": {"Shared": sprite_frame()}})
+    Image.new("RGBA", (32, 32), LEGACY_COLOR).save(texture)
+    return prefab
+
+
+def hd_project(folder):
+    container = folder / "Tools/CocosCreator"
+    project = container / "project_hd"
+    write(project / "project.json", {**PROJECT, "ui_solution": "hd"})
+    write(project / "settings/creator-luacpp-support.json", {"path": "../../../JX3Native/ui"})
+    (container / "project_mb").mkdir()
+    prefab = document(project, missing_font=True)
+    resources = folder / "JX3Native/ui"
+    for name in ("UIAtlas", "Texture", "Fonts", "Particle", "Video"):
+        target = resources / name
+        target.mkdir(parents=True)
+        junction(project / "assets" / name, target)
+
+    png = resources / "UIAtlas/Shared.png"
+    Image.new("RGBA", (64, 32), HD_COLOR).save(png)
+    png_meta = png.with_suffix(".png.meta")
+    write(png_meta, {"uuid": TEXTURE, "importer": "texture", "type": "raw", "subMetas": {}})
+    plist = png.with_suffix(".plist")
+    plist_meta = png.with_suffix(".plist.meta")
+    # Creator metadata intentionally predates a repack. Opening HD must not reimport it.
+    layout(plist, added=True)
+    write(plist_meta, {"uuid": "50000000-0000-4000-8000-000000000001", "rawTextureUuid": TEXTURE,
+                       "importer": "texture-packer", "subMetas": {"Original": sprite_frame()}})
+    return container, prefab, png, (prefab, plist, plist_meta, png_meta)
+
+
+def run(exe, folder, options, actions, state=None):
+    folder.mkdir(parents=True, exist_ok=True)
+    script, report = folder / "actions.json", folder / "report.json"
+    write(script, actions)
+    command = [str(exe), "--no-auto-index", "--game-font", "prefab",
+               "--node-clipboard-file", str(folder / "clipboard.json"),
+               "--shot", str(folder / "screen.png"), "--shot-frames", str(actions[-1]["frame"] + 10),
+               "--edit-script", str(script), "--edit-report", str(report), *options]
+    command += ["--state-file", str(state)] if state else ["--no-state"]
+    env = {**os.environ, "PREFAB_TEST_DISABLE_SFX_WARMUP": "1",
+           "PREFAB_PREVIEW_BRIDGE_RUNTIME_DIR": str(folder / "bridge")}
+    process = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, timeout=100)
+    log = folder / "process.log"
+    log.write_bytes(process.stdout + process.stderr)
+    assert process.returncode == 0 and report.is_file(), (process.returncode, log)
+    return json.loads(report.read_text(encoding="utf-8"))
+
+
+def assert_events(report, read_only_errors=()):
+    unexpected = [event for event in report["events"] if event["error"] and
+                  (event["op"] not in read_only_errors or "只读" not in event["error"])]
+    assert not unexpected, unexpected
+
+
+def assert_open(page, prefab):
+    assert page["ready"] and Path(page["current"]) == prefab, page
+    assert Path(page["prefab_root"]) == prefab.parent, page
+
+
+def assert_color(path, color):
+    with Image.open(path) as image:
+        colors = image.convert("RGBA").getcolors(maxcolors=4096)
+        assert colors and any(rgba == color and count >= 256 for count, rgba in colors), (path, color)
+
+
+def snapshot(paths):
+    return {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in paths}
+
+
+def open_and_refresh(exe, folder):
+    container, prefab, png, sources = hd_project(folder / "HD")
+    baseline = snapshot(sources)
+    source_copy = folder / "updated.png"
+    Image.new("RGBA", (80, 32), UPDATED_COLOR).save(source_copy)
+    initial, updated = folder / "initial.png", folder / "updated-preview.png"
+    report = run(exe, folder / "file", ["--open", str(prefab), "--game-font", "beiwei",
+                                       "--game-font-directory", str(folder / "missing-fonts")], [
+        ready(1), wait(2, 1), action(4, "preview-save", path=str(initial)),
+        action(6, "set", id=1, path="/_name", value="Rejected"),
+        action(7, "external-copy", source=str(source_copy), path=str(png)),
+        wait(8, 2), action(10, "preview-save", path=str(updated)),
+        action(11, "directory-checkpoint"), action(13, "save"),
+    ])
+    assert_events(report, ("set", "save"))
+    assert any(event["op"] == "set" and "只读" in event["error"] for event in report["events"])
+    page = pages(report)[1]
+    assert_open(page, prefab)
+    assert not page["dirty"] and page["document"][1]["_name"] == "Shared", page
+    assert "只读" in page["saveError"], page
+    assert any("[Font]" in line and "Shared" in line for line in report["log"]), report["log"]
+    assert_color(initial, HD_COLOR)
+    assert_color(updated, UPDATED_COLOR)
+    checkpoint = next(event for event in report["events"] if event["op"] == "directory-checkpoint")
+    assert checkpoint["atlasMetaSyncs"] == 0, checkpoint
+    assert baseline == snapshot(sources)
+    print("PASS HD absolute file, resolved resources, read-only edit/save and live junction refresh")
+
+    report = run(exe, folder / "container", ["--prefab-root", str(container)], [
+        action(1, "wait-directory-refresh", contains=[str(prefab)], expectedCount=1),
+    ])
+    assert_events(report)
+    page = pages(report)[1]
+    assert page["ready"] and Path(page["prefab_root"]) == prefab.parent, page
+    assert [Path(path) for path in page["results"]] == [prefab], page
+    assert baseline == snapshot(sources)
+    print("PASS Creator container opens the HD prefab directory")
+
+
+def mixed_session(exe, folder):
+    old = legacy_project(folder / "Legacy")
+    _, hd, png, sources = hd_project(folder / "HD")
+    baseline = snapshot((*sources, png))
+    old_initial, hd_initial = folder / "old.png", folder / "hd.png"
+    old_restored, hd_restored = folder / "old-restored.png", folder / "hd-restored.png"
+    state = folder / "state.json"
+    report = run(exe, folder / "mixed", ["--prefab-root", str(old.parent), "--open", str(old)], [
+        ready(1), action(3, "preview-save", path=str(old_initial)),
+        action(4, "new-tab", path=str(hd)), ready(5, 2), wait(6, 0),
+        action(8, "preview-save", path=str(hd_initial)), activate(9, 1), ready(10, 1),
+        action(12, "set", id=1, path="/_name", value="Legacy edited"), action(14, "save"),
+        activate(16, 2), ready(17, 2), action(19, "save-session"),
+    ], state=state)
+    assert_events(report)
+    assert_open(pages(report)[1], old)
+    assert_open(pages(report)[2], hd)
+    assert_color(old_initial, LEGACY_COLOR)
+    assert_color(hd_initial, HD_COLOR)
+    assert json.loads(old.read_text(encoding="utf-8"))[1]["_name"] == "Legacy edited"
+    assert baseline == snapshot((*sources, png))
+
+    report = run(exe, folder / "restored", ["--startup-shot"], [
+        ready(1, 2), wait(2, 0), action(4, "preview-save", path=str(hd_restored)),
+        activate(5, 1), ready(6, 1), action(8, "preview-save", path=str(old_restored)),
+    ], state=state)
+    assert_events(report)
+    assert_open(pages(report)[1], old)
+    assert_open(pages(report)[2], hd)
+    assert any(load["workspace"] == 2 and load["phase"] == "document" for load in report["workspaceLoads"])
+    assert_color(old_restored, LEGACY_COLOR)
+    assert_color(hd_restored, HD_COLOR)
+    assert baseline == snapshot((*sources, png))
+    print("PASS mixed project tabs, scene cache isolation, legacy save and session restore")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
+    args = parser.parse_args()
+    out = ROOT / "tests/out/gui_project_hd" / uuid.uuid4().hex[:12]
+    print("Reports:", out, flush=True)
+    open_and_refresh(args.exe.resolve(), out / "open")
+    mixed_session(args.exe.resolve(), out / "session")
+
+
+if __name__ == "__main__":
+    main()

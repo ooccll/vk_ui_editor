@@ -2,7 +2,8 @@
 #include "editor_log.h"
 
 namespace editor {
-void updatePreviewLog(WorkspaceState& st, const pr::RenderStats& stats, uint64_t elapsedMs, bool animationOnly) {
+void updatePreviewLog(WorkspaceState& st, const pr::RenderStats& stats, uint64_t elapsedMs,
+                      bool animationOnly, const std::vector<pr::Diagnostic>& layoutDiagnostics) {
     auto& preview = st.preview;
     const auto& documentId = st.editDocument->identity();
     const auto& path = st.currentAbs.empty() ? st.currentName : st.currentAbs;
@@ -21,14 +22,34 @@ void updatePreviewLog(WorkspaceState& st, const pr::RenderStats& stats, uint64_t
         const auto uuid = pr::strOr(pr::member(diagnostic.details, "uuid"), "");
         if (!uuid.empty()) missing.insert(uuid);
     }
+    const bool missingChanged = stats.missingSpriteFrames != preview.loggedMissingSpriteFrames ||
+        missing != preview.loggedMissingSpriteUuids;
     if (opening) {
         logLine(st, summary + (stats.missingSpriteFrames > 0
             ? "，缺失精灵帧 " + std::to_string(stats.missingSpriteFrames) + "：" : " ：") + path);
-    } else if (stats.missingSpriteFrames > 0 &&
-               (stats.missingSpriteFrames != preview.loggedMissingSpriteFrames || missing != preview.loggedMissingSpriteUuids)) {
+    } else if (stats.missingSpriteFrames > 0 && missingChanged) {
         logLine(st, "[警告] 缺失精灵帧 " + std::to_string(stats.missingSpriteFrames) + "：" + path);
     } else if (stats.missingSpriteFrames == 0 && preview.loggedMissingSpriteFrames > 0) {
         logLine(st, "精灵帧缺失已恢复：" + path);
+    }
+    if (st.hdProject && stats.missingSpriteFrames > 0 && (opening || missingChanged)) {
+        for (const auto& diagnostic : stats.diagnostics) {
+            if (diagnostic.code != "sprite-frame-unresolved") continue;
+            const auto id = diagnostic.sourceObjectIndex;
+            const auto name = st.editDocument->validObject(id)
+                ? pr::strOr(pr::member(st.editDocument->doc.arr[id], "_name"), "") : "";
+            logLine(st, diagnostic.message + " [" + name + " #" + std::to_string(id) + "]");
+        }
+    }
+    if (st.hdProject) {
+        std::set<std::string> missingFonts;
+        for (const auto& diagnostic : layoutDiagnostics) {
+            if (diagnostic.code == "font-unresolved") missingFonts.insert(diagnostic.message);
+        }
+        for (const auto& message : missingFonts) {
+            if (opening || !preview.loggedMissingFonts.count(message)) logLine(st, message);
+        }
+        preview.loggedMissingFonts = std::move(missingFonts);
     }
     preview.openSummaryPending = false;
     preview.loggedDocumentId = documentId;

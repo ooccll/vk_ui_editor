@@ -127,6 +127,7 @@ void updateNodeDragCursor(Application& app, const WorkspaceState& st) {
 }
 
 static void drawNodeDragDrop(Application& app, WorkspaceState& st, int idx, const std::string& name, const ImVec2& start, const ImVec2& end, ImGuiID id) {
+    if (st.hdProject) return;
     using Placement = inspector::NodeMovePlacement;
     const uint64_t token = nodeSelectionToken(st, idx);
     const bool realNode = !isTempReference(st, idx) && token &&

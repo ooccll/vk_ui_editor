@@ -146,9 +146,11 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             openDirectoryRequested = ImGui::MenuItem("打开目录");
             recordUiControl(st, "menu-open-directory");
             ImGui::Separator();
-            if (ImGui::MenuItem("新建预制文件", "Ctrl+N")) requestWorkspace(app, "new-prefab", st.workspaceId);
+            if (ImGui::MenuItem("新建预制文件", "Ctrl+N", false, !st.hdProject)) requestWorkspace(app, "new-prefab", st.workspaceId);
             recordUiControl(st, "menu-new-prefab");
-            if (ImGui::MenuItem("保存", "Ctrl+S", false, st.editDocument->hasDocument() && !aiDocumentBusy(app, st) && !ccreatorExportBusy(app))) st.editing.saveRequested = true;
+            if (ImGui::MenuItem("保存", "Ctrl+S", false, st.editDocument->hasDocument() &&
+                !st.editDocument->isReadOnly() && !aiDocumentBusy(app, st) && !ccreatorExportBusy(app)))
+                st.editing.saveRequested = true;
             recordUiControl(st, "menu-save-prefab");
             ImGui::Separator();
             drawRecentModifiedMenu(app, st);
@@ -167,7 +169,7 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
         const bool viewMenuOpen = ImGui::BeginMenu("查看");
         recordUiControl(st, "menu-view");
         if (viewMenuOpen) {
-            if (ImGui::MenuItem("移动变换工具", "W", st.canvas.moveToolEnabled)) toggleMoveTool(app, st);
+            if (ImGui::MenuItem("移动变换工具", "W", st.canvas.moveToolEnabled, !st.hdProject)) toggleMoveTool(app, st);
             recordUiControl(st, "menu-move-tool");
             if (ImGui::MenuItem("标尺", nullptr, &st.canvas.showRuler)) saveGuiState(app, st);
             recordUiControl(st, "menu-show-ruler");
@@ -242,11 +244,11 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("保存并生成预制，收集关联文件后打开 SVN 提交窗口。");
             ImGui::EndMenu();
         }
-        atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
+        if (!st.hdProject) atlas::menu([&](const char* name) { recordUiControl(st, name); }, atlasProjectRoot(st));
         const bool runMenuOpen = ImGui::BeginMenu("运行");
         recordUiControl(st, "menu-run");
         if (runMenuOpen) {
-            if (ImGui::MenuItem("运行游戏", "F5")) runGame(st);
+            if (ImGui::MenuItem("运行游戏", "F5", false, !st.hdProject)) runGame(st);
             recordUiControl(st, "menu-run-game");
             ImGui::EndMenu();
         }

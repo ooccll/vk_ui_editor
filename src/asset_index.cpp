@@ -46,28 +46,14 @@ std::string pathUtf8(const fs::path& path) {
 #endif
 }
 
-std::vector<std::string> splitSlashes(const std::string& s) {
-    std::vector<std::string> parts;
-    size_t start = 0;
-    while (true) {
-        const size_t pos = s.find('/', start);
-        if (pos == std::string::npos) {
-            parts.push_back(s.substr(start));
-            break;
-        }
-        parts.push_back(s.substr(start, pos - start));
-        start = pos + 1;
-    }
-    return parts;
-}
-
-std::string joinParts(const std::vector<std::string>& parts, size_t count) {
-    std::string out;
-    for (size_t i = 0; i < count; i++) {
-        if (!out.empty()) out += '/';
-        out += parts[i];
-    }
-    return out;
+std::string pathKey(const fs::path& path) {
+#ifdef _WIN32
+    auto wide = path.lexically_normal().generic_wstring();
+    if (!wide.empty()) CharLowerBuffW(wide.data(), static_cast<DWORD>(wide.size()));
+    return fs::path(wide).generic_u8string();
+#else
+    return path.lexically_normal().generic_u8string();
+#endif
 }
 
 bool endsWith(const std::string& s, const std::string& suffix) {
@@ -90,9 +76,17 @@ bool jsonFile(const std::string& path, ordered_json& out) {
     return true;
 }
 
-// 贴图目录：图集目录的兄弟目录 Texture
-std::string textureRootOf(const ProjectPaths& paths) {
-    return (u8path(paths.atlasRoot).parent_path() / "Texture").u8string();
+bool hasPrefabDirectory(const fs::path& project) {
+    std::error_code ec;
+    return fs::is_directory(project / "assets" / "Prefab", ec);
+}
+
+fs::path selectedCreatorProject(const fs::path& directory) {
+    if (hasPrefabDirectory(directory)) return directory;
+    if (toLower(directory.filename().u8string()) != "cocoscreator") return {};
+    const auto hd = directory / "project_hd";
+    if (hasPrefabDirectory(hd) && !hdProjectRoot(hd.u8string()).empty()) return hd;
+    return {};
 }
 
 // ---------------- 磁盘缓存（AIXC）----------------
@@ -149,33 +143,42 @@ uint64_t mix64(uint64_t v) {
 
 // 源文件签名：(路径, 大小, 修改时间) 逐项哈希后按与顺序无关的方式累加——省掉整表排序，
 // 路径天然唯一，不会互相抵消。任一项变化（新增/删除/改写）都会让签名变动。
+void visitHdAssetEntries(const ProjectPaths& paths,
+                         const std::function<void(const fs::path&, const fs::directory_entry&)>& visit);
+
 uint64_t computeAssetSourceSignature(const ProjectPaths& paths) {
     ProfScope _p("AssetIndex.sourceSignature");
     uint64_t total = 0;
-    const auto collect = [&total](const std::string& root) {
+    const auto include = [&total](const fs::directory_entry& entry) {
+        if (!sourceEverIncluded(entry.path().filename().u8string())) return;
+        std::error_code ec;
+        const uint64_t size = entry.file_size(ec);
+        if (ec) return;
+        const uint64_t mtime = static_cast<uint64_t>(entry.last_write_time(ec).time_since_epoch().count());
+        if (ec) return;
+        const std::string full = entry.path().u8string();
+        uint64_t h = 1469598103934665603ull;
+        fnv1a(h, full.data(), full.size());
+        fnv1a(h, &size, sizeof(size));
+        fnv1a(h, &mtime, sizeof(mtime));
+        total ^= mix64(h);
+    };
+    if (paths.isHd) {
+        visitHdAssetEntries(paths, [&](const fs::path&, const fs::directory_entry& entry) { include(entry); });
+        return mix64(total);
+    }
+    const auto collect = [&include](const std::string& root) {
         std::error_code ec;
         if (root.empty() || !fs::is_directory(u8path(root), ec)) return;
         for (fs::recursive_directory_iterator it(u8path(root), ec), end; it != end;
              it.increment(ec)) {
             if (ec) break;
-            if (!it->is_regular_file(ec)) continue;
-            const std::string name = it->path().filename().u8string();
-            if (!sourceEverIncluded(name)) continue;
-            std::error_code fsec;
-            const uint64_t size = it->file_size(fsec);
-            const uint64_t mtime = static_cast<uint64_t>(
-                it->last_write_time(fsec).time_since_epoch().count());
-            const std::string full = it->path().u8string();
-            uint64_t h = 1469598103934665603ull;
-            fnv1a(h, full.data(), full.size());
-            fnv1a(h, &size, sizeof(size));
-            fnv1a(h, &mtime, sizeof(mtime));
-            total ^= mix64(h);
+            if (it->is_regular_file(ec)) include(*it);
         }
     };
-    collect((u8path(paths.projectRoot) / "assets").u8string());
+    collect(paths.assetsRoot);
     collect(paths.atlasRoot);
-    collect(textureRootOf(paths));
+    collect(paths.textureRoot);
     return mix64(total);
 }
 
@@ -246,34 +249,116 @@ struct Reader {
 
 } // namespace
 
-ProjectPaths detectProjectPaths(const std::string& prefabPath) {
+ProjectPaths detectProjectPaths(const std::string& path) {
     ProjectPaths paths;
+    if (path.empty()) return paths;
     std::error_code ec;
-    const fs::path abs = fs::absolute(u8path(prefabPath), ec);
-    const std::string normalized = withSlashes(pathUtf8(abs));
-    const std::vector<std::string> parts = splitSlashes(normalized);
+    auto absolute = fs::absolute(u8path(path), ec).lexically_normal();
+    if (ec) return paths;
+    if (absolute.has_relative_path() && absolute.filename().empty()) absolute = absolute.parent_path();
+    auto project = selectedCreatorProject(absolute);
+    if (!project.empty()) {
+        const auto canonical = fs::weakly_canonical(project, ec);
+        if (!ec) project = canonical;
+    }
+    const auto hd = hdProjectRoot(project.empty() ? absolute.u8string() : project.u8string());
+    if (!hd.empty()) {
+        project = u8path(hd);
+        paths.isHd = true;
+        paths.productUiRoot = hdProductUiRoot(hd);
+    } else if (project.empty()) {
+        // Legacy callers can use a loose prefab outside a Creator project.
+        for (auto current = absolute; !current.empty() && current != current.root_path(); current = current.parent_path()) {
+            if (toLower(current.filename().u8string()) != "assets") continue;
+            if (hasPrefabDirectory(current.parent_path())) {
+                project = current.parent_path();
+                break;
+            }
+        }
+        if (project.empty()) project = absolute.parent_path().parent_path().parent_path();
+    }
+    const auto assets = project / "assets";
+    paths.projectRoot = pathUtf8(project);
+    paths.assetsRoot = pathUtf8(assets);
+    paths.prefabRoot = pathUtf8(assets / "Prefab");
+    paths.fontRoot = pathUtf8(assets / "Fonts");
+    if (paths.isHd) {
+        paths.atlasRoot = pathUtf8(assets / "UIAtlas");
+        paths.textureRoot = pathUtf8(assets / "Texture");
+    } else {
+        const auto clientMui = clientMuiForProject(project);
+        paths.clientMui = pathUtf8(clientMui);
+        paths.atlasRoot = pathUtf8(clientMui / "UIAtlas2");
+        paths.textureRoot = pathUtf8(clientMui / "Texture");
+    }
+    return paths;
+}
 
-    std::string projectRoot;
-    for (size_t i = 1; i < parts.size(); i++) {
-        if (toLower(parts[i]) != "assets") continue;
-        const fs::path candidate = u8path(joinParts(parts, i));
-        if (fs::exists(candidate / "assets" / "Prefab", ec)) {
-            projectRoot = pathUtf8(candidate);
-            break;
+std::string resolvePrefabDirectory(const std::string& directory) {
+    if (directory.empty()) return {};
+    auto input = u8path(directory).lexically_normal();
+    if (input.has_relative_path() && input.filename().empty()) input = input.parent_path();
+    const auto project = selectedCreatorProject(input);
+    if (!project.empty()) return pathUtf8(project / "assets" / "Prefab");
+    if (toLower(input.extension().u8string()) == ".prefab") {
+        const auto hd = hdProjectRoot(input.u8string());
+        if (!hd.empty() && hasPrefabDirectory(u8path(hd))) return pathUtf8(u8path(hd) / "assets" / "Prefab");
+    }
+    return directory;
+}
+
+std::vector<fs::path> projectAssetRoots(const ProjectPaths& paths) {
+    std::vector<fs::path> roots;
+    std::set<std::string> seen;
+    for (const auto* path : {&paths.assetsRoot, &paths.atlasRoot, &paths.textureRoot, &paths.fontRoot}) {
+        if (path->empty()) continue;
+        std::error_code ec;
+        auto root = fs::canonical(u8path(*path), ec);
+        if (ec || !fs::is_directory(root, ec)) continue;
+        if (seen.insert(pathKey(root)).second) roots.push_back(std::move(root));
+    }
+    return roots;
+}
+
+namespace {
+
+void visitHdAssetEntries(const ProjectPaths& paths,
+                         const std::function<void(const fs::path&, const fs::directory_entry&)>& visit) {
+    const auto roots = projectAssetRoots(paths);
+    // The explicit mounts are traversed from their real path. Prune aliases and any
+    // other nested directory reparse points before recursion, even on Windows junctions.
+    std::set<std::string> explicitRoots;
+    for (const auto& root : roots) explicitRoots.insert(pathKey(root));
+    for (const auto* mount : {&paths.atlasRoot, &paths.textureRoot, &paths.fontRoot}) {
+        if (!mount->empty()) explicitRoots.insert(pathKey(u8path(*mount)));
+    }
+    for (const auto& root : roots) {
+        std::error_code ec;
+        for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+             it != end; it.increment(ec)) {
+            if (ec) { ec.clear(); continue; }
+            if (it->is_directory(ec)) {
+#ifdef _WIN32
+                const DWORD attributes = GetFileAttributesW(it->path().c_str());
+                const bool linked = attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+                const bool linked = it->is_symlink(ec);
+#endif
+                if (linked || explicitRoots.count(pathKey(it->path()))) it.disable_recursion_pending();
+                continue;
+            }
+            if (it->is_regular_file(ec)) visit(root, *it);
         }
     }
-    if (projectRoot.empty()) {
-        const size_t keep = parts.size() > 3 ? parts.size() - 3 : (parts.empty() ? 0 : 1);
-        projectRoot = joinParts(parts, keep);
-    }
+}
 
-    paths.projectRoot = projectRoot;
-    const fs::path project = u8path(projectRoot);
-    const fs::path clientMui = clientMuiForProject(project);
-    paths.clientMui = pathUtf8(clientMui);
-    paths.atlasRoot = pathUtf8(clientMui / "UIAtlas2");
-    paths.prefabRoot = pathUtf8(project / "assets" / "Prefab");
-    return paths;
+} // namespace
+
+void visitHdAssetFiles(const ProjectPaths& paths,
+                       const std::function<void(const fs::path& root, const fs::path& file)>& visit) {
+    visitHdAssetEntries(paths, [&](const fs::path& root, const fs::directory_entry& entry) {
+        visit(root, entry.path());
+    });
 }
 
 void AssetIndex::scanDir(const std::string& root, const std::string& suffix,
@@ -372,29 +457,31 @@ void AssetIndex::parseTextureMeta(const std::string& metaPath) {
 void AssetIndex::build(const ProjectPaths& paths) {
     ProfScope _pBuild("AssetIndex::build");
     paths_ = paths;
-    const std::string assetsDir = (u8path(paths.projectRoot) / "assets").u8string();
-    const std::string textureRoot = textureRootOf(paths);
+    const auto& assetsDir = paths.assetsRoot;
 
     // 一次遍历 assets，按参考实现的处理顺序分三类消费
     std::vector<std::string> fontMetas, plistMetasFromAssets, pngMetasFromAssets;
+    const auto collectMeta = [&](const fs::path& file) {
+        const std::string name = toLower(file.filename().u8string());
+        if (endsWith(name, ".ttf.meta") || endsWith(name, ".ttc.meta")
+            || endsWith(name, ".otf.meta") || endsWith(name, ".fnt.meta")) {
+            fontMetas.push_back(file.u8string());
+        } else if (endsWith(name, ".plist.meta")) {
+            plistMetasFromAssets.push_back(file.u8string());
+        } else if (endsWith(name, ".png.meta")) {
+            pngMetasFromAssets.push_back(file.u8string());
+        }
+    };
     std::error_code ec;
     {
         ProfScope _p("AssetIndex.scan(assets)");
-        if (fs::is_directory(u8path(assetsDir), ec)) {
+        if (paths.isHd) {
+            visitHdAssetFiles(paths, [&](const fs::path&, const fs::path& file) { collectMeta(file); });
+        } else if (fs::is_directory(u8path(assetsDir), ec)) {
             for (fs::recursive_directory_iterator it(u8path(assetsDir), ec), end; it != end;
                  it.increment(ec)) {
                 if (ec) break;
-                if (!it->is_regular_file(ec)) continue;
-                const std::string name = toLower(it->path().filename().u8string());
-                const std::string full = it->path().u8string();
-                if (endsWith(name, ".ttf.meta") || endsWith(name, ".ttc.meta")
-                    || endsWith(name, ".otf.meta") || endsWith(name, ".fnt.meta")) {
-                    fontMetas.push_back(full);
-                } else if (endsWith(name, ".plist.meta")) {
-                    plistMetasFromAssets.push_back(full);
-                } else if (endsWith(name, ".png.meta")) {
-                    pngMetasFromAssets.push_back(full);
-                }
+                if (it->is_regular_file(ec)) collectMeta(it->path());
             }
         }
     }
@@ -421,7 +508,7 @@ void AssetIndex::build(const ProjectPaths& paths) {
     }
     // 3) 图集目录下的 .plist.meta
     std::vector<std::string> plistMetasFromAtlas;
-    {
+    if (!paths.isHd) {
         ProfScope _p("AssetIndex.plist(atlas scan+parse)");
         scanDir(paths.atlasRoot, ".plist.meta", plistMetasFromAtlas);
         for (const std::string& metaPath : plistMetasFromAtlas) parsePlistMeta(metaPath);
@@ -432,10 +519,10 @@ void AssetIndex::build(const ProjectPaths& paths) {
         for (const std::string& metaPath : pngMetasFromAssets) parseTextureMeta(metaPath);
     }
     // 5) 贴图目录下的 .png.meta
-    {
+    if (!paths.isHd) {
         ProfScope _p("AssetIndex.png(texture scan+parse)");
         std::vector<std::string> pngMetasFromTexture;
-        scanDir(textureRoot, ".png.meta", pngMetasFromTexture);
+        scanDir(paths.textureRoot, ".png.meta", pngMetasFromTexture);
         for (const std::string& metaPath : pngMetasFromTexture) parseTextureMeta(metaPath);
     }
 }
@@ -591,6 +678,7 @@ std::string assetRequestPath(const std::string& prefabPath) {
 }
 
 static std::string projectIndexKey(const ProjectPaths& paths) {
+    if (paths.isHd) return "hd|" + pathKey(u8path(paths.projectRoot));
     return toLower(withSlashes(paths.projectRoot)) + "|" + toLower(withSlashes(paths.atlasRoot));
 }
 

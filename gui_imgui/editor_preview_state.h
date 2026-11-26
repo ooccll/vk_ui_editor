@@ -26,6 +26,7 @@ struct PreviewState {
     std::string loggedDocumentId;
     int loggedMissingSpriteFrames = 0;
     std::set<std::string> loggedMissingSpriteUuids;
+    std::set<std::string> loggedMissingFonts;
     bool previewInvalidated = false;
     uint64_t renderedRevision = 0;
     // Changes for every published frame, including animations and preview options.

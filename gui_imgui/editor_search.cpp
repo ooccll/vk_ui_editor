@@ -1222,6 +1222,11 @@ void selectResult(Application& app, WorkspaceState& st, int i) {
     st.search.keyboardSelectionAnchor = -1;
     const ResultRow row = st.search.results[i];   // 渲染可能重建 results 之外的状态，这里先复制
     if (row.path.empty()) { logLine(st, "该结果没有绝对路径，无法加载"); return; }
+    const auto root = otherProjectPrefabRoot(st, row.path);
+    if (!root.empty()) {
+        requestWorkspace(app, "new", st.workspaceId, row.path, root);
+        return;
+    }
     if (st.editing.deferOpen && !samePrefabPath(row.path, st.currentAbs)) {
         st.editing.pendingOpenPath = row.path; st.editing.pendingClose = false;
         st.editing.pendingAction = true; st.editing.actionApproved = false;

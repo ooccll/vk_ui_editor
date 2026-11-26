@@ -41,6 +41,7 @@ struct LoadTask {
     int stage = 0;
     std::string path, root, inputIndexPath, expectedIdentity, error, fallback;
     pr::RenderStats renderStats;
+    std::vector<pr::Diagnostic> layoutDiagnostics;
     std::weak_ptr<inspector::EditDocument> expectedDocument;
     std::shared_ptr<SnapshotLease> snapshotLease;
     std::shared_ptr<std::atomic<size_t>> snapshotRetained;
@@ -105,6 +106,8 @@ void prepareLayout(LoadTask& task) {
     auto& tree = *st.preview.previewTree;
     if (!pr::parsePrefabTreeData(st.editDocument->doc.arr, tree, task.error)) return;
     pr::PipelineOptions options;
+    options.runtimeVisibility = !st.hdProject;
+    if (st.hdProject) options.diagnostics = &task.layoutDiagnostics;
     if (!resolveGameFont(task.gameFont, task.path, options.previewFont, task.error)) return;
     if (task.retryWithCheckedAssets) {
         st.preview.visualProbeIndex = pr::AssetIndex::validateStartupPreview(task.path);
@@ -121,7 +124,7 @@ void prepareLayout(LoadTask& task) {
     options.centerContentByBounds = st.preview.centerContentByBounds;
     if (st.canvas.movePlacementReady) options.previewPlacement = &st.canvas.movePlacement;
     pr::preparePrefabLayout(tree, task.path, options);
-    if (st.canvas.moveToolEnabled && !st.canvas.movePlacementReady) {
+    if (!st.hdProject && st.canvas.moveToolEnabled && !st.canvas.movePlacementReady) {
         const double x = tree.root->worldAnchorX, y = tree.root->worldAnchorY;
         if (!pr::parsePrefabTreeData(st.editDocument->doc.arr, tree, task.error)) return;
         options.previewPlacement = &st.canvas.movePlacement;
@@ -132,7 +135,7 @@ void prepareLayout(LoadTask& task) {
         st.canvas.movePlacementReady = true;
     }
     st.canvas.movePlacementPath = task.path;
-    if (st.preview.injectLua) {
+    if (!st.hdProject && st.preview.injectLua) {
         pr::InjectOptions inject; inject.showConditional = true;
         inject.previewFont = options.previewFont;
         pr::injectDynamicWidgetsRecursive(tree.root, tree, task.path, inject);
@@ -152,7 +155,9 @@ void prepareResources(LoadTask& task) {
     ro.canvasWidth = st.canvas.previewCanvasWidth;
     ro.canvasHeight = st.canvas.previewCanvasHeight;
     ro.showBackground = st.preview.showBackground; ro.showText = !st.preview.noText;
-    ro.sprites = st.preview.sprites; ro.lua = st.preview.injectLua; ro.dynamicOverlay = st.preview.dynamicOverlay;
+    ro.sprites = st.preview.sprites;
+    ro.lua = !st.hdProject && st.preview.injectLua;
+    ro.dynamicOverlay = !st.hdProject && st.preview.dynamicOverlay;
     ro.textRasterBackend = task.textBackend; ro.textRaster = st.preview.previewTextRaster.get();
     ro.hiddenNodes = st.selection.hiddenNodes; ro.forcedVisibleNodes = st.selection.forcedVisibleNodes;
     // Prewarming never starts a native SFX process or advances an animation.
@@ -395,7 +400,7 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     task->gameFontGeneration = app.gameFontGeneration;
     task->started = workspaceLoadClockMs();
     auto& copy = *task->prepared;
-    copy.workspaceId = st.workspaceId; copy.prefabRoot = st.prefabRoot;
+    copy.workspaceId = st.workspaceId; copy.prefabRoot = st.prefabRoot; copy.hdProject = st.hdProject;
     copy.pendingRestore = st.pendingRestore; copy.restoreWorkspace = st.restoreWorkspace;
     copy.search.indexPath = st.search.indexPath; copy.search.indexExplicit = st.search.indexExplicit;
     copy.search.executedQuery = st.search.executedQuery; copy.search.similarSource = st.search.similarSource;
@@ -409,8 +414,8 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     copy.canvas.previewCanvasHeightDraft = st.canvas.previewCanvasHeightDraft;
     applyPreviewState(copy, buildPreviewStateJson(st));
     copy.preview.centerContentByBounds = st.preview.centerContentByBounds;
-    copy.canvas.moveToolEnabled = st.canvas.moveToolEnabled;
-    copy.canvas.movePlacementReady = st.canvas.movePlacementReady && samePrefabPath(task->path, st.canvas.movePlacementPath);
+    copy.canvas.moveToolEnabled = !st.hdProject && st.canvas.moveToolEnabled;
+    copy.canvas.movePlacementReady = !st.hdProject && st.canvas.movePlacementReady && samePrefabPath(task->path, st.canvas.movePlacementPath);
     if (copy.canvas.movePlacementReady) copy.canvas.movePlacement = st.canvas.movePlacement;
     copy.selection.hiddenNodes = st.selection.hiddenNodes;
     copy.selection.forcedVisibleNodes = st.selection.forcedVisibleNodes;
@@ -567,7 +572,7 @@ static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& tas
     logLine(st, "分页加载完成：" + st.currentName);
     if (!task.startupWarning.empty()) logLine(st, task.startupWarning);
     if (!task.path.empty() && !task.skipDocument) updatePreviewLog(st, task.renderStats,
-        static_cast<uint64_t>(std::max(0.0, workspaceLoadClockMs() - task.started)));
+        static_cast<uint64_t>(std::max(0.0, workspaceLoadClockMs() - task.started)), false, task.layoutDiagnostics);
 }
 
 void WorkspaceLoader::poll(Application& app) {
