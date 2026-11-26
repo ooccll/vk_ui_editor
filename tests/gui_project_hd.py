@@ -197,51 +197,64 @@ def mixed_session(exe, folder):
 
 def index_wait_in_open_tab(exe, folder):
     container, first, _, _ = hd_project(folder / "HD")
-    final = document(container / "project_hd", name="Second")
-    expected_document = json.loads(final.read_text(encoding="utf-8"))
+    second = document(container / "project_hd", name="Second")
+    quick = document(container / "project_hd", name="Quick")
+    second_document = json.loads(second.read_text(encoding="utf-8"))
+    quick_document = json.loads(quick.read_text(encoding="utf-8"))
     gate = folder / "asset-index.gate"
     gate.touch()
-    # Hold a cold index on the worker until both clicks have been handled by the UI.
-    # A slow/fast machine therefore observes the same two pending requests.
+    # Keep both cold requests pending while checking the UI before and after its
+    # progress delay. Release the worker before switching to the warm preview.
     try:
         report = run(exe, folder / "click", ["--prefab-root", str(container), "--startup-shot"], [
-            ready(1), action(2, "wait-directory-refresh", contains=[str(first), str(final)],
-                             expectedCount=2, idle=True),
+            ready(1), action(2, "wait-directory-refresh", contains=[str(first), str(second), str(quick)],
+                             expectedCount=3, idle=True),
             *hover_click(5, "result:Shared"),
-            action(8, "list-feedback-checkpoint", label="first-pending"),
-            *hover_click(10, "result:Second"),
-            action(13, "list-feedback-checkpoint", label="second-pending"),
-            action(14, "external-remove", path=str(gate)),
-            action(15, "wait-directory-refresh", document=expected_document),
-            action(17, "list-feedback-checkpoint", label="ready"),
+            action(8, "list-feedback-checkpoint", label="first-short"),
+            action(8, "wait", ms=400),
+            action(10, "list-feedback-checkpoint", label="first-long"),
+            *hover_click(12, "result:Second"),
+            action(15, "list-feedback-checkpoint", label="second-short"),
+            action(15, "wait", ms=400),
+            action(17, "list-feedback-checkpoint", label="second-long"),
+            action(18, "external-remove", path=str(gate)),
+            action(19, "wait-directory-refresh", document=second_document),
+            action(21, "list-feedback-checkpoint", label="second-ready"),
+            *hover_click(23, "result:Quick"),
+            action(26, "list-feedback-checkpoint", label="quick-switch"),
+            action(27, "wait-directory-refresh", document=quick_document),
+            action(29, "list-feedback-checkpoint", label="quick-ready"),
         ], extra_env={"PREFAB_TEST_WORKSPACE_ASSET_WAIT_FILE": str(gate.relative_to(ROOT))})
     finally:
         gate.unlink(missing_ok=True)
     assert_events(report)
     checkpoints = {event["label"]: event for event in report["events"]
                    if event["op"] == "list-feedback-checkpoint"}
-    for name in ("first-pending", "second-pending"):
+    for name in ("first-short", "first-long", "second-short", "second-long"):
         pending = checkpoints[name]
         assert not pending["current"], pending
         controls = pending["controls"]
         assert "result:Shared" in controls and "result:Second" in controls, pending
-        assert "prefab-load-progress" in controls, pending
-        left, top, right, bottom = controls["prefab-load-progress"]
-        assert right > left and bottom > top, pending
-    first_row = checkpoints["first-pending"]["selected"]
-    second_row = checkpoints["second-pending"]["selected"]
+        assert ("prefab-load-progress" in controls) == name.endswith("-long"), pending
+        if name.endswith("-long"):
+            left, top, right, bottom = controls["prefab-load-progress"]
+            assert right > left and bottom > top, pending
+    first_row = checkpoints["first-long"]["selected"]
+    second_row = checkpoints["second-long"]["selected"]
     assert first_row >= 0 and second_row >= 0 and first_row != second_row, checkpoints
-    shown = checkpoints["ready"]
-    assert Path(shown["current"]) == final and "prefab-load-progress" not in shown["controls"], shown
+    assert Path(checkpoints["second-ready"]["current"]) == second, checkpoints
+    assert Path(checkpoints["quick-ready"]["current"]) == quick, checkpoints
+    for name in ("second-ready", "quick-switch", "quick-ready"):
+        assert "prefab-load-progress" not in checkpoints[name]["controls"], checkpoints[name]
     assert report["activeWorkspace"] == 1 and len(pages(report)) == 1
     page = pages(report)[1]
-    assert_open(page, final)
-    assert {Path(path) for path in page["results"]} == {first, final}, page
-    assert page["document"] == expected_document and page["synchronousRenders"] == 0, page
+    assert_open(page, quick)
+    assert {Path(path) for path in page["results"]} == {first, second, quick}, page
+    assert page["document"] == quick_document and page["synchronousRenders"] == 0, page
     phases = {load["phase"] for load in report["workspaceLoads"]
               if load["workspace"] == 1 and load["generation"] == page["loadGeneration"]}
     assert {"document", "layout", "gpu-upload-render"}.issubset(phases), report["workspaceLoads"]
-    print("PASS cold HD progress, responsive list, and latest same-tab selection")
+    print("PASS delayed HD progress, quick warm switch, and responsive latest selection")
 
 
 def main():

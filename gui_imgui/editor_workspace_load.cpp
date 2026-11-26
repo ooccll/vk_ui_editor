@@ -17,6 +17,11 @@ double workspaceLoadClockMs() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 bool workspaceLoading(const WorkspaceState& st) { return st.loading.requested && !st.workspaceReady; }
+bool workspaceLoadProgressVisible(const WorkspaceState& st) {
+    constexpr double kProgressDelayMs = 250;
+    const auto since = std::max(st.loading.requestedAt, st.loading.switchRequestedAt);
+    return st.loading.requestedAt > 0 && workspaceLoadClockMs() - since >= kProgressDelayMs;
+}
 
 namespace {
 constexpr size_t kPreparationBudget = 256ull * 1024 * 1024;
@@ -391,6 +396,7 @@ void WorkspaceLoader::requestPreview(Application& app, WorkspaceState& st, const
     if (path.empty() || (st.loading.requested && st.loading.previewPath == path)) return;
     st.loading.previewPath = path;
     st.loading.requested = false;
+    st.loading.requestedAt = 0;
     impl_->start();
     request(app, st, st.workspaceId == app.session.activeId);
 }
@@ -484,7 +490,9 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     st.loading.requested = true; st.loading.speculative = !foreground;
     st.loading.phase = WorkspaceLoadPhase::Queued;
     st.loading.resourceGeneration = task->resourceGeneration;
-    st.loading.status = "queued"; st.loading.error.clear(); st.loading.requestedAt = task->started;
+    st.loading.status = "queued"; st.loading.error.clear();
+    // Requeuing after a resource change must not restart the visible wait.
+    if (!st.loading.requestedAt) st.loading.requestedAt = task->started;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->queue.push_back(std::move(task));
@@ -631,6 +639,7 @@ static void publishWorkspace(Application& app, WorkspaceState& st, LoadTask& tas
         st.pendingRestore.clear(); st.restoreWorkspace = ordered_json(); st.workspaceReady = true;
     }
     st.loading.status = "ready"; st.loading.error.clear();
+    st.loading.requestedAt = 0;
     bindPreparedPlayback(app, st, /*prepareImmediately=*/task.startup);
     st.loading.startupRestore = false;
     st.loading.retryWithCheckedAssets = false;
@@ -730,6 +739,7 @@ void WorkspaceLoader::poll(Application& app) {
     if (task->startup && !task->error.empty()) skipStartupDocument(*task);
     if (!task->error.empty()) {
         st->loading.status = "failed"; st->loading.error = task->error;
+        st->loading.requestedAt = 0;
         if (task->previewOnly) {
             st->loading.previewPath.clear();
             st->loading.requested = false;
@@ -809,8 +819,10 @@ void WorkspaceLoader::shutdown() {
 
 void drawWorkspaceLoading(Application& app, WorkspaceState& st) {
     ImGui::Spacing();
-    if (st.loading.status != "failed") drawPreviewLoadProgress(st);
-    else {
+    if (st.loading.status != "failed") {
+        if (!workspaceLoadProgressVisible(st)) return;
+        drawPreviewLoadProgress(st);
+    } else {
         ImGui::TextUnformatted("分页加载失败");
         ImGui::TextWrapped("%s", st.pendingRestore.empty() ? st.prefabRoot.c_str() : st.pendingRestore.c_str());
     }

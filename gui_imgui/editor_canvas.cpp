@@ -386,7 +386,8 @@ CanvasZoomRequest drawCanvasToolbar(Application& app, WorkspaceState& st, bool p
     return request;
 }
 
-CanvasFrame prepareCanvasFrame(Application& app, WorkspaceState& st, ImVec2 canvasPos, ImVec2 canvasSize) {
+CanvasFrame prepareCanvasFrame(Application& app, WorkspaceState& st, ImVec2 canvasPos, ImVec2 canvasSize,
+                               bool interactive = true) {
     const float rulerSize = st.canvas.showRuler ? kRulerThickness * app.theme.scale : 0.0f;
     const ImVec2 viewPos(canvasPos.x + rulerSize, canvasPos.y + rulerSize);
     const ImVec2 viewSize(std::max(1.0f, canvasSize.x - rulerSize),
@@ -395,6 +396,7 @@ CanvasFrame prepareCanvasFrame(Application& app, WorkspaceState& st, ImVec2 canv
     // 图像变换以「标尺内侧的视图区」为基准，而不是整块画布：标尺只占它自己那条带，
     // 图像在剩余区域里居中/适配，因此不会被标尺压住。
     const ImVec2 viewCenter(viewPos.x + viewSize.x * 0.5f, viewPos.y + viewSize.y * 0.5f);
+    if (!interactive) return {canvasPos, canvasSize, rulerSize, viewPos, viewSize, viewMax, viewCenter};
     ImGui::InvisibleButton("##canvasbtn", canvasSize,
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle |
                                ImGuiButtonFlags_MouseButtonRight);
@@ -1018,7 +1020,8 @@ GpuPreview::View visiblePreviewRegion(const WorkspaceState& st, const CanvasFram
     return view;
 }
 
-void drawCanvasContent(Application& app, WorkspaceState& st, CanvasFrame& frame, CanvasOverlayState& overlay) {
+void drawCanvasContent(Application& app, WorkspaceState& st, CanvasFrame& frame, CanvasOverlayState& overlay,
+                       bool interactive = true) {
     auto& canvasPos = frame.canvasPos;
     auto& canvasSize = frame.canvasSize;
     auto& viewPos = frame.viewPos;
@@ -1041,7 +1044,7 @@ void drawCanvasContent(Application& app, WorkspaceState& st, CanvasFrame& frame,
         const ImVec2 p0(viewCenter.x + st.canvas.pan.x - w * 0.5f,
                         viewCenter.y + st.canvas.pan.y - h * 0.5f);
         const auto wanted = visiblePreviewRegion(st, frame, p0);
-        if (wanted.width > 0 && !st.preview.previewInvalidated && st.preview.previewTree &&
+        if (interactive && wanted.width > 0 && !st.preview.previewInvalidated && st.preview.previewTree &&
             st.preview.visualProbeIndex && st.preview.visualProbeAtlas) {
             std::string error;
             if (setPreviewView(app, st, wanted, error)) st.preview.gpuViewError.clear();
@@ -1059,16 +1062,20 @@ void drawCanvasContent(Application& app, WorkspaceState& st, CanvasFrame& frame,
             dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.preview.srv)), from, to);
             if (st.preview.gpuFrame) dl->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
         }
-        // 树在画布之后处理输入，留住实际图像变换和裁剪区，供当帧补画悬停框。
-        previewDrawList = dl;
-        previewOrigin = p0;
-        previewZoom = st.canvas.zoom;
-        previewClipMin = dl->GetClipRectMin();
-        previewClipMax = dl->GetClipRectMax();
+        if (interactive) {
+            // 树在画布之后处理输入，留住实际图像变换和裁剪区，供当帧补画悬停框。
+            previewDrawList = dl;
+            previewOrigin = p0;
+            previewZoom = st.canvas.zoom;
+            previewClipMin = dl->GetClipRectMin();
+            previewClipMax = dl->GetClipRectMax();
+        }
         if (st.canvas.clipToCanvas) dl->PopClipRect();
         frame.imgOrg = p0;
-        reportCanvasHoverBatch(st, frame);
-        drawCanvasOverlays(app, st, frame, dl, overlay);
+        if (interactive) {
+            reportCanvasHoverBatch(st, frame);
+            drawCanvasOverlays(app, st, frame, dl, overlay);
+        }
         dl->PopClipRect();
         // Cocos 风格的画布边界：越界内容保持可见时，用紫色线框标出设计画布的实际范围。
         // 线框放在内容和叠加层之上，避免越界节点把边界线盖住。
@@ -1129,10 +1136,17 @@ void drawCanvasPanel(Application& app, WorkspaceState& st, float availH, bool fl
     if (previewPending) {
         st.panels.canvasFocused = false;
         app.referenceDropSurface = {};
-        const float centerInset = std::max(0.0f,
-            (ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeightWithSpacing() * 3.0f) * 0.5f);
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + centerInset);
-        drawPreviewLoadProgress(st);
+        const ImVec2 canvasSize = ImGui::GetContentRegionAvail();
+        if (workspaceLoadProgressVisible(st)) {
+            const float centerInset = std::max(0.0f,
+                (canvasSize.y - ImGui::GetTextLineHeightWithSpacing() * 3.0f) * 0.5f);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + centerInset);
+            drawPreviewLoadProgress(st);
+        } else if (canvasSize.x > 1.0f && canvasSize.y > 1.0f) {
+            // Keep presenting the last frame without hitting the resource cache or accepting input.
+            auto frame = prepareCanvasFrame(app, st, ImGui::GetCursorScreenPos(), canvasSize, false);
+            drawCanvasContent(app, st, frame, overlay, false);
+        }
     } else {
         if (st.panels.focusCanvasPending) { ImGui::SetWindowFocus(); st.panels.focusCanvasPending = false; }
         st.panels.canvasFocused = ImGui::IsWindowFocused();

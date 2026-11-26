@@ -29,6 +29,7 @@ private:
 };
 double workspaceLoadClockMs();
 bool workspaceLoading(const WorkspaceState&);
+bool workspaceLoadProgressVisible(const WorkspaceState&);
 void drawWorkspaceLoading(Application&, WorkspaceState&);
 void drawPreviewLoadProgress(WorkspaceState&);
 }
