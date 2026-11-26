@@ -11,9 +11,10 @@
 namespace editor {
 namespace {
 bool hasPrefab(const WorkspaceState& st) {
-    if (st.editDocument->hasDocument()) return !st.editDocument->isReadOnly();
+    if (st.hdProject) return false;
+    if (st.editDocument->hasDocument()) return pr::hdProjectRoot(st.editDocument->doc.path.u8string()).empty();
     const auto& path = st.currentAbs.empty() ? st.pendingRestore : st.currentAbs;
-    return !path.empty() && !inspector::isReadOnlyProjectDestination(fs::u8path(path));
+    return !path.empty() && pr::hdProjectRoot(path).empty();
 }
 void progress(SvnState& job, std::string message) {
     std::lock_guard<std::mutex> lock(job.progress->mutex); job.progress->text = std::move(message);
@@ -41,7 +42,8 @@ static void requestDirectorySvn(Application& app, WorkspaceState& st, bool commi
     const std::string action = commit ? "提交" : "更新";
     try {
         const auto project = fs::absolute(fs::u8path(atlasProjectRoot(st)));
-        if (inspector::isReadOnlyProjectDestination(project)) throw std::runtime_error(inspector::kReadOnlyProjectError);
+        if (!pr::hdProjectRoot(project.u8string()).empty())
+            throw std::runtime_error("内置 SVN 目录操作暂不支持 HD 工程");
         if (project.empty() || project.filename() != L"project" ||
             project.parent_path().filename() != L"CocosCreator" ||
             project.parent_path().parent_path().filename() != L"tools")

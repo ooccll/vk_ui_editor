@@ -67,8 +67,6 @@ void setWorkspacePrefabRoot(WorkspaceState& st, const std::string& dir) {
         std::error_code ec;
         const auto resolved = fs::weakly_canonical(u8path(st.prefabRoot), ec);
         if (!ec) st.prefabRoot = resolved.u8string();
-        st.canvas.moveToolEnabled = false;
-        st.canvas.movePlacementReady = false;
     }
     if (st.editDocument && st.editDocument->isUntitled()) st.editDocument->setUntitledPrefabDirectory(u8path(st.prefabRoot));
 }
@@ -504,8 +502,7 @@ static std::string defaultIndexOutput(const WorkspaceState& st) {
 }
 
 void selectWorkspaceIndexOutput(WorkspaceState& st) {
-    if (st.hdProject || (!st.search.indexPath.empty() &&
-        inspector::isReadOnlyProjectDestination(u8path(st.search.indexPath)))) st.search.indexExplicit = false;
+    if (st.hdProject || !pr::hdProjectRoot(st.search.indexPath).empty()) st.search.indexExplicit = false;
     auto output = st.search.indexExplicit ? st.search.indexPath : defaultIndexOutput(st);
     if (output.empty()) output = resolveIndexPath("");
     if (pr::asciiLower(u8path(output).extension().u8string()) == ".json")
@@ -687,8 +684,8 @@ void applyWorkspaceConfig(Application& app, WorkspaceState& st, const ordered_js
     if (config.contains("preview")) applyPreviewState(st, config["preview"]);
     st.canvas.showRuler = config.value("show_ruler", st.canvas.showRuler);
     st.canvas.showSpacing = config.value("show_spacing", st.canvas.showSpacing);
-    st.canvas.moveToolEnabled = !st.hdProject && config.value("move_tool", st.canvas.moveToolEnabled);
-    st.canvas.movePlacementReady = !st.hdProject && !st.pendingRestore.empty() &&
+    st.canvas.moveToolEnabled = config.value("move_tool", st.canvas.moveToolEnabled);
+    st.canvas.movePlacementReady = !st.pendingRestore.empty() &&
         config.contains("move_placement") && config["move_placement"].is_array();
     if (st.canvas.movePlacementReady) {
         st.canvas.movePlacement.x = config["move_placement"][0].get<double>();
@@ -1020,7 +1017,7 @@ void drawWorkspaceTabs(Application& app, WorkspaceState& st) {
         if (title.empty() && !workspace->pendingRestore.empty()) title = u8path(workspace->pendingRestore).stem().u8string();
         if (title.empty()) title = u8path(workspace->prefabRoot).filename().u8string();
         if (title.empty()) title = "新分页";
-        if (workspace->hdProject) title += " · HD 只读";
+        if (workspace->hdProject) title += " · HD";
         if (workspace->aiOwned) title = "AI · " + title;
         title += "###workspace" + std::to_string(workspace->workspaceId);
         const ImGuiID tabId = ImGui::GetID(title.c_str());
@@ -1160,10 +1157,6 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
             }
             else if (request.kind == "new" || request.kind == "new-prefab" || request.kind == "new-directory") {
                 if (request.kind == "new-directory" && !canOpenDirectory(app, *source, u8path(request.root))) continue;
-                if (request.kind == "new-prefab" && source->hdProject) {
-                    logLine(*source, inspector::kReadOnlyProjectError);
-                    continue;
-                }
                 if (request.activate) old.panels.inspectorUi.commitAll(*old.editDocument);
                 auto workspace = std::make_unique<WorkspaceState>();
                 workspace->workspaceId = session.nextId++;

@@ -166,10 +166,10 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
         if (fileMenuOpen) {
             pickDirectoryRequested = drawOpenDirectoryMenu(app, st, recentDirectory);
             ImGui::Separator();
-            if (ImGui::MenuItem("新建预制文件", "Ctrl+N", false, !st.hdProject)) requestWorkspace(app, "new-prefab", st.workspaceId);
+            if (ImGui::MenuItem("新建预制文件", "Ctrl+N")) requestWorkspace(app, "new-prefab", st.workspaceId);
             recordUiControl(st, "menu-new-prefab");
             if (ImGui::MenuItem("保存", "Ctrl+S", false, st.editDocument->hasDocument() &&
-                !st.editDocument->isReadOnly() && !aiDocumentBusy(app, st) && !ccreatorExportBusy(app)))
+                !aiDocumentBusy(app, st) && !ccreatorExportBusy(app)))
                 st.editing.saveRequested = true;
             recordUiControl(st, "menu-save-prefab");
             ImGui::Separator();
@@ -189,7 +189,7 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
         const bool viewMenuOpen = ImGui::BeginMenu("查看");
         recordUiControl(st, "menu-view");
         if (viewMenuOpen) {
-            if (ImGui::MenuItem("移动变换工具", "W", st.canvas.moveToolEnabled, !st.hdProject)) toggleMoveTool(app, st);
+            if (ImGui::MenuItem("移动变换工具", "W", st.canvas.moveToolEnabled, st.loading.previewPath.empty())) toggleMoveTool(app, st);
             recordUiControl(st, "menu-move-tool");
             if (ImGui::MenuItem("标尺", nullptr, &st.canvas.showRuler)) saveGuiState(app, st);
             recordUiControl(st, "menu-show-ruler");

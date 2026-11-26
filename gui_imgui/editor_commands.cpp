@@ -559,7 +559,6 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
         auto result = receipt->second.result; result["replayed"] = true; result["currentRevision"] = document_->revision; result["verification"] = verificationStatus(boundDocumentId_); return result;
     }
     require(receipts_.size() < 4096, "session_limit", "本会话操作记录已满，请开始新会话");
-    require(!document_->isReadOnly(), "read_only", inspector::kReadOnlyProjectError);
     requireReferenceRegistration(document_->identity());
     require(unsignedField(args, "expectedRevision") == document_->revision, "stale_revision", "文档已修改，请重新读取上下文");
     require(!document_->historyBusy(), "editor_busy", "正在编辑，请等待当前操作完成");
@@ -760,9 +759,6 @@ ordered_json EditorCommands::executeCommand(const ordered_json& args) {
         require(found!=documentBindings_.end()&&found->second.document&&found->second.document->hasDocument(),"unknown_document","目标文档未打开或未绑定");
         require(!finishedDocuments_.count(id),"editing_finished","目标文档已结束编辑");
         target=found->second.document;
-        const bool writesPrefab = command=="document.save" || command=="document.save_node" || command=="export.ccreator";
-        if(effect=="edit" || writesPrefab || command=="node.cut")
-            require(!target->isReadOnly(),"read_only",inspector::kReadOnlyProjectError);
         if(effect=="edit"||effect=="file"||command=="node.cut")requireReferenceRegistration(id);
         if(effect!="read"&&effect!="view")require(unsignedField(args,"expectedRevision")==target->revision,"stale_revision","目标版本已变化，请读取上下文");
         require(!target->historyBusy(),"editor_busy","文档正在编辑");

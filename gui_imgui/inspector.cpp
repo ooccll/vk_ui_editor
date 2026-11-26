@@ -28,6 +28,7 @@
 namespace inspector {
 namespace {
 const ImVec4 kEditableTextColor(1, 0.55f, 0, 1);
+constexpr const char* kHdNineSliceUnsupported = "HD 工程暂不支持修改图片的九宫格元数据";
 // 仅由 UI 线程访问；跨 Inspector/分页共享，并随 gui_state.json 落盘。
 // 按引用类型分组，组内最近使用过的搜索词排在前面。
 std::map<std::string, std::vector<std::string>> referenceSearchHistory;
@@ -849,9 +850,8 @@ void Inspector::loadNineSliceEditor(const std::string& uuid) {
 }
 bool Inspector::applyNineSliceEditor() {
     if (!picker_.nineSliceAvailable || picker_.nineSliceMetaPath.empty()) return false;
-    if (isReadOnlyProjectDestination(u8path(prefabPath_)) ||
-        isReadOnlyProjectDestination(u8path(picker_.nineSliceMetaPath))) {
-        picker_.nineSliceError = kReadOnlyProjectError;
+    if (!pr::hdProjectRoot(prefabPath_).empty() || !pr::hdProjectRoot(picker_.nineSliceMetaPath).empty()) {
+        picker_.nineSliceError = kHdNineSliceUnsupported;
         return false;
     }
     std::string bytes, error;
@@ -896,8 +896,8 @@ bool Inspector::applyNineSliceEditor() {
 ordered_json Inspector::editNineSlice(const std::string& prefab, const ordered_json& parameters) {
     const bool edits = parameters.contains("left") || parameters.contains("right") ||
         parameters.contains("top") || parameters.contains("bottom");
-    if (edits && isReadOnlyProjectDestination(u8path(prefab)))
-        return {{"ok",false},{"error",{{"code","project_read_only"},{"message",kReadOnlyProjectError}}}};
+    if (edits && !pr::hdProjectRoot(prefab).empty())
+        return {{"ok",false},{"error",{{"code","unsupported_project"},{"message",kHdNineSliceUnsupported}}}};
     // Use a separate inspector so an AI command never overwrites a human picker draft.
     prefabPath_ = prefab;
     picker_.pending = {{"__uuid__",parameters.at("uuid")}};
@@ -1155,7 +1155,6 @@ bool Inspector::conflictAt(const ImVec2& position) const {
     return false;
 }
 void Inspector::queue(int id, const std::string& path, const ordered_json& value, bool luaArrayMember) {
-    if (document_ && document_->isReadOnly()) return;
     actions_.push_back({id, path, value});
     actions_.back().luaArrayMember = luaArrayMember;
 }
@@ -4307,8 +4306,9 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
         pssPicker_.draw(scale,controlRects);
         ImGui::TextDisabled("未选择节点"); return;
     }
-    const auto project = displayIndex ? displayIndex->paths().projectRoot :
-        pr::detectProjectPaths(prefabPath).projectRoot;
+    const auto detectedPaths = displayIndex ? pr::ProjectPaths{} : pr::detectProjectPaths(prefabPath);
+    const auto& paths = displayIndex ? displayIndex->paths() : detectedPaths;
+    const auto& project = paths.projectRoot;
     if (catalog_ && catalogProject_ != project) invalidateAssets();
     if (project != groupProject_) {
         groupProject_ = project; groups_ = ordered_json::object();
@@ -4327,8 +4327,6 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.20f, 0.20f, 0.22f, 1));
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.25f, 0.25f, 0.27f, 1));
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.29f, 0.29f, 0.31f, 1));
-    const bool readOnly = document.isReadOnly();
-    ImGui::BeginDisabled(readOnly);
     const Property active = propertyFor(document.doc.arr[nodeId], "_active");
     drawScalar(nodeId, "/_active", active, document.doc.arr[nodeId].value("_active", true), "##active");
     itemTooltip(active.tooltip, scale_);
@@ -4336,7 +4334,6 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     const Property name = propertyFor(document.doc.arr[nodeId], "_name");
     drawScalar(nodeId, "/_name", name, document.doc.arr[nodeId].value("_name", ""), "##node-name");
     itemTooltip(name.tooltip, scale_);
-    ImGui::EndDisabled();
     ImGui::Separator();
     int copyComponent = -1;
     ImVec4 copyComponentRect{};
@@ -4358,7 +4355,6 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             if (copyIconButton("##copy-component", "复制组件", &copyComponentRect)) copyComponent = id;
             record(std::to_string(id) + ":component-copy");
             ImGui::SameLine();
-            ImGui::BeginDisabled(readOnly);
             if (deleteIconButton("##delete-component", "删除组件")) {
                 removalDocument_ = document_; removalNode_ = nodeId; removalComponent_ = id;
                 removalToken_ = document.objectToken(id); removalRequested_ = true;
@@ -4368,12 +4364,10 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             const Property enabled = propertyFor(document.doc.arr[id], "_enabled");
             drawScalar(id, "/_enabled", enabled, document.doc.arr[id].value("_enabled", true), "##enabled");
             itemTooltip(enabled.tooltip, scale_);
-            ImGui::EndDisabled();
             ImGui::SetCursorScreenPos(pos);
         }
-        ImGui::BeginDisabled(readOnly);
-        if (open && !readOnly && objectType(document.doc.arr[id]) == "cc.SFX") drawSfx(id);
-        else if (open && !readOnly && (objectType(document.doc.arr[id]) == "cc.Animation" ||
+        if (open && !paths.isHd && objectType(document.doc.arr[id]) == "cc.SFX") drawSfx(id);
+        else if (open && !paths.isHd && (objectType(document.doc.arr[id]) == "cc.Animation" ||
                           objectType(document.doc.arr[id]) == "cc.SkeletonAnimation")) drawAnimation(id);
         else if (open && objectType(document.doc.arr[id]) == "cc.Widget") drawWidget(id);
         else if (open && ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp)) {
@@ -4383,7 +4377,6 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             drawProperties(id);
             ImGui::EndTable();
         }
-        ImGui::EndDisabled();
         ImGui::Spacing(); ImGui::PopID();
     };
     section(nodeId, "Node", false);
@@ -4406,13 +4399,11 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
             copyTipAnchor_ = copyComponentRect;
         }
     }
-    if (!readOnly) {
-        drawRemoveComponent(nodeId);
-        drawAddComponent(nodeId);
-        referencePicker();
-        drawReferenceDropChoice();
-        pssPicker_.draw(scale_,controlRects);
-    }
+    drawRemoveComponent(nodeId);
+    drawAddComponent(nodeId);
+    referencePicker();
+    drawReferenceDropChoice();
+    pssPicker_.draw(scale_,controlRects);
     std::string pssChoice;
     if (pssPicker_.takeChoice(pssChoice) && pssDocument_ == &document && document.objectToken(pssComponent_) == pssToken_) {
         const auto value = document.value(pssComponent_,"/pssPath");

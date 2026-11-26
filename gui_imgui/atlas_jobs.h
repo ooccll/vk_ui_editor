@@ -5,6 +5,11 @@
 #include <memory>
 
 namespace atlas {
+inline constexpr const char* kHdAtlasUnsupported = "HD 工程暂不支持此图集操作";
+inline bool isHdAtlasDestination(const fs::path& path) {
+    return !path.empty() && !pr::hdProjectRoot(path.u8string()).empty();
+}
+
 struct Request {
     bool pack = true, recursive = false, overwrite = false, rightClick = false;
     std::vector<std::string> inputs;

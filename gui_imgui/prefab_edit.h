@@ -6,11 +6,6 @@
 
 namespace inspector {
 
-inline constexpr const char* kReadOnlyProjectError = "project_hd 工程仅支持只读预览";
-inline bool isReadOnlyProjectDestination(const fs::path& path) {
-    return !path.empty() && !pr::hdProjectRoot(path.u8string()).empty();
-}
-
 struct Property {
     std::string name, key, label, type, tooltip;
     ordered_json fallback;
@@ -123,15 +118,14 @@ public:
     void createEmpty(const fs::path& prefabDirectory = {});
     bool hasDocument() const { return validObject(rootId(doc.arr)) && isNode(doc.arr[rootId(doc.arr)]); }
     bool isUntitled() const { return untitled_; }
-    bool isReadOnly() const { return readOnly_; }
     void setUntitledPrefabDirectory(const fs::path& dir);
     const std::string& identity() const { return identity_; }
     std::string save();
     std::string saveAs(const fs::path& path, bool overwrite = false);
     void discard();
     bool dirty() const { return isUntitled() || modified; }
-    bool canUndo() const { return !isReadOnly() && historyDepth_ == 0 && !undoHistory_.empty(); }
-    bool canRedo() const { return !isReadOnly() && historyDepth_ == 0 && !redoHistory_.empty(); }
+    bool canUndo() const { return historyDepth_ == 0 && !undoHistory_.empty(); }
+    bool canRedo() const { return historyDepth_ == 0 && !redoHistory_.empty(); }
     bool undo();
     bool redo();
     // 在隔离副本上校验整批编辑，成功后仅提交内容与对象令牌；保留原文档历史、保存基准和回调。
@@ -209,7 +203,6 @@ private:
     std::string identity_;
     fs::path untitledPrefabDirectory_;
     bool untitled_ = false;
-    bool readOnly_ = false;
     NodePasteResult pasteNodeSnapshotsAt(int parentId, const std::vector<NodeSnapshot>& snapshots, int afterNodeId);
     struct HistoryState {
         ordered_json objects;

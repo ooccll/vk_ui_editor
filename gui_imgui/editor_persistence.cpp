@@ -105,7 +105,7 @@ void loadGuiState(Application& app, WorkspaceState& st, bool preferencesOnly ) {
 void saveGuiState(Application& app, const WorkspaceState& st) {
     if (st.disableState) return;
     const auto path = u8path(guiStatePath(st));
-    if (inspector::isReadOnlyProjectDestination(path)) return;
+    if (!pr::hdProjectRoot(path.u8string()).empty()) return;
     ordered_json doc = sessionStateJson(app, st);
     clearPersistedSearch(doc);
     doc["game_font"] = {{"style", app.gameFont.style}, {"directory", app.gameFont.directory}};

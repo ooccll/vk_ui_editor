@@ -150,7 +150,7 @@ void applyUiActions(Application& app, WorkspaceState& st) {
         setNodePanelVisible(app, st, true);
         setInspectorVisible(app, st, true);
     }
-    if (st.editing.saveRequested) { st.editing.saveRequested = false; saveAndGenerateCcreator(app, st); }
+    if (st.editing.saveRequested) { st.editing.saveRequested = false; saveWorkspacePrefab(app, st); }
     if (st.editing.nodeMoveRequest.source.token) performNodeMove(app, st);
     if (st.editing.nodeSaveSource.token) performNodeSaveDrop(app, st);
     if (st.editing.historyRequested) {

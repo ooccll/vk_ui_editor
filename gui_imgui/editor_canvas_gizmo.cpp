@@ -12,7 +12,7 @@ namespace editor {
 static ImVec2 moveAnchorScreen(const WorkspaceState& st, const ImVec2& origin);
 
 void toggleMoveTool(Application& app, WorkspaceState& st) {
-    if (st.hdProject) return;
+    if (!st.loading.previewPath.empty()) return;
     finishMoveDrag(st);
     st.canvas.moveToolEnabled = !st.canvas.moveToolEnabled;
     st.canvas.movePlacementReady = false;

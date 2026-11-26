@@ -145,7 +145,7 @@ void prepareLayout(LoadTask& task) {
     options.centerContentByBounds = st.preview.centerContentByBounds;
     if (st.canvas.movePlacementReady) options.previewPlacement = &st.canvas.movePlacement;
     pr::preparePrefabLayout(tree, task.path, options);
-    if (!st.hdProject && st.canvas.moveToolEnabled && !st.canvas.movePlacementReady) {
+    if (st.canvas.moveToolEnabled && !st.canvas.movePlacementReady) {
         const double x = tree.root->worldAnchorX, y = tree.root->worldAnchorY;
         if (!pr::parsePrefabTreeData(st.editDocument->doc.arr, tree, task.error)) return;
         options.previewPlacement = &st.canvas.movePlacement;
@@ -450,8 +450,8 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     copy.canvas.previewCanvasHeightDraft = st.canvas.previewCanvasHeightDraft;
     applyPreviewState(copy, buildPreviewStateJson(st));
     copy.preview.centerContentByBounds = st.preview.centerContentByBounds;
-    copy.canvas.moveToolEnabled = !st.hdProject && st.canvas.moveToolEnabled;
-    copy.canvas.movePlacementReady = !st.hdProject && st.canvas.movePlacementReady && samePrefabPath(task->path, st.canvas.movePlacementPath);
+    copy.canvas.moveToolEnabled = st.canvas.moveToolEnabled;
+    copy.canvas.movePlacementReady = st.canvas.movePlacementReady && samePrefabPath(task->path, st.canvas.movePlacementPath);
     if (copy.canvas.movePlacementReady) copy.canvas.movePlacement = st.canvas.movePlacement;
     if (!previewOnly || task->sameDocument) {
         copy.selection.hiddenNodes = st.selection.hiddenNodes;
@@ -746,6 +746,17 @@ void WorkspaceLoader::poll(Application& app) {
             st->search.selResult = currentPrefabResult(*st);
             logLine(*st, "预制加载失败：" + task->path + "；" + task->error);
         } else logLine(*st, "分页加载失败：" + task->error);
+    } else if (task->previewOnly && !task->sameDocument &&
+        (st->editing.pendingAction || st->panels.inspectorUi.hasDrafts() ||
+         (st->editDocument->dirty() && !hasOtherDocumentViews(app, *st)))) {
+        // 后台加载期间的编辑也需要走正常的未保存确认。
+        st->loading.status = "ready";
+        st->loading.previewPath.clear(); st->loading.requested = false; st->loading.requestedAt = 0;
+        st->search.selResult = currentPrefabResult(*st);
+        if (!st->editing.pendingAction) {
+            st->editing.pendingOpenPath = task->path; st->editing.pendingClose = false;
+            st->editing.pendingAction = true; st->editing.actionApproved = false;
+        }
     } else publishWorkspace(app, *st, *task);
     p.retained.fetch_sub(task->bytes); p.uploading.erase(it); p.wake.notify_one();
 }

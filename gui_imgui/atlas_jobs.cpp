@@ -2,7 +2,6 @@
 #include "atlas_tool_install.h"
 #include "atlas_console_process.h"
 #include "asset_index.h"
-#include "prefab_edit.h"
 #include "raster_image.h"
 #include "sha256.h"
 #include <windows.h>
@@ -32,7 +31,7 @@ struct Handle {
 };
 std::string pathText(const fs::path& p) { return p.u8string(); }
 void requireWritable(const fs::path& path) {
-    if (inspector::isReadOnlyProjectDestination(path)) throw std::runtime_error(inspector::kReadOnlyProjectError);
+    if (isHdAtlasDestination(path)) throw std::runtime_error(kHdAtlasUnsupported);
 }
 fs::path withExtension(const fs::path& base, const std::string& extension) { return u8path(pathText(base) + extension); }
 std::string read(const fs::path& p) {
@@ -1163,8 +1162,8 @@ MetaSyncBatch syncCreatorMetas(const std::vector<std::string>& roots, MetaSyncSt
     auto retry = [&](uint64_t ms) { if (ms && (!batch.retryMs || ms < batch.retryMs)) batch.retryMs = ms; };
     std::set<std::wstring> visited, candidates;
     std::vector<fs::path> pending;
-    if (!inspector::isReadOnlyProjectDestination(u8path(options.projectRoot)))
-        for (const auto& root : roots) if (!inspector::isReadOnlyProjectDestination(u8path(root))) pending.push_back(u8path(root));
+    if (!isHdAtlasDestination(u8path(options.projectRoot)))
+        for (const auto& root : roots) if (!isHdAtlasDestination(u8path(root))) pending.push_back(u8path(root));
     bool enumerated = true;
     while (!pending.empty() && !stopping()) {
         auto directory = pending.back(); pending.pop_back();

@@ -1,6 +1,7 @@
 """Open isolated legacy and HD projects through the real GUI and resource watcher."""
 
 import argparse
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -11,10 +12,11 @@ from PIL import Image
 
 from gui_atlas_tools import junction
 from gui_external_atlas_sync import layout
-from gui_inspector_edit import label, node, ref
+from gui_inspector_edit import label, node, ref, tree_rename
 from gui_list_view import hover_click
 from gui_resource_refresh import ROOT, SPRITE, TEXTURE, action, wait, write
 from gui_workspace_loading import activate, pages, ready
+from gui_workspace_tabs import key
 
 
 PROJECT = {"engine": "cocos-creator-js", "version": "2.4.9", "name": "Shared Name",
@@ -78,7 +80,7 @@ def hd_project(folder):
     layout(plist, added=True)
     write(plist_meta, {"uuid": "50000000-0000-4000-8000-000000000001", "rawTextureUuid": TEXTURE,
                        "importer": "texture-packer", "subMetas": {"Original": sprite_frame()}})
-    return container, prefab, png, (prefab, plist, plist_meta, png_meta)
+    return container, prefab, png, (plist, plist_meta, png_meta)
 
 
 def run(exe, folder, options, actions, state=None, *, extra_env=None):
@@ -99,9 +101,8 @@ def run(exe, folder, options, actions, state=None, *, extra_env=None):
     return json.loads(report.read_text(encoding="utf-8"))
 
 
-def assert_events(report, read_only_errors=()):
-    unexpected = [event for event in report["events"] if event["error"] and
-                  (event["op"] not in read_only_errors or "只读" not in event["error"])]
+def assert_events(report):
+    unexpected = [event for event in report["events"] if event["error"]]
     assert not unexpected, unexpected
 
 
@@ -110,10 +111,11 @@ def assert_open(page, prefab):
     assert Path(page["prefab_root"]) == prefab.parent, page
 
 
-def assert_color(path, color):
+def assert_color(path, color, present=True):
     with Image.open(path) as image:
         colors = image.convert("RGBA").getcolors(maxcolors=4096)
-        assert colors and any(rgba == color and count >= 256 for count, rgba in colors), (path, color)
+        assert colors is not None, path
+        assert any(rgba == color and count >= 256 for count, rgba in colors) == present, (path, color)
 
 
 def snapshot(paths):
@@ -123,31 +125,47 @@ def snapshot(paths):
 def open_and_refresh(exe, folder):
     container, prefab, png, sources = hd_project(folder / "HD")
     baseline = snapshot(sources)
+    renamed_document = json.loads(prefab.read_text(encoding="utf-8"))
+    renamed_document[1]["_name"] = "HD edited"
+    edited_document = deepcopy(renamed_document)
+    edited_document[2]["_enabled"] = False
     source_copy = folder / "updated.png"
     Image.new("RGBA", (80, 32), UPDATED_COLOR).save(source_copy)
     initial, updated = folder / "initial.png", folder / "updated-preview.png"
+    edited = folder / "edited-preview.png"
     report = run(exe, folder / "file", ["--open", str(prefab), "--game-font", "beiwei",
                                        "--game-font-directory", str(folder / "missing-fonts")], [
         ready(1), wait(2, 1), action(4, "preview-save", path=str(initial)),
-        action(6, "set", id=1, path="/_name", value="Rejected"),
-        action(7, "external-copy", source=str(source_copy), path=str(png)),
-        wait(8, 2), action(10, "preview-save", path=str(updated)),
-        action(11, "directory-checkpoint"), action(13, "save"),
+        *tree_rename(6, "node:1", "HD edited"),
+        action(17, "external-copy", source=str(source_copy), path=str(png)),
+        wait(18, 2), action(20, "preview-save", path=str(updated)),
+        action(21, "tree-checkpoint"), action(22, "directory-checkpoint"),
+        action(24, "set", id=2, path="/_enabled", value=False),
+        action(25, "wait-directory-refresh", document=edited_document),
+        action(27, "preview-save", path=str(edited)),
+        *key(29, "ctrl+z"), action(31, "wait-directory-refresh", document=renamed_document),
+        *key(33, "ctrl+y"), action(35, "wait-directory-refresh", document=edited_document),
+        *key(37, "ctrl+s"),
     ])
-    assert_events(report, ("set", "save"))
-    assert any(event["op"] == "set" and "只读" in event["error"] for event in report["events"])
+    assert_events(report)
+    unsaved = next(event for event in report["events"] if event["op"] == "tree-checkpoint")
+    assert unsaved["dirty"] and unsaved["document"][1]["_name"] == "HD edited", unsaved
     page = pages(report)[1]
     assert_open(page, prefab)
-    assert not page["dirty"] and page["document"][1]["_name"] == "Shared", page
-    assert "只读" in page["saveError"], page
+    assert not page["dirty"] and not page["saveError"], page
+    assert report["ccreator"]["starts"] == 0, report["ccreator"]
+    saved = json.loads(prefab.read_text(encoding="utf-8"))
+    assert saved[1]["_name"] == "HD edited" and saved[2]["_enabled"] is False, saved
     assert any("[Font]" in line and "Shared" in line for line in report["log"]), report["log"]
     assert_color(initial, HD_COLOR)
     assert_color(updated, UPDATED_COLOR)
+    assert_color(edited, UPDATED_COLOR, present=False)
     checkpoint = next(event for event in report["events"] if event["op"] == "directory-checkpoint")
     assert checkpoint["atlasMetaSyncs"] == 0, checkpoint
     assert baseline == snapshot(sources)
-    print("PASS HD absolute file, resolved resources, read-only edit/save and live junction refresh")
+    print("PASS HD absolute file, tree rename, undo/redo, saved edits and live junction refresh")
 
+    baseline = snapshot((prefab, *sources, png))
     report = run(exe, folder / "container", ["--prefab-root", str(container)], [
         action(1, "wait-directory-refresh", contains=[str(prefab)], expectedCount=1),
     ])
@@ -155,14 +173,14 @@ def open_and_refresh(exe, folder):
     page = pages(report)[1]
     assert page["ready"] and Path(page["prefab_root"]) == prefab.parent, page
     assert [Path(path) for path in page["results"]] == [prefab], page
-    assert baseline == snapshot(sources)
+    assert baseline == snapshot((prefab, *sources, png))
     print("PASS Creator container opens the HD prefab directory")
 
 
 def mixed_session(exe, folder):
     old = legacy_project(folder / "Legacy")
     _, hd, png, sources = hd_project(folder / "HD")
-    baseline = snapshot((*sources, png))
+    baseline = snapshot((hd, *sources, png))
     old_initial, hd_initial = folder / "old.png", folder / "hd.png"
     old_restored, hd_restored = folder / "old-restored.png", folder / "hd-restored.png"
     state = folder / "state.json"
@@ -179,7 +197,7 @@ def mixed_session(exe, folder):
     assert_color(old_initial, LEGACY_COLOR)
     assert_color(hd_initial, HD_COLOR)
     assert json.loads(old.read_text(encoding="utf-8"))[1]["_name"] == "Legacy edited"
-    assert baseline == snapshot((*sources, png))
+    assert baseline == snapshot((hd, *sources, png))
 
     report = run(exe, folder / "restored", ["--startup-shot"], [
         ready(1, 2), wait(2, 0), action(4, "preview-save", path=str(hd_restored)),
@@ -191,7 +209,7 @@ def mixed_session(exe, folder):
     assert any(load["workspace"] == 2 and load["phase"] == "document" for load in report["workspaceLoads"])
     assert_color(old_restored, LEGACY_COLOR)
     assert_color(hd_restored, HD_COLOR)
-    assert baseline == snapshot((*sources, png))
+    assert baseline == snapshot((hd, *sources, png))
     print("PASS mixed project tabs, scene cache isolation, legacy save and session restore")
 
 

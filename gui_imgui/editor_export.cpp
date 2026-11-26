@@ -38,10 +38,6 @@ void savePng(Application& app, WorkspaceState& st) {
     if(savePreviewPng(app,st,path,err))logLine(st,"已保存 "+path);else logLine(st,"保存失败："+err);
 }
 bool savePreviewPng(Application& app, WorkspaceState& st, const std::string& path, std::string& err) {
-    if (inspector::isReadOnlyProjectDestination(u8path(path))) {
-        err = inspector::kReadOnlyProjectError;
-        return false;
-    }
     if (st.editDocument->hasDocument() && !refreshCurrentPreview(app,st)) { err="最新预览渲染失败"; return false; }
     if(!st.preview.hasImage){err="还没有可保存的渲染结果";return false;}
     const bool tiled = st.preview.gpuFrame && GpuPreview::needsViewport(st.preview.previewRenderOptions);
@@ -233,10 +229,6 @@ static std::string prefabFileNameFromNode(const std::string& name) {
 }
 
 static void saveNodePrefab(Application& app, WorkspaceState& st, int nodeId, const std::string& directory = {}) {
-    if (st.editDocument->isReadOnly() || inspector::isReadOnlyProjectDestination(u8path(directory))) {
-        reportSaveFailure(st, inspector::kReadOnlyProjectError);
-        return;
-    }
     if (aiDocumentBusy(app, st)) {
         reportSaveFailure(st, "另存节点失败：AI 正在编辑，请先停止任务再保存");
         return;
@@ -319,12 +311,13 @@ void performNodeSaveDrop(Application& app, WorkspaceState& st) {
     saveNodePrefab(app, st, source.node, directory);
 }
 
-bool saveAndGenerateCcreator(Application& app, WorkspaceState& st) {
+static bool savePrefabAndMaybeGenerate(Application& app, WorkspaceState& st, bool generateForHd) {
     if (ccreatorExportBusy(app)) {
         reportSaveFailure(st, "保存并生成 ccreator 失败：已有生成任务正在进行");
         return false;
     }
     if (!saveEditedPrefab(app, st)) return false;
+    if (!generateForHd && !pr::hdProjectRoot(st.currentAbs).empty()) return true;
     auto& job = ccreatorExportState(app);
     job.ownerId = st.workspaceId; job.prefab = st.currentAbs; job.lastResult = ordered_json(); ++job.starts;
     const auto prefab = job.prefab, sourceHash = pr::sha256Hex(st.editDocument->sourceBytes);
@@ -332,5 +325,13 @@ bool saveAndGenerateCcreator(Application& app, WorkspaceState& st) {
     logLine(st, st.logging.status);
     job.pending = std::async(std::launch::async, [prefab, sourceHash] { return ccreator::generate(prefab, sourceHash); });
     return true;
+}
+
+bool saveWorkspacePrefab(Application& app, WorkspaceState& st) {
+    return savePrefabAndMaybeGenerate(app, st, false);
+}
+
+bool saveAndGenerateCcreator(Application& app, WorkspaceState& st) {
+    return savePrefabAndMaybeGenerate(app, st, true);
 }
 }

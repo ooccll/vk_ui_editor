@@ -102,8 +102,8 @@ ordered_json rootRefs(WorkspaceState& view,const std::vector<int>& roots) {
 void guardPath(Application& app,const std::string& raw) {
     requireHost(!raw.empty()&&commandPathAllowed(app,raw),"路径未在本轮授权范围内："+raw+"。请向用户确认此路径，不能通过命令参数自行授权。","path_denied");
 }
-void guardWritablePath(const std::string& path) {
-    requireHost(!inspector::isReadOnlyProjectDestination(u8path(path)), inspector::kReadOnlyProjectError, "read_only");
+void guardAtlasDestination(const std::string& path) {
+    requireHost(!atlas::isHdAtlasDestination(u8path(path)), atlas::kHdAtlasUnsupported, "unsupported_project");
 }
 ordered_json question(Application& app,const ordered_json& args,const std::string& text,ordered_json options=ordered_json::array({"允许本次操作","取消"})) {
     app.ai.commandHost->pending=args;
@@ -211,13 +211,12 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     if(p.contains("inputs"))for(const auto& path:p["inputs"])guardPath(app,path);
     const bool confirmed=state.confirmed.count(fingerprint(args));
     const bool saveCommand=command=="document.save"||command=="document.save_node"||command=="export.ccreator";
-    if(saveCommand) guardWritablePath(p.value("path", ""));
     const bool atlasWrite=command=="atlas.create"||command=="atlas.import"||command=="atlas.rename"||
         command=="atlas.delete"||command=="atlas.pack"||command=="atlas.ktx"||command=="atlas.refresh";
     if(atlasWrite) {
-        guardWritablePath(atlasProjectRoot(view));
-        guardWritablePath(p.value("path", ""));
-        guardWritablePath(p.value("output", ""));
+        guardAtlasDestination(atlasProjectRoot(view));
+        guardAtlasDestination(p.value("path", ""));
+        guardAtlasDestination(p.value("output", ""));
     }
     if(saveCommand&&!confirmed&&!requested(state,{"保存","另存","生成","save","generate"}))return question(app,args,"本次任务尚未要求保存。是否执行 "+command+"？");
     if(command=="atlas.delete"&&!confirmed) {
@@ -288,7 +287,6 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     } else if(command=="workspace.list") {result=app.ai.commands.call("prefab_list_documents",{{"turnId",app.ai.turnId}});result["recentModified"]=recentModifiedJson(app);
         for(const auto& v:app.session.workspaces)if(v->workspaceReady&&v->editDocument->hasDocument()&&commandPathAllowed(app,documentContextPath(*v)))app.ai.commands.attachDocument(v->editDocument,{},v->prefabRoot);
     } else if(command=="document.new"||command=="workspace.new") {
-        if(command=="document.new") guardWritablePath(view.prefabRoot);
         return openWorkspaceJob(app, view, command=="document.new"?"new-prefab":"new", view.prefabRoot, false);
     } else if(command=="workspace.activate") {requireHost(workspaceById(app,p["id"].get<uint64_t>()),"分页不存在");requestWorkspace(app,"activate",p["id"].get<uint64_t>());
     } else if(command=="workspace.close") {
@@ -320,12 +318,12 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     } else if(command=="search.dynamic_open") {
         const auto index=p.at("index").get<size_t>();requireHost(index<view.search.dynRows.size(),"动态 Widget 编号无效");const auto path=view.search.dynRows[index].path;guardPath(app,path);app.ai.searchedPrefabPaths.insert(workspacePathKey(path));return app.ai.commands.call("prefab_open_document",{{"turnId",app.ai.turnId},{"path",path}});
     } else if(command=="search.rebuild") {
-        guardWritablePath(view.search.indexPath);
+        requireHost(pr::hdProjectRoot(view.search.indexPath).empty(),"HD 索引需要写入本机缓存目录","unsupported_project");
         requireHost(!app.jobs.rebuild->running,"索引正在重建");startRebuildIndex(app,view);auto job=newJob(app,"index",view.workspaceId);return jobStarted(job);
     } else if(command=="view.get")result["state"]=viewState(view);
     else if(command=="view.set") {
         auto& c=view.canvas;auto& v=view.preview;auto& panels=view.panels;
-        const bool moveTool = !view.hdProject && !doc.isReadOnly() && p.value("moveTool", c.moveToolEnabled);
+        const bool moveTool = p.value("moveTool", c.moveToolEnabled);
         if (moveTool != c.moveToolEnabled || (!moveTool && (p.contains("cocosCanvas") || p.contains("centerContent"))))
             c.movePlacementReady = false;
         c.zoom=p.value("zoom",c.zoom);c.pan.x=p.value("panX",c.pan.x);c.pan.y=p.value("panY",c.pan.y);c.fitPending=p.value("fit",c.fitPending);
@@ -427,10 +425,6 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         requireHost(!uuid.empty()||(command=="asset.preview"&&!p.value("path","").empty()),"请提供资源 uuid 或图片 path","invalid_arguments");
         if(command=="asset.nine_slice") {
             const auto* sprite=index->resolveSpriteFrame(uuid);requireHost(sprite,"图片资源不存在");guardPath(app,sprite->plist+".meta");
-            if(p.contains("left")||p.contains("right")||p.contains("top")||p.contains("bottom")) {
-                guardWritablePath(prefab);
-                guardWritablePath(sprite->plist+".meta");
-            }
             inspector::Inspector editor;result=editor.editNineSlice(prefab,p);if(result.value("changed",false))invalidateResourcePreviews(app,view,true);
         } else {
             pr::Image image;std::string error;
@@ -440,10 +434,8 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
             result["data"]=aiCommandImage(app,image);
         }
     } else if(command=="export.screenshot") {
-        guardWritablePath(p.at("path").get<std::string>());
         std::string error;requireHost(savePreviewPng(app,view,p["path"],error),error);result["path"]=p["path"];
     } else if(command=="export.node"||command=="export.slices") {
-        guardWritablePath(p.at("path").get<std::string>());
         pr::SliceExportOptions options;options.prefabPath=documentContextPath(view);options.document=doc.snapshot();options.outputDir=p.at("path").get<std::string>();options.textRasterBackend="freetype";
         const int node=command=="export.node"?objectId(view,p["node"]):-1;const auto mode=p.value("mode","raw");auto job=newJob(app,"export",view.workspaceId);
         launchJob(app,job,[options,node,mode]{return node<0?pr::exportPrefabSlices(options):pr::exportPrefabNodeSlices(options,std::to_string(node),mode);});return jobStarted(job);
@@ -469,14 +461,14 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
             const auto preview=atlas::inspect(request);if(!preview.value("ok",false))return fail("preflight_failed",preview.value("error","图集任务预检失败"));
             for(const auto& target:preview.value("writes",ordered_json::array())) {
                 guardPath(app,target.get<std::string>());
-                guardWritablePath(target.get<std::string>());
+                guardAtlasDestination(target.get<std::string>());
             }
         } else {
             const auto config=atlas::configuration(true,{},project);
             if(!config.value("ok",false))return fail("preflight_failed",config.value("error","图集工具配置无效"));
             if(!config.value("index_output",std::string()).empty()) {
                 guardPath(app,config["index_output"].get<std::string>());
-                guardWritablePath(config["index_output"].get<std::string>());
+                guardAtlasDestination(config["index_output"].get<std::string>());
             }
         }
         auto job=newJob(app,"atlas",view.workspaceId);job->cancellable=true;
@@ -490,7 +482,7 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         if(!request.overwrite&&!preview["existing"].empty())return fail("overwrite_required","目标 PNG、KTX 或 META 已存在，请确认覆盖后设置 overwrite=true");
         for(const auto& target:preview["writes"]) {
             guardPath(app,target.get<std::string>());
-            guardWritablePath(target.get<std::string>());
+            guardAtlasDestination(target.get<std::string>());
         }
         auto job=newJob(app,"atlas",view.workspaceId);job->cancellable=true;
         atlas::setExternalBusy(true);

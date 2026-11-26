@@ -456,7 +456,6 @@ static void drawPrefabDropFlash(WorkspaceState& st, const ResultRow& row) {
 // 目标范围覆盖整行（含缩进），并裁到可视区。无效行同样占据落点，不能穿透为根目录。
 static void nodePrefabDropTarget(Application& app, WorkspaceState& st, ImRect rect, ImGuiID id,
                                  const std::string& directory, const std::string& expandPath = {}) {
-    if (st.hdProject) return;
     const auto* payload = ImGui::GetDragDropPayload();
     if (!payload || !payload->IsDataType(kNodeDragType)) return;
     rect.ClipWith(ImGui::GetCurrentWindow()->InnerClipRect);
@@ -697,7 +696,7 @@ static void drawDirectoryResults(Application& app, WorkspaceState& st, float res
     const DirectoryResultNode root = buildDirectoryResultTree(st);
     drawDirectoryResultNode(app, st, root, rowTip, rowTipY, showRowTip, reveal);
     if (ImGui::BeginPopupContextWindow("##directory-empty-ctx", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
-        if (ImGui::MenuItem("新建文件夹", nullptr, false, !st.hdProject)) requestListFileAction(st, "create", st.prefabRoot);
+        if (ImGui::MenuItem("新建文件夹")) requestListFileAction(st, "create", st.prefabRoot);
         recordUiControl(st, "result-menu-new-folder");
         ImGui::EndPopup();
     }
