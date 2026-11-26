@@ -4380,10 +4380,24 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
         ImGui::Spacing(); ImGui::PopID();
     };
     section(nodeId, "Node", false);
+    std::vector<int> components;
     const auto refs = document.doc.arr[nodeId].value("_components", ordered_json::array());
     if (refs.is_array()) for (const auto& ref : refs) {
         const int id = refId(ref);
-        if (!document.validObject(id)) continue;
+        if (document.validObject(id)) components.push_back(id);
+    }
+    const auto findComponent = [&](const char* type) {
+        return std::find_if(components.begin(), components.end(), [&](int id) {
+            return objectType(document.doc.arr[id]) == type;
+        });
+    };
+    const auto sprite = findComponent("cc.Sprite");
+    const auto spriteExt = findComponent("cc.SpriteExt");
+    if (sprite != components.end() && spriteExt != components.end()) {
+        if (spriteExt < sprite) std::rotate(spriteExt, spriteExt + 1, sprite + 1);
+        else std::rotate(sprite + 1, spriteExt, spriteExt + 1);
+    }
+    for (int id : components) {
         auto type = objectType(document.doc.arr[id]);
         if (type.rfind("cc.", 0) == 0) type.erase(0, 3);
         section(id, type.empty() ? "Component" : type, true);
