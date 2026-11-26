@@ -275,6 +275,58 @@ def index_wait_in_open_tab(exe, folder):
     print("PASS delayed HD progress, quick warm switch, and responsive latest selection")
 
 
+def external_reload_while_loading(exe, folder):
+    container, first, _, _ = hd_project(folder / "HD")
+    second = document(container / "project_hd", name="Second")
+    original = json.loads(first.read_text(encoding="utf-8"))
+    updated = deepcopy(original)
+    updated[2]["_enabled"] = False
+    second_document = json.loads(second.read_text(encoding="utf-8"))
+    gate = folder / "asset-index.gate"
+    initial, refreshed = folder / "initial.png", folder / "refreshed.png"
+
+    report = run(exe, folder / "reload", ["--open", str(first), "--startup-shot"], [
+        ready(1), action(2, "wait-directory-refresh", document=original, resourceRefreshes=0),
+        action(4, "preview-save", path=str(initial)),
+        # Hold the in-flight redraw until the external edit has been applied.
+        action(5, "external-write-text", path=str(gate), text="hold"),
+        action(6, "workspace-load-invalidate"),
+        action(8, "wait", ms=400),
+        action(10, "list-feedback-checkpoint", label="redraw-pending"),
+        action(11, "external-write", path=str(first), document=updated),
+        action(12, "wait-directory-refresh", externalReloads=1),
+        action(14, "external-remove", path=str(gate)),
+        action(15, "wait-directory-refresh", document=updated),
+        action(17, "list-feedback-checkpoint", label="redraw-ready"),
+        action(18, "preview-save", path=str(refreshed)),
+        # A later external edit to Shared must also leave the pending open of
+        # Second free to complete.
+        action(19, "external-write-text", path=str(gate), text="hold"),
+        *hover_click(22, "result:Second"),
+        action(25, "wait", ms=400),
+        action(27, "list-feedback-checkpoint", label="switch-pending"),
+        action(28, "external-write", path=str(first), document=original),
+        action(29, "wait-directory-refresh", externalReloads=2),
+        action(31, "external-remove", path=str(gate)),
+        action(32, "wait-directory-refresh", document=second_document),
+        action(34, "list-feedback-checkpoint", label="switch-ready"),
+    ], extra_env={"PREFAB_TEST_WORKSPACE_ASSET_WAIT_FILE": str(gate.relative_to(ROOT))})
+
+    assert_events(report)
+    checkpoints = {event["label"]: event for event in report["events"]
+                   if event["op"] == "list-feedback-checkpoint"}
+    for label in ("redraw-pending", "switch-pending"):
+        pending = checkpoints[label]
+        assert Path(pending["current"]) == first and "prefab-load-progress" in pending["controls"], pending
+    for label, path in (("redraw-ready", first), ("switch-ready", second)):
+        completed = checkpoints[label]
+        assert Path(completed["current"]) == path and "prefab-load-progress" not in completed["controls"], completed
+    assert_open(pages(report)[1], second)
+    assert_color(initial, HD_COLOR)
+    assert_color(refreshed, HD_COLOR, present=False)
+    print("PASS external reload during HD resource indexing and prefab switch")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
@@ -284,6 +336,7 @@ def main():
     open_and_refresh(args.exe.resolve(), out / "open")
     mixed_session(args.exe.resolve(), out / "session")
     index_wait_in_open_tab(args.exe.resolve(), out / "progress")
+    external_reload_while_loading(args.exe.resolve(), out / "external_reload")
 
 
 if __name__ == "__main__":

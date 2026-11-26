@@ -224,7 +224,7 @@ static void pollExternalDocuments(Application& app,PrefabRefreshService& state,u
                     view.playback.sfxPlaying=false; view.playback.sfxNodeTimes.clear();
                     view.panels.inspectorUi.externalReloaded();
                     view.preview.previewInvalidated=true;
-                    ++view.loading.generation; // Old prepared previews cannot overwrite this version.
+                    // The document revision rejects stale frames and lets the loader retry the request.
                     view.logging.status="已自动加载外部预制修改，可撤销恢复加载前内容";
                     logLine(view,view.logging.status);
                 }
