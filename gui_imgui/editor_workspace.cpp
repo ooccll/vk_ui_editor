@@ -210,6 +210,18 @@ void openRecentDirectory(Application& app, WorkspaceState& st, const std::string
     openDirectory(app, st, u8path(path), true);
 }
 
+static std::string recentDirectoryName(const fs::path& path) {
+    const auto folder = path.filename();
+    const auto assets = path.parent_path();
+    const auto project = assets.parent_path();
+    if (sameDirectoryPath(folder, L"Prefab") && sameDirectoryPath(assets.filename(), L"assets") &&
+        sameDirectoryPath(project.parent_path().filename(), L"CocosCreator")) {
+        if (sameDirectoryPath(project.filename(), L"project_hd")) return "DX";
+        if (sameDirectoryPath(project.filename(), L"project")) return "VK";
+    }
+    return path.has_filename() ? folder.u8string() : path.u8string();
+}
+
 bool drawOpenDirectoryMenu(Application& app, WorkspaceState& st, std::string& selected) {
     const bool open = ImGui::BeginMenu("打开目录");
     recordUiControl(st, "menu-open-directory");
@@ -227,7 +239,7 @@ bool drawOpenDirectoryMenu(Application& app, WorkspaceState& st, std::string& se
     for (size_t i = 0; i < entries.size(); ++i) {
         const auto& path = entries[i];
         const auto fullPath = path.u8string();
-        const auto name = path.has_filename() ? path.filename().u8string() : fullPath;
+        const auto name = recentDirectoryName(path);
         const auto parent = path.has_relative_path() ? path.parent_path().u8string() : std::string{};
         ImGui::PushID(static_cast<int>(i));
         if (ImGui::MenuItem(name.c_str(), parent.c_str(), sameDirectoryPath(path, current))) selected = fullPath;
