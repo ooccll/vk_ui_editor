@@ -69,6 +69,7 @@ void loadGuiState(Application& app, WorkspaceState& st, bool preferencesOnly ) {
     }
     if (doc.contains("atlas_tools")) atlas::loadPreferences(doc["atlas_tools"]);
     loadRecentModified(app, doc);
+    loadRecentOpenDirectories(app, doc);
     loadAiPreferences(app, doc.value("ai", ordered_json::object()));
     loadPrefabGuides(app, doc);
     inspector::loadSearchHistory(doc.value("reference_search_history", ordered_json::object()));

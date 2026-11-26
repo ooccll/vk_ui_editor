@@ -136,15 +136,35 @@ static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested)
     ImGui::EndPopup();
 }
 
+static void drawDirectoryOpenError(Application& app, WorkspaceState& st) {
+    auto& error = app.session.directoryOpenError;
+    if (error.empty()) return;
+    if (!ImGui::IsPopupOpen("无法打开目录")) ImGui::OpenPopup("无法打开目录");
+    ImGui::SetNextWindowSize(ImVec2(500.0f * app.theme.scale, 0.0f), ImGuiCond_Appearing);
+    ui::centerNextModal("无法打开目录");
+    if (!ImGui::BeginPopupModal("无法打开目录", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    ui::updateModalCenterState("无法打开目录");
+    ImGui::TextWrapped("%s", error.c_str());
+    ImGui::Separator();
+    const ui::DialogButton buttons[] = {{"确定", "directory-open-error-ok", ui::kPrimaryButton}};
+    if (ui::dialogButtons([&](const char* key) { recordUiControl(st, key); }, buttons,
+                          {0, ui::DialogEnterPolicy::RespectInput, 0}) == 0) {
+        error.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
 void drawMainMenu(Application& app, WorkspaceState& st) {
-    bool openDirectoryRequested = false;
+    bool pickDirectoryRequested = false;
+    std::string recentDirectory;
     bool openAboutRequested = false;
     if (ImGui::BeginMenuBar()) {
         const bool fileMenuOpen = ImGui::BeginMenu("文件");
         recordUiControl(st, "menu-file");
         if (fileMenuOpen) {
-            openDirectoryRequested = ImGui::MenuItem("打开目录");
-            recordUiControl(st, "menu-open-directory");
+            pickDirectoryRequested = drawOpenDirectoryMenu(app, st, recentDirectory);
             ImGui::Separator();
             if (ImGui::MenuItem("新建预制文件", "Ctrl+N", false, !st.hdProject)) requestWorkspace(app, "new-prefab", st.workspaceId);
             recordUiControl(st, "menu-new-prefab");
@@ -263,7 +283,9 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
         ImGui::EndMenuBar();
     }
     drawAboutPopup(app, st, openAboutRequested);
-    if (openDirectoryRequested) openDirPicked(app, st);
+    if (pickDirectoryRequested) openDirPicked(app, st);
+    else if (!recentDirectory.empty()) openRecentDirectory(app, st, recentDirectory);
+    drawDirectoryOpenError(app, st);
 }
 
 }

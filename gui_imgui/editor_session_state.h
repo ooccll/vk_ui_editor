@@ -34,6 +34,8 @@ struct SessionState {
     std::map<std::string, std::shared_ptr<PrefabGuides>> prefabGuides;
     std::deque<WorkspaceRequest> requests;
     std::vector<RecentModifiedPrefab> recentModified;
+    std::vector<std::filesystem::path> recentOpenDirectories;
+    std::string directoryOpenError;
     std::vector<ordered_json> events;
     std::vector<uint64_t> pendingOrder;
     ordered_json restoreState;
@@ -45,4 +47,5 @@ struct SessionState {
 };
 
 constexpr size_t kRecentModifiedLimit = 20;
+constexpr size_t kRecentOpenDirectoryLimit = 20;
 }

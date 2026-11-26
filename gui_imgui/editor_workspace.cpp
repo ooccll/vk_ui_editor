@@ -92,14 +92,90 @@ void resolveWorkspaceOpenRoot(WorkspaceState& st, const std::string& prefabPath)
     st.search.indexExplicit = false;
 }
 
-// 「打开目录」：弹系统文件夹选择框，选中目录后载入其 prefab 到目录列表并重建索引。
-// 取消（返回空串）时什么都不做。
-void openDirPicked(Application& app, WorkspaceState& st) {
-    const std::string dir = pickFolderDialog(app.platform.window, st.prefabRoot);
-    if (dir.empty()) return;
-    const auto root = pr::resolvePrefabDirectory(dir);
+static fs::path recentDirectoryPath(const std::string& path) {
+    if (path.empty() || path.find('\0') != std::string::npos) return {};
+    auto normalized = u8path(recentAbsolutePath(path)).make_preferred();
+    if (normalized.has_relative_path() && !normalized.has_filename()) normalized = normalized.parent_path();
+    return normalized;
+}
+
+static bool sameDirectoryPath(const fs::path& a, const fs::path& b) {
+    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+static bool removeRecentDirectory(Application& app, const fs::path& path) {
+    auto& entries = app.session.recentOpenDirectories;
+    const auto removed = std::remove_if(entries.begin(), entries.end(), [&](const auto& entry) {
+        return sameDirectoryPath(entry, path);
+    });
+    if (removed == entries.end()) return false;
+    entries.erase(removed, entries.end());
+    return true;
+}
+
+static void saveOpenedDirectory(Application& app, const WorkspaceState& st) {
+    const auto path = recentDirectoryPath(st.prefabRoot);
+    if (app.sessionReady && !path.empty()) {
+        auto& entries = app.session.recentOpenDirectories;
+        removeRecentDirectory(app, path);
+        entries.insert(entries.begin(), path);
+        if (entries.size() > kRecentOpenDirectoryLimit) entries.pop_back();
+    }
+    saveGuiState(app, st);
+}
+
+static bool hasAccessibleDirectoryAncestor(fs::path path, DWORD error) {
+    // 找不到路径也可能是共享盘或挂载点离线，需确认上级目录仍然可访问。
+    while (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+        const auto parent = path.parent_path();
+        if (parent.empty() || parent == path) return false;
+        path = parent;
+        const DWORD attributes = GetFileAttributesW(path.c_str());
+        error = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+        if (attributes != INVALID_FILE_ATTRIBUTES || error == ERROR_BAD_NETPATH) {
+            if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) return true;
+            std::error_code ec;
+            fs::directory_iterator contents(path, ec);
+            return !ec;
+        }
+    }
+    return false;
+}
+
+static bool canOpenDirectory(Application& app, WorkspaceState& st, const fs::path& path) {
+    if (path.empty()) return false;
+    std::error_code ec;
+    fs::directory_iterator contents(path, ec);
+    if (!ec) return true;
+
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    const DWORD error = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+    const bool missing = attributes == INVALID_FILE_ATTRIBUTES ? hasAccessibleDirectoryAncestor(path, error)
+                                                               : !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+    st.logging.status = (missing ? "目录已不存在：" : "目录暂时无法访问：") + path.u8string();
+    app.session.directoryOpenError = st.logging.status;
+    logLine(st, st.logging.status);
+    if (missing && removeRecentDirectory(app, path)) saveGuiState(app, st);
+    return false;
+}
+
+static void openDirectory(Application& app, WorkspaceState& st, const fs::path& directory, bool fromHistory) {
+    if (!canOpenDirectory(app, st, directory)) return;
+    const auto root = directory.u8string();
+    if (fromHistory) {
+        if (sameDirectoryPath(recentDirectoryPath(st.prefabRoot), directory)) {
+            saveOpenedDirectory(app, st);
+            return;
+        }
+        for (const auto& workspace : app.session.workspaces) {
+            if (!workspace->pendingTabClose && sameDirectoryPath(recentDirectoryPath(workspace->prefabRoot), directory)) {
+                requestWorkspace(app, "activate-directory", workspace->workspaceId, "", root);
+                return;
+            }
+        }
+    }
     if (!otherProjectPrefabRoot(st, root).empty()) {
-        requestWorkspace(app, "new", st.workspaceId, "", root);
+        requestWorkspace(app, "new-directory", st.workspaceId, "", root);
         return;
     }
     setWorkspacePrefabRoot(st, root);
@@ -124,7 +200,66 @@ void openDirPicked(Application& app, WorkspaceState& st) {
         selectWorkspaceIndexOutput(st);
         forgetPrefabIndexCheck(app, st.prefabRoot, st.search.indexPath);
     } else startRebuildIndex(app, st);  // 手动选目录仍可在关闭自动检查时生成索引。
-    saveGuiState(app, st);
+    saveOpenedDirectory(app, st);
+}
+
+void openDirPicked(Application& app, WorkspaceState& st) {
+    const auto picked = pickFolderDialog(app.platform.window, st.prefabRoot);
+    if (!picked.empty()) openDirectory(app, st, recentDirectoryPath(pr::resolvePrefabDirectory(picked)), false);
+}
+
+void openRecentDirectory(Application& app, WorkspaceState& st, const std::string& path) {
+    openDirectory(app, st, u8path(path), true);
+}
+
+bool drawOpenDirectoryMenu(Application& app, WorkspaceState& st, std::string& selected) {
+    const bool open = ImGui::BeginMenu("打开目录");
+    recordUiControl(st, "menu-open-directory");
+    if (!open) return false;
+
+    const bool pickRequested = ImGui::MenuItem("选择目录…");
+    recordUiControl(st, "menu-pick-directory");
+    ImGui::Separator();
+    const auto& entries = app.session.recentOpenDirectories;
+    if (entries.empty()) {
+        ImGui::MenuItem("暂无最近打开的目录", nullptr, false, false);
+        recordUiControl(st, "recent-open-directory-empty");
+    }
+    const auto current = recentDirectoryPath(st.prefabRoot);
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const auto& path = entries[i];
+        const auto fullPath = path.u8string();
+        const auto name = path.has_filename() ? path.filename().u8string() : fullPath;
+        const auto parent = path.has_relative_path() ? path.parent_path().u8string() : std::string{};
+        ImGui::PushID(static_cast<int>(i));
+        if (ImGui::MenuItem(name.c_str(), parent.c_str(), sameDirectoryPath(path, current))) selected = fullPath;
+        recordUiControl(st, "recent-open-directory:" + std::to_string(i));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", fullPath.c_str());
+        ImGui::PopID();
+    }
+    ImGui::EndMenu();
+    return pickRequested;
+}
+
+void loadRecentOpenDirectories(Application& app, const ordered_json& config) {
+    if (!app.sessionReady) return;
+    auto& entries = app.session.recentOpenDirectories;
+    entries.clear();
+    const auto& saved = pr::member(config, "recent_open_directories");
+    if (!saved.is_array()) return;
+    for (const auto& entry : saved) {
+        if (!entry.is_string()) continue;
+        try {
+            const auto& text = entry.get_ref<const std::string&>();
+            if (!u8path(text).is_absolute()) continue;
+            auto path = recentDirectoryPath(text);
+            if (path.empty() || std::any_of(entries.begin(), entries.end(), [&](const auto& previous) {
+                return sameDirectoryPath(previous, path);
+            })) continue;
+            entries.push_back(std::move(path));
+            if (entries.size() == kRecentOpenDirectoryLimit) break;
+        } catch (const std::exception&) { /* 损坏的历史条目不影响工作区恢复。 */ }
+    }
 }
 
 // 工作区会话：协调共享文档、分页与资源生命周期。
@@ -476,6 +611,9 @@ ordered_json sessionStateJson(Application& app, const WorkspaceState& fallback) 
     result["inspector_language"] = inspector::inspectorLanguageCode(app.sessionReady
         ? app.session.inspectorLanguage : inspector::InspectorLanguage::English);
     result["recent_modified"] = recentModifiedJson(app);
+    result["recent_open_directories"] = ordered_json::array();
+    if (app.sessionReady) for (const auto& directory : app.session.recentOpenDirectories)
+        result["recent_open_directories"].push_back(directory.u8string());
     result["prefab_guides"] = ordered_json::object();
     if (app.sessionReady) for (const auto& entry : app.session.prefabGuides)
         result["prefab_guides"][entry.first] = {{"horizontal_guides", entry.second->horizontal},
@@ -681,7 +819,7 @@ void initializeWorkspaces(Application& app, WorkspaceState& st, bool deferLoadin
 
 void requestWorkspace(Application& app, const std::string& kind, uint64_t id, const std::string& path, const std::string& root,
                       bool activate, bool aiOwned, const std::string& aiTurnId) {
-    if (kind == "activate") if (auto* target = workspaceById(app, id)) {
+    if (kind == "activate" || kind == "activate-directory") if (auto* target = workspaceById(app, id)) {
         if (target->aiOwned) target->aiUserVisited = true;
         target->loading.switchRequestedAt = workspaceLoadClockMs();
         target->loading.feedbackRecorded = target->loading.visibleRecorded = false;
@@ -999,6 +1137,13 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
             if (!source) continue;
             auto& old = activeWorkspace(app, fallback);
             if (request.kind == "activate") activateWorkspace(app, old, request.id);
+            else if (request.kind == "activate-directory") {
+                const auto directory = u8path(request.root);
+                if (source->pendingTabClose || !sameDirectoryPath(recentDirectoryPath(source->prefabRoot), directory) ||
+                    !canOpenDirectory(app, old, directory)) continue;
+                activateWorkspace(app, old, request.id);
+                saveOpenedDirectory(app, *source);
+            }
             else if (request.kind == "close-deleted") closeWorkspace(app, request.id, true);
             else if (request.kind == "close-background") {
                 if (request.id == session.activeId) continue;
@@ -1013,7 +1158,8 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
                     saveGuiState(app, *active);
                 }
             }
-            else if (request.kind == "new" || request.kind == "new-prefab") {
+            else if (request.kind == "new" || request.kind == "new-prefab" || request.kind == "new-directory") {
+                if (request.kind == "new-directory" && !canOpenDirectory(app, *source, u8path(request.root))) continue;
                 if (request.kind == "new-prefab" && source->hdProject) {
                     logLine(*source, inspector::kReadOnlyProjectError);
                     continue;
@@ -1052,6 +1198,8 @@ void drawSessionUi(Application& app, WorkspaceState& fallback, bool& running) {
                     renderPrefab(app, created, ""); selectByPath(created, std::vector<int>{0});
                     created.panels.showInspector = true;
                     saveGuiState(app, created);
+                } else if (request.kind == "new-directory") {
+                    saveOpenedDirectory(app, *workspaceById(app, id));
                 }
             } else if (request.kind == "close") {
                 activateWorkspace(app, old, request.id);
