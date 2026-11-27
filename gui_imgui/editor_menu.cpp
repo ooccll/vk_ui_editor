@@ -95,6 +95,8 @@ static void drawAboutPopup(Application& app, WorkspaceState& st, bool requested)
     ImGui::SameLine();
     const bool historyRequested = ImGui::Button("更新历史###about-history");
     recordUiControl(st, "about-history");
+    ImGui::Text("窗口进程 ID：%lu", static_cast<unsigned long>(GetCurrentProcessId()));
+    recordUiControl(st, "about-window-pid");
     ImGui::Spacing();
     ImGui::Separator();
     recordUiControl(st, "about-separator");
@@ -174,8 +176,6 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             recordUiControl(st, "menu-save-prefab");
             ImGui::Separator();
             drawRecentModifiedMenu(app, st);
-            if (ImGui::MenuItem("复制 MCP 窗口进程 ID", nullptr, false, bool(app.ai.external.bridge)))
-                ImGui::SetClipboardText(std::to_string(GetCurrentProcessId()).c_str());
             ImGui::EndMenu();
         }
         const bool operationMenuOpen = ImGui::BeginMenu("操作");
