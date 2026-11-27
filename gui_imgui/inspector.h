@@ -294,6 +294,7 @@ private:
     std::string catalogProject_;
     std::string prefabPath_;
     std::string groupProject_;
+    bool isDx_ = false;
     ordered_json groups_;
     int drawnNode_ = -1;
     float scale_ = 1;

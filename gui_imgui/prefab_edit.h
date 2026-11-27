@@ -144,6 +144,7 @@ public:
         EditDocument& document_;
     };
     bool validObject(int id) const;
+    int editBoxPlaceholderLabel(int id) const;
     ordered_json value(int id, const std::string& pointer) const;
     std::string set(int id, const std::string& pointer, const ordered_json& value);
     // 文本编辑会话：每次写入立即通知预览，相邻同组写入合为一步撤销。

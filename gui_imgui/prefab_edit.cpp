@@ -1641,6 +1641,12 @@ ordered_json EditDocument::value(int id, const std::string& pointer) const {
     if (!validObject(id)) return nullptr;
     try { return doc.arr[id].at(ordered_json::json_pointer(pointer)); } catch (...) { return nullptr; }
 }
+int EditDocument::editBoxPlaceholderLabel(int id) const {
+    if (!validObject(id) || objectType(doc.arr[id]) != "cc.EditBox") return -1;
+    const auto& box = doc.arr[id];
+    const int target = refId(propertyValue(box, propertyFor(box, "placeholderLabel")));
+    return validObject(target) && isAssignable(objectType(doc.arr[target]), "cc.Label") ? target : -1;
+}
 std::string EditDocument::setProperty(int id, const Property& p, const ordered_json& value) {
     HistoryTransaction transaction(*this);
     if (!validObject(id)) return "属性对象不存在";
@@ -1653,6 +1659,23 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
     }
     const auto validation = validatePropertyValue(doc.arr[id], property, value);
     if (!validation.empty()) return validation;
+    // Migrate the legacy text alongside the label edit, as Creator does on load.
+    if (property.name == "placeholder" && objectType(doc.arr[id]) == "cc.EditBox" && value.is_string() &&
+        doc.arr[id].contains("_N$placeholder") && doc.arr[id]["_N$placeholder"].is_string() &&
+        !pr::hdProjectRoot((isUntitled() ? untitledPrefabDirectory_ : doc.path).u8string()).empty()) {
+        const int target = editBoxPlaceholderLabel(id);
+        if (target >= 0) {
+            const auto error = setProperty(target, propertyFor(doc.arr[target], "string"), value);
+            if (!error.empty()) return error;
+            doc.arr[id].erase("_N$placeholder");
+        } else {
+            if (doc.arr[id]["_N$placeholder"] == value) return "";
+            doc.arr[id]["_N$placeholder"] = value;
+        }
+        markDirtyId(id);
+        updateDirty();
+        return "";
+    }
     auto& o = doc.arr[id];
     const bool label = objectType(o) == "cc.Label";
     const bool labelOverflow = label && property.name == "overflow";

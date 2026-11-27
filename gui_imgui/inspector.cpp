@@ -1927,9 +1927,25 @@ void Inspector::drawNodeReference(int id, const std::string& path, const Propert
     ImGui::SetNextItemWidth(std::max(1.0f, width - buttonWidth - ImGui::GetStyle().ItemSpacing.x));
     std::string text = display;
     const int referenced = refId(value);
-    // display 保留完整路径及非法引用诊断；仅正常的直接节点引用缩短名称。
-    if (validReference && document_->validObject(referenced) && isNode(document_->doc.arr[referenced]))
-        text = document_->doc.arr[referenced].value("_name", "");
+    bool editBoxComponent = false;
+    int targetNode = -1;
+    const auto& objects = document_->doc.arr;
+    if (validReference && document_->validObject(referenced)) {
+        const auto& target = objects[referenced];
+        if (isNode(target)) {
+            targetNode = referenced;
+            text = target.value("_name", "");
+        } else if (isComponent(target)) {
+            targetNode = nodeOfComponent(objects, referenced);
+            if (isDx_ && (p.name == "background" || p.name == "textLabel" || p.name == "placeholderLabel") &&
+                objectType(objects[id]) == "cc.EditBox" && document_->validObject(targetNode) && isNode(objects[targetNode])) {
+                auto type = objectType(target);
+                if (type.rfind("cc.", 0) == 0) type.erase(0, 3);
+                text = objects[targetNode].value("_name", "") + "<" + type + ">";
+                editBoxComponent = true;
+            }
+        }
+    }
     propertyLabels[key + ":value"] = text;
     text.push_back('\0');
     pushEditableTextColor(p.readOnly);
@@ -1940,12 +1956,10 @@ void Inspector::drawNodeReference(int id, const std::string& path, const Propert
     ImGui::InputText("##node-reference-value", text.data(), text.size(), ImGuiInputTextFlags_ReadOnly);
     ImGui::PopStyleColor();
     record(key);
-    int targetNode = -1;
-    if (validReference && document_->validObject(referenced)) {
-        if (isNode(document_->doc.arr[referenced])) targetNode = referenced;
-        else if (isComponent(document_->doc.arr[referenced])) targetNode = nodeOfComponent(document_->doc.arr, referenced);
-    }
-    const bool canReveal = revealNodeReference && document_->validObject(targetNode) && isNode(document_->doc.arr[targetNode]);
+    if (editBoxComponent && ImGui::CalcTextSize(text.c_str()).x >
+        ImGui::GetItemRectSize().x - 2 * ImGui::GetStyle().FramePadding.x)
+        itemTooltip(text.c_str(), scale_);
+    const bool canReveal = revealNodeReference && document_->validObject(targetNode) && isNode(objects[targetNode]);
     const auto& io = ImGui::GetIO();
     const ImGuiID referenceItem = ImGui::GetItemID();
     if (ImGui::IsItemClicked()) {
@@ -2898,6 +2912,28 @@ void Inspector::drawProperties(int id, int depth) {
         }
         if (type == "cc.Node" && p.name == "groupIndex" && groups_.is_object()) p.enums = groups_;
         const auto key = storageKey(o, p);
+        if (isDx_ && type == "cc.EditBox" && p.name == "placeholder") {
+            const auto row = fieldId(id, "/placeholder");
+            const int target = document_->editBoxPlaceholderLabel(id);
+            const auto legacy = o.find("_N$placeholder");
+            // Legacy placeholder style fields make Creator create a label during upgrade.
+            if (legacy != o.end() && legacy->is_string() &&
+                (target >= 0 || o.contains("_N$placeholderFontColor") || o.contains("_N$placeholderFontSize"))) {
+                drawValue(id, "/_N$placeholder", p, *legacy, depth, -1, "", row);
+                continue;
+            }
+            if (target >= 0) {
+                const auto& label = document_->doc.arr[target];
+                const auto text = propertyFor(label, "string");
+                const auto value = propertyValue(label, text);
+                drawValue(target, "/" + token(storageKey(label, text)), p, value.is_string() ? value : ordered_json(""),
+                          depth, -1, "", row);
+            } else {
+                p.readOnly = true;
+                drawValue(id, "/placeholder", p, "", depth);
+            }
+            continue;
+        }
         if (isButton) {
             if (p.name == "enableAutoGrayEffect" && !showAutoGrayEffect) continue;
             if ((p.name == "normalMaterial" || p.name == "grayMaterial") && !showGrayMaterials) continue;
@@ -4336,6 +4372,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     }
     const auto detectedPaths = displayIndex ? pr::ProjectPaths{} : pr::detectProjectPaths(prefabPath);
     const auto& paths = displayIndex ? displayIndex->paths() : detectedPaths;
+    isDx_ = paths.isHd;
     const auto& project = paths.projectRoot;
     if (catalog_ && catalogProject_ != project) invalidateAssets();
     if (project != groupProject_) {
