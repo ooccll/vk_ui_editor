@@ -3,9 +3,11 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const cp = require('child_process');
 const worker = require('../tools/ccreator_export');
 const root = path.resolve(__dirname, '..'), out = path.join(root, 'tests', 'out', 'ccreator_export');
 const original = process.env.PREFAB_PREVIEW_CCREATOR_TEST_EXPORTER || 'G:\\HD\\sword3-products\\tools\\CocosCreator\\project\\packages\\creator-luacpp-support';
+const dxProject = process.env.PREFAB_PREVIEW_CCREATOR_TEST_DX_PROJECT || 'M:\\jx3ue\\JX3Client\\Tools\\CocosCreator\\project_hd';
 const defaults = JSON.parse(/R"COMPS\((.*?)\)COMPS"/s.exec(fs.readFileSync(path.join(root, 'gui_imgui', 'inspector_schema_data.h'), 'utf8'))[1]);
 let checks = 0;
 function check(condition, message) {assert(condition, message); checks++;}
@@ -46,11 +48,14 @@ const ids = {texture: '10000000-0000-4000-8000-000000000001', sprite: '10000000-
   font: '10000000-0000-4000-8000-000000000003', bmfont: '10000000-0000-4000-8000-000000000004', clip: '10000000-0000-4000-8000-000000000005',
   atlas: '10000000-0000-4000-8000-000000000006', atlasSprite: '10000000-0000-4000-8000-000000000007', spine: '10000000-0000-4000-8000-000000000008',
   spineAtlas: '10000000-0000-4000-8000-000000000009', map: '10000000-0000-4000-8000-000000000010'};
-function resources(f) {
-  const assets = path.join(f.project, 'assets');
+function spriteResource(assets) {
   write(path.join(assets, 'Fonts', '图片.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0eUAAAAASUVORK5CYII=', 'base64'));
   write(path.join(assets, 'Fonts', '图片.png.meta'), {uuid: ids.texture, importer: 'texture', type: 'sprite', subMetas: {'图片': {uuid: ids.sprite, importer: 'sprite-frame', rawTextureUuid: ids.texture,
     trimType: 'custom', trimThreshold: 1, rotated: false, width: 1, height: 1, rawWidth: 1, rawHeight: 1, trimX: 0, trimY: 0, offsetX: 0, offsetY: 0, borderTop: 0, borderBottom: 0, borderLeft: 0, borderRight: 0}}});
+}
+function resources(f) {
+  const assets = path.join(f.project, 'assets');
+  spriteResource(assets);
   write(path.join(assets, 'Fonts', '字体.ttf'), 'test font'); write(path.join(assets, 'Fonts', '字体.ttf.meta'), {uuid: ids.font, importer: 'ttf-font'});
   write(path.join(assets, 'Fonts', '位图.fnt'), 'info face="Test" size=32\ncommon lineHeight=32\npage id=0 file="图片.png"\nchars count=0');
   write(path.join(assets, 'Fonts', '位图.fnt.meta'), {uuid: ids.bmfont, importer: 'bitmap-font', textureUuid: ids.texture});
@@ -161,7 +166,43 @@ try {fails(() => result(f), '另一个工具窗口');} finally {fs.unlinkSync(lo
 write(lock, {pid: 2147483647});
 check(result(f).ok && !fs.existsSync(lock), 'stale worker lock recovers after terminated process');
 conflictRegression();
+if (fs.existsSync(dxProject)) dxBackgroundBlurRegression();
 console.log('ccreator export: ' + checks + ' checks passed');
+function dxBackgroundBlurRegression() {
+  const home = path.join(out, 'DX导出工程'), project = path.join(home, 'Tools', 'CocosCreator', 'project_hd');
+  const client = path.join(home, 'JX3Native', 'ui'), decoded = path.join(home, 'roundtrip');
+  const assets = path.join(project, 'assets'), plugin = path.join(project, 'packages', 'creator-luacpp-support');
+  fs.mkdirSync(client, {recursive: true});
+  fs.mkdirSync(decoded, {recursive: true});
+  const core = 'packages/creator-luacpp-support/core';
+  copyDirectory(path.join(dxProject, core, 'parser'), path.join(project, core, 'parser'));
+  for (const relative of [core + '/Project.js', core + '/ProjectPaths.js',
+    'packages/creator-luacpp-support/bin/flatc.exe', 'packages/creator-luacpp-support/CreatorReader.fbs',
+    'packages/localization-editor/binding.js', 'packages/localization-editor/tables.js',
+    'packages/font-scheme-editor/lib/catalog.js']) {
+    write(path.join(project, relative), fs.readFileSync(path.join(dxProject, relative)));
+  }
+  write(path.join(project, 'project.json'), {version: '2.4.9', ui_solution: 'hd'});
+  write(path.join(project, 'settings', 'project.json'), {'collision-matrix': [[true]]});
+  write(path.join(project, 'settings', 'creator-luacpp-support.json'), {path: '../../../JX3Native/ui'});
+  spriteResource(assets);
+  const compiler = path.join(plugin, 'bin', 'flatc.exe'), schema = path.join(plugin, 'CreatorReader.fbs');
+  for (const [name, enabled] of [['BlurOn', true], ['BlurOff', false], ['LegacySprite', undefined]]) {
+    const prefab = path.join(assets, 'Samples', name + '.prefab');
+    const extension = {__type__: 'cc.SpriteExt', ...(enabled !== undefined && {bBackgroundBlur: enabled})};
+    write(prefab, fixture([{__type__: 'cc.Sprite', _spriteFrame: {__uuid__: ids.sprite}}, extension]));
+    const exported = result({prefab});
+    check(exported.binary_path === path.join(client, 'Samples', name + '.prefab.ccreator'), 'DX output resolves from the project directory');
+    const serialized = read(exported.json_path);
+    check(find(serialized, 'spriteFrameName') === 'Fonts/图片.png', 'DX resolves the sprite resource');
+    const field = find(serialized, 'bBackgroundBlur');
+    check(field === enabled || (enabled === undefined && field === false), 'DX export preserves the configured blur boolean');
+    const unpack = cp.spawnSync(compiler, ['-t', '--strict-json', '--defaults-json', '-o', decoded, schema, '--', exported.binary_path], {encoding: 'utf8', windowsHide: true});
+    check(unpack.status === 0, 'DX FlatBuffers readback: ' + (unpack.stderr || unpack.error));
+    const value = find(read(path.join(decoded, name + '.prefab.json')), 'bBackgroundBlur');
+    check(enabled === true ? value === true : value === false || value === 0, 'DX binary blur flag follows the schema default');
+  }
+}
 function conflictRegression() {
   const c = setup('UUID 冲突工程'); resources(c); write(c.prefab, fixture()); result(c);
   const assets = path.join(c.project, 'assets'), duplicate = path.join(assets, '冲突副本.asset');

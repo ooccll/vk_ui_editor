@@ -194,7 +194,18 @@ function createOfflineDb(project, resources, defaults) {
 }
 
 function convert(project, prefab, defaults, resources, database) {
-  const core = path.join(project, 'packages', 'creator-luacpp-support', 'core');
+  const packages = path.join(project, 'packages');
+  const core = path.join(packages, 'creator-luacpp-support', 'core');
+  // The DX parser uses these sibling packages for exported UI properties.
+  const parserDependencies = new Set([
+    'button-hit-area/geometry.js',
+    'font-scheme-editor/lib/catalog.js',
+    'font-scheme-editor/lib/tables.js',
+    'localization-editor/binding.js',
+    'localization-editor/export.js',
+    'localization-editor/rich-text.js',
+    'localization-editor/tables.js'
+  ].map(relative => path.resolve(packages, relative)));
   const db = database || createOfflineDb(project, resources, defaults), output = new Map(), handles = new Map();
   let serial = 100;
   db.beginConversion();
@@ -208,6 +219,7 @@ function convert(project, prefab, defaults, resources, database) {
       return options ? bytes.toString(typeof options === 'string' ? options : options.encoding || 'utf8') : bytes;
     },
     existsSync: fs.existsSync.bind(fs), statSync: fs.statSync.bind(fs), readdirSync: fs.readdirSync.bind(fs),
+    realpathSync: fs.realpathSync.bind(fs),
     openSync(filename, flags) {
       if (flags !== 'w') throw Error('转换器打开文件的方式不受支持：' + flags);
       const fd = serial++; handles.set(fd, filename); output.set(filename, ''); return fd;
@@ -218,7 +230,7 @@ function convert(project, prefab, defaults, resources, database) {
   const errors = [], warnings = [];
   const profilePath = path.join(project, 'settings', 'project.json');
   const profile = fs.existsSync(profilePath) ? readJson(profilePath) : {'collision-matrix': [[true]]};
-  const Editor = {log() {}, warn: x => warnings.push(String(x)), error: (...args) => errors.push(args.map(String).join(' ')),
+  const Editor = {Project: {path: project}, log() {}, warn: x => warnings.push(String(x)), error: (...args) => errors.push(args.map(String).join(' ')),
     remote: {assetdb: db.assetdb, Profile: {load: () => ({data: profile})}}};
   const context = vm.createContext({Buffer, Editor, console: {log() {}, warn() {}, error() {}}});
   const constants = {ASSETS_PATH: db.assets, PROJECT_PATH: project, TEMP_PATH: path.join(project, 'temp'), VERDION: '0.4.0'};
@@ -227,12 +239,14 @@ function convert(project, prefab, defaults, resources, database) {
   function load(filename) {
     filename = path.resolve(filename);
     if (modules.has(filename)) return modules.get(filename).exports;
-    if (!within(filename, core)) throw Error('不受支持的转换器模块：' + filename);
+    if (!within(filename, core) && !parserDependencies.has(filename)) throw Error('不受支持的转换器模块：' + filename);
     const module = {exports: {}}; modules.set(filename, module);
     const req = name => {
       if (name === 'fs') return safeFs;
       if (name === 'path') return path;
-      if (name === 'fire-fs') return {ensureDirSync() {}};
+      if (name === 'fire-fs') return {ensureDirSync() {}, readFileSync: safeFs.readFileSync, statSync: safeFs.statSync};
+      if (name === 'util') return {TextDecoder: require('util').TextDecoder};
+      if (name === 'crypto') return {createHash: crypto.createHash};
       if (!name.startsWith('.')) throw Error('转换器依赖不受支持：' + name);
       let target = path.resolve(path.dirname(filename), name); if (!target.endsWith('.js')) target += '.js';
       if (target === path.join(core, 'Constants.js')) return constants;
@@ -281,8 +295,11 @@ function runUnlocked(request) {
   const core = path.join(project, 'packages', 'creator-luacpp-support', 'core');
   const profile = readJson(path.join(project, 'settings', 'creator-luacpp-support.json'));
   if (!profile.path || typeof profile.path !== 'string') throw Error('LuaCpp Support 未配置目标目录');
-  // The original Project.js concatenates these strings before resolving. Keep its exact convention.
-  const target = path.resolve(core + profile.path);
+  const projectProfile = path.join(project, 'project.json');
+  const uiSolution = fs.existsSync(projectProfile) ? readJson(projectProfile).ui_solution : undefined;
+  // DX resolves relative to the project. The VK exporter concatenates the core path and setting.
+  const target = typeof uiSolution === 'string' && uiSolution.trim() === 'hd'
+    ? path.resolve(project, profile.path) : path.resolve(core + profile.path);
   if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) throw Error('客户端目标目录不存在：' + target);
   const compiler = path.join(core, '..', 'bin', 'flatc.exe'), schema = path.join(core, '..', 'CreatorReader.fbs');
   if (!fs.existsSync(compiler) || !fs.existsSync(schema)) throw Error('原 flatc.exe 或 CreatorReader.fbs 不存在');

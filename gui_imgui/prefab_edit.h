@@ -21,10 +21,10 @@ struct Property {
 
 std::string objectType(const ordered_json& object);
 enum class PropertyList { All, Inspector };
-std::vector<Property> properties(const ordered_json& object, PropertyList list = PropertyList::All);
+std::vector<Property> properties(const ordered_json& object, PropertyList list = PropertyList::All, bool dxProject = false);
 std::string storageKey(const ordered_json& object, const Property& property);
 ordered_json propertyValue(const ordered_json& object, const Property& property);
-Property propertyFor(const ordered_json& object, const std::string& key);
+Property propertyFor(const ordered_json& object, const std::string& key, bool dxProject = false);
 ordered_json labelOverflowForWritingMode(const ordered_json& label, const ordered_json& overflow);
 bool isInternalField(const std::string& key);
 bool isValueObjectType(const std::string& type);
@@ -118,6 +118,7 @@ public:
     void createEmpty(const fs::path& prefabDirectory = {});
     bool hasDocument() const { return validObject(rootId(doc.arr)) && isNode(doc.arr[rootId(doc.arr)]); }
     bool isUntitled() const { return untitled_; }
+    bool isDxProject() const;
     void setUntitledPrefabDirectory(const fs::path& dir);
     const std::string& identity() const { return identity_; }
     std::string save();
@@ -144,6 +145,8 @@ public:
         EditDocument& document_;
     };
     bool validObject(int id) const;
+    std::vector<Property> listProperties(int id, PropertyList list = PropertyList::All) const;
+    Property describeProperty(int id, const std::string& key) const;
     int editBoxPlaceholderLabel(int id) const;
     ordered_json value(int id, const std::string& pointer) const;
     std::string set(int id, const std::string& pointer, const ordered_json& value);
@@ -203,6 +206,8 @@ private:
     NodeMoveResult commitNodeBatch(ordered_json next, const std::set<int>& removed = {}, bool reparented = false);
     std::string identity_;
     fs::path untitledPrefabDirectory_;
+    mutable fs::path projectContextPath_;
+    mutable bool isDxProject_ = false;
     bool untitled_ = false;
     NodePasteResult pasteNodeSnapshotsAt(int parentId, const std::vector<NodeSnapshot>& snapshots, int afterNodeId);
     struct HistoryState {

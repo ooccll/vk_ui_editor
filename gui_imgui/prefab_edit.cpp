@@ -15,6 +15,9 @@
 
 namespace inspector {
 namespace {
+constexpr const char* kSpriteExtType = "cc.SpriteExt";
+constexpr const char* kBackgroundBlurKey = "bBackgroundBlur";
+
 bool nodeActiveInHierarchy(const ordered_json& objects, int nodeId) {
     const int root = rootId(objects);
     for (size_t count = 0; count < objects.size() && nodeId >= 0 && nodeId < int(objects.size()); ++count) {
@@ -133,6 +136,9 @@ void applyDisplayOrder(const std::string& objectType, std::vector<Property>& pro
             for (size_t i = 0; i < it.value().size(); ++i)
                 ranks.emplace(it.value()[i].get<std::string>(), i);
         }
+        // DX extends the VK SpriteExt inspector with one property after its existing fields.
+        auto& spriteExtRanks = result.at(kSpriteExtType);
+        spriteExtRanks.emplace(kBackgroundBlurKey, spriteExtRanks.size());
         return result;
     }();
     std::set<std::string> visited;
@@ -312,17 +318,18 @@ std::string inheritedComponentField(std::string type, const char* field) {
     }
     return {};
 }
-std::string prepareComponents(const EditDocument& document, int nodeId, const std::string& requested,
+std::string prepareComponents(const EditDocument& document, const ordered_json& objects, int nodeId, const std::string& requested,
                               std::vector<ordered_json>& added, bool copied = false) {
-    if (!document.validObject(nodeId) || !isNode(document.doc.arr[nodeId])) return "需要选择有效节点";
-    const auto& node = document.doc.arr[nodeId];
+    const auto valid = [&](int id) { return id >= 0 && id < int(objects.size()) && objects[id].is_object(); };
+    if (!valid(nodeId) || !isNode(objects[nodeId])) return "需要选择有效节点";
+    const auto& node = objects[nodeId];
     if (node.contains("_components") && !node["_components"].is_array()) return "节点的组件列表无效";
     std::vector<std::string> types;
     const auto refs = node.value("_components", ordered_json::array());
     for (const auto& ref : refs) {
         const int id = refId(ref);
-        if (!document.validObject(id) || !isComponent(document.doc.arr[id])) return "节点存在无效组件引用";
-        types.push_back(objectType(document.doc.arr[id]));
+        if (!valid(id) || !isComponent(objects[id])) return "节点存在无效组件引用";
+        types.push_back(objectType(objects[id]));
     }
     auto has = [&](const std::string& expected) {
         return std::any_of(types.begin(), types.end(), [&](const std::string& t) { return isAssignable(t, expected); });
@@ -343,6 +350,7 @@ std::string prepareComponents(const EditDocument& document, int nodeId, const st
         ordered_json object = {{"__type__", type}, {"_name", ""}, {"_objFlags", 0}, {"node", mkRef(nodeId)}, {"_enabled", true}};
         if (choice != catalog.end())
             for (auto it = choice->defaults.begin(); it != choice->defaults.end(); ++it) if (it.key() != "node") object[it.key()] = it.value();
+        if (type == kSpriteExtType && document.isDxProject()) object[kBackgroundBlurKey] = false;
         object["_id"] = "";
         added.push_back(std::move(object)); types.push_back(type); visiting.erase(type);
         return "";
@@ -407,13 +415,13 @@ void resetCanvasWidget(ordered_json& widget, const ordered_json& node) {
 } // namespace
 std::string EditDocument::canAddComponent(int nodeId, const std::string& type) const {
     std::vector<ordered_json> added;
-    return prepareComponents(*this, nodeId, type, added);
+    return prepareComponents(*this, doc.arr, nodeId, type, added);
 }
 std::string EditDocument::addComponent(int nodeId, const std::string& type, int* addedId) {
     if (addedId) *addedId = -1;
     HistoryTransaction transaction(*this);
     std::vector<ordered_json> added;
-    const auto error = prepareComponents(*this, nodeId, type, added);
+    const auto error = prepareComponents(*this, doc.arr, nodeId, type, added);
     if (!error.empty()) return error;
     const int requestedId = int(doc.arr.size() + added.size() - 1);
     int widgetId = -1;
@@ -424,7 +432,7 @@ std::string EditDocument::addComponent(int nodeId, const std::string& type, int*
         }
         if (widgetId < 0) {
             widgetId = requestedId + 1;
-            const auto widgetError = prepareComponents(*this, nodeId, "cc.Widget", added);
+            const auto widgetError = prepareComponents(*this, doc.arr, nodeId, "cc.Widget", added);
             if (!widgetError.empty()) return widgetError;
         }
     }
@@ -546,7 +554,6 @@ ComponentPasteResult prepareComponentPaste(const EditDocument& document, int nod
         result.error = "需要选择有效节点"; return result;
     }
     next = document.doc.arr;
-    EditDocument candidate;
     std::set<std::string> types;
     std::set<int> retired;
     const auto originalComponents = compIds(document.doc.arr, nodeId);
@@ -562,14 +569,13 @@ ComponentPasteResult prepareComponentPaste(const EditDocument& document, int nod
             for (int id : compIds(next, nodeId)) if (objectType(next[id]) == entry.type) { item.targetId = id; break; }
             const bool present = item.targetId >= 0;
             item.overwritten = std::find(originalComponents.begin(), originalComponents.end(), item.targetId) != originalComponents.end();
-            candidate.doc.arr = next;
             std::vector<ordered_json> added;
             if (present) {
                 const auto dependency = inheritedComponentField(entry.type, "requireComponent");
                 bool hasDependency = dependency.empty();
                 for (int id : compIds(next, nodeId)) hasDependency |= isAssignable(objectType(next[id]), dependency);
-                if (!hasDependency) item.error = prepareComponents(candidate, nodeId, dependency, added);
-            } else item.error = prepareComponents(candidate, nodeId, entry.type, added, true);
+                if (!hasDependency) item.error = prepareComponents(document, next, nodeId, dependency, added);
+            } else item.error = prepareComponents(document, next, nodeId, entry.type, added, true);
             if (item.error.empty()) {
                 if (!next[nodeId].contains("_components")) next[nodeId]["_components"] = ordered_json::array();
                 for (auto& object : added) {
@@ -1068,6 +1074,8 @@ EditDocument EditDocument::stageNodes() const {
     next.doc = doc; next.saved = saved;
     next.identity_ = identity_; next.untitled_ = untitled_;
     next.untitledPrefabDirectory_ = untitledPrefabDirectory_;
+    next.projectContextPath_ = projectContextPath_;
+    next.isDxProject_ = isDxProject_;
     next.objectTokens_ = objectTokens_;
     next.pendingComponentPreloads_ = pendingComponentPreloads_;
     next.primaryCanvas_ = primaryCanvas_;
@@ -1342,7 +1350,7 @@ ordered_json propertyValue(const ordered_json& o, const Property& p) {
     if (o.contains(key)) return o[key];
     return p.fallback;
 }
-std::vector<Property> properties(const ordered_json& o, PropertyList list) {
+std::vector<Property> properties(const ordered_json& o, PropertyList list, bool dxProject) {
     std::vector<Property> out;
     const std::string t = objectType(o);
     if (t == "cc.Node") {
@@ -1367,6 +1375,9 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list) {
                    ((p.storedOnly || p.name == "materials" || p.name == "srcBlendFactor" || p.name == "dstBlendFactor") && !o.contains(storageKey(o, p))) ||
                    (p.readOnly && !o.contains(storageKey(o, p)));
         }), out.end());
+        if (dxProject && t == kSpriteExtType)
+            out.push_back(fromJson({{"name", kBackgroundBlurKey}, {"label", "实时背景模糊"}, {"type", "Boolean"},
+                {"tooltip", "启用实时背景模糊"}, {"default", false}}));
     }
     std::set<std::string> used;
     for (auto& p : out) {
@@ -1394,6 +1405,7 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list) {
     if (t == "cc.Widget") used.insert("_alignFlags");
     for (auto it = o.begin(); it != o.end(); ++it) {
         if (used.count(it.key()) || isInternalField(it.key())) continue;
+        if (t == kSpriteExtType && it.key() == kBackgroundBlurKey) continue;
         if (t == "cc.Node" && it.key() == "_active") continue;
         Property p; p.name = p.key = it.key(); p.label = cleanLabel(p.key); p.fallback = it.value();
         p.array = it.value().is_array();
@@ -1410,19 +1422,20 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list) {
     applyDisplayOrder(t, out, list);
     return out;
 }
-Property propertyFor(const ordered_json& o, const std::string& key) {
+Property propertyFor(const ordered_json& o, const std::string& key, bool dxProject) {
     if (key == "_name" || key == "_active" || key == "_enabled") {
         Property p; p.name = p.key = key; p.label = cleanLabel(key);
         p.fallback = key == "_name" ? ordered_json("") : ordered_json(true);
         applyExtraTooltip(key == "_enabled" ? "cc.Component" : objectType(o), p);
         return p;
     }
-    for (const auto& p : properties(o))
+    for (const auto& p : properties(o, PropertyList::All, dxProject))
         if (p.key == key || p.name == key || storageKey(o, p) == key || "_" + p.name == key || "_N$" + p.name == key ||
             std::find(p.aliases.begin(), p.aliases.end(), key) != p.aliases.end()) return p;
     Property p; p.name = p.key = key; p.label = cleanLabel(key);
     if (o.contains(key)) p.fallback = o[key];
-    p.readOnly = isInternalField(key) && key != "_name" && key != "_enabled";
+    p.readOnly = (isInternalField(key) && key != "_name" && key != "_enabled") ||
+                 (!dxProject && key == kBackgroundBlurKey && objectType(o) == kSpriteExtType);
     applyExtraTooltip(objectType(o), p);
     return p;
 }
@@ -1539,6 +1552,24 @@ void EditDocument::markDirtyId(int id) {
     dirtyAll = true;
 }
 bool EditDocument::validObject(int id) const { return id >= 0 && id < int(doc.arr.size()) && doc.arr[id].is_object(); }
+bool EditDocument::isDxProject() const {
+    const auto& path = isUntitled() ? untitledPrefabDirectory_ : doc.path;
+    if (path != projectContextPath_) {
+        isDxProject_ = !pr::hdProjectRoot(path.u8string()).empty();
+        projectContextPath_ = path;
+    }
+    return isDxProject_;
+}
+std::vector<Property> EditDocument::listProperties(int id, PropertyList list) const {
+    if (!validObject(id)) return {};
+    const auto& object = doc.arr[id];
+    return properties(object, list, objectType(object) == kSpriteExtType && isDxProject());
+}
+Property EditDocument::describeProperty(int id, const std::string& key) const {
+    if (!validObject(id)) return {};
+    const auto& object = doc.arr[id];
+    return propertyFor(object, key, objectType(object) == kSpriteExtType && isDxProject());
+}
 void EditDocument::setUntitledPrefabDirectory(const fs::path& dir) {
     untitledPrefabDirectory_ = dir;
 }
@@ -1569,6 +1600,8 @@ std::string EditDocument::load(const fs::path& p) {
     doc = std::move(next); saved = doc.arr; sourceBytes = std::move(bytes); modified = false;
     identity_ = componentPathKey(p);
     untitled_ = false;
+    projectContextPath_.clear();
+    isDxProject_ = false;
     activeChanges.clear(); removedObjects.clear(); refreshObjectTokens(true); ++revision;
     clearHistory();
     dirtyAll = true;
@@ -1654,7 +1687,7 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
     // 不信任调用方携带的 Property 描述：重新从当前对象解析，确保别名、只读、
     // 枚举和结构类型始终采用同一份 Inspector 元数据。
     if (!p.key.empty()) {
-        const auto resolved = propertyFor(doc.arr[id], p.key);
+        const auto resolved = describeProperty(id, p.key);
         if (!resolved.key.empty()) property = resolved;
     }
     const auto validation = validatePropertyValue(doc.arr[id], property, value);
@@ -1662,7 +1695,7 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
     // Migrate the legacy text alongside the label edit, as Creator does on load.
     if (property.name == "placeholder" && objectType(doc.arr[id]) == "cc.EditBox" && value.is_string() &&
         doc.arr[id].contains("_N$placeholder") && doc.arr[id]["_N$placeholder"].is_string() &&
-        !pr::hdProjectRoot((isUntitled() ? untitledPrefabDirectory_ : doc.path).u8string()).empty()) {
+        isDxProject()) {
         const int target = editBoxPlaceholderLabel(id);
         if (target >= 0) {
             const auto error = setProperty(target, propertyFor(doc.arr[target], "string"), value);
@@ -1816,7 +1849,7 @@ std::string EditDocument::set(int id, const std::string& pointer, const ordered_
         auto top = p;
         while (!top.parent_pointer().empty()) top = top.parent_pointer();
         const auto root = top.back();
-        const Property prop = propertyFor(doc.arr[id], root);
+        const Property prop = describeProperty(id, root);
         const std::string suffix = pointer.substr(1 + pointerToken(root).size());
         if (suffix.empty()) return setProperty(id, prop, v);
         auto object = propertyValue(doc.arr[id], prop);
@@ -1962,6 +1995,9 @@ std::shared_ptr<EditDocument> EditDocument::previewSnapshot() const {
     result->revision = revision;
     result->identity_ = identity_;
     result->untitled_ = untitled_;
+    result->untitledPrefabDirectory_ = untitledPrefabDirectory_;
+    result->projectContextPath_ = projectContextPath_;
+    result->isDxProject_ = isDxProject_;
     result->modified = modified;
     result->objectTokens_ = objectTokens_;
     return result;

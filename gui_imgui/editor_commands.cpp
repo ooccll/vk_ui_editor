@@ -153,14 +153,14 @@ ordered_json referenceNodeSummary(const ordered_json& node) {
     result["readOnly"] = true;
     return result;
 }
-inspector::Property checkedProperty(const ordered_json& object, const std::string& path) {
+inspector::Property checkedProperty(const inspector::EditDocument& document, int id, const std::string& path) {
     ordered_json::json_pointer pointer(path);
     require(!path.empty(), "invalid_property", "不允许替换整个对象");
     while (!pointer.parent_pointer().empty()) pointer = pointer.parent_pointer();
     const auto key = pointer.back();
-    const auto property = inspector::propertyFor(object, key);
+    const auto property = document.describeProperty(id, key);
     bool known = key == "_name" || key == "_active" || key == "_enabled";
-    for (const auto& candidate : inspector::properties(object))
+    for (const auto& candidate : document.listProperties(id))
         known |= candidate.key == property.key;
     require(known && !property.readOnly, "invalid_property", "属性不存在或只读，请使用 get_properties 返回的路径");
     return property;
@@ -599,7 +599,7 @@ ordered_json EditorCommands::apply(const ordered_json& args) {
                 if (kind == "set_property" || kind == "set_resource" || kind == "array_add" || kind == "array_remove") {
                     const int id = object("object");
                     const auto path = stringField(op, "path");
-                    const auto property = checkedProperty(staged.doc.arr[id], path);
+                    const auto property = checkedProperty(staged, id, path);
                     if (kind == "set_property") {
                         // 属性的结构、枚举和类型校验统一由 EditDocument 执行；这里
                         // 只负责解析对象引用与协议字段，避免 AI 与 GUI 规则漂移。
@@ -1160,7 +1160,7 @@ ordered_json EditorCommands::dispatch(const std::string& tool, const ordered_jso
             result["object"] = objectSummary(*document_, id); result["properties"] = ordered_json::array();
             for (const char* key : {"_name", isNode(object) ? "_active" : "_enabled"})
                 result["properties"].push_back(propertyInfo(object, inspector::propertyFor(object, key)));
-            for (const auto& property : inspector::properties(object)) result["properties"].push_back(propertyInfo(object, property));
+            for (const auto& property : document_->listProperties(id)) result["properties"].push_back(propertyInfo(object, property));
             result["references"] = ordered_json::array();
             std::set<int> seen;
             auto collect = [&](auto&& self, const ordered_json& value) -> void {

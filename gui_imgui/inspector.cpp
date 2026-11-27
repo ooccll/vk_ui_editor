@@ -2884,7 +2884,7 @@ void Inspector::drawProperties(int id, int depth) {
     if (!document_->validObject(id)) return;
     const auto& o = document_->doc.arr[id];
     const auto type = objectType(o);
-    auto fields = properties(o, PropertyList::Inspector);
+    auto fields = properties(o, PropertyList::Inspector, isDx_);
     const bool bitmapFont = type == "cc.Label" && labelUsesBitmapFont(o, fields);
     filterInspectorFields(fields, o, document_->doc.arr, type, bitmapFont);
     const bool isButton = isAssignable(type, "cc.Button");

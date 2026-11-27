@@ -67,8 +67,8 @@ ordered_json property(const Environment& env,int id,const std::string& key) {
         const auto& value=o[key];out["available"]=true;out["name"]=key;out["path"]="/"+propertyPointerKey(key);
         out["value"]=value;out["type"]=value.is_boolean()?"boolean":value.is_number()?"number":"string";out["readOnly"]=true;return out;
     }
-    const auto p=inspector::propertyFor(o,key);bool found=key=="_name"||(isNode(o)?key=="_active":key=="_enabled");
-    for(const auto& candidate:inspector::properties(o))if(candidate.key==p.key)found=true;
+    const auto p=env.document.describeProperty(id,key);bool found=key=="_name"||(isNode(o)?key=="_active":key=="_enabled");
+    for(const auto& candidate:env.document.listProperties(id))if(candidate.key==p.key)found=true;
     if(!found){out["reason"]="property_not_found";return out;}
     out.update(propertyInfo(o,p));out["available"]=true;return out;
 }

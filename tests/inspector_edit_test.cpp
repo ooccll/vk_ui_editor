@@ -89,6 +89,79 @@ ordered_json fixture() {
             {"scriptPath", "original.lua"}, {"variables", ordered_json::array()}, {"constVariables", ordered_json::array()},
             {"variablesTable", ordered_json::array()}}, prefabInfoTemplate(1, "root-info"), child, prefabInfoTemplate(1, "child-info")});
 }
+void backgroundBlurChecks(const fs::path& folder) {
+    constexpr const char* key = "bBackgroundBlur";
+    constexpr const char* path = "/bBackgroundBlur";
+    const auto dx = folder / "project_hd";
+    const auto vk = folder / "project";
+    fs::create_directories(dx);
+    fs::create_directories(vk);
+    std::string error;
+    check(writeFileBin(dx / "project.json", R"({"version":"2.4.9","ui_solution":"hd"})", error),
+        "write DX project profile");
+
+    auto legacy = fixture();
+    const int spriteExtId = int(legacy.size());
+    auto spriteExt = displayFixture("cc.SpriteExt");
+    spriteExt["node"] = mkRef(6);
+    legacy[6]["_components"].push_back(mkRef(spriteExtId));
+    legacy.push_back(spriteExt);
+    const auto original = dumpPrefab(legacy);
+    const auto dxPrefab = dx / "legacy.prefab";
+    check(writeFileBin(dxPrefab, original, error), "write legacy DX SpriteExt with no blur field");
+    EditDocument doc;
+    check(doc.load(dxPrefab).empty(), "open legacy DX SpriteExt");
+    const auto fields = doc.listProperties(spriteExtId, inspector::PropertyList::Inspector);
+    const std::vector<std::string> expected{"sync", "flippedX", "flippedY", key};
+    std::vector<std::string> names;
+    for (const auto& field : fields) names.push_back(field.name);
+    check(names == expected, "DX Inspector displays background blur after both flips");
+    const auto property = doc.describeProperty(spriteExtId, key);
+    check(property.type == "Boolean" && inspector::storageKey(doc.doc.arr[spriteExtId], property) == key &&
+        inspector::propertyValue(doc.doc.arr[spriteExtId], property) == false,
+        "missing DX property displays its Boolean default and uses the Creator storage key");
+    const auto revision = doc.revision;
+    std::string unchanged;
+    check(doc.set(spriteExtId, path, false).empty() && doc.save().empty() && doc.revision == revision &&
+        doc.doc.arr == legacy && readFileBin(dxPrefab, unchanged, error) && unchanged == original,
+        "showing or setting the legacy default does not rewrite the prefab");
+    check(!doc.set(spriteExtId, path, 1).empty() && doc.revision == revision,
+        "DX background blur rejects non-Boolean values");
+    doc.clearDirty();
+    check(doc.set(spriteExtId, path, true).empty() && doc.value(spriteExtId, path) == true &&
+        doc.revision > revision && doc.dirtyNodeIds.count(6),
+        "toggling background blur edits the SpriteExt and invalidates its preview node");
+    check(doc.undo() && !doc.doc.arr[spriteExtId].contains(key) && doc.redo() && doc.value(spriteExtId, path) == true,
+        "undo and redo restore missing and explicitly enabled values");
+    check(doc.set(spriteExtId, path, false).empty() && !doc.doc.arr[spriteExtId].contains(key) && !doc.dirty(),
+        "toggling off restores the absent field while the legacy prefab is the saved baseline");
+    check(doc.set(spriteExtId, path, true).empty() && doc.save().empty() && doc.load(dxPrefab).empty() &&
+        doc.value(spriteExtId, path) == true,
+        "enabled value survives writing and reopening the DX prefab");
+    check(doc.set(spriteExtId, path, false).empty() && doc.save().empty() && doc.load(dxPrefab).empty() &&
+        doc.value(spriteExtId, path) == false,
+        "turning a saved setting off writes an explicit false");
+
+    // Older VK components and ones with an unknown copied DX key both keep the VK Inspector.
+    legacy[spriteExtId][key] = true;
+    const auto vkPrefab = vk / "legacy.prefab";
+    check(writeFileBin(vkPrefab, dumpPrefab(legacy), error) && doc.load(vkPrefab).empty(), "open VK SpriteExt");
+    const auto vkFields = doc.listProperties(spriteExtId);
+    check(std::none_of(vkFields.begin(), vkFields.end(), [&](const auto& field) { return field.key == key; }) &&
+        !doc.set(spriteExtId, path, false).empty() && doc.value(spriteExtId, path) == true,
+        "VK hides and cannot edit the DX-specific field while preserving it as file data");
+
+    for (const auto& project : {dx, vk}) {
+        doc.createEmpty(project);
+        check(doc.applyAtomic([](EditDocument& staged) { return staged.addComponent(1, "cc.Sprite"); }).empty(),
+            "adding a Sprite to a blank prefab creates its SpriteExt dependency");
+        const auto components = compIds(doc.doc.arr, 1);
+        const auto& component = doc.doc.arr[components.front()];
+        check(components.size() == 2 && inspector::objectType(component) == "cc.SpriteExt" &&
+            (project == dx ? component.contains(key) && component[key] == false : !component.contains(key)),
+            "only newly added DX SpriteExt instances serialize the default");
+    }
+}
 void canvasCreationChecks(const fs::path& folder) {
     const auto project = folder / "canvas-project";
     const auto assets = project / "assets" / "Views";
@@ -484,6 +557,7 @@ int main() {
         displayOrderChecks();
         const fs::path folder = u8path("tests/out/inspector_model");
         fs::create_directories(folder);
+        backgroundBlurChecks(folder);
         canvasCreationChecks(folder);
         labelSerializationChecks(folder);
         materialInitializationChecks(folder);
