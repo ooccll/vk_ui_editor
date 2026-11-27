@@ -69,6 +69,7 @@ bool decodeImage(const std::string& path, Image& out, std::string& err);
 // 避免 stb 内部 fopen 对非 ASCII 路径失效
 bool encodePngRgba(const Image& image, std::string& out, std::string& err);
 bool writePngRgba(const std::string& path, const Image& image, std::string& err);
+void toStraightAlpha(Image& image);
 
 // PIL Image.convert("L")（Pillow L24 宏）；结果装入 8 位单通道掩码
 Mask toGrayL(const Image& src);
@@ -113,6 +114,12 @@ bool transformSurface(const Image& image, const TransformNode& node, const Viewp
 // rect 非空且 active 时，只写入该矩形内的像素（矩形外保持原值）。
 void composite(Image& base, const Image& source, int x, int y, int srcFactor = 770,
                int dstFactor = 771, const Mask* clip = nullptr, const ClipRect* rect = nullptr);
+
+struct BackgroundBlurLevel;
+// DX Sprite 背景模糊。source 为已经落位、尚未着色的纹理，target 表示 base 在完整画布中的区域。
+void compositeSpriteBackgroundBlur(Image& base, const Image& source, int x, int y,
+                                   int r, int g, int b, double opacity, const Mask* clip,
+                                   const BackgroundBlurLevel& target);
 
 // 对应 PIL.Image.resize(size, Resampling.BILINEAR)：逐通道独立缩放
 // （raster_ops.resize_texture 先 split 再逐 band resize 再 merge），

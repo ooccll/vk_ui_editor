@@ -10,6 +10,7 @@
 #include "editor_log.h"
 #include "editor_index_jobs.h"
 #include "editor_test_driver.h"
+#include "background_blur.h"
 #include <condition_variable>
 
 namespace editor {
@@ -181,6 +182,7 @@ void prepareResources(LoadTask& task) {
     ro.dynamicOverlay = !st.hdProject && st.preview.dynamicOverlay;
     ro.textRasterBackend = task.textBackend; ro.textRaster = st.preview.previewTextRaster.get();
     ro.hiddenNodes = st.selection.hiddenNodes; ro.forcedVisibleNodes = st.selection.forcedVisibleNodes;
+    st.preview.hasBackgroundBlur = st.hdProject && pr::backgroundBlurCount(*st.preview.previewTree->root, ro);
     // Prewarming never starts a native SFX process or advances an animation.
     ro.sfxExternalFrame = true;
     st.preview.skeleton = pr::collectSliceSkeleton(st.preview.previewTree->root,

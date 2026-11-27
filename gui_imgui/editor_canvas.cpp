@@ -1058,9 +1058,14 @@ void drawCanvasContent(Application& app, WorkspaceState& st, CanvasFrame& frame,
             const auto region = displayedPreviewRect(st.preview);
             const ImVec2 from(p0.x + float(region.x * st.canvas.zoom), p0.y + float(region.y * st.canvas.zoom));
             const ImVec2 to(from.x + float(region.width * st.canvas.zoom), from.y + float(region.height * st.canvas.zoom));
-            if (st.preview.gpuFrame) dl->AddCallback(previewPremultipliedBlend, st.preview.gpuPreview.get());
+            const bool premultiplied = st.preview.gpuFrame || st.preview.hasBackgroundBlur;
+            if (premultiplied) {
+                if (!st.preview.gpuPreview)
+                    st.preview.gpuPreview = std::make_unique<GpuPreview>(app.platform.device, app.platform.context);
+                dl->AddCallback(previewPremultipliedBlend, st.preview.gpuPreview.get());
+            }
             dl->AddImage(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(st.preview.srv)), from, to);
-            if (st.preview.gpuFrame) dl->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
+            if (premultiplied) dl->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
         }
         if (interactive) {
             // 树在画布之后处理输入，留住实际图像变换和裁剪区，供当帧补画悬停框。

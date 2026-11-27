@@ -28,6 +28,15 @@
 
 namespace pr {
 
+void toStraightAlpha(Image& image) {
+    for (size_t i = 0; i < image.pixels.size(); i += 4) {
+        const unsigned alpha = image.pixels[i + 3];
+        if (alpha == 255) continue;
+        for (int c = 0; c < 3; ++c)
+            image.pixels[i + c] = alpha ? std::min(255u, (image.pixels[i + c] * 255u + alpha / 2) / alpha) : 0;
+    }
+}
+
 namespace {
 
 // stb 走 fopen，Windows 下按 ANSI 代码页解释字节，非 ASCII 路径必然打不开。

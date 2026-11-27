@@ -7,6 +7,7 @@
 #include "editor_selection.h"
 #include "editor_search.h"
 #include "editor_index_jobs.h"
+#include "background_blur.h"
 
 namespace editor {
 
@@ -1090,9 +1091,13 @@ bool renderPrefab(Application& app, WorkspaceState& st, const std::string& reque
     }
     st.reference.references.inject(*frame.tree, *frame.next);
     if (!st.reference.references.nodes.empty()) st.reference.references.owner = frame.next;
+    const bool hasBlur = st.hdProject && pr::backgroundBlurCount(*frame.tree->root, frame.ro);
+    // A lower-layer edit can change glass pixels outside the edited node's dirty rectangle.
+    if (st.preview.hasBackgroundBlur || hasBlur) allowIncremental = false;
     st.preview.previewRenderOptions = frame.ro;
     calculatePreviewDirtyRegion(app, st, frame, allowIncremental);
     if (!renderPreviewFrame(app, st, frame)) return false;
+    st.preview.hasBackgroundBlur = hasBlur;
     return publishPreviewFrame(app, st, frame);
 }
 }

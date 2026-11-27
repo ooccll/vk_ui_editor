@@ -44,6 +44,7 @@ struct PreviewState {
     ID3D11ShaderResourceView* srv = nullptr;
     std::unique_ptr<GpuPreview> gpuPreview;
     bool gpuFrame = false;
+    bool hasBackgroundBlur = false;
     GpuPreview::View cpuView; // 空表示纹理为整张设计画布，lastImage 始终保留整图
     bool previewPixelsStale = false;
     std::string gpuFallbackReason;

@@ -3,10 +3,12 @@
 // 与 raster_image.cpp 同一模块族：raster_image 放帧缓冲与合成原语，
 // 本文件放"需要多遍扫描/遮罩判定"的滤波器，二者共用 raster_image.h 的声明。
 #include "raster_image.h"
+#include "background_blur.h"
 #include "math_match.h"
 #include "parallel.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -17,6 +19,70 @@ namespace pr {
 namespace {
 
 constexpr double kPiF = 3.14159265358979323846;
+
+using BlurPixel = std::array<float, 4>;
+
+struct BlurSample {
+    int x, y;
+    float weight;
+};
+
+constexpr BlurSample kBlurDown[] = {{0, 0, 4}, {-1, -1, 1}, {1, 1, 1}, {-1, 1, 1}, {1, -1, 1}};
+constexpr BlurSample kBlurUp[] = {{-2, 0, 1}, {-1, 1, 2}, {0, 2, 1}, {1, 1, 2},
+                                  {2, 0, 1}, {1, -1, 2}, {0, -2, 1}, {-1, -1, 2}};
+
+uint8_t blurByte(float value) {
+    return static_cast<uint8_t>(std::clamp(std::floor(value + 0.5f), 0.0f, 255.0f));
+}
+
+BlurPixel sampleBlurPixel(const Image& image, const BackgroundBlurRect& region, double x, double y) {
+    // Source may be a cropped view of the full canvas. The shared plan supplies the exact
+    // footprint of the requested output, so only unused pixels at the outer edge need clamping here.
+    const double u = std::clamp(x - region.x0, 0.0, double(image.width - 1));
+    const double v = std::clamp(y - region.y0, 0.0, double(image.height - 1));
+    const int x0 = int(u), x1 = std::min(x0 + 1, image.width - 1);
+    const int y0 = int(v), y1 = std::min(y0 + 1, image.height - 1);
+    const float dx = float(u - x0), dy = float(v - y0);
+    const auto* topLeft = image.at(x0, y0);
+    const auto* topRight = image.at(x1, y0);
+    const auto* bottomLeft = image.at(x0, y1);
+    const auto* bottomRight = image.at(x1, y1);
+    BlurPixel result;
+    for (size_t channel = 0; channel < result.size(); ++channel) {
+        const float top = topLeft[channel] + dx * (topRight[channel] - topLeft[channel]);
+        const float bottom = bottomLeft[channel] + dx * (bottomRight[channel] - bottomLeft[channel]);
+        result[channel] = top + dy * (bottom - top);
+    }
+    return result;
+}
+
+template<size_t N>
+Image filterBackgroundBlur(const Image& input, const BackgroundBlurLevel& in,
+                           const BackgroundBlurLevel& out, const BlurSample (&kernel)[N],
+                           float scale, float alphaScale) {
+    Image result(out.region.width(), out.region.height());
+    const double ratioX = double(in.fullSize.width) / out.fullSize.width;
+    const double ratioY = double(in.fullSize.height) / out.fullSize.height;
+    parallelRows(result.height, [&](int first, int last) {
+        for (int row = first; row < last; ++row) {
+            const double y = (out.region.y0 + row + 0.5) * ratioY - 0.5;
+            for (int column = 0; column < result.width; ++column) {
+                const double x = (out.region.x0 + column + 0.5) * ratioX - 0.5;
+                BlurPixel pixel{};
+                for (const auto& tap : kernel) {
+                    const auto value = sampleBlurPixel(input, in.region, x + tap.x, y + tap.y);
+                    for (size_t channel = 0; channel < pixel.size(); ++channel)
+                        pixel[channel] += value[channel] * tap.weight;
+                }
+                auto* filtered = result.at(column, row);
+                for (size_t channel = 0; channel < 3; ++channel)
+                    filtered[channel] = blurByte(pixel[channel] * scale);
+                filtered[3] = blurByte(pixel[3] * alphaScale);
+            }
+        }
+    });
+    return result;
+}
 
 // BoxBlur.c _gaussian_blur_radius：float 精度逐字对应
 float gaussianBlurRadius(float radius, int passes) {
@@ -98,6 +164,54 @@ Mask transposeMask(const Mask& src) {
 }
 
 } // namespace
+
+void compositeSpriteBackgroundBlur(Image& base, const Image& source, int x, int y,
+                                   int r, int g, int b, double opacity, const Mask* clip,
+                                   const BackgroundBlurLevel& target) {
+    const int left = std::max(x, 0), top = std::max(y, 0);
+    const int right = std::min(x + source.width, base.width);
+    const int bottom = std::min(y + source.height, base.height);
+    if (right <= left || bottom <= top) return;
+
+    const auto& canvas = target.region;
+    const auto plan = backgroundBlurPlan(target.fullSize,
+        {canvas.x0 + left, canvas.y0 + top, canvas.x0 + right, canvas.y0 + bottom});
+    Image blurred = filterBackgroundBlur(base, target, plan[1], kBlurDown, 0.125f, 0.125f);
+    for (int i = 2; i <= 3; ++i)
+        blurred = filterBackgroundBlur(blurred, plan[i - 1], plan[i], kBlurDown, 0.125f, 0.125f);
+    for (int i = 4; i <= 5; ++i)
+        blurred = filterBackgroundBlur(blurred, plan[i - 1], plan[i], kBlurUp, 0.0833f, 1.0f / 12.0f);
+
+    const auto& filtered = plan.back();
+    const double ratioX = double(filtered.fullSize.width) / target.fullSize.width;
+    const double ratioY = double(filtered.fullSize.height) / target.fullSize.height;
+    const float tint[3] = {r / 255.0f, g / 255.0f, b / 255.0f};
+    const float nodeAlpha = float(opacity / 255.0);
+    parallelRows(bottom - top, [&](int first, int last) {
+        for (int row = top + first; row < top + last; ++row) {
+            const double v = (canvas.y0 + row + 0.5) * ratioY - 0.5;
+            for (int column = left; column < right; ++column) {
+                const auto* sprite = source.at(column - x, row - y);
+                const float alpha = sprite[3] / 255.0f;
+                const float mask = clip ? clip->at(column, row) / 255.0f : 1.0f;
+                if (alpha < 0.01f || mask == 0.0f) continue;
+                const double u = (canvas.x0 + column + 0.5) * ratioX - 0.5;
+                const auto backdrop = sampleBlurPixel(blurred, filtered.region, u, v);
+                const float t = std::clamp((alpha - 0.01f) / 0.03f, 0.0f, 1.0f);
+                const float coverage = t * t * (3.0f - 2.0f * t) * nodeAlpha;
+                const float tintAlpha = alpha * nodeAlpha;
+                const float spriteWeight = tintAlpha * mask;
+                const float glassWeight = coverage * (1.0f - tintAlpha) * mask;
+                const float rawWeight = 1.0f - spriteWeight - glassWeight;
+                auto* dest = base.at(column, row);
+                for (int c = 0; c < 3; ++c)
+                    dest[c] = blurByte(sprite[c] * tint[c] * spriteWeight + backdrop[c] * glassWeight + dest[c] * rawWeight);
+                // The canvas can have no scene behind it; filter the accumulated coverage along with RGB.
+                dest[3] = blurByte(255.0f * spriteWeight + backdrop[3] * glassWeight + dest[3] * rawWeight);
+            }
+        }
+    });
+}
 
 Mask gaussianBlurL(const Mask& src, float radius) {
     Mask out = src;

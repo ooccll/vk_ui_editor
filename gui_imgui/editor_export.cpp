@@ -81,6 +81,7 @@ bool savePreviewPng(Application& app, WorkspaceState& st, const std::string& pat
     } else if (st.preview.gpuFrame) {
         if (!st.preview.gpuPreview->readback(exportImage, err, true)) return false;
     } else exportImage=st.preview.lastImage;
+    if (!st.preview.gpuFrame && st.preview.hasBackgroundBlur) pr::toStraightAlpha(exportImage);
     return pr::writePngRgba(path, exportImage, err);
 }
 

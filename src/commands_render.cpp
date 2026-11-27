@@ -10,6 +10,7 @@
 #include "prof.h"
 #include "render_cli.h"
 #include "render_node.h"
+#include "background_blur.h"
 
 #include <cstdlib>
 
@@ -197,6 +198,7 @@ int cmdRender(const Args& a) {
             return 1;
         }
     }
+    if (index.paths().isHd && pr::backgroundBlurCount(*tree.root, opt)) pr::toStraightAlpha(image);
     if (!pr::writePngRgba(outPath, image, err)) {
         printErr(err);
         return 1;
