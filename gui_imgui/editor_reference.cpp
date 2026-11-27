@@ -7,7 +7,6 @@
 
 namespace editor {
 
-static std::string pickReferenceImageFile(HWND owner, const std::string& initial);
 bool createTempReferenceFromFile(WorkspaceState& st, int parentId, const std::string& path);
 static void rejectReferenceDrop(WorkspaceState& st, const char* reason);
 
@@ -28,7 +27,7 @@ uint64_t nodeSelectionToken(const WorkspaceState& st, int id) {
     return st.editDocument ? st.editDocument->objectToken(id) : 0;
 }
 
-static std::string pickReferenceImageFile(HWND owner, const std::string& initial) {
+std::string pickImageFile(HWND owner, const std::string& initial, bool pngMask) {
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     struct FinishCom { HRESULT result; ~FinishCom() { if (SUCCEEDED(result)) CoUninitialize(); } } cleanup{initialized};
     IFileOpenDialog* dialog = nullptr;
@@ -43,8 +42,9 @@ static std::string pickReferenceImageFile(HWND owner, const std::string& initial
         {L"图片文件", L"*.png;*.jpg;*.jpeg;*.tga;*.dds"},
         {L"所有文件", L"*.*"}
     };
-    dialog->SetFileTypes(2, filters);
-    dialog->SetTitle(L"选择参考图");
+    const COMDLG_FILTERSPEC mask{L"PNG 遮罩", L"*.png"};
+    dialog->SetFileTypes(pngMask ? 1 : 2, pngMask ? &mask : filters);
+    dialog->SetTitle(pngMask ? L"选择按钮轮廓遮罩" : L"选择参考图");
     if (!initial.empty()) {
         IShellItem* folder = nullptr;
         if (SUCCEEDED(SHCreateItemFromParsingName(u8path(initial).parent_path().c_str(), nullptr,
@@ -111,7 +111,7 @@ bool createTempReference(Application& app, WorkspaceState& st, int parentId) {
     std::string path;
     if (!st.automation.referenceFileChoices.empty()) {
         path = st.automation.referenceFileChoices.front(); st.automation.referenceFileChoices.pop_front();
-    } else path = pickReferenceImageFile(app.platform.window, {});
+    } else path = pickImageFile(app.platform.window, {});
 
     return createTempReferenceFromFile(st, parentId, path);
 }

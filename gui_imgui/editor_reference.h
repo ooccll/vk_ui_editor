@@ -6,6 +6,7 @@ const TempReferenceNode* tempReference(const WorkspaceState& st, int id);
 bool isTempReference(const WorkspaceState& st, int id);
 uint64_t nodeSelectionToken(const WorkspaceState& st, int id);
 
+std::string pickImageFile(HWND owner, const std::string& initial, bool pngMask = false);
 bool createTempReference(Application& app, WorkspaceState& st, int parentId);
 bool createTempReferenceFromFile(WorkspaceState& st, int parentId, const std::string& path);
 void removeTempReference(WorkspaceState& st, int id);

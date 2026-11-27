@@ -28,14 +28,20 @@ inline bool effectField(const std::string& key) {
     return std::any_of(std::begin(states), std::end(states), [&](const State& s){ return key == s.effect; });
 }
 
+inline bool ownsField(const std::string& name) {
+    static const std::set<std::string> fields{
+        "labelTransTarget", "buttonSFXEnabled", "buttonHitPolygonEnabled", "buttonHitPolygon",
+        "buttonTipsEnabled", "buttonTipsTable", "buttonTipsKey", "buttonTipsText",
+        "buttonTipsPosition", "buttonTipsAlignment", "buttonTipsOffsetX", "buttonTipsOffsetY"
+    };
+    if (fields.count(name) || schemeField(name) || effectField(name)) return true;
+    return std::any_of(std::begin(states), std::end(states), [&](const State& state) { return name == state.color; });
+}
+
 inline void addProperties(std::vector<Property>& fields, bool dx) {
     // Remove raw fallback rows even on older files. Their editor depends on the project.
     fields.erase(std::remove_if(fields.begin(), fields.end(), [](const Property& p) {
-        if (p.name.rfind("buttonTips",0) == 0) return true;
-        if (p.name == "buttonSFXEnabled" || effectField(p.name)) return true;
-        if (p.name == "labelTransTarget" || schemeField(p.name)) return true;
-        for (const auto& s : states) if (p.name == s.color) return true;
-        return false;
+        return ownsField(p.name);
     }), fields.end());
     if (!dx) return;
     for (const auto* kind : {"Color", "Sprite"}) {
@@ -61,8 +67,13 @@ inline void addProperties(std::vector<Property>& fields, bool dx) {
     fields.push_back(direction);
     for (const auto* axis : {"X","Y"}) {
         const auto key = std::string("buttonTipsOffset") + axis, label = std::string(axis) + " 偏移";
-        fields.push_back(field(key.c_str(),label.c_str(),"Number",0));
+        auto offset = field(key.c_str(),label.c_str(),"Number",0);
+        offset.min = -std::numeric_limits<float>::max();
+        offset.max = std::numeric_limits<float>::max();
+        fields.push_back(std::move(offset));
     }
+    fields.push_back(field("buttonHitPolygonEnabled","Polygon Area","Boolean",false));
+    fields.push_back(field("buttonHitPolygon","轮廓","String",""));
 }
 
 inline int component(const ordered_json& objects, int node, const char* type) {

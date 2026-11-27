@@ -1,6 +1,7 @@
 #pragma once
 #include "prefab_edit.h"
 #include "dx_button_tips.h"
+#include "dx_button_polygon.h"
 #include "node_drag.h"
 #include "inspector_labels.h"
 #include "imgui.h"
@@ -109,6 +110,8 @@ public:
     // 仅请求宿主定位，不改变 Inspector 当前节点或引用值。
     std::function<void(EditDocument&, int, uint64_t)> revealNodeReference;
     void restoreNodeReferenceFocus() { restoreReferenceFocus_ = !referenceFocusKey_.empty(); }
+    std::function<std::shared_ptr<void>(int,ImVec2&,std::string&)> captureButtonImage;
+    std::function<std::string(const std::string&)> pickButtonMask;
     PssPicker& pssPicker() { return pssPicker_; }
     void draw(EditDocument& document, int nodeId, const std::string& prefabPath, float scale,
               ComponentClipboard& clipboard, const std::shared_ptr<const pr::AssetIndex>& displayIndex = {});
@@ -306,6 +309,19 @@ private:
     std::vector<std::string> tipsTables_;
     std::string pendingTipsTable_;
     char tipsSearch_[160]{};
+    struct PolygonEditor {
+        EditDocument* document = nullptr;
+        uint64_t token = 0;
+        int id = -1, drag = -1;
+        bool requested = false, edited = false;
+        polygon::Outline points;
+        std::string original, error, imageError;
+        std::shared_ptr<void> image;
+        ImVec2 size{};
+        char maskPath[4096]{};
+    } polygon_;
+    void drawPolygonField(int id, const Property& property);
+    void polygonEditor();
     void drawDxTipsBinding(int id);
     void drawDxTargetLabel(int id, int depth, const Property& property);
     ordered_json groups_;

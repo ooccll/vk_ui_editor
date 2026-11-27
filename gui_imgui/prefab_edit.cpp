@@ -2,6 +2,7 @@
 #include "component_materials.h"
 #include "collider_creation.h"
 #include "dx_button_tips.h"
+#include "dx_button_polygon.h"
 #include "inspector_schema_data.h"
 #include "inspector_order_data.h"
 #include "cocos_clipboard.h"
@@ -1436,7 +1437,8 @@ Property propertyFor(const ordered_json& o, const std::string& key, bool dxProje
             std::find(p.aliases.begin(), p.aliases.end(), key) != p.aliases.end()) return p;
     Property p; p.name = p.key = key; p.label = cleanLabel(key);
     if (o.contains(key)) p.fallback = o[key];
-    p.readOnly = (isInternalField(key) && key != "_name" && key != "_enabled") ||
+    p.readOnly = (!dxProject && objectType(o) == "cc.Button" && dxbutton::ownsField(key)) ||
+                 (isInternalField(key) && key != "_name" && key != "_enabled") ||
                  (!dxProject && key == kBackgroundBlurKey && objectType(o) == kSpriteExtType);
     applyExtraTooltip(objectType(o), p);
     return p;
@@ -1760,6 +1762,12 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         }
     }
     if (objectType(o) == "cc.Button" && isDxProject()) {
+        if (property.name == "buttonHitPolygon" && !v.get_ref<const std::string&>().empty()) {
+            try {
+                const auto normalized = polygon::storage(polygon::read(v.get_ref<const std::string&>()));
+                if (normalized != v) return setProperty(id,property,normalized);
+            } catch (const std::exception& ex) { return ex.what(); }
+        }
         if ((property.name == "buttonTipsEnabled" && v == true) ||
             (property.name == "buttonTipsTable" && o.value("buttonTipsEnabled",false))) {
             const auto table = property.name == "buttonTipsTable" ? v.get<std::string>() : o.value("buttonTipsTable","");

@@ -549,6 +549,7 @@ void Inspector::invalidateTextures(const std::set<std::string>& paths, const std
 
 void Inspector::reset() {
     finishTextEdit();
+    polygon_ = {};
     referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; wheelSlider_ = false;
     referenceDropChoice_ = ReferenceDropChoice{};
     referenceClick_ = {};
@@ -1364,9 +1365,13 @@ bool Inspector::flush(EditDocument& document) {
             else error.clear();
             continue;
         }
-        if (isDx_ && document.validObject(a.id) && objectType(document.doc.arr[a.id]) == "cc.Button" &&
-            a.path.size() > 1 && dxbutton::schemeField(a.path.substr(1)) && a.value != -1) {
-            const int target = refId(document.value(a.id, "/labelTransTarget"));
+        const bool dxButton = isDx_ && document.validObject(a.id) && objectType(document.doc.arr[a.id]) == "cc.Button";
+        const bool assigningFont = dxButton && a.path.size() > 1 && dxbutton::schemeField(a.path.substr(1)) && a.value != -1;
+        const bool movingStyledLabel = dxButton && a.path == "/labelTransTarget" && !a.value.is_null() &&
+            !document.value(a.id, a.path).is_null() && std::any_of(std::begin(dxbutton::states), std::end(dxbutton::states),
+                [&](const dxbutton::State& s) { return document.doc.arr[a.id].value(s.scheme, -1) >= 0; });
+        if (assigningFont || movingStyledLabel) {
+            const int target = refId(movingStyledLabel ? a.value : document.value(a.id, "/labelTransTarget"));
             const auto& objects = document.doc.arr;
             const int label = dxbutton::component(objects, target, "cc.Label");
             const int ext = dxbutton::component(objects, target, "cc.LabelExt");
@@ -2924,6 +2929,8 @@ bool Inspector::dxButtonGroup(int id, const Property& p) {
     return open;
 }
 
+#include "inspector_button_polygon.inl"
+
 void Inspector::drawDxTipsBinding(int id) {
     const auto& button = document_->doc.arr[id];
     const auto table = button.value("buttonTipsTable",""), key = button.value("buttonTipsKey","");
@@ -3061,6 +3068,8 @@ void Inspector::drawProperties(int id, int depth) {
                 }
                 continue;
             }
+            if (p.name == "buttonHitPolygonEnabled") { drawPolygonField(id,p); continue; }
+            if (p.name == "buttonHitPolygon") continue;
             if (p.name == "buttonTipsEnabled") {
                 if (dxButtonGroup(id,p) && propertyValue(o,p) == true) {
                     drawDxTipsBinding(id);
@@ -3075,7 +3084,7 @@ void Inspector::drawProperties(int id, int depth) {
                 }
                 continue;
             }
-            if (p.name.rfind("buttonTips",0)==0 || dxbutton::schemeField(p.name) || dxbutton::effectField(p.name)) continue;
+            if (dxbutton::ownsField(p.name)) continue;
         }
         if (!layoutPropertyVisible(o, p)) continue;
         if (type == "cc.Node") {
@@ -4656,6 +4665,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     drawRemoveComponent(nodeId);
     drawAddComponent(nodeId);
     referencePicker();
+    polygonEditor();
     drawReferenceDropChoice();
     pssPicker_.draw(scale_,controlRects);
     std::string pssChoice;

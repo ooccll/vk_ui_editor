@@ -5,6 +5,8 @@ import os
 import shutil
 import subprocess
 import re
+import math
+from PIL import Image, ImageDraw
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -78,6 +80,15 @@ def test_label():
     reopened, _, _ = run("label_reopen", data=saved)
     assert reopened["propertyLabels"][key + ":value"] == "Caption"
     assert reopened["propertyLabels"]["2:/normalFontSchemeId:value"] == "7  标题"
+    bitmap = json.loads(after)
+    bitmap[1]["_children"].append(ui.ref(7))
+    bitmap.append(ui.node("Bitmap",parent=1,components=(8,)))
+    other = ui.label(7,"Bitmap")
+    other.update({"_isSystemFontUsed":False, "_N$file":{"__uuid__":"invalid-font-asset"}})
+    bitmap.append(other)
+    move = hover_click(5,key+":choose") + hover_click(12,"node-choice:7") + hover_click(19,"reference-confirm")
+    rejected, before_bad, after_bad = run("label_reject_font_rebind",move,bitmap)
+    assert "TTF" in rejected["error"] and rejected["document"]==bitmap and before_bad==after_bad
     clear = hover_click(5, key + ":choose") + hover_click(12, "node-choice:None") + hover_click(19, "reference-confirm")
     report, _, after = run("label_clear", clear + [act(28,"save")], saved)
     assert json.loads(after)[2]["normalFontSchemeId"] == -1 and json.loads(after)[2]["labelTransTarget"] is None
@@ -146,12 +157,88 @@ def test_tips():
     assert "5" in report["error"] and report["document"] == full and before == after
 
 
+def canvas_click(frame,x,y,button=0):
+    return [act(frame-1,"hover",target="polygon:canvas",x=x,y=y),
+            act(frame,"click",target="polygon:canvas",x=x,y=y,button=button),
+            act(frame+1,"release",target="polygon:canvas",x=x,y=y,button=button)]
+
+
+def test_polygon():
+    key = "2:/buttonHitPolygonEnabled"
+    start = [act(3,"scroll",y=1600)] + hover_click(7,key) + hover_click(15,key+":edit")
+    actions = start + canvas_click(22,.1,.9) + canvas_click(27,.8,.9) + canvas_click(32,.1,.1)
+    actions += hover_click(39,"polygon:apply") + [act(46,"save")]
+    report, _, after = run("polygon_manual",actions)
+    saved = json.loads(after)
+    triangle = json.loads(saved[2]["buttonHitPolygon"])
+    assert triangle == [{"x":.1,"y":.1},{"x":.8,"y":.1},{"x":.1,"y":.9}],triangle
+    if NATIVE:
+        points = export_binary(saved,"hitPolygon")
+        assert len(points)==3 and abs(points[1]["x"]-.8)<1e-5, points
+    edit = [act(3,"scroll",y=1600)] + hover_click(7,key+":edit")
+    report, before, after = run("polygon_reopen",edit,saved)
+    assert report["propertyLabels"]["polygon:points"]=="3" and report["propertyLabels"]["polygon:image"]=="ready"
+    assert before==after
+    move = [act(14,"click",target="polygon:canvas",x=.8,y=.9),act(17,"hover",target="polygon:canvas",x=.7,y=.8),
+            act(20,"release",target="polygon:canvas",x=.7,y=.8)]
+    actions=edit + move + canvas_click(25,.1,.1,1) + hover_click(31,"polygon:apply")
+    report, before, after = run("polygon_reject_two",actions,saved)
+    assert report["propertyLabels"]["polygon:error"] and report["propertyLabels"]["polygon:points"]=="2" and before==after
+    actions=edit+move+hover_click(26,"polygon:apply")+[act(31,"undo"),act(33,"tree-checkpoint"),act(36,"redo"),act(40,"save")]
+    report, _, after=run("polygon_drag_undo",actions,saved)
+    assert next(e["document"] for e in report["events"] if e["op"]=="tree-checkpoint")[2]==saved[2]
+    assert json.loads(json.loads(after)[2]["buttonHitPolygon"])[1]=={"x":.7,"y":.2}
+    mask = Image.new("RGBA",(40,20))
+    ImageDraw.Draw(mask).rectangle((4,2,31,15),fill=(0,0,0,255))
+    mask.save(ui.OUT/"mask.png")
+    actions=edit+ui.text_edit(15,"polygon:mask",str(ui.OUT/"mask.png"))+hover_click(24,"polygon:generate")
+    report,_,after=run("polygon_mask",actions+hover_click(31,"polygon:apply")+[act(38,"save")],saved)
+    masked=json.loads(json.loads(after)[2]["buttonHitPolygon"])
+    assert {(p["x"],p["y"]) for p in masked}=={(.1,.9),(.8,.9),(.8,.2),(.1,.2)},masked
+    ImageDraw.Draw(mask).rectangle((12,6,19,12),fill=(0,0,0,0))
+    mask.save(ui.OUT/"mask.png")
+    report,before,after=run("polygon_mask_hole",actions,saved)
+    assert "内孔" in report["propertyLabels"]["polygon:error"] and before==after
+    crossing=edit+hover_click(14,"polygon:clear")+canvas_click(19,.1,.1)+canvas_click(24,.9,.9)
+    crossing+=canvas_click(29,.1,.9)+canvas_click(34,.9,.1)+hover_click(40,"polygon:apply")
+    report,before,after=run("polygon_reject_crossing",crossing,saved)
+    assert "相交" in report["propertyLabels"]["polygon:error"] and before==after
+    actions=edit+hover_click(16,"polygon:clear")+hover_click(23,"polygon:apply")+[act(29,"save")]
+    _,_,after=run("polygon_clear",actions,saved)
+    assert json.loads(after)[2]["buttonHitPolygon"]==""
+    legacy = fixture()
+    legacy[2].update(buttonHitPolygonEnabled=True,buttonHitPolygon=json.dumps([
+        {"x":.5+.45*math.cos(i*2*math.pi/80),"y":.5+.45*math.sin(i*2*math.pi/80)} for i in range(80)]))
+    _,_,after=run("polygon_legacy_reduce",edit+hover_click(17,"polygon:apply")+[act(25,"save")],legacy)
+    assert 3<=len(json.loads(json.loads(after)[2]["buttonHitPolygon"]))<=50
+
+
+def test_combined():
+    data=fixture()
+    data[2].update(labelTransTarget=ui.ref(3),normalFontSchemeId=7,
+                   buttonSFXEnabled=True,hoverSFX=ui.ref(5),
+                   buttonTipsEnabled=True,buttonTipsTable="Scheme/Case/string_ui.txt",buttonTipsKey="Register",
+                   buttonHitPolygonEnabled=True,buttonHitPolygon='[{"x":0,"y":0},{"x":1,"y":0},{"x":0,"y":1}]')
+    groups=("labelTransTarget","buttonSFXEnabled","buttonTipsEnabled","buttonHitPolygonEnabled")
+    report,before,after=run("combined_reopen",data=data)
+    assert before==after and not report["dirty"]
+    assert all("2:/"+group+":label" in report["propertyLabels"] for group in groups)
+    if NATIVE:
+        for key in ("transObject","stateSFX","tips","hitPolygon"):
+            assert export_binary(data,key), key
+    ui.PROJECT=ui.OUT/"Tools/CocosCreator/project"
+    ui.PREFABS=ui.PROJECT/"assets/Fixtures"
+    ui.PREFABS.mkdir(parents=True)
+    report,before,after=run("vk_button",data=fixture())
+    assert before==after and all("2:/"+group+":label" not in report["propertyLabels"] for group in groups)
+
+
 def main():
     global EXE, NATIVE
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     parser.add_argument("--creator-project", type=Path, help="Use this DX project's original exporter and FlatBuffers schema")
-    parser.add_argument("--stage", choices=["label","sfx","tips"], help="Run one stage of the integration")
+    parser.add_argument("--stage", choices=["label","sfx","tips","polygon"], help="Run one stage of the integration")
     args = parser.parse_args()
     NATIVE = args.creator_project
     EXE = args.exe.resolve()
@@ -184,9 +271,11 @@ def main():
             engine = ui.PROJECT.parent / "engine"
             engine.mkdir()
             (engine / "package.json").write_text('{"version":"2.4.9"}')
-        for name, test in (("label",test_label),("sfx",test_sfx),("tips",test_tips)):
+        for name, test in (("label",test_label),("sfx",test_sfx),("tips",test_tips),("polygon",test_polygon)):
             if args.stage in (None,name):
                 test()
+        if not args.stage:
+            test_combined()
 
 
 if __name__ == "__main__":

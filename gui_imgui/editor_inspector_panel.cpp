@@ -87,6 +87,43 @@ static void syncInspectorPreview(Application& app, WorkspaceState& st) {
     }
 }
 
+// Capture the selected subtree in its laid-out world rectangle, then sample it in
+// Button-local coordinates so rotation, mirrored scale and skew agree with hit testing.
+static std::shared_ptr<void> captureButtonImage(Application& app, WorkspaceState& st, int id, ImVec2& size, std::string& error) {
+    auto& preview = st.preview;
+    if (!preview.previewTree || !preview.visualProbeIndex || !preview.visualProbeAtlas) { error="按钮预览尚未就绪"; return {}; }
+    const auto found = preview.previewTree->byIdx.find(id);
+    if (found == preview.previewTree->byIdx.end()) { error="找不到按钮节点"; return {}; }
+    auto& n = *found->second;
+    size = ImVec2(float(n.width),float(n.height));
+    if (!(n.width>0 && n.height>0 && n.absWidth>0 && n.absHeight>0)) { error="按钮的显示尺寸为零"; return {}; }
+    const double density=std::min(2.,1024./std::max(n.absWidth,n.absHeight));
+    pr::Viewport view{density, -n.absLeft*density, -n.absBottom*density,
+                      int(std::ceil(n.absWidth*density)), int(std::ceil(n.absHeight*density))};
+    auto options=preview.previewRenderOptions;
+    options.showBackground=false; options.dynamicOverlay=false; options.clip={};
+    pr::RenderStats stats; pr::Image world;
+    if (!pr::renderPreview(&n,*preview.visualProbeIndex,*preview.visualProbeAtlas,options,world,stats,error,&view)) return {};
+    const double scale=std::min(2.,1024./std::max(n.width,n.height));
+    pr::Image local(std::max(1,int(std::ceil(n.width*scale))),std::max(1,int(std::ceil(n.height*scale))));
+    for (int y=0;y<local.height;++y) for (int x=0;x<local.width;++x) {
+        const double lx=((x+0.5)/local.width-n.anchorX)*n.width, ly=(1-(y+0.5)/local.height-n.anchorY)*n.height;
+        const double wx=n.worldAnchorX + n.linA*lx + n.linC*ly, wy=n.worldAnchorY + n.linB*lx + n.linD*ly;
+        const int sx=int(std::floor(wx*density+view.offsetX)), sy=int(std::floor(view.imgH-wy*density-view.offsetY));
+        if (sx>=0 && sx<world.width && sy>=0 && sy<world.height) std::copy_n(world.at(sx,sy),4,local.at(x,y));
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=local.width; desc.Height=local.height; desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.ArraySize=1; desc.MipLevels=1; desc.SampleDesc.Count=1; desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA data{}; data.pSysMem=local.pixels.data(); data.SysMemPitch=local.width*4;
+    ID3D11Texture2D* texture=nullptr; ID3D11ShaderResourceView* srv=nullptr;
+    if (SUCCEEDED(app.platform.device->CreateTexture2D(&desc,&data,&texture))) {
+        app.platform.device->CreateShaderResourceView(texture,nullptr,&srv); texture->Release();
+    }
+    if (!srv) { error="无法建立按钮底图"; return {}; }
+    return std::shared_ptr<void>(srv,[](void* v){static_cast<ID3D11ShaderResourceView*>(v)->Release();});
+}
+
 void drawInspectorContents(Application& app, WorkspaceState& st) {
     if (st.hdProject && (!st.loading.previewPath.empty() ||
         (st.editDocument->hasDocument() && !st.preview.visualProbeIndex))) {
@@ -188,6 +225,12 @@ void drawInspectorContents(Application& app, WorkspaceState& st) {
     animationState.playClip = [&st](const std::string& ref) { playAnimationClip(st, ref); };
     animationState.stopClip = [&st](const std::string& ref) { stopAnimationClip(st, ref); };
     st.panels.inspectorUi.setAnimationState(animationState);
+    st.panels.inspectorUi.captureButtonImage = [&app,&st](int id, ImVec2& size, std::string& error) {
+        return captureButtonImage(app,st,id,size,error);
+    };
+    st.panels.inspectorUi.pickButtonMask = [&app](const std::string& initial) {
+        return pickImageFile(app.platform.window,initial,true);
+    };
     st.panels.inspectorUi.assetApplied = [&app, &st] {
         invalidateResourcePreviews(app, st, true);
     };
