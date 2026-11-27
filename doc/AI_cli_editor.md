@@ -93,6 +93,30 @@ Skill 选择仅填入 `/skill:名称 `，不自动发送。Codex 转换为 `$名
 - 聊天历史按文档、服务商、工作目录和 CLI 路径区分。“新对话”保留旧记录，可在顶部历史选择器切回；不同对话保留各自草稿。聊天历史、草稿和会话 ID **仅在本次工具运行内保留**，不承诺重启后恢复；上下键调出的文字输入历史单独持久化。
 - 模型、推理、权限、发送键及技能目录偏好遵守现有状态文件和 `--no-state` 设置；旧状态中的模式值会被忽略。
 
+## 外部 AI 通过 MCP 操作编辑器
+
+在支持本地 stdio MCP 的 Windows AI 客户端中，把发布版 `vk_ui_editor.exe` 配置为 `command`。
+
+**连接现有窗口。** 在编辑器「文件 → 外部 MCP」选择「允许查看」或「允许查看、编辑和保存」，然后让客户端启动以下配置。编辑器在开始每轮时绑定当前页，能够读取内存中未保存的修改。若有多个窗口开启了外部 MCP，将 `"--pid", "窗口进程 ID"` 加入参数，进程 ID 可在菜单查看。客户端与窗口须使用同一路径下的 EXE。
+
+```json
+{
+  "mcpServers": {
+    "prefab_editor": {
+      "command": "C:/tools/vk_ui_editor.exe",
+      "args": ["--mcp-stdio"]
+    }
+  }
+}
+```
+
+**启动新窗口。** 将 `args` 改为 `["--mcp-stdio", "--open", "D:/UI/Panel.prefab"]`。如需编辑和保存，追加 `"--allow-edit"`。也可以使用 `["--mcp-stdio", "--launch", "--prefab-root", "D:/UI"]` 启动空白窗口，由 AI 调用工具打开该目录内的文件。新窗口使用独立状态，只有启动它的 MCP 客户端可以连接。客户端退出时释放任务并关闭该窗口的 MCP 连接，窗口保留。若要先从终端启动可供其他客户端连接的窗口，在常规 GUI 启动命令中加入 `--external-mcp` 即可启用只读连接。
+
+- 先调用 `prefab_get_context`，后续工具携带返回的 `turnId`。可通过 `prefab_list_documents` 查看分页，或向 `prefab_get_context` 传入其他已打开分页的 `documentId`。
+- 打开已知路径时，调用 `prefab_open_document`，再将返回的 `requestId` 交给 `prefab_wait_document`。使用已有工作区下的绝对路径或相对于工作区的路径。打开其他目录的预制可用 `--open` 启动独立窗口。
+- 使用 `prefab_get_tree`、`prefab_get_properties` 读取节点和属性，使用 `prefab_capture_screenshot` 获取当前预制的 PNG 预览。只查看某个节点时可用 `prefab_capture_node_screenshot`。
+- 编辑使用 `prefab_apply_operations` 或 `prefab_execute_command`，保留文档、版本和节点 token 校验。修改先进入内存。需要落盘时显式执行 `document.save`，然后完成验收并调用 `prefab_finish_task`。下次读取上下文即可开始新轮次。
+
 ## 接入与编辑协议
 
 GUI 主线程持有文档。后台 CLI 会话处理 UTF-8 JSON 流，编辑请求经实例独立的本机命名管道返回主线程。相同 exe 的 `--ai-mcp-stdio --ai-pipe <name> --ai-token <token>` 模式提供 MCP，不创建 GUI。管道验证会话令牌并拒绝远程连接；每轮另外使用宿主生成的 `turnId` 隔离文档授权。

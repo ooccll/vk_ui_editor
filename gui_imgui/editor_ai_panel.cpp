@@ -1116,7 +1116,11 @@ void drawAiPanel(Application& app, WorkspaceState& st) {
     recordUiControl(st, "ai-history-selector"); ImGui::SameLine();
     if (ImGui::Button("新对话")) { aiNewConversation(app, st); ImGui::PopID(); return; }
     recordUiControl(st, "ai-new-chat");
-    if (busy) {
+    if (busy && app.ai.active == app.ai.external.conversation.get()) {
+        ImGui::TextUnformatted("外部 MCP 正在使用编辑器");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("停止外部任务")) cancelAiTask(app);
+    } else if (busy) {
         const auto& progress = app.ai.progress.view(aiProgressNow(app));
         ImGui::TextUnformatted(progress.stage.c_str());
         recordUiControl(st, "ai-progress-stage");

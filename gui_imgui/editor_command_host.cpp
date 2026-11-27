@@ -218,7 +218,8 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         guardAtlasDestination(p.value("path", ""));
         guardAtlasDestination(p.value("output", ""));
     }
-    if(saveCommand&&!confirmed&&!requested(state,{"保存","另存","生成","save","generate"}))return question(app,args,"本次任务尚未要求保存。是否执行 "+command+"？");
+    const bool external = app.ai.active && app.ai.active == app.ai.external.conversation.get();
+    if(saveCommand&&!external&&!confirmed&&!requested(state,{"保存","另存","生成","save","generate"}))return question(app,args,"本次任务尚未要求保存。是否执行 "+command+"？");
     if(command=="atlas.delete"&&!confirmed) {
         const auto name=u8path(p.at("path").get<std::string>()).filename().u8string();
         if(!requested(state,{"删除","回收站","清理","delete","remove"})||state.prompt.find(name)==std::string::npos)

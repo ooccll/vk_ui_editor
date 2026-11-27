@@ -42,6 +42,7 @@ private:
 struct BridgeRequest {
     Json request;
     std::promise<Json> response;
+    uint32_t clientPid = 0; // Obtained from the local pipe, never from JSON.
     // GUI must skip a cancelled request before accessing its target document.
     std::atomic<bool> cancelled{false};
     // Set only while the host is displaying a pending approval/question. This
@@ -58,13 +59,15 @@ struct BridgeRequest {
 
 // Local, current-user-only named pipe. Never calls editor code off the GUI thread.
 // takeRequest() is nonblocking; fulfill response on the GUI thread.
+enum class BridgeAccess { Internal, External, Launcher };
+
 class EditorBridge {
 public:
     EditorBridge();
     ~EditorBridge();
     EditorBridge(const EditorBridge&) = delete;
     EditorBridge& operator=(const EditorBridge&) = delete;
-    bool start(std::string& error);
+    bool start(std::string& error, BridgeAccess access = BridgeAccess::Internal);
     const std::string& pipeName() const;
     const std::string& token() const;
     std::shared_ptr<BridgeRequest> takeRequest();
@@ -76,5 +79,6 @@ private:
 
 // Call before GUI initialization when --ai-mcp-stdio is present.
 // Reads/writes newline-delimited MCP JSON-RPC on inherited stdio, never a console.
-int runMcpStdio(const std::string& pipe, const std::string& token);
+std::string externalBridgePipe(uint32_t editorPid, BridgeAccess access);
+int runMcpStdio(const std::string& pipe, const std::string& token, uint32_t editorPid = 0);
 } // namespace prefab_ai

@@ -333,18 +333,23 @@ bool sendFrame(HANDLE file, const Json& value, HANDLE stop, ULONGLONG deadline) 
     return transfer(file, &size, sizeof(size), true, stop, deadline) && transfer(file, data.data(), data.size(), true, stop, deadline);
 }
 
-Json bridgeCall(const std::string& pipe, const std::string& token, const Json& request, HANDLE stop, const std::function<bool(const Json&)>& deliver) {
+Json bridgeCall(const std::string& pipe, const std::string& token, uint32_t editorPid,
+                const Json& request, HANDLE stop, const std::function<bool(const Json&)>& deliver) {
     auto path = wide(pipe);
     const auto deadline = GetTickCount64() + kBridgeTimeout;
     Handle connection;
     while (!connection.valid()) {
         if (stop && WaitForSingleObject(stop, 0) == WAIT_OBJECT_0) throw std::runtime_error("Editor request cancelled");
-        connection.reset(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr));
+        connection.reset(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                     FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr));
         if (connection.valid()) break;
         auto error = GetLastError();
         if (error != ERROR_PIPE_BUSY || GetTickCount64() >= deadline) throw std::runtime_error(winError("Connect to editor", error));
         WaitNamedPipeW(path.c_str(), 50);
     }
+    ULONG serverPid = 0;
+    if (editorPid && (!GetNamedPipeServerProcessId(connection.value, &serverPid) || serverPid != editorPid))
+        throw std::runtime_error("The local MCP pipe does not belong to the selected editor");
     if (!sendFrame(connection.value, Json{{"token", token}, {"request", request}}, stop, deadline)) throw std::runtime_error("Editor request write failed or timed out");
     Json response;
     for (;;) {
@@ -585,6 +590,7 @@ void HiddenProcess::terminate() {
 
 struct EditorBridge::Impl {
     std::string pipe, secret;
+    bool external = false;
     Handle stopEvent, listener;
     PSECURITY_DESCRIPTOR security = nullptr;
     std::thread worker;
@@ -610,7 +616,10 @@ struct EditorBridge::Impl {
                 if (receiveFrame(listener.value, envelope, stopEvent.value, GetTickCount64() + 5000)) {
                     Json result;
                     std::shared_ptr<BridgeRequest> dispatched;
-                    if (!envelope.is_object() || !envelope.contains("token") || !envelope["token"].is_string() ||
+                    ULONG clientPid = 0;
+                    if (external && !GetNamedPipeClientProcessId(listener.value, &clientPid))
+                        result = {{"bridge_error", "Cannot identify the local MCP client"}};
+                    else if (!envelope.is_object() || !envelope.contains("token") || !envelope["token"].is_string() ||
                         !sameSecret(envelope["token"].get<std::string>(), secret)) result = {{"bridge_error", "Editor bridge authentication failed"}};
                     else if (!envelope.contains("request") || !envelope["request"].is_object()) result = {{"bridge_error", "Invalid editor request"}};
                     else {
@@ -619,6 +628,7 @@ struct EditorBridge::Impl {
                         if (method != "tools/list" && method != "tools/call") result = {{"bridge_error", "Editor method is not exposed"}};
                         else {
                             auto item = std::make_shared<BridgeRequest>(); item->request = request; dispatched = item;
+                            item->clientPid = clientPid;
                             item->receivedAtTick = GetTickCount64();
                             auto future = item->response.get_future();
                             { std::lock_guard<std::mutex> lock(mutex); requests.push_back(item); }
@@ -664,11 +674,19 @@ struct EditorBridge::Impl {
 
 EditorBridge::EditorBridge() : impl_(new Impl) {}
 EditorBridge::~EditorBridge() { stop(); }
-bool EditorBridge::start(std::string& error) {
+std::string externalBridgePipe(uint32_t editorPid, BridgeAccess access) {
+    return std::string("\\\\.\\pipe\\prefab-ai-") +
+        (access == BridgeAccess::Launcher ? "launcher-" : "external-") + std::to_string(editorPid);
+}
+bool EditorBridge::start(std::string& error, BridgeAccess access) {
     stop(); error.clear(); auto& p = *impl_;
     try {
-        p.secret = randomHex();
-        p.pipe = "\\\\.\\pipe\\prefab-ai-" + std::to_string(GetCurrentProcessId()) + "-" + randomHex();
+        // Explicitly enabled external endpoints use the current-user pipe ACL.
+        // Internal conversation bridges keep their independent random token.
+        p.external = access != BridgeAccess::Internal;
+        p.secret = p.external ? std::string() : randomHex();
+        p.pipe = p.external ? externalBridgePipe(GetCurrentProcessId(), access)
+            : "\\\\.\\pipe\\prefab-ai-" + std::to_string(GetCurrentProcessId()) + "-" + randomHex();
         Handle processToken;
         if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &processToken.value)) throw std::runtime_error(winError("Read current user"));
         DWORD size = 0; GetTokenInformation(processToken.value, TokenUser, nullptr, 0, &size);
@@ -708,8 +726,10 @@ void EditorBridge::stop() {
     p.listener.reset(); p.stopEvent.reset();
 }
 
-int runMcpStdio(const std::string& pipe, const std::string& token) {
-    if (pipe.rfind("\\\\.\\pipe\\prefab-ai-", 0) != 0 || token.empty()) return 2;
+int runMcpStdio(const std::string& pipe, const std::string& token, uint32_t editorPid) {
+    if (editorPid ? (pipe != externalBridgePipe(editorPid, BridgeAccess::External) &&
+                     pipe != externalBridgePipe(editorPid, BridgeAccess::Launcher))
+                  : (pipe.rfind("\\\\.\\pipe\\prefab-ai-", 0) != 0 || token.empty())) return 2;
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE), output = GetStdHandle(STD_OUTPUT_HANDLE);
     if (!input || input == INVALID_HANDLE_VALUE || !output || output == INVALID_HANDLE_VALUE) return 2;
     std::mutex outputMutex;
@@ -764,7 +784,9 @@ int runMcpStdio(const std::string& pipe, const std::string& token) {
             if (requested != "2024-11-05" && requested != "2025-03-26" && requested != "2025-06-18") requested = "2025-06-18";
             emit(rpcResult(id, {{"protocolVersion", requested}, {"capabilities", {{"tools", {{"listChanged", false}}}}},
                                 {"serverInfo", {{"name", "prefab-editor"}, {"version", "1.0.0"}}},
-                                {"instructions", "Use prefab_get_capabilities to discover editor and workspace commands. Ordinary edits remain unsaved unless saving is explicitly requested. Await requested background jobs and use prefab_finish_task after all steps."}}));
+                                {"instructions", editorPid
+                                    ? "Start with prefab_get_context. Use its turnId and documentId for subsequent calls. Use prefab_open_document with a known path in the workspace, then prefab_wait_document. Screenshots return PNG image content. Discover supported commands with prefab_get_capabilities. Save only when requested and use prefab_finish_task to release the bound document."
+                                    : "Use prefab_get_capabilities to discover editor and workspace commands. Ordinary edits remain unsaved unless saving is explicitly requested. Await requested background jobs and use prefab_finish_task after all steps."}}));
         } else if (method == "ping") emit(rpcResult(id, Json::object()));
         else if (!initialized) emit(rpcError(id, -32002, "Initialize the editor MCP server first"));
         else if (method == "tools/list" || method == "tools/call") {
@@ -775,7 +797,7 @@ int runMcpStdio(const std::string& pipe, const std::string& token) {
             pending.push_back(item);
             item->thread = std::thread([&, item, request, id] {
                 try {
-                    bridgeCall(pipe, token, request, item->stop.value, [&](const Json& response) {
+                    bridgeCall(pipe, token, editorPid, request, item->stop.value, [&](const Json& response) {
                         return WaitForSingleObject(item->stop.value, 0) != WAIT_OBJECT_0 && emit(rpcResult(id, response));
                     });
                 } catch (const std::exception& e) { emit(rpcError(id, -32603, e.what())); }

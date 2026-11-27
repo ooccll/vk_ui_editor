@@ -103,6 +103,7 @@ zig c++ -target x86_64-windows-gnu -mcpu=baseline -std=c++17 "${CXX_FLAGS[@]}" -
     gui_imgui/editor_directory_refresh.cpp gui_imgui/directory_monitor.cpp \
     gui_imgui/editor_edit_actions.cpp \
     gui_imgui/editor_export.cpp \
+    gui_imgui/editor_external_mcp.cpp \
     gui_imgui/editor_index_jobs.cpp \
     gui_imgui/editor_inspector_panel.cpp \
     gui_imgui/editor_layout.cpp \

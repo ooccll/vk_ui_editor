@@ -14,7 +14,6 @@
 namespace editor {
 
 static void createRenderTarget(Application& app);
-static std::wstring quoteWindowsArg(const std::wstring& arg);
 static std::wstring modulePathW();
 static std::string exePathU8();
 
@@ -411,7 +410,7 @@ void openOutputDir() { openDirNative(outputDir()); }
 
 // MSVC 文档的 Windows 命令行参数转义（正确处理内层引号与结尾反斜杠）
 
-static std::wstring quoteWindowsArg(const std::wstring& arg) {
+std::wstring quoteWindowsArg(const std::wstring& arg) {
     if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
     std::wstring out = L"\"";
     for (auto it = arg.begin();; ++it) {
