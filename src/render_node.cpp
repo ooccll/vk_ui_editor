@@ -637,7 +637,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                                          true, node.width, node.height, false, sampled, pasteX, pasteY)) {
                         ProfAccum _accum(g_spriteCompositeNs);
                         compositeSpriteBackgroundBlur(img, sampled, pasteX, pasteY,
-                            node.colorR, node.colorG, node.colorB, effectiveOpacity, context.blurClip, *context.blurTarget);
+                            context.blurClip, *context.blurTarget);
                     }
                 } else if (nativeSprite || opaqueBackground) {
                     Image sampled;

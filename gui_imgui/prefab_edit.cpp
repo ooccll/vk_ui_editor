@@ -1379,7 +1379,7 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
         }), out.end());
         if (dxProject && t == kSpriteExtType)
             out.push_back(fromJson({{"name", kBackgroundBlurKey}, {"label", "实时背景模糊"}, {"type", "Boolean"},
-                {"tooltip", "启用实时背景模糊"}, {"default", false}}));
+                {"tooltip", "按精灵贴图的 Alpha 模糊下层内容。预览游戏场景时，可将场景截图作为临时参考图排在此节点之前。"}, {"default", false}}));
     }
     std::set<std::string> used;
     for (auto& p : out) {

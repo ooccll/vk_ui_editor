@@ -80,12 +80,16 @@ std::shared_ptr<const pr::AssetIndex> makeProject(const fs::path& folder, bool d
 
     const auto directory = assets / "TestTextures";
     pr::Image bands(160, 3, 16, 110, 34);
+    const std::array<uint8_t, 8> opacity{0, 0, 1, 3, 128, 128, 255, 255};
     for (int y = 0; y < bands.height; ++y) for (int x = 0; x < bands.width; ++x)
-        bands.at(x, y)[3] = std::array<uint8_t, 4>{0, 1, 128, 255}[x / 40];
+        bands.at(x, y)[3] = opacity[x / 20];
     texture(directory, "bands", kBand, bands);
     texture(directory, "clear", kClear, pr::Image(1, 1, 255, 65, 183, 0));
-    texture(directory, "glass", kGlass, pr::Image(1, 1, 8, 25, 170, 96));
-    texture(directory, "lower", kLower, stripes(385, 193, 121, false));
+    texture(directory, "glass", kGlass, pr::Image(48, 48, 255, 255, 255, 255));
+    auto lower = stripes(385, 193, 121, false);
+    for (int y = 92; y < 108; ++y) for (int x = 0; x < lower.width; ++x)
+        lower.at(x, y)[3] = ((x / 3) & 1) ? 64 : 192;
+    texture(directory, "lower", kLower, lower);
     texture(directory, "upper", kUpper, pr::Image(1, 1, 249, 190, 2, 255));
     texture(directory, "tile_background", kTileBackground, stripes(167, 116, 116, true));
     pr::Image stencil(118, 82, 255, 255, 255, 255);
@@ -175,8 +179,8 @@ struct SmallScene {
         clear = fixture.node("Fully transparent Sprite", {250, 24, 40, 80});
         fixture.sprite(clear, kClear);
         fixture.blur(clear);
-        unbacked = fixture.node("Partly transparent Sprite with no lower pixels", {64, 145, 160, 36});
-        fixture.sprite(unbacked, kBand);
+        unbacked = fixture.node("Opaque mask with no lower pixels", {64, 171, 160, 20});
+        fixture.sprite(unbacked, kGlass);
         fixture.blur(unbacked);
         upper = fixture.node("Upper UI", {145, 69, 7, 25});
         fixture.sprite(upper, kUpper);
@@ -279,22 +283,47 @@ int contrast(const pr::Image& image, int x0, int x1, int y) {
     return result;
 }
 
-void compareSmallPixels(const pr::Image& plain, const pr::Image& single, const pr::Image& stacked,
-                        const pr::Image& tintedSecond, const pr::Image& movedLower, const char* backend) {
-    const std::string context = std::string(backend) + ": ";
-    for (Rect rectangle : {Rect{76, 64, 14, 20}, Rect{207, 64, 12, 20},
-                           Rect{255, 30, 20, 60}, Rect{145, 154, 24, 10}}) {
-        equal(crop(single, rectangle), crop(plain, rectangle), 0, context + "transparent, opaque, and unbacked regions");
+void checkBlurCoverage(const pr::Image& actual, const pr::Image& original, const pr::Image& blurred,
+                       Rect sample, int coverage, const std::string& context) {
+    auto expected = crop(original, sample);
+    for (int y = 0; y < sample.height; ++y) for (int x = 0; x < sample.width; ++x) {
+        auto* pixel = expected.at(x, y);
+        const auto* filtered = blurred.at(x + sample.x, y + sample.y);
+        for (int channel = 0; channel < 4; ++channel)
+            pixel[channel] = uint8_t((pixel[channel] * (255 - coverage) + filtered[channel] * coverage + 127) / 255);
     }
-    const Rect underCutoff{115, 64, 14, 20};
-    equal(crop(single, underCutoff), crop(plain, underCutoff), 1, context + "sub-cutoff alpha does not blur");
-    require(contrast(single, 151, 176, 62) * 2 < contrast(plain, 151, 176, 62),
-            context + "half-transparent glass must lower the contrast of the underlying stripes");
-    require(single.at(160, 62)[3] == 255 && single.at(160, 157)[3] == 128,
-            context + "background alpha is composed once and empty pixels stay straight-alpha exportable");
-    const Rect insideMask{155, 57, 20, 9}, outsideMask{207, 57, 15, 12};
-    require(crop(stacked, insideMask).pixels != crop(tintedSecond, insideMask).pixels,
-            context + "upper glass performs a separate blur of the accumulated lower layer");
+    equal(crop(actual, sample), expected, 1, context);
+}
+
+void compareSmallPixels(const pr::Image& plain, const pr::Image& single, const pr::Image& full,
+                        const pr::Image& stacked, const pr::Image& upperOnly,
+                        const pr::Image& movedLower, const char* backend) {
+    const std::string context = std::string(backend) + ": ";
+    for (Rect rectangle : {Rect{76, 64, 14, 20}, Rect{108, 64, 12, 20},
+                           Rect{255, 30, 20, 60}, Rect{145, 176, 24, 10}}) {
+        equal(crop(single, rectangle), crop(plain, rectangle), 0,
+              context + "transparent, sub-cutoff, and unbacked regions stay unchanged");
+    }
+    const Rect faintMask{128, 64, 11, 20};
+    checkBlurCoverage(single, plain, full, faintMask, 3, context + "alpha just above cutoff stays proportional");
+    require(crop(single, faintMask).pixels != crop(plain, faintMask).pixels,
+            context + "alpha just above cutoff still draws");
+    checkBlurCoverage(single, plain, full, {151, 54, 24, 12}, 128, context + "mask alpha blends original and filtered background");
+    checkBlurCoverage(single, plain, full, {151, 96, 24, 8}, 128, context + "translucent backdrop blends premultiplied RGBA");
+    checkBlurCoverage(single, plain, full, {199, 64, 18, 20}, 255, context + "opaque mask ignores sprite RGB");
+    require(contrast(full, 151, 176, 62) * 4 < contrast(plain, 151, 176, 62),
+            context + "an opaque white Sprite blurs the underlying stripes at normal node opacity");
+    const auto* center = full.at(160, 62);
+    require(center[0] > 80 && center[0] < 170 && std::abs(int(center[1]) - 24) <= 1 &&
+            center[2] > 80 && center[2] < 170, context + "an opaque white mask takes its RGB from the striped background");
+    require(full.at(160, 100)[3] > 70 && full.at(160, 100)[3] < 210,
+            context + "filtered backdrop alpha remains translucent");
+    require(single.at(160, 62)[3] == 255 && single.at(160, 180)[3] == 0,
+            context + "blur preserves opaque coverage and a mask over empty pixels stays transparent");
+    const Rect insideMask{155, 57, 43, 9}, outsideMask{207, 57, 15, 12};
+    require(crop(stacked, insideMask).pixels != crop(single, insideMask).pixels &&
+            crop(stacked, insideMask).pixels != crop(upperOnly, insideMask).pixels,
+            context + "upper glass performs another blur of the accumulated lower layer");
     equal(crop(stacked, outsideMask), crop(single, outsideMask), 0, context + "parent SpriteMask alpha clips the blur");
     const Rect foreground{145, 72, 7, 18};
     equal(crop(stacked, foreground), crop(plain, foreground), 0, context + "upper sibling stays crisp");
@@ -315,9 +344,29 @@ void testSmall(Device& device, const pr::AssetIndex& dxIndex, const pr::AssetInd
     for (size_t i = 0; i < vkPlain.size(); ++i) equal(vkFlagged[i], vkPlain[i], 0, "VK ignores the DX SpriteExt field");
 
     scene.node(scene.mask).active = false;
+    for (const int id : {scene.first, scene.clear, scene.unbacked}) scene.node(id).active = false;
     const auto plain = render(dx);
-    for (const int id : {scene.first, scene.clear, scene.unbacked}) scene.enableBlur(id, true);
+    for (const int id : {scene.first, scene.clear, scene.unbacked}) {
+        scene.node(id).active = true;
+        scene.enableBlur(id, true);
+    }
     const auto single = render(dx);
+    auto& firstSprite = *scene.node(scene.first).sprite()->data;
+    firstSprite["_spriteFrame"]["__uuid__"] = kGlass;
+    const auto full = render(dx);
+    scene.node(scene.first).opacity = 128;
+    scene.node(scene.first).colorR = 25;
+    const auto dimmed = render(dx);
+    scene.node(scene.first).opacity = 0;
+    const auto invisible = render(dx);
+    for (size_t i = 0; i < full.size(); ++i) {
+        equal(dimmed[i], full[i], 0, "visible blur ignores sprite vertex tint and alpha");
+        equal(crop(invisible[i], {64, 52, 160, 60}), crop(plain[i], {64, 52, 160, 60}), 0,
+              "a hidden blur node leaves its background untouched");
+    }
+    scene.node(scene.first).opacity = 255;
+    scene.node(scene.first).colorR = 255;
+    firstSprite["_spriteFrame"]["__uuid__"] = kBand;
     (*scene.node(scene.first).getComponent("cc.SpriteExt")->data)["_enabled"] = false;
     const auto disabledExt = render(dx);
     for (size_t i = 0; i < single.size(); ++i)
@@ -332,8 +381,10 @@ void testSmall(Device& device, const pr::AssetIndex& dxIndex, const pr::AssetInd
     scene.enableBlur(scene.first, true);
 
     scene.node(scene.mask).active = true;
-    const auto tintedSecond = render(dx);
     scene.enableBlur(scene.second, true);
+    scene.node(scene.first).active = false;
+    const auto upperOnly = render(dx);
+    scene.node(scene.first).active = true;
     const auto stacked = render(dx);
     equal(dx.prepared(root, options), stacked[0], 0, "prepared WARP and immediate WARP stacking");
     Render cold(device, dxIndex);
@@ -343,8 +394,8 @@ void testSmall(Device& device, const pr::AssetIndex& dxIndex, const pr::AssetInd
     std::rotate(children.begin() + 1, children.end() - 1, children.end());
     const auto movedLower = render(dx);
     std::rotate(children.begin() + 1, children.begin() + 2, children.end());
-    compareSmallPixels(plain[0], single[0], stacked[0], tintedSecond[0], movedLower[0], "WARP");
-    compareSmallPixels(plain[1], single[1], stacked[1], tintedSecond[1], movedLower[1], "CPU");
+    compareSmallPixels(plain[0], single[0], full[0], stacked[0], upperOnly[0], movedLower[0], "WARP");
+    compareSmallPixels(plain[1], single[1], full[1], stacked[1], upperOnly[1], movedLower[1], "CPU");
     // Backend arithmetic can differ by rounding. This interior chip has no geometric edges.
     const Rect sample{158, 56, 19, 9};
     equal(crop(stacked[0], sample), crop(stacked[1], sample), 5, "CPU and WARP agree on overlapping glass");
@@ -445,10 +496,9 @@ void testExport(Device& device, const pr::AssetIndex& dxIndex, const fs::path& f
     Render dx(device, dxIndex);
     const GpuPreview::View full{0, 0, double(width), double(height), 1};
     const auto expected = dx.gpu(tree.root, fixture.options, &full, true);
-    auto* ext = tree.byIdx.at(glass)->getComponent("cc.SpriteExt");
-    (*ext->data)["bBackgroundBlur"] = false;
+    tree.byIdx.at(glass)->active = false;
     const auto disabled = dx.gpu(tree.root, fixture.options, &full, true);
-    (*ext->data)["bBackgroundBlur"] = true;
+    tree.byIdx.at(glass)->active = true;
     require(contrast(expected, seamX - 9, seamX + 12, seamY) * 2 <
             contrast(disabled, seamX - 9, seamX + 12, seamY),
             "export fixture has visible blur through the tile junction");

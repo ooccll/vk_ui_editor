@@ -128,17 +128,15 @@ float4 ps(V v) : SV_TARGET {
 float4 blurCompositePS(V v) : SV_TARGET {
     const float clipCoverage = flags.x > .5 ? maskTexture.Load(int3(v.p.xy, 0)).r : 1;
     if (clipCoverage <= 0) discard;
-    const float4 sprite = spritePixel(v);
-    if (sprite.a < 0.01) discard;
-    const float4 tinted = sprite * tint;
-    const float glass = smoothstep(0.01, 0.04, sprite.a) * tint.a * (1 - tinted.a);
+    // KG3D_DualKawaseBlur.fx (PS_MainUV) samples color from the backdrop
+    // and uses only the SpriteFrame alpha to define the glass shape.
+    const float maskAlpha = spritePixel(v).a;
+    if (maskAlpha < 0.01) discard;
     const float2 uv = clamp(v.p.xy * blurUVMap.xy + blurUVMap.zw, blurUVClamp.xy, blurUVClamp.zw);
     const float4 blurred = blurredColor.SampleLevel(linearClamp, uv, 0);
     const float4 unfiltered = unfilteredColor.Load(int3(v.p.xy - blurDetails.xy, 0));
-    // Both backdrop samples carry premultiplied RGBA. This replaces the glass
-    // contribution in the destination without counting transparent pixels twice.
-    return (float4(tinted.rgb * tinted.a, tinted.a) + blurred * glass) * clipCoverage
-        + unfiltered * (1 - (tinted.a + glass) * clipCoverage);
+    // Interpolate premultiplied RGBA so a preview without a scene stays transparent.
+    return lerp(unfiltered, blurred, maskAlpha * clipCoverage);
 }
 float4 blurVS(uint id : SV_VERTEXID) : SV_POSITION {
     return float4(id == 1 ? 3 : -1, id == 2 ? -3 : 1, 0, 1);

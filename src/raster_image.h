@@ -116,10 +116,9 @@ void composite(Image& base, const Image& source, int x, int y, int srcFactor = 7
                int dstFactor = 771, const Mask* clip = nullptr, const ClipRect* rect = nullptr);
 
 struct BackgroundBlurLevel;
-// DX Sprite 背景模糊。source 为已经落位、尚未着色的纹理，target 表示 base 在完整画布中的区域。
+// DX Sprite 背景模糊。source 的 Alpha 决定模糊范围，target 表示 base 在完整画布中的区域。
 void compositeSpriteBackgroundBlur(Image& base, const Image& source, int x, int y,
-                                   int r, int g, int b, double opacity, const Mask* clip,
-                                   const BackgroundBlurLevel& target);
+                                   const Mask* clip, const BackgroundBlurLevel& target);
 
 // 对应 PIL.Image.resize(size, Resampling.BILINEAR)：逐通道独立缩放
 // （raster_ops.resize_texture 先 split 再逐 band resize 再 merge），
