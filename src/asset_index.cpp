@@ -150,22 +150,16 @@ uint64_t computeAssetSourceSignature(const ProjectPaths& paths) {
     ProfScope _p("AssetIndex.sourceSignature");
     uint64_t total = 0;
     const auto include = [&](const fs::directory_entry& entry) {
-        if (paths.isHd) {
-            if (!sourceEverIncluded(entry.path().filename().u8string())) return;
-            std::error_code ec;
-            const auto size = entry.file_size(ec);
-            if (ec) return;
-            const auto time = entry.last_write_time(ec);
-            if (!ec) total ^= dxFileSignature(pathKey(entry.path()), size, time.time_since_epoch().count());
-            return;
-        }
-
         if (!sourceEverIncluded(entry.path().filename().u8string())) return;
         std::error_code ec;
         const uint64_t size = entry.file_size(ec);
         if (ec) return;
         const uint64_t mtime = static_cast<uint64_t>(entry.last_write_time(ec).time_since_epoch().count());
         if (ec) return;
+        if (paths.isHd) {
+            total ^= dxFileSignature(pathKey(entry.path()), size, static_cast<int64_t>(mtime));
+            return;
+        }
         const std::string full = entry.path().u8string();
         uint64_t h = 1469598103934665603ull;
         fnv1a(h, full.data(), full.size());
@@ -394,7 +388,7 @@ void visitHdAssetEntries(const ProjectPaths& paths,
 #else
                 const bool linked = it->is_symlink(ec);
 #endif
-                if (linked || explicitRoots.count(pathKey(it->path()))) it.disable_recursion_pending();
+                if (linked || toLower(it->path().filename().u8string()) == ".svn" || explicitRoots.count(pathKey(it->path()))) it.disable_recursion_pending();
                 continue;
             }
             if (it->is_regular_file(ec)) visit(root, *it);
@@ -515,7 +509,7 @@ void AssetIndex::replaceDxSource(const std::string& key, SourcePtr source) {
     for (const auto& item : source->entries) {
         auto& owners = dxOwners_[item.first];
         auto position = std::lower_bound(owners.begin(), owners.end(), source.get(), [](auto a, auto b) {
-            return std::tie(a->priority, a->path) < std::tie(b->priority, b->path);
+            return std::tie(a->priority, a->key) < std::tie(b->priority, b->key);
         });
         owners.insert(position, source.get());
     }
@@ -531,6 +525,7 @@ AssetIndex::SourcePtr AssetIndex::readDxSource(const fs::path& file, bool strict
     }
     auto source = std::make_shared<DxSource>();
     source->path = path;
+    source->key = pathKey(file);
     auto resource = file; resource.replace_extension();
     auto collect = [&](auto&& self, const ordered_json& value, const std::string& name, bool sub) -> void {
         if (!value.is_object()) return;
@@ -684,7 +679,7 @@ void AssetIndex::build(const ProjectPaths& paths) {
     }
     // 3) 图集目录下的 .plist.meta
     std::vector<std::string> plistMetasFromAtlas;
-    if (!paths.isHd) {
+    {
         ProfScope _p("AssetIndex.plist(atlas scan+parse)");
         scanDir(paths.atlasRoot, ".plist.meta", plistMetasFromAtlas);
         for (const std::string& metaPath : plistMetasFromAtlas) {
@@ -701,7 +696,7 @@ void AssetIndex::build(const ProjectPaths& paths) {
         }
     }
     // 5) 贴图目录下的 .png.meta
-    if (!paths.isHd) {
+    {
         ProfScope _p("AssetIndex.png(texture scan+parse)");
         std::vector<std::string> pngMetasFromTexture;
         scanDir(paths.textureRoot, ".png.meta", pngMetasFromTexture);
@@ -755,7 +750,7 @@ void AssetIndex::saveCache(const std::string& cachePath, uint64_t signature) con
     writeFileBin(u8path(cachePath), out, err);   // 原子替换，其他进程只能读到完整的快照。
 }
 
-bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expectedSignature) {
+bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expectedSignature) try {
     std::string raw, err;
     if (!readFileBin(u8path(cachePath), raw, err)) {
         if (profEnabled()) std::fprintf(stderr, "[prof] cache miss: read %s (%s)\n", cachePath.c_str(), err.c_str());
@@ -829,6 +824,7 @@ bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expecte
         for (uint32_t n = 0; n < count; ++n) {
             auto source = std::make_shared<DxSource>();
             source->path = r.str();
+            source->key = pathKey(u8path(source->path));
             source->priority = r.u8();
             if (!endsWith(toLower(source->path), ".meta") || source->priority > 2 || !readEntries(source->entries))
                 return false;
@@ -840,7 +836,7 @@ bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expecte
                 if (!r.ok || choice.uuid.empty()) return false;
                 source->choices.push_back(std::move(choice));
             }
-            decoded.replaceDxSource(pathKey(u8path(source->path)), source);
+            decoded.replaceDxSource(source->key, source);
         }
     } else if (!readEntries(decoded.entries_)) return false;
     if (!r.atEnd()) {
@@ -853,6 +849,9 @@ bool AssetIndex::loadCache(const std::string& cachePath, const uint64_t* expecte
     if (paths_.isHd) updateDxChoices();
     sourceSignature_ = sig;
     return true;
+} catch (const fs::filesystem_error&) {
+    // A malformed UTF-8 path in the disk snapshot is a cache miss.
+    return false;
 }
 
 // 全局锁只保护请求登记。首个调用者在自己的线程构建，同项目调用者共享结果；
@@ -894,6 +893,16 @@ void AssetIndex::invalidateAll() {
         store.paths.clear();
     }
     // 大索引销毁同样不能占用全局锁。
+}
+
+// Called under the project's disk gate. invalidateAll can advance the generation during an atomic write.
+static void checkSavedGeneration(const AssetIndexStore& store, AssetIndexDiskGate& gate,
+                                 uint64_t generation, const std::string& cachePath) {
+    gate.usable = store.generation.load() == generation;
+    if (!gate.usable) {
+        std::error_code ec;
+        fs::remove(u8path(cachePath), ec);
+    }
 }
 
 uint64_t AssetIndex::cacheGeneration() {
@@ -987,7 +996,8 @@ std::shared_ptr<const AssetIndex> AssetIndex::forStartupPreview(const std::strin
 }
 
 std::shared_ptr<const AssetIndex> AssetIndex::validateStartupPreview(const std::string& prefabPath,
-                                                                    bool onlyIfRequested) {
+                                                                    bool onlyIfRequested,
+                                                                    const uint64_t* inventorySignature) {
     PreviewScope strict(nullptr);
     auto& store = assetIndexStore();
     const auto paths = detectProjectPaths(prefabPath);
@@ -1007,7 +1017,7 @@ std::shared_ptr<const AssetIndex> AssetIndex::validateStartupPreview(const std::
         const auto checked = previous->result.get();
         // The monitor normalizes Windows path casing. Hash the same spelling
         // used to build this index so that an alternate path is not a change.
-        const auto sig = computeAssetSourceSignature(checked->paths());
+        const auto sig = inventorySignature ? *inventorySignature : computeAssetSourceSignature(checked->paths());
         const std::lock_guard<std::mutex> lock(store.mutex);
         const auto it = store.live.find(key);
         if (it != store.live.end() && it->second == previous) {
@@ -1081,13 +1091,7 @@ std::shared_ptr<const AssetIndex> AssetIndex::forPrefab(const std::string& prefa
                     diskGate->usable = true;
                     diskGate->preview = index;
                     ASSET_INDEX_TEST_HOOK("after-save");
-                    // invalidateAll 不等待磁盘写入；跨代写入在释放闸门前删除，
-                    // 后续请求不可能读到已失效任务刚写出的缓存。
-                    if (store.generation.load() != generation) {
-                        diskGate->usable = false;
-                        std::error_code ec;
-                        fs::remove(u8path(cachePath), ec);
-                    }
+                    checkSavedGeneration(store, *diskGate, generation, cachePath);
                 }
             }
         }
@@ -1110,33 +1114,45 @@ std::shared_ptr<const AssetIndex> AssetIndex::forPrefab(const std::string& prefa
 
 #undef ASSET_INDEX_TEST_HOOK
 
-void AssetIndex::refreshDx(const ProjectPaths& paths, const std::set<std::string>& changed,
-                           uint64_t signature, size_t& parsed) {
+AssetIndex::DxUpdate AssetIndex::prepareDx(const ProjectPaths& paths, const std::set<std::string>& changed,
+                                            uint64_t signature, size_t& parsed, bool remounted,
+                                            const DxUpdate& staged, const std::set<std::string>& unpublished) {
     const auto key = projectIndexKey(paths);
     auto& store = assetIndexStore();
     std::shared_ptr<AssetIndexRequest> previous;
-    std::shared_ptr<AssetIndexDiskGate> gate;
     {
         const std::lock_guard<std::mutex> lock(store.mutex);
         const auto it = store.live.find(key);
         if (it != store.live.end()) previous = it->second;
-        gate = projectDiskGate(store, key);
     }
     if (!previous) {
         // A cold project has no in-memory baseline. Strict loading validates its disk snapshot.
-        forPrefab((u8path(paths.prefabRoot) / "__resource_context.prefab").u8string());
-        return;
+        // A concurrently opened tab will use the strict index request too.
+        auto current = forPrefab((u8path(paths.prefabRoot) / "__resource_context.prefab").u8string());
+        return {current, current};
     }
     const auto base = previous->result.get();
-    auto next = std::make_shared<AssetIndex>(*base);
+    if (remounted) {
+        auto next = std::make_shared<AssetIndex>();
+        next->paths_ = paths;
+        next->generation_ = base->generation_;
+        next->sourceSignature_ = signature;
+        next->build(paths);
+        return {base, next};
+    }
+    const bool reuse = staged.next && staged.base == base;
+    if (reuse && changed.empty()) return staged;
+    auto next = std::make_shared<AssetIndex>(reuse ? *staged.next : *base);
     std::set<std::string> metas;
-    for (const auto& path : changed) {
+    const auto add = [&](const std::string& path) {
         if (endsWith(path, ".meta")) metas.insert(path);
         else {
             metas.insert(path + ".meta");
             if (endsWith(path, ".png")) metas.insert(path.substr(0, path.size() - 4) + ".plist.meta");
         }
-    }
+    };
+    for (const auto& path : changed) add(path);
+    if (!reuse) for (const auto& path : unpublished) add(path);
     std::set<std::string> affected;
     for (const auto& keyPath : metas) {
         const auto old = next->dxSources_.find(keyPath);
@@ -1145,16 +1161,8 @@ void AssetIndex::refreshDx(const ProjectPaths& paths, const std::set<std::string
         const auto file = u8path(keyPath);
         SourcePtr source;
         if (fs::is_regular_file(file)) {
-            // Preserve the resource's display casing in newly added picker items.
-            auto actual = file;
-#ifdef _WIN32
-            WIN32_FIND_DATAW data{};
-            const auto handle = FindFirstFileW(file.c_str(), &data);
-            if (handle != INVALID_HANDLE_VALUE) {
-                FindClose(handle);
-                actual = file.parent_path() / data.cFileName;
-            }
-#endif
+            // The watcher folds paths for identity. Recover both filename and directory casing for display.
+            const auto actual = fs::canonical(file);
             ++parsed;
             source = next->readDxSource(actual, true);
         }
@@ -1163,19 +1171,43 @@ void AssetIndex::refreshDx(const ProjectPaths& paths, const std::set<std::string
     }
     next->updateDxChoices(&affected);
     next->sourceSignature_ = signature;
+    return {base, next};
+}
+
+bool AssetIndex::publishDx(const DxUpdate& update) {
+    if (!update.next) return true;
+    auto& store = assetIndexStore();
+    const auto key = projectIndexKey(update.next->paths_);
     auto request = std::make_shared<AssetIndexRequest>();
-    request->ready = next;
-    request->promise.set_value(next);
+    request->ready = update.next;
+    request->promise.set_value(update.next);
+    const std::lock_guard<std::mutex> lock(store.mutex);
+    const auto it = store.live.find(key);
+    if (it == store.live.end() || it->second->ready != update.base) return false;
+    it->second = std::move(request);
+    return true;
+}
+
+void AssetIndex::persistDx(const std::shared_ptr<const AssetIndex>& snapshot) {
+    auto& store = assetIndexStore();
+    const auto key = projectIndexKey(snapshot->paths_);
+    std::shared_ptr<AssetIndexDiskGate> gate;
+    {
+        const std::lock_guard<std::mutex> lock(store.mutex);
+        gate = projectDiskGate(store, key);
+    }
     const std::lock_guard<std::mutex> diskLock(gate->mutex);
     {
         const std::lock_guard<std::mutex> lock(store.mutex);
         const auto it = store.live.find(key);
-        if (it == store.live.end() || it->second != previous) return;
-        it->second = request;
-        gate->preview = next;
+        if (it == store.live.end() || it->second->ready != snapshot) return;
+        gate->preview = snapshot;
     }
     const auto cache = assetCachePath(key);
-    if (!cache.empty()) next->saveCache(cache, signature);
+    if (!cache.empty()) {
+        snapshot->saveCache(cache, snapshot->sourceSignature_);
+        checkSavedGeneration(store, *gate, snapshot->generation_, cache);
+    }
 }
 
 const AssetIndex::Entry* AssetIndex::lookup(const std::string& uuid) const {

@@ -75,7 +75,8 @@ public:
                                                                bool& needsValidation);
     // 在首轮素材同步之后检查。即使其他调用在同步前已校验过，也会重新核对这份签名。
     static std::shared_ptr<const AssetIndex> validateStartupPreview(const std::string& prefabPath,
-                                                                   bool onlyIfRequested = false);
+                                                                   bool onlyIfRequested = false,
+                                                                   const uint64_t* inventorySignature = nullptr);
 
     // 让一次预览内的布局、动态控件等嵌套调用共用快照。仅作用于当前线程、同一项目和代次。
     class PreviewScope {
@@ -93,8 +94,12 @@ public:
     static std::shared_ptr<const AssetIndex> peekReadyForPrefab(const std::string& prefabPath);
     static uint64_t cacheGeneration();
     // Worker only. Readers keep using the previous immutable snapshot during preparation.
-    static void refreshDx(const ProjectPaths& paths, const std::set<std::string>& changed,
-                          uint64_t signature, size_t& parsed);
+    struct DxUpdate { std::shared_ptr<const AssetIndex> base, next; };
+    static DxUpdate prepareDx(const ProjectPaths& paths, const std::set<std::string>& changed,
+                              uint64_t signature, size_t& parsed, bool remounted,
+                              const DxUpdate& staged, const std::set<std::string>& unpublished);
+    static bool publishDx(const DxUpdate& update);
+    static void persistDx(const std::shared_ptr<const AssetIndex>& snapshot);
     const std::vector<AssetChoiceInfo>& dxChoices() const { return *dxChoices_; }
     const std::map<std::string, bool>& dxFonts() const { return dxFonts_; }
 
@@ -128,7 +133,7 @@ private:
 
     using Entries = std::map<std::string, Entry>;
     struct DxSource {
-        std::string path;
+        std::string path, key;
         int priority = 0;
         Entries entries;
         std::vector<AssetChoiceInfo> choices;

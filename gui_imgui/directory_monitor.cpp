@@ -32,6 +32,15 @@ bool endsWith(const wchar_t* name, std::size_t length, const wchar_t* extension)
         if (std::towlower(name[length - count + i]) != extension[i]) return false;
     return true;
 }
+bool svnAdministrativePath(const wchar_t* name, std::size_t length) {
+    for (std::size_t start = 0; start < length;) {
+        auto end = start;
+        while (end < length && name[end] != L'\\' && name[end] != L'/') ++end;
+        if (end - start == 4 && endsWith(name + start, 4, L".svn")) return true;
+        start = end + 1;
+    }
+    return false;
+}
 bool resourceName(const wchar_t* name, std::size_t length) {
     for (const auto* suffix : {L".png", L".plist", L".meta", L".ttf", L".ttc", L".otf", L".fnt"})
         if (endsWith(name, length, suffix)) return true;
@@ -194,7 +203,7 @@ struct DirectoryMonitor::Impl {
     // accept a partial set of events. The directory channel needs no stat calls.
     Changes readChanges(const Channel& channel, DWORD bytes) const {
         Changes changes;
-        if (!bytes || bytes > channel.buffer.size() || channel.directories) return {true, {}};
+        if (!bytes || bytes > channel.buffer.size()) return {true, {}};
         std::size_t offset = 0;
         while (offset < bytes) {
             constexpr auto header = offsetof(FILE_NOTIFY_INFORMATION, FileName);
@@ -203,8 +212,10 @@ struct DirectoryMonitor::Impl {
             if (!event->FileNameLength || event->FileNameLength % sizeof(wchar_t) ||
                 event->FileNameLength > bytes - offset - header) return {true, {}};
             const auto length = event->FileNameLength / sizeof(wchar_t);
+            const bool ignored = mode == Mode::Resources && svnAdministrativePath(event->FileName, length);
+            if (!ignored && channel.directories) return {true, {}};
             if (mode == Mode::Prefabs && endsWith(event->FileName, length, L".prefab")) return {true, {}};
-            if (mode == Mode::Resources && ::resourceName(event->FileName, length)) {
+            if (!ignored && mode == Mode::Resources && ::resourceName(event->FileName, length)) {
                 try {
                     const auto relative = std::filesystem::path(std::wstring(event->FileName, length));
                     changes.files.insert((std::filesystem::path(channel.root->path) / relative).generic_u8string());

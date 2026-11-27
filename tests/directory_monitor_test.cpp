@@ -167,6 +167,9 @@ void resourceChanges(const fs::path& base) {
     for (const auto* name : {"ignored.txt", "ignored.prefab", "export.json", "temporary.tmp", "unsupported.jpg"})
         write(root / name);
     require(countFor(monitor, 800ms) == 0, "unrelated writes do not invalidate resources");
+    fs::create_directories(root / ".svn" / "tmp");
+    write(root / ".svn" / "tmp" / "Ignored.png.meta");
+    require(countFor(monitor, 800ms) == 0, "SVN administrative traffic does not request a resource inventory");
     for (const auto* name : {"new.PNG", "new.png.meta", "new.plist.meta", "new.plist", "new.ttf", "new.otf", "new.ttc", "new.fnt"}) {
         const auto file = root / "nested" / name;
         write(file);

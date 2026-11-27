@@ -531,8 +531,9 @@ void Inspector::invalidateTextures(const std::set<std::string>& paths, const std
         const auto* frame = index->resolveSpriteFrame(uuid);
         if (!frame) return false;
         const auto resource = DirectoryMonitor::normalizeRoot(frame->plist);
+        const auto texture = DirectoryMonitor::normalizeRoot(spriteTexturePath(*index, *frame));
         return paths.count(resource + ".meta") || paths.count(resource) ||
-               paths.count(DirectoryMonitor::normalizeRoot(spriteTexturePath(*index, *frame)));
+               paths.count(texture) || paths.count(texture + ".meta");
     };
     ++imageEpoch_;
     if (changed(thumbnailInFlight_)) discardThumbnail_ = true;

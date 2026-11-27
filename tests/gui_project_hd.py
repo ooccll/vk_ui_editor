@@ -217,12 +217,19 @@ def incremental_metadata(exe, folder):
         wait(38, 5), action(40, "preview-save", path=str(restored)),
         action(41, "external-remove", path=str(renamed_meta)), wait(42, 6),
         action(44, "directory-checkpoint"),
+        action(45, "external-write", path=str(renamed_meta), document="incomplete"),
+        action(46, "wait-directory-refresh", dxErrors=1),
+        action(48, "external-write", path=str(renamed_meta), document=added),
+        wait(49, 7), action(51, "preview-save", path=str(folder / "repaired.png")),
+        action(52, "directory-checkpoint"),
     ])
     assert_events(report)
     for path in (updated, moved, restored):
         assert_color(path, UPDATED_COLOR)
     assert_color(missing, UPDATED_COLOR, present=False)
-    first, created, last = [e for e in report["events"] if e["op"] == "directory-checkpoint"]
+    assert_color(folder / "repaired.png", UPDATED_COLOR)
+    first, created, last, repaired = [e for e in report["events"] if e["op"] == "directory-checkpoint"]
+    assert not repaired["dxErrors"] and repaired["dxInventoryScans"] == last["dxInventoryScans"]
     assert created["dxParsedMetas"] == first["dxParsedMetas"] + 1, created
     assert last["dxParsedMetas"] == first["dxParsedMetas"] + 4, last
     assert last["dxIndexBatches"] == first["dxIndexBatches"] + 5, last
@@ -231,8 +238,70 @@ def incremental_metadata(exe, folder):
     print("PASS DX open picker add, rename, subframe removal/restore and metadata deletion")
 
 
+def batched_refresh(exe, folder):
+    _, prefab, png, sources = hd_project(folder / "DX")
+    nested = png.parent / "Batch"
+    nested.mkdir()
+    for file in (*sources, png):
+        file.rename(nested / file.name)
+    png = nested / png.name
+    plist_meta = nested / sources[1].name
+    image = Image.new("RGBA", (64, 32), HD_COLOR)
+    image.paste(UPDATED_COLOR, (32, 0, 64, 32))
+    image.save(png)
+    meta = json.loads(plist_meta.read_text(encoding="utf-8"))
+    changed = deepcopy(meta)
+    changed["subMetas"]["Original"]["trimX"] = 32
+    gate = folder / "refresh.gate"
+    gate.touch()
+    old, updated, moved = (folder / f"{name}.png" for name in ("during-refresh", "published", "moved"))
+    batch = [action(5, "external-write", path=str(nested / f"{i}.json.meta"),
+                    document={"uuid": f"batch-{i}", "importer": "json"}) for i in range(64)]
+    state = folder / "state.json"
+    try:
+        report = run(exe, folder / "run", ["--open", str(prefab)], [
+            ready(1), wait(2, 1), action(3, "directory-checkpoint"),
+            *batch, action(5, "external-write", path=str(plist_meta), document={**meta, "subMetas": {}}),
+            action(6, "wait-directory-refresh", dxPreparing=True),
+            action(8, "preview-save", path=str(old)),
+            action(9, "external-write", path=str(plist_meta), document=changed),
+            action(10, "wait-directory-refresh", resourceEventsPending=True),
+            action(12, "external-remove", path=str(gate)), wait(13, 2),
+            action(15, "preview-save", path=str(updated)), action(16, "directory-checkpoint"),
+            action(17, "external-rename", source=str(nested), path=str(nested.with_name("Moved"))),
+            wait(18, 3), action(20, "preview-save", path=str(moved)),
+            action(21, "directory-checkpoint"), action(22, "save-session"),
+        ], state=state, extra_env={"PREFAB_TEST_DX_REFRESH_WAIT_FILE": str(gate.relative_to(ROOT))})
+    finally:
+        gate.unlink(missing_ok=True)
+    assert_events(report)
+    assert_color(old, HD_COLOR)
+    assert_color(updated, UPDATED_COLOR)
+    assert_color(moved, UPDATED_COLOR)
+    first, grouped, fallback = [e for e in report["events"] if e["op"] == "directory-checkpoint"]
+    assert grouped["dxDeferredBatches"] > first["dxDeferredBatches"], grouped
+    assert grouped["resourceRefreshes"] == first["resourceRefreshes"] + 1, grouped
+    assert grouped["dxParsedMetas"] == first["dxParsedMetas"] + 66, grouped
+    assert grouped["dxInventoryScans"] == first["dxInventoryScans"], grouped
+    assert fallback["dxInventoryScans"] > grouped["dxInventoryScans"], fallback
+    warm = folder / "warm.png"
+    report = run(exe, folder / "restart", ["--startup-shot"], [
+        ready(1), wait(2, 0), action(4, "preview-save", path=str(warm)),
+        action(6, "inspect", id=1), *click(9, "2:/_spriteFrame:choose"), wait(12, 0, "asset-choice:" + SPRITE),
+    ], state=state)
+    assert_events(report)
+    assert_color(warm, UPDATED_COLOR)
+    assert Path(report["picker"]["revealCurrent"]).parent.name == "Moved", report["picker"]
+    assert any(row["phase"] == "asset-cache-validated" and not row["changed"]
+               for row in report["workspaceLoads"]), report["workspaceLoads"]
+    print("PASS DX batched writes keep old pixels, publish once, reconcile directory rename and reuse disk cache")
+
+
 def mixed_session(exe, folder):
     old = legacy_project(folder / "Legacy")
+    for name in ("UIAtlas", "UIAtlas2", "Texture"):
+        (old.parent.parent / name).mkdir(exist_ok=True)
+    (folder / "Legacy/client/mui/UIAtlas2").mkdir()
     _, hd, png, sources = hd_project(folder / "HD")
     baseline = snapshot((hd, *sources, png))
     old_initial, hd_initial = folder / "old.png", folder / "hd.png"
@@ -256,6 +325,10 @@ def mixed_session(exe, folder):
     report = run(exe, folder / "restored", ["--startup-shot"], [
         ready(1, 2), wait(2, 0), action(4, "preview-save", path=str(hd_restored)),
         activate(5, 1), ready(6, 1), action(8, "preview-save", path=str(old_restored)),
+        wait(9, 0), action(10, "directory-checkpoint"),
+        action(11, "external-write", path=str(png.parent / "New.json.meta"),
+               document={"uuid": "mixed-delta", "importer": "json"}),
+        action(12, "wait-directory-refresh", dxParsedMetas=1), action(14, "directory-checkpoint"),
     ], state=state)
     assert_events(report)
     assert_open(pages(report)[1], old)
@@ -263,6 +336,10 @@ def mixed_session(exe, folder):
     assert any(load["workspace"] == 2 and load["phase"] == "document" for load in report["workspaceLoads"])
     assert_color(old_restored, LEGACY_COLOR)
     assert_color(hd_restored, HD_COLOR)
+    before, after = [e for e in report["events"] if e["op"] == "directory-checkpoint"]
+    revisions = lambda e: {row["id"]: row["resourceRevision"] for row in e["workspaces"]}
+    assert revisions(before)[1] == revisions(after)[1] and revisions(before)[2] < revisions(after)[2]
+    assert before["legacyInventoryScans"] == after["legacyInventoryScans"]
     assert baseline == snapshot((hd, *sources, png))
     print("PASS mixed project tabs, scene cache isolation, legacy save and session restore")
 
@@ -389,6 +466,7 @@ def main():
     print("Reports:", out, flush=True)
     open_and_refresh(args.exe.resolve(), out / "open")
     incremental_metadata(args.exe.resolve(), out / "delta")
+    batched_refresh(args.exe.resolve(), out / "batch")
     mixed_session(args.exe.resolve(), out / "session")
     index_wait_in_open_tab(args.exe.resolve(), out / "progress")
     external_reload_while_loading(args.exe.resolve(), out / "external_reload")
