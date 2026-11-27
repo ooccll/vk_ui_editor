@@ -19,6 +19,10 @@ void invalidateViewResourcePreview(WorkspaceState& view, bool keepPicker) {
     view.preview.previewTextRaster.reset();
     view.preview.visualProbeAtlas.reset();
     view.preview.visualProbeIndex.reset();
+    invalidateViewTexturePreview(view);
+}
+
+void invalidateViewTexturePreview(WorkspaceState& view) {
     if (view.preview.gpuPreview) view.preview.gpuPreview->invalidate();
     // A changed texture has no document dirty nodes to drive incremental rendering.
     view.preview.lastImage = pr::Image();

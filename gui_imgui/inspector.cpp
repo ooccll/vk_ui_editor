@@ -1,4 +1,5 @@
 #include "inspector.h"
+#include "directory_monitor.h"
 #include "component_materials.h"
 #include "inspector_visibility.h"
 #include "ui_widgets.h"
@@ -533,6 +534,24 @@ void Inspector::invalidateAssets(bool resumePicker) {
         }
     }
 }
+void Inspector::invalidateTextures(const std::set<std::string>& paths, const std::shared_ptr<const pr::AssetIndex>& index) {
+    std::lock_guard<std::mutex> lock(previewMutex_);
+    auto changed = [&](const std::string& uuid) {
+        if (!index) return true;
+        const auto* frame = index->resolveSpriteFrame(uuid);
+        return frame && paths.count(DirectoryMonitor::normalizeRoot(spriteTexturePath(*index, *frame)));
+    };
+    ++imageEpoch_;
+    if (changed(thumbnailInFlight_)) discardThumbnail_ = true;
+    for (auto it = thumbnails_.begin(); it != thumbnails_.end();)
+        if (changed(it->first)) it = thumbnails_.erase(it); else ++it;
+    if (previewInfo_.active && (previewIsFont_ || changed(previewUuid_))) {
+        ++previewInfo_.serial;
+        previewInfo_.loading = previewRequested_ = true;
+        imageWake_.notify_one();
+    }
+}
+
 void Inspector::reset() {
     finishTextEdit();
     referenceDrafts_.clear(); referenceIdentity_.clear(); referenceOpacityFocused_ = false; wheelSlider_ = false;
@@ -651,6 +670,7 @@ void Inspector::ensureImageWorker() {
     const std::string prefab = prefabPath_;
     imageWorker_ = std::thread([this, prefab] {
         std::string cachedPath;
+        uint64_t epoch = 0;
         pr::Image atlas;
         pr::GlyphEngine glyphs;
         for (;;) {
@@ -663,13 +683,14 @@ void Inspector::ensureImageWorker() {
                 std::unique_lock<std::mutex> lock(previewMutex_);
                 imageWake_.wait(lock, [this] { return imageStopped_ || previewRequested_ || !thumbnailQueue_.empty(); });
                 if (imageStopped_) return;
+                if (epoch != imageEpoch_) { cachedPath.clear(); epoch = imageEpoch_; }
                 preview = previewRequested_;
                 serial = previewInfo_.serial;
                 if (preview) {
                     uuid = previewUuid_; previewRequested_ = false;
                     font = previewIsFont_; settings = previewFontSettings_;
                 }
-                else { uuid = thumbnailQueue_.front(); thumbnailQueue_.pop_front(); thumbnailInFlight_ = uuid; }
+                else { uuid = thumbnailQueue_.front(); thumbnailQueue_.pop_front(); thumbnailInFlight_ = uuid; discardThumbnail_ = false; }
             }
             pr::Image image;
             std::string error;
@@ -698,6 +719,7 @@ void Inspector::ensureImageWorker() {
                 ++previewInfo_.serial;
             } else {
                 thumbnailInFlight_.clear();
+                if (discardThumbnail_) continue;
                 auto it = thumbnails_.find(uuid);
                 if (it == thumbnails_.end()) continue;
                 auto& t = it->second;

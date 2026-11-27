@@ -57,6 +57,7 @@ struct DirectoryMonitor::Impl {
         Channel directories;
         bool active = true;
         bool watching = false;
+        Changes changes;
         bool dirty = false;
         Time firstChange{};
         Time lastChange{};
@@ -78,7 +79,7 @@ struct DirectoryMonitor::Impl {
     std::vector<std::string> previousInputs;
     std::set<std::string> desired;
     std::set<std::string> explicitRequests;
-    std::set<std::string> ready;
+    std::map<std::string, Changes> ready;
     bool rootsChanged = false;
     bool stopping = false;
     // IOCP avoids the WaitForMultipleObjects limit when many roots are open.
@@ -104,9 +105,9 @@ struct DirectoryMonitor::Impl {
         fallbackWake.notify_one();
     }
 
-    void publish(const std::string& key) {
+    void publish(const std::string& key, const Changes& changes = {true, {}}) {
         std::lock_guard<std::mutex> lock(mutex);
-        if (desired.count(key)) ready.insert(key);
+        if (desired.count(key)) ready[key].merge(changes);
     }
 
     static void close(Channel& channel) {
@@ -151,6 +152,7 @@ struct DirectoryMonitor::Impl {
     void fail(Root& root, Time now) {
         close(root);
         root.dirty = false;
+        root.changes = {};
         root.retryAt = now + retryInterval;
         publish(root.key);
     }
@@ -190,25 +192,30 @@ struct DirectoryMonitor::Impl {
 
     // Malformed/overflowed buffers must request a full check, never silently
     // accept a partial set of events. The directory channel needs no stat calls.
-    bool relevant(const Channel& channel, DWORD bytes) const {
-        if (!bytes || bytes > channel.buffer.size()) return true;
+    Changes readChanges(const Channel& channel, DWORD bytes) const {
+        Changes changes;
+        if (!bytes || bytes > channel.buffer.size() || channel.directories) return {true, {}};
         std::size_t offset = 0;
         while (offset < bytes) {
             constexpr auto header = offsetof(FILE_NOTIFY_INFORMATION, FileName);
-            if (bytes - offset < header) return true;
+            if (bytes - offset < header) return {true, {}};
             const auto* event = reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(channel.buffer.data() + offset);
-            if (event->FileNameLength % sizeof(wchar_t) != 0 || event->FileNameLength > bytes - offset - header)
-                return true;
+            if (!event->FileNameLength || event->FileNameLength % sizeof(wchar_t) ||
+                event->FileNameLength > bytes - offset - header) return {true, {}};
             const auto length = event->FileNameLength / sizeof(wchar_t);
-            if (channel.directories || (mode == Mode::Resources
-                ? ::resourceName(event->FileName, length)
-                : endsWith(event->FileName, length, L".prefab"))) return true;
-            if (!event->NextEntryOffset) return false;
+            if (mode == Mode::Prefabs && endsWith(event->FileName, length, L".prefab")) return {true, {}};
+            if (mode == Mode::Resources && ::resourceName(event->FileName, length)) {
+                try {
+                    const auto relative = std::filesystem::path(std::wstring(event->FileName, length));
+                    changes.files.insert((std::filesystem::path(channel.root->path) / relative).generic_u8string());
+                } catch (const std::exception&) { return {true, {}}; }
+            }
+            if (!event->NextEntryOffset) return changes;
             if (event->NextEntryOffset < header + event->FileNameLength || event->NextEntryOffset >= bytes - offset ||
-                event->NextEntryOffset % alignof(DWORD) != 0) return true;
+                event->NextEntryOffset % alignof(DWORD) != 0) return {true, {}};
             offset += event->NextEntryOffset;
         }
-        return true;
+        return {true, {}};
     }
 
     void complete(Channel& channel, BOOL success, DWORD bytes) {
@@ -222,12 +229,15 @@ struct DirectoryMonitor::Impl {
             fail(root, now);
             return;
         }
-        const bool needsCheck = relevant(channel, bytes);
+        const auto changes = readChanges(channel, bytes);
         if (!arm(channel)) {
             fail(root, now);
             return;
         }
-        if (needsCheck) changed(root, now);
+        if (changes.full || !changes.files.empty()) {
+            root.changes.merge(changes);
+            changed(root, now);
+        }
     }
 
     bool commands() {
@@ -272,7 +282,7 @@ struct DirectoryMonitor::Impl {
                 if (!root.watching && !root.pending()) deadline = std::min(deadline, root.retryAt);
                 if (root.dirty) {
                     const auto due = std::min(root.lastChange + debounce, root.firstChange + maximumBatch);
-                    if (now >= due) { root.dirty = false; publish(root.key); }
+                    if (now >= due) { root.dirty = false; publish(root.key, root.changes); root.changes = {}; }
                     else deadline = std::min(deadline, due);
                 }
             }
@@ -363,11 +373,25 @@ void DirectoryMonitor::request(const std::string& root) {
     impl_->wake();
 }
 
+void DirectoryMonitor::Changes::merge(const Changes& other) {
+    if (full) return;
+    full = other.full;
+    if (!full) files.insert(other.files.begin(), other.files.end());
+    if (files.size() > 16384) full = true;
+    if (full) files.clear();
+}
+
+std::map<std::string, DirectoryMonitor::Changes> DirectoryMonitor::pollChanges() {
+    std::map<std::string, Changes> result;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    result.swap(impl_->ready);
+    for (auto it = result.begin(); it != result.end();)
+        if (!impl_->desired.count(it->first)) it = result.erase(it); else ++it;
+    return result;
+}
+
 std::vector<std::string> DirectoryMonitor::poll() {
     std::vector<std::string> result;
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    for (const auto& root : impl_->ready)
-        if (impl_->desired.count(root)) result.push_back(root);
-    impl_->ready.clear();
+    for (const auto& item : pollChanges()) result.push_back(item.first);
     return result;
 }

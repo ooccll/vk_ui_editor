@@ -117,6 +117,7 @@ public:
     void externalReloaded();
     bool flush(EditDocument& document);
     void reset();
+    void invalidateTextures(const std::set<std::string>& paths, const std::shared_ptr<const pr::AssetIndex>& index);
     void invalidateAssets(bool resumePicker = false);
     PreviewInfo previewInfo() const;
     bool takePreviewImage(uint64_t& serial, pr::Image& image);
@@ -270,6 +271,8 @@ private:
     struct Thumbnail : ThumbnailInfo { pr::Image image; uint64_t touched = 0; };
     std::thread imageWorker_;
     std::condition_variable imageWake_;
+    uint64_t imageEpoch_ = 0;
+    bool discardThumbnail_ = false;
     bool imageStopped_ = false;
     bool previewRequested_ = false;
     bool previewIsFont_ = false;

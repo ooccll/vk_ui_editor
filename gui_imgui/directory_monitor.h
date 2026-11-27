@@ -1,6 +1,8 @@
 #pragma once
 
 #include <memory>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -21,6 +23,12 @@ public:
     void setRoots(const std::vector<std::string>& roots);
     void request(const std::string& root);
     // Drains deduplicated requests for roots still present in setRoots().
+    struct Changes {
+        bool full = false;
+        std::set<std::string> files;
+        void merge(const Changes& other);
+    };
+    std::map<std::string, Changes> pollChanges();
     std::vector<std::string> poll();
 
 private:

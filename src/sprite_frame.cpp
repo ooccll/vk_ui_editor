@@ -155,12 +155,14 @@ void AtlasCache::prefetch(const std::vector<std::string>& texturePaths) {
         }
     }, /*minRowsPerThread=*/1);
     for (size_t i = 0; i < pending.size(); i++) {
+        usedTextures_.insert(pending[i]);
         if (!decoded[i].empty()) textures_.emplace(pending[i], std::move(decoded[i]));
     }
 }
 
 const Image* AtlasCache::getTextureImage(const std::string& texturePath) {
     if (texturePath.empty()) return nullptr;
+    usedTextures_.insert(texturePath);
     auto cached = textures_.find(texturePath);
     if (cached == textures_.end()) {
         Image texture;
@@ -175,6 +177,26 @@ const Image* AtlasCache::getTextureImage(const std::string& texturePath) {
         cached = textures_.emplace(texturePath, std::move(texture)).first;
     }
     return &cached->second;
+}
+
+void AtlasCache::releaseDecoded() {
+    textures_.clear();
+    surfaces_.clear();
+    surfaceBytes_ = 0;
+}
+
+bool AtlasCache::invalidateTextures(const std::function<bool(const std::string&)>& changed) {
+    bool used = false;
+    for (const auto& path : usedTextures_) {
+        if (!changed(path)) continue;
+        textures_.erase(path);
+        used = true;
+    }
+    if (used) {
+        surfaces_.clear();
+        surfaceBytes_ = 0;
+    }
+    return used;
 }
 
 bool AtlasCache::getSpriteImage(const SpriteMeta& info, Image& out) {

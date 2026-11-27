@@ -136,6 +136,7 @@ def open_and_refresh(exe, folder):
     report = run(exe, folder / "file", ["--open", str(prefab), "--game-font", "beiwei",
                                        "--game-font-directory", str(folder / "missing-fonts")], [
         ready(1), wait(2, 1), action(4, "preview-save", path=str(initial)),
+        action(5, "directory-checkpoint"),
         *tree_rename(6, "node:1", "HD edited"),
         action(17, "external-copy", source=str(source_copy), path=str(png)),
         wait(18, 2), action(20, "preview-save", path=str(updated)),
@@ -160,7 +161,9 @@ def open_and_refresh(exe, folder):
     assert_color(initial, HD_COLOR)
     assert_color(updated, UPDATED_COLOR)
     assert_color(edited, UPDATED_COLOR, present=False)
-    checkpoint = next(event for event in report["events"] if event["op"] == "directory-checkpoint")
+    before, checkpoint = [event for event in report["events"] if event["op"] == "directory-checkpoint"]
+    assert checkpoint["dxTextureBatches"] == before["dxTextureBatches"] + 1, checkpoint
+    assert checkpoint["dxInventoryScans"] == before["dxInventoryScans"], checkpoint
     assert checkpoint["atlasMetaSyncs"] == 0, checkpoint
     assert baseline == snapshot(sources)
     print("PASS HD absolute file, tree rename, undo/redo, saved edits and live junction refresh")

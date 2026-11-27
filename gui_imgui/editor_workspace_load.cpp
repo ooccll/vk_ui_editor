@@ -33,7 +33,7 @@ struct SnapshotLease {
     ~SnapshotLease() { if (retained) retained->fetch_sub(bytes); }
 };
 struct LoadTask {
-    uint64_t id = 0, generation = 0, resourceGeneration = 0, revision = 0, directoryGeneration = 0, searchGeneration = 0;
+    uint64_t id = 0, generation = 0, resourceRevision = 0, resourceGeneration = 0, revision = 0, directoryGeneration = 0, searchGeneration = 0;
     std::atomic<bool> cancelled{false};
     std::atomic<bool> foreground{false};
     std::atomic<WorkspaceLoadPhase> phase{WorkspaceLoadPhase::Queued};
@@ -240,7 +240,7 @@ void preparePixels(LoadTask& task) {
         // Recorded packets own every upload pixel; a CPU fallback owns lastImage.
         // Do not retain a second decoded atlas (textures_ was not in surfaceBytes).
         if (task.packet || p.visualProbeAtlas->cacheBytes() > kPreparationBudget / 2)
-            p.visualProbeAtlas = std::make_unique<pr::AtlasCache>(*p.visualProbeIndex);
+            p.visualProbeAtlas->releaseDecoded();
     }
     task.bytes = sizeof(LoadTask) + sizeof(WorkspaceState);
     task.bytes += task.packet ? GpuPreview::preparedBytes(*task.packet) : p.lastImage.pixels.capacity();
@@ -423,6 +423,7 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
     task->retryWithCheckedAssets = task->startup && st.loading.retryWithCheckedAssets;
     task->snapshotRetained = impl_->snapshotRetained;
     task->id = st.workspaceId; task->generation = ++st.loading.generation;
+    task->resourceRevision = st.loading.resourceRevision;
     task->resourceGeneration = pr::AssetIndex::cacheGeneration();
     task->previewOnly = previewOnly;
     task->path = previewOnly ? st.loading.previewPath : st.pendingRestore;
@@ -501,6 +502,7 @@ void WorkspaceLoader::request(Application& app, WorkspaceState& st, bool foregro
 }
 
 static bool taskCurrent(Application& app, const WorkspaceState& st, const LoadTask& task) {
+    if (task.resourceRevision != st.loading.resourceRevision) return false;
     if (task.gameFontGeneration != app.gameFontGeneration) return false;
     const auto& path = task.previewOnly ? st.loading.previewPath : st.pendingRestore;
     if (st.loading.generation != task.generation || path != task.path || st.prefabRoot != task.root ||

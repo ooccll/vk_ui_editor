@@ -1,6 +1,7 @@
 #pragma once
 #include "editor_types.h"
 namespace editor {
+void invalidateViewTexturePreview(WorkspaceState& view);
 void invalidateViewResourcePreview(WorkspaceState& view, bool keepPicker = false);
 void invalidateResourcePreviews(Application& app, WorkspaceState& fallback, bool keepActivePicker = false);
 void releaseTexture(WorkspaceState& st);
