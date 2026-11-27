@@ -674,7 +674,7 @@ python tests/fontinfo_parity.py --exe prefab_preview_c++.exe ^
 
 比较 C++ `fontinfo` 与 Python `slice_exporter._collect_font_info`。
 `localizedName`/`displayName`/`family` 允许「乱码等价」（参考实现的 PowerShell 输出编码
-随控制台代码页漂移，见 `doc/STAGE2_slice_exporter.md` 第 4.1 节），该情况会**计数上报**。
+随控制台代码页漂移，见 `doc/archive/STAGE2_slice_exporter.md` 第 4.1 节），该情况会**计数上报**。
 
 ## gui_kwfilter_parity.py — 阶段 4 GUI 结构/功能关键词过滤对拍
 

@@ -36,7 +36,7 @@ def mojibake_variants(value):
     return {v for v in out if v and v != value}
 
 
-# 这些字段由 PowerShell 的输出编码决定，参考实现可能得到乱码（见 doc/STAGE2_slice_exporter.md）
+# 这些字段由 PowerShell 的输出编码决定，参考实现可能得到乱码（见 doc/archive/STAGE2_slice_exporter.md）
 CODEPAGE_SENSITIVE = ("localizedName", "displayName", "family",
                       "localizedNameCandidate")
 

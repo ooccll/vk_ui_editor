@@ -1,13 +1,13 @@
 # 阶段 4：ImGui 前端（`gui_imgui/`）实现与验收
 
 本文件汇总阶段 4（GUI 前端）**已完成的范围、与原版的明示差异、验证证据与已知缺口**。
-逐轮的详细记录见 `doc/IMPLEMENTATION_PLAN.md` 第 11.12–11.24 节；使用说明见 `gui_imgui/README.md`。
+逐轮的详细记录见 `doc/archive/IMPLEMENTATION_PLAN.md` 第 11.12–11.24 节；使用说明见 `gui_imgui/README.md`。
 
 ---
 
 ## 1. 选型与架构
 
-- **Dear ImGui（Win32 + Direct3D 11）**，弃 Qt（对比与证据见 `doc/STAGE4_single_exe_feasibility.md`）。
+- **Dear ImGui（Win32 + Direct3D 11）**，弃 Qt（对比与证据见 `doc/archive/STAGE4_single_exe_feasibility.md`）。
 - **与内核同工具链**（zig c++，MSVC ABI）→ 内核源码**进程内静态链入**，单个 exe、零第三方 DLL。
 - 渲染路径不经 CLI、不落中间 PNG：
   `loadPrefabTree → preparePrefabLayout →（可选 injectDynamicWidgetsRecursive）→ AssetIndex::forPrefab

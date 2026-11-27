@@ -18,7 +18,7 @@
 namespace pr {
 namespace {
 
-// ---- numpy float32 归约口径（见 doc/STAGE2_screenshot_structure.md 的取证）----
+// ---- numpy float32 归约口径（见 doc/archive/STAGE2_screenshot_structure.md 的取证）----
 // 1-D 连续：n<8 顺序累加；8..128 八路展开 + 树形合并；>128 在 n/2 向下取整到 8 的倍数处二分。
 // 轴 0（跨行、内存上跨步）归约：顺序单累加器。
 float npPairwise8(const float* a, size_t n) {
