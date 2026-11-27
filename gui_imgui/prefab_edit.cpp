@@ -1,6 +1,7 @@
 #include "prefab_edit.h"
 #include "component_materials.h"
 #include "collider_creation.h"
+#include "dx_button.h"
 #include "inspector_schema_data.h"
 #include "inspector_order_data.h"
 #include "cocos_clipboard.h"
@@ -1420,6 +1421,7 @@ std::vector<Property> properties(const ordered_json& o, PropertyList list, bool 
         out.push_back(std::move(p));
     }
     applyDisplayOrder(t, out, list);
+    if (t == "cc.Button") dxbutton::addProperties(out, dxProject);
     return out;
 }
 Property propertyFor(const ordered_json& o, const std::string& key, bool dxProject) {
@@ -1563,12 +1565,12 @@ bool EditDocument::isDxProject() const {
 std::vector<Property> EditDocument::listProperties(int id, PropertyList list) const {
     if (!validObject(id)) return {};
     const auto& object = doc.arr[id];
-    return properties(object, list, objectType(object) == kSpriteExtType && isDxProject());
+    return properties(object, list, (objectType(object) == kSpriteExtType || objectType(object) == "cc.Button") && isDxProject());
 }
 Property EditDocument::describeProperty(int id, const std::string& key) const {
     if (!validObject(id)) return {};
     const auto& object = doc.arr[id];
-    return propertyFor(object, key, objectType(object) == kSpriteExtType && isDxProject());
+    return propertyFor(object, key, (objectType(object) == kSpriteExtType || objectType(object) == "cc.Button") && isDxProject());
 }
 void EditDocument::setUntitledPrefabDirectory(const fs::path& dir) {
     untitledPrefabDirectory_ = dir;
@@ -1755,6 +1757,37 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
                 n = parentNodeId(doc.arr, n); if (n == ref) { ancestor = true; break; }
             }
             if (!ancestor) return "Widget Target 必须是当前节点的祖先";
+        }
+    }
+    if (objectType(o) == "cc.Button" && isDxProject()) {
+        if (property.name == "labelTransTarget") {
+            const int target = refId(v);
+            if (!v.is_null()) {
+                auto message = dxbutton::referenceError(doc.arr, id, property.name, target);
+                if (!message.empty()) return message;
+                for (const auto& s : dxbutton::states) if (!before.is_null() && o.value(s.scheme, -1) >= 0) {
+                    message = dxbutton::schemeTargetError(doc.arr, id, target);
+                    if (!message.empty()) return message;
+                    break;
+                }
+            }
+            if (v.is_null() || before.is_null()) {
+                for (const auto& s : dxbutton::states) {
+                    if (o.contains(s.scheme)) o[s.scheme] = -1;
+                    if (o.contains(s.color)) o[s.color] = {{"__type__", "cc.Color"}, {"r",255},{"g",255},{"b",255},{"a",255}};
+                }
+            }
+        }
+        if (dxbutton::schemeField(property.name) && v != -1) {
+            auto message = dxbutton::schemeTargetError(doc.arr, id, refId(o.value("labelTransTarget", ordered_json{})));
+            if (!message.empty()) return message;
+            const auto path = isUntitled() ? untitledPrefabDirectory_ : doc.path;
+            const auto root = pr::hdProductUiRoot(pr::hdProjectRoot(path.u8string()));
+            if (root.empty()) return "未设置 DX 资源目录";
+            const auto choices = dxbutton::fontChoices(u8path(root) / "Scheme/Elem/Font.ini", message);
+            if (!message.empty()) return message;
+            if (std::none_of(choices.begin(), choices.end(), [&](const auto& entry){ return entry == v; }))
+                return "字体方案已不存在";
         }
     }
     if (k == "@position" || k == "@scale" || k == "@rotation") {

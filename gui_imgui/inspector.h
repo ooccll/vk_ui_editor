@@ -295,6 +295,13 @@ private:
     std::string prefabPath_;
     std::string groupProject_;
     bool isDx_ = false;
+    fs::path dxResources_, schemeFile_;
+    fs::file_time_type schemeRevision_{};
+    ordered_json schemeChoices_;
+    std::string schemeError_;
+    double nextSchemeCheck_ = 0;
+    bool dxButtonGroup(int id, const Property& property);
+    void drawDxTargetLabel(int id, int depth, const Property& property);
     ordered_json groups_;
     int drawnNode_ = -1;
     float scale_ = 1;

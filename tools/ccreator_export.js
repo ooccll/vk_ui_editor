@@ -245,6 +245,26 @@ function convert(project, prefab, defaults, resources, database) {
       if (name === 'fs') return safeFs;
       if (name === 'path') return path;
       if (name === 'fire-fs') return {ensureDirSync() {}, readFileSync: safeFs.readFileSync, statSync: safeFs.statSync};
+      if (name === 'iconv-lite' && filename === path.resolve(packages, 'font-scheme-editor/lib/tables.js')) {
+        // DX font tables can be GB18030. The original parser verifies a byte-for-byte round trip.
+        const installed = path.join(path.dirname(process.execPath), 'node_modules/npm/node_modules/iconv-lite');
+        if (fs.existsSync(installed)) {
+          const codec = require(installed);
+          return {decode: codec.decode, encode: codec.encode};
+        }
+        return {
+          decode: bytes => new TextDecoder('gb18030', {fatal:true}).decode(bytes),
+          encode(text) {
+            const script = '[Console]::InputEncoding=[Text.Encoding]::UTF8;' +
+              '$s=[Console]::In.ReadToEnd();$b=[Text.Encoding]::GetEncoding(54936).GetBytes($s);' +
+              '[Console]::Write([Convert]::ToBase64String($b))';
+            const encoded = cp.spawnSync('powershell.exe', ['-NoProfile','-NonInteractive','-Command',script],
+              {input:text, encoding:'utf8', windowsHide:true, timeout:10000, maxBuffer:8*1024*1024});
+            if (encoded.status !== 0) throw Error('无法校验 GB18030 字体表编码');
+            return Buffer.from(encoded.stdout, 'base64');
+          }
+        };
+      }
       if (name === 'util') return {TextDecoder: require('util').TextDecoder};
       if (name === 'crypto') return {createHash: crypto.createHash};
       if (!name.startsWith('.')) throw Error('转换器依赖不受支持：' + name);

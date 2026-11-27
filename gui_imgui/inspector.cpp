@@ -1,6 +1,7 @@
 #include "inspector.h"
 #include "directory_monitor.h"
 #include "component_materials.h"
+#include "dx_button.h"
 #include "inspector_visibility.h"
 #include "ui_widgets.h"
 #include "imgui_internal.h"
@@ -1354,6 +1355,21 @@ bool Inspector::flush(EditDocument& document) {
     forgetRemovedObjects(document.removedObjects);
     bool ok = true;
     for (const auto& a : actions_) {
+        if (isDx_ && document.validObject(a.id) && objectType(document.doc.arr[a.id]) == "cc.Button" &&
+            a.path.size() > 1 && dxbutton::schemeField(a.path.substr(1)) && a.value != -1) {
+            const int target = refId(document.value(a.id, "/labelTransTarget"));
+            const auto& objects = document.doc.arr;
+            const int label = dxbutton::component(objects, target, "cc.Label");
+            const int ext = dxbutton::component(objects, target, "cc.LabelExt");
+            if (label >= 0 && (ext < 0 || !objects[ext].value("_enabled",true) || objects[ext].value("fontSchemeId",-1) < 0)) {
+                auto index = displayIndex_.lock();
+                if (!index) index = pr::AssetIndex::forPrefab(prefabPath_);
+                const auto file = objects[label].value("_N$file", ordered_json{});
+                if (!file.is_object() || !index || lower(u8path(index->resolvePath(file.value("__uuid__", ""))).extension().u8string()) != ".ttf") {
+                    error = "TargetLabel 的字体引用必须是可解析的 TTF"; ok = false; continue;
+                }
+            }
+        }
         if (a.textFontPreset) {
             const auto e = document.applyAtomic([&](EditDocument& next) -> std::string {
                 if (!next.validObject(a.id) || !textComponentType(objectType(next.doc.arr[a.id])))
@@ -1906,6 +1922,10 @@ std::vector<int> Inspector::nodeReferenceCandidates(int id, const Property& p, i
                  document_->validObject(parent) && visited.insert(parent).second;
                  parent = parentNodeId(document_->doc.arr, parent)) if (parent == node) return {node};
             reason = "Widget Target 必须是当前节点的祖先"; return {};
+        }
+        if (isDx_ && objectType(document_->doc.arr[id]) == "cc.Button") {
+            reason = dxbutton::referenceError(document_->doc.arr, id, p.name, node);
+            if (!reason.empty()) return {};
         }
         return {node};
     }
@@ -2880,6 +2900,45 @@ void Inspector::drawLabelExtWritingProperties(int id, int depth) {
     draw(overflow, "verticalOverflow");
 }
 
+bool Inspector::dxButtonGroup(int id, const Property& p) {
+    const auto path = "/" + p.key, key = fieldId(id, path);
+    ImGui::PushID(key.c_str());
+    ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
+    ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+    const bool open = ImGui::TreeNodeEx(p.label.c_str(), ImGuiTreeNodeFlags_NoTreePushOnOpen);
+    record(key + ":expand"); propertyLabels[key + ":label"] = p.label;
+    ImGui::TableSetColumnIndex(1);
+    const auto value = propertyValue(document_->doc.arr[id], p);
+    if (p.type == "cc.Node") drawNodeReference(id, path, p, value, displayPath(referenceName(value)));
+    else drawScalar(id, path, p, value);
+    ImGui::PopID();
+    return open;
+}
+
+void Inspector::drawDxTargetLabel(int id, int depth, const Property& p) {
+    if (!dxButtonGroup(id, p)) return;
+    const auto& owner = document_->doc.arr[id];
+    const int target = refId(propertyValue(owner, p));
+    if (!document_->validObject(target)) return;
+    const auto file = dxResources_ / "Scheme/Elem/Font.ini";
+    if (file != schemeFile_ || ImGui::GetTime() >= nextSchemeCheck_) {
+        std::error_code ec;
+        const auto revision = fs::last_write_time(file, ec);
+        if (file != schemeFile_ || revision != schemeRevision_ || !schemeChoices_.is_object()) {
+            schemeError_.clear();
+            schemeChoices_ = dxbutton::fontChoices(file, schemeError_);
+            schemeFile_ = file; schemeRevision_ = revision;
+        }
+        nextSchemeCheck_ = ImGui::GetTime() + 1;
+    }
+    if (!schemeError_.empty()) { ImGui::TableNextRow(); ImGui::TableSetColumnIndex(1); ImGui::TextWrapped("%s", schemeError_.c_str()); }
+    for (const auto& state : dxbutton::states) {
+        auto scheme = dxbutton::field(state.scheme, state.name, "Integer", -1);
+        scheme.enums = schemeChoices_;
+        drawValue(id, "/" + scheme.key, scheme, propertyValue(owner, scheme), depth + 1);
+    }
+}
+
 void Inspector::drawProperties(int id, int depth) {
     if (!document_->validObject(id)) return;
     const auto& o = document_->doc.arr[id];
@@ -2905,6 +2964,10 @@ void Inspector::drawProperties(int id, int depth) {
     bool layoutPaddingHeader = false;
     for (auto& p : fields) {
         if (type == "cc.LabelExt" && isLabelExtWritingProperty(p.name)) continue;
+        if (isDx_ && type == "cc.Button") {
+            if (p.name == "labelTransTarget") { drawDxTargetLabel(id, depth, p); continue; }
+            if (dxbutton::schemeField(p.name)) continue;
+        }
         if (!layoutPropertyVisible(o, p)) continue;
         if (type == "cc.Node") {
             if (p.name == "skewX") { drawSkew(id, depth); continue; }
@@ -3440,6 +3503,8 @@ void Inspector::legacyReferencePicker() {
                  n = parentNodeId(document_->doc.arr, n)) allowedTargets.insert(n);
         }
         auto canSelectNode = [&](int id) {
+            if (isDx_ && objectType(document_->doc.arr[picker_.id]) == "cc.Button" &&
+                !dxbutton::referenceError(document_->doc.arr, picker_.id, picker_.property.name, id).empty()) return false;
             return (expected.empty() || expected == "cc.Node") &&
                 (!widgetTarget || allowedTargets.count(id) != 0);
         };
@@ -4373,6 +4438,7 @@ void Inspector::draw(EditDocument& document, int nodeId, const std::string& pref
     const auto detectedPaths = displayIndex ? pr::ProjectPaths{} : pr::detectProjectPaths(prefabPath);
     const auto& paths = displayIndex ? displayIndex->paths() : detectedPaths;
     isDx_ = paths.isHd;
+    dxResources_ = u8path(paths.productUiRoot);
     const auto& project = paths.projectRoot;
     if (catalog_ && catalogProject_ != project) invalidateAssets();
     if (project != groupProject_) {

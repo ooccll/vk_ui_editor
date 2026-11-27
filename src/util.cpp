@@ -188,6 +188,22 @@ std::string hdProjectRoot(const std::string& path) {
     return owner.empty() ? std::string() : canonicalOrNormal(owner).u8string();
 }
 
+bool readDxTableText(const fs::path& file, std::string& text, std::string& error) {
+    if (!readFileBin(file, text, error)) return false;
+    if (text.compare(0, 3, "\xef\xbb\xbf") == 0) text.erase(0, 3);
+#ifdef _WIN32
+    if (!text.empty() && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), nullptr, 0)) {
+        const int count = MultiByteToWideChar(54936, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), nullptr, 0);
+        if (!count) { error = "无法解码 " + file.u8string(); return false; }
+        std::wstring wide(count, L'\0');
+        MultiByteToWideChar(54936, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), wide.data(), count);
+        text.resize(WideCharToMultiByte(CP_UTF8, 0, wide.data(), count, nullptr, 0, nullptr, nullptr));
+        WideCharToMultiByte(CP_UTF8, 0, wide.data(), count, text.data(), int(text.size()), nullptr, nullptr);
+    }
+#endif
+    return true;
+}
+
 std::string hdProductUiRoot(const std::string& projectRoot) {
     if (projectRoot.empty()) return {};
     const auto project = u8path(projectRoot);
