@@ -106,11 +106,52 @@ def test_sfx():
     assert report["document"] == invalid and before == after and not report["dirty"]
 
 
+def test_tips():
+    toggle = "2:/buttonTipsEnabled"
+    key = "2:/buttonTipsKey"
+    position = "2:/buttonTipsPosition"
+    start = hover_click(5,toggle) + [act(10,"scroll",y=1500)]
+    actions = start + ui.text_edit(15,"2:/buttonTipsText","手填提示",enter=False)
+    actions += hover_click(25,position) + hover_click(33,position+":option:按方向") + [act(38,"scroll",y=2500)]
+    actions += ui.text_edit(45,"2:/buttonTipsOffsetX","12") + [act(56,"save")]
+    report, _, after = run("tips_manual",actions)
+    manual = json.loads(after)
+    assert manual[2]["buttonTipsText"] == "手填提示" and manual[2]["buttonTipsOffsetX"] == 12, manual[2]
+    if NATIVE:
+        tips = export_binary(manual,"tips")
+        assert tips["content"] == "手填提示" and tips["offsetX"] == 12 and tips["position"] == 0, tips
+    actions = [act(3,"scroll",y=1450)] + hover_click(8,key+":choose") + hover_click(17,key+":entry:Register")
+    actions += [act(24,"undo"),act(26,"tree-checkpoint"),act(30,"redo"),act(34,"save")]
+    report, _, after = run("tips_localized",actions,manual)
+    before_binding = next(e["document"][2] for e in report["events"] if e["op"]=="tree-checkpoint")
+    assert "buttonTipsKey" not in before_binding and "buttonTipsTable" not in before_binding
+    localized = json.loads(after)
+    assert localized[2]["buttonTipsKey"] == "Register" and localized[2]["buttonTipsTable"] == "Scheme/Case/string_ui.txt"
+    report, _, _ = run("tips_reopen",data=localized)
+    assert report["propertyLabels"][key+":content"]=="注册\n账号"
+    if NATIVE:
+        tips = export_binary(localized,"tips")
+        assert tips["content"] == "注册\n账号" and tips["textRef"]["key"]=="Register", tips
+    actions = [act(3,"scroll",y=1450)] + hover_click(8,key+":clear") + [act(17,"save")]
+    report, _, after = run("tips_clear",actions,localized)
+    assert json.loads(after)[2]["buttonTipsKey"] == "" and json.loads(after)[2]["buttonTipsText"]=="手填提示"
+    full = fixture()
+    full[2]["buttonTipsEnabled"] = True
+    for i in range(5):
+        full[3]["_components"].append(ui.ref(len(full)))
+        full.append({"__type__":"cc.Localization","node":ui.ref(3),"key":"existing",
+                     "tablePath":f"Scheme/Case/string_{i}.txt","_enabled":True})
+    actions = [act(3,"scroll",y=1450)] + hover_click(8,key+":choose") + hover_click(17,key+":entry:Register")
+    report, before, after = run("tips_table_limit",actions,full)
+    assert "5" in report["error"] and report["document"] == full and before == after
+
+
 def main():
     global EXE, NATIVE
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ui.ROOT / "gui_imgui/build/vk_ui_editor_debug.exe")
     parser.add_argument("--creator-project", type=Path, help="Use this DX project's original exporter and FlatBuffers schema")
+    parser.add_argument("--stage", choices=["label","sfx","tips"], help="Run one stage of the integration")
     args = parser.parse_args()
     NATIVE = args.creator_project
     EXE = args.exe.resolve()
@@ -129,6 +170,9 @@ def main():
         schemes.write_bytes("[7]\r\nName=标题\r\nFontID=0\r\nColor=white\r\n".encode("gb18030"))
         (schemes.parent / "fontlist.ini").write_text("[0]\nName=Caption\nFile=Fonts/Caption.ttf\nSize=16\n")
         (schemes.parent / "Color.txt").write_text("white 255 255 255\nblack 0 0 0\n")
+        strings = resources / "Scheme/Case/string_ui.txt"
+        strings.parent.mkdir(parents=True)
+        strings.write_bytes("ID\tLength\tString\r\nRegister\t0\t注册\\n账号\r\n".encode("gb18030"))
         fonts = resources / "Fonts"
         fonts.mkdir()
         shutil.copyfile(Path(os.environ["WINDIR"]) / "Fonts/arial.ttf", fonts / "Caption.ttf")
@@ -140,8 +184,9 @@ def main():
             engine = ui.PROJECT.parent / "engine"
             engine.mkdir()
             (engine / "package.json").write_text('{"version":"2.4.9"}')
-        test_label()
-        test_sfx()
+        for name, test in (("label",test_label),("sfx",test_sfx),("tips",test_tips)):
+            if args.stage in (None,name):
+                test()
 
 
 if __name__ == "__main__":

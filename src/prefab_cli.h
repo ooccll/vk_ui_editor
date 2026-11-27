@@ -47,6 +47,7 @@ fs::path resolvePrefabPath(const std::string& raw);
 namespace pr {
 // Finds the HD Creator project owning a path, including a destination that does not yet exist.
 std::string hdProjectRoot(const std::string& path);
+bool decodeDxTableText(std::string& bytes, std::string& error);
 bool readDxTableText(const fs::path& file, std::string& text, std::string& error);
 std::string hdProductUiRoot(const std::string& projectRoot);
 }

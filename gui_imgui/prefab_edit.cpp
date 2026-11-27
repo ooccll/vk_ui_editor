@@ -1,7 +1,7 @@
 #include "prefab_edit.h"
 #include "component_materials.h"
 #include "collider_creation.h"
-#include "dx_button.h"
+#include "dx_button_tips.h"
 #include "inspector_schema_data.h"
 #include "inspector_order_data.h"
 #include "cocos_clipboard.h"
@@ -1760,6 +1760,12 @@ std::string EditDocument::setProperty(int id, const Property& p, const ordered_j
         }
     }
     if (objectType(o) == "cc.Button" && isDxProject()) {
+        if ((property.name == "buttonTipsEnabled" && v == true) ||
+            (property.name == "buttonTipsTable" && o.value("buttonTipsEnabled",false))) {
+            const auto table = property.name == "buttonTipsTable" ? v.get<std::string>() : o.value("buttonTipsTable","");
+            const auto message = dxbutton::tableLimit(doc.arr,id,table);
+            if (!message.empty()) return message;
+        }
         if ((dxbutton::effectField(property.name) && !v.is_null()) || (property.name == "buttonSFXEnabled" && v == true)) {
             for (const auto& s : dxbutton::states) {
                 if (dxbutton::effectField(property.name) && property.name != s.effect) continue;

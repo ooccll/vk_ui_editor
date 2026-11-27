@@ -1355,6 +1355,15 @@ bool Inspector::flush(EditDocument& document) {
     forgetRemovedObjects(document.removedObjects);
     bool ok = true;
     for (const auto& a : actions_) {
+        if (a.path == "@dxTipsBinding") {
+            const auto message = document.applyAtomic([&](EditDocument& next) {
+                auto e = next.set(a.id, "/buttonTipsTable", a.value.at(0));
+                return e.empty() ? next.set(a.id, "/buttonTipsKey", a.value.at(1)) : e;
+            });
+            if (!message.empty()) { ok=false; error=message; }
+            else error.clear();
+            continue;
+        }
         if (isDx_ && document.validObject(a.id) && objectType(document.doc.arr[a.id]) == "cc.Button" &&
             a.path.size() > 1 && dxbutton::schemeField(a.path.substr(1)) && a.value != -1) {
             const int target = refId(document.value(a.id, "/labelTransTarget"));
@@ -2915,6 +2924,83 @@ bool Inspector::dxButtonGroup(int id, const Property& p) {
     return open;
 }
 
+void Inspector::drawDxTipsBinding(int id) {
+    const auto& button = document_->doc.arr[id];
+    const auto table = button.value("buttonTipsTable",""), key = button.value("buttonTipsKey","");
+    const auto control = fieldId(id,"/buttonTipsKey");
+    ImGui::PushID(control.c_str());
+    ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("多语言");
+    ImGui::TableSetColumnIndex(1);
+    if (ImGui::Button((key.empty() ? "选择词条" : key.c_str()))) {
+        tipsTables_.clear(); tipsSearch_[0]=0;
+        std::error_code ec;
+        if (!dxResources_.empty()) {
+            for (fs::directory_iterator it(dxResources_/"Scheme/Case",ec), end; !ec && it!=end; it.increment(ec)) {
+                const auto name=it->path().filename().u8string();
+                if (dxbutton::tableName(name) && it->is_regular_file(ec)) tipsTables_.push_back("Scheme/Case/"+name);
+            }
+        }
+        std::sort(tipsTables_.begin(),tipsTables_.end());
+        pendingTipsTable_=table.empty() && !tipsTables_.empty() ? tipsTables_.front() : table;
+        ImGui::OpenPopup("词条选择");
+    }
+    record(control+":choose");
+    if (!table.empty() || !key.empty()) {
+        ImGui::SameLine(); if (ImGui::SmallButton("清除")) queue(id,"@dxTipsBinding",ordered_json::array({"",""}));
+        record(control+":clear");
+    }
+    if (!table.empty() && !key.empty()) {
+        boundTips_.read(dxResources_,table,ImGui::GetTime());
+        const auto found=boundTips_.entries.find(key);
+        const auto content=found!=boundTips_.entries.end() ? found->second : boundTips_.error.empty() ? "未找到词条" : boundTips_.error;
+        ImGui::TextDisabled("%s",table.c_str()); ImGui::TextWrapped("%s",content.c_str());
+        propertyLabels[control+":content"]=content;
+    }
+    ImGui::SetNextWindowSize(ImVec2(530*scale_,390*scale_),ImGuiCond_Appearing);
+    if (ImGui::BeginPopup("词条选择")) {
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##table",pendingTipsTable_.c_str())) {
+            for (const auto& name:tipsTables_) {
+                if (ImGui::Selectable(name.c_str(),name==pendingTipsTable_)) pendingTipsTable_=name;
+                record(control+":table:"+name);
+            }
+            ImGui::EndCombo();
+        }
+        record(control+":tables");
+        ImGui::SetNextItemWidth(-1); ImGui::InputTextWithHint("##search","搜索 Key 或文案",tipsSearch_,sizeof(tipsSearch_));
+        if (pendingTipsTable_.empty()) ImGui::TextDisabled("未找到字符串表");
+        else {
+            pickerTips_.read(dxResources_,pendingTipsTable_,ImGui::GetTime());
+            if (!pickerTips_.error.empty()) ImGui::TextWrapped("%s",pickerTips_.error.c_str());
+            ImGui::BeginChild("词条",ImVec2(0,0));
+            std::vector<const decltype(pickerTips_.entries)::value_type*> matches;
+            for (const auto& row : pickerTips_.entries) {
+                if (!tipsSearch_[0] || row.first.find(tipsSearch_) != std::string::npos ||
+                    row.second.find(tipsSearch_) != std::string::npos) matches.push_back(&row);
+            }
+            ImGuiListClipper clipper;
+            clipper.Begin(static_cast<int>(matches.size()));
+            while (clipper.Step()) for (int i=clipper.DisplayStart; i<clipper.DisplayEnd; ++i) {
+                const auto& [entry,content] = *matches[i];
+                ImGui::PushID(entry.c_str());
+                if (ImGui::Selectable("##entry",entry==key && pendingTipsTable_==table)) {
+                    queue(id,"@dxTipsBinding",ordered_json::array({pendingTipsTable_,entry}));
+                    ImGui::CloseCurrentPopup();
+                }
+                if (ImGui::IsItemVisible()) {
+                    record(control+":entry:"+entry);
+                    const auto pos=ImGui::GetItemRectMin();
+                    ImGui::GetWindowDrawList()->AddText(pos,ImGui::GetColorU32(ImGuiCol_Text), (entry+"    "+content.substr(0,content.find('\n'))).c_str());
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndChild();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+}
+
 void Inspector::drawDxTargetLabel(int id, int depth, const Property& p) {
     if (!dxButtonGroup(id, p)) return;
     const auto& owner = document_->doc.arr[id];
@@ -2975,7 +3061,21 @@ void Inspector::drawProperties(int id, int depth) {
                 }
                 continue;
             }
-            if (dxbutton::schemeField(p.name) || dxbutton::effectField(p.name)) continue;
+            if (p.name == "buttonTipsEnabled") {
+                if (dxButtonGroup(id,p) && propertyValue(o,p) == true) {
+                    drawDxTipsBinding(id);
+                    for (const auto& child : fields) {
+                        if (child.name.rfind("buttonTips",0) != 0 || child.name == p.name ||
+                            child.name == "buttonTipsTable" || child.name == "buttonTipsKey") continue;
+                        if (child.name == "buttonTipsText" && !o.value("buttonTipsTable","").empty() && !o.value("buttonTipsKey","").empty()) continue;
+                        if ((child.name=="buttonTipsAlignment" || child.name.rfind("buttonTipsOffset",0)==0) &&
+                            o.value("buttonTipsPosition",1)!=0) continue;
+                        drawValue(id,"/"+child.key,child,propertyValue(o,child),depth+1);
+                    }
+                }
+                continue;
+            }
+            if (p.name.rfind("buttonTips",0)==0 || dxbutton::schemeField(p.name) || dxbutton::effectField(p.name)) continue;
         }
         if (!layoutPropertyVisible(o, p)) continue;
         if (type == "cc.Node") {

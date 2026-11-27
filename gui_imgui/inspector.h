@@ -1,5 +1,6 @@
 #pragma once
 #include "prefab_edit.h"
+#include "dx_button_tips.h"
 #include "node_drag.h"
 #include "inspector_labels.h"
 #include "imgui.h"
@@ -301,6 +302,11 @@ private:
     std::string schemeError_;
     double nextSchemeCheck_ = 0;
     bool dxButtonGroup(int id, const Property& property);
+    dxbutton::TipsTable boundTips_, pickerTips_;
+    std::vector<std::string> tipsTables_;
+    std::string pendingTipsTable_;
+    char tipsSearch_[160]{};
+    void drawDxTipsBinding(int id);
     void drawDxTargetLabel(int id, int depth, const Property& property);
     ordered_json groups_;
     int drawnNode_ = -1;

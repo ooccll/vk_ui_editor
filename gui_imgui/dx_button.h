@@ -31,6 +31,7 @@ inline bool effectField(const std::string& key) {
 inline void addProperties(std::vector<Property>& fields, bool dx) {
     // Remove raw fallback rows even on older files. Their editor depends on the project.
     fields.erase(std::remove_if(fields.begin(), fields.end(), [](const Property& p) {
+        if (p.name.rfind("buttonTips",0) == 0) return true;
         if (p.name == "buttonSFXEnabled" || effectField(p.name)) return true;
         if (p.name == "labelTransTarget" || schemeField(p.name)) return true;
         for (const auto& s : states) if (p.name == s.color) return true;
@@ -48,6 +49,20 @@ inline void addProperties(std::vector<Property>& fields, bool dx) {
     fields.insert(click, text.begin(), text.end());
     fields.push_back(field("buttonSFXEnabled", "SFX", "Boolean", false));
     for (const auto& s : states) fields.push_back(field(s.effect, s.name, "cc.Node", nullptr));
+    fields.push_back(field("buttonTipsEnabled","HoverTips","Boolean",false));
+    for (const auto& k : {"buttonTipsTable","buttonTipsKey"}) fields.push_back(field(k,"多语言","String",""));
+    auto content = field("buttonTipsText","内容","String",""); content.multiline = true;
+    fields.push_back(content);
+    auto position = field("buttonTipsPosition","显示位置","Integer",1);
+    position.enums = {{"鼠标旁边",1},{"跟随鼠标",2},{"固定地点",3},{"按方向",0}};
+    fields.push_back(position);
+    auto direction = field("buttonTipsAlignment","方向","Integer",0);
+    direction.enums = {{"中上",0},{"右上",4},{"右中",3},{"右下",5},{"中下",1},{"左下",6},{"左中",2},{"左上",7}};
+    fields.push_back(direction);
+    for (const auto* axis : {"X","Y"}) {
+        const auto key = std::string("buttonTipsOffset") + axis, label = std::string(axis) + " 偏移";
+        fields.push_back(field(key.c_str(),label.c_str(),"Number",0));
+    }
 }
 
 inline int component(const ordered_json& objects, int node, const char* type) {

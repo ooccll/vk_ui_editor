@@ -188,13 +188,12 @@ std::string hdProjectRoot(const std::string& path) {
     return owner.empty() ? std::string() : canonicalOrNormal(owner).u8string();
 }
 
-bool readDxTableText(const fs::path& file, std::string& text, std::string& error) {
-    if (!readFileBin(file, text, error)) return false;
+bool decodeDxTableText(std::string& text, std::string& error) {
     if (text.compare(0, 3, "\xef\xbb\xbf") == 0) text.erase(0, 3);
 #ifdef _WIN32
     if (!text.empty() && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), nullptr, 0)) {
         const int count = MultiByteToWideChar(54936, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), nullptr, 0);
-        if (!count) { error = "无法解码 " + file.u8string(); return false; }
+        if (!count) { error = "文本的 UTF-8 或 GB18030 编码无效"; return false; }
         std::wstring wide(count, L'\0');
         MultiByteToWideChar(54936, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), wide.data(), count);
         text.resize(WideCharToMultiByte(CP_UTF8, 0, wide.data(), count, nullptr, 0, nullptr, nullptr));
@@ -202,6 +201,10 @@ bool readDxTableText(const fs::path& file, std::string& text, std::string& error
     }
 #endif
     return true;
+}
+
+bool readDxTableText(const fs::path& file, std::string& text, std::string& error) {
+    return readFileBin(file, text, error) && decodeDxTableText(text, error);
 }
 
 std::string hdProductUiRoot(const std::string& projectRoot) {
