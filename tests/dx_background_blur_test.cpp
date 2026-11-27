@@ -42,6 +42,7 @@ constexpr const char* kLower = "40000000-0000-4000-8000-000000000004";
 constexpr const char* kUpper = "40000000-0000-4000-8000-000000000005";
 constexpr const char* kTileBackground = "40000000-0000-4000-8000-000000000006";
 constexpr const char* kStencil = "40000000-0000-4000-8000-000000000007";
+constexpr const char* kSoftStencil = "40000000-0000-4000-8000-000000000008";
 
 void texture(const fs::path& directory, const std::string& name, const char* id, const pr::Image& image) {
     const auto path = directory / (name + ".png");
@@ -91,10 +92,14 @@ std::shared_ptr<const pr::AssetIndex> makeProject(const fs::path& folder, bool d
     for (int y = 0; y < stencil.height; ++y) for (int x = 74; x < stencil.width; ++x)
         stencil.at(x, y)[3] = 0;
     texture(directory, "stencil", kStencil, stencil);
+    pr::Image softStencil(160, 80, 255, 255, 255);
+    for (int y = 0; y < softStencil.height; ++y) for (int x = 0; x < softStencil.width; ++x)
+        softStencil.at(x, y)[3] = std::array<uint8_t, 4>{0, 64, 128, 255}[x / 40];
+    texture(directory, "soft_stencil", kSoftStencil, softStencil);
 
     const auto index = pr::AssetIndex::forPrefab((assets / "Prefab" / "__render_fixture.prefab").u8string());
     require(index && index->paths().isHd == dx, "fixture project detection");
-    for (const char* uuid : {kClear, kBand, kGlass, kLower, kUpper, kTileBackground, kStencil})
+    for (const char* uuid : {kClear, kBand, kGlass, kLower, kUpper, kTileBackground, kStencil, kSoftStencil})
         require(index->resolveSpriteFrame(uuid), std::string("fixture SpriteFrame missing: ") + uuid);
     return index;
 }
@@ -365,6 +370,69 @@ void testSmall(Device& device, const pr::AssetIndex& dxIndex, const pr::AssetInd
     equal(dx.cpu(root, dirtyOptions, nullptr, sentinel), expected, 0, "CPU dirty clip writes only its requested pixels");
 }
 
+void testSoftMask(Device& device, const pr::AssetIndex& dxIndex) {
+    Fixture fixture(201, 119);
+    constexpr Rect maskRect{20, 16, 160, 80};
+    fixture.sprite(fixture.node("Lower UI", {16, 11, 166, 92}), kTileBackground);
+    const int mask = fixture.node("Graded ancestor image mask", maskRect);
+    fixture.component(mask, "cc.Mask", {{"_enabled", true}, {"_type", 2},
+        {"_spriteFrame", {{"__uuid__", kSoftStencil}}}, {"_N$alphaThreshold", 0}});
+    const double parentX = maskRect.x + maskRect.width / 2.0 - 201 / 2.0;
+    const double parentY = 119 / 2.0 - maskRect.y - maskRect.height / 2.0;
+    const int glass = fixture.node("Glass", {20, 27, 160, 42}, mask, parentX, parentY);
+    fixture.sprite(glass, kGlass);
+    fixture.blur(glass);
+    const int regular = fixture.node("Ordinary Sprite under the same mask", {20, 77, 160, 14}, mask, parentX, parentY);
+    fixture.sprite(regular, kUpper);
+    pr::PrefabTree tree;
+    fixture.parse(tree);
+    auto& glassNode = *tree.byIdx.at(glass);
+    auto& maskNode = *tree.byIdx.at(mask);
+    Render dx(device, dxIndex);
+    const auto render = [&] { return std::array<pr::Image, 2>{
+        dx.gpu(tree.root, fixture.options), dx.cpu(tree.root, fixture.options)}; };
+
+    (*glassNode.getComponent("cc.SpriteExt")->data)["bBackgroundBlur"] = false;
+    const auto withoutBlur = render();
+    glassNode.active = false;
+    const auto unfiltered = render();
+    glassNode.active = true;
+    (*glassNode.getComponent("cc.SpriteExt")->data)["bBackgroundBlur"] = true;
+    const auto soft = render();
+    equal(dx.prepared(tree.root, fixture.options), soft[0], 0, "prepared WARP preserves graded ancestor coverage");
+    auto& maskData = *maskNode.getComponent("cc.Mask")->data;
+    maskData["_N$alphaThreshold"] = .5;
+    const auto hard = render();
+    maskData["_enabled"] = false;
+    const auto unmasked = render();
+
+    for (size_t backend = 0; backend < soft.size(); ++backend) {
+        const std::string context = backend == 0 ? "WARP: " : "CPU: ";
+        equal(crop(soft[backend], {21, 78, 158, 10}), crop(withoutBlur[backend], {21, 78, 158, 10}), 0,
+              context + "ordinary Sprite keeps its binary mask with glass in the same subtree");
+        for (const auto& band : std::array<std::pair<int, int>, 4>{
+                 std::pair<int, int>{40, 0}, {80, 64}, {120, 128}, {160, 255}}) {
+            const Rect sample{band.first - 5, 36, 10, 23};
+            equal(crop(hard[backend], sample), crop(band.second >= 128 ? unmasked[backend] : unfiltered[backend], sample),
+                  0, context + "positive threshold keeps the glass mask binary");
+            int strongestGlass = 0;
+            for (int y = sample.y; y < sample.y + sample.height; ++y)
+            for (int x = sample.x; x < sample.x + sample.width; ++x) {
+                const auto* original = unfiltered[backend].at(x, y);
+                const auto* full = unmasked[backend].at(x, y);
+                const auto* covered = soft[backend].at(x, y);
+                for (int channel = 0; channel < 4; ++channel) {
+                    strongestGlass = std::max(strongestGlass, std::abs(int(full[channel]) - int(original[channel])));
+                    const int expected = (original[channel] * (255 - band.second) + full[channel] * band.second + 127) / 255;
+                    require(std::abs(int(covered[channel]) - expected) <= 2,
+                            context + "blur obeys parent image-mask alpha " + std::to_string(band.second));
+                }
+            }
+            require(strongestGlass >= 30, context + "each mask alpha band covers a visible blur fixture");
+        }
+    }
+}
+
 void testExport(Device& device, const pr::AssetIndex& dxIndex, const fs::path& folder,
                 int width, int height, int seamX, int seamY, bool streamedViews) {
     Fixture fixture(width, height);
@@ -410,6 +478,7 @@ int main(int argc, char** argv) {
         const auto vk = makeProject(folder / "VK", false);
         Device device;
         testSmall(device, *dx, *vk);
+        testSoftMask(device, *dx);
         // Check the 2048-pixel readback tiles in both axes, then the PNG
         // streaming path's 2048-column by 256-row rendering windows.
         testExport(device, *dx, folder, 2147, 2083, 2048, 2048, false);

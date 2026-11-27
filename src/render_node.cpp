@@ -368,6 +368,7 @@ struct RenderContext {
     // 输出像素矩形裁剪（增量重绘用）。active=false 时全幅渲染，行为与历史一致。
     ClipRect clip;
     const BackgroundBlurLevel* blurTarget = nullptr;
+    const Mask* blurClip = nullptr;
     // 脏区外子树裁剪表（仅 clip.active 时构建）：Node* → 子树保守包围盒。
     std::unordered_map<const Node*, CullBox> cull;
 
@@ -415,7 +416,7 @@ struct RenderContext {
 };
 
 bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip,
-                double inheritedOpacity, std::string& err);
+                double inheritedOpacity, std::string& err, bool inheritBlurClip = true);
 
 // renderer._node_is_visible：hidden 一票否决；forcedVisible 可覆盖 active=false。
 // 两个集合为空时与既有行为逐位一致。
@@ -633,7 +634,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                                          true, node.width, node.height, false, sampled, pasteX, pasteY)) {
                         ProfAccum _accum(g_spriteCompositeNs);
                         compositeSpriteBackgroundBlur(img, sampled, pasteX, pasteY,
-                            node.colorR, node.colorG, node.colorB, effectiveOpacity, clip, *context.blurTarget);
+                            node.colorR, node.colorG, node.colorB, effectiveOpacity, context.blurClip, *context.blurTarget);
                     }
                 } else if (nativeSprite || opaqueBackground) {
                     Image sampled;
@@ -1081,7 +1082,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
                 if (context.options.dynamicOverlay) {
                     blendSolidRect(img, sx, sy, sx + sw, sy + sh, fillR, fillG, fillB, fillA, &context.clip);
                 }
-                if (!renderNode(context, *dc.node, img, nullptr, effectiveOpacity, err)) return false;
+                if (!renderNode(context, *dc.node, img, nullptr, effectiveOpacity, err, false)) return false;
                 if (context.options.dynamicOverlay && sw > 0 && sh > 0) {
                     drawRectOutline(img, sx, sy, sx + sw - 1, sy + sh - 1, fillR, fillG, fillB, borderA,
                                     &context.clip);
@@ -1093,7 +1094,7 @@ bool renderNodeContents(RenderContext& context, Node& node, Image& img, const Ma
 }
 
 bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip,
-                double inheritedOpacity, std::string& err) {
+                double inheritedOpacity, std::string& err, bool inheritBlurClip) {
     if (!nodeIsVisible(context, node)) return true;
     // 增量重绘：与裁剪区不相交的子树整棵跳过（含其 Mask 构建与全部子节点）。
     if (context.clip.active && !context.cull.empty()
@@ -1107,6 +1108,9 @@ bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip
     Node* previousCurrent = context.currentNode;
     context.currentNode = &node;
     std::optional<Mask> clipStorage;
+    std::optional<Mask> blurClipStorage;
+    const Mask* previousBlurClip = context.blurClip;
+    if (!inheritBlurClip) context.blurClip = nullptr;
     const Mask* effectiveClip = clip;
     Comp* maskComp = node.getEnabledComponent("cc.Mask");
     if (maskComp != nullptr && !context.options.probeSelfImageOnly
@@ -1120,8 +1124,9 @@ bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip
         const double threshold = thresholdValue.is_null()
             ? numberOr(member(data, "_alphaThreshold"), 0.1)
             : numberOr(thresholdValue, 0.1);
-        Image spriteTexture;
+        Image spriteTexture, blurTexture;
         bool hasSpriteTexture = false;
+        const bool softImageMask = context.blurTarget && kind == 2 && threshold == 0.0;
         if (kind == 2 && context.options.sprites) {
             const ordered_json& ref = member(data, "_spriteFrame");
             const std::string uuid = ref.is_object() ? strOr(member(ref, "__uuid__"), "") : "";
@@ -1132,6 +1137,8 @@ bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip
                     uuid, std::max(1, static_cast<int>(std::nearbyint(std::fabs(sx)))),
                     std::max(1, static_cast<int>(std::nearbyint(std::fabs(sy)))), ordered_json(),
                     false, 1.0, 1.0, spriteTexture);
+                if (softImageMask && hasSpriteTexture)
+                    context.resolveSprite(uuid, 0, 0, ordered_json(), false, 1.0, 1.0, blurTexture, true);
             }
         }
         auto maskGeometry=maskNodeOf(node);
@@ -1141,8 +1148,21 @@ bool renderNode(RenderContext& context, Node& node, Image& img, const Mask* clip
                                   hasSpriteTexture ? &spriteTexture : nullptr);
         clipStorage = effectiveClip == nullptr ? own : intersectMasks(*effectiveClip, own);
         effectiveClip = &*clipStorage;
+        if (softImageMask || (context.blurTarget && context.blurClip != clip)) {
+            blurClipStorage = softImageMask
+                ? backgroundBlurImageMask(maskGeometry, context.viewport, inverted, &blurTexture) : own;
+            if (context.blurClip) {
+                auto& coverage = blurClipStorage->pixels;
+                for (size_t i = 0; i < coverage.size(); ++i)
+                    coverage[i] = uint8_t((unsigned(coverage[i]) * context.blurClip->pixels[i] + 127) / 255);
+            }
+            context.blurClip = &*blurClipStorage;
+        } else if (context.blurTarget) {
+            context.blurClip = effectiveClip;
+        }
     }
     const bool ok = renderNodeContents(context, node, img, effectiveClip, inheritedOpacity, err);
+    context.blurClip = previousBlurClip;
     context.currentNode = previousCurrent;
     return ok;
 }
@@ -1250,7 +1270,7 @@ void initializePreviewImage(Image& out, const Viewport& viewport, const RenderOp
     else {
         out.width = imageW;
         out.height = imageH;
-        out.pixels.assign(size_t(imageW) * imageH * 4, 0);
+        out.pixels.assign(size_t(std::max(0, imageW)) * std::max(0, imageH) * 4, 0);
         if (solid) fillRect(0, 0, imageW, imageH, true);
     }
     if (projected && options.showBackground) {

@@ -70,6 +70,7 @@ struct BlurParameters {
     float uvClamp[4] = {};
     float details[4] = {};
 };
+constexpr uint64_t kMaskBudget=256ull*1024*1024;
 enum class DrawPass { Sprite, Mask, BlurBackdrop, BlurSprite };
 static constexpr const char* shader = R"HLSL(
 cbuffer Parameters : register(b0) {
@@ -99,7 +100,6 @@ float2 sourceCoordinate(float2 uv,float2 position) {
     return uv;
 }
 float4 spritePixel(V v) {
-    if (flags.x > .5 && maskTexture.Load(int3(v.p.xy, 0)).r < .5) discard;
     if (fill.x >= 0) {
         float start = fill.y, range = fill.z;
         if (fill.x < 1.5) {
@@ -122,9 +122,12 @@ float4 spritePixel(V v) {
     return source.SampleLevel(linearClamp,sourceCoordinate(clamp(uv,uvBounds.xy,uvBounds.zw),v.p.xy+sampleOrigin.xy),0);
 }
 float4 ps(V v) : SV_TARGET {
+    if (flags.x > .5 && maskTexture.Load(int3(v.p.xy, 0)).r < .5) discard;
     return spritePixel(v) * tint;
 }
 float4 blurCompositePS(V v) : SV_TARGET {
+    const float clipCoverage = flags.x > .5 ? maskTexture.Load(int3(v.p.xy, 0)).r : 1;
+    if (clipCoverage <= 0) discard;
     const float4 sprite = spritePixel(v);
     if (sprite.a < 0.01) discard;
     const float4 tinted = sprite * tint;
@@ -134,7 +137,8 @@ float4 blurCompositePS(V v) : SV_TARGET {
     const float4 unfiltered = unfilteredColor.Load(int3(v.p.xy - blurDetails.xy, 0));
     // Both backdrop samples carry premultiplied RGBA. This replaces the glass
     // contribution in the destination without counting transparent pixels twice.
-    return float4(tinted.rgb * tinted.a, tinted.a) + blurred * glass + unfiltered * (1 - (tinted.a + glass));
+    return (float4(tinted.rgb * tinted.a, tinted.a) + blurred * glass) * clipCoverage
+        + unfiltered * (1 - (tinted.a + glass) * clipCoverage);
 }
 float4 blurVS(uint id : SV_VERTEXID) : SV_POSITION {
     return float4(id == 1 ? 3 : -1, id == 2 ? -3 : 1, 0, 1);
@@ -177,13 +181,18 @@ float4 maskPS(V v) : SV_TARGET {
     }
     float2 position=v.p.xy+sampleOrigin.xy;
     float2 uv = float2(dot(float3(position,1),inv0.xyz),dot(float3(position,1),inv1.xyz));
-    bool inside = all(uv >= 0) && all(uv < 1) && flags.z < .5;
+    const bool inside = all(uv >= 0) && all(uv < 1) && flags.z < .5;
+    float coverage = inside ? 1 : 0;
     if (maskInfo.x > 1.5) {
         if(sourceMap.x>0&&!inside)discard;
-        inside = inside && flags.y < .5 && source.SampleLevel(linearClamp,sourceCoordinate(uv,position),0).a >= maskInfo.z;
+        coverage = 0;
+        if (inside && flags.y < .5) {
+            const float alpha = source.SampleLevel(linearClamp,sourceCoordinate(uv,position),0).a;
+            coverage = flags.w > .5 && maskInfo.z == 0 ? alpha : (alpha >= maskInfo.z ? 1 : 0);
+        }
     }
-    float coverage = (maskInfo.y > .5 ? !inside : inside) ? 1 : 0;
-    if (maskInfo.w > .5) coverage = min(coverage,maskTexture.Load(int3(v.p.xy,0)).r);
+    if (maskInfo.y > .5) coverage = 1 - coverage;
+    if (maskInfo.w > .5) coverage *= maskTexture.Load(int3(v.p.xy,0)).r;
     return coverage.xxxx;
 }
 )HLSL";
@@ -374,6 +383,16 @@ struct GpuPreview::Impl {
     ViewTransform activeView;
     GpuPreview::View publishedView;
     std::vector<std::unique_ptr<Texture>> masks;
+    std::vector<std::unique_ptr<Texture>> softMasks;
+    struct MaskState {
+        pr::Node& node;
+        const Transform& transform;
+        MaskState* parent;
+        size_t level;
+        bool hasSoftCoverage;
+        Texture* hard;
+        Texture* soft = nullptr;
+    };
     std::map<std::string,std::unique_ptr<Texture>> cache;
     struct ExternalTexture {
         std::weak_ptr<const pr::Image> image;
@@ -824,7 +843,7 @@ struct GpuPreview::Impl {
         std::copy(color.begin(),color.end(),parameters.tint);
         return draw(quad(rect,0,0,right-left,bottom-top),white.get(),nullptr,parameters,1,0);
     }
-    bool nodeSprite(pr::Node& n,Texture* clip,double opacity,const Transform& m) {
+    bool nodeSprite(pr::Node& n,MaskState* maskState,double opacity,const Transform& m) {
         auto* comp=n.sprite(); if (!comp || !options->sprites || n.width<=0 || n.height<=0) return true;
         auto& data=comp->json(); const auto& ref=pr::member(data,"_spriteFrame");
         std::string uuid=pr::strOr(pr::member(ref,"__uuid__"),"");
@@ -876,11 +895,16 @@ struct GpuPreview::Impl {
         }
         const bool blur=assetIndex->paths().isHd && pr::spriteBackgroundBlur(n);
         bool backdropReady=false;
+        Texture* clip=maskState?maskState->hard:nullptr;
         auto paint=[&](const std::array<Vertex,4>& q,Texture* texture,const Parameters& parameters,
                        const std::vector<Vertex>* geometry=nullptr) {
             if (blur && !backdropReady) {
                 const auto bounds=blurBounds(spriteQuad);
                 if (bounds.width()<=0 || bounds.height()<=0) return true;
+                if (maskState && maskState->hasSoftCoverage) {
+                    clip=glassMask(*maskState);
+                    if (!clip) return false;
+                }
                 if (!prepareBackdrop(bounds)) return false;
                 backdropReady=true;
             }
@@ -1044,25 +1068,37 @@ struct GpuPreview::Impl {
         auto* comp=n.label()?n.label():n.richText();
         return !visible(q) || draw(q,t,clip,p,integer(comp->json(),"_srcBlendFactor",770),integer(comp->json(),"_dstBlendFactor",771));
     }
-    Texture* mask(pr::Node& n,const Transform& m,Texture* parent,size_t level) {
+    Texture* mask(pr::Node& n,const Transform& m,Texture* parent,size_t level,bool soft=false) {
         auto* comp=n.getEnabledComponent("cc.Mask"); if (!comp) return parent;
         // Mask coverage needs only one channel. Bound actual storage rather
         // than imposing an arbitrary depth limit; supported depth now scales
         // with the target size without unbounded GPU allocations.
         const uint64_t maskBytes=uint64_t(target->w)*target->h;
-        if (!maskBytes || maskBytes>budget || level>=budget/maskBytes) {
+        auto& pool=soft?softMasks:masks;
+        if (!maskBytes || maskBytes>kMaskBudget || level>=kMaskBudget/maskBytes) {
             failure="遮罩纹理超过 256 MiB 资源预算"; return nullptr;
         }
-        while (masks.size()<=level) masks.push_back(nullptr);
-        if (!masks[level]) masks[level]=makeTexture(target->w,target->h,nullptr,true,true);
-        auto* result=masks[level].get(); if (!result) return nullptr;
+        if (pool.size()<=level) pool.resize(level+1);
+        auto& slot=pool[level];
+        if (!slot || slot->w!=target->w || slot->h!=target->h) {
+            auto bytesIn=[](const auto& textures) {
+                uint64_t bytes=0;
+                for (const auto& texture:textures) if (texture) bytes+=texture->bytes();
+                return bytes;
+            };
+            if (bytesIn(masks)+bytesIn(softMasks)-(slot?slot->bytes():0)+maskBytes>kMaskBudget) {
+                failure="遮罩纹理超过 256 MiB 资源预算"; return nullptr;
+            }
+            slot=makeTexture(target->w,target->h,nullptr,true,true);
+        }
+        auto* result=slot.get(); if (!result) return nullptr;
         Parameters p; const auto& data=comp->json();
         p.mask[0]=float(integer(data,"_type",0));
         if (p.mask[0]<0 || p.mask[0]>2) { failure="不支持的遮罩类型"; return nullptr; }
         p.mask[1]=jsonBool(data,"_N$inverted",jsonBool(data,"_inverted",false))?1.f:0.f;
         p.mask[2]=float(pr::numOr(pr::firstNonNull(data,"_N$alphaThreshold","_alphaThreshold"),.1));
         p.mask[3]=parent?1.f:0.f;
-        p.flags[3]=float(std::clamp(integer(data,"_segments",64),3,10000));
+        p.flags[3]=p.mask[0]==1 ? float(std::clamp(integer(data,"_segments",64),3,10000)) : (soft?1.f:0.f);
         const double det=m.a*m.d-m.b*m.c;
         if (std::abs(det)<1e-12 || n.width<=0 || n.height<=0) p.flags[2]=1;
         else {
@@ -1113,6 +1149,16 @@ struct GpuPreview::Impl {
         if (!draw(quad(screen,0,0,target->w,target->h),image,parent,p,1,0,result,DrawPass::Mask)) return nullptr;
         return result;
     }
+    // Build a second mask only along an actual glass draw's ancestor chain.
+    // Other siblings keep the historical binary coverage in the first R8 mask.
+    Texture* glassMask(MaskState& state) {
+        if (!state.hasSoftCoverage) return state.hard;
+        if (!state.soft) {
+            Texture* parent=state.parent?glassMask(*state.parent):nullptr;
+            if (failure.empty()) state.soft=mask(state.node,state.transform,parent,state.level,true);
+        }
+        return state.soft;
+    }
     bool overlay(pr::Node& n,bool conditional,bool border) {
         Transform screen{activeView.scaleX,0,0,activeView.scaleY,
             -activeView.cameraX*activeView.scaleX,-activeView.cameraY*activeView.scaleY};Parameters p;
@@ -1126,7 +1172,7 @@ struct GpuPreview::Impl {
         return draw(quad(screen,x,y,w,1),white.get(),nullptr,p) && draw(quad(screen,x,y+h-1,w,1),white.get(),nullptr,p) &&
                draw(quad(screen,x,y,1,h),white.get(),nullptr,p) && draw(quad(screen,x+w-1,y,1,h),white.get(),nullptr,p);
     }
-    bool node(pr::Node& n,Texture* parent,double inherited,size_t level) {
+    bool node(pr::Node& n,MaskState* ancestor,double inherited,size_t level) {
         if (n.externalImage && !options->showReferenceImages) return true;
         if (options->hiddenNodes.count(n.idx) || (!n.active && !options->forcedVisibleNodes.count(n.idx))) return true;
         const double nodeOpacity=std::clamp(n.opacity,0.,255.);
@@ -1135,9 +1181,18 @@ struct GpuPreview::Impl {
         auto m=transform(n,options->scale,activeView.logicalHeight);
         m.a*=activeView.scaleX;m.b*=activeView.scaleX;m.c*=activeView.scaleY;m.d*=activeView.scaleY;
         m.x=(m.x-activeView.cameraX)*activeView.scaleX;m.y=(m.y-activeView.cameraY)*activeView.scaleY;
-        Texture* clip=mask(n,m,parent,level);
-        if (!failure.empty()) return false;
-        const size_t nextLevel=level+(n.getEnabledComponent("cc.Mask")?1:0);
+        auto* maskComponent=n.getEnabledComponent("cc.Mask");
+        MaskState state{n,m,ancestor,level,ancestor && ancestor->hasSoftCoverage,ancestor?ancestor->hard:nullptr};
+        MaskState* current=ancestor;
+        if (maskComponent) {
+            const auto& data=maskComponent->json();
+            state.hasSoftCoverage |= integer(data,"_type",0)==2 && pr::numOr(pr::firstNonNull(data,"_N$alphaThreshold","_alphaThreshold"),.1)==0;
+            state.hard=mask(n,m,state.hard,level);
+            if (!state.hard) return false;
+            current=&state;
+        }
+        Texture* clip=current?current->hard:nullptr;
+        const size_t nextLevel=level+(maskComponent?1:0);
         const auto* sfx=n.getEnabledComponent("cc.SFX");
         if (options->sfxEnabled && !options->sfxRoot.empty() &&
             (options->sfxAllNodes || options->sfxNodeId==n.idx) && sfx &&
@@ -1160,9 +1215,9 @@ struct GpuPreview::Impl {
             Parameters p; p.tint[3]=float(opacity/255.);
             if (!entry.texture || !draw(quad(m,0,0,n.width,n.height),entry.texture.get(),clip,p)) return false;
         }
-        if (!nodeSprite(n,clip,opacity,m) || !text(n,clip,opacity,m)) return false;
+        if (!nodeSprite(n,current,opacity,m) || !text(n,clip,opacity,m)) return false;
         stats->drawnNodes++;
-        for (auto* child:n.children) if (!node(*child,clip,childOpacity,nextLevel)) return false;
+        for (auto* child:n.children) if (!node(*child,current,childOpacity,nextLevel)) return false;
         if (options->lua) for (auto& dc:n.dynamicChildren) if (dc.node) {
             if (options->dynamicOverlay && !overlay(*dc.node,dc.conditional,false)) return false;
             // Dynamic roots intentionally do not inherit the host's mask (CPU semantics).
@@ -1298,7 +1353,7 @@ struct GpuPreview::Impl {
         if (drawCursor<prepared->commands.size()) return PrepareStep::Pending;
         if (!cropForPublication(preparedOwned[prepared->target])) return failed();
         target=std::move(preparedOwned[prepared->target]);publishedView=activeView.requestedView;
-        stagingTarget.reset();masks.clear();externalTextures.clear();
+        stagingTarget.reset();masks.clear();softMasks.clear();externalTextures.clear();
         cancelPrepared();evict();return PrepareStep::Complete;
     }
     bool render(pr::Node* root,const pr::AssetIndex& index,pr::AtlasCache& a,const pr::RenderOptions& o,pr::RenderStats& s,
@@ -1320,9 +1375,9 @@ struct GpuPreview::Impl {
         std::unique_ptr<Texture> previous;
         if(atomic) {
             previous=std::move(target);target=std::move(stagingTarget);
-            if(previous&&(previous->w!=w||previous->h!=h))masks.clear();
+            if(previous&&(previous->w!=w||previous->h!=h)) { masks.clear();softMasks.clear(); }
         }
-        if (!target || target->w!=w || target->h!=h) { target=makeTexture(w,h,nullptr,true);masks.clear(); }
+        if (!target || target->w!=w || target->h!=h) { target=makeTexture(w,h,nullptr,true);masks.clear();softMasks.clear(); }
         if (!target) {if(atomic)target=std::move(previous);return false;}
         // Rendering happens before ImGui's backend, which restores its own state.
         // Unbind all preview resources before binding the texture as a target.
@@ -1342,7 +1397,7 @@ struct GpuPreview::Impl {
             publishedView=activeView.requestedView;
             if(atomic)stagingTarget=std::move(previous);
         } else if(atomic) {
-            stagingTarget=std::move(target);target=std::move(previous);masks.clear();
+            stagingTarget=std::move(target);target=std::move(previous);masks.clear();softMasks.clear();
         }
         return complete;
     }
@@ -1401,7 +1456,7 @@ void GpuPreview::cancelPrepared() {impl_->cancelPrepared();}
 bool GpuPreview::preparedPending() const {return bool(impl_->prepared);}
 void GpuPreview::invalidate() {
     impl_->cancelPrepared();impl_->cache.clear();impl_->externalTextures.clear();impl_->bytes=0;impl_->assetIndex=nullptr;
-    impl_->blurLevels={};impl_->blurSnapshot.reset();
+    impl_->blurLevels={};impl_->blurSnapshot.reset();impl_->softMasks.clear();
 }
 ID3D11ShaderResourceView* GpuPreview::view() const {return impl_->target?impl_->target->srv:nullptr;}
 ID3D11Texture2D* GpuPreview::texture() const {return impl_->target?impl_->target->tex:nullptr;}

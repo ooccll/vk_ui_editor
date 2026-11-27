@@ -188,6 +188,10 @@ struct MaskNode {
 Mask nodeMask(const MaskNode& node, const Viewport& viewport, int kind, bool inverted,
               double alphaThreshold, const Image* spriteTexture);
 
+// DX glass with a zero-threshold image mask uses the actual filtered texture alpha.
+Mask backgroundBlurImageMask(const MaskNode& node, const Viewport& viewport,
+                             bool inverted, const Image* spriteTexture);
+
 // PIL Image.alpha_composite：imSrc 覆盖到 imDst 上（libImaging/AlphaComposite.c，
 // 7 位精度整数实现，src.a==0 时整像素直拷）
 Image alphaComposite(const Image& dst, const Image& src);

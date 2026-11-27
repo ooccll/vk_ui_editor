@@ -340,6 +340,44 @@ Mask nodeMask(const MaskNode& node, const Viewport& viewport, int kind, bool inv
     return mask;
 }
 
+Mask backgroundBlurImageMask(const MaskNode& node, const Viewport& viewport,
+                             bool inverted, const Image* spriteTexture) {
+    Mask coverage(viewport.imgW, viewport.imgH, inverted ? 255 : 0);
+    if (!spriteTexture || spriteTexture->empty() || node.width <= 0 || node.height <= 0) return coverage;
+    const double angle = node.worldRotationZ * (kPiF / 180.0);
+    const double a = node.hasLinear ? node.linA : msCos(angle) * node.worldScaleX;
+    const double b = node.hasLinear ? node.linB : msSin(angle) * node.worldScaleX;
+    const double c = node.hasLinear ? node.linC : -msSin(angle) * node.worldScaleY;
+    const double d = node.hasLinear ? node.linD : msCos(angle) * node.worldScaleY;
+    const double determinant = a * d - b * c;
+    if (!std::isfinite(determinant) || std::abs(determinant) < 1e-12) return coverage;
+    const double scale = viewport.scale;
+    const double anchorX = viewport.offsetX + node.worldAnchorX * scale;
+    const double anchorY = viewport.imgH - viewport.offsetY - node.worldAnchorY * scale;
+    const double left = viewport.offsetX + node.absLeft * scale;
+    const double top = viewport.imgH - viewport.offsetY - (node.absBottom + node.absHeight) * scale;
+    const int x0 = int(std::clamp(std::floor(left), 0.0, double(viewport.imgW)));
+    const int y0 = int(std::clamp(std::floor(top), 0.0, double(viewport.imgH)));
+    const int x1 = int(std::clamp(std::ceil(left + node.absWidth * scale), 0.0, double(viewport.imgW)));
+    const int y1 = int(std::clamp(std::ceil(top + node.absHeight * scale), 0.0, double(viewport.imgH)));
+    const BackgroundBlurRect texels{0, 0, spriteTexture->width, spriteTexture->height};
+    parallelRows(y1 - y0, [&](int first, int last) {
+        for (int y = y0 + first; y < y0 + last; ++y) {
+            const double dy = (anchorY - y - 0.5) / scale;
+            for (int x = x0; x < x1; ++x) {
+                const double dx = (x + 0.5 - anchorX) / scale;
+                const double u = node.anchorX + (d * dx - c * dy) / (determinant * node.width);
+                const double v = 1.0 - node.anchorY - (a * dy - b * dx) / (determinant * node.height);
+                if (u < 0.0 || u >= 1.0 || v < 0.0 || v >= 1.0) continue;
+                const auto sample = sampleBlurPixel(*spriteTexture, texels, u * texels.width() - 0.5,
+                                                   v * texels.height() - 0.5);
+                coverage.at(x, y) = blurByte(inverted ? 255.0f - sample[3] : sample[3]);
+            }
+        }
+    });
+    return coverage;
+}
+
 // ---------------- PIL Image.alpha_composite / point / putalpha ----------------
 
 namespace {
