@@ -3,7 +3,7 @@
 Win32 + Direct3D 11 + [Dear ImGui](../../third_party/imgui/README.vendor.md) 的前端，
 验证「不用 Qt 也能做出深色工具界面，且与内核同工具链 → 单 EXE 分发，无需随附 DLL」。
 
-> 阶段 4 的整体进度、与原版差异与全部验证证据见 **`doc/STAGE4_gui_imgui.md`**；
+> 阶段 4 的整体进度、与原版差异与全部验证证据见 **`doc/archive/STAGE4_gui_imgui.md`**；
 > 本文件只写构建/运行/选项等使用细节。
 
 开发与维护时参见 [模块结构与生命周期](../doc/IMGUI_MODULES.md)。
@@ -967,7 +967,7 @@ GUI 现在默认**不勾**「根节点坐标生效」，所以对拍时要显式
 
 > **线程安全**：后台线程会与渲染线程共享内核的进程内全局缓存
 > （`AssetIndex::forPrefab` / `acquireFont` / `loadBmFont` / `loadFontTables`），
-> 这四处已加锁（见 `doc/IMPLEMENTATION_PLAN.md` 11.24）；
+> 这四处已加锁（见 `doc/archive/IMPLEMENTATION_PLAN.md` 11.24）；
 > 可用 `--stress-threads` 做并发冒烟核对。
 
 命令行选项（开发用）：

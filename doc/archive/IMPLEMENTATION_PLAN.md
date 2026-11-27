@@ -268,7 +268,7 @@ python tests/engine_baseline.py ^
 ### 11.1 search_index 移植完成（2026-09-28）
 
 `search_index.py` → `src/search_index.{h,cpp}` + `search` 子命令，见
-`doc/STAGE2_search_index_port.md`。要点：
+`doc/archive/STAGE2_search_index_port.md`。要点：
 
 - 新增 CLI：`search` 的 `--query` / `--sprite` / `--similar` / `--analyze` / `--build-index`。
 - 保持 schema v9 兼容，可直接读写现网 33MB 索引。
@@ -282,7 +282,7 @@ python tests/engine_baseline.py ^
 ### 11.2 prefab_id_resolver 移植完成（2026-09-28）
 
 `prefab_id_resolver.py` → `src/prefab_id_resolver.{h,cpp}` + `resolve` 子命令，见
-`doc/STAGE2_prefab_id_resolver.md`。
+`doc/archive/STAGE2_prefab_id_resolver.md`。
 
 - 新增 CLI：`resolve` 的 `--name` / `--all`；`--client-mui` 可由 `--prefab-root` 自动推导。
 - 对拍（`tests/prefab_id_parity.py`）：name→id 1782、id→info 1786、resolve 1782 条路径，
@@ -296,7 +296,7 @@ python tests/engine_baseline.py ^
 ### 11.3 lua_analyzer 分析引擎移植完成（2026-09-28）
 
 `lua_analyzer.py` → `src/lua_analyzer.{h,cpp}` + `lua` 子命令，见
-`doc/STAGE2_lua_analyzer.md`。
+`doc/archive/STAGE2_lua_analyzer.md`。
 
 - 用标准库 `std::regex`（ECMAScript）复刻 30 余条正则；逐条对齐 CRLF/BOM/注释截断/
   插入顺序等行为；加字面量前置过滤提速 5×。
@@ -313,13 +313,13 @@ python tests/engine_baseline.py ^
 `core._inject_dynamic_widgets` 等 → `src/dynamic_widgets.{h,cpp}` + `dynamic` 子命令，
 并扩展 `prefab_tree`（LuaBind 变量映射 / DynamicChild）、`layout_world`
 （`layoutDynamicRoot`）、`pipeline`（`prepareSpriteSizesForTree`）。见
-`doc/STAGE2_dynamic_widgets.md`。
+`doc/archive/STAGE2_dynamic_widgets.md`。
 
 - 对拍（`tests/dynamic_parity.py`）：150 个含 `cc.LuaBind` 的 prefab、196 条动态控件
   记录，**全部 0 失败**。
 - 渲染：`render --lua`（默认关闭，不改既有基线）。像素对拍
   （`tests/dynamic_render_parity.py`）显示动态净贡献为 0~5,510 / 5,760,000 字节，
-  `Camera/PanelAtmosphere` 完全一致；取证见 `doc/STAGE2_dynamic_widgets.md` 第 5 节
+  `Camera/PanelAtmosphere` 完全一致；取证见 `doc/archive/STAGE2_dynamic_widgets.md` 第 5 节
   （含 PIL「alpha_composite 预乘」与「ImageDraw.rectangle 覆盖」两处口径纠正）。
 
 阶段 2 剩余：`slice_exporter`、`cocos_clipboard`
@@ -334,7 +334,7 @@ python tests/engine_baseline.py ^
 150 例 SHA-1 边界、40 个 prefab 骨架、365 个文本组件字体信息，**全部 0 失败**
 （字体名含已取证的「参考实现代码页乱码」明示差异）。
 剩余子系统（manifest 的文本/精灵字段、精灵/九宫格切片、合成图、stale 清理、
-单节点导出）与明示边界见 `doc/STAGE2_slice_exporter.md`。
+单节点导出）与明示边界见 `doc/archive/STAGE2_slice_exporter.md`。
 
 ### 11.7 slice_exporter 移植完成（2026-09-28）
 
@@ -347,12 +347,12 @@ python tests/engine_baseline.py ^
   **全部 0 失败**；合成图按报告（Pillow 同口径 17/20 为 0 残差）。
 - 明示边界：`_build_slice_piece_specs` / `_export_slice_piece_assets` / `_clamp_slice_borders`
   在参考实现中无调用点，未移植；`show_wireframe` / `show_names` 未移植，请求即报错。
-- 取证：`fs::path(std::string)` 的中文路径陷阱（见 `doc/STAGE2_slice_exporter.md` 第 4c.2 节）。
+- 取证：`fs::path(std::string)` 的中文路径陷阱（见 `doc/archive/STAGE2_slice_exporter.md` 第 4c.2 节）。
 
 ### 11.8 cocos_clipboard 移植完成（2026-09-28）
 
 `cocos_clipboard.py` → `src/cocos_clipboard.{h,cpp}` + `clipboard` 子命令，见
-`doc/STAGE2_cocos_clipboard.md`。
+`doc/archive/STAGE2_cocos_clipboard.md`。
 
 - 对拍（`tests/cocos_clipboard_parity.py`）：`--payload` 30 个 prefab、115 个节点对象列表；
   `--bridge` payload 文件；`--encode-sample` 5 个合成样本；`--formats` 同一剪贴板逐行；
@@ -363,7 +363,7 @@ python tests/engine_baseline.py ^
 ### 11.9 screenshot_search 的 OCR 移植完成（2026-09-28）
 
 `screenshot_search.extract_ocr_text` → `src/ocr.{h,cpp}` + `ocr` 子命令，见
-`doc/STAGE2_screenshot_ocr.md`。
+`doc/archive/STAGE2_screenshot_ocr.md`。
 
 - 实现路径：参考实现经 Python `winrt` 投影调用 `Windows.Media.Ocr`；本实现改由
   PowerShell 调用**同一 WinRT OCR 引擎**（无需 MSVC / C++/WinRT），子进程封装抽到
@@ -375,7 +375,7 @@ python tests/engine_baseline.py ^
 
 `_build_ocr_signature` / `_score_text_signature_against_item` / `_collect_text_score_map`
 及其纯字符串工具 → `src/screenshot_text.{h,cpp}` + `imsearch` 子命令，见
-`doc/STAGE2_screenshot_text.md`。
+`doc/archive/STAGE2_screenshot_text.md`。
 
 - 复用 `search_index`（新增 `tokenizeText` / `scoreQueryAgainstItemResult` 包装）。
 - 对拍（`tests/imsearch_text_parity.py`）：签名 50 项、打分 9 组、structure-terms 3 组，
@@ -386,7 +386,7 @@ python tests/engine_baseline.py ^
 `_infer_structure_from_image` / `_apply_structure_keyword_override` /
 `_score_structure_signature_against_item` / `search_prefabs_by_image` →
 `src/screenshot_structure.{h,cpp}`（`imsearch --structure` / `--search-image`），见
-`doc/STAGE2_screenshot_structure.md`。
+`doc/archive/STAGE2_screenshot_structure.md`。
 
 - 新增 `raster_image` 原语：`toGrayL`（Pillow L24，6000 随机像素逐位一致）、`resizeL`
   （"L" 单通道 BILINEAR；LANCZOS 分支保留备用）。
@@ -414,7 +414,7 @@ python tests/engine_baseline.py ^
 
 为回答「不自解压的单 exe 能否做到」，先用 MinGW GCC 13.1 重建内核并验证一致性
 （`tools/build_mingw.sh`，源列表从 build.cmd 解析），见
-`doc/STAGE4_single_exe_feasibility.md`：
+`doc/archive/STAGE4_single_exe_feasibility.md`：
 
 - 渲染 PNG md5：25/25 与 zig/MSVC 构建**逐位一致**（哨兵 `9adac4cb…` 相同）；
 - `state` JSON：8/8 逐字节一致（仅 `generatedAt` 时间戳不同）；
@@ -682,7 +682,7 @@ python tests/engine_baseline.py ^
 3. 「打开切图所在目录」指向导出目录而非节点源切图目录（内核未提供源切图目录查询）；
    动态控件「打开」用系统定位替代原版的外部编辑器。
 
-> 阶段 4 的**总纲/验收文档**见 `doc/STAGE4_gui_imgui.md`（已实现清单、与原版差异、
+> 阶段 4 的**总纲/验收文档**见 `doc/archive/STAGE4_gui_imgui.md`（已实现清单、与原版差异、
 > 全部验证证据的 md5/命令、已知缺口）。后续续做请以该文档为入口。
 
 ### 11.25 阶段 4：线框 / 名称叠加（近似实现，用户确认接受）（2026-09-29）
@@ -992,7 +992,7 @@ python tests/engine_baseline.py ^
   `窗口内容宽=2198 左列=1742 节点树=450 左列内预览列≈1286`
   —— 1742 = 2198 − 450 − 6、1286 = 1742 − 450 − 6，与公式一致；截图确认工具栏/列表/画布/日志
   均在左列内、节点树独占右列并贯通到底。
-- 文档：`gui_imgui/README.md`（运行段与「与原版差异」）与 `doc/STAGE4_gui_imgui.md`（能力表、
+- 文档：`gui_imgui/README.md`（运行段与「与原版差异」）与 `doc/archive/STAGE4_gui_imgui.md`（能力表、
   差异第 1 条）中的区域描述已同步。
 
 ### 11.37 阶段 4：修「节点树横向滚动后点不中节点」（2026-09-30）
@@ -1040,7 +1040,7 @@ python tests/engine_baseline.py ^
 - 回归：`gui_hover_pick_parity`（144 点）、`gui_kwfilter_parity`（8 用例）、
   `gui_overlay_stats_parity`（9 用例）仍 0 失败。
 - 文档：`gui_imgui/README.md`（新增「节点树横向滚动」「不滚动的容器」两条 + `--shift-wheel` 参数行）、
-  `doc/STAGE4_gui_imgui.md`（能力表两条）已同步。
+  `doc/archive/STAGE4_gui_imgui.md`（能力表两条）已同步。
 
 ### 11.38 阶段 4：「显示背景图」默认改开；「动态控件填充/边框」并入「Lua 动态Widget」（2026-09-30）
 
@@ -1067,7 +1067,7 @@ python tests/engine_baseline.py ^
 - 截图核对：工具条上「显示背景图」默认已勾，只剩一个「Lua 动态Widget」，「动态控件填充/边框」
   已消失。
 - 文档：`gui_imgui/README.md`（预览选项表 + 默认值段 + 「关于 Lua 动态Widget」+ `--background`
-  参数行 + 对拍示例 + 差异段）、`doc/STAGE4_gui_imgui.md`（能力表 + 差异第 2 条 + 4.1 对拍表）已同步。
+  参数行 + 对拍示例 + 差异段）、`doc/archive/STAGE4_gui_imgui.md`（能力表 + 差异第 2 条 + 4.1 对拍表）已同步。
 
 ### 11.36 去掉面板外框（节点树 / 预览区 / 目录列表 / 日志）（2026-09-30）
 

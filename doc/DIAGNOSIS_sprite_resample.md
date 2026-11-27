@@ -2,7 +2,7 @@
 
 日期：2026-09-28
 依据：`M:/prefab_cpp_baseline/full/report.json`（2655 例全量基线）
-相关：`IMPLEMENTATION_PLAN.md` 第 9.4 节（文本/非文本分层证据）
+相关：`archive/IMPLEMENTATION_PLAN.md` 第 9.4 节（文本/非文本分层证据）
 
 ## 1. 问题
 
@@ -64,7 +64,7 @@ RGB MAE 达 16.02。这说明残差不止于文本，需单独定位。
 
 - 以上为**证据-supported 的机制判断**，尚未逐帧复现引擎采样结果，故不宣称「换成 GPU
   双线性即可归零」。是否收敛需以 A/B 实测为准。
-- 本节只覆盖非文本残差；文本残差仍以 `IMPLEMENTATION_PLAN.md` 第 9 节与阶段 1 为准。
+- 本节只覆盖非文本残差；文本残差仍以 `archive/IMPLEMENTATION_PLAN.md` 第 9 节与阶段 1 为准。
 
 ## 6. A/B 实测结果（2026-09-28）
 

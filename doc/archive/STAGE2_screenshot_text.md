@@ -45,7 +45,7 @@ prefab_render imsearch --structure-terms --tags a,b,c
 `score` 与命中集合逐项一致；`reasons` 按**多重集**比较并**不截断**。原因：参考实现把
 `base_reasons[:3]` 拼到 `reasons` 后再 `[:8]` 截断，而 `_score_query_against_item` 的理由
 生成依赖 Python `set` 的迭代顺序（受 `PYTHONHASHSEED` 影响），截断后的前缀不可对齐。
-这与 `doc/STAGE2_search_index_port.md`、`src/search_index.h` 的既有口径一致。
+这与 `doc/archive/STAGE2_search_index_port.md`、`src/search_index.h` 的既有口径一致。
 
 ## 4. 尚未移植
 
