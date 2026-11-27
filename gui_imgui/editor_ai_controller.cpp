@@ -9,6 +9,7 @@
 #include "editor_reference.h"
 #include "editor_ai_controller.h"
 #include "editor_ai_panel.h"
+#include "editor_external_mcp.h"
 #include <fstream>
 #include <limits>
 #include <unordered_map>
@@ -1213,14 +1214,14 @@ static void configureAiTurn(Application& app, WorkspaceState& st, const std::str
                 if (view->workspaceReady && view->editDocument && view->editDocument->hasDocument()) {
                     if (external) {
                         std::string error;
-                        if (!aiReadOnlyTurn(app) && !prepareAiDocument(app, *view, error))
+                        if (!prepareAiDocument(app, *view, error))
                             return {{"ok", false}, {"error", {{"code", "draft_conflict"}, {"message", error}}}};
                         if (view->workspaceId != app.session.activeId) requestWorkspace(app, "activate", view->workspaceId);
                     }
                     std::vector<int> selectedNodes;
                     if (external) selectedNodes = aiSelectedNodes(*view);
                     else if (view->selection.selectedNodeId != -1) selectedNodes.push_back(view->selection.selectedNodeId);
-                    app.ai.commands.attachDocument(view->editDocument, selectedNodes, root);
+                    app.ai.commands.attachDocument(view->editDocument, selectedNodes, external ? view->prefabRoot : root);
                     return {{"ok", true}, {"requestId", requestId}, {"ready", true}, {"loading", false}, {"documentId", view->editDocument->identity()},
                             {"workspaceId", view->workspaceId}, {"path", path}, {"active", view->workspaceId == app.session.activeId}};
                 }
@@ -1229,7 +1230,8 @@ static void configureAiTurn(Application& app, WorkspaceState& st, const std::str
             }
             auto* owner = workspaceById(app, app.session.activeId);
             if (!owner) return {{"ok", false}, {"error", {{"code", "workspace_unavailable"}, {"message", "当前没有可用工作区"}}}};
-            requestWorkspace(app, "new", owner->workspaceId, path, root, external, !external, app.ai.turnId);
+            const auto targetRoot = external && !aiPathWithin(rootPath, requested) ? mcpPrefabRoot(path) : root;
+            requestWorkspace(app, "new", owner->workspaceId, path, targetRoot, external, !external, app.ai.turnId);
             return {{"ok", true}, {"requestId", requestId}, {"ready", false}, {"loading", true}, {"active", false}, {"aiOwned", !external}, {"path", path}};
         },
         [&app, root = app.ai.cwd, external](const ordered_json& args) -> ordered_json {
@@ -1252,13 +1254,13 @@ static void configureAiTurn(Application& app, WorkspaceState& st, const std::str
                             {"path", view->currentAbs}, {"active", view->workspaceId == app.session.activeId}};
                 if (external && !app.ai.commands.documentBindings().count(view->editDocument->identity())) {
                     std::string error;
-                    if (!aiReadOnlyTurn(app) && !prepareAiDocument(app, *view, error))
+                    if (!prepareAiDocument(app, *view, error))
                         return {{"ok", false}, {"error", {{"code", "draft_conflict"}, {"message", error}}}};
                 }
                 std::vector<int> selectedNodes;
                 if (external) selectedNodes = aiSelectedNodes(*view);
                 else if (view->selection.selectedNodeId != -1) selectedNodes.push_back(view->selection.selectedNodeId);
-                app.ai.commands.attachDocument(view->editDocument, selectedNodes, root);
+                app.ai.commands.attachDocument(view->editDocument, selectedNodes, external ? view->prefabRoot : root);
                 return {{"ok", true}, {"requestId", requestId}, {"ready", true}, {"loading", false}, {"documentId", view->editDocument->identity()},
                         {"workspaceId", view->workspaceId}, {"path", view->currentAbs}, {"active", view->workspaceId == app.session.activeId}};
             }
@@ -1314,61 +1316,19 @@ static void configureAiTurn(Application& app, WorkspaceState& st, const std::str
     };
 }
 
-bool setExternalMcpAccess(Application& app, ExternalMcpAccess access, uint32_t launcherPid, std::string& error) {
-    auto& external = app.ai.external;
-    if (external.access == access && !launcherPid) return true;
-    if (access != ExternalMcpAccess::Disabled && !external.bridge) {
-        if (launcherPid) {
-            external.launcher.reset(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, launcherPid));
-            if (!external.launcher || WaitForSingleObject(external.launcher.get(), 0) != WAIT_TIMEOUT) {
-                external.launcher.reset();
-                error = "MCP 启动进程已退出或不可访问";
-                return false;
-            }
-        }
-        auto bridge = std::make_unique<prefab_ai::EditorBridge>();
-        const auto bridgeAccess = launcherPid ? prefab_ai::BridgeAccess::Launcher : prefab_ai::BridgeAccess::External;
-        if (!bridge->start(error, bridgeAccess)) { external.launcher.reset(); return false; }
-        external.bridge = std::move(bridge);
-    }
-    if (external.conversation && app.ai.active == external.conversation.get()) cancelAiTask(app);
-    if (access == ExternalMcpAccess::Disabled) { external.bridge.reset(); external.launcher.reset(); }
-    external.access = access;
-    return true;
-}
-
-static bool externalMcpToolAllowed(const std::string& name, ExternalMcpAccess access) {
-    if (name == "prefab_ask_user" || name == "prefab_cancel_job") return false;
-    if (name == "prefab_apply_operations" || name == "prefab_finish_editing") return access == ExternalMcpAccess::Edit;
-    return true;
-}
-
-static bool externalMcpCommandAllowed(const ordered_json& definition, ExternalMcpAccess access) {
-    const auto command = definition.value("command", "");
-    const auto effect = definition.value("effect", "");
-    const auto category = definition.value("category", "");
-    if (command == "node.query" || command == "measure.get" || command == "animation.list" ||
-        command == "workspace.list" || command == "view.get" || command == "document.open" ||
-        command == "asset.search") return true;
-    if (access != ExternalMcpAccess::Edit) return false;
-    return command == "document.save" || command == "document.save_node" || command == "document.new" ||
-           command == "document.undo" || command == "document.redo" ||
-           ((category == "nodes" || category == "components") && effect == "edit");
-}
-
 static ordered_json externalMcpError(const char* code, const std::string& message) {
     return aiToolResponse({{"ok", false}, {"error", {{"code", code}, {"message", message}}}});
 }
 
 static std::shared_ptr<prefab_ai::BridgeRequest> pollExternalMcp(Application& app) {
     auto& external = app.ai.external;
-    if (external.launcher && WaitForSingleObject(external.launcher.get(), 0) != WAIT_TIMEOUT) {
-        std::string error;
-        setExternalMcpAccess(app, ExternalMcpAccess::Disabled, 0, error);
-    }
     if (external.client && WaitForSingleObject(external.client.get(), 0) != WAIT_TIMEOUT) {
         external.client.reset();
-        if (external.conversation && app.ai.active == external.conversation.get()) cancelAiTask(app);
+        if (external.conversation && app.ai.active == external.conversation.get()) {
+            // Retire the disconnected turn before dequeuing a new client's request.
+            cancelAiTask(app);
+            return {};
+        }
     }
     if (!external.bridge || (app.ai.waiting && app.ai.active == external.conversation.get())) return {};
     auto request = external.bridge->takeRequest();
@@ -1377,34 +1337,15 @@ static std::shared_ptr<prefab_ai::BridgeRequest> pollExternalMcp(Application& ap
         aiReply(request, externalMcpError(code, message));
         return std::shared_ptr<prefab_ai::BridgeRequest>();
     };
-    if (external.launcher && request->clientPid != GetProcessId(external.launcher.get())) {
-        aiReply(request, {{"bridge_error", "此 MCP 窗口只接受启动它的客户端"}});
-        return {};
-    }
     try {
         if (request->request.at("method") == "tools/list") {
-            auto schemas = prefab_ai::editorToolSchemas();
-            schemas.erase(std::remove_if(schemas.begin(), schemas.end(), [&](const auto& schema) {
-                return !externalMcpToolAllowed(schema.value("name", ""), external.access);
-            }), schemas.end());
-            aiReply(request, {{"tools", std::move(schemas)}});
+            aiReply(request, {{"tools", prefab_ai::editorToolSchemas()}});
             return {};
         }
         const auto& params = request->request.at("params");
         const auto name = params.at("name").get<std::string>();
         const auto args = params.value("arguments", ordered_json::object());
         if (!args.is_object()) return reject("invalid_arguments", "参数必须为 JSON 对象");
-        if (!externalMcpToolAllowed(name, external.access))
-            return reject("access_denied", "当前外部 MCP 权限不允许调用此工具");
-        if (name == "prefab_execute_command") {
-            const auto command = args.value("command", "");
-            const auto& definitions = prefab_ai::editorCapabilities();
-            const auto found = std::find_if(definitions.begin(), definitions.end(), [&](const auto& item) {
-                return item["command"] == command;
-            });
-            if (found == definitions.end() || !externalMcpCommandAllowed(*found, external.access))
-                return reject("access_denied", "当前外部 MCP 权限不允许执行此命令");
-        }
         if (app.session.exitRequested || app.svn.active || app.svn.visible)
             return reject("editor_busy", "请等待当前窗口操作结束");
         if (app.ai.active && (app.ai.active != external.conversation.get() || app.ai.cancelling ||
@@ -1417,12 +1358,11 @@ static std::shared_ptr<prefab_ai::BridgeRequest> pollExternalMcp(Application& ap
             auto* view = args.contains("documentId") ? aiViewForDocument(app, args.at("documentId").get<std::string>())
                 : workspaceById(app, app.session.activeId);
             if (!view || !view->editDocument) return reject("unknown_document", "找不到目标预制分页");
+            if (view->loading.status == "failed") return reject("load_failed", view->loading.error);
             if (workspaceLoading(*view)) prepareWorkspace(app, *view);
             if (workspaceLoading(*view)) return reject("document_loading", "预制正在加载，请稍后重试");
-            if (view->loading.status == "failed") return reject("load_failed", view->loading.error);
-            const auto permission = external.access == ExternalMcpAccess::Edit ? prefab_ai::Permission::AutoEdit : prefab_ai::Permission::ReadOnly;
             std::string error;
-            if (permission != prefab_ai::Permission::ReadOnly && !prepareAiDocument(app, *view, error))
+            if (!prepareAiDocument(app, *view, error))
                 return reject("draft_conflict", error);
             external.client.reset(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, request->clientPid));
             if (!external.client || WaitForSingleObject(external.client.get(), 0) != WAIT_TIMEOUT)
@@ -1430,7 +1370,7 @@ static std::shared_ptr<prefab_ai::BridgeRequest> pollExternalMcp(Application& ap
             const auto cwd = fs::absolute(u8path(view->prefabRoot)).lexically_normal().u8string();
             external.conversation = std::make_unique<AiConversation>();
             external.conversation->document = view->editDocument;
-            configureAiTurn(app, *view, cwd, "", "", permission, true, false, true);
+            configureAiTurn(app, *view, cwd, "", "", prefab_ai::Permission::AutoEdit, true, false, true);
             app.ai.active = external.conversation.get();
             app.ai.status = "外部 MCP 正在使用编辑器";
         } else if (name == "prefab_get_context" && !args.contains("turnId") && args.contains("documentId")) {
@@ -1440,7 +1380,7 @@ static std::shared_ptr<prefab_ai::BridgeRequest> pollExternalMcp(Application& ap
                 if (!view || !view->editDocument->hasDocument() || workspaceLoading(*view))
                     return reject("unknown_document", "目标预制分页已关闭或尚未加载");
                 std::string error;
-                if (!aiReadOnlyTurn(app) && !prepareAiDocument(app, *view, error))
+                if (!prepareAiDocument(app, *view, error))
                     return reject("draft_conflict", error);
                 app.ai.commands.attachDocument(view->editDocument, aiSelectedNodes(*view), view->prefabRoot);
             }
@@ -1502,12 +1442,6 @@ void pollAiTasks(Application& app) {
                 if ((!app.ai.approval.empty() && name == "prefab_apply_operations") || (!app.ai.question.empty() && name == "prefab_ask_user")) aiReply(request, aiFailure("请先等待用户完成当前确认"));
                 else {
                     auto result = callAiTool(app, name, args, request);
-                    if (external && name == "prefab_get_capabilities" && result.value("ok", false)) {
-                        auto& commands = result.at("commands");
-                        commands.erase(std::remove_if(commands.begin(), commands.end(), [&](const auto& definition) {
-                            return !externalMcpCommandAllowed(definition, app.ai.external.access);
-                        }), commands.end());
-                    }
                     const bool resourcePending = result.contains("data") && result["data"].is_object() && result["data"].value("loading", false);
                     const bool documentPending = (name == "prefab_wait_document" || name == "prefab_wait_job") && result.value("loading", false);
                     const uint64_t waitLimit = resourcePending ? 50000 : documentPending ? uint64_t(std::clamp(args.value("timeoutMs", 10000), 0, 30000)) : 0;

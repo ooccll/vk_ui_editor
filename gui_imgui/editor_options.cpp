@@ -2,7 +2,6 @@
 #include "editor_options.h"
 #include "editor_platform.h"
 #include "editor_game_font.h"
-#include "editor_external_mcp.h"
 
 namespace editor {
 #ifndef EDITOR_ENABLE_GUI_TESTS
@@ -58,11 +57,6 @@ int parseApplicationOptions(int argc, const std::vector<std::string>& args, Appl
         else if (a == "--node-clipboard-file" && i + 1 < argCount) options.nodeClipboardPathOverride = args[++i];
         else if (a == "--save-state-now") options.devSaveStateNow = true;
         else if (a == "--stress-threads") options.devStressThreads = true;
-        else if (a == "--mcp-host") {
-            if (i + 1 >= argCount || !(options.mcpLauncherPid = parseMcpPid(args[++i]))) return 2;
-        }
-        else if (a == "--mcp-host-edit") options.mcpAllowEdit = true;
-        else if (a == "--external-mcp") options.mcpListen = true;
         else if (a == "--prefab-root" && i + 1 < argc) options.rootOverride = args[++i];
         else if (a == "--index" && i + 1 < argc) options.indexOverride = args[++i];
         else if (a == "--search" && i + 1 < argc) options.shotSearch = args[++i];
@@ -135,7 +129,6 @@ int parseApplicationOptions(int argc, const std::vector<std::string>& args, Appl
         else if (a == "--hide" && i + 1 < argc) options.preHidden.push_back(std::atoi(args[++i].c_str()));
     }
 
-    if ((options.mcpAllowEdit && !options.mcpLauncherPid) || (options.mcpListen && options.mcpLauncherPid)) return 2;
     options.shotSearch = resolveOptionText(options.shotSearch);
     options.devStructKw = resolveOptionText(options.devStructKw);
     options.devFuncKw = resolveOptionText(options.devFuncKw);

@@ -2,8 +2,6 @@
 #include "editor_types.h"
 namespace editor {
 
-enum class ExternalMcpAccess;
-bool setExternalMcpAccess(Application& app, ExternalMcpAccess access, uint32_t launcherPid, std::string& error);
 bool aiEditingCompleted(Application& app);
 double aiProgressNow(Application& app);
 void aiObserveProgressEvent(Application& app, const prefab_ai::SessionEvent& event);

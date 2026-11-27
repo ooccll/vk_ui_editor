@@ -59,7 +59,7 @@ struct BridgeRequest {
 
 // Local, current-user-only named pipe. Never calls editor code off the GUI thread.
 // takeRequest() is nonblocking; fulfill response on the GUI thread.
-enum class BridgeAccess { Internal, External, Launcher };
+enum class BridgeAccess { Internal, External };
 
 class EditorBridge {
 public:
@@ -79,6 +79,6 @@ private:
 
 // Call before GUI initialization when --ai-mcp-stdio is present.
 // Reads/writes newline-delimited MCP JSON-RPC on inherited stdio, never a console.
-std::string externalBridgePipe(uint32_t editorPid, BridgeAccess access);
+std::string externalBridgePipe(uint32_t editorPid);
 int runMcpStdio(const std::string& pipe, const std::string& token, uint32_t editorPid = 0);
 } // namespace prefab_ai

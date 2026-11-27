@@ -175,15 +175,11 @@ int runApplication(int argc, char** argv) {
         app.updater.enabled = true;
         app.updater.readResult();
 #endif
-        if (options.mcpListen || options.mcpLauncherPid) {
-            std::string error;
-            const auto access = options.mcpAllowEdit ? ExternalMcpAccess::Edit : ExternalMcpAccess::ReadOnly;
-            if (!setExternalMcpAccess(app, access, options.mcpLauncherPid, error)) {
-                logLine(activeWorkspace(app, st), "外部 MCP 启动失败：" + error);
-                shutdownSession(app, st, window, false);
-                return 2;
-            }
-        }
+        std::string mcpError;
+        auto bridge = std::make_unique<prefab_ai::EditorBridge>();
+        if (bridge->start(mcpError, prefab_ai::BridgeAccess::External))
+            app.ai.external.bridge = std::move(bridge);
+        else logLine(st, "外部 MCP 启动失败：" + mcpError);
         prepareInteractiveWorkspace(app, st, options);
         ShowWindow(window.hwnd, SW_SHOWDEFAULT);
         UpdateWindow(window.hwnd);

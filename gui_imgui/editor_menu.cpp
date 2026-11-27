@@ -8,7 +8,6 @@
 #include "editor_persistence.h"
 #include "editor_ai_controller.h"
 #include "editor_layout.h"
-#include "editor_log.h"
 #include "editor_test_driver.h"
 #include "editor_update.h"
 #include "app_version.h"
@@ -175,19 +174,8 @@ void drawMainMenu(Application& app, WorkspaceState& st) {
             recordUiControl(st, "menu-save-prefab");
             ImGui::Separator();
             drawRecentModifiedMenu(app, st);
-            if (ImGui::BeginMenu("外部 MCP")) {
-                ImGui::Text("窗口进程 ID：%lu", static_cast<unsigned long>(GetCurrentProcessId()));
-                for (const auto& option : {std::pair{ExternalMcpAccess::Disabled, "关闭"},
-                                           std::pair{ExternalMcpAccess::ReadOnly, "允许查看"},
-                                           std::pair{ExternalMcpAccess::Edit, "允许查看、编辑和保存"}}) {
-                    if (ImGui::MenuItem(option.second, nullptr, app.ai.external.access == option.first)) {
-                        std::string error;
-                        if (!setExternalMcpAccess(app, option.first, 0, error))
-                            logLine(st, "外部 MCP 设置失败：" + error);
-                    }
-                }
-                ImGui::EndMenu();
-            }
+            if (ImGui::MenuItem("复制 MCP 窗口进程 ID", nullptr, false, bool(app.ai.external.bridge)))
+                ImGui::SetClipboardText(std::to_string(GetCurrentProcessId()).c_str());
             ImGui::EndMenu();
         }
         const bool operationMenuOpen = ImGui::BeginMenu("操作");

@@ -1,5 +1,4 @@
 #pragma once
-#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -9,9 +8,6 @@ struct ApplicationOptions {
     std::string selftestOut;
     std::string rootOverride;
     std::string autoOpen;
-    uint32_t mcpLauncherPid = 0;
-    bool mcpAllowEdit = false;
-    bool mcpListen = false;
     std::string shotPath;
     bool startupShot = false; // 测试：复用交互启动排队路径，并记录首帧状态。
     std::string shotSearch;

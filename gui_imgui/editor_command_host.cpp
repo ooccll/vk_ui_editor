@@ -209,7 +209,10 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
     struct Scope {Application& app;Scope(Application& a):app(a){++app.ai.commandDepth;}~Scope(){--app.ai.commandDepth;}} scope(app);
     for(auto key:{"path","output"})if(p.contains(key)&&!p[key].get<std::string>().empty())guardPath(app,p[key]);
     if(p.contains("inputs"))for(const auto& path:p["inputs"])guardPath(app,path);
-    const bool confirmed=state.confirmed.count(fingerprint(args));
+    // The external MCP uses the same Windows user's authority. An explicit
+    // tool call supplies intent that the built-in chat normally gets from its prompt.
+    const bool external = app.ai.active && app.ai.active == app.ai.external.conversation.get();
+    const bool confirmed = external || state.confirmed.count(fingerprint(args));
     const bool saveCommand=command=="document.save"||command=="document.save_node"||command=="export.ccreator";
     const bool atlasWrite=command=="atlas.create"||command=="atlas.import"||command=="atlas.rename"||
         command=="atlas.delete"||command=="atlas.pack"||command=="atlas.ktx"||command=="atlas.refresh";
@@ -218,8 +221,7 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
         guardAtlasDestination(p.value("path", ""));
         guardAtlasDestination(p.value("output", ""));
     }
-    const bool external = app.ai.active && app.ai.active == app.ai.external.conversation.get();
-    if(saveCommand&&!external&&!confirmed&&!requested(state,{"保存","另存","生成","save","generate"}))return question(app,args,"本次任务尚未要求保存。是否执行 "+command+"？");
+    if(saveCommand&&!confirmed&&!requested(state,{"保存","另存","生成","save","generate"}))return question(app,args,"本次任务尚未要求保存。是否执行 "+command+"？");
     if(command=="atlas.delete"&&!confirmed) {
         const auto name=u8path(p.at("path").get<std::string>()).filename().u8string();
         if(!requested(state,{"删除","回收站","清理","delete","remove"})||state.prompt.find(name)==std::string::npos)
@@ -497,7 +499,13 @@ ordered_json executeHost(Application& app,const ordered_json& args) {
 
 bool commandPathAllowed(Application& app,const std::string& raw) {
     if(!app.ai.commandHost||app.ai.commandHost->turn!=app.ai.turnId)return false;
-    try{const auto path=canonicalPath(u8path(raw));for(const auto& grant:app.ai.commandHost->grants)if(grant.recursive?within(grant.path,path):pathKey(grant.path)==pathKey(path))return true;}catch(...){}return false;
+    try {
+        const auto path = canonicalPath(u8path(raw));
+        if (app.ai.active && app.ai.active == app.ai.external.conversation.get()) return true;
+        for (const auto& grant : app.ai.commandHost->grants)
+            if (grant.recursive ? within(grant.path, path) : pathKey(grant.path) == pathKey(path)) return true;
+    } catch (...) {}
+    return false;
 }
 bool commandHostActive(const Application& app) {return app.ai.commandHost&&app.ai.commandHost->turn==app.ai.turnId;}
 bool commandJobsPending(const Application& app) {

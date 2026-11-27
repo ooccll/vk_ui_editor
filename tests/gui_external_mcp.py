@@ -130,7 +130,7 @@ def screenshot(client, scope):
 
 
 def verify_attach(exe, env, prefab):
-    gui = subprocess.Popen([exe, "--external-mcp", "--no-state", "--prefab-root", prefab.parent,
+    gui = subprocess.Popen([exe, "--no-state", "--prefab-root", prefab.parent,
                             "--open", prefab], env=env, creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         pipe = rf"\\.\pipe\prefab-ai-external-{gui.pid}"
@@ -142,7 +142,10 @@ def verify_attach(exe, env, prefab):
             client.initialize()
             context = client.success("get_context")
             assert context["turnId"].startswith(f"{gui.pid}:") and Path(context["path"]) == prefab, context
+            assert context["permission"] == "autoEdit", context
             screenshot(client, {key: context[key] for key in ("turnId", "documentId")})
+            client.success("execute_command", turnId=context["turnId"], command="application.info",
+                           requestId="info", parameters={})
             # Leave the turn active to verify that disconnect releases ownership.
         with Mcp(exe, env, "--pid", str(gui.pid)) as client:
             client.initialize()
@@ -162,40 +165,49 @@ def main():
         directory = Path(temp) / "测试 Prefabs"
         directory.mkdir()
         env = dict(os.environ, LOCALAPPDATA=temp, PREFAB_AI_DISABLE_DISCOVERY="1")
-        first, second = directory / "初始.prefab", directory / "第二页.prefab"
+        first, second = directory / "初始.prefab", Path(temp) / "第二页.prefab"
         original = json.dumps(fixture(), ensure_ascii=False)
         for file in (first, second):
             file.write_text(original, encoding="utf-8")
 
         verify_attach(exe, env, first)
 
-        with Mcp(exe, env, "--open", str(first)) as client:
-            client.initialize()
-            tools = {item["name"] for item in client.rpc("tools/list")["tools"]}
-            assert "prefab_capture_screenshot" in tools and "prefab_apply_operations" not in tools, tools
-            context = client.success("get_context")
-            client.pid = int(context["turnId"].split(":")[0])
-            assert Path(context["path"]) == first and context["permission"] == "readOnly", context
-            scope = {key: context[key] for key in ("documentId", "turnId")}
-            client.success("get_tree", **scope)
-            screenshot(client, scope)
-            commands = client.success("get_capabilities", turnId=scope["turnId"])["commands"]
-            names = {item["command"] for item in commands}
-            assert "node.query" in names and "document.save" not in names, names
-            result, _ = client.tool("apply_operations", **scope)
-            assert result["error"]["code"] == "access_denied", result
-            assert client.success("finish_task", turnId=scope["turnId"])["taskFinished"]
+        launched_pid = None
+        try:
+            with Mcp(exe, env, "--open", str(first)) as client:
+                client.initialize()
+                context = client.success("get_context")
+                launched_pid = int(context["turnId"].split(":")[0])
+                assert Path(context["path"]) == first and context["permission"] == "autoEdit", context
+                tools = {item["name"] for item in client.rpc("tools/list")["tools"]}
+                assert {"prefab_capture_screenshot", "prefab_apply_operations", "prefab_cancel_job"} <= tools, tools
+                scope = {key: context[key] for key in ("documentId", "turnId")}
+                client.success("get_tree", **scope)
+                screenshot(client, scope)
+                commands = client.success("get_capabilities", turnId=scope["turnId"])["commands"]
+                names = {item["command"] for item in commands}
+                assert {"node.query", "document.save", "export.screenshot", "atlas.list", "view.set"} <= names, names
+                assert client.success("finish_task", turnId=scope["turnId"])["taskFinished"]
+            with Mcp(exe, env, "--pid", str(launched_pid)) as client:
+                client.initialize()
+                reconnected = client.success("get_context")
+                assert reconnected["turnId"].startswith(f"{launched_pid}:")
+                assert Path(reconnected["path"]) == first and reconnected["permission"] == "autoEdit", reconnected
+        finally:
+            if launched_pid:
+                close_editor(launched_pid, exe)
 
-        with Mcp(exe, env, "--launch", "--prefab-root", str(directory), "--allow-edit") as client:
+        with Mcp(exe, env, "--launch", "--prefab-root", str(directory)) as client:
             client.initialize()
             context = client.success("get_context")
             client.pid = int(context["turnId"].split(":")[0])
             assert context["documentId"] is None and context["permission"] == "autoEdit", context
             turn = {"turnId": context["turnId"]}
-            opened = client.success("open_document", **turn, path=second.name)
+            opened = client.success("open_document", **turn, path=str(second))
             ready = client.success("wait_document", **turn, requestId=opened["requestId"])
             assert ready["ready"] and Path(ready["path"]) == second, ready
             context = client.success("get_context", documentId=ready["documentId"])
+            assert Path(context["cwd"]) == second.parent, context
             scope = dict(turn, documentId=context["documentId"])
             renamed = {"op": "set_property", "object": context["root"], "path": "/_name", "value": "外部 MCP"}
             stale, _ = client.tool("apply_operations", **scope, expectedRevision=context["revision"] + 1,
@@ -212,8 +224,13 @@ def main():
             client.success("execute_command", **scope, command="document.save", parameters={},
                            requestId="save", expectedRevision=updated["revision"])
             assert json.loads(second.read_text(encoding="utf-8"))[1]["_name"] == "外部 MCP"
+            exported = directory / "外部截图.png"
+            client.success("execute_command", **scope, command="export.screenshot",
+                           parameters={"path": str(exported)}, requestId="export",
+                           expectedRevision=updated["revision"])
+            assert exported.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
             assert client.success("finish_task", **turn)["taskFinished"]
-    print("PASS external stdio MCP attach/reconnect, launch, readonly, open, live PNG, in-memory edit, and explicit save")
+    print("PASS default full-access MCP, attach/reconnect after launch, cross-directory open, edit, save, and PNG export")
 
 
 if __name__ == "__main__":

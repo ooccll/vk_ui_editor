@@ -674,18 +674,17 @@ struct EditorBridge::Impl {
 
 EditorBridge::EditorBridge() : impl_(new Impl) {}
 EditorBridge::~EditorBridge() { stop(); }
-std::string externalBridgePipe(uint32_t editorPid, BridgeAccess access) {
-    return std::string("\\\\.\\pipe\\prefab-ai-") +
-        (access == BridgeAccess::Launcher ? "launcher-" : "external-") + std::to_string(editorPid);
+std::string externalBridgePipe(uint32_t editorPid) {
+    return "\\\\.\\pipe\\prefab-ai-external-" + std::to_string(editorPid);
 }
 bool EditorBridge::start(std::string& error, BridgeAccess access) {
     stop(); error.clear(); auto& p = *impl_;
     try {
-        // Explicitly enabled external endpoints use the current-user pipe ACL.
+        // External endpoints use the current-user pipe ACL.
         // Internal conversation bridges keep their independent random token.
         p.external = access != BridgeAccess::Internal;
         p.secret = p.external ? std::string() : randomHex();
-        p.pipe = p.external ? externalBridgePipe(GetCurrentProcessId(), access)
+        p.pipe = p.external ? externalBridgePipe(GetCurrentProcessId())
             : "\\\\.\\pipe\\prefab-ai-" + std::to_string(GetCurrentProcessId()) + "-" + randomHex();
         Handle processToken;
         if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &processToken.value)) throw std::runtime_error(winError("Read current user"));
@@ -727,8 +726,7 @@ void EditorBridge::stop() {
 }
 
 int runMcpStdio(const std::string& pipe, const std::string& token, uint32_t editorPid) {
-    if (editorPid ? (pipe != externalBridgePipe(editorPid, BridgeAccess::External) &&
-                     pipe != externalBridgePipe(editorPid, BridgeAccess::Launcher))
+    if (editorPid ? pipe != externalBridgePipe(editorPid)
                   : (pipe.rfind("\\\\.\\pipe\\prefab-ai-", 0) != 0 || token.empty())) return 2;
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE), output = GetStdHandle(STD_OUTPUT_HANDLE);
     if (!input || input == INVALID_HANDLE_VALUE || !output || output == INVALID_HANDLE_VALUE) return 2;
@@ -785,7 +783,7 @@ int runMcpStdio(const std::string& pipe, const std::string& token, uint32_t edit
             emit(rpcResult(id, {{"protocolVersion", requested}, {"capabilities", {{"tools", {{"listChanged", false}}}}},
                                 {"serverInfo", {{"name", "prefab-editor"}, {"version", "1.0.0"}}},
                                 {"instructions", editorPid
-                                    ? "Start with prefab_get_context. Use its turnId and documentId for subsequent calls. Use prefab_open_document with a known path in the workspace, then prefab_wait_document. Screenshots return PNG image content. Discover supported commands with prefab_get_capabilities. Save only when requested and use prefab_finish_task to release the bound document."
+                                    ? "Start with prefab_get_context. Use its turnId and documentId for subsequent calls. Use prefab_open_document with a known path, then prefab_wait_document. Screenshots return PNG image content. Discover editor and workspace commands with prefab_get_capabilities. Save only when requested and use prefab_finish_task to release the bound document."
                                     : "Use prefab_get_capabilities to discover editor and workspace commands. Ordinary edits remain unsaved unless saving is explicitly requested. Await requested background jobs and use prefab_finish_task after all steps."}}));
         } else if (method == "ping") emit(rpcResult(id, Json::object()));
         else if (!initialized) emit(rpcError(id, -32002, "Initialize the editor MCP server first"));
